@@ -636,37 +636,38 @@ const RAIZ_DO_PRODUTOR_DE_ESTOQUE = 'functions/src/agendadorEstoque.ts';
 const RAIZ_DO_PRODUTOR_DE_LEITURA = 'functions/src/agendador.ts';
 
 /**
- * The PRICE trigger (step 13, PR 13-e): it calls nothing outside the ERP, and may reach nothing a
- * call needs. Walked with the stock trigger's rules, the PRICE producer's root a leaf, and the
- * price SEND RUN banned on top (its closure holds the write context, the pacer and the engine).
+ * The AUTOMATIC price paths step 13 once had, REMOVED so a price reaches Loja Integrada only through
+ * an operator's click: the price trigger on every ERP produto write (PR 13-e) and the conta
+ * trigger's tabela arm (PR 13-f4). The test below fails if any of them comes back.
  */
-const CAMINHO_DO_GATILHO_DE_PRECO = [
+const CAMINHOS_DE_PRECO_AUTOMATICO_REMOVIDOS = [
   'functions/src/onPrecoLojaIntegrada.ts',
   'lib/lojaIntegrada/preco/gatilhoPreco.ts',
+  'lib/lojaIntegrada/preco/relevanciaPrecoLi.ts',
+  'lib/lojaIntegrada/preco/mapaTabelasLi.ts',
+  'lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi.ts',
 ] as const;
 
 /**
  * The price queue's producer ROOT (`functions/src/agendadorPreco.ts`), a LEAF of that walk for the
  * stock root's reason: it binds the Admin SDK's task queue through the reads root's region and
- * valve readers, so walking into it would put every reads-queue module in the trigger's closure.
+ * valve readers, so walking into it would put every reads-queue module in a walked closure.
  * What it may do is pinned where it lives (`functions/src/agendadorPreco.test.ts`).
  */
 const RAIZ_DO_PRODUTOR_DE_PRECO = 'functions/src/agendadorPreco.ts';
 
-/** What the price trigger's closure may additionally never reach: the price send run. */
+/** What an enqueue-only price closure may additionally never reach: the price send run. */
 const MODULOS_FORA_DO_GATILHO_DE_PRECO = ['lib/lojaIntegrada/preco/processarPreco.ts'];
 
 /**
- * The reconcile's NIGHTLY START, its DEPÓSITO-CHANGE arm (step 12, PR 12-g) and its TABELA arm
- * (step 13, PR 13-f4), and the conta trigger that carries both arms: each enqueues ONE reads-queue
- * task and reads nothing, so none may reach what a Loja Integrada call needs — walked with the
- * stock trigger's rules, both producer roots leaves.
+ * The reconcile's NIGHTLY START, its DEPÓSITO-CHANGE arm (step 12, PR 12-g), and the conta trigger
+ * that carries it: each enqueues ONE reads-queue task and reads nothing, so none may reach what a
+ * Loja Integrada call needs — walked with the stock trigger's rules, both producer roots leaves.
  */
 const CAMINHO_DO_INICIO_DO_RECONCILE = [
   'functions/src/reconciliarEstoque.ts',
   'lib/lojaIntegrada/estoque/reconcile/agendamentoReconcile.ts',
   'lib/lojaIntegrada/estoque/reconcile/gatilhoDepositoLi.ts',
-  'lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi.ts',
   'functions/src/onIntegracaoLojaIntegradaChanged.ts',
 ] as const;
 
@@ -1586,61 +1587,20 @@ describe('lib/lojaIntegrada layout', () => {
     },
   );
 
-  it(
-    'the price trigger (step 13, PR 13-e) calls NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch, and the package loaded only for constants',
-    { timeout: 30_000 },
-    () => {
-      const folhas = [RAIZ_DO_PRODUTOR_DE_PRECO, RAIZ_DO_PRODUTOR_DE_ESTOQUE];
-      for (const entrada of CAMINHO_DO_GATILHO_DE_PRECO) {
-        expect(lerDoApp(entrada), entrada).not.toBeNull();
-      }
-      expect(lerDoApp(RAIZ_DO_PRODUTOR_DE_PRECO)).not.toBeNull();
-      expect(
-        violacoesDoGatilhoDeEstoque(
-          CAMINHO_DO_GATILHO_DE_PRECO,
-          lerDoApp,
-          folhas,
-          MODULOS_FORA_DO_GATILHO_DE_PRECO,
-        ),
-      ).toEqual([]);
-      // Anti-vacuity: the walk entered the relevance gate, the conta map and its enumeration, the
-      // tabela fold, the valve, the index constant's module and the producer, and saw its root.
-      const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
-      const fecho = fechoDeImportacoes(CAMINHO_DO_GATILHO_DE_PRECO, ler, resolverAliasDoApp(ler));
-      expect(fecho.arquivos).toEqual(
-        expect.arrayContaining([
-          ...CAMINHO_DO_GATILHO_DE_PRECO,
-          'lib/lojaIntegrada/preco/relevanciaPrecoLi.ts',
-          'lib/lojaIntegrada/preco/mapaTabelasLi.ts',
-          'lib/lojaIntegrada/preco/tabelasLi.ts',
-          'lib/lojaIntegrada/preco/agendadorPreco.ts',
-          'lib/lojaIntegrada/core/contas.ts',
-          'lib/lojaIntegrada/core/valvulas.ts',
-          'lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts',
-          RAIZ_DO_PRODUTOR_DE_PRECO,
-        ]),
-      );
-      // The one package load is the allow-listed one, and it is real.
-      expect(
-        fecho.arquivos.filter((arquivo) =>
-          especificadores(ler(arquivo) ?? '').includes('@delfrance/integrations-loja-integrada'),
-        ),
-      ).toEqual(CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE);
-      // The rules bite: walked by them, the price send run fails on what it reaches — and the ban
-      // on top is what names it.
-      const doEnvio = violacoesDoGatilhoDeEstoque(
-        ['lib/lojaIntegrada/preco/processarPreco.ts'],
-        lerDoApp,
-        folhas,
-        MODULOS_FORA_DO_GATILHO_DE_PRECO,
-      );
-      expect(doEnvio.length).toBeGreaterThan(0);
-      expect(doEnvio).toContain('reaches lib/lojaIntegrada/preco/processarPreco.ts');
-    },
-  );
+  it('the automatic price paths stay REMOVED: no price trigger on produto writes and no tabela arm on the conta trigger (a price reaches Loja Integrada only through an operator’s click)', () => {
+    for (const removido of CAMINHOS_DE_PRECO_AUTOMATICO_REMOVIDOS) {
+      expect(lerDoApp(removido), removido).toBeNull();
+    }
+    // Anti-vacuity: the reader does find the files beside them.
+    expect(lerDoApp(RAIZ_DO_PRODUTOR_DE_PRECO)).not.toBeNull();
+    expect(lerDoApp('functions/src/onIntegracaoLojaIntegradaChanged.ts')).not.toBeNull();
+    // No source may import them back under another name either.
+    const indice = lerDoApp('functions/src/index.ts') ?? '';
+    expect(indice).not.toMatch(/export\s*\{\s*onPrecoLojaIntegrada\b/);
+  });
 
   it(
-    'the reconcile’s nightly start, depósito-change and tabela arms (steps 12 and 13, PRs 12-g and 13-f4) call NOTHING outside the ERP and read no credential: no context, park, pacer, write engine, send run, credential module or conta listing, no client named, no fetch',
+    'the reconcile’s nightly start and depósito-change arm (step 12, PR 12-g) call NOTHING outside the ERP and read no credential: no context, park, pacer, write engine, send run, credential module or conta listing, no client named, no fetch',
     { timeout: 30_000 },
     () => {
       const folhas = [RAIZ_DO_PRODUTOR_DE_ESTOQUE, RAIZ_DO_PRODUTOR_DE_LEITURA];
@@ -1657,8 +1617,7 @@ describe('lib/lojaIntegrada layout', () => {
           MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE,
         ),
       ).toEqual([]);
-      // Anti-vacuity: the walk entered the valve, the reads producer's pure module and its root,
-      // and the tabela arm's folds.
+      // Anti-vacuity: the walk entered the valve, the reads producer's pure module and its root.
       const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
       const fecho = fechoDeImportacoes(
         CAMINHO_DO_INICIO_DO_RECONCILE,
@@ -1670,7 +1629,6 @@ describe('lib/lojaIntegrada layout', () => {
           ...CAMINHO_DO_INICIO_DO_RECONCILE,
           'lib/lojaIntegrada/core/valvulas.ts',
           'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
-          'lib/lojaIntegrada/preco/tabelasLi.ts',
           RAIZ_DO_PRODUTOR_DE_LEITURA,
         ]),
       );
@@ -1683,7 +1641,7 @@ describe('lib/lojaIntegrada layout', () => {
         ).length,
       ).toBeGreaterThan(0);
       // And the credential ban bites: the release's tabela check lists the contas through
-      // `core/contas.ts`, so an arm that took its folds from there would go red.
+      // `core/contas.ts`, so an arm that reached it would go red.
       expect(
         violacoesDoGatilhoDeEstoque(
           ['lib/lojaIntegrada/estoque/reconcile/contasPrecoReconcile.ts'],
