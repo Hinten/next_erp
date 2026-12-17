@@ -863,7 +863,8 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
 - **Identity first.** The pedido id must be the digest of `preimagemPedidoLi` (a duplicate, a
   devolução, another conta ⇒ nothing); a stored envio id LI does not list ⇒
   `pedido-divergente`, NOTHING written; no stored envio ⇒ `envio-divergente`, the situação as
-  usual. Freshness: an event the pedido no longer describes ⇒ `superado` (one INFO line).
+  usual. Freshness: an event the pedido no longer describes, or one more than 90 days after
+  its `timestamp` (`pedido-antigo`) ⇒ `superado` (one INFO line, in dry-run too).
 - **Not `on` defers, never acts.** Dry-run, outside the canary or no canary: a diff line, then
   every outcome but `ja-refletido` and `superado` DEFERS with the would-be motivo in its reason
   (no aviso, no write) — a deciding read refused for good included (one WARNING line; only `on`
