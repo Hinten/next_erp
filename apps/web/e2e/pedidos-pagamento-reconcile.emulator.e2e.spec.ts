@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { db } from '@delfrance/test-fixtures';
 import { cleanupPedidoFixtures, e2ePrefix, seedPedidoFixtures } from './_helpers/seed-data';
@@ -149,7 +150,7 @@ test.describe.serial('Pedidos e2e — reconcile de estado no servidor', () => {
    *  rather than the formatted value, so it survives a valor change. */
   function linhaPagamento(page: Page): Locator {
     return page.getByRole('row').filter({
-      has: page.getByRole('button', { name: 'Excluir', exact: true }),
+      has: page.getByRole('button', { name: 'Editar', exact: true }),
     });
   }
 
@@ -197,19 +198,22 @@ test.describe.serial('Pedidos e2e — reconcile de estado no servidor', () => {
     await expect.poll(getEstado, { timeout: 30_000 }).toBe('aguardandoConfirmacaoDePagamento');
   });
 
-  test('handleDelete: deleting the only payment downgrades the estado', async ({ page }) => {
-    await abrirAbaPagamento(page);
-    await adicionarPagamento(page, '10');
-    await expect.poll(getEstado, { timeout: 30_000 }).toBe('pago');
+  superUserTest(
+    'handleDelete: deleting the only payment downgrades the estado',
+    async ({ page }) => {
+      await abrirAbaPagamento(page);
+      await adicionarPagamento(page, '10');
+      await expect.poll(getEstado, { timeout: 30_000 }).toBe('pago');
 
-    await linhaPagamento(page).getByRole('button', { name: 'Excluir', exact: true }).click();
-    const modal = page.getByRole('dialog');
-    await expect(modal.getByText('Excluir pagamento')).toBeVisible();
-    await modal.getByRole('button', { name: 'Excluir', exact: true }).click();
-    await expect(linhaPagamento(page)).toHaveCount(0, { timeout: 30_000 });
+      await linhaPagamento(page).getByRole('button', { name: 'Excluir', exact: true }).click();
+      const modal = page.getByRole('dialog');
+      await expect(modal.getByText('Excluir pagamento')).toBeVisible();
+      await modal.getByRole('button', { name: 'Excluir', exact: true }).click();
+      await expect(linhaPagamento(page)).toHaveCount(0, { timeout: 30_000 });
 
-    await expect.poll(getEstado, { timeout: 30_000 }).toBe('aguardandoConfirmacaoDePagamento');
-  });
+      await expect.poll(getEstado, { timeout: 30_000 }).toBe('aguardandoConfirmacaoDePagamento');
+    },
+  );
 
   test('editor save: raising the total to what was already paid settles it as "pago" (#703)', async ({
     page,

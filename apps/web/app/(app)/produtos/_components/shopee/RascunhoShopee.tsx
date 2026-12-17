@@ -235,6 +235,7 @@ export interface RascunhoShopeeProps extends ComunsDoFormularioShopee {
   /** The draft's conta document is GONE (a «não encontrada» tab whose id a document could carry) and the operator holds both bits: «Descartar» renders ALONE — enabled by `bloco.podeDescartar` — since the discard route needs only the link; nothing else is offered (no «Publicar»: `decisaoDePublicar` reads `sem-permissao` for a block the operator may not author, and the button renders only with `podeEditar`). Read only while `podeEditar` is `false`; supplied by the tab. */
   somenteDescartar: boolean;
   /** «Descartar» (enabled ⇔ `bloco.podeDescartar`) with `bloco.descarte`: the editor opens that confirmation — `local` (drop, no request), `confirmar`, or `atestar` (the three-case Seller-Centre dialog). */
+  podeMostrarDescarte?: boolean;
   onDescartar: (descarte: DescarteDoRascunhoShopee) => void;
   /**
    * THE «Publicar» gate (#1911 P11) — `publicacaoDoRascunhoShopee({bloco,
@@ -505,7 +506,7 @@ export function RascunhoShopee(props: PropsDoFormularioShopee) {
     bloco.impedimento === 'campo-invalido' && textoUtilizavelShopee(valores.item_name) === null;
 
   const descartar =
-    rascunho === null ? null : (
+    rascunho === null || rascunho.podeMostrarDescarte === false ? null : (
       <Button
         type="button"
         size="xs"

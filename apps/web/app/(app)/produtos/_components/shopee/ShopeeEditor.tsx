@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { FirebaseError } from 'firebase/app';
@@ -888,6 +889,7 @@ function EditorShopee({
   onDirtyChange,
   produtoSujo,
 }: ShopeeEditorProps & { readonly produtoSujo: boolean }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   // `integracao` is integracao.read-protected while the links follow the
   // produto's permissions, so the contas query is gated on the bit — without
   // it Firestore would answer a raw permission-denied. `loading` first: the
@@ -2366,7 +2368,12 @@ function EditorShopee({
   /** «Descartar»: its confirmation, holding what the operator SAW now. */
   function pedirDescarte(linkDocId: string, tipo: DescarteDoRascunhoShopee) {
     const entrada = blocos.get(linkDocId);
-    if (entrada === undefined || !entrada.bloco.podeDescartar) return;
+    if (
+      entrada === undefined ||
+      !entrada.bloco.podeDescartar ||
+      (entrada.link !== null && !canDeleteNow())
+    )
+      return;
     const { contaId, link } = entrada;
     setDescarte({
       contaId,
@@ -2392,7 +2399,7 @@ function EditorShopee({
    * one the operator SAW at the click.
    */
   function descarteAindaOferecido(alvo: DescarteAberto | null): DescarteAberto | null {
-    if (alvo === null) return null;
+    if (alvo === null || (alvo.tipo !== 'local' && !canDelete)) return null;
     const entrada = blocos.get(alvo.linkDocId);
     // A draft published meanwhile keeps a block now — a PUBLISHED listing's
     // form — but its discard is no longer offered: the dialog closes.
@@ -2430,7 +2437,9 @@ function EditorShopee({
       projecao,
       confirmarCriacaoIncerta,
     });
+    if (!canDeleteNow()) return;
     void executar(linkDocId, 'descartar-rascunho', async (c) => {
+      if (!canDeleteNow()) return null;
       definirResultado(linkDocId, null);
       try {
         const resposta = await c.descartarRascunho(corpo);
@@ -2788,7 +2797,13 @@ function EditorShopee({
       return;
     }
     const entrada = blocos.get(linkDocId);
-    if (entrada === undefined || entrada.link === null || !entrada.bloco.podeDescartar) return;
+    if (
+      entrada === undefined ||
+      entrada.link === null ||
+      !entrada.bloco.podeDescartar ||
+      !canDeleteNow()
+    )
+      return;
     setDescarte({
       contaId: entrada.contaId,
       linkDocId,
@@ -2813,7 +2828,7 @@ function EditorShopee({
       // record's field read raw (`null` = unknown, `''` = sent with none).
       skuEnviado: janelaDaCriacaoIncertaShopee(entrada.link)?.sku ?? null,
       podePublicar: podePublicarAgora(linkDocId),
-      podeDescartar: entrada.bloco.podeDescartar,
+      podeDescartar: canDelete && entrada.bloco.podeDescartar,
       // The STORED draft's channels (what its «Publicar» sent) — never the
       // form's: an unsaved switch to «Automática» routes nothing differently.
       logisticaEscolhida: entrada.link !== null && logisticaEscolhidaNoRascunhoShopee(entrada.link),
@@ -2859,7 +2874,7 @@ function EditorShopee({
       divergencias:
         edicao === null || link === null ? [] : divergenciasDoServidorShopee(edicao, link),
       podeEditar,
-      somenteDescartar: !podeEditar && permiteDescarte,
+      somenteDescartar: !podeEditar && permiteDescarte && (link === null || canDelete),
       emVoo:
         emVoo !== null && emVoo.linkDocId === linkDocId && ehAcaoDoBlocoRascunho(emVoo.acao)
           ? emVoo.acao
@@ -2875,6 +2890,7 @@ function EditorShopee({
       onSalvar: () => salvarDoBloco(linkDocId),
       onDesfazer: () => desfazerRascunho(linkDocId),
       revisaoDoDesfazer: desfeitos.get(linkDocId) ?? 0,
+      podeMostrarDescarte: link === null || canDelete,
       onDescartar: (tipo) => pedirDescarte(linkDocId, tipo),
       decisaoDePublicar,
       falhaDaLeitura: falhaDaLeituraDoBloco(entrada, decisaoDePublicar),

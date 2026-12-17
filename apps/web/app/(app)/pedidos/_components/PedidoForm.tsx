@@ -1,5 +1,7 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
+
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useForm, type FieldErrors, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -364,6 +366,7 @@ export function PedidoForm({
   const [incidentesOpened, setIncidentesOpened] = useState(false);
   const [linkPgtoOpened, setLinkPgtoOpened] = useState(false);
   const [incidenteDirty, setIncidenteDirty] = useState(false);
+  const devolucaoSavedRemoval = useRef(false);
   const incidenteFlushRef = useRef<IncidenteFlush | null>(null);
   // An invalid pedido still runs the pre-write address confirmation so an
   // independent incidente can be flushed safely. Keep that confirmation for
@@ -513,8 +516,37 @@ export function PedidoForm({
   // navigates away; "Salvar e continuar editando" reloads in place. The footer's
   // continue button runs the same RHF validation programmatically with the
   // explicit `continueEditing` intent.
+  const { canDeleteNow } = useSavedDeletion();
+  function maySaveItemRemovals() {
+    if (!pedidoId || canDeleteNow()) return true;
+    const baseline = form.formState.defaultValues;
+    const current = form.getValues();
+    const savedItems = new Map(baseline?._itensFlat?.map((row) => [row?._rowId, row]));
+    const removesSavedItem = current._itensFlat?.some((row) => {
+      const saved = savedItems.get(row._rowId);
+      return (
+        !!saved &&
+        (row._delete ||
+          (saved.ajusteRtc != null && row.ajusteRtc == null) ||
+          (saved.dfeReferenciado != null && row.dfeReferenciado == null))
+      );
+    });
+    return (
+      !removesSavedItem &&
+      !devolucaoSavedRemoval.current &&
+      (current.chNFeReferenciadas?.length ?? 0) >= (baseline?.chNFeReferenciadas?.length ?? 0) &&
+      (current.chNFePagamentoAntecipado?.length ?? 0) >=
+        (baseline?.chNFePagamentoAntecipado?.length ?? 0) &&
+      (current.freteInicial?.volumes?.length ?? 0) >= (baseline?.freteInicial?.volumes?.length ?? 0)
+    );
+  }
+
   async function handleSubmit(values: Pedido, continueEditing: boolean) {
     setSubmitError(null);
+    if (!maySaveItemRemovals()) {
+      setSubmitError('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
+      return;
+    }
     if (
       pedidoTikTok &&
       itensTravados &&
@@ -533,6 +565,10 @@ export function PedidoForm({
       if (incidenteResult === 'blocked') return;
       incidenteSaved = incidenteResult === 'saved';
 
+      if (!maySaveItemRemovals()) {
+        setSubmitError('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
+        return;
+      }
       const saved = await onSubmit(
         values,
         form.formState.dirtyFields as Readonly<Record<string, unknown>>,
@@ -556,6 +592,7 @@ export function PedidoForm({
         const rewritten = aplicarPlanoDeCopiaDeEndereco(values, preparation.enderecoCopyPlan);
         form.reset({
           ...current,
+          _itensFlat: current._itensFlat?.filter(linhaViraItem) ?? [],
           enderecoFiscalOuterRef: rewritten.enderecoFiscalOuterRef,
           freteInicial: rewritten.freteInicial as PedidoFormState['freteInicial'],
         });
@@ -921,13 +958,14 @@ export function PedidoForm({
           )}
 
           {visibleTabs.has('devolucao') && (
-            <Tabs.Panel value="devolucao" pt="md">
+            <Tabs.Panel value="devolucao" pt="md" keepMounted>
               {dadosGeraisLockNotice && (
                 <Alert color="yellow" icon={<IconLock size={16} />} mb="md">
                   {dadosGeraisLockNotice}
                 </Alert>
               )}
               <DevolucaoTab
+                savedRemovalRef={devolucaoSavedRemoval}
                 form={form}
                 db={db}
                 disabled={dadosGeraisDisabled}

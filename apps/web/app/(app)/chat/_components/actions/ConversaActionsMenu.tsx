@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useState } from 'react';
 import {
   ActionIcon,
@@ -83,6 +84,7 @@ export function ConversaActionsMenu({
   conversaId: string;
   conversa: Conversa;
 }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { user } = useAuth();
   const mlClient = useMercadoLivreClient();
   // Transferir / Incluir are gated on the usuario-read permission, matching
@@ -149,6 +151,7 @@ export function ConversaActionsMenu({
    * disagree with it.
    */
   async function runAcaoPergunta(acao: 'excluir' | 'bloquear'): Promise<void> {
+    if (acao === 'excluir' && !canDeleteNow()) return;
     if (!mlClient || !integracaoId) {
       notifications.show({
         color: 'red',
@@ -270,22 +273,24 @@ export function ConversaActionsMenu({
 
           {isPergunta && (
             <>
-              <Menu.Item
-                color="var(--mantine-color-red-text)"
-                leftSection={<IconTrash size={16} />}
-                onClick={() =>
-                  setConfirm({
-                    title: 'Excluir pergunta?',
-                    message:
-                      'A pergunta sai do anúncio para todos no Mercado Livre e não pode ser restaurada por aqui.',
-                    confirmLabel: 'Excluir',
-                    color: 'red',
-                    run: () => runAcaoPergunta('excluir'),
-                  })
-                }
-              >
-                Excluir pergunta
-              </Menu.Item>
+              {canDelete && (
+                <Menu.Item
+                  color="var(--mantine-color-red-text)"
+                  leftSection={<IconTrash size={16} />}
+                  onClick={() =>
+                    setConfirm({
+                      title: 'Excluir pergunta?',
+                      message:
+                        'A pergunta sai do anúncio para todos no Mercado Livre e não pode ser restaurada por aqui.',
+                      confirmLabel: 'Excluir',
+                      color: 'red',
+                      run: () => runAcaoPergunta('excluir'),
+                    })
+                  }
+                >
+                  Excluir pergunta
+                </Menu.Item>
+              )}
               <Menu.Item
                 color="var(--mantine-color-red-text)"
                 leftSection={<IconUserOff size={16} />}
@@ -331,7 +336,7 @@ export function ConversaActionsMenu({
 
       {/* Generic confirm dialog (entrar / encerrar / deixar). */}
       <Modal
-        opened={confirm !== null}
+        opened={confirm !== null && (confirm.confirmLabel !== 'Excluir' || canDelete)}
         onClose={() => !busy && setConfirm(null)}
         title={confirm?.title}
         size="sm"

@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { ActionIcon, Button, Group, Stack, Text } from '@mantine/core';
 import { IconArrowBackUp, IconTrash } from '@tabler/icons-react';
 import { DELETE_MARK, DecimalInput } from '@delfrance/ui';
@@ -68,9 +69,11 @@ export function FaixaTaxaFixaPesoEditor({
   disabled,
   scope,
 }: FaixaTaxaFixaPesoEditorProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const rows = toRows(value);
 
   const patchRow = (index: number, patch: Partial<FaixaRow>) => {
+    if (patch[DELETE_MARK] && !mayRemove(rows[index])) return;
     onChange(rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   };
 
@@ -159,7 +162,7 @@ export function FaixaTaxaFixaPesoEditor({
                   <IconArrowBackUp size={16} />
                 </ActionIcon>
               </Group>
-            ) : (
+            ) : canRemove(row) ? (
               <ActionIcon
                 type="button"
                 variant="subtle"
@@ -170,7 +173,7 @@ export function FaixaTaxaFixaPesoEditor({
               >
                 <IconTrash size={16} />
               </ActionIcon>
-            )}
+            ) : null}
           </Group>
         );
       })}
@@ -179,7 +182,7 @@ export function FaixaTaxaFixaPesoEditor({
           type="button"
           variant="subtle"
           size="compact-xs"
-          onClick={() => onChange([...rows, { ...EMPTY_ROW }])}
+          onClick={() => onChange([...rows, newRow(EMPTY_ROW)])}
           disabled={disabled}
         >
           Adicionar faixa de peso

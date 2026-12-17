@@ -1,12 +1,12 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useRef, useState } from 'react';
 import { Alert, Button, Group, Loader, Modal, Paper, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import { deleteDoc, getDocs, getDocsFromServer, type Firestore } from 'firebase/firestore';
-import { PERM } from '@delfrance/auth';
 import { ehFamiliaDeUm } from '@delfrance/schemas';
 
 import {
@@ -16,7 +16,6 @@ import {
   type DocVinculoAmazon,
   type VinculoAmazonDoProduto,
 } from '@/lib/amazon/vinculo';
-import { usePermission } from '@/lib/auth';
 import { prodAmazonCollection } from '@/lib/data/produtoMarketplaceSubcollections';
 import { useIntegracoes, type UseIntegracoesResult } from '@/lib/data/useIntegracoes';
 import { AbaDeCanal } from '../marketplace/AbaDeCanal';
@@ -244,7 +243,7 @@ function ListaDeVinculos({
   reler: () => Promise<unknown>;
 }) {
   // The rules' own bit for deleting a link doc.
-  const { allowed: podeDesvincular } = usePermission(PERM.produto.delete);
+  const { allowed: podeDesvincular, canDeleteNow } = useSavedDeletion();
   // Read here, not above, so a produto with no link costs no conta read.
   const integracoes = useIntegracoes(db);
   const [alvo, setAlvo] = useState<VinculoAmazonDoProduto | null>(null);
@@ -277,6 +276,7 @@ function ListaDeVinculos({
    * server read that rejects is what refuses the unlink while nothing was queued.
    */
   async function desvincular() {
+    if (!canDeleteNow()) return;
     if (emVoo.current || doCache || alvo === null || familia.tipo !== 'pronta') return;
     emVoo.current = true;
     setOcupado(true);
@@ -304,6 +304,7 @@ function ListaDeVinculos({
         );
         return;
       }
+      if (!canDeleteNow()) return;
       conferido = true;
       await deleteDoc(prodAmazonCollection.docRef(db, { produtoId: alvo.produtoId }, alvo.linkId));
       notifications.show({ color: 'green', message: `SKU «${alvo.sku}» desvinculado.` });
@@ -355,7 +356,12 @@ function ListaDeVinculos({
         ))}
       </Stack>
 
-      <Modal opened={alvo !== null} onClose={fechar} title="Desvincular SKU da Amazon" centered>
+      <Modal
+        opened={podeDesvincular && alvo !== null}
+        onClose={fechar}
+        title="Desvincular SKU da Amazon"
+        centered
+      >
         {alvo !== null && (
           // React events cross the portal: without this, a submit in here would
           // reach the produto's <form> and save the produto.

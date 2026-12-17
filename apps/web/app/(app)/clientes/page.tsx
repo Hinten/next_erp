@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
@@ -63,7 +64,7 @@ const FILTRO_TELEFONE = filtroCliente('telefone');
 
 export default function ClientesPage() {
   const db = getFirebaseFirestore();
-  const { allowed: canDelete } = usePermission(PERM.cliente.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { allowed: canReadOrders } = usePermission(PERM.pedido.read);
   // `enderecoInput` is the live text field; `enderecoTerm` is the committed
   // term (set on submit) that actually drives the search query.
@@ -146,6 +147,7 @@ export default function ClientesPage() {
         message: 'Clientes excluídos não podem ser restaurados. Confirmar exclusão?',
       },
       run: async (rows) => {
+        if (!canDeleteNow()) return;
         await Promise.all(rows.map((r) => deleteDoc(clienteCollection.docRef(db, {}, r.id))));
       },
     });

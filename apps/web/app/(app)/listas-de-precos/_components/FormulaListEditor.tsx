@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useState } from 'react';
 import {
   ActionIcon,
@@ -89,6 +90,7 @@ export function FormulaListEditor({
   errorTree,
   scope = '',
 }: FormulaListEditorProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const rows = toRows(value);
   // The row currently open in the "Testar Fórmula" dialog (F6, legacy
   // `_TestFormulaDialog`) — a frozen snapshot, not an index, so the dialog
@@ -96,6 +98,7 @@ export function FormulaListEditor({
   const [testingRow, setTestingRow] = useState<FormulaRow | null>(null);
 
   const patchRow = (index: number, patch: Partial<FormulaRow>) => {
+    if (patch[DELETE_MARK] && !mayRemove(rows[index])) return;
     onChange(rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   };
 
@@ -175,7 +178,7 @@ export function FormulaListEditor({
                       <IconArrowBackUp size={16} />
                     </ActionIcon>
                   </Group>
-                ) : (
+                ) : canRemove(row) ? (
                   <ActionIcon
                     type="button"
                     variant="subtle"
@@ -187,7 +190,7 @@ export function FormulaListEditor({
                   >
                     <IconTrash size={16} />
                   </ActionIcon>
-                )}
+                ) : null}
               </Group>
               <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
                 {COEFFICIENTS.map((c) => (
@@ -227,7 +230,7 @@ export function FormulaListEditor({
           type="button"
           variant="light"
           size="xs"
-          onClick={() => onChange([...rows, { ...EMPTY_ROW }])}
+          onClick={() => onChange([...rows, newRow(EMPTY_ROW)])}
           disabled={disabled}
         >
           {scope ? `Adicionar fórmula${scope}` : 'Adicionar fórmula'}

@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -330,7 +331,7 @@ test.describe.serial('Produto Mercado Livre tab e2e — status + publish action'
     await expect(card.getByText('Rascunho — ainda não publicado')).toHaveCount(2);
   });
 
-  test('removes a draft that was never published', async ({ page }) => {
+  superUserTest('removes a draft that was never published', async ({ page }) => {
     // The affordance "Novo anúncio" makes necessary: it is the first way to
     // create a link doc that is pure clutter, so there has to be a way back.
     await page.goto(`/produtos/${produtoId}/editar`);

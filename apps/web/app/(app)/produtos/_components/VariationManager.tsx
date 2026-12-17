@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -340,6 +341,7 @@ export function VariationManager({
   conversionRef,
   disabled,
 }: VariationManagerProps) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const uids = useMemo(() => value ?? [], [value]);
 
   // Persisted parent doc — fallback source for the parent fields.
@@ -933,6 +935,12 @@ export function VariationManager({
       : ((parent?.precos as PrecosMap) ?? null);
 
     const deleteTargets = reconciled.filter((r) => r.deleteMark && r.id);
+    const requireDeletionAccess = () => {
+      if (deleteTargets.length > 0 && !canDeleteNow()) {
+        throw flushAbort('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
+      }
+    };
+    requireDeletionAccess();
     const refsById = await findManyProdutoReferences(
       db,
       deleteTargets.map((r) => r.id!),
@@ -1096,6 +1104,7 @@ export function VariationManager({
     }
     setAbsorbedKeys(absorbed.size > 0 ? absorbed : EMPTY_KEYS);
     try {
+      requireDeletionAccess();
       await batch.commit();
     } finally {
       // Released on BOTH exits: a rejected batch is rolled back locally, so the
@@ -1537,7 +1546,10 @@ export function VariationManager({
       patchRow(row, { deleteMark: false }); // undo is always allowed
       return;
     }
-    if (await checkDeletable(row)) patchRow(row, { deleteMark: true });
+    if (row.id && !canDeleteNow()) return;
+    if (await checkDeletable(row)) {
+      if (!row.id || canDeleteNow()) patchRow(row, { deleteMark: true });
+    }
   }
 
   /**
@@ -1547,12 +1559,13 @@ export function VariationManager({
    * notification. Fail-closed: a lookup error marks nothing.
    */
   async function toggleDeleteAll() {
-    const target = !variationRows.every((r) => r.deleteMark);
+    const eligible = variationRows.filter((row) => !row.id || canDeleteNow());
+    const target = eligible.some((row) => !row.deleteMark);
     if (!target) {
       for (const row of variationRows) patchRow(row, { deleteMark: false });
       return;
     }
-    const pending = variationRows.filter((r) => !r.deleteMark);
+    const pending = eligible.filter((row) => !row.deleteMark);
     setChecking(new Set(pending.map((r) => r.key)));
     try {
       const refsById = await findManyProdutoReferences(
@@ -1561,7 +1574,8 @@ export function VariationManager({
       );
       const blocked = pending.filter((row) => row.id && hasReferences(refsById.get(row.id)!));
       for (const row of pending) {
-        if (!blocked.includes(row)) patchRow(row, { deleteMark: true });
+        if (!blocked.includes(row) && (!row.id || canDeleteNow()))
+          patchRow(row, { deleteMark: true });
       }
       if (blocked.length > 0) {
         notifications.show({
@@ -1721,7 +1735,11 @@ export function VariationManager({
                   pricesDiverge={priceDivergenceByKey.get(row.key) === true}
                   onNome={(nome) => patchRow(row, { nome })}
                   onSku={(sku) => patchRow(row, { sku })}
-                  onToggleDelete={() => void requestDelete(row)}
+                  onToggleDelete={
+                    row.deleteMark || !row.id || canDelete
+                      ? () => void requestDelete(row)
+                      : undefined
+                  }
                 />
               ))}
             </Stack>
@@ -1742,7 +1760,7 @@ export function VariationManager({
               Nova variante
             </Button>
           )}
-          {variationRows.length > 0 && (
+          {variationRows.some((row) => row.deleteMark || !row.id || canDelete) && (
             <Button
               variant="subtle"
               color="red"
@@ -1772,7 +1790,7 @@ interface SortableChildProps {
   pricesDiverge: boolean;
   onNome: (value: string) => void;
   onSku: (value: string) => void;
-  onToggleDelete: () => void;
+  onToggleDelete?: () => void;
 }
 
 function SortableChild({
@@ -1865,6 +1883,7 @@ function SortableChild({
           </ActionIcon>
         )}
         {!disabled &&
+          onToggleDelete &&
           (row.deleteMark ? (
             <ActionIcon
               variant="subtle"

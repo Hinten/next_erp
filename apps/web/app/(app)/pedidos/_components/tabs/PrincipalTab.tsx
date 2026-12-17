@@ -1,5 +1,7 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
+
 import { useMemo, useRef } from 'react';
 import {
   ActionIcon,
@@ -423,6 +425,10 @@ function ItemRow({
   // which the React Compiler flags as possibly-mutated).
   const produtoUid = form.watch(`_itensFlat.${index}.produtoUid`) ?? null;
   const marked = item?._delete ?? false;
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
+  const savedItem =
+    !!pedidoId &&
+    form.formState.defaultValues?._itensFlat?.some((row) => row?._rowId === item?._rowId);
   const preco = item?.precoDeVenda ?? 0;
   const desconto = item?.descontoUnitario ?? 0;
   const descontoError = desconto > preco ? 'Desconto maior que o preço' : undefined;
@@ -529,6 +535,7 @@ function ItemRow({
   }
 
   function toggleDelete() {
+    if (!marked && savedItem && !canDeleteNow()) return;
     form.setValue(`_itensFlat.${index}._delete`, !marked, { shouldDirty: true });
   }
 
@@ -680,18 +687,20 @@ function ItemRow({
       </Table.Td>
       <Table.Td align="right">{brl(itemSubtotal(item))}</Table.Td>
       <Table.Td>
-        <Tooltip label={marked ? 'Desfazer' : 'Remover'} withArrow>
-          <ActionIcon
-            type="button"
-            color={marked ? 'gray' : 'red'}
-            variant="subtle"
-            onClick={toggleDelete}
-            aria-label={marked ? 'Desfazer remoção' : 'Remover item'}
-            disabled={disabled}
-          >
-            {marked ? <IconArrowBackUp size={16} /> : <IconTrash size={16} />}
-          </ActionIcon>
-        </Tooltip>
+        {(marked || !savedItem || canDelete) && (
+          <Tooltip label={marked ? 'Desfazer' : 'Remover'} withArrow>
+            <ActionIcon
+              type="button"
+              color={marked ? 'gray' : 'red'}
+              variant="subtle"
+              onClick={toggleDelete}
+              aria-label={marked ? 'Desfazer remoção' : 'Remover item'}
+              disabled={disabled}
+            >
+              {marked ? <IconArrowBackUp size={16} /> : <IconTrash size={16} />}
+            </ActionIcon>
+          </Tooltip>
+        )}
       </Table.Td>
     </Table.Tr>
   );

@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
+
+import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from 'react';
 import {
   ActionIcon,
   Badge,
@@ -78,15 +80,39 @@ export interface DevolucaoTabProps {
   disabled?: boolean;
   /** Current pedido id — excluded from the origin picker (can't return itself). */
   pedidoId?: string;
+  savedRemovalRef?: RefObject<boolean>;
 }
 
-export function DevolucaoTab({ form, db, disabled, pedidoId }: DevolucaoTabProps) {
+export function DevolucaoTab({ form, db, disabled, pedidoId, savedRemovalRef }: DevolucaoTabProps) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { depositoId } = useIntegracaoPedido(db, form.watch('integracaoPedidoOuterRef'));
-  // Seed editable rows from the current form value. The tab remounts on every tab
-  // switch (Tabs `keepMounted={false}`), so this re-reads prior edits each time.
+  const savedReturns = form.formState.defaultValues?.itensDevolvidos;
+  const [baseline, setBaseline] = useState(savedReturns);
   const [rows, setRows] = useState<DevolucaoEditRow[]>(() =>
-    editRowsFromItensDevolvidos(form.getValues('itensDevolvidos')),
+    editRowsFromItensDevolvidos(form.getValues('itensDevolvidos')).map((row) => ({
+      ...row,
+      saved: !!pedidoId,
+    })),
   );
+  if (baseline !== savedReturns) {
+    setBaseline(savedReturns);
+    setRows(
+      editRowsFromItensDevolvidos(form.getValues('itensDevolvidos')).map((row) => ({
+        ...row,
+        saved: !!pedidoId,
+      })),
+    );
+  }
+  const hasPendingSavedRemoval = rows.some(
+    (row) => row.saved && (row._delete || row.quantidade <= 0),
+  );
+  useLayoutEffect(() => {
+    if (!savedRemovalRef) return;
+    savedRemovalRef.current = hasPendingSavedRemoval;
+    return () => {
+      savedRemovalRef.current = false;
+    };
+  }, [hasPendingSavedRemoval, savedRemovalRef]);
   const [originModalOpen, setOriginModalOpen] = useState(false);
 
   // `itensDevolvidos` (the form value) is the source of truth for save + totals.
@@ -103,10 +129,25 @@ export function DevolucaoTab({ form, db, disabled, pedidoId }: DevolucaoTabProps
   }, [rows, form]);
 
   function updateRow(rowId: string, patch: Partial<DevolucaoEditRow>) {
-    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (
+          r.rowId !== rowId ||
+          (r.saved && !canDeleteNow() && patch.quantidade !== undefined && patch.quantidade <= 0)
+        )
+          return r;
+        return { ...r, ...patch };
+      }),
+    );
   }
   function toggleDelete(rowId: string) {
-    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, _delete: !r._delete } : r)));
+    setRows((prev) =>
+      prev.map((r) =>
+        r.rowId === rowId && (r._delete || !r.saved || canDeleteNow())
+          ? { ...r, _delete: !r._delete }
+          : r,
+      ),
+    );
   }
 
   // The picker enforces eligibility + exclusion; just clone the chosen order. It
@@ -192,7 +233,9 @@ export function DevolucaoTab({ form, db, disabled, pedidoId }: DevolucaoTabProps
                       db={db}
                       disabled={disabled}
                       onUpdate={updateRow}
-                      onToggleDelete={toggleDelete}
+                      onToggleDelete={
+                        row._delete || !row.saved || canDelete ? toggleDelete : undefined
+                      }
                     />
                   ))}
                 </Table.Tbody>
@@ -235,7 +278,7 @@ function DevolucaoRowEditor({
   db: Firestore;
   disabled?: boolean;
   onUpdate: (rowId: string, patch: Partial<DevolucaoEditRow>) => void;
-  onToggleDelete: (rowId: string) => void;
+  onToggleDelete?: (rowId: string) => void;
 }) {
   const isAvulso = row.originId === NONE_KEY;
   const dimmed = row._delete ? { opacity: 0.45 } : undefined;
@@ -319,18 +362,20 @@ function DevolucaoRowEditor({
       </Table.Td>
       <Table.Td ta="right">{brl(rowSubtotal(row))}</Table.Td>
       <Table.Td>
-        <Tooltip label={row._delete ? 'Desfazer' : 'Remover'} withArrow>
-          <ActionIcon
-            type="button"
-            variant="subtle"
-            color={row._delete ? 'gray' : 'red'}
-            onClick={() => onToggleDelete(row.rowId)}
-            disabled={disabled}
-            aria-label={row._delete ? 'Desfazer remoção' : 'Remover item'}
-          >
-            {row._delete ? <IconArrowBackUp size={16} /> : <IconTrash size={16} />}
-          </ActionIcon>
-        </Tooltip>
+        {onToggleDelete && (
+          <Tooltip label={row._delete ? 'Desfazer' : 'Remover'} withArrow>
+            <ActionIcon
+              type="button"
+              variant="subtle"
+              color={row._delete ? 'gray' : 'red'}
+              onClick={() => onToggleDelete(row.rowId)}
+              disabled={disabled}
+              aria-label={row._delete ? 'Desfazer remoção' : 'Remover item'}
+            >
+              {row._delete ? <IconArrowBackUp size={16} /> : <IconTrash size={16} />}
+            </ActionIcon>
+          </Tooltip>
+        )}
       </Table.Td>
     </Table.Tr>
   );

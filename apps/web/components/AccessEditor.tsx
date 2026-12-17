@@ -1,4 +1,5 @@
 'use client';
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
@@ -13,6 +14,7 @@ import { UsuarioForm } from '@/app/(app)/configuracoes/usuarios/_components/Usua
 import { AccessOperationPanel, useAccessOperationMemory } from './AccessOperationPanel';
 
 export function AccessEditor({ id, cargo }: { id: string; cargo: boolean }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { user } = useAuth();
   const { claims } = useTenant();
   const su = useIsSuperUser();
@@ -52,7 +54,7 @@ export function AccessEditor({ id, cargo }: { id: string; cargo: boolean }) {
     if (!(err instanceof SyntaxError)) throw err;
   }
   async function submit(value: Cargo | Usuario | null) {
-    if (!user || !currentQuery.data) return;
+    if (!user || !currentQuery.data || (value === null && !canDeleteNow())) return;
     setError(null);
     const operation = commandId.current ?? crypto.randomUUID();
     commandId.current = operation;
@@ -107,7 +109,7 @@ export function AccessEditor({ id, cargo }: { id: string; cargo: boolean }) {
           onSubmit={submit}
         />
       )}
-      {cargo && cargoQuery.data && canWrite && (
+      {cargo && cargoQuery.data && canWrite && canDelete && (
         <Button
           color="red"
           variant="light"

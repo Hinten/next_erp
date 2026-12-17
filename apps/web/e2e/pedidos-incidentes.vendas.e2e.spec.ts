@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import { db } from '@delfrance/test-fixtures';
 import { cleanupPedidoFixtures, e2ePrefix, seedPedidoFixtures } from './_helpers/seed-data';
@@ -116,7 +117,7 @@ test.describe.serial('Pedidos e2e — Incidentes', () => {
       .toContain(motivo);
   });
 
-  test('records a resolução (tipo + despesa) on the incidente', async ({ page }) => {
+  superUserTest('records a resolução (tipo + despesa) on the incidente', async ({ page }) => {
     const motivo = `${prefix}-res`;
     await page.goto(`/pedidos/${pedidoId}/editar`);
     await expect(page.getByRole('tab', { name: 'Principal' })).toBeVisible({ timeout: 15_000 });

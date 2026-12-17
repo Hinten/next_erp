@@ -58,7 +58,7 @@ function wrap(node: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MantineTestProvider>{node}</MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion>{node}</MantineTestProvider>
     </QueryClientProvider>,
   );
 }

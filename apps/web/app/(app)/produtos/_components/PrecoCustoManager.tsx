@@ -1,5 +1,8 @@
 'use client';
 
+import { DELETE_MARK } from '@delfrance/ui';
+
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import { ActionIcon, Alert, Badge, Group, Stack, Text, Tooltip } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -80,6 +83,7 @@ export function PrecoCustoManager({
   disabled,
   aiMarks,
 }: PrecoCustoManagerProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const precos = useMemo(() => (value ?? {}) as Record<string, PrecoDraft>, [value]);
   const precosErrors = (errorTree ?? {}) as NonNullable<PrecosErrorTree>;
 
@@ -104,20 +108,23 @@ export function PrecoCustoManager({
   // button to stage a removal.
   function setPreco(listaId: string, valor: number | null) {
     const next = { ...precos };
-    next[listaId] = { ...next[listaId], valor: valor ?? undefined };
+    const previous = next[listaId];
+    next[listaId] = previous
+      ? { ...previous, valor: valor ?? undefined }
+      : newRow({ valor: valor ?? undefined });
     onChange(next);
   }
 
   function toggleDelete(listaId: string) {
     const entry = precos[listaId];
-    if (!entry) return;
+    if (!entry || (!entry._delete && !mayRemove(entry))) return;
     const next = { ...precos };
     if (entry._delete) {
-      const { _delete, ...rest } = entry;
+      const { _delete, [DELETE_MARK]: _mark, ...rest } = entry;
       void _delete;
       next[listaId] = rest;
     } else {
-      next[listaId] = { ...entry, _delete: true };
+      next[listaId] = { ...entry, _delete: true, [DELETE_MARK]: true };
     }
     onChange(next);
   }
@@ -271,7 +278,7 @@ export function PrecoCustoManager({
                 label={lista.data.nome}
               />
             )}
-            {!disabled && entry !== undefined && (
+            {!disabled && entry !== undefined && (marked || canRemove(entry)) && (
               <Tooltip label={marked ? 'Desfazer remoção' : 'Remover preço desta lista'}>
                 <ActionIcon
                   variant="subtle"

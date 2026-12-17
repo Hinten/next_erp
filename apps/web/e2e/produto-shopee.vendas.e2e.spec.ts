@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   ACAO_STATUS_ANUNCIO,
@@ -1678,58 +1679,59 @@ test.describe.serial('Produto Shopee tab e2e — listing state, actions and the 
     expect(stubs.semStub, 'Shopee routes this spec does not stub').toEqual([]);
   });
 
-  test('discards a draft after a confirmation, sending every stored field as its baseline', async ({
-    page,
-  }) => {
-    const stubs = await instalarStubsShopee(page, links.kitRemovido);
-    await page.goto(`/produtos/${produtoId}/editar`);
-    const painel = await abrirConta(page, conta);
+  superUserTest(
+    'discards a draft after a confirmation, sending every stored field as its baseline',
+    async ({ page }) => {
+      const stubs = await instalarStubsShopee(page, links.kitRemovido);
+      await page.goto(`/produtos/${produtoId}/editar`);
+      const painel = await abrirConta(page, conta);
 
-    const editor = painel.getByTestId(`${RAIZ_DO_RASCUNHO}${links.rascunho}`);
-    const descartar = editor.getByRole('button', { name: 'Descartar', exact: true });
-    await descartar.click({ timeout: 30_000 });
-    const dialogo = page.getByRole('dialog').filter({ hasText: FRASE_CONFIRMAR_DESCARTE });
-    await expect(dialogo).toBeVisible();
-    // A cancel sends nothing.
-    await dialogo.getByRole('button', { name: 'Cancelar' }).click();
-    await expect(dialogo).toHaveCount(0);
-    expect(escritas(stubs)).toEqual([]);
+      const editor = painel.getByTestId(`${RAIZ_DO_RASCUNHO}${links.rascunho}`);
+      const descartar = editor.getByRole('button', { name: 'Descartar', exact: true });
+      await descartar.click({ timeout: 30_000 });
+      const dialogo = page.getByRole('dialog').filter({ hasText: FRASE_CONFIRMAR_DESCARTE });
+      await expect(dialogo).toBeVisible();
+      // A cancel sends nothing.
+      await dialogo.getByRole('button', { name: 'Cancelar' }).click();
+      await expect(dialogo).toHaveCount(0);
+      expect(escritas(stubs)).toEqual([]);
 
-    await descartar.click();
-    await expect(dialogo).toBeVisible();
-    // Nothing leaves the browser before the operator confirms.
-    expect(escritas(stubs)).toEqual([]);
-    await dialogo.getByRole('button', { name: /^Descartar/ }).click();
+      await descartar.click();
+      await expect(dialogo).toBeVisible();
+      // Nothing leaves the browser before the operator confirms.
+      expect(escritas(stubs)).toEqual([]);
+      await dialogo.getByRole('button', { name: /^Descartar/ }).click();
 
-    // ALL SIX stored fields, as stored — `null` included — so a draft whose
-    // channels were chosen meanwhile is refused instead of deleted unseen; and
-    // no Seller-Centre attestation for a draft with no uncertain create.
-    await expect
-      .poll(() => escritas(stubs), { timeout: 30_000 })
-      .toEqual([
-        {
-          metodo: 'POST',
-          rota: 'rascunho/descartar',
-          corpo: {
-            integracaoId: conta,
-            produtoId,
-            linkDocId: links.rascunho,
-            base: {
-              item_name: tituloGuardado,
-              description: null,
-              category_id: null,
-              marca: null,
-              attributes: null,
-              logistic_info: null,
+      // ALL SIX stored fields, as stored — `null` included — so a draft whose
+      // channels were chosen meanwhile is refused instead of deleted unseen; and
+      // no Seller-Centre attestation for a draft with no uncertain create.
+      await expect
+        .poll(() => escritas(stubs), { timeout: 30_000 })
+        .toEqual([
+          {
+            metodo: 'POST',
+            rota: 'rascunho/descartar',
+            corpo: {
+              integracaoId: conta,
+              produtoId,
+              linkDocId: links.rascunho,
+              base: {
+                item_name: tituloGuardado,
+                description: null,
+                category_id: null,
+                marca: null,
+                attributes: null,
+                logistic_info: null,
+              },
             },
           },
-        },
-      ]);
-    await expect(page.getByText(TOAST_RASCUNHO_DESCARTADO, { exact: true })).toBeVisible({
-      timeout: 30_000,
-    });
-    expect(stubs.semStub, 'Shopee routes this spec does not stub').toEqual([]);
-  });
+        ]);
+      await expect(page.getByText(TOAST_RASCUNHO_DESCARTADO, { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      expect(stubs.semStub, 'Shopee routes this spec does not stub').toEqual([]);
+    },
+  );
 
   test('opens a new draft on a conta holding only a removed listing and writes it only on Salvar rascunho', async ({
     page,

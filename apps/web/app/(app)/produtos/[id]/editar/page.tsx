@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -153,7 +154,7 @@ export default function EditarProdutoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const storage = getFirebaseStorage();
   // Client adapter for the framework-agnostic produto use-cases (kit-status
@@ -796,6 +797,7 @@ export default function EditarProdutoPage() {
   // error — e.g. a FirebaseError from the batch — propagates to ObjectView's
   // alert). Subcollection orphans are swept server-side (#136).
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     if (paiId) return;
     try {
       await deleteProdutoCascade(port, id);
@@ -963,6 +965,12 @@ export default function EditarProdutoPage() {
             impostos: (values.impostos as ImpostoProduto[] | null) ?? null,
           }),
         ];
+        if (!canDeleteNow() && variationRows.some((row) => row.id !== null && row.deleteMark)) {
+          issues.push({
+            path: '',
+            message: 'Desfaça as exclusões pendentes para salvar sem acesso de Super user.',
+          });
+        }
         // Guard the #298 race: a child whose parent doc hasn't loaded yet would
         // see `parentIsKit = false` and slip past the child-edit guard. Block
         // the save until the parent snapshot resolves.

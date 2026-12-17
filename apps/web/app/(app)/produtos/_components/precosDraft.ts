@@ -1,3 +1,4 @@
+import { DELETE_MARK, DRAFT_ROW } from '@delfrance/ui';
 import type { PrecosMap } from '@delfrance/schemas';
 
 /**
@@ -8,6 +9,8 @@ import type { PrecosMap } from '@delfrance/schemas';
 export interface PrecoDraft {
   valor?: number;
   _delete?: boolean;
+  [DELETE_MARK]?: boolean;
+  [DRAFT_ROW]?: boolean;
 }
 
 /**
@@ -19,7 +22,7 @@ export function stripPrecosForSave(value: unknown): Record<string, { valor: numb
   const out: Record<string, { valor: number }> = {};
   for (const [listaId, entry] of Object.entries(map)) {
     if (entry?._delete) continue;
-    const { _delete, ...rest } = entry ?? {};
+    const { _delete, [DELETE_MARK]: _mark, [DRAFT_ROW]: _draft, ...rest } = entry ?? {};
     void _delete;
     out[listaId] = rest as { valor: number };
   }

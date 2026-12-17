@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Page } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -168,15 +169,18 @@ test.describe.serial('Produtos preço/custo e2e — Preço e custo tab', () => {
     expect(await precosDaSuite(parentId)).toEqual({ [varejoId]: { valor: 25 } });
   });
 
-  test('removes a price only via the trash button (staged), applied on save', async ({ page }) => {
-    await openPrecoTab(page);
-    await page.getByRole('button', { name: `Remover preço ${varejoNome}` }).click();
-    await clickSave(page, 'Salvar alterações');
-    // "No price under any of THIS run's listas" is what the staged removal
-    // means here. The raw `precos: null` wire shape is NOT assertable on
-    // shared staging (a foreign `-recalc-` key alone makes the field
-    // non-null); `produto-revert.emulator.e2e.spec.ts` pins it on the
-    // emulator lane's isolated backend instead.
-    await expect.poll(() => precosDaSuite(parentId), { timeout: 15_000 }).toEqual({});
-  });
+  superUserTest(
+    'removes a price only via the trash button (staged), applied on save',
+    async ({ page }) => {
+      await openPrecoTab(page);
+      await page.getByRole('button', { name: `Remover preço ${varejoNome}` }).click();
+      await clickSave(page, 'Salvar alterações');
+      // "No price under any of THIS run's listas" is what the staged removal
+      // means here. The raw `precos: null` wire shape is NOT assertable on
+      // shared staging (a foreign `-recalc-` key alone makes the field
+      // non-null); `produto-revert.emulator.e2e.spec.ts` pins it on the
+      // emulator lane's isolated backend instead.
+      await expect.poll(() => precosDaSuite(parentId), { timeout: 15_000 }).toEqual({});
+    },
+  );
 });

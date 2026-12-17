@@ -126,6 +126,7 @@ export function FiscalTab({ form, db, disabled }: FiscalTabProps) {
         titulo="NF-e referenciadas"
         vazio="Nenhuma chave de acesso referenciada."
         value={chNFeList}
+        savedCount={form.formState.defaultValues?.chNFeReferenciadas?.length}
         onChange={updateChNFe}
         // ⚠️ The SHARED constant, so this agrees with the save-blocking
         // page-model check by construction. It stopped agreeing the moment
@@ -150,6 +151,7 @@ export function FiscalTab({ form, db, disabled }: FiscalTabProps) {
         descricao="Notas de débito de pagamento antecipado cujas parcelas esta nota abate (Reforma Tributária, gPagAntecipado). Só são emitidas com a Reforma Tributária ativa na filial."
         vazio="Nenhuma NF-e de pagamento antecipado."
         value={antecipadoList}
+        savedCount={form.formState.defaultValues?.chNFePagamentoAntecipado?.length}
         onChange={updateAntecipado}
         // The page model's own rule (BC02): an NF-e modelo 55 with a valid DV.
         validar={(c) =>

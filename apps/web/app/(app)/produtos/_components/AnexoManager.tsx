@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import { ActionIcon, Alert, Badge, Group, Loader, Paper, Stack, Text } from '@mantine/core';
 import { Dropzone, type FileWithPath } from '@mantine/dropzone';
@@ -96,6 +97,7 @@ export function AnexoManager({
   onChange,
   disabled,
 }: AnexoManagerProps) {
+  const { mayRemove, newRow } = useEditorDeletion();
   const anexos = useMemo<EditableAnexo[]>(() => value ?? [], [value]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -148,7 +150,7 @@ export function AnexoManager({
         added.push(anexo);
       }
       if (added.length > 0) {
-        onChange([...anexos, ...added]);
+        onChange([...anexos, ...added.map(newRow)]);
         notifications.show({ color: 'green', message: `${added.length} anexo(s) enviado(s).` });
       } else {
         notifications.show({ color: 'gray', message: 'Anexo(s) já adicionado(s).' });
@@ -170,6 +172,8 @@ export function AnexoManager({
   // Staged deletion: mark the anexo (kept visible with undo) instead of removing
   // it; ObjectView strips marked items on save via prepareForSave.
   function toggleDelete(index: number) {
+    const row = anexos[index];
+    if (!row || (!row[DELETE_MARK] && !mayRemove(row))) return;
     onChange(anexos.map((a, i) => (i === index ? { ...a, [DELETE_MARK]: !a[DELETE_MARK] } : a)));
   }
 
@@ -246,6 +250,7 @@ function SortableAnexo({
   disabled,
   onToggleDelete,
 }: SortableAnexoProps) {
+  const { canRemove } = useEditorDeletion();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortableId,
     disabled,
@@ -332,7 +337,7 @@ function SortableAnexo({
               >
                 <IconArrowBackUp size={16} />
               </ActionIcon>
-            ) : (
+            ) : canRemove(anexo) ? (
               <ActionIcon
                 variant="subtle"
                 color="red"
@@ -342,7 +347,7 @@ function SortableAnexo({
               >
                 <IconTrash size={16} />
               </ActionIcon>
-            ))}
+            ) : null)}
         </Group>
       </Group>
     </Paper>

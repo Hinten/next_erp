@@ -1,5 +1,8 @@
 import { MantineProvider } from '@mantine/core';
 import type { ReactElement, ReactNode } from 'react';
+import { SavedDeletionContext } from '@/lib/auth/savedDeletion';
+
+const superUserDeletion = { allowed: true, canDeleteNow: () => true };
 
 /**
  * The Mantine provider every component test in this app renders through.
@@ -20,6 +23,22 @@ import type { ReactElement, ReactNode } from 'react';
  * transition duration to 0. What `env="test"` buys is rendering overlays inline
  * instead of through a portal, and skipping the transition markup.
  */
-export function MantineTestProvider({ children }: { children: ReactNode }): ReactElement {
-  return <MantineProvider env="test">{children}</MantineProvider>;
+export function MantineTestProvider({
+  children,
+  allowSavedDeletion = false,
+}: {
+  children: ReactNode;
+  allowSavedDeletion?: boolean;
+}): ReactElement {
+  return (
+    <MantineProvider env="test">
+      {allowSavedDeletion ? (
+        <SavedDeletionContext.Provider value={superUserDeletion}>
+          {children}
+        </SavedDeletionContext.Provider>
+      ) : (
+        children
+      )}
+    </MantineProvider>
+  );
 }

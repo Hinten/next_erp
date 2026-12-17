@@ -1,5 +1,7 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
+
 import type { ReactNode } from 'react';
 import { ActionIcon, Button, Group, Stack, Text, TextInput } from '@mantine/core';
 
@@ -9,6 +11,7 @@ export interface ChaveListEditorProps {
   /** Shown when the list is empty. */
   vazio: string;
   value: readonly string[];
+  savedCount?: number;
   /** Receives the whole new list; the caller decides how an empty one is stored. */
   onChange: (next: string[]) => void;
   /** The error for one non-empty chave, or undefined when it is fine. */
@@ -35,6 +38,7 @@ export function ChaveListEditor({
   descricao,
   vazio,
   value,
+  savedCount = 0,
   onChange,
   validar,
   labelPrimeiro,
@@ -43,6 +47,7 @@ export function ChaveListEditor({
   erro,
   disabled,
 }: ChaveListEditorProps) {
+  const { allowed, canDeleteNow } = useSavedDeletion();
   return (
     <Stack gap="xs">
       <Group justify="space-between" align="center">
@@ -83,16 +88,21 @@ export function ChaveListEditor({
             error={atual ? validar(atual) : undefined}
             readOnly={disabled}
           />
-          <ActionIcon
-            type="button"
-            color="red"
-            variant="subtle"
-            onClick={() => onChange(value.filter((_, i) => i !== index))}
-            aria-label={rotuloRemover}
-            disabled={disabled}
-          >
-            ✕
-          </ActionIcon>
+          {(index >= savedCount || allowed) && (
+            <ActionIcon
+              type="button"
+              color="red"
+              variant="subtle"
+              onClick={() => {
+                if (index >= savedCount || canDeleteNow())
+                  onChange(value.filter((_, i) => i !== index));
+              }}
+              aria-label={rotuloRemover}
+              disabled={disabled}
+            >
+              ✕
+            </ActionIcon>
+          )}
         </Group>
       ))}
       {erro && (

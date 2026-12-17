@@ -65,6 +65,7 @@ export function ActionSidePanel<T>({
   extra,
 }: ActionSidePanelProps<T>) {
   const { trigger, confirmModal } = useActionRunner({
+    actions,
     selectedRows,
     visibleRows,
     onActionComplete,
