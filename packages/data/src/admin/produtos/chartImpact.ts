@@ -1,4 +1,4 @@
-import { FieldPath, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import type { FieldPath, Firestore, Transaction } from 'firebase-admin/firestore';
 import { toOuterRef } from '@delfrance/schemas';
 import { produtoCollection, produtoMercadoLivreLinkCollection } from '../collections';
 import { contaRefForms } from './integracoesComProduto';
@@ -9,6 +9,7 @@ export async function readChartImpact(
   ctx: { db: Firestore; tx: Transaction },
   tabMediId: string,
   integracaoId: string,
+  documentId: FieldPath,
 ) {
   const path = 'tabMedi/' + tabMediId;
   const impacto = [];
@@ -17,7 +18,7 @@ export async function readChartImpact(
     produtoCollection
       .ref(ctx.db, {})
       .where('tabelaDeMedidasModaUid', 'in', [path, toOuterRef(path)])
-      .orderBy(FieldPath.documentId())
+      .orderBy(documentId)
       .select('nome')
       .limit(21),
   );

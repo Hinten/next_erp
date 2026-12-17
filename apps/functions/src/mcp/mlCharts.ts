@@ -214,7 +214,7 @@ async function proposal(ctx: ToolContext, r: Edit): Promise<ToolResult> {
   if (origin && (!before || before.exclusaoSolicitadaEm != null))
     throw new McpError('Guia inexistente ou em exclusão.');
   const { impacto, incompleto } = origin
-    ? await impact(ctx, origin.tabMediId, integracaoId)
+    ? await impact(ctx, origin.tabMediId, integracaoId, FieldPath.documentId())
     : { impacto: [], incompleto: false };
   const shared = incompleto || impacto.length > 1 || impacto.some((p) => p.anuncios.length > 1);
   const copy =
@@ -325,7 +325,12 @@ async function prepareSend(ctx: ToolContext, r: z.infer<typeof prepare>): Promis
     blocked,
     confirmations: progress,
   } = validation(chart, remote, variantes, grupoId);
-  const { impacto, incompleto } = await impact(ctx, tabMediId, integracaoId);
+  const { impacto, incompleto } = await impact(
+    ctx,
+    tabMediId,
+    integracaoId,
+    FieldPath.documentId(),
+  );
   if (incompleto) blocked.push(unsafe);
   const confirmations = ['Revisei todas as linhas e autorizo o envio desta guia ao Mercado Livre.'];
   confirmations.push(...progress);
@@ -555,7 +560,7 @@ export const chartTools: Record<string, Tool> = {
             codigo: tabela.codigo,
             descricao: tabela.descricao,
             guias: charts,
-            ...(await impact(ctx, tabMediId, integracaoId)),
+            ...(await impact(ctx, tabMediId, integracaoId, FieldPath.documentId())),
           },
         };
       }

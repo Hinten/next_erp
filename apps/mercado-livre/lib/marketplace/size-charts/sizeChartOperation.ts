@@ -150,7 +150,12 @@ export async function acquireOperation(
         !isDeepStrictEqual(record.send, expected)
       )
         throw chartConflict();
-      const current = await readChartImpact({ db: ctx.db, tx }, ctx.tabMediId, ctx.integracaoId);
+      const current = await readChartImpact(
+        { db: ctx.db, tx },
+        ctx.tabMediId,
+        ctx.integracaoId,
+        FieldPath.documentId(),
+      );
       if (current.incompleto || !isDeepStrictEqual(record.preview.impacto, current.impacto))
         throw chartConflict();
     }
