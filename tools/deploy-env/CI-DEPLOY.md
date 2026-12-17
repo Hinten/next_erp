@@ -117,8 +117,9 @@ gcloud iam service-accounts add-iam-policy-binding github-functions-deployer@<pr
 
 ### 2. Google Cloud: what the deployer may do
 
-A starting set, no Owner or Editor. The dry run in the rollout below proves it,
-and a missing permission fails with a 403 that names it.
+A starting set, no Owner or Editor. The dry run in the rollout below proves it.
+A missing permission usually fails with a message that names it; the exception
+is the Storage bucket lookup, described under the rules setup below.
 
 ```powershell
 foreach ($role in 'roles/cloudfunctions.developer','roles/run.admin','roles/cloudtasks.admin','roles/cloudscheduler.admin','roles/serviceusage.serviceUsageConsumer') { gcloud projects add-iam-policy-binding <project-id> --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --role=$role --condition=None --account=<admin> }
@@ -133,11 +134,29 @@ gcloud projects add-iam-policy-binding <project-id> --member="serviceAccount:git
 ```
 
 Every codebase runs as the default compute service account, so the deployer may
-act as that one only:
+act as that one:
 
 ```powershell
 gcloud iam service-accounts add-iam-policy-binding <project-number>-compute@developer.gserviceaccount.com --role=roles/iam.serviceAccountUser --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --project=<project-id> --account=<admin>
 ```
+
+No function runs as the App Engine default service account, but the deployer
+must be able to act as it too. Before every functions deploy, firebase-tools
+checks `iam.serviceAccounts.actAs` on `<project-id>@appspot.gserviceaccount.com`
+and refuses with `Missing permissions required for functions deploy` without it.
+The first production dry run failed on exactly that. If the project has no such
+account, skip this command.
+
+```powershell
+gcloud iam service-accounts add-iam-policy-binding <project-id>@appspot.gserviceaccount.com --role=roles/iam.serviceAccountUser --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --project=<project-id> --account=<admin>
+```
+
+Check what these two accounts may do before you grant this. Google gives default
+service accounts `roles/editor` unless an organisation policy blocks it. When
+they have it, whoever deploys code that runs as either one acts as an Editor,
+and that, not the role list above, is the deployer's real reach. The second grant
+widens nothing the first did not. Giving each codebase its own narrower runtime
+account is what would shrink it.
 
 What it deliberately cannot do: change project IAM
 (`resourcemanager.projects.setIamPolicy`) or read a secret's value
@@ -298,12 +317,22 @@ nothing about the targets it skipped.
    foreach ($role in 'roles/firebaserules.admin','roles/datastore.indexAdmin','roles/firebasestorage.viewer') { gcloud projects add-iam-policy-binding <project-id> --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --role=$role --condition=None --account=<admin> }
    ```
 
-3. Let it read the database's metadata: the preflight reads its edition, and
-   `firebase firestore:databases:get` checks for `datastore.databases.get`
-   first. This reads no documents.
+3. Let it read two kinds of metadata. Neither permission reads a document or a
+   file:
+   - **The database.** The preflight reads its edition, and
+     `firebase firestore:databases:get` checks for `datastore.databases.get`
+     first.
+   - **The Storage bucket** (`storage.buckets.get`). firebase-tools finds the
+     default bucket through the Firebase Storage API. For a caller that cannot
+     read the bucket, that API answers 404, which firebase-tools prints as
+     `Firebase Storage has not been set up on project …`. Storage is set up; the
+     deployer just cannot see the bucket. `firebasestorage.defaultBucket.get`
+     from `roles/firebasestorage.viewer` is not enough on its own: the first
+     production dry run failed with it, and passed once this permission was
+     added.
 
    ```powershell
-   gcloud iam roles update functionsCiDeployer --project=<project-id> --add-permissions="datastore.databases.get,datastore.databases.getMetadata" --account=<admin>
+   gcloud iam roles update functionsCiDeployer --project=<project-id> --add-permissions="datastore.databases.get,datastore.databases.getMetadata,storage.buckets.get" --account=<admin>
    ```
 
 4. Add the environment variable `DEPLOY_RULES_AUTO` = `false`. No new secrets.
