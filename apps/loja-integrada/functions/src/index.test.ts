@@ -1334,9 +1334,13 @@ describe('every trigger of the codebase', () => {
   });
 
   it('declares NO secret anywhere — the token lives per conta in Firestore, and the conta trigger never calls the platform', () => {
-    // A declared secret missing from Secret Manager fails the whole deploy.
+    // A declared secret missing from Secret Manager fails the whole deploy. Read off the
+    // SERIALISED manifest, what the CLI receives: since firebase-functions 7.4.1 an omitted
+    // `secrets` is the `RESET_VALUE` sentinel (JSON `null`), and the deploy CLEARS any
+    // binding the function still had.
     for (const [nome, fn] of Object.entries(TODOS)) {
-      expect(endpointOf(fn).secretEnvironmentVariables ?? [], nome).toEqual([]);
+      const manifesto = JSON.parse(JSON.stringify(endpointOf(fn)));
+      expect(manifesto.secretEnvironmentVariables ?? [], nome).toEqual([]);
     }
   });
 
