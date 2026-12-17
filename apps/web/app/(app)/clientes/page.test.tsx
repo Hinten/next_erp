@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { PERM } from '@delfrance/auth';
 import type { Cliente } from '@delfrance/schemas';
@@ -7,13 +7,19 @@ import type { ActionConfig } from '@delfrance/ui';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import ClientesPage from './page';
 
-const state = vi.hoisted(() => ({ permissions: 0n, actions: [] as ActionConfig<Cliente>[] }));
+const state = vi.hoisted(() => ({
+  term: '',
+  permissions: 0n,
+  actions: [] as ActionConfig<Cliente>[],
+}));
 
 vi.mock('@/lib/auth', () => ({
   usePermission: (bit: bigint) => ({ allowed: (state.permissions & bit) === bit }),
 }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
-vi.mock('@/lib/list/useSearchTermParam', () => ({ useSearchTermParam: () => ['', vi.fn()] }));
+vi.mock('@/lib/list/useSearchTermParam', () => ({
+  useSearchTermParam: () => [state.term, vi.fn()],
+}));
 vi.mock('@delfrance/ui', () => ({
   TableView: ({ actions }: { actions: ActionConfig<Cliente>[] }) => {
     state.actions = actions;
@@ -39,3 +45,19 @@ it.each([
     expect(state.actions.map((action) => action.label)).toEqual(labels);
   },
 );
+
+it('blocks restored tracking queries without order access', () => {
+  state.permissions = 0n;
+  state.term = 'Rastreio:RET-123';
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MantineTestProvider>
+        <ClientesPage />
+      </MantineTestProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText(/permissão para ler pedidos/)).toBeTruthy();
+  expect(screen.getByDisplayValue('Rastreio')).toBeTruthy();
+  expect(screen.getByDisplayValue('RET-123')).toBeTruthy();
+  state.term = '';
+});

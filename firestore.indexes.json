@@ -2597,6 +2597,36 @@
       ]
     },
     {
+      "collectionGroup": "pedidos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "freteInicial.codRastreio",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "resolucao.frete.codRastreio",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "resolucao.frete.codigoDevolucao",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "incidentes",
       "queryScope": "COLLECTION_GROUP",
       "fields": [

@@ -72,3 +72,23 @@ describe('/pedidos number search index', () => {
     );
   });
 });
+
+it.each([
+  ['pedidos', 'freteInicial.codRastreio'],
+  ['pedidos', 'numero'],
+  ['clientes', 'cpf_cnpj'],
+  ['clientes', 'email'],
+  ['incidentes', 'resolucao.frete.codRastreio'],
+  ['incidentes', 'resolucao.frete.codigoDevolucao'],
+])(
+  'supports customer lookup by %s.%s without an ehSaida constraint',
+  (collectionGroup, fieldPath) => {
+    expect(indexes).toContainEqual(
+      expect.objectContaining({
+        collectionGroup,
+        queryScope: collectionGroup === 'incidentes' ? 'COLLECTION_GROUP' : 'COLLECTION',
+        fields: [expect.objectContaining({ fieldPath })],
+      }),
+    );
+  },
+);
