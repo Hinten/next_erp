@@ -35,9 +35,22 @@ describe('operacaoSchema', () => {
       movimentaEstoque: true,
       movimentaIndisponivelEstoque: true,
       ehFiscal: true,
+      auditarDevolucaoMarketplace: false,
       indPres: '2',
       indIntermed: '1',
     });
+  });
+
+  it('reads a legacy operação without the audit key as opt-out, and keeps an explicit opt-in', () => {
+    // Every operação stored before the switch existed has no key at all.
+    expect(operacaoSchema.parse(MINIMAL).auditarDevolucaoMarketplace).toBe(false);
+    expect(
+      operacaoSchema.parse({ ...MINIMAL, auditarDevolucaoMarketplace: true })
+        .auditarDevolucaoMarketplace,
+    ).toBe(true);
+    expect(
+      operacaoSchema.safeParse({ ...MINIMAL, auditarDevolucaoMarketplace: 'sim' }).success,
+    ).toBe(false);
   });
 
   it('rejects empty nome', () => {
