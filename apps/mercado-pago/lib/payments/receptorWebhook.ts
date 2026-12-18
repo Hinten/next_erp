@@ -19,7 +19,16 @@
  * whenever `MERCADO_PAGO_WEBHOOK_SECRET` is set, and rejects (401) only under
  * `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1`.
  *
- * Flow: verify → parse → ENQUEUE the lean payload onto the
+ * Unsigned feed (2026-12-17): since enforcement went on, MP's own sender
+ * (`go-loco/restful`) also posts `{ resource, topic }` bodies with no
+ * `x-signature` and no `x-request-id` — the legacy feed shape, whose source the
+ * panel does not show. `formatoNotificacao` classifies the body BEFORE the
+ * signature verdict, and a `feed` body is acked 200 and NEVER enqueued (enforced
+ * or not): a 401 loop risks MP disabling the webhook, and the ack grants nothing.
+ * One `[mercado-pago/webhook] feed` line identifies it — the topic whitelisted and
+ * the resource reduced to its path shape, never an id.
+ *
+ * Flow: classify → verify → parse → ENQUEUE the lean payload onto the
  * `processMercadoPagoNotification` queue → ack 200 fast. The happy path writes NO
  * Firestore document. An enqueue failure falls back to persisting the
  * notification as `failed` for the reprocess sweep (never a 5xx: MP may disable
@@ -59,6 +68,68 @@ export type RespostaWebhook =
 const RECEBIDO: RespostaWebhook = { status: 200, body: { received: true } };
 
 /**
+ * The body's shape, decided from the body ALONE (never the query, never a header):
+ *
+ * - `webhook` — what `parseNotificationBody` accepts from the body: `type`/`topic`
+ *   plus `data.id`. Wins over `feed`, so a body carrying `resource` AND `data.id`
+ *   is a `webhook` and still meets the signature gate;
+ * - `feed` — `resource` and `topic` (non-empty strings) with NO `data` key;
+ * - `desconhecido` — anything else, including a non-object.
+ *
+ * Only `feed` changes the flow; `webhook` and `desconhecido` take the same path.
+ */
+export type FormatoNotificacao = 'webhook' | 'feed' | 'desconhecido';
+
+export function formatoNotificacao(raw: unknown): FormatoNotificacao {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return 'desconhecido';
+  // Same parser the enqueue path uses, with an EMPTY query: the classification is
+  // of the body, so a `?data.id=` cannot turn a feed body into a webhook.
+  if (parseNotificationBody(raw, new URLSearchParams()) !== null) return 'webhook';
+  const o = raw as Record<string, unknown>;
+  const ehTexto = (v: unknown) => typeof v === 'string' && v.length > 0;
+  if (ehTexto(o.resource) && ehTexto(o.topic) && !('data' in o)) return 'feed';
+  return 'desconhecido';
+}
+
+/** The feed topics logged verbatim; any other value is logged as `outro`. */
+const TOPICOS_FEED = new Set(['payment', 'merchant_order', 'chargebacks']);
+
+/** `topic` reduced to the whitelist — the body is unauthenticated input. */
+export function topicoFeed(topic: unknown): string {
+  return typeof topic === 'string' && TOPICOS_FEED.has(topic) ? topic : 'outro';
+}
+
+/** A segment kept as-is: a plain lowercase word, or an API version (`v1`). */
+const SEGMENTO_LITERAL = /^(?:[a-z][a-z_-]{0,39}|v\d{1,2})$/;
+const MAX_SEGMENTOS = 8;
+
+/**
+ * The PATH SHAPE of a feed `resource` — `https://api.mercadopago.com/v1/payments/123`
+ * → `/v1/payments/:id`. Scheme, host, query and fragment are dropped; every
+ * segment that is not a plain word or a version becomes `:id`, so no id (numeric,
+ * alphanumeric or UUID) ever reaches the log. Bounded to {@link MAX_SEGMENTOS}.
+ */
+export function formaDoRecurso(resource: string): string {
+  const caminho = resource.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '').split(/[?#]/, 1)[0]!;
+  const segmentos = caminho.split('/').filter((s) => s.length > 0);
+  const forma = segmentos
+    .slice(0, MAX_SEGMENTOS)
+    .map((s) => (SEGMENTO_LITERAL.test(s) ? s : ':id'));
+  if (segmentos.length > MAX_SEGMENTOS) forma.push('…');
+  return `/${forma.join('/')}`;
+}
+
+/** The raw body as JSON, or `unparseable` — narrowed to `SyntaxError` only. */
+function lerJson(raw: string): { ok: true; valor: unknown } | { ok: false } {
+  try {
+    return { ok: true, valor: raw ? JSON.parse(raw) : {} };
+  } catch (err) {
+    if (err instanceof SyntaxError) return { ok: false };
+    throw err;
+  }
+}
+
+/**
  * Handle one MP notification. Throws ONLY when the enqueue failed AND persisting
  * it for the sweep failed with a transient (non-`ZodError`) error.
  */
@@ -67,6 +138,19 @@ export async function receberWebhookMercadoPago(
   deps: ReceptorWebhookDeps,
 ): Promise<RespostaWebhook> {
   const raw = await req.text();
+  const corpo = lerJson(raw);
+
+  // The unsigned feed: ack before the signature verdict, never enqueue. Logged
+  // as ONE line that names the shape and never the id.
+  if (corpo.ok && formatoNotificacao(corpo.valor) === 'feed') {
+    const feed = corpo.valor as { resource: string; topic: string };
+    deps.log.info('[mercado-pago/webhook] feed', {
+      formato: 'feed',
+      topic: topicoFeed(feed.topic),
+      resource: formaDoRecurso(feed.resource),
+    });
+    return RECEBIDO;
+  }
 
   // Signature: checked whenever a webhook secret is configured, but it GATES only
   // when MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1. The logged verdict is the
@@ -95,23 +179,17 @@ export async function receberWebhookMercadoPago(
     }
   }
 
-  let body: unknown;
-  try {
-    body = raw ? JSON.parse(raw) : {};
-  } catch (err) {
-    if (err instanceof SyntaxError) {
-      // Ack 200 (not 4xx) so MP stops retrying — a malformed body won't parse on
-      // a retry either. Logged for observability.
-      deps.log.warn('[mercado-pago/webhook] ignoring unparseable body');
-      return RECEBIDO;
-    }
-    throw err;
+  if (!corpo.ok) {
+    // Ack 200 (not 4xx) so MP stops retrying — a malformed body won't parse on
+    // a retry either. Logged for observability.
+    deps.log.warn('[mercado-pago/webhook] ignoring unparseable body');
+    return RECEBIDO;
   }
 
   // Noise (missing payment id / topic) → ack without enqueuing. The semantic
   // drops (sandbox / merchant_order / unknown collector) are decided in the
   // handler, keyed off the enqueued payload.
-  const payload = parseNotificationBody(body, new URL(req.url).searchParams);
+  const payload = parseNotificationBody(corpo.valor, new URL(req.url).searchParams);
   if (!payload) return RECEBIDO;
 
   // Enqueue the lean payload; the queue processes it out-of-band at a bounded
