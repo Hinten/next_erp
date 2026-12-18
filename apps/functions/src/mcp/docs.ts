@@ -117,6 +117,14 @@ const perTool: Record<string, string> = {
   'simular_variacoes:sku': 'SKU base de um produto ainda não cadastrado.',
   'opcoes_catalogo:tipo':
     'variacoes lista grupos e opções de variação; precos lista as listas de preço ativas.',
+  'propor_produto:tabelaMedidas':
+    'Tabela de medidas do produto, gravada junto com ele na aprovação. Para produtos com variações de tamanho; cada tamanho precisa de uma linha na guia. Omita se não houver tabela adequada.',
+  'propor_produto:tabelaMedidas.integracaoId':
+    'ID da conta do Mercado Livre cujas guias são conferidas, a mesma usada em buscar_tabelas_medidas.',
+  'propor_produto:tabelaMedidas.tabMediId':
+    'ID da tabela de medidas no ERP (tabMediId), de buscar_tabelas_medidas ou obter_tabela_medidas.',
+  'propor_produto:tabelaMedidas.chartIndex':
+    'Índice da guia dentro da tabela, como listado em buscar_tabelas_medidas. Omita para conferir todas as guias da conta.',
   'propor_alteracao_produto:alteracoes':
     'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
   'propor_alteracao_variacoes:variacoes':
@@ -196,6 +204,13 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 - Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; ajuste nome, SKU, GTIN e código no fornecedor de cada variação com propor_alteracao_variacoes.
 - As variações vêm de grupos (ex.: Cor, Tamanho) e suas opções. O ERP gera uma variação por combinação. Para incluir combinações use propor_variacoes, sempre listando também as opções já existentes. O MCP não remove variações.
 
+## Tabela de medidas
+- Um produto com variações de tamanho (roupas, calçados) usa uma tabela de medidas. A tabela vale para o produto inteiro, em todas as contas e canais.
+- Antes de propor um produto novo com tamanhos, procure a tabela com buscar_tabelas_medidas e confira com obter_tabela_medidas que cada tamanho escolhido em variacoes tem uma linha na guia.
+- Envie a tabela em tabelaMedidas de propor_produto: ela é gravada junto com o produto, na mesma aprovação. Não espere a aprovação do produto para vinculá-la.
+- Para um produto já cadastrado, use propor_vinculo_tabela.
+- Não existe tabela adequada? Proponha uma com propor_tabela_medidas a partir de uma fonte, sem inventar medidas.
+
 ## Kits
 - Um kit é um produto cuja composição lista outros produtos e quantidades.
 - Custo, peso e dimensões do kit são calculados a partir dos componentes. Não informe esses campos num kit.
@@ -225,7 +240,7 @@ Estoque, impostos, reduções de preço, kit virtual, exclusão de variações e
 export const docsTools: Record<string, Tool> = {
   guia_cadastro: {
     description:
-      'Leia primeiro: explica a estrutura do cadastro (família, variações, kits, preços, descrição, fotos, vídeos, anexos, publicação) e o fluxo recomendado.',
+      'Leia primeiro: explica a estrutura do cadastro (família, variações, tabela de medidas, kits, preços, descrição, fotos, vídeos, anexos, publicação) e o fluxo recomendado.',
     schema: z.strictObject({}),
     permissions: PERM.produto.read,
     kind: 'read',

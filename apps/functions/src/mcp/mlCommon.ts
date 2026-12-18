@@ -12,6 +12,7 @@ import {
   tabelaDeMedidasCollection,
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
+import type { Firestore } from 'firebase-admin/firestore';
 import { McpError, type ToolContext } from './types';
 
 export const see = PERM.produto.read | PERM.integracao.read;
@@ -56,6 +57,21 @@ export async function productFamily(ctx: ToolContext, produtoId: string, integra
     produto: produtoCollection.parseRead(doc.data(), doc.ref.path),
   }));
   return { parent, produto, links, children };
+}
+
+/**
+ * Whether the product has any listing in the account, read outside a transaction.
+ * Only an input to skip a provider preflight: the tool reads the links again in
+ * its own transaction and blocks any listing that has no preflight to back it.
+ */
+export async function listedInAccount(db: Firestore, produtoId: string, integracaoId: string) {
+  const rows = await produtoMercadoLivreLinkCollection
+    .ref(db, { produtoId: mlDocumentId.parse(produtoId) })
+    .where('contaOuterRef', 'in', contaRefForms(mlDocumentId.parse(integracaoId)))
+    .select()
+    .limit(1)
+    .get();
+  return !rows.empty;
 }
 
 export async function readTable(ctx: ToolContext, tabMediId: string, integracaoId: string) {

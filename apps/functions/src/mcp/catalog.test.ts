@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { INTEGRACAO_TIPO, candidatoSku } from '@delfrance/schemas';
+import { mlStrictChart } from '@delfrance/schemas/mercado-livre';
 import { catalogTools } from './catalog';
 import { sorteioDaProposta } from './catalogSku';
 import { createAdminProdutoPort } from './catalogPort';
 import { readFamily } from './catalogBase';
+import { editedGuide } from './mlCharts';
 import type { ToolContext } from './types';
 
 type Row = Record<string, unknown>;
@@ -737,5 +739,102 @@ describe('cobertura da tela de produto', () => {
         variacoes: [{ produtoId: 'u', nome: 'Z' }],
       }),
     ).rejects.toThrow(/não tem variações/);
+  });
+});
+
+describe('tabela de medidas no cadastro', () => {
+  const guide = (sizes: string[]) =>
+    editedGuide(
+      mlStrictChart.parse({
+        domain_id: 'MLB-T_SHIRTS',
+        nome: 'Guia adulto',
+        tipo: 'BODY_MEASURE',
+        main_attribute_id: 'SIZE',
+        attributes: [],
+        rows: sizes.map((varianteId) => ({
+          varianteId,
+          attributes: [{ id: 'SIZE', value_name: varianteId.toUpperCase() }],
+        })),
+      }),
+      'g',
+      null,
+      false,
+    );
+  const seed = (charts: unknown[]) => ({
+    ...group,
+    'integracao/acc': { ativo: true, tipo: INTEGRACAO_TIPO.mercadoLivre, user_id: 7 },
+    'tabMedi/t1': {
+      nome: 'Camisetas',
+      codigo: null,
+      descricao: null,
+      tabelasDeMedidasMercadoLivre: { acc: { tabelas: charts } },
+    },
+  });
+  const chart = { integracaoId: 'acc', tabMediId: 't1' };
+  const input = { ...identity, variacoes, tabelaMedidas: chart };
+
+  it('grava a tabela junto com o produto e mostra a linha de cada variação', async () => {
+    const { run, writes } = setup(seed([guide(['p', 'm'])]));
+    const result = await run('propor_produto', input);
+    expect(result.blocked).toBeUndefined();
+    expect(result.confirmations).toContain(
+      'A tabela vale para todo o produto, inclusive nas outras contas e canais.',
+    );
+    expect(result.warnings).toEqual([expect.stringMatching(/ainda não foi enviada/)]);
+    expect(result.preview.tabelaMedidas).toMatchObject({
+      tabMediId: 't1',
+      nome: 'Camisetas',
+      guias: [
+        {
+          chartIndex: 0,
+          enviada: false,
+          cobertura: [
+            { produtoId: 'draft-v1', linha: 1, tamanho: 'P' },
+            { produtoId: 'draft-v2', linha: 2, tamanho: 'M' },
+          ],
+        },
+      ],
+    });
+    expect(writes).toEqual({});
+    result.apply!();
+    expect(writes['produtos/draft']!.tabelaDeMedidasModaUid).toBe('documents/tabMedi/t1');
+    expect(writes['produtos/draft-v1']!.tabelaDeMedidasModaUid).toBeNull();
+  });
+  it('bloqueia tamanho sem linha, guia inexistente e produto sem tamanhos', async () => {
+    const partial = seed([guide(['p'])]);
+    const blocked = async (extra: Row, data = partial) =>
+      (await setup(data).run('propor_produto', { ...input, ...extra })).blocked;
+    expect(await blocked({})).toEqual([expect.stringMatching(/Nenhuma guia/)]);
+    expect(await blocked({ tabelaMedidas: { ...chart, chartIndex: 0 } })).toEqual([
+      expect.stringContaining('draft-v2'),
+    ]);
+    expect(await blocked({ tabelaMedidas: { ...chart, chartIndex: 3 } })).toEqual([
+      expect.stringMatching(/inexistente/),
+    ]);
+    const removed = seed([{ ...guide(['p', 'm']), exclusaoSolicitadaEm: 5 }]);
+    expect(await blocked({}, removed)).toEqual([expect.stringMatching(/não tem guias/)]);
+    expect(await blocked({ variacoes: undefined }, seed([guide(['p', 'm'])]))).toEqual([
+      expect.stringMatching(/variações de tamanho/),
+    ]);
+  });
+  it('avisa sobre uma guia incompleta quando outra cobre todas', async () => {
+    const result = await setup(seed([guide(['p']), guide(['p', 'm'])])).run(
+      'propor_produto',
+      input,
+    );
+    expect(result.blocked).toBeUndefined();
+    expect(result.warnings).toContainEqual(expect.stringMatching(/não cobre todas/));
+  });
+  it('exige leitura de integrações e uma conta ativa do Mercado Livre', async () => {
+    const denied = setup(seed([guide(['p', 'm'])]));
+    denied.ctx.bits = PERM.produto.read | PERM.produto.write;
+    await expect(denied.run('propor_produto', input)).rejects.toThrow(/integrações/);
+    const data = seed([guide(['p', 'm'])]);
+    data['integracao/acc'] = { ...data['integracao/acc'], ativo: false };
+    await expect(setup(data).run('propor_produto', input)).rejects.toThrow(/inativa/);
+    const plain = setup(group);
+    plain.ctx.bits = PERM.produto.read | PERM.produto.write;
+    const { tabelaMedidas: _, ...withoutChart } = input;
+    expect((await plain.run('propor_produto', withoutChart)).preview.tabelaMedidas).toBeUndefined();
   });
 });

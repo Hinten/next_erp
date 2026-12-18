@@ -195,6 +195,17 @@ existing migration queue and preserve the receipts.
   Resolve validation errors, then verify the family again before linking.
   Reconcile an already successful upload by its ID if a later link fails.
   Publication remains a separate operator decision.
+- Propose a new product with size variations and `tabelaMedidas`
+  (`integracaoId`, `tabMediId`, optional `chartIndex`). The review shows the
+  row of each variation; a size without exactly one row blocks the proposal,
+  and a guide not yet sent to Mercado Livre only warns. Approval writes
+  `tabelaDeMedidasModaUid` with the product, in the same transaction. No
+  Mercado Livre call is made, so this works without `ERP_MCP_ML_URL`. A chart
+  edited before approval turns the review into a conflict.
+- `propor_vinculo_tabela` links an existing product. With listings in the
+  account it checks every listing; with none, it runs the same row check as
+  `propor_produto` and skips the Mercado Livre preflight, so it also works
+  without `ERP_MCP_ML_URL`.
 - Simulate increases, check propagation and confirm individual increases
   above 20%. Families with Loja Integrada links are held pending
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes

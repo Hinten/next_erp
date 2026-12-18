@@ -55,6 +55,7 @@ import {
   variantSelection,
   type ChildPlan,
 } from './catalogVariants';
+import { chartForNewProduct, productChart } from './mlCharts';
 import { skuLivre, sorteioDaProposta } from './catalogSku';
 import { McpError, type Tool, type ToolContext } from './types';
 
@@ -146,16 +147,17 @@ const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
+  tabelaMedidas: productChart.optional(),
 });
 const CONFIRM_PUBLICADO =
   'Confirmo a publicação ou despublicação do produto no ERP. Anúncios nos canais não mudam.';
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
-  async (ctx, { componentes, variacoes, listasDePrecoIds, ...values }) => {
+  async (ctx, { componentes, variacoes, listasDePrecoIds, tabelaMedidas, ...values }) => {
     const id = ctx.id;
     const ref = productRef(ctx, id);
     const singleton = await readExtra(ctx, id);
@@ -231,6 +233,20 @@ const proporProduto = catalogTool(
         { id: childId, sku: after.sku },
       ]);
     }
+    // The same field the product screen and propor_vinculo_tabela write, created with the product.
+    if (tabelaMedidas && !(ctx.bits & PERM.integracao.read))
+      throw new McpError('É necessário acesso de leitura a integrações para conferir a tabela.');
+    const chart = tabelaMedidas
+      ? await chartForNewProduct(
+          ctx,
+          tabelaMedidas,
+          children.map((c) => ({ id: c.id, variacoesUid: c.after.variacoesUid })),
+        )
+      : null;
+    if (chart) {
+      parent.tabelaDeMedidasModaUid = chart.ref;
+      warnings.push(...chart.warnings);
+    }
     const details = extraData ? produtoExtraDataCollection.parse(extraData) : null;
     const complement = createAdminProdutoPort(ctx, { kind: 'extra', id });
     if (details) await saveProdutoExtraData(complement, id, details);
@@ -245,11 +261,14 @@ const proporProduto = catalogTool(
         variacoes: children.map(previewChild),
         componentes: componentInfo(dependencies),
         precosIniciais: prices.detalhes,
+        ...(chart ? { tabelaMedidas: chart.preview } : {}),
       },
       confirmations: [
         ...(parent.custo ? ['Conferi o custo do produto e os preços iniciais apresentados.'] : []),
         ...(parent.publicado ? [CONFIRM_PUBLICADO] : []),
+        ...(chart?.confirmations ?? []),
       ],
+      ...(chart?.blocked.length ? { blocked: chart.blocked } : {}),
       warnings,
       links: [productLink(id)],
       apply: () => {

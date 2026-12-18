@@ -9,6 +9,7 @@ import { findChartRow, mlUptinPreview } from '@delfrance/schemas/mercado-livre';
 import { authorize, denied, digest, expiry, recent, requireBits, type Principal } from './auth';
 import { marketplaceRemote, marketplaceTools } from './marketplace';
 import { see } from './mlCommon';
+import { localChartLink } from './mlCharts';
 import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
 import { contextTools } from './context';
@@ -237,6 +238,7 @@ async function remote(
 ) {
   if (!Object.hasOwn(marketplaceTools, name)) return;
   await db.runTransaction((tx) => authorize(db, tx, actor, checkTool(name).permissions));
+  if (await localChartLink(db, name, input)) return;
   return marketplaceRemote(name, input, actor.uid);
 }
 async function evidence(

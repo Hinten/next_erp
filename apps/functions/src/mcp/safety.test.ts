@@ -295,6 +295,8 @@ describe('MCP documentation', () => {
   it('points the agent to the guide and keeps it generic', () => {
     expect(GUIA_CADASTRO).toMatch(/propor_alteracao_variacoes/);
     expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
+    // A new product's size chart travels in its own proposal, not in a second round.
+    expect(GUIA_CADASTRO).toMatch(/tabelaMedidas de propor_produto/);
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });

@@ -1,4 +1,4 @@
-import { FieldPath } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
@@ -13,6 +13,7 @@ import {
   idFromRefOrNull,
   mlSizeChartWriteSchema,
   mlSizeChartsForConta,
+  parseFakePath,
   resolveSizeChart,
   TIPO_VARIACAO,
   toOuterRef,
@@ -31,9 +32,9 @@ import {
   type MlPreflight,
   type MlPreflightResult,
 } from '@delfrance/schemas/mercado-livre';
-import { edit, productFamily, readTable, see, verifiedAccount } from './mlCommon';
-import { checkSent, validateGuide } from './mlChartValidation';
+import { edit, listedInAccount, productFamily, readTable, see, verifiedAccount } from './mlCommon';
 import { McpError, type Tool, type ToolContext, type ToolResult } from './types';
+import { checkSent, validateGuide } from './mlChartValidation';
 
 const chartIndex = z.number().int().min(0).max(200);
 const account = z.strictObject({ integracaoId: mlDocumentId });
@@ -73,6 +74,11 @@ const change = prepare.extend({
 });
 const link = account.extend({
   produtoId: mlDocumentId,
+  tabMediId: mlDocumentId,
+  chartIndex: chartIndex.nullish(),
+});
+/** The size chart a NEW product is created with (`propor_produto.tabelaMedidas`). */
+export const productChart = account.extend({
   tabMediId: mlDocumentId,
   chartIndex: chartIndex.nullish(),
 });
@@ -365,6 +371,114 @@ async function prepareSend(ctx: ToolContext, r: z.infer<typeof prepare>): Promis
   };
 }
 
+const wholeProduct = 'A tabela vale para todo o produto, inclusive nas outras contas e canais.';
+type Member = { id: string; variacoesUid?: readonly string[] | null };
+
+/**
+ * Size coverage of a product with no listing in the account (a new product, or one
+ * not yet listed). Without a listing there is no category domain to pick a guide,
+ * no ML confirmation and no sent row to compare, so only the stored rows apply:
+ * every member must match exactly one row of the guide by size group and option.
+ * Row ids are not required, so a guide not yet sent still counts (with a warning).
+ */
+export function sizeCoverage(
+  charts: readonly MlSizeChart[],
+  index: number | null | undefined,
+  members: readonly Member[],
+) {
+  const blocked: string[] = [];
+  const warnings: string[] = [];
+  const sizes = members.map((m) => ({
+    id: m.id,
+    paths: (m.variacoesUid ?? []).flatMap((uid) => parseFakePath(uid) ?? []),
+  }));
+  const sizeless = !sizes.length || sizes.some((s) => !s.paths.length);
+  if (sizeless) blocked.push('Cadastre as variações de tamanho do produto para vincular a tabela.');
+  const chosen = index != null ? charts[index] : null;
+  if (index != null && (!chosen || chosen.exclusaoSolicitadaEm != null))
+    blocked.push('Guia inexistente ou em exclusão.');
+  const indexes =
+    index != null
+      ? chosen && chosen.exclusaoSolicitadaEm == null
+        ? [index]
+        : []
+      : charts.flatMap((c, i) => (c.exclusaoSolicitadaEm == null ? [i] : []));
+  if (index == null && !indexes.length) blocked.push('A tabela não tem guias nesta conta.');
+  const guias = indexes.map((i) => {
+    const chart = charts[i]!;
+    const main = chart.main_attribute_id ?? 'SIZE';
+    const cobertura = sizes.map(({ id, paths }) => {
+      const matches = (chart.rows ?? []).flatMap((row, n) => {
+        const at = row.varianteUid ? parseFakePath(row.varianteUid) : null;
+        return at && paths.some((p) => p.grupoId === at.grupoId && p.varianteId === at.varianteId)
+          ? [{ row, n }]
+          : [];
+      });
+      const hit = matches.length === 1 ? matches[0]! : null;
+      const cell =
+        hit?.row.attributes?.find((a) => a.id === main) ??
+        hit?.row.sizeCalculado ??
+        hit?.row.attributes?.find((a) => a.id === 'SIZE');
+      return {
+        produtoId: id,
+        linha: hit ? hit.n + 1 : null,
+        tamanho: cell?.value_name ?? cell?.value_id ?? null,
+      };
+    });
+    const missing = cobertura.filter((c) => c.linha == null).map((c) => c.produtoId);
+    const nome = chart.nome ?? 'guia ' + String(i);
+    // A sizeless product was already reported once above.
+    if (missing.length && !sizeless) {
+      if (index != null)
+        blocked.push(
+          'A guia ' + nome + ' não tem exatamente uma linha para: ' + missing.join(', ') + '.',
+        );
+      else
+        warnings.push(
+          'A guia ' +
+            nome +
+            ' não cobre todas as variações. O domínio da categoria do anúncio decide qual guia o Mercado Livre usa.',
+        );
+    }
+    if (!chart.id)
+      warnings.push(
+        'A guia ' + nome + ' ainda não foi enviada ao Mercado Livre. Envie-a antes de publicar.',
+      );
+    return {
+      chartIndex: i,
+      nome: chart.nome ?? null,
+      guia: chart.id ?? null,
+      dominio: chart.domain_id ?? null,
+      enviada: !!chart.id,
+      cobertura,
+      completa: !missing.length,
+    };
+  });
+  if (!sizeless && index == null && guias.length && !guias.some((g) => g.completa))
+    blocked.push('Nenhuma guia desta conta tem uma linha para cada variação.');
+  return { guias, blocked, warnings };
+}
+
+/** Reads and checks the chart a new product is proposed with. Writes nothing. */
+export async function chartForNewProduct(
+  ctx: ToolContext,
+  r: z.infer<typeof productChart>,
+  members: readonly Member[],
+) {
+  const { integracaoId, tabMediId } = r;
+  await verifiedAccount(ctx, integracaoId);
+  const { tabela, charts } = await readTable(ctx, tabMediId, integracaoId);
+  await unlocked(ctx, tabMediId, integracaoId);
+  const { guias, blocked, warnings } = sizeCoverage(charts, r.chartIndex, members);
+  return {
+    ref: toOuterRef('tabMedi/' + tabMediId),
+    preview: { tabMediId, integracaoId, nome: tabela.nome, codigo: tabela.codigo, guias },
+    blocked,
+    warnings,
+    confirmations: [wholeProduct],
+  };
+}
+
 async function compatibility(
   ctx: ToolContext,
   r: z.infer<typeof link>,
@@ -374,10 +488,17 @@ async function compatibility(
   const remote = await verifiedAccount(ctx, integracaoId);
   const { charts } = await readTable(ctx, tabMediId, integracaoId);
   const { parent, produto, links, children } = await productFamily(ctx, produtoId, integracaoId);
-  const blocked: string[] = [];
-  if (!links.length)
-    blocked.push('Produto sem anúncio nesta conta. Cadastre um rascunho com categoria.');
-  if (!children.length) blocked.push('Produto sem variações para conferir os tamanhos.');
+  // Not listed in this account yet: only the stored rows can be checked.
+  const local = links.length
+    ? null
+    : sizeCoverage(
+        charts,
+        r.chartIndex,
+        children.map((c) => ({ id: c.id, variacoesUid: c.produto.variacoesUid })),
+      );
+  const blocked: string[] = [...(local?.blocked ?? [])];
+  if (links.length && !children.length)
+    blocked.push('Produto sem variações para conferir os tamanhos.');
   const compatibilidade = links.map(({ linkDocId, link }) => {
     const meta = remote?.categorias?.find((c) => c.category_id === link.category_id);
     const result = resolveSizeChart(charts, meta?.dominio ?? null, link.attributes);
@@ -468,12 +589,14 @@ async function compatibility(
       antes,
       depois,
       compatibilidade,
+      ...(local ? { guias: local.guias } : {}),
     },
     blocked,
-    confirmations: propose
-      ? ['A tabela vale para todo o produto, inclusive nas outras contas e canais.']
-      : [],
-    warnings: ['O vínculo não republica anúncios. Só esta conta foi verificada.'],
+    confirmations: propose ? [wholeProduct] : [],
+    warnings: [
+      'O vínculo não republica anúncios. Só esta conta foi verificada.',
+      ...(local?.warnings ?? []),
+    ],
     links: ['/produtos/' + produtoId, '/medidas/' + tabMediId],
     ...(propose
       ? {
@@ -486,6 +609,17 @@ async function compatibility(
         }
       : {}),
   };
+}
+
+/**
+ * A chart link for a product with no listing in the account is checked from the
+ * stored rows alone, so it must not depend on Mercado Livre being reachable. If a
+ * listing appears before the tool runs, it has no preflight and is blocked there.
+ */
+export async function localChartLink(db: Firestore, name: string, input: Record<string, unknown>) {
+  if (name !== 'propor_vinculo_tabela' && name !== 'avaliar_compatibilidade_tabela') return false;
+  const { produtoId, integracaoId } = link.parse(input);
+  return !(await listedInAccount(db, produtoId, integracaoId));
 }
 
 export const chartTools: Record<string, Tool> = {
@@ -572,7 +706,8 @@ export const chartTools: Record<string, Tool> = {
     kind: 'read',
     permissions: see,
     schema: link,
-    description: 'Confira a seleção do ERP e o vínculo por variação de todos os anúncios da conta.',
+    description:
+      'Confira a seleção do ERP e o vínculo por variação de todos os anúncios da conta. Sem anúncio na conta, confere se cada variação tem uma linha na guia.',
     run: (ctx, raw) => compatibility(ctx, link.parse(raw), false),
   },
   propor_vinculo_tabela: {
@@ -580,7 +715,7 @@ export const chartTools: Record<string, Tool> = {
     permissions: edit,
     schema: link,
     description:
-      'Proponha associar ao produto uma tabela com guias enviadas e cobertura completa dos anúncios da conta.',
+      'Proponha associar a um produto existente uma tabela com guias enviadas e cobertura completa dos anúncios da conta. Sem anúncio na conta, basta cada variação ter uma linha na guia. Para um produto novo, envie a tabela em tabelaMedidas de propor_produto.',
     run: (ctx, raw) => compatibility(ctx, link.parse(raw), true),
   },
   propor_tabela_medidas: {
