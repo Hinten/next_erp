@@ -56,6 +56,7 @@ import {
   type ChildPlan,
 } from './catalogVariants';
 import { chartForNewProduct, productChart } from './mlCharts';
+import { skuLivre, sorteioDaProposta } from './catalogSku';
 import { McpError, type Tool, type ToolContext } from './types';
 
 const extra = produtoExtraDataSchema.shape;
@@ -142,7 +143,7 @@ async function prepare(
   return { patch, categoria, extraData };
 }
 
-const newInput = fields.required({ nome: true, sku: true }).extend({
+const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
@@ -153,7 +154,7 @@ const CONFIRM_PUBLICADO =
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
   async (ctx, { componentes, variacoes, listasDePrecoIds, tabelaMedidas, ...values }) => {
@@ -162,6 +163,17 @@ const proporProduto = catalogTool(
     const singleton = await readExtra(ctx, id);
     if (singleton.data || (await ctx.tx.get(ref)).exists || (await readChildren(ctx, id)).length)
       throw new McpError('Identificador já utilizado.');
+    const warnings: string[] = [];
+    if (values.sku === undefined) {
+      // Seeded by the proposal id, so the approval's re-run picks the same value.
+      const sku = await skuLivre(ctx, sorteioDaProposta(id));
+      if (!sku)
+        throw new McpError(
+          'Não foi possível gerar um SKU livre. Informe o SKU ou tente com outro requestId.',
+        );
+      values.sku = sku;
+      warnings.push('SKU gerado pelo ERP: ' + sku + '. Confira antes de aprovar.');
+    }
     const { categoria, patch, extraData } = await prepare(ctx, values, !!componentes);
     const dependencies = await loadComponents(ctx, componentes?.map((row) => row.produtoId) ?? []);
     const recipe = componentes
@@ -174,7 +186,6 @@ const proporProduto = catalogTool(
     const parent = { ...draft, precos: prices.precos };
     let children: ChildPlan[];
     let grupos: { grupoId: string; versao: string | null }[] = [];
-    const warnings: string[] = [];
     if (variacoes) {
       const result = await planVariants(ctx, id, parent, variacoes);
       children = result.plans;

@@ -1,6 +1,4 @@
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextResponse } from 'next/server';
 import { PERM, hasPerm } from '@delfrance/auth';
 import {
   MercadoPagoConfigError,
@@ -42,8 +40,7 @@ vi.mock('@/lib/auth/verifyCaller', async (importActual) => {
 
 vi.mock('@/lib/payments/links/criarLinks', () => ({ criarLinks: h.criarLinks }));
 
-const route = await import('./route');
-const { POST } = route;
+const { postLinksCriar: POST } = await import('./linksCriar');
 
 const AGORA = 1_790_000_000_000;
 const LINK_A = 'AAAAAAAAAAAAAAAAAAAA';
@@ -212,21 +209,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('POST /api/payments/mercado-pago/links/criar — the route itself', () => {
-  it('lives at the path the shared contract advertises to the web client', () => {
-    const pasta = fileURLToPath(new URL('.', import.meta.url)).replaceAll('\\', '/');
-    expect(pasta.endsWith(`/app${ROTA_LINK_PAGAMENTO.criar}/`)).toBe(true);
-  });
-
-  it('exports POST only — a GET on a money-writing route must 405, not run', () => {
-    expect(Object.keys(route).filter((k) => ['GET', 'PUT', 'PATCH', 'DELETE'].includes(k))).toEqual(
-      [],
-    );
-    expect(route.dynamic).toBe('force-dynamic');
-    expect(route.runtime).toBe('nodejs');
-  });
-});
-
 describe('POST …/links/criar — authorization', () => {
   it('asks for EXACTLY pedido.write | pagamento.write — one bit is not enough', async () => {
     await POST(req(CORPO));
@@ -243,14 +225,14 @@ describe('POST …/links/criar — authorization', () => {
   });
 
   it.each([401, 403])('propagates the %i from verifyCaller and does no work', async (status) => {
-    h.verifyCaller.mockResolvedValue({ error: new NextResponse(null, { status }) });
+    h.verifyCaller.mockResolvedValue({ error: new Response(null, { status }) });
     const res = await POST(req(CORPO));
     expect(res.status).toBe(status);
     expect(h.criarLinks).not.toHaveBeenCalled();
   });
 
   it('authenticates BEFORE reading the body — a bad body from an outsider is a 403, not a 400', async () => {
-    h.verifyCaller.mockResolvedValue({ error: new NextResponse(null, { status: 403 }) });
+    h.verifyCaller.mockResolvedValue({ error: new Response(null, { status: 403 }) });
     const res = await POST(req('{not json'));
     expect(res.status).toBe(403);
   });

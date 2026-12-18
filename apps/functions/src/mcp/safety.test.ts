@@ -297,6 +297,7 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
     // A new product's size chart travels in its own proposal, not in a second round.
     expect(GUIA_CADASTRO).toMatch(/tabelaMedidas de propor_produto/);
+    expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });
   it('identifies media by content, not by the declared type', () => {

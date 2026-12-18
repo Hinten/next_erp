@@ -154,6 +154,9 @@ existing migration queue and preserve the receipts.
   exists. For another proposal, approve once after signing in recently and
   verify the parent and members. A conflicting edit needs a fresh review.
   Validate costs, dimension warnings and sellable components for kits.
+- Propose a product without `sku`. The preview must show the generated SKU
+  (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
+  check that the product holds exactly that SKU.
 - Call `guia_cadastro` and check that the agent follows the flow. Read a
   product with `obter_produto` and confirm it lists `fotos`, `videos` and
   `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show

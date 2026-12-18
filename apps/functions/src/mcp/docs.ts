@@ -110,6 +110,8 @@ const shared: Record<string, string> = {
 
 const perTool: Record<string, string> = {
   'obter_produto:produtoId': 'ID do produto pai ou de uma variação.',
+  'propor_produto:sku':
+    'SKU do produto pai: código único no ERP. Use o SKU do fornecedor ou da loja, se existir. Omita para o ERP gerar um SKU único, mostrado na prévia. Não invente um SKU.',
   'simular_variacoes:produtoId': 'ID de um produto existente. Omita para simular por nome e SKU.',
   'simular_variacoes:nome': 'Nome base de um produto ainda não cadastrado.',
   'simular_variacoes:sku': 'SKU base de um produto ainda não cadastrado.',
@@ -197,6 +199,7 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 
 ## Família de produtos
 - Todo produto vendável tem um pai. As variações são produtos filhos com paiId apontando para o pai.
+- SKU do pai: use o do fornecedor ou da loja, se existir. Senão, omita o sku em propor_produto e o ERP gera um SKU único, mostrado na prévia. Nunca invente um SKU.
 - Um produto sem variações tem um único filho implícito, mantido pelo ERP. Edite sempre o pai.
 - Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; ajuste nome, SKU, GTIN e código no fornecedor de cada variação com propor_alteracao_variacoes.
 - As variações vêm de grupos (ex.: Cor, Tamanho) e suas opções. O ERP gera uma variação por combinação. Para incluir combinações use propor_variacoes, sempre listando também as opções já existentes. O MCP não remove variações.

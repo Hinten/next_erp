@@ -50,7 +50,7 @@ vi.mock('@delfrance/integrations-mercado-pago', async (importActual) => {
   };
 });
 
-const { GET } = await import('./route');
+const { getConta: GET } = await import('./conta');
 
 function req(params: Record<string, string> = {}): Request {
   const url = new URL('http://localhost:3007/api/payments/mercado-pago/conta');
@@ -122,7 +122,7 @@ describe('GET /api/payments/mercado-pago/conta', () => {
   });
 
   it('propagates the auth failure response from verifyCaller', async () => {
-    const denied = { error: new (await import('next/server')).NextResponse(null, { status: 403 }) };
+    const denied = { error: new Response(null, { status: 403 }) };
     h.verifyCaller.mockResolvedValue(denied);
     const res = await GET(req({ metodoId: 'm1' }));
     expect(res.status).toBe(403);
