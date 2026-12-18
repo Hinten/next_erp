@@ -289,6 +289,8 @@ const INVENTARIO = {
     'B — tool evaluation binds outside preflight results to the current account and exact reviewed preview. Every write checks permissions, owner, proposal revision and state, re-reading domain documents and the sync receipt in the transaction.',
   'apps/functions/src/mcp/photos.ts':
     'B — staged bytes use fresh create-only IDs. Reading requires live permissions, matching ownership, expiry and SHA-512 for the full immutable upload.',
+  'apps/functions/src/mcp/media.ts':
+    'B — staged video/attachment metadata is create-only under a fresh ID, written after the private object. Promotion re-reads live permissions, ownership, expiry and type in a transaction and checks SHA-512 of the staged bytes before the create-first copy.',
   'apps/functions/src/arquivos/arquivoOrphanSweep.ts':
     'One site (`reconcileMensagemArquivoCandidate`), class A. The arquivo candidate, the collection-group OR query over all six canonical mensagem ref fields and the pending-contact `mensagens.arquivoId` query are all read inside the callback; only that tx-fresh zero-reference verdict can delete the anchor. Canonical and pending-contact writers read the same anchor before creating a ref, so OCC/serializable retries close both query→delete interleavings.',
   'apps/nfe/lib/nfe/handlers/runApuracaoSimples.ts':

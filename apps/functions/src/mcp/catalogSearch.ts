@@ -25,6 +25,7 @@ import {
   summary,
   productFields,
   extraFields,
+  mediaView,
   fromSnapshot,
   productRef,
   productLink,
@@ -134,7 +135,7 @@ export const buscarProdutos = catalogTool(
 );
 
 export const obterProduto = catalogTool(
-  'Consulte o cadastro, a descrição, o custo, os preços e a família por ID do pai ou de uma variação.',
+  'Consulte o cadastro completo por ID do pai ou de uma variação: campos, descrição (extraData), custo, preços, variações e os índices de fotos, vídeos e anexos usados por ver_foto_produto, organizar_fotos e organizar_midia.',
   z.strictObject({ produtoId: catalogId }),
   'read',
   async (ctx, { produtoId }) => {
@@ -148,6 +149,7 @@ export const obterProduto = catalogTool(
         forma: family.forma,
         ...productFields(family.parent.data),
         extraData: extra.data ? extraFields.parse(extra.data) : null,
+        ...mediaView(family.parent.data),
         variacoes: family.children.map((c) => ({ produtoId: c.id, ...productFields(c.data) })),
       },
       links: [productLink(family.parent.id)],
