@@ -8,16 +8,22 @@ import { REPO_ROOT } from './lib/repo-scan.js';
 import { jobBlocks, stripComments } from './lib/workflow-scan.js';
 
 /**
- * `ci-nfe.yml` may end GREEN having verified nothing live — on purpose, and only
- * when SEFAZ-SP itself is unavailable. This file pins both halves of that.
+ * `CI gate (nfe)` may end GREEN having verified nothing live — on purpose, and
+ * only when SEFAZ-SP itself is unavailable. This file pins both halves of that.
  *
  * ## Why this exists
  *
  * On 2026-12-13 SEFAZ-SP went down (homologação and produção). `nfe-live`'s
  * first SEFAZ call timed out, the job failed, and `CI gate (nfe)` — a REQUIRED
  * check — blocked every PR that touched the NF-e paths until a third party came
- * back. The fix lets the job's status probe declare SEFAZ `unavailable`, skip the
- * live suites, and end green; the gate then passes with a loud WARNING.
+ * back. #2413 let the job's status probe declare SEFAZ `unavailable`, skip the
+ * live suites, and end green; the gate then passed with a loud WARNING.
+ *
+ * #2415 moved the red back where it is honest. A green `NFe live` that verified
+ * nothing read as a false positive in the PR's check list, so the job's LAST
+ * step now fails it on purpose when the probe said `unavailable`, a sticky PR
+ * comment (`report-sefaz-status`) says SEFAZ is down, and the pinned gate
+ * excuses that ONE failure so the PR still merges.
  *
  * That is a deliberate soft spot in a lane built to have none, so it is fenced:
  *
@@ -26,9 +32,9 @@ import { jobBlocks, stripComments } from './lib/workflow-scan.js';
  *      its offline unit test pins where the line sits).
  *   2. Every live step after the probe runs only on `available` AND keeps
  *      `success()`, so a failure after a passing probe still fails the job.
- *   3. The gate REQUIRES a verdict from every successful live job, turns
- *      `unavailable` into a warning rather than a plain pass, and never softens a
- *      live job that failed.
+ *   3. The gate REQUIRES a verdict from every live job it certifies, excuses a
+ *      live FAILURE only when the verdict is `unavailable` AND the jobs API shows
+ *      the marker step as the sole failed step, and never on workflow_dispatch.
  *
  * Each of those can be broken by a one-line YAML edit that fails nothing else —
  * which is the class of silent-green this directory exists for.
@@ -46,6 +52,10 @@ const read = (file) => readFileSync(resolve(REPO_ROOT, file), 'utf8').split('\r\
 
 const PROBE_ID = 'sefaz-probe';
 const PROBE_CONDITION = "${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}";
+const MARKER_CONDITION = "${{ success() && steps.sefaz-probe.outputs.sefaz == 'unavailable' }}";
+
+/** A step's `name:`, or undefined. */
+const stepName = (step) => step.match(/^\s*- name:\s*(.+?)\s*$/m)?.[1];
 
 /** The `- …` items of a job's `steps:` list, raw. */
 function stepsOf(jobBody) {
@@ -170,6 +180,52 @@ describe('ci-nfe.yml — the SEFAZ probe decides, alone and first', () => {
       /^\s+LIVE_SEFAZ: \$\{\{ needs\.nfe-live\.outputs\.sefaz \}\}$/m,
     );
   });
+
+  // #2415. The marker step is what turns an outage into an HONEST red, and the
+  // gate finds it by its exact name — a rename on one side silently reds every
+  // outage run (or, worse, a looser match would excuse a real failure).
+  it('the LAST step fails the job on `unavailable` only, and the gate names it byte for byte', () => {
+    const last = steps[steps.length - 1] ?? '';
+    expect(stepKey(last, 'if'), 'nfe-live must END with the SEFAZ-unavailable marker step').toBe(
+      MARKER_CONDITION,
+    );
+    expect(stripComments(last)).toMatch(/^\s+exit 1$/m);
+    expect(stripComments(last)).toMatch(/::error title=SEFAZ-SP unavailable::/);
+    expect(
+      stepKey(last, 'continue-on-error'),
+      'the marker step must carry no `continue-on-error` — it exists to fail the job',
+    ).toBeUndefined();
+
+    const gateStep = stripComments(jobs.gate ?? '').match(/^\s+LIVE_SEFAZ_STEP:\s*(.+?)\s*$/m)?.[1];
+    expect(gateStep, 'the gate has no LIVE_SEFAZ_STEP').toBeDefined();
+    expect(stepName(last)).toBe(gateStep);
+    // Exactly one step carries that condition: a second one would fail the job
+    // twice and the gate's "sole failed step" proof could never hold.
+    expect(steps.filter((s) => stepKey(s, 'if') === MARKER_CONDITION)).toHaveLength(1);
+  });
+
+  it('report-sefaz-status keeps one sticky comment and never gates anything', () => {
+    const reporter = stripComments(jobs['report-sefaz-status'] ?? '');
+    expect(reporter, 'ci-nfe.yml has no report-sefaz-status job').not.toBe('');
+    expect(reporter).toMatch(/needs: \[nfe-live\]/);
+    expect(reporter).toMatch(/github\.event\.pull_request\.head\.repo\.fork == false/);
+    expect(reporter).toMatch(/needs\.nfe-live\.outputs\.sefaz != ''/);
+    expect(reporter).toMatch(/pull-requests: write/);
+    // Sticky: it looks for its own marker and edits before it ever creates.
+    expect(reporter).toMatch(/<!-- ci-nfe:sefaz-status -->/);
+    expect(reporter).toMatch(/updateComment/);
+    expect(stripComments(jobs.gate ?? '')).not.toMatch(/report-sefaz-status/);
+  });
+
+  it('the generic reporters hand the outage failure to report-sefaz-status', () => {
+    expect(stripComments(jobs['report-consumo-indevido'] ?? '')).toMatch(
+      /needs\.nfe-live\.outputs\.sefaz != 'unavailable'/,
+    );
+    // Narrow on purpose: an OFFLINE failure in the same run must still be reported.
+    expect(stripComments(jobs['report-failure'] ?? '')).toMatch(
+      /!\(needs\.nfe-live\.outputs\.sefaz == 'unavailable' &&\s+needs\.nfe-build-test\.result == 'success' &&\s+needs\.changes\.result == 'success'\)/,
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -278,8 +334,15 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
     LIVE_SEFAZ_REASON: '[SEFAZ-SP status] cStat=107 xMotivo="Servico em Operacao"',
   };
 
-  /** Run the real gate body; `gh` replays the job conclusions the inputs imply. */
-  function runGate(overrides) {
+  /** The step the gate excuses, exactly as the workflow names it. */
+  const MARKER = stat.LIVE_SEFAZ_STEP;
+
+  /**
+   * Run the real gate body; `gh` replays the job conclusions the inputs imply.
+   * `failedSteps` is what the jobs API reports as nfe-live's failed steps (one
+   * name per entry), or `null` for an API call that fails.
+   */
+  function runGate(overrides, { failedSteps = [MARKER] } = {}) {
     const env = { ...BASE, ...overrides };
     const dir = mkdtempSync(join(tmpdir(), 'nfe-gate-'));
     const posix = (p) => p.split('\\').join('/');
@@ -289,11 +352,26 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
         jobsTsv,
         manifest.map(([v, , check]) => `${check}\t${env[v] || 'skipped'}\n`).join(''),
       );
+      const stepsTxt = join(dir, 'steps.txt');
+      writeFileSync(
+        stepsTxt,
+        failedSteps === null ? '' : failedSteps.map((s) => `${s}\n`).join(''),
+      );
       const summary = join(dir, 'summary.md');
       writeFileSync(summary, '');
       // `gh` and `sleep` are shadowed by functions: nothing leaves this machine,
-      // and the anti-vacuity re-read loop never actually waits.
-      const prelude = 'gh() { cat "$GH_STUB_JOBS"; }\nsleep() { :; }\n';
+      // and the anti-vacuity re-read loop never actually waits. A query that
+      // asks for `.steps` gets the failed-step list; anything else the job list.
+      const prelude = [
+        'gh() {',
+        '  case "$*" in',
+        `    *.steps*) ${failedSteps === null ? 'return 1' : 'cat "$GH_STUB_STEPS"'} ;;`,
+        '    *) cat "$GH_STUB_JOBS" ;;',
+        '  esac',
+        '}',
+        'sleep() { :; }',
+        '',
+      ].join('\n');
       const file = join(dir, 'gate.sh');
       writeFileSync(file, prelude + script + '\n');
       const r = spawnSync(BASH, [posix(file)], {
@@ -303,6 +381,7 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
           ...stat,
           ...env,
           GH_STUB_JOBS: posix(jobsTsv),
+          GH_STUB_STEPS: posix(stepsTxt),
           GITHUB_STEP_SUMMARY: posix(summary),
           RUNNER_TEMP: posix(dir),
         },
@@ -333,8 +412,10 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
     expect(r.summary).toMatch(/^### CI gate \(nfe\) — verified$/m);
   });
 
-  it('unavailable + success → PASS, but as a deliberate warning that nothing live was verified', () => {
+  it('unavailable + failed ONLY by the marker step → PASS, as a deliberate warning that nothing live was verified', () => {
+    expect(MARKER, 'the gate env has no LIVE_SEFAZ_STEP').toBeTruthy();
     const r = runGate({
+      RESULT_LIVE: 'failure',
       LIVE_SEFAZ: 'unavailable',
       LIVE_SEFAZ_REASON: 'NFeTransportError: ECONNABORTED — timeout of 30000ms exceeded',
     });
@@ -348,12 +429,30 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
     expect(r.summary).not.toMatch(/^### CI gate \(nfe\) — verified$/m);
     expect(r.summary).toMatch(/passed with a WARNING — SEFAZ-SP unavailable, live NOT verified/);
     expect(r.summary).toMatch(/Nothing was sent to SEFAZ and nothing live was verified/);
-    expect(r.summary).toMatch(/\*\*ran, but verified NOTHING live\*\*/);
+    expect(r.summary).toMatch(/\*\*failed by design\*\*/);
+  });
+
+  it.each([
+    [
+      'another step failed instead of the marker',
+      ['Live homologação emission + orchestrator round-trips'],
+    ],
+    ['another step failed alongside the marker', ['Verify live-test secrets', 'MARKER']],
+    ['the API lists no failed step at all', []],
+    ['the steps API call fails', null],
+  ])('unavailable + failure, but %s → RED: only the marker is excused', (_label, failedSteps) => {
+    const r = runGate(
+      { RESULT_LIVE: 'failure', LIVE_SEFAZ: 'unavailable' },
+      { failedSteps: failedSteps?.map((s) => (s === 'MARKER' ? MARKER : s)) ?? null },
+    );
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/::error title=CI gate \(nfe\)::/);
+    expect(r.out).not.toMatch(/::warning title=CI gate \(nfe\)::SEFAZ-SP unavailable/);
   });
 
   it.each([
     ['failure after an available probe', 'failure', 'available'],
-    ['failure with an unavailable probe', 'failure', 'unavailable'],
+    ['failure with no verdict', 'failure', ''],
     ['a cancelled (timed-out) live job', 'cancelled', ''],
     ['a cancelled live job after an unavailable probe', 'cancelled', 'unavailable'],
   ])('%s → RED, whatever the probe said', (_label, RESULT_LIVE, LIVE_SEFAZ) => {
@@ -361,6 +460,12 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
     expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/::error title=CI gate \(nfe\)::/);
     expect(r.out).not.toMatch(/::warning title=CI gate \(nfe\)::SEFAZ-SP unavailable/);
+  });
+
+  it('unavailable + success → RED: the marker step should have failed the job and did not', () => {
+    const r = runGate({ LIVE_SEFAZ: 'unavailable' }, { failedSteps: [] });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/should have failed it and did not/);
   });
 
   it.each([
@@ -373,18 +478,22 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
     expect(r.out).toMatch(/recorded no SEFAZ availability verdict/);
   });
 
-  it('unavailable on workflow_dispatch → RED: a human asked for a live answer', () => {
-    const r = runGate({ LIVE_SEFAZ: 'unavailable', GUARD_DISPATCH: 'true' });
+  it('unavailable on workflow_dispatch → RED even with the marker proven: a human asked for a live answer', () => {
+    const r = runGate({
+      RESULT_LIVE: 'failure',
+      LIVE_SEFAZ: 'unavailable',
+      GUARD_DISPATCH: 'true',
+    });
     expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/was dispatched to verify the live suites/);
+    expect(r.out).not.toMatch(/::warning title=CI gate \(nfe\)::SEFAZ-SP unavailable/);
   });
 
-  it('an offline failure stays RED even when SEFAZ was merely unavailable', () => {
-    const r = runGate({
-      RESULT_OFFLINE: 'failure',
-      RESULT_LIVE: 'skipped',
-      LIVE_SEFAZ: '',
-    });
+  it.each([
+    ['the live job never ran', 'skipped', ''],
+    ['the live job failed by design on an outage', 'failure', 'unavailable'],
+  ])('an offline failure stays RED when %s', (_label, RESULT_LIVE, LIVE_SEFAZ) => {
+    const r = runGate({ RESULT_OFFLINE: 'failure', RESULT_LIVE, LIVE_SEFAZ });
     expect(r.status, r.out).toBe(1);
   });
 
