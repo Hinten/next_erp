@@ -77,7 +77,8 @@
  * `volumes` is the ONE default Volume the importer built from the ERP's own
  * produto measures ({@link EntradaFreteLi.volumes}: `pesoPedido` +
  * `estimarDimensoes` + `volumePadrao`, `@delfrance/schemas`, the Frete tab's
- * own helper), or `null` when it built none. It describes the package, not the
+ * own helper) for the lines the pedido KEEPS after that batch attempt's write
+ * (the importer's `mapearPedidoNaTentativa`), or `null` when it built none. It describes the package, not the
  * route, so an order with no endereço keeps it too. A paid pedido is
  * edit-locked, so without it the Melhor Envio label would be bought for the
  * fabricated default box and the NF-e would carry no `<vol>`.

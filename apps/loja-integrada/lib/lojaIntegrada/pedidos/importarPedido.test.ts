@@ -1279,6 +1279,57 @@ describe('the default freight Volume (built from the ERP produto measures)', () 
     expect((await importar(db, c)).r).toEqual({ kind: 'sem-mudanca' });
   });
 
+  /** The pedido after a first import, its stored line and freight block, volume removed. */
+  async function pedidoSemVolume(db: FakeDb, c: Cena, extra: DocData = {}): Promise<DocData> {
+    await importar(db, c);
+    const pedido = db.ler(CAMINHO_PEDIDO)!;
+    await refPedido(db).update({
+      freteInicial: { ...(pedido.freteInicial as DocData), volumes: null },
+      ...extra,
+    });
+    return (pedido.itens as Record<string, DocData[]>)['p-calca']![0]!;
+  }
+
+  it('⚠️ a FROZEN pedido: the volume weighs the line it KEEPS (an operator’s 4 units), not the order’s 2', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    const linha = await pedidoSemVolume(db, c, { hasUserInteraction: true });
+    await refPedido(db).update({ itens: { 'p-calca': [{ ...linha, quantidade: 4 }] } });
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    // 4 × 0.25 kg; the order's own 2 units would weigh 0.5.
+    expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 1, pesoLiquido: 0.9 }]);
+  });
+
+  it('⚠️ NEAR-MISS, not frozen: the merge keeps a stored line’s quantity too, so the volume weighs THAT', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    const linha = await pedidoSemVolume(db, c);
+    await refPedido(db).update({ itens: { 'p-calca': [{ ...linha, quantidade: 4 }] } });
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    expect(db.ler(CAMINHO_PEDIDO)?.itens).toEqual({ 'p-calca': [{ ...linha, quantidade: 4 }] });
+    expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 1, pesoLiquido: 0.9 }]);
+  });
+
+  it('⚠️ a line another writer changes between the read and the batch: the retry weighs it as it finds it', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    const linha = await pedidoSemVolume(db, c);
+    db.antesDaProximaEscrita(CAMINHO_PEDIDO, async () => {
+      await refPedido(db).update({ itens: { 'p-calca': [{ ...linha, quantidade: 4 }] } });
+    });
+    const espiao = vi.spyOn(db, 'getAll');
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    // Read once per attempt: the first attempt's 2 units lost their batch.
+    expect(leiturasDeMedidas(espiao)).toHaveLength(2);
+    expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 1, pesoLiquido: 0.9 }]);
+  });
+
   it('⚠️ another writer stores a volume between the read and the batch ⇒ the retry keeps THEIRS', async () => {
     const db = novoDb();
     seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });

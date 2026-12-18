@@ -188,9 +188,9 @@ import {
   toOuterRef,
   toOuterRefOrNull,
   volumePadrao,
-  type ItemDoPedido,
   type ModalidadeFrete,
   type OuterRef,
+  type PesoPedidoItem,
   type Volume,
 } from '@delfrance/schemas';
 
@@ -258,7 +258,9 @@ import {
   idsDasLinhasLi,
   itensGuardadosLi,
   linhasJaVinculadasLi,
+  linhasParaVolumeLi,
   mapearPedidoLi,
+  montarEscritaPedidoLi,
   watermarkArmazenadoMaisNovoLi,
   type PedidoMapeadoLi,
 } from './pedidoMapeamento';
@@ -529,14 +531,15 @@ function volumesArmazenadosLi(armazenado: PedidoArmazenadoLi | null): unknown {
 /**
  * The pedido's default freight Volume, built exactly as the Frete tab builds it (`pesoPedido` +
  * `estimarDimensoes` + `volumePadrao`, `@delfrance/schemas`) from the ERP's own measures of the
- * line produtos (`lerMedidasDosProdutosAdmin`: reads by id, masked, at most two waves). A line
+ * lines' produtos (`lerMedidasDosProdutosAdmin`: reads by id, masked, at most two waves). The
+ * lines are the ones the pedido KEEPS (`linhasParaVolumeLi`), never the order's alone. A line
  * with no produto weighs 1 kg per unit and adds no box, as on the Frete tab. A read failure
  * propagates (the task retries): a produto that could not be read must never become the 1 kg
  * fallback in a stored Volume.
  */
 async function volumePadraoDoPedidoLi(
   db: Firestore,
-  itens: readonly ItemDoPedido[],
+  itens: readonly PesoPedidoItem[],
   deps: DepsImportadorLi,
   log: Readonly<Record<string, unknown>>,
 ): Promise<readonly Volume[]> {
@@ -910,21 +913,16 @@ export async function importarPedidoLi(
   const dataAprovacaoUs = h.dataAprovacao.derivavel ? h.dataAprovacao.us : null;
   const modalidadeConta: ModalidadeFrete | null = conta.modalidadeFreteImportacao ?? null;
 
-  // The default freight Volume (`freteMapeamento.ts`, "The block"): built only for an order
-  // that ships (`frete !== null`) whose stored block holds no volume yet — else ZERO reads.
-  // Decided from S; each batch attempt's merge fills it only while ITS snapshot still holds
-  // none (fill-once, root rule 7), so a volume another writer stored meanwhile wins.
-  const volumes =
-    frete !== null && vazioArmazenadoLi(volumesArmazenadosLi(armazenado))
-      ? await volumePadraoDoPedidoLi(db, itens.itens, deps, log)
-      : null;
-
   /**
    * The order's fields against one snapshot: the refs it already holds win
    * (fill-once), and the cliente and the endereço are paired against THAT
-   * snapshot (`parClienteEnderecoLi`) — never against `S` alone.
+   * snapshot (`parClienteEnderecoLi`) — never against `S` alone. `volumes` is the
+   * default freight Volume `mapearPedidoNaTentativa` built for that snapshot, or `null`.
    */
-  const mapearPedido = (arm: PedidoArmazenadoLi | null): PedidoMapeadoLi => {
+  const mapearPedido = (
+    arm: PedidoArmazenadoLi | null,
+    volumes: readonly Volume[] | null,
+  ): PedidoMapeadoLi => {
     // 6b against THIS snapshot: an endereço another writer cleared since S refuses the
     // paid update (the batch aborts with no write) — unless the snapshot is newer than
     // the order, which the batch answers `obsoleto` for.
@@ -956,6 +954,31 @@ export async function importarPedidoLi(
       enderecoFiscalOuterRef: par.enderecoFiscalOuterRef,
     });
   };
+  /**
+   * The default freight Volume (`freteMapeamento.ts`, "The block"), decided PER BATCH ATTEMPT on
+   * that attempt's snapshot: only for an order that ships (`frete !== null`) whose stored block
+   * holds no volume yet — else ZERO reads. It weighs the lines the pedido KEEPS once that
+   * attempt's write lands (`itensGuardadosLi` over the write decided without it): a frozen
+   * pedido's own lines, or the stored lines with the order's new ones appended, each stored line
+   * keeping its stored quantity — never the order's lines alone. Re-derived on every attempt, so
+   * a line another writer changed before the batch is weighed as the retry finds it, and the
+   * merge fills it only while that snapshot still holds none (fill-once, root rule 7): a volume
+   * another writer stored meanwhile wins.
+   */
+  const mapearPedidoNaTentativa = async (
+    arm: PedidoArmazenadoLi | null,
+  ): Promise<PedidoMapeadoLi> => {
+    const semVolume = mapearPedido(arm, null);
+    if (frete === null || !vazioArmazenadoLi(volumesArmazenadosLi(arm))) return semVolume;
+    const escrita = montarEscritaPedidoLi(arm, semVolume, nowUs);
+    if (escrita.tipo === 'obsoleto') return semVolume;
+    const linhas = linhasParaVolumeLi(itensGuardadosLi(arm, escrita));
+    if (linhas === null) {
+      deps.logger?.warn(`${ROTULO_LOG} itens do pedido ilegíveis; sem volume padrão`, log);
+      return semVolume;
+    }
+    return mapearPedido(arm, await volumePadraoDoPedidoLi(db, linhas, deps, log));
+  };
   const mapearPagamentos = (
     decisao: Parameters<typeof mapearPagamentosLi>[0]['statusPagamento'],
   ): readonly PagamentoMapeadoLi[] => {
@@ -977,13 +1000,13 @@ export async function importarPedidoLi(
   const gravacao = await gravarPedidoEPagamentosLi(db, {
     pedidoId,
     primeiraLeitura,
-    mapearPedido,
+    mapearPedido: mapearPedidoNaTentativa,
     mapearPagamentos: (decisao) => mapearPagamentos(decisao.statusPagamento),
     nowUs,
   });
   if (gravacao.tipo === 'obsoleto') return { kind: 'obsoleto' };
   const { decisao } = gravacao.escrita;
-  const mapeadoFinal = mapearPedido(gravacao.armazenado);
+  const mapeadoFinal = gravacao.mapeado;
   // The pairing the WINNING attempt decided from (its snapshot), for the incidente.
   const parFinal = parClienteEnderecoLi(gravacao.armazenado, partes);
   const naoPareado = parFinal.enderecoNaoPareado;
