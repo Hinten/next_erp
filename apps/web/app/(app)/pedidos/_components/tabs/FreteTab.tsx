@@ -17,6 +17,7 @@ import {
   MODALIDADE_FRETE_LABELS,
   ehFreteRoteado,
   estadoFreteSchema,
+  formaEnvioLiDoFrete,
   isFreteMarketplaceOwned,
   modalidadeFreteSchema,
   type ModalidadeFrete,
@@ -294,6 +295,12 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   const importadorDono = marketplaceOwned || roteado;
   const headerDisabled =
     disabled || marketplaceOwned || (integracaoRef != null && loadingIntegracao);
+  // The shipping method the customer picked in the Loja Integrada store, which the order
+  // importer keeps in `externalOptionData` whichever target the conta's Mapeamento do Frete
+  // routed it to. Shown read-only beside the integração, so the operator sees BOTH what the
+  // customer chose and (below, per tipo) what it was linked to — the two can differ ("Frete
+  // Grátis" rows map to several services). `null` for every other block, a quote included.
+  const formaEnvioLi = formaEnvioLiDoFrete(freteInicial?.externalOptionData);
   const prazoBloqueado = headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
 
   function renderTipoFields() {
@@ -438,6 +445,15 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
                 A integração de frete define o tipo de cálculo e as opções disponíveis abaixo.
               </Text>
             </>
+          )}
+
+          {formaEnvioLi && (
+            <TextInput
+              label="Forma de envio escolhida pelo cliente (Loja Integrada)"
+              description={formaEnvioLi.chave ? `Identificador: ${formaEnvioLi.chave}` : undefined}
+              value={formaEnvioLi.rotulo}
+              readOnly
+            />
           )}
 
           <Divider label="Entrega" labelPosition="left" />
