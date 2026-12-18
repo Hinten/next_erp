@@ -85,9 +85,14 @@ import {
   syncItemStatus,
 } from '../anuncios/itemsStatusSync';
 import { type ClaimImportResult, importClaimMercadoLivre } from '../claims/claimImport';
-import { type QuestionImportResult, importQuestionMercadoLivre } from '../chat/questionImport';
+import {
+  type QuestionImportResult,
+  type QuestionImportSkip,
+  importQuestionMercadoLivre,
+} from '../chat/questionImport';
 import {
   type OrderMessageImportResult,
+  type OrderMessageImportSkip,
   importOrderMessageMercadoLivre,
 } from '../chat/orderMessageImport';
 import { resolveContaAtivaPorUserId } from '../core/contaCache';
@@ -1203,12 +1208,35 @@ export type ClaimImportOutcome =
   | 'sem-cliente'
   | 'sem-conversa-acionavel';
 
+/**
+ * What the `questions` import actually DID, for the log.
+ *
+ * ⚠️ The two chat branches were the last data-bearing topics that logged a bare
+ * `done`. A skip did print a `console.warn`, but the task line itself could not
+ * say whether a thread was written, so checking that a question landed meant
+ * reading `chat` documents (the 12-18 production audit had to). `imported` is
+ * the success arm; every other member is the runner's own deterministic skip.
+ */
+export type QuestionNotificationOutcome = 'imported' | QuestionImportSkip;
+
+/**
+ * What the `messages` handler actually DID, for the log.
+ *
+ * `acao-ignorada` is the subtopic early return: a delivery whose `actions`
+ * name no `created` (a read receipt) is acked without any ML call. Without its
+ * own value it logged exactly like a message that was imported, and the two are
+ * the most common outcomes of this topic.
+ */
+export type MessageNotificationOutcome = 'imported' | 'acao-ignorada' | OrderMessageImportSkip;
+
 export type HandlerOutcome =
   | ItemsSyncOutcome
   | OrderImportOutcome
   | PaymentImportOutcome
   | ShipmentImportOutcome
-  | ClaimImportOutcome;
+  | ClaimImportOutcome
+  | QuestionNotificationOutcome
+  | MessageNotificationOutcome;
 
 /** Deterministic result of processing one payload (transient failures THROW). */
 export type ProcessOutcome =
@@ -1521,7 +1549,8 @@ export async function processNotificationPayload(
         skipped: result.skipped,
       });
     }
-    return { kind: 'done', integracaoId };
+    const detail: QuestionNotificationOutcome = result.skipped ?? 'imported';
+    return { kind: 'done', integracaoId, detail };
   }
 
   // `messages` — a post-sale buyer message (#532).
@@ -1533,7 +1562,8 @@ export async function processNotificationPayload(
   if (payload.topic === 'messages') {
     const acoes = payload.actions ?? [];
     if (acoes.length > 0 && !acoes.includes('created')) {
-      return { kind: 'done', integracaoId };
+      const ignorada: MessageNotificationOutcome = 'acao-ignorada';
+      return { kind: 'done', integracaoId, detail: ignorada };
     }
     const resourceId = parseMessageResourceId(payload.resource);
     if (resourceId == null) return { kind: 'malformed-resource', integracaoId };
@@ -1550,7 +1580,8 @@ export async function processNotificationPayload(
         skipped: result.skipped,
       });
     }
-    return { kind: 'done', integracaoId };
+    const detail: MessageNotificationOutcome = result.skipped ?? 'imported';
+    return { kind: 'done', integracaoId, detail };
   }
 
   // Data-bearing, importer not written yet (#532/#533). Parked rather than

@@ -425,8 +425,9 @@ manifest, no shared secret; the app manager offers only the OAuth
 is **Mercado Pago**, a different product — don't port it. The trust anchor is
 refetch-before-mutate; the only inbound check is
 `apps/mercado-livre/lib/marketplace/notificacoes/webhookOrigin.ts`, an `application_id`
-comparison (foreign ⇒ 403 pre-enqueue) that fails OPEN when unconfigured or when
-the field is absent, because ML disables a topic after ~1h of non-200. ML's
+comparison (foreign — or, for anything it would enqueue, absent — ⇒ 403 pre-enqueue,
+logged `recusado`) that fails OPEN only when `MERCADO_LIVRE_CLIENT_ID` is
+unconfigured, because ML disables a topic after ~1h of non-200. ML's
 published notification source IPs were considered and **declined** — an
 undocumented rotation would reject every genuine notification. A temporary
 header-name inventory settled the signature question from live traffic (no
