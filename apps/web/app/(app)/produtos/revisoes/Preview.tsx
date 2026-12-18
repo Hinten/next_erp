@@ -49,6 +49,8 @@ const fields: Record<string, string> = {
   listaId: 'Código da lista',
   produtoId: 'Código do produto',
   tabMediId: 'Tabela de medidas',
+  tabelaDeMedidasModaUid: 'Tabela de medidas',
+  guias: 'Guias de tamanhos',
   integracaoId: 'Conta do Mercado Livre',
   chartIndex: 'Índice da guia',
   anuncioId: 'Anúncio',
@@ -243,6 +245,59 @@ function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   );
 }
 
+/** The size rows each variation gets from the chart linked by a proposal. */
+function ChartCoverage({ guides, table }: { guides: unknown[]; table?: Record<string, unknown> }) {
+  return (
+    <Paper p="sm" withBorder>
+      <Stack gap="sm">
+        <Text size="sm" fw={600}>
+          Tabela de medidas
+          {table ? ' · ' + shown(table.nome ?? table.tabMediId) : ''}
+        </Text>
+        {guides.filter(object).map((g, i) => (
+          <Stack gap={4} key={i}>
+            <Group gap="sm">
+              <Text size="sm" fw={500}>
+                {shown(g.nome ?? 'Guia ' + String(g.chartIndex))}
+              </Text>
+              {typeof g.dominio === 'string' && <Badge variant="outline">{g.dominio}</Badge>}
+              <Badge color={g.enviada ? 'teal' : 'yellow'} variant="light">
+                {g.enviada ? 'Enviada ao Mercado Livre' : 'Não enviada'}
+              </Badge>
+            </Group>
+            <Table withTableBorder verticalSpacing={4}>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Variação</Table.Th>
+                  <Table.Th>Linha da guia</Table.Th>
+                  <Table.Th>Tamanho</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {(Array.isArray(g.cobertura) ? g.cobertura : []).filter(object).map((c, n) => (
+                  <Table.Tr key={n}>
+                    <Table.Td>{shown(c.produtoId)}</Table.Td>
+                    {c.linha == null ? (
+                      <Table.Td colSpan={2} c="red">
+                        Sem linha correspondente
+                      </Table.Td>
+                    ) : (
+                      <>
+                        <Table.Td>{shown(c.linha)}</Table.Td>
+                        <Table.Td>{shown(c.tamanho)}</Table.Td>
+                      </>
+                    )}
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Stack>
+        ))}
+      </Stack>
+    </Paper>
+  );
+}
+
 function photoIds(p: Proposal) {
   const ids = new Set<string>();
   for (const source of [p.preview, p.input]) {
@@ -270,6 +325,13 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
     p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
       ? p.preview.pendencias
       : null;
+  // propor_produto nests the chart; propor_vinculo_tabela lists the guides of an unlisted product.
+  const sizeTable = object(p.preview.tabelaMedidas) ? p.preview.tabelaMedidas : undefined;
+  const sizeGuides = Array.isArray(sizeTable?.guias)
+    ? sizeTable.guias
+    : Array.isArray(p.preview.guias)
+      ? p.preview.guias
+      : null;
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
       ([k, v]) =>
@@ -287,6 +349,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           ...(prices ? ['alteracoes'] : []),
           ...(photos ? ['before', 'after', 'fotosNovas', 'removidas'] : []),
           ...(pending ? ['pendencias'] : []),
+          ...(sizeGuides ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
   );
@@ -327,6 +390,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : hasDiff ? (
         <Diff before={antes} after={depois} />
       ) : null}
+      {sizeGuides && <ChartCoverage guides={sizeGuides} table={sizeTable} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
       {pending && (
         <Alert

@@ -552,6 +552,32 @@ describe('size guides through the ERP proposal boundary', () => {
     docs['produtos/c']!.variacoesUid = [varianteFakePath('T', 'GG')];
     expect((await call('avaliar_compatibilidade_tabela', target)).blocked).toHaveLength(1);
   });
+  it('links a product with no listing in the account by its size rows alone', async () => {
+    const { call, docs, ctx, tx } = fixture();
+    delete docs['produtos/p/produtoMercadoLivre/a'];
+    // Without a listing nothing is asked of ML, so no preflight is needed either.
+    ctx.remote = undefined;
+    const target = { produtoId: 'p', tabMediId: 'base' };
+    const result = await call('propor_vinculo_tabela', target);
+    expect(result.blocked).toEqual([]);
+    expect(result.preview).toMatchObject({
+      compatibilidade: [],
+      guias: [{ chartIndex: 0, cobertura: [{ produtoId: 'c', linha: 1, tamanho: 'P' }] }],
+    });
+    result.apply!();
+    expect(tx.update).toHaveBeenCalledWith(
+      { path: 'produtos/p' },
+      { tabelaDeMedidasModaUid: 'documents/tabMedi/base', ultimaModificacao: expect.any(Number) },
+    );
+    docs['produtos/c']!.variacoesUid = [varianteFakePath('T', 'GG')];
+    expect((await call('propor_vinculo_tabela', target)).blocked).toEqual([
+      expect.stringMatching(/Nenhuma guia/),
+    ]);
+    delete docs['produtos/c'];
+    expect((await call('propor_vinculo_tabela', target)).blocked).toEqual([
+      expect.stringMatching(/variações de tamanho/),
+    ]);
+  });
 });
 
 describe('ML listing audit and edits', () => {
