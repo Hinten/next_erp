@@ -263,7 +263,7 @@ Verdict table:
 The gate writes to `$GITHUB_STEP_SUMMARY` and emits `::notice`/`::error`. It must
 **not** comment on the PR — the `report-*` jobs own that, and doubling up spams.
 
-### ⚠️ `nfe-live` can conclude `success` having verified NOTHING — by design
+### ⚠️ `nfe-live` goes RED on a SEFAZ outage, and `CI gate (nfe)` excuses it — by design
 
 Since SEFAZ-SP's 2026-12-13 outage blocked every NF-e PR, `nfe-live`'s first step
 is a **status probe** (`id: sefaz-probe`) with three verdicts, classified in
@@ -272,16 +272,24 @@ is a **status probe** (`id: sefaz-probe`) with three verdicts, classified in
 | probe | job | `CI gate (nfe)` |
 | --- | --- | --- |
 | `available` (cStat 107) | live suites run; any later failure fails as always | certified as before |
-| `unavailable` (108/109, timeout, refused/reset/unroutable, DNS, HTTP 502–504) | later live steps skipped, `::warning::` + summary | **green + `::warning::`**, heading "passed with a WARNING — live NOT verified" |
+| `unavailable` (108/109, timeout, refused/reset/unroutable, DNS, HTTP 502–504) | later live steps skipped; the **last step** (`SEFAZ-SP unavailable — live NOT verified (fails by design)`) fails the job **on purpose** | **green + `::warning::`**, heading "passed with a WARNING — live NOT verified" |
 | `failed` (TLS/cert, 4xx, SOAP Fault, other cStat, non-transport throw) | fails | **red** |
 
-So `needs.nfe-live.result == 'success'` no longer means "verified live": the gate
-reads `needs.nfe-live.outputs.sefaz` and goes **red** when a successful live job
-recorded no verdict. `workflow_dispatch` fails on `unavailable` (a human asked for
-a live answer). Every live step after the probe carries exactly
-`if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}`.
+Until #2415 the outage run ended `NFe live` **green**, which read as a false
+positive in the PR's check list. Now the live job is honestly red, one sticky PR
+comment (`report-sefaz-status`, marker `<!-- ci-nfe:sefaz-status -->`) says SEFAZ
+is down and is edited to "✅ back" once a later run passes, and the pinned gate
+excuses **that one failure only**: it needs `needs.nfe-live.outputs.sefaz ==
+'unavailable'` **and** the jobs API showing the marker step (named byte for byte in
+the gate's `LIVE_SEFAZ_STEP`) as the job's **sole** failed step. Anything else
+stays red, including a `success` that carries `unavailable` and any successful
+live job with no verdict. `workflow_dispatch` fails on `unavailable` (a human asked
+for a live answer). `report-failure`/`report-consumo-indevido` stand down for the
+outage case. On `main`, `main-red-alert` reads the red `NFe live` as third-party
+(`THIRD_PARTY_JOBS`), so no `main-red` issue opens. Every live step after the probe
+carries exactly `if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}`.
 `ci-nfe-sefaz-probe.test.js` pins the wiring and **executes** the gate body under
-bash with synthetic job results; touch either and run it.
+bash with synthetic job results and failed-step lists; touch either and run it.
 
 ⚠️ The detection lives in the PR **head**'s status suite, so a branch older than the
 probe gets the YAML but not the verdict: its old suite still fails on a timeout.
