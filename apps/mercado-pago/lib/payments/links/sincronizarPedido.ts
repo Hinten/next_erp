@@ -266,7 +266,11 @@ export async function sincronizarPedido(
           case 'dropped':
             ignorados += 1;
             break;
+          // A sync runs inline and persists nothing, so the webhook's retry lane
+          // does not apply here: a payment waiting on a reconnect or a credential
+          // fix is reported to the operator exactly like any other failure.
           case 'failed':
+          case 'deferred':
             falhas.push({ paymentId, motivo: resultado.reason });
             break;
         }
