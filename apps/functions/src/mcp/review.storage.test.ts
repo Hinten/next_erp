@@ -163,6 +163,36 @@ it('creates a product with its size chart in one approval and refuses a chart ch
   });
   expect(await review(db, operator, confirm(stale))).toMatchObject({ status: 'conflict' });
   expect((await produtoCollection.docRef(db, {}, stale).get()).exists).toBe(false);
+
+  // An existing product with no listing links through the dispatcher without
+  // asking Mercado Livre; once it has a listing, the preflight is required again.
+  vi.stubEnv('ERP_MCP_ML_URL', '');
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote');
+  try {
+    await produtoCollection.docRef(db, {}, id).update({ tabelaDeMedidasModaUid: null });
+    const target = { integracaoId, produtoId: id, tabMediId: tabMediId };
+    await table.update({
+      tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'])] } },
+    });
+    const linkId = randomUUID();
+    expect(
+      await runTool(db, delegated, 'propor_vinculo_tabela', { ...target, requestId: linkId }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, operator, confirm(linkId))).toMatchObject({ status: 'applied' });
+    expect((await produtoCollection.docRef(db, {}, id).get()).get('tabelaDeMedidasModaUid')).toBe(
+      'documents/tabMedi/' + tabMediId,
+    );
+    expect(preflight).not.toHaveBeenCalled();
+    await produtoMercadoLivreLinkCollection
+      .docRef(db, { produtoId: id }, 'listing')
+      .set({ contaOuterRef: 'integracao/' + integracaoId });
+    await expect(runTool(db, delegated, 'avaliar_compatibilidade_tabela', target)).rejects.toThrow(
+      /desativada/,
+    );
+    expect(preflight).toHaveBeenCalledTimes(1);
+  } finally {
+    preflight.mockRestore();
+  }
 });
 
 it('keeps a generated SKU from proposal to approval and re-reviews when it was taken meanwhile', async () => {

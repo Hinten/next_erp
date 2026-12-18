@@ -204,7 +204,8 @@ existing migration queue and preserve the receipts.
   edited before approval turns the review into a conflict.
 - `propor_vinculo_tabela` links an existing product. With listings in the
   account it checks every listing; with none, it runs the same row check as
-  `propor_produto`.
+  `propor_produto` and skips the Mercado Livre preflight, so it also works
+  without `ERP_MCP_ML_URL`.
 - Simulate increases, check propagation and confirm individual increases
   above 20%. Families with Loja Integrada links are held pending
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes

@@ -1,4 +1,4 @@
-import { FieldPath } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
@@ -32,7 +32,7 @@ import {
   type MlPreflight,
   type MlPreflightResult,
 } from '@delfrance/schemas/mercado-livre';
-import { edit, productFamily, readTable, see, verifiedAccount } from './mlCommon';
+import { edit, listedInAccount, productFamily, readTable, see, verifiedAccount } from './mlCommon';
 import { McpError, type Tool, type ToolContext, type ToolResult } from './types';
 import { checkSent, validateGuide } from './mlChartValidation';
 
@@ -609,6 +609,17 @@ async function compatibility(
         }
       : {}),
   };
+}
+
+/**
+ * A chart link for a product with no listing in the account is checked from the
+ * stored rows alone, so it must not depend on Mercado Livre being reachable. If a
+ * listing appears before the tool runs, it has no preflight and is blocked there.
+ */
+export async function localChartLink(db: Firestore, name: string, input: Record<string, unknown>) {
+  if (name !== 'propor_vinculo_tabela' && name !== 'avaliar_compatibilidade_tabela') return false;
+  const { produtoId, integracaoId } = link.parse(input);
+  return !(await listedInAccount(db, produtoId, integracaoId));
 }
 
 export const chartTools: Record<string, Tool> = {
