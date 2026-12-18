@@ -319,6 +319,14 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
     await page.getByRole('button', { name: 'Adicionar fórmula', exact: true }).click();
     await fillField(page, 'Limiar 1', '80');
     await fillField(page, 'Fórmula 1', 'C*1,3');
+    await page.getByRole('button', { name: 'Adicionar faixa de peso', exact: true }).click();
+    await fillField(page, 'Peso máximo 1 da fórmula 1', '2');
+    await fillField(page, 'Taxa fixa por peso 1 da fórmula 1', '5');
+    await clickSaveAndContinue(page);
+    await expectToast(page, /Salvo/);
+    await expect(page.getByRole('button', { name: 'Excluir fórmula 1', exact: true })).toHaveCount(
+      0,
+    );
 
     await page.getByRole('tab', { name: 'Fórmulas por categoria' }).click();
     await selectFieldWithSearch(page, 'Adicionar categoria', catId);
@@ -334,6 +342,17 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
       'C*1,3',
       { timeout: 10_000 },
     );
+    const deleteCopiedFormula = page.getByRole('button', {
+      name: `Excluir fórmula 1 da categoria ${catId}`,
+      exact: true,
+    });
+    await deleteCopiedFormula.click();
+    await page
+      .getByRole('button', { name: `Desfazer exclusão da fórmula 1 da categoria ${catId}` })
+      .click();
+    await page
+      .getByRole('button', { name: `Excluir faixa de peso 1 da fórmula 1 da categoria ${catId}` })
+      .click();
     // The picked categoria becomes a card; rename it and save.
     await fillField(page, `Nome da categoria ${catId}`, 'Camisetas');
     await clickSave(page, 'Salvar alterações');
@@ -361,6 +380,17 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
     expect(formulas).toHaveLength(1);
     expect(formulas?.[0]?.formula).toBe('C*1,3');
     expect(formulas?.[0]?.limiar).toBe(80);
+    expect(formulas?.[0]?.faixasTaxaFixaPeso).toBeNull();
+    expect(data?.formulasCalculoPreco).toMatchObject([
+      { faixasTaxaFixaPeso: [{ pesoMaxKg: 2, taxaFixa: 5 }] },
+    ]);
+
+    await page.goto(`/listas-de-precos/${row(2)}/editar`);
+    await page.getByRole('tab', { name: 'Fórmulas por categoria' }).click();
+    await expect(page.getByLabel(`Fórmula 1 da categoria ${catId}`, { exact: true })).toHaveValue(
+      'C*1,3',
+    );
+    await expect(deleteCopiedFormula).toHaveCount(0);
   });
 
   test('edits a lista and continues editing', async ({ page }) => {

@@ -65,14 +65,17 @@ it('lets a regular user remove a draft row until the editor rebases on a saved r
   };
   vi.mocked(useObjectViewSections).mockReturnValue(sections);
   const existing = { title: 'Photo' };
-  function Controls({ saved }: { saved: boolean }) {
-    const { canRemove, newRow } = useEditorDeletion();
+  function Controls({ saved, parentIsDraft }: { saved: boolean; parentIsDraft?: boolean }) {
+    const { canRemove, newRow } = useEditorDeletion(parentIsDraft);
     return <output>{String(canRemove(saved ? existing : newRow(existing)))}</output>;
   }
   const { rerender } = render(<Controls saved={false} />);
   expect(screen.getByRole('status').textContent).toBe('true');
   rerender(<Controls saved />);
   expect(screen.getByRole('status').textContent).toBe('false');
+
+  rerender(<Controls saved parentIsDraft />);
+  expect(screen.getByRole('status').textContent).toBe('true');
 
   vi.mocked(useObjectViewSections).mockReturnValue({
     ...sections,

@@ -59,6 +59,7 @@ export interface FaixaTaxaFixaPesoEditorProps {
   value: unknown;
   onChange: (next: FaixaRow[]) => void;
   disabled?: boolean;
+  parentIsDraft?: boolean;
   /** Suffix appended to every aria-label so nested editors stay unique. */
   scope: string;
 }
@@ -67,9 +68,10 @@ export function FaixaTaxaFixaPesoEditor({
   value,
   onChange,
   disabled,
+  parentIsDraft,
   scope,
 }: FaixaTaxaFixaPesoEditorProps) {
-  const { canRemove, mayRemove, newRow } = useEditorDeletion();
+  const { canRemove, mayRemove, newRow } = useEditorDeletion(parentIsDraft);
   const rows = toRows(value);
 
   const patchRow = (index: number, patch: Partial<FaixaRow>) => {

@@ -76,7 +76,7 @@ export function FormulasPorCategoriaEditor({
   disabled,
   errorTree,
 }: FormulasPorCategoriaEditorProps) {
-  const { canRemove, mayRemove, newRow } = useEditorDeletion();
+  const { canRemove, isDraft, mayRemove, newRow } = useEditorDeletion();
   const record = toRecord(value);
   const entries = Object.entries(record);
   // Local so the "add" picker resets to empty after each pick (it never holds
@@ -204,6 +204,7 @@ export function FormulasPorCategoriaEditor({
                   disabled={disabled || marked}
                 />
                 <FormulaListEditor
+                  parentIsDraft={isDraft(entry)}
                   value={entry.formulasCalculoPreco}
                   onChange={(formulas) => patchEntry(key, { formulasCalculoPreco: formulas })}
                   disabled={disabled || marked}

@@ -74,6 +74,7 @@ export interface FormulaListEditorProps {
   disabled?: boolean;
   error?: string;
   errorTree?: unknown;
+  parentIsDraft?: boolean;
   /**
    * Suffix appended to every aria-label so two editors on the same page (top
    * level + one per category) stay unique. Empty at the top level.
@@ -88,9 +89,10 @@ export function FormulaListEditor({
   onChange,
   disabled,
   errorTree,
+  parentIsDraft,
   scope = '',
 }: FormulaListEditorProps) {
-  const { canRemove, mayRemove, newRow } = useEditorDeletion();
+  const { canRemove, isDraft, mayRemove, newRow } = useEditorDeletion(parentIsDraft);
   const rows = toRows(value);
   // The row currently open in the "Testar Fórmula" dialog (F6, legacy
   // `_TestFormulaDialog`) — a frozen snapshot, not an index, so the dialog
@@ -216,6 +218,7 @@ export function FormulaListEditor({
                 ))}
               </SimpleGrid>
               <FaixaTaxaFixaPesoEditor
+                parentIsDraft={isDraft(row)}
                 value={row.faixasTaxaFixaPeso}
                 onChange={(faixas) => patchRow(i, { faixasTaxaFixaPeso: faixas })}
                 disabled={disabled || marked}
