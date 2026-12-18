@@ -1546,8 +1546,9 @@ export type MlClaimPlayer = z.infer<typeof mlClaimPlayerSchema>;
  * `claim.resolution` (legacy `_Resolution`, models.dart:4105-4135) — how the
  * claim was closed. Every field tolerates null AND absence (→ null): the legacy
  * DTO required `reason`/`closed_by`, but ML has drifted fields before and a
- * missing one must not fail the whole claim parse. `benefited` rides through
- * `.passthrough()` untyped (only `decision` feeds the legacy comment line).
+ * missing one must not fail the whole claim parse. Only `decision` feeds the
+ * legacy comment line; `benefited` / `applied_coverage` are read by the
+ * devolução audit (`apps/mercado-livre/lib/marketplace/devolucoes`).
  */
 export const mlClaimResolutionSchema = z
   .object({
@@ -1555,9 +1556,39 @@ export const mlClaimResolutionSchema = z
     date_created: z.string().nullable().default(null),
     decision: z.array(z.string()).nullable().default(null),
     closed_by: z.string().nullable().default(null),
+    /**
+     * Who the closure favoured — `['complainant']`, `['respondent']`, both.
+     * Plain strings (ML's role vocabulary grows without notice). Typed for the
+     * devolução audit; `.catch(null)` because it rode through `.passthrough()`
+     * untyped until now, and a shape ML never documented for MLB must not start
+     * failing the claim import (root `CLAUDE.md` rule 8).
+     */
+    benefited: z.array(z.string()).nullable().default(null).catch(null),
+    /**
+     * Whether Mercado Livre applied its own coverage (it paid the refund) when
+     * the claim closed. `null` = absent / not a boolean — never read as `false`.
+     */
+    applied_coverage: z.boolean().nullable().default(null).catch(null),
   })
   .passthrough();
 export type MlClaimResolution = z.infer<typeof mlClaimResolutionSchema>;
+
+/**
+ * One `claim.coverages[]` entry — what ML's protection programme covered on the
+ * claim. ⚠️ **Never seen on the wire for MLB** (no capture in the corpus); the
+ * Global Selling reference names the array but not a stable member shape. Every
+ * field is therefore optional, and the whole array is `.catch(null)` on the
+ * claim: an unexpected shape degrades to "unknown", never to a failed claim
+ * import. Display/context only — the devolução audit does not decide on it.
+ */
+export const mlClaimCoverageSchema = z
+  .object({
+    type: z.string().nullable().optional(),
+    status: z.string().nullable().optional(),
+    amount: wireNumber().nullable().optional(),
+  })
+  .passthrough();
+export type MlClaimCoverage = z.infer<typeof mlClaimCoverageSchema>;
 
 /**
  * `GET /post-purchase/v1/claims/{claimId}` (legacy `Claims` DTO,
@@ -1565,8 +1596,8 @@ export type MlClaimResolution = z.infer<typeof mlClaimResolutionSchema>;
  * Only the identifiers are required; every vocabulary field (`type`, `stage`,
  * `status`, `reason_id`) is a plain nullable string — the legacy Dart enums
  * (`_typeClaims`/`_StageClaims`/`_StatusClaims`) THREW on unknown values, which
- * is exactly the failure mode this schema avoids. `labels`, `coverages`,
- * `site_id`… ride through `.passthrough()` untyped.
+ * is exactly the failure mode this schema avoids. `labels`, `site_id`… ride
+ * through `.passthrough()` untyped; `coverages` is typed, but tolerant to `null`.
  *
  * ⚠️ `fulfilled` was in that untyped list until #1322 and is now modelled,
  * because it stopped being display trivia: it is ML's own answer to "was the
@@ -1591,6 +1622,8 @@ export const mlClaimSchema = z
       .nullish()
       .transform((v) => v ?? []),
     resolution: mlClaimResolutionSchema.nullable().default(null),
+    /** See {@link mlClaimCoverageSchema} — unconfirmed for MLB, so tolerant to the point of `null`. */
+    coverages: z.array(mlClaimCoverageSchema).nullable().default(null).catch(null),
     /**
      * Whether the claim was opened on an item that had already been DELIVERED
      * (#1322). Nullable because ML omits it on some claim types, and "unknown"
@@ -1712,6 +1745,166 @@ export const mlClaimSearchSchema = z
   })
   .passthrough();
 export type MlClaimSearch = z.infer<typeof mlClaimSearchSchema>;
+
+/* ------------------- Devolução audit reads (auditoria) -------------------- */
+/*
+ * ⚠️ None of the four shapes below has been captured from a real MLB response
+ * yet (plan step 0). They follow ML's published references, stay `.passthrough()`
+ * and type only the fields the audit decides on — every one nullable, so a
+ * missing field reads as "unknown", which the audit maps to `desconhecido` /
+ * `pendente`, never to a negative verdict.
+ */
+
+/** Named values of {@link mlClaimAffectsReputationSchema}'s `affects_reputation`. */
+export const ML_AFFECTS_REPUTATION = {
+  affected: 'affected',
+  notAffected: 'not_affected',
+  notApplies: 'not_applies',
+} as const;
+
+/**
+ * `GET /post-purchase/v1/claims/{id}/affects-reputation` — ML's own per-claim
+ * answer to "does this count against the seller's reputation":
+ * `affected` · `not_affected` · `not_applies` ({@link ML_AFFECTS_REPUTATION}).
+ * A plain string, never an enum: an unknown value must read as "unknown".
+ *
+ * `has_incentive` + `due_date` (the seller may still act before `due_date` to
+ * keep the claim off the reputation) are documented on **Global Selling only** —
+ * absent on MLB until a capture proves otherwise.
+ */
+export const mlClaimAffectsReputationSchema = z
+  .object({
+    affects_reputation: z.string().nullable().default(null),
+    has_incentive: z.boolean().nullable().default(null),
+    due_date: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type MlClaimAffectsReputation = z.infer<typeof mlClaimAffectsReputationSchema>;
+
+/** Named values of {@link mlClaimReturnSchema}'s `status_money`. */
+export const ML_RETURN_STATUS_MONEY = {
+  /** The buyer's money is still held — the return has not settled. */
+  retained: 'retained',
+  refunded: 'refunded',
+  available: 'available',
+  cancelled: 'cancelled',
+} as const;
+
+/** One `shipments[]` entry of a return (v2). */
+export const mlClaimReturnShipmentSchema = z
+  .object({
+    shipment_id: wireInt().nullable().default(null),
+    status: z.string().nullable().default(null),
+    /** `return` · `return_from_triage` … */
+    type: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type MlClaimReturnShipment = z.infer<typeof mlClaimReturnShipmentSchema>;
+
+/**
+ * `GET /post-purchase/v2/claims/{id}/returns` — the return attached to a claim:
+ * its logistics `status`, its `status_money` ({@link ML_RETURN_STATUS_MONEY}) and
+ * the return `shipments`. ML answers **404** for a claim that has no return —
+ * the client maps that to `null`.
+ */
+export const mlClaimReturnSchema = z
+  .object({
+    id: wireInt().nullable().default(null),
+    status: z.string().nullable().default(null),
+    status_money: z.string().nullable().default(null),
+    subtype: z.string().nullable().default(null),
+    shipments: z
+      .array(mlClaimReturnShipmentSchema)
+      .nullish()
+      .transform((v) => v ?? []),
+    last_updated: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type MlClaimReturn = z.infer<typeof mlClaimReturnSchema>;
+
+/**
+ * `GET /post-purchase/v1/claims/{id}/charges/return-cost` — what the return
+ * shipping costs, in `currency_id`. ⚠️ Documented on Global Selling, UNCONFIRMED
+ * for MLB: the client maps a 404 to `null` ("not offered"). An EXPECTED cost,
+ * not a billed one — the billing report is the authority on what was charged.
+ */
+export const mlClaimReturnCostSchema = z
+  .object({
+    amount: wireNumber().nullable().default(null),
+    currency_id: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type MlClaimReturnCost = z.infer<typeof mlClaimReturnCostSchema>;
+
+/** Named values of a billing line's `detail_type`. */
+export const ML_BILLING_DETAIL_TYPE = {
+  /** A charge to the seller. */
+  charge: 'CHARGE',
+  /** A credit — a reversed ("bonificada") charge. */
+  bonus: 'BONUS',
+} as const;
+
+/**
+ * `charge_info` of one billing detail line — ML's own record of a charge (or a
+ * credit) against an order. `transaction_detail` is the human label ML shows in
+ * the panel ("Tarifa de venda", …) and is kept verbatim; `detail_type` /
+ * `detail_sub_type` are the codes ({@link ML_BILLING_DETAIL_TYPE}).
+ */
+export const mlBillingChargeInfoSchema = z
+  .object({
+    detail_id: wireInt().nullable().default(null),
+    transaction_detail: z.string().nullable().default(null),
+    detail_amount: wireNumber().nullable().default(null),
+    detail_type: z.string().nullable().default(null),
+    detail_sub_type: z.string().nullable().default(null),
+    creation_date_time: z.string().nullable().default(null),
+    status: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type MlBillingChargeInfo = z.infer<typeof mlBillingChargeInfoSchema>;
+
+/** One `details[]` entry: the charge plus its context blocks (untyped). */
+export const mlBillingDetailSchema = z
+  .object({
+    charge_info: mlBillingChargeInfoSchema.nullable().default(null),
+  })
+  .passthrough();
+export type MlBillingDetail = z.infer<typeof mlBillingDetailSchema>;
+
+/** The billing lines of ONE order. */
+export const mlBillingOrderDetailSchema = z
+  .object({
+    order_id: wireInt().nullable().default(null),
+    details: z
+      .array(mlBillingDetailSchema)
+      .nullish()
+      .transform((v) => v ?? []),
+  })
+  .passthrough();
+export type MlBillingOrderDetail = z.infer<typeof mlBillingOrderDetailSchema>;
+
+/** The most order ids one `…/order/details` call accepts (ML's documented cap). */
+export const ML_BILLING_ORDER_DETAILS_MAX_IDS = 60;
+
+/**
+ * `GET /billing/integration/group/ML/order/details?order_ids=…` — what ML
+ * actually BILLED (or credited back) per order. Needs the **"Faturamento"**
+ * functional permission on the ML application; without it ML refuses 401/403.
+ *
+ * ⚠️ The envelope is unconfirmed: the reference shows `{ results: [...] }`, but a
+ * bare array is accepted too, so either reads as the same list. Anything else is
+ * a validation error, never an empty list — an empty list would read as "nothing
+ * was billed".
+ */
+export const mlBillingOrderDetailsSchema = z.preprocess(
+  (raw) => (Array.isArray(raw) ? { results: raw } : raw),
+  z
+    .object({
+      results: z.array(mlBillingOrderDetailSchema),
+    })
+    .passthrough(),
+);
+export type MlBillingOrderDetails = z.infer<typeof mlBillingOrderDetailsSchema>;
 
 /* ----------------------------- missed feeds (#812) ------------------------ */
 
