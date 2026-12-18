@@ -23,9 +23,18 @@ if (!(MELHOR_ENVIO_NOTIFICATION_QUEUE in notificationHandlers)) {
 
 export { processMelhorEnvioNotification } from './processNotification';
 
+/**
+ * Reprocess backstop over both lanes. Every ten minutes is a COST choice: a
+ * 30-minute tick finds no warm instance and pays a whole cold start (~16 vCPU-s
+ * each, measured on production 2026-12-18), while a 10-minute one mostly lands
+ * on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old — and ten minutes is above the timeout, so two ticks never overlap (the
+ * shared sweep has no claim step).
+ */
 export const reprocessMelhorEnvioNotifications = onSchedule(
   {
-    schedule: 'every 30 minutes',
+    schedule: 'every 10 minutes',
     timeZone: 'America/Sao_Paulo',
     secrets: ['MELHOR_ENVIO_CLIENT_ID', 'MELHOR_ENVIO_CLIENT_SECRET'],
     timeoutSeconds: 540,

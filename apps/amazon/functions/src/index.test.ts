@@ -426,9 +426,17 @@ function seedNotificacao(
 /* -------------------------------------------------------------------------- */
 
 describe('reprocessAmazonNotifications — the options', () => {
-  it('runs at :10 and :40, America/Sao_Paulo — twice an hour, off the half-hour', () => {
-    expect(gatilhoDe(reprocessAmazonNotifications).schedule).toBe('10,40 * * * *');
+  it('runs every ten minutes at :01, :11 … :51, America/Sao_Paulo — a warm instance, not a cold start per tick', () => {
+    expect(gatilhoDe(reprocessAmazonNotifications).schedule).toBe('1,11,21,31,41,51 * * * *');
     expect(gatilhoDe(reprocessAmazonNotifications).timeZone).toBe('America/Sao_Paulo');
+  });
+
+  it('the interval between two ticks outlasts the 540-s timeout — ticks never overlap (the sweep has no claim step)', () => {
+    const minutos = minutosDoCron(gatilhoDe(reprocessAmazonNotifications).schedule) ?? [];
+    expect(minutos.length).toBeGreaterThan(1);
+    const timeoutS = Number(endpointOf(reprocessAmazonNotifications).timeoutSeconds);
+    expect(timeoutS).toBe(540);
+    expect(Math.min(...intervalosDoCronMs(minutos))).toBeGreaterThan(timeoutS * 1000);
   });
 
   it('has timeoutSeconds 540 — twenty sequential rows do not fit the 60 s default', () => {
@@ -1662,7 +1670,7 @@ describe('every trigger of the codebase', () => {
     expect(crons).not.toContain('*/30 * * * *');
   });
 
-  it("★ no two schedules share a minute: the poll's four slots, the reprocess's :10/:40, the expiry's :15, the stock tick's twelve and the daily reconcile's :44", () => {
+  it("★ no two schedules share a minute: the poll's four slots, the reprocess's six, the expiry's :15, the stock tick's twelve and the daily reconcile's :44", () => {
     const poll = minutosDoCron(gatilhoDe(pollAmazonOrders).schedule) ?? [];
     const reprocesso = minutosDoCron(gatilhoDe(reprocessAmazonNotifications).schedule) ?? [];
     // The expiry runs daily (`15 7 * * *`): its minute field is its first.
@@ -1674,7 +1682,7 @@ describe('every trigger of the codebase', () => {
     ).split(' ');
     const reconciliacao = Number(minutoReconciliacao);
     expect(poll).toHaveLength(4);
-    expect(reprocesso).toEqual([10, 40]);
+    expect(reprocesso).toEqual([1, 11, 21, 31, 41, 51]);
     expect(expiracao).toBe(15);
     expect(estoque).toHaveLength(12);
     expect([reconciliacao, Number(horaReconciliacao)]).toEqual([44, 3]);
@@ -1697,9 +1705,9 @@ describe('every trigger of the codebase', () => {
         ).toEqual([]);
       }
     }
-    // ÂNCORA: 4 + 2 + 1 + 12 + 1 minutes, none of them twice.
-    expect(Object.values(familias).flat()).toHaveLength(20);
-    expect(new Set(Object.values(familias).flat()).size).toBe(20);
+    // ÂNCORA: 4 + 6 + 1 + 12 + 1 minutes, none of them twice.
+    expect(Object.values(familias).flat()).toHaveLength(24);
+    expect(new Set(Object.values(familias).flat()).size).toBe(24);
   });
 
   it("imports './options' FIRST and ALONE — the global options precede every trigger", () => {

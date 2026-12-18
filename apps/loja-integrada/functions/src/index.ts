@@ -45,7 +45,7 @@ import { getDb } from './lib/admin';
  * Master plan step 3 wires the notification pipeline: ONE reads queue
  * (`filaLeituraLojaIntegrada`, ./filaLeitura) dispatching on the task's `tipo`,
  * the 5-minute order poller that is its first producer (./pollPedidos), the
- * 30-minute reprocess sweep over both lanes, and the daily token-expiry sweep.
+ * ten-minute reprocess sweep over both lanes, and the daily token-expiry sweep.
  *
  * Master plan step 20 adds the codebase's FIRST Firestore trigger,
  * `onIntegracaoLojaIntegradaChanged` (./onIntegracaoLojaIntegradaChanged): it
@@ -288,10 +288,18 @@ function registrarRaia(
  * 2 000 ms before each: ≥ 80 s of pacing alone for twenty rows, which the gen2
  * 60 s default cannot absorb. A sweep the timeout cuts short loses nothing:
  * the rows it never reached stay unmarked and re-run on the next tick.
+ *
+ * Every ten minutes, not thirty, is a COST choice: a 30-minute tick finds no
+ * warm instance and pays a whole cold start (~16 vCPU-s each, measured on
+ * production 2026-12-18), while a 10-minute one mostly lands on a warm one. The
+ * per-row cadence does not change — a hot row is re-driven only once its
+ * `processedAt` is an hour old, a deferred one once a day — and ten minutes is
+ * above the 540-s timeout, so two ticks never overlap (the shared sweep has no
+ * claim step).
  */
 export const reprocessLojaIntegradaNotifications = onSchedule(
   {
-    schedule: '*/30 * * * *',
+    schedule: '*/10 * * * *',
     timeZone: 'America/Sao_Paulo',
     timeoutSeconds: 540,
   },

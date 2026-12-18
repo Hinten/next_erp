@@ -45,4 +45,20 @@ describe('reprocessMercadoPagoNotifications declared options', () => {
       segredosDe(processMercadoPagoNotification),
     );
   });
+
+  it('runs every ten minutes — a warm instance, and an interval longer than the timeout so ticks never overlap', () => {
+    const endpoint = (
+      reprocessMercadoPagoNotifications as unknown as {
+        __endpoint: { scheduleTrigger?: unknown; timeoutSeconds?: unknown };
+      }
+    ).__endpoint;
+    expect(endpoint.scheduleTrigger).toMatchObject({
+      schedule: 'every 10 minutes',
+      timeZone: 'America/Sao_Paulo',
+    });
+    // No `timeoutSeconds` declared (the manifest carries the SDK's reset
+    // sentinel, not a number): the gen2 default, 60 s, applies.
+    const timeoutS = typeof endpoint.timeoutSeconds === 'number' ? endpoint.timeoutSeconds : 60;
+    expect(10 * 60).toBeGreaterThan(timeoutS);
+  });
 });
