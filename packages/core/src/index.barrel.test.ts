@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as cep from './cep';
+import * as origins from './origins';
 import * as region from './region';
 import * as wire from './wire';
 import * as core from './index';
@@ -63,5 +64,15 @@ describe('packages/core root barrel', () => {
 
   it('is comparing against a non-empty ./wire surface', () => {
     expect(Object.keys(wire).length).toBeGreaterThan(0);
+  });
+
+  it('does not re-export anything from the ./origins subpath', () => {
+    // Fourth subpath, same rule: the admin-origin allow-list is a server-side
+    // CORS decision for Cloud Functions; no browser bundle needs it.
+    const rootExports = new Set(Object.keys(core));
+    const leaked = Object.keys(origins).filter((name) => rootExports.has(name));
+
+    expect(leaked).toEqual([]);
+    expect(Object.keys(origins).length).toBeGreaterThan(0);
   });
 });
