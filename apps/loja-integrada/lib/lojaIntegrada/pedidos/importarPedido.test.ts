@@ -1264,6 +1264,21 @@ describe('the default freight Volume (built from the ERP produto measures)', () 
     expect(freteGravado(db)?.volumes).toEqual(bloco.volumes);
   });
 
+  it('a pedido imported BEFORE volumes were seeded: re-importing the UNCHANGED order (equal stamp) fills it', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    await importar(db, c);
+    const bloco = freteGravado(db)!;
+    const { volumes: esperado, ...semVolumes } = bloco;
+    await refPedido(db).update({ freteInicial: semVolumes });
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    expect(freteGravado(db)?.volumes).toEqual(esperado);
+    // Near-miss: once filled, the same unchanged order is sem-mudanca again.
+    expect((await importar(db, c)).r).toEqual({ kind: 'sem-mudanca' });
+  });
+
   it('⚠️ another writer stores a volume between the read and the batch ⇒ the retry keeps THEIRS', async () => {
     const db = novoDb();
     seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
