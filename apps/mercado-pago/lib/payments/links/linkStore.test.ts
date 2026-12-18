@@ -27,7 +27,9 @@ import {
 } from '@delfrance/schemas';
 
 import { lerLink } from './leitura';
+import { CARENCIA_LINK_EXPIRADO_MS, MOTIVO_MANTER_LINK_EXPIRADO } from './expiracao';
 import {
+  liberarPedidoComLinksExpirados,
   marcarLinkTerminal,
   persistirLinks,
   type NovoLink,
@@ -98,10 +100,13 @@ class FakeDb {
     };
   }
 
+  private autoIds = 0;
+
   collection(path: string) {
     return {
       path,
-      doc: (id: string) => this.docRef(`${path}/${id}`),
+      // No id = an auto id, the way `defineAdminCollection.newDocId` mints one.
+      doc: (id?: string) => this.docRef(`${path}/${id ?? `auto${++this.autoIds}`}`),
       get: async () => ({
         docs: this.filhos(path).map((id) =>
           this.snapshot(`${path}/${id}`, this.docs.get(`${path}/${id}`)),
@@ -967,5 +972,162 @@ describe('marcarLinkTerminal', () => {
       encerradoPorOuterRef: null,
     });
     expect(fake.patches).toHaveLength(1);
+  });
+});
+
+/* --------------------- liberarPedidoComLinksExpirados --------------------- */
+
+describe('liberarPedidoComLinksExpirados — releasing a pedido whose links lapsed unpaid', () => {
+  const P_INCIDENTES = `${P_PEDIDO}/incidentes`;
+  /** Lapsed: deadline + grace ended 1 ms before AGORA. */
+  const EXPIROU = AGORA - CARENCIA_LINK_EXPIRADO_MS - 1;
+
+  /** A R$ 100,00 pedido waiting on ONE lapsed, unpaid, still-`aberto` link. */
+  function semearAguardando(sobra: DocData = {}, link: DocData = {}): void {
+    semear(fake, pedidoSalvo({ estado: ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento, ...sobra }));
+    fake.seed(pLink(1), linkArmazenado(1, { dataExpiracao: EXPIROU, ...link }));
+  }
+
+  const liberar = (modo: 'ativo' | 'simulacao' = 'ativo') =>
+    liberarPedidoComLinksExpirados(db, { pedidoId: PEDIDO, agoraMs: AGORA, modo });
+
+  it('moves the pedido to pagamentoNaoRealizado and writes an attribution incidente, in ONE commit', async () => {
+    semearAguardando();
+
+    expect(await liberar()).toEqual({ kind: 'liberado', simulacao: false });
+
+    expect(fake.read(P_PEDIDO)).toEqual(
+      pedidoSalvo({ estado: ESTADO_PEDIDO.pagamentoNaoRealizado, ultimaModificacao: AGORA_US }),
+    );
+    const flip = fake.patches.find((p) => p.path === P_PEDIDO);
+    expect(Object.keys(flip?.data ?? {}).sort()).toEqual(['estado', 'ultimaModificacao']);
+    const incidentes = fake.filhos(P_INCIDENTES);
+    expect(incidentes).toHaveLength(1);
+    expect(fake.read(`${P_INCIDENTES}/${incidentes[0]}`)).toMatchObject({
+      origem: 99,
+      tipo: 'o',
+      timestamp: AGORA_US,
+    });
+    expect(String(fake.read(`${P_INCIDENTES}/${incidentes[0]}`)?.motivoDoIncidente)).toContain(
+      'expiraram sem pagamento',
+    );
+    expect(fake.occ.txLog.filter((e) => e.phase === 'commit')).toHaveLength(1);
+    // The link itself is never written.
+    expect(fake.writes.filter((w) => w.path.startsWith(P_LINKS))).toEqual([]);
+  });
+
+  it('keeps a stored FUTURE ultimaModificacao (max, never backwards)', async () => {
+    const futuro = AGORA_US + 60_000_000;
+    semearAguardando({ ultimaModificacao: futuro });
+    await liberar();
+    expect(fake.read(P_PEDIDO)?.ultimaModificacao).toBe(futuro);
+  });
+
+  it('simulacao decides the same and writes nothing', async () => {
+    semearAguardando();
+    expect(await liberar('simulacao')).toEqual({ kind: 'liberado', simulacao: true });
+    expect(fake.writes).toEqual([]);
+    expect(fake.read(P_PEDIDO)?.estado).toBe(ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento);
+  });
+
+  it('waits while the link is still inside its grace, writing nothing', async () => {
+    const prazo = AGORA - CARENCIA_LINK_EXPIRADO_MS;
+    semearAguardando({}, { dataExpiracao: prazo });
+    expect(await liberar()).toEqual({ kind: 'aguardar', ateMs: AGORA + 1 });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('keeps a pedido with an approved payment, and one with a pending Pix', async () => {
+    semearAguardando();
+    fake.seed(`${P_PAGAMENTOS}/p1`, {
+      valor: 0.01,
+      status_pagamento: STATUS_PAGAMENTO.aprovado,
+      forma_de_pagamento: FORMA_PAGAMENTO.pix,
+    });
+    expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.pago });
+
+    fake.seed(`${P_PAGAMENTOS}/p1`, {
+      valor: 100,
+      status_pagamento: STATUS_PAGAMENTO.pendente,
+      forma_de_pagamento: FORMA_PAGAMENTO.pix,
+    });
+    expect(await liberar()).toEqual({
+      kind: 'manter',
+      motivo: MOTIVO_MANTER_LINK_EXPIRADO.emTransito,
+    });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('keeps a marketplace pedido (the integração decides, read in the transaction)', async () => {
+    semearAguardando();
+    fake.seed('integracao/int1', { tipo: INTEGRACAO_TIPO.mercadoLivre });
+    expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.canal });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('keeps a pedido whose newest NF-e locks the pagamentos', async () => {
+    semearAguardando();
+    fake.seed(`${P_NFES}/n1`, { estado: ESTADO_NFE.cancelada, ultima_modificacao: AGORA_US });
+    expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.nfe });
+  });
+
+  it('keeps a pedido in any other estado, and one with no link', async () => {
+    semear(fake, pedidoSalvo({ estado: ESTADO_PEDIDO.pago }));
+    fake.seed(pLink(1), linkArmazenado(1, { dataExpiracao: EXPIROU }));
+    expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.estado });
+
+    const outro = new FakeDb();
+    semear(outro, pedidoSalvo({ estado: ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento }));
+    expect(
+      await liberarPedidoComLinksExpirados(comoFirestore(outro), {
+        pedidoId: PEDIDO,
+        agoraMs: AGORA,
+        modo: 'ativo',
+      }),
+    ).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.semLinks });
+    expect(outro.writes).toEqual([]);
+  });
+
+  it('answers pedidoInexistente for a missing pedido', async () => {
+    expect(await liberar()).toEqual({ kind: 'pedidoInexistente' });
+  });
+
+  it('re-decides on the retry when a payment lands between the read and the commit', async () => {
+    // The class-A proof: the first attempt decided "liberar"; a pagamento written
+    // before its commit aborts it, and the retry must see the money and keep the sale.
+    semearAguardando();
+    let pagou = false;
+    fake.occ.beforeCommit = async () => {
+      if (pagou) return;
+      pagou = true;
+      await fake.occ.runTransaction(async (tx) => {
+        tx.create(fake.docRef(`${P_PAGAMENTOS}/p1`), {
+          valor: 100,
+          status_pagamento: STATUS_PAGAMENTO.aprovado,
+          forma_de_pagamento: FORMA_PAGAMENTO.pix,
+        });
+      });
+    };
+
+    expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.pago });
+    expect(fake.occ.txLog.some((e) => e.phase === 'abort')).toBe(true);
+    expect(fake.read(P_PEDIDO)?.estado).toBe(ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento);
+    expect(fake.filhos(P_INCIDENTES)).toEqual([]);
+  });
+
+  it('re-decides on the retry when the operator moves the pedido meanwhile', async () => {
+    semearAguardando();
+    let mudou = false;
+    fake.occ.beforeCommit = async () => {
+      if (mudou) return;
+      mudou = true;
+      await fake.occ.runTransaction(async (tx) => {
+        tx.update(fake.docRef(P_PEDIDO), { estado: ESTADO_PEDIDO.cancelado });
+      });
+    };
+
+    expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.estado });
+    expect(fake.read(P_PEDIDO)?.estado).toBe(ESTADO_PEDIDO.cancelado);
+    expect(fake.filhos(P_INCIDENTES)).toEqual([]);
   });
 });

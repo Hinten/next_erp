@@ -26,8 +26,25 @@ afterAll(() => {
 
 vi.mock('./lib/admin', () => ({ getDb: () => ({ __fake: 'db' }) }));
 
-const { processMercadoPagoNotification, reprocessMercadoPagoNotifications } =
-  await import('./index');
+const {
+  processMercadoPagoNotification,
+  reprocessMercadoPagoNotifications,
+  sweepMercadoPagoLinksExpirados,
+  verificarLinkPagamentoExpirado,
+} = await import('./index');
+const { MERCADO_PAGO_LINK_EXPIRADO_QUEUE } = await import('../../lib/payments/linkExpiradoTasks');
+
+/**
+ * No secret binding declared. An undeclared one reads as the SDK's `ResetValue`
+ * (firebase-functions 7.4.1 resets the deployed bindings), never as an array.
+ */
+function semSegredos(fn: unknown): boolean {
+  return !Array.isArray(endpointDe(fn).secretEnvironmentVariables);
+}
+
+function endpointDe(fn: unknown): Record<string, unknown> {
+  return (fn as { __endpoint: Record<string, unknown> }).__endpoint;
+}
 
 /** The `{ key, secret }` bindings an endpoint declares (`[]` when none). */
 function segredosDe(fn: unknown): unknown[] {
@@ -60,5 +77,32 @@ describe('reprocessMercadoPagoNotifications declared options', () => {
     // sentinel, not a number): the gen2 default, 60 s, applies.
     const timeoutS = typeof endpoint.timeoutSeconds === 'number' ? endpoint.timeoutSeconds : 60;
     expect(10 * 60).toBeGreaterThan(timeoutS);
+  });
+});
+
+describe('the expired-link check (2026-12-17)', () => {
+  it('pins the queue name the App Hosting enqueue targets to the export', () => {
+    // `__endpoint.id` comes from the EXPORT name only during codebase analysis, so
+    // pin the literal: a rename on one side enqueues onto a queue that does not exist.
+    expect(MERCADO_PAGO_LINK_EXPIRADO_QUEUE).toBe('verificarLinkPagamentoExpirado');
+    expect(verificarLinkPagamentoExpirado).toBeDefined();
+  });
+
+  it('the task binds NO secret (Firestore only) and retries a failure with backoff', () => {
+    expect(semSegredos(verificarLinkPagamentoExpirado)).toBe(true);
+    const trigger = endpointDe(verificarLinkPagamentoExpirado).taskQueueTrigger as {
+      retryConfig?: { maxAttempts?: number; minBackoffSeconds?: number };
+    };
+    expect(trigger.retryConfig).toMatchObject({ maxAttempts: 5, minBackoffSeconds: 60 });
+  });
+
+  it('the sweep runs daily at 03:30 São Paulo, binds no secret, and has room for 50 pages', () => {
+    expect(semSegredos(sweepMercadoPagoLinksExpirados)).toBe(true);
+    const endpoint = endpointDe(sweepMercadoPagoLinksExpirados);
+    expect(endpoint.scheduleTrigger).toMatchObject({
+      schedule: '30 3 * * *',
+      timeZone: 'America/Sao_Paulo',
+    });
+    expect(endpoint.timeoutSeconds).toBe(540);
   });
 });

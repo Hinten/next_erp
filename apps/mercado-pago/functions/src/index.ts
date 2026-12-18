@@ -11,8 +11,16 @@ import {
   reprocessNotifications,
 } from '../../lib/payments/notificacao';
 import { readCacheDelta, readCacheMark } from '@delfrance/data/admin/cache';
+import { nowMillis } from '@delfrance/core/datetime';
+import {
+  MERCADO_PAGO_LINK_EXPIRADO_QUEUE,
+  MODO_LINK_EXPIRADO,
+  modoLinkExpirado,
+} from '../../lib/payments/linkExpiradoTasks';
+import { sweepLinksExpirados } from '../../lib/payments/links/sweepLinksExpirados';
 import { getDb } from './lib/admin';
 import * as notificationHandlers from './processNotification';
+import * as linkExpiradoHandlers from './verificarLinkExpirado';
 import { SEGREDOS_MERCADO_PAGO, vincularSegredos } from './secrets';
 
 /**
@@ -38,6 +46,16 @@ if (!(MERCADO_PAGO_NOTIFICATION_QUEUE in notificationHandlers)) {
     `[mercado-pago] function-name drift: functions/src/processNotification.ts must export a ` +
       `handler named '${MERCADO_PAGO_NOTIFICATION_QUEUE}' (the enqueue target). ` +
       `Rename the export and the MERCADO_PAGO_NOTIFICATION_QUEUE constant together.`,
+  );
+}
+
+// The same guard for the expired-link check: `criarLinks` (App Hosting) enqueues
+// against `MERCADO_PAGO_LINK_EXPIRADO_QUEUE`.
+if (!(MERCADO_PAGO_LINK_EXPIRADO_QUEUE in linkExpiradoHandlers)) {
+  throw new Error(
+    `[mercado-pago] function-name drift: functions/src/verificarLinkExpirado.ts must export a ` +
+      `handler named '${MERCADO_PAGO_LINK_EXPIRADO_QUEUE}' (the enqueue target). ` +
+      `Rename the export and the MERCADO_PAGO_LINK_EXPIRADO_QUEUE constant together.`,
   );
 }
 
@@ -112,4 +130,47 @@ export const reprocessMercadoPagoNotifications = vincularSegredos(
     },
   ),
   SEGREDOS_MERCADO_PAGO,
+);
+
+/**
+ * The expired-link check (2026-12-17): one task per payment-link batch, 5 minutes
+ * after its deadline, releases a pedido whose links all lapsed unpaid to
+ * `pagamentoNaoRealizado`. See ./verificarLinkExpirado.
+ */
+export { verificarLinkPagamentoExpirado } from './verificarLinkExpirado';
+
+/**
+ * The expired-link check's DAILY backstop: every pedido still waiting on links
+ * that all lapsed unpaid — legacy links, a lost enqueue, a task that ran while the
+ * valve was off. Gated by `MERCADO_PAGO_LINK_EXPIRADO_MODO` like the task (off by
+ * default: nothing is read). No secrets: it makes no Mercado Pago call.
+ * 03:30 São Paulo: after the day's links lapsed at 23:59 and their tasks fired.
+ */
+export const sweepMercadoPagoLinksExpirados = onSchedule(
+  {
+    schedule: '30 3 * * *',
+    timeZone: 'America/Sao_Paulo',
+    timeoutSeconds: 540,
+  },
+  async () => {
+    const modo = modoLinkExpirado();
+    if (modo === MODO_LINK_EXPIRADO.desligado) {
+      logger.info('[mercado-pago] expired-link sweep skipped', { modo });
+      return;
+    }
+    const result = await sweepLinksExpirados(getDb(), { agoraMs: nowMillis(), modo });
+    logger.info('[mercado-pago] expired-link sweep', {
+      modo,
+      examinados: result.examinados,
+      veredictos: result.veredictos,
+      truncado: result.truncado,
+      errorCount: result.erros.length,
+    });
+    if (result.truncado || result.erros.length > 0) {
+      logger.warn('[mercado-pago] expired-link sweep incomplete', {
+        truncado: result.truncado,
+        errors: result.erros.slice(0, 10),
+      });
+    }
+  },
 );

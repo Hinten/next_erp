@@ -48,6 +48,8 @@ const INVENTORY = {
   // ---- codebase `mercado-pago` --------------------------------------------
   'apps/mercado-pago/functions/src/processNotification.ts':
     'The Mercado Pago IPN handler. Enqueued by the receiver route only.',
+  'apps/mercado-pago/functions/src/verificarLinkExpirado.ts':
+    'The expired payment-link check (2026-12-17). Enqueued by the links/criar route under the App Hosting runtime SA and re-enqueued by ITSELF (unnamed) when it fires before its check instant (the 30-day schedule clamp), so two identities dispatch it.',
 
   // ---- codebase `melhor-envio` -------------------------------------------
   'apps/melhor-envio/functions/src/processNotification.ts':
