@@ -15,8 +15,9 @@
  * 3. `get_order_detail([order_sn])` — only for `order_status`, the "escrow is
  *    final" signal (`get_escrow_detail` carries no release clock);
  * 4. the `return_sn`s = the origin's `shopee-devolucao-<return_sn>` incidentes
- *    (`idsDevolucao.ts`) ∪ the escrow's `return_order_sn_list`, each a
- *    `get_return_detail`;
+ *    (`idsDevolucao.ts`; the `returnSnsConhecidos` seam, which the read-only
+ *    capture fills from its command line) ∪ the escrow's `return_order_sn_list`,
+ *    each a `get_return_detail`;
  * 5. the six metric sources (`METRICAS_AUDITADAS`), each paged to `total_count`
  *    THROUGH {@link CacheMetricasShopee}.
  *
@@ -270,13 +271,59 @@ export async function returnSnsDosIncidentes(db: Firestore, pedidoId: string): P
   return sns;
 }
 
-export interface DepsLeitorAuditoriaShopee {
-  readonly db: Firestore;
+/** The conta's shop client, by integração id. */
+export type CarregarClienteAuditoria = (integracaoId: string) => Promise<ClienteAuditoriaShopee>;
+
+/** The `return_sn`s already known for an origin pedido, by its id. */
+export type ReturnSnsConhecidos = (pedidoOrigemId: string) => Promise<string[]>;
+
+interface DepsComunsLeitorAuditoria {
   /** Now, µs — the reputation half's recency clock (the core's watermark clock). */
   readonly agoraUs: number;
   readonly cacheMetricas: CacheMetricasShopee;
-  /** The conta's shop client. Default: `loadShopeeContext(db, id).createShopClient()`. */
-  readonly carregarCliente?: (integracaoId: string) => Promise<ClienteAuditoriaShopee>;
+}
+
+/**
+ * The reader's deps. Production passes `db`, and both seams default from it:
+ * `carregarCliente` to `loadShopeeContext(db, id).createShopClient()`,
+ * `returnSnsConhecidos` to {@link returnSnsDosIncidentes}.
+ *
+ * ⚠️ Without `db` BOTH seams are required — that is the read-only capture
+ * (`capturarAuditoriaCli.ts`), which opens no Firestore at all: its client is
+ * built from four typed credentials and its `return_sn`s come off the command
+ * line. The type makes "no db, yet a default that needs one" unrepresentable.
+ */
+export type DepsLeitorAuditoriaShopee = DepsComunsLeitorAuditoria &
+  (
+    | {
+        readonly db: Firestore;
+        readonly carregarCliente?: CarregarClienteAuditoria;
+        readonly returnSnsConhecidos?: ReturnSnsConhecidos;
+      }
+    | {
+        readonly db?: undefined;
+        readonly carregarCliente: CarregarClienteAuditoria;
+        readonly returnSnsConhecidos: ReturnSnsConhecidos;
+      }
+  );
+
+/** The two seams, each defaulted from `db` when the caller did not pass it. */
+function seamsDoLeitor(deps: DepsLeitorAuditoriaShopee): {
+  readonly carregarCliente: CarregarClienteAuditoria;
+  readonly returnSnsConhecidos: ReturnSnsConhecidos;
+} {
+  if (deps.db === undefined) {
+    return { carregarCliente: deps.carregarCliente, returnSnsConhecidos: deps.returnSnsConhecidos };
+  }
+  const db = deps.db;
+  return {
+    carregarCliente:
+      deps.carregarCliente ??
+      (async (integracaoId: string) =>
+        (await loadShopeeContext(db, integracaoId)).createShopClient()),
+    returnSnsConhecidos:
+      deps.returnSnsConhecidos ?? ((pedidoId: string) => returnSnsDosIncidentes(db, pedidoId)),
+  };
 }
 
 /**
@@ -287,10 +334,7 @@ export interface DepsLeitorAuditoriaShopee {
 export function criarLeitorAuditoriaShopee(
   deps: DepsLeitorAuditoriaShopee,
 ): LeitorConferenciaAuditoria {
-  const carregarCliente =
-    deps.carregarCliente ??
-    (async (integracaoId: string) =>
-      (await loadShopeeContext(deps.db, integracaoId)).createShopClient());
+  const { carregarCliente, returnSnsConhecidos } = seamsDoLeitor(deps);
 
   return async (alvo: AlvoAuditoria): Promise<ResultadoConferenciaAuditoria> => {
     const orderSn = alvo.numeroPedido;
@@ -314,7 +358,7 @@ export function criarLeitorAuditoriaShopee(
       return detalhe.order_list.find((o) => o.order_sn === orderSn)?.order_status ?? null;
     });
 
-    const doIncidente = await returnSnsDosIncidentes(deps.db, alvo.pedidoOrigemId);
+    const doIncidente = await returnSnsConhecidos(alvo.pedidoOrigemId);
     const doEscrow = escrow.ok ? (escrow.valor.return_order_sn_list ?? []) : [];
     const returnSns = [...new Set([...doIncidente, ...doEscrow.filter(ehReturnSnShopee)])]
       .sort()
