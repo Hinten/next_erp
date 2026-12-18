@@ -204,7 +204,7 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
   3. Retire a antiga com retirar_proposta (id, revisão atual e motivo citando a nova).
 - Reutilize um requestId só para repetir exatamente a mesma chamada (por exemplo, depois de uma falha de rede). Com outros dados ele é recusado.
 - Se a resposta trouxer propostasPendentesMesmoSku, retire as propostas antigas que a nova substitui.
-- Uma proposta aprovada, aplicada ou em envio não pode ser retirada. Para desfazer o efeito, proponha uma nova alteração.
+- Uma proposta aprovada, aplicada ou em envio não pode ser retirada, nem um conflict que surgiu depois da aprovação (o operador resolve). Para desfazer o efeito, proponha uma nova alteração.
 
 ## Produto novo
 - Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU, descrição e marca (extraData), variações, medidas, custo e listas de preço. Se o esquema de propor_produto tiver um campo para a tabela de medidas, informe-a ali também.

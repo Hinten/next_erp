@@ -131,7 +131,7 @@ const queryTools: Record<string, Tool> = {
   retirar_proposta: {
     kind: 'withdraw',
     description:
-      'Retire uma proposta sua que ainda não foi decidida (draft, review, changes ou conflict), por exemplo depois de criar a proposta corrigida. Informe a revisão atual (consultar_proposta). Não desfaz uma proposta aprovada, aplicada ou em envio.',
+      'Retire uma proposta sua que ainda não foi decidida (draft, review, changes ou conflict), por exemplo depois de criar a proposta corrigida. Informe a revisão atual (consultar_proposta). Não desfaz uma proposta aprovada, aplicada ou em envio, nem um conflict surgido depois da aprovação.',
     schema: z.strictObject({ id, revision, motivo: z.string().trim().min(1).max(500) }),
     permissions: PERM.produto.read,
     async run() {
@@ -352,6 +352,22 @@ export async function withdraw(
           '. Consulte-a com consultar_proposta antes de retirar.',
       );
     pending(row, rev, true);
+    // `conflict` is undecided only when approval found changed data (no approval audit).
+    // A size-chart proposal also reaches `conflict` from the send receipt, after the
+    // operator approved it and part of it may be live on the channel: that one stays
+    // with the operator. Every approval writes `<id>-approved-<revision>`, so any such
+    // audit at an earlier revision means the proposal was approved at least once.
+    if (row.revision > 1) {
+      const approvals = await tx.getAll(
+        ...Array.from({ length: row.revision - 1 }, (_, i) =>
+          mcpRecords.audit.docRef(db, {}, key + '-approved-' + String(i + 1)),
+        ),
+      );
+      if (approvals.some((s) => s.exists))
+        throw new McpError(
+          'Esta proposta já foi aprovada e pode ter sido enviada a um canal. Só o operador pode resolvê-la em /produtos/revisoes.',
+        );
+    }
     return persist(db, tx, actor, {
       ...row,
       status: 'withdrawn',

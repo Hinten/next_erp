@@ -286,7 +286,7 @@ const INVENTARIO = {
   'apps/functions/src/mcp/http.ts':
     'B — each interactive command checks current permissions and session owner, generation or expected note revision inside the transaction.',
   'apps/functions/src/mcp/review.ts':
-    "B — tool evaluation binds outside preflight results to the current account and exact reviewed preview. Every write checks permissions, owner, proposal revision and state, re-reading domain documents and the sync receipt in the transaction. The agent's withdrawal (`retirar_proposta`) re-reads the proposal and requires the cited revision, an undecided status and no active photo lease, so it loses to a concurrent approval or console edit.",
+    "B — tool evaluation binds outside preflight results to the current account and exact reviewed preview. Every write checks permissions, owner, proposal revision and state, re-reading domain documents and the sync receipt in the transaction. The agent's withdrawal (`retirar_proposta`) re-reads the proposal and requires the cited revision, an undecided status, no active photo lease and no approval audit at an earlier revision (a post-send `conflict` stays with the operator), so it loses to a concurrent approval or console edit.",
   'apps/functions/src/mcp/photos.ts':
     'B — staged bytes use fresh create-only IDs. Reading requires live permissions, matching ownership, expiry and SHA-512 for the full immutable upload.',
   'apps/functions/src/mcp/media.ts':

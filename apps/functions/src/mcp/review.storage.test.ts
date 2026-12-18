@@ -165,6 +165,27 @@ it('lets the agent replace its own pending proposal: twin warning, full read-bac
   // An applied proposal is never withdrawn.
   expect(await review(db, operator, approve(second))).toMatchObject({ status: 'applied' });
   await expect(withdraw(second, 2)).rejects.toThrow(/applied/);
+  // `conflict` has two origins. Found at approval (nothing approved), it is withdrawable.
+  // Reached from a send receipt after approval (a size-chart upload), it stays with the operator.
+  const asConflict = async (key: string, revision: number) => {
+    const doc = mcpRecords.proposals.docRef(db, {}, key);
+    const json = z.string().parse((await doc.get()).get('json'));
+    await doc.update({
+      json: JSON.stringify({ ...JSON.parse(json), status: 'conflict', revision }),
+    });
+  };
+  const unapproved = randomUUID();
+  await file(unapproved, { sku: 'C1' + unapproved.slice(0, 8) });
+  await asConflict(unapproved, 2);
+  expect(await withdraw(unapproved, 2)).toMatchObject({ status: 'withdrawn', revision: 3 });
+  const sent = randomUUID();
+  await file(sent, { sku: 'C2' + sent.slice(0, 8) });
+  await mcpRecords.audit.docRef(db, {}, sent + '-approved-1').set({ action: 'approved', uid });
+  await asConflict(sent, 3);
+  await expect(withdraw(sent, 3)).rejects.toThrow(/já foi aprovada/);
+  expect(
+    z.string().parse((await mcpRecords.proposals.docRef(db, {}, sent).get()).get('json')),
+  ).toMatch(/"status":"conflict"/);
 });
 
 it('rechecks UPtin proposals and verifies the actual receipt even when the original link is gone', async () => {
