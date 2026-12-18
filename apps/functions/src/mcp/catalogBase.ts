@@ -8,6 +8,7 @@ import {
   naoDocId,
   toOuterRefOrNull,
   FORMA_RAIZ_ERP,
+  idFromRefOrNull,
   formaDaRaizErp,
   ehMembroUnicoImplicito,
   PRODUTO_EXTRA_DATA_DOC_ID,
@@ -155,11 +156,13 @@ export function productFields(p: Produto) {
     crossdocking,
     ehUsado,
     ofereceFreteGratis,
+    publicado,
     ehKit,
     ehKitVirtual,
     grupoDeVariacoesUid,
     variacoesUid,
     filhoUnicoId,
+    ordem,
   } = p;
   return {
     nome,
@@ -180,11 +183,13 @@ export function productFields(p: Produto) {
     crossdocking,
     ehUsado,
     ofereceFreteGratis,
+    publicado,
     ehKit,
     ehKitVirtual,
     grupoDeVariacoesUid,
     variacoesUid,
     filhoUnicoId,
+    ordem,
     componentes: recipeView(p.componentesKit),
   };
 }
@@ -205,8 +210,35 @@ export const extraFields = produtoExtraDataSchema
     condicao: true,
     coteudoAdulto: true,
     itensNoKit: true,
+    googleMerchantData: true,
   })
   .strip();
+
+/**
+ * The media the operator sees on the product screen, by index. The indices are
+ * the ones `organizar_fotos` and `organizar_midia` take, and `ver_foto_produto`
+ * reads a photo by the same index.
+ */
+export function mediaView(p: Produto) {
+  return {
+    fotos: (p.fotos ?? []).map((f, indice) => ({
+      indice,
+      arquivoId: idFromRefOrNull(f.arquivoOuterRef),
+      variacao: f.variantePath ?? null,
+    })),
+    videos: (p.videos ?? []).map((v, indice) => ({
+      indice,
+      arquivoId: idFromRefOrNull(v.arquivoOuterRef),
+      nomeArquivo: v.nomeArquivo ?? null,
+      usarMercadoLivre: v.usarMercadoLivre,
+      usarShopee: v.usarShopee,
+    })),
+    anexos: (p.anexos ?? []).map((a, indice) => ({
+      indice,
+      arquivoId: idFromRefOrNull(a.arquivoOuterRef),
+    })),
+  };
+}
 export function validateProduct(id: string, product: Produto, parentIsKit = false) {
   produtoPageSchema.parse({ ...product, id, parentIsKit });
 }
