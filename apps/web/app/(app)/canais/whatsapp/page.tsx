@@ -1,9 +1,9 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Badge, Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
   type Integracao,
@@ -13,11 +13,10 @@ import {
 import { TableView } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
-import { usePermission } from '@/lib/auth';
 
 export default function CanalWhatsappPage() {
   const db = getFirebaseFirestore();
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   // The `integracao` collection holds every channel type; the WhatsApp screen
   // is one slice. integracaoMeta.defaultQuery declares the `tipo` param +
@@ -77,6 +76,7 @@ export default function CanalWhatsappPage() {
                   message: 'Contas excluídas não podem ser restauradas. Confirmar exclusão?',
                 },
                 run: async (rows) => {
+                  if (!canDeleteNow()) return;
                   await Promise.all(
                     rows.map((r: { id: string; data: Integracao }) =>
                       deleteDoc(integracaoCollection.docRef(db, {}, r.id)),

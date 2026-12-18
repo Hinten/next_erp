@@ -130,11 +130,15 @@ describe('the reserve under the document bound', () => {
   });
 });
 
-/** The phase over one seeded conta; `rodar` drives it to the conta's end, checking `apos` each unit. */
+/**
+ * The phase over one seeded conta; `rodar` drives it to the conta's end, checking `apos` each unit.
+ * `pedida`: the run is C1's own "Atualizar preços" request — the only conta a run sends for.
+ */
 async function fase(
   fake: FakeDb,
   ambiente: AmbienteLi,
   fila = filaPrecoGravadora(),
+  pedida = false,
 ): Promise<{
   readonly estado: EstadoContaPrecoLi;
   rodar(aposCada: (e: EstadoContaPrecoLi) => void): Promise<void>;
@@ -158,7 +162,7 @@ async function fase(
       runIniciadoEmMs: INICIO_RUN_RECONCILE_MS,
       contas: ['C1'],
       valvula: lerValvula(FLUXO_LI.preco, ambiente),
-      pedido: null,
+      pedido: pedida ? { contaId: 'C1', permitirBaixar: false } : null,
       estadoDe: () => Promise.resolve(estado),
       raizCabeNoLote: () => true,
       cabe: () => true,
@@ -191,12 +195,19 @@ const armazenada = (fake: FakeDb): number => {
 
 describe('the root never grows by more than the queue counters — a property', () => {
   it(
-    '200 random roots, starts and batches (both valve modes, refusals mixed in): after every unit, the root as it will be stored ≤ as stored before + the queue counters’ bytes',
+    '200 random roots, starts and batches (both valve modes, with and without a request, refusals mixed in): after every unit, the root as it will be stored ≤ as stored before + the queue counters’ bytes',
     // Heavy for a CI runner (5–10× slower than a laptop): 200 worlds of up to 300 rows each.
     { timeout: 60_000 },
     async () => {
       // What the draws reached: a sweep whose every unit went unmeasured would prove nothing.
-      const visto = { medidas: 0, envios: 0, transito: 0, portao: 0, naoConverge: 0 };
+      const visto = {
+        medidas: 0,
+        envios: 0,
+        transito: 0,
+        portao: 0,
+        naoConverge: 0,
+        naoSolicitada: 0,
+      };
       for (let semente = 1; semente <= 200; semente += 1) {
         const r = gerador(semente);
         const ids = Array.from({ length: inteiro(r, 0, 300) }, (_, k) => String(1001 + k * 3));
@@ -252,7 +263,12 @@ describe('the root never grows by more than the queue counters — a property', 
         const fila = filaPrecoGravadora({
           falhar: () => (r() < 0.05 ? new ZodError([]) : null),
         });
-        const f = await fase(fake, r() < 0.5 ? ON : DRY, fila);
+        const ambiente = r() < 0.5 ? ON : DRY;
+        // Only a request sends; the gate and the transit deferral weigh only the others. A
+        // request is drawn under `on` only (under `dry-run` it changes no byte the gate's
+        // forecast does not), so half the worlds still meet the gate.
+        const pedida = ambiente === ON && r() < 0.5;
+        const f = await fase(fake, ambiente, fila, pedida);
         await f.rodar((e) => {
           const depois = e.bytesDaRaizPendente();
           if (depois !== null) {
@@ -264,12 +280,14 @@ describe('the root never grows by more than the queue counters — a property', 
         if (f.estado.contador(CONTADOR_FILA_PRECO_LI.emTransito) > 0) visto.transito += 1;
         if (f.estado.contador(CONTADOR_FILA_PRECO_LI.bloqueadoDivergencia) > 0) visto.portao += 1;
         if (f.estado.contador(CONTADOR_FILA_PRECO_LI.naoConverge) > 0) visto.naoConverge += 1;
+        if (f.estado.contador(CONTADOR_FILA_PRECO_LI.naoSolicitada) > 0) visto.naoSolicitada += 1;
       }
       expect(visto.medidas).toBeGreaterThan(200);
       expect(visto.envios).toBeGreaterThan(1_000);
       expect(visto.transito).toBeGreaterThan(10);
       expect(visto.portao).toBeGreaterThan(10);
       expect(visto.naoConverge).toBeGreaterThan(10);
+      expect(visto.naoSolicitada).toBeGreaterThan(10);
     },
   );
 });
@@ -335,7 +353,8 @@ describe('a root at the lists’ cap, through the queue phase and the end', () =
       expect(antes).toBeLessThanOrEqual(LIMITE_BYTES_LISTAS_PRECO_LI);
       expect(candidatos).toBeGreaterThan(1_000);
       const fila = filaPrecoGravadora();
-      const f = await fase(fake, ambiente, fila);
+      // The run C1's own request started: the only conta a run sends for.
+      const f = await fase(fake, ambiente, fila, true);
       let medidas = 0;
       await f.rodar((e) => {
         const bytes = e.bytesDaRaizPendente();

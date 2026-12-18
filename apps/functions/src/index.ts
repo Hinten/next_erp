@@ -63,4 +63,5 @@ export { liberarBloqueioIncidente } from './pedidos/liberarBloqueioIncidente';
 export { finalizarBalanco, processarBalanco } from './estoques/aplicarBalanco';
 export { sweepAvisosResolvidos } from './avisos/sweepAvisosResolvidos';
 export { consultarVendasInicio } from './inicio/consultarVendasInicio';
+export { listarVendedoresPedido } from './pedidos/listarVendedoresPedido';
 export { consultarVendasPeriodo } from './relatorios/consultarVendasPeriodo';

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { superUserTest } from './_helpers/super-user-test';
 import {
   cleanupByNamePrefix,
   cleanupProdutoSubcollection,
@@ -145,29 +146,30 @@ test.describe.serial('Produtos — deletion integrity (#117)', () => {
     await cleanupProdutoSubcollection(childId, 'variacaoMercadoLivre');
   });
 
-  test('parent delete is blocked while a child is referenced, then removes the parent', async ({
-    page,
-  }) => {
-    // Phase 1 — a kit referencing the child blocks the WHOLE parent delete.
-    const { kitNome } = await seedKitReferencing(prefix, childId);
-    await page.goto(`/produtos/${parentId}/editar`);
-    await confirmDelete(page);
-    await expectToast(page, /Não é possível excluir/);
-    await expectToast(page, new RegExp(kitNome));
-    await expect.poll(() => docExistsByName('produtos', parentNome)).toBe(true);
+  superUserTest(
+    'parent delete is blocked while a child is referenced, then removes the parent',
+    async ({ page }) => {
+      // Phase 1 — a kit referencing the child blocks the WHOLE parent delete.
+      const { kitNome } = await seedKitReferencing(prefix, childId);
+      await page.goto(`/produtos/${parentId}/editar`);
+      await confirmDelete(page);
+      await expectToast(page, /Não é possível excluir/);
+      await expectToast(page, new RegExp(kitNome));
+      await expect.poll(() => docExistsByName('produtos', parentNome)).toBe(true);
 
-    // Phase 2 — without references, the client deletes the parent doc. The
-    // variation children (`paiId == parentId`) are cascaded server-side by the
-    // `onProdutoDeleted` trigger (#199), which is async and only runs on a
-    // deployed function — so we assert the PARENT is gone here and leave the
-    // children-cascade assertion to the functions emulator suite. `afterAll`
-    // sweeps any child left orphaned by an undeployed/lagging trigger.
-    await cleanupByNamePrefix('produtos', `${prefix}-kit`);
-    await page.goto(`/produtos/${parentId}/editar`);
-    await confirmDelete(page);
-    await page.waitForURL(/\/produtos$/, { timeout: 15_000 });
-    await expect
-      .poll(() => docExistsByName('produtos', parentNome), { timeout: 15_000 })
-      .toBe(false);
-  });
+      // Phase 2 — without references, the client deletes the parent doc. The
+      // variation children (`paiId == parentId`) are cascaded server-side by the
+      // `onProdutoDeleted` trigger (#199), which is async and only runs on a
+      // deployed function — so we assert the PARENT is gone here and leave the
+      // children-cascade assertion to the functions emulator suite. `afterAll`
+      // sweeps any child left orphaned by an undeployed/lagging trigger.
+      await cleanupByNamePrefix('produtos', `${prefix}-kit`);
+      await page.goto(`/produtos/${parentId}/editar`);
+      await confirmDelete(page);
+      await page.waitForURL(/\/produtos$/, { timeout: 15_000 });
+      await expect
+        .poll(() => docExistsByName('produtos', parentNome), { timeout: 15_000 })
+        .toBe(false);
+    },
+  );
 });

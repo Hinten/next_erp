@@ -713,18 +713,21 @@ describe('the CREATE', () => {
         }),
       );
     // Amazon's CamelCase compound spelling (capture C1 shows `MasterCard`):
-    // neither a BANDEIRA member name nor an alias once lower-cased.
-    for (const marca of ['AmericanExpress', 'DinersClub']) {
+    // neither a BANDEIRA member name nor an alias once lower-cased. Only the
+    // OBSERVED `AmericanExpress` has an alias; another compound stays unknown.
+    for (const marca of ['DinersClub', 'AmericanExpressCard']) {
       const r = comMarca('CreditCard', marca);
       expect(corpoDe(r).cartao).toMatchObject({ bandeira: BANDEIRA.outros });
       expect(r.eventos).toEqual(['bandeira-desconhecida']);
       expect(JSON.stringify(r.eventos)).not.toContain(marca);
     }
-    // NEAR-MISS: the real C1 spellings are known and count nothing.
+    // NEAR-MISS: the real spellings (C1, and Amazon's `AmericanExpress`) are
+    // known and count nothing.
     for (const [marca, bandeira] of [
       ['MasterCard', BANDEIRA.mastercard],
       ['Visa', BANDEIRA.visa],
       ['Elo', BANDEIRA.elo],
+      ['AmericanExpress', BANDEIRA.american_express],
     ] as const) {
       const r = comMarca('CreditCard', marca);
       expect(corpoDe(r).cartao).toMatchObject({ bandeira });
@@ -732,7 +735,7 @@ describe('the CREATE', () => {
     }
     // NEAR-MISS: a Pix leg never carries a brand, so an unknown one counts nothing;
     // neither does a card leg with no brand at all.
-    expect(comMarca('Pix', 'AmericanExpress').eventos).toEqual([]);
+    expect(comMarca('Pix', 'DinersClub').eventos).toEqual([]);
     expect(comMarca('CreditCard').eventos).toEqual([]);
   });
 

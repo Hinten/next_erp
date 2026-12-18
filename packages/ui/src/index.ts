@@ -95,6 +95,8 @@ export { RecordPager, type RecordPagerProps } from './object/RecordPager';
 export { SectionTabs, useSectionActive, type SectionTabsProps } from './object/SectionTabs';
 export { isEmpty, pickDirty, valuesEqual } from './object/diff';
 export { DELETE_MARK, stripMarkedForDeletion } from './object/markForDeletion';
+export { DRAFT_ROW, draftEditorRow, hasSavedDeletion } from './object/markForDeletion';
+export { ObjectViewDeletionContext } from './object/ObjectViewDeletionContext';
 export {
   NothingChangedError,
   RecordConflictError,

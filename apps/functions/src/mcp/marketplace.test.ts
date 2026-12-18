@@ -10,12 +10,17 @@ import {
 import {
   buildListingDraft,
   mlStrictChart,
+  UPTIN_CONFIRMATION,
+  type MlUptinPreview,
   type MlPreflightResult,
 } from '@delfrance/schemas/mercado-livre';
 import { validateGuide } from './mlChartValidation';
 import { chartRead, editedGuide, importedGuide } from './mlCharts';
 import { applyAttributes, listingRead } from './mlListings';
 import { marketplaceTools } from './marketplace';
+import { prepareUptin, uptinRead, uptinReceipt } from './mlUptin';
+import { digest } from './auth';
+import type { Proposal } from './review';
 import type { ToolContext } from './types';
 
 const integracaoId = 'acc';
@@ -199,6 +204,178 @@ function fixture() {
       marketplaceTools[name]!.run(ctx, { integracaoId, ...fields }),
   };
 }
+
+describe('UPtin at the proposal boundary', () => {
+  const target = { integracaoId, produtoId: 'p', linkDocId: 'a' };
+  const input = { ...target, motivo: 'Preço por variação' };
+  const item: MlUptinPreview = {
+    ...target,
+    sellerId: 7,
+    itemId: 'MLB101',
+    status: 'active',
+    estado: 'elegivel',
+    variacoes: [{ id: '101', produtoId: 'c', linkDocId: 'v', sku: 'CAM-P' }],
+    versao: 'd'.repeat(64),
+    bloqueios: [],
+  };
+  function legacy(uptin: MlUptinPreview = item) {
+    const f = fixture();
+    f.docs['produtos/p/produtoMercadoLivre/a'] = { ...link, id: item.itemId, status: 'active' };
+    f.ctx.remote = {
+      ...remote,
+      uptin,
+      anuncios: [{ linkDocId: 'a', id: item.itemId, uptin, pendencias: [], itens: [] }],
+    };
+    return f;
+  }
+  it('requires a single local link and refuses arbitrary item IDs, actions or batches', () => {
+    for (const extra of [
+      { itemId: 'MLB101' },
+      { acao: 'reverificar' },
+      { linkDocId: ['a'] },
+      { linkDocId: null },
+    ]) {
+      expect(() => uptinRead(prepareUptin, { ...input, ...extra })).toThrow();
+    }
+    expect(uptinRead(prepareUptin, input)).toEqual({
+      tipo: 'uptin',
+      produtoId: 'p',
+      linkDocId: 'a',
+    });
+    expect(uptinRead('consultar_migracao_uptin', { id: randomUUID() })).toBeUndefined();
+    expect(listingRead('auditar_anuncios', target)).toMatchObject({ checarUptin: true });
+  });
+  it('recommends an eligible listing online and never creates a claim from a tool', async () => {
+    const { call, ctx, tx } = legacy();
+    expect(await call('auditar_anuncios', target)).toMatchObject({
+      preview: {
+        anuncios: [
+          { legado: true, uptin: item, recomendacaoUptin: expect.stringContaining(prepareUptin) },
+        ],
+      },
+    });
+    const assessment = await call('avaliar_migracao_uptin', target);
+    expect(assessment.preview.uptin).toEqual(item);
+    expect(assessment.send).toBeUndefined();
+    const proposal = await call(prepareUptin, input);
+    expect(proposal).toMatchObject({
+      blocked: [],
+      confirmations: [UPTIN_CONFIRMATION],
+      send: { uptin: item, attempt: ctx.id },
+    });
+    ctx.applying = true;
+    expect(await call(prepareUptin, input)).toEqual(proposal);
+    expect(proposal.apply).toBeUndefined();
+    expect(tx.create).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+    ctx.remote = undefined;
+    expect(await call('auditar_anuncios', { ...target, online: false })).toMatchObject({
+      preview: { anuncios: [{ legado: true, uptin: null, recomendacaoUptin: null }] },
+    });
+    await expect(call(prepareUptin, input)).rejects.toThrow();
+  });
+  it('blocks partial or ambiguous mappings and never accepts another seller or item', async () => {
+    const [v] = item.variacoes;
+    for (const change of [
+      { bloqueios: ['Vínculo ausente'] },
+      { estado: 'pendente' as const },
+      { variacoes: [] },
+      { variacoes: [v!, v!] },
+      { status: 'closed' },
+    ]) {
+      const { call } = legacy({ ...item, ...change });
+      const result = await call(prepareUptin, input);
+      expect(result.blocked).toHaveLength(1);
+      expect(result.send).toBeUndefined();
+      expect(await call('auditar_anuncios', target)).toMatchObject({
+        preview: { anuncios: [{ recomendacaoUptin: null }] },
+      });
+    }
+    for (const change of [
+      { sellerId: 8 },
+      { itemId: 'MLB100' },
+      { produtoId: 'p2' },
+      { integracaoId: 'another' },
+      { linkDocId: 'b' },
+    ]) {
+      const { call } = legacy({ ...item, ...change });
+      await expect(call(prepareUptin, input)).rejects.toThrow();
+      await expect(call('auditar_anuncios', target)).rejects.toThrow();
+    }
+  });
+  it('reads progress after the source disappears, validating attempt, account and every destination', async () => {
+    const { docs, ctx, call } = legacy();
+    const result = await call(prepareUptin, input);
+    const row: Proposal = {
+      id: ctx.id,
+      tool: prepareUptin,
+      status: 'sending',
+      revision: 2,
+      input,
+      preview: result.preview,
+      send: result.send,
+      blocked: [],
+      warnings: [],
+      confirmations: [UPTIN_CONFIRMATION],
+      links: [],
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    delete docs['produtos/p/produtoMercadoLivre/a'];
+    const path = 'migracoesUptinMercadoLivre/' + digest('acc|MLB101');
+    const op = {
+      produtoId: 'p',
+      linkDocId: 'a',
+      attempt: ctx.id,
+      sellerUserId: 7,
+      previousState: null,
+      dispatching: true,
+      claimedAt: 0,
+      variations: [],
+      completed: true,
+      destinos: [{ id: '101', itemId: 'MLB202' }],
+    };
+    docs[path] = op;
+    expect((await uptinReceipt(ctx, row, 'consult')).status).toBe('conflict');
+    row.updatedAt = Date.now();
+    expect((await uptinReceipt(ctx, row, 'consult')).status).toBe('sending');
+    expect((await uptinReceipt(ctx, row, 'record')).status).toBe('conflict');
+    row.send = { ...result.send, consumed: true };
+    expect(await uptinReceipt(ctx, row, 'record')).toMatchObject({
+      status: 'applied',
+      destinos: op.destinos,
+    });
+    for (const change of [
+      { attempt: randomUUID() },
+      { sellerUserId: 42 },
+      { produtoId: 'c' },
+      { linkDocId: 'other' },
+      { destinos: [] },
+      { destinos: [{ id: '102', itemId: 'MLB202' }] },
+      { destinos: [{ id: '101', itemId: item.itemId }] },
+    ]) {
+      docs[path] = { ...op, ...change };
+      expect(await uptinReceipt(ctx, row, 'record')).toMatchObject({
+        status: 'conflict',
+        destinos: [],
+      });
+    }
+    docs[path] = { ...op, completed: false, providerConfirmed: true };
+    expect(await uptinReceipt(ctx, row, 'record')).toMatchObject({
+      status: 'unconfirmed',
+      destinos: [],
+    });
+    delete docs[path];
+    expect((await uptinReceipt(ctx, row, 'record')).status).toBe('unconfirmed');
+    row.send.erro = 'Migração recusada';
+    expect(await uptinReceipt(ctx, row, 'record')).toMatchObject({
+      status: 'validation',
+      situacao: 'Migração recusada',
+    });
+    docs['integracao/acc']!.user_id = 42;
+    expect((await uptinReceipt(ctx, row, 'record')).status).toBe('conflict');
+  });
+});
 
 describe('size guides through the ERP proposal boundary', () => {
   const base = { grupoId, nome: 'Blusa', guia, fonte: 'Ficha do fabricante' };

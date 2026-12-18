@@ -4,7 +4,7 @@ The existing `storage` Functions codebase exports two Gen2 HTTPS functions.
 `erpMcp` serves Streamable HTTP and the OAuth endpoints. `erpMcpConsole`
 is a separate Firebase callable for signed-in ERP users. Both start disabled.
 The Mercado Livre backend supplies a read-only preflight endpoint and retains
-its existing chart sync journal. This adds no App Hosting backend.
+its existing chart sync and UPtin migration journals. This adds no App Hosting backend.
 
 ## Human rollout
 
@@ -93,6 +93,40 @@ HTTP POST. The server limits usage to 120 units
 per UID per minute, with larger requests costing ten. Keep access tokens
 and download URLs out of logs.
 
+## Migrating a legacy Mercado Livre listing
+
+Use a single parent product and a single legacy listing per proposal.
+Use `consultar_anuncios` to identify the local `linkDocId`. An online
+`auditar_anuncios` checks eligibility against the connected seller.
+An offline audit only identifies legacy listings.
+
+1. Call `avaliar_migracao_uptin` with `integracaoId`, `produtoId` and
+   `linkDocId`. Inspect the seller, original MLB item, status and mapping
+   from each ML variation to an ERP child and SKU. Resolve blockers in the ERP.
+2. Call `preparar_migracao_uptin` with the same fields, a `motivo` and a
+   stable UUID `requestId`. The tool requires `catalog.propose` and product
+   and integration read and write permissions. It creates an isolated review.
+3. At `/produtos/revisoes`, verify the exact account and mapping.
+   **Mercado Livre closes the original listing and creates one listing per
+   variation.** Select **Aprovar e migrar para UPtin** and separately confirm
+   the start within ten minutes using a recent ERP login. The backend
+   rechecks the listing and consumes the approved revision once. A changed
+   seller, listing or mapping requires a fresh review.
+4. Call `consultar_migracao_uptin` with the proposal `id` to read progress,
+   blockers and confirmed replacement MLB IDs, even after the original link
+   disappears. Both read tools require `catalog.read` and product and
+   integration read permissions. The MCP has no execution or reconciliation
+   command. The existing notification and delayed verification handlers
+   reconcile remote results. A lost response or HTTP 202 leaves the request
+   unconfirmed. Check the original receipt in the review center without
+   resubmitting. Only a completed receipt for this attempt with a distinct
+   replacement for every reviewed variation counts as applied.
+
+Deploy the compatible ML backend before enabling the updated Functions
+and web controls. Completion receipts gain an optional `destinos` field.
+Existing operations need no backfill. During rollback keep processing the
+existing migration queue and preserve the receipts.
+
 ## Staging checklist
 
 - Search a known SKU, GTIN, product ID and marketplace ID. Name lookup uses
@@ -130,6 +164,9 @@ and download URLs out of logs.
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes
   still use existing asynchronous catalog triggers. Inspect child prices
   and channel results after those triggers settle.
+- Use a simulated seller for UPtin. Change the SKU or seller after review
+  and verify that dispatch is blocked. Simulate a lost response and delayed
+  completion. Verify a single start request and check the new IDs by variation.
 - Revoke an active client under Configurações → Inteligência artificial,
   remove a permission and verify denial. Inspect the append-only
   `mcpAudit` records alongside proposal revisions and the ML operation journal.

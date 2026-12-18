@@ -2,8 +2,10 @@
 
 > The other scripts here have their own runbooks: `pedidos:a-despachar` (a read-only report of
 > the Amazon orders still to ship), [`pedidos-a-despachar.README.md`](pedidos-a-despachar.README.md);
-> and `conta:autorizacao-manual` (connects a conta with a self-authorized refresh token, for a
-> PRIVATE app), [`conta-autorizacao-manual.README.md`](conta-autorizacao-manual.README.md).
+> `conta:autorizacao-manual` (connects a conta with a self-authorized refresh token, for a
+> PRIVATE app), [`conta-autorizacao-manual.README.md`](conta-autorizacao-manual.README.md);
+> and `vinculos:reparar-asin` (re-points link docs whose stored ASIN Amazon no longer shows),
+> [`vinculos-reparar-asin.README.md`](vinculos-reparar-asin.README.md).
 
 No code in this repository calls Amazon before the cutover (master plan D11, "mock only").
 When a step needs a real response, the owner captures it by hand, keeps it **outside every

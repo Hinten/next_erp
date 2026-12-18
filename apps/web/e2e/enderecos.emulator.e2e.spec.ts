@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -109,7 +110,15 @@ test.describe.serial('Endereços e2e — cliente sub-table + address search', ()
     });
   });
 
-  test('deletes the endereço through the modal', async ({ page }) => {
+  test('a regular operator can edit a saved address without a delete button', async ({ page }) => {
+    await page.goto(`/clientes/${clienteId}`);
+    await page.getByRole('row', { name: new RegExp(logradouro) }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button', { name: 'Salvar alterações' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Excluir', exact: true })).toHaveCount(0);
+  });
+
+  superUserTest('deletes the endereço through the modal', async ({ page }) => {
     await page.goto(`/clientes/${clienteId}`);
     await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
     await page.getByRole('row', { name: new RegExp(logradouro) }).click();
