@@ -46,6 +46,7 @@ import {
   GRUPO_ENVIAR_LI,
   ID_FILHO_2_ENVIAR_LI,
   type OpcoesRigEnviarLi,
+  PASSOS_SO_CRIACAO_LI,
   RAIZ_ENVIAR_LI,
   type RigEnviarLi,
   montarEnviarLi,
@@ -85,6 +86,7 @@ const COM_PRECO = { precos: { 'tab-1': { valor: 50 } }, propagatePriceToChildren
 /** A family the store does not have: the main product and two variations, the queues open. */
 function novaFamilia(o: OpcoesRigEnviarLi = {}): RigEnviarLi {
   return montarEnviarLi({
+    passos: PASSOS_SO_CRIACAO_LI,
     ...o,
     filas: 'abertas',
     familia: {
@@ -125,8 +127,8 @@ async function ateCriar(rig: RigEnviarLi, produtoId: string = RAIZ_ENVIAR_LI): P
 const skusDosPosts = (rig: RigEnviarLi) => rig.registroDosPosts.map((p) => p.corpo.sku);
 
 /**
- * Where the run stops: the first variation’s `preco` has no executor (`passo-nao-construido`), and
- * the job ends `falha-interna` there.
+ * Where the run stops under the create-stage table (`PASSOS_SO_CRIACAO_LI`): the first variation’s
+ * `preco` has no executor (`passo-nao-construido`), and the job ends `falha-interna` there.
  */
 const NO_PRECO = {
   estado: E.erro,
@@ -586,7 +588,11 @@ describe('Enviar — the drafts of this conta on a new member, at the start', ()
   });
 
   it('NEIGHBOUR: a draft beside a member the store lists ⇒ kept (only a new member loses its drafts)', async () => {
-    const rig = montarEnviarLi({ filas: 'abertas', familia: { raiz: COM_PRECO } });
+    const rig = montarEnviarLi({
+      passos: PASSOS_SO_CRIACAO_LI,
+      filas: 'abertas',
+      familia: { raiz: COM_PRECO },
+    });
     rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
     await enviar(rig);
     expect(rig.db.ler(RASCUNHO_RAIZ)).toEqual(RASCUNHO);
@@ -1165,6 +1171,7 @@ describe('Enviar — a new variation beside a main product already in the store'
   /** The store's family (500 with 501), and `prod-filho-2` new: no link, not in the store. */
   async function comFilhoNovo(o: OpcoesRigEnviarLi = {}): Promise<RigEnviarLi> {
     const rig = montarEnviarLi({
+      passos: PASSOS_SO_CRIACAO_LI,
       ...o,
       filas: 'abertas',
       familia: { segundoFilho: {}, raiz: COM_PRECO, ...o.familia },
@@ -1321,6 +1328,7 @@ describe('Enviar — a new variation beside a main product already in the store'
   /** The store's family (500 with 502), and `prod-filho-1` new: no link, not in the store. */
   async function comPrimeiroFilhoNovo(): Promise<RigEnviarLi> {
     const rig = montarEnviarLi({
+      passos: PASSOS_SO_CRIACAO_LI,
       filas: 'abertas',
       familia: { segundoFilho: {}, raiz: COM_PRECO },
     });
@@ -1662,7 +1670,12 @@ describe('Enviar — races, ends and deaths around a create', () => {
 describe('Enviar — an open intent naming a member the store already lists, at its own step', () => {
   /** The store's family, `prod-filho-1` hidden as a create of ours leaves it; an earlier run's intent names it. */
   async function comIntencaoNoFilho(filho: DocData): Promise<RigEnviarLi> {
-    const rig = montarEnviarLi({ filas: 'abertas', filho, familia: { raiz: COM_PRECO } });
+    const rig = montarEnviarLi({
+      passos: PASSOS_SO_CRIACAO_LI,
+      filas: 'abertas',
+      filho,
+      familia: { raiz: COM_PRECO },
+    });
     await rig.iniciarEnviar();
     sobreODoc(rig, {
       intencao: intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' }),
@@ -1672,7 +1685,7 @@ describe('Enviar — an open intent naming a member the store already lists, at 
     return rig;
   }
 
-  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; then the hidden variation’s `corpo` has no executor (`passo-nao-construido`)', async () => {
+  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; then the hidden variation’s `corpo` reads it and sends nothing, and its `preco` has no executor (`passo-nao-construido`)', async () => {
     const rig = await comIntencaoNoFilho({ ativo: false, imagens: [] });
     expect(rig.registroDosPosts).toEqual([]);
     expect(rig.puts().filter((p) => p.caminho.endsWith('/501'))).toEqual([]);
@@ -1681,11 +1694,11 @@ describe('Enviar — an open intent naming a member the store already lists, at 
       codigo: C.falhaInterna,
       intencao: null,
       ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI },
-      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.corpo },
+      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.preco },
     });
     expect(rig.logger.error).toHaveBeenCalledWith(
       '[loja-integrada/anuncio] passo-nao-construido',
-      expect.objectContaining({ membro: FILHO_ENVIAR_LI, etapa: ETAPA.corpo }),
+      expect.objectContaining({ etapa: ETAPA.preco }),
     );
   });
 

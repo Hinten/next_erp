@@ -62,6 +62,14 @@ const ENVIO_DO_FLUXO: Readonly<Record<FluxoDoAnuncioLi, string>> = {
 };
 
 const CONTA_LI = 'Canais de venda › Loja Integrada';
+
+/** Why a flow sends nothing: a note's motive, and a hidden variation's (no final period). */
+const MOTIVO_FLUXO: Readonly<Record<MotivoFluxoNaoEnviadoLi, (fluxo: FluxoDoAnuncioLi) => string>> =
+  {
+    desligado: (fluxo) => `${ENVIO_DO_FLUXO[fluxo]} está desligado ou em teste`,
+    'sem-tabela': () => `a conta não tem tabela de preços. Escolha uma em ${CONTA_LI}`,
+    'sem-deposito': () => `a conta não tem depósito. Escolha um em ${CONTA_LI}`,
+  };
 const VINCULOS = 'Inventário › Variações';
 
 const MAX_ITENS = 10;
@@ -420,6 +428,27 @@ export const CODIGO_ANUNCIO_LI = {
   semCopiaSegura: 'sem-copia-segura',
 } as const satisfies Record<string, CodigoAnuncioLi>;
 
+/** What a not-arrived sentence asks for when there is nothing to correct. */
+type DepoisDoNaoChegouLi = 'esperar' | 'repetir';
+
+/**
+ * `preco-nao-chegou` and `estoque-nao-chegou`, built by `paramsNaoChegouLi`: `visivel` true when
+ * the store's read showed the variation (absent: hidden); `depois` when there is nothing to
+ * correct: wait for the send, or click Enviar again (absent: something to correct).
+ */
+interface ParamsNaoChegouLi {
+  readonly rotulo: string;
+  readonly motivo: string;
+  readonly visivel?: boolean;
+  readonly depois?: DepoisDoNaoChegouLi;
+}
+
+/** The last sentence of a not-arrived text, by `depois`. */
+const FECHO_NAO_CHEGOU: Readonly<Record<DepoisDoNaoChegouLi, string>> = {
+  esperar: 'Tente de novo quando o envio voltar.',
+  repetir: 'Clique em Enviar de novo em alguns minutos.',
+};
+
 /**
  * `id` is the store's product id, and `pai` says it is the main product. `motivo` is a pt-BR clause
  * without its final full stop.
@@ -438,8 +467,8 @@ export interface ParamsAnuncioLi {
   'produto-bloqueado': { readonly rotulo: string; readonly id: number };
   'familia-diferente': { readonly rotulo: string; readonly pai: boolean };
   'grades-diferentes': SemParams;
-  'preco-nao-chegou': { readonly rotulo: string; readonly motivo: string };
-  'estoque-nao-chegou': { readonly rotulo: string; readonly motivo: string };
+  'preco-nao-chegou': ParamsNaoChegouLi;
+  'estoque-nao-chegou': ParamsNaoChegouLi;
   'filho-sem-preco': { readonly rotulo: string };
   'filho-sem-estoque-gerenciado': { readonly rotulo: string };
   'sem-fotos': SemParams;
@@ -469,6 +498,12 @@ const continuar = (acao: AcaoAnuncioLi) =>
   acao === ACAO_ANUNCIO_LI.pausar
     ? `${COMO_FICOU[acao]}Clique em Pausar de novo.`
     : `Clique em ${ROTULO_ACAO[acao]} para continuar.`;
+
+/** The sentence of a hidden variation's price (`oQue` `O preço`) or stock that did not arrive. */
+const naoChegou = (oQue: string) => (p: ParamsNaoChegouLi) =>
+  `${p.rotulo} foi criado e está ${p.visivel === true ? 'visível na loja' : 'oculto'}. ` +
+  `${oQue} não chegou: ${p.motivo}. ` +
+  (p.depois === undefined ? 'Corrija e clique em Enviar.' : FECHO_NAO_CHEGOU[p.depois]);
 
 const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C]) => string } = {
   'categoria-inexistente': (p) =>
@@ -521,12 +556,8 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
     'Os grupos de variações do ERP não são os mesmos do produto na loja. ' +
     'A Loja Integrada não permite trocar os grupos de um produto publicado. ' +
     'Volte os grupos, ou crie um produto novo.',
-  'preco-nao-chegou': (p) =>
-    `${p.rotulo} foi criado e está oculto. O preço não chegou: ${p.motivo}. ` +
-    'Corrija e clique em Enviar.',
-  'estoque-nao-chegou': (p) =>
-    `${p.rotulo} foi criado e está oculto. O estoque não chegou: ${p.motivo}. ` +
-    'Corrija e clique em Enviar.',
+  'preco-nao-chegou': naoChegou('O preço'),
+  'estoque-nao-chegou': naoChegou('O estoque'),
   'filho-sem-preco': (p) =>
     `A variação ${p.rotulo} está visível na loja sem preço. O produto continua oculto. ` +
     'Veja se ela tem preço no ERP e use "Enviar preços", ou oculte a variação no painel da loja. ' +
@@ -610,6 +641,121 @@ export function mensagemDoFimAnuncioLi<C extends CodigoAnuncioLi>(
   return acao === ACAO_ANUNCIO_LI.pausar && !DIZEM_COMO_FICOU.has(codigo)
     ? `${texto} ${COMO_FICOU.pausar.trimEnd()}`
     : texto;
+}
+
+/**
+ * Why the price or the stock of a variation a publish holds hidden did not arrive: the `motivo` of
+ * `preco-nao-chegou` and `estoque-nao-chegou`, written by {@link motivoNaoChegouLi}.
+ */
+export const motivoNaoChegouLiSchema = z.enum([
+  'desligado',
+  'configuracao',
+  'sem-tabela',
+  'sem-deposito',
+  'conta-mudou',
+  'conta',
+  'credencial',
+  'chamadas-desligadas',
+  'vinculo',
+  'sem-preco-no-erp',
+  'estoque-indeciso',
+  'leitura',
+  'sem-copia',
+  'removido-ou-bloqueado',
+  'recusado',
+  'preco-zerado',
+  'estoque-sem-controle',
+  'nao-confirmado',
+]);
+export type MotivoNaoChegouLi = z.infer<typeof motivoNaoChegouLiSchema>;
+
+/** Named members of {@link motivoNaoChegouLiSchema} — see `delfrance/prefer-schema-enum`. */
+export const MOTIVO_NAO_CHEGOU_LI = {
+  desligado: 'desligado',
+  configuracao: 'configuracao',
+  semTabela: 'sem-tabela',
+  semDeposito: 'sem-deposito',
+  contaMudou: 'conta-mudou',
+  conta: 'conta',
+  credencial: 'credencial',
+  chamadasDesligadas: 'chamadas-desligadas',
+  vinculo: 'vinculo',
+  semPrecoNoErp: 'sem-preco-no-erp',
+  estoqueIndeciso: 'estoque-indeciso',
+  leitura: 'leitura',
+  semCopia: 'sem-copia',
+  removidoOuBloqueado: 'removido-ou-bloqueado',
+  recusado: 'recusado',
+  precoZerado: 'preco-zerado',
+  estoqueSemControle: 'estoque-sem-controle',
+  naoConfirmado: 'nao-confirmado',
+} as const satisfies Record<string, MotivoNaoChegouLi>;
+
+/** What the send carried, for a store that has not confirmed it. */
+const ENVIADO_DO_FLUXO: Readonly<Record<FluxoDoAnuncioLi, string>> = {
+  preco: 'o preço enviado',
+  estoque: 'o estoque enviado',
+};
+
+const CLAUSULA_NAO_CHEGOU: {
+  readonly [M in MotivoNaoChegouLi]: (fluxo: FluxoDoAnuncioLi) => string;
+} = {
+  desligado: MOTIVO_FLUXO.desligado,
+  configuracao: () => 'a configuração do envio não pôde ser lida',
+  'sem-tabela': MOTIVO_FLUXO['sem-tabela'],
+  'sem-deposito': MOTIVO_FLUXO['sem-deposito'],
+  'conta-mudou': () => 'a tabela de preços ou o depósito da conta mudou durante o envio',
+  conta: () => 'a conta da Loja Integrada não existe mais ou está inativa',
+  credencial: () => 'a credencial da conta precisa ser revista',
+  'chamadas-desligadas': () => 'as chamadas à Loja Integrada estão desligadas',
+  vinculo: () => 'o produto no ERP ou o vínculo dele com a loja mudou',
+  'sem-preco-no-erp': () => 'o ERP não tem um preço que a loja possa mostrar',
+  'estoque-indeciso': () => 'o estoque do ERP não pôde ser decidido',
+  leitura: () => 'a loja não deixou ler o produto',
+  'sem-copia': () =>
+    'não foi possível guardar uma cópia do que a loja tem antes de enviar; ' +
+    'confira o produto no painel da loja',
+  'removido-ou-bloqueado': () => 'o produto foi removido ou bloqueado na loja',
+  recusado: () => 'a loja recusou o envio',
+  'preco-zerado': () => 'a loja ficou com a variação sem preço',
+  'estoque-sem-controle': () => 'a loja ficou sem controle do estoque da variação',
+  'nao-confirmado': (fluxo) => `a loja não confirmou ${ENVIADO_DO_FLUXO[fluxo]}`,
+};
+
+/** The `motivo` clause of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`. */
+export function motivoNaoChegouLi(fluxo: FluxoDoAnuncioLi, motivo: MotivoNaoChegouLi): string {
+  return CLAUSULA_NAO_CHEGOU[motivo](fluxo);
+}
+
+/**
+ * The reasons the operator has nothing to correct for: the send waits for a switch or a valve
+ * (`esperar`), or the store has not confirmed what was sent and the next Enviar reads it again
+ * (`repetir`).
+ */
+const DEPOIS_DO_NAO_CHEGOU: Readonly<Partial<Record<MotivoNaoChegouLi, DepoisDoNaoChegouLi>>> = {
+  [MOTIVO_NAO_CHEGOU_LI.desligado]: 'esperar',
+  [MOTIVO_NAO_CHEGOU_LI.chamadasDesligadas]: 'esperar',
+  [MOTIVO_NAO_CHEGOU_LI.naoConfirmado]: 'repetir',
+};
+
+/**
+ * The params of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`: the clause of
+ * `motivo`; `visivel`, whether the store's read showed the variation; and what the sentence asks
+ * for when there is nothing to correct.
+ */
+export function paramsNaoChegouLi(
+  fluxo: FluxoDoAnuncioLi,
+  motivo: MotivoNaoChegouLi,
+  rotulo: string,
+  visivel: boolean,
+): ParamsNaoChegouLi {
+  const depois = DEPOIS_DO_NAO_CHEGOU[motivo];
+  return {
+    rotulo,
+    motivo: motivoNaoChegouLi(fluxo, motivo),
+    visivel,
+    ...(depois === undefined ? {} : { depois }),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -730,13 +876,6 @@ const O_QUE_VAI: Readonly<Record<FluxoDoAnuncioLi, string>> = {
   estoque: 'O estoque',
 };
 
-const MOTIVO_FLUXO: Readonly<Record<MotivoFluxoNaoEnviadoLi, (fluxo: FluxoDoAnuncioLi) => string>> =
-  {
-    desligado: (fluxo) => `${ENVIO_DO_FLUXO[fluxo]} está desligado ou em teste.`,
-    'sem-tabela': () => `a conta não tem tabela de preços. Escolha uma em ${CONTA_LI}.`,
-    'sem-deposito': () => `a conta não tem depósito. Escolha um em ${CONTA_LI}.`,
-  };
-
 const TROQUE_OU_ESPERE = 'Troque o que foi recusado no ERP, ou espere 24 horas, e envie de novo.';
 const RESULTADO_FOTOS: Readonly<Record<ResultadoFotosRecusadasLi, string>> = {
   'outras-na-loja':
@@ -756,7 +895,7 @@ const TEXTOS_NOTA: {
       ? ''
       : ` Este envio ${p.baixar ? 'pode baixar preço' : 'não baixa preço'}.`),
   'fluxo-nao-enviado': (p) =>
-    `${O_QUE_VAI[p.fluxo]} não foi enviado: ${MOTIVO_FLUXO[p.motivo](p.fluxo)}`,
+    `${O_QUE_VAI[p.fluxo]} não foi enviado: ${MOTIVO_FLUXO[p.motivo](p.fluxo)}.`,
   'fila-recusou': (p) =>
     `${O_QUE_VAI[p.fluxo]} de ${lista(p.skus)} não entrou na fila. ` +
     `Use "${p.fluxo === 'preco' ? 'Enviar preços' : 'Enviar estoque'}".`,

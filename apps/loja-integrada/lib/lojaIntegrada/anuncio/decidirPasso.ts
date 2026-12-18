@@ -118,6 +118,25 @@ function portao(
     : passo(raiz, E.mostrarPai, concluidos);
 }
 
+/**
+ * `membros` with `etapas` added to `produtoId`'s `pular`, in the order the steps run, each once; every
+ * other member is the same object. The one writer of a non-empty `pular`.
+ */
+export function pularNoMembroLi(
+  membros: readonly Membro[],
+  produtoId: string,
+  etapas: readonly EtapaAnuncioLi[],
+): Membro[] {
+  if (!membros.some((m) => m.produtoId === produtoId)) {
+    throw new TypeError('decidirPasso: membro desconhecido');
+  }
+  return membros.map((m) =>
+    m.produtoId !== produtoId
+      ? m
+      : { ...m, pular: RANK_DO_MEMBRO.filter((x) => m.pular.includes(x) || etapas.includes(x)) },
+  );
+}
+
 /** A member's own steps, by its class for the run, minus `pular`. */
 function etapasDoMembro(
   membro: Membro,
@@ -141,7 +160,10 @@ function enviar(
   const raiz = doc.produtoId;
   const concluidos: string[] = [];
   if (terminado === null) return passo(raiz, E.conferirCadastro, concluidos);
-  if (!terminado.estagioTerminado) return passo(terminado.produtoId, terminado.etapa, concluidos);
+  // `mostrar-pai` sent back by a changed variation list goes through the gate rows.
+  if (!terminado.estagioTerminado && terminado.etapa !== E.mostrarPai) {
+    return passo(terminado.produtoId, terminado.etapa, concluidos);
+  }
 
   const doMembro = RANK_DO_MEMBRO.includes(terminado.etapa);
   if (doMembro && !doc.membros.some((m) => m.produtoId === terminado.produtoId)) programacao();

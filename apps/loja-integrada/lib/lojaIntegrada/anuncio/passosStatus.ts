@@ -23,8 +23,18 @@
  *   visible, it needs a full price above zero and managed stock.
  * - `mostrar-pai`: the main product shown, only while the store lists the same variations the gate
  *   saw. A changed list sends the job back to the gate, at most three times.
+ *
+ * An Enviar with "Mostrar na loja" ends with the same three steps, with these differences: the main
+ * product's store id is the one this run knows (a product it created included); the gate also reads
+ * the run's own variations its index query does not return yet; a main product already shown at the
+ * gate goes on to `mostrar-pai`; and a shown main product's end mirrors its link documents, marks the
+ * produto published, takes it out of `ocultos`, and is the Enviar's own end (`com-problemas` when a
+ * variation's problem was recorded). Under a listing dry run that end is `simulado`, or
+ * `com-problemas` when a problem was recorded, and a main product found shown is neither mirrored,
+ * marked published nor taken out of `ocultos`.
  */
 import { produtoCollection } from '@delfrance/data/admin/collections';
+import { marcarProdutoPublicado } from '@delfrance/data/admin/produtos';
 import {
   type ProdutoCompletoDetalheLi,
   type ResultadoIdPrecoLi,
@@ -53,9 +63,10 @@ import {
   lerBaseAnuncioLi,
   lerCorpoDeVoltaLi,
 } from '../core/escrita';
-import type { AlvoLi } from '../core/valvulas';
+import { type AlvoLi, MODO_LI } from '../core/valvulas';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI } from '../produtos/envioManualLi';
+import { idLiCriadoLi, simulacaoLi } from './criacaoAnuncio';
 import { crencasDoAnuncioLi } from './decidirPasso';
 import type {
   AcaoConstruidaLi,
@@ -63,7 +74,9 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
+import { fimDoEnviar } from './desfechoEnviar';
 import { ecoDoPaiLi } from './ecoAnuncio';
+import { modoDoEnviarLi } from './entradaEnviar';
 import {
   lerContaDoPreflightLi,
   lerProdutoBrutoLi,
@@ -83,10 +96,16 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import { conferirFreioLi, impressaoDoStatusLi, precoAcimaDeZeroLi } from './freio';
+import {
+  conferirFreioLi,
+  faltaParaMostrarLi,
+  impressaoDoStatusLi,
+  precoAcimaDeZeroLi,
+} from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
+  espelharMembroLi,
   idsDosFilhosLi,
   lerMembroLi,
   olharLi,
@@ -148,11 +167,52 @@ function idLiDaRaiz(e: EntradaDoPassoLi): number | null {
   return membro.idLi;
 }
 
-/** {@link idLiDaRaiz} for a Reativar step, which never runs for a root with no store id. */
-function idLiDaRaizNaLoja(e: EntradaDoPassoLi): number {
-  const idLi = idLiDaRaiz(e);
+/**
+ * The root's store id for a gate step, which never runs for a root with no store id: a Reativar's
+ * from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it created included,
+ * else as its link names it.
+ */
+async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
+  const idLi =
+    e.doc.acao === ACAO_ANUNCIO_LI.enviar
+      ? ((await idLiCriadoLi(e, e.doc.produtoId)) ?? idLiDoVinculoDaRaiz(e))
+      : idLiDaRaiz(e);
   if (idLi === null) throw new TypeError('anuncio: o produto principal não está na loja');
   return idLi;
+}
+
+/**
+ * The store id the root's link names, for an Enviar's root that left `ocultos`: an earlier dispatch
+ * of the same step showed it (a task delivered twice). The link lands before `ocultos` does.
+ */
+function idLiDoVinculoDaRaiz(e: EntradaDoPassoLi): number | null {
+  const v = vinculoPublicadoLi(e.doc.contaId, e.vinculosDaRaiz);
+  return v.tipo === 'vinculado' ? v.idLi : null;
+}
+
+/**
+ * The end of a step that found the main product shown. A Pausar's and a Reativar's `concluido`; an
+ * Enviar's (module header) mirrors the root's link documents, marks the produto published (a lost
+ * race to another writer logs and is not retried; a failure throws and the task retries), and takes
+ * the root out of `ocultos` — under a listing dry run none of the three, and its dry-run end.
+ */
+async function mostradoLi(
+  e: EntradaComMotorLi,
+  idLi: number,
+  d: ProdutoCompletoDetalheLi,
+  fatos: readonly FatoAnuncioLi[],
+  notas: readonly NotaAnuncioLi[],
+): Promise<DesfechoDoPassoLi> {
+  const { acao, contaId, produtoId: raiz } = e.doc;
+  if (acao !== ACAO_ANUNCIO_LI.enviar) return fim(concluido(acao, fatos, notas));
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) {
+    return fimDoEnviarSimuladoLi(e, fatos, notas);
+  }
+  await espelharMembroLi(e, { produtoId: raiz, idLi, pai: true }, d);
+  await marcarProdutoPublicado(e.db, raiz);
+  const f = fimDoEnviar(e, {});
+  const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId: raiz, tirar: idLi };
+  return fim({ ...f, fatos: [...fatos, mostrado, ...f.fatos], notas: [...notas, ...f.notas] });
 }
 
 /** The seq-0 check of either action: the status pre-flight over the ERP as it is now. */
@@ -291,6 +351,7 @@ async function enviarAtivoLi(
         linhaDeErroAnuncioLi(e.deps, 'alvo-invalido', { contaId, produtoId: raiz });
         return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
       }
+      if (acao === ACAO_ANUNCIO_LI.enviar) return fimDoEnviarSimuladoLi(e, f0, []);
       const simulacao = [nota(CODIGO_NOTA_ANUNCIO_LI.simulacao, { n: 1 })];
       return fim({ estado: ESTADO_ANUNCIO_LI.simulado, fatos: f0, notas: simulacao });
     }
@@ -315,7 +376,9 @@ async function enviarAtivoLi(
     case 'livre':
     case 'conferido':
     case 'nao-guardou':
-      if (volta.detalhe.ativo === ativo) return fim(concluido(acao, [tirarImpressao], []));
+      if (volta.detalhe.ativo === ativo) {
+        return mostradoLi(e, idLi, volta.detalhe, [tirarImpressao], []);
+      }
       // Not applied yet: the next look decides. A show may still appear, so its fingerprint stays
       // and a Pausar taking the job over waits it out before it reads; a hide is only sent again.
       return ativo ? olharLi() : olharLi([tirarImpressao]);
@@ -349,9 +412,13 @@ interface FilhoVinculadoLi {
   readonly idLi: number;
 }
 
-/** The root's ERP variations naming the conta, on the manual push's index, each by its own links. */
+/**
+ * The root's ERP variations naming the conta, on the manual push's index, and under an Enviar the
+ * run's own variations too (one it created may not carry the index's field yet), each by its own
+ * links.
+ */
 async function filhosVinculadosLi(e: EntradaDoPassoLi): Promise<FilhoVinculadoLi[]> {
-  const { contaId, produtoId: raiz } = e.doc;
+  const { acao, contaId, membros, produtoId: raiz } = e.doc;
   const [campoPai, campoContas] = CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI;
   const snap = await produtoCollection
     .ref(e.db, {})
@@ -359,10 +426,16 @@ async function filhosVinculadosLi(e: EntradaDoPassoLi): Promise<FilhoVinculadoLi
     .where(campoContas, 'array-contains', contaId)
     .select(campoPai)
     .get();
+  const erpIds = snap.docs.map((doc) => doc.id);
+  if (acao === ACAO_ANUNCIO_LI.enviar) {
+    for (const m of membros) {
+      if (m.produtoId !== raiz && !erpIds.includes(m.produtoId)) erpIds.push(m.produtoId);
+    }
+  }
   const lidos = await Promise.all(
-    snap.docs.map(async (doc) => ({
-      erpId: doc.id,
-      v: vinculoPublicadoLi(contaId, await lerVinculosDoProdutoLi(e.db, doc.id)),
+    erpIds.map(async (erpId) => ({
+      erpId,
+      v: vinculoPublicadoLi(contaId, await lerVinculosDoProdutoLi(e.db, erpId)),
     })),
   );
   return lidos.flatMap(({ erpId, v }) =>
@@ -376,7 +449,7 @@ const precoDaLinhaAcimaDeZeroLi = (r: ResultadoIdPrecoLi | undefined) =>
 /** The `gate` step (module header). Writes nothing to the store. */
 async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao, produtoId: raiz } = e.doc;
-  const idLi = idLiDaRaizNaLoja(e);
+  const idLi = await idLiDaRaizNaLoja(e);
   const pai = await lerPaiLi(e, idLi, 'produto-imagens');
   if (pai.kind === 'ausente') {
     return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
@@ -386,7 +459,11 @@ async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { f0 } = pai;
   if (d.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
   if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
-  if (d.ativo === true) return fim(concluido(acao, f0, []));
+  if (d.ativo === true) {
+    // An Enviar's end reads the complete detail: `mostrar-pai` takes it from here.
+    if (acao !== ACAO_ANUNCIO_LI.enviar) return fim(concluido(acao, f0, []));
+    return { kind: 'feito', fatos: f0, decisoes: {}, notas: [], estagioTerminado: true };
+  }
   const ids = idsDosFilhosLi(d);
   if (ids === null) return olharLi(f0);
 
@@ -429,21 +506,41 @@ async function executarConferirFilho(e: EntradaComMotorLi): Promise<DesfechoDoPa
   if (base.kind === 'lida' && base.detalhe.removido !== true && base.detalhe.ativo !== false) {
     const d = base.detalhe;
     const params = { rotulo: rotuloDoFilhoNaLojaLi(d, id) };
-    if (!precoAcimaDeZeroLi(d.preco_cheio)) {
-      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemPreco, params }, []));
-    }
-    if (d.estoque_gerenciado !== true) {
-      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemEstoqueGerenciado, params }, []));
+    switch (faltaParaMostrarLi(d)) {
+      case 'preco':
+        return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemPreco, params }, []));
+      case 'estoque':
+        return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemEstoqueGerenciado, params }, []));
+      case null:
+        break;
     }
   }
   const decisoes = { gate: { ...gate, aConferir: resto } };
   return { kind: 'feito', fatos: [], decisoes, notas: [], estagioTerminado: true };
 }
 
+/**
+ * An Enviar's end under a listing dry run: `com-problemas` when a problem was recorded, else
+ * `simulado` with the main product in the dry-run note. The run's problems, and its earlier steps'
+ * simulated items, are the stored ones.
+ */
+async function fimDoEnviarSimuladoLi(
+  e: EntradaComMotorLi,
+  fatos: readonly FatoAnuncioLi[],
+  notas: readonly NotaAnuncioLi[],
+): Promise<DesfechoDoPassoLi> {
+  const f = fimDoEnviar(e, {});
+  if (f.estado === ESTADO_ANUNCIO_LI.erro) {
+    return fim({ ...f, fatos: [...fatos, ...f.fatos], notas: [...notas, ...f.notas] });
+  }
+  const n = simulacaoLi(e, await rotuloDaRaiz(e));
+  return fim({ estado: ESTADO_ANUNCIO_LI.simulado, fatos, notas: [...notas, n] });
+}
+
 /** The `mostrar-pai` step (module header). */
 async function executarMostrarPai(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao } = e.doc;
-  const idLi = idLiDaRaizNaLoja(e);
+  const idLi = await idLiDaRaizNaLoja(e);
   const pai = await lerPaiLi(e, idLi, 'produto-completo');
   if (pai.kind === 'ausente') {
     return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
@@ -454,7 +551,7 @@ async function executarMostrarPai(e: EntradaComMotorLi): Promise<DesfechoDoPasso
   if (d.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
   if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
   // Someone showed it meanwhile.
-  if (d.ativo === true) return fim(concluido(acao, f0, []));
+  if (d.ativo === true) return mostradoLi(e, idLi, d, f0, []);
 
   // Another variation list than the gate saw (an unreadable one included): back to the gate.
   const ids = idsDosFilhosLi(d);

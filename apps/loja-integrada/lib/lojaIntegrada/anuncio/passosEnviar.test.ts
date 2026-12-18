@@ -37,7 +37,7 @@ import {
   gravarProdutoInteiroLi,
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
-import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { linhaEstoqueLi, naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import { uriOpcaoLi, uriProdutoLi } from '../testing/produtosLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import type { TabelaDePassosLi } from './despachoAnuncio';
@@ -640,21 +640,20 @@ describe('Enviar — a linked variation', () => {
     ]);
   });
 
-  it('a variation a run left hidden is not edited here ⇒ `falha-interna`, ONE ERROR line, no call for it', async () => {
+  it('a variation a run left hidden and that the store shows since, its stock managed ⇒ edited as a visible one and it leaves `ocultos`', async () => {
     const rig = ate0Fim();
     await enviarTudo(rig);
+    rig.p.estado.estoque.set(ID_FILHO_ANUNCIO_LI, linhaEstoqueLi(ID_FILHO_ANUNCIO_LI));
     rig.db.seed(rig.caminhos.doc, {
       ...rig.bruto(),
       ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI },
     });
     const antes = rig.p.chamadas().length;
     await enviarTudo(rig);
-    expect(rig.p.chamadas().slice(antes)).toEqual([GET_PAI]);
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
-    expect(rig.logger.error).toHaveBeenCalledWith(
-      '[loja-integrada/anuncio] passo-nao-construido',
-      expect.objectContaining({ membro: FILHO_ENVIAR_LI, etapa: ETAPA.corpo }),
-    );
+    expect(rig.p.chamadas().slice(antes)).toEqual([GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().ocultos).toEqual({});
+    expect(rig.logger.error).not.toHaveBeenCalled();
   });
 
   it('a member gone from the ERP at its turn ⇒ `conferencia`, the missing product named, nothing sent', async () => {

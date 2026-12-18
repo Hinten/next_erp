@@ -32,6 +32,19 @@ export function precoAcimaDeZeroLi(v: unknown): boolean {
   return typeof lido !== 'string' && lido.centavos > 0;
 }
 
+/**
+ * What a shown variation still lacks to be on sale: a full price above zero, then a managed stock;
+ * `null` when it has both. An empty stock flag is not a managed stock.
+ */
+export function faltaParaMostrarLi(d: {
+  readonly preco_cheio?: unknown;
+  readonly estoque_gerenciado?: unknown;
+}): 'preco' | 'estoque' | null {
+  if (!precoAcimaDeZeroLi(d.preco_cheio)) return 'preco';
+  if (d.estoque_gerenciado !== true) return 'estoque';
+  return null;
+}
+
 /** The first 16 hex characters of the SHA-256 of `valor` (UTF-8). `null` stays `null`. */
 export function hashCurtoLi(valor: string): string;
 export function hashCurtoLi(valor: string | null): string | null;

@@ -17,6 +17,7 @@ import {
   type PassoTerminadoLi,
   crencasDoAnuncioLi,
   decidirPassoLi,
+  pularNoMembroLi,
 } from './decidirPasso';
 
 const E = ETAPA_ANUNCIO_LI;
@@ -197,6 +198,32 @@ describe('Enviar: the order contract', () => {
     ]);
   });
 
+  it('a hidden member with `pular: [estoque]` ⇒ `corpo`, `preco`, `mostrar`', () => {
+    const d = doc(ACAO_ANUNCIO_LI.enviar, {
+      membros: [membro(RAIZ, 500), membro('f-oculto', 502, { pular: [E.estoque] })],
+    });
+    expect(percorrer(d, ocultos(['f-oculto'])).slice(2, 5)).toEqual([
+      'f-oculto/corpo',
+      'f-oculto/preco',
+      'f-oculto/mostrar',
+    ]);
+  });
+
+  it('`mostrar-pai` sent back by a changed list goes through the gate rows; every other open step runs again', () => {
+    const d = (ids: number[], mostrar = true) =>
+      doc(ACAO_ANUNCIO_LI.enviar, {
+        membros: [membro(RAIZ, 500, { feito: true })],
+        opcoes: { mostrar, baixarPreco: false },
+        gate: { ids, aConferir: [], voltas: 1 },
+      });
+    const oculta: CrencasAnuncioLi = { raizOculta: true, ocultosCridos: new Set() };
+    expect(nome(decidirPassoLi(d([]), meio(E.mostrarPai), oculta))).toBe(`${RAIZ}/gate`);
+    expect(nome(decidirPassoLi(d([1]), meio(E.mostrarPai), oculta))).toBe(`${RAIZ}/mostrar-pai`);
+    expect(nome(decidirPassoLi(d([]), meio(E.gate), oculta))).toBe(`${RAIZ}/gate`);
+    expect(nome(decidirPassoLi(d([]), meio(E.corpo), oculta))).toBe(`${RAIZ}/corpo`);
+    expect(nome(decidirPassoLi(d([], false), meio(E.mostrarPai), oculta))).toBe('fim');
+  });
+
   it('a `criar` whose stage is open is named again, never passed over', () => {
     const d = doc(ACAO_ANUNCIO_LI.enviar, {
       membros: [
@@ -322,5 +349,30 @@ describe('purity', () => {
     const crencas = { raizOculta: true, ocultosCridos: new Set<string>() };
     expect(() => percorrer(d, crencas)).not.toThrow();
     expect(() => decidirPassoLi(d, congelar(fim(E.conferirFilho)), crencas)).not.toThrow();
+  });
+});
+
+describe('pularNoMembroLi', () => {
+  const membros = [
+    membro(RAIZ, 500),
+    membro('f-1', 501, { pular: [E.mostrar] }),
+    membro('f-2', 502),
+  ];
+
+  it('adds to that member, in the order the steps run, each once; every other member is the same object', () => {
+    const r = pularNoMembroLi(membros, 'f-1', [E.estoque, E.preco, E.estoque]);
+    expect(r.map((m) => m.pular)).toEqual([[], [E.preco, E.estoque, E.mostrar], []]);
+    expect(r[0]).toBe(membros[0]);
+    expect(r[2]).toBe(membros[2]);
+    expect(membros[1]?.pular).toEqual([E.mostrar]);
+    expect(pularNoMembroLi(r, 'f-1', [E.estoque])[1]?.pular).toEqual([
+      E.preco,
+      E.estoque,
+      E.mostrar,
+    ]);
+  });
+
+  it('a produto no member names ⇒ `TypeError`', () => {
+    expect(() => pularNoMembroLi(membros, 'f-9', [E.preco])).toThrow(TypeError);
   });
 });
