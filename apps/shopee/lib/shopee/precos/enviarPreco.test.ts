@@ -42,10 +42,21 @@ import type { ContextoContaPreco } from './regiaoPreco';
 import {
   conferirCompletudeDoItemDePreco,
   enviarPrecoDoItem,
+  linhaDeLogEstruturada,
   type DepsEnvioPreco,
   type LinhaModeloPreco,
   type ResultadoEnvioPreco,
 } from './enviarPreco';
+import { lerValvulaPreco } from './valvulaPreco';
+
+/**
+ * The valve and the cap of a sender test written before the production
+ * switch-on: every listing WRITES (`on`, canary `*`) and there is no change
+ * cap — the behaviour these pins were written against. The valve's own pins
+ * live in `valvulaPreco.test.ts` and `enviarPreco.valvula.test.ts`.
+ */
+const VALVULA_AO_VIVO = lerValvulaPreco('on', '*');
+const SEM_LIMITES_DE_VARIACAO = { maxAltaPct: null, maxQuedaPct: null } as const;
 
 /* -------------------------------------------------------------------------- */
 /*                                  fixtures                                   */
@@ -319,6 +330,8 @@ function cenario(p: Plano = {}): Cenario {
       nowMs: AGORA_MS,
       baixarPreco: p.baixarPreco ?? false,
       lerBase: lerBase as unknown as DepsEnvioPreco['lerBase'],
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     },
     ordem,
     corpos,
@@ -1682,6 +1695,8 @@ function cenarioDeKit(p: PlanoDeKit = {}): CenarioDeKit {
       nowMs: AGORA_MS,
       baixarPreco: false,
       lerBase: lerBase as unknown as DepsEnvioPreco['lerBase'],
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     },
     ordem,
     corposDoKit,
@@ -2323,5 +2338,206 @@ describe('enviarPreco.ts — FONTE', () => {
     expect(FONTE).not.toMatch(/'erp:/);
     expect(FONTE).not.toMatch(/as ShopeeUpdatePrice\b/);
     expect(FONTE).not.toMatch(/@delfrance\/data/);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  the production switch-on: the valve, the change cap, the decision log      */
+/* -------------------------------------------------------------------------- */
+
+describe('enviarPrecoDoItem — a válvula de preço (ativação em produção)', () => {
+  /** The scenario's deps under another valve / cap. */
+  function sob(
+    c: Cenario,
+    modo: string,
+    canario: string,
+    limites: DepsEnvioPreco['limites'] = SEM_LIMITES_DE_VARIACAO,
+  ): DepsEnvioPreco {
+    return { ...c.deps, valvula: lerValvulaPreco(modo, canario), limites };
+  }
+
+  /** The decision lines this item logged. */
+  /**
+   * The decision lines this item logged. Each one must be a SINGLE string
+   * argument holding ONE line of JSON — the shape Cloud Run files as
+   * `jsonPayload`; a second argument or a newline would split it.
+   */
+  function decisoes(info: { mock: { calls: unknown[][] } }): Record<string, unknown>[] {
+    const linhas: Record<string, unknown>[] = [];
+    for (const args of info.mock.calls) {
+      const [texto] = args;
+      if (typeof texto !== 'string' || !texto.startsWith('{')) continue;
+      expect(args).toHaveLength(1);
+      expect(texto).not.toContain('\n');
+      const linha = JSON.parse(texto) as Record<string, unknown>;
+      if (linha['message'] === '[shopee/precos] envio de preço' && linha['evento'] === 'decisao') {
+        linhas.push(linha);
+      }
+    }
+    return linhas;
+  }
+
+  it('⚠️ PAR — `dry-run`: lê e decide como o envio real, e então NÃO chama `update_price` nem grava nada; a linha que iria sai `pulado simulacao` com os dois preços', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const c = cenarioComModelos();
+
+    const r = await enviarPrecoDoItem(itemComModelos(12, 22), sob(c, 'dry-run', '*'));
+
+    expect(r).toMatchObject({ tipo: 'pulado', motivo: 'simulacao', chamadasShopee: 1 });
+    expect(linhaDe(r, MODELO_A)).toMatchObject({
+      resultado: 'pulado',
+      motivo: 'simulacao',
+      precoAlvo: 12,
+      precoAnterior: 10,
+    });
+    // The sibling's own verdict is reported as itself, never repainted.
+    expect(linhaDe(r, MODELO_B)).toMatchObject({ resultado: 'pulado', motivo: 'preco-igual' });
+    expect(c.ordem).toEqual(['lerBase', 'getModelList']);
+    expect(c.updatePrice).not.toHaveBeenCalled();
+    expect(c.db.writes).toEqual([]);
+  });
+
+  it('⚠️ QUASE-IGUAL — o MESMO item com `on` e canário `*` escreve (a válvula é a única diferença)', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const c = cenarioComModelos({ updatePrice: [envelope({ sucesso: [[MODELO_A, 12]] })] });
+
+    const r = await enviarPrecoDoItem(itemComModelos(12, 22), sob(c, 'on', '*'));
+
+    expect(r.tipo).toBe('enviado');
+    expect(c.updatePrice).toHaveBeenCalledTimes(1);
+    expect(caminhosEscritos(c.db)).toEqual([CAMINHO_VAR_A, CAMINHO_LINK]);
+  });
+
+  it('⚠️ uma recusa NOSSA simulada não CARIMBA: anúncio ausente sob `dry-run` ⇒ `falha anuncio-inexistente`, `carimbado: false`, nenhuma escrita', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const c = cenarioComModelos({ base: null });
+
+    const r = await enviarPrecoDoItem(itemComModelos(), sob(c, 'dry-run', ''));
+
+    expect(r).toMatchObject({ tipo: 'falha', motivo: 'anuncio-inexistente', carimbado: false });
+    expect(c.db.writes).toEqual([]);
+  });
+
+  it('o canário: `on` só escreve no anúncio NOMEADO por `<integracaoId>:<item_id>`', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const casos: readonly (readonly [string, boolean])[] = [
+      [`${INTEGRACAO}:${String(ITEM_ID)}`, true],
+      [` outra:1 , ${INTEGRACAO}:${String(ITEM_ID)} `, true],
+      // Near misses: another listing of this conta, this listing id under another conta, nothing.
+      [`${INTEGRACAO}:${String(ITEM_ID + 1)}`, false],
+      [`outra-conta:${String(ITEM_ID)}`, false],
+      ['', false],
+      // A malformed entry lists NOTHING — a typo narrows, never widens.
+      [`${INTEGRACAO}:0${String(ITEM_ID)}`, false],
+    ];
+    for (const [canario, aoVivo] of casos) {
+      const c = cenarioComModelos({ updatePrice: [envelope({ sucesso: [[MODELO_A, 12]] })] });
+      const r = await enviarPrecoDoItem(itemComModelos(12, 22), sob(c, 'on', canario));
+      expect(r.tipo, canario).toBe(aoVivo ? 'enviado' : 'pulado');
+      expect(c.updatePrice.mock.calls.length, canario).toBe(aoVivo ? 1 : 0);
+      expect(c.db.writes.length > 0, canario).toBe(aoVivo);
+    }
+  });
+
+  it('⛔ `off` (ou qualquer grafia que não seja exatamente `on`) nunca escreve — a superfície recusa antes, e o remetente simula se ainda assim chegar aqui', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    for (const modo of ['off', '', 'ON', ' on', 'true', '1']) {
+      const c = cenarioComModelos();
+      const r = await enviarPrecoDoItem(itemComModelos(12, 22), sob(c, modo, '*'));
+      expect(r, modo).toMatchObject({ tipo: 'pulado', motivo: 'simulacao' });
+      expect(c.updatePrice, modo).not.toHaveBeenCalled();
+      expect(c.db.writes, modo).toEqual([]);
+    }
+  });
+
+  it('o teto de variação chega pela `deps`: +20 % contra um teto de 10 % ⇒ `falha variacao-suspeita`, sem `update_price`, sem carimbo', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const c = cenarioComModelos();
+
+    const r = await enviarPrecoDoItem(
+      itemComModelos(12, 22),
+      sob(c, 'on', '*', { maxAltaPct: 10, maxQuedaPct: 10 }),
+    );
+
+    expect(r).toMatchObject({
+      tipo: 'falha',
+      motivo: 'variacao-suspeita',
+      codigo: 'erp:variacao-suspeita',
+      carimbado: false,
+    });
+    expect(c.updatePrice).not.toHaveBeenCalled();
+    expect(c.db.writes).toEqual([]);
+  });
+
+  it('a linha de DECISÃO: UMA por item, com o modo, `simulado`, os ids e as mudanças `de → para` — nunca a linha igual', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const c = cenarioComModelos();
+
+    await enviarPrecoDoItem(itemComModelos(12, 22), sob(c, 'dry-run', '*'));
+
+    const linhas = decisoes(info);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]).toEqual({
+      severity: 'INFO',
+      message: '[shopee/precos] envio de preço',
+      evento: 'decisao',
+      modo: 'dry-run',
+      simulado: true,
+      integracaoId: INTEGRACAO,
+      itemId: ITEM_ID,
+      linkDocId: expect.any(String),
+      produtoId: expect.any(String),
+      baixarPreco: false,
+      tipo: 'pulado',
+      chamadasShopee: 1,
+      motivo: 'simulacao',
+      codigo: null,
+      modelos: 2,
+      enviados: 0,
+      pulados: 2,
+      falhas: 0,
+      mudancas: [{ modelId: MODELO_A, de: 10, para: 12, resultado: 'pulado', motivo: 'simulacao' }],
+      mudancasOmitidas: 0,
+    });
+  });
+
+  it('QUASE-IGUAL da linha: um envio REAL loga `simulado: false` e a mudança como `enviado`', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const c = cenarioComModelos({ updatePrice: [envelope({ sucesso: [[MODELO_A, 12]] })] });
+
+    await enviarPrecoDoItem(itemComModelos(12, 22), sob(c, 'on', '*'));
+
+    expect(decisoes(info)).toEqual([
+      expect.objectContaining({
+        modo: 'on',
+        simulado: false,
+        tipo: 'enviado',
+        enviados: 1,
+        mudancas: [{ modelId: MODELO_A, de: 10, para: 12, resultado: 'enviado', motivo: null }],
+      }),
+    ]);
+  });
+});
+
+describe('linhaDeLogEstruturada — a forma que o Cloud Logging lê como jsonPayload', () => {
+  it('PAR — UMA linha de JSON com `severity` e `message`, os campos no topo', () => {
+    const texto = linhaDeLogEstruturada({
+      evento: 'decisao',
+      mudancas: [{ modelId: 1, de: 10, para: 12 }],
+    });
+    expect(texto).not.toContain('\n');
+    expect(JSON.parse(texto)).toEqual({
+      severity: 'INFO',
+      message: '[shopee/precos] envio de preço',
+      evento: 'decisao',
+      mudancas: [{ modelId: 1, de: 10, para: 12 }],
+    });
+  });
+
+  it('⛔ QUASE-IGUAL — um campo chamado `message` ou `severity` NUNCA apaga a etiqueta que a consulta filtra', () => {
+    expect(JSON.parse(linhaDeLogEstruturada({ message: 'x', severity: 'ERROR' }))).toEqual({
+      message: '[shopee/precos] envio de preço',
+      severity: 'INFO',
+    });
   });
 });
