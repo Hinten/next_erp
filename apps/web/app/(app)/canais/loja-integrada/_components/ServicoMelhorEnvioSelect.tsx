@@ -2,11 +2,9 @@
 
 import { useMemo } from 'react';
 import { Select, Stack, Text } from '@mantine/core';
-import { useQuery } from '@tanstack/react-query';
 import { FreightNotFoundError } from '@delfrance/integrations-freight-br/http-client';
-import { useFreightClient } from '@/lib/freight/client';
 import { freightErrorMessage } from '@/lib/freight/errorMessage';
-import { freightQueryRetry } from '@/lib/freight/queryRetry';
+import { useServicosMelhorEnvio } from '@/lib/freight/useServicosMelhorEnvio';
 import {
   rotuloServicoMelhorEnvioLi,
   type ServicoMelhorEnvioLi,
@@ -33,11 +31,6 @@ export interface ServicoMelhorEnvioSelectProps {
   readonly habilitado: boolean;
 }
 
-/** Never re-asked after a 404: the backend predates the route, and asking again changes nothing. */
-function repetir(falhas: number, err: unknown): boolean {
-  return !(err instanceof FreightNotFoundError) && freightQueryRetry(falhas, err);
-}
-
 /**
  * "Serviço" of a `mapa` row mapped to a Melhor Envio account: the account's
  * carrier services, read through the apps/melhor-envio service-list route (the
@@ -60,14 +53,8 @@ export function ServicoMelhorEnvioSelect({
   label,
   habilitado,
 }: ServicoMelhorEnvioSelectProps) {
-  const client = useFreightClient();
-  const servicos = useQuery({
-    queryKey: ['me-servicos', intFreteId],
-    enabled: habilitado && client !== null,
-    staleTime: 5 * 60_000,
-    retry: repetir,
-    queryFn: () => client!.servicos(intFreteId),
-  });
+  // The shared query (`useServicosMelhorEnvio`): the pedido Frete tab reads the same cache entry.
+  const { servicos, semCliente } = useServicosMelhorEnvio(intFreteId, habilitado);
 
   const lista = useMemo(() => servicos.data?.servicos ?? [], [servicos.data]);
   const data = useMemo(() => {
@@ -116,7 +103,7 @@ export function ServicoMelhorEnvioSelect({
             });
           }
         }}
-        disabled={disabled || erro !== null || client === null}
+        disabled={disabled || erro !== null || semCliente}
         searchable
         allowDeselect={false}
         nothingFoundMessage="Nenhum serviço encontrado."
