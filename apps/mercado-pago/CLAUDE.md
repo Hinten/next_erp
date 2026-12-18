@@ -76,6 +76,13 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   partial troca leaves it where it is.
   **#367**: after the reconcile, a payment that carries `linkPagamentoId` runs the link
   auto-close (`links/encerrarLink.ts`); a throw there fails the task, so it retries.
+  **#808 class (2026-12-18)**: a blocker only a HUMAN clears is `deferred`, never
+  `failed` — missing app credentials (`MercadoPagoConfigError`), a dead grant
+  (`MercadoPagoReauthRequiredError`) and a collector with no connected conta
+  (`MetodoResolution.motivo: 'sem-conta'`; `'ambigua'` is bad data and still fails).
+  The hourly lane parked the first real payment's notifications ~5 h in while the
+  secrets were unbound (2026-12-16); the daily lane (`reprocessDeferredNotifications`,
+  run by the same sweep, one-week horizon) waits for the fix. A 404 stays `failed`.
 - `lib/payments/links/` — **#367**, the orchestration behind the link routes:
   `criarLinks.ts` · `cancelarLink.ts` · `sincronizarPedido.ts` (one per route),
   `encerrarLink.ts` (the auto-close), `elegibilidade.ts` (pure: the refusal reason) and

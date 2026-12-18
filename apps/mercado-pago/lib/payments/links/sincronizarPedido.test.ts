@@ -428,6 +428,29 @@ describe('sincronizarPedido — the tally', () => {
     });
   });
 
+  it('reports a DEFERRED payment (waiting on a reconnect) as a failure too — never as ignored', async () => {
+    api.searchPayments.mockResolvedValue(pagina(11, 12));
+    processar
+      .mockResolvedValueOnce({
+        kind: 'deferred',
+        reason: 'conta Mercado Pago desconectada (reautenticação necessária): x',
+        metodoId: METODO_ID,
+      })
+      .mockResolvedValueOnce(reconciliado());
+    const r = await executar();
+    expect(sincronizarLinksPagamentoRespostaSchema.parse(r.corpo)).toMatchObject({
+      encontrados: 2,
+      reconciliados: 1,
+      ignorados: 0,
+      falhas: [
+        {
+          paymentId: '11',
+          motivo: 'conta Mercado Pago desconectada (reautenticação necessária): x',
+        },
+      ],
+    });
+  });
+
   it('reports a payment reconciled under ANOTHER account as a failure, not a success', async () => {
     api.searchPayments.mockResolvedValue(pagina(1, 1));
     processar.mockResolvedValue(reconciliado(ESTADO_PEDIDO.pago, 'contaErrada'));

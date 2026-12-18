@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { Button, Group, Stack, Text } from '@mantine/core';
 import { DELETE_MARK, stripMarkedForDeletion, type FieldRenderProps } from '@delfrance/ui';
 import { normalizeTelefone, normalizeTelefoneInternacional } from '@delfrance/core/phone';
@@ -33,9 +34,15 @@ export function TelefonesAdicionaisInput({
   error?: string;
   errorTree?: unknown;
 }) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const rows = rowsOf(value);
   const changeRow = (index: number, next: PhoneRow) =>
-    onChange(rows.map((row, i) => (i === index ? next : row)));
+    onChange(
+      rows.map((row, i) => {
+        if (i !== index || typeof next === 'string') return i === index ? next : row;
+        return { ...(typeof row === 'string' ? {} : row), ...next };
+      }),
+    );
   return (
     <Stack gap="xs">
       <Text size="sm" fw={500}>
@@ -79,28 +86,28 @@ export function TelefonesAdicionaisInput({
               />
               {removed && <Text size="xs">Será excluído ao salvar</Text>}
             </Stack>
-            <Button
-              mt={24}
-              size="xs"
-              variant="subtle"
-              disabled={disabled}
-              onClick={() =>
-                changeRow(
-                  index,
-                  removed
-                    ? typeof row !== 'string' && row.edited
-                      ? { telefone, edited: true }
-                      : telefone
-                    : {
-                        telefone,
-                        edited: typeof row !== 'string' && row.edited,
-                        [DELETE_MARK]: true,
-                      },
-                )
-              }
-            >
-              {removed ? 'Desfazer' : 'Remover'}
-            </Button>
+            {(removed || canRemove(row)) && (
+              <Button
+                mt={24}
+                size="xs"
+                variant="subtle"
+                disabled={disabled}
+                onClick={() => {
+                  if (!removed && !mayRemove(row)) return;
+                  if (typeof row === 'string') {
+                    changeRow(index, { telefone, [DELETE_MARK]: true });
+                    return;
+                  }
+                  if (removed && !row.edited) {
+                    changeRow(index, telefone);
+                    return;
+                  }
+                  changeRow(index, { ...row, [DELETE_MARK]: !removed });
+                }}
+              >
+                {removed ? 'Desfazer' : 'Remover'}
+              </Button>
+            )}
           </Group>
         );
       })}
@@ -113,7 +120,7 @@ export function TelefonesAdicionaisInput({
         variant="light"
         size="xs"
         disabled={disabled}
-        onClick={() => onChange([...rows, { telefone: '', edited: true }])}
+        onClick={() => onChange([...rows, newRow({ telefone: '', edited: true })])}
       >
         Adicionar telefone
       </Button>

@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   ActionIcon,
@@ -227,6 +228,7 @@ export function PhotoManager({
   onChange,
   disabled,
 }: PhotoManagerProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const fotos = useMemo<EditableFoto[]>(() => value ?? [], [value]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -320,7 +322,7 @@ export function PhotoManager({
         });
       }
       if (added.length > 0) {
-        onChange([...fotos, ...added]);
+        onChange([...fotos, ...added.map(newRow)]);
         notifications.show({ color: 'green', message: `${added.length} foto(s) enviada(s).` });
       } else {
         notifications.show({ color: 'gray', message: 'Foto(s) já adicionada(s).' });
@@ -351,6 +353,8 @@ export function PhotoManager({
   // an undo) instead of removing it. ObjectView strips marked items on save via
   // the `prepareForSave: stripMarkedForDeletion` wired on the `fotos` field.
   function toggleDelete(index: number) {
+    const row = fotos[index];
+    if (!row || (!row[DELETE_MARK] && !mayRemove(row))) return;
     onChange(fotos.map((f, i) => (i === index ? { ...f, [DELETE_MARK]: !f[DELETE_MARK] } : f)));
   }
 
@@ -358,7 +362,11 @@ export function PhotoManager({
   function toggleDeleteSection(indexes: number[]) {
     const set = new Set(indexes);
     const anyMarked = indexes.some((i) => fotos[i]?.[DELETE_MARK]);
-    onChange(fotos.map((f, i) => (set.has(i) ? { ...f, [DELETE_MARK]: !anyMarked } : f)));
+    onChange(
+      fotos.map((f, i) =>
+        set.has(i) && (anyMarked || mayRemove(f)) ? { ...f, [DELETE_MARK]: !anyMarked } : f,
+      ),
+    );
   }
 
   /**
@@ -403,7 +411,7 @@ export function PhotoManager({
       return;
     }
     const set = new Set(taggedIndexes);
-    onChange(fotos.map((f, i) => (set.has(i) ? { ...f, [DELETE_MARK]: true } : f)));
+    onChange(fotos.map((f, i) => (set.has(i) && mayRemove(f) ? { ...f, [DELETE_MARK]: true } : f)));
     notifications.show({
       color: 'yellow',
       message: 'Fotos das variações marcadas para exclusão — salve para aplicar.',
@@ -549,9 +557,11 @@ export function PhotoManager({
           >
             Mover fotos para o produto pai
           </Button>
-          <Button variant="subtle" color="red" size="xs" onClick={deleteAllVariantFotos}>
-            Excluir fotos das variações
-          </Button>
+          {taggedIndexes.some((i) => canRemove(fotos[i])) && (
+            <Button variant="subtle" color="red" size="xs" onClick={deleteAllVariantFotos}>
+              Excluir fotos das variações
+            </Button>
+          )}
         </Group>
       )}
 
@@ -571,16 +581,19 @@ export function PhotoManager({
                     <Text size="sm" fw={600}>
                       {section.grupoNome}: {section.varianteNome}
                     </Text>
-                    {!disabled && section.fotoIndexes.length > 0 && (
-                      <Button
-                        variant="subtle"
-                        color="red"
-                        size="compact-xs"
-                        onClick={() => toggleDeleteSection(section.fotoIndexes)}
-                      >
-                        {sectionDeleteLabel(section.fotoIndexes)}
-                      </Button>
-                    )}
+                    {!disabled &&
+                      section.fotoIndexes.some(
+                        (i) => fotos[i]?.[DELETE_MARK] || canRemove(fotos[i]),
+                      ) && (
+                        <Button
+                          variant="subtle"
+                          color="red"
+                          size="compact-xs"
+                          onClick={() => toggleDeleteSection(section.fotoIndexes)}
+                        >
+                          {sectionDeleteLabel(section.fotoIndexes)}
+                        </Button>
+                      )}
                   </Group>
                 }
                 labelPosition="left"
@@ -777,6 +790,7 @@ function SortableFoto({
   onToggleDelete,
   onOpen,
 }: SortableFotoProps) {
+  const { canRemove } = useEditorDeletion();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortableId,
     disabled,
@@ -902,7 +916,7 @@ function SortableFoto({
             >
               <IconArrowBackUp size={14} />
             </ActionIcon>
-          ) : (
+          ) : canRemove(foto) ? (
             <ActionIcon
               variant="subtle"
               color="red"
@@ -912,7 +926,7 @@ function SortableFoto({
             >
               <IconTrash size={14} />
             </ActionIcon>
-          )}
+          ) : null}
         </Group>
       )}
     </Paper>

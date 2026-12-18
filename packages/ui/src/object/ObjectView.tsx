@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -35,6 +35,8 @@ import { ConflictModal } from './ConflictModal';
 import { buildConflictFields, labelFromShape } from './conflictFields';
 import { valuesEqual } from './diff';
 import { FieldRenderer } from './FieldRenderer';
+import { hasSavedDeletion, stripDraftRowFlags } from './markForDeletion';
+import { ObjectViewDeletionContext } from './ObjectViewDeletionContext';
 import { ObjectViewSectionsProvider, type ObjectViewSections } from './ObjectViewSectionsContext';
 import {
   createTransactionDocuments,
@@ -309,6 +311,8 @@ export interface ObjectViewProps<S extends ZodObject<ZodRawShape>, C extends Zod
   deleteLabel?: string;
   /** Hide delete button. Default true. */
   canDelete?: boolean;
+  /** Apply the host deletion policy to staged item removals. Default true. */
+  protectSavedItems?: boolean;
   /**
    * Optional confirmation message shown before invoking `onDelete`. When
    * omitted, falls back to `window.confirm` with a generic message.
@@ -372,12 +376,14 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   onDelete,
   deleteLabel = 'Excluir',
   canDelete = true,
+  protectSavedItems = true,
   deleteConfirmMessage,
   createdAtField: createdAtFieldProp,
   modifiedAtField: modifiedAtFieldProp,
 }: ObjectViewProps<S, C>) {
   const editingAllowed = !readOnly && canEdit;
   const deleteVisible = !!onDelete && canDelete;
+  const canDeleteSavedRowsNow = useContext(ObjectViewDeletionContext);
   // The document loaded/saved is the COLLECTION's shape (`C`), which may be
   // narrower than the form schema (`S`) when an aggregate page model adds
   // transient fields persisted elsewhere.
@@ -467,7 +473,9 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     if (preparedTransforms.length === 0 && !validate && !requiredCreationKey) return base;
     const wrapped: Resolver<FieldValues> = async (values, ctx, opts) => {
       // Copy-on-write: `values` is RHF's live object and must not be mutated.
-      let prepared = applyPrepareForSave(values as Record<string, unknown>, preparedTransforms);
+      let prepared = stripDraftRowFlags(
+        applyPrepareForSave(values as Record<string, unknown>, preparedTransforms),
+      ) as Record<string, unknown>;
       // Validate legacy edits with a missing required creation date. The
       // transaction reads and stamps the stored field when the edit commits.
       if (requiredCreationKey && prepared[requiredCreationKey] == null)
@@ -621,6 +629,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   // Delete confirmation modal: the user must type "excluir" to enable the
   // destructive button — guards against accidental clicks.
   const [deleteOpen, setDeleteOpen] = useState(false);
+  if (deleteOpen && !deleteVisible) setDeleteOpen(false);
   const [deleteText, setDeleteText] = useState('');
   const deleteConfirmed = deleteText.trim().toLowerCase() === 'excluir';
   // `extraDirty` folds in pending edits held by a self-contained tab, which
@@ -781,6 +790,16 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     // reflects what was actually persisted.
     const raw = form.getValues() as Record<string, unknown>;
     const isUpdate = !!internalId;
+    if (
+      isUpdate &&
+      protectSavedItems &&
+      canDeleteSavedRowsNow &&
+      !canDeleteSavedRowsNow() &&
+      hasSavedDeletion(raw)
+    ) {
+      setSubmitError('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
+      return;
+    }
     const dirty = form.formState.dirtyFields as Record<string, unknown>;
     // Only transform fields that will actually be written — all fields on
     // create, just the dirty ones on update — so `form.reset(values)` can't
@@ -794,7 +813,10 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     const activeTransforms = isUpdate
       ? preparedTransforms.filter((t) => dirty[t.path[0]!])
       : preparedTransforms;
-    const values: Record<string, unknown> = applyPrepareForSave(raw, activeTransforms);
+    const values = stripDraftRowFlags(applyPrepareForSave(raw, activeTransforms)) as Record<
+      string,
+      unknown
+    >;
     // Record-level derivations (e.g. denormalized `variacoesIds` from the
     // already-transformed `variacoes`). Merge the derived keys into the values
     // and mark each dirty only when it changed, so a pristine update still
@@ -1082,6 +1104,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   const sectionsApi = useMemo<ObjectViewSections>(
     () => ({
       activeSection: effectiveSection,
+      protectSavedItems: !!internalId && protectSavedItems,
       goToSection: (section) => {
         if (!sections?.includes(section)) return;
         flushSync(() => setActiveSection(section));
@@ -1089,7 +1112,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
       sectionOfField: (fieldKey) => sectionOf.get(fieldKey) ?? null,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the sections' VALUES: callers pass an inline array, and a plain `sections` dep makes the compiler drop this memo
-    [effectiveSection, sections?.join('|'), sectionOf],
+    [effectiveSection, internalId, protectSavedItems, sections?.join('|'), sectionOf],
   );
 
   // Tabs containing invalid fields. Computed inline on purpose: RHF mutates
@@ -1226,7 +1249,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   }
 
   async function confirmDelete() {
-    if (!onDelete || !internalId || !deleteConfirmed) return;
+    if (!deleteVisible || !onDelete || !internalId || !deleteConfirmed || blocked) return;
     setDeleteOpen(false);
     try {
       await onDelete(internalId);
@@ -1514,7 +1537,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
             </Stack>
 
             <Modal
-              opened={deleteOpen}
+              opened={deleteVisible && deleteOpen && !blocked}
               onClose={() => setDeleteOpen(false)}
               title="Excluir registro"
               centered

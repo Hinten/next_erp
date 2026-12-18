@@ -35,6 +35,7 @@ import type { AdicionarMarcasShopeeModalProps } from '../_components/AdicionarMa
 type Doc = Record<string, unknown>;
 
 const h = vi.hoisted(() => ({
+  superUser: true,
   docs: new Map<string, Record<string, unknown>>(),
   servido: new Map<string, { raw: Record<string, unknown>; fromCache: boolean }>(),
   occ: null as unknown as import('@delfrance/data/testing').OccEngine,
@@ -273,7 +274,7 @@ async function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const arvore = () => (
     <QueryClientProvider client={qc}>
-      <MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion={h.superUser}>
         <ContaShopeePage />
       </MantineTestProvider>
     </QueryClientProvider>
@@ -322,6 +323,7 @@ const saidaBloqueada = () => {
 const escritas: string[] = [];
 
 beforeEach(() => {
+  h.superUser = true;
   h.permissoes = PERM.integracao.write | PERM.integracao.delete;
   h.docs.clear();
   h.servido.clear();
@@ -448,8 +450,8 @@ describe('/canais/shopee/[id] — the Marcas section rides the conta’s save', 
     expect(h.toasts.at(-1)).toBe('Nenhuma alteração para salvar');
   });
 
-  it('no Remover without PERM.integracao.delete; a registration still saves on the write bit alone', async () => {
-    h.permissoes = PERM.integracao.write;
+  it('a regular operator can register brands while saved brand removal is hidden', async () => {
+    h.superUser = false;
     await renderPage();
     await abrirAba('Marcas');
     expect(within(linhaDaMarca(1001)).queryByRole('button', { name: 'Remover' })).toBeNull();

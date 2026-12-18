@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   entradaTabelaShopeeSchema,
@@ -548,66 +549,67 @@ test.describe.serial('Medidas Shopee tab e2e — size-chart picks', () => {
     expectSoLeiturasDaConta(stubs, conta);
   });
 
-  test('applies a staged removal only on save, and an undone one leaves nothing to save', async ({
-    page,
-  }) => {
-    // Two loads of the editor and one of the list: past the 60s default on a cold backend.
-    test.setTimeout(120_000);
-    const antes = await lerMapas(comMapa);
-    const antesDaConta = listaNoFormatoDoCorpus(antes.shopee, conta);
-    // Raw 0 and raw 1 share the category: removing 0 must promote 1.
-    expect(antesDaConta[0]?.categoryId).toBe(CAMISETAS.categoryId);
-    expect(antesDaConta[1]?.categoryId).toBe(CAMISETAS.categoryId);
+  superUserTest(
+    'applies a staged removal only on save, and an undone one leaves nothing to save',
+    async ({ page }) => {
+      // Two loads of the editor and one of the list: past the 60s default on a cold backend.
+      test.setTimeout(120_000);
+      const antes = await lerMapas(comMapa);
+      const antesDaConta = listaNoFormatoDoCorpus(antes.shopee, conta);
+      // Raw 0 and raw 1 share the category: removing 0 must promote 1.
+      expect(antesDaConta[0]?.categoryId).toBe(CAMISETAS.categoryId);
+      expect(antesDaConta[1]?.categoryId).toBe(CAMISETAS.categoryId);
 
-    const dialogos: string[] = [];
-    page.on('dialog', (dialogo) => {
-      dialogos.push(dialogo.message());
-      void dialogo.dismiss();
-    });
-    const stubs = await instalarStubsShopee(page);
-    await abrirAbaShopee(page, comMapa, conta);
+      const dialogos: string[] = [];
+      page.on('dialog', (dialogo) => {
+        dialogos.push(dialogo.message());
+        void dialogo.dismiss();
+      });
+      const stubs = await instalarStubsShopee(page);
+      await abrirAbaShopee(page, comMapa, conta);
 
-    const primeira = page.getByTestId(`shopee-medida-entrada-${conta}-0`);
-    const segunda = page.getByTestId(`shopee-medida-entrada-${conta}-1`);
-    await expect(segunda.getByText(/ignorada/)).toBeVisible({ timeout: 30_000 });
-    await expectPapel(primeira, 'usada');
+      const primeira = page.getByTestId(`shopee-medida-entrada-${conta}-0`);
+      const segunda = page.getByTestId(`shopee-medida-entrada-${conta}-1`);
+      await expect(segunda.getByText(/ignorada/)).toBeVisible({ timeout: 30_000 });
+      await expectPapel(primeira, 'usada');
 
-    // Mark: still on screen and undoable, its successor now the one in force.
-    await primeira.getByRole('button', { name: 'Remover' }).click();
-    await expectPapel(primeira, 'sera-removida');
-    await expect(primeira.getByRole('button', { name: 'Desfazer' })).toBeVisible();
-    await expect(primeira.getByText('#700024639')).toBeVisible();
-    await expectPapel(segunda, 'usada');
-    await expect(segunda.getByText(/ignorada/)).toHaveCount(0);
-    expect((await lerMapas(comMapa)).shopee).toEqual(antes.shopee);
+      // Mark: still on screen and undoable, its successor now the one in force.
+      await primeira.getByRole('button', { name: 'Remover' }).click();
+      await expectPapel(primeira, 'sera-removida');
+      await expect(primeira.getByRole('button', { name: 'Desfazer' })).toBeVisible();
+      await expect(primeira.getByText('#700024639')).toBeVisible();
+      await expectPapel(segunda, 'usada');
+      await expect(segunda.getByText(/ignorada/)).toHaveCount(0);
+      expect((await lerMapas(comMapa)).shopee).toEqual(antes.shopee);
 
-    // Undo: back exactly as loaded — the form is clean, so leaving asks nothing.
-    await primeira.getByRole('button', { name: 'Desfazer' }).click();
-    await expectPapel(primeira, 'usada');
-    await expectPapel(segunda, 'ignorada-duplicada');
-    await page.getByRole('link', { name: 'Voltar à lista' }).click();
-    await expect
-      .poll(() => (dialogos.length > 0 ? dialogos.join(' | ') : new URL(page.url()).pathname), {
-        message: 'an undone removal must leave the form clean (no unsaved-changes prompt)',
-        timeout: 15_000,
-      })
-      .toBe('/medidas');
-    expect((await lerMapas(comMapa)).shopee).toEqual(antes.shopee);
+      // Undo: back exactly as loaded — the form is clean, so leaving asks nothing.
+      await primeira.getByRole('button', { name: 'Desfazer' }).click();
+      await expectPapel(primeira, 'usada');
+      await expectPapel(segunda, 'ignorada-duplicada');
+      await page.getByRole('link', { name: 'Voltar à lista' }).click();
+      await expect
+        .poll(() => (dialogos.length > 0 ? dialogos.join(' | ') : new URL(page.url()).pathname), {
+          message: 'an undone removal must leave the form clean (no unsaved-changes prompt)',
+          timeout: 15_000,
+        })
+        .toBe('/medidas');
+      expect((await lerMapas(comMapa)).shopee).toEqual(antes.shopee);
 
-    // Mark again and save: only now is the entry gone.
-    await abrirAbaShopee(page, comMapa, conta);
-    await primeira.getByRole('button', { name: 'Remover' }).click();
-    await expectPapel(primeira, 'sera-removida');
-    await salvarTabela(page);
+      // Mark again and save: only now is the entry gone.
+      await abrirAbaShopee(page, comMapa, conta);
+      await primeira.getByRole('button', { name: 'Remover' }).click();
+      await expectPapel(primeira, 'sera-removida');
+      await salvarTabela(page);
 
-    const depois = await lerMapas(comMapa);
-    expect(listaNoFormatoDoCorpus(depois.shopee, conta)).toEqual(antesDaConta.slice(1));
-    expect(JSON.stringify(depois.shopee)).not.toContain('_pendingDelete');
-    expect(depois.shopee[CONTA_SHOPEE_IRMA]).toEqual(seed.shopee[CONTA_SHOPEE_IRMA]);
-    expect(depois.mercadoLivre).toEqual(seed.mercadoLivre);
+      const depois = await lerMapas(comMapa);
+      expect(listaNoFormatoDoCorpus(depois.shopee, conta)).toEqual(antesDaConta.slice(1));
+      expect(JSON.stringify(depois.shopee)).not.toContain('_pendingDelete');
+      expect(depois.shopee[CONTA_SHOPEE_IRMA]).toEqual(seed.shopee[CONTA_SHOPEE_IRMA]);
+      expect(depois.mercadoLivre).toEqual(seed.mercadoLivre);
 
-    expectSoLeiturasDaConta(stubs, conta);
-  });
+      expectSoLeiturasDaConta(stubs, conta);
+    },
+  );
 
   test('creates the Shopee map on the first pick of a tabela that had none', async ({ page }) => {
     const antes = await getTabMediById(semMapa);
