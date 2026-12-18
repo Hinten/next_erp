@@ -7,8 +7,8 @@
  * schemas (`types.ts`), the STRICT request schemas (`requests.ts`) and the pure
  * mappers `mpPaymentToPagamento` and `buildPreferenceRequest` ship here. Token
  * persistence, refresh, the webhook receiver and every stateful flow are driven
- * by the App Hosting backend (`apps/mercado-pago`), which holds the
- * Firestore/Admin-SDK dependency.
+ * by `apps/mercado-pago` (served by its `mercado-pago` Cloud Functions
+ * codebase), which holds the Firestore/Admin-SDK dependency.
  *
  * ⚠️ **There is no `createMercadoPagoGateway` any more (#1429).** It returned a
  * `PaymentGateway` whose `createCharge`, `refund` and `webhook` all threw, and it

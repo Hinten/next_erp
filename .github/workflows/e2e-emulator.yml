@@ -245,7 +245,10 @@ jobs:
         # client connect Auth/Firestore/Functions to the local emulators; the rest is
         # dummy Firebase config the emulators ignore (no real key/bucket needed). No
         # emulator spec touches Storage from the browser, so no storage-emulator
-        # client wiring.
+        # client wiring. NEXT_PUBLIC_MERCADO_PAGO_URL has no default in the client:
+        # an unset one fails every Mercado Pago call before any request. The
+        # `.invalid` origin never resolves; pedidos-link-pagamento's `page.route`
+        # fake answers it before DNS.
         env:
           NEXT_PUBLIC_USE_FIREBASE_EMULATOR: 'true'
           NEXT_PUBLIC_FIREBASE_EMULATOR_HOST: 127.0.0.1
@@ -257,6 +260,7 @@ jobs:
           NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: demo-erp.appspot.com
           NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '000000000000'
           NEXT_PUBLIC_FIREBASE_APP_ID: '1:000000000000:web:demo'
+          NEXT_PUBLIC_MERCADO_PAGO_URL: http://mercado-pago.e2e.invalid
           E2E_SOURCEMAPS: 'true'
         run: pnpm --filter @delfrance/web exec next build
 

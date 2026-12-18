@@ -13,7 +13,7 @@ import { tasksInvokerOptions } from './tasksInvoker';
 
 /**
  * Cloud Tasks dispatcher for MP webhook notifications (#531). The receiver
- * (App Hosting route) enqueues the lean payload onto this function's
+ * (`receiveMercadoPagoWebhook`) enqueues the lean payload onto this function's
  * auto-provisioned queue; the queue dispatches here and runs the work
  * **in-process** (no HTTP hop, no OIDC) at a rate bounded by `rateLimits`.
  *

@@ -25,8 +25,8 @@
  * account is a `falhas` row (`paymentId: '-'`); only when NO account could be
  * synchronised does it surface as 409 `MP_REAUTH_REQUIRED`.
  *
- * Framework-free (web `Request` → `Response`): served by the App Hosting route
- * `app/api/payments/mercado-pago/links/sincronizar/route.ts`, a one-line adapter.
+ * Framework-free (web `Request` → `Response`): served at
+ * `/api/payments/mercado-pago/links/sincronizar` by the `mercadoPagoApi` function (`functions/src/api.ts`).
  */
 import { nowMillis } from '@delfrance/core/datetime';
 import { PERM_LINK_PAGAMENTO, sincronizarLinksPagamentoBodySchema } from '@delfrance/schemas';
