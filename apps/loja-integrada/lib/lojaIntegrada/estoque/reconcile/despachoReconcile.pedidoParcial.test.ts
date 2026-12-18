@@ -4,8 +4,8 @@
  * (`testing/reconcilePrecoLi.ts`, imported, never edited): the by-id store keeps refusing two ids
  * of the conta, so its read is never finished, while what it answered before is sent. The request
  * resolves the open mass-divergence row — the row that let the operator past the drain check — and,
- * only when it may lower, the open refused-lowering one; the SAME chain with no request leaves both
- * as they were. No call to the store: the global `fetch` throws. Invented ids and prices only.
+ * only when it may lower, the open refused-lowering one; the SAME chain with no request sends
+ * nothing (only a request sends) and leaves both as they were. No call to the store: the global `fetch` throws. Invented ids and prices only.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -135,12 +135,13 @@ describe('a requested conta whose store read ended early, after it queued sends'
   );
 
   it(
-    '⚠️ NEAR-MISS: the same chain with NO request sends the same and leaves both rows byte for byte',
+    '⚠️ NEAR-MISS: the same chain with NO request sends nothing (only a request sends: its rows naoSolicitada) and leaves both rows byte for byte',
     { timeout: 30_000 },
     async () => {
       const r = await execucao(null);
       expect(r.contadores.leituraCompleta ?? 0).toBe(0);
-      expect(r.enviadas).toBeGreaterThan(0);
+      expect(r.enviadas).toBe(0);
+      expect(r.contadores.naoSolicitada ?? 0).toBeGreaterThan(0);
       expect(r.divergencia).toEqual(ABERTO);
       expect(r.naoBaixado).toEqual(ABERTO);
     },

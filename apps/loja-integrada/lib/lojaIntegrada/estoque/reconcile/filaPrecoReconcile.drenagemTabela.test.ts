@@ -11,6 +11,12 @@
  * start that failed CLOSED counts as a drain night for the exemption too, and the summary's
  * `drenagemDispensada` appears only on a drain night.
  *
+ * ⚠️ Only a request sends (module header): the drain and its exemption apply only to a conta the
+ * run's "Atualizar preços" request does NOT name, and such a conta sends nothing either way. So
+ * what the exemption decides now is which counter its rows land in — `naoSolicitada` (and the
+ * mass gate) instead of `adiadosDrenagem` — and the `drenagemDispensada` key; every "enqueued"
+ * below is the REQUESTED conta's, which is never drained.
+ *
  * The same re-pointed conta reads its non-convergence memory as EMPTY, on any night: its rows
  * count sends enqueued at the old tabelas, which the send run drops, so a key two re-points
  * inside one slot tail kept from the store is never held as non-converging. Both sides pinned,
@@ -86,6 +92,9 @@ const LINHA_SLOT_ESGOTADO = `${TAG} tentativas esgotadas ao ler o slot de preço
 
 const ON: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
 const DRY: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'dry-run' };
+
+/** The run's own "Atualizar preços" request for `conta-um`: the only conta a run sends for. */
+const PEDIDO_UM: PrecoSolicitadoTarefaReconcileLi = { contaId: 'conta-um', permitirBaixar: false };
 
 /** Invented tabela ids. */
 const NORMAL = 'tab-normal';
@@ -268,7 +277,7 @@ describe('repontadaDesdeOFimAnteriorPrecoLi: folded pair against folded pair, ne
 });
 
 describe('a drain night: a conta re-pointed since its previous end is NOT drained', () => {
-  it('another normal tabela ⇒ not drained: its candidates enqueued BEHIND the slot, the summary says `drenagemDispensada`', async () => {
+  it('another normal tabela ⇒ not drained: compared, never sent — its rows naoSolicitada, the summary says `drenagemDispensada`', async () => {
     const n = await noite({
       contas: [
         conta('conta-um', 3, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
@@ -286,18 +295,38 @@ describe('a drain night: a conta re-pointed since its previous end is NOT draine
     expect(e.contador(F.drenagem)).toBe(0);
     expect(e.contador(F.adiadosDrenagem)).toBe(0);
     expect(e.contador(F.bloqueadoDivergencia)).toBe(0);
+    expect(e.contador(F.naoSolicitada)).toBe(3);
+    expect(e.contador(F.enfileirados)).toBe(0);
+    expect(n.fila.tentativas).toEqual([]);
+    expect(n.fake.escritasEm(SLOT_PRECO)).toEqual([]);
+    expect(resumo(n, 'conta-um')).toMatchObject({
+      bloqueio: MOTIVO_FILA_PRECO_LI.naoSolicitada,
+      enfileiraveis: 0,
+      drenagemDispensada: true,
+    });
+    expect(naoInfo(n)).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: the same conta REQUESTED ⇒ enqueued BEHIND the slot at its NEW tabela, never drained (no `drenagemDispensada` key)', async () => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 3, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
+      ],
+      slot: SLOT_ADIANTE,
+      pedido: PEDIDO_UM,
+    });
+    expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
+    const e = n.estado('conta-um');
+    expect([e.contador(F.drenagem), e.contador(F.naoSolicitada)]).toEqual([0, 0]);
     expect(e.contador(F.enfileirados)).toBe(3);
     const enviadas = enviadasDe(n, 'conta-um');
     expect(enviadas.map((x) => x.tarefa.produtoId).sort()).toEqual(['p-1001', 'p-1002', 'p-1003']);
     // Each names the NEW tabela: the old sends still queued are the ones the send run drops.
     for (const x of enviadas) expect(x.tarefa).toMatchObject({ tabelaNormalId: NORMAL_OUTRA });
     for (const x of enviadas) expect(x.scheduleTime.getTime()).toBeGreaterThanOrEqual(SLOT_ADIANTE);
-    expect(resumo(n, 'conta-um')).toMatchObject({
-      bloqueio: null,
-      enfileiraveis: 3,
-      drenagemDispensada: true,
-    });
-    expect(naoInfo(n)).toEqual([]);
+    const meta = resumo(n, 'conta-um');
+    expect(meta).toMatchObject({ bloqueio: null, enfileiraveis: 3 });
+    expect(meta).not.toHaveProperty('drenagemDispensada');
   });
 
   it.each<[string, TabelasPrecoLi | null, TabelasPrecoLi]>([
@@ -306,7 +335,7 @@ describe('a drain night: a conta re-pointed since its previous end is NOT draine
     ['another promo', par(NORMAL, PROMO), par(NORMAL, PROMO_OUTRA)],
     ['a stored `tabelas: null` (schema-tolerated, never written)', null, par(NORMAL)],
   ])(
-    '⚠️ NEAR-MISS of the same pair: %s ⇒ not drained, enqueued, `drenagemDispensada`',
+    '⚠️ NEAR-MISS of the same pair: %s ⇒ not drained (naoSolicitada), `drenagemDispensada`',
     async (_caso, antes, agora) => {
       const n = await noite({
         contas: [conta('conta-um', 2, { tabelas: agora, fimAnterior: fimDe(antes) })],
@@ -314,9 +343,12 @@ describe('a drain night: a conta re-pointed since its previous end is NOT draine
       });
       const e = n.estado('conta-um');
       expect(e.contador(F.drenagem)).toBe(0);
-      expect(e.contador(F.enfileirados)).toBe(2);
-      expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
-      expect(resumo(n, 'conta-um')).toMatchObject({ bloqueio: null, drenagemDispensada: true });
+      expect(e.contador(F.naoSolicitada)).toBe(2);
+      expect(n.fila.tentativas).toEqual([]);
+      expect(resumo(n, 'conta-um')).toMatchObject({
+        bloqueio: MOTIVO_FILA_PRECO_LI.naoSolicitada,
+        drenagemDispensada: true,
+      });
     },
   );
 });
@@ -371,8 +403,8 @@ describe('a drain night: the conta drains as in PR 13-f3', () => {
 
 describe('`drenagemDispensada` is reported only where a drain was dispensed', () => {
   it.each<[string, boolean]>([
-    ['a night with NO drain (no slot ahead) ⇒ enqueued, no `drenagemDispensada` key', false],
-    ['⚠️ NEAR-MISS: the slot ahead (a drain night) ⇒ enqueued, `drenagemDispensada`', true],
+    ['a night with NO drain (no slot ahead) ⇒ naoSolicitada, no `drenagemDispensada` key', false],
+    ['⚠️ NEAR-MISS: the slot ahead (a drain night) ⇒ naoSolicitada, `drenagemDispensada`', true],
   ])('a re-pointed conta under `on`, %s', async (_caso, comDrenagem) => {
     const n = await noite({
       contas: [
@@ -382,7 +414,8 @@ describe('`drenagemDispensada` is reported only where a drain was dispensed', ()
     });
     expect(n.run[CONTADOR_DRENAGEM_PRECO_LI] ?? 0).toBe(comDrenagem ? 1 : 0);
     expect(n.estado('conta-um').contador(F.drenagem)).toBe(0);
-    expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
+    expect(n.estado('conta-um').contador(F.naoSolicitada)).toBe(2);
+    expect(n.fila.tentativas).toEqual([]);
     const meta = resumo(n, 'conta-um');
     if (comDrenagem) expect(meta).toMatchObject({ drenagemDispensada: true });
     else expect(meta).not.toHaveProperty('drenagemDispensada');
@@ -394,7 +427,7 @@ describe('a run start that failed CLOSED is a drain night for the exemption too'
   const linhaDoSlot = (n: Noite) =>
     n.log.linhas.filter((l) => l.msg.includes('tentativas esgotadas ao ler o slot de preço'));
 
-  it('the slot read exhausted on the LAST attempt, a re-pointed conta: read as a drain, the conta exempt and enqueued (its batch reserves by its own read)', async () => {
+  it('the slot read exhausted on the LAST attempt, a re-pointed conta: read as a drain, the conta exempt (naoSolicitada, nothing sent)', async () => {
     const n = await noite({
       contas: [
         conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
@@ -407,17 +440,36 @@ describe('a run start that failed CLOSED is a drain night for the exemption too'
     const e = n.estado('conta-um');
     expect(e.contador(F.drenagem)).toBe(0);
     expect(e.contador('tentativasEsgotadas')).toBe(0);
-    expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
+    expect(e.contador(F.naoSolicitada)).toBe(2);
+    expect(n.fila.tentativas).toEqual([]);
     expect(resumo(n, 'conta-um')).toMatchObject({ drenagemDispensada: true });
   });
 
-  it('⚠️ the slot still unreadable at the batch: the exempt conta ends `tentativasEsgotadas`, nothing sent', async () => {
+  it('⚠️ NEAR-MISS: the same failed start, the conta REQUESTED ⇒ enqueued, its batch reserving by its own read', async () => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
+      ],
+      tentativa: ULTIMA,
+      preparar: (fake) => fake.falharProximaLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE')),
+      pedido: PEDIDO_UM,
+    });
+    expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
+    const e = n.estado('conta-um');
+    expect(e.contador(F.drenagem)).toBe(0);
+    expect(e.contador('tentativasEsgotadas')).toBe(0);
+    expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
+    expect(leiturasDoSlot(n)).toBe(2);
+  });
+
+  it('⚠️ the slot still unreadable at the batch: the requested conta ends `tentativasEsgotadas`, nothing sent', async () => {
     const n = await noite({
       contas: [
         conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
       ],
       tentativa: ULTIMA,
       preparar: (fake) => fake.falharLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE')),
+      pedido: PEDIDO_UM,
     });
     expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
     const e = n.estado('conta-um');
@@ -466,7 +518,7 @@ describe('what the exemption leaves standing', () => {
     });
   });
 
-  it('one night, three contas: the requested one is never drained (no exemption to report), a re-pointed nightly one is exempt, an unchanged nightly one drains', async () => {
+  it('one night, three contas: the requested one is never drained (no exemption to report) and alone sends, a re-pointed one is exempt (naoSolicitada), an unchanged one drains', async () => {
     const n = await noite({
       contas: [
         conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
@@ -488,9 +540,11 @@ describe('what the exemption leaves standing', () => {
     expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
     expect(resumo(n, 'conta-um')).not.toHaveProperty('drenagemDispensada');
     expect(n.estado('conta-dois').contador(F.drenagem)).toBe(0);
-    expect(enviadasDe(n, 'conta-dois')).toHaveLength(2);
+    expect(n.estado('conta-dois').contador(F.naoSolicitada)).toBe(2);
+    expect(enviadasDe(n, 'conta-dois')).toEqual([]);
     expect(resumo(n, 'conta-dois')).toMatchObject({ drenagemDispensada: true });
     expect(n.estado('conta-tres').contador(F.drenagem)).toBe(1);
+    expect(n.estado('conta-tres').contador(F.naoSolicitada)).toBe(0);
     expect(enviadasDe(n, 'conta-tres')).toEqual([]);
     expect(resumo(n, 'conta-tres')).not.toHaveProperty('drenagemDispensada');
   });
@@ -544,7 +598,7 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
     ['a drain night (exempt)', SLOT_ADIANTE],
     ['a night with no drain', undefined],
   ])(
-    'a key enqueued on the last two runs (`n: 2`), the previous end at OTHER tabelas, %s ⇒ not held, enqueued, the row restarts at `n: 1`',
+    'a key enqueued on the last two runs (`n: 2`), the previous end at OTHER tabelas, no request, %s ⇒ not held (naoSolicitada, never nao-converge), nothing sent, the row dropped',
     async (_caso, slot) => {
       const n = await noite({
         contas: [
@@ -558,8 +612,9 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
       });
       const e = n.estado('conta-um');
       expect(e.contador(F.naoConverge)).toBe(0);
-      expect(enviadasDe(n, 'conta-um').map((x) => x.tarefa.produtoId)).toEqual(['p-1001']);
-      expect(memoriaDe(n, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
+      expect(e.contador(F.naoSolicitada)).toBe(1);
+      expect(n.fila.tentativas).toEqual([]);
+      expect(memoriaDe(n, 'conta-um')).toEqual([]);
       expect(resumo(n, 'conta-um')).toMatchObject({ naoConverge: 0, memoriaAntes: 1 });
       expect(escritasNaoConverge(n, 'conta-um')).toEqual([]);
     },
@@ -601,6 +656,7 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
             contadores: { leituraCompleta: 0 },
           }),
         ],
+        pedido: PEDIDO_UM,
       });
       expect(enviadasDe(n, 'conta-um').map((x) => x.tarefa.produtoId)).toEqual(['p-1001']);
       expect(memoriaDe(n, 'conta-um')).toEqual(
@@ -615,10 +671,11 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
     },
   );
 
-  it('two re-points inside one slot tail never hold a key no send reached: each re-run restarts it, and the next nightly at the same tabelas counts from there', async () => {
+  it('two re-points inside one slot tail never hold a key no send reached: each requested re-run restarts it, and the next request at the same tabelas counts from there', async () => {
     // Every run sees the same key: the product is in no promo tabela, so the key does not move.
-    // A nightly at { N, — } enqueued it once; then { N, P }; then { N, Q }, each while the earlier
-    // sends were still queued (and so dropped by the send run, `tabela-mudou`).
+    // A request at { N, — } enqueued it once; then { N, P }; then { N, Q }, each while the earlier
+    // sends were still queued (and so dropped by the send run, `tabela-mudou`). Every run is an
+    // "Atualizar preços" request for the conta: only a request sends.
     const um = await noite({
       contas: [
         conta('conta-um', 1, {
@@ -628,6 +685,7 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
         }),
       ],
       slot: SLOT_ADIANTE,
+      pedido: PEDIDO_UM,
     });
     expect(enviadasDe(um, 'conta-um')).toHaveLength(1);
     expect(memoriaDe(um, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
@@ -641,13 +699,14 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
         }),
       ],
       slot: SLOT_ADIANTE,
+      pedido: PEDIDO_UM,
     });
     expect(dois.estado('conta-um').contador(F.naoConverge)).toBe(0);
     expect(enviadasDe(dois, 'conta-um')).toHaveLength(1);
     expect(memoriaDe(dois, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
     expect(escritasNaoConverge(dois, 'conta-um')).toEqual([]);
 
-    // The next nightly, at the tabelas the last run ended with, no drain: counted, still sent.
+    // The next request, at the tabelas the last run ended with, no drain: counted, still sent.
     const tres = await noite({
       contas: [
         conta('conta-um', 1, {
@@ -656,6 +715,7 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
           enviadosPreco: memoriaDe(dois, 'conta-um'),
         }),
       ],
+      pedido: PEDIDO_UM,
     });
     expect(tres.estado('conta-um').contador(F.naoConverge)).toBe(0);
     expect(enviadasDe(tres, 'conta-um')).toHaveLength(1);
@@ -680,30 +740,46 @@ describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at th
 });
 
 describe('the no-end residual', () => {
-  it('an earlier run exempted the conta and ended WITHOUT its price end: the re-run is exempt again and enqueues anyway, its memory read as empty (`n: 1`, never a step toward a hold)', async () => {
-    // The previous END is an earlier run's, at the OLD tabelas; the memory rows are those of the
-    // abandoned exempting run, which enqueued the same keys once under the NEW tabelas.
-    const memoria: EnviadoPrecoLi[] = candidatos(3).map((c) => ({ i: c.i, h: c.h, n: 1 }));
-    const n = await noite({
+  // The previous END is an earlier run's, at the OLD tabelas; the memory rows are those of an
+  // abandoned requested run, which enqueued the same keys once under the NEW tabelas.
+  const memoriaResidual = (): EnviadoPrecoLi[] =>
+    candidatos(3).map((c) => ({ i: c.i, h: c.h, n: 1 }));
+  const residual = (pedido: PrecoSolicitadoTarefaReconcileLi | null) =>
+    noite({
       contas: [
         conta('conta-um', 3, {
           tabelas: par(NORMAL_OUTRA),
           fimAnterior: fimDe(par(NORMAL)),
-          enviadosPreco: memoria,
+          enviadosPreco: memoriaResidual(),
         }),
       ],
       slot: SLOT_ADIANTE,
+      pedido,
     });
+
+  it('an earlier requested run enqueued and ended WITHOUT its price end: the request’s re-run enqueues anyway, its memory read as empty (`n: 1`, never a step toward a hold)', async () => {
+    const n = await residual(PEDIDO_UM);
     const e = n.estado('conta-um');
     expect(e.contador(F.drenagem)).toBe(0);
     expect(e.contador(F.naoConverge)).toBe(0);
     expect(enviadasDe(n, 'conta-um')).toHaveLength(3);
-    expect(resumo(n, 'conta-um')).toMatchObject({ drenagemDispensada: true });
-    expect(memoriaDe(n, 'conta-um')).toEqual(memoria);
+    expect(resumo(n, 'conta-um')).not.toHaveProperty('drenagemDispensada');
+    expect(memoriaDe(n, 'conta-um')).toEqual(memoriaResidual());
   });
 
-  it('⚠️ NEAR-MISS: the same memory, the previous end at the run’s tabelas (no drain) ⇒ the repeat IS counted (`n: 2`)', async () => {
-    const memoria: EnviadoPrecoLi[] = candidatos(3).map((c) => ({ i: c.i, h: c.h, n: 1 }));
+  it('⚠️ the same world with NO request: exempt again (`drenagemDispensada`), never held, nothing sent, the rows naoSolicitada and dropped from the memory', async () => {
+    const n = await residual(null);
+    const e = n.estado('conta-um');
+    expect(e.contador(F.drenagem)).toBe(0);
+    expect(e.contador(F.naoConverge)).toBe(0);
+    expect(e.contador(F.naoSolicitada)).toBe(3);
+    expect(n.fila.tentativas).toEqual([]);
+    expect(resumo(n, 'conta-um')).toMatchObject({ drenagemDispensada: true });
+    expect(memoriaDe(n, 'conta-um')).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: the same memory, the previous end at the run’s tabelas (no drain), requested ⇒ the repeat IS counted (`n: 2`)', async () => {
+    const memoria = memoriaResidual();
     const n = await noite({
       contas: [
         conta('conta-um', 3, {
@@ -712,6 +788,7 @@ describe('the no-end residual', () => {
           enviadosPreco: memoria,
         }),
       ],
+      pedido: PEDIDO_UM,
     });
     expect(enviadasDe(n, 'conta-um')).toHaveLength(3);
     expect(memoriaDe(n, 'conta-um')).toEqual(memoria.map((l) => ({ ...l, n: 2 })));

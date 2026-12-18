@@ -3179,6 +3179,30 @@ describe('TableView', () => {
     });
 
     describe('resolveIds', () => {
+      it('keeps a failed custom lookup restricted until its chip is removed', async () => {
+        searchParamsRef.current = new URLSearchParams('q=pedido%3A42');
+        buildPipelineSpy.mockClear();
+        wrap(
+          <TableView
+            schema={testSchema}
+            collection={fakeCollection()}
+            db={{} as never}
+            search={{
+              ...search,
+              renderControl: ({ value }) => <span>{value}</span>,
+              formatChip: (term) => term.replace('pedido:', 'Venda '),
+              resolveIds: () => Promise.reject(new Error('Falha na consulta')),
+            }}
+          />,
+        );
+        await screen.findByText('Falha na consulta');
+        expect(screen.getByText('pedido:42')).toBeTruthy();
+        expect(buildPipelineSpy).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: /Remover filtro .*Venda 42/ }));
+        expect(screen.queryByText('Falha na consulta')).toBeNull();
+        expect(buildPipelineSpy).toHaveBeenCalled();
+      });
+
       function renderWithResolver(resolveIds: (term: string) => Promise<unknown>) {
         searchParamsRef.current = new URLSearchParams('q=MLB1');
         buildPipelineSpy.mockClear();

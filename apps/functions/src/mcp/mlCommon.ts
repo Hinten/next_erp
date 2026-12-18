@@ -16,7 +16,7 @@ import { McpError, type ToolContext } from './types';
 
 export const see = PERM.produto.read | PERM.integracao.read;
 export const edit = see | PERM.produto.write;
-export async function verifiedAccount(ctx: ToolContext, integracaoId: string) {
+export async function accountAndPreflight(ctx: ToolContext, integracaoId: string) {
   const { tx, db } = ctx;
   const snap = await tx.get(integracaoCollection.docRef(db, {}, integracaoId));
   const account = snap.data();
@@ -25,7 +25,10 @@ export async function verifiedAccount(ctx: ToolContext, integracaoId: string) {
   const remote = ctx.remote == null ? null : mlPreflightResult.parse(ctx.remote);
   if (remote && account.user_id !== remote.sellerId)
     throw new McpError('A conta mudou durante a consulta.');
-  return remote;
+  return { account, remote };
+}
+export async function verifiedAccount(ctx: ToolContext, integracaoId: string) {
+  return (await accountAndPreflight(ctx, integracaoId)).remote;
 }
 
 export async function productFamily(ctx: ToolContext, produtoId: string, integracaoId: string) {

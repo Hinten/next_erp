@@ -84,6 +84,9 @@ describe('MCP protocol', () => {
           'consultar_anuncios',
           'auditar_anuncios',
           'propor_anuncio',
+          'avaliar_migracao_uptin',
+          'preparar_migracao_uptin',
+          'consultar_migracao_uptin',
           'buscar_tabelas_medidas',
           'obter_tabela_medidas',
           'avaliar_compatibilidade_tabela',
@@ -114,6 +117,19 @@ describe('MCP protocol', () => {
     }
     const noWrite = descriptors({ ...user, mask: PERM.produto.read });
     expect(noWrite.some((t) => t.name === 'propor_produto')).toBe(false);
+    expect(noWrite.some((t) => t.name.includes('migracao_uptin'))).toBe(false);
+    const reads = descriptors({ ...user, mask: user.mask & ~PERM.integracao.write });
+    expect(
+      reads
+        .filter((t) => t.name.includes('migracao_uptin'))
+        .map((t) => t.name)
+        .sort(),
+    ).toEqual(['avaliar_migracao_uptin', 'consultar_migracao_uptin']);
+    expect(
+      descriptors({ ...user, grant: { ...user.grant!, scopes: ['catalog.read'] } }).some(
+        (t) => t.name === 'preparar_migracao_uptin',
+      ),
+    ).toBe(false);
     expect(() => checkTool('constructor')).toThrow();
     expect(() => boundedJson(JSON.parse('{"ok":{"__proto__":true}}'))).toThrow();
     expect(() => boundedJson({ preco: Infinity })).toThrow();

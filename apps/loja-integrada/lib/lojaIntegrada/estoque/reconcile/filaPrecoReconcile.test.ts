@@ -4,8 +4,11 @@
  * (`testing/filaPrecoReconcileLi.ts`) and the REAL price slot writer. The gate and its numerator,
  * the in-transit deferral, the non-converging holds across runs, the dry-run that enqueues
  * nothing, the drain decided once per run, the canary, the conta re-read, the batches on
- * `slot-preco`, the names, the horizon, the requested conta's bypasses and origin, and every
- * failure class. Invented ids (from 1000), keys and prices only; the global `fetch` throws.
+ * `slot-preco`, the names, the requested conta's bypasses and origin, and every failure class.
+ * Only a request sends (the module header): every test that enqueues names its conta in the run's
+ * request (`PEDIDO_C1`), and every other conta under `on` counts its rows `naoSolicitada` — so
+ * the horizon, which held only the nightly's own sends, now meets no batch. Invented ids (from
+ * 1000), keys and prices only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -80,6 +83,13 @@ const I = INTERVALO_SLOT_PRECO_LOTE_LI_MS;
 
 const ON: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
 const DRY: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'dry-run' };
+
+/**
+ * The run's own "Atualizar preços" request for C1. Only a request sends (module header): every
+ * test of the queue's MECHANICS (batches, slot, names, canary, re-read, failures) runs on the
+ * requested conta; a run without one compares, logs and sends nothing.
+ */
+const PEDIDO_C1: PrecoSolicitadoTarefaReconcileLi = { contaId: 'C1', permitirBaixar: false };
 
 /** `n` invented candidates from store id `base`, of key `h`, `d` from `n` down. */
 function candidatos(n: number, base = 1001, h = H1): CandidatoPrecoLi[] {
@@ -276,11 +286,17 @@ describe('emTransitoPrecoLi (pure)', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('the mass gate, through the conta start', () => {
-  it('100 of 1 000 evaluated pass: every one enqueued', async () => {
+  // The gate weighs every conta but the requested one, which it never blocks: a run with no
+  // request still decides it and logs it, and the rows it passes are counted `naoSolicitada`
+  // ("Only a request sends"), never enqueued.
+  it('100 of 1 000 evaluated pass: no ERROR, the 100 counted naoSolicitada, nothing enqueued', async () => {
     const m = await mundo({ contas: [conta({ candidatos: candidatos(100) })] });
     await rodar(m);
-    expect(m.fila.enviadas).toHaveLength(100);
+    expect(m.fila.tentativas).toEqual([]);
+    expect(m.fake.escritasEm(SLOT_PRECO)).toEqual([]);
     expect(estado(m).contador(F.bloqueadoDivergencia)).toBe(0);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(100);
+    expect(linhasCom(m, 'divergencia-em-massa')).toEqual([]);
   });
 
   it('101 of 1 000 trip: NOTHING of the conta enqueued, ONE ERROR, counted and sampled', async () => {
@@ -324,7 +340,8 @@ describe('the mass gate, through the conta start', () => {
     await rodar(m);
     expect(estado(m).contador(F.emTransito)).toBe(20);
     expect(estado(m).contador(F.bloqueadoDivergencia)).toBe(0);
-    expect(m.fila.enviadas).toHaveLength(90);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(90);
+    expect(m.fila.tentativas).toEqual([]);
   });
 
   it('held rows are OUT of the numerator: 110 candidates of which 20 non-converging pass at 1 000', async () => {
@@ -340,7 +357,8 @@ describe('the mass gate, through the conta start', () => {
     await rodar(m);
     expect(estado(m).contador(F.naoConverge)).toBe(20);
     expect(estado(m).contador(F.bloqueadoDivergencia)).toBe(0);
-    expect(m.fila.enviadas).toHaveLength(90);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(90);
+    expect(m.fila.tentativas).toEqual([]);
   });
 
   it('the byte cap’s dropped candidates are IN it: 95 kept + 10 dropped at 1 000 trip — ⚠️ NEAR-MISS 95 + 5 pass', async () => {
@@ -364,7 +382,9 @@ describe('the mass gate, through the conta start', () => {
       ],
     });
     await rodar(passa);
-    expect(passa.fila.enviadas).toHaveLength(95);
+    expect(estado(passa).contador(F.bloqueadoDivergencia)).toBe(0);
+    expect(estado(passa).contador(F.naoSolicitada)).toBe(95);
+    expect(passa.fila.tentativas).toEqual([]);
   });
 });
 
@@ -376,7 +396,10 @@ describe('in transit, through the conta start', () => {
   const moved = (over = {}) =>
     entradaValidaPrecoLi('p-1001', { a: { c: 1111, q: null }, ap: { c: 999, q: null }, ...over });
 
-  it('a moved target, carried, the same tabelas ⇒ deferred: `t` written on its bucket, not enqueued, its memory row dropped', async () => {
+  // Only a conta no request names is ever deferred, and such a conta sends nothing ("Only a
+  // request sends"): the deferral is still decided, flagged and logged; the rows it does not
+  // defer are the ones counted `naoSolicitada`.
+  it('a moved target, carried, the same tabelas ⇒ deferred: `t` written on its bucket, out of naoSolicitada, its memory row dropped', async () => {
     const m = await mundo({
       contas: [
         conta({
@@ -388,14 +411,15 @@ describe('in transit, through the conta start', () => {
       ],
     });
     await rodar(m);
-    expect(produtosEnviados(m)).toEqual(['p-1002']);
+    expect(m.fila.tentativas).toEqual([]);
     const e = estado(m);
     expect(e.contador(F.emTransito)).toBe(1);
+    expect(e.contador(F.naoSolicitada)).toBe(1);
     expect(e.entrada('1001')).toMatchObject({ t: true });
     expect(e.escritasDosBaldes().map((w) => w.ref.path)).toEqual([
       'sincPrecoLojaIntegrada/C1/snapshot/09',
     ]);
-    expect(memoriaDe(m).map((l) => l.i)).toEqual(['1002']);
+    expect(memoriaDe(m)).toEqual([]);
   });
 
   it.each([
@@ -409,12 +433,17 @@ describe('in transit, through the conta start', () => {
       { entradas: { '1001': moved() }, fimAnterior: fimAnterior('tab-x') },
     ],
     ['no previous end', { entradas: { '1001': moved() } }],
-  ])('⚠️ NEAR-MISS: %s ⇒ enqueued, no bucket written', async (_n, over) => {
-    const m = await mundo({ contas: [conta({ candidatos: candidatos(1), ...over })] });
-    await rodar(m);
-    expect(produtosEnviados(m)).toEqual(['p-1001']);
-    expect(estado(m).escritasDosBaldes()).toEqual([]);
-  });
+  ])(
+    '⚠️ NEAR-MISS: %s ⇒ not deferred (counted naoSolicitada), no bucket written',
+    async (_n, over) => {
+      const m = await mundo({ contas: [conta({ candidatos: candidatos(1), ...over })] });
+      await rodar(m);
+      expect(m.fila.tentativas).toEqual([]);
+      expect(estado(m).contador(F.emTransito)).toBe(0);
+      expect(estado(m).contador(F.naoSolicitada)).toBe(1);
+      expect(estado(m).escritasDosBaldes()).toEqual([]);
+    },
+  );
 
   it('⚠️ NEAR-MISS: the run’s requested conta is never deferred', async () => {
     const m = await mundo({
@@ -445,9 +474,19 @@ describe('in transit, through the conta start', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('non-convergence across three runs', () => {
-  /** One run of C1 with these candidates over the memory `memoria`; returns the memory after it. */
-  async function umaNoite(lista: CandidatoPrecoLi[], memoria: EnviadoPrecoLi[]) {
-    const m = await mundo({ contas: [conta({ candidatos: lista, enviadosPreco: memoria })] });
+  /**
+   * One run of C1 with these candidates over the memory `memoria` — by default a run C1's own
+   * "Atualizar preços" request started (the holds apply to it too); returns the memory after it.
+   */
+  async function umaNoite(
+    lista: CandidatoPrecoLi[],
+    memoria: EnviadoPrecoLi[],
+    pedido: PrecoSolicitadoTarefaReconcileLi | null = PEDIDO_C1,
+  ) {
+    const m = await mundo({
+      contas: [conta({ candidatos: lista, enviadosPreco: memoria })],
+      pedido,
+    });
     await rodar(m);
     return { m, memoria: memoriaDe(m) };
   }
@@ -472,6 +511,18 @@ describe('non-convergence across three runs', () => {
     expect(produtosEnviados(r.m)).toEqual(['p-1001']);
     expect(r.memoria).toEqual([linha('1001', H2, 1)]);
   });
+
+  it('⚠️ NEAR-MISS: a run with NO request never counts a key (nothing enqueued): the next request sends it', async () => {
+    const lista = candidatos(1);
+    const noturna = await umaNoite(lista, [linha('1001', H1, 1)], null);
+    expect(noturna.m.fila.tentativas).toEqual([]);
+    expect(estado(noturna.m).contador(F.naoSolicitada)).toBe(1);
+    expect(estado(noturna.m).contador(F.naoConverge)).toBe(0);
+    expect(noturna.memoria).toEqual([]);
+    const pedida = await umaNoite(lista, noturna.memoria);
+    expect(produtosEnviados(pedida.m)).toEqual(['p-1001']);
+    expect(pedida.memoria).toEqual([linha('1001', H1, 1)]);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -490,6 +541,7 @@ describe('the valve', () => {
           },
         }),
       ],
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(produtosEnviados(m)).toEqual(['p-1001']);
@@ -518,7 +570,7 @@ describe('the valve', () => {
   });
 
   it('⚠️ NEAR-MISS: `on` reads the slot ONCE, hands off, then reserves and enqueues', async () => {
-    const m = await mundo({ contas: [conta({ candidatos: candidatos(3) })] });
+    const m = await mundo({ contas: [conta({ candidatos: candidatos(3) })], pedido: PEDIDO_C1 });
     const passos = await rodar(m);
     expect(passos.map((p) => p.tipo)).toEqual(['passagem', 'unidade', 'conta-encerrada']);
     expect(m.fila.enviadas).toHaveLength(3);
@@ -555,6 +607,7 @@ describe('the valve', () => {
   it('the valve changed `on` → `dry-run` between the start and a batch: the rest dropped, ONE INFO `valvula`', async () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
+      pedido: PEDIDO_C1,
     });
     const fase = m.fase();
     expect((await fase.unidade({ idx: 0, contaId: 'C1' })).tipo).toBe('passagem');
@@ -586,27 +639,41 @@ describe('the drain', () => {
     expect(m.fake.ler(SLOT_PRECO)).toEqual({ proximoSlotMs: futuro });
   });
 
-  it('⚠️ NEAR-MISS: a stored instant AT now is no drain', async () => {
+  // A conta with no request sends nothing either way ("Only a request sends"): what the drain
+  // decides for it is WHICH counter its rows land in — `adiadosDrenagem` under a drain,
+  // `naoSolicitada` otherwise.
+  it('⚠️ NEAR-MISS: a stored instant AT now is no drain: the rows counted naoSolicitada, not adiadosDrenagem', async () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(1) })],
       slotPreco: AGORA_RECONCILE_MS,
     });
     await rodar(m);
-    expect(m.fila.enviadas).toHaveLength(1);
+    expect(m.fila.tentativas).toEqual([]);
     expect(m.contadoresRun[CONTADOR_DRENAGEM_PRECO_LI]).toBeUndefined();
+    expect([
+      estado(m).contador(F.drenagem),
+      estado(m).contador(F.adiadosDrenagem),
+      estado(m).contador(F.naoSolicitada),
+    ]).toEqual([0, 0, 1]);
   });
 
-  it('decided ONCE per run: the run’s own reservation for the first conta never drains the second', async () => {
+  it('decided ONCE per run: the requested first conta’s own reservation never drains the second', async () => {
     const m = await mundo({
       contas: [
         conta({ candidatos: candidatos(2) }),
         conta({ contaId: 'C2', candidatos: candidatos(2, 2001) }),
       ],
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
-    expect(produtosEnviados(m)).toEqual(['p-1001', 'p-1002', 'p-2001', 'p-2002']);
-    expect(leiturasDoSlot(m)).toBe(3);
+    expect(produtosEnviados(m)).toEqual(['p-1001', 'p-1002']);
+    // The run start's read, then C1's one reservation; C2 reaches no batch.
+    expect(leiturasDoSlot(m)).toBe(2);
     expect(m.contadoresRun[CONTADOR_DRENAGEM_PRECO_LI]).toBeUndefined();
+    expect([
+      estado(m, 'C2').contador(F.drenagem),
+      estado(m, 'C2').contador(F.naoSolicitada),
+    ]).toEqual([0, 2]);
   });
 
   it('the slot read failing on the LAST attempt fails CLOSED: nothing nightly enqueued, ONE ERROR', async () => {
@@ -632,6 +699,7 @@ describe('the canary', () => {
     const m = await mundo({
       ambiente: { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: 'C1:1002,C9:1001' },
       contas: [conta({ candidatos: candidatos(3), enviadosPreco: [linha('1001'), linha('1003')] })],
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(produtosEnviados(m)).toEqual(['p-1002']);
@@ -648,7 +716,7 @@ describe('the conta re-read', () => {
       ...(fake.ler('integracao/C1') ?? {}),
       tabelaNormalOuterRef: 'documents/listaDePrecos/tab-nova',
     });
-    const m = await mundo({ contas: [conta()], fake });
+    const m = await mundo({ contas: [conta()], fake, pedido: PEDIDO_C1 });
     await rodar(m);
     expect(m.fila.tentativas).toEqual([]);
     expect(estado(m).contador(F.candidatosBloqueados)).toBe(2);
@@ -659,13 +727,29 @@ describe('the conta re-read', () => {
     expect(memoriaDe(m)).toEqual([]);
   });
 
+  it('⚠️ NEAR-MISS: the same re-point, NO request ⇒ never re-read: no WARNING, no stamp, the rows counted naoSolicitada', async () => {
+    const fake = new FakeDb();
+    semearNaFilaPrecoLi(fake, { contas: [conta({ candidatos: candidatos(2) })] });
+    fake.seed('integracao/C1', {
+      ...(fake.ler('integracao/C1') ?? {}),
+      tabelaNormalOuterRef: 'documents/listaDePrecos/tab-nova',
+    });
+    const m = await mundo({ contas: [conta()], fake });
+    await rodar(m);
+    expect(m.fila.tentativas).toEqual([]);
+    expect(estado(m).contador(F.candidatosBloqueados)).toBe(0);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(2);
+    expect(linhasCom(m, 'tabela-mudou')).toEqual([]);
+    expect(m.contadoresRun[CONTADOR_TABELA_MUDOU_LI]).toBeUndefined();
+  });
+
   it.each([
     ['its normal tabela removed', { tabelaNormalOuterRef: null }],
     ['inactive', { ativo: false }],
   ])('⚠️ NEAR-MISS: %s ⇒ rows dropped, no stamp', async (_n, over) => {
     const fake = new FakeDb();
     semearNaFilaPrecoLi(fake, { contas: [conta({ candidatos: candidatos(2), conta: over })] });
-    const m = await mundo({ contas: [conta()], fake });
+    const m = await mundo({ contas: [conta()], fake, pedido: PEDIDO_C1 });
     await rodar(m);
     expect(m.fila.tentativas).toEqual([]);
     expect(estado(m).contador(F.candidatosBloqueados)).toBe(2);
@@ -681,6 +765,7 @@ describe('the batches on slot-preco', () => {
   it('at most 100 a batch, ONE reservation of exactly its size, 8 s apart, on slot-preco — never atual', async () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(m.fila.enviadas).toHaveLength(150);
@@ -707,7 +792,7 @@ describe('the batches on slot-preco', () => {
       { i: '1003', p: 'p-c', d: 30, h: H1 },
       { i: '1004', p: 'p-d', d: 7, h: H1 },
     ];
-    const m = await mundo({ contas: [conta({ candidatos: lista })] });
+    const m = await mundo({ contas: [conta({ candidatos: lista })], pedido: PEDIDO_C1 });
     await rodar(m);
     expect(produtosEnviados(m)).toEqual(['p-b', 'p-c', 'p-d', 'p-a']);
   });
@@ -717,6 +802,7 @@ describe('the batches on slot-preco', () => {
       contas: [
         conta({ candidatos: candidatos(2), tabelas: { normal: 'tab-C1', promocional: 'tab-pr' } }),
       ],
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     const janela = janelaPrecoLi(INICIO_RUN_RECONCILE_MS);
@@ -726,7 +812,7 @@ describe('the batches on slot-preco', () => {
         tipo: 'preco',
         contaId: 'C1',
         produtoId,
-        origem: 'reconcile',
+        origem: 'atualizacao',
         janela,
         geracao: 0,
         baixar: false,
@@ -736,8 +822,10 @@ describe('the batches on slot-preco', () => {
     );
   });
 
-  it('the nightly is held to 12 h ahead: the rows past it deferred (adiadosHorizonte), NOT enqueued, their rows dropped', async () => {
-    // The slot stored two intervals inside the horizon: two instants fit, the rest wait.
+  // The 12 h horizon held the nightly's own sends, which no longer exist ("Only a request
+  // sends"): a conta with no request reaches no batch at all, so nothing is reserved, deferred or
+  // enqueued whatever the slot holds; the requested conta has no horizon (below).
+  it('no request ⇒ no batch whatever the slot: no reservation, no adiadosHorizonte, the rows counted naoSolicitada', async () => {
     const armazenado = AGORA_RECONCILE_MS + HORIZONTE_FILA_PRECO_RECONCILE_LI_MS - I;
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(5) })],
@@ -746,10 +834,14 @@ describe('the batches on slot-preco', () => {
     // A stored instant in the future is a drain: the run start sees none (the drain is tested apart).
     m.contadoresRun[CONTADOR_FILA_PRECO_INICIADA_LI] = 1;
     await rodar(m);
-    expect(produtosEnviados(m)).toEqual(['p-1001', 'p-1002']);
-    expect(estado(m).contador(F.adiadosHorizonte)).toBe(3);
-    expect(memoriaDe(m).map((l) => l.i)).toEqual(['1001', '1002']);
-    expect(m.log.linhas.filter((l) => l.msg.includes('no horizonte'))).toHaveLength(1);
+    expect(m.fila.tentativas).toEqual([]);
+    expect(m.fake.escritasEm(SLOT_PRECO)).toEqual([]);
+    expect(leiturasDoSlot(m)).toBe(0);
+    expect(estado(m).contador(F.adiadosHorizonte)).toBe(0);
+    expect(estado(m).contador(F.reservasSlot)).toBe(0);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(5);
+    expect(memoriaDe(m)).toEqual([]);
+    expect(m.log.linhas.filter((l) => l.msg.includes('no horizonte'))).toEqual([]);
   });
 
   it('⚠️ NEAR-MISS: the requested conta has NO horizon — enqueued past 12 h, within the schedule limit', async () => {
@@ -787,9 +879,70 @@ describe('the batches on slot-preco', () => {
 /*                       The run's requested conta                            */
 /* -------------------------------------------------------------------------- */
 
+describe('only a request sends (module header)', () => {
+  const duasContas = () => [
+    conta({ candidatos: candidatos(3) }),
+    conta({ contaId: 'C2', candidatos: candidatos(2, 2001) }),
+  ];
+  const resumoDe = (m: Mundo, contaId: string) =>
+    m.log.linhas.find((l) => l.msg.endsWith('fila de preço da conta') && l.meta.contaId === contaId)
+      ?.meta;
+
+  it('on + canary `*`, a request for C1: only C1’s rows enqueued (all `atualizacao`); C2 counted naoSolicitada, bloqueio `nao-solicitada`, nothing of it reserved', async () => {
+    const m = await mundo({ contas: duasContas(), pedido: PEDIDO_C1 });
+    await rodar(m);
+    expect(m.fila.tentativas).toHaveLength(3);
+    expect(
+      m.fila.enviadas.map((e) => [e.tarefa.contaId, e.tarefa.produtoId, e.tarefa.origem]),
+    ).toEqual([
+      ['C1', 'p-1001', 'atualizacao'],
+      ['C1', 'p-1002', 'atualizacao'],
+      ['C1', 'p-1003', 'atualizacao'],
+    ]);
+    expect([estado(m).contador(F.naoSolicitada), estado(m).contador(F.enfileirados)]).toEqual([
+      0, 3,
+    ]);
+    const c2 = estado(m, 'C2');
+    expect([c2.contador(F.naoSolicitada), c2.contador(F.enfileirados)]).toEqual([2, 0]);
+    expect(c2.contador(F.reservasSlot)).toBe(0);
+    expect(c2.candidatosPreco()).toEqual([]);
+    expect(resumoDe(m, 'C2')).toMatchObject({
+      modo: 'on',
+      bloqueio: 'nao-solicitada',
+      restantes: 2,
+      enfileiraveis: 0,
+    });
+    expect(resumoDe(m, 'C1')).toMatchObject({ bloqueio: null, enfileiraveis: 3 });
+    // ONE reservation, C1's.
+    expect(m.fake.escritasEm(SLOT_PRECO)).toHaveLength(1);
+  });
+
+  it('⚠️ NEAR-MISS: the same run under `dry-run` counts NO naoSolicitada (and enqueues nothing)', async () => {
+    const m = await mundo({ ambiente: DRY, contas: duasContas(), pedido: PEDIDO_C1 });
+    await rodar(m);
+    expect(m.fila.tentativas).toEqual([]);
+    expect([
+      estado(m).contador(F.naoSolicitada),
+      estado(m, 'C2').contador(F.naoSolicitada),
+    ]).toEqual([0, 0]);
+    expect(resumoDe(m, 'C2')).toMatchObject({ modo: 'dry-run', bloqueio: null });
+  });
+
+  it('⚠️ NEAR-MISS: no request at all (the nightly) under `on` ⇒ every conta naoSolicitada, nothing enqueued, slot-preco never written', async () => {
+    const m = await mundo({ contas: duasContas() });
+    await rodar(m);
+    expect(m.fila.tentativas).toEqual([]);
+    expect(m.fake.escritasEm(SLOT_PRECO)).toEqual([]);
+    expect([
+      estado(m).contador(F.naoSolicitada),
+      estado(m, 'C2').contador(F.naoSolicitada),
+    ]).toEqual([3, 2]);
+  });
+});
+
 describe('the run’s requested conta (precoSolicitado)', () => {
   it.each([true, false])(
-    'its sends are `atualizacao` with its permitirBaixar (%s); the other conta’s `reconcile`, false',
+    'its sends are `atualizacao` with its permitirBaixar (%s); the other conta sends nothing (naoSolicitada)',
     async (permitirBaixar) => {
       const m = await mundo({
         contas: [
@@ -801,10 +954,8 @@ describe('the run’s requested conta (precoSolicitado)', () => {
       await rodar(m);
       expect(
         m.fila.enviadas.map((e) => [e.tarefa.contaId, e.tarefa.origem, e.tarefa.baixar]),
-      ).toEqual([
-        ['C1', 'atualizacao', permitirBaixar],
-        ['C2', 'reconcile', false],
-      ]);
+      ).toEqual([['C1', 'atualizacao', permitirBaixar]]);
+      expect(estado(m, 'C2').contador(F.naoSolicitada)).toBe(1);
     },
   );
 
@@ -867,6 +1018,7 @@ describe('failures', () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(3), enviadosPreco: [linha('1002')] })],
       fila,
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(produtosEnviados(m)).toEqual(['p-1001', 'p-1003']);
@@ -879,6 +1031,7 @@ describe('failures', () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(3) })],
       fila: filaPrecoGravadora({ desligado: true }),
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(m.fila.enviadas).toEqual([]);
@@ -893,7 +1046,11 @@ describe('failures', () => {
     const fila = filaPrecoGravadora({
       falhar: (t) => (t.produtoId === 'p-1002' ? falhaDoFunctions('unknown-error') : null),
     });
-    const m = await mundo({ contas: [conta({ candidatos: candidatos(3) })], fila });
+    const m = await mundo({
+      contas: [conta({ candidatos: candidatos(3) })],
+      fila,
+      pedido: PEDIDO_C1,
+    });
     const passos = await rodar(m);
     expect(passos.at(-1)).toMatchObject({ tipo: 'falha' });
     expect(produtosEnviados(m)).toEqual(['p-1001', 'p-1003']);
@@ -908,7 +1065,11 @@ describe('failures', () => {
     const fila = filaPrecoGravadora({
       falhar: (t) => (t.produtoId === 'p-1002' ? falhaDoFunctions('unknown-error') : null),
     });
-    const m = await mundo({ contas: [conta({ candidatos: candidatos(3) })], fila });
+    const m = await mundo({
+      contas: [conta({ candidatos: candidatos(3) })],
+      fila,
+      pedido: PEDIDO_C1,
+    });
     const passos = await rodar(m, { tentativa: TASK_MAX_ATTEMPTS - 1 });
     expect(passos.at(-1)).toEqual({ tipo: 'conta-encerrada' });
     expect(estado(m).contador(F.naoEnfileirados)).toBe(1);
@@ -918,7 +1079,7 @@ describe('failures', () => {
   });
 
   it('the slot’s contention ⇒ `falha` — ⚠️ NEAR-MISS: contained on the last attempt', async () => {
-    const m = await mundo({ contas: [conta({ candidatos: candidatos(2) })] });
+    const m = await mundo({ contas: [conta({ candidatos: candidatos(2) })], pedido: PEDIDO_C1 });
     m.contadoresRun[CONTADOR_FILA_PRECO_INICIADA_LI] = 1;
     const fase = m.fase();
     // Every write of the slot loses to another writer.
@@ -941,7 +1102,7 @@ describe('failures', () => {
   });
 
   it('no producer bound, under `on` ⇒ TypeError BEFORE any slot read or write', async () => {
-    const m = await mundo({ contas: [conta({ candidatos: candidatos(2) })] });
+    const m = await mundo({ contas: [conta({ candidatos: candidatos(2) })], pedido: PEDIDO_C1 });
     m.contadoresRun[CONTADOR_FILA_PRECO_INICIADA_LI] = 1;
     const fase = m.fase({ semProdutor: true });
     expect((await fase.unidade({ idx: 0, contaId: 'C1' })).tipo).toBe('unidade');
@@ -959,6 +1120,7 @@ describe('failures', () => {
   it('a replay after a lost checkpoint re-reserves LATER instants on the advanced slot, yet re-meets every send by NAME: none doubled', async () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(m.fila.enviadas).toHaveLength(150);
@@ -971,6 +1133,7 @@ describe('failures', () => {
       fake: m.fake,
       fila: m.fila,
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
     });
     await rodar(again);
     expect(m.fila.enviadas).toHaveLength(150);

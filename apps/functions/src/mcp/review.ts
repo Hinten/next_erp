@@ -5,9 +5,11 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { PERM } from '@delfrance/auth';
 import { mcpRecords, mlChartOperationCollection } from '@delfrance/data/admin/collections';
 import { docIdSchema, type MlSizeChart } from '@delfrance/schemas';
-import { findChartRow } from '@delfrance/schemas/mercado-livre';
+import { findChartRow, mlUptinPreview } from '@delfrance/schemas/mercado-livre';
 import { authorize, denied, digest, expiry, recent, requireBits, type Principal } from './auth';
 import { marketplaceRemote, marketplaceTools } from './marketplace';
+import { see } from './mlCommon';
+import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
 import { contextTools } from './context';
 import { photoTools, photoMeta, stage, promote, photoBits, thumbnail } from './photos';
@@ -65,6 +67,30 @@ const schema = z.object({
 });
 export type Proposal = z.infer<typeof schema>;
 const queryTools: Record<string, Tool> = {
+  consultar_migracao_uptin: {
+    kind: 'read',
+    description:
+      'Consulte o recibo pelo id da proposta UPtin. Mostra bloqueios e os novos anúncios por variação sem reenviar nem alterar vínculos.',
+    schema: z.strictObject({ id }),
+    permissions: see,
+    async run(ctx, input) {
+      const key = id.parse(input.id);
+      const data = (await ctx.tx.get(ref(ctx.db, key))).data();
+      if (!data || data.uid !== ctx.uid) throw denied();
+      const row = schema.parse(JSON.parse(z.string().parse(data.json)));
+      if (row.tool !== prepareUptin || row.id !== key) throw denied();
+      const result = await uptinReceipt(ctx, row, 'consult');
+      return {
+        preview: {
+          id: key,
+          itemId: mlUptinPreview.parse(row.preview.uptin).itemId,
+          ...result,
+          bloqueios: row.blocked,
+          comentario: row.comment ?? null,
+        },
+      };
+    },
+  },
   consultar_proposta: {
     kind: 'read',
     description: 'Consulte o resultado de uma proposta pelo identificador.',
@@ -153,6 +179,7 @@ function persist(db: Firestore, tx: Transaction, actor: Principal, row: Proposal
 }
 function pending(row: Proposal, rev: number, edit = false) {
   if (
+    (row.tool === prepareUptin && row.send?.consumed === true) ||
     row.revision !== rev ||
     !['review', 'changes', 'draft', ...(edit ? ['conflict'] : [])].includes(row.status)
   )
@@ -461,7 +488,13 @@ export async function review(
     if (command.action === 'sent') {
       if (!row.send || !['sending', 'unconfirmed'].includes(row.status)) throw denied();
       requireBits(bits, PERM.integracao.write);
-      next.status = await receipt(db, tx, row);
+      if (name === prepareUptin) {
+        const { status, situacao, destinos } = await uptinReceipt({ db, tx }, row, 'record');
+        next.status = status;
+        next.preview = { ...row.preview, situacao, destinos };
+        // Keep the browser's explanation separate from the verified journal outcome.
+        next.comment = status === 'applied' ? '' : (command.comment ?? row.comment ?? '');
+      } else next.status = await receipt(db, tx, row);
     } else {
       pending(row, command.revision);
       if (command.decision === 'approve') {

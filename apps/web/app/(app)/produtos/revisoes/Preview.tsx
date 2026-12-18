@@ -373,16 +373,22 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
             : value(evidencias)}
         </Paper>
       )}
-      <Accordion variant="contained">
-        <Accordion.Item value="raw">
-          <Accordion.Control>Todos os dados da proposta</Accordion.Control>
-          <Accordion.Panel>
-            <Text component="pre" size="xs" ff="monospace" style={{ whiteSpace: 'pre-wrap' }}>
-              {JSON.stringify({ entrada: p.input, previa: p.preview }, null, 2)}
-            </Text>
-          </Accordion.Panel>
-        </Accordion.Item>
-      </Accordion>
+      <ProposalData proposal={p} />
     </Stack>
+  );
+}
+
+export function ProposalData({ proposal: p }: { proposal: Proposal }) {
+  return (
+    <Accordion variant="contained">
+      <Accordion.Item value="raw">
+        <Accordion.Control>Todos os dados da proposta</Accordion.Control>
+        <Accordion.Panel>
+          <Text component="pre" size="xs" ff="monospace" style={{ whiteSpace: 'pre-wrap' }}>
+            {JSON.stringify({ entrada: p.input, previa: p.preview }, null, 2)}
+          </Text>
+        </Accordion.Panel>
+      </Accordion.Item>
+    </Accordion>
   );
 }
