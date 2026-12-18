@@ -2,8 +2,9 @@
  * `filaPrecoReconcile.ts` (master plan step 13, PR 13-f3), the conta start's step 2 when its
  * in-transit flags could pass the commit's price share even alone: only the buckets that fit the
  * room the slice reports (`folgaDoTransito`) are deferred (`transitoQueCabePrecoLi`, pure); the
- * other ids in transit get no flag, stay in the list — enqueued under `on` like any row — and are
- * counted `emTransitoNaoAdiados`, and they stay OUT of the mass gate's numerator, as the deferred
+ * other ids in transit get no flag, stay in the list — under `on` counted `naoSolicitada` like any
+ * row of a conta no request names (only a request sends, and the requested conta is never in
+ * transit) — and are counted `emTransitoNaoAdiados`, and they stay OUT of the mass gate's numerator, as the deferred
  * ones do. The near-misses: a room that holds every bucket defers them all, and no room reported
  * at all (unbounded) too. Against `testing/fakeDb.ts`, the REAL producer over a recording queue;
  * invented ids and keys only; the global `fetch` throws.
@@ -180,7 +181,7 @@ async function gruposDe(fake: FakeDb, ids: readonly string[]) {
 
 describe('a lone start whose flags could pass the share: only the buckets that fit are deferred', () => {
   it(
-    '150 in transit, a room for 8 buckets: their 40 ids deferred and flagged, the other 110 enqueued under `on`, counted, and OUT of the gate (110 of 1 000 would trip it)',
+    '150 in transit, a room for 8 buckets: their 40 ids deferred and flagged, the other 110 left under `on` (naoSolicitada, never enqueued), counted, and OUT of the gate (110 of 1 000 would trip it)',
     { timeout: 30_000 },
     async () => {
       const { fake, candidatos } = semear(150);
@@ -199,15 +200,19 @@ describe('a lone start whose flags could pass the share: only the buckets that f
       for (const id of adiados) expect(r.estado.entrada(id)?.t).toBe(true);
       const naoAdiados = candidatos.map((c) => c.i).filter((i) => !adiados.includes(i));
       for (const id of naoAdiados) expect(r.estado.entrada(id)?.t).toBeUndefined();
-      // The gate did not weigh them: no ERROR, nothing blocked, every one enqueued.
+      // The gate did not weigh them: no ERROR, nothing blocked; every one left, none enqueued.
       expect(r.estado.contador(F.bloqueadoDivergencia)).toBe(0);
       expect(r.log.linhas.filter((l) => l.nivel !== 'info')).toEqual([]);
-      expect(r.fila.enviadas.map((x) => x.tarefa.produtoId).sort()).toEqual(
-        naoAdiados.map((i) => `p-${i}`).sort(),
-      );
+      expect(r.estado.contador(F.naoSolicitada)).toBe(naoAdiados.length);
+      expect(r.fila.tentativas).toEqual([]);
       expect(
         r.log.linhas.find((l) => l.msg.endsWith('fila de preço da conta'))?.meta,
-      ).toMatchObject({ emTransito: adiados.length, emTransitoNaoAdiados: 150 - adiados.length });
+      ).toMatchObject({
+        emTransito: adiados.length,
+        emTransitoNaoAdiados: 150 - adiados.length,
+        restantes: naoAdiados.length,
+        bloqueio: 'nao-solicitada',
+      });
     },
   );
 

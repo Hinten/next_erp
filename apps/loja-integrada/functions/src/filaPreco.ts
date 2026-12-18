@@ -133,10 +133,11 @@ async function despachar(
  * three writes in flight per store, each paced by the engine (the worst per store rises to 180
  * calls a minute, `core/ritmo.ts`).
  *
- * Its enqueuers: the price trigger `onPrecoLojaIntegrada` (PR 13-e), the send run ITSELF — its one
- * `deriva` follow-up after a read-back saw a drift — and the reconcile's price queue phase (PR
- * 13-f3: one named `reconcile` or `atualizacao` send per candidate at its reserved `slot-preco`
- * instant; "Atualizar preços", PR 13-g, only starts one such full reconcile run), all through
+ * Its enqueuers — every one an operator's click or its follow-up, since the automatic price trigger
+ * (`onPrecoLojaIntegrada`, PR 13-e) was REMOVED: the send run ITSELF — its one `deriva` follow-up
+ * after a read-back saw a drift — and the reconcile's price queue phase (PR 13-f3: one named
+ * `atualizacao` send per candidate of the conta an "Atualizar preços" request names, at its reserved
+ * `slot-preco` instant; the route, PR 13-g, only starts one such full reconcile run), all through
  * `./agendadorPreco`, under the functions runtime SA; and the manual price push `POST
  * …/enviar-precos` (PR 13-g: one named `manual` send per linked child, unslotted) under the App
  * Hosting runtime SA — an identity the one codebase-wide `TASKS_INVOKER_SA` list must name.

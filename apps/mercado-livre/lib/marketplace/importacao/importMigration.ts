@@ -5,6 +5,7 @@ import type {
   Transaction,
 } from 'firebase-admin/firestore';
 import { sha256Hex } from '@delfrance/data/admin';
+import { mlUptinPreview, type MlUptinPreview } from '@delfrance/schemas/mercado-livre';
 import {
   migracaoUptinMercadoLivreCollection as operations,
   produtoCollection,
@@ -30,6 +31,12 @@ import {
   type MlItem,
 } from '@delfrance/integrations-mercado-livre';
 import { randomUUID } from 'node:crypto';
+import {
+  recordUptinRelease,
+  verifyUptinApproval,
+  UptinApprovalError,
+  type UptinApproval,
+} from './mcpUptin';
 
 import { naoDocId, refMatchesIntegracao } from '../core/linkRefs';
 import { consultarModeracoes } from '../anuncios/moderacoes';
@@ -82,6 +89,7 @@ export interface UptinMigrationDeps {
   >;
   integracaoId: string;
   sellerUserId: number | null;
+  approval?: UptinApproval;
 }
 
 export interface UptinSourceLink {
@@ -172,6 +180,7 @@ async function verifyProducts(
   ) {
     throw recusar({ codigo: 'produtos-mudaram' });
   }
+  return products.slice(1);
 }
 
 async function verifyUniqueSource(
@@ -180,11 +189,12 @@ async function verifyUniqueSource(
   integracaoId: string,
   itemId: string,
   path: string,
+  bounded = false,
 ) {
-  const matches = await tx.get(
-    produtoMercadoLivreLinkCollection.groupQuery(db).where('id', '==', itemId),
-  );
+  const query = produtoMercadoLivreLinkCollection.groupQuery(db).where('id', '==', itemId);
+  const matches = await tx.get(bounded ? query.limit(11) : query);
   if (
+    (bounded && matches.docs.length > 10) ||
     fonteDuplicada(
       matches.docs.map((doc) => ({ path: doc.ref.path, contaOuterRef: doc.data().contaOuterRef })),
       path,
@@ -195,9 +205,172 @@ async function verifyUniqueSource(
   }
 }
 
-function verifySeller(deps: UptinMigrationDeps, itemId: string, item: MlItem) {
+function verifySeller(
+  deps: Pick<UptinMigrationDeps, 'sellerUserId'>,
+  itemId: string,
+  item: MlItem,
+) {
   if (!vendedorConfere(item, itemId, deps.sellerUserId)) {
     throw recusar({ codigo: 'vendedor-diferente' });
+  }
+}
+
+async function requireEligible(api: Pick<MercadoLivreApi, 'validateUptin'>, item: MlItem) {
+  if (
+    !UPTIN_ITEM_ID.test(item.id) ||
+    item.family_name != null ||
+    item.status === 'closed' ||
+    !item.variations?.length
+  )
+    throw new UptinError('A migração exige um anúncio legado publicado com variações.');
+  const eligibility = await api.validateUptin(item.id);
+  if (!eligibility.is_valid) {
+    const causes = eligibility.cause
+      ?.slice(0, 10)
+      .map((cause) => cause.message.slice(0, 300))
+      .join(' ');
+    throw new UptinError(
+      `Anúncio inelegível para migração UPtin.${causes ? ` ${causes}` : ''}`,
+      422,
+    );
+  }
+}
+
+type PreviewDeps = {
+  db: Firestore;
+  integracaoId: string;
+  sellerUserId: number;
+  api: Pick<MercadoLivreApi, 'getItem' | 'validateUptin'>;
+};
+
+/** Rebuilt from transactional reads on diagnosis, claim and immediately before dispatch.
+ * Never choose a child by SKU, which need not be unique. */
+async function reviewedMapping(
+  tx: Transaction,
+  db: Firestore,
+  integracaoId: string,
+  item: MlItem,
+  target: UptinSourceLink,
+  source: Record<string, unknown>,
+) {
+  if (
+    source.status === 'closed' ||
+    !item.status ||
+    !item.seller_id ||
+    !item.variations?.length ||
+    item.variations.length > 100
+  )
+    throw new UptinError('Confira o estado e as variações da origem (máximo de 100).');
+  const path = sourceRef(db, target).path;
+  await verifyUniqueSource(tx, db, integracaoId, item.id, path, true);
+  const links = await tx.get(sourceVariations(db, path).limit(101));
+  const variations = exactMapping(item, links.docs, integracaoId);
+  if (links.docs.length !== variations.length)
+    throw new UptinError('Há vínculos adicionais de variação na origem. Revise o anúncio.');
+  const products = await verifyProducts(tx, db, target.produtoId, variations);
+  const variacoes = variations
+    .map((row, index) => {
+      const sku: unknown = products[index]?.data()?.sku;
+      return { ...row, sku: typeof sku === 'string' ? sku : null };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const binding = {
+    integracaoId,
+    produtoId: target.produtoId,
+    linkDocId: target.linkDocId,
+    itemId: item.id,
+    sellerId: item.seller_id,
+    status: item.status,
+    variacoes,
+  };
+  const versao = sha256Hex(
+    JSON.stringify({
+      ...binding,
+      estado: source.estado ?? null,
+      titulo: source.title ?? null,
+      categoria: source.category_id ?? null,
+      statusERP: source.status ?? null,
+      title: item.title ?? null,
+      category: item.category_id ?? null,
+      price: item.price ?? null,
+      subStatus: [...(item.sub_status ?? [])].sort(),
+      variants: item.variations
+        .map((v) => ({
+          id: variationId(v.id)!,
+          sku: v.seller_custom_field ?? null,
+          price: v.price ?? null,
+          up: v.user_product_id ?? null,
+          attributes: v.attribute_combinations?.map((a) => [a.id, a.value_id, a.value_name]) ?? [],
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    }),
+  );
+  return mlUptinPreview.parse({ ...binding, estado: 'elegivel', bloqueios: [], versao });
+}
+
+/** The MCP reader cannot submit or reconcile a migration. Only two ML GETs
+ * are available and the Firestore transaction is explicitly read-only. */
+export async function readUptinPreview(
+  deps: PreviewDeps,
+  itemId: string,
+  target: UptinSourceLink,
+  observed?: MlItem,
+): Promise<MlUptinPreview> {
+  const { db, api, integracaoId, sellerUserId } = deps;
+  const ref = sourceRef(db, target);
+  let status: string | null = null;
+  function blocked(message: string, estado: MlUptinPreview['estado'] = 'bloqueado') {
+    const result = {
+      integracaoId,
+      produtoId: target.produtoId,
+      linkDocId: target.linkDocId,
+      itemId,
+      sellerId: sellerUserId,
+      estado,
+      status,
+      variacoes: [],
+      bloqueios: [message],
+    };
+    return mlUptinPreview.parse({ ...result, versao: sha256Hex(JSON.stringify(result)) });
+  }
+  try {
+    const item = observed ?? (await api.getItem(itemId));
+    verifySeller(deps, itemId, item);
+    status = item.status ?? null;
+    const preview = await db.runTransaction(
+      async (tx) => {
+        const [source, op] = await tx.getAll(ref, operationRef(deps, itemId));
+        const raw = source?.data();
+        const claim = op?.exists ? operations.parse(op.data()) : null;
+        if (
+          claim &&
+          (claim.sellerUserId !== sellerUserId ||
+            claim.produtoId !== target.produtoId ||
+            claim.linkDocId !== target.linkDocId)
+        )
+          return blocked('A migração pertence a outro vínculo. Revise a origem no ERP.');
+        if (claim?.completed)
+          return blocked('A migração deste anúncio já foi concluída.', 'concluida');
+        if (!raw || !ownedLegacy(raw, integracaoId, itemId))
+          return blocked('O vínculo do anúncio mudou. Atualize a página.');
+        if (item.tags?.some((tag) => tag === UPTIN_SOURCE_TAG || tag === UPTIN_PENDING_TAG))
+          return blocked(
+            'O Mercado Livre já iniciou a migração. Verifique o andamento no ERP.',
+            'pendente',
+          );
+        if (claim || raw.estado === waiting)
+          return blocked('Já existe uma migração pendente para este anúncio.', 'pendente');
+        return reviewedMapping(tx, db, integracaoId, item, target, raw);
+      },
+      { readOnly: true },
+    );
+    if (preview.estado === 'elegivel') await requireEligible(api, item);
+    return preview;
+  } catch (err) {
+    if (err instanceof UptinError) return blocked(err.message);
+    if (err instanceof MercadoLivreHttpError && [400, 403, 404, 422].includes(err.status))
+      return blocked('O Mercado Livre não confirmou a elegibilidade deste anúncio.');
+    throw err;
   }
 }
 
@@ -221,6 +394,7 @@ async function releaseClaim(
       (onlyBeforeDispatch && claim.dispatching)
     )
       return false;
+    await recordUptinRelease(deps.db, tx, attempt, deps.integracaoId, itemId);
     const raw = source?.data();
     if (ownedLegacy(raw, deps.integracaoId, itemId) && raw?.estado === waiting) {
       tx.update(ref, {
@@ -251,36 +425,25 @@ export async function startUptinMigration(
   target: UptinSourceLink,
   armCheck: (attempt: string) => Promise<void>,
 ): Promise<UptinOutcome> {
-  const { db, api, integracaoId, sellerUserId } = deps;
+  const { db, api, integracaoId, sellerUserId, approval } = deps;
   const ref = sourceRef(db, target);
   const opRef = operationRef(deps, itemId);
   const source = (await ref.get()).data();
   if (!ownedLegacy(source, integracaoId, itemId))
     throw new UptinError('O vínculo do anúncio mudou. Atualize a página.');
-  if (source?.estado === waiting) return 'pendente';
+  if (source?.estado === waiting) {
+    if (approval) throw new UptinApprovalError();
+    return 'pendente';
+  }
   const item = await api.getItem(itemId);
   verifySeller(deps, itemId, item);
   if (item.tags?.includes(UPTIN_SOURCE_TAG) || item.tags?.includes(UPTIN_PENDING_TAG)) {
+    if (approval) throw new UptinApprovalError();
     return handleUptinMigration(deps, itemId, target, item);
   }
-  if (
-    !UPTIN_ITEM_ID.test(itemId) ||
-    item.family_name != null ||
-    item.status === 'closed' ||
-    !item.variations?.length
-  ) {
-    throw new UptinError('A migração exige um anúncio legado publicado com variações.');
-  }
-  const eligibility = await api.validateUptin(itemId);
-  if (!eligibility.is_valid) {
-    const causes = eligibility.cause?.map((cause) => cause.message).join(' ');
-    throw new UptinError(
-      `Anúncio inelegível para migração UPtin.${causes ? ` ${causes}` : ''}`,
-      422,
-    );
-  }
+  await requireEligible(api, item);
 
-  const attempt = randomUUID();
+  const attempt = approval?.id ?? randomUUID();
   const claimedAt = Date.now();
   const claimed = await db.runTransaction(async (tx) => {
     const [op, current] = await tx.getAll(opRef, ref);
@@ -296,10 +459,21 @@ export async function startUptinMigration(
     if (!ownedLegacy(raw, integracaoId, itemId))
       throw new UptinError('O vínculo do anúncio mudou. Atualize a página.');
     if (raw?.estado === waiting) return false;
-    await verifyUniqueSource(tx, db, integracaoId, itemId, ref.path);
-    const links = await tx.get(sourceVariations(db, ref.path));
-    const variations = exactMapping(item, links.docs, integracaoId);
-    await verifyProducts(tx, db, target.produtoId, variations);
+    let variations: Variation[];
+    if (approval) {
+      const preview = await reviewedMapping(tx, db, integracaoId, item, target, raw!);
+      await verifyUptinApproval(db, tx, approval, preview, 'claim');
+      variations = preview.variacoes.map(({ id, produtoId, linkDocId }) => ({
+        id,
+        produtoId,
+        linkDocId,
+      }));
+    } else {
+      await verifyUniqueSource(tx, db, integracaoId, itemId, ref.path);
+      const links = await tx.get(sourceVariations(db, ref.path));
+      variations = exactMapping(item, links.docs, integracaoId);
+      await verifyProducts(tx, db, target.produtoId, variations);
+    }
     tx.create(
       opRef,
       operations.parse({
@@ -315,7 +489,10 @@ export async function startUptinMigration(
     tx.update(ref, { estado: waiting, ultimaModificacao: Date.now() });
     return true;
   });
-  if (!claimed) return 'pendente';
+  if (!claimed) {
+    if (approval) throw new UptinApprovalError();
+    return 'pendente';
+  }
 
   // If the backstop cannot be armed, the POST has yet to leave this process.
   let armed = false;
@@ -326,23 +503,53 @@ export async function startUptinMigration(
     if (!armed) await releaseClaim(deps, target, itemId, attempt, true);
   }
   // Start the grace period at dispatch, even if arming recovery took a while.
-  const dispatch = await db.runTransaction(async (tx) => {
-    const [op, current] = await tx.getAll(opRef, ref);
-    const raw = current?.data();
-    if (!op?.exists || !ownedLegacy(raw, integracaoId, itemId) || raw?.estado !== waiting)
-      return false;
-    const claim = operations.parse(op.data());
-    if (
-      claim.completed ||
-      claim.attempt !== attempt ||
-      claim.dispatching ||
-      claim.providerConfirmed
-    )
-      return false;
-    tx.update(opRef, { dispatching: true, dispatchedAt: Date.now() });
-    return true;
-  });
-  if (!dispatch) return 'pendente';
+  let dispatch = false;
+  try {
+    const beforeDispatch = approval ? await api.getItem(itemId) : item;
+    if (approval) {
+      verifySeller(deps, itemId, beforeDispatch);
+      if (
+        beforeDispatch.family_name != null ||
+        beforeDispatch.tags?.some((tag) => tag === UPTIN_SOURCE_TAG || tag === UPTIN_PENDING_TAG)
+      )
+        throw new UptinApprovalError();
+    }
+    dispatch = await db.runTransaction(async (tx) => {
+      const [op, current] = await tx.getAll(opRef, ref);
+      const raw = current?.data();
+      if (!op?.exists || !ownedLegacy(raw, integracaoId, itemId) || raw?.estado !== waiting)
+        return false;
+      const claim = operations.parse(op.data());
+      if (
+        claim.completed ||
+        claim.attempt !== attempt ||
+        claim.dispatching ||
+        claim.providerConfirmed
+      )
+        return false;
+      if (approval) {
+        if (
+          claim.produtoId !== target.produtoId ||
+          claim.linkDocId !== target.linkDocId ||
+          claim.sellerUserId !== sellerUserId
+        )
+          throw new UptinApprovalError();
+        const preview = await reviewedMapping(tx, db, integracaoId, beforeDispatch, target, {
+          ...raw,
+          estado: claim.previousState,
+        });
+        await verifyUptinApproval(db, tx, approval, preview, 'dispatch');
+      }
+      tx.update(opRef, { dispatching: true, dispatchedAt: Date.now() });
+      return true;
+    });
+  } finally {
+    if (!dispatch && approval) await releaseClaim(deps, target, itemId, attempt, true);
+  }
+  if (!dispatch) {
+    if (approval) throw new UptinApprovalError();
+    return 'pendente';
+  }
   try {
     await api.startUptin(itemId);
   } catch (err) {
@@ -352,7 +559,25 @@ export async function startUptinMigration(
     ) {
       // An external start can win between validation and the POST. Keep the
       // claim on ambiguous conflicts and consult the provider before releasing.
-      if (!(err instanceof MercadoLivreReauthRequiredError)) {
+      if (approval && !(err instanceof MercadoLivreReauthRequiredError)) {
+        // A refusal may race a start made outside the ERP. Only the normal
+        // notification path may reconcile it; this authorization is for start only.
+        const fresh = await api.getItem(itemId);
+        verifySeller(deps, itemId, fresh);
+        if (
+          !fresh.status ||
+          fresh.status === 'closed' ||
+          fresh.tags?.some((tag) => tag === UPTIN_SOURCE_TAG || tag === UPTIN_PENDING_TAG)
+        )
+          return 'pendente';
+        try {
+          await api.getMigrationLiveListing(itemId);
+          return 'pendente';
+        } catch (reportError) {
+          if (!(reportError instanceof MercadoLivreHttpError && reportError.status === 404))
+            throw reportError;
+        }
+      } else if (!(err instanceof MercadoLivreReauthRequiredError)) {
         const result = await handleUptinMigration(deps, itemId, target);
         if (result !== 'incerta' && result !== 'liberada') return result;
       }
@@ -709,15 +934,16 @@ export async function handleUptinMigration(
     tx.delete(ref);
     tx.set(
       opRef,
-      operations.parse(
-        montarReciboUptinConcluido({
+      operations.parse({
+        ...montarReciboUptinConcluido({
           produtoId: target.produtoId,
           linkDocId: target.linkDocId,
           sellerUserId,
           claim,
           now,
         }),
-      ),
+        destinos: [...replacements].map(([id, itemId]) => ({ id, itemId })),
+      }),
     );
   });
   return 'concluida';

@@ -95,11 +95,12 @@ export async function initialPrices(
   return { precos: lists.length ? precos : null, detalhes };
 }
 
-// A Loja Integrada price event authorizes decreases even when the ERP price went UP.
-// The remote actual may exceed the new target. gatilhoPreco.ts uses an account map
-// cached for 15 minutes and inspects the parent's anchor OR a propagation echo on a
-// separately anchored child. A fresh normal/promotional list check alone cannot rule
-// out a queued decrease. Hold even links not reflected in an anchor yet.
+// Loja Integrada-linked produtos are held, conservatively. This guard was written for the
+// automatic price trigger (`gatilhoPreco.ts`), whose event could queue a decrease even when
+// the ERP price went UP. That trigger was REMOVED (a Loja Integrada price now goes out only
+// through an operator's click), but an operator's "Enviar preços" with the lowering box ticked
+// still may lower, so the hold stays until someone decides to relax it. Hold even links not
+// reflected in an anchor yet.
 async function riskyAccounts(ctx: ToolContext, families: Family[]) {
   const ids = [
     ...new Set(

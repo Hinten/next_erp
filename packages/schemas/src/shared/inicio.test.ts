@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ESTADO_PEDIDO } from '../pedido/collection/pedido';
+import { ESTADO_PEDIDO, pedidoSchema } from '../pedido/collection/pedido';
 import { ESTADO_FRETE } from './frete';
 import { INTEGRACAO_TIPO } from '../integracao';
 import {
@@ -15,12 +15,31 @@ import {
   inicioDespachoPredicado,
   inicioDespachoHref,
   inicioVendasPredicado,
+  vendedorPedidoPredicado,
+  vendedoresPedidoSchema,
   parseInicioDespacho,
   vendasInicioResultado,
   mapQueryPredicate,
   type QueryPredicate,
   type DespachoMetrica,
 } from './inicio';
+
+it('matches the two seller paths without changing the stored value or including other users', () => {
+  const field = pedidoSchema.shape.vendedorPedidoOuterRef;
+  const predicate = vendedorPedidoPredicado('abc');
+  for (const path of ['usuarios/abc', 'documents/usuarios/abc']) {
+    expect(field.parse(path)).toBe(path);
+    expect(matches(predicate, { vendedorPedidoOuterRef: path })).toBe(true);
+  }
+  for (const path of [null, 'usuarios/abcd', 'documents/usuarios/ABC', 'clientes/abc']) {
+    expect(matches(predicate, { vendedorPedidoOuterRef: path })).toBe(false);
+  }
+  expect(field.safeParse('clientes/abc').success).toBe(false);
+  expect(field.safeParse('usuarios/abc/more').success).toBe(false);
+  expect(
+    vendedoresPedidoSchema.safeParse([{ uid: 'abc', nome: 'Ana', email: 'private' }]).success,
+  ).toBe(false);
+});
 
 function matches(predicate: QueryPredicate, row: Record<string, unknown>): boolean {
   return mapQueryPredicate<boolean>(predicate, {

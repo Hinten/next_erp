@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -25,7 +26,7 @@ export default function OperacaoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.fiscal.write);
-  const { allowed: canDelete } = usePermission(PERM.fiscal.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
 
   const fields = useMemo<Record<string, FieldConfig>>(
@@ -44,6 +45,7 @@ export default function OperacaoPage() {
   // cascade — it sweeps `regras` server-side (#354). This only deletes the
   // parent doc.
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(operacaoCollection.docRef(db, {}, id));
     router.replace('/operacoes');
   }

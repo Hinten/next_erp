@@ -45,10 +45,13 @@ local work is the unit tests, then staging.
   `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1` (live since 2026-12-17), a bad or absent
   one is a 401; the real anchor is still the handler's payment refetch. Validates +
   enqueues onto the `processMercadoPagoNotification` Cloud Tasks queue and acks 200
-  fast (no Firestore write on the happy path). The logic is
-  `lib/payments/receptorWebhook.ts` (+ `receberWebhookMercadoPago`). History: it lives
-  on plain Cloud Run because App Hosting's edge strips inbound `x-request-id*` — the
-  header MP signs — so the old App Hosting route could never verify (proven 2026-12-16).
+  fast (no Firestore write on the happy path). The logic is `receberWebhookMercadoPago`
+  in `lib/payments/receptorWebhook.ts`. An unsigned legacy **feed** body
+  (`{ resource, topic }`, no `data`) is classified by `formatoNotificacao` BEFORE the
+  signature verdict and acked 200 without enqueueing, even under enforcement, with one
+  id-free `[mercado-pago/webhook] feed` log line (#2574). History: it lives on plain
+  Cloud Run because App Hosting's edge strips inbound `x-request-id*` — the header MP
+  signs — so the old App Hosting route could never verify (proven 2026-12-16).
 - `lib/payments/mercadoPago.ts` — resolves a `metodo_pgto` account into a context
   (the consent URL, a refresh-on-expiry `resolveAccessToken`, and `exchangeAndPersist`).
 - `lib/payments/credentialStore.ts` — the single-token store over the admin-only

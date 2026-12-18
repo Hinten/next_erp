@@ -30,7 +30,7 @@
  * {@link indiceAtivoDaCategoria}. There is no local "first entry of the
  * category" loop here or in the modal, and none may be added.
  */
-import { DELETE_MARK, stripMarkedForDeletion } from '@delfrance/ui';
+import { DELETE_MARK, DRAFT_ROW, draftEditorRow, stripMarkedForDeletion } from '@delfrance/ui';
 import {
   ESTADO_LISTA_SHOPEE,
   indiceDaEntradaShopee,
@@ -221,6 +221,7 @@ export function adicionarOuSubstituir(
   integracaoId: string,
   nova: EntradaTabelaShopee,
   alvo: { readonly tipo: 'adicionar' } | { readonly tipo: 'trocar'; readonly indice: number },
+  markNew: (row: EntradaTabelaShopee) => EntradaTabelaShopee = (row) => row,
 ): Record<string, unknown> {
   const { leitura, lista } = lerConta(mapa, integracaoId);
   const entrada = copiaDaEntrada(nova);
@@ -230,7 +231,8 @@ export function adicionarOuSubstituir(
       return inalterado(mapa);
     }
     // `sem-lista`: no map, no key, or a per-key `null`.
-    return ehObjeto(mapa) ? comLista(mapa, integracaoId, [entrada]) : { [integracaoId]: [entrada] };
+    const novaLista = [markNew(entrada)];
+    return ehObjeto(mapa) ? comLista(mapa, integracaoId, novaLista) : { [integracaoId]: novaLista };
   }
   // `lista` ⇒ `mapa` is a plain object (lerConta).
   const base = mapa as Record<string, unknown>;
@@ -238,8 +240,12 @@ export function adicionarOuSubstituir(
   if (alvo.tipo === 'adicionar') {
     const alvoIndice = indiceAtivoDaCategoria(linhasSemPapel(leitura, lista), entrada.categoryId);
     const proxima = lista.slice();
-    if (alvoIndice === -1) proxima.push(entrada);
-    else proxima[alvoIndice] = entrada;
+    if (alvoIndice === -1) proxima.push(markNew(entrada));
+    else {
+      const anterior = proxima[alvoIndice];
+      proxima[alvoIndice] =
+        ehObjeto(anterior) && anterior[DRAFT_ROW] ? draftEditorRow(entrada) : entrada;
+    }
     return comLista(base, integracaoId, proxima);
   }
 
@@ -247,7 +253,9 @@ export function adicionarOuSubstituir(
     return inalterado(mapa);
   }
   const proxima = lista.slice();
-  proxima[alvo.indice] = entrada;
+  const anterior = lista[alvo.indice];
+  proxima[alvo.indice] =
+    ehObjeto(anterior) && anterior[DRAFT_ROW] ? draftEditorRow(entrada) : entrada;
   return comLista(base, integracaoId, proxima);
 }
 
