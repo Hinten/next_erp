@@ -2968,33 +2968,41 @@ paste, send or commit any file of it; keep it outside every checkout.
 
 One line per request: its number, the API path (with `[devolução #n]` or
 `[métrica <id> · página <n>]`), the HTTP status, Shopee's envelope `error` code
-and the file — `SALVO` or `NÃO salvo — a gravação falhou (<código>)`. When the
-client refused a body, an indented `↳ o cliente recusou:` line says how: a
-`ShopeeSchemaError` with the field PATHS that did not match the schema (that is
-a finding — exactly what this capture is for), or the class and code.
+and the file — `SALVO` or `NÃO salvo — a gravação falhou (<código>)`. On a
+return line, `error=(vazio: "-")` (or `" "`) is Shopee's own "no error" spelling
+for that endpoint family, not an anomaly. When the client refused a body, an
+indented `↳ o cliente recusou:` line says how: a `ShopeeSchemaError` with the
+field PATHS that did not match the schema (that is a finding — exactly what this
+capture is for), or the class and code. A refusal of the token, the signature or
+the IP adds `capturar:pedido`'s `🛑 PARE` lines under it, and the run then ends
+`🛑 PARE — captura RECUSADA (código 1)` instead of `✅ captura completa`.
 
 Then the verdict: `tarifas.veredito`, `tarifas.totalCentavos` (Σ of the fee
 items, as the core stores it), `tarifas.estornadas`, `reputacao.veredito`, the
 motivos, `reputacao.detalhes` (which metric listed the order), how many returns
 were read, `motivoIndisponivel`, and whether `veredito.json` was saved.
 
-| you see                                                         | do                                                                                                                                                 |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `⚠️ account_health: sem permissão`                              | the live app may not read the shop's metrics. **Check** (change nothing) whether the app has the Account Health permission in the Console; tell us |
-| `⚠️ payment/returns: sem permissão`                             | the same for the escrow or the return reads                                                                                                        |
-| `🛑` / `PARE` — `error_auth`, a dead authorisation              | the token expired or is wrong: **stop, never renew it**; send us only the report                                                                   |
-| `error_sign`, `source_ip_undeclared`, an HTTP 4xx in every line | §19.1's stop conditions apply as they are                                                                                                          |
-| `sem resposta — nada salvo`                                     | a network failure: run once more with a new `--nome`                                                                                               |
-| `NÃO salvo — a gravação falhou`, `sobrou o arquivo parcial`     | the disk refused a file: fix that, delete the partial (it holds real data), run again with a new `--nome`                                          |
+| you see                                                           | do                                                                                                                                                 |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `⚠️ account_health: sem permissão`                                | the live app may not read the shop's metrics. **Check** (change nothing) whether the app has the Account Health permission in the Console; tell us |
+| `⚠️ payment/returns: sem permissão`                               | the same for the escrow or the return reads                                                                                                        |
+| `🛑` / `PARE` — `error_auth`, a dead authorisation                | the token expired or is wrong: **stop, never renew it**; send us only the report                                                                   |
+| `🛑 PARE` — `error_sign`, `source_ip_undeclared`, a bare HTTP 4xx | §19.1's stop conditions apply as they are                                                                                                          |
+| `sem resposta — nada salvo`                                       | a network failure: run once more with a new `--nome`                                                                                               |
+| `NÃO salvo — a gravação falhou`, `sobrou o arquivo parcial`       | the disk refused a file: fix that, delete the partial (it holds real data), run again with a new `--nome`                                          |
 
 A permission refusal on `account_health` is DATA, not a failure: its body is saved
 (`.403.json` or whatever status Shopee sent), the verdict says
-`sem-permissao-metricas`, and the exit code stays `0`.
+`sem-permissao-metricas`, and the exit code stays `0`. The same holds for a
+permission refusal in a Shopee envelope on any of the four paths
+(`error_permission` and the codes the reader files as a missing permission):
+unlike `capturar:pedido`, this capture does not `🛑 PARE` on them — recording them
+is its job.
 
-| code | when                                                                                                       |
-| ---- | ---------------------------------------------------------------------------------------------------------- |
-| `0`  | the verdict was built and every response that arrived is on disk (Shopee error envelopes included)         |
-| `1`  | a bad command line, a refused path or credential, a request with no response, a failed write, or any throw |
+| code | when                                                                                                                                                   |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | the verdict was built and every response that arrived is on disk (Shopee error envelopes included)                                                     |
+| `1`  | a bad command line, a refused path or credential, a request with no response, a failed write, a `🛑 PARE` refusal (token, signature, IP), or any throw |
 
 ### 20.4 What to send back
 

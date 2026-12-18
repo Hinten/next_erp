@@ -71,6 +71,7 @@ import {
   SHOPEE_GET_METRIC_SOURCE_DETAIL_PATH,
   SHOPEE_GET_ORDER_DETAIL_PATH,
   SHOPEE_GET_RETURN_DETAIL_PATH,
+  SHOPEE_RETURNS_ERROR_ALIASES,
   ShopeeApiError,
   ShopeeError,
   ShopeeHttpError,
@@ -82,6 +83,7 @@ import {
   CANAL_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   ehReturnSnShopee,
+  somaCentavosAuditoria,
   type ResultadoConferenciaAuditoria,
 } from '@delfrance/schemas';
 
@@ -99,6 +101,7 @@ import {
   criarFetchEspelho,
   criarFetchGuardado,
   descreverErroCaptura,
+  ehErroDeParada,
   urlDaRequisicao,
   valorDe,
   type DepsDaPasta,
@@ -107,8 +110,10 @@ import {
 } from '../pedidos/capturarPedidoCli';
 import { codigoSeguro } from '../nfe/redacaoNfe';
 import { exigirForaDeCheckout } from '../pedidos/reproduzirPedidoCli';
+import { FALHA_LEITURA_AUDITORIA } from './auditoria';
 import {
   MAX_DEVOLUCOES_POR_AUDITORIA,
+  classificarFalhaAuditoria,
   criarCacheMetricasShopee,
   criarLeitorAuditoriaShopee,
   type ClienteAuditoriaShopee,
@@ -703,6 +708,30 @@ function rotuloDe(d: Discriminador): string {
   }
 }
 
+/**
+ * Whether the client's refusal of one response means STOP — the token, the
+ * signature or the IP — rather than data. `capturar:pedido`'s own decision
+ * ({@link ehErroDeParada}, the table behind its `🛑 PARE` line), minus the
+ * refusals the READER files as a missing permission
+ * ({@link classificarFalhaAuditoria}): those come in an envelope, are what this
+ * capture exists to record (`account_health` above all), and the verdict
+ * already reports them. A 4xx with NO envelope still stops, although the reader
+ * reads a bare 401/403 as permission: an envelope-less refusal is the edge's
+ * IP allow-list, not the app's permission.
+ */
+export function ehParadaDaAuditoria(err: ShopeeError): boolean {
+  if (!ehErroDeParada(err)) return false;
+  return !(
+    err instanceof ShopeeApiError &&
+    classificarFalhaAuditoria(err) === FALHA_LEITURA_AUDITORIA.permissao
+  );
+}
+
+/** The `v2.returns.*` family's own "no error" spellings — the package's list, never a body value. */
+function aliasesVaziosDe(path: string): readonly string[] {
+  return path === SHOPEE_GET_RETURN_DETAIL_PATH ? SHOPEE_RETURNS_ERROR_ALIASES : [];
+}
+
 function linhasDaChamada(c: ChamadaDaAuditoria): string[] {
   const r = c.requisicao;
   const cabeca = `  ${String(r.seq).padStart(3, '0')} · ${r.path}${rotuloDe(r.discriminador)}`;
@@ -717,26 +746,31 @@ function linhasDaChamada(c: ChamadaDaAuditoria): string[] {
         ? `${c.arquivo ?? '?'} SALVO`
         : `${c.arquivo ?? '?'} NÃO salvo — a gravação falhou (${g?.codigo ?? '?'})`;
     linhas.push(
-      `${cabeca} · HTTP ${String(r.resposta.status)} · error=${codigoDoEnvelope(r.resposta.texto)} · ${arquivo}`,
+      `${cabeca} · HTTP ${String(r.resposta.status)} · ` +
+        `error=${codigoDoEnvelope(r.resposta.texto, aliasesVaziosDe(r.path))} · ${arquivo}`,
     );
     if (g?.parcialRestante != null) {
       linhas.push(
         `      ⚠️ sobrou o arquivo parcial ${g.parcialRestante} — tem dados reais: apague-o.`,
       );
     }
-    if (c.erro !== null) linhas.push(`      ↳ o cliente recusou: ${resumoDoErro(c.erro)}`);
+    if (c.erro !== null) {
+      linhas.push(`      ↳ o cliente recusou: ${resumoDoErro(c.erro)}`);
+      // The token, the signature or the IP: capturar:pedido's own STOP lines.
+      if (ehParadaDaAuditoria(c.erro)) {
+        linhas.push(...descreverErroCaptura(c.erro).map((l) => `      ${l}`));
+      }
+    }
   }
   return linhas;
 }
 
-/** Σ `valorCentavos` — integers, the total the core stores (`aplicarConferenciaAuditoria`). */
-function somaCentavos(itens: readonly { readonly valorCentavos: number }[]): number {
-  return itens.reduce((acc, item) => acc + item.valorCentavos, 0);
-}
-
 export interface SaidaDaCapturaAuditoria {
   readonly linhas: readonly string[];
-  /** `0` when the verdict was built and every response that arrived is on disk. */
+  /**
+   * `0` when the verdict was built, every response that arrived is on disk and
+   * no response was a STOP refusal ({@link ehParadaDaAuditoria}).
+   */
   readonly codigo: 0 | 1;
 }
 
@@ -775,8 +809,8 @@ export function montarSaidaDaCapturaAuditoria(
     const detalhes = v.reputacao.detalhes.map((d) => token(d.codigo));
     linhas.push(
       `  tarifas.veredito ........ ${token(v.tarifas.veredito)}`,
-      `  tarifas.totalCentavos ... ${String(somaCentavos(v.tarifas.itens))} (Σ de ${String(v.tarifas.itens.length)} item(ns), como o core grava)`,
-      `  tarifas.estornadas ...... ${String(somaCentavos(v.tarifas.estornadas))} (Σ de ${String(v.tarifas.estornadas.length)} item(ns))`,
+      `  tarifas.totalCentavos ... ${String(somaCentavosAuditoria(v.tarifas.itens))} (Σ de ${String(v.tarifas.itens.length)} item(ns), como o core grava)`,
+      `  tarifas.estornadas ...... ${String(somaCentavosAuditoria(v.tarifas.estornadas))} (Σ de ${String(v.tarifas.estornadas.length)} item(ns))`,
       `  tarifas.motivo .......... ${token(v.tarifas.motivo)}`,
       `  reputacao.veredito ...... ${token(v.reputacao.veredito)}`,
       `  reputacao.motivo ........ ${token(v.reputacao.motivo)}`,
@@ -806,21 +840,27 @@ export function montarSaidaDaCapturaAuditoria(
         '     Confira a permissão no Console (sem mudar nada) e mande este relatório.',
       );
     }
-    if (v.motivoIndisponivel === MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada) {
-      const primeiro = r.chamadas.find((c) => c.erro !== null)?.erro ?? null;
-      linhas.push('', '  🛑 a autorização da loja não serviu para esta leitura.');
-      if (primeiro !== null) linhas.push(...descreverErroCaptura(primeiro).map((l) => `  ${l}`));
-    }
   }
 
   const semResposta = r.chamadas.filter((c) => c.requisicao.resposta === null).length;
   const naoSalvas = r.chamadas.filter(
     (c) => c.requisicao.resposta !== null && c.gravacao?.salvo !== true,
   ).length;
-  const completa = v !== null && r.veredito?.salvo === true && semResposta + naoSalvas === 0;
+  const paradas = r.chamadas.filter((c) => c.erro !== null && ehParadaDaAuditoria(c.erro));
+  const completa =
+    v !== null && r.veredito?.salvo === true && semResposta + naoSalvas + paradas.length === 0;
 
   linhas.push('', '## Resultado');
-  if (completa) {
+  const primeira = paradas[0]?.erro ?? null;
+  if (primeira !== null) {
+    // The bodies are on disk, but they are refusals of the token, the signature
+    // or the IP — never "complete", and never a verdict to compare against.
+    linhas.push(
+      `  🛑 PARE — captura RECUSADA (código 1): ${String(paradas.length)} de ` +
+        `${String(r.chamadas.length)} resposta(s) recusaram a autorização, a assinatura ou o IP.`,
+      ...descreverErroCaptura(primeira).map((l) => `  ${l}`),
+    );
+  } else if (completa) {
     linhas.push(
       `  ✅ captura completa: ${String(r.chamadas.length)} corpo(s) + ${ARQUIVO_DO_VEREDITO}.`,
     );

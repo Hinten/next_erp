@@ -450,8 +450,12 @@ export const MOTIVOS_INDISPONIVEL_TRANSITORIOS: ReadonlySet<string> = new Set([
   MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
 ]);
 
-/** Σ `valorCentavos` — integers, so the sum is exact. */
-function somaCentavos(itens: ReadonlyArray<ValorAuditoriaDevolucao>): number {
+/**
+ * Σ `valorCentavos` — integers, so the sum is exact. The ONE sum behind the
+ * stored `tarifas.totalCentavos` ({@link aplicarConferenciaAuditoria}); a
+ * report that prints that total calls this rather than re-adding.
+ */
+export function somaCentavosAuditoria(itens: ReadonlyArray<ValorAuditoriaDevolucao>): number {
   return itens.reduce((acc, item) => acc + item.valorCentavos, 0);
 }
 
@@ -479,7 +483,10 @@ export function aplicarConferenciaAuditoria(
   const tentativas = anterior.tentativas + 1;
   const base: AuditoriaDevolucao = {
     ...anterior,
-    tarifas: { ...resultado.tarifas, totalCentavos: somaCentavos(resultado.tarifas.itens) },
+    tarifas: {
+      ...resultado.tarifas,
+      totalCentavos: somaCentavosAuditoria(resultado.tarifas.itens),
+    },
     reputacao: resultado.reputacao,
     referencias: resultado.referencias,
     motivoIndisponivel: null,

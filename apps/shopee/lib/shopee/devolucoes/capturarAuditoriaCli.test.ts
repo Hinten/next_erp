@@ -39,9 +39,16 @@ import {
   SHOPEE_GET_ORDER_DETAIL_PATH,
   SHOPEE_GET_RETURN_DETAIL_PATH,
   SHOPEE_METRICA_CONTA,
+  SHOPEE_ERROR_KIND,
   SHOPEE_PROD_API_HOST,
+  SHOPEE_RETURNS_ERROR_ALIASES,
   SHOPEE_SANDBOX_API_HOST,
+  ShopeeApiError,
   ShopeeConfigError,
+  ShopeeHttpError,
+  ShopeeNetworkError,
+  ShopeeRateLimitError,
+  ShopeeReauthRequiredError,
   ShopeeSchemaError,
   lerPaginaDeMetrica,
   shopeeEscrowDetailPayloadSchema,
@@ -61,6 +68,8 @@ import {
   RequisicaoBloqueadaNaCapturaError,
   VARIAVEIS_DA_CAPTURA,
   criarClienteDaCaptura,
+  descreverErroCaptura,
+  ehErroDeParada,
   gravarSemSobrescrever,
   metodoDaRequisicao,
   requisicaoPermitidaNaCaptura,
@@ -88,6 +97,7 @@ import {
   criarFetchGuardado,
   criarPastaDaCaptura,
   descreverErroCapturaAuditoria,
+  ehParadaDaAuditoria,
   executarCapturaAuditoria,
   exigirCaminhosDaCapturaAuditoria,
   montarSaidaDaCapturaAuditoria,
@@ -139,9 +149,12 @@ function envelope(response: unknown): string {
   return JSON.stringify({ request_id: 'req-fixture', error: '', message: '', response });
 }
 
-function erroTexto(codigo: string): string {
-  return JSON.stringify({ request_id: 'req-fixture', error: codigo, message: MENSAGEM_DA_SHOPEE });
+function erroTexto(codigo: string, message: string = MENSAGEM_DA_SHOPEE): string {
+  return JSON.stringify({ request_id: 'req-fixture', error: codigo, message });
 }
+
+/** A refusal sentence that is NOT one of the reader's permission sentences. */
+const MENSAGEM_DE_TOKEN = `Invalid access_token ${CREDENCIAIS.accessToken} for ${NOME_COMPRADOR}.`;
 
 const ESCROW = {
   order_sn: ORDER_SN,
@@ -785,6 +798,140 @@ describe('§5 executarCapturaAuditoria — o leitor e o construtor DE VERDADE', 
     expect(texto).toContain('error=error_permission');
     expect(texto).toContain('o cliente recusou: ShopeeApiError (other) code=error_permission');
     expect(saida.codigo).toBe(0);
+  });
+
+  it.each([
+    ['error_auth (sem frase de permissão)', 'error_auth', 403],
+    ['invalid_acceess_token (a grafia da Shopee)', 'invalid_acceess_token', 403],
+    ['error_sign', 'error_sign', 403],
+    ['source_ip_undeclared', 'source_ip_undeclared', 403],
+  ] as const)(
+    'token/assinatura/IP recusado em tudo (%s) ⇒ 🛑 PARE por linha e no fim; nunca ✅; código 1',
+    async (_nome, codigo, status) => {
+      const { resultado, arquivos, saida, texto } = await capturar(() => ({
+        texto: erroTexto(codigo, MENSAGEM_DE_TOKEN),
+        status,
+      }));
+      // The refusals are still saved, as sent — they are the evidence.
+      expect(arquivos.get(`001-escrow.${String(status)}.json`)).toBe(
+        erroTexto(codigo, MENSAGEM_DE_TOKEN),
+      );
+      expect(resultado.chamadas.every((c) => c.erro !== null && ehParadaDaAuditoria(c.erro))).toBe(
+        true,
+      );
+      expect(saida.codigo).toBe(1);
+      expect(texto).not.toContain('✅');
+      expect(texto).not.toContain('captura completa');
+      expect(texto).toContain(
+        `🛑 PARE — captura RECUSADA (código 1): ${String(resultado.chamadas.length)} de ${String(resultado.chamadas.length)}`,
+      );
+      expect(texto).toMatch(
+        new RegExp(
+          `001 · .*\\n {6}↳ o cliente recusou: .*\\n {6}🛑 PARE: ShopeeApiError code=${codigo}`,
+        ),
+      );
+      expect(texto).toContain('Não renove o token');
+      // Value-free all the same.
+      for (const s of [CREDENCIAIS.accessToken, NOME_COMPRADOR, MENSAGEM_DE_TOKEN]) {
+        expect(texto).not.toContain(s);
+      }
+    },
+  );
+
+  it('a borda responde 403 SEM envelope em tudo ⇒ 🛑 PARE (lista de IPs), código 1', async () => {
+    const { resultado, saida, texto } = await capturar(() => ({
+      texto: '<html>blocked</html>',
+      status: 403,
+    }));
+    expect(resultado.chamadas[0]?.erro).toBeInstanceOf(ShopeeHttpError);
+    expect(saida.codigo).toBe(1);
+    expect(texto).toContain('🛑 PARE: ShopeeHttpError httpStatus=403');
+    expect(texto).toContain('🛑 PARE — captura RECUSADA (código 1)');
+    expect(texto).not.toContain('captura completa');
+  });
+
+  it('error_auth COM a frase de permissão em account_health é DADO, não PARE: código 0', async () => {
+    const rota: Rota = (url) =>
+      url.pathname === SHOPEE_GET_METRIC_SOURCE_DETAIL_PATH
+        ? { texto: erroTexto('error_auth'), status: 403 }
+        : ROTA_FELIZ(url);
+    const { resultado, saida, texto } = await capturar(rota);
+    expect(resultado.resultado?.reputacao.motivo).toBe(
+      MOTIVO_AUDITORIA_INDISPONIVEL.semPermissaoMetricas,
+    );
+    expect(texto).toContain('account_health: sem permissão');
+    expect(texto).not.toContain('PARE');
+    expect(saida.codigo).toBe(0);
+  });
+
+  it('ehErroDeParada concorda com a linha 🛑 PARE do descreverErroCaptura, caso a caso', () => {
+    const init = (code: string) => ({
+      code,
+      kind: SHOPEE_ERROR_KIND.other,
+      httpStatus: 403,
+      path: SHOPEE_GET_ESCROW_DETAIL_PATH,
+    });
+    const casos: unknown[] = [
+      new ShopeeApiError('x', init('error_auth')),
+      new ShopeeApiError('x', init('common.error_auth')),
+      new ShopeeApiError('x', init('error_sign')),
+      new ShopeeApiError('x', init('source_ip_undeclared')),
+      new ShopeeApiError('x', init('error_permission')),
+      new ShopeeApiError('x', init('error_param')),
+      new ShopeeApiError('x', init('error_server')),
+      new ShopeeReauthRequiredError('x', {
+        ...init('invalid_refresh_token'),
+        kind: SHOPEE_ERROR_KIND.reauth,
+      }),
+      new ShopeeRateLimitError('x', { ...init('error_auth'), kind: 'burst' }),
+      new ShopeeHttpError('x', { httpStatus: 403, path: SHOPEE_GET_ESCROW_DETAIL_PATH }),
+      new ShopeeHttpError('x', { httpStatus: 404, path: SHOPEE_GET_ESCROW_DETAIL_PATH }),
+      new ShopeeHttpError('x', { httpStatus: 502, path: SHOPEE_GET_ESCROW_DETAIL_PATH }),
+      new ShopeeNetworkError('x'),
+      new ShopeeSchemaError('x', {
+        httpStatus: 200,
+        path: SHOPEE_GET_ESCROW_DETAIL_PATH,
+        campos: [],
+      }),
+      new TypeError('x'),
+    ];
+    for (const err of casos) {
+      const pare = descreverErroCaptura(err).some((l) => l.startsWith('🛑 PARE'));
+      expect(ehErroDeParada(err), String((err as { code?: unknown }).code ?? err)).toBe(pare);
+    }
+    // ANCHOR: both answers occur.
+    expect(casos.filter(ehErroDeParada).length).toBeGreaterThan(3);
+    expect(casos.filter((e) => !ehErroDeParada(e)).length).toBeGreaterThan(3);
+  });
+
+  it.each(SHOPEE_RETURNS_ERROR_ALIASES.map((a) => [a]))(
+    'get_return_detail com error=%j (o "sem erro" da família returns) ⇒ "(vazio: …)", nunca formato inesperado',
+    async (alias) => {
+      const corpo = JSON.stringify({
+        request_id: 'req-fixture',
+        error: alias,
+        message: '',
+        response: devolucao(RETURN_SN),
+      });
+      const rota: Rota = (url) =>
+        url.pathname === SHOPEE_GET_RETURN_DETAIL_PATH ? { texto: corpo } : ROTA_FELIZ(url);
+      const { resultado, saida, texto } = await capturar(rota);
+      expect(resultado.chamadas[2]?.erro).toBeNull();
+      expect(texto).toContain(
+        `003 · ${SHOPEE_GET_RETURN_DETAIL_PATH} [devolução #1] · HTTP 200 · error=(vazio: "${alias}") · 003-devolucao-1.json SALVO`,
+      );
+      expect(texto).not.toContain('formato inesperado');
+      expect(saida.codigo).toBe(0);
+    },
+  );
+
+  it('fora da família returns, "-" continua formato inesperado (o alias não vaza)', async () => {
+    const rota: Rota = (url) =>
+      url.pathname === SHOPEE_GET_ORDER_DETAIL_PATH
+        ? { texto: erroTexto('-', '') }
+        : ROTA_FELIZ(url);
+    const { texto } = await capturar(rota);
+    expect(texto).toMatch(/002 · .* · error=\(formato inesperado\)/);
   });
 
   it('o corpo que o schema recusa é SALVO como veio, e o relatório diz os CAMPOS', async () => {

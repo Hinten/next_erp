@@ -758,8 +758,14 @@ function token(v: unknown, forma: RegExp): string {
   return typeof v === 'string' && forma.test(v) ? v : '(formato inesperado)';
 }
 
-/** The envelope's `error`, as the report may print it. */
-export function codigoDoEnvelope(texto: string): string {
+/**
+ * The envelope's `error`, as the report may print it. `aliasesVazios` are the
+ * endpoint family's OWN "no error" spellings, as the package passes them to the
+ * client (`SHOPEE_RETURNS_ERROR_ALIASES` for `v2.returns.*`): such a value is
+ * printed quoted as an empty marker — it is one of OUR constants, never free
+ * text — instead of as an unexpected shape.
+ */
+export function codigoDoEnvelope(texto: string, aliasesVazios: readonly string[] = []): string {
   const corpo = lerJson(texto);
   if (corpo === undefined) return '(corpo não é JSON)';
   const envelope = objeto(corpo);
@@ -768,6 +774,8 @@ export function codigoDoEnvelope(texto: string): string {
   }
   const erro = envelope.error;
   if (erro === undefined || erro === null || erro === '') return '(vazio)';
+  const alias = aliasesVazios.find((a) => a === erro);
+  if (alias !== undefined) return `(vazio: "${alias}")`;
   return typeof erro === 'string' && FORMA_CODIGO.test(erro) ? erro : '(formato inesperado)';
 }
 
@@ -1042,6 +1050,21 @@ const TEXTO_DA_PARADA: Readonly<Record<MotivoDeParada, string>> = {
 const LINHA_DE_PARADA =
   '   Não renove o token, não reconecte a loja e não mude nada no Console da Shopee. ' +
   'Mande só o código acima.';
+
+/**
+ * Whether {@link descreverErroCaptura} answers this error with a `🛑 PARE`
+ * line: a dead grant, a {@link CODIGOS_DE_PARADA} code, or a 4xx with no
+ * envelope (the shape of an IP allow-list refusal at Shopee's edge). It reads
+ * the SAME table and the SAME branches, in the same order — the rate limit,
+ * which also extends `ShopeeApiError`, never stops.
+ */
+export function ehErroDeParada(err: unknown): boolean {
+  if (err instanceof ShopeeRateLimitError) return false;
+  if (err instanceof ShopeeReauthRequiredError) return true;
+  if (err instanceof ShopeeApiError) return CODIGOS_DE_PARADA.has(shopeeCodigoCanonico(err.code));
+  if (err instanceof ShopeeHttpError) return err.httpStatus < 500;
+  return false;
+}
 
 function codigoImprimivel(codigo: string): string {
   return FORMA_CODIGO.test(codigo) ? codigo : '(formato inesperado)';
