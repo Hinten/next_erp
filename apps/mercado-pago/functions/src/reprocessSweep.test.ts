@@ -31,7 +31,7 @@ const lanes = vi.hoisted(() => ({
   hot: vi.fn(async () => ({ processed: 1, outcomes: { reconciled: 1 }, errors: [] })),
   deferred: vi.fn(async () => ({
     processed: 2,
-    outcomes: { deferred: 1, reconciled: 1 },
+    outcomes: { deferred: 1, reconciled: 1 } as Record<string, number>,
     errors: [] as Array<{ docId: string; message: string }>,
   })),
 }));
