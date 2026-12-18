@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { db } from '@delfrance/test-fixtures';
-import { dvChaveAcesso, integracaoSchema } from '@delfrance/schemas';
+import { dvChaveAcesso } from '@delfrance/schemas';
 import {
   cleanupByFieldPrefix,
   cleanupDevolucoesLinkedTo,
@@ -263,28 +263,14 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       timeout: 15_000,
     });
 
-    // Minimum valid saída (mirrors pedidos.vendas): operação (numero prefix),
-    // integração (required), lista (enables the item picker) and one item.
-    await page.getByRole('combobox', { name: 'Operação fiscal', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.operacaoNome }).click();
-    // Shared staging may have zero or several active defaults.
-    const defaults = (await db().collection('integracao').orderBy('nome').get()).docs
-      .map((doc) => {
-        // Match the picker’s soft read when unrelated legacy references fail validation.
-        const raw = doc.data();
-        const parsed = integracaoSchema.safeParse(raw);
-        return parsed.success ? parsed.data : raw;
-      })
-      .filter((row) => row.ativo && row.padrao);
+    const operacao = page.getByRole('combobox', { name: 'Operação fiscal', exact: true });
+    await expect(operacao).toBeEnabled();
+    await expect(operacao).toHaveValue(fixtures.operacaoNome);
     const integracao = page.getByRole('combobox', { name: 'Integração', exact: true });
     await expect(integracao).toBeEnabled();
-    await expect(integracao).toHaveValue(defaults.length === 1 ? defaults[0]!.nome : '');
+    await expect(integracao).toHaveValue(fixtures.integracaoNome);
     const lista = page.getByRole('combobox', { name: 'Lista de preços', exact: true });
     await expect(lista).toHaveValue(fixtures.listaNome);
-    if ((await integracao.inputValue()) !== fixtures.integracaoNome) {
-      await integracao.click();
-      await page.getByRole('option', { name: fixtures.integracaoNome }).click();
-    }
     await page.getByRole('button', { name: 'Adicionar produto' }).click();
     await page.getByPlaceholder('Buscar produto…').fill(fixtures.produtoNome);
     await page
@@ -339,6 +325,11 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     const match = page.url().match(/\/pedidos\/([^/]+)\/editar/);
     if (!match) throw new Error(`Unexpected URL after create: ${page.url()}`);
     const saidaId = match[1]!;
+
+    expect((await db().collection('pedidos').doc(saidaId).get()).data()).toMatchObject({
+      integracaoPedidoOuterRef: `documents/${fixtures.integracaoPath}`,
+      operacaoPedidoOuterRef: `documents/${fixtures.operacaoPath}`,
+    });
 
     // The saída links exactly the created devolução.
     let devolucaoId = '';
