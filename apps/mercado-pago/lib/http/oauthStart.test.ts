@@ -32,7 +32,7 @@ vi.mock('@/lib/payments/oauthState', async (importActual) => {
   };
 });
 
-const { GET } = await import('./route');
+const { getOauthStart: GET } = await import('./oauthStart');
 
 const STATE_SECRET = 'test-state-secret';
 const REDIRECT_URI = 'http://localhost:3007/api/oauth/mercado-pago/callback';

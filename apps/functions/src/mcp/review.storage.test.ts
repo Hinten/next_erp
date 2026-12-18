@@ -188,6 +188,30 @@ it('lets the agent replace its own pending proposal: twin warning, full read-bac
   ).toMatch(/"status":"conflict"/);
 });
 
+it('keeps a generated SKU from proposal to approval and re-reviews when it was taken meanwhile', async () => {
+  const skuOf = (row: unknown) =>
+    z.object({ preview: z.object({ depois: z.object({ sku: z.string() }) }) }).parse(row).preview
+      .depois.sku;
+  const id = randomUUID();
+  const args = { requestId: id, nome: 'Camisa sem SKU' };
+  const proposed = await runTool(db, delegated, 'propor_produto', args);
+  const sku = skuOf(proposed);
+  expect(sku).toMatch(/^\d{1,9}$/u);
+  expect(proposed).toMatchObject({ status: 'review', warnings: [expect.stringContaining(sku)] });
+  // A retry with the same key is the same proposal: the stored input carries no SKU.
+  expect(skuOf(await runTool(db, delegated, 'propor_produto', args))).toBe(sku);
+  expect(await review(db, operator, approve(id))).toMatchObject({ status: 'applied' });
+  expect((await produtoCollection.docRef(db, {}, id).get()).get('sku')).toBe(sku);
+
+  const other = randomUUID();
+  const taken = skuOf(
+    await runTool(db, delegated, 'propor_produto', { requestId: other, nome: 'Outra camisa' }),
+  );
+  await produtoCollection.docRef(db, {}, randomUUID()).set({ nome: 'Concorrente', sku: taken });
+  expect(await review(db, operator, approve(other))).toMatchObject({ status: 'conflict' });
+  expect((await produtoCollection.docRef(db, {}, other).get()).exists).toBe(false);
+});
+
 it('rechecks UPtin proposals and verifies the actual receipt even when the original link is gone', async () => {
   const id = randomUUID();
   const target = { integracaoId: randomUUID(), produtoId: randomUUID(), linkDocId: 'legacy' };

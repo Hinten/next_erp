@@ -169,6 +169,9 @@ existing migration queue and preserve the receipts.
   the new product (`propor_alteracao_produto`, `organizar_fotos`,
   `propor_vinculo_tabela`) says the product exists only after approval. The
   agent must never use a browser on the ERP screens.
+- Propose a product without `sku`. The preview must show the generated SKU
+  (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
+  check that the product holds exactly that SKU.
 - Call `guia_cadastro` and check that the agent follows the flow. Read a
   product with `obter_produto` and confirm it lists `fotos`, `videos` and
   `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show
