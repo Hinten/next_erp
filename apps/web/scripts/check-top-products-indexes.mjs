@@ -147,6 +147,7 @@ export function buildTopProductsIndexProbePipeline(db, filters, expressions = pi
     .pipeline()
     .collection('pedidos')
     .where(p.and(...predicates))
+    .sort(p.descending(p.field('timestamp')))
     .select(groups.as('itemGroups'))
     .unnest(p.field('itemGroups'))
     .unnest(p.conditional(p.isType(groupItems, 'array'), groupItems, p.array([{}])).as('item'))
