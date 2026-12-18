@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { DIMENSOES_PADRAO, normalizeProdutoId, type ProdutoMedidas } from './dimensoes';
 import {
-  DIMENSOES_PADRAO,
-  normalizeProdutoId,
+  CAMPOS_MEDIDAS_PRODUTO,
+  idsDosProdutosParaMedidas,
+  idsPaisParaMedidas,
+  medidasDoProdutoArmazenado,
   pesoPedido,
   volumePadrao,
-  type ProdutoMedidas,
-} from './pesoPedido';
+} from './volumePadrao';
+import * as barrel from '../../index';
 
 function peso(over: Partial<ProdutoMedidas> = {}): ProdutoMedidas {
   return {
@@ -163,5 +166,118 @@ describe('volumePadrao', () => {
     const v = volumePadrao();
     expect(v.pesoBruto).toBe(1);
     expect(v.pesoLiquido).toBe(0.9);
+  });
+});
+
+describe('idsDosProdutosParaMedidas — the first read wave', () => {
+  it('dedupes, drops empties and normalizes legacy full paths, sorted', () => {
+    expect(
+      idsDosProdutosParaMedidas(['p2', 'produtos/p1', null, undefined, '', 'p1', 'p2']),
+    ).toEqual(['p1', 'p2']);
+  });
+});
+
+describe('idsPaisParaMedidas — the second read wave', () => {
+  it('a variation with neither its own weight nor its own box needs its parent', () => {
+    expect(idsPaisParaMedidas({ v: peso({ paiId: 'pai' }) })).toEqual(['pai']);
+  });
+
+  it('⚠️ a variation WITH a weight but NO box still needs its parent (the box fallback)', () => {
+    expect(idsPaisParaMedidas({ v: peso({ pesoBrutoKg: 0.25, paiId: 'pai' }) })).toEqual(['pai']);
+    // One missing axis is no box.
+    expect(
+      idsPaisParaMedidas({
+        v: peso({ pesoBrutoKg: 0.25, alturaCm: 3, larguraCm: 25, paiId: 'pai' }),
+      }),
+    ).toEqual(['pai']);
+  });
+
+  it('⚠️ NEAR-MISS: a self-sufficient variation (weight AND a full box) needs no parent', () => {
+    expect(
+      idsPaisParaMedidas({
+        v: peso({
+          pesoBrutoKg: 0.25,
+          alturaCm: 3,
+          larguraCm: 25,
+          profundidadeCm: 19,
+          paiId: 'pai',
+        }),
+      }),
+    ).toEqual([]);
+  });
+
+  it('skips a parent already in the map, a missing produto and a produto with no parent', () => {
+    expect(
+      idsPaisParaMedidas({
+        a: peso({ paiId: 'pai' }),
+        b: peso({ paiId: 'pai' }),
+        pai: peso({ pesoBrutoKg: 1 }),
+        c: null,
+        d: peso(),
+      }),
+    ).toEqual([]);
+    expect(idsPaisParaMedidas({ a: peso({ paiId: 'z' }), b: peso({ paiId: 'y' }) })).toEqual([
+      'y',
+      'z',
+    ]);
+  });
+});
+
+describe('medidasDoProdutoArmazenado — a stored produto, unparsed', () => {
+  it('reads the six fields as stored', () => {
+    expect(
+      medidasDoProdutoArmazenado({
+        pesoBrutoKg: 0.25,
+        pesoLiquidoKg: 0.2,
+        alturaCm: 3,
+        larguraCm: 25,
+        profundidadeCm: 19,
+        paiId: 'pai',
+        nome: 'ignored',
+      }),
+    ).toEqual(
+      peso({
+        pesoBrutoKg: 0.25,
+        pesoLiquidoKg: 0.2,
+        alturaCm: 3,
+        larguraCm: 25,
+        profundidadeCm: 19,
+        paiId: 'pai',
+      }),
+    );
+  });
+
+  it('an absent, null, non-finite or non-number field reads null — never a throw', () => {
+    expect(
+      medidasDoProdutoArmazenado({
+        pesoBrutoKg: '0.25',
+        pesoLiquidoKg: Number.NaN,
+        alturaCm: Number.POSITIVE_INFINITY,
+        larguraCm: null,
+        paiId: 7,
+      }),
+    ).toEqual(peso());
+    for (const v of [undefined, null, 'x', 3, [1]])
+      expect(medidasDoProdutoArmazenado(v)).toEqual(peso());
+  });
+
+  it('normalizes a legacy full-path paiId, and an empty one reads null', () => {
+    expect(medidasDoProdutoArmazenado({ paiId: 'produtos/pai' }).paiId).toBe('pai');
+    expect(medidasDoProdutoArmazenado({ paiId: '' }).paiId).toBeNull();
+  });
+
+  it('the field mask names exactly the fields it reads', () => {
+    expect(Object.keys(medidasDoProdutoArmazenado({})).sort()).toEqual(
+      [...CAMPOS_MEDIDAS_PRODUTO].sort(),
+    );
+  });
+});
+
+describe('barrel', () => {
+  it('exports the helpers from @delfrance/schemas', () => {
+    expect(barrel.pesoPedido).toBe(pesoPedido);
+    expect(barrel.volumePadrao).toBe(volumePadrao);
+    expect(barrel.idsPaisParaMedidas).toBe(idsPaisParaMedidas);
+    expect(barrel.medidasDoProdutoArmazenado).toBe(medidasDoProdutoArmazenado);
   });
 });

@@ -74,6 +74,14 @@
  * out (the shared rule would read it as a midnight cut-off). With no row left,
  * or a schedule that answers nothing, the noon rule applies.
  *
+ * `volumes` is the ONE default Volume the importer built from the ERP's own
+ * produto measures ({@link EntradaFreteLi.volumes}: `pesoPedido` +
+ * `estimarDimensoes` + `volumePadrao`, `@delfrance/schemas`, the Frete tab's
+ * own helper), or `null` when it built none. It describes the package, not the
+ * route, so an order with no endereço keeps it too. A paid pedido is
+ * edit-locked, so without it the Melhor Envio label would be bought for the
+ * fabricated default box and the NF-e would carry no `<vol>`.
+ *
  * Freight estado on CREATE: `aguardandoPostagem` only with a tracking code AND
  * the pedido at `pago`; `despachoAutorizado` at `pago` without one; otherwise
  * `iniciado`.
@@ -119,8 +127,12 @@
  * ## The update: two groups, the Shopee freeze split
  *
  *  - OUTSIDE the freeze, always: fill-once `codRastreio`, `prazoDespacho`,
- *    `integracaoFreteOuterRef`, `externalOptionId` and
- *    `enderecoFreteOuterReference` (each only while stored empty), and the
+ *    `integracaoFreteOuterRef`, `externalOptionId`,
+ *    `enderecoFreteOuterReference` and `volumes` (each only while stored
+ *    empty, `vazioArmazenadoLi` — a stored list, an empty one included, is
+ *    never touched; the pedido screen stores `null`, not `[]`, when the last
+ *    volume is removed, so such a pedido gets one again: a shipment always
+ *    needs a package, and a paid one cannot take it by hand), and the
  *    promotion `iniciado → despachoAutorizado` when the pedido is `pago`. One
  *    operator save must never blind tracking or the paid promotion.
  *    ⚠️ `externalOptionId` means something different per target tipo (a Melhor
@@ -212,6 +224,7 @@ import {
   type ModalidadeFrete,
   type MotivoFreteNaoSuportadoLi,
   type OuterRef,
+  type Volume,
 } from '@delfrance/schemas';
 
 import type { RegistroDoMapaLi } from '../frete/mapaFrete';
@@ -508,6 +521,12 @@ export interface EntradaFreteLi {
    * the importer cannot pair with its cliente arrives as `null` too.
    */
   readonly enderecoFiscalOuterRef: string | null;
+  /**
+   * The default Volume the importer built (module header, "The block"), or `null`/absent when it
+   * built none — no read was needed because the stored block already holds one. An empty list is
+   * none.
+   */
+  readonly volumes?: readonly Volume[] | null;
 }
 
 export interface FreteMapeadoLi {
@@ -556,6 +575,11 @@ export function mapearFreteLi(entrada: EntradaFreteLi): FreteMapeadoLi | null {
     timestamp: criadoUs,
     enderecoFreteOuterReference: entrada.enderecoFiscalOuterRef,
     clienteRecebedorOuterReference: null,
+    // The package, not the route: kept without an endereço too (module header, "The block").
+    volumes:
+      entrada.volumes != null && entrada.volumes.length > 0
+        ? entrada.volumes.map((v) => ({ ...v }))
+        : null,
   };
   return {
     base,
@@ -669,6 +693,7 @@ export const CAMPOS_FRETE_PREENCHER_UMA_VEZ_LI = [
   'integracaoFreteOuterRef',
   'externalOptionId',
   'enderecoFreteOuterReference',
+  'volumes',
 ] as const satisfies ReadonlyArray<keyof FreteDoPedido>;
 
 /** The fields an update refreshes only while the pedido is not frozen. */
@@ -718,6 +743,7 @@ export function mesclarFreteLi(
     integracaoFreteOuterRef: mapeado.base.integracaoFreteOuterRef,
     externalOptionId: mapeado.base.externalOptionId,
     enderecoFreteOuterReference: mapeado.base.enderecoFreteOuterReference,
+    volumes: mapeado.base.volumes,
   };
   // The option belongs to ITS target: filled only beside the ref it names.
   const refRoteada = mapeado.base.integracaoFreteOuterRef;

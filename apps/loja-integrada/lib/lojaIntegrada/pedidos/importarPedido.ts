@@ -172,6 +172,7 @@ import {
   findOrCreateCliente,
 } from '@delfrance/data/admin/clientes';
 import { ensureEndereco } from '@delfrance/data/admin/enderecos';
+import { lerMedidasDosProdutosAdmin } from '@delfrance/data/admin/produtos';
 import {
   LiSchemaError,
   buscarPedidoLi,
@@ -180,12 +181,17 @@ import {
 } from '@delfrance/integrations-loja-integrada';
 import {
   STATUS_PAGAMENTO,
+  estimarDimensoes,
   idFromRef,
+  pesoPedido,
   recoverEnderecoFromCep,
   toOuterRef,
   toOuterRefOrNull,
+  volumePadrao,
+  type ItemDoPedido,
   type ModalidadeFrete,
   type OuterRef,
+  type Volume,
 } from '@delfrance/schemas';
 
 import { relogioDoDocumentoUs } from '../avisos/avisos';
@@ -510,6 +516,42 @@ function entregaArmazenada(armazenado: PedidoArmazenadoLi | null): unknown {
   return typeof frete === 'object' && frete !== null && !Array.isArray(frete)
     ? (frete as Readonly<Record<string, unknown>>).enderecoFreteOuterReference
     : null;
+}
+
+/** The freight block's stored `volumes`, raw (absent when the block is not a map). */
+function volumesArmazenadosLi(armazenado: PedidoArmazenadoLi | null): unknown {
+  const frete = armazenado?.freteInicial;
+  return typeof frete === 'object' && frete !== null && !Array.isArray(frete)
+    ? (frete as Readonly<Record<string, unknown>>).volumes
+    : undefined;
+}
+
+/**
+ * The pedido's default freight Volume, built exactly as the Frete tab builds it (`pesoPedido` +
+ * `estimarDimensoes` + `volumePadrao`, `@delfrance/schemas`) from the ERP's own measures of the
+ * line produtos (`lerMedidasDosProdutosAdmin`: reads by id, masked, at most two waves). A line
+ * with no produto weighs 1 kg per unit and adds no box, as on the Frete tab. A read failure
+ * propagates (the task retries): a produto that could not be read must never become the 1 kg
+ * fallback in a stored Volume.
+ */
+async function volumePadraoDoPedidoLi(
+  db: Firestore,
+  itens: readonly ItemDoPedido[],
+  deps: DepsImportadorLi,
+  log: Readonly<Record<string, unknown>>,
+): Promise<readonly Volume[]> {
+  const medidas = await lerMedidasDosProdutosAdmin(
+    db,
+    itens.map((item) => item.produtoUid),
+  );
+  const estimativa = estimarDimensoes(itens, medidas);
+  if (estimativa.aviso !== null) {
+    deps.logger?.warn(`${ROTULO_LOG} volume padrão com medidas limitadas`, {
+      ...log,
+      aviso: estimativa.aviso,
+    });
+  }
+  return [volumePadrao(pesoPedido(itens, medidas), estimativa)];
 }
 
 /**
@@ -868,6 +910,15 @@ export async function importarPedidoLi(
   const dataAprovacaoUs = h.dataAprovacao.derivavel ? h.dataAprovacao.us : null;
   const modalidadeConta: ModalidadeFrete | null = conta.modalidadeFreteImportacao ?? null;
 
+  // The default freight Volume (`freteMapeamento.ts`, "The block"): built only for an order
+  // that ships (`frete !== null`) whose stored block holds no volume yet — else ZERO reads.
+  // Decided from S; each batch attempt's merge fills it only while ITS snapshot still holds
+  // none (fill-once, root rule 7), so a volume another writer stored meanwhile wins.
+  const volumes =
+    frete !== null && vazioArmazenadoLi(volumesArmazenadosLi(armazenado))
+      ? await volumePadraoDoPedidoLi(db, itens.itens, deps, log)
+      : null;
+
   /**
    * The order's fields against one snapshot: the refs it already holds win
    * (fill-once), and the cliente and the endereço are paired against THAT
@@ -890,6 +941,7 @@ export async function importarPedidoLi(
             horarioDeCorteConta: frete.horarioDeCorte,
             dataAprovacaoUs,
             enderecoFiscalOuterRef: par.enderecoDaRota,
+            volumes,
           });
     return mapearPedidoLi({
       contaId: integracaoId,
