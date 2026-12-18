@@ -145,13 +145,43 @@ describe('processMelhorEnvioNotification', () => {
     expect(d.updatePedido).not.toHaveBeenCalled();
   });
 
-  it('treats released as an intentional no-op without querying', async () => {
+  it.each(['released', 'pending'] as const)(
+    'treats %s (not posted yet) as an intentional no-op without querying',
+    async (status) => {
+      const d = deps();
+      await expect(
+        processMelhorEnvioNotification(db, payload({ providerStatus: status }), d.value),
+      ).resolves.toEqual({ kind: 'noop', detail: status });
+      expect(d.findPedidoByLabel).not.toHaveBeenCalled();
+      expect(d.loadCurrentLabel).not.toHaveBeenCalled();
+    },
+  );
+
+  // The production shape of `order.created`: the event name says "created",
+  // the body's `data.status` says `pending`, and the body wins.
+  it('reads an order.created delivery as pending, not as an unmapped status', async () => {
     const d = deps();
     await expect(
-      processMelhorEnvioNotification(db, payload({ providerStatus: 'released' }), d.value),
-    ).resolves.toEqual({ kind: 'noop', detail: 'released' });
-    expect(d.findPedidoByLabel).not.toHaveBeenCalled();
+      processMelhorEnvioNotification(
+        db,
+        payload({ event: 'order.created', providerStatus: 'pending' }),
+        d.value,
+      ),
+    ).resolves.toEqual({ kind: 'noop', detail: 'pending' });
   });
+
+  // Near-misses: only the exact known statuses are no-ops; anything else is
+  // still the "status this code has never seen" signal.
+  it.each(['generated', 'Pending', 'pending ', 'expired'])(
+    'still drops the unknown status %j as status-nao-mapeado',
+    async (status) => {
+      const d = deps();
+      await expect(
+        processMelhorEnvioNotification(db, payload({ providerStatus: status }), d.value),
+      ).resolves.toMatchObject({ kind: 'dropped', detail: 'status-nao-mapeado' });
+      expect(d.findPedidoByLabel).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the authoritative API state instead of an older webhook state', async () => {
     const preferred = deps(pedido('postado'), order({ status: 'suspended' }));

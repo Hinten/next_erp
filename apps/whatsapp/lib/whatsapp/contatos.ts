@@ -670,21 +670,50 @@ export async function aplicarTransicaoWhatsapp(
 ): Promise<ResolucaoContato> {
   const newPhone = normalizeTelefoneInternacional(system.wa_id ?? '');
   const oldValue = system.previous_user_id ?? contato.bsuid ?? contato.telefone;
-  const oldType = system.previous_user_id || contato.bsuid ? 'bsuid' : 'telefone';
-  const scope = oldType === 'bsuid' ? contato.portfolioId : contato.integracaoId;
-  if (!oldValue || !scope || (!system.user_id && !newPhone))
+  const namedType = system.previous_user_id || contato.bsuid ? 'bsuid' : 'telefone';
+  const namedScope = namedType === 'bsuid' ? contato.portfolioId : contato.integracaoId;
+  if (!oldValue || !namedScope || (!system.user_id && !newPhone))
     return { kind: 'pending', motivo: 'Transição de identidade incompleta; revise o contato.' };
   const nextContato = { ...contato, bsuid: system.user_id ?? null, telefone: newPhone };
   const newSpecs = identidadesDoContato(nextContato);
   if (!newSpecs.length)
     return { kind: 'pending', motivo: 'Configure o portfólio para concluir a transição.' };
   return db.runTransaction(async (tx) => {
-    const oldRef = whatsappIdentidadeCollection.docRef(
+    let oldType = namedType;
+    let scope = namedScope;
+    let oldRef = whatsappIdentidadeCollection.docRef(
       db,
       {},
       identidadeWhatsappId(scope, oldType, oldValue),
     );
-    const oldSnap = await tx.get(oldRef);
+    let oldSnap = await tx.get(oldRef);
+    // A number change names the BSUID the contact had, but we may know the
+    // contact only by the number it changed FROM: the cutover seeded phone
+    // identities alone, and a BSUID claim is stored only when a message arrives.
+    // So a migrated customer whose first event since the switch is the number
+    // change would wait for an operator, and their next message, from the new
+    // number, would create a second cliente. The phone claim is the predecessor
+    // then, exactly as when Meta sends no BSUID. A BSUID rotation keeps its
+    // number, so it never takes this path.
+    if (
+      !oldSnap.exists &&
+      oldType === 'bsuid' &&
+      system.type === 'user_changed_number' &&
+      contato.telefone
+    ) {
+      const phoneRef = whatsappIdentidadeCollection.docRef(
+        db,
+        {},
+        identidadeWhatsappId(contato.integracaoId, 'telefone', contato.telefone),
+      );
+      const phoneSnap = await tx.get(phoneRef);
+      if (phoneSnap.exists) {
+        oldType = 'telefone';
+        scope = contato.integracaoId;
+        oldRef = phoneRef;
+        oldSnap = phoneSnap;
+      }
+    }
     if (!oldSnap.exists) return { kind: 'pending', motivo: 'Identidade anterior não vinculada.' };
     const old = whatsappIdentidadeCollection.parseRead(oldSnap.data());
     // The same ownership boundary the resolver applies to messages: a number
