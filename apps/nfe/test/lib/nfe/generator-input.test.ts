@@ -391,13 +391,14 @@ describe('buildGeneratorInput — Σ vPag ↔ vNF guard', () => {
 
 // ---------------------------------------------------------------------------
 // Troca — the returned items pay part of the nota (`coberturaDoPedido`). The
-// NF-e states that credit as a tPag 05 crédito-loja line, capped at what the
-// real payments leave unpaid (NUL-000027, 2026-12-18: Σ vPag 119.33 vs vNF
-// 239.60 → 865 until an operator registered a crédito loja by hand).
+// NF-e states that credit IN FULL as a tPag 05 crédito-loja line, capped only
+// at vNF (NUL-000027, 2026-12-18: Σ vPag 119.33 vs vNF 239.60 → 865 until an
+// operator registered a crédito loja by hand).
 //
 // ⚠️ Each "adds the credit" case is paired with one that must NOT: a crédito
 // loja already registered (no double count), an entrada, a credit larger than
-// the nota (no 866), a sem-pagamento nota with a partial credit (unchanged).
+// the nota (no 866), a sem-pagamento nota with a partial credit (unchanged),
+// and payments that do not reconcile with the credit (not absorbed, #2600).
 // ---------------------------------------------------------------------------
 
 /** A troca saída taking back `valor` worth of goods (one returned unit). */
@@ -528,6 +529,79 @@ describe('buildGeneratorInput — troca credit in <pag>', () => {
     );
     expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['74.33']);
     expect(detPags(out.pagXml)).toEqual(['15:74.33', '05:45.67']);
+  });
+
+  // ---- FOB freight outside the nota + troca (Codex, PR #2600) ----
+  // vNF 100; returned 40; FOB freight of 20 charged to the buyer. The buyer owes
+  // 60 for the goods + 20 freight = 80. The freight must leave <pag> BEFORE the
+  // credit is stated, or the credit shrinks to hide it.
+  const FRETE_FOB_20 = { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 20 } as FreteDoPedido;
+
+  it('FOB freight folded into a lone PIX → PIX 60 + crédito loja 40, not PIX 80 + 20', () => {
+    const out = build(
+      fullBundle({ pedido: troca(40), pagamentos: [pagoPix(80)], frete: FRETE_FOB_20 }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:60.00', '05:40.00']);
+  });
+
+  it('FOB freight as its own pagamento → that pagamento leaves <pag>', () => {
+    const out = build(
+      fullBundle({
+        pedido: troca(40),
+        pagamentos: [pagoPix(60), pagoPix(20)],
+        frete: FRETE_FOB_20,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:60.00', '05:40.00']);
+  });
+
+  it('FOB freight folded into a lone duplicata → <cobr> leaves the freight out too', () => {
+    const out = build(
+      fullBundle({
+        pedido: troca(40),
+        pagamentos: [
+          { valor: 80, forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario, duplicata: true },
+        ],
+        frete: FRETE_FOB_20,
+      }),
+    );
+    expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['60.00']);
+    expect(detPags(out.pagXml)).toEqual(['15:60.00', '05:40.00']);
+  });
+
+  it('return worth MORE than the nota + a PIX for the freight only → crédito loja of vNF', () => {
+    // Only vNF of the 150 pays this nota (the rest is store credit), so the
+    // freight check must count 100, not 150, to recognise the PIX as freight.
+    const out = build(
+      fullBundle({ pedido: troca(150), pagamentos: [pagoPix(20)], frete: FRETE_FOB_20 }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('payments that do not reconcile with the credit are NOT absorbed by it', () => {
+    // Near-miss of the FOB cases: 85 is neither 60 nor 60 + the freight. Before
+    // #2600 a credit capped at the shortfall shrank to 15 and the nota passed
+    // as PIX 85 + crédito loja 15. Stated in full, Σ = 125 → the guard refuses.
+    const bundle = fullBundle({
+      pedido: troca(40),
+      pagamentos: [pagoPix(85)],
+      frete: FRETE_FOB_20,
+    });
+    expect(() => build(bundle)).toThrow(/125\.00.*100\.00.*866/s);
+  });
+
+  it('cash over-payment on a troca at the balcão → troco, as the pedido footer shows', () => {
+    // 40 returned + 65 cash on a 100 nota: the footer's Troco is 5, and so is
+    // the nota's — the credit is stated in full, never trimmed to fit.
+    const out = build(
+      fullBundle({
+        pedido: troca(40),
+        pagamentos: [{ valor: 65, forma_de_pagamento: FORMA_PAGAMENTO.dinheiro }],
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['01:65.00', '05:40.00']);
+    expect(out.pagXml).toContain('<vTroco>5.00</vTroco>');
   });
 });
 

@@ -153,8 +153,9 @@ export function valorDevolvido(
  * (`tasks.dart`) and the pedido form. The DANFE / print templates and the
  * `/pedidos` list columns do not read this: they keep the gross total. NF-e
  * emission keeps the gross total too (vNF), and reads ONLY `creditoDevolucao`,
- * which it states in `<pag>` as a `tPag='05'` crédito-loja line capped at what
- * the payments leave unpaid (`comCreditoDaTroca` in
+ * which it states in `<pag>` as a `tPag='05'` crédito-loja line, in full but
+ * capped at vNF, so payments + credit face the same troco rule as here
+ * (`comCreditoDaTroca` in
  * `apps/nfe/lib/nfe/orchestrator/generator-input.ts`).
  *
  * ## Side effects to know about
