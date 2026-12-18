@@ -167,7 +167,13 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   option cannot rename, so `vincularSegredos` (`functions/src/secrets.ts`) writes the
   `{ key, secret }` pair into the manifest, and `secrets.test.ts` pins each pair to
   `apphosting.yaml`. Without the client pair the first real payment crashed the task
-  while the receiver acked 200 (2026-12-16).
+  while the receiver acked 200 (2026-12-16). **`mercadoPagoApi`**
+  (`functions/src/api.ts`) serves the `lib/http/` handlers — every App Hosting route
+  but health and the webhook, same paths and contracts — as one public function, to
+  retire this backend and free an App Hosting slot; it binds the client pair +
+  `mercado-pago-state-secret`, and its CORS is the shared `@delfrance/core/origins`
+  allow-list (never `proxy.ts`'s `NODE_ENV` dev origin). `functions/DEPLOY.md` §
+  _The HTTP API_ has the switch.
 
 ## Rules specific to this app
 

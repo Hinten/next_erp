@@ -31,7 +31,8 @@ adapted marketplace → payments.
   sweep), `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret` (the
   receiver). The SDK's `secrets:` option can only bind a secret named like its env
   var, so `vincularSegredos` writes the `{ key, secret }` pair into each function's
-  manifest; firebase-tools binds `secret` and grants the runtime service account
+  manifest (`mercadoPagoApi` also binds `MERCADO_PAGO_STATE_SECRET` ←
+  `mercado-pago-state-secret`, the OAuth state key); firebase-tools binds `secret` and grants the runtime service account
   access to it on deploy (the CI deployer may do that, never create a secret).
   `src/secrets.test.ts` pins every pair against `apphosting.yaml`, so a rotation
   happens in ONE place and both surfaces follow. Without the two client secrets the
@@ -71,6 +72,7 @@ locally without deploying: `node apps/mercado-pago/functions/build.mjs` (writes
 | `processMercadoPagoNotification`    | `onTaskDispatched` (Cloud Tasks queue) | #531 — process a queued MP notification (resolve `metodo_pgto` by collector `user_id`, verify-by-refetch, map, reconcile). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesMercadoPago` ONLY on retry-exhaustion / no-account / unresolvable pedido. |
 | `reprocessMercadoPagoNotifications` | `onSchedule('every 30 minutes')`       | #531 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                          |
 | `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The receiver MP posts to when the panel points here: the App Hosting route's logic (`lib/payments/receptorWebhook.ts`), on plain Cloud Run, where the signed `x-request-id` survives. Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                       |
+| `mercadoPagoApi`                    | `onRequest` (public HTTPS)             | The HTTP API `apps/web` calls (`conta`, `oauth/start`, `links/{criar,cancelar,sincronizar}`) + the OAuth callback — the App Hosting routes' handlers (`lib/http/`), same paths and contracts, retiring that backend. See _The HTTP API_ below.                                                                |
 
 ### Durability & the residual loss window
 
@@ -147,6 +149,68 @@ Then, in order:
 
 **Rollback**: point the panel back at the App Hosting route
 (`/api/webhooks/mercado-pago`), which keeps working report-only.
+
+## The HTTP API — `mercadoPagoApi` (retiring the App Hosting backend)
+
+Firebase App Hosting allows 10 backends per project. To free the `mercado-pago`
+slot, the routes that backend served now also run here, as ONE public function
+serving the very same handlers (`lib/http/`): same paths, methods, status codes
+and error bodies, so `apps/web` changes nothing but `NEXT_PUBLIC_MERCADO_PAGO_URL`.
+Auth stays in the handlers (Bearer ID token + PERM mask; the signed single-use
+`state` on the callback); CORS is `proxy.ts`'s answer (preflight cached a day by
+`Access-Control-Max-Age: 86400`) fed the shared `@delfrance/core/origins`
+allow-list (exact origins only, never a localhost dev origin outside the
+functions emulator).
+
+Three differences from the Next routes, none reachable from `apps/web`: a
+trailing slash is a 404 (Next answered 308), a HEAD is a 405, and a POST whose
+body is not valid JSON gets the functions framework's own 400, without CORS
+headers, before any of this code runs (Next reached `lerCorpo`, which answers
+`LINK_BODY_INVALIDO`). `ALLOWED_ADMIN_ORIGINS` is read once per instance, so
+changing it needs a redeploy.
+
+**Env** — plain vars, in this codebase's `.env.deploy.<project-id>` (and, in
+production, the `FUNCTIONS_ENV_MERCADO_PAGO` secret CI writes it from). Set them
+**before** the deploy that first carries `mercadoPagoApi`:
+
+| Var                                       | Value                                                                                                                                  |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEB_APP_URL`                             | `apps/web`'s origin — the callback redirects back there                                                                                |
+| `ALLOWED_ADMIN_ORIGINS`                   | CSV of `apps/web` origins allowed to call the API (unset ⇒ every browser call fails CORS — closed, not open)                           |
+| `MERCADO_PAGO_PUBLIC_URL`                 | this function's root URL, `https://mercadopagoapi-<project-number>.<region>.run.app` (deterministic) — builds the OAuth `redirect_uri` |
+| `MERCADO_PAGO_PKCE_ENABLED`               | as on App Hosting today (must match the MP app's PKCE toggle)                                                                          |
+| `MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED` | as on App Hosting today (unset ⇒ per-person links only)                                                                                |
+
+⚠️ These were console vars on App Hosting, edited live. Here a change is: edit the
+env file / secret **and** redeploy (_Run workflow_ with `codebases` =
+`mercado-pago`) — editing the secret alone deploys nothing.
+
+Then, in order (staging first, then production):
+
+1. Deploy `functions:mercado-pago` (production: the CI deploy on the push to
+   `production`). Check the revision binds `mercado-pago-state-secret`
+   (`run.googleapis.com/secrets` on `mercadopagoapi`).
+2. In the Mercado Pago application (Suas integrações → the app → Redirect URLs),
+   **add** `<MERCADO_PAGO_PUBLIC_URL>/api/oauth/mercado-pago/callback`, keeping the
+   App Hosting one. A consent must finish on the surface that started it (the
+   `redirect_uri` is re-sent at the code exchange); token refresh sends none, so
+   connected accounts are unaffected.
+3. Smoke it:
+   ```bash
+   curl -si -X OPTIONS "<url>/api/payments/mercado-pago/conta" \
+     -H 'origin: <web origin>' -H 'access-control-request-method: GET'   # 204 + allow-origin
+   curl -si "<url>/api/payments/mercado-pago/conta?metodoId=x"           # 401, no token
+   curl -si "<url>/api/oauth/mercado-pago/callback"                       # 307 → …?mp=error&reason=missing_params
+   ```
+4. Point the web at it: `NEXT_PUBLIC_MERCADO_PAGO_URL` = the function root in the
+   `web` App Hosting env (BUILD availability — it is inlined), then a `web`
+   rollout. Verify the Conta panel shows _Conectada_, a re-connect ends at
+   `?mp=connected`, and a link can be created, synchronised and cancelled.
+5. Soak — at least one real paid link — before the App Hosting backend is
+   deleted (a deleted backend cannot be restored).
+
+**Rollback** (until the backend is deleted): `NEXT_PUBLIC_MERCADO_PAGO_URL` back
+to the App Hosting origin + a `web` rollout. Both redirect URIs stay registered.
 
 ## ⚠️ One-time IAM — the App Hosting backend enqueues Cloud Tasks
 
