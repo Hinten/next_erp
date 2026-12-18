@@ -21,6 +21,7 @@
  * | G4 | every fresh model's currency | a non-null one ≠ the conta's ⇒ `falhar moeda-divergente` |
  * | G5 | per row | no target price ⇒ `preco-nao-encontrado`; the fold says equal ⇒ `preco-igual` |
  * | G6 | per row, only without `baixarPreco` | unreadable current ⇒ `preco-atual-ilegivel`; a decrease ⇒ `preco-menor-bloqueado` |
+ * | G6b | every would-be-sent row with a readable current price | a change past the configured cap (`opts.limites`) ⇒ `falhar variacao-suspeita` on the would-be-sent rows |
  * | G7 | EVERY fresh model | the max/min ratio after the write exceeds the multiple ⇒ `falhar razao-de-precos-excedida` on the would-be-sent rows |
  * | G8 | the surviving rows | the body |
  *
@@ -44,10 +45,23 @@
  *   A `null` current price never equals anything, so an unreadable listing is
  *   never "already correct" — without `baixarPreco` it is
  *   `preco-atual-ilegivel`, with it the target is sent.
- * - **The decrease guard and the ratio compare INTEGER centavos**
+ * - **The decrease guard, the change cap and the ratio compare INTEGER
+ *   centavos**
  *   (`centavosDeReais`, the one sanctioned conversion). A float product can
  *   land a hair under the exact value — `5 × 0.36` is `1.7999999999999998` —
  *   and refuse an item that sits exactly on the limit; `180 > 5 × 36` cannot.
+ *
+ * ## The change cap (G6b) — the production switch-on's second line
+ *
+ * A target that moves a model's price past a configured percentage of what
+ * Shopee shows NOW is far more likely a wrong tabela row than a real repricing,
+ * and a wrong price costs money on every sale until someone notices. So the
+ * whole item is refused — like the ratio, the item is the unit — and the
+ * operator reads `variacao-suspeita` with both prices on the row. "Past" is
+ * strict: exactly `+maxAltaPct` % passes. A row whose current price is
+ * unreadable is NOT judged (there is nothing to compare; it only reaches here
+ * with `baixarPreco`). Absent `opts.limites` (the tests that predate it) there
+ * is no cap; every production caller passes the env's.
  *
  * ## The ratio (G7) judges what the listing WILL look like
  *
@@ -86,7 +100,11 @@ import type { ShopeeUpdatePriceEntry } from '@delfrance/integrations-shopee';
 import { centavosDeReais } from '@delfrance/core/money';
 import { ENVIO_PRECO_RESULTADO, SHOPEE_ITEM_STATUS, mesmoPrecoEmReais } from '@delfrance/schemas';
 
-import { PRICE_LIST_SO_A_DIFERENCA, SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
+import {
+  type LimitesDeVariacaoPreco,
+  PRICE_LIST_SO_A_DIFERENCA,
+  SHOPEE_PRECO_MODEL_ID_SEM_MODELO,
+} from './constantesPreco';
 import { type MotivoPrecoShopee, MOTIVO_PRECO_SHOPEE } from './errosPreco';
 import type { LeituraDePreco, ModeloLido } from './leituraPreco';
 import type { AlvoDeModelo, ItemDePreco } from './planoPreco';
@@ -304,6 +322,35 @@ function avaliarAlvo(
   return { envia: true, alvo, lido, precoAlvo };
 }
 
+/** No cap in either direction — the decision's default when no `limites` is passed. */
+const SEM_LIMITES: LimitesDeVariacaoPreco = { maxAltaPct: null, maxQuedaPct: null };
+
+/** Percent, as the integer the centavo comparisons multiply by. */
+const CEM_POR_CENTO = 100;
+
+/**
+ * G6b for one row — does `alvo` move past the cap from `atual`? Integer
+ * centavos throughout, so a limit that lands on a fraction of a centavo is
+ * compared exactly (`alvo × 100 > atual × (100 + pct)`), never through a float
+ * product. `atual === null` is never suspicious: there is nothing to compare.
+ */
+export function variacaoSuspeitaDePreco(
+  alvo: number,
+  atual: number | null,
+  limites: LimitesDeVariacaoPreco,
+): boolean {
+  if (atual === null) return false;
+  const alvoC = centavosDeReais(alvo);
+  const atualC = centavosDeReais(atual);
+  if (alvoC > atualC && limites.maxAltaPct !== null) {
+    return alvoC * CEM_POR_CENTO > atualC * (CEM_POR_CENTO + limites.maxAltaPct);
+  }
+  if (alvoC < atualC && limites.maxQuedaPct !== null) {
+    return alvoC * CEM_POR_CENTO < atualC * (CEM_POR_CENTO - limites.maxQuedaPct);
+  }
+  return false;
+}
+
 /** The item's motivo when nothing is left to send — {@link DOMINANCIA_SEM_ENVIO}. */
 function motivoDominante(avaliacoes: readonly Avaliacao[]): MotivoPrecoShopee {
   const presentes = new Set<MotivoPrecoShopee>();
@@ -419,13 +466,14 @@ export function montarCorpoDePreco(
  * `ctx.moeda` is the conta's currency, compared EXACTLY with each fresh
  * model's (no case fold); `ctx.multiplo` is the region's max/min ratio.
  * `opts.baixarPreco` turns the decrease guard (G6) off, and with it the
- * refusal of an unreadable current price.
+ * refusal of an unreadable current price. `opts.limites` is the change cap
+ * (G6b); absent, there is none.
  */
 export function decidirEnvioDePreco(
   item: ItemDePreco,
   leitura: LeituraDePreco,
   ctx: { readonly moeda: string; readonly multiplo: number },
-  opts: { readonly baixarPreco: boolean },
+  opts: { readonly baixarPreco: boolean; readonly limites?: LimitesDeVariacaoPreco },
 ): DecisaoDePreco {
   const lidos = indexarLeitura(leitura);
   const lidoDe = (alvo: AlvoDeModelo): ModeloLido | undefined => lidos.get(alvo.modelId);
@@ -476,6 +524,24 @@ export function decidirEnvioDePreco(
         linha(a.alvo, a.lido, ENVIO_PRECO_RESULTADO.pulado, a.envia ? motivo : a.motivo),
       ),
     };
+  }
+
+  // G6b — the change cap against what Shopee shows now (the whole item).
+  const limites = opts.limites ?? SEM_LIMITES;
+  if (
+    avaliacoes.some(
+      (a) => a.envia && variacaoSuspeitaDePreco(a.precoAlvo, a.lido.precoAnterior, limites),
+    )
+  ) {
+    const motivo = MOTIVO_PRECO_SHOPEE.variacaoSuspeita;
+    return falhar(
+      motivo,
+      avaliacoes.map((a) =>
+        a.envia
+          ? linha(a.alvo, a.lido, ENVIO_PRECO_RESULTADO.falha, motivo)
+          : linha(a.alvo, a.lido, ENVIO_PRECO_RESULTADO.pulado, a.motivo),
+      ),
+    );
   }
 
   // G7 — the ratio over the listing as it will look after the write.

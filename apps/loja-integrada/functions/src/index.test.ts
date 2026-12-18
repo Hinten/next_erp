@@ -331,12 +331,19 @@ afterEach(() => {
 /* -------------------------------------------------------------------------- */
 
 describe('reprocessLojaIntegradaNotifications — the options', () => {
-  it('runs every 30 minutes on the half hour, America/Sao_Paulo', () => {
+  it('runs every ten minutes, America/Sao_Paulo', () => {
     // The hot lane re-drives `failed` rows older than 1 h, the deferred lane
-    // rides the same tick on a 24 h per-row window. Both are backstops, so the
-    // cadence bounds how late a lost notification is recovered.
-    expect(gatilhoDe(reprocessLojaIntegradaNotifications).schedule).toBe('*/30 * * * *');
+    // rides the same tick on a 24 h per-row window, so the tick does not set
+    // the per-row cadence. Ten minutes keeps the instance warm (a 30-minute
+    // tick paid a whole cold start every time).
+    expect(gatilhoDe(reprocessLojaIntegradaNotifications).schedule).toBe('*/10 * * * *');
     expect(gatilhoDe(reprocessLojaIntegradaNotifications).timeZone).toBe('America/Sao_Paulo');
+  });
+
+  it('the interval between two ticks outlasts the timeout — ticks never overlap (the sweep has no claim step)', () => {
+    const timeoutS = Number(endpointOf(reprocessLojaIntegradaNotifications).timeoutSeconds);
+    expect(timeoutS).toBe(540);
+    expect(10 * 60).toBeGreaterThan(timeoutS);
   });
 
   it('has timeoutSeconds 540 — twenty paced rows do not fit the 60 s default', () => {

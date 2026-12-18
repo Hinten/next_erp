@@ -83,6 +83,7 @@ export interface PedidoFormProps {
     | 'itensDevolvidos'
     | 'listaDePrecosOuterRef'
     | 'integracaoPedidoOuterRef'
+    | 'operacaoPedidoOuterRef'
   >;
   /**
    * Firestore id of the pedido being edited. Absent in create mode.

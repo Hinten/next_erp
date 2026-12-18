@@ -51,6 +51,31 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
     'O Mercado Livre removeu este anúncio e ele não pode ser reativado. Abra a aba Mercado ' +
     'Livre do produto para descartá-lo e publicar um novo.',
   STATUS_desconhecido: 'O Mercado Livre não informou o status deste anúncio.',
+  // The price valve + guards (`precoValvula.ts`, gates 0 / 3b / 4b of
+  // `enviarPrecoDraft`, 2026-12-18).
+  PRECO_DESLIGADO:
+    'O envio de preços para o Mercado Livre está desligado neste servidor ' +
+    '(MERCADO_LIVRE_MODO_PRECO). Nada foi enviado.',
+  FORA_DO_CANARIO:
+    'Não enviado: o envio de preços está liberado só para os anúncios da lista de teste ' +
+    '(MERCADO_LIVRE_CANARIO_PRECO), e este não está nela.',
+  SIMULADO:
+    'Simulação: este preço SERIA enviado ao Mercado Livre. Nada foi alterado no anúncio ' +
+    '(MERCADO_LIVRE_MODO_PRECO=dry-run).',
+  VARIACAO_SUSPEITA:
+    'Não enviado: o preço novo muda o anúncio mais do que o limite permitido ' +
+    '(MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT). Confira o preço na tabela; se estiver certo, ' +
+    'envie com o limite aumentado.',
+  PRECO_ATUAL_DESCONHECIDO:
+    'Não enviado: o Mercado Livre não informou o preço atual do anúncio, então não dá para ' +
+    'conferir o tamanho da mudança. Confira o anúncio no Mercado Livre.',
+  EM_PROMOCAO:
+    'Não enviado: o anúncio está com uma promoção ativa no Mercado Livre, e mudar o preço ' +
+    'tiraria o anúncio da promoção. Encerre a promoção no Mercado Livre ou envie depois que ela ' +
+    'terminar.',
+  DESCONTO_NO_FRETE:
+    'Não enviado: o anúncio tem o desconto de frete do Mercado Livre, que é perdido quando o ' +
+    'preço muda. Decida no Mercado Livre se quer abrir mão dele.',
   GET_PRODUTO_ERROR: 'Não foi possível ler o anúncio no Mercado Livre.',
   UPDATE_PRECO_ERROR: 'O Mercado Livre recusou o novo preço.',
   // `precoManual.ts`'s own

@@ -15,7 +15,9 @@ import {
   SHOPEE_ENVIO_PRECO_MAX_PRODUTOS,
   SHOPEE_PRECO_MODEL_ID_SEM_MODELO,
   concorrenciaEnvioPrecoManual,
+  limitesDeVariacaoPreco,
   manualDeadlineMsPreco,
+  valvulaPreco,
 } from './constantesPreco';
 
 /** A pasta do seam de preço. */
@@ -33,7 +35,7 @@ afterEach(() => {
 });
 
 describe('a superfície do módulo', () => {
-  it('1 — exporta EXATAMENTE estes dezoito nomes (os oito do PR 1 + os dez do job)', () => {
+  it('1 — exporta EXATAMENTE estes vinte nomes (os oito do PR 1 + os dez do job + os dois da ativação)', () => {
     // O conjunto é o pino: vários agentes importam este módulo, e um nome que
     // aparece ou some sem decisão é o que se quer ver vermelho. As constantes do
     // job (a fila, os limites, os dois botões) chegaram com o seu consumidor,
@@ -55,8 +57,10 @@ describe('a superfície do módulo', () => {
       'SHOPEE_PRICE_SYNC_QUEUE',
       'concorrenciaEnvioPrecoManual',
       'itensPorDespachoPreco',
+      'limitesDeVariacaoPreco',
       'manualDeadlineMsPreco',
       'pageLimitPreco',
+      'valvulaPreco',
     ]);
   });
 
@@ -235,5 +239,47 @@ describe('a família leitora de ambiente', () => {
     }
     // Âncora: a pasta foi lida (sem ela o laço acima passaria vazio).
     expect(outros).toContain('errosPreco.ts');
+  });
+});
+
+describe('a ativação em produção — a válvula e o teto de variação', () => {
+  it('20 — ⛔ SEM configuração a válvula é `off` e o canário não nomeia ninguém', () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', '');
+    vi.stubEnv('SHOPEE_CANARIO_PRECO', '');
+    const v = valvulaPreco();
+    expect(v.modo).toBe('off');
+    expect(v.modoReconhecido).toBe(true);
+    expect(v.canario).toEqual({ tipo: 'nenhum' });
+  });
+
+  it('21 — a leitura é PREGUIÇOSA: o ambiente mexido depois da importação vale na próxima chamada', () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', 'dry-run');
+    expect(valvulaPreco().modo).toBe('dry-run');
+    vi.stubEnv('SHOPEE_MODO_PRECO', 'on');
+    vi.stubEnv('SHOPEE_CANARIO_PRECO', '*');
+    expect(valvulaPreco()).toMatchObject({ modo: 'on', canario: { tipo: 'todos' } });
+  });
+
+  it('22 — PAR: o teto padrão é 50 % nos dois sentidos; um valor válido é lido como está', () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '');
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '');
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 50, maxQuedaPct: 50 });
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '20');
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '10');
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 20, maxQuedaPct: 10 });
+  });
+
+  it('23 — `0` EXPLÍCITO desliga aquele sentido, e só ele', () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '0');
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '');
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
+  });
+
+  it('24 — ⛔ QUASE-IGUAL: vazio, não inteiro e negativo caem no PADRÃO — um erro de digitação nunca remove a guarda', () => {
+    for (const bruto of ['', 'abc', '-5', '1.5']) {
+      vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', bruto);
+      vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', bruto);
+      expect(limitesDeVariacaoPreco(), bruto).toEqual({ maxAltaPct: 50, maxQuedaPct: 50 });
+    }
   });
 });

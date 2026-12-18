@@ -33,6 +33,14 @@ vi.mock('firebase/auth', async (importOriginal) => ({
   EmailAuthProvider: { credential: mocks.credential },
   reauthenticateWithCredential: mocks.reauth,
 }));
+vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
+vi.mock('@/lib/produtos/fotoCapa', async (original) => ({
+  ...(await original<typeof import('@/lib/produtos/fotoCapa')>()),
+  useProdutoFotoUrl: (_db: unknown, ids: string[]) => ({
+    resolved: true,
+    photo: { url: 'https://fotos.example.test/' + ids[0] + '.jpg' },
+  }),
+}));
 vi.mock('@/lib/mercado-livre/client', async (original) => ({
   ...(await original<typeof import('@/lib/mercado-livre/client')>()),
   useMercadoLivreClient: () => ({ sizeChartSync: mocks.sync, migrarAnuncio: mocks.migrate }),
@@ -403,5 +411,47 @@ describe('catalog review', () => {
         'data:image/jpeg;base64,AAAA',
       ]),
     );
+  });
+  it('shows the photos a proposal removes, next to the remaining order', () => {
+    const kept = { ...buildFotoRefsFromArquivoId('kept'), variantePath: null };
+    const gone = { ...buildFotoRefsFromArquivoId('gone'), variantePath: null };
+    const photo = vi.spyOn(consoleApi, 'photo');
+    mount({
+      ...base,
+      tool: 'organizar_fotos',
+      preview: {
+        before: [gone, kept],
+        after: [kept],
+        uploadIds: [],
+        fotosNovas: [],
+        removidas: [0],
+      },
+    });
+    expect(screen.getByText('Fotos removidas')).toBeTruthy();
+    expect(screen.getByText('Removida da posição 1')).toBeTruthy();
+    expect(screen.getByText('1 · Antes na posição 2')).toBeTruthy();
+    expect(photo).not.toHaveBeenCalled();
+  });
+  it('lists videos and attachments by name and never asks for a private photo', () => {
+    const photo = vi.spyOn(consoleApi, 'photo');
+    mount({
+      ...base,
+      tool: 'organizar_midia',
+      input: { id: 'p', tipo: 'anexo', uploadIds: ['c8802d3f-0a92-4a2f-9430-73e1284efdb2'] },
+      preview: {
+        nome: 'Camisa',
+        id: 'p',
+        tipo: 'anexo',
+        antes: [{ indice: 0, arquivoId: 'old', nome: null }],
+        depois: [
+          { indice: 0, arquivoId: 'old', nome: null },
+          { indice: 1, arquivoId: 'new', nome: 'ficha.pdf' },
+        ],
+        uploadIds: ['c8802d3f-0a92-4a2f-9430-73e1284efdb2'],
+      },
+    });
+    expect(screen.getByText('Vídeos e anexos', { exact: false })).toBeTruthy();
+    expect(screen.getByText(/2\. ficha\.pdf/)).toBeTruthy();
+    expect(photo).not.toHaveBeenCalled();
   });
 });

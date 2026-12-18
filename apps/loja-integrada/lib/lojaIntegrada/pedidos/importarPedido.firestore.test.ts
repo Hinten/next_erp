@@ -84,6 +84,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { ViaCepClient } from '@delfrance/core/cep';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
+import { lerMedidasDosProdutosAdmin } from '@delfrance/data/admin/produtos';
 import {
   ESTADO_FRETE,
   ESTADO_PEDIDO,
@@ -94,6 +95,8 @@ import {
   STATUS_PAGAMENTO,
   TIPO_AVISO,
   TIPO_TAREFA_LI,
+  estimarDimensoes,
+  volumePadrao,
 } from '@delfrance/schemas';
 
 import { getAdminFirestore } from '@/lib/firebase/admin';
@@ -115,6 +118,7 @@ import {
   ID_PAGAMENTO_LI,
   ID_PRODUTO_LI,
   NUMERO_LI,
+  SKU_LI,
   carimboLi,
   historicoPagoLi,
   linhaHistoricoLi,
@@ -882,6 +886,55 @@ describe.skipIf(!EMULATED)('the Loja Integrada order import on real Firestore', 
       await aguardarAncoraLi(db(), produto, semConta(CONTA), `sem a conta (${produto})`);
     }
   }, 120_000);
+
+  it('the default freight Volume: the measures read by id under a REAL field mask, a variation’s missing box from its parent’s second wave', async () => {
+    // Bound by the SKU rung, with NO link doc, so the anchor trigger never fires (header);
+    // produto ids no other suite seeds.
+    const produtos = db().collection('produtos');
+    await produtos.doc('p-li-volume-pai').set({
+      sku: 'sku-li-volume-pai',
+      paiId: null,
+      pesoBrutoKg: 9,
+      alturaCm: 3,
+      larguraCm: 25,
+      profundidadeCm: 19,
+    });
+    await produtos.doc('p-li-volume-var').set({
+      sku: SKU_LI,
+      nome: 'fora da máscara',
+      paiId: 'p-li-volume-pai',
+      pesoBrutoKg: 0.25,
+    });
+
+    const medidas = await lerMedidasDosProdutosAdmin(db(), ['produtos/p-li-volume-var']);
+    expect(medidas).toEqual({
+      'p-li-volume-var': {
+        pesoBrutoKg: 0.25,
+        pesoLiquidoKg: null,
+        alturaCm: null,
+        larguraCm: null,
+        profundidadeCm: null,
+        paiId: 'p-li-volume-pai',
+      },
+      'p-li-volume-pai': {
+        pesoBrutoKg: 9,
+        pesoLiquidoKg: null,
+        alturaCm: 3,
+        larguraCm: 25,
+        profundidadeCm: 19,
+        paiId: null,
+      },
+    });
+
+    await importar(cena());
+    const pedido = (await refPedido().get()).data();
+    expect(Object.keys(pedido?.itens as Record<string, unknown>)).toEqual(['p-li-volume-var']);
+    const itens = [{ produtoUid: 'p-li-volume-var', quantidade: 2 }];
+    // The variation's OWN weight (2 × 0.25 kg), its parent's box.
+    expect(pedido?.freteInicial.volumes).toEqual([
+      volumePadrao(0.5, estimarDimensoes(itens, medidas)),
+    ]);
+  });
 
   it('the step-7 loop: a newer stamp with LI shipped and the same code moves only the clocks', async () => {
     const comCodigo = (horas: number) =>

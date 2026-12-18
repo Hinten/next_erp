@@ -22,6 +22,7 @@ import {
 // NOT part of the `./precoPlan` module mock above — the reconciliation phase
 // lives in its own module precisely because that mock is wholesale.
 import { PRECO_RECON_MAX_PAGES, type PrecoReconPage } from './precoReconciliacao';
+import { MODO_PRECO, type ValvulaPreco } from './precoValvula';
 import {
   PRICE_SYNC_MAX_ATTEMPTS,
   PRICE_SYNC_STALE_RUNNING_MS,
@@ -39,6 +40,18 @@ import {
 // precoPlan is module-mocked to the PR-C contract: this suite pins precoSync's
 // ORCHESTRATION (plan/drain/pause/complete + the per-item gate wiring), while
 // precoPlan.test.ts pins the real planner/gate semantics behind these names.
+// The sender's one-line-per-decision log (`registrarDecisao`) — captured so the
+// valve specs can read it, and so the suite does not print a line per draft.
+const logSpy = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  log: vi.fn(),
+  debug: vi.fn(),
+  write: vi.fn(),
+}));
+vi.mock('firebase-functions/logger', () => ({ ...logSpy, logger: logSpy }));
+
 vi.mock('./precoPlan', () => ({
   PRICE_SYNC_SKIPS_CAP: 200,
   PRICE_SYNC_FAILURES_CAP: 100,
@@ -243,6 +256,11 @@ function skipFixture(e: {
 /* --------------------------------- fixtures ------------------------------- */
 
 const CLOCK_NOW = 1_700_000_000_000;
+const VALVULA_ABERTA: ValvulaPreco = {
+  modo: MODO_PRECO.on,
+  canario: { todos: true },
+  variacaoMaxPct: 30,
+};
 const CONTA = 'conta-A';
 const JOBS_PATH = 'enviosPrecoMercadoLivre';
 const TAB_REF = 'documents/tabelasDePrecos/tabNormal';
@@ -329,6 +347,9 @@ function runDeps(
       next: null,
     })),
     now: () => CLOCK_NOW,
+    // The valve OPEN for every listing — the behaviour every spec below was
+    // written against. The valve's own cases override it.
+    valvula: () => VALVULA_ABERTA,
     ...over,
   };
 }
@@ -2192,6 +2213,275 @@ describe('TTL expiry (expiraEm)', () => {
     const startedAt = CLOCK_NOW;
     expect(expiraEmDoRelatorio(startedAt).getTime()).toBeGreaterThan(
       expiraEmDoEnvio(startedAt).getTime(),
+    );
+  });
+});
+
+/* ------------------------- the price valve (12-18) ------------------------ */
+
+describe('processPriceSyncJob — the price valve and its guards (precoValvula)', () => {
+  const relPath = (jobId: string) => `${JOBS_PATH}/${jobId}/relatorios`;
+  function linhasDe(db: FakeDb, jobId: string): Array<Record<string, unknown>> {
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const [, shard] of db.docs(relPath(jobId))) {
+      Object.assign(out, (shard as { linhas?: Record<string, Record<string, unknown>> }).linhas);
+    }
+    return Object.values(out);
+  }
+  const valvula = (over: Partial<ValvulaPreco>): (() => ValvulaPreco) => {
+    const v = { ...VALVULA_ABERTA, ...over };
+    return () => v;
+  };
+  const codigos = (db: FakeDb, jobId: string): string[] =>
+    (db.docs(JOBS_PATH).get(jobId)!.skips as Array<{ code: string }>).map((s) => s.code);
+
+  it('OFF fails the job before ANY ML call — a closed valve drains nothing into skip rows', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vOff', { planejamentoConcluido: true, fila: [draft('A')] });
+    const api = makeApi({ A: mlItem('A') });
+
+    const outcome = await processPriceSyncJob(
+      runDeps(db, api, { valvula: valvula({ modo: MODO_PRECO.off }) }),
+      { jobId: 'vOff', integracaoId: CONTA },
+      0,
+    );
+
+    expect(outcome).toBe('failed');
+    expect(db.docs(JOBS_PATH).get('vOff')).toMatchObject({ status: 'failed' });
+    expect(db.docs(JOBS_PATH).get('vOff')!.erro).toMatch(/MERCADO_LIVRE_MODO_PRECO/);
+    expect(api.getItem).not.toHaveBeenCalled();
+    expect(api.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('DRY-RUN reads, judges every gate, writes NOTHING, and reports both prices', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vDry', {
+      planejamentoConcluido: true,
+      fila: [draft('SEND'), draft('EQ'), draft('DOWN')],
+    });
+    seedLink(db, 'SEND');
+    const api = makeApi({
+      SEND: mlItem('SEND'), // 40 → 50: would be written
+      EQ: mlItem('EQ', { price: 50, base_price: 50 }),
+      DOWN: mlItem('DOWN', { price: 60, base_price: 60 }),
+    });
+
+    const outcome = await processPriceSyncJob(
+      runDeps(db, api, { valvula: valvula({ modo: MODO_PRECO.dryRun }) }),
+      { jobId: 'vDry', integracaoId: CONTA },
+      0,
+    );
+
+    expect(outcome).toBe('done');
+    expect(api.getItem).toHaveBeenCalledTimes(3);
+    expect(api.updateItem).not.toHaveBeenCalled();
+    // The would-be write is a SKIP, never an `enviado` — a dry run's counters
+    // must not read as "N prices moved".
+    expect(db.docs(JOBS_PATH).get('vDry')).toMatchObject({ enviados: 0, pulados: 3, falhas: 0 });
+    expect(codigos(db, 'vDry')).toEqual(['SIMULADO', 'PRECO_ANTIGO_IGUAL', 'PRECO_ANTIGO_MAIOR']);
+    expect(linhasDe(db, 'vDry')).toContainEqual(
+      expect.objectContaining({ motivo: 'SIMULADO', preco: 50, precoAnterior: 40 }),
+    );
+    // No writeback either: the link the live run would stamp is untouched.
+    expect(db.docs(linkPath('prod-SEND')).get('lnk-SEND')).toEqual({ estado: 'p' });
+  });
+
+  it('DRY-RUN ignores the canary list — the census covers every listing', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vDryCan', { planejamentoConcluido: true, fila: [draft('A'), draft('B')] });
+    const api = makeApi({ A: mlItem('A'), B: mlItem('B') });
+
+    await processPriceSyncJob(
+      runDeps(db, api, {
+        valvula: valvula({
+          modo: MODO_PRECO.dryRun,
+          canario: { todos: false, ids: new Set(['A']) },
+        }),
+      }),
+      { jobId: 'vDryCan', integracaoId: CONTA },
+      0,
+    );
+
+    expect(codigos(db, 'vDryCan')).toEqual(['SIMULADO', 'SIMULADO']);
+  });
+
+  it('ON with a canary sends ONLY the listed ones, and never even GETs the rest', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vCan', {
+      planejamentoConcluido: true,
+      fila: [draft('IN'), draft('OUT'), draft('BYPROD')],
+    });
+    seedLink(db, 'IN');
+    seedLink(db, 'BYPROD');
+    const api = makeApi({ IN: mlItem('IN'), OUT: mlItem('OUT'), BYPROD: mlItem('BYPROD') });
+
+    await processPriceSyncJob(
+      runDeps(db, api, {
+        // One by MLB item id, one by the ERP produto id.
+        valvula: valvula({ canario: { todos: false, ids: new Set(['IN', 'prod-BYPROD']) } }),
+      }),
+      { jobId: 'vCan', integracaoId: CONTA },
+      0,
+    );
+
+    expect(api.getItem.mock.calls.map((c) => c[0])).toEqual(['IN', 'BYPROD']);
+    expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['IN', 'BYPROD']);
+    expect(codigos(db, 'vCan')).toEqual(['FORA_DO_CANARIO']);
+  });
+
+  it('a canary naming a variation CHILD produto admits that member draft', async () => {
+    const db = new FakeDb();
+    const member = draft('MEMBER', { kind: 'variationItem', variacaoProdutoId: 'child-7' });
+    seedJob(db, 'vCanChild', { planejamentoConcluido: true, fila: [member] });
+    const api = makeApi({ MEMBER: mlItem('MEMBER') });
+
+    await processPriceSyncJob(
+      runDeps(db, api, {
+        valvula: valvula({ canario: { todos: false, ids: new Set(['child-7']) } }),
+      }),
+      { jobId: 'vCanChild', integracaoId: CONTA },
+      0,
+    );
+
+    expect(api.updateItem).toHaveBeenCalledWith('MEMBER', { price: 50 });
+  });
+
+  it('the max-change bound: exactly the limit passes, just past it is REFUSED (near-miss)', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vMax', {
+      planejamentoConcluido: true,
+      fila: [draft('AT', { preco: 130 }), draft('PAST', { preco: 130.04 })],
+    });
+    seedLink(db, 'AT');
+    const api = makeApi({
+      AT: mlItem('AT', { price: 100, base_price: 100 }), // +30.00 %
+      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // +30.04 % — rounds to 30.0
+    });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMax', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['AT']);
+    expect(codigos(db, 'vMax')).toEqual(['VARIACAO_SUSPEITA']);
+    expect(linhasDe(db, 'vMax')).toContainEqual(
+      expect.objectContaining({ motivo: 'VARIACAO_SUSPEITA', preco: 130.04, precoAnterior: 100 }),
+    );
+  });
+
+  it('the bound holds for a DECREASE even when the run allows decreases', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vMaxDown', {
+      planejamentoConcluido: true,
+      baixarPreco: true,
+      fila: [draft('HALF', { preco: 50 })],
+    });
+    const api = makeApi({ HALF: mlItem('HALF', { price: 100, base_price: 100 }) });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxDown', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem).not.toHaveBeenCalled();
+    expect(codigos(db, 'vMaxDown')).toEqual(['VARIACAO_SUSPEITA']);
+  });
+
+  it('a legacy variation far from the target trips the bound even when the item price is close', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vMaxVar', { planejamentoConcluido: true, fila: [draft('VARS')] });
+    seedLink(db, 'VARS');
+    const api = makeApi({
+      VARS: mlItem('VARS', {
+        price: 45,
+        base_price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 20 }, // the uniform body would move this one +150 %
+        ],
+      }),
+    });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxVar', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem).not.toHaveBeenCalled();
+    expect(codigos(db, 'vMaxVar')).toEqual(['VARIACAO_SUSPEITA']);
+  });
+
+  it('no current price on ML → PRECO_ATUAL_DESCONHECIDO, never an unchecked write', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vSemPreco', { planejamentoConcluido: true, fila: [draft('NOPRICE')] });
+    const api = makeApi({ NOPRICE: mlItem('NOPRICE', { price: null, base_price: null }) });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vSemPreco', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem).not.toHaveBeenCalled();
+    expect(codigos(db, 'vSemPreco')).toEqual(['PRECO_ATUAL_DESCONHECIDO']);
+  });
+
+  it('a listing in a running discount (base or original price above price) is left alone', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vPromo', {
+      planejamentoConcluido: true,
+      baixarPreco: true,
+      fila: [draft('BASE'), draft('ORIG'), draft('PLAIN')],
+    });
+    seedLink(db, 'PLAIN');
+    const api = makeApi({
+      BASE: mlItem('BASE', { base_price: 55, price: 45 }),
+      ORIG: mlItem('ORIG', { base_price: 45, price: 45, original_price: 55 }),
+      // Near-miss: an `original_price` that is NOT above the price is no promotion.
+      PLAIN: mlItem('PLAIN', { base_price: 45, price: 45, original_price: 45 }),
+    });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vPromo', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['PLAIN']);
+    expect(codigos(db, 'vPromo')).toEqual(['EM_PROMOCAO', 'EM_PROMOCAO']);
+  });
+
+  it('a listing with the free-shipping price discount tag is left alone', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vFrete', { planejamentoConcluido: true, fila: [draft('SHIP')] });
+    const api = makeApi({ SHIP: mlItem('SHIP', { tags: ['shipping_discount_item'] }) });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vFrete', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem).not.toHaveBeenCalled();
+    expect(codigos(db, 'vFrete')).toEqual(['DESCONTO_NO_FRETE']);
+  });
+
+  it('logs exactly ONE structured line per decision, naming the surface, job, mode and prices', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vLog', {
+      planejamentoConcluido: true,
+      fila: [draft('SEND'), draft('BIG', { preco: 90 })],
+    });
+    const api = makeApi({ SEND: mlItem('SEND'), BIG: mlItem('BIG') });
+
+    await processPriceSyncJob(
+      runDeps(db, api, { valvula: valvula({ modo: MODO_PRECO.dryRun }) }),
+      { jobId: 'vLog', integracaoId: CONTA },
+      0,
+    );
+
+    const decisoes = [...logSpy.info.mock.calls, ...logSpy.warn.mock.calls].filter(
+      (c) => c[0] === '[mercado-livre] preco: decisao',
+    );
+    expect(decisoes).toHaveLength(2);
+    expect(logSpy.info).toHaveBeenCalledWith(
+      '[mercado-livre] preco: decisao',
+      expect.objectContaining({
+        superficie: 'job',
+        jobId: 'vLog',
+        modo: 'dry-run',
+        resultado: 'pulado',
+        codigo: 'SIMULADO',
+        itemId: 'SEND',
+        preco: 50,
+        precoAtual: 40,
+        variacaoPct: 25,
+      }),
+    );
+    // A refusal by a guard is a WARN, so a log filter on severity finds it.
+    expect(logSpy.warn).toHaveBeenCalledWith(
+      '[mercado-livre] preco: decisao',
+      expect.objectContaining({ codigo: 'VARIACAO_SUSPEITA', itemId: 'BIG', variacaoPct: 125 }),
     );
   });
 });

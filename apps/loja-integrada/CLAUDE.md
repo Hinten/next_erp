@@ -864,7 +864,8 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
 - **Identity first.** The pedido id must be the digest of `preimagemPedidoLi` (a duplicate, a
   devolução, another conta ⇒ nothing); a stored envio id LI does not list ⇒
   `pedido-divergente`, NOTHING written; no stored envio ⇒ `envio-divergente`, the situação as
-  usual. Freshness: an event the pedido no longer describes ⇒ `superado` (one INFO line).
+  usual. Freshness: an event the pedido no longer describes, or one more than 90 days after
+  its `timestamp` (`pedido-antigo`) ⇒ `superado` (one INFO line, in dry-run too).
 - **Not `on` defers, never acts.** Dry-run, outside the canary or no canary: a diff line, then
   every outcome but `ja-refletido` and `superado` DEFERS with the would-be motivo in its reason
   (no aviso, no write) — a deciding read refused for good included (one WARNING line; only `on`
@@ -1010,6 +1011,9 @@ engine's. What must never break:
   effective price (what the buyer pays). A clear (removing the store's promotion) is never a lowering.
   An unreadable store price is skipped. A `reconcile` send (none is produced now) may never lower. Compare in integer
   centavos, through `decidirBaixaPrecoLi` and `precoRefletidoLi` only: no money arithmetic here.
+- ⚠️ **The change guard** (`variacaoPrecoLi.ts`): a send moving the full or the buyer's price by more
+  than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (default 30) %, up or down, `baixar` or not, or onto an
+  empty/0 store price, is `variacao-suspeita` (no PUT). No value turns it off.
 - ⚠️ **No loop.** A drift enqueues ONE `deriva` (generation 1), which never enqueues another. Never
   resolve the refusal aviso and raise it in one run: the aviso clock drops the raise.
 - ⚠️ **The clear's forma is an env value** (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`): unset = `nulo`; a
@@ -1189,6 +1193,11 @@ engine's. What must never break:
   a pedido with a bought label). Order avisos and incidentes run after the batch, on
   `importado` and `sem-mudanca`, so a retry after a crash still writes them.
 - A re-import keeps the `externalOptionData` keys Loja Integrada does not own (`agency`).
+- An order with a shipment gets ONE default Volume, the Frete tab's (`pesoPedido` +
+  `estimarDimensoes` + `volumePadrao`), from the ERP produto measures
+  (`lerMedidasDosProdutosAdmin`, by id, masked) of the lines the pedido KEEPS after each batch
+  attempt's write (`itensGuardadosLi`; never the order's lines alone): fill-once outside the
+  freeze, zero reads when the stored block holds one.
 - `pedidos/importarPedido.firestore.test.ts` (emulator, CI below) pins the batch.
 
 ## CI (steps 3, 5, 7, 9, 12, 13 and 20)

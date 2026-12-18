@@ -40,8 +40,12 @@ import { getFunctions } from 'firebase-admin/functions';
 import { getAdminApp } from '../firebase/admin';
 import { MERCADO_PAGO_NOTIFICATION_QUEUE, type MpNotificationPayload } from './notificacao';
 
-/** Region the notification function/queue live in (must match FUNCTIONS_REGION). */
-function mpTasksRegion(): string {
+/**
+ * Region the notification function/queue live in (must match FUNCTIONS_REGION).
+ * Shared with the expired-link check (`linkExpiradoTasks.ts`), whose queue is
+ * deployed by the same codebase into the same region.
+ */
+export function mpTasksRegion(): string {
   return requireRegion({
     MERCADO_PAGO_TASKS_REGION: process.env.MERCADO_PAGO_TASKS_REGION,
     FUNCTIONS_REGION: process.env.FUNCTIONS_REGION,

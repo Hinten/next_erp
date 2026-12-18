@@ -8,6 +8,7 @@ import { Controller } from 'react-hook-form';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
+import { dateToMicros } from '@delfrance/core/datetime';
 import {
   MODALIDADE_FRETE,
   INTEGRACAO_FRETE,
@@ -16,6 +17,7 @@ import {
   MODALIDADE_FRETE_LABELS,
   ehFreteRoteado,
   estadoFreteSchema,
+  formaEnvioLiDoFrete,
   isFreteMarketplaceOwned,
   modalidadeFreteSchema,
   type ModalidadeFrete,
@@ -36,6 +38,7 @@ import {
 } from './frete/fields';
 
 import { isAtivacaoDeFrete, seedVolumePadrao } from './frete/seedVolumePadrao';
+import { prazoDespachoManual } from './frete/prazoDespacho';
 import { notificarAvisoDimensoes } from './frete/notificarAviso';
 import { IntegracaoFreteSelect } from './frete/IntegracaoFreteSelect';
 import { GenericFreteFields } from './frete/GenericFreteFields';
@@ -168,7 +171,14 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
         shouldValidate: true,
       });
     }
-    if (isAtivacaoDeFrete(wasAtivo, next.data)) void seedVolumeOnActivation();
+    if (isAtivacaoDeFrete(wasAtivo, next.data)) {
+      if (!prazoBloqueado && freteInicial?.prazoDespacho == null) {
+        form.setValue(fretePath('prazoDespacho'), dateToMicros(prazoDespachoManual(new Date())), {
+          shouldDirty: true,
+        });
+      }
+      void seedVolumeOnActivation();
+    }
   }
 
   function onIntegracaoChange(id: string | null) {
@@ -285,8 +295,13 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   const importadorDono = marketplaceOwned || roteado;
   const headerDisabled =
     disabled || marketplaceOwned || (integracaoRef != null && loadingIntegracao);
-  const prazoDespachoDisabled =
-    !temFrete || headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
+  // The shipping method the customer picked in the Loja Integrada store, which the order
+  // importer keeps in `externalOptionData` whichever target the conta's Mapeamento do Frete
+  // routed it to. Shown read-only beside the integração, so the operator sees BOTH what the
+  // customer chose and (below, per tipo) what it was linked to — the two can differ ("Frete
+  // Grátis" rows map to several services). `null` for every other block, a quote included.
+  const formaEnvioLi = formaEnvioLiDoFrete(freteInicial?.externalOptionData);
+  const prazoBloqueado = headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
 
   function renderTipoFields() {
     // BEFORE the `!integracaoRef` branch: ownership does not depend on the
@@ -315,15 +330,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
     }
     switch (tipo) {
       case INTEGRACAO_FRETE.retiradaNaLoja:
-        return (
-          <RetiradaFields
-            form={form}
-            db={db}
-            disabled={disabled}
-            integracao={integracaoDoc.data}
-            isCreate={!pedidoId}
-          />
-        );
+        return <RetiradaFields form={form} db={db} disabled={disabled} />;
       case INTEGRACAO_FRETE.motoboy:
         return (
           <MotoboyFields
@@ -409,7 +416,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
           form={form}
           name="prazoDespacho"
           label="Data máxima para despacho"
-          disabled={prazoDespachoDisabled}
+          disabled={!temFrete || prazoBloqueado}
         />
       )}
 
@@ -438,6 +445,15 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
                 A integração de frete define o tipo de cálculo e as opções disponíveis abaixo.
               </Text>
             </>
+          )}
+
+          {formaEnvioLi && (
+            <TextInput
+              label="Forma de envio escolhida pelo cliente (Loja Integrada)"
+              description={formaEnvioLi.chave ? `Identificador: ${formaEnvioLi.chave}` : undefined}
+              value={formaEnvioLi.rotulo}
+              readOnly
+            />
           )}
 
           <Divider label="Entrega" labelPosition="left" />

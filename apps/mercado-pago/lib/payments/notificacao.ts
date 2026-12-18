@@ -17,7 +17,8 @@
  *      notification can't be processed (retries exhausted / no linked account /
  *      pedido not found / missing external_reference);
  *   4. `reprocessNotifications` (the sweep) re-drives persisted `failed` docs and
- *      deletes them on success.
+ *      deletes them on success; `reprocessDeferredNotifications` does the same,
+ *      once a day, for `deferred` ones.
  *
  * Disposition (`handleNotificationTask`):
  *  - `done`     — the payment was fetched, mapped and reconciled: NOTHING is
@@ -25,15 +26,21 @@
  *  - transient  — a transient infra failure (Firestore / MP API / network) THROWS
  *                 so the queue retries with backoff; on the FINAL attempt it
  *                 persists `failed` (so the sweep re-drives it) instead of throwing;
- *  - `failed`   — a deterministic non-retryable park: no single owning account
- *                 (the collector maps to no `metodo_pgto` yet or to more than one,
- *                 or a v1 IPN with no `user_id` that can't be pinned to one
- *                 connected account), the refetched payment's `collector_id`
- *                 disagrees with the resolved account, a dead OAuth grant (reauth
- *                 required) or a `404` on the payment refetch, a pedido that
- *                 doesn't exist yet, or a payment with no `external_reference`.
- *                 Persisted immediately; the sweep re-drives it (the account may
- *                 connect / reconnect, the pedido may be created);
+ *  - `failed`   — a deterministic failure worth a few hourly retries: an
+ *                 ambiguous collector (two `metodo_pgto` claim it, or a v1 IPN
+ *                 with several connected accounts), the refetched payment's
+ *                 `collector_id` disagreeing with the resolved account, a `404`
+ *                 on the payment refetch, a pedido that doesn't exist yet, or a
+ *                 payment with no `external_reference`. Persisted immediately; the
+ *                 hourly sweep re-drives it up to `MAX_TENTATIVAS`, then parks;
+ *  - `deferred` — a precondition only a HUMAN can clear: no connected account
+ *                 owns the collector yet, a dead OAuth grant (reauth required), or
+ *                 the app's OAuth credentials missing from the functions env.
+ *                 Persisted to the DAILY lane (`reprocessDeferredNotifications`)
+ *                 for `MAX_TENTATIVAS_DEFERRED` days. These used to be `failed`,
+ *                 which parked them ~6 h in — so a reconnect or a secret fix the
+ *                 next morning could never reconcile the payment (#808's class;
+ *                 2026-12-16 parked a real payment's notifications that way);
  *  - `dropped`  — silently acked, never processed or persisted: a sandbox
  *                 (`live_mode === false`) event, a non-payment topic
  *                 (`merchant_order`), or a malformed task payload (a coding/enqueue
@@ -63,6 +70,7 @@ import {
   asMillis,
   defineNotificationPipeline,
   MAX_TENTATIVAS,
+  MAX_TENTATIVAS_DEFERRED,
   type NotificationDisposition,
   type ReprocessOptions,
   type ReprocessResult,
@@ -77,7 +85,7 @@ import {
 } from '@delfrance/integrations-mercado-pago';
 
 import { encerrarLinkSeCompleto } from './links/encerrarLink';
-import { loadMercadoPagoContext } from './mercadoPago';
+import { MercadoPagoConfigError, loadMercadoPagoContext } from './mercadoPago';
 import { type MetodoResolution, readMetodoByCollector } from './metodoCache';
 
 /**
@@ -93,7 +101,7 @@ export const MERCADO_PAGO_NOTIFICATION_QUEUE = 'processMercadoPagoNotification';
 
 // The retry caps and the reprocess window are the SHARED pipeline's — re-exported
 // here so this module stays the one import site for the channel's callers.
-export { MAX_TENTATIVAS, TASK_MAX_ATTEMPTS };
+export { MAX_TENTATIVAS, MAX_TENTATIVAS_DEFERRED, TASK_MAX_ATTEMPTS };
 export type { ReprocessOptions, ReprocessResult };
 
 /**
@@ -270,11 +278,13 @@ async function queryMetodoByCollector(
       return {
         kind: 'failed',
         reason: `collector ${collectorUserId} resolve para mais de uma conta metodo_pgto`,
+        motivo: 'ambigua',
       };
     }
     return {
       kind: 'failed',
       reason: `collector ${collectorUserId} não mapeia nenhuma conta metodo_pgto conectada`,
+      motivo: 'sem-conta',
     };
   }
 
@@ -289,13 +299,17 @@ async function queryMetodoByCollector(
     const doc = connected[0]!;
     return { kind: 'resolved', metodoId: doc.id, userId: readMetodoUserId(doc.data()) };
   }
-  return {
-    kind: 'failed',
-    reason:
-      connected.length === 0
-        ? 'IPN v1 sem user_id e nenhuma conta Mercado Pago conectada'
-        : 'IPN v1 sem user_id e múltiplas contas Mercado Pago conectadas (ambíguo)',
-  };
+  return connected.length === 0
+    ? {
+        kind: 'failed',
+        reason: 'IPN v1 sem user_id e nenhuma conta Mercado Pago conectada',
+        motivo: 'sem-conta',
+      }
+    : {
+        kind: 'failed',
+        reason: 'IPN v1 sem user_id e múltiplas contas Mercado Pago conectadas (ambíguo)',
+        motivo: 'ambigua',
+      };
 }
 
 /**
@@ -428,7 +442,14 @@ export type ProcessOutcome =
   // a `fail` WRITES a Firestore document carrying the whole `reason` as `erro`,
   // so the record already exists. `done` and `dropped` persist nothing, which is
   // why only those two need a filterable token in the log.
-  | { kind: 'failed'; reason: string; metodoId?: string }; // persist as `failed`, sweep re-drives
+  | { kind: 'failed'; reason: string; metodoId?: string } // persist as `failed`, sweep re-drives
+  // A precondition only a HUMAN can clear: connect or reconnect the conta, or
+  // restore the app's OAuth credentials in the functions env. Persisted as
+  // `deferred` — the daily lane, re-driven for a week — never the hourly one,
+  // which parks after ~5 h and would lose a payment the next morning's fix could
+  // still reconcile (#808 on Mercado Livre; seen here on 2026-12-16). No
+  // `detail`, for the reason `failed` has none: the document is the record.
+  | { kind: 'deferred'; reason: string; metodoId?: string };
 
 /**
  * Process one notification payload — drop the noise, verify by refetch, map and
@@ -456,33 +477,46 @@ export async function processNotificationPayload(
 
   const resolution = await resolveMetodoByCollector(db, payload.collectorUserId);
   if (resolution.kind === 'failed') {
-    // No single owning account (unknown / ambiguous collector, or a v1 IPN we
-    // can't pin to one connected account). PARK — the account may connect and
-    // the sweep re-drives; never a silent drop. Logged WITHOUT any token/secret.
-    console.error('[mercado-pago] could not resolve owning metodo_pgto — parking', {
+    // No single owning account — never a silent drop. No connected account for
+    // the collector is a precondition a human clears by connecting the conta, so
+    // it DEFERS; two accounts claiming it is bad data no connect will fix, so it
+    // FAILS. Logged WITHOUT any token/secret.
+    console.error('[mercado-pago] could not resolve owning metodo_pgto', {
       collectorUserId: payload.collectorUserId,
       paymentId: payload.paymentId,
       reason: resolution.reason,
     });
-    return { kind: 'failed', reason: resolution.reason };
+    return resolution.motivo === 'sem-conta'
+      ? { kind: 'deferred', reason: resolution.reason }
+      : { kind: 'failed', reason: resolution.reason };
   }
   const { metodoId, userId: resolvedUserId } = resolution;
 
   // VERIFY-BY-REFETCH: the webhook body is never trusted. Narrow the refetch
-  // failure — a dead OAuth grant (reauth) or a `404` (the payment id doesn't
-  // exist) is deterministic → PARK (a retry storm can't help; the sweep
-  // re-drives after a human reconnects). Network / 5xx / 429 stay transient →
-  // rethrow so the queue/sweep retry with backoff.
+  // failure:
+  //  - a dead OAuth grant (reauth) or missing app credentials in this env is a
+  //    precondition only a human clears (reconnect / restore the secret binding)
+  //    → DEFER, so a fix tomorrow still reconciles the payment;
+  //  - a `404` (the payment id doesn't exist) is deterministic → FAIL;
+  //  - network / 5xx / 429 stay transient → rethrow so the queue/sweep retry
+  //    with backoff.
   let payment: MpPayment;
   try {
     payment = await deps.fetchPayment(db, metodoId, payload.paymentId);
   } catch (err) {
     if (err instanceof MercadoPagoReauthRequiredError) {
       return {
-        kind: 'failed',
+        kind: 'deferred',
         reason: `conta Mercado Pago desconectada (reautenticação necessária): ${err.message}`,
         metodoId,
       };
+    }
+    // 2026-12-16: the functions codebase bound no secrets, so every refetch threw
+    // this. As a transient throw it spent the queue's retries and five hourly
+    // sweeps, then PARKED a real payment's notifications ~6 h in — terminally,
+    // although the binding was fixed the next day.
+    if (err instanceof MercadoPagoConfigError) {
+      return { kind: 'deferred', reason: err.message, metodoId };
     }
     if (err instanceof MercadoPagoHttpError && err.status === 404) {
       return {
@@ -583,7 +617,7 @@ export async function processNotificationPayload(
 }
 
 export interface TaskResult {
-  outcome: 'done' | 'failed' | 'dropped';
+  outcome: 'done' | 'failed' | 'dropped' | 'deferred';
   metodoId?: string;
   pedidoId?: string;
   topic?: string;
@@ -643,12 +677,21 @@ function pipelineFor(deps: ProcessDeps) {
       };
     },
     process: (db, payload) => processNotificationPayload(db, payload, deps),
+    // A deferred row whose precondition cleared but whose re-drive then THROWS
+    // (MP 5xx, network) is ordinary retryable work again: back to the hourly lane
+    // with a fresh budget, not charged to the daily one.
+    graduateDeferredTransientErrors: true,
     toDisposition: (outcome): NotificationDisposition => {
       // A `dropped` event (sandbox / non-payment topic) is never OURS to process
       // — in the task nothing is written at all, and in the sweep the doc leaves
       // the failures store. Same disposition in both phases.
       if (outcome.kind === 'dropped') return { kind: 'drop', reason: outcome.reason };
       if (outcome.kind === 'failed') return { kind: 'fail', reason: outcome.reason };
+      // Same in both phases too: the task creates it `deferred`; the hot sweep
+      // MIGRATES a `failed` row into the slow lane (a row the receiver persisted
+      // when its enqueue failed, so this is the first time the blocker is known);
+      // the deferred sweep keeps it there until its cap.
+      if (outcome.kind === 'deferred') return { kind: 'defer', reason: outcome.reason };
       return { kind: 'resolve', label: 'reconciled' };
     },
   });
@@ -695,10 +738,12 @@ export async function handleNotificationTask(
   const linkEncerramento =
     r.result && 'linkEncerramento' in r.result ? (r.result.linkEncerramento ?? null) : null;
   return {
-    // MP produces neither a `park` nor a `defer` disposition, so `parked` and
-    // `deferred` are both unreachable here — mapped defensively rather than
-    // widening this channel's public union with arms it cannot emit.
-    outcome: r.outcome === 'parked' || r.outcome === 'deferred' ? 'failed' : r.outcome,
+    // MP produces no `park` disposition, so `parked` is unreachable here —
+    // mapped defensively rather than widening this channel's public union with an
+    // arm it cannot emit. `deferred` IS reachable and reported as itself: folding
+    // it into `failed` would hide a growing backlog of payments waiting on a
+    // reconnect inside the ordinary retry noise.
+    outcome: r.outcome === 'parked' ? 'failed' : r.outcome,
     ...(metodoId != null ? { metodoId } : {}),
     ...(pedidoId != null ? { pedidoId } : {}),
     ...(r.payload ? { topic: r.payload.topic } : {}),
@@ -727,4 +772,27 @@ export function reprocessNotifications(
   deps: ProcessDeps = defaultProcessDeps,
 ): Promise<ReprocessResult> {
   return pipelineFor(deps).reprocess(db, opts);
+}
+
+/**
+ * The SLOW lane of the same backstop: re-drives `deferred` notifications — a
+ * payment waiting on a human (reconnect the conta, restore the app credentials)
+ * — once a DAY for `MAX_TENTATIVAS_DEFERRED` days, then parks. A row whose
+ * precondition cleared reconciles and is deleted; one that now fails for an
+ * ordinary reason rejoins the hourly lane with a fresh budget.
+ *
+ * Called from the same `onSchedule` as {@link reprocessNotifications}; the
+ * 24 h window is the cadence, so at a 30-minute schedule it finds nothing 47
+ * runs out of 48. Same `(status, processedAt)` index as the hot lane.
+ *
+ * There is no connect-time re-drive (Mercado Livre's `redriveDeferredForUserId`)
+ * yet, so a reconnect can take up to a day to reach a waiting payment; the
+ * operator's "Sincronizar com Mercado Pago" reconciles a pedido at once.
+ */
+export function reprocessDeferredNotifications(
+  db: Firestore,
+  opts: ReprocessOptions = {},
+  deps: ProcessDeps = defaultProcessDeps,
+): Promise<ReprocessResult> {
+  return pipelineFor(deps).reprocessDeferred(db, opts);
 }

@@ -10,6 +10,7 @@ import { buildMembroUnicoWriteOps, saveProdutoExtraData } from '@delfrance/data/
 import { createAdminProdutoPort } from './catalogPort';
 import {
   CAMPOS_DIMENSOES_KIT,
+  googleMerchantDataSchema,
   planejarSincronizacaoDoMembroUnico,
   produtoExtraDataSchema,
   produtoPageSchema,
@@ -46,6 +47,7 @@ import {
   applyChildren,
   planVariants,
   previewChild,
+  proporAlteracaoVariacoes,
   proporVariacoes,
   simularVariacoes,
   skuInput,
@@ -56,6 +58,20 @@ import {
 import { McpError, type Tool, type ToolContext } from './types';
 
 const extra = produtoExtraDataSchema.shape;
+const merchant = googleMerchantDataSchema.shape;
+const merchantText = z.string().trim().max(750).nullable();
+const merchantInput = z
+  .strictObject({
+    id: merchantText,
+    title: z.string().trim().max(150).nullable(),
+    google_product_category: merchantText,
+    product_type: merchantText,
+    age_group: merchant.age_group.removeDefault(),
+    gender: merchant.gender.removeDefault(),
+    material: z.string().trim().max(200).nullable(),
+    pattern: z.string().trim().max(100).nullable(),
+  })
+  .partial();
 const extraInput = z
   .strictObject({
     descricao: extra.descricao.removeDefault(),
@@ -66,6 +82,7 @@ const extraInput = z
     condicao: extra.condicao.removeDefault(),
     coteudoAdulto: extra.coteudoAdulto.removeDefault(),
     itensNoKit: z.number().int().positive().nullable(),
+    googleMerchantData: merchantInput.nullable(),
   })
   .partial();
 const shape = produtoSchema.shape;
@@ -87,6 +104,8 @@ const fields = z
     crossdocking: shape.crossdocking.removeDefault(),
     ehUsado: shape.ehUsado.removeDefault(),
     ofereceFreteGratis: shape.ofereceFreteGratis.removeDefault(),
+    publicado: shape.publicado.removeDefault(),
+    propagatePriceToChildren: shape.propagatePriceToChildren.removeDefault(),
     extraData: extraInput,
   })
   .partial();
@@ -127,8 +146,12 @@ const newInput = fields.required({ nome: true, sku: true }).extend({
   variacoes: variantSelection.optional(),
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
 });
+const CONFIRM_PUBLICADO =
+  'Confirmo a publicação ou despublicação do produto no ERP. Anúncios nos canais não mudam.';
+const CONFIRM_PROPAGACAO =
+  'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Crie o cadastro em revisão, com membro único automático ou até 50 combinações. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Não publica.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
   async (ctx, { componentes, variacoes, listasDePrecoIds, ...values }) => {
@@ -212,9 +235,10 @@ const proporProduto = catalogTool(
         componentes: componentInfo(dependencies),
         precosIniciais: prices.detalhes,
       },
-      confirmations: parent.custo
-        ? ['Conferi o custo do produto e os preços iniciais apresentados.']
-        : [],
+      confirmations: [
+        ...(parent.custo ? ['Conferi o custo do produto e os preços iniciais apresentados.'] : []),
+        ...(parent.publicado ? [CONFIRM_PUBLICADO] : []),
+      ],
       warnings,
       links: [productLink(id)],
       apply: () => {
@@ -231,7 +255,7 @@ const proporProduto = catalogTool(
 );
 
 const proporAlteracaoProduto = catalogTool(
-  'Edite os campos indicados no produto pai, incluindo descrição e marca em extraData. Preços, composição e variações têm propostas próprias.',
+  'Edite campos do produto pai: dados gerais, publicado, dimensões, custo, propagação de preços e extraData (descrição, marca, Google Merchant). Envie só o que muda. Variações (propor_alteracao_variacoes), preços, composição, fotos e mídia têm propostas próprias.',
   z.strictObject({ produtoId: catalogId, alteracoes: fields }),
   'proposal',
   async (ctx, { produtoId, alteracoes }) => {
@@ -248,6 +272,12 @@ const proporAlteracaoProduto = catalogTool(
     const after = produtoSchema.parse({ ...parent.data, ...patch });
     const singleton = await readExtra(ctx, produtoId);
     const beforeExtra = singleton.data ? extraFields.parse(singleton.data) : null;
+    // A nested map is replaced whole by an update, so merge the merchant fields first.
+    if (extraData?.googleMerchantData)
+      extraData.googleMerchantData = {
+        ...beforeExtra?.googleMerchantData,
+        ...extraData.googleMerchantData,
+      };
     const afterExtra = extraData
       ? extraFields.parse({ ...beforeExtra, ...extraData })
       : beforeExtra;
@@ -293,7 +323,13 @@ const proporAlteracaoProduto = catalogTool(
         variacoes: children.map(previewChild),
       },
       links: [productLink(produtoId)],
-      confirmations: after.custo !== parent.data.custo ? ['Conferi o novo custo do produto.'] : [],
+      confirmations: [
+        ...(after.custo !== parent.data.custo ? ['Conferi o novo custo do produto.'] : []),
+        ...(after.publicado !== parent.data.publicado ? [CONFIRM_PUBLICADO] : []),
+        ...(after.propagatePriceToChildren !== parent.data.propagatePriceToChildren
+          ? [CONFIRM_PROPAGACAO]
+          : []),
+      ],
       apply: () => {
         const now = Date.now();
         if (changed)
@@ -316,6 +352,7 @@ export const catalogTools: Record<string, Tool> = {
   propor_alteracao_produto: proporAlteracaoProduto,
   simular_variacoes: simularVariacoes,
   propor_variacoes: proporVariacoes,
+  propor_alteracao_variacoes: proporAlteracaoVariacoes,
   auditar_kit: auditarKit,
   propor_kit: proporKit,
   simular_precos: simularPrecos,

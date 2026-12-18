@@ -122,6 +122,13 @@ const selectModalidade = () =>
 const selectStatus = () => screen.getAllByLabelText('Status do frete')[0] as HTMLInputElement;
 const campoPrazoDespacho = () =>
   screen.getByLabelText('Data máxima para despacho') as HTMLButtonElement;
+const campoFormaLi = () =>
+  screen.queryByLabelText(
+    'Forma de envio escolhida pelo cliente (Loja Integrada)',
+  ) as HTMLInputElement | null;
+
+/** A Loja Integrada `forma_envio` as the importer stores it. Neutral values only. */
+const FORMA_LI = { id: 1001, code: 'Servico-7', nome: 'Gateway Teste', tipo: 'Servico Teste' };
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -192,6 +199,38 @@ describe('FreteTab — a pedido still on its Loja Integrada doc (the router pane
 
     await waitFor(() => expect(selectModalidade().value).toBe(MODALIDADE_FRETE_LABELS['0']));
     expect(seedVolume).not.toHaveBeenCalled();
+  });
+
+  it('shows the shipping method the customer picked in the store, read-only, with its mapa key', () => {
+    render(
+      <Host
+        frete={freteNoDocLi({
+          externalOptionData: FORMA_LI,
+        })}
+        estado={ESTADO_PEDIDO.pago}
+      />,
+    );
+    const campo = campoFormaLi();
+    expect(campo).not.toBeNull();
+    expect(campo!.value).toBe('Gateway Teste - Servico Teste');
+    expect(campo!.readOnly).toBe(true);
+    expect(screen.getByText('Identificador: 1001---Servico-7')).toBeTruthy();
+  });
+
+  it('⚠️ NEAR-MISS: a Melhor Envio quote in the same field is no store method ⇒ no such field', () => {
+    render(
+      <Host
+        frete={freteNoDocLi({
+          externalOptionData: {
+            id: 7,
+            name: 'Servico Teste',
+            company: { id: 9, name: 'Transportadora Teste' },
+          },
+        })}
+        estado={ESTADO_PEDIDO.pago}
+      />,
+    );
+    expect(campoFormaLi()).toBeNull();
   });
 
   it('⚠️ NEAR-MISS: the same gesture on a Motoboy doc DOES seed the volume', async () => {

@@ -16,6 +16,10 @@
  * `running` doc is left orphaned with no worker, and the caller gets 503
  * `ML_PRICE_SYNC_ENQUEUE_FAILED`. Success: 202 `{ jobId }` — poll progress at
  * `atualizar-precos/status?integracaoId=…&jobId=…`.
+ *
+ * 503 `ML_PRECO_DESLIGADO` — the price valve `MERCADO_LIVRE_MODO_PRECO` is not
+ * `dry-run`/`on` on THIS backend (`precoValvula.ts`). Checked right after auth,
+ * before any read, so a closed valve costs nothing.
  */
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -31,6 +35,8 @@ import {
   startPriceSyncJob,
 } from '@/lib/marketplace/preco/precoSync';
 import { createMlPriceSyncScheduler } from '@/lib/marketplace/preco/mlPriceSyncTasks';
+import { mensagemDe } from '@/lib/marketplace/preco/precoMotivos';
+import { MODO_PRECO, modoPreco } from '@/lib/marketplace/preco/precoValvula';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -44,6 +50,14 @@ const bodySchema = z.object({
 export async function POST(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.integracao.write);
   if ('error' in auth) return auth.error;
+
+  // The price valve, before any read (`precoValvula.ts`).
+  if (modoPreco() === MODO_PRECO.off) {
+    return NextResponse.json(
+      { error: mensagemDe('PRECO_DESLIGADO'), code: 'ML_PRECO_DESLIGADO' },
+      { status: 503 },
+    );
+  }
 
   let parsed: unknown;
   try {

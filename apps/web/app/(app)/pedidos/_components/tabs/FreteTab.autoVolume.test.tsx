@@ -134,6 +134,38 @@ beforeEach(() => {
   loadMock.mockResolvedValue({ p1: medidas({ pesoBrutoKg: 2.5 }) });
 });
 
+describe('FreteTab manual dispatch deadline', () => {
+  it('sets local 16:00 on activation and preserves edits across tabs and reactivation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 0, 9, 12));
+      const view = renderTab();
+      await pickModalidade(view, MODALIDADE_FOB);
+      const deadline = () => formRef.getValues('freteInicial')?.prazoDespacho;
+      expect(deadline()).toBe(new Date(2026, 0, 12, 16).getTime() * 1000);
+      const edited = new Date(2026, 0, 13, 10).getTime() * 1000;
+      act(() => {
+        formRef.setValue('freteInicial', {
+          ...formRef.getValues('freteInicial')!,
+          prazoDespacho: edited,
+        });
+      });
+      fireEvent.click(screen.getByRole('tab', { name: 'Outra' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Frete' }));
+      await pickModalidade(view, SEM_TRANSPORTE);
+      await pickModalidade(view, MODALIDADE_FOB);
+      expect(deadline()).toBe(edited);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a loaded shipment without a deadline untouched', () => {
+    renderTab(freteAtivo());
+    expect(formRef.getValues('freteInicial')?.prazoDespacho).toBeNull();
+  });
+});
+
 describe('FreteTab default Volume seed', () => {
   it('seeds one Volume weighed from the items when frete is activated', async () => {
     const view = renderTab();

@@ -19,6 +19,7 @@ import {
   concluirRotaEtiquetaLi,
   decidirLinhaDoMapaLi,
   entradaDoMapaPorChaveLi,
+  formaEnvioLiDoFrete,
   idDoAlvoDoMapaLi,
   idIntFreteDaRefLi,
   idServicoMelhorEnvioLi,
@@ -298,6 +299,60 @@ describe('montarEntradaDoMapaLi — the row the importer appends', () => {
     expect(montarEntradaDoMapaLi({ forma: { ...FORMA, id: '0141909' }, numero: 1 })).toBeNull();
     expect(montarEntradaDoMapaLi({ forma: null, numero: 1 })).toBeNull();
     expect(montarEntradaDoMapaLi({ forma: { ...FORMA, code: 5 }, numero: 1 })).toBeNull();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                             formaEnvioLiDoFrete                            */
+/* -------------------------------------------------------------------------- */
+
+describe('formaEnvioLiDoFrete — the customer’s method on a pedido’s freight block', () => {
+  /** A Melhor Envio quote as the pedido screen stores it. Neutral values only. */
+  const COTACAO = {
+    id: 31,
+    name: 'Servico Teste',
+    price: '18.83',
+    delivery_time: 5,
+    company: { id: 9, name: 'Transportadora Teste' },
+  };
+
+  it('reads the stored method under the row label the conta’s mapa uses', () => {
+    expect(formaEnvioLiDoFrete(FORMA)).toEqual({ rotulo: 'Gateway Teste - PAC', chave: CHAVE });
+    expect(formaEnvioLiDoFrete(FORMA)?.rotulo).toBe(
+      montarEntradaDoMapaLi({ forma: FORMA, numero: 1 })?.nomeOriginal,
+    );
+  });
+
+  it('a label purchase’s `agency` beside the method changes nothing', () => {
+    expect(formaEnvioLiDoFrete({ ...FORMA, agency: 42 })).toEqual(formaEnvioLiDoFrete(FORMA));
+  });
+
+  it('⚠️ a Melhor Envio quote in the same field is NOT a Loja Integrada method', () => {
+    expect(formaEnvioLiDoFrete(COTACAO)).toBeNull();
+    // Even one carrying a `code`-like key: `name` and `company` are the quote's.
+    expect(formaEnvioLiDoFrete({ ...COTACAO, code: 'X' })).toBeNull();
+    expect(formaEnvioLiDoFrete({ ...FORMA, company: null })).toBeNull();
+  });
+
+  it('a method with no nome nor tipo falls back to its key; with no key either, nothing', () => {
+    expect(formaEnvioLiDoFrete({ id: 141909, code: 'PAC' })).toEqual({
+      rotulo: CHAVE,
+      chave: CHAVE,
+    });
+    expect(formaEnvioLiDoFrete({ id: '0141909', code: 'PAC' })).toBeNull();
+  });
+
+  it('a label with an unkeyable id still shows, with no key', () => {
+    expect(formaEnvioLiDoFrete({ ...FORMA, id: 0 })).toEqual({
+      rotulo: 'Gateway Teste - PAC',
+      chave: null,
+    });
+  });
+
+  it('anything that is not a plain object reads `null` — never a throw', () => {
+    for (const valor of [null, undefined, '', 'PAC', 3, [FORMA], {}]) {
+      expect(formaEnvioLiDoFrete(valor)).toBeNull();
+    }
   });
 });
 

@@ -23,6 +23,10 @@
  * (`sondarSkusLi`, master plan step 9): it reads Firestore AND folds a SKU, so
  * it lives here with its inventory row, and the import's create paths only
  * call it.
+ *
+ * And the weight + box read behind a pedido's default freight Volume
+ * (`lerMedidasDosProdutosAdmin`), the server twin of the Frete tab's two-wave
+ * read, so an order importer builds the Volume the Frete tab would.
  */
 export {
   resolverProdutoPorSku,
@@ -49,3 +53,8 @@ export { sobrevivemVinculosDoProdutoAmazon } from './sobreviventesAmazon';
 export { sobrevivemVinculosDoProdutoLi } from './sobreviventesLi';
 export { sobrevivemAnunciosDoProduto } from './sobreviventesShopee';
 export { MAX_VALORES_IN_SONDA_SKU_LI, sondarSkusLi, type SondaSkuLi } from './sondaSkuLi';
+export {
+  MAX_PRODUTOS_POR_LEITURA_MEDIDAS,
+  lerMedidasDosProdutosAdmin,
+  type MedidasDosProdutos,
+} from './medidasProdutos';

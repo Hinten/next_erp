@@ -8,6 +8,7 @@ import {
 
 import type { PrecoFamilyRow } from './precoPlan';
 import type { PrecoDraftOutcome, PriceSyncApi } from './precoDraftSend';
+import { MODO_PRECO, type ValvulaPreco } from './precoValvula';
 import {
   MANUAL_PRECO_MAX_PRODUTOS,
   ManualPrecoGuardError,
@@ -92,6 +93,8 @@ function run(
     rows?: PrecoFamilyRow[];
     conta?: Record<string, unknown>;
     sendDraft?: NonNullable<Parameters<typeof enviarPrecoManual>[2]['sendDraft']>;
+    /** `null` = do not inject; the module reads the env itself. */
+    valvula?: ValvulaPreco | null;
   } = {},
 ) {
   const docs = over.docs ?? { PROD: { paiId: null, nome: 'Camiseta' } };
@@ -112,9 +115,16 @@ function run(
       api,
       fetchFamilias: vi.fn(async () => over.rows ?? [familyRow()]),
       sendDraft: over.sendDraft ?? fakeSend(ENVIADO),
+      ...(over.valvula === null ? {} : { valvula: over.valvula ?? VALVULA_ABERTA }),
     },
   );
 }
+
+const VALVULA_ABERTA: ValvulaPreco = {
+  modo: MODO_PRECO.on,
+  canario: { todos: true },
+  variacaoMaxPct: 30,
+};
 
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -337,6 +347,82 @@ describe('sending', () => {
       mensagem: 'price must be greater than 0',
     });
     expect(res.resumo.falhas).toBe(1);
+  });
+});
+
+describe('the price valve (precoValvula)', () => {
+  it('forwards the request`s valve and names the MANUAL surface to the sender', async () => {
+    const send = fakeSend(ENVIADO);
+    const valvula: ValvulaPreco = {
+      modo: MODO_PRECO.on,
+      canario: { todos: false, ids: new Set(['MLB1']) },
+      variacaoMaxPct: 15,
+    };
+
+    await run({ sendDraft: send, valvula });
+
+    expect(send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      api,
+      expect.objectContaining({ valvula, origem: { superficie: 'manual', jobId: null } }),
+    );
+  });
+
+  it('without an injected valve it reads the App Hosting env, once for the request', async () => {
+    vi.stubEnv('MERCADO_LIVRE_MODO_PRECO', 'dry-run');
+    vi.stubEnv('MERCADO_LIVRE_CANARIO_PRECO', '');
+    const send = fakeSend(ENVIADO);
+    try {
+      await run({ sendDraft: send, valvula: null });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      api,
+      expect.objectContaining({
+        valvula: { modo: 'dry-run', canario: { todos: false, ids: new Set() }, variacaoMaxPct: 30 },
+      }),
+    );
+  });
+
+  it('a SIMULADO row carries the price it WOULD send and names both prices', async () => {
+    const res = await run({
+      sendDraft: fakeSend({ kind: 'pulado', code: 'SIMULADO', precoAtual: 40, preco: 50 }),
+    });
+
+    expect(res.listings[0]).toMatchObject({
+      outcome: 'pulado',
+      motivo: 'SIMULADO',
+      preco: 50,
+      precoAnterior: 40,
+    });
+    expect(res.listings[0]!.mensagem).toContain('Simulação');
+    expect(res.listings[0]!.mensagem).toContain('De 40 para 50');
+    expect(res.resumo).toMatchObject({ enviados: 0, pulados: 1 });
+  });
+
+  it('a VARIACAO_SUSPEITA row carries the refused price and the table`s wording', async () => {
+    const res = await run({
+      sendDraft: fakeSend({ kind: 'pulado', code: 'VARIACAO_SUSPEITA', precoAtual: 40, preco: 90 }),
+    });
+
+    expect(res.listings[0]).toMatchObject({
+      motivo: 'VARIACAO_SUSPEITA',
+      preco: 90,
+      precoAnterior: 40,
+    });
+    expect(res.listings[0]!.mensagem).toContain('MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT');
+  });
+
+  it('an ordinary skip still carries no price (near-miss: only the guard skips do)', async () => {
+    const res = await run({
+      sendDraft: fakeSend({ kind: 'pulado', code: 'PRECO_ANTIGO_IGUAL', precoAtual: 50 }),
+    });
+    expect(res.listings[0]).toMatchObject({ motivo: 'PRECO_ANTIGO_IGUAL', preco: null });
   });
 });
 

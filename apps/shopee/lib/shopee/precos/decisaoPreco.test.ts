@@ -519,6 +519,104 @@ describe('G6 — a guarda de redução (desligada por `baixarPreco`)', () => {
 });
 
 /* -------------------------------------------------------------------------- */
+/*                      G6b — the change cap (the switch-on)                   */
+/* -------------------------------------------------------------------------- */
+
+describe('G6b — o teto de variação contra o preço ATUAL da Shopee', () => {
+  const TETO = { maxAltaPct: 50, maxQuedaPct: 30 } as const;
+  const COM_TETO = { baixarPreco: false, limites: TETO } as const;
+  const COM_TETO_E_BAIXA = { baixarPreco: true, limites: TETO } as const;
+
+  it('⚠️ PAR — exatamente +50 % passa; um centavo acima é `falhar variacao-suspeita`, sem corpo', () => {
+    expect(decidirEnvioDePreco(itemSemModelos(15), leituraSemModelos(10), BR, COM_TETO).tipo).toBe(
+      'enviar',
+    );
+    const d = decidirEnvioDePreco(itemSemModelos(15.01), leituraSemModelos(10), BR, COM_TETO);
+    expect(d).toMatchObject({
+      tipo: 'falhar',
+      motivo: M.variacaoSuspeita,
+      codigoErp: 'erp:variacao-suspeita',
+    });
+    expect(d).not.toHaveProperty('priceList');
+    // Both prices stay on the row: the operator reads WHAT was held back.
+    expect(d.linhas).toEqual([
+      expect.objectContaining({ resultado: 'falha', precoAlvo: 15.01, precoAnterior: 10 }),
+    ]);
+  });
+
+  it('⚠️ PAR — a QUEDA só chega aqui com `baixarPreco`: −30 % passa, um centavo abaixo é recusado', () => {
+    expect(
+      decidirEnvioDePreco(itemSemModelos(7), leituraSemModelos(10), BR, COM_TETO_E_BAIXA).tipo,
+    ).toBe('enviar');
+    expect(
+      decidirEnvioDePreco(itemSemModelos(6.99), leituraSemModelos(10), BR, COM_TETO_E_BAIXA),
+    ).toMatchObject({ tipo: 'falhar', motivo: M.variacaoSuspeita });
+  });
+
+  it('QUASE-IGUAL — sem `baixarPreco` a queda continua sendo a GUARDA de redução (G6 fala primeiro)', () => {
+    expect(
+      decidirEnvioDePreco(itemSemModelos(1), leituraSemModelos(10), BR, COM_TETO),
+    ).toMatchObject({ tipo: 'pular', motivo: M.precoMenorBloqueado });
+  });
+
+  it('⚠️ a comparação é em CENTAVOS inteiros: um limite que cai numa FRAÇÃO de centavo (0,29 × 1,5 = 0,435)', () => {
+    // 43 × 100 = 4300 ≤ 29 × 150 = 4350 passa; 44 × 100 = 4400 > 4350 é recusado.
+    expect(
+      decidirEnvioDePreco(itemSemModelos(0.43), leituraSemModelos(0.29), BR, COM_TETO).tipo,
+    ).toBe('enviar');
+    expect(
+      decidirEnvioDePreco(itemSemModelos(0.44), leituraSemModelos(0.29), BR, COM_TETO),
+    ).toMatchObject({ tipo: 'falhar', motivo: M.variacaoSuspeita });
+  });
+
+  it('o ITEM é a unidade: UM modelo suspeito recusa as linhas que iriam; o irmão IGUAL continua `preco-igual`', () => {
+    const d = decidirEnvioDePreco(
+      itemComModelos([
+        [MODELO_A, 12],
+        [MODELO_B, 40],
+        [MODELO_C, 20],
+      ]),
+      leituraComModelos([lido(MODELO_A, 10), lido(MODELO_B, 20), lido(MODELO_C, 20)]),
+      BR,
+      COM_TETO,
+    );
+    expect(d.tipo).toBe('falhar');
+    expect(resumo(d)).toEqual([
+      [MODELO_A, 'falha', M.variacaoSuspeita],
+      [MODELO_B, 'falha', M.variacaoSuspeita],
+      [MODELO_C, 'pulado', M.precoIgual],
+    ]);
+  });
+
+  it('um preço atual ILEGÍVEL não é julgado (nada a comparar) — só chega aqui com `baixarPreco`', () => {
+    expect(
+      decidirEnvioDePreco(itemSemModelos(1000), leituraSemModelos(null), BR, COM_TETO_E_BAIXA).tipo,
+    ).toBe('enviar');
+  });
+
+  it('⛔ QUASE-IGUAL — sem `limites` (e com um sentido `null`) não há teto naquele sentido', () => {
+    expect(decidirEnvioDePreco(itemSemModelos(100), leituraSemModelos(10), BR, GUARDA).tipo).toBe(
+      'enviar',
+    );
+    const soQueda = { baixarPreco: false, limites: { maxAltaPct: null, maxQuedaPct: 30 } };
+    expect(decidirEnvioDePreco(itemSemModelos(100), leituraSemModelos(10), BR, soQueda).tipo).toBe(
+      'enviar',
+    );
+  });
+
+  it('o teto vem ANTES da razão: um item que fere os dois lê `variacao-suspeita`', () => {
+    // A 10 → 50 is +400 % (past the cap) AND leaves max/min at 50/10 = 5× (past BR's 4×).
+    const d = decidirEnvioDePreco(
+      itemComModelos([[MODELO_A, 50]]),
+      leituraComModelos([lido(MODELO_A, 10), lido(MODELO_B, 10)]),
+      BR,
+      COM_TETO,
+    );
+    expect(d).toMatchObject({ tipo: 'falhar', motivo: M.variacaoSuspeita });
+  });
+});
+
+/* -------------------------------------------------------------------------- */
 /*                                 G7 — the ratio                              */
 /* -------------------------------------------------------------------------- */
 

@@ -28,7 +28,7 @@ runConfig:
   # What is accepted instead: the receiver now EXISTS (step 3), so a cold start
   # can genuinely miss a push — and a missed push is not lost, because every
   # push that fails to enqueue is persisted as `failed` and drained by
-  # `reprocessShopeeNotifications` (every 30 min). What that backstop cannot
+  # `reprocessShopeeNotifications` (every 10 min). What that backstop cannot
   # recover is a push we never received at all; the lost-push sweep and the
   # push-health monitor that close THAT gap are step 4. Until they ship the
   # exposure is a cold start on a push Shopee then retries three times over
@@ -213,11 +213,23 @@ runConfig:
 #                           parallel (default 2), CLAMPED into
 #                           [1, SHOPEE_STOCK_CONCURRENT_DISPATCHES]: price spends
 #                           the same per-APPLICATION quota as the stock queue.
-#                           There is no price master valve (every price send is
-#                           an operator's request) and no price pause knob — a
-#                           burst with no `Retry-After` pauses for
-#                           SHOPEE_STOCK_RATE_PAUSE_MIN above. These two get no
-#                           `env:` row either, for the same reason as the six.
+#                           There is no price pause knob — a burst with no
+#                           `Retry-After` pauses for SHOPEE_STOCK_RATE_PAUSE_MIN
+#                           above. These two get no `env:` row either, for the
+#                           same reason as the six.
+#   SHOPEE_MODO_PRECO       ⚠️ THE PRICE VALVE (production switch-on, 2026-12).
+#                           Unset/blank = OFF: /enviar-precos and /atualizar-precos
+#                           answer 503 SHOPEE_PRECO_DESLIGADO. `dry-run` reads and
+#                           decides, writes nothing; `on` writes to the canary.
+#   SHOPEE_CANARIO_PRECO    blank = none, `*` = all, else
+#                           `<integracaoId>:<item_id>,…`.
+#   SHOPEE_PRECO_MAX_ALTA_PCT / SHOPEE_PRECO_MAX_QUEDA_PCT
+#                           the change cap vs the current Shopee price, % (default
+#                           50; an explicit 0 turns that side off).
+#                           ⚠️ All four are console variables (no `env:` row — a
+#                           `value: ''` row kills the build) and must ALSO be set,
+#                           to the SAME values, in functions/.env.deploy: the
+#                           job's drain reads them there.
 #   WEB_APP_URL             apps/web origin (the callback redirects back here)
 #   ALLOWED_ADMIN_ORIGINS   CSV of apps/web origins for CORS. ⚠️ REQUIRED in
 #                           prod: localhost is no longer implicitly allowed

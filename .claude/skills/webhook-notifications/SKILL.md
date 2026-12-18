@@ -67,7 +67,7 @@ pipeline: **melhor-envio** (processes inline, no queue/sweep — #360 follow-up)
                                              attempt persist `failed` instead
                process() RETURNED          → toDisposition(outcome, payload, 'task')
 
-3. SWEEP     onSchedule('every 30 minutes') → reprocessNotifications
+3. SWEEP     onSchedule('every 10 minutes') → reprocessNotifications
              query status=='failed' && processedAt < now-1h
                    orderBy(processedAt) limit 50        ← the durable cursor
              per doc: dedup within the run → re-drive process()
@@ -256,8 +256,12 @@ unifying them needs a runtime `firebase-admin/functions` import.
    `*_TASKS_DISABLED=1` valve throwing a channel-specific error, `*_TASKS_REGION`.
 7. **Functions** — `apps/<canal>/functions/src/`: the `onTaskDispatched`
    consumer (name === queue constant; `retryConfig.maxAttempts` === `TASK_MAX_ATTEMPTS`)
-   and an `onSchedule('every 30 minutes')` sweep that logs `processed`/`outcomes`/
-   `errors`.
+   and an `onSchedule('every 10 minutes')` sweep that logs `processed`/`outcomes`/
+   `errors`. Ten minutes, not thirty, keeps the instance warm (a 30-minute tick
+   paid a whole cold start every time, measured 2026-12-18); the per-doc cadence
+   is the 1 h `processedAt` window either way, and the interval must stay above
+   the sweep's `timeoutSeconds` — the sweep has no claim step, so overlapping
+   ticks could re-drive one doc twice.
 
    ⭐ **The consumer's ONE `logger.info` must carry the channel's `ProcessOutcome`
    `kind`, and a `detail` wherever a handler has an outcome worth reporting** — plus
@@ -427,8 +431,9 @@ manifest, no shared secret; the app manager offers only the OAuth
 is **Mercado Pago**, a different product — don't port it. The trust anchor is
 refetch-before-mutate; the only inbound check is
 `apps/mercado-livre/lib/marketplace/notificacoes/webhookOrigin.ts`, an `application_id`
-comparison (foreign ⇒ 403 pre-enqueue) that fails OPEN when unconfigured or when
-the field is absent, because ML disables a topic after ~1h of non-200. ML's
+comparison (foreign — or, for anything it would enqueue, absent — ⇒ 403 pre-enqueue,
+logged `recusado`) that fails OPEN only when `MERCADO_LIVRE_CLIENT_ID` is
+unconfigured, because ML disables a topic after ~1h of non-200. ML's
 published notification source IPs were considered and **declined** — an
 undocumented rotation would reject every genuine notification. A temporary
 header-name inventory settled the signature question from live traffic (no

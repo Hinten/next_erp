@@ -12,7 +12,17 @@ import { see } from './mlCommon';
 import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
 import { contextTools } from './context';
-import { photoTools, photoMeta, stage, promote, photoBits, thumbnail } from './photos';
+import { docsTools } from './docs';
+import { mediaTools, promoteMedia, stageMedia } from './media';
+import {
+  catalogPhoto,
+  photoTools,
+  photoMeta,
+  stage,
+  promote,
+  photoBits,
+  thumbnail,
+} from './photos';
 import { McpError, type Tool, type ToolResult } from './types';
 
 const id = z.uuid(),
@@ -111,12 +121,19 @@ const queryTools: Record<string, Tool> = {
   },
 };
 export const tools: Record<string, Tool> = {
+  ...docsTools,
   ...catalogTools,
   ...marketplaceTools,
   ...photoTools,
+  ...mediaTools,
   ...contextTools,
   ...queryTools,
 };
+// Proposals whose approval first copies private staged bytes to the catalog.
+const promoters: Record<
+  string,
+  (db: Firestore, actor: Principal, input: Record<string, unknown>) => Promise<void>
+> = { organizar_fotos: promote, organizar_midia: promoteMedia };
 export function checkTool(name: string) {
   if (!Object.hasOwn(tools, name)) throw new McpError('Ferramenta desconhecida.');
   return tools[name]!;
@@ -244,9 +261,11 @@ async function propose(
 ) {
   const tool = checkTool(name);
   tool.schema.parse(input);
-  if (tool.kind === 'upload') return stage(db, actor, input);
+  if (tool.kind === 'upload')
+    return name === 'enviar_arquivo' ? stageMedia(db, actor, input) : stage(db, actor, input);
   boundedJson(input);
   if (name === 'obter_foto') return thumbnail(db, actor, id.parse(input.uploadId));
+  if (name === 'ver_foto_produto') return catalogPhoto(db, actor, input);
   const external = await remote(db, actor, name, input);
   const now = Date.now();
   return db.runTransaction(async (tx) => {
@@ -436,12 +455,14 @@ export async function review(
     assertApproval(previous, command.confirmations);
   }
   const external = approve ? await remote(db, actor, name, previous.input) : undefined;
-  const photoLease = approve && name === 'organizar_fotos' ? randomUUID() : undefined;
+  const promoter = approve ? promoters[name] : undefined;
+  const photoLease = promoter ? randomUUID() : undefined;
+  // Photos and media of one record share a lock, so promotions never interleave.
   const ownerLock = photoLease
     ? mcpRecords.credentials.docRef(
         db,
         {},
-        'photos-' + digest(JSON.stringify([previous.input.owner, previous.input.id])),
+        'photos-' + digest(JSON.stringify([previous.input.owner ?? 'product', previous.input.id])),
       )
     : null;
   if (photoLease && ownerLock) {
@@ -455,11 +476,11 @@ export async function review(
         { db, tx, uid: actor.uid, bits, id: key, now: row.createdAt, applying: false },
         row.input,
       );
-      if (!unchanged(row, result)) throw new McpError('Fotos alteradas. Revise a proposta.');
+      if (!unchanged(row, result)) throw new McpError('Arquivos alterados. Revise a proposta.');
       // Serialize both the decision on this revision and all MCP promotions to the
       // same owner. The lease outlives the function timeout, including a lost response.
       if ((await tx.get(ownerLock)).get('leaseUntil') > Date.now())
-        throw new McpError('Já existe um envio de fotos para este cadastro.');
+        throw new McpError('Já existe um envio de arquivos para este cadastro.');
       const leaseUntil = Date.now() + 180_000;
       tx.set(ownerLock, { photoLease, leaseUntil, expiraEm: expiry(leaseUntil) });
       tx.update(ref(db, key), { photoLease, leaseUntil });
@@ -471,7 +492,7 @@ export async function review(
         updatedAt: Date.now(),
       });
     });
-    await promote(db, actor, previous.input);
+    await promoter!(db, actor, previous.input);
   }
   return db.runTransaction(async (tx) => {
     const bits = await authorize(db, tx, actor, tool.permissions);

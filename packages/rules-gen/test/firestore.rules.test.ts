@@ -5,6 +5,7 @@ import {
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
+  arrayUnion,
   collection,
   collectionGroup,
   deleteDoc,
@@ -17,6 +18,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import { rulesClaimsFromBits } from '@delfrance/auth';
+import { AVISOS_LEITURA_MAX_LIDOS } from '@delfrance/schemas';
 import { createTestEnv, EMULATED } from './helpers';
 
 // Behavior matrix for the GENERATED firestore.rules, on the emulator. Each
@@ -1150,6 +1152,109 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
       await assertSucceeds(getDoc(doc(tenant, 'grupoEconomico/g1')));
       await assertFails(getDoc(doc(tenant, 'grupoEconomico/g2')));
       await assertFails(updateDoc(doc(tenant, 'grupoEconomico/g1'), { nome: 'hack' }));
+    });
+  });
+
+  describe('avisosLeitura per-operator read state', () => {
+    // The operator owns `avisosLeitura/<their uid>` and nothing else. No claims
+    // on purpose: the block is gated by the uid alone, so the narrowest
+    // signed-in account is the one whose writes the validation has to shape.
+    function owner(uid: string): Firestore {
+      return env.authenticatedContext(uid, {}).firestore() as unknown as Firestore;
+    }
+    const leitura = (fs: Firestore, uid: string) => doc(fs, `avisosLeitura/${uid}`);
+    const AGORA_US = 1_766_000_000_000_000;
+
+    it('accepts both writes useAvisos makes, in the order an operator makes them', async () => {
+      const fs = owner('op-writers');
+      // First individual read: a merge onto a MISSING doc → `{ lidos: [entry] }`,
+      // no watermark yet.
+      await assertSucceeds(
+        setDoc(leitura(fs, 'op-writers'), { lidos: arrayUnion('a1@1') }, { merge: true }),
+      );
+      // Second individual read: the same merge onto the existing doc.
+      await assertSucceeds(
+        setDoc(leitura(fs, 'op-writers'), { lidos: arrayUnion('a2@2') }, { merge: true }),
+      );
+      // "Marcar todas": a full overwrite with both fields.
+      await assertSucceeds(
+        setDoc(leitura(fs, 'op-writers'), { ultimaVisualizacaoUs: AGORA_US, lidos: [] }),
+      );
+      // A merge after the watermark exists keeps both keys in the result.
+      await assertSucceeds(
+        setDoc(leitura(fs, 'op-writers'), { lidos: arrayUnion('a3@3') }, { merge: true }),
+      );
+      await assertSucceeds(getDoc(leitura(fs, 'op-writers')));
+    });
+
+    it('refuses a key outside the schema, on create and on a merge', async () => {
+      const fs = owner('op-extra');
+      await assertFails(setDoc(leitura(fs, 'op-extra'), { lidos: [], extra: 'x' }));
+      await assertSucceeds(setDoc(leitura(fs, 'op-extra'), { ultimaVisualizacaoUs: 0, lidos: [] }));
+      await assertFails(setDoc(leitura(fs, 'op-extra'), { extra: 'x' }, { merge: true }));
+      await assertFails(updateDoc(leitura(fs, 'op-extra'), { extra: 'x' }));
+    });
+
+    it('refuses a wrong type on either field', async () => {
+      const fs = owner('op-types');
+      const ref = leitura(fs, 'op-types');
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: String(AGORA_US), lidos: [] }));
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: 1.5, lidos: [] }));
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: -1, lidos: [] }));
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: null, lidos: [] }));
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: 0, lidos: 'a1@1' }));
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: 0, lidos: { a1: 1 } }));
+      await assertFails(setDoc(ref, { ultimaVisualizacaoUs: 0, lidos: null }));
+    });
+
+    it(`caps lidos at ${String(AVISOS_LEITURA_MAX_LIDOS)} entries, merges included`, async () => {
+      const fs = owner('op-cap');
+      const ref = leitura(fs, 'op-cap');
+      const cheio = Array.from({ length: AVISOS_LEITURA_MAX_LIDOS }, (_, i) => `a${String(i)}@1`);
+      await assertFails(setDoc(ref, { lidos: [...cheio, 'um-a-mais@1'] }));
+      await assertSucceeds(setDoc(ref, { lidos: cheio.slice(1) }));
+      // The cap is on the MERGED result: the merge that reaches it lands, the
+      // one past it is refused, and "marcar todas" still empties the array.
+      await assertSucceeds(setDoc(ref, { lidos: arrayUnion('a0@1') }, { merge: true }));
+      await assertFails(setDoc(ref, { lidos: arrayUnion('um-a-mais@1') }, { merge: true }));
+      await assertSucceeds(setDoc(ref, { ultimaVisualizacaoUs: AGORA_US, lidos: [] }));
+    });
+
+    it('a stored key outside the schema refuses the next merge; the overwrite clears it', async () => {
+      await seed('avisosLeitura/op-legado', { ultimaVisualizacaoUs: 0, lidos: [], extra: 1 });
+      const fs = owner('op-legado');
+      await assertFails(
+        setDoc(leitura(fs, 'op-legado'), { lidos: arrayUnion('a1@1') }, { merge: true }),
+      );
+      await assertSucceeds(
+        setDoc(leitura(fs, 'op-legado'), { ultimaVisualizacaoUs: AGORA_US, lidos: [] }),
+      );
+      await assertSucceeds(
+        setDoc(leitura(fs, 'op-legado'), { lidos: arrayUnion('a1@1') }, { merge: true }),
+      );
+    });
+
+    it("denies every access to another operator's doc, and anonymous access", async () => {
+      await seed('avisosLeitura/op-alvo', { ultimaVisualizacaoUs: 0, lidos: [] });
+      const outro = owner('op-outro');
+      await assertFails(getDoc(leitura(outro, 'op-alvo')));
+      await assertFails(setDoc(leitura(outro, 'op-alvo'), { ultimaVisualizacaoUs: 0, lidos: [] }));
+      await assertFails(
+        setDoc(leitura(outro, 'op-alvo'), { lidos: arrayUnion('a1@1') }, { merge: true }),
+      );
+      await assertFails(setDoc(leitura(outro, 'op-novo'), { lidos: [] }));
+      await assertFails(deleteDoc(leitura(outro, 'op-alvo')));
+      // Claims change nothing: the block is keyed on the uid alone.
+      const su = db(rulesClaimsFromBits((1n << 128n) - 1n));
+      await assertFails(getDoc(doc(su, 'avisosLeitura/op-alvo')));
+      await assertFails(setDoc(doc(su, 'avisosLeitura/op-alvo'), { lidos: [] }));
+      await assertFails(getDoc(doc(db(), 'avisosLeitura/op-alvo')));
+      await assertFails(setDoc(doc(db(), 'avisosLeitura/op-alvo'), { lidos: [] }));
+    });
+
+    it('the owner cannot delete the doc — no client path deletes it', async () => {
+      await seed('avisosLeitura/op-delete', { ultimaVisualizacaoUs: 0, lidos: [] });
+      await assertFails(deleteDoc(leitura(owner('op-delete'), 'op-delete')));
     });
   });
 

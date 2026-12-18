@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
-import { productOriginalPath, INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { productAnexoPath, productOriginalPath, INTEGRACAO_TIPO } from '@delfrance/schemas';
 import { UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { z } from 'zod';
 import { getDb } from '../lib/admin';
@@ -317,6 +317,98 @@ it('only copies a staged image into Storage on ERP approval and links the approv
   ]);
   expect((await file.exists())[0]).toBe(true);
   expect((await product.get()).get('fotos')).toHaveLength(1);
+  // The catalog photo is readable with catalog.read alone, by its index only.
+  const reader: Principal = {
+    ...delegated,
+    grant: { ...delegated.grant!, scopes: ['catalog.read'] },
+  };
+  const seen = z
+    .object({ base64: z.string().min(10) })
+    .parse(await runTool(db, reader, 'ver_foto_produto', { id, indice: 0 }));
+  expect((await sharp(Buffer.from(seen.base64, 'base64')).metadata()).format).toBe('jpeg');
+  await expect(runTool(db, reader, 'ver_foto_produto', { id, indice: 1 })).rejects.toThrow(
+    /inexistente/,
+  );
+  await expect(runTool(db, reader, 'obter_foto', { uploadId })).rejects.toThrow();
+  // Removing a photo is a reviewed proposal too.
+  const removal = randomUUID();
+  await runTool(db, delegated, 'organizar_fotos', {
+    requestId: removal,
+    id,
+    owner: 'product',
+    uploadIds: [],
+    remover: [0],
+  });
+  expect((await product.get()).get('fotos')).toHaveLength(1);
+  expect(await review(db, operator, approve(removal))).toMatchObject({ status: 'applied' });
+  expect((await product.get()).get('fotos')).toEqual([]);
+});
+it('stages videos and attachments privately and attaches them only on approval', async () => {
+  if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');
+  const id = randomUUID();
+  const product = produtoCollection.docRef(db, {}, id);
+  await product.set({ nome: 'Fixture', sku: 'MEDIA' + id.slice(0, 6) });
+  const pdf = Buffer.from('%PDF-1.4\n%fixture ' + id + '\n%%EOF');
+  await expect(
+    runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'anexo',
+      base64: Buffer.from('<html>x</html>').toString('base64'),
+    }),
+  ).rejects.toThrow(/PDF/);
+  await expect(
+    runTool(db, delegated, 'enviar_arquivo', { tipo: 'video', base64: pdf.toString('base64') }),
+  ).rejects.toThrow(/MP4/);
+  const staged = z.object({ uploadId: z.uuid(), contentType: z.literal('application/pdf') }).parse(
+    await runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'anexo',
+      nome: 'ficha.pdf',
+      base64: pdf.toString('base64'),
+    }),
+  );
+  await expect(
+    runTool(db, delegated, 'organizar_fotos', {
+      requestId: randomUUID(),
+      id,
+      owner: 'product',
+      uploadIds: [staged.uploadId],
+    }),
+  ).rejects.toThrow(/organizar_midia/);
+  const hash = createHash('sha512').update(pdf).digest('hex');
+  const file = getStorage(app)
+    .bucket()
+    .file(productAnexoPath(id, hash, 'pdf'));
+  const requestId = randomUUID();
+  await runTool(db, delegated, 'organizar_midia', {
+    requestId,
+    id,
+    tipo: 'anexo',
+    uploadIds: [staged.uploadId],
+  });
+  expect((await file.exists())[0]).toBe(false);
+  expect(await review(db, operator, approve(requestId))).toMatchObject({ status: 'applied' });
+  expect((await file.exists())[0]).toBe(true);
+  expect((await product.get()).get('anexos')).toEqual([
+    { arquivoOuterRef: 'documents/arquivos/' + id + '_' + hash },
+  ]);
+  const video = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom0000mp41' + id)]);
+  const clip = z.object({ uploadId: z.uuid(), contentType: z.literal('video/mp4') }).parse(
+    await runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'video',
+      base64: video.toString('base64'),
+    }),
+  );
+  const second = randomUUID();
+  const proposal = await runTool(db, delegated, 'organizar_midia', {
+    requestId: second,
+    id,
+    tipo: 'video',
+    uploadIds: [clip.uploadId],
+  });
+  expect(proposal).toMatchObject({ warnings: [expect.stringMatching(/Vídeos/)] });
+  expect(await review(db, operator, approve(second))).toMatchObject({ status: 'applied' });
+  expect((await product.get()).get('videos')).toMatchObject([
+    { usarMercadoLivre: false, usarShopee: false, formato: null },
+  ]);
 });
 it('deduplicates private uploads and protects expired, foreign or damaged chunks', async () => {
   const base64 = (

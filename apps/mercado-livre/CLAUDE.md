@@ -74,8 +74,10 @@ The per-surface notes below stay the authority on behaviour.
   rode along until the first live run (2026-08-19) settled the signature question from real
   traffic — **no signature header of any kind**, matching the written reference — after which
   it was removed. ⚠️ Do not re-add it: the question is answered, and the remaining follow-up
-  is a secret path segment on the callback URL. It fails OPEN when unconfigured or when `application_id` is absent — a misconfigured
+  is a secret path segment on the callback URL. It fails OPEN only when unconfigured — a misconfigured
   backend must not be able to stall the stream, since ML disables a topic after ~1h of non-200.
+  Since 2026-12-18 a notification it would enqueue with NO `application_id` is refused like a
+  foreign one (403, logged `disposition="recusado"`); pings and ignored topics without it still ack 200.
   ML's published notification source IPs were considered and **declined** (an undocumented
   rotation would reject every genuine notification). Follow-up if the logs show no signature
   header: a secret path segment on the registered callback URL.

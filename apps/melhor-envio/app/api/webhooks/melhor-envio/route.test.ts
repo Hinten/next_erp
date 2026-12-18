@@ -98,55 +98,54 @@ describe('POST /api/webhooks/melhor-envio', () => {
     expect(info).not.toHaveBeenCalled();
   });
 
-  describe('X-ME-Signature encoding (base64 first, hex fallback)', () => {
+  describe('X-ME-Signature encoding (base64 only)', () => {
     const BODY = { event: 'order.posted', data: { id: 'lbl-1', status: 'posted' } };
     const RAW = JSON.stringify(BODY);
     const OTHER_RAW = JSON.stringify({ ...BODY, data: { ...BODY.data, status: 'delivered' } });
     // base64 is the doc example's shape: 44 characters, `=`-padded.
     const SHAPE = { base64: /^[A-Za-z0-9+/]{43}=$/, hex: /^[0-9a-f]{64}$/ } as const;
 
-    it.each(['base64', 'hex'] as const)(
-      'accepts a %s-signed body and logs only which encoding matched',
-      async (encoding) => {
-        const sig = sign(RAW, encoding);
-        expect(sig).toMatch(SHAPE[encoding]);
+    it('accepts a base64-signed body and logs nothing about the signature', async () => {
+      const sig = sign(RAW, 'base64');
+      expect(sig).toMatch(SHAPE.base64);
 
-        const res = await POST(req(BODY, { sig }));
-        expect(res.status).toBe(200);
-        expect(h.enqueue).toHaveBeenCalledOnce();
-        expect(info).toHaveBeenCalledOnce();
-        expect(info).toHaveBeenCalledWith('[melhor-envio/webhook] signature verified', {
-          encoding,
-        });
-      },
-    );
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(200);
+      expect(h.enqueue).toHaveBeenCalledOnce();
+      expect(info).not.toHaveBeenCalled();
+    });
 
-    it.each(['base64', 'hex'] as const)(
-      'rejects a %s signature made with the wrong secret',
-      async (encoding) => {
-        const res = await POST(req(BODY, { sig: sign(RAW, encoding, 'not-the-secret') }));
-        expect(res.status).toBe(401);
-        expect(h.enqueue).not.toHaveBeenCalled();
-        expect(info).not.toHaveBeenCalled();
-      },
-    );
+    // Production settled the encoding (75 of 75 deliveries were base64, none
+    // hex), so the #2443 hex fallback is gone: the RIGHT digest of the RIGHT
+    // body, made with the RIGHT secret, is refused when it arrives as hex.
+    it('rejects a correctly keyed HMAC of the same body when it is hex-encoded', async () => {
+      const sig = sign(RAW, 'hex');
+      expect(sig).toMatch(SHAPE.hex);
+      expect(Buffer.from(sig, 'hex').equals(Buffer.from(sign(RAW, 'base64'), 'base64'))).toBe(true);
 
-    it.each(['base64', 'hex'] as const)(
-      'rejects a valid %s signature of a DIFFERENT body (near-miss)',
-      async (encoding) => {
-        const sig = sign(OTHER_RAW, encoding);
-        expect(sig).not.toBe(sign(RAW, encoding));
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+    });
 
-        const res = await POST(req(BODY, { sig }));
-        expect(res.status).toBe(401);
-        expect(h.enqueue).not.toHaveBeenCalled();
-        expect(info).not.toHaveBeenCalled();
+    it('rejects a base64 signature made with the wrong secret', async () => {
+      const res = await POST(req(BODY, { sig: sign(RAW, 'base64', 'not-the-secret') }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+    });
 
-        // The same signature still opens the body it was made for.
-        const own = await POST(req(null, { raw: OTHER_RAW, sig }));
-        expect(own.status).toBe(200);
-      },
-    );
+    it('rejects a valid base64 signature of a DIFFERENT body (near-miss)', async () => {
+      const sig = sign(OTHER_RAW, 'base64');
+      expect(sig).not.toBe(sign(RAW, 'base64'));
+
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+
+      // The same signature still opens the body it was made for.
+      const own = await POST(req(null, { raw: OTHER_RAW, sig }));
+      expect(own.status).toBe(200);
+    });
 
     it.each([
       ['base64 missing its last data character', sign(RAW, 'base64').slice(0, -2) + '='],
@@ -161,7 +160,6 @@ describe('POST /api/webhooks/melhor-envio', () => {
       const res = await POST(req(BODY, { sig }));
       expect(res.status).toBe(401);
       expect(h.enqueue).not.toHaveBeenCalled();
-      expect(info).not.toHaveBeenCalled();
     });
   });
 

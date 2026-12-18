@@ -631,6 +631,42 @@ describe('tarifasDeShopee', () => {
     });
     expect(tarifasDeShopee(soAjustado, COMPOSICAO_TARIFAS.spreadEscrow).bruto).toBe(1.29);
   });
+
+  it('28b. ⛔ o encargo do parcelamento do comprador sai do SPREAD — e só dele', () => {
+    // BR 2026-12-18: o comprador pagou 7,58 de juros do parcelamento, que a
+    // Shopee retém; o escrow é calculado sobre os bens. Contado no spread, ele
+    // inflava `tarifas` (e encolhia o repasse) pelo valor exato do encargo.
+    const comEncargo = (totalNoCheckout: number) =>
+      shopeeEscrowDetailPayloadSchema.parse({
+        order_sn: ORDER_SN,
+        order_income: {
+          buyer_total_amount: 107.58,
+          escrow_amount: 80,
+          commission_fee: 12,
+          service_fee: 6,
+          seller_transaction_fee: 2,
+        },
+        buyer_payment_info: {
+          buyer_total_amount: totalNoCheckout,
+          initial_buyer_txn_fee: 7.58,
+          is_paid_by_credit_card: true,
+        },
+      });
+    const escrow = comEncargo(107.58);
+    expect(tarifasDeShopee(escrow, COMPOSICAO_TARIFAS.spreadEscrow)).toMatchObject({
+      tarifas: 20,
+      bruto: 20,
+    });
+    // The diary's raw reading is the SAME computation, so it moves too.
+    expect(diarioMarketplaceDeEscrow(escrow, COMPOSICAO_TARIFAS.spreadEscrow)!.tarifasBrutas).toBe(
+      20,
+    );
+    // The named-fee arm never contained it: 12 + 6 + 2, encargo or not.
+    expect(tarifasDeShopee(escrow, COMPOSICAO_TARIFAS.taxasNomeadas).tarifas).toBe(20);
+    // ⚠️ Near-miss — a refund moved the live total away from the checkout
+    // snapshot: the snapshot's fee is not trusted, the spread is the old one.
+    expect(tarifasDeShopee(comEncargo(120), COMPOSICAO_TARIFAS.spreadEscrow).tarifas).toBe(27.58);
+  });
 });
 
 /* ========================================================================== */

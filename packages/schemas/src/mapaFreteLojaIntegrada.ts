@@ -197,6 +197,42 @@ export function montarEntradaDoMapaLi({
   });
 }
 
+/** The customer's Loja Integrada shipping method as a pedido's freight block stores it. */
+export interface FormaEnvioLiDoFrete {
+  /** The display label — the `mapa` row's own `nomeOriginal` rule (`'<nome> - <tipo>'`). */
+  readonly rotulo: string;
+  /** The method's `mapa` key (`'<id>---<code>'`), or `null` when it has none. */
+  readonly chave: string | null;
+}
+
+/**
+ * The shipping method the customer picked in the Loja Integrada store, read from a pedido's
+ * `freteInicial.externalOptionData` — or `null` when that value is not one. DISPLAY ONLY: it
+ * decides no equality and routes nothing (the importer and the label route decide through
+ * {@link decidirLinhaDoMapaLi}).
+ *
+ * The order importer stores the order's raw `forma_envio` there (`{ id, code, nome, tipo }`, plus
+ * the `agency` a Melhor Envio label purchase writes beside it), while a quote picked on the pedido
+ * screen stores a Melhor Envio option (`{ id, name, company, price, … }`) in the same field. So a
+ * value is read as a Loja Integrada method only when it carries an own `nome` or `code` key and
+ * neither `name` nor `company`; anything else — a quote, `null`, a list — is `null`.
+ *
+ * The label is built exactly as {@link montarEntradaDoMapaLi} builds a row's `nomeOriginal`, so the
+ * pedido shows the name the conta's "Mapeamento do Frete" tab lists the method under; with neither
+ * `nome` nor `tipo` it falls back to the key, and with no key either the value reads `null`.
+ */
+export function formaEnvioLiDoFrete(externalOptionData: unknown): FormaEnvioLiDoFrete | null {
+  const objeto = comoObjeto(externalOptionData);
+  if (objeto === null) return null;
+  const temChave = (k: string) => Object.prototype.hasOwnProperty.call(objeto, k);
+  if (!temChave('nome') && !temChave('code')) return null;
+  if (temChave('name') || temChave('company')) return null;
+  const chave = chaveFormaEnvioLi(objeto);
+  const rotulo = rotuloDaForma(objeto);
+  if (rotulo.length > 0) return { rotulo, chave };
+  return chave === null ? null : { rotulo: chave, chave };
+}
+
 /**
  * The freight tipos a Loja Integrada `mapa` row may be mapped to — the targets the conta screen
  * offers. Neither a marketplace's freight (another channel's) nor a router tipo (Loja Integrada
