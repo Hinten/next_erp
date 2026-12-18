@@ -54,6 +54,11 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
 | `ERP_MCP_FILE_HOSTS`          | Functions runtime, optional    | Comma-separated exact HTTPS download hosts under `.oaiusercontent.com`. Empty disables URL downloads.         |
 | `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                      | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.               |
 
+⚠️ **Rollout order for a new proposal status.** The web console parses the
+proposal list with a strict status enum. Roll out the web app before the Functions
+codebase whenever the Functions side adds a status (for example `withdrawn`),
+or a single row in the new status makes the whole review list fail to load.
+
 Register only callbacks you control. A local public client with a fixed
 loopback port can use this value for `ERP_MCP_CLIENTS`.
 
@@ -154,6 +159,16 @@ existing migration queue and preserve the receipts.
   exists. For another proposal, approve once after signing in recently and
   verify the parent and members. A conflicting edit needs a fresh review.
   Validate costs, dimension warnings and sellable components for kits.
+- File a `propor_produto` with something missing, then the corrected one with
+  the same SKU and a new `requestId`. The second response lists the first under
+  `propostasPendentesMesmoSku`. `consultar_proposta` returns the original
+  `input`. Withdraw the first with `retirar_proposta` at its current revision:
+  `/produtos/revisoes` shows it as **Retirada pelo agente** with the reason and
+  no actions. A stale revision, an approved or applied proposal, and a
+  `catalog.read`-only session are refused. Before approval, any follow-up on
+  the new product (`propor_alteracao_produto`, `organizar_fotos`,
+  `propor_vinculo_tabela`) says the product exists only after approval. The
+  agent must never use a browser on the ERP screens.
 - Call `guia_cadastro` and check that the agent follows the flow. Read a
   product with `obter_produto` and confirm it lists `fotos`, `videos` and
   `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show

@@ -90,6 +90,83 @@ it('isolates revisions, deals with concurrent approvals and catches changes to l
   expect((await product.get()).get('nome')).toBe('Mudança simultânea');
 });
 
+it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {
+  const sku = 'DUP' + randomUUID().slice(0, 8);
+  const first = randomUUID();
+  const second = randomUUID();
+  const file = (requestId: string, extra: Record<string, unknown> = {}) =>
+    runTool(db, delegated, 'propor_produto', { requestId, sku, nome: 'Camisa', ...extra });
+  const original = await file(first);
+  expect(original).toMatchObject({ id: first, status: 'review', revision: 1 });
+  expect(original).not.toHaveProperty('propostasPendentesMesmoSku');
+  // The corrected proposal is filed whole, under a new requestId, and names its pending twin.
+  expect(await file(second, { extraData: { descricao: 'Camisa de algodão.' } })).toMatchObject({
+    id: second,
+    propostasPendentesMesmoSku: [{ id: first, revision: 1, status: 'review' }],
+  });
+  // The agent can read back what it sent, and see the SKU in the list.
+  expect(await runTool(db, delegated, 'consultar_proposta', { id: first })).toMatchObject({
+    produtoId: first,
+    revision: 1,
+    input: { sku, nome: 'Camisa' },
+    reviewPath: '/produtos/revisoes?id=' + first,
+  });
+  const listed = z
+    .object({ items: z.array(z.record(z.string(), z.unknown())) })
+    .parse(await runTool(db, delegated, 'listar_propostas', {}));
+  expect(listed.items).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: second, sku, produtoId: second })]),
+  );
+  // A follow-up on the still-pending product explains why it fails.
+  await expect(
+    runTool(db, delegated, 'propor_alteracao_produto', {
+      requestId: randomUUID(),
+      produtoId: first,
+      alteracoes: { nome: 'Blusa' },
+    }),
+  ).rejects.toThrow(/só existe depois de aprovado/);
+  const withdraw = (id: string, revision: number, actor = delegated) =>
+    runTool(db, actor, 'retirar_proposta', { id, revision, motivo: 'Substituída por ' + second });
+  const reader: Principal = {
+    ...delegated,
+    grant: { ...delegated.grant!, scopes: ['catalog.read'] },
+  };
+  await expect(withdraw(first, 1, reader)).rejects.toThrow();
+  const ref = mcpRecords.proposals.docRef(db, {}, first);
+  await ref.update({ uid: 'different-owner' });
+  await expect(withdraw(first, 1)).rejects.toThrow();
+  await ref.update({ uid });
+  await expect(withdraw(first, 2)).rejects.toThrow(/revisão 1/);
+  expect(await withdraw(first, 1)).toEqual({ id: first, status: 'withdrawn', revision: 2 });
+  expect((await mcpRecords.audit.docRef(db, {}, first + '-2').get()).data()).toMatchObject({
+    status: 'withdrawn',
+    source: 'mcp',
+    proposalId: first,
+  });
+  await expect(review(db, operator, approve(first))).rejects.toThrow();
+  await expect(withdraw(first, 2)).rejects.toThrow(/withdrawn/);
+  expect((await produtoCollection.docRef(db, {}, first).get()).exists).toBe(false);
+  // Approval and withdrawal of one revision: exactly one wins, and the record agrees with the catalog.
+  const raced = randomUUID();
+  await runTool(db, delegated, 'propor_produto', {
+    requestId: raced,
+    sku: 'RACE' + raced.slice(0, 8),
+    nome: 'Camisa',
+  });
+  const race = await Promise.allSettled([review(db, operator, approve(raced)), withdraw(raced, 1)]);
+  expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  const settled = z
+    .object({ status: z.string() })
+    .parse(await review(db, operator, { action: 'get', id: raced }));
+  expect(['applied', 'withdrawn']).toContain(settled.status);
+  expect((await produtoCollection.docRef(db, {}, raced).get()).exists).toBe(
+    settled.status === 'applied',
+  );
+  // An applied proposal is never withdrawn.
+  expect(await review(db, operator, approve(second))).toMatchObject({ status: 'applied' });
+  await expect(withdraw(second, 2)).rejects.toThrow(/applied/);
+});
+
 it('rechecks UPtin proposals and verifies the actual receipt even when the original link is gone', async () => {
   const id = randomUUID();
   const target = { integracaoId: randomUUID(), produtoId: randomUUID(), linkDocId: 'legacy' };
