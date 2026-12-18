@@ -68,7 +68,29 @@ const fields: Record<string, string> = {
   linkDocId: 'Vínculo do anúncio',
   itemId: 'Item no Mercado Livre',
   motivo: 'Motivo',
+  publicado: 'Publicado',
+  ofereceFreteGratis: 'Frete grátis',
+  ehUsado: 'Produto usado',
+  crossdocking: 'Crossdocking (dias)',
+  codPai: 'Código do pai',
+  ordem: 'Ordem',
+  googleMerchantData: 'Google Merchant',
+  metaDescricao: 'Metadescrição',
+  keyWords: 'Palavras-chave',
+  tipo: 'Tipo',
+  itens: 'Itens',
+  removidos: 'Itens removidos',
+  removidas: 'Fotos removidas',
+  novos: 'Arquivos novos',
+  ordemAntes: 'Ordem atual',
+  ordemDepois: 'Ordem proposta',
 };
+
+function mediaLabels(list: unknown) {
+  return Array.isArray(list)
+    ? list.filter(object).map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId))
+    : [];
+}
 
 function populated(v: unknown) {
   return v != null && (!Array.isArray(v) || v.length > 0);
@@ -239,7 +261,8 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
   const chart =
     object(depois) && Array.isArray(depois.rows) ? mlSizeChartSchema.safeParse(depois).data : null;
   const previous = chart && antes ? mlSizeChartSchema.safeParse(antes).data : null;
-  const ids = photoIds(p);
+  const media = p.tool === 'organizar_midia';
+  const ids = media ? [] : photoIds(p);
   const hasDiff = antes != null || depois != null;
   const prices = p.tool === 'propor_precos' && Array.isArray(alteracoes);
   const photos = p.tool === 'organizar_fotos' ? photoOrderSchema.safeParse(p.preview).data : null;
@@ -262,7 +285,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           'versao',
           'versaoExtra',
           ...(prices ? ['alteracoes'] : []),
-          ...(photos ? ['before', 'after', 'fotosNovas'] : []),
+          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas'] : []),
           ...(pending ? ['pendencias'] : []),
         ].includes(k),
     ),
@@ -299,6 +322,8 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           <Title order={5}>Guia proposta</Title>
           <Grid chart={chart} />
         </>
+      ) : media ? (
+        <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
       ) : hasDiff ? (
         <Diff before={antes} after={depois} />
       ) : null}

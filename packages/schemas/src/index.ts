@@ -1845,6 +1845,7 @@ export {
   avisoMeta,
   avisosLeituraSchema,
   AVISOS_LEITURA_COLLECTION_PATH,
+  AVISOS_LEITURA_MAX_LIDOS,
   urlInternaAvisoSchema,
   tipoAvisoSchema,
   severidadeAvisoSchema,

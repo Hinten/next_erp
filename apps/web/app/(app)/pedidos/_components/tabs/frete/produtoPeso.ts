@@ -4,7 +4,11 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
-import { normalizeProdutoId, type ProdutoMedidas } from './pesoPedido';
+import {
+  idsDosProdutosParaMedidas,
+  idsPaisParaMedidas,
+  type ProdutoMedidas,
+} from '@delfrance/schemas';
 
 export type ProdutoPesoMap = Record<string, ProdutoMedidas | null>;
 
@@ -32,28 +36,14 @@ function toPesoInfo(produtos: Map<string, ProdutoMedidas>, id: string): ProdutoM
   };
 }
 
-/** A produto that cannot supply its own weight — `pesoPedido` needs the parent. */
-const semPesoProprio = (p: ProdutoMedidas) =>
-  (p.pesoBrutoKg ?? 0) === 0 && (p.pesoLiquidoKg ?? 0) === 0;
-
-/**
- * A produto that cannot supply its own box — `estimarDimensoes` needs the
- * parent. Any missing or non-positive axis disqualifies the whole set, because
- * a box needs all three.
- */
-const semCaixaPropria = (p: ProdutoMedidas) =>
-  !((p.alturaCm ?? 0) > 0 && (p.larguraCm ?? 0) > 0 && (p.profundidadeCm ?? 0) > 0);
-
 /**
  * The distinct, **normalized**, sorted produto ids behind a pedido's items —
  * the weight query's identity. Legacy `produtoUid` values can be a full path
- * (see {@link normalizeProdutoId}), so normalizing here keeps two spellings of
+ * (see `normalizeProdutoId`), so normalizing here keeps two spellings of
  * the same produto on one cache entry instead of two.
  */
 export function produtoPesoIds(produtoUids: readonly (string | null | undefined)[]): string[] {
-  return [
-    ...new Set(produtoUids.map(normalizeProdutoId).filter((id): id is string => id != null)),
-  ].sort();
+  return idsDosProdutosParaMedidas(produtoUids);
 }
 
 /**
@@ -82,20 +72,10 @@ export async function fetchProdutoPesoMap(
   for (const id of ids) byId[id] = toPesoInfo(wave1, id);
 
   // Wave 2: the parents of variations that can supply neither their own weight
-  // NOR their own box, so both fallbacks resolve from this same map.
-  //
-  // ⚠️ The dimension half of the predicate is load-bearing: a variation very
-  // commonly carries a weight but no dimensions, and gating this wave on the
-  // weight alone would leave `estimarDimensoes` with no parent to fall back to —
-  // silently costing the pedido its real box.
-  const paiIds = [
-    ...new Set(
-      Object.values(byId)
-        .filter((p): p is ProdutoMedidas => p != null)
-        .filter((p) => p.paiId != null && (semPesoProprio(p) || semCaixaPropria(p)))
-        .map((p) => p.paiId as string),
-    ),
-  ].filter((id) => !(id in byId));
+  // NOR their own box, so both fallbacks resolve from this same map. The
+  // predicate is shared with the server reader (`idsPaisParaMedidas`, whose doc
+  // says why its dimension half is load-bearing).
+  const paiIds = idsPaisParaMedidas(byId);
   if (paiIds.length > 0) {
     const wave2 = await getDocsByIds(db, produtoCollection, paiIds, {}, { source: 'server' });
     for (const id of paiIds) byId[id] = toPesoInfo(wave2, id);

@@ -1017,6 +1017,11 @@ export async function gravarPreparoPedidoShopee(
     modalidade: mapeados.dinheiro.modalidade,
     residual: mapeados.dinheiro.residual,
     fechamento: mapeados.dinheiro.fechamento,
+    // The card-instalment charge the residual was attributed to (`null` unless
+    // `fechamento` is `encargo-do-comprador`). Beside `cobrancaDoComprador`'s raw
+    // `initialBuyerTxnFee`, a non-null raw with a `null` here and `pago-acima`
+    // is the clock guard refusing — a refund moved the live buyer total.
+    encargoDoComprador: mapeados.dinheiro.encargoDoComprador,
     dinheiroProvisorio: mapeados.dinheiro.provisorio,
     descontoTotal: mapeados.dinheiro.descontoTotal,
     pisoAplicado: mapeados.dinheiro.piso?.aplicado ?? false,
@@ -1070,6 +1075,12 @@ export async function gravarPreparoPedidoShopee(
             buyerTransactionFee: escrow.order_income?.buyer_transaction_fee ?? null,
             creditCardTransactionFee: escrow.order_income?.credit_card_transaction_fee ?? null,
             initialBuyerTxnFee: escrow.buyer_payment_info?.initial_buyer_txn_fee ?? null,
+            // The checkout snapshot's total beside the live one:
+            // `encargoDoCompradorShopee` trusts the fee only while the two are
+            // equal. Unverified on a BR body when it shipped — if they never
+            // match on a quiet order, the guard needs revisiting.
+            totalNoCheckout: escrow.buyer_payment_info?.buyer_total_amount ?? null,
+            totalAgora: escrow.order_income?.buyer_total_amount ?? null,
             iofTaxAmount: escrow.buyer_payment_info?.iof_tax_amount ?? null,
             pagoComCartao: escrow.buyer_payment_info?.is_paid_by_credit_card ?? null,
           },

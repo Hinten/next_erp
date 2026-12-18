@@ -65,9 +65,12 @@ function detalheDoResultado(r: ResultadoPrecoLi): string | number | null {
       return r.status;
     case 'nao-baixado':
       return r.folhas.join(',');
+    case 'variacao-suspeita':
+      return `${r.folhas.join(',')}:${r.pct === null ? 'sem-base' : r.pct}`;
     case 'payload-invalido':
     case 'desligado':
     case 'forma-invalida':
+    case 'variacao-invalida':
     case 'refletido':
     case 'escrito-lote':
       return null;

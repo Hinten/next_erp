@@ -7,7 +7,7 @@
 > production while a CI deploy is in progress.
 
 This codebase receives notification tasks dispatched by the Melhor Envio App
-Hosting backend and retries persisted failures on a 30-minute schedule.
+Hosting backend and retries persisted failures on a ten-minute schedule.
 
 ## Exports
 

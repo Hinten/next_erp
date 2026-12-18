@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -8,6 +9,8 @@ import { descriptors, protocol } from './http';
 import { owner, recent, scopes, type Principal } from './auth';
 import { revise } from './context';
 import { photoBytes, orderPhotos } from './photos';
+import { sniffMedia } from './media';
+import { GUIA_CADASTRO } from './docs';
 import { registeredCallback, settings } from './oauth';
 import {
   assertApproval,
@@ -79,6 +82,11 @@ describe('MCP protocol', () => {
           'enviar_foto',
           'obter_foto',
           'organizar_fotos',
+          'ver_foto_produto',
+          'enviar_arquivo',
+          'organizar_midia',
+          'propor_alteracao_variacoes',
+          'guia_cadastro',
           'simular_precos',
           'propor_precos',
           'consultar_anuncios',
@@ -115,6 +123,10 @@ describe('MCP protocol', () => {
       expect(tool.annotations.readOnlyHint).toBe(true);
       expect(tool.name).not.toBe('obter_foto');
     }
+    const reading = descriptors({ ...user, grant: { ...user.grant!, scopes: ['catalog.read'] } });
+    expect(reading.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['ver_foto_produto', 'guia_cadastro', 'obter_produto']),
+    );
     const noWrite = descriptors({ ...user, mask: PERM.produto.read });
     expect(noWrite.some((t) => t.name === 'propor_produto')).toBe(false);
     expect(noWrite.some((t) => t.name.includes('migracao_uptin'))).toBe(false);
@@ -226,5 +238,89 @@ describe('integrity of the reviewed data', () => {
     expect(meta.exif).toBeUndefined();
     for (const bad of [Buffer.alloc(5242881), Buffer.from('<svg/>'), bytes.subarray(0, 12)])
       await expect(photoBytes(bad)).rejects.toThrow();
+  });
+});
+
+describe('MCP documentation', () => {
+  // Every catalog, photo and media field tells the agent what it means, and never
+  // carries a screen label blob from packages/schemas (where .describe() is a label).
+  const documented = [
+    'buscar_produtos',
+    'obter_produto',
+    'opcoes_catalogo',
+    'propor_produto',
+    'propor_alteracao_produto',
+    'simular_variacoes',
+    'propor_variacoes',
+    'propor_alteracao_variacoes',
+    'auditar_kit',
+    'propor_kit',
+    'simular_precos',
+    'propor_precos',
+    'ver_foto_produto',
+    'obter_foto',
+    'enviar_foto',
+    'organizar_fotos',
+    'enviar_arquivo',
+    'organizar_midia',
+  ];
+  it('describes every input field of the catalog tools', () => {
+    const missing: string[] = [];
+    const walk = (tool: string, node: unknown, path: string) => {
+      if (typeof node !== 'object' || node === null) return;
+      const n = node as Record<string, unknown>;
+      for (const [key, child] of Object.entries((n.properties ?? {}) as Record<string, unknown>)) {
+        const at = path ? path + '.' + key : key;
+        const description = (child as { description?: unknown }).description;
+        if (
+          typeof description !== 'string' ||
+          description.length < 10 ||
+          description.startsWith('{')
+        )
+          missing.push(tool + ':' + at);
+        walk(tool, child, at);
+      }
+      if (n.items) walk(tool, n.items, path + '[]');
+      for (const key of ['anyOf', 'oneOf'])
+        if (Array.isArray(n[key])) for (const b of n[key] as unknown[]) walk(tool, b, path);
+    };
+    const all = descriptors(user);
+    for (const name of documented) {
+      const tool = all.find((t) => t.name === name);
+      expect(tool, name).toBeDefined();
+      walk(name, tool!.inputSchema, '');
+    }
+    expect(missing).toEqual([]);
+  });
+  it('points the agent to the guide and keeps it generic', () => {
+    expect(GUIA_CADASTRO).toMatch(/propor_alteracao_variacoes/);
+    expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
+    expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
+  });
+  it('identifies media by content, not by the declared type', () => {
+    const ftyp = (...brands: string[]) => {
+      const box = Buffer.from('....ftyp' + brands[0] + '0000' + brands.slice(1).join(''));
+      box.writeUInt32BE(box.length, 0);
+      return Buffer.concat([box, Buffer.from('....mdat')]);
+    };
+    const mp4 = ftyp('isom', 'isom', 'mp41');
+    const mov = ftyp('qt  ', 'qt  ');
+    expect(sniffMedia('video', mp4).contentType).toBe('video/mp4');
+    expect(sniffMedia('video', ftyp('mp42', 'mp42', 'isom')).contentType).toBe('video/mp4');
+    expect(sniffMedia('video', mov).contentType).toBe('video/quicktime');
+    // HEIC and AVIF share the container: an ftyp box alone is not a video.
+    for (const sample of ['amostra.heic', 'amostra.avif'])
+      expect(() =>
+        sniffMedia(
+          'video',
+          readFileSync(new URL('../product-images/testdata/' + sample, import.meta.url)),
+        ),
+      ).toThrow(/MP4/);
+    expect(() => sniffMedia('video', ftyp('isom', 'isom', 'avif'))).toThrow(/MP4/);
+    expect(() => sniffMedia('video', ftyp('M4A ', 'M4A '))).toThrow(/MP4/);
+    expect(sniffMedia('anexo', Buffer.from('%PDF-1.7')).contentType).toBe('application/pdf');
+    expect(() => sniffMedia('anexo', Buffer.from('<svg onload=x>'))).toThrow();
+    expect(() => sniffMedia('anexo', mp4)).toThrow();
+    expect(() => sniffMedia('video', Buffer.from('%PDF-1.7'))).toThrow();
   });
 });

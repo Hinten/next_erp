@@ -637,6 +637,88 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     );
   });
 
+  describe('a number change that names a BSUID we never stored', () => {
+    // Meta's live `user_changed_number` names the BSUID the contact had, while the
+    // cutover seeded phone identities only. `processInboundMessage` hands the
+    // transition that old BSUID and the number the contact changed FROM.
+    const identity = (escopo: string, tipo: 'telefone' | 'bsuid', valor: string) =>
+      whatsappIdentidadeCollection.docRef(db, {}, identidadeWhatsappId(escopo, tipo, valor));
+    const event = (patch: Partial<ContatoWhatsapp> = {}) =>
+      contato({ nome: 'Alice', bsuid: 'business-user-A', timestamp: T + 1000, ...patch });
+
+    it('falls back to the phone identity and keeps the customer on one cliente', async () => {
+      await seedCliente();
+      const migrated = contato({ nome: 'Alice' });
+      await seedIdentity('cliente-a', migrated, 'telefone');
+      const first = await resolverContatoWhatsapp(db, migrated);
+      if (first.kind !== 'resolved') throw new Error('Fixture contact did not resolve.');
+
+      expect(
+        await aplicarTransicaoWhatsapp(db, event(), {
+          type: 'user_changed_number',
+          previous_user_id: 'business-user-A',
+          user_id: 'business-user-B',
+          wa_id: B,
+        }),
+      ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: first.conversaId });
+      expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()).toMatchObject({
+        telefone: B,
+        telefonesAdicionais: [A],
+      });
+      expect((await identity(accountId, 'telefone', A).get()).data()).toMatchObject({
+        clienteId: 'cliente-a',
+        ativa: false,
+        ultimaTransicaoEm: T + 1000,
+      });
+      for (const ref of [
+        identity(accountId, 'telefone', B),
+        identity(portfolio, 'bsuid', 'business-user-B'),
+      ])
+        expect((await ref.get()).data()).toMatchObject({ clienteId: 'cliente-a', ativa: true });
+
+      // The customer's next message, from the new number, is the same cliente's.
+      expect(
+        await resolverContatoWhatsapp(
+          db,
+          contato({ nome: 'Alice', bsuid: 'business-user-B', telefone: B, timestamp: T + 2000 }),
+        ),
+      ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: first.conversaId });
+      expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+      expect((await conversaCollection.ref(db, {}).get()).size).toBe(1);
+    });
+
+    it('still waits for an operator when the contact is unknown by both', async () => {
+      expect(
+        await aplicarTransicaoWhatsapp(db, event(), {
+          type: 'user_changed_number',
+          previous_user_id: 'business-user-A',
+          user_id: 'business-user-B',
+          wa_id: B,
+        }),
+      ).toEqual({ kind: 'pending', motivo: 'Identidade anterior não vinculada.' });
+      expect((await whatsappIdentidadeCollection.ref(db, {}).get()).empty).toBe(true);
+      expect((await clienteCollection.ref(db, {}).get()).empty).toBe(true);
+    });
+
+    it('never retires the phone for a BSUID rotation, which keeps its number', async () => {
+      await seedCliente();
+      const migrated = contato({ nome: 'Alice' });
+      await seedIdentity('cliente-a', migrated, 'telefone');
+      await resolverContatoWhatsapp(db, migrated);
+      const phone = (await identity(accountId, 'telefone', A).get()).data();
+
+      expect(
+        await aplicarTransicaoWhatsapp(db, event(), {
+          type: 'user_changed_user_id',
+          previous_user_id: 'business-user-A',
+          user_id: 'business-user-B',
+        }),
+      ).toEqual({ kind: 'pending', motivo: 'Identidade anterior não vinculada.' });
+      expect((await identity(accountId, 'telefone', A).get()).data()).toEqual(phone);
+      expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()?.telefone).toBe(A);
+    });
+  });
+
   it('an old 9th-digit-less wa_id finds the cliente registered with the 9', async () => {
     await seedCliente('cliente-a', '5511987654321');
     const resolved = await resolverContatoWhatsapp(db, contato({ telefone: '551187654321' }));

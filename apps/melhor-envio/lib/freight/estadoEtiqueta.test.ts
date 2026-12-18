@@ -3,10 +3,42 @@ import { efeitoEstoquePedido, ESTADO_FRETE, ESTADO_PEDIDO } from '@delfrance/sch
 
 import {
   ehEstadoFreteTerminal,
+  ehStatusMeAntesDaPostagem,
   estadoAoAncorarNovaEtiqueta,
   meStatusToEstadoFrete,
   resolverEstadoFinalCompraEtiqueta,
+  STATUS_ME_ANTES_DA_POSTAGEM,
 } from './estadoEtiqueta';
+
+describe('ehStatusMeAntesDaPostagem', () => {
+  it.each(['pending', 'released'])('knows %s as a status before posting', (status) => {
+    expect(ehStatusMeAntesDaPostagem(status)).toBe(true);
+  });
+
+  it.each([
+    'Pending',
+    'RELEASED',
+    'pending ',
+    ' released',
+    'generated',
+    'created',
+    'posted',
+    'expired',
+    '',
+    null,
+    undefined,
+  ])('does not know %j (exact match only)', (status) => {
+    expect(ehStatusMeAntesDaPostagem(status)).toBe(false);
+  });
+
+  // A known pre-posting status must never also move the freight state, or the
+  // early no-op in the webhook path would hide a real transition.
+  it('is disjoint from the freight-state map', () => {
+    for (const status of STATUS_ME_ANTES_DA_POSTAGEM) {
+      expect(meStatusToEstadoFrete(status)).toBeNull();
+    }
+  });
+});
 
 describe('meStatusToEstadoFrete', () => {
   it('preserves the complete legacy status map', () => {

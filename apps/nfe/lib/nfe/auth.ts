@@ -35,7 +35,8 @@ const verifyCallerCore = createCallerVerifier({
   appErrorType: FirebaseAppError,
   logPrefix: 'nfe/auth',
   includeAuthErrorMessageInLog: true,
-  includeAdminErrorMessageInResponse: true,
+  // The Admin init message stays in the server log (the shared verifier logs it);
+  // the response carries only the error code, like the other channel backends.
 });
 
 export async function verifyCaller(

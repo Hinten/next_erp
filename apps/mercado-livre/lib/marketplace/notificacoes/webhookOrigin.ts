@@ -10,9 +10,10 @@
  * here in `apps/mercado-pago/lib/signatures/hmac.ts`.) Hence this file rather
  * than a `verifyMlSignature` next to `lib/signatures/hmac.ts`.
  *
- * What is left is one weak in-body check: `checkApplicationId` rejects payloads
- * announcing an application that is not ours, before anything is enqueued or
- * written. `application_id` is attacker-controlled body content, so this stops
+ * What is left is one weak in-body check: `checkApplicationId` lets the receiver
+ * reject payloads announcing an application that is not ours, or (since
+ * 2026-12-18, for anything it would enqueue) none at all, before anything is
+ * enqueued or written. `application_id` is attacker-controlled body content, so this stops
  * scanners and casual abuse — the amplification #811 is actually about — not a
  * targeted forger who has seen one of our OAuth consent URLs (they carry
  * `client_id` in the query).
@@ -91,14 +92,18 @@ function configuredApplicationId(): string | null {
 /**
  * Compare the body's `application_id` against our registered ML application.
  *
- * Fail-open in two cases, both deliberate. An unconfigured/malformed
- * `MERCADO_LIVRE_CLIENT_ID` yields `skip` — mirroring `checkMpSignature`'s
- * skip-when-unset, because a misconfigured backend must not be able to shut off
- * the genuine notification stream. A missing `application_id` yields `absent`,
- * which the receiver accepts: ML's docs carry the field in every documented
- * topic, but rejecting on absent would trade a trivial bypass-closure for a real
- * outage risk. The `absent` warn below is how we would find out it ever happens;
- * tightening afterwards is a one-line change.
+ * An unconfigured/malformed `MERCADO_LIVRE_CLIENT_ID` yields `skip` and fails
+ * OPEN, deliberately — mirroring `checkMpSignature`'s skip-when-unset, because a
+ * misconfigured backend must not be able to shut off the genuine notification
+ * stream.
+ *
+ * A missing (or unreadable) `application_id` yields `absent`. The receiver used
+ * to accept it with a warn, to learn from live traffic before risking a topic
+ * outage. Live traffic answered (2026-12-14 → 12-18: 22,960 deliveries over 9
+ * topics, none without the field), so since 2026-12-18 the receiver REFUSES an
+ * `absent` notification it would enqueue, with the same 403 as `foreign`. Noise
+ * and ignored topics still ack, because they cost nothing. See the `absent`
+ * branch in the route.
  */
 export function checkApplicationId(body: unknown): ApplicationIdVerdict {
   const configured = configuredApplicationId();

@@ -5,7 +5,8 @@
  *   - 401 on a missing / non-Bearer Authorization header
  *   - 403 when the token lacks the required permission
  *   - FirebaseAuthError → 401 with the auth/ code in the body
- *   - FirebaseAppError (admin init failure) → 500 with the app/ code
+ *   - FirebaseAppError (admin init failure) → 500 with the app/ code, and
+ *     never the Admin error message (it stays in the server log)
  *   - anything else rethrows — including duck-typed impostors carrying
  *     an 'auth/' code that are not real FirebaseAuthError instances
  */
@@ -90,7 +91,7 @@ describe('verifyCaller', () => {
     const error = expectError(await verifyCaller(req({ authorization: 'Bearer t' }), REQUIRED));
     expect(error.status).toBe(500);
     expect(await error.json()).toEqual({
-      error: 'Falha ao inicializar Firebase Admin (app/invalid-credential): bad credential',
+      error: 'Falha ao inicializar Firebase Admin (app/invalid-credential).',
       code: 'app/invalid-credential',
     });
   });
@@ -126,7 +127,7 @@ describe('verifyCaller', () => {
     const error = expectError(await verifyCaller(req({ authorization: 'Bearer t' }), REQUIRED));
     expect(error.status).toBe(500);
     expect(await error.json()).toEqual({
-      error: 'Falha ao inicializar Firebase Admin (app/invalid-credential): getter failed',
+      error: 'Falha ao inicializar Firebase Admin (app/invalid-credential).',
       code: 'app/invalid-credential',
     });
     expect(h.verifyIdToken).not.toHaveBeenCalled();

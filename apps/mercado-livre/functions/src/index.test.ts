@@ -79,6 +79,15 @@ describe('reprocessMercadoLivreNotifications (#778)', () => {
     expect(serialized).toContain('MERCADO_LIVRE_CLIENT_SECRET');
     expect(endpoint.timeoutSeconds).toBe(540);
   });
+
+  it('runs every ten minutes — a warm instance, and an interval longer than the timeout so ticks never overlap', () => {
+    const endpoint = endpointOf(reprocessMercadoLivreNotifications);
+    expect(endpoint.scheduleTrigger).toMatchObject({
+      schedule: 'every 10 minutes',
+      timeZone: 'America/Sao_Paulo',
+    });
+    expect(10 * 60).toBeGreaterThan(Number(endpoint.timeoutSeconds));
+  });
 });
 
 describe('sweepMercadoLivreMissedFeeds (#812)', () => {

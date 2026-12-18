@@ -67,12 +67,14 @@ locally without deploying: `node apps/mercado-pago/functions/build.mjs` (writes
 
 ## Functions in this codebase
 
-| Export                              | Trigger                                | Purpose                                                                                                                                                                                                                                                                                                       |
-| ----------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `processMercadoPagoNotification`    | `onTaskDispatched` (Cloud Tasks queue) | #531 — process a queued MP notification (resolve `metodo_pgto` by collector `user_id`, verify-by-refetch, map, reconcile). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesMercadoPago` ONLY on retry-exhaustion / no-account / unresolvable pedido. |
-| `reprocessMercadoPagoNotifications` | `onSchedule('every 30 minutes')`       | #531 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                          |
-| `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The receiver MP posts to when the panel points here: the App Hosting route's logic (`lib/payments/receptorWebhook.ts`), on plain Cloud Run, where the signed `x-request-id` survives. Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                       |
-| `mercadoPagoApi`                    | `onRequest` (public HTTPS)             | The HTTP API `apps/web` calls (`conta`, `oauth/start`, `links/{criar,cancelar,sincronizar}`) + the OAuth callback — the App Hosting routes' handlers (`lib/http/`), same paths and contracts, retiring that backend. See _The HTTP API_ below.                                                                |
+| Export                              | Trigger                                | Purpose                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `processMercadoPagoNotification`    | `onTaskDispatched` (Cloud Tasks queue) | #531 — process a queued MP notification (resolve `metodo_pgto` by collector `user_id`, verify-by-refetch, map, reconcile). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesMercadoPago` ONLY on retry-exhaustion / no-account / unresolvable pedido.                                                       |
+| `reprocessMercadoPagoNotifications` | `onSchedule('every 10 minutes')`       | #531 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                                                                                |
+| `verificarLinkPagamentoExpirado`    | `onTaskDispatched` (Cloud Tasks queue) | Expired payment links (2026-12-17): one task per link batch, enqueued by `links/criar` (`mercadoPagoApi`, or the App Hosting route until the switch) for 5 min after the batch's deadline; releases the pedido to `pagamentoNaoRealizado` when every link lapsed unpaid. Gated by `MERCADO_PAGO_LINK_EXPIRADO_MODO`. No secrets. See _Expired payment links_ below. |
+| `sweepMercadoPagoLinksExpirados`    | `onSchedule('30 3 * * *')`, São Paulo  | The daily backstop of the task above: every pedido still waiting on links that all lapsed unpaid (legacy links included). Same valve. No secrets.                                                                                                                                                                                                                   |
+| `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The receiver MP posts to when the panel points here: the App Hosting route's logic (`lib/payments/receptorWebhook.ts`), on plain Cloud Run, where the signed `x-request-id` survives. Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                                                                             |
+| `mercadoPagoApi`                    | `onRequest` (public HTTPS)             | The HTTP API `apps/web` calls (`conta`, `oauth/start`, `links/{criar,cancelar,sincronizar}`) + the OAuth callback — the App Hosting routes' handlers (`lib/http/`), same paths and contracts, retiring that backend. See _The HTTP API_ below.                                                                                                                      |
 
 ### Durability & the residual loss window
 
@@ -86,6 +88,55 @@ attempt is visible in Cloud Tasks' error metrics, but the notification is lost
 (nothing persisted → the sweep can't see it, and MP already got its 200). This
 requires a Firestore outage longer than the queue's backoff window. Alert on
 `processMercadoPagoNotification`'s failed final attempts.
+
+## Expired payment links — `verificarLinkPagamentoExpirado` + `sweepMercadoPagoLinksExpirados`
+
+Creating a payment link moves the pedido to `aguardandoConfirmacaoDePagamento`,
+which reserves stock; nothing used to move it out when the links lapsed unpaid.
+Now `links/criar` schedules one task per batch for 5 minutes after the batch's
+deadline, and a daily sweep catches the rest. Both release the pedido to
+`pagamentoNaoRealizado` (stock released; a late approved payment still moves it to
+`pago`; a new link can still be created) with an `incidente` saying why — and only
+when nothing was paid or is in flight, the pedido is not a marketplace one and no
+NF-e locks its pagamentos (`lib/payments/links/expiracao.ts`, re-decided inside one
+transaction in `linkStore.ts`).
+
+**The valve** — `MERCADO_PAGO_LINK_EXPIRADO_MODO` in this codebase's runtime env
+(`.env.deploy.<project-id>`, in production the `FUNCTIONS_ENV_MERCADO_PAGO` secret):
+
+| Value                     | Effect                                                                     |
+| ------------------------- | -------------------------------------------------------------------------- |
+| unset / `desligado` / any | Off. The task logs `desligado` and reads nothing; the sweep reads nothing. |
+| `simulacao`               | Every read and decision, NO write: the logs say what `ativo` would do.     |
+| `ativo`                   | Releases.                                                                  |
+
+`links/criar` always enqueues (it never reads the valve), so tasks
+scheduled while the valve is off still fire later and act only if it is `ativo` by
+then; the sweep covers the ones that already fired.
+
+**Order** (each step is a human's):
+
+1. Deploy `firestore.indexes.json` — the sweep's `pedidos (ehSaida, estado,
+__name__)`. Enterprise creates no index; without it the sweep full-scans
+   `pedidos` every day.
+2. `functions:mercado-pago`, with `MERCADO_PAGO_LINK_EXPIRADO_MODO=simulacao` and
+   `TASKS_INVOKER_SA` listing the **App Hosting** runtime SA (the enqueuer until
+   the switch) and this codebase's own (the handler's early re-enqueue, and the
+   enqueuer once `mercadoPagoApi` serves `links/criar`). A new task function
+   is a service CREATE: without `TASKS_INVOKER_SA` it has no `run.invoker` at all
+   (see the section below).
+3. The `mercado-pago` App Hosting rollout (the enqueue in `links/criar`). Before
+   step 2 lands, its enqueue fails, is logged, and the link is still created.
+4. Read the logs (`[mercado-pago] expired-link check` per task,
+   `[mercado-pago] expired-link sweep` per day): `veredicto`/`veredictos` name
+   every pedido that WOULD be released. Then set `ativo` and redeploy.
+
+**Verify**: `gcloud tasks queues describe verificarLinkPagamentoExpirado
+--location=<region>`; after a run in `ativo`, the released pedido shows
+`Pagamento não realizado` and the incidente.
+
+**Rollback**: set the valve back to `desligado` (or unset it) and redeploy — no
+data to undo. A pedido already released is moved back by hand if it must be.
 
 ## Real signature check — `receiveMercadoPagoWebhook`
 

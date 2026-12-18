@@ -77,6 +77,7 @@ export const photoOrderSchema = z.object({
       variantePath: z.string().nullable(),
     }),
   ),
+  removidas: z.array(z.number().int().nonnegative()).default([]),
 });
 
 function ExistingPhoto({ foto }: { foto: Foto }) {
@@ -97,9 +98,37 @@ function ExistingPhoto({ foto }: { foto: Foto }) {
 }
 
 export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> }) {
+  const removed = order.removidas.flatMap((i) => {
+    const foto = order.before[i];
+    return foto ? [{ i, foto }] : [];
+  });
   return (
     <Stack gap="sm">
+      {removed.length > 0 && (
+        <>
+          <Text fw={600} c="red">
+            Fotos removidas
+          </Text>
+          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
+            {removed.map(({ i, foto }) => (
+              <Paper key={i} p="sm" withBorder bg="var(--mantine-color-red-light)">
+                <Stack gap="xs">
+                  <Text size="sm" fw={600}>
+                    Removida da posição {i + 1}
+                  </Text>
+                  <ExistingPhoto foto={foto} />
+                </Stack>
+              </Paper>
+            ))}
+          </SimpleGrid>
+        </>
+      )}
       <Text fw={600}>Ordem proposta das fotos</Text>
+      {order.after.length === 0 && (
+        <Text size="sm" c="dimmed">
+          O cadastro ficará sem fotos.
+        </Text>
+      )}
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
         {order.after.map((foto, i) => {
           const matches = (item: {
