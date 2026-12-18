@@ -347,10 +347,15 @@ describe('mercadoPagoApi (the deployed function)', () => {
     expect(res.cabecalhos.has('content-type')).toBe(false);
   });
 
-  it('routes a `//`-prefixed request-target by its whole path, never by a fake host', async () => {
-    const res = await chamar(
-      fakeReq({ method: 'GET', url: '//evil.example/api/payments/mercado-pago/conta' }),
-    );
+  it.each([
+    '//evil.example/api/payments/mercado-pago/conta',
+    '/\\evil.example/api/payments/mercado-pago/conta',
+    '\\\\evil.example/api/payments/mercado-pago/conta',
+    '\\/evil.example/api/payments/mercado-pago/conta',
+  ])('routes %j by its whole path, never by a fake host', async (url) => {
+    // WHATWG reads `\` as `/` for `https:`, so the backslash spellings are the
+    // same protocol-relative trap as `//`.
+    const res = await chamar(fakeReq({ method: 'GET', url }));
     expect(res.statusCode).toBe(404);
     expect(h.getConta).not.toHaveBeenCalled();
   });
