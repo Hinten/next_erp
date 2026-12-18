@@ -1,6 +1,7 @@
 import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
-import { idFromRefOrNull, type Integracao, type Pedido } from '@delfrance/schemas';
+import { operacaoCollection } from '@/lib/data/operacaoCollection';
+import { idFromRefOrNull, type Pedido } from '@delfrance/schemas';
 import {
   remotelyChangedFields,
   type DevolucaoSavePrepared,
@@ -15,13 +16,9 @@ import {
 
 export class TrocaInvalidaError extends Error {}
 
-export function integracaoPadraoTroca(
-  rows: readonly { id: string; data: Pick<Integracao, 'ativo' | 'padrao'> }[],
-) {
-  const defaults = rows.filter(({ data }) => data.ativo && data.padrao);
-  return defaults.length === 1
-    ? `documents/${integracaoCollection.resolvePath({})}/${defaults[0]!.id}`
-    : null;
+function sharedRef(refs: unknown[], path: string) {
+  const id = idFromRefOrNull(refs[0]);
+  return id && refs.every((ref) => idFromRefOrNull(ref) === id) ? `documents/${path}/${id}` : null;
 }
 
 function clientesIncompativeis(refs: unknown[]) {
@@ -61,12 +58,6 @@ export async function carregarTroca(
     }),
   );
   const first = origins[0]!.pedido;
-  const listaId = idFromRefOrNull(first.listaDePrecosOuterRef);
-  const listaDePrecosOuterRef =
-    listaId &&
-    origins.every(({ pedido }) => idFromRefOrNull(pedido.listaDePrecosOuterRef) === listaId)
-      ? `documents/${listaDePrecosCollection.resolvePath({})}/${listaId}`
-      : null;
   const cliente = first.clientePedidoOuterRef;
   if (clientesIncompativeis(origins.map(({ pedido }) => pedido.clientePedidoOuterRef))) {
     throw new TrocaInvalidaError(
@@ -77,7 +68,18 @@ export async function carregarTroca(
     title: `Nova troca — ${origins.map((o) => o.label).join(', ')}`,
     originals: new Map(origins.map((o) => [o.id, o.pedido])),
     defaults: {
-      listaDePrecosOuterRef,
+      listaDePrecosOuterRef: sharedRef(
+        origins.map(({ pedido }) => pedido.listaDePrecosOuterRef),
+        listaDePrecosCollection.resolvePath({}),
+      ),
+      integracaoPedidoOuterRef: sharedRef(
+        origins.map(({ pedido }) => pedido.integracaoPedidoOuterRef),
+        integracaoCollection.resolvePath({}),
+      ),
+      operacaoPedidoOuterRef: sharedRef(
+        origins.map(({ pedido }) => pedido.operacaoPedidoOuterRef),
+        operacaoCollection.resolvePath({}),
+      ),
       clientePedidoOuterRef: cliente,
       enderecoFiscalOuterRef: cliente
         ? (first.enderecoFiscalOuterRef ?? first.freteInicial?.enderecoFreteOuterReference ?? null)
@@ -114,6 +116,7 @@ export function trocaAlterada(
           'estado',
           'itens',
           'integracaoPedidoOuterRef',
+          'operacaoPedidoOuterRef',
           'descontoTotal',
           'listaDePrecosOuterRef',
           'clientePedidoOuterRef',
