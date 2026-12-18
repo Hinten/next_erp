@@ -68,6 +68,7 @@ import {
   gravarPrecoPadraoLi,
 } from '../testing/plataformaEscritaLi';
 import { ID_PAI_PRECO_LI, detalhePrecoLi } from '../testing/precoLi';
+import { VARIACAO_MAX_PCT_ENV_LI } from './configPrecoLi';
 import { type DepsPrecoLi, processarTarefaPrecoLi } from './processarPreco';
 
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -178,13 +179,19 @@ function tarefa(over: Partial<TarefaPrecoLi> = {}): TarefaPrecoLi {
   };
 }
 
-/** The run's deps: everything ON as a PARAMETER (header), the scripted store, the REAL producer root. */
-function deps(p: PlataformaEscritaLi): DepsPrecoLi {
+/**
+ * The run's deps: everything ON as a PARAMETER (header), the scripted store, the REAL producer root.
+ * The change guard's bound is the widest it reads (`'999'`) unless a case asks for another
+ * (`null`: unset, the 30 % default): the invented prices below move far more than 30 % (33.33 →
+ * 55.56), and these cases are about the reads, the PUT and the producer.
+ */
+function deps(p: PlataformaEscritaLi, variacao: string | null = '999'): DepsPrecoLi {
   return {
     ambiente: {
       [CHAMADAS_ENV_LI]: MODO_LI.on,
       [VALVULA_ENV_LI.preco]: MODO_LI.on,
       [CANARIO_ENV_LI.preco]: '*',
+      ...(variacao === null ? {} : { [VARIACAO_MAX_PCT_ENV_LI]: variacao }),
     },
     esperar: p.esperar,
     agoraMs: () => AGORA_MS,
@@ -267,6 +274,22 @@ describe.skipIf(!EMULATED || !TASKS)(
       expect(p.estado.produtos.get(ID)).toMatchObject({
         preco_cheio: 55.56,
         preco_promocional: null,
+      });
+    });
+
+    it('the change guard at its default (unset ⇒ 30 %): the same +67 % move ⇒ variacao-suspeita after the ONE GET, no PUT, the store untouched', async () => {
+      await semearProduto(PAI, pai(55.56));
+      await semearProduto(PRODUTO, filho(PAI), { l1: LINK });
+      const p = loja(33.33, 22.22);
+
+      const r = await processarTarefaPrecoLi(db(), tarefa(), deps(p, null));
+
+      expect(r).toEqual({ kind: 'variacao-suspeita', folhas: ['cheio', 'efetivo'], pct: 150 });
+      expect(p.chamadas()).toEqual([GET]);
+      expect(p.textosDosPuts).toEqual([]);
+      expect(p.estado.produtos.get(ID)).toMatchObject({
+        preco_cheio: 33.33,
+        preco_promocional: 22.22,
       });
     });
 
