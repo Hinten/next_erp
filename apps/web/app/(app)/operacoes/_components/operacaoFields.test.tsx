@@ -140,3 +140,41 @@ describe('operação tipo de débito picker — 03/08 blocked by SEFAZ (1289)', 
     ).toBe('08 — Desenquadramento do Simples Nacional — bloqueado pela SEFAZ (1289)');
   });
 });
+
+function renderAuditoria(values: { tipo: number; auditar: boolean }, onChange = vi.fn()) {
+  const renderInput = operacaoStaticFields.auditarDevolucaoMarketplace?.renderInput;
+  if (!renderInput) throw new Error('auditarDevolucaoMarketplace has no renderInput');
+  const p = {
+    name: 'auditarDevolucaoMarketplace',
+    label: 'Auditar devolução no marketplace',
+    value: values.auditar,
+    onChange,
+    onBlur: vi.fn(),
+  } as unknown as FieldRenderProps;
+  render(
+    <Host values={{ tipo: values.tipo, auditarDevolucaoMarketplace: values.auditar }}>
+      {renderInput(p)}
+    </Host>,
+  );
+  return onChange;
+}
+
+describe('operação "Auditar devolução no marketplace" switch', () => {
+  const NOME = 'Auditar devolução no marketplace';
+
+  it('is offered on an entrada operação and toggles the value', () => {
+    const onChange = renderAuditoria({ tipo: 0, auditar: false });
+    fireEvent.click(screen.getByRole('switch', { name: NOME }));
+    expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it('is hidden on a saída operação that does not hold it', () => {
+    renderAuditoria({ tipo: 1, auditar: false });
+    expect(screen.queryByRole('switch', { name: NOME })).toBeNull();
+  });
+
+  it('stays visible on a saída that still holds it, so it can be turned off next to the error', () => {
+    renderAuditoria({ tipo: 1, auditar: true });
+    expect((screen.getByRole('switch', { name: NOME }) as HTMLInputElement).checked).toBe(true);
+  });
+});

@@ -124,6 +124,7 @@ const OPERACAO: Operacao = {
   movimentaEstoque: true,
   movimentaIndisponivelEstoque: true,
   ehFiscal: true,
+  auditarDevolucaoMarketplace: false,
   finNFe: 1,
   tpNFDebito: null,
   tpNFCredito: null,

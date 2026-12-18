@@ -162,6 +162,21 @@ export interface MarketplaceCapabilities {
   readonly perguntas: Suporte;
   readonly mensagensPosVenda: Suporte;
   readonly reclamacoes: Suporte;
+  /**
+   * The provider exposes, PER ORDER, the fees a return generated — return
+   * shipping, return-handling deductions, sale fees kept or refunded — so the
+   * "Auditar devolução no marketplace" audit can tell the operator whether a
+   * devolução cost money (`@delfrance/schemas` `auditoriaDevolucao.ts`). A
+   * permission the app must be granted still counts as `'sim'`; say which in a
+   * comment.
+   */
+  readonly auditoriaTarifasDevolucao: Suporte;
+  /**
+   * The provider says, PER ORDER, whether a return or claim counted against the
+   * seller's reputation or metrics. An aggregate score alone (a defect rate with no
+   * order list) is `'nao'`: it cannot attribute anything to one devolução.
+   */
+  readonly auditoriaReputacaoDevolucao: Suporte;
   /** `OrigemConversa` values this channel writes into the unified inbox. */
   readonly origensConversa: readonly OrigemConversa[];
 }
@@ -206,6 +221,8 @@ const NAO_INVESTIGADO = {
   perguntas: 'desconhecido',
   mensagensPosVenda: 'desconhecido',
   reclamacoes: 'desconhecido',
+  auditoriaTarifasDevolucao: 'desconhecido',
+  auditoriaReputacaoDevolucao: 'desconhecido',
   origensConversa: [],
 } as const satisfies Omit<MarketplaceCapabilities, 'channel' | 'implementado'>;
 
@@ -275,6 +292,11 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     perguntas: 'sim',
     mensagensPosVenda: 'sim',
     reclamacoes: 'sim',
+    // GET /billing/integration/group/ML/order/details?order_ids= (≤ 60), which
+    // needs the "Faturamento" functional permission on the ML app.
+    auditoriaTarifasDevolucao: 'sim',
+    // GET /post-purchase/v1/claims/{id}/affects-reputation.
+    auditoriaReputacaoDevolucao: 'sim',
     origensConversa: ['mlperg', 'mlped', 'mlclaims'],
   },
 
@@ -429,6 +451,12 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     // cutover with a Seller In-house System app + the RM grant (step 16).
     mensagensPosVenda: 'nao',
     reclamacoes: 'sim', // v2.returns.* + push 32
+    // v2.payment.get_escrow_detail (single order): reverse_shipping_fee,
+    // final_return_to_seller_shipping_fee, order_adjustment[].
+    auditoriaTarifasDevolucao: 'sim',
+    // v2.account_health.get_metric_source_detail lists the order_sns counted in a
+    // metric (current period only; the app needs the account_health permission).
+    auditoriaReputacaoDevolucao: 'sim',
     origensConversa: [], // filled by step 16 only if the chat grant lands
   },
   /**
@@ -558,6 +586,12 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     // seller, and A-to-z claims exist only as report columns. Settled by owner capture
     // C6 before step 22; until then `implementado` cannot flip.
     reclamacoes: 'desconhecido',
+    // Finances v2024-06-19 listTransactions?relatedIdentifierName=ORDER_ID (the
+    // "Finance and Accounting" role). Never v0: removed 2027-08-27.
+    auditoriaTarifasDevolucao: 'sim',
+    // No per-order signal: ODR / return dissatisfaction are aggregate rates, and
+    // A-to-z claims exist only as report columns.
+    auditoriaReputacaoDevolucao: 'nao',
     origensConversa: [],
   },
   [INTEGRACAO_TIPO.magalu]: {
@@ -671,6 +705,11 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     mensagensPosVenda: 'nao', // no buyer–seller messaging resource
     // No claims/returns API; refunds and disputes arrive only as situação codes.
     reclamacoes: 'nao',
+    // Same spec fact as `reclamacoes`: no returns resource, so no per-order return
+    // fee to read; and it is the seller's OWN storefront, with no marketplace
+    // reputation or seller metric to be counted against.
+    auditoriaTarifasDevolucao: 'nao',
+    auditoriaReputacaoDevolucao: 'nao',
     origensConversa: [],
   },
   /**

@@ -2043,3 +2043,38 @@ describe('MENSAGENS_POR_TIPO.lojaIntegradaRastreioDivergente', () => {
     expect(mensagem.titulo).toBe(TIPO_AVISO_LABELS.lojaIntegradaRastreioDivergente);
   });
 });
+
+describe('MENSAGENS_POR_TIPO.devolucaoComImpacto', () => {
+  const mensagem = MENSAGENS_POR_TIPO[TIPO_AVISO.devolucaoComImpacto];
+
+  it('names the charge with its amount and the reputation hit', () => {
+    const corpo = mensagem.corpo({
+      pedido: '2000012345678',
+      tarifas: 'cobradas',
+      reputacao: 'afetada',
+      totalCentavos: 2390,
+    });
+    expect(corpo).toContain('2000012345678');
+    expect(corpo).toMatch(/gerou tarifas de R\$\s23,90/);
+    expect(corpo).toContain('afetou a reputação');
+    expect(corpo).toContain('"Ciente"');
+  });
+
+  it('says a risk is a risk, not a hit', () => {
+    const corpo = mensagem.corpo({ pedido: 'X', tarifas: 'nenhuma', reputacao: 'emRisco' });
+    expect(corpo).toContain('pode afetar a reputação');
+    expect(corpo).not.toContain('afetou');
+    expect(corpo).not.toContain('tarifas');
+  });
+
+  it('falls back to neutral wording for codes this build does not know', () => {
+    const corpo = mensagem.corpo({ pedido: 'X', tarifas: 'parcial', reputacao: 'excluida' });
+    expect(corpo).toContain('teve impacto no canal');
+    expect(corpo).not.toContain('undefined');
+  });
+
+  it('omits an amount that is not a positive integer of centavos', () => {
+    const corpo = mensagem.corpo({ pedido: 'X', tarifas: 'cobradas', totalCentavos: 12.5 });
+    expect(corpo).toContain('gerou tarifas.');
+  });
+});

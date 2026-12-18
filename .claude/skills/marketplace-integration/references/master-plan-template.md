@@ -28,6 +28,7 @@ prerequisites — nothing downstream works without them.
 | 15 | Labels | `etiqueta` | HTTP | — | `freight-integrations` |
 | 16 | Chat: questions + post-sale + outbound | `perguntas`, `mensagensPosVenda` | Cloud Task + HTTP | `chat`, `chat/{id}/mensagem` | `conversaOrigem` |
 | 17 | Claims / returns / mediations | `reclamacoes` | Cloud Task + HTTP | `pedidos/{id}/incidentes`, `chat` | — |
+| 17b | Return audit ("Auditar devolução"): fees + reputation impact per devolução | `auditoriaTarifasDevolucao`, `auditoriaReputacaoDevolucao` | HTTP + `onSchedule` | the `auditoriaDevolucao` block on `pedidos/{id}/incidentes`, `avisos` | `@delfrance/data/admin/auditoria-devolucao` (supply only `ler`) |
 | 18 | Tabela de medidas | `tabelaDeMedidas` | HTTP | `tabMedi` | — |
 | 19 | **Kits virtuais** | `kitVirtual` | publish + stock | `produtos.ehKitVirtual` | — |
 | 20 | `int_frete` sync (marketplace-owned freight) | `etiqueta !== 'nenhuma'` | Firestore trigger | `int_frete` | `freight-integrations` |
