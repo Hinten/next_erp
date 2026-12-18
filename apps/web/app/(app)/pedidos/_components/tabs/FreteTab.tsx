@@ -8,6 +8,7 @@ import { Controller } from 'react-hook-form';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
+import { dateToMicros } from '@delfrance/core/datetime';
 import {
   MODALIDADE_FRETE,
   INTEGRACAO_FRETE,
@@ -36,6 +37,7 @@ import {
 } from './frete/fields';
 
 import { isAtivacaoDeFrete, seedVolumePadrao } from './frete/seedVolumePadrao';
+import { prazoDespachoManual } from './frete/prazoDespacho';
 import { notificarAvisoDimensoes } from './frete/notificarAviso';
 import { IntegracaoFreteSelect } from './frete/IntegracaoFreteSelect';
 import { GenericFreteFields } from './frete/GenericFreteFields';
@@ -168,7 +170,14 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
         shouldValidate: true,
       });
     }
-    if (isAtivacaoDeFrete(wasAtivo, next.data)) void seedVolumeOnActivation();
+    if (isAtivacaoDeFrete(wasAtivo, next.data)) {
+      if (!prazoBloqueado && freteInicial?.prazoDespacho == null) {
+        form.setValue(fretePath('prazoDespacho'), dateToMicros(prazoDespachoManual(new Date())), {
+          shouldDirty: true,
+        });
+      }
+      void seedVolumeOnActivation();
+    }
   }
 
   function onIntegracaoChange(id: string | null) {
@@ -285,8 +294,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   const importadorDono = marketplaceOwned || roteado;
   const headerDisabled =
     disabled || marketplaceOwned || (integracaoRef != null && loadingIntegracao);
-  const prazoDespachoDisabled =
-    !temFrete || headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
+  const prazoBloqueado = headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
 
   function renderTipoFields() {
     // BEFORE the `!integracaoRef` branch: ownership does not depend on the
@@ -315,15 +323,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
     }
     switch (tipo) {
       case INTEGRACAO_FRETE.retiradaNaLoja:
-        return (
-          <RetiradaFields
-            form={form}
-            db={db}
-            disabled={disabled}
-            integracao={integracaoDoc.data}
-            isCreate={!pedidoId}
-          />
-        );
+        return <RetiradaFields form={form} db={db} disabled={disabled} />;
       case INTEGRACAO_FRETE.motoboy:
         return (
           <MotoboyFields
@@ -409,7 +409,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
           form={form}
           name="prazoDespacho"
           label="Data máxima para despacho"
-          disabled={prazoDespachoDisabled}
+          disabled={!temFrete || prazoBloqueado}
         />
       )}
 

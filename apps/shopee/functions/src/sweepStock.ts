@@ -35,7 +35,7 @@ import { getDb } from './lib/admin';
  * `sweepShopeeAuthorizationExpiry` `:00`, `sweepShopeeLostPushes` `:20`,
  * `monitorShopeePushConfig` `:45`, `sweepShopeeEscrowSettlement` `:10` (Mondays
  * 05:10) and `sweepShopeeStuckReservations` `:40` (Mondays 04:40) — while
- * `reprocessShopeeNotifications` (`every 30 minutes`) and `backfillShopeeOrders`
+ * `reprocessShopeeNotifications` (`every 10 minutes`) and `backfillShopeeOrders`
  * (`every 15 minutes`) are UNANCHORED interval schedules with no fixed minute
  * at all. So the occupied set is `{:00, :10, :15, :20, :30, :40, :45}` and
  * `:10/:25/:40/:55` meets two of them, both weekly and both named here:

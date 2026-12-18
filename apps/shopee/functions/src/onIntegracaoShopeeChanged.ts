@@ -36,7 +36,7 @@ import { getDb } from './lib/admin';
  *  2. **The #808 re-drive.** When a write makes the conta RESOLVABLE for a
  *     shop id (`shopIdResolvivel`, the payload twin of the push receiver's
  *     query), that shop's `sem-conta` deferred pushes go back to the hot lane,
- *     so they import within the next 30-minute sweep instead of the daily one.
+ *     so they import within the next ten-minute sweep instead of the daily one.
  *
  * ---- Arm 1: state-driven, so a replay cannot roll anything back ----
  * `reconciliarIntFreteDaConta(db, id)` re-reads the conta INSIDE one

@@ -42,12 +42,7 @@ import { usePedidoEnderecoCopyPreparation } from './usePedidoEnderecoCopyPrepara
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { useOperacoesPedido } from '@/components/pickers/OperacaoPicker';
 import { novoPedidoDefaults, type NovoPedidoDefaults } from './novoPedidoDefaults';
-import {
-  integracaoPadraoTroca,
-  carregarTroca,
-  trocaAlterada,
-  type NovaTrocaSeed,
-} from './novaTroca';
+import { carregarTroca, trocaAlterada, type NovaTrocaSeed } from './novaTroca';
 
 // Fills the AppShell main area so the form's flex layout can pin the sticky
 // footer to the bottom regardless of how short a tab's content is.
@@ -283,7 +278,6 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 }
 
 function NovaTroca({ ids }: { ids: string[] }) {
-  const integracoes = useIntegracoes(getFirebaseFirestore());
   const { data, error } = useQuery({
     queryKey: ['nova-troca', ids],
     queryFn: () => carregarTroca(createClientPedidoPort(getFirebaseFirestore()), ids),
@@ -301,29 +295,18 @@ function NovaTroca({ ids }: { ids: string[] }) {
         </Anchor>
       </Alert>
     );
-  if (!data || integracoes.status === 'pending') return <Skeleton height={400} />;
-  // React Hook Form consumes these defaults only on mount.
-  const integracaoPedidoOuterRef =
-    integracoes.status === 'success' ? integracaoPadraoTroca(integracoes.rows) : null;
-  return (
-    <NovoPedidoCreate
-      direcao="saida"
-      troca={data}
-      integracaoPedidoOuterRef={integracaoPedidoOuterRef}
-    />
-  );
+  if (!data) return <Skeleton height={400} />;
+  return <NovoPedidoCreate direcao="saida" troca={data} />;
 }
 
 function NovoPedidoCreate({
   direcao,
   novoDefaults,
   troca,
-  integracaoPedidoOuterRef = null,
 }: {
   direcao: Direcao;
   novoDefaults?: NovoPedidoDefaults;
   troca?: NovaTrocaSeed;
-  integracaoPedidoOuterRef?: string | null;
 }) {
   const cfg = DIRECAO[direcao];
   const {
@@ -350,7 +333,7 @@ function NovoPedidoCreate({
         {enderecoCopyPromptElement}
         <PedidoForm
           novoDefaults={novoDefaults}
-          trocaDefaults={troca ? { ...troca.defaults, integracaoPedidoOuterRef } : undefined}
+          trocaDefaults={troca?.defaults}
           ehSaida={cfg.ehSaida}
           submitLabel="Criar"
           prepareSubmit={prepareEnderecoCopy}

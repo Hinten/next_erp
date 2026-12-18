@@ -28,7 +28,7 @@ runConfig:
   # What is accepted instead: the receiver now EXISTS (step 3), so a cold start
   # can genuinely miss a push — and a missed push is not lost, because every
   # push that fails to enqueue is persisted as `failed` and drained by
-  # `reprocessShopeeNotifications` (every 30 min). What that backstop cannot
+  # `reprocessShopeeNotifications` (every 10 min). What that backstop cannot
   # recover is a push we never received at all; the lost-push sweep and the
   # push-health monitor that close THAT gap are step 4. Until they ship the
   # exposure is a cold start on a push Shopee then retries three times over

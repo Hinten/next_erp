@@ -56,7 +56,7 @@ import { getDb } from './lib/admin';
  * environment, never from the other's result, and each logs at most its own one line. Neither
  * re-drives deferred pushes the way Shopee's second arm does: this channel covers that
  * with the deferred lane (re-driven on its one-day window by `reprocessLojaIntegradaNotifications`,
- * which ticks every 30 minutes) and the credential routes' re-drive on a token save (step 3).
+ * which ticks every ten minutes) and the credential routes' re-drive on a token save (step 3).
  *
  * ---- The database binding, and what the build define does and does not do ----
  * ⚠️ `database` is the repo's NAMED `default` database, never the `(default)` sentinel: a trigger
