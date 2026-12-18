@@ -44,7 +44,8 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    `pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca`) but **never the
    cert** — the process boots with NO env cert. The env cert (`NFE_CERT_*`) is
    OPTIONAL, built lazily by `base.envRuntime()` only as the
-   `NFE_CERT_ENV_FALLBACK` cert + the `/api/health` diagnostics.
+   `NFE_CERT_ENV_FALLBACK` cert and the dev scripts' diagnostics. The public
+   `/api/health` reports only status + `ambiente`/`uf`, never the cert or chain.
    ⚠️ **One chain per TRANSPORT, and the contingency ones are LAZY.** The home
    SEFAZ chain is read at build time; `rt.svc('svc-an'|'svc-rs')` and `rt.an()`
    (the EPEC Ambiente Nacional drop-box) read
@@ -191,7 +192,7 @@ app/
   layout.tsx                       Minimal HTML shell
   page.tsx                         Placeholder landing
   api/
-    health/route.ts                GET — uptime + ambiente (cert null w/o env cert)
+    health/route.ts                GET — public liveness: status + ambiente + uf only
     nfe/
       emitir/route.ts              POST — generate + sign + persist + send (async → hand off)
       emitir-lote/route.ts         POST — batch emit (async chunks hand off)
