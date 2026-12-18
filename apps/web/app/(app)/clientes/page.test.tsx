@@ -28,20 +28,22 @@ vi.mock('@delfrance/ui', () => ({
 }));
 
 it.each([
-  [0n, []],
-  [PERM.cliente.delete, ['Excluir']],
-  [PERM.pedido.read, ['Ver pedidos do cliente', 'Ver devoluções do cliente']],
+  [0n, false, []],
+  [PERM.cliente.delete, false, []],
+  [PERM.pedido.read, false, ['Ver pedidos do cliente', 'Ver devoluções do cliente']],
+  [PERM.cliente.delete, true, ['Excluir']],
   [
     PERM.pedido.read | PERM.cliente.delete,
+    true,
     ['Ver pedidos do cliente', 'Ver devoluções do cliente', 'Excluir'],
   ],
 ] as const)(
-  'shows customer actions independently for permission mask %s',
-  (permissions, labels) => {
+  'shows customer actions for permission mask %s and Super user status %s',
+  (permissions, superUser, labels) => {
     state.permissions = permissions;
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <MantineTestProvider>
+        <MantineTestProvider allowSavedDeletion={superUser}>
           <ClientesPage />
         </MantineTestProvider>
       </QueryClientProvider>,

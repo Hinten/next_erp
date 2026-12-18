@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupMercadoLivreFixtures,
@@ -126,7 +127,7 @@ test.describe.serial('Canais Mercado Livre e2e — TableView / ObjectView', () =
     await expectFieldAfterReload(page, 'Nome', `${prefix}-004-editada`);
   });
 
-  test('job actions accept exactly one conta and report its outcome', async ({ page }) => {
+  superUserTest('job actions accept exactly one conta and report its outcome', async ({ page }) => {
     await page.goto('/canais/mercado-livre');
     await applyTextFilter(page, 'Nome', prefix);
 
@@ -174,7 +175,7 @@ test.describe.serial('Canais Mercado Livre e2e — TableView / ObjectView', () =
     await expect(jobs.getByText(row(1), { exact: true })).toBeVisible({ timeout: 15_000 });
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/mercado-livre/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/mercado-livre$/, { timeout: 15_000 });

@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -169,7 +170,7 @@ test.describe.serial('Depositos e2e — TableView / ObjectView', () => {
     await expect(page).toHaveURL(/\/depositos\/[^/]+$/);
   });
 
-  test('deletes a deposito through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a deposito through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/depositos/${row(7)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/depositos$/, { timeout: 15_000 });

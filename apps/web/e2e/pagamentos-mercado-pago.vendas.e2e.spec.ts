@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupMetodoPagamento,
@@ -109,7 +110,7 @@ test.describe.serial('Pagamentos Mercado Pago e2e — TableView / ObjectView', (
     await expectFieldAfterReload(page, 'Nome', `${prefix}-004-editada`);
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/pagamentos/mercado-pago/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/pagamentos\/mercado-pago$/, { timeout: 15_000 });

@@ -34,6 +34,7 @@ const PATH = 'tabMedi/tab-1';
 type Doc = Record<string, unknown>;
 
 const h = vi.hoisted(() => ({
+  superUser: true,
   docs: new Map<string, Record<string, unknown>>(),
   occ: null as unknown as import('@delfrance/data/testing').OccEngine,
   patches: [] as Record<string, unknown>[],
@@ -269,7 +270,7 @@ function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion={h.superUser}>
         <TabelaDeMedidasPage />
       </MantineTestProvider>
     </QueryClientProvider>,
@@ -321,6 +322,7 @@ const commits = () => h.occ.txLog.filter((e) => e.phase === 'commit').length;
 const shopeeGuardado = () => h.docs.get(PATH)!.tabelasMedidasShopee as Record<string, unknown>;
 
 beforeEach(() => {
+  h.superUser = true;
   h.permissions = PERM.produto.write | PERM.produto.delete | PERM.integracao.read;
   h.docs.clear();
   h.patches.length = 0;
@@ -475,8 +477,9 @@ describe('/medidas/[id] — draft deletions flush after the table save', () => {
 });
 
 describe('/medidas/[id] — editing and deletion require independent permissions', () => {
-  it('allows editing and saving without exposing deletion when only write is granted', async () => {
-    h.permissions = PERM.produto.write;
+  it('allows editing and saving without exposing deletion for a regular operator', async () => {
+    h.permissions = PERM.produto.write | PERM.produto.delete;
+    h.superUser = false;
     semear(corpus());
     renderPage();
 
@@ -493,7 +496,7 @@ describe('/medidas/[id] — editing and deletion require independent permissions
     expect(await screen.findByRole('button', { name: 'Excluir' })).toBeTruthy();
   });
 
-  it('exposes deletion with read-only fields and no save actions when only delete is granted', async () => {
+  it('exposes deletion with read-only fields and no save actions for a Super user', async () => {
     h.permissions = PERM.produto.delete;
     semear(corpus());
     renderPage();
