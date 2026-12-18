@@ -195,8 +195,13 @@
  *
  * ## The decision log — one line per item
  *
- * Every item that ends with an outcome (not a rethrow) logs ONE `console.info`
- * line under {@link TAG_LOG} with `evento: 'decisao'`: the valve mode and
+ * Every item that ends with an outcome (not a rethrow) logs ONE line: a
+ * single-line JSON object (`severity`, `message` = {@link TAG_LOG},
+ * `evento: 'decisao'`, then the fields), because the platform turns ONE JSON
+ * line on stdout into a `jsonPayload` entry — App Hosting and the gen2
+ * functions are both Cloud Run — while `console.info(tag, obj)` prints an
+ * inspected object that Cloud Run splits into one `textPayload` entry per
+ * line, which no query can aggregate. The fields: the valve mode and
  * whether this item was simulated, the ids, the outcome and its motivo, the
  * row counts, the calls spent, and `mudancas` — every row whose target differs
  * from the current price (`de` → `para`, its result and motivo), capped at
@@ -1130,6 +1135,16 @@ function mudancasDoItem(modelos: readonly LinhaModeloPreco[]): MudancaNoLog[] {
   return mudancas;
 }
 
+/**
+ * ONE structured log line: the fields plus Cloud Logging's `severity` and
+ * `message` keys, serialised as a single JSON line so the platform files it as
+ * `jsonPayload` (see the module docblock). The two keys are spread LAST, so a
+ * field can never overwrite the tag a query filters on. Exported for its test.
+ */
+export function linhaDeLogEstruturada(campos: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify({ ...campos, severity: 'INFO', message: TAG_LOG });
+}
+
 /** The ONE decision line per item (see the module docblock). */
 function registrarDecisao(
   item: ItemDePreco,
@@ -1170,7 +1185,7 @@ function registrarDecisao(
     };
   }
   // eslint-disable-next-line no-console -- one line per item is the switch-on's instrument; a warn would bury the real ones
-  console.info(TAG_LOG, linha);
+  console.info(linhaDeLogEstruturada(linha));
 }
 
 /**

@@ -1236,13 +1236,18 @@ price is not judged (nothing to compare; it reaches G6b only with
 `baixarPreco`). `variacao-suspeita` is NOT in `MOTIVOS_QUE_CARIMBAM`: the
 operator fixes the tabela, and the next run decides afresh.
 
-**The decision log.** One `console.info('[shopee/precos] envio de preço', …)`
-per listing, `evento: 'decisao'`, after every outcome: `modo`, `simulado`,
+**The decision log.** One line per listing, written as ONE line of JSON
+(`linhaDeLogEstruturada`: the fields, then `severity: 'INFO'` and
+`message: '[shopee/precos] envio de preço'`), because Cloud Run — which runs
+App Hosting and the gen2 functions alike — files one JSON line on stdout as a
+`jsonPayload` entry, while `console.info(tag, obj)` prints an inspected object
+that it splits into one `textPayload` entry per line. Filter on
+`jsonPayload.message="[shopee/precos] envio de preço"` and
+`jsonPayload.evento="decisao"`. The fields: `modo`, `simulado`,
 `integracaoId`, `itemId`, `linkDocId`, `produtoId`, `baixarPreco`, `tipo`,
 `chamadasShopee`, and then either the pause/fatal reason or `motivo`,
 `codigo`, the row counts and `mudancas` — `{ modelId, de, para, resultado,
 motivo }` for each model whose target differs from its current price, capped
 at 50 with `mudancasOmitidas`. Prices are the shop's own, already visible in
-Seller Centre; no name, no SKU, no Shopee message text. In Cloud Logging it is
-`jsonPayload` on the function and on the App Hosting backend alike, which is
-what the switch-on's dry run is read from.
+Seller Centre; no name, no SKU, no Shopee message text. The switch-on's dry run
+is read from these lines.

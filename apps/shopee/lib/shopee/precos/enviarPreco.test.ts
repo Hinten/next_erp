@@ -42,6 +42,7 @@ import type { ContextoContaPreco } from './regiaoPreco';
 import {
   conferirCompletudeDoItemDePreco,
   enviarPrecoDoItem,
+  linhaDeLogEstruturada,
   type DepsEnvioPreco,
   type LinhaModeloPreco,
   type ResultadoEnvioPreco,
@@ -2356,11 +2357,24 @@ describe('enviarPrecoDoItem — a válvula de preço (ativação em produção)'
   }
 
   /** The decision lines this item logged. */
+  /**
+   * The decision lines this item logged. Each one must be a SINGLE string
+   * argument holding ONE line of JSON — the shape Cloud Run files as
+   * `jsonPayload`; a second argument or a newline would split it.
+   */
   function decisoes(info: { mock: { calls: unknown[][] } }): Record<string, unknown>[] {
-    return info.mock.calls
-      .filter((args) => args[0] === '[shopee/precos] envio de preço')
-      .map((args) => args[1] as Record<string, unknown>)
-      .filter((linha) => linha['evento'] === 'decisao');
+    const linhas: Record<string, unknown>[] = [];
+    for (const args of info.mock.calls) {
+      const [texto] = args;
+      if (typeof texto !== 'string' || !texto.startsWith('{')) continue;
+      expect(args).toHaveLength(1);
+      expect(texto).not.toContain('\n');
+      const linha = JSON.parse(texto) as Record<string, unknown>;
+      if (linha['message'] === '[shopee/precos] envio de preço' && linha['evento'] === 'decisao') {
+        linhas.push(linha);
+      }
+    }
+    return linhas;
   }
 
   it('⚠️ PAR — `dry-run`: lê e decide como o envio real, e então NÃO chama `update_price` nem grava nada; a linha que iria sai `pulado simulacao` com os dois preços', async () => {
@@ -2464,6 +2478,8 @@ describe('enviarPrecoDoItem — a válvula de preço (ativação em produção)'
     const linhas = decisoes(info);
     expect(linhas).toHaveLength(1);
     expect(linhas[0]).toEqual({
+      severity: 'INFO',
+      message: '[shopee/precos] envio de preço',
       evento: 'decisao',
       modo: 'dry-run',
       simulado: true,
@@ -2500,5 +2516,28 @@ describe('enviarPrecoDoItem — a válvula de preço (ativação em produção)'
         mudancas: [{ modelId: MODELO_A, de: 10, para: 12, resultado: 'enviado', motivo: null }],
       }),
     ]);
+  });
+});
+
+describe('linhaDeLogEstruturada — a forma que o Cloud Logging lê como jsonPayload', () => {
+  it('PAR — UMA linha de JSON com `severity` e `message`, os campos no topo', () => {
+    const texto = linhaDeLogEstruturada({
+      evento: 'decisao',
+      mudancas: [{ modelId: 1, de: 10, para: 12 }],
+    });
+    expect(texto).not.toContain('\n');
+    expect(JSON.parse(texto)).toEqual({
+      severity: 'INFO',
+      message: '[shopee/precos] envio de preço',
+      evento: 'decisao',
+      mudancas: [{ modelId: 1, de: 10, para: 12 }],
+    });
+  });
+
+  it('⛔ QUASE-IGUAL — um campo chamado `message` ou `severity` NUNCA apaga a etiqueta que a consulta filtra', () => {
+    expect(JSON.parse(linhaDeLogEstruturada({ message: 'x', severity: 'ERROR' }))).toEqual({
+      message: '[shopee/precos] envio de preço',
+      severity: 'INFO',
+    });
   });
 });
