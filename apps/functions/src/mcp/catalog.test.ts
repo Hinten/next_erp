@@ -205,7 +205,10 @@ describe('contrato das ferramentas de catálogo', () => {
   );
   it('recusa campos extras tanto na raiz quanto no complemento', async () => {
     const { run } = setup();
-    await expect(run('propor_produto', { ...identity, publicado: true })).rejects.toThrow();
+    await expect(run('propor_produto', { ...identity, ehKitVirtual: true })).rejects.toThrow();
+    await expect(
+      run('propor_produto', { ...identity, permiteVendaSemEstoque: true }),
+    ).rejects.toThrow();
     await expect(
       run('propor_produto', { ...identity, extraData: { fotos: [] } }),
     ).rejects.toThrow();
@@ -545,5 +548,120 @@ describe('preços', () => {
     await expect(run('propor_precos', input)).rejects.toThrow(/inativa/);
     for (const produtoIds of [[], ['p', 'p'], Array.from({ length: 51 }, (_, i) => String(i))])
       await expect(run('propor_precos', { ...input, produtoIds })).rejects.toThrow();
+  });
+});
+
+const many = {
+  'produtos/p': { nome: 'Camisa', sku: 'C01', custo: 60 },
+  'produtos/a': { nome: 'Camisa P', sku: 'C01-P', paiId: 'p', ordem: 0 },
+  'produtos/b': { nome: 'Camisa M', sku: 'C01-M', paiId: 'p', ordem: 1 },
+};
+describe('cobertura da tela de produto', () => {
+  it('lista fotos, vídeos e anexos do pai com os índices das ferramentas', async () => {
+    const { run } = setup({
+      ...family,
+      'produtos/p': {
+        ...family['produtos/p'],
+        fotos: [
+          { arquivoOuterRef: 'documents/arquivos/f0', variantePath: null },
+          { arquivoOuterRef: 'documents/arquivos/f1', variantePath: 'g/m' },
+        ],
+        videos: [{ arquivoOuterRef: 'documents/arquivos/v0', nomeArquivo: 'giro.mp4' }],
+        anexos: [{ arquivoOuterRef: 'documents/arquivos/a0' }],
+      },
+    });
+    const { preview } = await run('obter_produto', { produtoId: 'p' });
+    expect(preview).toMatchObject({
+      fotos: [
+        { indice: 0, arquivoId: 'f0', variacao: null },
+        { indice: 1, arquivoId: 'f1', variacao: 'g/m' },
+      ],
+      videos: [{ indice: 0, arquivoId: 'v0', nomeArquivo: 'giro.mp4', usarMercadoLivre: false }],
+      anexos: [{ indice: 0, arquivoId: 'a0' }],
+    });
+  });
+  it('exige confirmação para publicar e para mudar a propagação de preços', async () => {
+    const { run } = setup(family);
+    const result = await run('propor_alteracao_produto', {
+      produtoId: 'p',
+      alteracoes: { publicado: true, propagatePriceToChildren: false },
+    });
+    expect(result.preview.depois).toMatchObject({
+      publicado: true,
+      propagatePriceToChildren: false,
+    });
+    expect(result.confirmations).toHaveLength(2);
+    expect(result.confirmations?.[0]).toMatch(/publicação/);
+    const plain = await setup().run('propor_produto', identity);
+    expect(plain.preview.depois).toMatchObject({ publicado: false });
+    expect(plain.confirmations).toEqual([]);
+  });
+  it('mescla os campos do Google Merchant sem apagar os vizinhos', async () => {
+    const { run, writes } = setup({
+      ...family,
+      'produtos/p/extraData/singleton': {
+        marca: 'Acme',
+        googleMerchantData: { title: 'Camisa Acme', gender: 'male' },
+      },
+    });
+    const result = await run('propor_alteracao_produto', {
+      produtoId: 'p',
+      alteracoes: { extraData: { googleMerchantData: { gender: 'unisex' } } },
+    });
+    expect(result.preview.depois).toMatchObject({
+      extraData: { marca: 'Acme', googleMerchantData: { title: 'Camisa Acme', gender: 'unisex' } },
+    });
+    result.apply!();
+    expect(writes['produtos/p/extraData/singleton']).toMatchObject({
+      googleMerchantData: { title: 'Camisa Acme', gender: 'unisex' },
+    });
+  });
+  it('renomeia e reordena variações existentes sem criar ou remover', async () => {
+    const { run, writes } = setup(many);
+    const result = await run('propor_alteracao_variacoes', {
+      produtoId: 'p',
+      variacoes: [{ produtoId: 'a', nome: 'Camisa Pequena', gtin: '7891234567895' }],
+      ordem: ['b', 'a'],
+    });
+    expect(result.preview.variacoes).toEqual([
+      expect.objectContaining({ produtoId: 'a', depois: expect.objectContaining({ ordem: 1 }) }),
+      expect.objectContaining({ produtoId: 'b', depois: expect.objectContaining({ ordem: 0 }) }),
+    ]);
+    result.apply!();
+    expect(writes['produtos/a']).toMatchObject({ nome: 'Camisa Pequena', ordem: 1 });
+    expect(writes['produtos/a']).not.toHaveProperty('sku');
+    expect(writes['produtos/b']).toMatchObject({ ordem: 0 });
+    expect(Object.keys(writes).sort()).toEqual(['produtos/a', 'produtos/b']);
+  });
+  it('recusa variação de outra família, SKU repetido, ordem parcial e família de um', async () => {
+    const { run } = setup({ ...many, 'produtos/x': { nome: 'Outro', sku: 'X01' } });
+    await expect(
+      run('propor_alteracao_variacoes', {
+        produtoId: 'p',
+        variacoes: [{ produtoId: 'x', nome: 'Y' }],
+      }),
+    ).rejects.toThrow(/fora desta família/);
+    await expect(
+      run('propor_alteracao_variacoes', {
+        produtoId: 'p',
+        variacoes: [{ produtoId: 'a', sku: 'X01' }],
+      }),
+    ).rejects.toThrow(/SKU X01/);
+    await expect(
+      run('propor_alteracao_variacoes', {
+        produtoId: 'p',
+        variacoes: [{ produtoId: 'a', sku: 'C01-M' }],
+      }),
+    ).rejects.toThrow(/repete/);
+    await expect(
+      run('propor_alteracao_variacoes', { produtoId: 'p', ordem: ['a'] }),
+    ).rejects.toThrow(/cada variação/);
+    const single = setup(family);
+    await expect(
+      single.run('propor_alteracao_variacoes', {
+        produtoId: 'p',
+        variacoes: [{ produtoId: 'u', nome: 'Z' }],
+      }),
+    ).rejects.toThrow(/não tem variações/);
   });
 });

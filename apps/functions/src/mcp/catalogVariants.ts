@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { produtoCollection, grupoDeVariacoesCollection } from '@delfrance/data/admin/collections';
@@ -290,6 +291,98 @@ export const simularVariacoes = catalogTool(
         variacoes: result.plans.map(previewChild),
         grupos: result.grupos,
       },
+    };
+  },
+);
+
+const childEdit = z.strictObject({
+  produtoId: catalogId,
+  nome: produtoSchema.shape.nome.trim().min(1).max(255).optional(),
+  sku: skuInput.optional(),
+  gtin: produtoSchema.shape.gtin.removeDefault().optional(),
+  codFornecedor: produtoSchema.shape.codFornecedor.removeDefault().optional(),
+});
+const childEditSchema = z.strictObject({
+  produtoId: catalogId,
+  variacoes: z.array(childEdit).max(50).default([]),
+  ordem: z.array(catalogId).min(1).max(50).optional(),
+});
+
+// Edits identity fields of existing variation children and their order. It never
+// adds, removes or regroups a child, and never touches stock, price or media.
+export const proporAlteracaoVariacoes = catalogTool(
+  'Edite nome, SKU, GTIN ou código no fornecedor de variações existentes e a ordem delas. Leia os IDs das variações em obter_produto. ordem lista todos os IDs das variações na nova ordem. Não cria, remove nem troca opções de variação; para combinações novas use propor_variacoes.',
+  childEditSchema,
+  'proposal',
+  async (ctx, { produtoId, variacoes, ordem }) => {
+    const family = await readFamily(ctx, produtoId);
+    guardFamily(family);
+    const { parent, children } = family;
+    if (family.implicit)
+      throw new McpError(
+        'Este produto não tem variações. Edite o produto pai com propor_alteracao_produto.',
+      );
+    if (!variacoes.length && !ordem) throw new McpError('Nenhuma alteração nas variações.');
+    const byId = new Map(children.map((c) => [c.id, c]));
+    const edits = new Map<string, z.infer<typeof childEdit>>();
+    for (const row of variacoes) {
+      if (!byId.has(row.produtoId)) throw new McpError('Variação fora desta família.');
+      if (edits.has(row.produtoId)) throw new McpError('Variação repetida na proposta.');
+      edits.set(row.produtoId, row);
+    }
+    if (
+      ordem &&
+      (ordem.length !== children.length ||
+        new Set(ordem).size !== ordem.length ||
+        ordem.some((id) => !byId.has(id)))
+    )
+      throw new McpError('A ordem precisa listar cada variação da família uma única vez.');
+    const plans: ChildPlan[] = children.map((before) => {
+      const { produtoId: _id, ...values } = edits.get(before.id) ?? { produtoId: before.id };
+      const position = ordem?.indexOf(before.id);
+      const raw = {
+        ...values,
+        ...(position !== undefined && position !== before.data.ordem ? { ordem: position } : {}),
+      };
+      const after = produtoSchema.parse({ ...before.data, ...raw });
+      validateProduct(before.id, after, parent.data.ehKit);
+      const changed = !isDeepStrictEqual(before.data, after);
+      return {
+        id: before.id,
+        before,
+        after,
+        patch: changed ? produtoCollection.parseMerge(raw) : null,
+      };
+    });
+    const changed = plans.filter((p) => p.patch);
+    if (!changed.length) throw new McpError('Nenhuma alteração nas variações.');
+    if (changed.some((p) => p.after.sku !== p.before?.data.sku))
+      // Legacy children may have no SKU; only filled SKUs can collide.
+      await validateSkus(
+        ctx,
+        [
+          { id: produtoId, sku: parent.data.sku },
+          ...plans.map((c) => ({ id: c.id, sku: c.after.sku })),
+        ].filter((r) => r.sku),
+      );
+    return {
+      preview: {
+        produtoId,
+        nome: parent.data.nome,
+        versao: parent.versao,
+        variacoes: changed.map(previewChild),
+        ...(ordem
+          ? {
+              ordemAntes: children.map((c) => c.data.sku ?? c.id),
+              ordemDepois: ordem.map((id) => byId.get(id)!.data.sku ?? id),
+            }
+          : {}),
+      },
+      links: [productLink(produtoId)],
+      warnings: changed.some((p) => p.after.sku !== p.before?.data.sku)
+        ? ['Anúncios vinculados pelo SKU podem precisar de revisão nos canais.']
+        : [],
+      apply: () => applyChildren(ctx, changed, Date.now()),
     };
   },
 );

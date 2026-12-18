@@ -18,6 +18,20 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
    A human must deploy them and verify they are active before enabling writes.
    No catalog backfill is required. The new paths have no client allow rules.
    Client access is covered by `superuser.rules.test.ts`.
+   Videos and attachments are staged as private objects under
+   `mcp-staging/<uid>/` in the default bucket. No `storage.rules` match covers
+   that prefix, so clients are denied. A human adds a lifecycle rule that
+   deletes them after seven days (the upload record expires at the same time):
+
+   ```powershell
+   '{"lifecycle":{"rule":[{"action":{"type":"Delete"},"condition":{"age":7,"matchesPrefix":["mcp-staging/"]}}]}}' | Out-File -Encoding ascii lifecycle.json
+   gcloud storage buckets update gs://<bucket> --lifecycle-file=lifecycle.json --account=<operator> --project=<project>
+   ```
+
+   ⚠️ `--lifecycle-file` replaces the bucket's whole lifecycle configuration.
+   Read the current one first (`gcloud storage buckets describe gs://<bucket>
+--format="default(lifecycle_config)"`) and merge it in.
+
 3. Set the configuration below for the existing deployments, following
    [the Functions guide](./DEPLOY.md). Deploy the functions with the switch off
    first to learn the public HTTPS origin of the Gen2 service. Use an origin
@@ -140,12 +154,31 @@ existing migration queue and preserve the receipts.
   exists. For another proposal, approve once after signing in recently and
   verify the parent and members. A conflicting edit needs a fresh review.
   Validate costs, dimension warnings and sellable components for kits.
+- Call `guia_cadastro` and check that the agent follows the flow. Read a
+  product with `obter_produto` and confirm it lists `fotos`, `videos` and
+  `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show
+  each catalog photo (derivative first, then the original) and refuse an
+  index the product does not have.
 - Upload a supplier image at `/produtos/revisoes?upload=1` or via
   `enviar_foto`. Share the returned upload ID with the assistant.
   `obter_foto` returns an owner-checked JPEG preview. Original inputs are
   limited to 5 MiB and 32 MP. Private normalized images expire after seven
   days, including every chunk. Store only reviewed catalog photos through
-  `organizar_fotos`. Existing file cleanup handles unreferenced anchors.
+  `organizar_fotos`, which also removes photos (`remover`). The review shows
+  removed photos in red. Existing file cleanup handles unreferenced anchors.
+- Send an MP4 or MOV (up to 30 MiB) and a PDF (up to 25 MiB) with
+  `enviar_arquivo`, then attach them with `organizar_midia`. A wrong type is
+  refused by content, not by its declared MIME. Nothing reaches
+  `produtos/<id>/videos|anexos` before approval. After approval, tick the
+  channels for each video on the Vídeos tab: the MCP cannot measure format or
+  duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
+  request, so larger files must come through the ChatGPT `file` parameter.
+- Edit a family's variations with `propor_alteracao_variacoes`: rename one,
+  change a SKU to one already in use (refused), and reorder with the full list
+  of variation IDs. A product without variations is edited on the parent.
+- Toggle `publicado` and `propagatePriceToChildren` through
+  `propor_alteracao_produto`. Each requires its own confirmation. Edit one
+  Google Merchant field and check the others are kept.
 - Search ERP charts first, then request seller charts or domain specifications
   with `buscar_tabelas_medidas`. Use explicit row-to-variation identities
   when importing. Review source measurements beside the photo. Leave unclear

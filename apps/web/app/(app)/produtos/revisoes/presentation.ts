@@ -16,6 +16,7 @@ const names: Record<string, string> = {
   propor_produto: 'Novo produto',
   propor_alteracao_produto: 'Editar produto',
   propor_variacoes: 'Variações',
+  propor_alteracao_variacoes: 'Editar variações',
   propor_kit: 'Composição do kit',
   propor_anuncio: 'Anúncio do Mercado Livre',
   preparar_migracao_uptin: 'Migração para User Products (UPtin)',
@@ -26,6 +27,7 @@ const names: Record<string, string> = {
   propor_vinculo_tabela: 'Vincular tabela de medidas',
   enviar_foto: 'Adicionar foto',
   organizar_fotos: 'Organizar fotos',
+  organizar_midia: 'Vídeos e anexos',
 };
 export function label(tool: string) {
   return Object.hasOwn(names, tool) ? names[tool]! : tool.replaceAll('_', ' ');

@@ -1112,6 +1112,123 @@ describe('⚠️ an order with NO endereço: its freight amount, never a carrier
   });
 });
 
+describe('the default Volume: on create, and fill-once on update (outside the freeze)', () => {
+  /** A Volume as `volumePadrao` builds one. Invented values. */
+  const VOLUME = {
+    quantidade: 1,
+    especie: 'Pacote',
+    marca: null,
+    numero: null,
+    pesoBruto: 0.5,
+    pesoLiquido: 0.45,
+    dimensoes: { altura: 6, largura: 25, comprimento: 19 },
+    lacres: null,
+  };
+  const OUTRO = { ...VOLUME, pesoBruto: 3, pesoLiquido: 2.7 };
+
+  const pedido = liPedidoSchema.parse({
+    numero: 1,
+    situacao: { codigo: 'pedido_pago' },
+    data_modificacao: '2026-03-03T10:00:00',
+    valor_envio: '11.60',
+    envios: [
+      {
+        id: 555,
+        objeto: null,
+        prazo: 9,
+        valor: '11.60',
+        data_criacao: '2026-03-02T11:00:01',
+        forma_envio: PAC,
+      },
+    ],
+  });
+
+  function mapear(
+    volumes: readonly (typeof VOLUME)[] | null | undefined,
+    endereco: string | null = 'documents/clientes/c1/enderecos/e1',
+  ): FreteMapeadoLi {
+    return mapearFreteLi({
+      pedido,
+      modalidadeConta: null,
+      roteamento: {
+        integracaoFreteOuterRef: 'documents/int_frete/me-1',
+        externalOptionId: '31',
+        aviso: null,
+        deliberado: false,
+        dispensaEndereco: false,
+      },
+      horarioDeCorteConta: null,
+      dataAprovacaoUs: dataLiParaMicros('2026-03-03T09:00:00'),
+      enderecoFiscalOuterRef: endereco,
+      ...(volumes === undefined ? {} : { volumes }),
+    })!;
+  }
+
+  /** A stored paid block that already holds everything else this order brings. */
+  const armazenado = (volumes: unknown) => ({
+    ...freteDeCriacaoLi(mapear(null), ESTADO_PEDIDO.pago),
+    volumes,
+  });
+  const pago = { congelado: false, estadoPedido: ESTADO_PEDIDO.pago };
+
+  it('a CREATE writes the volume, a valid block under the pedido schema', () => {
+    const bloco = freteDeCriacaoLi(mapear([VOLUME]), ESTADO_PEDIDO.pago);
+    expect(bloco.volumes).toEqual([VOLUME]);
+    expect(freteDoPedidoSchema.parse(bloco).volumes).toEqual([VOLUME]);
+  });
+
+  it('the package is not the route: an order with no endereço keeps its volume', () => {
+    const m = mapear([VOLUME], null);
+    expect(m.base.integracaoFreteOuterRef).toBeNull();
+    expect(m.base.volumes).toEqual([VOLUME]);
+  });
+
+  it('EQUAL pair: none built, absent and an empty list all map to `null`', () => {
+    expect(mapear(null).base.volumes).toBeNull();
+    expect(mapear(undefined).base.volumes).toBeNull();
+    expect(mapear([]).base.volumes).toBeNull();
+  });
+
+  it('the block holds a COPY: mutating the input never reaches it', () => {
+    const entrada = [{ ...VOLUME }];
+    const m = mapear(entrada);
+    entrada[0]!.pesoBruto = 99;
+    expect(m.base.volumes).toEqual([VOLUME]);
+  });
+
+  it('an update FILLS a volume stored `null` or absent — and nothing else moves', () => {
+    for (const vazio of [null, undefined]) {
+      const r = mesclarFreteLi(armazenado(vazio), mapear([VOLUME]), pago);
+      expect(r?.campos).toEqual(['volumes']);
+      expect(r?.bloco.volumes).toEqual([VOLUME]);
+    }
+  });
+
+  it('⚠️ fills under the FREEZE too: a shipment needs a package, a paid pedido cannot take one by hand', () => {
+    const r = mesclarFreteLi(armazenado(null), mapear([VOLUME]), {
+      congelado: true,
+      estadoPedido: ESTADO_PEDIDO.pago,
+    });
+    expect(r?.campos).toEqual(['volumes']);
+  });
+
+  it('⚠️ NEAR-MISS: a stored list is never replaced — another volume, or an empty list', () => {
+    expect(mesclarFreteLi(armazenado([OUTRO]), mapear([VOLUME]), pago)).toBeNull();
+    expect(mesclarFreteLi(armazenado([]), mapear([VOLUME]), pago)).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: nothing built (the stored block already had one) never clears or writes', () => {
+    expect(mesclarFreteLi(armazenado(null), mapear(null), pago)).toBeNull();
+    expect(mesclarFreteLi(armazenado([OUTRO]), mapear(null), pago)?.bloco.volumes).toBeUndefined();
+  });
+
+  it('a SEEDED block (none stored) carries the volume like a create', () => {
+    const r = mesclarFreteLi(null, mapear([VOLUME]), pago);
+    expect(r?.campos).toEqual(['*']);
+    expect(r?.bloco.volumes).toEqual([VOLUME]);
+  });
+});
+
 describe('mesmoValorJsonLi: strict structural equality', () => {
   it('EQUAL pair: the same keys in another order', () => {
     expect(mesmoValorJsonLi({ a: 1, b: { c: [1, 2] } }, { b: { c: [1, 2] }, a: 1 })).toBe(true);

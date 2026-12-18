@@ -1193,6 +1193,11 @@ engine's. What must never break:
   a pedido with a bought label). Order avisos and incidentes run after the batch, on
   `importado` and `sem-mudanca`, so a retry after a crash still writes them.
 - A re-import keeps the `externalOptionData` keys Loja Integrada does not own (`agency`).
+- An order with a shipment gets ONE default Volume, the Frete tab's (`pesoPedido` +
+  `estimarDimensoes` + `volumePadrao`), from the ERP produto measures
+  (`lerMedidasDosProdutosAdmin`, by id, masked) of the lines the pedido KEEPS after each batch
+  attempt's write (`itensGuardadosLi`; never the order's lines alone): fill-once outside the
+  freeze, zero reads when the stored block holds one.
 - `pedidos/importarPedido.firestore.test.ts` (emulator, CI below) pins the batch.
 
 ## CI (steps 3, 5, 7, 9, 12, 13 and 20)
