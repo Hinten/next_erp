@@ -69,7 +69,7 @@ import {
 import { ID_PAI_PRECO_LI, detalhePrecoLi, idDaLinhaDePrecoLi } from '../testing/precoLi';
 import { type OpcoesEnfileiramentoPrecoLi, idDaTarefaPrecoLi } from './agendadorPreco';
 import { chaveDoAvisoPrecoRecusadoLi } from './avisosPreco';
-import { FORMA_PROMO_LIMPA_ENV_LI } from './configPrecoLi';
+import { FORMA_PROMO_LIMPA_ENV_LI, VARIACAO_MAX_PCT_ENV_LI } from './configPrecoLi';
 import {
   type DepsPrecoLi,
   LINHA_PRECO_LI,
@@ -109,7 +109,8 @@ const cenariosDoTeste: Cenario[] = [];
 
 /**
  * Every key the run's own WARNING/ERROR lines may carry: ids, motivos and classes, the task's
- * generation and `baixar`, an HTTP status — never a price, a custo or a body. A line that gained
+ * generation and `baixar`, an HTTP status, the change guard's leaves and whole percentages — never a
+ * price, a custo or a body. A line that gained
  * any other key (a price "for context") fails every test that writes it.
  */
 const CHAVES_DAS_LINHAS: ReadonlySet<string> = new Set([
@@ -124,6 +125,10 @@ const CHAVES_DAS_LINHAS: ReadonlySet<string> = new Set([
   'classe',
   'retencao',
   'variavel',
+  // The change guard's refusal: which leaves moved, by how many whole percent (never a price).
+  'folhas',
+  'pct',
+  'limitePct',
 ]);
 
 /** The run's own lines (`[loja-integrada/preco] <motivo>`), WARNING and ERROR alike. */
@@ -212,6 +217,12 @@ interface OpcoesCenario {
   readonly chamadas?: boolean;
   /** `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` (unset by default). */
   readonly forma?: string;
+  /**
+   * `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (`null`: unset, the 30 % default). Default `'999'`, the
+   * widest bound: the invented prices of this suite move far more than 30 % (a 22.22 promotion on
+   * 55.55), and its cases are about the other rules. The guard's own: "the change guard" below.
+   */
+  readonly variacao?: string | null;
   /** The conta document (`null`: none). */
   readonly conta?: DocData | null;
   /** Seed the credential (default yes). */
@@ -274,6 +285,7 @@ function ambiente(o: OpcoesCenario): AmbienteLi {
     ...(modo === null ? {} : { [VALVULA_ENV_LI.preco]: modo }),
     ...(canario === null ? {} : { [CANARIO_ENV_LI.preco]: canario }),
     ...(o.forma === undefined ? {} : { [FORMA_PROMO_LIMPA_ENV_LI]: o.forma }),
+    ...(o.variacao === null ? {} : { [VARIACAO_MAX_PCT_ENV_LI]: o.variacao ?? '999' }),
   };
 }
 
@@ -909,6 +921,78 @@ describe('the guard on the deciding read: 6/2/1, no PUT, no diff line', () => {
 /* -------------------------------------------------------------------------- */
 /*                              No-lower, end to end                           */
 /* -------------------------------------------------------------------------- */
+
+describe('the change guard, end to end: a large move waits for a person', () => {
+  const comAlvo = (cheio: number, promo?: number): Pick<OpcoesCenario, 'pai'> => ({
+    pai: { precos: precos(cheio, promo), propagatePriceToChildren: true },
+  });
+
+  it('unset ⇒ the 30 % default: store 55.55, target 72.21 (+29.99 %) is SENT', async () => {
+    const c = cenario({ ...comAlvo(72.21), variacao: null });
+    expect(await c.rodar()).toEqual({ kind: 'escrito', seguimento: 'nenhum' });
+    expect(c.p.textosDosPuts).toEqual(['{"cheio":72.21,"promocional":null,"sob_consulta":false}']);
+  });
+
+  it('⚠️ NEAR-MISS: unset, target 72.22 (+30.01 %) ⇒ variacao-suspeita: ONE WARNING, NO PUT, 6/2/1, no aviso read', async () => {
+    const c = cenario({ ...comAlvo(72.22), variacao: null });
+    expect(await c.rodar()).toEqual({
+      kind: 'variacao-suspeita',
+      folhas: ['cheio', 'efetivo'],
+      pct: 30,
+    });
+    expect(c.p.puts()).toEqual([]);
+    expect(c.custo()).toEqual(custoDe(6, 2, 1));
+    expect(c.db.leituras).not.toContain(AVISO_RECUSADO);
+    expect(c.motivosAviso()).toEqual(['variacao-suspeita']);
+    expect(c.avisos[0]?.[1]).toMatchObject({
+      idLi: String(ID),
+      folhas: 'cheio,efetivo',
+      pct: 30,
+      limitePct: 30,
+    });
+  });
+
+  it('a large DROP is refused even when the operator ticked "permitir baixar" (baixar true)', async () => {
+    const c = cenario({ ...comAlvo(11.11), variacao: null });
+    expect(await c.rodar(tarefa({ baixar: true }))).toMatchObject({ kind: 'variacao-suspeita' });
+    expect(c.p.puts()).toEqual([]);
+  });
+
+  it('the bound is the setting’s: 10 refuses +11 %, 999 sends it', async () => {
+    const recusa = cenario({ ...comAlvo(61.67), variacao: '10' });
+    expect((await recusa.rodar()).kind).toBe('variacao-suspeita');
+    __resetAllReadCaches();
+    const envio = cenario({ ...comAlvo(61.67), variacao: '999' });
+    expect((await envio.rodar()).kind).toBe('escrito');
+  });
+
+  it('under dry-run the guard decides the same, before the engine’s diff line (no diff, no PUT)', async () => {
+    const c = cenario({ ...comAlvo(72.22), variacao: null, modo: MODO_LI.dryRun });
+    expect((await c.rodar()).kind).toBe('variacao-suspeita');
+    expect(c.p.puts()).toEqual([]);
+  });
+
+  it.each(['0', '030', ' 30', '30 ', '30%', '30.5', '-30', '1000', 'off', 'x'])(
+    'the bound %j cannot be read ⇒ variacao-invalida, ONE ERROR line, zero reads — under dry-run and on alike',
+    async (variacao) => {
+      for (const modo of [MODO_LI.on, MODO_LI.dryRun]) {
+        __resetAllReadCaches();
+        const c = cenario({ variacao, modo });
+        expect(await c.rodar()).toEqual({ kind: 'variacao-invalida' });
+        expect(c.custo()).toEqual(SEM_CUSTO);
+        expect(c.motivosErro()).toEqual(['variacao-max-invalida']);
+        expect(c.erros[0]?.[1]).toMatchObject({
+          variavel: 'LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT',
+        });
+      }
+    },
+  );
+
+  it('⚠️ NEAR-MISS: blank ⇒ the default, the run proceeds', async () => {
+    const c = cenario({ variacao: '' });
+    expect(await c.rodar()).toEqual({ kind: 'escrito', seguimento: 'nenhum' });
+  });
+});
 
 describe('no-lower, end to end (the PUT body by its exact text)', () => {
   const comAlvo = (cheio: number, promo?: number): Pick<OpcoesCenario, 'pai'> => ({
