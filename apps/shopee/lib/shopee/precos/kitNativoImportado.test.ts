@@ -67,6 +67,16 @@ import { criarLeitorDeBaseEmLote } from './leitorDeBase';
 import { montarItensDePreco, precificarItem, precosDaFamilia } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
 import { aoVivoDeTeste } from '../kits/testing/reservaDeTeste';
+import { lerValvulaPreco } from './valvulaPreco';
+
+/**
+ * The valve and the cap of a sender test written before the production
+ * switch-on: every listing WRITES (`on`, canary `*`) and there is no change
+ * cap — the behaviour these pins were written against. The valve's own pins
+ * live in `valvulaPreco.test.ts` and `enviarPreco.valvula.test.ts`.
+ */
+const VALVULA_AO_VIVO = lerValvulaPreco('on', '*');
+const SEM_LIMITES_DE_VARIACAO = { maxAltaPct: null, maxQuedaPct: null } as const;
 
 /* ---------------------------------- fixtures ------------------------------ */
 
@@ -882,6 +892,8 @@ describe('RT6 (metade do PR 8) — depois do converter, o anúncio comum SUBSTIT
           nowMs: AGORA + 60_000,
           baixarPreco: false,
           lerBase,
+          valvula: VALVULA_AO_VIVO,
+          limites: SEM_LIMITES_DE_VARIACAO,
         }),
       );
     }

@@ -19,6 +19,10 @@
  * one — `precoSync.ts` documents the JOB and points here for the ladder, so do
  * not re-add a back-reference to it: the rationale lives with the code.
  *
+ *  (0) the price valve (`precoValvula.ts`), BEFORE any ML call: `off` skips
+ *      `PRECO_DESLIGADO` (a backstop — both routes and the job refuse earlier),
+ *      and `on` skips every draft its canary list does not admit
+ *      `FORA_DO_CANARIO`. `dry-run` passes through to gate (4b);
  *  (1) fresh `GET /items/{id}` — a 429 asks the caller to pause, another 4xx
  *      records a `GET_PRODUTO_ERROR` failure, a dead credential stops the whole
  *      run, and 5xx/network RETHROW so the caller's own retry mechanism sees
@@ -28,7 +32,16 @@
  *      idempotent after a crash between the PUT and the checkpoint;
  *  (3) fresh status gate (`podeEnviarPreco`: `CLOSED` / `FORBIDDEN` /
  *      `STATUS_<x>`) plus the mid-migration tag skip (`AGUARDANDO_MIGRACAO`);
+ *  (3b) promotion gate: a listing with a LIVE discount (`EM_PROMOCAO`, see
+ *      `emPromocaoAtiva`) or ML's free-shipping price discount tag
+ *      (`DESCONTO_NO_FRETE`) is never written — ML ends either one on a price
+ *      change, silently, behind a 200;
  *  (4) decrease guard (`PRECO_ANTIGO_MAIOR`) unless the caller allows it;
+ *  (4b) max-change guard: a move larger than the valve's
+ *      `variacaoMaxPct` against ANY current price the write would replace is
+ *      refused `VARIACAO_SUSPEITA`, and a listing with no readable current price
+ *      `PRECO_ATUAL_DESCONHECIDO` — the bound cannot be measured without one;
+ *      then, in `dry-run`, the decision ends here as `SIMULADO` (would send);
  *  (5) build the PRICE-ONLY body (per-variation for legacy `variations[]`);
  *  (6) `PUT /items/{id}` — `PRECO_NAO_MODIFICAVEL` is a terminal skip with NO
  *      link stamp, another deterministic 4xx is an `UPDATE_PRECO_ERROR` failure
@@ -46,8 +59,16 @@
  *
  * Gate (9), the per-item checkpoint, belongs to the caller: the manual push has
  * no job document to checkpoint into.
+ *
+ * Every outcome — every rung above, both surfaces — writes ONE structured log
+ * line, `[mercado-livre] preco: decisao`, carrying the target and current
+ * prices and the move in percent. That line is how a dry run is read back, and
+ * how a live run is audited without opening each job's report.
  */
 import type { Firestore } from 'firebase-admin/firestore';
+// The SUBPATH, never the package root — the root pulls the Functions runtime
+// into the App Hosting bundle (see the webhook route's `logDelivery`).
+import { logger } from 'firebase-functions/logger';
 import { roundReais } from '@delfrance/core/money';
 import {
   ESTADO_PUBLICACAO_ML,
@@ -64,6 +85,13 @@ import {
 import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
 
 import { podeEnviarPreco } from './precoPlan';
+import {
+  MODO_PRECO,
+  type ValvulaPreco,
+  avaliarVariacao,
+  canarioAdmite,
+  variacaoPct,
+} from './precoValvula';
 import { falhaPatch } from '../core/publishFalhas';
 import { updateListingUnlessMigrating } from '../anuncios/updateListingDuringUptin';
 
@@ -78,6 +106,14 @@ export interface PrecoDraftSendOpts {
   nowMs: number;
   /** The run's explicit opt-in to price DECREASES (gate 4). */
   baixarPreco: boolean;
+  /**
+   * The valve as the CALLER read it — once per dispatch or request, so one run
+   * never mixes two modes mid-batch. Required on purpose: a caller that forgot
+   * it must not compile, because the safe default is not this module's to pick.
+   */
+  valvula: ValvulaPreco;
+  /** Which surface is sending — the decision log's correlation fields. */
+  origem: { superficie: 'job' | 'manual'; jobId: string | null };
 }
 
 /**
@@ -90,7 +126,12 @@ export interface PrecoDraftSendOpts {
  */
 export type PrecoDraftOutcome =
   | { kind: 'enviado'; preco: number; precoAtual: number | null; variacoes: number | null }
-  | { kind: 'pulado'; code: string; precoAtual: number | null }
+  /**
+   * `preco` rides only the skips whose point IS the price that was not sent —
+   * `SIMULADO` (the dry run's "would send") and the max-change guard's two
+   * codes — so a report row can say "de X para Y" for them.
+   */
+  | { kind: 'pulado'; code: string; precoAtual: number | null; preco?: number }
   | { kind: 'falha'; code: string; error: string; precoAtual: number | null }
   /** ML rate-limited the conta. The draft is NOT consumed — the caller retries it. */
   | { kind: 'pausa'; err: MercadoLivreHttpError }
@@ -145,11 +186,47 @@ function isPriceNotModifiable(body: unknown): boolean {
   );
 }
 
+/** The codes the valve, the promotion gate and the max-change guard add. */
+export const CODIGO_PRECO_VALVULA = {
+  desligado: 'PRECO_DESLIGADO',
+  foraDoCanario: 'FORA_DO_CANARIO',
+  simulado: 'SIMULADO',
+  variacaoSuspeita: 'VARIACAO_SUSPEITA',
+  precoAtualDesconhecido: 'PRECO_ATUAL_DESCONHECIDO',
+  emPromocao: 'EM_PROMOCAO',
+  descontoNoFrete: 'DESCONTO_NO_FRETE',
+} as const;
+
+/** ML's tag for its free-shipping price discount — a price change forfeits it. */
+export const TAG_DESCONTO_NO_FRETE = 'shipping_discount_item';
+
+/**
+ * Is a discount LIVE on this listing right now? ML's item carries the
+ * undiscounted price in `original_price` only while a discount runs (and
+ * `null` otherwise — measured on production listings 2026-12-18), and an older
+ * shape put the regular price in `base_price` above a promotional `price`.
+ * Either one above `price` means a promotion would be touched.
+ *
+ * ⚠️ A floor, not a census: ML has announced it will retire `price`,
+ * `base_price` and `original_price` from `/items` (no date). Once
+ * `original_price` stops arriving this returns false for every listing, and the
+ * gate goes quiet rather than loud — `GET /items/{id}/prices` (`type:
+ * promotion`) is the replacement read, at one extra call per listing.
+ */
+export function emPromocaoAtiva(item: MlItem): boolean {
+  const preco = item.price;
+  if (typeof preco !== 'number' || !Number.isFinite(preco) || preco <= 0) return false;
+  const original = (item as { original_price?: unknown }).original_price;
+  const acima = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isFinite(v) && roundReais(v) > roundReais(preco);
+  return acima(original) || acima(item.base_price);
+}
+
 /**
  * Run one draft through the ladder. Never throws for a per-listing outcome —
  * only 5xx/network/unclassified errors propagate, so the caller's own retry
  * mechanism (the Cloud Tasks queue, or the manual push's bounded ladder) sees
- * them.
+ * them. Every outcome it does return is logged once (module doc).
  */
 export async function enviarPrecoDraft(
   db: Firestore,
@@ -157,7 +234,73 @@ export async function enviarPrecoDraft(
   api: PriceSyncApi,
   opts: PrecoDraftSendOpts,
 ): Promise<PrecoDraftOutcome> {
-  const { nowMs, baixarPreco } = opts;
+  const outcome = await decidirEEnviar(db, draft, api, opts);
+  registrarDecisao(draft, outcome, opts);
+  return outcome;
+}
+
+/**
+ * The decision log line. One per outcome, structured (`jsonPayload`), so a run
+ * reads back with one Cloud Logging filter: `jsonPayload.message="[mercado-livre]
+ * preco: decisao"`. WARNING for what needs a human — a refusal by the
+ * max-change guard, a failure, a pause, a dead credential; INFO otherwise.
+ */
+function registrarDecisao(
+  draft: EnvioPrecoFilaItem,
+  outcome: PrecoDraftOutcome,
+  opts: PrecoDraftSendOpts,
+): void {
+  const precoAtual = 'precoAtual' in outcome ? outcome.precoAtual : null;
+  const codigo =
+    outcome.kind === 'pulado' || outcome.kind === 'falha'
+      ? outcome.code
+      : outcome.kind === 'pausa'
+        ? 'CONTA_PAUSADA'
+        : outcome.kind === 'fatal'
+          ? 'REAUTH'
+          : null;
+  const campos = {
+    superficie: opts.origem.superficie,
+    jobId: opts.origem.jobId,
+    modo: opts.valvula.modo,
+    resultado: outcome.kind,
+    codigo,
+    itemId: draft.itemId,
+    kind: draft.kind,
+    produtoId: draft.produtoId,
+    variacaoProdutoId: draft.variacaoProdutoId,
+    preco: draft.preco,
+    precoAtual,
+    variacaoPct: precoAtual != null && precoAtual > 0 ? variacaoPct(precoAtual, draft.preco) : null,
+    baixarPreco: opts.baixarPreco,
+    variacaoMaxPct: opts.valvula.variacaoMaxPct,
+  };
+  const precisaDeHumano =
+    outcome.kind === 'falha' ||
+    outcome.kind === 'pausa' ||
+    outcome.kind === 'fatal' ||
+    codigo === CODIGO_PRECO_VALVULA.variacaoSuspeita ||
+    codigo === CODIGO_PRECO_VALVULA.precoAtualDesconhecido;
+  if (precisaDeHumano) logger.warn('[mercado-livre] preco: decisao', campos);
+  else logger.info('[mercado-livre] preco: decisao', campos);
+}
+
+async function decidirEEnviar(
+  db: Firestore,
+  draft: EnvioPrecoFilaItem,
+  api: PriceSyncApi,
+  opts: PrecoDraftSendOpts,
+): Promise<PrecoDraftOutcome> {
+  const { nowMs, baixarPreco, valvula } = opts;
+
+  // ---- (0) The valve, before any ML call. `off` is a backstop (both routes
+  // and the job refuse earlier); a canary miss costs nothing but this line.
+  if (valvula.modo === MODO_PRECO.off) {
+    return { kind: 'pulado', code: CODIGO_PRECO_VALVULA.desligado, precoAtual: null };
+  }
+  if (valvula.modo === MODO_PRECO.on && !canarioAdmite(valvula.canario, draft)) {
+    return { kind: 'pulado', code: CODIGO_PRECO_VALVULA.foraDoCanario, precoAtual: null };
+  }
 
   // ---- (1) Fresh GET — the skip/decrease/status gates below must judge the
   // listing as it is NOW, not as it was at plan time.
@@ -218,10 +361,52 @@ export async function enviarPrecoDraft(
     }
   }
 
+  // ---- (3b) Promotion gate. ML's docs (read 2026-12-18): a price INCREASE
+  // removes the item from a PRICE_DISCOUNT, a co-funded MARKETPLACE_CAMPAIGN, a
+  // VOLUME or a PIX campaign — for the campaigns with no way back in — and a
+  // decrease below the offer price deletes the promotion; changing the price at
+  // all forfeits ML's free-shipping price discount (`shipping_discount_item`).
+  // None of that is an error: the PUT answers 200 and the promotion is gone. So a
+  // listing that is visibly in one is left alone and reported, and the operator
+  // decides on ML's side. Read from the GET we already hold — no extra call.
+  if (emPromocaoAtiva(item)) {
+    return { kind: 'pulado', code: CODIGO_PRECO_VALVULA.emPromocao, precoAtual: current };
+  }
+  if (item.tags?.includes(TAG_DESCONTO_NO_FRETE)) {
+    return { kind: 'pulado', code: CODIGO_PRECO_VALVULA.descontoNoFrete, precoAtual: current };
+  }
+
   // ---- (4) Decrease guard: never lower a listing's price unless the run
   // explicitly allowed it.
   if (current != null && draft.preco < current && !baixarPreco) {
     return { kind: 'pulado', code: 'PRECO_ANTIGO_MAIOR', precoAtual: current };
+  }
+
+  // ---- (4b) Max-change guard. Measured against EVERY price this write would
+  // replace: the item's own, plus each fresh legacy variation's — a uniform
+  // `variations[]` body moves them all, so one variation sitting far from the
+  // target is a suspicious move even when the item-level price is close.
+  const referencias = [
+    ...(current != null ? [current] : []),
+    ...freshVariations
+      .map((v) => v.price)
+      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0)
+      .map((p) => roundReais(p)),
+  ];
+  const variacao = avaliarVariacao(referencias, draft.preco, valvula.variacaoMaxPct);
+  if (!variacao.ok) {
+    return { kind: 'pulado', code: variacao.code, precoAtual: current, preco: draft.preco };
+  }
+
+  // The dry run ends here: everything above decided this listing WOULD be
+  // written. Nothing below — no PUT, no link writeback — runs.
+  if (valvula.modo === MODO_PRECO.dryRun) {
+    return {
+      kind: 'pulado',
+      code: CODIGO_PRECO_VALVULA.simulado,
+      precoAtual: current,
+      preco: draft.preco,
+    };
   }
 
   // ---- (5) The price-only body — NEVER any other field (the 2026-03-18 hazard

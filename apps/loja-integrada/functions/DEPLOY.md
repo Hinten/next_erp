@@ -1112,6 +1112,20 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # zero reads (`forma-invalida`) and the chain stops until the value is fixed.
 # Check it before any price-carrying nightly.
 # LOJA_INTEGRADA_PRECO_PROMO_LIMPO=
+
+# The price send's CHANGE GUARD (added before the price valve first goes `on`),
+# read by the price queue's send run at each run, right after the clear forma.
+# A send that would move the store's full price, or what the buyer pays, by MORE
+# than this many percent — up or down, whatever the task's `baixar` says — is
+# refused: ONE WARNING `variacao-suspeita` (`folhas`, `pct`, `limitePct`), no
+# PUT. A store price that is empty or 0 gives nothing to compare with and is
+# refused too (`pct: null`). Unset or blank = 30. A whole number from 1 to 999
+# without a leading zero; anything else refuses every price run that passes the
+# valve with ONE ERROR `variacao-max-invalida`, zero reads. No value turns the
+# guard off: for a legitimate large change, set the price in the store panel, or
+# raise this for that one send and put it back (both are a redeploy). The nightly
+# does not read it (it sends nothing).
+# LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT=
 ```
 
 ⚠️ The scheduled functions are deployed either way — a variable only decides

@@ -24,8 +24,12 @@
  *    is GUARDED (see "a cancel" below).
  * 4. DRAIN at most {@link itensPorDespachoPreco} listings, only while `fila`
  *    holds any. A job PARKED until a later instant re-enqueues itself for the
- *    rest of the wait and stops there. Then the status is re-read, and the rest
- *    is lazy: the stock sync's quota pause is READ first (never written), then
+ *    rest of the wait and stops there. Then the status is re-read, then the
+ *    PRICE VALVE (this codebase's own `SHOPEE_MODO_PRECO`, read per dispatch):
+ *    `off` fails the job before any Shopee call, `dry-run` and an `on` whose
+ *    canary does not name a listing SIMULATE it inside the sender (no write,
+ *    rows `pulado simulacao` with both prices — the report IS the dry run).
+ *    The rest is lazy: the stock sync's quota pause is READ first (never written), then
  *    the conta verdict — the only place a Shopee client is built and the shop
  *    read spent — then ONE batched base reader for the whole lote. Per listing:
  *    re-read the status, read its `precos` NOW, price it, send it, checkpoint.
@@ -215,7 +219,10 @@ import {
   ENVIO_PRECO_ORFAO_MS,
   PARQUE_JITTER_MAX_S,
   itensPorDespachoPreco,
+  limitesDeVariacaoPreco,
   pageLimitPreco,
+  type LimitesDeVariacaoPreco,
+  valvulaPreco,
 } from './constantesPreco';
 import { lerPaginaDeFamiliasDePreco, lerPrecosDosProdutos } from './descobertaPreco';
 import {
@@ -230,6 +237,7 @@ import {
   mensagemDoMotivoDePreco,
 } from './errosPreco';
 import { criarLeitorDeBaseEmLote } from './leitorDeBase';
+import { MODO_PRECO, descreverValvulaPreco, type ValvulaPreco } from './valvulaPreco';
 import {
   montarItensDePreco,
   precificarItem,
@@ -357,6 +365,14 @@ export interface DepsDespachoPreco {
   readonly criarLeitorDeBase?: typeof criarLeitorDeBaseEmLote;
   /** The per-item sender. Default: `enviarPrecoDoItem`. */
   readonly enviar?: typeof enviarPrecoDoItem;
+  /**
+   * The price valve — default `valvulaPreco()`, this codebase's env, read once
+   * per DRAIN. `off` fails the job before any Shopee call; the sender
+   * simulates whatever else the valve does not let write.
+   */
+  readonly valvula?: ValvulaPreco;
+  /** The change cap — default `limitesDeVariacaoPreco()`, read once per drain. */
+  readonly limites?: LimitesDeVariacaoPreco;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -807,6 +823,14 @@ function erroDeContaRecusada(motivo: string): string {
   return `conta recusada (${motivo}): ${mensagemDoMotivoDePreco(motivo)}`;
 }
 
+/**
+ * The erro of a run that reached a drain with the price valve `off` — the
+ * functions env was switched off mid-run, or the two surfaces disagree.
+ */
+const MSG_VALVULA_DESLIGADA =
+  'o envio de preços à Shopee está desligado (SHOPEE_MODO_PRECO) no ambiente das funções; ' +
+  'nenhum preço foi enviado a partir deste ponto.';
+
 /** The erro of a run that met a burst limit more often than the ceiling allows. */
 const MSG_PAUSAS_EXCEDIDAS =
   `a Shopee limitou a taxa de chamadas mais de ${String(ENVIO_PRECO_MAX_PAUSAS)} vezes nesta ` +
@@ -1237,6 +1261,20 @@ export async function processarEnvioPrecoShopee(
       // dispatch read the job, stops it before any Shopee call.
       if (!(await aindaRodando(db, jobId))) return 'noop';
 
+      // The price valve, THIS codebase's copy: `off` ends the run before the
+      // verdict and any Shopee call. What it does not let write, the sender
+      // simulates per listing.
+      const valvula = deps.valvula ?? valvulaPreco();
+      if (valvula.modo === MODO_PRECO.off) {
+        console.warn(`${TAG_LOG}: válvula de preço desligada; o job termina sem enviar`, {
+          jobId,
+          integracaoId,
+          valvula: descreverValvulaPreco(valvula),
+        });
+        return await falharJob(MSG_VALVULA_DESLIGADA);
+      }
+      const limites = deps.limites ?? limitesDeVariacaoPreco();
+
       // The stock sync's QUOTA pause, READ and never written. Before the verdict,
       // so a paused conta spends no Shopee call at all.
       const estado = await lerEstadoEstoque(db, integracaoId);
@@ -1291,6 +1329,8 @@ export async function processarEnvioPrecoShopee(
           nowMs,
           baixarPreco: job.baixarPreco,
           lerBase,
+          valvula,
+          limites,
         });
 
         if (r.tipo === 'pausa') {

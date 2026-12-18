@@ -53,7 +53,7 @@ const alvo = (cheioCentavos: number, promo: number | null = null): EnvioPrecoLi 
 function plano(
   a: EnvioPrecoLi,
   d: ProdutoComPrecoDetalheLi,
-  o: { baixar?: boolean; forma?: FormaPromoLimpaLi } = {},
+  o: { baixar?: boolean; forma?: FormaPromoLimpaLi; variacaoMaxPct?: number } = {},
 ) {
   return planoPrecoLi({
     alvo: a,
@@ -61,8 +61,13 @@ function plano(
     idLi: ID,
     baixar: o.baixar ?? false,
     forma: o.forma ?? FORMA_PROMO_LIMPA_LI.nulo,
+    // Wide by default: these cases are about the other rules (the change guard's own are below).
+    variacaoMaxPct: o.variacaoMaxPct ?? SEM_LIMITE_PRATICO,
   });
 }
+
+/** The widest bound the setting reads: only a store with no price to compare stops a send. */
+const SEM_LIMITE_PRATICO = 999;
 
 /* -------------------------------------------------------------------------- */
 /*                                The write kind                               */
@@ -237,9 +242,14 @@ describe('no-lower: refuse ANY lower buyer price unless the task may lower', () 
   });
 
   it.each([null, 0])(
-    'a store full price of %j protects nothing: 11.11 + clear is sent with baixar false',
+    'a store full price of %j protects nothing from the no-lower rule — the CHANGE GUARD holds it (no base)',
     (cheio) => {
-      expect(tipoDe(plano(alvo(1111), detalhe(cheio, null)))).toBe('enviar');
+      // Not `nao-baixado` under baixar false: nothing the buyer pays goes down.
+      expect(plano(alvo(1111), detalhe(cheio, null))).toEqual({
+        tipo: 'variacao-suspeita',
+        folhas: ['cheio', 'efetivo'],
+        pct: null,
+      });
     },
   );
 
@@ -278,8 +288,13 @@ describe('reflected: every spelling the store answers, and the clear under the f
     expect(plano(alvo(5555), detalhe(cheio, promo))).toEqual({ tipo: 'refletido' });
   });
 
-  it('⚠️ NEAR-MISS: a promotion of one centavo (`0.01`) is a price, not a clear ⇒ sent', () => {
-    expect(tipoDe(plano(alvo(5555), detalhe(55.55, '0.01')))).toBe('enviar');
+  it('⚠️ NEAR-MISS: a promotion of one centavo (`0.01`) is a price, not a clear ⇒ not refletido', () => {
+    // Clearing it lifts what the buyer pays 5 555×: the change guard then holds it for a person.
+    expect(plano(alvo(5555), detalhe(55.55, '0.01'))).toEqual({
+      tipo: 'variacao-suspeita',
+      folhas: ['efetivo'],
+      pct: 555400,
+    });
   });
 
   it('EQUAL: a positive promotion in its four-decimal text ⇒ refletido', () => {
@@ -348,6 +363,7 @@ describe('enviar: the builder inputs come FROM THE DECIDING READ', () => {
       idLi: ID,
       baixar: false,
       forma: FORMA_PROMO_LIMPA_LI.zero,
+      variacaoMaxPct: SEM_LIMITE_PRATICO,
     });
     expect(enviar).toEqual({
       tipo: 'enviar',
@@ -377,9 +393,76 @@ describe('enviar: the builder inputs come FROM THE DECIDING READ', () => {
         sobConsulta: entregue,
         baixar: false,
         forma: FORMA_PROMO_LIMPA_LI.nulo,
+        variacaoMaxPct: SEM_LIMITE_PRATICO,
       });
       if (d.tipo !== 'enviar') throw new TypeError(`esperava enviar, veio ${d.tipo}`);
       expect(d.entrada.sobConsulta).toBe(entregue);
     },
   );
+});
+
+/* -------------------------------------------------------------------------- */
+/*                 The change guard: a large move waits for a person           */
+/* -------------------------------------------------------------------------- */
+
+describe('the change guard (variacaoPrecoLi.ts): a move past the bound is refused, up or down', () => {
+  const limite = (variacaoMaxPct: number) => ({ variacaoMaxPct });
+
+  it('EQUAL pair: exactly the bound passes — store 100.00, target 130.00 at 30 % ⇒ enviar', () => {
+    expect(tipoDe(plano(alvo(13000), detalhe(100, null), limite(30)))).toBe('enviar');
+  });
+
+  it('⚠️ NEAR-MISS: one centavo past the bound — 130.01 at 30 % ⇒ variacao-suspeita (cheio, efetivo)', () => {
+    expect(plano(alvo(13001), detalhe(100, null), limite(30))).toEqual({
+      tipo: 'variacao-suspeita',
+      folhas: ['cheio', 'efetivo'],
+      pct: 30,
+    });
+  });
+
+  it('a drop past the bound is refused EVEN with baixar true — 69.99 from 100.00 at 30 %', () => {
+    expect(plano(alvo(6999), detalhe(100, null), { baixar: true, variacaoMaxPct: 30 })).toEqual({
+      tipo: 'variacao-suspeita',
+      folhas: ['cheio', 'efetivo'],
+      pct: 30,
+    });
+    // Exactly 30 % down passes.
+    expect(
+      tipoDe(plano(alvo(7000), detalhe(100, null), { baixar: true, variacaoMaxPct: 30 })),
+    ).toBe('enviar');
+  });
+
+  it('without baixar, a lowering is still `nao-baixado` first (the plainer refusal)', () => {
+    expect(plano(alvo(1000), detalhe(100, null), limite(30))).toEqual({
+      tipo: 'nao-baixado',
+      folhas: ['cheio', 'efetivo'],
+    });
+  });
+
+  it('a NEW deep promotion moves only what the buyer pays: 100.00 + 50.00 where the store shows 100.00', () => {
+    expect(
+      plano(alvo(10000, 5000), detalhe(100, null), { baixar: true, variacaoMaxPct: 30 }),
+    ).toEqual({ tipo: 'variacao-suspeita', folhas: ['efetivo'], pct: 50 });
+  });
+
+  it('a promotion CLEARED lifts what the buyer pays: store 100.00 / 60.00 → 100.00 + clear', () => {
+    expect(plano(alvo(10000), detalhe(100, 60), limite(30))).toEqual({
+      tipo: 'variacao-suspeita',
+      folhas: ['efetivo'],
+      pct: 66,
+    });
+    expect(tipoDe(plano(alvo(10000), detalhe(100, 60), limite(70)))).toBe('enviar');
+  });
+
+  it('the move is judged on the store spelling it reads — four-decimal text, as a JSON number', () => {
+    expect(tipoDe(plano(alvo(13000), detalhe('100.0000', '0.0000'), limite(30)))).toBe('enviar');
+    expect(tipoDe(plano(alvo(13001), detalhe('100.0000', '0.0000'), limite(30)))).toBe(
+      'variacao-suspeita',
+    );
+  });
+
+  it('refletido and atual-ilegivel come FIRST: the guard never judges a price already shown or unreadable', () => {
+    expect(plano(alvo(5555), detalhe(55.55, null), limite(1))).toEqual({ tipo: 'refletido' });
+    expect(tipoDe(plano(alvo(99999), detalhe('abc', null), limite(1)))).toBe('atual-ilegivel');
+  });
 });
