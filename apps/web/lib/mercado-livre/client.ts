@@ -398,12 +398,16 @@ export interface MercadoLivreClient {
     produtoId: string;
     linkDocId: string;
   }): Promise<MercadoLivreReverificarResult>;
-  migrarAnuncio(input: {
-    integracaoId: string;
-    produtoId: string;
-    linkDocId: string;
-    acao: 'iniciar' | 'reverificar';
-  }): Promise<z.infer<typeof wire.uptinResultSchema>>;
+  migrarAnuncio(
+    input: {
+      integracaoId: string;
+      produtoId: string;
+      linkDocId: string;
+    } & (
+      | { acao: 'iniciar' | 'reverificar'; mcp?: never }
+      | { acao: 'iniciar'; mcp: { id: string; revision: number } }
+    ),
+  ): Promise<z.infer<typeof wire.uptinResultSchema>>;
   /**
    * (Re-)send ONE anúncio's per-SKU fiscal data to ML's Faturador without
    * republishing it (PERM.integracao.write, #745) — after an imposto edit, say.

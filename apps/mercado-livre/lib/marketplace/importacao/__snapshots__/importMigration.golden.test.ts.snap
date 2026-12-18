@@ -116,6 +116,16 @@ exports[`handleUptinMigration — golden writes > a disagreeing category keeps t
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+        {
+          "id": "222",
+          "itemId": "MLB202",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
@@ -216,6 +226,12 @@ exports[`handleUptinMigration — golden writes > a family of one without family
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
@@ -339,6 +355,16 @@ exports[`handleUptinMigration — golden writes > a source already waiting is no
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+        {
+          "id": "222",
+          "itemId": "MLB202",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
@@ -470,6 +496,16 @@ exports[`handleUptinMigration — golden writes > one family: links both childre
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+        {
+          "id": "222",
+          "itemId": "MLB202",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
@@ -634,6 +670,16 @@ exports[`handleUptinMigration — golden writes > records a member moderation an
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+        {
+          "id": "222",
+          "itemId": "MLB202",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
@@ -765,6 +811,16 @@ exports[`handleUptinMigration — golden writes > reuses an existing family link
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+        {
+          "id": "222",
+          "itemId": "MLB202",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
@@ -933,6 +989,16 @@ exports[`handleUptinMigration — golden writes > split families: one family lin
       "attempt": "",
       "claimedAt": 1800000000000,
       "completed": true,
+      "destinos": [
+        {
+          "id": "111",
+          "itemId": "MLB201",
+        },
+        {
+          "id": "222",
+          "itemId": "MLB202",
+        },
+      ],
       "dispatchedAt": null,
       "dispatching": true,
       "linkDocId": "old",
