@@ -22,8 +22,11 @@ import {
   type IntFrete,
   type IntegracaoFrete,
   type Pedido,
+  estimarDimensoes,
   freightCapsFor,
   isFreteJaPostado,
+  pesoPedido,
+  volumePadrao,
 } from '@delfrance/schemas';
 import type { CartInsertRequest } from '@delfrance/integrations-freight-br/http-client';
 
@@ -31,6 +34,7 @@ import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { nfeCollection } from '@/lib/data/nfeCollection';
 import { flattenItens } from './flattenItens';
 import { type ClienteDestinoLike, buildPedidoCartPayload } from './tabs/frete/melhorEnvioCart';
+import { fetchProdutoPesoMap, produtoPesoIds } from './tabs/frete/produtoPeso';
 import type { FreteInicialFormState } from './types';
 
 /** Which etiqueta action the row offers. */
@@ -182,6 +186,26 @@ export async function resolveNfeChave(db: Firestore, pedidoId: string): Promise<
 }
 
 /**
+ * The volumes the cart is bought with: the pedido's stored ones, or — when it stores none — the
+ * ONE default Volume the Frete tab seeds (`pesoPedido` + `estimarDimensoes` + `volumePadrao`,
+ * `@delfrance/schemas`), built for THIS payload only and never written. A paid pedido is
+ * edit-locked, and a marketplace order imported before its importer seeded a volume holds none:
+ * without this the label would be bought for Melhor Envio's fabricated 20×20×20 cm / 1 kg box
+ * (`buildCartItem`'s empty-list default). A produto read failure rejects — the modal shows it —
+ * rather than quietly pricing the 1 kg-per-unit fallback.
+ */
+export async function volumesDoCarrinho(
+  db: Firestore,
+  frete: NonNullable<Pedido['freteInicial']>,
+  itens: ReturnType<typeof flattenItens>,
+): Promise<NonNullable<Pedido['freteInicial']>['volumes']> {
+  if (frete.volumes != null && frete.volumes.length > 0) return frete.volumes;
+  const ids = produtoPesoIds(itens.map((i) => i.produtoUid));
+  const medidas = ids.length > 0 ? await fetchProdutoPesoMap(db, ids) : {};
+  return [volumePadrao(pesoPedido(itens, medidas), estimarDimensoes(itens, medidas))];
+}
+
+/**
  * Resolve the Melhor Envio cart payload from a pedido **doc** (the list row
  * has no form). Lazy — call it only when the buy is actually triggered, so the
  * list never fans out these reads. Returns a discriminated result so the caller
@@ -209,21 +233,24 @@ export async function resolveEtiquetaCartInput(
   const enderecoDestino = await readDoc<Endereco>(db, frete.enderecoFreteOuterReference);
   if (!enderecoDestino) return { ok: false, error: 'Pedido sem endereço de entrega.' };
 
-  // Independent reads — fetch the cliente fallback + the NF-e chave in parallel.
-  const [clienteDestino, invoiceKey] = await Promise.all([
+  // Independent reads — the cliente fallback, the NF-e chave and (only when the pedido stores no
+  // volume) the produto measures, in parallel.
+  const itens = flattenItens(pedido.itens);
+  const [clienteDestino, invoiceKey, volumes] = await Promise.all([
     readDoc<ClienteDestinoLike>(db, pedido.clientePedidoOuterRef),
     resolveNfeChave(db, pedidoId),
+    volumesDoCarrinho(db, frete, itens),
   ]);
 
   const payload = buildPedidoCartPayload({
     // `FreteDoPedido` (wire) is structurally what the mapper reads off
     // `FreteInicialFormState`.
-    frete: frete as unknown as FreteInicialFormState,
+    frete: { ...frete, volumes } as unknown as FreteInicialFormState,
     enderecoOrigem: integracao.enderecoDeOrigem,
     filial,
     enderecoDestino,
     clienteDestino,
-    itens: flattenItens(pedido.itens),
+    itens,
     pedidoNumero: pedido.numero,
     invoiceKey,
   });

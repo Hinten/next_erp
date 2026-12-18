@@ -50,9 +50,15 @@ import {
   STATUS_PAGAMENTO,
   TIPO_AVISO,
   TIPO_TAREFA_LI,
+  CAMPOS_MEDIDAS_PRODUTO,
+  DIMENSOES_PADRAO,
   chaveDeAviso,
+  estimarDimensoes,
   pedidoSchema,
   pagamentoSchema,
+  pesoPedido,
+  volumePadrao,
+  type Volume,
 } from '@delfrance/schemas';
 
 import { loadLojaIntegradaContext } from '../core/contexto';
@@ -1165,6 +1171,202 @@ describe('the produto resolution (import step 5)', () => {
     expect(db.idsEm(`${CAMINHO_PEDIDO}/incidentes`)).not.toContain(
       idIncidenteLinhaLi(String(ID_ITEM_LI)),
     );
+  });
+});
+
+describe('the default freight Volume (built from the ERP produto measures)', () => {
+  function seedProdutoComMedidas(db: FakeDb, id: string, medidas: DocData): void {
+    db.seed(`produtos/${id}`, { sku: `sku-${id}`, paiId: null, ...medidas });
+    db.seed(`produtos/${id}/produtolojaintegrada/l-${id}-${String(ID_PRODUTO_LI)}`, {
+      contaLojaIntegrada: `documents/integracao/${CONTA}`,
+      id: ID_PRODUTO_LI,
+      sku: `sku-${id}`,
+    });
+  }
+  /** The measures read: the `getAll` calls masked to the measure fields. */
+  function leiturasDeMedidas(espiao: ReturnType<typeof vi.spyOn>): unknown[][] {
+    return espiao.mock.calls.filter((args: unknown[]) => {
+      const opcao = args.at(-1) as { fieldMask?: readonly string[] } | undefined;
+      return opcao?.fieldMask?.includes('pesoBrutoKg') === true;
+    });
+  }
+  const freteGravado = (db: FakeDb) =>
+    db.ler(CAMINHO_PEDIDO)?.freteInicial as Record<string, unknown> | undefined;
+  /** A volume another writer stored. Invented values. */
+  const OUTRO = {
+    quantidade: 1,
+    especie: 'Caixa',
+    marca: null,
+    numero: null,
+    pesoBruto: 9,
+    pesoLiquido: 8.1,
+    dimensoes: { altura: 30, largura: 30, comprimento: 30 },
+    lacres: null,
+  };
+
+  it('⭐ a first import stores ONE volume, built by the Frete tab’s helper from one masked read', async () => {
+    const db = novoDb();
+    const medidas = { pesoBrutoKg: 0.25, alturaCm: 3, larguraCm: 25, profundidadeCm: 19 };
+    seedProdutoComMedidas(db, 'p-calca', medidas);
+    const espiao = vi.spyOn(db, 'getAll');
+
+    await importar(db, cena());
+
+    const volumes = freteGravado(db)?.volumes as Volume[];
+    expect(volumes).toHaveLength(1);
+    // The line's quantidade (2) × the produto's 0.25 kg — never the 1 kg-per-unit fallback.
+    expect(volumes[0]).toMatchObject({ quantidade: 1, pesoBruto: 0.5, pesoLiquido: 0.45 });
+    const mapa = { 'p-calca': { ...medidas, pesoLiquidoKg: null, paiId: null } };
+    const itens = [{ produtoUid: 'p-calca', quantidade: 2 }];
+    expect(volumes[0]).toEqual(
+      volumePadrao(pesoPedido(itens, mapa), estimarDimensoes(itens, mapa)),
+    );
+    expect(leiturasDeMedidas(espiao)).toHaveLength(1);
+    expect(leiturasDeMedidas(espiao)[0]?.at(-1)).toEqual({
+      fieldMask: [...CAMPOS_MEDIDAS_PRODUTO],
+    });
+  });
+
+  it('a line with NO produto: 1 kg per unit and the default box, as on the Frete tab — no measure read', async () => {
+    const db = novoDb();
+    const espiao = vi.spyOn(db, 'getAll');
+    await importar(db, cena());
+    expect(freteGravado(db)?.volumes).toEqual([volumePadrao(2, estimarDimensoes([], {}))]);
+    expect((freteGravado(db)?.volumes as Volume[])[0]?.dimensoes).toEqual(DIMENSOES_PADRAO);
+    expect(leiturasDeMedidas(espiao)).toEqual([]);
+  });
+
+  it('⚠️ a stored volume ⇒ ZERO measure reads, and the stored list stays', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena({ data_modificacao: carimboLi(1) });
+    await importar(db, c);
+    const bloco = freteGravado(db)!;
+    await refPedido(db).update({ freteInicial: { ...bloco, volumes: [OUTRO] } });
+
+    const espiao = vi.spyOn(db, 'getAll');
+    c.detalhe = pedidoLiBruto();
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    expect(leiturasDeMedidas(espiao)).toEqual([]);
+    expect(freteGravado(db)?.volumes).toEqual([OUTRO]);
+  });
+
+  it('a stored block whose volume was REMOVED (`null`) gets one again on the next import', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena({ data_modificacao: carimboLi(1) });
+    await importar(db, c);
+    const bloco = freteGravado(db)!;
+    await refPedido(db).update({ freteInicial: { ...bloco, volumes: null } });
+
+    c.detalhe = pedidoLiBruto();
+    await importar(db, c);
+    expect(freteGravado(db)?.volumes).toEqual(bloco.volumes);
+  });
+
+  it('a pedido imported BEFORE volumes were seeded: re-importing the UNCHANGED order (equal stamp) fills it', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    await importar(db, c);
+    const bloco = freteGravado(db)!;
+    const { volumes: esperado, ...semVolumes } = bloco;
+    await refPedido(db).update({ freteInicial: semVolumes });
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    expect(freteGravado(db)?.volumes).toEqual(esperado);
+    // Near-miss: once filled, the same unchanged order is sem-mudanca again.
+    expect((await importar(db, c)).r).toEqual({ kind: 'sem-mudanca' });
+  });
+
+  /** The pedido after a first import, its stored line and freight block, volume removed. */
+  async function pedidoSemVolume(db: FakeDb, c: Cena, extra: DocData = {}): Promise<DocData> {
+    await importar(db, c);
+    const pedido = db.ler(CAMINHO_PEDIDO)!;
+    await refPedido(db).update({
+      freteInicial: { ...(pedido.freteInicial as DocData), volumes: null },
+      ...extra,
+    });
+    return (pedido.itens as Record<string, DocData[]>)['p-calca']![0]!;
+  }
+
+  it('⚠️ a FROZEN pedido: the volume weighs the line it KEEPS (an operator’s 4 units), not the order’s 2', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    const linha = await pedidoSemVolume(db, c, { hasUserInteraction: true });
+    await refPedido(db).update({ itens: { 'p-calca': [{ ...linha, quantidade: 4 }] } });
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    // 4 × 0.25 kg; the order's own 2 units would weigh 0.5.
+    expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 1, pesoLiquido: 0.9 }]);
+  });
+
+  it('⚠️ NEAR-MISS, not frozen: the merge keeps a stored line’s quantity too, so the volume weighs THAT', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    const linha = await pedidoSemVolume(db, c);
+    await refPedido(db).update({ itens: { 'p-calca': [{ ...linha, quantidade: 4 }] } });
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    expect(db.ler(CAMINHO_PEDIDO)?.itens).toEqual({ 'p-calca': [{ ...linha, quantidade: 4 }] });
+    expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 1, pesoLiquido: 0.9 }]);
+  });
+
+  it('⚠️ a line another writer changes between the read and the batch: the retry weighs it as it finds it', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena();
+    const linha = await pedidoSemVolume(db, c);
+    db.antesDaProximaEscrita(CAMINHO_PEDIDO, async () => {
+      await refPedido(db).update({ itens: { 'p-calca': [{ ...linha, quantidade: 4 }] } });
+    });
+    const espiao = vi.spyOn(db, 'getAll');
+
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    // Read once per attempt: the first attempt's 2 units lost their batch.
+    expect(leiturasDeMedidas(espiao)).toHaveLength(2);
+    expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 1, pesoLiquido: 0.9 }]);
+  });
+
+  it('⚠️ another writer stores a volume between the read and the batch ⇒ the retry keeps THEIRS', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const c = cena({ data_modificacao: carimboLi(1) });
+    await importar(db, c);
+    const bloco = freteGravado(db)!;
+    await refPedido(db).update({ freteInicial: { ...bloco, volumes: null } });
+    db.antesDaProximaEscrita(CAMINHO_PEDIDO, async () => {
+      await refPedido(db).update({ freteInicial: { ...bloco, volumes: [OUTRO] } });
+    });
+
+    c.detalhe = pedidoLiBruto();
+    expect((await importar(db, c)).r).toEqual({ kind: 'importado' });
+    expect(freteGravado(db)?.volumes).toEqual([OUTRO]);
+  });
+
+  it('an order with NO shipment ⇒ no freight block, no volume and no measure read', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const espiao = vi.spyOn(db, 'getAll');
+    await importar(db, cena({ cliente: COMPRADOR_COM_CPF, envios: [] }));
+    expect(freteGravado(db)?.volumes ?? null).toBeNull();
+    expect(leiturasDeMedidas(espiao)).toEqual([]);
+  });
+
+  it('⚠️ a measure read that FAILS propagates: nothing is written with a fallback weight', async () => {
+    const db = novoDb();
+    seedProdutoComMedidas(db, 'p-calca', { pesoBrutoKg: 0.25 });
+    const espiao = vi.spyOn(db, 'getAll');
+    const falha = grpc(14, 'indisponivel');
+    espiao.mockImplementation((...args: unknown[]) => {
+      const opcao = args.at(-1) as { fieldMask?: readonly string[] } | undefined;
+      if (opcao?.fieldMask?.includes('pesoBrutoKg') === true) return Promise.reject(falha);
+      return FakeDb.prototype.getAll.apply(db, args);
+    });
+    await expect(importar(db, cena())).rejects.toBe(falha);
+    expect(db.ler(CAMINHO_PEDIDO)).toBeUndefined();
   });
 });
 

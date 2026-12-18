@@ -55,7 +55,10 @@
  * 5–7) are NOT redone: their results reach every attempt through `mapearPedido`,
  * whose refs the fill-once group keeps only while `S′` holds none — and which
  * pairs the cliente with its stored endereços (fiscal and delivery) against `S′`
- * itself, never against `S`.
+ * itself, never against `S`. `mapearPedido` may be async: the default freight
+ * Volume IS redone per attempt, from the lines `S′`'s write keeps (the importer's
+ * `mapearPedidoNaTentativa`), and the winning attempt's mapping is returned
+ * (`mapeado`) rather than rebuilt.
  *
  * A second importer of the same order is always plausible: the reads queue runs
  * one dispatch at a time, but the reprocess sweep runs this import INLINE,
@@ -118,8 +121,14 @@ export interface EntradaEscritaPedidoLi {
   readonly pedidoId: string;
   /** Step 3's read: the first attempt decides from it, every later one re-reads. */
   readonly primeiraLeitura: DocumentSnapshot;
-  /** The order's fields for the snapshot an attempt writes against (`null`: no pedido). */
-  readonly mapearPedido: (armazenado: PedidoArmazenadoLi | null) => PedidoMapeadoLi;
+  /**
+   * The order's fields for the snapshot an attempt writes against (`null`: no pedido). Awaited
+   * after that attempt's read and before its batch, so a read it makes is covered by the batch's
+   * preconditions like every other read of the attempt.
+   */
+  readonly mapearPedido: (
+    armazenado: PedidoArmazenadoLi | null,
+  ) => PedidoMapeadoLi | Promise<PedidoMapeadoLi>;
   /** The order's payments for the decision that attempt took. */
   readonly mapearPagamentos: (decisao: DecisaoEstadoLi) => readonly PagamentoMapeadoLi[];
   readonly nowUs: number;
@@ -138,6 +147,8 @@ export type GravacaoPedidoLi =
       readonly escrita: EscritaPedidoDecididaLi;
       /** The snapshot the winning attempt decided from (`null`: it created the pedido). */
       readonly armazenado: PedidoArmazenadoLi | null;
+      /** The order's fields the winning attempt decided from (`mapearPedido`'s answer). */
+      readonly mapeado: PedidoMapeadoLi;
       readonly pagamentos: PagamentosDecididosLi;
       /** The batch carried the pedido's precondition on the carrier (module header). */
       readonly portador: boolean;
@@ -224,7 +235,8 @@ export async function gravarPedidoEPagamentosLi(
     // Every decision below is derived from THIS attempt's reads.
     const snap = tentativa === 0 ? entrada.primeiraLeitura : await ref.get();
     const armazenado = dadosDe(snap);
-    const escrita = montarEscritaPedidoLi(armazenado, entrada.mapearPedido(armazenado), nowUs);
+    const mapeado = await entrada.mapearPedido(armazenado);
+    const escrita = montarEscritaPedidoLi(armazenado, mapeado, nowUs);
     // The watermark first: a strictly newer stored stamp writes nothing at all.
     if (escrita.tipo === 'obsoleto') {
       return { tipo: 'obsoleto', armazenadoUs: escrita.armazenadoUs, tentativas: tentativa + 1 };
@@ -248,6 +260,7 @@ export async function gravarPedidoEPagamentosLi(
         tipo: 'sem-mudanca',
         escrita,
         armazenado,
+        mapeado,
         pagamentos,
         portador: false,
         tentativas: tentativa + 1,
@@ -277,6 +290,7 @@ export async function gravarPedidoEPagamentosLi(
       tipo: 'gravado',
       escrita,
       armazenado,
+      mapeado,
       pagamentos,
       portador: doPedido.portador,
       tentativas: tentativa + 1,
