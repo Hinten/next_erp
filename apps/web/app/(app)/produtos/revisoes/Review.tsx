@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -20,12 +20,14 @@ import { PERM } from '@delfrance/auth';
 import { usePermission } from '@/lib/auth';
 import { consoleApi, formatTime, type Decision, type Proposal } from '@/lib/erp-mcp/console';
 import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
-import { internalLink, label, status, summary } from './presentation';
+import { internalLink, label, object, shown, status, summary } from './presentation';
 import { SendChart } from './SendChart';
 import { eligible, StartUptin, UptinDetails, uptinPlan } from './Uptin';
-import { photoOrderSchema } from './Photos';
-import { Preview } from './Preview';
+import { Photos, photoOrderSchema } from './Photos';
+import { photoIds, Preview, ProposalFootnotes } from './Preview';
 import { EditProposal } from './EditProposal';
+import { ProductProposalEditor } from './ProductProposalEditor';
+import { otherInputKeys, productProposal } from './productProposal';
 
 const decisions = {
   approve: { title: 'Aprovar esta versão?', label: 'Confirmar aprovação' },
@@ -44,6 +46,10 @@ export function Review({
   const [decision, setDecision] = useState<Decision | null>(null);
   const [checks, setChecks] = useState<string[]>([]);
   const [comment, setComment] = useState('');
+  // Unsaved edits in the product editor: approval is for the STORED revision,
+  // so it waits until those edits became a new preview.
+  const [dirty, setDirty] = useState(false);
+  const product = useMemo(() => productProposal(p), [p]);
   const migration = p.tool === 'preparar_migracao_uptin';
   const consumed = migration && p.send?.consumed === true;
   const canReview = !consumed && ['review', 'changes', 'draft'].includes(p.status);
@@ -60,6 +66,7 @@ export function Review({
     p.blocked.length === 0 &&
     confirmingAll &&
     !invalidPhotos &&
+    !dirty &&
     (!migration || (allowed && eligible(plan, p)));
   const chartSend = p.tool === 'preparar_envio_tabela_ml';
   const keepLocal = migration
@@ -68,6 +75,10 @@ export function Review({
       ? 'Depois da aprovação, confirme o envio ao Mercado Livre separadamente.'
       : 'A aprovação aplica a versão revisada no ERP.';
   const links = p.links.filter(internalLink);
+  // Same states the server's `edit` accepts (`pending(…, edit = true)`).
+  const editable = canReview || (!consumed && p.status === 'conflict');
+  const others = product ? otherInputKeys(product, p.input) : [];
+  const evidence = product ? photoIds(p) : [];
   return (
     <Paper p="lg" radius="md" withBorder style={{ overflowWrap: 'anywhere' }}>
       <Stack gap="md">
@@ -136,6 +147,30 @@ export function Review({
               Não foi possível verificar a prévia da migração. Gere uma nova proposta.
             </Alert>
           )
+        ) : product ? (
+          <>
+            {others.length > 0 && (
+              <Alert color="gray" title="Outros dados da proposta">
+                {others.map((key) => {
+                  const patch = object(p.input.alteracoes) ? p.input.alteracoes : {};
+                  return (
+                    <Text key={key} size="sm" style={{ whiteSpace: 'pre-wrap' }}>
+                      {key}: {shown(Object.hasOwn(patch, key) ? patch[key] : p.input[key])}
+                    </Text>
+                  );
+                })}
+              </Alert>
+            )}
+            {evidence.length > 0 && <Photos ids={evidence} />}
+            <ProductProposalEditor
+              proposal={p}
+              view={product}
+              editable={editable}
+              onResult={onResult}
+              onDirtyChange={setDirty}
+            />
+            <ProposalFootnotes proposal={p} />
+          </>
         ) : (
           <Preview proposal={p} />
         )}
@@ -154,14 +189,15 @@ export function Review({
         {plan && allowed && (p.status === 'sending' || p.status === 'unconfirmed') && (
           <StartUptin proposal={p} plan={plan} onResult={onResult} />
         )}
-        {(canReview || (!consumed && p.status === 'conflict')) && (
+        {editable && (
           <Group>
             <Button
-              variant="default"
+              variant={product ? 'subtle' : 'default'}
               leftSection={<IconPencil size={16} />}
               onClick={() => setEditing(true)}
+              disabled={dirty}
             >
-              Editar proposta
+              {product ? 'Editar dados avançados' : 'Editar proposta'}
             </Button>
           </Group>
         )}
@@ -173,9 +209,11 @@ export function Review({
             <Divider />
             <Title order={4}>Sua decisão</Title>
             <Text size="sm" c="dimmed">
-              {p.status === 'review'
-                ? keepLocal
-                : 'Edite a proposta e gere uma nova prévia antes de aprovar.'}
+              {dirty
+                ? 'Gere uma nova prévia com as suas edições antes de aprovar.'
+                : p.status === 'review'
+                  ? keepLocal
+                  : 'Edite a proposta e gere uma nova prévia antes de aprovar.'}
             </Text>
             <Textarea
               autosize

@@ -243,7 +243,7 @@ function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   );
 }
 
-function photoIds(p: Proposal) {
+export function photoIds(p: Proposal) {
   const ids = new Set<string>();
   for (const source of [p.preview, p.input]) {
     if (typeof source.uploadId === 'string') ids.add(source.uploadId);
@@ -257,7 +257,7 @@ function photoIds(p: Proposal) {
 }
 
 export function Preview({ proposal: p }: { proposal: Proposal }) {
-  const { antes, depois, evidencias, variacoes, alteracoes, impacto } = p.preview;
+  const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
     object(depois) && Array.isArray(depois.rows) ? mlSizeChartSchema.safeParse(depois).data : null;
   const previous = chart && antes ? mlSizeChartSchema.safeParse(antes).data : null;
@@ -366,6 +366,16 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           </Accordion.Item>
         </Accordion>
       )}
+      <ProposalFootnotes proposal={p} />
+    </Stack>
+  );
+}
+
+/** What every proposal view ends with: impact, evidence and the raw data. */
+export function ProposalFootnotes({ proposal: p }: { proposal: Proposal }) {
+  const { evidencias, impacto } = p.preview;
+  return (
+    <>
       {populated(impacto) && (
         <Alert color="orange" title="Impacto no catálogo">
           {Array.isArray(impacto)
@@ -399,7 +409,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
         </Paper>
       )}
       <ProposalData proposal={p} />
-    </Stack>
+    </>
   );
 }
 

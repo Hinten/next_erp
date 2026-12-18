@@ -1,7 +1,7 @@
 'use client';
 
 import { Activity, createContext, useContext, useState, type ReactNode } from 'react';
-import { Group, Tabs, useMantineEnv } from '@mantine/core';
+import { Group, Tabs, Text, useMantineEnv } from '@mantine/core';
 import { IconExclamationCircle, IconSparkles } from '@tabler/icons-react';
 
 /**
@@ -36,6 +36,8 @@ export interface SectionTabsProps {
    */
   errorSections?: ReadonlySet<string>;
   assistantSections?: ReadonlySet<string>;
+  /** How many marked changes each assistant section holds, shown beside its icon. */
+  assistantCounts?: ReadonlyMap<string, number>;
   /**
    * Sections whose content must stay FULLY mounted — effects included — while
    * another tab is active. See the `<Activity>` note on the component below;
@@ -83,6 +85,7 @@ export function SectionTabs({
   onChange,
   errorSections,
   assistantSections,
+  assistantCounts,
   persistentSections,
 }: SectionTabsProps) {
   const env = useMantineEnv();
@@ -113,6 +116,7 @@ export function SectionTabs({
         {sections.map((s) => {
           const hasError = errorSections?.has(s) ?? false;
           const hasAssistantEdit = assistantSections?.has(s) ?? false;
+          const assistantCount = assistantCounts?.get(s);
           return (
             <Tabs.Tab
               key={s}
@@ -130,9 +134,20 @@ export function SectionTabs({
                         size={14}
                         color="var(--mantine-color-violet-6)"
                         role="img"
-                        aria-label="Alterado pela IA"
+                        aria-label={
+                          assistantCount
+                            ? assistantCount === 1
+                              ? '1 campo alterado pela IA'
+                              : `${assistantCount} campos alterados pela IA`
+                            : 'Alterado pela IA'
+                        }
                       />
                     )}
+                    {hasAssistantEdit && assistantCount ? (
+                      <Text component="span" size="xs" fw={600} c="violet" aria-hidden>
+                        {assistantCount}
+                      </Text>
+                    ) : null}
                     {hasError && (
                       <IconExclamationCircle
                         size={14}
