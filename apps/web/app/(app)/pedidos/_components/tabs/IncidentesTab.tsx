@@ -24,6 +24,7 @@ import {
   operacoesFreteIncidente,
   ORIGEM_INCIDENTE,
   ORIGEM_INCIDENTE_LABELS,
+  SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
   TIPO_INCIDENTE_LABELS,
   TIPO_RESOLUCAO_LABELS,
   orderItemIdDoIncidenteLinhaAmazon,
@@ -62,6 +63,7 @@ import {
 import { ehIncidenteImportado, opcoesDeOrigem, returnSnDoIncidente } from './incidenteCanal';
 import { FreteIncidente } from './frete/FreteIncidente';
 import { IncidenteConflictModal } from './IncidenteConflictModal';
+import { AuditoriaDevolucaoPanel } from '../AuditoriaDevolucaoPanel';
 import { ReclamacaoMlPanel } from '../ReclamacaoMlPanel';
 import { ReclamacaoShopeePanel } from '../ReclamacaoShopeePanel';
 import { VincularItemAmazon } from '../VincularItemAmazon';
@@ -800,6 +802,12 @@ function IncidentesManager({
                   pedidoId={pedidoId}
                   returnSn={returnSn}
                 />
+              ) : null}
+              {/* "Auditar devolução no marketplace" (on the ORIGIN pedido): not
+                  gated on `disabled` either — it acts on the audit, never on
+                  this pedido document. */}
+              {!markedForDeletion && inc.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO ? (
+                <AuditoriaDevolucaoPanel pedidoId={pedidoId} incidente={inc} />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}
               {!markedForDeletion && linhaAmazon ? (
