@@ -33,10 +33,14 @@ export function paraRequestWeb(
   const corpo: Buffer | undefined = req.rawBody;
   const temCorpo =
     req.method !== 'GET' && req.method !== 'HEAD' && corpo !== undefined && corpo.length > 0;
-  // A request-target is a path; one starting `//` would otherwise parse as a
-  // protocol-relative URL and lend its first segment to the host.
+  // A request-target is a path. Resolved against a base, one starting `//` —
+  // or `/\`, `\\`, `\/`, since WHATWG reads `\` as `/` for `https:` — would
+  // parse as protocol-relative and lend its first segment to the host. Appending
+  // any origin-form target to the fixed base keeps the host ours and the whole
+  // target in the path.
   const alvo = req.originalUrl || req.url;
-  return new Request(new URL(alvo.startsWith('//') ? `${BASE_URL}${alvo}` : alvo, BASE_URL), {
+  const origemForm = alvo.startsWith('/') || alvo.startsWith('\\');
+  return new Request(new URL(origemForm ? `${BASE_URL}${alvo}` : alvo, BASE_URL), {
     method: req.method,
     headers,
     body: temCorpo ? new Uint8Array(corpo) : undefined,
