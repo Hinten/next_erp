@@ -452,6 +452,16 @@ sync, Step 10)_ below. The queue's `rateLimits` (1 concurrent dispatch / 1
 dispatch per second) are fixed in code and baked in at **deploy** time —
 changing them is a code edit + redeploy, not an env var.
 
+⚠️ **The price valve (2026-12-18) is env too, and it is CLOSED by default.**
+`MERCADO_LIVRE_MODO_PRECO` (`off` unset · `dry-run` · `on`),
+`MERCADO_LIVRE_CANARIO_PRECO` (`*` or a comma list; unset admits none) and
+`MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT` (default 30) — semantics in
+`lib/marketplace/preco/README.md` → "The valve". The job re-reads them on every
+dispatch, so they belong in `.env.deploy.<project>` (and, for production, the
+`FUNCTIONS_ENV_MERCADO_LIVRE` GitHub environment secret CI deploys from) **and**
+in the App Hosting backend's env, which the two routes read. A dispatch that
+finds the functions copy `off` fails the job rather than draining it.
+
 ## NF-e upload queue + Firestore trigger (Step 12)
 
 `processMercadoLivreNfeUpload` auto-provisions its own Cloud Tasks queue the

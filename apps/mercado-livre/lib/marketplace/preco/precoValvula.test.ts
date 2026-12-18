@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  CANARIO_PRECO_ENV,
+  MODO_PRECO,
+  MODO_PRECO_ENV,
+  VARIACAO_MAX_PCT_ENV,
+  VARIACAO_MAX_PCT_PADRAO,
+  avaliarVariacao,
+  canarioAdmite,
+  canarioPreco,
+  lerValvulaPreco,
+  modoPreco,
+  variacaoMaxPct,
+  variacaoPct,
+} from './precoValvula';
+
+beforeEach(() => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe('modoPreco — only the two exact values open the valve', () => {
+  it.each([
+    ['on', MODO_PRECO.on],
+    ['dry-run', MODO_PRECO.dryRun],
+  ])('%j → %j', (valor, esperado) => {
+    vi.stubEnv(MODO_PRECO_ENV, valor);
+    expect(modoPreco()).toBe(esperado);
+  });
+
+  it('unset is off, silently', () => {
+    vi.stubEnv(MODO_PRECO_ENV, undefined);
+    expect(modoPreco()).toBe(MODO_PRECO.off);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  // Near-misses: every one of these is somebody MEANING to open the valve. A
+  // typo must close it, never guess — and must say so in the log.
+  it.each([
+    ['ON'],
+    ['On'],
+    [' on'],
+    ['on '],
+    ['true'],
+    ['1'],
+    ['dryrun'],
+    ['dry_run'],
+    ['DRY-RUN'],
+  ])('the near-miss %j is OFF and warns', (valor) => {
+    vi.stubEnv(MODO_PRECO_ENV, valor);
+    expect(modoPreco()).toBe(MODO_PRECO.off);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('the literal "off" is off', () => {
+    vi.stubEnv(MODO_PRECO_ENV, 'off');
+    expect(modoPreco()).toBe(MODO_PRECO.off);
+  });
+});
+
+describe('canarioPreco', () => {
+  it('unset admits NOTHING — `on` without a canary list sends nothing', () => {
+    vi.stubEnv(CANARIO_PRECO_ENV, undefined);
+    const c = canarioPreco();
+    expect(c).toEqual({ todos: false, ids: new Set() });
+    expect(canarioAdmite(c, { itemId: 'MLB1', produtoId: 'p1', variacaoProdutoId: null })).toBe(
+      false,
+    );
+  });
+
+  it('"*" admits every listing', () => {
+    vi.stubEnv(CANARIO_PRECO_ENV, ' * ');
+    expect(canarioPreco()).toEqual({ todos: true });
+  });
+
+  it('a list is trimmed and blank entries dropped', () => {
+    vi.stubEnv(CANARIO_PRECO_ENV, ' MLB1 ,, prod-2 ,');
+    expect(canarioPreco()).toEqual({ todos: false, ids: new Set(['MLB1', 'prod-2']) });
+  });
+
+  it('"*" inside a list is NOT a wildcard — the list means exactly its entries', () => {
+    vi.stubEnv(CANARIO_PRECO_ENV, 'MLB1,*');
+    const c = canarioPreco();
+    expect(c.todos).toBe(false);
+    expect(canarioAdmite(c, { itemId: 'MLB9', produtoId: 'p9', variacaoProdutoId: null })).toBe(
+      false,
+    );
+  });
+});
+
+describe('canarioAdmite', () => {
+  const lista = { todos: false as const, ids: new Set(['MLB1', 'anchor-2', 'child-3']) };
+
+  it.each([
+    ['the ML item id', { itemId: 'MLB1', produtoId: 'x', variacaoProdutoId: null }],
+    ['the anchor produto id', { itemId: 'MLB9', produtoId: 'anchor-2', variacaoProdutoId: null }],
+    ['the variation child id', { itemId: 'MLB9', produtoId: 'x', variacaoProdutoId: 'child-3' }],
+  ])('admits by %s', (_nome, draft) => {
+    expect(canarioAdmite(lista, draft)).toBe(true);
+  });
+
+  it('is exact — no prefix or case folding (near-miss)', () => {
+    expect(
+      canarioAdmite(lista, { itemId: 'MLB10', produtoId: 'anchor-20', variacaoProdutoId: null }),
+    ).toBe(false);
+    expect(canarioAdmite(lista, { itemId: 'mlb1', produtoId: 'x', variacaoProdutoId: null })).toBe(
+      false,
+    );
+  });
+});
+
+describe('variacaoMaxPct', () => {
+  it('defaults to 30 %', () => {
+    vi.stubEnv(VARIACAO_MAX_PCT_ENV, undefined);
+    expect(variacaoMaxPct()).toBe(VARIACAO_MAX_PCT_PADRAO);
+    expect(VARIACAO_MAX_PCT_PADRAO).toBe(30);
+  });
+
+  it('takes a positive integer', () => {
+    vi.stubEnv(VARIACAO_MAX_PCT_ENV, '50');
+    expect(variacaoMaxPct()).toBe(50);
+  });
+
+  // There is no value that switches the bound off.
+  it.each([['0'], ['-5'], ['abc'], ['']])('%j falls back to the default', (valor) => {
+    vi.stubEnv(VARIACAO_MAX_PCT_ENV, valor);
+    expect(variacaoMaxPct()).toBe(VARIACAO_MAX_PCT_PADRAO);
+  });
+});
+
+describe('lerValvulaPreco', () => {
+  it('reads all three together', () => {
+    vi.stubEnv(MODO_PRECO_ENV, 'dry-run');
+    vi.stubEnv(CANARIO_PRECO_ENV, 'MLB1');
+    vi.stubEnv(VARIACAO_MAX_PCT_ENV, '20');
+    expect(lerValvulaPreco()).toEqual({
+      modo: MODO_PRECO.dryRun,
+      canario: { todos: false, ids: new Set(['MLB1']) },
+      variacaoMaxPct: 20,
+    });
+  });
+});
+
+describe('variacaoPct', () => {
+  it('is signed, in percent of the current price, to one decimal', () => {
+    expect(variacaoPct(40, 50)).toBe(25);
+    expect(variacaoPct(60, 50)).toBe(-16.7);
+    expect(variacaoPct(100, 130.04)).toBe(30);
+  });
+});
+
+describe('avaliarVariacao', () => {
+  it('passes exactly at the bound, in both directions', () => {
+    expect(avaliarVariacao([100], 130, 30)).toEqual({ ok: true, pior: 30 });
+    expect(avaliarVariacao([100], 70, 30)).toEqual({ ok: true, pior: -30 });
+  });
+
+  it('refuses just past it on the UNROUNDED move, though the reported figure rounds to the bound', () => {
+    expect(avaliarVariacao([100], 130.04, 30)).toEqual({
+      ok: false,
+      code: 'VARIACAO_SUSPEITA',
+      pior: 30,
+    });
+    expect(avaliarVariacao([100], 69.96, 30)).toMatchObject({ ok: false });
+  });
+
+  it('judges the WORST reference, and reports that one', () => {
+    expect(avaliarVariacao([48, 20], 50, 30)).toEqual({
+      ok: false,
+      code: 'VARIACAO_SUSPEITA',
+      pior: 150,
+    });
+  });
+
+  it('ignores a zero, negative or non-finite reference, but refuses when none is left', () => {
+    expect(avaliarVariacao([0, -1, Number.NaN, 45], 50, 30)).toEqual({ ok: true, pior: 11.1 });
+    expect(avaliarVariacao([], 50, 30)).toEqual({
+      ok: false,
+      code: 'PRECO_ATUAL_DESCONHECIDO',
+      pior: null,
+    });
+    expect(avaliarVariacao([0], 50, 30)).toMatchObject({ code: 'PRECO_ATUAL_DESCONHECIDO' });
+  });
+});

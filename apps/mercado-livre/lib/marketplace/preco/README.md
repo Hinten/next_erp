@@ -12,9 +12,12 @@ discovery cannot reach.
   seeds the same 24-document matrix and runs `fetchPrecoPage` itself over it
   (the suite's fake evaluates the query's own clauses), so a term added here
   reds until `anuncios/linksNaoEnumerados.ts` moves with it.
-- `precoDraftSend.ts` — the per-listing sender holding the eight-gate ladder,
-  shared by the bulk job and the manual push. **No direct test sibling** —
-  exercised through `precoSync.test.ts`.
+- `precoDraftSend.ts` — the per-listing sender holding the gate ladder,
+  shared by the bulk job and the manual push, and the one place that logs a
+  `[mercado-livre] preco: decisao` line per listing. **No direct test sibling** —
+  exercised through `precoSync.test.ts` (its last describe covers the valve).
+- `precoValvula.ts` — the price VALVE (2026-12-18): the mode, the canary list and
+  the max-change bound, read from env. See "The valve" below.
 - `precoSync.ts` — the "Atualizar preços" bulk job core. Manual-only by design.
 - `precoReconciliacao.ts` — the links-side phase, reporting what the plan could
   not enumerate. ⚠️ **Since #1200 the walk and the classifier are not here**:
@@ -52,3 +55,29 @@ passes it through verbatim; a second copy of the skip vocabulary would drift fro
 the gates it describes. A persisted report row therefore stores the `motivo` CODE
 only and renders the message at read time, so fixing a message here applies
 retroactively to runs already recorded.
+
+## The valve (2026-12-18)
+
+Nothing sends a price unless `MERCADO_LIVRE_MODO_PRECO` says so — before this, a
+click on either button wrote live prices with no dry run and no bound on the move.
+
+| Env                                    | Values                                                                                                     | Effect                                                                                                                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MERCADO_LIVRE_MODO_PRECO`             | unset / `off` (default)                                                                                    | both routes answer 503 `ML_PRECO_DESLIGADO`; a running job fails                                                                                                                         |
+|                                        | `dry-run`                                                                                                  | every gate runs on a fresh `GET /items`, nothing is written; a would-be write is a `SIMULADO` skip carrying both prices (the job's CSV is the census)                                    |
+|                                        | `on`                                                                                                       | writes, but only to listings the canary admits                                                                                                                                           |
+| `MERCADO_LIVRE_CANARIO_PRECO`          | unset (admits none) · `*` · a comma list of ML item ids and/or ERP produto ids (anchor or variation child) | which listings `on` may write; ignored in `dry-run`. A miss is `FORA_DO_CANARIO`, decided before the GET                                                                                 |
+| `MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT` | integer ≥ 1, default 30                                                                                    | the largest move, either direction, against EVERY price the write replaces (the item's and each legacy variation's); past it the listing is `VARIACAO_SUSPEITA`. There is no "off" value |
+
+Anything other than the exact strings `on` / `dry-run` is `off`, with a warning
+in the log. ⚠️ **Set all three on BOTH surfaces** — the App Hosting backend (the
+routes and the manual push) and the functions env (`.env.deploy.<project>` + the
+`FUNCTIONS_ENV_MERCADO_LIVRE` secret, for the job) — or the button and the job
+disagree.
+
+Two more refusals ride the same change, both read from the GET the sender
+already holds: `EM_PROMOCAO` (`base_price` or `original_price` above `price` — a
+price write silently removes the listing from most ML promotion types) and
+`DESCONTO_NO_FRETE` (the `shipping_discount_item` tag, which any price change
+forfeits). `PRECO_ATUAL_DESCONHECIDO` refuses a listing ML reports no price for,
+since the bound cannot be checked.
