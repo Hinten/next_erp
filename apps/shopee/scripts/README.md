@@ -2909,10 +2909,25 @@ and `lib/shopee/devolucoes/capturarAuditoriaCli.ts`):
 
 ### 20.1 Running it
 
-The credentials: exactly §19.1 — the four `SHOPEE_CAP_*` values typed into ONE
-PowerShell window with `Ler-Segredo`, the token checked to be valid for at least
-~75 minutes, and **never renewed**. Then, in that window, from INSIDE the
-checkout that has this script:
+The credentials: the four `SHOPEE_CAP_*` values typed into ONE PowerShell window
+with §19.1's `Ler-Segredo`, the token checked to be valid for at least ~75
+minutes, and **never renewed**.
+
+⚠️ **Since the 12-13 cutover, take them from THIS ERP, not from the legacy app.**
+§19.1's table predates the cutover: this ERP now owns the shop's token and its
+refresher rotates it, so the legacy `actokshopee` documents are stale.
+
+| value          | where to find it (production project)                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `partner_id`   | the live app's page in the Shopee Open Platform Console (the same value as the Secret Manager secret `SHOPEE_PARTNER_ID` the backend binds)                  |
+| `partner_key`  | the same Console page (Secret Manager `SHOPEE_PARTNER_KEY`)                                                                                                  |
+| `shop_id`      | the Shopee conta document `integracao/<id>`, field `shop_id`                                                                                                 |
+| `access_token` | `integracao/<id>/credenciais/current`, field `access_token` — copy **only** that field, never `refresh_token`; `expirationDate` (ms) must be ≥ ~75 min ahead |
+
+If the token expires sooner, **wait** — do not renew it: Shopee's refresh token is
+single-use and rotating, and only this ERP's leased refresher may spend it; it
+writes a fresh `current` document the next time a Shopee job needs the token.
+Then, in that window, from INSIDE the checkout that has this script:
 
 ```powershell
 Set-Location <the checkout that has scripts\capturar-auditoria-devolucao.ts>
