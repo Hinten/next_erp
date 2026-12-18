@@ -578,6 +578,30 @@ describe('buildGeneratorInput — troca credit in <pag>', () => {
     expect(detPags(out.pagXml)).toEqual(['05:100.00']);
   });
 
+  it('return worth MORE than the nota, part already in crédito loja → no line above vNF', () => {
+    // vNF 100, returned 150, crédito loja 100 registered: the nota is already
+    // paid in store credit; the other 50 stays store credit (Codex, PR #2600).
+    const out = build(fullBundle({ pedido: troca(150), pagamentos: [creditoLoja(100)] }));
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('… and a partial crédito loja is topped up only to vNF', () => {
+    const out = build(fullBundle({ pedido: troca(150), pagamentos: [creditoLoja(70)] }));
+    expect(detPags(out.pagXml)).toEqual(['05:70.00', '05:30.00']);
+  });
+
+  it('… the FOB check uses that same cap: registered crédito loja + freight PIX', () => {
+    // 100 in crédito loja already pays the nota, so the PIX 20 is the freight.
+    const out = build(
+      fullBundle({
+        pedido: troca(150),
+        pagamentos: [creditoLoja(100), pagoPix(20)],
+        frete: FRETE_FOB_20,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
   it('payments that do not reconcile with the credit are NOT absorbed by it', () => {
     // Near-miss of the FOB cases: 85 is neither 60 nor 60 + the freight. Before
     // #2600 a credit capped at the shortfall shrank to 15 and the nota passed

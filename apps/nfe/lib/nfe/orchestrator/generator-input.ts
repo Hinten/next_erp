@@ -88,6 +88,25 @@ export function creditoDaTroca(bundle: Pick<PedidoBundle, 'pedido' | 'pagamentos
 }
 
 /**
+ * How much of the troca credit pays THIS nota: the credit, but never more than
+ * vNF minus the crédito loja already registered as pagamentos. `credito` is
+ * `creditoDevolucao`, already net of those pagamentos (OD1); capping it at vNF
+ * alone would let the two together exceed the nota — vNF 100, returned 150, a
+ * registered crédito loja of 100 → another 50 → Σ 150 → an 866 on a nota that
+ * emitted before (Codex, PR #2600). What is left over stays store credit.
+ * Never negative. ONE rule for both readers: the FOB freight separation and
+ * {@link comCreditoDaTroca}.
+ */
+export function limiteDoCreditoDaTroca(
+  credito: number,
+  vNF: number,
+  creditoLojaRegistrado: number,
+): number {
+  const limite = roundReais(Math.min(credito, vNF - creditoLojaRegistrado));
+  return limite > 0 ? limite : 0;
+}
+
+/**
  * Add the troca credit to `<pag>` as `tPag='05'` (Crédito Loja).
  *
  * A troca is paid by the returned goods plus the difference; only the
@@ -95,8 +114,10 @@ export function creditoDaTroca(bundle: Pick<PedidoBundle, 'pedido' | 'pagamentos
  * the returned value and the pre-send guard refuses the nota as a 865 — the
  * operator had to register a crédito loja by hand first (NUL-000027, 2026-12-18).
  *
- * The line is the WHOLE credit, capped only at vNF: a return worth more than
- * the new items leaves the rest as store credit, never a tPag 05 above vNF.
+ * The line is the WHOLE credit, capped only by {@link limiteDoCreditoDaTroca}:
+ * the store credit on this nota — the line PLUS any crédito loja already
+ * registered — never exceeds vNF. A return worth more than the new items
+ * leaves the rest as store credit, never a tPag 05 above vNF.
  * It is deliberately NOT capped at what the payments leave unpaid. That cap
  * would shrink the credit to fit whatever the payments happen to sum, so any
  * discrepancy — a FOB freight still inside a pagamento, an over-recorded PIX —
@@ -119,7 +140,11 @@ export function comCreditoDaTroca(
   vNF: number,
 ): { payments: Payment[]; creditoAplicado: number } {
   const pagos = payments.filter((pay) => pay.tPag !== '90');
-  const creditoAplicado = roundReais(Math.min(credito, vNF));
+  const creditoAplicado = limiteDoCreditoDaTroca(
+    credito,
+    vNF,
+    pagos.filter((pay) => pay.tPag === TPAG_CREDITO_LOJA).reduce((s, pay) => s + pay.vPag, 0),
+  );
   if (!(creditoAplicado > 0)) return { payments: [...payments], creditoAplicado: 0 };
   // Only sem-pagamento rows and a credit that does not pay the whole nota: leave
   // it as the sem-pagamento nota it emits today. Adding a partial tPag 05 would
@@ -1053,8 +1078,9 @@ export interface FreteForaDaNota {
  * (`modalidade !== cif`) AND was charged (`valorCobrado > 0`); the discount
  * plays no part. The exact rule below:
  *  - Only when Σ vPag − vNF equals that freight **to the cent** — Σ vPag
- *    including a troca's returned-goods credit (`ctx.creditoTroca`, capped at
- *    vNF), which pays the nota as surely as a pagamento does. An excess of
+ *    including a troca's returned-goods credit (`ctx.creditoTroca`, capped by
+ *    `limiteDoCreditoDaTroca`), which pays the nota as surely as a pagamento
+ *    does. An excess of
  *    10.01 against a 10.00 freight, or of TWICE the freight (the order payment
  *    already folded `shipping_cost` in AND the shipment payment was registered
  *    too — a real duplicate), changes nothing: the guard keeps throwing.
@@ -1139,9 +1165,15 @@ export function separarPagamentoDeFreteFob(
   // states them after this). Count them here, or the freight hides inside the
   // shortfall the credit then fills: vNF 100, returned 40, FOB freight 20, PIX
   // 80 would emit PIX 80 + crédito loja 20 instead of PIX 60 + crédito loja 40
-  // (Codex, PR #2600). Capped at vNF: credit above the nota is store credit.
-  const creditoBruto = Math.min(roundReais(ctx.creditoTroca ?? 0), roundReais(ctx.vNF));
-  const creditoNaNota = creditoBruto > 0 ? creditoBruto : 0;
+  // (Codex, PR #2600). Capped like the line itself: credit above the nota —
+  // counting a crédito loja already registered — is store credit.
+  const creditoNaNota = limiteDoCreditoDaTroca(
+    ctx.creditoTroca ?? 0,
+    ctx.vNF,
+    pagantes
+      .filter((p) => p.forma_de_pagamento === FORMA_PAGAMENTO.credito_loja)
+      .reduce((sum, p) => sum + roundReais(p.valor), 0),
+  );
   const excesso = roundReais(soma + creditoNaNota - ctx.vNF);
   if (excesso !== valorFrete) return nada(valorFrete);
 
