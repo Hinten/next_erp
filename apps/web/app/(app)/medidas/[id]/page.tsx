@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -47,7 +48,7 @@ export default function TabelaDeMedidasPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const storage = getFirebaseStorage();
   const flushDraftRemovals = useRef<(() => Promise<void>) | null>(null);
@@ -58,6 +59,7 @@ export default function TabelaDeMedidasPage() {
   );
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(tabelaDeMedidasCollection.docRef(db, {}, id));
     router.replace('/medidas');
   }

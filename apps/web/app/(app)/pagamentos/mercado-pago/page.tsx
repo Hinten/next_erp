@@ -1,10 +1,10 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { Suspense } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Badge, Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
 import {
   type MetodoPagamento,
   metodoPagamentoMeta,
@@ -13,12 +13,11 @@ import {
 import { TableView } from '@delfrance/ui';
 import { metodoPagamentoCollection } from '@/lib/data/pagamentoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
-import { usePermission } from '@/lib/auth';
 import { MercadoPagoCallbackToast } from './_components/MercadoPagoCallbackToast';
 
 export default function MercadoPagoPage() {
   const db = getFirebaseFirestore();
-  const { allowed: canDelete } = usePermission(PERM.metodoPagamento.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   // `metodo_pgto` holds one config doc per payment-gateway account (today
   // only Mercado Pago). `metodoPagamentoMeta.defaultQuery` orders by `nome`.
@@ -95,6 +94,7 @@ export default function MercadoPagoPage() {
                       'Excluir a conta remove a configuração do Mercado Pago. Confirmar exclusão?',
                   },
                   run: async (rows) => {
+                    if (!canDeleteNow()) return;
                     await Promise.all(
                       rows.map((r: { id: string; data: MetodoPagamento }) =>
                         deleteDoc(metodoPagamentoCollection.docRef(db, {}, r.id)),

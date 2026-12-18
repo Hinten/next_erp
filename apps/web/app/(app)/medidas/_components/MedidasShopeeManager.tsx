@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import type { Firestore } from 'firebase/firestore';
@@ -154,6 +155,7 @@ export function MedidasShopeeManager({
   onChange,
   disabled = false,
 }: MedidasShopeeManagerProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const { allowed: canRead, loading: permsLoading } = usePermission(PERM.integracao.read);
   const client = useShopeeClient();
 
@@ -213,7 +215,14 @@ export function MedidasShopeeManager({
     setModal(next);
   }
 
+  function linhaOriginal(integracaoId: string, indice: number): unknown {
+    if (!value || typeof value !== 'object') return undefined;
+    const lista: unknown = Reflect.get(value, integracaoId);
+    return Array.isArray(lista) ? (lista[indice] as unknown) : undefined;
+  }
+
   function remover(integracaoId: string, indice: number, marcar: boolean): void {
+    if (marcar && !mayRemove(linhaOriginal(integracaoId, indice))) return;
     setAviso(null);
     onChange(marcarRemocao(value, integracaoId, indice, marcar));
   }
@@ -230,7 +239,7 @@ export function MedidasShopeeManager({
     setModal(null);
     const { alvo, integracaoId } = aberto;
     if (alvo.tipo === 'adicionar') {
-      onChange(adicionarOuSubstituir(value, integracaoId, entrada, { tipo: 'adicionar' }));
+      onChange(adicionarOuSubstituir(value, integracaoId, entrada, { tipo: 'adicionar' }, newRow));
       return;
     }
     const atual = linhasDaConta(value, integracaoId).linhas.find((l) => l.indice === alvo.indice);
@@ -338,6 +347,7 @@ export function MedidasShopeeManager({
                     integracaoId={conta.id}
                     linha={linha}
                     editavel={editavel}
+                    canRemove={canRemove(linhaOriginal(conta.id, linha.indice))}
                     onMarcar={(marcar) => remover(conta.id, linha.indice, marcar)}
                   />
                 ) : (
@@ -347,6 +357,7 @@ export function MedidasShopeeManager({
                     linha={linha}
                     entrada={linha.entrada}
                     editavel={editavel}
+                    canRemove={canRemove(linhaOriginal(conta.id, linha.indice))}
                     onMarcar={(marcar) => remover(conta.id, linha.indice, marcar)}
                     onTrocar={(entradaAntes) =>
                       abrir({
@@ -426,11 +437,13 @@ function LinhaIlegivel({
   integracaoId,
   linha,
   editavel,
+  canRemove,
   onMarcar,
 }: {
   integracaoId: string;
   linha: LinhaTabelaShopeeForm;
   editavel: boolean;
+  canRemove: boolean;
   onMarcar: (marcar: boolean) => void;
 }) {
   const motivo = linha.motivo === null ? null : ROTULO_MOTIVO_ILEGIVEL[linha.motivo];
@@ -451,7 +464,7 @@ function LinhaIlegivel({
           )}
           {linha.marcada && <BadgeSeraExcluida />}
         </Group>
-        {linha.removivel && (
+        {linha.removivel && (linha.marcada || canRemove) && (
           <Button
             size="xs"
             variant="subtle"
@@ -473,6 +486,7 @@ function LinhaLegivel({
   linha,
   entrada,
   editavel,
+  canRemove,
   onMarcar,
   onTrocar,
 }: {
@@ -480,6 +494,7 @@ function LinhaLegivel({
   linha: LinhaTabelaShopeeForm;
   entrada: EntradaTabelaShopee;
   editavel: boolean;
+  canRemove: boolean;
   onMarcar: (marcar: boolean) => void;
   onTrocar: (entradaAntes: EntradaTabelaShopee) => void;
 }) {
@@ -539,15 +554,17 @@ function LinhaLegivel({
               >
                 Trocar
               </Button>
-              <Button
-                size="xs"
-                variant="subtle"
-                color="red"
-                disabled={!editavel}
-                onClick={() => onMarcar(true)}
-              >
-                Remover
-              </Button>
+              {canRemove && (
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  color="red"
+                  disabled={!editavel}
+                  onClick={() => onMarcar(true)}
+                >
+                  Remover
+                </Button>
+              )}
             </>
           )}
         </Group>

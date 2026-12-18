@@ -94,10 +94,10 @@ function acaoPedidoManual(): ActionConfig<Integracao> {
   return action;
 }
 
-function renderPage() {
+function renderPage(superUser = false) {
   const qc = new QueryClient();
   render(
-    <MantineTestProvider>
+    <MantineTestProvider allowSavedDeletion={superUser}>
       <QueryClientProvider client={qc}>
         <CanalLojaIntegradaPage />
       </QueryClientProvider>
@@ -254,7 +254,7 @@ describe('/canais/loja-integrada', () => {
 
   it('a writer gets the import action in the rail, with the imports panel under it', () => {
     const { actionIds, painel, actionsPanel } = renderPage();
-    expect(actionIds).toEqual(['loja-integrada-importar-produtos', 'delete']);
+    expect(actionIds).toEqual(['loja-integrada-importar-produtos']);
     expect(actionsPanel).toEqual({ width: 300 });
     expect(painel).toBeTypeOf('function');
   });
@@ -269,8 +269,12 @@ describe('/canais/loja-integrada', () => {
   it('NEAR MISS — with neither bit there is no panel either', () => {
     h.permissoes = { read: false, write: false, delete: true };
     const { actionIds, painel } = renderPage();
-    expect(actionIds).toEqual(['delete']);
+    expect(actionIds).toEqual([]);
     expect(painel).toBeUndefined();
+  });
+
+  it('offers account deletion to Super users', () => {
+    expect(renderPage(true).actionIds).toContain('delete');
   });
 
   it('⭐ a card’s "Ver resultado" opens the result view, where a writer may import a selection', async () => {

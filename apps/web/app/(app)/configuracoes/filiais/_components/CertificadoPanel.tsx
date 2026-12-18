@@ -15,6 +15,7 @@
  * operator changes the certificate — a certificate changes about once a year,
  * so an honest warning is the chosen trade, not cross-instance invalidation.
  */
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useState } from 'react';
 import {
   Alert,
@@ -81,6 +82,7 @@ function certStatus(notAfter: number): { color: string; label: string } {
 }
 
 export function CertificadoPanel({ filialId }: { filialId: string }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const queryClient = useQueryClient();
   const client = useNFeClient();
@@ -141,10 +143,12 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
 
   const remove = useMutation({
     mutationFn: async () => {
-      if (!client) return;
+      if (!client || !canDeleteNow()) return false;
       await client.deleteCertificado(filialId);
+      return true;
     },
-    onSuccess: () => {
+    onSuccess: (removed) => {
+      if (!removed) return;
       notifications.show({ color: 'green', message: `Certificado removido. ${AVISO_PROPAGACAO}` });
       void queryClient.invalidateQueries({ queryKey: ['filial', filialId] });
     },
@@ -176,6 +180,7 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
    * #1680); now that it does, it asks first.
    */
   async function confirmarRemocao(): Promise<void> {
+    if (!canDeleteNow()) return;
     const sim = await confirm({
       title: 'Remover certificado',
       message:
@@ -184,7 +189,7 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
       confirmLabel: 'Remover',
       cancelLabel: 'Cancelar',
     });
-    if (sim) remove.mutate();
+    if (sim && canDeleteNow()) remove.mutate();
   }
 
   if (filialQuery.isLoading) return <Loader size="sm" />;
@@ -198,7 +203,7 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
 
   return (
     <Stack gap="lg" maw={640}>
-      {confirmElement}
+      {canDelete && confirmElement}
       {certificado ? (
         <Card withBorder padding="md">
           <Group justify="space-between" align="flex-start">
@@ -220,16 +225,18 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
                 {new Date(certificado.uploadedAt).toLocaleString('pt-BR')}
               </Text>
             </Stack>
-            <Button
-              color="red"
-              variant="light"
-              size="compact-sm"
-              onClick={() => void confirmarRemocao()}
-              loading={remove.isPending}
-              disabled={!canWrite || !client}
-            >
-              Remover
-            </Button>
+            {canDelete && (
+              <Button
+                color="red"
+                variant="light"
+                size="compact-sm"
+                onClick={() => void confirmarRemocao()}
+                loading={remove.isPending}
+                disabled={!canWrite || !client}
+              >
+                Remover
+              </Button>
+            )}
           </Group>
         </Card>
       ) : (
