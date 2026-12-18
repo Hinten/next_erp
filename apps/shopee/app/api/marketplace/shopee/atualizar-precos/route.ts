@@ -92,7 +92,13 @@ import {
   ShopeePriceSyncTasksDisabledError,
 } from '@/lib/shopee/precos/errosPreco';
 import { avaliarContaParaPreco, exigirContaParaPreco } from '@/lib/shopee/precos/regiaoPreco';
+import {
+  CODIGO_PRECO_DESLIGADO,
+  MODO_PRECO,
+  MSG_PRECO_DESLIGADO,
+} from '@/lib/shopee/precos/valvulaPreco';
 import { createShopeePriceSyncScheduler } from '@/lib/shopee/precos/shopeePriceSyncTasks';
+import { valvulaPreco } from '@/lib/shopee/precos/constantesPreco';
 import { MSG_BODY_INVALIDO, lerJsonDoCorpo } from '@/lib/shopee/produtos/corpoImportacao';
 import { shopeeTasksDesabilitado } from '@/lib/shopee/shopeeTasks';
 
@@ -236,6 +242,16 @@ export async function POST(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: MSG_BAIXAR_PRECO_INVALIDO }, { status: 400 });
   }
   const baixarPreco = baixar === true;
+
+  // ⚠️ The price valve (the production switch-on): `off` refuses before the
+  // conta, the shop read and any document. This is the BACKEND's copy; each
+  // dispatch re-reads the functions codebase's own (set them alike).
+  if (valvulaPreco().modo === MODO_PRECO.off) {
+    return NextResponse.json(
+      { error: MSG_PRECO_DESLIGADO, code: CODIGO_PRECO_DESLIGADO },
+      { status: 503 },
+    );
+  }
 
   // ⚠️ FIRST, before the conta, the shop read and any document. See the header.
   if (shopeeTasksDesabilitado()) {

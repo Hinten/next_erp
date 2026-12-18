@@ -176,6 +176,34 @@
  * (`@delfrance/schemas` `shopeeLinkLeitura.ts`, register 177; a tie shows the
  * refusal).
  *
+ * ## The valve: a simulated item reads and decides, then writes NOTHING
+ *
+ * The production switch-on (2026-12-18) put every send behind the price valve
+ * (`./valvulaPreco`): an item writes only when `deps.valvula` is `on` AND its
+ * canary list names the listing (or is `*`). Any other item is SIMULATED —
+ * decided HERE, per item, so no surface can forget it:
+ *
+ * - G0–G8 run exactly as live: the same fresh read, the same gates, the same
+ *   rows. A skip or a refusal is reported as itself.
+ * - A decision to SEND stops before G9: no `update_price`, no
+ *   `get_kit_item_info`, no `update_kit_item`. Its would-be-sent rows come
+ *   back `pulado simulacao`, carrying the target and the current price, and
+ *   the item is `pulado simulacao`.
+ * - G12 is skipped for EVERY outcome: a simulated run writes no link field,
+ *   not even a refusal stamp — a dry run must leave the catalogue exactly as it
+ *   found it.
+ *
+ * ## The decision log — one line per item
+ *
+ * Every item that ends with an outcome (not a rethrow) logs ONE `console.info`
+ * line under {@link TAG_LOG} with `evento: 'decisao'`: the valve mode and
+ * whether this item was simulated, the ids, the outcome and its motivo, the
+ * row counts, the calls spent, and `mudancas` — every row whose target differs
+ * from the current price (`de` → `para`, its result and motivo), capped at
+ * {@link MAX_MUDANCAS_NO_LOG}. Ids, prices, counts and enum tokens only: never
+ * Shopee's prose, never a produto name. It is the instrument the switch-on
+ * reads (the dry run's distribution of differences comes from these lines).
+ *
  * ## What it never does
  *
  * It reads no clock (`deps.nowMs` is the instant, in MILLISECONDS), imports no
@@ -205,7 +233,7 @@ import { validationPaths } from '../core/validationIssues';
 import { MOTIVOS_DE_PAUSA } from '../estoque/constantesEstoque';
 import { classificarRecusaKit } from '../kits/recusaKit';
 import { classificarCodigoDePreco, type ClassePreco } from './classificarPreco';
-import { FONTE_DE_VERIFICACAO_PRECO } from './constantesPreco';
+import { FONTE_DE_VERIFICACAO_PRECO, type LimitesDeVariacaoPreco } from './constantesPreco';
 import {
   codigoDoErpDePreco,
   decidirEnvioDePreco,
@@ -224,6 +252,7 @@ import {
 } from './linkPreco';
 import type { AlvoDeModelo, ItemDePreco } from './planoPreco';
 import { ehContaInutilizavel, type ContextoContaPreco } from './regiaoPreco';
+import { precoAoVivo, type ValvulaPreco } from './valvulaPreco';
 import { modeloDoEco, verificarPrecosEnviados } from './verificacaoPreco';
 
 // Seam amendment C-1: the row types are DECLARED by the pure decision (the
@@ -312,6 +341,15 @@ export interface DepsEnvioPreco {
   readonly baixarPreco: boolean;
   /** The request's (or dispatch's) batched `get_item_base_info` reader. */
   readonly lerBase: LeitorDeBase;
+  /**
+   * The price valve as the surface read it — `valvulaPreco()`. An item writes
+   * only when it is `on` and its canary names the listing; otherwise it is
+   * SIMULATED (see the module docblock). Required, so no caller can reach
+   * Shopee without having read it.
+   */
+  readonly valvula: ValvulaPreco;
+  /** The change cap (G6b) — `limitesDeVariacaoPreco()`. Required for the same reason. */
+  readonly limites: LimitesDeVariacaoPreco;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -367,6 +405,8 @@ interface Contexto {
   readonly item: ItemDePreco;
   readonly deps: DepsEnvioPreco;
   readonly contador: Contador;
+  /** `true` ⇔ the valve does not let THIS listing write: decide, never write. */
+  readonly simular: boolean;
 }
 
 /** A refusal row's stamp: the code VERBATIM and the sentence that goes with it. */
@@ -960,11 +1000,14 @@ async function gravar(ctx: Contexto, d: Desfecho): Promise<boolean> {
   });
 }
 
-/** S1, then G12, then the result — in that order (S5: the writes land before the return). */
+/**
+ * S1, then G12, then the result — in that order (S5: the writes land before the
+ * return). A simulated item skips G12 whatever its outcome.
+ */
 async function concluir(ctx: Contexto, d: Desfecho): Promise<ResultadoEnvioPreco> {
   const modelos = d.atribuidas.map((a) => a.linha);
   conferirCompletudeDoItemDePreco(ctx.item, modelos);
-  const carimbado = await gravar(ctx, d);
+  const carimbado = ctx.simular ? false : await gravar(ctx, d);
   const chamadasShopee = ctx.contador.n;
   switch (d.tipo) {
     case 'enviado':
@@ -1056,12 +1099,88 @@ function desfechoDoEnvio(
 /*                                 THE SENDER                                  */
 /* -------------------------------------------------------------------------- */
 
+/** The cap on `mudancas` in the decision log line — one item never floods a log entry. */
+const MAX_MUDANCAS_NO_LOG = 50;
+
+/** One `mudancas` entry of the decision log line. */
+interface MudancaNoLog {
+  readonly modelId: number;
+  readonly de: number | null;
+  readonly para: number;
+  readonly resultado: ResultadoModeloPreco;
+  readonly motivo: MotivoPrecoShopee | null;
+}
+
 /**
- * Send ONE item's price — G0 to G12 (see the module docblock).
+ * The rows worth reading in the log: a target that is not the current price.
+ * `preco-igual` and target-less rows say nothing about a change.
+ */
+function mudancasDoItem(modelos: readonly LinhaModeloPreco[]): MudancaNoLog[] {
+  const mudancas: MudancaNoLog[] = [];
+  for (const linha of modelos) {
+    if (linha.precoAlvo === null || linha.motivo === MOTIVO_PRECO_SHOPEE.precoIgual) continue;
+    mudancas.push({
+      modelId: linha.modelId,
+      de: linha.precoAnterior,
+      para: linha.precoAlvo,
+      resultado: linha.resultado,
+      motivo: linha.motivo,
+    });
+  }
+  return mudancas;
+}
+
+/** The ONE decision line per item (see the module docblock). */
+function registrarDecisao(
+  item: ItemDePreco,
+  deps: DepsEnvioPreco,
+  simulado: boolean,
+  r: ResultadoEnvioPreco,
+): void {
+  const base = {
+    evento: 'decisao',
+    modo: deps.valvula.modo,
+    simulado,
+    integracaoId: deps.conta.integracaoId,
+    itemId: item.itemId,
+    linkDocId: item.linkDocId,
+    produtoId: item.produtoId,
+    baixarPreco: deps.baixarPreco,
+    tipo: r.tipo,
+    chamadasShopee: r.chamadasShopee,
+  };
+  let linha: Record<string, unknown>;
+  if (r.tipo === 'pausa') {
+    linha = { ...base, pausa: r.pausa, codigo: r.codigo };
+  } else if (r.tipo === 'fatal') {
+    // `r.erro` may carry Shopee's prose — the motivo is enough here.
+    linha = { ...base, motivo: r.motivo };
+  } else {
+    const mudancas = mudancasDoItem(r.modelos);
+    linha = {
+      ...base,
+      motivo: r.tipo === 'enviado' ? null : r.motivo,
+      codigo: r.tipo === 'falha' ? r.codigo : null,
+      modelos: r.modelos.length,
+      enviados: r.modelos.filter((l) => l.resultado === ENVIO_PRECO_RESULTADO.enviado).length,
+      pulados: r.modelos.filter((l) => l.resultado === ENVIO_PRECO_RESULTADO.pulado).length,
+      falhas: r.modelos.filter((l) => l.resultado === ENVIO_PRECO_RESULTADO.falha).length,
+      mudancas: mudancas.slice(0, MAX_MUDANCAS_NO_LOG),
+      mudancasOmitidas: Math.max(0, mudancas.length - MAX_MUDANCAS_NO_LOG),
+    };
+  }
+  // eslint-disable-next-line no-console -- one line per item is the switch-on's instrument; a warn would bury the real ones
+  console.info(TAG_LOG, linha);
+}
+
+/**
+ * Send ONE item's price — G0 to G12 (see the module docblock) — or, when the
+ * valve does not let this listing write, SIMULATE it: the same reads and
+ * decision, then no write at all. Logs ONE decision line per outcome.
  *
  * Resolves in every case the ladder names: `enviado` / `pulado` / `falha`
- * carry one row per alvo and have ALREADY written their write-backs; `pausa`
- * and `fatal` carry no rows and wrote nothing.
+ * carry one row per alvo and have ALREADY written their write-backs (none when
+ * simulated); `pausa` and `fatal` carry no rows and wrote nothing.
  *
  * @throws the SAME instance for a transient or unclassified failure (the
  *   table's `transitorio`, HTTP / network, a held token refresh, a schema
@@ -1073,7 +1192,19 @@ export async function enviarPrecoDoItem(
   item: ItemDePreco,
   deps: DepsEnvioPreco,
 ): Promise<ResultadoEnvioPreco> {
-  const ctx: Contexto = { item, deps, contador: { n: 0 } };
+  const simular = !precoAoVivo(deps.valvula, deps.conta.integracaoId, item.itemId);
+  const r = await enviarOuSimular(item, deps, simular);
+  registrarDecisao(item, deps, simular, r);
+  return r;
+}
+
+/** {@link enviarPrecoDoItem}'s ladder, with the valve's verdict already taken. */
+async function enviarOuSimular(
+  item: ItemDePreco,
+  deps: DepsEnvioPreco,
+  simular: boolean,
+): Promise<ResultadoEnvioPreco> {
+  const ctx: Contexto = { item, deps, contador: { n: 0 }, simular };
   const { client } = deps.conta;
 
   // ---- G0: nothing priced ⇒ nothing to read. ----
@@ -1126,7 +1257,7 @@ export async function enviarPrecoDoItem(
     item,
     lida.leitura,
     { moeda: deps.conta.moeda, multiplo: deps.conta.multiplo },
-    { baixarPreco: deps.baixarPreco },
+    { baixarPreco: deps.baixarPreco, limites: deps.limites },
   );
   // S1 BEFORE the wire as well: a row set that lost a model never sends.
   conferirCompletudeDoItemDePreco(item, decisao.linhas);
@@ -1156,6 +1287,23 @@ export async function enviarPrecoDoItem(
           linha.resultado === ENVIO_PRECO_RESULTADO.falha
             ? carimboSe(motivoDe(linha), recusa)
             : null,
+      })),
+    });
+  }
+
+  // ---- the valve: a simulated item stops HERE, before any write call. ----
+  if (simular) {
+    const motivo = MOTIVO_PRECO_SHOPEE.simulacao;
+    return concluir(ctx, {
+      tipo: 'pulado',
+      motivo,
+      atribuidas: decisao.linhas.map((linha) => ({
+        linha:
+          linha.resultado === ENVIO_PRECO_RESULTADO.enviado
+            ? reescrever(linha, ENVIO_PRECO_RESULTADO.pulado, motivo, null)
+            : linha,
+        enviada: false,
+        carimbo: null,
       })),
     });
   }

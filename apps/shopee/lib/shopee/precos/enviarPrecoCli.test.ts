@@ -78,6 +78,7 @@ import { criarLeitorDeBaseEmLote } from './leitorDeBase';
 import { lerItemParaPreco } from './leituraPreco';
 import { precosDaFamilia, type FamiliaDePreco, type ItemDePreco } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
+import { lerValvulaPreco } from './valvulaPreco';
 
 /* -------------------------------------------------------------------------- */
 /*  Fixtures — invented ids only. Never a real partner, shop, item or seller.  */
@@ -858,6 +859,9 @@ describe('⚠️ paridade: o ensaio e o envio REAL respondem as MESMAS linhas', 
       contexto: m.contexto,
       contaNome: 'Loja teste',
       lerFamilias: (_db, a) => m.lerFamilias(a.anchorIds),
+      // The live push WRITES here (the parity is with a real send); the change
+      // cap is left to the env default, the same one the rehearsal read.
+      valvula: lerValvulaPreco('on', '*'),
     });
 
     expect(linhasDoEnsaio(ensaio)).toEqual(linhasDoEnvio(resposta));

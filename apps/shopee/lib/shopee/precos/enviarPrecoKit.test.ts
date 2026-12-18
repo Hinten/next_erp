@@ -75,6 +75,16 @@ import {
 } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
 import { aoVivoDeTeste } from '../kits/testing/reservaDeTeste';
+import { lerValvulaPreco } from './valvulaPreco';
+
+/**
+ * The valve and the cap of a sender test written before the production
+ * switch-on: every listing WRITES (`on`, canary `*`) and there is no change
+ * cap — the behaviour these pins were written against. The valve's own pins
+ * live in `valvulaPreco.test.ts` and `enviarPreco.valvula.test.ts`.
+ */
+const VALVULA_AO_VIVO = lerValvulaPreco('on', '*');
+const SEM_LIMITES_DE_VARIACAO = { maxAltaPct: null, maxQuedaPct: null } as const;
 
 /* -------------------------------------------------------------------------- */
 /*  Fixture ids — the kit ROLES (s19-ctx), never a real partner, shop or item.  */
@@ -1075,6 +1085,8 @@ describe('RT4 — a criação REAL → o preço do passo 13 → a releitura', ()
       nowMs: AGORA + 60_000,
       baixarPreco: false,
       lerBase: criarLeitorDeBaseEmLote(loja.client, [KIT]),
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     });
 
     // EXACTLY the changed model, its live option, its live recipe — no other key.
@@ -1129,6 +1141,8 @@ describe('RT4 — a criação REAL → o preço do passo 13 → a releitura', ()
       nowMs: AGORA + 60_000,
       baixarPreco: false,
       lerBase: criarLeitorDeBaseEmLote(loja.client, [KIT]),
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     });
 
     expect(loja.corposDoKit).toHaveLength(1);
@@ -1214,6 +1228,8 @@ async function enviarTodos(
       nowMs: AGORA + 60_000,
       baixarPreco: false,
       lerBase,
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     });
     resultados.push([planejado.itemId, r] as const);
   }
