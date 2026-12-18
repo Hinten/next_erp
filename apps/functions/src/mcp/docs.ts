@@ -147,6 +147,19 @@ const perTool: Record<string, string> = {
     'video (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB).',
   'enviar_arquivo:nome': 'Nome exibido do arquivo. Padrão: o nome original.',
   'obter_foto:uploadId': 'ID do envio privado da foto.',
+  'propor_produto:fotos':
+    'Fotos do produto novo, na ordem de exibição. Envie antes com enviar_foto. Aplicadas junto com o produto.',
+  'propor_produto:fotos[].uploadId': 'ID do envio privado da foto, de enviar_foto.',
+  'propor_produto:fotos[].variacao':
+    'Opção de variação desta foto, uma das enviadas em variacoes. Omita para todas as variações.',
+  'propor_produto:fotos[].variacao.grupoId': 'ID do grupo da opção, como em variacoes.',
+  'propor_produto:fotos[].variacao.varianteId': 'ID da opção dentro do grupo, como em variacoes.',
+  'propor_produto:videos':
+    'Vídeos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo video).',
+  'propor_produto:videos[].uploadId': 'ID do envio privado do vídeo, de enviar_arquivo.',
+  'propor_produto:anexos':
+    'Anexos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo anexo).',
+  'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de enviar_arquivo.',
 };
 
 const object = (v: unknown): v is Record<string, unknown> =>
@@ -209,9 +222,11 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 - Envie somente os campos que mudam.
 
 ## Fotos, vídeos e anexos
-- Fotos: enviar_foto prepara a imagem; organizar_fotos adiciona, remove e ordena. Cada foto pode valer para todas as variações ou para uma opção (variantePath).
-- Vídeos e anexos: enviar_arquivo prepara; organizar_midia adiciona, remove e ordena. Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.
-- Os arquivos ficam privados até a aprovação.
+- Produto novo: envie primeiro cada foto com enviar_foto e cada vídeo ou anexo com enviar_arquivo. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
+- Em propor_produto, a ordem de fotos é a ordem de exibição. Para uma foto de uma opção, informe em variacao uma das opções enviadas em variacoes.
+- Produto existente: organizar_fotos adiciona, remove e ordena fotos; cada foto vale para todas as variações ou para uma opção (variantePath). organizar_midia faz o mesmo com vídeos e anexos.
+- Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.
+- Os arquivos ficam privados até a aprovação. Os envios expiram em 7 dias: a proposta precisa ser aprovada antes disso.
 
 ## Publicação
 - publicado controla só a visibilidade no ERP. Não publica, pausa nem altera anúncios nos canais.

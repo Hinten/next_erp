@@ -297,6 +297,14 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });
+  it('tells the agent to send a new product with its media in one proposal', () => {
+    expect(GUIA_CADASTRO).toMatch(/um único propor_produto com tudo/);
+    expect(GUIA_CADASTRO).toMatch(/expiram em 7 dias/);
+    const propor = descriptors(user).find((t) => t.name === 'propor_produto');
+    expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(['fotos', 'videos', 'anexos']),
+    );
+  });
   it('identifies media by content, not by the declared type', () => {
     const ftyp = (...brands: string[]) => {
       const box = Buffer.from('....ftyp' + brands[0] + '0000' + brands.slice(1).join(''));

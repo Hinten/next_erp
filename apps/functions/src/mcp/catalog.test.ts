@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
-import { INTEGRACAO_TIPO } from '@delfrance/schemas';
+import {
+  INTEGRACAO_TIPO,
+  productAnexoPath,
+  productArquivoId,
+  productOriginalPath,
+  productVideoPath,
+} from '@delfrance/schemas';
 import { catalogTools } from './catalog';
 import { createAdminProdutoPort } from './catalogPort';
 import { readFamily } from './catalogBase';
@@ -315,6 +321,166 @@ describe('cadastros aguardam revisão', () => {
     await expect(
       run('propor_alteracao_produto', { produtoId: 'p', alteracoes: { nome: 'Novo' } }),
     ).rejects.toThrow(/incompleta/);
+  });
+});
+
+describe('mídia do produto novo', () => {
+  // Synthetic staged uploads: hashes and metadata only, no real files.
+  const foto = '0b7a3c4e-5d6f-4a1b-8c2d-3e4f5a6b7c8d';
+  const foto2 = '1c8b4d5f-6e7a-4b2c-9d3e-4f5a6b7c8d9e';
+  const pdf = '2d9c5e6a-7f8b-4c3d-8e4f-5a6b7c8d9e0f';
+  const clip = '3e0d6f7b-8a9c-4d4e-9f5a-6b7c8d9e0f1a';
+  const hash = (c: string) => c.repeat(128);
+  const live = { uid: 'agente', expiresAt: Date.now() + 86400000 };
+  const uploads = {
+    ['mcpUploads/' + foto]: { ...live, hash: hash('a'), count: 1 },
+    ['mcpUploads/' + foto2]: { ...live, hash: hash('b'), count: 1 },
+    ['mcpUploads/' + pdf]: {
+      ...live,
+      kind: 'media',
+      tipo: 'anexo',
+      hash: hash('c'),
+      size: 10,
+      contentType: 'application/pdf',
+      ext: 'pdf',
+      nome: 'ficha.pdf',
+    },
+    ['mcpUploads/' + clip]: {
+      ...live,
+      kind: 'media',
+      tipo: 'video',
+      hash: hash('d'),
+      size: 20,
+      contentType: 'video/mp4',
+      ext: 'mp4',
+      nome: 'giro.mp4',
+    },
+  };
+  const anchor = (path: string) => ({
+    filepath: path.slice(0, path.lastIndexOf('/')),
+    filename: path.slice(path.lastIndexOf('/') + 1),
+    url: 'https://storage.test/' + path,
+  });
+  // What the approval's promotion leaves behind before the final transaction.
+  const promoted = {
+    ['arquivos/' + productArquivoId('draft', hash('a'))]: anchor(
+      productOriginalPath('draft', hash('a'), 'jpg'),
+    ),
+    ['arquivos/' + productArquivoId('draft', hash('c'))]: anchor(
+      productAnexoPath('draft', hash('c'), 'pdf'),
+    ),
+    ['arquivos/' + productArquivoId('draft', hash('d'))]: anchor(
+      productVideoPath('draft', hash('d'), 'mp4'),
+    ),
+  };
+  function media(seed: Record<string, Row> = {}) {
+    const harness = setup({ ...uploads, ...seed });
+    Object.assign(harness.ctx, { uid: 'agente', applying: false });
+    return harness;
+  }
+  const all = {
+    ...identity,
+    fotos: [{ uploadId: foto }],
+    videos: [{ uploadId: clip }],
+    anexos: [{ uploadId: pdf }],
+  };
+
+  it('mostra fotos, vídeos e anexos na prévia e grava tudo só no pai, depois da promoção', async () => {
+    const { run, writes, ctx, seed } = media();
+    const draft = await run('propor_produto', all);
+    const ref = 'documents/arquivos/' + productArquivoId('draft', hash('a'));
+    expect(draft.preview).toMatchObject({
+      fotos: {
+        before: [],
+        removidas: [],
+        after: [{ arquivoOuterRef: ref, variantePath: null }],
+        fotosNovas: [{ uploadId: foto, arquivoOuterRef: ref, variantePath: null }],
+      },
+      videos: [{ uploadId: clip, nome: 'giro.mp4', tipo: 'video/mp4' }],
+      anexos: [{ uploadId: pdf, nome: 'ficha.pdf', tipo: 'application/pdf' }],
+    });
+    expect(draft.warnings).toEqual([expect.stringMatching(/aba Vídeos/)]);
+    ctx.applying = true;
+    // Approval refuses to attach before the promotion landed the bytes.
+    await expect(run('propor_produto', all)).rejects.toThrow(/envio incompleto/);
+    Object.assign(seed, promoted);
+    const approved = await run('propor_produto', all);
+    expect(approved.preview).toEqual(draft.preview);
+    approved.apply!();
+    expect(writes['produtos/draft']).toMatchObject({
+      fotos: [{ arquivoOuterRef: ref, variantePath: null }],
+      fotosArquivosIds: expect.arrayContaining([productArquivoId('draft', hash('a'))]),
+      videos: [{ nomeArquivo: 'giro.mp4', dataCadastro: 1, usarMercadoLivre: false }],
+      anexos: [{ arquivoOuterRef: 'documents/arquivos/' + productArquivoId('draft', hash('c')) }],
+    });
+    expect(writes['produtos/draft-un']?.fotos ?? []).toEqual([]);
+    expect(writes['produtos/draft-un']?.anexos ?? []).toEqual([]);
+  });
+
+  it('liga a foto a uma opção enviada em variacoes e recusa opção de fora', async () => {
+    const { run } = media(group);
+    const result = await run('propor_produto', {
+      ...identity,
+      variacoes,
+      fotos: [{ uploadId: foto }, { uploadId: foto2, variacao: { grupoId: 'g', varianteId: 'm' } }],
+    });
+    expect(result.preview.fotos).toMatchObject({
+      after: [
+        { variantePath: null, grupoDeVariacoesOuterRef: null },
+        {
+          variantePath: 'documents/grupoDeVariacoes/g/variacoes/m',
+          grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/g',
+        },
+      ],
+    });
+    const outside = { uploadId: foto, variacao: { grupoId: 'g', varianteId: 'x' } };
+    await expect(
+      run('propor_produto', { ...identity, variacoes, fotos: [outside] }),
+    ).rejects.toThrow(/variacoes desta proposta/);
+    await expect(
+      run('propor_produto', { ...identity, fotos: [{ ...outside, variacao: variacoes[0] }] }),
+    ).rejects.toThrow(/variacoes desta proposta/);
+  });
+
+  it('recusa envio ausente, alheio, expirado, do tipo errado ou repetido', async () => {
+    const missing = '4f1e7a8c-9b0d-4e5f-8a6b-7c8d9e0f1a2b';
+    const cases: [Row, RegExp][] = [
+      [{ fotos: [{ uploadId: missing }] }, /expirada/],
+      [{ fotos: [{ uploadId: pdf }] }, /organizar_midia/],
+      [{ anexos: [{ uploadId: foto }] }, /não é um anexo/],
+      [{ videos: [{ uploadId: pdf }] }, /não é um vídeo/],
+      [{ fotos: [{ uploadId: foto }, { uploadId: foto }] }, /repetida/],
+      [{ anexos: [{ uploadId: pdf }, { uploadId: pdf }] }, /repetido/],
+    ];
+    for (const [extra, error] of cases)
+      await expect(media().run('propor_produto', { ...identity, ...extra })).rejects.toThrow(error);
+    for (const change of [{ uid: 'outro' }, { expiresAt: 1 }]) {
+      const { run } = media({
+        ['mcpUploads/' + foto]: { ...uploads['mcpUploads/' + foto], ...change },
+      });
+      await expect(
+        run('propor_produto', { ...identity, fotos: [{ uploadId: foto }] }),
+      ).rejects.toThrow(/expirada/);
+    }
+    // An arquivo at the same content address under another owner is never attached.
+    const { run } = media({
+      ['arquivos/' + productArquivoId('draft', hash('a'))]: anchor(
+        'produtos/outro/originals/x.jpg',
+      ),
+    });
+    await expect(
+      run('propor_produto', { ...identity, fotos: [{ uploadId: foto }] }),
+    ).rejects.toThrow(/outro cadastro/);
+  });
+
+  it('exige acesso a arquivos só quando a proposta traz mídia', async () => {
+    const { run, ctx } = media();
+    ctx.bits = PERM.produto.read | PERM.produto.write;
+    await expect(
+      run('propor_produto', { ...identity, anexos: [{ uploadId: pdf }] }),
+    ).rejects.toThrow(/acesso de escrita a arquivos/);
+    const plain = await run('propor_produto', identity);
+    expect(plain.preview).not.toHaveProperty('fotos');
   });
 });
 

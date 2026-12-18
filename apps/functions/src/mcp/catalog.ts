@@ -41,6 +41,7 @@ import {
   recipePlan,
   validateStoredRecipes,
 } from './catalogKit';
+import { newProductMedia, planNewProductMedia } from './catalogMedia';
 import { initialPrices, proporPrecos, simularPrecos } from './catalogPrices';
 import { buscarProdutos, obterProduto, opcoesCatalogo } from './catalogSearch';
 import {
@@ -145,16 +146,17 @@ const newInput = fields.required({ nome: true, sku: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
+  ...newProductMedia,
 });
 const CONFIRM_PUBLICADO =
   'Confirmo a publicação ou despublicação do produto no ERP. Anúncios nos canais não mudam.';
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (enviar_foto, enviar_arquivo) em fotos, videos e anexos: são aplicados junto com o produto. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
-  async (ctx, { componentes, variacoes, listasDePrecoIds, ...values }) => {
+  async (ctx, { componentes, variacoes, listasDePrecoIds, fotos, videos, anexos, ...values }) => {
     const id = ctx.id;
     const ref = productRef(ctx, id);
     const singleton = await readExtra(ctx, id);
@@ -220,10 +222,13 @@ const proporProduto = catalogTool(
         { id: childId, sku: after.sku },
       ]);
     }
+    // Media lives on the parent only, as the product screen stores a family's gallery.
+    const media = await planNewProductMedia(ctx, id, parent, { fotos, videos, anexos });
+    if (media) warnings.push(...media.warnings);
     const details = extraData ? produtoExtraDataCollection.parse(extraData) : null;
     const complement = createAdminProdutoPort(ctx, { kind: 'extra', id });
     if (details) await saveProdutoExtraData(complement, id, details);
-    produtoPageSchema.parse({ ...parent, id, extraData: details });
+    produtoPageSchema.parse({ ...parent, ...media?.fields, id, extraData: details });
     return {
       preview: {
         produtoId: id,
@@ -234,6 +239,7 @@ const proporProduto = catalogTool(
         variacoes: children.map(previewChild),
         componentes: componentInfo(dependencies),
         precosIniciais: prices.detalhes,
+        ...media?.preview,
       },
       confirmations: [
         ...(parent.custo ? ['Conferi o custo do produto e os preços iniciais apresentados.'] : []),
@@ -245,7 +251,12 @@ const proporProduto = catalogTool(
         const now = Date.now();
         ctx.tx.create(
           ref,
-          produtoCollection.parse({ ...parent, timestamp: now, ultimaModificacao: now }),
+          produtoCollection.parse({
+            ...parent,
+            ...media?.fields,
+            timestamp: now,
+            ultimaModificacao: now,
+          }),
         );
         applyChildren(ctx, children, now);
         if (details) complement.apply();

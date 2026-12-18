@@ -173,6 +173,19 @@ existing migration queue and preserve the receipts.
   channels for each video on the Vídeos tab: the MCP cannot measure format or
   duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
   request, so larger files must come through the ChatGPT `file` parameter.
+- For a new product, stage two photos, a PDF and an MP4 first, then file ONE
+  `propor_produto` with `variacoes`, `fotos` (one tied to an option through
+  `variacao`), `videos` and `anexos`. The review shows the private thumbnails
+  in the proposed order and lists the video and attachment by name. Nothing
+  reaches `produtos/<id>/…` before approval. Approve once: the product is
+  created with the gallery on the parent, the option's photo carries its
+  `variantePath`, and the Vídeos and Anexos tabs list the files. A photo for
+  an option outside `variacoes`, another user's upload, an expired one, or a
+  video sent in `fotos` is refused at proposal time. An approval refused
+  before the copy (for example a SKU taken meanwhile) copies nothing. If the
+  copy itself is interrupted, retry after three minutes: files already copied
+  are skipped, and copied files of a product that was never created are
+  removed by the unreferenced arquivo sweep after its grace window.
 - Edit a family's variations with `propor_alteracao_variacoes`: rename one,
   change a SKU to one already in use (refused), and reorder with the full list
   of variation IDs. A product without variations is edited on the parent.
