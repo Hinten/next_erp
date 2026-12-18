@@ -9,14 +9,18 @@ import { coerceToMicros, nowMicros } from '@delfrance/core/datetime';
 import { centavosDeReais } from '@delfrance/core/money';
 import { canalDecideOEstado, isAlreadyExists } from '@delfrance/data/admin';
 import {
+  incidenteCollection,
   linkPgtoMercadoPagoCollection,
   nfev4Collection,
   pagamentoCollection,
   pedidoCollection,
 } from '@delfrance/data/admin/collections';
 import {
+  ESTADO_PEDIDO,
   MOTIVO_RECUSA_LINK,
+  ORIGEM_INCIDENTE,
   STATUS_LINK_PAGAMENTO,
+  TIPO_INCIDENTE,
   estadoAoGerarLinkPagamento,
   estadoPedidoSchema,
   type EstadoPedido,
@@ -27,12 +31,19 @@ import {
 } from '@delfrance/schemas';
 
 import { avaliarElegibilidade, nfeMaisRecenteTravaPagamentos } from './elegibilidade';
+import {
+  MOTIVO_MANTER_LINK_EXPIRADO,
+  decidirLiberacaoPorLinksExpirados,
+  type MotivoManterLinkExpirado,
+} from './expiracao';
 import { lerLink } from './leitura';
 
 /*
  * The ONLY place that writes the `pedidos/{id}/linkPgtoMercadoPago` documents of a
- * Mercado Pago payment link (#367) — and, with them, the one pedido `estado` flip
- * the feature makes. Both writes are decisions about money, so each is taken
+ * Mercado Pago payment link (#367) — and, with them, the two pedido `estado` flips
+ * the feature makes: `iniciado → aguardandoConfirmacaoDePagamento` on the first
+ * link, and `→ pagamentoNaoRealizado` once every link lapsed unpaid
+ * ({@link liberarPedidoComLinksExpirados}). Both writes are decisions about money, so each is taken
  * against THIS transaction's own reads and never against a value captured before
  * an `await` (root CLAUDE.md rule 7).
  *
@@ -344,5 +355,111 @@ export async function marcarLinkTerminal(
     if (lerLink(snap.data()).status !== STATUS_LINK_PAGAMENTO.aberto) return 'ja-terminal';
     tx.update(ref, patch);
     return 'marcado';
+  });
+}
+
+/** What {@link liberarPedidoComLinksExpirados} did, for the caller's log line. */
+export type ResultadoLiberacao =
+  /** Moved to `pagamentoNaoRealizado` — or, in `simulacao`, WOULD have been. */
+  | { kind: 'liberado'; simulacao: boolean }
+  /** A link can still be paid; nothing written. */
+  | { kind: 'aguardar'; ateMs: number }
+  | { kind: 'manter'; motivo: MotivoManterLinkExpirado }
+  | { kind: 'pedidoInexistente' };
+
+/**
+ * Release a pedido whose payment links all lapsed unpaid: `aguardandoConfirmacaoDePagamento`
+ * → `pagamentoNaoRealizado`, which drops its stock reservation
+ * (`onPedidoEstoqueSync` acts on the estado write alone). Called by the scheduled
+ * check each link batch enqueues and by the daily backstop sweep.
+ *
+ * Class A: EVERY input is read inside this callback — the pedido, the whole link
+ * and pagamento subcollections, the integração (`canalDecideOEstado`, fails CLOSED
+ * for a marketplace) and the whole nfev4 subcollection — and decided by the pure
+ * {@link decidirLiberacaoPorLinksExpirados}. Nothing computed outside reaches the
+ * write, so a payment that lands between a caller's pre-filter and the commit
+ * either aborts this attempt (it wrote the pagamento we read) or is seen by the
+ * retry and keeps the sale.
+ *
+ * Writes, only on `liberar` and only when `modo` is `ativo`:
+ *  - the pedido: `estado` + `ultimaModificacao = max(stored, now)` and nothing else,
+ *    for the same reason as the creation flip above (any other field would read as
+ *    a concurrent edit on the operator's next save);
+ *  - an `incidente` naming why, in the SAME transaction — the history row the
+ *    `onPedidoChanged` trigger appends carries a null actor for every Admin-SDK
+ *    writer, so the estado alone cannot say who moved it (the
+ *    `pedidoTravadoSweep` pattern). Origem `outros`, tipo `outros`: a
+ *    non-marketplace origem never blocks despacho, NF-e or finalizar
+ *    (`classificarIncidenteBloqueante`).
+ *
+ * `simulacao` runs every read and the whole decision and skips only the writes, so
+ * a rehearsal reports exactly what `ativo` would do.
+ */
+export async function liberarPedidoComLinksExpirados(
+  db: Firestore,
+  i: { pedidoId: string; agoraMs: number; modo: 'simulacao' | 'ativo' },
+): Promise<ResultadoLiberacao> {
+  return db.runTransaction<ResultadoLiberacao>(async (tx) => {
+    const pedidoRef = pedidoCollection.docRef(db, {}, i.pedidoId);
+    const pedidoSnap = await tx.get(pedidoRef);
+    if (!pedidoSnap.exists) return { kind: 'pedidoInexistente' };
+
+    // An estado we cannot read is one we cannot say is waiting on a link.
+    const estado = estadoPedidoSchema.safeParse(pedidoSnap.get('estado'));
+    if (!estado.success) return { kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.estado };
+    // Cheap exits before the subcollection reads: the common "already moved" case.
+    if (estado.data !== ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento) {
+      return { kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.estado };
+    }
+
+    const linksSnap = await tx.get(linkPgtoMercadoPagoCollection.ref(db, { pedidoId: i.pedidoId }));
+    if (linksSnap.docs.length === 0)
+      return { kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.semLinks };
+    const pagamentosSnap = await tx.get(pagamentoCollection.ref(db, { pedidoId: i.pedidoId }));
+    const canalMarketplace = await canalDecideOEstado(tx, db, pedidoSnap);
+    const nfesSnap = await tx.get(nfev4Collection.ref(db, { pedidoId: i.pedidoId }));
+
+    const ehSaida: unknown = pedidoSnap.get('ehSaida');
+    const decisao = decidirLiberacaoPorLinksExpirados({
+      estado: estado.data,
+      pedido: {
+        ehSaida: typeof ehSaida === 'boolean' ? ehSaida : null,
+        valorCobrado: pedidoSnap.get('valorCobrado'),
+        itensDevolvidos: pedidoSnap.get('itensDevolvidos'),
+      },
+      links: linksSnap.docs.map(comoLinha),
+      pagamentos: pagamentosSnap.docs.map(comoLinha),
+      canalMarketplace,
+      pagamentosTravadosPorNFe: nfeMaisRecenteTravaPagamentos(
+        nfesSnap.docs.map(comoLinha),
+        estado.data,
+      ),
+      agoraMs: i.agoraMs,
+    });
+    if (decisao.kind !== 'liberar') return decisao;
+    if (i.modo === 'simulacao') return { kind: 'liberado', simulacao: true };
+
+    const agoraUs = nowMicros();
+    tx.update(pedidoRef, {
+      estado: ESTADO_PEDIDO.pagamentoNaoRealizado,
+      ultimaModificacao: Math.max(
+        coerceToMicros(pedidoSnap.get('ultimaModificacao')) ?? 0,
+        agoraUs,
+      ),
+    });
+    const ctx = { pedidoId: i.pedidoId };
+    tx.set(
+      incidenteCollection.docRef(db, ctx, incidenteCollection.newDocId(db, ctx)),
+      incidenteCollection.parse({
+        origem: ORIGEM_INCIDENTE.outros,
+        tipo: TIPO_INCIDENTE.outros,
+        motivoDoIncidente:
+          'Pedido movido automaticamente para "Pagamento não realizado": todos os links de ' +
+          'pagamento do Mercado Pago expiraram sem pagamento. A reserva de estoque foi devolvida.',
+        timestamp: agoraUs,
+        ultimaModificacao: agoraUs,
+      }) as DocumentData,
+    );
+    return { kind: 'liberado', simulacao: false };
   });
 }

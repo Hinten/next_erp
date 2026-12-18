@@ -134,6 +134,18 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   7. Legacy link docs (no `modo`/`status`, ms dates, possibly no preference id) stay
      readable: `sincronizar` derives their conta by `parseRef`, `cancelar` answers 409
      `preferenciaInacessivel` (cancel it in the Mercado Pago panel).
+  8. **Expiry releases the stock** (owner decision, 2026-12-17): `criar` schedules ONE
+     task per batch (`linkExpiradoTasks.ts`, queue `verificarLinkPagamentoExpirado`,
+     named `linkexp-<pedido>-<grupoId>`) for 5 min after the batch's deadline, and the
+     daily `sweepMercadoPagoLinksExpirados` covers the rest (legacy links included).
+     Both run `liberarPedidoComLinksExpirados` (the THIRD `linkStore` transaction):
+     `aguardandoConfirmacaoDePagamento → pagamentoNaoRealizado` + an `incidente`, only
+     when no link can still be paid (a `concluido`/`cancelado` link counts as lapsed),
+     nothing is paid — devolução credit included — or in flight, the channel is not a
+     marketplace and no NF-e locks the pagamentos (`expiracao.ts`, pure). Valve
+     `MERCADO_PAGO_LINK_EXPIRADO_MODO` (functions env; `desligado` default |
+     `simulacao` | `ativo`); the enqueue never reads it, and a failed enqueue is logged,
+     never a failed create. Runbook: `functions/DEPLOY.md` § _Expired payment links_.
 - `scripts/probe-link-pagamento.ts` — **#367**: the live probe (P1–P10 of the plan).
   ⚠️ **Agents never run it**: it needs a connected seller and real R$ 1,00 payments made
   by hand (test-credential payments send no notifications, and the pipeline drops
