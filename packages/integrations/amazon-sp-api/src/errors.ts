@@ -195,7 +195,8 @@ export type MotivoConfigAmazon =
   | 'oferta'
   | 'tipo-produto'
   | 'feed'
-  | 'definicao';
+  | 'definicao'
+  | 'notificacao';
 
 /**
  * OUR input was unusable, and **no request was made**.
@@ -251,14 +252,18 @@ export type MotivoConfigAmazon =
  *   cannot be ONE path segment (or is empty).
  * - `'definicao'` — a definitions helper (`definicoes.ts`) was handed an empty or
  *   blank search text, or an empty or blank `sellerId`.
+ * - `'notificacao'` — a Notifications helper (`notificacoes.ts`) was handed an SQS
+ *   ARN outside `ARN_FILA_SQS_AMAZON_REGEX`, a destination name or id outside its
+ *   grammar, or a notification type outside `TIPO_NOTIFICACAO_AMAZON`.
  *
  * `'application-id'` and `'state'` are raised by `montarUrlConsentimento`
  * (`consentimento.ts`), which builds a URL and sends nothing; `'pedido'` by a
  * Delivery or Easy Ship helper (`entrega.ts`, `easyShip.ts`), `'md5'` and
  * `'base64'` by the Delivery upload, and `'sku'`, `'quantidade'`, `'oferta'`,
- * `'tipo-produto'`, `'feed'` and `'definicao'` by the listings, feeds and
- * definitions helpers (`listings.ts`, `feeds.ts`, `definicoes.ts`), before the
- * credential is read: "no request was made" holds trivially there.
+ * `'tipo-produto'`, `'feed'`, `'definicao'` and `'notificacao'` by the listings,
+ * feeds, definitions and Notifications helpers (`listings.ts`, `feeds.ts`,
+ * `definicoes.ts`, `notificacoes.ts`), before the credential is read: "no
+ * request was made" holds trivially there.
  *
  * ⚠️ The message never echoes the offending value: a rejected token is still a
  * token, a rejected `ref` may contain one, a rejected path may carry a query, and
@@ -321,6 +326,8 @@ function mensagemDeConfig(motivo: MotivoConfigAmazon, operacao: string): string 
       return `${prefixo} o documento do feed passa de um limite (mensagens, bytes, SKU repetido ou vazio, mensagem sem patches, tipo de produto fora do formato, relatório sem dado conhecido, sellerId vazio), ou o id do feed ou do documento está fora do formato aceito. ${nada}`;
     case 'definicao':
       return `${prefixo} o texto da busca de tipos de produto ou o sellerId da definição está vazio. ${nada}`;
+    case 'notificacao':
+      return `${prefixo} o ARN da fila SQS, o nome ou o id do destino, ou o tipo de notificação está fora do formato aceito. ${nada}`;
   }
 }
 

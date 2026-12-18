@@ -114,6 +114,24 @@ describe('the constants', () => {
     // Sellers (self-authorization).
     expect(barril.OPERACAO_PARTICIPACOES).toBe('getMarketplaceParticipations');
     expect(barril.CAMINHO_PARTICIPACOES).toBe('/sellers/v1/marketplaceParticipations');
+    // Notifications (W5) and the grantless exchange they need.
+    expect(barril.ESCOPO_NOTIFICACOES_LWA).toBe('sellingpartnerapi::notifications');
+    expect(barril.TIPO_NOTIFICACAO_AMAZON).toEqual({
+      pedido: 'ORDER_CHANGE',
+      resultadoFeed: 'FEED_PROCESSING_FINISHED',
+    });
+    expect(barril.VERSAO_PAYLOAD_NOTIFICACAO_AMAZON).toEqual({
+      ORDER_CHANGE: '1.0',
+      FEED_PROCESSING_FINISHED: '2020-09-04',
+    });
+    expect(barril.CAMINHO_DESTINOS).toBe('/notifications/v1/destinations');
+    expect(barril.CAMINHO_ASSINATURAS).toBe('/notifications/v1/subscriptions');
+    expect([
+      barril.OPERACAO_LER_DESTINOS,
+      barril.OPERACAO_CRIAR_DESTINO,
+      barril.OPERACAO_LER_ASSINATURA,
+      barril.OPERACAO_CRIAR_ASSINATURA,
+    ]).toEqual(['getDestinations', 'createDestination', 'getSubscription', 'createSubscription']);
   });
 });
 
@@ -164,6 +182,14 @@ describe('the barrel', () => {
       'ehTransitoriaDocumentoDefinicao',
       'lerParticipacoesAmazon',
       'participaDoMarketplaceBr',
+      'trocarCredenciaisCliente',
+      'ehTipoNotificacaoAmazon',
+      'arnFilaSqsAmazonValido',
+      'listarDestinosAmazon',
+      'destinosDaFilaAmazon',
+      'criarDestinoSqsAmazon',
+      'lerAssinaturaAmazon',
+      'criarAssinaturaAmazon',
     ] as const) {
       expect(typeof barril[nome], nome).toBe('function');
     }

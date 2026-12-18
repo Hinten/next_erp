@@ -14,6 +14,7 @@
     "sanitizar": "tsx scripts/sanitizar.ts",
     "pedidos:a-despachar": "dotenv -e ../../.env.local -- tsx scripts/pedidos-a-despachar.ts",
     "conta:autorizacao-manual": "dotenv -e ../../.env.local -- tsx scripts/conta-autorizacao-manual.ts",
+    "notificacoes:assinar": "dotenv -e ../../.env.local -- tsx scripts/notificacoes-assinar.ts",
     "vinculos:reparar-asin": "dotenv -e ../../.env.local -- tsx scripts/vinculos-reparar-asin.ts",
     "clean": "rm -rf .next .turbo dist coverage"
   },
