@@ -12,8 +12,9 @@
  *     back to `off` waits; nothing is deleted).
  *  2. ONE raw pedido read by id. Absent ⇒ `pedido-inexistente`; not an imported
  *     Loja Integrada order of THIS conta and numero ⇒ `pedido-nao-li` (both drop).
- *  3. Freshness: an event the pedido no longer describes ⇒ `superado`, with ONE
- *     INFO line (the window's census reads it).
+ *  3. Freshness: an event the pedido no longer describes, or one more than
+ *     `JANELA_RASTREIO_LI_DIAS` after the order's creation (`pedido-antigo`) ⇒
+ *     `superado`, with ONE INFO line (the window's census reads it).
  *  4. The target decision (`decidirAlvo`): `on`, or a dry-run reason.
  *  5. The write context (the read switch FIRST, then the conta and credential);
  *     its refusals defer, a conta gone drops.
@@ -187,6 +188,7 @@ import {
   conferirHistoricoLi,
   decidirSequenciaRastreioLi,
   decidirSituacaoRastreioLi,
+  eventoForaDaJanelaLi,
   eventoSuperadoLi,
 } from './planoRastreio';
 
@@ -533,8 +535,11 @@ export async function processarRastreioLi(
     return { kind: 'pedido-nao-li' };
   }
 
-  // 3. Freshness.
-  const superado = eventoSuperadoLi(evento.estado, pedido.estadoFrete);
+  // 3. Freshness: the pedido still describes the event, and the event is not
+  // housekeeping on an old order.
+  const superado =
+    eventoSuperadoLi(evento.estado, pedido.estadoFrete) ??
+    eventoForaDaJanelaLi(evento.eventoEmMs, pedido.timestamp);
   if (superado !== null) {
     registrarEventoLi(
       'superado',

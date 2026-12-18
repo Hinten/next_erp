@@ -314,6 +314,56 @@ describe('the identity proof, before any Loja Integrada work', () => {
       campos: { estadoEvento: 'postado', estadoAtual: 'aguardandoPostagem' },
     });
   });
+
+  /** The order's creation, stored as the importer writes it (µs), `dias` before the event. */
+  const criadoDiasAntes = (dias: number) => (EVENTO_MS - dias * 24 * 60 * 60 * 1000) * 1000;
+
+  it('an order created more than 90 days before the event ⇒ superado/pedido-antigo, ONE INFO line, zero calls, no aviso', async () => {
+    const c = cenario();
+    seedPedidoLi(
+      c.db,
+      PEDIDO_ID,
+      ID,
+      { estado: ESTADO_FRETE.postado, codRastreio: CODIGO },
+      { timestamp: criadoDiasAntes(91) },
+    );
+    expect(await c.rodar()).toEqual({ kind: 'superado', motivo: 'pedido-antigo' });
+    expect(c.p.requisicoes).toEqual([]);
+    expect(c.aviso()).toBeUndefined();
+    const superado = doEvento(c.linhas, 'superado');
+    expect(superado).toHaveLength(1);
+    expect(superado[0]).toMatchObject({
+      severidade: 'INFO',
+      campos: { motivo: 'pedido-antigo', estadoEvento: 'postado', estadoAtual: 'postado' },
+    });
+  });
+
+  it('under dry-run too: an old order is dropped as superado, never deferred for a later `on`', async () => {
+    const c = cenario({ ambiente: ambiente(MODO_LI.dryRun) });
+    seedPedidoLi(
+      c.db,
+      PEDIDO_ID,
+      ID,
+      { estado: ESTADO_FRETE.postado, codRastreio: CODIGO },
+      { timestamp: criadoDiasAntes(400) },
+    );
+    expect(await c.rodar()).toEqual({ kind: 'superado', motivo: 'pedido-antigo' });
+    expect(c.p.requisicoes).toEqual([]);
+    expect(doEvento(c.linhas, 'diff')).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: an order created 89 days before the event is still written back', async () => {
+    const c = cenario();
+    seedPedidoLi(
+      c.db,
+      PEDIDO_ID,
+      ID,
+      { estado: ESTADO_FRETE.postado, codRastreio: CODIGO },
+      { timestamp: criadoDiasAntes(89) },
+    );
+    expect(await c.rodar()).toEqual({ kind: 'escrito' });
+    expect(c.p.puts().length).toBeGreaterThan(0);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
