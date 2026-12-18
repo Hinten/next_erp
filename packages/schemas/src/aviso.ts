@@ -2578,7 +2578,9 @@ export const aviso = { schema: avisoSchema, meta: avisoMeta };
  * on the same path would not help, because Firestore ORs every matching `allow`
  * — a second block WIDENS access, it cannot narrow it. So the only rule for this
  * path is the hand-written `EXTRA_MATCH_BLOCK` in `@delfrance/rules-gen`, scoped
- * to `request.auth.uid == uid`.
+ * to `request.auth.uid == uid` and checking each write against this schema's
+ * fields — no other key, `ultimaVisualizacaoUs` an int, `lidos` a list of at
+ * most {@link AVISOS_LEITURA_MAX_LIDOS} entries.
  *
  * That is the `grupoEconomico` shape exactly (schema outside `ALL_DOMAINS`, one
  * extra block, a `defineCollection` handle in `apps/web`, and an allow-list entry
@@ -2614,10 +2616,13 @@ export const avisosLeituraSchema = z
      *
      * ⚠️ That is a reset, **not a bound**: an operator who only ever marks rows
      * individually never triggers it, and the array grows by one per individual
-     * read — roughly 1.4 years to Firestore's 1 MiB document limit at 50
-     * avisos/day. Re-reading a REOPENED aviso adds a second entry for the same id;
-     * the older one never matches again and waits for the same reset. Slow, but
-     * real, and worth stating rather than implying otherwise.
+     * read. Re-reading a REOPENED aviso adds a second entry for the same id; the
+     * older one never matches again and waits for the same reset. Slow, but real,
+     * and worth stating rather than implying otherwise.
+     *
+     * The bound is the RULESET's: {@link AVISOS_LEITURA_MAX_LIDOS}. A write that
+     * would leave more entries than that is refused, so the next individual read
+     * fails until "marcar todas como lidas" resets the array.
      *
      * Deliberately not pruned client-side. Dropping ids that have left the
      * visible page would need a read-modify-write, and the write path uses
@@ -2632,6 +2637,19 @@ export const avisosLeituraSchema = z
   .passthrough();
 
 export type AvisosLeitura = z.infer<typeof avisosLeituraSchema>;
+
+/**
+ * The most `avisosLeitura.lidos` entries the generated ruleset accepts on a
+ * client write (`@delfrance/rules-gen`, the `avisosLeitura/{uid}` block).
+ *
+ * Sized so the cap, not Firestore's 1 MiB document limit, is what stops the
+ * array: a typical entry (`chaveDeAviso` output, `@`, a 16-digit µs stamp) is
+ * well under 110 bytes, so 5,000 of them stay near half a MiB. Legitimate use
+ * sits far below it — the bell lists at most 50 open avisos, and "marcar todas
+ * como lidas" empties the array. Raising it is safe; lowering it below a live
+ * document's length refuses that operator's next individual read.
+ */
+export const AVISOS_LEITURA_MAX_LIDOS = 5000;
 
 /* -------------------------------------------------------------------------- */
 /*                                Pure folds                                  */

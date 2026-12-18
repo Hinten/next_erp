@@ -23,6 +23,12 @@
  * beside this one take it; here the coordinator intersects the token's mask with
  * the actor's CURRENT authorization, and a stale `su` must not step around that).
  *
+ * ORDER. The permission check comes first (`exigirPermissao`): a caller whose mask
+ * lacks the `configuracoes` bit a callable needs is refused before the coordinator
+ * reads any state, with the same answer whether the operation it names is active,
+ * missing, finished or someone else's. It only refuses earlier — the coordinator's
+ * own checks still decide everything they decided before.
+ *
  * ERRORS. `accessCall` replaces the HTTP envelope: an `HttpsError` whose
  * `details` is always `{ status, code, operationId }`, so a client still tells
  * 401 from 403 from 409 and can follow a busy operation's id.
@@ -36,6 +42,7 @@
 import { createHash } from 'node:crypto';
 import { FirebaseAppError } from 'firebase-admin/app';
 import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
+import type { Firestore } from 'firebase-admin/firestore';
 import {
   HttpsError,
   onCall,
@@ -58,6 +65,7 @@ import {
 import { cargoCollection, usuarioCollection } from '@delfrance/data/admin/collections';
 import {
   AccessError,
+  accessOperations,
   actorCeiling,
   getAccessOperation,
   provisionAccessUser,
@@ -97,6 +105,45 @@ async function accessCaller(request: CallableRequest<unknown>): Promise<AccessCa
     }
   }
   return { uid: decoded.uid, bits };
+}
+
+/** `actorCeiling`'s own refusal, so the early answer and the authoritative one read alike. */
+function semPermissaoParaAlterar() {
+  return new AccessError(403, 'ACTOR_PERMISSION', 'Sem permissão atual para alterar acessos.');
+}
+
+/**
+ * The permission check, ordered before any state read. A caller whose verified mask
+ * lacks `bit` gets `recusa()` here, so a caller without the permission cannot tell an
+ * active operation from a missing, conflicting or finished one.
+ *
+ * It never admits anything: a caller that passes runs exactly the path it ran before,
+ * and the coordinator's checks (`actorCeiling`, inside the transaction) stay
+ * authoritative. Nor does it refuse anyone they would admit — the ceiling is the
+ * actor's current authorization ANDed with these same token bits, and every command
+ * needs `configuracoes.write` in it. No `su` here either, for the reason in the header
+ * (and `prepareClaims` mints `su` only beside the full mask).
+ *
+ * `propria` carries the one exception (ACCESS_OPERATIONS.md): an operation's own actor
+ * may read, resume and resend it whatever its current bits — self-demotion. Checking
+ * it costs one plain read of that operation, and only its `actorId` counts: a missing
+ * operation and another actor's are the same refusal. Operations are never deleted in
+ * production, so the coordinator's later read finds the same document.
+ */
+async function exigirPermissao(
+  db: Firestore,
+  caller: AccessCaller,
+  bit: bigint,
+  recusa: () => AccessError,
+  propria: string | null = null,
+): Promise<void> {
+  if ((caller.bits & bit) !== 0n) return;
+  if (propria !== null) {
+    const snap = await accessOperations.docRef(db, {}, propria).get();
+    const stored: Record<string, unknown> | undefined = snap.exists ? snap.data() : undefined;
+    if (stored?.actorId === caller.uid) return;
+  }
+  throw recusa();
 }
 
 /** The HTTP API's statuses, as callable codes. `details.status` keeps the original. */
@@ -179,18 +226,23 @@ export function lerAcessoHandler(request: CallableRequest<unknown>) {
     const { tipo, id } = lerAcessoRequestSchema.parse(request.data);
     const db = getDb();
     if (tipo === TIPO_LEITURA_ACESSO.operacao) {
-      const op = await getAccessOperation(db, id);
       // A self-demoted actor can still observe an already accepted operation.
-      if (op.actorId !== caller.uid && (caller.bits & PERM.configuracoes.read) === 0n)
-        throw new AccessError(
-          403,
-          'READ_PERMISSION',
-          'Sem permissão para consultar esta operação.',
-        );
-      return op;
+      await exigirPermissao(
+        db,
+        caller,
+        PERM.configuracoes.read,
+        () =>
+          new AccessError(403, 'READ_PERMISSION', 'Sem permissão para consultar esta operação.'),
+        id,
+      );
+      return getAccessOperation(db, id);
     }
-    if ((caller.bits & PERM.configuracoes.read) === 0n)
-      throw new AccessError(403, 'READ_PERMISSION', 'Sem permissão para consultar configurações.');
+    await exigirPermissao(
+      db,
+      caller,
+      PERM.configuracoes.read,
+      () => new AccessError(403, 'READ_PERMISSION', 'Sem permissão para consultar configurações.'),
+    );
     const cargo = tipo === TIPO_LEITURA_ACESSO.cargo;
     const snap = await (cargo ? cargoCollection : usuarioCollection).docRef(db, {}, id).get();
     if (!snap.exists) throw new AccessError(404, 'NOT_FOUND', 'Registro não encontrado.');
@@ -208,6 +260,16 @@ export function comandarAcessoHandler(request: CallableRequest<unknown>) {
     const caller = await accessCaller(request);
     const data = comandarAcessoRequestSchema.parse(request.data);
     const db = getDb();
+    // Every command needs `configuracoes.write` (`actorCeiling`). An operation's own
+    // actor may still resume it, or resend it to get it back. A refresh takes no such
+    // exception: there `actorCeiling` already runs before the coordinator, resend or not.
+    await exigirPermissao(
+      db,
+      caller,
+      PERM.configuracoes.write,
+      semPermissaoParaAlterar,
+      data.tipo === TIPO_COMANDO_ACESSO.recalcularClaims ? null : data.operationId,
+    );
     switch (data.tipo) {
       case TIPO_COMANDO_ACESSO.editar: {
         // A creation targets its own operation id (the old `POST /cargos`); every
@@ -264,6 +326,14 @@ export function criarUsuarioAcessoHandler(request: CallableRequest<unknown>) {
     const caller = await accessCaller(request);
     const { operationId, senha, ...perfil } = criarUsuarioAcessoRequestSchema.parse(request.data);
     const db = getDb();
+    // The resend that reconciles a lost answer stays open to the operation's own actor.
+    await exigirPermissao(
+      db,
+      caller,
+      PERM.configuracoes.write,
+      semPermissaoParaAlterar,
+      operationId,
+    );
     // Deterministic per (actor, operation): a lost answer is reconciled by uid.
     const uid =
       'access-' +

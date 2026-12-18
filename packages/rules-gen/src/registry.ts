@@ -1,9 +1,10 @@
 import type { z } from 'zod';
-import type { DomainSchema } from '@delfrance/schemas';
+import type { DomainSchema, avisosLeituraSchema } from '@delfrance/schemas';
 import {
   ALL_DOMAINS,
   ARQUIVOS_COLLECTION,
   AVISOS_LEITURA_COLLECTION_PATH,
+  AVISOS_LEITURA_MAX_LIDOS,
 } from '@delfrance/schemas';
 import { GRUPO_ECONOMICO_COLLECTION_PATH } from '@delfrance/core/tenant';
 import { ARQUIVO_PATH_GUARD, type WriteGuard } from './writeGuards';
@@ -35,6 +36,35 @@ export const WRITE_GUARDS: ReadonlyMap<string, WriteGuard> = new Map([
 ]);
 
 /**
+ * The rules check for each `avisosLeitura` field, given the expression that
+ * reads it. Keyed by `avisosLeituraSchema.shape`, so adding a field to the
+ * schema fails typecheck here until it has a check — and `hasOnly` is built
+ * from the same keys, so the allow-list cannot drift from the schema either.
+ *
+ * Every key is OPTIONAL in the rule because the two writers in `apps/web`
+ * (`useAvisos`) leave different documents: the first individual read is a merge
+ * of `{ lidos: arrayUnion(entry) }` onto a missing document, which creates
+ * `{ lidos: [entry] }` with no watermark; "marcar todas" overwrites with both.
+ *
+ * ⚠️ Rules cannot iterate a list, so the elements of `lidos` are not type-checked
+ * — only that it is a list and how long it is. `ultimaVisualizacaoUs` is `int`
+ * because the web SDK writes a safe-integer JS number as an integer value, and a
+ * µs epoch is well inside that range.
+ *
+ * ⚠️ The check runs on the WHOLE resulting document, so a stored key outside the
+ * schema refuses the next merge. Only an overwrite ("marcar todas") clears it.
+ * No writer has ever produced one: these are the only two writes.
+ */
+export const AVISOS_LEITURA_FIELD_CHECKS = {
+  ultimaVisualizacaoUs: (v: string) => `(${v} is int && ${v} >= 0)`,
+  lidos: (v: string) => `(${v} is list && ${v}.size() <= ${String(AVISOS_LEITURA_MAX_LIDOS)})`,
+} as const satisfies Record<keyof typeof avisosLeituraSchema.shape, (v: string) => string>;
+
+const AVISOS_LEITURA_KEYS = Object.keys(AVISOS_LEITURA_FIELD_CHECKS).sort() as Array<
+  keyof typeof AVISOS_LEITURA_FIELD_CHECKS
+>;
+
+/**
  * Hand-written match blocks for collections without a DomainSchema.
  *
  * grupoEconomico: the tenant registry. Every signed-in user reads their own
@@ -51,9 +81,10 @@ export const WRITE_GUARDS: ReadonlyMap<string, WriteGuard> = new Map([
  * this to its owner is for this block to be the ONLY rule on the path.
  *
  * ⚠️ Unlike grupoEconomico's, this block grants the client a WRITE — marking an
- * aviso read is a client action. It is scoped to the document id and nothing
- * else; there is no field-level validation here, so `avisosLeituraSchema` is the
- * only thing shaping what lands.
+ * aviso read is a client action. So beyond the owner check it validates the
+ * document the write LEAVES (`request.resource.data`, the merged result): only
+ * `avisosLeituraSchema`'s keys, each with its type, `lidos` capped at
+ * `AVISOS_LEITURA_MAX_LIDOS`. See {@link AVISOS_LEITURA_FIELD_CHECKS}.
  */
 export const EXTRA_MATCH_BLOCKS: ReadonlyArray<{ path: string; body: ReadonlyArray<string> }> = [
   {
@@ -64,7 +95,18 @@ export const EXTRA_MATCH_BLOCKS: ReadonlyArray<{ path: string; body: ReadonlyArr
   },
   {
     path: `${AVISOS_LEITURA_COLLECTION_PATH}/{uid}`,
-    body: ['allow read, write: if request.auth != null && request.auth.uid == uid;'],
+    body: [
+      'function avisosLeituraValido(d) {',
+      `  return d.keys().hasOnly([${AVISOS_LEITURA_KEYS.map((k) => `'${k}'`).join(', ')}])`,
+      ...AVISOS_LEITURA_KEYS.map(
+        (k, i, all) =>
+          `    && (!('${k}' in d) || ${AVISOS_LEITURA_FIELD_CHECKS[k](`d.${k}`)})${i === all.length - 1 ? ';' : ''}`,
+      ),
+      '}',
+      'allow read: if request.auth != null && request.auth.uid == uid;',
+      'allow create, update: if request.auth != null && request.auth.uid == uid',
+      '  && avisosLeituraValido(request.resource.data);',
+    ],
   },
 ];
 
