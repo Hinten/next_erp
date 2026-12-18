@@ -390,6 +390,148 @@ describe('buildGeneratorInput — Σ vPag ↔ vNF guard', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Troca — the returned items pay part of the nota (`coberturaDoPedido`). The
+// NF-e states that credit as a tPag 05 crédito-loja line, capped at what the
+// real payments leave unpaid (NUL-000027, 2026-12-18: Σ vPag 119.33 vs vNF
+// 239.60 → 865 until an operator registered a crédito loja by hand).
+//
+// ⚠️ Each "adds the credit" case is paired with one that must NOT: a crédito
+// loja already registered (no double count), an entrada, a credit larger than
+// the nota (no 866), a sem-pagamento nota with a partial credit (unchanged).
+// ---------------------------------------------------------------------------
+
+/** A troca saída taking back `valor` worth of goods (one returned unit). */
+function troca(valor: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    valorCobrado: 100,
+    ehSaida: true,
+    itensDevolvidos: {
+      'PED-ORIGEM': {
+        'prod-devolvido': [{ precoDeVenda: valor, descontoUnitario: 0, quantidade: 1 }],
+      },
+    },
+    ...extra,
+  };
+}
+
+const pagoPix = (valor: number) => ({ valor, forma_de_pagamento: FORMA_PAGAMENTO.pix });
+const creditoLoja = (valor: number) => ({
+  valor,
+  forma_de_pagamento: FORMA_PAGAMENTO.credito_loja,
+});
+
+/** The `<detPag>` lines as `tPag:vPag`, in wire order. */
+function detPags(pagXml: string): string[] {
+  return [...pagXml.matchAll(/<tPag>(\d+)<\/tPag><vPag>([\d.]+)<\/vPag>/g)].map(
+    (m) => `${m[1]}:${m[2]}`,
+  );
+}
+
+describe('buildGeneratorInput — troca credit in <pag>', () => {
+  it('PIX for the difference + returned goods → PIX line + tPag 05 for the credit', () => {
+    // vNF 100; returned 45.67; the customer paid the 54.33 difference.
+    const out = build(fullBundle({ pedido: troca(45.67), pagamentos: [pagoPix(54.33)] }));
+    expect(detPags(out.pagXml)).toEqual(['17:54.33', '05:45.67']);
+    expect(out.pagXml).not.toContain('<vTroco>');
+  });
+
+  it('a crédito loja already registered for the return → NO second 05 line', () => {
+    // Near-miss of the case above: the same return, already paid in crédito
+    // loja. Counting the credit again would make Σ = 145.67 → an 866.
+    const out = build(
+      fullBundle({ pedido: troca(45.67), pagamentos: [pagoPix(54.33), creditoLoja(45.67)] }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:54.33', '05:45.67']);
+  });
+
+  it('a partial crédito loja → only the rest of the credit is added', () => {
+    const out = build(
+      fullBundle({ pedido: troca(45.67), pagamentos: [pagoPix(54.33), creditoLoja(40)] }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:54.33', '05:40.00', '05:5.67']);
+  });
+
+  it('return already in crédito loja, difference UNPAID → 865, the goods are not counted twice', () => {
+    // The crédito loja IS the return. Counting the returned value again would
+    // fill the unpaid R$ 24.33 with the same goods and emit an unpaid nota.
+    const bundle = fullBundle({
+      pedido: troca(45.67),
+      pagamentos: [pagoPix(30), creditoLoja(45.67)],
+    });
+    expect(() => build(bundle)).toThrow(/75\.67.*100\.00.*865/s);
+    expect(() => build(bundle)).not.toThrow(/troca/);
+  });
+
+  it('returned goods worth MORE than the nota, no pagamento → one 05 line of vNF', () => {
+    // The rest (R$ 50) stays store credit: never a tPag 05 above vNF, never troco.
+    const out = build(fullBundle({ pedido: troca(150), pagamentos: [] }));
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+    expect(out.pagXml).not.toContain('<vTroco>');
+  });
+
+  it('even swap, no pagamento → the 90 placeholder is replaced, not joined', () => {
+    const out = build(fullBundle({ pedido: troca(100), pagamentos: [] }));
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('partial credit and NO pagamento → still the sem-pagamento nota it emits today', () => {
+    const out = build(fullBundle({ pedido: troca(30), pagamentos: [] }));
+    expect(detPags(out.pagXml)).toEqual(['90:0.00']);
+  });
+
+  it('shortfall beyond the credit → still 865, and the message names the troca credit', () => {
+    const bundle = fullBundle({ pedido: troca(30), pagamentos: [pagoPix(50)] });
+    expect(() => build(bundle)).toThrow(/80\.00.*100\.00.*865/s);
+    expect(() => build(bundle)).toThrow(/troca: R\$ 30\.00 .*ainda faltam R\$ 20\.00/);
+  });
+
+  it('an ENTRADA carrying itensDevolvidos gets no credit', () => {
+    const bundle = fullBundle({
+      pedido: troca(45.67, { ehSaida: false }),
+      pagamentos: [pagoPix(54.33)],
+    });
+    expect(() => build(bundle)).toThrow(/54\.33.*100\.00.*865/s);
+    expect(() => build(bundle)).not.toThrow(/troca/);
+  });
+
+  it('no itensDevolvidos → payments exactly as before', () => {
+    const out = build(fullBundle({ pedido: { valorCobrado: 100 }, pagamentos: [pagoPix(100)] }));
+    expect(detPags(out.pagXml)).toEqual(['17:100.00']);
+  });
+
+  it('CIF freight + one pagamento + troca → no vPag := vNF override; the credit shows', () => {
+    // vNF = 100 + 20 frete = 120; returned 45.67, PIX 74.33. Without the switch
+    // the override would raise the PIX to 120 and hide the crédito loja.
+    const out = build(
+      fullBundle({
+        pedido: troca(45.67, { valorCobrado: 120 }),
+        pagamentos: [pagoPix(74.33)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 20 } as FreteDoPedido,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:74.33', '05:45.67']);
+  });
+
+  it('CIF freight + one duplicata + troca → <cobr> keeps the duplicata value too', () => {
+    const out = build(
+      fullBundle({
+        pedido: troca(45.67, { valorCobrado: 120 }),
+        pagamentos: [
+          {
+            valor: 74.33,
+            forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario,
+            duplicata: true,
+          },
+        ],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 20 } as FreteDoPedido,
+      }),
+    );
+    expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['74.33']);
+    expect(detPags(out.pagXml)).toEqual(['15:74.33', '05:45.67']);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // <vTroco> — an over-payment is LEGAL with change, and only on a channel that
 // does not settle the payment for us. cStat 866 (YA03-20) is literally
 // "ausência de troco quando o valor dos pagamentos informados for maior que o

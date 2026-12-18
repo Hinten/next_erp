@@ -111,9 +111,11 @@ export function valorDevolvido(
  * ## Deliberate deviations from legacy (all fail SAFE — never over-count a credit)
  *
  * - **OD1 — the credit is the returned value MINUS the paying 'crédito loja'
- *   pagamentos** (`FORMA_PAGAMENTO.credito_loja`), floored at 0. To emit the
- *   troca's NF-e an operator registers a crédito-loja pagamento for the returned
- *   value (the NF-e pre-send guard checks Σ vPag against vNF); counted on top
+ *   pagamentos** (`FORMA_PAGAMENTO.credito_loja`), floored at 0. An operator may
+ *   register a crédito-loja pagamento for the returned value (before
+ *   2026-12-18 it was the only way to emit the troca's NF-e, since the pre-send
+ *   guard checks Σ vPag against vNF; the NF-e now states this credit itself);
+ *   counted on top
  *   of the credit it would cover the same returned goods twice, and the pedido
  *   would reach `pago` (and freight `despachoAutorizado`) before the difference
  *   is paid. ⚠️ The subtraction is by forma, not by link to the devolução, so it
@@ -148,9 +150,12 @@ export function valorDevolvido(
  * No marketplace importer (Mercado Livre `orderPaymentImport` / `orderImport`,
  * Shopee `pagamentoTx`) writes or reads `itensDevolvidos`, and legacy never netted
  * there; the only live legacy readers were the Mercado Pago link webhook
- * (`tasks.dart`) and the pedido form. NF-e emission, the DANFE / print
- * templates and the `/pedidos` list columns do not read this either: they keep
- * the gross total.
+ * (`tasks.dart`) and the pedido form. The DANFE / print templates and the
+ * `/pedidos` list columns do not read this: they keep the gross total. NF-e
+ * emission keeps the gross total too (vNF), and reads ONLY `creditoDevolucao`,
+ * which it states in `<pag>` as a `tPag='05'` crédito-loja line capped at what
+ * the payments leave unpaid (`comCreditoDaTroca` in
+ * `apps/nfe/lib/nfe/orchestrator/generator-input.ts`).
  *
  * ## Side effects to know about
  *

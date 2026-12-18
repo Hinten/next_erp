@@ -30,6 +30,7 @@ import {
   SEVERIDADE_VIOLACAO,
   bloqueiaEmissao,
   cClassTribDoTipo,
+  coberturaDoPedido,
   camposProdutoFiscal,
   grupoDeAjusteDoTipo,
   descreverViolacaoDocumento,
@@ -59,6 +60,70 @@ import type { FiscalItem, PedidoBundle } from './bundle';
  * every `tPag` the same way (`String(forma).padStart(2, '0')`).
  */
 const TPAG_DINHEIRO = String(FORMA_PAGAMENTO.dinheiro).padStart(2, '0');
+
+/** `tPag` for crédito loja ('05'), derived the same way as {@link TPAG_DINHEIRO}. */
+const TPAG_CREDITO_LOJA = String(FORMA_PAGAMENTO.credito_loja).padStart(2, '0') as Payment['tPag'];
+
+/**
+ * The troca credit still to be stated on the nota: the value of the items this
+ * saída takes back (`itensDevolvidos`) less any paying "crédito loja" pagamento
+ * that already registers it — `coberturaDoPedido(...).creditoDevolucao`, the
+ * SAME figure that settled the pedido (`nextPedidoEstado`) and that the footer
+ * shows. Reading the shared rule means the two can never disagree: a troca the
+ * ERP calls `pago` on that credit emits on that credit. 0 for an entrada, for a
+ * pedido with nothing returned, and once a crédito loja covers the return.
+ *
+ * `bundle.pagamentos` is already filtered by `isPagamentoPagante`, the filter
+ * `coberturaDoPedido` applies itself, so passing it again changes nothing.
+ */
+export function creditoDaTroca(bundle: Pick<PedidoBundle, 'pedido' | 'pagamentos'>): number {
+  return coberturaDoPedido(
+    {
+      valorCobrado: bundle.pedido.valorCobrado,
+      ehSaida: bundle.pedido.ehSaida,
+      itensDevolvidos: bundle.pedido.itensDevolvidos,
+    },
+    bundle.pagamentos,
+  ).creditoDevolucao;
+}
+
+/**
+ * Add the troca credit to `<pag>` as `tPag='05'` (Crédito Loja).
+ *
+ * A troca is paid by the returned goods plus the difference; only the
+ * difference is a pagamento row. Without this line Σ vPag falls short of vNF by
+ * the returned value and the pre-send guard refuses the nota as a 865 — the
+ * operator had to register a crédito loja by hand first (NUL-000027, 2026-12-18).
+ *
+ * The line is capped at what the nota still lacks: a return worth more than the
+ * new items leaves the rest as store credit, never a tPag 05 above vNF (an 866),
+ * and it is not cash, so it never becomes `<vTroco>`. Nothing lacking → nothing
+ * added, so an already-covered pedido is unchanged byte for byte. When there is
+ * no real pagamento (only `tPag='90'` rows), the credit is used only if it pays
+ * the WHOLE nota — an even swap — and then REPLACES the sem-pagamento rows; a
+ * partial credit leaves that nota as the sem-pagamento nota it emits today.
+ *
+ * Writes nothing: the pedido and its pagamentos stay as recorded.
+ */
+export function comCreditoDaTroca(
+  payments: ReadonlyArray<Payment>,
+  credito: number,
+  vNF: number,
+): { payments: Payment[]; creditoAplicado: number } {
+  const pagos = payments.filter((pay) => pay.tPag !== '90');
+  const falta = roundReais(vNF - pagos.reduce((soma, pay) => soma + pay.vPag, 0));
+  const creditoAplicado = roundReais(Math.min(credito, falta));
+  if (!(creditoAplicado > 0)) return { payments: [...payments], creditoAplicado: 0 };
+  // Only sem-pagamento rows and a credit that does not pay the whole nota: leave
+  // it as the sem-pagamento nota it emits today. Adding a partial tPag 05 would
+  // switch the Σ vPag guard on and refuse a nota that emits now.
+  if (pagos.length === 0 && creditoAplicado < falta) {
+    return { payments: [...payments], creditoAplicado: 0 };
+  }
+  const linha: Payment = { tPag: TPAG_CREDITO_LOJA, vPag: creditoAplicado, indPag: '0' };
+  const base = pagos.length === 0 ? [] : [...payments];
+  return { payments: [...base, linha], creditoAplicado };
+}
 
 /**
  * The delivery address the nota carries as `<entrega>` — `null` when the goods
@@ -435,10 +500,21 @@ export function buildGeneratorInput(
       descontoDoPedido: descontoDoPedidoNaNota(items, bundle),
     },
   );
-  const payments = buildPaymentsFromPagamentos(pagamentosDaNota, {
-    vNF: totals.vNF,
-    frete: bundle.frete,
-  });
+  // A troca's returned items pay for part of the nota (`coberturaDoPedido`);
+  // they are not a pagamento row, so they join <pag> here as crédito loja.
+  // Decided BEFORE the payments are built: a troca credit turns off the
+  // frete-emitente single-payment override, in <pag> and <cobr> alike.
+  const creditoTroca = creditoDaTroca(bundle);
+  const ajusteFreteEmitente = creditoTroca === 0;
+  const { payments, creditoAplicado } = comCreditoDaTroca(
+    buildPaymentsFromPagamentos(pagamentosDaNota, {
+      vNF: totals.vNF,
+      frete: bundle.frete,
+      ajusteFreteEmitente,
+    }),
+    creditoTroca,
+    totals.vNF,
+  );
 
   // Σ vPag ↔ vNF pre-send guard (NT 2025.001 YA03-10/-20 → rejections 865/866).
   // A mismatch (duplicated/partial/over-recorded pagamentos) would only surface
@@ -535,6 +611,12 @@ export function buildGeneratorInput(
         }
         // On an over-payment, say WHY troco was not the answer — otherwise "fix
         // the pagamentos" reads as nonsense next to a footer showing a Troco.
+        // A troca whose credit did not close the gap: say the credit was
+        // already counted, or the operator re-registers it as a crédito loja
+        // and the nota is still short by the same amount.
+        if (creditoAplicado > 0 && excedente < 0) {
+          pista += ` O pedido é uma troca: R$ ${creditoAplicado.toFixed(2)} dos itens devolvidos já foram contados como crédito loja (tPag 05); ainda faltam R$ ${(-excedente).toFixed(2)} em pagamentos.`;
+        }
         let pistaTroco = '';
         if (excedente > 0) {
           if (bundle.integracaoTipo == null) {
@@ -569,6 +651,7 @@ export function buildGeneratorInput(
   const cobr = buildCobrFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
     frete: bundle.frete,
+    ajusteFreteEmitente,
     // dVenc is a calendar date — read it in the issuer's legal time (#395).
     utcOffsetMinutes: offsetForUF(bundle.filial.sede.estado),
   });
@@ -1118,16 +1201,23 @@ export function separarPagamentoDeFreteFob(
  *     (whose forma isn't 90 — sem pagamento), Flutter overrides the
  *     payment's `vPag` to `vNF` so the wire reflects "the customer
  *     pays this amount, which includes the freight cost". Mirror of
- *     `pedido_nfe_base.dart:1790-1821`.
+ *     `pedido_nfe_base.dart:1790-1821`. `ajusteFreteEmitente: false` turns it
+ *     off — a troca, where the lone pagamento is only the difference and the
+ *     returned items pay the rest (`comCreditoDaTroca`); raising it to vNF would
+ *     hide that credit behind the right total with the wrong tPag.
  */
 export function buildPaymentsFromPagamentos(
   pagamentos: ReadonlyArray<Pagamento>,
-  ctx: { vNF: number; frete: FreteDoPedido | null } = { vNF: 0, frete: null },
+  ctx: { vNF: number; frete: FreteDoPedido | null; ajusteFreteEmitente?: boolean } = {
+    vNF: 0,
+    frete: null,
+  },
 ): Payment[] {
   if (pagamentos.length === 0) {
     return [{ tPag: '90', vPag: 0 }];
   }
   const freteEmitenteOverride =
+    ctx.ajusteFreteEmitente !== false &&
     pagamentos.length === 1 &&
     ctx.frete?.modalidade === MODALIDADE_FRETE.cif &&
     (ctx.frete.valorCobrado ?? 0) > 0;
@@ -1330,7 +1420,13 @@ export function buildTranspFromFrete(frete: FreteDoPedido | null): {
  */
 export function buildCobrFromPagamentos(
   pagamentos: ReadonlyArray<Pagamento>,
-  ctx: { vNF: number; frete: FreteDoPedido | null; utcOffsetMinutes?: number } = {
+  ctx: {
+    vNF: number;
+    frete: FreteDoPedido | null;
+    utcOffsetMinutes?: number;
+    /** Same switch as {@link buildPaymentsFromPagamentos}'s — the two must agree. */
+    ajusteFreteEmitente?: boolean;
+  } = {
     vNF: 0,
     frete: null,
   },
@@ -1349,6 +1445,7 @@ export function buildCobrFromPagamentos(
   if (dups.length === 0) return undefined;
 
   const freteEmitenteOverride =
+    ctx.ajusteFreteEmitente !== false &&
     pagamentos.length === 1 &&
     ctx.frete?.modalidade === MODALIDADE_FRETE.cif &&
     (ctx.frete.valorCobrado ?? 0) > 0;
