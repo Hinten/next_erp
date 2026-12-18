@@ -390,7 +390,7 @@ it('stages videos and attachments privately and attaches them only on approval',
   expect((await product.get()).get('anexos')).toEqual([
     { arquivoOuterRef: 'documents/arquivos/' + id + '_' + hash },
   ]);
-  const video = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom' + id)]);
+  const video = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom0000mp41' + id)]);
   const clip = z.object({ uploadId: z.uuid(), contentType: z.literal('video/mp4') }).parse(
     await runTool(db, delegated, 'enviar_arquivo', {
       tipo: 'video',

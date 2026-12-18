@@ -43,6 +43,40 @@ export const mediaUpload = z.strictObject({
   file: upload.shape.file,
 });
 
+const mp4Brands = new Set([
+  'isom',
+  'iso2',
+  'iso4',
+  'iso5',
+  'iso6',
+  'mp41',
+  'mp42',
+  'avc1',
+  'M4V ',
+  'mmp4',
+  'dash',
+]);
+const imageBrands = new Set([
+  'mif1',
+  'msf1',
+  'miaf',
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'avif',
+  'avis',
+]);
+/** Major then compatible brands of a leading `ftyp` box, or [] when there is none. */
+function ftypBrands(bytes: Buffer) {
+  if (bytes.length < 16 || bytes.toString('ascii', 4, 8) !== 'ftyp') return [];
+  const size = bytes.readUInt32BE(0);
+  if (size < 16 || size > bytes.length || size > 4096 || size % 4) return [];
+  const brands = [bytes.toString('ascii', 8, 12)];
+  for (let at = 16; at < size; at += 4) brands.push(bytes.toString('ascii', at, at + 4));
+  return brands;
+}
+
 /**
  * Identifies the bytes instead of trusting a declared MIME. Videos: MP4 and MOV,
  * which both channels accept. Attachments: PDF and images only, so an attachment
@@ -51,10 +85,13 @@ export const mediaUpload = z.strictObject({
 export function sniffMedia(kind: Tipo, bytes: Buffer) {
   const ascii = (from: number, to: number) => bytes.toString('ascii', from, to);
   if (kind === 'video') {
-    if (ascii(4, 8) === 'ftyp')
-      return ascii(8, 12) === 'qt  '
-        ? { contentType: 'video/quicktime', ext: 'mov' }
-        : { contentType: 'video/mp4', ext: 'mp4' };
+    const brands = ftypBrands(bytes);
+    // HEIC and AVIF images use the same ISO container, so an ftyp box alone
+    // proves nothing: require a video brand and refuse any image brand.
+    if (brands.length && !brands.some((b) => imageBrands.has(b))) {
+      if (brands[0] === 'qt  ') return { contentType: 'video/quicktime', ext: 'mov' };
+      if (brands.some((b) => mp4Brands.has(b))) return { contentType: 'video/mp4', ext: 'mp4' };
+    }
     throw new McpError('Envie um vídeo MP4 ou MOV.');
   }
   if (ascii(0, 5) === '%PDF-') return { contentType: 'application/pdf', ext: 'pdf' };

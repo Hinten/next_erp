@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -297,10 +298,26 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });
   it('identifies media by content, not by the declared type', () => {
-    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom0000')]);
-    const mov = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypqt  0000')]);
+    const ftyp = (...brands: string[]) => {
+      const box = Buffer.from('....ftyp' + brands[0] + '0000' + brands.slice(1).join(''));
+      box.writeUInt32BE(box.length, 0);
+      return Buffer.concat([box, Buffer.from('....mdat')]);
+    };
+    const mp4 = ftyp('isom', 'isom', 'mp41');
+    const mov = ftyp('qt  ', 'qt  ');
     expect(sniffMedia('video', mp4).contentType).toBe('video/mp4');
+    expect(sniffMedia('video', ftyp('mp42', 'mp42', 'isom')).contentType).toBe('video/mp4');
     expect(sniffMedia('video', mov).contentType).toBe('video/quicktime');
+    // HEIC and AVIF share the container: an ftyp box alone is not a video.
+    for (const sample of ['amostra.heic', 'amostra.avif'])
+      expect(() =>
+        sniffMedia(
+          'video',
+          readFileSync(new URL('../product-images/testdata/' + sample, import.meta.url)),
+        ),
+      ).toThrow(/MP4/);
+    expect(() => sniffMedia('video', ftyp('isom', 'isom', 'avif'))).toThrow(/MP4/);
+    expect(() => sniffMedia('video', ftyp('M4A ', 'M4A '))).toThrow(/MP4/);
     expect(sniffMedia('anexo', Buffer.from('%PDF-1.7')).contentType).toBe('application/pdf');
     expect(() => sniffMedia('anexo', Buffer.from('<svg onload=x>'))).toThrow();
     expect(() => sniffMedia('anexo', mp4)).toThrow();
