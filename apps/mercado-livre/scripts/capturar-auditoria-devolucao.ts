@@ -4,9 +4,11 @@
  * claims search, each claim, `affects-reputation`, the v2 return, the return cost
  * and the billing order details — and show the verdict the audit WOULD store.
  *
- *   pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao \
- *     --project <id> --integracao <id> --pedido <id da venda de origem> \
- *     --pasta <pasta absoluta fora do repositório> --nome <rótulo>
+ *   pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao --project <id> --integracao <id> --pedido <id da venda de origem> --pasta "C:/capturas-ml" --nome <rótulo>
+ *
+ * ONE line, the absolute folder QUOTED (and created beforehand): pasted into
+ * PowerShell or cmd a `\` continuation is not one, and an unquoted `C:\x` reaches
+ * Git Bash as the drive-relative `C:x`, which the path guard refuses.
  *
  * ⚠️ A HUMAN runs this, never an agent (root CLAUDE.md rule 8): it reads the live
  * account with the production service account and token. The runbook — env, args,
@@ -48,9 +50,12 @@
  *
  * ## Exit codes
  *
- * `0` when the verdict was computed, nothing was blocked and every file was saved.
+ * `0` when the verdict was computed, nothing was blocked, no request went
+ * unanswered and every file was saved (a body the client's schema REFUSED is
+ * still `0` — it is saved and flagged, it is what the capture is for).
  * `1` otherwise: a refused argument, path, project or pedido, a conta that cannot
- * authenticate, a blocked request, a failed write, or a throw.
+ * authenticate, a blocked request, a network failure or refused redirect, a
+ * failed write, or a throw.
  */
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -154,6 +159,7 @@ async function main(): Promise<void> {
       destino,
       registros: sessao.registros,
       bloqueios: sessao.bloqueios,
+      falhasDeRede: sessao.falhasDeRede,
       veredito,
       gravacaoDoVeredito,
       gravacaoDoManifesto,

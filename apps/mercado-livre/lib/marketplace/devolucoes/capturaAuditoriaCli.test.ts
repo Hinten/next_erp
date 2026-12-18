@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   MercadoLivreHttpError,
@@ -25,18 +26,24 @@ import {
   VEREDITO_TARIFAS_DEVOLUCAO,
 } from '@delfrance/schemas';
 
+import { MercadoLivreConfigError } from '../core/mercadoLivre';
 import { construirResultadoAuditoriaMl } from './auditoria';
 import { lerEntradaAuditoriaMl } from './auditoriaLeitura';
 import {
   ArgumentoInvalidoError,
   ArquivoRecusadoError,
   AlvoDaCapturaRecusadoError,
+  CAUSA_FALHA_DE_REDE,
+  CAUSA_REDIRECIONAMENTO,
   ENTRADA_DA_CAPTURA,
   FS_DA_GRAVACAO,
   HOST_DA_CAPTURA,
   MODELOS_DA_CAPTURA,
   RequisicaoBloqueadaNaCapturaError,
+  agruparTentativas,
   carregarAlvoDaCaptura,
+  causaDaFalhaDeRede,
+  conferirEsquema,
   criarApiDaCaptura,
   criarFetchGuardado,
   criarPastaExclusiva,
@@ -51,6 +58,7 @@ import {
   nomeDoArquivoDaResposta,
   parseArgsCapturaAuditoria,
   requisicaoPermitidaNaCaptura,
+  urlDaRequisicao,
   bytesDeJson,
   type DepsDoCaminho,
   type OperacoesDeGravacao,
@@ -507,17 +515,22 @@ describe('the network guard', () => {
     expect(HOST_DA_CAPTURA).toBe('api.mercadolibre.com');
   });
 
+  const ocorrencias = (): { bloqueios: string[]; falhasDeRede: string[] } => ({
+    bloqueios: [],
+    falhasDeRede: [],
+  });
+
   it('lets an audit GET through, with redirect: error', async () => {
     const interno = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => json({}));
-    const bloqueios: string[] = [];
-    const guardado = criarFetchGuardado(interno, bloqueios);
+    const o = ocorrencias();
+    const guardado = criarFetchGuardado(interno, o);
     await guardado(`${base}/post-purchase/v1/claims/123/affects-reputation`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${TOKEN_FALSO}` },
     });
     expect(interno).toHaveBeenCalledTimes(1);
     expect(interno.mock.calls[0]?.[1]).toMatchObject({ redirect: 'error', method: 'GET' });
-    expect(bloqueios).toEqual([]);
+    expect(o).toEqual({ bloqueios: [], falhasDeRede: [] });
   });
 
   it.each([
@@ -535,8 +548,9 @@ describe('the network guard', () => {
   ])('refuses %s %s — naming method, host and path only', async (metodo, url) => {
     expect(requisicaoPermitidaNaCaptura(url, metodo)).toBe(false);
     const interno = vi.fn(async () => json({}));
-    const bloqueios: string[] = [];
-    const guardado = criarFetchGuardado(interno, bloqueios);
+    const o = ocorrencias();
+    const { bloqueios } = o;
+    const guardado = criarFetchGuardado(interno, o);
     const comConsulta = `${url}?access_token=${TOKEN_FALSO}&order_id=1`;
     const promessa = guardado(comConsulta, { method: metodo });
     await expect(promessa).rejects.toThrow(RequisicaoBloqueadaNaCapturaError);
@@ -551,15 +565,50 @@ describe('the network guard', () => {
     expect(bloqueios[0]).not.toContain(TOKEN_FALSO);
   });
 
-  it('refuses a response that was redirected anyway', async () => {
+  it('defence in depth: an injected fetch that resolves a redirected response is refused', async () => {
     const redirecionada = json({});
     Object.defineProperty(redirecionada, 'redirected', { value: true });
-    const bloqueios: string[] = [];
-    const guardado = criarFetchGuardado(async () => redirecionada, bloqueios);
+    const o = ocorrencias();
+    const guardado = criarFetchGuardado(async () => redirecionada, o);
     await expect(guardado(`${base}/post-purchase/v1/claims/search?order_id=1`)).rejects.toThrow(
       /redirecionada/,
     );
-    expect(bloqueios).toHaveLength(1);
+    expect(o.bloqueios).toHaveLength(1);
+  });
+
+  it('a REAL fetch rejects a redirect under redirect: error — recorded as a network failure, by cause code', async () => {
+    // The shape undici produces (verified against a loopback 302): a TypeError
+    // whose cause is an Error 'unexpected redirect'. Never `redirected: true`.
+    const redirecionamento = new TypeError('fetch failed', {
+      cause: new Error('unexpected redirect'),
+    });
+    const conexao = new TypeError('fetch failed', {
+      cause: Object.assign(new Error(`connect ${TOKEN_FALSO}`), { code: 'ECONNRESET' }),
+    });
+    expect(causaDaFalhaDeRede(redirecionamento)).toBe(CAUSA_REDIRECIONAMENTO);
+    expect(causaDaFalhaDeRede(conexao)).toBe('ECONNRESET');
+    expect(causaDaFalhaDeRede(new TypeError('fetch failed'))).toBe(CAUSA_FALHA_DE_REDE);
+
+    const o = ocorrencias();
+    const guardado = criarFetchGuardado(async () => {
+      throw redirecionamento;
+    }, o);
+    await expect(
+      guardado(`${base}/post-purchase/v1/claims/${String(CLAIM_BUSCADA)}?x=${TOKEN_FALSO}`),
+    ).rejects.toBe(redirecionamento);
+    expect(o.falhasDeRede).toEqual([
+      `GET /post-purchase/v1/claims/{id} — ${CAUSA_REDIRECIONAMENTO}`,
+    ]);
+    expect(o.bloqueios).toEqual([]);
+
+    // Anything that is not a fetch TypeError passes through unrecorded (rule 6).
+    const o2 = ocorrencias();
+    const bug = new RangeError('bug');
+    const comBug = criarFetchGuardado(async () => {
+      throw bug;
+    }, o2);
+    await expect(comBug(`${base}/post-purchase/v1/claims/search`)).rejects.toBe(bug);
+    expect(o2.falhasDeRede).toEqual([]);
   });
 
   it('the allow-list is exactly the six reader paths', () => {
@@ -613,14 +662,19 @@ describe('carregarAlvoDaCaptura', () => {
 /*                        end to end over a stubbed fetch                      */
 /* -------------------------------------------------------------------------- */
 
-async function capturar() {
+async function capturar(
+  opcoes: {
+    /** Wraps the stubbed ML — to make it reject, or answer a drifted body. */
+    readonly envolver?: (f: typeof fetch) => typeof fetch;
+  } = {},
+) {
   const db = dbDoCenario();
   const fs = fsEmMemoria();
   const destino = '/capturas/dev-1';
   criarPastaExclusiva(destino, fs);
   const real = fetchGravado();
   const sessao = criarSessaoDeCaptura({
-    fetchReal: real.fetch,
+    fetchReal: opcoes.envolver ? opcoes.envolver(real.fetch) : real.fetch,
     destino,
     gravar: (a, b) => gravarSemSobrescrever(a, b, fs),
     caminhos: path.posix,
@@ -629,6 +683,8 @@ async function capturar() {
     fetch: sessao.fetch,
     getAccessToken: async () => TOKEN_FALSO,
     invalidateAccessToken: () => undefined,
+    // The client's own retries stay ON (as in production) — only their sleep is zeroed.
+    retryDelayMs: () => 0,
   });
   const alvo = await carregarAlvoDaCaptura(db, INTEGRACAO, PEDIDO);
   const agoraUs = 1_766_000_000_000_000;
@@ -647,12 +703,27 @@ async function capturar() {
     destino,
     registros: sessao.registros,
     bloqueios: sessao.bloqueios,
+    falhasDeRede: sessao.falhasDeRede,
     veredito,
     gravacaoDoVeredito,
     gravacaoDoManifesto,
   });
   return { db, fs, destino, real, sessao, alvo, veredito, relatorio };
 }
+
+/** Values that must never reach a printed line, whatever the scenario. */
+const PROIBIDOS_NO_RELATORIO = [
+  NOME_FALSO,
+  TOKEN_FALSO,
+  RUA_FALSA,
+  ORDER_A,
+  ORDER_B,
+  PACK,
+  String(CLAIM_BUSCADA),
+  String(CLAIM_DO_INCIDENTE),
+  'access_token',
+  'https://',
+];
 
 describe('the capture, end to end (real reader + builder over a stubbed fetch)', () => {
   it('makes exactly the reader requests — all GET, redirect: error, bearer token — and nothing else', async () => {
@@ -782,8 +853,123 @@ describe('the capture, end to end (real reader + builder over a stubbed fetch)',
     expect(texto).toContain('reputacao.motivo ....... sem-permissao-metricas');
     expect(texto).toMatch(/Mande-me SÓ o caminho da pasta/);
     expect(texto).toMatch(/Não cole os arquivos numa issue/);
+    expect(texto).not.toContain('REJEITADO');
+    expect(texto).not.toContain('Sem resposta');
+    // Every 2xx body met the client's schema; no non-2xx line claims one.
+    const esquemas = sessao.registros.map((r) => r.esquema);
+    expect(esquemas.filter((e) => e !== null)).toEqual(
+      sessao.registros.filter((r) => r.status === 200).map(() => ({ ok: true })),
+    );
+    expect(texto.split('esquema: ok').length - 1).toBe(
+      sessao.registros.filter((r) => r.status === 200).length,
+    );
     expect(relatorio.codigo).toBe(0);
     expect(sessao.registros).toHaveLength(10);
+  });
+
+  it('a REDIRECT (or any network failure) is recorded, reported and exits 1 — never a silent erro-do-canal', async () => {
+    const redirecionamento = (): TypeError =>
+      new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+    const { relatorio, sessao, veredito, fs, destino } = await capturar({
+      envolver: () => async () => {
+        throw redirecionamento();
+      },
+    });
+    // 2 claims searches + the incidente's claim + billing, each 1 attempt + 3 retries.
+    expect(sessao.registros).toEqual([]);
+    expect(sessao.falhasDeRede).toHaveLength(16);
+    expect(veredito.blocoQueSeriaGravado.tarifas.motivo).toBe(
+      MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+    );
+    const texto = relatorio.linhas.join('\n');
+    expect(relatorio.codigo).toBe(1);
+    expect(texto).toContain('Sem resposta (3)');
+    expect(texto).toContain(
+      `GET /post-purchase/v1/claims/search — ${CAUSA_REDIRECIONAMENTO} (×8 tentativas)`,
+    );
+    expect(texto).toContain(
+      `GET /post-purchase/v1/claims/{id} — ${CAUSA_REDIRECIONAMENTO} (×4 tentativas)`,
+    );
+    expect(texto).toContain(
+      `GET /billing/integration/group/ML/order/details — ${CAUSA_REDIRECIONAMENTO} (×4 tentativas)`,
+    );
+    for (const proibido of PROIBIDOS_NO_RELATORIO) expect(texto).not.toContain(proibido);
+    // No body arrived, so no response file — only the verdict and the request log.
+    expect([...fs.arquivos.keys()].sort()).toEqual([
+      `${destino}/requisicoes.json`,
+      `${destino}/veredito.json`,
+    ]);
+  });
+
+  it('a request the guard refuses is ONE line, its retry attempts counted', async () => {
+    const o = { bloqueios: [] as string[], falhasDeRede: [] as string[] };
+    const interno = vi.fn(async () => json({}));
+    const api = criarApiDaCaptura({
+      fetch: criarFetchGuardado(interno, o),
+      getAccessToken: async () => TOKEN_FALSO,
+      invalidateAccessToken: () => undefined,
+      retryDelayMs: () => 0,
+    });
+    await expect(api.getClaimMessages(1)).rejects.toThrow();
+    expect(interno).not.toHaveBeenCalled();
+    expect(o.bloqueios).toHaveLength(4);
+    expect(agruparTentativas(o.bloqueios)).toEqual([
+      'GET api.mercadolibre.com/post-purchase/v1/claims/1/messages (×4 tentativas)',
+    ]);
+    const texto = montarRelatorio({
+      destino: '/c/x',
+      registros: [],
+      bloqueios: o.bloqueios,
+      falhasDeRede: [],
+      veredito: null,
+      gravacaoDoVeredito: null,
+      gravacaoDoManifesto: null,
+    }).linhas.join('\n');
+    expect(texto).toContain('Bloqueadas pela guarda (1)');
+    expect(texto).toContain('(×4 tentativas)');
+  });
+
+  it('a 200 the client schema REFUSES is flagged by field path — and a drifted search explains the missing per-claim reads', async () => {
+    const { relatorio, sessao } = await capturar({
+      envolver: (f) => async (input, init) => {
+        const u = new URL(urlDaRequisicao(input));
+        if (u.pathname === '/post-purchase/v1/claims/search') {
+          // `data` drifted to an object; the buyer name rides in it.
+          return json({ paging: { total: 1 }, data: { nome: NOME_FALSO, [NOME_FALSO]: 1 } });
+        }
+        return f(input, init);
+      },
+    });
+    const busca = sessao.registros.find((r) => r.modelo.nome === 'claims-search');
+    expect(busca?.status).toBe(200);
+    expect(busca?.esquema).toEqual({ ok: false, campos: ['data'] });
+    // Without the searched claim, its per-claim reads never happen.
+    const pedidas = sessao.registros.map((r) => r.caminho);
+    expect(pedidas).not.toContain(
+      `/post-purchase/v1/claims/${String(CLAIM_BUSCADA)}/affects-reputation`,
+    );
+
+    const texto = relatorio.linhas.join('\n');
+    expect(texto).toContain('⚠️ esquema: REJEITADO (campos: data)');
+    expect(texto).toMatch(/corpo\(s\) 2xx rejeitado\(s\) pelo esquema/);
+    expect(texto).toMatch(/NÃO foram pedidos nem capturados/);
+    for (const proibido of PROIBIDOS_NO_RELATORIO) expect(texto).not.toContain(proibido);
+    // The capture itself is complete and faithful: still 0.
+    expect(relatorio.codigo).toBe(0);
+  });
+
+  it('conferirEsquema reports paths only, masking any segment that is not key-shaped', () => {
+    const esquema = z.object({ a: z.record(z.string(), z.number()), b: z.array(z.string()) });
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ a: { [NOME_FALSO]: 'x' }, b: ['ok', 3] }),
+    );
+    const r = conferirEsquema(esquema, bytes);
+    expect(r).toEqual({ ok: false, campos: ['a.(?)', 'b.[]'] });
+    expect(JSON.stringify(r)).not.toContain(NOME_FALSO);
+    expect(conferirEsquema(esquema, new TextEncoder().encode('<html>'))).toEqual({
+      ok: false,
+      campos: ['(não é JSON)'],
+    });
   });
 
   it('a blocked request or a failed write exits 1 and says so', () => {
@@ -791,6 +977,7 @@ describe('the capture, end to end (real reader + builder over a stubbed fetch)',
       destino: '/c/x',
       registros: [],
       bloqueios: ['POST api.mercadolibre.com/oauth/token'],
+      falhasDeRede: [],
       veredito: null,
       gravacaoDoVeredito: null,
       gravacaoDoManifesto: { salvo: false, codigo: 'ENOSPC', parcialRestante: '/c/x/r.parcial' },
@@ -833,5 +1020,14 @@ describe('descreverErroCaptura', () => {
       'capturar:auditoria-devolucao',
     );
     expect(descreverErroCaptura(new ArquivoRecusadoError('pasta ruim'))).toEqual(['❌ pasta ruim']);
+  });
+
+  it('names the missing ML app variables instead of hiding them behind the class name', () => {
+    const texto = descreverErroCaptura(
+      new MercadoLivreConfigError(
+        'MERCADO_LIVRE_CLIENT_ID / MERCADO_LIVRE_CLIENT_SECRET não configurados no ambiente.',
+      ),
+    ).join('\n');
+    expect(texto).toContain('MERCADO_LIVRE_CLIENT_ID / MERCADO_LIVRE_CLIENT_SECRET');
   });
 });

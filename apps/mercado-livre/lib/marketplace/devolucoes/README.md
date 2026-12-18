@@ -47,17 +47,25 @@ with MLB. ⚠️ **A human runs it, never an agent** (root `CLAUDE.md` rule 8): 
 reads the PRODUCTION account. The code is `capturaAuditoriaCli.ts` (pinned by its
 test over a stubbed `fetch`) and `scripts/capturar-auditoria-devolucao.ts`.
 
-```bash
-pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao \
-  --project <id> --integracao <id> --pedido <id da venda de origem> \
-  --pasta C:\capturas-ml --nome devolucao-1
+Create the folder first (e.g. `C:\capturas-ml`, outside every checkout), then run
+it as ONE line — the same line works in PowerShell, cmd and Git Bash:
+
+```text
+pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao --project <id> --integracao <id> --pedido <id da venda de origem> --pasta "C:/capturas-ml" --nome devolucao-1
 ```
+
+⚠️ Keep `--pasta` QUOTED and on the same line: a `\` line continuation is not one
+in PowerShell or cmd, and Git Bash turns an unquoted `C:\capturas-ml` into the
+drive-relative `C:capturas-ml`, which the path guard refuses.
 
 - **Env** — the repo-root `.env.local` (the script runs under `dotenv -e
 ../../.env.local`): the production service account
   (`FIREBASE_SERVICE_ACCOUNT_PATH` or `FIREBASE_SERVICE_ACCOUNT`, whose
-  `project_id` must equal `--project`) and the ML app's OAuth variables. Nothing
-  else; the token is the conta's own, read through `loadMercadoLivreContext`.
+  `project_id` must equal `--project`) and the PRODUCTION ML app's
+  `MERCADO_LIVRE_CLIENT_ID` + `MERCADO_LIVRE_CLIENT_SECRET` — required even when
+  the stored token is still valid (the channel context is built with them; a
+  missing one stops the run before any request). Nothing else; the token is the
+  conta's own, read through `loadMercadoLivreContext`.
 - **Args** — `--project` (required, never inferred); `--integracao`, the ML conta;
   `--pedido`, the doc id of the ORIGIN pedido (the sale that was returned — no
   devolução is needed); `--pasta`, an EXISTING folder given as an ABSOLUTE path
@@ -69,7 +77,11 @@ pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao \
   `carregarAlvoAuditoria` makes on the origin). Mercado Livre: ONLY `GET` on the
   six audit paths (claims search, claim, affects-reputation, v2 returns,
   return-cost, billing order details) at `api.mercadolibre.com`, with
-  `redirect: 'error'`; anything else is refused by the guard and reported.
+  `redirect: 'error'`. Anything else is refused by the guard before it leaves and
+  reported (once, with the client's retry attempts counted). A redirect is
+  refused by `fetch` itself — it REJECTS, like a network failure — and both are
+  recorded by the guard and reported under "Sem resposta" with a cause code
+  (`redirecionamento-recusado`, `ECONNRESET`, …): no file, exit `1`.
 - **What it writes** — nothing to Mercado Livre and nothing to Firestore (never
   the core's writers or an aviso). ⚠️ ONE honest exception: an EXPIRED token is
   refreshed and the rotated credential persisted (the shared one-wins path, as in
@@ -81,8 +93,13 @@ pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao \
   fold the core would store on a first check made now).
 - **What it prints** — one line per request (template path with `{id}`, status,
   file), a sentence for each 401/403/404 (`faturamento: 403 → app sem a permissão
-Faturamento`), then the verdict's enums and cent total. Never a URL, query,
-  token, body or buyer datum. Exit `0` only when nothing was blocked and every
-  file was saved.
+Faturamento`), and for every 2xx whether the client's OWN schema accepts the
+  saved body (`esquema: ok`, or `esquema: REJEITADO (campos: …)` with field paths
+  only) — the reader folds a refused body into `erro-do-canal`, so a `200` next
+  to `erro-do-canal` IS schema drift, and a drift on claims search or claim also
+  means that claim's per-claim reads were never made. Then the verdict's enums
+  and cent total. Never a URL, query, token, body or buyer datum. Exit `0` only
+  when nothing was blocked, no request went unanswered and every file was saved
+  (a schema refusal is still `0`: that body is exactly what we wanted).
 - **What to send back** — ONLY the folder path. The files hold real buyer data:
   never paste them into an issue, a PR or a chat, and never put them in the repo.

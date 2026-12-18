@@ -55,11 +55,18 @@
 import { closeSync, linkSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';
 import type { Firestore } from 'firebase-admin/firestore';
+import type { ZodType } from 'zod';
 import {
   DEFAULT_API_BASE_URL,
   MercadoLivreError,
   MercadoLivreReauthRequiredError,
   createMercadoLivreApi,
+  mlBillingOrderDetailsSchema,
+  mlClaimAffectsReputationSchema,
+  mlClaimReturnCostSchema,
+  mlClaimReturnSchema,
+  mlClaimSchema,
+  mlClaimSearchSchema,
   type MercadoLivreApi,
 } from '@delfrance/integrations-mercado-livre';
 import { integracaoCollection, pedidoCollection } from '@delfrance/data/admin/collections';
@@ -79,7 +86,7 @@ import {
   type ResultadoConferenciaAuditoria,
 } from '@delfrance/schemas';
 
-import { MercadoLivreContaNotConfiguredError } from '../core/mercadoLivre';
+import { MercadoLivreConfigError, MercadoLivreContaNotConfiguredError } from '../core/mercadoLivre';
 import { criarLeitorAuditoriaMl, type ContextoLeitura } from './auditoriaLeitura';
 
 /* -------------------------------------------------------------------------- */
@@ -138,8 +145,10 @@ affects-reputation, returns v2, return-cost e o faturamento — e mostra o
 veredito que a auditoria gravaria. Somente leitura: só GET, e nada é gravado
 no Firestore (a única escrita possível é a renovação do token, se expirado).
 
-  pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao \\
-    --project <id> --integracao <id> --pedido <id> --pasta <pasta> --nome <rótulo>
+  pnpm --filter @delfrance/mercado-livre-app capturar:auditoria-devolucao --project <id> --integracao <id> --pedido <id> --pasta "C:/capturas-ml" --nome <rótulo>
+
+  (numa linha só, com a pasta ENTRE ASPAS — sem aspas, o Git Bash transforma
+  C:\\capturas-ml em C:capturas-ml, um caminho relativo que a captura recusa)
 
 Obrigatório
   --project <id>      o projeto Firebase — nunca inferido; a conta de serviço do
@@ -548,6 +557,13 @@ export interface ModeloDeCaminho {
   readonly padrao: RegExp;
   /** What a 401/403 MEANS here — the reader's own {@link ContextoLeitura}. */
   readonly leitura: ContextoLeitura;
+  /**
+   * The package client's OWN schema for this path (the one `parseOk` runs) — so
+   * the report can say which saved 2xx body the client REFUSED
+   * ({@link conferirEsquema}). The reader folds that refusal into `erro-do-canal`,
+   * which is otherwise indistinguishable from an outage.
+   */
+  readonly esquema: ZodType;
 }
 
 const ID = '\\d{1,20}';
@@ -565,36 +581,42 @@ export const MODELOS_DA_CAPTURA: readonly ModeloDeCaminho[] = [
     modelo: '/post-purchase/v1/claims/search',
     padrao: /^\/post-purchase\/v1\/claims\/search$/,
     leitura: 'outro',
+    esquema: mlClaimSearchSchema,
   },
   {
     nome: 'claim',
     modelo: '/post-purchase/v1/claims/{id}',
     padrao: new RegExp(`^/post-purchase/v1/claims/${ID}$`),
     leitura: 'outro',
+    esquema: mlClaimSchema,
   },
   {
     nome: 'claim-affects-reputation',
     modelo: '/post-purchase/v1/claims/{id}/affects-reputation',
     padrao: new RegExp(`^/post-purchase/v1/claims/${ID}/affects-reputation$`),
     leitura: 'reputacao',
+    esquema: mlClaimAffectsReputationSchema,
   },
   {
     nome: 'claim-returns-v2',
     modelo: '/post-purchase/v2/claims/{id}/returns',
     padrao: new RegExp(`^/post-purchase/v2/claims/${ID}/returns$`),
     leitura: 'outro',
+    esquema: mlClaimReturnSchema,
   },
   {
     nome: 'claim-return-cost',
     modelo: '/post-purchase/v1/claims/{id}/charges/return-cost',
     padrao: new RegExp(`^/post-purchase/v1/claims/${ID}/charges/return-cost$`),
     leitura: 'outro',
+    esquema: mlClaimReturnCostSchema,
   },
   {
     nome: 'billing-order-details',
     modelo: '/billing/integration/group/ML/order/details',
     padrao: /^\/billing\/integration\/group\/ML\/order\/details$/,
     leitura: 'faturamento',
+    esquema: mlBillingOrderDetailsSchema,
   },
 ];
 
@@ -654,33 +676,85 @@ export function alvoParaRelatorio(url: string, metodo: string): string {
   return u.hostname === HOST_DA_CAPTURA ? `${verbo} ${host}${u.pathname}` : `${verbo} ${host}`;
 }
 
+/** The cause code of a refused redirect — undici's `cause.message` is `unexpected redirect`. */
+export const CAUSA_REDIRECIONAMENTO = 'redirecionamento-recusado';
+
+/** The cause code when the rejection carries nothing token-shaped. */
+export const CAUSA_FALHA_DE_REDE = 'falha-de-rede';
+
+/**
+ * A value-free cause for a `fetch` rejection: {@link CAUSA_REDIRECIONAMENTO} for
+ * the redirect `redirect: 'error'` refused, else the cause's system `code`
+ * (`ECONNRESET`, `ENOTFOUND`, `UND_ERR_CONNECT_TIMEOUT`) when it is a token, else
+ * {@link CAUSA_FALHA_DE_REDE}. A message is never printed — only compared with
+ * one fixed string.
+ */
+export function causaDaFalhaDeRede(err: TypeError): string {
+  const causa = (err as { readonly cause?: unknown }).cause;
+  if (!(causa instanceof Error)) return CAUSA_FALHA_DE_REDE;
+  if (causa.message === 'unexpected redirect') return CAUSA_REDIRECIONAMENTO;
+  const codigo = (causa as { readonly code?: unknown }).code;
+  return typeof codigo === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(codigo)
+    ? codigo
+    : CAUSA_FALHA_DE_REDE;
+}
+
+/** What the guard records — appended to as the run goes, read by the report. */
+export interface OcorrenciasDaGuarda {
+  /** Refused before leaving: method + host + (on the ML host) path. */
+  readonly bloqueios: string[];
+  /**
+   * An ALLOWED request whose `fetch` rejected — a network failure, or a redirect
+   * `redirect: 'error'` refused: method + path TEMPLATE + cause code.
+   */
+  readonly falhasDeRede: string[];
+}
+
 /**
  * The audit client's `fetch` guard: a request {@link requisicaoPermitidaNaCaptura}
  * refuses is recorded in `bloqueios` and rejected without reaching `interno`; an
  * allowed one goes out with `redirect: 'error'`, so no hop can leave the host the
- * guard checked (a response that still says `redirected` is refused too).
+ * guard checked.
  *
- * ⚠️ The package client turns ANY fetch rejection into a `MercadoLivreNetworkError`
- * (after its network retries), and the reader then classifies that as
- * `erro-do-canal` — so a refusal would vanish into a verdict. That is why every
- * refusal is ALSO recorded here, and the report prints it and exits 1.
+ * ⚠️ With a real `fetch`, `redirect: 'error'` does NOT resolve with a
+ * `redirected` response: it REJECTS with a `TypeError` (`cause`: `unexpected
+ * redirect`), exactly like a network failure. And the package client turns ANY
+ * fetch rejection into a `MercadoLivreNetworkError` (after its network retries),
+ * which the reader then classifies as `erro-do-canal` — so a refusal, a redirect
+ * or an outage would vanish into a verdict, with no file and no line. That is why
+ * each one is ALSO recorded here (`TypeError` only — anything else is rethrown
+ * untouched), and the report prints it and exits 1. One entry per ATTEMPT: the
+ * client's retries are left as production has them, and the report groups them.
  */
 export function criarFetchGuardado(
   interno: typeof globalThis.fetch,
-  bloqueios: string[],
+  ocorrencias: OcorrenciasDaGuarda,
 ): typeof globalThis.fetch {
   return async (input, init) => {
     const url = urlDaRequisicao(input);
     const metodo = metodoDaRequisicao(input, init);
     if (!requisicaoPermitidaNaCaptura(url, metodo)) {
       const alvo = alvoParaRelatorio(url, metodo);
-      bloqueios.push(alvo);
+      ocorrencias.bloqueios.push(alvo);
       throw new RequisicaoBloqueadaNaCapturaError(alvo);
     }
-    const res = await interno(input, { ...init, redirect: 'error' });
+    let res: Response;
+    try {
+      res = await interno(input, { ...init, redirect: 'error' });
+    } catch (err) {
+      if (!(err instanceof TypeError)) throw err;
+      // The guard passed, so the path IS one of the templates.
+      const modelo = modeloDoCaminho(new URL(url).pathname);
+      ocorrencias.falhasDeRede.push(
+        `${metodo} ${modelo?.modelo ?? '(caminho fora da lista)'} — ${causaDaFalhaDeRede(err)}`,
+      );
+      throw err;
+    }
+    // Defence in depth for an injected `fetch` that follows anyway; undici never
+    // resolves a `redirected` response under `redirect: 'error'` (see above).
     if (res.redirected) {
       const alvo = `${alvoParaRelatorio(url, metodo)} (redirecionada — recusada)`;
-      bloqueios.push(alvo);
+      ocorrencias.bloqueios.push(alvo);
       throw new RequisicaoBloqueadaNaCapturaError(alvo);
     }
     return res;
@@ -715,6 +789,8 @@ export interface RegistroDaRequisicao {
   readonly bytes: number;
   /** ML's error code, when the body has a token-shaped one ({@link codigoDoErroMl}). */
   readonly codigoDeErro: string | null;
+  /** The client's schema over a 2xx body ({@link conferirEsquema}); `null` for any other status. */
+  readonly esquema: ConferenciaDoEsquema | null;
   /** Absolute path of the file. */
   readonly arquivo: string;
   readonly gravacao: ResultadoDaGravacao;
@@ -725,9 +801,50 @@ export interface SessaoDeCaptura {
   readonly fetch: typeof globalThis.fetch;
   readonly registros: readonly RegistroDaRequisicao[];
   readonly bloqueios: readonly string[];
+  readonly falhasDeRede: readonly string[];
 }
 
 const decodificador = new TextDecoder('utf-8');
+
+/** Whether the client's schema accepted a saved 2xx body — and, if not, WHICH fields. */
+export type ConferenciaDoEsquema =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly campos: readonly string[] };
+
+/** A field name as printed: a key-shaped segment as is, an array index as `[]`, anything else `(?)`. */
+function segmentoImprimivel(segmento: PropertyKey): string {
+  if (typeof segmento === 'number') return '[]';
+  return typeof segmento === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(segmento)
+    ? segmento
+    : '(?)';
+}
+
+/**
+ * Run the package client's own schema over a saved body, parsed as `parseOk`
+ * parses it (an empty body is `null`). The capture exists to compare the
+ * mock-built schemas with reality, and the reader folds a refused body into
+ * `erro-do-canal` — so without this a schema drift reads as a plain `200`.
+ * Reports field PATHS only (`parseOk`'s rule: paths are names, never values);
+ * a segment that is not key-shaped is masked anyway.
+ */
+export function conferirEsquema(esquema: ZodType, bytes: Uint8Array): ConferenciaDoEsquema {
+  const texto = decodificador.decode(bytes);
+  let corpo: unknown = null;
+  if (texto.length > 0) {
+    try {
+      corpo = JSON.parse(texto) as unknown;
+    } catch (err) {
+      if (err instanceof SyntaxError) return { ok: false, campos: ['(não é JSON)'] };
+      throw err;
+    }
+  }
+  const resultado = esquema.safeParse(corpo);
+  if (resultado.success) return { ok: true };
+  const campos = resultado.error.issues.map((i) =>
+    i.path.length === 0 ? '(raiz)' : i.path.map(segmentoImprimivel).join('.'),
+  );
+  return { ok: false, campos: [...new Set(campos)] };
+}
 
 /** A token-shaped ML error code — never free text. */
 const FORMA_CODIGO = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -763,7 +880,7 @@ export function criarSessaoDeCaptura(opcoes: {
 }): SessaoDeCaptura {
   const p = opcoes.caminhos ?? nodePath;
   const registros: RegistroDaRequisicao[] = [];
-  const bloqueios: string[] = [];
+  const ocorrencias: OcorrenciasDaGuarda = { bloqueios: [], falhasDeRede: [] };
 
   const tee: typeof globalThis.fetch = async (input, init) => {
     const res = await opcoes.fetchReal(input, init);
@@ -785,13 +902,19 @@ export function criarSessaoDeCaptura(opcoes: {
       status: res.status,
       bytes: bytes.byteLength,
       codigoDeErro: res.status >= 400 ? codigoDoErroMl(bytes) : null,
+      esquema: res.ok ? conferirEsquema(modelo.esquema, bytes) : null,
       arquivo,
       gravacao: opcoes.gravar(arquivo, bytes),
     });
     return res;
   };
 
-  return { fetch: criarFetchGuardado(tee, bloqueios), registros, bloqueios };
+  return {
+    fetch: criarFetchGuardado(tee, ocorrencias),
+    registros,
+    bloqueios: ocorrencias.bloqueios,
+    falhasDeRede: ocorrencias.falhasDeRede,
+  };
 }
 
 /**
@@ -930,6 +1053,7 @@ export function manifestoDasRequisicoes(registros: readonly RegistroDaRequisicao
       bytes: r.bytes,
       arquivo: nodePath.basename(r.arquivo),
       salvo: r.gravacao.salvo,
+      esquema: r.esquema,
     })),
   };
 }
@@ -987,10 +1111,25 @@ function linhasDaGravacao(g: ResultadoDaGravacao, arquivo: string): string[] {
   return linhas;
 }
 
+/**
+ * Identical entries collapsed, in first-seen order, with `(×N tentativas)` when
+ * repeated — the client retries a rejected `fetch` (3 times by default), and the
+ * guard records every attempt, so one refused request is N identical lines.
+ */
+export function agruparTentativas(entradas: readonly string[]): string[] {
+  const contagem = new Map<string, number>();
+  for (const e of entradas) contagem.set(e, (contagem.get(e) ?? 0) + 1);
+  return [...contagem].map(([e, n]) => (n === 1 ? e : `${e} (×${String(n)} tentativas)`));
+}
+
+/** The reads whose schema drift hides every per-claim read after them. */
+const LEITURAS_QUE_ESCONDEM_AS_DEMAIS: ReadonlySet<string> = new Set(['claims-search', 'claim']);
+
 export interface EntradaDoRelatorio {
   readonly destino: string;
   readonly registros: readonly RegistroDaRequisicao[];
   readonly bloqueios: readonly string[];
+  readonly falhasDeRede: readonly string[];
   /** `null` when the run threw before the verdict. */
   readonly veredito: VereditoDaCaptura | null;
   readonly gravacaoDoVeredito: ResultadoDaGravacao | null;
@@ -999,7 +1138,11 @@ export interface EntradaDoRelatorio {
 
 export interface SaidaDoRelatorio {
   readonly linhas: readonly string[];
-  /** `0` only when there is a verdict, nothing was blocked and every file was saved. */
+  /**
+   * `0` only when there is a verdict, nothing was blocked, no request failed at
+   * the network and every file was saved. A body the schema REFUSED is still
+   * `0`: the capture of that body IS the point — the report flags it.
+   */
   readonly codigo: 0 | 1;
 }
 
@@ -1017,9 +1160,14 @@ export function montarRelatorio(e: EntradaDoRelatorio): SaidaDoRelatorio {
     `## Requisições (${String(e.registros.length)})`,
   ];
   if (e.registros.length === 0) {
-    linhas.push('  nenhuma resposta — sem order id nem reclamação para ler, ou parou antes.');
+    linhas.push(
+      '  nenhuma resposta — sem order id nem reclamação para ler, ou toda requisição falhou ' +
+        '(veja as seções ❌ abaixo, se houver).',
+    );
   }
   let falhas = 0;
+  let rejeitadas = 0;
+  let escondeAsDemais = false;
   for (const r of e.registros) {
     linhas.push(
       `  ${String(r.seq).padStart(2, '0')} ${r.metodo} ${r.modelo.modelo}  ${String(r.status)}  → ` +
@@ -1031,16 +1179,53 @@ export function montarRelatorio(e: EntradaDoRelatorio): SaidaDoRelatorio {
         `     ${leitura ?? String(r.status)}${r.codigoDeErro === null ? '' : ` (error=${r.codigoDeErro})`}`,
       );
     }
+    if (r.esquema !== null) {
+      if (r.esquema.ok) {
+        linhas.push('     esquema: ok');
+      } else {
+        rejeitadas += 1;
+        if (LEITURAS_QUE_ESCONDEM_AS_DEMAIS.has(r.modelo.nome)) escondeAsDemais = true;
+        linhas.push(
+          `     ⚠️ esquema: REJEITADO (campos: ${r.esquema.campos.join(', ')}) → o cliente recusou ` +
+            'este corpo e o leitor o leu como erro-do-canal',
+        );
+      }
+    }
     if (!r.gravacao.salvo) falhas += 1;
     linhas.push(...linhasDaGravacao(r.gravacao, r.arquivo));
   }
+  if (rejeitadas > 0) {
+    linhas.push(
+      `  ⚠️ ${String(rejeitadas)} corpo(s) 2xx rejeitado(s) pelo esquema do cliente — é exatamente a ` +
+        'divergência que esta captura procura; os arquivos estão salvos.',
+    );
+  }
+  if (escondeAsDemais) {
+    linhas.push(
+      '  ⚠️ Um corpo de claims-search/claim foi rejeitado: o leitor ficou sem essas reclamações, então ' +
+        'affects-reputation, returns v2 e return-cost delas NÃO foram pedidos nem capturados.',
+    );
+  }
 
-  if (e.bloqueios.length > 0) {
+  const bloqueios = agruparTentativas(e.bloqueios);
+  if (bloqueios.length > 0) {
     linhas.push(
       '',
-      `## ❌ Bloqueadas pela guarda (${String(e.bloqueios.length)}) — nada disso saiu da máquina`,
-      ...e.bloqueios.map((b) => `  ${b}`),
+      `## ❌ Bloqueadas pela guarda (${String(bloqueios.length)}) — nada disso saiu da máquina`,
+      ...bloqueios.map((b) => `  ${b}`),
       '  O leitor leu cada bloqueio como erro-do-canal: o veredito abaixo NÃO é o da produção.',
+    );
+  }
+
+  const falhasDeRede = agruparTentativas(e.falhasDeRede);
+  if (falhasDeRede.length > 0) {
+    linhas.push(
+      '',
+      `## ❌ Sem resposta (${String(falhasDeRede.length)}) — falha de rede ou redirecionamento recusado`,
+      ...falhasDeRede.map((f) => `  ${f}`),
+      `  ${CAUSA_REDIRECIONAMENTO}: o ML respondeu com um redirecionamento, que a captura nunca segue.`,
+      '  Nenhum arquivo para estas leituras; o leitor as leu como erro-do-canal: o veredito abaixo',
+      '  NÃO é o da produção. Rode de novo com outro --nome.',
     );
   }
 
@@ -1088,7 +1273,7 @@ export function montarRelatorio(e: EntradaDoRelatorio): SaidaDoRelatorio {
   if (falhas > 0) {
     linhas.push(`  ⚠️ ${String(falhas)} arquivo(s) não foram salvos — veja as linhas ⚠️ acima.`);
   }
-  const ok = v !== null && falhas === 0 && e.bloqueios.length === 0;
+  const ok = v !== null && falhas === 0 && e.bloqueios.length === 0 && e.falhasDeRede.length === 0;
   return { linhas, codigo: ok ? 0 : 1 };
 }
 
@@ -1128,7 +1313,9 @@ export function descreverErroCaptura(err: unknown): string[] {
     err instanceof ArquivoRecusadoError ||
     err instanceof AlvoDaCapturaRecusadoError ||
     err instanceof ProjetoDaCredencialError ||
-    err instanceof MercadoLivreContaNotConfiguredError
+    err instanceof MercadoLivreContaNotConfiguredError ||
+    // Names only the two env vars (`mercadoLivreOAuthConfig`), never a value.
+    err instanceof MercadoLivreConfigError
   ) {
     return [`❌ ${err.message}`];
   }
