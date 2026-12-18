@@ -102,25 +102,14 @@ import { getDb } from './lib/admin';
  * Master plan step 13 (PR 13-d) adds the PRICE queue (`filaPrecoLojaIntegrada`,
  * ./filaPreco): one price send run of one produto per task, options identical to
  * the stock queue's, a queue of its own so a whole-catalogue reprice never holds
- * the status write-back or a stock send behind it. Its producers today are the
- * price trigger (below), the run's own `deriva` follow-up and, since PR 13-f3,
- * the nightly reconcile's price queue phase (only under the price valve exactly
- * `on` and a canary entry), all through ./agendadorPreco, and since PR 13-g the
- * operator's manual push, from App Hosting. Until the window the price valve is
- * unset, or `dry-run` (the one value allowed before it), so no run sends anything.
- *
- * Master plan step 13 (PR 13-e) adds the price TRIGGER, `onPrecoLojaIntegrada`
- * (./onPrecoLojaIntegrada), on every ERP produto write: zero reads for a write
- * that moves no tabela entry, propagation flag or parent, or with the price valve
- * off; then the cached map of the contas' price tabelas, and at most ONE masked
- * parent read for a child or ONE family query per concerned conta for a root. It
- * enqueues named price tasks, writes nothing and makes no Loja Integrada call.
- *
- * Master plan step 13 (PR 13-f4) gives the conta trigger its tabela arm
- * (`preco/gatilhoTabelaPrecoLi.ts`): an UPDATE re-pointing an active Loja
- * Integrada conta with a depósito at other price tabelas enqueues ONE full
- * reconcile run at once, zero reads, whenever the price valve is not `off` (a
- * write that also moves the depósito is the depósito arm's alone).
+ * the status write-back or a stock send behind it. ⚠️ A price reaches the store
+ * ONLY through an operator's click: the operator's "Enviar preços" push and the
+ * listing Enviar's step (`manual`), and the reconcile run an "Atualizar preços"
+ * request starts (`atualizacao`, for the requested conta alone), plus the send
+ * run's own `deriva` follow-up of such a send, all through ./agendadorPreco. The
+ * automatic paths were REMOVED: the price trigger on every ERP produto write
+ * (`onPrecoLojaIntegrada`, PR 13-e), the conta trigger's tabela arm (PR 13-f4),
+ * and the nightly's own `reconcile` sends (the nightly still compares and warns).
  *
  * Every export below is a Cloud Function name, and the names are unique across
  * codebases (`functions-export-names.test.js`): keep the exports explicit and
@@ -235,12 +224,6 @@ export { onImportacaoLojaIntegradaCriada } from './onImportacaoLojaIntegradaCria
  * ./onEstoqueLojaIntegrada).
  */
 export { onEstoqueLojaIntegrada } from './onEstoqueLojaIntegrada';
-
-/**
- * The price trigger: an ERP produto write ⇒ the named price send tasks it may
- * need, on the price queue (master plan step 13, ./onPrecoLojaIntegrada).
- */
-export { onPrecoLojaIntegrada } from './onPrecoLojaIntegrada';
 
 /**
  * Documents examined per lane on each tick of the reprocess sweep. NOT exported:
