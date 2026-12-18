@@ -50,6 +50,8 @@
  * Read lazily (call time, never module load) through `envInt`, like every other
  * tunable of this app, so a test can flip it per case.
  */
+// The SUBPATH, never the package root (see `precoDraftSend.ts`).
+import { logger } from 'firebase-functions/logger';
 import { envInt } from '../estoque/bulkEstoquePlan';
 
 export const MODO_PRECO_ENV = 'MERCADO_LIVRE_MODO_PRECO';
@@ -82,7 +84,10 @@ export function modoPreco(): ModoPreco {
   if (raw === MODO_PRECO.on) return MODO_PRECO.on;
   if (raw === MODO_PRECO.dryRun) return MODO_PRECO.dryRun;
   if (raw != null && raw.trim() !== '') {
-    console.warn('[mercado-livre] preco: valor desconhecido na válvula — tratado como off', {
+    // The structured logger, never `console.warn(msg, obj)`: Cloud Run files
+    // each line of an inspected object as its own textPayload entry, so the
+    // object form arrives split and unfilterable. `logger` writes ONE JSON line.
+    logger.warn('[mercado-livre] preco: valor desconhecido na válvula — tratado como off', {
       variavel: MODO_PRECO_ENV,
       valor: raw,
     });

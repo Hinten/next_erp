@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CANARIO_PRECO_ENV,
@@ -15,13 +15,13 @@ import {
   variacaoPct,
 } from './precoValvula';
 
-beforeEach(() => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-});
+// The warning goes through the structured logger (one JSON line on Cloud Run).
+const logSpy = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() }));
+vi.mock('firebase-functions/logger', () => ({ ...logSpy, logger: logSpy }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
 
 describe('modoPreco — only the two exact values open the valve', () => {
@@ -36,7 +36,7 @@ describe('modoPreco — only the two exact values open the valve', () => {
   it('unset is off, silently', () => {
     vi.stubEnv(MODO_PRECO_ENV, undefined);
     expect(modoPreco()).toBe(MODO_PRECO.off);
-    expect(console.warn).not.toHaveBeenCalled();
+    expect(logSpy.warn).not.toHaveBeenCalled();
   });
 
   // Near-misses: every one of these is somebody MEANING to open the valve. A
@@ -54,7 +54,11 @@ describe('modoPreco — only the two exact values open the valve', () => {
   ])('the near-miss %j is OFF and warns', (valor) => {
     vi.stubEnv(MODO_PRECO_ENV, valor);
     expect(modoPreco()).toBe(MODO_PRECO.off);
-    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(logSpy.warn).toHaveBeenCalledTimes(1);
+    expect(logSpy.warn).toHaveBeenCalledWith(expect.stringContaining('tratado como off'), {
+      variavel: MODO_PRECO_ENV,
+      valor,
+    });
   });
 
   it('the literal "off" is off', () => {
