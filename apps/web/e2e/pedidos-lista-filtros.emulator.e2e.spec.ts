@@ -63,6 +63,7 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
 
   test('Vendedor filters both directions and survives reload', async ({ page }) => {
     const seller = db().collection('usuarios').doc(`${prefix}-seller`);
+    const formerAdmin = db().collection('usuarios').doc(`${prefix}-former-admin`);
     const pedidos = db().collection('pedidos');
     const a = pedidos.doc(fixtures.comClienteCanalA);
     const b = pedidos.doc(fixtures.comClienteCanalB);
@@ -80,17 +81,25 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
           vendedorPedidoOuterRef: 'documents/' + seller.path,
         });
       batch.create(seller, { nome: seller.id, jaFoiColaborador: true, ativo: false });
+      batch.create(formerAdmin, {
+        nome: formerAdmin.id,
+        colaborador: false,
+        jaFoiColaborador: false,
+        isSuperUser: false,
+        jaFoiSuperUser: true,
+      });
       batch.update(a, { vendedorPedidoOuterRef: `documents/${seller.path}` });
       batch.update(b, { vendedorPedidoOuterRef: seller.path });
-      batch.update(entrada, { vendedorPedidoOuterRef: seller.path });
+      batch.update(entrada, { vendedorPedidoOuterRef: formerAdmin.path });
       await batch.commit();
       for (const path of ['/pedidos', '/pedidos/entradas']) {
+        const sellerId = path === '/pedidos' ? seller.id : formerAdmin.id;
         await page.goto(path);
         await applyTextFilter(page, 'Número', prefix);
         await page.getByRole('button', { name: 'Vendedor', exact: true }).click();
-        await page.getByPlaceholder('Buscar vendedor...').fill(seller.id);
-        await page.getByRole('option', { name: seller.id }).click({ timeout: 20000 });
-        const chip = activeFilterChip(page, `Vendedor: ${seller.id}`);
+        await page.getByPlaceholder('Buscar vendedor...').fill(sellerId);
+        await page.getByRole('option', { name: sellerId }).click({ timeout: 20000 });
+        const chip = activeFilterChip(page, `Vendedor: ${sellerId}`);
         await expect(chip).toBeVisible();
         await expect(page).toHaveURL(/vendedor=/);
         await page.reload();
@@ -115,6 +124,7 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
       const cleanup = db().batch();
       for (const ref of [a, b, entrada]) cleanup.update(ref, { vendedorPedidoOuterRef: null });
       cleanup.delete(seller);
+      cleanup.delete(formerAdmin);
       for (const ref of extra) cleanup.delete(ref);
       await cleanup.commit();
     }

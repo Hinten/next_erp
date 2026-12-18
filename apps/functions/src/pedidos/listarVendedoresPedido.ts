@@ -33,6 +33,7 @@ export async function listarVendedoresPedidoHandler(request: CallableRequest<unk
           Filter.where('colaborador', '==', true),
           Filter.where('jaFoiColaborador', '==', true),
           Filter.where('isSuperUser', '==', true),
+          Filter.where('jaFoiSuperUser', '==', true),
         ),
       )
       .select('nome', 'externalId')

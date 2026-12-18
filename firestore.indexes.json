@@ -57,6 +57,18 @@
       ]
     },
     {
+      "collectionGroup": "usuarios",
+      "queryScope": "COLLECTION",
+      "apiScope": "ANY_API",
+      "density": "SPARSE_ANY",
+      "fields": [
+        {
+          "fieldPath": "jaFoiSuperUser",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "variacaoMercadoLivre",
       "queryScope": "COLLECTION_GROUP",
       "apiScope": "ANY_API",
