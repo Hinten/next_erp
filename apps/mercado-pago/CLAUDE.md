@@ -149,7 +149,7 @@ local work is the unit tests, then staging.
   was minted and then discarded exactly like both siblings'.
 - `lib/payments/respond.ts` — the error → HTTP mapper. **#367**: the conta-not-configured
   404 carries `code: MP_CONTA_NAO_CONFIGURADA` (`CODIGO_ERRO_LINK.contaNaoConfigurada`), so
-  `apps/web` can tell it from the bare HTML 404 of a backend that predates the link routes.
+  `apps/web` can tell it from the code-less 404 of a backend that predates the link routes.
 - `lib/signatures/hmac.ts` — constant-time `verifyHmac` + `checkMpSignature` (MP's
   `ts=…,v1=…` manifest HMAC over `id;request-id;ts`, an absent part dropped; returns a
   verdict — `ok`/`skip`/`absent`/`malformed`/`mismatch` — and never decides alone) +

@@ -86,8 +86,8 @@ import { type MetodoResolution, readMetodoByCollector } from './metodoCache';
  * producer (`mpTasks.ts` builds the region-qualified queue path from it) and the
  * consumer (the nested `functions/` codebase — the `export const` there MUST be
  * named exactly this). Lives in this neutral shared module because the app
- * cannot import the functions-trigger file (that would pull the Functions SDK
- * into the Next bundle). Rename in BOTH places.
+ * cannot import the functions-trigger file (that would run its trigger
+ * registration at import time). Rename in BOTH places.
  */
 export const MERCADO_PAGO_NOTIFICATION_QUEUE = 'processMercadoPagoNotification';
 

@@ -129,7 +129,7 @@ const KNOWN_CLOSURE = {
 // — so an `@google-cloud/firestore` import landing in `packages/data/src/admin/**` puts
 // the SDK in the bundle of EVERY backend importing it, while `firebase-admin` stays
 // external: the identical double-instance failure, arriving through a file no app owns.
-// All eight Next apps bundle `@delfrance/data` today and six of them have no
+// All eight Next apps bundle `@delfrance/data` today and five of them have no
 // `serverExternalPackages` key at all, so an `apps/`-only scan would report a clean
 // green for all of them. Root `CLAUDE.md` already advertises the Pipelines API as "used
 // in `packages/data`" — the client SDK there today (`firebase/firestore/pipelines`, a

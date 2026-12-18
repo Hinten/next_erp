@@ -37,7 +37,7 @@ export function mercadoPagoErrorResponse(err: KnownError): Response {
   }
   if (err instanceof MercadoPagoContaNotConfiguredError) {
     // Carries a `code` (#367) so the web client can tell this real answer about
-    // the account apart from the code-less HTML 404 of a backend that predates
+    // the account apart from the code-less 404 of a backend that predates
     // the link routes (or a proxy) — see `CODIGO_ERRO_LINK` in `@delfrance/schemas`.
     return Response.json(
       { error: err.message, code: CODIGO_ERRO_LINK.contaNaoConfigurada },

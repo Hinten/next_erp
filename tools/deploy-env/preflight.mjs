@@ -557,12 +557,14 @@ export function formatRows(rows) {
  * task is SILENTLY DROPPED.
  *
  * ⚠️ This must fire for EVERY codebase with a backend enqueuer, not just
- * mercado-livre. The region abort above tells a mercado-pago/whatsapp operator to
- * `export FUNCTIONS_REGION=us-east1`, which moves the queue — while their
- * backends set no region variable at all, so the enqueuer keeps resolving the
- * `us-east5` code default. Obeying the remedy would CREATE the very mismatch this
- * PR fixed for mercado-livre, and a note that returned null for those two would
- * have said nothing about it.
+ * mercado-livre. The region abort above tells a whatsapp operator to
+ * `export FUNCTIONS_REGION=us-east1`, which moves the queue — while its backend
+ * sets no region variable at all, so the enqueuer keeps resolving the `us-east5`
+ * code default. Obeying the remedy would CREATE the very mismatch this PR fixed
+ * for mercado-livre, and a note that returned null there would have said nothing
+ * about it. `mercado-pago` is the deliberate null: its only enqueuer is its own
+ * receiver function, whose build derives the queue region from the same inlined
+ * FUNCTIONS_REGION, so there is no outside env to cross-check.
  */
 export function crossCheckNote(codebase, tasksRegion) {
   const spec = CODEBASES[codebase];

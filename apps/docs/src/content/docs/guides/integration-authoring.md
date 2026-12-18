@@ -60,7 +60,7 @@ credentials, Firestore access, and its own deploy / scale / failure isolation �
 of which a process-global id→implementation map provides.
 
 ⚠️ **Mercado Pago is the exception to the backend half.** Its App Hosting backend was
-retired on 2026-12-18 to free an App Hosting slot (10 per region, not raisable): the
+retired in December 2026 (#2573–#2578) to free an App Hosting slot (10 per region, not raisable): the
 routes are the public `mercadoPagoApi` function and the webhook is the
 `receiveMercadoPagoWebhook` function, both in the `mercado-pago` functions codebase
 (`apps/mercado-pago/functions`). The per-request `metodo_pgto` resolution is

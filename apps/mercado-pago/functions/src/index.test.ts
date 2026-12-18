@@ -26,8 +26,9 @@ afterAll(() => {
 
 vi.mock('./lib/admin', () => ({ getDb: () => ({ __fake: 'db' }) }));
 
-const { processMercadoPagoNotification, reprocessMercadoPagoNotifications } =
-  await import('./index');
+const modulo = await import('./index');
+const { processMercadoPagoNotification, reprocessMercadoPagoNotifications } = modulo;
+const { SEGREDOS_DO_CODEBASE } = await import('./secrets');
 
 /** The `{ key, secret }` bindings an endpoint declares (`[]` when none). */
 function segredosDe(fn: unknown): unknown[] {
@@ -44,5 +45,32 @@ describe('reprocessMercadoPagoNotifications declared options', () => {
     expect(segredosDe(reprocessMercadoPagoNotifications)).toEqual(
       segredosDe(processMercadoPagoNotification),
     );
+  });
+});
+
+describe('every deployed function binds only pairs from SEGREDOS_DO_CODEBASE', () => {
+  // `secrets.test.ts` checks the named arrays; this reads what each EXPORT really
+  // declares, so a new function binding a pair inline (or through the SDK's
+  // `secrets:` option, which writes `{ key }` with no `secret`) cannot slip by.
+  const funcoes = Object.entries(modulo).filter(
+    ([, valor]) => typeof valor === 'function' && '__endpoint' in valor,
+  );
+
+  it('finds the four functions the codebase deploys', () => {
+    expect(funcoes.map(([nome]) => nome).sort()).toEqual([
+      'mercadoPagoApi',
+      'processMercadoPagoNotification',
+      'receiveMercadoPagoWebhook',
+      'reprocessMercadoPagoNotifications',
+    ]);
+  });
+
+  it.each(funcoes)('%s binds rows of the table, nothing else', (_nome, fn) => {
+    for (const vinculo of segredosDe(fn)) expect(SEGREDOS_DO_CODEBASE).toContainEqual(vinculo);
+  });
+
+  it('together they bind every row of the table', () => {
+    const ligados = funcoes.flatMap(([, fn]) => segredosDe(fn));
+    for (const linha of SEGREDOS_DO_CODEBASE) expect(ligados).toContainEqual(linha);
   });
 });

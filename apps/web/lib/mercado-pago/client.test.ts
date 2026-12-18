@@ -242,12 +242,12 @@ function chamadaUnica(fetchMock: FetchMock): { url: unknown; init: RequestInit }
 
 describe('a build without NEXT_PUBLIC_MERCADO_PAGO_URL', () => {
   it('⭐ fails every call with its own code — no request, no token, no localhost guess', async () => {
-    const fetchImpl = vi.fn();
+    const fetchImpl: FetchMock = vi.fn<typeof globalThis.fetch>();
     const getAuthToken = vi.fn(async () => 'token');
     const semUrl = createMercadoPagoClient({
       baseUrl: '',
       getAuthToken,
-      fetch: fetchImpl as unknown as typeof globalThis.fetch,
+      fetch: fetchImpl,
     });
     for (const chamada of [() => semUrl.conta('m1'), () => semUrl.oauthStart('m1')]) {
       const err: unknown = await chamada().catch((e: unknown) => e);
@@ -260,14 +260,16 @@ describe('a build without NEXT_PUBLIC_MERCADO_PAGO_URL', () => {
   });
 
   it('a configured base (with a trailing slash) still reaches the API', async () => {
-    const fetchImpl = vi.fn(async () => ok(JSON.stringify({ connected: false, me: null })));
+    const fetchImpl: FetchMock = vi.fn<typeof globalThis.fetch>(async () =>
+      ok(JSON.stringify({ connected: false, me: null })),
+    );
     const comUrl = createMercadoPagoClient({
       baseUrl: 'https://mercadopagoapi-1.us-central1.run.app/',
       getAuthToken: async () => 'token',
-      fetch: fetchImpl as unknown as typeof globalThis.fetch,
+      fetch: fetchImpl,
     });
     await comUrl.conta('m1');
-    expect(fetchImpl.mock.calls[0]![0]).toBe(
+    expect(chamadaUnica(fetchImpl).url).toBe(
       'https://mercadopagoapi-1.us-central1.run.app/api/payments/mercado-pago/conta?metodoId=m1',
     );
   });

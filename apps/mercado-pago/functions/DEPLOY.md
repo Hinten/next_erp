@@ -42,7 +42,7 @@ is the channel's only deployable.
   sweep), `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret` (the
   receiver). The SDK's `secrets:` option can only bind a secret named like its env
   var, so `vincularSegredos` writes the `{ key, secret }` pair into each function's
-  manifest (`mercadoPagoApi` also binds `MERCADO_PAGO_STATE_SECRET` ←
+  manifest (`mercadoPagoApi` binds the client pair plus `MERCADO_PAGO_STATE_SECRET` ←
   `mercado-pago-state-secret`, the OAuth state key); firebase-tools binds `secret` and grants the runtime service account
   access to it on deploy (the CI deployer may do that, never create a secret).
   `SEGREDOS_DO_CODEBASE` in `src/secrets.ts` is the one committed list of the
@@ -158,7 +158,9 @@ Then, in order:
    the `FUNCTIONS_ENV_MERCADO_PAGO` secret of the `functions-production` GitHub
    environment, so update the secret too, then _Run workflow_ with `codebases` =
    `mercado-pago` (a changed env var is a changed function, so it is not skipped).
-   From then on a bad or absent signature is a 401.
+   From then on a bad or absent signature is a 401, except on an unsigned legacy
+   feed body (`{ resource, topic }`, no `data`), which is acked 200 and never
+   enqueued (#2574).
 
 **Rollback**: the old one — point the panel back at the App Hosting route
 (`/api/webhooks/mercado-pago`) — **no longer exists**; the route was deleted with
@@ -176,7 +178,7 @@ the backend. The rollbacks now are:
 
 ## The HTTP API — `mercadoPagoApi`
 
-Firebase App Hosting allows 10 backends per project. To free the `mercado-pago`
+Firebase App Hosting allows 10 backends per region. To free the `mercado-pago`
 slot, the routes that backend served moved here, as ONE public function serving
 the very same handlers (`lib/http/`): same paths, methods, status codes and error
 bodies, so `apps/web` changed nothing but `NEXT_PUBLIC_MERCADO_PAGO_URL` (unset ⇒
@@ -257,9 +259,11 @@ them only after the switch above has soaked on that project.
    ```
    Expect `mercado-pago-client-id`, `-client-secret`, `-state-secret` and
    `-webhook-secret`.
-2. Delete the backend:
+2. Find the backend id (nothing in the repo records it; pick the one whose root
+   directory is `apps/mercado-pago`), then delete it:
    ```bash
-   firebase apphosting:backends:delete mercado-pago --project <project-id>
+   firebase apphosting:backends:list --project <project-id>
+   firebase apphosting:backends:delete <backend-id> --project <project-id>
    ```
    (or the Firebase console → App Hosting → the backend → Delete). If the backend
    carried a custom domain, it is freed with it. ⚠️ Touch nothing else: the App
@@ -300,10 +304,9 @@ function's service — both applied by the deploy when `TASKS_INVOKER_SA` names 
 ⚠️ **The App Hosting runtime service account's grants are SHARED** with the other
 App Hosting backends, which still enqueue onto their own channels' queues. Retiring
 this backend revokes nothing: never remove those grants, and leave
-`TASKS_INVOKER_SA` as it is. The commands below were written for the old App
-Hosting receiver route (they grant `<apphosting-runtime-sa>`); they stay as the
-reference for the role set — for this codebase now, the member that matters is
-`<functions-runtime-sa>`.
+`TASKS_INVOKER_SA` as it is. The commands below grant the enqueuer of this
+codebase, the receiver function's runtime SA `<functions-runtime-sa>`, and are for
+a fresh project; on an existing one, check the bindings before granting anything.
 
 ⚠️ **The queue name and its Cloud Run service name differ in CASE.** Cloud Tasks
 keeps the function's name (`processMercadoPagoNotification`). The gen2
@@ -323,14 +326,15 @@ gcloud run services list --region=<region> --project=<project-id>
 ```
 
 ```bash
-# App Hosting runtime SA (the identity the receiver route runs as):
-#   PROJECT_NUMBER-compute@developer.gserviceaccount.com  (or the backend's SA)
+# Functions runtime SA (the identity receiveMercadoPagoWebhook runs as, and so
+# the enqueuer): PROJECT_NUMBER-compute@developer.gserviceaccount.com by default.
 gcloud projects add-iam-policy-binding <project-id> \
-  --member="serviceAccount:<apphosting-runtime-sa>" \
+  --member="serviceAccount:<functions-runtime-sa>" \
   --role="roles/cloudtasks.enqueuer"
 
+# actAs on ITSELF: the task carries an OIDC token for the same SA.
 gcloud iam service-accounts add-iam-policy-binding <functions-runtime-sa> \
-  --member="serviceAccount:<apphosting-runtime-sa>" \
+  --member="serviceAccount:<functions-runtime-sa>" \
   --role="roles/iam.serviceAccountUser"
 # ⚠ THE THIRD ROLE, and the one everyone forgets. Enqueuing is only half the
 # trip: Cloud Tasks then DISPATCHES the task, presenting an OIDC token whose
@@ -344,7 +348,7 @@ gcloud iam service-accounts add-iam-policy-binding <functions-runtime-sa> \
 # SERVICE name, the queue name lowercased (above).
 gcloud run services add-iam-policy-binding processmercadopagonotification --region=<region> \
   --project=<project-id> \
-  --member="serviceAccount:<apphosting-runtime-sa>" \
+  --member="serviceAccount:<functions-runtime-sa>" \
   --role="roles/run.invoker"
 ```
 
@@ -392,11 +396,19 @@ firebase deploy --only functions:mercado-pago \
 the same identity. A deploy **replaces** the members of both bindings, so an
 identity left out **loses** the role.
 
-Today the receiver function is the only enqueuer, so `<functions-runtime-sa>` is
-the identity this codebase needs in the list. Do not edit the shared
-`TASKS_INVOKER_SA` to drop `<apphosting-runtime-sa>` for this codebase's sake:
-other codebases' App Hosting receivers still need it. Here it only keeps a grant
-no backend uses any more.
+Today the receiver function is the only enqueuer, so `<functions-runtime-sa>` must
+**already** be one of the members of the shared `TASKS_INVOKER_SA`. Check the
+binding rather than the secret:
+
+```bash
+gcloud run services get-iam-policy processmercadopagonotification \
+  --region=<region> --project=<project-id>
+```
+
+If it is missing, raise it with the owner of that secret; never edit
+`TASKS_INVOKER_SA` from this codebase's runbook, neither to add the functions SA
+nor to drop `<apphosting-runtime-sa>` (other codebases' App Hosting receivers
+still need it; here it only keeps a grant no backend uses any more).
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and the
 manual `gcloud run services add-iam-policy-binding` above stays required. It
