@@ -327,12 +327,23 @@ describe('sweepShopeeAuthorizationExpiry', () => {
 });
 
 describe('reprocessShopeeNotifications', () => {
-  it('roda a cada 30 minutos, no mesmo fuso', () => {
+  it('roda a cada 10 minutos, no mesmo fuso', () => {
     // The hot lane re-drives `failed` pushes older than 1 h; the deferred lane
-    // rides the same tick on a 24 h per-doc window. Both are backstops, so the
-    // cadence is what bounds how late a lost push is recovered.
-    expect(gatilhoDe(reprocessShopeeNotifications).schedule).toBe('every 30 minutes');
+    // rides the same tick on a 24 h per-doc window, so the tick does not set the
+    // per-doc cadence. Ten minutes keeps the instance warm (a 30-minute tick paid
+    // a whole cold start every time).
+    expect(gatilhoDe(reprocessShopeeNotifications).schedule).toBe('every 10 minutes');
     expect(gatilhoDe(reprocessShopeeNotifications).timeZone).toBe('America/Sao_Paulo');
+  });
+
+  it('o intervalo entre dois tiques supera o timeout — dois tiques nunca se sobrepõem (a varredura não reivindica linhas)', () => {
+    const minutos = /^every (\d+) minutes$/.exec(
+      gatilhoDe(reprocessShopeeNotifications).schedule ?? '',
+    );
+    expect(minutos).not.toBeNull();
+    const timeoutS = Number(endpointOf(reprocessShopeeNotifications).timeoutSeconds);
+    expect(timeoutS).toBe(540);
+    expect(Number(minutos?.[1]) * 60).toBeGreaterThan(timeoutS);
   });
 
   it('tem timeoutSeconds 540 e vincula as duas credenciais', () => {
@@ -758,7 +769,7 @@ describe('sweepShopeeStock (incremental, passo 12)', () => {
     // um minuto — :00 (expiração), :10 (liquidação, segundas 05:10), :20
     // (pushes perdidos), :40 (reservas travadas, segundas 04:40) e :45 (monitor
     // de push, DIÁRIO às 05:45) — e dois são intervalos sem minuto fixo
-    // (`every 30 minutes`, `every 15 minutes`). O conjunto ocupado é, portanto,
+    // (`every 10 minutes`, `every 15 minutes`). O conjunto ocupado é, portanto,
     // {:00, :10, :15, :20, :30, :40, :45}, e `:10/:25/:40/:55` encontra dois
     // deles: segunda 05:10 com `sweepShopeeEscrowSettlement` (até 300
     // `get_escrow_detail` por conta) e segunda 04:40 com
@@ -778,7 +789,7 @@ describe('sweepShopeeStock (incremental, passo 12)', () => {
     const minutosFixos = new Map<string, number[]>();
     for (const [nome, fn] of Object.entries(AGENDAMENTOS)) {
       const campo = (gatilhoDe(fn).schedule ?? '').split(' ')[0] ?? '';
-      // `every 30 minutes` e `every 15 minutes` não ancoram minuto nenhum.
+      // `every 10 minutes` e `every 15 minutes` não ancoram minuto nenhum.
       if (!/^\d+(,\d+)*$/.test(campo)) continue;
       minutosFixos.set(
         nome,

@@ -77,12 +77,19 @@ export { receiveMercadoPagoWebhook } from './receiveWebhook';
  * at the cap. Then the DEFERRED lane: payments waiting on a human (reconnect the
  * conta, restore the app credentials), re-driven once a day for a week. Mirrors
  * apps/mercado-livre's `reprocessMercadoLivreNotifications`.
+ *
+ * Every ten minutes is a COST choice: a 30-minute tick finds no warm instance and
+ * pays a whole cold start (~16 vCPU-s each, measured on production 2026-12-18),
+ * while a 10-minute one mostly lands on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old, a `deferred` one once a day — and ten minutes is above the timeout, so two
+ * ticks never overlap (the shared sweep has no claim step).
  */
 export const reprocessMercadoPagoNotifications = vincularSegredos(
   // Each re-drive refetches the payment like the task does — see ./secrets.
   onSchedule(
     {
-      schedule: 'every 30 minutes',
+      schedule: 'every 10 minutes',
       timeZone: 'America/Sao_Paulo',
     },
     async () => {
