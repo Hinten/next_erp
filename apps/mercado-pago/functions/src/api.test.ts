@@ -2,9 +2,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { ROTA_LINK_PAGAMENTO } from '@delfrance/schemas';
 
 /**
- * `mercadoPagoApi` replaces the `mercado-pago` App Hosting backend, so what is
- * asserted here is the part `apps/web` and Mercado Pago would notice: every App
- * Hosting path still reaches its handler with the same request, unknown paths and
+ * `mercadoPagoApi` replaced the `mercado-pago` App Hosting backend, so what is
+ * asserted here is the part `apps/web` and Mercado Pago would notice: every path
+ * that backend served still reaches its handler with the same request, unknown paths and
  * wrong methods answer instead of hanging, the OAuth callback keeps its 307 and
  * gains no-store / no-referrer, the browser preflight is answered for an allowed
  * origin only, and the deployed function is public, full-CPU and bound to the

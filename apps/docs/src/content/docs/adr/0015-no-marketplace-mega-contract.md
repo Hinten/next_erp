@@ -204,6 +204,24 @@ does not exist yet: the same unreached surface, one round later.
   channel supports stays in `MARKETPLACE_TIPO_CAPS`, and its `implementado` stays
   `false` until the channel ships.
 
+## Amendment — 2026-12-18: Mercado Pago runs on functions only
+
+`apps/mercado-pago` followed decision 3 like every channel: its own App Hosting
+backend. That backend is retired, to free one of the **10 App Hosting backends per
+region** Firebase allows (a quota that cannot be raised — ADR 0002's 2026-12-03
+amendment). Its route bodies became transport-free handlers (`lib/http/`, #2573),
+now served at the same paths by the public `mercadoPagoApi` function (#2578), and
+its webhook is the `receiveMercadoPagoWebhook` function (#2533): App Hosting's edge
+strips the `x-request-id` header Mercado Pago signs, so an `x-signature` check could
+never pass behind it.
+
+For this one channel, "one App Hosting backend per channel" therefore became **one
+functions codebase** — `mercado-pago`, deployed from `apps/mercado-pago/functions` —
+with the account still resolved per request from its `metodo_pgto` document.
+`apps/mercado-pago` is now a plain pnpm workspace (`lib/`, `functions/`, `scripts/`):
+no Next app and no local dev server. Every other channel keeps its backend, and
+decision 3 is unchanged for them.
+
 ## Status
 
-Accepted.
+Accepted. Amended 2026-12-18: Mercado Pago runs on functions only.

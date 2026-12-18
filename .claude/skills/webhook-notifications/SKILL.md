@@ -11,7 +11,8 @@ description: >-
   notification, receiver, callback, push, IPN, Cloud Tasks queue, task handler,
   reprocess sweep, backstop, dead-letter, replay, idempotency, dedup, retry,
   redelivery, at-least-once, or adding a new channel's receiver. Triggers on work
-  in `apps/{mercado-livre,mercado-pago,whatsapp,melhor-envio}/app/api/webhooks`,
+  in `apps/{mercado-livre,whatsapp,melhor-envio}/app/api/webhooks`, Mercado
+  Pago's `receiveMercadoPagoWebhook` function,
   their `lib/*/notificacao.ts` and nested `functions/`, and on terms like
   defineNotificationPipeline, NotificationDisposition, toDisposition,
   handleNotificationTask, reprocessNotifications, persistNotificationFailure,
@@ -41,7 +42,7 @@ notification that processes cleanly writes **nothing** to Firestore. Do not
 | **Channel schema** | `packages/schemas/src/notificac*.ts` | Wire fields + the spread block. Admin-only, **never** in `ALL_DOMAINS`. |
 | **Collection handle** | `packages/data/src/admin/collections/notificac*.ts` | A 4-line `defineAdminCollection`. |
 | **Channel adapter** | `apps/<channel>/lib/*/notificacao.ts` | `parseNotificationBody`, `process*`, the pipeline config, and thin public wrappers. |
-| **Receiver** | `apps/<channel>/app/api/webhooks/<channel>/route.ts` | Verify → parse → enqueue → ack 200. |
+| **Receiver** | `apps/<channel>/app/api/webhooks/<channel>/route.ts` — Mercado Pago: the `receiveMercadoPagoWebhook` function (`apps/mercado-pago/functions/src/receiveWebhook.ts`), see *Signature posture* | Verify → parse → enqueue → ack 200. |
 | **Scheduler** | `apps/<channel>/lib/*/{ml,mp,wa}Tasks.ts` | The enqueue seam. **Stays per-app** — see the ⭐ trap. |
 | **Triggers** | `apps/<channel>/functions/src/` | `onTaskDispatched` consumer + `onSchedule` sweep. |
 
@@ -413,10 +414,11 @@ unset** — a known gap, not a model to follow — and otherwise REPORT-ONLY unt
 ⚠️ **App Hosting's edge removes every inbound header whose name starts with
 `x-request-id`** (proven 2026-12-16; plain Cloud Run keeps it). A provider that
 signs that header — Mercado Pago does — can never verify on an App Hosting route,
-so MP's receiver logic is shared (`apps/mercado-pago/lib/payments/receptorWebhook.ts`)
-with a public `onRequest` function, `receiveMercadoPagoWebhook`: the one receiver
-deliberately outside its channel's App Hosting app. Check what a new provider
-signs before assuming the route can verify it.
+so MP's receiver is a public `onRequest` function, `receiveMercadoPagoWebhook`
+(logic in `apps/mercado-pago/lib/payments/receptorWebhook.ts`): the documented
+exception to "the webhook lives in its channel's App Hosting app". `apps/mercado-pago`
+has no App Hosting backend at all any more — its HTTP API is the `mercadoPagoApi`
+function. Check what a new provider signs before assuming the route can verify it.
 
 **Mercado Livre signs nothing, and this is settled** (#811, re-verified against
 the 03/08/2026 Notificações reference): no `x-signature`, no timestamp, no

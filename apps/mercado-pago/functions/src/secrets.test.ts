@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
   SEGREDOS_API,
+  SEGREDOS_DO_CODEBASE,
   SEGREDOS_MERCADO_PAGO,
   SEGREDOS_WEBHOOK,
   vincularSegredos,
@@ -11,65 +10,46 @@ import {
 } from './secrets';
 
 /**
- * The functions bind the App Hosting backend's OWN secrets rather than copies,
- * so the property that matters is that the two surfaces agree: the env var a
- * function reads must be filled from the very secret `apphosting.yaml` fills it
- * from. A drift either way is silent until production — a function bound to a
- * secret that does not exist fails the whole codebase's deploy, and one bound to
- * a DIFFERENT existing secret deploys fine and signs or authenticates with the
- * wrong value.
+ * The functions bind the secrets the retired App Hosting backend read, the same
+ * ones rather than copies, so the property that matters is that every binding
+ * agrees with the ONE committed table: the env var a function reads must be
+ * filled from the very secret every other function fills it from. A drift is
+ * silent until production — a function bound to a secret that does not exist
+ * fails the whole codebase's deploy, and one bound to a DIFFERENT existing secret
+ * deploys fine and signs or authenticates with the wrong value.
  */
 
-/** `apphosting.yaml`'s `env:` pairs: `variable` → `secret` (plain vars have no secret). */
-function segredosDoAppHosting(): Map<string, string> {
-  const yaml = readFileSync(
-    fileURLToPath(new URL('../../apphosting.yaml', import.meta.url)),
-    'utf8',
-  );
-  const pares = new Map<string, string>();
-  let variavel: string | null = null;
-  for (const linha of yaml.split(/\r?\n/)) {
-    const v = /^\s*-\s*variable:\s*(\S+)\s*$/.exec(linha);
-    if (v) {
-      variavel = v[1]!;
-      continue;
-    }
-    const s = /^\s+secret:\s*(\S+)\s*$/.exec(linha);
-    if (s && variavel) pares.set(variavel, s[1]!);
-  }
-  return pares;
-}
-
-describe('the functions bind the same secrets App Hosting reads', () => {
-  const appHosting = segredosDoAppHosting();
+describe('every function binds a pair from SEGREDOS_DO_CODEBASE', () => {
+  const tabela = new Map(SEGREDOS_DO_CODEBASE.map((v) => [v.key, v.secret]));
   const vinculos: readonly VinculoSegredo[] = [
     ...SEGREDOS_MERCADO_PAGO,
     ...SEGREDOS_WEBHOOK,
     ...SEGREDOS_API,
   ];
 
-  it('the parser actually reads apphosting.yaml (four secret-backed vars)', () => {
-    // Anchor: an empty map would make every check below pass vacuously.
-    expect([...appHosting.keys()].sort()).toEqual([
-      'MERCADO_PAGO_CLIENT_ID',
-      'MERCADO_PAGO_CLIENT_SECRET',
-      'MERCADO_PAGO_STATE_SECRET',
-      'MERCADO_PAGO_WEBHOOK_SECRET',
+  it('the table is the four secrets the App Hosting backend wired, one row per variable', () => {
+    // Anchor: an empty table would make every check below pass vacuously, and a
+    // renamed secret here must be a deliberate edit, not a typo.
+    expect(SEGREDOS_DO_CODEBASE).toEqual([
+      { key: 'MERCADO_PAGO_CLIENT_ID', secret: 'mercado-pago-client-id' },
+      { key: 'MERCADO_PAGO_CLIENT_SECRET', secret: 'mercado-pago-client-secret' },
+      { key: 'MERCADO_PAGO_STATE_SECRET', secret: 'mercado-pago-state-secret' },
+      { key: 'MERCADO_PAGO_WEBHOOK_SECRET', secret: 'mercado-pago-webhook-secret' },
     ]);
+    expect(tabela.size).toBe(SEGREDOS_DO_CODEBASE.length);
   });
 
   it.each(vinculos.map((v) => [v.key, v.secret] as const))(
-    '%s is filled from %s on both surfaces',
+    '%s is filled from %s, as the table says',
     (key, secret) => {
-      expect(appHosting.get(key)).toBe(secret);
+      expect(tabela.get(key)).toBe(secret);
     },
   );
 
-  it('together they bind every secret App Hosting reads, so none is orphaned', () => {
-    // When the App Hosting backend is retired these four must already be bound
-    // by some function — otherwise a secret only App Hosting read would lose its
-    // last consumer (and its access grant) with the backend.
-    expect([...new Set(vinculos.map((v) => v.key))].sort()).toEqual([...appHosting.keys()].sort());
+  it('together they bind every row of the table, so no secret is orphaned', () => {
+    // A secret no function binds loses its last consumer — and, at the next
+    // deploy, the runtime service account's access grant.
+    expect([...new Set(vinculos.map((v) => v.key))].sort()).toEqual([...tabela.keys()].sort());
   });
 });
 

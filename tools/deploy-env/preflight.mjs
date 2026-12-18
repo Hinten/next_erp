@@ -123,8 +123,12 @@ const CODEBASES = {
     deployDoc: 'apps/mercado-pago/functions/DEPLOY.md',
     inlined: { FUNCTIONS_REGION: null },
     tasksRegionVar: 'FUNCTIONS_REGION',
-    backendVar: 'MERCADO_PAGO_TASKS_REGION',
-    backendManifest: 'apps/mercado-pago/apphosting.yaml',
+    // No App Hosting backend enqueues this one any more: the only enqueuer is the
+    // receiver (`receiveMercadoPagoWebhook`), INSIDE the codebase, and `options.ts`
+    // derives its MERCADO_PAGO_TASKS_REGION from FUNCTIONS_REGION — one env,
+    // nothing to agree with.
+    backendVar: null,
+    backendManifest: null,
     deployShell: {},
     runtimeOverrides: ['MERCADO_PAGO_TASKS_REGION'],
   },

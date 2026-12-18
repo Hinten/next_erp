@@ -14,6 +14,12 @@ analysis. `firebase.mercado-pago.deploy.json` points `source` at the generated
 `.deploy/mercado-pago-functions`. Mirrors `apps/mercado-livre/functions`,
 adapted marketplace → payments.
 
+`apps/mercado-pago` itself is no longer a Next app nor an App Hosting backend: it
+is a plain pnpm workspace holding `lib/` (the HTTP handlers and payment logic),
+`functions/` (this codebase) and `scripts/`. There is no local dev server (no
+`:3007`); local work is the unit tests, live checks run on staging. This codebase
+is the channel's only deployable.
+
 > Deploy is **manual and coordinated** — agents never run `firebase deploy` (root `CLAUDE.md`, Critical rules) — never let a
 > stray `firebase deploy` push rules. This config has no `firestore`/`storage`
 > block, so it can't.
@@ -21,11 +27,16 @@ adapted marketplace → payments.
 ## Prerequisites
 
 - `pnpm install` at the repo root (the junction needs `apps/mercado-pago/node_modules`).
-- The App Hosting backend for `apps/mercado-pago` created in the Firebase console
-  (GCP-side; not declared in any repo config — tracked in #564).
+- **No App Hosting backend.** The `mercado-pago` backend is retired (see
+  _Retiring the App Hosting backend_ below); nothing in this codebase depends on
+  one, and none must be recreated for a deploy.
 - Env / secrets on the deployed function: `FIREBASE_PROJECT_ID` + admin creds, and
-  the App Hosting backend's **own** Secret Manager secrets — no copies, nothing to
-  create. `src/secrets.ts` binds each under the env var the code reads:
+  four **standalone Secret Manager secrets** — `mercado-pago-client-id`,
+  `mercado-pago-client-secret`, `mercado-pago-state-secret`,
+  `mercado-pago-webhook-secret`. They were created for the old App Hosting backend
+  and outlived it as ordinary secrets: no copies, nothing to create on a project
+  that already has them (on a fresh project the operator creates exactly these
+  four). `src/secrets.ts` binds each under the env var the code reads:
   `MERCADO_PAGO_CLIENT_ID` ← `mercado-pago-client-id` and
   `MERCADO_PAGO_CLIENT_SECRET` ← `mercado-pago-client-secret` (the task and the
   sweep), `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret` (the
@@ -34,23 +45,22 @@ adapted marketplace → payments.
   manifest (`mercadoPagoApi` also binds `MERCADO_PAGO_STATE_SECRET` ←
   `mercado-pago-state-secret`, the OAuth state key); firebase-tools binds `secret` and grants the runtime service account
   access to it on deploy (the CI deployer may do that, never create a secret).
-  `src/secrets.test.ts` pins every pair against `apphosting.yaml`, so a rotation
-  happens in ONE place and both surfaces follow. Without the two client secrets the
+  `SEGREDOS_DO_CODEBASE` in `src/secrets.ts` is the one committed list of the
+  four, and `src/secrets.test.ts` pins every function's bindings against it, so a
+  rotation is one new version of one secret. Without the two client secrets the
   task crashes with `MercadoPagoConfigError` on every payment while the receiver
   still acks 200 (the first real payment in production, 2026-12-16). ⚠️ A renamed or
   deleted secret fails the whole codebase's deploy — the live functions keep
   running.
-- **Region match**: the App Hosting backend must enqueue onto the queue in the
-  function's region. The enqueuer resolves the region from
-  `MERCADO_PAGO_TASKS_REGION ?? FUNCTIONS_REGION ?? us-east5` (App Hosting / Cloud
-  Run does NOT expose its own region as an env var — only the metadata server
-  does — so it must be configured). Both the functions (build.mjs) and the
-  enqueuer default to **us-east5**; if you deploy the functions to another region,
-  set `MERCADO_PAGO_TASKS_REGION` (or `FUNCTIONS_REGION`) on the App Hosting env
-  to match. A wrong/absent region makes the Admin SDK target `us-central1` and the
-  task **silently drops**.
-- **One-time IAM** (see the dedicated section below) — required before the callback
-  cutover so the receiver can enqueue.
+- **Region**: `FUNCTIONS_REGION` must be set for the build — `build.mjs` inlines
+  it and has no default, so an unset value stops the build. The only enqueuer onto
+  `processMercadoPagoNotification` is the receiver function
+  `receiveMercadoPagoWebhook`, inside this codebase, and `src/options.ts` sets its
+  `MERCADO_PAGO_TASKS_REGION` from the inlined `FUNCTIONS_REGION` — one value,
+  nothing on another surface to keep in step. Do not set a
+  `MERCADO_PAGO_TASKS_REGION` runtime override that disagrees with it: a wrong
+  region makes the Admin SDK target a queue that does not exist.
+- **IAM** for the receiver's enqueue (see the dedicated section below).
 
 ## Deploy
 
@@ -71,8 +81,8 @@ locally without deploying: `node apps/mercado-pago/functions/build.mjs` (writes
 | ----------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processMercadoPagoNotification`    | `onTaskDispatched` (Cloud Tasks queue) | #531 — process a queued MP notification (resolve `metodo_pgto` by collector `user_id`, verify-by-refetch, map, reconcile). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesMercadoPago` ONLY on retry-exhaustion / no-account / unresolvable pedido. |
 | `reprocessMercadoPagoNotifications` | `onSchedule('every 30 minutes')`       | #531 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                          |
-| `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The receiver MP posts to when the panel points here: the App Hosting route's logic (`lib/payments/receptorWebhook.ts`), on plain Cloud Run, where the signed `x-request-id` survives. Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                       |
-| `mercadoPagoApi`                    | `onRequest` (public HTTPS)             | The HTTP API `apps/web` calls (`conta`, `oauth/start`, `links/{criar,cancelar,sincronizar}`) + the OAuth callback — the App Hosting routes' handlers (`lib/http/`), same paths and contracts, retiring that backend. See _The HTTP API_ below.                                                                |
+| `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The channel's ONE webhook receiver — the Mercado Pago panel points here (`lib/payments/receptorWebhook.ts`, on plain Cloud Run, where the signed `x-request-id` survives). Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                                  |
+| `mercadoPagoApi`                    | `onRequest` (public HTTPS)             | The HTTP API `apps/web` calls (`conta`, `oauth/start`, `links/{criar,cancelar,sincronizar}`) + the OAuth callback — the handlers in `lib/http/`, at the paths and contracts the retired App Hosting backend served. See _The HTTP API_ below.                                                                 |
 
 ### Durability & the residual loss window
 
@@ -91,22 +101,25 @@ requires a Firestore outage longer than the queue's backoff window. Alert on
 
 Mercado Pago signs `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`. **Firebase
 App Hosting's edge removes every inbound header whose name starts with
-`x-request-id`**, so on the App Hosting route a real notification can never verify.
+`x-request-id`**, so on the old App Hosting route a real notification could never verify.
 The same backend reached on its own Cloud Run URL received the header (both proven
 against production on 2026-12-16; undocumented, and `apphosting.yaml` has no
-setting for it). This function is that plain-Cloud-Run path: the same receiver as
-the route, made public because MP cannot present a Google identity token. The
-route stays as the rollback target.
+setting for it). This function is that plain-Cloud-Run path, made public because
+MP cannot present a Google identity token. It is now the **only** receiver: the
+App Hosting route went with the backend.
+
+**Status (production):** the switch below is **done** — the panel points at this
+function, and `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1` is live since
+2026-12-17. The steps stay as the runbook for a fresh project.
 
 Before the first deploy that carries it — in production that means **before this
 code reaches `production`**, because the CI deploy starts on its own
 (`tools/deploy-env/CI-DEPLOY.md`):
 
-- **The secret** is the App Hosting backend's own `mercado-pago-webhook-secret`,
-  bound under `MERCADO_PAGO_WEBHOOK_SECRET` (see _Prerequisites_): nothing to
-  create, and a **Reset** in the Mercado Pago panel is one new version of that one
-  secret. The function reads its latest version as of the deploy, so redeploy
-  after a Reset, as App Hosting rolls out.
+- **The secret** is the standalone `mercado-pago-webhook-secret`, bound under
+  `MERCADO_PAGO_WEBHOOK_SECRET` (see _Prerequisites_): a **Reset** in the Mercado
+  Pago panel is one new version of that one secret. The function reads its latest
+  version as of the deploy, so redeploy `functions:mercado-pago` after a Reset.
 - **It enqueues from inside a function**, as the functions runtime service account
   (the default compute SA unless configured). That SA needs
   `roles/cloudtasks.enqueuer` on the queue and `roles/run.invoker` on
@@ -147,22 +160,34 @@ Then, in order:
    `mercado-pago` (a changed env var is a changed function, so it is not skipped).
    From then on a bad or absent signature is a 401.
 
-**Rollback**: point the panel back at the App Hosting route
-(`/api/webhooks/mercado-pago`), which keeps working report-only.
+**Rollback**: the old one — point the panel back at the App Hosting route
+(`/api/webhooks/mercado-pago`) — **no longer exists**; the route was deleted with
+the backend. The rollbacks now are:
 
-## The HTTP API — `mercadoPagoApi` (retiring the App Hosting backend)
+- a bad receiver build → redeploy the previous `functions:mercado-pago` artifact
+  (production: revert the change on `production` and let the CI deploy run, or
+  _Run workflow_ with `codebases` = `mercado-pago` once the revert is there);
+- real notifications 401ing under enforcement → remove
+  `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED` from `.env.deploy.<project-id>` (and,
+  in production, from the `FUNCTIONS_ENV_MERCADO_PAGO` secret) and redeploy, as in
+  step 5. The receiver goes back to report-only; the payment refetch stays the
+  anchor. A payment-link payment missed meanwhile can be re-driven with
+  `links/sincronizar` on its pedido.
+
+## The HTTP API — `mercadoPagoApi`
 
 Firebase App Hosting allows 10 backends per project. To free the `mercado-pago`
-slot, the routes that backend served now also run here, as ONE public function
-serving the very same handlers (`lib/http/`): same paths, methods, status codes
-and error bodies, so `apps/web` changes nothing but `NEXT_PUBLIC_MERCADO_PAGO_URL`.
+slot, the routes that backend served moved here, as ONE public function serving
+the very same handlers (`lib/http/`): same paths, methods, status codes and error
+bodies, so `apps/web` changed nothing but `NEXT_PUBLIC_MERCADO_PAGO_URL` (unset ⇒
+every call fails with `MP_URL_NAO_CONFIGURADA`; there is no localhost default).
 Auth stays in the handlers (Bearer ID token + PERM mask; the signed single-use
-`state` on the callback); CORS is `proxy.ts`'s answer (preflight cached a day by
-`Access-Control-Max-Age: 86400`) fed the shared `@delfrance/core/origins`
+`state` on the callback); CORS is hand-rolled in `src/api.ts` (preflight cached a
+day by `Access-Control-Max-Age: 86400`) from the shared `@delfrance/core/origins`
 allow-list (exact origins only, never a localhost dev origin outside the
 functions emulator).
 
-Three differences from the Next routes, none reachable from `apps/web`: a
+Three differences from the old Next routes, none reachable from `apps/web`: a
 trailing slash is a 404 (Next answered 308), a HEAD is a 405, and a POST whose
 body is not valid JSON gets the functions framework's own 400, without CORS
 headers, before any of this code runs (Next reached `lerCorpo`, which answers
@@ -178,14 +203,21 @@ production, the `FUNCTIONS_ENV_MERCADO_PAGO` secret CI writes it from). Set them
 | `WEB_APP_URL`                             | `apps/web`'s origin — the callback redirects back there                                                                                |
 | `ALLOWED_ADMIN_ORIGINS`                   | CSV of `apps/web` origins allowed to call the API (unset ⇒ every browser call fails CORS — closed, not open)                           |
 | `MERCADO_PAGO_PUBLIC_URL`                 | this function's root URL, `https://mercadopagoapi-<project-number>.<region>.run.app` (deterministic) — builds the OAuth `redirect_uri` |
-| `MERCADO_PAGO_PKCE_ENABLED`               | as on App Hosting today (must match the MP app's PKCE toggle)                                                                          |
-| `MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED` | as on App Hosting today (unset ⇒ per-person links only)                                                                                |
+| `MERCADO_PAGO_PKCE_ENABLED`               | `1` iff the MP app's PKCE toggle is on (they must match)                                                                               |
+| `MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED` | `1` to allow shared links (unset ⇒ per-person links only)                                                                              |
 
-⚠️ These were console vars on App Hosting, edited live. Here a change is: edit the
-env file / secret **and** redeploy (_Run workflow_ with `codebases` =
+⚠️ These used to be App Hosting console vars, edited live. Here a change is: edit
+the env file / secret **and** redeploy (_Run workflow_ with `codebases` =
 `mercado-pago`) — editing the secret alone deploys nothing.
 
-Then, in order (staging first, then production):
+### Switching `apps/web` to the function
+
+**Status:** the runbook for a project that still has the backend; on staging and
+production it ran before the backend was retired. On a fresh project there is no
+backend: skip the "keeping the App Hosting one" half of step 2, and steps 5 and
+the rollback.
+
+In order (staging first, then production):
 
 1. Deploy `functions:mercado-pago` (production: the CI deploy on the push to
    `production`). Check the revision binds `mercado-pago-state-secret`
@@ -209,16 +241,69 @@ Then, in order (staging first, then production):
 5. Soak — at least one real paid link — before the App Hosting backend is
    deleted (a deleted backend cannot be restored).
 
-**Rollback** (until the backend is deleted): `NEXT_PUBLIC_MERCADO_PAGO_URL` back
-to the App Hosting origin + a `web` rollout. Both redirect URIs stay registered.
+**Rollback** (only until the backend is deleted): `NEXT_PUBLIC_MERCADO_PAGO_URL`
+back to the App Hosting origin + a `web` rollout. Both redirect URIs stay
+registered. After the deletion there is no App Hosting origin to go back to — see
+the rollback below.
 
-## ⚠️ One-time IAM — the App Hosting backend enqueues Cloud Tasks
+### Retiring the App Hosting backend (operator, staging first then production)
 
-The receiver route (`/api/webhooks/mercado-pago`, on the App Hosting backend)
-enqueues onto the `processMercadoPagoNotification` queue via
-`firebase-admin`'s `getFunctions().taskQueue(...).enqueue(...)`. That requires the
-**App Hosting runtime service account** to be able to enqueue tasks and act as the
-functions' invoker SA — grant these **once**, before switching the webhook URL.
+Agents never run these (root `CLAUDE.md` rule 8); each is an operator step. Run
+them only after the switch above has soaked on that project.
+
+1. Confirm the four secrets exist as standalone secrets:
+   ```bash
+   gcloud secrets list --project=<project-id> --filter='name~mercado-pago-'
+   ```
+   Expect `mercado-pago-client-id`, `-client-secret`, `-state-secret` and
+   `-webhook-secret`.
+2. Delete the backend:
+   ```bash
+   firebase apphosting:backends:delete mercado-pago --project <project-id>
+   ```
+   (or the Firebase console → App Hosting → the backend → Delete). If the backend
+   carried a custom domain, it is freed with it. ⚠️ Touch nothing else: the App
+   Hosting runtime service account's grants (Cloud Tasks enqueuer, `actAs`) are
+   **shared** with the other App Hosting backends that still enqueue — never
+   revoke them — and `TASKS_INVOKER_SA` stays exactly as it is (a shared deploy
+   secret those backends' codebases rely on). Do not delete the four secrets.
+3. Re-run the `gcloud secrets list` of step 1 — the four must still be there —
+   then redeploy `functions:mercado-pago` (production: _Run workflow_ with
+   `codebases` = `mercado-pago`). A bound secret that went missing fails the
+   deploy loudly and the live functions keep running; it never deploys a function
+   without its secret.
+4. In the Mercado Pago application (Suas integrações → the app → Redirect URLs),
+   remove the App Hosting `…/api/oauth/mercado-pago/callback` URL, keeping the
+   function's.
+5. Merge the PR that drops the Next app (its `app/`, `proxy.ts`,
+   `next.config.ts` and `apphosting.yaml`), then push to `production`. It lands
+   only after step 2 is done on **production**: a backend still wired to the
+   branch would try to roll out an app that no longer exists.
+
+**Rollback** after the deletion: a deleted backend **cannot be restored**. A bad
+functions build rolls back by redeploying the previous `functions:mercado-pago`
+artifact. Getting an App Hosting surface back would mean reverting that PR and
+creating a **new** backend (new origin, new redirect URI in the MP app, a new
+`NEXT_PUBLIC_MERCADO_PAGO_URL` + `web` rollout) — a new rollout, not a rollback.
+
+## ⚠️ IAM — who enqueues onto `processMercadoPagoNotification`
+
+**Today the only enqueuer is the receiver function `receiveMercadoPagoWebhook`**,
+running as the **functions runtime service account** (the default compute SA
+unless configured); the `mercado-pago` App Hosting backend no longer exists and
+enqueues nothing. It enqueues via `firebase-admin`'s
+`getFunctions().taskQueue(...).enqueue(...)`, so that SA needs
+`roles/cloudtasks.enqueuer` on the queue and `roles/run.invoker` on the task
+function's service — both applied by the deploy when `TASKS_INVOKER_SA` names it
+(below) — and `iam.serviceAccounts.actAs` on itself (see _Real signature check_).
+
+⚠️ **The App Hosting runtime service account's grants are SHARED** with the other
+App Hosting backends, which still enqueue onto their own channels' queues. Retiring
+this backend revokes nothing: never remove those grants, and leave
+`TASKS_INVOKER_SA` as it is. The commands below were written for the old App
+Hosting receiver route (they grant `<apphosting-runtime-sa>`); they stay as the
+reference for the role set — for this codebase now, the member that matters is
+`<functions-runtime-sa>`.
 
 ⚠️ **The queue name and its Cloud Run service name differ in CASE.** Cloud Tasks
 keeps the function's name (`processMercadoPagoNotification`). The gen2
@@ -307,9 +392,11 @@ firebase deploy --only functions:mercado-pago \
 the same identity. A deploy **replaces** the members of both bindings, so an
 identity left out **loses** the role.
 
-Today the receiver route is the only enqueuer, but the functions runtime SA
-becomes one the moment a handler re-enqueues — list it now rather than
-rediscovering the 403 later.
+Today the receiver function is the only enqueuer, so `<functions-runtime-sa>` is
+the identity this codebase needs in the list. Do not edit the shared
+`TASKS_INVOKER_SA` to drop `<apphosting-runtime-sa>` for this codebase's sake:
+other codebases' App Hosting receivers still need it. Here it only keeps a grant
+no backend uses any more.
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and the
 manual `gcloud run services add-iam-policy-binding` above stays required. It
@@ -333,6 +420,11 @@ is inactive. Verify the queue exists after the first deploy:
 `gcloud tasks queues describe processMercadoPagoNotification --location=<region>`.
 
 ## ⚠️ Cutover — coordinate with the legacy Flutter MP functions
+
+> **Historical.** This section predates the receiver function and the retirement
+> of the App Hosting backend. `https://<mp-backend>/api/webhooks/mercado-pago` no
+> longer exists: wherever it appears below, read `receiveMercadoPagoWebhook`'s
+> `run.app` URL (_Real signature check_).
 
 This deploy is one step of the tracked chore in **#564** (backend creation,
 secrets, webhook registration, cutover). Do not register the new webhook URL

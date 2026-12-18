@@ -10,9 +10,9 @@
  * Called by the webhook task (`processNotificationPayload`) AFTER the pedido
  * reconcile, with the count `reconcilePedidoFromPagamento` returns
  * (`aprovadosDoLink`: payments EVER approved on the link — the same definition as
- * `linkAtingiuCota`). It runs in the NESTED Cloud Functions codebase, which
- * bundles `notificacao.ts`, so a change here needs a `functions:mercado-pago`
- * redeploy as well as App Hosting.
+ * `linkAtingiuCota`). It runs in the task function of the NESTED Cloud Functions
+ * codebase, which bundles `notificacao.ts`, so a change here ships with a
+ * `functions:mercado-pago` redeploy (the same codebase as the link routes).
  *
  * ## Failure policy — which errors retry
  *

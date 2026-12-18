@@ -2,8 +2,10 @@
 
 /**
  * `useMercadoPagoClient()` — a memoized typed client bound to the current
- * Firebase auth state, talking to the mercado-pago payments backend's own
- * App Hosting deployment. Mirrors `useMercadoLivreClient`
+ * Firebase auth state, talking to the Mercado Pago HTTP API — the public
+ * `mercadoPagoApi` Cloud Function of the `mercado-pago` functions codebase
+ * (`apps/mercado-pago/functions/src/api.ts`), at `NEXT_PUBLIC_MERCADO_PAGO_URL`.
+ * Mirrors `useMercadoLivreClient`
  * (lib/mercado-livre/client.ts): returns `null` while logged out so
  * components can disable their buttons, and passes `() => user.getIdToken()`
  * so token refreshes propagate.
@@ -35,7 +37,13 @@ import {
 
 import { useAuth } from '@/lib/auth/useAuth';
 
-const DEFAULT_MERCADO_PAGO_URL = 'http://localhost:3007';
+/**
+ * `code` of the error every call throws when this build has no
+ * `NEXT_PUBLIC_MERCADO_PAGO_URL`. There is deliberately no default: the API is a
+ * Cloud Function with no local dev server, and the old `localhost:3007` fallback
+ * turned a missing build variable into an opaque "sem conexão" on every click.
+ */
+export const CODIGO_URL_NAO_CONFIGURADA = 'MP_URL_NAO_CONFIGURADA';
 
 /** Non-2xx response from the mercado-pago backend. */
 export class MercadoPagoClientHttpError extends Error {
@@ -201,6 +209,16 @@ export function createMercadoPagoClient(config: {
     schema: S,
     body?: unknown,
   ): Promise<z.infer<S>> {
+    if (baseUrl === '') {
+      // A build without the variable: say so, instead of fetching a path on the
+      // web's own origin and reporting its HTML 404 as version skew.
+      throw new MercadoPagoClientHttpError(
+        'A integração com o Mercado Pago não está configurada nesta versão do ERP ' +
+          '(NEXT_PUBLIC_MERCADO_PAGO_URL vazia). Avise o suporte.',
+        0,
+        CODIGO_URL_NAO_CONFIGURADA,
+      );
+    }
     let token: string;
     try {
       token = await config.getAuthToken();
@@ -295,8 +313,8 @@ export function createMercadoPagoClient(config: {
     throw new MercadoPagoClientRespostaInvalidaError(
       'O backend do Mercado Pago respondeu num formato que este aplicativo não reconhece. ' +
         `Campos inválidos: ${resumirCampos(leitura.campos)}. Normalmente isso significa que o ` +
-        'backend e esta tela estão em versões diferentes — faça o deploy de ' +
-        '`apps/mercado-pago` e recarregue a página.',
+        'backend e esta tela estão em versões diferentes — faça o deploy das functions ' +
+        '`mercado-pago` e recarregue a página.',
       res.status,
       leitura.campos,
     );
@@ -328,7 +346,7 @@ export function useMercadoPagoClient(): MercadoPagoClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_PAGO_URL ?? DEFAULT_MERCADO_PAGO_URL;
+    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_PAGO_URL ?? '';
     return createMercadoPagoClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

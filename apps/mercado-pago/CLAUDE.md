@@ -1,29 +1,28 @@
 # apps/mercado-pago
 
-API-only Firebase **App Hosting** backend for the Mercado Pago payments
-integration — one deployable backend per channel (deploy/scale/failure
-isolation, mirroring the legacy per-channel Cloud Run services). It **imports**
-the payment logic from `packages/integrations/mercado-pago` (the library) and
-hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
-`apps/melhor-envio` (App Hosting backends), adapted marketplace → payments.
+The Mercado Pago payments integration: a pnpm workspace (not a Next app, not an App
+Hosting backend) holding the channel's HTTP handlers and payment logic (`lib/`), the
+nested Cloud Functions codebase `mercado-pago` that serves them (`functions/`,
+deployed via `firebase.mercado-pago.deploy.json`) and the live probe (`scripts/`). It
+**imports** the wire from `packages/integrations/mercado-pago` (the library). Until
+#2573–#2578 it was an App Hosting backend like `apps/mercado-livre`; it moved into
+functions to free an App Hosting slot. There is **no local dev server** (no `:3007`):
+local work is the unit tests, then staging.
 
 ## Layout
 
-- `lib/http/` — the route HANDLERS, framework-free (web `Request` → `Response`, no
-  `next/server`), each with the tests that pin its contract. Every `app/api/**/route.ts`
-  below except health and the webhook is a one-line adapter over one of them
-  (`app/api/rotas.test.ts` pins the adapters), so the functions codebase can serve the
-  same routes once the App Hosting backend is retired. The bullets below name each
-  route by its URL; its body lives in `lib/http/`.
-- `app/api/health` — uptime check (no auth).
-- `app/api/payments/mercado-pago/oauth/start` — `PERM.metodoPagamento.write`-gated;
+- `lib/http/` — the route HANDLERS, framework-free (web `Request` → `Response`), each
+  with the tests that pin its contract, served by **`mercadoPagoApi`**
+  (`functions/src/api.ts`, whose `api.test.ts` pins the path table). The bullets below
+  name each route by its URL; its body lives in `lib/http/`.
+- `/api/payments/mercado-pago/oauth/start` — `PERM.metodoPagamento.write`-gated;
   mints a signed `state` and returns the MP consent URL (`ctx.authorizeUrl(state)`).
   **#1034**: it also RECORDS the attempt before handing out the URL — the state's
   `nonce` plus, when `MERCADO_PAGO_PKCE_ENABLED=1`, a fresh PKCE `code_verifier`
   whose S256 challenge rides the consent URL.
-- `app/api/payments/mercado-pago/conta` — `PERM.metodoPagamento.read`-gated connection
+- `/api/payments/mercado-pago/conta` — `PERM.metodoPagamento.read`-gated connection
   status (`/users/me` identity, or `connected: false` when the credential is dead).
-- `app/api/payments/mercado-pago/links/{criar,cancelar,sincronizar}` — **#367**: the
+- `/api/payments/mercado-pago/links/{criar,cancelar,sincronizar}` — **#367**: the
   payment-link routes, POST only, all three gated by the ONE combined mask
   `PERM_LINK_PAGAMENTO.gerenciar` (`pedido.write | pagamento.write`; `hasPerm` needs
   ALL bits, and `criar` flips the pedido's estado). Bodies, responses and error codes
@@ -32,7 +31,7 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   `compartilhado` link, one preference paid N times, only when
   `MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED=1`); `cancelar` expires one; `sincronizar`
   re-drives a pedido's payments through the webhook pipeline. Routes stay thin.
-- `app/api/oauth/mercado-pago/callback` — public browser redirect target; the signed
+- `/api/oauth/mercado-pago/callback` — public browser redirect target; the signed
   `state` is the only trust anchor → verify → **redeem the attempt** → exchange code
   → persist. ⚠️ **#1034**: verifying the HMAC is not enough — it proves integrity, not
   freshness-of-use, so a captured `state` used to be replayable for the whole
@@ -40,20 +39,16 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   callback, sending customer payments to a stranger's collector.
   `mercadoPagoOauthState.consume` is the anchor that makes it single-use; it runs
   BEFORE the exchange and its failure is `reason=bad_state`, never `exchange`.
-- `app/api/webhooks/mercado-pago` — **#531**: MP payment-notification receiver
-  (`x-signature` checked and its verdict LOGGED when `MERCADO_PAGO_WEBHOOK_SECRET` is
-  set, a 401 only under `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1`; the real anchor
-  is the handler's payment refetch). Validates + enqueues onto the
-  `processMercadoPagoNotification` Cloud Tasks queue and acks 200 fast (no Firestore
-  write on the happy path). The logic is `lib/payments/receptorWebhook.ts`, shared
-  with the public function `receiveMercadoPagoWebhook` (`functions/src/receiveWebhook.ts`).
-  ⚠️ App Hosting's edge strips every inbound header whose name starts with
-  `x-request-id` — the one MP signs — while the backend's own Cloud Run URL keeps it
-  (both proven 2026-12-16), so a real notification never verifies on this route.
-  The function is the plain-Cloud-Run receiver where it CAN verify, and the one
-  deliberate exception to "a channel's webhook lives in its App Hosting app";
-  `functions/DEPLOY.md` § _Real signature check_ has the switch and the rollback.
-  Never set the enforce flag on THIS backend.
+- `receiveMercadoPagoWebhook` (`functions/src/receiveWebhook.ts`) — **#531**: THE MP
+  payment-notification receiver, the URL the MP panel points at. `x-signature` is
+  checked against `MERCADO_PAGO_WEBHOOK_SECRET` and, under
+  `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1` (live since 2026-12-17), a bad or absent
+  one is a 401; the real anchor is still the handler's payment refetch. Validates +
+  enqueues onto the `processMercadoPagoNotification` Cloud Tasks queue and acks 200
+  fast (no Firestore write on the happy path). The logic is
+  `lib/payments/receptorWebhook.ts` (+ `receberWebhookMercadoPago`). History: it lives
+  on plain Cloud Run because App Hosting's edge strips inbound `x-request-id*` — the
+  header MP signs — so the old App Hosting route could never verify (proven 2026-12-16).
 - `lib/payments/mercadoPago.ts` — resolves a `metodo_pgto` account into a context
   (the consent URL, a refresh-on-expiry `resolveAccessToken`, and `exchangeAndPersist`).
 - `lib/payments/credentialStore.ts` — the single-token store over the admin-only
@@ -123,10 +118,10 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
      after its first approved payment (a shared one after N).
      `reconcilePedidoFromPagamento` returns `aprovadosDoLink` (payments EVER approved on
      that link), `notificacao.ts` calls `encerrarLinkSeCompleto`, which PUTs the expiry
-     and marks the doc `concluido`. It runs in the NESTED functions codebase (it bundles
-     `../../lib/payments/notificacao`), so it needs a `functions:mercado-pago` redeploy
-     as well as App Hosting. Network / 5xx / 429 / reauth THROW (the task retries); a
-     4xx marks the link with `erroEncerramento`.
+     and marks the doc `concluido`. It runs in the task function (it bundles
+     `../../lib/payments/notificacao`), the same `functions:mercado-pago` codebase as
+     the link routes. Network / 5xx / 429 / reauth THROW (the task retries); a 4xx
+     marks the link with `erroEncerramento`.
   7. Legacy link docs (no `modo`/`status`, ms dates, possibly no preference id) stay
      readable: `sincronizar` derives their conta by `parseRef`, `cancelar` answers 409
      `preferenciaInacessivel` (cancel it in the Mercado Pago panel).
@@ -137,6 +132,7 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   `--project` is required and matched against the service account; dry-run by default.
 - `lib/payments/mpTasks.ts` — the `processMercadoPagoNotification` task-queue scheduler
   (`MERCADO_PAGO_TASKS_DISABLED` valve → persist-for-the-sweep). Mirrors `mlTasks.ts`.
+  Its one caller is the receiver function; `links/sincronizar` processes inline.
 - `lib/payments/{state,oauthState}.ts` — **#1034**, thin bindings to the SHARED OAuth
   primitives in `@delfrance/data/admin/oauth-state`. `state.ts` re-exports the signed
   state (`PaymentStateError` is an alias of the shared `OauthStateError`);
@@ -156,28 +152,27 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   verdict — `ok`/`skip`/`absent`/`malformed`/`mismatch` — and never decides alone) +
   `isMpSignatureEnforced`.
 - `lib/auth` binds the shared verifier in `@delfrance/data/admin/auth`;
-  `lib/firebase` owns this backend's SDK initialization. Shared primitives keep
+  `lib/firebase` owns this codebase's SDK initialization. Shared primitives keep
   deployments and logs independent without copying security decisions (#1431).
 - `functions/` — the nested Cloud Functions codebase (deploy-artifact sub-build; see
-  `functions/DEPLOY.md`). Covered by this app's typecheck/lint/test tasks. Mirrors
-  `apps/mercado-livre/functions`. ⚠️ The functions bind App Hosting's OWN kebab-case
-  secrets (never copies) under the env vars the code reads — the task and the sweep
-  `MERCADO_PAGO_CLIENT_ID`/`_SECRET` ← `mercado-pago-client-id`/`-secret`, the receiver
-  `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret`. The SDK's `secrets:`
+  `functions/DEPLOY.md`), covered by this workspace's typecheck/lint/test tasks:
+  `receiveMercadoPagoWebhook`, `processMercadoPagoNotification` (task), the
+  `reprocessMercadoPagoNotifications` sweep and `mercadoPagoApi` (the HTTP API + OAuth
+  callback; CORS from the shared `@delfrance/core/origins` allow-list). Mirrors
+  `apps/mercado-livre/functions`. ⚠️ The four kebab-case secrets
+  (`mercado-pago-client-id`, `-client-secret`, `-state-secret`, `-webhook-secret`)
+  outlived the App Hosting backend as ordinary Secret Manager secrets; the functions
+  bind them (never copies) under the env vars the code reads. The SDK's `secrets:`
   option cannot rename, so `vincularSegredos` (`functions/src/secrets.ts`) writes the
-  `{ key, secret }` pair into the manifest, and `secrets.test.ts` pins each pair to
-  `apphosting.yaml`. Without the client pair the first real payment crashed the task
-  while the receiver acked 200 (2026-12-16). **`mercadoPagoApi`**
-  (`functions/src/api.ts`) serves the `lib/http/` handlers — every App Hosting route
-  but health and the webhook, same paths and contracts — as one public function, to
-  retire this backend and free an App Hosting slot; it binds the client pair +
-  `mercado-pago-state-secret`, and its CORS is the shared `@delfrance/core/origins`
-  allow-list (never `proxy.ts`'s `NODE_ENV` dev origin). `functions/DEPLOY.md` §
-  _The HTTP API_ has the switch.
+  `{ key, secret }` pair into the manifest, and `secrets.test.ts` pins every binding
+  against `SEGREDOS_DO_CODEBASE`. Without the client pair the first real payment
+  crashed the task while the receiver acked 200 (2026-12-16). ⚠️ `TASKS_INVOKER_SA` is
+  a SHARED deploy secret other App Hosting backends still enqueue under: never modify
+  it, and never revoke the App Hosting runtime SA's Cloud Tasks grants.
 
 ## Rules specific to this app
 
-1. **No UI code** beyond the placeholder root page. Thin route handlers.
+1. **No UI code at all**, and no Next: handlers in `lib/http/` stay thin.
 2. **Auth is per-endpoint**: Firebase ID token (`verifyCaller`) for the callable
    `/api/payments/*` routes; signed OAuth `state` for the callback. No Firebase
    Auth user sessions.
@@ -188,8 +183,9 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
    authorization-code exchange and token refresh run server-side only. The
    per-account OAuth token lives in the admin-only `metodo_pgto/{id}/credenciais`
    subcollection (default-deny; only the Admin SDK reaches it).
-5. **CORS** is handled by `proxy.ts` (Next 16 middleware) for `/api/payments/*`
-   only. The callback stays OUT of the matcher (no browser preflight).
+5. **CORS** is `aplicarCors` in `functions/src/api.ts`, fed the shared
+   `@delfrance/core/origins` allow-list (`ALLOWED_ADMIN_ORIGINS`; a dev origin only
+   under `FUNCTIONS_EMULATOR`). The callback is a browser redirect (no preflight).
 
 ## Status
 
@@ -199,9 +195,11 @@ webhook reconciler (#531) is now present: the receiver validates + enqueues onto
 the `processMercadoPagoNotification` Cloud Tasks queue, the task handler
 verifies-by-refetch → maps → reconciles the pedido estado, and an `onSchedule`
 sweep re-drives persisted `failed` docs — the resilience foundation mirrors the
-ML pipeline. The nested Cloud Functions codebase (`functions/`) that hosts the
-`onTaskDispatched` handler + the sweep is now in place; deploy + the legacy
-Flutter cutover are tracked in **#564**.
+ML pipeline. Everything deploys as ONE codebase, `functions:mercado-pago` — an
+operator step (agents never deploy, root `CLAUDE.md` rule 8). Rollback = redeploy
+the previous functions artifact. The App Hosting backend is deleted and cannot be
+restored (recreating one = revert the PR that removed `app/` + a new backend), so
+"point the MP panel back at the App Hosting route" no longer exists.
 
 Payment-link generation (**#367**) is **built** on top of it: `links/{criar,cancelar,
 sincronizar}` plus the auto-close on the webhook path (the `apps/web` tab is a separate
@@ -211,26 +209,29 @@ shows Mercado Pago really accepts a second payment on one preference. Nothing he
 been exercised against real Mercado Pago yet — the probe (`scripts/probe-link-pagamento.ts`,
 run by a human with Lucas's go) gates that, and P3 in particular (does the #564 panel
 webhook receive the `payment` topic for a preference we create, since we send no
-`notification_url`?) gates the whole design. Deploy `functions:mercado-pago` **FIRST**,
-then App Hosting: the auto-close runs in the functions codebase, so a link created by
-the new App Hosting routes before it is live would stay payable after its first payment.
+`notification_url`?) gates the whole design. The link routes and the auto-close ship in
+the same codebase, so one deploy carries both.
 
 ## Env
 
 See the repo-root `.env.example` (Mercado Pago section; the OAuth client SECRET, the
 state HMAC key and the webhook signature key are in `.env.secrets.example` — one
-root template set is the
-repo convention, #730) + `apphosting.yaml`. App-wide MP app credentials
-(`MERCADO_PAGO_CLIENT_ID/SECRET`, `..._STATE_SECRET`) live in env / Cloud Secret
-Manager — one registered MP app serves every connected account; the per-account
+root template set is the repo convention, #730). App-wide MP app credentials
+(`MERCADO_PAGO_CLIENT_ID/SECRET`, `..._STATE_SECRET`) are the Secret Manager secrets
+bound above — one registered MP app serves every connected account; the per-account
 OAuth token lives in the admin-only `metodo_pgto/{id}/credenciais` subcollection.
-`MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED` (#367, OPTIONAL, plain — not a secret) is read
-on every request and set by a human in the App Hosting console; it has no `env:` entry
-in `apphosting.yaml` on purpose. No new REQUIRED var: there is no `notification_url`, so
+
+Plain vars (`WEB_APP_URL`, `ALLOWED_ADMIN_ORIGINS`, `MERCADO_PAGO_PUBLIC_URL`,
+`MERCADO_PAGO_PKCE_ENABLED`, `MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED`,
+`MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED`) live in the codebase's
+`.env.deploy.<project-id>`, which production CI writes from the
+`FUNCTIONS_ENV_MERCADO_PAGO` secret. A change is env edit **and** redeploy — editing
+the secret alone deploys nothing. `MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED` (#367,
+OPTIONAL) is one of them. No new REQUIRED var: there is no `notification_url`, so
 `MERCADO_PAGO_PUBLIC_URL` stays OAuth-only.
 
-Set `NEXT_PUBLIC_MERCADO_PAGO_URL=http://localhost:3007` so apps/web targets
-this backend. The OAuth `redirect_uri` registered in the Mercado Pago dashboard
-must point at this backend: `https://<this-app>/api/oauth/mercado-pago/callback`.
-
-Deploy of the App Hosting backend is **manual and coordinated** — see root `CLAUDE.md`, Critical rules.
+`MERCADO_PAGO_PUBLIC_URL` is the `mercadoPagoApi` root, and the OAuth `redirect_uri`
+registered in the Mercado Pago application is
+`<MERCADO_PAGO_PUBLIC_URL>/api/oauth/mercado-pago/callback`. `apps/web`'s
+`NEXT_PUBLIC_MERCADO_PAGO_URL` must be that same function root; unset, every call
+fails with `MP_URL_NAO_CONFIGURADA` (there is no localhost default).
