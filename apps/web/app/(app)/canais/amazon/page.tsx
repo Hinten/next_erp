@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
@@ -34,7 +35,7 @@ export default function CanalAmazonPage() {
   // `ActionConfig` has no `hidden` flag, so gating means filtering the array
   // (same shape as /canais/shopee). `usePermission` reports `false` while claims
   // resolve, so the button appears a beat after mount.
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { allowed: podeImportar } = usePermission(PERM.integracao.read | PERM.pedido.write);
   const [contaParaImportar, setContaParaImportar] = useState<ContaRef | null>(null);
 
@@ -142,6 +143,7 @@ export default function CanalAmazonPage() {
                       'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
                   },
                   run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                    if (!canDeleteNow()) return;
                     await Promise.all(
                       rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
                     );

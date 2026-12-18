@@ -16,11 +16,13 @@ interface PermissionProps {
   canEdit?: boolean;
   readOnly?: boolean;
   canDelete?: boolean;
+  protectSavedItems?: boolean;
   onDelete?: (id: string) => Promise<void>;
 }
 
 const h = vi.hoisted(() => ({
   granted: 0n,
+  superUser: false,
   captured: null as PermissionProps | null,
   db: null as Firestore | null,
   storage: {},
@@ -39,6 +41,10 @@ vi.mock('@delfrance/ui', async (importActual) => ({
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({ user: { uid: 'permission-test-user' } }),
   usePermission: (bit: bigint) => ({ allowed: (h.granted & bit) === bit, loading: false }),
+}));
+
+vi.mock('@/lib/auth/savedDeletion', () => ({
+  useSavedDeletion: () => ({ allowed: h.superUser, canDeleteNow: () => h.superUser }),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -169,10 +175,11 @@ const PAGES: PageCase[] = [
 ];
 
 const GRANTS = [
-  { label: 'neither permission', write: false, delete: false },
-  { label: 'write only', write: true, delete: false },
-  { label: 'delete only', write: false, delete: true },
-  { label: 'write and delete', write: true, delete: true },
+  { label: 'neither permission', write: false, delete: false, superUser: false },
+  { label: 'write only', write: true, delete: false, superUser: false },
+  { label: 'delete only', write: false, delete: true, superUser: false },
+  { label: 'write and delete', write: true, delete: true, superUser: false },
+  { label: 'confirmed Super user', write: true, delete: true, superUser: true },
 ];
 
 beforeEach(() => {
@@ -188,6 +195,7 @@ afterAll(async () => {
 
 describe.each(PAGES)('$path — separate write and delete permissions', ({ Page, permissions }) => {
   it.each(GRANTS)('$label', async (grant) => {
+    h.superUser = grant.superUser;
     h.granted = (grant.write ? permissions.write : 0n) | (grant.delete ? permissions.delete : 0n);
 
     await act(async () => {
@@ -199,9 +207,10 @@ describe.each(PAGES)('$path — separate write and delete permissions', ({ Page,
     });
 
     expect(h.captured).not.toBeNull();
-    expect(h.captured?.canDelete).toBe(grant.delete);
+    expect(h.captured?.canDelete).toBe(grant.superUser);
     expect(h.captured?.canEdit).toBe(grant.write);
     expect(h.captured?.readOnly).toBe(!grant.write);
     expect(h.captured?.onDelete).toBeTypeOf('function');
+    if (Page === EditarProdutoPage) expect(h.captured?.protectSavedItems).toBe(false);
   });
 });

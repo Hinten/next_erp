@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -153,7 +154,7 @@ export default function EditarProdutoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const storage = getFirebaseStorage();
   // Client adapter for the framework-agnostic produto use-cases (kit-status
@@ -796,6 +797,7 @@ export default function EditarProdutoPage() {
   // error — e.g. a FirebaseError from the batch — propagates to ObjectView's
   // alert). Subcollection orphans are swept server-side (#136).
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     if (paiId) return;
     try {
       await deleteProdutoCascade(port, id);
@@ -1073,6 +1075,7 @@ export default function EditarProdutoPage() {
       canEdit={canWrite && !childFamilyUnverified && produtoSnap.loading !== true}
       readOnly={!canWrite || childFamilyUnverified || produtoSnap.loading === true}
       canDelete={canDelete && !paiId && produtoSnap.loading !== true}
+      protectSavedItems={false}
       onDelete={handleDelete}
       deleteConfirmMessage="O produto e suas variações serão excluídos permanentemente. Esta ação não pode ser desfeita."
       onSaved={() => router.replace('/produtos')}

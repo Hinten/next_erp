@@ -24,6 +24,7 @@ import {
   type LinkVariacaoOpcaoShopee,
   type LinkVariacoesShopee,
 } from '@delfrance/schemas';
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { DELETE_MARK, useSectionActive, type FieldRenderProps } from '@delfrance/ui';
 
 import {
@@ -72,6 +73,7 @@ import {
   mensagemDoAvisoDeRemocaoShopee,
   novoVinculoShopee,
   removerVinculoShopee,
+  ehVinculoNovoShopee,
   situacaoDaChaveShopee,
   substituirEntradaShopee,
   valorDaLinhaShopee,
@@ -1026,8 +1028,14 @@ function BotaoRemocaoShopee({
   item: ItemVinculoShopee;
   contexto: ContextoDoVinculador;
 }) {
-  const alternar = () =>
-    contexto.onChange(removerVinculoShopee(contexto.lista, item.indice, contexto.seedLinks));
+  const { allowed, canDeleteNow } = useSavedDeletion();
+  const draft = ehVinculoNovoShopee(contexto.lista, item.indice, contexto.seedLinks);
+  if (!item.removida && !draft && !allowed) return null;
+  const alternar = () => {
+    if (item.removida || draft || canDeleteNow()) {
+      contexto.onChange(removerVinculoShopee(contexto.lista, item.indice, contexto.seedLinks));
+    }
+  };
   return item.removida ? (
     <Button
       size="xs"

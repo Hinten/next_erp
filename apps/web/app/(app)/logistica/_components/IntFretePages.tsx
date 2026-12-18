@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import type { Route } from 'next';
 import { useParams, useRouter } from 'next/navigation';
@@ -31,7 +32,7 @@ const excludedFor = (slice: LogisticaSlice): string[] => [
 export function IntFreteListPage({ slice }: { slice: LogisticaSlice }) {
   const db = getFirebaseFirestore();
   const { allowed: canWrite } = usePermission(PERM.frete.write);
-  const { allowed: canDelete } = usePermission(PERM.frete.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   return (
     <TableView<typeof intFreteSchema>
@@ -86,6 +87,7 @@ export function IntFreteListPage({ slice }: { slice: LogisticaSlice }) {
                     'Configurações de frete excluídas não podem ser restauradas. Confirmar exclusão?',
                 },
                 run: async (rows) => {
+                  if (!canDeleteNow()) return;
                   await Promise.all(
                     rows.map((r: { id: string; data: IntFrete }) =>
                       deleteDoc(intFreteCollection.docRef(db, {}, r.id)),
@@ -148,10 +150,11 @@ export function IntFreteEditPage({ slice }: { slice: LogisticaSlice }) {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.frete.write);
-  const { allowed: canDelete } = usePermission(PERM.frete.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(intFreteCollection.docRef(db, {}, id));
     router.replace(`/logistica/${slice.slug}` as Route);
   }

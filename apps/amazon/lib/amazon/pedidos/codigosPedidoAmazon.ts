@@ -104,9 +104,10 @@ export const EVENTO_PEDIDO_AMAZON = {
    * (`packages/schemas/src/bandeiraCartao.ts`, reached through
    * `cartaoMarketplace`) does not know: `bandeira` is stored as 99 (outros).
    * The fold's contract leaves the count to its caller, and Amazon writes
-   * brands in CamelCase (`MasterCard`, capture C1), so a compound one
-   * (`AmericanExpress`) lands here rather than on its code. Never the brand
-   * itself.
+   * brands in CamelCase (`MasterCard`, capture C1), so a compound one lands
+   * here rather than on its code until the fold gains its observed spelling
+   * (`AmericanExpress` has one; `DinersClub` would still land here). Never the
+   * brand itself.
    */
   bandeiraDesconhecida: 'bandeira-desconhecida',
   /**

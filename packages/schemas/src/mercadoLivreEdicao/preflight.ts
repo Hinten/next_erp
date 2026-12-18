@@ -45,16 +45,71 @@ export const mlStrictChart = z.strictObject({
     .min(1)
     .max(100),
 });
+export const UPTIN_APPROVAL_TTL_MS = 600_000;
+export const UPTIN_CONFIRMATION =
+  'O anúncio original será encerrado e será criado um anúncio por variação.';
+export const mlUptinPreview = z.strictObject({
+  integracaoId: mlDocumentId,
+  produtoId: mlDocumentId,
+  linkDocId: mlDocumentId,
+  itemId: z.string().regex(/^MLB\d{1,24}$/),
+  sellerId: z.number().int().positive(),
+  estado: z.enum(['elegivel', 'bloqueado', 'pendente', 'concluida']),
+  status: z.string().nullable(),
+  variacoes: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[1-9]\d*$/),
+        produtoId: mlDocumentId,
+        linkDocId: mlDocumentId,
+        sku: z.string().nullable(),
+      }),
+    )
+    .max(100),
+  bloqueios: z.array(z.string()),
+  versao: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type MlUptinPreview = z.infer<typeof mlUptinPreview>;
+
+/** The server adds the dispatch outcome to the proposal's JSON envelope. */
+export const mlUptinSend = z
+  .strictObject({
+    uptin: mlUptinPreview,
+    attempt: z.uuid(),
+    consumed: z.boolean(),
+    erro: z.string(),
+  })
+  .partial({ consumed: true, erro: true });
+
+export function isEligibleUptin(item: MlUptinPreview): boolean {
+  const rows = item.variacoes;
+  return (
+    item.estado === 'elegivel' &&
+    item.bloqueios.length === 0 &&
+    !!item.status &&
+    item.status !== 'closed' &&
+    rows.length > 0 &&
+    new Set(rows.map((v) => v.id)).size === rows.length &&
+    new Set(rows.map((v) => v.produtoId)).size === rows.length
+  );
+}
+
 export const mlPreflightSchema = z.strictObject({
   uid: mlDocumentId,
   integracaoId: mlDocumentId,
   consulta: z.discriminatedUnion('tipo', [
+    z.strictObject({
+      tipo: z.literal('uptin'),
+      produtoId: mlDocumentId,
+      linkDocId: mlDocumentId,
+    }),
     z.strictObject({
       tipo: z.literal('anuncios'),
       produtoId: mlDocumentId,
       linkDocId: mlDocumentId.nullable(),
       categoria: mlCategory.nullable(),
       tabMediId: mlDocumentId.nullish(),
+      checarUptin: z.boolean().nullish(),
     }),
     z.strictObject({
       tipo: z.literal('buscar'),
@@ -105,6 +160,7 @@ export const mlCategoryFacts = categoriaAtributosSchema.extend({
 export const mlPreflightResult = z.object({
   sellerId: z.number().int().positive(),
   modeloUP: z.boolean(),
+  uptin: mlUptinPreview.nullish(),
   categorias: z.array(mlCategoryFacts).nullish(),
   guiasVinculo: z
     .array(z.object({ guia: mlSizeChartWriteSchema, versao: z.string().regex(/^[0-9a-f]{64}$/) }))
@@ -115,6 +171,7 @@ export const mlPreflightResult = z.object({
       z.object({
         linkDocId: mlDocumentId,
         id: z.string().nullable(),
+        uptin: mlUptinPreview.nullish(),
         pendencias: z.array(z.string()),
         itens: z.array(
           z.object({

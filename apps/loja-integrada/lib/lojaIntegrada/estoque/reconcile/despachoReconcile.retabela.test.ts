@@ -152,6 +152,8 @@ async function cadeia(
     readonly db?: Firestore;
     readonly antes?: (n: number) => void;
     readonly extraDe?: (n: number) => Partial<DepsReconcileEstoqueLi>;
+    /** The run's first task's own fields (an "Atualizar preços" request). */
+    readonly primeira?: Readonly<Record<string, unknown>>;
   } = {},
 ): Promise<FatiaRetabelaLi[]> {
   const fatias: FatiaRetabelaLi[] = [];
@@ -161,7 +163,12 @@ async function cadeia(
     const marca = { g: m.getAlls.length, q: m.fake.consultas.length };
     const r = await despacharReconcileEstoqueLi(
       o.db ?? m.db,
-      { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId: RUN_A, seq },
+      {
+        tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
+        execucaoId: RUN_A,
+        seq,
+        ...(n === 0 ? (o.primeira ?? {}) : {}),
+      },
       m.deps({ inicioMs: m.relogio.agora, ...o.extraDe?.(n) }),
     ).then(
       (resultado) => ({ resultado, erro: null }),
@@ -352,46 +359,55 @@ describe('the precedence: a depósito re-run wins', () => {
 });
 
 describe('the queue phase’s own record', () => {
+  /**
+   * Price `on`, A re-pointed at slice 1 and pointed BACK right before the release's listing is
+   * answered; the run's first task carrying `primeira`. Only the conta a run's request names is
+   * read again by its queue phase (only a request sends), so only that conta's re-point is recorded.
+   */
+  async function repontadaEVoltou(primeira: Readonly<Record<string, unknown>>) {
+    const m = mundoReconcilePrecoLi({ ambiente: PRECO_ON });
+    const loja = lojaPrecoReconcileLi({
+      linhas: [1001, 1002, 1003, 1004, 1007, 2001].map(
+        (id) => [id, linhaPrecoLi(id, { cheio: '0.0100' })] as const,
+      ),
+    });
+    const preco = filaPrecoGravadora();
+    const fila = filaComSonda(m);
+    const fetchComposto: typeof fetch = (entrada, init) => {
+      const texto =
+        typeof entrada === 'string' ? entrada : entrada instanceof URL ? entrada.href : entrada.url;
+      return new URL(texto).pathname.startsWith('/v1/produto_preco')
+        ? loja.fetch(entrada, init)
+        : m.plataforma.fetch(entrada, init);
+    };
+    const original = m.fake.ler(`integracao/${CONTA_PRECO_A}`)?.tabelaNormalOuterRef;
+    let versao = 0;
+    const fatias = await cadeia(m, {
+      primeira,
+      antes: (n) => {
+        if (n !== 1) return;
+        versao = repontarA(m);
+        // Pointed back right before the release's listing is answered.
+        m.fake.antesDaProximaConsulta('integracao', () => {
+          reescreverConta(m, CONTA_PRECO_A, { tabelaNormalOuterRef: original });
+        });
+      },
+      extraDe: () => ({
+        agendador: () => fila.agendador,
+        lerPrecosPorIdLi,
+        fetch: fetchComposto,
+        agendadorPreco: () => preco.agendador,
+      }),
+    });
+    return { m, fila, fatias, versao };
+  }
+
   it(
-    'price `on`: the conta re-pointed and pointed BACK before the release — the queue phase recorded it, the listing sees nothing, the stored stamp still asks `retabela`',
+    'price `on`, a request for A: the conta re-pointed and pointed BACK before the release — the queue phase recorded it, the listing sees nothing, the stored stamp still asks `retabela`',
     { timeout: 30_000 },
     async () => {
-      const m = mundoReconcilePrecoLi({ ambiente: PRECO_ON });
-      const loja = lojaPrecoReconcileLi({
-        linhas: [1001, 1002, 1003, 1004, 1007, 2001].map(
-          (id) => [id, linhaPrecoLi(id, { cheio: '0.0100' })] as const,
-        ),
-      });
-      const preco = filaPrecoGravadora();
-      const fila = filaComSonda(m);
-      const fetchComposto: typeof fetch = (entrada, init) => {
-        const texto =
-          typeof entrada === 'string'
-            ? entrada
-            : entrada instanceof URL
-              ? entrada.href
-              : entrada.url;
-        return new URL(texto).pathname.startsWith('/v1/produto_preco')
-          ? loja.fetch(entrada, init)
-          : m.plataforma.fetch(entrada, init);
-      };
-      const original = m.fake.ler(`integracao/${CONTA_PRECO_A}`)?.tabelaNormalOuterRef;
-      let versao = 0;
-      const fatias = await cadeia(m, {
-        antes: (n) => {
-          if (n !== 1) return;
-          versao = repontarA(m);
-          // Pointed back right before the release's listing is answered.
-          m.fake.antesDaProximaConsulta('integracao', () => {
-            reescreverConta(m, CONTA_PRECO_A, { tabelaNormalOuterRef: original });
-          });
-        },
-        extraDe: () => ({
-          agendador: () => fila.agendador,
-          lerPrecosPorIdLi,
-          fetch: fetchComposto,
-          agendadorPreco: () => preco.agendador,
-        }),
+      const { m, fila, fatias, versao } = await repontadaEVoltou({
+        precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: false },
       });
       expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
       // The queue phase saw the re-point (its one WARNING) and recorded THAT write's stamp.
@@ -413,6 +429,20 @@ describe('the queue phase’s own record', () => {
         { execucaoId: idExecucaoRetabelaLi(versao), seq: 0, atrasoS: 0 },
       ]);
       expect(fila.sondados.at(-1)).toBe(0);
+    },
+  );
+
+  it(
+    '⚠️ NEAR-MISS: the same world with NO request — the queue phase never reads A again: no WARNING, nothing recorded, no `retabela` (A ends at the tabelas the run priced)',
+    { timeout: 30_000 },
+    async () => {
+      const { m, fila, fatias } = await repontadaEVoltou({});
+      expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+      expect(m.log.linhas.filter((l) => l.msg.includes('conta mudou durante a execução'))).toEqual(
+        [],
+      );
+      expect(contadoresDoRun(m).tabelaMudouEmUs).toBeUndefined();
+      expect(reRuns(fila)).toEqual([]);
     },
   );
 });

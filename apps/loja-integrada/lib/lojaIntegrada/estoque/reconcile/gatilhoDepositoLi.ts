@@ -19,9 +19,9 @@
  *    to send to: the send runs skip a conta with no depósito); a delete; another channel's conta;
  *    a write that moves no depósito (a rename, a token save — the credential is a subcollection).
  *
- * A write that moves the depósito AND the price tabelas is this arm's alone: its run carries the
- * price arm (when the price valve is set) and fixes the tabelas current at its take, so the
- * trigger's tabela arm (`preco/gatilhoTabelaPrecoLi.ts`) stands aside.
+ * A write that moves the depósito AND the price tabelas is this arm's: its run carries the price
+ * arm (when the price valve is set) and fixes the tabelas current at its take. (There is no tabela
+ * arm any more: PR 13-f4's was REMOVED with the automatic price trigger.)
  *
  * ## What it does ({@link agendarReconcileDoDepositoLi})
  *

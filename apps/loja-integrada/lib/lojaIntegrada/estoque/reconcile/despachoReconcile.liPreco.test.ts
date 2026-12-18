@@ -660,8 +660,24 @@ describe('lowerings', () => {
     'under `on` and canary `*`, a FINISHED read raises the refused-lowering aviso; not under dry-run (ONE INFO)',
     { timeout: 30_000 },
     async () => {
+      // The nightly (no request) sends nothing — only a request sends — yet its finished read
+      // still raises the aviso.
+      const noturno = mundo(PRECO_ON, { linhas: ACIMA });
+      const precoNoturno = filaPrecoGravadora();
+      await cadeia(noturno.m, {
+        extra: {
+          lerPrecosPorIdLi,
+          fetch: fetchComposto(noturno.m, noturno.loja),
+          agendadorPreco: () => precoNoturno.agendador,
+        },
+      });
+      expect(precoNoturno.tentativas).toEqual([]);
+      expect(noturno.m.fake.ler(`avisos/${chavePrecoNaoBaixadoLi(CONTA_PRECO_A)}`)).toMatchObject({
+        tipo: 'lojaIntegradaPrecoNaoBaixado',
+        params: { produtos: 1, baixadosNoErp: 0, amostra: 'fa-1' },
+      });
       const { m, loja } = mundo(PRECO_ON, { linhas: ACIMA });
-      // Under `on` the queue phase (PR 13-f3) sends: the price producer bound, as in production.
+      // A request for A that may not lower: the price producer bound, as in production.
       const preco = filaPrecoGravadora();
       await cadeia(m, {
         extra: {
@@ -669,6 +685,7 @@ describe('lowerings', () => {
           fetch: fetchComposto(m, loja),
           agendadorPreco: () => preco.agendador,
         },
+        primeira: { precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: false } },
       });
       // A refused lowering is never ENQUEUED: A's other differences go out, its lowered child
       // (the aviso's sample) does not.

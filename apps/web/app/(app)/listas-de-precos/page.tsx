@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Badge, Button } from '@mantine/core';
@@ -26,7 +27,7 @@ function boolBadge(value: unknown, on: string, off: string) {
 export default function ListasDePrecosPage() {
   const db = getFirebaseFirestore();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   return (
     <TableView<typeof listaDePrecosSchema>
@@ -68,6 +69,7 @@ export default function ListasDePrecosPage() {
                     'Listas de preços excluídas não podem ser restauradas. Confirmar exclusão?',
                 },
                 run: async (rows) => {
+                  if (!canDeleteNow()) return;
                   await Promise.all(
                     rows.map((r: { id: string; data: ListaDePrecos }) =>
                       deleteDoc(listaDePrecosCollection.docRef(db, {}, r.id)),

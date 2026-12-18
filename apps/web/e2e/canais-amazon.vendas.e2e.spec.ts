@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import {
   CODIGO_ERRO_AMAZON,
@@ -493,7 +494,7 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
     );
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/amazon/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/amazon$/, { timeout: 15_000 });

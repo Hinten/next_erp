@@ -138,32 +138,15 @@ import { defineConfig } from 'vitest/config';
 // the price valve to `dry-run`, so that dispatched task runs its ERP reads and stops at its write
 // context (the read switch is off): it writes nothing, so it cannot spill into another file.
 //
-// ⚠️ Since step 13 (PR 13-e) a SIXTH trigger loads, the price trigger `onPrecoLojaIntegrada`, on
-// EVERY write of `produtos/*` — every suite's produto documents, the anchor's own array writes
-// included. Its relevance gate reads the payload alone: a create, a delete, and an update that moves
-// no tabela entry, no propagation flag and no parent (the anchor's writes, a name, a mirror field)
-// stop there with zero reads. Past it, at the lane's `dry-run` price valve, it reads its cached
-// conta map (one `integracao` query per 15 minutes per emulator worker) and, only for a conta that is
-// ACTIVE, names a normal tabela AND appears in the produto's anchor, at most one masked parent read
-// or one family query, then enqueues send runs onto `filaPrecoLojaIntegrada` — which, dispatched,
-// stop at their write context (the read switch is off) and write nothing. A conta with no normal
-// tabela is inert. So a suite that writes produtos:
-//   - seeds them by a CREATE (after a delete) and never UPDATES `precos`,
-//     `propagatePriceToChildren` or `paiId` on a produto whose anchor names a conta with a normal
-//     tabela — today `lib/lojaIntegrada/preco/processarPreco.tasks.test.ts`, the trigger's own
-//     suite, the three in-process reconcile price suites (`reconcilePreco`,
-//     `reconcilePrecoLeitura` and `reconcilePrecoFila`, `.tasks.test.ts` each) and the tabela arm's
-//     (which seeds no produto) seed such a conta, and none edits a produto's price field in the
-//     emulator;
-//   - seeds a conta with a normal tabela only under ids no other suite uses, by a create;
-//   - asserts only what its own in-process run decides: the deployed trigger's map may be warm from
-//     an earlier file without this suite's conta, so the trigger's work is driven IN PROCESS
-//     (`lib/lojaIntegrada/preco/gatilhoPreco.tasks.test.ts`, the cache reset per case), each
-//     event's before and after handed in.
+// Step 13 (PR 13-e) once loaded a SIXTH trigger here, the price trigger `onPrecoLojaIntegrada`, on
+// EVERY write of `produtos/*`. It was REMOVED (a price reaches the store only through an operator's
+// click), so no trigger of this codebase fires on a produto document any more. The price suites
+// still seed their produtos by a CREATE and never edit a price field: nothing depends on it now,
+// but it keeps each file's writes its own.
 //
 // ⚠️ Since step 13 (PR 13-f1) the daily reconcile carries the PRICE arm too: one run walks the
 // ERP once for both flows, and the lane's `dry-run` price valve makes every DISPATCHED reconcile
-// run (today the stock suite's depósito-arm case and, since PR 13-f4, the tabela arm's) price each
+// run (today the stock suite's depósito-arm case) price each
 // conta of its list that names a normal tabela — its walk's price snapshot, the parents' reads,
 // the price end. A seventh rule set, kept
 // by `lib/lojaIntegrada/estoque/reconcile/reconcilePreco.tasks.test.ts`, which drives the price
@@ -171,9 +154,8 @@ import { defineConfig } from 'vitest/config';
 //   - conta, depósito, tabela and produto ids no other suite seeds;
 //   - the conta seeded by a CREATE (a create never fires the depósito arm) with no filial, so the
 //     conta trigger only reads;
-//   - produtos created and NEVER updated on `precos`, `propagatePriceToChildren` or `paiId`, so the
-//     price trigger stops at its relevance gate with zero reads; no stock record, so the stock
-//     trigger never fires;
+//   - produtos created and NEVER updated on `precos`, `propagatePriceToChildren` or `paiId`; no
+//     stock record, so the stock trigger never fires;
 //   - every link created with its anchor write awaited (the third trigger's rules);
 //   - the run document `reconcileEstoqueLojaIntegrada/atual` AND the price slot
 //     `reconcileEstoqueLojaIntegrada/slot-preco` wiped before and after every case;
@@ -195,13 +177,8 @@ import { defineConfig } from 'vitest/config';
 // PARAMETERS only, its sends through the REAL price producer root onto `filaPrecoLojaIntegrada`.
 // Those sends dispatch to price send runs that stop at their write context (the lane's switch is
 // off) and write nothing. It creates and updates `slot-preco`, wiped before and after each case.
-// Since PR 13-f4 the conta trigger's TABELA arm starts ONE full reconcile run on an UPDATE that
-// re-points an active conta with a depósito at other folded tabelas (never a create, a spelling
-// change or a conta without a depósito). So never re-point a seeded conta's tabela, except in
-// `lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi.tasks.test.ts`, which keeps this rule set (its own
-// ids, a create first, the run document and `slot-preco` wiped around each case, the price
-// documents deleted first), awaits the dispatched run's end and asserts it asked for no re-run. It
-// is the second DISPATCHED reconcile run of the lane, beside the stock suite's depósito-arm case.
+// The conta trigger's TABELA arm (PR 13-f4) was REMOVED with the price trigger: re-pointing a
+// conta's tabela starts no run any more. Seeded contas are still never re-pointed.
 // The lane's `dry-run` price valve makes every DISPATCHED reconcile run's queue phase enqueue
 // nothing and touch no slot.
 //
