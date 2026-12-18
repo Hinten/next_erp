@@ -1057,7 +1057,8 @@ function buildSubdocsDuplicadosOps(
  * plain create-form seed can't touch (the issue's own opening line).
  *
  * Every fresh id and every fresh SKU is the CALLER's: this module is pure, and
- * minting a unique SKU needs a server probe (`gerarSkuUnico`, apps/web).
+ * minting a unique SKU needs a server probe (`gerarSkuUnico`, apps/web, on top
+ * of `mintarSkuUnico` in `@delfrance/schemas`).
  *
  * ⚠️ **What the clone does not inherit is the whole point** — see
  * {@link limparParaDuplicar} for the exclusive-field list and the failure each
