@@ -60,7 +60,7 @@ timestamp:
   marked). Set by owner-media triggers and `onMensagemDeleted`; cleared on re-add
   or when the sweep finds another live reference. The marked sweep range-queries it.
 
-Derivative variants are `200` (200px), `400` (400px), and `jpeg` (full-size re-encode).
+Derivative variants are `200` (200px), `400` (400px), and `jpeg` (full-size re-encode); all three are flattened on white and each derivative doc records its pixel size in `larguraPx`/`alturaPx`, except derivatives rendered before that change: they have neither field, are not re-rendered automatically, and may be black where a non-JPEG original was transparent.
 
 ## Storage rules
 
