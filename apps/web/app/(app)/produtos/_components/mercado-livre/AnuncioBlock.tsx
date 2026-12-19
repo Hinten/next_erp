@@ -13,13 +13,14 @@ import {
 } from '@delfrance/schemas';
 
 import type { StockPushRow } from '@/lib/marketplace/estoque/types';
-import { anuncioRemovidoPorModeracao } from '@/lib/mercado-livre/listingLinks';
+import { anuncioRemovidoPorModeracao, membroParaLink } from '@/lib/mercado-livre/listingLinks';
 import { ListingDetails } from './ListingDetails';
 import { TabelaMedidasResumo } from './TabelaMedidasResumo';
 import { ListingForm } from './ListingForm';
 import type { ListingSaveFn } from './ListingForm';
 import { ListingStatusStrip, type MotivoReverificacao } from './ListingStatusStrip';
 import { VariacoesAnuncioTable } from './VariacoesAnuncioTable';
+import { useMembrosDoAnuncio } from './useMembrosDoAnuncio';
 
 /**
  * ONE Mercado Livre anúncio: its live status, the last stock-push outcome, the
@@ -31,11 +32,12 @@ import { VariacoesAnuncioTable } from './VariacoesAnuncioTable';
  * and leave-guard) or single-flight locks that a second, off-screen listing must
  * not be able to fire in parallel.
  *
- * ⚠️ ONE documented exception: {@link VariacoesAnuncioTable} owns its own
- * subscription. Neither reason above reaches it — a read-only per-listing query
- * is not cross-account and is not a lock — and the editor could not hold it
- * anyway: it renders N listings, so subscribing per listing up there would mean
- * N hooks for a variable N. See that component's docblock.
+ * ⚠️ ONE documented exception: this block subscribes to its own member links
+ * (`useMembrosDoAnuncio`), read by {@link VariacoesAnuncioTable} and by the
+ * strip's "ver no Mercado Livre". Neither reason above reaches it — a read-only
+ * per-listing query is not cross-account and is not a lock — and the editor
+ * could not hold it anyway: it renders N listings, so subscribing per listing up
+ * there would mean N hooks for a variable N. See that hook's docblock.
  */
 export interface AnuncioBlockProps {
   produtoId: string;
@@ -189,6 +191,17 @@ export function AnuncioBlock({
   // the backend's own `link.id !== ''` test: the schema permits it and the
   // migrated corpus contains it.
   const isFirstPublish = (link.id ?? '') === '';
+  const isUserProducts = link.isUserProductModel === true;
+  const membros = useMembrosDoAnuncio(db, produtoId, linkDocId, isUserProducts);
+  // Recomputed per render on purpose: the picker is a few comparisons over at
+  // most `MAX_MEMBROS` rows, and memoising it would only add a dependency list.
+  // ⚠️ Not for an unpublished parent: "Descartar anúncio removido" clears the
+  // parent's id while its old member links may still sit on disk, and linking
+  // to one of those would advertise the listing ML removed.
+  const membroItemId =
+    isUserProducts && !isFirstPublish
+      ? membroParaLink((membros.data ?? []).map((m) => m.data))
+      : null;
   // #1226. Read from the LINK for the same reason `acaoDeStatus` below is: the
   // controls repaint from the live snapshot the backend just wrote.
   const removido = anuncioRemovidoPorModeracao(link);
@@ -211,6 +224,7 @@ export function AnuncioBlock({
         rechecking={rechecking}
         onReverificar={onReverificar}
         urlResolvida={urlResolvida}
+        membroItemId={membroItemId}
         abrindo={abrindo}
         onAbrirAnuncio={onAbrirAnuncio}
       />
@@ -219,10 +233,8 @@ export function AnuncioBlock({
           ML paused without leaving the tab (#1142). Renders nothing for a legacy
           listing or one with no member links. */}
       <VariacoesAnuncioTable
-        produtoId={produtoId}
-        linkDocId={linkDocId}
-        db={db}
-        isUserProducts={link.isUserProductModel === true}
+        membros={membros}
+        isUserProducts={isUserProducts}
         linkStatus={link.status ?? null}
         linkSubStatus={link.sub_status ?? null}
       />
