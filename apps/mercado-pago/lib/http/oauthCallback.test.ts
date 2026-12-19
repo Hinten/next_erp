@@ -42,7 +42,7 @@ vi.mock('@/lib/payments/oauthState', async (importActual) => {
   };
 });
 
-const { GET } = await import('./route');
+const { getOauthCallback: GET } = await import('./oauthCallback');
 
 const STATE_SECRET = 'callback-state-secret';
 
@@ -52,8 +52,12 @@ function req(params: Record<string, string>): Request {
   return new Request(url);
 }
 
-/** The redirect target the browser is sent to. */
+/**
+ * The redirect target the browser is sent to. Every redirect is a 307 — the status
+ * `NextResponse.redirect` answered before the handler went framework-free.
+ */
 function location(res: Response): URL {
+  expect(res.status).toBe(307);
   const loc = res.headers.get('location');
   expect(loc).toBeTruthy();
   return new URL(loc!);
