@@ -694,7 +694,8 @@ export function KitManager({
           automaticamente a partir dos componentes: o custo preenche o campo Custo, e o peso e as
           dimensões são calculados no envio aos canais e na cotação de frete.
         </Text>
-        <Stack gap={2} align="flex-end" style={{ flexShrink: 0 }}>
+        {/* Capped so a long status line wraps instead of pushing the column off a phone screen. */}
+        <Stack gap={2} align="flex-end" ta="right" style={{ flexShrink: 0, maxWidth: '55%' }}>
           {custoKit !== null && (
             <Text size="sm" fw={600}>
               Custo do kit: {fmtBRL(custoKit)}
