@@ -12,6 +12,7 @@ import { see } from './mlCommon';
 import { localChartLink } from './mlCharts';
 import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
+import { newProductUploads, promoteNewProduct } from './catalogMedia';
 import { contextTools } from './context';
 import { docsTools } from './docs';
 import { mediaTools, promoteMedia, stageMedia } from './media';
@@ -149,11 +150,31 @@ export const tools: Record<string, Tool> = {
   ...contextTools,
   ...queryTools,
 };
-// Proposals whose approval first copies private staged bytes to the catalog.
-const promoters: Record<
-  string,
-  (db: Firestore, actor: Principal, input: Record<string, unknown>) => Promise<void>
-> = { organizar_fotos: promote, organizar_midia: promoteMedia };
+type Promoter = {
+  run: (
+    db: Firestore,
+    actor: Principal,
+    input: Record<string, unknown>,
+    key: string,
+  ) => Promise<void>;
+  /** The record the bytes land on, which keys the promotion lock; null when nothing is staged. */
+  owner: (input: Record<string, unknown>, key: string) => [unknown, unknown] | null;
+};
+const ownInput = (input: Record<string, unknown>): [unknown, unknown] => [
+  input.owner ?? 'product',
+  input.id,
+];
+// Proposals whose approval first copies private staged bytes to the catalog. A new
+// product's media lands under the product it creates, whose id is the proposal id.
+const promoters: Record<string, Promoter> = {
+  organizar_fotos: { run: (db, actor, input) => promote(db, actor, input), owner: ownInput },
+  organizar_midia: { run: (db, actor, input) => promoteMedia(db, actor, input), owner: ownInput },
+  propor_produto: {
+    run: promoteNewProduct,
+    owner: (input, key) =>
+      Object.values(newProductUploads(input)).some((ids) => ids.length) ? ['product', key] : null,
+  },
+};
 export function checkTool(name: string) {
   if (!Object.hasOwn(tools, name)) throw new McpError('Ferramenta desconhecida.');
   return tools[name]!;
@@ -591,14 +612,11 @@ export async function review(
   }
   const external = approve ? await remote(db, actor, name, previous.input) : undefined;
   const promoter = approve ? promoters[name] : undefined;
-  const photoLease = promoter ? randomUUID() : undefined;
+  const owned = promoter?.owner(previous.input, key) ?? null;
+  const photoLease = owned ? randomUUID() : undefined;
   // Photos and media of one record share a lock, so promotions never interleave.
-  const ownerLock = photoLease
-    ? mcpRecords.credentials.docRef(
-        db,
-        {},
-        'photos-' + digest(JSON.stringify([previous.input.owner ?? 'product', previous.input.id])),
-      )
+  const ownerLock = owned
+    ? mcpRecords.credentials.docRef(db, {}, 'photos-' + digest(JSON.stringify(owned)))
     : null;
   if (photoLease && ownerLock) {
     // Avoid promoting an already obsolete upload. The actual attach below
@@ -627,7 +645,7 @@ export async function review(
         updatedAt: Date.now(),
       });
     });
-    await promoter!(db, actor, previous.input);
+    await promoter!.run(db, actor, previous.input, key);
   }
   return db.runTransaction(async (tx) => {
     const bits = await authorize(db, tx, actor, tool.permissions);

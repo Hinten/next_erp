@@ -6,6 +6,7 @@ import { getStorage } from 'firebase-admin/storage';
 import {
   productAnexoPath,
   productOriginalPath,
+  productVideoPath,
   INTEGRACAO_TIPO,
   TIPO_VARIACAO,
 } from '@delfrance/schemas';
@@ -640,6 +641,96 @@ it('stages videos and attachments privately and attaches them only on approval',
   expect((await product.get()).get('videos')).toMatchObject([
     { usarMercadoLivre: false, usarShopee: false, formato: null },
   ]);
+});
+it('creates a new product with its photos, videos and attachments in a single approval', async () => {
+  if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');
+  const bucket = getStorage(app).bucket();
+  const base64 = (
+    await sharp({ create: { width: 120, height: 90, channels: 3, background: 'green' } })
+      .png()
+      .toBuffer()
+  ).toString('base64');
+  const photo = await stage(db, operator, { base64 });
+  const pdf = Buffer.from('%PDF-1.4\n%novo ' + randomUUID() + '\n%%EOF');
+  const mp4 = Buffer.concat([
+    Buffer.from([0, 0, 0, 24]),
+    Buffer.from('ftypisom0000mp41' + randomUUID()),
+  ]);
+  const staged = z.object({ uploadId: z.uuid() });
+  const anexo = staged.parse(
+    await runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'anexo',
+      nome: 'ficha.pdf',
+      base64: pdf.toString('base64'),
+    }),
+  );
+  const clip = staged.parse(
+    await runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'video',
+      base64: mp4.toString('base64'),
+    }),
+  );
+  const sha = (b: Buffer) => createHash('sha512').update(b).digest('hex');
+  const id = randomUUID();
+  const media = {
+    fotos: [{ uploadId: photo.uploadId }],
+    videos: [{ uploadId: clip.uploadId }],
+    anexos: [{ uploadId: anexo.uploadId }],
+  };
+  const proposal = await runTool(db, delegated, 'propor_produto', {
+    requestId: id,
+    sku: 'NEW' + id.slice(0, 8),
+    nome: 'Camisa com fotos',
+    ...media,
+  });
+  expect(proposal).toMatchObject({
+    status: 'review',
+    preview: { fotos: { fotosNovas: [{ uploadId: photo.uploadId }] } },
+  });
+  const objects = [
+    bucket.file(productOriginalPath(id, photo.hash, 'jpg')),
+    bucket.file(productAnexoPath(id, sha(pdf), 'pdf')),
+    bucket.file(productVideoPath(id, sha(mp4), 'mp4')),
+  ];
+  // Nothing reaches the catalog bucket before approval.
+  for (const file of objects) expect((await file.exists())[0]).toBe(false);
+  const product = produtoCollection.docRef(db, {}, id);
+  const races = await Promise.allSettled([
+    review(db, operator, approve(id)),
+    review(db, operator, approve(id)),
+  ]);
+  expect(races.filter((r) => r.status === 'fulfilled')).toMatchObject([
+    { value: { status: 'applied' } },
+  ]);
+  for (const file of objects) expect((await file.exists())[0]).toBe(true);
+  const created = (await product.get()).data();
+  expect(created).toMatchObject({
+    filhoUnicoId: id + '-un',
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + photo.hash, variantePath: null }],
+    anexos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + sha(pdf) }],
+    videos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + sha(mp4) }],
+  });
+  expect((await produtoCollection.docRef(db, {}, id + '-un').get()).get('fotos') ?? []).toEqual([]);
+  const lock = (key: string) =>
+    mcpRecords.credentials.docRef(db, {}, 'photos-' + digest(JSON.stringify(['product', key])));
+  expect((await lock(id).get()).exists).toBe(false);
+
+  // An approval refused before the copy promotes nothing and creates nothing.
+  const other = randomUUID();
+  const sku = 'TAKEN' + other.slice(0, 8);
+  await runTool(db, delegated, 'propor_produto', {
+    requestId: other,
+    sku,
+    nome: 'Outra camisa',
+    ...media,
+  });
+  await produtoCollection.docRef(db, {}, randomUUID()).set({ nome: 'Concorrente', sku });
+  await expect(review(db, operator, approve(other))).rejects.toThrow(/SKU/);
+  expect((await produtoCollection.docRef(db, {}, other).get()).exists).toBe(false);
+  expect((await bucket.file(productOriginalPath(other, photo.hash, 'jpg')).exists())[0]).toBe(
+    false,
+  );
+  expect((await lock(other).get()).exists).toBe(false);
 });
 it('deduplicates private uploads and protects expired, foreign or damaged chunks', async () => {
   const base64 = (

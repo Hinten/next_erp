@@ -44,6 +44,8 @@ const fields: Record<string, string> = {
   domain_id: 'Domínio',
   atributos: 'Atributos',
   fotos: 'Fotos',
+  videos: 'Vídeos',
+  anexos: 'Anexos',
   valor: 'Valor',
   nomeLista: 'Lista de preços',
   listaId: 'Código da lista',
@@ -90,7 +92,9 @@ const fields: Record<string, string> = {
 
 function mediaLabels(list: unknown) {
   return Array.isArray(list)
-    ? list.filter(object).map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId))
+    ? list
+        .filter(object)
+        .map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId ?? item.uploadId))
     : [];
 }
 
@@ -320,7 +324,14 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
   const ids = media ? [] : photoIds(p);
   const hasDiff = antes != null || depois != null;
   const prices = p.tool === 'propor_precos' && Array.isArray(alteracoes);
-  const photos = p.tool === 'organizar_fotos' ? photoOrderSchema.safeParse(p.preview).data : null;
+  // A new product carries its gallery in `preview.fotos`, in the same shape.
+  const newProduct = p.tool === 'propor_produto';
+  const photos =
+    p.tool === 'organizar_fotos'
+      ? photoOrderSchema.safeParse(p.preview).data
+      : newProduct
+        ? photoOrderSchema.safeParse(p.preview.fotos).data
+        : null;
   const pending =
     p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
       ? p.preview.pendencias
@@ -347,7 +358,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           'versao',
           'versaoExtra',
           ...(prices ? ['alteracoes'] : []),
-          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas'] : []),
+          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas', 'fotos'] : []),
           ...(pending ? ['pendencias'] : []),
           ...(sizeGuides ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
@@ -363,7 +374,13 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                 {Object.hasOwn(fields, key) ? fields[key] : key}
               </Text>
               {value(
-                photos && key === 'owner' ? (v === 'product' ? 'Produto' : 'Tabela de medidas') : v,
+                photos && key === 'owner'
+                  ? v === 'product'
+                    ? 'Produto'
+                    : 'Tabela de medidas'
+                  : newProduct && (key === 'videos' || key === 'anexos')
+                    ? mediaLabels(v).join('\n')
+                    : v,
               )}
             </Paper>
           ))}

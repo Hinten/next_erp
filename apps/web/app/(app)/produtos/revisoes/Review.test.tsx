@@ -506,4 +506,46 @@ describe('catalog review', () => {
     // The nested chart is drawn once, not repeated as a raw detail card.
     expect(screen.queryByText('Guias de tamanhos')).toBeNull();
   });
+
+  it('shows the photos, videos and attachments of a new product from its single proposal', async () => {
+    const cover = { ...buildFotoRefsFromArquivoId('capa'), variantePath: null };
+    const blue = {
+      ...buildFotoRefsFromArquivoId('azul'),
+      variantePath: 'documents/grupoDeVariacoes/cor/variacoes/azul',
+    };
+    vi.spyOn(consoleApi, 'photo').mockImplementation(async (id) => ({
+      base64: id === 'capa' ? 'CCCC' : 'DDDD',
+    }));
+    mount({
+      ...base,
+      tool: 'propor_produto',
+      input: { nome: 'Camisa', fotos: [{ uploadId: 'capa' }, { uploadId: 'azul' }] },
+      preview: {
+        produtoId: id,
+        antes: null,
+        depois: { nome: 'Camisa' },
+        fotos: {
+          before: [],
+          after: [cover, blue],
+          removidas: [],
+          fotosNovas: [
+            { ...cover, uploadId: 'capa' },
+            { ...blue, uploadId: 'azul' },
+          ],
+        },
+        videos: [{ uploadId: 'v', nome: 'giro.mp4', tamanho: 20, tipo: 'video/mp4' }],
+        anexos: [{ uploadId: 'a', nome: 'ficha.pdf', tamanho: 10, tipo: 'application/pdf' }],
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole('img').map((img) => img.getAttribute('src'))).toEqual([
+        'data:image/jpeg;base64,CCCC',
+        'data:image/jpeg;base64,DDDD',
+      ]),
+    );
+    expect(screen.getAllByText(/Foto nova/)).toHaveLength(2);
+    expect(screen.getByText(blue.variantePath)).toBeTruthy();
+    expect(screen.getByText('1. giro.mp4')).toBeTruthy();
+    expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
+  });
 });
