@@ -13,6 +13,7 @@ import {
   Text,
   TextInput,
   Title,
+  Tooltip,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -96,6 +97,28 @@ export interface ObjectViewProps<S extends ZodObject<ZodRawShape>, C extends Zod
   headerActions?: ReactNode;
   /** Top-level fields changed by a tool in the current draft. */
   assistantFields?: ReadonlySet<string>;
+  /**
+   * Tooltip text for an `assistantFields` mark, by field key — e.g. the value
+   * the field had before the change. A key without an entry keeps the plain mark.
+   */
+  assistantHints?: ReadonlyMap<string, string>;
+  /**
+   * Opt-in tab counts: how many changes each `assistantFields` key holds (a key
+   * absent here counts 1). A composite field such as a nested map may carry
+   * several; the tab shows the sum. Without this prop tabs show the icon alone.
+   */
+  assistantCounts?: ReadonlyMap<string, number>;
+  /**
+   * Proposal mode: when set, a valid submit hands the prepared values (after
+   * `prepareForSave` and `deriveOnSave`, transient fields INCLUDED) to this
+   * callback instead of writing the collection. Nothing is written to
+   * Firestore, there is no concurrency guard and `onAfterSave`/`onSaved` do not
+   * run. Resolve with a message to show it in the form alert and keep the form
+   * dirty; resolve with nothing to reset the form to the submitted values.
+   */
+  onSubmitValues?: (values: Record<string, unknown>) => Promise<string | void>;
+  /** Reports the form's own dirty state (not `extraDirty`) whenever it flips. */
+  onDirtyChange?: (dirty: boolean) => void;
   /**
    * The schema that drives the FORM: the resolver, the field descriptors, and
    * the empty defaults. Usually the same as the collection's schema, but it may
@@ -346,6 +369,10 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   description,
   headerActions,
   assistantFields,
+  assistantHints,
+  assistantCounts,
+  onSubmitValues,
+  onDirtyChange,
   schema,
   collection,
   db,
@@ -636,6 +663,8 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   // this form's own dirty state cannot see. That tab must not arm its own
   // guard — see the prop's doc comment.
   useUnsavedChangesGuard(form.formState.isDirty || extraDirty);
+  const formDirty = form.formState.isDirty;
+  useEffect(() => onDirtyChange?.(formDirty), [formDirty, onDirtyChange]);
 
   /**
    * The schema's own object shape, for the conflict modal's field labels. The
@@ -832,6 +861,17 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
         if (!valuesEqual(next, raw[key])) dirtyFields[key] = true;
         values[key] = next;
       }
+    }
+    // Proposal mode: the caller owns what happens to the values. No document
+    // write, no guard, no sibling hooks — see the prop's doc comment.
+    if (onSubmitValues) {
+      const message = await onSubmitValues(values);
+      if (message) {
+        setSubmitError(message);
+        return;
+      }
+      form.reset(values as typeof raw);
+      return;
     }
     // Transient fields (aggregate page-model extras) are validated + rendered
     // but never reach the document: strip them — and their dirty flags — from
@@ -1231,13 +1271,34 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
             />
           );
           const assistantEdited = assistantFields?.has(d.key) ?? false;
+          const hint = assistantEdited ? assistantHints?.get(d.key) : undefined;
+          const mark = (
+            <Text
+              size="xs"
+              c="violet"
+              fw={600}
+              tabIndex={hint ? 0 : undefined}
+              style={hint ? { cursor: 'help', alignSelf: 'flex-start' } : undefined}
+            >
+              Alterado pela IA
+            </Text>
+          );
           return assistantFields ? (
             <Stack key={d.key} gap={4} data-assistant-field={assistantEdited ? d.key : undefined}>
-              {assistantEdited && (
-                <Text size="xs" c="violet" fw={600}>
-                  Alterado pela IA
-                </Text>
-              )}
+              {assistantEdited &&
+                (hint ? (
+                  <Tooltip
+                    label={hint}
+                    multiline
+                    maw={360}
+                    events={{ hover: true, focus: true, touch: true }}
+                    style={{ whiteSpace: 'pre-wrap' }}
+                  >
+                    {mark}
+                  </Tooltip>
+                ) : (
+                  mark
+                ))}
               {field}
             </Stack>
           ) : (
@@ -1387,6 +1448,18 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
                       assistantFields &&
                       new Set(
                         sections.filter((s) => grouped[s]?.some((d) => assistantFields.has(d.key))),
+                      )
+                    }
+                    assistantCounts={
+                      assistantFields &&
+                      assistantCounts &&
+                      new Map(
+                        sections.map((s) => [
+                          s,
+                          (grouped[s] ?? [])
+                            .filter((d) => assistantFields.has(d.key))
+                            .reduce((sum, d) => sum + (assistantCounts?.get(d.key) ?? 1), 0),
+                        ]),
                       )
                     }
                     persistentSections={persistentSections}

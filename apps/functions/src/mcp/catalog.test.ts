@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
+  MCP_PRODUTO_CAMPOS,
+  MCP_PRODUTO_CAMPOS_EXTRA,
+  MCP_PRODUTO_CAMPOS_MERCHANT,
   candidatoSku,
   productAnexoPath,
   productArquivoId,
@@ -206,6 +209,26 @@ describe('contrato das ferramentas de catálogo', () => {
       });
     }
     expect(catalogTools.auditar_kit!.permissions & PERM.estoque.read).toBeTruthy();
+  });
+  it('aceita exatamente os campos que a tela de revisão sabe editar', () => {
+    type Json = { properties?: Record<string, Json>; anyOf?: Json[] };
+    const props = (node: Json | undefined): string[] =>
+      Object.keys(node?.properties ?? node?.anyOf?.find((n) => n.properties)?.properties ?? {});
+    const edit = z.toJSONSchema(catalogTools.propor_alteracao_produto!.schema, {
+      io: 'input',
+    }) as Json;
+    const alteracoes = edit.properties!.alteracoes!;
+    expect(props(alteracoes).sort()).toEqual([...MCP_PRODUTO_CAMPOS, 'extraData'].sort());
+    const extra = alteracoes.properties!.extraData!;
+    expect(props(extra).sort()).toEqual([...MCP_PRODUTO_CAMPOS_EXTRA].sort());
+    expect(props(extra.properties!.googleMerchantData).sort()).toEqual(
+      [...MCP_PRODUTO_CAMPOS_MERCHANT].sort(),
+    );
+    // A new product takes the same fields plus its own structural keys.
+    const novo = props(
+      z.toJSONSchema(catalogTools.propor_produto!.schema, { io: 'input' }) as Json,
+    );
+    expect(novo).toEqual(expect.arrayContaining([...MCP_PRODUTO_CAMPOS, 'extraData']));
   });
   it.each(['a/b/c', '__proto__', 'constructor', '.', '..', '   '])(
     'recusa id inválido %s',

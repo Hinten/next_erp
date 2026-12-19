@@ -16,6 +16,7 @@ import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
+import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 
 const fields: Record<string, string> = {
   nome: 'Nome',
@@ -249,60 +250,7 @@ function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   );
 }
 
-/** The size rows each variation gets from the chart linked by a proposal. */
-function ChartCoverage({ guides, table }: { guides: unknown[]; table?: Record<string, unknown> }) {
-  return (
-    <Paper p="sm" withBorder>
-      <Stack gap="sm">
-        <Text size="sm" fw={600}>
-          Tabela de medidas
-          {table ? ' · ' + shown(table.nome ?? table.tabMediId) : ''}
-        </Text>
-        {guides.filter(object).map((g, i) => (
-          <Stack gap={4} key={i}>
-            <Group gap="sm">
-              <Text size="sm" fw={500}>
-                {shown(g.nome ?? 'Guia ' + String(g.chartIndex))}
-              </Text>
-              {typeof g.dominio === 'string' && <Badge variant="outline">{g.dominio}</Badge>}
-              <Badge color={g.enviada ? 'teal' : 'yellow'} variant="light">
-                {g.enviada ? 'Enviada ao Mercado Livre' : 'Não enviada'}
-              </Badge>
-            </Group>
-            <Table withTableBorder verticalSpacing={4}>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Variação</Table.Th>
-                  <Table.Th>Linha da guia</Table.Th>
-                  <Table.Th>Tamanho</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {(Array.isArray(g.cobertura) ? g.cobertura : []).filter(object).map((c, n) => (
-                  <Table.Tr key={n}>
-                    <Table.Td>{shown(c.produtoId)}</Table.Td>
-                    {c.linha == null ? (
-                      <Table.Td colSpan={2} c="red">
-                        Sem linha correspondente
-                      </Table.Td>
-                    ) : (
-                      <>
-                        <Table.Td>{shown(c.linha)}</Table.Td>
-                        <Table.Td>{shown(c.tamanho)}</Table.Td>
-                      </>
-                    )}
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Stack>
-        ))}
-      </Stack>
-    </Paper>
-  );
-}
-
-function photoIds(p: Proposal) {
+export function photoIds(p: Proposal) {
   const ids = new Set<string>();
   for (const source of [p.preview, p.input]) {
     if (typeof source.uploadId === 'string') ids.add(source.uploadId);
@@ -316,7 +264,7 @@ function photoIds(p: Proposal) {
 }
 
 export function Preview({ proposal: p }: { proposal: Proposal }) {
-  const { antes, depois, evidencias, variacoes, alteracoes, impacto } = p.preview;
+  const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
     object(depois) && Array.isArray(depois.rows) ? mlSizeChartSchema.safeParse(depois).data : null;
   const previous = chart && antes ? mlSizeChartSchema.safeParse(antes).data : null;
@@ -336,13 +284,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
     p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
       ? p.preview.pendencias
       : null;
-  // propor_produto nests the chart; propor_vinculo_tabela lists the guides of an unlisted product.
-  const sizeTable = object(p.preview.tabelaMedidas) ? p.preview.tabelaMedidas : undefined;
-  const sizeGuides = Array.isArray(sizeTable?.guias)
-    ? sizeTable.guias
-    : Array.isArray(p.preview.guias)
-      ? p.preview.guias
-      : null;
+  const sizeChart = proposalSizeChart(p);
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
       ([k, v]) =>
@@ -360,7 +302,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           ...(prices ? ['alteracoes'] : []),
           ...(photos ? ['before', 'after', 'fotosNovas', 'removidas', 'fotos'] : []),
           ...(pending ? ['pendencias'] : []),
-          ...(sizeGuides ? ['tabelaMedidas', 'guias'] : []),
+          ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
   );
@@ -407,7 +349,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : hasDiff ? (
         <Diff before={antes} after={depois} />
       ) : null}
-      {sizeGuides && <ChartCoverage guides={sizeGuides} table={sizeTable} />}
+      {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
       {pending && (
         <Alert
@@ -447,6 +389,49 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           </Accordion.Item>
         </Accordion>
       )}
+      <ProposalFootnotes proposal={p} />
+    </Stack>
+  );
+}
+
+/** What every proposal view ends with: impact, evidence and the raw data. */
+/**
+ * The media shown beside a product proposal in the editor: a new product's
+ * gallery, videos and attachments (`preview.fotos` / `videos` / `anexos`,
+ * applied together with the product), else the evidence photos the agent cited.
+ */
+export function ProductMedia({ proposal: p }: { proposal: Proposal }) {
+  const photos = photoOrderSchema.safeParse(p.preview.fotos).data;
+  const ids = photos ? [] : photoIds(p);
+  const lists = (
+    [
+      ['videos', mediaLabels(p.preview.videos)],
+      ['anexos', mediaLabels(p.preview.anexos)],
+    ] as const
+  ).filter(([, labels]) => labels.length > 0);
+  return (
+    <>
+      {photos ? <PhotoOrder order={photos} /> : ids.length > 0 && <Photos ids={ids} />}
+      {lists.length > 0 && (
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+          {lists.map(([key, labels]) => (
+            <Paper p="xs" radius="sm" withBorder key={key}>
+              <Text size="xs" fw={600} c="dimmed">
+                {fields[key]}
+              </Text>
+              {value(labels.join('\n'))}
+            </Paper>
+          ))}
+        </SimpleGrid>
+      )}
+    </>
+  );
+}
+
+export function ProposalFootnotes({ proposal: p }: { proposal: Proposal }) {
+  const { evidencias, impacto } = p.preview;
+  return (
+    <>
       {populated(impacto) && (
         <Alert color="orange" title="Impacto no catálogo">
           {Array.isArray(impacto)
@@ -480,7 +465,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
         </Paper>
       )}
       <ProposalData proposal={p} />
-    </Stack>
+    </>
   );
 }
 

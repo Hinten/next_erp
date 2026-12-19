@@ -59,6 +59,7 @@ export * from './pureLogic/dimensoes'; // box/bag estimator + the ProdutoMedidas
 export * from './pureLogic/dimensoesKit'; // kit weight + box rollup (the ONE impl client & server share)
 export * from './pureLogic/volumePadrao'; // pedido weight + default Volume (the Frete tab and the LI importer share it)
 export * from './pureLogic/googleMerchantFeed'; // Google Merchant complementary XML feed (#553)
+export * from './pureLogic/mcpCamposPropostos'; // product fields the catalog MCP may propose
 
 export * from './pureLogic/decidirComponente';
 export * from './pureLogic/opcoesVariacoes';

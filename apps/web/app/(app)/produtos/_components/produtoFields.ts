@@ -265,6 +265,22 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
 };
 
 /**
+ * The edit screen's overrides: the edit tabset has no «Configurações» tab
+ * (`PRODUTO_SECTIONS_EDITAR`), so its three flags move to «Dados gerais».
+ * Shared by `[id]/editar` and the catalog review (`revisoes/`), which shows a
+ * proposed produto with the edit screen's layout.
+ */
+export const produtoFieldOverridesEditar: Record<string, FieldConfig> = {
+  ...produtoFieldOverrides,
+  ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
+  permiteVendaSemEstoque: {
+    ...produtoFieldOverrides.permiteVendaSemEstoque,
+    section: 'Dados gerais',
+  },
+  ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
+};
+
+/**
  * Aggregate page-model fields that are validated + rendered but live in their
  * own documents, NOT on the produto doc — passed to `ObjectView.transientFields`
  * so they are stripped from the produto write and persisted atomically via the
