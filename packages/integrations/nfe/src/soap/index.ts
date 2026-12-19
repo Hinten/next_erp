@@ -172,8 +172,9 @@ const prazoSefaz = new AsyncLocalStorage<number>();
  * only for what is left of it (`timeoutDaChamadaSefaz`), and a call that would
  * start with nothing left is refused before anything goes on the wire.
  *
- * Code that runs outside any deadline — the `functions:nfe` reconciler and
- * sweep, the live homologação suites — keeps the plain per-call timeout.
+ * The `functions:nfe` reconciler and sweep run under the same deadline, inside a
+ * 300 s function timeout. Code that runs outside any deadline — the live
+ * homologação suites, the dev scripts — keeps the plain per-call timeout.
  */
 export function comPrazoSefaz<T>(ateMs: number, fn: () => Promise<T>): Promise<T> {
   return prazoSefaz.run(ateMs, fn);
@@ -184,8 +185,8 @@ export function comPrazoSefaz<T>(ateMs: number, fn: () => Promise<T>): Promise<T
  * by what is left of the enclosing `comPrazoSefaz` deadline. `null` when that
  * deadline is already spent — the call must not be made at all.
  *
- * Outside any deadline (the reconciler, the sweep, the live suites) it is
- * `proprioMs` unchanged.
+ * Outside any deadline (the live suites, the dev scripts) it is `proprioMs`
+ * unchanged.
  */
 export function timeoutDaChamadaSefaz(proprioMs: number, agoraMs = Date.now()): number | null {
   const ateMs = prazoSefaz.getStore();

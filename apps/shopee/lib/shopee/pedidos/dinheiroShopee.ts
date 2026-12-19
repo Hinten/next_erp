@@ -45,7 +45,8 @@
  *    `encargo-do-comprador` — money the buyer paid and the seller never gets;
  *    anything else below the bound invents nothing: the pagamento states the
  *    NF-e total and the importer files `shp-pagamento-divergente` (Amazon's
- *    rule).
+ *    rule) — except on a `CANCELLED` order, where the escrow no longer
+ *    describes a sale ({@link DinheiroShopee.pagamento}'s `divergente`).
  *  - **floor**: the NF-e goods total never goes below
  *    `max(R$ 5,00, 50 % × Σ original_price, the shipping cost)`. When it binds
  *    the line discounts are scaled down (largest remainder, to the centavo),
@@ -96,6 +97,7 @@ import type {
 } from '@delfrance/integrations-shopee';
 
 import { positivoOuNull, segundosShopeeUtilizaveis } from './orderMapping';
+import { SHOPEE_ORDER_STATUS } from './orderStatusMaps';
 
 /* -------------------------------------------------------------------------- */
 /*                                  constants                                  */
@@ -478,6 +480,15 @@ export interface PagamentoDoDinheiroShopee {
    * what the buyer paid, and the importer files `shp-pagamento-divergente`.
    * When the floor binds the buyer leg is what the buyer paid and the cupom
    * takes the rest, so there is nothing to reconcile.
+   *
+   * ⚠️ Never on a `CANCELLED` order. There the escrow stops describing money:
+   * Shopee zeroes `buyer_paid_shipping_fee` while `buyer_total_amount` keeps
+   * the checkout figure, which still includes that freight, so the residual
+   * reads "paid above" by exactly the freight (BR production, 2026-12-18/19:
+   * every `pago-acima` import after #2582 was such an order, two of them
+   * never paid). There is no sale left to reconcile and no NF-e to emit, so
+   * `fechamento` stays `pago-acima` as a diagnostic and no incidente is filed.
+   * `IN_CANCEL` is NOT covered: the sale may still go ahead.
    */
   readonly divergente: boolean;
 }
@@ -655,7 +666,10 @@ export function fecharDinheiroShopee(args: FecharDinheiroShopeeArgs): DinheiroSh
       // NF-e total itself on `pago-acima` — so Σ vPag = vNF on every such arm.
       valorDoComprador,
       cupomShopee,
-      divergente: fechamento === FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima && cupomShopee === 0,
+      divergente:
+        fechamento === FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima &&
+        cupomShopee === 0 &&
+        detalhe.order_status !== SHOPEE_ORDER_STATUS.cancelled,
     },
     ofertasDaOrdem: somaOuNull(renda, ['coins', 'voucher_from_shopee', 'voucher_from_seller']),
     descontosDePagamento: somaOuNull(renda, ['pix_discount', 'payment_promotion']),

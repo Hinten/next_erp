@@ -124,9 +124,13 @@ __name__)`. Enterprise creates no index; without it the sweep full-scans
    (see the section below).
 3. The `mercado-pago` App Hosting rollout (the enqueue in `links/criar`). Before
    step 2 lands, its enqueue fails, is logged, and the link is still created.
-4. Read the logs (`[mercado-pago] expired-link check` per task,
-   `[mercado-pago] expired-link sweep` per day): `veredicto`/`veredictos` name
-   every pedido that WOULD be released. Then set `ativo` and redeploy.
+4. Read the logs: `[mercado-pago] expired-link check` per task (`veredicto` +
+   `pedidoId`), and per day `[mercado-pago] expired-link sweep` (`veredictos`,
+   counts only) plus `[mercado-pago] expired-link sweep pedidos`, whose
+   `liberacoes` names every pedido (id + `numero`) that WOULD be released. Check
+   that list — a pedido paid through a legacy Flutter link is invisible to the
+   webhook, so press "Sincronizar com Mercado Pago" on any you doubt. Then set
+   `ativo` and redeploy.
 
 **Verify**: `gcloud tasks queues describe verificarLinkPagamentoExpirado
 --location=<region>`; after a run in `ativo`, the released pedido shows

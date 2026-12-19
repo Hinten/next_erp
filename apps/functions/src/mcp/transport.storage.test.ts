@@ -139,8 +139,14 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
     const response = await list();
     expect(response.status).toBe(200);
     const body = await response.text();
-    expect(body).toContain('buscar_produtos');
-    expect(body).not.toContain('propor_produto');
+    // Compare tool names: read-tool descriptions may name a proposal tool in their text.
+    const names = z
+      .object({ result: z.object({ tools: z.array(z.object({ name: z.string() })) }) })
+      .parse(JSON.parse(body))
+      .result.tools.map((t) => t.name);
+    expect(names).toContain('buscar_produtos');
+    expect(names).not.toContain('propor_produto');
+    expect(names).not.toContain('retirar_proposta');
     await mcpRecords.control.docRef(db, {}, 'settings').update({ enabled: false });
     expect((await list()).status).toBe(401);
   } finally {

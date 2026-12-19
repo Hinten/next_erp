@@ -47,6 +47,7 @@ export * from './pureLogic/precoCalculo'; // price-formula engine, kit cost, pre
 export * from './pureLogic/variacoes'; // variation cartesian / reconstruct / reconcile helpers
 export * from './pureLogic/familia'; // parent ⇄ sole-member identity + ehKitVirtualEfetivo (shared by web and the backends)
 export * from './pureLogic/skuExato'; // exact seller SKU candidate selection
+export * from './pureLogic/skuUnico'; // unique SKU minting (web "Gerar SKU único" + MCP propor_produto)
 export * from './pureLogic/unidadeVinculoAmazon'; // the Amazon unit rule: a link's holder, its unit, refusal 4
 export * from './pureLogic/fotosVariacao'; // per-variant gallery resolution (own → tagged → parent)
 export * from './pureLogic/kitVariacoes'; // "Gerar Variações" kit-component matcher

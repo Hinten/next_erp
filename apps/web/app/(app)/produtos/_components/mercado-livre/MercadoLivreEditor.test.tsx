@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
@@ -1478,6 +1478,29 @@ describe('variações de uma família User-Products (#1142)', () => {
     expect(await screen.findByText('Variações no Mercado Livre')).toBeDefined();
     expect(screen.getByText('Cor: Azul')).toBeDefined();
     expect(screen.getByText('Cor: Verde')).toBeDefined();
+  });
+
+  it('links the família\'s "ver no Mercado Livre" to a live member, with no round trip', async () => {
+    // The production case: ML stopped resolving the stored família id, so the
+    // backend answered "o anúncio não existe mais" while every member's own link
+    // in the table opened fine. With the members on hand, the parent link is a
+    // plain anchor to one of them — an ACTIVE one, never the paused MLB-A.
+    h.links = [link('L-FAM', { id: '6264141844942250', isUserProductModel: true })];
+    h.membros = [
+      { id: 'v1', data: membro({ itemId: 'MLB-1', status: 'paused' }) },
+      { id: 'v2', data: membro({ itemId: 'MLB-2', status: 'active' }) },
+    ];
+    const linkAnuncio = vi.fn();
+    h.client = { linkAnuncio };
+    renderEditor();
+
+    const strip = await screen.findByText('Anúncio 6264141844942250');
+    const anchor = within(strip.parentElement!).getByRole('link', {
+      name: 'ver no Mercado Livre',
+    });
+    expect(anchor.getAttribute('href')).toBe('https://produto.mercadolivre.com.br/MLB-2');
+    expect(screen.queryByRole('button', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(linkAnuncio).not.toHaveBeenCalled();
   });
 
   it('shows nothing for a LEGACY listing, whose variations are not listings', async () => {

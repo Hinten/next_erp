@@ -368,6 +368,19 @@ describe('catalog review', () => {
     expect(mocks.sync).toHaveBeenCalledWith(send);
     expect(mocks.sync).toHaveBeenCalledTimes(1);
   });
+  it('shows a proposal the agent withdrew as final, with its reason and no decision or edit', () => {
+    mount({
+      ...base,
+      status: 'withdrawn',
+      revision: 9,
+      comment: 'Retirada pelo agente: substituída pela proposta corrigida.',
+    });
+    expect(screen.getByText('Retirada pelo agente')).toBeTruthy();
+    expect(screen.getByText(/substituída pela proposta corrigida/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Aprovar/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Editar proposta' })).toBeNull();
+    expect(screen.queryByText('Sua decisão')).toBeNull();
+  });
   it('does not offer approval for changes that have not been resubmitted', () => {
     mount({ ...base, status: 'changes', confirmations: [] });
     expect(button('Aprovar versão 8').disabled).toBe(true);
@@ -453,5 +466,86 @@ describe('catalog review', () => {
     expect(screen.getByText('Vídeos e anexos', { exact: false })).toBeTruthy();
     expect(screen.getByText(/2\. ficha\.pdf/)).toBeTruthy();
     expect(photo).not.toHaveBeenCalled();
+  });
+  it('shows the size row each new variation gets from the proposed chart', () => {
+    mount({
+      ...base,
+      tool: 'propor_produto',
+      preview: {
+        produtoId: 'p',
+        antes: null,
+        depois: { nome: 'Camiseta', tabelaDeMedidasModaUid: 'documents/tabMedi/t1' },
+        tabelaMedidas: {
+          tabMediId: 't1',
+          integracaoId: 'acc',
+          nome: 'Camisetas adulto',
+          codigo: null,
+          guias: [
+            {
+              chartIndex: 0,
+              nome: 'Guia básica',
+              guia: null,
+              dominio: 'MLB-T_SHIRTS',
+              enviada: false,
+              completa: false,
+              cobertura: [
+                { produtoId: 'p-v1', linha: 1, tamanho: 'P' },
+                { produtoId: 'p-v2', linha: null, tamanho: null },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(screen.getByText('Tabela de medidas · Camisetas adulto')).toBeTruthy();
+    expect(screen.getByText('Não enviada')).toBeTruthy();
+    expect(screen.getByText('p-v1').closest('tr')?.textContent).toContain('P');
+    expect(screen.getByText('p-v2').closest('tr')?.textContent).toContain(
+      'Sem linha correspondente',
+    );
+    // The nested chart is drawn once, not repeated as a raw detail card.
+    expect(screen.queryByText('Guias de tamanhos')).toBeNull();
+  });
+
+  it('shows the photos, videos and attachments of a new product from its single proposal', async () => {
+    const cover = { ...buildFotoRefsFromArquivoId('capa'), variantePath: null };
+    const blue = {
+      ...buildFotoRefsFromArquivoId('azul'),
+      variantePath: 'documents/grupoDeVariacoes/cor/variacoes/azul',
+    };
+    vi.spyOn(consoleApi, 'photo').mockImplementation(async (id) => ({
+      base64: id === 'capa' ? 'CCCC' : 'DDDD',
+    }));
+    mount({
+      ...base,
+      tool: 'propor_produto',
+      input: { nome: 'Camisa', fotos: [{ uploadId: 'capa' }, { uploadId: 'azul' }] },
+      preview: {
+        produtoId: id,
+        antes: null,
+        depois: { nome: 'Camisa' },
+        fotos: {
+          before: [],
+          after: [cover, blue],
+          removidas: [],
+          fotosNovas: [
+            { ...cover, uploadId: 'capa' },
+            { ...blue, uploadId: 'azul' },
+          ],
+        },
+        videos: [{ uploadId: 'v', nome: 'giro.mp4', tamanho: 20, tipo: 'video/mp4' }],
+        anexos: [{ uploadId: 'a', nome: 'ficha.pdf', tamanho: 10, tipo: 'application/pdf' }],
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole('img').map((img) => img.getAttribute('src'))).toEqual([
+        'data:image/jpeg;base64,CCCC',
+        'data:image/jpeg;base64,DDDD',
+      ]),
+    );
+    expect(screen.getAllByText(/Foto nova/)).toHaveLength(2);
+    expect(screen.getByText(blue.variantePath)).toBeTruthy();
+    expect(screen.getByText('1. giro.mp4')).toBeTruthy();
+    expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
   });
 });

@@ -683,8 +683,11 @@ orders through the importer):
   capture-dependent default, still to be validated before the window).
 - **WARNING `evento: 'pedido'` lines `codigo: cancelamento-recente`** (with
   `idadeS`): a first-seen order cancelled or reversed less than 15 minutes ago;
-  the import waits (a retryable throw, the queue's backoff, then a sweep
-  re-drive) and then skips it. A steady stream of them for the SAME order past 15
+  the import waits and then skips it. The reads queue persists it `failed` on the
+  FIRST attempt (one WARNING dispatch line `resultado: failed`; no queue retry, no
+  `Unhandled error`, no HTTP 500), and the hourly sweep re-drives it past the
+  window (`cancelado-nao-importado` / `reversao-nao-importada`). A manual import
+  still retries in the queue. A steady stream of them for the SAME order past 15
   minutes is a clock problem, not a race.
 
 ### Durability & the residual loss window

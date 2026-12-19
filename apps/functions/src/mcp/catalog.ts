@@ -41,6 +41,7 @@ import {
   recipePlan,
   validateStoredRecipes,
 } from './catalogKit';
+import { newProductMedia, planNewProductMedia } from './catalogMedia';
 import { initialPrices, proporPrecos, simularPrecos } from './catalogPrices';
 import { buscarProdutos, obterProduto, opcoesCatalogo } from './catalogSearch';
 import {
@@ -56,6 +57,8 @@ import {
   variantSelection,
   type ChildPlan,
 } from './catalogVariants';
+import { chartForNewProduct, productChart } from './mlCharts';
+import { skuLivre, sorteioDaProposta } from './catalogSku';
 import { McpError, type Tool, type ToolContext } from './types';
 
 const extra = produtoExtraDataSchema.shape;
@@ -142,25 +145,41 @@ async function prepare(
   return { patch, categoria, extraData };
 }
 
-const newInput = fields.required({ nome: true, sku: true }).extend({
+const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
+  tabelaMedidas: productChart.optional(),
+  ...newProductMedia,
 });
 const CONFIRM_PUBLICADO =
   'Confirmo a publicação ou despublicação do produto no ERP. Anúncios nos canais não mudam.';
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Nasce com publicado=false, salvo se informado. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (enviar_foto, enviar_arquivo) em fotos, videos e anexos: são aplicados junto com o produto. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
-  async (ctx, { componentes, variacoes, listasDePrecoIds, ...values }) => {
+  async (
+    ctx,
+    { componentes, variacoes, listasDePrecoIds, tabelaMedidas, fotos, videos, anexos, ...values },
+  ) => {
     const id = ctx.id;
     const ref = productRef(ctx, id);
     const singleton = await readExtra(ctx, id);
     if (singleton.data || (await ctx.tx.get(ref)).exists || (await readChildren(ctx, id)).length)
       throw new McpError('Identificador já utilizado.');
+    const warnings: string[] = [];
+    if (values.sku === undefined) {
+      // Seeded by the proposal id, so the approval's re-run picks the same value.
+      const sku = await skuLivre(ctx, sorteioDaProposta(id));
+      if (!sku)
+        throw new McpError(
+          'Não foi possível gerar um SKU livre. Informe o SKU ou tente com outro requestId.',
+        );
+      values.sku = sku;
+      warnings.push('SKU gerado pelo ERP: ' + sku + '. Confira antes de aprovar.');
+    }
     const { categoria, patch, extraData } = await prepare(ctx, values, !!componentes);
     const dependencies = await loadComponents(ctx, componentes?.map((row) => row.produtoId) ?? []);
     const recipe = componentes
@@ -173,7 +192,6 @@ const proporProduto = catalogTool(
     const parent = { ...draft, precos: prices.precos };
     let children: ChildPlan[];
     let grupos: { grupoId: string; versao: string | null }[] = [];
-    const warnings: string[] = [];
     if (variacoes) {
       const result = await planVariants(ctx, id, parent, variacoes);
       children = result.plans;
@@ -229,10 +247,27 @@ const proporProduto = catalogTool(
       children,
       dependencies.measurements,
     );
+    // The same field the product screen and propor_vinculo_tabela write, created with the product.
+    if (tabelaMedidas && !(ctx.bits & PERM.integracao.read))
+      throw new McpError('É necessário acesso de leitura a integrações para conferir a tabela.');
+    const chart = tabelaMedidas
+      ? await chartForNewProduct(
+          ctx,
+          tabelaMedidas,
+          children.map((c) => ({ id: c.id, variacoesUid: c.after.variacoesUid })),
+        )
+      : null;
+    if (chart) {
+      parent.tabelaDeMedidasModaUid = chart.ref;
+      warnings.push(...chart.warnings);
+    }
+    // Media lives on the parent only, as the product screen stores a family's gallery.
+    const media = await planNewProductMedia(ctx, id, parent, { fotos, videos, anexos });
+    if (media) warnings.push(...media.warnings);
     const details = extraData ? produtoExtraDataCollection.parse(extraData) : null;
     const complement = createAdminProdutoPort(ctx, { kind: 'extra', id });
     if (details) await saveProdutoExtraData(complement, id, details);
-    produtoPageSchema.parse({ ...parent, id, extraData: details });
+    produtoPageSchema.parse({ ...parent, ...media?.fields, id, extraData: details });
     return {
       preview: {
         produtoId: id,
@@ -243,18 +278,27 @@ const proporProduto = catalogTool(
         variacoes: children.map(previewChild(dimensoes)),
         componentes: componentInfo(dependencies),
         precosIniciais: prices.detalhes,
+        ...(chart ? { tabelaMedidas: chart.preview } : {}),
+        ...media?.preview,
       },
       confirmations: [
         ...(parent.custo ? ['Conferi o custo do produto e os preços iniciais apresentados.'] : []),
         ...(parent.publicado ? [CONFIRM_PUBLICADO] : []),
+        ...(chart?.confirmations ?? []),
       ],
+      ...(chart?.blocked.length ? { blocked: chart.blocked } : {}),
       warnings,
       links: [productLink(id)],
       apply: () => {
         const now = Date.now();
         ctx.tx.create(
           ref,
-          produtoCollection.parse({ ...parent, timestamp: now, ultimaModificacao: now }),
+          produtoCollection.parse({
+            ...parent,
+            ...media?.fields,
+            timestamp: now,
+            ultimaModificacao: now,
+          }),
         );
         applyChildren(ctx, children, now);
         if (details) complement.apply();

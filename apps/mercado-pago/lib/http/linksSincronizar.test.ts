@@ -1,6 +1,4 @@
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextResponse } from 'next/server';
 import { PERM, hasPerm } from '@delfrance/auth';
 import { MercadoPagoContaNotConfiguredError } from '@/lib/payments/mercadoPago';
 import {
@@ -38,8 +36,7 @@ vi.mock('@/lib/payments/links/sincronizarPedido', () => ({
   sincronizarPedido: h.sincronizarPedido,
 }));
 
-const route = await import('./route');
-const { POST } = route;
+const { postLinksSincronizar: POST } = await import('./linksSincronizar');
 
 const AGORA = 1_790_000_000_000;
 const CORPO = { pedidoId: 'ped-1' };
@@ -83,21 +80,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('POST /api/payments/mercado-pago/links/sincronizar — the route itself', () => {
-  it('lives at the path the shared contract advertises to the web client', () => {
-    const pasta = fileURLToPath(new URL('.', import.meta.url)).replaceAll('\\', '/');
-    expect(pasta.endsWith(`/app${ROTA_LINK_PAGAMENTO.sincronizar}/`)).toBe(true);
-  });
-
-  it('exports POST only, dynamic and on the node runtime', () => {
-    expect(Object.keys(route).filter((k) => ['GET', 'PUT', 'PATCH', 'DELETE'].includes(k))).toEqual(
-      [],
-    );
-    expect(route.dynamic).toBe('force-dynamic');
-    expect(route.runtime).toBe('nodejs');
-  });
-});
-
 describe('POST …/links/sincronizar — authorization', () => {
   it('asks for EXACTLY pedido.write | pagamento.write — it WRITES pagamentos, so `ler` is not enough', async () => {
     await POST(req(CORPO));
@@ -113,7 +95,7 @@ describe('POST …/links/sincronizar — authorization', () => {
   });
 
   it.each([401, 403])('propagates the %i from verifyCaller and does no work', async (status) => {
-    h.verifyCaller.mockResolvedValue({ error: new NextResponse(null, { status }) });
+    h.verifyCaller.mockResolvedValue({ error: new Response(null, { status }) });
     const res = await POST(req(CORPO));
     expect(res.status).toBe(status);
     expect(h.sincronizarPedido).not.toHaveBeenCalled();
