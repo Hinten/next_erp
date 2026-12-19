@@ -169,7 +169,7 @@ const organize = z.strictObject({
   remover: z.array(z.number().int().nonnegative()).max(50).optional(),
   order: z.array(z.number().int().nonnegative()).max(50).optional(),
 });
-function target(a: z.infer<typeof organize>, m: z.infer<typeof meta>) {
+function target(a: { id: string; tipo: Tipo }, m: z.infer<typeof meta>) {
   return {
     docId: productArquivoId(a.id, m.hash),
     storagePath: (a.tipo === 'video' ? productVideoPath : productAnexoPath)(a.id, m.hash, m.ext),
@@ -182,8 +182,13 @@ export async function promoteMedia(db: Firestore, person: Principal, input: unkn
   for (const uploadId of a.uploadIds) {
     const m = await db.runTransaction(async (tx) => {
       await authorize(db, tx, person, photoBits);
-      return mediaMeta(db, tx, person.uid, uploadId, a.tipo);
+      const found = await mediaMeta(db, tx, person.uid, uploadId, a.tipo);
+      // An arquivo that already holds a url is skipped by putArquivoAdmin anyway:
+      // a resumed approval does not download the staged object again.
+      const anchor = await tx.get(arquivoCollection.docRef(db, {}, target(a, found).docId));
+      return typeof anchor.get('url') === 'string' && anchor.get('url') ? null : found;
     });
+    if (!m) continue;
     const file = bucket().file(stagingPath(person.uid, uploadId));
     const [exists] = await file.exists();
     if (!exists) throw new McpError('Arquivo expirado. Envie novamente com enviar_arquivo.');
@@ -201,6 +206,37 @@ export async function promoteMedia(db: Firestore, person: Principal, input: unkn
 }
 
 type Entry = { arquivoOuterRef: string } & Record<string, unknown>;
+
+/**
+ * One staged video or attachment as the product's `videos`/`anexos` entry,
+ * checked inside the tool transaction: the caller's unexpired upload of this
+ * kind, its arquivo (if any) at this product's path, and on approval the bytes
+ * already promoted (`url`). Shared by `organizar_midia` and `propor_produto`.
+ */
+export async function stagedMedia(
+  ctx: ToolContext,
+  a: { id: string; tipo: Tipo },
+  uploadId: string,
+) {
+  const { db, tx } = ctx;
+  const m = await mediaMeta(db, tx, ctx.uid, uploadId, a.tipo);
+  const { docId, storagePath } = target(a, m);
+  const anchor = (await tx.get(arquivoCollection.docRef(db, {}, docId))).data();
+  if (
+    (anchor && anchor.filepath + '/' + anchor.filename !== storagePath) ||
+    (ctx.applying && !anchor?.url)
+  )
+    throw new McpError('Arquivo pertence a outro cadastro ou envio incompleto.');
+  const entry: Entry =
+    a.tipo === 'video'
+      ? videoSchema.parse({ ...buildAnexo(docId), nomeArquivo: m.nome, dataCadastro: ctx.now })
+      : buildAnexo(docId);
+  return {
+    docId,
+    entry,
+    novo: { uploadId, nome: m.nome, tamanho: m.size, tipo: m.contentType },
+  };
+}
 function view(list: Entry[]) {
   return list.map((v, indice) => ({
     indice,
@@ -228,22 +264,8 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
   const list = before.filter((_, i) => !removed.has(i));
   const novos = [];
   for (const uploadId of a.uploadIds) {
-    const m = await mediaMeta(db, tx, ctx.uid, uploadId, a.tipo);
-    const { docId, storagePath } = target(a, m);
-    const anchor = (await tx.get(arquivoCollection.docRef(db, {}, docId))).data();
-    if (
-      (anchor && anchor.filepath + '/' + anchor.filename !== storagePath) ||
-      (ctx.applying && !anchor?.url)
-    )
-      throw new McpError('Arquivo pertence a outro cadastro ou envio incompleto.');
-    const entry: Entry = video
-      ? videoSchema.parse({
-          ...buildAnexo(docId),
-          nomeArquivo: m.nome,
-          dataCadastro: ctx.now,
-        })
-      : buildAnexo(docId);
-    novos.push({ uploadId, nome: m.nome, tamanho: m.size, tipo: m.contentType });
+    const { docId, entry, novo } = await stagedMedia(ctx, a, uploadId);
+    novos.push(novo);
     if (!list.some((v) => idFromRefOrNull(v.arquivoOuterRef) === docId)) list.push(entry);
   }
   const indices = a.order ?? list.map((_, i) => i);
@@ -286,7 +308,7 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
 export const mediaTools: Record<string, Tool> = {
   enviar_arquivo: {
     description:
-      'Prepare um vídeo (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB) privado. Prefira file para arquivos grandes; base64 cabe só em envios pequenos. Use o uploadId em organizar_midia. Não altera o produto.',
+      'Prepare um vídeo (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB) privado. Prefira file para arquivos grandes; base64 cabe só em envios pequenos. Use o uploadId em videos ou anexos de propor_produto (produto novo) ou em organizar_midia. Não altera o produto.',
     schema: mediaUpload,
     permissions: photoBits,
     kind: 'upload',

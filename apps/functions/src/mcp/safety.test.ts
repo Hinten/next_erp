@@ -308,6 +308,14 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });
+  it('tells the agent to send a new product with its media in one proposal', () => {
+    expect(GUIA_CADASTRO).toMatch(/um único propor_produto com tudo/);
+    expect(GUIA_CADASTRO).toMatch(/expiram em 7 dias/);
+    const propor = descriptors(user).find((t) => t.name === 'propor_produto');
+    expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(['fotos', 'videos', 'anexos']),
+    );
+  });
   it('explains the proposal lifecycle: MCP only, immutable proposals, withdrawal and approval first', () => {
     expect(GUIA_CADASTRO).toMatch(/Nunca use navegador/);
     expect(GUIA_CADASTRO).toMatch(/não pode ser editada/);
