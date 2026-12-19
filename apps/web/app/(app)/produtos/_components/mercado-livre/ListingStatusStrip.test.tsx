@@ -87,6 +87,27 @@ describe('ListingStatusStrip', () => {
     expect(onAbrirAnuncio).toHaveBeenCalledTimes(1);
   });
 
+  it("links a member's own item when one is known — no round trip, no button", () => {
+    // The fix for a família ML no longer resolves: the backend answered "o
+    // anúncio não existe mais" while every member's own link opened. A member
+    // item is a buyable page in its own right.
+    const onAbrirAnuncio = vi.fn();
+    renderStrip(FAMILIA, vi.fn(), { onAbrirAnuncio, membroItemId: 'MLB5505755561' });
+
+    const anchor = screen.getByRole('link', { name: 'ver no Mercado Livre' });
+    expect(anchor.getAttribute('href')).toBe('https://produto.mercadolivre.com.br/MLB-5505755561');
+    expect(anchor.getAttribute('target')).toBe('_blank');
+    expect(screen.queryByRole('button', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(onAbrirAnuncio).not.toHaveBeenCalled();
+  });
+
+  it('still asks the backend when no member is known', () => {
+    renderStrip(FAMILIA, vi.fn(), { onAbrirAnuncio: vi.fn(), membroItemId: null });
+
+    expect(screen.queryByRole('link', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'ver no Mercado Livre' })).toBeDefined();
+  });
+
   it('becomes an ordinary new-tab anchor once the URL is resolved', () => {
     // Which is also what stops a second click from costing another round trip.
     renderStrip(FAMILIA, vi.fn(), {
