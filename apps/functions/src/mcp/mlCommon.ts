@@ -13,6 +13,7 @@ import {
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
 import type { Firestore } from 'firebase-admin/firestore';
+import { PRODUTO_INEXISTENTE } from './catalogBase';
 import { McpError, type ToolContext } from './types';
 
 export const see = PERM.produto.read | PERM.integracao.read;
@@ -35,7 +36,8 @@ export async function verifiedAccount(ctx: ToolContext, integracaoId: string) {
 export async function productFamily(ctx: ToolContext, produtoId: string, integracaoId: string) {
   const { tx, db } = ctx;
   const parent = await tx.get(produtoCollection.docRef(db, {}, produtoId));
-  if (!parent.exists || parent.get('paiId')) throw new McpError('Selecione o produto pai.');
+  if (!parent.exists) throw new McpError(PRODUTO_INEXISTENTE);
+  if (parent.get('paiId')) throw new McpError('Selecione o produto pai.');
   const produto = produtoCollection.parseRead(parent.data(), parent.ref.path);
   const childDocs = await tx.get(
     produtoCollection.ref(db, {}).where('paiId', '==', produtoId).limit(101),
