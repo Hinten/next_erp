@@ -691,7 +691,8 @@ export function KitManager({
       <Group justify="space-between" align="flex-start" wrap="nowrap">
         <Text size="sm" c="dimmed">
           Produtos que compõem o kit. O custo, o peso e as dimensões do kit são calculados
-          automaticamente a partir dos componentes e preenchem os campos Custo e Dimensões.
+          automaticamente a partir dos componentes: o custo preenche o campo Custo, e o peso e as
+          dimensões são calculados no envio aos canais e na cotação de frete.
         </Text>
         <Stack gap={2} align="flex-end" style={{ flexShrink: 0 }}>
           {custoKit !== null && (
@@ -708,6 +709,11 @@ export function KitManager({
             <Text size="xs" c="dimmed">
               Dimensões: {fmtCm(caixaKit.alturaCm)} × {fmtCm(caixaKit.larguraCm)} ×{' '}
               {fmtCm(caixaKit.profundidadeCm)} cm
+            </Text>
+          )}
+          {dimensoesResult && !caixaKit && (
+            <Text size="xs" c="orange">
+              Dimensões: nenhum componente tem as três medidas
             </Text>
           )}
         </Stack>

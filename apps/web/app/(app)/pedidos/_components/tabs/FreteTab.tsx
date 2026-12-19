@@ -39,7 +39,11 @@ import {
 
 import { isAtivacaoDeFrete, seedVolumePadrao } from './frete/seedVolumePadrao';
 import { prazoDespachoManual } from './frete/prazoDespacho';
-import { notificarAvisoDimensoes } from './frete/notificarAviso';
+import {
+  notificarAvisoDimensoes,
+  notificarKitsRecusados,
+  notificarKitsSemCaixa,
+} from './frete/notificarAviso';
 import { IntegracaoFreteSelect } from './frete/IntegracaoFreteSelect';
 import { GenericFreteFields } from './frete/GenericFreteFields';
 import { RetiradaFields } from './frete/RetiradaFields';
@@ -121,17 +125,27 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   async function seedVolumeOnActivation() {
     if (importadorDono || (integracaoRef != null && loadingIntegracao)) return;
     try {
-      const aviso = await seedVolumePadrao({
+      const resultado = await seedVolumePadrao({
         form,
         db,
         queryClient,
         itens: itensFlat,
         marketplaceOwned: importadorDono,
       });
-      // The box the estimator produced may not be shippable as-is (#371).
-      // Surface that here rather than letting the operator discover it when the
-      // carrier rejects the quote.
-      notificarAvisoDimensoes(aviso === 'naoSemeado' ? null : aviso);
+      if (resultado.tipo === 'recusado') {
+        // A kit whose weight cannot be computed (#2358): no Volume was written,
+        // so the operator must know why before quoting.
+        notificarKitsRecusados(
+          resultado.linhas,
+          'O volume não foi criado — corrija a composição do kit ou adicione o volume manualmente.',
+        );
+      } else if (resultado.tipo === 'semeado') {
+        // The box the estimator produced may not be shippable as-is (#371).
+        // Surface that here rather than letting the operator discover it when
+        // the carrier rejects the quote.
+        notificarAvisoDimensoes(resultado.aviso);
+        notificarKitsSemCaixa(resultado.kitsSemCaixa);
+      }
     } catch (err) {
       if (!(err instanceof FirebaseError)) throw err;
       notifications.show({

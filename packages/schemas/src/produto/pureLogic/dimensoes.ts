@@ -36,8 +36,13 @@ export const DIMENSOES_PADRAO: DimensoesCm = { altura: 10, largura: 10, comprime
  * The produto fields the freight estimators need — weight for `pesoPedido`,
  * the three dimensions for {@link estimarDimensoes}, and `paiId` for the
  * variation→parent fallback both use. Callers batch-fetch these keyed by
- * produto id, including any parent a variation needs (`loadProdutoPesoMap` in
- * `apps/web`, `carregarDimensoes` in `apps/functions`).
+ * produto id, including any parent a variation needs (`loadMedidasDoPedido` in
+ * `apps/web`, `CarregadorDimensoes`/`lerMedidasDoPedidoAdmin` in
+ * `@delfrance/data/admin/produtos`).
+ *
+ * ⚠️ For a KIT, these are its values COMPUTED from its components on demand
+ * (`dimensoesEfetivas`/`medidasEfetivasParaMapa` in `dimensoesKit.ts`, #2358),
+ * never the five fields stored on the kit.
  */
 export interface ProdutoMedidas {
   pesoBrutoKg: number | null;
@@ -319,8 +324,11 @@ function escolherSaco(
  * #371, replacing `Volume.padrao`'s hardcoded 10x10x10cm.
  *
  * `itens` must already exclude staged-for-deletion rows. `produtoMedidasById`
- * is the batched map from `loadProdutoPesoMap`, keyed by NORMALIZED produto id
- * and carrying any parent a dimensionless variation needs.
+ * is the batched map from `loadMedidasDoPedido` (`apps/web`), keyed by
+ * NORMALIZED produto id and carrying any parent a dimensionless variation
+ * needs. ⚠️ A kit's entry must already be its box COMPUTED from its components
+ * (`medidasEfetivasParaMapa`, `paiId: null`), never its stored copy (#2358): a
+ * kit line is one item, and the packing allowance applies once, here.
  *
  * A row contributes only when its produto resolves all three dimensions `> 0`;
  * rows with `quantidade <= 0` are skipped entirely (legacy parity — and note

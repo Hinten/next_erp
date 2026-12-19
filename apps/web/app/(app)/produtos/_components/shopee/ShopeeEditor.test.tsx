@@ -2397,9 +2397,11 @@ describe('ShopeeEditor — the native kit: badge, recipe and aviso', () => {
     comKit();
     h.links = [linkKit('L-kit')];
     renderEditor();
-    // Collapsed: neither the children nor the names are read.
+    // Collapsed: the component names are not read. (The children ARE listened
+    // to since #2358 — an `ehKit` root with no recipe of its own needs them to
+    // route a parcel refusal to «Kit» — over the same `paiId ==` query the
+    // produto page already holds, so the SDK serves both from one watch.)
     expect(kitDe('L-kit').getByRole('button', { name: 'Ver composição' })).toBeDefined();
-    expect(h.consultas.has('produtos')).toBe(false);
     expect(h.getDocsByIds).not.toHaveBeenCalled();
 
     fireEvent.click(kitDe('L-kit').getByRole('button', { name: 'Ver composição' }));
@@ -7045,6 +7047,50 @@ describe('ShopeeEditor — «Publicar» on a draft (#1911 P11)', () => {
     expect(desfechoDe('L-vivo')).toMatchObject({
       descricaoPropria: false,
       destinosDasSuperficies: { variacoes: null, medidas: null },
+    });
+  });
+
+  describe('#2358: a kit’s parcel refusal routes to «Kit» — `composicaoDeKit` is wired', () => {
+    async function destinosApos() {
+      h.client = shopeeClientFalso({ publicar: async () => ITEM_REPUBLICADO });
+      h.links = [link('L-vivo')];
+      renderEditor();
+      fireEvent.click(botao('L-vivo', 'Republicar'));
+      await waitFor(() => expect(h.desfechos.has('L-vivo')).toBe(true));
+      return desfechoDe('L-vivo').destinosDasSuperficies;
+    }
+
+    it('a kit family whose recipes live on the variations (an `ehKit` root with none) ⇒ true, from its children', async () => {
+      comEscrita();
+      comKit();
+      expect(await destinosApos()).toMatchObject({ composicaoDeKit: true });
+      expect(h.consultas.has('produtos')).toBe(true);
+    });
+
+    it('a kit with its OWN recipe ⇒ true, and reads no children', async () => {
+      comEscrita();
+      h.produto = {
+        nome: 'Kit',
+        paiId: null,
+        ehKit: true,
+        componentesKit: { c1: { quantidade: 2 } },
+      };
+      expect(await destinosApos()).toMatchObject({ composicaoDeKit: true });
+      expect(h.consultas.has('produtos')).toBe(false);
+    });
+
+    it('⛔ NEAR-MISS: an `ehKit` root with no recipe anywhere (decision 4) ⇒ false', async () => {
+      comEscrita();
+      h.produto = { nome: 'Kit importado', paiId: null, ehKit: true };
+      h.filhos = [{ id: 'f1', data: { nome: 'P', paiId: 'prod-1', componentesKit: null } }];
+      expect(await destinosApos()).toMatchObject({ composicaoDeKit: false });
+    });
+
+    it('⛔ NEAR-MISS: a plain produto ⇒ false, and reads no children', async () => {
+      comEscrita();
+      h.produto = { nome: 'Camiseta', paiId: null };
+      expect(await destinosApos()).toMatchObject({ composicaoDeKit: false });
+      expect(h.consultas.has('produtos')).toBe(false);
     });
   });
 

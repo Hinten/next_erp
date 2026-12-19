@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import {
   CAMPOS_DIMENSOES_KIT,
+  PROFUNDIDADE_MAX_KIT,
   chaveComposicao,
   lerValoresRollup,
   type ComponentesKit,
@@ -49,13 +50,11 @@ export const SEEDS_POR_CONSULTA = 30;
 export const KITS_POR_PAGINA = 300;
 
 /**
- * Cascade bound for the kit-of-kit case. #239 forbids a kit from being a
- * component and the human UI enforces it, so in a healthy catalogue the probe
- * that would grow `depth` finds nothing and this is never reached. It exists for
- * the migrated corpus and the picker-less agent/MCP save path (#347), where a
- * nested kit — or an outright cycle — can still exist.
+ * Cascade bound for the kit-of-kit case — `@delfrance/schemas`' constant since
+ * #2358, so this cascade and the on-demand reader (`dimensoesEfetivas`) nest
+ * exactly as deep.
  */
-export const PROFUNDIDADE_MAX_KIT = 3;
+export { PROFUNDIDADE_MAX_KIT };
 
 /**
  * Payload size guard. Cloud Tasks caps a task body at 100KB; ~500 ids is a few

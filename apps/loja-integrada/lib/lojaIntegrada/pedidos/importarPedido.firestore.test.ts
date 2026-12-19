@@ -84,7 +84,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { ViaCepClient } from '@delfrance/core/cep';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
-import { lerMedidasDosProdutosAdmin } from '@delfrance/data/admin/produtos';
+import { lerMedidasDoPedidoAdmin } from '@delfrance/data/admin/produtos';
 import {
   ESTADO_FRETE,
   ESTADO_PEDIDO,
@@ -906,8 +906,8 @@ describe.skipIf(!EMULATED)('the Loja Integrada order import on real Firestore', 
       pesoBrutoKg: 0.25,
     });
 
-    const medidas = await lerMedidasDosProdutosAdmin(db(), ['produtos/p-li-volume-var']);
-    expect(medidas).toEqual({
+    const { medidas } = await lerMedidasDoPedidoAdmin(db(), ['produtos/p-li-volume-var']);
+    expect({ ...medidas }).toEqual({
       'p-li-volume-var': {
         pesoBrutoKg: 0.25,
         pesoLiquidoKg: null,

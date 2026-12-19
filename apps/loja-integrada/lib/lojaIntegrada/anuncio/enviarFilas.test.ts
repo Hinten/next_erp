@@ -390,6 +390,7 @@ describe('Enviar — the price and stock of an edited variation', () => {
   });
 
   const componente = { quantidade: 2, limitarEstoque: true, timestamp: null };
+  const CAIXA_DO_COMPONENTE = { alturaCm: 10, larguraCm: 12, profundidadeCm: 7 };
   it.each([
     ['a kit its components count', { blank: componente }, [FILHO_ENVIAR_LI]],
     ['a kit no component constrains', { blank: { ...componente, limitarEstoque: false } }, []],
@@ -398,6 +399,8 @@ describe('Enviar — the price and stock of an edited variation', () => {
     '%s, with no record of its own ⇒ the stock task as the rule says',
     async (_c, componentesKit, fila) => {
       const rig = abertas({ familia: { filho: { ehKit: true, componentesKit } } });
+      // A kit's measures are its components' (#2358): one with a box, so none is left empty.
+      rig.db.seed('produtos/blank', { sku: 'BLANK', pesoBrutoKg: 0.1, ...CAIXA_DO_COMPONENTE });
       await semRegistro(rig);
       await enviarTudo(rig);
       expect(produtosNaFila(rig.filaEstoque)).toEqual(fila);

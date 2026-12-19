@@ -1,18 +1,30 @@
-import type { ComponentesKit } from '../collection/embedded/kit';
+import type { ComponentesKit, Kit } from '../collection/embedded/kit';
 import { estimarDimensoes, itensDeComponentesKit, type ProdutoMedidas } from './dimensoes';
+import { componentesKitEntries } from './kitEstoque';
 import {
   KIT_PESO_BRUTO_FALLBACK_KG,
   KIT_PESO_LIQUIDO_FALLBACK_KG,
   pesoDoKit,
 } from './precoCalculo';
+import {
+  CAMPOS_MEDIDAS_PRODUTO,
+  medidasDoProdutoArmazenado,
+  precisaDoPaiNoPedido,
+} from './volumePadrao';
 
 /**
- * A kit's derived weight and box — the rollup of its `componentesKit`.
+ * A kit's derived weight and box — computed from its `componentesKit`.
  *
- * ⚠️ THE single implementation. `KitManager` pushes it into the produto form and
- * the `recalcularDimensoesKit` task writes it from the other direction (#1152);
- * if those two ever computed it separately the value would flap every time an
- * operator opened a kit. Both call this function; neither reimplements it.
+ * ⚠️ Computed ON DEMAND, at the moment the value is used: every marketplace send
+ * and the pedido freight quote call {@link dimensoesEfetivas} (#2358). Nothing
+ * reads a kit's STORED `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/`larguraCm`/
+ * `profundidadeCm` any more — those fields on a kit are a legacy copy that the
+ * `recalcularDimensoesKit` task and `KitManager` still write until #2358's PR B
+ * removes them, and nothing may trust them.
+ *
+ * ⚠️ THE single implementation. Every surface — the Admin loader in
+ * `@delfrance/data/admin/produtos`, the browser loader in `apps/web`, the MCP —
+ * feeds its own reads into these pure functions; none reimplements them.
  *
  * ⚠️ Named "dimensões", never "medidas" — `tabelaDeMedidas` is the moda
  * size-chart collection and the words collide.
@@ -37,16 +49,41 @@ export const DIMENSOES_KIT_INDEFINIDAS: DimensoesKit = {
 /**
  * A kit's components are packed together deliberately, so the packing allowance
  * is NOT applied here — see {@link FATOR_OCUPACAO}. The pedido estimator applies
- * it once, to the kit's stored box, when the kit becomes an order line.
+ * it once, to the kit's COMPUTED box, when the kit becomes an order line.
  */
 export const FATOR_OCUPACAO_KIT = 1;
+
+/**
+ * A fresh id-keyed record with NO prototype. ⚠️ Every map in this file is keyed
+ * by a produto id, and an id is free text a Firestore auto-id merely happens
+ * never to collide with: on a plain `{}`, `'constructor' in m` is `true` and
+ * `m.toString` is `Object.prototype.toString`, so a component named that way
+ * would read as "already loaded" and contribute a FUNCTION as its measures.
+ */
+function porId<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+/**
+ * Does `mapa` hold `id` as its OWN entry? The only membership test this file
+ * uses — never `id in mapa`, which also answers `true` for `Object.prototype`'s
+ * members when the caller handed in a plain object (see {@link porId}).
+ */
+function temId(mapa: Readonly<Record<string, unknown>>, id: string): boolean {
+  return Object.hasOwn(mapa, id);
+}
+
+/** `mapa[id]`, but `undefined` for anything that is not an own entry — see {@link temId}. */
+function lerId<T>(mapa: Readonly<Record<string, T>>, id: string): T | undefined {
+  return temId(mapa, id) ? mapa[id] : undefined;
+}
 
 /** One weight series out of the medidas map, in the shape `pesoDoKit` reads. */
 function pesoPorProduto(
   medidasById: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
   eixo: 'pesoBrutoKg' | 'pesoLiquidoKg',
 ): Record<string, number | null | undefined> {
-  const out: Record<string, number | null | undefined> = {};
+  const out = porId<number | null | undefined>();
   for (const [id, medidas] of Object.entries(medidasById)) out[id] = medidas?.[eixo] ?? null;
   return out;
 }
@@ -54,18 +91,22 @@ function pesoPorProduto(
 function paiPorProduto(
   medidasById: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
 ): Record<string, string | null | undefined> {
-  const out: Record<string, string | null | undefined> = {};
+  const out = porId<string | null | undefined>();
   for (const [id, medidas] of Object.entries(medidasById)) out[id] = medidas?.paiId ?? null;
   return out;
 }
 
 /**
- * Roll a kit's components up into the five produto fields the kit stores.
+ * Roll a kit's components up into the five produto fields, computed on demand
+ * at send/quote time. Callers go through {@link dimensoesEfetivas}, which adds
+ * the coverage, nesting and malformed-entry guards this arithmetic lacks; this
+ * stays the arithmetic core, unchanged since the stored rollup used it.
  *
  * `medidasById` is keyed by component produto id and must ALSO carry the parent
  * of any component that supplies neither its own weight nor its own box — both
  * fallbacks read from this one map, so the caller batches both waves (see
- * `fetchProdutoPesoMap` in `apps/web`, `carregarDimensoes` in `apps/functions`).
+ * `CarregadorDimensoes` in `@delfrance/data/admin/produtos` and
+ * `fetchMedidasParaDimensoes` in `apps/web/lib/produtos/medidas.ts`).
  *
  * ⚠️ The two halves resolve a component DIFFERENTLY and must not be folded
  * together: `resolveComponentPeso` treats a stored `0` as a real own weight and
@@ -207,7 +248,7 @@ export function componentesCobertos(
   componentes: ComponentesKit,
   medidas: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
 ): boolean {
-  return Object.keys(componentes).every((id) => id in medidas);
+  return Object.keys(componentes).every((id) => temId(medidas, id));
 }
 
 /**
@@ -240,8 +281,506 @@ export function idsPaisParaResolver(
 ): string[] {
   const pais = new Set<string>();
   for (const id of ids) {
-    const m = medidas[id];
+    const m = lerId(medidas, id);
     if (m?.paiId && precisaDoPaiNoRollup(m)) pais.add(m.paiId);
   }
   return [...pais];
+}
+
+/**
+ * Are the PARENTS this kit's components fall back to present in the medidas map?
+ * The sibling of {@link componentesCobertos}, for the second read wave.
+ *
+ * ⚠️ Same failure class: a component that {@link precisaDoPaiNoRollup} with an
+ * unloaded parent takes the crude 0.3/0.25 kg weight and no box, i.e. a
+ * plausible WRONG number. A component that is absent or `null` asks for no
+ * parent (`componentesCobertos` answers for it); a parent mapped to `null` IS
+ * covered — read, does not exist.
+ */
+export function paisCobertos(
+  componentes: ComponentesKit,
+  medidas: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
+): boolean {
+  return Object.keys(componentes).every((id) => {
+    const m = lerId(medidas, id);
+    if (!m?.paiId || !precisaDoPaiNoRollup(m)) return true;
+    return temId(medidas, m.paiId);
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/*                  on-demand reader — what every send path calls             */
+/* -------------------------------------------------------------------------- */
+//
+// #2358: a kit's weight and box are computed from its components at the moment
+// they are used — every marketplace send and the pedido freight quote — and
+// never read from the kit. Everything below is pure; the reads live in the two
+// loaders (`CarregadorDimensoes` in `@delfrance/data/admin/produtos`,
+// `fetchMedidasParaDimensoes` in `apps/web/lib/produtos/medidas.ts`), which loop
+// on {@link idsFaltandoParaDimensoes} so they load exactly what this reader asks
+// for and cannot drift from it.
+
+/**
+ * Cascade bound for the kit-of-kit case: how many kit levels may sit BELOW the
+ * root kit (the root is depth 0, a sub-kit 1, …) — the same count the
+ * `recalcularDimensoesKit` cascade used (`depth` 0 → 3). A kit at depth 4 is
+ * refused (`profundidade`). #239 forbids a kit from being a component and the
+ * human UI enforces it, so a healthy catalogue never comes near this; it exists
+ * for the migrated corpus and the picker-less agent/MCP save path (#347), where
+ * a nested kit — or an outright cycle — can still exist.
+ */
+export const PROFUNDIDADE_MAX_KIT = 3;
+
+/**
+ * What the reader needs of a produto: its own five values + `paiId` (a
+ * {@link ProdutoMedidas}), and whether — and from what — it is a kit.
+ */
+export interface ProdutoParaDimensoes extends ProdutoMedidas {
+  ehKit: boolean;
+  componentesKit: ComponentesKit | null;
+}
+
+/** The produto fields {@link produtoParaDimensoesArmazenado} reads — a server read's field mask. */
+export const CAMPOS_PRODUTO_PARA_DIMENSOES = [
+  ...CAMPOS_MEDIDAS_PRODUTO,
+  'ehKit',
+  'componentesKit',
+] as const satisfies readonly (keyof ProdutoParaDimensoes)[];
+
+/**
+ * A produto's {@link ProdutoParaDimensoes} as STORED — raw (or field-masked)
+ * document data, or an already-converted produto. Tolerant like
+ * {@link medidasDoProdutoArmazenado}: a non-finite number reads `null`, `ehKit`
+ * is `true` only when it IS `true`, and a `componentesKit` that is not a plain
+ * object reads `null` (its junk ENTRIES are filtered later, by
+ * {@link componentesValidosDoKit}).
+ */
+export function produtoParaDimensoesArmazenado(data: unknown): ProdutoParaDimensoes {
+  const d =
+    data !== null && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : {};
+  const componentes = d.componentesKit;
+  return {
+    ...medidasDoProdutoArmazenado(d),
+    ehKit: d.ehKit === true,
+    componentesKit:
+      componentes !== null && typeof componentes === 'object' && !Array.isArray(componentes)
+        ? (componentes as ComponentesKit)
+        : null,
+  };
+}
+
+/**
+ * The entries of a `componentesKit` the arithmetic may use: well-formed
+ * ({@link componentesKitEntries}) AND a finite `quantidade > 0`. A legacy entry
+ * with a non-numeric `quantidade` would otherwise turn the whole weight into
+ * `NaN` on a publish payload.
+ */
+export function componentesValidosDoKit(
+  componentes: ComponentesKit | null | undefined,
+): Array<[string, Kit]> {
+  return componentesKitEntries(componentes).filter(
+    ([, kit]) =>
+      typeof kit.quantidade === 'number' && Number.isFinite(kit.quantidade) && kit.quantidade > 0,
+  );
+}
+
+/**
+ * THE kit predicate for weight and box: the produto carries at least one valid
+ * component ({@link componentesValidosDoKit}) AND is either flagged `ehKit` or a
+ * variation (`paiId` set).
+ *
+ * ⚠️ The `paiId` arm is load-bearing: a kit-variation child carries its own
+ * recipe but an unreliable `ehKit` (`buildChildrenComponentesKitOps` writes
+ * `componentesKit` and never `ehKit`). A non-kit parent always saves
+ * `componentesKit: null`, so a stale recipe on a non-kit root cannot trip it.
+ *
+ * A kit WITHOUT components (`ehKit` set, empty recipe — e.g. a produto imported
+ * from ML's IS_KIT) is NOT a kit here: it is a normal produto whose stored
+ * values are used (#2358 owner decision 4).
+ */
+export function temComposicaoDeKit(
+  p: Pick<ProdutoParaDimensoes, 'ehKit' | 'componentesKit' | 'paiId'> | null | undefined,
+): boolean {
+  if (!p) return false;
+  if (p.ehKit !== true && p.paiId == null) return false;
+  return componentesValidosDoKit(p.componentesKit).length > 0;
+}
+
+/** Why {@link dimensoesEfetivas} refused to produce a number. */
+export type MotivoRecusaDimensoes =
+  /** A component, a parent it falls back to, or a sub-kit is absent from the map (or the root is absent/`null`). `ids` = what to load. */
+  | 'naoCarregado'
+  /** A kit contains itself, directly or through sub-kits. `ids` = the chain, the repeated id last. */
+  | 'ciclo'
+  /** Kits nested beyond {@link PROFUNDIDADE_MAX_KIT}. `ids` = the chain, the offending kit last. */
+  | 'profundidade'
+  /** Only with `exigirCaixa`: no component (nor its parent) has all 3 axes `> 0`. `ids` = the kit's direct components, to measure. */
+  | 'semCaixa';
+
+/** A computed kit always has a weight — every unresolved component takes the 0.3/0.25 kg fallback. */
+export type DimensoesKitCalculadas = Omit<DimensoesKit, 'pesoBrutoKg' | 'pesoLiquidoKg'> & {
+  pesoBrutoKg: number;
+  pesoLiquidoKg: number;
+};
+
+export interface RecusaDimensoes {
+  origem: 'recusado';
+  motivo: MotivoRecusaDimensoes;
+  ids: string[];
+}
+
+/**
+ * A produto's effective weight and box.
+ *
+ * - `proprio` — a non-kit, or a kit with no components: its OWN five stored
+ *   values, with **no** parent fallback, so each consumer keeps its existing
+ *   parent rule (ML `dimensoesDoPacote`: none; pedido `pesoPedido`/`medidasDo`:
+ *   the parent).
+ * - `kit` — computed from the components ({@link dimensoesDoKit}), sub-kits
+ *   computed recursively first. The box may be `null` (no component resolves
+ *   one) unless `exigirCaixa` turned that into a `semCaixa` refusal.
+ * - `recusado` — see {@link MotivoRecusaDimensoes}. Never a fabricated number.
+ */
+export type DimensoesEfetivas =
+  | { origem: 'proprio'; dimensoes: DimensoesKit }
+  | { origem: 'kit'; dimensoes: DimensoesKitCalculadas }
+  | RecusaDimensoes;
+
+export interface DimensoesEfetivasOptions {
+  /**
+   * The caller cannot use a kit without a box (a marketplace publish): a kit
+   * whose box is not derivable is refused `semCaixa`, naming its components.
+   * Off by default — the pedido freight quote falls back to the estimator's
+   * standard package and warns instead. Never affects a `proprio` result.
+   */
+  exigirCaixa?: boolean;
+}
+
+type MapaParaDimensoes = Readonly<Record<string, ProdutoParaDimensoes | null | undefined>>;
+
+function proprias(p: ProdutoMedidas): DimensoesKit {
+  return {
+    pesoBrutoKg: p.pesoBrutoKg,
+    pesoLiquidoKg: p.pesoLiquidoKg,
+    alturaCm: p.alturaCm,
+    larguraCm: p.larguraCm,
+    profundidadeCm: p.profundidadeCm,
+  };
+}
+
+function soMedidas(p: ProdutoMedidas): ProdutoMedidas {
+  return { ...proprias(p), paiId: p.paiId };
+}
+
+/**
+ * A computed kit as an entry of a medidas map. ⚠️ `paiId: null` on purpose: a
+ * kit-variation child's parent is a kit whose stored values nobody maintains,
+ * and `pesoPedido` (both weights 0 → parent) or `medidasDo` (box `null` →
+ * parent) would otherwise fall back to exactly that stale copy.
+ */
+function comoMedidas(d: DimensoesKit): ProdutoMedidas {
+  return { ...d, paiId: null };
+}
+
+function calcular(
+  id: string,
+  mapa: MapaParaDimensoes,
+  pilha: readonly string[],
+): DimensoesEfetivas {
+  const p = lerId(mapa, id);
+  if (p == null) return { origem: 'recusado', motivo: 'naoCarregado', ids: [id] };
+  if (!temComposicaoDeKit(p)) return { origem: 'proprio', dimensoes: proprias(p) };
+  if (pilha.includes(id)) return { origem: 'recusado', motivo: 'ciclo', ids: [...pilha, id] };
+  // `pilha` = the kits above this one, so its length IS this kit's depth.
+  if (pilha.length > PROFUNDIDADE_MAX_KIT) {
+    return { origem: 'recusado', motivo: 'profundidade', ids: [...pilha, id] };
+  }
+
+  const abaixo = [...pilha, id];
+  const entradas = componentesValidosDoKit(p.componentesKit);
+  const faltando = new Set<string>();
+  // Only what `dimensoesDoKit` looks up: the components and the parents they
+  // fall back to. Any sub-kit in either role enters as its COMPUTED value.
+  // Prototype-less: `dimensoesDoKit` looks every component up in it by id.
+  const local = porId<ProdutoMedidas | null>();
+
+  /** Put `alvo` into `local`; a refusal other than `naoCarregado` aborts. */
+  const incluir = (alvo: string): RecusaDimensoes | null => {
+    if (temId(local, alvo)) return null;
+    if (!temId(mapa, alvo)) {
+      faltando.add(alvo);
+      return null;
+    }
+    const m = mapa[alvo];
+    if (m == null) {
+      local[alvo] = null; // read, does not exist — the fallback handles it, as legacy did
+      return null;
+    }
+    if (!temComposicaoDeKit(m)) {
+      local[alvo] = soMedidas(m);
+      return null;
+    }
+    const sub = calcular(alvo, mapa, abaixo);
+    if (sub.origem === 'recusado') {
+      if (sub.motivo !== 'naoCarregado') return sub;
+      for (const falta of sub.ids) faltando.add(falta);
+      return null;
+    }
+    local[alvo] = comoMedidas(sub.dimensoes);
+    return null;
+  };
+
+  for (const [componenteId] of entradas) {
+    const recusa = incluir(componenteId);
+    if (recusa) return recusa;
+    const c = lerId(local, componenteId);
+    if (c?.paiId && precisaDoPaiNoRollup(c)) {
+      const recusaPai = incluir(c.paiId);
+      if (recusaPai) return recusaPai;
+    }
+  }
+  if (faltando.size > 0) return { origem: 'recusado', motivo: 'naoCarregado', ids: [...faltando] };
+
+  const componentes = porId<Kit>();
+  for (const [componenteId, k] of entradas) componentes[componenteId] = k;
+  const d = dimensoesDoKit(componentes, local);
+  // Non-empty `entradas` ⇒ `pesoDoKit` returns a number (per-component fallback).
+  return {
+    origem: 'kit',
+    dimensoes: { ...d, pesoBrutoKg: d.pesoBrutoKg ?? 0, pesoLiquidoKg: d.pesoLiquidoKg ?? 0 },
+  };
+}
+
+/**
+ * The effective weight and box of produto `id` — see {@link DimensoesEfetivas}.
+ *
+ * `mapa` holds every produto the computation reaches: the root, its components,
+ * the parents those fall back to ({@link precisaDoPaiNoRollup}), and the same for
+ * every sub-kit down to {@link PROFUNDIDADE_MAX_KIT}. An id mapped to `null` is
+ * "read, does not exist" (a component then takes the 0.3/0.25 kg fallback, as
+ * legacy did); an id ABSENT from the map is refused `naoCarregado` — the reader
+ * never guesses for something it was not given.
+ */
+export function dimensoesEfetivas(
+  id: string,
+  mapa: MapaParaDimensoes,
+  opts: DimensoesEfetivasOptions = {},
+): DimensoesEfetivas {
+  const r = calcular(id, mapa, []);
+  if (
+    opts.exigirCaixa === true &&
+    r.origem === 'kit' &&
+    (r.dimensoes.alturaCm === null ||
+      r.dimensoes.larguraCm === null ||
+      r.dimensoes.profundidadeCm === null)
+  ) {
+    const p = lerId(mapa, id);
+    return {
+      origem: 'recusado',
+      motivo: 'semCaixa',
+      ids: componentesValidosDoKit(p?.componentesKit).map(([c]) => c),
+    };
+  }
+  return r;
+}
+
+/**
+ * The ids a loader still has to read so that {@link dimensoesEfetivas} can answer
+ * for every one of `raizIds` — empty when the map is complete. Loaders loop on
+ * it (read these, ask again) instead of hard-coding waves, so they load exactly
+ * what the reader looks up. Each round only names ids absent from `mapa`, so the
+ * loop ends; nesting bounds it to a handful of rounds.
+ *
+ * Besides what the reader itself needs, a NON-kit root's parent is asked for
+ * under the PEDIDO rule only ({@link precisaDoPaiNoPedido}: both weights
+ * null-or-zero, or the box incomplete) — the one consumer that reads a non-kit
+ * root's parent is the pedido freight estimate (`pesoPedido`/`estimarDimensoes`
+ * over {@link medidasEfetivasParaMapa}). The reader itself never does: a
+ * non-kit is `proprio`, with no parent fallback. ⚠️ The kit-COMPONENT rule
+ * ({@link precisaDoPaiNoRollup}: EITHER weight `null`) still governs a
+ * component's parent, inside the reader — the two are deliberately not folded,
+ * and applying the component rule to a root too would cost every non-kit
+ * variation that lacks only its net weight a parent wave nobody reads. A root's
+ * parent that is a kit is computed too, so {@link medidasEfetivasParaMapa} never
+ * hands out its stale stored copy.
+ */
+export function idsFaltandoParaDimensoes(
+  raizIds: readonly string[],
+  mapa: MapaParaDimensoes,
+): string[] {
+  const faltando = new Set<string>();
+  const avaliar = new Set<string>();
+  for (const id of raizIds) {
+    if (!temId(mapa, id)) {
+      faltando.add(id);
+      continue;
+    }
+    const p = mapa[id];
+    if (p == null) continue;
+    avaliar.add(id);
+    if (temComposicaoDeKit(p) || !p.paiId || !precisaDoPaiNoPedido(p)) continue;
+    if (temId(mapa, p.paiId)) avaliar.add(p.paiId);
+    else faltando.add(p.paiId);
+  }
+  for (const id of avaliar) {
+    if (!temComposicaoDeKit(lerId(mapa, id))) continue;
+    const r = dimensoesEfetivas(id, mapa);
+    if (r.origem === 'recusado' && r.motivo === 'naoCarregado') {
+      for (const falta of r.ids) faltando.add(falta);
+    }
+  }
+  return [...faltando];
+}
+
+/** {@link medidasEfetivasParaMapa}'s result. */
+export interface MedidasEfetivas {
+  /**
+   * The same keys as the input. Non-kits: their stored values, `paiId` kept.
+   * Kits: their COMPUTED values with `paiId: null`; a refused kit reads all
+   * `null` (weight AND box), never its stored copy.
+   */
+  medidas: Record<string, ProdutoMedidas | null>;
+  /** Every kit that could not be computed, by id. */
+  recusas: Record<string, RecusaDimensoes>;
+}
+
+/**
+ * A medidas map with every kit replaced by its computed values — what the pedido
+ * freight estimators (`pesoPedido`, `estimarDimensoes`) take, so a kit order line
+ * weighs and boxes as its components do while the 0.7 packing allowance is still
+ * applied once, at pedido level, to the kit's box as one item.
+ *
+ * ⚠️ `paiId: null` on every computed entry — see {@link comoMedidas}. A kit with
+ * no derivable box keeps a `null` box (the estimator's standard package and its
+ * `semDimensoes` warning take over); it is never a `semCaixa` refusal here.
+ */
+export function medidasEfetivasParaMapa(mapa: MapaParaDimensoes): MedidasEfetivas {
+  const medidas = porId<ProdutoMedidas | null>();
+  const recusas = porId<RecusaDimensoes>();
+  for (const [id, p] of Object.entries(mapa)) {
+    if (p == null) {
+      medidas[id] = null;
+      continue;
+    }
+    if (!temComposicaoDeKit(p)) {
+      medidas[id] = soMedidas(p);
+      continue;
+    }
+    const r = dimensoesEfetivas(id, mapa);
+    if (r.origem === 'recusado') {
+      recusas[id] = r;
+      medidas[id] = comoMedidas(DIMENSOES_KIT_INDEFINIDAS);
+    } else {
+      medidas[id] = comoMedidas(r.dimensoes);
+    }
+  }
+  return { medidas, recusas };
+}
+
+function volumeDa(d: DimensoesKit): number | null {
+  const { alturaCm: a, larguraCm: l, profundidadeCm: p } = d;
+  if (a == null || l == null || p == null || a <= 0 || l <= 0 || p <= 0) return null;
+  return a * l * p;
+}
+
+type CampoCaixa = 'alturaCm' | 'larguraCm' | 'profundidadeCm';
+const CAMPOS_CAIXA: readonly CampoCaixa[] = ['alturaCm', 'larguraCm', 'profundidadeCm'];
+
+/** The three sides, longest first. */
+function ladosOrdenados(d: DimensoesKit): number[] {
+  return CAMPOS_CAIXA.map((c) => d[c] ?? 0).sort((x, y) => y - x);
+}
+
+/**
+ * The per-rank envelope of every COMPLETE box (see {@link maisPesadoDaFamilia}),
+ * oriented as the largest-volume box; `null` when no box is complete.
+ */
+function envelopeDasCaixas(caixas: readonly DimensoesKit[]): Pick<DimensoesKit, CampoCaixa> | null {
+  let base: DimensoesKit | null = null;
+  let maiorVolume = 0;
+  const maximos = [0, 0, 0];
+  for (const d of caixas) {
+    const v = volumeDa(d);
+    if (v === null) continue;
+    if (v > maiorVolume) {
+      maiorVolume = v;
+      base = d;
+    }
+    ladosOrdenados(d).forEach((lado, i) => {
+      if (lado > maximos[i]!) maximos[i] = lado;
+    });
+  }
+  if (base === null) return null;
+  const b = base;
+  // The base's fields, longest first; a stable sort keeps a tie in field order.
+  const porRank = [...CAMPOS_CAIXA].sort((x, y) => (b[y] ?? 0) - (b[x] ?? 0));
+  const out: Pick<DimensoesKit, CampoCaixa> = {
+    alturaCm: null,
+    larguraCm: null,
+    profundidadeCm: null,
+  };
+  porRank.forEach((campo, i) => {
+    out[campo] = maximos[i]!;
+  });
+  return out;
+}
+
+function maior(valores: readonly (number | null)[]): number | null {
+  let out: number | null = null;
+  for (const v of valores) if (v !== null && (out === null || v > out)) out = v;
+  return out;
+}
+
+/**
+ * ONE weight and box for a whole family, where a channel takes only one value
+ * per item (Shopee item level, ML legacy `variations[]`) — #2358 owner decision
+ * 5: the heaviest/largest member. Each weight series is its maximum over the
+ * members. The box is the per-SIDE envelope of every complete member box: each
+ * box's sides are ranked (longest, middle, shortest) and the family box takes
+ * the maximum of each rank, so no member's side exceeds the declared one — a
+ * 60×10×10 member against a 30×30×15 one declares 60×30×15, never the
+ * larger-volume 30×30×15 that would under-declare the 60 cm side. The
+ * orientation (which rank lands on `alturaCm`/`larguraCm`/`profundidadeCm`) is
+ * the largest-volume member's, so a family of one is returned unchanged.
+ *
+ * Any refused member refuses the family (the first refusal, with the ids of
+ * every refusal of the same motivo merged) — a family number that silently
+ * skipped a member could be too small for it. `origem` is `kit` when any
+ * member was computed from components. `null` for no members.
+ */
+export function maisPesadoDaFamilia(
+  membros: readonly DimensoesEfetivas[],
+): DimensoesEfetivas | null {
+  if (membros.length === 0) return null;
+  const recusas = membros.filter((m): m is RecusaDimensoes => m.origem === 'recusado');
+  if (recusas.length > 0) {
+    const primeira = recusas[0]!;
+    const ids = new Set<string>();
+    for (const r of recusas) if (r.motivo === primeira.motivo) for (const id of r.ids) ids.add(id);
+    return { origem: 'recusado', motivo: primeira.motivo, ids: [...ids] };
+  }
+  const calculados = membros as readonly Exclude<DimensoesEfetivas, RecusaDimensoes>[];
+  const caixa = envelopeDasCaixas(calculados.map((m) => m.dimensoes));
+  const dimensoes: DimensoesKit = {
+    pesoBrutoKg: maior(calculados.map((m) => m.dimensoes.pesoBrutoKg)),
+    pesoLiquidoKg: maior(calculados.map((m) => m.dimensoes.pesoLiquidoKg)),
+    alturaCm: caixa?.alturaCm ?? null,
+    larguraCm: caixa?.larguraCm ?? null,
+    profundidadeCm: caixa?.profundidadeCm ?? null,
+  };
+  if (calculados.some((m) => m.origem === 'kit')) {
+    if (dimensoes.pesoBrutoKg !== null && dimensoes.pesoLiquidoKg !== null) {
+      return {
+        origem: 'kit',
+        dimensoes: {
+          ...dimensoes,
+          pesoBrutoKg: dimensoes.pesoBrutoKg,
+          pesoLiquidoKg: dimensoes.pesoLiquidoKg,
+        },
+      };
+    }
+  }
+  return { origem: 'proprio', dimensoes };
 }

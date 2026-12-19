@@ -189,7 +189,10 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
   },
   publicado: { label: 'Publicado', section: 'Dados gerais' },
 
-  // For kits, peso is computed from the components (read-only) — mirrors `custo`.
+  // On a kit with components the five weight/box fields render no input: the
+  // renderInput shows the values computed from the components instead (#2358 —
+  // every send and freight quote computes them on demand, never reading the
+  // kit's stored copy). They stay in the form so a Histórico revert lands.
   pesoLiquidoKg: {
     label: 'Peso líquido (kg)',
     section: 'Dimensões e peso',
@@ -200,7 +203,7 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
     section: 'Dimensões e peso',
     renderInput: pesoRenderInput,
   },
-  // ...and so are the three box axes, since #1152 rolls them up too.
+  // ...and the three box axes, under the same rule.
   alturaCm: {
     label: 'Altura (cm)',
     section: 'Dimensões e peso',

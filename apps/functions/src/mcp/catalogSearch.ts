@@ -19,6 +19,7 @@ import {
 import {
   catalogId,
   catalogTool,
+  dimensoesNaTransacao,
   readFamily,
   readExtra,
   readProducts,
@@ -142,15 +143,22 @@ export const obterProduto = catalogTool(
     const selected = fromSnapshot(await ctx.tx.get(productRef(ctx, produtoId)));
     const family = await readFamily(ctx, selected.data.paiId || produtoId);
     const extra = await readExtra(ctx, family.parent.id);
+    // A kit's weight and box are computed from its components (#2358), never its
+    // stored copy. Every child's parent is a root here, so a family with no kit
+    // costs no extra read.
+    const dimensoes = await dimensoesNaTransacao(ctx, [family.parent, ...family.children]);
     return {
       preview: {
         produtoId: family.parent.id,
         selecionado: produtoId,
         forma: family.forma,
-        ...productFields(family.parent.data),
+        ...productFields(family.parent.data, dimensoes.get(family.parent.id)),
         extraData: extra.data ? extraFields.parse(extra.data) : null,
         ...mediaView(family.parent.data),
-        variacoes: family.children.map((c) => ({ produtoId: c.id, ...productFields(c.data) })),
+        variacoes: family.children.map((c) => ({
+          produtoId: c.id,
+          ...productFields(c.data, dimensoes.get(c.id)),
+        })),
       },
       links: [productLink(family.parent.id)],
     };

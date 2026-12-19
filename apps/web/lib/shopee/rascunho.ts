@@ -2710,6 +2710,8 @@ export function saidasDoProblemaShopee(
 export type CampoDoProdutoShopee =
   | 'pesoBrutoKg'
   | 'alturaCm'
+  /** A KIT's components (the «Kit» section): its weight and box are computed from them (#2358). */
+  | 'componentesKit'
   | 'fotos'
   | 'sku'
   | 'gtin'
@@ -2754,6 +2756,16 @@ export type SuperficieDoCampoShopee =
   | { readonly tipo: 'medidas' }
   /** A PUBLISHED listing's own content (D8): fixed in Seller Centre — text, no link. */
   | { readonly tipo: 'seller-centre' };
+
+/**
+ * The parcel roots — fixed in the produto's OWN weight/box fields, except on a
+ * KIT, whose weight and box are computed from its components (#2358; the kit's
+ * own fields are hidden): there they route to {@link CAMPO_DA_PARCELA_DO_KIT}.
+ */
+const RAIZES_DA_PARCELA: ReadonlySet<string> = new Set(['weight', 'dimension', 'logistic_info']);
+
+/** Where a kit's parcel is fixed: its components (#2358). */
+const CAMPO_DA_PARCELA_DO_KIT: CampoDoProdutoShopee = 'componentesKit';
 
 /** Shopee request roots that are a produto field, on a draft and a listing alike. */
 const CAMPO_DO_PRODUTO_POR_RAIZ: Readonly<Record<string, CampoDoProdutoShopee>> = {
@@ -2828,6 +2840,12 @@ const RAIZES_DE_SKU: ReadonlySet<string> = new Set(['item_sku', 'sku']);
  *   else — a draft in «Automática», and every listing whatever the flag says
  *   — is the produto's weight (a channel the parcel does not fit,
  *   `logistica-sem-canal`, and Shopee's own logistics refusal).
+ * - `weight` / `dimension` / that `logistic_info` weight fallback on a KIT
+ *   (`contexto.composicaoDeKit`, #2358) — the produto's components («Kit»
+ *   section, `componentesKit`), never `pesoBrutoKg`/`alturaCm`: a kit's parcel
+ *   is computed from its components and its own measure fields are hidden. The
+ *   earlier `logistic_info` arms (the import remedies, a chosen channel list)
+ *   keep precedence.
  *
  * `contexto.logisticaEscolhida` is REQUIRED: a caller that forgets it fails
  * typecheck, never routes a chosen list to the weight.
@@ -2845,6 +2863,13 @@ export function superficieDoCampoShopee(
      * forgets it fails typecheck, never routes an editable field to Seller Centre.
      */
     readonly formularioDoAnuncio: FormularioDoAnuncioShopee | null;
+    /**
+     * The produto is a kit with components (`temComposicaoDeKit`, or a family
+     * whose children are): its weight and box are COMPUTED from them (#2358),
+     * so a parcel refusal routes to the «Kit» section. Absent ⇒ `false` — the
+     * stored-measure routing of every non-kit.
+     */
+    readonly composicaoDeKit?: boolean;
   },
 ): SuperficieDoCampoShopee | null {
   const { campo } = problema;
@@ -2906,6 +2931,9 @@ export function superficieDoCampoShopee(
         return doAnuncio(CAMPO_RASCUNHO_SHOPEE.logisticInfo);
       }
       break;
+  }
+  if (contexto.composicaoDeKit === true && RAIZES_DA_PARCELA.has(raiz)) {
+    return { tipo: 'produto', campo: CAMPO_DA_PARCELA_DO_KIT };
   }
   if (RAIZES_DE_SKU.has(raiz)) {
     const permitido =

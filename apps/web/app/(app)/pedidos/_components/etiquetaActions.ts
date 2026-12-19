@@ -32,9 +32,15 @@ import type { CartInsertRequest } from '@delfrance/integrations-freight-br/http-
 
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { nfeCollection } from '@/lib/data/nfeCollection';
+import { descreverRecusaDimensoes } from '@/lib/produtos/dimensoesDoRascunho';
 import { flattenItens } from './flattenItens';
 import { type ClienteDestinoLike, buildPedidoCartPayload } from './tabs/frete/melhorEnvioCart';
-import { fetchProdutoPesoMap, produtoPesoIds } from './tabs/frete/produtoPeso';
+import { rotuloDaLinha } from './tabs/frete/pesoPedido';
+import {
+  KitDimensoesRecusadasError,
+  fetchMedidasDoPedido,
+  produtoPesoIds,
+} from './tabs/frete/produtoPeso';
 import type { FreteInicialFormState } from './types';
 
 /** Which etiqueta action the row offers. */
@@ -192,7 +198,15 @@ export async function resolveNfeChave(db: Firestore, pedidoId: string): Promise<
  * edit-locked, and a marketplace order imported before its importer seeded a volume holds none:
  * without this the label would be bought for Melhor Envio's fabricated 20×20×20 cm / 1 kg box
  * (`buildCartItem`'s empty-list default). A produto read failure rejects — the modal shows it —
- * rather than quietly pricing the 1 kg-per-unit fallback.
+ * rather than quietly pricing the 1 kg-per-unit fallback. A KIT line weighs and boxes as its
+ * components do (#2358, computed by the loader); a kit that cannot be computed rejects with
+ * {@link KitDimensoesRecusadasError}, and a kit whose components carry no box at all rejects with
+ * {@link KitsSemCaixaError} — both of which {@link resolveEtiquetaCartInput} turns into a message.
+ *
+ * ⚠️ Why a boxless kit REFUSES here while the Frete tab only WARNS (#2358 owner decision 1): the
+ * tab's default package is an editable proposal the operator sees beside the warning, while this
+ * Volume exists only inside the payload of a PAID purchase — the buy modal shows nothing but an
+ * error, so "use the standard package and warn" would be a silent standard-package label.
  */
 export async function volumesDoCarrinho(
   db: Firestore,
@@ -201,8 +215,71 @@ export async function volumesDoCarrinho(
 ): Promise<NonNullable<Pedido['freteInicial']>['volumes']> {
   if (frete.volumes != null && frete.volumes.length > 0) return frete.volumes;
   const ids = produtoPesoIds(itens.map((i) => i.produtoUid));
-  const medidas = ids.length > 0 ? await fetchProdutoPesoMap(db, ids) : {};
+  if (ids.length === 0) return [volumePadrao(pesoPedido(itens, {}), estimarDimensoes(itens, {}))];
+  const { medidas, recusas, kitsSemCaixa } = await fetchMedidasDoPedido(db, ids);
+  if (Object.keys(recusas).length > 0) throw new KitDimensoesRecusadasError(recusas);
+  if (kitsSemCaixa.length > 0) throw new KitsSemCaixaError(kitsSemCaixa);
   return [volumePadrao(pesoPedido(itens, medidas), estimarDimensoes(itens, medidas))];
+}
+
+/**
+ * Thrown by {@link volumesDoCarrinho} when a kit line's weight computed but none of its
+ * components has the three measurements (#2358) — so the only box on offer would be the standard
+ * package, which a label must never be bought with in silence.
+ */
+export class KitsSemCaixaError extends Error {
+  constructor(readonly ids: readonly string[]) {
+    super(`Kits sem caixa calculável: ${ids.join(', ')}`);
+    this.name = 'KitsSemCaixaError';
+  }
+}
+
+/** The operator's sentence for {@link KitsSemCaixaError}: each kit named by its pedido line. */
+export function mensagemKitsSemCaixa(
+  err: KitsSemCaixaError,
+  itens: ReturnType<typeof flattenItens>,
+): string {
+  const kits = err.ids.map((id) => rotuloDaLinha(itens, id)).join(', ');
+  return `Caixa do kit não calculada — ${kits}: nenhum componente tem altura, largura e profundidade cadastradas, e a etiqueta seria comprada com o pacote padrão. Cadastre as medidas nos componentes (aba Kit) ou informe os volumes na aba Frete antes de comprar a etiqueta.`;
+}
+
+/**
+ * The operator's sentence for kits whose weight could not be computed (#2358: a cycle, nesting
+ * too deep, a component that could not be read): each kit named by its pedido line, and why.
+ */
+export function mensagemKitsRecusados(
+  err: KitDimensoesRecusadasError,
+  itens: ReturnType<typeof flattenItens>,
+): string {
+  const kits = Object.entries(err.recusas).map(
+    ([id, recusa]) => `${rotuloDaLinha(itens, id)}: ${descreverRecusaDimensoes(recusa)}`,
+  );
+  return `Peso do kit não calculado — ${kits.join(' ')} Corrija o kit antes de comprar a etiqueta.`;
+}
+
+/**
+ * {@link volumesDoCarrinho}, with a refused kit as a result instead of a rejection. Any other
+ * failure (a produto read error) still rejects, as before.
+ */
+async function volumesOuRecusa(
+  db: Firestore,
+  frete: NonNullable<Pedido['freteInicial']>,
+  itens: ReturnType<typeof flattenItens>,
+): Promise<
+  | { readonly ok: true; readonly volumes: NonNullable<Pedido['freteInicial']>['volumes'] }
+  | { readonly ok: false; readonly error: string }
+> {
+  try {
+    return { ok: true, volumes: await volumesDoCarrinho(db, frete, itens) };
+  } catch (err) {
+    if (err instanceof KitDimensoesRecusadasError) {
+      return { ok: false, error: mensagemKitsRecusados(err, itens) };
+    }
+    if (err instanceof KitsSemCaixaError) {
+      return { ok: false, error: mensagemKitsSemCaixa(err, itens) };
+    }
+    throw err;
+  }
 }
 
 /**
@@ -236,11 +313,15 @@ export async function resolveEtiquetaCartInput(
   // Independent reads — the cliente fallback, the NF-e chave and (only when the pedido stores no
   // volume) the produto measures, in parallel.
   const itens = flattenItens(pedido.itens);
-  const [clienteDestino, invoiceKey, volumes] = await Promise.all([
+  const [clienteDestino, invoiceKey, volumesResolvidos] = await Promise.all([
     readDoc<ClienteDestinoLike>(db, pedido.clientePedidoOuterRef),
     resolveNfeChave(db, pedidoId),
-    volumesDoCarrinho(db, frete, itens),
+    volumesOuRecusa(db, frete, itens),
   ]);
+  // A kit whose weight cannot be computed: say which and why — the modal shows only `error`, so a
+  // rejection here would disable the buy with no message at all.
+  if (!volumesResolvidos.ok) return volumesResolvidos;
+  const { volumes } = volumesResolvidos;
 
   const payload = buildPedidoCartPayload({
     // `FreteDoPedido` (wire) is structurally what the mapper reads off
