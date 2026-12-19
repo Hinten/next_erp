@@ -219,4 +219,17 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByText('Outros dados da proposta')).toBeTruthy();
     expect(screen.getByText('tabelaFutura: t9')).toBeTruthy();
   });
+
+  it('opens a bare new produto preview clean, so it can be approved as proposed', async () => {
+    mount({
+      ...edit,
+      tool: 'propor_produto',
+      input: {},
+      preview: { produtoId: 'p3', antes: null, depois: { nome: 'Camisa', sku: 'CAM-01' } },
+    });
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: /^SKU/ }).value).toBe('CAM-01');
+    // Give any mount-time normalisation a chance to dirty the form before reading the button.
+    await act(async () => {});
+    expect(button('Aprovar versão 3').disabled).toBe(false);
+  });
 });
