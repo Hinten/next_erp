@@ -194,6 +194,33 @@ describe('adaptador Admin do produto', () => {
     expect(() => port.apply()).toThrow();
     expect(writes).toEqual({});
   });
+  // #2358: a kit's weight and box are computed wherever they are used, so the
+  // kit scope has nothing to write there. The near-miss is the same recipe
+  // patch without them, which stages.
+  it('recusa gravar peso ou caixa num kit; a mesma composição sem eles é aceita', async () => {
+    const { ctx } = setup({ ...family, 'produtos/b': { nome: 'B', sku: 'B' } });
+    const receita = {
+      ehKit: true,
+      componentesKit: { b: { quantidade: 1, limitarEstoque: true, timestamp: null } },
+      componentesKitKeys: ['b'],
+    };
+    for (const campo of [
+      'pesoBrutoKg',
+      'pesoLiquidoKg',
+      'alturaCm',
+      'larguraCm',
+      'profundidadeCm',
+    ]) {
+      const port = createAdminProdutoPort(ctx, { kind: 'kit', family: await readFamily(ctx, 'p') });
+      await expect(
+        port.commit([{ type: 'update', path: 'produtos/p', data: { ...receita, [campo]: 1 } }]),
+      ).rejects.toThrow();
+    }
+    const port = createAdminProdutoPort(ctx, { kind: 'kit', family: await readFamily(ctx, 'p') });
+    await expect(
+      port.commit([{ type: 'update', path: 'produtos/p', data: receita }]),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe('contrato das ferramentas de catálogo', () => {
@@ -792,6 +819,57 @@ describe('kit', () => {
       ...comMedidas,
       'produtos/p': { ...family['produtos/p'], ...kitDe(quantidade) },
       'produtos/u': { ...family['produtos/u'], ...kitDe(quantidade) },
+    });
+
+    const CINCO = ['pesoBrutoKg', 'pesoLiquidoKg', 'alturaCm', 'larguraCm', 'profundidadeCm'];
+
+    // ⛔ PR B of #2358: nothing writes the computed values onto a kit any more.
+    // The near-miss is the cost, written by the SAME patch.
+    it('propor_kit grava a composição e o custo, nunca o peso nem a caixa', async () => {
+      const { run, writes } = setup(kitFamilia(1));
+      const result = await run('propor_kit', { produtoId: 'p', componentes });
+      result.apply!();
+      for (const id of ['p', 'u']) {
+        expect(writes['produtos/' + id]).toMatchObject({ custo: 10, componentesKitKeys: ['b'] });
+        for (const campo of CINCO) expect(writes['produtos/' + id]).not.toHaveProperty(campo);
+      }
+    });
+
+    it('propor_produto cria o kit sem peso nem caixa salvos; a prévia mostra os calculados', async () => {
+      const { run, writes } = setup(comMedidas);
+      const result = await run('propor_produto', { ...identity, componentes });
+      expect(result.preview.depois).toMatchObject(esperado(2));
+      result.apply!();
+      expect(writes['produtos/draft']).toMatchObject({ custo: 10 });
+      for (const campo of CINCO) expect(writes['produtos/draft']![campo] ?? null).toBeNull();
+    });
+
+    type KitAuditado = { produtoId: string; dimensoesCalculadas: unknown; problemas: string[] };
+    const kitAuditado = (preview: unknown, id: string) =>
+      (preview as { kits: KitAuditado[] }).kits.find((k) => k.produtoId === id)!;
+
+    it('auditar_kit mostra os valores calculados e não compara com a cópia salva', async () => {
+      const { run } = setup({ ...kitFamilia(2), 'depositos/d': { nome: 'Principal' } });
+      const { preview, warnings } = await run('auditar_kit', { produtoId: 'p', depositoId: 'd' });
+      const kit = kitAuditado(preview, 'p');
+      expect(kit.dimensoesCalculadas).toEqual(esperado(2));
+      expect(kit.problemas).toEqual([]);
+      expect(JSON.stringify(warnings)).not.toMatch(/diverg|medidas/i);
+    });
+
+    it('auditar_kit acusa um kit sem nenhum componente com as três medidas', async () => {
+      const semCaixa = {
+        ...kitFamilia(2),
+        'produtos/b': { ...component['produtos/b'], pesoBrutoKg: 0.2 },
+        'depositos/d': { nome: 'Principal' },
+      };
+      const { preview } = await setup(semCaixa).run('auditar_kit', {
+        produtoId: 'p',
+        depositoId: 'd',
+      });
+      const kit = kitAuditado(preview, 'p');
+      expect(kit.dimensoesCalculadas).toMatchObject({ alturaCm: null });
+      expect(kit.problemas).toEqual([expect.stringMatching(/três medidas/)]);
     });
 
     it('obter_produto mostra o peso e a caixa CALCULADOS de um kit que salvou valores errados', async () => {

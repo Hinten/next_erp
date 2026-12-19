@@ -36,8 +36,6 @@ function resolucao(over: Partial<KitResolucaoComDimensoes> = {}): KitResolucaoCo
   return {
     custoByProdutoId: {},
     paiByProdutoId: {},
-    pesoBrutoByProdutoId: {},
-    pesoLiquidoByProdutoId: {},
     dimensoesByProdutoId: {},
     ...over,
   };

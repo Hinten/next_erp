@@ -18,9 +18,10 @@ import {
  * ⚠️ Computed ON DEMAND, at the moment the value is used: every marketplace send
  * and the pedido freight quote call {@link dimensoesEfetivas} (#2358). Nothing
  * reads a kit's STORED `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/`larguraCm`/
- * `profundidadeCm` any more — those fields on a kit are a legacy copy that the
- * `recalcularDimensoesKit` task and `KitManager` still write until #2358's PR B
- * removes them, and nothing may trust them.
+ * `profundidadeCm` any more, and nothing writes them: those fields on a kit are
+ * a frozen legacy copy left by the stored rollup #2358 deleted, and nothing may
+ * trust them. The one exception is a kit with NO components, which keeps its
+ * own stored values (see {@link dimensoesEfetivas}).
  *
  * ⚠️ THE single implementation. Every surface — the Admin loader in
  * `@delfrance/data/admin/produtos`, the browser loader in `apps/web`, the MCP —
@@ -100,7 +101,7 @@ function paiPorProduto(
  * Roll a kit's components up into the five produto fields, computed on demand
  * at send/quote time. Callers go through {@link dimensoesEfetivas}, which adds
  * the coverage, nesting and malformed-entry guards this arithmetic lacks; this
- * stays the arithmetic core, unchanged since the stored rollup used it.
+ * stays the arithmetic core, unchanged since the deleted stored rollup used it.
  *
  * `medidasById` is keyed by component produto id and must ALSO carry the parent
  * of any component that supplies neither its own weight nor its own box — both
@@ -165,26 +166,28 @@ export const CAMPOS_DIMENSOES_KIT = [
 export type CampoDimensoesKit = (typeof CAMPOS_DIMENSOES_KIT)[number];
 
 /* -------------------------------------------------------------------------- */
-/*            the rollup's read/diff rules (trigger + backfill share)         */
+/*          component reads + coverage rules every loader shares              */
 /* -------------------------------------------------------------------------- */
 //
-// ⚠️ Everything below used to live only in `apps/functions/src/produtos`
-// (`kitRollup.ts`, `kitRollupPayload.ts`), where the `recalcularDimensoesKit`
-// task uses it. The kit backfill in `tools/migrations` (#1192) must compute
-// EXACTLY what that task computes — a backfill that read a raw value, picked
-// the parents or diffed the patch even slightly differently would make the
-// stored value flap on the next component edit — and it has no dependency edge
-// to `apps/functions`. So the rules live here once and both import them.
-
-/** A produto's five rollup-relevant values, as read off a raw Firestore doc. */
-export type ValoresRollup = Record<CampoDimensoesKit, number | null>;
+// ⚠️ These began as the stored rollup's read rules (#1192); #2358 deleted that
+// rollup, and what survives is what the on-demand reader and its loaders still
+// need: projecting a raw component document, keying a recipe, and refusing to
+// compute against a map that does not cover the components or their parents.
 
 /**
- * Read the five rollup values off a raw produto document. Anything that is not
- * a finite number reads as `null`; a stored `0` is a real value.
+ * A raw produto document projected to what a kit component contributes.
+ * Anything that is not a finite number reads as `null`; a stored `0` is a real
+ * value.
  */
-export function lerValoresRollup(data: Record<string, unknown> | undefined): ValoresRollup {
-  const out = {} as ValoresRollup;
+export function projetarMedidas(data: Record<string, unknown> | undefined): ProdutoMedidas {
+  const out: ProdutoMedidas = {
+    pesoBrutoKg: null,
+    pesoLiquidoKg: null,
+    alturaCm: null,
+    larguraCm: null,
+    profundidadeCm: null,
+    paiId: (data?.paiId as string | null | undefined) ?? null,
+  };
   for (const campo of CAMPOS_DIMENSOES_KIT) {
     const raw = data?.[campo];
     out[campo] = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
@@ -192,18 +195,13 @@ export function lerValoresRollup(data: Record<string, unknown> | undefined): Val
   return out;
 }
 
-/** A raw produto document projected to what a kit component contributes. */
-export function projetarMedidas(data: Record<string, unknown> | undefined): ProdutoMedidas {
-  return { ...lerValoresRollup(data), paiId: (data?.paiId as string | null | undefined) ?? null };
-}
-
 /**
  * A canonical key for a component map: sorted `id:quantidade` pairs.
  *
- * It collapses thousands of kits into a handful of {@link dimensoesDoKit} calls
- * — ADR 0014's decisive number is that ~2 000 kits share the SAME components —
- * and it answers "did this write change the kit's COMPOSITION", which a
- * reference comparison cannot (freshly parsed objects always compare unequal).
+ * It lets a loader compute each distinct recipe once — ADR 0014's decisive
+ * number is that ~2 000 kits share the SAME components — and it answers "did
+ * this edit change the kit's COMPOSITION", which a reference comparison cannot
+ * (freshly parsed objects always compare unequal).
  */
 export function chaveComposicao(componentes: ComponentesKit | null | undefined): string {
   return Object.entries(componentes ?? {})
@@ -213,30 +211,10 @@ export function chaveComposicao(componentes: ComponentesKit | null | undefined):
 }
 
 /**
- * Only the fields that actually differ. Two consequences, both required: a
- * redelivery or a re-run writes NOTHING, and a `null` (not derivable) is never
- * written over a stored value — which is also what keeps the estimator's
- * `DIMENSOES_PADRAO` out of storage.
- */
-export function patchDimensoes(
-  atual: ValoresRollup,
-  derivado: DimensoesKit,
-): Partial<Record<CampoDimensoesKit, number>> {
-  const patch: Partial<Record<CampoDimensoesKit, number>> = {};
-  for (const campo of CAMPOS_DIMENSOES_KIT) {
-    const valor = derivado[campo];
-    if (valor === null) continue;
-    if (atual[campo] === valor) continue;
-    patch[campo] = valor;
-  }
-  return patch;
-}
-
-/**
  * Is every component of this kit present in the medidas map?
  *
- * ⚠️ The backstop for the one mistake that produces a WRONG stored number rather
- * than a missing one. {@link dimensoesDoKit} does not distinguish "this
+ * ⚠️ The backstop for the one mistake that produces a WRONG number rather than
+ * a missing one. {@link dimensoesDoKit} does not distinguish "this
  * component has no weight" from "this component was never loaded" — both take
  * the crude 0.3/0.25 kg fallback and contribute nothing to the box — so
  * computing against a map that does not cover the component set fabricates a
@@ -252,7 +230,7 @@ export function componentesCobertos(
 }
 
 /**
- * Does this produto lean on its PARENT for the rollup — it lacks its own
+ * Does this kit component lean on its PARENT — it lacks its own
  * weight (either series) or its own full box? Both {@link dimensoesDoKit}
  * fallbacks then read the parent from the same medidas map.
  *
@@ -322,9 +300,9 @@ export function paisCobertos(
 
 /**
  * Cascade bound for the kit-of-kit case: how many kit levels may sit BELOW the
- * root kit (the root is depth 0, a sub-kit 1, …) — the same count the
- * `recalcularDimensoesKit` cascade used (`depth` 0 → 3). A kit at depth 4 is
- * refused (`profundidade`). #239 forbids a kit from being a component and the
+ * root kit (the root is depth 0, a sub-kit 1, …) — the same count the deleted
+ * stored rollup's cascade used (`depth` 0 → 3). A kit at depth 4 is refused
+ * (`profundidade`). #239 forbids a kit from being a component and the
  * human UI enforces it, so a healthy catalogue never comes near this; it exists
  * for the migrated corpus and the picker-less agent/MCP save path (#347), where
  * a nested kit — or an outright cycle — can still exist.

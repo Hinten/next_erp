@@ -17,7 +17,6 @@ import {
   type ProdutoWriteOp,
 } from '@delfrance/data/produto';
 import {
-  CAMPOS_DIMENSOES_KIT,
   PRODUTO_EXTRA_DATA_DOC_ID,
   produtoExtraDataSchema,
   produtoPageSchema,
@@ -45,13 +44,15 @@ const links = new Map(
   ].map((handle) => [handle.resolvePath({ produtoId: 'p' }).split('/').at(-1)!, handle]),
 );
 const toSnapshot = ({ id, data }: Item) => ({ id, nome: data.nome, precos: data.precos });
+// ⛔ Never the five weight/box fields (#2358): a kit's are computed from its
+// components wherever they are used, so a kit-scoped commit has nothing to
+// write there — and a stored copy is one nothing reads or keeps current.
 const kitKeys = new Set<string>([
   'ehKit',
   'ehKitVirtual',
   'componentesKit',
   'componentesKitKeys',
   'custo',
-  ...CAMPOS_DIMENSOES_KIT,
 ]);
 const forbidden = () => new McpError('Operação fora da revisão de produto.');
 type Scope = { kind: 'kit'; family: Family } | { kind: 'extra'; id: string } | null;

@@ -10,20 +10,20 @@
 //
 // The five fields stay on every produto: a non-kit stores real values, the
 // legacy corpus carries them on kits too (root CLAUDE.md rule 8 — never
-// rewritten), and importers and the sole-member mirror keep writing them. Once
-// the rollup that maintained them on kits is gone (PR B of #2358), a kit's
-// stored copy is a number nobody updates. A send path that reads it is not an
-// error anywhere: it type-checks, it is non-null, and it ships a stale weight to
-// a marketplace or a freight quote. The only signal would be a wrong shipping
-// bill.
+// rewritten), and importers and the sole-member mirror keep writing them. The
+// stored rollup that once maintained them on kits (`recalcularDimensoesKit`) was
+// deleted by #2358, so a kit's stored copy is a frozen number nobody updates. A
+// send path that reads it is not an error anywhere: it type-checks, it is
+// non-null, and it ships a stale weight to a marketplace or a freight quote. The
+// only signal would be a wrong shipping bill.
 //
 // ## What it checks
 //
 // Every non-test source file whose CODE (comment lines filtered) names one of
 // the five fields — or one of the bulk readers that read them as a set
-// (`projetarMedidas`, `lerValoresRollup`, `CAMPOS_DIMENSOES_KIT`,
-// `medidasDoProdutoArmazenado`, `CAMPOS_MEDIDAS_PRODUTO`,
-// `produtoParaDimensoesArmazenado`, `CAMPOS_PRODUTO_PARA_DIMENSOES`) — is
+// (`projetarMedidas`, `CAMPOS_DIMENSOES_KIT`, `medidasDoProdutoArmazenado`,
+// `CAMPOS_MEDIDAS_PRODUTO`, `produtoParaDimensoesArmazenado`,
+// `CAMPOS_PRODUTO_PARA_DIMENSOES`) — is
 // inventoried BY PATH with a class and a reason:
 //
 //   R — the reader, or a loader that feeds it.
@@ -43,7 +43,12 @@
 //   D — diagnostic script, CLI rehearsal or test rig; never runs a send.
 //
 // Plus: a MUST_REACH anti-vacuity anchor, an unlisted-file test, a stale-entry
-// test, and synthetic controls on the pattern and the comment filter.
+// test, synthetic controls on the pattern and the comment filter, and a check
+// that no "known bypass" exemption list exists, so every E file is verified.
+// While the rollup still ran (PR A of #2358) an `ANTES_DO_PR_B` list could
+// excuse an E file that still read a kit's stored copy; with the rollup gone
+// such an exemption is a stale weight shipped, so the list was deleted rather
+// than kept empty.
 //
 // ## What it cannot catch (honest limits)
 //
@@ -61,6 +66,9 @@
 // price tools `precoEmMassa.test.ts` / `loadCatalogo.test.ts` /
 // `catalogPrices.test.ts`). This file guards the SET of files: a new file touching
 // the fields has to say which side of the line it is on.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { gitGrep } from './lib/repo-scan.js';
@@ -80,14 +88,14 @@ const PATHSPECS = [
 
 /**
  * The five fields, plus the names that read them AS A SET. Without the last
- * seven, a loader that projects the five through `medidasDoProdutoArmazenado`
+ * six, a loader that projects the five through `medidasDoProdutoArmazenado`
  * or masks a `getAll` with `CAMPOS_MEDIDAS_PRODUTO` names no field at all —
  * `packages/data/src/admin/produtos/medidasProdutos.ts` was invisible to the
  * field-only pattern while it fed a freight Volume off the STORED copy (it now
  * loads through `CarregadorDimensoes`).
  */
 const PATTERN =
-  '\\b(pesoBrutoKg|pesoLiquidoKg|alturaCm|larguraCm|profundidadeCm|projetarMedidas|lerValoresRollup|CAMPOS_DIMENSOES_KIT|medidasDoProdutoArmazenado|CAMPOS_MEDIDAS_PRODUTO|produtoParaDimensoesArmazenado|CAMPOS_PRODUTO_PARA_DIMENSOES)\\b';
+  '\\b(pesoBrutoKg|pesoLiquidoKg|alturaCm|larguraCm|profundidadeCm|projetarMedidas|CAMPOS_DIMENSOES_KIT|medidasDoProdutoArmazenado|CAMPOS_MEDIDAS_PRODUTO|produtoParaDimensoesArmazenado|CAMPOS_PRODUTO_PARA_DIMENSOES)\\b';
 
 /** `//`, `/*`, or a jsdoc continuation `*` — prose that explains the rule is not a read. */
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
@@ -176,7 +184,7 @@ const KIT = 'packages/schemas/src/produto/pureLogic/dimensoesKit.ts';
 const INVENTARIO = {
   // ---- R — the reader and its loaders ----------------------------------------
   [KIT]:
-    'R — THE reader: dimensoesEfetivas / medidasEfetivasParaMapa / maisPesadoDaFamilia over dimensoesDoKit, plus produtoParaDimensoesArmazenado and the rollup helpers PR B removes (patchDimensoes, lerValoresRollup)',
+    'R — THE reader: dimensoesEfetivas / medidasEfetivasParaMapa / maisPesadoDaFamilia over dimensoesDoKit, plus the component projections its loaders share (produtoParaDimensoesArmazenado, projetarMedidas)',
   'packages/data/src/admin/produtos/dimensoes.ts':
     'R — CarregadorDimensoes: the Admin loader, masked getAll over CAMPOS_PRODUTO_PARA_DIMENSOES in waves driven by idsFaltandoParaDimensoes, per-instance memo only (never admin/cache)',
   'apps/web/lib/produtos/medidas.ts':
@@ -192,7 +200,10 @@ const INVENTARIO = {
 
   // ---- C — components only -----------------------------------------------------
   'apps/functions/src/mcp/catalogKit.ts':
-    'C — loadComponents reads COMPONENT weights (kit components are refused by decidirComponente/validateStoredRecipes) and auditar_kit projects component medidas; previews go through dimensoesNaTransacao. The recipePlan dimension write and the CAMPOS_DIMENSOES_KIT incompleteness check are PR B',
+    'C — loadComponents and auditar_kit project COMPONENT medidas only (kit components are refused by decidirComponente/validateStoredRecipes); recipePlan writes no weight/box, and previews and auditar_kit’s dimensoesCalculadas go through dimensoesNaTransacao',
+
+  'apps/web/app/(app)/produtos/_components/KitManager.tsx':
+    'C — projetarMedidas over each loaded COMPONENT (and the parent it falls back to) feeds dimensoesDoKit for the header display only (kit components are refused by decidirComponente); never reads or writes the kit’s own five',
 
   // ---- E — send / quote / display: must name a reader ----------------------------
   'packages/schemas/src/produto/pureLogic/dimensoesPublicacaoMl.ts':
@@ -222,9 +233,9 @@ const INVENTARIO = {
   'packages/schemas/src/produto/pureLogic/medidasEfetivasDoPedido.ts':
     'E — THE pedido view, shared by the LI order importer’s default Volume (lerMedidasDoPedidoAdmin over CarregadorDimensoes) and the web Frete tab / etiqueta (fetchMedidasDoPedido / loadMedidasDoPedido over the client loader): kit entries from medidasEfetivasParaMapa with paiId:null; refused kits and non-kit variations leaning on one go to recusas (no Volume), a boxless kit to kitsSemCaixa (standard box + warning); reads a non-kit’s stored values only for the pedido parent rule',
   'apps/functions/src/mcp/catalog.ts':
-    'E — propor_produto / propor_alteracao_produto previews show dimensoesDaPrevia’s computed values; also the field validators (W) and the CAMPOS_DIMENSOES_KIT refusal of a weight/box edit on a kit',
+    'E — propor_produto / propor_alteracao_produto previews show dimensoesDaPrevia’s computed values; also the field validators (W) and the CAMPOS_DIMENSOES_KIT refusal of a weight/box edit on a kit (catalogPort’s kit-scope allowlist omits the five too)',
   'apps/functions/src/mcp/catalogVariants.ts':
-    'E — dimensoesDaPrevia (over dimensoesNaTransacao) feeds the variation previews; also W: new variations copy the parent’s stored five (a kit child’s copy is never read: every reader computes; planVariants’ copy is PR B)',
+    'E — dimensoesDaPrevia (over dimensoesNaTransacao) feeds the variation previews; also W: planVariants copies the parent’s stored five onto new variations (a kit child’s copy is never read: every reader computes)',
 
   // ---- B — builders fed by an E/R file (see ALIMENTADO_POR) -----------------------
   'apps/mercado-livre/lib/marketplace/anuncios/publishCore.ts':
@@ -245,18 +256,8 @@ const INVENTARIO = {
     'B — renders the MedidasDoAnuncio MercadoLivreEditor computed (calculadoDoKit caption on a kit)',
 
   // ---- W — write / edit / import / mirror; never a send ---------------------------
-  'apps/functions/src/produtos/kitRollup.ts':
-    'W — the recalcularDimensoesKit rollup writer; PR B of #2358 DELETES it (remove this entry then)',
-  'apps/functions/src/produtos/kitRollupPayload.ts':
-    'W — the rollup’s trigger gate/payload; PR B of #2358 DELETES it (remove this entry then)',
-  'tools/migrations/src/2026-12-kit-dimensoes/migrate.ts':
-    'W — one-time kit-dimensoes backfill; PR B of #2358 DELETES it (remove this entry then)',
-  'tools/migrations/src/2026-12-kit-dimensoes/transform.ts':
-    'W — the backfill’s pure transform; PR B of #2358 DELETES it (remove this entry then)',
-  'apps/web/app/(app)/produtos/_components/KitManager.tsx':
-    'W — syncPesoToForm writes dimensoesDoKit into the form (PR B removes it, with its local projetarMedidas); the header shows dimensoesDoKit over loaded components, never the kit’s stored values',
-  'apps/functions/src/mcp/catalogPort.ts':
-    'W — kit-scope write allowlist spreads CAMPOS_DIMENSOES_KIT for recipePlan; PR B removes it (this entry may then go stale)',
+  'apps/functions/src/produtos/onProdutoChanged.ts':
+    'W — CAMPOS_DIMENSOES_KIT only as the kit modification-history ignore list (a kit’s leftover stored five never produce a history row); no send, no write of the five',
   'apps/web/app/(app)/produtos/_components/VariationManager.tsx':
     'W — copies the parent’s five onto children / the sole member; no measurement columns',
   'apps/web/app/(app)/produtos/_components/produtoFields.ts':
@@ -356,21 +357,6 @@ const ALIMENTADO_POR = {
     'MedidasDoAnuncio',
   ],
 };
-
-/**
- * E entries KNOWN not to go through the reader yet. Safe ONLY while the rollup
- * still maintains a kit's stored copy (PR A of #2358); PR B removes the rollup,
- * so this must be EMPTY before PR B merges.
- *
- * ⚠️ Every entry is checked to STILL not name a reader: once it is fixed, the
- * entry goes stale and has to be deleted, so this list cannot outlive the bug.
- *
- * Empty since the last entry — the Loja Integrada order importer weighing a kit
- * line by its STORED copy (`medidasProdutos.ts`) — moved onto
- * `CarregadorDimensoes` + `medidasEfetivasDoPedido`. Keep it empty: a new entry
- * here is a stale kit weight shipped the day PR B lands.
- */
-const ANTES_DO_PR_B = {};
 
 /** Files that must be in the scan for any `[]` below to mean anything. */
 const MUST_REACH = [
@@ -488,8 +474,8 @@ describe('a kit’s weight and box are read through one reader (#2358)', () => {
     expect(
       obsoletos,
       [
-        'These INVENTARIO entries no longer match anything — renamed, deleted (PR B deletes',
-        'the rollup files), or no longer reading the fields. Remove them:',
+        'These INVENTARIO entries no longer match anything — renamed, deleted, or no longer',
+        'reading the fields. Remove them:',
         ...obsoletos.map((f) => `  - ${f}`),
       ].join('\n'),
     ).toEqual([]);
@@ -530,7 +516,7 @@ describe('a kit’s weight and box are read through one reader (#2358)', () => {
   it('⚠️ every E entry names a reader in code, so "goes through the reader" is checked, not prose', () => {
     const porFicheiro = simbolosPorFicheiro();
     const semLeitor = Object.keys(INVENTARIO)
-      .filter((f) => classeDe(f) === 'E' && !(f in ANTES_DO_PR_B))
+      .filter((f) => classeDe(f) === 'E')
       .filter((f) => !nomeiaLeitor(porFicheiro, f));
     expect(
       semLeitor,
@@ -545,14 +531,22 @@ describe('a kit’s weight and box are read through one reader (#2358)', () => {
     ).toEqual([]);
   });
 
-  it('⚠️ ANTES_DO_PR_B only holds E entries that STILL bypass the reader', () => {
-    const porFicheiro = simbolosPorFicheiro();
-    const problemas = Object.keys(ANTES_DO_PR_B).flatMap((f) => {
-      if (classeDe(f) !== 'E') return [`${f}: not an E entry`];
-      if (nomeiaLeitor(porFicheiro, f)) return [`${f}: now names a reader — delete the entry`];
-      return [];
-    });
-    expect(problemas, problemas.join('\n')).toEqual([]);
+  it('⚠️ no E entry is exempt from the reader check — the rollup that made one safe is gone', () => {
+    // Until #2358's PR B, `ANTES_DO_PR_B` could excuse an E file that still read
+    // a kit's STORED copy, because the rollup kept that copy current. Nothing
+    // maintains it now, so an exemption is a stale weight shipped. The list was
+    // deleted, not kept empty. ⚠️ This is a LEXICAL check on this file: it fails
+    // on a top-level `const` whose name marks an exemption list (`ANTES_*`,
+    // `ISENTOS`, `EXCECOES`, `EXEMPT*`, `PENDENTES`). An exemption written any
+    // other way (an inline `&&` in the E filter above) is for review to catch.
+    const ficheiro = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+    const isencoes = ficheiro
+      .split('\n')
+      .filter((l) => /^const\s+[A-Z_]*(ANTES|ISENT|EXCEC|EXEMPT|PENDENTE)[A-Z_]*\s*=/.test(l));
+    expect(
+      isencoes,
+      'A kit’s stored weight/box is maintained by nothing: every E file must name a reader, with no exemption list.',
+    ).toEqual([]);
   });
 
   it('⚠️ every B entry is fed by a verified reader path', () => {

@@ -215,9 +215,6 @@ export async function loadKitResolucao(
   return {
     custoByProdutoId,
     paiByProdutoId,
-    // Deprecated, unread since #2358 — the weight comes from `dimensoesByProdutoId`.
-    pesoBrutoByProdutoId: {},
-    pesoLiquidoByProdutoId: {},
     dimensoesByProdutoId,
   };
 }

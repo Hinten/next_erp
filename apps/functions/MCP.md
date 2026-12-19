@@ -158,7 +158,8 @@ existing migration queue and preserve the receipts.
   proposal at `/produtos/revisoes`. Reject it and verify no live product
   exists. For another proposal, approve once after signing in recently and
   verify the parent and members. A conflicting edit needs a fresh review.
-  Validate costs, dimension warnings and sellable components for kits.
+  Validate costs and sellable components for kits, and that the new kit stores
+  no weight or box: its preview shows the values computed from the components.
 - File a `propor_produto` with something missing, then the corrected one with
   the same SKU and a new `requestId`. The second response lists the first under
   `propostasPendentesMesmoSku`. `consultar_proposta` returns the original

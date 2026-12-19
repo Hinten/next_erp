@@ -42,16 +42,6 @@ export type MapaDimensoesPreco = Readonly<Record<string, ProdutoParaDimensoes | 
 export interface KitResolucao {
   custoByProdutoId: Record<string, number | null | undefined>;
   paiByProdutoId: Record<string, string | null | undefined>;
-  /**
-   * @deprecated Not read by anything since #2358 — a component's weight comes
-   * from {@link KitResolucaoComDimensoes.dimensoesByProdutoId}, where a sub-kit
-   * is weighed by its own recipe instead of its stored copy. Still required
-   * only because `loadComponents` (apps/functions `catalogKit.ts`) writes into
-   * it by index; drop both maps together with those writes.
-   */
-  pesoBrutoByProdutoId: Record<string, number | null | undefined>;
-  /** @deprecated See {@link KitResolucao.pesoBrutoByProdutoId}. */
-  pesoLiquidoByProdutoId: Record<string, number | null | undefined>;
 }
 
 /**
