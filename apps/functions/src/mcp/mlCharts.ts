@@ -371,6 +371,9 @@ async function prepareSend(ctx: ToolContext, r: z.infer<typeof prepare>): Promis
   };
 }
 
+/** Content hash of one stored guide, so a review notices any edit to it. */
+const chartVersion = (chart: MlSizeChart) =>
+  createHash('sha256').update(JSON.stringify(chart)).digest('hex');
 const wholeProduct = 'A tabela vale para todo o produto, inclusive nas outras contas e canais.';
 type Member = { id: string; variacoesUid?: readonly string[] | null };
 
@@ -452,6 +455,8 @@ export function sizeCoverage(
       enviada: !!chart.id,
       cobertura,
       completa: !missing.length,
+      // Rows and sizes alone hide a changed measurement: approval compares this too.
+      versaoERP: chartVersion(chart),
     };
   });
   if (!sizeless && index == null && guias.length && !guias.some((g) => g.completa))
@@ -569,7 +574,7 @@ async function compatibility(
       dominio: meta?.dominio ?? null,
       guia: chart?.id ?? null,
       versaoML: checked?.versao ?? null,
-      versaoERP: chart ? createHash('sha256').update(JSON.stringify(chart)).digest('hex') : null,
+      versaoERP: chart ? chartVersion(chart) : null,
       candidatas,
       cobertura,
     };

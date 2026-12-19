@@ -817,6 +817,32 @@ describe('tabela de medidas no cadastro', () => {
       expect.stringMatching(/variações de tamanho/),
     ]);
   });
+  it('muda a prévia quando só uma medida da guia muda', async () => {
+    const data = seed([guide(['p', 'm'])]);
+    const { run } = setup(data);
+    const before = await run('propor_produto', input);
+    const table = data['tabMedi/t1'] as {
+      tabelasDeMedidasMercadoLivre: { acc: { tabelas: { rows: { attributes: unknown[] }[] }[] } };
+    };
+    table.tabelasDeMedidasMercadoLivre.acc.tabelas[0]!.rows[0]!.attributes.push({
+      id: 'CHEST',
+      value_name: '120',
+      unit_id: 'cm',
+    });
+    const after = await run('propor_produto', input);
+    // Same rows and sizes: only the guide's version tells the two apart.
+    expect(after.preview.tabelaMedidas).toMatchObject({
+      guias: [
+        {
+          cobertura: [
+            { linha: 1, tamanho: 'P' },
+            { linha: 2, tamanho: 'M' },
+          ],
+        },
+      ],
+    });
+    expect(after.preview.tabelaMedidas).not.toEqual(before.preview.tabelaMedidas);
+  });
   it('avisa sobre uma guia incompleta quando outra cobre todas', async () => {
     const result = await setup(seed([guide(['p']), guide(['p', 'm'])])).run(
       'propor_produto',

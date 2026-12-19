@@ -113,7 +113,7 @@ it('creates a product with its size chart in one approval and refuses a chart ch
     tipo: TIPO_VARIACAO.tamanho,
     variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
   });
-  const chart = (sizes: string[]) =>
+  const chart = (sizes: string[], chest = '90') =>
     editedGuide(
       mlStrictChart.parse({
         domain_id: 'MLB-T_SHIRTS',
@@ -123,7 +123,10 @@ it('creates a product with its size chart in one approval and refuses a chart ch
         attributes: [],
         rows: sizes.map((varianteId) => ({
           varianteId,
-          attributes: [{ id: 'SIZE', value_name: varianteId.toUpperCase() }],
+          attributes: [
+            { id: 'SIZE', value_name: varianteId.toUpperCase() },
+            { id: 'CHEST', value_name: chest, unit_id: 'cm' },
+          ],
         })),
       }),
       grupoId,
@@ -159,7 +162,8 @@ it('creates a product with its size chart in one approval and refuses a chart ch
   const stale = randomUUID();
   expect(await propose(stale)).toMatchObject({ status: 'review' });
   await table.update({
-    tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p'])] } },
+    // Same rows and sizes, one measurement changed: still a different chart.
+    tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'], '120')] } },
   });
   expect(await review(db, operator, confirm(stale))).toMatchObject({ status: 'conflict' });
   expect((await produtoCollection.docRef(db, {}, stale).get()).exists).toBe(false);
