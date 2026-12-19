@@ -29,8 +29,9 @@ The families are the seam, not a filing convention.
   it is the folder's ONE `process.env` reader family and it is **PATH-BOUND** to
   `tools/deploy-env/preflight.mjs`) and `errosEstoque.ts` (the 47-member
   `MotivoEstoqueShopee` union with its TOTAL pt-BR table, `ehRecusa`, the
-  per-model row shape, and the two error classes
-  `ShopeeStockTasksDisabledError` and `ShopeeEnvioEstoqueGuardError`).
+  per-model row shape, and the three error classes
+  `ShopeeStockTasksDisabledError`, `ShopeeEnvioEstoqueGuardError` and
+  `ShopeeEstoqueNadaAceitoError`).
 - **Pure quantity and policy** — `quantidadeEstoque.ts` (the ONE quantity
   function, moved here from `anuncios/montagemAnuncio.ts` and bound by BOTH
   publish and the sweep), `podeEnviarEstoque.ts` (the six-motivo send gate, and
@@ -766,7 +767,11 @@ gate. In short:
   `functions/DEPLOY.md` § Cutover.
 - **Design bets and recorded residuals, all visible in code**: 117 (the accepted
   split-listing race), 118 (the diário window's missing overlap), 119 (the aviso
-  resolver's cost), 120 (`deps.retryCount` is logged with no consumer), 121 (the
+  resolver's cost), 120 (`deps.retryCount` is logged, and since 2026-12-19 has
+  ONE consumer: a 200 that landed nothing because every model was refused for a
+  transient reason — Shopee's own "rate limiter" text, measured on BR — throws
+  `ShopeeEstoqueNadaAceitoError` for a retry on every attempt but the last,
+  which records the partial as before), 121 (the
   tasks emulator ignores `scheduleDelaySeconds`), 122 (a model in neither list
   routes to the partial writer).
 - **The manual push's deadline is per LISTING, not per request**: the budget is
