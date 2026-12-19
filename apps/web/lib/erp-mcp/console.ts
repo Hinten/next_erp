@@ -28,6 +28,7 @@ export const proposalSchema = z.object({
     'sending',
     'validation',
     'unconfirmed',
+    'withdrawn',
   ]),
   createdAt: z.number(),
   updatedAt: z.number(),

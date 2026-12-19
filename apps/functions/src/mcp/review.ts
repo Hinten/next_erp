@@ -69,6 +69,7 @@ const schema = z.object({
     'sending',
     'validation',
     'unconfirmed',
+    'withdrawn',
   ]),
   warnings: z.array(z.string()),
   blocked: z.array(z.string()),
@@ -77,6 +78,10 @@ const schema = z.object({
   send: bag.optional(),
 });
 export type Proposal = z.infer<typeof schema>;
+/** Statuses nothing has acted on yet: the operator may still approve, and the agent may withdraw. */
+const OPEN: readonly string[] = ['draft', 'review', 'changes', 'conflict'];
+const STATUS_HINT =
+  'Status: draft (bloqueada), review (aguarda o operador), changes (ajustes pedidos, leia comment), conflict (dados mudaram), applied (aplicada), rejected (rejeitada), withdrawn (retirada), sending, validation ou unconfirmed (envio a um canal em andamento).';
 const queryTools: Record<string, Tool> = {
   consultar_migracao_uptin: {
     kind: 'read',
@@ -104,7 +109,9 @@ const queryTools: Record<string, Tool> = {
   },
   consultar_proposta: {
     kind: 'read',
-    description: 'Consulte o resultado de uma proposta pelo identificador.',
+    description:
+      'Consulte uma proposta pelo id: status, revisão, comentário do operador e a entrada enviada (input), para montar uma proposta corrigida. Em propor_produto, produtoId é o ID que o produto terá depois de aprovado. ' +
+      STATUS_HINT,
     schema: z.strictObject({ id }),
     permissions: PERM.produto.read,
     async run() {
@@ -113,8 +120,20 @@ const queryTools: Record<string, Tool> = {
   },
   listar_propostas: {
     kind: 'read',
-    description: 'Liste as propostas mais recentes.',
+    description:
+      'Liste as 50 propostas mais recentes, com produto, nome e SKU. Use antes de propor para não duplicar uma proposta pendente. ' +
+      STATUS_HINT,
     schema: z.strictObject({}),
+    permissions: PERM.produto.read,
+    async run() {
+      throw denied();
+    },
+  },
+  retirar_proposta: {
+    kind: 'withdraw',
+    description:
+      'Retire uma proposta sua que ainda não foi decidida (draft, review, changes ou conflict), por exemplo depois de criar a proposta corrigida. Informe a revisão atual (consultar_proposta). Não desfaz uma proposta aprovada, aplicada ou em envio, nem um conflict surgido depois da aprovação.',
+    schema: z.strictObject({ id, revision, motivo: z.string().trim().min(1).max(500) }),
     permissions: PERM.produto.read,
     async run() {
       throw denied();
@@ -165,7 +184,7 @@ export function canRun(actor: Principal, tool: Tool) {
       ? 'context.write'
       : tool.kind === 'upload' || tool === photoTools.obter_foto
         ? 'photos.stage'
-        : tool.kind === 'proposal'
+        : tool.kind === 'proposal' || tool.kind === 'withdraw'
           ? 'catalog.propose'
           : 'catalog.read';
   return (
@@ -328,6 +347,88 @@ async function propose(
     return persist(db, tx, actor, row);
   });
 }
+/**
+ * The agent withdraws its own undecided proposal. Rule 7 tier 1: status and revision are
+ * re-derived from the transaction read, so a withdrawal racing an approval, a console edit or
+ * a photo promotion loses with an error instead of overwriting the winner.
+ */
+export async function withdraw(
+  db: Firestore,
+  actor: Principal,
+  key: string,
+  rev: number,
+  motivo: string,
+) {
+  return db.runTransaction(async (tx) => {
+    const bits = await authorize(db, tx, actor);
+    const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
+    if (!OPEN.includes(row.status))
+      throw new McpError(
+        'Uma proposta com status ' + row.status + ' não pode ser retirada. ' + STATUS_HINT,
+      );
+    if (row.revision !== rev)
+      throw new McpError(
+        'A proposta está na revisão ' +
+          String(row.revision) +
+          '. Consulte-a com consultar_proposta antes de retirar.',
+      );
+    pending(row, rev, true);
+    // `conflict` is undecided only when approval found changed data (no approval audit).
+    // A size-chart proposal also reaches `conflict` from the send receipt, after the
+    // operator approved it and part of it may be live on the channel: that one stays
+    // with the operator. Every approval writes `<id>-approved-<revision>`, so any such
+    // audit at an earlier revision means the proposal was approved at least once.
+    if (row.revision > 1) {
+      const approvals = await tx.getAll(
+        ...Array.from({ length: row.revision - 1 }, (_, i) =>
+          mcpRecords.audit.docRef(db, {}, key + '-approved-' + String(i + 1)),
+        ),
+      );
+      if (approvals.some((s) => s.exists))
+        throw new McpError(
+          'Esta proposta já foi aprovada e pode ter sido enviada a um canal. Só o operador pode resolvê-la em /produtos/revisoes.',
+        );
+    }
+    return persist(db, tx, actor, {
+      ...row,
+      status: 'withdrawn',
+      revision: row.revision + 1,
+      updatedAt: Date.now(),
+      comment: 'Retirada pelo agente: ' + motivo,
+    });
+  });
+}
+const record = (v: unknown): Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+/** The parent SKU a product proposal resolved, which is what an approval would create. */
+const proposedSku = (row: Pick<Proposal, 'preview' | 'input'>) => {
+  const sku = record(row.preview.depois).sku ?? row.input.sku;
+  return typeof sku === 'string' ? sku : null;
+};
+/**
+ * Other undecided propor_produto proposals with the same SKU. Agent-facing advice only: it is
+ * never stored in the proposal's warnings, because approval compares those with unchanged()
+ * and withdrawing the twin would then turn this proposal into a false conflict.
+ */
+async function sameSku(db: Firestore, actor: Principal, row: Proposal) {
+  const sku = proposedSku(row);
+  if (row.tool !== 'propor_produto' || !sku) return [];
+  const snap = await mcpRecords.proposals
+    .ref(db, {})
+    .where('uid', '==', actor.uid)
+    .orderBy('updatedAt', 'desc')
+    .limit(50)
+    .get();
+  return snap.docs.flatMap((d) => {
+    const other = schema.parse(JSON.parse(z.string().parse(d.get('json'))));
+    return other.id !== row.id &&
+      other.tool === row.tool &&
+      OPEN.includes(other.status) &&
+      proposedSku(other) === sku
+      ? [{ id: other.id, revision: other.revision, status: other.status }]
+      : [];
+  });
+}
 export async function runTool(
   db: Firestore,
   actor: Principal,
@@ -346,12 +447,15 @@ export async function runTool(
     );
     if ('items' in rows)
       return {
-        items: rows.items.map(({ id, tool, status, updatedAt, revision }) => ({
+        items: rows.items.map(({ id, tool, status, updatedAt, revision, input, preview }) => ({
           id,
           tool,
           status,
           updatedAt,
           revision,
+          produtoId: input.produtoId ?? null,
+          nome: preview.nome ?? null,
+          sku: preview.sku ?? null,
         })),
       };
     return {
@@ -359,16 +463,42 @@ export async function runTool(
       status: rows.status,
       comment: rows.comment,
       revision: rows.revision,
+      updatedAt: rows.updatedAt,
       tool: rows.tool,
+      produtoId: rows.preview.produtoId ?? rows.input.produtoId ?? null,
+      input: rows.input,
       blocked: rows.blocked,
+      warnings: rows.warnings,
+      confirmations: rows.confirmations,
+      reviewPath: '/produtos/revisoes?id=' + rows.id,
     };
+  }
+  if (tool.kind === 'withdraw') {
+    const {
+      id: key,
+      revision: rev,
+      motivo,
+    } = z.object({ id, revision, motivo: z.string() }).parse(tool.schema.parse(args));
+    const row = await withdraw(db, actor, key, rev, motivo);
+    return { id: row.id, status: row.status, revision: row.revision };
   }
   if (requestId !== undefined && tool.kind !== 'proposal') throw denied();
   const key = requestId === undefined ? randomUUID() : id.parse(requestId);
   const result = await propose(db, actor, name, input, key);
   if (tool.kind === 'proposal' && 'id' in result) {
     const { send: _send, ...safe } = result;
-    return { ...safe, reviewPath: '/produtos/revisoes?id=' + key };
+    const twins = await sameSku(db, actor, result);
+    return {
+      ...safe,
+      reviewPath: '/produtos/revisoes?id=' + key,
+      ...(twins.length
+        ? {
+            propostasPendentesMesmoSku: twins,
+            aviso:
+              'Outras propostas pendentes usam o mesmo SKU. Se esta proposta as substitui, retire as antigas com retirar_proposta.',
+          }
+        : {}),
+    };
   }
   return result;
 }
@@ -449,7 +579,10 @@ export async function review(
           {
             ...summary,
             input: { id: id ?? null, produtoId: produtoId ?? row.preview.produtoId ?? null },
-            preview: { nome: row.preview.nome ?? nome ?? null },
+            preview: {
+              nome: row.preview.nome ?? nome ?? record(row.preview.depois).nome ?? null,
+              sku: proposedSku(row),
+            },
           },
         ];
       });

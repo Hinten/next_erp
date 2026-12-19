@@ -28,6 +28,7 @@ import {
 } from '@delfrance/schemas';
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, digest, expiry, type Principal } from './auth';
+import { PRODUTO_INEXISTENTE } from './catalogBase';
 import { McpError, type Tool, type ToolContext } from './types';
 
 export const photoBits =
@@ -235,7 +236,8 @@ export async function catalogPhoto(db: Firestore, actor: Principal, raw: unknown
   const { paths, variacao } = await db.runTransaction(async (tx) => {
     await authorize(db, tx, actor, viewBits);
     const current = (await tx.get(ownerRef(db, a.owner, a.id))).data();
-    if (!current) throw new McpError('Cadastro não encontrado.');
+    if (!current)
+      throw new McpError(a.owner === 'product' ? PRODUTO_INEXISTENTE : 'Cadastro não encontrado.');
     const foto = z.array(fotoSchema).parse(current.fotos ?? [])[a.indice];
     if (!foto) throw new McpError('Foto inexistente. Consulte os índices em obter_produto.');
     const ids = [
@@ -359,7 +361,7 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
   const { db, tx } = ctx;
   const ref = ownerRef(db, a.owner, a.id);
   const current = (await tx.get(ref)).data();
-  if (!current) throw new McpError('Cadastro não encontrado.');
+  if (!current) throw new McpError(product ? PRODUTO_INEXISTENTE : 'Cadastro não encontrado.');
   const before = z.array(fotoSchema).parse(current.fotos ?? []);
   const removed = new Set(a.remover ?? []);
   if (removed.size !== (a.remover?.length ?? 0) || [...removed].some((i) => i >= before.length))

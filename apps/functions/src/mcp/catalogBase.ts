@@ -33,6 +33,9 @@ export const catalogId = docIdSchema
     'Identificador inválido.',
   );
 export const MAX_VARIANTS = ASSISTANT_VARIATION_COMBINATION_LIMIT;
+/** A follow-up on a product that is still a pending propor_produto lands here. */
+export const PRODUTO_INEXISTENTE =
+  'Produto não encontrado. Um produto proposto com propor_produto só existe depois de aprovado: confira com listar_propostas ou consultar_proposta.';
 
 export function catalogTool<S extends z.ZodObject>(
   description: string,
@@ -62,7 +65,7 @@ export function productRef(ctx: ToolContext, id: string) {
 
 export function fromSnapshot(snap: DocumentSnapshot) {
   const raw = snap.data();
-  if (!raw) throw new McpError('Produto não encontrado. Confira o identificador.');
+  if (!raw) throw new McpError(PRODUTO_INEXISTENTE);
   // Normalize for validation only. The apply phase patches just the fields under review.
   const data = produtoSchema.parse({
     ...raw,
