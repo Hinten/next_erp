@@ -10,6 +10,7 @@ export const status = {
   sending: { label: 'Envio pendente', color: 'orange' },
   validation: { label: 'Revisar validação', color: 'orange' },
   unconfirmed: { label: 'Envio incerto', color: 'red' },
+  withdrawn: { label: 'Retirada pelo agente', color: 'gray' },
 } satisfies Record<Proposal['status'], { label: string; color: string }>;
 
 const names: Record<string, string> = {

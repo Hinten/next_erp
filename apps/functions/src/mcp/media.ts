@@ -19,6 +19,7 @@ import {
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, expiry, type Principal } from './auth';
 import { photoBits, suppliedBytes, upload, uploadRef } from './photos';
+import { PRODUTO_INEXISTENTE } from './catalogBase';
 import { McpError, type Tool, type ToolContext } from './types';
 
 // Same limits as the product screen (VideoManager / AnexoManager).
@@ -215,7 +216,7 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
   const { db, tx } = ctx;
   const ref = produtoCollection.docRef(db, {}, a.id);
   const current = (await tx.get(ref)).data();
-  if (!current) throw new McpError('Produto não encontrado.');
+  if (!current) throw new McpError(PRODUTO_INEXISTENTE);
   const before: Entry[] = video
     ? z.array(videoSchema).parse(current.videos ?? [])
     : z.array(anexoSchema).parse(current.anexos ?? []);
