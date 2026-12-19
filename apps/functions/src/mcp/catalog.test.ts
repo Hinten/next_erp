@@ -3,12 +3,14 @@ import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
+  candidatoSku,
   productAnexoPath,
   productArquivoId,
   productOriginalPath,
   productVideoPath,
 } from '@delfrance/schemas';
 import { catalogTools } from './catalog';
+import { sorteioDaProposta } from './catalogSku';
 import { createAdminProdutoPort } from './catalogPort';
 import { readFamily } from './catalogBase';
 import type { ToolContext } from './types';
@@ -481,6 +483,79 @@ describe('mídia do produto novo', () => {
     ).rejects.toThrow(/acesso de escrita a arquivos/);
     const plain = await run('propor_produto', identity);
     expect(plain.preview).not.toHaveProperty('fotos');
+  });
+});
+
+describe('SKU gerado pelo ERP', () => {
+  const nome = { nome: 'Camisa' };
+  // The candidates `propor_produto` draws for the proposal id used by setup().
+  function candidatos(id = 'draft') {
+    const sortear = sorteioDaProposta(id);
+    return Array.from({ length: 3 }, () => candidatoSku(sortear()));
+  }
+
+  it('sorteioDaProposta repete a sequência para o mesmo id e varia entre ids', () => {
+    const a = sorteioDaProposta('x');
+    const b = sorteioDaProposta('x');
+    const values = Array.from({ length: 20 }, () => a());
+    expect(Array.from({ length: 20 }, () => b())).toEqual(values);
+    for (const v of values) expect(v >= 0 && v < 1).toBe(true);
+    expect(new Set(values).size).toBe(20);
+    expect(sorteioDaProposta('y')()).not.toBe(values[0]);
+  });
+
+  it('gera um SKU livre, mostra-o na prévia e aplica exatamente esse valor', async () => {
+    const [primeiro] = candidatos();
+    const { run, writes, ctx } = setup();
+    ctx.applying = false;
+    const draft = await run('propor_produto', nome);
+    expect(primeiro).toMatch(/^\d{1,9}$/u);
+    expect(draft.preview.depois).toMatchObject({ sku: primeiro });
+    expect(draft.warnings).toEqual([
+      'SKU gerado pelo ERP: ' + primeiro + '. Confira antes de aprovar.',
+    ]);
+    expect(writes).toEqual({});
+    // Approval re-runs the tool with the same proposal id: same SKU, same preview.
+    ctx.applying = true;
+    const approved = await run('propor_produto', nome);
+    expect(approved.preview).toEqual(draft.preview);
+    expect(approved.warnings).toEqual(draft.warnings);
+    approved.apply!();
+    expect(writes['produtos/draft']).toMatchObject({ sku: primeiro, filhoUnicoId: 'draft-un' });
+    expect(writes['produtos/draft-un']).toMatchObject({ sku: primeiro + '-UN', paiId: 'draft' });
+  });
+
+  it('pula um candidato que outro produto já usa', async () => {
+    const [primeiro, segundo] = candidatos();
+    const { run } = setup({ 'produtos/old': { nome: 'Outro', sku: primeiro } });
+    const result = await run('propor_produto', nome);
+    expect(result.preview.depois).toMatchObject({ sku: segundo });
+  });
+
+  it('gera outro SKU para outra proposta', async () => {
+    const { run, ctx } = setup();
+    const a = await run('propor_produto', nome);
+    ctx.id = 'outra';
+    const b = await run('propor_produto', nome);
+    expect((b.preview.depois as { sku: string }).sku).toBe(candidatos('outra')[0]);
+    expect(b.preview.depois).not.toEqual(a.preview.depois);
+  });
+
+  it('deriva os SKUs das variações do SKU gerado', async () => {
+    const [primeiro] = candidatos();
+    const { run } = setup(group);
+    const result = await run('propor_produto', { ...nome, variacoes });
+    expect(result.preview.variacoes).toMatchObject([
+      { depois: { sku: primeiro + '-P' } },
+      { depois: { sku: primeiro + '-M' } },
+    ]);
+  });
+
+  it('mantém o SKU informado, sem gerar nem avisar', async () => {
+    const { run } = setup();
+    const result = await run('propor_produto', identity);
+    expect(result.preview.depois).toMatchObject({ sku: 'C01' });
+    expect(result.warnings).toEqual([]);
   });
 });
 
