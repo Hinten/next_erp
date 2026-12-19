@@ -23,8 +23,8 @@ import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
 import { internalLink, label, object, shown, status, summary } from './presentation';
 import { SendChart } from './SendChart';
 import { eligible, StartUptin, UptinDetails, uptinPlan } from './Uptin';
-import { Photos, photoOrderSchema } from './Photos';
-import { photoIds, Preview, ProposalFootnotes } from './Preview';
+import { photoOrderSchema } from './Photos';
+import { Preview, ProductMedia, ProposalFootnotes } from './Preview';
 import { EditProposal } from './EditProposal';
 import { ProductProposalEditor } from './ProductProposalEditor';
 import { otherInputKeys, productProposal } from './productProposal';
@@ -78,7 +78,6 @@ export function Review({
   // Same states the server's `edit` accepts (`pending(…, edit = true)`).
   const editable = canReview || (!consumed && p.status === 'conflict');
   const others = product ? otherInputKeys(product, p.input) : [];
-  const evidence = product ? photoIds(p) : [];
   return (
     <Paper p="lg" radius="md" withBorder style={{ overflowWrap: 'anywhere' }}>
       <Stack gap="md">
@@ -161,7 +160,7 @@ export function Review({
                 })}
               </Alert>
             )}
-            {evidence.length > 0 && <Photos ids={evidence} />}
+            <ProductMedia proposal={p} />
             <ProductProposalEditor
               proposal={p}
               view={product}

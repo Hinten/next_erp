@@ -54,6 +54,11 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
 | `ERP_MCP_FILE_HOSTS`          | Functions runtime, optional    | Comma-separated exact HTTPS download hosts under `.oaiusercontent.com`. Empty disables URL downloads.         |
 | `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                      | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.               |
 
+⚠️ **Rollout order for a new proposal status.** The web console parses the
+proposal list with a strict status enum. Roll out the web app before the Functions
+codebase whenever the Functions side adds a status (for example `withdrawn`),
+or a single row in the new status makes the whole review list fail to load.
+
 Register only callbacks you control. A local public client with a fixed
 loopback port can use this value for `ERP_MCP_CLIENTS`.
 
@@ -154,6 +159,16 @@ existing migration queue and preserve the receipts.
   exists. For another proposal, approve once after signing in recently and
   verify the parent and members. A conflicting edit needs a fresh review.
   Validate costs, dimension warnings and sellable components for kits.
+- File a `propor_produto` with something missing, then the corrected one with
+  the same SKU and a new `requestId`. The second response lists the first under
+  `propostasPendentesMesmoSku`. `consultar_proposta` returns the original
+  `input`. Withdraw the first with `retirar_proposta` at its current revision:
+  `/produtos/revisoes` shows it as **Retirada pelo agente** with the reason and
+  no actions. A stale revision, an approved or applied proposal, and a
+  `catalog.read`-only session are refused. Before approval, any follow-up on
+  the new product (`propor_alteracao_produto`, `organizar_fotos`,
+  `propor_vinculo_tabela`) says the product exists only after approval. The
+  agent must never use a browser on the ERP screens.
 - Propose a product without `sku`. The preview must show the generated SKU
   (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
   check that the product holds exactly that SKU.
@@ -176,6 +191,19 @@ existing migration queue and preserve the receipts.
   channels for each video on the Vídeos tab: the MCP cannot measure format or
   duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
   request, so larger files must come through the ChatGPT `file` parameter.
+- For a new product, stage two photos, a PDF and an MP4 first, then file ONE
+  `propor_produto` with `variacoes`, `fotos` (one tied to an option through
+  `variacao`), `videos` and `anexos`. The review shows the private thumbnails
+  in the proposed order and lists the video and attachment by name. Nothing
+  reaches `produtos/<id>/…` before approval. Approve once: the product is
+  created with the gallery on the parent, the option's photo carries its
+  `variantePath`, and the Vídeos and Anexos tabs list the files. A photo for
+  an option outside `variacoes`, another user's upload, an expired one, or a
+  video sent in `fotos` is refused at proposal time. An approval refused
+  before the copy (for example a SKU taken meanwhile) copies nothing. If the
+  copy itself is interrupted, retry after three minutes: files already copied
+  are skipped, and copied files of a product that was never created are
+  removed by the unreferenced arquivo sweep after its grace window.
 - Edit a family's variations with `propor_alteracao_variacoes`: rename one,
   change a SKU to one already in use (refused), and reorder with the full list
   of variation IDs. A product without variations is edited on the parent.

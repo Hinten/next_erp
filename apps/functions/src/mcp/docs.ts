@@ -149,6 +149,26 @@ const perTool: Record<string, string> = {
     'video (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB).',
   'enviar_arquivo:nome': 'Nome exibido do arquivo. Padrão: o nome original.',
   'obter_foto:uploadId': 'ID do envio privado da foto.',
+  'propor_produto:fotos':
+    'Fotos do produto novo, na ordem de exibição. Envie antes com enviar_foto. Aplicadas junto com o produto.',
+  'propor_produto:fotos[].uploadId': 'ID do envio privado da foto, de enviar_foto.',
+  'propor_produto:fotos[].variacao':
+    'Opção de variação desta foto, uma das enviadas em variacoes. Omita para todas as variações.',
+  'propor_produto:fotos[].variacao.grupoId': 'ID do grupo da opção, como em variacoes.',
+  'propor_produto:fotos[].variacao.varianteId': 'ID da opção dentro do grupo, como em variacoes.',
+  'propor_produto:videos':
+    'Vídeos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo video).',
+  'propor_produto:videos[].uploadId': 'ID do envio privado do vídeo, de enviar_arquivo.',
+  'propor_produto:anexos':
+    'Anexos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo anexo).',
+  'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de enviar_arquivo.',
+  'consultar_proposta:id':
+    'ID da proposta, devolvido pela ferramenta que a criou ou por listar_propostas.',
+  'retirar_proposta:id': 'ID da proposta a retirar. Só propostas suas ainda não decididas.',
+  'retirar_proposta:revision':
+    'Revisão atual da proposta, de consultar_proposta ou listar_propostas. Se mudou, consulte de novo.',
+  'retirar_proposta:motivo':
+    'Por que a proposta é retirada, por exemplo: substituída pela proposta <id> com descrição e tamanhos.',
 };
 
 const object = (v: unknown): v is Record<string, unknown> =>
@@ -183,11 +203,30 @@ export const GUIA_CADASTRO = `# Guia de cadastro de produtos do ERP
 
 ## Como trabalhar
 1. Leia o contexto com ler_contexto (padrões da loja).
-2. Localize o produto com buscar_produtos e leia tudo com obter_produto.
+2. Localize o produto com buscar_produtos e leia tudo com obter_produto. Antes de propor, veja em listar_propostas se já existe uma proposta pendente para o mesmo produto ou SKU.
 3. Confira as fotos com ver_foto_produto antes de reordenar ou remover.
 4. Simule quando houver ferramenta de simulação (simular_variacoes, simular_precos, auditar_kit).
 5. Proponha. Toda alteração vira uma proposta que um operador revisa em /produtos/revisoes. Proposta não é alteração aplicada.
+Use somente as ferramentas deste MCP. Nunca use navegador nem as telas do ERP para criar, editar, aprovar ou retirar propostas: a revisão é do operador.
 Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
+
+## Propostas
+- Uma proposta é uma foto fixa do que você enviou. Ela não pode ser editada pelo MCP.
+- Status: draft (bloqueada, não pode ser aprovada), review (aguarda o operador), changes (o operador pediu ajustes: leia comment), conflict (o cadastro mudou depois da proposta), applied (aplicada), rejected (rejeitada), withdrawn (retirada). sending, validation e unconfirmed indicam um envio a um canal em andamento: não mexa.
+- Para corrigir uma proposta em draft, review, changes ou conflict:
+  1. Leia a entrada enviada com consultar_proposta (campo input) e a revisão atual.
+  2. Crie a proposta corrigida, completa, com um requestId novo.
+  3. Retire a antiga com retirar_proposta (id, revisão atual e motivo citando a nova).
+- Reutilize um requestId só para repetir exatamente a mesma chamada (por exemplo, depois de uma falha de rede). Com outros dados ele é recusado.
+- Se a resposta trouxer propostasPendentesMesmoSku, retire as propostas antigas que a nova substitui.
+- Uma proposta aprovada, aplicada ou em envio não pode ser retirada, nem um conflict que surgiu depois da aprovação (o operador resolve). Para desfazer o efeito, proponha uma nova alteração.
+
+## Produto novo
+- Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), variações, medidas, custo, listas de preço, e as fotos, vídeos e anexos (fotos, videos, anexos). Se o esquema de propor_produto tiver um campo para a tabela de medidas, informe-a ali também.
+- O produto só existe depois que o operador aprovar a proposta. O ID do novo produto é o ID da proposta (produtoId em consultar_proposta).
+- Até lá, nenhuma ferramenta age sobre ele: propor_alteracao_produto, propor_alteracao_variacoes, organizar_fotos, organizar_midia, propor_vinculo_tabela e as ferramentas de anúncio falham porque o produto ainda não existe. Não tente contornar.
+- propor_vinculo_tabela vincula uma tabela de medidas a um produto que já existe. Use-a depois da aprovação quando a tabela não foi informada no próprio propor_produto.
+- Envie antes as fotos com enviar_foto e os vídeos e anexos com enviar_arquivo, e inclua os uploadIds no propor_produto (os envios expiram em 7 dias). Quando listar_propostas mostrar applied, siga com as propostas que dependem do produto.
 
 ## Família de produtos
 - Todo produto vendável tem um pai. As variações são produtos filhos com paiId apontando para o pai.
@@ -212,9 +251,11 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 - Envie somente os campos que mudam.
 
 ## Fotos, vídeos e anexos
-- Fotos: enviar_foto prepara a imagem; organizar_fotos adiciona, remove e ordena. Cada foto pode valer para todas as variações ou para uma opção (variantePath).
-- Vídeos e anexos: enviar_arquivo prepara; organizar_midia adiciona, remove e ordena. Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.
-- Os arquivos ficam privados até a aprovação.
+- Produto novo: envie primeiro cada foto com enviar_foto e cada vídeo ou anexo com enviar_arquivo. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
+- Em propor_produto, a ordem de fotos é a ordem de exibição. Para uma foto de uma opção, informe em variacao uma das opções enviadas em variacoes.
+- Produto existente: organizar_fotos adiciona, remove e ordena fotos; cada foto vale para todas as variações ou para uma opção (variantePath). organizar_midia faz o mesmo com vídeos e anexos.
+- Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.
+- Os arquivos ficam privados até a aprovação. Os envios expiram em 7 dias: a proposta precisa ser aprovada antes disso.
 
 ## Publicação
 - publicado controla só a visibilidade no ERP. Não publica, pausa nem altera anúncios nos canais.

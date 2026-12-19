@@ -106,6 +106,7 @@ describe('MCP protocol', () => {
           'atualizar_contexto',
           'consultar_proposta',
           'listar_propostas',
+          'retirar_proposta',
         ].sort(),
       );
       for (const tool of tools)
@@ -126,6 +127,13 @@ describe('MCP protocol', () => {
     const reading = descriptors({ ...user, grant: { ...user.grant!, scopes: ['catalog.read'] } });
     expect(reading.map((t) => t.name)).toEqual(
       expect.arrayContaining(['ver_foto_produto', 'guia_cadastro', 'obter_produto']),
+    );
+    expect(reading.some((t) => t.name === 'retirar_proposta')).toBe(false);
+    const withdraw = descriptors(user).find((t) => t.name === 'retirar_proposta');
+    expect(withdraw?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(withdraw?.inputSchema.properties).not.toHaveProperty('requestId');
+    expect(withdraw?.inputSchema.required).toEqual(
+      expect.arrayContaining(['id', 'revision', 'motivo']),
     );
     const noWrite = descriptors({ ...user, mask: PERM.produto.read });
     expect(noWrite.some((t) => t.name === 'propor_produto')).toBe(false);
@@ -263,6 +271,8 @@ describe('MCP documentation', () => {
     'organizar_fotos',
     'enviar_arquivo',
     'organizar_midia',
+    'consultar_proposta',
+    'retirar_proposta',
   ];
   it('describes every input field of the catalog tools', () => {
     const missing: string[] = [];
@@ -297,6 +307,24 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
+  });
+  it('tells the agent to send a new product with its media in one proposal', () => {
+    expect(GUIA_CADASTRO).toMatch(/um único propor_produto com tudo/);
+    expect(GUIA_CADASTRO).toMatch(/expiram em 7 dias/);
+    const propor = descriptors(user).find((t) => t.name === 'propor_produto');
+    expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(['fotos', 'videos', 'anexos']),
+    );
+  });
+  it('explains the proposal lifecycle: MCP only, immutable proposals, withdrawal and approval first', () => {
+    expect(GUIA_CADASTRO).toMatch(/Nunca use navegador/);
+    expect(GUIA_CADASTRO).toMatch(/não pode ser editada/);
+    expect(GUIA_CADASTRO).toMatch(/retirar_proposta/);
+    expect(GUIA_CADASTRO).toMatch(/requestId novo/);
+    expect(GUIA_CADASTRO).toMatch(/só existe depois que o operador aprovar/);
+    expect(GUIA_CADASTRO).toMatch(/propor_vinculo_tabela/);
+    for (const status of ['draft', 'review', 'changes', 'conflict', 'withdrawn', 'sending'])
+      expect(GUIA_CADASTRO).toContain(status);
   });
   it('identifies media by content, not by the declared type', () => {
     const ftyp = (...brands: string[]) => {

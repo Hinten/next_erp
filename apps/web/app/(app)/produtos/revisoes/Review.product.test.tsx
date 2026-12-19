@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, type DocumentReference } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildFotoRefsFromArquivoId } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError } from '@/lib/firebase/callable';
@@ -231,5 +232,49 @@ describe('product proposal in the product editor', () => {
     // Give any mount-time normalisation a chance to dirty the form before reading the button.
     await act(async () => {});
     expect(button('Aprovar versão 3').disabled).toBe(false);
+  });
+
+  it('shows the photos, videos and attachments of a new product from its single proposal', async () => {
+    const cover = { ...buildFotoRefsFromArquivoId('capa'), variantePath: null };
+    const blue = {
+      ...buildFotoRefsFromArquivoId('azul'),
+      variantePath: 'documents/grupoDeVariacoes/cor/variacoes/azul',
+    };
+    vi.spyOn(consoleApi, 'photo').mockImplementation(async (id) => ({
+      base64: id === 'capa' ? 'CCCC' : 'DDDD',
+    }));
+    mount({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Camisa', fotos: [{ uploadId: 'capa' }, { uploadId: 'azul' }] },
+      preview: {
+        produtoId: 'p4',
+        antes: null,
+        depois: { nome: 'Camisa' },
+        fotos: {
+          before: [],
+          after: [cover, blue],
+          removidas: [],
+          fotosNovas: [
+            { ...cover, uploadId: 'capa' },
+            { ...blue, uploadId: 'azul' },
+          ],
+        },
+        videos: [{ uploadId: 'v', nome: 'giro.mp4', tamanho: 20, tipo: 'video/mp4' }],
+        anexos: [{ uploadId: 'a', nome: 'ficha.pdf', tamanho: 10, tipo: 'application/pdf' }],
+      },
+    });
+    // The product editor's tab markers are icons with role="img" and no src.
+    await waitFor(() =>
+      expect(screen.getAllByRole('img').flatMap((img) => img.getAttribute('src') ?? [])).toEqual([
+        'data:image/jpeg;base64,CCCC',
+        'data:image/jpeg;base64,DDDD',
+      ]),
+    );
+    expect(screen.queryByText('Outros dados da proposta')).toBeNull();
+    expect(screen.getAllByText(/Foto nova/)).toHaveLength(2);
+    expect(screen.getByText(blue.variantePath)).toBeTruthy();
+    expect(screen.getByText('1. giro.mp4')).toBeTruthy();
+    expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
   });
 });

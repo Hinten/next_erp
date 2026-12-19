@@ -313,7 +313,13 @@ export function nextInput(view: ProductProposal, input: Bag, initial: Bag, value
 
 /** Input keys the editor does not show, listed so nothing in the proposal is hidden. */
 export function otherInputKeys(view: ProductProposal, input: Bag): string[] {
-  const known = new Set<string>([...MCP_PRODUTO_CAMPOS, 'extraData', ...Object.keys(STRUCTURAL)]);
+  const known = new Set<string>([
+    ...MCP_PRODUTO_CAMPOS,
+    'extraData',
+    ...Object.keys(STRUCTURAL),
+    // A new product's media, shown by `ProductMedia` beside the editor.
+    ...(view.tool === 'propor_produto' ? ['fotos', 'videos', 'anexos'] : []),
+  ]);
   const source =
     view.tool === 'propor_alteracao_produto' && object(input.alteracoes) ? input.alteracoes : input;
   const top =
