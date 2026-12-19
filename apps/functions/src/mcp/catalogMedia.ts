@@ -4,7 +4,7 @@ import { deriveFotosArquivosIds, varianteFakePath, type Produto } from '@delfran
 import type { Principal } from './auth';
 import { catalogId } from './catalogBase';
 import { promoteMedia, stagedMedia } from './media';
-import { photoBits, promote, stagedPhoto } from './photos';
+import { PHOTOS_PER_CALL, photoBits, promote, stagedPhoto } from './photos';
 import { McpError, type ToolContext } from './types';
 
 const staged = z.strictObject({ uploadId: z.uuid() });
@@ -123,7 +123,14 @@ export async function promoteNewProduct(
   key: string,
 ) {
   const { fotos, videos, anexos } = newProductUploads(input);
-  if (fotos.length) await promote(db, actor, { owner: 'product', id: key, uploadIds: fotos });
+  // `fotos` takes more uploads than one promote call; promote is per upload
+  // and skips one already copied, so slices are independent and resumable.
+  for (let i = 0; i < fotos.length; i += PHOTOS_PER_CALL)
+    await promote(db, actor, {
+      owner: 'product',
+      id: key,
+      uploadIds: fotos.slice(i, i + PHOTOS_PER_CALL),
+    });
   if (videos.length) await promoteMedia(db, actor, { id: key, tipo: 'video', uploadIds: videos });
   if (anexos.length) await promoteMedia(db, actor, { id: key, tipo: 'anexo', uploadIds: anexos });
 }

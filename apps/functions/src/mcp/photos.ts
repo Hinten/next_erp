@@ -273,13 +273,15 @@ export async function catalogPhoto(db: Firestore, actor: Principal, raw: unknown
   throw new McpError('A foto não tem arquivo disponível no Storage. Confira o cadastro no ERP.');
 }
 
+/** The most staged photos one `organizar_fotos` call, or one `promote` call, takes. */
+export const PHOTOS_PER_CALL = 10;
 const organize = z.strictObject({
   owner,
   id: docIdSchema.max(180),
-  uploadIds: z.array(z.uuid()).max(10),
+  uploadIds: z.array(z.uuid()).max(PHOTOS_PER_CALL),
   remover: z.array(z.number().int().nonnegative()).max(150).optional(),
   order: z.array(z.number().int().nonnegative()).max(150).optional(),
-  variations: z.array(z.string().max(512).nullable()).max(10).optional(),
+  variations: z.array(z.string().max(512).nullable()).max(PHOTOS_PER_CALL).optional(),
 });
 type Owner = { owner: z.infer<typeof owner>; id: string };
 function target(a: Owner, hash: string) {
