@@ -1,5 +1,7 @@
 /**
- * One SEFAZ deadline per route request.
+ * One SEFAZ deadline per route request — and per run of the `functions:nfe`
+ * reconciler and sweep, whose 300 s timeout matches this ceiling
+ * (`functions/src/timeoutSefaz.ts`).
  *
  * `SEFAZ_SOAP_TIMEOUT_MS` (240 s) bounds ONE SOAP call, and the App Hosting
  * request ceiling is 300 s with CPU throttled outside a request. A route can make

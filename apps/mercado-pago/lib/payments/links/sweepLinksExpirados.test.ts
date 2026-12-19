@@ -20,7 +20,8 @@ import { AGORA_MS, UM_DIA_MS, docLink, linkId } from './testing/suporte';
 const h = vi.hoisted(() => ({ liberar: vi.fn() }));
 vi.mock('./linkStore', () => ({ liberarPedidoComLinksExpirados: h.liberar }));
 
-const { PAGINA_SWEEP_LINKS_EXPIRADOS, sweepLinksExpirados } = await import('./sweepLinksExpirados');
+const { MAX_LIBERACOES_NOMEADAS, PAGINA_SWEEP_LINKS_EXPIRADOS, sweepLinksExpirados } =
+  await import('./sweepLinksExpirados');
 
 type Doc = Record<string, unknown>;
 
@@ -134,7 +135,13 @@ describe('sweepLinksExpirados', () => {
       agoraMs: AGORA_MS,
       modo: 'simulacao',
     });
-    expect(r).toEqual({ examinados: 1, veredictos: { liberado: 1 }, truncado: false, erros: [] });
+    expect(r).toEqual({
+      examinados: 1,
+      veredictos: { liberado: 1 },
+      liberacoes: [{ pedidoId: 'p1', numero: null }],
+      truncado: false,
+      erros: [],
+    });
   });
 
   it('never opens a transaction for a pedido with no link, or one still payable', async () => {
@@ -159,6 +166,46 @@ describe('sweepLinksExpirados', () => {
       .mockResolvedValueOnce({ kind: 'liberado', simulacao: true });
     const r = await sweepLinksExpirados(db(), { agoraMs: AGORA_MS, modo: 'simulacao' });
     expect(r.veredictos).toEqual({ 'manter:pago': 1, simulado: 1 });
+  });
+
+  it('NAMES every pedido it would release, with its numero — the list simulacao exists for', async () => {
+    comLink('p1');
+    fake.pedidos.set('p1', { ...pedido(), numero: 'VEN-000101' });
+    comLink('p2');
+    fake.pedidos.set('p2', { ...pedido(), numero: 42 }); // not a string → null, never coerced
+    h.liberar.mockResolvedValue({ kind: 'liberado', simulacao: true });
+    const r = await sweepLinksExpirados(db(), { agoraMs: AGORA_MS, modo: 'simulacao' });
+    expect(r.veredictos).toEqual({ simulado: 2 });
+    expect(r.liberacoes).toEqual([
+      { pedidoId: 'p1', numero: 'VEN-000101' },
+      { pedidoId: 'p2', numero: null },
+    ]);
+  });
+
+  it('near-miss: a kept, waiting, link-less or failing pedido is counted but NEVER named', async () => {
+    comLink('mantido');
+    comLink('liberado');
+    comLink('falha');
+    comLink('pagavel', { dataExpiracao: AGORA_MS + UM_DIA_MS });
+    fake.pedidos.set('semLink', pedido());
+    fake.falhas.add('falha');
+    h.liberar
+      .mockResolvedValueOnce({ kind: 'liberado', simulacao: false })
+      .mockResolvedValueOnce({ kind: 'manter', motivo: 'pago' });
+    const r = await sweepLinksExpirados(db(), { agoraMs: AGORA_MS, modo: 'ativo' });
+    // Ids sort: falha, liberado, mantido, pagavel, semLink.
+    expect(r.veredictos).toEqual({ liberado: 1, 'manter:pago': 1, aguardar: 1, semLinks: 1 });
+    expect(r.erros.map((e) => e.pedidoId)).toEqual(['falha']);
+    expect(r.liberacoes).toEqual([{ pedidoId: 'liberado', numero: null }]);
+  });
+
+  it('caps the NAMED list, never the counts', async () => {
+    const n = MAX_LIBERACOES_NOMEADAS + 2;
+    for (let i = 0; i < n; i += 1) comLink(`p${String(i).padStart(5, '0')}`);
+    const r = await sweepLinksExpirados(db(), { agoraMs: AGORA_MS, modo: 'ativo' });
+    expect(r.veredictos).toEqual({ liberado: n });
+    expect(r.liberacoes).toHaveLength(MAX_LIBERACOES_NOMEADAS);
+    expect(r.liberacoes[0]).toEqual({ pedidoId: 'p00000', numero: null });
   });
 
   it('pages with a document cursor until a short page', async () => {

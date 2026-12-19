@@ -16,6 +16,7 @@ import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
+import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 
 const fields: Record<string, string> = {
   nome: 'Nome',
@@ -51,6 +52,8 @@ const fields: Record<string, string> = {
   listaId: 'Código da lista',
   produtoId: 'Código do produto',
   tabMediId: 'Tabela de medidas',
+  tabelaDeMedidasModaUid: 'Tabela de medidas',
+  guias: 'Guias de tamanhos',
   integracaoId: 'Conta do Mercado Livre',
   chartIndex: 'Índice da guia',
   anuncioId: 'Anúncio',
@@ -281,6 +284,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
     p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
       ? p.preview.pendencias
       : null;
+  const sizeChart = proposalSizeChart(p);
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
       ([k, v]) =>
@@ -298,6 +302,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           ...(prices ? ['alteracoes'] : []),
           ...(photos ? ['before', 'after', 'fotosNovas', 'removidas', 'fotos'] : []),
           ...(pending ? ['pendencias'] : []),
+          ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
   );
@@ -344,6 +349,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : hasDiff ? (
         <Diff before={antes} after={depois} />
       ) : null}
+      {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
       {pending && (
         <Alert

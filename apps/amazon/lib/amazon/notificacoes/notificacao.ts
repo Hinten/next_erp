@@ -85,7 +85,8 @@
  * | `adiado/<motivo>` | defer | migrate to `deferred`, `tentativas` 0 | stays deferred; parks at 7 |
  * | `pedido-inexistente` | park | park | park |
  * | `recusa-deterministica/<classe>[/<status>]` (an order a key cannot be built from — `PedidoAmazonIlegivelError` — included, step 5) | park | park | park |
- * | thrown (429, 5xx, network, timeout, our config, gRPC, unknown; and step 5's three retryable classes: a lagging poll read, persistent batch contention, a recent first-seen cancellation) | queue backoff, then `failed` | `failed`, parks at 5 | GRADUATES to the hot lane |
+ * | `cancelamento-recente` (the QUEUE PIPELINE's only: a recent first-seen cancellation, {@link processarNaFilaAmazon}) | fail: `failed` on the FIRST attempt, no throw | `failed`, parks at 5 | GRADUATES to the hot lane |
+ * | thrown (429, 5xx, network, timeout, our config, gRPC, unknown; and step 5's two other retryable classes: a lagging poll read, persistent batch contention) | queue backoff, then `failed` | `failed`, parks at 5 | GRADUATES to the hot lane |
  *
  * `graduateDeferredTransientErrors`: a deferred row whose precondition cleared
  * and whose import then THREW returns to the hot lane with a fresh budget. A
@@ -367,6 +368,18 @@ export type ResultadoNotificacaoAmazon =
     };
 
 /**
+ * The QUEUE PIPELINE's outcome: a run's, plus the recent-cancel wait. A run
+ * ({@link processarNotificacaoAmazon}) never returns `cancelamento-recente`: it
+ * rethrows `AmazonCancelamentoRecenteError` AS ITSELF, which the manual import
+ * relies on (it retries, then reports `falhou/cancelamento-recente`). Only the
+ * pipeline's `process`, {@link processarNaFilaAmazon}, turns that throw into
+ * this outcome.
+ */
+export type ResultadoPipelineAmazon =
+  | ResultadoNotificacaoAmazon
+  | { readonly kind: 'cancelamento-recente' };
+
+/**
  * The step-5 importer: one order, re-fetched through the context's client, with
  * its own deps ({@link DepsImportadorAmazon}, built by
  * {@link processarNotificacaoAmazon}). The seam that holds it is
@@ -389,7 +402,7 @@ function motivoDaRecusa(classe: ClasseRecusaAmazon, status: number | null): stri
  * the same in the task and in both sweeps. An exhaustive `switch` with no
  * `default`, so an outcome kind added later fails to compile until it is mapped.
  */
-export function toDispositionAmazon(r: ResultadoNotificacaoAmazon): NotificationDisposition {
+export function toDispositionAmazon(r: ResultadoPipelineAmazon): NotificationDisposition {
   switch (r.kind) {
     case 'importado':
     case 'sem-mudanca':
@@ -407,6 +420,10 @@ export function toDispositionAmazon(r: ResultadoNotificacaoAmazon): Notification
       return { kind: 'park', reason: r.kind };
     case 'recusa-deterministica':
       return { kind: 'park', reason: motivoDaRecusa(r.classe, r.status) };
+    case 'cancelamento-recente':
+      // Retryable, but not by the queue: persisted `failed` at once for the hot
+      // sweep, which re-drives it after the window ({@link processarNaFilaAmazon}).
+      return { kind: 'fail', reason: r.kind };
   }
 }
 
@@ -554,7 +571,9 @@ export async function classificarFalhaDaTarefaAmazon(
   //  - a lagging poll read (only ever thrown on a queue attempt; a re-drive
   //    imports what it reads, so it can never park the row for good);
   //  - persistent batch contention (every attempt lost a precondition);
-  //  - a first-seen cancellation still inside the recent-cancel window.
+  //  - a first-seen cancellation still inside the recent-cancel window — which the
+  //    QUEUE pipeline then turns into a `fail` outcome instead of a throw
+  //    (`processarNaFilaAmazon`); the manual import still sees the throw.
   if (err instanceof PedidoAmazonIlegivelError) return recusa('PedidoAmazonIlegivelError', null);
   if (
     err instanceof AmazonLeituraDefasadaError ||
@@ -885,8 +904,40 @@ export async function processarNotificacaoAmazon(
   }
 }
 
+/**
+ * The queue pipeline's `process` (the task and both sweeps): one run, with the
+ * recent-cancel wait answered as an OUTCOME instead of a throw.
+ *
+ * A first-seen order cancelled less than 15 minutes ago cannot leave that window
+ * during the queue's retries — they span about 30 s (10 s, then 20 s) — so a
+ * rethrow bought nothing but two `Unhandled error` ERROR lines, two HTTP 500s
+ * and two `getOrder` calls before the final attempt persisted `failed` anyway
+ * (production, 2026-12-18/19). As `cancelamento-recente` → `fail`, the task
+ * persists `failed` on its FIRST attempt and the hot sweep re-drives it once the
+ * window has passed: the same row, the same re-fetch and re-read, so the same
+ * guard against an importer still holding an older read. In the sweeps it is
+ * the same move a throw made (hot: `failed`, parks at the cap; deferred:
+ * graduates), minus a sweep error entry.
+ *
+ * Only this class: the other two retryable classes can clear within the queue's
+ * backoff, and everything else is a transient for the queue (rule 6).
+ */
+async function processarNaFilaAmazon(
+  db: Firestore,
+  payload: PayloadNotificacaoAmazon,
+  deps: DepsExecucaoAmazon,
+  relatorio?: RelatorioDaExecucaoAmazon,
+): Promise<ResultadoPipelineAmazon> {
+  try {
+    return await processarNotificacaoAmazon(db, payload, deps, relatorio);
+  } catch (err) {
+    if (err instanceof AmazonCancelamentoRecenteError) return { kind: 'cancelamento-recente' };
+    throw err;
+  }
+}
+
 /** Never called: the storage-only pipeline below only persists. */
-function processoIndisponivel(): Promise<ResultadoNotificacaoAmazon> {
+function processoIndisponivel(): Promise<ResultadoPipelineAmazon> {
   return Promise.reject(
     new TypeError('pipeline de armazenamento da Amazon: process não é chamado aqui'),
   );
@@ -898,11 +949,8 @@ function processoIndisponivel(): Promise<ResultadoNotificacaoAmazon> {
  * a shorthand here would read as "this channel hand-rolled its own store".
  */
 function configAmazon(
-  processar: (
-    db: Firestore,
-    payload: PayloadNotificacaoAmazon,
-  ) => Promise<ResultadoNotificacaoAmazon>,
-): NotificationPipelineConfig<PayloadNotificacaoAmazon, ResultadoNotificacaoAmazon> {
+  processar: (db: Firestore, payload: PayloadNotificacaoAmazon) => Promise<ResultadoPipelineAmazon>,
+): NotificationPipelineConfig<PayloadNotificacaoAmazon, ResultadoPipelineAmazon> {
   return {
     channel: CANAL_LOG_AMAZON,
     collection: notificacaoAmazonCollection,
@@ -930,7 +978,7 @@ export function criarPipelineAmazon(
   relatorio?: RelatorioDaExecucaoAmazon,
 ) {
   return defineNotificationPipeline(
-    configAmazon((db, p) => processarNotificacaoAmazon(db, p, deps, relatorio)),
+    configAmazon((db, p) => processarNaFilaAmazon(db, p, deps, relatorio)),
   );
 }
 
@@ -945,7 +993,7 @@ const armazenamentoAmazon = defineNotificationPipeline(configAmazon(processoIndi
 export interface ResultadoTarefaAmazon {
   readonly resultado: NotificationTaskResult<
     PayloadNotificacaoAmazon,
-    ResultadoNotificacaoAmazon
+    ResultadoPipelineAmazon
   >['outcome'];
   /**
    * On `done` and `dropped` only — the arms that persist NOTHING, so the log is
@@ -967,7 +1015,7 @@ export interface ResultadoTarefaAmazon {
 
 type ResultadoDaTarefaNoCore = NotificationTaskResult<
   PayloadNotificacaoAmazon,
-  ResultadoNotificacaoAmazon
+  ResultadoPipelineAmazon
 >;
 
 /** The `detalhe` of a dispatch: present only on the arms that leave no document. */

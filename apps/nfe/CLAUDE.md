@@ -573,8 +573,9 @@ every route that reaches SEFAZ is wrapped in `comPrazoSefazDaRequisicao`
 waits only for what is left, and a call with nothing left throws
 `NFeTransportError` before anything is sent (`comPrazoSefaz` /
 `timeoutDaChamadaSefaz` in the transport). A new SEFAZ route must be wrapped
-the same way. The `functions:nfe` reconciler and sweep run outside any deadline
-and keep the per-call timeout.
+the same way. The `functions:nfe` reconciler and sweep are wrapped the same way,
+with `timeoutSeconds: 300` (`functions/src/timeoutSefaz.ts`): at gen2's 60 s
+default a SEFAZ stall ended as a platform 504 with nothing recorded (2026-12-18).
 
 **CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,
 nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.

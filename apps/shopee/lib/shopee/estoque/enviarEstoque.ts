@@ -106,6 +106,7 @@ import {
   MAX_MODELOS_POR_TASK,
   MOTIVOS_DE_PAUSA,
   PAUSE_REENQUEUE_JITTER_MAX_S,
+  STOCK_SEND_MAX_ATTEMPTS,
   isShopeeStockSyncEnabled,
   maxPauseReenqueues,
   pausaFeriasH,
@@ -118,6 +119,7 @@ import {
   MENSAGEM_POR_MOTIVO,
   MOTIVO_ESTOQUE_SHOPEE,
   RESULTADO_MODELO,
+  ShopeeEstoqueNadaAceitoError,
   ShopeeStockTasksDisabledError,
   limitarMensagemEstoque,
   type LinhaDeModeloEnviada,
@@ -283,11 +285,14 @@ export interface EnvioEstoqueDeps {
   /** The ONE clock reading of this dispatch, in MILLISECONDS. */
   readonly nowMs: number;
   /**
-   * The queue's attempt counter, LOGGED and never branched on.
+   * The queue's attempt counter, 0-based.
    *
-   * Nothing this handler does depends on which attempt it is: the payload is
-   * sent verbatim every time, and every arm either finishes the task or
-   * rethrows for the queue's own ladder. It is carried so a log line can say
+   * The payload is sent verbatim on every attempt, and every arm either
+   * finishes the task or rethrows for the queue's own ladder. ONE branch reads
+   * it: a 200 that landed NOTHING because Shopee refused every model for its own
+   * transient reason throws {@link ShopeeEstoqueNadaAceitoError} on every
+   * attempt but the last (`STOCK_SEND_MAX_ATTEMPTS - 1`), which records the
+   * partial instead. Absent reads as `0`. It is also logged, so a line can say
    * "this listing has now failed twice" without a second data source.
    */
   readonly retryCount?: number;
@@ -495,6 +500,12 @@ function classificarCodigoDeEstoque(
   if (kind === SHOPEE_ERROR_KIND.transient) return { arm: 'transitorio' };
   if (nu === 'error_inner' || nu === 'error_system_busy') return { arm: 'transitorio' };
   if (msg.includes('please try later')) return { arm: 'transitorio' };
+  // Shopee's INTERNAL product-service limiter, measured on BR production as a
+  // per-model `failed_reason` ("Failed to update product : failed to wait for
+  // rate limiter: rate: Wait(n=1) would exceed context deadline", 2026-12-19).
+  // Not our `error_limit` quota — that arrives as `ShopeeRateLimitError` and
+  // never reaches this table.
+  if (msg.includes('rate limiter')) return { arm: 'transitorio' };
 
   // ---- K ----
   return { arm: 'desconhecida' };
@@ -569,6 +580,9 @@ function motivoDoModeloRecusado(texto: string): MotivoEstoqueShopee {
       // A transient-looking reason on ONE model of an otherwise accepted call
       // is not retryable either: the other models landed, and re-driving the
       // task would republish them. Recorded with the raw text instead.
+      // (When NO model landed and every reason is transient, the call never
+      // gets here before its last attempt: `atribuirEGravar` throws for a
+      // retry — see `nadaAceitoPorFalhaTransitoria`.)
       return MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida;
   }
 }
@@ -1273,7 +1287,38 @@ async function atribuirEGravar(
   if (!pisoJaTentado && algumaRecusaDePiso(envelope)) {
     return caminhoDoPisoPorModelo(ctx, envelope, a);
   }
+  if (
+    nadaAceitoPorFalhaTransitoria(envelope, a) &&
+    (ctx.deps.retryCount ?? 0) < STOCK_SEND_MAX_ATTEMPTS - 1
+  ) {
+    // Nothing is written: a retry that succeeds must not find a refusal
+    // recorded behind it (arm J's rule, one altitude down).
+    throw new ShopeeEstoqueNadaAceitoError(
+      ctx.payload.itemId,
+      envelope.failure_list.length,
+      envelope.failure_list[0]?.failed_reason ?? '',
+    );
+  }
   return gravarEnvelope(ctx, a, false);
+}
+
+/**
+ * Whether this 200 LANDED NOTHING because Shopee refused every model of the
+ * call for its own hiccup: no model accepted, an empty `success_list`, and
+ * every `failure_list` reason read as arm J (`transitorio`) by the ONE table.
+ *
+ * ⚠️ All three, and each is the safe direction. One accepted model means a
+ * retry would republish it (the per-model rule in `motivoDoModeloRecusado`);
+ * one refusal of any other arm is a verdict a retry cannot change, so the call
+ * is recorded as today; and an empty `failure_list` is not a refusal at all.
+ */
+function nadaAceitoPorFalhaTransitoria(envelope: ShopeeUpdateStock, a: Atribuicao): boolean {
+  if (a.enviados > 0 || envelope.success_list.length > 0) return false;
+  if (envelope.failure_list.length === 0) return false;
+  return envelope.failure_list.every((linha) => {
+    const texto = linha.failed_reason ?? '';
+    return classificarCodigoDeEstoque(texto, texto, SHOPEE_ERROR_KIND.other).arm === 'transitorio';
+  });
 }
 
 /**

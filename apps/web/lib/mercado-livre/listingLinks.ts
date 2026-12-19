@@ -78,10 +78,14 @@ export function anuncioRemovidoPorModeracao(link: { estado?: string | null }): b
  *    `MLB123`, and the public URL wants the digits with a hyphen. A pure string
  *    transform, no round trip needed.
  *  - **User Products** — the stored id is `familyId ?? itemId`, and a família id
- *    addresses nothing public, so the answer comes from the backend
- *    (`/api/marketplace/mercado-livre/link-anuncio`). `firstMemberItemId` is
- *    accepted for the case where the caller already knows a member's own MLB
- *    item, which resolves and redirects with no round trip at all.
+ *    addresses nothing public. When the caller already knows a member's own MLB
+ *    item (`firstMemberItemId`, picked by {@link membroParaLink} from the
+ *    member links the tab subscribes to anyway), that item's page IS the answer,
+ *    with no round trip. Only without one does the answer come from the backend
+ *    (`/api/marketplace/mercado-livre/link-anuncio`) — and that path depends on
+ *    ML still resolving the stored família id, which it does not always do: a
+ *    live família whose lookup came back empty used to read "o anúncio não
+ *    existe mais" while every variation's own link opened fine.
  *
  * ⚠️ This deliberately does NOT build `mercadolivre.com.br/up/<user_product_id>`,
  * and neither may anything else. A User Product is a *product*, not an offer, so
@@ -116,6 +120,36 @@ export function listingPermalink(
 export function mlbProductUrl(itemId: string): string | null {
   const digits = itemId.replace(/\D/g, '');
   return digits ? `https://produto.mercadolivre.com.br/MLB-${digits}` : null;
+}
+
+/**
+ * Which member item the parent's "ver no Mercado Livre" opens, or null when no
+ * member link carries one.
+ *
+ * An `active` member first, then any member — the same preference the backend's
+ * `familyItemUrl` applies (`status=active` search, then unfiltered), so the two
+ * paths land on the same kind of page. A paused member is still honest to show
+ * when nothing is selling; a sibling's `/up/` page is not (see
+ * {@link listingPermalink}).
+ *
+ * Ordered by `itemId` before picking, so the choice does not change with the
+ * snapshot's delivery order — the link must not flicker between renders.
+ *
+ * ⚠️ A member without an `itemId` is a legacy `variations[]` row, not a listing
+ * of its own, and is never picked.
+ */
+export function membroParaLink(
+  membros: ReadonlyArray<{ itemId?: string | null; status?: string | null }>,
+): string | null {
+  const comItem = membros
+    .flatMap((m) =>
+      typeof m.itemId === 'string' && m.itemId !== ''
+        ? [{ itemId: m.itemId, ativo: m.status === 'active' }]
+        : [],
+    )
+    .sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0));
+  const escolhido = comItem.find((m) => m.ativo) ?? comItem[0];
+  return escolhido?.itemId ?? null;
 }
 
 /**
