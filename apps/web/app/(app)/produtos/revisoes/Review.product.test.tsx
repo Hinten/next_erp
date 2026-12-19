@@ -277,4 +277,47 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByText('1. giro.mp4')).toBeTruthy();
     expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
   });
+
+  it('shows the size chart a new product is created with, and marks the field it links', () => {
+    const tabelaMedidas = {
+      tabMediId: 't1',
+      integracaoId: 'acc',
+      nome: 'Camisetas adulto',
+      codigo: null,
+      guias: [
+        {
+          chartIndex: 0,
+          nome: 'Guia básica',
+          guia: null,
+          dominio: 'MLB-T_SHIRTS',
+          enviada: false,
+          completa: false,
+          cobertura: [
+            { produtoId: 'p-v1', linha: 1, tamanho: 'P' },
+            { produtoId: 'p-v2', linha: null, tamanho: null },
+          ],
+        },
+      ],
+    };
+    mount({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Camiseta', tabelaMedidas: { tabMediId: 't1', integracaoId: 'acc' } },
+      preview: {
+        produtoId: 'p5',
+        antes: null,
+        depois: { nome: 'Camiseta', tabelaDeMedidasModaUid: 'documents/tabMedi/t1' },
+        tabelaMedidas,
+      },
+    });
+    expect(screen.getByText('Tabela de medidas · Camisetas adulto')).toBeTruthy();
+    expect(screen.getByText('Não enviada')).toBeTruthy();
+    expect(screen.getByText('p-v1').closest('tr')?.textContent).toContain('P');
+    expect(screen.getByText('p-v2').closest('tr')?.textContent).toContain(
+      'Sem linha correspondente',
+    );
+    // The chart input is shown, not dumped as raw data; nome + the chart field are marked.
+    expect(screen.queryByText('Outros dados da proposta')).toBeNull();
+    expect(within(tab(/Dados gerais/)).getByRole('img', { name: '2 campos alterados pela IA' }));
+  });
 });

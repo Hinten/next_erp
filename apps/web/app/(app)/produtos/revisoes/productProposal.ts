@@ -31,6 +31,8 @@ const STRUCTURAL: Record<string, string> = {
   componentes: 'componentesKit',
   variacoes: 'variacoesUid',
   listasDePrecoIds: 'precos',
+  // #2611: the chart a new product is created with, linked by this field.
+  tabelaMedidas: 'tabelaDeMedidasModaUid',
 };
 
 export interface ProductProposal {

@@ -26,6 +26,7 @@ import { eligible, StartUptin, UptinDetails, uptinPlan } from './Uptin';
 import { photoOrderSchema } from './Photos';
 import { Preview, ProductMedia, ProposalFootnotes } from './Preview';
 import { EditProposal } from './EditProposal';
+import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 import { ProductProposalEditor } from './ProductProposalEditor';
 import { otherInputKeys, productProposal } from './productProposal';
 
@@ -78,6 +79,7 @@ export function Review({
   // Same states the server's `edit` accepts (`pending(…, edit = true)`).
   const editable = canReview || (!consumed && p.status === 'conflict');
   const others = product ? otherInputKeys(product, p.input) : [];
+  const sizeChart = product ? proposalSizeChart(p) : null;
   return (
     <Paper p="lg" radius="md" withBorder style={{ overflowWrap: 'anywhere' }}>
       <Stack gap="md">
@@ -161,6 +163,7 @@ export function Review({
               </Alert>
             )}
             <ProductMedia proposal={p} />
+            {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
             <ProductProposalEditor
               proposal={p}
               view={product}
