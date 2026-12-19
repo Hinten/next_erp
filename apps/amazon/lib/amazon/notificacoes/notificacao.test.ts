@@ -437,6 +437,13 @@ describe('toDispositionAmazon — total, phase-independent', () => {
     }
   });
 
+  it('★ the queue pipeline’s recent-cancel wait FAILS — kept for the hot sweep, never resolved, parked or deferred', () => {
+    expect(toDispositionAmazon({ kind: 'cancelamento-recente' })).toEqual({
+      kind: 'fail',
+      reason: 'cancelamento-recente',
+    });
+  });
+
   it('every adiamento motivo DEFERS — none parks, none drops (#808)', () => {
     for (const motivo of Object.values(MOTIVO_ADIAMENTO_AMAZON)) {
       expect(toDispositionAmazon({ kind: 'adiado', motivo }).kind, motivo).toBe('defer');
@@ -1266,6 +1273,9 @@ describe('the sanitizing boundary (§3 decision 31)', () => {
     ],
   ];
 
+  // The RUN rethrows all three, the recent-cancel wait included: the manual import
+  // (`pedidos/processarImportacaoManual.ts`) calls the run directly and relies on
+  // that throw. Only the queue pipeline turns the wait into an outcome (below).
   it.each(RETENTAVEIS)(
     '★ step 5: %s leaves the run AS ITSELF — no cause, ids and counts only — for the queue to retry',
     async (_nome, criar, campos) => {
@@ -1281,7 +1291,19 @@ describe('the sanitizing boundary (§3 decision 31)', () => {
     },
   );
 
-  it.each(RETENTAVEIS)(
+  /** The two the QUEUE still retries: each can clear within its backoff. */
+  const RETENTAVEIS_NA_FILA = RETENTAVEIS.filter(
+    ([nome]) => nome !== 'AmazonCancelamentoRecenteError',
+  );
+
+  it('the queue retries exactly the lagging read and the batch contention', () => {
+    expect(RETENTAVEIS_NA_FILA.map(([nome]) => nome)).toEqual([
+      'AmazonLeituraDefasadaError',
+      'AmazonPedidoEmConflitoError',
+    ]);
+  });
+
+  it.each(RETENTAVEIS_NA_FILA)(
     '★ step 5: %s on the FINAL attempt is persisted `failed` (the hot sweep re-drives it), never parked',
     async (_nome, criar) => {
       contaConectada();
@@ -1297,6 +1319,29 @@ describe('the sanitizing boundary (§3 decision 31)', () => {
       expect(String(db.ler(caminhoDe(push()))?.erro)).toContain(PEDIDO);
     },
   );
+
+  it('★ AmazonCancelamentoRecenteError is persisted `failed` on the FIRST attempt — no rethrow, so no queue retry, no `Unhandled error`, no HTTP 500', async () => {
+    contaConectada();
+    let leituras = 0;
+    const { deps } = depsExec(
+      {
+        importador: () => {
+          leituras += 1;
+          return Promise.reject(new AmazonCancelamentoRecenteError(ID, PEDIDO, 780));
+        },
+      },
+      0,
+    );
+    const r = await tratarTarefaLeituraAmazon(asDb(db), push(), deps);
+    expect(r).toMatchObject({ resultado: 'failed', detalhe: null, importacao: null, contaId: ID });
+    expect(leituras).toBe(1);
+    // The same row the final attempt used to leave, for the hot sweep, with the code as its reason.
+    expect(db.ler(caminhoDe(push()))).toMatchObject({
+      status: 'failed',
+      tentativas: 0,
+      erro: 'cancelamento-recente',
+    });
+  });
 
   it('★ step 5: PedidoAmazonIlegivelError PARKS the notification at once, with its class as the reason', async () => {
     contaConectada();
@@ -1476,6 +1521,26 @@ describe('the HOT sweep', () => {
     ]);
   });
 
+  it('★ a recent-cancel wait on a re-drive stays `failed` with one more pass, as a counted outcome (no sweep error), and PARKS at the cap', async () => {
+    contaConectada();
+    const n = seedNotificacao(push(), { tentativas: 1 });
+    const { deps } = depsLeitura({
+      importador: falhaCom(new AmazonCancelamentoRecenteError(ID, PEDIDO, 899)),
+    });
+    const r = await reprocessarNotificacoesAmazon(asDb(db), OPTS, deps);
+    expect(r.outcomes).toEqual({ failed: 1 });
+    expect(r.errors).toEqual([]);
+    expect(db.ler(n)).toMatchObject({
+      status: 'failed',
+      tentativas: 2,
+      erro: 'cancelamento-recente',
+    });
+
+    db.seed(n, { ...db.ler(n), tentativas: MAX_TENTATIVAS - 1, processedAt: 0 });
+    await reprocessarNotificacoesAmazon(asDb(db), OPTS, deps);
+    expect(db.ler(n)).toMatchObject({ status: 'parked', tentativas: MAX_TENTATIVAS });
+  });
+
   it('a throw at the cap PARKS (MAX_TENTATIVAS, by constant)', async () => {
     contaConectada();
     const n = seedNotificacao(push(), { tentativas: MAX_TENTATIVAS - 1 });
@@ -1619,6 +1684,22 @@ describe('the DEFERRED sweep', () => {
       tentativas: 0,
       processedAt: 0,
       erro: 'falha da Amazon na tarefa: AmazonHttpError HTTP 503',
+    });
+    expect(r.outcomes).toEqual({ redriven: 1 });
+  });
+
+  it('graduation: the precondition clears and the order is a recent-cancel wait ⇒ back to the hot lane, fresh, as a throw would', async () => {
+    contaConectada();
+    const n = seedNotificacao(push(), { status: 'deferred', tentativas: 4 });
+    const { deps } = depsLeitura({
+      importador: falhaCom(new AmazonCancelamentoRecenteError(ID, PEDIDO, 60)),
+    });
+    const r = await reprocessarAdiadasAmazon(asDb(db), OPTS, deps);
+    expect(db.ler(n)).toMatchObject({
+      status: 'failed',
+      tentativas: 0,
+      processedAt: 0,
+      erro: 'cancelamento-recente',
     });
     expect(r.outcomes).toEqual({ redriven: 1 });
   });
