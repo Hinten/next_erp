@@ -188,7 +188,14 @@ const proporProduto = catalogTool(
     const draft = produtoCollection.parse({ ...patch, ...recipe?.patch });
     if (listasDePrecoIds.length && !draft.custo)
       throw new McpError('Informe o custo para calcular os preços iniciais.');
-    const prices = await initialPrices(ctx, id, draft, listasDePrecoIds, dependencies.resolved);
+    const prices = await initialPrices(
+      ctx,
+      id,
+      draft,
+      listasDePrecoIds,
+      dependencies.resolved,
+      dependencies.measurements,
+    );
     const parent = { ...draft, precos: prices.precos };
     let children: ChildPlan[];
     let grupos: { grupoId: string; versao: string | null }[] = [];

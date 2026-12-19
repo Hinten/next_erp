@@ -1,8 +1,9 @@
 import type { ListaDePrecos } from '../../listaDePrecos';
 import type { ComponentesKit } from '../collection/embedded/kit';
 import {
-  componentesValidosDoKit,
+  chaveComposicao,
   dimensoesEfetivas,
+  temComposicaoDeKit,
   type ProdutoParaDimensoes,
   type RecusaDimensoes,
 } from './dimensoesKit';
@@ -26,26 +27,44 @@ export interface ProdutoPrecoRow {
   componentesKit: ComponentesKit | null;
 }
 
-/** The four maps `custoDoKit`/`pesoDoKit` (and their `resolveComponent*`
- * building blocks) need to resolve a kit's components, keyed by component
- * produto id. `paiByProdutoId` maps a component id to its `paiId` (or `null`)
- * so a variation-child component with no own cost/weight can fall back to its
- * parent's — the parent's data is expected to already be present (parents are
- * exactly the rows `pageParentProdutos` streams). */
+/** What a dimension loader read, keyed by produto id (`null` = read, does not exist). */
+export type MapaDimensoesPreco = Readonly<Record<string, ProdutoParaDimensoes | null>>;
+
+/**
+ * The maps `custoDoKit` (and its `resolveComponentCusto` building block) needs
+ * to resolve a kit's COST, keyed by component produto id. `paiByProdutoId` maps
+ * a component id to its `paiId` (or `null`) so a variation-child component with
+ * no own cost can fall back to its parent's.
+ *
+ * A kit's WEIGHT never comes from here (#2358): it is computed by the kit reader
+ * from {@link KitResolucaoComDimensoes.dimensoesByProdutoId}.
+ */
 export interface KitResolucao {
   custoByProdutoId: Record<string, number | null | undefined>;
-  pesoBrutoByProdutoId: Record<string, number | null | undefined>;
-  pesoLiquidoByProdutoId: Record<string, number | null | undefined>;
   paiByProdutoId: Record<string, string | null | undefined>;
   /**
-   * The REAL reader map, when the caller read the kit through a dimension
-   * loader (`fetchMedidasParaDimensoes` in apps/web, `CarregadorDimensoes` /
-   * `dimensoesNaTransacao` on a server), keyed by produto id. Present ⇒ the
-   * weight is computed from it as every send path computes it — a sub-kit by
-   * its own recipe, a component's parent as read — and the four maps above
-   * feed the COST only. Absent ⇒ the legacy synthetic map ({@link mapaDaResolucao}).
+   * @deprecated Not read by anything since #2358 — a component's weight comes
+   * from {@link KitResolucaoComDimensoes.dimensoesByProdutoId}, where a sub-kit
+   * is weighed by its own recipe instead of its stored copy. Still required
+   * only because `loadComponents` (apps/functions `catalogKit.ts`) writes into
+   * it by index; drop both maps together with those writes.
    */
-  dimensoesByProdutoId?: Readonly<Record<string, ProdutoParaDimensoes | null>> | null;
+  pesoBrutoByProdutoId: Record<string, number | null | undefined>;
+  /** @deprecated See {@link KitResolucao.pesoBrutoByProdutoId}. */
+  pesoLiquidoByProdutoId: Record<string, number | null | undefined>;
+}
+
+/**
+ * {@link KitResolucao} plus the REAL reader map, read through a dimension
+ * loader — `fetchMedidasParaDimensoes` in apps/web, `CarregadorDimensoes` /
+ * `dimensoesNaTransacao` on a server — so a kit row's weight is computed as
+ * every send path computes it: a sub-kit by its own recipe (recursively), a
+ * component's parent as read, and anything the loader did not read REFUSED
+ * (`naoCarregado`) instead of guessed. Required by every weight consumer, so a
+ * caller cannot price a kit without having read its components.
+ */
+export interface KitResolucaoComDimensoes extends KitResolucao {
+  dimensoesByProdutoId: MapaDimensoesPreco;
 }
 
 /**
@@ -90,53 +109,29 @@ export function custoEfetivo(p: ProdutoPrecoRow, r: KitResolucao): CustoKitResul
 /**
  * Effective weight fed into `calcularPreco`'s `pesoKg` — the legacy fallback
  * chain `getPesoBrutoKg() ?? getPesoLiquidoKg() ?? 0.25`
- * (`alterarPrecoMassa2.dart:426-430`, `recalcularPrecos.dart:460`).
+ * (`alterarPrecoMassa2.dart:426-430`, `recalcularPrecos.dart:460`), routed
+ * through the on-demand kit reader ({@link dimensoesEfetivas}, #2358) so the
+ * price screens apply the SAME kit rule as every send path:
  *
- * Routed through the on-demand kit reader ({@link dimensoesEfetivas}, #2358) so
- * the price screens apply the SAME kit rule as every send path:
- *
- * - a kit with components weighs what its components weigh (`pesoDoKit`, never
- *   `null` — an unresolved component takes `KIT_PESO_*_FALLBACK_KG`), so the
- *   chain stops at the computed bruto;
+ * - a kit with components weighs what its components weigh — a sub-kit by its
+ *   own recipe, never its stored copy; an unresolved component takes
+ *   `KIT_PESO_*_FALLBACK_KG` — so the chain stops at the computed bruto;
  * - a non-kit, AND a kit with no components (#2358 owner decision 4), uses its
  *   own stored `pesoBrutoKg ?? pesoLiquidoKg ?? 0.25`;
- * - a malformed recipe entry (non-numeric `quantidade`) is skipped instead of
- *   turning the weight into `NaN`.
+ * - a kit the reader REFUSES (a cycle, nesting too deep, a component the loader
+ *   did not read) answers its {@link RecusaDimensoes} — "weight not computed",
+ *   never the crude 0.25 kg. {@link computeRecalculoRow} turns it into an error
+ *   row naming the kit.
  *
- * {@link KitResolucao} carries no component recipe, so a component is weighed by
- * its stored value — as before — and every component or parent missing from
- * its maps takes the crude per-component fallback, exactly as `pesoDoKit` did
- * on the raw maps. The one refusal left reachable is a kit listing ITSELF as a
- * component (`ciclo`), which reads the crude 0.25 kg rather than a number
- * computed from a loop.
- */
-export function pesoEfetivoKg(p: ProdutoPrecoRow, r: KitResolucao): number {
-  const peso = pesoEfetivoOuRecusa(p, r);
-  return 'recusa' in peso ? 0.25 : peso.pesoKg;
-}
-
-/**
- * {@link pesoEfetivoKg} WITHOUT the crude 0.25 kg on a refused kit: a kit whose
- * weight the reader refuses (a cycle, nesting too deep, a component the loader
- * did not read) answers its {@link RecusaDimensoes}, so the price row says
- * "weight not computed" instead of pricing a number nobody computed (#2358).
- * {@link computeRecalculoRow} reads this one.
- *
- * With {@link KitResolucao.dimensoesByProdutoId} the map is the loader's, with
- * the ROW as the root (its own weights decide a non-kit, as before); without it,
- * the synthetic {@link mapaDaResolucao}.
+ * The ROW is the reader's root (its own recipe decides, so cost and weight read
+ * the same composition); everything below it comes from `dimensoesByProdutoId`.
  */
 export function pesoEfetivoOuRecusa(
   p: ProdutoPrecoRow,
-  r: KitResolucao,
+  r: Pick<KitResolucaoComDimensoes, 'dimensoesByProdutoId'>,
 ): { readonly pesoKg: number } | { readonly recusa: RecusaDimensoes } {
-  const mapa = r.dimensoesByProdutoId
-    ? // Prototype-less: the reader asks `id in mapa`.
-      (Object.assign(Object.create(null) as Record<string, unknown>, r.dimensoesByProdutoId, {
-        [p.id]: raizDaLinha(p),
-      }) as Record<string, ProdutoParaDimensoes | null>)
-    : mapaDaResolucao(p, r);
-  const efetiva = dimensoesEfetivas(p.id, mapa);
+  const raiz = raizDaLinha(p);
+  const efetiva = dimensoesEfetivas(p.id, mapaComRaiz(r.dimensoesByProdutoId, p.id, raiz));
   if (efetiva.origem === 'recusado') return { recusa: efetiva };
   return { pesoKg: efetiva.dimensoes.pesoBrutoKg ?? efetiva.dimensoes.pesoLiquidoKg ?? 0.25 };
 }
@@ -156,37 +151,36 @@ function raizDaLinha(p: ProdutoPrecoRow): ProdutoParaDimensoes {
 }
 
 /**
- * {@link KitResolucao} reshaped into the reader's map: the row as the root, and
- * every component (plus every parent a component names) as a non-kit entry
- * carrying only its weights. Nothing is ever ABSENT — an id the maps lack reads
- * all-`null`, which takes the same per-component fallback `pesoDoKit` applied
- * to an `undefined` before — so the reader's coverage guard cannot fire on the
- * price screen, whose loaders never promised parents.
+ * `mapa` with `raiz` as the entry for `id`, WITHOUT copying the loader's map
+ * per row — a whole catalogue prices thousands of kits against one map, and a
+ * copy each would be quadratic.
+ *
+ * - A non-kit root needs nothing else: the reader answers its own values.
+ * - A kit root the loader already read with the SAME composition (the price
+ *   screen passes its kit rows as the loader's roots) computes identically
+ *   from the loaded entry: a kit with components is weighed from its recipe
+ *   alone, never from its own stored values.
+ * - Otherwise (the root is not in the map — an MCP root or a draft — or the
+ *   doc changed between the two reads) a prototype-less copy with the row on
+ *   top, so the weight reads the recipe the cost read.
  */
-function mapaDaResolucao(
-  p: ProdutoPrecoRow,
-  r: KitResolucao,
-): Record<string, ProdutoParaDimensoes | null> {
-  const mapa: Record<string, ProdutoParaDimensoes | null> = {};
-  const componente = (id: string): ProdutoParaDimensoes => ({
-    pesoBrutoKg: r.pesoBrutoByProdutoId[id] ?? null,
-    pesoLiquidoKg: r.pesoLiquidoByProdutoId[id] ?? null,
-    alturaCm: null,
-    larguraCm: null,
-    profundidadeCm: null,
-    paiId: r.paiByProdutoId[id] ?? null,
-    ehKit: false,
-    componentesKit: null,
-  });
-  for (const [id] of componentesValidosDoKit(p.componentesKit)) {
-    const c = componente(id);
-    mapa[id] = c;
-    if (c.paiId !== null && !(c.paiId in mapa)) mapa[c.paiId] = componente(c.paiId);
-  }
-  // The root goes in LAST: a kit naming itself as a component must read as the
-  // kit (and be refused as a cycle), not as a plain component.
-  mapa[p.id] = raizDaLinha(p);
-  return mapa;
+function mapaComRaiz(
+  mapa: MapaDimensoesPreco,
+  id: string,
+  raiz: ProdutoParaDimensoes,
+): MapaDimensoesPreco {
+  const novo = (): Record<string, ProdutoParaDimensoes | null> =>
+    // Prototype-less: the reader asks for own entries, and `id` may be any string.
+    Object.create(null) as Record<string, ProdutoParaDimensoes | null>;
+  if (!temComposicaoDeKit(raiz)) return Object.assign(novo(), { [id]: raiz });
+  const lido = Object.hasOwn(mapa, id) ? mapa[id] : undefined;
+  if (
+    lido != null &&
+    temComposicaoDeKit(lido) &&
+    chaveComposicao(lido.componentesKit) === chaveComposicao(raiz.componentesKit)
+  )
+    return mapa;
+  return Object.assign(novo(), mapa, { [id]: raiz });
 }
 
 /**
@@ -227,7 +221,7 @@ function skuOuSemSku(sku: string | null): string {
  */
 export function computeRecalculoRow(
   p: ProdutoPrecoRow,
-  r: KitResolucao,
+  r: KitResolucaoComDimensoes,
   listaId: string,
   lista: ListaFormulas,
 ): PrecoAlteracao {

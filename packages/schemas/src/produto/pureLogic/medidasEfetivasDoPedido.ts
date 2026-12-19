@@ -13,8 +13,8 @@
  *
  * Pure and total, so every surface that builds the Volume shares it: the server one (the Loja
  * Integrada order importer, through `lerMedidasDoPedidoAdmin` in `@delfrance/data/admin/produtos`)
- * calls it over the Admin loader's map. ⚠️ `apps/web`'s Frete tab (`produtoPeso.ts`) still holds its
- * own copy of this rule (`medidasDoPedido`); it should import this one instead.
+ * calls it over the Admin loader's map, and `apps/web`'s Frete tab and label buy (`produtoPeso.ts`)
+ * call it over the client loader's map. Keep it the only copy of this rule.
  */
 import type { ProdutoMedidas } from './dimensoes';
 import {

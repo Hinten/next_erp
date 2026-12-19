@@ -57,7 +57,9 @@
 // weight/box on a kit and assert the payload or quote carries the computed one
 // (ML `publish.test.ts`, Shopee `publicarAnuncio.test.ts`/`prepararKit.test.ts`,
 // LI `entradaEnviar.test.ts` and `importarPedido.test.ts`, freight
-// `seedVolumePadrao.test.ts` and `medidasProdutos.test.ts`, MCP `catalog.test.ts`). This file guards the SET of files: a new file touching
+// `seedVolumePadrao.test.ts` and `medidasProdutos.test.ts`, MCP `catalog.test.ts`,
+// price tools `precoEmMassa.test.ts` / `loadCatalogo.test.ts` /
+// `catalogPrices.test.ts`). This file guards the SET of files: a new file touching
 // the fields has to say which side of the line it is on.
 import { describe, expect, it } from 'vitest';
 
@@ -143,17 +145,21 @@ const LEITORES_DO_CANAL = {
   dimensoesDaListagemShopee: ['apps/shopee/lib/shopee/anuncios/dimensoesAnuncio.ts'],
   // Loja Integrada
   calcularDimensoesDosKitsLi: ['apps/loja-integrada/lib/lojaIntegrada/anuncio/dimensoesKitLi.ts'],
-  // Pedido freight (web)
-  medidasDoPedido: ['apps/web/app/(app)/pedidos/_components/tabs/frete/produtoPeso.ts'],
+  // Pedido freight (web) — the client loader into medidasEfetivasDoPedido (the same
+  // pedido rule the LI importer runs). produtoPeso.ts names none of the five fields,
+  // so it is not in INVENTARIO; its callers (seedVolumePadrao, VolumesEditor,
+  // etiquetaActions) reach the reader through these two names.
   fetchMedidasDoPedido: ['apps/web/app/(app)/pedidos/_components/tabs/frete/produtoPeso.ts'],
   loadMedidasDoPedido: ['apps/web/app/(app)/pedidos/_components/tabs/frete/produtoPeso.ts'],
-  fetchProdutoPesoMap: ['apps/web/app/(app)/pedidos/_components/tabs/frete/produtoPeso.ts'],
   // Produto form (web) — the draft in the form, not the stored doc
   dimensoesDoRascunho: ['apps/web/lib/produtos/dimensoesDoRascunho.ts'],
   carregarDimensoesDoRascunho: ['apps/web/lib/produtos/dimensoesDoRascunho.ts'],
   // Pedido freight (server) — the Loja Integrada order importer's default Volume
   medidasEfetivasDoPedido: ['packages/schemas/src/produto/pureLogic/medidasEfetivasDoPedido.ts'],
   lerMedidasDoPedidoAdmin: ['packages/data/src/admin/produtos/medidasProdutos.ts'],
+  // Price tools — bulk-price screen (web) and MCP simular/propor_precos weigh a row here
+  pesoEfetivoOuRecusa: ['packages/schemas/src/produto/pureLogic/precoEmMassa.ts'],
+  computeRecalculoRow: ['packages/schemas/src/produto/pureLogic/precoEmMassa.ts'],
   // MCP — inside the tool's transaction
   dimensoesNaTransacao: ['apps/functions/src/mcp/catalogBase.ts'],
   dimensoesDaPrevia: ['apps/functions/src/mcp/catalogVariants.ts'],
@@ -180,11 +186,9 @@ const INVENTARIO = {
   'apps/mercado-livre/lib/marketplace/anuncios/dimensoesLeitura.ts':
     'R — ML IO half: one CarregadorDimensoes per publish, seeded projection via produtoParaDimensoesArmazenado',
   'packages/schemas/src/produto/pureLogic/precoEmMassa.ts':
-    'R — pesoEfetivoKg routes every row through dimensoesEfetivas; a kit row’s stored weight reaches it only as the reader’s input and is ignored when the kit has components',
+    'R — pesoEfetivoOuRecusa / computeRecalculoRow route every row through dimensoesEfetivas over KitResolucaoComDimensoes.dimensoesByProdutoId (the loader’s map), the row as the root; a kit row’s stored weight is ignored when it has components, and a refused kit is an error row, never 0.25 kg',
   'apps/web/lib/produtos/bulkPreco/loadCatalogo.ts':
-    'R — bulk-price loader: projects ProdutoPrecoRow + the component weight maps that pesoEfetivoKg (precoEmMassa.ts, the reader) consumes',
-  'apps/web/app/(app)/produtos/alterar-precos/_components/ProdutoPickerModal.tsx':
-    'R — the same ProdutoPrecoRow projection as loadCatalogo for the live search window, consumed only by pesoEfetivoKg',
+    'R — bulk-price loader: projects ProdutoPrecoRow (a non-kit’s own weights) and fills dimensoesByProdutoId from fetchMedidasParaDimensoes with the kit rows (temComposicaoDeKit) as roots; builds no component weight map',
 
   // ---- C — components only -----------------------------------------------------
   'apps/functions/src/mcp/catalogKit.ts':
@@ -205,8 +209,6 @@ const INVENTARIO = {
     'E — native kit: produtoParaMedidas overlays ContextoKit.dimensoes through aplicarDimensoesShopee; K’s stored values are read only when nothing was computed',
   'packages/schemas/src/medidasLojaIntegrada.ts':
     'E — medidasDoMembroLi: a kit member takes only an origem:kit DimensoesEfetivas, never doPai nor its stored copy; a non-kit falls back to the root’s COMPUTED values',
-  'apps/web/app/(app)/pedidos/_components/tabs/frete/produtoPeso.ts':
-    'E — pedido Frete tab: medidasEfetivasParaMapa over the client loader; kit entries computed with paiId:null; refusals surface as KitDimensoesRecusadasError',
   'apps/web/app/(app)/produtos/_components/PesoField.tsx':
     'E — on a kit with components the five inputs give way to the computed line (carregarDimensoesDoRascunho, the DRAFT as the loader root so the reader’s own parent rule decides what is read); a non-kit and an empty kit keep the editable inputs',
   'apps/web/app/(app)/produtos/_components/PrecoCustoManager.tsx':
@@ -218,7 +220,7 @@ const INVENTARIO = {
   'apps/functions/src/mcp/catalogBase.ts':
     'E — productFields: stored five only for a produto that is not a kit with components (temComposicaoDeKit); a kit shows dimensoesNaTransacao’s computed values or null',
   'packages/schemas/src/produto/pureLogic/medidasEfetivasDoPedido.ts':
-    'E — pedido view for the LI order importer’s default Volume (via lerMedidasDoPedidoAdmin over CarregadorDimensoes): kit entries from medidasEfetivasParaMapa with paiId:null; refused kits and non-kit variations leaning on one go to recusas (no Volume), a boxless kit to kitsSemCaixa (standard box + warning); reads a non-kit’s stored values only for the pedido parent rule',
+    'E — THE pedido view, shared by the LI order importer’s default Volume (lerMedidasDoPedidoAdmin over CarregadorDimensoes) and the web Frete tab / etiqueta (fetchMedidasDoPedido / loadMedidasDoPedido over the client loader): kit entries from medidasEfetivasParaMapa with paiId:null; refused kits and non-kit variations leaning on one go to recusas (no Volume), a boxless kit to kitsSemCaixa (standard box + warning); reads a non-kit’s stored values only for the pedido parent rule',
   'apps/functions/src/mcp/catalog.ts':
     'E — propor_produto / propor_alteracao_produto previews show dimensoesDaPrevia’s computed values; also the field validators (W) and the CAMPOS_DIMENSOES_KIT refusal of a weight/box edit on a kit',
   'apps/functions/src/mcp/catalogVariants.ts':
@@ -292,7 +294,9 @@ const INVENTARIO = {
   'apps/web/app/(app)/produtos/revisoes/Preview.tsx': 'S — revision preview labels',
   'apps/web/lib/loja-integrada/importacaoRotulos.ts': 'S — LI import labels',
   'apps/web/app/(app)/produtos/_components/shopee/ShopeeEditor.tsx':
-    'S — projects the produto (produtoParaDimensoesArmazenado) only to ask temComposicaoDeKit, so a parcel refusal routes to the Kit tab; never reads or shows a weight or box',
+    'S — projects the produto and, on any root without its own recipe, its variation children (produtoParaDimensoesArmazenado) only to ask temComposicaoDeKit, so a parcel refusal routes to the Kit tab; never reads or shows a weight or box',
+  'apps/web/app/(app)/produtos/alterar-precos/_components/ProdutoPickerModal.tsx':
+    'S — fills ProdutoPrecoRow’s two weights only because the type carries them: its rows feed buildPreviewRows (ProdutoParaPreview: id/sku/nome/custo/precos), never a weight consumer; any future weight use must go through pesoEfetivoOuRecusa / computeRecalculoRow, which require the loader’s dimensoesByProdutoId',
   'apps/web/lib/shopee/rascunho.ts':
     'S — maps a Shopee refusal field to the form field it routes to (componentesKit on a kit)',
   'apps/mercado-livre/lib/marketplace/anuncios/produtoSnapshotDiff.ts':
@@ -377,8 +381,8 @@ const MUST_REACH = [
   'packages/schemas/src/medidasLojaIntegrada.ts',
   'apps/shopee/lib/shopee/anuncios/montagemAnuncio.ts',
   'apps/mercado-livre/lib/marketplace/anuncios/publishCore.ts',
-  'apps/web/app/(app)/pedidos/_components/tabs/frete/produtoPeso.ts',
   'packages/schemas/src/produto/pureLogic/medidasEfetivasDoPedido.ts',
+  'packages/schemas/src/produto/pureLogic/precoEmMassa.ts',
 ];
 
 const CLASSES = new Set(['R', 'C', 'E', 'B', 'W', 'S', 'D']);

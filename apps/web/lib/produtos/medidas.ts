@@ -26,7 +26,7 @@ import { produtoCollection } from '@/lib/data/produtoCollection';
  * the Mercado Livre editor, the price screens, the assistant and the Shopee
  * draft.
  *
- * Generalises `fetchProdutoPesoMap` (`pedidos/_components/tabs/frete/produtoPeso.ts`):
+ * Generalises the pedido Frete tab's former `fetchProdutoPesoMap` loader:
  * same batched `getDocsByIds` (30-id `in` chunks, run concurrently), but instead
  * of two fixed waves it loops on `idsFaltandoParaDimensoes` — roots →
  * components → their parents and any sub-kit's components → … — so it reads
@@ -49,7 +49,7 @@ const MAX_ONDAS = 16;
  * legacy full paths; `null` and repeats welcome).
  *
  * ⚠️ `{ source: 'server' }` on every wave is load-bearing, exactly as in
- * `fetchProdutoPesoMap`: a cache-only miss would read as "produto does not
+ * the pedido loader it replaced: a cache-only miss would read as "produto does not
  * exist", and a missing component silently takes the 0.3/0.25 kg fallback — a
  * plausible wrong number. Forcing the server makes an offline/transient
  * failure REJECT instead.
@@ -91,7 +91,7 @@ export function medidasParaDimensoesQueryKey(
 /**
  * {@link fetchMedidasParaDimensoes} as ONE shared TanStack cache entry, fetched
  * on demand by whichever caller needs it first — the same shape as
- * `loadProdutoPesoMap`. Deliberately not a hook and not realtime: the values
+ * the pedido Frete tab's former `loadProdutoPesoMap`. Deliberately not a hook and not realtime: the values
  * are needed at the moment a volume is seeded or a payload is built, and a
  * speculative read on mount is billed (Enterprise bills data scanned). Read
  * failures reject — callers decide whether to warn or fall back.

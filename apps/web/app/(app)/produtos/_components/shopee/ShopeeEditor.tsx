@@ -916,17 +916,18 @@ function EditorShopee({
   // #2358: a kit's weight and box are COMPUTED from its components, so a
   // parcel refusal (`weight` / `dimension` / the `logistic_info` weight
   // fallback) must route to «Kit», never to the measure fields the kit's
-  // form hides. The produto's own recipe answers that alone; a kit FAMILY
-  // whose recipes live on the variations (an `ehKit` root with none of its
-  // own) needs its children. Only that shape reads them — the same
-  // `paiId ==` query the produto page already listens to, so the SDK serves
-  // both from one watch.
+  // form hides. The produto's own recipe answers that alone; a FAMILY whose
+  // recipes live on the variations needs its children — and so does ANY root
+  // without a recipe of its own, `ehKit` or not: a kit-variation child carries
+  // its recipe under an unreliable `ehKit`, and a plain root over such
+  // children ships their COMPUTED parcel just the same. The read is the same
+  // `paiId ==` query the produto page (`editar/page.tsx`) already listens to
+  // for every produto, so the SDK serves both from one watch — no extra read.
   const produtoParaKit = useMemo(
     () => (produto ? produtoParaDimensoesArmazenado(produto) : null),
     [produto],
   );
-  const precisaDosFilhosParaKit =
-    ehRaiz && produto?.ehKit === true && !temComposicaoDeKit(produtoParaKit);
+  const precisaDosFilhosParaKit = ehRaiz && !temComposicaoDeKit(produtoParaKit);
   const filhosDoKitQuery = useMemo(
     () =>
       precisaDosFilhosParaKit

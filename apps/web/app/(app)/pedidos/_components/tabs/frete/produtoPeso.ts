@@ -4,60 +4,28 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import {
   idsDosProdutosParaMedidas,
-  medidasEfetivasParaMapa,
-  temComposicaoDeKit,
-  type ProdutoMedidas,
+  medidasEfetivasDoPedido,
+  type MedidasEfetivasDoPedido,
   type RecusaDimensoes,
 } from '@delfrance/schemas';
-import {
-  fetchMedidasParaDimensoes,
-  loadMedidasParaDimensoes,
-  type MapaMedidasParaDimensoes,
-} from '@/lib/produtos/medidas';
-
-export type ProdutoPesoMap = Record<string, ProdutoMedidas | null>;
+import { fetchMedidasParaDimensoes, loadMedidasParaDimensoes } from '@/lib/produtos/medidas';
 
 /**
- * What the pedido freight estimators need, read once per pedido.
+ * What the pedido freight estimators need, read once per pedido: `medidas` (the
+ * map `pesoPedido` and `estimarDimensoes` take), `recusas` (lines whose weight
+ * cannot be computed) and `kitsSemCaixa` (kit lines with no derivable box).
  *
- * A kit order line weighs and boxes as its COMPONENTS do (#2358): the kit's
- * stored `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/`larguraCm`/`profundidadeCm`
- * are a legacy copy nothing may read, so `medidas` carries the kit's value
- * COMPUTED by `dimensoesDoKit` (through `medidasEfetivasParaMapa`). The kit line
- * is deliberately NOT expanded into its components: the 0.7 packing allowance
- * stays applied once, at pedido level, to the kit's computed box — exactly the
- * quote the stored rollup produced.
+ * A kit order line weighs and boxes as its COMPONENTS do (#2358). The rule is
+ * `medidasEfetivasDoPedido` in `@delfrance/schemas` — the SAME function the Loja
+ * Integrada order importer runs over the Admin loader's map — so the Frete tab
+ * and the server cannot drift. This module only supplies the browser reads.
  */
-export interface MedidasDoPedido {
-  /**
-   * The map `pesoPedido` and `estimarDimensoes` take, keyed by normalized id.
-   * Non-kits: their stored values, `paiId` kept (the pedido parent rule still
-   * applies). Kits: computed, with `paiId: null` — a kit-variation's parent is
-   * a kit whose stored copy nobody maintains, and the parent fallback must
-   * never reach it. A refused kit reads all `null`; check `recusas` first.
-   */
-  medidas: ProdutoPesoMap;
-  /**
-   * Pedido lines whose weight cannot be computed, by the line's produto id: a
-   * kit refused by the reader (`ciclo`, `profundidade`, `naoCarregado`), or a
-   * variation that would fall back to such a kit parent. A Volume built over
-   * these would carry a fabricated number, so callers must not build one
-   * silently.
-   */
-  recusas: Record<string, RecusaDimensoes>;
-  /**
-   * Kit lines whose box is not derivable — no component (nor its parent) has
-   * all three axes `> 0`. Owner decision 1 (#2358): the kit contributes no box,
-   * the estimator falls back to its standard package when nothing else has
-   * one, and the operator is told WHICH kit to measure. Never the kit's stored
-   * box.
-   */
-  kitsSemCaixa: string[];
-}
+export type MedidasDoPedido = MedidasEfetivasDoPedido;
 
 /**
- * Thrown by {@link fetchProdutoPesoMap} when a pedido line's weight cannot be
- * computed (see {@link MedidasDoPedido.recusas}) — never a 1 kg-per-unit guess.
+ * Thrown by `volumesDoCarrinho` (`etiquetaActions.ts`) when a pedido line's
+ * weight cannot be computed (see {@link MedidasDoPedido.recusas}) — never a
+ * 1 kg-per-unit guess.
  */
 export class KitDimensoesRecusadasError extends Error {
   constructor(readonly recusas: Readonly<Record<string, RecusaDimensoes>>) {
@@ -68,56 +36,6 @@ export class KitDimensoesRecusadasError extends Error {
     );
     this.name = 'KitDimensoesRecusadasError';
   }
-}
-
-function caixaCompleta(m: ProdutoMedidas | null | undefined): boolean {
-  if (!m) return false;
-  const { alturaCm: a, larguraCm: l, profundidadeCm: p } = m;
-  return a != null && l != null && p != null && a > 0 && l > 0 && p > 0;
-}
-
-/**
- * Would `pesoPedido` or `estimarDimensoes` consult this non-kit line's parent?
- * Mirrors their own rules — the weight half is `pesoPedido`'s (both weights
- * null-or-zero), the box half `medidasDo`'s (own box incomplete). Not the
- * kit-component rule (`precisaDoPaiNoRollup`); the two are kept apart.
- */
-function consultaOPai(m: ProdutoMedidas): boolean {
-  if (!m.paiId) return false;
-  const semPeso = (m.pesoBrutoKg ?? 0) === 0 && (m.pesoLiquidoKg ?? 0) === 0;
-  return semPeso || !caixaCompleta(m);
-}
-
-/**
- * Pure: the pedido view of a loaded {@link MapaMedidasParaDimensoes} for the
- * lines `raizIds` (normalized ids).
- */
-export function medidasDoPedido(
-  raizIds: readonly string[],
-  mapa: Readonly<MapaMedidasParaDimensoes>,
-): MedidasDoPedido {
-  const { medidas, recusas: recusasDoMapa } = medidasEfetivasParaMapa(mapa);
-  const recusas: Record<string, RecusaDimensoes> = {};
-  const kitsSemCaixa: string[] = [];
-  for (const id of raizIds) {
-    const recusa = recusasDoMapa[id];
-    if (recusa) {
-      recusas[id] = recusa;
-      continue;
-    }
-    const p = mapa[id];
-    if (p == null) continue;
-    if (temComposicaoDeKit(p)) {
-      if (!caixaCompleta(medidas[id])) kitsSemCaixa.push(id);
-      continue;
-    }
-    // A non-kit variation leaning on a REFUSED kit parent would read that
-    // parent's all-null entry and take `pesoPedido`'s 1 kg guess.
-    const proprio = medidas[id];
-    const recusaDoPai = p.paiId ? recusasDoMapa[p.paiId] : undefined;
-    if (proprio && recusaDoPai && consultaOPai(proprio)) recusas[id] = recusaDoPai;
-  }
-  return { medidas, recusas, kitsSemCaixa };
 }
 
 /**
@@ -149,23 +67,7 @@ export async function fetchMedidasDoPedido(
   ids: readonly string[],
 ): Promise<MedidasDoPedido> {
   const raizes = produtoPesoIds(ids);
-  return medidasDoPedido(raizes, await fetchMedidasParaDimensoes(db, raizes));
-}
-
-/**
- * The bare estimator map, for a caller with no way to surface a refusal
- * (`volumesDoCarrinho`): kits computed, and a line whose weight cannot be
- * computed REJECTS with {@link KitDimensoesRecusadasError} rather than pricing a
- * fabricated 1 kg. A kit with no derivable box contributes none (the estimator's
- * standard package covers a pedido where nothing has one).
- */
-export async function fetchProdutoPesoMap(
-  db: Firestore,
-  ids: readonly string[],
-): Promise<ProdutoPesoMap> {
-  const { medidas, recusas } = await fetchMedidasDoPedido(db, ids);
-  if (Object.keys(recusas).length > 0) throw new KitDimensoesRecusadasError(recusas);
-  return medidas;
+  return medidasEfetivasDoPedido(raizes, await fetchMedidasParaDimensoes(db, raizes));
 }
 
 /**
@@ -190,5 +92,5 @@ export async function loadMedidasDoPedido(
   produtoUids: readonly (string | null | undefined)[],
 ): Promise<MedidasDoPedido> {
   const raizes = produtoPesoIds(produtoUids);
-  return medidasDoPedido(raizes, await loadMedidasParaDimensoes(queryClient, db, raizes));
+  return medidasEfetivasDoPedido(raizes, await loadMedidasParaDimensoes(queryClient, db, raizes));
 }

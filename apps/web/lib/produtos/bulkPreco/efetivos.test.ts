@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { custoEfetivo, pesoEfetivoKg } from './efetivos';
-import type { KitResolucao, ProdutoPrecoRow } from './loadCatalogo';
+import type { ProdutoParaDimensoes } from '@delfrance/schemas';
+
+import { custoEfetivo, pesoEfetivoOuRecusa } from './efetivos';
+import type { KitResolucaoComDimensoes, ProdutoPrecoRow } from './loadCatalogo';
 
 function baseRow(overrides: Partial<ProdutoPrecoRow> = {}): ProdutoPrecoRow {
   return {
@@ -19,12 +21,15 @@ function baseRow(overrides: Partial<ProdutoPrecoRow> = {}): ProdutoPrecoRow {
   };
 }
 
-function emptyResolucao(overrides: Partial<KitResolucao> = {}): KitResolucao {
+function emptyResolucao(
+  overrides: Partial<KitResolucaoComDimensoes> = {},
+): KitResolucaoComDimensoes {
   return {
     custoByProdutoId: {},
+    paiByProdutoId: {},
     pesoBrutoByProdutoId: {},
     pesoLiquidoByProdutoId: {},
-    paiByProdutoId: {},
+    dimensoesByProdutoId: {},
     ...overrides,
   };
 }
@@ -74,57 +79,79 @@ describe('custoEfetivo', () => {
   });
 });
 
-describe('pesoEfetivoKg', () => {
+/** A produto as the dimension loader reads it (`fetchMedidasParaDimensoes`). */
+function lido(overrides: Partial<ProdutoParaDimensoes> = {}): ProdutoParaDimensoes {
+  return {
+    pesoBrutoKg: null,
+    pesoLiquidoKg: null,
+    alturaCm: null,
+    larguraCm: null,
+    profundidadeCm: null,
+    paiId: null,
+    ehKit: false,
+    componentesKit: null,
+    ...overrides,
+  };
+}
+
+describe('pesoEfetivoOuRecusa', () => {
   it('non-kit: prefers pesoBrutoKg over pesoLiquidoKg', () => {
-    expect(pesoEfetivoKg(baseRow({ pesoBrutoKg: 3, pesoLiquidoKg: 2 }), emptyResolucao())).toBe(3);
+    expect(
+      pesoEfetivoOuRecusa(baseRow({ pesoBrutoKg: 3, pesoLiquidoKg: 2 }), emptyResolucao()),
+    ).toEqual({ pesoKg: 3 });
   });
 
   it('non-kit: falls back to pesoLiquidoKg when bruto is absent', () => {
-    expect(pesoEfetivoKg(baseRow({ pesoBrutoKg: null, pesoLiquidoKg: 2 }), emptyResolucao())).toBe(
-      2,
-    );
+    expect(
+      pesoEfetivoOuRecusa(baseRow({ pesoBrutoKg: null, pesoLiquidoKg: 2 }), emptyResolucao()),
+    ).toEqual({ pesoKg: 2 });
   });
 
   it('non-kit: falls back to the crude 0.25kg default when both are absent', () => {
     expect(
-      pesoEfetivoKg(baseRow({ pesoBrutoKg: null, pesoLiquidoKg: null }), emptyResolucao()),
-    ).toBe(0.25);
+      pesoEfetivoOuRecusa(baseRow({ pesoBrutoKg: null, pesoLiquidoKg: null }), emptyResolucao()),
+    ).toEqual({ pesoKg: 0.25 });
   });
 
-  it('kit: sums resolvable component bruto weights (kit-bruto branch wins over líquido)', () => {
+  it('kit: sums the loaded component bruto weights (kit-bruto branch wins over líquido)', () => {
     const row = baseRow({
       ehKit: true,
       componentesKit: { c1: { quantidade: 2, limitarEstoque: true, timestamp: null } },
     });
     const r = emptyResolucao({
-      pesoBrutoByProdutoId: { c1: 1.5 },
-      pesoLiquidoByProdutoId: { c1: 999 }, // must be ignored — bruto resolved
+      // líquido 999 must be ignored — bruto resolved.
+      dimensoesByProdutoId: { c1: lido({ pesoBrutoKg: 1.5, pesoLiquidoKg: 999 }) },
     });
-    expect(pesoEfetivoKg(row, r)).toBe(3);
+    expect(pesoEfetivoOuRecusa(row, r)).toEqual({ pesoKg: 3 });
   });
 
-  it('kit: falls back to the per-component KIT_PESO_BRUTO_FALLBACK_KG when no component bruto weight resolves', () => {
+  it('kit: a component READ with no weight takes the per-component KIT_PESO_BRUTO_FALLBACK_KG', () => {
     const row = baseRow({
       ehKit: true,
       componentesKit: { c1: { quantidade: 2, limitarEstoque: true, timestamp: null } },
     });
-    // pesoDoKit never reports "missing" for a non-empty componentesKit — every
-    // unresolved component weight uses the 0.3kg bruto fallback internally, so
-    // this still resolves via the bruto branch (0.3 * 2 = 0.6), never reaching
-    // the líquido branch or the outer 0.25 default.
-    expect(pesoEfetivoKg(row, emptyResolucao())).toBe(0.6);
+    // Loaded, weightless, no parent: 0.3 kg × 2 — never the outer 0.25 default.
+    const r = emptyResolucao({ dimensoesByProdutoId: { c1: lido() } });
+    expect(pesoEfetivoOuRecusa(row, r)).toEqual({ pesoKg: 0.6 });
   });
 
-  it('kit: an empty componentesKit falls all the way through to the crude 0.25kg default', () => {
-    // pesoDoKit returns null (not a fallback value) only for an empty/absent
-    // componentesKit — that's the one case the outer bruto/líquido/0.25 chain
-    // actually exercises for a kit.
+  it('kit: a component the loader did NOT read is refused, never weighed at 0.25kg', () => {
+    const row = baseRow({
+      ehKit: true,
+      componentesKit: { c1: { quantidade: 2, limitarEstoque: true, timestamp: null } },
+    });
+    expect(pesoEfetivoOuRecusa(row, emptyResolucao())).toMatchObject({
+      recusa: { motivo: 'naoCarregado', ids: ['c1'] },
+    });
+  });
+
+  it('kit: an empty componentesKit is a normal produto — its own chain, down to 0.25kg', () => {
     const row = baseRow({ ehKit: true, componentesKit: {} });
-    expect(pesoEfetivoKg(row, emptyResolucao())).toBe(0.25);
+    expect(pesoEfetivoOuRecusa(row, emptyResolucao())).toEqual({ pesoKg: 0.25 });
   });
 
   it('kit: a null componentesKit behaves the same as empty (0.25kg default)', () => {
     const row = baseRow({ ehKit: true, componentesKit: null });
-    expect(pesoEfetivoKg(row, emptyResolucao())).toBe(0.25);
+    expect(pesoEfetivoOuRecusa(row, emptyResolucao())).toEqual({ pesoKg: 0.25 });
   });
 });

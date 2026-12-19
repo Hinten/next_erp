@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ListaDePrecos } from '@delfrance/schemas';
 
 import { computeRecalculoRow, listaTemAlgumaFormula } from './computeRecalculo';
-import type { KitResolucao, ProdutoPrecoRow } from './loadCatalogo';
+import type { KitResolucaoComDimensoes, ProdutoPrecoRow } from './loadCatalogo';
 
 function baseRow(overrides: Partial<ProdutoPrecoRow> = {}): ProdutoPrecoRow {
   return {
@@ -20,12 +20,15 @@ function baseRow(overrides: Partial<ProdutoPrecoRow> = {}): ProdutoPrecoRow {
   };
 }
 
-function emptyResolucao(overrides: Partial<KitResolucao> = {}): KitResolucao {
+function emptyResolucao(
+  overrides: Partial<KitResolucaoComDimensoes> = {},
+): KitResolucaoComDimensoes {
   return {
     custoByProdutoId: {},
+    paiByProdutoId: {},
     pesoBrutoByProdutoId: {},
     pesoLiquidoByProdutoId: {},
-    paiByProdutoId: {},
+    dimensoesByProdutoId: {},
     ...overrides,
   };
 }

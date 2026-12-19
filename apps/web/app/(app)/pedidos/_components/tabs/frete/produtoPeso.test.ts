@@ -8,12 +8,7 @@ import {
   PROFUNDIDADE_MAX_KIT,
   type ComponentesKit,
 } from '@delfrance/schemas';
-import {
-  fetchMedidasDoPedido,
-  fetchProdutoPesoMap,
-  KitDimensoesRecusadasError,
-  produtoPesoIds,
-} from './produtoPeso';
+import { fetchMedidasDoPedido, produtoPesoIds } from './produtoPeso';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 
 vi.mock('@/lib/data/getDocsByIds', () => ({ getDocsByIds: vi.fn() }));
@@ -91,11 +86,11 @@ describe('produtoPesoIds', () => {
   });
 });
 
-describe('fetchProdutoPesoMap', () => {
+describe('fetchMedidasDoPedido — reads', () => {
   it('projects the weight fields and marks a missing produto as null', async () => {
     catalogue({ p1: row({ pesoBrutoKg: 2 }) });
 
-    const map = await fetchProdutoPesoMap(db, ['p1', 'ghost']);
+    const { medidas: map } = await fetchMedidasDoPedido(db, ['p1', 'ghost']);
 
     expect(map).toEqual({
       p1: row({ pesoBrutoKg: 2 }),
@@ -110,7 +105,7 @@ describe('fetchProdutoPesoMap', () => {
       p3: row({ pesoBrutoKg: 3 }),
     });
 
-    await fetchProdutoPesoMap(db, ['p1', 'p2', 'p3']);
+    await fetchMedidasDoPedido(db, ['p1', 'p2', 'p3']);
 
     // One call for the whole wave — `getDocsByIds` chunks internally.
     expect(batchMock).toHaveBeenCalledTimes(1);
@@ -123,7 +118,7 @@ describe('fetchProdutoPesoMap', () => {
       parent: row({ pesoBrutoKg: 4 }),
     });
 
-    const map = await fetchProdutoPesoMap(db, ['child']);
+    const { medidas: map } = await fetchMedidasDoPedido(db, ['child']);
 
     expect(batchMock).toHaveBeenCalledTimes(2);
     expect(batchMock.mock.calls[1]![2]).toEqual(['parent']);
@@ -133,7 +128,7 @@ describe('fetchProdutoPesoMap', () => {
   it('spends no second wave when every produto is self-sufficient', async () => {
     catalogue({ child: completo({ paiId: 'parent' }) });
 
-    await fetchProdutoPesoMap(db, ['child']);
+    await fetchMedidasDoPedido(db, ['child']);
 
     // `paiId` is set but unused — the child has both its own weight and its own
     // box, so the parent is never needed and must not cost a query.
@@ -149,7 +144,7 @@ describe('fetchProdutoPesoMap', () => {
       parent: completo(),
     });
 
-    await fetchProdutoPesoMap(db, ['child']);
+    await fetchMedidasDoPedido(db, ['child']);
 
     expect(batchMock).toHaveBeenCalledTimes(2);
     expect(batchMock.mock.calls[1]![2]).toEqual(['parent']);
@@ -161,7 +156,7 @@ describe('fetchProdutoPesoMap', () => {
       parent: row({ pesoBrutoKg: 4 }),
     });
 
-    await fetchProdutoPesoMap(db, ['child', 'parent']);
+    await fetchMedidasDoPedido(db, ['child', 'parent']);
 
     expect(batchMock).toHaveBeenCalledTimes(1);
   });
@@ -172,7 +167,7 @@ describe('fetchProdutoPesoMap', () => {
       parent: row({ pesoBrutoKg: 4 }),
     });
 
-    await fetchProdutoPesoMap(db, ['child']);
+    await fetchMedidasDoPedido(db, ['child']);
 
     // A cache-backed snapshot would report an uncached produto as absent,
     // which `toPesoInfo` maps to null → a fabricated 1kg weight, persisted.
@@ -183,7 +178,7 @@ describe('fetchProdutoPesoMap', () => {
   it('propagates a read failure instead of reporting the produtos as missing', async () => {
     batchMock.mockRejectedValue(new FirebaseError('permission-denied', 'denied'));
 
-    await expect(fetchProdutoPesoMap(db, ['p1'])).rejects.toBeInstanceOf(FirebaseError);
+    await expect(fetchMedidasDoPedido(db, ['p1'])).rejects.toBeInstanceOf(FirebaseError);
   });
 });
 
@@ -296,9 +291,6 @@ describe('fetchMedidasDoPedido — kit lines are computed from their components 
 
     const { recusas } = await fetchMedidasDoPedido(db, ['A']);
     expect(recusas.A).toMatchObject({ origem: 'recusado', motivo: 'ciclo' });
-
-    // The bare-map entry point (the label cart) rejects instead of pricing 1 kg.
-    await expect(fetchProdutoPesoMap(db, ['A'])).rejects.toBeInstanceOf(KitDimensoesRecusadasError);
   });
 
   it(`nesting beyond ${PROFUNDIDADE_MAX_KIT} kit levels is refused`, async () => {
