@@ -467,6 +467,46 @@ describe('catalog review', () => {
     expect(screen.getByText(/2\. ficha\.pdf/)).toBeTruthy();
     expect(photo).not.toHaveBeenCalled();
   });
+  it('shows the size row each new variation gets from the proposed chart', () => {
+    mount({
+      ...base,
+      tool: 'propor_produto',
+      preview: {
+        produtoId: 'p',
+        antes: null,
+        depois: { nome: 'Camiseta', tabelaDeMedidasModaUid: 'documents/tabMedi/t1' },
+        tabelaMedidas: {
+          tabMediId: 't1',
+          integracaoId: 'acc',
+          nome: 'Camisetas adulto',
+          codigo: null,
+          guias: [
+            {
+              chartIndex: 0,
+              nome: 'Guia básica',
+              guia: null,
+              dominio: 'MLB-T_SHIRTS',
+              enviada: false,
+              completa: false,
+              cobertura: [
+                { produtoId: 'p-v1', linha: 1, tamanho: 'P' },
+                { produtoId: 'p-v2', linha: null, tamanho: null },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(screen.getByText('Tabela de medidas · Camisetas adulto')).toBeTruthy();
+    expect(screen.getByText('Não enviada')).toBeTruthy();
+    expect(screen.getByText('p-v1').closest('tr')?.textContent).toContain('P');
+    expect(screen.getByText('p-v2').closest('tr')?.textContent).toContain(
+      'Sem linha correspondente',
+    );
+    // The nested chart is drawn once, not repeated as a raw detail card.
+    expect(screen.queryByText('Guias de tamanhos')).toBeNull();
+  });
+
   it('shows the photos, videos and attachments of a new product from its single proposal', async () => {
     const cover = { ...buildFotoRefsFromArquivoId('capa'), variantePath: null };
     const blue = {

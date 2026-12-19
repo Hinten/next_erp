@@ -8,8 +8,9 @@ import {
   productOriginalPath,
   productVideoPath,
   INTEGRACAO_TIPO,
+  TIPO_VARIACAO,
 } from '@delfrance/schemas';
-import { UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
+import { mlStrictChart, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { z } from 'zod';
 import { getDb } from '../lib/admin';
 import { authorize, consumeBudget, controlRef, digest, scopes, type Principal } from './auth';
@@ -17,6 +18,7 @@ import { provider, consent } from './oauth';
 import { review, runTool } from './review';
 import * as marketplace from './marketplace';
 import { prepareUptin } from './mlUptin';
+import { editedGuide } from './mlCharts';
 import {
   mcpRecords,
   produtoCollection,
@@ -24,6 +26,8 @@ import {
   integracaoCollection,
   migracaoUptinMercadoLivreCollection,
   produtoMercadoLivreLinkCollection,
+  grupoDeVariacoesCollection,
+  tabelaDeMedidasCollection,
 } from '@delfrance/data/admin/collections';
 import { stage, thumbnail } from './photos';
 
@@ -93,6 +97,107 @@ it('isolates revisions, deals with concurrent approvals and catches changes to l
   await product.update({ nome: 'Mudança simultânea' });
   expect(await review(db, operator, approve(edit))).toMatchObject({ status: 'conflict' });
   expect((await product.get()).get('nome')).toBe('Mudança simultânea');
+});
+
+it('creates a product with its size chart in one approval and refuses a chart changed meanwhile', async () => {
+  const integracaoId = randomUUID();
+  const grupoId = randomUUID();
+  const tabMediId = randomUUID();
+  await integracaoCollection.docRef(db, {}, integracaoId).set({
+    user_id: 7,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.mercadoLivre,
+  });
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  const chart = (sizes: string[], chest = '90') =>
+    editedGuide(
+      mlStrictChart.parse({
+        domain_id: 'MLB-T_SHIRTS',
+        nome: 'Guia adulto',
+        tipo: 'BODY_MEASURE',
+        main_attribute_id: 'SIZE',
+        attributes: [],
+        rows: sizes.map((varianteId) => ({
+          varianteId,
+          attributes: [
+            { id: 'SIZE', value_name: varianteId.toUpperCase() },
+            { id: 'CHEST', value_name: chest, unit_id: 'cm' },
+          ],
+        })),
+      }),
+      grupoId,
+      null,
+      false,
+    );
+  const table = tabelaDeMedidasCollection.docRef(db, {}, tabMediId);
+  await table.set({
+    nome: 'Camisetas',
+    codigo: null,
+    descricao: null,
+    tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'])] } },
+  });
+  const propose = (requestId: string) =>
+    runTool(db, delegated, 'propor_produto', {
+      requestId,
+      sku: 'TM' + requestId.slice(0, 8),
+      nome: 'Camiseta',
+      variacoes: ['p', 'm'].map((varianteId) => ({ grupoId, varianteId })),
+      tabelaMedidas: { integracaoId, tabMediId },
+    });
+  const confirm = (id: string) => ({
+    ...approve(id),
+    confirmations: ['A tabela vale para todo o produto, inclusive nas outras contas e canais.'],
+  });
+  const id = randomUUID();
+  expect(await propose(id)).toMatchObject({ status: 'review', id });
+  expect(await review(db, operator, confirm(id))).toMatchObject({ status: 'applied' });
+  const created = await produtoCollection.docRef(db, {}, id).get();
+  expect(created.get('tabelaDeMedidasModaUid')).toBe('documents/tabMedi/' + tabMediId);
+  expect((await produtoCollection.docRef(db, {}, id + '-v2').get()).exists).toBe(true);
+
+  const stale = randomUUID();
+  expect(await propose(stale)).toMatchObject({ status: 'review' });
+  await table.update({
+    // Same rows and sizes, one measurement changed: still a different chart.
+    tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'], '120')] } },
+  });
+  expect(await review(db, operator, confirm(stale))).toMatchObject({ status: 'conflict' });
+  expect((await produtoCollection.docRef(db, {}, stale).get()).exists).toBe(false);
+
+  // An existing product with no listing links through the dispatcher without
+  // asking Mercado Livre; once it has a listing, the preflight is required again.
+  vi.stubEnv('ERP_MCP_ML_URL', '');
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote');
+  try {
+    await produtoCollection.docRef(db, {}, id).update({ tabelaDeMedidasModaUid: null });
+    const target = { integracaoId, produtoId: id, tabMediId: tabMediId };
+    await table.update({
+      tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'])] } },
+    });
+    const linkId = randomUUID();
+    expect(
+      await runTool(db, delegated, 'propor_vinculo_tabela', { ...target, requestId: linkId }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, operator, confirm(linkId))).toMatchObject({ status: 'applied' });
+    expect((await produtoCollection.docRef(db, {}, id).get()).get('tabelaDeMedidasModaUid')).toBe(
+      'documents/tabMedi/' + tabMediId,
+    );
+    expect(preflight).not.toHaveBeenCalled();
+    await produtoMercadoLivreLinkCollection
+      .docRef(db, { produtoId: id }, 'listing')
+      .set({ contaOuterRef: 'integracao/' + integracaoId });
+    await expect(runTool(db, delegated, 'avaliar_compatibilidade_tabela', target)).rejects.toThrow(
+      /desativada/,
+    );
+    expect(preflight).toHaveBeenCalledTimes(1);
+  } finally {
+    preflight.mockRestore();
+  }
 });
 
 it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {
