@@ -27,8 +27,6 @@ function emptyResolucao(
   return {
     custoByProdutoId: {},
     paiByProdutoId: {},
-    pesoBrutoByProdutoId: {},
-    pesoLiquidoByProdutoId: {},
     dimensoesByProdutoId: {},
     ...overrides,
   };

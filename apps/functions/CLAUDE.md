@@ -242,67 +242,34 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   `ALL_DOMAINS` does not register (`variacoesml` is the one the emulator suite
   pins), so a registry walk orphans them silently. Verify live with
   `scripts/check-delete-cost.mjs`.
-- **`recalcularDimensoesKit`** (`onTaskDispatched`, `src/produtos/kitRollup.ts`)
-  — recomputes a **kit's** stored `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/
-  `larguraCm`/`profundidadeCm` when one of its COMPONENTS changes (#1152). The
-  rollup used to run only in the browser (`KitManager`), so editing a component
-  left every kit containing it stale forever — and `pesoPedido` reads the kit's
-  **stored** weight (legacy parity, #1093), so that stale number becomes a wrong
-  freight quote and then a carrier re-billing. `onProdutoChanged` gates on a raw
-  before/after diff of those five fields and does **one enqueue, zero reads**;
-  this worker does the fan-out.
-  ⚠️ **That "zero reads" is the ROLLUP gate, not the whole trigger.** Since #1398
-  `onProdutoChanged` also repoints inbound KIT REFERENCES when a produto's
-  `filhoUnicoId` moves (`reapontarKitsQueReferenciam`): one
-  `componentesKitKeys array-contains` query per moved id, then a rule-7 **tier 1**
-  write per referencing kit. It exists because the #1402 migration deliberately
-  skips produtos that sell on ML — publish's `'adotar'` arm converts one later, and
-  a kit naming it then reads 0 and the sweep pushes that 0 to ML.
-  It fires on a pointer MOVE, which happens about once per produto ever, where the
-  rollup fires on any of five fields on every edit — **that frequency gap is the
-  whole reason one is inline and the other is a queue**, and it is why
-  `cleanupInboundKitReferences`' unguarded 400-doc batch is not the precedent it
-  looks like (that sweep almost always matches zero rows, because the client
-  BLOCKS deleting a referenced produto). Capped at 200 kits, above which it writes
-  nothing and defers to `migrate:produto-sem-variacoes --target kits`; read the
-  census's worst-fan-out line before raising the cap, and if the corpus is near
-  ADR 0014's ~2 000 the answer is this worker's queued shape, not a bigger cap.
-  ⚠️ **A queue, not inline trigger work, because the fan-out is `O(kits
-  containing the component)` — ADR 0014 measured ~2 000** for the printed-shirt
-  catalogue where every kit shares the same blank shirt + print. That ADR
-  *rejected* this exact fan-out for **stock**; the difference is frequency (a
-  sale vs. a rare operator edit), and the ADR now carries the note. Paged with a
-  `FieldPath.documentId()` cursor over
-  `componentesKitKeys array-contains-any <=30 seeds>`, projected with `.select()`
-  because Enterprise bills data scanned, and self-continuing through the
-  scheduler seam (`kitRollupTasks.ts`, the `balancoTasks.ts` shape).
-  ⚠️ **Two races, two ADR 0011 tiers, both named in the code.** *Superseded
-  input* is **tier 2** with the five VALUES as the clock: every dispatch re-reads
-  the root produto and drops the task when they no longer match the payload —
-  deliberately not `updateTime`/`ultimaModificacao`, which also advance on an
-  unrelated edit and would drop a task no successor replaces. *A concurrent
-  writer on a kit* is **tier 1**: `update(..., { lastUpdateTime })`, with the
-  `FAILED_PRECONDITION` losers re-read and retried exactly once.
-  ⚠️ **Do NOT give the task a deterministic Cloud Tasks name for dedup** — a name
-  cannot be reused for ~1h after the previous task with it completed, so an
-  A → B → A edit inside that hour would have the third enqueue silently rejected
-  and the rollup lost.
-  ⚠️ **Do NOT reach for `@delfrance/data/admin/cache` here.** A process-scoped TTL
-  cache would serve a warm instance the component's PRE-EDIT weight and persist
-  it onto every kit — the very bug this function fixes. The reads are memoized
-  per DISPATCH instead (zero staleness bound), and each distinct component set is
-  computed once, which is where the win actually is.
-  Both weight and box come from `dimensoesDoKit`
-  (`packages/schemas/src/produto/pureLogic/dimensoesKit.ts`) — **the same
-  function `KitManager` calls**, so the two directions cannot drift. The box half
-  reuses the pedido estimator with `fatorOcupacao: 1`; the pedido level applies
-  the 0.7 packing allowance, and applying it twice would declare ~2x the volume.
-  A `null` result means "not derivable" and is never written.
-  New infrastructure: its own Cloud Tasks queue (created by the deploy),
-  `KIT_ROLLUP_TASKS_REGION` / `KIT_ROLLUP_TASKS_DISABLED`, and the
-  `produtos(componentesKitKeys CONTAINS, __name__ ASC)` index for the paged
-  query. `ci-storage.yml` sets `KIT_ROLLUP_TASKS_DISABLED=1` — there is no Cloud
-  Tasks emulator and the live trigger fires on every produto write in that lane.
+- **`onProdutoChanged`'s kit sweep** (`reapontarKitsQueReferenciam`,
+  `src/produtos/onProdutoChanged.ts`) — repoints inbound KIT REFERENCES when a produto's `filhoUnicoId` moves (#1398):
+  one `componentesKitKeys array-contains` query per moved id, then a rule-7
+  **tier 1** write per referencing kit. It exists because the #1402 migration
+  deliberately skips produtos that sell on ML — publish's `'adotar'` arm converts
+  one later, and a kit naming it then reads 0 and the sweep pushes that 0 to ML.
+  ⚠️ **Inline, not a queue, because of frequency.** It fires on a pointer MOVE,
+  which happens about once per produto ever, so its `O(kits containing the
+  component)` fan-out — ADR 0014 measured **~2 000** for the printed-shirt
+  catalogue, where every kit shares the same blank shirt + print — is paid
+  almost never. It is also why `cleanupInboundKitReferences`' unguarded 400-doc
+  batch is not the precedent it looks like (that sweep almost always matches
+  zero rows, because the client BLOCKS deleting a referenced produto). Capped at
+  200 kits, above which it writes nothing and defers to
+  `migrate:produto-sem-variacoes --target kits`; read the census's worst-fan-out
+  line before raising the cap, and if the corpus is near ADR 0014's ~2 000 the
+  answer is a queued, paged worker over the
+  `produtos(componentesKitKeys CONTAINS, __name__ ASC)` index, not a bigger cap.
+  ⚠️ **There is no kit weight/box rollup any more (#2358).** A kit's
+  `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/`larguraCm`/`profundidadeCm` are
+  computed ON DEMAND from its components at send/quote time
+  (`dimensoesEfetivas`, `packages/schemas/src/produto/pureLogic/dimensoesKit.ts`),
+  and no send/quote path reads a kit's stored values (only a kit with no
+  components still answers with its own), so a component edit fans out to
+  nothing. The `recalcularDimensoesKit` queue worker that kept those stored values
+  current was deleted with its `KIT_ROLLUP_TASKS_*` env — do not bring back a
+  trigger that writes them: a stored copy is exactly what went stale before.
+  Stored values on existing kits were left untouched (no migration).
 - **`onPedidoChanged`** (`onDocumentWrittenWithAuthContext('pedidos/{pedidoId}')`)
   — the SOLE writer of BOTH pedido audit trails: the order state
   (`pedidos/{pedidoId}/historicoEstadoPedido`) and the freight state

@@ -140,7 +140,7 @@ functions deploy), one at a time with the other `produtos` writers.**
   that is negligible.
 - **Order against the other passes.** Run it on its own, never at the same time
   as the other `produtos` writers (`grupo-variacoes-uid`, `outer-ref-formato`,
-  `produto-ultima-modificacao`, `kit-dimensoes`, `drop-embeddings`). They touch
+  `produto-ultima-modificacao`, `drop-embeddings`). They touch
   other fields, and the guard turns a race into a harmless `changed-since-read`
   skip that a re-run picks up, but there is no reason to race. Its result does
   not depend on whether `outer-ref-formato` ran first. That pass only changes

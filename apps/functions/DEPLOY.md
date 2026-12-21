@@ -19,7 +19,8 @@ For the record of a single verification — **not** a claim about today: on
 `us-east1` on `nodejs22`, `resizeProductImage` among them (trigger
 `google.cloud.storage.object.v1.finalized`), and a fresh product import was
 observed generating all three derivatives per photo. The two exports absent from
-that listing were `recalcularDimensoesKit` and `onConversaDeleted`. Re-run the
+that listing were `recalcularDimensoesKit` (since deleted, #2358 — see
+[Removed functions](#removed-functions)) and `onConversaDeleted`. Re-run the
 command rather than trusting this paragraph.
 
 Hand deploys are **manual and coordinated** — see the Deploying section in
@@ -214,15 +215,14 @@ the new trigger writes for a while, which is the accepted overlap — see the
 schema/trigger PR notes), so when in doubt deploy the function first and ship
 the client change after.
 
-## ⚠️ One-time IAM - three Cloud Tasks targets live here
+## ⚠️ One-time IAM - two Cloud Tasks targets live here
 
-This codebase hosts **three** `onTaskDispatched` functions, all enqueued via
+This codebase hosts **two** `onTaskDispatched` functions, all enqueued via
 `firebase-admin`'s `taskQueue()`:
 
 | Function (= queue)        | Cloud Run service         | Source                                 | Enqueued by                                                                             |
 | ------------------------- | ------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------- |
 | `processarBalanco`        | `processarbalanco`        | `src/estoques/aplicarBalanco.ts`       | apps/web's balanço flow (the `finalizarBalanco` callable) + itself                      |
-| `recalcularDimensoesKit`  | `recalculardimensoeskit`  | `src/produtos/kitRollup.ts`            | the `onProdutoChanged` Firestore trigger + itself (#1152)                               |
 | `processarOperacaoAcesso` | `processaroperacaoacesso` | `src/access/processAccessOperation.ts` | the `onAccessOperationCreated` trigger, the `recoverAccessOperations` schedule + itself |
 
 Each needs **three** grants, and this file documented none of them until the
@@ -244,13 +244,6 @@ deploy before running step 3 or the verification below:
 ```bash
 gcloud run services list --region=<region> --project=<project-id>
 ```
-
-⚠️ `recalcularDimensoesKit` is enqueued by a **Firestore trigger**, so its
-`$CALLER_SA` is the functions runtime SA, not an App Hosting backend. Its queue
-has **no sweep behind it**: a dropped enqueue or a 403 on the dispatch leg leaves
-every kit containing the edited component quoting a stale weight and box, with
-nothing to notice. The only recovery is the next edit to one of those
-components — or the one-time backfill script.
 
 ```bash
 PROJECT=<project-id>
@@ -321,13 +314,12 @@ firebase deploy --only functions:storage \
 the same identity. A deploy **replaces** the members of both bindings, so an
 identity left out **loses** the role.
 
-All three **re-enqueue themselves** — `processarBalanco` at the time-budget
-boundary, `recalcularDimensoesKit` for every continuation page,
-`processarOperacaoAcesso` for every slice — as the functions runtime SA, so
-`$FN_RUNTIME_SA` belongs in the list alongside `$CALLER_SA`.
-`recalcularDimensoesKit` and `processarOperacaoAcesso` are enqueued only by
-functions in this codebase (a trigger, and for the latter a schedule too) running
-as that same identity, so for them the two are one and the same.
+Both **re-enqueue themselves** — `processarBalanco` at the time-budget
+boundary, `processarOperacaoAcesso` for every slice — as the functions runtime
+SA, so `$FN_RUNTIME_SA` belongs in the list alongside `$CALLER_SA`.
+`processarOperacaoAcesso` is enqueued only by functions in this codebase (a
+trigger and a schedule) running as that same identity, so for it the two are one
+and the same.
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and the
 manual `gcloud run services add-iam-policy-binding` above stays required. It
@@ -342,8 +334,7 @@ silent case is what this variable exists for.
 
 Verify it took, with nobody having run gcloud — **once per function**, by its
 service name (the IAM section above):
-`gcloud run services get-iam-policy processarbalanco --region=<region> --project=<project-id>`,
-`gcloud run services get-iam-policy recalculardimensoeskit --region=<region> --project=<project-id>`
+`gcloud run services get-iam-policy processarbalanco --region=<region> --project=<project-id>`
 and
 `gcloud run services get-iam-policy processaroperacaoacesso --region=<region> --project=<project-id>`.
 
@@ -370,7 +361,76 @@ trusting a dated observation.)
 ⚠️ A redeploy is **not** a no-op re-push: it ships every change merged since the
 last one, and creates any export the listing does not already show. Diff
 `src/index.ts` against `firebase functions:list` before running it, and check
-whether the new arrivals need infrastructure first — `recalcularDimensoesKit`
-wants the `produtos(componentesKitKeys CONTAINS, __name__ ASC)` index deployed
-ahead of it, since this Enterprise edition creates none automatically and an
-unindexed query full-scans while billing data scanned instead of failing.
+whether the new arrivals need infrastructure first — a query a new export runs
+wants its index in `firestore.indexes.json` deployed ahead of it, since this
+Enterprise edition creates none automatically and an unindexed query full-scans
+while billing data scanned instead of failing. The inverse — an export the
+listing shows and `src/index.ts` no longer has — is a deletion, and the next
+section is how it ships.
+
+## Removed functions
+
+A function deleted from `src/index.ts` is still live in the project until a
+deploy deletes it, and **the CI production deploy never passes `--force`**, so it
+refuses to delete anything: the storage leg fails (after ~7 minutes) and nothing
+in this codebase ships. Delete the function by hand **BEFORE the push to
+`production`** that carries its removal. Staging hand deploys of this lane pass
+`--force` and delete it themselves.
+
+- **`recalcularDimensoesKit`** (#2358). The queue worker that recomputed a kit's
+  stored weight and box when a component changed. The code that removes it also
+  makes every send/quote path compute those values on demand from the components
+  (#2358 PR A), so the rollup and its `KIT_ROLLUP_TASKS_*` env are gone; stored
+  values on existing kits were left as they are.
+
+  ⚠️ **Ordering prerequisite — the readers must be live before the rollup stops.**
+  "Nothing reads a kit's stored weight and box" is true of the CODE, and only
+  becomes true IN PRODUCTION once every surface that sends or quotes runs the
+  on-demand readers. Those are not all in this codebase: they live in `apps/web`
+  (the pedido Frete tab's weight and default volume, the ML editor, PesoField),
+  in the `mercado-livre`, `shopee` and `loja-integrada` publish paths, and in
+  the nested `loja-integrada` functions codebase. CI deploys only the functions
+  codebases; **the four App Hosting backends `web`, `mercado-livre`, `shopee`
+  and `loja-integrada` roll out by hand**. If the rollup stops while any of
+  them still runs older code, a component edit leaves its kits' stored values
+  stale, and that backend keeps quoting and publishing the stale weight, with
+  nothing left that would ever recompute it. So, in this order:
+
+  1. Push the on-demand readers (PR A) to `production` **on their own** and let
+     CI deploy the functions codebases.
+  2. Roll out `web`, `mercado-livre`, `shopee` and `loja-integrada` from that
+     commit, and check each backend's **live** revision is that commit or later,
+     not merely that the rollout was started.
+  3. Only then run the delete below, and push the removal (PR B).
+
+  If both must ship in ONE push, the delete has to wait for the rollouts
+  instead: push without running the delete, so the storage leg fails and the old
+  `onProdutoChanged` keeps feeding the still-live rollup; roll out the four
+  backends from that commit; then run the delete and "Re-run failed jobs". That
+  failure opens a `functions-deploy-red` issue and holds back everything else in
+  this codebase until the re-run, so prefer the two pushes.
+
+  ```bash
+  firebase functions:delete recalcularDimensoesKit \
+    --region <FUNCTIONS_REGION> --project <project-id> --force
+  ```
+
+  This deletes the Cloud Run service and disables its queue. Until the push that
+  removes the enqueue lands, the old `onProdutoChanged` only logs a swallowed
+  enqueue error on a component edit. Verify with `firebase functions:list` (the
+  function is gone) and that the enqueue error stops appearing once the push has
+  deployed. If production was pushed first, first make sure step 2 above holds
+  (every backend's live revision carries the readers), then run the delete and
+  "Re-run failed jobs". To roll back, revert the removal and redeploy; the stored
+  values it would recompute were never cleared, though a component edited while
+  it was gone left its kits' stored values stale until the restored rollup next
+  runs for that component.
+
+  Optional, later: delete the queue — irreversible, and the name stays reserved
+  for days — and drop `KIT_ROLLUP_TASKS_*` from the `FUNCTIONS_ENV_STORAGE`
+  secret, which redeploys every storage function once.
+
+  ```bash
+  gcloud tasks queues delete recalcularDimensoesKit \
+    --location <FUNCTIONS_REGION> --project <project-id>
+  ```

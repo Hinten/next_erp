@@ -206,9 +206,7 @@ plus a round trip.
 - `pedido-pagamento-micros`, `historico-estoque-v2`, `deposito-outer-ref` —
   blind (tier 0) 400-op `WriteBatch`es committed inline in the walk: one RPC per
   400 writes, so the width does not apply; only read-ahead would.
-- `kit-dimensoes` pools its whole write phase in one go after the walk, and its
-  write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
-  write per-unit transactions or atomic batches, not one guarded
+- `ml-lastmarketplaceupdate` and `produto-sem-variacoes` write per-unit transactions or atomic batches, not one guarded
   update per document; `claims-remint` writes Auth claims, not Firestore;
   `whatsapp-contato-cliente` has its own walk (`walk.ts`) and commits atomic
   100-op batches with a native precondition on every operation, paced by a ramp

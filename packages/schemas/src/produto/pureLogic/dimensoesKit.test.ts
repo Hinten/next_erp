@@ -16,6 +16,7 @@ import {
   paisCobertos,
   precisaDoPaiNoRollup,
   produtoParaDimensoesArmazenado,
+  projetarMedidas,
   temComposicaoDeKit,
   type DimensoesEfetivas,
   type ProdutoParaDimensoes,
@@ -163,11 +164,59 @@ describe('dimensoesDoKit — box', () => {
 });
 
 describe('CAMPOS_DIMENSOES_KIT', () => {
-  it('names exactly the keys the rollup produces', () => {
+  it('names exactly the keys dimensoesDoKit produces', () => {
     // Mutating the RESULT rather than iterating the constant, so a field added
     // to `DimensoesKit` and forgotten here fails instead of passing vacuously.
     const produzidos = Object.keys(dimensoesDoKit(kit({ c1: 1 }), { c1: medidas() })).sort();
     expect([...CAMPOS_DIMENSOES_KIT].sort()).toEqual(produzidos);
+  });
+});
+
+describe('projetarMedidas', () => {
+  it('keeps the five finite values and the paiId, and nothing else', () => {
+    expect(
+      projetarMedidas({
+        pesoBrutoKg: 1.5,
+        pesoLiquidoKg: 1.2,
+        alturaCm: 10,
+        larguraCm: 20,
+        profundidadeCm: 30,
+        paiId: 'pai1',
+        nome: 'x',
+      }),
+    ).toEqual({
+      pesoBrutoKg: 1.5,
+      pesoLiquidoKg: 1.2,
+      alturaCm: 10,
+      larguraCm: 20,
+      profundidadeCm: 30,
+      paiId: 'pai1',
+    });
+  });
+
+  it('reads anything that is not a finite number as null', () => {
+    expect(
+      projetarMedidas({
+        pesoBrutoKg: null,
+        alturaCm: NaN,
+        larguraCm: 'x',
+        profundidadeCm: Infinity,
+      }),
+    ).toEqual({
+      pesoBrutoKg: null,
+      pesoLiquidoKg: null,
+      alturaCm: null,
+      larguraCm: null,
+      profundidadeCm: null,
+      paiId: null,
+    });
+    expect(projetarMedidas(undefined)).toEqual(projetarMedidas({}));
+  });
+
+  it('⚠️ NEAR-MISS: a stored 0 is a real value, not a missing one', () => {
+    const m = projetarMedidas({ pesoBrutoKg: 0, alturaCm: 0 });
+    expect(m.pesoBrutoKg).toBe(0);
+    expect(m.alturaCm).toBe(0);
   });
 });
 
@@ -298,9 +347,9 @@ describe('componentesValidosDoKit', () => {
   });
 });
 
-describe('dimensoesEfetivas — parity with the stored rollup', () => {
+describe('dimensoesEfetivas — parity with dimensoesDoKit', () => {
   // The acceptance: for the same components, the on-demand value is EXACTLY what
-  // `dimensoesDoKit` computed (and the rollup stored).
+  // `dimensoesDoKit` computed (and the deleted stored rollup used to store).
   const casos: Array<[string, ComponentesKit, Record<string, ProdutoMedidas | null>]> = [
     [
       'two boxed components',

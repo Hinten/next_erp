@@ -186,8 +186,6 @@ describe('initialPrices — a refused kit gets no price, and the error names it 
   const custos = (ids: Record<string, number>) => ({
     custoByProdutoId: ids,
     paiByProdutoId: {},
-    pesoBrutoByProdutoId: {},
-    pesoLiquidoByProdutoId: {},
   });
 
   it('a kit listing ITSELF is refused as a cycle — never priced at 0.25 kg', async () => {
