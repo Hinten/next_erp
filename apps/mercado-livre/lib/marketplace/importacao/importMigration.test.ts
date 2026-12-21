@@ -23,6 +23,15 @@ import {
 
 type Data = Record<string, unknown>;
 
+/** What production ML answers for a listing it has not migrated (measured 2026-12-21). */
+const notMigrated = () =>
+  new MercadoLivreHttpError('Mercado Livre 400', 400, {
+    cause: [],
+    message: 'The item variations are not migrated yet.',
+    error: 'bad_request',
+    status: 400,
+  });
+
 class Db {
   docs = new Map<string, Data>();
   failCommit = false;
@@ -481,20 +490,39 @@ describe('startUptinMigration', () => {
     expect(store.docs.has(parent)).toBe(false);
   });
 
-  it('releases a definitively refused request and restores the prior state', async () => {
+  it.each([
+    ['the 400 production answers', notMigrated],
+    ['the documented 404', () => new MercadoLivreHttpError('sem migração', 404, {})],
+  ])(
+    'releases a definitively refused request and restores the prior state (%s)',
+    async (_label, noReport) => {
+      const { deps, store, arm, api } = fixture();
+      api.startUptin.mockRejectedValueOnce(new MercadoLivreHttpError('refusado', 422, {}));
+      api.getMigrationLiveListing.mockRejectedValueOnce(noReport());
+      await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow('refusado');
+      expect(store.docs.get(parent)?.estado).toBe('p');
+      expect(await startUptinMigration(deps, itemId, target, arm)).toBe('iniciada');
+    },
+  );
+
+  it('keeps the claim when the report read fails for a reason other than "not migrated"', async () => {
     const { deps, store, arm, api } = fixture();
     api.startUptin.mockRejectedValueOnce(new MercadoLivreHttpError('refusado', 422, {}));
     api.getMigrationLiveListing.mockRejectedValueOnce(
-      new MercadoLivreHttpError('sem migração', 404, {}),
+      new MercadoLivreHttpError('Mercado Livre 400', 400, {
+        message: 'Invalid item id',
+        error: 'bad_request',
+      }),
     );
-    await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow('refusado');
-    expect(store.docs.get(parent)?.estado).toBe('p');
-    expect(await startUptinMigration(deps, itemId, target, arm)).toBe('iniciada');
+    await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow(
+      'Mercado Livre 400',
+    );
+    expect(store.docs.get(parent)?.estado).toBe('am');
   });
 });
 
 describe('handleUptinMigration', () => {
-  const noReport = new MercadoLivreHttpError('sem migração', 404, {});
+  const noReport = notMigrated();
   const lostPost = new MercadoLivreNetworkError('socket lost', null);
   const startTime = 1_800_000_000_000;
   const grace = UPTIN_CHECK_DELAY_SECONDS * 1000;
@@ -529,6 +557,15 @@ describe('handleUptinMigration', () => {
     expect(store.docs.get(parent)?.estado).toBe('am');
     expect(await startUptinMigration(deps, itemId, target, arm)).toBe('pendente');
     expect(api.startUptin).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a tagged source whose report is not published yet as pending, not as a failure', async () => {
+    const { deps, store, api } = fixture();
+    api.getMigrationLiveListing.mockRejectedValueOnce(noReport);
+    const migrating = { ...active, tags: [UPTIN_SOURCE_TAG, UPTIN_PENDING_TAG] };
+    expect(await handleUptinMigration(deps, itemId, target, migrating)).toBe('pendente');
+    expect(store.docs.get(parent)?.estado).toBe('am');
+    expect(api.startUptin).not.toHaveBeenCalled();
   });
 
   it('retains fresh provider evidence even if the report and original item later lag', async () => {
