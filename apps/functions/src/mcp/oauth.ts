@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import {
   InvalidGrantError,
   InvalidRequestError,
@@ -44,7 +44,7 @@ export function settings() {
   const clients = clientList.parse(JSON.parse(process.env.ERP_MCP_CLIENTS ?? '[]'));
   return { issuer, web, clients, resource: new URL('/mcp', issuer) };
 }
-type Settings = ReturnType<typeof settings>;
+export type Settings = ReturnType<typeof settings>;
 /** A deployment can withdraw just one callback without retiring the client ID. */
 export function registeredCallback(
   config: Settings,
@@ -171,6 +171,25 @@ export async function bearer(db: Firestore, token: string, config: Settings): Pr
   };
   await db.runTransaction((tx) => authorize(db, tx, actor));
   return actor;
+}
+
+/**
+ * The session `id` while it is still in force, or null. Checked by id because an
+ * upload ticket carries no access token: tokens rotate every ten minutes, while
+ * revoking the session, the MCP switch or its client callback ends both.
+ */
+export async function liveSession(db: Firestore, tx: Transaction, config: Settings, id: string) {
+  const control = await tx.get(controlRef(db));
+  const session = sessionSchema.safeParse((await tx.get(sessionRef(db, id))).data());
+  return session.success &&
+    control.get('enabled') !== false &&
+    session.data.generation === (control.get('generation') ?? 0) &&
+    !session.data.revoked &&
+    session.data.expiresAt > Date.now() &&
+    session.data.resource === config.resource.href &&
+    registeredCallback(config, session.data)
+    ? session.data
+    : null;
 }
 
 export function provider(db: Firestore, config: Settings): OAuthServerProvider {

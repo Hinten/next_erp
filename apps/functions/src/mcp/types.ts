@@ -4,6 +4,16 @@ import type { z } from 'zod';
 /** Only explicitly safe, operator-facing failures may cross the transport. */
 export class McpError extends Error {}
 
+/**
+ * A one-time right to stage a file (an upload ticket), re-read inside the
+ * transaction that creates the upload. `done` is the upload it already produced;
+ * otherwise `use` records the new one, atomically with it.
+ */
+export type Staged = { uploadId: string; expiresAt: number };
+export type Claim = (
+  tx: Transaction,
+) => Promise<{ done: Staged | null; use: (staged: Staged) => void }>;
+
 export type ToolContext = {
   db: Firestore;
   tx: Transaction;

@@ -3,11 +3,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, type DocumentReference } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildFotoRefsFromArquivoId } from '@delfrance/schemas';
+import { buildFotoRefsFromArquivoId, grupoDeVariacoesSchema } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError } from '@/lib/firebase/callable';
 import { Review } from './Review';
+import { useGrupos } from './variationNames';
 
 const db = getFirestore(
   initializeApp({ projectId: 'demo-revisao-produto' }, 'revisao-produto'),
@@ -30,6 +31,24 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
       ? { data: { id: 'cat-a', data: { nome: 'Camisetas' } }, loading: false, fromCache: false }
       : { data: null, loading: false, error: undefined, fromCache: false },
 }));
+// The groups the review names options from. Everything else in the module is real.
+vi.mock('./variationNames', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./variationNames')>()),
+  useGrupos: vi.fn(),
+}));
+const option = (grupo: string, id: string) =>
+  'documents/grupoDeVariacoes/' + grupo + '/variacoes/' + id;
+const tamanho = {
+  id: 'tam',
+  data: grupoDeVariacoesSchema.parse({
+    nome: 'Tamanho',
+    variacoes: [
+      { id: 'p', nome: 'Pequena', codigo: '-P' },
+      { id: 'm', nome: 'Média', codigo: '-M' },
+      { id: 'g', nome: 'Grande', codigo: '-G' },
+    ],
+  }),
+};
 
 const product = {
   nome: 'Camiseta básica',
@@ -117,6 +136,7 @@ const tab = (name: RegExp) => screen.getByRole('tab', { name });
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(useGrupos).mockReturnValue({ grupos: [] });
   onResult.mockReset();
 });
 
@@ -276,6 +296,53 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByText(blue.variantePath)).toBeTruthy();
     expect(screen.getByText('1. giro.mp4')).toBeTruthy();
     expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
+  });
+
+  it('shows the options selected on the parent beside the variations they generate', () => {
+    vi.mocked(useGrupos).mockReturnValue({ grupos: [tamanho] });
+    const foto = { ...buildFotoRefsFromArquivoId('x'), variantePath: option('tam', 'm') };
+    vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'CCCC' });
+    mount({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Camisa', detalhesVariacoes: [{ gtin: '7891234567895' }] },
+      preview: {
+        produtoId: 'p6',
+        antes: null,
+        depois: {
+          nome: 'Camisa',
+          grupoDeVariacoesUid: ['tam', 'sumiu'],
+          variacoesUid: [option('tam', 'p'), option('tam', 'm'), option('sumiu', 'x9')],
+        },
+        fotos: {
+          before: [],
+          after: [foto],
+          removidas: [],
+          fotosNovas: [{ ...foto, uploadId: 'x' }],
+        },
+        variacoes: [
+          {
+            produtoId: 'p6-v1',
+            antes: null,
+            depois: { nome: 'Camisa Pequena', sku: 'C-P', gtin: '7891234567895' },
+          },
+        ],
+      },
+    });
+    fireEvent.click(tab(/Variações/));
+    expect(screen.getByText('Opções selecionadas no produto pai')).toBeTruthy();
+    const pills = [...document.querySelectorAll('.mantine-Pill-label')].map((e) => e.textContent);
+    // The unselected «Grande» is absent; what cannot be resolved is named, never dropped.
+    expect(pills).toEqual([
+      'Tamanho',
+      'sumiu (grupo não carregado)',
+      'Pequena (-P)',
+      'Média (-M)',
+      'x9 (opção não encontrada)',
+    ]);
+    expect(screen.getByRole('cell', { name: '7891234567895' })).toBeTruthy();
+    expect(screen.getByText('Tamanho: Média')).toBeTruthy();
+    expect(screen.queryByText('Outros dados da proposta')).toBeNull();
   });
 
   it('shows the size chart a new product is created with, and marks the field it links', () => {

@@ -319,8 +319,9 @@ export function otherInputKeys(view: ProductProposal, input: Bag): string[] {
     ...MCP_PRODUTO_CAMPOS,
     'extraData',
     ...Object.keys(STRUCTURAL),
-    // A new product's media, shown by `ProductMedia` beside the editor.
-    ...(view.tool === 'propor_produto' ? ['fotos', 'videos', 'anexos'] : []),
+    // A new product's media, shown by `ProductMedia` beside the editor, and the
+    // per-variation data, shown in the variations table.
+    ...(view.tool === 'propor_produto' ? ['fotos', 'videos', 'anexos', 'detalhesVariacoes'] : []),
   ]);
   const source =
     view.tool === 'propor_alteracao_produto' && object(input.alteracoes) ? input.alteracoes : input;

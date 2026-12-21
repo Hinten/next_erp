@@ -3,7 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { PERM } from '@delfrance/auth';
-import { mcpRecords, mlChartOperationCollection } from '@delfrance/data/admin/collections';
+import {
+  grupoDeVariacoesCollection,
+  mcpRecords,
+  mlChartOperationCollection,
+} from '@delfrance/data/admin/collections';
 import { docIdSchema, type MlSizeChart } from '@delfrance/schemas';
 import { findChartRow, mlUptinPreview } from '@delfrance/schemas/mercado-livre';
 import { authorize, denied, digest, expiry, recent, requireBits, type Principal } from './auth';
@@ -25,12 +29,26 @@ import {
   photoBits,
   thumbnail,
 } from './photos';
+import { groupIds, missingFromProduct } from './missing';
 import { McpError, type Tool, type ToolResult } from './types';
+import { prepareUploads, uploadTools } from './uploads';
 
 const id = z.uuid(),
   revision = z.number().int().positive(),
   bag = z.record(z.string(), z.unknown()),
   comment = z.string().max(2000).optional();
+/** The agent's own undecided proposal that a new one takes the place of. */
+export const replacement = z.strictObject({
+  id: id.describe('ID da proposta antiga, de listar_propostas ou consultar_proposta.'),
+  revision: revision.describe('Revisão atual da proposta antiga. Se mudou, consulte de novo.'),
+  motivo: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .optional()
+    .describe('O que mudou em relação à antiga, em uma frase, para o operador.'),
+});
 export const consoleReview = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
   z.strictObject({ action: z.literal('get'), id }),
@@ -147,6 +165,7 @@ export const tools: Record<string, Tool> = {
   ...marketplaceTools,
   ...photoTools,
   ...mediaTools,
+  ...uploadTools,
   ...contextTools,
   ...queryTools,
 };
@@ -222,8 +241,14 @@ function unpack(
   requireBits(bits, checkTool(row.tool).permissions);
   return row;
 }
-function persist(db: Firestore, tx: Transaction, actor: Principal, row: Proposal) {
-  const data = { uid: actor.uid, updatedAt: row.updatedAt, json: boundedJson(row) };
+function persist(
+  db: Firestore,
+  tx: Transaction,
+  actor: Principal,
+  row: Proposal,
+  mark: { replacedBy?: string } = {},
+) {
+  const data = { uid: actor.uid, updatedAt: row.updatedAt, json: boundedJson(row), ...mark };
   tx.set(ref(db, row.id), data);
   tx.create(mcpRecords.audit.docRef(db, {}, row.id + '-' + String(row.revision)), {
     ...data,
@@ -300,9 +325,11 @@ async function propose(
   input: Record<string, unknown>,
   key: string,
   edit?: number,
+  replaces?: z.infer<typeof replacement>,
 ) {
   const tool = checkTool(name);
   tool.schema.parse(input);
+  if (name === 'preparar_envios') return prepareUploads(db, actor, input);
   if (tool.kind === 'upload')
     return name === 'enviar_arquivo' ? stageMedia(db, actor, input) : stage(db, actor, input);
   boundedJson(input);
@@ -320,12 +347,27 @@ async function propose(
         if (edit === undefined) {
           if (prior.tool !== name || !isDeepStrictEqual(input, prior.input))
             throw new McpError('A chave de repetição já foi usada em outra proposta.');
+          // A repeated call replaces nothing twice, but must not claim a replacement
+          // the first call never made.
+          if (replaces && (await tx.get(ref(db, replaces.id))).get('replacedBy') !== key)
+            throw new McpError(
+              'Esta proposta já existe e não substituiu a proposta citada. Retire a antiga com retirar_proposta.',
+            );
           return prior;
         }
         pending(prior, edit, true);
         if (prior.tool !== name) throw denied();
       } else if (edit !== undefined) throw denied();
     }
+    const replaced = replaces
+      ? await withdrawable(db, tx, actor, bits, replaces.id, replaces.revision).catch(
+          (err: unknown) => {
+            if (err instanceof McpError)
+              throw new McpError('A nova proposta não foi criada. ' + err.message);
+            throw err;
+          },
+        )
+      : null;
     await evidence(db, tx, actor, bits, input);
     const createdAt = prior?.createdAt ?? now;
     const result = await tool.run(
@@ -346,14 +388,72 @@ async function propose(
       status: result.blocked?.length ? 'draft' : 'review',
       ...details(result),
     };
+    // One transaction: the operator never sees both, nor neither.
+    if (replaced) {
+      const motivo = replaces?.motivo ? ': ' + replaces.motivo : '';
+      persist(
+        db,
+        tx,
+        actor,
+        withdrawn(replaced, 'Substituída pelo agente pela proposta ' + key + motivo),
+        { replacedBy: key },
+      );
+    }
     return persist(db, tx, actor, row);
   });
 }
 /**
- * The agent withdraws its own undecided proposal. Rule 7 tier 1: status and revision are
- * re-derived from the transaction read, so a withdrawal racing an approval, a console edit or
- * a photo promotion loses with an error instead of overwriting the winner.
+ * Reads the agent's own proposal and requires it to be undecided. Rule 7 tier 1: status and
+ * revision are re-derived from the transaction read, so a withdrawal (or a replacement) racing
+ * an approval, a console edit or a photo promotion loses with an error instead of overwriting
+ * the winner. Reads only: the caller writes `withdrawn(row)` after its own reads.
  */
+async function withdrawable(
+  db: Firestore,
+  tx: Transaction,
+  actor: Principal,
+  bits: bigint,
+  key: string,
+  rev: number,
+) {
+  const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
+  if (!OPEN.includes(row.status))
+    throw new McpError(
+      'Uma proposta com status ' + row.status + ' não pode ser retirada. ' + STATUS_HINT,
+    );
+  if (row.revision !== rev)
+    throw new McpError(
+      'A proposta está na revisão ' +
+        String(row.revision) +
+        '. Consulte-a com consultar_proposta antes de retirar.',
+    );
+  pending(row, rev, true);
+  // `conflict` is undecided only when approval found changed data (no approval audit).
+  // A size-chart proposal also reaches `conflict` from the send receipt, after the
+  // operator approved it and part of it may be live on the channel: that one stays
+  // with the operator. Every approval writes `<id>-approved-<revision>`, so any such
+  // audit at an earlier revision means the proposal was approved at least once.
+  if (row.revision > 1) {
+    const approvals = await tx.getAll(
+      ...Array.from({ length: row.revision - 1 }, (_, i) =>
+        mcpRecords.audit.docRef(db, {}, key + '-approved-' + String(i + 1)),
+      ),
+    );
+    if (approvals.some((s) => s.exists))
+      throw new McpError(
+        'Esta proposta já foi aprovada e pode ter sido enviada a um canal. Só o operador pode resolvê-la em /produtos/revisoes.',
+      );
+  }
+  return row;
+}
+const withdrawn = (row: Proposal, comment: string): Proposal => ({
+  ...row,
+  status: 'withdrawn',
+  revision: row.revision + 1,
+  updatedAt: Date.now(),
+  comment,
+});
+/** The agent withdraws its own undecided proposal. */
 export async function withdraw(
   db: Firestore,
   actor: Principal,
@@ -363,41 +463,8 @@ export async function withdraw(
 ) {
   return db.runTransaction(async (tx) => {
     const bits = await authorize(db, tx, actor);
-    const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
-    if (!OPEN.includes(row.status))
-      throw new McpError(
-        'Uma proposta com status ' + row.status + ' não pode ser retirada. ' + STATUS_HINT,
-      );
-    if (row.revision !== rev)
-      throw new McpError(
-        'A proposta está na revisão ' +
-          String(row.revision) +
-          '. Consulte-a com consultar_proposta antes de retirar.',
-      );
-    pending(row, rev, true);
-    // `conflict` is undecided only when approval found changed data (no approval audit).
-    // A size-chart proposal also reaches `conflict` from the send receipt, after the
-    // operator approved it and part of it may be live on the channel: that one stays
-    // with the operator. Every approval writes `<id>-approved-<revision>`, so any such
-    // audit at an earlier revision means the proposal was approved at least once.
-    if (row.revision > 1) {
-      const approvals = await tx.getAll(
-        ...Array.from({ length: row.revision - 1 }, (_, i) =>
-          mcpRecords.audit.docRef(db, {}, key + '-approved-' + String(i + 1)),
-        ),
-      );
-      if (approvals.some((s) => s.exists))
-        throw new McpError(
-          'Esta proposta já foi aprovada e pode ter sido enviada a um canal. Só o operador pode resolvê-la em /produtos/revisoes.',
-        );
-    }
-    return persist(db, tx, actor, {
-      ...row,
-      status: 'withdrawn',
-      revision: row.revision + 1,
-      updatedAt: Date.now(),
-      comment: 'Retirada pelo agente: ' + motivo,
-    });
+    const row = await withdrawable(db, tx, actor, bits, key, rev);
+    return persist(db, tx, actor, withdrawn(row, 'Retirada pelo agente: ' + motivo));
   });
 }
 const record = (v: unknown): Record<string, unknown> =>
@@ -431,6 +498,16 @@ async function sameSku(db: Firestore, actor: Principal, row: Proposal) {
       : [];
   });
 }
+/** Advice for the agent on a new product still under review; never stored, like `sameSku`. */
+async function missing(db: Firestore, row: Proposal) {
+  if (row.tool !== 'propor_produto' || !OPEN.includes(row.status)) return [];
+  const refs = groupIds(row.preview).map((g) => grupoDeVariacoesCollection.docRef(db, {}, g));
+  const groups = refs.length ? await db.getAll(...refs) : [];
+  return missingFromProduct(
+    row.preview,
+    groups.map((g) => g.get('tipo') as unknown),
+  );
+}
 export async function runTool(
   db: Firestore,
   actor: Principal,
@@ -439,7 +516,7 @@ export async function runTool(
 ) {
   const tool = checkTool(name);
   if (!actor.grant || !canRun(actor, tool)) throw denied();
-  const { requestId, ...input } = args;
+  const { requestId, substitui, ...input } = args;
   if (name === 'consultar_proposta' || name === 'listar_propostas') {
     tool.schema.parse(args);
     const rows = await review(
@@ -484,20 +561,27 @@ export async function runTool(
     const row = await withdraw(db, actor, key, rev, motivo);
     return { id: row.id, status: row.status, revision: row.revision };
   }
-  if (requestId !== undefined && tool.kind !== 'proposal') throw denied();
+  if ((requestId !== undefined || substitui !== undefined) && tool.kind !== 'proposal')
+    throw denied();
   const key = requestId === undefined ? randomUUID() : id.parse(requestId);
-  const result = await propose(db, actor, name, input, key);
+  const replaces = substitui === undefined ? undefined : replacement.parse(substitui);
+  if (replaces?.id === key)
+    throw new McpError('Use um requestId novo para substituir uma proposta.');
+  const result = await propose(db, actor, name, input, key, undefined, replaces);
   if (tool.kind === 'proposal' && 'id' in result) {
     const { send: _send, ...safe } = result;
     const twins = await sameSku(db, actor, result);
+    const faltando = await missing(db, result);
     return {
       ...safe,
       reviewPath: '/produtos/revisoes?id=' + key,
+      ...(replaces ? { substituida: { id: replaces.id, status: 'withdrawn' } } : {}),
+      ...(faltando.length ? { faltando } : {}),
       ...(twins.length
         ? {
             propostasPendentesMesmoSku: twins,
             aviso:
-              'Outras propostas pendentes usam o mesmo SKU. Se esta proposta as substitui, retire as antigas com retirar_proposta.',
+              'Outras propostas pendentes usam o mesmo SKU. Se esta proposta as substitui, retire as antigas com retirar_proposta. Da próxima vez, cite a antiga em substitui.',
           }
         : {}),
     };
