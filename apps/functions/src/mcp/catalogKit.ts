@@ -30,7 +30,7 @@ import {
   kitEstoqueDisponivel,
   produtoPageIssues,
   resolveComponentCusto,
-  type ProdutoMedidas,
+  produtoParaDimensoesArmazenado,
   projetarMedidas,
   CAMPOS_DIMENSOES_KIT,
   FORMA_RAIZ_ERP,
@@ -47,6 +47,8 @@ import {
   productFields,
   productLink,
   guardFamily,
+  dimensoesNaTransacao,
+  novoMapaDimensoes,
   validateProduct,
   type Item,
   MAX_VARIANTS,
@@ -80,14 +82,17 @@ export async function loadComponents(ctx: ToolContext, ids: string[]) {
     pesoLiquidoByProdutoId: {},
     paiByProdutoId: {},
   };
-  const measurements: Record<string, ProdutoMedidas> = {};
+  // What the kit reader (`dimensoesNaTransacao`) needs of each loaded produto —
+  // its five values, `paiId`, and whether (and from what) it is a kit — so the
+  // previews compute a kit's weight and box from these reads, never re-reading.
+  const measurements = novoMapaDimensoes();
   const include = ({ id, data, versao }: Item) => {
     products.set(id, { id, data, versao });
     resolved.custoByProdutoId[id] = data.custo;
     resolved.pesoBrutoByProdutoId[id] = data.pesoBrutoKg;
     resolved.pesoLiquidoByProdutoId[id] = data.pesoLiquidoKg;
     resolved.paiByProdutoId[id] = data.paiId;
-    measurements[id] = projetarMedidas(data);
+    measurements[id] = produtoParaDimensoesArmazenado(data);
   };
   products.forEach(include);
   const cache = new Map<string, Item[]>();
@@ -366,7 +371,7 @@ export const auditarKit = catalogTool(
           quantidade: recipe![key]!.quantidade,
           disponivel: available[key],
           custo,
-          medidas: p ? measurements[key] : null,
+          medidas: p ? projetarMedidas(p) : null,
         };
       });
       const cost = custoDoKit(recipe, resolved.custoByProdutoId, resolved.paiByProdutoId);
@@ -479,11 +484,23 @@ export const proporKit = catalogTool(
       validateProduct(item.id, next, item !== f.parent);
       planned.push({ item, next, patch: plan.patch });
     }
+    // Weight and box are computed from each version's OWN recipe (#2358), never
+    // the kit's stored copy; the component reads above are reused.
+    const antes = await dimensoesNaTransacao(
+      ctx,
+      planned.map(({ item }) => item),
+      components.measurements,
+    );
+    const depois = await dimensoesNaTransacao(
+      ctx,
+      planned.map(({ item, next }) => ({ id: item.id, data: next })),
+      components.measurements,
+    );
     const changes = planned.map(({ item, next }) => ({
       produtoId: item.id,
       versao: item.versao,
-      antes: productFields(item.data),
-      depois: productFields(next),
+      antes: productFields(item.data, antes.get(item.id)),
+      depois: productFields(next, depois.get(item.id)),
     }));
     await port.commit(
       planned.map(({ item, patch }) => ({

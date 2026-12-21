@@ -7,7 +7,6 @@ import {
   ACAO_STATUS_ANUNCIO,
   ESTADO_PUBLICACAO_ML,
   estadoEncerraAnuncio,
-  type MedidasDoPacote,
   type ProdutoMercadoLivreLink,
   acaoStatusAnuncio,
 } from '@delfrance/schemas';
@@ -17,7 +16,7 @@ import { anuncioRemovidoPorModeracao, membroParaLink } from '@/lib/mercado-livre
 import { ListingDetails } from './ListingDetails';
 import { TabelaMedidasResumo } from './TabelaMedidasResumo';
 import { ListingForm } from './ListingForm';
-import type { ListingSaveFn } from './ListingForm';
+import type { ListingSaveFn, MedidasDoAnuncioPorModelo } from './ListingForm';
 import { ListingStatusStrip, type MotivoReverificacao } from './ListingStatusStrip';
 import { VariacoesAnuncioTable } from './VariacoesAnuncioTable';
 import { useMembrosDoAnuncio } from './useMembrosDoAnuncio';
@@ -50,7 +49,11 @@ export interface AnuncioBlockProps {
   produtoNome: string;
   produtoEhUsado: boolean;
   produtoCondicao: number | null;
-  produtoMedidas: MedidasDoPacote | null;
+  /**
+   * For `ListingForm`; for a kit it carries the computed values (#2358), per
+   * listing model — this block picks by the link's `isUserProductModel`.
+   */
+  produtoMedidas: MedidasDoAnuncioPorModelo | null;
   /** `extraData.marca` — same tier as `produtoCondicao`; null while it loads. */
   produtoMarca: string | null;
   /**
@@ -277,7 +280,13 @@ export function AnuncioBlock({
         produtoNome={produtoNome}
         produtoEhUsado={produtoEhUsado}
         produtoCondicao={produtoCondicao}
-        produtoMedidas={produtoMedidas}
+        produtoMedidas={
+          produtoMedidas == null
+            ? null
+            : link.isUserProductModel === true
+              ? produtoMedidas.userProducts
+              : produtoMedidas.legado
+        }
         produtoMarca={produtoMarca}
         link={link}
         db={db}

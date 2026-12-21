@@ -7,6 +7,8 @@ import {
   MCP_PRODUTO_CAMPOS_EXTRA,
   MCP_PRODUTO_CAMPOS_MERCHANT,
   candidatoSku,
+  dimensoesDoKit,
+  kitSchema,
   productAnexoPath,
   productArquivoId,
   productOriginalPath,
@@ -16,7 +18,7 @@ import { mlStrictChart } from '@delfrance/schemas/mercado-livre';
 import { catalogTools } from './catalog';
 import { sorteioDaProposta } from './catalogSku';
 import { createAdminProdutoPort } from './catalogPort';
-import { readFamily } from './catalogBase';
+import { dimensoesNaTransacao, productFields, readFamily, readProducts } from './catalogBase';
 import { editedGuide } from './mlCharts';
 import type { ToolContext } from './types';
 
@@ -711,6 +713,193 @@ describe('kit', () => {
       await expect(run('propor_kit', { produtoId: 'p', componentes: recipe })).rejects.toThrow();
     }
   });
+  describe('#2358: peso e dimensões do kit calculados pelos componentes', () => {
+    const medidas = {
+      pesoBrutoKg: 0.2,
+      pesoLiquidoKg: 0.15,
+      alturaCm: 10,
+      larguraCm: 20,
+      profundidadeCm: 30,
+    };
+    // A stored copy nothing maintains any more — every preview must ignore it.
+    const errado = {
+      pesoBrutoKg: 99,
+      pesoLiquidoKg: 99,
+      alturaCm: 99,
+      larguraCm: 99,
+      profundidadeCm: 99,
+    };
+    const comMedidas = { ...component, 'produtos/b': { ...component['produtos/b'], ...medidas } };
+    const kitDe = (quantidade: number) => ({
+      ehKit: true,
+      componentesKit: { b: { quantidade } },
+      componentesKitKeys: ['b'],
+      custo: 5 * quantidade,
+      ...errado,
+    });
+    const esperado = (quantidade: number) =>
+      dimensoesDoKit({ b: kitSchema.parse({ quantidade }) }, { b: { ...medidas, paiId: 'a' } });
+    const cinco = (d: Record<string, unknown>) => ({
+      pesoBrutoKg: d.pesoBrutoKg,
+      pesoLiquidoKg: d.pesoLiquidoKg,
+      alturaCm: d.alturaCm,
+      larguraCm: d.larguraCm,
+      profundidadeCm: d.profundidadeCm,
+    });
+
+    it('um kit com peso e caixa ERRADOS salvos mostra os valores calculados; um produto comum, os salvos', async () => {
+      const { ctx } = setup({
+        ...comMedidas,
+        'produtos/k': { nome: 'Kit', sku: 'K', ...kitDe(2) },
+        // Near miss: the same stored numbers on a plain produto are its real values.
+        'produtos/n': { nome: 'Comum', sku: 'N', ...errado },
+      });
+      const itens = [...(await readProducts(ctx, ['k', 'n'])).values()];
+      const dimensoes = await dimensoesNaTransacao(ctx, itens);
+      const [kit, comum] = itens.map((i) => productFields(i.data, dimensoes.get(i.id)));
+      expect(esperado(2).pesoBrutoKg).toBeCloseTo(0.4);
+      expect(esperado(2).alturaCm).not.toBeNull();
+      expect(kit).toMatchObject({ ...esperado(2), dimensoesDoKit: { situacao: 'calculadas' } });
+      expect(comum).toMatchObject(errado);
+      expect(comum).not.toHaveProperty('dimensoesDoKit');
+    });
+
+    it('sem o cálculo, um kit mostra null e nunca a cópia salva; um componente ausente é recusado', async () => {
+      const { ctx } = setup({
+        ...comMedidas,
+        'produtos/k': { nome: 'Kit', sku: 'K', ...kitDe(2) },
+        'produtos/x': {
+          nome: 'Kit inválido',
+          sku: 'X',
+          ...kitDe(1),
+          componentesKit: { 'a/b': { quantidade: 1 } },
+        },
+      });
+      const itens = await readProducts(ctx, ['k', 'x']);
+      const naoCalculado = productFields(itens.get('k')!.data);
+      expect(Object.values(cinco(naoCalculado))).toEqual([null, null, null, null, null]);
+      expect(naoCalculado.dimensoesDoKit).toEqual({ situacao: 'naoCalculadas' });
+      const dimensoes = await dimensoesNaTransacao(ctx, [itens.get('x')!]);
+      expect(productFields(itens.get('x')!.data, dimensoes.get('x'))).toMatchObject({
+        pesoBrutoKg: null,
+        dimensoesDoKit: { situacao: 'recusadas', motivo: 'naoCarregado', produtoIds: ['a/b'] },
+      });
+    });
+
+    it('propor_kit mostra antes e depois calculados pela receita de cada versão', async () => {
+      const { run } = setup({
+        ...comMedidas,
+        'produtos/p': { ...family['produtos/p'], ...kitDe(1) },
+        'produtos/u': { ...family['produtos/u'], ...kitDe(1) },
+      });
+      const { preview } = await run('propor_kit', { produtoId: 'p', componentes });
+      expect(preview.antes).toMatchObject(esperado(1));
+      expect(preview.depois).toMatchObject(esperado(2));
+      expect(JSON.stringify(preview)).not.toMatch(/:99[,}]/);
+    });
+
+    // Counts the kit reader's own reads: the field-masked `getAll` waves of
+    // `dimensoesNaTransacao` (`readProducts` reads whole documents, unmasked).
+    const contarLeituras = (ctx: ToolContext) => {
+      const tx = ctx.tx as unknown as { getAll: (...args: unknown[]) => unknown };
+      const original = tx.getAll.bind(tx);
+      const contagem = { chamadas: 0 };
+      tx.getAll = (...args: unknown[]) => {
+        if (args.some((a) => typeof a === 'object' && a !== null && 'fieldMask' in a))
+          contagem.chamadas += 1;
+        return original(...args);
+      };
+      return contagem;
+    };
+    const kitFamilia = (quantidade: number) => ({
+      ...comMedidas,
+      'produtos/p': { ...family['produtos/p'], ...kitDe(quantidade) },
+      'produtos/u': { ...family['produtos/u'], ...kitDe(quantidade) },
+    });
+
+    it('obter_produto mostra o peso e a caixa CALCULADOS de um kit que salvou valores errados', async () => {
+      const { run, ctx } = setup(kitFamilia(2));
+      const leituras = contarLeituras(ctx);
+      const { preview } = await run('obter_produto', { produtoId: 'u' });
+      expect(preview).toMatchObject({
+        ...esperado(2),
+        dimensoesDoKit: { situacao: 'calculadas' },
+      });
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({ produtoId: 'u', ...esperado(2) }),
+      ]);
+      expect(JSON.stringify(preview)).not.toMatch(/:99[,}]/);
+      // The component and its parent, in waves; never the kit's stored copy.
+      expect(leituras.chamadas).toBeGreaterThan(0);
+    });
+
+    it('obter_produto de uma família sem kit mostra os valores salvos e não lê nada a mais', async () => {
+      const { run, ctx } = setup({
+        'produtos/p': { ...family['produtos/p'], ...errado },
+        // Near miss: a child with no weight of its own needs its parent — a root already.
+        'produtos/u': family['produtos/u'],
+      });
+      const leituras = contarLeituras(ctx);
+      const { preview } = await run('obter_produto', { produtoId: 'p' });
+      expect(preview).toMatchObject(errado);
+      expect(preview).not.toHaveProperty('dimensoesDoKit');
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({ produtoId: 'u', pesoBrutoKg: null, alturaCm: null }),
+      ]);
+      expect(leituras.chamadas).toBe(0);
+    });
+
+    it('propor_produto mostra o kit novo e o membro único calculados pela receita', async () => {
+      const { run } = setup(comMedidas);
+      const { preview } = await run('propor_produto', { ...identity, componentes });
+      expect(preview.depois).toMatchObject({
+        ...esperado(2),
+        dimensoesDoKit: { situacao: 'calculadas' },
+      });
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({ antes: null, depois: expect.objectContaining(esperado(2)) }),
+      ]);
+    });
+
+    it('propor_alteracao_produto e propor_alteracao_variacoes mostram o kit calculado, nunca a cópia salva', async () => {
+      const produto = setup(kitFamilia(1));
+      const leituras = contarLeituras(produto.ctx);
+      const { preview } = await produto.run('propor_alteracao_produto', {
+        produtoId: 'p',
+        alteracoes: { nome: 'Kit novo' },
+      });
+      expect(preview.antes).toMatchObject(esperado(1));
+      expect(preview.depois).toMatchObject({ ...esperado(1), nome: 'Kit novo' });
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({
+          antes: expect.objectContaining(esperado(1)),
+          depois: expect.objectContaining(esperado(1)),
+        }),
+      ]);
+      expect(JSON.stringify(preview)).not.toMatch(/:99[,}]/);
+      // `loadComponents` already read the component and its parent: both sides
+      // are computed from those reads, with none of their own.
+      expect(leituras.chamadas).toBe(0);
+
+      const variacoesDoKit = setup({
+        ...kitFamilia(1),
+        'produtos/p': { ...kitFamilia(1)['produtos/p'], filhoUnicoId: null },
+        'produtos/v': { ...kitFamilia(1)['produtos/u'], sku: 'C01-V', ordem: 1 },
+      });
+      const alteracao = await variacoesDoKit.run('propor_alteracao_variacoes', {
+        produtoId: 'p',
+        variacoes: [{ produtoId: 'u', nome: 'Kit P' }],
+      });
+      expect(alteracao.preview.variacoes).toEqual([
+        expect.objectContaining({
+          produtoId: 'u',
+          antes: expect.objectContaining(esperado(1)),
+          depois: expect.objectContaining({ ...esperado(1), nome: 'Kit P' }),
+        }),
+      ]);
+    });
+  });
+
   it('audita disponibilidade pela reserva e pela unidade da composição sem alterar estoque', async () => {
     const kit = {
       ehKit: true,

@@ -78,7 +78,7 @@ class FakeDbDoRelatorio extends FakeDb {
     });
   }
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const opcoes =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo

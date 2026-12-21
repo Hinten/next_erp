@@ -133,7 +133,7 @@ const FORMA_LI = { id: 1001, code: 'Servico-7', nome: 'Gateway Teste', tipo: 'Se
 beforeEach(() => {
   document.body.innerHTML = '';
   mockIntFrete.doc = DOC_LI;
-  seedVolume.mockReset().mockResolvedValue(null);
+  seedVolume.mockReset().mockResolvedValue({ tipo: 'naoSemeado' });
 });
 
 describe('FreteTab — a pedido still on its Loja Integrada doc (the router panel)', () => {

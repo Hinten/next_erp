@@ -6,6 +6,7 @@ import {
   idsPaisParaMedidas,
   medidasDoProdutoArmazenado,
   pesoPedido,
+  precisaDoPaiNoPedido,
   volumePadrao,
 } from './volumePadrao';
 import * as barrel from '../../index';
@@ -221,6 +222,27 @@ describe('idsPaisParaMedidas — the second read wave', () => {
       'z',
     ]);
   });
+
+  it('a parent id that collides with Object.prototype is still asked for', () => {
+    // A plain-object map answers `'constructor' in m` with true — the parent
+    // would read as "already in the map" and never be loaded.
+    expect(idsPaisParaMedidas({ v: peso({ paiId: 'constructor' }) })).toEqual(['constructor']);
+  });
+});
+
+describe('precisaDoPaiNoPedido — the pedido rule, not the kit-component one', () => {
+  const caixa = { alturaCm: 3, larguraCm: 25, profundidadeCm: 19 };
+
+  it('both weights null-or-zero, or an incomplete box → needs the parent', () => {
+    expect(precisaDoPaiNoPedido(peso({ ...caixa }))).toBe(true);
+    expect(precisaDoPaiNoPedido(peso({ pesoBrutoKg: 0, pesoLiquidoKg: 0, ...caixa }))).toBe(true);
+    expect(precisaDoPaiNoPedido(peso({ pesoBrutoKg: 1, ...caixa, alturaCm: 0 }))).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: ONE weight and a full box is enough (unlike precisaDoPaiNoRollup)', () => {
+    expect(precisaDoPaiNoPedido(peso({ pesoBrutoKg: 1, ...caixa }))).toBe(false);
+    expect(precisaDoPaiNoPedido(peso({ pesoLiquidoKg: 1, ...caixa }))).toBe(false);
+  });
 });
 
 describe('medidasDoProdutoArmazenado — a stored produto, unparsed', () => {
@@ -278,6 +300,7 @@ describe('barrel', () => {
     expect(barrel.pesoPedido).toBe(pesoPedido);
     expect(barrel.volumePadrao).toBe(volumePadrao);
     expect(barrel.idsPaisParaMedidas).toBe(idsPaisParaMedidas);
+    expect(barrel.precisaDoPaiNoPedido).toBe(precisaDoPaiNoPedido);
     expect(barrel.medidasDoProdutoArmazenado).toBe(medidasDoProdutoArmazenado);
   });
 });

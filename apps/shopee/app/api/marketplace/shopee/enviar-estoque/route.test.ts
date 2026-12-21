@@ -215,7 +215,7 @@ function comRemetente(resultado: unknown) {
 
 /** The same double as the price route suite: `getAll(...refs, { fieldMask })` with a real mask. */
 class FakeDbComLote extends FakeDb {
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const opcoes =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo

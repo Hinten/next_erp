@@ -46,6 +46,7 @@ import { initialPrices, proporPrecos, simularPrecos } from './catalogPrices';
 import { buscarProdutos, obterProduto, opcoesCatalogo } from './catalogSearch';
 import {
   applyChildren,
+  dimensoesDaPrevia,
   planVariants,
   previewChild,
   proporAlteracaoVariacoes,
@@ -187,7 +188,14 @@ const proporProduto = catalogTool(
     const draft = produtoCollection.parse({ ...patch, ...recipe?.patch });
     if (listasDePrecoIds.length && !draft.custo)
       throw new McpError('Informe o custo para calcular os preços iniciais.');
-    const prices = await initialPrices(ctx, id, draft, listasDePrecoIds, dependencies.resolved);
+    const prices = await initialPrices(
+      ctx,
+      id,
+      draft,
+      listasDePrecoIds,
+      dependencies.resolved,
+      dependencies.measurements,
+    );
     const parent = { ...draft, precos: prices.precos };
     let children: ChildPlan[];
     let grupos: { grupoId: string; versao: string | null }[] = [];
@@ -238,6 +246,14 @@ const proporProduto = catalogTool(
         { id: childId, sku: after.sku },
       ]);
     }
+    // A kit's weight and box come from its components (#2358); the component reads
+    // above are reused. Before any staged write: these are transaction reads.
+    const dimensoes = await dimensoesDaPrevia(
+      ctx,
+      { id, antes: null, depois: parent },
+      children,
+      dependencies.measurements,
+    );
     // The same field the product screen and propor_vinculo_tabela write, created with the product.
     if (tabelaMedidas && !(ctx.bits & PERM.integracao.read))
       throw new McpError('É necessário acesso de leitura a integrações para conferir a tabela.');
@@ -263,10 +279,10 @@ const proporProduto = catalogTool(
       preview: {
         produtoId: id,
         antes: null,
-        depois: { ...productFields(parent), extraData: details },
+        depois: { ...productFields(parent, dimensoes.depois?.get(id)), extraData: details },
         categoria,
         grupos,
-        variacoes: children.map(previewChild),
+        variacoes: children.map(previewChild(dimensoes)),
         componentes: componentInfo(dependencies),
         precosIniciais: prices.detalhes,
         ...(chart ? { tabelaMedidas: chart.preview } : {}),
@@ -356,15 +372,29 @@ const proporAlteracaoProduto = catalogTool(
         { id: produtoId, sku: after.sku },
         ...children.map((c) => ({ id: c.id, sku: c.after.sku })),
       ]);
+    // A kit's weight and box come from its components (#2358), each side from its
+    // own version; the component reads above are reused.
+    const dimensoes = await dimensoesDaPrevia(
+      ctx,
+      { id: produtoId, antes: parent.data, depois: after },
+      children,
+      dependencies.measurements,
+    );
     return {
       preview: {
         produtoId,
         versao: parent.versao,
         versaoExtra: singleton.versao,
         categoria,
-        antes: { ...productFields(parent.data), extraData: beforeExtra },
-        depois: { ...productFields(after), extraData: afterExtra },
-        variacoes: children.map(previewChild),
+        antes: {
+          ...productFields(parent.data, dimensoes.antes?.get(produtoId)),
+          extraData: beforeExtra,
+        },
+        depois: {
+          ...productFields(after, dimensoes.depois?.get(produtoId)),
+          extraData: afterExtra,
+        },
+        variacoes: children.map(previewChild(dimensoes)),
       },
       links: [productLink(produtoId)],
       confirmations: [

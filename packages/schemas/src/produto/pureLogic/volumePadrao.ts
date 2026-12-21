@@ -7,10 +7,16 @@
  * would ever give it one. Pure and total — no clock, no network, no Firestore — which is what let
  * it move (root `CLAUDE.md`, "Re-implementing a rule that already runs on another surface").
  *
- * The produto READ stays with each surface (`fetchProdutoPesoMap` in `apps/web`,
- * `lerMedidasDosProdutosAdmin` in `@delfrance/data/admin/produtos`); what they share from here is
- * which ids to read ({@link idsDosProdutosParaMedidas}, {@link idsPaisParaMedidas}) and how a
- * stored produto reads ({@link medidasDoProdutoArmazenado}), so both build their map alike.
+ * The produto READ stays with each surface (`loadMedidasDoPedido`/`fetchMedidasDoPedido` in
+ * `apps/web`, `lerMedidasDoPedidoAdmin` in `@delfrance/data/admin/produtos`); what they share
+ * from here is which ids to read ({@link idsDosProdutosParaMedidas}, {@link idsPaisParaMedidas},
+ * {@link precisaDoPaiNoPedido}) and how a stored produto reads ({@link medidasDoProdutoArmazenado}),
+ * so both build their map alike.
+ *
+ * ⚠️ A KIT line's weight and box are computed from its components on demand (#2358), never read
+ * off the kit: the Frete tab's loader runs the map through `medidasEfetivasParaMapa`
+ * (`dimensoesKit.ts`), which replaces every kit entry with its computed values (`paiId: null`)
+ * before {@link pesoPedido} or `estimarDimensoes` sees it.
  */
 import { roundReais } from '@delfrance/core/money';
 import type { Volume } from '../../shared/frete';
@@ -57,7 +63,12 @@ function coerceQuantidade(q: number | null | undefined): number {
  * - Otherwise: `pesoBrutoKg ?? pesoLiquidoKg ?? 1` — bruto preferred over
  *   líquido. If BOTH are null-or-zero and the produto has a `paiId`, use the
  *   parent's `pesoBrutoKg ?? pesoLiquidoKg ?? 1` instead (variation→parent,
- *   not BOM/kit expansion — a kit's own weight is used as-is).
+ *   not BOM/kit expansion: a kit line is ONE item here).
+ *
+ * ⚠️ A kit's entry must already be its COMPUTED weight and box — the map
+ * `medidasEfetivasParaMapa` returns, with `paiId: null` so no parent fallback
+ * can reach a kit parent's stale stored copy (#2358). This function reads
+ * whatever the map holds; a raw stored kit entry here is the bug.
  * - The sum is **not rounded**. A final `<= 0` total still floors to `1`.
  */
 export function pesoPedido(
@@ -142,6 +153,17 @@ const semCaixaPropria = (p: ProdutoMedidas) =>
   !((p.alturaCm ?? 0) > 0 && (p.larguraCm ?? 0) > 0 && (p.profundidadeCm ?? 0) > 0);
 
 /**
+ * The pedido's variation→parent rule: does this produto need its parent for {@link pesoPedido}
+ * (both weights null-or-zero) or for `estimarDimensoes` (any axis missing or `<= 0`)?
+ *
+ * ⚠️ Not the kit-component rule (`precisaDoPaiNoRollup` in `dimensoesKit.ts`, which falls back on
+ * EITHER weight `null`) — the two differ on purpose and each consumer applies its own.
+ */
+export function precisaDoPaiNoPedido(p: ProdutoMedidas): boolean {
+  return semPesoProprio(p) || semCaixaPropria(p);
+}
+
+/**
  * The second read wave: the parents of the variations in `medidas` that can supply neither their
  * own weight NOR their own box, and are not in the map yet — sorted and distinct — so both
  * {@link pesoPedido}'s and `estimarDimensoes`'s variation→parent fallbacks resolve from one map.
@@ -156,9 +178,9 @@ export function idsPaisParaMedidas(
   const pais = new Set<string>();
   for (const p of Object.values(medidas)) {
     if (p == null || p.paiId == null) continue;
-    if (semPesoProprio(p) || semCaixaPropria(p)) pais.add(p.paiId);
+    if (precisaDoPaiNoPedido(p)) pais.add(p.paiId);
   }
-  return [...pais].filter((id) => !(id in medidas)).sort();
+  return [...pais].filter((id) => !Object.hasOwn(medidas, id)).sort();
 }
 
 function numeroOuNulo(v: unknown): number | null {

@@ -19,6 +19,11 @@
  * (`isFamilyId`): under User Products it names the family, and ML answers 404
  * for it. Such a listing with no member links on disk yields NO target — the
  * caller says so rather than guessing.
+ *
+ * ⚠️ The weights are the EFFECTIVE ones (#2358): a kit's `net_weight`/
+ * `gross_weight` are computed from its components, never read from its stored
+ * copy — the same overlay publish applies (`alvoFiscalComPesosEfetivos`), over
+ * one batched loader for every SKU of the anúncio.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { produtoCollection } from '@delfrance/data/admin/collections';
@@ -26,6 +31,8 @@ import { type Produto, toOuterRef } from '@delfrance/schemas';
 
 import { isFamilyId } from '../core/linkRefs';
 import { type AlvoFiscal, registradoFiscal } from './dadosFiscais';
+import { carregarDimensoesDoAnuncio } from './dimensoesLeitura';
+import { alvoFiscalComPesosEfetivos } from './dimensoesPublicacao';
 import { familyMemberQuery } from './upMemberLink';
 import { SUB_STATUS_VARIACAO_REMOVIDA } from './variacoesFantasma';
 
@@ -51,21 +58,28 @@ export async function alvosFiscaisArmazenados(
 
   if (membros.empty) {
     if (itemDoPai == null) return [];
-    return [
-      {
-        produtoId,
-        produto,
-        pai: null,
-        titulo,
-        itemId: itemDoPai,
-        variationId: null,
-        link: { colecao: 'produtoMercadoLivre', produtoId, docId: linkDocId },
-        registrado: registradoFiscal(link),
-      },
-    ];
+    return comPesosEfetivos(
+      db,
+      produtoId,
+      produto,
+      [],
+      [
+        {
+          produtoId,
+          produto,
+          pai: null,
+          titulo,
+          itemId: itemDoPai,
+          variationId: null,
+          link: { colecao: 'produtoMercadoLivre', produtoId, docId: linkDocId },
+          registrado: registradoFiscal(link),
+        },
+      ],
+    );
   }
 
   const alvos: AlvoFiscal[] = [];
+  const filhos: Array<{ id: string; data: Produto }> = [];
   for (const d of membros.docs) {
     const raw = d.data() as Record<string, unknown>;
     const childId = d.ref.parent?.parent?.id;
@@ -95,6 +109,7 @@ export async function alvosFiscaisArmazenados(
 
     const filho = await lerProduto(db, childId);
     if (filho == null) continue;
+    filhos.push({ id: childId, data: filho });
     alvos.push({
       produtoId: childId,
       produto: filho,
@@ -106,7 +121,27 @@ export async function alvosFiscaisArmazenados(
       registrado: registradoFiscal(raw),
     });
   }
-  return alvos;
+  return comPesosEfetivos(db, produtoId, produto, filhos, alvos);
+}
+
+/** Overlay every SKU's effective weights — see the module doc. */
+async function comPesosEfetivos(
+  db: Firestore,
+  produtoId: string,
+  produto: Produto,
+  filhos: ReadonlyArray<{ id: string; data: Produto }>,
+  alvos: AlvoFiscal[],
+): Promise<AlvoFiscal[]> {
+  const dimensoesDe = await carregarDimensoesDoAnuncio(db, [
+    { id: produtoId, data: produto },
+    ...filhos,
+  ]);
+  const efetivaPai = dimensoesDe(produtoId);
+  return alvos.map((alvo) =>
+    alvo.produtoId === produtoId
+      ? alvoFiscalComPesosEfetivos(alvo, efetivaPai, null)
+      : alvoFiscalComPesosEfetivos(alvo, dimensoesDe(alvo.produtoId), efetivaPai),
+  );
 }
 
 async function lerProduto(db: Firestore, id: string): Promise<Produto | null> {

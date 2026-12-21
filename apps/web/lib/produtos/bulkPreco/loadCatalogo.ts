@@ -21,15 +21,17 @@ import {
 import { buildQuery, limit, orderByField, whereEqual } from '@delfrance/data';
 import {
   idFromRef,
-  type KitResolucao,
+  temComposicaoDeKit,
+  type KitResolucaoComDimensoes,
   type ProdutoPrecoRow,
   type Produto,
 } from '@delfrance/schemas';
 
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 import { produtoCollection } from '@/lib/data/produtoCollection';
+import { fetchMedidasParaDimensoes, type MapaMedidasParaDimensoes } from '@/lib/produtos/medidas';
 
-export type { KitResolucao, ProdutoPrecoRow } from '@delfrance/schemas';
+export type { KitResolucao, KitResolucaoComDimensoes, ProdutoPrecoRow } from '@delfrance/schemas';
 
 /** Project a raw parent-produto snapshot to its slim row. Exported (pure, no
  * Firestore call) so the mapping — including the `categoriaId` extraction and
@@ -120,21 +122,27 @@ export async function* pageParentProdutos(
   }
 }
 
-/** The slim shape `loadKitResolucao` needs from a fetched kit-component doc —
- * a subset of `Produto`, matched by `getDocsByIds`' return value. */
+/** The slim shape `loadKitResolucao` needs from a fetched kit-component doc for
+ * the COST maps — a subset of `Produto`, matched by `getDocsByIds`' return value. */
 export interface ComponenteProdutoData {
   custo: number | null;
-  pesoBrutoKg: number | null;
-  pesoLiquidoKg: number | null;
   paiId: string | null;
 }
 
-/** DI seam for the by-ids fetch — defaults to the real `getDocsByIds` against
- * `produtoCollection`; tests inject a stub so no Firestore mocking is needed. */
+/** DI seam for the cost by-ids fetch — defaults to the real `getDocsByIds`
+ * against `produtoCollection`; tests inject a stub so no Firestore mocking is
+ * needed. */
 export type FetchComponentesByIds = (
   db: Firestore,
   ids: string[],
 ) => Promise<Map<string, ComponenteProdutoData>>;
+
+/** DI seam for the kit-weight load — defaults to the shared client loader
+ * `fetchMedidasParaDimensoes` (`@/lib/produtos/medidas`). */
+export type FetchMedidas = (
+  db: Firestore,
+  raizes: readonly string[],
+) => Promise<MapaMedidasParaDimensoes>;
 
 async function defaultFetchComponentesByIds(
   db: Firestore,
@@ -142,62 +150,74 @@ async function defaultFetchComponentesByIds(
 ): Promise<Map<string, ComponenteProdutoData>> {
   const docs = await getDocsByIds(db, produtoCollection, ids);
   const out = new Map<string, ComponenteProdutoData>();
-  for (const [id, p] of docs) {
-    out.set(id, {
-      custo: p.custo,
-      pesoBrutoKg: p.pesoBrutoKg,
-      pesoLiquidoKg: p.pesoLiquidoKg,
-      paiId: p.paiId,
-    });
-  }
+  for (const [id, p] of docs) out.set(id, { custo: p.custo, paiId: p.paiId });
   return out;
 }
 
 /**
- * Build the kit-resolution maps for a batch of already-loaded parent rows:
- * seed all four maps from the parents themselves (a parent's own `paiId` is
- * always `null` — that's the query that produced them), then fetch whichever
- * kit-component ids aren't already in that set (one batched `getDocsByIds`
- * call) and add their custo/pesos/`paiId`. A component id that's STILL
- * missing after the fetch (a dangling `componentesKit` reference to a
- * deleted/unreadable doc) simply stays absent from every map —
- * `custoDoKit`/`pesoDoKit` report it via `faltando` rather than this function
- * throwing or recursing further.
+ * Build the kit-resolution inputs for a batch of already-loaded parent rows —
+ * two independent batched loads, run concurrently, ONCE for the whole catalogue
+ * (never per row):
+ *
+ * - **Cost** (`custoByProdutoId` / `paiByProdutoId`): seeded from the parents
+ *   themselves (a parent's own `paiId` is always `null` — that's the query that
+ *   produced them), then one `getDocsByIds` for whichever kit-component ids
+ *   aren't already in that set. A component id that's STILL missing after the
+ *   fetch (a dangling reference) stays absent — `custoDoKit` reports it via
+ *   `faltando` rather than this function throwing.
+ * - **Weight** (`dimensoesByProdutoId`, #2358): the shared client loader with
+ *   every row that IS a kit with components as a root, so it reads each kit's
+ *   components, the parents they fall back to and any sub-kit's own recipe —
+ *   exactly what the kit reader asks for. A kit row is then weighed from its
+ *   components as every send path weighs it (a nested sub-kit by its computed
+ *   weight, not its stored copy), and a kit whose components could not be read
+ *   becomes an error row instead of a crude 0.25 kg. No kit rows ⇒ no read.
+ *
+ * ⚠️ The loader forces `source: 'server'` and REJECTS on a failed read; the
+ * screen surfaces a `FirebaseError` as "Falha ao carregar catálogo".
  */
 export async function loadKitResolucao(
   db: Firestore,
   produtos: ProdutoPrecoRow[],
   fetchComponentesByIds: FetchComponentesByIds = defaultFetchComponentesByIds,
-): Promise<KitResolucao> {
+  fetchMedidas: FetchMedidas = fetchMedidasParaDimensoes,
+): Promise<KitResolucaoComDimensoes> {
   const custoByProdutoId: Record<string, number | null | undefined> = {};
-  const pesoBrutoByProdutoId: Record<string, number | null | undefined> = {};
-  const pesoLiquidoByProdutoId: Record<string, number | null | undefined> = {};
   const paiByProdutoId: Record<string, string | null | undefined> = {};
 
   for (const p of produtos) {
     custoByProdutoId[p.id] = p.custo;
-    pesoBrutoByProdutoId[p.id] = p.pesoBrutoKg;
-    pesoLiquidoByProdutoId[p.id] = p.pesoLiquidoKg;
     paiByProdutoId[p.id] = null;
   }
 
   const missing = new Set<string>();
+  const kits: string[] = [];
   for (const p of produtos) {
     if (!p.ehKit) continue;
     for (const componentId of Object.keys(p.componentesKit ?? {})) {
       if (!(componentId in custoByProdutoId)) missing.add(componentId);
     }
+    // The rows are parents (`paiId == null`), so this is `ehKit` + a valid recipe.
+    if (temComposicaoDeKit({ ...p, paiId: null })) kits.push(p.id);
   }
 
-  if (missing.size > 0) {
-    const fetched = await fetchComponentesByIds(db, [...missing]);
-    for (const [id, data] of fetched) {
-      custoByProdutoId[id] = data.custo;
-      pesoBrutoByProdutoId[id] = data.pesoBrutoKg;
-      pesoLiquidoByProdutoId[id] = data.pesoLiquidoKg;
-      paiByProdutoId[id] = data.paiId;
-    }
+  const [fetched, dimensoesByProdutoId] = await Promise.all([
+    missing.size > 0
+      ? fetchComponentesByIds(db, [...missing])
+      : Promise.resolve(new Map<string, ComponenteProdutoData>()),
+    kits.length > 0 ? fetchMedidas(db, kits) : Promise.resolve({}),
+  ]);
+  for (const [id, data] of fetched) {
+    custoByProdutoId[id] = data.custo;
+    paiByProdutoId[id] = data.paiId;
   }
 
-  return { custoByProdutoId, pesoBrutoByProdutoId, pesoLiquidoByProdutoId, paiByProdutoId };
+  return {
+    custoByProdutoId,
+    paiByProdutoId,
+    // Deprecated, unread since #2358 — the weight comes from `dimensoesByProdutoId`.
+    pesoBrutoByProdutoId: {},
+    pesoLiquidoByProdutoId: {},
+    dimensoesByProdutoId,
+  };
 }

@@ -207,6 +207,15 @@
  *    {@link FakeDb.patches}, {@link FakeDb.opLog} and both query logs are
  *    byte-unchanged on purpose — a delete appears in NONE of them, exactly as
  *    before, so no suite's exact-log assertion moves.
+ *
+ * Added by #2358, additively: a top-level {@link FakeDb.getAll} honouring a
+ * trailing `{ fieldMask }`, because the shared kit-dimension loader
+ * (`CarregadorDimensoes` in `@delfrance/data/admin/produtos`) reads every
+ * publish's kit components with one masked `getAll`. Each ref is read through
+ * its own `get`, so {@link FakeDb.opLog} sees one `get` per document, as it
+ * always did for a single read; the batch itself is logged in
+ * {@link FakeDb.leiturasEmGetAll}. Suites that subclass this double with their
+ * own `getAll` now mark it `override` and keep theirs.
  */
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import {
@@ -539,6 +548,11 @@ export class FakeDb {
    * in {@link FakeDb.opLog} and absent here.
    */
   readonly leiturasEmTransacao: string[] = [];
+  /**
+   * Every top-level {@link FakeDb.getAll} (#2358), in call order: the paths it
+   * asked for, in request order, and its `fieldMask` (`null` when unmasked).
+   */
+  readonly leiturasEmGetAll: { caminhos: string[]; mascara: string[] | null }[] = [];
   /** Exposed so a test can set `db.occ.beforeCommit` / read `db.occ.txLog`. */
   readonly occ = new OccEngine({
     applyWrite: (kind, path, data) => this.aplicarEscritaTransacional(kind, path, data),
@@ -865,6 +879,61 @@ export class FakeDb {
 
   doc(path: string) {
     return this.docRef(path, path.slice(path.lastIndexOf('/') + 1));
+  }
+
+  /**
+   * The Admin SDK's batched read, `db.getAll(...refs, { fieldMask }?)` (#2358)
+   * — the shape the shared kit loader (`CarregadorDimensoes`) reads with.
+   *
+   * Each ref is read through its OWN `get`, so every document lands in
+   * {@link FakeDb.opLog} exactly like a single read, and the snapshots come back
+   * in REF order (the real SDK's promise). A trailing `{ fieldMask }` is honoured:
+   * `data()` then carries only the masked fields the document actually has, so a
+   * reader that forgot a field in its mask reads it as ABSENT here too. Every
+   * call is logged in {@link FakeDb.leiturasEmGetAll} with its paths and mask.
+   *
+   * ⚠️ Zero refs REJECTS, as the real SDK does — a caller must skip an empty
+   * selection rather than rely on the double to answer `[]`.
+   *
+   * Several suites still subclass this with a `getAll` of their own (a
+   * reversed answer, a per-suite log); theirs wins, and this one is what every
+   * other suite gets.
+   */
+  getAll(...args: unknown[]): Promise<unknown[]> {
+    const ultimo = args[args.length - 1];
+    const temOpcoes =
+      typeof ultimo === 'object' &&
+      ultimo !== null &&
+      typeof (ultimo as { get?: unknown }).get !== 'function';
+    const mascara = temOpcoes
+      ? ((ultimo as { fieldMask?: readonly string[] }).fieldMask ?? null)
+      : null;
+    const refs = (temOpcoes ? args.slice(0, -1) : args) as ReturnType<FakeDb['docRef']>[];
+    if (refs.length === 0) {
+      return Promise.reject(new Error('FakeDb: getAll() sem referência — o Admin SDK recusa'));
+    }
+    this.leiturasEmGetAll.push({
+      caminhos: refs.map((r) => r.path),
+      mascara: mascara === null ? null : [...mascara],
+    });
+    return Promise.all(
+      refs.map(async (ref) => {
+        const snap = await ref.get();
+        const dados = snap.data();
+        return {
+          id: ref.id,
+          ref: { id: ref.id, path: ref.path },
+          exists: snap.exists,
+          updateTime: snap.updateTime,
+          data: (): DocData | undefined => {
+            if (dados === undefined || mascara === null) return dados;
+            const saida: DocData = {};
+            for (const c of mascara) if (Object.hasOwn(dados, c)) saida[c] = dados[c];
+            return saida;
+          },
+        };
+      }),
+    );
   }
 }
 

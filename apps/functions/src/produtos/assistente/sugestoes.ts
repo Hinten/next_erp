@@ -132,10 +132,57 @@ export function fotosSaoValidas(fotos: NonNullable<ProdutoAssistenteRequest['fot
 
 export class ProdutoAssistenteRespostaInvalidaError extends Error {}
 
+/**
+ * Is the draft a kit WITH components? Its weight and box are then computed from
+ * the components at the moment of use (#2358) and never stored on the kit, so
+ * the assistant proposes neither — and does not audit the kit's stored copy.
+ * Read from the labels `apps/web/lib/produtos/assistente/rascunho.ts`
+ * (`projetarCadastro`) writes. A kit with NO components is a normal produto
+ * whose own values are used (#2358 owner decision 4), so it keeps them.
+ */
+export function ehKitComComponentes(cadastro: ProdutoAssistenteRequest['cadastro']): boolean {
+  const componentes = cadastro.dados?.['Componentes do kit cadastrados'];
+  return cadastro.dados?.['É kit'] === true && typeof componentes === 'number' && componentes > 0;
+}
+
+export const PENDENCIA_MEDIDAS_DO_KIT =
+  'Peso e dimensões de um kit são calculados pelos componentes. Confira as medidas dos componentes, não as do kit.';
+
+const INSTRUCAO_KIT =
+  'Este produto é um kit com componentes: peso e dimensões são calculados pelos componentes. Não proponha pesoLiquidoKg, pesoBrutoKg, alturaCm, larguraCm nem profundidadeCm.';
+
+/** The request without any weight or box of a kit with components — see {@link ehKitComComponentes}. */
+function semMedidasDoKit(input: ProdutoAssistenteRequest): {
+  input: ProdutoAssistenteRequest;
+  tinhaConfirmacao: boolean;
+} {
+  const semMedidas = <T extends Record<string, unknown>>(valores: T): T =>
+    Object.fromEntries(
+      Object.entries(valores).filter(
+        ([campo]) => !medidas.has(campo as ProdutoAssistenteSugestao['campo']),
+      ),
+    ) as T;
+  const { cadastro, confirmados } = input;
+  return {
+    input: {
+      ...input,
+      cadastro: { ...cadastro, ...(cadastro.dados ? { dados: semMedidas(cadastro.dados) } : {}) },
+      ...(confirmados ? { confirmados: semMedidas(confirmados) } : {}),
+    },
+    tinhaConfirmacao: Object.entries(confirmados ?? {}).some(
+      ([campo, valor]) => valor != null && medidas.has(campo as ProdutoAssistenteSugestao['campo']),
+    ),
+  };
+}
+
 export async function sugerirCadastroProduto(
-  input: ProdutoAssistenteRequest,
+  entrada: ProdutoAssistenteRequest,
   opcoes: { generate: GenerateFn; modelo: string; config: ConfigIa; signal: AbortSignal },
 ): Promise<ProdutoAssistenteResponse> {
+  const kit = ehKitComComponentes(entrada.cadastro);
+  const { input, tinhaConfirmacao } = kit
+    ? semMedidasDoKit(entrada)
+    : { input: entrada, tinhaConfirmacao: false };
   const { cadastro, pedido, confirmados } = input;
   const fontes = new Map<string, string>();
   for (const campo of ['nome', 'descricao', 'marca', 'metaDescricao', 'keyWords'] as const) {
@@ -153,7 +200,11 @@ export async function sugerirCadastroProduto(
     maxOutputTokens: Math.min(opcoes.config.maxOutputTokens, 8192),
     signal: opcoes.signal,
     request: {
-      systemInstruction: [opcoes.config.promptSistema ?? '', INSTRUCAO_PRODUTO_ASSISTENTE]
+      systemInstruction: [
+        opcoes.config.promptSistema ?? '',
+        INSTRUCAO_PRODUTO_ASSISTENTE,
+        kit ? INSTRUCAO_KIT : '',
+      ]
         .filter(Boolean)
         .join('\n\n'),
       text: JSON.stringify({ pedido, cadastro, confirmados, fontes: Object.fromEntries(fontes) }),
@@ -168,8 +219,13 @@ export async function sugerirCadastroProduto(
   const sugestoes: ProdutoAssistenteSugestao[] = [];
   const camposSugeridos = new Set<ProdutoAssistenteSugestao['campo']>();
   let houveSugestaoSemConfirmacao = false;
+  let houveMedidaDeKit = false;
 
   for (const { campo, valores, motivo, evidencias } of resultado.data.sugestoes) {
+    if (kit && medidas.has(campo)) {
+      houveMedidaDeKit = true;
+      continue;
+    }
     if (camposSugeridos.has(campo) || (campo !== 'keyWords' && valores.length !== 1)) {
       houveSugestaoSemConfirmacao = true;
       continue;
@@ -207,6 +263,7 @@ export async function sugerirCadastroProduto(
       'Algumas alterações foram descartadas por falta de confirmação no cadastro ou nas fontes informadas.',
     );
   }
+  if (houveMedidaDeKit || tinhaConfirmacao) pendencias.unshift(PENDENCIA_MEDIDAS_DO_KIT);
   return produtoAssistenteResponseSchema.parse({
     resposta,
     sugestoes: pesosConflitantes

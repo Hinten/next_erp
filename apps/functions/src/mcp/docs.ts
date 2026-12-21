@@ -33,12 +33,16 @@ const shared: Record<string, string> = {
     'Custo unitário em reais. Alimenta as fórmulas das listas de preço. Num kit é calculado pela composição e não pode ser informado.',
   propagatePriceToChildren:
     'Com true (padrão) as variações usam os preços do pai. Com false cada variação mantém seus próprios preços. Exige confirmação.',
-  alturaCm: 'Altura da embalagem em centímetros. Num kit é calculada pela composição.',
-  larguraCm: 'Largura da embalagem em centímetros. Num kit é calculada pela composição.',
-  profundidadeCm: 'Profundidade (comprimento) da embalagem em centímetros. Num kit é calculada.',
-  pesoLiquidoKg: 'Peso do produto sem embalagem, em quilos. Num kit é calculado pela composição.',
+  alturaCm:
+    'Altura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada.',
+  larguraCm:
+    'Largura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada.',
+  profundidadeCm:
+    'Profundidade (comprimento) da embalagem em centímetros. Num kit com componentes é calculada pelos componentes.',
+  pesoLiquidoKg:
+    'Peso do produto sem embalagem, em quilos. Num kit com componentes é calculado pelos componentes.',
   pesoBrutoKg:
-    'Peso com embalagem, em quilos. É o peso usado no frete. Num kit é calculado pela composição.',
+    'Peso com embalagem, em quilos. É o peso usado no frete. Num kit com componentes é calculado pelos componentes.',
   // Complementary data (extraData)
   extraData:
     'Dados complementares (aba Descrição). Envie só os campos que mudam; os demais são mantidos.',
@@ -253,6 +257,8 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 ## Kits
 - Um kit é um produto cuja composição lista outros produtos e quantidades.
 - Custo, peso e dimensões do kit são calculados a partir dos componentes. Não informe esses campos num kit.
+- Peso e dimensões de um kit com componentes são calculados no momento do uso (publicação nos canais e frete), nunca lidos do cadastro do kit. Nas consultas, um kit com componentes nunca mostra valores salvos no kit: mostra os calculados ou null, e dimensoesDoKit diz se o cálculo foi feito e, se foi recusado, quais produtos conferir. Sem nenhum componente com as três medidas, os canais recusam a publicação: meça os componentes, não o kit.
+- Um kit sem componentes é tratado como produto comum: peso e dimensões são os do cadastro.
 - Kit com variações tem uma receita por variação. Componentes com variação devem apontar para a variação exata.
 - Kit virtual não é criado pelo MCP.
 
