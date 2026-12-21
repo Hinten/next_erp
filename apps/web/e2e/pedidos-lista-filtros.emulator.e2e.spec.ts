@@ -185,13 +185,21 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
       await applyTextFilter(page, 'Número', envio);
       await expectRowVisible(page, envio + '-fallback');
       await expectRowHidden(page, b.id);
-      // One row matches both number and tracking. Another matches only tracking.
+      // A fallback, not a union: the numero prefix stage wins, and the tracking
+      // code is searched only when no numero starts with the term (an OR of the
+      // two full-scans the ehSaida slice on Enterprise).
       await a.update({ numero: a.id, freteInicial: { codRastreio: a.id } });
       await b.update({ 'freteInicial.codRastreio': a.id });
       await applyTextFilter(page, 'Número', a.id);
       await expectRowVisible(page, a.id);
-      await expectRowVisible(page, b.id);
+      await expectRowHidden(page, b.id);
       await expectRowHidden(page, fixtures.anonimoCanalA);
+      // No numero starts with this code, so the Rastreio stage finds b.
+      const soRastreio = `${a.id}-rastreio-xyz`;
+      await b.update({ 'freteInicial.codRastreio': soRastreio });
+      await applyTextFilter(page, 'Número', soRastreio);
+      await expectRowVisible(page, b.id);
+      await expectRowHidden(page, a.id);
     } finally {
       await a.update({ numero: a.id, freteInicial: null });
       await b.update({ freteInicial: null });

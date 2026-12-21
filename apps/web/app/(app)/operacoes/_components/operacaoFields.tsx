@@ -1,7 +1,7 @@
 'use client';
 
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Alert, Button, Group, MultiSelect, Select, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, MultiSelect, Select, Stack, Switch, Text } from '@mantine/core';
 import { z } from 'zod';
 import {
   FIN_NFE_OPERACAO,
@@ -19,6 +19,7 @@ import {
   IND_INTERMED_OPERACAO_LABELS,
   IND_PRES_OPERACAO_LABELS,
   ORIGEM_PRODUTO_LABELS,
+  TIPO_NFE,
   TIPO_NFE_LABELS,
   operacaoSchema,
   problemasDeEmissaoDoImposto,
@@ -168,7 +169,53 @@ export function validarImpostoDaOperacao(values: Record<string, unknown>): Valid
  * ({@link validarImpostoDaOperacao}, #1655).
  */
 export function validarFormularioDaOperacao(values: Record<string, unknown>): ValidationIssue[] {
-  return [...validarOperacao(values), ...validarImpostoDaOperacao(values)];
+  return [
+    ...validarOperacao(values),
+    ...validarAuditoriaDaOperacao(values),
+    ...validarImpostoDaOperacao(values),
+  ];
+}
+
+/**
+ * "Auditar devolução no marketplace" only means something on an ENTRADA
+ * operação: a devolução is always an entrada, and the audit runs when one is
+ * created under the operação. On a saída the switch would be inert, so the form
+ * refuses it rather than store a setting that silently does nothing.
+ *
+ * Deliberately NOT tied to `finNFe === 4`: a conta may route its returns to a
+ * non-fiscal entrada operação (`integracao.operacaoDevolucaoOuterRef`), and the
+ * marketplace's fees and reputation do not depend on whether a nota is emitted.
+ */
+export function validarAuditoriaDaOperacao(values: Record<string, unknown>): ValidationIssue[] {
+  if (values.auditarDevolucaoMarketplace !== true) return [];
+  if (values.tipo === TIPO_NFE.entrada) return [];
+  return [
+    {
+      path: 'auditarDevolucaoMarketplace',
+      message: 'A auditoria de devolução só se aplica a operações de entrada.',
+    },
+  ];
+}
+
+/**
+ * The audit switch — shown on an entrada operação, or while it is still on (so a
+ * stale `true` on a saída stays visible and can be turned off next to the error
+ * {@link validarAuditoriaDaOperacao} puts on it).
+ */
+function AuditarDevolucaoSwitch({ p }: { p: FieldRenderProps }) {
+  const tipo = useWatch({ name: 'tipo' }) as unknown;
+  if (tipo !== TIPO_NFE.entrada && p.value !== true) return null;
+  return (
+    <Switch
+      checked={p.value === true}
+      onChange={(e) => p.onChange(e.currentTarget.checked)}
+      onBlur={p.onBlur}
+      label={p.label}
+      description={p.hint}
+      error={p.error}
+      disabled={p.disabled}
+    />
+  );
 }
 
 /**
@@ -279,6 +326,14 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
   movimentaIndisponivelEstoque: {
     section: 'Dados gerais',
     label: 'Movimenta indisponibilização do estoque?',
+  },
+  auditarDevolucaoMarketplace: {
+    section: 'Dados gerais',
+    label: 'Auditar devolução no marketplace',
+    hint:
+      'Ao criar uma devolução de um pedido do Mercado Livre ou da Shopee, consulta no canal ' +
+      'as tarifas cobradas e o impacto na reputação, e continua conferindo até o canal concluir.',
+    renderInput: (p) => <AuditarDevolucaoSwitch p={p} />,
   },
   finNFe: {
     section: 'Dados gerais',

@@ -185,6 +185,20 @@ export const operacaoSchema = z.object({
   movimentaEstoque: z.boolean().default(true),
   movimentaIndisponivelEstoque: z.boolean().default(true),
   ehFiscal: z.boolean().default(true),
+  /**
+   * "Auditar devolução no marketplace" — when a devolução (entrada, finNFe 4)
+   * is created under this operação AND it is linked to an origin pedido
+   * imported from Mercado Livre or Shopee, the channel backend asks the
+   * marketplace whether the sale's fees changed (return shipping, return
+   * handling fee, refunded commission) and whether the seller's reputation or
+   * metrics were affected. The verdict lives on the ORIGIN pedido as a
+   * non-blocking incidente (`auditoriaDevolucao.ts`).
+   *
+   * `.default(false)`: a new key, absent on every existing operação, so the
+   * audit is strictly opt-in (rule 8 — additive). Meaningful only on a
+   * devolução operação; `validarFormularioDaOperacao` refuses it elsewhere.
+   */
+  auditarDevolucaoMarketplace: z.boolean().default(false),
 
   finNFe: finNFeOperacaoSchema.nullable().optional(),
   // NT 2025.002 — exactly one of them, and only with finNFe 6 / 5 respectively

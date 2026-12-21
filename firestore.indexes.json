@@ -2735,6 +2735,24 @@
       ]
     },
     {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "auditoriaDevolucao.canal",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "auditoriaDevolucao.status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "auditoriaDevolucao.proximaConferenciaEm",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "int_frete",
       "queryScope": "COLLECTION",
       "fields": [

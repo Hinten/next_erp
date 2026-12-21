@@ -75,6 +75,7 @@ export {
   registrarIncidenteDeDevolucaoIntegral,
   registrarIncidentesDeTroca,
   resolveDevolucaoOperacao,
+  type AuditoriaDaDevolucao,
   type DevolucaoOperacaoInfo,
   type DevolucaoSavePrepared,
 } from './devolucao';

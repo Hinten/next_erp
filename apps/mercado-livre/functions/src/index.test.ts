@@ -49,6 +49,7 @@ afterEach(() => {
 // the sibling `on*Changed` tests here, which all import at the top level.
 const modulo = await import('./index');
 const {
+  reconferirAuditoriasDevolucaoMercadoLivre,
   reprocessMercadoLivreNotifications,
   sendMercadoLivreStock,
   sweepMercadoLivreAnunciosNaoEnumerados,
@@ -346,5 +347,38 @@ describe('sendMercadoLivreStock — fractional CPU', () => {
       })
       .map(([nome]) => nome);
     expect(comCpu).toEqual(['sendMercadoLivreStock']);
+  });
+});
+
+describe('reconferirAuditoriasDevolucaoMercadoLivre ("Auditar devolução no marketplace")', () => {
+  it('runs DAILY at 06:00 America/Sao_Paulo — after every other ML schedule of the night', () => {
+    // Parsed trigger fields, not a JSON substring (every schedule here is
+    // America/Sao_Paulo). 06:00 sits after the 05:00 missed-feeds backstop, the
+    // latest of the others, so no two ML-API-bound sweeps share the rate limit.
+    const trigger = gatilhoDe(reconferirAuditoriasDevolucaoMercadoLivre);
+    expect(trigger.schedule).toBe('0 6 * * *');
+    expect(trigger.timeZone).toBe('America/Sao_Paulo');
+    const missed = cronFixo(gatilhoDe(sweepMercadoLivreMissedFeeds).schedule);
+    const timeoutMissed = endpointOf(sweepMercadoLivreMissedFeeds).timeoutSeconds as number;
+    expect(missed.inicioSeg + timeoutMissed).toBeLessThan(cronFixo(trigger.schedule).inicioSeg);
+  });
+
+  it('binds both ML app secrets and declares an explicit timeoutSeconds of 540', () => {
+    // Each check resolves the conta's channel context (token refresh), so the
+    // secrets are required; the gen2 60s default cannot absorb 50 sequential checks.
+    const endpoint = endpointOf(reconferirAuditoriasDevolucaoMercadoLivre);
+    const json = JSON.stringify(endpoint);
+    expect(json).toContain('MERCADO_LIVRE_CLIENT_ID');
+    expect(json).toContain('MERCADO_LIVRE_CLIENT_SECRET');
+    expect(endpoint.timeoutSeconds).toBe(540);
+  });
+
+  it('is pinned to the Cloud Scheduler region, never the codebase region', () => {
+    // `onSchedule` in us-east5 fails the deploy (options.ts). The test stubs both
+    // region variables to the same value, so the endpoint cannot tell them apart —
+    // the source can.
+    const fonte = readFileSync(join(__dirname, 'reconferirAuditoriasDevolucao.ts'), 'utf8');
+    expect(fonte).toMatch(/region:\s*TASKS_SCHEDULER_REGION\b/);
+    expect(fonte).not.toMatch(/region:\s*FUNCTIONS_REGION\b/);
   });
 });

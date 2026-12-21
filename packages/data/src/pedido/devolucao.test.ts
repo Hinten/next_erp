@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CANAL_AUDITORIA_DEVOLUCAO,
   ESTADO_PEDIDO,
+  INTEGRACAO_TIPO,
+  STATUS_AUDITORIA_DEVOLUCAO,
+  idIncidenteAuditoriaDevolucao,
+  incidenteAuditoriaDevolucaoInicial,
   MODALIDADE_FRETE,
   seedFreteInicial,
   efeitoEstoquePedido,
@@ -184,6 +189,7 @@ describe('resolveDevolucaoOperacao', () => {
       id: 'opDev',
       nome: 'Devolução',
       fiscalCapable: true,
+      auditarMarketplace: false,
     });
   });
 
@@ -218,6 +224,7 @@ describe('resolveDevolucaoOperacao', () => {
       id: null,
       nome: null,
       fiscalCapable: false,
+      auditarMarketplace: false,
     });
   });
 
@@ -1485,6 +1492,257 @@ describe('registrarIncidenteDeDevolucaoIntegral', () => {
     });
     expect(committed[0]).toMatchObject({
       data: { motivoDoIncidente: 'Devolução criada com o pedido #ent1' },
+    });
+  });
+});
+
+describe('"Auditar devolução no marketplace" — the pending stub on the origin', () => {
+  const OPERACAO_AUDITADA = { ...OPERACAO_DEVOLUCAO, auditarDevolucaoMarketplace: true };
+  const contaDoTipo = (tipo: number) => ({
+    tipo,
+    depositoOuterRef: 'depositos/d1',
+    operacaoDevolucaoOuterRef: 'documents/operacao/opDev',
+  });
+  const stubPath = (origemId: string, entradaId: string) =>
+    `pedidos/${origemId}/incidentes/${idIncidenteAuditoriaDevolucao(entradaId)}`;
+
+  describe('criarEntradaDevolucaoIntegral', () => {
+    const entradaValues = (integracao = 'documents/integracao/i1'): Pedido =>
+      saidaValues({
+        ehSaida: false,
+        estado: 'iniciado',
+        itensDevolvidos: null,
+        operacaoPedidoOuterRef: 'documents/operacao/opDev',
+        integracaoPedidoOuterRef: integracao,
+      });
+
+    async function criar(args: {
+      operacao: Record<string, unknown>;
+      contas: Record<string, Record<string, unknown>>;
+      origemConta?: string | null;
+      entradaConta?: string;
+    }) {
+      const origemConta = args.origemConta === undefined ? 'i1' : args.origemConta;
+      const fake = createFakeDevolucaoPort({
+        docs: {
+          'counters/pedido': { value: 5 },
+          'operacao/opDev': args.operacao,
+          ...Object.fromEntries(
+            Object.entries(args.contas).map(([id, conta]) => [`integracao/${id}`, conta]),
+          ),
+          'pedidos/o1': {
+            ehSaida: true,
+            estado: 'pago',
+            itens: entradaValues().itens,
+            numero: 'VEN-000001',
+            integracaoPedidoOuterRef:
+              origemConta === null ? null : `documents/integracao/${origemConta}`,
+          },
+        },
+      });
+      const created = await criarEntradaDevolucaoIntegral(fake.port, {
+        values: entradaValues(`documents/integracao/${args.entradaConta ?? 'i1'}`),
+        originBaseline: fake.docs.get('pedidos/o1') ?? {},
+        originId: 'o1',
+      });
+      return { ...fake, created };
+    }
+
+    it.each([
+      [INTEGRACAO_TIPO.mercadoLivre, CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre],
+      [INTEGRACAO_TIPO.shopee, CANAL_AUDITORIA_DEVOLUCAO.shopee],
+    ] as const)(
+      'switch on + origin from conta tipo %s ⇒ the %s stub, in the SAME transaction as the entrada',
+      async (tipo, canal) => {
+        const { docs, txWrites, created } = await criar({
+          operacao: OPERACAO_AUDITADA,
+          contas: { i1: contaDoTipo(tipo) },
+        });
+        expect(txWrites).toHaveLength(1);
+        const path = stubPath('o1', created.entradaId);
+        expect(txWrites[0]!.map((op) => op.path)).toContain(path);
+        expect(docs.get(path)).toEqual(
+          incidenteAuditoriaDevolucaoInicial({
+            canal,
+            entradaId: created.entradaId,
+            integracaoId: 'i1',
+            agoraUs: NOW,
+          }),
+        );
+        // Due right away, so the sweep runs it even if the tab closes.
+        expect(docs.get(path)?.auditoriaDevolucao).toMatchObject({
+          status: STATUS_AUDITORIA_DEVOLUCAO.pendente,
+          proximaConferenciaEm: NOW,
+        });
+        expect(created.auditoria).toEqual({
+          situacao: 'agendada',
+          canal,
+          integracaoId: 'i1',
+          pedidoOrigemId: 'o1',
+          entradaId: created.entradaId,
+        });
+        expect(created.operacao.auditarMarketplace).toBe(true);
+      },
+    );
+
+    it('switch off ⇒ no stub and nothing to call, even for a Mercado Livre origin', async () => {
+      const { docs, created } = await criar({
+        operacao: OPERACAO_DEVOLUCAO,
+        contas: { i1: contaDoTipo(INTEGRACAO_TIPO.mercadoLivre) },
+      });
+      expect(docs.has(stubPath('o1', created.entradaId))).toBe(false);
+      expect(created.auditoria).toBeNull();
+      expect(created.operacao.auditarMarketplace).toBe(false);
+    });
+
+    it('only a literal `true` turns it on — a truthy legacy value does not', async () => {
+      const { docs, created } = await criar({
+        operacao: { ...OPERACAO_DEVOLUCAO, auditarDevolucaoMarketplace: 'true' },
+        contas: { i1: contaDoTipo(INTEGRACAO_TIPO.mercadoLivre) },
+      });
+      expect(docs.has(stubPath('o1', created.entradaId))).toBe(false);
+      expect(created.auditoria).toBeNull();
+    });
+
+    it('Amazon origin with the switch on ⇒ no stub, flagged for the "ainda não disponível" notice', async () => {
+      const { docs, created } = await criar({
+        operacao: OPERACAO_AUDITADA,
+        contas: { i1: contaDoTipo(INTEGRACAO_TIPO.amazon) },
+      });
+      expect([...docs.keys()].some((k) => k.includes('/incidentes/'))).toBe(false);
+      expect(created.auditoria).toEqual({ situacao: 'amazonIndisponivel' });
+    });
+
+    it('an origin with no conta (a manual sale) ⇒ no stub', async () => {
+      const { docs, created } = await criar({
+        operacao: OPERACAO_AUDITADA,
+        contas: { i1: contaDoTipo(INTEGRACAO_TIPO.mercadoLivre) },
+        origemConta: null,
+      });
+      expect([...docs.keys()].some((k) => k.includes('/incidentes/'))).toBe(false);
+      expect(created.auditoria).toBeNull();
+    });
+
+    it("audits the ORIGIN's conta, not the integração the operator picked for the entrada", async () => {
+      const { docs, created } = await criar({
+        operacao: OPERACAO_AUDITADA,
+        // The entrada was filed under a non-marketplace conta; the sale came through Shopee.
+        contas: {
+          iLoja: contaDoTipo(INTEGRACAO_TIPO.balcao),
+          iShopee: contaDoTipo(INTEGRACAO_TIPO.shopee),
+        },
+        origemConta: 'iShopee',
+        entradaConta: 'iLoja',
+      });
+      expect(created.auditoria).toMatchObject({
+        situacao: 'agendada',
+        canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
+        integracaoId: 'iShopee',
+      });
+      expect(docs.get(stubPath('o1', created.entradaId))?.auditoriaDevolucao).toMatchObject({
+        integracaoId: 'iShopee',
+      });
+    });
+  });
+
+  describe('criarSaidaComDevolucao (troca)', () => {
+    async function trocar(operacoes: {
+      opMl: Record<string, unknown>;
+      opAmz: Record<string, unknown>;
+    }) {
+      const itensDev = {
+        o1: { p1: [item('p1', 1, 50)] },
+        o2: { p2: [item('p2', 1, 30)] },
+        NONE: { p3: [item('p3', 1, 20)] },
+      };
+      const fake = createFakeDevolucaoPort({
+        docs: {
+          'counters/pedido': { value: 10 },
+          'pedidos/o1': saidaValues({
+            numero: 'VEN-000001',
+            itens: itensDev.o1,
+            integracaoPedidoOuterRef: 'documents/integracao/iMl',
+          }),
+          'pedidos/o2': saidaValues({
+            numero: 'VEN-000002',
+            itens: itensDev.o2,
+            integracaoPedidoOuterRef: 'documents/integracao/iAmz',
+          }),
+          'integracao/iMl': {
+            ...contaDoTipo(INTEGRACAO_TIPO.mercadoLivre),
+            operacaoDevolucaoOuterRef: 'documents/operacao/opMl',
+          },
+          'integracao/iAmz': {
+            ...contaDoTipo(INTEGRACAO_TIPO.amazon),
+            operacaoDevolucaoOuterRef: 'documents/operacao/opAmz',
+          },
+          'operacao/opMl': operacoes.opMl,
+          'operacao/opAmz': operacoes.opAmz,
+        },
+        operacaoEntradaPadrao: { id: 'opMl', data: operacoes.opMl },
+      });
+      // The replacement itself came through the ML conta: its avulso entrada is
+      // still unlinked, so it must NOT be audited.
+      const values = saidaValues({
+        itensDevolvidos: itensDev,
+        integracaoPedidoOuterRef: 'documents/integracao/iMl',
+      });
+      const prepared = await prepareDevolucaoSave(fake.port, { values });
+      if (prepared === null) throw new Error('prepared must not be null');
+      const result = await criarSaidaComDevolucao(fake.port, {
+        values,
+        prepared,
+        saidaOperacaoNome: 'Venda',
+      });
+      return { ...fake, result, prepared };
+    }
+
+    it('stubs ONLY the linked entrada of an audited channel; Amazon flagged, avulso untouched', async () => {
+      const { docs, txWrites, result, prepared } = await trocar({
+        opMl: OPERACAO_AUDITADA,
+        opAmz: { ...OPERACAO_AUDITADA, nome: 'Retorno' },
+      });
+      expect(txWrites).toHaveLength(1);
+      const porOrigem = new Map(
+        prepared.entradas.map((e, i) => [e.originId, result.devolucoes[i]!] as const),
+      );
+      const ml = porOrigem.get('o1')!;
+      const amz = porOrigem.get('o2')!;
+      const avulsa = porOrigem.get(null)!;
+
+      expect(ml.auditoria).toEqual({
+        situacao: 'agendada',
+        canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+        integracaoId: 'iMl',
+        pedidoOrigemId: 'o1',
+        entradaId: ml.id,
+      });
+      expect(docs.get(stubPath('o1', ml.id))).toEqual(
+        incidenteAuditoriaDevolucaoInicial({
+          canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+          entradaId: ml.id,
+          integracaoId: 'iMl',
+          agoraUs: NOW,
+        }),
+      );
+      expect(amz.auditoria).toEqual({ situacao: 'amazonIndisponivel' });
+      expect(avulsa.auditoria).toBeNull();
+      // Exactly one incidente in the whole transaction: the ML stub.
+      const incidentes = txWrites[0]!.filter((op) => op.path.includes('/incidentes/'));
+      expect(incidentes.map((op) => op.path)).toEqual([stubPath('o1', ml.id)]);
+    });
+
+    it('decides per entrada from ITS operação: switch off on the ML one ⇒ no stub there', async () => {
+      const { docs, txWrites, result } = await trocar({
+        opMl: OPERACAO_DEVOLUCAO,
+        opAmz: { ...OPERACAO_AUDITADA, nome: 'Retorno' },
+      });
+      expect(txWrites[0]!.some((op) => op.path.includes('/incidentes/'))).toBe(false);
+      expect([...docs.keys()].some((k) => k.includes('/incidentes/'))).toBe(false);
+      expect(result.devolucoes.map((d) => d.auditoria)).toContainEqual({
+        situacao: 'amazonIndisponivel',
+      });
+      expect(result.devolucoes.filter((d) => d.auditoria?.situacao === 'agendada')).toEqual([]);
     });
   });
 });
