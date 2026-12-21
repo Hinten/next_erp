@@ -1,9 +1,16 @@
 /**
- * `AtualizacaoPrecosAmazon` — the conta's price-run section on
- * `/canais/amazon/[id]`: its permission gate, the status it reads and polls, the
+ * `AtualizacaoPrecosAmazon` — the conta's price-run card in the action rail of
+ * `/canais/amazon`: its permission gate, the status it reads and polls, the
  * start dialog's re-armed consent, the attach on a run already in progress, the
- * start's 503s, Cancelar and its answers, the mass-decrease confirm, and the
- * run card (the W8 render).
+ * start's 503s, Cancelar and its answers, the mass-decrease confirm, the run
+ * card (the W8 render), and its contract with the rail — the click that opens
+ * its dialog, the bloqueio it reports, the contas it asks the rail to keep.
+ *
+ * The rail itself is stood in for by `Trilho`: a plain "Atualizar preços"
+ * button that issues a NEW request per click and is disabled with the reason
+ * the card reports — what `useAtualizarPrecosAmazonAction` turns into the
+ * TableView action (that hook has its own test). So "the start is disabled"
+ * still means what it meant when the button lived in the section.
  *
  * Only `usePermission` and `useAmazonClient` are replaced; the client is an
  * `amazonClientFalso`, so a call the section should not make rejects naming
@@ -13,6 +20,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useCallback, useState } from 'react';
 import type { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
@@ -30,11 +38,16 @@ import {
 import type { AmazonClient } from '@/lib/amazon/client';
 import { amazonClientFalso } from '@/lib/testing/amazonClientFalso';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import type { PedidoInicioPrecoAmazon } from './AtualizacaoPrecosAmazon';
 
 const h = vi.hoisted(() => ({
   permitido: true,
   bitPedido: null as bigint | null,
   client: null as AmazonClient | null,
+  /** Every `onBloqueio` call, in order. */
+  bloqueios: [] as (readonly [string, string | null])[],
+  /** The conta ids of every `onAcompanhar` call, in order. */
+  acompanhadas: [] as string[],
 }));
 
 vi.mock('@/lib/auth', async (importActual) => {
@@ -68,10 +81,17 @@ const {
   MENSAGEM_FILA_DESLIGADA_PRECO_AMAZON,
   MENSAGEM_INICIO_FALHOU_PRECO_AMAZON,
   MENSAGEM_PRECOS_CHAMADAS_DESLIGADAS_AMAZON,
+  MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON,
+  MOTIVO_INICIO_OCUPADO_PRECO_AMAZON,
+  MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON,
 } = await import('@/lib/amazon/execucaoPreco');
 
 const CONTA = 'conta-falsa-1';
-const SECAO = 'Atualização de preços na Amazon';
+const NOME = 'Conta falsa';
+const OUTRA_CONTA = 'conta-falsa-2';
+const TITULO = 'Atualização de preços na Amazon';
+/** The card's region: the title AND the conta, one card per conta in the rail. */
+const SECAO = `${TITULO} — ${NOME}`;
 const AGORA = 1_764_000_000_000;
 
 type Lote = ResumoExecucaoPrecoAmazon['lotes'][number];
@@ -120,13 +140,64 @@ const PARADA = resumo({ ...VIVA, parada: true });
 /** The card's spinner while a live run is being followed. */
 const ACOMPANHANDO = 'Acompanhando a atualização';
 
-function renderSecao(client: AmazonClient | null) {
+/**
+ * The rail, reduced to what the card sees of it: "Atualizar preços" (a NEW
+ * request per click for this conta, disabled with the reported reason), a
+ * second button that requests ANOTHER conta, and the close button's callback.
+ * Both buttons exist only with the permission, as the page gates the action.
+ */
+function Trilho({ onDispensar }: { onDispensar?: () => void }) {
+  const [pedido, setPedido] = useState<PedidoInicioPrecoAmazon | null>(null);
+  const [bloqueio, setBloqueio] = useState<string | null>(null);
+  const informar = useCallback((contaId: string, motivo: string | null) => {
+    h.bloqueios.push([contaId, motivo]);
+    if (contaId === CONTA) setBloqueio(motivo);
+  }, []);
+  const acompanhar = useCallback((conta: { id: string }) => {
+    h.acompanhadas.push(conta.id);
+  }, []);
+  const pedir = (contaId: string) =>
+    setPedido((atual) => ({ contaId, seq: (atual?.seq ?? 0) + 1 }));
+  return (
+    <>
+      {h.permitido && (
+        <>
+          <button
+            type="button"
+            disabled={bloqueio !== null}
+            title={bloqueio ?? undefined}
+            onClick={() => pedir(CONTA)}
+          >
+            Atualizar preços
+          </button>
+          <button type="button" onClick={() => pedir(OUTRA_CONTA)}>
+            Atualizar preços de outra conta
+          </button>
+          {/* A request for THIS conta that ignores the reported bloqueio: what a
+              click in the one-commit gap before the rail hears of it sends. */}
+          <button type="button" onClick={() => pedir(CONTA)}>
+            Pedido no intervalo
+          </button>
+        </>
+      )}
+      <AtualizacaoPrecosAmazon
+        conta={{ id: CONTA, nome: NOME }}
+        pedidoInicio={pedido}
+        onBloqueio={informar}
+        onAcompanhar={acompanhar}
+        onDispensar={onDispensar}
+      />
+    </>
+  );
+}
+
+function renderSecao(client: AmazonClient | null, opcoes: { onDispensar?: () => void } = {}) {
   h.client = client;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MantineTestProvider>
       <QueryClientProvider client={qc}>
-        <AtualizacaoPrecosAmazon integracaoId={CONTA} />
+        <Trilho onDispensar={opcoes.onDispensar} />
       </QueryClientProvider>
     </MantineTestProvider>,
   );
@@ -136,7 +207,7 @@ function botao(nome: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>('button', { name: nome });
 }
 
-/** The start dialog, opened from the section's button. */
+/** The start dialog, opened from the rail's button. */
 async function abrirInicio(): Promise<HTMLElement> {
   fireEvent.click(botao('Atualizar preços'));
   return screen.findByRole('dialog', { name: 'Atualizar preços da conta' });
@@ -180,6 +251,8 @@ beforeEach(() => {
   h.permitido = true;
   h.bitPedido = null;
   h.client = null;
+  h.bloqueios = [];
+  h.acompanhadas = [];
 });
 
 afterEach(() => {
@@ -196,9 +269,11 @@ describe('the permission gate', () => {
 
     expect(h.bitPedido).toBe(PERM.integracao.write);
     expect(screen.queryByRole('region', { name: SECAO })).toBeNull();
-    expect(screen.queryByText(SECAO)).toBeNull();
+    expect(screen.queryByText(TITULO)).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
     expect(status).not.toHaveBeenCalled();
+    // Nothing mounted, so nothing was reported to the rail either.
+    expect(h.bloqueios).toEqual([]);
   });
 
   it('⚠️ NEAR MISS — with the bit it renders and reads the status ONCE, with the query signal', async () => {
@@ -224,6 +299,7 @@ describe('the permission gate', () => {
       screen.queryByText('Nenhuma atualização de preços registrada para esta conta.'),
     ).toBeNull();
     expect(botao('Atualizar preços').disabled).toBe(true);
+    expect(botao('Atualizar preços').title).toBe(MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON);
   });
 });
 
@@ -254,6 +330,7 @@ describe('the status', () => {
       screen.queryByText(MENSAGENS_CODIGO_ERRO_AMAZON[CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS]),
     ).toBeNull();
     expect(botao('Atualizar preços').disabled).toBe(true);
+    expect(botao('Atualizar preços').title).toBe(MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON);
     expect(screen.queryByRole('button', { name: 'Tentar novamente' })).toBeNull();
   });
 
@@ -1146,5 +1223,151 @@ describe('the run card', () => {
         /só se encerram com uma atualização de preços de toda a conta, feita aqui; reenviar o preço de produtos pela lista de produtos não os encerra/,
       ),
     ).not.toBeNull();
+  });
+});
+
+describe('the contract with the rail', () => {
+  it('shows the conta under the title, and names its region after both', async () => {
+    renderSecao(amazonClientFalso({ statusAtualizacaoPrecos: async () => null }));
+    const regiao = await screen.findByRole('region', { name: SECAO });
+    expect(within(regiao).getByText(TITULO)).not.toBeNull();
+    expect(within(regiao).getByText(NOME)).not.toBeNull();
+    // The start lives in the rail now: the card has no button of that name.
+    expect(within(regiao).queryByRole('button', { name: 'Atualizar preços' })).toBeNull();
+  });
+
+  it('⭐ a request for ANOTHER conta opens nothing; the next one for this conta opens the dialog', async () => {
+    renderSecao(amazonClientFalso({ statusAtualizacaoPrecos: async () => null }));
+    await screen.findByText('Nenhuma atualização de preços registrada para esta conta.');
+
+    fireEvent.click(botao('Atualizar preços de outra conta'));
+    await act(async () => {});
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    expect(await abrirInicio()).not.toBeNull();
+  });
+
+  it('⚠️ NEAR MISS — a click while the read switch is off opens nothing, even past the disabled button', async () => {
+    renderSecao(
+      amazonClientFalso({
+        statusAtualizacaoPrecos: async () => {
+          throw DESLIGADA();
+        },
+      }),
+    );
+    await screen.findByText(MENSAGEM_PRECOS_CHAMADAS_DESLIGADAS_AMAZON);
+    expect(botao('Atualizar preços').disabled).toBe(true);
+    // The disabled button swallows the click (React drops it on a `disabled`
+    // prop), so send the request the way a click in the gap would.
+    fireEvent.click(botao('Pedido no intervalo'));
+    await act(async () => {});
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('⚠️ NEAR MISS — the same ungated request with the switch ON does open the dialog', async () => {
+    renderSecao(amazonClientFalso({ statusAtualizacaoPrecos: async () => null }));
+    await screen.findByText('Nenhuma atualização de preços registrada para esta conta.');
+    fireEvent.click(botao('Pedido no intervalo'));
+    expect(await screen.findByRole('dialog', { name: 'Atualizar preços da conta' })).not.toBeNull();
+  });
+
+  it('⭐ reports the conta as busy while a start is in flight, and free again after it', async () => {
+    const inicio = adiado();
+    let soltar: () => void = () => {};
+    const atualizar = vi.fn<AmazonClient['atualizarPrecos']>(
+      () =>
+        new Promise((resolve) => {
+          soltar = () => resolve({ execucaoId: 'exec-falsa', retomada: false });
+        }),
+    );
+    renderSecao(
+      amazonClientFalso({
+        statusAtualizacaoPrecos: () => inicio.promessa,
+        atualizarPrecos: atualizar,
+      }),
+    );
+    await act(async () => {
+      inicio.resolver(null);
+      await inicio.promessa;
+    });
+
+    const dialogo = await abrirInicio();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Iniciar atualização' }));
+    await waitFor(() => expect(atualizar).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(h.bloqueios.at(-1)).toEqual([CONTA, MOTIVO_INICIO_OCUPADO_PRECO_AMAZON]),
+    );
+
+    await act(async () => {
+      soltar();
+    });
+    await waitFor(() => expect(h.bloqueios.at(-1)).toEqual([CONTA, null]));
+    expect(botao('Atualizar preços').disabled).toBe(false);
+  });
+
+  it('⭐ a start SENT asks the rail to keep the conta; opening the dialog and going back does not', async () => {
+    const atualizar = vi.fn<AmazonClient['atualizarPrecos']>(async () => ({
+      execucaoId: 'exec-falsa',
+      retomada: false,
+    }));
+    renderSecao(
+      amazonClientFalso({ statusAtualizacaoPrecos: async () => null, atualizarPrecos: atualizar }),
+    );
+    await screen.findByText('Nenhuma atualização de preços registrada para esta conta.');
+
+    let dialogo = await abrirInicio();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Voltar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(h.acompanhadas).toEqual([]);
+
+    dialogo = await abrirInicio();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Iniciar atualização' }));
+    await waitFor(() => expect(atualizar).toHaveBeenCalledTimes(1));
+    expect(h.acompanhadas).toEqual([CONTA]);
+  });
+
+  it('a cancel SENT asks the rail to keep the conta too', async () => {
+    const cancelar = vi.fn<AmazonClient['cancelarAtualizacaoPrecos']>(async () => ({
+      execucaoId: VIVA.execucaoId,
+      fase: FASE_EXECUCAO_PRECO_AMAZON.cancelada,
+    }));
+    renderSecao(
+      amazonClientFalso({
+        statusAtualizacaoPrecos: async () => VIVA,
+        cancelarAtualizacaoPrecos: cancelar,
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancelar atualização' }));
+    const dialogo = await screen.findByRole('dialog', { name: 'Cancelar atualização de preços' });
+    expect(h.acompanhadas).toEqual([]);
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Confirmar cancelamento' }));
+    await waitFor(() => expect(cancelar).toHaveBeenCalledTimes(1));
+    expect(h.acompanhadas).toEqual([CONTA]);
+  });
+
+  it('⭐ tells the rail the conta is free once the card is gone', async () => {
+    const { unmount } = renderSecao(null);
+    await waitFor(() =>
+      expect(h.bloqueios.at(-1)).toEqual([CONTA, MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON]),
+    );
+    unmount();
+    expect(h.bloqueios.at(-1)).toEqual([CONTA, null]);
+  });
+
+  it('offers the close button only when the rail passes one, and it calls it', async () => {
+    const dispensar = vi.fn();
+    renderSecao(amazonClientFalso({ statusAtualizacaoPrecos: async () => null }), {
+      onDispensar: dispensar,
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: `Dispensar atualização de preços de ${NOME}` }),
+    );
+    expect(dispensar).toHaveBeenCalledTimes(1);
+  });
+
+  it('⚠️ NEAR MISS — without the callback there is no close button', async () => {
+    renderSecao(amazonClientFalso({ statusAtualizacaoPrecos: async () => null }));
+    await screen.findByText('Nenhuma atualização de preços registrada para esta conta.');
+    expect(screen.queryByRole('button', { name: /^Dispensar/ })).toBeNull();
   });
 });
