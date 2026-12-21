@@ -546,14 +546,51 @@ describe('tarifas', () => {
       expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
     });
 
-    it('NEAR MISS: the same return charge with the sale fee already given back is cobradas', () => {
+    it('an OPEN claim with a return charge already billed stays pendente — cobradas is final', () => {
       const r = construirResultadoAuditoriaMl(
         entrada({
           claims: [claimAuditada({ status: CLAIM_ABERTA })],
           faturamento: faturamento(CVVML, BVVML, CDSDB),
         }),
       );
+      // A later return charge (e.g. the shipping once a hold settles) must
+      // still be recorded, so the shared fold must not conclude yet.
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+      expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+    });
+
+    it('NEAR MISS: the same return charge on a closed, settled return is cobradas', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({ faturamento: faturamento(CVVML, BVVML, CDSDB) }),
+      );
       expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+    });
+
+    it('a return charge on a return read but NOT closed (no date_closed) stays pendente', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ devolucao: ok(devolucaoReembolsada({ date_closed: null })) })],
+          faturamento: faturamento(CVVML, BVVML, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    });
+
+    it('a return charge with the return money still RETAINED stays pendente', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({ status_money: ML_RETURN_STATUS_MONEY.retained }),
+              ),
+            }),
+          ],
+          faturamento: faturamento(CVVML, BVVML, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
     });
 
     it('a return read that FAILED (rate limit) leaves an un-cancelled fee pendente', () => {
@@ -746,9 +783,19 @@ describe('tarifas — kept sale fees never conclude before the return itself has
     expect(codigos(r.tarifas.itens)).toEqual(['CXDE']);
   });
 
-  it('NEAR MISS: the same hold once the CDSDB is billed is cobradas', () => {
+  it('a Mercado Pago return HOLD keeps the half pendente even once the CDSDB is billed', () => {
+    // The hold is return money still undecided: it can settle into a charge,
+    // and `cobradas` is final.
     const r = construirResultadoAuditoriaMl(
       entrada({ faturamento: faturamento(CVVML, BVVML, CXDE, RETENCAO, CDSDB) }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    expect(codigos(r.tarifas.itens)).toEqual(['CXDE', 'CDSDB']);
+  });
+
+  it('NEAR MISS: the same CDSDB with no hold left is cobradas', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({ faturamento: faturamento(CVVML, BVVML, CXDE, CDSDB) }),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
   });

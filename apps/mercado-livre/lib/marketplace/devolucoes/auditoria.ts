@@ -62,9 +62,11 @@
  *   cannot be read) ⇒ `pendente`, with what is known so far: ML normally
  *   cancels the sale fees at refund time, so concluding now would freeze a list
  *   that is about to change;
- * - only (b) items while the return's own charge may still post (a quoted return
- *   cost, a failed return-cost read, a Mercado Pago hold — the ladder below)
- *   ⇒ `pendente`: `cobradas` is final, and the return fee would never be recorded;
+ * - ANY item while something may still post — an open claim, a return read but
+ *   not closed or with `retained` money, a failed read, a Mercado Pago hold, or
+ *   (when no return charge is billed yet) a quoted return cost — ⇒ `pendente`,
+ *   with what is known so far: `cobradas` is final in the shared fold, so a
+ *   charge posting later would never be recorded;
  * - otherwise any item ⇒ `cobradas`;
  * - otherwise `pendente` while anything may still bill: an open claim, a return
  *   whose money is `retained`, a return-cost ML quotes but has not billed, a
@@ -631,16 +633,27 @@ function semFaturamento(motivo: string): TarifasAuditoriaDevolucao {
   };
 }
 
-/** Is something about the return still able to produce (or reverse) a charge? */
-function retornoAindaEmAberto(entrada: EntradaAuditoriaMl): boolean {
+/**
+ * Is something about the return still able to produce (or reverse) a charge?
+ *
+ * `custoJaFaturado`: a return-caused charge (e.g. `CDSDB`) is already on the
+ * billing, so a QUOTED return cost is no longer "a fee that may still post" —
+ * real MLB quotes the same amount it bills, and treating the quote as open would
+ * keep a settled return `pendente` forever. Every other open signal still counts.
+ */
+function retornoAindaEmAberto(entrada: EntradaAuditoriaMl, custoJaFaturado = false): boolean {
   if (entrada.claims.length === 0 || !entrada.claimsCompletas.ok) return true;
   return entrada.claims.some((c) => {
     if (claimAberta(c.claim)) return true;
     if (!c.devolucao.ok) return true;
     if (c.devolucao.valor?.status_money === ML_RETURN_STATUS_MONEY.retained) return true;
+    // A return read but not CLOSED can still post its shipping or fee (real MLB
+    // stamps `date_closed` when the return settles).
+    if (c.devolucao.valor != null && c.devolucao.valor.date_closed === null) return true;
     // A FAILED return-cost read (403/5xx/network/drifted body) is not "no cost
     // quoted" — only a 404 (`ok` with `null`) is. Same rule as `devolucao` above.
     if (!c.custoDevolucao.ok) return true;
+    if (custoJaFaturado) return false;
     // ML quotes a return cost the billing has not shown (yet): not "nenhuma".
     const custo = c.custoDevolucao.valor?.amount;
     return custo !== null && custo !== undefined && custo > 0;
@@ -719,12 +732,13 @@ export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaD
   // would freeze an incomplete list, so the audit stays `pendente` (with what
   // is known so far) and the sweep looks again.
   if (aguardandoEstorno) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente };
-  // Kept sale fees alone do not settle the RETURN's own charge: a return cost ML
-  // quotes but has not billed, a return-cost read that failed or a Mercado Pago
-  // return HOLD still means a return fee may post — and `cobradas` is final, so
-  // concluding now would never record it. Wait, exactly as with no item at all.
-  const soTarifasDaVenda = itens.every((i) => i.fonte === FONTE_AUDITORIA_ML.vendaNaoEstornada);
-  if (itens.length > 0 && soTarifasDaVenda && (retencoes > 0 || retornoAindaEmAberto(entrada))) {
+  // `cobradas` is FINAL in the shared fold, so it waits until nothing can still
+  // post — whatever the items' fonte: an open claim, a return not closed or with
+  // `retained` money, a failed read, a Mercado Pago return HOLD, or a quoted
+  // return cost not billed yet. Concluding earlier would freeze an incomplete
+  // list (a return charge posting later would never be recorded).
+  const custoJaFaturado = itens.some((i) => i.fonte === FONTE_AUDITORIA_ML.billing);
+  if (itens.length > 0 && (retencoes > 0 || retornoAindaEmAberto(entrada, custoJaFaturado))) {
     return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente };
   }
   if (itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };

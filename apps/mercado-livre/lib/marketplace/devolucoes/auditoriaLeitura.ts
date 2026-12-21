@@ -219,11 +219,15 @@ function idNumerico(raw: string): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
-/** The ML order ids of the origin: the `orderML` mirror's doc ids, else `numero`. */
+/**
+ * The ML order ids of the origin: the `orderML` mirror's doc ids, else `numero`.
+ * ALL of them, sorted — the {@link MAX_PEDIDOS} cap is applied by the caller,
+ * which must say the set is incomplete when it cuts (see `lerEntradaAuditoriaMl`).
+ */
 export async function lerOrderIds(db: Firestore, alvo: AlvoAuditoria): Promise<string[]> {
   const snap = await orderMLCollection.ref(db, { pedidoId: alvo.pedidoOrigemId }).get();
   const ids = snap.docs.map((d) => d.id).filter((id) => idNumerico(id) !== null);
-  if (ids.length > 0) return [...new Set(ids)].sort().slice(0, MAX_PEDIDOS);
+  if (ids.length > 0) return [...new Set(ids)].sort();
   return alvo.numeroPedido !== null && idNumerico(alvo.numeroPedido) !== null
     ? [alvo.numeroPedido]
     : [];
@@ -336,13 +340,22 @@ export async function lerEntradaAuditoriaMl(
   politica: PoliticaRepeticao = REPETICAO_PADRAO,
 ): Promise<EntradaAuditoriaMl> {
   const sessao = novaSessao(politica);
-  const [orderIds, idsDosIncidentes] = await Promise.all([
+  const [todosOsPedidos, idsDosIncidentes] = await Promise.all([
     lerOrderIds(db, alvo),
     lerClaimIdsDosIncidentes(db, alvo),
   ]);
-  const { claims, completas } = await lerClaims(api, orderIds, idsDosIncidentes, sessao);
+  // ⚠️ A cut set is an INCOMPLETE set: a claim or a charge on an order past the
+  // cap must not let the audit conclude `naoAfetada` / `nenhuma`. Same rule as
+  // the MAX_CLAIMS cut in `lerClaims` — the cap stays, the verdict stays honest.
+  const orderIds = todosOsPedidos.slice(0, MAX_PEDIDOS);
+  const truncado = todosOsPedidos.length > orderIds.length;
+  const lidas = await lerClaims(api, orderIds, idsDosIncidentes, sessao);
+  const completas: LeituraMl<true> =
+    truncado && lidas.completas.ok
+      ? { ok: false, motivo: MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal }
+      : lidas.completas;
   const auditadas: ClaimAuditada[] = [];
-  for (const claim of claims) auditadas.push(await auditarClaim(api, claim, sessao));
+  for (const claim of lidas.claims) auditadas.push(await auditarClaim(api, claim, sessao));
   return {
     orderIds,
     claims: auditadas,

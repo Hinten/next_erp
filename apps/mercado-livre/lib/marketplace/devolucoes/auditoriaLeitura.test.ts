@@ -163,6 +163,34 @@ describe('criarLeitorAuditoriaMl', () => {
     expect(r.referencias.orderIds).not.toContain(PACK);
   });
 
+  it('more orders than the cap: reads the first 20, and the cut set can never conclude a negative', async () => {
+    const pedidos: Record<string, Record<string, never>> = {};
+    for (let i = 0; i < 21; i += 1) pedidos[String(2000000000 + i)] = {};
+    const db = fakeDb({ [`pedidos/${PEDIDO}/orderML`]: pedidos });
+    // The same claim answer as the 20-order near miss below — only the cap differs.
+    const api = fakeApi({
+      searchClaims: vi.fn(async () => ({ paging: {}, data: [claim(9000001)] })),
+    });
+    const r = await criarLeitorAuditoriaMl({ db, criarApi: async () => api })(alvo);
+    expect(api.searchClaims).toHaveBeenCalledTimes(20);
+    expect(r.referencias.orderIds).toHaveLength(20);
+    // A claim or a charge on order 21 could exist: never naoAfetada / nenhuma.
+    expect(r.reputacao.veredito).not.toBe(VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada);
+    expect(r.tarifas.veredito).not.toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+  });
+
+  it('NEAR MISS: exactly 20 orders is a complete set', async () => {
+    const pedidos: Record<string, Record<string, never>> = {};
+    for (let i = 0; i < 20; i += 1) pedidos[String(2000000000 + i)] = {};
+    const db = fakeDb({ [`pedidos/${PEDIDO}/orderML`]: pedidos });
+    const api = fakeApi({
+      searchClaims: vi.fn(async () => ({ paging: {}, data: [claim(9000001)] })),
+    });
+    const r = await criarLeitorAuditoriaMl({ db, criarApi: async () => api })(alvo);
+    expect(r.referencias.orderIds).toHaveLength(20);
+    expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada);
+  });
+
   it('falls back to numero only when the mirror is empty', async () => {
     const db = fakeDb({});
     const api = fakeApi();
