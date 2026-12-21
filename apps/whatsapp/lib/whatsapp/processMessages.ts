@@ -1028,11 +1028,13 @@ function mapReferral(message: IncomingMessage): Record<string, unknown> | null {
 /** How recent an operator's message must be to keep the auto-reply quiet. */
 export const OPERADOR_ATIVO_MS = 60 * 60 * 1000;
 /**
- * Messages looked at. The check runs only on the first inbound past the daily
- * dedupe, so more than this many messages in the hour before it means a busy
- * conversa that an operator is very likely in anyway.
+ * Messages looked at, newest first. A FULL page counts as an operator being
+ * active: the operator's message may sit just past the page (a busy hour that
+ * crossed opening time, the out-of-hours dedupe already spent), and a conversa
+ * this busy is attended or spam — either way no greeting. The read runs only on
+ * the first inbound past the daily dedupe, so the page size costs little.
  */
-const OPERADOR_ATIVO_LIMITE = 20;
+export const OPERADOR_ATIVO_LIMITE = 100;
 
 /**
  * Whether a stored mensagem was written by a person on our side: the composer
@@ -1067,9 +1069,10 @@ export function mensagemDoOperador(mensagem: {
  * while an operator is already talking in the conversa — a message written by
  * one of us in the last {@link OPERADOR_ATIVO_MS}. Legacy greeted anyway, so a
  * customer answering an operator's reopening template got the bot's greeting
- * right after the operator spoke. The skip still
- * stamps the dedupe field: the operator's attendance IS today's greeting, so
- * the bot does not greet later in the same running conversation either.
+ * right after the operator spoke. A page too full to tell also skips (see
+ * {@link OPERADOR_ATIVO_LIMITE}). The skip still stamps the dedupe field: the
+ * operator's attendance IS today's greeting, so the bot does not greet later
+ * in the same running conversation either.
  */
 async function enviarMsgAutomatica(
   db: Firestore,
@@ -1108,7 +1111,10 @@ async function enviarMsgAutomatica(
         .orderBy('timestamp', 'desc')
         .limit(OPERADOR_ATIVO_LIMITE),
     );
-    if (recentes.docs.some((doc) => mensagemDoOperador(doc.data()))) {
+    if (
+      recentes.size >= OPERADOR_ATIVO_LIMITE ||
+      recentes.docs.some((doc) => mensagemDoOperador(doc.data()))
+    ) {
       tx.update(convRef, { [field]: now.getTime() });
       return;
     }

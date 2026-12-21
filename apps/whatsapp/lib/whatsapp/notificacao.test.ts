@@ -32,6 +32,7 @@ const {
   WhatsappMediaAnchorMissingError,
   mensagemDoOperador,
   OPERADOR_ATIVO_MS,
+  OPERADOR_ATIVO_LIMITE,
 } = await import('./processMessages');
 const { WhatsappVinculoConflitoError } = await import('./contatos');
 const { conversaDocId, mensagemDocId, senderId } = await import('./ids');
@@ -1298,6 +1299,49 @@ describe('auto-reply in/out of hours + daily dedupe', () => {
       await receberTexto(db, 'wamid.A');
 
       expect(db.docs(CONV_PATH).has(REPLY_ID)).toBe(false);
+    });
+
+    /** `n` customer messages inside the window, newest one minute ago. */
+    function seedClienteRecentes(db: FakeDb, n: number): void {
+      for (let i = 0; i < n; i++)
+        db.seed(CONV_PATH, `cliente-${i}`, {
+          tipo: 'c',
+          estadoEnvio: ESTADO_ENVIO.recebido,
+          user_id: null,
+          timestamp: NOW.getTime() - 60 * 1000 - i,
+        });
+    }
+
+    it('an operator message pushed past a full page by newer ones still keeps it quiet', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      db.seed(CONV_PATH, 'operador-escondido', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.enviado,
+        user_id: 'operador-1',
+        timestamp: NOW.getTime() - 50 * 60 * 1000,
+      });
+      // Processing writes the inbound AND a reopening event inside the window:
+      // with them, these fill the page exactly and hide the operator.
+      seedClienteRecentes(db, OPERADOR_ATIVO_LIMITE - 2);
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).has(REPLY_ID)).toBe(false);
+      expect(db.docs('chat').get(CONV_ID)!.recebido_durante_atendimento).toBe(NOW.getTime());
+    });
+
+    it('one message short of a full page with no operator still greets', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      // + the inbound + its reopening event = one short of a full page.
+      seedClienteRecentes(db, OPERADOR_ATIVO_LIMITE - 3);
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).get(REPLY_ID)!.conteudo).toBe('Olá! (dentro)');
     });
   });
 
