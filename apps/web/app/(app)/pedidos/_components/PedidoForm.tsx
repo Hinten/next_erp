@@ -697,7 +697,7 @@ export function PedidoForm({
   const pagamentosBloqueadosPorNFe = pagamentosTravadosPorNFe(nfeEstado, estadoNow);
   const pagamentosTravados = nfeCarregando || pagamentosBloqueadosPorNFe;
   const dadosGeraisLockNotice = itensTravados
-    ? `Edição bloqueada — pedido no estado "${ESTADO_PEDIDO_LABELS[estadoNow]}". Dados gerais, itens, frete e devolução só podem ser editados na fase de carrinho/checkout.`
+    ? `Edição bloqueada — pedido no estado "${ESTADO_PEDIDO_LABELS[estadoNow]}". Dados gerais, itens, frete e devolução só podem ser editados na fase de carrinho/checkout — exceto o endereço de entrega, liberado até a compra da etiqueta.`
     : null;
   const nfeEstadoLabel = nfeEstado ? ESTADO_NFE_LABELS[nfeEstado] : null;
   const fiscalLockNotice = nfeBloqueiaFiscal
@@ -832,7 +832,13 @@ export function PedidoForm({
                 {dadosGeraisLockNotice}
               </Alert>
             )}
-            <FreteTab form={form} db={db} disabled={dadosGeraisDisabled} pedidoId={pedidoId} />
+            <FreteTab
+              form={form}
+              db={db}
+              disabled={dadosGeraisDisabled}
+              pedidoId={pedidoId}
+              liberarEnderecoAteEtiqueta={!disabled}
+            />
           </Tabs.Panel>
 
           <Tabs.Panel value="pagamento" pt="md">
