@@ -81,6 +81,7 @@ import {
   itemPricesSchema,
   itemSchema,
   ML_MULTIGET_MAX_IDS,
+  itemsMultigetBodySchema,
   itemsMultigetSchema,
   listingPricesSchema,
   migrationLiveListingSchema,
@@ -128,6 +129,12 @@ import {
 
 const DEFAULT_USER_AGENT = '@delfrance/erp-next';
 const DEFAULT_MAX_RETRIES = 3;
+/**
+ * How many `GET /items/{id}` reads `getItemsByIds` keeps in flight. It replaced ML's
+ * retired Multiget, so a 20-id chunk is now 20 requests: bounded, so a family
+ * re-check cannot burst the application's rate limit.
+ */
+export const ITEMS_LEITURA_PARALELA = 4;
 
 export interface MercadoLivreApiConfig {
   /**
@@ -206,9 +213,14 @@ export interface MercadoLivreApi {
   criarUsuarioTeste(siteId: string): Promise<MlTestUser>;
   getItem(id: string): Promise<MlItem>;
   /**
-   * `GET /items?ids=<csv>&attributes=<csv>` — ML's **Multiget**: up to
-   * {@link ML_MULTIGET_MAX_IDS} items in one request, each entry carrying its own
-   * status code (see {@link itemsMultigetSchema} for why `code` must be read).
+   * Up to {@link ML_MULTIGET_MAX_IDS} items in ML's **Multiget** shape — one
+   * `{ code, body }` entry per id, in request order (see
+   * {@link itemsMultigetSchema} for why `code` must be read).
+   *
+   * ⚠️ No longer ONE request: ML retired `GET /items?ids=` for this application
+   * (403 `ResourceDeprecated` / 429 `local_rate_limited`, 2026-12-21), so each id
+   * is read with `GET /items/{id}?attributes=…` ({@link ITEMS_LEITURA_PARALELA} at
+   * a time). A 404 stays a per-entry `code: 404`; any other failure throws.
    *
    * `attributes` trims the response to the named fields. Omit it for whole items
    * — but prefer naming them: this exists to make a bulk check affordable, and an
@@ -1174,14 +1186,42 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
           `multiget aceita no máximo ${String(ML_MULTIGET_MAX_IDS)} ids (recebeu ${String(ids.length)})`,
         );
       }
-      return request('GET', '/items', itemsMultigetSchema, {
-        query: {
-          ids: ids.join(','),
-          ...(attributes != null && attributes.length > 0
-            ? { attributes: attributes.join(',') }
-            : {}),
-        },
-      });
+      // ML retired `GET /items?ids=` for this application (2026-12-21: every
+      // call answered 403 ResourceDeprecated or 429 local_rate_limited, while
+      // `GET /items/{id}` kept answering 200). Read each id on its own and
+      // rebuild the verbose envelope, so no caller changes what it reads.
+      const opts: RequestOpts =
+        attributes != null && attributes.length > 0
+          ? { query: { attributes: attributes.join(',') } }
+          : {};
+      const lerUm = async (id: string): Promise<MlItemsMultiget[number]> => {
+        try {
+          return {
+            code: 200,
+            body: await request('GET', `/items/${id}`, itemsMultigetBodySchema, opts),
+          };
+        } catch (err) {
+          // A missing item was a per-entry 404 inside the Multiget; keep it one.
+          // Anything else (401/403/429/5xx/network) fails the whole read, as a
+          // failed Multiget request did — never an entry a caller could skip.
+          if (err instanceof MercadoLivreHttpError && err.status === 404) {
+            return { code: 404, body: null };
+          }
+          throw err;
+        }
+      };
+      const out = new Array<MlItemsMultiget[number]>(ids.length);
+      let proximo = 0;
+      const trabalhador = async () => {
+        while (proximo < ids.length) {
+          const indice = proximo++;
+          out[indice] = await lerUm(ids[indice]!);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(ITEMS_LEITURA_PARALELA, ids.length) }, trabalhador),
+      );
+      return out;
     },
     getPrices: (itemId) => request('GET', `/items/${itemId}/prices`, itemPricesSchema),
     getOrder: (id) => request('GET', `/orders/${id}`, orderSchema),
@@ -1609,7 +1649,9 @@ async function parseOk<T>(res: Response, schema: z.ZodType<T>): Promise<T> {
       // A Mercado Livre family ID can be larger than Number.MAX_SAFE_INTEGER.
       // Keep the wire digits for item responses before using the ID as a key.
       const preserveFamilyIds =
-        Object.is(schema, itemSchema) || Object.is(schema, itemsMultigetSchema);
+        Object.is(schema, itemSchema) ||
+        Object.is(schema, itemsMultigetSchema) ||
+        Object.is(schema, itemsMultigetBodySchema);
       parsed = JSON.parse(
         text,
         preserveFamilyIds

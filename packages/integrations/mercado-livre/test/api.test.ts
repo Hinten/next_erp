@@ -13,6 +13,7 @@ import {
 import {
   type MercadoLivreApi,
   type MercadoLivreApiConfig,
+  ITEMS_LEITURA_PARALELA,
   createMercadoLivreApi,
 } from '../src/api';
 import { ML_MULTIGET_MAX_IDS, orderSchema } from '../src/types';
@@ -93,66 +94,66 @@ describe('createMercadoLivreApi — happy paths', () => {
     expect(String(fetchMock.mock.calls[0]![0])).toContain('include_attributes=all');
   });
 
-  it('getItemsByIds joins ids and attributes, and parses the VERBOSE envelope', async () => {
-    // Multiget does not answer with items — it answers `[{code, body}, …]`, one
-    // entry per requested id, each with its own status. A caller that reads
-    // `body` without `code` sees a 403/404 as an item with no fields.
-    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
-      jsonResponse([
-        { code: 200, body: { id: 'MLB1', user_product_id: 'MLBU1' } },
-        { code: 404, body: null },
-      ]),
+  it('getItemsByIds reads each id with GET /items/{id} and rebuilds the VERBOSE envelope', async () => {
+    // ML retired `GET /items?ids=` for this application (production
+    // 2026-12-21: 403 ResourceDeprecated / 429 local_rate_limited), so the
+    // client reads one item per request and keeps the `[{code, body}]` shape
+    // every caller already reads — including a missing item as a 404 ENTRY.
+    const fetchMock = vi.fn(async (u: string | URL | Request, _i?: RequestInit) =>
+      String(u).includes('/items/MLB2')
+        ? jsonResponse({ message: 'Item with id MLB2 not found', status: 404 }, 404)
+        : jsonResponse({ id: 'MLB1', user_product_id: 'MLBU1' }),
     );
     const api = createMercadoLivreApi(cfg(fetchMock));
 
     const out = await api.getItemsByIds(['MLB1', 'MLB2'], ['id', 'user_product_id']);
 
-    expect(out).toHaveLength(2);
-    expect(out[0]!.code).toBe(200);
-    expect(out[0]!.body?.user_product_id).toBe('MLBU1');
-    expect(out[1]!.code).toBe(404);
-    const url = String(fetchMock.mock.calls[0]![0]);
-    expect(url).toContain('/items?');
-    expect(url).toContain('ids=MLB1%2CMLB2');
-    expect(url).toContain('attributes=id%2Cuser_product_id');
+    expect(out).toEqual([
+      { code: 200, body: { id: 'MLB1', user_product_id: 'MLBU1' } },
+      { code: 404, body: null },
+    ]);
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls).toHaveLength(2);
+    expect(urls.some((u) => u.includes('ids='))).toBe(false);
+    expect(urls).toContain(
+      'https://api.mercadolibre.com/items/MLB1?attributes=id%2Cuser_product_id',
+    );
+    expect(urls).toContain(
+      'https://api.mercadolibre.com/items/MLB2?attributes=id%2Cuser_product_id',
+    );
   });
 
-  it('getItemsByIds tolerates a QUOTED code — ML quoting a number must not kill the body', async () => {
-    // #1087's shape, applied here: `parseOk` validates the whole body, so one
-    // strict field costs the entire multiget. This one is the worst place for
-    // it — every entry would fail `code !== 200`, `verificarMembros` would
-    // confirm nothing, and the orphan sweep would silently stop closing.
-    // ⚠️ Only reachable through the real client: the sweep's own tests mock
-    // `getItemsByIds` and never run this schema.
+  it('getItemsByIds keeps every field the attributes asked for', async () => {
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
-      jsonResponse([{ code: '200', body: { id: 'MLB1', user_product_id: 'MLBU1' } }]),
+      jsonResponse({ id: 'MLB1', status: 'active', tags: ['user_product_listing'] }),
     );
     const api = createMercadoLivreApi(cfg(fetchMock));
 
-    const out = await api.getItemsByIds(['MLB1'], ['id', 'user_product_id']);
+    const [entry] = await api.getItemsByIds(['MLB1'], ['id', 'status', 'tags']);
 
-    expect(out[0]!.code).toBe(200);
-    expect(out[0]!.body?.user_product_id).toBe('MLBU1');
+    expect(entry).toEqual({
+      code: 200,
+      body: { id: 'MLB1', status: 'active', tags: ['user_product_listing'] },
+    });
   });
 
   it('getItemsByIds omits attributes entirely when none are named', async () => {
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
-      jsonResponse([{ code: 200, body: { id: 'MLB1' } }]),
+      jsonResponse({ id: 'MLB1' }),
     );
     const api = createMercadoLivreApi(cfg(fetchMock));
 
     await api.getItemsByIds(['MLB1']);
 
-    expect(String(fetchMock.mock.calls[0]![0])).not.toContain('attributes=');
+    expect(String(fetchMock.mock.calls[0]![0])).toBe('https://api.mercadolibre.com/items/MLB1');
   });
 
   it('getItemsByIds REFUSES more than the cap, before touching the network', async () => {
-    // ML does not error on an over-long multiget — it truncates — so a caller
-    // deciding what to CLOSE from the difference would act on a set it only
-    // partly verified. The "no fetch" half is the point: the refusal has to
-    // happen at the seam, not after ML has already answered for a prefix.
+    // Callers chunk at ML_MULTIGET_MAX_IDS and read the difference to decide
+    // what to CLOSE; the seam keeps refusing an over-long call rather than
+    // quietly answering for whatever it was handed.
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
-      jsonResponse([]),
+      jsonResponse({}),
     );
     const api = createMercadoLivreApi(cfg(fetchMock));
     const demais = Array.from({ length: ML_MULTIGET_MAX_IDS + 1 }, (_, i) => `MLB${String(i)}`);
@@ -161,30 +162,54 @@ describe('createMercadoLivreApi — happy paths', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('getItemsByIds allows EXACTLY the cap — the boundary is inclusive', async () => {
-    // Pins the off-by-one: a cap that silently became `>=` would leave the last
-    // id of every full chunk unverified, which is the same silent prefix in a
-    // different disguise.
-    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
-      jsonResponse([]),
-    );
+  it('getItemsByIds answers EXACTLY the cap in request order, with bounded concurrency', async () => {
+    // Pins the off-by-one (a `>=` cap would drop the last id of every chunk),
+    // the ORDER (reverificar falls back to the entry's position), and the
+    // in-flight bound that keeps a 20-id chunk from bursting the rate limit.
+    let emVoo = 0;
+    let picoEmVoo = 0;
+    const fetchMock = vi.fn(async (u: string | URL | Request, _i?: RequestInit) => {
+      emVoo += 1;
+      picoEmVoo = Math.max(picoEmVoo, emVoo);
+      const id = /\/items\/(MLB\d+)/.exec(String(u))![1]!;
+      // Later ids answer FIRST, so completion order differs from request order.
+      await new Promise((r) => setTimeout(r, 40 - Number(id.slice(3))));
+      emVoo -= 1;
+      return jsonResponse({ id });
+    });
     const api = createMercadoLivreApi(cfg(fetchMock));
     const noLimite = Array.from({ length: ML_MULTIGET_MAX_IDS }, (_, i) => `MLB${String(i)}`);
 
-    await api.getItemsByIds(noLimite);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const out = await api.getItemsByIds(noLimite);
+
+    expect(fetchMock).toHaveBeenCalledTimes(ML_MULTIGET_MAX_IDS);
+    expect(out.map((e) => e.body?.id)).toEqual(noLimite);
+    expect(picoEmVoo).toBeGreaterThan(1);
+    expect(picoEmVoo).toBeLessThanOrEqual(ITEMS_LEITURA_PARALELA);
   });
 
-  it('getItemsByIds maps a 500 to an HTTP error', async () => {
-    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
-      jsonResponse({ message: 'boom' }, 500),
-    );
-    const api = createMercadoLivreApi(cfg(fetchMock));
-    await expect(api.getItemsByIds(['MLB1'])).rejects.toMatchObject({
-      constructor: MercadoLivreHttpError,
-      status: 500,
-    });
-  });
+  it.each([
+    [500, { message: 'boom' }],
+    [403, { message: 'forbidden', error: 'forbidden', status: 403 }],
+    [429, { message: 'local_rate_limited', status: 429 }],
+  ])(
+    'getItemsByIds FAILS the whole read on a %i, never an entry a caller could skip',
+    async (status, body) => {
+      // Only a 404 is "this item is gone". A rate limit or a forbidden read is
+      // not evidence about the item, and the takeover / family re-check must
+      // retry instead of deciding from a partial answer.
+      const fetchMock = vi.fn(async (u: string | URL | Request, _i?: RequestInit) =>
+        String(u).includes('/items/MLB2')
+          ? jsonResponse(body, status)
+          : jsonResponse({ id: 'MLB1' }),
+      );
+      const api = createMercadoLivreApi(cfg(fetchMock));
+      await expect(api.getItemsByIds(['MLB1', 'MLB2'])).rejects.toMatchObject({
+        constructor: MercadoLivreHttpError,
+        status,
+      });
+    },
+  );
 
   it('searchOrders forwards the query params', async () => {
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
@@ -1554,8 +1579,7 @@ describe('createMercadoLivreApi — User-Products migration (#441)', () => {
 
   it('preserves large numeric family IDs in the multiget response', async () => {
     const fetchMock = vi.fn(
-      async () =>
-        new Response('[{"code":200,"body":{"id":"MLB1","family_id":18446744000000000615}}]'),
+      async () => new Response('{"id":"MLB1","family_id":18446744000000000615}'),
     );
     const api = createMercadoLivreApi(cfg(fetchMock));
     expect(await api.getItemsByIds(['MLB1'])).toMatchObject([
