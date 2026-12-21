@@ -3,8 +3,10 @@ import { PERM } from '@delfrance/auth';
 import {
   grupoDeVariacoesCollection,
   listaDePrecosCollection,
+  produtoAmazonLinkCollection,
   produtoCollection,
   produtoMercadoLivreLinkCollection,
+  produtoShopeeLinkCollection,
   variacaoMercadoLivreLinkCollection,
 } from '@delfrance/data/admin/collections';
 import {
@@ -12,6 +14,7 @@ import {
   gtinFiscal,
   limparTermoBusca,
   MAX_PRODUTOS_BUSCA,
+  parseAsinTerm,
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
   type EtapaIdentificador,
@@ -33,8 +36,27 @@ import {
 } from './catalogBase';
 import { McpError, type ToolContext } from './types';
 
+/**
+ * Resolve a marketplace term to the produtos that own its link docs — the same
+ * three channels as the /produtos search (`consultarVinculos` in apps/web):
+ * Mercado Livre (`MLB…`, `MLBU…`, a bare number under every site prefix, a
+ * variation id), Shopee (a bare number as `prodshopee.item_id`) and Amazon (an
+ * ASIN as `prodAmazon.asin`).
+ *
+ * A hit returns the produto that OWNS the link doc, as this tool always has for
+ * an ML variation link: a child carries its `paiId` in the summary, and
+ * `obter_produto` resolves the family from either id. A Shopee listing link
+ * always sits on the anchor; an Amazon link sits on the sellable unit, which
+ * can be a variation child.
+ *
+ * Every shape is a single-field equality on a collection group, served by its
+ * declared single-field CG index in `firestore.indexes.json` (Enterprise
+ * full-scans an undeclared one, rule 1). These are Admin reads inside a
+ * transaction, not web listens, so no `__name__` twin is needed.
+ */
 async function byLink(ctx: ToolContext, term: string, step: EtapaIdentificador, limit: number) {
   const ml = parseMarketplaceIdTerm(term);
+  const asin = parseAsinTerm(term);
   const parents = produtoMercadoLivreLinkCollection.groupQuery(ctx.db);
   const children = variacaoMercadoLivreLinkCollection.groupQuery(ctx.db);
   const queries = [];
@@ -54,6 +76,13 @@ async function byLink(ctx: ToolContext, term: string, step: EtapaIdentificador, 
       );
     if (ml.variationId != null) queries.push(children.where('id', '==', ml.variationId));
   }
+  // `item_id` is stored as a NUMBER: the string form of the same digits
+  // matches nothing, so query the parsed number, never `term`.
+  if (ml?.numeroItem != null)
+    queries.push(
+      produtoShopeeLinkCollection.groupQuery(ctx.db).where('item_id', '==', ml.numeroItem),
+    );
+  if (asin) queries.push(produtoAmazonLinkCollection.groupQuery(ctx.db).where('asin', '==', asin));
   const snapshots = await Promise.all(queries.map((query) => ctx.tx.get(query.limit(limit))));
   const ids = new Set<string>();
   for (const snap of snapshots)
@@ -74,7 +103,7 @@ const searchSchema = z.strictObject({
   modo: z.enum(['automatico', 'nome', 'codigo', 'documento', 'anuncio']).default('automatico'),
 });
 export const buscarProdutos = catalogTool(
-  'Busque por prefixo do nome, SKU ou GTIN exato, ID ou caminho do produto, código ML ou MLBU. Retorna os IDs reais. Não use coincidências ambíguas para editar.',
+  'Busque por prefixo do nome, SKU ou GTIN exato, ID ou caminho do produto, código ML ou MLBU, ID do anúncio Shopee ou ASIN da Amazon. Retorna os IDs reais. Não use coincidências ambíguas para editar.',
   searchSchema,
   'read',
   async (ctx, { termo, limite, modo }) => {

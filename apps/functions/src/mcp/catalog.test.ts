@@ -303,6 +303,76 @@ describe('contrato das ferramentas de catálogo', () => {
     expect(result.preview.produtos).toMatchObject([{ produtoId: 'p' }]);
     expect(JSON.stringify(result.preview)).not.toContain('oculto');
   });
+  describe('anúncios Shopee e Amazon', () => {
+    /** Record which collection groups a search reads, on top of the real filters. */
+    function setupGrupos(seed: Record<string, Row>) {
+      const env = setup(seed);
+      const grupos: string[] = [];
+      const db = env.ctx.db as unknown as { collectionGroup: (path: string) => Collection };
+      const original = db.collectionGroup;
+      db.collectionGroup = (path: string) => {
+        grupos.push(path);
+        return original(path);
+      };
+      return { ...env, grupos };
+    }
+    const shopee = {
+      ...family,
+      'produtos/p/prodshopee/s': { item_id: 22334455667, segredo: 'oculto' },
+    };
+
+    it('acha o produto pelo item_id Shopee, que é NÚMERO', async () => {
+      const { run, grupos } = setupGrupos(shopee);
+      const result = await run('buscar_produtos', { termo: '22334455667' });
+      expect(result.preview).toMatchObject({ etapa: 'links', produtos: [{ produtoId: 'p' }] });
+      expect(grupos).toContain('prodshopee');
+      expect(JSON.stringify(result.preview)).not.toContain('oculto');
+    });
+
+    it('não acha um item_id gravado como TEXTO (quase-acerto numérico vs string)', async () => {
+      const { run } = setupGrupos({
+        ...family,
+        'produtos/p/prodshopee/s': { item_id: '22334455667' },
+      });
+      const result = await run('buscar_produtos', { termo: '22334455667' });
+      expect(result.preview.produtos).toEqual([]);
+    });
+
+    it('acha o produto pelo ASIN, em qualquer caixa e com #', async () => {
+      const { run, grupos } = setupGrupos({
+        ...family,
+        'produtos/p/prodAmazon/a': { asin: 'B0ABC12345', sku: 'C01-AMZ' },
+      });
+      for (const termo of ['B0ABC12345', '#b0abc12345']) {
+        const result = await run('buscar_produtos', { termo });
+        expect(result.preview).toMatchObject({ etapa: 'links', produtos: [{ produtoId: 'p' }] });
+      }
+      expect(grupos).toContain('prodAmazon');
+    });
+
+    it('um ASIN vinculado a uma variação devolve o filho, com o paiId do anchor', async () => {
+      const { run } = setupGrupos({
+        ...family,
+        'produtos/u/prodAmazon/a': { asin: 'B0ABC12345' },
+      });
+      const result = await run('buscar_produtos', { termo: 'B0ABC12345', modo: 'anuncio' });
+      expect(result.preview).toMatchObject({
+        etapa: 'anuncio',
+        produtos: [{ produtoId: 'u', paiId: 'p' }],
+      });
+    });
+
+    it('um termo MLB… ou um SKU comum não consulta Shopee nem Amazon', async () => {
+      for (const termo of ['MLB-123456789', 'C01-XYZ']) {
+        const { run, grupos } = setupGrupos(shopee);
+        await run('buscar_produtos', { termo });
+        expect(grupos).not.toContain('prodshopee');
+        expect(grupos).not.toContain('prodAmazon');
+        // The ML lookup itself still runs, so an empty list above is not vacuous.
+        expect(grupos).toContain('produtoMercadoLivre');
+      }
+    });
+  });
 });
 
 describe('cadastros aguardam revisão', () => {
