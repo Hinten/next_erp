@@ -1531,7 +1531,12 @@ export const shopeeOrderIncomeSchema = z
     voucher_from_seller: wireNumber().nullable().default(null),
     /** [BR] A fee outside the three named columns — inside the spread `tarifas`. */
     ads_escrow_top_up_fee_or_technical_support_fee: wireNumber().nullable().default(null),
-    /** Declared for the refund step (17); step 6 records it and reads nothing from it. */
+    /**
+     * Declared for the refund step (17); step 6 records it and reads nothing from it.
+     * ⚠️ On the BR wire (2026-12 captures) a settled full return carries it as
+     * MINUS the order's price, and an in-progress return as `0` — the return
+     * audit reads "non-zero" as "the refund already hit the escrow".
+     */
     seller_return_refund: wireNumber().nullable().default(null),
     /** Declared for the refund step (17). */
     drc_adjustable_refund: wireNumber().nullable().default(null),
@@ -1551,6 +1556,24 @@ export const shopeeOrderIncomeSchema = z
     rsf_seller_protection_fee_claim_amount: wireNumber().nullable().default(null),
     /** A failed delivery's return-to-seller shipping. Same caveats. */
     final_return_to_seller_shipping_fee: wireNumber().nullable().default(null),
+    /**
+     * The return-handling fee, as a TOP-LEVEL field (the same charge also exists
+     * as a "Return Handling Fee deduction" `order_adjustment` row). Seen on the
+     * BR wire (2026-12 captures) as `0` on settled returns. Read by the return
+     * audit as a return-caused charge.
+     */
+    return_handling_fee: wireNumber().nullable().default(null),
+    /** A cross-border return's service fee. Sent as `0` by the BR shop; read by the return audit. */
+    overseas_return_service_fee: wireNumber().nullable().default(null),
+    /**
+     * [BR] Seller-side fees outside the three FAQ 479 columns, all seen on the
+     * BR wire (2026-12 captures). The return audit lists any still non-zero on
+     * a settled full return as a sale fee Shopee KEPT. Same no-bound reading.
+     */
+    delivery_seller_protection_fee_premium_amount: wireNumber().nullable().default(null),
+    lff_seller_protection_fee_amount: wireNumber().nullable().default(null),
+    fbs_fee: wireNumber().nullable().default(null),
+    sspl_fee: wireNumber().nullable().default(null),
     /**
      * ⚠️ Per-ROW `.catch(null)` and a list-level `.catch(null)`: one drifted row
      * (or a drifted list) must never cost the WHOLE escrow parse, which is this
@@ -5035,20 +5058,29 @@ export const shopeeReturnDetailBodySchema = z.preprocess(
     /*
      * The BR-only fields the return AUDIT reads (`apps/shopee/lib/shopee/
      * devolucoes/auditoria.ts`) — these four plus
-     * `seller_compensation.compensation_amount_list`. ⚠️ None has been seen on a
-     * BR wire — every one is optional and tolerant, so a body without them
-     * parses exactly as before and the importer (`devolucaoMapping.ts`) is
-     * unaffected.
+     * `seller_compensation.compensation_amount_list`. All four arrived on every
+     * BR return captured in 2026-12 (the two flags as booleans, the list as `[]`);
+     * every one stays optional and tolerant, so a body without them parses
+     * exactly as before and the importer (`devolucaoMapping.ts`) is unaffected.
      */
     /**
      * Who pays the return shipping — `Pending` | `Seller` | `Shopee` on the page,
-     * a FREE string here (the importer's status rule: a fourth token must parse).
+     * ⚠️ UPPER-CASE on the BR wire (`'SHOPEE'`, 2026-12 captures), so the audit
+     * compares it case-insensitively. A FREE string here (the importer's status
+     * rule: a fourth token must parse).
      * ⚠️ "Seller" is decided BEFORE Easy Return coverage, so the audit confirms it
      * against the escrow amounts and never trusts it alone.
      */
     shipping_fee_responsibility: texto(),
-    /** int32 0…11 on the page — the reason code behind the responsibility, verbatim. */
-    shipping_fee_responsibility_reason: wireInt().nullable().catch(null),
+    /**
+     * The reason code behind the responsibility. ⚠️ The page types it int32
+     * 0…11, and the BR wire (2026-12 captures) sends a STRING token
+     * (`'SHIPPING_FEE_RESPONSIBILITY_REASON_<n>'`), which the old int-only
+     * schema silently read as `null`. So: an int (plain or quoted, `wireInt()`
+     * FIRST) reads as the int, any other string VERBATIM, anything else `null`.
+     * Nothing decides on it; it is diagnostics.
+     */
+    shipping_fee_responsibility_reason: z.union([wireInt(), z.string()]).nullable().catch(null),
     is_refund_amount_adjusted: flag(),
     is_partial_quantity_return: flag(),
   }),
@@ -5369,8 +5401,10 @@ export type ShopeeGenerateKitImage = z.infer<typeof shopeeGenerateKitImageSchema
  * guard, the metric ids and the page reader live in `accountHealth.ts`; this
  * block only reads.
  *
- * ⚠️ NOTHING here has been seen on a wire — not BR, not the SG sandbox. The
- * shape is read off the page: one `response` holding `total_count` and one list
+ * ⚠️ Seen on the BR wire ONLY empty (2026-12 captures, all six metrics, three
+ * orders): `{ "metrics_id": N, "total_count": 0 }` with NO list key at all —
+ * which reads as `null` lists and an empty, complete page. A populated row has
+ * still never been seen, so its shape is read off the page: one `response` holding `total_count` and one list
  * PER METRIC FAMILY (`nfr_order_list`, `cancellation_order_list`,
  * `return_refund_order_list`, plus lists for metrics the audit does not read,
  * which ride `.passthrough()`). So every list and every row is tolerant: a
@@ -5401,7 +5435,11 @@ function listaDeFonteDeMetrica() {
 /** The inner payload of `get_metric_source_detail` — ONE page of one metric. */
 export const shopeeMetricSourceDetailPayloadSchema = z
   .object({
-    /** The ECHO of the requested metric — diagnostics only, `.catch(null)`. */
+    /**
+     * The ECHO of the requested metric — diagnostics only, `.catch(null)`.
+     * ⚠️ The BR wire (2026-12 captures) spells the echo `metrics_id`, which rides
+     * `.passthrough()`; nothing reads either.
+     */
     metric_id: wireInt().nullable().catch(null),
     /**
      * How many rows the metric holds this period — the PAGING TERMINATOR's

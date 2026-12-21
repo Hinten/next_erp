@@ -5853,7 +5853,7 @@ describe('as devoluções — o detalhe (get_return_detail, passo 17)', () => {
     // QUASE-FALHA: valores quebrados custam o CAMPO, nunca a devolução.
     const quebrado = cargaDoDetalhe(
       corpoDetalheDevolucao({
-        shipping_fee_responsibility_reason: 'x',
+        shipping_fee_responsibility_reason: { codigo: 1 },
         seller_compensation: {
           seller_compensation_status: 'PENDING_REQUEST',
           compensation_amount_list: 'nao-e-lista',
@@ -5863,6 +5863,41 @@ describe('as devoluções — o detalhe (get_return_detail, passo 17)', () => {
     expect(quebrado.shipping_fee_responsibility_reason).toBeNull();
     expect(quebrado.seller_compensation?.seller_compensation_status).toBe('PENDING_REQUEST');
     expect(quebrado.seller_compensation?.compensation_amount_list).toBeNull();
+  });
+
+  it('auditoria de devolução: a FORMA do fio BR — responsabilidade MAIÚSCULA e motivo como TEXTO', () => {
+    // The BR wire sends `'SHOPEE'` (the page says `Shopee`) and the reason as a
+    // string token (the page says int32). Both are kept verbatim — before, the
+    // int-only schema silently read the token as `null`.
+    const lido = cargaDoDetalhe(
+      corpoDetalheDevolucao({
+        status: 'ACCEPTED',
+        shipping_fee_responsibility: 'SHOPEE',
+        shipping_fee_responsibility_reason: 'SHIPPING_FEE_RESPONSIBILITY_REASON_1',
+        is_refund_amount_adjusted: false,
+        is_partial_quantity_return: false,
+        seller_compensation: {
+          seller_compensation_status: '',
+          seller_compensation_due_date: null,
+          compensation_amount: 0,
+          compensation_amount_list: [],
+        },
+      }),
+    );
+    expect(lido.shipping_fee_responsibility).toBe('SHOPEE');
+    expect(lido.shipping_fee_responsibility_reason).toBe('SHIPPING_FEE_RESPONSIBILITY_REASON_1');
+    expect(lido.is_partial_quantity_return).toBe(false);
+    expect(lido.seller_compensation?.compensation_amount_list).toEqual([]);
+    // QUASE-FALHA: a JSON int stays an int — never stringified — and a
+    // non-int token is never coerced into a number.
+    expect(
+      cargaDoDetalhe(corpoDetalheDevolucao({ shipping_fee_responsibility_reason: 3 }))
+        .shipping_fee_responsibility_reason,
+    ).toBe(3);
+    expect(
+      cargaDoDetalhe(corpoDetalheDevolucao({ shipping_fee_responsibility_reason: 'MOTIVO_7' }))
+        .shipping_fee_responsibility_reason,
+    ).toBe('MOTIVO_7');
   });
 
   it.each(['return_sn', 'order_sn', 'status', 'update_time'])(

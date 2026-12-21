@@ -1,9 +1,10 @@
 /**
  * `accountHealth.ts` + `getMetricSourceDetail` — the return audit's metric read.
  *
- * ⚠️ Every body here is INVENTED from the page's documented shape: no Shopee
- * response of this operation has ever been captured (BR or sandbox). Order ids
- * are fictitious.
+ * ⚠️ Every body here is INVENTED from the page's documented shape. The only
+ * real BR responses seen (2026-12 captures) were EMPTY pages —
+ * `{ metrics_id, total_count: 0 }` with no list key — and that shape is pinned
+ * below with invented values. Order ids are fictitious.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -159,5 +160,30 @@ describe('lerPaginaDeMetrica', () => {
     expect(lida.pedidos).toEqual([{ orderSn: '261201BBBB0001', lista: 'cancelamento', tipo: 2 }]);
     expect(lida.totalCount).toBeNull();
     expect(lida.linhasNaPagina).toBe(1);
+  });
+
+  it('a página VAZIA do fio BR — `metrics_id` + `total_count: 0`, SEM chave de lista — é vazia e válida', () => {
+    // The real BR shape: no `*_order_list` key at all, and the echo spelled
+    // `metrics_id`. Must parse (never a schema failure) and read as no rows.
+    const corpo = {
+      request_id: 'req-vazia',
+      error: '',
+      message: '',
+      response: { metrics_id: 43, total_count: 0 },
+    };
+    const pagina = shopeeMetricSourceDetailPayloadSchema.parse(corpo.response);
+    const lida = lerPaginaDeMetrica(pagina);
+    expect(lida).toEqual({ pedidos: [], linhasIlegiveis: 0, linhasNaPagina: 0, totalCount: 0 });
+  });
+
+  it('QUASE-FALHA: `total_count` > 0 sem chave de lista NÃO inventa linhas — fica 0 na página', () => {
+    // The paging loop then stops on the short page; the rows Shopee promised
+    // and did not send are never fabricated.
+    const lida = lerPaginaDeMetrica(
+      shopeeMetricSourceDetailPayloadSchema.parse({ metrics_id: 43, total_count: 2 }),
+    );
+    expect(lida.pedidos).toEqual([]);
+    expect(lida.linhasNaPagina).toBe(0);
+    expect(lida.totalCount).toBe(2);
   });
 });

@@ -23,18 +23,65 @@
  *
  * ## Fees (`tarifas`) — from the SINGLE-order escrow
  *
+ * The question `tarifas` answers is the operator's: "what did Shopee charge me
+ * on this returned sale, and what did it give back?". So `itens` holds TWO
+ * kinds of money, told apart by `fonte` ({@link FONTE_TARIFA_SHOPEE}):
+ *
+ * **(a) charges the RETURN caused** — `fonte: 'escrow'`, from
  * `get_escrow_detail` (never the batch, which lacks these fields):
  *
  * - `reverse_shipping_fee` NET of `rsf_seller_protection_fee_claim_amount` — the
  *   return shipping the seller-protection programme did not cover;
  * - `final_return_to_seller_shipping_fee` — a failed delivery's way back;
+ * - `return_handling_fee` and `overseas_return_service_fee` — top-level fields;
  * - every RETURN-RELATED `order_adjustment` row ({@link ajusteEhDaDevolucao}):
  *   a negative amount is a charge (`itens`), a positive one a credit back to the
  *   seller (`estornadas`). "Return Handling Fee deduction" exists since
  *   2026-12-03; "Return Refund deduction" too.
  *
- * Signs are UNVERIFIED on a BR wire, so the escrow fee fields are read by their
- * MAGNITUDE; an adjustment's sign is the page's documented one.
+ * **(b) sale fees Shopee did NOT give back** — `fonte: 'venda-nao-estornada'`:
+ * every SELLER-side fee field of `order_income` ({@link TAXAS_DA_VENDA_SHOPEE})
+ * still non-zero once a FULL return's money is final. Evaluated ONLY when all
+ * of these hold, else (b) is simply absent:
+ *
+ * - the money is final (the ladder below reaches `cobradas` / `nenhuma`);
+ * - the refund already hit the escrow (`seller_return_refund` non-zero);
+ * - every return read says `is_partial_quantity_return: false` — on a PARTIAL
+ *   return the fees of the kept units are legitimately the sale's, and nothing
+ *   on the wire attributes the remaining fees between the two, so (b) is never
+ *   guessed; when the flag is ABSENT the half can no longer claim `nenhuma`.
+ *
+ * Plus a cross-check: on that same settled full return, a NEGATIVE
+ * `escrow_amount_after_adjustment` must be explained by the itemised charges
+ * (net of `estornadas` and of the adjustments that are not the return's); a
+ * shortfall is listed as its own item,
+ * `CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado`, rather than hidden.
+ *
+ * ⚠️ What the REAL BR responses showed (2026-12, read-only captures of three
+ * returned orders — two settled, one in progress):
+ *
+ * - on a settled full return `commission_fee`, `service_fee` and
+ *   `seller_transaction_fee` read `0` (Shopee GAVE them back), the return fields
+ *   (`reverse_shipping_fee`, `final_return_to_seller_shipping_fee`,
+ *   `return_handling_fee`, `total_adjustment_amount`) all read `0`, there is NO
+ *   `order_adjustment` key at all, `seller_return_refund` is minus the price,
+ *   and `escrow_amount` is NEGATIVE — exactly
+ *   `ads_escrow_top_up_fee_or_technical_support_fee` +
+ *   `shipping_seller_protection_fee_amount`, the two fees Shopee KEPT. Before
+ *   (b) existed, those orders read `nenhuma`-shaped (no item) — the money the
+ *   operator lost was invisible;
+ * - on the in-progress return the sale fees are all still there and
+ *   `escrow_amount` is positive — which is why (b) waits for final money;
+ * - ⚠️ GROSS, never `net_*`: `escrow_amount` equals the price minus the GROSS
+ *   `commission_fee` / `service_fee` (and the BR extras) to the centavo, while
+ *   `net_commission_fee` / `net_service_fee` are those minus
+ *   `seller_product_rebate`'s offsets — a different quantity. Summing both
+ *   would double-count, so (b) reads the gross fields only.
+ *   `credit_card_transaction_fee` (a rollup) and `buyer_transaction_fee`
+ *   (BUYER-side) are never read.
+ *
+ * Fee fields are read by their MAGNITUDE (the BR wire sends them positive); an
+ * adjustment's sign is the page's documented one.
  *
  * The verdict:
  *
@@ -42,18 +89,19 @@
  *   (`escrow_amount` "will change before order is completed", and
  *   `get_escrow_detail` carries no release clock) — or any return's
  *   `shipping_fee_responsibility` is `Pending` (or a token this build does not
- *   know), or any return is still OPEN (its `status` is not in
- *   `STATUS_DEVOLUCAO_TERMINAIS` — fail closed: only `CLOSED` / `CANCELLED`
- *   are settled, an unknown token is open), or NO return detail was read at
- *   all (no `return_sn` known yet) ⇒ `pendente`, with what was found so far.
+ *   know; compared case-insensitively, see {@link RESPONSABILIDADE_FRETE_DEVOLUCAO}),
+ *   or any return's money is still moving (its `status` is not in
+ *   {@link STATUS_DEVOLUCAO_DINHEIRO_FINAL} — fail closed: an unknown token is
+ *   open), or NO return detail was read at all (no `return_sn` known yet) ⇒
+ *   `pendente`, with the (a) items found so far.
  *   ⚠️ A COMPLETED order is not a settled return: the escrow is released first
  *   and the return's own charges ("Return Handling Fee deduction", the reverse
  *   shipping) post as adjustments AFTER it, so a return still moving can be
  *   charged on the next check — `nenhuma` / `cobradas` would stop that check;
- * - final and something found ⇒ `cobradas`;
+ * - final and something found ((a) or (b)) ⇒ `cobradas`;
  * - final, nothing found, and Shopee POSITIVELY sent the return fields
- *   (`reverse_shipping_fee` present) with every adjustment classifiable ⇒
- *   `nenhuma`;
+ *   (`reverse_shipping_fee` present) with every adjustment classifiable (and,
+ *   when the refund hit the escrow, the partial flag readable) ⇒ `nenhuma`;
  * - otherwise ⇒ `desconhecido` (no motivo: nothing failed, Shopee just did not
  *   say).
  *
@@ -61,10 +109,10 @@
  * decides anything alone: the escrow amounts are the evidence, and a `Seller`
  * return whose reverse fee the claim fully covered is `nenhuma`.
  *
- * ⚠️ Refunded SALE fees (commission given back on a return) are NOT computed
- * here: Shopee documents no field for them, and the diff against the stored
- * `pagamento.marketplace.taxas` the plan mentions is a follow-up. `estornadas`
- * only carries positive return-related adjustments.
+ * ⚠️ `estornadas` carries only positive return-related adjustments. The sale
+ * fees Shopee gave back cannot be itemised from the escrow: once refunded they
+ * read `0`, and the pre-return amounts are not in the response (the diff against
+ * the stored `pagamento.marketplace.taxas` is a follow-up).
  *
  * ## Reputation (`reputacao`) — membership in the seller metrics
  *
@@ -75,7 +123,10 @@
  * another metric failed to read.
  *
  * ⚠️ **NOT listed is never `naoAfetada`.** The metric covers the CURRENT period
- * only and has no order filter, so "not listed" means "not listed (yet)":
+ * only and has no order filter, so "not listed" means "not listed (yet)". The
+ * real BR shop (2026-12 captures) answered `total_count: 0` with no list key
+ * for ALL six metrics on all three returned orders — so an empty metric is the
+ * common case, and it still proves nothing about the order:
  *
  * - while the return is recent (its `create_time` within
  *   {@link JANELA_METRICA_RECENTE_DIAS}, or no return clock at all) ⇒ `pendente`
@@ -84,7 +135,8 @@
  *   it has rolled over, and Shopee keeps no history we can read.
  *
  * A failed metric read ⇒ `desconhecido` + `sem-permissao-metricas` (permission)
- * or `erro-do-canal`; a metric whose paging was truncated by our page cap ⇒
+ * or `erro-do-canal`; a metric whose paging was truncated by our page cap (or
+ * whose last page fell short of a readable `total_count`) ⇒
  * `desconhecido` with a `metrica-truncada` detail (no motivo: a re-check pages
  * the same cap).
  */
@@ -102,6 +154,7 @@ import {
   MOTIVO_AUDITORIA_INDISPONIVEL,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
+  somaCentavosAuditoria,
   type DetalheReputacaoDevolucao,
   type ReputacaoAuditoriaDevolucao,
   type ResultadoConferenciaAuditoria,
@@ -111,7 +164,7 @@ import {
 
 import { microsDeSegundosShopee, segundosShopeeUtilizaveis } from '../pedidos/orderMapping';
 import { SHOPEE_ORDER_STATUS } from '../pedidos/orderStatusMaps';
-import { STATUS_DEVOLUCAO_TERMINAIS } from './devolucaoMapping';
+import { STATUS_DEVOLUCAO_SHOPEE } from './devolucaoMapping';
 
 /* -------------------------------------------------------------------------- */
 /*                         A read, as data — never a throw                     */
@@ -136,7 +189,11 @@ export type Leitura<T> =
 /** One metric, paged to its end (or to our cap). */
 export interface MetricaLida {
   readonly pedidos: readonly PedidoDeMetrica[];
-  /** `false` when our page cap stopped the walk before `total_count`. */
+  /**
+   * `false` when our page cap stopped the walk before `total_count`, or when
+   * the last page fell short of a readable `total_count` (rows promised that
+   * no list this build reads carried).
+   */
   readonly completa: boolean;
 }
 
@@ -192,20 +249,56 @@ const METRICAS_NAO_CUMPRIMENTO: ReadonlySet<number> = new Set([
 ]);
 
 /**
- * `shipping_fee_responsibility` — the page's three tokens. Exact,
- * case-sensitive. `Pending` and any token NOT in this table read as pending
- * (fail closed: an unknown value keeps the audit re-checking instead of
- * concluding); an ABSENT value (`null`, a non-BR return) decides nothing.
+ * `shipping_fee_responsibility` — the three tokens, in the BR WIRE's spelling.
+ *
+ * ⚠️ The page spells them `Pending` / `Seller` / `Shopee`; the real BR responses
+ * (2026-12 captures) send `'SHOPEE'`. The old exact, case-sensitive match read
+ * that as an UNKNOWN token — i.e. pending — so every audit stayed `pendente`
+ * for ever. So the comparison folds CASE only ({@link responsabilidadeDefinida}):
+ * `SHOPEE` ≡ `Shopee` ≡ `shopee`, `SELLER` ≡ `Seller`. Nothing else is folded —
+ * `' SHOPEE'`, `'SHOPEE_X'`, `'Buyer'` stay unknown. `Pending` (any case) and
+ * any unknown token read as pending (fail closed: an unknown value keeps the
+ * audit re-checking instead of concluding); an ABSENT value (`null`, a non-BR
+ * return) decides nothing.
  */
 export const RESPONSABILIDADE_FRETE_DEVOLUCAO = {
-  pendente: 'Pending',
-  vendedor: 'Seller',
-  shopee: 'Shopee',
+  pendente: 'PENDING',
+  vendedor: 'SELLER',
+  shopee: 'SHOPEE',
 } as const;
 
 const RESPONSABILIDADES_DEFINIDAS: ReadonlySet<string> = new Set([
   RESPONSABILIDADE_FRETE_DEVOLUCAO.vendedor,
   RESPONSABILIDADE_FRETE_DEVOLUCAO.shopee,
+]);
+
+/**
+ * Is this `shipping_fee_responsibility` a DECIDED one (Seller / Shopee)? A FOLD
+ * whose scope is case only — see {@link RESPONSABILIDADE_FRETE_DEVOLUCAO};
+ * `auditoria.test.ts` pins the equal pairs and the near-misses.
+ */
+export function responsabilidadeDefinida(responsabilidade: string): boolean {
+  return RESPONSABILIDADES_DEFINIDAS.has(responsabilidade.toUpperCase());
+}
+
+/**
+ * The return statuses after which the return's MONEY no longer moves — the
+ * AUDIT's own set: `ACCEPTED`, `CLOSED`, `CANCELLED`.
+ *
+ * ⚠️ Deliberately NOT `STATUS_DEVOLUCAO_TERMINAIS` (`devolucaoMapping.ts`),
+ * which answers a different question — "does the return still BLOCK the
+ * pedido?" — and keeps `ACCEPTED` open. The real BR responses (2026-12
+ * captures) showed both SETTLED returns still reading `ACCEPTED` days after
+ * the refund was paid and the order `COMPLETED` (escrow final, refund already
+ * debited), while the in-progress one read `PROCESSING`. With the importer's
+ * set, `ACCEPTED` kept the fee half `pendente` for ever. An unknown token
+ * stays OPEN (fail closed); exact, case-sensitive membership like the
+ * importer's.
+ */
+export const STATUS_DEVOLUCAO_DINHEIRO_FINAL: ReadonlySet<string> = new Set<string>([
+  STATUS_DEVOLUCAO_SHOPEE.accepted,
+  STATUS_DEVOLUCAO_SHOPEE.closed,
+  STATUS_DEVOLUCAO_SHOPEE.cancelled,
 ]);
 
 /** The order statuses after which the escrow no longer moves. */
@@ -214,13 +307,84 @@ const STATUS_ESCROW_FINAL: ReadonlySet<string> = new Set([
   SHOPEE_ORDER_STATUS.cancelled,
 ]);
 
-/** `codigo` / `fonte` tokens this builder writes — Shopee's own field names where there is one. */
+/** `codigo` tokens this builder writes for (a) — Shopee's own field names where there is one. */
 export const CODIGO_TARIFA_SHOPEE = {
   freteReverso: 'reverse_shipping_fee',
   freteRetornoAoVendedor: 'final_return_to_seller_shipping_fee',
+  manuseioDevolucao: 'return_handling_fee',
+  servicoDevolucaoInternacional: 'overseas_return_service_fee',
   ajuste: 'order_adjustment',
+  /** The cross-check's residual: a negative escrow the listed items do not explain. */
+  escrowNegativoNaoExplicado: 'escrow-negativo-nao-explicado',
 } as const;
-export const FONTE_ESCROW = 'escrow';
+
+/**
+ * `ValorAuditoriaDevolucao.fonte` — which kind of money an item is:
+ *
+ * - `escrow` — (a), a charge (or credit) the RETURN caused;
+ * - `venda-nao-estornada` — (b), a fee of the SALE that Shopee kept after a
+ *   full return (see the module header).
+ */
+export const FONTE_TARIFA_SHOPEE = {
+  escrow: 'escrow',
+  vendaNaoEstornada: 'venda-nao-estornada',
+} as const;
+export const FONTE_ESCROW = FONTE_TARIFA_SHOPEE.escrow;
+
+/** The `order_income` fields (b) reads — SELLER-side sale fees, GROSS (never `net_*`). */
+type CampoTaxaDaVenda =
+  | 'commission_fee'
+  | 'service_fee'
+  | 'seller_transaction_fee'
+  | 'ads_escrow_top_up_fee_or_technical_support_fee'
+  | 'shipping_seller_protection_fee_amount'
+  | 'delivery_seller_protection_fee_premium_amount'
+  | 'lff_seller_protection_fee_amount'
+  | 'seller_order_processing_fee'
+  | 'campaign_fee'
+  | 'order_ams_commission_fee'
+  | 'fbs_fee'
+  | 'sspl_fee';
+
+/**
+ * (b)'s fields, in a stable order, each with the Portuguese label the operator
+ * reads. `codigo` = the field name. ⚠️ Excluded on purpose: `net_commission_fee`
+ * / `net_service_fee` (the gross minus `seller_product_rebate`'s offsets — summing
+ * them beside the gross double-counts), `credit_card_transaction_fee` (a rollup of
+ * the buyer's and the seller's), `buyer_transaction_fee` (the BUYER's), and every
+ * `*_claim_amount` (a credit, not a fee).
+ */
+export const TAXAS_DA_VENDA_SHOPEE: readonly {
+  readonly codigo: CampoTaxaDaVenda;
+  readonly descricao: string;
+}[] = [
+  { codigo: 'commission_fee', descricao: 'Comissão da venda' },
+  { codigo: 'service_fee', descricao: 'Taxa de serviço' },
+  { codigo: 'seller_transaction_fee', descricao: 'Taxa de transação do vendedor' },
+  {
+    codigo: 'ads_escrow_top_up_fee_or_technical_support_fee',
+    descricao: 'Taxa de suporte técnico / recarga de anúncios',
+  },
+  { codigo: 'shipping_seller_protection_fee_amount', descricao: 'Taxa de proteção do frete' },
+  {
+    codigo: 'delivery_seller_protection_fee_premium_amount',
+    descricao: 'Taxa premium de proteção da entrega',
+  },
+  { codigo: 'lff_seller_protection_fee_amount', descricao: 'Taxa de proteção do vendedor (LFF)' },
+  { codigo: 'seller_order_processing_fee', descricao: 'Taxa de processamento do pedido' },
+  { codigo: 'campaign_fee', descricao: 'Taxa de campanha' },
+  { codigo: 'order_ams_commission_fee', descricao: 'Comissão de afiliados (AMS)' },
+  { codigo: 'fbs_fee', descricao: 'Taxa de fulfillment da Shopee (FBS)' },
+  { codigo: 'sspl_fee', descricao: 'Taxa SSPL' },
+];
+
+const DESCRICAO_TARIFA_SHOPEE = {
+  freteReverso: 'Frete reverso da devolução (líquido da cobertura da proteção do vendedor)',
+  freteRetornoAoVendedor: 'Frete de retorno ao vendedor (entrega não concluída)',
+  manuseioDevolucao: 'Taxa de manuseio da devolução',
+  servicoDevolucaoInternacional: 'Taxa de serviço de devolução internacional',
+  escrowNegativoNaoExplicado: 'Saldo negativo do repasse que as tarifas listadas não explicam',
+} as const;
 
 /** The reputation detail codes this builder writes. */
 export const CODIGO_REPUTACAO_SHOPEE = {
@@ -275,16 +439,17 @@ function valor(
   codigo: string,
   descricao: string | null,
   centavos: number,
+  fonte: string = FONTE_TARIFA_SHOPEE.escrow,
 ): ValorAuditoriaDevolucao {
   return {
     codigo,
     descricao: descricao === null ? null : descricao.slice(0, MAX_DESCRICAO),
     valorCentavos: centavos,
-    fonte: FONTE_ESCROW,
+    fonte,
   };
 }
 
-/** What the escrow says about the return's money. */
+/** What the escrow says about the RETURN's own money — (a). */
 export interface TarifasDoEscrow {
   readonly itens: readonly ValorAuditoriaDevolucao[];
   readonly estornadas: readonly ValorAuditoriaDevolucao[];
@@ -292,9 +457,14 @@ export interface TarifasDoEscrow {
   readonly camposDeDevolucaoPresentes: boolean;
   /** An adjustment we could not read or classify — "none" can no longer be claimed. */
   readonly ajustesIlegiveis: boolean;
+  /**
+   * The SIGNED Σ, in centavos, of the readable adjustments that are NOT the
+   * return's — what the negative-escrow cross-check must not blame on the return.
+   */
+  readonly ajustesAlheiosCentavos: number;
 }
 
-/** The fee half of the escrow, read. Pure. */
+/** The (a) half of the escrow, read — the charges the RETURN caused. Pure. */
 export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
   const itens: ValorAuditoriaDevolucao[] = [];
   const estornadas: ValorAuditoriaDevolucao[] = [];
@@ -302,12 +472,29 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
   const reverso = magnitudeCentavos(income.reverse_shipping_fee);
   const coberto = magnitudeCentavos(income.rsf_seller_protection_fee_claim_amount) ?? 0;
   const liquido = (reverso ?? 0) - coberto;
-  if (liquido > 0) itens.push(valor(CODIGO_TARIFA_SHOPEE.freteReverso, null, liquido));
+  if (liquido > 0) {
+    itens.push(
+      valor(CODIGO_TARIFA_SHOPEE.freteReverso, DESCRICAO_TARIFA_SHOPEE.freteReverso, liquido),
+    );
+  }
 
-  const retorno = magnitudeCentavos(income.final_return_to_seller_shipping_fee) ?? 0;
-  if (retorno > 0) itens.push(valor(CODIGO_TARIFA_SHOPEE.freteRetornoAoVendedor, null, retorno));
+  const camposDaDevolucao = [
+    ['freteRetornoAoVendedor', income.final_return_to_seller_shipping_fee],
+    ['manuseioDevolucao', income.return_handling_fee],
+    ['servicoDevolucaoInternacional', income.overseas_return_service_fee],
+  ] as const;
+  for (const [chave, reais] of camposDaDevolucao) {
+    const centavos = magnitudeCentavos(reais) ?? 0;
+    if (centavos > 0) {
+      itens.push(valor(CODIGO_TARIFA_SHOPEE[chave], DESCRICAO_TARIFA_SHOPEE[chave], centavos));
+    }
+  }
 
   let ajustesIlegiveis = false;
+  let ajustesAlheiosCentavos = 0;
+  // ⚠️ On the BR wire a settled return carried NO `order_adjustment` key at all
+  // (with `total_adjustment_amount: 0`), which reads `null` here — and a zero
+  // total makes that "no adjustment", not "unreadable".
   const ajustes = income.order_adjustment;
   if (ajustes === null) {
     // No readable list: a non-zero total is an adjustment we cannot classify.
@@ -326,7 +513,10 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
         ajustesIlegiveis = true;
         continue;
       }
-      if (!ajusteEhDaDevolucao(motivo)) continue;
+      if (!ajusteEhDaDevolucao(motivo)) {
+        ajustesAlheiosCentavos += centavos;
+        continue;
+      }
       // `descricao` keeps Shopee's raw label, untrimmed.
       const linha = valor(CODIGO_TARIFA_SHOPEE.ajuste, motivo, Math.abs(centavos));
       if (centavos < 0) itens.push(linha);
@@ -335,11 +525,53 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
   }
 
   return {
-    itens: itens.slice(0, MAX_ITENS),
-    estornadas: estornadas.slice(0, MAX_ITENS),
+    itens,
+    estornadas,
     camposDeDevolucaoPresentes: reverso !== null,
     ajustesIlegiveis,
+    ajustesAlheiosCentavos,
   };
+}
+
+/**
+ * (b) — the SALE fees still non-zero in `order_income`, i.e. the ones Shopee
+ * did NOT give back. Pure. Meaningful ONLY on a settled FULL return whose
+ * refund already hit the escrow; {@link montarTarifas} decides when to call it.
+ */
+export function taxasDaVendaNaoEstornadas(income: ShopeeOrderIncome): ValorAuditoriaDevolucao[] {
+  const itens: ValorAuditoriaDevolucao[] = [];
+  for (const { codigo, descricao } of TAXAS_DA_VENDA_SHOPEE) {
+    const centavos = magnitudeCentavos(income[codigo]) ?? 0;
+    if (centavos > 0) {
+      itens.push(valor(codigo, descricao, centavos, FONTE_TARIFA_SHOPEE.vendaNaoEstornada));
+    }
+  }
+  return itens;
+}
+
+/**
+ * The negative-escrow cross-check, in centavos: how much of a NEGATIVE
+ * `escrow_amount_after_adjustment` (falling back to `escrow_amount`) the listed
+ * items do not explain, or `0`. On a settled full return the sale nets to zero
+ * (`seller_return_refund` = minus the price), so what the seller still OWES is
+ * Σ itens − Σ estornadas − Σ (adjustments that are not the return's, signed).
+ * A shortfall is real money the audit cannot name — listed, never hidden. A
+ * surplus (the items exceed the debt) is not a finding: the escrow also carries
+ * credits this builder does not itemise.
+ */
+export function escrowNegativoNaoExplicadoCentavos(
+  income: ShopeeOrderIncome,
+  itens: readonly ValorAuditoriaDevolucao[],
+  estornadas: readonly ValorAuditoriaDevolucao[],
+  ajustesAlheiosCentavos: number,
+): number {
+  const repasse = income.escrow_amount_after_adjustment ?? income.escrow_amount;
+  if (repasse === null) return 0;
+  const devido = -centavosDeReais(repasse);
+  if (devido <= 0) return 0;
+  const explicado =
+    somaCentavosAuditoria(itens) - somaCentavosAuditoria(estornadas) - ajustesAlheiosCentavos;
+  return Math.max(0, devido - explicado);
 }
 
 function motivoDaFalhaDeTarifas(falha: FalhaLeituraAuditoria): string {
@@ -355,8 +587,8 @@ function tarifasDesconhecidas(
   return {
     veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido,
     totalCentavos: 0,
-    itens: achadas === null ? [] : [...achadas.itens],
-    estornadas: achadas === null ? [] : [...achadas.estornadas],
+    itens: achadas === null ? [] : achadas.itens.slice(0, MAX_ITENS),
+    estornadas: achadas === null ? [] : achadas.estornadas.slice(0, MAX_ITENS),
     motivo,
   };
 }
@@ -364,7 +596,7 @@ function tarifasDesconhecidas(
 /** Is any return's shipping responsibility still undecided? See {@link RESPONSABILIDADE_FRETE_DEVOLUCAO}. */
 function responsabilidadePendente(detalhe: ShopeeReturnDetail): boolean {
   const r = detalhe.shipping_fee_responsibility;
-  return r !== null && !RESPONSABILIDADES_DEFINIDAS.has(r);
+  return r !== null && !responsabilidadeDefinida(r);
 }
 
 /** The fee verdict. Pure. See the module header for the ladder. */
@@ -375,10 +607,12 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   if (income === null) return tarifasDesconhecidas(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal);
   const achadas = tarifasDoEscrow(income);
 
+  const detalhes: ShopeeReturnDetail[] = [];
   for (const devolucao of e.devolucoes) {
     if (!devolucao.detalhe.ok) {
       return tarifasDesconhecidas(motivoDaFalhaDeTarifas(devolucao.detalhe.falha), achadas);
     }
+    detalhes.push(devolucao.detalhe.valor);
   }
   if (!e.statusPedido.ok) {
     return tarifasDesconhecidas(motivoDaFalhaDeTarifas(e.statusPedido.falha), achadas);
@@ -386,28 +620,63 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
 
   const escrowFinal =
     e.statusPedido.valor !== null && STATUS_ESCROW_FINAL.has(e.statusPedido.valor);
-  const pendenteResponsabilidade = e.devolucoes.some(
-    (d) => d.detalhe.ok && responsabilidadePendente(d.detalhe.valor),
-  );
-  // Every detail is read by now (a failed one returned above). An open return
-  // can still be charged after the escrow release; no return read at all is no
-  // evidence the return is over — both keep the half re-checking.
-  const devolucaoAberta = e.devolucoes.some(
-    (d) => d.detalhe.ok && !STATUS_DEVOLUCAO_TERMINAIS.has(d.detalhe.valor.status),
-  );
-  const semDevolucaoLida = e.devolucoes.length === 0;
+  const pendenteResponsabilidade = detalhes.some(responsabilidadePendente);
+  // Every detail is read by now (a failed one returned above). A return whose
+  // money still moves can be charged after the escrow release; no return read
+  // at all is no evidence the return is over — both keep the half re-checking.
+  const devolucaoAberta = detalhes.some((d) => !STATUS_DEVOLUCAO_DINHEIRO_FINAL.has(d.status));
+  const semDevolucaoLida = detalhes.length === 0;
+
+  if (!escrowFinal || pendenteResponsabilidade || devolucaoAberta || semDevolucaoLida) {
+    // (b) waits for final money: while the return moves, the sale fees are
+    // still there and are NOT the return's.
+    return {
+      veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente,
+      totalCentavos: 0,
+      itens: achadas.itens.slice(0, MAX_ITENS),
+      estornadas: achadas.estornadas.slice(0, MAX_ITENS),
+      motivo: null,
+    };
+  }
+
+  // The money is final. (b) only on a FULL return whose refund hit the escrow.
+  const reembolsoNoEscrow =
+    income.seller_return_refund !== null && centavosDeReais(income.seller_return_refund) !== 0;
+  const parcial = detalhes.some((d) => d.is_partial_quantity_return === true);
+  const alcanceIlegivel = detalhes.some((d) => d.is_partial_quantity_return === null);
+  const devolucaoTotal = reembolsoNoEscrow && !parcial && !alcanceIlegivel;
+
+  const itens = [...achadas.itens];
+  if (devolucaoTotal) {
+    itens.push(...taxasDaVendaNaoEstornadas(income));
+    const residual = escrowNegativoNaoExplicadoCentavos(
+      income,
+      itens,
+      achadas.estornadas,
+      achadas.ajustesAlheiosCentavos,
+    );
+    if (residual > 0) {
+      itens.push(
+        valor(
+          CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+          DESCRICAO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+          residual,
+        ),
+      );
+    }
+  }
   const base = {
     totalCentavos: 0,
-    itens: [...achadas.itens],
-    estornadas: [...achadas.estornadas],
+    itens: itens.slice(0, MAX_ITENS),
+    estornadas: achadas.estornadas.slice(0, MAX_ITENS),
     motivo: null,
   };
 
-  if (!escrowFinal || pendenteResponsabilidade || devolucaoAberta || semDevolucaoLida) {
-    return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente };
-  }
-  if (achadas.itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };
-  if (achadas.camposDeDevolucaoPresentes && !achadas.ajustesIlegiveis) {
+  if (itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };
+  // A refunded return whose partial flag is unreadable: (b) could not be
+  // evaluated, so "none" cannot be claimed.
+  const vendaAvaliavel = !(reembolsoNoEscrow && alcanceIlegivel && !parcial);
+  if (achadas.camposDeDevolucaoPresentes && !achadas.ajustesIlegiveis && vendaAvaliavel) {
     return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.nenhuma };
   }
   return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido };

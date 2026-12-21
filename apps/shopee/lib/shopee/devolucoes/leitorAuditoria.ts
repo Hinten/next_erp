@@ -216,8 +216,15 @@ export async function paginarMetrica(
     lidas += pagina.linhasNaPagina;
     // Terminators: a short page (the last one), or every row total_count
     // promised. An unreadable total_count leaves the short page alone to decide.
+    // ⚠️ The real BR answer for an empty metric (2026-12 captures) is
+    // `{ metrics_id, total_count: 0 }` with NO list key — a short page of 0
+    // rows, complete. But a short page that falls SHORT of a readable
+    // total_count (rows promised under a list key this build does not read —
+    // a populated page has never been seen on the wire) is NOT complete: an
+    // unlisted order must then read `desconhecido`, never `pendente`.
     if (pagina.linhasNaPagina < SHOPEE_METRIC_SOURCE_DETAIL_MAX_PAGE_SIZE) {
-      return { pedidos, completa: true };
+      const faltam = pagina.totalCount !== null && lidas < pagina.totalCount;
+      return { pedidos, completa: !faltam };
     }
     if (pagina.totalCount !== null && lidas >= pagina.totalCount) {
       return { pedidos, completa: true };

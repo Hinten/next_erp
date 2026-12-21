@@ -3025,6 +3025,17 @@ is its job.
 and outside every checkout, until we agree how to compare them with the schemas and
 derive the mock fixtures; then delete them.
 
+### 20.5 What the first captures showed (2026-12)
+
+Three returned orders (two settled, one in progress) were captured and compared
+with the schemas and the verdict. Every body parsed; the verdict was wrong on the
+two settled ones (`pendente` for ever). The findings — `ACCEPTED` on a settled
+return, the upper-case `SHOPEE` responsibility, the string reason code, the sale
+fees Shopee keeps after a full return, and the empty metric pages — and what
+changed are in `lib/shopee/devolucoes/README.md` §19. Re-run this capture on a
+new return only to confirm a change there; the mock fixtures already carry the
+shapes.
+
 ---
 
 ## `reparar:linhas-legadas` — removing the lines the importer doubled (one-time)
