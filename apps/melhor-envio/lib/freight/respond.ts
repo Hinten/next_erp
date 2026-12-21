@@ -67,6 +67,20 @@ export function resumirCamposRecusa(
   return resumo;
 }
 
+/** The tag a log query filters on (`jsonPayload.message`). */
+export const TAG_LOG_RECUSA_MELHOR_ENVIO = '[melhor-envio] Melhor Envio recusou os dados (422)';
+
+/**
+ * ONE structured log line: a single JSON line, so Cloud Run files it as ONE
+ * `jsonPayload` entry at `WARNING`. A `console.warn(text, object)` here would be
+ * a plain-text entry with no severity, split across lines once the object is
+ * long. `severity` and `message` are spread LAST so no field can overwrite the
+ * tag a query filters on (the `apps/shopee` `linhaDeLogEstruturada` shape).
+ */
+export function linhaRecusaMelhorEnvio(campos: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify({ ...campos, severity: 'WARNING', message: TAG_LOG_RECUSA_MELHOR_ENVIO });
+}
+
 export function melhorEnvioErrorResponse(
   err: KnownError,
   contexto?: ContextoRecusaMelhorEnvio,
@@ -96,13 +110,15 @@ export function melhorEnvioErrorResponse(
     // line nothing reached the server log — on 2026-12-21, 5 of 11 label buys
     // came back 422 and the log check could not say why. Field paths and ME's
     // own messages only; never the request or the raw response body.
-    console.warn('[melhor-envio] Melhor Envio recusou os dados (422)', {
-      rota: contexto?.rota ?? null,
-      pedidoId: contexto?.pedidoId ?? null,
-      etapa: contexto?.etapa ?? null,
-      mensagem: err.message,
-      campos: resumirCamposRecusa(err.errors),
-    });
+    console.warn(
+      linhaRecusaMelhorEnvio({
+        rota: contexto?.rota ?? null,
+        pedidoId: contexto?.pedidoId ?? null,
+        etapa: contexto?.etapa ?? null,
+        mensagem: err.message,
+        campos: resumirCamposRecusa(err.errors),
+      }),
+    );
     return NextResponse.json({ error: err.message, errors: err.errors }, { status: 422 });
   }
   if (err instanceof MelhorEnvioHttpError) {

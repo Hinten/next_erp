@@ -17,6 +17,7 @@ import {
 } from '@/lib/freight/compraEtiqueta';
 import { MelhorEnvioContaNotConfiguredError } from '@/lib/freight/melhorEnvioErrors';
 import { processMelhorEnvioNotification } from '@/lib/freight/notificacao';
+import { TAG_LOG_RECUSA_MELHOR_ENVIO } from '@/lib/freight/respond';
 import { FirestoreFake } from '@/lib/freight/testing/fakeFirestore';
 
 // The route runs the REAL comprarEtiqueta pipeline and the REAL claim
@@ -281,13 +282,22 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     preparar();
     expect((await comprar()).status).toBe(422);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(422)'), {
-      rota: 'comprar',
-      pedidoId: 'ped-1',
-      etapa,
-      mensagem: 'inválido',
-      campos: { to: 'x' },
-    });
+    const linhas = warn.mock.calls
+      .map(([linha]) => (typeof linha === 'string' && linha.startsWith('{') ? linha : null))
+      .filter((linha): linha is string => linha !== null)
+      .map((linha) => JSON.parse(linha) as Record<string, unknown>)
+      .filter((linha) => linha.message === TAG_LOG_RECUSA_MELHOR_ENVIO);
+    expect(linhas).toEqual([
+      {
+        rota: 'comprar',
+        pedidoId: 'ped-1',
+        etapa,
+        mensagem: 'inválido',
+        campos: { to: 'x' },
+        severity: 'WARNING',
+        message: TAG_LOG_RECUSA_MELHOR_ENVIO,
+      },
+    ]);
   });
 
   describe('shipment progress (#1801)', () => {

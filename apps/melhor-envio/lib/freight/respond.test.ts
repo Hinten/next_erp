@@ -13,7 +13,27 @@ import { FREIGHT_CODIGO_ME_TIMEOUT } from '@delfrance/integrations-freight-br/ht
 import { ehTempoEsgotadoNoGateway } from '@delfrance/core/wire';
 
 import { MelhorEnvioConfigError, MelhorEnvioContaNotConfiguredError } from './melhorEnvioErrors';
-import { isMelhorEnvioError, melhorEnvioErrorResponse, resumirCamposRecusa } from './respond';
+import {
+  isMelhorEnvioError,
+  linhaRecusaMelhorEnvio,
+  melhorEnvioErrorResponse,
+  resumirCamposRecusa,
+  TAG_LOG_RECUSA_MELHOR_ENVIO,
+} from './respond';
+
+/**
+ * The refusal is ONE call with ONE single-line JSON string — what Cloud Run
+ * files as one `jsonPayload` entry. Returns the parsed object.
+ */
+function linhaUnicaDeLog(warn: { mock: { calls: unknown[][] } }): unknown {
+  expect(warn.mock.calls).toHaveLength(1);
+  const [args] = warn.mock.calls;
+  expect(args).toHaveLength(1);
+  const [linha] = args as [unknown];
+  expect(typeof linha).toBe('string');
+  expect(linha as string).not.toContain('\n');
+  return JSON.parse(linha as string) as unknown;
+}
 
 async function responder(
   err: Parameters<typeof melhorEnvioErrorResponse>[0],
@@ -71,13 +91,14 @@ describe('melhorEnvioErrorResponse', () => {
       pedidoId: 'pedido-teste',
       etapa: 'add-to-cart',
     });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(422)'), {
+    expect(linhaUnicaDeLog(warn)).toEqual({
       rota: 'comprar',
       pedidoId: 'pedido-teste',
       etapa: 'add-to-cart',
       mensagem: 'Os dados fornecidos são inválidos.',
       campos: { 'volumes.0.weight': 'Peso acima do limite do serviço.', 'to.document': 'a | b' },
+      severity: 'WARNING',
+      message: TAG_LOG_RECUSA_MELHOR_ENVIO,
     });
     // The raw response body never reaches the log.
     expect(JSON.stringify(warn.mock.calls)).not.toContain('corpo bruto');
@@ -89,14 +110,23 @@ describe('melhorEnvioErrorResponse', () => {
   it('a 422 without context still logs, with null context fields', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     await responder(new MelhorEnvioValidationError('x', {}, {}));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(422)'), {
+    expect(linhaUnicaDeLog(warn)).toEqual({
       rota: null,
       pedidoId: null,
       etapa: null,
       mensagem: 'x',
       campos: {},
+      severity: 'WARNING',
+      message: TAG_LOG_RECUSA_MELHOR_ENVIO,
     });
     warn.mockRestore();
+  });
+
+  it('a field can never overwrite the severity or the tag a query filters on', () => {
+    expect(JSON.parse(linhaRecusaMelhorEnvio({ message: 'x', severity: 'DEBUG' }))).toEqual({
+      message: TAG_LOG_RECUSA_MELHOR_ENVIO,
+      severity: 'WARNING',
+    });
   });
 
   it.each([
