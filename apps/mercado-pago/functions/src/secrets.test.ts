@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  SEGREDOS_API,
   SEGREDOS_MERCADO_PAGO,
   SEGREDOS_WEBHOOK,
   vincularSegredos,
@@ -41,7 +42,11 @@ function segredosDoAppHosting(): Map<string, string> {
 
 describe('the functions bind the same secrets App Hosting reads', () => {
   const appHosting = segredosDoAppHosting();
-  const vinculos: readonly VinculoSegredo[] = [...SEGREDOS_MERCADO_PAGO, ...SEGREDOS_WEBHOOK];
+  const vinculos: readonly VinculoSegredo[] = [
+    ...SEGREDOS_MERCADO_PAGO,
+    ...SEGREDOS_WEBHOOK,
+    ...SEGREDOS_API,
+  ];
 
   it('the parser actually reads apphosting.yaml (four secret-backed vars)', () => {
     // Anchor: an empty map would make every check below pass vacuously.
@@ -59,6 +64,13 @@ describe('the functions bind the same secrets App Hosting reads', () => {
       expect(appHosting.get(key)).toBe(secret);
     },
   );
+
+  it('together they bind every secret App Hosting reads, so none is orphaned', () => {
+    // When the App Hosting backend is retired these four must already be bound
+    // by some function — otherwise a secret only App Hosting read would lose its
+    // last consumer (and its access grant) with the backend.
+    expect([...new Set(vinculos.map((v) => v.key))].sort()).toEqual([...appHosting.keys()].sort());
+  });
 });
 
 describe('vincularSegredos', () => {

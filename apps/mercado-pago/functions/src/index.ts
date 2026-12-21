@@ -70,6 +70,12 @@ export { processMercadoPagoNotification } from './processNotification';
 export { receiveMercadoPagoWebhook } from './receiveWebhook';
 
 /**
+ * The HTTP API `apps/web` calls (conta, OAuth start, payment links) + the OAuth
+ * callback — the routes the retired App Hosting backend served. See ./api.
+ */
+export { mercadoPagoApi } from './api';
+
+/**
  * Reprocess backstop: re-drives persisted `failed` notifications older than 1h
  * (the queued task exhausted its retries, or a `failed`/unresolved account or
  * pedido has since resolved). Runs each inline, per-doc isolated, deduped by
