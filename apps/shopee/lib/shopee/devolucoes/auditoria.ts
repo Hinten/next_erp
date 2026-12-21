@@ -45,17 +45,25 @@
  * of these hold, else (b) is simply absent:
  *
  * - the money is final (the ladder below reaches `cobradas` / `nenhuma`);
- * - the refund already hit the escrow (`seller_return_refund` non-zero);
+ * - the refund already hit the escrow (`seller_return_refund` non-zero) — an
+ *   `ACCEPTED` return that promises a refund while the escrow does not carry
+ *   one yet keeps the whole half `pendente` (see the ladder), so (b) is never
+ *   skipped for a refund that is merely late;
  * - every return read says `is_partial_quantity_return: false` — on a PARTIAL
  *   return the fees of the kept units are legitimately the sale's, and nothing
  *   on the wire attributes the remaining fees between the two, so (b) is never
  *   guessed; when the flag is ABSENT the half can no longer claim `nenhuma`.
  *
- * Plus a cross-check: on that same settled full return, a NEGATIVE
- * `escrow_amount_after_adjustment` must be explained by the itemised charges
- * (net of `estornadas` and of the adjustments that are not the return's); a
- * shortfall is listed as its own item,
- * `CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado`, rather than hidden.
+ * Plus a cross-check, run on EVERY final reading (full, partial, unreadable
+ * flag, no refund): a NEGATIVE escrow is money the seller still owes on this
+ * sale, and it must be explained by the itemised charges; a shortfall is listed
+ * as its own item, `CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado`, rather
+ * than hidden — on a partial return that residual is the only trace of the
+ * un-attributable sale fees, and it is labelled as unexplained, never as (b).
+ * Against `escrow_amount_after_adjustment` the explanation is Σ itens −
+ * Σ estornadas − the (signed) adjustments that are not the return's; when only
+ * `escrow_amount` came (it EXCLUDES every adjustment) the adjustment rows are
+ * left out of both sides.
  *
  * ⚠️ What the REAL BR responses showed (2026-12, read-only captures of three
  * returned orders — two settled, one in progress):
@@ -68,8 +76,11 @@
  *   and `escrow_amount` is NEGATIVE — exactly
  *   `ads_escrow_top_up_fee_or_technical_support_fee` +
  *   `shipping_seller_protection_fee_amount`, the two fees Shopee KEPT. Before
- *   (b) existed, those orders read `nenhuma`-shaped (no item) — the money the
- *   operator lost was invisible;
+ *   this change those orders stayed `pendente` for ever (the upper-case
+ *   `SHOPEE` responsibility read as pending, and `ACCEPTED` read as open), and
+ *   even once concluded they would have listed nothing, because only
+ *   return-caused charges were itemised — the money the operator lost was
+ *   invisible;
  * - on the in-progress return the sale fees are all still there and
  *   `escrow_amount` is positive — which is why (b) waits for final money;
  * - ⚠️ GROSS, never `net_*`: `escrow_amount` equals the price minus the GROSS
@@ -92,12 +103,21 @@
  *   know; compared case-insensitively, see {@link RESPONSABILIDADE_FRETE_DEVOLUCAO}),
  *   or any return's money is still moving (its `status` is not in
  *   {@link STATUS_DEVOLUCAO_DINHEIRO_FINAL} — fail closed: an unknown token is
- *   open), or NO return detail was read at all (no `return_sn` known yet) ⇒
- *   `pendente`, with the (a) items found so far.
+ *   open), or an `ACCEPTED` return is still inside its settling window
+ *   ({@link JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS} after its `update_time`), or an
+ *   `ACCEPTED` return promises a refund (`refund_amount` > 0, or absent) that
+ *   the escrow does not carry yet (`seller_return_refund` absent or 0), or NO
+ *   return detail was read at all (no `return_sn` known yet) ⇒ `pendente`,
+ *   with the (a) items found so far.
  *   ⚠️ A COMPLETED order is not a settled return: the escrow is released first
  *   and the return's own charges ("Return Handling Fee deduction", the reverse
  *   shipping) post as adjustments AFTER it, so a return still moving can be
- *   charged on the next check — `nenhuma` / `cobradas` would stop that check;
+ *   charged on the next check — `nenhuma` / `cobradas` would stop that check.
+ *   That is why `ACCEPTED`, although money-final on the evidence, concludes
+ *   only once its settling window has passed: the two settled captures showed
+ *   no late adjustment weeks after their last update, but two orders cannot
+ *   rule one out, and a still-`pendente` audit costs only a re-check (the
+ *   shared core expires it after its own 60-day window);
  * - final and something found ((a) or (b)) ⇒ `cobradas`;
  * - final, nothing found, and Shopee POSITIVELY sent the return fields
  *   (`reverse_shipping_fee` present) with every adjustment classifiable (and,
@@ -293,13 +313,29 @@ export function responsabilidadeDefinida(responsabilidade: string): boolean {
  * debited), while the in-progress one read `PROCESSING`. With the importer's
  * set, `ACCEPTED` kept the fee half `pendente` for ever. An unknown token
  * stays OPEN (fail closed); exact, case-sensitive membership like the
- * importer's.
+ * importer's. ⚠️ `ACCEPTED` concludes only after
+ * {@link JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS} (see there).
  */
 export const STATUS_DEVOLUCAO_DINHEIRO_FINAL: ReadonlySet<string> = new Set<string>([
   STATUS_DEVOLUCAO_SHOPEE.accepted,
   STATUS_DEVOLUCAO_SHOPEE.closed,
   STATUS_DEVOLUCAO_SHOPEE.cancelled,
 ]);
+
+/**
+ * How long after an `ACCEPTED` return's `update_time` the fee half still reads
+ * `pendente` — the settling window in which a late "Return Handling Fee
+ * deduction" or reverse-shipping adjustment can still post after the escrow
+ * release. ⚠️ An ASSUMPTION sized from thin evidence: the two settled real
+ * captures (2026-12) carried no adjustment several weeks after their last
+ * update, and nothing documents when Shopee stops posting them. 14 days keeps
+ * both captures concluding while still catching a charge in the first two
+ * weeks; it is well inside the shared core's 60-day re-check window. With no
+ * usable clock (`update_time` and `create_time` both zero-filled) the return
+ * stays inside the window — fail closed, bounded by that core window.
+ * `CLOSED` / `CANCELLED` keep concluding at once, as before.
+ */
+export const JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS = 14;
 
 /** The order statuses after which the escrow no longer moves. */
 const STATUS_ESCROW_FINAL: ReadonlySet<string> = new Set([
@@ -550,14 +586,25 @@ export function taxasDaVendaNaoEstornadas(income: ShopeeOrderIncome): ValorAudit
 }
 
 /**
- * The negative-escrow cross-check, in centavos: how much of a NEGATIVE
- * `escrow_amount_after_adjustment` (falling back to `escrow_amount`) the listed
- * items do not explain, or `0`. On a settled full return the sale nets to zero
- * (`seller_return_refund` = minus the price), so what the seller still OWES is
- * Σ itens − Σ estornadas − Σ (adjustments that are not the return's, signed).
- * A shortfall is real money the audit cannot name — listed, never hidden. A
- * surplus (the items exceed the debt) is not a finding: the escrow also carries
- * credits this builder does not itemise.
+ * The negative-escrow cross-check, in centavos: how much of a NEGATIVE escrow
+ * the listed items do not explain, or `0`. On a settled full return the sale
+ * nets to zero (`seller_return_refund` = minus the price), so what the seller
+ * still OWES is explained by Σ itens − Σ estornadas. A shortfall is real money
+ * the audit cannot name — listed, never hidden. A surplus (the items exceed the
+ * debt) is not a finding: the escrow also carries credits this builder does not
+ * itemise.
+ *
+ * ⚠️ Two baselines, never mixed:
+ *
+ * - `escrow_amount_after_adjustment` INCLUDES every adjustment, so the
+ *   explanation is the full Σ itens − Σ estornadas minus the (signed)
+ *   adjustments that are NOT the return's — an unrelated charge explains part
+ *   of the debt, an unrelated credit reduces it;
+ * - `escrow_amount` (the fallback when the former is absent) EXCLUDES every
+ *   adjustment, so the adjustment rows are left out of BOTH sides — the
+ *   return's own `order_adjustment` items and the unrelated ones alike.
+ *   Subtracting them there would understate (an unrelated charge) or overstate
+ *   (an unrelated credit) the residual.
  */
 export function escrowNegativoNaoExplicadoCentavos(
   income: ShopeeOrderIncome,
@@ -565,12 +612,21 @@ export function escrowNegativoNaoExplicadoCentavos(
   estornadas: readonly ValorAuditoriaDevolucao[],
   ajustesAlheiosCentavos: number,
 ): number {
-  const repasse = income.escrow_amount_after_adjustment ?? income.escrow_amount;
-  if (repasse === null) return 0;
-  const devido = -centavosDeReais(repasse);
+  const aposAjustes = income.escrow_amount_after_adjustment;
+  if (aposAjustes !== null) {
+    const devido = -centavosDeReais(aposAjustes);
+    if (devido <= 0) return 0;
+    const explicado =
+      somaCentavosAuditoria(itens) - somaCentavosAuditoria(estornadas) - ajustesAlheiosCentavos;
+    return Math.max(0, devido - explicado);
+  }
+  if (income.escrow_amount === null) return 0;
+  const devido = -centavosDeReais(income.escrow_amount);
   if (devido <= 0) return 0;
+  const naoAjuste = (v: ValorAuditoriaDevolucao) => v.codigo !== CODIGO_TARIFA_SHOPEE.ajuste;
   const explicado =
-    somaCentavosAuditoria(itens) - somaCentavosAuditoria(estornadas) - ajustesAlheiosCentavos;
+    somaCentavosAuditoria(itens.filter(naoAjuste)) -
+    somaCentavosAuditoria(estornadas.filter(naoAjuste));
   return Math.max(0, devido - explicado);
 }
 
@@ -599,6 +655,33 @@ function responsabilidadePendente(detalhe: ShopeeReturnDetail): boolean {
   return r !== null && !responsabilidadeDefinida(r);
 }
 
+/**
+ * Can this return's money still move? Its `status` is not money-final
+ * ({@link STATUS_DEVOLUCAO_DINHEIRO_FINAL}), or it is `ACCEPTED` and still
+ * inside {@link JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS} of its `update_time`
+ * (`create_time` when that is zero-filled; no clock at all ⇒ inside).
+ */
+function devolucaoAindaMove(detalhe: ShopeeReturnDetail, agoraUs: number): boolean {
+  if (!STATUS_DEVOLUCAO_DINHEIRO_FINAL.has(detalhe.status)) return true;
+  if (detalhe.status !== STATUS_DEVOLUCAO_SHOPEE.accepted) return false;
+  const segundos =
+    segundosShopeeUtilizaveis(detalhe.update_time) ??
+    segundosShopeeUtilizaveis(detalhe.create_time);
+  if (segundos === null) return true;
+  return agoraUs - microsDeSegundosShopee(segundos) < JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS * DIA_US;
+}
+
+/**
+ * Does this return promise the buyer a refund the seller's escrow must carry?
+ * `ACCEPTED` with `refund_amount` > 0 — or absent, which proves nothing either
+ * way. `CLOSED` / `CANCELLED` promise nothing here: a closed or cancelled
+ * return with no refund in the escrow is a sale that stands.
+ */
+function reembolsoPrometido(detalhe: ShopeeReturnDetail): boolean {
+  if (detalhe.status !== STATUS_DEVOLUCAO_SHOPEE.accepted) return false;
+  return detalhe.refund_amount === null || centavosDeReais(detalhe.refund_amount) > 0;
+}
+
 /** The fee verdict. Pure. See the module header for the ladder. */
 export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolucao {
   if (!e.escrow.ok) return tarifasDesconhecidas(motivoDaFalhaDeTarifas(e.escrow.falha));
@@ -624,10 +707,21 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   // Every detail is read by now (a failed one returned above). A return whose
   // money still moves can be charged after the escrow release; no return read
   // at all is no evidence the return is over — both keep the half re-checking.
-  const devolucaoAberta = detalhes.some((d) => !STATUS_DEVOLUCAO_DINHEIRO_FINAL.has(d.status));
+  const devolucaoAberta = detalhes.some((d) => devolucaoAindaMove(d, e.agoraUs));
   const semDevolucaoLida = detalhes.length === 0;
+  const reembolsoNoEscrow =
+    income.seller_return_refund !== null && centavosDeReais(income.seller_return_refund) !== 0;
+  // An accepted refund the escrow does not show yet: (b) cannot be evaluated
+  // and `nenhuma` would be a claim on missing evidence — wait for it.
+  const reembolsoAtrasado = !reembolsoNoEscrow && detalhes.some(reembolsoPrometido);
 
-  if (!escrowFinal || pendenteResponsabilidade || devolucaoAberta || semDevolucaoLida) {
+  if (
+    !escrowFinal ||
+    pendenteResponsabilidade ||
+    devolucaoAberta ||
+    semDevolucaoLida ||
+    reembolsoAtrasado
+  ) {
     // (b) waits for final money: while the return moves, the sale fees are
     // still there and are NOT the return's.
     return {
@@ -640,30 +734,28 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   }
 
   // The money is final. (b) only on a FULL return whose refund hit the escrow.
-  const reembolsoNoEscrow =
-    income.seller_return_refund !== null && centavosDeReais(income.seller_return_refund) !== 0;
   const parcial = detalhes.some((d) => d.is_partial_quantity_return === true);
   const alcanceIlegivel = detalhes.some((d) => d.is_partial_quantity_return === null);
   const devolucaoTotal = reembolsoNoEscrow && !parcial && !alcanceIlegivel;
 
   const itens = [...achadas.itens];
-  if (devolucaoTotal) {
-    itens.push(...taxasDaVendaNaoEstornadas(income));
-    const residual = escrowNegativoNaoExplicadoCentavos(
-      income,
-      itens,
-      achadas.estornadas,
-      achadas.ajustesAlheiosCentavos,
+  if (devolucaoTotal) itens.push(...taxasDaVendaNaoEstornadas(income));
+  // The cross-check runs on EVERY final reading — partial, unreadable flag or
+  // no refund too: a negative escrow is money owed whatever (b) could say.
+  const residual = escrowNegativoNaoExplicadoCentavos(
+    income,
+    itens,
+    achadas.estornadas,
+    achadas.ajustesAlheiosCentavos,
+  );
+  if (residual > 0) {
+    itens.push(
+      valor(
+        CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+        DESCRICAO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+        residual,
+      ),
     );
-    if (residual > 0) {
-      itens.push(
-        valor(
-          CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
-          DESCRICAO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
-          residual,
-        ),
-      );
-    }
   }
   const base = {
     totalCentavos: 0,

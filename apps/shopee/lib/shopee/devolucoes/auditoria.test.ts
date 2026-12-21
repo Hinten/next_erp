@@ -40,6 +40,7 @@ import {
   CODIGO_TARIFA_SHOPEE,
   FALHA_LEITURA_AUDITORIA,
   FONTE_TARIFA_SHOPEE,
+  JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS,
   JANELA_METRICA_RECENTE_DIAS,
   METRICAS_AUDITADAS,
   RESPONSABILIDADE_FRETE_DEVOLUCAO,
@@ -73,6 +74,8 @@ const DIA_US = 86_400_000_000;
 const CRIADA_RECENTE_S = (AGORA_US - 5 * DIA_US) / 1_000_000;
 /** A return created two months before "now". */
 const CRIADA_ANTIGA_S = (AGORA_US - 60 * DIA_US) / 1_000_000;
+/** An ACCEPTED return last updated 20 days before "now" — past its settling window. */
+const ASSENTADA_S = (AGORA_US - 20 * DIA_US) / 1_000_000;
 
 const ok = <T>(valor: T): Leitura<T> => ({ ok: true, valor });
 const falhou = <T>(falha: FalhaLeituraAuditoria): Leitura<T> => ({ ok: false, falha });
@@ -320,13 +323,39 @@ describe('tarifas — o escrow do pedido de origem', () => {
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
   });
 
-  it.each([
-    STATUS_DEVOLUCAO_SHOPEE.accepted,
-    STATUS_DEVOLUCAO_SHOPEE.closed,
-    STATUS_DEVOLUCAO_SHOPEE.cancelled,
-  ])('IGUAL: devolução %s (dinheiro final) com escrow limpo → nenhuma', (status) => {
+  it.each([STATUS_DEVOLUCAO_SHOPEE.closed, STATUS_DEVOLUCAO_SHOPEE.cancelled])(
+    'IGUAL: devolução %s (dinheiro final) com escrow limpo e reembolso 0 → nenhuma',
+    (status) => {
+      const r = montarResultadoAuditoriaShopee(
+        entrada({ devolucoes: [{ returnSn: RETURN_SN, detalhe: ok(devolucao({ status })) }] }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    },
+  );
+
+  // ⚠️ This used to share the it.each above with the base fixture, which
+  // carries no `seller_return_refund` and no partial flag — i.e. it pinned
+  // `nenhuma` on MISSING evidence (review of the real-capture fixes). An
+  // ACCEPTED return now concludes `nenhuma` only when the refund is in the
+  // escrow, the flag says full, and the settling window has passed.
+  it('IGUAL: devolução ACCEPTED assentada, reembolso no escrow, total, escrow limpo → nenhuma', () => {
     const r = montarResultadoAuditoriaShopee(
-      entrada({ devolucoes: [{ returnSn: RETURN_SN, detalhe: ok(devolucao({ status })) }] }),
+      entrada({
+        ...comEscrow({ reverse_shipping_fee: 0, seller_return_refund: -40, escrow_amount: 0 }),
+        devolucoes: [
+          {
+            returnSn: RETURN_SN,
+            detalhe: ok(
+              devolucao({
+                status: STATUS_DEVOLUCAO_SHOPEE.accepted,
+                update_time: ASSENTADA_S,
+                refund_amount: 40,
+                is_partial_quantity_return: false,
+              }),
+            ),
+          },
+        ],
+      }),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
   });
@@ -502,6 +531,9 @@ function escrowReal(income: Record<string, unknown>) {
 function devolucaoReal(extra: Record<string, unknown> = {}): ShopeeReturnDetail {
   return devolucao({
     status: STATUS_DEVOLUCAO_SHOPEE.accepted,
+    // Settled weeks ago, like the real captures — past the settling window.
+    update_time: ASSENTADA_S,
+    create_time: ASSENTADA_S,
     shipping_fee_responsibility: 'SHOPEE',
     shipping_fee_responsibility_reason: 'SHIPPING_FEE_RESPONSIBILITY_REASON_1',
     is_partial_quantity_return: false,
@@ -569,9 +601,26 @@ describe('tarifas — devolução LIQUIDADA com a forma real do fio BR', () => {
     expect(r.tarifas.itens).toEqual([]);
   });
 
-  it('QUASE-FALHA: dinheiro final mas devolução PARCIAL → (b) omitido, só (a) → nenhuma', () => {
+  // ⚠️ This used to expect `nenhuma` with NO item over a NEGATIVE escrow: the
+  // cross-check ran only on a full return, so a partial one hid the debt
+  // (review of the real-capture fixes). (b) stays omitted on a partial return;
+  // the negative escrow surfaces as the unexplained residual, never as (b).
+  it('dinheiro final mas devolução PARCIAL com escrow NEGATIVO → (b) omitido, o saldo vira residual', () => {
     const r = montarResultadoAuditoriaShopee(
       entradaReal(incomeLiquidadoReal(), devolucaoReal({ is_partial_quantity_return: true })),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(r.tarifas.itens.map((i) => [i.codigo, i.valorCentavos, i.fonte])).toEqual([
+      [CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado, 175, FONTE_TARIFA_SHOPEE.escrow],
+    ]);
+  });
+
+  it('QUASE-FALHA: devolução PARCIAL com escrow NÃO negativo → (b) omitido, nada → nenhuma', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({ escrow_amount: 12.5, escrow_amount_after_adjustment: 12.5 }),
+        devolucaoReal({ is_partial_quantity_return: true }),
+      ),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
     expect(r.tarifas.itens).toEqual([]);
@@ -592,10 +641,158 @@ describe('tarifas — devolução LIQUIDADA com a forma real do fio BR', () => {
 
   it('flag de parcial AUSENTE num reembolso → desconhecido, nunca nenhuma (e (b) não é chutado)', () => {
     const r = montarResultadoAuditoriaShopee(
-      entradaReal(incomeLiquidadoReal(), devolucaoReal({ is_partial_quantity_return: null })),
+      entradaReal(
+        incomeLiquidadoReal({ escrow_amount: 0, escrow_amount_after_adjustment: 0 }),
+        devolucaoReal({ is_partial_quantity_return: null }),
+      ),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.desconhecido);
     expect(r.tarifas.itens).toEqual([]);
+  });
+
+  it('flag de parcial AUSENTE com escrow NEGATIVO → o saldo vira residual (nunca escondido), sem (b)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(incomeLiquidadoReal(), devolucaoReal({ is_partial_quantity_return: null })),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(r.tarifas.itens.map((i) => [i.codigo, i.valorCentavos])).toEqual([
+      [CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado, 175],
+    ]);
+  });
+
+  it.each([
+    ['ausente', { seller_return_refund: null }],
+    ['zero (o reembolso ainda não chegou ao escrow)', { seller_return_refund: 0 }],
+  ])(
+    'ACCEPTED com refund_amount > 0 e seller_return_refund %s → pendente, nunca nenhuma',
+    (_rotulo, over) => {
+      const r = montarResultadoAuditoriaShopee(entradaReal(incomeLiquidadoReal(over)));
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+      // (b) waits with the rest of the half.
+      expect(r.tarifas.itens).toEqual([]);
+    },
+  );
+
+  it('ACCEPTED sem refund_amount (ausente) e sem reembolso no escrow → pendente (nada prova que não haverá)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({
+          seller_return_refund: 0,
+          escrow_amount: 0,
+          escrow_amount_after_adjustment: 0,
+        }),
+        devolucaoReal({ refund_amount: null }),
+      ),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it('QUASE-FALHA: ACCEPTED com refund_amount 0 e nada no escrow → conclui (nenhum reembolso prometido)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({
+          seller_return_refund: 0,
+          escrow_amount: 0,
+          escrow_amount_after_adjustment: 0,
+        }),
+        devolucaoReal({ refund_amount: 0 }),
+      ),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+  });
+
+  it('QUASE-FALHA: CANCELADA com refund_amount > 0 e reembolso 0 no escrow → nenhuma (não espera reembolso)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({
+          seller_return_refund: 0,
+          escrow_amount: 0,
+          escrow_amount_after_adjustment: 0,
+        }),
+        devolucaoReal({ status: STATUS_DEVOLUCAO_SHOPEE.cancelled, refund_amount: 38.4 }),
+      ),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+  });
+
+  it('ACCEPTED ainda DENTRO da janela de assentamento → pendente, mesmo liquidada', () => {
+    const recente = (AGORA_US - (JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS - 1) * DIA_US) / 1_000_000;
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(incomeLiquidadoReal(), devolucaoReal({ update_time: recente })),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    expect(r.tarifas.itens).toEqual([]);
+  });
+
+  it('QUASE-FALHA: ACCEPTED um dia ALÉM da janela de assentamento → conclui (cobradas)', () => {
+    const passada = (AGORA_US - (JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS + 1) * DIA_US) / 1_000_000;
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(incomeLiquidadoReal(), devolucaoReal({ update_time: passada })),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+  });
+
+  it('ACCEPTED sem relógio utilizável (update_time e create_time zerados) → pendente (falha fechada)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(incomeLiquidadoReal(), devolucaoReal({ update_time: 0, create_time: 0 })),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it('QUASE-FALHA: CLOSED recente NÃO espera a janela (só ACCEPTED espera) → conclui', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal(),
+        devolucaoReal({ status: STATUS_DEVOLUCAO_SHOPEE.closed, update_time: CRIADA_RECENTE_S }),
+      ),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+  });
+
+  it('sem escrow_amount_after_adjustment: compara com escrow_amount SEM os ajustes (alheio não abate)', () => {
+    // escrow_amount excludes every adjustment: −1.75 is explained by the two
+    // kept fees alone; an unrelated −1.25 charge must not be subtracted again.
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({
+          escrow_amount: -3,
+          escrow_amount_after_adjustment: null,
+          total_adjustment_amount: -1.25,
+          order_adjustment: [{ amount: -1.25, adjustment_reason: 'Shipping Fee Adjustment' }],
+        }),
+      ),
+    );
+    // −3.00 owed, 1.75 itemised ⇒ 1.25 unexplained — the unrelated adjustment
+    // is NOT in escrow_amount, so it explains none of it.
+    expect(r.tarifas.itens.at(-1)).toMatchObject({
+      codigo: CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+      valorCentavos: 125,
+    });
+  });
+
+  it('QUASE-FALHA: sem after_adjustment, um ajuste DA devolução também fica fora da conta', () => {
+    // The return's own −2.00 adjustment is listed as (a), but escrow_amount
+    // EXCLUDES it, so it cannot explain any of escrow_amount's −3.75. Counting
+    // it there (the old fallback) would read 1.75 + 2.00 = 3.75 "explained" and
+    // hide the real 2.00 gap.
+    const r = montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({
+          escrow_amount: -3.75,
+          escrow_amount_after_adjustment: null,
+          total_adjustment_amount: -2,
+          order_adjustment: [{ amount: -2, adjustment_reason: 'Return Handling Fee deduction' }],
+        }),
+      ),
+    );
+    // −3.75 owed, only 1.75 non-adjustment itemised ⇒ 2.00 residual: the
+    // adjustment row cannot explain an amount that excludes it.
+    expect(r.tarifas.itens.map((i) => [i.codigo, i.valorCentavos])).toEqual([
+      [CODIGO_TARIFA_SHOPEE.ajuste, 200],
+      ['ads_escrow_top_up_fee_or_technical_support_fee', 130],
+      ['shipping_seller_protection_fee_amount', 45],
+      [CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado, 200],
+    ]);
   });
 
   it('QUASE-FALHA: devolução CANCELADA (reembolso nenhum no escrow) — as taxas da venda NÃO são (b)', () => {

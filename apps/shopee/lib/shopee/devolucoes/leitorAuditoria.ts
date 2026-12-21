@@ -222,6 +222,12 @@ export async function paginarMetrica(
     // total_count (rows promised under a list key this build does not read —
     // a populated page has never been seen on the wire) is NOT complete: an
     // unlisted order must then read `desconhecido`, never `pendente`.
+    // ⚠️ Kept deliberately (fails closed): it rests on the PAGE's reading of
+    // `total_count` as "rows in these lists". If Shopee counts something else,
+    // every populated metric would end its audits `desconhecido` +
+    // `metrica-truncada` — so RE-CHECK this terminator on the first non-empty
+    // capture (README §19). A `pendente` would not help meanwhile: the next
+    // check parses the same page with the same schema.
     if (pagina.linhasNaPagina < SHOPEE_METRIC_SOURCE_DETAIL_MAX_PAGE_SIZE) {
       const faltam = pagina.totalCount !== null && lidas < pagina.totalCount;
       return { pedidos, completa: !faltam };

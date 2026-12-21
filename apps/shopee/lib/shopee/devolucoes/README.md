@@ -691,7 +691,36 @@ showed, and what changed:
   30 days of the return, `desconhecido` after, never `naoAfetada` — and a page
   that falls short of a readable `total_count` now reads as INCOMPLETE, because
   a populated page has never been seen and its list key is still the page's
-  word.
+  word. ⚠️ That terminator rests on the page's reading of `total_count` (rows
+  in the lists this build reads); if Shopee counts something else, every
+  populated metric ends its audits `desconhecido` + `metrica-truncada`.
+  **Re-check it on the first non-empty capture.**
 - `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
   response; the audit reads only `order_income`, stores only enums, codes and
   centavos, and a test pins that neither reaches the result.
+
+### 19.1 Decisions from the review of those fixes
+
+- **`nenhuma` is never a claim on missing money evidence.** An `ACCEPTED`
+  return that promises a refund (`refund_amount` > 0, or absent) while the
+  escrow does not carry one yet (`seller_return_refund` absent or `0`) keeps
+  the fee half `pendente` — the refund is late, not absent. `CLOSED` /
+  `CANCELLED` with no refund in the escrow still conclude (`nenhuma` when
+  nothing else is found): the sale stands.
+- **The negative-escrow cross-check runs on every final reading**, not only a
+  settled full return: on a partial return, an unreadable partial flag or a
+  return with no refund field, a negative escrow the items do not explain is
+  still listed as `escrow-negativo-nao-explicado` (never as
+  `venda-nao-estornada`, which stays full-return only). Its baseline is
+  `escrow_amount_after_adjustment` (net of the adjustments that are not the
+  return's); when only `escrow_amount` came, which excludes every adjustment,
+  the adjustment rows are left out of both sides.
+- **`ACCEPTED` concludes only after a settling window**
+  (`JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS`, 14 days after its `update_time`). The
+  module's own warning still holds — a return's charges can post as
+  adjustments after the escrow release — and two settled captures (no late
+  adjustment weeks after their last update) cannot rule that out. A
+  still-`pendente` audit costs a re-check; the shared core expires it after 60
+  days. `CLOSED` / `CANCELLED` conclude at once, as before. No usable clock ⇒
+  inside the window (fail closed). If a late "Return Handling Fee deduction"
+  is ever seen past 14 days, widen the window.
