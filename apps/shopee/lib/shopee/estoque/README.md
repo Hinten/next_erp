@@ -310,7 +310,7 @@ over:
 | **C**  | models where there are none, or none where there are models                                                | terminal per listing                                                                              |
 | **D**  | identity — whose listing is it, does it exist                                                              | terminal per listing                                                                              |
 | **H**  | the listing is locked against edits                                                                        | terminal per listing                                                                              |
-| **J**  | Shopee's own hiccup                                                                                        | THROW; the queue owns the retry                                                                   |
+| **J**  | Shopee's own hiccup — e.g. `error_inner`, `error_system_busy`, `error_internal`                            | THROW; the queue owns the retry                                                                   |
 | **K**  | a code nobody taught us                                                                                    | recorded with the raw code, never retried                                                         |
 
 ⚠️ **The first row is NOT part of the A → K walk, and that is why it is spelled
