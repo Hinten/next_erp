@@ -20,6 +20,7 @@ import { getAdminApp } from '../lib/admin';
 import { authorize, denied, expiry, type Principal } from './auth';
 import { photoBits, suppliedBytes, upload, uploadRef } from './photos';
 import { PRODUTO_INEXISTENTE } from './catalogBase';
+import { Problems } from './problems';
 import { McpError, type Claim, type Tool, type ToolContext } from './types';
 
 // Same limits as the product screen (VideoManager / AnexoManager).
@@ -268,30 +269,42 @@ function view(list: Entry[]) {
   }));
 }
 
-async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
-  const a = organize.parse(raw);
+export const videoWarning =
+  'Depois de aprovar, marque na aba Vídeos se cada vídeo vai para o Mercado Livre ou a Shopee. Formato e duração não são preenchidos pelo MCP.';
+/**
+ * Adds, removes and orders a product's videos or attachments. Shared by
+ * `organizar_midia` and `propor_edicao_completa`. Every new file is checked:
+ * refusals go to `problems`, and the caller must stop on them.
+ */
+export async function planMedia(
+  ctx: ToolContext,
+  a: { id: string; tipo: Tipo },
+  current: { videos?: unknown; anexos?: unknown },
+  { uploadIds, remover, order }: { uploadIds: string[]; remover?: number[]; order?: number[] },
+  problems: Problems,
+  label = 'uploadIds',
+) {
   const video = a.tipo === 'video';
-  const field = video ? 'videos' : 'anexos';
-  const { db, tx } = ctx;
-  const ref = produtoCollection.docRef(db, {}, a.id);
-  const current = (await tx.get(ref)).data();
-  if (!current) throw new McpError(PRODUTO_INEXISTENTE);
   const before: Entry[] = video
     ? z.array(videoSchema).parse(current.videos ?? [])
     : z.array(anexoSchema).parse(current.anexos ?? []);
-  const removed = new Set(a.remover ?? []);
-  if (removed.size !== (a.remover?.length ?? 0) || [...removed].some((i) => i >= before.length))
+  const removed = new Set(remover ?? []);
+  if (removed.size !== (remover?.length ?? 0) || [...removed].some((i) => i >= before.length))
     throw new McpError('Índice para remover inexistente ou repetido.');
-  if (!removed.size && !a.uploadIds.length && !a.order)
-    throw new McpError('Nenhuma alteração nos ' + field + '.');
+  if (!removed.size && !uploadIds.length && !order)
+    throw new McpError('Nenhuma alteração nos ' + (video ? 'videos' : 'anexos') + '.');
   const list = before.filter((_, i) => !removed.has(i));
-  const novos = [];
-  for (const uploadId of a.uploadIds) {
-    const { docId, entry, novo } = await stagedMedia(ctx, a, uploadId);
-    novos.push(novo);
-    if (!list.some((v) => idFromRefOrNull(v.arquivoOuterRef) === docId)) list.push(entry);
-  }
-  const indices = a.order ?? list.map((_, i) => i);
+  const novos: Awaited<ReturnType<typeof stagedMedia>>['novo'][] = [];
+  for (const [i, uploadId] of uploadIds.entries())
+    await problems.run(
+      async () => {
+        const { docId, entry, novo } = await stagedMedia(ctx, a, uploadId);
+        novos.push(novo);
+        if (!list.some((v) => idFromRefOrNull(v.arquivoOuterRef) === docId)) list.push(entry);
+      },
+      label + '[' + String(i) + ']: ',
+    );
+  const indices = novos.length === uploadIds.length && order ? order : list.map((_, i) => i);
   if (
     indices.length !== list.length ||
     new Set(indices).size !== list.length ||
@@ -302,27 +315,37 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
     );
   const after = indices.map((i) => list[i]!);
   return {
+    after,
     preview: {
-      nome: current.nome,
-      id: a.id,
-      tipo: a.tipo,
       antes: view(before),
       depois: view(after),
       removidos: [...removed].sort((x, y) => x - y),
       novos,
-      uploadIds: a.uploadIds,
     },
-    warnings:
-      video && a.uploadIds.length
-        ? [
-            'Depois de aprovar, marque na aba Vídeos se cada vídeo vai para o Mercado Livre ou a Shopee. Formato e duração não são preenchidos pelo MCP.',
-          ]
-        : [],
+  };
+}
+
+async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
+  const a = organize.parse(raw);
+  const video = a.tipo === 'video';
+  const { db, tx } = ctx;
+  const ref = produtoCollection.docRef(db, {}, a.id);
+  const current = (await tx.get(ref)).data();
+  if (!current) throw new McpError(PRODUTO_INEXISTENTE);
+  const problems = new Problems();
+  const { after, preview } = await planMedia(ctx, a, current, a, problems);
+  problems.done();
+  return {
+    preview: { nome: current.nome, id: a.id, tipo: a.tipo, ...preview, uploadIds: a.uploadIds },
+    warnings: video && a.uploadIds.length ? [videoWarning] : [],
     links: ['/produtos/' + encodeURIComponent(a.id) + '/editar'],
     apply: () => {
       tx.update(
         ref,
-        produtoCollection.parseMerge({ [field]: after, ultimaModificacao: Date.now() }),
+        produtoCollection.parseMerge({
+          [video ? 'videos' : 'anexos']: after,
+          ultimaModificacao: Date.now(),
+        }),
       );
     },
   };

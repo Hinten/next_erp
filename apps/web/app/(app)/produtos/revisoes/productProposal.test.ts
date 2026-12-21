@@ -313,3 +313,46 @@ describe('otherInputKeys', () => {
     expect(otherInputKeys(view(edit), edit.input)).toEqual([]);
   });
 });
+
+describe('propor_edicao_completa', () => {
+  const full: Proposal = {
+    ...edit,
+    tool: 'propor_edicao_completa',
+    input: {
+      produtoId: 'p1',
+      edicoesVariacoes: [{ produtoId: 'v1', gtin: '7891234567895' }],
+      fotos: { remover: [0] },
+    },
+  };
+  const after = full.preview.antes as Record<string, unknown>;
+  const same: Proposal = { ...full, preview: { ...full.preview, depois: after } };
+
+  it('marks the variations tab when only the children change, and hides derived fields', () => {
+    expect(changes(view(same), same.input).map((c) => c.formKey)).toEqual(['variacoesUid']);
+    const regrouped: Proposal = {
+      ...same,
+      preview: {
+        ...same.preview,
+        depois: {
+          ...after,
+          variacoesUid: ['x'],
+          grupoDeVariacoesUid: ['g'],
+          filhoUnicoId: 'other',
+        },
+      },
+    };
+    expect(changes(view(regrouped), full.input).map((c) => c.formKey)).toEqual(['variacoesUid']);
+  });
+  it('writes the operator edit under alteracoes and keeps the other parts verbatim', () => {
+    const v = view(same);
+    const initial = formValues(v);
+    expect(nextInput(v, full.input, initial, initial)).toEqual(full.input);
+    expect(nextInput(v, full.input, initial, { ...initial, nome: 'Outro nome' })).toEqual({
+      ...full.input,
+      alteracoes: { nome: 'Outro nome' },
+    });
+  });
+  it('names only what no part of the review shows', () => {
+    expect(otherInputKeys(view(full), { ...full.input, novidade: 1 })).toEqual(['novidade']);
+  });
+});

@@ -1,27 +1,12 @@
-import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
-import {
-  categoriaCollection,
-  produtoCollection,
-  produtoExtraDataCollection,
-} from '@delfrance/data/admin/collections';
+import { produtoCollection, produtoExtraDataCollection } from '@delfrance/data/admin/collections';
 import { buildMembroUnicoWriteOps, saveProdutoExtraData } from '@delfrance/data/produto';
 import { createAdminProdutoPort } from './catalogPort';
-import {
-  CAMPOS_DIMENSOES_KIT,
-  googleMerchantDataSchema,
-  planejarSincronizacaoDoMembroUnico,
-  produtoExtraDataSchema,
-  produtoPageSchema,
-  produtoSchema,
-  varianteFakePath,
-  type Produto,
-} from '@delfrance/schemas';
+import { produtoPageSchema, varianteFakePath, type Produto } from '@delfrance/schemas';
 import {
   catalogId,
   catalogTool,
-  extraFields,
   guardFamily,
   productFields,
   productLink,
@@ -31,7 +16,6 @@ import {
   readFamily,
   recipeView,
   validateProduct,
-  version,
 } from './catalogBase';
 import {
   auditarKit,
@@ -41,9 +25,16 @@ import {
   proporKit,
   recipeInput,
   recipePlan,
-  validateStoredRecipes,
 } from './catalogKit';
+import { proporEdicaoCompleta } from './catalogEdit';
 import { newProductMedia, planNewProductMedia } from './catalogMedia';
+import {
+  CONFIRM_PUBLICADO,
+  parentFields,
+  planParentEdit,
+  productPatch,
+  readCategoria,
+} from './catalogParent';
 import { initialPrices, proporPrecos, simularPrecos } from './catalogPrices';
 import { buscarProdutos, obterProduto, opcoesCatalogo } from './catalogSearch';
 import {
@@ -54,7 +45,6 @@ import {
   proporAlteracaoVariacoes,
   proporVariacoes,
   simularVariacoes,
-  skuInput,
   validateSkus,
   variantDetails,
   variantSelection,
@@ -65,86 +55,7 @@ import { skuLivre, sorteioDaProposta } from './catalogSku';
 import { Problems } from './problems';
 import { McpError, type Tool, type ToolContext } from './types';
 
-const extra = produtoExtraDataSchema.shape;
-const merchant = googleMerchantDataSchema.shape;
-const merchantText = z.string().trim().max(750).nullable();
-const merchantInput = z
-  .strictObject({
-    id: merchantText,
-    title: z.string().trim().max(150).nullable(),
-    google_product_category: merchantText,
-    product_type: merchantText,
-    age_group: merchant.age_group.removeDefault(),
-    gender: merchant.gender.removeDefault(),
-    material: z.string().trim().max(200).nullable(),
-    pattern: z.string().trim().max(100).nullable(),
-  })
-  .partial();
-const extraInput = z
-  .strictObject({
-    descricao: extra.descricao.removeDefault(),
-    marca: extra.marca.removeDefault(),
-    metaDescricao: extra.metaDescricao.removeDefault(),
-    keyWords: z.array(z.string().max(255)).max(100).nullable(),
-    youtube: extra.youtube.removeDefault(),
-    condicao: extra.condicao.removeDefault(),
-    coteudoAdulto: extra.coteudoAdulto.removeDefault(),
-    itensNoKit: z.number().int().positive().nullable(),
-    googleMerchantData: merchantInput.nullable(),
-  })
-  .partial();
-const shape = produtoSchema.shape;
-const measure = z.number().positive().max(999999).nullable();
-const fields = z
-  .strictObject({
-    nome: shape.nome.trim().min(1),
-    sku: skuInput,
-    gtin: shape.gtin.removeDefault(),
-    codPai: shape.codPai.removeDefault(),
-    codFornecedor: shape.codFornecedor.removeDefault(),
-    categoriaId: catalogId.nullable(),
-    custo: z.number().positive().max(99999999),
-    alturaCm: measure,
-    larguraCm: measure,
-    profundidadeCm: measure,
-    pesoLiquidoKg: measure,
-    pesoBrutoKg: measure,
-    crossdocking: shape.crossdocking.removeDefault(),
-    ehUsado: shape.ehUsado.removeDefault(),
-    ofereceFreteGratis: shape.ofereceFreteGratis.removeDefault(),
-    publicado: shape.publicado.removeDefault(),
-    propagatePriceToChildren: shape.propagatePriceToChildren.removeDefault(),
-    extraData: extraInput,
-  })
-  .partial();
-
-// Patches are allowlists with default-free fields. Missing fields must never clear a sibling.
-function productPatch({ categoriaId, extraData, ...values }: z.infer<typeof fields>, kit: boolean) {
-  if (kit && (values.custo !== undefined || CAMPOS_DIMENSOES_KIT.some((k) => k in values)))
-    throw new McpError('A composição do kit determina o custo, o peso e as dimensões.');
-  if (extraData && !Object.keys(extraData).length)
-    throw new McpError('Informe os dados complementares para editar.');
-  return produtoCollection.parseMerge({
-    ...values,
-    ...(categoriaId !== undefined
-      ? { categoriaProdutoOuterRef: categoriaId ? 'documents/categorias/' + categoriaId : null }
-      : {}),
-  });
-}
-async function readCategoria(ctx: ToolContext, categoriaId: string | null | undefined) {
-  if (!categoriaId) return null;
-  if (!(ctx.bits & PERM.categoria.read))
-    throw new McpError('É necessário acesso de leitura a categorias.');
-  const snap = await ctx.tx.get(categoriaCollection.docRef(ctx.db, {}, categoriaId));
-  if (!snap.exists) throw new McpError('Categoria não encontrada.');
-  return {
-    id: categoriaId,
-    versao: version(snap),
-    nome: categoriaCollection.parseRead(snap.data()).nome,
-  };
-}
-
-const newInput = fields.required({ nome: true }).extend({
+const newInput = parentFields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
   detalhesVariacoes: variantDetails.optional(),
@@ -226,10 +137,6 @@ async function newMembers(
   return { parent: { ...parent, ...patch }, children: plans, grupos, warnings };
 }
 
-const CONFIRM_PUBLICADO =
-  'Confirmo a publicação ou despublicação do produto no ERP. Anúncios nos canais não mudam.';
-const CONFIRM_PROPAGACAO =
-  'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
   'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
@@ -405,61 +312,20 @@ const proporProduto = catalogTool(
 );
 
 const proporAlteracaoProduto = catalogTool(
-  'Edite campos do produto pai: dados gerais, publicado, dimensões, custo, propagação de preços e extraData (descrição, marca, Google Merchant). Envie só o que muda. Variações (propor_alteracao_variacoes), preços, composição, fotos e mídia têm propostas próprias.',
-  z.strictObject({ produtoId: catalogId, alteracoes: fields }),
+  'Edite campos do produto pai: dados gerais, publicado, dimensões, custo, propagação de preços e extraData (descrição, marca, Google Merchant). Envie só o que muda. Para mudar também variações, fotos ou mídia, use propor_edicao_completa. Preços e composição têm propostas próprias.',
+  z.strictObject({ produtoId: catalogId, alteracoes: parentFields }),
   'proposal',
   async (ctx, { produtoId, alteracoes }) => {
     const family = await readFamily(ctx, produtoId);
     guardFamily(family);
-    const { parent, implicit } = family;
-    const members = [parent, ...family.children];
-    const dependencies = await loadComponents(
+    const stored = family.parent.data;
+    const { after, patch, changed, children, extra, ...parent } = await planParentEdit(
       ctx,
-      members.flatMap((m) => Object.keys(m.data.componentesKit ?? {})),
+      family,
+      alteracoes,
     );
-    validateStoredRecipes(members, dependencies);
-    const { extraData } = alteracoes;
-    const patch = productPatch(alteracoes, parent.data.ehKit);
-    const categoria = await readCategoria(ctx, alteracoes.categoriaId);
-    const after = produtoSchema.parse({ ...parent.data, ...patch });
-    const singleton = await readExtra(ctx, produtoId);
-    const beforeExtra = singleton.data ? extraFields.parse(singleton.data) : null;
-    // A nested map is replaced whole by an update, so merge the merchant fields first.
-    if (extraData?.googleMerchantData)
-      extraData.googleMerchantData = {
-        ...beforeExtra?.googleMerchantData,
-        ...extraData.googleMerchantData,
-      };
-    const afterExtra = extraData
-      ? extraFields.parse({ ...beforeExtra, ...extraData })
-      : beforeExtra;
-    produtoPageSchema.parse({ ...after, id: produtoId, extraData: afterExtra });
-    const changed = !isDeepStrictEqual(parent.data, after);
-    const extraChanged = !isDeepStrictEqual(beforeExtra, afterExtra);
-    const complement = createAdminProdutoPort(ctx, { kind: 'extra', id: produtoId });
-    if (extraChanged && extraData) {
-      if (singleton.data)
-        await complement.commit([{ type: 'update', path: singleton.ref.path, data: extraData }]);
-      else
-        await saveProdutoExtraData(
-          complement,
-          produtoId,
-          produtoExtraDataCollection.parse(extraData),
-        );
-    }
-    if (!changed && !extraChanged) throw new McpError('Nenhuma alteração no cadastro.');
-    if (after.sku !== parent.data.sku && !implicit)
-      throw new McpError('Altere o SKU de famílias com variações pelo ERP.');
-    const children = family.children.map((before) => {
-      const patch =
-        before === implicit
-          ? planejarSincronizacaoDoMembroUnico(parent.data, after, before.data)
-          : null;
-      const next = produtoSchema.parse({ ...before.data, ...patch });
-      validateProduct(before.id, next, after.ehKit);
-      return { id: before.id, before, after: next, patch };
-    });
-    if (after.sku !== parent.data.sku)
+    if (!changed && !extra.changed) throw new McpError('Nenhuma alteração no cadastro.');
+    if (after.sku !== stored.sku)
       await validateSkus(ctx, [
         { id: produtoId, sku: after.sku },
         ...children.map((c) => ({ id: c.id, sku: c.after.sku })),
@@ -468,34 +334,28 @@ const proporAlteracaoProduto = catalogTool(
     // own version; the component reads above are reused.
     const dimensoes = await dimensoesDaPrevia(
       ctx,
-      { id: produtoId, antes: parent.data, depois: after },
+      { id: produtoId, antes: stored, depois: after },
       children,
-      dependencies.measurements,
+      parent.measurements,
     );
     return {
       preview: {
         produtoId,
-        versao: parent.versao,
-        versaoExtra: singleton.versao,
-        categoria,
+        versao: family.parent.versao,
+        versaoExtra: extra.versao,
+        categoria: parent.categoria,
         antes: {
-          ...productFields(parent.data, dimensoes.antes?.get(produtoId)),
-          extraData: beforeExtra,
+          ...productFields(stored, dimensoes.antes?.get(produtoId)),
+          extraData: extra.before,
         },
         depois: {
           ...productFields(after, dimensoes.depois?.get(produtoId)),
-          extraData: afterExtra,
+          extraData: extra.after,
         },
         variacoes: children.map(previewChild(dimensoes)),
       },
       links: [productLink(produtoId)],
-      confirmations: [
-        ...(after.custo !== parent.data.custo ? ['Conferi o novo custo do produto.'] : []),
-        ...(after.publicado !== parent.data.publicado ? [CONFIRM_PUBLICADO] : []),
-        ...(after.propagatePriceToChildren !== parent.data.propagatePriceToChildren
-          ? [CONFIRM_PROPAGACAO]
-          : []),
-      ],
+      confirmations: parent.confirmations,
       apply: () => {
         const now = Date.now();
         if (changed)
@@ -504,7 +364,7 @@ const proporAlteracaoProduto = catalogTool(
             produtoCollection.parseMerge({ ...patch, ultimaModificacao: now }),
           );
         applyChildren(ctx, children, now);
-        if (extraChanged && extraData) complement.apply();
+        extra.apply();
       },
     };
   },
@@ -516,6 +376,7 @@ export const catalogTools: Record<string, Tool> = {
   opcoes_catalogo: opcoesCatalogo,
   propor_produto: proporProduto,
   propor_alteracao_produto: proporAlteracaoProduto,
+  propor_edicao_completa: proporEdicaoCompleta,
   simular_variacoes: simularVariacoes,
   propor_variacoes: proporVariacoes,
   propor_alteracao_variacoes: proporAlteracaoVariacoes,

@@ -11,13 +11,17 @@ import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, shown } from './presentation';
 
 /**
- * The catalog review shows these two proposals in the product editor (the other
+ * The catalog review shows these proposals in the product editor (the other
  * tools keep their specialised views). Everything here is pure: it maps the
  * server's preview onto the editor's form value, lists what changed for the
  * markers, and turns the operator's edits back into a tool input that the
  * console `edit` action re-validates.
  */
-export const PRODUCT_TOOLS = ['propor_produto', 'propor_alteracao_produto'] as const;
+export const PRODUCT_TOOLS = [
+  'propor_produto',
+  'propor_alteracao_produto',
+  'propor_edicao_completa',
+] as const;
 export type ProductTool = (typeof PRODUCT_TOOLS)[number];
 type Bag = Record<string, unknown>;
 
@@ -25,6 +29,21 @@ type Bag = Record<string, unknown>;
 const CATEGORIA_FORM_KEY = 'categoriaProdutoOuterRef';
 const formKeyOf = (key: string) => (key === 'categoriaId' ? CATEGORIA_FORM_KEY : key);
 const CATEGORIA_PREFIX = 'documents/categorias/';
+
+/** The edits that carry the parent's fields in `alteracoes`; a new product has them at the top. */
+const patches = (view: ProductProposal) => view.tool !== 'propor_produto';
+/** Shown by `ProductMedia` beside the editor. */
+const MEDIA_KEYS = ['fotos', 'videos', 'anexos'];
+/** Shown by the Variações tab, as the parent's selection and the variations table. */
+const VARIATION_KEYS = [
+  'variacoes',
+  'reaproveitarEmSku',
+  'detalhesVariacoes',
+  'edicoesVariacoes',
+  'ordemVariacoes',
+];
+/** Follow from the variation change that `variacoesUid` already marks. */
+const DERIVED = ['grupoDeVariacoesUid', 'filhoUnicoId'];
 
 /** Input keys the editor shows read-only, with the form field that shows them. */
 const STRUCTURAL: Record<string, string> = {
@@ -132,13 +151,27 @@ const EMPTY_MERCHANT: Bag = googleMerchantDataSchema.parse({});
 
 /** What the proposal changes, field by field, for the markers. */
 export function changes(view: ProductProposal, input: Bag): Change[] {
-  return view.before ? editChanges(view.before, view.after) : newChanges(view, input);
+  if (!view.before) return newChanges(view, input);
+  const list = editChanges(view.before, view.after);
+  // New, renamed or reordered variations may leave the parent's own selection as it is.
+  if (
+    VARIATION_KEYS.some((key) => input[key] != null) &&
+    !list.some((c) => c.formKey === 'variacoesUid')
+  )
+    list.push({
+      formKey: 'variacoesUid',
+      path: 'variacoesUid',
+      before: view.before.variacoesUid ?? null,
+      after: view.after.variacoesUid ?? null,
+    });
+  return list;
 }
 
 function editChanges(before: Bag, after: Bag): Change[] {
   const out: Change[] = [];
   const { extraData: _a, ...top } = after;
   for (const [key, value] of Object.entries(top)) {
+    if (DERIVED.includes(key)) continue;
     const formKey = key === 'componentes' ? 'componentesKit' : key;
     if (!sameValue(before[key] ?? null, value ?? null))
       out.push({ formKey, path: formKey, before: before[key] ?? null, after: value ?? null });
@@ -261,12 +294,11 @@ export function marks(
  */
 export function nextInput(view: ProductProposal, input: Bag, initial: Bag, values: Bag): Bag {
   const next: Bag = structuredClone(input);
-  const patch: Bag =
-    view.tool === 'propor_alteracao_produto'
-      ? object(next.alteracoes)
-        ? next.alteracoes
-        : (next.alteracoes = {})
-      : next;
+  const patch: Bag = patches(view)
+    ? object(next.alteracoes)
+      ? next.alteracoes
+      : (next.alteracoes = {})
+    : next;
   const before = view.before;
   const write = (target: Bag, key: string, value: unknown, current: unknown) => {
     if (before && sameValue(value, current)) delete target[key];
@@ -310,6 +342,7 @@ export function nextInput(view: ProductProposal, input: Bag, initial: Bag, value
   else if (object(extra.googleMerchantData)) delete extra.googleMerchantData;
   if (Object.keys(extra).length) patch.extraData = extra;
   else delete patch.extraData;
+  if (view.tool === 'propor_edicao_completa' && !Object.keys(patch).length) delete next.alteracoes;
   return next;
 }
 
@@ -321,13 +354,15 @@ export function otherInputKeys(view: ProductProposal, input: Bag): string[] {
     ...Object.keys(STRUCTURAL),
     // A new product's media, shown by `ProductMedia` beside the editor, and the
     // per-variation data, shown in the variations table.
-    ...(view.tool === 'propor_produto' ? ['fotos', 'videos', 'anexos', 'detalhesVariacoes'] : []),
+    ...(view.tool === 'propor_produto' ? [...MEDIA_KEYS, 'detalhesVariacoes'] : []),
   ]);
-  const source =
-    view.tool === 'propor_alteracao_produto' && object(input.alteracoes) ? input.alteracoes : input;
-  const top =
-    view.tool === 'propor_alteracao_produto'
-      ? Object.keys(input).filter((k) => k !== 'produtoId' && k !== 'alteracoes')
-      : [];
+  if (!patches(view)) return Object.keys(input).filter((k) => !known.has(k));
+  const source = object(input.alteracoes) ? input.alteracoes : {};
+  const beside = new Set([
+    'produtoId',
+    'alteracoes',
+    ...(view.tool === 'propor_edicao_completa' ? [...MEDIA_KEYS, ...VARIATION_KEYS] : []),
+  ]);
+  const top = Object.keys(input).filter((k) => !beside.has(k));
   return [...top, ...Object.keys(source).filter((k) => !known.has(k))];
 }

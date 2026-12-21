@@ -16,6 +16,7 @@ import { see } from './mlCommon';
 import { localChartLink } from './mlCharts';
 import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
+import { editUploads, promoteEdit } from './catalogEdit';
 import { newProductUploads, promoteNewProduct } from './catalogMedia';
 import { contextTools } from './context';
 import { docsTools } from './docs';
@@ -183,15 +184,20 @@ const ownInput = (input: Record<string, unknown>): [unknown, unknown] => [
   input.owner ?? 'product',
   input.id,
 ];
+const hasUploads = (uploads: Record<string, string[]>) =>
+  Object.values(uploads).some((ids) => ids.length);
 // Proposals whose approval first copies private staged bytes to the catalog. A new
 // product's media lands under the product it creates, whose id is the proposal id.
 const promoters: Record<string, Promoter> = {
   organizar_fotos: { run: (db, actor, input) => promote(db, actor, input), owner: ownInput },
   organizar_midia: { run: (db, actor, input) => promoteMedia(db, actor, input), owner: ownInput },
+  propor_edicao_completa: {
+    run: promoteEdit,
+    owner: (input) => (hasUploads(editUploads(input)) ? ['product', input.produtoId] : null),
+  },
   propor_produto: {
     run: promoteNewProduct,
-    owner: (input, key) =>
-      Object.values(newProductUploads(input)).some((ids) => ids.length) ? ['product', key] : null,
+    owner: (input, key) => (hasUploads(newProductUploads(input)) ? ['product', key] : null),
   },
 };
 export function checkTool(name: string) {

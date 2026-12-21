@@ -25,10 +25,12 @@ import {
   productOriginalPath,
   tabMediArquivoId,
   tabMediOriginalPath,
+  type Foto,
 } from '@delfrance/schemas';
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, digest, expiry, type Principal } from './auth';
 import { PRODUTO_INEXISTENTE } from './catalogBase';
+import { Problems } from './problems';
 import { McpError, type Claim, type Tool, type ToolContext } from './types';
 
 export const photoBits =
@@ -369,6 +371,57 @@ export function orderPhotos(length: number, order?: number[]) {
     );
   return indices;
 }
+type PhotoChange = {
+  novas: { uploadId: string; variantePath: string | null }[];
+  remover?: number[];
+  order?: number[];
+};
+/**
+ * Adds, removes and orders the photos of one record. Shared by
+ * `organizar_fotos` and `propor_edicao_completa`. `options` are the variant
+ * paths a new photo may point to. Every new file is checked, so refusals go to
+ * `problems`, and the caller must stop on them.
+ */
+export async function planPhotos(
+  ctx: ToolContext,
+  a: Owner,
+  before: Foto[],
+  { novas, remover, order }: PhotoChange,
+  options: readonly string[],
+  problems: Problems,
+  label = 'uploadIds',
+) {
+  const removed = new Set(remover ?? []);
+  if (removed.size !== (remover?.length ?? 0) || [...removed].some((i) => i >= before.length))
+    throw new McpError('Índice de foto para remover inexistente ou repetido.');
+  if (!removed.size && !novas.length && !order) throw new McpError('Nenhuma alteração nas fotos.');
+  const allowed = new Set(options.map(remakeFakePath));
+  const photos = before.filter((_, i) => !removed.has(i));
+  const fotosNovas: Awaited<ReturnType<typeof stagedPhoto>>['novo'][] = [];
+  for (const [i, { uploadId, variantePath: path }] of novas.entries())
+    await problems.run(
+      async () => {
+        if (path !== null && (!parseFakePath(path) || !allowed.has(remakeFakePath(path))))
+          throw new McpError('Variação fora deste produto.');
+        const { photo, novo } = await stagedPhoto(ctx, a, uploadId, path);
+        fotosNovas.push(novo);
+        if (
+          !photos.some(
+            (p) => p.arquivoOuterRef === photo.arquivoOuterRef && p.variantePath === path,
+          )
+        )
+          photos.push(photo);
+      },
+      label + '[' + String(i) + ']: ',
+    );
+  // Without every new photo the order cannot be judged: its problem would be noise.
+  const complete = fotosNovas.length === novas.length;
+  const after = complete ? orderPhotos(photos.length, order).map((i) => photos[i]!) : photos;
+  return {
+    after,
+    preview: { before, after, removidas: [...removed].sort((x, y) => x - y), fotosNovas },
+  };
+}
 async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
   const a = organize.parse(raw);
   const product = a.owner === 'product';
@@ -376,45 +429,27 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
   const ref = ownerRef(db, a.owner, a.id);
   const current = (await tx.get(ref)).data();
   if (!current) throw new McpError(product ? PRODUTO_INEXISTENTE : 'Cadastro não encontrado.');
-  const before = z.array(fotoSchema).parse(current.fotos ?? []);
-  const removed = new Set(a.remover ?? []);
-  if (removed.size !== (a.remover?.length ?? 0) || [...removed].some((i) => i >= before.length))
-    throw new McpError('Índice de foto para remover inexistente ou repetido.');
-  if (!removed.size && !a.uploadIds.length && !a.order)
-    throw new McpError('Nenhuma alteração nas fotos.');
-  const photos = before.filter((_, i) => !removed.has(i));
-  const fotosNovas = [];
   if (a.variations && a.variations.length !== a.uploadIds.length)
     throw new McpError('Informe as variações na mesma ordem das novas fotos.');
-  for (const [i, id] of a.uploadIds.entries()) {
-    const uid = a.variations?.[i] ?? null;
-    if (
-      uid !== null &&
-      (!parseFakePath(uid) ||
-        !product ||
-        !z
-          .array(z.string())
-          .parse(current.variacoesUid ?? [])
-          .some((v) => remakeFakePath(v) === remakeFakePath(uid)))
-    )
-      throw new McpError('Variação fora deste produto.');
-    const { photo, novo } = await stagedPhoto(ctx, a, id, uid);
-    fotosNovas.push(novo);
-    if (!photos.some((p) => p.arquivoOuterRef === photo.arquivoOuterRef && p.variantePath === uid))
-      photos.push(photo);
-  }
-  const fotos = orderPhotos(photos.length, a.order).map((i) => photos[i]!);
-  return {
-    preview: {
-      nome: current.nome,
-      owner: a.owner,
-      id: a.id,
-      before,
-      after: fotos,
-      removidas: [...removed].sort((x, y) => x - y),
-      uploadIds: a.uploadIds,
-      fotosNovas,
+  const problems = new Problems();
+  const { after: fotos, preview } = await planPhotos(
+    ctx,
+    a,
+    z.array(fotoSchema).parse(current.fotos ?? []),
+    {
+      novas: a.uploadIds.map((uploadId, i) => ({
+        uploadId,
+        variantePath: a.variations?.[i] ?? null,
+      })),
+      remover: a.remover,
+      order: a.order,
     },
+    product ? z.array(z.string()).parse(current.variacoesUid ?? []) : [],
+    problems,
+  );
+  problems.done();
+  return {
+    preview: { nome: current.nome, owner: a.owner, id: a.id, ...preview, uploadIds: a.uploadIds },
     confirmations: product
       ? []
       : ['Esta tabela pode ser compartilhada. Confirmo a alteração das fotos.'],

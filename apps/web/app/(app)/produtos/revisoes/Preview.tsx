@@ -100,6 +100,12 @@ function mediaLabels(list: unknown) {
     : [];
 }
 
+/** A product's videos or attachments before and after; an emptied list shows as "—". */
+function MediaDiff({ antes, depois }: { antes: unknown; depois: unknown }) {
+  const itens = (list: unknown) => ({ itens: mediaLabels(list).join('\n') || null });
+  return <Diff before={itens(antes)} after={itens(depois)} />;
+}
+
 function populated(v: unknown) {
   return v != null && (!Array.isArray(v) || v.length > 0);
 }
@@ -277,7 +283,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
   const hasDiff = antes != null || depois != null;
   const prices = p.tool === 'propor_precos' && Array.isArray(alteracoes);
   // A new product carries its gallery in `preview.fotos`, in the same shape.
-  const newProduct = p.tool === 'propor_produto';
+  const newProduct = p.tool === 'propor_produto' || p.tool === 'propor_edicao_completa';
   const photos =
     p.tool === 'organizar_fotos'
       ? photoOrderSchema.safeParse(p.preview).data
@@ -349,7 +355,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           <Grid chart={chart} />
         </>
       ) : media ? (
-        <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
+        <MediaDiff antes={antes} depois={depois} />
       ) : hasDiff ? (
         <Diff before={antes} after={depois} />
       ) : null}
@@ -407,6 +413,11 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
 export function ProductMedia({ proposal: p }: { proposal: Proposal }) {
   const photos = photoOrderSchema.safeParse(p.preview.fotos).data;
   const ids = photos ? [] : photoIds(p);
+  // An edit compares the list before and after; a new product only has new files.
+  const edits = (['videos', 'anexos'] as const).flatMap((key) => {
+    const change = p.preview[key];
+    return object(change) ? [{ key, change }] : [];
+  });
   const lists = (
     [
       ['videos', mediaLabels(p.preview.videos)],
@@ -428,6 +439,12 @@ export function ProductMedia({ proposal: p }: { proposal: Proposal }) {
           ))}
         </SimpleGrid>
       )}
+      {edits.map(({ key, change }) => (
+        <Stack gap={4} key={key}>
+          <Text fw={600}>{fields[key]}</Text>
+          <MediaDiff antes={change.antes} depois={change.depois} />
+        </Stack>
+      ))}
     </>
   );
 }
