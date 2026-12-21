@@ -188,6 +188,27 @@ describe('createMercadoLivreApi — happy paths', () => {
     expect(picoEmVoo).toBeLessThanOrEqual(ITEMS_LEITURA_PARALELA);
   });
 
+  it('getItemsByIds starts NO new read once one has failed — a 429 must not be answered with more requests', async () => {
+    // The pool used to keep draining after the first rejection: 20 ids with
+    // the FIRST answering 429 sent all 20 requests, 16 of them after ML had
+    // already said `local_rate_limited`. Only the reads already in flight
+    // (at most ITEMS_LEITURA_PARALELA) may go out.
+    const fetchMock = vi.fn(async (u: string | URL | Request, _i?: RequestInit) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return String(u).includes('/items/MLB0?') || String(u).endsWith('/items/MLB0')
+        ? jsonResponse({ message: 'local_rate_limited', status: 429 }, 429)
+        : jsonResponse({ id: 'ok' });
+    });
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const ids = Array.from({ length: ML_MULTIGET_MAX_IDS }, (_, i) => `MLB${String(i)}`);
+
+    await expect(api.getItemsByIds(ids)).rejects.toMatchObject({ status: 429 });
+    // Let any straggling worker run to completion before counting.
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(ITEMS_LEITURA_PARALELA);
+  });
+
   it.each([
     [500, { message: 'boom' }],
     [403, { message: 'forbidden', error: 'forbidden', status: 403 }],

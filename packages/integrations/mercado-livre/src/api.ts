@@ -1212,10 +1212,20 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       };
       const out = new Array<MlItemsMultiget[number]>(ids.length);
       let proximo = 0;
+      // One failure ends the whole read, so no worker may START another request
+      // after it: the typical failure is a 429, and every read sent after ML said
+      // `local_rate_limited` only digs the hole deeper (reads already in flight
+      // finish and are discarded).
+      let falhou = false;
       const trabalhador = async () => {
-        while (proximo < ids.length) {
+        while (!falhou && proximo < ids.length) {
           const indice = proximo++;
-          out[indice] = await lerUm(ids[indice]!);
+          try {
+            out[indice] = await lerUm(ids[indice]!);
+          } catch (err) {
+            falhou = true;
+            throw err;
+          }
         }
       };
       await Promise.all(
