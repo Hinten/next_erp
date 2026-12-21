@@ -53,6 +53,16 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
     `CVVPRC` at refund time and later posted NEW `CVVML` / `CVVPRC` charges with
     no BONUS — real money kept, so they are items (`venda-nao-estornada`). A
     sale's `CXDE` was also left un-cancelled after a total return.
+    ⚠️ Open question: that claim closed with `resolution.applied_coverage: true`
+    (ML's coverage applied), so the re-charge may be ML taking its fees back from
+    sale money its coverage paid the seller rather than a loss the return caused.
+    The decision stands (it is listed), but such a kept fee's label carries
+    `NOTA_COBERTURA_ML_APLICADA`, telling the operator to check the Mercado Pago
+    statement first.
+  - **BONUS amounts are netted, not assumed.** Every real BONUS equalled its
+    CHARGE, but the builder subtracts the BONUS lines naming a CHARGE from its
+    amount and lists any positive remainder under the CHARGE's code — a partial
+    bonification never hides the kept rest.
   - **Total vs partial lives in the return.** v2 returns carry `orders[]` with
     `total_quantity` / `return_quantity` as decimal STRINGS (`"1.0"`); `subtype`
     was `return_total` or `null`; `shipments[].type` was `return` or
@@ -60,10 +70,18 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
     fees are the un-returned part's, so `venda-nao-estornada` is never added —
     only the return's own charges. A pack sibling no refunded return covers keeps
     its fees out of the audit too.
-  - **Wait for the refund.** ML posts the BONUS lines minutes after the return
-    charge. An un-cancelled sale fee while a claim is open, a return unread or
-    `retained`, or the coverage unreadable keeps the fee half `pendente` (with the
-    items known so far) — never a premature `cobradas` that would close the audit.
+  - **Wait for the return to CLOSE, not just the refund.** ML posted the BONUS
+    lines minutes after the return charge, on the claim's resolution — but the
+    sale-fee RE-CHARGE came days later, on the day the return's own `date_closed`
+    was set. So a return counts as settled only once `date_closed` is set (on top
+    of every claim closed, every return read, none `retained`). An un-cancelled
+    sale fee before that, or with the coverage unreadable, keeps the fee half
+    `pendente` (with the items known so far) — `cobradas` is final in the shared
+    fold, so a premature one would never record what posts next.
+  - **Kept sale fees alone do not settle the return's own charge.** With only
+    `venda-nao-estornada` items, a return cost ML quotes but has not billed, a
+    failed return-cost read or a Mercado Pago return hold keeps the verdict
+    `pendente` — the `CDSDB` may still post.
   - **Rate limits are common.** The v2 returns GET answered
     `429 too_many_requests_error` in half the reads of one capture, and billing
     once answered a `400 BAD_REQUEST_ERROR` whose message ends in `[429]` (an

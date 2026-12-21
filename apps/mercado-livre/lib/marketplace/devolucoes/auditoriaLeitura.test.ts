@@ -348,6 +348,7 @@ describe('criarLeitorAuditoriaMl — retries a rate-limited read', () => {
     shipments: [],
     orders: [{ order_id: Number(ORDER_A), total_quantity: 1, return_quantity: 1 }],
     last_updated: null,
+    date_closed: '2026-12-08T10:00:00.000-03:00',
   };
 
   it('a 429 on the returns GET is retried with backoff and the read then counts', async () => {

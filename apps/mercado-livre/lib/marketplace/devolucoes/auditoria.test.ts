@@ -30,6 +30,7 @@ import { parseIsoToMicros } from '@delfrance/core/datetime';
 import {
   CLASSE_LINHA_FATURAMENTO,
   FONTE_AUDITORIA_ML,
+  NOTA_COBERTURA_ML_APLICADA,
   type ClaimAuditada,
   type EntradaAuditoriaMl,
   type LeituraMl,
@@ -62,6 +63,9 @@ function pedidoDevolvido(orderId: string, total = '1.0', devolvida = total) {
   };
 }
 
+/** When the mock return's own lifecycle closed — real v2 returns carry `date_closed`. */
+const RETURN_FECHADA_EM = '2026-12-08T10:00:00.000-03:00';
+
 /** A settled, refunded, TOTAL return of `orders` — the shape of a real v2 return body. */
 function devolucaoReembolsada(
   over: Record<string, unknown> = {},
@@ -75,6 +79,7 @@ function devolucaoReembolsada(
     resource_type: 'order',
     shipments: [{ shipment_id: 5550001, status: 'delivered', type: 'return' }],
     orders,
+    date_closed: RETURN_FECHADA_EM,
     ...over,
   };
 }
@@ -86,6 +91,7 @@ function claimAuditada(
     reputacao?: LeituraMl<Record<string, unknown>>;
     devolucao?: LeituraMl<Record<string, unknown> | null>;
     custo?: LeituraMl<Record<string, unknown> | null>;
+    resolution?: Record<string, unknown> | null;
   } = {},
 ): ClaimAuditada {
   const rep = over.reputacao ?? ok({ affects_reputation: ML_AFFECTS_REPUTATION.notAffected });
@@ -98,6 +104,7 @@ function claimAuditada(
       resource: 'order',
       status: over.status ?? CLAIM_FECHADA,
       date_created: '2026-12-01T10:00:00.000-03:00',
+      resolution: over.resolution ?? null,
     }),
     reputacao: rep.ok ? ok(mlClaimAffectsReputationSchema.parse(rep.valor)) : rep,
     devolucao: dev.ok ? ok(dev.valor === null ? null : mlClaimReturnSchema.parse(dev.valor)) : dev,
@@ -684,6 +691,183 @@ describe('tarifas', () => {
       entrada({ claims: [claimAuditada({ devolucao: ok(null), custo: ok(null) })] }),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+  });
+});
+
+describe('tarifas — kept sale fees never conclude before the return itself has', () => {
+  /** The real closing shape of a claims-search `resolution` (mock values). */
+  const RESOLUCAO = {
+    reason: 'item_returned',
+    benefited: ['complainant'],
+    closed_by: 'mediator',
+    date_created: '2026-12-05T10:00:00.000-03:00',
+  };
+  const CUSTO_COTADO = ok({ amount: 23.4, currency_id: 'BRL' });
+  const RETENCAO = linha({ detail_sub_type: 'shipping_return', detail_amount: 23.4 });
+
+  it('a kept sale fee beside a return cost ML QUOTES but has not billed is pendente', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({
+        claims: [claimAuditada({ custo: CUSTO_COTADO })],
+        faturamento: faturamento(CVVML, BVVML, CXDE),
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    // What is known so far is kept.
+    expect(fontes(r.tarifas.itens)).toEqual({ CXDE: FONTE_AUDITORIA_ML.vendaNaoEstornada });
+  });
+
+  it('NEAR MISS: the same quoted cost once the CDSDB is billed is cobradas', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({
+        claims: [claimAuditada({ custo: CUSTO_COTADO })],
+        faturamento: faturamento(CVVML, BVVML, CXDE, CDSDB),
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(codigos(r.tarifas.itens)).toEqual(['CXDE', 'CDSDB']);
+  });
+
+  it('a kept sale fee beside a FAILED return-cost read is pendente', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({
+        claims: [claimAuditada({ custo: falha(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal) })],
+        faturamento: faturamento(CVVML, BVVML, CXDE),
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it('a kept sale fee beside a Mercado Pago return HOLD is pendente', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({ faturamento: faturamento(CVVML, BVVML, CXDE, RETENCAO) }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    expect(codigos(r.tarifas.itens)).toEqual(['CXDE']);
+  });
+
+  it('NEAR MISS: the same hold once the CDSDB is billed is cobradas', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({ faturamento: faturamento(CVVML, BVVML, CXDE, RETENCAO, CDSDB) }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+  });
+
+  it('NEAR MISS: a kept sale fee with no cost quoted, no hold, everything closed is cobradas', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({ faturamento: faturamento(CVVML, BVVML, CXDE) }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+  });
+
+  it('a refunded TOTAL return whose own lifecycle is still open (no date_closed) keeps the kept fees pendente', () => {
+    // ML re-charged refunded sale fees on the day the return CLOSED, days after
+    // the refund: a final verdict before that would never record them.
+    const aberta = devolucaoReembolsada({ status: 'shipped', date_closed: null });
+    const r = construirResultadoAuditoriaMl(
+      entrada({
+        claims: [claimAuditada({ devolucao: ok(aberta) })],
+        faturamento: faturamento(CVVML, BVVML, CXDE, CDSDB),
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+  });
+
+  it('NEAR MISS: the same return delivered with date_closed set is cobradas, the kept fee an item', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({ faturamento: faturamento(CVVML, BVVML, CXDE, CDSDB) }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(codigos(r.tarifas.itens)).toEqual(['CXDE', 'CDSDB']);
+  });
+
+  it('a drifted date_closed degrades to null (not closed), never a failed return read', () => {
+    expect(
+      mlClaimReturnSchema.parse(devolucaoReembolsada({ date_closed: 12345 })).date_closed,
+    ).toBe(null);
+    expect(
+      mlClaimReturnSchema.parse(devolucaoReembolsada({ date_closed: undefined })).date_closed,
+    ).toBe(null);
+    expect(mlClaimReturnSchema.parse(devolucaoReembolsada()).date_closed).toBe(RETURN_FECHADA_EM);
+  });
+
+  it('a BONUS SMALLER than its CHARGE leaves the remainder kept, under the CHARGE’s code', () => {
+    const parcial = bonus(
+      201,
+      'BVVML',
+      'Cancelamento do Custo por vender no Mercado Livre',
+      10,
+      101,
+    );
+    const r = construirResultadoAuditoriaMl(entrada({ faturamento: faturamento(CVVML, parcial) }));
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(r.tarifas.itens).toEqual([
+      {
+        codigo: 'CVVML',
+        descricao: 'Custo por vender no Mercado Livre',
+        valorCentavos: 890,
+        fonte: FONTE_AUDITORIA_ML.vendaNaoEstornada,
+      },
+    ]);
+    // The BONUS is listed with its own amount, once.
+    expect(r.tarifas.estornadas.map((e) => e.valorCentavos)).toEqual([1000]);
+  });
+
+  it('NEAR MISS: two BONUS lines that together give back the whole CHARGE leave nothing kept', () => {
+    const b1 = bonus(201, 'BVVML', 'Cancelamento do Custo por vender no Mercado Livre', 10, 101);
+    const b2 = bonus(206, 'BVVML', 'Cancelamento do Custo por vender no Mercado Livre', 8.9, 101);
+    const r = construirResultadoAuditoriaMl(entrada({ faturamento: faturamento(CVVML, b1, b2) }));
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    expect(r.tarifas.itens).toEqual([]);
+    expect(codigos(r.tarifas.estornadas)).toEqual(['BVVML', 'BVVML']);
+  });
+
+  it('a return charge bonified only in part is still the return’s, for its remainder', () => {
+    const parcial = bonus(205, 'BDSDB', 'Cancelamento da tarifa', 4.75, 105);
+    const contexto = indexarFaturamento(
+      [CDSDB, parcial].map((l) => l.charge_info as MlBillingChargeInfo),
+    );
+    expect(classificarLinhaFaturamento(CDSDB.charge_info as MlBillingChargeInfo, contexto)).toBe(
+      CLASSE_LINHA_FATURAMENTO.cobrancaDevolucao,
+    );
+    const r = construirResultadoAuditoriaMl(
+      entrada({ faturamento: faturamento(CVVML, BVVML, CDSDB, parcial) }),
+    );
+    expect(r.tarifas.itens.map((i) => [i.codigo, i.valorCentavos, i.fonte])).toEqual([
+      ['CDSDB', 500, FONTE_AUDITORIA_ML.billing],
+    ]);
+  });
+
+  it('a claim closed WITH ML coverage applied flags the kept sale fees, not the return charge', () => {
+    const r = construirResultadoAuditoriaMl(
+      entrada({
+        claims: [claimAuditada({ resolution: { ...RESOLUCAO, applied_coverage: true } })],
+        faturamento: faturamento(CVVML, BVVML, CXDE, CDSDB),
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    const porCodigo = Object.fromEntries(r.tarifas.itens.map((i) => [i.codigo, i.descricao]));
+    expect(porCodigo.CXDE).toBe(
+      `Tarifa de envio extra ou intermunicipal — ${NOTA_COBERTURA_ML_APLICADA}`,
+    );
+    expect(porCodigo.CDSDB).toBe('Tarifa de devolução');
+    // Same money either way.
+    expect(r.tarifas.itens.map((i) => i.valorCentavos)).toEqual([1230, 975]);
+  });
+
+  it('NEAR MISS: applied_coverage false or absent leaves the kept fee’s label as ML sent it', () => {
+    for (const resolution of [{ ...RESOLUCAO, applied_coverage: false }, RESOLUCAO, null]) {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ resolution })],
+          faturamento: faturamento(CVVML, BVVML, CXDE),
+        }),
+      );
+      expect(r.tarifas.itens.map((i) => i.descricao)).toEqual([
+        'Tarifa de envio extra ou intermunicipal',
+      ]);
+    }
   });
 });
 

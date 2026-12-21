@@ -1853,6 +1853,14 @@ export const mlClaimReturnSchema = z
       .transform((v) => v ?? [])
       .catch([]),
     last_updated: z.string().nullable().default(null),
+    /**
+     * When the return's own lifecycle CLOSED (ISO), `null` while it is still
+     * moving. Real MLB returns carry it; ML re-charged a refunded sale fee at this
+     * moment, days after the refund — so the devolução audit treats a return as
+     * settled only once it is set. A drifted value degrades to `null` ("not
+     * closed yet"), never a failed read.
+     */
+    date_closed: z.string().nullable().default(null).catch(null),
   })
   .passthrough();
 export type MlClaimReturn = z.infer<typeof mlClaimReturnSchema>;
