@@ -1,7 +1,7 @@
 import type { Firestore } from 'firebase/firestore';
 import { execute } from 'firebase/firestore/pipelines';
 import { buildPipeline, isPipelineSupported, type PipelineFieldFilter } from '@delfrance/data';
-import { normalizarTelefoneBusca, type Cliente } from '@delfrance/schemas';
+import { normalizarTelefoneBusca, normalizeDocumento, type Cliente } from '@delfrance/schemas';
 import { filtrosBuscaCliente } from '@/lib/clientes/busca';
 import { documentoCliente, formasDocumento } from '@/lib/clientes/documento';
 import { clienteCollection } from '@/lib/data/clienteCollection';
@@ -26,7 +26,7 @@ import { clientePhoneSearchShapes } from './clientePhoneSearch';
  * | valid CPF/CNPJ | `cpf_cnpj in [digits, punctuated]` | `cpf_cnpj` |
  * | contains `@` | `email in [typed, lowercase]` + lowercase prefix | `email` |
  * | phone-shaped, 3+ digits | `telefoneBuscaTermos` contains + `cpf_cnpj` prefix; a full phone also `telefone in` + `telefonesAdicionais` contains-any | `telefoneBuscaTermos, ultimaModificacao desc`, `cpf_cnpj`, `telefone`, `telefonesAdicionais` |
- * | anything else | `idEstrangeiro ==`; from 2 chars also `nomeBuscaFragmentos` contains + `nomeBusca` literal | `idEstrangeiro`, `nomeBuscaFragmentos, ultimaModificacao desc` |
+ * | anything else | `idEstrangeiro ==`; a partial CNPJ (`/` or letters, 1+ digit) also `cpf_cnpj` prefix; from 2 chars also `nomeBuscaFragmentos` contains + `nomeBusca` literal | `idEstrangeiro`, `cpf_cnpj`, `nomeBuscaFragmentos, ultimaModificacao desc` |
  *
  * So a name fragment no longer finds a cliente by e-mail or phone, and the
  * middle of a CPF or e-mail no longer matches. The /clientes list keeps its own
@@ -58,6 +58,23 @@ function prefixo(field: string, value: string): Passo {
     ],
     orderBy: { field, direction: 'asc' },
   };
+}
+
+/**
+ * A partial CPF/CNPJ the phone class cannot take: one with a `/`, or an
+ * alphanumeric CNPJ. Prefix ranges on the normalized form and, for legacy
+ * rows stored punctuated, on the typed form (uppercase, as CNPJ letters are
+ * stored) — the same two shapes `formasDocumento` covers for a full one.
+ */
+function prefixosDocumento(term: string): Passo[] {
+  if (!/^[\da-z./-]+$/i.test(term) || !/\d/.test(term)) return [];
+  const normalizado = normalizeDocumento(term);
+  if (normalizado.length < 3) return [];
+  const digitado = term.toUpperCase();
+  return [
+    prefixo('cpf_cnpj', normalizado),
+    ...(digitado !== normalizado ? [prefixo('cpf_cnpj', digitado)] : []),
+  ];
 }
 
 /** Pure, so the index test can derive what every class needs. */
@@ -114,6 +131,7 @@ export function planoBuscaCliente(input: string): Passo[] {
   const nome = filtrosBuscaCliente('nome', term);
   return [
     { tipo: 'valor', where: { field: 'idEstrangeiro', op: '==', value: term } },
+    ...prefixosDocumento(term),
     ...(nome.length ? [{ tipo: 'pipeline' as const, filters: nome, orderBy: POR_RECENCIA }] : []),
   ];
 }

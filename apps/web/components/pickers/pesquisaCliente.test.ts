@@ -138,6 +138,37 @@ describe('planoBuscaCliente — one indexed lookup per term class', () => {
     ]);
   });
 
+  it.each([
+    // The review's three: a typed `/`, and an alphanumeric CNPJ, both of
+    // which the phone class rejects.
+    ['12.345.678/0001', ['123456780001', '12.345.678/0001']],
+    ['12345678/0001', ['123456780001', '12345678/0001']],
+    ['abcdefgh0001', ['ABCDEFGH0001']],
+    ['12.abc.345/01', ['12ABC34501', '12.ABC.345/01']],
+  ])('answers the partial CNPJ %s by document prefix, beside the name', (term, prefixos) => {
+    const plano = planoBuscaCliente(term);
+    const documento = plano.flatMap((p) =>
+      p.tipo === 'pipeline' && p.orderBy.field === 'cpf_cnpj' ? [p.filters[0]!.value] : [],
+    );
+    expect(documento).toEqual(prefixos);
+    expect(plano[0]).toEqual({
+      tipo: 'valor',
+      where: { field: 'idEstrangeiro', op: '==', value: term },
+    });
+    expect(plano.at(-1)).toMatchObject({ filters: [{ field: 'nomeBuscaFragmentos' }, {}] });
+  });
+
+  it.each(['Maria', 'Ana-Paula', 'a/b', 'ab1 cd'])(
+    'leaves %s without a document prefix (no digit, or not document-shaped)',
+    (term) => {
+      expect(
+        planoBuscaCliente(term).some(
+          (p) => p.tipo === 'pipeline' && p.orderBy.field === 'cpf_cnpj',
+        ),
+      ).toBe(false);
+    },
+  );
+
   it.each(['', '   ', '12', '+5'])('asks nothing for %j', (term) => {
     expect(planoBuscaCliente(term)).toEqual([]);
   });
@@ -197,6 +228,8 @@ const AMOSTRAS = [
   '+55 11 99999-8888',
   '52998',
   '52998224726',
+  '12.345.678/0001',
+  'abcdefgh0001',
   'Maria',
   'EXT-1234',
   'M',
