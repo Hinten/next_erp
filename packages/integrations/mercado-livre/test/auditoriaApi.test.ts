@@ -2,9 +2,9 @@
  * The four reads behind "Auditar devolução no marketplace" (PR 2) plus the newly
  * typed claim `resolution` / `coverages`.
  *
- * ⚠️ Every body here is a MOCK written from ML's published reference — none of
- * these endpoints has a captured MLB response in the corpus yet (plan step 0).
- * The ids and amounts are invented.
+ * ⚠️ Every body here is a MOCK. The later ones mirror the SHAPES real MLB
+ * responses showed in the December 2026 read-only captures (field names, codes,
+ * labels); the ids and amounts are invented.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -88,6 +88,59 @@ describe('getClaimReturns (v2)', () => {
     expect(r?.shipments[0]?.shipment_id).toBe(5550001);
   });
 
+  it('reads orders[] with the quantities MLB sends as decimal STRINGS', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 777001,
+        status: 'delivered',
+        status_money: 'refunded',
+        subtype: null,
+        resource_type: 'order',
+        shipments: [
+          { shipment_id: 5550001, status: 'ready_to_ship', type: 'return_from_triage' },
+          { shipment_id: 5550002, status: 'delivered', type: 'return' },
+        ],
+        orders: [
+          {
+            order_id: 2000000000000101,
+            item_id: 'MLB0000000001',
+            context_type: 'order',
+            total_quantity: '2.0',
+            return_quantity: '1.0',
+            variation_id: 1,
+          },
+        ],
+        intermediate_check: false,
+      }),
+    );
+    const r = await api(fetchMock).getClaimReturns(9000001);
+    expect(r?.subtype).toBeNull();
+    expect(r?.orders[0]).toMatchObject({
+      order_id: 2000000000000101,
+      total_quantity: 2,
+      return_quantity: 1,
+    });
+  });
+
+  it('a drifted orders[] degrades to unknown (empty / null) instead of failing the return', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ id: 1, status_money: 'refunded', orders: 'x' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 2,
+          status_money: 'refunded',
+          orders: [{ order_id: 3, total_quantity: 'um', return_quantity: '1.0' }],
+        }),
+      );
+    const a = await api(fetchMock).getClaimReturns(1);
+    expect(a?.orders).toEqual([]);
+    expect(a?.status_money).toBe('refunded');
+    const b = await api(fetchMock).getClaimReturns(2);
+    // ÂNCORA: only the unreadable quantity is unknown — the rest of the entry still reads.
+    expect(b?.orders[0]).toMatchObject({ order_id: 3, total_quantity: null, return_quantity: 1 });
+  });
+
   it('maps a 404 (the claim has no return) to null', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ message: 'not found' }, 404));
     await expect(api(fetchMock).getClaimReturns(1)).resolves.toBeNull();
@@ -144,6 +197,65 @@ describe('getBillingOrderDetails', () => {
     expect(url.searchParams.get('order_ids')).toBe('2000000000000101,2000000000000102');
     expect(r).toHaveLength(1);
     expect(r[0]?.details[0]?.charge_info?.transaction_detail).toBe('Tarifa de venda');
+  });
+
+  it('reads the real MLB envelope and links a BONUS to the CHARGE it cancels', async () => {
+    const linha = (charge: Record<string, unknown>) => ({
+      charge_info: {
+        creation_date_time: '2026-11-01T10:00:00',
+        debited_from_operation: 'INAPPLICABLE',
+        legal_document_status: 'PROCESSED',
+        status: null,
+        status_description: null,
+        ...charge,
+      },
+      discount_info: { charge_amount_without_discount: 10, discount_amount: 0, rebate: 0 },
+      sales_info: [{ order_id: 2000000000000101, transaction_amount: 100 }],
+      shipping_info: { pack_id: null, receiver_shipping_cost: 0, shipping_id: 1 },
+      items_info: [{ item_id: 'MLB0000000001', item_amount: 1 }],
+      document_info: { document_id: 1 },
+      marketplace_info: { marketplace: 'CORE' },
+      currency_info: { currency_id: 'BRL' },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        offset: 0,
+        limit: 250,
+        total: 1,
+        last_id: 0,
+        errors: [],
+        results: [
+          {
+            order_id: 2000000000000101,
+            payment_info: [{ payment_id: 1, status: 'refunded', money_release_status: 'released' }],
+            sale_fee: { gross: 10, net: 10, rebate: 0, discount: 0, discount_reason: null },
+            details: [
+              linha({
+                detail_id: 7001,
+                detail_type: 'CHARGE',
+                detail_sub_type: 'CVVML',
+                transaction_detail: 'Custo por vender no Mercado Livre',
+                detail_amount: 10,
+                charge_bonified_id: null,
+                status: 'BONUS_ON_BILL',
+              }),
+              linha({
+                detail_id: 7002,
+                detail_type: 'BONUS',
+                detail_sub_type: 'BVVML',
+                transaction_detail: 'Cancelamento do Custo por vender no Mercado Livre',
+                detail_amount: 10,
+                charge_bonified_id: 7001,
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+    const r = await api(fetchMock).getBillingOrderDetails(['2000000000000101']);
+    expect(r[0]?.details.map((d) => d.charge_info?.charge_bonified_id)).toEqual([null, 7001]);
+    // Both amounts positive — the type, not the sign, carries the direction.
+    expect(r[0]?.details.map((d) => d.charge_info?.detail_amount)).toEqual([10, 10]);
   });
 
   it('accepts a bare array envelope as the same list', async () => {

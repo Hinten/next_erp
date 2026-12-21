@@ -1748,11 +1748,12 @@ export type MlClaimSearch = z.infer<typeof mlClaimSearchSchema>;
 
 /* ------------------- Devolução audit reads (auditoria) -------------------- */
 /*
- * ⚠️ None of the four shapes below has been captured from a real MLB response
- * yet (plan step 0). They follow ML's published references, stay `.passthrough()`
- * and type only the fields the audit decides on — every one nullable, so a
- * missing field reads as "unknown", which the audit maps to `desconhecido` /
- * `pendente`, never to a negative verdict.
+ * The four shapes below were first written from ML's published references and
+ * then checked against real MLB responses captured read-only (December 2026,
+ * `capturar:auditoria-devolucao` in `apps/mercado-livre`): every captured 2xx
+ * body parsed. They stay `.passthrough()` and type only the fields the audit
+ * decides on — every one nullable, so a missing field reads as "unknown", which
+ * the audit maps to `desconhecido` / `pendente`, never to a negative verdict.
  */
 
 /** Named values of {@link mlClaimAffectsReputationSchema}'s `affects_reputation`. */
@@ -1790,6 +1791,30 @@ export const ML_RETURN_STATUS_MONEY = {
   cancelled: 'cancelled',
 } as const;
 
+/**
+ * Named values of {@link mlClaimReturnSchema}'s `subtype`. Only `return_total`
+ * (and `null`) has been seen on MLB; `return_partial` is the documented sibling.
+ */
+export const ML_RETURN_SUBTYPE = {
+  returnTotal: 'return_total',
+  returnPartial: 'return_partial',
+} as const;
+
+/**
+ * One `orders[]` entry of a return (v2): which order (and how much of it) the
+ * return covers. ⚠️ MLB sends both quantities as decimal STRINGS (`"1.0"`), so
+ * they go through `wireNumber()`; an unreadable one degrades to `null` (unknown)
+ * instead of failing the whole return.
+ */
+export const mlClaimReturnOrderSchema = z
+  .object({
+    order_id: wireInt().nullable().default(null).catch(null),
+    total_quantity: wireNumber().nullable().default(null).catch(null),
+    return_quantity: wireNumber().nullable().default(null).catch(null),
+  })
+  .passthrough();
+export type MlClaimReturnOrder = z.infer<typeof mlClaimReturnOrderSchema>;
+
 /** One `shipments[]` entry of a return (v2). */
 export const mlClaimReturnShipmentSchema = z
   .object({
@@ -1817,6 +1842,16 @@ export const mlClaimReturnSchema = z
       .array(mlClaimReturnShipmentSchema)
       .nullish()
       .transform((v) => v ?? []),
+    /**
+     * The orders the return covers, with `total_quantity` / `return_quantity` —
+     * what tells a TOTAL return from a partial one. A drifted list degrades to
+     * `[]` (coverage unknown), never a failed read.
+     */
+    orders: z
+      .array(mlClaimReturnOrderSchema)
+      .nullish()
+      .transform((v) => v ?? [])
+      .catch([]),
     last_updated: z.string().nullable().default(null),
   })
   .passthrough();
@@ -1840,19 +1875,32 @@ export type MlClaimReturnCost = z.infer<typeof mlClaimReturnCostSchema>;
 export const ML_BILLING_DETAIL_TYPE = {
   /** A charge to the seller. */
   charge: 'CHARGE',
-  /** A credit — a reversed ("bonificada") charge. */
+  /** A credit — a reversed ("bonificada") charge; `charge_bonified_id` names it. */
   bonus: 'BONUS',
 } as const;
 
 /**
  * `charge_info` of one billing detail line — ML's own record of a charge (or a
  * credit) against an order. `transaction_detail` is the human label ML shows in
- * the panel ("Tarifa de venda", …) and is kept verbatim; `detail_type` /
- * `detail_sub_type` are the codes ({@link ML_BILLING_DETAIL_TYPE}).
+ * the panel and is kept verbatim; `detail_type` / `detail_sub_type` are the codes
+ * ({@link ML_BILLING_DETAIL_TYPE}).
+ *
+ * What real MLB responses showed (December 2026 captures):
+ * - `detail_amount` is POSITIVE on both a CHARGE and a BONUS — the type carries
+ *   the direction;
+ * - sub-types are short codes with a Portuguese label, e.g. CHARGE `CVVML`
+ *   "Custo por vender no Mercado Livre", `CVVPRC`, `CVVFN`, `CXDE`, `CDSDB`
+ *   "Tarifa de devolução"; BONUS `BVVML` "Cancelamento do Custo por vender…",
+ *   `BVVPRC`, `BVVFN`, `BXDE`;
+ * - a BONUS carries `charge_bonified_id` = the `detail_id` of the CHARGE it
+ *   cancels (`null` on a CHARGE). That link — not the label — is what says a
+ *   charge was given back.
  */
 export const mlBillingChargeInfoSchema = z
   .object({
     detail_id: wireInt().nullable().default(null),
+    /** On a BONUS: the `detail_id` of the CHARGE it cancels. `null` on a CHARGE. */
+    charge_bonified_id: wireInt().nullable().default(null).catch(null),
     transaction_detail: z.string().nullable().default(null),
     detail_amount: wireNumber().nullable().default(null),
     detail_type: z.string().nullable().default(null),
@@ -1863,7 +1911,12 @@ export const mlBillingChargeInfoSchema = z
   .passthrough();
 export type MlBillingChargeInfo = z.infer<typeof mlBillingChargeInfoSchema>;
 
-/** One `details[]` entry: the charge plus its context blocks (untyped). */
+/**
+ * One `details[]` entry: the charge plus its context blocks — `discount_info`,
+ * `sales_info`, `shipping_info`, `items_info`, `document_info`,
+ * `marketplace_info`, `currency_info` — all left untyped (passthrough): the
+ * audit reads only `charge_info`.
+ */
 export const mlBillingDetailSchema = z
   .object({
     charge_info: mlBillingChargeInfoSchema.nullable().default(null),
@@ -1891,10 +1944,16 @@ export const ML_BILLING_ORDER_DETAILS_MAX_IDS = 60;
  * actually BILLED (or credited back) per order. Needs the **"Faturamento"**
  * functional permission on the ML application; without it ML refuses 401/403.
  *
- * ⚠️ The envelope is unconfirmed: the reference shows `{ results: [...] }`, but a
- * bare array is accepted too, so either reads as the same list. Anything else is
- * a validation error, never an empty list — an empty list would read as "nothing
- * was billed".
+ * The real MLB envelope is `{ offset, limit, total, last_id, results, errors }`,
+ * each result `{ order_id, payment_info, sale_fee, details }` — only `results`
+ * (and per result `order_id` + `details`) is typed; the rest passes through. A
+ * bare array is accepted too, as the same list. Anything else is a validation
+ * error, never an empty list — an empty list would read as "nothing was billed".
+ *
+ * ⚠️ Under load the endpoint wraps an upstream rate limit in a **400**:
+ * `{"status":400,"type":"BAD_REQUEST_ERROR","message":"Error getting data from
+ * [REPORTING_CORE_API][ML_DETAILS_BY_ORDER][429]"}` — a transient, not a bad
+ * request; the caller decides whether to retry.
  */
 export const mlBillingOrderDetailsSchema = z.preprocess(
   (raw) => (Array.isArray(raw) ? { results: raw } : raw),

@@ -27,16 +27,40 @@
  *   one may still be opened) — never `naoAfetada`.
  *
  * ### Tarifas (billing is the authority on what was charged)
+ * The question is the operator's: "what did Mercado Livre charge me on this
+ * returned sale, and what did it give back?". So `itens` holds (a) the charges
+ * the RETURN caused (`fonte: 'billing'`) AND (b) the fees of the SALE that ML did
+ * not give back after the return (`fonte: 'venda-nao-estornada'`,
+ * {@link FONTE_AUDITORIA_ML}); `estornadas` holds what ML gave back.
+ *
+ * Lines are classified STRUCTURALLY, as real MLB billing showed them: a `BONUS`
+ * line is a credit whose `charge_bonified_id` names the `detail_id` of the CHARGE
+ * it cancels; both carry a POSITIVE `detail_amount`.
+ * - every BONUS ⇒ `estornadas` (whatever it cancels, and even when that CHARGE is
+ *   not in the list — it is listed once, never netted against anything);
+ * - a CHARGE some BONUS cancels ⇒ given back, never an item;
+ * - an un-cancelled return charge (`CDSDB` "Tarifa de devolução", or a
+ *   return-related label) ⇒ (a);
+ * - any other un-cancelled CHARGE — the sale's `CVVML`/`CVVPRC`/`CVVFN`/`CXDE`,
+ *   including a fee ML cancelled and then CHARGED AGAIN later (a new line, no
+ *   BONUS) ⇒ (b), but only for an order a REFUNDED return covers in FULL, once
+ *   every claim is closed and every return read. On a PARTIAL return
+ *   (`return_quantity` < `total_quantity`, or `subtype: return_partial`) the
+ *   kept fees are the un-returned part's, so (b) is never added — only (a).
+ *
+ * Verdict:
  * - billing unreadable ⇒ `desconhecido` (`sem-permissao-faturamento` on 401/403,
  *   `erro-do-canal` otherwise);
- * - a return charge among the lines ⇒ `cobradas`, with the lines as `itens`;
+ * - an un-cancelled sale fee while the return has not settled (or its coverage
+ *   cannot be read) ⇒ `pendente`, with what is known so far: ML normally
+ *   cancels the sale fees at refund time, so concluding now would freeze a list
+ *   that is about to change;
+ * - otherwise any item ⇒ `cobradas`;
  * - otherwise `pendente` while anything may still bill: an open claim, a return
  *   whose money is `retained`, a return-cost ML quotes but has not billed, a
  *   return or return-cost we could not read, a Mercado Pago return HOLD still
  *   on the orders, no claim, or NO billing line yet for the orders;
- * - otherwise `nenhuma`;
- * - credits for the sale fee or a return charge are listed in `estornadas`
- *   whatever the verdict.
+ * - otherwise `nenhuma`.
  *
  * ⚠️ Mercado PAGO `shipping_return` / `reserve_for_bpp_shipping_return` are HOLDS
  * on the seller's balance, not charges — a line carrying either token is never a
@@ -44,8 +68,9 @@
  * shipping money is still undecided, so a hold with no return charge is
  * `pendente`, never `nenhuma`.
  *
- * ⚠️ None of the provider shapes behind this has been captured from a real MLB
- * response (plan step 0); every fixture in the tests is a mock.
+ * The provider shapes were checked against real MLB responses captured read-only
+ * (December 2026); the tests use MOCK fixtures shaped like them, never the
+ * captures.
  */
 import { parseIsoToMicros } from '@delfrance/core/datetime';
 import { centavosDeReais } from '@delfrance/core/money';
@@ -53,6 +78,7 @@ import {
   ML_AFFECTS_REPUTATION,
   ML_BILLING_DETAIL_TYPE,
   ML_RETURN_STATUS_MONEY,
+  ML_RETURN_SUBTYPE,
   type MlBillingChargeInfo,
   type MlBillingOrderDetail,
   type MlClaim,
@@ -259,17 +285,36 @@ export function construirReputacao(entrada: EntradaAuditoriaMl): ReputacaoAudito
 /*   Tarifas — classifying one billing line                                   */
 /* -------------------------------------------------------------------------- */
 
+/** Which call answered an audit amount — the `fonte` of a {@link ValorAuditoriaDevolucao}. */
+export const FONTE_AUDITORIA_ML = {
+  /** A billing line the RETURN caused (a return fee, return shipping), or a credit. */
+  billing: 'billing',
+  /**
+   * A fee of the SALE that Mercado Livre did not give back after a total, refunded
+   * return — no BONUS cancels it. Money the return left the seller paying.
+   */
+  vendaNaoEstornada: 'venda-nao-estornada',
+} as const;
+
 /** What one billing line means for the audit. */
 export const CLASSE_LINHA_FATURAMENTO = {
   /** A charge the return caused (return shipping, a return fee). Counted in `itens`. */
   cobrancaDevolucao: 'cobrancaDevolucao',
-  /** A credit giving back the SALE fee. Listed in `estornadas`. */
+  /**
+   * A CHARGE of the sale (selling fee, payment fee, instalment fee, shipping
+   * surcharge …) that no BONUS cancels. Counted in `itens` only when the return
+   * is total, refunded and settled — see {@link construirTarifas}.
+   */
+  tarifaVendaNaoEstornada: 'tarifaVendaNaoEstornada',
+  /** A charge some BONUS cancels (its `charge_bonified_id`) — given back, never an item. */
+  cobrancaEstornada: 'cobrancaEstornada',
+  /** A BONUS giving back a fee of the SALE. Listed in `estornadas`. */
   estornoTarifaVenda: 'estornoTarifaVenda',
-  /** A credit reversing a return charge. Listed in `estornadas`. */
+  /** A BONUS reversing a return charge. Listed in `estornadas`. */
   estornoDevolucao: 'estornoDevolucao',
   /** A Mercado Pago HOLD token — never a fee, but it keeps the verdict `pendente`. */
   retencaoMercadoPago: 'retencaoMercadoPago',
-  /** Anything else on the order (the sale fee itself, shipping at sale time …). Ignored. */
+  /** A line of a type we do not know that is not return-related. Ignored. */
   naoRelacionada: 'naoRelacionada',
 } as const;
 export type ClasseLinhaFaturamento =
@@ -286,8 +331,15 @@ export const RETENCOES_MERCADO_PAGO: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Billing `detail_sub_type` codes that ARE a return charge — seen on real MLB
+ * billing: `CDSDB` "Tarifa de devolução". The primary signal; the label match
+ * below is the secondary one, for a code not seen yet.
+ */
+export const SUBTIPOS_COBRANCA_DEVOLUCAO: ReadonlySet<string> = new Set(['CDSDB']);
+
+/**
  * Lower-case and drop the accents, so "Devolução" and "DEVOLUCAO" read alike.
- * A CLASSIFICATION fold for the regexes below, never an equality between two
+ * A CLASSIFICATION fold for the regex below, never an equality between two
  * values.
  */
 function dobrar(texto: string): string {
@@ -295,35 +347,71 @@ function dobrar(texto: string): string {
 }
 
 /**
- * "Clearly return-related": ML's billing has no published sub-type list for
- * returns on MLB (plan step 0 — uncaptured), so the documented `detail_type`
- * (CHARGE / BONUS) decides the DIRECTION and the label or code decides the
- * SUBJECT. Deliberately narrow: `devolu…` / `devolv…` / `return…` and nothing
- * else — a broader net ("envio", "frete") would count the sale's own shipping fee
- * as a return charge.
+ * "Clearly return-related" by label or code — the SECONDARY signal behind
+ * {@link SUBTIPOS_COBRANCA_DEVOLUCAO}. Deliberately narrow: `devolu…` / `devolv…`
+ * / `return…` and nothing else — a broader net ("envio", "frete") would count the
+ * sale's own shipping surcharge (`CXDE` "Tarifa de envio extra …") as a return
+ * charge.
  */
 const RELACIONADA_A_DEVOLUCAO = /devolu|devolv|return/;
-/** The sale fee itself ("Tarifa de venda", "sale fee", "comissão"). */
-const TARIFA_DE_VENDA = /tarifa de venda|sale[ _]fee|comissao/;
 
-function textosDaLinha(info: MlBillingChargeInfo): string {
-  return dobrar(
+function relacionadaADevolucao(info: MlBillingChargeInfo): boolean {
+  const subtipo = info.detail_sub_type?.trim().toUpperCase() ?? null;
+  if (subtipo !== null && SUBTIPOS_COBRANCA_DEVOLUCAO.has(subtipo)) return true;
+  const texto = dobrar(
     [info.transaction_detail, info.detail_sub_type].filter((t) => t !== null).join(' | '),
   );
+  return RELACIONADA_A_DEVOLUCAO.test(texto);
 }
 
 /**
- * Classify ONE billing line. Exported for the near-miss tests: a return charge
- * and an unrelated charge on the same order must come out different.
- *
- * - a Mercado Pago hold token in either code ⇒ `retencaoMercadoPago`;
- * - `CHARGE` + return-related ⇒ `cobrancaDevolucao`;
- * - `BONUS` + return-related ⇒ `estornoDevolucao`; `BONUS` + sale fee ⇒
- *   `estornoTarifaVenda`;
- * - an UNKNOWN type is kept only when clearly return-related, as a charge
- *   (`cobrancaDevolucao`) — anything else is `naoRelacionada` and ignored.
+ * The cross-line facts one line's class depends on: which CHARGEs some BONUS
+ * cancels, and each line by `detail_id` (to tell what a BONUS cancelled).
  */
-export function classificarLinhaFaturamento(info: MlBillingChargeInfo): ClasseLinhaFaturamento {
+export interface ContextoFaturamento {
+  readonly porId: ReadonlyMap<number, MlBillingChargeInfo>;
+  /** `detail_id`s named by some BONUS's `charge_bonified_id`. */
+  readonly canceladas: ReadonlySet<number>;
+}
+
+const SEM_CONTEXTO: ContextoFaturamento = { porId: new Map(), canceladas: new Set() };
+
+function tipoDaLinha(info: MlBillingChargeInfo): string | null {
+  return info.detail_type?.trim().toUpperCase() ?? null;
+}
+
+/** Index the lines of the audited orders — `detail_id`s are unique across orders. */
+export function indexarFaturamento(infos: Iterable<MlBillingChargeInfo>): ContextoFaturamento {
+  const porId = new Map<number, MlBillingChargeInfo>();
+  const canceladas = new Set<number>();
+  for (const info of infos) {
+    if (info.detail_id !== null) porId.set(info.detail_id, info);
+    if (tipoDaLinha(info) === ML_BILLING_DETAIL_TYPE.bonus && info.charge_bonified_id !== null) {
+      canceladas.add(info.charge_bonified_id);
+    }
+  }
+  return { porId, canceladas };
+}
+
+/**
+ * Classify ONE billing line, STRUCTURALLY. Exported for the near-miss tests.
+ *
+ * - a Mercado Pago hold token in any code ⇒ `retencaoMercadoPago`;
+ * - a `BONUS` is always money given back: `estornoDevolucao` when it (or the
+ *   charge its `charge_bonified_id` names) is return-related, else
+ *   `estornoTarifaVenda`;
+ * - a `CHARGE` some BONUS cancels ⇒ `cobrancaEstornada` (never an item);
+ * - an un-cancelled return-related charge ⇒ `cobrancaDevolucao`;
+ * - any other un-cancelled `CHARGE` ⇒ `tarifaVendaNaoEstornada`;
+ * - an UNKNOWN type is kept only when clearly return-related, as a charge —
+ *   anything else is `naoRelacionada` and ignored.
+ *
+ * Without a `contexto` (one line alone) nothing is known to be cancelled.
+ */
+export function classificarLinhaFaturamento(
+  info: MlBillingChargeInfo,
+  contexto: ContextoFaturamento = SEM_CONTEXTO,
+): ClasseLinhaFaturamento {
   const codigos = [info.detail_sub_type, info.detail_type, info.transaction_detail]
     .filter((c): c is string => c !== null)
     .map((c) => c.trim().toLowerCase());
@@ -331,34 +419,127 @@ export function classificarLinhaFaturamento(info: MlBillingChargeInfo): ClasseLi
     return CLASSE_LINHA_FATURAMENTO.retencaoMercadoPago;
   }
 
-  const texto = textosDaLinha(info);
-  const devolucao = RELACIONADA_A_DEVOLUCAO.test(texto);
-  const tipo = info.detail_type?.trim().toUpperCase() ?? null;
+  const tipo = tipoDaLinha(info);
+  const devolucao = relacionadaADevolucao(info);
 
   if (tipo === ML_BILLING_DETAIL_TYPE.bonus) {
-    if (devolucao) return CLASSE_LINHA_FATURAMENTO.estornoDevolucao;
-    if (TARIFA_DE_VENDA.test(texto)) return CLASSE_LINHA_FATURAMENTO.estornoTarifaVenda;
-    return CLASSE_LINHA_FATURAMENTO.naoRelacionada;
+    const cancelada =
+      info.charge_bonified_id === null ? undefined : contexto.porId.get(info.charge_bonified_id);
+    const cancelaDevolucao =
+      devolucao || (cancelada !== undefined && relacionadaADevolucao(cancelada));
+    return cancelaDevolucao
+      ? CLASSE_LINHA_FATURAMENTO.estornoDevolucao
+      : CLASSE_LINHA_FATURAMENTO.estornoTarifaVenda;
   }
-  // CHARGE, or a type we do not know: only a clearly return-related line counts.
+
+  const contaria = tipo === ML_BILLING_DETAIL_TYPE.charge || devolucao;
+  if (!contaria) return CLASSE_LINHA_FATURAMENTO.naoRelacionada;
+  if (info.detail_id !== null && contexto.canceladas.has(info.detail_id)) {
+    return CLASSE_LINHA_FATURAMENTO.cobrancaEstornada;
+  }
   return devolucao
     ? CLASSE_LINHA_FATURAMENTO.cobrancaDevolucao
-    : CLASSE_LINHA_FATURAMENTO.naoRelacionada;
+    : CLASSE_LINHA_FATURAMENTO.tarifaVendaNaoEstornada;
 }
 
 /** A billing line as an audit item: the provider's own code and label, the amount in centavos. */
-function valorDaLinha(info: MlBillingChargeInfo): ValorAuditoriaDevolucao {
+function valorDaLinha(info: MlBillingChargeInfo, fonte: string): ValorAuditoriaDevolucao {
   const codigo = info.detail_sub_type ?? info.detail_type ?? 'billing';
   return {
     codigo: cortar(codigo, MAX_CODIGO) || 'billing',
     descricao:
       info.transaction_detail === null ? null : cortar(info.transaction_detail, MAX_DESCRICAO),
-    // ML signs some credits negative; the item carries the magnitude and the
-    // list it sits in carries the direction. An unreadable amount stays a line
-    // (0) — dropping it could turn a real charge into "nenhuma".
+    // MLB sends both CHARGE and BONUS amounts positive; the item carries the
+    // magnitude either way and the list it sits in carries the direction. An
+    // unreadable amount stays a line (0) — dropping it could turn a real charge
+    // into "nenhuma".
     valorCentavos: info.detail_amount === null ? 0 : Math.abs(centavosDeReais(info.detail_amount)),
-    fonte: 'billing',
+    fonte,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*   Tarifas — which orders the return covers                                 */
+/* -------------------------------------------------------------------------- */
+
+const STATUS_MONEY_CONHECIDOS: ReadonlySet<string> = new Set(Object.values(ML_RETURN_STATUS_MONEY));
+
+/**
+ * How the returns cover the origin's orders — what decides whether a sale fee
+ * Mercado Livre did not give back belongs to the return.
+ */
+export interface CoberturaDevolucao {
+  /** Orders a REFUNDED return covers in full (`return_quantity` ≥ `total_quantity`). */
+  readonly totais: ReadonlySet<string>;
+  /** Some return covers only PART of an order — un-refunded sale fees cannot be attributed. */
+  readonly parcial: boolean;
+  /** Some return's coverage could not be read (no `orders`, a missing quantity, an unknown `status_money`). */
+  readonly incerta: boolean;
+  /** The claim set is complete, every claim closed, every return read and none still `retained`. */
+  readonly assentada: boolean;
+}
+
+export function coberturaDevolucao(entrada: EntradaAuditoriaMl): CoberturaDevolucao {
+  const totais = new Set<string>();
+  let parcial = false;
+  let incerta = false;
+  let assentada = entrada.claimsCompletas.ok && entrada.claims.length > 0;
+  for (const c of entrada.claims) {
+    if (claimAberta(c.claim)) assentada = false;
+    if (!c.devolucao.ok) {
+      assentada = false;
+      continue;
+    }
+    const devolucao = c.devolucao.valor;
+    // A claim with no return (404): it covers no order.
+    if (devolucao === null) continue;
+    if (devolucao.subtype === ML_RETURN_SUBTYPE.returnPartial) parcial = true;
+    const dinheiro = devolucao.status_money;
+    if (dinheiro === ML_RETURN_STATUS_MONEY.retained) {
+      assentada = false;
+      continue;
+    }
+    if (dinheiro !== ML_RETURN_STATUS_MONEY.refunded) {
+      // `available` / `cancelled`: the buyer was not refunded, so the sale stands
+      // and its fees are the sale's. Anything else we cannot read.
+      if (dinheiro === null || !STATUS_MONEY_CONHECIDOS.has(dinheiro)) incerta = true;
+      continue;
+    }
+    if (devolucao.orders.length === 0) incerta = true;
+    for (const o of devolucao.orders) {
+      if (o.order_id === null || o.total_quantity === null || o.return_quantity === null) {
+        incerta = true;
+      } else if (o.return_quantity < o.total_quantity) {
+        parcial = true;
+      } else {
+        totais.add(String(o.order_id));
+      }
+    }
+  }
+  return { totais, parcial, incerta, assentada };
+}
+
+/** What happens to one un-cancelled sale fee: an item, a reason to wait, or nothing. */
+const DESTINO_TARIFA_VENDA = {
+  item: 'item',
+  aguardar: 'aguardar',
+  ignorar: 'ignorar',
+} as const;
+type DestinoTarifaVenda = (typeof DESTINO_TARIFA_VENDA)[keyof typeof DESTINO_TARIFA_VENDA];
+
+function destinoTarifaVenda(
+  cobertura: CoberturaDevolucao,
+  orderId: string | null,
+): DestinoTarifaVenda {
+  // A partial return: ML keeps the fees of what was not returned — they are the
+  // sale's, not the return's. Only the return's own charges count then.
+  if (cobertura.parcial) return DESTINO_TARIFA_VENDA.ignorar;
+  // Not settled: ML usually cancels the sale fees at refund time — wait for it.
+  if (!cobertura.assentada) return DESTINO_TARIFA_VENDA.aguardar;
+  if (orderId !== null && cobertura.totais.has(orderId)) return DESTINO_TARIFA_VENDA.item;
+  if (cobertura.incerta || orderId === null) return DESTINO_TARIFA_VENDA.aguardar;
+  // An order no refunded return covers (a pack sibling that was not returned).
+  return DESTINO_TARIFA_VENDA.ignorar;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -395,28 +576,47 @@ export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaD
   if (!entrada.faturamento.ok) return semFaturamento(entrada.faturamento.motivo);
 
   const pedidos = new Set(entrada.orderIds);
+  // The request named our orders; a row for another one is not ours to count.
+  const nossas = entrada.faturamento.valor.filter(
+    (p) => p.order_id === null || pedidos.has(String(p.order_id)),
+  );
+  const contexto = indexarFaturamento(
+    nossas.flatMap((p) =>
+      p.details.map((d) => d.charge_info).filter((i): i is MlBillingChargeInfo => i !== null),
+    ),
+  );
+  const cobertura = coberturaDevolucao(entrada);
+  const unicoPedido = entrada.orderIds.length === 1 ? (entrada.orderIds[0] ?? null) : null;
+
   const itens: ValorAuditoriaDevolucao[] = [];
   const estornadas: ValorAuditoriaDevolucao[] = [];
   let linhas = 0;
   let retencoes = 0;
+  let aguardandoEstorno = false;
 
-  for (const pedido of entrada.faturamento.valor) {
-    // The request named our orders; a row for another one is not ours to count.
-    if (pedido.order_id !== null && !pedidos.has(String(pedido.order_id))) continue;
+  for (const pedido of nossas) {
+    const orderId = pedido.order_id === null ? unicoPedido : String(pedido.order_id);
     for (const detalhe of pedido.details) {
       const info = detalhe.charge_info;
       if (info === null) continue;
       linhas += 1;
-      const classe = classificarLinhaFaturamento(info);
+      const classe = classificarLinhaFaturamento(info, contexto);
       if (classe === CLASSE_LINHA_FATURAMENTO.cobrancaDevolucao) {
-        itens.push(valorDaLinha(info));
+        itens.push(valorDaLinha(info, FONTE_AUDITORIA_ML.billing));
+      } else if (classe === CLASSE_LINHA_FATURAMENTO.tarifaVendaNaoEstornada) {
+        const destino = destinoTarifaVenda(cobertura, orderId);
+        if (destino === DESTINO_TARIFA_VENDA.item) {
+          itens.push(valorDaLinha(info, FONTE_AUDITORIA_ML.vendaNaoEstornada));
+        } else if (destino === DESTINO_TARIFA_VENDA.aguardar) {
+          aguardandoEstorno = true;
+        }
       } else if (classe === CLASSE_LINHA_FATURAMENTO.retencaoMercadoPago) {
         retencoes += 1;
       } else if (
         classe === CLASSE_LINHA_FATURAMENTO.estornoTarifaVenda ||
         classe === CLASSE_LINHA_FATURAMENTO.estornoDevolucao
       ) {
-        estornadas.push(valorDaLinha(info));
+        estornadas.push(valorDaLinha(info, FONTE_AUDITORIA_ML.billing));
       }
     }
   }
@@ -427,6 +627,11 @@ export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaD
     estornadas: estornadas.slice(0, MAX_ITENS),
     motivo: null,
   };
+  // A sale fee still un-cancelled while the return has not settled (or its
+  // coverage is unreadable) may yet be given back — or kept. Concluding now
+  // would freeze an incomplete list, so the audit stays `pendente` (with what
+  // is known so far) and the sweep looks again.
+  if (aguardandoEstorno) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente };
   if (itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };
   // No line at all for these orders yet: the billing has not posted — not "none".
   // A Mercado Pago hold for return shipping is money still undecided: it is not

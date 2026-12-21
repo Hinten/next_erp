@@ -1,15 +1,17 @@
 /**
  * The Mercado Livre devolução verdict builder — one mock fixture per verdict.
  *
- * ⚠️ MOCK ONLY: every id, amount and label below is invented from ML's published
- * reference (no MLB capture exists yet for these endpoints — plan step 0). No
- * real store data.
+ * ⚠️ MOCK ONLY: every id, amount and order number below is invented. The SHAPES,
+ * field names, sub-type codes (`CVVML`, `BVVML`, `CDSDB` …) and labels mirror what
+ * real MLB responses showed in the December 2026 read-only captures — no real
+ * store data.
  */
 import { describe, expect, it } from 'vitest';
 import {
   ML_AFFECTS_REPUTATION,
   ML_BILLING_DETAIL_TYPE,
   ML_RETURN_STATUS_MONEY,
+  ML_RETURN_SUBTYPE,
   mlBillingOrderDetailSchema,
   mlClaimAffectsReputationSchema,
   mlClaimReturnCostSchema,
@@ -27,11 +29,13 @@ import { parseIsoToMicros } from '@delfrance/core/datetime';
 
 import {
   CLASSE_LINHA_FATURAMENTO,
+  FONTE_AUDITORIA_ML,
   type ClaimAuditada,
   type EntradaAuditoriaMl,
   type LeituraMl,
   classificarLinhaFaturamento,
   construirResultadoAuditoriaMl,
+  indexarFaturamento,
 } from './auditoria';
 
 const ORDER = '2000000000000101';
@@ -46,6 +50,35 @@ function falha(motivo: string): { ok: false; motivo: string } {
   return { ok: false, motivo };
 }
 
+/** One `orders[]` entry of a v2 return — quantities as the decimal STRINGS MLB sends. */
+function pedidoDevolvido(orderId: string, total = '1.0', devolvida = total) {
+  return {
+    order_id: Number(orderId),
+    item_id: 'MLB0000000001',
+    context_type: 'order',
+    total_quantity: total,
+    return_quantity: devolvida,
+    variation_id: 1,
+  };
+}
+
+/** A settled, refunded, TOTAL return of `orders` — the shape of a real v2 return body. */
+function devolucaoReembolsada(
+  over: Record<string, unknown> = {},
+  orders: Record<string, unknown>[] = [pedidoDevolvido(ORDER)],
+): Record<string, unknown> {
+  return {
+    id: 777001,
+    status: 'delivered',
+    status_money: ML_RETURN_STATUS_MONEY.refunded,
+    subtype: ML_RETURN_SUBTYPE.returnTotal,
+    resource_type: 'order',
+    shipments: [{ shipment_id: 5550001, status: 'delivered', type: 'return' }],
+    orders,
+    ...over,
+  };
+}
+
 function claimAuditada(
   over: {
     id?: number;
@@ -56,7 +89,7 @@ function claimAuditada(
   } = {},
 ): ClaimAuditada {
   const rep = over.reputacao ?? ok({ affects_reputation: ML_AFFECTS_REPUTATION.notAffected });
-  const dev = over.devolucao ?? ok({ id: 777001, status_money: ML_RETURN_STATUS_MONEY.refunded });
+  const dev = over.devolucao ?? ok(devolucaoReembolsada());
   const custo = over.custo ?? ok(null);
   return {
     claim: mlClaimSchema.parse({
@@ -75,28 +108,51 @@ function claimAuditada(
 }
 
 function linha(info: Partial<MlBillingChargeInfo>): Record<string, unknown> {
-  return { charge_info: { detail_type: ML_BILLING_DETAIL_TYPE.charge, ...info } };
+  return {
+    charge_info: { detail_type: ML_BILLING_DETAIL_TYPE.charge, charge_bonified_id: null, ...info },
+    // The untyped context blocks a real line carries — passthrough.
+    discount_info: { charge_amount_without_discount: 0, discount_amount: 0 },
+    marketplace_info: { marketplace: 'CORE' },
+    currency_info: { currency_id: 'BRL' },
+  };
 }
 
-const TARIFA_DE_VENDA = linha({
-  detail_id: 1,
-  transaction_detail: 'Tarifa de venda',
-  detail_sub_type: 'CV',
-  detail_amount: 18.9,
-});
-const CUSTO_DEVOLUCAO = linha({
-  detail_id: 2,
-  transaction_detail: 'Custo de envio da devolução',
-  detail_sub_type: 'CXD',
-  detail_amount: 23.45,
-});
-const ESTORNO_TARIFA = linha({
-  detail_id: 3,
-  detail_type: ML_BILLING_DETAIL_TYPE.bonus,
-  transaction_detail: 'Bonificação de tarifa de venda',
-  detail_sub_type: 'BV',
-  detail_amount: -18.9,
-});
+/** A CHARGE line as MLB sends it: a sub-type code, its label, a POSITIVE amount. */
+function cobranca(id: number, sub: string, rotulo: string, valor: number) {
+  return linha({
+    detail_id: id,
+    detail_sub_type: sub,
+    transaction_detail: rotulo,
+    detail_amount: valor,
+  });
+}
+/** A BONUS line: positive amount too; `charge_bonified_id` names the CHARGE it cancels. */
+function bonus(id: number, sub: string, rotulo: string, valor: number, cancela: number | null) {
+  return linha({
+    detail_id: id,
+    detail_type: ML_BILLING_DETAIL_TYPE.bonus,
+    detail_sub_type: sub,
+    transaction_detail: rotulo,
+    detail_amount: valor,
+    charge_bonified_id: cancela,
+  });
+}
+
+const CVVML = cobranca(101, 'CVVML', 'Custo por vender no Mercado Livre', 18.9);
+const BVVML = bonus(201, 'BVVML', 'Cancelamento do Custo por vender no Mercado Livre', 18.9, 101);
+const CVVPRC = cobranca(102, 'CVVPRC', 'Custo por cobrar no Mercado Pago', 2.1);
+const BVVPRC = bonus(202, 'BVVPRC', 'Cancelamento do Custo por cobrar no Mercado Pago', 2.1, 102);
+const CVVFN = cobranca(103, 'CVVFN', 'Taxa de parcelamento', 4.4);
+const BVVFN = bonus(203, 'BVVFN', 'Cancelamento da taxa de parcelamento', 4.4, 103);
+const CXDE = cobranca(104, 'CXDE', 'Tarifa de envio extra ou intermunicipal', 12.3);
+const BXDE = bonus(
+  204,
+  'BXDE',
+  'Cancelamento da tarifa de envio extra ou intermunicipal',
+  12.3,
+  104,
+);
+const CDSDB = cobranca(105, 'CDSDB', 'Tarifa de devolução', 9.75);
 
 function faturamento(...linhas: Record<string, unknown>[]): LeituraMl<MlBillingOrderDetail[]> {
   return ok([mlBillingOrderDetailSchema.parse({ order_id: ORDER, details: linhas })]);
@@ -107,10 +163,15 @@ function entrada(over: Partial<EntradaAuditoriaMl> = {}): EntradaAuditoriaMl {
     orderIds: [ORDER],
     claims: [claimAuditada()],
     claimsCompletas: ok(true as const),
-    faturamento: faturamento(TARIFA_DE_VENDA),
+    // The sale fee charged, then given back by its BONUS — nothing kept.
+    faturamento: faturamento(CVVML, BVVML),
     ...over,
   };
 }
+
+const codigos = (valores: readonly { codigo: string }[]) => valores.map((v) => v.codigo);
+const fontes = (valores: readonly { codigo: string; fonte: string }[]) =>
+  Object.fromEntries(valores.map((v) => [v.codigo, v.fonte]));
 
 describe('reputação', () => {
   it('afetada — ML answers `affected` (even on an open claim, and beside a not-affected one)', () => {
@@ -213,52 +274,310 @@ describe('reputação', () => {
     expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido);
   });
 });
-
 describe('tarifas', () => {
-  it("cobradas — a return charge is an item, in centavos, with ML's raw label", () => {
+  it("cobradas — a return charge is an item, in centavos, with ML's raw code and label", () => {
     const r = construirResultadoAuditoriaMl(
-      entrada({ faturamento: faturamento(TARIFA_DE_VENDA, CUSTO_DEVOLUCAO) }),
+      entrada({ faturamento: faturamento(CVVML, BVVML, CDSDB) }),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
     expect(r.tarifas.itens).toEqual([
       {
-        codigo: 'CXD',
-        descricao: 'Custo de envio da devolução',
-        valorCentavos: 2345,
-        fonte: 'billing',
+        codigo: 'CDSDB',
+        descricao: 'Tarifa de devolução',
+        valorCentavos: 975,
+        fonte: FONTE_AUDITORIA_ML.billing,
       },
     ]);
-    expect(r.tarifas.estornadas).toEqual([]);
+    expect(r.tarifas.estornadas).toEqual([
+      {
+        codigo: 'BVVML',
+        descricao: 'Cancelamento do Custo por vender no Mercado Livre',
+        valorCentavos: 1890,
+        fonte: FONTE_AUDITORIA_ML.billing,
+      },
+    ]);
   });
 
-  it('nenhuma — billing posted, every claim closed, money released, no return charge', () => {
+  it('nenhuma — billing posted, every claim closed, every sale fee given back, no return charge', () => {
     const r = construirResultadoAuditoriaMl(entrada());
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
     expect(r.tarifas.itens).toEqual([]);
   });
 
-  it('estornadas — a credited sale fee is listed, and alone is not a charge', () => {
-    const r = construirResultadoAuditoriaMl(
-      entrada({ faturamento: faturamento(TARIFA_DE_VENDA, ESTORNO_TARIFA) }),
-    );
-    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
-    expect(r.tarifas.estornadas).toEqual([
-      {
-        codigo: 'BV',
-        descricao: 'Bonificação de tarifa de venda',
-        valorCentavos: 1890,
-        fonte: 'billing',
-      },
-    ]);
+  describe('BONUS ↔ CHARGE by charge_bonified_id (the real MLB shape)', () => {
+    it('every sale fee cancelled by its BONUS ⇒ no item, every BONUS listed once with its label', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          faturamento: faturamento(CVVPRC, CVVFN, CVVML, CXDE, BVVML, BVVFN, BVVPRC, BXDE),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+      expect(r.tarifas.itens).toEqual([]);
+      expect(codigos(r.tarifas.estornadas)).toEqual(['BVVML', 'BVVFN', 'BVVPRC', 'BXDE']);
+      expect(r.tarifas.estornadas.map((e) => e.valorCentavos)).toEqual([1890, 440, 210, 1230]);
+      expect(r.tarifas.estornadas[3]?.descricao).toBe(
+        'Cancelamento da tarifa de envio extra ou intermunicipal',
+      );
+    });
+
+    it('NEAR MISS: a BONUS that names ANOTHER detail_id does not cancel this CHARGE', () => {
+      const bonusDeOutra = bonus(
+        201,
+        'BVVML',
+        'Cancelamento do Custo por vender no Mercado Livre',
+        18.9,
+        999,
+      );
+      const r = construirResultadoAuditoriaMl(
+        entrada({ faturamento: faturamento(CVVML, bonusDeOutra) }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(r.tarifas.itens).toEqual([
+        {
+          codigo: 'CVVML',
+          descricao: 'Custo por vender no Mercado Livre',
+          valorCentavos: 1890,
+          fonte: FONTE_AUDITORIA_ML.vendaNaoEstornada,
+        },
+      ]);
+      // The orphan BONUS is still money given back — listed once, never netted.
+      expect(codigos(r.tarifas.estornadas)).toEqual(['BVVML']);
+    });
+
+    it('a BONUS with no matching CHARGE in the list is listed once and counts nothing else', () => {
+      const r = construirResultadoAuditoriaMl(entrada({ faturamento: faturamento(BVVML) }));
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+      expect(r.tarifas.itens).toEqual([]);
+      expect(r.tarifas.estornadas).toHaveLength(1);
+    });
+
+    it('a cancelled sale fee CHARGED AGAIN later is real money kept (the re-charge has no BONUS)', () => {
+      const recobrado = cobranca(301, 'CVVML', 'Custo por vender no Mercado Livre', 18.9);
+      const recobradoPrc = cobranca(302, 'CVVPRC', 'Custo por cobrar no Mercado Pago', 2.1);
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          faturamento: faturamento(
+            CVVPRC,
+            CVVML,
+            CXDE,
+            CDSDB,
+            BVVML,
+            BVVPRC,
+            recobradoPrc,
+            recobrado,
+          ),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(codigos(r.tarifas.itens)).toEqual(['CXDE', 'CDSDB', 'CVVPRC', 'CVVML']);
+      expect(fontes(r.tarifas.itens)).toEqual({
+        CDSDB: FONTE_AUDITORIA_ML.billing,
+        CXDE: FONTE_AUDITORIA_ML.vendaNaoEstornada,
+        CVVPRC: FONTE_AUDITORIA_ML.vendaNaoEstornada,
+        CVVML: FONTE_AUDITORIA_ML.vendaNaoEstornada,
+      });
+      expect(r.tarifas.itens.reduce((s, i) => s + i.valorCentavos, 0)).toBe(
+        1230 + 975 + 210 + 1890,
+      );
+      expect(codigos(r.tarifas.estornadas)).toEqual(['BVVML', 'BVVPRC']);
+    });
+
+    it('a CDSDB cancelled by a BONUS is given back: no item, its BONUS is a return reversal', () => {
+      const estornoDevolucao = bonus(205, 'BDSDB', 'Cancelamento da tarifa', 9.75, 105);
+      const r = construirResultadoAuditoriaMl(
+        entrada({ faturamento: faturamento(CVVML, BVVML, CDSDB, estornoDevolucao) }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+      expect(r.tarifas.itens).toEqual([]);
+      expect(codigos(r.tarifas.estornadas)).toEqual(['BVVML', 'BDSDB']);
+    });
   });
 
-  it('estornadas beside cobradas — both lists carry their lines', () => {
-    const r = construirResultadoAuditoriaMl(
-      entrada({ faturamento: faturamento(TARIFA_DE_VENDA, CUSTO_DEVOLUCAO, ESTORNO_TARIFA) }),
-    );
-    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
-    expect(r.tarifas.itens).toHaveLength(1);
-    expect(r.tarifas.estornadas).toHaveLength(1);
+  describe('un-refunded sale fees (venda-nao-estornada) — only on a total, settled return', () => {
+    it('PARTIAL return (return_quantity < total_quantity): only the return charge counts', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({ subtype: null }, [pedidoDevolvido(ORDER, '2.0', '1.0')]),
+              ),
+            }),
+          ],
+          faturamento: faturamento(CVVML, CXDE, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+    });
+
+    it('NEAR MISS: the same quantities EQUAL (sent as "2.0" strings) is total — the kept fees count', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({ subtype: null }, [pedidoDevolvido(ORDER, '2.0', '2.0')]),
+              ),
+            }),
+          ],
+          faturamento: faturamento(CVVML, CXDE, CDSDB),
+        }),
+      );
+      expect(codigos(r.tarifas.itens)).toEqual(['CVVML', 'CXDE', 'CDSDB']);
+    });
+
+    it('a return PARTIAL on one order of a pack withholds the kept fees of the whole return', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          orderIds: [ORDER, OUTRO_ORDER],
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({ subtype: null }, [
+                  pedidoDevolvido(ORDER),
+                  pedidoDevolvido(OUTRO_ORDER, '3.0', '1.0'),
+                ]),
+              ),
+            }),
+          ],
+          faturamento: faturamento(CVVML, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+    });
+
+    it('a partial return with no return charge is nenhuma — the kept fees are the sale’s', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [
+            claimAuditada({
+              devolucao: ok(devolucaoReembolsada({ subtype: ML_RETURN_SUBTYPE.returnPartial })),
+            }),
+          ],
+          faturamento: faturamento(CVVML),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+      expect(r.tarifas.itens).toEqual([]);
+    });
+
+    it('a pack sibling no return covers keeps its fees out of the audit', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          orderIds: [ORDER, OUTRO_ORDER],
+          faturamento: ok([
+            mlBillingOrderDetailSchema.parse({ order_id: ORDER, details: [CVVML, BVVML] }),
+            mlBillingOrderDetailSchema.parse({
+              order_id: OUTRO_ORDER,
+              details: [cobranca(401, 'CVVML', 'Custo por vender no Mercado Livre', 7)],
+            }),
+          ]),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+      expect(r.tarifas.itens).toEqual([]);
+    });
+
+    it('NEAR MISS: once the return covers that sibling too, its kept fee is an item', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          orderIds: [ORDER, OUTRO_ORDER],
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({}, [pedidoDevolvido(ORDER), pedidoDevolvido(OUTRO_ORDER)]),
+              ),
+            }),
+          ],
+          faturamento: ok([
+            mlBillingOrderDetailSchema.parse({ order_id: ORDER, details: [CVVML, BVVML] }),
+            mlBillingOrderDetailSchema.parse({
+              order_id: OUTRO_ORDER,
+              details: [cobranca(401, 'CVVML', 'Custo por vender no Mercado Livre', 7)],
+            }),
+          ]),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(r.tarifas.itens).toEqual([
+        {
+          codigo: 'CVVML',
+          descricao: 'Custo por vender no Mercado Livre',
+          valorCentavos: 700,
+          fonte: FONTE_AUDITORIA_ML.vendaNaoEstornada,
+        },
+      ]);
+    });
+
+    it('money NOT refunded to the buyer (status_money available): the sale stands, fees are not the return’s', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({ status_money: ML_RETURN_STATUS_MONEY.available }),
+              ),
+            }),
+          ],
+          faturamento: faturamento(CVVML),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    });
+
+    it('an un-cancelled sale fee on a return still moving is pendente — even beside a return charge', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ status: CLAIM_ABERTA })],
+          faturamento: faturamento(CVVML, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+      // What is known so far is kept; the sale fee is not (yet) an item.
+      expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+    });
+
+    it('NEAR MISS: the same return charge with the sale fee already given back is cobradas', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ status: CLAIM_ABERTA })],
+          faturamento: faturamento(CVVML, BVVML, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    });
+
+    it('a return read that FAILED (rate limit) leaves an un-cancelled fee pendente', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ devolucao: falha(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal) })],
+          faturamento: faturamento(CVVML, CDSDB),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    });
+
+    it('a refunded return whose orders cannot be read is pendente, never a guess', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ devolucao: ok(devolucaoReembolsada({ orders: 'drift' })) })],
+          faturamento: faturamento(CVVML),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+      expect(r.tarifas.itens).toEqual([]);
+    });
+
+    it('NEAR MISS: the same unreadable coverage with every fee given back is nenhuma', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ devolucao: ok(devolucaoReembolsada({ orders: 'drift' })) })],
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    });
   });
 
   it('desconhecido — billing 403 is sem-permissao-faturamento, NEVER nenhuma', () => {
@@ -282,7 +601,7 @@ describe('tarifas', () => {
       const r = construirResultadoAuditoriaMl(
         entrada({
           faturamento: ok([
-            mlBillingOrderDetailSchema.parse({ order_id: OUTRO_ORDER, details: [TARIFA_DE_VENDA] }),
+            mlBillingOrderDetailSchema.parse({ order_id: OUTRO_ORDER, details: [CVVML, BVVML] }),
           ]),
         }),
       );
@@ -301,7 +620,9 @@ describe('tarifas', () => {
         entrada({
           claims: [
             claimAuditada({
-              devolucao: ok({ id: 1, status_money: ML_RETURN_STATUS_MONEY.retained }),
+              devolucao: ok(
+                devolucaoReembolsada({ status_money: ML_RETURN_STATUS_MONEY.retained }),
+              ),
             }),
           ],
         }),
@@ -333,7 +654,8 @@ describe('tarifas', () => {
         entrada({
           claims: [claimAuditada({ devolucao: ok(null), custo: ok(null) })],
           faturamento: faturamento(
-            TARIFA_DE_VENDA,
+            CVVML,
+            BVVML,
             linha({ detail_sub_type: 'shipping_return', detail_amount: 30 }),
           ),
         }),
@@ -368,6 +690,7 @@ describe('tarifas', () => {
 describe('classificarLinhaFaturamento — near misses', () => {
   const info = (over: Partial<MlBillingChargeInfo>): MlBillingChargeInfo => ({
     detail_id: null,
+    charge_bonified_id: null,
     transaction_detail: null,
     detail_amount: null,
     detail_type: ML_BILLING_DETAIL_TYPE.charge,
@@ -377,24 +700,75 @@ describe('classificarLinhaFaturamento — near misses', () => {
     ...over,
   });
 
-  it('a return charge and an unrelated charge on the SAME order classify differently', () => {
-    const devolucao = info({ transaction_detail: 'Tarifa por devolução', detail_sub_type: 'TD' });
-    const envioDaVenda = info({ transaction_detail: 'Tarifa de envio', detail_sub_type: 'TE' });
+  it('a return charge and the sale’s own shipping surcharge classify differently', () => {
+    const devolucao = info({ transaction_detail: 'Tarifa de devolução', detail_sub_type: 'CDSDB' });
+    const envioDaVenda = info({
+      transaction_detail: 'Tarifa de envio extra ou intermunicipal',
+      detail_sub_type: 'CXDE',
+    });
     expect(classificarLinhaFaturamento(devolucao)).toBe(CLASSE_LINHA_FATURAMENTO.cobrancaDevolucao);
-    expect(classificarLinhaFaturamento(envioDaVenda)).toBe(CLASSE_LINHA_FATURAMENTO.naoRelacionada);
+    expect(classificarLinhaFaturamento(envioDaVenda)).toBe(
+      CLASSE_LINHA_FATURAMENTO.tarifaVendaNaoEstornada,
+    );
   });
 
-  it('a sale-fee CHARGE is unrelated; the same fee as a BONUS is a reversal', () => {
-    const cobranca = info({ transaction_detail: 'Tarifa de venda' });
-    const estorno = info({
-      transaction_detail: 'Tarifa de venda',
-      detail_type: ML_BILLING_DETAIL_TYPE.bonus,
+  it('CDSDB is a return charge by its CODE, even with a label we would not match', () => {
+    expect(
+      classificarLinhaFaturamento(info({ detail_sub_type: 'CDSDB', transaction_detail: 'Tarifa' })),
+    ).toBe(CLASSE_LINHA_FATURAMENTO.cobrancaDevolucao);
+    // ÂNCORA: a code one letter off is not.
+    expect(
+      classificarLinhaFaturamento(info({ detail_sub_type: 'CDSDX', transaction_detail: 'Tarifa' })),
+    ).toBe(CLASSE_LINHA_FATURAMENTO.tarifaVendaNaoEstornada);
+  });
+
+  it('a sale-fee CHARGE alone is kept (un-cancelled); the same fee as a BONUS is a reversal', () => {
+    // Before the captures this CHARGE read as `naoRelacionada` — the sale fee was
+    // assumed irrelevant. It is money the seller keeps paying unless a BONUS cancels it.
+    const cobrancaVenda = info({
+      detail_id: 11,
+      detail_sub_type: 'CVVML',
+      transaction_detail: 'Custo por vender no Mercado Livre',
     });
-    expect(classificarLinhaFaturamento(cobranca)).toBe(CLASSE_LINHA_FATURAMENTO.naoRelacionada);
+    const estorno = info({
+      detail_id: 12,
+      detail_type: ML_BILLING_DETAIL_TYPE.bonus,
+      detail_sub_type: 'BVVML',
+      transaction_detail: 'Cancelamento do Custo por vender no Mercado Livre',
+      charge_bonified_id: 11,
+    });
+    expect(classificarLinhaFaturamento(cobrancaVenda)).toBe(
+      CLASSE_LINHA_FATURAMENTO.tarifaVendaNaoEstornada,
+    );
+    expect(classificarLinhaFaturamento(estorno)).toBe(CLASSE_LINHA_FATURAMENTO.estornoTarifaVenda);
+    // With the BONUS in view, the CHARGE it names is given back.
+    const contexto = indexarFaturamento([cobrancaVenda, estorno]);
+    expect(classificarLinhaFaturamento(cobrancaVenda, contexto)).toBe(
+      CLASSE_LINHA_FATURAMENTO.cobrancaEstornada,
+    );
+  });
+
+  it('a BONUS cancelling a return charge is a return reversal, whatever its own label', () => {
+    const tarifa = info({
+      detail_id: 21,
+      detail_sub_type: 'CDSDB',
+      transaction_detail: 'Tarifa de devolução',
+    });
+    const estorno = info({
+      detail_id: 22,
+      detail_type: ML_BILLING_DETAIL_TYPE.bonus,
+      detail_sub_type: 'BX',
+      transaction_detail: 'Cancelamento da tarifa',
+      charge_bonified_id: 21,
+    });
+    expect(classificarLinhaFaturamento(estorno, indexarFaturamento([tarifa, estorno]))).toBe(
+      CLASSE_LINHA_FATURAMENTO.estornoDevolucao,
+    );
+    // ÂNCORA: without the cancelled charge in view it is a plain sale-fee reversal.
     expect(classificarLinhaFaturamento(estorno)).toBe(CLASSE_LINHA_FATURAMENTO.estornoTarifaVenda);
   });
 
-  it('a credited return charge is a return reversal, not a charge', () => {
+  it('a credited return charge (return-related label) is a return reversal, not a charge', () => {
     expect(
       classificarLinhaFaturamento(
         info({
@@ -443,7 +817,8 @@ describe('classificarLinhaFaturamento — near misses', () => {
     const r = construirResultadoAuditoriaMl(
       entrada({
         faturamento: faturamento(
-          TARIFA_DE_VENDA,
+          CVVML,
+          BVVML,
           linha({ detail_sub_type: 'reserve_for_bpp_shipping_return', detail_amount: 30 }),
         ),
       }),

@@ -25,8 +25,11 @@ import {
 import { MercadoLivreContaNotConfiguredError } from '../core/mercadoLivre';
 import {
   ContaMercadoLivreDesconectadaError,
+  REPETICAO_PADRAO,
+  type PoliticaRepeticao,
   classificarFalhaLeitura,
   criarLeitorAuditoriaMl,
+  ehLimiteDeChamadas,
 } from './auditoriaLeitura';
 
 const PEDIDO = 'ped-origem-1';
@@ -252,5 +255,209 @@ describe('criarLeitorAuditoriaMl', () => {
     await expect(criarLeitorAuditoriaMl({ db, criarApi: async () => api })(alvo)).rejects.toThrow(
       TypeError,
     );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*   Rate limits — the real MLB answers, as MOCK bodies                         */
+/* -------------------------------------------------------------------------- */
+
+/** The 429 body MLB sends on the v2 returns GET. */
+const limite429 = (retryAfterSec: number | null = null) =>
+  new MercadoLivreHttpError(
+    'ML 429: Too Many Requests',
+    429,
+    { code: 429, error: 'too_many_requests_error', message: 'Too Many Requests', cause: null },
+    retryAfterSec,
+  );
+/** The billing 400 that wraps an upstream rate limit. */
+const limiteEmbrulhado400 = () =>
+  new MercadoLivreHttpError(
+    'ML 400: Error getting data from [REPORTING_CORE_API][ML_DETAILS_BY_ORDER][429]',
+    400,
+    {
+      status: 400,
+      type: 'BAD_REQUEST_ERROR',
+      message: 'Error getting data from [REPORTING_CORE_API][ML_DETAILS_BY_ORDER][429]',
+    },
+  );
+
+function politicaDeTeste(): PoliticaRepeticao & { esperas: number[] } {
+  const esperas: number[] = [];
+  return {
+    ...REPETICAO_PADRAO,
+    esperas,
+    dormir: async (ms) => {
+      esperas.push(ms);
+    },
+  };
+}
+
+/** A mock that throws `erros` in order, then resolves `valor`. */
+function falhaDepois<T>(erros: Error[], valor: T) {
+  let n = 0;
+  return vi.fn(async () => {
+    const erro = erros[n];
+    n += 1;
+    if (erro !== undefined) throw erro;
+    return valor;
+  });
+}
+
+describe('ehLimiteDeChamadas', () => {
+  it('a 429 and the billing 400 that wraps [429] are rate limits', () => {
+    expect(ehLimiteDeChamadas(limite429())).toBe(true);
+    expect(ehLimiteDeChamadas(limiteEmbrulhado400())).toBe(true);
+  });
+
+  it('NEAR MISS: a plain 400, a 403 and a network failure are not', () => {
+    expect(
+      ehLimiteDeChamadas(
+        new MercadoLivreHttpError('ML 400: bad', 400, { message: 'invalid order_ids' }),
+      ),
+    ).toBe(false);
+    // A 4290 in the text is not the upstream status token.
+    expect(
+      ehLimiteDeChamadas(new MercadoLivreHttpError('ML 400', 400, { message: 'order 4290' })),
+    ).toBe(false);
+    expect(ehLimiteDeChamadas(http(403))).toBe(false);
+    expect(ehLimiteDeChamadas(new MercadoLivreNetworkError('x'))).toBe(false);
+  });
+
+  it('a still-rate-limited read is the transient erro-do-canal — never a permission motive', () => {
+    expect(classificarFalhaLeitura(limite429(), 'reputacao')).toBe(
+      MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+    );
+    expect(classificarFalhaLeitura(limiteEmbrulhado400(), 'faturamento')).toBe(
+      MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+    );
+  });
+});
+
+describe('criarLeitorAuditoriaMl — retries a rate-limited read', () => {
+  const db = () =>
+    fakeDb({
+      [`pedidos/${PEDIDO}/orderML`]: { [ORDER_A]: {} },
+      [`pedidos/${PEDIDO}/incidentes`]: {},
+    });
+  const devolucaoTotal = {
+    id: 777001,
+    status: 'delivered',
+    status_money: 'refunded',
+    subtype: 'return_total',
+    shipments: [],
+    orders: [{ order_id: Number(ORDER_A), total_quantity: 1, return_quantity: 1 }],
+    last_updated: null,
+  };
+
+  it('a 429 on the returns GET is retried with backoff and the read then counts', async () => {
+    const politica = politicaDeTeste();
+    const getClaimReturns = falhaDepois([limite429(), limite429()], devolucaoTotal);
+    const api = fakeApi({
+      searchClaims: vi.fn(async () => ({ paging: {}, data: [claim(9000001)] })),
+      getClaimReturns,
+    });
+    const r = await criarLeitorAuditoriaMl({
+      db: db(),
+      criarApi: async () => api,
+      repeticao: politica,
+    })(alvo);
+    expect(getClaimReturns).toHaveBeenCalledTimes(3);
+    expect(politica.esperas).toEqual([1000, 2000]);
+    expect(r.referencias.returnSns).toEqual(['777001']);
+  });
+
+  it('the billing 400 wrapping [429] is retried, and Retry-After wins (capped at 10 s)', async () => {
+    const politica = politicaDeTeste();
+    const getBillingOrderDetails = falhaDepois(
+      [limiteEmbrulhado400(), limite429(3), limite429(60)],
+      [],
+    );
+    const api = fakeApi({ getBillingOrderDetails });
+    await criarLeitorAuditoriaMl({ db: db(), criarApi: async () => api, repeticao: politica })(
+      alvo,
+    );
+    expect(getBillingOrderDetails).toHaveBeenCalledTimes(4);
+    expect(politica.esperas).toEqual([1000, 3000, 10_000]);
+  });
+
+  it('still rate-limited after the retries ⇒ erro-do-canal and pendente, never nenhuma', async () => {
+    const politica = politicaDeTeste();
+    const getClaimReturns = vi.fn(async () => {
+      throw limite429();
+    });
+    const api = fakeApi({
+      searchClaims: vi.fn(async () => ({ paging: {}, data: [claim(9000001)] })),
+      getClaimReturns,
+    });
+    const r = await criarLeitorAuditoriaMl({
+      db: db(),
+      criarApi: async () => api,
+      repeticao: politica,
+    })(alvo);
+    expect(getClaimReturns).toHaveBeenCalledTimes(1 + REPETICAO_PADRAO.maxRepeticoes);
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it('billing still rate-limited ⇒ desconhecido + erro-do-canal (not sem-permissao-faturamento)', async () => {
+    const politica = politicaDeTeste();
+    const api = fakeApi({
+      getBillingOrderDetails: vi.fn(async () => {
+        throw limiteEmbrulhado400();
+      }),
+    });
+    const r = await criarLeitorAuditoriaMl({
+      db: db(),
+      criarApi: async () => api,
+      repeticao: politica,
+    })(alvo);
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.desconhecido);
+    expect(r.tarifas.motivo).toBe(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal);
+  });
+
+  it('the pause budget is per CHECK: once spent, a rate-limited read fails at once', async () => {
+    const base = politicaDeTeste();
+    const politica: PoliticaRepeticao = { ...base, orcamentoEsperaMs: 4000 };
+    const esperas = base.esperas;
+    const getClaimReturns = vi.fn(async () => {
+      throw limite429();
+    });
+    const getBillingOrderDetails = vi.fn(async () => {
+      throw limite429();
+    });
+    const api = fakeApi({
+      searchClaims: vi.fn(async () => ({ paging: {}, data: [claim(9000001)] })),
+      getClaimReturns,
+      getBillingOrderDetails,
+    });
+    await criarLeitorAuditoriaMl({ db: db(), criarApi: async () => api, repeticao: politica })(
+      alvo,
+    );
+    // 1 s + 2 s spent on the returns read; its 4 s step no longer fits. The 1 s
+    // left buys billing ONE retry; its 2 s step no longer fits.
+    expect(esperas).toEqual([1000, 2000, 1000]);
+    expect(getClaimReturns).toHaveBeenCalledTimes(3);
+    expect(getBillingOrderDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it('NEAR MISS: a 403 and a plain 500 are never retried', async () => {
+    const politica = politicaDeTeste();
+    const getBillingOrderDetails = vi.fn(async () => {
+      throw http(403);
+    });
+    const getClaimReturns = vi.fn(async () => {
+      throw http(500);
+    });
+    const api = fakeApi({
+      searchClaims: vi.fn(async () => ({ paging: {}, data: [claim(9000001)] })),
+      getClaimReturns,
+      getBillingOrderDetails,
+    });
+    await criarLeitorAuditoriaMl({ db: db(), criarApi: async () => api, repeticao: politica })(
+      alvo,
+    );
+    expect(getBillingOrderDetails).toHaveBeenCalledTimes(1);
+    expect(getClaimReturns).toHaveBeenCalledTimes(1);
+    expect(politica.esperas).toEqual([]);
   });
 });

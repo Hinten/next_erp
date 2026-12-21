@@ -2,8 +2,14 @@
 
 When a devolução is created under an operação with `auditarDevolucaoMarketplace`
 on and linked to an origin pedido this channel imported, the ERP asks Mercado
-Livre about the ORIGIN sale: were fees charged (or refunded) because of the
-return, and did it count against the seller's reputation?
+Livre about the ORIGIN sale: what did ML charge the seller on this returned sale,
+what did it give back, and did it count against the seller's reputation?
+
+`tarifas.itens` carries two kinds of money, told apart by `fonte`
+(`FONTE_AUDITORIA_ML` in `auditoria.ts`): `billing` — a charge the RETURN caused
+(`CDSDB` "Tarifa de devolução") — and `venda-nao-estornada` — a fee of the SALE
+that ML did not give back after a total, refunded return. `estornadas` lists
+every credit (BONUS) ML posted.
 
 This folder is the channel's ONLY contribution. Request validation, the
 watermark-guarded write, the aviso and the sweep query are the shared core,
@@ -30,20 +36,57 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
 - ⚠️ Mercado Pago `shipping_return` / `reserve_for_bpp_shipping_return` are
   HOLDS, never fees — and never "none" either: a hold with no return charge
   keeps the fee half `pendente`.
-- ⚠️ No wire shape here has been captured from a real MLB response yet
-  (`affects-reputation`, returns v2, `return-cost`, billing order details). Every
-  fixture is a mock; billing lines are classified by `detail_type` (CHARGE/BONUS)
-  plus a narrow return-related label match, because no MLB sub-type list for
-  returns is published. Re-check the classifier against the first capture.
+- ⚠️ **What the real MLB responses showed** (read-only captures of three returned
+  sales, December 2026 — the tests use MOCKS shaped like them, never the captures):
+  - **Billing lines are linked, not labelled.** Every line is `CHARGE` or `BONUS`
+    with a POSITIVE `detail_amount`, a short `detail_sub_type` code and a
+    Portuguese `transaction_detail`. A `BONUS` carries `charge_bonified_id` = the
+    `detail_id` of the CHARGE it cancels. Seen: CHARGE `CVVML` "Custo por vender
+    no Mercado Livre", `CVVPRC` "Custo por cobrar no Mercado Pago", `CVVFN` "Taxa
+    de parcelamento", `CXDE` "Tarifa de envio extra ou intermunicipal", `CDSDB`
+    "Tarifa de devolução"; BONUS `BVVML`, `BVVPRC`, `BVVFN`, `BXDE`
+    ("Cancelamento do/da …"). The first classifier looked for "Tarifa de venda" in
+    the label, matched none of them, and so never listed a refund. Lines are now
+    classified STRUCTURALLY: a BONUS is a refund; a CHARGE named by some BONUS is
+    given back; an un-cancelled `CDSDB` (or return-related label) is the return's.
+  - **A refunded fee can be charged AGAIN.** ML cancelled a sale's `CVVML` /
+    `CVVPRC` at refund time and later posted NEW `CVVML` / `CVVPRC` charges with
+    no BONUS — real money kept, so they are items (`venda-nao-estornada`). A
+    sale's `CXDE` was also left un-cancelled after a total return.
+  - **Total vs partial lives in the return.** v2 returns carry `orders[]` with
+    `total_quantity` / `return_quantity` as decimal STRINGS (`"1.0"`); `subtype`
+    was `return_total` or `null`; `shipments[].type` was `return` or
+    `return_from_triage`; `status_money` `refunded`. On a partial return the kept
+    fees are the un-returned part's, so `venda-nao-estornada` is never added —
+    only the return's own charges. A pack sibling no refunded return covers keeps
+    its fees out of the audit too.
+  - **Wait for the refund.** ML posts the BONUS lines minutes after the return
+    charge. An un-cancelled sale fee while a claim is open, a return unread or
+    `retained`, or the coverage unreadable keeps the fee half `pendente` (with the
+    items known so far) — never a premature `cobradas` that would close the audit.
+  - **Rate limits are common.** The v2 returns GET answered
+    `429 too_many_requests_error` in half the reads of one capture, and billing
+    once answered a `400 BAD_REQUEST_ERROR` whose message ends in `[429]` (an
+    upstream rate limit). The reader retries both (3 retries, 1 s / 2 s / 4 s or a
+    numeric `Retry-After` capped at 10 s, at most 15 s of pauses per check — which
+    keeps the daily sweep inside its 120 s tail); still limited ⇒ `erro-do-canal`.
+  - Confirmed as documented: `affects-reputation` is
+    `{affects_reputation: affected | not_affected, has_incentive: false,
+due_date: null}` on MLB; `return-cost` is `{currency_id, amount}`; the claims
+    search `resolution` carries `reason`, `benefited`, `closed_by`,
+    `applied_coverage`. Billing's envelope is
+    `{offset, limit, total, last_id, results, errors}`, each result
+    `{order_id, payment_info, sale_fee, details}` — only `results[].details[].charge_info`
+    is read.
 - Billing needs the ML app's **"Faturamento"** functional permission (DevCenter);
   without it the fee half reads `sem-permissao-faturamento`.
 
 ## Capturar as respostas reais (`capturar:auditoria-devolucao`)
 
-Every wire shape above is still a MOCK. This script is how a human captures the
-REAL responses of exactly the requests the audit makes, for 2–3 real returned
-sales, so the schemas, the billing-line classifier and the mocks can be compared
-with MLB. ⚠️ **A human runs it, never an agent** (root `CLAUDE.md` rule 8): it
+This script is how a human captures the REAL responses of exactly the requests
+the audit makes, for 2–3 real returned sales, so the schemas, the billing-line
+classifier and the mocks can be compared with MLB (the first such comparison is
+the "What the real MLB responses showed" trap above). ⚠️ **A human runs it, never an agent** (root `CLAUDE.md` rule 8): it
 reads the PRODUCTION account. The code is `capturaAuditoriaCli.ts` (pinned by its
 test over a stubbed `fetch`) and `scripts/capturar-auditoria-devolucao.ts`.
 

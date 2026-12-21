@@ -27,6 +27,19 @@
  * - any other HTTP failure, a network failure or a drifted body ⇒ `erro-do-canal`
  *   (the core's fold re-checks it).
  *
+ * Rate limits (seen on real MLB reads, December 2026): the v2 returns GET answered
+ * `429 too_many_requests_error` in half the reads of one capture, and billing
+ * once answered a **400** whose message wraps an upstream `[429]`. The package
+ * client never retries an HTTP status, so THIS reader retries a rate-limited read
+ * — every read here is a GET, so a retry is safe — up to
+ * {@link REPETICAO_PADRAO}`.maxRepeticoes` times with backoff (1 s, 2 s, 4 s; a
+ * numeric `Retry-After` wins, capped at 10 s). The total pause per check is capped
+ * by `orcamentoEsperaMs` (15 s): once spent, a rate-limited read fails at once.
+ * Still rate-limited ⇒ `erro-do-canal`, a transient the sweep re-checks — never a
+ * permission motive and never "none". The cap is what keeps the daily sweep
+ * inside its budget: it stops STARTING items 120 s before the 540 s timeout, and
+ * one check can add at most 15 s of pauses to its reads.
+ *
  * ⚠️ Every read is a GET. Nothing here writes Firestore or Mercado Livre.
  */
 import type { Firestore } from 'firebase-admin/firestore';
@@ -111,9 +124,81 @@ function motivoDePermissao(contexto: ContextoLeitura): string {
   return MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
 }
 
-async function tentar<T>(fn: () => Promise<T>, contexto: ContextoLeitura): Promise<LeituraMl<T>> {
+/** How a rate-limited read is retried — injectable so tests never sleep. */
+export interface PoliticaRepeticao {
+  /** Retries after the first attempt, per read. */
+  readonly maxRepeticoes: number;
+  /** Backoff before retry `n` (0-based), in ms, when ML sends no `Retry-After`. */
+  readonly esperaMs: (n: number) => number;
+  /** The most a `Retry-After` may make us wait, in ms. */
+  readonly maxRetryAfterMs: number;
+  /** Total pause one CHECK may spend across all its reads, in ms. */
+  readonly orcamentoEsperaMs: number;
+  readonly dormir: (ms: number) => Promise<void>;
+}
+
+export const REPETICAO_PADRAO: PoliticaRepeticao = {
+  maxRepeticoes: 3,
+  esperaMs: (n) => 1000 * 2 ** n,
+  maxRetryAfterMs: 10_000,
+  orcamentoEsperaMs: 15_000,
+  dormir: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** The `[429]` an upstream rate limit leaves in a billing 400's message. */
+const LIMITE_EMBRULHADO = /\[429\]/;
+
+/**
+ * A rate-limited read: a 429, or the billing 400 that wraps an upstream `[429]`
+ * in its message (`Error getting data from [REPORTING_CORE_API][…][429]`).
+ */
+export function ehLimiteDeChamadas(err: unknown): err is MercadoLivreHttpError {
+  if (!(err instanceof MercadoLivreHttpError)) return false;
+  if (err.status === 429) return true;
+  if (err.status !== 400) return false;
+  const corpo = err.body;
+  const doCorpo =
+    typeof corpo === 'object' && corpo !== null && 'message' in corpo ? corpo.message : corpo;
+  const mensagem = typeof doCorpo === 'string' ? doCorpo : '';
+  return LIMITE_EMBRULHADO.test(mensagem) || LIMITE_EMBRULHADO.test(err.message);
+}
+
+/** One check's reads: the retry policy and what is left of its pause budget. */
+interface SessaoLeitura {
+  readonly politica: PoliticaRepeticao;
+  esperaRestanteMs: number;
+}
+
+function novaSessao(politica: PoliticaRepeticao): SessaoLeitura {
+  return { politica, esperaRestanteMs: politica.orcamentoEsperaMs };
+}
+
+/** Run `fn`, retrying while ML rate-limits it, within the session's budget. */
+async function comRepeticao<T>(fn: () => Promise<T>, sessao: SessaoLeitura): Promise<T> {
+  for (let n = 0; ; n += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!ehLimiteDeChamadas(err) || n >= sessao.politica.maxRepeticoes) throw err;
+      const pedida = err.retryAfterSec === null ? null : err.retryAfterSec * 1000;
+      const espera =
+        pedida === null
+          ? sessao.politica.esperaMs(n)
+          : Math.min(Math.max(pedida, 0), sessao.politica.maxRetryAfterMs);
+      if (espera > sessao.esperaRestanteMs) throw err;
+      sessao.esperaRestanteMs -= espera;
+      await sessao.politica.dormir(espera);
+    }
+  }
+}
+
+async function tentar<T>(
+  fn: () => Promise<T>,
+  contexto: ContextoLeitura,
+  sessao: SessaoLeitura,
+): Promise<LeituraMl<T>> {
   try {
-    return { ok: true, valor: await fn() };
+    return { ok: true, valor: await comRepeticao(fn, sessao) };
   } catch (err) {
     if (
       err instanceof MercadoLivreReauthRequiredError ||
@@ -176,6 +261,7 @@ async function lerClaims(
   api: MercadoLivreApi,
   orderIds: readonly string[],
   idsDosIncidentes: readonly number[],
+  sessao: SessaoLeitura,
 ): Promise<{ claims: MlClaim[]; completas: LeituraMl<true> }> {
   const porId = new Map<number, MlClaim>();
   let falha: string | null = null;
@@ -186,6 +272,7 @@ async function lerClaims(
     const busca = await tentar(
       () => api.searchClaims({ order_id: id, limit: LIMITE_BUSCA_CLAIMS }),
       'outro',
+      sessao,
     );
     if (!busca.ok) {
       falha ??= busca.motivo;
@@ -195,7 +282,7 @@ async function lerClaims(
   }
   for (const claimId of idsDosIncidentes) {
     if (porId.has(claimId)) continue;
-    const lida = await tentar(() => api.getClaim(claimId), 'outro');
+    const lida = await tentar(() => api.getClaim(claimId), 'outro', sessao);
     if (!lida.ok) {
       falha ??= lida.motivo;
       continue;
@@ -211,12 +298,16 @@ async function lerClaims(
   };
 }
 
-async function auditarClaim(api: MercadoLivreApi, claim: MlClaim): Promise<ClaimAuditada> {
+async function auditarClaim(
+  api: MercadoLivreApi,
+  claim: MlClaim,
+  sessao: SessaoLeitura,
+): Promise<ClaimAuditada> {
   return {
     claim,
-    reputacao: await tentar(() => api.getClaimAffectsReputation(claim.id), 'reputacao'),
-    devolucao: await tentar(() => api.getClaimReturns(claim.id), 'outro'),
-    custoDevolucao: await tentar(() => api.getClaimReturnCost(claim.id), 'outro'),
+    reputacao: await tentar(() => api.getClaimAffectsReputation(claim.id), 'reputacao', sessao),
+    devolucao: await tentar(() => api.getClaimReturns(claim.id), 'outro', sessao),
+    custoDevolucao: await tentar(() => api.getClaimReturnCost(claim.id), 'outro', sessao),
   };
 }
 
@@ -224,12 +315,13 @@ async function auditarClaim(api: MercadoLivreApi, claim: MlClaim): Promise<Claim
 async function lerFaturamento(
   api: MercadoLivreApi,
   orderIds: readonly string[],
+  sessao: SessaoLeitura,
 ): Promise<LeituraMl<MlBillingOrderDetail[]>> {
   if (orderIds.length === 0) return { ok: true, valor: [] };
   const linhas: MlBillingOrderDetail[] = [];
   for (let i = 0; i < orderIds.length; i += ML_BILLING_ORDER_DETAILS_MAX_IDS) {
     const lote = orderIds.slice(i, i + ML_BILLING_ORDER_DETAILS_MAX_IDS);
-    const lido = await tentar(() => api.getBillingOrderDetails(lote), 'faturamento');
+    const lido = await tentar(() => api.getBillingOrderDetails(lote), 'faturamento', sessao);
     if (!lido.ok) return lido;
     linhas.push(...lido.valor);
   }
@@ -241,19 +333,21 @@ export async function lerEntradaAuditoriaMl(
   db: Firestore,
   api: MercadoLivreApi,
   alvo: AlvoAuditoria,
+  politica: PoliticaRepeticao = REPETICAO_PADRAO,
 ): Promise<EntradaAuditoriaMl> {
+  const sessao = novaSessao(politica);
   const [orderIds, idsDosIncidentes] = await Promise.all([
     lerOrderIds(db, alvo),
     lerClaimIdsDosIncidentes(db, alvo),
   ]);
-  const { claims, completas } = await lerClaims(api, orderIds, idsDosIncidentes);
+  const { claims, completas } = await lerClaims(api, orderIds, idsDosIncidentes, sessao);
   const auditadas: ClaimAuditada[] = [];
-  for (const claim of claims) auditadas.push(await auditarClaim(api, claim));
+  for (const claim of claims) auditadas.push(await auditarClaim(api, claim, sessao));
   return {
     orderIds,
     claims: auditadas,
     claimsCompletas: completas,
-    faturamento: await lerFaturamento(api, orderIds),
+    faturamento: await lerFaturamento(api, orderIds, sessao),
   };
 }
 
@@ -265,6 +359,8 @@ export interface DepsLeitorAuditoriaMl {
    * Defaults to the channel context (`loadMercadoLivreContext`).
    */
   criarApi?: (integracaoId: string) => Promise<MercadoLivreApi>;
+  /** How rate-limited reads are retried. Defaults to {@link REPETICAO_PADRAO}. */
+  repeticao?: PoliticaRepeticao;
 }
 
 async function criarApiPadrao(db: Firestore, integracaoId: string): Promise<MercadoLivreApi> {
@@ -286,7 +382,9 @@ export function criarLeitorAuditoriaMl(deps: DepsLeitorAuditoriaMl): LeitorConfe
   return async (alvo: AlvoAuditoria): Promise<ResultadoConferenciaAuditoria> => {
     try {
       const api = await criarApi(alvo.integracaoId);
-      return construirResultadoAuditoriaMl(await lerEntradaAuditoriaMl(deps.db, api, alvo));
+      return construirResultadoAuditoriaMl(
+        await lerEntradaAuditoriaMl(deps.db, api, alvo, deps.repeticao ?? REPETICAO_PADRAO),
+      );
     } catch (err) {
       if (
         err instanceof ContaMercadoLivreDesconectadaError ||
