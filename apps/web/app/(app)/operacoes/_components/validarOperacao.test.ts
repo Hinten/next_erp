@@ -4,7 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { validarOperacao } from './operacaoFields';
+import {
+  validarAuditoriaDaOperacao,
+  validarFormularioDaOperacao,
+  validarOperacao,
+} from './operacaoFields';
 
 const paths = (values: Record<string, unknown>) => validarOperacao(values).map((i) => i.path);
 
@@ -49,5 +53,33 @@ describe('validarOperacao', () => {
   it('an absent finalidade is a normal nota, and crédito 02 is not judged without a date', () => {
     expect(validarOperacao({ tipo: 1, finNFe: null })).toEqual([]);
     expect(validarOperacao({ tipo: 0, finNFe: 5, tpNFCredito: '02' })).toEqual([]);
+  });
+});
+
+describe('validarAuditoriaDaOperacao', () => {
+  it('accepts the audit on an entrada, fiscal or not, and ignores it when off', () => {
+    expect(validarAuditoriaDaOperacao({ tipo: 0, auditarDevolucaoMarketplace: true })).toEqual([]);
+    expect(
+      validarAuditoriaDaOperacao({ tipo: 0, ehFiscal: false, auditarDevolucaoMarketplace: true }),
+    ).toEqual([]);
+    expect(validarAuditoriaDaOperacao({ tipo: 1, auditarDevolucaoMarketplace: false })).toEqual([]);
+    expect(validarAuditoriaDaOperacao({ tipo: 1 })).toEqual([]);
+  });
+
+  it('refuses it on a saída, on the switch itself', () => {
+    expect(validarAuditoriaDaOperacao({ tipo: 1, auditarDevolucaoMarketplace: true })).toEqual([
+      {
+        path: 'auditarDevolucaoMarketplace',
+        message: 'A auditoria de devolução só se aplica a operações de entrada.',
+      },
+    ]);
+  });
+
+  it('is part of the form-level validate', () => {
+    expect(
+      validarFormularioDaOperacao({ tipo: 1, finNFe: 1, auditarDevolucaoMarketplace: true }).map(
+        (i) => i.path,
+      ),
+    ).toContain('auditarDevolucaoMarketplace');
   });
 });

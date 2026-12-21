@@ -1,3 +1,4 @@
+import { formatReais } from '@delfrance/core/money';
 import {
   ESTADO_RASTREIO_LI,
   MOTIVO_CATEGORIA_SEM_VINCULO_LI,
@@ -15,6 +16,8 @@ import {
   PENDENCIA_RECLAMACAO,
   SITUACAO_ANUNCIO_FORA_DA_SINCRONIZACAO,
   TIPO_AVISO,
+  VEREDITO_REPUTACAO_DEVOLUCAO,
+  VEREDITO_TARIFAS_DEVOLUCAO,
   avisoAnuncioDeStatusLi,
   motivoCategoriaSemVinculoLiSchema,
   motivoContaAmazonSchema,
@@ -1424,7 +1427,42 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
     corpo: (params) =>
       `A conta da Amazon precisa de atenção: ${fraseMotivoContaAmazon(params.motivo)}.`,
   },
+  // Sem `runbook`: o conserto está no app — o painel da auditoria, na aba Incidentes
+  // do pedido de origem (o link do aviso). ⚠️ A frase diz como o aviso se encerra
+  // ("Ciente" no painel), porque não há botão de dispensar no sino.
+  [TIPO_AVISO.devolucaoComImpacto]: {
+    titulo: 'Devolução com tarifa ou impacto na reputação',
+    corpo: (params) =>
+      `A devolução do pedido ${p(params, 'pedido')} ${fraseImpactoDevolucao(params)} ` +
+      'Confira o detalhe na aba Incidentes do pedido; o aviso se encerra ao marcar ' +
+      '"Ciente" na auditoria.',
+  },
 };
+
+/**
+ * O que a auditoria encontrou, em pt-BR — TOTAL sobre os códigos gravados
+ * (`params.tarifas`, `params.reputacao`, códigos de `auditoriaDevolucao.ts`). Um
+ * código desconhecido por esta tela (um backend mais novo) cai no texto neutro,
+ * nunca em "undefined".
+ */
+function fraseImpactoDevolucao(params: Aviso['params']): string {
+  const partes: string[] = [];
+  if (params.tarifas === VEREDITO_TARIFAS_DEVOLUCAO.cobradas) {
+    const total = params.totalCentavos;
+    partes.push(
+      typeof total === 'number' && Number.isInteger(total) && total > 0
+        ? `gerou tarifas de ${formatReais(total / 100)}`
+        : 'gerou tarifas',
+    );
+  }
+  if (params.reputacao === VEREDITO_REPUTACAO_DEVOLUCAO.afetada) {
+    partes.push('afetou a reputação no canal');
+  } else if (params.reputacao === VEREDITO_REPUTACAO_DEVOLUCAO.emRisco) {
+    partes.push('pode afetar a reputação se não houver resposta até o prazo');
+  }
+  if (partes.length === 0) return 'teve impacto no canal.';
+  return `${partes.join(' e ')}.`;
+}
 
 /**
  * Hosts an aviso's `urlExterna` may point at. Provider-supplied URLs are
