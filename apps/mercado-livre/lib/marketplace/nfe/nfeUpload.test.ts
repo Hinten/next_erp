@@ -228,6 +228,17 @@ function nfeWrites(db: FakeDb): Array<{ op: OpKind; path: string }> {
 const httpErr = (status: number, body: unknown = null): MercadoLivreHttpError =>
   new MercadoLivreHttpError(`ML ${status}`, status, body);
 
+/** The 400 body ML sent on 2026-12-21 for a billing-side failure (no ids in it). */
+const BILLER_400_BODY = {
+  status: 400,
+  message: 'The file has invalid xml. Check the xml and try again',
+  error_code: null,
+  error: 'unexpected_error_post_biller',
+  cause: null,
+  internal_cause: [],
+  additional_information: null,
+};
+
 /* ------------------------------- extractTpAmb ------------------------------ */
 
 describe('extractTpAmb', () => {
@@ -1059,6 +1070,10 @@ describe('processNfeUploadTask — invoice POST outcomes', () => {
       'shipment_already_being_processed (transient despite 4xx)',
       () => httpErr(409, { code: 'shipment_already_being_processed' }),
     ],
+    [
+      'unexpected_error_post_biller (ML billing-side failure sent as a 400)',
+      () => httpErr(400, BILLER_400_BODY),
+    ],
     ['a network failure', () => new MercadoLivreNetworkError('fetch falhou')],
   ];
   for (const [title, make] of POST_TRANSIENTS) {
@@ -1236,6 +1251,23 @@ describe('classifyInvoiceError', () => {
     expect(classifyInvoiceError(httpErr(400, { code: 'internal_error' }))).toEqual({
       kind: 'transient',
     });
+  });
+
+  it('treats unexpected_error_post_biller as transient (the live 400 body shape)', () => {
+    expect(classifyInvoiceError(httpErr(400, BILLER_400_BODY))).toEqual({ kind: 'transient' });
+  });
+
+  it('keeps the SAME prose without the biller code deterministic (near-miss)', () => {
+    // Only the machine code makes it transient. The message alone is prose
+    // (no code), and a different code next to it stays a real rejection.
+    const { error: _code, ...semCodigo } = BILLER_400_BODY;
+    expect(classifyInvoiceError(httpErr(400, semCodigo))).toEqual({
+      kind: 'deterministic',
+      code: null,
+    });
+    expect(
+      classifyInvoiceError(httpErr(400, { ...BILLER_400_BODY, error: 'unexpected_error' })),
+    ).toEqual({ kind: 'deterministic', code: 'unexpected_error' });
   });
 });
 
