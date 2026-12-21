@@ -37,6 +37,7 @@ import {
   type PedidoFormHandle,
 } from './frete/fields';
 
+import { etiquetaPendente } from './frete/enderecoAteEtiqueta';
 import { isAtivacaoDeFrete, seedVolumePadrao } from './frete/seedVolumePadrao';
 import { prazoDespachoManual } from './frete/prazoDespacho';
 import {
@@ -58,6 +59,13 @@ export interface FreteTabProps {
   disabled?: boolean;
   /** Present in edit mode; absent on /pedidos/novo. */
   pedidoId?: string;
+  /**
+   * The caller may write the pedido, so the delivery address may stay editable
+   * past the estado lock (`disabled`) while no label has been bought yet — the
+   * fix for a label refused over a bad CEP. The frete half of the decision
+   * (`etiquetaPendente`, not marketplace-owned) is taken here.
+   */
+  liberarEnderecoAteEtiqueta?: boolean;
 }
 
 /**
@@ -70,7 +78,13 @@ export interface FreteTabProps {
  * default — Flutter's, except `modalidade` (supplied by the caller here) and
  * `ehReverso`, both of which deliberately diverge (#1090).
  */
-export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
+export function FreteTab({
+  form,
+  db,
+  disabled,
+  pedidoId,
+  liberarEnderecoAteEtiqueta,
+}: FreteTabProps) {
   const freteInicial = form.watch('freteInicial');
   // The `??` covers the NO-BLOCK case only — a pedido whose `freteInicial` is
   // null, which the NF-e generator also reads as '9'
@@ -316,6 +330,18 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   // Grátis" rows map to several services). `null` for every other block, a quote included.
   const formaEnvioLi = formaEnvioLiDoFrete(freteInicial?.externalOptionData);
   const prazoBloqueado = headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
+  // The delivery address alone outlives the estado lock until a label exists: a
+  // carrier refusing the label over the address (e.g. Melhor Envio's
+  // "to.postal_code inválido") must be fixable on a pago pedido. Never for a
+  // marketplace-owned block (the importer owns that address), nor while
+  // ownership is still resolving.
+  const enderecoLiberado =
+    headerDisabled &&
+    liberarEnderecoAteEtiqueta === true &&
+    !marketplaceOwned &&
+    !(integracaoRef != null && loadingIntegracao) &&
+    etiquetaPendente(freteInicial);
+  const enderecoDisabled = headerDisabled && !enderecoLiberado;
 
   function renderTipoFields() {
     // BEFORE the `!integracaoRef` branch: ownership does not depend on the
@@ -482,8 +508,13 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
                 shouldValidate: true,
               })
             }
-            disabled={headerDisabled}
+            disabled={enderecoDisabled}
           />
+          {enderecoLiberado && (
+            <Text size="xs" c="dimmed">
+              Endereço de entrega liberado até a compra da etiqueta.
+            </Text>
+          )}
 
           <Controller
             control={form.control}
