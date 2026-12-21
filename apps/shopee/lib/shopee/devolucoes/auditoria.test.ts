@@ -115,6 +115,7 @@ function entrada(over: Partial<EntradaAuditoriaShopee> = {}): EntradaAuditoriaSh
     agoraUs: AGORA_US,
     escrow: ok(escrow({ reverse_shipping_fee: 0 })),
     statusPedido: ok(SHOPEE_ORDER_STATUS.completed),
+    atualizacaoPedidoUs: null,
     devolucoes: [{ returnSn: RETURN_SN, detalhe: ok(devolucao()) }],
     metricas: metricasVazias(),
     ...over,
@@ -1128,6 +1129,85 @@ describe('reputação — a presença do pedido nas métricas', () => {
     expect(r.reputacao.detalhes).toEqual([
       { codigo: CODIGO_REPUTACAO_SHOPEE.metricaTruncada, valorBruto: null },
     ]);
+  });
+});
+
+describe('entrega FALHA — o pedido volta ao vendedor SEM devolução (sem return_sn)', () => {
+  const freteDeVolta = {
+    reverse_shipping_fee: 0,
+    final_return_to_seller_shipping_fee: 15,
+    escrow_amount: -15,
+  };
+
+  it('pedido CANCELLED sem devolução, frete de volta no escrow final → cobradas', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({
+        ...comEscrow(freteDeVolta),
+        statusPedido: ok(SHOPEE_ORDER_STATUS.cancelled),
+        devolucoes: [],
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(r.tarifas.itens).toEqual([
+      expect.objectContaining({
+        codigo: CODIGO_TARIFA_SHOPEE.freteRetornoAoVendedor,
+        valorCentavos: 1500,
+      }),
+    ]);
+  });
+
+  it('pedido CANCELLED sem devolução e sem custo de volta → nenhuma (não espera para sempre)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({
+        ...comEscrow({ reverse_shipping_fee: 0, final_return_to_seller_shipping_fee: 0 }),
+        statusPedido: ok(SHOPEE_ORDER_STATUS.cancelled),
+        devolucoes: [],
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+  });
+
+  it('QUASE-FALHA: pedido COMPLETED sem devolução lida → pendente (uma devolução ainda pode abrir)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({
+        ...comEscrow(freteDeVolta),
+        statusPedido: ok(SHOPEE_ORDER_STATUS.completed),
+        devolucoes: [],
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it('reputação sem devolução: o relógio é o update_time do PEDIDO — antigo → desconhecido', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({
+        statusPedido: ok(SHOPEE_ORDER_STATUS.cancelled),
+        atualizacaoPedidoUs: AGORA_US - 31 * DIA_US,
+        devolucoes: [],
+      }),
+    );
+    expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido);
+  });
+
+  it('QUASE-FALHA: pedido atualizado há pouco → pendente; sem relógio nenhum → pendente', () => {
+    for (const atualizacaoPedidoUs of [AGORA_US - 29 * DIA_US, null]) {
+      const r = montarResultadoAuditoriaShopee(
+        entrada({
+          statusPedido: ok(SHOPEE_ORDER_STATUS.cancelled),
+          atualizacaoPedidoUs,
+          devolucoes: [],
+        }),
+      );
+      expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.pendente);
+    }
+  });
+
+  it('com devolução lida, o relógio do pedido é IGNORADO (manda o create_time da devolução)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({ atualizacaoPedidoUs: AGORA_US - 400 * DIA_US }),
+    );
+    const semRelogio = montarResultadoAuditoriaShopee(entrada());
+    expect(r.reputacao.veredito).toBe(semRelogio.reputacao.veredito);
   });
 });
 

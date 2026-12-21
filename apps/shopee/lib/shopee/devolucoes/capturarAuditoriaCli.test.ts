@@ -315,6 +315,8 @@ function vereditoEsperado() {
     agoraUs: AGORA_US,
     escrow: { ok: true, valor: shopeeEscrowDetailPayloadSchema.parse(ESCROW) },
     statusPedido: { ok: true, valor: SHOPEE_ORDER_STATUS.completed },
+    // Ignored while a return is read (it is only the no-return clock).
+    atualizacaoPedidoUs: null,
     devolucoes: [RETURN_SN, RETURN_SN_DO_ESCROW].map((returnSn) => ({
       returnSn,
       detalhe: {

@@ -149,7 +149,8 @@
  * common case, and it still proves nothing about the order:
  *
  * - while the return is recent (its `create_time` within
- *   {@link JANELA_METRICA_RECENTE_DIAS}, or no return clock at all) ⇒ `pendente`
+ *   {@link JANELA_METRICA_RECENTE_DIAS} — or, when no return exists at all, as a
+ *   failed delivery's, the ORDER's `update_time`; no clock at all) ⇒ `pendente`
  *   — the next check may find it;
  * - after that ⇒ `desconhecido` (no motivo) — the period that could have counted
  *   it has rolled over, and Shopee keeps no history we can read.
@@ -226,6 +227,12 @@ export interface EntradaAuditoriaShopee {
   readonly escrow: Leitura<ShopeeEscrowDetail>;
   /** `get_order_detail.order_status` (`null` when the order was not returned). */
   readonly statusPedido: Leitura<string | null>;
+  /**
+   * The order's own `update_time`, µs (`null` when unread or zero-filled) — the
+   * reputation half's recency clock when NO return exists (a failed delivery
+   * coming back opens none).
+   */
+  readonly atualizacaoPedidoUs: number | null;
   /** One per known `return_sn` (incidentes ∪ escrow `return_order_sn_list`). */
   readonly devolucoes: readonly {
     readonly returnSn: string;
@@ -708,7 +715,13 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   // money still moves can be charged after the escrow release; no return read
   // at all is no evidence the return is over — both keep the half re-checking.
   const devolucaoAberta = detalhes.some((d) => devolucaoAindaMove(d, e.agoraUs));
-  const semDevolucaoLida = detalhes.length === 0;
+  // ⚠️ EXCEPT on a CANCELLED order: a failed delivery coming back to the seller
+  // opens NO return (no `return_sn` ever exists), and its cost is
+  // `final_return_to_seller_shipping_fee` on a final escrow. Waiting for a
+  // return there would keep the audit `pendente` until it expired. A COMPLETED
+  // order with no return still waits: a return can be opened after completion.
+  const semDevolucaoLida =
+    detalhes.length === 0 && e.statusPedido.valor !== SHOPEE_ORDER_STATUS.cancelled;
   const reembolsoNoEscrow =
     income.seller_return_refund !== null && centavosDeReais(income.seller_return_refund) !== 0;
   // An accepted refund the escrow does not show yet: (b) cannot be evaluated
@@ -787,8 +800,14 @@ function linhaConta(metricId: number, linha: PedidoDeMetrica, orderSn: string): 
   return linha.tipo === null || linha.tipo === SHOPEE_TIPO_NAO_CUMPRIMENTO_DEVOLUCAO;
 }
 
-/** The newest return `create_time` in µs, or `null` when no return carries one. */
+/**
+ * The newest return `create_time` in µs; with no return read at all, the
+ * order's own `update_time` (a failed delivery opens no return); `null` when
+ * neither clock exists — read as recent, so the half keeps waiting, bounded by
+ * the core's expiry window.
+ */
 function relogioDaDevolucao(e: EntradaAuditoriaShopee): number | null {
+  if (e.devolucoes.length === 0) return e.atualizacaoPedidoUs;
   let maior: number | null = null;
   for (const devolucao of e.devolucoes) {
     if (!devolucao.detalhe.ok) continue;

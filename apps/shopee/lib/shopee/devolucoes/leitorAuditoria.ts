@@ -79,6 +79,7 @@ import {
   type Leitura,
   type MetricaLida,
 } from './auditoria';
+import { microsDeSegundosShopee, segundosShopeeUtilizaveis } from '../pedidos/orderMapping';
 import { PREFIXO_ID_INCIDENTE_DEVOLUCAO } from './idsDevolucao';
 
 /** The client surface the reader uses — four reads, no write. */
@@ -366,9 +367,13 @@ export function criarLeitorAuditoriaShopee(
     const client = cliente.valor;
 
     const escrow = await tentar(() => client.getEscrowDetail({ orderSn }));
+    let atualizacaoPedidoUs: number | null = null;
     const statusPedido = await tentar(async () => {
       const detalhe = await client.getOrderDetail({ orderSnList: [orderSn] });
-      return detalhe.order_list.find((o) => o.order_sn === orderSn)?.order_status ?? null;
+      const pedido = detalhe.order_list.find((o) => o.order_sn === orderSn);
+      const segundos = segundosShopeeUtilizaveis(pedido?.update_time ?? null);
+      atualizacaoPedidoUs = segundos === null ? null : microsDeSegundosShopee(segundos);
+      return pedido?.order_status ?? null;
     });
 
     const doIncidente = await returnSnsConhecidos(alvo.pedidoOrigemId);
@@ -398,6 +403,7 @@ export function criarLeitorAuditoriaShopee(
       agoraUs: deps.agoraUs,
       escrow,
       statusPedido,
+      atualizacaoPedidoUs,
       devolucoes,
       metricas,
     });
