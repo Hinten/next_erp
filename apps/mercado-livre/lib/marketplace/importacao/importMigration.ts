@@ -478,7 +478,11 @@ export async function startUptinMigration(
     tx.create(
       opRef,
       operations.parse({
-        ...target,
+        // Named, never spread: the route hands in a WIDER object (it also
+        // carries integracaoId + itemId) and the receipt's write parse refuses
+        // unknown keys, which made every operator-started migration a 500.
+        produtoId: target.produtoId,
+        linkDocId: target.linkDocId,
         sellerUserId,
         attempt,
         claimedAt,
