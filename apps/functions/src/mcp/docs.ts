@@ -103,7 +103,7 @@ const shared: Record<string, string> = {
   'file.download_url': 'Endereço temporário de download fornecido pela conversa.',
   'file.file_name': 'Nome original do arquivo.',
   'file.mime_type': 'Tipo declarado. O ERP confere o conteúdo real.',
-  uploadId: 'ID de um envio privado feito por enviar_foto ou pelo ERP.',
+  uploadId: 'ID de um envio privado feito por preparar_envios, enviar_foto ou pelo ERP.',
   uploadIds: 'IDs dos envios privados a anexar, na ordem desejada.',
   remover: 'Índices (desde 0) dos itens atuais a remover, como listados em obter_produto.',
   owner: 'product para produto, chart para tabela de medidas.',
@@ -160,20 +160,40 @@ const perTool: Record<string, string> = {
   'enviar_arquivo:tipo':
     'video (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB).',
   'enviar_arquivo:nome': 'Nome exibido do arquivo. Padrão: o nome original.',
+  'preparar_envios:arquivos':
+    'Os arquivos a enviar, um item por arquivo. Peça todos de uma vez: cada um recebe seu próprio ticket.',
+  'preparar_envios:arquivos[].tipo':
+    'foto (JPEG, PNG ou WebP, até 5 MiB), video (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB).',
+  'preparar_envios:arquivos[].nome':
+    'Nome do arquivo. Aparece na resposta, para casar cada ticket com o arquivo, e no cadastro de vídeos e anexos.',
+  'propor_produto:detalhesVariacoes':
+    'Nome, SKU, GTIN e código no fornecedor de cada variação criada por esta proposta, uma por item. Envie só os campos conhecidos: os demais são gerados a partir do pai.',
+  'propor_produto:detalhesVariacoes[].opcoes':
+    'A combinação: exatamente uma opção de cada grupo enviado em variacoes, em qualquer ordem.',
+  'propor_produto:detalhesVariacoes[].opcoes[].grupoId': 'ID do grupo, como em variacoes.',
+  'propor_produto:detalhesVariacoes[].opcoes[].varianteId':
+    'ID da opção dentro do grupo, como em variacoes.',
+  'propor_produto:detalhesVariacoes[].nome':
+    'Nome da variação. Omita para o ERP gerar a partir do nome do pai e das opções.',
+  'propor_produto:detalhesVariacoes[].sku':
+    'SKU da variação. Omita para o ERP gerar a partir do SKU do pai. Não pode repetir.',
+  'propor_produto:detalhesVariacoes[].gtin':
+    'GTIN/EAN real da variação. Não gere códigos: omita quando não souber.',
+  'propor_produto:detalhesVariacoes[].codFornecedor': 'Código da variação no fornecedor.',
   'obter_foto:uploadId': 'ID do envio privado da foto.',
   'propor_produto:fotos':
-    'Fotos do produto novo, na ordem de exibição. Envie antes com enviar_foto. Aplicadas junto com o produto.',
-  'propor_produto:fotos[].uploadId': 'ID do envio privado da foto, de enviar_foto.',
+    'Fotos do produto novo, na ordem de exibição. Envie antes com preparar_envios. Aplicadas junto com o produto.',
+  'propor_produto:fotos[].uploadId': 'ID do envio privado da foto, de preparar_envios.',
   'propor_produto:fotos[].variacao':
     'Opção de variação desta foto, uma das enviadas em variacoes. Omita para todas as variações.',
   'propor_produto:fotos[].variacao.grupoId': 'ID do grupo da opção, como em variacoes.',
   'propor_produto:fotos[].variacao.varianteId': 'ID da opção dentro do grupo, como em variacoes.',
   'propor_produto:videos':
-    'Vídeos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo video).',
-  'propor_produto:videos[].uploadId': 'ID do envio privado do vídeo, de enviar_arquivo.',
+    'Vídeos do produto novo, na ordem de exibição. Envie antes com preparar_envios (tipo video).',
+  'propor_produto:videos[].uploadId': 'ID do envio privado do vídeo, de preparar_envios.',
   'propor_produto:anexos':
-    'Anexos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo anexo).',
-  'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de enviar_arquivo.',
+    'Anexos do produto novo, na ordem de exibição. Envie antes com preparar_envios (tipo anexo).',
+  'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de preparar_envios.',
   'consultar_proposta:id':
     'ID da proposta, devolvido pela ferramenta que a criou ou por listar_propostas.',
   'retirar_proposta:id': 'ID da proposta a retirar. Só propostas suas ainda não decididas.',
@@ -221,30 +241,32 @@ export const GUIA_CADASTRO = `# Guia de cadastro de produtos do ERP
 5. Proponha. Toda alteração vira uma proposta que um operador revisa em /produtos/revisoes. Proposta não é alteração aplicada.
 Use somente as ferramentas deste MCP. Nunca use navegador nem as telas do ERP para criar, editar, aprovar ou retirar propostas: a revisão é do operador.
 Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
+Trabalhe em uma rodada só: reúna tudo, tire as dúvidas de uma vez, envie os arquivos e faça uma única proposta completa. Cada proposta a mais é outra revisão para o operador.
+Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir. Se a resposta trouxer faltando, veja o que consta nas fontes, complete tudo e substitua a proposta uma única vez; o que não consta nas fontes fica vazio e você avisa o operador.
 
 ## Propostas
 - Uma proposta é uma foto fixa do que você enviou. Ela não pode ser editada pelo MCP.
 - Status: draft (bloqueada, não pode ser aprovada), review (aguarda o operador), changes (o operador pediu ajustes: leia comment), conflict (o cadastro mudou depois da proposta), applied (aplicada), rejected (rejeitada), withdrawn (retirada). sending, validation e unconfirmed indicam um envio a um canal em andamento: não mexa.
 - Para corrigir uma proposta em draft, review, changes ou conflict:
   1. Leia a entrada enviada com consultar_proposta (campo input) e a revisão atual.
-  2. Crie a proposta corrigida, completa, com um requestId novo.
-  3. Retire a antiga com retirar_proposta (id, revisão atual e motivo citando a nova).
+  2. Crie a proposta corrigida, completa, com um requestId novo e com substitui (id e revisão da antiga). A antiga é retirada na mesma operação; se ela já foi aprovada ou mudou, nada é criado.
+- Use retirar_proposta (id, revisão atual e motivo) só para desistir de uma proposta sem criar outra.
 - Reutilize um requestId só para repetir exatamente a mesma chamada (por exemplo, depois de uma falha de rede). Com outros dados ele é recusado.
-- Se a resposta trouxer propostasPendentesMesmoSku, retire as propostas antigas que a nova substitui.
+- Se a resposta trouxer propostasPendentesMesmoSku, retire com retirar_proposta as antigas que a nova substitui.
 - Uma proposta aprovada, aplicada ou em envio não pode ser retirada, nem um conflict que surgiu depois da aprovação (o operador resolve). Para desfazer o efeito, proponha uma nova alteração.
 
 ## Produto novo
-- Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), variações, medidas, custo, listas de preço, e as fotos, vídeos e anexos (fotos, videos, anexos). Se o esquema de propor_produto tiver um campo para a tabela de medidas, informe-a ali também.
+- Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), categoria, medidas, custo, listas de preço, variações, nome, SKU, GTIN e código no fornecedor de cada variação (detalhesVariacoes), a tabela de medidas (tabelaMedidas), e as fotos, vídeos e anexos (fotos, videos, anexos).
 - O produto só existe depois que o operador aprovar a proposta. O ID do novo produto é o ID da proposta (produtoId em consultar_proposta).
 - Até lá, nenhuma ferramenta age sobre ele: propor_alteracao_produto, propor_alteracao_variacoes, organizar_fotos, organizar_midia, propor_vinculo_tabela e as ferramentas de anúncio falham porque o produto ainda não existe. Não tente contornar.
 - propor_vinculo_tabela vincula uma tabela de medidas a um produto que já existe. Use-a depois da aprovação quando a tabela não foi informada no próprio propor_produto.
-- Envie antes as fotos com enviar_foto e os vídeos e anexos com enviar_arquivo, e inclua os uploadIds no propor_produto (os envios expiram em 7 dias). Quando listar_propostas mostrar applied, siga com as propostas que dependem do produto.
+- Envie antes todos os arquivos com preparar_envios e inclua os uploadIds no propor_produto (os envios expiram em 7 dias). Quando listar_propostas mostrar applied, siga com as propostas que dependem do produto.
 
 ## Família de produtos
 - Todo produto vendável tem um pai. As variações são produtos filhos com paiId apontando para o pai.
 - SKU do pai: use o do fornecedor ou da loja, se existir. Senão, omita o sku em propor_produto e o ERP gera um SKU único, mostrado na prévia. Nunca invente um SKU.
 - Um produto sem variações tem um único filho implícito, mantido pelo ERP. Edite sempre o pai.
-- Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; ajuste nome, SKU, GTIN e código no fornecedor de cada variação com propor_alteracao_variacoes.
+- Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; num produto novo, informe nome, SKU, GTIN e código no fornecedor de cada variação em detalhesVariacoes; num produto existente, use propor_alteracao_variacoes.
 - As variações vêm de grupos (ex.: Cor, Tamanho) e suas opções. O ERP gera uma variação por combinação. Para incluir combinações use propor_variacoes, sempre listando também as opções já existentes. O MCP não remove variações.
 
 ## Tabela de medidas
@@ -272,7 +294,10 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 - Envie somente os campos que mudam.
 
 ## Fotos, vídeos e anexos
-- Produto novo: envie primeiro cada foto com enviar_foto e cada vídeo ou anexo com enviar_arquivo. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
+- Para enviar arquivos do seu computador, chame preparar_envios com todos eles e rode o comando curl devolvido, uma vez por arquivo, um de cada vez. Cada ticket serve para um arquivo e vale 10 minutos. Não passe fotos em base64.
+- Sem acesso à rede ou ao terminal? Peça ao operador a permissão de rede ou que envie as fotos no ERP, em Revisões de produtos > Enviar fotos, e cole os códigos. No ChatGPT, use enviar_foto e enviar_arquivo com o arquivo anexado.
+- Antes de enviar, não há como ligar uma foto a uma variação: guarde qual uploadId é de qual opção e informe em variacao.
+- Produto novo: envie primeiro todas as fotos, vídeos e anexos. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
 - Em propor_produto, a ordem de fotos é a ordem de exibição. Para uma foto de uma opção, informe em variacao uma das opções enviadas em variacoes.
 - Produto existente: organizar_fotos adiciona, remove e ordena fotos; cada foto vale para todas as variações ou para uma opção (variantePath). organizar_midia faz o mesmo com vídeos e anexos.
 - Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.

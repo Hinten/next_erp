@@ -23,6 +23,8 @@ import { useAuth } from '@/lib/auth';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { fotoArquivoIdCandidates, useProdutoFotoUrl } from '@/lib/produtos/fotoCapa';
 import { consoleApi, errorMessage } from '@/lib/erp-mcp/console';
+import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
+import { optionName, useGrupos } from './variationNames';
 
 function Thumbnail({ id }: { id: string }) {
   const { user } = useAuth();
@@ -98,6 +100,7 @@ function ExistingPhoto({ foto }: { foto: Foto }) {
 }
 
 export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> }) {
+  const { grupos } = useGrupos(order.after.some((foto) => foto.variantePath));
   const removed = order.removidas.flatMap((i) => {
     const foto = order.before[i];
     return foto ? [{ i, foto }] : [];
@@ -147,7 +150,7 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
                 </Text>
                 {upload ? <Thumbnail id={upload.uploadId} /> : <ExistingPhoto foto={foto} />}
                 <Text size="xs" c="dimmed">
-                  {foto.variantePath || 'Todas as variações'}
+                  {foto.variantePath ? optionName(grupos, foto.variantePath) : 'Todas as variações'}
                 </Text>
               </Stack>
             </Paper>
@@ -158,50 +161,139 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
   );
 }
 
+const MAX_FILES = 20;
+const readBase64 = (source: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(source);
+  });
+const invalidPhoto = (file: File) =>
+  file.size > 5 * 1024 * 1024 ||
+  !file.size ||
+  !['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
+
+type Sent = { file: File; uploadId?: string; error?: string };
+
+/**
+ * Sends photos the agent cannot send itself. One request per photo, in order, so
+ * one refused photo does not cost the others: it keeps its reason and can be
+ * retried alone. The copied text pairs each code with its file name, which is how
+ * the agent knows which photo belongs to which variation.
+ */
 export function Upload({ onClose }: { onClose: () => void }) {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [rows, setRows] = useState<Sent[]>([]);
   const upload = useMutation({
     retry: false,
     gcTime: 0,
-    mutationFn: async (source: File) => {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(source);
-      });
-      return consoleApi.upload(base64);
+    mutationFn: async (queue: Sent[]) => {
+      for (const { file, uploadId } of queue) {
+        if (uploadId) continue;
+        const result: Sent = await readBase64(file)
+          .then(consoleApi.upload)
+          .then(
+            (done) => ({ file, uploadId: done.uploadId }),
+            (err: unknown) => {
+              if (
+                err instanceof AdminClientHttpError ||
+                err instanceof AdminClientNetworkError ||
+                err instanceof DOMException // The browser could not read the file.
+              )
+                return { file, error: errorMessage(err) };
+              throw err;
+            },
+          );
+        setRows((now) => now.map((row) => (row.file === file ? result : row)));
+      }
     },
   });
-  const invalid =
-    file &&
-    (file.size > 5 * 1024 * 1024 ||
-      !file.size ||
-      !['image/jpeg', 'image/png', 'image/webp'].includes(file.type));
+  const send = (queue: Sent[]) => {
+    // A row being retried shows as waiting again, not with its old error.
+    const next = queue.map(({ file, uploadId }) => ({ file, uploadId }));
+    setRows(next);
+    upload.mutate(next);
+  };
+  const error =
+    files.length > MAX_FILES
+      ? `Selecione até ${MAX_FILES} fotos por vez.`
+      : files.some(invalidPhoto)
+        ? 'Fotos inválidas ou acima de 5 MB: ' +
+          files
+            .filter(invalidPhoto)
+            .map((f) => f.name)
+            .join(', ')
+        : null;
+  const sent = rows.filter((row) => row.uploadId);
+  const failed = rows.filter((row) => row.error);
   return (
-    <Modal opened onClose={onClose} title="Enviar foto privada" centered>
+    <Modal
+      opened
+      onClose={onClose}
+      closeOnClickOutside={!upload.isPending}
+      title="Enviar fotos privadas"
+      size="lg"
+      centered
+    >
       <Stack>
         <Text size="sm">
-          Esta foto fica disponível para a revisão. O envio aqui não altera o produto nem publica a
-          imagem.
+          Estas fotos ficam disponíveis para a revisão. O envio aqui não altera o produto nem
+          publica as imagens.
         </Text>
-        {upload.data ? (
+        {rows.length > 0 ? (
           <>
-            <Photos ids={[upload.data.uploadId]} />
-            <Text size="sm">Copie o código da foto e envie ao assistente na conversa.</Text>
+            <Text size="sm" fw={600} role="status">
+              {sent.length} de {rows.length} fotos enviadas
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              {rows.map(({ file, uploadId, error }, i) => (
+                <Paper key={i} p="sm" withBorder>
+                  <Stack gap="xs">
+                    <Text size="sm" fw={600} style={{ overflowWrap: 'anywhere' }}>
+                      {file.name}
+                    </Text>
+                    {uploadId ? (
+                      <Thumbnail id={uploadId} />
+                    ) : error ? (
+                      <Text size="sm" c="red">
+                        {error}
+                      </Text>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Aguardando envio
+                      </Text>
+                    )}
+                  </Stack>
+                </Paper>
+              ))}
+            </SimpleGrid>
+            {upload.isError && <Alert color="red">{errorMessage(upload.error)}</Alert>}
+            {!upload.isPending && sent.length > 0 && (
+              <Text size="sm">Copie os códigos das fotos e envie ao assistente na conversa.</Text>
+            )}
             <Group justify="flex-end">
               <Button
                 variant="default"
+                disabled={upload.isPending}
                 onClick={() => {
                   upload.reset();
-                  setFile(null);
+                  setRows([]);
+                  setFiles([]);
                 }}
               >
-                Outra foto
+                Outras fotos
               </Button>
-              <CopyButton value={upload.data.uploadId}>
+              {!upload.isPending && (failed.length > 0 || upload.isError) && (
+                <Button variant="default" onClick={() => send(rows)}>
+                  Tentar de novo
+                </Button>
+              )}
+              <CopyButton value={sent.map((r) => `${r.file.name}: ${r.uploadId}`).join('\n')}>
                 {({ copied, copy }) => (
-                  <Button onClick={copy}>{copied ? 'Copiado' : 'Copiar código'}</Button>
+                  <Button onClick={copy} loading={upload.isPending} disabled={!sent.length}>
+                    {copied ? 'Copiado' : sent.length === 1 ? 'Copiar código' : 'Copiar códigos'}
+                  </Button>
                 )}
               </CopyButton>
             </Group>
@@ -209,28 +301,21 @@ export function Upload({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <FileInput
-              label="Foto"
+              label="Fotos"
               accept="image/jpeg,image/png,image/webp"
+              multiple
               clearable
-              value={file}
-              disabled={upload.isPending}
-              description="JPEG, PNG ou WebP de até 5 MB"
+              value={files}
+              description={`JPEG, PNG ou WebP de até 5 MB cada, até ${MAX_FILES} por vez`}
               leftSection={<IconPhoto size={18} />}
-              error={invalid ? 'Selecione uma foto válida de até 5 MB.' : null}
-              onChange={(file) => {
-                upload.reset();
-                setFile(file);
-              }}
+              error={error}
+              onChange={setFiles}
             />
-            {upload.isError && <Alert color="red">{errorMessage(upload.error)}</Alert>}
             <Button
-              disabled={!file || Boolean(invalid)}
-              loading={upload.isPending}
-              onClick={() => {
-                if (file) upload.mutate(file);
-              }}
+              disabled={!files.length || Boolean(error)}
+              onClick={() => send(files.map((file) => ({ file })))}
             >
-              Enviar foto
+              {files.length > 1 ? `Enviar ${files.length} fotos` : 'Enviar foto'}
             </Button>
           </>
         )}

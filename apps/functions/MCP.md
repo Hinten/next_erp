@@ -94,6 +94,13 @@ codex mcp add next-erp --url https://mcp.example.com/mcp --oauth-client-id next-
 codex mcp login next-erp --scopes catalog.read
 ```
 
+To register products, log in with the writing scopes instead. A session keeps the
+scopes it was granted: log in again after adding one.
+
+```sh
+codex mcp login next-erp --scopes catalog.read,catalog.propose,photos.stage,context.write,offline_access
+```
+
 For other clients, use authorization code with PKCE S256, a new random
 state and the exact resource URL. Submit the same redirect URI and resource
 at token exchange. Configure public client authentication (`none`). Browser
@@ -111,6 +118,30 @@ days. Refresh replay revokes the grant. Send a single JSON-RPC message per
 HTTP POST. The server limits usage to 120 units
 per UID per minute, with larger requests costing ten. Keep access tokens
 and download URLs out of logs.
+
+## Sending files from the agent
+
+Codex and Claude cannot hand a local file to an MCP tool, and base64 through
+the model only fits tiny images. `preparar_envios` (scope `photos.stage`)
+returns one ticket per file, up to 30, and a `curl` command for
+`POST /upload` on the `erpMcp` origin:
+
+```sh
+curl --fail-with-body -sS -X POST "https://mcp.example.com/upload" -H "Authorization: Bearer TICKET" -H "Content-Type: application/octet-stream" --data-binary "@foto.jpg"
+```
+
+- A ticket lives ten minutes and takes one file. Only its digest is stored, in
+  `mcpCredentials` with `expiraEm`, so there is no new collection, index or rule.
+- Each upload re-reads the ticket, its session, the MCP switch and the operator's
+  permissions in the transaction that stages the file. Revoking the session or
+  flipping the switch kills its open tickets.
+- Repeating the command with the same file returns the same `uploadId`. The same
+  ticket with another file is refused.
+- The content checks, limits and private staging are the ones of `enviar_foto`
+  and `enviar_arquivo`. A photo costs three units, a video or attachment ten.
+- Codex must be logged in with `photos.stage`, and its sandbox must allow
+  network access to the issuer. Without network, the operator sends the photos
+  at `/produtos/revisoes?upload=1` (up to 20 at a time) and pastes the codes.
 
 ## Migrating a legacy Mercado Livre listing
 
@@ -163,13 +194,19 @@ existing migration queue and preserve the receipts.
 - File a `propor_produto` with something missing, then the corrected one with
   the same SKU and a new `requestId`. The second response lists the first under
   `propostasPendentesMesmoSku`. `consultar_proposta` returns the original
-  `input`. Withdraw the first with `retirar_proposta` at its current revision:
+  `input`. File the correction once more with `substitui` (`id` and `revision` of
+  the pending one): the old proposal is withdrawn in the same transaction, and a
+  stale revision or an approved proposal creates nothing. To give up without a
+  new proposal, use `retirar_proposta` at the current revision:
   `/produtos/revisoes` shows it as **Retirada pelo agente** with the reason and
   no actions. A stale revision, an approved or applied proposal, and a
   `catalog.read`-only session are refused. Before approval, any follow-up on
   the new product (`propor_alteracao_produto`, `organizar_fotos`,
   `propor_vinculo_tabela`) says the product exists only after approval. The
   agent must never use a browser on the ERP screens.
+- Send one `propor_produto` with several mistakes (a wrong category, a wrong
+  option, an expired photo): the refusal lists all of them. A valid but thin one
+  answers with `faltando`, which is advice for the agent and is not stored.
 - Propose a product without `sku`. The preview must show the generated SKU
   (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
   check that the product holds exactly that SKU.
@@ -178,7 +215,10 @@ existing migration queue and preserve the receipts.
   `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show
   each catalog photo (derivative first, then the original) and refuse an
   index the product does not have.
-- Upload a supplier image at `/produtos/revisoes?upload=1` or via
+- Ask the agent to upload several local photos with `preparar_envios` and
+  `curl`. Check that a used ticket refuses another file and that revoking the
+  session refuses the remaining tickets.
+- Upload supplier images at `/produtos/revisoes?upload=1` or via
   `enviar_foto`. Share the returned upload ID with the assistant.
   `obter_foto` returns an owner-checked JPEG preview. Original inputs are
   limited to 5 MiB and 32 MP. Private normalized images expire after seven
@@ -191,10 +231,13 @@ existing migration queue and preserve the receipts.
   `produtos/<id>/videos|anexos` before approval. After approval, tick the
   channels for each video on the Vídeos tab: the MCP cannot measure format or
   duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
-  request, so larger files must come through the ChatGPT `file` parameter.
+  request, so larger files must come through `preparar_envios` or the ChatGPT
+  `file` parameter.
 - For a new product, stage two photos, a PDF and an MP4 first, then file ONE
-  `propor_produto` with `variacoes`, `fotos` (one tied to an option through
-  `variacao`), `videos` and `anexos`. The review shows the private thumbnails
+  `propor_produto` with `variacoes`, `detalhesVariacoes` (SKU, GTIN, name and
+  supplier code of each combination), `fotos` (one tied to an option through
+  `variacao`), `videos` and `anexos`. The Variações tab of the review shows the
+  groups and options selected on the parent and each variation's data. The review shows the private thumbnails
   in the proposed order and lists the video and attachment by name. Nothing
   reaches `produtos/<id>/…` before approval. Approve once: the product is
   created with the gallery on the parent, the option's photo carries its

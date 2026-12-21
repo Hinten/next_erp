@@ -15,6 +15,8 @@ import {
   produtoExtraDataSchema,
   produtoPageSchema,
   produtoSchema,
+  varianteFakePath,
+  type Produto,
 } from '@delfrance/schemas';
 import {
   catalogId,
@@ -54,11 +56,13 @@ import {
   simularVariacoes,
   skuInput,
   validateSkus,
+  variantDetails,
   variantSelection,
   type ChildPlan,
 } from './catalogVariants';
 import { chartForNewProduct, productChart } from './mlCharts';
 import { skuLivre, sorteioDaProposta } from './catalogSku';
+import { Problems } from './problems';
 import { McpError, type Tool, type ToolContext } from './types';
 
 const extra = produtoExtraDataSchema.shape;
@@ -115,54 +119,134 @@ const fields = z
   .partial();
 
 // Patches are allowlists with default-free fields. Missing fields must never clear a sibling.
-async function prepare(
-  ctx: ToolContext,
-  { categoriaId, extraData, ...values }: z.infer<typeof fields>,
-  kit: boolean,
-) {
+function productPatch({ categoriaId, extraData, ...values }: z.infer<typeof fields>, kit: boolean) {
   if (kit && (values.custo !== undefined || CAMPOS_DIMENSOES_KIT.some((k) => k in values)))
     throw new McpError('A composição do kit determina o custo, o peso e as dimensões.');
   if (extraData && !Object.keys(extraData).length)
     throw new McpError('Informe os dados complementares para editar.');
-  const patch = produtoCollection.parseMerge({
+  return produtoCollection.parseMerge({
     ...values,
     ...(categoriaId !== undefined
       ? { categoriaProdutoOuterRef: categoriaId ? 'documents/categorias/' + categoriaId : null }
       : {}),
   });
-  let categoria = null;
-  if (categoriaId) {
-    if (!(ctx.bits & PERM.categoria.read))
-      throw new McpError('É necessário acesso de leitura a categorias.');
-    const snap = await ctx.tx.get(categoriaCollection.docRef(ctx.db, {}, categoriaId));
-    if (!snap.exists) throw new McpError('Categoria não encontrada.');
-    categoria = {
-      id: categoriaId,
-      versao: version(snap),
-      nome: categoriaCollection.parseRead(snap.data()).nome,
-    };
-  }
-  return { patch, categoria, extraData };
+}
+async function readCategoria(ctx: ToolContext, categoriaId: string | null | undefined) {
+  if (!categoriaId) return null;
+  if (!(ctx.bits & PERM.categoria.read))
+    throw new McpError('É necessário acesso de leitura a categorias.');
+  const snap = await ctx.tx.get(categoriaCollection.docRef(ctx.db, {}, categoriaId));
+  if (!snap.exists) throw new McpError('Categoria não encontrada.');
+  return {
+    id: categoriaId,
+    versao: version(snap),
+    nome: categoriaCollection.parseRead(snap.data()).nome,
+  };
 }
 
 const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
+  detalhesVariacoes: variantDetails.optional(),
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
   tabelaMedidas: productChart.optional(),
   ...newProductMedia,
 });
+/**
+ * The sellable members of a new product: one per combination, or the implicit
+ * single member. Refusals of independent parts go to `problems`; one that stops
+ * the family from being formed is thrown.
+ */
+async function newMembers(
+  ctx: ToolContext,
+  parent: Produto,
+  {
+    variacoes,
+    detalhesVariacoes,
+  }: Pick<z.infer<typeof newInput>, 'variacoes' | 'detalhesVariacoes'>,
+  kit: {
+    dependencies: Awaited<ReturnType<typeof loadComponents>>;
+    recipe: Awaited<ReturnType<typeof recipePlan>>;
+  } | null,
+  problems: Problems,
+) {
+  const { id } = ctx;
+  if (!variacoes) {
+    const childId = id + '-un';
+    const [child, pointer] = buildMembroUnicoWriteOps(id, childId, parent);
+    if (child?.type !== 'set' || pointer?.type !== 'update')
+      throw new McpError('Falha ao gerar a unidade de venda.');
+    const after = produtoCollection.parse(child.data);
+    validateProduct(childId, after, parent.ehKit);
+    await validateSkus(ctx, [
+      { id, sku: parent.sku },
+      { id: childId, sku: after.sku },
+    ]);
+    const children: ChildPlan[] = [{ id: childId, before: null, after, patch: null }];
+    return { parent: { ...parent, ...pointer.data }, children, grupos: [], warnings: [] };
+  }
+  const { plans, patch, grupos } = await planVariants(
+    ctx,
+    id,
+    parent,
+    variacoes,
+    undefined,
+    undefined,
+    detalhesVariacoes,
+    problems,
+  );
+  const warnings: string[] = [];
+  if (kit) {
+    const { dependencies, recipe } = kit;
+    const generated = await matchRecipes(
+      ctx,
+      dependencies,
+      recipe.map,
+      plans.map((c) => ({ id: c.id, data: c.after })),
+    );
+    if (generated.errors.length) throw new McpError(generated.errors.join(' '));
+    warnings.push(...generated.warnings);
+    const familyIds = [id, ...plans.map((c) => c.id)];
+    for (const child of plans) {
+      const map = generated.porFilho[child.id];
+      if (!map || Object.keys(map).length !== Object.keys(recipe.map).length)
+        throw new McpError('A combinação das receitas gerou um componente duplicado ou ausente.');
+      const childRecipe = await recipePlan(
+        child.id,
+        familyIds,
+        dependencies,
+        recipeView(map),
+        null,
+        false,
+      );
+      child.after = produtoCollection.parse({ ...child.after, ...childRecipe.patch });
+      validateProduct(child.id, child.after, true);
+    }
+  }
+  return { parent: { ...parent, ...patch }, children: plans, grupos, warnings };
+}
+
 const CONFIRM_PUBLICADO =
   'Confirmo a publicação ou despublicação do produto no ERP. Anúncios nos canais não mudam.';
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (enviar_foto, enviar_arquivo) em fotos, videos e anexos: são aplicados junto com o produto. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
   async (
     ctx,
-    { componentes, variacoes, listasDePrecoIds, tabelaMedidas, fotos, videos, anexos, ...values },
+    {
+      componentes,
+      variacoes,
+      detalhesVariacoes,
+      listasDePrecoIds,
+      tabelaMedidas,
+      fotos,
+      videos,
+      anexos,
+      ...values
+    },
   ) => {
     const id = ctx.id;
     const ref = productRef(ctx, id);
@@ -180,72 +264,96 @@ const proporProduto = catalogTool(
       values.sku = sku;
       warnings.push('SKU gerado pelo ERP: ' + sku + '. Confira antes de aprovar.');
     }
-    const { categoria, patch, extraData } = await prepare(ctx, values, !!componentes);
-    const dependencies = await loadComponents(ctx, componentes?.map((row) => row.produtoId) ?? []);
-    const recipe = componentes
-      ? await recipePlan(id, [id], dependencies, componentes, null, false, !!variacoes)
-      : null;
-    const draft = produtoCollection.parse({ ...patch, ...recipe?.patch });
-    if (listasDePrecoIds.length && !draft.custo)
-      throw new McpError('Informe o custo para calcular os preços iniciais.');
-    const prices = await initialPrices(
-      ctx,
-      id,
-      draft,
-      listasDePrecoIds,
-      dependencies.resolved,
-      dependencies.measurements,
+    // Independent checks are collected, so one refusal lists everything to fix. A
+    // check that needs a failed one's result is skipped: it would only add noise.
+    const problems = new Problems();
+    const { extraData } = values;
+    const patch = await problems.run(() => productPatch(values, !!componentes));
+    const categoria = await problems.run(() => readCategoria(ctx, values.categoriaId));
+    const dependencies = await problems.run(() =>
+      loadComponents(ctx, componentes?.map((row) => row.produtoId) ?? []),
     );
-    const parent = { ...draft, precos: prices.precos };
-    let children: ChildPlan[];
-    let grupos: { grupoId: string; versao: string | null }[] = [];
-    if (variacoes) {
-      const result = await planVariants(ctx, id, parent, variacoes);
-      children = result.plans;
-      grupos = result.grupos;
-      Object.assign(parent, result.patch);
-      if (recipe) {
-        const generated = await matchRecipes(
-          ctx,
-          dependencies,
-          recipe.map,
-          children.map((c) => ({ id: c.id, data: c.after })),
-        );
-        if (generated.errors.length) throw new McpError(generated.errors.join(' '));
-        warnings.push(...generated.warnings);
-        const familyIds = [id, ...children.map((c) => c.id)];
-        for (const child of children) {
-          const map = generated.porFilho[child.id];
-          if (!map || Object.keys(map).length !== Object.keys(recipe.map).length)
-            throw new McpError(
-              'A combinação das receitas gerou um componente duplicado ou ausente.',
+    const recipe =
+      componentes && dependencies
+        ? await problems.run(() =>
+            recipePlan(id, [id], dependencies, componentes, null, false, !!variacoes),
+          )
+        : null;
+    const draft =
+      patch && recipe !== undefined
+        ? await problems.run(() => produtoCollection.parse({ ...patch, ...recipe?.patch }))
+        : undefined;
+    const prices =
+      draft && dependencies
+        ? await problems.run(() => {
+            if (listasDePrecoIds.length && !draft.custo)
+              throw new McpError('Informe o custo para calcular os preços iniciais.');
+            return initialPrices(
+              ctx,
+              id,
+              draft,
+              listasDePrecoIds,
+              dependencies.resolved,
+              dependencies.measurements,
             );
-          const childRecipe = await recipePlan(
-            child.id,
-            familyIds,
-            dependencies,
-            recipeView(map),
-            null,
-            false,
+          })
+        : undefined;
+    if (detalhesVariacoes && !variacoes)
+      problems.add('detalhesVariacoes exige variacoes na mesma proposta.');
+    const members = draft
+      ? await problems.run(() =>
+          newMembers(
+            ctx,
+            { ...draft, precos: prices?.precos ?? null },
+            { variacoes, detalhesVariacoes },
+            dependencies && recipe ? { dependencies, recipe } : null,
+            problems,
+          ),
+        )
+      : undefined;
+    // The same field the product screen and propor_vinculo_tabela write, created with the product.
+    const chart = tabelaMedidas
+      ? await problems.run(() => {
+          if (!(ctx.bits & PERM.integracao.read))
+            throw new McpError(
+              'É necessário acesso de leitura a integrações para conferir a tabela.',
+            );
+          return chartForNewProduct(
+            ctx,
+            tabelaMedidas,
+            (members?.children ?? []).map((c) => ({
+              id: c.id,
+              variacoesUid: c.after.variacoesUid,
+            })),
           );
-          child.after = produtoCollection.parse({ ...child.after, ...childRecipe.patch });
-          validateProduct(child.id, child.after, true);
-        }
-      }
-    } else {
-      const childId = id + '-un';
-      const [child, pointer] = buildMembroUnicoWriteOps(id, childId, parent);
-      if (child?.type !== 'set' || pointer?.type !== 'update')
-        throw new McpError('Falha ao gerar a unidade de venda.');
-      const after = produtoCollection.parse(child.data);
-      Object.assign(parent, pointer.data);
-      validateProduct(childId, after, parent.ehKit);
-      children = [{ id: childId, before: null, after, patch: null }];
-      await validateSkus(ctx, [
-        { id, sku: parent.sku },
-        { id: childId, sku: after.sku },
-      ]);
+        })
+      : null;
+    // Media lives on the parent only, as the product screen stores a family's gallery. While the
+    // combinations are refused, photos are still checked against the options the agent sent.
+    const media = await problems.run(() =>
+      planNewProductMedia(
+        ctx,
+        id,
+        members?.parent ?? {
+          variacoesUid: (variacoes ?? []).map((v) => varianteFakePath(v.grupoId, v.varianteId)),
+        },
+        { fotos, videos, anexos },
+        problems,
+      ),
+    );
+    const details = await problems.run(() =>
+      extraData ? produtoExtraDataCollection.parse(extraData) : null,
+    );
+    problems.done();
+    if (!members || !prices || !dependencies || details === undefined || media === undefined)
+      throw new Error('A step failed without reporting a problem.');
+    const { parent, children, grupos } = members;
+    warnings.push(...members.warnings);
+    if (chart) {
+      parent.tabelaDeMedidasModaUid = chart.ref;
+      warnings.push(...chart.warnings);
     }
+    if (media) warnings.push(...media.warnings);
     // A kit's weight and box come from its components (#2358); the component reads
     // above are reused. Before any staged write: these are transaction reads.
     const dimensoes = await dimensoesDaPrevia(
@@ -254,24 +362,6 @@ const proporProduto = catalogTool(
       children,
       dependencies.measurements,
     );
-    // The same field the product screen and propor_vinculo_tabela write, created with the product.
-    if (tabelaMedidas && !(ctx.bits & PERM.integracao.read))
-      throw new McpError('É necessário acesso de leitura a integrações para conferir a tabela.');
-    const chart = tabelaMedidas
-      ? await chartForNewProduct(
-          ctx,
-          tabelaMedidas,
-          children.map((c) => ({ id: c.id, variacoesUid: c.after.variacoesUid })),
-        )
-      : null;
-    if (chart) {
-      parent.tabelaDeMedidasModaUid = chart.ref;
-      warnings.push(...chart.warnings);
-    }
-    // Media lives on the parent only, as the product screen stores a family's gallery.
-    const media = await planNewProductMedia(ctx, id, parent, { fotos, videos, anexos });
-    if (media) warnings.push(...media.warnings);
-    const details = extraData ? produtoExtraDataCollection.parse(extraData) : null;
     const complement = createAdminProdutoPort(ctx, { kind: 'extra', id });
     if (details) await saveProdutoExtraData(complement, id, details);
     produtoPageSchema.parse({ ...parent, ...media?.fields, id, extraData: details });
@@ -280,7 +370,7 @@ const proporProduto = catalogTool(
         produtoId: id,
         antes: null,
         depois: { ...productFields(parent, dimensoes.depois?.get(id)), extraData: details },
-        categoria,
+        categoria: categoria ?? null,
         grupos,
         variacoes: children.map(previewChild(dimensoes)),
         componentes: componentInfo(dependencies),
@@ -328,7 +418,9 @@ const proporAlteracaoProduto = catalogTool(
       members.flatMap((m) => Object.keys(m.data.componentesKit ?? {})),
     );
     validateStoredRecipes(members, dependencies);
-    const { categoria, patch, extraData } = await prepare(ctx, alteracoes, parent.data.ehKit);
+    const { extraData } = alteracoes;
+    const patch = productPatch(alteracoes, parent.data.ehKit);
+    const categoria = await readCategoria(ctx, alteracoes.categoriaId);
     const after = produtoSchema.parse({ ...parent.data, ...patch });
     const singleton = await readExtra(ctx, produtoId);
     const beforeExtra = singleton.data ? extraFields.parse(singleton.data) : null;

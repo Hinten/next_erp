@@ -84,6 +84,7 @@ describe('MCP protocol', () => {
           'organizar_fotos',
           'ver_foto_produto',
           'enviar_arquivo',
+          'preparar_envios',
           'organizar_midia',
           'propor_alteracao_variacoes',
           'guia_cadastro',
@@ -270,6 +271,7 @@ describe('MCP documentation', () => {
     'enviar_foto',
     'organizar_fotos',
     'enviar_arquivo',
+    'preparar_envios',
     'organizar_midia',
     'consultar_proposta',
     'retirar_proposta',
@@ -317,6 +319,24 @@ describe('MCP documentation', () => {
     expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
       expect.arrayContaining(['fotos', 'videos', 'anexos']),
     );
+  });
+  it('describes the one-shot flow: upload everything, propose once, replace in one call', () => {
+    const tools = descriptors(user);
+    const propor = tools.find((t) => t.name === 'propor_produto');
+    expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(['detalhesVariacoes', 'requestId', 'substitui']),
+    );
+    expect(tools.find((t) => t.name === 'preparar_envios')?.inputSchema.properties).toHaveProperty(
+      'arquivos',
+    );
+    // Only a proposal can replace a proposal.
+    for (const tool of tools)
+      expect('substitui' in tool.inputSchema.properties, tool.name).toBe(
+        checkTool(tool.name).kind === 'proposal',
+      );
+    for (const word of ['preparar_envios', 'curl', 'detalhesVariacoes', 'substitui', 'faltando'])
+      expect(GUIA_CADASTRO).toContain(word);
+    expect(GUIA_CADASTRO).toMatch(/lista todos os problemas/);
   });
   it('explains the proposal lifecycle: MCP only, immutable proposals, withdrawal and approval first', () => {
     expect(GUIA_CADASTRO).toMatch(/Nunca use navegador/);
