@@ -17,6 +17,8 @@ import {
   FALSO_AMAZON,
   ISENTOS_DE_DIGITOS,
   LIMITE_ANALISE_BYTES,
+  MAX_MENSAGENS_DE_ERRO_AMAZON,
+  MODELOS_COM_MENSAGEM_DE_ERRO_AMAZON,
   MODELOS_DE_CAMINHO_AMAZON,
   MODELO_DA_OPERACAO_AMAZON,
   NOTIFICACAO_ORDER_CHANGE,
@@ -39,6 +41,7 @@ import {
   codigoDeErroSeguro,
   cortarUtf8,
   mascararTexto,
+  mensagemDeErroListingAmazon,
   nomeDoModeloDaOperacaoAmazon,
   passaPredicadoAmazon,
   placeholderDeDocumento,
@@ -2152,5 +2155,137 @@ describe('the listings and feeds tables (step 12a)', () => {
     expect(regrasDaFolhaAmazon('getFeedDocument', 'compressionAlgorithm')).toEqual([
       { tipo: 'segredo' },
     ]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              The listings error message: the ONE named exception            */
+/* -------------------------------------------------------------------------- */
+
+describe('mensagemDeErroListingAmazon — the ONE named exception (log only)', () => {
+  const LISTING = '/listings/2021-08-01/items/AXXXXXXXXXXXXX/SKU-1';
+  const BUSCA_LISTINGS = '/listings/2021-08-01/items/AXXXXXXXXXXXXX';
+  const corpoCom = (...mensagens: unknown[]) =>
+    JSON.stringify({
+      errors: mensagens.map((message) => ({ code: 'InvalidInput', message, details: 'detalhe' })),
+    });
+  const mensagem = (caminho: string, status: number | null, corpo: string | null, maxBytes = 256) =>
+    mensagemDeErroListingAmazon({ caminho, status, corpo }, maxBytes);
+
+  it('★ keeps the message of a refused listings call (the reason a refused write gives)', () => {
+    expect(mensagem(LISTING, 400, corpoCom('Invalid mode for this patch'))).toEqual({
+      texto: 'Invalid mode for this patch',
+      truncado: false,
+      mascarados: 0,
+    });
+  });
+
+  it('★ the walk is unchanged: the same 400 excerpt still redacts message AND details', () => {
+    expect(logJson(LISTING, 400, JSON.parse(corpoCom('Invalid mode')))).toEqual({
+      errors: [{ code: 'InvalidInput', message: REDIGIDO, details: REDIGIDO }],
+    });
+  });
+
+  it('★ near-miss: every other path keeps the rule — no message', () => {
+    for (const caminho of [
+      GET_ORDER,
+      SEARCH,
+      BUSCA_LISTINGS,
+      BULK,
+      PACOTE,
+      NOTA_FISCAL,
+      STATUS_NF,
+      RDT,
+      DESCONHECIDO,
+      NOTIFICACAO_ORDER_CHANGE,
+      '/feeds/2021-06-30/feeds',
+    ]) {
+      expect(mensagem(caminho, 400, corpoCom('Invalid mode')).texto, caminho).toBeNull();
+    }
+  });
+
+  it('★ near-miss: only a 4xx other than 401/403 — never a 2xx, 3xx, 5xx, 401, 403 or no answer', () => {
+    for (const status of [400, 404, 409, 413, 415, 422, 429]) {
+      expect(mensagem(LISTING, status, corpoCom('m')).texto, String(status)).toBe('m');
+    }
+    for (const status of [401, 403, 200, 204, 302, 399, 500, 503, 400.5, null]) {
+      expect(mensagem(LISTING, status, corpoCom('m')).texto, String(status)).toBeNull();
+    }
+  });
+
+  it('masks what an echo may carry: a CPF (bare and punctuated), an e-mail, an LWA token', () => {
+    const m = mensagem(
+      LISTING,
+      400,
+      corpoCom(`cpf ${CPF_PONTUADO} / ${CPF} de a@b.co com Atza|IwEBIAbcDef0123456789`),
+    );
+    expect(m.texto).not.toBeNull();
+    const texto = m.texto ?? '';
+    expect(texto).not.toContain(CPF_PONTUADO);
+    expect(texto).not.toContain(CPF);
+    expect(texto).not.toContain('a@b.co');
+    expect(texto).not.toContain('IwEBIAbcDef');
+    expect(m.mascarados).toBe(4);
+  });
+
+  it('never reads details, a nested or differently-cased message, another key or a non-string', () => {
+    const corpo = JSON.stringify({
+      message: 'no topo',
+      errors: [
+        { code: 'A', details: 'so details' },
+        { code: 'B', erro: { message: 'aninhada' } },
+        { code: 'C', message: 42 },
+        { code: 'D', Message: 'maiuscula' },
+      ],
+    });
+    expect(mensagem(LISTING, 400, corpo).texto).toBeNull();
+  });
+
+  it(`reads at most ${MAX_MENSAGENS_DE_ERRO_AMAZON} entries, in order, joined with " | ", skipping an entry without one`, () => {
+    expect(mensagem(LISTING, 400, corpoCom('a', 'b', 'c', 'd')).texto).toBe('a | b | c');
+    expect(mensagem(LISTING, 400, corpoCom('a', '', 'c')).texto).toBe('a | c');
+    expect(mensagem(LISTING, 400, corpoCom(null, 'b')).texto).toBe('b');
+  });
+
+  it('mask first, cut second: cut to maxBytes, and a CPF at the cut leaves no digit', () => {
+    const longa = mensagem(LISTING, 400, corpoCom('word '.repeat(80)));
+    expect(longa.truncado).toBe(true);
+    expect(bytesUtf8(longa.texto ?? '')).toBe(256);
+    // 246 + 14 bytes: a cut first would keep `123.456.78`; the mask runs first.
+    const naBorda = mensagem(LISTING, 400, corpoCom(`${'ab '.repeat(82)}${CPF_PONTUADO}`));
+    expect(naBorda.texto).not.toMatch(/\d/);
+    expect(naBorda.mascarados).toBe(1);
+    // A 120+ run is a blob and is masked whole, never cut into a fragment.
+    expect(mensagem(LISTING, 400, corpoCom('x'.repeat(300))).texto).not.toContain('xxxx');
+  });
+
+  it('fails closed on a body that is not a JSON object holding an errors array', () => {
+    const grande = `{"errors":[{"message":"${'z'.repeat(LIMITE_ANALISE_BYTES.log)}"}]}`;
+    for (const corpo of [
+      null,
+      '',
+      'texto solto',
+      '"so uma string"',
+      '[{"message":"a"}]',
+      '{"errors":{"message":"a"}}',
+      '{"errors":"a"}',
+      grande,
+      `${'['.repeat(PROFUNDIDADE_MAXIMA_JSON + 1)}${']'.repeat(PROFUNDIDADE_MAXIMA_JSON + 1)}`,
+    ]) {
+      expect(mensagem(LISTING, 400, corpo).texto, String(corpo).slice(0, 40)).toBeNull();
+    }
+  });
+
+  it('the exception names exactly ONE template, the listings item path, an estrutural one', () => {
+    expect([...MODELOS_COM_MENSAGEM_DE_ERRO_AMAZON]).toEqual(['getListingsItem']);
+    const modelo = MODELOS_DE_CAMINHO_AMAZON.find((m) => m.nome === 'getListingsItem');
+    expect(modelo?.politica).toBe('estrutural');
+    expect(classificarCaminho(LISTING).modelo).toBe('getListingsItem');
+  });
+
+  it('★ a fixture never carries it: the fixture walk of the same body still fakes the message', () => {
+    const f = fixtureJson(LISTING, 400, JSON.parse(corpoCom('Invalid mode')));
+    expect(em(f, 'errors.0.message')).toBe(FALSO_AMAZON.texto);
+    expect(JSON.stringify(f)).not.toContain('Invalid mode');
   });
 });
