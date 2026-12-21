@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { PERM } from '@delfrance/auth';
@@ -28,8 +28,11 @@ const h = vi.hoisted(() => ({
   statusAtualizacaoPrecos: vi.fn(),
 }));
 
-// The rail is rendered EXPANDED, so the price-run panel the page hands it is on
-// screen; the selection is driven by hand through `h.onSelectionChange`.
+// The rail starts EXPANDED, so the price-run panel the page hands it is on
+// screen; "Alternar trilho" collapses it. Like `ActionSidePanel`, the stand-in
+// puts the panel at a DIFFERENT spot of its tree in each state, so the panel
+// remounts on every toggle. The selection is driven by hand through
+// `h.onSelectionChange`.
 vi.mock('@delfrance/ui', () => ({
   TableView: (props: {
     actions: ActionConfig<Integracao>[];
@@ -41,7 +44,25 @@ vi.mock('@delfrance/ui', () => ({
     h.actionsPanel = props.actionsPanel;
     h.painel = props.renderActionsPanelExtra;
     h.onSelectionChange = props.onSelectionChange;
-    return <>{props.renderActionsPanelExtra?.({ collapsed: false }) ?? null}</>;
+    const [colapsado, setColapsado] = useState(false);
+    const extra = props.renderActionsPanelExtra?.({ collapsed: colapsado }) ?? null;
+    return (
+      <>
+        <button type="button" onClick={() => setColapsado((c) => !c)}>
+          Alternar trilho
+        </button>
+        {colapsado ? (
+          <aside>
+            <span />
+            {extra}
+          </aside>
+        ) : (
+          <aside>
+            <div>{extra}</div>
+          </aside>
+        )}
+      </>
+    );
   },
 }));
 vi.mock('@/lib/auth', () => ({
@@ -143,6 +164,30 @@ describe('the price run in the action rail', () => {
         .checked,
     ).toBe(false);
     expect(within(dialogo).getByRole('button', { name: 'Iniciar atualização' })).toBeDefined();
+  });
+
+  it("⭐ collapsing and expanding the rail keeps the card's open dialog, box ticked", async () => {
+    renderPage();
+    act(() => h.onSelectionChange?.([row]));
+    await screen.findByText('Nenhuma atualização de preços registrada para esta conta.');
+    act(() => {
+      void precos()?.run([row]);
+    });
+    const consentimento = async () =>
+      within(
+        await screen.findByRole('dialog', { name: 'Atualizar preços da conta' }),
+      ).getByRole<HTMLInputElement>('checkbox', { name: 'Permitir baixar preços' });
+    fireEvent.click(await consentimento());
+    expect((await consentimento()).checked).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Alternar trilho' }));
+    // Collapsed: the card is out of the document (this test's Mantine renders the
+    // dialog inline; in the app it is portalled and stays on screen)...
+    expect(screen.queryByRole('region', { name: /Atualização de preços na Amazon/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Alternar trilho' }));
+    // ...and back: the same card, its dialog still open with the operator's tick.
+    expect((await consentimento()).checked).toBe(true);
   });
 });
 

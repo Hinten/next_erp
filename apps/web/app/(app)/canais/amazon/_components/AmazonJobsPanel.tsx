@@ -14,8 +14,21 @@
  *
  * Only a remembered conta that is not selected can be closed; a selected one
  * goes with its row's checkbox.
+ *
+ * ⚠️ The cards are NOT mounted inside the rail. `ActionSidePanel`
+ * (`@delfrance/ui`) places its `extra` at a different spot of its tree when
+ * collapsed than when expanded, so whatever it holds REMOUNTS on every toggle —
+ * and the card's operational state is its own: a start or a cancel in flight
+ * (which also disables the rail's button), the notice of its outcome, an open
+ * dialog, and `retomadaAteMs`, without which the card stops polling a restarted
+ * run the backend still reports as stalled. So the page mounts the cards
+ * (`AmazonJobsCards`) OUTSIDE the TableView, through a portal into ONE element
+ * created once per page (`useContentorDoTrilho`); the expanded rail
+ * (`AmazonJobsPanel`) attaches that element and collapsing detaches it. The DOM
+ * moves; the React tree does not.
  */
-import { useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Badge, Stack } from '@mantine/core';
 
 import type { ContaRef } from '@/lib/marketplace/contaJobs/types';
@@ -27,33 +40,70 @@ interface ContaDoPainel {
   readonly selecionada: boolean;
 }
 
+interface TrilhoProps {
+  /** The rows checked in the table. */
+  readonly selecionadas: readonly ContaRef[];
+  readonly precos: AtualizarPrecosAmazonActionState;
+  /** From `useContentorDoTrilho`, the same element for both components. */
+  readonly contentor: HTMLDivElement | null;
+}
+
+/**
+ * The element the cards are portalled into: created once per page, so it is
+ * the same across every render and every collapse. `null` only without a DOM —
+ * never in practice, since the (app) layout renders no page before auth.
+ */
+export function useContentorDoTrilho(): HTMLDivElement | null {
+  const [contentor] = useState(() =>
+    typeof document === 'undefined' ? null : document.createElement('div'),
+  );
+  return contentor;
+}
+
+/**
+ * The rail's part: the count on the collapsed rail; on the expanded one, the
+ * spot the cards' element is attached to.
+ */
 export function AmazonJobsPanel({
   collapsed,
   selecionadas,
   precos,
-}: {
-  collapsed: boolean;
-  /** The rows checked in the table. */
-  selecionadas: readonly ContaRef[];
-  precos: AtualizarPrecosAmazonActionState;
+  contentor,
+}: TrilhoProps & {
+  readonly collapsed: boolean;
 }) {
   const { lembradas } = precos;
-  const contas = useMemo(() => contasDoPainel(selecionadas, lembradas), [selecionadas, lembradas]);
+  const contagem = useMemo(
+    () => contasDoPainel(selecionadas, lembradas).length,
+    [selecionadas, lembradas],
+  );
 
   // The collapsed rail is an icon strip: only the count fits, and only when
   // there is something to count.
   if (collapsed) {
-    if (contas.length === 0) return null;
+    if (contagem === 0) return null;
     return (
-      <Badge size="sm" circle variant="filled" aria-label={`${contas.length} job(s) em andamento`}>
-        {contas.length}
+      <Badge size="sm" circle variant="filled" aria-label={`${contagem} job(s) em andamento`}>
+        {contagem}
       </Badge>
     );
   }
 
-  if (contas.length === 0) return null;
+  return <EncaixeDosCartoes contentor={contentor} />;
+}
 
-  return (
+/**
+ * The page's part, rendered OUTSIDE the TableView: the cards themselves. They
+ * stay mounted while the rail is collapsed, out of the document, and their
+ * status reads keep following a run in progress.
+ */
+export function AmazonJobsCards({ selecionadas, precos, contentor }: TrilhoProps) {
+  const { lembradas } = precos;
+  const contas = useMemo(() => contasDoPainel(selecionadas, lembradas), [selecionadas, lembradas]);
+
+  if (contentor === null || contas.length === 0) return null;
+
+  return createPortal(
     <Stack gap="xs" role="region" aria-label="Jobs em andamento">
       {contas.map(({ conta, selecionada }) => (
         <AtualizacaoPrecosAmazon
@@ -66,8 +116,24 @@ export function AmazonJobsPanel({
           onDispensar={selecionada ? undefined : () => precos.dispensar(conta.id)}
         />
       ))}
-    </Stack>
+    </Stack>,
+    contentor,
   );
+}
+
+/** Attaches the cards' element while mounted; detaches it when the rail collapses. */
+function EncaixeDosCartoes({ contentor }: { readonly contentor: HTMLDivElement | null }) {
+  const encaixar = useCallback(
+    (encaixe: HTMLDivElement | null) => {
+      if (encaixe === null || contentor === null) return undefined;
+      encaixe.appendChild(contentor);
+      return () => {
+        contentor.remove();
+      };
+    },
+    [contentor],
+  );
+  return <div ref={encaixar} />;
 }
 
 /** The selected contas in selection order, then the remembered ones not selected. */

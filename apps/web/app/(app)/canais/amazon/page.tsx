@@ -18,7 +18,11 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { contaRefFromRow, type ContaRef } from '@/lib/marketplace/contaJobs/types';
 import { AmazonCallbackToast } from './_components/AmazonCallbackToast';
-import { AmazonJobsPanel } from './_components/AmazonJobsPanel';
+import {
+  AmazonJobsCards,
+  AmazonJobsPanel,
+  useContentorDoTrilho,
+} from './_components/AmazonJobsPanel';
 import { ImportarPedidoAmazonDialog } from './_components/ImportarPedidoAmazonDialog';
 import { useAtualizarPrecosAmazonAction } from './_components/useAtualizarPrecosAmazonAction';
 
@@ -27,7 +31,9 @@ import { useAtualizarPrecosAmazonAction } from './_components/useAtualizarPrecos
  * conta's price RUN (step 13) — "Atualizar preços", started for the selected
  * conta from the action rail, with the conta's run card under the buttons
  * (`_components/AmazonJobsPanel.tsx`). Shopee's and Mercado Livre's lists are
- * the reference shape; the run moved here from the conta page.
+ * the reference shape; the run moved here from the conta page. The cards are
+ * mounted by this page, outside the TableView, and only SHOWN in the rail, so
+ * collapsing it does not drop a run's state (that file's docblock says why).
  *
  * This screen replaced the static `CanalCapsPanel` placeholder; the panel
  * component itself stays for the channels with no screen yet (its own docblock
@@ -47,6 +53,7 @@ export default function CanalAmazonPage() {
   const { allowed: podeImportar } = usePermission(PERM.integracao.read | PERM.pedido.write);
   const precos = useAtualizarPrecosAmazonAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
+  const contentorPrecos = useContentorDoTrilho();
   const [contaParaImportar, setContaParaImportar] = useState<ContaRef | null>(null);
 
   const importarPedido: ActionConfig<Integracao> = {
@@ -148,6 +155,7 @@ export default function CanalAmazonPage() {
                   collapsed={collapsed}
                   selecionadas={selecionadas}
                   precos={precos.state}
+                  contentor={contentorPrecos}
                 />
               )
             : undefined
@@ -183,6 +191,13 @@ export default function CanalAmazonPage() {
             : []),
         ]}
       />
+      {canWrite && (
+        <AmazonJobsCards
+          selecionadas={selecionadas}
+          precos={precos.state}
+          contentor={contentorPrecos}
+        />
+      )}
       {podeImportar && contaParaImportar !== null && (
         <ImportarPedidoAmazonDialog
           conta={contaParaImportar}
