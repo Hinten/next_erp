@@ -7,18 +7,23 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import { notifications } from '@mantine/notifications';
-import type { Pedido } from '@delfrance/schemas';
+import type { ComponentesKit, Pedido, ProdutoParaDimensoes } from '@delfrance/schemas';
 import { MODALIDADE_FRETE, seedFreteInicial } from '@delfrance/schemas';
 import type { FreteInicialFormState, PedidoFormState, VolumeFormState } from '../../types';
 import type { PedidoFormHandle } from './fields';
 
 import { VolumesEditor } from './VolumesEditor';
-import { loadProdutoPesoMap } from './produtoPeso';
-import { volumePadrao, type ProdutoMedidas } from './pesoPedido';
+import { loadMedidasParaDimensoes } from '@/lib/produtos/medidas';
+import { DIMENSOES_PADRAO, volumePadrao } from './pesoPedido';
 
-vi.mock('./produtoPeso', () => ({ loadProdutoPesoMap: vi.fn() }));
+// The READS are mocked at the shared browser loader, so the real pedido view
+// (`loadMedidasDoPedido`, which computes kit lines — #2358) runs underneath.
+vi.mock('@/lib/produtos/medidas', () => ({
+  loadMedidasParaDimensoes: vi.fn(),
+  fetchMedidasParaDimensoes: vi.fn(),
+}));
 vi.mock('@mantine/notifications', () => ({ notifications: { show: vi.fn() } }));
-const loadMock = vi.mocked(loadProdutoPesoMap);
+const loadMock = vi.mocked(loadMedidasParaDimensoes);
 const notifyMock = vi.mocked(notifications.show);
 
 const db = {} as Firestore;
@@ -31,7 +36,7 @@ function Host({ volumes, maxVolumes }: { volumes: VolumeFormState[] | null; maxV
         ...(seedFreteInicial(MODALIDADE_FRETE.fob, true) as unknown as FreteInicialFormState),
         volumes,
       },
-      _itensFlat: [{ produtoUid: 'p1', quantidade: 2 }],
+      _itensFlat: [{ produtoUid: 'p1', quantidade: 2, nomeDeVenda: 'Kit presente' }],
     } as unknown as PedidoFormState,
   });
   useEffect(() => {
@@ -50,15 +55,34 @@ const stored = () =>
   formRef.getValues('freteInicial.volumes' as never) as unknown as VolumeFormState[] | null;
 
 /** A produto with no dimensions — these suites only exercise the weight. */
-const medidas = (over: Partial<ProdutoMedidas> = {}): ProdutoMedidas => ({
+const medidas = (over: Partial<ProdutoParaDimensoes> = {}): ProdutoParaDimensoes => ({
   pesoBrutoKg: null,
   pesoLiquidoKg: null,
   alturaCm: null,
   larguraCm: null,
   profundidadeCm: null,
   paiId: null,
+  ehKit: false,
+  componentesKit: null,
   ...over,
 });
+
+const kit = (entries: Record<string, number>): ComponentesKit =>
+  Object.fromEntries(
+    Object.entries(entries).map(([id, quantidade]) => [
+      id,
+      { quantidade, limitarEstoque: true, timestamp: null },
+    ]),
+  );
+
+/** A kit's STORED values, deliberately wrong — never read on the freight path (#2358). */
+const ERRADO = {
+  pesoBrutoKg: 99,
+  pesoLiquidoKg: 98,
+  alturaCm: 1,
+  larguraCm: 1,
+  profundidadeCm: 1,
+};
 
 beforeEach(() => {
   loadMock.mockReset();
@@ -124,5 +148,46 @@ describe('VolumesEditor "+ Novo volume"', () => {
       expect(stored()).toHaveLength(1);
       expect(notifyMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('weighs a kit line from its components, not its stored values (#2358)', async () => {
+    loadMock.mockResolvedValue({
+      p1: medidas({ ...ERRADO, ehKit: true, componentesKit: kit({ c: 2 }) }),
+      c: medidas({ pesoBrutoKg: 1.5, alturaCm: 10, larguraCm: 10, profundidadeCm: 10 }),
+    });
+    render(<Host volumes={null} />);
+    fireEvent.click(screen.getByRole('button', { name: '+ Novo volume' }));
+
+    await waitFor(() => expect(stored()).toHaveLength(1));
+    expect(stored()![0]!.pesoBruto).toBe(6); // (1.5 kg × 2) per kit × 2 kits
+    expect(notifyMock).not.toHaveBeenCalled();
+  });
+
+  it('names a kit whose box cannot be computed', async () => {
+    loadMock.mockResolvedValue({
+      p1: medidas({ ...ERRADO, ehKit: true, componentesKit: kit({ c: 1 }) }),
+      c: medidas({ pesoBrutoKg: 1 }),
+    });
+    render(<Host volumes={null} />);
+    fireEvent.click(screen.getByRole('button', { name: '+ Novo volume' }));
+
+    await waitFor(() => expect(stored()).toHaveLength(1));
+    expect(stored()![0]!.dimensoes).toEqual(DIMENSOES_PADRAO);
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    expect(notifyMock.mock.calls[0]![0].message).toContain('Kit presente');
+  });
+
+  it('a refused kit adds the flagged placeholder, never a number derived from it', async () => {
+    loadMock.mockResolvedValue({
+      p1: medidas({ ...ERRADO, ehKit: true, componentesKit: kit({ p1: 1 }) }),
+    });
+    render(<Host volumes={null} />);
+    fireEvent.click(screen.getByRole('button', { name: '+ Novo volume' }));
+
+    await waitFor(() => expect(stored()).toHaveLength(1));
+    expect(stored()).toEqual([volumePadrao()]);
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    expect(notifyMock.mock.calls[0]![0]).toMatchObject({ color: 'red' });
+    expect(notifyMock.mock.calls[0]![0].message).toContain('Kit presente');
   });
 });

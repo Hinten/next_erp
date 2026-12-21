@@ -3413,6 +3413,49 @@ describe('superficieDoCampoShopee — campo → the surface that fixes it (D17, 
       'Corrigir no Seller Centre',
     );
   });
+
+  it('#2358: on a KIT the parcel roots route to its components («Kit») ⟷ NEAR-MISS: a non-kit (flag false or absent) keeps the weight and the box', () => {
+    const KIT = { tipo: 'produto', campo: 'componentesKit' } as const;
+    for (const base of [RASCUNHO, ANUNCIO]) {
+      const kit = { ...base, composicaoDeKit: true };
+      expect(superficieDoCampoShopee(linha('weight', 'sem-peso'), kit)).toEqual(KIT);
+      expect(superficieDoCampoShopee(linha('dimension', 'sem-dimensoes'), kit)).toEqual(KIT);
+      expect(superficieDoCampoShopee(linha('logistic_info', 'logistica-sem-canal'), kit)).toEqual(
+        KIT,
+      );
+      for (const naoKit of [base, { ...base, composicaoDeKit: false }]) {
+        expect(superficieDoCampoShopee(linha('weight', 'sem-peso'), naoKit)).toEqual({
+          tipo: 'produto',
+          campo: 'pesoBrutoKg',
+        });
+        expect(superficieDoCampoShopee(linha('dimension', 'sem-dimensoes'), naoKit)).toEqual({
+          tipo: 'produto',
+          campo: 'alturaCm',
+        });
+      }
+      // Only the PARCEL roots move: a kit's photos and price stay where they were.
+      expect(superficieDoCampoShopee(linha('image'), kit)).toEqual({
+        tipo: 'produto',
+        campo: 'fotos',
+      });
+      expect(superficieDoCampoShopee(linha('weights'), kit)).toBeNull();
+    }
+    // The earlier logistic_info arms keep precedence on a kit: the import remedy
+    // gets no surface, and a draft's chosen channel list stays the fix.
+    expect(
+      superficieDoCampoShopee(linha('logistic_info', M.logisticaNaoConfirmada), {
+        ...ANUNCIO,
+        composicaoDeKit: true,
+      }),
+    ).toBeNull();
+    expect(
+      superficieDoCampoShopee(linha('logistic_info', 'logistica-sem-canal'), {
+        ...RASCUNHO,
+        logisticaEscolhida: true,
+        composicaoDeKit: true,
+      }),
+    ).toEqual({ tipo: 'rascunho', campo: CAMPO_RASCUNHO_SHOPEE.logisticInfo, aviso: null });
+  });
 });
 
 /* -------------------------------------------------------------------------- */

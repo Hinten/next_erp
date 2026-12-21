@@ -200,8 +200,7 @@ the Mercado Livre reconcile; **steps 1 to 4**; `apps/web`; W5; W8.
   whole array with no guard. If it runs later, do block 2 again.
 - **No unlink before `functions:amazon` is live:** the trigger would never see it, and
   the array entry would stay for good.
-- Not at the same time as `kit-dimensoes`, whose guarded writes would lose to an add.
-  Any order with the Shopee and Loja Integrada censuses: all three only add.
+- Any order with the Shopee and Loja Integrada censuses: all three only add.
 - Before #1896, which deletes the key indexes.
 
 ## The rehearsal

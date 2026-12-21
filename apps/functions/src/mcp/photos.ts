@@ -28,6 +28,7 @@ import {
 } from '@delfrance/schemas';
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, digest, expiry, type Principal } from './auth';
+import { PRODUTO_INEXISTENTE } from './catalogBase';
 import { McpError, type Tool, type ToolContext } from './types';
 
 export const photoBits =
@@ -150,15 +151,31 @@ export async function photoMeta(db: Firestore, tx: Transaction, uid: string, id:
   if (!meta || meta.uid !== uid || meta.expiresAt <= Date.now())
     throw new McpError('Foto ausente ou expirada.');
   if (meta.kind === 'media')
-    throw new McpError('Este envio é um vídeo ou anexo. Use organizar_midia.');
+    throw new McpError(
+      'Este envio é um vídeo ou anexo. Use organizar_midia ou, num produto novo, videos e anexos de propor_produto.',
+    );
   return z
     .object({ hash: z.string().regex(/^[a-f0-9]{128}$/), count: z.number().int().min(1).max(7) })
     .parse(meta);
 }
-async function load(db: Firestore, person: Principal, id: string) {
+/**
+ * Reads a staged photo's bytes. With `anchorOf`, a photo whose catalog arquivo
+ * already holds a `url` returns no bytes: `putArquivoAdmin` would skip it anyway,
+ * so a resumed approval does not reread every chunk.
+ */
+async function load(
+  db: Firestore,
+  person: Principal,
+  id: string,
+  anchorOf?: (hash: string) => string,
+) {
   return db.runTransaction(async (tx) => {
     await authorize(db, tx, person, photoBits);
     const { hash, count } = await photoMeta(db, tx, person.uid, id);
+    if (anchorOf) {
+      const anchor = await tx.get(arquivoCollection.docRef(db, {}, anchorOf(hash)));
+      if (typeof anchor.get('url') === 'string' && anchor.get('url')) return { hash, bytes: null };
+    }
     const parts = await tx.getAll(
       ...Array.from({ length: count }, (_, i) => uploadRef(db, id + '-' + i)),
     );
@@ -190,6 +207,7 @@ async function preview(bytes: Buffer) {
 }
 export async function thumbnail(db: Firestore, actor: Principal, id: string) {
   const { bytes } = await load(db, actor, id);
+  if (!bytes) throw denied();
   return { base64: await preview(bytes) };
 }
 
@@ -218,7 +236,8 @@ export async function catalogPhoto(db: Firestore, actor: Principal, raw: unknown
   const { paths, variacao } = await db.runTransaction(async (tx) => {
     await authorize(db, tx, actor, viewBits);
     const current = (await tx.get(ownerRef(db, a.owner, a.id))).data();
-    if (!current) throw new McpError('Cadastro não encontrado.');
+    if (!current)
+      throw new McpError(a.owner === 'product' ? PRODUTO_INEXISTENTE : 'Cadastro não encontrado.');
     const foto = z.array(fotoSchema).parse(current.fotos ?? [])[a.indice];
     if (!foto) throw new McpError('Foto inexistente. Consulte os índices em obter_produto.');
     const ids = [
@@ -256,15 +275,18 @@ export async function catalogPhoto(db: Firestore, actor: Principal, raw: unknown
   throw new McpError('A foto não tem arquivo disponível no Storage. Confira o cadastro no ERP.');
 }
 
+/** The most staged photos one `organizar_fotos` call, or one `promote` call, takes. */
+export const PHOTOS_PER_CALL = 10;
 const organize = z.strictObject({
   owner,
   id: docIdSchema.max(180),
-  uploadIds: z.array(z.uuid()).max(10),
+  uploadIds: z.array(z.uuid()).max(PHOTOS_PER_CALL),
   remover: z.array(z.number().int().nonnegative()).max(150).optional(),
   order: z.array(z.number().int().nonnegative()).max(150).optional(),
-  variations: z.array(z.string().max(512).nullable()).max(10).optional(),
+  variations: z.array(z.string().max(512).nullable()).max(PHOTOS_PER_CALL).optional(),
 });
-function target(a: z.infer<typeof organize>, hash: string) {
+type Owner = { owner: z.infer<typeof owner>; id: string };
+function target(a: Owner, hash: string) {
   const product = a.owner === 'product';
   return {
     docId: (product ? productArquivoId : tabMediArquivoId)(a.id, hash),
@@ -274,7 +296,8 @@ function target(a: z.infer<typeof organize>, hash: string) {
 export async function promote(db: Firestore, person: Principal, input: unknown) {
   const a = organize.parse(input);
   for (const uploadId of a.uploadIds) {
-    const { bytes, hash } = await load(db, person, uploadId);
+    const { bytes, hash } = await load(db, person, uploadId, (h) => target(a, h).docId);
+    if (!bytes) continue;
     const dest = target(a, hash);
     await putArquivoAdmin({
       db,
@@ -286,6 +309,39 @@ export async function promote(db: Firestore, person: Principal, input: unknown) 
       resizeState: 'pending',
     });
   }
+}
+/**
+ * One staged photo as a catalog `foto` of `a`, checked inside the tool
+ * transaction: the upload is the caller's, unexpired and a photo; its
+ * content-addressed arquivo, if any, sits at this owner's path; and on approval
+ * the promotion already landed the bytes (`url`). Shared by `organizar_fotos`
+ * and `propor_produto`. The caller validates `variantePath` against the owner.
+ */
+export async function stagedPhoto(
+  ctx: ToolContext,
+  a: Owner,
+  uploadId: string,
+  variantePath: string | null,
+) {
+  const { db, tx } = ctx;
+  const { hash } = await photoMeta(db, tx, ctx.uid, uploadId);
+  const { docId, storagePath } = target(a, hash);
+  const anchor = (await tx.get(arquivoCollection.docRef(db, {}, docId))).data();
+  if (
+    (anchor && anchor.filepath + '/' + anchor.filename !== storagePath) ||
+    (ctx.applying && !anchor?.url)
+  )
+    throw new McpError('Arquivo pertence a outro cadastro ou envio incompleto.');
+  const parsed = variantePath ? parseFakePath(variantePath) : null;
+  const photo = {
+    ...buildFotoRefsFromArquivoId(docId),
+    grupoDeVariacoesOuterRef: parsed ? grupoOuterRef(parsed.grupoId) : null,
+    variantePath,
+  };
+  return {
+    photo,
+    novo: { uploadId, arquivoOuterRef: photo.arquivoOuterRef, variantePath },
+  };
 }
 export function orderPhotos(length: number, order?: number[]) {
   const indices = order ?? Array.from({ length }, (_, i) => i);
@@ -305,7 +361,7 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
   const { db, tx } = ctx;
   const ref = ownerRef(db, a.owner, a.id);
   const current = (await tx.get(ref)).data();
-  if (!current) throw new McpError('Cadastro não encontrado.');
+  if (!current) throw new McpError(product ? PRODUTO_INEXISTENTE : 'Cadastro não encontrado.');
   const before = z.array(fotoSchema).parse(current.fotos ?? []);
   const removed = new Set(a.remover ?? []);
   if (removed.size !== (a.remover?.length ?? 0) || [...removed].some((i) => i >= before.length))
@@ -317,19 +373,10 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
   if (a.variations && a.variations.length !== a.uploadIds.length)
     throw new McpError('Informe as variações na mesma ordem das novas fotos.');
   for (const [i, id] of a.uploadIds.entries()) {
-    const { hash } = await photoMeta(db, tx, ctx.uid, id);
-    const { docId, storagePath } = target(a, hash);
-    const anchor = (await tx.get(arquivoCollection.docRef(db, {}, docId))).data();
-    if (
-      (anchor && anchor.filepath + '/' + anchor.filename !== storagePath) ||
-      (ctx.applying && !anchor?.url)
-    )
-      throw new McpError('Arquivo pertence a outro cadastro ou envio incompleto.');
     const uid = a.variations?.[i] ?? null;
-    const parsed = uid ? parseFakePath(uid) : null;
     if (
       uid !== null &&
-      (!parsed ||
+      (!parseFakePath(uid) ||
         !product ||
         !z
           .array(z.string())
@@ -337,12 +384,8 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
           .some((v) => remakeFakePath(v) === remakeFakePath(uid)))
     )
       throw new McpError('Variação fora deste produto.');
-    const photo = {
-      ...buildFotoRefsFromArquivoId(docId),
-      grupoDeVariacoesOuterRef: parsed ? grupoOuterRef(parsed.grupoId) : null,
-      variantePath: uid,
-    };
-    fotosNovas.push({ uploadId: id, arquivoOuterRef: photo.arquivoOuterRef, variantePath: uid });
+    const { photo, novo } = await stagedPhoto(ctx, a, id, uid);
+    fotosNovas.push(novo);
     if (!photos.some((p) => p.arquivoOuterRef === photo.arquivoOuterRef && p.variantePath === uid))
       photos.push(photo);
   }
@@ -393,7 +436,7 @@ export const photoTools: Record<string, Tool> = {
   },
   enviar_foto: {
     description:
-      'Prepare uma imagem privada (JPEG, PNG ou WebP até 5 MiB). Use o uploadId em organizar_fotos ou como evidência. Não envie URLs avulsas.',
+      'Prepare uma imagem privada (JPEG, PNG ou WebP até 5 MiB). Use o uploadId em fotos de propor_produto (produto novo), em organizar_fotos ou como evidência. Não envie URLs avulsas.',
     schema: upload,
     permissions: photoBits,
     kind: 'upload',

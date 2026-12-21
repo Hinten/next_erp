@@ -33,7 +33,9 @@ import {
   lerRefTabelaDeMedidas,
   naoDocId,
   primeiraPublicacaoEhKitNativoShopee,
+  produtoParaDimensoesArmazenado,
   revisaoDeEdicaoErpShopee,
+  temComposicaoDeKit,
   vinculoShopeeEhDaConta,
   type AcaoStatusAnuncio,
   type AlvoEdicaoShopee,
@@ -176,6 +178,7 @@ import type {
   DesfechoDoRascunhoShopee,
   DestinosDasSuperficiesShopee,
 } from './DesfechoAcaoShopee';
+import { composicaoDeKitDaFamiliaShopee } from './DesfechoAcaoShopee';
 import { KitNativoShopeeModal, type AlvoDoKitShopee } from './KitNativoShopeeModal';
 import type {
   AcaoDoBlocoRascunhoShopee,
@@ -909,6 +912,38 @@ function EditorShopee({
   const paiBruto: unknown = produto?.paiId;
   const paiId = typeof paiBruto === 'string' && paiBruto !== '' ? paiBruto : null;
   const ehRaiz = produtoSnap.data !== undefined && paiId === null;
+
+  // #2358: a kit's weight and box are COMPUTED from its components, so a
+  // parcel refusal (`weight` / `dimension` / the `logistic_info` weight
+  // fallback) must route to «Kit», never to the measure fields the kit's
+  // form hides. The produto's own recipe answers that alone; a FAMILY whose
+  // recipes live on the variations needs its children — and so does ANY root
+  // without a recipe of its own, `ehKit` or not: a kit-variation child carries
+  // its recipe under an unreliable `ehKit`, and a plain root over such
+  // children ships their COMPUTED parcel just the same. The read is the same
+  // `paiId ==` query the produto page (`editar/page.tsx`) already listens to
+  // for every produto, so the SDK serves both from one watch — no extra read.
+  const produtoParaKit = useMemo(
+    () => (produto ? produtoParaDimensoesArmazenado(produto) : null),
+    [produto],
+  );
+  const precisaDosFilhosParaKit = ehRaiz && !temComposicaoDeKit(produtoParaKit);
+  const filhosDoKitQuery = useMemo(
+    () =>
+      precisaDosFilhosParaKit
+        ? buildQuery(produtoCollection.ref(db, {}), [whereEqual('paiId', produtoId)])
+        : null,
+    [db, produtoId, precisaDosFilhosParaKit],
+  );
+  const filhosDoKitSnap = useSnapshot(filhosDoKitQuery);
+  const composicaoDeKit = useMemo(
+    () =>
+      composicaoDeKitDaFamiliaShopee(
+        produtoParaKit,
+        (filhosDoKitSnap.data ?? []).map((f) => produtoParaDimensoesArmazenado(f.data)),
+      ),
+    [produtoParaKit, filhosDoKitSnap.data],
+  );
 
   const contasQuery = useMemo(
     () =>
@@ -1934,6 +1969,7 @@ function EditorShopee({
   const destinosDasSuperficies: DestinosDasSuperficiesShopee = {
     variacoes: destinoDasVariacoes(produto?.grupoDeVariacoesUid),
     medidas: tabelaMedidas.estado === 'tabela' ? `/medidas/${tabelaMedidas.id}` : null,
+    composicaoDeKit,
   };
 
   function definirResultado(linkDocId: string, resultado: ResultadoDoRascunhoShopee | null) {

@@ -314,9 +314,9 @@ const CODEBASES = {
     backendVar: null,
     backendManifest: null,
     deployShell: {},
-    // ⚠️ Neither queue has a sweep behind it, and both regions have a runtime
+    // ⚠️ The queue has no sweep behind it, and its region has a runtime
     // override the inlined value does not cover.
-    runtimeOverrides: ['BALANCO_TASKS_REGION', 'KIT_ROLLUP_TASKS_REGION'],
+    runtimeOverrides: ['BALANCO_TASKS_REGION'],
   },
 };
 

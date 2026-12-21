@@ -16,6 +16,7 @@ import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
+import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 
 const fields: Record<string, string> = {
   nome: 'Nome',
@@ -44,11 +45,15 @@ const fields: Record<string, string> = {
   domain_id: 'Domínio',
   atributos: 'Atributos',
   fotos: 'Fotos',
+  videos: 'Vídeos',
+  anexos: 'Anexos',
   valor: 'Valor',
   nomeLista: 'Lista de preços',
   listaId: 'Código da lista',
   produtoId: 'Código do produto',
   tabMediId: 'Tabela de medidas',
+  tabelaDeMedidasModaUid: 'Tabela de medidas',
+  guias: 'Guias de tamanhos',
   integracaoId: 'Conta do Mercado Livre',
   chartIndex: 'Índice da guia',
   anuncioId: 'Anúncio',
@@ -88,7 +93,9 @@ const fields: Record<string, string> = {
 
 function mediaLabels(list: unknown) {
   return Array.isArray(list)
-    ? list.filter(object).map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId))
+    ? list
+        .filter(object)
+        .map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId ?? item.uploadId))
     : [];
 }
 
@@ -243,7 +250,7 @@ function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   );
 }
 
-function photoIds(p: Proposal) {
+export function photoIds(p: Proposal) {
   const ids = new Set<string>();
   for (const source of [p.preview, p.input]) {
     if (typeof source.uploadId === 'string') ids.add(source.uploadId);
@@ -257,7 +264,7 @@ function photoIds(p: Proposal) {
 }
 
 export function Preview({ proposal: p }: { proposal: Proposal }) {
-  const { antes, depois, evidencias, variacoes, alteracoes, impacto } = p.preview;
+  const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
     object(depois) && Array.isArray(depois.rows) ? mlSizeChartSchema.safeParse(depois).data : null;
   const previous = chart && antes ? mlSizeChartSchema.safeParse(antes).data : null;
@@ -265,11 +272,19 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
   const ids = media ? [] : photoIds(p);
   const hasDiff = antes != null || depois != null;
   const prices = p.tool === 'propor_precos' && Array.isArray(alteracoes);
-  const photos = p.tool === 'organizar_fotos' ? photoOrderSchema.safeParse(p.preview).data : null;
+  // A new product carries its gallery in `preview.fotos`, in the same shape.
+  const newProduct = p.tool === 'propor_produto';
+  const photos =
+    p.tool === 'organizar_fotos'
+      ? photoOrderSchema.safeParse(p.preview).data
+      : newProduct
+        ? photoOrderSchema.safeParse(p.preview.fotos).data
+        : null;
   const pending =
     p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
       ? p.preview.pendencias
       : null;
+  const sizeChart = proposalSizeChart(p);
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
       ([k, v]) =>
@@ -285,8 +300,9 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           'versao',
           'versaoExtra',
           ...(prices ? ['alteracoes'] : []),
-          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas'] : []),
+          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas', 'fotos'] : []),
           ...(pending ? ['pendencias'] : []),
+          ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
   );
@@ -300,7 +316,13 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                 {Object.hasOwn(fields, key) ? fields[key] : key}
               </Text>
               {value(
-                photos && key === 'owner' ? (v === 'product' ? 'Produto' : 'Tabela de medidas') : v,
+                photos && key === 'owner'
+                  ? v === 'product'
+                    ? 'Produto'
+                    : 'Tabela de medidas'
+                  : newProduct && (key === 'videos' || key === 'anexos')
+                    ? mediaLabels(v).join('\n')
+                    : v,
               )}
             </Paper>
           ))}
@@ -327,6 +349,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : hasDiff ? (
         <Diff before={antes} after={depois} />
       ) : null}
+      {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
       {pending && (
         <Alert
@@ -366,6 +389,49 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           </Accordion.Item>
         </Accordion>
       )}
+      <ProposalFootnotes proposal={p} />
+    </Stack>
+  );
+}
+
+/** What every proposal view ends with: impact, evidence and the raw data. */
+/**
+ * The media shown beside a product proposal in the editor: a new product's
+ * gallery, videos and attachments (`preview.fotos` / `videos` / `anexos`,
+ * applied together with the product), else the evidence photos the agent cited.
+ */
+export function ProductMedia({ proposal: p }: { proposal: Proposal }) {
+  const photos = photoOrderSchema.safeParse(p.preview.fotos).data;
+  const ids = photos ? [] : photoIds(p);
+  const lists = (
+    [
+      ['videos', mediaLabels(p.preview.videos)],
+      ['anexos', mediaLabels(p.preview.anexos)],
+    ] as const
+  ).filter(([, labels]) => labels.length > 0);
+  return (
+    <>
+      {photos ? <PhotoOrder order={photos} /> : ids.length > 0 && <Photos ids={ids} />}
+      {lists.length > 0 && (
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+          {lists.map(([key, labels]) => (
+            <Paper p="xs" radius="sm" withBorder key={key}>
+              <Text size="xs" fw={600} c="dimmed">
+                {fields[key]}
+              </Text>
+              {value(labels.join('\n'))}
+            </Paper>
+          ))}
+        </SimpleGrid>
+      )}
+    </>
+  );
+}
+
+export function ProposalFootnotes({ proposal: p }: { proposal: Proposal }) {
+  const { evidencias, impacto } = p.preview;
+  return (
+    <>
       {populated(impacto) && (
         <Alert color="orange" title="Impacto no catálogo">
           {Array.isArray(impacto)
@@ -399,7 +465,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
         </Paper>
       )}
       <ProposalData proposal={p} />
-    </Stack>
+    </>
   );
 }
 

@@ -3,8 +3,14 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
-import { productAnexoPath, productOriginalPath, INTEGRACAO_TIPO } from '@delfrance/schemas';
-import { UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
+import {
+  productAnexoPath,
+  productOriginalPath,
+  productVideoPath,
+  INTEGRACAO_TIPO,
+  TIPO_VARIACAO,
+} from '@delfrance/schemas';
+import { mlStrictChart, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { z } from 'zod';
 import { getDb } from '../lib/admin';
 import { authorize, consumeBudget, controlRef, digest, scopes, type Principal } from './auth';
@@ -12,6 +18,7 @@ import { provider, consent } from './oauth';
 import { review, runTool } from './review';
 import * as marketplace from './marketplace';
 import { prepareUptin } from './mlUptin';
+import { editedGuide } from './mlCharts';
 import {
   mcpRecords,
   produtoCollection,
@@ -19,6 +26,8 @@ import {
   integracaoCollection,
   migracaoUptinMercadoLivreCollection,
   produtoMercadoLivreLinkCollection,
+  grupoDeVariacoesCollection,
+  tabelaDeMedidasCollection,
 } from '@delfrance/data/admin/collections';
 import { stage, thumbnail } from './photos';
 
@@ -88,6 +97,229 @@ it('isolates revisions, deals with concurrent approvals and catches changes to l
   await product.update({ nome: 'Mudança simultânea' });
   expect(await review(db, operator, approve(edit))).toMatchObject({ status: 'conflict' });
   expect((await product.get()).get('nome')).toBe('Mudança simultânea');
+});
+
+it('creates a product with its size chart in one approval and refuses a chart changed meanwhile', async () => {
+  const integracaoId = randomUUID();
+  const grupoId = randomUUID();
+  const tabMediId = randomUUID();
+  await integracaoCollection.docRef(db, {}, integracaoId).set({
+    user_id: 7,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.mercadoLivre,
+  });
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  const chart = (sizes: string[], chest = '90') =>
+    editedGuide(
+      mlStrictChart.parse({
+        domain_id: 'MLB-T_SHIRTS',
+        nome: 'Guia adulto',
+        tipo: 'BODY_MEASURE',
+        main_attribute_id: 'SIZE',
+        attributes: [],
+        rows: sizes.map((varianteId) => ({
+          varianteId,
+          attributes: [
+            { id: 'SIZE', value_name: varianteId.toUpperCase() },
+            { id: 'CHEST', value_name: chest, unit_id: 'cm' },
+          ],
+        })),
+      }),
+      grupoId,
+      null,
+      false,
+    );
+  const table = tabelaDeMedidasCollection.docRef(db, {}, tabMediId);
+  await table.set({
+    nome: 'Camisetas',
+    codigo: null,
+    descricao: null,
+    tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'])] } },
+  });
+  const propose = (requestId: string) =>
+    runTool(db, delegated, 'propor_produto', {
+      requestId,
+      sku: 'TM' + requestId.slice(0, 8),
+      nome: 'Camiseta',
+      variacoes: ['p', 'm'].map((varianteId) => ({ grupoId, varianteId })),
+      tabelaMedidas: { integracaoId, tabMediId },
+    });
+  const confirm = (id: string) => ({
+    ...approve(id),
+    confirmations: ['A tabela vale para todo o produto, inclusive nas outras contas e canais.'],
+  });
+  const id = randomUUID();
+  expect(await propose(id)).toMatchObject({ status: 'review', id });
+  expect(await review(db, operator, confirm(id))).toMatchObject({ status: 'applied' });
+  const created = await produtoCollection.docRef(db, {}, id).get();
+  expect(created.get('tabelaDeMedidasModaUid')).toBe('documents/tabMedi/' + tabMediId);
+  expect((await produtoCollection.docRef(db, {}, id + '-v2').get()).exists).toBe(true);
+
+  const stale = randomUUID();
+  expect(await propose(stale)).toMatchObject({ status: 'review' });
+  await table.update({
+    // Same rows and sizes, one measurement changed: still a different chart.
+    tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'], '120')] } },
+  });
+  expect(await review(db, operator, confirm(stale))).toMatchObject({ status: 'conflict' });
+  expect((await produtoCollection.docRef(db, {}, stale).get()).exists).toBe(false);
+
+  // An existing product with no listing links through the dispatcher without
+  // asking Mercado Livre; once it has a listing, the preflight is required again.
+  vi.stubEnv('ERP_MCP_ML_URL', '');
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote');
+  try {
+    await produtoCollection.docRef(db, {}, id).update({ tabelaDeMedidasModaUid: null });
+    const target = { integracaoId, produtoId: id, tabMediId: tabMediId };
+    await table.update({
+      tabelasDeMedidasMercadoLivre: { [integracaoId]: { tabelas: [chart(['p', 'm'])] } },
+    });
+    const linkId = randomUUID();
+    expect(
+      await runTool(db, delegated, 'propor_vinculo_tabela', { ...target, requestId: linkId }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, operator, confirm(linkId))).toMatchObject({ status: 'applied' });
+    expect((await produtoCollection.docRef(db, {}, id).get()).get('tabelaDeMedidasModaUid')).toBe(
+      'documents/tabMedi/' + tabMediId,
+    );
+    expect(preflight).not.toHaveBeenCalled();
+    await produtoMercadoLivreLinkCollection
+      .docRef(db, { produtoId: id }, 'listing')
+      .set({ contaOuterRef: 'integracao/' + integracaoId });
+    await expect(runTool(db, delegated, 'avaliar_compatibilidade_tabela', target)).rejects.toThrow(
+      /desativada/,
+    );
+    expect(preflight).toHaveBeenCalledTimes(1);
+  } finally {
+    preflight.mockRestore();
+  }
+});
+
+it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {
+  const sku = 'DUP' + randomUUID().slice(0, 8);
+  const first = randomUUID();
+  const second = randomUUID();
+  const file = (requestId: string, extra: Record<string, unknown> = {}) =>
+    runTool(db, delegated, 'propor_produto', { requestId, sku, nome: 'Camisa', ...extra });
+  const original = await file(first);
+  expect(original).toMatchObject({ id: first, status: 'review', revision: 1 });
+  expect(original).not.toHaveProperty('propostasPendentesMesmoSku');
+  // The corrected proposal is filed whole, under a new requestId, and names its pending twin.
+  expect(await file(second, { extraData: { descricao: 'Camisa de algodão.' } })).toMatchObject({
+    id: second,
+    propostasPendentesMesmoSku: [{ id: first, revision: 1, status: 'review' }],
+  });
+  // The agent can read back what it sent, and see the SKU in the list.
+  expect(await runTool(db, delegated, 'consultar_proposta', { id: first })).toMatchObject({
+    produtoId: first,
+    revision: 1,
+    input: { sku, nome: 'Camisa' },
+    reviewPath: '/produtos/revisoes?id=' + first,
+  });
+  const listed = z
+    .object({ items: z.array(z.record(z.string(), z.unknown())) })
+    .parse(await runTool(db, delegated, 'listar_propostas', {}));
+  expect(listed.items).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: second, sku, produtoId: second })]),
+  );
+  // A follow-up on the still-pending product explains why it fails.
+  await expect(
+    runTool(db, delegated, 'propor_alteracao_produto', {
+      requestId: randomUUID(),
+      produtoId: first,
+      alteracoes: { nome: 'Blusa' },
+    }),
+  ).rejects.toThrow(/só existe depois de aprovado/);
+  const withdraw = (id: string, revision: number, actor = delegated) =>
+    runTool(db, actor, 'retirar_proposta', { id, revision, motivo: 'Substituída por ' + second });
+  const reader: Principal = {
+    ...delegated,
+    grant: { ...delegated.grant!, scopes: ['catalog.read'] },
+  };
+  await expect(withdraw(first, 1, reader)).rejects.toThrow();
+  const ref = mcpRecords.proposals.docRef(db, {}, first);
+  await ref.update({ uid: 'different-owner' });
+  await expect(withdraw(first, 1)).rejects.toThrow();
+  await ref.update({ uid });
+  await expect(withdraw(first, 2)).rejects.toThrow(/revisão 1/);
+  expect(await withdraw(first, 1)).toEqual({ id: first, status: 'withdrawn', revision: 2 });
+  expect((await mcpRecords.audit.docRef(db, {}, first + '-2').get()).data()).toMatchObject({
+    status: 'withdrawn',
+    source: 'mcp',
+    proposalId: first,
+  });
+  await expect(review(db, operator, approve(first))).rejects.toThrow();
+  await expect(withdraw(first, 2)).rejects.toThrow(/withdrawn/);
+  expect((await produtoCollection.docRef(db, {}, first).get()).exists).toBe(false);
+  // Approval and withdrawal of one revision: exactly one wins, and the record agrees with the catalog.
+  const raced = randomUUID();
+  await runTool(db, delegated, 'propor_produto', {
+    requestId: raced,
+    sku: 'RACE' + raced.slice(0, 8),
+    nome: 'Camisa',
+  });
+  const race = await Promise.allSettled([review(db, operator, approve(raced)), withdraw(raced, 1)]);
+  expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  const settled = z
+    .object({ status: z.string() })
+    .parse(await review(db, operator, { action: 'get', id: raced }));
+  expect(['applied', 'withdrawn']).toContain(settled.status);
+  expect((await produtoCollection.docRef(db, {}, raced).get()).exists).toBe(
+    settled.status === 'applied',
+  );
+  // An applied proposal is never withdrawn.
+  expect(await review(db, operator, approve(second))).toMatchObject({ status: 'applied' });
+  await expect(withdraw(second, 2)).rejects.toThrow(/applied/);
+  // `conflict` has two origins. Found at approval (nothing approved), it is withdrawable.
+  // Reached from a send receipt after approval (a size-chart upload), it stays with the operator.
+  const asConflict = async (key: string, revision: number) => {
+    const doc = mcpRecords.proposals.docRef(db, {}, key);
+    const json = z.string().parse((await doc.get()).get('json'));
+    await doc.update({
+      json: JSON.stringify({ ...JSON.parse(json), status: 'conflict', revision }),
+    });
+  };
+  const unapproved = randomUUID();
+  await file(unapproved, { sku: 'C1' + unapproved.slice(0, 8) });
+  await asConflict(unapproved, 2);
+  expect(await withdraw(unapproved, 2)).toMatchObject({ status: 'withdrawn', revision: 3 });
+  const sent = randomUUID();
+  await file(sent, { sku: 'C2' + sent.slice(0, 8) });
+  await mcpRecords.audit.docRef(db, {}, sent + '-approved-1').set({ action: 'approved', uid });
+  await asConflict(sent, 3);
+  await expect(withdraw(sent, 3)).rejects.toThrow(/já foi aprovada/);
+  expect(
+    z.string().parse((await mcpRecords.proposals.docRef(db, {}, sent).get()).get('json')),
+  ).toMatch(/"status":"conflict"/);
+});
+
+it('keeps a generated SKU from proposal to approval and re-reviews when it was taken meanwhile', async () => {
+  const skuOf = (row: unknown) =>
+    z.object({ preview: z.object({ depois: z.object({ sku: z.string() }) }) }).parse(row).preview
+      .depois.sku;
+  const id = randomUUID();
+  const args = { requestId: id, nome: 'Camisa sem SKU' };
+  const proposed = await runTool(db, delegated, 'propor_produto', args);
+  const sku = skuOf(proposed);
+  expect(sku).toMatch(/^\d{1,9}$/u);
+  expect(proposed).toMatchObject({ status: 'review', warnings: [expect.stringContaining(sku)] });
+  // A retry with the same key is the same proposal: the stored input carries no SKU.
+  expect(skuOf(await runTool(db, delegated, 'propor_produto', args))).toBe(sku);
+  expect(await review(db, operator, approve(id))).toMatchObject({ status: 'applied' });
+  expect((await produtoCollection.docRef(db, {}, id).get()).get('sku')).toBe(sku);
+
+  const other = randomUUID();
+  const taken = skuOf(
+    await runTool(db, delegated, 'propor_produto', { requestId: other, nome: 'Outra camisa' }),
+  );
+  await produtoCollection.docRef(db, {}, randomUUID()).set({ nome: 'Concorrente', sku: taken });
+  expect(await review(db, operator, approve(other))).toMatchObject({ status: 'conflict' });
+  expect((await produtoCollection.docRef(db, {}, other).get()).exists).toBe(false);
 });
 
 it('rechecks UPtin proposals and verifies the actual receipt even when the original link is gone', async () => {
@@ -409,6 +641,96 @@ it('stages videos and attachments privately and attaches them only on approval',
   expect((await product.get()).get('videos')).toMatchObject([
     { usarMercadoLivre: false, usarShopee: false, formato: null },
   ]);
+});
+it('creates a new product with its photos, videos and attachments in a single approval', async () => {
+  if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');
+  const bucket = getStorage(app).bucket();
+  const base64 = (
+    await sharp({ create: { width: 120, height: 90, channels: 3, background: 'green' } })
+      .png()
+      .toBuffer()
+  ).toString('base64');
+  const photo = await stage(db, operator, { base64 });
+  const pdf = Buffer.from('%PDF-1.4\n%novo ' + randomUUID() + '\n%%EOF');
+  const mp4 = Buffer.concat([
+    Buffer.from([0, 0, 0, 24]),
+    Buffer.from('ftypisom0000mp41' + randomUUID()),
+  ]);
+  const staged = z.object({ uploadId: z.uuid() });
+  const anexo = staged.parse(
+    await runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'anexo',
+      nome: 'ficha.pdf',
+      base64: pdf.toString('base64'),
+    }),
+  );
+  const clip = staged.parse(
+    await runTool(db, delegated, 'enviar_arquivo', {
+      tipo: 'video',
+      base64: mp4.toString('base64'),
+    }),
+  );
+  const sha = (b: Buffer) => createHash('sha512').update(b).digest('hex');
+  const id = randomUUID();
+  const media = {
+    fotos: [{ uploadId: photo.uploadId }],
+    videos: [{ uploadId: clip.uploadId }],
+    anexos: [{ uploadId: anexo.uploadId }],
+  };
+  const proposal = await runTool(db, delegated, 'propor_produto', {
+    requestId: id,
+    sku: 'NEW' + id.slice(0, 8),
+    nome: 'Camisa com fotos',
+    ...media,
+  });
+  expect(proposal).toMatchObject({
+    status: 'review',
+    preview: { fotos: { fotosNovas: [{ uploadId: photo.uploadId }] } },
+  });
+  const objects = [
+    bucket.file(productOriginalPath(id, photo.hash, 'jpg')),
+    bucket.file(productAnexoPath(id, sha(pdf), 'pdf')),
+    bucket.file(productVideoPath(id, sha(mp4), 'mp4')),
+  ];
+  // Nothing reaches the catalog bucket before approval.
+  for (const file of objects) expect((await file.exists())[0]).toBe(false);
+  const product = produtoCollection.docRef(db, {}, id);
+  const races = await Promise.allSettled([
+    review(db, operator, approve(id)),
+    review(db, operator, approve(id)),
+  ]);
+  expect(races.filter((r) => r.status === 'fulfilled')).toMatchObject([
+    { value: { status: 'applied' } },
+  ]);
+  for (const file of objects) expect((await file.exists())[0]).toBe(true);
+  const created = (await product.get()).data();
+  expect(created).toMatchObject({
+    filhoUnicoId: id + '-un',
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + photo.hash, variantePath: null }],
+    anexos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + sha(pdf) }],
+    videos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + sha(mp4) }],
+  });
+  expect((await produtoCollection.docRef(db, {}, id + '-un').get()).get('fotos') ?? []).toEqual([]);
+  const lock = (key: string) =>
+    mcpRecords.credentials.docRef(db, {}, 'photos-' + digest(JSON.stringify(['product', key])));
+  expect((await lock(id).get()).exists).toBe(false);
+
+  // An approval refused before the copy promotes nothing and creates nothing.
+  const other = randomUUID();
+  const sku = 'TAKEN' + other.slice(0, 8);
+  await runTool(db, delegated, 'propor_produto', {
+    requestId: other,
+    sku,
+    nome: 'Outra camisa',
+    ...media,
+  });
+  await produtoCollection.docRef(db, {}, randomUUID()).set({ nome: 'Concorrente', sku });
+  await expect(review(db, operator, approve(other))).rejects.toThrow(/SKU/);
+  expect((await produtoCollection.docRef(db, {}, other).get()).exists).toBe(false);
+  expect((await bucket.file(productOriginalPath(other, photo.hash, 'jpg')).exists())[0]).toBe(
+    false,
+  );
+  expect((await lock(other).get()).exists).toBe(false);
 });
 it('deduplicates private uploads and protects expired, foreign or damaged chunks', async () => {
   const base64 = (

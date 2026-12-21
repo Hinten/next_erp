@@ -225,12 +225,14 @@ describe('the plan', () => {
   it('config.pular and missing inputs skip steps; they never vanish', () => {
     const p = plano(
       configBase({
-        pular: ['kit-dimensoes'],
+        pular: ['ml-lastmarketplaceupdate'],
         entradas: { cmunDump: null, filialMapa: null, whatsappDecisoes: null },
         sts: null,
       }),
     );
-    expect(p.find((x) => x.id === 'kit-dimensoes')!.pularPorque).toBe('listado em config.pular');
+    expect(p.find((x) => x.id === 'ml-lastmarketplaceupdate')!.pularPorque).toBe(
+      'listado em config.pular',
+    );
     expect(p.find((x) => x.id === 'cmun')!.pularPorque).toBeDefined();
     expect(p.find((x) => x.id === 'filial-inicio-atividade')!.pularPorque).toBeDefined();
     expect(p.find((x) => x.id === 'sts-iniciar')!.pularPorque).toBeDefined();
@@ -239,8 +241,8 @@ describe('the plan', () => {
   });
 
   it('refuses a misspelt id in pular or pularConferencia instead of ignoring it', () => {
-    expect(() => plano(configBase({ pular: ['kit-dimensao'] }))).toThrow(
-      /pular: não há passo "kit-dimensao"/,
+    expect(() => plano(configBase({ pular: ['drop-embedding'] }))).toThrow(
+      /pular: não há passo "drop-embedding"/,
     );
     expect(() => plano(configBase({ pularConferencia: ['nfe-total'] }))).toThrow(
       ConfigInvalidaError,

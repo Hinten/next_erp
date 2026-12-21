@@ -207,7 +207,7 @@ class FakeDbComGetAll extends FakeDb {
   /** Each `getAll`: the document paths it asked for, in request order. */
   readonly leiturasEmLote: string[][] = [];
 
-  getAll(
+  override getAll(
     ...refs: {
       path: string;
       id: string;

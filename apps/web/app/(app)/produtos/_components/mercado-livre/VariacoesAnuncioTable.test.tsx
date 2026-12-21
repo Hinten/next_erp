@@ -37,6 +37,21 @@ vi.mock('@/lib/data/variacaoMercadoLivreLinkCollection', () => ({
 }));
 
 const { VariacoesAnuncioTable } = await import('./VariacoesAnuncioTable');
+const { useMembrosDoAnuncio } = await import('./useMembrosDoAnuncio');
+
+/**
+ * Renders the table the way `AnuncioBlock` does — through the shared
+ * `useMembrosDoAnuncio` subscription — so the query assertions below still
+ * cover the query the tab actually builds.
+ */
+function Harness(props: {
+  isUserProducts: boolean;
+  linkStatus: string | null;
+  linkSubStatus: string[] | null;
+}) {
+  const membros = useMembrosDoAnuncio({} as Firestore, 'prod-1', 'link-1', props.isUserProducts);
+  return <VariacoesAnuncioTable membros={membros} {...props} />;
+}
 
 /* --------------------------------- fixtures -------------------------------- */
 
@@ -68,10 +83,7 @@ function renderTable(
   h.membros = membros;
   render(
     <MantineTestProvider>
-      <VariacoesAnuncioTable
-        produtoId="prod-1"
-        linkDocId="link-1"
-        db={{} as Firestore}
+      <Harness
         isUserProducts={over.isUserProducts ?? true}
         linkStatus={over.linkStatus ?? null}
         linkSubStatus={over.linkSubStatus ?? null}

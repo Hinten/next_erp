@@ -370,7 +370,6 @@ export function KitVariacoesManager({
               db={db}
               ehKit
               syncCustoToForm={false}
-              syncPesoToForm={false}
               excludeIds={familyExcludeIds}
               value={draft ? draft.value : (saved ?? null)}
               onChange={(value) =>

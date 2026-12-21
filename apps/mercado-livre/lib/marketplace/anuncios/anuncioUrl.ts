@@ -42,6 +42,8 @@
  *
  * Cost: ZERO ML requests for a legacy listing, ONE for a User-Products listing
  * whose stored id is an item, THREE for a família (family → item search → item).
+ * A família ML no longer resolves adds one indexed Firestore query (its member
+ * links) and one `GET /items` — see {@link familyItemUrl}.
  * The família price is deliberate and was ONE before: naming a member costs a
  * search, and asking for a live member is the whole point — see
  * {@link familyItemUrl}.
@@ -64,6 +66,15 @@ export interface AnuncioUrlApi {
     page?: { limit?: number; offset?: number; status?: string },
   ): Promise<MlUserProductItemsSearch>;
   getItem(id: string): Promise<MlItem>;
+}
+
+/**
+ * One member link of the família, as stored on disk (`variacaoMercadoLivre`).
+ * `status` is the member's own last-known ML status, or null when never observed.
+ */
+export interface MembroArmazenado {
+  itemId: string;
+  status: string | null;
 }
 
 /** The link-doc fields this resolution reads — a raw Admin-SDK payload. */
@@ -121,7 +132,16 @@ function nonEmpty(value: unknown): string | null {
  * ANSWER, and reporting it beats handing the operator a URL that 404s.
  */
 export async function resolveAnuncioUrl(
-  deps: { api: AnuncioUrlApi; sellerUserId: number | null },
+  deps: {
+    api: AnuncioUrlApi;
+    sellerUserId: number | null;
+    /**
+     * The família's member links ON DISK — the fallback when ML no longer
+     * resolves the stored família id. Optional so a caller with no Firestore
+     * handle keeps the ML-only behaviour; see {@link familyItemUrl}.
+     */
+    membrosArmazenados?: () => Promise<readonly MembroArmazenado[]>;
+  },
   link: AnuncioUrlLink,
 ): Promise<string | null> {
   const id = typeof link.id === 'string' && link.id !== '' ? link.id : null;
@@ -129,7 +149,7 @@ export async function resolveAnuncioUrl(
 
   if (link.isUserProductModel !== true) return mlbProductUrl(id);
 
-  return isFamilyId(id) ? familyItemUrl(deps.api, deps.sellerUserId, id) : itemUrl(deps.api, id);
+  return isFamilyId(id) ? familyItemUrl(deps, id) : itemUrl(deps.api, id);
 }
 
 /**
@@ -183,13 +203,35 @@ async function itemUrl(api: AnuncioUrlApi, id: string): Promise<string | null> {
  * `limit: 1` because this is a link, not a membership audit — contrast
  * `resolveFamilyItemIds`, which pages the COMPLETE membership because the publish
  * orphan sweep decides what to close from it.
+ *
+ * ⚠️ **ML failing to resolve the família is NOT evidence the listing is gone.**
+ * A live família whose stored id answered 404 (or no members) on the família
+ * endpoint used to read "o anúncio não existe mais" while every member's own
+ * item opened fine. So when ML's família route comes up empty, the member links
+ * the ERP already stores are asked next ({@link membroArmazenadoUrl}) — still
+ * resolved through `GET /items/{id}`, so a member ML really deleted still
+ * answers null. Each fallback logs its `etapa`: which step failed is the root
+ * cause, and nothing else records it.
  */
 async function familyItemUrl(
-  api: AnuncioUrlApi,
-  sellerUserId: number | null,
+  deps: {
+    api: AnuncioUrlApi;
+    sellerUserId: number | null;
+    membrosArmazenados?: () => Promise<readonly MembroArmazenado[]>;
+  },
   familyId: string,
 ): Promise<string | null> {
+  const { api, sellerUserId } = deps;
   if (sellerUserId == null) throw new AnuncioUrlSemUserIdError();
+
+  const fallback = async (etapa: EtapaSemFamilia): Promise<string | null> => {
+    if (deps.membrosArmazenados == null) return null;
+    console.warn('[mercado-livre] link-anuncio: família não resolvida — usando membro salvo', {
+      familyId,
+      etapa,
+    });
+    return membroArmazenadoUrl(api, await deps.membrosArmazenados());
+  };
 
   let userProductIds: string[];
   try {
@@ -198,10 +240,12 @@ async function familyItemUrl(
     // needs filtering, not the type.
     userProductIds = family.user_products_ids.filter((u) => u.length > 0);
   } catch (err) {
-    if (err instanceof MercadoLivreHttpError && err.status === 404) return null;
+    if (err instanceof MercadoLivreHttpError && err.status === 404) {
+      return fallback('familia-404');
+    }
     throw err;
   }
-  if (userProductIds.length === 0) return null;
+  if (userProductIds.length === 0) return fallback('familia-sem-membros');
 
   const primeiroItem = async (status?: string): Promise<string | null> => {
     const search = await api.searchItemsByUserProduct(sellerUserId, userProductIds, {
@@ -230,10 +274,34 @@ async function familyItemUrl(
   try {
     itemId = (await primeiroItemAtivo()) ?? (await primeiroItem());
   } catch (err) {
-    if (err instanceof MercadoLivreHttpError && err.status === 404) return null;
+    if (err instanceof MercadoLivreHttpError && err.status === 404) return fallback('busca-404');
     throw err;
   }
-  if (itemId == null) return null;
+  if (itemId == null) return fallback('busca-vazia');
 
   return itemUrl(api, itemId);
+}
+
+/** Which step of the família route came up empty — logged, never returned. */
+type EtapaSemFamilia = 'familia-404' | 'familia-sem-membros' | 'busca-404' | 'busca-vazia';
+
+/**
+ * The page of ONE stored member: an `active` one first, then any — the same
+ * preference as the `status=active` search above, and as the browser's
+ * `membroParaLink`. Ordered by `itemId` so the answer is stable across calls.
+ *
+ * Only the CHOSEN member is asked, through {@link itemUrl}: a link, not an
+ * audit, so a stale choice answers null ("gone") rather than paying one
+ * `GET /items` per member to find another.
+ */
+async function membroArmazenadoUrl(
+  api: AnuncioUrlApi,
+  membros: readonly MembroArmazenado[],
+): Promise<string | null> {
+  const ordenados = membros
+    .filter((m) => m.itemId !== '')
+    .slice()
+    .sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0));
+  const escolhido = ordenados.find((m) => m.status === 'active') ?? ordenados[0];
+  return escolhido == null ? null : itemUrl(api, escolhido.itemId);
 }

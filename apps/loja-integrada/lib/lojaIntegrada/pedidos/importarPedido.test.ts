@@ -50,9 +50,10 @@ import {
   STATUS_PAGAMENTO,
   TIPO_AVISO,
   TIPO_TAREFA_LI,
-  CAMPOS_MEDIDAS_PRODUTO,
+  CAMPOS_PRODUTO_PARA_DIMENSOES,
   DIMENSOES_PADRAO,
   chaveDeAviso,
+  dimensoesDoKit,
   estimarDimensoes,
   pedidoSchema,
   pagamentoSchema,
@@ -1223,7 +1224,106 @@ describe('the default freight Volume (built from the ERP produto measures)', () 
     );
     expect(leiturasDeMedidas(espiao)).toHaveLength(1);
     expect(leiturasDeMedidas(espiao)[0]?.at(-1)).toEqual({
-      fieldMask: [...CAMPOS_MEDIDAS_PRODUTO],
+      fieldMask: [...CAMPOS_PRODUTO_PARA_DIMENSOES],
+    });
+  });
+
+  describe('a KIT line (#2358): weighed and boxed by its components, never its stored copy', () => {
+    /** The kit's STORED copy is wrong on purpose: 99 kg in a 1 cm cube. */
+    const ERRADO = {
+      pesoBrutoKg: 99,
+      pesoLiquidoKg: 98,
+      alturaCm: 1,
+      larguraCm: 1,
+      profundidadeCm: 1,
+    };
+    const COMPONENTE = {
+      pesoBrutoKg: 0.4,
+      pesoLiquidoKg: 0.35,
+      alturaCm: 4,
+      larguraCm: 25,
+      profundidadeCm: 30,
+      paiId: null,
+    };
+    const receita = (id: string) => ({
+      [id]: { quantidade: 2, limitarEstoque: true, timestamp: null },
+    });
+    const itens = [{ produtoUid: 'p-calca', quantidade: 2 }];
+    const avisos = (chamadas: unknown[][], trecho: string) =>
+      chamadas.filter(([msg]) => typeof msg === 'string' && msg.includes(trecho));
+
+    it('⭐ the Volume weighs and boxes the COMPUTED kit', async () => {
+      const db = novoDb();
+      seedProdutoComMedidas(db, 'p-calca', {
+        ehKit: true,
+        componentesKit: receita('comp-a'),
+        ...ERRADO,
+      });
+      db.seed('produtos/comp-a', { sku: 'sku-comp-a', ...COMPONENTE });
+
+      expect((await importar(db, cena())).r).toEqual({ kind: 'importado' });
+
+      const kit = { ...dimensoesDoKit(receita('comp-a'), { 'comp-a': COMPONENTE }), paiId: null };
+      const mapa = { 'p-calca': kit };
+      expect(freteGravado(db)?.volumes).toEqual([
+        volumePadrao(pesoPedido(itens, mapa), estimarDimensoes(itens, mapa)),
+      ]);
+      // 2 kits × 2 components × 0.4 kg — never 2 × 99 kg, never the 1 kg guess.
+      expect((freteGravado(db)?.volumes as Volume[])[0]?.pesoBruto).toBeCloseTo(1.6);
+    });
+
+    it('⚠️ a kit whose components give NO box ⇒ NO default Volume (a stored one would buy a silent standard-package label), and a warning naming it', async () => {
+      const db = novoDb();
+      seedProdutoComMedidas(db, 'p-calca', {
+        ehKit: true,
+        componentesKit: receita('comp-a'),
+        ...ERRADO,
+      });
+      db.seed('produtos/comp-a', { sku: 'sku-comp-a', ...COMPONENTE, alturaCm: null });
+
+      const { r, avisosDeLog } = await importar(db, cena());
+
+      expect(r).toEqual({ kind: 'importado' });
+      // The pedido and its freight block are written — only the Volume is withheld.
+      expect(freteGravado(db)).toBeDefined();
+      expect(freteGravado(db)?.volumes ?? null).toBeNull();
+      expect(avisos(avisosDeLog, 'kit sem dimensões')).toEqual([
+        [expect.any(String), expect.objectContaining({ kits: ['p-calca'] })],
+      ]);
+    });
+
+    it('⚠️ a kit whose weight cannot be computed (a cycle) ⇒ NO default Volume, and a warning', async () => {
+      const db = novoDb();
+      seedProdutoComMedidas(db, 'p-calca', {
+        ehKit: true,
+        componentesKit: receita('p-calca'),
+        ...ERRADO,
+      });
+
+      const { r, avisosDeLog } = await importar(db, cena());
+
+      expect(r).toEqual({ kind: 'importado' });
+      // The pedido and its freight block are written — only the Volume is withheld.
+      expect(freteGravado(db)).toBeDefined();
+      expect(freteGravado(db)?.volumes ?? null).toBeNull();
+      expect(avisos(avisosDeLog, 'peso de kit não calculável')).toEqual([
+        [
+          expect.any(String),
+          expect.objectContaining({
+            kits: [{ produtoId: 'p-calca', motivo: 'ciclo', ids: ['p-calca', 'p-calca'] }],
+          }),
+        ],
+      ]);
+    });
+
+    it('near-miss: an ehKit with NO component is a normal produto, its stored values used', async () => {
+      const db = novoDb();
+      const medidas = { pesoBrutoKg: 0.25, alturaCm: 3, larguraCm: 25, profundidadeCm: 19 };
+      seedProdutoComMedidas(db, 'p-calca', { ehKit: true, componentesKit: {}, ...medidas });
+
+      await importar(db, cena());
+
+      expect(freteGravado(db)?.volumes).toMatchObject([{ pesoBruto: 0.5 }]);
     });
   });
 

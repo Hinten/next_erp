@@ -214,7 +214,7 @@ class FakeDbComProjecao extends FakeDb {
     });
   }
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const mascara =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo
@@ -371,7 +371,19 @@ function rt6SemearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: RT6_REF_CONTA,
     category_id: RT6_CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: the kit's weight and box are COMPUTED from these measures (Verde = 2 × A
+  // ⇒ 0.8 kg, the family's heaviest), never read off K — with no component box the
+  // kit is refused `sem-dimensoes` before anything reaches Shopee.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: RT6_COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: RT6_REF_CONTA,
@@ -388,7 +400,16 @@ function rt6SemearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: RT6_REF_CONTA,
     category_id: RT6_CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /**

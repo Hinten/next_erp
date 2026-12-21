@@ -42,16 +42,45 @@ export const PAGINA_SWEEP_LINKS_EXPIRADOS = 200;
 /** 50 pages × 200 = 10,000 candidates per run, far above the live backlog. */
 export const MAX_PAGINAS_SWEEP_LINKS_EXPIRADOS = 50;
 
+/**
+ * At most this many released pedidos are NAMED per run (`liberacoes`); the counts
+ * in `veredictos` stay complete. The list rides one log entry, and Cloud Logging
+ * caps an entry at 256 KB — 1,000 `{ pedidoId, numero }` pairs are ~50 KB.
+ */
+export const MAX_LIBERACOES_NOMEADAS = 1000;
+
+/** One pedido the run released — or, in `simulacao`, would have released. */
+export interface LiberacaoNomeada {
+  pedidoId: string;
+  /** The operator-facing number (`VEN-000042`), read from the candidate page; null when absent. */
+  numero: string | null;
+}
+
 export interface ResultadoSweepLinksExpirados {
   examinados: number;
   /** Counts per verdict: `semLinks`, `aguardar`, `liberado`, `simulado`, `manter:<motivo>`, … */
   veredictos: Record<string, number>;
+  /**
+   * WHICH pedidos the counts `liberado` / `simulado` are — capped at
+   * {@link MAX_LIBERACOES_NOMEADAS}. `simulacao` exists so a human can review the
+   * releases before turning the valve to `ativo` (functions/DEPLOY.md § Expired
+   * payment links, step 4), and counts alone name nobody: the first production run
+   * (2026-12-19) reported `simulado: 167` and no way to tell which 167 — some of
+   * them may be legacy-link pedidos whose payment only "Sincronizar com Mercado
+   * Pago" would find.
+   */
+  liberacoes: LiberacaoNomeada[];
   truncado: boolean;
   erros: Array<{ pedidoId: string; message: string }>;
 }
 
 function contar(veredictos: Record<string, number>, chave: string): void {
   veredictos[chave] = (veredictos[chave] ?? 0) + 1;
+}
+
+/** The verdict keys {@link chaveDe} gives a release, real or simulated. */
+function ehLiberacao(chave: string): boolean {
+  return chave === 'liberado' || chave === 'simulado';
 }
 
 function chaveDe(r: ResultadoLiberacao): string {
@@ -107,6 +136,7 @@ export async function sweepLinksExpirados(
 ): Promise<ResultadoSweepLinksExpirados> {
   const maxPaginas = i.maxPaginas ?? MAX_PAGINAS_SWEEP_LINKS_EXPIRADOS;
   const veredictos: Record<string, number> = {};
+  const liberacoes: LiberacaoNomeada[] = [];
   const erros: ResultadoSweepLinksExpirados['erros'] = [];
   let examinados = 0;
   let ultimo: QueryDocumentSnapshot | null = null;
@@ -124,7 +154,15 @@ export async function sweepLinksExpirados(
     for (const doc of snap.docs) {
       examinados += 1;
       try {
-        contar(veredictos, await avaliarCandidato(db, doc, i));
+        const chave = await avaliarCandidato(db, doc, i);
+        contar(veredictos, chave);
+        if (ehLiberacao(chave) && liberacoes.length < MAX_LIBERACOES_NOMEADAS) {
+          const numero: unknown = doc.get('numero');
+          liberacoes.push({
+            pedidoId: doc.id,
+            numero: typeof numero === 'string' ? numero : null,
+          });
+        }
         // eslint-disable-next-line delfrance/no-error-as-sole-instanceof -- per-item isolation; reported in erros[]
       } catch (err) {
         erros.push({ pedidoId: doc.id, message: err instanceof Error ? err.message : String(err) });
@@ -132,9 +170,9 @@ export async function sweepLinksExpirados(
     }
 
     if (snap.docs.length < PAGINA_SWEEP_LINKS_EXPIRADOS) {
-      return { examinados, veredictos, truncado: false, erros };
+      return { examinados, veredictos, liberacoes, truncado: false, erros };
     }
     ultimo = snap.docs[snap.docs.length - 1] ?? null;
   }
-  return { examinados, veredictos, truncado: true, erros };
+  return { examinados, veredictos, liberacoes, truncado: true, erros };
 }

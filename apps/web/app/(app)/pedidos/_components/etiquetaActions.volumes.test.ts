@@ -14,14 +14,32 @@ import {
  * paid, edit-locked marketplace import) is never bought for Melhor Envio's fabricated box.
  */
 
-const h = vi.hoisted(() => ({ fetch: vi.fn() }));
+const h = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  docs: {} as Record<string, unknown>,
+}));
 
 vi.mock('./tabs/frete/produtoPeso', async (importActual) => ({
   ...(await importActual<typeof import('./tabs/frete/produtoPeso')>()),
-  fetchProdutoPesoMap: h.fetch,
+  fetchMedidasDoPedido: h.fetch,
 }));
 
-const { volumesDoCarrinho } = await import('./etiquetaActions');
+// `resolveEtiquetaCartInput`'s other reads, served from `h.docs` keyed by the outerRef itself.
+vi.mock('@/lib/data/dereferenceOuterRef', () => ({
+  dereferenceOuterRef: (_db: unknown, ref: unknown) =>
+    typeof ref === 'string' ? { id: ref, path: ref } : null,
+}));
+vi.mock('@/lib/data/nfeCollection', () => ({ nfeCollection: { ref: () => ({}) } }));
+vi.mock('firebase/firestore', async (importActual) => ({
+  ...(await importActual<typeof import('firebase/firestore')>()),
+  getDoc: vi.fn(async (ref: { id: string }) => ({
+    exists: () => h.docs[ref.id] !== undefined,
+    data: () => h.docs[ref.id],
+  })),
+  getDocs: vi.fn(async () => ({ docs: [] })),
+}));
+
+const { volumesDoCarrinho, resolveEtiquetaCartInput } = await import('./etiquetaActions');
 
 const db = {} as Firestore;
 type Frete = NonNullable<Pedido['freteInicial']>;
@@ -49,9 +67,20 @@ const VOLUME_GRAVADO = {
   lacres: null,
 };
 
+const ITENS_KIT = [{ produtoUid: 'produtos/k', quantidade: 1 }] as Parameters<
+  typeof volumesDoCarrinho
+>[2];
+
 const ITENS = [{ produtoUid: 'produtos/p1', quantidade: 2 }] as Parameters<
   typeof volumesDoCarrinho
 >[2];
+
+/** What `fetchMedidasDoPedido` answers for a pedido with no kit problem. */
+const lido = (medidasPorId: Record<string, ProdutoMedidas | null>) => ({
+  medidas: medidasPorId,
+  recusas: {},
+  kitsSemCaixa: [] as string[],
+});
 
 beforeEach(() => {
   h.fetch.mockReset();
@@ -68,7 +97,7 @@ describe('volumesDoCarrinho', () => {
     const m = {
       p1: medidas({ pesoBrutoKg: 0.25, alturaCm: 3, larguraCm: 25, profundidadeCm: 19 }),
     };
-    h.fetch.mockResolvedValue(m);
+    h.fetch.mockResolvedValue(lido(m));
     for (const vazio of [null, []]) {
       const frete = { volumes: vazio } as unknown as Frete;
       const volumes = await volumesDoCarrinho(db, frete, ITENS);
@@ -79,7 +108,7 @@ describe('volumesDoCarrinho', () => {
   });
 
   it('an unresolvable produto weighs 1 kg per unit with the default box (never Melhor Envio’s 20 cm cube)', async () => {
-    h.fetch.mockResolvedValue({ p1: null });
+    h.fetch.mockResolvedValue(lido({ p1: null }));
     const [v] = (await volumesDoCarrinho(db, { volumes: null } as unknown as Frete, ITENS))!;
     expect(v).toMatchObject({ pesoBruto: 2, dimensoes: DIMENSOES_PADRAO });
   });
@@ -90,5 +119,79 @@ describe('volumesDoCarrinho', () => {
     await expect(volumesDoCarrinho(db, { volumes: null } as unknown as Frete, ITENS)).rejects.toBe(
       falha,
     );
+  });
+});
+
+describe('resolveEtiquetaCartInput — a kit whose weight cannot be computed (#2358)', () => {
+  const pedido = {
+    numero: 7,
+    clientePedidoOuterRef: null,
+    freteInicial: {
+      volumes: null,
+      integracaoFreteOuterRef: 'intFrete/me',
+      enderecoFreteOuterReference: 'enderecos/destino',
+    },
+    itens: {
+      'produtos/k': [{ produtoUid: 'produtos/k', quantidade: 1, nomeDeVenda: 'Kit Presente' }],
+    },
+  } as unknown as Pedido;
+
+  beforeEach(() => {
+    h.docs = {
+      'intFrete/me': {
+        enderecoDeOrigem: { estado: 'SP', cidade: 'São Paulo' },
+        filialIntegracaoFreteOuterRef: 'filiais/f1',
+      },
+      'filiais/f1': {},
+      'enderecos/destino': { estado: 'RJ' },
+    };
+  });
+
+  it('⭐ a refused kit is an {ok:false} naming the kit by its line and the reason — never a throw', async () => {
+    h.fetch.mockResolvedValue({
+      medidas: { k: medidas() },
+      recusas: { k: { origem: 'recusado', motivo: 'ciclo', ids: ['k', 'k'] } },
+      kitsSemCaixa: [],
+    });
+    const r = await resolveEtiquetaCartInput(db, pedido, 'ped-1');
+    expect(r.ok).toBe(false);
+    const error = r.ok ? '' : r.error;
+    expect(error).toContain('Kit Presente');
+    expect(error).toContain('contém a si mesmo');
+  });
+
+  it('⭐ a kit whose weight computed but whose components carry NO box: {ok:false} naming the kit — never a silent standard-package label', async () => {
+    h.fetch.mockResolvedValue({
+      medidas: { k: medidas({ pesoBrutoKg: 0.5, pesoLiquidoKg: 0.4 }) },
+      recusas: {},
+      kitsSemCaixa: ['k'],
+    });
+    const r = await resolveEtiquetaCartInput(db, pedido, 'ped-1');
+    expect(r.ok).toBe(false);
+    const error = r.ok ? '' : r.error;
+    expect(error).toContain('Kit Presente');
+    expect(error).toContain('pacote padrão');
+  });
+
+  it('near miss: a kit WITH a computed box buys normally', async () => {
+    h.fetch.mockResolvedValue(
+      lido({
+        k: medidas({
+          pesoBrutoKg: 0.5,
+          pesoLiquidoKg: 0.4,
+          alturaCm: 5,
+          larguraCm: 10,
+          profundidadeCm: 15,
+        }),
+      }),
+    );
+    const v = await volumesDoCarrinho(db, { volumes: null } as unknown as Frete, ITENS_KIT);
+    expect(v).toHaveLength(1);
+  });
+
+  it('near miss: any OTHER produto read failure still rejects, as before', async () => {
+    const falha = new Error('unavailable');
+    h.fetch.mockRejectedValue(falha);
+    await expect(resolveEtiquetaCartInput(db, pedido, 'ped-1')).rejects.toBe(falha);
   });
 });

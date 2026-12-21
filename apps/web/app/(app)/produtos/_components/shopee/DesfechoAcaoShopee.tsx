@@ -8,7 +8,9 @@ import {
   AGUARDAR_KIT_INCERTO_SHOPEE_MS,
   TIPO_ACAO_SUGERIDA_PUBLICACAO_SHOPEE,
   podeMoverAnuncioShopee,
+  temComposicaoDeKit,
   type EstadoPublicacaoRascunhoShopee,
+  type ProdutoParaDimensoes,
 } from '@delfrance/schemas';
 import { useObjectViewSections } from '@delfrance/ui';
 
@@ -236,6 +238,36 @@ export interface DestinosDasSuperficiesShopee {
   readonly variacoes: string | null;
   /** The produto's STORED size chart, `/medidas/<id>` (the id `TabelaMedidasShopeeResumo` links to), or `null` when it has none; supplied by the editor. */
   readonly medidas: string | null;
+  /**
+   * #2358: the produto's family has a kit composition — the STORED produto or
+   * any child of it passes `temComposicaoDeKit` ({@link composicaoDeKitDaFamiliaShopee}).
+   * Its weight and box are then COMPUTED from the components, so a parcel
+   * refusal (`weight` / `dimension` / the `logistic_info` weight fallback)
+   * routes to the produto's «Kit» section, never to the hidden measure fields.
+   * Optional — absent ⇒ `false`, the stored-measure routing of every non-kit.
+   * A refusal of a kit-create arm (`pedidoKit`) routes there regardless: that
+   * arm only ever runs on a kit with a recipe.
+   */
+  readonly composicaoDeKit?: boolean;
+}
+
+/**
+ * #2358: whether a produto's FAMILY has a kit composition — the produto itself
+ * or any of its children passes `temComposicaoDeKit` (at least one valid
+ * component, and `ehKit` or a `paiId`). A kit family whose recipes live on
+ * the variations (sizes P/M/G, each with its own components) answers `true`
+ * even though the parent lists none; an `ehKit` with no component anywhere
+ * is a normal produto (owner decision 4) and answers `false`.
+ */
+export function composicaoDeKitDaFamiliaShopee(
+  produto: Pick<ProdutoParaDimensoes, 'ehKit' | 'componentesKit' | 'paiId'> | null | undefined,
+  filhos: readonly (
+    | Pick<ProdutoParaDimensoes, 'ehKit' | 'componentesKit' | 'paiId'>
+    | null
+    | undefined
+  )[] = [],
+): boolean {
+  return temComposicaoDeKit(produto) || filhos.some((f) => temComposicaoDeKit(f));
 }
 
 /**
@@ -878,6 +910,9 @@ function DesfechoRecusado({
   formularioDoAnuncio: FormularioDoAnuncioShopee | null;
 }) {
   const ehRascunho = rascunho !== null;
+  // #2358: the editor's family reading, or a kit-create arm (which only ever
+  // runs on a kit with a recipe) — see `DestinosDasSuperficiesShopee.composicaoDeKit`.
+  const composicaoDeKit = destinos.composicaoDeKit === true || desfecho.pedidoKit !== null;
   // A DRAFT row is worded by the block's facts NOW (§I1 / §I2, R8-copy#2/#5);
   // `null` ⇔ a live listing's row.
   const contextoDoRascunho =
@@ -936,6 +971,8 @@ function DesfechoRecusado({
                   logisticaEscolhida: rascunho !== null && rascunho.logisticaEscolhida,
                   // A published listing the form edits routes to ITS form («Corrigir no anúncio»).
                   formularioDoAnuncio,
+                  // #2358: a kit's parcel is computed from its components ⇒ the «Kit» section.
+                  composicaoDeKit,
                 })}
                 destinos={destinos}
               />

@@ -198,6 +198,27 @@ longer linked to the pedido answers `412 ME_ETIQUETA_DESVINCULADA`, never 200.
 - **Volume keeps the Flutter shape**
   (`quantidade/especie/marca/numero/pesoBruto/pesoLiquido/dimensoes/lacres`); it's
   remapped to XSD names only at the NF-e boundary.
+- **A kit line is weighed from its COMPONENTS, never its stored fields (#2358).**
+  The Frete tab's quote and its seeded Volume (`pesoPedido` / `estimarDimensoes`)
+  take the map from `tabs/frete/produtoPeso.ts` — the client loader
+  (`@/lib/produtos/medidas`) + `medidasEfetivasParaMapa`, which replaces each kit
+  entry with its computed values and `paiId: null` (so no parent fallback reaches
+  a kit's stale copy). The kit line is NOT expanded into components: the 0.7
+  allowance stays applied once at pedido level. Missing component weight →
+  0.3/0.25 kg; nested kits recursive to `PROFUNDIDADE_MAX_KIT`; a kit with no
+  components is a normal product (its stored values). **No computable box** → the
+  standard 10×10×11 package plus a warning naming the kit (freight does not
+  refuse); a **cycle/depth/unread** refusal → `KitDimensoesRecusadasError` and a red
+  notification naming the kit (the seed writes nothing; "+ Novo volume" adds only
+  the flagged `volumePadrao()` placeholder). Server-side, use `CarregadorDimensoes`
+  (`@delfrance/data/admin/produtos`); a pedido's lines go through
+  `lerMedidasDoPedidoAdmin` (`medidasProdutos.ts`, the LI order importer's default
+  Volume), which runs the same reader and returns `recusas` + `kitsSemCaixa`.
+  ⚠️ Where no human sees the warning, a boxless kit WITHHOLDS the Volume instead:
+  the LI importer seeds none, and the `/pedidos` label buy (`volumesDoCarrinho`)
+  refuses naming the kit — a stored or payload-only standard package would be a
+  silent standard-package label. NF-e, ME and labels read only
+  `freteInicial.volumes`, never a produto.
 - **Totals**: `valorCobrado = subtotal − desconto + valorFreteInicial`;
   `custoFreteInicial = custoFinal ?? custoCalculado` (custoCalculado first!);
   modalidade `'9'` (sem frete) → `valorFreteInicial = null`.
@@ -249,7 +270,8 @@ reads; `buildCartItem` tolerates a blank/null key.
 4. **Frete tab body.** Add `tabs/frete/<Tipo>Fields.tsx` + a `case` in
    `FreteTab.renderTipoFields()` (the switch stays until ≥2 providers with
    converged Fields props). `marketplaceOwned: true` auto-locks the header via the
-   caps read — no separate list to edit.
+   caps read — no separate list to edit. A provider that quotes from produto
+   weight/box takes it from the kit reader (trap above), never a produto doc.
 5. **Etiqueta dispatch.** `etiquetaRowState` routes off the caps (via
    **`freightCapsFor(tipo)`** — the tolerant accessor; index
    `FREIGHT_TIPO_CAPS` directly only with a parsed `tipo`, since UI `tipo` comes

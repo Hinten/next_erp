@@ -15,6 +15,13 @@ import {
   produtoSchema,
   produtoExtraDataSchema,
   produtoPageSchema,
+  CAMPOS_PRODUTO_PARA_DIMENSOES,
+  dimensoesEfetivas,
+  idsFaltandoParaDimensoes,
+  produtoParaDimensoesArmazenado,
+  temComposicaoDeKit,
+  type DimensoesEfetivas,
+  type ProdutoParaDimensoes,
   type Produto,
 } from '@delfrance/schemas';
 import { McpError, type ToolContext, type Tool, type ToolResult } from './types';
@@ -33,6 +40,9 @@ export const catalogId = docIdSchema
     'Identificador inválido.',
   );
 export const MAX_VARIANTS = ASSISTANT_VARIATION_COMBINATION_LIMIT;
+/** A follow-up on a product that is still a pending propor_produto lands here. */
+export const PRODUTO_INEXISTENTE =
+  'Produto não encontrado. Um produto proposto com propor_produto só existe depois de aprovado: confira com listar_propostas ou consultar_proposta.';
 
 export function catalogTool<S extends z.ZodObject>(
   description: string,
@@ -62,7 +72,7 @@ export function productRef(ctx: ToolContext, id: string) {
 
 export function fromSnapshot(snap: DocumentSnapshot) {
   const raw = snap.data();
-  if (!raw) throw new McpError('Produto não encontrado. Confira o identificador.');
+  if (!raw) throw new McpError(PRODUTO_INEXISTENTE);
   // Normalize for validation only. The apply phase patches just the fields under review.
   const data = produtoSchema.parse({
     ...raw,
@@ -136,7 +146,109 @@ export function summary(item: Item) {
   const { nome, sku, gtin, paiId, ehKit } = item.data;
   return { produtoId: item.id, nome, sku, gtin, paiId, ehKit };
 }
-export function productFields(p: Produto) {
+/**
+ * What the kit reader needs of each produto, by id. `null` = read, does not
+ * exist. Prototype-less (see {@link novoMapaDimensoes}): the reader asks
+ * `id in mapa`, and on a plain object an id like `constructor` reads as loaded.
+ */
+export type MapaDimensoes = Record<string, ProdutoParaDimensoes | null>;
+
+export function novoMapaDimensoes(conhecidos: Readonly<MapaDimensoes> = {}): MapaDimensoes {
+  return Object.assign(Object.create(null) as MapaDimensoes, conhecidos);
+}
+
+/** Bounds the in-transaction reads like `loadComponents` does. */
+const MAX_LEITURAS_DIMENSOES = 400;
+/** Safety net: nesting is bounded by `PROFUNDIDADE_MAX_KIT`, so a real catalogue converges in a few waves. */
+const MAX_ONDAS_DIMENSOES = 12;
+
+/**
+ * A kit's weight and box, computed from its components INSIDE the tool's
+ * transaction (#2358) — never the kit's stored copy. `raizes` are the produtos
+ * to answer for, with the data the caller holds for them (a proposal's
+ * `depois` passes the patched produto, so the preview shows the NEW recipe's
+ * values). `cache` carries what is already read — `loadComponents`'
+ * `measurements` — and gains every produto this reads, so a second call (e.g.
+ * `antes` then `depois`) reads nothing twice; the roots never enter it, since
+ * the same id can be answered for two versions of its data.
+ *
+ * Loops on `idsFaltandoParaDimensoes` with one masked `tx.getAll` per wave,
+ * like the Admin `CarregadorDimensoes`, which cannot be used here: these reads
+ * must sit in `ctx.tx`. An id that is not a valid document id is never read; it
+ * stays absent and the reader refuses it `naoCarregado` instead of inventing a
+ * weight.
+ */
+export async function dimensoesNaTransacao(
+  ctx: ToolContext,
+  raizes: readonly { id: string; data: unknown }[],
+  cache: MapaDimensoes = novoMapaDimensoes(),
+): Promise<Map<string, DimensoesEfetivas>> {
+  const mapa = novoMapaDimensoes(cache);
+  for (const { id, data } of raizes) mapa[id] = produtoParaDimensoesArmazenado(data);
+  const ids = raizes.map((r) => r.id);
+  const ilegiveis = new Set<string>();
+  let leituras = 0;
+  for (let onda = 0; ; onda++) {
+    const faltando = idsFaltandoParaDimensoes(ids, mapa).filter((id) => {
+      if (ilegiveis.has(id)) return false;
+      if (catalogId.safeParse(id).success) return true;
+      ilegiveis.add(id);
+      return false;
+    });
+    if (faltando.length === 0) break;
+    leituras += faltando.length;
+    if (onda >= MAX_ONDAS_DIMENSOES || leituras > MAX_LEITURAS_DIMENSOES)
+      throw new McpError('Composição grande demais para calcular peso e dimensões. Revise no ERP.');
+    const snaps = await ctx.tx.getAll(...faltando.map((id) => productRef(ctx, id)), {
+      fieldMask: [...CAMPOS_PRODUTO_PARA_DIMENSOES],
+    });
+    faltando.forEach((id, i) => {
+      const snap = snaps[i];
+      const lido = snap?.exists ? produtoParaDimensoesArmazenado(snap.data()) : null;
+      mapa[id] = lido;
+      cache[id] = lido;
+    });
+  }
+  return new Map(ids.map((id) => [id, dimensoesEfetivas(id, mapa)]));
+}
+
+/**
+ * The five weight/box fields as the agent should read them. A non-kit (and a kit
+ * with no components, #2358 owner decision 4) shows its own stored values. A kit
+ * with components NEVER shows its stored copy — nothing maintains it once the
+ * values are computed on demand: it shows `efetivas` (from
+ * {@link dimensoesNaTransacao}) when computed, otherwise `null`, and
+ * `dimensoesDoKit` says which.
+ */
+function dimensoesVisiveis(p: Produto, efetivas: DimensoesEfetivas | undefined) {
+  const { pesoBrutoKg, pesoLiquidoKg, larguraCm, alturaCm, profundidadeCm } = p;
+  if (!temComposicaoDeKit(p))
+    return { pesoBrutoKg, pesoLiquidoKg, larguraCm, alturaCm, profundidadeCm };
+  if (efetivas?.origem === 'kit') {
+    const d = efetivas.dimensoes;
+    return {
+      pesoBrutoKg: d.pesoBrutoKg,
+      pesoLiquidoKg: d.pesoLiquidoKg,
+      larguraCm: d.larguraCm,
+      alturaCm: d.alturaCm,
+      profundidadeCm: d.profundidadeCm,
+      dimensoesDoKit: { situacao: 'calculadas' as const },
+    };
+  }
+  return {
+    pesoBrutoKg: null,
+    pesoLiquidoKg: null,
+    larguraCm: null,
+    alturaCm: null,
+    profundidadeCm: null,
+    dimensoesDoKit:
+      efetivas?.origem === 'recusado'
+        ? { situacao: 'recusadas' as const, motivo: efetivas.motivo, produtoIds: efetivas.ids }
+        : { situacao: 'naoCalculadas' as const },
+  };
+}
+
+export function productFields(p: Produto, dimensoes?: DimensoesEfetivas) {
   const {
     nome,
     sku,
@@ -148,11 +260,6 @@ export function productFields(p: Produto) {
     custo,
     precos,
     propagatePriceToChildren,
-    pesoBrutoKg,
-    pesoLiquidoKg,
-    larguraCm,
-    alturaCm,
-    profundidadeCm,
     crossdocking,
     ehUsado,
     ofereceFreteGratis,
@@ -175,11 +282,7 @@ export function productFields(p: Produto) {
     custo,
     precos,
     propagatePriceToChildren,
-    pesoBrutoKg,
-    pesoLiquidoKg,
-    larguraCm,
-    alturaCm,
-    profundidadeCm,
+    ...dimensoesVisiveis(p, dimensoes),
     crossdocking,
     ehUsado,
     ofereceFreteGratis,

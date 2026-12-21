@@ -202,7 +202,7 @@ const LOOKUPS: Array<{ file: string; needle: string | RegExp; index: RequiredInd
   },
   // The members of one User Products anúncio.
   {
-    file: 'app/(app)/produtos/_components/mercado-livre/VariacoesAnuncioTable.tsx',
+    file: 'app/(app)/produtos/_components/mercado-livre/useMembrosDoAnuncio.ts',
     needle: /whereEqual\(\s*'produtoMercadoLivreOuterRef',/,
     index: grupo('variacaoMercadoLivre', 'produtoMercadoLivreOuterRef'),
   },

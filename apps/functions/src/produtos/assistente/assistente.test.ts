@@ -327,6 +327,50 @@ describe('sugerirProdutoAssistente', () => {
     expect(h.generate).toHaveBeenCalledTimes(1);
   });
 
+  describe('#2358: a kit with components has computed weight and box', () => {
+    const medidaConfirmada = [proposta('pesoLiquidoKg', '0.2', 'confirmados.pesoLiquidoKg', '0.2')];
+    const comKit = (dados: Record<string, string | number | boolean | null>) => ({
+      ...input,
+      cadastro: { ...input.cadastro, dados: { ...input.cadastro.dados, ...dados } },
+    });
+
+    it('proposes no weight or box, hides the stale stored copy from the model, and says why', async () => {
+      h.generate.mockResolvedValueOnce({ resposta: 'Revise.', sugestoes: medidaConfirmada });
+      const resultado = await sugerir(
+        comKit({ 'É kit': true, 'Componentes do kit cadastrados': 2, alturaCm: 99 }),
+      );
+      expect(resultado).toMatchObject({ sugestoes: [] });
+      expect(resultado.pendencias).toContain(
+        'Peso e dimensões de um kit são calculados pelos componentes. Confira as medidas dos componentes, não as do kit.',
+      );
+      expect(resultado.pendencias.join(' ')).not.toContain('foram descartadas');
+      const geracao = h.generate.mock.calls[0]?.[0].request;
+      const enviado = JSON.parse(geracao!.text) as ProdutoAssistenteRequest;
+      expect(enviado.cadastro.dados).toEqual({
+        'É kit': true,
+        'Componentes do kit cadastrados': 2,
+      });
+      expect(enviado.confirmados).toEqual({});
+      expect(geracao?.systemInstruction).toContain('kit com componentes');
+    });
+
+    it.each([
+      [
+        'a kit with no components (owner decision 4)',
+        { 'É kit': true, 'Componentes do kit cadastrados': 0 },
+      ],
+      ['a non-kit', { 'É kit': false, 'Componentes do kit cadastrados': 0 }],
+    ])('near miss: %s keeps its confirmed weight suggestion', async (_, dados) => {
+      h.generate.mockResolvedValueOnce({ resposta: 'Revise.', sugestoes: medidaConfirmada });
+      const resultado = await sugerir(comKit(dados));
+      expect(resultado).toMatchObject({ sugestoes: [{ campo: 'pesoLiquidoKg', valor: 0.2 }] });
+      expect(resultado.pendencias.join(' ')).not.toContain('calculados pelos componentes');
+      expect(h.generate.mock.calls[0]?.[0].request.systemInstruction).not.toContain(
+        'kit com componentes',
+      );
+    });
+  });
+
   it('rejects changes outside the general product editor', async () => {
     h.generate.mockResolvedValue({
       resposta: 'Alterado.',
