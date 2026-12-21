@@ -542,7 +542,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   observer, so the count stays four). Only `core/log.ts` names the raw event type;
   `estrutura.test.ts` refuses any other observer (inline, forwarded, shorthand, combined,
   shadowed, renamed).
-- The line is a projection (`CHAVES_DA_LINHA`, 26 keys): envelope by grammar, the redacted
+- The line is a projection (`CHAVES_DA_LINHA`, 27 keys): envelope by grammar, the redacted
   path + query, `credencial` (`lwa-acesso` / `rdt` / `lwa-refresh` / `lwa-codigo`), the ref's
   VERSION only, codes through the closed `CODIGOS_ERRO_AMAZON` (`<outro>` otherwise). `rdt`
   (step 15) is an SP-API call sent with a Restricted Data Token — the Easy Ship bulk, listed
@@ -558,7 +558,11 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   id leaves skip only the check-digit pass — a seller-typed one (SKU, alias, promotion,
   package ref) never does; mask first, cut to 2 KiB second). A non-2xx body keeps
   structure, booleans, `null`, integers below 1e7 and known codes only. Never widen a
-  table, a code set or a key rule "to see the error".
+  table, a code set or a key rule "to see the error". ⚠️ ONE named exception, outside the
+  walk and `log` only: `mensagemErro` = `mensagemDeErroListingAmazon` (`redacao.ts`), the
+  top-level `errors[].message` of a 4xx (never 401/403) on the listings item path, masked
+  and cut to 256 bytes — a refused listing WRITE (the 2026-12-21 price preview's
+  `InvalidInput`) cannot be replayed to learn why. Never add a path to it casually.
 - ⚠️ **The observer must never throw.** The package rethrows an observer's error in place
   of the outcome, and at the code exchange the state is already consumed: a throwing
   logger loses the seller's grant. `log.ts` and `redacao.ts` have no `catch` — they are
