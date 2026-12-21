@@ -264,6 +264,32 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     expect(res.status).toBe(422);
   });
 
+  it.each([
+    [
+      'add-to-cart',
+      () =>
+        h.addToCart.mockRejectedValue(
+          new MelhorEnvioValidationError('inválido', { to: ['x'] }, {}),
+        ),
+    ],
+    [
+      'checkout',
+      () =>
+        h.checkout.mockRejectedValue(new MelhorEnvioValidationError('inválido', { to: ['x'] }, {})),
+    ],
+  ])('logs a 422 refused at %s with the pedido and the step', async (etapa, preparar) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    preparar();
+    expect((await comprar()).status).toBe(422);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(422)'), {
+      rota: 'comprar',
+      pedidoId: 'ped-1',
+      etapa,
+      mensagem: 'inválido',
+      campos: { to: 'x' },
+    });
+  });
+
   describe('shipment progress (#1801)', () => {
     it.each([ESTADO_FRETE.postado, ESTADO_FRETE.entregue, ESTADO_FRETE.cancelado])(
       'a stale buy resumes the anchored label without regressing %s',

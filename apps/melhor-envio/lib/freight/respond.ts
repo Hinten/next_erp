@@ -36,7 +36,41 @@ export function isMelhorEnvioError(err: unknown): err is KnownError {
   );
 }
 
-export function melhorEnvioErrorResponse(err: KnownError): NextResponse {
+/**
+ * Where a Melhor Envio refusal happened, for the server log only. Never sent
+ * to the browser. `etapa` is the step that was running (`add-to-cart`,
+ * `checkout`, an incident `acao`…), when the route knows it.
+ */
+export interface ContextoRecusaMelhorEnvio {
+  readonly rota: string;
+  readonly pedidoId?: string | null;
+  readonly etapa?: string | null;
+}
+
+/** At most this many fields, each message cut at this many characters. */
+const MAX_CAMPOS_RECUSA = 20;
+const MAX_TEXTO_CAMPO_RECUSA = 200;
+
+/**
+ * Melhor Envio's field errors, shortened for one log line: the field paths and
+ * ME's own messages, capped. The raw response body (`err.body`) is NOT logged.
+ */
+export function resumirCamposRecusa(
+  errors: Readonly<Record<string, readonly string[]>>,
+): Record<string, string> {
+  const resumo: Record<string, string> = {};
+  for (const [campo, mensagens] of Object.entries(errors).slice(0, MAX_CAMPOS_RECUSA)) {
+    const texto = mensagens.join(' | ');
+    resumo[campo] =
+      texto.length > MAX_TEXTO_CAMPO_RECUSA ? `${texto.slice(0, MAX_TEXTO_CAMPO_RECUSA)}…` : texto;
+  }
+  return resumo;
+}
+
+export function melhorEnvioErrorResponse(
+  err: KnownError,
+  contexto?: ContextoRecusaMelhorEnvio,
+): NextResponse {
   if (err instanceof MelhorEnvioConfigError) {
     // Server misconfig (missing app credentials) — not the caller's fault.
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -58,6 +92,17 @@ export function melhorEnvioErrorResponse(err: KnownError): NextResponse {
     );
   }
   if (err instanceof MelhorEnvioValidationError) {
+    // Logged: the browser shows ME's message to the operator, and before this
+    // line nothing reached the server log — on 2026-12-21, 5 of 11 label buys
+    // came back 422 and the log check could not say why. Field paths and ME's
+    // own messages only; never the request or the raw response body.
+    console.warn('[melhor-envio] Melhor Envio recusou os dados (422)', {
+      rota: contexto?.rota ?? null,
+      pedidoId: contexto?.pedidoId ?? null,
+      etapa: contexto?.etapa ?? null,
+      mensagem: err.message,
+      campos: resumirCamposRecusa(err.errors),
+    });
     return NextResponse.json({ error: err.message, errors: err.errors }, { status: 422 });
   }
   if (err instanceof MelhorEnvioHttpError) {

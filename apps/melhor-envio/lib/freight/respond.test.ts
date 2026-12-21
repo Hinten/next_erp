@@ -13,10 +13,13 @@ import { FREIGHT_CODIGO_ME_TIMEOUT } from '@delfrance/integrations-freight-br/ht
 import { ehTempoEsgotadoNoGateway } from '@delfrance/core/wire';
 
 import { MelhorEnvioConfigError, MelhorEnvioContaNotConfiguredError } from './melhorEnvioErrors';
-import { isMelhorEnvioError, melhorEnvioErrorResponse } from './respond';
+import { isMelhorEnvioError, melhorEnvioErrorResponse, resumirCamposRecusa } from './respond';
 
-async function responder(err: Parameters<typeof melhorEnvioErrorResponse>[0]) {
-  const res = melhorEnvioErrorResponse(err);
+async function responder(
+  err: Parameters<typeof melhorEnvioErrorResponse>[0],
+  contexto?: Parameters<typeof melhorEnvioErrorResponse>[1],
+) {
+  const res = melhorEnvioErrorResponse(err, contexto);
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
@@ -56,6 +59,57 @@ describe('melhorEnvioErrorResponse', () => {
     expect(body).toEqual({ error: 'algo novo' });
   });
 
+  it('a Melhor Envio 422 is logged with its fields and the route context, and the body is unchanged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const err = new MelhorEnvioValidationError(
+      'Os dados fornecidos são inválidos.',
+      { 'volumes.0.weight': ['Peso acima do limite do serviço.'], 'to.document': ['a', 'b'] },
+      { raw: 'corpo bruto que não deve ir ao log' },
+    );
+    const { status, body } = await responder(err, {
+      rota: 'comprar',
+      pedidoId: 'pedido-teste',
+      etapa: 'add-to-cart',
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(422)'), {
+      rota: 'comprar',
+      pedidoId: 'pedido-teste',
+      etapa: 'add-to-cart',
+      mensagem: 'Os dados fornecidos são inválidos.',
+      campos: { 'volumes.0.weight': 'Peso acima do limite do serviço.', 'to.document': 'a | b' },
+    });
+    // The raw response body never reaches the log.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('corpo bruto');
+    warn.mockRestore();
+    expect(status).toBe(422);
+    expect(body).toEqual({ error: err.message, errors: err.errors });
+  });
+
+  it('a 422 without context still logs, with null context fields', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await responder(new MelhorEnvioValidationError('x', {}, {}));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(422)'), {
+      rota: null,
+      pedidoId: null,
+      etapa: null,
+      mensagem: 'x',
+      campos: {},
+    });
+    warn.mockRestore();
+  });
+
+  it.each([
+    [new MelhorEnvioHttpError('x', 500, {})],
+    [new MelhorEnvioReauthRequiredError('no_token', 'x')],
+    [new MelhorEnvioSchemaError('x', [])],
+  ])('near-miss: a non-422 error (%s) does not write the refusal line', async (err) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await responder(err, { rota: 'comprar', pedidoId: 'pedido-teste', etapa: 'checkout' });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it.each([
     [new MelhorEnvioConfigError('sem credenciais'), 500, undefined],
     [new MelhorEnvioContaNotConfiguredError('int-1'), 404, undefined],
@@ -68,5 +122,21 @@ describe('melhorEnvioErrorResponse', () => {
     const r = await responder(err);
     expect(r.status).toBe(status);
     expect(r.body.code).toBe(code);
+  });
+});
+
+describe('resumirCamposRecusa', () => {
+  it('caps the field count at 20 and each message at 200 characters', () => {
+    const errors: Record<string, string[]> = {};
+    for (let i = 0; i < 25; i += 1) errors[`campo${String(i)}`] = ['m'];
+    errors.campo0 = ['x'.repeat(250)];
+    const resumo = resumirCamposRecusa(errors);
+    expect(Object.keys(resumo)).toHaveLength(20);
+    expect(resumo.campo0).toBe(`${'x'.repeat(200)}…`);
+    expect(resumo.campo24).toBeUndefined();
+  });
+
+  it('near-miss: a message of exactly 200 characters is kept whole', () => {
+    expect(resumirCamposRecusa({ a: ['y'.repeat(200)] })).toEqual({ a: 'y'.repeat(200) });
   });
 });
