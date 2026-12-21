@@ -89,13 +89,16 @@ interface Oraculo {
   readonly ilegivel: boolean;
   readonly refletido: boolean;
   readonly folhas: readonly FolhaBaixaPrecoLi[];
-  /** (f): the leaves past the bound (or with no store price to compare with). */
+  /** (f): the leaves past the bound (a leaf the store shows no price for passes). */
   readonly variacao: readonly ('cheio' | 'efetivo')[];
 }
 
-/** (f), per leaf, in plain integers (the drawn amounts are far below 2^53 / 1 000). */
+/**
+ * (f), per leaf, in plain integers (the drawn amounts are far below 2^53 / 1 000). A store leaf
+ * with no positive price bounds nothing: the first price passes (the owner, 2026-12-21).
+ */
 function passa(novo: number, loja: number | null, limite: number): boolean {
-  return loja !== null && Math.abs(novo - loja) * 100 <= loja * limite;
+  return loja === null || Math.abs(novo - loja) * 100 <= loja * limite;
 }
 
 /** The oracle, in integer centavos, from the MEANINGS alone. */
@@ -147,7 +150,15 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
   // CI runners are ~5× slower under load: 3 000 seeded draws get their own budget.
   it(`${String(SORTEIOS)} seeded draws: (a)–(e)`, { timeout: 60_000 }, () => {
     const r = mulberry32(13_013);
-    const vistos = { enviar: 0, refletido: 0, naoBaixado: 0, ilegivel: 0, variacao: 0 };
+    const vistos = {
+      enviar: 0,
+      refletido: 0,
+      naoBaixado: 0,
+      ilegivel: 0,
+      variacao: 0,
+      // A send over a store full price that is empty or 0 (the first price).
+      primeiroPreco: 0,
+    };
     for (let i = 0; i < SORTEIOS; i++) {
       const alvoCheio = escolher(r, CENTAVOS);
       const alvoPromo = r() < 0.4 ? null : escolher(r, CENTAVOS);
@@ -217,6 +228,7 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
       expect(p.tipo, rotulo).toBe('enviar');
       if (p.tipo !== 'enviar') continue;
       vistos.enviar += 1;
+      if (positivo(cheio.sentido) === null) vistos.primeiroPreco += 1;
       // (a)
       if (!baixar) expect(o.folhas, rotulo).toEqual([]);
       // (e)

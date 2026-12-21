@@ -200,8 +200,10 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
   price, or what the buyer pays (the effective price — so a new or deeper promotion, and a cleared
   one, are judged too), by MORE than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` percent (default 30)
   ⇒ `variacao-suspeita`, ONE WARNING (`folhas`, `pct`, `limitePct`: leaves and whole percentages,
-  never a price), no PUT. Exactly the bound passes. A store leaf that is empty or 0 gives nothing to
-  compare with ⇒ refused too (`pct: null`, fail closed). No value turns it off: a legitimate large
+  never a price), no PUT. Exactly the bound passes. A store leaf that is empty or 0 bounds nothing:
+  a product the store shows with no price takes its first one (the owner, 2026-12-21: it is a rise);
+  a store price of 0.01 is a price, and an unreadable one is refused (`pct: null`, fail closed). A
+  store with no full price but a promotion still bounds what the buyer pays. No value turns it off: a legitimate large
   change is set in the store panel, or sent once with the bound raised. Exact integer arithmetic on
   the shared fold's centavos; it rounds nothing.
 - **The custo is never the ERP's.** The store's own custo is echoed: `null` ⇒ the key is omitted

@@ -242,16 +242,23 @@ describe('no-lower: refuse ANY lower buyer price unless the task may lower', () 
   });
 
   it.each([null, 0])(
-    'a store full price of %j protects nothing from the no-lower rule — the CHANGE GUARD holds it (no base)',
+    'a store full price of %j is no price yet: the FIRST price is sent, under the tightest bound too',
     (cheio) => {
-      // Not `nao-baixado` under baixar false: nothing the buyer pays goes down.
-      expect(plano(alvo(1111), detalhe(cheio, null))).toEqual({
-        tipo: 'variacao-suspeita',
-        folhas: ['cheio', 'efetivo'],
-        pct: null,
-      });
+      // Not `nao-baixado` under baixar false (nothing the buyer pays goes down), and not
+      // `variacao-suspeita`: there is no store price to bound (the owner, 2026-12-21).
+      for (const variacaoMaxPct of [1, 30]) {
+        expect(tipoDe(plano(alvo(1111), detalhe(cheio, null), { variacaoMaxPct }))).toBe('enviar');
+      }
     },
   );
+
+  it('⚠️ NEAR-MISS: a store full price of 0.01 IS a price, so the guard bounds the move from it', () => {
+    expect(plano(alvo(1111), detalhe(0.01, null), { variacaoMaxPct: 30 })).toEqual({
+      tipo: 'variacao-suspeita',
+      folhas: ['cheio', 'efetivo'],
+      pct: 111_000,
+    });
+  });
 
   it('baixar true sends a lower full price', () => {
     expect(tipoDe(plano(alvo(5554), detalhe(55.55, null), { baixar: true }))).toBe('enviar');

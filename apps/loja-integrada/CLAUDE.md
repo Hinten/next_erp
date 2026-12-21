@@ -1012,8 +1012,8 @@ engine's. What must never break:
   An unreadable store price is skipped. A `reconcile` send (none is produced now) may never lower. Compare in integer
   centavos, through `decidirBaixaPrecoLi` and `precoRefletidoLi` only: no money arithmetic here.
 - ⚠️ **The change guard** (`variacaoPrecoLi.ts`): a send moving the full or the buyer's price by more
-  than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (default 30) %, up or down, `baixar` or not, or onto an
-  empty/0 store price, is `variacao-suspeita` (no PUT). No value turns it off.
+  than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (default 30) %, up or down, `baixar` or not, is
+  `variacao-suspeita` (no PUT). An empty/0 store price takes its first. No value turns it off.
 - ⚠️ **No loop.** A drift enqueues ONE `deriva` (generation 1), which never enqueues another. Never
   resolve the refusal aviso and raise it in one run: the aviso clock drops the raise.
 - ⚠️ **The clear's forma is an env value** (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`): unset = `nulo`; a
