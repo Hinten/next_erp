@@ -28,6 +28,10 @@ import {
   type MlPartialRefundOffers,
   type MlClaimReason,
   type MlClaimSearch,
+  type MlClaimAffectsReputation,
+  type MlClaimReturn,
+  type MlClaimReturnCost,
+  type MlBillingOrderDetail,
   type MlDomainDiscovery,
   type MlItem,
   type MlItemsMultiget,
@@ -97,6 +101,11 @@ import {
   mlPackMessagesSchema,
   mlQuestionSchema,
   mlClaimSearchSchema,
+  mlClaimAffectsReputationSchema,
+  mlClaimReturnSchema,
+  mlClaimReturnCostSchema,
+  mlBillingOrderDetailsSchema,
+  ML_BILLING_ORDER_DETAILS_MAX_IDS,
   mlMissedFeedsSchema,
   mlFreeShippingOptionsSchema,
   mlPaymentSchema,
@@ -761,6 +770,36 @@ export interface MercadoLivreApi {
    * api.dart:1533-1539). The `filename` ML issues is the download key.
    */
   downloadClaimAttachment(claimId: number, filename: string): Promise<MlAttachmentDownload>;
+
+  /* ------------------ Devolução audit reads ("auditoria") ------------------ */
+
+  /**
+   * `GET /post-purchase/v1/claims/{id}/affects-reputation` — whether this claim
+   * counts against the seller's reputation (`affected` · `not_affected` ·
+   * `not_applies`). Errors propagate as usual; the caller decides what a 401/403
+   * means (a missing permission, never "not affected").
+   */
+  getClaimAffectsReputation(claimId: number): Promise<MlClaimAffectsReputation>;
+  /**
+   * `GET /post-purchase/v2/claims/{id}/returns` — the claim's return, or `null`
+   * when ML answers **404** (the claim has no return).
+   */
+  getClaimReturns(claimId: number): Promise<MlClaimReturn | null>;
+  /**
+   * `GET /post-purchase/v1/claims/{id}/charges/return-cost` — the return's
+   * shipping cost, or `null` on a **404**. ⚠️ Unconfirmed for MLB, so `null` means
+   * "not offered here", never "costs nothing".
+   */
+  getClaimReturnCost(claimId: number): Promise<MlClaimReturnCost | null>;
+  /**
+   * `GET /billing/integration/group/ML/order/details?order_ids=…` — the billed
+   * charges and credits per order. 1 to {@link ML_BILLING_ORDER_DETAILS_MAX_IDS}
+   * ids, else a `RangeError` before any request. Needs the ML app's
+   * **"Faturamento"** functional permission: without it ML answers 401/403, which
+   * surfaces as `MercadoLivreReauthRequiredError` (401) / `MercadoLivreHttpError`
+   * (403) — the caller must read both as "sem permissão", never as "no charges".
+   */
+  getBillingOrderDetails(orderIds: readonly (string | number)[]): Promise<MlBillingOrderDetail[]>;
   /**
    * `GET /messages/attachments/{id}?tag=post_sale&site_id=MLB` — a post-sale
    * message attachment as raw bytes.
@@ -1551,6 +1590,39 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     downloadClaimAttachment,
     downloadPostSaleAttachment,
 
+    getClaimAffectsReputation: (claimId) =>
+      request(
+        'GET',
+        `/post-purchase/v1/claims/${claimId}/affects-reputation`,
+        mlClaimAffectsReputationSchema,
+      ),
+    getClaimReturns: (claimId) =>
+      nullOn404(request('GET', `/post-purchase/v2/claims/${claimId}/returns`, mlClaimReturnSchema)),
+    getClaimReturnCost: (claimId) =>
+      nullOn404(
+        request(
+          'GET',
+          `/post-purchase/v1/claims/${claimId}/charges/return-cost`,
+          mlClaimReturnCostSchema,
+        ),
+      ),
+    getBillingOrderDetails: async (orderIds) => {
+      // ⚠️ BEFORE the request: an empty list would ask ML for nothing and read
+      // back as "nothing billed"; more than the cap is a documented refusal.
+      if (orderIds.length === 0 || orderIds.length > ML_BILLING_ORDER_DETAILS_MAX_IDS) {
+        throw new RangeError(
+          `getBillingOrderDetails aceita de 1 a ${ML_BILLING_ORDER_DETAILS_MAX_IDS} pedidos — recebido ${orderIds.length}.`,
+        );
+      }
+      const body = await request(
+        'GET',
+        '/billing/integration/group/ML/order/details',
+        mlBillingOrderDetailsSchema,
+        { query: { order_ids: orderIds.map(String).join(',') } },
+      );
+      return body.results;
+    },
+
     // `buildUrl` drops every `undefined` query value, so an omitted `topic` /
     // `limit` / `offset` simply does not reach the URL — do NOT add `?? 0`
     // defaults here, that would pin ML's own defaults to ours.
@@ -1754,6 +1826,20 @@ function parseRetryAfterSec(raw: string | null): number | null {
   if (raw == null) return null;
   const s = raw.trim();
   return /^\d+$/.test(s) ? Number(s) : null;
+}
+
+/**
+ * `null` when the request failed with a 404 — for the endpoints where ML uses a
+ * 404 to say "there is no such thing" (a claim with no return) or where the
+ * endpoint itself is not offered on this site. Every other failure propagates.
+ */
+async function nullOn404<T>(pending: Promise<T>): Promise<T | null> {
+  try {
+    return await pending;
+  } catch (err) {
+    if (err instanceof MercadoLivreHttpError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 function sleep(ms: number): Promise<void> {
