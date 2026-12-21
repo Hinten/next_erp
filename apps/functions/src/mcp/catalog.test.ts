@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
-import { INTEGRACAO_TIPO } from '@delfrance/schemas';
+import {
+  INTEGRACAO_TIPO,
+  MCP_PRODUTO_CAMPOS,
+  MCP_PRODUTO_CAMPOS_EXTRA,
+  MCP_PRODUTO_CAMPOS_MERCHANT,
+  candidatoSku,
+  dimensoesDoKit,
+  kitSchema,
+  productAnexoPath,
+  productArquivoId,
+  productOriginalPath,
+  productVideoPath,
+} from '@delfrance/schemas';
+import { mlStrictChart } from '@delfrance/schemas/mercado-livre';
 import { catalogTools } from './catalog';
+import { sorteioDaProposta } from './catalogSku';
 import { createAdminProdutoPort } from './catalogPort';
-import { readFamily } from './catalogBase';
+import { dimensoesNaTransacao, productFields, readFamily, readProducts } from './catalogBase';
+import { editedGuide } from './mlCharts';
 import type { ToolContext } from './types';
 
 type Row = Record<string, unknown>;
@@ -182,6 +197,33 @@ describe('adaptador Admin do produto', () => {
     expect(() => port.apply()).toThrow();
     expect(writes).toEqual({});
   });
+  // #2358: a kit's weight and box are computed wherever they are used, so the
+  // kit scope has nothing to write there. The near-miss is the same recipe
+  // patch without them, which stages.
+  it('recusa gravar peso ou caixa num kit; a mesma composição sem eles é aceita', async () => {
+    const { ctx } = setup({ ...family, 'produtos/b': { nome: 'B', sku: 'B' } });
+    const receita = {
+      ehKit: true,
+      componentesKit: { b: { quantidade: 1, limitarEstoque: true, timestamp: null } },
+      componentesKitKeys: ['b'],
+    };
+    for (const campo of [
+      'pesoBrutoKg',
+      'pesoLiquidoKg',
+      'alturaCm',
+      'larguraCm',
+      'profundidadeCm',
+    ]) {
+      const port = createAdminProdutoPort(ctx, { kind: 'kit', family: await readFamily(ctx, 'p') });
+      await expect(
+        port.commit([{ type: 'update', path: 'produtos/p', data: { ...receita, [campo]: 1 } }]),
+      ).rejects.toThrow();
+    }
+    const port = createAdminProdutoPort(ctx, { kind: 'kit', family: await readFamily(ctx, 'p') });
+    await expect(
+      port.commit([{ type: 'update', path: 'produtos/p', data: receita }]),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe('contrato das ferramentas de catálogo', () => {
@@ -196,6 +238,26 @@ describe('contrato das ferramentas de catálogo', () => {
       });
     }
     expect(catalogTools.auditar_kit!.permissions & PERM.estoque.read).toBeTruthy();
+  });
+  it('aceita exatamente os campos que a tela de revisão sabe editar', () => {
+    type Json = { properties?: Record<string, Json>; anyOf?: Json[] };
+    const props = (node: Json | undefined): string[] =>
+      Object.keys(node?.properties ?? node?.anyOf?.find((n) => n.properties)?.properties ?? {});
+    const edit = z.toJSONSchema(catalogTools.propor_alteracao_produto!.schema, {
+      io: 'input',
+    }) as Json;
+    const alteracoes = edit.properties!.alteracoes!;
+    expect(props(alteracoes).sort()).toEqual([...MCP_PRODUTO_CAMPOS, 'extraData'].sort());
+    const extra = alteracoes.properties!.extraData!;
+    expect(props(extra).sort()).toEqual([...MCP_PRODUTO_CAMPOS_EXTRA].sort());
+    expect(props(extra.properties!.googleMerchantData).sort()).toEqual(
+      [...MCP_PRODUTO_CAMPOS_MERCHANT].sort(),
+    );
+    // A new product takes the same fields plus its own structural keys.
+    const novo = props(
+      z.toJSONSchema(catalogTools.propor_produto!.schema, { io: 'input' }) as Json,
+    );
+    expect(novo).toEqual(expect.arrayContaining([...MCP_PRODUTO_CAMPOS, 'extraData']));
   });
   it.each(['a/b/c', '__proto__', 'constructor', '.', '..', '   '])(
     'recusa id inválido %s',
@@ -315,6 +377,239 @@ describe('cadastros aguardam revisão', () => {
     await expect(
       run('propor_alteracao_produto', { produtoId: 'p', alteracoes: { nome: 'Novo' } }),
     ).rejects.toThrow(/incompleta/);
+  });
+});
+
+describe('mídia do produto novo', () => {
+  // Synthetic staged uploads: hashes and metadata only, no real files.
+  const foto = '0b7a3c4e-5d6f-4a1b-8c2d-3e4f5a6b7c8d';
+  const foto2 = '1c8b4d5f-6e7a-4b2c-9d3e-4f5a6b7c8d9e';
+  const pdf = '2d9c5e6a-7f8b-4c3d-8e4f-5a6b7c8d9e0f';
+  const clip = '3e0d6f7b-8a9c-4d4e-9f5a-6b7c8d9e0f1a';
+  const hash = (c: string) => c.repeat(128);
+  const live = { uid: 'agente', expiresAt: Date.now() + 86400000 };
+  const uploads = {
+    ['mcpUploads/' + foto]: { ...live, hash: hash('a'), count: 1 },
+    ['mcpUploads/' + foto2]: { ...live, hash: hash('b'), count: 1 },
+    ['mcpUploads/' + pdf]: {
+      ...live,
+      kind: 'media',
+      tipo: 'anexo',
+      hash: hash('c'),
+      size: 10,
+      contentType: 'application/pdf',
+      ext: 'pdf',
+      nome: 'ficha.pdf',
+    },
+    ['mcpUploads/' + clip]: {
+      ...live,
+      kind: 'media',
+      tipo: 'video',
+      hash: hash('d'),
+      size: 20,
+      contentType: 'video/mp4',
+      ext: 'mp4',
+      nome: 'giro.mp4',
+    },
+  };
+  const anchor = (path: string) => ({
+    filepath: path.slice(0, path.lastIndexOf('/')),
+    filename: path.slice(path.lastIndexOf('/') + 1),
+    url: 'https://storage.test/' + path,
+  });
+  // What the approval's promotion leaves behind before the final transaction.
+  const promoted = {
+    ['arquivos/' + productArquivoId('draft', hash('a'))]: anchor(
+      productOriginalPath('draft', hash('a'), 'jpg'),
+    ),
+    ['arquivos/' + productArquivoId('draft', hash('c'))]: anchor(
+      productAnexoPath('draft', hash('c'), 'pdf'),
+    ),
+    ['arquivos/' + productArquivoId('draft', hash('d'))]: anchor(
+      productVideoPath('draft', hash('d'), 'mp4'),
+    ),
+  };
+  function media(seed: Record<string, Row> = {}) {
+    const harness = setup({ ...uploads, ...seed });
+    Object.assign(harness.ctx, { uid: 'agente', applying: false });
+    return harness;
+  }
+  const all = {
+    ...identity,
+    fotos: [{ uploadId: foto }],
+    videos: [{ uploadId: clip }],
+    anexos: [{ uploadId: pdf }],
+  };
+
+  it('mostra fotos, vídeos e anexos na prévia e grava tudo só no pai, depois da promoção', async () => {
+    const { run, writes, ctx, seed } = media();
+    const draft = await run('propor_produto', all);
+    const ref = 'documents/arquivos/' + productArquivoId('draft', hash('a'));
+    expect(draft.preview).toMatchObject({
+      fotos: {
+        before: [],
+        removidas: [],
+        after: [{ arquivoOuterRef: ref, variantePath: null }],
+        fotosNovas: [{ uploadId: foto, arquivoOuterRef: ref, variantePath: null }],
+      },
+      videos: [{ uploadId: clip, nome: 'giro.mp4', tipo: 'video/mp4' }],
+      anexos: [{ uploadId: pdf, nome: 'ficha.pdf', tipo: 'application/pdf' }],
+    });
+    expect(draft.warnings).toEqual([expect.stringMatching(/aba Vídeos/)]);
+    ctx.applying = true;
+    // Approval refuses to attach before the promotion landed the bytes.
+    await expect(run('propor_produto', all)).rejects.toThrow(/envio incompleto/);
+    Object.assign(seed, promoted);
+    const approved = await run('propor_produto', all);
+    expect(approved.preview).toEqual(draft.preview);
+    approved.apply!();
+    expect(writes['produtos/draft']).toMatchObject({
+      fotos: [{ arquivoOuterRef: ref, variantePath: null }],
+      fotosArquivosIds: expect.arrayContaining([productArquivoId('draft', hash('a'))]),
+      videos: [{ nomeArquivo: 'giro.mp4', dataCadastro: 1, usarMercadoLivre: false }],
+      anexos: [{ arquivoOuterRef: 'documents/arquivos/' + productArquivoId('draft', hash('c')) }],
+    });
+    expect(writes['produtos/draft-un']?.fotos ?? []).toEqual([]);
+    expect(writes['produtos/draft-un']?.anexos ?? []).toEqual([]);
+  });
+
+  it('liga a foto a uma opção enviada em variacoes e recusa opção de fora', async () => {
+    const { run } = media(group);
+    const result = await run('propor_produto', {
+      ...identity,
+      variacoes,
+      fotos: [{ uploadId: foto }, { uploadId: foto2, variacao: { grupoId: 'g', varianteId: 'm' } }],
+    });
+    expect(result.preview.fotos).toMatchObject({
+      after: [
+        { variantePath: null, grupoDeVariacoesOuterRef: null },
+        {
+          variantePath: 'documents/grupoDeVariacoes/g/variacoes/m',
+          grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/g',
+        },
+      ],
+    });
+    const outside = { uploadId: foto, variacao: { grupoId: 'g', varianteId: 'x' } };
+    await expect(
+      run('propor_produto', { ...identity, variacoes, fotos: [outside] }),
+    ).rejects.toThrow(/variacoes desta proposta/);
+    await expect(
+      run('propor_produto', { ...identity, fotos: [{ ...outside, variacao: variacoes[0] }] }),
+    ).rejects.toThrow(/variacoes desta proposta/);
+  });
+
+  it('recusa envio ausente, alheio, expirado, do tipo errado ou repetido', async () => {
+    const missing = '4f1e7a8c-9b0d-4e5f-8a6b-7c8d9e0f1a2b';
+    const cases: [Row, RegExp][] = [
+      [{ fotos: [{ uploadId: missing }] }, /expirada/],
+      [{ fotos: [{ uploadId: pdf }] }, /organizar_midia/],
+      [{ anexos: [{ uploadId: foto }] }, /não é um anexo/],
+      [{ videos: [{ uploadId: pdf }] }, /não é um vídeo/],
+      [{ fotos: [{ uploadId: foto }, { uploadId: foto }] }, /repetida/],
+      [{ anexos: [{ uploadId: pdf }, { uploadId: pdf }] }, /repetido/],
+    ];
+    for (const [extra, error] of cases)
+      await expect(media().run('propor_produto', { ...identity, ...extra })).rejects.toThrow(error);
+    for (const change of [{ uid: 'outro' }, { expiresAt: 1 }]) {
+      const { run } = media({
+        ['mcpUploads/' + foto]: { ...uploads['mcpUploads/' + foto], ...change },
+      });
+      await expect(
+        run('propor_produto', { ...identity, fotos: [{ uploadId: foto }] }),
+      ).rejects.toThrow(/expirada/);
+    }
+    // An arquivo at the same content address under another owner is never attached.
+    const { run } = media({
+      ['arquivos/' + productArquivoId('draft', hash('a'))]: anchor(
+        'produtos/outro/originals/x.jpg',
+      ),
+    });
+    await expect(
+      run('propor_produto', { ...identity, fotos: [{ uploadId: foto }] }),
+    ).rejects.toThrow(/outro cadastro/);
+  });
+
+  it('exige acesso a arquivos só quando a proposta traz mídia', async () => {
+    const { run, ctx } = media();
+    ctx.bits = PERM.produto.read | PERM.produto.write;
+    await expect(
+      run('propor_produto', { ...identity, anexos: [{ uploadId: pdf }] }),
+    ).rejects.toThrow(/acesso de escrita a arquivos/);
+    const plain = await run('propor_produto', identity);
+    expect(plain.preview).not.toHaveProperty('fotos');
+  });
+});
+
+describe('SKU gerado pelo ERP', () => {
+  const nome = { nome: 'Camisa' };
+  // The candidates `propor_produto` draws for the proposal id used by setup().
+  function candidatos(id = 'draft') {
+    const sortear = sorteioDaProposta(id);
+    return Array.from({ length: 3 }, () => candidatoSku(sortear()));
+  }
+
+  it('sorteioDaProposta repete a sequência para o mesmo id e varia entre ids', () => {
+    const a = sorteioDaProposta('x');
+    const b = sorteioDaProposta('x');
+    const values = Array.from({ length: 20 }, () => a());
+    expect(Array.from({ length: 20 }, () => b())).toEqual(values);
+    for (const v of values) expect(v >= 0 && v < 1).toBe(true);
+    expect(new Set(values).size).toBe(20);
+    expect(sorteioDaProposta('y')()).not.toBe(values[0]);
+  });
+
+  it('gera um SKU livre, mostra-o na prévia e aplica exatamente esse valor', async () => {
+    const [primeiro] = candidatos();
+    const { run, writes, ctx } = setup();
+    ctx.applying = false;
+    const draft = await run('propor_produto', nome);
+    expect(primeiro).toMatch(/^\d{1,9}$/u);
+    expect(draft.preview.depois).toMatchObject({ sku: primeiro });
+    expect(draft.warnings).toEqual([
+      'SKU gerado pelo ERP: ' + primeiro + '. Confira antes de aprovar.',
+    ]);
+    expect(writes).toEqual({});
+    // Approval re-runs the tool with the same proposal id: same SKU, same preview.
+    ctx.applying = true;
+    const approved = await run('propor_produto', nome);
+    expect(approved.preview).toEqual(draft.preview);
+    expect(approved.warnings).toEqual(draft.warnings);
+    approved.apply!();
+    expect(writes['produtos/draft']).toMatchObject({ sku: primeiro, filhoUnicoId: 'draft-un' });
+    expect(writes['produtos/draft-un']).toMatchObject({ sku: primeiro + '-UN', paiId: 'draft' });
+  });
+
+  it('pula um candidato que outro produto já usa', async () => {
+    const [primeiro, segundo] = candidatos();
+    const { run } = setup({ 'produtos/old': { nome: 'Outro', sku: primeiro } });
+    const result = await run('propor_produto', nome);
+    expect(result.preview.depois).toMatchObject({ sku: segundo });
+  });
+
+  it('gera outro SKU para outra proposta', async () => {
+    const { run, ctx } = setup();
+    const a = await run('propor_produto', nome);
+    ctx.id = 'outra';
+    const b = await run('propor_produto', nome);
+    expect((b.preview.depois as { sku: string }).sku).toBe(candidatos('outra')[0]);
+    expect(b.preview.depois).not.toEqual(a.preview.depois);
+  });
+
+  it('deriva os SKUs das variações do SKU gerado', async () => {
+    const [primeiro] = candidatos();
+    const { run } = setup(group);
+    const result = await run('propor_produto', { ...nome, variacoes });
+    expect(result.preview.variacoes).toMatchObject([
+      { depois: { sku: primeiro + '-P' } },
+      { depois: { sku: primeiro + '-M' } },
+    ]);
+  });
+
+  it('mantém o SKU informado, sem gerar nem avisar', async () => {
+    const { run } = setup();
+    const result = await run('propor_produto', identity);
+    expect(result.preview.depois).toMatchObject({ sku: 'C01' });
+    expect(result.warnings).toEqual([]);
   });
 });
 
@@ -445,6 +740,244 @@ describe('kit', () => {
       await expect(run('propor_kit', { produtoId: 'p', componentes: recipe })).rejects.toThrow();
     }
   });
+  describe('#2358: peso e dimensões do kit calculados pelos componentes', () => {
+    const medidas = {
+      pesoBrutoKg: 0.2,
+      pesoLiquidoKg: 0.15,
+      alturaCm: 10,
+      larguraCm: 20,
+      profundidadeCm: 30,
+    };
+    // A stored copy nothing maintains any more — every preview must ignore it.
+    const errado = {
+      pesoBrutoKg: 99,
+      pesoLiquidoKg: 99,
+      alturaCm: 99,
+      larguraCm: 99,
+      profundidadeCm: 99,
+    };
+    const comMedidas = { ...component, 'produtos/b': { ...component['produtos/b'], ...medidas } };
+    const kitDe = (quantidade: number) => ({
+      ehKit: true,
+      componentesKit: { b: { quantidade } },
+      componentesKitKeys: ['b'],
+      custo: 5 * quantidade,
+      ...errado,
+    });
+    const esperado = (quantidade: number) =>
+      dimensoesDoKit({ b: kitSchema.parse({ quantidade }) }, { b: { ...medidas, paiId: 'a' } });
+    const cinco = (d: Record<string, unknown>) => ({
+      pesoBrutoKg: d.pesoBrutoKg,
+      pesoLiquidoKg: d.pesoLiquidoKg,
+      alturaCm: d.alturaCm,
+      larguraCm: d.larguraCm,
+      profundidadeCm: d.profundidadeCm,
+    });
+
+    it('um kit com peso e caixa ERRADOS salvos mostra os valores calculados; um produto comum, os salvos', async () => {
+      const { ctx } = setup({
+        ...comMedidas,
+        'produtos/k': { nome: 'Kit', sku: 'K', ...kitDe(2) },
+        // Near miss: the same stored numbers on a plain produto are its real values.
+        'produtos/n': { nome: 'Comum', sku: 'N', ...errado },
+      });
+      const itens = [...(await readProducts(ctx, ['k', 'n'])).values()];
+      const dimensoes = await dimensoesNaTransacao(ctx, itens);
+      const [kit, comum] = itens.map((i) => productFields(i.data, dimensoes.get(i.id)));
+      expect(esperado(2).pesoBrutoKg).toBeCloseTo(0.4);
+      expect(esperado(2).alturaCm).not.toBeNull();
+      expect(kit).toMatchObject({ ...esperado(2), dimensoesDoKit: { situacao: 'calculadas' } });
+      expect(comum).toMatchObject(errado);
+      expect(comum).not.toHaveProperty('dimensoesDoKit');
+    });
+
+    it('sem o cálculo, um kit mostra null e nunca a cópia salva; um componente ausente é recusado', async () => {
+      const { ctx } = setup({
+        ...comMedidas,
+        'produtos/k': { nome: 'Kit', sku: 'K', ...kitDe(2) },
+        'produtos/x': {
+          nome: 'Kit inválido',
+          sku: 'X',
+          ...kitDe(1),
+          componentesKit: { 'a/b': { quantidade: 1 } },
+        },
+      });
+      const itens = await readProducts(ctx, ['k', 'x']);
+      const naoCalculado = productFields(itens.get('k')!.data);
+      expect(Object.values(cinco(naoCalculado))).toEqual([null, null, null, null, null]);
+      expect(naoCalculado.dimensoesDoKit).toEqual({ situacao: 'naoCalculadas' });
+      const dimensoes = await dimensoesNaTransacao(ctx, [itens.get('x')!]);
+      expect(productFields(itens.get('x')!.data, dimensoes.get('x'))).toMatchObject({
+        pesoBrutoKg: null,
+        dimensoesDoKit: { situacao: 'recusadas', motivo: 'naoCarregado', produtoIds: ['a/b'] },
+      });
+    });
+
+    it('propor_kit mostra antes e depois calculados pela receita de cada versão', async () => {
+      const { run } = setup({
+        ...comMedidas,
+        'produtos/p': { ...family['produtos/p'], ...kitDe(1) },
+        'produtos/u': { ...family['produtos/u'], ...kitDe(1) },
+      });
+      const { preview } = await run('propor_kit', { produtoId: 'p', componentes });
+      expect(preview.antes).toMatchObject(esperado(1));
+      expect(preview.depois).toMatchObject(esperado(2));
+      expect(JSON.stringify(preview)).not.toMatch(/:99[,}]/);
+    });
+
+    // Counts the kit reader's own reads: the field-masked `getAll` waves of
+    // `dimensoesNaTransacao` (`readProducts` reads whole documents, unmasked).
+    const contarLeituras = (ctx: ToolContext) => {
+      const tx = ctx.tx as unknown as { getAll: (...args: unknown[]) => unknown };
+      const original = tx.getAll.bind(tx);
+      const contagem = { chamadas: 0 };
+      tx.getAll = (...args: unknown[]) => {
+        if (args.some((a) => typeof a === 'object' && a !== null && 'fieldMask' in a))
+          contagem.chamadas += 1;
+        return original(...args);
+      };
+      return contagem;
+    };
+    const kitFamilia = (quantidade: number) => ({
+      ...comMedidas,
+      'produtos/p': { ...family['produtos/p'], ...kitDe(quantidade) },
+      'produtos/u': { ...family['produtos/u'], ...kitDe(quantidade) },
+    });
+
+    const CINCO = ['pesoBrutoKg', 'pesoLiquidoKg', 'alturaCm', 'larguraCm', 'profundidadeCm'];
+
+    // ⛔ PR B of #2358: nothing writes the computed values onto a kit any more.
+    // The near-miss is the cost, written by the SAME patch.
+    it('propor_kit grava a composição e o custo, nunca o peso nem a caixa', async () => {
+      const { run, writes } = setup(kitFamilia(1));
+      const result = await run('propor_kit', { produtoId: 'p', componentes });
+      result.apply!();
+      for (const id of ['p', 'u']) {
+        expect(writes['produtos/' + id]).toMatchObject({ custo: 10, componentesKitKeys: ['b'] });
+        for (const campo of CINCO) expect(writes['produtos/' + id]).not.toHaveProperty(campo);
+      }
+    });
+
+    it('propor_produto cria o kit sem peso nem caixa salvos; a prévia mostra os calculados', async () => {
+      const { run, writes } = setup(comMedidas);
+      const result = await run('propor_produto', { ...identity, componentes });
+      expect(result.preview.depois).toMatchObject(esperado(2));
+      result.apply!();
+      expect(writes['produtos/draft']).toMatchObject({ custo: 10 });
+      for (const campo of CINCO) expect(writes['produtos/draft']![campo] ?? null).toBeNull();
+    });
+
+    type KitAuditado = { produtoId: string; dimensoesCalculadas: unknown; problemas: string[] };
+    const kitAuditado = (preview: unknown, id: string) =>
+      (preview as { kits: KitAuditado[] }).kits.find((k) => k.produtoId === id)!;
+
+    it('auditar_kit mostra os valores calculados e não compara com a cópia salva', async () => {
+      const { run } = setup({ ...kitFamilia(2), 'depositos/d': { nome: 'Principal' } });
+      const { preview, warnings } = await run('auditar_kit', { produtoId: 'p', depositoId: 'd' });
+      const kit = kitAuditado(preview, 'p');
+      expect(kit.dimensoesCalculadas).toEqual(esperado(2));
+      expect(kit.problemas).toEqual([]);
+      expect(JSON.stringify(warnings)).not.toMatch(/diverg|medidas/i);
+    });
+
+    it('auditar_kit acusa um kit sem nenhum componente com as três medidas', async () => {
+      const semCaixa = {
+        ...kitFamilia(2),
+        'produtos/b': { ...component['produtos/b'], pesoBrutoKg: 0.2 },
+        'depositos/d': { nome: 'Principal' },
+      };
+      const { preview } = await setup(semCaixa).run('auditar_kit', {
+        produtoId: 'p',
+        depositoId: 'd',
+      });
+      const kit = kitAuditado(preview, 'p');
+      expect(kit.dimensoesCalculadas).toMatchObject({ alturaCm: null });
+      expect(kit.problemas).toEqual([expect.stringMatching(/três medidas/)]);
+    });
+
+    it('obter_produto mostra o peso e a caixa CALCULADOS de um kit que salvou valores errados', async () => {
+      const { run, ctx } = setup(kitFamilia(2));
+      const leituras = contarLeituras(ctx);
+      const { preview } = await run('obter_produto', { produtoId: 'u' });
+      expect(preview).toMatchObject({
+        ...esperado(2),
+        dimensoesDoKit: { situacao: 'calculadas' },
+      });
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({ produtoId: 'u', ...esperado(2) }),
+      ]);
+      expect(JSON.stringify(preview)).not.toMatch(/:99[,}]/);
+      // The component and its parent, in waves; never the kit's stored copy.
+      expect(leituras.chamadas).toBeGreaterThan(0);
+    });
+
+    it('obter_produto de uma família sem kit mostra os valores salvos e não lê nada a mais', async () => {
+      const { run, ctx } = setup({
+        'produtos/p': { ...family['produtos/p'], ...errado },
+        // Near miss: a child with no weight of its own needs its parent — a root already.
+        'produtos/u': family['produtos/u'],
+      });
+      const leituras = contarLeituras(ctx);
+      const { preview } = await run('obter_produto', { produtoId: 'p' });
+      expect(preview).toMatchObject(errado);
+      expect(preview).not.toHaveProperty('dimensoesDoKit');
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({ produtoId: 'u', pesoBrutoKg: null, alturaCm: null }),
+      ]);
+      expect(leituras.chamadas).toBe(0);
+    });
+
+    it('propor_produto mostra o kit novo e o membro único calculados pela receita', async () => {
+      const { run } = setup(comMedidas);
+      const { preview } = await run('propor_produto', { ...identity, componentes });
+      expect(preview.depois).toMatchObject({
+        ...esperado(2),
+        dimensoesDoKit: { situacao: 'calculadas' },
+      });
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({ antes: null, depois: expect.objectContaining(esperado(2)) }),
+      ]);
+    });
+
+    it('propor_alteracao_produto e propor_alteracao_variacoes mostram o kit calculado, nunca a cópia salva', async () => {
+      const produto = setup(kitFamilia(1));
+      const leituras = contarLeituras(produto.ctx);
+      const { preview } = await produto.run('propor_alteracao_produto', {
+        produtoId: 'p',
+        alteracoes: { nome: 'Kit novo' },
+      });
+      expect(preview.antes).toMatchObject(esperado(1));
+      expect(preview.depois).toMatchObject({ ...esperado(1), nome: 'Kit novo' });
+      expect(preview.variacoes).toEqual([
+        expect.objectContaining({
+          antes: expect.objectContaining(esperado(1)),
+          depois: expect.objectContaining(esperado(1)),
+        }),
+      ]);
+      expect(JSON.stringify(preview)).not.toMatch(/:99[,}]/);
+      // `loadComponents` already read the component and its parent: both sides
+      // are computed from those reads, with none of their own.
+      expect(leituras.chamadas).toBe(0);
+
+      const variacoesDoKit = setup({
+        ...kitFamilia(1),
+        'produtos/p': { ...kitFamilia(1)['produtos/p'], filhoUnicoId: null },
+        'produtos/v': { ...kitFamilia(1)['produtos/u'], sku: 'C01-V', ordem: 1 },
+      });
+      const alteracao = await variacoesDoKit.run('propor_alteracao_variacoes', {
+        produtoId: 'p',
+        variacoes: [{ produtoId: 'u', nome: 'Kit P' }],
+      });
+      expect(alteracao.preview.variacoes).toEqual([
+        expect.objectContaining({
+          produtoId: 'u',
+          antes: expect.objectContaining(esperado(1)),
+          depois: expect.objectContaining({ ...esperado(1), nome: 'Kit P' }),
+        }),
+      ]);
+    });
+  });
+
   it('audita disponibilidade pela reserva e pela unidade da composição sem alterar estoque', async () => {
     const kit = {
       ehKit: true,
@@ -663,5 +1196,128 @@ describe('cobertura da tela de produto', () => {
         variacoes: [{ produtoId: 'u', nome: 'Z' }],
       }),
     ).rejects.toThrow(/não tem variações/);
+  });
+});
+
+describe('tabela de medidas no cadastro', () => {
+  const guide = (sizes: string[]) =>
+    editedGuide(
+      mlStrictChart.parse({
+        domain_id: 'MLB-T_SHIRTS',
+        nome: 'Guia adulto',
+        tipo: 'BODY_MEASURE',
+        main_attribute_id: 'SIZE',
+        attributes: [],
+        rows: sizes.map((varianteId) => ({
+          varianteId,
+          attributes: [{ id: 'SIZE', value_name: varianteId.toUpperCase() }],
+        })),
+      }),
+      'g',
+      null,
+      false,
+    );
+  const seed = (charts: unknown[]) => ({
+    ...group,
+    'integracao/acc': { ativo: true, tipo: INTEGRACAO_TIPO.mercadoLivre, user_id: 7 },
+    'tabMedi/t1': {
+      nome: 'Camisetas',
+      codigo: null,
+      descricao: null,
+      tabelasDeMedidasMercadoLivre: { acc: { tabelas: charts } },
+    },
+  });
+  const chart = { integracaoId: 'acc', tabMediId: 't1' };
+  const input = { ...identity, variacoes, tabelaMedidas: chart };
+
+  it('grava a tabela junto com o produto e mostra a linha de cada variação', async () => {
+    const { run, writes } = setup(seed([guide(['p', 'm'])]));
+    const result = await run('propor_produto', input);
+    expect(result.blocked).toBeUndefined();
+    expect(result.confirmations).toContain(
+      'A tabela vale para todo o produto, inclusive nas outras contas e canais.',
+    );
+    expect(result.warnings).toEqual([expect.stringMatching(/ainda não foi enviada/)]);
+    expect(result.preview.tabelaMedidas).toMatchObject({
+      tabMediId: 't1',
+      nome: 'Camisetas',
+      guias: [
+        {
+          chartIndex: 0,
+          enviada: false,
+          cobertura: [
+            { produtoId: 'draft-v1', linha: 1, tamanho: 'P' },
+            { produtoId: 'draft-v2', linha: 2, tamanho: 'M' },
+          ],
+        },
+      ],
+    });
+    expect(writes).toEqual({});
+    result.apply!();
+    expect(writes['produtos/draft']!.tabelaDeMedidasModaUid).toBe('documents/tabMedi/t1');
+    expect(writes['produtos/draft-v1']!.tabelaDeMedidasModaUid).toBeNull();
+  });
+  it('bloqueia tamanho sem linha, guia inexistente e produto sem tamanhos', async () => {
+    const partial = seed([guide(['p'])]);
+    const blocked = async (extra: Row, data = partial) =>
+      (await setup(data).run('propor_produto', { ...input, ...extra })).blocked;
+    expect(await blocked({})).toEqual([expect.stringMatching(/Nenhuma guia/)]);
+    expect(await blocked({ tabelaMedidas: { ...chart, chartIndex: 0 } })).toEqual([
+      expect.stringContaining('draft-v2'),
+    ]);
+    expect(await blocked({ tabelaMedidas: { ...chart, chartIndex: 3 } })).toEqual([
+      expect.stringMatching(/inexistente/),
+    ]);
+    const removed = seed([{ ...guide(['p', 'm']), exclusaoSolicitadaEm: 5 }]);
+    expect(await blocked({}, removed)).toEqual([expect.stringMatching(/não tem guias/)]);
+    expect(await blocked({ variacoes: undefined }, seed([guide(['p', 'm'])]))).toEqual([
+      expect.stringMatching(/variações de tamanho/),
+    ]);
+  });
+  it('muda a prévia quando só uma medida da guia muda', async () => {
+    const data = seed([guide(['p', 'm'])]);
+    const { run } = setup(data);
+    const before = await run('propor_produto', input);
+    const table = data['tabMedi/t1'] as {
+      tabelasDeMedidasMercadoLivre: { acc: { tabelas: { rows: { attributes: unknown[] }[] }[] } };
+    };
+    table.tabelasDeMedidasMercadoLivre.acc.tabelas[0]!.rows[0]!.attributes.push({
+      id: 'CHEST',
+      value_name: '120',
+      unit_id: 'cm',
+    });
+    const after = await run('propor_produto', input);
+    // Same rows and sizes: only the guide's version tells the two apart.
+    expect(after.preview.tabelaMedidas).toMatchObject({
+      guias: [
+        {
+          cobertura: [
+            { linha: 1, tamanho: 'P' },
+            { linha: 2, tamanho: 'M' },
+          ],
+        },
+      ],
+    });
+    expect(after.preview.tabelaMedidas).not.toEqual(before.preview.tabelaMedidas);
+  });
+  it('avisa sobre uma guia incompleta quando outra cobre todas', async () => {
+    const result = await setup(seed([guide(['p']), guide(['p', 'm'])])).run(
+      'propor_produto',
+      input,
+    );
+    expect(result.blocked).toBeUndefined();
+    expect(result.warnings).toContainEqual(expect.stringMatching(/não cobre todas/));
+  });
+  it('exige leitura de integrações e uma conta ativa do Mercado Livre', async () => {
+    const denied = setup(seed([guide(['p', 'm'])]));
+    denied.ctx.bits = PERM.produto.read | PERM.produto.write;
+    await expect(denied.run('propor_produto', input)).rejects.toThrow(/integrações/);
+    const data = seed([guide(['p', 'm'])]);
+    data['integracao/acc'] = { ...data['integracao/acc'], ativo: false };
+    await expect(setup(data).run('propor_produto', input)).rejects.toThrow(/inativa/);
+    const plain = setup(group);
+    plain.ctx.bits = PERM.produto.read | PERM.produto.write;
+    const { tabelaMedidas: _, ...withoutChart } = input;
+    expect((await plain.run('propor_produto', withoutChart)).preview.tabelaMedidas).toBeUndefined();
   });
 });

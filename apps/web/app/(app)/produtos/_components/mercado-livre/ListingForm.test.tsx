@@ -533,6 +533,47 @@ describe('Dimensões e peso come from the produto', () => {
     renderForm({}, { produtoMedidas: null });
     expect(screen.queryByText(/Falta preencher/)).toBeNull();
   });
+
+  // #2358: a kit's values are COMPUTED from its components, and the kit's form
+  // no longer shows the five fields — so the caption must point to the Kit tab,
+  // never to fields the operator cannot reach.
+  it('a kit: the computed values, captioned as calculated from the components', () => {
+    renderForm(
+      {},
+      {
+        produtoMedidas: {
+          alturaCm: 5,
+          larguraCm: 10,
+          profundidadeCm: 10,
+          pesoBrutoKg: 1,
+          pesoLiquidoKg: 0.9,
+          calculadoDoKit: { recusa: null },
+        },
+      },
+    );
+    expect(screen.getByText('5 × 10 × 10 cm · 1000 g')).toBeDefined();
+    expect(screen.getByText(/Calculado a partir dos componentes do kit/)).toBeDefined();
+    expect(screen.getByText(/aba Kit/)).toBeDefined();
+    expect(screen.queryByText(/Dimensões e peso do produto/)).toBeNull();
+  });
+
+  it('a kit publish will refuse: the refusal, not "Falta preencher"', () => {
+    renderForm(
+      {},
+      {
+        produtoMedidas: {
+          alturaCm: null,
+          larguraCm: null,
+          profundidadeCm: null,
+          pesoBrutoKg: null,
+          pesoLiquidoKg: null,
+          calculadoDoKit: { recusa: 'Preencha as medidas dos componentes: comp-a.' },
+        },
+      },
+    );
+    expect(screen.getByText('Preencha as medidas dos componentes: comp-a.')).toBeDefined();
+    expect(screen.queryByText(/Falta preencher/)).toBeNull();
+  });
 });
 
 describe('Condição comes from the produto', () => {

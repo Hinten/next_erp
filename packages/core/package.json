@@ -19,7 +19,8 @@
     "./tenant": "./src/tenant/index.ts",
     "./marketplace": "./src/marketplace/index.ts",
     "./equality": "./src/equality/index.ts",
-    "./wire": "./src/wire/index.ts"
+    "./wire": "./src/wire/index.ts",
+    "./origins": "./src/origins/index.ts"
   },
   "scripts": {
     "lint": "eslint .",

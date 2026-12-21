@@ -91,6 +91,7 @@ import {
   SECTION_SHOPEE,
   SECTION_VARIACOES,
   produtoFieldOverrides,
+  produtoFieldOverridesEditar,
   produtoObjectViewSchema,
 } from '../../_components/produtoFields';
 
@@ -450,13 +451,7 @@ export default function EditarProdutoPage() {
   // to this product and uploads are enabled.
   const fields = useMemo<Record<string, FieldConfig>>(
     () => ({
-      ...produtoFieldOverrides,
-      ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
-      permiteVendaSemEstoque: {
-        ...produtoFieldOverrides.permiteVendaSemEstoque,
-        section: 'Dados gerais',
-      },
-      ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
+      ...produtoFieldOverridesEditar,
       propagatePriceToChildren: {
         ...produtoFieldOverrides.propagatePriceToChildren,
         renderInput: (p) => (

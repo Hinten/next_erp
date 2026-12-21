@@ -82,6 +82,7 @@ import {
   type MotivoPublicacaoBloqueada,
   type ProblemaDeBloqueio,
 } from '../anuncios/errosPublicacao';
+import { aplicarDimensoesShopee, mensagemDeMedidasDoKit } from '../anuncios/dimensoesAnuncio';
 import { construirLogistica } from '../anuncios/logisticaPublicacao';
 import {
   dimensaoParaPublicar,
@@ -196,7 +197,15 @@ export interface ConteudoDoKitAtualizado {
  */
 export type EntradaDaFaseA = Pick<
   ContextoKit,
-  'arma' | 'produto' | 'filhos' | 'familiaDeUm' | 'grupo' | 'gruposDistintos' | 'descricao'
+  | 'arma'
+  | 'produto'
+  | 'filhos'
+  | 'familiaDeUm'
+  | 'grupo'
+  | 'gruposDistintos'
+  | 'descricao'
+  // #2358: K's computed parcel — `sem-peso`/`sem-dimensoes` are decided on it.
+  | 'dimensoes'
 > & {
   /**
    * The target link (`kit-atualizar`): its LIVE `item_name`/`description` come
@@ -316,12 +325,22 @@ function skuEnviavel(sku: string | null): string | null {
 /**
  * K projected for step 11's two measure readers (`pesoParaPublicar`,
  * `dimensaoParaPublicar`) — the ONE weight and dimension rule, never a second
- * copy. Only the measure fields and the freight flag are read off K; the
+ * copy. Only the freight flag is read off K; the parcel is
+ * {@link ContextoKit.dimensoes}, COMPUTED from the members' components and
+ * overlaid by step 11's own `aplicarDimensoesShopee` (#2358) — K's stored
+ * weight and box are read only when nothing was computed (`null`/absent). The
  * collections step 11 projects for its own item body (`precos`, `fotos`,
  * `componentesKit`, `variacoesUid`) come to a kit from {@link ContextoKit.filhos}
  * and the resolved photos instead, so they stay empty here.
  */
-function produtoParaMedidas(produto: ContextoKit['produto']): ProdutoParaPublicar {
+function produtoParaMedidas(
+  produto: ContextoKit['produto'],
+  dimensoes: ContextoKit['dimensoes'],
+): ProdutoParaPublicar {
+  return aplicarDimensoesShopee(produtoArmazenadoParaMedidas(produto), dimensoes ?? null);
+}
+
+function produtoArmazenadoParaMedidas(produto: ContextoKit['produto']): ProdutoParaPublicar {
   const raw = produto.raw;
   return {
     id: produto.id,
@@ -840,13 +859,15 @@ export function problemasDaFaseA(e: EntradaDaFaseA): readonly ProblemaDeBloqueio
       ),
     );
   }
-  const medidas = produtoParaMedidas(e.produto);
+  const medidas = produtoParaMedidas(e.produto, e.dimensoes);
   if (pesoParaPublicar(medidas) === null) {
     problemas.push(
       bloqueio(
         'weight',
         MOTIVO_PUBLICACAO_BLOQUEADA.semPeso,
-        'o produto não tem peso bruto nem líquido utilizável',
+        // #2358: a computed parcel names the components, never K's own fields.
+        mensagemDeMedidasDoKit(medidas.dimensoesCalculadas, 'peso') ??
+          'o produto não tem peso bruto nem líquido utilizável',
       ),
     );
   }
@@ -855,7 +876,8 @@ export function problemasDaFaseA(e: EntradaDaFaseA): readonly ProblemaDeBloqueio
       bloqueio(
         'dimension',
         MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes,
-        'altura, largura e profundidade são todas obrigatórias no Brasil e alguma está ausente',
+        mensagemDeMedidasDoKit(medidas.dimensoesCalculadas, 'caixa') ??
+          'altura, largura e profundidade são todas obrigatórias no Brasil e alguma está ausente',
       ),
     );
   }
@@ -1481,7 +1503,7 @@ export function planejarKit(ctx: ContextoKit, fotos: FotosResolvidas | null): Pl
   }
 
   /* ---- logistics (step 11's ONE channel builder) -------------------------- */
-  const medidas = produtoParaMedidas(ctx.produto);
+  const medidas = produtoParaMedidas(ctx.produto, ctx.dimensoes);
   const peso = pesoParaPublicar(medidas);
   const dimensao = dimensaoParaPublicar(medidas);
   // #2015: the alvo's stored list — the target kit's, or the converter's

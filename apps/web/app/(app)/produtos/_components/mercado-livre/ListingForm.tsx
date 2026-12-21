@@ -108,8 +108,11 @@ export interface ListingFormProps {
    * ⚠️ `null` means the produto snapshot has not landed yet, not that the fields
    * are empty. The field warns on empty, so collapsing the two would flash a
    * warning on every open.
+   *
+   * For a kit with components these are the values COMPUTED from them (#2358) —
+   * see {@link MedidasDoAnuncio}.
    */
-  produtoMedidas: MedidasDoPacote | null;
+  produtoMedidas: MedidasDoAnuncio | null;
   /**
    * `extraData.marca`, which publish turns into the listing's `BRAND` — see
    * `MarcaField`.
@@ -230,6 +233,39 @@ function listarEmPortugues(nomes: readonly string[]): string {
 }
 
 /**
+ * What `DimensoesPesoField` shows: the five values publish sends.
+ *
+ * ⚠️ `calculadoDoKit` is set when the produto is a kit with components (#2358):
+ * the values are then COMPUTED from the components, exactly as publish computes
+ * them — never the kit's own fields, which the produto form no longer shows for
+ * a kit — and the caption points to the Kit tab. `recusa` is the reason publish
+ * will REFUSE instead (no computable box, a cycle…), shown in place of
+ * "Falta preencher", which would name fields the operator cannot reach.
+ *
+ * `ContaPanel` and `AnuncioBlock` pass it through typed as this, and it is read
+ * here.
+ */
+export interface MedidasDoAnuncio extends MedidasDoPacote {
+  /**
+   * `nota`: a kit FAMILY's extra sentence — which member's values the listing
+   * ships (legacy: the heaviest/largest; User Products: each kit member its own).
+   */
+  calculadoDoKit?: { recusa: string | null; nota?: string | null } | null;
+}
+
+/**
+ * {@link MedidasDoAnuncio} per listing model (#2358): a kit FAMILY ships
+ * different values on a legacy `variations[]` listing (ONE package — the
+ * heaviest/largest member) and on a User Products one (each kit member its
+ * own), so `AnuncioBlock` picks by the link's `isUserProductModel`. For
+ * anything else both are the same object.
+ */
+export interface MedidasDoAnuncioPorModelo {
+  legado: MedidasDoAnuncio;
+  userProducts: MedidasDoAnuncio;
+}
+
+/**
  * Dimensões do pacote, read-only, derived exactly the way publish derives them.
  *
  * These four values leave as `SELLER_PACKAGE_HEIGHT`/`_LENGTH`/`_WIDTH`/
@@ -251,9 +287,12 @@ function listarEmPortugues(nomes: readonly string[]): string {
  * produto is empty. Collapsing the two flashes the warning on every open, the
  * same bug `produtoFotoCount` avoids by staying `null` while loading.
  */
-function DimensoesPesoField({ medidas }: { medidas: MedidasDoPacote | null }) {
+function DimensoesPesoField({ medidas }: { medidas: MedidasDoAnuncio | null }) {
+  const kit = medidas?.calculadoDoKit ?? null;
   const pacote = medidas ? dimensoesDoPacote(medidas) : null;
-  const faltando = medidas ? medidasFaltandoParaAnuncio(medidas) : [];
+  // A kit's gaps are its COMPONENTS', named by `kit.recusa` — never the kit's
+  // own fields, which its form does not show.
+  const faltando = medidas && !kit ? medidasFaltandoParaAnuncio(medidas) : [];
   // ⚠️ The `WEIGHT` attribute's own gate, mirroring `buildParentAttributes`:
   // `pesoLiquidoKg` alone, with no fallback to the gross weight. Reading the
   // package's `pesoG` here instead would show a number publish does not send.
@@ -277,16 +316,28 @@ function DimensoesPesoField({ medidas }: { medidas: MedidasDoPacote | null }) {
             {`Falta preencher: ${listarEmPortugues(faltando)}`}
           </Text>
         )}
+        {kit?.recusa != null && (
+          <Text size="sm" c="orange">
+            {kit.recusa}
+          </Text>
+        )}
+        {kit?.nota != null && (
+          <Text size="xs" c="dimmed">
+            {kit.nota}
+          </Text>
+        )}
         <Text size="xs" c="dimmed">
-          {faltando.length > 0
-            ? // Naming the consequence, not just the gap. ML requires all four
-              // package attributes for Mercado Envios cross docking and
-              // xd_drop_off and does NOT tag them `required` in its per-category
-              // attributes, so nothing else in this screen can warn — and
-              // publish omits all four when one is missing rather than sending a
-              // partial set.
-              'Preencha na aba Dimensões e peso do produto. A publicação envia as dimensões do pacote só com os quatro valores, e o peso líquido só com o campo preenchido — o Mercado Livre pode recusar o anúncio sem eles.'
-            : 'Definido pela aba Dimensões e peso do produto. As medidas do pacote são arredondadas para centímetros e gramas inteiros, que é o único formato que o Mercado Livre aceita.'}
+          {kit
+            ? 'Calculado a partir dos componentes do kit — para mudar, ajuste os componentes na aba Kit ou as medidas de cada componente. As medidas do pacote são arredondadas para centímetros e gramas inteiros, que é o único formato que o Mercado Livre aceita.'
+            : faltando.length > 0
+              ? // Naming the consequence, not just the gap. ML requires all four
+                // package attributes for Mercado Envios cross docking and
+                // xd_drop_off and does NOT tag them `required` in its per-category
+                // attributes, so nothing else in this screen can warn — and
+                // publish omits all four when one is missing rather than sending a
+                // partial set.
+                'Preencha na aba Dimensões e peso do produto. A publicação envia as dimensões do pacote só com os quatro valores, e o peso líquido só com o campo preenchido — o Mercado Livre pode recusar o anúncio sem eles.'
+              : 'Definido pela aba Dimensões e peso do produto. As medidas do pacote são arredondadas para centímetros e gramas inteiros, que é o único formato que o Mercado Livre aceita.'}
         </Text>
       </Stack>
     </ListingField>

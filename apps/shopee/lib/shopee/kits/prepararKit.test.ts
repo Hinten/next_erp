@@ -78,7 +78,18 @@ function semearComponenteA(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: K's parcel is COMPUTED from these measures (Verde = 2 × A ⇒ 0.8 kg, the
+  // family's heaviest), never read off K — whose stored copy below is stale on purpose.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: REF_CONTA,
@@ -99,7 +110,16 @@ function semearComponenteB(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /** K, a 2-child family kit (one axis, `Cor`): Azul = A + B, Verde = 2 × A. */
@@ -161,6 +181,22 @@ function semearTudo(db: FakeDb, kit: Json = {}): void {
   semearComponenteA(db);
   semearComponenteB(db);
   semearKit(db, kit);
+}
+
+/**
+ * #2358: strip the components' boxes. K's parcel is computed from them, so K then
+ * has a weight (computed) and NO box — phase A's `sem-dimensoes`, naming the
+ * components. Nulling K's own stored weight would change nothing any more.
+ */
+function semCaixaNosComponentes(db: FakeDb): void {
+  for (const id of ['comp-a-filho', 'comp-b-membro']) {
+    db.seed(`produtos/${id}`, {
+      ...db.store[`produtos/${id}`]!.data,
+      alturaCm: null,
+      larguraCm: null,
+      profundidadeCm: null,
+    });
+  }
 }
 
 /* ------------------------------- the shop double ---------------------------- */
@@ -590,7 +626,8 @@ describe('prepararKit — a ordem das leituras (criação)', () => {
 describe('prepararKit — a fase A (Firestore apenas)', () => {
   it('(M84) lista TODAS as faltas numa só recusa e para ANTES da primeira chamada à Shopee', async () => {
     const db = new FakeDb();
-    semearTudo(db, { sku: null, pesoBrutoKg: null, pesoLiquidoKg: null });
+    semearTudo(db, { sku: null });
+    semCaixaNosComponentes(db);
     db.seed(`produtos/${K}/extraData/singleton`, { descricao: '' });
     const loja = lojaFake();
 
@@ -599,7 +636,7 @@ describe('prepararKit — a fase A (Firestore apenas)', () => {
     expect(erro.problemas.map((p) => p.motivo)).toEqual([
       MOTIVO_PUBLICACAO_BLOQUEADA.kitSemSku,
       MOTIVO_PUBLICACAO_BLOQUEADA.semDescricao,
-      MOTIVO_PUBLICACAO_BLOQUEADA.semPeso,
+      MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes,
     ]);
     expect(erro.produtoId).toBe(K);
     expect(loja.ops).toEqual([]);
@@ -686,9 +723,10 @@ describe('prepararKit — a fase A (Firestore apenas)', () => {
     expect(loja.ops).toContain('get_item_list');
   });
 
-  it('kit-atualizar CARREGA a falta da fase A (sem-peso) sem recusar — e não resolve foto (M184)', async () => {
+  it('kit-atualizar CARREGA a falta da fase A (sem-dimensoes) sem recusar — e não resolve foto (M184)', async () => {
     const db = new FakeDb();
-    semearTudo(db, { pesoBrutoKg: null, pesoLiquidoKg: null });
+    semearTudo(db);
+    semCaixaNosComponentes(db);
     const link = semearVinculoNativo(db, KIT_ITEM);
     const loja = lojaFake({ kits: { [KIT_ITEM]: kitVivo() }, bases: { [KIT_ITEM]: baseDoKit() } });
 

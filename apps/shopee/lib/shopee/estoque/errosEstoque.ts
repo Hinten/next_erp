@@ -1,6 +1,6 @@
 /**
  * The stock sync's PERSISTED vocabulary, its rendered pt-BR table, its per-model
- * outcome row and its two error classes (#1520, step 12).
+ * outcome row and its three error classes (#1520, step 12).
  *
  * The split mirrors `anuncios/errosPublicacao.ts`: the vocabulary, the const,
  * the message table and the classes in one small module; the code→motivo
@@ -415,6 +415,43 @@ export class ShopeeStockTasksDisabledError extends Error {
   constructor() {
     super('SHOPEE_TASKS_DISABLED=1 — a fila de estoque está desabilitada nesta implantação');
     this.name = 'ShopeeStockTasksDisabledError';
+  }
+}
+
+/**
+ * An `update_stock` that LANDED NOTHING: Shopee answered a 200 whose
+ * `failure_list` refuses every model of the call, each for a reason the arm
+ * table reads as Shopee's own hiccup (arm J), and whose `success_list` is empty.
+ *
+ * Thrown by the sender so the queue's ladder (or the manual push's inline one)
+ * retries the call, exactly as an envelope-level transient does. Retrying is
+ * safe here and nowhere else on the per-model path: no model was accepted, so a
+ * re-send republishes nothing. On the LAST attempt the sender records the
+ * partial instead, so a refusal that never clears is still visible.
+ *
+ * Measured on BR production (2026-12-19 05:10Z, the daily sweep's burst): two
+ * listings came back with every model refused as `Failed to update product :
+ * failed to wait for rate limiter: rate: Wait(n=1) would exceed context
+ * deadline`, while three sibling tasks of the same minute got an envelope
+ * `product.error_server` and succeeded on their second attempt.
+ *
+ * ⚠️ It carries ids and counts only — never a `failed_reason` beyond the first,
+ * never a quantity.
+ */
+export class ShopeeEstoqueNadaAceitoError extends Error {
+  readonly itemId: number;
+  readonly modelosRecusados: number;
+  readonly primeiraRazao: string;
+
+  constructor(itemId: number, modelosRecusados: number, primeiraRazao: string) {
+    super(
+      `update_stock do anúncio ${itemId} recusou os ${modelosRecusados} modelo(s) por falha ` +
+        `transitória da Shopee — nada foi aceito; a fila tenta de novo`,
+    );
+    this.name = 'ShopeeEstoqueNadaAceitoError';
+    this.itemId = itemId;
+    this.modelosRecusados = modelosRecusados;
+    this.primeiraRazao = primeiraRazao;
   }
 }
 

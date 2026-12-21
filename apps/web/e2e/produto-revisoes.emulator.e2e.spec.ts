@@ -425,7 +425,8 @@ test.describe('Revisões do Mercado Livre', () => {
       await expect(page.getByText(/^Versão 2 · /)).toBeVisible();
     }
     await open('propor_produto', produtoId, { produtoId, antes: null, depois: product });
-    await expect(page.getByText('CAM-01', { exact: true })).toBeVisible();
+    // A product proposal opens in the product editor, so the SKU is an input's value.
+    await expect(page.getByRole('textbox', { name: /^SKU/ })).toHaveValue('CAM-01');
     await approve();
     await open('propor_tabela_medidas', tabMediId, chartPreview, [
       'Verifiquei cada medida com a fonte fornecida.',

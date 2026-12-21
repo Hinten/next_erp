@@ -3,12 +3,26 @@ import type { ComponentesKit } from '../collection/embedded/kit';
 import { DIMENSOES_PADRAO, estimarDimensoes, type ProdutoMedidas } from './dimensoes';
 import {
   CAMPOS_DIMENSOES_KIT,
+  CAMPOS_PRODUTO_PARA_DIMENSOES,
+  PROFUNDIDADE_MAX_KIT,
   componentesCobertos,
+  componentesValidosDoKit,
   dimensoesDoKit,
+  dimensoesEfetivas,
+  idsFaltandoParaDimensoes,
   idsPaisParaResolver,
+  maisPesadoDaFamilia,
+  medidasEfetivasParaMapa,
+  paisCobertos,
   precisaDoPaiNoRollup,
+  produtoParaDimensoesArmazenado,
+  projetarMedidas,
+  temComposicaoDeKit,
+  type DimensoesEfetivas,
+  type ProdutoParaDimensoes,
 } from './dimensoesKit';
 import { KIT_PESO_BRUTO_FALLBACK_KG, KIT_PESO_LIQUIDO_FALLBACK_KG } from './precoCalculo';
+import { pesoPedido } from './volumePadrao';
 
 function medidas(over: Partial<ProdutoMedidas> = {}): ProdutoMedidas {
   return {
@@ -150,11 +164,59 @@ describe('dimensoesDoKit — box', () => {
 });
 
 describe('CAMPOS_DIMENSOES_KIT', () => {
-  it('names exactly the keys the rollup produces', () => {
+  it('names exactly the keys dimensoesDoKit produces', () => {
     // Mutating the RESULT rather than iterating the constant, so a field added
     // to `DimensoesKit` and forgotten here fails instead of passing vacuously.
     const produzidos = Object.keys(dimensoesDoKit(kit({ c1: 1 }), { c1: medidas() })).sort();
     expect([...CAMPOS_DIMENSOES_KIT].sort()).toEqual(produzidos);
+  });
+});
+
+describe('projetarMedidas', () => {
+  it('keeps the five finite values and the paiId, and nothing else', () => {
+    expect(
+      projetarMedidas({
+        pesoBrutoKg: 1.5,
+        pesoLiquidoKg: 1.2,
+        alturaCm: 10,
+        larguraCm: 20,
+        profundidadeCm: 30,
+        paiId: 'pai1',
+        nome: 'x',
+      }),
+    ).toEqual({
+      pesoBrutoKg: 1.5,
+      pesoLiquidoKg: 1.2,
+      alturaCm: 10,
+      larguraCm: 20,
+      profundidadeCm: 30,
+      paiId: 'pai1',
+    });
+  });
+
+  it('reads anything that is not a finite number as null', () => {
+    expect(
+      projetarMedidas({
+        pesoBrutoKg: null,
+        alturaCm: NaN,
+        larguraCm: 'x',
+        profundidadeCm: Infinity,
+      }),
+    ).toEqual({
+      pesoBrutoKg: null,
+      pesoLiquidoKg: null,
+      alturaCm: null,
+      larguraCm: null,
+      profundidadeCm: null,
+      paiId: null,
+    });
+    expect(projetarMedidas(undefined)).toEqual(projetarMedidas({}));
+  });
+
+  it('⚠️ NEAR-MISS: a stored 0 is a real value, not a missing one', () => {
+    const m = projetarMedidas({ pesoBrutoKg: 0, alturaCm: 0 });
+    expect(m.pesoBrutoKg).toBe(0);
+    expect(m.alturaCm).toBe(0);
   });
 });
 
@@ -216,5 +278,622 @@ describe('componentesCobertos', () => {
 
   it('refuses an id absent from the map (never loaded)', () => {
     expect(componentesCobertos(kit({ c1: 1, c2: 1 }), { c1: medidas() })).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                        on-demand reader (#2358)                            */
+/* -------------------------------------------------------------------------- */
+
+function prod(over: Partial<ProdutoParaDimensoes> = {}): ProdutoParaDimensoes {
+  return { ...medidas(), ehKit: false, componentesKit: null, ...over };
+}
+
+const caixa = (a: number, l: number, p: number) => ({
+  alturaCm: a,
+  larguraCm: l,
+  profundidadeCm: p,
+});
+
+/** A kit whose STORED five fields are deliberately wrong — nothing may read them. */
+const ERRADO = { pesoBrutoKg: 99, pesoLiquidoKg: 98, ...caixa(97, 96, 95) };
+
+/** The five values of a medidas-shaped object — no `paiId`, no kit fields. */
+function soDimensoes(m: ProdutoMedidas) {
+  return {
+    pesoBrutoKg: m.pesoBrutoKg,
+    pesoLiquidoKg: m.pesoLiquidoKg,
+    alturaCm: m.alturaCm,
+    larguraCm: m.larguraCm,
+    profundidadeCm: m.profundidadeCm,
+  };
+}
+
+describe('temComposicaoDeKit', () => {
+  it('is a kit: ehKit with a valid recipe, or a variation (paiId) with one', () => {
+    expect(temComposicaoDeKit(prod({ ehKit: true, componentesKit: kit({ c: 1 }) }))).toBe(true);
+    // A kit-variation child: recipe, `ehKit` never written.
+    expect(temComposicaoDeKit(prod({ paiId: 'k', componentesKit: kit({ c: 1 }) }))).toBe(true);
+  });
+
+  it('is NOT a kit: a parent-less non-kit with a stale recipe (near miss of the paiId arm)', () => {
+    expect(temComposicaoDeKit(prod({ componentesKit: kit({ c: 1 }) }))).toBe(false);
+  });
+
+  it('is NOT a kit: ehKit with no valid component (owner decision 4)', () => {
+    for (const componentesKit of [null, {} as ComponentesKit]) {
+      expect(temComposicaoDeKit(prod({ ehKit: true, componentesKit }))).toBe(false);
+    }
+    const lixo = { c: { quantidade: 0 }, d: { quantidade: Number.NaN }, e: null };
+    expect(
+      temComposicaoDeKit(prod({ ehKit: true, componentesKit: lixo as unknown as ComponentesKit })),
+    ).toBe(false);
+    expect(temComposicaoDeKit(null)).toBe(false);
+  });
+});
+
+describe('componentesValidosDoKit', () => {
+  it('drops malformed entries and non-positive or non-finite quantities, keeps the rest in order', () => {
+    const misto = {
+      a: comp(2),
+      b: null,
+      c: { quantidade: 'x' },
+      d: { quantidade: Number.POSITIVE_INFINITY },
+      e: comp(0),
+      f: comp(1),
+    } as unknown as ComponentesKit;
+    expect(componentesValidosDoKit(misto).map(([id]) => id)).toEqual(['a', 'f']);
+    expect(componentesValidosDoKit('lixo' as unknown as ComponentesKit)).toEqual([]);
+  });
+});
+
+describe('dimensoesEfetivas — parity with dimensoesDoKit', () => {
+  // The acceptance: for the same components, the on-demand value is EXACTLY what
+  // `dimensoesDoKit` computed (and the deleted stored rollup used to store).
+  const casos: Array<[string, ComponentesKit, Record<string, ProdutoMedidas | null>]> = [
+    [
+      'two boxed components',
+      kit({ c1: 2, c2: 1 }),
+      {
+        c1: medidas({ pesoBrutoKg: 0.5, pesoLiquidoKg: 0.4, ...caixa(2, 20, 30) }),
+        c2: medidas({ pesoBrutoKg: 1, pesoLiquidoKg: 0.9, ...caixa(1, 15, 20) }),
+      },
+    ],
+    [
+      'parent weight and box fallback',
+      kit({ filho: 3 }),
+      {
+        filho: medidas({ paiId: 'pai' }),
+        pai: medidas({ pesoBrutoKg: 3, pesoLiquidoKg: 2.5, ...caixa(3, 20, 25) }),
+      },
+    ],
+    [
+      'a missing component (null) takes the crude fallback',
+      kit({ c1: 2, sumiu: 1 }),
+      { c1: medidas({ pesoBrutoKg: 0.2, ...caixa(5, 10, 10) }), sumiu: null },
+    ],
+    [
+      'a stored 0 weight stays its own',
+      kit({ filho: 1 }),
+      {
+        filho: medidas({ pesoBrutoKg: 0, pesoLiquidoKg: 0, paiId: 'pai' }),
+        pai: medidas({ pesoBrutoKg: 9, pesoLiquidoKg: 9, ...caixa(1, 1, 1) }),
+      },
+    ],
+    ['no box anywhere', kit({ c1: 1 }), { c1: medidas({ pesoBrutoKg: 2 }) }],
+  ];
+
+  for (const [nome, componentes, mapa] of casos) {
+    it(nome, () => {
+      const kitMapa: Record<string, ProdutoParaDimensoes | null> = {
+        k: prod({ ehKit: true, componentesKit: componentes, ...ERRADO }),
+      };
+      for (const [id, m] of Object.entries(mapa)) kitMapa[id] = m === null ? null : prod(m);
+      const r = dimensoesEfetivas('k', kitMapa);
+      expect(r).toEqual({ origem: 'kit', dimensoes: dimensoesDoKit(componentes, mapa) });
+    });
+  }
+});
+
+describe('dimensoesEfetivas — what is a kit, and what is not', () => {
+  it('⭐ ignores a kit’s WRONG stored weight and box', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ c: 2 }), ...ERRADO }),
+      c: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 0.8, ...caixa(10, 10, 10) }),
+    });
+    expect(r.origem).toBe('kit');
+    if (r.origem !== 'kit') return;
+    expect(r.dimensoes.pesoBrutoKg).toBe(2);
+    expect(r.dimensoes.pesoLiquidoKg).toBe(1.6);
+    expect(r.dimensoes.alturaCm).not.toBe(ERRADO.alturaCm);
+  });
+
+  it('near miss: a non-kit returns EXACTLY its stored values, without the parent fallback', () => {
+    const r = dimensoesEfetivas('v', {
+      v: prod({ pesoBrutoKg: null, pesoLiquidoKg: 0.5, paiId: 'pai' }),
+      pai: prod({ pesoBrutoKg: 7, ...caixa(1, 2, 3) }),
+    });
+    expect(r).toEqual({
+      origem: 'proprio',
+      dimensoes: {
+        pesoBrutoKg: null,
+        pesoLiquidoKg: 0.5,
+        alturaCm: null,
+        larguraCm: null,
+        profundidadeCm: null,
+      },
+    });
+  });
+
+  it('near miss: an EMPTY kit keeps its stored values (owner decision 4)', () => {
+    const r = dimensoesEfetivas('k', { k: prod({ ehKit: true, componentesKit: {}, ...ERRADO }) });
+    expect(r).toEqual({ origem: 'proprio', dimensoes: soDimensoes(prod(ERRADO)) });
+  });
+
+  it('a kit-variation child (paiId, no ehKit) is computed from its own recipe', () => {
+    const r = dimensoesEfetivas('filho', {
+      filho: prod({ paiId: 'kitPai', componentesKit: kit({ c: 1 }), ...ERRADO }),
+      c: prod({ pesoBrutoKg: 0.4, pesoLiquidoKg: 0.3, ...caixa(5, 10, 12) }),
+    });
+    expect(r.origem).toBe('kit');
+  });
+
+  it('skips a malformed entry instead of returning NaN', () => {
+    const componentesKit = {
+      c: comp(2),
+      ruim: { quantidade: 'dois', limitarEstoque: true, timestamp: null },
+    } as unknown as ComponentesKit;
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit }),
+      c: prod({ pesoBrutoKg: 0.5, pesoLiquidoKg: 0.5 }),
+    });
+    expect(r.origem === 'kit' && r.dimensoes.pesoBrutoKg).toBe(1);
+  });
+});
+
+describe('dimensoesEfetivas — never a fabricated number', () => {
+  it('a component ABSENT from the map → naoCarregado, naming it', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ c1: 1, c2: 1 }) }),
+      c1: prod({ pesoBrutoKg: 1 }),
+    });
+    expect(r).toEqual({ origem: 'recusado', motivo: 'naoCarregado', ids: ['c2'] });
+  });
+
+  it('near miss: a component mapped to null (read, does not exist) takes the 0.3/0.25 fallback', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ c: 2 }) }),
+      c: null,
+    });
+    expect(r.origem === 'kit' && r.dimensoes.pesoBrutoKg).toBe(KIT_PESO_BRUTO_FALLBACK_KG * 2);
+    expect(r.origem === 'kit' && r.dimensoes.pesoLiquidoKg).toBe(KIT_PESO_LIQUIDO_FALLBACK_KG * 2);
+  });
+
+  it('⭐ a component that needs its parent, with the parent NOT loaded → naoCarregado', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ v: 1 }) }),
+      v: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, paiId: 'pai' }), // no box → needs the parent
+    });
+    expect(r).toEqual({ origem: 'recusado', motivo: 'naoCarregado', ids: ['pai'] });
+  });
+
+  it('near miss: a self-sufficient variation computes with its parent unloaded', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ v: 1 }) }),
+      v: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(5, 10, 12), paiId: 'pai' }),
+    });
+    expect(r.origem).toBe('kit');
+  });
+
+  it('a root that is absent or does not exist → naoCarregado', () => {
+    expect(dimensoesEfetivas('x', {})).toEqual({
+      origem: 'recusado',
+      motivo: 'naoCarregado',
+      ids: ['x'],
+    });
+    expect(dimensoesEfetivas('x', { x: null })).toEqual({
+      origem: 'recusado',
+      motivo: 'naoCarregado',
+      ids: ['x'],
+    });
+  });
+});
+
+describe('ids that collide with Object.prototype', () => {
+  // Firestore ids are free text: nothing stops a produto from being called
+  // `constructor` or `toString`. On a plain `{}` map, `'constructor' in m` is
+  // true and `m.toString` is a function — an absent component would read as
+  // loaded and the kit would come out `kit` instead of `naoCarregado`.
+  const ids = ['constructor', 'toString', 'hasOwnProperty', 'valueOf'];
+
+  it.each(ids)('a component named %s that is NOT loaded → naoCarregado', (id) => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ [id]: 1 }) }),
+    });
+    expect(r).toEqual({ origem: 'recusado', motivo: 'naoCarregado', ids: [id] });
+    expect(componentesCobertos(kit({ [id]: 1 }), {})).toBe(false);
+  });
+
+  it.each(ids)(
+    'a root named %s that is NOT loaded → naoCarregado, and the loader asks for it',
+    (id) => {
+      expect(dimensoesEfetivas(id, {})).toEqual({
+        origem: 'recusado',
+        motivo: 'naoCarregado',
+        ids: [id],
+      });
+      expect(idsFaltandoParaDimensoes([id], {})).toEqual([id]);
+    },
+  );
+
+  it('near miss: a component named constructor that IS loaded computes from its own values', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ constructor: 2 }) }),
+      constructor: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 0.8, ...caixa(4, 10, 15) }),
+    });
+    expect(r.origem).toBe('kit');
+    expect(r.origem === 'kit' && r.dimensoes.pesoBrutoKg).toBe(2);
+    expect(r.origem === 'kit' && r.dimensoes.pesoLiquidoKg).toBe(1.6);
+  });
+
+  it('a component’s parent named toString that is NOT loaded → naoCarregado, naming it', () => {
+    const r = dimensoesEfetivas('k', {
+      k: prod({ ehKit: true, componentesKit: kit({ v: 1 }) }),
+      v: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, paiId: 'toString' }),
+    });
+    expect(r).toEqual({ origem: 'recusado', motivo: 'naoCarregado', ids: ['toString'] });
+  });
+
+  it('medidasEfetivasParaMapa hands back maps with no prototype to collide with', () => {
+    const { medidas: m, recusas } = medidasEfetivasParaMapa({ a: prod() });
+    expect('constructor' in m).toBe(false);
+    expect('toString' in recusas).toBe(false);
+  });
+});
+
+describe('dimensoesEfetivas — nested kits', () => {
+  const folha = prod({ pesoBrutoKg: 0.5, pesoLiquidoKg: 0.4, ...caixa(4, 10, 15) });
+
+  it('computes a sub-kit first and ignores its stored values', () => {
+    const mapa = {
+      A: prod({ ehKit: true, componentesKit: kit({ B: 2 }), ...ERRADO }),
+      B: prod({ ehKit: true, componentesKit: kit({ c: 3 }), ...ERRADO, paiId: 'paiDeB' }),
+      c: folha,
+    };
+    const b = dimensoesEfetivas('B', mapa);
+    const a = dimensoesEfetivas('A', mapa);
+    expect(b.origem).toBe('kit');
+    expect(a.origem).toBe('kit');
+    if (a.origem !== 'kit' || b.origem !== 'kit') return;
+    expect(b.dimensoes.pesoBrutoKg).toBe(1.5);
+    expect(a.dimensoes.pesoBrutoKg).toBe(3);
+    // A's box is the box of two B's, B entering with its COMPUTED box and no parent.
+    expect(a.dimensoes).toEqual(
+      dimensoesDoKit(kit({ B: 2 }), { B: { ...b.dimensoes, paiId: null } }),
+    );
+  });
+
+  it('a sub-kit’s missing component surfaces in the root’s naoCarregado', () => {
+    const r = dimensoesEfetivas('A', {
+      A: prod({ ehKit: true, componentesKit: kit({ B: 1, x: 1 }) }),
+      B: prod({ ehKit: true, componentesKit: kit({ y: 1 }) }),
+    });
+    expect(r).toEqual({ origem: 'recusado', motivo: 'naoCarregado', ids: ['y', 'x'] });
+  });
+
+  it('refuses a cycle, direct or through a sub-kit', () => {
+    expect(
+      dimensoesEfetivas('A', { A: prod({ ehKit: true, componentesKit: kit({ A: 1 }) }) }),
+    ).toEqual({
+      origem: 'recusado',
+      motivo: 'ciclo',
+      ids: ['A', 'A'],
+    });
+    const r = dimensoesEfetivas('A', {
+      A: prod({ ehKit: true, componentesKit: kit({ B: 1 }) }),
+      B: prod({ ehKit: true, componentesKit: kit({ A: 1 }) }),
+    });
+    expect(r).toEqual({ origem: 'recusado', motivo: 'ciclo', ids: ['A', 'B', 'A'] });
+  });
+
+  it(`nests to PROFUNDIDADE_MAX_KIT (${PROFUNDIDADE_MAX_KIT}) levels below the root, refuses one more`, () => {
+    const cadeia = (niveis: number) => {
+      const mapa: Record<string, ProdutoParaDimensoes> = { folha };
+      for (let i = 0; i <= niveis; i++) {
+        const filho = i === niveis ? 'folha' : `K${i + 1}`;
+        mapa[`K${i}`] = prod({ ehKit: true, componentesKit: kit({ [filho]: 1 }) });
+      }
+      return mapa;
+    };
+    expect(dimensoesEfetivas('K0', cadeia(PROFUNDIDADE_MAX_KIT)).origem).toBe('kit');
+    const fundo = dimensoesEfetivas('K0', cadeia(PROFUNDIDADE_MAX_KIT + 1));
+    expect(fundo.origem === 'recusado' && fundo.motivo).toBe('profundidade');
+  });
+});
+
+describe('dimensoesEfetivas — exigirCaixa', () => {
+  const semCaixa = {
+    k: prod({ ehKit: true, componentesKit: kit({ c1: 1, c2: 2 }), ...ERRADO }),
+    c1: prod({ pesoBrutoKg: 1 }),
+    c2: null,
+  };
+
+  it('a kit with no derivable box is refused semCaixa, naming its components — never its stored box', () => {
+    expect(dimensoesEfetivas('k', semCaixa, { exigirCaixa: true })).toEqual({
+      origem: 'recusado',
+      motivo: 'semCaixa',
+      ids: ['c1', 'c2'],
+    });
+  });
+
+  it('near miss: without exigirCaixa the same kit computes with a null box', () => {
+    const r = dimensoesEfetivas('k', semCaixa);
+    expect(r.origem === 'kit' && [r.dimensoes.alturaCm, r.dimensoes.pesoBrutoKg]).toEqual([
+      null,
+      1 + KIT_PESO_BRUTO_FALLBACK_KG * 2,
+    ]);
+  });
+
+  it('never refuses a non-kit — its consumer owns that rule', () => {
+    expect(
+      dimensoesEfetivas('p', { p: prod({ pesoBrutoKg: 1 }) }, { exigirCaixa: true }).origem,
+    ).toBe('proprio');
+  });
+});
+
+describe('idsFaltandoParaDimensoes — the loaders loop on it', () => {
+  /** Simulates a loader: read what is asked, ask again, until nothing is. */
+  function carregar(banco: Record<string, ProdutoParaDimensoes>, raizes: string[]) {
+    const mapa: Record<string, ProdutoParaDimensoes | null> = {};
+    const ondas: string[][] = [];
+    for (let i = 0; i < 20; i++) {
+      const ids = idsFaltandoParaDimensoes(raizes, mapa);
+      if (ids.length === 0) return { mapa, ondas };
+      ondas.push(ids);
+      for (const id of ids) mapa[id] = banco[id] ?? null;
+    }
+    throw new Error('não convergiu');
+  }
+
+  it('roots → components → their parents, then nothing', () => {
+    const { mapa, ondas } = carregar(
+      {
+        k: prod({ ehKit: true, componentesKit: kit({ v: 1, c: 1 }) }),
+        v: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, paiId: 'pai' }),
+        c: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(1, 1, 1) }),
+        pai: prod(caixa(2, 3, 4)),
+      },
+      ['k'],
+    );
+    expect(ondas).toEqual([['k'], ['v', 'c'], ['pai']]);
+    expect(dimensoesEfetivas('k', mapa).origem).toBe('kit');
+  });
+
+  it('follows sub-kits, and a missing doc ends as null rather than looping', () => {
+    const { mapa, ondas } = carregar(
+      {
+        A: prod({ ehKit: true, componentesKit: kit({ B: 1 }) }),
+        B: prod({ ehKit: true, componentesKit: kit({ fantasma: 1 }) }),
+      },
+      ['A'],
+    );
+    expect(ondas).toEqual([['A'], ['B'], ['fantasma']]);
+    expect(mapa.fantasma).toBeNull();
+  });
+
+  it('a NON-kit root’s parent under the PEDIDO rule only — weight or box', () => {
+    const banco = {
+      zeros: prod({ pesoBrutoKg: 0, pesoLiquidoKg: 0, ...caixa(1, 1, 1), paiId: 'p1' }), // no weight
+      semCaixa: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, paiId: 'p2' }), // no box
+      // Near miss: lacks ONLY its net weight. The kit-component rule
+      // (`precisaDoPaiNoRollup`) would want the parent; nothing reads a non-kit
+      // root's parent under it (the reader answers `proprio`, and `pesoPedido`
+      // takes the gross weight), so the parent must cost no wave.
+      soBruto: prod({ pesoBrutoKg: 1, pesoLiquidoKg: null, ...caixa(1, 1, 1), paiId: 'p3' }),
+      ok: prod({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(1, 1, 1), paiId: 'p4' }),
+      p1: prod(),
+      p2: prod(),
+      p3: prod(),
+      p4: prod(),
+    };
+    const { ondas } = carregar(banco, ['zeros', 'semCaixa', 'soBruto', 'ok']);
+    expect(ondas).toEqual([
+      ['zeros', 'semCaixa', 'soBruto', 'ok'],
+      ['p1', 'p2'],
+    ]);
+  });
+
+  it('near miss: a kit COMPONENT lacking only its net weight still loads its parent', () => {
+    const { mapa, ondas } = carregar(
+      {
+        k: prod({ ehKit: true, componentesKit: kit({ v: 1 }) }),
+        v: prod({ pesoBrutoKg: 1, pesoLiquidoKg: null, ...caixa(1, 1, 1), paiId: 'pai' }),
+        pai: prod({ pesoBrutoKg: 2, pesoLiquidoKg: 2 }),
+      },
+      ['k'],
+    );
+    expect(ondas).toEqual([['k'], ['v'], ['pai']]);
+    expect(dimensoesEfetivas('k', mapa).origem).toBe('kit');
+  });
+
+  it('a kit root never asks for its parent; a root’s KIT parent gets its components loaded', () => {
+    const { ondas } = carregar(
+      {
+        filho: prod({ paiId: 'kitPai', componentesKit: kit({ c: 1 }) }),
+        v: prod({ paiId: 'kitPai' }),
+        kitPai: prod({ ehKit: true, componentesKit: kit({ d: 1 }) }),
+        c: prod(caixa(1, 1, 1)),
+        d: prod(caixa(1, 1, 1)),
+      },
+      ['filho'],
+    );
+    expect(ondas).toEqual([['filho'], ['c']]);
+    const viaVariacao = carregar(
+      {
+        v: prod({ paiId: 'kitPai' }),
+        kitPai: prod({ ehKit: true, componentesKit: kit({ d: 1 }) }),
+        d: prod(caixa(1, 1, 1)),
+      },
+      ['v'],
+    );
+    expect(viaVariacao.ondas).toEqual([['v'], ['kitPai'], ['d']]);
+  });
+});
+
+describe('medidasEfetivasParaMapa', () => {
+  it('⭐ a kit entry carries its COMPUTED values and paiId:null', () => {
+    const { medidas: m, recusas } = medidasEfetivasParaMapa({
+      filho: prod({ paiId: 'kitPai', componentesKit: kit({ c: 2 }), ...ERRADO }),
+      kitPai: prod({ ehKit: true, componentesKit: null, ...ERRADO }),
+      c: prod({ pesoBrutoKg: 0, pesoLiquidoKg: 0, ...caixa(5, 10, 12) }),
+    });
+    expect(recusas).toEqual({});
+    expect(m.filho?.paiId).toBeNull();
+    expect(m.filho?.pesoBrutoKg).toBe(0);
+    // Why paiId:null matters — the computed weight is 0, so with the paiId kept
+    // `pesoPedido` would fall back to the kit parent's stale stored 99.
+    expect(pesoPedido([{ produtoUid: 'filho', quantidade: 1 }], m)).toBe(1); // 0 → 1 kg floor
+    expect(
+      pesoPedido([{ produtoUid: 'filho', quantidade: 1 }], {
+        ...m,
+        filho: { ...m.filho!, paiId: 'kitPai' },
+      }),
+    ).toBe(99);
+  });
+
+  it('near miss: a NON-kit variation keeps its paiId and still falls back to its parent', () => {
+    const { medidas: m } = medidasEfetivasParaMapa({
+      v: prod({ pesoBrutoKg: 0, pesoLiquidoKg: 0, paiId: 'pai' }),
+      pai: prod({ pesoBrutoKg: 2 }),
+    });
+    expect(m.v?.paiId).toBe('pai');
+    expect(pesoPedido([{ produtoUid: 'v', quantidade: 1 }], m)).toBe(2);
+  });
+
+  it('a refused kit reads all-null (never its stored copy) and is reported', () => {
+    const { medidas: m, recusas } = medidasEfetivasParaMapa({
+      k: prod({ ehKit: true, componentesKit: kit({ ausente: 1 }), ...ERRADO }),
+      nada: null,
+    });
+    expect(m.k).toEqual({ ...soDimensoes(prod()), paiId: null });
+    expect(m.nada).toBeNull();
+    expect(recusas).toEqual({
+      k: { origem: 'recusado', motivo: 'naoCarregado', ids: ['ausente'] },
+    });
+  });
+
+  it('a kit with no box keeps a null box (the estimator warns), not a semCaixa refusal', () => {
+    const { medidas: m, recusas } = medidasEfetivasParaMapa({
+      k: prod({ ehKit: true, componentesKit: kit({ c: 1 }), ...ERRADO }),
+      c: prod({ pesoBrutoKg: 1 }),
+    });
+    expect(recusas).toEqual({});
+    expect(m.k?.alturaCm).toBeNull();
+    expect(m.k?.pesoBrutoKg).toBe(1);
+  });
+});
+
+describe('maisPesadoDaFamilia', () => {
+  const membro = (d: Partial<ProdutoMedidas>, origem: 'kit' | 'proprio' = 'kit') =>
+    ({ origem, dimensoes: soDimensoes(medidas(d)) }) as DimensoesEfetivas;
+
+  it('the heaviest weights and the largest-volume box — the envelope of every member', () => {
+    const r = maisPesadoDaFamilia([
+      membro({ pesoBrutoKg: 1, pesoLiquidoKg: 0.9, ...caixa(10, 10, 10) }),
+      membro({ pesoBrutoKg: 2, pesoLiquidoKg: 0.5, ...caixa(5, 5, 5) }),
+    ]);
+    expect(r).toEqual({
+      origem: 'kit',
+      dimensoes: { pesoBrutoKg: 2, pesoLiquidoKg: 0.9, ...caixa(10, 10, 10) },
+    });
+  });
+
+  it('near miss: the larger-VOLUME box is not the envelope when another member is longer', () => {
+    // A 60×10×10 member (6,000 cm³) against a 30×30×15 one (13,500 cm³): the
+    // family must declare the 60 cm side, never the bigger-volume 30×30×15.
+    const r = maisPesadoDaFamilia([
+      membro({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(10, 10, 60) }),
+      membro({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(15, 30, 30) }),
+    ]);
+    expect(r?.origem).toBe('kit');
+    const d = r?.origem !== 'recusado' ? r?.dimensoes : null;
+    const lados = [d?.alturaCm, d?.larguraCm, d?.profundidadeCm].sort(
+      (x, y) => (y ?? 0) - (x ?? 0),
+    );
+    expect(lados).toEqual([60, 30, 15]);
+    // Oriented as the largest-volume member (15 tall): its longest field grows.
+    expect(d).toMatchObject({ alturaCm: 15, larguraCm: 60, profundidadeCm: 30 });
+  });
+
+  it('a family of one keeps its box exactly, orientation included', () => {
+    const r = maisPesadoDaFamilia([
+      membro({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(30, 10, 20) }),
+    ]);
+    expect(r?.origem !== 'recusado' && r?.dimensoes).toMatchObject(caixa(30, 10, 20));
+  });
+
+  it('a member without a box does not erase the others’ box', () => {
+    const r = maisPesadoDaFamilia([
+      membro({ pesoBrutoKg: 1, pesoLiquidoKg: 1 }),
+      membro({ pesoBrutoKg: 0.5, pesoLiquidoKg: 0.5, ...caixa(1, 2, 3) }),
+    ]);
+    expect(r?.origem !== 'recusado' && r?.dimensoes.alturaCm).toBe(1);
+  });
+
+  it('any refused member refuses the family, merging same-motivo ids', () => {
+    const r = maisPesadoDaFamilia([
+      membro({ pesoBrutoKg: 1, pesoLiquidoKg: 1 }),
+      { origem: 'recusado', motivo: 'semCaixa', ids: ['a'] },
+      { origem: 'recusado', motivo: 'ciclo', ids: ['z'] },
+      { origem: 'recusado', motivo: 'semCaixa', ids: ['b', 'a'] },
+    ]);
+    expect(r).toEqual({ origem: 'recusado', motivo: 'semCaixa', ids: ['a', 'b'] });
+  });
+
+  it('proprio-only families stay proprio; no members → null', () => {
+    expect(maisPesadoDaFamilia([membro({ pesoBrutoKg: 1 }, 'proprio')])?.origem).toBe('proprio');
+    expect(maisPesadoDaFamilia([])).toBeNull();
+  });
+});
+
+describe('paisCobertos', () => {
+  it('refuses a component that needs its parent while the parent is unloaded', () => {
+    const v = medidas({ pesoBrutoKg: 1, pesoLiquidoKg: 1, paiId: 'pai' });
+    expect(paisCobertos(kit({ v: 1 }), { v })).toBe(false);
+    expect(paisCobertos(kit({ v: 1 }), { v, pai: null })).toBe(true);
+  });
+
+  it('near miss: a self-sufficient component, a null and an absent one need no parent', () => {
+    const ok = medidas({ pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa(1, 1, 1), paiId: 'pai' });
+    expect(paisCobertos(kit({ ok: 1, nulo: 1, ausente: 1 }), { ok, nulo: null })).toBe(true);
+  });
+});
+
+describe('produtoParaDimensoesArmazenado', () => {
+  it('reads exactly CAMPOS_PRODUTO_PARA_DIMENSOES, tolerantly', () => {
+    const p = produtoParaDimensoesArmazenado({
+      nome: 'ignorado',
+      pesoBrutoKg: '1',
+      pesoLiquidoKg: 0.5,
+      alturaCm: Number.NaN,
+      larguraCm: 2,
+      profundidadeCm: 3,
+      paiId: 'produtos/pai',
+      ehKit: 'true',
+      componentesKit: kit({ c: 1 }),
+    });
+    expect(p).toEqual({
+      pesoBrutoKg: null,
+      pesoLiquidoKg: 0.5,
+      alturaCm: null,
+      larguraCm: 2,
+      profundidadeCm: 3,
+      paiId: 'pai',
+      ehKit: false,
+      componentesKit: kit({ c: 1 }),
+    });
+    expect(Object.keys(p).sort()).toEqual([...CAMPOS_PRODUTO_PARA_DIMENSOES].sort());
+    expect(produtoParaDimensoesArmazenado({ componentesKit: [] }).componentesKit).toBeNull();
+    expect(produtoParaDimensoesArmazenado(undefined).ehKit).toBe(false);
   });
 });

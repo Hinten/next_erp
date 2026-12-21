@@ -9,6 +9,12 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
 
 ## Layout
 
+- `lib/http/` — the route HANDLERS, framework-free (web `Request` → `Response`, no
+  `next/server`), each with the tests that pin its contract. Every `app/api/**/route.ts`
+  below except health and the webhook is a one-line adapter over one of them
+  (`app/api/rotas.test.ts` pins the adapters), so the functions codebase can serve the
+  same routes once the App Hosting backend is retired. The bullets below name each
+  route by its URL; its body lives in `lib/http/`.
 - `app/api/health` — uptime check (no auth).
 - `app/api/payments/mercado-pago/oauth/start` — `PERM.metodoPagamento.write`-gated;
   mints a signed `state` and returns the MP consent URL (`ctx.authorizeUrl(state)`).
@@ -183,7 +189,13 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   option cannot rename, so `vincularSegredos` (`functions/src/secrets.ts`) writes the
   `{ key, secret }` pair into the manifest, and `secrets.test.ts` pins each pair to
   `apphosting.yaml`. Without the client pair the first real payment crashed the task
-  while the receiver acked 200 (2026-12-16).
+  while the receiver acked 200 (2026-12-16). **`mercadoPagoApi`**
+  (`functions/src/api.ts`) serves the `lib/http/` handlers — every App Hosting route
+  but health and the webhook, same paths and contracts — as one public function, to
+  retire this backend and free an App Hosting slot; it binds the client pair +
+  `mercado-pago-state-secret`, and its CORS is the shared `@delfrance/core/origins`
+  allow-list (never `proxy.ts`'s `NODE_ENV` dev origin). `functions/DEPLOY.md` §
+  _The HTTP API_ has the switch.
 
 ## Rules specific to this app
 

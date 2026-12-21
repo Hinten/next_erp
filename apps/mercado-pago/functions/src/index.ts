@@ -70,6 +70,12 @@ export { processMercadoPagoNotification } from './processNotification';
 export { receiveMercadoPagoWebhook } from './receiveWebhook';
 
 /**
+ * The HTTP API `apps/web` calls (conta, OAuth start, payment links) + the OAuth
+ * callback — the routes the retired App Hosting backend served. See ./api.
+ */
+export { mercadoPagoApi } from './api';
+
+/**
  * Reprocess backstop: re-drives persisted `failed` notifications older than 1h
  * (the queued task exhausted its retries, or a `failed`/unresolved account or
  * pedido has since resolved). Runs each inline, per-doc isolated, deduped by
@@ -166,6 +172,14 @@ export const sweepMercadoPagoLinksExpirados = onSchedule(
       truncado: result.truncado,
       errorCount: result.erros.length,
     });
+    // WHICH pedidos, on a line of its own so the summary stays short. In
+    // `simulacao` this is the list a human reviews before setting `ativo`.
+    if (result.liberacoes.length > 0) {
+      logger.info('[mercado-pago] expired-link sweep pedidos', {
+        modo,
+        liberacoes: result.liberacoes,
+      });
+    }
     if (result.truncado || result.erros.length > 0) {
       logger.warn('[mercado-pago] expired-link sweep incomplete', {
         truncado: result.truncado,

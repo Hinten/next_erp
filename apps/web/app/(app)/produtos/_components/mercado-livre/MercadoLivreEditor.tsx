@@ -6,6 +6,7 @@ import { useFormContext, useFormState } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { useQuery } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { PERM } from '@delfrance/auth';
 import {
@@ -13,9 +14,16 @@ import {
   INTEGRACAO_TIPO,
   PRODUTO_EXTRA_DATA_DOC_ID,
   type AcaoStatusAnuncio,
-  type MedidasDoPacote,
   type ProdutoMercadoLivreLink,
+  type RecusaDimensoes,
+  chaveComposicao,
+  componentesValidosDoKit,
+  dimensoesEfetivas,
   idFromRef,
+  planejarDimensoesPublicacaoMl,
+  produtoParaDimensoesArmazenado,
+  temComposicaoDeKit,
+  type FormaDimensoesMl,
 } from '@delfrance/schemas';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { useDocSnapshot, useSnapshot } from '@delfrance/data/hooks';
@@ -52,7 +60,8 @@ import {
   resumoSalvarAnuncios,
   type ListingSaveOutcome,
 } from '@/lib/mercado-livre/listingSaveOutcome';
-import type { ListingSaveFn } from './ListingForm';
+import { fetchMedidasParaDimensoes, medidasParaDimensoesQueryKey } from '@/lib/produtos/medidas';
+import type { ListingSaveFn, MedidasDoAnuncio, MedidasDoAnuncioPorModelo } from './ListingForm';
 import { ContaPanel } from './ContaPanel';
 import type { MotivoReverificacao } from './ListingStatusStrip';
 import { ContaTabs } from '../marketplace/ContaTabs';
@@ -71,6 +80,29 @@ import { NovoAnuncioModal } from './NovoAnuncioModal';
  * open: the `/publicar` route, the `items` status sync, and the price and stock
  * senders all write the same link doc.
  */
+
+const SEM_MEDIDAS = {
+  alturaCm: null,
+  larguraCm: null,
+  profundidadeCm: null,
+  pesoBrutoKg: null,
+  pesoLiquidoKg: null,
+} as const;
+
+/** Why a kit's weight/box cannot be published — the publish refusal, ahead of time (#2358). */
+function recusaDoKit(r: RecusaDimensoes): string {
+  const ids = r.ids.join(', ');
+  switch (r.motivo) {
+    case 'semCaixa':
+      return `Nenhum componente tem altura, largura e profundidade, então a caixa do kit não pode ser calculada e a publicação será recusada. Preencha as medidas dos componentes: ${ids}.`;
+    case 'ciclo':
+      return `A composição contém o próprio kit (${r.ids.join(' → ')}) e a publicação será recusada. Corrija os componentes na aba Kit.`;
+    case 'profundidade':
+      return `Kits dentro de kits além do limite (${r.ids.join(' → ')}) — a publicação será recusada. Simplifique a composição na aba Kit.`;
+    case 'naoCarregado':
+      return `Não foi possível ler os componentes do kit (${ids}).`;
+  }
+}
 
 /** How many Mercado Livre accounts the tab strip will show. */
 const MAX_CONTAS = 50;
@@ -177,17 +209,141 @@ export function MercadoLivreEditor({
   // when a value is missing, and an empty object is indistinguishable from a
   // produto nobody measured, so it would flash the warning on every open (the
   // `produtoFotoCount` lesson, three lines up).
-  const produtoMedidas = useMemo<MedidasDoPacote | null>(() => {
+  //
+  // ⚠️ A kit with components (#2358) shows what publish SENDS: values COMPUTED
+  // from its components, never the kit's stored copy. Read on demand through
+  // the shared client loader, keyed on the recipes so editing the Kit tab
+  // re-reads; still `null` while that read is pending, for the same flash reason.
+  //
+  // ⚠️ A kit FAMILY too: when any variation carries a recipe, publish replaces
+  // the parent's values (`planejarDimensoesPublicacaoMl`, the SAME function
+  // publish runs) — a legacy listing ships the heaviest/largest member, a User
+  // Products one ships each kit member's own values. The children come from the
+  // same `paiId ==` query the produto page already listens to (one SDK watch).
+  const produtoRaiz = produtoSnap.data != null && !produtoSnap.data.data.paiId;
+  const filhosQuery = useMemo(
+    () =>
+      produtoRaiz
+        ? buildQuery(produtoCollection.ref(db, {}), [whereEqual('paiId', produtoId)])
+        : null,
+    [db, produtoId, produtoRaiz],
+  );
+  const filhosSnap = useSnapshot(filhosQuery);
+  const filhosCarregados = !produtoRaiz || filhosSnap.data !== undefined;
+  const filhosKit = useMemo(
+    () =>
+      (filhosSnap.data ?? []).filter((f) =>
+        temComposicaoDeKit(produtoParaDimensoesArmazenado(f.data)),
+      ),
+    [filhosSnap.data],
+  );
+  const chaveKit = useMemo(() => {
     const p = produtoSnap.data?.data;
     if (!p) return null;
-    return {
-      alturaCm: p.alturaCm,
-      larguraCm: p.larguraCm,
-      profundidadeCm: p.profundidadeCm,
-      pesoBrutoKg: p.pesoBrutoKg,
-      pesoLiquidoKg: p.pesoLiquidoKg,
+    const propria = temComposicaoDeKit(produtoParaDimensoesArmazenado(p))
+      ? chaveComposicao(Object.fromEntries(componentesValidosDoKit(p.componentesKit)))
+      : null;
+    if (propria == null && filhosKit.length === 0) return null;
+    return [
+      propria ?? '',
+      ...filhosKit.map(
+        (f) =>
+          `${f.id}=${chaveComposicao(Object.fromEntries(componentesValidosDoKit(f.data.componentesKit)))}`,
+      ),
+    ].join('|');
+  }, [produtoSnap.data, filhosKit]);
+  const idsDaFamilia = useMemo(
+    () =>
+      filhosKit.length === 0
+        ? [produtoId]
+        : [produtoId, ...(filhosSnap.data ?? []).map((f) => f.id)],
+    [produtoId, filhosKit, filhosSnap.data],
+  );
+  const kitQuery = useQuery({
+    queryKey: [...medidasParaDimensoesQueryKey(idsDaFamilia), chaveKit] as const,
+    queryFn: () => fetchMedidasParaDimensoes(db, idsDaFamilia),
+    enabled: chaveKit != null,
+  });
+  const produtoMedidas = useMemo<MedidasDoAnuncioPorModelo | null>(() => {
+    const p = produtoSnap.data?.data;
+    if (!p || !filhosCarregados) return null;
+    const ambos = (m: MedidasDoAnuncio): MedidasDoAnuncioPorModelo => ({
+      legado: m,
+      userProducts: m,
+    });
+    if (chaveKit == null) {
+      return ambos({
+        alturaCm: p.alturaCm,
+        larguraCm: p.larguraCm,
+        profundidadeCm: p.profundidadeCm,
+        pesoBrutoKg: p.pesoBrutoKg,
+        pesoLiquidoKg: p.pesoLiquidoKg,
+      });
+    }
+    if (kitQuery.isError) {
+      return ambos({
+        ...SEM_MEDIDAS,
+        calculadoDoKit: {
+          recusa: 'Não foi possível ler os componentes do kit para calcular o peso e a caixa.',
+        },
+      });
+    }
+    if (!kitQuery.data) return null;
+    const mapa = kitQuery.data;
+    // `exigirCaixa`: the same question publish asks, so a kit publish would
+    // refuse shows that refusal here instead of a package.
+    if (filhosKit.length === 0) {
+      const ef = dimensoesEfetivas(produtoId, mapa, { exigirCaixa: true });
+      if (ef.origem === 'recusado') {
+        return ambos({ ...SEM_MEDIDAS, calculadoDoKit: { recusa: recusaDoKit(ef) } });
+      }
+      const { alturaCm, larguraCm, profundidadeCm, pesoBrutoKg, pesoLiquidoKg } = ef.dimensoes;
+      return ambos({
+        alturaCm,
+        larguraCm,
+        profundidadeCm,
+        pesoBrutoKg,
+        pesoLiquidoKg,
+        ...(ef.origem === 'kit' ? { calculadoDoKit: { recusa: null } } : {}),
+      });
+    }
+    const pai = { id: produtoId, nome: p.nome ?? '', ehKit: p.ehKit };
+    const filhos = (filhosSnap.data ?? []).map((f) => ({ id: f.id, nome: f.data.nome ?? f.id }));
+    const deForma = (forma: FormaDimensoesMl, nota: string): MedidasDoAnuncio => {
+      const plano = planejarDimensoesPublicacaoMl({
+        forma,
+        pai,
+        filhos,
+        efetiva: (id) => dimensoesEfetivas(id, mapa, { exigirCaixa: true }),
+      });
+      return {
+        ...plano.pai,
+        calculadoDoKit: {
+          recusa: plano.issues.length > 0 ? plano.issues.join(' · ') : null,
+          nota,
+        },
+      };
     };
-  }, [produtoSnap.data]);
+    return {
+      legado: deForma(
+        'variacoes-legado',
+        'Este anúncio envia um único pacote para todas as variações: o maior peso e a maior caixa entre elas, calculados pelos componentes de cada variação kit.',
+      ),
+      userProducts: deForma(
+        'user-products',
+        'Cada variação kit envia o peso e o pacote calculados pelos seus próprios componentes; estes são os valores do produto, usados pelas variações que não são kit.',
+      ),
+    };
+  }, [
+    produtoSnap.data,
+    filhosCarregados,
+    chaveKit,
+    kitQuery.data,
+    kitQuery.isError,
+    produtoId,
+    filhosKit,
+    filhosSnap.data,
+  ]);
   // ⚠️ `extraData.condicao` is the SECOND input publish resolves the condition
   // from (`resolveCondicaoAnuncio`), and it lives in its own singleton
   // subcollection — nothing about it is derivable from the produto doc. Without

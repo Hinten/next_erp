@@ -11,8 +11,14 @@ import type { PedidoFormHandle } from './fields';
 import { fretePath } from './fields';
 import { pesoPedido, volumePadrao } from './pesoPedido';
 import { estimarDimensoes, type EstimativaDimensoes } from '@delfrance/schemas';
-import { notificarAvisoDimensoes } from './notificarAviso';
-import { loadProdutoPesoMap } from './produtoPeso';
+import {
+  notificarAvisoDimensoes,
+  notificarKitsRecusados,
+  notificarKitsSemCaixa,
+  type LinhaRecusada,
+} from './notificarAviso';
+import { loadMedidasDoPedido } from './produtoPeso';
+import { linhasRecusadas, rotulosKitsSemCaixa } from './seedVolumePadrao';
 import { DecimalInput } from '@delfrance/ui';
 
 export interface VolumesEditorProps {
@@ -39,21 +45,31 @@ export function VolumesEditor({ form, db, disabled, maxVolumes }: VolumesEditorP
    *
    * A read failure still adds the volume — the operator asked for one — but
    * falls back to `volumePadrao()`'s 1kg and says so, rather than presenting a
-   * fabricated weight as if it had been computed.
+   * fabricated weight as if it had been computed. A kit whose weight cannot be
+   * computed (#2358: cycle, nesting too deep) takes the same placeholder with a
+   * red warning naming it — never a number derived from a refused kit, and
+   * never the kit's stored copy. This is the operator's only way to add a
+   * volume, so refusing to add one would block the pedido outright.
    */
   async function adicionarVolume() {
     const itens = itensFlat.filter((i) => !i._delete);
     setAdicionando(true);
     let peso = 1;
     let estimativa: EstimativaDimensoes | undefined;
+    let kitsSemCaixa: string[] = [];
+    let recusadas: LinhaRecusada[] = [];
     try {
-      const medidas = await loadProdutoPesoMap(
+      const doPedido = await loadMedidasDoPedido(
         queryClient,
         db,
         itens.map((i) => i.produtoUid),
       );
-      peso = pesoPedido(itens, medidas);
-      estimativa = estimarDimensoes(itens, medidas);
+      recusadas = linhasRecusadas(itens, doPedido);
+      if (recusadas.length === 0) {
+        peso = pesoPedido(itens, doPedido.medidas);
+        estimativa = estimarDimensoes(itens, doPedido.medidas);
+        kitsSemCaixa = rotulosKitsSemCaixa(itens, doPedido);
+      }
     } catch (err) {
       if (!(err instanceof FirebaseError)) throw err;
       notifications.show({
@@ -71,10 +87,15 @@ export function VolumesEditor({ form, db, disabled, maxVolumes }: VolumesEditorP
     const atuais = (form.getValues(fretePath('volumes')) as VolumeFormState[] | null) ?? [];
     if (maxVolumes != null && atuais.length >= maxVolumes) return;
     update([...atuais, volumePadrao(peso, estimativa)]);
+    notificarKitsRecusados(
+      recusadas,
+      'O volume foi adicionado com 1 kg e a caixa padrão — informe o peso e as medidas.',
+    );
     // Same box as the activation seed, so the same explanation — adding a
     // volume by hand must not be the one path that stays quiet about a clamped
     // or surcharged box.
     notificarAvisoDimensoes(estimativa?.aviso);
+    notificarKitsSemCaixa(kitsSemCaixa);
   }
 
   const update = (next: VolumeFormState[]) => {

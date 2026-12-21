@@ -368,6 +368,19 @@ describe('catalog review', () => {
     expect(mocks.sync).toHaveBeenCalledWith(send);
     expect(mocks.sync).toHaveBeenCalledTimes(1);
   });
+  it('shows a proposal the agent withdrew as final, with its reason and no decision or edit', () => {
+    mount({
+      ...base,
+      status: 'withdrawn',
+      revision: 9,
+      comment: 'Retirada pelo agente: substituída pela proposta corrigida.',
+    });
+    expect(screen.getByText('Retirada pelo agente')).toBeTruthy();
+    expect(screen.getByText(/substituída pela proposta corrigida/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Aprovar/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Editar proposta' })).toBeNull();
+    expect(screen.queryByText('Sua decisão')).toBeNull();
+  });
   it('does not offer approval for changes that have not been resubmitted', () => {
     mount({ ...base, status: 'changes', confirmations: [] });
     expect(button('Aprovar versão 8').disabled).toBe(true);

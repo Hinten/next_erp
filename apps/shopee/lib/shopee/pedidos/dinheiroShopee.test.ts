@@ -26,6 +26,7 @@ import {
 } from './dinheiroShopee';
 import { mapearItensShopee } from './itens';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee } from './orderIds';
+import { SHOPEE_ORDER_STATUS } from './orderStatusMaps';
 import { mapearPagamentosShopee, tarifasDeShopee } from './pagamentoMapping';
 import type { ResolvedShopeeLineProduto } from './produtoResolve';
 
@@ -486,6 +487,48 @@ describe('o encargo do parcelamento no cartão — dinheiro do comprador que o v
         ),
       ),
     ).toBe(7.58);
+  });
+});
+
+/* ========================================================================== */
+/*  A CANCELLED order (BR production, 2026-12-18/19)                          */
+/* ========================================================================== */
+
+describe('pedido CANCELADO — a Shopee zera o frete pago e mantém o total do checkout', () => {
+  // The shape of both production orders: lines 100, the buyer's checkout total
+  // 109.62 still holds the 9.62 of freight, while the cancelled escrow now
+  // reads `buyer_paid_shipping_fee: 0` — so the residual is −9.62.
+  const CANCELADO = vetor({ buyerTotal: 109.62, buyerPaidShipping: 0 });
+  const comStatus = (order_status: string) => ({ detalheOver: { order_status } });
+
+  it('CANCELLED ⇒ continua pago-acima no diagnóstico, mas sem incidente', () => {
+    const { dinheiro } = mapear(CANCELADO, comStatus(SHOPEE_ORDER_STATUS.cancelled));
+    expect(dinheiro.residual).toBe(-9.62);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento).toEqual({
+      valorDoComprador: 100,
+      cupomShopee: 0,
+      divergente: false,
+    });
+  });
+
+  it('CANCELLED nunca pago (pay_time 0, Pix) ⇒ também sem incidente', () => {
+    const { dinheiro } = mapear(CANCELADO, {
+      detalheOver: { ...NAO_PAGO, order_status: SHOPEE_ORDER_STATUS.cancelled },
+    });
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento.divergente).toBe(false);
+  });
+
+  it.each([
+    SHOPEE_ORDER_STATUS.readyToShip,
+    SHOPEE_ORDER_STATUS.inCancel,
+    SHOPEE_ORDER_STATUS.toReturn,
+    SHOPEE_ORDER_STATUS.completed,
+  ])('⚠️ NEAR-MISS: os MESMOS valores num pedido %s continuam divergentes', (status) => {
+    const { dinheiro } = mapear(CANCELADO, comStatus(status));
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento.divergente).toBe(true);
   });
 });
 

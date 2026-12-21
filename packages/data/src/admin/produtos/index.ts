@@ -25,8 +25,13 @@
  * call it.
  *
  * And the weight + box read behind a pedido's default freight Volume
- * (`lerMedidasDosProdutosAdmin`), the server twin of the Frete tab's two-wave
- * read, so an order importer builds the Volume the Frete tab would.
+ * (`lerMedidasDoPedidoAdmin`), the server twin of the Frete tab's read — a
+ * kit line computed from its components (#2358) — so an order importer builds
+ * the Volume the Frete tab would.
+ *
+ * And the read behind every server send path's kit weight and box
+ * (`CarregadorDimensoes` / `carregarDimensoesEfetivas`, #2358): a kit's values
+ * are computed from its components at send time, never read from the kit.
  */
 export {
   resolverProdutoPorSku,
@@ -53,8 +58,10 @@ export { sobrevivemVinculosDoProdutoAmazon } from './sobreviventesAmazon';
 export { sobrevivemVinculosDoProdutoLi } from './sobreviventesLi';
 export { sobrevivemAnunciosDoProduto } from './sobreviventesShopee';
 export { MAX_VALORES_IN_SONDA_SKU_LI, sondarSkusLi, type SondaSkuLi } from './sondaSkuLi';
+export { lerMedidasDoPedidoAdmin } from './medidasProdutos';
 export {
-  MAX_PRODUTOS_POR_LEITURA_MEDIDAS,
-  lerMedidasDosProdutosAdmin,
-  type MedidasDosProdutos,
-} from './medidasProdutos';
+  CarregadorDimensoes,
+  MAX_PRODUTOS_POR_LEITURA_DIMENSOES,
+  carregarDimensoesEfetivas,
+  type MapaParaDimensoes,
+} from './dimensoes';

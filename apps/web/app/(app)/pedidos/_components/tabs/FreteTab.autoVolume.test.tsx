@@ -7,14 +7,14 @@ import { useForm, type UseFormReturn } from 'react-hook-form';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
-import type { Pedido } from '@delfrance/schemas';
+import type { ComponentesKit, Pedido, ProdutoParaDimensoes } from '@delfrance/schemas';
 import { MODALIDADE_FRETE, seedFreteInicial } from '@delfrance/schemas';
 import type { FreteInicialFormState, PedidoFormState, VolumeFormState } from '../types';
 
 import { FreteTab } from './FreteTab';
 import { notifications } from '@mantine/notifications';
-import { loadProdutoPesoMap } from './frete/produtoPeso';
-import { DIMENSOES_PADRAO, type ProdutoMedidas } from './frete/pesoPedido';
+import { loadMedidasParaDimensoes } from '@/lib/produtos/medidas';
+import { DIMENSOES_PADRAO } from './frete/pesoPedido';
 
 // #371/#1093: the default Volume is seeded from the modalidade GESTURE, not a
 // mount effect. PedidoForm's Tabs use `keepMounted={false}`, so the earlier
@@ -22,8 +22,13 @@ import { DIMENSOES_PADRAO, type ProdutoMedidas } from './frete/pesoPedido';
 // switched tabs before the weight batch landed (and re-fired on remounts).
 // These tests unmount the panel for real, mid-fetch, to pin that.
 
-vi.mock('./frete/produtoPeso', () => ({ loadProdutoPesoMap: vi.fn() }));
-const loadMock = vi.mocked(loadProdutoPesoMap);
+// The READS are mocked at the shared browser loader, so the real pedido view
+// (`loadMedidasDoPedido`, which computes kit lines — #2358) runs underneath.
+vi.mock('@/lib/produtos/medidas', () => ({
+  loadMedidasParaDimensoes: vi.fn(),
+  fetchMedidasParaDimensoes: vi.fn(),
+}));
+const loadMock = vi.mocked(loadMedidasParaDimensoes);
 
 vi.mock('@/components/pickers/ClientePicker', () => ({ ClientePicker: () => null }));
 vi.mock('@/components/pickers/EnderecoPicker', () => ({
@@ -113,15 +118,34 @@ const volumes = () =>
   formRef.getValues('freteInicial.volumes' as never) as unknown as VolumeFormState[] | null;
 
 /** A produto with no dimensions — these suites only exercise the weight. */
-const medidas = (over: Partial<ProdutoMedidas> = {}): ProdutoMedidas => ({
+const medidas = (over: Partial<ProdutoParaDimensoes> = {}): ProdutoParaDimensoes => ({
   pesoBrutoKg: null,
   pesoLiquidoKg: null,
   alturaCm: null,
   larguraCm: null,
   profundidadeCm: null,
   paiId: null,
+  ehKit: false,
+  componentesKit: null,
   ...over,
 });
+
+const kit = (entries: Record<string, number>): ComponentesKit =>
+  Object.fromEntries(
+    Object.entries(entries).map(([id, quantidade]) => [
+      id,
+      { quantidade, limitarEstoque: true, timestamp: null },
+    ]),
+  );
+
+/** A kit's STORED values, deliberately wrong — never read on the freight path (#2358). */
+const ERRADO = {
+  pesoBrutoKg: 99,
+  pesoLiquidoKg: 98,
+  alturaCm: 1,
+  larguraCm: 1,
+  profundidadeCm: 1,
+};
 
 beforeEach(() => {
   // Mantine's Combobox portals its dropdown into `document.body`, which RTL's
@@ -225,6 +249,32 @@ describe('FreteTab default Volume seed', () => {
     // Wait for the failure to be HANDLED, so "no volume" is an outcome rather
     // than a race with a seed that simply hadn't finished yet.
     await waitFor(() => expect(notifyMock).toHaveBeenCalledTimes(1));
+    expect(volumes() ?? []).toHaveLength(0);
+  });
+
+  it('⭐ seeds a kit line from its COMPUTED weight, not its stored one nor 1 kg (#2358)', async () => {
+    loadMock.mockResolvedValue({
+      p1: medidas({ ...ERRADO, ehKit: true, componentesKit: kit({ c: 2 }) }),
+      c: medidas({ pesoBrutoKg: 0.5, alturaCm: 10, larguraCm: 10, profundidadeCm: 10 }),
+    });
+    const view = renderTab();
+    await pickModalidade(view, MODALIDADE_FOB);
+
+    await waitFor(() => expect(volumes()).toHaveLength(1));
+    const vol = volumes()![0]!;
+    expect(vol.pesoBruto).toBe(3); // (0.5 kg × 2) per kit × 3 kits
+    expect(vol.dimensoes).not.toEqual(DIMENSOES_PADRAO);
+  });
+
+  it('a refused kit seeds NO volume and tells the operator', async () => {
+    loadMock.mockResolvedValue({
+      p1: medidas({ ...ERRADO, ehKit: true, componentesKit: kit({ p1: 1 }) }),
+    });
+    const view = renderTab();
+    await pickModalidade(view, MODALIDADE_FOB);
+
+    await waitFor(() => expect(notifyMock).toHaveBeenCalledTimes(1));
+    expect(notifyMock.mock.calls[0]![0]).toMatchObject({ color: 'red' });
     expect(volumes() ?? []).toHaveLength(0);
   });
 });

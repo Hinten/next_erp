@@ -47,6 +47,17 @@ export const SEGREDOS_WEBHOOK: readonly VinculoSegredo[] = [
   { key: 'MERCADO_PAGO_WEBHOOK_SECRET', secret: 'mercado-pago-webhook-secret' },
 ];
 
+/**
+ * `mercadoPagoApi` — the HTTP API + OAuth callback that replaced the App Hosting
+ * routes. It reaches Mercado Pago with a connected account's token (conta, links,
+ * the OAuth exchange), so it needs the client pair, and it signs and verifies the
+ * OAuth `state` (oauth/start + callback), so it needs the state HMAC key.
+ */
+export const SEGREDOS_API: readonly VinculoSegredo[] = [
+  ...SEGREDOS_MERCADO_PAGO,
+  { key: 'MERCADO_PAGO_STATE_SECRET', secret: 'mercado-pago-state-secret' },
+];
+
 /** Any function the SDK built — each carries the manifest entry the deploy reads. */
 type FuncaoComManifesto = Pick<CloudFunction<CloudEvent<unknown>>, '__endpoint'>;
 

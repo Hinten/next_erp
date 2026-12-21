@@ -172,7 +172,7 @@ import {
   findOrCreateCliente,
 } from '@delfrance/data/admin/clientes';
 import { ensureEndereco } from '@delfrance/data/admin/enderecos';
-import { lerMedidasDosProdutosAdmin } from '@delfrance/data/admin/produtos';
+import { lerMedidasDoPedidoAdmin } from '@delfrance/data/admin/produtos';
 import {
   LiSchemaError,
   buscarPedidoLi,
@@ -531,22 +531,51 @@ function volumesArmazenadosLi(armazenado: PedidoArmazenadoLi | null): unknown {
 /**
  * The pedido's default freight Volume, built exactly as the Frete tab builds it (`pesoPedido` +
  * `estimarDimensoes` + `volumePadrao`, `@delfrance/schemas`) from the ERP's own measures of the
- * lines' produtos (`lerMedidasDosProdutosAdmin`: reads by id, masked, at most two waves). The
- * lines are the ones the pedido KEEPS (`linhasParaVolumeLi`), never the order's alone. A line
- * with no produto weighs 1 kg per unit and adds no box, as on the Frete tab. A read failure
- * propagates (the task retries): a produto that could not be read must never become the 1 kg
- * fallback in a stored Volume.
+ * lines' produtos (`lerMedidasDoPedidoAdmin`: reads by id, masked, one wave per level). A KIT line
+ * weighs and boxes as its components (#2358), never as the kit's stored copy. The lines are the
+ * ones the pedido KEEPS (`linhasParaVolumeLi`), never the order's alone. A line with no produto
+ * weighs 1 kg per unit and adds no box, as on the Frete tab. A read failure propagates (the task
+ * retries): a produto that could not be read must never become the 1 kg fallback in a stored
+ * Volume.
+ *
+ * `null`: NO default Volume, as the Frete tab's seed writes none — a line's weight cannot be
+ * computed (a kit in a cycle, nested too deep, or leaning on such a parent). A Volume over it would
+ * persist a fabricated weight into the label and the NF-e `<vol>`; the operator adds one on the
+ * Frete tab once the kit is fixed.
+ *
+ * ⚠️ `null` too for a kit whose weight computed but whose components carry NO box (#2358 owner
+ * decision 1: freight uses the standard package WITH a warning naming the kit). Here nobody would
+ * read a warning — this is an unattended task, and a log line is not one — while a STORED Volume
+ * is bought as it is: the label modal takes `freteInicial.volumes` verbatim, so a standard-package
+ * Volume written now becomes a silent standard-package label later. Withholding it hands the
+ * pedido to the Frete tab, which proposes that package beside the warning naming the kit, and to
+ * the label buy, which refuses naming it.
  */
 async function volumePadraoDoPedidoLi(
   db: Firestore,
   itens: readonly PesoPedidoItem[],
   deps: DepsImportadorLi,
   log: Readonly<Record<string, unknown>>,
-): Promise<readonly Volume[]> {
-  const medidas = await lerMedidasDosProdutosAdmin(
+): Promise<readonly Volume[] | null> {
+  const { medidas, recusas, kitsSemCaixa } = await lerMedidasDoPedidoAdmin(
     db,
     itens.map((item) => item.produtoUid),
   );
+  const recusados = Object.entries(recusas);
+  if (recusados.length > 0) {
+    deps.logger?.warn(`${ROTULO_LOG} peso de kit não calculável; sem volume padrão`, {
+      ...log,
+      kits: recusados.map(([produtoId, r]) => ({ produtoId, motivo: r.motivo, ids: r.ids })),
+    });
+    return null;
+  }
+  if (kitsSemCaixa.length > 0) {
+    deps.logger?.warn(`${ROTULO_LOG} kit sem dimensões calculáveis; sem volume padrão`, {
+      ...log,
+      kits: kitsSemCaixa,
+    });
+    return null;
+  }
   const estimativa = estimarDimensoes(itens, medidas);
   if (estimativa.aviso !== null) {
     deps.logger?.warn(`${ROTULO_LOG} volume padrão com medidas limitadas`, {
@@ -977,7 +1006,8 @@ export async function importarPedidoLi(
       deps.logger?.warn(`${ROTULO_LOG} itens do pedido ilegíveis; sem volume padrão`, log);
       return semVolume;
     }
-    return mapearPedido(arm, await volumePadraoDoPedidoLi(db, linhas, deps, log));
+    const volumes = await volumePadraoDoPedidoLi(db, linhas, deps, log);
+    return volumes === null ? semVolume : mapearPedido(arm, volumes);
   };
   const mapearPagamentos = (
     decisao: Parameters<typeof mapearPagamentosLi>[0]['statusPagamento'],

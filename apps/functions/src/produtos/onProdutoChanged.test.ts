@@ -1,8 +1,7 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { linhaVariacaoDeKit, toOuterRef } from '@delfrance/schemas';
+import { CAMPOS_DIMENSOES_KIT, linhaVariacaoDeKit, toOuterRef } from '@delfrance/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CAMPOS_ROLLUP_KIT } from './kitRollupPayload';
 import {
   PRODUTO_HISTORY_IGNORE_FIELDS,
   produtoExtraIgnores,
@@ -75,9 +74,12 @@ describe('produtoExtraIgnores', () => {
   });
 });
 
-describe('produtoExtraIgnores — kit rollup fields (#1152)', () => {
-  it('ignores the five derived fields on a kit write', () => {
-    expect([...produtoExtraIgnores({}, { ehKit: true })].sort()).toEqual(
+describe('produtoExtraIgnores — kit derived weight/box fields (#1152, #2358)', () => {
+  /** A recipe `temComposicaoDeKit` accepts: one component with a positive quantity. */
+  const receita = { c1: { quantidade: 2 } };
+
+  it('ignores the five derived fields on a kit WITH components', () => {
+    expect([...produtoExtraIgnores({}, { ehKit: true, componentesKit: receita })].sort()).toEqual(
       ['alturaCm', 'larguraCm', 'pesoBrutoKg', 'pesoLiquidoKg', 'profundidadeCm'].sort(),
     );
   });
@@ -87,21 +89,48 @@ describe('produtoExtraIgnores — kit rollup fields (#1152)', () => {
     expect(produtoExtraIgnores({}, {})).toEqual([]);
   });
 
+  // Near miss of the case above: the `ehKit` flag alone is NOT a kit for weight
+  // and box. A kit with no components (an ML IS_KIT import) keeps its own stored
+  // values (owner decision 4) — the operator edits them in PesoField and every
+  // send/quote ships them — so an edit to them must reach the history.
+  it('does NOT ignore them on a kit with NO components — those values are operator-edited', () => {
+    expect(produtoExtraIgnores({}, { ehKit: true, componentesKit: null })).toEqual([]);
+    expect(produtoExtraIgnores({}, { ehKit: true })).toEqual([]);
+    expect(produtoExtraIgnores({}, { ehKit: true, componentesKit: {} })).toEqual([]);
+    // A recipe whose only line has no usable quantity is no recipe either.
+    expect(
+      produtoExtraIgnores({}, { ehKit: true, componentesKit: { c1: { quantidade: 0 } } }),
+    ).toEqual([]);
+  });
+
+  it('ignores them on a kit-variation child carrying a recipe without the ehKit flag', () => {
+    // `buildChildrenComponentesKitOps` writes `componentesKit` and never `ehKit`:
+    // the same `paiId` arm PesoField and the send/quote readers honour.
+    expect(produtoExtraIgnores({}, { paiId: 'pai1', componentesKit: receita })).toContain(
+      'pesoBrutoKg',
+    );
+  });
+
   it('stacks with the variation-child precos rule', () => {
-    expect([...produtoExtraIgnores({}, { ehKit: true, paiId: 'pai1' })].sort()).toEqual(
+    expect(
+      [...produtoExtraIgnores({}, { ehKit: true, paiId: 'pai1', componentesKit: receita })].sort(),
+    ).toEqual(
       ['alturaCm', 'larguraCm', 'pesoBrutoKg', 'pesoLiquidoKg', 'precos', 'profundidadeCm'].sort(),
     );
   });
 
   it('falls back to before on a kit delete', () => {
-    expect(produtoExtraIgnores({ ehKit: true }, undefined)).toContain('pesoBrutoKg');
+    expect(produtoExtraIgnores({ ehKit: true, componentesKit: receita }, undefined)).toContain(
+      'pesoBrutoKg',
+    );
+    expect(produtoExtraIgnores({ ehKit: true, componentesKit: null }, undefined)).toEqual([]);
   });
 
-  it('covers EVERY field the rollup writes', () => {
-    // Derived from the rollup's own field list rather than retyped, so a sixth
+  it('covers EVERY derived weight/box field', () => {
+    // Derived from the shared field list rather than retyped, so a sixth
     // derived field cannot start generating phantom history rows on kits.
-    expect([...produtoExtraIgnores({}, { ehKit: true })].sort()).toEqual(
-      [...CAMPOS_ROLLUP_KIT].sort(),
+    expect([...produtoExtraIgnores({}, { ehKit: true, componentesKit: receita })].sort()).toEqual(
+      [...CAMPOS_DIMENSOES_KIT].sort(),
     );
   });
 });
@@ -670,27 +699,15 @@ describe('recordProdutoModificationAndPropagate — the Shopee kit recipe aviso,
     return { db: { collection: colecao } as never, linhaDoTempo, patches };
   }
 
-  const agendador = { enqueue: vi.fn(async () => undefined) };
   const correr = (
     db: never,
     id: string,
     before: Record<string, unknown>,
     after: Record<string, unknown>,
-  ) =>
-    recordProdutoModificationAndPropagate(
-      db,
-      id,
-      before,
-      after,
-      'evt-1',
-      EVENT_US,
-      null,
-      agendador,
-    );
+  ) => recordProdutoModificationAndPropagate(db, id, before, after, 'evt-1', EVENT_US, null);
 
   beforeEach(() => {
     avisos.reavaliar.mockReset();
-    agendador.enqueue.mockClear();
   });
 
   // A família de um: K holds the recipe the operator edits, M (the sole member,
@@ -826,7 +843,6 @@ describe('recordProdutoModificationAndPropagate — the Shopee kit recipe aviso,
       'evt-1',
       EVENT_US,
       null,
-      agendador,
     );
     expect(linhaDoTempo).toEqual([]);
     expect(avisos.reavaliar).not.toHaveBeenCalled();
