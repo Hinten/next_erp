@@ -67,6 +67,16 @@ import { criarLeitorDeBaseEmLote } from './leitorDeBase';
 import { montarItensDePreco, precificarItem, precosDaFamilia } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
 import { aoVivoDeTeste } from '../kits/testing/reservaDeTeste';
+import { lerValvulaPreco } from './valvulaPreco';
+
+/**
+ * The valve and the cap of a sender test written before the production
+ * switch-on: every listing WRITES (`on`, canary `*`) and there is no change
+ * cap — the behaviour these pins were written against. The valve's own pins
+ * live in `valvulaPreco.test.ts` and `enviarPreco.valvula.test.ts`.
+ */
+const VALVULA_AO_VIVO = lerValvulaPreco('on', '*');
+const SEM_LIMITES_DE_VARIACAO = { maxAltaPct: null, maxQuedaPct: null } as const;
 
 /* ---------------------------------- fixtures ------------------------------ */
 
@@ -204,7 +214,7 @@ class FakeDbComProjecao extends FakeDb {
     });
   }
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const mascara =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo
@@ -361,7 +371,19 @@ function rt6SemearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: RT6_REF_CONTA,
     category_id: RT6_CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: the kit's weight and box are COMPUTED from these measures (Verde = 2 × A
+  // ⇒ 0.8 kg, the family's heaviest), never read off K — with no component box the
+  // kit is refused `sem-dimensoes` before anything reaches Shopee.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: RT6_COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: RT6_REF_CONTA,
@@ -378,7 +400,16 @@ function rt6SemearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: RT6_REF_CONTA,
     category_id: RT6_CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /**
@@ -882,6 +913,8 @@ describe('RT6 (metade do PR 8) — depois do converter, o anúncio comum SUBSTIT
           nowMs: AGORA + 60_000,
           baixarPreco: false,
           lerBase,
+          valvula: VALVULA_AO_VIVO,
+          limites: SEM_LIMITES_DE_VARIACAO,
         }),
       );
     }

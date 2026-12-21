@@ -149,6 +149,9 @@ Load graph → upload pictures (cached per integração on the `Arquivo`, so a r
 never re-uploads) → build payload → create/update → write back the link doc.
 Validation problems throw **before any provider call**; a provider rejection is
 parsed into the **form control that can fix it** (`core/publishFalhas.ts`).
+`WEIGHT`/`SELLER_PACKAGE_*` and the fiscal weights come from
+`planejarDimensoesPublicacao` over `dimensoesEfetivas` — a kit's stored values
+are ignored, and an uncomputable kit is refused before any picture upload (#2358).
 
 ⚠️ The family rules here are ML's User Products migration, not a general model — but
 two properties do generalize: **a family's status is a FOLD of its members** (close

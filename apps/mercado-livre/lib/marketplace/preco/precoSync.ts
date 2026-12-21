@@ -58,6 +58,13 @@
  * WITHOUT consuming the draft, a `fatal` stamps the job `failed`, and
  * `pulado`/`falha` feed the capped detail lists behind uncapped counters.
  *
+ * ---- The price valve (`precoValvula.ts`, 2026-12-18): the start route
+ * refuses while `MERCADO_LIVRE_MODO_PRECO` is not `dry-run`/`on` on App Hosting,
+ * and every dispatch re-reads the FUNCTIONS copy — `off` fails the job, and
+ * `dry-run` makes every would-be write a `SIMULADO` skip row carrying both
+ * prices, so a dry run's report (and CSV) is the census of what a live run
+ * would change. The job doc does not record the mode; the rows do.
+ *
  * ---- ⚠️ Every terminal `status` write goes through `finalizePriceSyncJob`
  * (#1144), and nothing may reintroduce a bare `merge()` for that field. Six
  * writers reach it — the stale-orphan reclaim, `failJob`, the `completed` flip,
@@ -113,6 +120,7 @@ import {
   precoReconciliacaoHabilitada,
 } from './precoReconciliacao';
 import { type PriceSyncApi, enviarPrecoDraft } from './precoDraftSend';
+import { MODO_PRECO, MODO_PRECO_ENV, type ValvulaPreco, lerValvulaPreco } from './precoValvula';
 import { loadMercadoLivreContext } from '../core/mercadoLivre';
 import type { MlPriceSyncScheduler } from './mlPriceSyncTasks';
 
@@ -291,6 +299,8 @@ export interface PriceSyncRunDeps {
   fetchReconPage?: FetchPrecoReconPage;
   /** Injectable clock (tests) — one call per dispatch, reused for every persisted timestamp. */
   now?: () => number;
+  /** Injectable price valve (tests); defaults to the env read, `lerValvulaPreco`. */
+  valvula?: () => ValvulaPreco;
 }
 
 function asStringOrNull(v: unknown): string | null {
@@ -956,6 +966,17 @@ export async function processPriceSyncJob(
       return failJob('integração sem tabela de preços normal');
     }
 
+    // The price valve (`precoValvula.ts`), read ONCE per dispatch so a batch
+    // never mixes two modes. `off` here means the functions env was closed
+    // after the job started (the start route refuses an `off` backend): the
+    // job ends, loudly, rather than draining its fila into skip rows.
+    const valvula = (deps.valvula ?? lerValvulaPreco)();
+    if (valvula.modo === MODO_PRECO.off) {
+      return failJob(
+        `envio de preços do Mercado Livre desligado nas functions (${MODO_PRECO_ENV})`,
+      );
+    }
+
     // (a) PLAN one produto page ONLY when there's nothing left to drain and
     // the plan cursor isn't exhausted — the massImport resume model, with the
     // explicit `planejamentoConcluido` flag standing in for `scrollId == null`
@@ -1029,6 +1050,8 @@ export async function processPriceSyncJob(
       const outcome = await enviarPrecoDraft(db, draft, ctx.api, {
         nowMs,
         baixarPreco: job.baixarPreco,
+        valvula,
+        origem: { superficie: 'job', jobId: payload.jobId },
       });
 
       // A dead credential fails every remaining item identically — reconnecting

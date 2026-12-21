@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useState } from 'react';
 import { ActionIcon, Fieldset, Group, Stack, Text, TextInput } from '@mantine/core';
 import { IconArrowBackUp, IconTrash } from '@tabler/icons-react';
@@ -75,6 +76,7 @@ export function FormulasPorCategoriaEditor({
   disabled,
   errorTree,
 }: FormulasPorCategoriaEditorProps) {
+  const { canRemove, isDraft, mayRemove, newRow } = useEditorDeletion();
   const record = toRecord(value);
   const entries = Object.entries(record);
   // Local so the "add" picker resets to empty after each pick (it never holds
@@ -89,6 +91,7 @@ export function FormulasPorCategoriaEditor({
   const form = useFormContext();
 
   const patchEntry = (key: string, patch: Partial<CategoriaEntry>) => {
+    if (patch[DELETE_MARK] && !mayRemove(record[key])) return;
     onChange({ ...record, [key]: { ...record[key], ...patch } });
   };
 
@@ -128,7 +131,7 @@ export function FormulasPorCategoriaEditor({
     // stale closure. The live RHF value is the freshest source.
     const live = form?.getValues('formulasPorCategoria');
     const base = live !== undefined ? toRecord(live) : record;
-    onChange({ ...base, [id]: { name, formulasCalculoPreco } });
+    onChange({ ...base, [id]: newRow({ name, formulasCalculoPreco }) });
   };
 
   const perEntryError = (key: string): unknown => {
@@ -179,7 +182,7 @@ export function FormulasPorCategoriaEditor({
                         <IconArrowBackUp size={16} />
                       </ActionIcon>
                     </Group>
-                  ) : (
+                  ) : canRemove(entry) ? (
                     <ActionIcon
                       type="button"
                       variant="subtle"
@@ -191,7 +194,7 @@ export function FormulasPorCategoriaEditor({
                     >
                       <IconTrash size={16} />
                     </ActionIcon>
-                  )}
+                  ) : null}
                 </Group>
                 <TextInput
                   label="Nome da categoria"
@@ -201,6 +204,7 @@ export function FormulasPorCategoriaEditor({
                   disabled={disabled || marked}
                 />
                 <FormulaListEditor
+                  parentIsDraft={isDraft(entry)}
                   value={entry.formulasCalculoPreco}
                   onChange={(formulas) => patchEntry(key, { formulasCalculoPreco: formulas })}
                   disabled={disabled || marked}

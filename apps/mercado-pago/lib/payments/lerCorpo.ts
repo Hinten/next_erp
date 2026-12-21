@@ -11,10 +11,9 @@
  * built from `issue.path` alone (plus the KEY names of an `unrecognized_keys`
  * issue, which are the caller's own field names, not data).
  *
- * ⚠️ ROUTE-ONLY: this imports `next/server`. Nothing the functions codebase
- * bundles (`lib/payments/notificacao.ts` and its imports) may import this file.
+ * Framework-free: it answers a web-standard `Response`, so the route handlers in
+ * `lib/http/` serve both the App Hosting adapters and the functions codebase.
  */
-import { NextResponse } from 'next/server';
 import type { z } from 'zod';
 import { CODIGO_ERRO_LINK } from '@delfrance/schemas';
 
@@ -40,14 +39,11 @@ export function caminhosDoErro(erro: z.ZodError): string[] {
   return [...caminhos].slice(0, MAX_CAMINHOS);
 }
 
-function corpoInvalido(mensagem: string): NextResponse {
-  return NextResponse.json(
-    { error: mensagem, code: CODIGO_ERRO_LINK.corpoInvalido },
-    { status: 400 },
-  );
+function corpoInvalido(mensagem: string): Response {
+  return Response.json({ error: mensagem, code: CODIGO_ERRO_LINK.corpoInvalido }, { status: 400 });
 }
 
-export type CorpoLido<T> = { ok: true; data: T } | { ok: false; response: NextResponse };
+export type CorpoLido<T> = { ok: true; data: T } | { ok: false; response: Response };
 
 export async function lerCorpo<T>(req: Request, schema: z.ZodType<T>): Promise<CorpoLido<T>> {
   let bruto: unknown;

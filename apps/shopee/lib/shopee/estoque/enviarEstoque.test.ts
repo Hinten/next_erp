@@ -29,12 +29,17 @@ import { chaveEstoqueAcimaDoDisponivel } from './avisoEstoque';
 import {
   MAX_MODELOS_POR_TASK,
   PAUSE_REENQUEUE_JITTER_MAX_S,
+  STOCK_SEND_MAX_ATTEMPTS,
   pausaFeriasH,
   pausaLojaH,
   promocaoRetryMin,
   ratePauseMin,
 } from './constantesEstoque';
-import { MOTIVO_ESTOQUE_SHOPEE, RESULTADO_MODELO } from './errosEstoque';
+import {
+  MOTIVO_ESTOQUE_SHOPEE,
+  RESULTADO_MODELO,
+  ShopeeEstoqueNadaAceitoError,
+} from './errosEstoque';
 // ⚠️ O portão REAL, para aferir sobre o documento MESCLADO o que o conjunto de
 // chaves de um patch nunca pode mostrar (teste 26b).
 import { podeEnviarEstoqueShopee } from './podeEnviarEstoque';
@@ -1080,6 +1085,121 @@ describe('a escada de erros — a ordem das classes', () => {
 });
 
 /* -------------------------------------------------------------------------- */
+/*  (7b) um 200 que NÃO ACEITOU NADA por falha transitória da Shopee           */
+/* -------------------------------------------------------------------------- */
+
+describe('um 200 sem nenhum modelo aceito, todos por falha transitória da Shopee', () => {
+  // O texto VERBATIM de produção BR (2026-12-19 05:10Z, o burst do diário).
+  const LIMITADOR =
+    'Failed to update product : failed to wait for rate limiter: rate: Wait(n=1) would exceed context deadline';
+  const ULTIMA = STOCK_SEND_MAX_ATTEMPTS - 1;
+
+  it('44 — tentativa 0: SOBE para a fila re-tentar, sem escrever nada', async () => {
+    const c = cenario({
+      updateStock: [
+        envelope({
+          falhas: [
+            [MODELO_A, LIMITADOR],
+            [MODELO_B, LIMITADOR],
+          ],
+        }),
+      ],
+    });
+
+    await expect(correr(c)).rejects.toBeInstanceOf(ShopeeEstoqueNadaAceitoError);
+    // Um retry que der certo não pode encontrar uma recusa gravada atrás dele.
+    expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
+    expect(patchesEm(c.db, CAMINHO_VAR_A)).toEqual([]);
+    expect(patchesEm(c.db, CAMINHO_VAR_B)).toEqual([]);
+    expect(c.client.updateStock).toHaveBeenCalledTimes(1);
+  });
+
+  it('45 — o anúncio SEM modelo (model_id ausente na recusa) também sobe', async () => {
+    const c = cenario({ updateStock: [envelopeRecusaSemModelId(LIMITADOR)] });
+    await expect(correr(c, tarefaSemModelo())).rejects.toBeInstanceOf(ShopeeEstoqueNadaAceitoError);
+    expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
+  });
+
+  it('46 — ⚠️ NEAR-MISS: na ÚLTIMA tentativa grava o parcial como antes, sem lançar', async () => {
+    const c = cenario(
+      {
+        updateStock: [
+          envelope({
+            falhas: [
+              [MODELO_A, LIMITADOR],
+              [MODELO_B, LIMITADOR],
+            ],
+          }),
+        ],
+      },
+      { retryCount: ULTIMA },
+    );
+
+    const r = await correr(c);
+
+    expect(r.outcome).toBe(OUTCOME_ENVIO_ESTOQUE.enviadoParcial);
+    expect(r.codigo).toBe(LIMITADOR);
+    expect(unicoPatch(c.db, CAMINHO_VAR_A).estoqueRecusaCodigo).toBe(LIMITADOR);
+    expect(unicoPatch(c.db, CAMINHO_LINK).estoqueRecusaMotivo).toBe(
+      MOTIVO_ESTOQUE_SHOPEE.envioParcial,
+    );
+  });
+
+  it('47 — ⚠️ NEAR-MISS: UM modelo aceito ⇒ parcial gravado na tentativa 0 (re-enviar republicaria)', async () => {
+    const c = cenario({
+      updateStock: [envelope({ sucesso: [MODELO_A], falhas: [[MODELO_B, LIMITADOR]] })],
+    });
+
+    const r = await correr(c);
+
+    expect(r.outcome).toBe(OUTCOME_ENVIO_ESTOQUE.enviadoParcial);
+    expect(unicoPatch(c.db, CAMINHO_VAR_B).estoqueRecusaCodigo).toBe(LIMITADOR);
+  });
+
+  it('48 — ⚠️ NEAR-MISS: UMA razão não transitória entre elas ⇒ parcial gravado na tentativa 0', async () => {
+    const c = cenario({
+      updateStock: [
+        envelope({
+          falhas: [
+            [MODELO_A, LIMITADOR],
+            [MODELO_B, 'model ID not exist in sku'],
+          ],
+        }),
+      ],
+    });
+
+    const r = await correr(c);
+
+    expect(r.outcome).toBe(OUTCOME_ENVIO_ESTOQUE.enviadoParcial);
+    expect(r.codigo).toBe(LIMITADOR);
+    expect(unicoPatch(c.db, CAMINHO_VAR_B).estoqueRecusaCodigo).toBe('model ID not exist in sku');
+  });
+
+  it('49 — ⚠️ NEAR-MISS: todos recusados por razão DESCONHECIDA ⇒ parcial, nunca re-tentado', async () => {
+    const c = cenario({
+      updateStock: [
+        envelope({
+          falhas: [
+            [MODELO_A, 'primeira razao'],
+            [MODELO_B, 'segunda razao'],
+          ],
+        }),
+      ],
+    });
+
+    const r = await correr(c);
+
+    expect(r.outcome).toBe(OUTCOME_ENVIO_ESTOQUE.enviadoParcial);
+  });
+
+  it('50 — o mesmo texto como ERRO de envelope é o braço J: sobe sem escrever', async () => {
+    const c = cenario({ updateStock: [apiError('product.error_busi', LIMITADOR)] });
+    await expect(correr(c)).rejects.toBeInstanceOf(ShopeeApiError);
+    expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
 /*  (8) a tabela dos braços, PERCORRIDA NA ORDEM                               */
 /* -------------------------------------------------------------------------- */
 
@@ -1364,6 +1484,26 @@ describe('a tabela dos braços, na ordem declarada', () => {
     });
     await expect(correr(c)).rejects.toBeInstanceOf(ShopeeApiError);
     expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
+  });
+
+  it('41b — J · `product.error_internal` (BR, 2026-12-21) SOBE para a fila, sem escrever nada', async () => {
+    // Shopee's own internal error at the 05:10Z burst: recorded as arm K it was
+    // never retried and the listing stayed stale until its next stock move.
+    const c = cenario({
+      updateStock: [apiError('product.error_internal', 'internal error')],
+    });
+    await expect(correr(c)).rejects.toBeInstanceOf(ShopeeApiError);
+    expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
+  });
+
+  it('41c — ⚠️ QUASE-IGUAL: um código que só COMEÇA com `error_internal` continua K — gravado, sem retry', async () => {
+    const c = cenario({
+      updateStock: [apiError('product.error_internal_quota', 'internal quota')],
+    });
+    const r = await correr(c);
+    expect(r.outcome).toBe('erro-registrado');
+    expect(r.motivo).toBe(MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida);
+    expect(c.client.updateStock).toHaveBeenCalledTimes(1);
   });
 
   it('42 — J · `kind: transient` sozinho basta, quando nenhum braço acima casou', async () => {

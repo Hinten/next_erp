@@ -27,6 +27,9 @@
  *  - 400 `ML_SELECAO_INVALIDA` / `ML_SELECAO_EXCEDE_LIMITE` — bad or oversize
  *    selection. Oversize is REJECTED, never truncated (see precoManual.ts).
  *  - 400 `ML_CONTA_SEM_TABELA_NORMAL` — the conta has no price source.
+ *  - 503 `ML_PRECO_DESLIGADO` — the price valve `MERCADO_LIVRE_MODO_PRECO` is
+ *    not `dry-run`/`on` on THIS backend (`precoValvula.ts`). Checked right after
+ *    auth, before any read. In `dry-run` the run answers 200 with `SIMULADO` rows.
  *  - ML/context errors map through `mercadoLivreErrorResponse`.
  */
 import { NextResponse } from 'next/server';
@@ -41,6 +44,8 @@ import {
   enviarPrecoManual,
 } from '@/lib/marketplace/preco/precoManual';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
+import { mensagemDe } from '@/lib/marketplace/preco/precoMotivos';
+import { MODO_PRECO, modoPreco } from '@/lib/marketplace/preco/precoValvula';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -48,6 +53,14 @@ export const runtime = 'nodejs';
 export async function POST(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.integracao.write);
   if ('error' in auth) return auth.error;
+
+  // The price valve, before any read (`precoValvula.ts`).
+  if (modoPreco() === MODO_PRECO.off) {
+    return NextResponse.json(
+      { error: mensagemDe('PRECO_DESLIGADO'), code: 'ML_PRECO_DESLIGADO' },
+      { status: 503 },
+    );
+  }
 
   let parsed: unknown;
   try {

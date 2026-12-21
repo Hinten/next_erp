@@ -29,6 +29,7 @@ export type Tool = {
   description: string;
   schema: z.ZodObject;
   permissions: bigint;
-  kind: 'read' | 'proposal' | 'context' | 'upload';
+  /** `withdraw` is the agent's own retirar_proposta: a write, but never a proposal. */
+  kind: 'read' | 'proposal' | 'context' | 'upload' | 'withdraw';
   run: (ctx: ToolContext, input: Record<string, unknown>) => Promise<ToolResult>;
 };

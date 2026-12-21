@@ -7,10 +7,12 @@
  * Mercado Pago accepted it. Marking first would show a "cancelled" link that is
  * still payable; a failed PUT leaves the doc `aberto`, which is the truth.
  *
- * ⚠️ Cancelling does NOT revert the pedido's estado: the link creation flipped
+ * ⚠️ Cancelling does NOT revert the pedido's estado itself: the link creation flipped
  * `iniciado → aguardandoConfirmacaoDePagamento` (reserving stock and locking the
- * items), and whether cancelling the LAST open link should undo that is an open
- * owner decision — until it is made, the operator moves the pedido by hand.
+ * items). The expired-link check (owner decision, 2026-12-17) releases it to
+ * `pagamentoNaoRealizado` once NO link can be paid any more — a cancelled link
+ * counts as lapsed there — at the latest by the daily sweep
+ * (`expiracao.ts`, `sweepLinksExpirados.ts`).
  *
  * ⚠️ Best effort by nature. Mercado Pago documents no "cancel"; expiring the
  * preference stops a NEW checkout, but a checkout already open or a Pix code

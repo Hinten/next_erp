@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
@@ -298,6 +298,65 @@ describe('conferirAuditoriaDevolucao', () => {
   });
 });
 
+describe('a mismatched request never writes (let alone closes) the stored audit', () => {
+  async function auditoriaPendente() {
+    const made = makeDb(seedValido());
+    await conferirAuditoriaDevolucao(
+      made.db,
+      PEDIDO,
+      CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+      () => Promise.resolve(resultado('pendente')),
+      deps(AGORA),
+    );
+    return made;
+  }
+  const bloco = (store: Record<string, { data: Doc }>) =>
+    store[INCIDENTE]?.data[CHAVE_AUDITORIA_DEVOLUCAO] as { status: string; canal: string };
+
+  it('another conta (pedido-nao-importado) leaves the audit pendente', async () => {
+    const { db, store } = await auditoriaPendente();
+    const ler = vi.fn(() => Promise.resolve(resultado('cobradas')));
+    const out = await conferirAuditoriaDevolucao(
+      db,
+      { ...PEDIDO, integracaoId: 'outra' },
+      CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+      ler,
+      deps(AGORA + 5),
+    );
+    expect(out.gravado).toBe(false);
+    expect(out.motivoAlvoInvalido).toBe('pedido-nao-importado');
+    expect(ler).not.toHaveBeenCalled();
+    expect(bloco(store).status).toBe('pendente');
+  });
+
+  it("the wrong channel's route leaves the audit pendente and its canal intact", async () => {
+    const { db, store } = await auditoriaPendente();
+    const out = await conferirAuditoriaDevolucao(
+      db,
+      PEDIDO,
+      CANAL_AUDITORIA_DEVOLUCAO.shopee,
+      () => Promise.resolve(resultado('cobradas')),
+      deps(AGORA + 5),
+    );
+    expect(out.gravado).toBe(false);
+    expect(bloco(store)).toMatchObject({ status: 'pendente', canal: 'mercadoLivre' });
+  });
+
+  it('NEAR MISS: the matching request with the switch off still closes it', async () => {
+    const { db, store } = await auditoriaPendente();
+    (store['operacao/opDev']!.data as Doc).auditarDevolucaoMarketplace = false;
+    const out = await conferirAuditoriaDevolucao(
+      db,
+      PEDIDO,
+      CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+      () => Promise.resolve(resultado('pendente')),
+      deps(AGORA + 5),
+    );
+    expect(out.gravado).toBe(true);
+    expect(bloco(store).status).toBe('indisponivel');
+  });
+});
+
 describe('gravarConferenciaAuditoria — the watermark (rule 7, tier 2)', () => {
   const args = (conferidoEmUs: number, r: ResultadoConferenciaAuditoria) => ({
     canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
@@ -341,7 +400,7 @@ describe('gravarConferenciaAuditoria — the watermark (rule 7, tier 2)', () => 
 });
 
 describe('registrarCienteAuditoria', () => {
-  it('stamps cienteEm once, resolves the aviso, and a later impact does not re-raise it', async () => {
+  it('stamps cienteEm once, resolves the aviso, and the SAME impact does not re-raise it', async () => {
     const { db, store } = makeDb(seedValido());
     await conferirAuditoriaDevolucao(
       db,
@@ -365,6 +424,29 @@ describe('registrarCienteAuditoria', () => {
       deps(AGORA + 3),
     );
     expect(store[AVISO]?.data.resolvidoEm).not.toBeNull();
+  });
+
+  it('a NEW impact after Ciente re-raises the aviso (afetada acknowledged, then a fee charged)', async () => {
+    const { db, store } = makeDb(seedValido());
+    await conferirAuditoriaDevolucao(
+      db,
+      PEDIDO,
+      CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+      () => Promise.resolve(resultado('pendente', 'afetada')),
+      deps(AGORA),
+    );
+    await registrarCienteAuditoria(db, PEDIDO, { agoraUs: AGORA + 1 });
+    expect(store[AVISO]?.data.resolvidoEm).not.toBeNull();
+
+    await conferirAuditoriaDevolucao(
+      db,
+      PEDIDO,
+      CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+      () => Promise.resolve(resultado('cobradas', 'afetada')),
+      deps(AGORA + 3),
+    );
+    expect(store[AVISO]?.data.resolvidoEm).toBeNull();
+    expect(store[AVISO]?.data.params).toMatchObject({ tarifas: 'cobradas', totalCentavos: 2390 });
   });
 
   it('answers null for another conta or a missing audit', async () => {

@@ -61,6 +61,75 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await expectRowVisible(page, fixtures.comClienteCanalA);
   }
 
+  test('Vendedor filters both directions and survives reload', async ({ page }) => {
+    const seller = db().collection('usuarios').doc(`${prefix}-seller`);
+    const formerAdmin = db().collection('usuarios').doc(`${prefix}-former-admin`);
+    const pedidos = db().collection('pedidos');
+    const a = pedidos.doc(fixtures.comClienteCanalA);
+    const b = pedidos.doc(fixtures.comClienteCanalB);
+    const entrada = pedidos.doc(fixtures.entradaComCliente);
+    const extra = Array.from({ length: 49 }, (_, i) => pedidos.doc(prefix + '-page-' + i));
+    test.setTimeout(150000);
+    try {
+      const batch = db().batch();
+      const base = (await a.get()).data()!;
+      for (const [i, ref] of extra.entries())
+        batch.create(ref, {
+          ...base,
+          numero: ref.id,
+          timestamp: base.timestamp - i - 1000,
+          vendedorPedidoOuterRef: 'documents/' + seller.path,
+        });
+      batch.create(seller, { nome: seller.id, jaFoiColaborador: true, ativo: false });
+      batch.create(formerAdmin, {
+        nome: formerAdmin.id,
+        colaborador: false,
+        jaFoiColaborador: false,
+        isSuperUser: false,
+        jaFoiSuperUser: true,
+      });
+      batch.update(a, { vendedorPedidoOuterRef: `documents/${seller.path}` });
+      batch.update(b, { vendedorPedidoOuterRef: seller.path });
+      batch.update(entrada, { vendedorPedidoOuterRef: formerAdmin.path });
+      await batch.commit();
+      for (const path of ['/pedidos', '/pedidos/entradas']) {
+        const sellerId = path === '/pedidos' ? seller.id : formerAdmin.id;
+        await page.goto(path);
+        await applyTextFilter(page, 'Número', prefix);
+        await page.getByRole('button', { name: 'Vendedor', exact: true }).click();
+        await page.getByPlaceholder('Buscar vendedor...').fill(sellerId);
+        await page.getByRole('option', { name: sellerId }).click({ timeout: 20000 });
+        const chip = activeFilterChip(page, `Vendedor: ${sellerId}`);
+        await expect(chip).toBeVisible();
+        await expect(page).toHaveURL(/vendedor=/);
+        await page.reload();
+        await expect(chip).toBeVisible({ timeout: 15000 });
+        if (path === '/pedidos') {
+          const rows = page.getByRole('row', { name: new RegExp(prefix) });
+          await expect(rows).toHaveCount(50, { timeout: 15000 });
+          await page.getByRole('button', { name: 'Carregar mais' }).click();
+          await expect(rows).toHaveCount(51, { timeout: 15000 });
+          await expectRowVisible(page, a.id);
+          await expectRowVisible(page, b.id);
+          await expectRowHidden(page, fixtures.anonimoCanalA);
+          await expectRowHidden(page, entrada.id);
+        } else {
+          await expectRowVisible(page, entrada.id);
+          await expectRowHidden(page, a.id);
+        }
+        await page.getByRole('button', { name: 'Limpar filtros', exact: true }).click();
+        await expect(chip).toHaveCount(0);
+      }
+    } finally {
+      const cleanup = db().batch();
+      for (const ref of [a, b, entrada]) cleanup.update(ref, { vendedorPedidoOuterRef: null });
+      cleanup.delete(seller);
+      cleanup.delete(formerAdmin);
+      for (const ref of extra) cleanup.delete(ref);
+      await cleanup.commit();
+    }
+  });
+
   for (const numero of ['2000018144679512', 'NUL-000002', '52345']) {
     test(`smart search follows order ${numero} across updates and reloads`, async ({ page }) => {
       const ref = db().collection('pedidos').doc(fixtures.comClienteCanalA);

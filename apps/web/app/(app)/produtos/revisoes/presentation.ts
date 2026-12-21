@@ -10,14 +10,17 @@ export const status = {
   sending: { label: 'Envio pendente', color: 'orange' },
   validation: { label: 'Revisar validação', color: 'orange' },
   unconfirmed: { label: 'Envio incerto', color: 'red' },
+  withdrawn: { label: 'Retirada pelo agente', color: 'gray' },
 } satisfies Record<Proposal['status'], { label: string; color: string }>;
 
 const names: Record<string, string> = {
   propor_produto: 'Novo produto',
   propor_alteracao_produto: 'Editar produto',
   propor_variacoes: 'Variações',
+  propor_alteracao_variacoes: 'Editar variações',
   propor_kit: 'Composição do kit',
   propor_anuncio: 'Anúncio do Mercado Livre',
+  preparar_migracao_uptin: 'Migração para User Products (UPtin)',
   propor_precos: 'Aumento de preços',
   propor_tabela_medidas: 'Nova guia de tamanhos',
   propor_alteracao_tabela: 'Editar guia de tamanhos',
@@ -25,6 +28,7 @@ const names: Record<string, string> = {
   propor_vinculo_tabela: 'Vincular tabela de medidas',
   enviar_foto: 'Adicionar foto',
   organizar_fotos: 'Organizar fotos',
+  organizar_midia: 'Vídeos e anexos',
 };
 export function label(tool: string) {
   return Object.hasOwn(names, tool) ? names[tool]! : tool.replaceAll('_', ' ');
@@ -34,6 +38,12 @@ export function object(value: unknown): value is Record<string, unknown> {
 }
 export function summary(p: Proposal): string {
   const after = object(p.preview.depois) ? p.preview.depois : {};
+  if (
+    p.tool === 'preparar_migracao_uptin' &&
+    object(p.preview.uptin) &&
+    typeof p.preview.uptin.itemId === 'string'
+  )
+    return 'Anúncio ' + p.preview.uptin.itemId;
   for (const v of [
     p.preview.nomeLista,
     p.preview.nome,

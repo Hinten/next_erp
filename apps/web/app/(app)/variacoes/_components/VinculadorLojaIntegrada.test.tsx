@@ -138,7 +138,7 @@ function Host({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
     <QueryClientProvider client={qc}>
-      <MantineTestProvider>{children}</MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion>{children}</MantineTestProvider>
     </QueryClientProvider>
   );
 }
@@ -385,7 +385,7 @@ describe('Loja Integrada tab — the store is readable', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const arvore = (aba: string) => (
       <QueryClientProvider client={qc}>
-        <MantineTestProvider>
+        <MantineTestProvider allowSavedDeletion>
           <SectionTabs
             sections={['Dados gerais', 'Loja Integrada']}
             contents={{ 'Dados gerais': null, 'Loja Integrada': <Harness inicial={[GUARDADO]} /> }}

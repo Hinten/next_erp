@@ -150,7 +150,18 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: K's parcel is COMPUTED from these measures (Verde = 2 × A ⇒ 0.8 kg, the
+  // family's heaviest), never read off K — whose stored copy below is stale on purpose.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: REF_CONTA,
@@ -167,7 +178,16 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /** K, a 2-child FAMILY on ONE axis (`Cor`): Azul = A + B, Verde = 2 × A. */

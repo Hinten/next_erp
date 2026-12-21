@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import {
   ActionIcon,
   Box,
@@ -85,9 +86,11 @@ export function HorarioCorteEditor({
   error,
   errorTree,
 }: FieldRenderProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const rows = toRows(value);
 
   const patchRow = (index: number, patch: Partial<HorarioRow>) => {
+    if (patch[DELETE_MARK] && !mayRemove(rows[index])) return;
     onChange(rows.map((r, i) => (i === index ? { ...camposDe(r), ...patch } : r)));
   };
 
@@ -175,7 +178,7 @@ export function HorarioCorteEditor({
                         <IconArrowBackUp size={16} />
                       </ActionIcon>
                     </Group>
-                  ) : (
+                  ) : canRemove(stored) ? (
                     <ActionIcon
                       type="button"
                       variant="subtle"
@@ -186,7 +189,7 @@ export function HorarioCorteEditor({
                     >
                       <IconTrash size={16} />
                     </ActionIcon>
-                  )}
+                  ) : null}
                 </Box>
               </Group>
               {erroDaLinha && (
@@ -209,7 +212,7 @@ export function HorarioCorteEditor({
             type="button"
             variant="light"
             size="xs"
-            onClick={() => onChange([...rows, { ...EMPTY_ROW }])}
+            onClick={() => onChange([...rows, newRow(EMPTY_ROW)])}
             disabled={disabled}
           >
             Adicionar horário

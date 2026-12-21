@@ -180,6 +180,17 @@ export async function gravarConferenciaAuditoria(
     const armazenado = comoRegistro(snap.data())?.[CHAVE_AUDITORIA_DEVOLUCAO];
     const anteriorLido = snap.exists ? lerAuditoriaDevolucao(armazenado) : null;
 
+    // The doc id depends on the entrada alone, so every channel backend and every
+    // conta address the SAME incidente. A request whose canal or conta is not the
+    // stored audit's is not this audit's check — a stale web call, or the wrong
+    // channel's route — and must never write it (least of all close it).
+    // Re-derived from this `tx.get`, never from a read outside the transaction.
+    if (
+      anteriorLido !== null &&
+      (anteriorLido.canal !== args.canal || anteriorLido.integracaoId !== args.integracaoId)
+    ) {
+      return { gravado: false, auditoria: anteriorLido, anterior: anteriorLido };
+    }
     if (snap.exists && !conferenciaEhMaisNova(armazenado, args.conferidoEmUs)) {
       return { gravado: false, auditoria: anteriorLido, anterior: anteriorLido };
     }
@@ -217,6 +228,19 @@ export async function gravarConferenciaAuditoria(
   });
 }
 
+/**
+ * Do two checks show the operator the same impact? Both verdicts and the fee
+ * total — a new charge on an already-`cobradas` audit moves the total, so it is
+ * a new impact.
+ */
+function mesmoImpacto(a: AuditoriaDevolucao, b: AuditoriaDevolucao): boolean {
+  return (
+    a.tarifas.veredito === b.tarifas.veredito &&
+    a.reputacao.veredito === b.reputacao.veredito &&
+    a.tarifas.totalCentavos === b.tarifas.totalCentavos
+  );
+}
+
 /** The aviso key of one devolução's audit. */
 function chaveAvisoAuditoria(integracaoId: string, entradaId: string) {
   return { tipo: TIPO_AVISO.devolucaoComImpacto, conta: integracaoId, entidade: entradaId };
@@ -229,6 +253,9 @@ function chaveAvisoAuditoria(integracaoId: string, entradaId: string) {
  * here still order by the check that produced them.
  *
  * - impact and not yet acknowledged ⇒ raise;
+ * - impact already acknowledged (`cienteEm`) ⇒ raise again only when the impact
+ *   CHANGED since the previous check ({@link mesmoImpacto}): "Ciente" covers what
+ *   the operator saw, never a charge or a reputation hit that arrives later;
  * - otherwise, only on a TRANSITION from impact ⇒ resolve (`sem-impacto`). A clean
  *   audit that never had an impact writes no aviso at all.
  */
@@ -265,7 +292,9 @@ export async function sincronizarAvisoAuditoria(
   };
 
   if (auditoriaTemImpacto(auditoria)) {
-    if (auditoria.cienteEm !== null) return;
+    if (auditoria.cienteEm !== null && anterior !== null && mesmoImpacto(auditoria, anterior)) {
+      return;
+    }
     await escreverAviso(db, plano, deps);
     return;
   }
@@ -320,7 +349,9 @@ export interface ConferenciaAuditoria {
  * An invalid target never reaches the provider. If its audit incidente already
  * exists (the operação switch was turned off, the link was removed), the audit is
  * closed as `indisponivel` so the sweep stops picking it up; otherwise nothing is
- * written.
+ * written. A request whose canal or conta is not the stored audit's writes
+ * nothing at all (see {@link gravarConferenciaAuditoria}), so a mismatched call
+ * can never close someone else's audit.
  */
 export async function conferirAuditoriaDevolucao(
   db: Firestore,

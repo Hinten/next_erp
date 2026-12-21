@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Anchor, Group, Stack, Title } from '@mantine/core';
@@ -21,10 +22,11 @@ export default function ContaAmazonPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(integracaoCollection.docRef(db, {}, id));
     router.replace('/canais/amazon');
   }

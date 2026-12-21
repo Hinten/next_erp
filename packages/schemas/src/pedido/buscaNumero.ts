@@ -75,6 +75,10 @@ export function buscaNumeroPedido(input: string): BuscaNumeroPedido {
 const ENVIO_ML = /^4[0-9]{10}$/;
 const CORREIOS = /^[a-z]{2}[0-9]{9}BR$/i;
 
+export function rastreioCorreios(value: string): string | null {
+  return CORREIOS.test(value) ? value.toUpperCase() : null;
+}
+
 function envioML(value: string): QueryPredicate {
   return {
     and: [
@@ -123,8 +127,8 @@ export function buscaInteligentePedido(input: string) {
   if (ENVIO_ML.test(value)) {
     return { op: 'eq' as const, value, predicate: envioML(value), smartLabel: 'Envio ML' };
   }
-  if (CORREIOS.test(value)) {
-    const codigo = value.toUpperCase();
+  const codigo = rastreioCorreios(value);
+  if (codigo) {
     return {
       op: 'eq' as const,
       value: codigo,

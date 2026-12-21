@@ -14,7 +14,8 @@ The second adds the account-wide job (`atualizarPrecos.ts`, its scheduler and
 queue, its routes; the folder's sixteen modules in all) and sections 13–17: the
 job, push 22, the folder discipline, what is out of scope on purpose, and what
 is UNVERIFIED. Step 19 (#1527) added a seventeenth, the native-kit price
-transport, and §18.
+transport, and §18. The production switch-on (2026-12) added the price valve
+(`valvulaPreco.ts`), the change cap and the decision log, and §19.
 
 Everything here was **offline-verified**, and the wire was measured ONCE, by
 the probe of 2026-09-24: the SHIPPED `updatePrice` plus raw signed calls
@@ -24,7 +25,7 @@ reais or on production, and no staging rehearsal of the manual push or of the
 job has run yet. Every "measured" below means that probe, on an SGD shop; a
 fact that only a BR shop can settle says so where it appears.
 
-## 1. The seventeen modules, in six families
+## 1. The modules, in six families
 
 The families are the seam, not a filing convention.
 
@@ -32,8 +33,11 @@ The families are the seam, not a filing convention.
   probe-settled wire decisions, the ERP-side bounds, the job's queue name and
   ceilings, and four lazy `envInt` knobs — the manual push's two and the job's
   two; the folder's ONE `process.env` reader family, and NOT path-bound to the
-  deploy preflight, because no price queue rate is env-driven) and
-  `errosPreco.ts` (the 45-member `MotivoPrecoShopee` union with its TOTAL pt-BR
+  deploy preflight, because no price queue rate is env-driven — plus, since the
+  switch-on, `valvulaPreco()` and `limitesDeVariacaoPreco()`, §19),
+  `valvulaPreco.ts` (the PURE valve parser: mode, canary, `precoAoVivo`; it
+  reads no env) and
+  `errosPreco.ts` (the 47-member `MotivoPrecoShopee` union with its TOTAL pt-BR
   table rendered at READ time, `MOTIVOS_QUE_CARIMBAM`, the manual push's
   `ShopeeEnvioPrecoGuardError` with its three codes, and the job's two start
   refusals — `ShopeeEnvioPrecoEmAndamentoError`, 409, and
@@ -663,7 +667,8 @@ Without `baixarPreco`, a model whose target is BELOW its current price is
 preco-atual-ilegivel` — a decrease cannot be ruled out without a comparand.
 When nothing is left to send, the item's motivo is the dominant one:
 `preco-menor-bloqueado` over `preco-atual-ilegivel`. With `baixarPreco` both
-send.
+send. A send that survives this guard still meets the change cap (G6b, §19),
+which judges a DROP only here, with `baixarPreco` on.
 
 | surface                     | default                                               |
 | --------------------------- | ----------------------------------------------------- |
@@ -899,8 +904,9 @@ and `SHOPEE_PRICE_ITEMS_PER_DISPATCH` (10, [1, 10]), read only by the
 functions codebase. ⚠️ The second's ceiling IS the budget: ≈ 20 s per listing
 at worst makes ≈ 200 s of the queue's 300 s, so no accepted value can outrun
 the timeout, and raising the ceiling is a decision on a MEASURED per-item time
-(register 157), never an env change. No valve of its own — every job is an
-operator's start, and the queue already rides `SHOPEE_TASKS_DISABLED`; no
+(register 157), never an env change. No queue valve of its own — every job is
+an operator's start, and the queue already rides `SHOPEE_TASKS_DISABLED`; the
+PRICE valve (§19) is read by the start route AND by the drain; no
 pause knob — the burst fallback is the stock sync's `ratePauseMin()` (§11);
 and no deploy-shell knob — the queue's `rateLimits` are a literal 1/1, because
 the job document IS the checkpoint and two concurrent dispatches of one job
@@ -983,7 +989,7 @@ git grep -nE "toFixed\(|Math\.round\(" -- "$P" "$X" "$Y"
 Every line but the first must print NOTHING. ⚠️ `git grep` prints nothing for
 an UNTRACKED file either, so a new module is checked only after `git add -N`.
 
-Two backstops hold the vocabulary. `motivosProduzidos.test.ts` walks all 45
+Two backstops hold the vocabulary. `motivosProduzidos.test.ts` walks all 47
 motivos and fails on any without a producer outside `errosPreco.ts` — over
 this folder plus BOTH route folders, `enviar-precos` and `atualizar-precos`,
 with an EMPTY allow-list. `filaPreco.types.test.ts` pins the stored `fila`
@@ -994,8 +1000,9 @@ alone.
 ## 16. Out of scope, on purpose
 
 - **A schedule.** Price sync is manual-only, as on Mercado Livre (master plan
-  §7 q6, answered on 2026-09-24): every send is an operator's push or job, so
-  there is nothing unattended to put behind a valve.
+  §7 q6, answered on 2026-09-24): every send is an operator's push or job.
+  The valve of §19 is not a schedule's switch: it is the production
+  switch-on's dry run and canary, over those same operator-started sends.
 - **`wholesale` and the `tabelasAtacado` editor.** This step never sends
   `wholesale` — a wholesale listing's refusals are only classified (§6) — and
   the editor MOVED to whichever step first sends it (decision of 2026-09-24);
@@ -1178,3 +1185,69 @@ component_list: linhasDeReenvioDoKit(live) }` — the live option and the live
   PUBLISH's rule (`vinculos-ambiguos`), never this one's: a twin left unpriced
   would keep selling at a stale price. RT15's price half in
   `enviarPrecoKit.test.ts` pins both halves over the REAL creates.
+
+## 19. The production switch-on: the valve, the change cap, the decision log
+
+Added on 2026-12-18 to switch price sending on in production safely. Three
+pieces, all inside the SENDER (`enviarPrecoDoItem`), because that is the one
+function every surface reaches — the manual push, the job's drain and the
+CLI's `--live` — so no surface can go around them.
+
+**The valve.** `SHOPEE_MODO_PRECO` is `off` | `dry-run` | `on`, parsed by the
+pure `lerValvulaPreco` and read lazily by `constantesPreco.ts`'s
+`valvulaPreco()`. Only the EXACT string `on` writes; blank or unset is `off`,
+and any other spelling (`ON`, ` on`, `true`) is `off` with
+`modoReconhecido: false`. `SHOPEE_CANARIO_PRECO` scopes `on`: blank names no
+listing, `*` names all, and a list names `<integracaoId>:<item_id>` entries; a
+malformed entry is skipped (its POSITION recorded, never its text), so a typo
+narrows the canary and never widens it. `precoAoVivo` is true only for `on`
+AND a canary that names the listing; everything else SIMULATES.
+
+| mode      | routes                                     | job drain                                               | sender                                |
+| --------- | ------------------------------------------ | ------------------------------------------------------- | ------------------------------------- |
+| `off`     | 503 `SHOPEE_PRECO_DESLIGADO`, nothing read | `failed` + `job-interrompido`, before the conta verdict | simulates (never reached in practice) |
+| `dry-run` | run                                        | drains                                                  | simulates every listing               |
+| `on`      | run                                        | drains                                                  | writes the canary, simulates the rest |
+
+A SIMULATED listing runs G0–G8 exactly as a live one — the batched base read,
+`get_model_list`, the decision — and then stops before G9: no `update_price`,
+no `update_kit_item`, and NO write-back at all (`concluir` skips `gravar`, so
+`carimbado` is `false`; a refusal of ours is reported but never stamped on the
+link). A row the live sender would have sent reads `pulado simulacao` with
+both prices, which is what the manual envelope (`preco` is set on `simulacao`
+rows, beside `enviado`) and the job's report shards carry. The CLI rehearsal
+does not need the valve: it never calls the sender.
+
+⚠️ The valve has TWO homes and they must agree: App Hosting (the manual route
+and the job's START) and `functions/.env.deploy` + the CI secret
+`FUNCTIONS_ENV_SHOPEE` (the job's DRAIN). A job started under `dry-run` and
+drained under `off` fails at its first drain dispatch; the reverse sends.
+
+**The change cap (G6b).** `SHOPEE_PRECO_MAX_ALTA_PCT` /
+`SHOPEE_PRECO_MAX_QUEDA_PCT` (default 50 each; an explicit `0` turns that side
+off; blank, non-integer or negative read as the default, so a typo never
+removes the guard). After G6 and before the ratio, any model the decision
+WOULD send whose target is more than the cap above or below its CURRENT
+Shopee price (`original_price`) refuses the whole item, `falha` /
+`variacao-suspeita` with `erp:variacao-suspeita`, the way G7 does: a family
+with one wrong row is a family whose prices nobody vouches for. The compare is
+in integer centavos and strict (exactly +50 % passes). An unreadable current
+price is not judged (nothing to compare; it reaches G6b only with
+`baixarPreco`). `variacao-suspeita` is NOT in `MOTIVOS_QUE_CARIMBAM`: the
+operator fixes the tabela, and the next run decides afresh.
+
+**The decision log.** One line per listing, written as ONE line of JSON
+(`linhaDeLogEstruturada`: the fields, then `severity: 'INFO'` and
+`message: '[shopee/precos] envio de preço'`), because Cloud Run — which runs
+App Hosting and the gen2 functions alike — files one JSON line on stdout as a
+`jsonPayload` entry, while `console.info(tag, obj)` prints an inspected object
+that it splits into one `textPayload` entry per line. Filter on
+`jsonPayload.message="[shopee/precos] envio de preço"` and
+`jsonPayload.evento="decisao"`. The fields: `modo`, `simulado`,
+`integracaoId`, `itemId`, `linkDocId`, `produtoId`, `baixarPreco`, `tipo`,
+`chamadasShopee`, and then either the pause/fatal reason or `motivo`,
+`codigo`, the row counts and `mudancas` — `{ modelId, de, para, resultado,
+motivo }` for each model whose target differs from its current price, capped
+at 50 with `mudancasOmitidas`. Prices are the shop's own, already visible in
+Seller Centre; no name, no SKU, no Shopee message text. The switch-on's dry run
+is read from these lines.

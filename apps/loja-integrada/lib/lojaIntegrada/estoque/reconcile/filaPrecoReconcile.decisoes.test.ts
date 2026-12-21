@@ -4,7 +4,9 @@
  * nothing left, the time budget unit by unit, the memory against another run's cursor and the
  * horizon, the batches' horizon cut, the closed valve and the producer root built once, the conta
  * read again at a LATER batch, the queue refusing a send the way only a broken deploy does, and a
- * run whose every priced conta is skipped. Same world as that suite (`testing/fakeDb.ts`, the REAL
+ * run whose every priced conta is skipped. Only a request sends (module header): every batch here
+ * runs on the run's REQUESTED conta, and the horizon that held the nightly's sends now meets no
+ * batch. Same world as that suite (`testing/fakeDb.ts`, the REAL
  * producer over a recording queue, the REAL slot writer). Invented ids and keys only; the global
  * `fetch` throws.
  */
@@ -14,6 +16,7 @@ import {
   type CandidatoPrecoLi,
   type EnviadoPrecoLi,
   ID_SLOT_PRECO_RECONCILE_LI,
+  type PrecoSolicitadoTarefaReconcileLi,
 } from '@delfrance/schemas';
 
 import { relogioDoDocumentoUs } from '../../avisos/avisos';
@@ -79,6 +82,9 @@ const I = INTERVALO_SLOT_PRECO_LOTE_LI_MS;
 const ON: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
 const DRY: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'dry-run' };
 
+/** The run's own "Atualizar preços" request for C1: the only conta a run sends for. */
+const PEDIDO_C1: PrecoSolicitadoTarefaReconcileLi = { contaId: 'C1', permitirBaixar: false };
+
 /** `n` invented candidates from store id `base`, of key `h`, `d` from `n` down. */
 function candidatos(n: number, base = 1001, h = H1): CandidatoPrecoLi[] {
   return Array.from({ length: n }, (_, k) => ({
@@ -107,12 +113,16 @@ interface Mundo {
   /** How often the producer root was built, and how often its enqueue was called. */
   readonly raizes: { construidas: number; chamadas: number };
   /** A new phase (a slice) over the same states and counters. */
-  fase(o?: { readonly tentativa?: number }): FilaPrecoReconcileLi;
+  fase(o?: {
+    readonly tentativa?: number;
+    readonly pedido?: PrecoSolicitadoTarefaReconcileLi | null;
+  }): FilaPrecoReconcileLi;
 }
 
 async function mundo(o: {
   readonly contas: readonly ContaNaFilaPrecoSemeada[];
   readonly ambiente?: AmbienteLi;
+  readonly pedido?: PrecoSolicitadoTarefaReconcileLi | null;
   readonly slotPreco?: number;
   readonly contadoresRun?: Record<string, number>;
   readonly fila?: ReturnType<typeof filaPrecoGravadora>;
@@ -155,7 +165,7 @@ async function mundo(o: {
       runIniciadoEmMs: INICIO_RUN_RECONCILE_MS,
       contas,
       valvula: lerValvula(FLUXO_LI.preco, o.ambiente ?? ON),
-      pedido: null,
+      pedido: f.pedido !== undefined ? f.pedido : (o.pedido ?? null),
       estadoDe: (idx) => Promise.resolve(estados.get(contas[idx] ?? '') ?? null),
       raizCabeNoLote: () => true,
       cabe: o.cabe ?? (() => true),
@@ -296,6 +306,7 @@ describe('the time budget, unit by unit', () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(2) })],
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
       cabe: (u) => u !== U.filaPrecoLote,
     });
     const fase = m.fase();
@@ -315,6 +326,7 @@ describe('the time budget, unit by unit', () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(2) })],
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
       cabe: (u) => {
         pedidas.push(u);
         return u !== recusada;
@@ -334,6 +346,7 @@ describe('the time budget, unit by unit', () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(2) })],
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
       cabe: (u) => cabeFilaPrecoReconcileLi(() => AGORA_RECONCILE_MS, inicio, u),
     });
     const fase = m.fase();
@@ -361,39 +374,57 @@ describe('the memory', () => {
     expect(memoriaDe(m)).toEqual([linha('1026'), linha('1033')]);
   });
 
-  it('a row deferred past the horizon leaves the memory (its run count restarts)', async () => {
-    const armazenado = AGORA_RECONCILE_MS + HORIZONTE_FILA_PRECO_RECONCILE_LI_MS - I;
-    const m = await mundo({
+  /** 5 candidates with a memory row each, the slot two intervals inside the 12 h horizon. */
+  const pertoDoHorizonte = (pedido: PrecoSolicitadoTarefaReconcileLi | null) =>
+    mundo({
       contas: [
         conta({
           candidatos: candidatos(5),
           enviadosPreco: ['1001', '1002', '1003', '1004', '1005'].map((i) => linha(i)),
         }),
       ],
-      slotPreco: armazenado - 1,
+      slotPreco: AGORA_RECONCILE_MS + HORIZONTE_FILA_PRECO_RECONCILE_LI_MS - I - 1,
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido,
     });
+
+  it('a conta no request names: every row it did not send leaves the memory (its run count restarts), whatever the horizon', async () => {
+    const m = await pertoDoHorizonte(null);
     await rodar(m);
-    expect(m.fila.enviadas.map((e) => e.tarefa.produtoId)).toEqual(['p-1001', 'p-1002']);
-    expect(memoriaDe(m)).toEqual([linha('1001', H1, 2), linha('1002', H1, 2)]);
+    expect(m.fila.tentativas).toEqual([]);
+    expect(estado(m).contador(F.adiadosHorizonte)).toBe(0);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(5);
+    expect(memoriaDe(m)).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: the requested conta in the same world sends all 5 (no horizon): each row counts one more run', async () => {
+    const m = await pertoDoHorizonte(PEDIDO_C1);
+    await rodar(m);
+    expect(m.fila.enviadas).toHaveLength(5);
+    expect(estado(m).contador(F.adiadosHorizonte)).toBe(0);
+    expect(memoriaDe(m)).toEqual(candidatos(5).map((c) => linha(c.i, H1, 2)));
   });
 });
 
 describe('the batches', () => {
-  it('a horizon cut defers EVERY later row of the conta in that one batch: no second reservation', async () => {
+  // The horizon cut held the nightly's sends; the only conta that reaches a batch now is the
+  // requested one, which has none: a slot 9 intervals short of the horizon cuts nothing.
+  it('the requested conta is never cut at the horizon: 150 rows in two batches, two reservations, nothing deferred', async () => {
     const armazenado = AGORA_RECONCILE_MS + HORIZONTE_FILA_PRECO_RECONCILE_LI_MS - 9 * I;
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
       slotPreco: armazenado - 1,
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
     });
     const passos = await rodar(m);
-    expect(passos.map((p) => p.tipo)).toEqual(['unidade', 'conta-encerrada']);
-    expect(leiturasDe(m, SLOT_PRECO)).toBe(1);
-    expect(m.fila.enviadas.length + estado(m).contador(F.adiadosHorizonte)).toBe(150);
+    expect(passos.map((p) => p.tipo)).toEqual(['unidade', 'unidade', 'conta-encerrada']);
+    expect(m.fila.enviadas).toHaveLength(150);
+    expect(estado(m).contador(F.adiadosHorizonte)).toBe(0);
+    expect(estado(m).contador(F.reservasSlot)).toBe(2);
   });
 
-  it('nothing fits the horizon ⇒ no reservation counted', async () => {
+  it('nothing would fit the horizon, no request ⇒ no batch: no reservation, nothing deferred, the rows naoSolicitada', async () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(3) })],
       slotPreco: AGORA_RECONCILE_MS + HORIZONTE_FILA_PRECO_RECONCILE_LI_MS + 60_000,
@@ -401,9 +432,31 @@ describe('the batches', () => {
     });
     await rodar(m);
     expect(m.fila.tentativas).toEqual([]);
-    expect(estado(m).contador(F.adiadosHorizonte)).toBe(3);
+    expect(estado(m).contador(F.adiadosHorizonte)).toBe(0);
+    expect(estado(m).contador(F.naoSolicitada)).toBe(3);
     expect(estado(m).contador(F.reservasSlot)).toBe(0);
+    expect(leiturasDe(m, SLOT_PRECO)).toBe(0);
     expect(m.fake.escritasEm(SLOT_PRECO)).toEqual([]);
+  });
+
+  it('a list reaching a batch with no request for its conta (unreachable: a coding bug) ⇒ TypeError before any slot read or enqueue', async () => {
+    const m = await mundo({
+      contas: [conta({ candidatos: candidatos(2) })],
+      contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
+    });
+    // The requested run's start leaves the list; a slice with no request then meets it.
+    expect(await m.fase().unidade({ idx: 0, contaId: 'C1' })).toEqual({ tipo: 'unidade' });
+    await expect(
+      m.fase({ pedido: null }).unidade({ idx: 0, contaId: 'C1' }),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(leiturasDe(m, SLOT_PRECO)).toBe(0);
+    expect(m.fila.tentativas).toEqual([]);
+    // ⚠️ NEAR-MISS: the same list in a slice of the request sends.
+    expect(await m.fase().unidade({ idx: 0, contaId: 'C1' })).toEqual({
+      tipo: 'conta-encerrada',
+    });
+    expect(m.fila.enviadas).toHaveLength(2);
   });
 
   it('the closed sweep-only valve stops at the round that met it (20 calls for 25 rows)', async () => {
@@ -411,6 +464,7 @@ describe('the batches', () => {
       contas: [conta({ candidatos: candidatos(25) })],
       fila: filaPrecoGravadora({ desligado: true }),
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
     });
     await rodar(m);
     expect(m.raizes.chamadas).toBe(20);
@@ -421,6 +475,7 @@ describe('the batches', () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
     });
     const antes = leiturasDe(m, CONTA_DOC);
     const passos = await rodar(m);
@@ -443,6 +498,7 @@ describe('the conta read again at a LATER batch (a new slice)', () => {
         }),
       ],
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
     });
     const fase = m.fase();
     expect(await fase.unidade({ idx: 0, contaId: 'C1' })).toEqual({ tipo: 'unidade' });
@@ -508,6 +564,7 @@ describe('the queue refusing a send the way only a broken deploy does', () => {
       ],
       fila,
       contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
+      pedido: PEDIDO_C1,
     });
     const passos = await rodar(m, { tentativa });
     return { m, passos };
@@ -595,6 +652,7 @@ describe('a run whose every priced conta is skipped', () => {
         conta({ candidatos: candidatos(1), contadores: { armaFalhou: 1 } }),
         conta({ contaId: 'C2', candidatos: candidatos(1, 2001) }),
       ],
+      pedido: { contaId: 'C2', permitirBaixar: false },
     });
     const passos = await rodar(m);
     expect(passos.map((p) => p.tipo)).toEqual([
@@ -603,6 +661,7 @@ describe('a run whose every priced conta is skipped', () => {
       'unidade',
       'conta-encerrada',
     ]);
+    // The run start's read, then C2's one reservation.
     expect(leiturasDe(m, SLOT_PRECO)).toBe(2);
     expect(m.contadoresRun[CONTADOR_FILA_PRECO_INICIADA_LI]).toBe(1);
   });

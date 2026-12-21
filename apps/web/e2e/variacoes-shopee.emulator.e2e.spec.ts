@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import type {
   CategoriaResumoDto,
@@ -633,34 +634,35 @@ test.describe.serial('Variações — o vínculo com a Shopee', () => {
     expect(stub.inesperadas).toEqual([]);
   });
 
-  test('remover um vínculo é uma marca que se desfaz; marcado de novo e salvo, só ele sai', async ({
-    page,
-  }) => {
-    const stub = await instalarStubsShopee(page, fx.contaAtivaId);
-    await abrir(page, fx.grupoId);
+  superUserTest(
+    'remover um vínculo é uma marca que se desfaz; marcado de novo e salvo, só ele sai',
+    async ({ page }) => {
+      const stub = await instalarStubsShopee(page, fx.contaAtivaId);
+      await abrir(page, fx.grupoId);
 
-    const personalizado = outrasContas(page).getByTestId('vinculo-shopee-leitura-1');
-    const marca = personalizado.getByText('Será removido', { exact: true });
-    await personalizado.getByRole('button', { name: 'Remover vínculo' }).click();
-    await expect(marca).toBeVisible();
-    await personalizado.getByRole('button', { name: 'Desfazer remoção' }).click();
-    await expect(marca).toHaveCount(0);
-    await personalizado.getByRole('button', { name: 'Remover vínculo' }).click();
-    await expect(marca).toBeVisible();
-    // Staged, not removed: still listed, and still stored until the save.
-    await expect(personalizado.getByText(FRASE_VINCULO_PERSONALIZADO)).toBeVisible();
-    expect(await linksGuardados()).toStrictEqual(fx.links);
+      const personalizado = outrasContas(page).getByTestId('vinculo-shopee-leitura-1');
+      const marca = personalizado.getByText('Será removido', { exact: true });
+      await personalizado.getByRole('button', { name: 'Remover vínculo' }).click();
+      await expect(marca).toBeVisible();
+      await personalizado.getByRole('button', { name: 'Desfazer remoção' }).click();
+      await expect(marca).toHaveCount(0);
+      await personalizado.getByRole('button', { name: 'Remover vínculo' }).click();
+      await expect(marca).toBeVisible();
+      // Staged, not removed: still listed, and still stored until the save.
+      await expect(personalizado.getByText(FRASE_VINCULO_PERSONALIZADO)).toBeVisible();
+      expect(await linksGuardados()).toStrictEqual(fx.links);
 
-    await salvarEContinuar(page);
-    await expect.poll(async () => (await linksGuardados())?.length, { timeout: 15_000 }).toBe(1);
-    const grupo = await getGrupoDeVariacoesDoc(fx.grupoId);
-    expect(grupo?.linksVariacoesShopee).toStrictEqual([fx.links[0]]);
-    expect(grupo?.linksVariacoesli).toStrictEqual(fx.linksLi);
-    expect(grupo?.linksVariacoesAmazon).toStrictEqual(fx.linksAmazon);
-    // Saved, it is gone from the tab as well.
-    await expect(outrasContas(page)).toHaveCount(0);
-    expect(stub.inesperadas).toEqual([]);
-  });
+      await salvarEContinuar(page);
+      await expect.poll(async () => (await linksGuardados())?.length, { timeout: 15_000 }).toBe(1);
+      const grupo = await getGrupoDeVariacoesDoc(fx.grupoId);
+      expect(grupo?.linksVariacoesShopee).toStrictEqual([fx.links[0]]);
+      expect(grupo?.linksVariacoesli).toStrictEqual(fx.linksLi);
+      expect(grupo?.linksVariacoesAmazon).toStrictEqual(fx.linksAmazon);
+      // Saved, it is gone from the tab as well.
+      await expect(outrasContas(page)).toHaveCount(0);
+      expect(stub.inesperadas).toEqual([]);
+    },
+  );
 
   test('num grupo sem a chave, acrescentar um vínculo e removê-lo deixa o formulário sem alterações', async ({
     page,

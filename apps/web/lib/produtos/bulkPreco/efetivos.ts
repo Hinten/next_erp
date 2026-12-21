@@ -1,1 +1,1 @@
-export { custoEfetivo, pesoEfetivoKg } from '@delfrance/schemas';
+export { custoEfetivo, pesoEfetivoOuRecusa } from '@delfrance/schemas';

@@ -91,7 +91,7 @@ function severidadeDoTick(r: ResultadoTickPollAmazon): SeveridadeAmazon {
  * The numbers (`index.test.ts` pins them off the deployed endpoint):
  *
  * - `7,22,37,52`: every 15 minutes (`INTERVALO_POLL_AMAZON_MS`), never in the
- *   same minute as another schedule of this codebase (`10,40` reprocess, `15 7`
+ *   same minute as another schedule of this codebase (`1,11,…,51` reprocess, `15 7`
  *   expiry);
  * - `timeoutSeconds` `TEMPO_LIMITE_POLL_AMAZON_S` (300): above the tick's 240-s
  *   budget (`ORCAMENTO_TICK_MS`, which leaves the last conta room for its final

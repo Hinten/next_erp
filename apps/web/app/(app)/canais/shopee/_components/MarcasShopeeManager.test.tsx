@@ -286,7 +286,7 @@ describe('removal is staged: dimmed, undoable, and it names EVERY document of th
     const { unmount } = show({ podeRemover: false });
     expect(within(linhaDaMarca(1001)).queryByRole('button', { name: 'Remover' })).toBeNull();
     expect(screen.getByTestId('shopee-marcas-sem-permissao-remover').textContent).toBe(
-      'Remover marcas requer permissão de exclusão em integrações.',
+      'Somente superusuários podem remover marcas salvas.',
     );
     // Adding needs only the write bit.
     expect(botao('Adicionar marcas').disabled).toBe(false);

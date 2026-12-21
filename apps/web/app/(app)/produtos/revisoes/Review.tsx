@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -16,13 +16,19 @@ import {
   Divider,
 } from '@mantine/core';
 import { IconCheck, IconPencil, IconX } from '@tabler/icons-react';
+import { PERM } from '@delfrance/auth';
+import { usePermission } from '@/lib/auth';
 import { consoleApi, formatTime, type Decision, type Proposal } from '@/lib/erp-mcp/console';
 import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
-import { internalLink, label, status, summary } from './presentation';
+import { internalLink, label, object, shown, status, summary } from './presentation';
 import { SendChart } from './SendChart';
+import { eligible, StartUptin, UptinDetails, uptinPlan } from './Uptin';
 import { photoOrderSchema } from './Photos';
-import { Preview } from './Preview';
+import { Preview, ProductMedia, ProposalFootnotes } from './Preview';
 import { EditProposal } from './EditProposal';
+import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { ProductProposalEditor } from './ProductProposalEditor';
+import { otherInputKeys, productProposal } from './productProposal';
 
 const decisions = {
   approve: { title: 'Aprovar esta versão?', label: 'Confirmar aprovação' },
@@ -41,17 +47,39 @@ export function Review({
   const [decision, setDecision] = useState<Decision | null>(null);
   const [checks, setChecks] = useState<string[]>([]);
   const [comment, setComment] = useState('');
-  const canReview = ['review', 'changes', 'draft'].includes(p.status);
+  // Unsaved edits in the product editor: approval is for the STORED revision,
+  // so it waits until those edits became a new preview.
+  const [dirty, setDirty] = useState(false);
+  const product = useMemo(() => productProposal(p), [p]);
+  const migration = p.tool === 'preparar_migracao_uptin';
+  const consumed = migration && p.send?.consumed === true;
+  const canReview = !consumed && ['review', 'changes', 'draft'].includes(p.status);
   const confirmingAll = p.confirmations.every((c) => checks.includes(c));
   const invalidPhotos =
     p.tool === 'organizar_fotos' && !photoOrderSchema.safeParse(p.preview).success;
+  const { allowed, loading } = usePermission(
+    PERM.produto.read | PERM.produto.write | PERM.integracao.read | PERM.integracao.write,
+  );
+  const plan = migration ? uptinPlan.safeParse(p.preview).data : undefined;
   const canApprove =
-    p.status === 'review' && p.blocked.length === 0 && confirmingAll && !invalidPhotos;
+    canReview &&
+    p.status === 'review' &&
+    p.blocked.length === 0 &&
+    confirmingAll &&
+    !invalidPhotos &&
+    !dirty &&
+    (!migration || (allowed && eligible(plan, p)));
   const chartSend = p.tool === 'preparar_envio_tabela_ml';
-  const keepLocal = chartSend
-    ? 'Depois da aprovação, confirme o envio ao Mercado Livre separadamente.'
-    : 'A aprovação aplica a versão revisada no ERP.';
+  const keepLocal = migration
+    ? 'A aprovação registra esta versão no ERP. A migração só começa quando você confirmar o envio ao Mercado Livre na próxima etapa.'
+    : chartSend
+      ? 'Depois da aprovação, confirme o envio ao Mercado Livre separadamente.'
+      : 'A aprovação aplica a versão revisada no ERP.';
   const links = p.links.filter(internalLink);
+  // Same states the server's `edit` accepts (`pending(…, edit = true)`).
+  const editable = canReview || (!consumed && p.status === 'conflict');
+  const others = product ? otherInputKeys(product, p.input) : [];
+  const sizeChart = product ? proposalSizeChart(p) : null;
   return (
     <Paper p="lg" radius="md" withBorder style={{ overflowWrap: 'anywhere' }}>
       <Stack gap="md">
@@ -79,7 +107,9 @@ export function Review({
         )}
         {p.status === 'conflict' && (
           <Alert color="red">
-            Os dados mudaram. Gere outra prévia para revisar o cadastro atualizado.
+            {consumed
+              ? 'A migração já foi solicitada. Confira os vínculos do anúncio antes de criar outra proposta.'
+              : 'Os dados mudaram. Gere outra prévia para revisar o cadastro atualizado.'}
           </Alert>
         )}
         {p.blocked.length > 0 && (
@@ -105,7 +135,47 @@ export function Review({
             ))}
           </Alert>
         )}
-        <Preview proposal={p} />
+        {migration && !loading && !allowed && (
+          <Alert color="red">
+            Você precisa de permissão para ler e editar produtos e integrações.
+          </Alert>
+        )}
+        {migration ? (
+          plan ? (
+            <UptinDetails proposal={p} plan={plan} />
+          ) : (
+            <Alert color="red">
+              Não foi possível verificar a prévia da migração. Gere uma nova proposta.
+            </Alert>
+          )
+        ) : product ? (
+          <>
+            {others.length > 0 && (
+              <Alert color="gray" title="Outros dados da proposta">
+                {others.map((key) => {
+                  const patch = object(p.input.alteracoes) ? p.input.alteracoes : {};
+                  return (
+                    <Text key={key} size="sm" style={{ whiteSpace: 'pre-wrap' }}>
+                      {key}: {shown(Object.hasOwn(patch, key) ? patch[key] : p.input[key])}
+                    </Text>
+                  );
+                })}
+              </Alert>
+            )}
+            <ProductMedia proposal={p} />
+            {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
+            <ProductProposalEditor
+              proposal={p}
+              view={product}
+              editable={editable}
+              onResult={onResult}
+              onDirtyChange={setDirty}
+            />
+            <ProposalFootnotes proposal={p} />
+          </>
+        ) : (
+          <Preview proposal={p} />
+        )}
         {links.length > 0 && (
           <Group>
             {links.map((path) => (
@@ -118,14 +188,18 @@ export function Review({
         {chartSend && ['sending', 'validation', 'unconfirmed', 'conflict'].includes(p.status) && (
           <SendChart proposal={p} onResult={onResult} />
         )}
-        {(canReview || p.status === 'conflict') && (
+        {plan && allowed && (p.status === 'sending' || p.status === 'unconfirmed') && (
+          <StartUptin proposal={p} plan={plan} onResult={onResult} />
+        )}
+        {editable && (
           <Group>
             <Button
-              variant="default"
+              variant={product ? 'subtle' : 'default'}
               leftSection={<IconPencil size={16} />}
               onClick={() => setEditing(true)}
+              disabled={dirty}
             >
-              Editar proposta
+              {product ? 'Editar dados avançados' : 'Editar proposta'}
             </Button>
           </Group>
         )}
@@ -137,9 +211,11 @@ export function Review({
             <Divider />
             <Title order={4}>Sua decisão</Title>
             <Text size="sm" c="dimmed">
-              {p.status === 'review'
-                ? keepLocal
-                : 'Edite a proposta e gere uma nova prévia antes de aprovar.'}
+              {dirty
+                ? 'Gere uma nova prévia com as suas edições antes de aprovar.'
+                : p.status === 'review'
+                  ? keepLocal
+                  : 'Edite a proposta e gere uma nova prévia antes de aprovar.'}
             </Text>
             <Textarea
               autosize
@@ -186,7 +262,7 @@ export function Review({
                   disabled={!canApprove}
                   onClick={() => setDecision('approve')}
                 >
-                  Aprovar versão {p.revision}
+                  {migration ? 'Aprovar e migrar para UPtin' : 'Aprovar versão ' + p.revision}
                 </Button>
               </Group>
             </Group>
@@ -211,6 +287,11 @@ export function Review({
                 <Text fw={600}>
                   {summary(p)} · Versão {p.revision}
                 </Text>
+                {plan && (
+                  <Text size="sm">
+                    {plan.conta} · Vendedor {plan.uptin.sellerId}
+                  </Text>
+                )}
                 <Text size="sm">
                   {decision === 'approve'
                     ? keepLocal

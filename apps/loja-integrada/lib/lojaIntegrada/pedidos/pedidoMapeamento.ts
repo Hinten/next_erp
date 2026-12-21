@@ -74,6 +74,7 @@ import {
   toOuterRef,
   type ItemDoPedido,
   type OuterRef,
+  type PesoPedidoItem,
 } from '@delfrance/schemas';
 
 import { PREFIXO_ERRO_LI, decidirEstadoLi, type DecisaoEstadoLi } from './estadoPedidoLi';
@@ -414,6 +415,23 @@ export function itensGuardadosLi(
   if (escrita.tipo === 'criar') return escrita.corpo.itens;
   if (escrita.tipo === 'atualizar' && 'itens' in escrita.patch) return escrita.patch.itens;
   return armazenado?.itens;
+}
+
+/**
+ * The lines of a raw `itens` (`itensGuardadosLi`'s answer) as the default freight
+ * Volume weighs them (`pesoPedido` + `estimarDimensoes`, `@delfrance/schemas`): one
+ * `{ produtoUid, quantidade }` per line, the produto read as the merge reads it
+ * (the line's own `produtoUid`, else its bucket), a `quantidade` that is not a
+ * number as `null` (the helper's one unit). `null` when `itens` is not a map of
+ * lists: no Volume is ever built from lines that could not be read.
+ */
+export function linhasParaVolumeLi(bruto: unknown): PesoPedidoItem[] | null {
+  const linhas = linhasArmazenadas(bruto);
+  if (linhas === null) return null;
+  return linhas.map((l) => ({
+    produtoUid: l.produtoUid,
+    quantidade: typeof l.item.quantidade === 'number' ? l.item.quantidade : null,
+  }));
 }
 
 /**

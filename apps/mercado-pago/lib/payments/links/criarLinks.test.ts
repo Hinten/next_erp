@@ -20,6 +20,8 @@ import {
   type CriarLinksPagamentoBody,
 } from '@delfrance/schemas';
 
+import { FirebaseFunctionsError } from 'firebase-admin/functions';
+import type { AgendadorLinkExpirado } from '../linkExpiradoTasks';
 import {
   AGORA_MS,
   CAMINHO_CLIENTES,
@@ -46,6 +48,7 @@ const h = vi.hoisted(() => ({
   invalidate: vi.fn(),
   persistirLinks: vi.fn(),
   avaliar: vi.fn(),
+  agendar: vi.fn(),
 }));
 
 vi.mock('../mercadoPago', async (importActual) => {
@@ -62,6 +65,8 @@ vi.mock('./linkStore', () => ({ persistirLinks: h.persistirLinks }));
 vi.mock('./elegibilidade', () => ({ avaliarElegibilidade: h.avaliar }));
 
 const { criarLinks, expirePatch } = await import('./criarLinks');
+const { CARENCIA_LINK_EXPIRADO_MS } = await import('./expiracao');
+const { idTarefaLinkExpirado } = await import('../linkExpiradoTasks');
 
 const FLAG = 'MERCADO_PAGO_LINK_COMPARTILHADO_ENABLED';
 
@@ -101,10 +106,12 @@ function fakeApi() {
 
 let db: FakeDbLeitura;
 let api: ReturnType<typeof fakeApi>;
+/** Records the expired-link check each call schedules; never touches Cloud Tasks. */
+const agendador: AgendadorLinkExpirado = { agendar: (...args) => h.agendar(...args) };
 
 async function executar(c = corpo(), agoraMs = AGORA_MS) {
   const entrada = { uid: UID, corpo: c, agoraMs };
-  return criarLinks(comoFirestore(db), entrada, { api: () => api });
+  return criarLinks(comoFirestore(db), entrada, { api: () => api, agendador });
 }
 
 beforeEach(() => {
@@ -122,6 +129,7 @@ beforeEach(() => {
     resolveAccessToken: h.resolveAccessToken,
   });
   h.avaliar.mockReturnValue(null);
+  h.agendar.mockResolvedValue('agendado');
   h.persistirLinks.mockResolvedValue({
     kind: 'criado',
     transicao: ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento,
@@ -439,7 +447,7 @@ describe('criarLinks — the preferences', () => {
   it('builds the client from the resolved access token', async () => {
     const fabrica = vi.fn(() => api);
     const entrada = { uid: UID, corpo: corpo(), agoraMs: AGORA_MS };
-    await criarLinks(comoFirestore(db), entrada, { api: fabrica });
+    await criarLinks(comoFirestore(db), entrada, { api: fabrica, agendador });
     expect(fabrica).toHaveBeenCalledWith('AT');
   });
 
@@ -864,6 +872,96 @@ describe('criarLinks — never expiring a preference a PERSISTED link carries', 
       expect.stringContaining('expiring nothing'),
       expect.objectContaining({ pedidoId: PEDIDO_ID, motivo: 'UNAVAILABLE' }),
     );
+  });
+});
+
+describe('criarLinks — scheduling the expired-link check', () => {
+  /** 23:59:59 on 2026-10-02 in São Paulo: the body's `expiraEm`. */
+  const PRAZO = Date.UTC(2026, 9, 3, 2, 59, 59);
+  const ID = () => idTarefaLinkExpirado(PEDIDO_ID, linkId(1));
+
+  it('schedules ONE task per batch, 5 min after its deadline, named by pedido and batch', async () => {
+    const r = await executar();
+    expect(r.status).toBe(201);
+    expect(h.agendar).toHaveBeenCalledTimes(1);
+    expect(h.agendar).toHaveBeenCalledWith(
+      { pedidoId: PEDIDO_ID, verificarEmMs: PRAZO + CARENCIA_LINK_EXPIRADO_MS + 1 },
+      { agoraMs: AGORA_MS, id: ID() },
+    );
+  });
+
+  it('schedules only AFTER the links are persisted', async () => {
+    h.agendar.mockImplementation(async () => {
+      expect(h.persistirLinks).toHaveBeenCalledTimes(1);
+      return 'agendado';
+    });
+    await executar();
+    expect(h.agendar).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-schedules the SAME task on an advisory replay (the first try may have died before it)', async () => {
+    db.semear(CAMINHO_LINKS, linkId(1), docLink({ id: 'pref-a', dataExpiracao: PRAZO }));
+    db.semear(CAMINHO_LINKS, linkId(2), docLink({ id: 'pref-b', dataExpiracao: PRAZO - 1000 }));
+    const r = await executar();
+    expect(r.status).toBe(200);
+    expect(h.agendar).toHaveBeenCalledWith(
+      { pedidoId: PEDIDO_ID, verificarEmMs: PRAZO + CARENCIA_LINK_EXPIRADO_MS + 1 },
+      { agoraMs: AGORA_MS, id: ID() },
+    );
+  });
+
+  it('schedules when our own landed commit reads back as a replay, and when the commit threw but landed', async () => {
+    h.persistirLinks.mockResolvedValueOnce({
+      kind: 'reaproveitado',
+      links: [
+        { id: linkId(1), data: docLink({ id: 'pref-1' }) },
+        { id: linkId(2), data: docLink({ id: 'pref-2', nomePagador: 'João' }) },
+      ],
+    });
+    expect((await executar()).status).toBe(201);
+    expect(h.agendar).toHaveBeenCalledTimes(1);
+
+    h.persistirLinks.mockImplementationOnce(async () => {
+      db.semear(CAMINHO_LINKS, linkId(1), docLink({ id: 'pref-1' }));
+      db.semear(CAMINHO_LINKS, linkId(2), docLink({ id: 'pref-2', nomePagador: 'João' }));
+      throw Object.assign(new Error('DEADLINE_EXCEEDED'), { code: 4 });
+    });
+    api = fakeApi();
+    expect((await executar()).status).toBe(201);
+    expect(h.agendar).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['recusado', { kind: 'recusado', motivo: MOTIVO_RECUSA_LINK.estado }],
+    ['pedidoInexistente', { kind: 'pedidoInexistente' }],
+  ])('schedules NOTHING when the transaction answered %s', async (_nome, resultado) => {
+    h.persistirLinks.mockResolvedValue(resultado);
+    await executar();
+    expect(h.agendar).not.toHaveBeenCalled();
+  });
+
+  it('schedules nothing when the transaction threw and wrote nothing', async () => {
+    h.persistirLinks.mockRejectedValue(new Error('firestore indisponível'));
+    await expect(executar()).rejects.toThrow('firestore indisponível');
+    expect(h.agendar).not.toHaveBeenCalled();
+  });
+
+  it('still answers 201 when the enqueue fails in the transport — logged, the sweep covers it', async () => {
+    h.agendar.mockRejectedValue(
+      new FirebaseFunctionsError({ code: 'permission-denied', message: 'no invoker' }),
+    );
+    const r = await executar();
+    expect(r.status).toBe(201);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('expired-link check'),
+      expect.objectContaining({ pedidoId: PEDIDO_ID }),
+    );
+  });
+
+  it('near-miss: a failure that is NOT the transport’s is a bug, and propagates', async () => {
+    const bug = new TypeError('bug');
+    h.agendar.mockRejectedValue(bug);
+    await expect(executar()).rejects.toBe(bug);
   });
 });
 

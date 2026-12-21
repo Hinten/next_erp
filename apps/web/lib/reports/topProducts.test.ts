@@ -11,6 +11,7 @@ import {
   isTopProductsReport,
   loadTopProductsReport,
   normalizeTopProductsFilters,
+  readProjectedDocuments,
   topProductsDateRange,
   topProductsGroupFromResult,
   type TopProductsFilters,
@@ -45,6 +46,7 @@ vi.mock('firebase/firestore/pipelines', () => {
     conditional: (...args: unknown[]) => expression('conditional', ...args),
     mapEntries: (...args: unknown[]) => expression('mapEntries', ...args),
     sum: (...args: unknown[]) => expression('sum', ...args),
+    descending: (...args: unknown[]) => expression('descending', ...args),
   };
 });
 
@@ -61,7 +63,15 @@ function database() {
     pipeline: () => {
       const stages: Stage[] = [];
       const pipeline: FakePipeline & Record<string, unknown> = { stages };
-      for (const kind of ['collection', 'documents', 'where', 'select', 'unnest', 'aggregate']) {
+      for (const kind of [
+        'collection',
+        'documents',
+        'where',
+        'sort',
+        'select',
+        'unnest',
+        'aggregate',
+      ]) {
         pipeline[kind] = (...args: unknown[]) => {
           stages.push({ kind, args });
           return pipeline;
@@ -102,12 +112,20 @@ describe('top-products query', () => {
     expect(stages.map((stage) => stage.kind)).toEqual([
       'collection',
       'where',
+      'sort',
       'select',
       'unnest',
       'unnest',
       'aggregate',
     ]);
     expect(stages[0]!.args).toEqual(['pedidos']);
+    // The date sort is what lets the planner pick the timestamp composite.
+    expect(stages[2]!.args).toEqual([
+      expect.objectContaining({
+        kind: 'descending',
+        args: [expect.objectContaining({ kind: 'field', args: ['timestamp'] })],
+      }),
+    ]);
     const predicate = JSON.stringify(stages[1]!.args);
     expect(predicate).toContain('ehSaida');
     expect(predicate).toContain('timestamp');
@@ -117,12 +135,12 @@ describe('top-products query', () => {
     expect(predicate).toContain('finalizado');
     expect(predicate).toContain('documents/integracao/shop');
     expect(predicate).toContain('"integracao/shop"');
-    expect(JSON.stringify(stages[2]!.args)).toContain('mapEntries');
-    expect(stages[3]!.args).toEqual([
+    expect(JSON.stringify(stages[3]!.args)).toContain('mapEntries');
+    expect(stages[4]!.args).toEqual([
       expect.objectContaining({ kind: 'field', args: ['itemGroups'] }),
     ]);
-    expect(JSON.stringify(stages[4]!.args)).toContain('itemGroups.v');
-    expect(stages[5]!.args).toEqual([
+    expect(JSON.stringify(stages[5]!.args)).toContain('itemGroups.v');
+    expect(stages[6]!.args).toEqual([
       {
         groups: [
           expect.objectContaining({ kind: 'field', args: ['itemGroups.k'], alias: 'produtoId' }),
@@ -605,5 +623,50 @@ describe('calendar and persisted result boundaries', () => {
         variations: [{ produtoId: 'p', quantidade: 2 }],
       }),
     ).toBe(false);
+  });
+});
+
+describe('projected document reads', () => {
+  const paths = (pipeline: FakePipeline) => pipeline.stages[0]!.args[0] as string[];
+  const ids = Array.from({ length: 200 }, (_, i) => 'p' + String(i).padStart(3, '0'));
+
+  it('reads every id exactly once with at most six batches in flight', async () => {
+    const { db, pipelines } = database();
+    let inFlight = 0;
+    let peak = 0;
+    mocks.execute.mockImplementation(async (pipeline: FakePipeline) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight--;
+      return snapshot(paths(pipeline).map((path) => ({ rowId: path.split('/')[1]! })));
+    });
+    const documents = await readProjectedDocuments(db, 'produtos', [...ids, ids[0]!], ['nome']);
+    expect([...documents.keys()].sort()).toEqual(ids);
+    const read = pipelines.flatMap(paths);
+    expect(read).toHaveLength(ids.length);
+    expect(new Set(read).size).toBe(ids.length);
+    expect(pipelines.every((pipeline) => paths(pipeline).length <= 30)).toBe(true);
+    // Near-miss on both sides: concurrent, but never unbounded.
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(6);
+  });
+
+  it('rejects the whole read when one batch fails and stops issuing new batches', async () => {
+    const { db, pipelines } = database();
+    mocks.execute.mockImplementation(async (pipeline: FakePipeline) => {
+      if (paths(pipeline).includes('produtos/p000')) {
+        throw new FirebaseError('unavailable', 'offline');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return snapshot(paths(pipeline).map((path) => ({ rowId: path.split('/')[1]! })));
+    });
+    await expect(readProjectedDocuments(db, 'produtos', ids, ['nome'])).rejects.toBeInstanceOf(
+      FirebaseError,
+    );
+    // Let the five batches still in flight settle before counting.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 7 batches exist; the six started together finish, the seventh never starts.
+    expect(pipelines).toHaveLength(6);
   });
 });

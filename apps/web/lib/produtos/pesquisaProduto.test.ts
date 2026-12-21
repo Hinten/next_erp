@@ -28,6 +28,12 @@ vi.mock('@/lib/data/produtoMercadoLivreLinkCollection', () => ({
 vi.mock('@/lib/data/variacaoMercadoLivreLinkCollection', () => ({
   variacaoMercadoLivreLinkCollection: {},
 }));
+vi.mock('@/lib/data/produtoShopeeLinkCollection', () => ({
+  produtoShopeeLinkCollection: {},
+}));
+vi.mock('@/lib/data/produtoMarketplaceSubcollections', () => ({
+  prodAmazonCollection: {},
+}));
 vi.mock('@delfrance/data', () => ({
   buildQuery: (base: string, filters: unknown[]) => ({ base, filters }),
   buildPipeline: (_db: unknown, spec: unknown) => spec,

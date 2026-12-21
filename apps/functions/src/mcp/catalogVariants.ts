@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { produtoCollection, grupoDeVariacoesCollection } from '@delfrance/data/admin/collections';
@@ -11,12 +12,15 @@ import {
   resolveAssistantVariationOptions,
   sameCombo,
   sortGrupoUids,
+  type DimensoesEfetivas,
   type Produto,
 } from '@delfrance/schemas';
 import {
   catalogId,
   catalogTool,
+  dimensoesNaTransacao,
   guardFamily,
+  novoMapaDimensoes,
   productRef,
   readFamily,
   productLink,
@@ -25,6 +29,7 @@ import {
   version,
   type Family,
   type Item,
+  type MapaDimensoes,
 } from './catalogBase';
 import { McpError, type ToolContext, type ToolResult } from './types';
 import { createAdminProdutoPort } from './catalogPort';
@@ -67,13 +72,56 @@ export type ChildPlan = {
   after: Produto;
   patch: Record<string, unknown> | null;
 };
-export function previewChild({ id, before, after }: ChildPlan) {
-  return {
+/**
+ * A family's computed kit weight and box (#2358), per id, for each side of a
+ * preview. Absent for a family with no kit: `productFields` then shows each
+ * produto's own stored values, which is what a non-kit's are.
+ */
+export type DimensoesDaPrevia = {
+  antes?: ReadonlyMap<string, DimensoesEfetivas>;
+  depois?: ReadonlyMap<string, DimensoesEfetivas>;
+};
+
+/**
+ * Computes {@link DimensoesDaPrevia} for a parent and its child plans inside the
+ * tool's transaction. Each side is answered for its OWN version of the data
+ * (`antes` the stored produtos, `depois` the proposed ones), so a member that
+ * needs its parent's values reads the parent of the same side. `cache` carries
+ * what the caller already read (`loadComponents`' `measurements`) and the
+ * second side reuses the first side's reads, so no component is read twice. A
+ * family with no kit is answered from the roots alone: zero reads.
+ */
+export async function dimensoesDaPrevia(
+  ctx: ToolContext,
+  pai: { id: string; antes: Produto | null; depois: Produto },
+  filhos: readonly ChildPlan[],
+  cache: MapaDimensoes = novoMapaDimensoes(),
+): Promise<DimensoesDaPrevia> {
+  const antes = pai.antes
+    ? await dimensoesNaTransacao(
+        ctx,
+        [
+          { id: pai.id, data: pai.antes },
+          ...filhos.flatMap((f) => (f.before ? [{ id: f.id, data: f.before.data }] : [])),
+        ],
+        cache,
+      )
+    : undefined;
+  const depois = await dimensoesNaTransacao(
+    ctx,
+    [{ id: pai.id, data: pai.depois }, ...filhos.map((f) => ({ id: f.id, data: f.after }))],
+    cache,
+  );
+  return { antes, depois };
+}
+
+export function previewChild(dimensoes: DimensoesDaPrevia = {}) {
+  return ({ id, before, after }: ChildPlan) => ({
     produtoId: id,
     versao: before?.versao ?? null,
-    antes: before ? productFields(before.data) : null,
-    depois: productFields(after),
-  };
+    antes: before ? productFields(before.data, dimensoes.antes?.get(id)) : null,
+    depois: productFields(after, dimensoes.depois?.get(id)),
+  });
 }
 
 export function applyChildren(ctx: ToolContext, children: ChildPlan[], now: number) {
@@ -223,13 +271,15 @@ async function propose(
   if (!plans.some((c) => !c.before || c.patch)) throw new McpError('Nenhuma variação nova.');
   const updated = produtoSchema.parse({ ...parent.data, ...patch });
   validateProduct(produtoId, updated);
+  // No kit reaches here (refused above, and the new children carry no recipe),
+  // so every member shows its own stored weight and box: nothing to compute.
   return {
     preview: {
       produtoId,
       versao: parent.versao,
       antes: productFields(parent.data),
       depois: productFields(updated),
-      variacoes: plans.map(previewChild),
+      variacoes: plans.map(previewChild()),
       grupos,
     },
     links: [productLink(produtoId)],
@@ -287,9 +337,108 @@ export const simularVariacoes = catalogTool(
     return {
       preview: {
         produtoId: produtoId ?? null,
-        variacoes: result.plans.map(previewChild),
+        // A new combination of a non-kit (`propose` refuses kits): stored values.
+        variacoes: result.plans.map(previewChild()),
         grupos: result.grupos,
       },
+    };
+  },
+);
+
+const childEdit = z.strictObject({
+  produtoId: catalogId,
+  nome: produtoSchema.shape.nome.trim().min(1).max(255).optional(),
+  sku: skuInput.optional(),
+  gtin: produtoSchema.shape.gtin.removeDefault().optional(),
+  codFornecedor: produtoSchema.shape.codFornecedor.removeDefault().optional(),
+});
+const childEditSchema = z.strictObject({
+  produtoId: catalogId,
+  variacoes: z.array(childEdit).max(50).default([]),
+  ordem: z.array(catalogId).min(1).max(50).optional(),
+});
+
+// Edits identity fields of existing variation children and their order. It never
+// adds, removes or regroups a child, and never touches stock, price or media.
+export const proporAlteracaoVariacoes = catalogTool(
+  'Edite nome, SKU, GTIN ou código no fornecedor de variações existentes e a ordem delas. Leia os IDs das variações em obter_produto. ordem lista todos os IDs das variações na nova ordem. Não cria, remove nem troca opções de variação; para combinações novas use propor_variacoes.',
+  childEditSchema,
+  'proposal',
+  async (ctx, { produtoId, variacoes, ordem }) => {
+    const family = await readFamily(ctx, produtoId);
+    guardFamily(family);
+    const { parent, children } = family;
+    if (family.implicit)
+      throw new McpError(
+        'Este produto não tem variações. Edite o produto pai com propor_alteracao_produto.',
+      );
+    if (!variacoes.length && !ordem) throw new McpError('Nenhuma alteração nas variações.');
+    const byId = new Map(children.map((c) => [c.id, c]));
+    const edits = new Map<string, z.infer<typeof childEdit>>();
+    for (const row of variacoes) {
+      if (!byId.has(row.produtoId)) throw new McpError('Variação fora desta família.');
+      if (edits.has(row.produtoId)) throw new McpError('Variação repetida na proposta.');
+      edits.set(row.produtoId, row);
+    }
+    if (
+      ordem &&
+      (ordem.length !== children.length ||
+        new Set(ordem).size !== ordem.length ||
+        ordem.some((id) => !byId.has(id)))
+    )
+      throw new McpError('A ordem precisa listar cada variação da família uma única vez.');
+    const plans: ChildPlan[] = children.map((before) => {
+      const { produtoId: _id, ...values } = edits.get(before.id) ?? { produtoId: before.id };
+      const position = ordem?.indexOf(before.id);
+      const raw = {
+        ...values,
+        ...(position !== undefined && position !== before.data.ordem ? { ordem: position } : {}),
+      };
+      const after = produtoSchema.parse({ ...before.data, ...raw });
+      validateProduct(before.id, after, parent.data.ehKit);
+      const changed = !isDeepStrictEqual(before.data, after);
+      return {
+        id: before.id,
+        before,
+        after,
+        patch: changed ? produtoCollection.parseMerge(raw) : null,
+      };
+    });
+    const changed = plans.filter((p) => p.patch);
+    if (!changed.length) throw new McpError('Nenhuma alteração nas variações.');
+    if (changed.some((p) => p.after.sku !== p.before?.data.sku))
+      // Legacy children may have no SKU; only filled SKUs can collide.
+      await validateSkus(
+        ctx,
+        [
+          { id: produtoId, sku: parent.data.sku },
+          ...plans.map((c) => ({ id: c.id, sku: c.after.sku })),
+        ].filter((r) => r.sku),
+      );
+    // A kit family's children have recipes: show their computed weight and box.
+    const dimensoes = await dimensoesDaPrevia(
+      ctx,
+      { id: produtoId, antes: parent.data, depois: parent.data },
+      changed,
+    );
+    return {
+      preview: {
+        produtoId,
+        nome: parent.data.nome,
+        versao: parent.versao,
+        variacoes: changed.map(previewChild(dimensoes)),
+        ...(ordem
+          ? {
+              ordemAntes: children.map((c) => c.data.sku ?? c.id),
+              ordemDepois: ordem.map((id) => byId.get(id)!.data.sku ?? id),
+            }
+          : {}),
+      },
+      links: [productLink(produtoId)],
+      warnings: changed.some((p) => p.after.sku !== p.before?.data.sku)
+        ? ['Anúncios vinculados pelo SKU podem precisar de revisão nos canais.']
+        : [],
+      apply: () => applyChildren(ctx, changed, Date.now()),
     };
   },
 );

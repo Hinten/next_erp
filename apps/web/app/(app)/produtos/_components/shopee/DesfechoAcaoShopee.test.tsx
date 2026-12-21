@@ -86,6 +86,7 @@ const {
   FRASE_INCERTO_DE_RASCUNHO_JA_PUBLICADO_SHOPEE,
   TITULO_PUBLICACAO_BLOQUEADA_SHOPEE,
   TITULO_PUBLICACAO_RECUSADA_SHOPEE,
+  composicaoDeKitDaFamiliaShopee,
   idDoCampoRascunhoShopee,
 } = await import('./DesfechoAcaoShopee');
 const { AtributosRascunhoShopee, TIPO_LEITURA_ATRIBUTOS_RASCUNHO_SHOPEE } =
@@ -1869,5 +1870,104 @@ describe('DesfechoAcaoShopee — a PUBLISHED listing the form edits («Corrigir 
     });
     expect(botoes()).toContain('Corrigir no rascunho: Atributos');
     expect(botoes()).not.toContain('Corrigir no anúncio: Atributos');
+  });
+});
+
+describe('DesfechoAcaoShopee — a KIT’s parcel refusal routes to its components (#2358)', () => {
+  const PESO = { name: 'Abrir no produto: Dimensões e peso' };
+  const KIT = { name: 'Abrir no produto: Kit' };
+  const goToSection = vi.fn();
+  const semCaixa = () =>
+    problema({
+      campo: 'dimension',
+      motivo: 'sem-dimensoes',
+      mensagem: 'cadastre as medidas dos componentes comp-a (aba Kit)',
+    });
+
+  beforeEach(() => {
+    goToSection.mockReset();
+    h.secoes = {
+      activeSection: 'Shopee',
+      goToSection,
+      sectionOfField: (k) =>
+        k === 'componentesKit'
+          ? 'Kit'
+          : k === 'pesoBrutoKg' || k === 'alturaCm'
+            ? 'Dimensões e peso'
+            : null,
+    };
+  });
+
+  it('⭐ a kit family (`composicaoDeKit`) ⇒ `weight`, `dimension` and the `logistic_info` weight fallback all open «Kit» ⟷ ⛔ the SAME rows on a non-kit open «Dimensões e peso»', () => {
+    const linhas = [
+      problema({ campo: 'weight', motivo: 'sem-peso' }),
+      semCaixa(),
+      problema({ campo: 'logistic_info', motivo: 'logistica-sem-canal' }),
+    ];
+    const r = show({
+      desfecho: recusado(linhas),
+      destinosDasSuperficies: { variacoes: null, medidas: null, composicaoDeKit: true },
+    });
+    expect(botoes()).toEqual([KIT.name, KIT.name, KIT.name]);
+    fireEvent.click(within(linha(1)).getByRole('button', KIT));
+    expect(goToSection).toHaveBeenCalledWith('Kit');
+
+    // ⛔ Near-miss: the flag absent (every non-kit) keeps the stored-measure routing.
+    r.rerender({
+      desfecho: recusado(linhas),
+      destinosDasSuperficies: { variacoes: null, medidas: null },
+    });
+    expect(botoes()).toEqual([PESO.name, PESO.name, PESO.name]);
+    expect(within(painel()).queryByRole('button', KIT)).toBeNull();
+  });
+
+  it('a kit-create arm’s refusal (`pedidoKit`) opens «Kit» even with no family reading ⟷ ⛔ `composicaoDeKit: false` and no arm ⇒ «Dimensões e peso»', () => {
+    const r = show({
+      desfecho: recusado([semCaixa()], { pedidoKit: { arma: 'criar', linkDocId: null } }),
+      destinosDasSuperficies: { variacoes: null, medidas: null, composicaoDeKit: false },
+    });
+    expect(botoes()).toEqual([KIT.name]);
+    r.rerender({
+      desfecho: recusado([semCaixa()]),
+      destinosDasSuperficies: { variacoes: null, medidas: null, composicaoDeKit: false },
+    });
+    expect(botoes()).toEqual([PESO.name]);
+  });
+
+  it('⛔ a kit’s NON-parcel row keeps its own surface (`item_name` on a draft ⇒ the draft’s title)', () => {
+    show({
+      desfecho: recusado([problema({ campo: 'item_name', motivo: 'titulo-fora-da-faixa' })]),
+      destinosDasSuperficies: { variacoes: null, medidas: null, composicaoDeKit: true },
+    });
+    expect(botoes()).not.toContain(KIT.name);
+  });
+});
+
+describe('composicaoDeKitDaFamiliaShopee (#2358)', () => {
+  const receita = { 'comp-a': { quantidade: 1, limitarEstoque: true, timestamp: null } };
+
+  it('the produto or ANY child with a recipe ⇒ true', () => {
+    expect(
+      composicaoDeKitDaFamiliaShopee({ ehKit: true, componentesKit: receita, paiId: null }),
+    ).toBe(true);
+    // A kit family whose recipes live on the variations — the parent lists none.
+    expect(
+      composicaoDeKitDaFamiliaShopee({ ehKit: true, componentesKit: null, paiId: null }, [
+        { ehKit: false, componentesKit: null, paiId: 'pai' },
+        { ehKit: true, componentesKit: receita, paiId: 'pai' },
+      ]),
+    ).toBe(true);
+  });
+
+  it('⛔ an `ehKit` with no component anywhere (owner decision 4), a non-kit with a stale recipe and no `paiId`, or nothing read ⇒ false', () => {
+    expect(
+      composicaoDeKitDaFamiliaShopee({ ehKit: true, componentesKit: {}, paiId: null }, [
+        { ehKit: true, componentesKit: null, paiId: 'pai' },
+      ]),
+    ).toBe(false);
+    expect(
+      composicaoDeKitDaFamiliaShopee({ ehKit: false, componentesKit: receita, paiId: null }),
+    ).toBe(false);
+    expect(composicaoDeKitDaFamiliaShopee(null)).toBe(false);
   });
 });

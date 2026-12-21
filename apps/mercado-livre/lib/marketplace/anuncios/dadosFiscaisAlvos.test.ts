@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
   produtos: new Map<string, Record<string, unknown>>(),
   membros: [] as Array<{ id: string; parentId: string; data: Record<string, unknown> }>,
   consultas: [] as unknown[],
+  /** Ids each `getAll` named — the kit weight loader's batched reads (#2358). */
+  getAll: [] as string[][],
 }));
 
 vi.mock('@delfrance/data/admin/collections', async (importActual) => {
@@ -16,6 +18,7 @@ vi.mock('@delfrance/data/admin/collections', async (importActual) => {
     produtoCollection: {
       ...actual.produtoCollection,
       docRef: (_db: unknown, _ctx: unknown, id: string) => ({
+        id,
         get: async () => ({ exists: h.produtos.has(id), data: () => h.produtos.get(id) }),
       }),
     },
@@ -42,7 +45,16 @@ vi.mock('@delfrance/data/admin/collections', async (importActual) => {
 
 const { alvosFiscaisArmazenados } = await import('./dadosFiscaisAlvos');
 
-const db = {} as Firestore;
+const db = {
+  // `CarregadorDimensoes`' masked batch read, served from the same map.
+  getAll: async (...args: unknown[]) => {
+    const refs = args.filter(
+      (a): a is { id: string } => typeof (a as { id?: unknown }).id === 'string',
+    );
+    h.getAll.push(refs.map((r) => r.id));
+    return refs.map((r) => ({ exists: h.produtos.has(r.id), data: () => h.produtos.get(r.id) }));
+  },
+} as unknown as Firestore;
 const PAI = 'prod-1';
 const LINK = 'link-1';
 
@@ -50,6 +62,7 @@ beforeEach(() => {
   h.produtos.clear();
   h.membros = [];
   h.consultas = [];
+  h.getAll = [];
   h.produtos.set(PAI, { nome: 'Camiseta', sku: 'SKU-PAI', pesoBrutoKg: 0.3 });
   h.produtos.set('filho-m', { nome: 'Camiseta M', sku: 'SKU-M', paiId: PAI });
   h.produtos.set('filho-g', { nome: 'Camiseta G', sku: 'SKU-G', paiId: PAI });
@@ -174,5 +187,60 @@ describe('alvosFiscaisArmazenados — the SKUs of an existing anúncio (#745)', 
     expect(
       await alvosFiscaisArmazenados(db, { produtoId: PAI, linkDocId: LINK, link: { id: 'MLB1' } }),
     ).toEqual([]);
+  });
+});
+
+describe('alvosFiscaisArmazenados — a kit’s weights are COMPUTED (#2358)', () => {
+  const ERRADO = { pesoBrutoKg: 99, pesoLiquidoKg: 99 };
+
+  it('a kit member sends its components’ weight, never its stored copy', async () => {
+    h.produtos.set('comp-a', { nome: 'a', pesoBrutoKg: 0.2, pesoLiquidoKg: 0.18 });
+    h.produtos.set('filho-m', {
+      ...h.produtos.get('filho-m'),
+      componentesKit: { 'comp-a': { quantidade: 3, limitarEstoque: true } },
+      ...ERRADO,
+    });
+    h.membros = [{ id: 'v-m', parentId: 'filho-m', data: { itemId: 'MLB901' } }];
+
+    const [alvo] = await alvosFiscaisArmazenados(db, {
+      produtoId: PAI,
+      linkDocId: LINK,
+      link: { id: '4260899048783356' },
+    });
+
+    expect(alvo!.produto).toMatchObject({ pesoBrutoKg: 0.6, pesoLiquidoKg: 0.54 });
+    // ONE batched read wave per level, not a get per SKU.
+    expect(h.getAll.flat()).toContain('comp-a');
+  });
+
+  it('a non-kit child under a KIT parent falls back to the parent’s computed weight', async () => {
+    h.produtos.set('comp-a', { nome: 'a', pesoBrutoKg: 0.2, pesoLiquidoKg: 0.18 });
+    h.produtos.set(PAI, {
+      ...h.produtos.get(PAI),
+      ehKit: true,
+      componentesKit: { 'comp-a': { quantidade: 2, limitarEstoque: true } },
+      ...ERRADO,
+    });
+    h.membros = [{ id: 'v-g', parentId: 'filho-g', data: { itemId: 'MLB902' } }];
+
+    const [alvo] = await alvosFiscaisArmazenados(db, {
+      produtoId: PAI,
+      linkDocId: LINK,
+      link: { id: '4260899048783356' },
+    });
+
+    expect(alvo!.produto).toMatchObject({ pesoBrutoKg: null, pesoLiquidoKg: null });
+    expect(alvo!.pai).toMatchObject({ pesoBrutoKg: 0.4, pesoLiquidoKg: 0.36 });
+  });
+
+  it('near-miss: no kit anywhere — stored weights, and no extra read at all', async () => {
+    h.membros = [{ id: 'v-m', parentId: 'filho-m', data: { itemId: 'MLB901' } }];
+    const [alvo] = await alvosFiscaisArmazenados(db, {
+      produtoId: PAI,
+      linkDocId: LINK,
+      link: { id: '4260899048783356' },
+    });
+    expect(alvo!.pai).toMatchObject({ pesoBrutoKg: 0.3 });
+    expect(h.getAll).toEqual([]);
   });
 });

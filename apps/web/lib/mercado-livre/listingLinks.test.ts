@@ -11,6 +11,7 @@ import {
   isStockLatched,
   listingModel,
   listingPermalink,
+  membroParaLink,
   parseEstado,
   refMatchesIntegracao,
 } from './listingLinks';
@@ -93,6 +94,57 @@ describe('listingPermalink', () => {
     expect(listingPermalink({ id: 'MLB1', isUserProductModel: true })).toBeNull();
     // A UP family id is NOT an MLB item id — never build a product URL from it.
     expect(listingPermalink({ id: 'sem-digitos', isUserProductModel: false })).toBeNull();
+  });
+});
+
+describe('membroParaLink', () => {
+  it('prefers an ACTIVE member', () => {
+    expect(
+      membroParaLink([
+        { itemId: 'MLB1', status: 'paused' },
+        { itemId: 'MLB2', status: 'active' },
+      ]),
+    ).toBe('MLB2');
+  });
+
+  it('never picks a paused member over an active one, whatever the order', () => {
+    // The near miss: a first-match or a sort-only pick would choose MLB1.
+    const membros = [
+      { itemId: 'MLB3', status: 'active' },
+      { itemId: 'MLB1', status: 'paused' },
+      { itemId: 'MLB2', status: 'under_review' },
+    ];
+    expect(membroParaLink(membros)).toBe('MLB3');
+    expect(membroParaLink([...membros].reverse())).toBe('MLB3');
+  });
+
+  it('falls back to any member when none is active', () => {
+    expect(
+      membroParaLink([
+        { itemId: 'MLB9', status: 'paused' },
+        { itemId: 'MLB4', status: null },
+      ]),
+    ).toBe('MLB4');
+  });
+
+  it('picks the same member regardless of snapshot order', () => {
+    const a = [
+      { itemId: 'MLB5505755575', status: 'active' },
+      { itemId: 'MLB5505755561', status: 'active' },
+    ];
+    expect(membroParaLink(a)).toBe('MLB5505755561');
+    expect(membroParaLink([...a].reverse())).toBe('MLB5505755561');
+  });
+
+  it('answers null with no member that is a listing of its own', () => {
+    expect(membroParaLink([])).toBeNull();
+    // A legacy `variations[]` row has no itemId — not a listing, never linked.
+    expect(
+      membroParaLink([
+        { itemId: null, status: 'active' },
+        { itemId: '', status: 'active' },
+      ]),
+    ).toBeNull();
   });
 });
 

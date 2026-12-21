@@ -41,7 +41,11 @@ import {
   MelhorEnvioReauthRequiredError,
 } from '@delfrance/integrations-freight-br';
 
-import { ehEstadoFreteTerminal, meStatusToEstadoFrete } from './estadoEtiqueta';
+import {
+  ehEstadoFreteTerminal,
+  ehStatusMeAntesDaPostagem,
+  meStatusToEstadoFrete,
+} from './estadoEtiqueta';
 import { MelhorEnvioContaNotConfiguredError } from './melhorEnvioErrors';
 import {
   intFreteIdFromOuterRef,
@@ -177,9 +181,16 @@ function lerRespostaRastreio(raw: unknown): Map<string, unknown> | null {
   return new Map(Object.entries(raw as Record<string, unknown>));
 }
 
+/**
+ * Why a label was skipped. `nao-postada` is a known pre-posting status
+ * (`pending` / `released`, {@link ehStatusMeAntesDaPostagem}); `sem-status-mapeado`
+ * is left for a status this code does not know, so a new Melhor Envio status
+ * shows up as its own count instead of hiding among labels not yet posted.
+ */
 export type MotivoSemAcao =
   | 'ausente'
   | 'resposta-invalida'
+  | 'nao-postada'
   | 'sem-status-mapeado'
   | 'sem-alteracao'
   | 'estado-terminal';
@@ -202,6 +213,7 @@ export function decidirRastreio(candidato: CandidatoRastreio, item: unknown): De
   if (!parsed.success) return { acao: 'ignorar', motivo: 'resposta-invalida' };
 
   const status = textoOuNull(parsed.data.status);
+  if (ehStatusMeAntesDaPostagem(status)) return { acao: 'ignorar', motivo: 'nao-postada' };
   const alvo = meStatusToEstadoFrete(status);
   if (!status || !alvo) return { acao: 'ignorar', motivo: 'sem-status-mapeado' };
   if (ehEstadoFreteTerminal(candidato.estado)) {

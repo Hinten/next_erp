@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { getAuth } from 'firebase-admin/auth';
 import { ensureTestUser, getApp, grantAllPerms } from '@delfrance/test-fixtures';
+import { mlUptinPreview, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import type { Proposal } from '../lib/erp-mcp/console';
 import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
 import { captureAuthenticatedState } from './global-setup';
@@ -55,7 +56,7 @@ test('keeps a blocked catalog change unapplied and returns the exact revision fo
   ]);
 });
 
-test.describe('Guia do Mercado Livre', () => {
+test.describe('Revisões do Mercado Livre', () => {
   // Approval requires a recent login. The run-wide session may already be several minutes old.
   test.use({
     storageState: async ({ browser, baseURL }, provide) => {
@@ -71,6 +72,202 @@ test.describe('Guia do Mercado Livre', () => {
         await getAuth(getApp()).deleteUser(uid);
       }
     },
+  });
+
+  // The ERP never calls the MCP tools on behalf of the reviewer. Model the result
+  // of avaliar_migracao_uptin and the subsequent preparar_migracao_uptin proposal.
+  function uptinProposal(bloqueios: string[] = []): Proposal {
+    const id = randomUUID();
+    const target = { integracaoId: 'conta-ml', produtoId: 'camisa', linkDocId: 'anuncio-legado' };
+    const uptin = mlUptinPreview.parse({
+      ...target,
+      itemId: 'MLB900001',
+      sellerId: 70001,
+      estado: bloqueios.length ? 'bloqueado' : 'elegivel',
+      status: 'active',
+      variacoes: [
+        { id: '101', produtoId: 'camisa-p', linkDocId: 'link-p', sku: 'CAM-01-P' },
+        { id: '102', produtoId: 'camisa-m', linkDocId: 'link-m', sku: 'CAM-01-M' },
+      ],
+      bloqueios,
+      versao: 'ab'.repeat(32),
+    });
+    const motivo = 'Separar os tamanhos da camisa em anúncios individuais.';
+    return {
+      id,
+      revision: 1,
+      tool: 'preparar_migracao_uptin',
+      input: { ...target, motivo },
+      preview: { uptin, conta: 'Loja de roupas', motivo },
+      status: bloqueios.length ? 'draft' : 'review',
+      createdAt: 1,
+      updatedAt: 2,
+      confirmations: bloqueios.length ? [] : [UPTIN_CONFIRMATION],
+      ...(bloqueios.length ? {} : { send: { uptin, attempt: id } }),
+      warnings: [],
+      blocked: bloqueios,
+      links: ['/produtos/camisa'],
+    };
+  }
+
+  test('shows the UPtin diagnosis and blocks a listing with missing ERP variation links', async ({
+    page,
+  }) => {
+    const reason = 'O anúncio não possui todas as variações vinculadas no ERP.';
+    const row = uptinProposal([reason]);
+    const writes: string[] = [];
+    await page.route('**/api/marketplace/mercado-livre/**', async (route) => {
+      writes.push(new URL(route.request().url()).pathname);
+      await route.abort();
+    });
+    await page.route('**/erpMcpConsole', async (route) => {
+      const request = route.request();
+      const { data } = request.postDataJSON() as { data: { action: string } };
+      if (data.action !== 'get' && data.action !== 'list') writes.push(data.action);
+      await route.fulfill({
+        headers: {
+          'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+          vary: 'Origin',
+        },
+        json: { result: data.action === 'list' ? { items: [row] } : row },
+      });
+    });
+    await page.goto('/produtos/revisoes?id=' + row.id);
+    await expect(page.getByText('Aprovação bloqueada')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText(reason, { exact: true })).toBeVisible();
+    await expect(page.getByText('Prévia · Bloqueado', { exact: true })).toBeVisible();
+    await expect(page.getByLabel(UPTIN_CONFIRMATION)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Aprovar e migrar para UPtin' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Iniciar migração UPtin' })).toHaveCount(0);
+    expect(writes).toEqual([]);
+  });
+
+  test('starts the reviewed UPtin listing once and matches the new item IDs to the original variations after reconciliation', async ({
+    page,
+  }) => {
+    let row = uptinProposal();
+    const { id } = row;
+    const { integracaoId, produtoId, linkDocId } = row.input;
+    const send = { uptin: row.preview.uptin, attempt: id };
+    // A report need not preserve the order in which the variations were reviewed.
+    const destinos = [
+      { id: '102', itemId: 'MLB900003' },
+      { id: '101', itemId: 'MLB900002' },
+    ];
+    let completed = false;
+    const approvals: unknown[] = [];
+    const dispatches: unknown[] = [];
+    const receipts: unknown[] = [];
+    await page.route('**/erpMcpConsole', async (route) => {
+      const request = route.request();
+      const { data } = request.postDataJSON() as { data: Record<string, unknown> };
+      if (data.action === 'review') {
+        approvals.push(data);
+        row = { ...row, status: 'sending', revision: 2, updatedAt: Date.now(), send };
+      } else if (data.action === 'sent') {
+        receipts.push(data);
+        // The server reads the migration journal, also used by consultar_migracao_uptin.
+        // A successful HTTP start never means the replacement links already exist.
+        row = {
+          ...row,
+          status: completed ? 'applied' : 'unconfirmed',
+          revision: row.revision + 1,
+          send: { ...send, consumed: true },
+          preview: {
+            ...row.preview,
+            situacao: completed
+              ? 'Migração concluída e vínculos conferidos no ERP.'
+              : 'O Mercado Livre recebeu a solicitação. Aguardando os novos anúncios.',
+            destinos: completed ? destinos : [],
+          },
+        };
+      }
+      await route.fulfill({
+        headers: {
+          'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+          vary: 'Origin',
+        },
+        json: { result: data.action === 'list' ? { items: [row] } : row },
+      });
+    });
+    await page.route('**/api/marketplace/mercado-livre/**', async (route) => {
+      const request = route.request();
+      dispatches.push({
+        path: new URL(request.url()).pathname,
+        method: request.method(),
+        authenticated: Boolean(request.headers().authorization?.startsWith('Bearer ')),
+        body: request.postDataJSON(),
+      });
+      await route.fulfill({
+        status: 202,
+        headers: {
+          'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+          vary: 'Origin',
+        },
+        json: { estado: 'iniciada' },
+      });
+    });
+
+    await page.goto('/produtos/revisoes?id=' + id);
+    const approve = page.getByRole('button', { name: 'Aprovar e migrar para UPtin' });
+    const start = page.getByRole('button', { name: 'Iniciar migração UPtin' });
+    const refresh = page.getByRole('button', { name: 'Consultar recibo da migração' });
+    await expect(approve).toBeVisible({ timeout: 25_000 });
+    await expect(approve).toBeDisabled();
+    await expect(start).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Anúncio MLB900001' })).toBeVisible();
+    await expect(page.getByText('Prévia · Elegível', { exact: true })).toBeVisible();
+    await expect(page.getByText('Loja de roupas · Vendedor 70001', { exact: true })).toBeVisible();
+    const small = page.getByRole('row').filter({ hasText: 'CAM-01-P' });
+    const medium = page.getByRole('row').filter({ hasText: 'CAM-01-M' });
+    await expect(small).toContainText('101');
+    await expect(medium).toContainText('102');
+    await page.getByLabel(UPTIN_CONFIRMATION).check();
+    await approve.click();
+    expect(approvals).toEqual([]);
+    await page.getByRole('button', { name: 'Confirmar aprovação' }).click();
+    await expect(start).toBeEnabled();
+    expect(approvals).toEqual([
+      {
+        action: 'review',
+        decision: 'approve',
+        id,
+        revision: 1,
+        confirmations: [UPTIN_CONFIRMATION],
+      },
+    ]);
+    await start.click();
+    await expect(
+      page.getByRole('dialog').getByText('MLB900001 · Loja de roupas · Vendedor 70001'),
+    ).toBeVisible();
+    expect(dispatches).toEqual([]);
+    await page.getByRole('button', { name: 'Confirmar migração' }).click();
+    await expect(page.getByText(/^Versão 3 · /)).toBeVisible();
+    await expect(refresh).toBeVisible();
+    await expect(start).toHaveCount(0);
+    await expect(page.getByText('Migração concluída', { exact: true })).toHaveCount(0);
+    expect(dispatches).toEqual([
+      {
+        path: '/api/marketplace/mercado-livre/migrar-anuncio',
+        method: 'POST',
+        authenticated: true,
+        body: { integracaoId, produtoId, linkDocId, acao: 'iniciar', mcp: { id, revision: 2 } },
+      },
+    ]);
+    // A fresh page must recover the receipt without ever offering to start again.
+    await page.reload();
+    await expect(refresh).toBeVisible({ timeout: 15_000 });
+    await expect(start).toHaveCount(0);
+    completed = true;
+    await refresh.click();
+    await expect(page.getByText('Migração concluída', { exact: true })).toBeVisible();
+    await expect(small.getByText('MLB900002', { exact: true })).toBeVisible();
+    await expect(medium.getByText('MLB900003', { exact: true })).toBeVisible();
+    expect(receipts).toEqual([
+      expect.objectContaining({ action: 'sent', id, revision: 2, status: 'unconfirmed' }),
+      expect.objectContaining({ action: 'sent', id, revision: 3, status: 'unconfirmed' }),
+    ]);
+    expect(dispatches).toHaveLength(1);
   });
 
   test('uses a supplier photo to review a product, send its size chart and check a listing draft without publishing', async ({
@@ -228,7 +425,8 @@ test.describe('Guia do Mercado Livre', () => {
       await expect(page.getByText(/^Versão 2 · /)).toBeVisible();
     }
     await open('propor_produto', produtoId, { produtoId, antes: null, depois: product });
-    await expect(page.getByText('CAM-01', { exact: true })).toBeVisible();
+    // A product proposal opens in the product editor, so the SKU is an input's value.
+    await expect(page.getByRole('textbox', { name: /^SKU/ })).toHaveValue('CAM-01');
     await approve();
     await open('propor_tabela_medidas', tabMediId, chartPreview, [
       'Verifiquei cada medida com a fonte fornecida.',

@@ -8,6 +8,16 @@ import {
 import { selectField, selectFieldWithSearch } from './helpers/object-view';
 import { warmRoutes } from './helpers/warmup';
 
+/** Check the stored instant in the browser's time zone. */
+async function expectDispatchDeadline(page: Page, micros: unknown) {
+  expect(typeof micros).toBe('number');
+  const localTime = await page.evaluate((value) => {
+    const deadline = new Date(Number(value) / 1000);
+    return [deadline.getHours(), deadline.getMinutes(), deadline.getSeconds()];
+  }, micros);
+  expect(localTime).toEqual([16, 0, 0]);
+}
+
 /** Pick an option in a Mantine Select when the option label needs a regex. */
 async function selectFieldMatching(page: Page, label: string, option: RegExp): Promise<void> {
   await page.getByRole('combobox', { name: label, exact: true }).click();
@@ -123,8 +133,7 @@ test.describe.serial('Pedidos — aba Frete', () => {
 
     await selectFieldMatching(page, 'Integração de frete', new RegExp(fixtures.retiradaNome));
 
-    // The retirada subform mounts and autofills the dispatch deadline from
-    // the integração's 7-day cut-off schedule.
+    // Pickup must preserve the dispatch deadline set on activation.
     const valorCobrado = page.getByLabel('Valor cobrado', { exact: true });
     await expect(valorCobrado).toBeVisible();
     // ⚠️ Comma, not a dot. The field is localized (pt-BR) like every other
@@ -147,7 +156,7 @@ test.describe.serial('Pedidos — aba Frete', () => {
     expect(frete.estado).toBe('iniciado');
     expect(frete.prazoExtra).toBe(0);
     expect(frete.ehReverso).toBe(false);
-    expect(typeof frete.prazoDespacho).toBe('number');
+    await expectDispatchDeadline(page, frete.prazoDespacho);
     expect(frete.valorCobrado).toBe(12.5);
     // valorCobrado = subtotal 100 − desconto 0 + frete 12.5.
     expect(pedido.valorCobrado).toBe(112.5);
@@ -212,7 +221,7 @@ test.describe.serial('Pedidos — aba Frete', () => {
     expect(frete.valorCobrado).toBe(20);
     expect(frete.custoCalculado).toBe(15);
     expect(frete.custoFinal).toBe(15);
-    expect(typeof frete.prazoDespacho).toBe('number');
+    await expectDispatchDeadline(page, frete.prazoDespacho);
     expect(frete.enderecoFreteOuterReference).toBe(`documents/${fixtures.enderecoPath}`);
     expect(frete.integracaoFreteOuterRef).toBe(`documents/int_frete/${fixtures.motoboyId}`);
     // valorCobrado = subtotal 50 + frete 20.

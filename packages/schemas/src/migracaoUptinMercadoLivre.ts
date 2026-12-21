@@ -20,4 +20,8 @@ export const migracaoUptinMercadoLivreSchema = z.object({
   completed: z.boolean().default(false),
   previousState: z.string().nullable(),
   variations: z.array(variation),
+  destinos: z
+    .array(z.object({ id: z.string(), itemId: z.string() }))
+    .nullable()
+    .optional(),
 });

@@ -301,9 +301,9 @@ export const importMercadoLivreOrders = onSchedule(
  * success deletes the doc, a persistent blocker parks it at its lane's cap.
  * Mirrors the legacy `manageNotificationsMercadoLivre` sweep.
  *
- * The deferred lane rides this 30-minute schedule rather than an `onSchedule` of
- * its own because its 24h WINDOW is already the per-doc cadence: 47 runs out of
- * 48 it is one indexed query that returns nothing. It is also much cheaper per
+ * The deferred lane rides this ten-minute schedule rather than an `onSchedule` of
+ * its own because its 24h WINDOW is already the per-doc cadence: nearly every
+ * run it is one indexed query that returns nothing. It is also much cheaper per
  * doc than the hot lane — a seller who still has not connected costs one
  * `integracao` lookup and NO ML API call — so it cannot threaten the timeout
  * below.
@@ -313,12 +313,19 @@ export const importMercadoLivreOrders = onSchedule(
  * `processNotification.ts`/`importMercadoLivreOrders` above — this needs the ML
  * app credentials bound. Without them every doc throws `MercadoLivreConfigError`,
  * which the pipeline treats as transient and parks after `MAX_TENTATIVAS` (#778).
+ *
+ * Every ten minutes is a COST choice: a 30-minute tick finds no warm instance and
+ * pays a whole cold start (~16 vCPU-s each, measured on production 2026-12-18),
+ * while a 10-minute one mostly lands on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old — and ten minutes is above the timeout, so two ticks never overlap (the
+ * shared sweep has no claim step).
  */
 export const reprocessMercadoLivreNotifications = onSchedule(
   {
     // Cloud Tasks/Scheduler do not exist in us-east5 — see TASKS_SCHEDULER_REGION.
     region: TASKS_SCHEDULER_REGION,
-    schedule: 'every 30 minutes',
+    schedule: 'every 10 minutes',
     timeZone: 'America/Sao_Paulo',
     secrets: ['MERCADO_LIVRE_CLIENT_ID', 'MERCADO_LIVRE_CLIENT_SECRET'],
     // Each doc's topic runner routes through loadMercadoLivreContext(), which calls
