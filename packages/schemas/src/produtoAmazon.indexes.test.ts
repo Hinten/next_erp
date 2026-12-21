@@ -83,7 +83,9 @@ describe('the Amazon link-doc index (Amazon step 5)', () => {
       [
         `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON])}`,
         // apps/web `consultarVinculos`: `asin ==` as a one-shot pipeline
-        // (pinned to its call site by `lookupByValue.indexes.test.ts`).
+        // (pinned to its call site by `lookupByValue.indexes.test.ts`), and
+        // the ERP MCP `buscar_produtos` (apps/functions `catalogSearch.ts`
+        // `byLink`), the same equality as an Admin transaction read.
         `COLLECTION_GROUP ${JSON.stringify(['asin'])}`,
         `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__'])}`,
         `COLLECTION_GROUP ${JSON.stringify(['__name__'])}`,
