@@ -7,6 +7,7 @@ import { idFromRefOrNull, RECENCY_SORT } from '@delfrance/schemas';
 
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { pesquisarClientes } from '@/components/pickers/pesquisaCliente';
 import { ANONIMO_LABEL } from '@/lib/clientes/clienteDisplay';
 
 /**
@@ -100,6 +101,8 @@ export function ClienteColumnFilter({ value, onChange }: ClienteColumnFilterProp
           collection={clienteCollection}
           labelField="nome"
           searchFields={SEARCH_FIELDS}
+          // Indexed per-class lookups, never the default regex scan.
+          searchOptions={pesquisarClientes}
           optionHintField="cpf_cnpj"
           fieldName="pedido-cliente-filter"
           label="Filtrar por cliente"
