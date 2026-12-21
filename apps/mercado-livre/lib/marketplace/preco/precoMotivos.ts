@@ -29,6 +29,9 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
   ANUNCIO_REMOVIDO:
     'O Mercado Livre removeu este anúncio e ele não pode ser reativado. Abra a aba Mercado ' +
     'Livre do produto para descartá-lo e publicar um novo.',
+  ANUNCIO_ENCERRADO:
+    'O anúncio está encerrado no Mercado Livre e não recebe mais preço. Um anúncio encerrado ' +
+    'não volta a ficar ativo; se ele foi republicado, o anúncio novo tem outro código.',
   PRECO_NAO_ENCONTRADO:
     'O produto não tem preço na tabela normal desta conta. Preencha o preço e tente de novo.',
   FAMILIA_MUITO_GRANDE: 'A família tem variações demais para um único envio.',
