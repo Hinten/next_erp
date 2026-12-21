@@ -96,49 +96,68 @@ function rastreio(value: string): QueryPredicate {
   return { field: 'freteInicial.codRastreio', op: 'eq', value };
 }
 
-function combinada(value: string, prefixo: string) {
+/**
+ * The numero PREFIX range alone — never ORed with the shipping branches.
+ *
+ * ⚠️ An `or` of (numero range, envio ML, rastreio) is NOT index-seekable, even
+ * though every branch has its own composite index (`buscaNumero.indexes.test.ts`).
+ * The planner walks `pedidos(ehSaida, numero DESC)` and filters each row against
+ * the whole OR, so a term matching nothing read the entire `ehSaida` slice: in
+ * production, week of 2026-12-14, 163,244 documents per search for 0 results.
+ * The shipping branches therefore run as separate exact stages in
+ * `alternativasBuscaPedido`, only when this range returns no rows.
+ *
+ * The range travels as a `predicate` so `value` keeps the input as typed: the
+ * fallbacks receive it, and a carrier code must not be uppercased. A predicate
+ * also keeps TableView's `numero desc` default for this search.
+ */
+function prefixoNumero(value: string, prefixo: string) {
   const valueTo = prefixo + FIM_DO_PREFIXO;
   const predicate: QueryPredicate = {
-    or: [
-      {
-        and: [
-          { field: 'numero', op: 'gte', value: prefixo },
-          { field: 'numero', op: 'lte', value: valueTo },
-        ],
-      },
-      envioML(value),
-      rastreio(value),
+    and: [
+      { field: 'numero', op: 'gte', value: prefixo },
+      { field: 'numero', op: 'lte', value: valueTo },
     ],
   };
-  // Keep the original case for carrier identifiers and URL round trips.
   return {
     op: 'between' as const,
     value,
     valueTo,
     predicate,
-    smartLabel: 'Número, envio ML ou rastreio',
+    smartLabel: 'Número começa com',
   };
+}
+
+function estagioEnvioML(value: string) {
+  return { op: 'eq' as const, value, predicate: envioML(value), smartLabel: 'Envio ML' };
+}
+
+function estagioRastreio(value: string) {
+  return { op: 'eq' as const, value, predicate: rastreio(value), smartLabel: 'Rastreio' };
 }
 
 export function buscaInteligentePedido(input: string) {
   const numero = buscaNumeroPedido(input);
   if (numero.op === 'eq') return numero;
   const value = input.trim();
-  if (ENVIO_ML.test(value)) {
-    return { op: 'eq' as const, value, predicate: envioML(value), smartLabel: 'Envio ML' };
-  }
+  if (ENVIO_ML.test(value)) return estagioEnvioML(value);
   const codigo = rastreioCorreios(value);
-  if (codigo) {
-    return {
-      op: 'eq' as const,
-      value: codigo,
-      predicate: rastreio(codigo),
-      smartLabel: 'Rastreio',
-    };
-  }
-  return combinada(value, numero.value);
+  if (codigo) return estagioRastreio(codigo);
+  return prefixoNumero(value, numero.value);
 }
 
-export function alternativasBuscaPedido(value: string) {
-  return ENVIO_ML.test(value) || CORREIOS.test(value) ? [combinada(value, value)] : [];
+/**
+ * The stages TableView tries, in order, only while the previous one returned no
+ * rows. Each is ONE index seek (see `prefixoNumero` for why they are never ORed).
+ *
+ * A fallback, not a union: when the term is a numero prefix AND another pedido's
+ * shipping code, only the numero matches show. A full ERP/marketplace number has
+ * no fallback at all.
+ */
+export function alternativasBuscaPedido(input: string) {
+  const value = input.trim();
+  if (ENVIO_ML.test(value)) return [prefixoNumero(value, value), estagioRastreio(value)];
+  if (CORREIOS.test(value)) return [prefixoNumero(value, value)];
+  if (buscaNumeroPedido(value).op === 'eq') return [];
+  return [estagioEnvioML(value), estagioRastreio(value)];
 }
