@@ -591,3 +591,60 @@ describe('#1911 P15 — canaisDoRascunho.ts não tem regra de canal própria (#1
     expect(FONTE).not.toMatch(/'SIZE_SELECTION'|'CUSTOM_PRICE'|'SIZE_INPUT'/);
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/*            #2358 — a kit's fit is its COMPUTED parcel, never K's            */
+/* -------------------------------------------------------------------------- */
+
+describe('#2358 — o encaixe de um KIT nos canais usa a parcela calculada', () => {
+  const ATE_1_KG = linha(CANAL_A, { weight_limit: { item_max_weight: 1, item_min_weight: 0 } });
+
+  function semearComponente(): void {
+    db.seed('produtos/comp-1', {
+      nome: 'Componente',
+      paiId: null,
+      pesoBrutoKg: 0.6,
+      alturaCm: 10,
+      larguraCm: 10,
+      profundidadeCm: 10,
+    });
+  }
+
+  it('um kit que ARMAZENA 0,5 kg mas pesa 2 × 0,6 kg pelos componentes ⇒ nao-cabe no canal de até 1 kg', async () => {
+    semearComponente();
+    const resposta = await ler([ATE_1_KG], {
+      ...PRODUTO_PADRAO,
+      ehKit: true,
+      componentesKit: { 'comp-1': { quantidade: 2 } },
+    });
+
+    expect(resposta.canais).toEqual([
+      esperada(CANAL_A, {
+        indisponivel: MOTIVO_INDISPONIVEL_CANAL_SHOPEE.naoCabe,
+        automatica: null,
+      }),
+    ]);
+    expect(resposta.medidasCompletas).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: o MESMO documento sem ser kit (0,5 kg armazenados) ⇒ cabe', async () => {
+    semearComponente();
+    const resposta = await ler([ATE_1_KG], {
+      ...PRODUTO_PADRAO,
+      componentesKit: { 'comp-1': { quantidade: 2 } },
+    });
+
+    expect(resposta.canais).toEqual([esperada(CANAL_A)]);
+  });
+
+  it('componentes sem caixa ⇒ medidasCompletas false, mesmo com a caixa armazenada no kit', async () => {
+    db.seed('produtos/comp-1', { nome: 'Componente', paiId: null, pesoBrutoKg: 0.2 });
+    const resposta = await ler([ATE_1_KG], {
+      ...PRODUTO_PADRAO,
+      ehKit: true,
+      componentesKit: { 'comp-1': { quantidade: 1 } },
+    });
+
+    expect(resposta.medidasCompletas).toBe(false);
+  });
+});

@@ -166,7 +166,10 @@ import {
   ENVIO_PRECO_MANUAL_RETRY_DELAY_MS,
   SHOPEE_ENVIO_PRECO_MAX_PRODUTOS,
   concorrenciaEnvioPrecoManual,
+  limitesDeVariacaoPreco,
   manualDeadlineMsPreco,
+  type LimitesDeVariacaoPreco,
+  valvulaPreco,
 } from './constantesPreco';
 import { lerFamiliasDePrecoPorIds, lerPrecosDosProdutos } from './descobertaPreco';
 import {
@@ -191,6 +194,7 @@ import {
   type PuloDePlano,
 } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
+import type { ValvulaPreco } from './valvulaPreco';
 
 /** Seconds to milliseconds, in one named place. */
 const MS_POR_SEGUNDO = 1_000;
@@ -356,6 +360,14 @@ export interface DepsEnvioPrecoManual {
   readonly lerPrecos?: typeof lerPrecosDosProdutos;
   /** Injectable so tests never need the real sender. */
   readonly enviar?: typeof enviarPrecoDoItem;
+  /**
+   * The price valve — default `valvulaPreco()`, read ONCE per request. The
+   * route refuses an `off` valve before this runs; anything that still gets
+   * here under `off` (the CLI's `--live`) simulates every item.
+   */
+  readonly valvula?: ValvulaPreco;
+  /** The change cap — default `limitesDeVariacaoPreco()`, read once per request. */
+  readonly limites?: LimitesDeVariacaoPreco;
 }
 
 /**
@@ -384,7 +396,8 @@ function codigoCurto(codigo: string | null): string | null {
  * Pure, exported and table-tested.
  *
  * The outcome is the line's own `resultado`; `preco` is the target only on an
- * `enviado` line (what was SENT); `mensagem` is rendered at this instant
+ * `enviado` line (what was SENT) and on a `simulacao` line (what WOULD have
+ * been sent — the dry run's whole point); `mensagem` is rendered at this instant
  * through the ONE renderer, so an `enviado` line reads the clean sentence.
  */
 export function paraListagensDePreco(
@@ -401,7 +414,12 @@ export function paraListagensDePreco(
     outcome: linha.resultado,
     motivo: linha.motivo,
     mensagem: mensagemDoMotivoDePreco(linha.motivo),
-    preco: linha.resultado === ENVIO_PRECO_RESULTADO.enviado ? linha.precoAlvo : null,
+    // A simulated row shows the price it WOULD have sent — the dry run's point.
+    preco:
+      linha.resultado === ENVIO_PRECO_RESULTADO.enviado ||
+      linha.motivo === MOTIVO_PRECO_SHOPEE.simulacao
+        ? linha.precoAlvo
+        : null,
     precoAnterior: linha.precoAnterior,
     variacoes: null,
     codigo: codigoCurto(linha.codigo),
@@ -702,6 +720,8 @@ export async function enviarPrecoManualShopee(
   const lerFamilias = deps.lerFamilias ?? lerFamiliasDePrecoPorIds;
   const lerPrecos = deps.lerPrecos ?? lerPrecosDosProdutos;
   const enviar = deps.enviar ?? enviarPrecoDoItem;
+  const valvula = deps.valvula ?? valvulaPreco();
+  const limites = deps.limites ?? limitesDeVariacaoPreco();
   const tabelaId = deps.contexto.tabelaNormalId;
 
   const solicitados = [...new Set(args.produtoIds)];
@@ -843,6 +863,8 @@ export async function enviarPrecoManualShopee(
       nowMs: deps.nowMs,
       baixarPreco: args.baixarPreco,
       lerBase: leitor,
+      valvula,
+      limites,
     });
     return { item, r };
   };

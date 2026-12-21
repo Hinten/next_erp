@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import {
   ActionIcon,
   Box,
@@ -68,9 +69,11 @@ export function FaixaCepEditor({
   error,
   errorTree,
 }: FieldRenderProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const rows = toRows(value);
 
   const patchRow = (index: number, patch: Partial<FaixaRow>) => {
+    if (patch[DELETE_MARK] && !mayRemove(rows[index])) return;
     onChange(rows.map((r, i) => (i === index ? { ...camposDe(r), ...patch } : r)));
   };
 
@@ -174,7 +177,7 @@ export function FaixaCepEditor({
                         <IconArrowBackUp size={16} />
                       </ActionIcon>
                     </Group>
-                  ) : (
+                  ) : canRemove(stored) ? (
                     <ActionIcon
                       type="button"
                       variant="subtle"
@@ -185,7 +188,7 @@ export function FaixaCepEditor({
                     >
                       <IconTrash size={16} />
                     </ActionIcon>
-                  )}
+                  ) : null}
                 </Box>
               </Group>
               {erroDaLinha && (
@@ -208,7 +211,7 @@ export function FaixaCepEditor({
             type="button"
             variant="light"
             size="xs"
-            onClick={() => onChange([...rows, { ...EMPTY_ROW }])}
+            onClick={() => onChange([...rows, newRow(EMPTY_ROW)])}
             disabled={disabled}
           >
             Adicionar faixa

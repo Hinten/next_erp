@@ -260,6 +260,70 @@ describe('POST /api/webhooks/mercado-pago', () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
+  /* ------------------------------ unsigned feed ---------------------------- */
+
+  const feedBody = {
+    resource: 'https://api.mercadopago.com/v1/payments/987654321',
+    topic: 'payment',
+  };
+
+  it('ENFORCED: acks an unsigned feed body with 200, enqueues nothing, logs ONE id-free line', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    // MP's IPN shape: the payment id rides the query too — still never enqueued.
+    const res = await POST(
+      req(feedBody, { dataId: '987654321', headers: { 'user-agent': 'go-loco/restful' } }),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.create).not.toHaveBeenCalled();
+    // Decided before the signature verdict: no signature line at all.
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledOnce();
+    expect(info).toHaveBeenCalledWith('[mercado-pago/webhook] feed', {
+      formato: 'feed',
+      topic: 'payment',
+      resource: '/v1/payments/:id',
+    });
+    expect(JSON.stringify(info.mock.calls)).not.toMatch(/987|654|321/);
+  });
+
+  it('whitelists the feed topic in the log line', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    const res = await POST(req({ resource: '/merchant_orders/4242', topic: 'weird<topic>' }));
+    expect(res.status).toBe(200);
+    expect(info).toHaveBeenCalledWith('[mercado-pago/webhook] feed', {
+      formato: 'feed',
+      topic: 'outro',
+      resource: '/merchant_orders/:id',
+    });
+  });
+
+  it('REPORT-ONLY: a feed body is acked and NOT enqueued even with the id in the query', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', '');
+    const res = await POST(req(feedBody, { dataId: '987654321' }));
+    expect(res.status).toBe(200);
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('ENFORCED near miss: a body with BOTH resource and data.id is a webhook → unsigned still 401', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    const res = await POST(req({ ...feedBody, data: { id: 987654321 } }, { dataId: '987654321' }));
+    expect(res.status).toBe(401);
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalledWith('[mercado-pago/webhook] feed', expect.anything());
+  });
+
+  it('ENFORCED: an unparseable body is not a feed — unsigned it still gets 401', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    const res = await POST(req('{"resource":"/v1/payments/1","topic":"payment"'));
+    expect(res.status).toBe(401);
+  });
+
   it('logs nothing about the signature when no secret is configured', async () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', '');
     const res = await POST(req(paymentBody(), { dataId: '987' }));

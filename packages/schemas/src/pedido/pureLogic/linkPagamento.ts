@@ -768,8 +768,10 @@ export function valorEmAbertoEmLinks(resumos: ReadonlyArray<LinkPagamentoResumo>
 /**
  * The statuses a Mercado Pago payment can still leave for `aprovado` — money in
  * FLIGHT: it pays nothing yet (so `restante` does not see it), but it may land.
+ * Exported for `apps/mercado-pago`'s expired-link release, which must not end a
+ * sale while one of these can still settle it.
  */
-const STATUS_EM_TRANSITO: ReadonlySet<number> = new Set([
+export const STATUS_PAGAMENTO_EM_TRANSITO: ReadonlySet<number> = new Set([
   STATUS_PAGAMENTO.pendente,
   STATUS_PAGAMENTO.em_revisao,
   STATUS_PAGAMENTO.em_processo_aprovacao,
@@ -789,7 +791,7 @@ function centavosEmTransitoForaDeLinksAbertos(
     const linkId = d.linkPagamentoId;
     if (typeof linkId !== 'string' || !naoAbertos.has(linkId)) continue;
     const status = d.status_pagamento;
-    if (typeof status !== 'number' || !STATUS_EM_TRANSITO.has(status)) continue;
+    if (typeof status !== 'number' || !STATUS_PAGAMENTO_EM_TRANSITO.has(status)) continue;
     const valor = d.valor;
     if (typeof valor === 'number' && Number.isFinite(valor) && valor > 0) {
       centavos += centavosDeReais(valor);

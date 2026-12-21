@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -23,7 +24,7 @@ export default function ClientePage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.cliente.write);
-  const { allowed: canDelete } = usePermission(PERM.cliente.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const filialId = useDefaultFilialId();
 
@@ -44,6 +45,7 @@ export default function ClientePage() {
   }, [params.id]);
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(clienteCollection.docRef(db, {}, id));
     router.replace('/clientes');
   }

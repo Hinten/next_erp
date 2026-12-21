@@ -173,6 +173,7 @@
       "scope": "COLLECTION"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-shopee-rastreios", "collection": "pedidos", "scope": "COLLECTION" },
     { "script": "2026-12-li-pagamento-chave", "collection": "pedidos", "scope": "COLLECTION" },
     {
       "script": "2026-12-li-pagamento-chave",
@@ -266,7 +267,6 @@
       "collection": "historicoDeCusto",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" },
     {
       "script": "2026-12-medir-caminhadas-pedidos",
       "collection": "pedidos",

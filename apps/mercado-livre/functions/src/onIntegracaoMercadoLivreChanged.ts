@@ -24,7 +24,7 @@ import { getDb } from './lib/admin';
  *  2. **Deferred-notification re-drive (#808)** — when a write makes the conta
  *     RESOLVABLE for an ML seller id, pulls every notification that has been
  *     waiting on that seller back into the hot sweep lane, so a backlog imports
- *     within ~30 minutes of connecting instead of within 24 hours.
+ *     within ~10 minutes of connecting instead of within 24 hours.
  *
  * Both delegate to pure, unit-tested cores in `lib/marketplace/`
  * (`intFreteSync.ts`, `notificacao.ts`); this file is the thin wrapper (same

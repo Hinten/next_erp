@@ -31,11 +31,13 @@ import {
 import type {
   Arquivo,
   ComponentesKit,
+  DimensoesKit,
   Foto,
   ProdutoMercadoLivreLink,
   Variante,
 } from '@delfrance/schemas';
 import {
+  DIMENSOES_KIT_INDEFINIDAS,
   INTEGRACAO_TIPO,
   arquivoIdDaRefDeMidia,
   componentesKitEntries,
@@ -83,6 +85,12 @@ import {
   resolveSkuPaiAtributo,
 } from './publishCore';
 import { garantirMembroUnico } from './upSoleMemberWrite';
+import {
+  type FormaDoAnuncio,
+  alvoFiscalComPesosEfetivos,
+  planejarDimensoesPublicacao,
+} from './dimensoesPublicacao';
+import { carregarDimensoesDoAnuncio } from './dimensoesLeitura';
 import { updateListingUnlessMigrating } from './updateListingDuringUptin';
 import { hasUptinOperation } from '../importacao/importMigration';
 import {
@@ -282,7 +290,10 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
   // missing category_id is the 422 `assemblePublishInput` already raises.
   const categoryId = link?.category_id ?? null;
 
-  const pubProduto = toPublishProduto(produtoId, produto);
+  // The five weight/box fields start EMPTY and are filled from the effective
+  // values once the família is known (#2358 — see `planejarDimensoesPublicacao`
+  // below); a kit's stored copy never enters the payload.
+  const pubProduto = toPublishProduto(produtoId, produto, DIMENSOES_KIT_INDEFINIDAS);
   const condicao = typeof extra?.condicao === 'number' ? extra.condicao : null;
   // Same singleton, same read — `buildParentAttributes` turns this into the
   // listing's `BRAND`, falling back to whatever the link doc already stores.
@@ -529,7 +540,7 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
       skuPaiAtributo: existingVar?.raw.skuPaiAtributo === true,
     });
     variations.push({
-      produto: toPublishProduto(child.id, child.data),
+      produto: toPublishProduto(child.id, child.data, DIMENSOES_KIT_INDEFINIDAS),
       variacoesUid: child.data.variacoesUid ?? [],
       availableQuantity: childAvailable,
       mlVariationId: existingVar?.mlId ?? null,
@@ -541,6 +552,39 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
     throw new MercadoLivrePublishError([
       'Esta família de migração não tem variações vinculadas no ERP.',
     ]);
+  }
+
+  // ---- Weight and box (#2358) ---------------------------------------------
+  // A kit's weight and box are COMPUTED from its components here, at send time,
+  // and never read from the kit's stored fields. One loader for the whole
+  // publish (it reads nothing at all when no produto in hand is a kit), and
+  // every refusal — a kit with no computable box, a cycle, nesting too deep —
+  // is raised HERE, before the grupo reads and above all before a single
+  // picture is uploaded.
+  const dimensoesDe = await carregarDimensoesDoAnuncio(db, [
+    { id: produtoId, data: produto },
+    ...children,
+  ]);
+  const forma: FormaDoAnuncio =
+    variations.length === 0
+      ? 'simples'
+      : listingModel === 'user-products'
+        ? 'user-products'
+        : 'variacoes-legado';
+  const planoDimensoes = planejarDimensoesPublicacao({
+    forma,
+    pai: { id: produtoId, nome: produto.nome, ehKit: produto.ehKit },
+    filhos: variations.map((v) => ({ id: v.produto.id, nome: v.produto.nome })),
+    efetiva: (id) => dimensoesDe(id, { exigirCaixa: true }),
+  });
+  if (planoDimensoes.issues.length > 0) throw new MercadoLivrePublishError(planoDimensoes.issues);
+  Object.assign(pubProduto, planoDimensoes.pai);
+  for (const v of variations) {
+    const proprias = planoDimensoes.membros.get(v.produto.id);
+    if (proprias) {
+      v.produto = { ...v.produto, ...proprias };
+      v.pesoEPacoteProprios = true;
+    }
   }
 
   // ---- Variation groups ---------------------------------------------------
@@ -1030,9 +1074,17 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
             registrado: registradoFiscal(linkDoc?.data),
           },
         ];
+  // #2358: `net_weight`/`gross_weight` from the EFFECTIVE weights — a kit's are
+  // computed from its components. Weight only, so no box is required here (a
+  // kit without one was already refused above).
+  const efetivaPai = dimensoesDe(produtoId);
   const dadosFiscais = await enviarDadosFiscais(
     { db, api, operacaoOuterRef: deps.operacaoOuterRef ?? null },
-    alvosFiscais,
+    alvosFiscais.map((alvo) =>
+      alvo.produtoId === produtoId
+        ? alvoFiscalComPesosEfetivos(alvo, efetivaPai, null)
+        : alvoFiscalComPesosEfetivos(alvo, dimensoesDe(alvo.produtoId), efetivaPai),
+    ),
   );
 
   return {
@@ -1055,32 +1107,33 @@ async function defaultGetMe(api: MercadoLivreApi): Promise<MlUser> {
   return api.getMe();
 }
 
+/**
+ * ⚠️ Takes the weight/box as `dimensoes`, never from `p` (#2358): a kit's stored
+ * five fields are a legacy copy nothing maintains, so the produto's own fields
+ * are not even accepted here — the caller passes the EFFECTIVE values.
+ */
 function toPublishProduto(
   id: string,
   p: {
     nome: string;
     sku?: string | null;
     ehUsado?: boolean;
-    pesoLiquidoKg?: number | null;
-    pesoBrutoKg?: number | null;
-    alturaCm?: number | null;
-    larguraCm?: number | null;
-    profundidadeCm?: number | null;
     precos?: Record<string, { valor: number }> | null;
     ordem?: number | null;
     propagatePriceToChildren?: boolean | null;
   },
+  dimensoes: DimensoesKit,
 ): PublishProduto {
   return {
     id,
     nome: p.nome,
     sku: p.sku ?? null,
     ehUsado: p.ehUsado ?? false,
-    pesoLiquidoKg: p.pesoLiquidoKg ?? null,
-    pesoBrutoKg: p.pesoBrutoKg ?? null,
-    alturaCm: p.alturaCm ?? null,
-    larguraCm: p.larguraCm ?? null,
-    profundidadeCm: p.profundidadeCm ?? null,
+    pesoLiquidoKg: dimensoes.pesoLiquidoKg,
+    pesoBrutoKg: dimensoes.pesoBrutoKg,
+    alturaCm: dimensoes.alturaCm,
+    larguraCm: dimensoes.larguraCm,
+    profundidadeCm: dimensoes.profundidadeCm,
     precos: p.precos ?? null,
     ordem: p.ordem ?? null,
     propagatePriceToChildren: p.propagatePriceToChildren ?? null,

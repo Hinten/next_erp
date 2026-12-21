@@ -439,7 +439,14 @@ export const pedidoSchema = z.object({
   // the UI dereferences them through Firestore .get() when needed. The issuing
   // Filial is NOT a pedido field: the NFe orchestrator resolves it from the
   // pedido's integração (`integracao.filialIntegracaoPedidoOuterRef`).
-  vendedorPedidoOuterRef: outerRefSchema.nullable().default(null).describe('Vendedor'),
+  // Older orders also store the seller as a bare usuarios/<uid>. Keep that
+  // value intact through edits and accept it only on this reference.
+  vendedorPedidoOuterRef: z
+    .string()
+    .regex(/^(?:documents(?:\/[^/]+\/[^/]+)+|usuarios\/[^/]+)$/)
+    .nullable()
+    .default(null)
+    .describe('Vendedor'),
   integracaoPedidoOuterRef: outerRefSchema.nullable().default(null).describe('Integração'),
   operacaoPedidoOuterRef: outerRefSchema.nullable().default(null).describe('Operação'),
   clientePedidoOuterRef: outerRefSchema.nullable().default(null).describe('Cliente'),

@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Anchor, Group, Stack, Title } from '@mantine/core';
@@ -16,10 +17,11 @@ export default function DepositoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.estoque.write);
-  const { allowed: canDelete } = usePermission(PERM.estoque.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(depositoCollection.docRef(db, {}, id));
     router.replace('/depositos');
   }

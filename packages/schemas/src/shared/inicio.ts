@@ -226,6 +226,23 @@ export function inicioDespachoFonte(value: Omit<InicioDespacho, 'metrica'>): Que
 export function inicioDespachoHref(value: InicioDespacho): string {
   return `/pedidos?${new URLSearchParams({ inicioDespacho: `eq:${JSON.stringify(inicioDespachoSchema.parse(value))}` })}`;
 }
+export const vendedorUidSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^(?!invalid:)[^/\s]+$/);
+export const vendedoresPedidoSchema = z.array(
+  z.strictObject({ uid: vendedorUidSchema, nome: z.string().trim().min(1) }),
+);
+
+export function vendedorPedidoPredicado(uid: string): QueryPredicate {
+  return {
+    field: 'vendedorPedidoOuterRef',
+    op: 'in',
+    value: [`documents/usuarios/${uid}`, `usuarios/${uid}`],
+  };
+}
+
 export function inicioVendasPredicado(
   uid: string,
   inicioUs: number,
@@ -233,11 +250,7 @@ export function inicioVendasPredicado(
 ): QueryPredicate {
   return {
     and: [
-      {
-        field: 'vendedorPedidoOuterRef',
-        op: 'in',
-        value: [`documents/usuarios/${uid}`, `usuarios/${uid}`],
-      },
+      vendedorPedidoPredicado(uid),
       { field: 'ehSaida', op: 'eq', value: true },
       { field: 'estado', op: 'in', value: [ESTADO_PEDIDO.pago, ESTADO_PEDIDO.finalizado] },
       { field: 'timestamp', op: 'gte', value: inicioUs },

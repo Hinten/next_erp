@@ -1627,9 +1627,12 @@ export const shopeeBuyerPaymentInfoSchema = z
     /** The checkout snapshot. See the clock warning above. */
     buyer_total_amount: wireNumber().nullable().default(null),
     /**
-     * The buyer's transaction fee at checkout — a candidate for the financing
-     * charge an installment buyer pays on top of the goods. Read only by the
-     * import's log line until a real BR body says which field carries it.
+     * The buyer's transaction fee at checkout — on BR, the financing charge a
+     * credit-card instalment buyer pays on top of the goods (production log
+     * read, 2026-12-18: positive exactly on the orders whose buyer total
+     * exceeded lines + freight, and equal to that excess). The app's
+     * `encargoDoCompradorShopee` reads it under a clock guard — see the
+     * snapshot warning above.
      */
     initial_buyer_txn_fee: wireNumber().nullable().default(null),
     /** [BR] */

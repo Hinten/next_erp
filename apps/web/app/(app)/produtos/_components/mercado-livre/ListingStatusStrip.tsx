@@ -74,6 +74,14 @@ export interface ListingStatusStripProps {
    * costs no round trip.
    */
   urlResolvida?: string | null;
+  /**
+   * A member's own MLB item id, for a User-Products anúncio whose member links
+   * are on hand (`membroParaLink`). Its page is the answer with NO round trip,
+   * which is also what keeps the link working when ML no longer resolves the
+   * família id stored on the parent — the case where every variation's own link
+   * opened and this one said "o anúncio não existe mais".
+   */
+  membroItemId?: string | null;
   /** True while {@link onAbrirAnuncio} is resolving this listing's URL. */
   abrindo?: boolean;
   /**
@@ -101,8 +109,9 @@ export interface ListingStatusStripProps {
  *    and acting.
  *  - a link to the **live listing**. Legacy listings resolve client-side; a
  *    User-Products family's stored id addresses nothing public, so there the
- *    control asks the backend for the URL on click (`onAbrirAnuncio`) and turns
- *    into an ordinary anchor once it has one.
+ *    link goes to a member's own item (`membroItemId`) when the member links are
+ *    on hand, and only otherwise asks the backend for the URL on click
+ *    (`onAbrirAnuncio`), turning into an ordinary anchor once it has one.
  */
 export function ListingStatusStrip({
   link,
@@ -111,15 +120,18 @@ export function ListingStatusStrip({
   rechecking,
   onReverificar,
   urlResolvida,
+  membroItemId,
   abrindo = false,
   onAbrirAnuncio,
 }: ListingStatusStripProps) {
   const estado = parseEstado(link.estado);
   const model = listingModel(link);
   const latched = isStockLatched(link);
-  // The resolved URL wins: `listingPermalink` answers null for a User-Products
-  // family, whose stored id addresses nothing public.
-  const permalink = urlResolvida ?? listingPermalink(link);
+  // The resolved URL wins. Next, a member's own item: a User-Products família's
+  // stored id addresses nothing public, so without a member `listingPermalink`
+  // answers null and the control below asks the backend instead.
+  const permalink =
+    urlResolvida ?? listingPermalink(link, { firstMemberItemId: membroItemId ?? null });
   // Published under User Products, where the stored id is a FAMILY and no
   // string transform reaches a page — so the affordance asks ML instead. Same
   // words either way: the operator should not have to know which of the two

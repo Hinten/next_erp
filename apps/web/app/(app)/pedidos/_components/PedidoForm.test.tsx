@@ -73,6 +73,9 @@ vi.mock('./tabs', () => {
       };
     }) => (
       <>
+        <span data-testid="exchange-operation">
+          {String(form.getValues('operacaoPedidoOuterRef'))}
+        </span>
         <span data-testid="exchange-fields">
           {String(form.getValues('integracaoPedidoOuterRef'))}|
           {String(form.getValues('listaDePrecosOuterRef'))}
@@ -81,6 +84,9 @@ vi.mock('./tabs', () => {
           type="button"
           onClick={() => {
             form.setValue('integracaoPedidoOuterRef', 'documents/integracao/manual', {
+              shouldDirty: true,
+            });
+            form.setValue('operacaoPedidoOuterRef', 'documents/operacao/manual', {
               shouldDirty: true,
             });
             form.setValue('listaDePrecosOuterRef', 'documents/listaDePrecos/manual', {
@@ -330,6 +336,7 @@ it('keeps manual exchange selections across a refresh and tab switch', () => {
           clientePedidoOuterRef: null,
           enderecoFiscalOuterRef: null,
           itensDevolvidos: null,
+          operacaoPedidoOuterRef: `documents/operacao/${id}`,
           integracaoPedidoOuterRef: `documents/integracao/${id}`,
           listaDePrecosOuterRef: `documents/listaDePrecos/${id}`,
         }}
@@ -337,13 +344,17 @@ it('keeps manual exchange selections across a refresh and tab switch', () => {
     </MantineTestProvider>
   );
   const { rerender } = render(draft('initial'));
+  const operation = () => screen.getByTestId('exchange-operation').textContent;
+  expect(operation()).toBe('documents/operacao/initial');
   const fields = () => screen.getByTestId('exchange-fields').textContent;
   expect(fields()).toBe('documents/integracao/initial|documents/listaDePrecos/initial');
   fireEvent.click(screen.getByText('Alterar seleção'));
   rerender(draft('refreshed'));
+  expect(operation()).toBe('documents/operacao/manual');
   expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
   fireEvent.click(screen.getByRole('tab', { name: /Devolução/ }));
   fireEvent.click(screen.getByRole('tab', { name: /Principal/ }));
+  expect(operation()).toBe('documents/operacao/manual');
   expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
 });
 

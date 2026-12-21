@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import type { Firestore } from 'firebase/firestore';
@@ -115,6 +116,7 @@ function MedidasMercadoLivreManagerContents({
   flushRef,
   onDirtyChange,
 }: MedidasMercadoLivreManagerProps) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const client = useMercadoLivreClient();
   // Backend gates: read for domains/specs, write for sync.
   const { allowed: canRead, loading: permsLoading } = usePermission(PERM.integracao.read);
@@ -221,6 +223,11 @@ function MedidasMercadoLivreManagerContents({
   const flushRemovals = useCallback(async () => {
     const pending = removalsRef.current;
     if (pending.length === 0) return;
+    if (!canDeleteNow()) {
+      throw new AfterSaveBlockedError(
+        'Desfaça as exclusões pendentes para salvar sem acesso de Super user.',
+      );
+    }
     const gate = sizeChartGate('excluir', {
       readOnly: Boolean(disabled),
       hasClient: client != null,
@@ -249,7 +256,17 @@ function MedidasMercadoLivreManagerContents({
       removalSavingRef.current = false;
       setRemovalSaving(false);
     }
-  }, [busyChart, canWrite, chartsMap, client, db, disabled, replaceRemovals, tabMediId]);
+  }, [
+    busyChart,
+    canDeleteNow,
+    canWrite,
+    chartsMap,
+    client,
+    db,
+    disabled,
+    replaceRemovals,
+    tabMediId,
+  ]);
 
   useEffect(() => {
     if (!flushRef) return;
@@ -503,6 +520,7 @@ function MedidasMercadoLivreManagerContents({
     try {
       // A sent guia is keyed by its ML chart id server-side, so the backend
       // resolves it by identity rather than position — no index guard needed.
+      if (!canDeleteNow()) return;
       await client.sizeChartExcluir({ integracaoId, tabMediId, chartId });
       notifications.show({
         color: 'blue',
@@ -727,23 +745,25 @@ function MedidasMercadoLivreManagerContents({
                       >
                         Editar
                       </SizeChartActionButton>
-                      <SizeChartActionButton
-                        size="compact-xs"
-                        variant="subtle"
-                        color="red"
-                        loading={rowBusy}
-                        gate={
-                          accountRemovals.some((r) => r.chartIndex === index) && !chartSent
-                            ? {
-                                disabled: true,
-                                motivo: 'Desfaça a exclusão pendente antes de marcar esta guia.',
-                              }
-                            : listGate('excluir', rowInput)
-                        }
-                        onClick={() => void removeChart(conta.id, index, chart)}
-                      >
-                        Excluir
-                      </SizeChartActionButton>
+                      {canDelete && (
+                        <SizeChartActionButton
+                          size="compact-xs"
+                          variant="subtle"
+                          color="red"
+                          loading={rowBusy}
+                          gate={
+                            accountRemovals.some((r) => r.chartIndex === index) && !chartSent
+                              ? {
+                                  disabled: true,
+                                  motivo: 'Desfaça a exclusão pendente antes de marcar esta guia.',
+                                }
+                              : listGate('excluir', rowInput)
+                          }
+                          onClick={() => canDeleteNow() && void removeChart(conta.id, index, chart)}
+                        >
+                          Excluir
+                        </SizeChartActionButton>
+                      )}
                     </Group>
                   </Group>
                 );

@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
@@ -46,7 +47,7 @@ export default function CanalLojaIntegradaPage() {
   // button and the rail appear a beat after mount.
   const { allowed: canRead } = usePermission(PERM.integracao.read);
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { allowed: canImportOrders } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarProdutosLiAction();
   const pedidoManual = useImportarPedidoManualLiAction();
@@ -189,6 +190,7 @@ export default function CanalLojaIntegradaPage() {
                       'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
                   },
                   run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                    if (!canDeleteNow()) return;
                     await Promise.all(
                       rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
                     );

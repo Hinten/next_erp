@@ -245,7 +245,7 @@ function Host({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
     <QueryClientProvider client={qc}>
-      <MantineTestProvider>{children}</MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion>{children}</MantineTestProvider>
     </QueryClientProvider>
   );
 }
@@ -623,7 +623,7 @@ describe('aba Shopee — quando ela lê', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const pagina = (aba: string) => (
       <QueryClientProvider client={qc}>
-        <MantineTestProvider>
+        <MantineTestProvider allowSavedDeletion>
           <SectionTabs
             sections={['Dados gerais', 'Shopee']}
             persistentSections={['Shopee']}

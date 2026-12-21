@@ -258,7 +258,9 @@ export type ReputacaoAuditoriaDevolucao = z.infer<typeof reputacaoAuditoriaDevol
  *   first check answers;
  * - `proximaConferenciaEm` — when the sweep should look again (µs); `null` once the
  *   audit is no longer `pendente`. The sweep's collection-group index orders on it;
- * - `cienteEm` — when an operator acknowledged the result (µs), or `null`.
+ * - `cienteEm` — when an operator acknowledged the result (µs), or `null`. It
+ *   covers the impact the operator saw: a later check whose impact differs (a
+ *   verdict or the fee total moved) raises the aviso again.
  *
  * NON-strict: unknown keys are stripped on parse.
  */

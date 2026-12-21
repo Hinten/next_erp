@@ -41,6 +41,15 @@ export interface VetorDinheiroShopee {
   readonly protecao: number;
   readonly coins: number;
   readonly voucherFromShopee: number;
+  /**
+   * The buyer's card-instalment charge, INSIDE `buyerTotal` when set — what
+   * `buyer_payment_info.initial_buyer_txn_fee` (and, on most real orders,
+   * `order_income.buyer_transaction_fee`) carries. `0` ⇒ no
+   * `buyer_payment_info` block at all, as on the four real vectors.
+   */
+  readonly encargoComprador: number;
+  /** The checkout snapshot's `buyer_total_amount`; `null` ⇒ equal to `buyerTotal`. */
+  readonly totalNoCheckout: number | null;
 }
 
 const BASE: VetorDinheiroShopee = {
@@ -67,6 +76,8 @@ const BASE: VetorDinheiroShopee = {
   protecao: 0,
   coins: 0,
   voucherFromShopee: 0,
+  encargoComprador: 0,
+  totalNoCheckout: null,
 };
 
 /** A synthetic vector: {@link BASE} with the fields that matter overridden. */
@@ -215,7 +226,8 @@ export function escrowDoVetor(
       voucher_from_seller: v.voucherSeller,
       pix_discount: v.pixDiscount,
       payment_promotion: 0,
-      buyer_payment_method: 'Pix',
+      buyer_payment_method: v.encargoComprador > 0 ? 'Credit Card/Debit Card' : 'Pix',
+      ...(v.encargoComprador > 0 ? { buyer_transaction_fee: v.encargoComprador } : {}),
       items: [
         {
           item_id: ITEM_ID,
@@ -231,6 +243,17 @@ export function escrowDoVetor(
         },
       ],
     },
+    ...(v.encargoComprador > 0
+      ? {
+          buyer_payment_info: {
+            is_paid_by_credit_card: true,
+            buyer_payment_method: 'Credit Card/Debit Card',
+            buyer_total_amount: v.totalNoCheckout ?? v.buyerTotal,
+            initial_buyer_txn_fee: v.encargoComprador,
+            iof_tax_amount: 0,
+          },
+        }
+      : {}),
     ...over,
   });
 }

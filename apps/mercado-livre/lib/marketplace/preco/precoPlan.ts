@@ -573,6 +573,30 @@ export function buildPrecoDrafts(
       );
       continue;
     }
+    // The listing is CLOSED (`estado 'c'` — stamped by the `items` status sync,
+    // by "Reverificar anúncio" on a 404, or inherited from the Flutter app; on a
+    // User-Products family only once EVERY member is closed). ML never reopens a
+    // closed item id — relisting mints a new one — so the send-time GET can only
+    // answer `closed` (→ CLOSED) or, once ML purges the item, 404 (→ a
+    // GET_PRODUTO_ERROR FALHA on every run: 5 of the 7 failures of the first
+    // production dry run, 2026-12-21). This is the predicate the anchor query
+    // already applies — `linkHasLiveListing` is false for `'c'`, so a produto
+    // whose ONLY listing is closed never reaches this loop — and the rung makes
+    // the produto that keeps ANOTHER live listing agree with it, as the stock
+    // planner's `status-nao-enviavel` trim already does. ⚠️ It reads the derived
+    // `estado`, never the stored `status`: see "the STORED status never gates
+    // the plan" in the spec.
+    if (link.estado === ESTADO_PUBLICACAO_ML.cancelado) {
+      skips.push(
+        skipPlano({
+          itemId,
+          produtoId: row.produtoId,
+          code: 'ANUNCIO_ENCERRADO',
+          linkDocId: link.linkDocId,
+        }),
+      );
+      continue;
+    }
 
     if (link.isUserProductModel !== true || row.children.length === 0) {
       // Legacy always sends the anchor price (uniform family price is all ML

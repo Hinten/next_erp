@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { somarDiasCivis } from '@delfrance/core/datetime';
 import {
@@ -500,7 +501,7 @@ test.describe.serial('Canais Loja Integrada e2e — TableView / ObjectView', () 
     await expectFieldAfterReload(page, 'Nome', `${prefix}-004-editada`);
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/loja-integrada/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/loja-integrada$/, { timeout: 15_000 });

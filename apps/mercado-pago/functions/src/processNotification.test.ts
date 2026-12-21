@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { logger } from 'firebase-functions';
 
 import { MERCADO_PAGO_NOTIFICATION_QUEUE, TASK_MAX_ATTEMPTS } from '../../lib/payments/notificacao';
+import { mercadoPagoOAuthConfig } from '../../lib/payments/mercadoPago';
+import { SEGREDOS_MERCADO_PAGO } from './secrets';
 
 /**
  * `processNotification.ts` had no test at all, and the thing it does is exactly
@@ -204,6 +206,43 @@ describe('processMercadoPagoNotification declared options', () => {
       'apphosting@p.iam.gserviceaccount.com',
       '1-compute@developer.gserviceaccount.com',
     ]);
+  });
+
+  /** The ENV VAR names the endpoint fills from secrets (`[]` when none). */
+  const segredos = (): (string | undefined)[] =>
+    ((endpoint.secretEnvironmentVariables as { key?: string }[] | undefined) ?? []).map(
+      (s) => s.key,
+    );
+
+  it('binds the Mercado Pago app credentials (the first real payment crashed without them)', () => {
+    // App Hosting's own secrets, read under the env var names the code uses.
+    expect(endpoint.secretEnvironmentVariables).toEqual([
+      { key: 'MERCADO_PAGO_CLIENT_ID', secret: 'mercado-pago-client-id' },
+      { key: 'MERCADO_PAGO_CLIENT_SECRET', secret: 'mercado-pago-client-secret' },
+    ]);
+    expect(endpoint.secretEnvironmentVariables).toEqual([...SEGREDOS_MERCADO_PAGO]);
+  });
+
+  it('what it binds is exactly what the payment refetch reads', () => {
+    // Tie the binding to the READER, not to a literal: a binding whose env var
+    // (`key`) is any other name — the secret's own `mercado-pago-client-id`, say,
+    // which is what the SDK's `secrets:` option would produce — leaves the env var
+    // unset and the task crashes exactly as it did on 2026-12-16. Near-miss
+    // first: nothing bound must still throw.
+    const lidos = ['MERCADO_PAGO_CLIENT_ID', 'MERCADO_PAGO_CLIENT_SECRET'];
+    const tocados = [...new Set([...lidos, ...segredos().filter((k): k is string => !!k)])];
+    const antes = new Map(tocados.map((k) => [k, process.env[k]]));
+    try {
+      for (const k of tocados) delete process.env[k];
+      expect(() => mercadoPagoOAuthConfig()).toThrow(/MERCADO_PAGO_CLIENT_ID/);
+      for (const k of segredos()) if (k) process.env[k] = 'valor-de-teste';
+      expect(() => mercadoPagoOAuthConfig()).not.toThrow();
+    } finally {
+      for (const [k, v] of antes) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('the export name IS the queue name — a half-applied rename cannot ship', () => {

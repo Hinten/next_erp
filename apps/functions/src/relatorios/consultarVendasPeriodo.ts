@@ -113,12 +113,14 @@ const contaSchema = z.object({
   nome: z.string().min(1),
   tipo: integracaoTipoSchema,
   ativo: z.boolean().default(true),
+  cor: z.int().nullable().catch(null),
 });
 
 export async function carregarVendasPeriodo(
   db: Firestore,
   periodos: NonNullable<ReturnType<typeof janelasVendas>>,
   geradoEm: number,
+  incluirCores = false,
 ) {
   const grupos = (
     await Promise.all(
@@ -136,7 +138,12 @@ export async function carregarVendasPeriodo(
     if (!g.saida && g.operacao) operacoes.add(g.operacao);
   }
   const [canais, ops] = await Promise.all([
-    lerReferencias(db, 'integracao', ids, ['nome', 'tipo', 'ativo']),
+    lerReferencias(db, 'integracao', ids, [
+      'nome',
+      'tipo',
+      'ativo',
+      ...(incluirCores ? ['cor'] : []),
+    ]),
     lerReferencias(db, 'operacao', operacoes, ['tipo', 'finNFe']),
   ]);
   const contas = new Map<string, VendasPeriodo['contas'][number]>();
@@ -153,8 +160,9 @@ export async function carregarVendasPeriodo(
     const canal = g.conta ? contaSchema.safeParse(canais.get(g.conta)) : null;
     const conta = canal?.success ? g.conta : null;
     if (conta && canal?.success) {
-      const { nome, tipo, ativo } = canal.data;
-      contas.set(conta, { id: conta, nome, tipo, ativa: ativo });
+      const { nome, tipo, ativo, cor } = canal.data;
+      // Older web clients strictly validate the account keys.
+      contas.set(conta, { id: conta, nome, tipo, ativa: ativo, ...(incluirCores ? { cor } : {}) });
     }
     const dia = dataCivilNoFuso(g.diaMs, FUSO_FISCAL);
     const key = JSON.stringify([g.anterior, dia, conta]);
@@ -202,7 +210,7 @@ export async function consultarVendasPeriodoHandler(request: CallableRequest<unk
   const input = vendasPeriodoConsultaSchema.safeParse(request.data);
   const periodos = input.success && janelasVendas(input.data, agora);
   if (!periodos) throw new HttpsError('invalid-argument', 'Informe um período válido até hoje.');
-  return carregarVendasPeriodo(getDb(), periodos, agora);
+  return carregarVendasPeriodo(getDb(), periodos, agora, input.data.incluirCores === true);
 }
 
 export const consultarVendasPeriodo = onCall(consultarVendasPeriodoHandler);

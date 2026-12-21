@@ -27,15 +27,13 @@ import { type DocumentReference, type Firestore, getDocFromServer } from 'fireba
 import { useFormContext } from 'react-hook-form';
 import { useObjectViewSections, useSectionActive, valuesEqual } from '@delfrance/ui';
 import {
-  CAMPOS_DIMENSOES_KIT,
   custoDoKit,
   dimensoesDoKit,
   idFromRef,
   decidirComponente,
+  projetarMedidas,
   unidadeVendavel,
-  type CampoDimensoesKit,
   type ComponentesKit,
-  type DimensoesKit,
   type ProdutoMedidas,
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
@@ -47,60 +45,17 @@ import { stripKitForSave, type KitDraft } from '@/lib/produtos/kitDraft';
 
 export { stripKitForSave } from '@/lib/produtos/kitDraft';
 
-type KitRollupField = 'custo' | CampoDimensoesKit;
+/**
+ * The one field this manager writes into the form. A kit's weight and box are
+ * NOT written: they are computed from the components at the moment they are
+ * used (every marketplace send and the pedido freight quote, #2358), so the
+ * header only displays them and the kit's own stored values are never touched.
+ */
+type KitRollupField = 'custo';
 
 interface AssistantKitRollups {
   recipe: Record<string, KitDraft>;
   writes: Map<KitRollupField, { before: unknown; after: number }>;
-}
-
-/**
- * Decide which of the five derived fields to push to the form — pure, so the
- * sync logic is unit-testable without a React render. Returns the
- * `(field, value)` patches only when syncing is on, the produto is a kit, the
- * rollup has resolved, AND the form's current value differs (so a consistent kit
- * isn't needlessly dirtied).
- *
- * ⚠️ A `null` field is SKIPPED, never written. It means one of two things and
- * both must leave the stored value alone: the component reads are still in
- * flight, or `dimensoesDoKit` could not derive that field at all (no component
- * resolved a full box). Writing the estimator's `DIMENSOES_PADRAO` fallback
- * would turn a guess into a stored measurement — the server rollup
- * (`recalcularDimensoesKit`, #1152) skips it for exactly the same reason.
- */
-export function kitDimensoesFormPatches(
-  syncPesoToForm: boolean,
-  ehKit: boolean,
-  dimensoesResult: DimensoesKit | null,
-  current: Readonly<Partial<Record<CampoDimensoesKit, unknown>>>,
-): Array<{ field: CampoDimensoesKit; value: number }> {
-  if (!syncPesoToForm || !ehKit || !dimensoesResult) return [];
-  const patches: Array<{ field: CampoDimensoesKit; value: number }> = [];
-  for (const field of CAMPOS_DIMENSOES_KIT) {
-    const value = dimensoesResult[field];
-    if (value === null) continue;
-    if (current[field] === value) continue;
-    patches.push({ field, value });
-  }
-  return patches;
-}
-
-/**
- * The component fields the kit rollup reads, projected out of a raw produto doc.
- * Both read paths (the batched effect and `addComponent`'s validate-and-seed) go
- * through this, so neither can cache a narrower shape than `dimensoesDoKit`
- * expects.
- */
-function projetarMedidas(d: Record<string, unknown> | undefined): ProdutoMedidas {
-  const num = (k: string) => (d?.[k] as number | null | undefined) ?? null;
-  return {
-    pesoBrutoKg: num('pesoBrutoKg'),
-    pesoLiquidoKg: num('pesoLiquidoKg'),
-    alturaCm: num('alturaCm'),
-    larguraCm: num('larguraCm'),
-    profundidadeCm: num('profundidadeCm'),
-    paiId: (d?.paiId as string | null | undefined) ?? null,
-  };
 }
 
 /** A component that cannot supply its own weight — the rollup needs the parent. */
@@ -179,12 +134,6 @@ export interface KitManagerProps {
    */
   syncCustoToForm?: boolean;
   /**
-   * Push the computed kit weight into the form's `pesoBrutoKg`/`pesoLiquidoKg`
-   * fields (default `true`). Pass `false` for variation-child instances — they
-   * have no weight fields in the parent form; the weight is still shown.
-   */
-  syncPesoToForm?: boolean;
-  /**
    * Extra produto ids to hide from the component picker (beyond `produtoId`
    * itself, always excluded) — e.g. the kit's variation children. Mirrors the
    * Flutter `optionsFilter` (excludes self + variations).
@@ -215,7 +164,6 @@ export function KitManager({
   resetRevisionRef,
   ehKit: ehKitProp,
   syncCustoToForm = true,
-  syncPesoToForm = true,
   excludeIds,
   assistantStageRef,
   assistantCanPromote = false,
@@ -237,8 +185,8 @@ export function KitManager({
    * registration down — so this component now MOUNTS at page load instead of on
    * first open. Its eager work must not follow it there: the component reads
    * below are `getDocFromServer` (one per component, one per component parent,
-   * and once more per nested per-variation `KitManager`), and the two form-sync
-   * effects write with `shouldDirty: true`, which arms the unsaved-changes guard
+   * and once more per nested per-variation `KitManager`), and the cost form-sync
+   * effect writes with `shouldDirty: true`, which arms the unsaved-changes guard
    * before the operator has touched anything. Both were previously gated behind
    * "the operator opened the Kit tab"; the latch keeps them there.
    *
@@ -501,9 +449,10 @@ export function KitManager({
   }, [activeIds, custoCache, paiCache, components]);
 
   // Kit weight AND box are DYNAMIC (Flutter `getPesoBrutoKg`/`getPesoLiquidoKg`
-  // for the weight; the box is #1152). `null` until every component is cached —
-  // and note `dimensoesDoKit` is the SAME function the `recalcularDimensoesKit`
-  // task calls, so the two directions cannot drift.
+  // for the weight; the box is #1152). `null` until every component is cached.
+  // DISPLAY ONLY: nothing writes them into the form or onto the kit (#2358) —
+  // every send and quote computes them through `dimensoesEfetivas`, whose kit
+  // branch is this same `dimensoesDoKit`.
   const dimensoesResult = useMemo(() => {
     if (activeIds.length === 0) return null;
     if (activeIds.some((id) => !(id in dimensoesCache))) return null; // wait for reads
@@ -535,23 +484,6 @@ export function KitManager({
       return;
     setKitRollup('custo', custoResult.custo, components);
   }, [syncCustoToForm, ehKit, sectionOpened, custoResult, setKitRollup, components]);
-
-  // Push the computed weights and box into the "Dimensões e peso" fields. Only
-  // when they actually differ, so loading an already-consistent kit doesn't mark
-  // the form dirty.
-  useEffect(() => {
-    if (!sectionOpened) return;
-    const patches = kitDimensoesFormPatches(syncPesoToForm, ehKit, dimensoesResult, {
-      pesoBrutoKg: form?.getValues('pesoBrutoKg'),
-      pesoLiquidoKg: form?.getValues('pesoLiquidoKg'),
-      alturaCm: form?.getValues('alturaCm'),
-      larguraCm: form?.getValues('larguraCm'),
-      profundidadeCm: form?.getValues('profundidadeCm'),
-    });
-    for (const { field, value } of patches) {
-      setKitRollup(field, value, components);
-    }
-  }, [syncPesoToForm, ehKit, sectionOpened, dimensoesResult, form, setKitRollup, components]);
 
   const setComponent = (id: string, patch: Partial<KitDraft>) => {
     onChange({ ...components, [id]: { ...components[id], ...patch } as KitDraft });
@@ -691,9 +623,11 @@ export function KitManager({
       <Group justify="space-between" align="flex-start" wrap="nowrap">
         <Text size="sm" c="dimmed">
           Produtos que compõem o kit. O custo, o peso e as dimensões do kit são calculados
-          automaticamente a partir dos componentes e preenchem os campos Custo e Dimensões.
+          automaticamente a partir dos componentes: o custo preenche o campo Custo, e o peso e as
+          dimensões são calculados no envio aos canais e na cotação de frete.
         </Text>
-        <Stack gap={2} align="flex-end" style={{ flexShrink: 0 }}>
+        {/* Capped so a long status line wraps instead of pushing the column off a phone screen. */}
+        <Stack gap={2} align="flex-end" ta="right" style={{ flexShrink: 0, maxWidth: '55%' }}>
           {custoKit !== null && (
             <Text size="sm" fw={600}>
               Custo do kit: {fmtBRL(custoKit)}
@@ -708,6 +642,11 @@ export function KitManager({
             <Text size="xs" c="dimmed">
               Dimensões: {fmtCm(caixaKit.alturaCm)} × {fmtCm(caixaKit.larguraCm)} ×{' '}
               {fmtCm(caixaKit.profundidadeCm)} cm
+            </Text>
+          )}
+          {dimensoesResult && !caixaKit && (
+            <Text size="xs" c="orange">
+              Dimensões: nenhum componente tem as três medidas
             </Text>
           )}
         </Stack>

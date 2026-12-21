@@ -6,7 +6,10 @@
  * (`testing/filaPrecoReconcileLi.ts`), and in a world seeded at the store read. The path; the
  * `'nenhum'` → `'todos'` upgrade inside a slice; the sends under `on` beside an unchanged stock
  * flow; the run start's hand-off against a lost checkpoint; the run's requested conta; and the
- * non-converging holds raising `lojaIntegradaPrecoParado` on a third night. No call to the store:
+ * non-converging holds raising `lojaIntegradaPrecoParado` on a third night. Only a request sends
+ * (`filaPrecoReconcile.ts`, "Only a request sends"): every run that enqueues here carries an
+ * "Atualizar preços" request (`precoSolicitado`) for `CONTA_PRECO_A`, and `CONTA_PRECO_B`, named
+ * by none, is compared and counted `naoSolicitada`, never sent. No call to the store:
  * the global `fetch` throws. Invented ids and prices only.
  */
 import type { Firestore } from 'firebase-admin/firestore';
@@ -88,12 +91,17 @@ const PRECO_ON: AmbienteLi = {
 };
 const SO_PRECO: AmbienteLi = { [CHAMADAS_ENV_LI]: 'on', [P]: 'dry-run' };
 const RAIZ_A = `sincPrecoLojaIntegrada/${CONTA_PRECO_A}`;
+const RAIZ_B = `sincPrecoLojaIntegrada/${CONTA_PRECO_B}`;
+/** The first task of a run started by `CONTA_PRECO_A`'s "Atualizar preços" request. */
+const PEDIDO_A = { precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: false } } as const;
 const SLOT_PRECO = 'reconcileEstoqueLojaIntegrada/slot-preco';
 const RUN_C = 'estoque-reconcile-20270117';
 
 /** The GOLDEN world's askable children, each shown UNDER its target in the store. */
 const IDS = [1001, 1002, 1003, 1004, 1007, 2001];
 const IDS_A = ['1001', '1002', '1003', '1004', '1007'];
+/** The ids of CONTA_PRECO_A's askable children: the only ones a request for it sends. */
+const IDS_DO_PEDIDO = IDS_A.length;
 
 /** A clock that moves only when a test moves it: every stamp equal across worlds. */
 const PARADO = { porLeituraMs: 0, porChamadaMs: 0, entreFatiasMs: 0 } as const;
@@ -354,16 +362,16 @@ function ladoEstoque(m: MundoReconcilePrecoLi) {
 
 describe('the sends under `on` and canary `*`', () => {
   it(
-    'ids-only `preco` tasks, named by the RUN’s window, at slot-preco instants; the stock documents, stock enqueues and the stock slot EQUAL the same world with price `dry-run`',
+    'a request for A: ids-only `preco` tasks of A only, named by the RUN’s window, at slot-preco instants, B counted naoSolicitada; the stock documents, stock enqueues and the stock slot EQUAL the same world with price `dry-run`',
     { timeout: 30_000 },
     async () => {
       const seco = mundo(PRECO_DRY);
-      expect((await cadeia(seco.m, { extra: seco.extra })).erro).toBeNull();
+      expect((await cadeia(seco.m, { extra: seco.extra, primeira: PEDIDO_A })).erro).toBeNull();
       expect(seco.preco.tentativas).toEqual([]);
       expect(seco.m.fake.ler(SLOT_PRECO)).toBeUndefined();
 
       const { m, preco, extra } = mundo(PRECO_ON);
-      const r = await cadeia(m, { extra });
+      const r = await cadeia(m, { extra, primeira: PEDIDO_A });
       expect(r.erro).toBeNull();
       expect(r.resultados.at(-1)).toEqual({ kind: 'encerrado' });
       expect(preco.enviadas.map((e) => `${e.tarefa.contaId}/${e.tarefa.produtoId}`).sort()).toEqual(
@@ -373,9 +381,11 @@ describe('the sends under `on` and canary `*`', () => {
           `${CONTA_PRECO_A}/fb-1`,
           `${CONTA_PRECO_A}/kit-1`,
           `${CONTA_PRECO_A}/raiz-1`,
-          `${CONTA_PRECO_B}/c2-1`,
         ].sort(),
       );
+      // ⚠️ NEAR-MISS: B differs too (its c2-1), and is compared, never sent.
+      expect(ultimo(m, RAIZ_B)?.contadores).toMatchObject({ naoSolicitada: 1 });
+      expect(ultimo(m, RAIZ_B)?.contadores.enfileirados).toBeUndefined();
       for (const e of preco.enviadas) {
         // Ids only: never a price.
         expect(Object.keys(e.tarefa).sort()).toEqual([
@@ -390,7 +400,7 @@ describe('the sends under `on` and canary `*`', () => {
           'tipo',
         ]);
         expect(e.tarefa).toMatchObject({
-          origem: 'reconcile',
+          origem: 'atualizacao',
           baixar: false,
           geracao: 0,
           janela: janelaPrecoLi(m.fake.ler(CAMINHO_RUN_RECONCILE_LI)?.iniciadoEmMs as number),
@@ -419,6 +429,7 @@ describe('the run start’s hand-off', () => {
       // Up to the run start's hand-off.
       const ate = await cadeia(m, {
         extra,
+        primeira: PEDIDO_A,
         ate: (x) => x.kind === 'continua' && x.fasePreco === FASE_RECONCILE_PRECO_LI.filaPreco,
       });
       const passagem = ate.resultados.at(-1);
@@ -435,7 +446,7 @@ describe('the run start’s hand-off', () => {
       expect(perdida.erro).not.toBeNull();
       expect(m.fake.ler(SLOT_PRECO)).toBeDefined();
       const enviadasAntes = preco.enviadas.length;
-      expect(enviadasAntes).toBe(IDS.length);
+      expect(enviadasAntes).toBe(IDS_DO_PEDIDO);
 
       // The retry at the same seq: no drain read from its own reservation.
       m.fake.falharEscrita(CAMINHO_RUN_RECONCILE_LI, null);
@@ -447,7 +458,7 @@ describe('the run start’s hand-off', () => {
       ).toBeUndefined();
       // Every send met its own name again: none doubled.
       expect(preco.enviadas).toHaveLength(enviadasAntes);
-      expect(preco.tentativas).toHaveLength(2 * IDS.length);
+      expect(preco.tentativas).toHaveLength(2 * IDS_DO_PEDIDO);
       expect(ultimo(m, RAIZ_A)?.contadores).toMatchObject({ enfileirados: 5, filaIniciada: 1 });
       expect(ultimo(m, RAIZ_A)?.contadores.drenagem).toBeUndefined();
       expect(
@@ -463,7 +474,7 @@ describe('the run start’s hand-off', () => {
 
 describe('the run’s requested conta (precoSolicitado)', () => {
   it.each([true, false])(
-    'its sends are `atualizacao` with its permitirBaixar (%s); the other conta’s `reconcile`, false',
+    'its sends are `atualizacao` with its permitirBaixar (%s); the other conta sends nothing (naoSolicitada)',
     { timeout: 30_000 },
     async (permitirBaixar) => {
       const { m, preco, extra } = mundo(PRECO_ON);
@@ -476,7 +487,8 @@ describe('the run’s requested conta (precoSolicitado)', () => {
         preco.enviadas.map((e) => [e.tarefa.contaId, [e.tarefa.origem, e.tarefa.baixar]]),
       );
       expect(porConta.get(CONTA_PRECO_A)).toEqual(['atualizacao', permitirBaixar]);
-      expect(porConta.get(CONTA_PRECO_B)).toEqual(['reconcile', false]);
+      expect(porConta.has(CONTA_PRECO_B)).toBe(false);
+      expect(ultimo(m, RAIZ_B)?.contadores).toMatchObject({ naoSolicitada: 1 });
     },
   );
 });
@@ -485,8 +497,11 @@ describe('the run’s requested conta (precoSolicitado)', () => {
 /*                Non-convergence across nights, and its Parado               */
 /* -------------------------------------------------------------------------- */
 
-describe('three nights in a row', () => {
-  /** Three runs of the same world, a day apart; the third under `ambiente3`. */
+describe('three requests in a row', () => {
+  /**
+   * Three runs of the same world, a day apart, each started by A's "Atualizar preços" request
+   * (only a request sends); the third under `ambiente3`.
+   */
   async function tresNoites(ambiente3: AmbienteLi) {
     const w = mundo(PRECO_ON);
     const noites = [
@@ -502,6 +517,7 @@ describe('three nights in a row', () => {
       const r = await cadeia(w.m, {
         execucaoId: noite.execucaoId,
         extra: { ...w.extra, ambiente: noite.ambiente },
+        primeira: PEDIDO_A,
       });
       expect(r.erro).toBeNull();
       expect(r.resultados.at(-1)).toEqual({ kind: 'encerrado' });
@@ -514,18 +530,18 @@ describe('three nights in a row', () => {
     `avisos/${chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoParado, conta, entidade: 'nao-converge' })}`;
 
   it(
-    'the same keys sent on nights 1 and 2 are HELD on night 3: nothing sent, `nao-converge` raised under `on`',
+    'the same keys sent on runs 1 and 2 are HELD on run 3: nothing sent, `nao-converge` raised under `on` — ⚠️ NEAR-MISS: B, never requested, sent nothing and holds nothing',
     { timeout: 60_000 },
     async () => {
       const w = await tresNoites(PRECO_ON);
-      expect(w.enviadasPorNoite).toEqual([IDS.length, IDS.length, 0]);
+      expect(w.enviadasPorNoite).toEqual([IDS_DO_PEDIDO, IDS_DO_PEDIDO, 0]);
       expect(ultimo(w.m, RAIZ_A)?.contadores).toMatchObject({ naoConverge: 5 });
       expect(w.m.fake.ler(chaveParado(CONTA_PRECO_A))).toMatchObject({
         params: { motivo: 'nao-converge', produtos: 5 },
       });
-      expect(w.m.fake.ler(chaveParado(CONTA_PRECO_B))).toMatchObject({
-        params: { motivo: 'nao-converge', produtos: 1 },
-      });
+      expect(w.m.fake.ler(chaveParado(CONTA_PRECO_B))).toBeUndefined();
+      expect(ultimo(w.m, RAIZ_B)?.contadores).toMatchObject({ naoSolicitada: 1 });
+      expect(ultimo(w.m, RAIZ_B)?.contadores.naoConverge).toBeUndefined();
       expect((w.m.fake.ler(RAIZ_A)?.enviadosPreco as { n: number }[]).every((l) => l.n === 2)).toBe(
         true,
       );
@@ -533,20 +549,17 @@ describe('three nights in a row', () => {
   );
 
   it(
-    '⚠️ NEAR-MISS: night 3 under `dry-run` holds the same rows but writes NO aviso — ONE INFO per conta with its motivo',
+    '⚠️ NEAR-MISS: run 3 under `dry-run` holds the same rows but writes NO aviso — ONE INFO for the held conta with its motivo',
     { timeout: 60_000 },
     async () => {
       const w = await tresNoites(PRECO_DRY);
-      expect(w.enviadasPorNoite).toEqual([IDS.length, IDS.length, 0]);
+      expect(w.enviadasPorNoite).toEqual([IDS_DO_PEDIDO, IDS_DO_PEDIDO, 0]);
       expect(w.m.fake.ler(chaveParado(CONTA_PRECO_A))).toBeUndefined();
       expect(
         w.m.log.linhas
           .filter((l) => l.meta.tipo === TIPO_AVISO.lojaIntegradaPrecoParado)
           .map((l) => [l.meta.contaId, l.meta.motivo, l.meta.produtos]),
-      ).toEqual([
-        [CONTA_PRECO_A, 'nao-converge', 5],
-        [CONTA_PRECO_B, 'nao-converge', 1],
-      ]);
+      ).toEqual([[CONTA_PRECO_A, 'nao-converge', 5]]);
     },
   );
 });

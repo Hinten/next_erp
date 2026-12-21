@@ -53,7 +53,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     const quotes = await ctx.api.calculate(request);
     return NextResponse.json(quotes);
   } catch (err) {
-    if (isMelhorEnvioError(err)) return melhorEnvioErrorResponse(err);
+    if (isMelhorEnvioError(err)) return melhorEnvioErrorResponse(err, { rota: 'calculate' });
     throw err;
   }
 }

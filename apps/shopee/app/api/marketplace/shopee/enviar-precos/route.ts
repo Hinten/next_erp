@@ -91,11 +91,16 @@ import {
 } from '@/lib/shopee/anuncios/corpoPublicacao';
 import { isGrpcCodedError } from '@/lib/shopee/core/containment';
 import { isShopeeError, shopeeErrorResponse } from '@/lib/shopee/core/respond';
-import { SHOPEE_ENVIO_PRECO_MAX_PRODUTOS } from '@/lib/shopee/precos/constantesPreco';
+import { SHOPEE_ENVIO_PRECO_MAX_PRODUTOS, valvulaPreco } from '@/lib/shopee/precos/constantesPreco';
 import { enviarPrecoManualShopee } from '@/lib/shopee/precos/enviarPrecoManual';
 import { ShopeeEnvioPrecoGuardError } from '@/lib/shopee/precos/errosPreco';
 import { lerNomesDosProdutos } from '@/lib/shopee/precos/nomesDosProdutos';
 import { avaliarContaParaPreco, exigirContaParaPreco } from '@/lib/shopee/precos/regiaoPreco';
+import {
+  CODIGO_PRECO_DESLIGADO,
+  MODO_PRECO,
+  MSG_PRECO_DESLIGADO,
+} from '@/lib/shopee/precos/valvulaPreco';
 import { MSG_BODY_INVALIDO, lerJsonDoCorpo } from '@/lib/shopee/produtos/corpoImportacao';
 
 export const dynamic = 'force-dynamic';
@@ -169,6 +174,17 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
   const baixarPreco = baixar === true;
 
+  // ⚠️ The price valve (the production switch-on): `off` refuses before the
+  // conta, the shop read and any document. Read ONCE, and the same reading
+  // reaches every item of this request.
+  const valvula = valvulaPreco();
+  if (valvula.modo === MODO_PRECO.off) {
+    return NextResponse.json(
+      { error: MSG_PRECO_DESLIGADO, code: CODIGO_PRECO_DESLIGADO },
+      { status: 503 },
+    );
+  }
+
   // ONE clock read for the whole request, handed down as the logical instant:
   // the pause verdict, the shop-info cache and every stamp the sender writes
   // agree with themselves. The ELAPSED clock is a separate, injected reader —
@@ -193,6 +209,7 @@ export async function POST(req: Request): Promise<NextResponse> {
         esperar: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
         contexto,
         contaNome: typeof ctx.conta.nome === 'string' ? ctx.conta.nome : null,
+        valvula,
       },
     );
 

@@ -6,6 +6,7 @@ import {
   getOperacaoByName,
   seedOperacoes,
 } from './_helpers/seed-data';
+import { superUserTest } from './_helpers/super-user-test';
 import {
   applyTextFilter,
   clearColumnFilter,
@@ -150,7 +151,7 @@ test.describe.serial('Operações e2e — TableView / ObjectView', () => {
       .toBe('Natureza editada');
   });
 
-  test('deletes an operação through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes an operação through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/operacoes/${row(7)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/operacoes$/, { timeout: 15_000 });

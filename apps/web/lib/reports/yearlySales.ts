@@ -1,3 +1,4 @@
+import { corToHex } from '@delfrance/core';
 import { dataCivilNoFuso, somarDiasCivis } from '@delfrance/core/datetime';
 import { centavosDeReais, formatReais } from '@delfrance/core/money';
 import {
@@ -46,7 +47,7 @@ export type Period = Comparison & {
   date: string;
   hasCurrent: boolean;
   hasPrevious: boolean;
-  markets: Map<string, Comparison>;
+  stores: Map<string, Comparison>;
 };
 
 function emptyTotals(): Totals {
@@ -88,7 +89,7 @@ export function changeLabel(change: number | null) {
     : (change > 0 ? '+' : '') + percentage.format(change);
 }
 export function channels(report: VendasPeriodo) {
-  const labels = new Map<string, { market: string; name: string }>();
+  const labels = new Map<string, { market: string; name: string; color: string | null }>();
   const names = new Set<string>();
   const duplicates = new Set<string>();
   for (const c of report.contas) {
@@ -98,11 +99,16 @@ export function channels(report: VendasPeriodo) {
   for (const c of report.contas) {
     labels.set(c.id, {
       market: INTEGRACAO_TIPO_LABELS[c.tipo],
+      color: corToHex(c.cor),
       name: c.nome + (duplicates.has(c.nome) ? ' · ' + c.id : '') + (c.ativa ? '' : ' — inativo'),
     });
   }
   if (report.linhas.some((r) => r.conta === null))
-    labels.set('', { market: 'Sem canal identificado', name: 'Sem canal identificado' });
+    labels.set('', {
+      market: 'Sem canal identificado',
+      name: 'Sem canal identificado',
+      color: null,
+    });
   return labels;
 }
 
@@ -126,7 +132,7 @@ export function compareSales(
   function bucket(map: Map<string, Period>, date: string) {
     let period = map.get(date);
     if (!period) {
-      period = { ...empty(), date, hasCurrent: false, hasPrevious: false, markets: new Map() };
+      period = { ...empty(), date, hasCurrent: false, hasPrevious: false, stores: new Map() };
       map.set(date, period);
     }
     return period;
@@ -155,9 +161,9 @@ export function compareSales(
     const key = axisKey(row.dia, row.anterior);
     for (const b of [days.get(key)!, months.get(key.slice(0, 7))!]) {
       add(b, side, row);
-      const segment = b.markets.get(name) ?? empty();
+      const segment = b.stores.get(id) ?? empty();
       add(segment, side, row);
-      b.markets.set(name, segment);
+      b.stores.set(id, segment);
     }
   }
   const byDate = (a: Period, b: Period) => a.date.localeCompare(b.date);

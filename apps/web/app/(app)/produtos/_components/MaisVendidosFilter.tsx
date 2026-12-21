@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   Alert,
+  Anchor,
   Button,
   Group,
   MultiSelect,
@@ -20,6 +22,7 @@ import type { RankedFilter, RankedResult, VirtualColumn } from '@delfrance/ui';
 import type { UseIntegracoesResult } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
+  catalogDiagnostics,
   lastDays,
   parseSalesSelection,
   salesChange,
@@ -27,9 +30,11 @@ import {
   type SalesSelection,
 } from '@/lib/produtos/rankingVendas';
 import type { ReportCacheScope } from '@/lib/reports/reportCache';
+import { readProjectedDocuments } from '@/lib/reports/topProducts';
 import { topProductsRunner, type TopProductsResult } from '@/lib/reports/topProductsSession';
 
 const quantity = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 6 });
+const VISIBLE_ISSUES = 5;
 function salesRanking(
   value: string,
   primary: TopProductsResult,
@@ -142,6 +147,27 @@ function MaisVendidosFilter({ value, scope, onChange, publish, integrations }: P
   const reports = query.data
     ? [query.data.primary, ...(query.data.comparison ? [query.data.comparison] : [])]
     : [];
+  const issues = reports.flatMap((report, index) =>
+    catalogDiagnostics(report.report.diagnostics).map((item) => ({
+      ...item,
+      period: index ? 'Ano anterior' : null,
+    })),
+  );
+  const issueIds = [...new Set(issues.slice(0, VISIBLE_ISSUES).map((item) => item.produtoId))];
+  // Names only decorate the warning: a failed read falls back to the ID
+  // instead of turning a data warning into an error.
+  const names = useQuery({
+    queryKey: ['catalog-sales-names', issueIds],
+    enabled: issueIds.length > 0 && !expired,
+    queryFn: () => readProjectedDocuments(getFirebaseFirestore(), 'produtos', issueIds, ['nome']),
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const issueName = (id: string) => {
+    const nome = names.data?.get(id)?.nome;
+    return typeof nome === 'string' && nome.trim() ? nome.trim() : id;
+  };
   const options = integrations.rows.map(({ id, data }) => ({
     value: id,
     label:
@@ -285,10 +311,28 @@ function MaisVendidosFilter({ value, scope, onChange, publish, integrations }: P
       {expired && (
         <Alert color="yellow">Dados expirados após seis horas. Clique em Atualizar vendas.</Alert>
       )}
-      {reports.some((r) => r.report.diagnostics.length > 0) && (
-        <Alert color="yellow">
-          Dados incompletos. Consulte o relatório de produtos mais vendidos para conferir os itens
-          afetados.
+      {issues.length > 0 && !expired && (
+        <Alert color="yellow" title="Dados incompletos">
+          <Stack component="ul" gap={4} m={0} pl="md">
+            {issues.slice(0, VISIBLE_ISSUES).map((item, index) => (
+              <Text
+                component="li"
+                size="sm"
+                key={String(index) + ':' + item.kind + ':' + item.produtoId}
+              >
+                {item.period && item.period + ' — '}
+                <Anchor component={Link} href={'/produtos/' + encodeURIComponent(item.produtoId)}>
+                  {issueName(item.produtoId)}
+                </Anchor>
+                : {item.message} ({quantity.format(item.quantidade)} unidade(s) afetada(s))
+              </Text>
+            ))}
+          </Stack>
+          {issues.length > VISIBLE_ISSUES && (
+            <Text size="sm" mt={4}>
+              Mais {issues.length - VISIBLE_ISSUES} item(ns) no relatório de produtos mais vendidos.
+            </Text>
+          )}
         </Alert>
       )}
     </Stack>

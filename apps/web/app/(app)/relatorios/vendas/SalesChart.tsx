@@ -31,33 +31,55 @@ import {
   type SalesComparison,
 } from '@/lib/reports/yearlySales';
 
-const palette = [
-  'blue',
-  'teal',
-  'orange',
-  'grape',
-  'cyan',
-  'pink',
-  'indigo',
-  'lime',
-  'red',
-  'yellow',
-  'violet',
-  'gray',
-];
 const sides = ['previous', 'current'] as const;
-function color(index: number) {
-  return 'var(--mantine-color-' + palette[index % palette.length] + '-6)';
+const neutral = 'var(--mantine-color-gray-6)';
+const primary = 'var(--mantine-primary-color-filled)';
+const periodLabels = { current: 'Atual', previous: 'Anterior' };
+
+function Swatch({ color }: { color: string }) {
+  return (
+    <Box
+      aria-hidden
+      w={11}
+      h={11}
+      style={{
+        backgroundColor: color,
+        borderRadius: 2,
+        border: '1px solid var(--mantine-color-default-border)',
+        flexShrink: 0,
+      }}
+    />
+  );
 }
-function chartRows(periods: Period[], names: string[], metric: Metric, cumulative: boolean) {
+
+function LineKey({ side, color }: { side: (typeof sides)[number]; color: string }) {
+  return (
+    <Group gap={6} wrap="nowrap">
+      <svg aria-hidden width="26" height="10">
+        <line
+          x1="0"
+          x2="26"
+          y1="5"
+          y2="5"
+          stroke={color}
+          strokeWidth={3}
+          strokeDasharray={side === 'previous' ? '6 4' : undefined}
+        />
+      </svg>
+      <Text size="sm">{periodLabels[side]}</Text>
+    </Group>
+  );
+}
+
+function chartRows(periods: Period[], ids: string[], metric: Metric, cumulative: boolean) {
   let current = 0,
     previous = 0;
   return periods.map((p) => {
     current += p.current[metric];
     previous += p.previous[metric];
     const values: Record<string, number | null> = {};
-    for (const [i, name] of names.entries()) {
-      for (const side of sides) values[side + i] = p.markets.get(name)?.[side][metric] ?? 0;
+    for (const [i, id] of ids.entries()) {
+      for (const side of sides) values[side + i] = p.stores.get(id)?.[side][metric] ?? 0;
     }
     return {
       values,
@@ -86,10 +108,18 @@ export default function SalesChart({
   const [interval, setIntervalMode] = useState(data.days.length > 62 ? 'Mensal' : 'Diário');
   const [mode, setMode] = useState('Barras');
   const cumulative = mode === 'Acumulado';
-  const names = data.markets.map((g) => g.name);
+  const ids = data.markets.flatMap((group) => [...group.stores.keys()]).sort();
+  const stores = ids.map((id) => {
+    const label = data.labels.get(id)!;
+    return { id, name: label.name, color: label.color ?? neutral };
+  });
+  const strokes = {
+    current: stores.length === 1 ? stores[0]!.color : primary,
+    previous: neutral,
+  };
   const rows = chartRows(
     interval === 'Mensal' ? data.months : data.days,
-    names,
+    cumulative ? [] : ids,
     metric,
     cumulative,
   );
@@ -136,8 +166,16 @@ export default function SalesChart({
                 {row.label}
                 {row.unmatched ? ' · sem data equivalente' : ''}
               </Text>
-              <Text size="sm">Atual · {format(row.current)}</Text>
-              <Text size="sm">Anterior · {format(row.previous)}</Text>
+              {(['current', 'previous'] as const).map((side) => (
+                <Group key={side} gap={6}>
+                  {cumulative ? (
+                    <LineKey side={side} color={strokes[side]} />
+                  ) : (
+                    <Text size="sm">{periodLabels[side]}</Text>
+                  )}
+                  <Text size="sm">{format(row[side])}</Text>
+                </Group>
+              ))}
               <Text size="sm" fw={600}>
                 Diferença ·{' '}
                 {format(
@@ -145,11 +183,14 @@ export default function SalesChart({
                 )}
               </Text>
               {!cumulative &&
-                names.map((name, i) => (
-                  <Text key={name} size="xs">
-                    {name} · {format(row.values['current' + i] ?? null)} /{' '}
-                    {format(row.values['previous' + i] ?? null)}
-                  </Text>
+                stores.map(({ id, name, color }, i) => (
+                  <Group key={id} gap={6} wrap="nowrap">
+                    <Swatch color={color} />
+                    <Text size="xs">
+                      {name} · {format(row.values['current' + i] ?? null)} /{' '}
+                      {format(row.values['previous' + i] ?? null)}
+                    </Text>
+                  </Group>
                 ))}
             </Paper>
           );
@@ -184,11 +225,24 @@ export default function SalesChart({
         </Group>
         <Text size="sm" c="dimmed">
           {metrics[metric]}
-          {metric === 'pedidos' ? '' : ' (R$)'} ·{' '}
-          {cumulative
-            ? 'Linha tracejada para o ano anterior e contínua para o atual.'
-            : 'Ano anterior à esquerda em tom claro e período atual à direita.'}
+          {metric === 'pedidos' ? '' : ' (R$)'}
+          {!cumulative && ' · Ano anterior à esquerda em tom claro e período atual à direita.'}
         </Text>
+        <Group gap="md" aria-label="Legenda do gráfico">
+          {cumulative ? (
+            <>
+              <LineKey side="current" color={strokes.current} />
+              <LineKey side="previous" color={strokes.previous} />
+            </>
+          ) : (
+            stores.map(({ id, name, color }) => (
+              <Group key={id} gap={6} wrap="nowrap">
+                <Swatch color={color} />
+                <Text size="sm">{name}</Text>
+              </Group>
+            ))
+          )}
+        </Group>
         <Box
           role="group"
           aria-label={metrics[metric] + ' por período'}
@@ -206,11 +260,7 @@ export default function SalesChart({
                       strokeWidth={3}
                       dot={rows.length < 8}
                       isAnimationActive={false}
-                      stroke={
-                        side === 'current'
-                          ? 'var(--mantine-color-blue-6)'
-                          : 'var(--mantine-color-orange-6)'
-                      }
+                      stroke={strokes[side]}
                       strokeDasharray={side === 'previous' ? '6 4' : undefined}
                     />
                   ))}
@@ -219,12 +269,12 @@ export default function SalesChart({
                 <BarChart data={rows} stackOffset="sign" barGap={2} maxBarSize={48}>
                   {axes}
                   {sides.flatMap((side) =>
-                    names.map((name, i) => (
+                    stores.map(({ id, color }, i) => (
                       <Bar
-                        key={side + name}
+                        key={side + id}
                         dataKey={'values.' + side + i}
                         stackId={side}
-                        fill={color(platforms.indexOf(name))}
+                        fill={color}
                         fillOpacity={side === 'previous' ? 0.45 : 1}
                         isAnimationActive={false}
                       />
@@ -239,13 +289,12 @@ export default function SalesChart({
           <Button variant="subtle" size="compact-sm" onClick={() => select(null)}>
             Todos
           </Button>
-          {platforms.map((name, i) => (
+          {platforms.map((name) => (
             <Button
               key={name}
               size="compact-sm"
               aria-pressed={market === name}
               variant={market === name ? 'light' : 'default'}
-              leftSection={<Box w={10} h={10} bg={color(i)} />}
               onClick={() => select(market === name ? null : name)}
             >
               {name}

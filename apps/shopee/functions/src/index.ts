@@ -337,16 +337,23 @@ export { onIntegracaoShopeeChanged } from './onIntegracaoShopeeChanged';
  * Both run each doc inline, per-doc isolated, deduped, bounded — success deletes
  * the doc, a persistent blocker parks it at its lane's cap.
  *
- * The deferred lane rides this 30-minute schedule rather than an `onSchedule` of
- * its own because its 24h WINDOW is already the per-doc cadence: 47 runs out of
- * 48 it is one indexed query that returns nothing.
+ * The deferred lane rides this ten-minute schedule rather than an `onSchedule` of
+ * its own because its 24h WINDOW is already the per-doc cadence: nearly every
+ * run it is one indexed query that returns nothing.
+ *
+ * Every ten minutes is a COST choice: a 30-minute tick finds no warm instance and
+ * pays a whole cold start (~16 vCPU-s each, measured on production 2026-12-18),
+ * while a 10-minute one mostly lands on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old — and ten minutes is above the timeout, so two ticks never overlap (the
+ * shared sweep has no claim step).
  *
  * Secrets: the conta arms sign a PUBLIC Shopee call, so a re-drive needs the
  * partner credentials bound exactly as the queue handler does.
  */
 export const reprocessShopeeNotifications = onSchedule(
   {
-    schedule: 'every 30 minutes',
+    schedule: 'every 10 minutes',
     timeZone: 'America/Sao_Paulo',
     secrets: SHOPEE_SECRETS,
     // Up to a bounded page of docs processed SEQUENTIALLY, each of which may
@@ -469,9 +476,10 @@ export const sweepShopeeAuthorizationExpiry = onSchedule(
  *
  * Every 2 h at :20 — 36 ticks inside the 3-day window, so losing 30 consecutive
  * ticks still leaves 12 h of margin (the invariant `index.test.ts` derives from
- * the cron literal). The :20 keeps it clear of the 30-minute reprocess sweep's
- * :00/:30 and of the Monday 04:00 walk, all of which draw on one undocumented
- * rate-limit budget — `rate_limit` is published EMPTY on both push pages.
+ * the cron literal). The :20 keeps it clear of the Monday 04:00 walk; the
+ * reprocess sweep (`every 10 minutes`) is an unanchored interval schedule, so
+ * no minute avoids it. All of them draw on one undocumented rate-limit budget —
+ * `rate_limit` is published EMPTY on both push pages.
  *
  * Secrets: both provider calls are PUBLIC-signed, so they still work when every
  * conta's access token is dead — which is exactly when they matter — but they
@@ -732,7 +740,7 @@ const VARIAVEL_DO_MOTIVO_ARRANJO = {
  * whole term in 1573's 15-minute SLA.
  *
  * Every five minutes on the minutes ≡ 2 (mod 5): no minute shared with the
- * ten fixed-minute crons (nine until the return audit's re-check took :50,
+ * ten fixed-minute crons (nine until the return audit's re-check took :05,
  * eight until step 17's `sweepShopeeReturns` took :35), every one of whose minutes is a multiple of five —
  * a property `index.test.ts` DERIVES from the crons rather than trusting this
  * sentence. The two `every N minutes` schedules (the reprocess sweep and the
@@ -1352,9 +1360,11 @@ export const sweepShopeeReturns = onSchedule(
  *
  * Daily is the cadence of the thing being read: an escrow settles in days and
  * a seller metric moves with its period, so an hourly tick would re-read the
- * same answer. At 07:50 America/Sao_Paulo — :50 is a minute NO other schedule
- * here fixes and a multiple of five, so the auto-arrange sweep's ≡ 2 (mod 5)
- * minutes stay clear (`index.test.ts` derives both).
+ * same answer. At 07:05 America/Sao_Paulo — :05 is a minute NO other schedule
+ * here lands on (the fixed crons, and the `every 10/15 minutes` ticks read
+ * aligned from :00), and a multiple of five, so the auto-arrange sweep's ≡ 2
+ * (mod 5) minutes stay clear (`index.test.ts` derives both). It was :50 until
+ * the reprocess sweep moved to `every 10 minutes`, which lands on :50.
  *
  * ⚠️ It writes only through the core (its own class-B transaction, under the
  * watermark the route shares) and ENQUEUES nothing, so it needs no
@@ -1367,7 +1377,7 @@ export const sweepShopeeReturns = onSchedule(
  */
 export const reconferirAuditoriasDevolucaoShopee = onSchedule(
   {
-    schedule: '50 7 * * *',
+    schedule: '5 7 * * *',
     timeZone: 'America/Sao_Paulo',
     secrets: SHOPEE_SECRETS,
     // Per audit ≈ 4 + N(returns) sequential Shopee reads (escrow, order, each

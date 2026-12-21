@@ -72,7 +72,7 @@ import type {
   ShopeeTenureInfo,
 } from '@delfrance/integrations-shopee';
 
-import { DESCRICAO_CUPOM_SHOPEE } from './dinheiroShopee';
+import { DESCRICAO_CUPOM_SHOPEE, encargoDoCompradorShopee } from './dinheiroShopee';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee, sufixoPagamentoShopee } from './orderIds';
 import {
   REGIAO_BR_PEDIDO,
@@ -185,9 +185,18 @@ export interface TarifasShopee {
  * where they differ.
  *
  * **(b) `spread-escrow`** (the shipped one, {@link COMPOSICAO_TARIFAS_SHOPEE}) —
- * `buyer_total_amount − (escrow_amount_after_adjustment ?? escrow_amount)`:
- * what the buyer paid minus what Shopee releases. This is the legacy
- * importer's rule, minus its `abs()`.
+ * `buyer_total_amount − encargo − (escrow_amount_after_adjustment ?? escrow_amount)`:
+ * what the buyer paid for the GOODS minus what Shopee releases. This is the
+ * legacy importer's rule, minus its `abs()`, minus the buyer's card-instalment
+ * charge ({@link encargoDoCompradorShopee}).
+ *
+ * ⚠️ The `encargo` is not a fee the SELLER pays, so it is not part of the cut.
+ * The buyer pays it on top of the goods and Shopee keeps it; the escrow is
+ * computed on the goods alone. Before 2026-12-18 the spread counted it, so
+ * `tarifas` overstated Shopee's cut by exactly that charge on every instalment
+ * order (and `valor − tarifas` understated the payout). One reader, shared with
+ * the money close, so the import and the weekly settlement subtract the same
+ * figure — `null` (nothing subtracted) whenever its clock guard refuses.
  *
  * Both arms: `tarifas = max(0, roundReais(bruto))`. ⚠️ **The clamp is
  * mandatory**, not defensive — `pagamentoSchema.tarifas` is `.min(0)`, and
@@ -230,7 +239,8 @@ export function tarifasDeShopee(
   if (composicao === COMPOSICAO_TARIFAS.spreadEscrow) {
     const pago = oi.buyer_total_amount;
     const liberado = oi.escrow_amount_after_adjustment ?? oi.escrow_amount;
-    bruto = pago == null || liberado == null ? undefined : roundReais(pago - liberado);
+    const encargo = encargoDoCompradorShopee(escrow) ?? 0;
+    bruto = pago == null || liberado == null ? undefined : roundReais(pago - encargo - liberado);
   } else {
     const comissao = oi.net_commission_fee ?? oi.commission_fee ?? 0;
     const servico = oi.net_service_fee ?? oi.service_fee ?? 0;

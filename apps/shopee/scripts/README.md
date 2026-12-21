@@ -1963,8 +1963,13 @@ both files keeps it that way. The reasoning behind every line it prints is
 Same `.env.local` as every other script here, and the same variables as §1. Step
 13's two manual knobs (`SHOPEE_PRICE_MANUAL_DEADLINE_MS`,
 `SHOPEE_PRICE_MANUAL_CONCURRENCY`) are read by the `--live` run exactly as the
-route reads them; there is **no master valve** for price — every send is an
-operator's act. The preamble prints, on stderr and BEFORE anything is read:
+route reads them. ⚠️ So is the PRICE VALVE (`lib/shopee/precos/README.md` §19),
+because the sender reads it: `--live` writes only with `SHOPEE_MODO_PRECO=on`
+and a `SHOPEE_CANARIO_PRECO` naming the listing (or `*`) in the local env —
+anything else makes the live run read, decide and log, and write NOTHING (rows
+`pulado simulacao`). The change cap (`SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT`)
+applies to both branches. The preamble prints, on stderr and BEFORE anything is
+read:
 
 | line              | what it tells you                                                                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |

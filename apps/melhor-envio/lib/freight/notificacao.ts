@@ -28,7 +28,11 @@ import {
   type Order,
 } from '@delfrance/integrations-freight-br';
 
-import { ehEstadoFreteTerminal, meStatusToEstadoFrete } from './estadoEtiqueta';
+import {
+  ehEstadoFreteTerminal,
+  ehStatusMeAntesDaPostagem,
+  meStatusToEstadoFrete,
+} from './estadoEtiqueta';
 import { MelhorEnvioContaNotConfiguredError, MelhorEnvioConfigError } from './melhorEnvioErrors';
 
 /** Deployed task function name and auto-provisioned queue name. */
@@ -268,6 +272,7 @@ export type MelhorEnvioProcessDetail =
   | 'sem-alteracao'
   | 'estado-terminal'
   | 'released'
+  | 'pending'
   | 'label-ausente'
   | 'label-desconhecida'
   | 'status-nao-mapeado'
@@ -289,7 +294,10 @@ export type MelhorEnvioProcessOutcome =
     }
   | {
       kind: 'noop';
-      detail: Extract<MelhorEnvioProcessDetail, 'sem-alteracao' | 'estado-terminal' | 'released'>;
+      detail: Extract<
+        MelhorEnvioProcessDetail,
+        'sem-alteracao' | 'estado-terminal' | 'released' | 'pending'
+      >;
       pedidoId?: string;
       estado?: string | null;
       providerStatusEfetivo?: string | null;
@@ -416,8 +424,10 @@ export async function processMelhorEnvioNotification(
   }
 
   const providerStatus = effectiveProviderStatus(payload);
-  if (providerStatus === 'released') {
-    return { kind: 'noop', detail: 'released' };
+  // A label that has not left the sender yet: nothing to change on the pedido,
+  // and no reason to spend a Firestore query or a Melhor Envio call finding out.
+  if (ehStatusMeAntesDaPostagem(providerStatus)) {
+    return { kind: 'noop', detail: providerStatus };
   }
   if (!meStatusToEstadoFrete(providerStatus)) {
     return {

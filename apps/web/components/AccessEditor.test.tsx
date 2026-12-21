@@ -46,7 +46,7 @@ function mount() {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion>
         <AccessEditor id="role" cargo />
       </MantineTestProvider>
     </QueryClientProvider>,

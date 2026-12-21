@@ -4,7 +4,7 @@ The existing `storage` Functions codebase exports two Gen2 HTTPS functions.
 `erpMcp` serves Streamable HTTP and the OAuth endpoints. `erpMcpConsole`
 is a separate Firebase callable for signed-in ERP users. Both start disabled.
 The Mercado Livre backend supplies a read-only preflight endpoint and retains
-its existing chart sync journal. This adds no App Hosting backend.
+its existing chart sync and UPtin migration journals. This adds no App Hosting backend.
 
 ## Human rollout
 
@@ -18,6 +18,20 @@ its existing chart sync journal. This adds no App Hosting backend.
    A human must deploy them and verify they are active before enabling writes.
    No catalog backfill is required. The new paths have no client allow rules.
    Client access is covered by `superuser.rules.test.ts`.
+   Videos and attachments are staged as private objects under
+   `mcp-staging/<uid>/` in the default bucket. No `storage.rules` match covers
+   that prefix, so clients are denied. A human adds a lifecycle rule that
+   deletes them after seven days (the upload record expires at the same time):
+
+   ```powershell
+   '{"lifecycle":{"rule":[{"action":{"type":"Delete"},"condition":{"age":7,"matchesPrefix":["mcp-staging/"]}}]}}' | Out-File -Encoding ascii lifecycle.json
+   gcloud storage buckets update gs://<bucket> --lifecycle-file=lifecycle.json --account=<operator> --project=<project>
+   ```
+
+   ⚠️ `--lifecycle-file` replaces the bucket's whole lifecycle configuration.
+   Read the current one first (`gcloud storage buckets describe gs://<bucket>
+--format="default(lifecycle_config)"`) and merge it in.
+
 3. Set the configuration below for the existing deployments, following
    [the Functions guide](./DEPLOY.md). Deploy the functions with the switch off
    first to learn the public HTTPS origin of the Gen2 service. Use an origin
@@ -39,6 +53,11 @@ its existing chart sync journal. This adds no App Hosting backend.
 | `ERP_MCP_CLIENTS`             | Functions runtime              | JSON array of registered public client IDs and exact redirect URIs.                                           |
 | `ERP_MCP_FILE_HOSTS`          | Functions runtime, optional    | Comma-separated exact HTTPS download hosts under `.oaiusercontent.com`. Empty disables URL downloads.         |
 | `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                      | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.               |
+
+⚠️ **Rollout order for a new proposal status.** The web console parses the
+proposal list with a strict status enum. Roll out the web app before the Functions
+codebase whenever the Functions side adds a status (for example `withdrawn`),
+or a single row in the new status makes the whole review list fail to load.
 
 Register only callbacks you control. A local public client with a fixed
 loopback port can use this value for `ERP_MCP_CLIENTS`.
@@ -93,6 +112,40 @@ HTTP POST. The server limits usage to 120 units
 per UID per minute, with larger requests costing ten. Keep access tokens
 and download URLs out of logs.
 
+## Migrating a legacy Mercado Livre listing
+
+Use a single parent product and a single legacy listing per proposal.
+Use `consultar_anuncios` to identify the local `linkDocId`. An online
+`auditar_anuncios` checks eligibility against the connected seller.
+An offline audit only identifies legacy listings.
+
+1. Call `avaliar_migracao_uptin` with `integracaoId`, `produtoId` and
+   `linkDocId`. Inspect the seller, original MLB item, status and mapping
+   from each ML variation to an ERP child and SKU. Resolve blockers in the ERP.
+2. Call `preparar_migracao_uptin` with the same fields, a `motivo` and a
+   stable UUID `requestId`. The tool requires `catalog.propose` and product
+   and integration read and write permissions. It creates an isolated review.
+3. At `/produtos/revisoes`, verify the exact account and mapping.
+   **Mercado Livre closes the original listing and creates one listing per
+   variation.** Select **Aprovar e migrar para UPtin** and separately confirm
+   the start within ten minutes using a recent ERP login. The backend
+   rechecks the listing and consumes the approved revision once. A changed
+   seller, listing or mapping requires a fresh review.
+4. Call `consultar_migracao_uptin` with the proposal `id` to read progress,
+   blockers and confirmed replacement MLB IDs, even after the original link
+   disappears. Both read tools require `catalog.read` and product and
+   integration read permissions. The MCP has no execution or reconciliation
+   command. The existing notification and delayed verification handlers
+   reconcile remote results. A lost response or HTTP 202 leaves the request
+   unconfirmed. Check the original receipt in the review center without
+   resubmitting. Only a completed receipt for this attempt with a distinct
+   replacement for every reviewed variation counts as applied.
+
+Deploy the compatible ML backend before enabling the updated Functions
+and web controls. Completion receipts gain an optional `destinos` field.
+Existing operations need no backfill. During rollback keep processing the
+existing migration queue and preserve the receipts.
+
 ## Staging checklist
 
 - Search a known SKU, GTIN, product ID and marketplace ID. Name lookup uses
@@ -105,13 +158,59 @@ and download URLs out of logs.
   proposal at `/produtos/revisoes`. Reject it and verify no live product
   exists. For another proposal, approve once after signing in recently and
   verify the parent and members. A conflicting edit needs a fresh review.
-  Validate costs, dimension warnings and sellable components for kits.
+  Validate costs and sellable components for kits, and that the new kit stores
+  no weight or box: its preview shows the values computed from the components.
+- File a `propor_produto` with something missing, then the corrected one with
+  the same SKU and a new `requestId`. The second response lists the first under
+  `propostasPendentesMesmoSku`. `consultar_proposta` returns the original
+  `input`. Withdraw the first with `retirar_proposta` at its current revision:
+  `/produtos/revisoes` shows it as **Retirada pelo agente** with the reason and
+  no actions. A stale revision, an approved or applied proposal, and a
+  `catalog.read`-only session are refused. Before approval, any follow-up on
+  the new product (`propor_alteracao_produto`, `organizar_fotos`,
+  `propor_vinculo_tabela`) says the product exists only after approval. The
+  agent must never use a browser on the ERP screens.
+- Propose a product without `sku`. The preview must show the generated SKU
+  (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
+  check that the product holds exactly that SKU.
+- Call `guia_cadastro` and check that the agent follows the flow. Read a
+  product with `obter_produto` and confirm it lists `fotos`, `videos` and
+  `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show
+  each catalog photo (derivative first, then the original) and refuse an
+  index the product does not have.
 - Upload a supplier image at `/produtos/revisoes?upload=1` or via
   `enviar_foto`. Share the returned upload ID with the assistant.
   `obter_foto` returns an owner-checked JPEG preview. Original inputs are
   limited to 5 MiB and 32 MP. Private normalized images expire after seven
   days, including every chunk. Store only reviewed catalog photos through
-  `organizar_fotos`. Existing file cleanup handles unreferenced anchors.
+  `organizar_fotos`, which also removes photos (`remover`). The review shows
+  removed photos in red. Existing file cleanup handles unreferenced anchors.
+- Send an MP4 or MOV (up to 30 MiB) and a PDF (up to 25 MiB) with
+  `enviar_arquivo`, then attach them with `organizar_midia`. A wrong type is
+  refused by content, not by its declared MIME. Nothing reaches
+  `produtos/<id>/videos|anexos` before approval. After approval, tick the
+  channels for each video on the Vídeos tab: the MCP cannot measure format or
+  duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
+  request, so larger files must come through the ChatGPT `file` parameter.
+- For a new product, stage two photos, a PDF and an MP4 first, then file ONE
+  `propor_produto` with `variacoes`, `fotos` (one tied to an option through
+  `variacao`), `videos` and `anexos`. The review shows the private thumbnails
+  in the proposed order and lists the video and attachment by name. Nothing
+  reaches `produtos/<id>/…` before approval. Approve once: the product is
+  created with the gallery on the parent, the option's photo carries its
+  `variantePath`, and the Vídeos and Anexos tabs list the files. A photo for
+  an option outside `variacoes`, another user's upload, an expired one, or a
+  video sent in `fotos` is refused at proposal time. An approval refused
+  before the copy (for example a SKU taken meanwhile) copies nothing. If the
+  copy itself is interrupted, retry after three minutes: files already copied
+  are skipped, and copied files of a product that was never created are
+  removed by the unreferenced arquivo sweep after its grace window.
+- Edit a family's variations with `propor_alteracao_variacoes`: rename one,
+  change a SKU to one already in use (refused), and reorder with the full list
+  of variation IDs. A product without variations is edited on the parent.
+- Toggle `publicado` and `propagatePriceToChildren` through
+  `propor_alteracao_produto`. Each requires its own confirmation. Edit one
+  Google Merchant field and check the others are kept.
 - Search ERP charts first, then request seller charts or domain specifications
   with `buscar_tabelas_medidas`. Use explicit row-to-variation identities
   when importing. Review source measurements beside the photo. Leave unclear
@@ -125,11 +224,25 @@ and download URLs out of logs.
   Resolve validation errors, then verify the family again before linking.
   Reconcile an already successful upload by its ID if a later link fails.
   Publication remains a separate operator decision.
+- Propose a new product with size variations and `tabelaMedidas`
+  (`integracaoId`, `tabMediId`, optional `chartIndex`). The review shows the
+  row of each variation; a size without exactly one row blocks the proposal,
+  and a guide not yet sent to Mercado Livre only warns. Approval writes
+  `tabelaDeMedidasModaUid` with the product, in the same transaction. No
+  Mercado Livre call is made, so this works without `ERP_MCP_ML_URL`. A chart
+  edited before approval turns the review into a conflict.
+- `propor_vinculo_tabela` links an existing product. With listings in the
+  account it checks every listing; with none, it runs the same row check as
+  `propor_produto` and skips the Mercado Livre preflight, so it also works
+  without `ERP_MCP_ML_URL`.
 - Simulate increases, check propagation and confirm individual increases
   above 20%. Families with Loja Integrada links are held pending
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes
   still use existing asynchronous catalog triggers. Inspect child prices
   and channel results after those triggers settle.
+- Use a simulated seller for UPtin. Change the SKU or seller after review
+  and verify that dispatch is blocked. Simulate a lost response and delayed
+  completion. Verify a single start request and check the new IDs by variation.
 - Revoke an active client under Configurações → Inteligência artificial,
   remove a permission and verify denial. Inspect the append-only
   `mcpAudit` records alongside proposal revisions and the ML operation journal.

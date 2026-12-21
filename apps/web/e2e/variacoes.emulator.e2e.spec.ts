@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -78,10 +79,14 @@ test.describe.serial('Variações e2e — TableView / ObjectView', () => {
     await page.getByRole('button', { name: 'Adicionar variante' }).click();
     // A new row appears with its own remove affordance (unambiguous, unlike the
     // duplicate "Nome" label shared with the group's own field).
-    await expect(page.getByRole('button', { name: 'Remover variante' })).toBeVisible();
+    const remove = page.getByRole('button', { name: 'Remover variante' });
+    await expect(remove).toBeVisible();
+    await page.getByRole('textbox', { name: 'Nome', exact: true }).last().fill('Variante salva');
+    await page.getByRole('button', { name: 'Salvar e continuar' }).click();
+    await expect(remove).toHaveCount(0);
   });
 
-  test('filters variantes through the search bar (#114)', async ({ page }) => {
+  superUserTest('filters variantes through the search bar (#114)', async ({ page }) => {
     // Seed a group with 3 variantes (Tamanhos P/M/G) via the Admin SDK.
     const { tamanhosId } = await seedGruposDeVariacao(prefix);
 

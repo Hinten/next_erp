@@ -6,24 +6,14 @@
  * #821/T5 matcher of its `proxy.ts` — so they share one list here too.
  */
 import { logger } from 'firebase-functions';
-
-/** `apps/web`'s dev origin: `pnpm dev`, and the emulator e2e lane's `next start --port 3000`. */
-const DEV_ORIGIN = 'http://localhost:3000';
-
-/** One origin exactly as a browser sends it: `scheme://host[:port]`, lowercase, nothing after. */
-const EXACT_ORIGIN = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
+import { adminOrigins as origensPermitidas } from '@delfrance/core/origins';
 
 /**
- * The CSV in `ALLOWED_ADMIN_ORIGINS`, plus `apps/web`'s dev origin ONLY under the
- * functions emulator — where it just keeps the list non-empty, since the
- * emulator's `enableCors` debug feature then reflects ANY origin (an empty list
- * stays CORS-off even there). Unset in a deployed function ⇒ `[]` ⇒ no origin at
- * all (fail closed, as the old HTTP API's `proxy.ts` did in production).
- *
- * Only exact origins pass. `proxy.ts` matched entries literally, but `cors`
- * does not: a lone `*` becomes `Access-Control-Allow-Origin: *`. So `*`,
- * `null`, a path, a trailing slash or uppercase are dropped with a warning —
- * none could ever equal a browser's `Origin` anyway.
+ * The rule itself — the `ALLOWED_ADMIN_ORIGINS` CSV, exact origins only, the web
+ * dev origin under the functions emulator only — is SHARED with
+ * `apps/mercado-pago/functions` through `@delfrance/core/origins`; this binds it
+ * to this process's environment and to the functions logger for the dropped
+ * entries.
  *
  * Read once, at module load, into {@link ADMIN_ORIGINS}, the `cors` option. That
  * option is not part of the deploy manifest — the installed firebase-functions
@@ -34,15 +24,9 @@ const EXACT_ORIGIN = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
 export function adminOrigins(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string[] {
-  const origins: string[] = [];
-  for (const entry of (env.ALLOWED_ADMIN_ORIGINS ?? '').split(',')) {
-    const origin = entry.trim();
-    if (!origin) continue;
-    if (EXACT_ORIGIN.test(origin)) origins.push(origin);
-    else logger.warn('ALLOWED_ADMIN_ORIGINS: entrada ignorada, não é uma origem exata', { origin });
-  }
-  if (env.FUNCTIONS_EMULATOR === 'true' && !origins.includes(DEV_ORIGIN)) origins.push(DEV_ORIGIN);
-  return origins;
+  return origensPermitidas(env, (origin) =>
+    logger.warn('ALLOWED_ADMIN_ORIGINS: entrada ignorada, não é uma origem exata', { origin }),
+  );
 }
 
 /** Computed once per instance, so a dropped entry is warned about once — for every callable. */

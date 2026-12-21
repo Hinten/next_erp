@@ -46,7 +46,7 @@ vi.mock('@/components/pickers/EnderecoPicker', () => ({
 
 let formRef: UseFormReturn<PedidoFormState, unknown, Pedido>;
 
-function Host() {
+function Host({ disabled = false }: { disabled?: boolean }) {
   const form = useForm<PedidoFormState, unknown, Pedido>({
     defaultValues: {
       infCpl: null,
@@ -70,7 +70,7 @@ function Host() {
           <Tabs.Tab value="outra">Outra</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="fiscal">
-          <FiscalTab form={form} db={{} as Firestore} />
+          <FiscalTab form={form} db={{} as Firestore} disabled={disabled} />
         </Tabs.Panel>
         <Tabs.Panel value="outra">Conteúdo da outra aba</Tabs.Panel>
       </Tabs>
@@ -88,6 +88,27 @@ function switchToOtherTab() {
 function switchBackToFiscal() {
   fireEvent.click(screen.getByRole('tab', { name: 'Fiscal' }));
 }
+
+it('keeps locked NF-e references selectable for copying while blocking edits', () => {
+  const key = '35260514200166000187550010000000071000000011';
+  const { rerender } = render(<Host disabled />);
+  act(() => {
+    formRef.setValue('chNFeReferenciadas', [key]);
+  });
+
+  const input = chaveField();
+  expect(input.readOnly).toBe(true);
+  input.focus();
+  expect(document.activeElement).toBe(input);
+  input.select();
+  expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe(key);
+  for (const name of ['Adicionar chave referenciada', 'Remover chave']) {
+    expect(screen.getByRole('button', { name }).matches(':disabled')).toBe(true);
+  }
+
+  rerender(<Host />);
+  expect(chaveField().readOnly).toBe(false);
+});
 
 describe('FiscalTab — state survives a tab switch (#471)', () => {
   it('keeps infCpl, bloquearEmissaoNFe and chNFeReferenciadas after unmount/remount', () => {

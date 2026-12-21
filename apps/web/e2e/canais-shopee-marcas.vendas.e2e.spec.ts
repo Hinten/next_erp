@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { db } from '@delfrance/test-fixtures';
 import type {
@@ -453,53 +454,54 @@ test.describe.serial('Canais Shopee e2e — the Marcas section of a conta', () =
     expect(stubs.chamadas.filter((c) => c.rota !== 'conta')).toEqual([]);
   });
 
-  test('registers a picked brand at its brand-id document and deletes every document of a removed brand, leaving the other rows as stored', async ({
-    page,
-  }) => {
-    const antes = await lerMarcas(conta(1));
-    // Non-vacuous: the save below has two duplicates to delete and four rows to leave alone.
-    expect(antes).toEqual(legado.linhas);
+  superUserTest(
+    'registers a picked brand at its brand-id document and deletes every document of a removed brand, leaving the other rows as stored',
+    async ({ page }) => {
+      const antes = await lerMarcas(conta(1));
+      // Non-vacuous: the save below has two duplicates to delete and four rows to leave alone.
+      expect(antes).toEqual(legado.linhas);
 
-    const stubs = await instalarStubsShopee(page);
-    await abrirMarcas(page, conta(1));
+      const stubs = await instalarStubsShopee(page);
+      await abrirMarcas(page, conta(1));
 
-    await botaoRemover(page, ID.nike).click();
-    await expect(linhaDaMarca(page, ID.nike)).toContainText('Será removida');
-    await expect(
-      linhaDaMarca(page, ID.nike).getByRole('button', { name: 'Desfazer' }),
-    ).toBeVisible();
+      await botaoRemover(page, ID.nike).click();
+      await expect(linhaDaMarca(page, ID.nike)).toContainText('Será removida');
+      await expect(
+        linhaDaMarca(page, ID.nike).getByRole('button', { name: 'Desfazer' }),
+      ).toBeVisible();
 
-    const modal = await abrirMarcasDaFolha(page);
-    // "No Brand" is hidden, and a brand the shortlist already holds is checked
-    // and disabled — never offered twice.
-    await expect(opcaoDaMarca(modal, ID.reebok)).toBeVisible({ timeout: 30_000 });
-    await expect(opcaoDaMarca(modal, 0)).toHaveCount(0);
-    // Non-vacuous: the page DID carry brand 0, and the modal says why it is not offered.
-    await expect(modal.getByTestId('shopee-marcas-sem-marca-oculta')).toBeVisible();
-    await expect(opcaoDaMarca(modal, ID.adidas).getByRole('checkbox')).toBeDisabled();
-    await expect(opcaoDaMarca(modal, ID.adidas)).toContainText('já cadastrada');
-    await adicionarMarca(page, modal, ID.reebok);
+      const modal = await abrirMarcasDaFolha(page);
+      // "No Brand" is hidden, and a brand the shortlist already holds is checked
+      // and disabled — never offered twice.
+      await expect(opcaoDaMarca(modal, ID.reebok)).toBeVisible({ timeout: 30_000 });
+      await expect(opcaoDaMarca(modal, 0)).toHaveCount(0);
+      // Non-vacuous: the page DID carry brand 0, and the modal says why it is not offered.
+      await expect(modal.getByTestId('shopee-marcas-sem-marca-oculta')).toBeVisible();
+      await expect(opcaoDaMarca(modal, ID.adidas).getByRole('checkbox')).toBeDisabled();
+      await expect(opcaoDaMarca(modal, ID.adidas)).toContainText('já cadastrada');
+      await adicionarMarca(page, modal, ID.reebok);
 
-    await salvarEVoltar(page);
+      await salvarEVoltar(page);
 
-    const intocadas = { ...legado.linhas };
-    for (const id of legado.nike) delete intocadas[id];
-    await expect
-      .poll(() => lerMarcas(conta(1)), { timeout: 15_000 })
-      .toEqual({
-        ...intocadas,
-        [idDeterministico(ID.reebok)]: {
-          brand_id: ID.reebok,
-          original_brand_name: 'Reebok',
-          display_brand_name: 'Reebok Brasil',
-        },
-      });
+      const intocadas = { ...legado.linhas };
+      for (const id of legado.nike) delete intocadas[id];
+      await expect
+        .poll(() => lerMarcas(conta(1)), { timeout: 15_000 })
+        .toEqual({
+          ...intocadas,
+          [idDeterministico(ID.reebok)]: {
+            brand_id: ID.reebok,
+            original_brand_name: 'Reebok',
+            display_brand_name: 'Reebok Brasil',
+          },
+        });
 
-    expectSoLeiturasDaConta(stubs, conta(1));
-    expect(chamadasDeMarcas(stubs).map((c) => c.categoryId)).toEqual([
-      String(CAMISETAS.categoryId),
-    ]);
-  });
+      expectSoLeiturasDaConta(stubs, conta(1));
+      expect(chamadasDeMarcas(stubs).map((c) => c.categoryId)).toEqual([
+        String(CAMISETAS.categoryId),
+      ]);
+    },
+  );
 
   test("pages the registration picker on Shopee's own cursor, and stops when Shopee says the list ended", async ({
     page,
@@ -548,24 +550,27 @@ test.describe.serial('Canais Shopee e2e — the Marcas section of a conta', () =
     expectSoLeiturasDaConta(stubs, conta(3));
   });
 
-  test('removes a brand another operator registered after the page loaded', async ({ page }) => {
-    const antes = await lerMarcas(conta(4));
-    const stubs = await instalarStubsShopee(page);
-    await abrirMarcas(page, conta(4));
-    await expect(botaoRemover(page, ID.adidas)).toBeEnabled({ timeout: 30_000 });
+  superUserTest(
+    'removes a brand another operator registered after the page loaded',
+    async ({ page }) => {
+      const antes = await lerMarcas(conta(4));
+      const stubs = await instalarStubsShopee(page);
+      await abrirMarcas(page, conta(4));
+      await expect(botaoRemover(page, ID.adidas)).toBeEnabled({ timeout: 30_000 });
 
-    // First shown by a LATER server snapshot than the one the section loaded
-    // from: it gets its own baseline then, so its removal is guarded too.
-    await marcasDaConta(conta(4))
-      .doc(idDeterministico(ID.asics))
-      .set(linhaLegada(ID.asics, 'Asics'));
-    await expect(botaoRemover(page, ID.asics)).toBeEnabled({ timeout: 30_000 });
-    await botaoRemover(page, ID.asics).click();
-    await expect(linhaDaMarca(page, ID.asics)).toContainText('Será removida');
+      // First shown by a LATER server snapshot than the one the section loaded
+      // from: it gets its own baseline then, so its removal is guarded too.
+      await marcasDaConta(conta(4))
+        .doc(idDeterministico(ID.asics))
+        .set(linhaLegada(ID.asics, 'Asics'));
+      await expect(botaoRemover(page, ID.asics)).toBeEnabled({ timeout: 30_000 });
+      await botaoRemover(page, ID.asics).click();
+      await expect(linhaDaMarca(page, ID.asics)).toContainText('Será removida');
 
-    await salvarEVoltar(page);
+      await salvarEVoltar(page);
 
-    await expect.poll(() => lerMarcas(conta(4)), { timeout: 15_000 }).toEqual(antes);
-    expectSoLeiturasDaConta(stubs, conta(4));
-  });
+      await expect.poll(() => lerMarcas(conta(4)), { timeout: 15_000 }).toEqual(antes);
+      expectSoLeiturasDaConta(stubs, conta(4));
+    },
+  );
 });

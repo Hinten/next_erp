@@ -58,7 +58,7 @@ validated as a whole, and every problem is listed at once.
 | `telefoneTargets`                                       | `telefone-e164 --target`. The default in the example is all five.                                                                                                                                                                                                                                                      |
 | `whatsappExcluirSemCliente`                             | `--excluir-sem-cliente N`.                                                                                                                                                                                                                                                                                             |
 | `sondaVaziasPermitidas`                                 | Collections the key-walk probe may find empty (its exit 2) without holding the night.                                                                                                                                                                                                                                  |
-| `pular`                                                 | Step ids to skip, for example `kit-dimensoes` once #2358 lands. **An unknown id is refused**, because a misspelling would silently run the step.                                                                                                                                                                       |
+| `pular`                                                 | Step ids to skip, for example `whatsapp` while its decisions are pending. **An unknown id is refused**, because a misspelling would silently run the step.                                                                                                                                                             |
 | `pularConferencia`                                      | Steps whose convergence dry-run is skipped (see [How long](#how-long)). Unknown ids are refused too.                                                                                                                                                                                                                   |
 | `censoAmazon`                                           | `false` while W11 is open: the Amazon census and its morning re-check are skipped.                                                                                                                                                                                                                                     |
 | `purgarHistoricoLegado` / `podarTokenHistorico`         | Turn on the two post-go-live deletions of `--fase depois`. Both default to off.                                                                                                                                                                                                                                        |
@@ -140,8 +140,8 @@ retried twice before a sub-run counts as failed.
 
 | Plan                                                      | Estimate    |
 | --------------------------------------------------------- | ----------- |
-| Night, every convergence check on                         | **~11h13m** |
-| Night, with the 8 long checks below in `pularConferencia` | **~9h02m**  |
+| Night, every convergence check on                         | **~10h25m** |
+| Night, with the 7 long checks below in `pularConferencia` | **~8h32m**  |
 | Morning                                                   | ~17 min     |
 | After go-live                                             | ~16 min     |
 
@@ -150,8 +150,7 @@ deploy. The lever is `pularConferencia`: it drops the second, dry-run walk of a
 pass. The candidates are the long ones:
 
 `pedido-itens-chaves`, `historico-estoque-v2`, `drop-embeddings`, `nfe-totais`,
-`pedido-pagamento-micros`, `arquivo-url-bucket`, `kit-dimensoes`,
-`ml-lastmarketplaceupdate`.
+`pedido-pagamento-micros`, `arquivo-url-bucket`, `ml-lastmarketplaceupdate`.
 
 **List a pass only if its check read 0 on the dress rehearsal.** That run keeps
 every check on, and it is the evidence the real night relies on. The
@@ -165,7 +164,7 @@ The runbook ran these after the functions deploy:
 
 - `ml-integracoes-com-produto`;
 - the shopee/li/amazon anchor censuses;
-- `kit-dimensoes` and `ml-lastmarketplaceupdate`;
+- `ml-lastmarketplaceupdate`;
 - `check:deposito-source` and the two freight audits.
 
 For each, the only reason was that a write landing between the script and the

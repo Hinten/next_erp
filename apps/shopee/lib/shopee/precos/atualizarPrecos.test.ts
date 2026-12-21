@@ -109,6 +109,7 @@ import {
   type PrecosDoProduto,
 } from './planoPreco';
 import type { ContextoContaPreco, VereditoContaPreco } from './regiaoPreco';
+import { lerValvulaPreco } from './valvulaPreco';
 import type { VarLinkShopeeCru } from '../core/vinculosShopee';
 
 /* -------------------------------------------------------------------------- */
@@ -265,7 +266,7 @@ class FakeDbDeJob extends FakeDb {
     return lote;
   }
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const opcoes =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo
@@ -564,6 +565,10 @@ function deps(m: Mundo, nowMs = T0, over: Partial<DepsDespachoPreco> = {}): Deps
     lerPrecos: m.lerPrecos,
     criarLeitorDeBase: m.criarLeitorDeBase,
     enviar: m.enviar,
+    // Written before the valve: every listing writes, no change cap. The
+    // valve's own dispatch pins sit in their describe below and override these.
+    valvula: lerValvulaPreco('on', '*'),
+    limites: { maxAltaPct: null, maxQuedaPct: null },
     ...over,
   };
 }
@@ -1608,6 +1613,30 @@ describe('o despacho — PAUSA, PARQUE e FALHA', () => {
     m.banco.set('a1', precos(20));
     expect(await rodar(m)).toBe('done');
     expect(m.enviar).toHaveBeenCalledTimes(1);
+  });
+
+  it('⛔ a válvula de PREÇO `off` no DRENO ⇒ `failed` + `job-interrompido`, ANTES do veredito: zero chamada à Shopee, remetente nunca chamado', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const m = mundo();
+    semearJob(m, { fila: [itemSemModelo('a1', ITEM)], planejamentoConcluido: true });
+    expect(await rodar(m, 0, T0, { valvula: lerValvulaPreco('', '*') })).toBe('failed');
+    expect(m.avaliarConta).not.toHaveBeenCalled();
+    expect(m.enviar).not.toHaveBeenCalled();
+    const job = jobNoBanco(m);
+    expect(job.status).toBe('failed');
+    expect(job.erro).toContain('SHOPEE_MODO_PRECO');
+    expect(job.filaRestante).toBe(1);
+    expect(motivosDoShard(m)).toEqual([['job-interrompido', 'nao-tentado']]);
+  });
+
+  it('PAR — `dry-run` no dreno SEGUE: o remetente recebe a válvula e o teto deste despacho (e é ele quem simula)', async () => {
+    const m = mundo();
+    semearJob(m, { fila: [itemSemModelo('a1', ITEM)], planejamentoConcluido: true });
+    const valvula = lerValvulaPreco('dry-run', '');
+    const limites = { maxAltaPct: 30, maxQuedaPct: 20 };
+    await rodar(m, 0, T0, { valvula, limites });
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    expect(m.enviar.mock.calls[0]?.[1]).toMatchObject({ valvula, limites });
   });
 
   it('M74: o veredito da conta RECUSA no dreno ⇒ `failed` + uma linha `job-interrompido`, remetente nunca chamado', async () => {

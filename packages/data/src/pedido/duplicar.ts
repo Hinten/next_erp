@@ -204,6 +204,8 @@ function resetFreteInicial(freteInicial: unknown): unknown {
     frete.externalOptionIntegracao as string | null | undefined,
   );
   for (const key of FRETE_QUOTE_RESET_KEYS) delete frete[key];
+  delete frete.pacotes;
+  delete frete.rastreiosPacotes;
   if (marketplaceOwned) {
     delete frete.integracaoFreteOuterRef;
     delete frete.integracaoTargetOuterRef;

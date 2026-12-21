@@ -469,7 +469,10 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
      of the moving message does not. An operator's decision clears it. ⚠️ System events
      bypass the resolver, so `aplicarTransicaoWhatsapp` checks the same boundary on its
      predecessor: an older number change never rewrites the new owner's cadastro.
-     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
+     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling.
+     A `user_changed_number` naming a BSUID we never stored falls back to the phone claim
+     it changed FROM (the cutover seeded phone identities only, so this is every migrated
+     contact until their next message); a `user_changed_user_id` never does;
   2. `clientes.telefone` in every shape, both 9th-digit spellings included
      (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
   3. nobody → a cliente created in the same transaction under `clienteAutomaticoWhatsappId`

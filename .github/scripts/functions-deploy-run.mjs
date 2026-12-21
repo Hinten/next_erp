@@ -55,10 +55,21 @@ export const UNSAFE_SKIP = 'Skipping updates for functions that may be unsafe to
  *   (`lifecycleHooks.js`): the preflight refused, or the bundle did not build.
  * - `--force` — every non-interactive refusal in firebase-tools names the flag
  *   that would override it. The unsafe-skip warning names it too.
+ * - `Missing required permission on project` / `Missing permissions required for
+ *   functions deploy` — firebase-tools' IAM pre-checks (`deploy/functions/checkIam.js`:
+ *   setIamPolicy for a new HTTPS function, actAs on the App Engine account). They
+ *   test the deployer's permissions before anything changes, so every attempt
+ *   gets the same answer. Deliberately NOT a broad 403 / "permission denied"
+ *   match: a freshly created service agent (Eventarc, Pub/Sub) answers those for
+ *   a few minutes while its grants propagate, and a retry does fix that.
  */
 export const NO_RETRY = [
   { re: /predeploy error:/, why: 'a predeploy hook failed (preflight refusal or build error)' },
   { re: /--force\b/, why: 'firebase-tools refused something it only does with --force' },
+  {
+    re: /Missing (?:required permission on project|permissions required for functions deploy)\b/,
+    why: 'the deployer lacks a permission firebase-tools checks before deploying (tools/deploy-env/CI-DEPLOY.md, step 2)',
+  },
 ];
 
 const ANSI = /\x1b\[[0-9;]*m/g; // eslint-disable-line no-control-regex -- stripping colour codes

@@ -46,12 +46,13 @@ export type DecisaoDeComponente =
  * never saw it). In the per-variation editor `produtoId` is the CHILD and the
  * parent sits in `excludeIds` — so picking the parent resolves straight onto
  * `produtoId` with nothing left to refuse it, and the kit contains itself.
- * `existeKitAninhado` in the dimensions rollup then has a real cycle to bound.
+ * The on-demand weight/box reader (`dimensoesEfetivas`, #2358) then refuses the
+ * kit as a `ciclo` — every send and quote of it, not just one save.
  *
  * ## ⚠️ Pure, and exported, because the guards are the part that can be wrong
  *
- * This file already keeps its decisions out of the component for that reason
- * (`stripKitForSave`, `kitDimensoesFormPatches`, `projetarMedidas`). The caller
+ * `KitManager` already keeps its decisions out of the component for that reason
+ * (`stripKitForSave`). The caller
  * does the two reads and shows the notification; everything that decides is here.
  *
  * @param doc the PICKED produto's stored document, or `undefined` when it could

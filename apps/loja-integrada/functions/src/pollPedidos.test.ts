@@ -130,6 +130,12 @@ describe('pollLojaIntegradaPedidos — the options', () => {
   it('has timeoutSeconds 300 — the 220 s tick plus one overshoot, never the 60 s default', () => {
     expect(endpointOf(pollLojaIntegradaPedidos).timeoutSeconds).toBe(300);
   });
+
+  it('runs on fractional CPU (gcf_gen1) at concurrency 1 — a tick waits on the pacer and the store', () => {
+    const endpoint = endpointOf(pollLojaIntegradaPedidos);
+    expect(endpoint.cpu).toBe('gcf_gen1');
+    expect(endpoint.concurrency).toBe(1);
+  });
 });
 
 describe('pollLojaIntegradaPedidos — the importer gate the root binds', () => {
