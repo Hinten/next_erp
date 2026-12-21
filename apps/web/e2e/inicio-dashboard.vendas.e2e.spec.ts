@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { deleteDocumentSubtree } from '@delfrance/data/admin';
 import { db } from '@delfrance/test-fixtures';
 import {
   ESTADO_FRETE,
@@ -81,8 +82,14 @@ test.describe.serial('Início — dashboard e links de despacho', () => {
     await warmRoutes(browser, ['/inicio', '/pedidos']);
   });
   test.afterAll(async () => {
-    // The audit triggers append subdocs; recursively remove ONLY this fixture.
-    await db().recursiveDelete(db().collection('pedidos').doc(pedidoId));
+    // The audit triggers append subdocs (historicoEstadoPedido, historicoFtIni,
+    // historicoDeModificacoes), so remove this fixture's whole subtree. NOT
+    // `recursiveDelete` (#728/#729): its kindless `COLLECTION_GROUP *` query
+    // full-scans the staging database on Enterprise — ~430k documents per call,
+    // 58% of staging's billed reads in the week of 2026-12-14.
+    const result = await deleteDocumentSubtree(db(), db().collection('pedidos').doc(pedidoId));
+    expect(result.failedDeletes, `Delete fixtures under ${pedidoId}`).toBe(0);
+    expect(result.truncated).toBe(false);
     await Promise.all([
       ...channelIds.map((id) => db().collection('integracao').doc(id).delete()),
       db().collection('usuarios').doc(userId).delete(),

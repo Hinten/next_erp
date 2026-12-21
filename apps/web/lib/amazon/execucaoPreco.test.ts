@@ -44,11 +44,15 @@ import {
   MENSAGEM_INICIO_TEMPO_ESGOTADO_PRECO_AMAZON,
   MENSAGEM_PRECOS_CHAMADAS_DESLIGADAS_AMAZON,
   MENSAGEM_SESSAO_PRECO_AMAZON,
+  MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON,
+  MOTIVO_INICIO_OCUPADO_PRECO_AMAZON,
+  MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON,
   ROTULO_DECISAO_EXECUCAO_PRECO_AMAZON,
   ROTULO_ESTADO_LOTE_PRECO_AMAZON,
   ROTULO_FASE_EXECUCAO_PRECO_AMAZON,
   ROTULO_MOTIVO_FIM_EXECUCAO_PRECO_AMAZON,
   avisoDoCancelamentoPrecoAmazon,
+  bloqueioDoInicioPrecoAmazon,
   descreverFalhaCancelamentoPrecoAmazon,
   descreverFalhaStatusPrecoAmazon,
   desfechoDaFalhaAoIniciarPrecoAmazon,
@@ -326,6 +330,35 @@ describe('podeConfirmarReducaoEmMassa', () => {
 
   it('no run is not', () => {
     expect(podeConfirmarReducaoEmMassa(null)).toBe(false);
+  });
+});
+
+describe("bloqueioDoInicioPrecoAmazon — the rail's button, disabled exactly where the old one was", () => {
+  const livre = { clientePronto: true, desligada: false, ocupado: false };
+
+  it('⚠️ NEAR MISS — a ready client, calls on, nothing in flight: no refusal', () => {
+    expect(bloqueioDoInicioPrecoAmazon(livre)).toBeNull();
+  });
+
+  it.each([
+    [{ ...livre, clientePronto: false }, MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON],
+    [{ ...livre, desligada: true }, MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON],
+    [{ ...livre, ocupado: true }, MOTIVO_INICIO_OCUPADO_PRECO_AMAZON],
+  ])('each one alone refuses, with its reason (%o)', (estado, motivo) => {
+    expect(bloqueioDoInicioPrecoAmazon(estado)).toBe(motivo);
+  });
+
+  it('several at once name the first: no client, then the switch, then the busy conta', () => {
+    expect(
+      bloqueioDoInicioPrecoAmazon({ clientePronto: false, desligada: true, ocupado: true }),
+    ).toBe(MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON);
+    expect(bloqueioDoInicioPrecoAmazon({ ...livre, desligada: true, ocupado: true })).toBe(
+      MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON,
+    );
+  });
+
+  it("the switch's reason is the card's own alert title", () => {
+    expect(MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON).toBe('Atualização de preços indisponível');
   });
 });
 

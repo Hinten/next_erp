@@ -22,10 +22,22 @@ import {
   useRecalcularPrecosAction,
 } from '../_components/useRecalcularPrecosAction';
 import { AmazonCallbackToast } from './_components/AmazonCallbackToast';
+import {
+  AmazonJobsCards,
+  AmazonJobsPanel,
+  useContentorDoTrilho,
+} from './_components/AmazonJobsPanel';
 import { ImportarPedidoAmazonDialog } from './_components/ImportarPedidoAmazonDialog';
+import { useAtualizarPrecosAmazonAction } from './_components/useAtualizarPrecosAmazonAction';
 
 /**
- * `/canais/amazon`: the Amazon contas list (master plan step 21-conta).
+ * `/canais/amazon`: the Amazon contas list (master plan step 21-conta), and the
+ * conta's price RUN (step 13) — "Atualizar preços", started for the selected
+ * conta from the action rail, with the conta's run card under the buttons
+ * (`_components/AmazonJobsPanel.tsx`). Shopee's and Mercado Livre's lists are
+ * the reference shape; the run moved here from the conta page. The cards are
+ * mounted by this page, outside the TableView, and only SHOWN in the rail, so
+ * collapsing it does not drop a run's state (that file's docblock says why).
  *
  * This screen replaced the static `CanalCapsPanel` placeholder; the panel
  * component itself stays for the channels with no screen yet (its own docblock
@@ -35,12 +47,17 @@ import { ImportarPedidoAmazonDialog } from './_components/ImportarPedidoAmazonDi
  */
 export default function CanalAmazonPage() {
   const db = getFirebaseFirestore();
-  // The delete is PERM.integracao.delete-gated by the Firestore rules;
+  // The price run's three routes are PERM.integracao.write-gated on the
+  // backend; the delete is PERM.integracao.delete-gated by the Firestore rules.
   // `ActionConfig` has no `hidden` flag, so gating means filtering the array
   // (same shape as /canais/shopee). `usePermission` reports `false` while claims
-  // resolve, so the button appears a beat after mount.
+  // resolve, so the buttons appear a beat after mount.
+  const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { allowed: podeImportar } = usePermission(PERM.integracao.read | PERM.pedido.write);
+  const precos = useAtualizarPrecosAmazonAction();
+  const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
+  const contentorPrecos = useContentorDoTrilho();
   const [contaParaImportar, setContaParaImportar] = useState<ContaRef | null>(null);
   const recalcular = useRecalcularPrecosAction();
 
@@ -77,8 +94,8 @@ export default function CanalAmazonPage() {
       */}
       <Alert color="blue" title="O que esta tela faz hoje" mb="md">
         Esta tela cadastra a conta da Amazon. Na página de cada conta ficam a conexão com a Amazon
-        (a autorização do vendedor), o vínculo de anúncios com produtos do ERP e a atualização de
-        preços da conta. A lista também permite importar um pedido pela conta selecionada. As
+        (a autorização do vendedor) e o vínculo de anúncios com produtos do ERP. Pela conta
+        selecionada na lista, é possível atualizar os preços da conta e importar um pedido. As
         chamadas à Amazon ficam desligadas até a virada do sistema: até lá a conexão não pode ser
         concluída, os anúncios não podem ser vinculados, os preços não podem ser atualizados, os
         pedidos não podem ser importados manualmente e nada é sincronizado automaticamente com a
@@ -128,7 +145,28 @@ export default function CanalAmazonPage() {
           },
         }}
         selectable
+        onSelectionChange={(rows) => setSelecionadas(rows.map(contaRefFromRow))}
+        // The price run takes MINUTES and its card has to stay on screen while
+        // the operator keeps working the table — the rail can host it, the top
+        // ActionBar cannot (#816). 300px keeps the card legible.
+        actionsPanel={{ width: 300 }}
+        // ⚠️ The whole panel only for `canWrite`: every price-run route is a
+        // `.write` route, so a read-only viewer would get a rail of 403s, for
+        // runs they cannot start anyway.
+        renderActionsPanelExtra={
+          canWrite
+            ? ({ collapsed }) => (
+                <AmazonJobsPanel
+                  collapsed={collapsed}
+                  selecionadas={selecionadas}
+                  precos={precos.state}
+                  contentor={contentorPrecos}
+                />
+              )
+            : undefined
+        }
         actions={[
+          ...(canWrite ? [precos.action] : []),
           ...(podeImportar ? [importarPedido] : []),
           ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
@@ -160,6 +198,13 @@ export default function CanalAmazonPage() {
         ]}
       />
       <RecalcularPrecosDialog state={recalcular.state} />
+      {canWrite && (
+        <AmazonJobsCards
+          selecionadas={selecionadas}
+          precos={precos.state}
+          contentor={contentorPrecos}
+        />
+      )}
       {podeImportar && contaParaImportar !== null && (
         <ImportarPedidoAmazonDialog
           conta={contaParaImportar}

@@ -3,7 +3,7 @@
 import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Anchor, Group, Stack, Title } from '@mantine/core';
+import { Anchor, Card, Group, Stack, Text, Title } from '@mantine/core';
 import { deleteDoc } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
@@ -12,7 +12,6 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { amazonExcludedFields, amazonFields } from '../_components/amazonFieldOverrides';
-import { AtualizacaoPrecosAmazon } from '../_components/AtualizacaoPrecosAmazon';
 import { ContaAmazonPanel } from '../_components/ContaAmazonPanel';
 import { VinculoSkuAmazon } from '../_components/VinculoSkuAmazon';
 
@@ -45,12 +44,15 @@ export default function ContaAmazonPage() {
           per-conta state, and Next reuses the component across a param change. */}
       <ContaAmazonPanel key={params.id} integracaoId={params.id} />
 
-      {/* The conta's price run — "Atualizar preços" sends the conta's prices to
-          Amazon, unlike "Recalcular preços" above, which recalculates the ERP's
-          own produto prices. Gated by its own permission check. `key` as above, but
-          PREFIXED: two siblings under one parent must never share a key. */}
-      <AtualizacaoPrecosAmazon key={`precos-${params.id}`} integracaoId={params.id} />
+      {/* The conta's price run moved to the action rail of the conta LIST, like
+          Shopee's and Mercado Livre's jobs. This pointer stays because the four
+          price avisos deep-link HERE (`ROTAS_AVISO.canalAmazon`, frozen into
+          each aviso document) and tell the operator to update the conta's
+          prices. Static: no read, no polling. Only for the bit the run needs. */}
+      {canWrite && <AtualizacaoPrecosNaLista />}
 
+      {/* `key` as above, but PREFIXED: two siblings under one parent must never
+          share a key. */}
       <VinculoSkuAmazon key={`vinculo-${params.id}`} integracaoId={params.id} />
 
       <IntegracaoObjectView
@@ -68,5 +70,26 @@ export default function ContaAmazonPage() {
         onSaved={() => router.replace('/canais/amazon')}
       />
     </Stack>
+  );
+}
+
+/**
+ * Where the conta's price update went. A plain card, never an `Alert`: Mantine's
+ * Alert is `role="alert"`, which a screen reader would announce on every visit.
+ */
+function AtualizacaoPrecosNaLista() {
+  return (
+    <Card withBorder padding="md">
+      <Stack gap="xs">
+        <Text fw={600}>Atualização de preços na Amazon</Text>
+        <Text size="sm">
+          A atualização de preços na Amazon fica na lista de contas: selecione esta conta e clique
+          em &quot;Atualizar preços&quot;.
+        </Text>
+        <Anchor component={Link} href="/canais/amazon" size="sm">
+          Ir para a lista de contas
+        </Anchor>
+      </Stack>
+    </Card>
   );
 }
