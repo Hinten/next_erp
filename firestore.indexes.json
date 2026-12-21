@@ -1129,6 +1129,16 @@
       ]
     },
     {
+      "collectionGroup": "prodshopee",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "item_id",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "produtolojaintegrada",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
@@ -1152,6 +1162,16 @@
         },
         {
           "fieldPath": "sku",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "prodAmazon",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "asin",
           "order": "ASCENDING"
         }
       ]
