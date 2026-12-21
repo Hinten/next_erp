@@ -9,6 +9,12 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
 
 ## Layout
 
+- `lib/http/` — the route HANDLERS, framework-free (web `Request` → `Response`, no
+  `next/server`), each with the tests that pin its contract. Every `app/api/**/route.ts`
+  below except health and the webhook is a one-line adapter over one of them
+  (`app/api/rotas.test.ts` pins the adapters), so the functions codebase can serve the
+  same routes once the App Hosting backend is retired. The bullets below name each
+  route by its URL; its body lives in `lib/http/`.
 - `app/api/health` — uptime check (no auth).
 - `app/api/payments/mercado-pago/oauth/start` — `PERM.metodoPagamento.write`-gated;
   mints a signed `state` and returns the MP consent URL (`ctx.authorizeUrl(state)`).
@@ -48,6 +54,9 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   deliberate exception to "a channel's webhook lives in its App Hosting app";
   `functions/DEPLOY.md` § _Real signature check_ has the switch and the rollback.
   Never set the enforce flag on THIS backend.
+  An unsigned legacy **feed** body (`{ resource, topic }`, no `data`) is classified by
+  `formatoNotificacao` BEFORE the signature verdict and acked 200 without enqueueing,
+  even under enforcement, with one id-free `[mercado-pago/webhook] feed` log line.
 - `lib/payments/mercadoPago.ts` — resolves a `metodo_pgto` account into a context
   (the consent URL, a refresh-on-expiry `resolveAccessToken`, and `exchangeAndPersist`).
 - `lib/payments/credentialStore.ts` — the single-token store over the admin-only
@@ -73,6 +82,13 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   partial troca leaves it where it is.
   **#367**: after the reconcile, a payment that carries `linkPagamentoId` runs the link
   auto-close (`links/encerrarLink.ts`); a throw there fails the task, so it retries.
+  **#808 class (2026-12-18)**: a blocker only a HUMAN clears is `deferred`, never
+  `failed` — missing app credentials (`MercadoPagoConfigError`), a dead grant
+  (`MercadoPagoReauthRequiredError`) and a collector with no connected conta
+  (`MetodoResolution.motivo: 'sem-conta'`; `'ambigua'` is bad data and still fails).
+  The hourly lane parked the first real payment's notifications ~5 h in while the
+  secrets were unbound (2026-12-16); the daily lane (`reprocessDeferredNotifications`,
+  run by the same sweep, one-week horizon) waits for the fix. A 404 stays `failed`.
 - `lib/payments/links/` — **#367**, the orchestration behind the link routes:
   `criarLinks.ts` · `cancelarLink.ts` · `sincronizarPedido.ts` (one per route),
   `encerrarLink.ts` (the auto-close), `elegibilidade.ts` (pure: the refusal reason) and
@@ -124,6 +140,18 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   7. Legacy link docs (no `modo`/`status`, ms dates, possibly no preference id) stay
      readable: `sincronizar` derives their conta by `parseRef`, `cancelar` answers 409
      `preferenciaInacessivel` (cancel it in the Mercado Pago panel).
+  8. **Expiry releases the stock** (owner decision, 2026-12-17): `criar` schedules ONE
+     task per batch (`linkExpiradoTasks.ts`, queue `verificarLinkPagamentoExpirado`,
+     named `linkexp-<pedido>-<grupoId>`) for 5 min after the batch's deadline, and the
+     daily `sweepMercadoPagoLinksExpirados` covers the rest (legacy links included).
+     Both run `liberarPedidoComLinksExpirados` (the THIRD `linkStore` transaction):
+     `aguardandoConfirmacaoDePagamento → pagamentoNaoRealizado` + an `incidente`, only
+     when no link can still be paid (a `concluido`/`cancelado` link counts as lapsed),
+     nothing is paid — devolução credit included — or in flight, the channel is not a
+     marketplace and no NF-e locks the pagamentos (`expiracao.ts`, pure). Valve
+     `MERCADO_PAGO_LINK_EXPIRADO_MODO` (functions env; `desligado` default |
+     `simulacao` | `ativo`); the enqueue never reads it, and a failed enqueue is logged,
+     never a failed create. Runbook: `functions/DEPLOY.md` § _Expired payment links_.
 - `scripts/probe-link-pagamento.ts` — **#367**: the live probe (P1–P10 of the plan).
   ⚠️ **Agents never run it**: it needs a connected seller and real R$ 1,00 payments made
   by hand (test-credential payments send no notifications, and the pipeline drops
@@ -161,7 +189,13 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   option cannot rename, so `vincularSegredos` (`functions/src/secrets.ts`) writes the
   `{ key, secret }` pair into the manifest, and `secrets.test.ts` pins each pair to
   `apphosting.yaml`. Without the client pair the first real payment crashed the task
-  while the receiver acked 200 (2026-12-16).
+  while the receiver acked 200 (2026-12-16). **`mercadoPagoApi`**
+  (`functions/src/api.ts`) serves the `lib/http/` handlers — every App Hosting route
+  but health and the webhook, same paths and contracts — as one public function, to
+  retire this backend and free an App Hosting slot; it binds the client pair +
+  `mercado-pago-state-secret`, and its CORS is the shared `@delfrance/core/origins`
+  allow-list (never `proxy.ts`'s `NODE_ENV` dev origin). `functions/DEPLOY.md` §
+  _The HTTP API_ has the switch.
 
 ## Rules specific to this app
 

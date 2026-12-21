@@ -88,6 +88,7 @@ import { ShopeePublishBlockedError, temProblemaDeBloqueio } from '../anuncios/er
 import type { ResolvedorDeImagensShopee } from '../anuncios/fotosPublicacao';
 import type { FotosResolvidas } from '../anuncios/planoPublicacao';
 import {
+  carregarDimensoesDoAnuncio,
   filhoParaPublicar,
   lerCanaisDaLoja,
   lerDescricao,
@@ -475,6 +476,11 @@ export async function prepararKit(
   const descricao = await lerDescricao(db, produto.id);
   const filhosCrus = [...(await lerFilhos(db, produto.id))];
   const grupos = await lerGrupos(db, filhosCrus);
+  // #2358: K's parcel, COMPUTED from its members' components (the heaviest/
+  // largest member for a multi-model kit) by step 11's ONE reader — Firestore
+  // only, so phase A below decides `sem-peso`/`sem-dimensoes` on it before the
+  // first Shopee read. K's stored weight and box are never sent.
+  const dimensoes = await carregarDimensoesDoAnuncio(db, produto, filhosCrus);
 
   const precoDoPai = {
     precos: raw.precos,
@@ -571,6 +577,7 @@ export async function prepararKit(
     arma,
     produto,
     filhos,
+    dimensoes,
     familiaDeUm,
     grupo,
     gruposDistintos: grupoIds.length,
@@ -724,6 +731,7 @@ export async function prepararKit(
     integracaoId: deps.integracaoId,
     produto,
     filhos,
+    dimensoes,
     familiaDeUm,
     grupo,
     gruposDistintos: grupoIds.length,

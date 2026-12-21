@@ -30,7 +30,7 @@ const FONTE = readFileSync(fileURLToPath(new URL('./errosPreco.ts', import.meta.
 type Igual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 describe('MotivoPrecoShopee', () => {
-  it('1 — o vocabulário é EXATAMENTE estes quarenta e cinco slugs (44 do PR 1 + os 2 do job − `kit-derivado`, aposentado no passo 19)', () => {
+  it('1 — o vocabulário é EXATAMENTE estes quarenta e sete slugs (44 do PR 1 + os 2 do job − `kit-derivado`, aposentado no passo 19, + os 2 da ativação em produção)', () => {
     // PERSISTIDO (`precoRecusaMotivo`, as linhas do relatório, o corpo do envio
     // manual). O `as const satisfies` garante o TIPO dos valores, mas não impede
     // um renome feito nos DOIS lugares de uma vez — o refactor silencioso que
@@ -81,10 +81,12 @@ describe('MotivoPrecoShopee', () => {
       'sem-permissao',
       'sem-shop-id',
       'sem-tabela-normal',
+      'simulacao',
       'tempo-esgotado',
+      'variacao-suspeita',
     ]);
-    expect(TODOS).toHaveLength(45);
-    expect(new Set(TODOS).size).toBe(45);
+    expect(TODOS).toHaveLength(47);
+    expect(new Set(TODOS).size).toBe(47);
   });
 
   it('2 — o const cobre a união INTEIRA, nos dois sentidos, em tempo de compilação', () => {
@@ -141,7 +143,7 @@ describe('MotivoPrecoShopee', () => {
       const emCamel = slug.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
       expect(chave, slug).toBe(emCamel);
     }
-    expect(Object.keys(MOTIVO_PRECO_SHOPEE)).toHaveLength(45);
+    expect(Object.keys(MOTIVO_PRECO_SHOPEE)).toHaveLength(47);
   });
 
   it('7 — PAR: a condição que o ESTOQUE já nomeia usa a MESMA grafia (uma palavra por condição)', () => {

@@ -347,7 +347,7 @@ are local builds; neither deploys anything.
   `secrets: AMAZON_LWA_CLIENT_SECRET`. Persists to `notificacoesAmazon` only on
   retry-exhaustion, park or defer. Enqueued by the App Hosting push receiver and by the
   backstop poll (`pollAmazonOrders`, below).
-- **`reprocessAmazonNotifications`** — `onSchedule('10,40 * * * *')`. The backstop, draining
+- **`reprocessAmazonNotifications`** — `onSchedule('1,11,21,31,41,51 * * * *')`. The backstop, draining
   BOTH lanes on one tick (`limit 10` each): `failed` notifications older than the hot window,
   then the deferred lane (the read switch off, an unknown seller, a parked or inactive conta, a
   missing credential, a null importer seam). It runs the order import INLINE (beside the
@@ -683,8 +683,11 @@ orders through the importer):
   capture-dependent default, still to be validated before the window).
 - **WARNING `evento: 'pedido'` lines `codigo: cancelamento-recente`** (with
   `idadeS`): a first-seen order cancelled or reversed less than 15 minutes ago;
-  the import waits (a retryable throw, the queue's backoff, then a sweep
-  re-drive) and then skips it. A steady stream of them for the SAME order past 15
+  the import waits and then skips it. The reads queue persists it `failed` on the
+  FIRST attempt (one WARNING dispatch line `resultado: failed`; no queue retry, no
+  `Unhandled error`, no HTTP 500), and the hourly sweep re-drives it past the
+  window (`cancelado-nao-importado` / `reversao-nao-importada`). A manual import
+  still retries in the queue. A steady stream of them for the SAME order past 15
   minutes is a clock problem, not a race.
 
 ### Durability & the residual loss window
@@ -748,7 +751,7 @@ below stays COMMENTED OUT until the window:**
 
 # The queue valve (both surfaces). Exactly `1` makes every enqueue throw. For
 # the READS queue that is sweep-only mode: each notification is persisted
-# `failed` and the 30-minute reprocess sweep drains it (never a silent drop).
+# `failed` and the ten-minute reprocess sweep drains it (never a silent drop).
 # ⚠️ Since step 14 it ALSO stops every NF-e upload, and there is NO NF-e sweep:
 # the trigger raises the aviso `tarefas-desligadas` on the pedido instead (and
 # so does a queued NF-e task whose next chain step it refuses before that task

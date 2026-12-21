@@ -44,6 +44,7 @@ import {
   type MudancaRascunho,
 } from '@/lib/produtos/assistente/rascunho';
 import { AssistenteConfirmacoes } from './AssistenteConfirmacoes';
+import { medidaCalculadaPeloKit } from './medidaDoKitNoAssistente';
 import { AssistenteOperacoes } from './AssistenteOperacoes';
 import { AssistentePesquisa } from './AssistentePesquisa';
 import type { ListaComId } from './PrecoCustoManager';
@@ -274,8 +275,11 @@ function ProductAssistantDrawer({
           continue;
         }
         if (
-          form.getValues('ehKit') === true &&
-          /^(peso|altura|largura|profundidade)/.test(proposta.campo)
+          medidaCalculadaPeloKit(proposta.campo, {
+            ehKit: form.getValues('ehKit'),
+            componentesKit: form.getValues('componentesKit'),
+            paiId: form.getValues('paiId'),
+          })
         ) {
           conflitos.push(`${proposta.rotulo} é calculado pelos componentes do kit`);
           continue;

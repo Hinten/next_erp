@@ -268,9 +268,11 @@ export function parseArgsReproduzirPedido(argv: readonly string[]): ComandoRepro
 /* -------------------------------------------------------------------------- */
 
 /**
- * The role a refusal names — never the path itself. The last three are
- * `capturar:pedido`'s (`capturarPedidoCli.ts`), which shares these guards
- * rather than copying them.
+ * The role a refusal names — never the path itself. `--pasta` and the two
+ * `<nome>.*.json` are `capturar:pedido`'s (`capturarPedidoCli.ts`) and
+ * `<pasta>/<nome>` is `capturar:auditoria-devolucao`'s
+ * (`devolucoes/capturarAuditoriaCli.ts`): both share these guards rather than
+ * copying them.
  */
 export type PapelDoArquivo =
   | '--detalhe'
@@ -278,7 +280,8 @@ export type PapelDoArquivo =
   | '--saida'
   | '--pasta'
   | '<nome>.detalhe.json'
-  | '<nome>.escrow.json';
+  | '<nome>.escrow.json'
+  | '<pasta>/<nome>';
 
 /** The entries that make a directory a checkout: a worktree has a `.git` FILE, a clone a folder. */
 const MARCADORES_DE_CHECKOUT = ['.git', 'pnpm-workspace.yaml'] as const;

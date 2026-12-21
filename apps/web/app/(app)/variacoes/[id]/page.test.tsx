@@ -203,7 +203,7 @@ async function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const arvore = () => (
     <QueryClientProvider client={qc}>
-      <MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion>
         <GrupoVariacaoPage />
       </MantineTestProvider>
     </QueryClientProvider>

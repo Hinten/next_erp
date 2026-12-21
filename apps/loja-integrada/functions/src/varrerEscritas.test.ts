@@ -115,11 +115,11 @@ describe('varrerEscritasLojaIntegrada — the declared options', () => {
     timeZone?: string;
   };
 
-  it('ticks at :15 and :45, America/Sao_Paulo — offset from the reads sweep’s */30', () => {
+  it('ticks at :15 and :45, America/Sao_Paulo — offset from the reads sweep’s */10', () => {
     expect(gatilho.schedule).toBe('15,45 * * * *');
     expect(gatilho.timeZone).toBe('America/Sao_Paulo');
     // NEAR-MISS: the reads sweep's own cron.
-    expect(gatilho.schedule).not.toBe('*/30 * * * *');
+    expect(gatilho.schedule).not.toBe('*/10 * * * *');
   });
 
   it('has timeoutSeconds 60: it only enqueues, the sweep runs in the queue', () => {

@@ -18,11 +18,15 @@ import type { z } from 'zod';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 import {
+  ROTAS_AUDITORIA_DEVOLUCAO,
   mercadoLivreImportarPedidoResultSchema,
   mercadoLivreRastreioResultSchema,
+  respostaAuditoriaDevolucaoSchema,
   type MercadoLivreImportarPedidoInput,
   type MercadoLivreImportarPedidoResult,
   type MercadoLivreRastreioResult,
+  type PedidoAuditoriaDevolucao,
+  type RespostaAuditoriaDevolucao,
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
@@ -398,12 +402,16 @@ export interface MercadoLivreClient {
     produtoId: string;
     linkDocId: string;
   }): Promise<MercadoLivreReverificarResult>;
-  migrarAnuncio(input: {
-    integracaoId: string;
-    produtoId: string;
-    linkDocId: string;
-    acao: 'iniciar' | 'reverificar';
-  }): Promise<z.infer<typeof wire.uptinResultSchema>>;
+  migrarAnuncio(
+    input: {
+      integracaoId: string;
+      produtoId: string;
+      linkDocId: string;
+    } & (
+      | { acao: 'iniciar' | 'reverificar'; mcp?: never }
+      | { acao: 'iniciar'; mcp: { id: string; revision: number } }
+    ),
+  ): Promise<z.infer<typeof wire.uptinResultSchema>>;
   /**
    * (Re-)send ONE anúncio's per-SKU fiscal data to ML's Faturador without
    * republishing it (PERM.integracao.write, #745) — after an imposto edit, say.
@@ -696,6 +704,15 @@ export interface MercadoLivreClient {
     valorReembolsoMinor?: number;
     percentualExibido?: number;
   }): Promise<{ ok: boolean; status: string | null; acao: string }>;
+  /**
+   * "Auditar devolução no marketplace": run ONE check of a devolução's origin
+   * order now and answer the block as stored after it. The backend re-reads the
+   * entrada, its link, the operação switch and the conta, and trusts none of the
+   * ids from here. A failure leaves the stub to the daily sweep.
+   */
+  auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
+  cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   acaoPergunta(input: {
     integracaoId: string;
     conversaId: string;
@@ -1248,6 +1265,21 @@ export function createMercadoLivreClient(config: {
         wire.reclamacaoAcaoResultSchema,
         input,
       ),
+    // The two audit routes (POST): the body is exactly the shared contract's
+    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // the backend's strict schema.
+    auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.auditoria, respostaAuditoriaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
+        entradaId,
+      }),
+    cienteAuditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.ciente, respostaAuditoriaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
+        entradaId,
+      }),
     acaoPergunta: (input) =>
       call(
         '/api/marketplace/mercado-livre/chat/pergunta-acao',

@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -71,7 +72,7 @@ export default function ContaLojaIntegradaPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   // ONE listener for both freight tabs; the doc it names is frozen once found.
   const frete = useFreteDaContaLi(db, params.id);
@@ -115,6 +116,7 @@ export default function ContaLojaIntegradaPage() {
   );
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(integracaoCollection.docRef(db, {}, id));
     router.replace('/canais/loja-integrada');
   }

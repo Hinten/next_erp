@@ -1,39 +1,11 @@
 import { logger } from 'firebase-functions';
-import { onRequest, type Request as FunctionsRequest } from 'firebase-functions/v2/https';
+import { onRequest } from 'firebase-functions/v2/https';
 
 import { createMpTaskScheduler } from '../../lib/payments/mpTasks';
 import { receberWebhookMercadoPago } from '../../lib/payments/receptorWebhook';
+import { paraRequestWeb } from './http';
 import { getDb } from './lib/admin';
 import { SEGREDOS_WEBHOOK, vincularSegredos } from './secrets';
-
-/** Base for the request URL; only its path and query are ever read. */
-const BASE_URL = 'https://receive-mercado-pago-webhook.invalid';
-
-/**
- * Rebuild the web `Request` the shared receiver reads from the Express request
- * the Functions runtime hands us: every header as delivered (repeated ones
- * appended, not collapsed), the original path + query (MP puts `data.id` in the
- * query, and it is part of the signed manifest), and the RAW body bytes — never
- * the runtime's parsed `req.body`, so nothing re-serialised reaches the receiver.
- */
-export function paraRequestWeb(
-  req: Pick<FunctionsRequest, 'method' | 'originalUrl' | 'url' | 'headers' | 'rawBody'>,
-): Request {
-  const headers = new Headers();
-  for (const [nome, valor] of Object.entries(req.headers)) {
-    if (valor === undefined) continue;
-    for (const v of Array.isArray(valor) ? valor : [valor]) headers.append(nome, v);
-  }
-  // The runtime leaves `rawBody` unset on a body-less request, whatever its type says.
-  const corpo: Buffer | undefined = req.rawBody;
-  const temCorpo =
-    req.method !== 'GET' && req.method !== 'HEAD' && corpo !== undefined && corpo.length > 0;
-  return new Request(new URL(req.originalUrl || req.url, BASE_URL), {
-    method: req.method,
-    headers,
-    body: temCorpo ? new Uint8Array(corpo) : undefined,
-  });
-}
 
 /**
  * `receiveMercadoPagoWebhook` — the Mercado Pago payment-notification receiver

@@ -170,7 +170,7 @@ describe('KitManager inside a persistent section (#1374)', () => {
 });
 
 describe('KitManager assistant undo', () => {
-  it('undoes successive kit edits and restores promotion rollups while preserving an operator edit', async () => {
+  it('undoes successive kit edits and restores the cost rollup while preserving an operator edit', async () => {
     const stageRef: RefObject<StageAssistantKit | null> = { current: null };
     const formRef: RefObject<UseFormReturn<KitForm> | null> = { current: null };
     render(<KitAssistantHarness formRef={formRef} stageRef={stageRef} />);
@@ -182,12 +182,7 @@ describe('KitManager assistant undo', () => {
     });
 
     await waitFor(() => {
-      expect(formRef.current?.getValues()).toMatchObject({
-        ehKit: true,
-        custo: 20,
-        pesoBrutoKg: 2,
-        pesoLiquidoKg: 2,
-      });
+      expect(formRef.current?.getValues()).toMatchObject({ ehKit: true, custo: 20 });
     });
 
     await act(async () => {
@@ -200,16 +195,68 @@ describe('KitManager assistant undo', () => {
     });
     await waitFor(() => expect(formRef.current?.getValues('custo')).toBe(20));
 
+    // The operator overwrote the value the rollup wrote: undo must leave it.
     act(() => {
-      formRef.current?.setValue('pesoLiquidoKg', 0.5);
+      formRef.current?.setValue('custo', 25);
+      expect(promoted?.undo()).toBe(true);
+    });
+    expect(formRef.current?.getValues()).toMatchObject({
+      ehKit: false,
+      componentesKit: null,
+      custo: 25,
+    });
+  });
+
+  it('restores the cost the promotion replaced when nothing else touched it', async () => {
+    const stageRef: RefObject<StageAssistantKit | null> = { current: null };
+    const formRef: RefObject<UseFormReturn<KitForm> | null> = { current: null };
+    render(<KitAssistantHarness formRef={formRef} stageRef={stageRef} />);
+    let promoted: ProductAssistantKitStage | null = null;
+
+    await act(async () => {
+      promoted = (await stageRef.current?.([{ produtoId: 'comp-1', quantidade: 2 }])) ?? null;
+    });
+    await waitFor(() => expect(formRef.current?.getValues('custo')).toBe(20));
+
+    act(() => {
       expect(promoted?.undo()).toBe(true);
     });
     expect(formRef.current?.getValues()).toMatchObject({
       ehKit: false,
       componentesKit: null,
       custo: 6,
-      pesoBrutoKg: 0.4,
-      pesoLiquidoKg: 0.5,
     });
+  });
+});
+
+/**
+ * ⛔ #2358: a kit's weight and box are computed at the moment they are used
+ * (every send, the freight quote), never stored. Editing the recipe must not
+ * write them into the form — the save would put them back on the kit, and the
+ * dirty flag would arm the unsaved-changes guard for a value nobody reads.
+ *
+ * The near-miss is the cost: the SAME edit, the SAME component read, still
+ * writes `custo`, so this cannot pass because the effects simply never ran.
+ */
+describe('KitManager never writes the kit weight or box into the form', () => {
+  it('writes the computed custo and leaves the five dimension fields alone', async () => {
+    const stageRef: RefObject<StageAssistantKit | null> = { current: null };
+    const formRef: RefObject<UseFormReturn<KitForm> | null> = { current: null };
+    render(<KitAssistantHarness formRef={formRef} stageRef={stageRef} />);
+
+    await act(async () => {
+      await stageRef.current?.([{ produtoId: 'comp-1', quantidade: 2 }]);
+    });
+
+    await waitFor(() => expect(formRef.current?.getValues('custo')).toBe(20));
+    // The header still DISPLAYS the computed weight (2 × 1 kg)…
+    await screen.findByText(/Peso: 2,00 kg bruto/);
+    // …and the form keeps exactly what it was loaded with.
+    expect(formRef.current?.getValues()).toMatchObject({
+      pesoBrutoKg: 0.4,
+      pesoLiquidoKg: 0.3,
+    });
+    expect(formRef.current?.getFieldState('pesoBrutoKg').isDirty).toBe(false);
+    expect(formRef.current?.getFieldState('pesoLiquidoKg').isDirty).toBe(false);
   });
 });

@@ -588,7 +588,8 @@ removes.
 ⛔ **A mixed collision is refused, not merged.** `limitarEstoque` decides both
 halves at once — a `false` component neither caps availability nor is decremented
 on sale — and the schema carries one flag per key, so summing removes 7 units
-where 2 are due while keeping 2 loses the 5 the cost and weight rollups read.
+where 2 are due while keeping 2 loses the 5 that the kit's cost and weight,
+computed from its components, still count.
 Both entries are left exactly as they were and the run reports it: that kit still
 names a produto with no available stock and **a human has to choose**.
 

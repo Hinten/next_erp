@@ -58,7 +58,7 @@ export interface CutoverConfig {
   whatsappExcluirSemCliente: number;
   /** Collections the key-walk probe may report EMPTY (exit 2) without stopping the night. */
   sondaVaziasPermitidas: string[];
-  /** Step ids to skip (e.g. `kit-dimensoes` once #2358 lands). */
+  /** Step ids to skip (e.g. `whatsapp` while its decisions are pending). */
   pular: string[];
   /** Run the Amazon anchor census (W11); off until decided. */
   censoAmazon: boolean;

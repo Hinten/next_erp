@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PriceSyncAlreadyRunningError } from '@/lib/marketplace/preco/precoSync';
 
@@ -55,6 +55,8 @@ function req(body: unknown): Request {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The price valve open — every case below except the valve's own.
+  vi.stubEnv('MERCADO_LIVRE_MODO_PRECO', 'on');
   h.verifyCaller.mockResolvedValue({ caller: { uid: 'u1', permissions: undefined } });
   h.loadCtx.mockResolvedValue({
     integracaoId: 'int-1',
@@ -65,7 +67,41 @@ beforeEach(() => {
   h.enqueue.mockResolvedValue(undefined);
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe('POST /api/marketplace/mercado-livre/atualizar-precos', () => {
+  it.each([[undefined], [''], ['off'], ['ON'], ['dryrun']])(
+    'answers 503 ML_PRECO_DESLIGADO before any read while the valve is %j',
+    async (valor) => {
+      if (valor === undefined) vi.stubEnv('MERCADO_LIVRE_MODO_PRECO', undefined);
+      else vi.stubEnv('MERCADO_LIVRE_MODO_PRECO', valor);
+
+      const res = await POST(req({ integracaoId: 'int-1' }));
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ code: 'ML_PRECO_DESLIGADO' });
+      expect(h.loadCtx).not.toHaveBeenCalled();
+      expect(h.startPriceSyncJob).not.toHaveBeenCalled();
+      expect(h.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it('starts the job in dry-run too — the dispatch is what simulates', async () => {
+    vi.stubEnv('MERCADO_LIVRE_MODO_PRECO', 'dry-run');
+    const res = await POST(req({ integracaoId: 'int-1' }));
+    expect(res.status).toBe(202);
+  });
+
+  it('refuses an unauthenticated caller BEFORE revealing the valve state', async () => {
+    vi.stubEnv('MERCADO_LIVRE_MODO_PRECO', undefined);
+    const denied = { error: new (await import('next/server')).NextResponse(null, { status: 403 }) };
+    h.verifyCaller.mockResolvedValueOnce(denied);
+    const res = await POST(req({ integracaoId: 'int-1' }));
+    expect(res.status).toBe(403);
+  });
+
   it('validates the account, starts the job (baixarPreco defaults false), enqueues, and 202s the jobId', async () => {
     const res = await POST(req({ integracaoId: 'int-1' }));
     expect(res.status).toBe(202);

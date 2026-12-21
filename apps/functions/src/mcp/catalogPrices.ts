@@ -15,20 +15,24 @@ import {
   INTEGRACAO_TIPO,
   integracaoTipoSchema,
   listaDePrecosSchema,
-  pesoEfetivoKg,
+  pesoEfetivoOuRecusa,
   precoSchema,
   samePrecos,
   type KitResolucao,
+  type KitResolucaoComDimensoes,
   type Produto,
 } from '@delfrance/schemas';
 import {
   catalogId,
   catalogTool,
+  dimensoesNaTransacao,
+  novoMapaDimensoes,
   readFamily,
   guardFamily,
   productRef,
   version,
   type Family,
+  type MapaDimensoes,
 } from './catalogBase';
 import { loadComponents, componentInfo, validateStoredRecipes } from './catalogKit';
 import { McpError, type ToolContext } from './types';
@@ -68,19 +72,48 @@ const priceRow = (id: string, product: Produto) => ({
   categoriaId: idFromRefOrNull(product.categoriaProdutoOuterRef),
 });
 
+/**
+ * `resolved` (the COST maps) plus the kit reader's map for `raizes` (#2358): a
+ * kit is weighed from its components exactly as every send path weighs it — a
+ * nested sub-kit by its own recipe, never its stored copy — and anything that
+ * cannot be read is refused, never the crude 0.25 kg. `cache` is what this
+ * transaction already read (`loadComponents`' `measurements`); the reader only
+ * adds what is still missing, with masked `getAll`s, and the gained reads stay
+ * in it for later callers. Transaction reads: call it before any staged write.
+ */
+async function comDimensoes(
+  ctx: ToolContext,
+  raizes: readonly { id: string; data: Produto }[],
+  resolved: KitResolucao,
+  cache: MapaDimensoes,
+): Promise<KitResolucaoComDimensoes> {
+  await dimensoesNaTransacao(ctx, raizes, cache);
+  return { ...resolved, dimensoesByProdutoId: cache };
+}
+
+/**
+ * Initial prices for a NEW produto (`propor_produto`). `measurements` = the
+ * component reads `loadComponents` already made; without it the kit reader
+ * reads the recipe's components again (still masked, still in the transaction).
+ * A kit whose weight the reader refuses gets no price — the McpError carries
+ * `computeRecalculoRow`'s message naming the kit and why.
+ */
 export async function initialPrices(
   ctx: ToolContext,
   id: string,
   product: Produto,
   lists: string[],
   resolved: KitResolucao,
+  measurements: MapaDimensoes = novoMapaDimensoes(),
 ) {
   if (new Set(lists).size !== lists.length) throw new McpError('Lista de preços repetida.');
+  if (!lists.length) return { precos: null, detalhes: [] };
   const precos: NonNullable<Produto['precos']> = {};
   const detalhes = [];
+  const comPeso = await comDimensoes(ctx, [{ id, data: product }], resolved, measurements);
   for (const listaId of lists) {
     const { data, versao } = await loadList(ctx, listaId);
-    const result = computeRecalculoRow(priceRow(id, product), resolved, listaId, data);
+    const result = computeRecalculoRow(priceRow(id, product), comPeso, listaId, data);
     if (result.precoNovo === null || result.precoNovo <= 0 || result.precoNovo > 99999999)
       throw new McpError(result.erro ?? 'Sem fórmula válida para o preço inicial.');
     precos[listaId] = precoSchema.parse({ valor: result.precoNovo });
@@ -92,14 +125,15 @@ export async function initialPrices(
       custo: result.custo,
     });
   }
-  return { precos: lists.length ? precos : null, detalhes };
+  return { precos, detalhes };
 }
 
-// A Loja Integrada price event authorizes decreases even when the ERP price went UP.
-// The remote actual may exceed the new target. gatilhoPreco.ts uses an account map
-// cached for 15 minutes and inspects the parent's anchor OR a propagation echo on a
-// separately anchored child. A fresh normal/promotional list check alone cannot rule
-// out a queued decrease. Hold even links not reflected in an anchor yet.
+// Loja Integrada-linked produtos are held, conservatively. This guard was written for the
+// automatic price trigger (`gatilhoPreco.ts`), whose event could queue a decrease even when
+// the ERP price went UP. That trigger was REMOVED (a Loja Integrada price now goes out only
+// through an operator's click), but an operator's "Enviar preços" with the lowering box ticked
+// still may lower, so the hold stays until someone decides to relax it. Hold even links not
+// reflected in an anchor yet.
 async function riskyAccounts(ctx: ToolContext, families: Family[]) {
   const ids = [
     ...new Set(
@@ -174,6 +208,14 @@ function prices(proposal: boolean) {
           [f.parent, ...f.children].flatMap((row) => Object.keys(row.data.componentesKit ?? {})),
         ),
       );
+      // A kit's weight is computed from its components (#2358), reusing the
+      // component reads above. Before any staged write: these are tx reads.
+      const resolved = await comDimensoes(
+        ctx,
+        families.map((f) => f.parent),
+        inputs.resolved,
+        inputs.measurements,
+      );
       const blocked: string[] = [];
       const confirmations: string[] = [];
       const warnings: string[] = [];
@@ -183,11 +225,26 @@ function prices(proposal: boolean) {
         const { id, data } = parent;
         const p = priceRow(id, data);
         const current = data.precos?.[listaId]?.valor ?? null;
-        const cost = custoEfetivo(p, inputs.resolved).custo;
+        const cost = custoEfetivo(p, resolved).custo;
+        const peso = pesoEfetivoOuRecusa(p, resolved);
+        // Only `recalcular` prices by weight (and its error row already names the
+        // kit); the other rules still must not SHOW a number nobody computed.
+        if ('recusa' in peso && regra.tipo !== 'recalcular')
+          warnings.push(
+            'Peso do kit ' +
+              (data.sku || id) +
+              ' (' +
+              id +
+              ') não calculado (' +
+              peso.recusa.motivo +
+              ': ' +
+              peso.recusa.ids.join(' → ') +
+              '). Revise a composição no ERP.',
+          );
         let next: number | null;
         let error: string | null = null;
         if (regra.tipo === 'recalcular') {
-          const result = computeRecalculoRow(p, inputs.resolved, listaId, lista);
+          const result = computeRecalculoRow(p, resolved, listaId, lista);
           next = result.precoNovo;
           error = result.erro;
         } else {
@@ -236,7 +293,7 @@ function prices(proposal: boolean) {
           nome: data.nome,
           sku: data.sku,
           custo: cost,
-          pesoKg: pesoEfetivoKg(p, inputs.resolved),
+          pesoKg: 'recusa' in peso ? null : peso.pesoKg,
           precoAtual: current,
           precoNovo: next,
           erro: error,

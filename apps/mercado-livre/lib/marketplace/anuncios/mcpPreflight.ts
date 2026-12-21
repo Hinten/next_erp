@@ -33,8 +33,10 @@ import {
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
 import {
+  itemSchema,
   ML_MULTIGET_MAX_IDS,
   type MercadoLivreApi,
+  type MlItem,
   type MlSizeChartApi,
 } from '@delfrance/integrations-mercado-livre';
 import { getCategoriaAtributosCached, getCategoriaCached } from '../categorias/mlMetadataCache';
@@ -44,6 +46,7 @@ import {
   projectCategoriaAtributos,
 } from '../categorias/categoriaAtributos';
 import { chartFingerprint } from '../size-charts/sizeChartSync';
+import { readUptinPreview } from '../importacao/importMigration';
 import { familyMemberQuery } from './upMemberLink';
 import { consultarModeracoes } from './moderacoes';
 import { publishModeIssues, resolveListingModel } from './publishCore';
@@ -54,6 +57,8 @@ type Consulta = MlPreflight['consulta'];
 type Reader = Pick<
   MercadoLivreApi,
   | 'getMe'
+  | 'getItem'
+  | 'validateUptin'
   | 'getSizeChart'
   | 'searchSizeCharts'
   | 'getDomainTechnicalSpecs'
@@ -199,6 +204,13 @@ async function listingAudit(
       childrenCount: children.size,
     });
     const itens: NonNullable<MlPreflightResult['anuncios']>[number]['itens'] = [];
+    const checkMigration = !!(
+      q.checarUptin &&
+      link.isUserProductModel !== true &&
+      link.id &&
+      /^MLB\d{1,24}$/.test(link.id)
+    );
+    let observed: MlItem | undefined;
     if (link.id) {
       const members = await familyMemberQuery(db, toOuterRef(snap.ref.path)).limit(101).get();
       if (members.size > 100) throw new ConsultaInvalida();
@@ -222,9 +234,13 @@ async function listingAudit(
           'price',
           'sold_quantity',
           'category_id',
+          ...(checkMigration && batch.includes(link.id)
+            ? ['variations', 'tags', 'title', 'family_name']
+            : []),
         ]);
         for (const id of batch) {
           const entry = received.find((row) => row.code === 200 && row.body?.id === id);
+          if (checkMigration && id === link.id) observed = itemSchema.safeParse(entry?.body).data;
           const item = z
             .object({
               seller_id: wireInt(),
@@ -255,7 +271,22 @@ async function listingAudit(
         }
       }
     }
-    anuncios.push({ linkDocId: snap.id, id: link.id ?? null, pendencias, itens });
+    const uptin =
+      checkMigration && link.id
+        ? await readUptinPreview(
+            { db, api, integracaoId, sellerUserId: sellerId },
+            link.id,
+            { produtoId, linkDocId: snap.id },
+            observed,
+          )
+        : null;
+    anuncios.push({
+      linkDocId: snap.id,
+      id: link.id ?? null,
+      pendencias,
+      itens,
+      ...(uptin && { uptin }),
+    });
   }
   const categorias = [];
   for (const category_id of categories) {
@@ -308,6 +339,26 @@ export async function readMlPreflight(
   const sellerId = me.id;
   const modeloUP = !!me.tags?.includes('user_product_seller');
   const result: MlPreflightResult = { sellerId, modeloUP };
+  if (q.tipo === 'uptin') {
+    const link = (
+      await produtoMercadoLivreLinkCollection
+        .docRef(db, { produtoId: q.produtoId }, q.linkDocId)
+        .get()
+    ).data();
+    if (
+      !link ||
+      !refMatchesIntegracao(link.contaOuterRef, integracaoId) ||
+      link.isUserProductModel === true ||
+      !link.id ||
+      !/^MLB\d{1,24}$/.test(link.id)
+    )
+      throw new ConsultaInvalida();
+    result.uptin = await readUptinPreview(
+      { db, api, integracaoId, sellerUserId: sellerId },
+      link.id,
+      q,
+    );
+  }
   if (q.tipo === 'anuncios')
     Object.assign(result, await listingAudit(db, api, integracaoId, q, sellerId, modeloUP));
   if (q.tipo === 'buscar') {

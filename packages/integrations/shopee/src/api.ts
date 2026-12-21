@@ -335,6 +335,11 @@ import type { z } from 'zod';
 
 import { roundReais } from '@delfrance/core/money';
 
+import {
+  type GetMetricSourceDetailParams,
+  SHOPEE_GET_METRIC_SOURCE_DETAIL_PATH,
+  assertMetricSourceDetailParams,
+} from './accountHealth';
 import type { ShopeeArquivoBaixado } from './arquivo';
 import { type ShopeeTransport, type ShopeeWarning, shopeeCall, shopeeCallArquivo } from './call';
 import {
@@ -467,6 +472,7 @@ import {
   type ShopeeOrderList,
   type ShopeePackageDetail,
   type ShopeeParametroDeDocumento,
+  type ShopeeMetricSourceDetail,
   type ShopeeProfile,
   type ShopeeResultadoDeDocumento,
   type ShopeeReturnAvailableSolutionsEnvelope,
@@ -520,6 +526,7 @@ import {
   shopeeOrderDetailSchema,
   shopeeOrderListSchema,
   shopeePackageDetailSchema,
+  shopeeMetricSourceDetailSchema,
   shopeeParametroDeDocumentoPaginaSchema,
   shopeeProfileSchema,
   shopeeResultadoDeDocumentoPaginaSchema,
@@ -2694,6 +2701,23 @@ export interface ShopeeClient {
    * against what the operator saw, immediately before this call.
    */
   acceptReturnOffer(p: ShopeeAlvoDeDevolucao): Promise<ShopeeReturnWriteResponse>;
+
+  /* -------------------- account health (return audit) -------------------- */
+
+  /**
+   * ONE page of the orders ONE seller metric counted this period — the UNWRAPPED
+   * `response`. Read it through `lerPaginaDeMetrica` (`accountHealth.ts`).
+   *
+   * ⚠️ **It does NOT auto-page**: the metric has no order filter, so a reader
+   * looking for one order pages to `total_count` itself (and caches the pages
+   * per shop for a run). ⚠️ An order NOT listed is "not listed (yet)", never
+   * "not affected": the metric covers the CURRENT period only.
+   *
+   * ⚠️ Needs the app's `account_health` permission; a refusal is a plain
+   * `ShopeeApiError` the CALLER classifies. Every guard runs BEFORE the access
+   * token is asked for.
+   */
+  getMetricSourceDetail(p: GetMetricSourceDetailParams): Promise<ShopeeMetricSourceDetail>;
 }
 
 function transportFrom(c: ShopeePartnerConfig): ShopeeTransport {
@@ -5087,6 +5111,20 @@ export function createShopeeClient(config: ShopeeClientConfig): ShopeeClient {
         // Only the return travels: Shopee accepts its OWN latest proposal.
         body: { return_sn: p.returnSn },
       });
+    },
+
+    getMetricSourceDetail: async (p) => {
+      assertMetricSourceDetailParams(p);
+      const res = await shopeeCall(transport, {
+        // GET — a read with no body, like every account-health page.
+        method: 'GET',
+        path: SHOPEE_GET_METRIC_SOURCE_DETAIL_PATH,
+        call: await signedCall(),
+        schema: shopeeMetricSourceDetailSchema,
+        surface: SHOPEE_SURFACE.business,
+        query: { metric_id: p.metricId, page_no: p.pageNo, page_size: p.pageSize },
+      });
+      return res.response;
     },
   };
 }

@@ -171,8 +171,9 @@ runConfig:
 # 12, the stock upper cap, the stock trigger's eager kit ceiling and the daily
 # reconcile's page size — LOJA_INTEGRADA_ESTOQUE_MAX,
 # LOJA_INTEGRADA_ESTOQUE_KITS_IMEDIATO_MAX and LOJA_INTEGRADA_ESTOQUE_LIMITE_PAGINA,
-# and — since step 13, the price sync's clear forma —
+# and — since step 13, the price sync's clear forma and its change guard —
 #   LOJA_INTEGRADA_PRECO_PROMO_LIMPO
+#   LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT
 # live in `functions/.env.deploy`.
 #
 # No `env:` block: nothing here needs a value baked into the manifest.

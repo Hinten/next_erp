@@ -22,6 +22,7 @@ all and records the cross-theme edges. There is deliberately **no barrel
 | `notificacoes/` | webhook ingestion, Cloud Tasks queue, backstop sweeps |
 | `pedidos/` | the order → pedido import pipeline |
 | `claims/` | claims & mediations |
+| `devolucoes/` | "Auditar devolução no marketplace" — the ML verdict builder, reader and daily re-check |
 | `chat/` | perguntas, post-sale mensagens, outbound send |
 | `importacao/` | product import, ML → ERP |
 | `mass-import/` | the resumable "importar todos os anúncios" job |
@@ -43,6 +44,12 @@ disk), and the two path-keyed inventories
 The per-surface notes below stay the authority on behaviour.
 
 - `app/api/health` — uptime check (no auth).
+- `app/api/marketplace/mercado-livre/devolucao/auditoria` (+ `/ciente`) — `PERM.pedido.write`-gated
+  "Auditar devolução no marketplace": one check of a devolução's origin sale (fees from the
+  billing report, reputation from `affects-reputation`) through the shared core
+  `@delfrance/data/admin/auditoria-devolucao`; `200 { auditoria }`, `422 { error: <motivo> }` for a
+  target that is not auditable. `/ciente` stamps `cienteEm` and resolves the aviso (404 when there is
+  no audit). Logic in `lib/marketplace/devolucoes/` — read its README for the honesty rules.
 - `app/api/marketplace/mercado-livre/rastreio` — **#759**: `PERM.frete.read`-gated
   carrier tracking link for a persisted pedido. Resolves the current ML shipment
   and account, then calls `GET /shipments/{id}/carrier`; no freight writes.
@@ -74,8 +81,10 @@ The per-surface notes below stay the authority on behaviour.
   rode along until the first live run (2026-08-19) settled the signature question from real
   traffic — **no signature header of any kind**, matching the written reference — after which
   it was removed. ⚠️ Do not re-add it: the question is answered, and the remaining follow-up
-  is a secret path segment on the callback URL. It fails OPEN when unconfigured or when `application_id` is absent — a misconfigured
+  is a secret path segment on the callback URL. It fails OPEN only when unconfigured — a misconfigured
   backend must not be able to stall the stream, since ML disables a topic after ~1h of non-200.
+  Since 2026-12-18 a notification it would enqueue with NO `application_id` is refused like a
+  foreign one (403, logged `disposition="recusado"`); pings and ignored topics without it still ack 200.
   ML's published notification source IPs were considered and **declined** (an undocumented
   rotation would reject every genuine notification). Follow-up if the logs show no signature
   header: a secret path segment on the registered callback URL.
@@ -422,8 +431,8 @@ own suffix, and `vitest.config.ts` excludes the other three):
   functions' region MUST match — a mismatch is the silent drop `mlTasks.ts` warns about,
   and it is what this test detects. Both are `MERCADO_LIVRE_TASKS_REGION` (inlined into
   the bundle), which is deliberately NOT `FUNCTIONS_REGION`: Cloud Tasks and Cloud
-  Scheduler do not exist in every region, so where they are absent the thirteen queue/schedule
-  functions (5 `onTaskDispatched` + 8 `onSchedule`, counted from `functions/src/index.ts`)
+  Scheduler do not exist in every region, so where they are absent the fourteen queue/schedule
+  functions (5 `onTaskDispatched` + 9 `onSchedule`, counted from `functions/src/index.ts`)
   live one region away from the six Firestore triggers. See `functions/DEPLOY.md`. It uses a seller with no integração so the path needs no ML API call, no
   token and no real secret, and executes only classic queries (the Pipelines API does not
   run in the emulator; `bulkEstoquePlan.ts` is bundled but never executed on this path).

@@ -70,6 +70,17 @@ describe('reprocessMelhorEnvioNotifications', () => {
     expect(endpoint.timeoutSeconds).toBe(540);
   });
 
+  it('runs every ten minutes — a warm instance, and an interval longer than the timeout so ticks never overlap', () => {
+    const endpoint = (
+      reprocessMelhorEnvioNotifications as unknown as { __endpoint: Record<string, unknown> }
+    ).__endpoint;
+    expect(endpoint.scheduleTrigger).toMatchObject({
+      schedule: 'every 10 minutes',
+      timeZone: 'America/Sao_Paulo',
+    });
+    expect(10 * 60).toBeGreaterThan(Number(endpoint.timeoutSeconds));
+  });
+
   it('runs and logs the hot and deferred lanes separately', async () => {
     await (
       reprocessMelhorEnvioNotifications as unknown as { run(event: unknown): Promise<void> }

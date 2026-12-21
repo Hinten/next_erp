@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   MercadoLivreError,
   MercadoLivreHttpError,
+  isMigrationReportAbsent,
   MercadoLivreLabelUnavailableError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
@@ -1612,6 +1613,44 @@ describe('createMercadoLivreApi — User-Products migration (#441)', () => {
       constructor: MercadoLivreHttpError,
       status: 404,
     });
+  });
+
+  // ⚠️ Production answers a never-migrated listing with this 400, NOT a 404
+  // (measured 2026-12-21). Driven through the real client so `err.body` is
+  // asserted in the shape the request path actually builds.
+  it.each([
+    [
+      400,
+      {
+        cause: [],
+        message: 'The item variations are not migrated yet.',
+        error: 'bad_request',
+        status: 400,
+      },
+      true,
+    ],
+    [404, { message: 'not found' }, true],
+    [400, { message: 'Invalid item id', error: 'bad_request' }, false],
+    [403, { message: 'The item variations are not migrated yet.' }, false],
+    [500, { message: 'boom' }, false],
+  ])('isMigrationReportAbsent(%i %j) is %s', async (status, body, expected) => {
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse(body, status),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const err: unknown = await api.getMigrationLiveListing('MLB1').then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(MercadoLivreHttpError);
+    expect(isMigrationReportAbsent(err)).toBe(expected);
+  });
+
+  it('isMigrationReportAbsent refuses anything that is not an HTTP error', () => {
+    expect(isMigrationReportAbsent(new Error('The item variations are not migrated yet.'))).toBe(
+      false,
+    );
+    expect(isMigrationReportAbsent(null)).toBe(false);
   });
 
   it('getMigrationLiveListing maps a 500 to an HTTP error', async () => {

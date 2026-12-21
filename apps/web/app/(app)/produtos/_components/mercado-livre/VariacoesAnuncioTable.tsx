@@ -2,32 +2,20 @@
 
 import { useMemo } from 'react';
 import { Alert, Badge, Group, Stack, Table, Text, Tooltip } from '@mantine/core';
-import type { Firestore } from 'firebase/firestore';
-import { buildQuery, groupQuery, limit, whereEqual } from '@delfrance/data';
-import { useSnapshot } from '@delfrance/data/hooks';
 import {
   ESTADO_PUBLICACAO_ML,
   type MlAttributeWire,
   type VariacaoMercadoLivreLink,
   precisaConsultarModeracao,
-  toOuterRef,
 } from '@delfrance/schemas';
 
-import { variacaoMercadoLivreLinkCollection } from '@/lib/data/variacaoMercadoLivreLinkCollection';
 import { mlbProductUrl } from '@/lib/mercado-livre/listingLinks';
 import {
   corDaModeracao,
   moderacoesDoLink,
   secoesLabel,
 } from '@/lib/mercado-livre/listingModeracoes';
-
-/**
- * How many members are subscribed to at once. Generous — a família is a handful
- * of listings — but a cap reached silently reads as "this is all of them", which
- * on a status table is exactly the wrong thing to imply, so the note below says
- * when it bites. Mirrors `MAX_LINKS` in the editor.
- */
-const MAX_MEMBROS = 60;
+import { MAX_MEMBROS, type MembrosDoAnuncio } from './useMembrosDoAnuncio';
 
 /** Raw ML status → the badge colour, mirroring the parent strip's `ESTADO_COLORS`. */
 const STATUS_COLORS: Record<string, string> = {
@@ -46,10 +34,8 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export interface VariacoesAnuncioTableProps {
-  produtoId: string;
-  /** The FAMILY's `produtoMercadoLivre` doc id — the key the members hang off. */
-  linkDocId: string;
-  db: Firestore;
+  /** This anúncio's member links — `useMembrosDoAnuncio`, subscribed by `AnuncioBlock`. */
+  membros: MembrosDoAnuncio;
   /** The parent link's `isUserProductModel`. Legacy listings render nothing. */
   isUserProducts: boolean;
   /** The parent's own raw status — used to mark the reading the family reports. */
@@ -68,61 +54,17 @@ export interface VariacoesAnuncioTableProps {
  * `status`/`sub_status`/`moderacoes` have been on disk since #1142; this is their
  * first reader.
  *
- * ⚠️ **This component owns its own subscription, unlike everything else under
- * {@link AnuncioBlock}.** That block is documented as purely presentational
- * because its state is either cross-account or a single-flight lock — neither
- * applies to a read-only per-listing query. The decisive reason is mechanical:
- * the editor renders N listings, and subscribing per listing from there would
- * mean N hooks for a variable N, which React forbids. A component per anúncio is
- * the only shape that works, so the subscription lives with the thing that needs
- * it.
- *
- * ⚠️ A **classic** query, never a Pipeline. `usePipelineSnapshot` is one-shot
- * (no `onSnapshot` analogue in firebase@12) and reports `fromCache: undefined`
- * because it never touches the local cache, so a Pipeline would pay a full server
- * round trip on every mount AND leave this table stale after every "Reverificar
- * anúncio" — whose entire feedback model is the live snapshot repainting. Nothing
- * here needs a Pipeline anyway: no join, no aggregate, one indexed equality.
- *
- * ⚠️ ONE indexed equality reaches Firestore; everything else — ordering, the
- * variation label, the fold marker — is computed in memory off the cached
- * snapshot (root `CLAUDE.md` rule 1: an unindexed collection-group read does not
- * fail on Enterprise, it silently full-scans and bills the data scanned). Never
- * widen this query.
+ * The member links arrive as a prop: {@link AnuncioBlock} subscribes once
+ * through `useMembrosDoAnuncio` and shares the snapshot with the parent strip,
+ * whose "ver no Mercado Livre" links to a member's item. That hook carries the
+ * query and every ⚠️ about it (classic, never a Pipeline; one indexed equality).
  */
 export function VariacoesAnuncioTable({
-  produtoId,
-  linkDocId,
-  db,
+  membros: membrosSnap,
   isUserProducts,
   linkStatus,
   linkSubStatus,
 }: VariacoesAnuncioTableProps) {
-  // Rebuilt rather than read off a member: every writer stores this ref through
-  // `variacaoMercadoLivreLinkCollection.parse()` and `toOuterRef` normalises to
-  // `documents/…`, so an exact `==` is safe and it is the same key the server's
-  // own fold reads by. Rides the `(produtoMercadoLivreOuterRef, __name__)`
-  // COLLECTION_GROUP index: this is a Listen, which orders by `__name__`, and
-  // past the plain `(produtoMercadoLivreOuterRef)` index Enterprise scanned the
-  // whole group (27k docs). Pinned by `lib/data/listenLookups.indexes.test.ts`.
-  const membrosQuery = useMemo(
-    () =>
-      isUserProducts
-        ? buildQuery(
-            groupQuery(db, 'variacaoMercadoLivre', variacaoMercadoLivreLinkCollection.converter),
-            [
-              whereEqual(
-                'produtoMercadoLivreOuterRef',
-                toOuterRef(`produtos/${produtoId}/produtoMercadoLivre/${linkDocId}`),
-              ),
-              limit(MAX_MEMBROS),
-            ],
-          )
-        : null,
-    [db, isUserProducts, produtoId, linkDocId],
-  );
-  const membrosSnap = useSnapshot(membrosQuery);
-
   const linhas = useMemo(() => {
     const rows = (membrosSnap.data ?? [])
       .map((r) => ({ id: r.id, data: r.data }))

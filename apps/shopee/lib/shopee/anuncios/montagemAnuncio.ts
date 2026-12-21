@@ -155,6 +155,7 @@ import type { AtributosProjetados } from '../taxonomia/dto';
 import type { VerdictoFolha } from '../taxonomia/categorias';
 import type { FaixaDto, LimitesDeItemLidos } from '../taxonomia/limites';
 import { CANAL_SEM_PRE_ORDER } from './constantesAnuncio';
+import { mensagemDeMedidasDoKit, type DimensoesCalculadasShopee } from './dimensoesAnuncio';
 import {
   type ProblemaPublicacao,
   limitarMensagemProblema,
@@ -204,11 +205,24 @@ export interface ProdutoParaPublicar {
   readonly ofereceFreteGratis: boolean;
   /** Days. Compared against the category's `non_pre_order_days_to_ship`. */
   readonly crossdocking: number | null;
+  /**
+   * The parcel. ⚠️ For a kit with components — or a family with a kit-model
+   * child — these five are the COMPUTED values (#2358), overlaid by
+   * `aplicarDimensoesShopee` (`dimensoesAnuncio.ts`); a kit's stored copy never
+   * reaches a payload.
+   */
   readonly pesoBrutoKg: number | null;
   readonly pesoLiquidoKg: number | null;
   readonly alturaCm: number | null;
   readonly larguraCm: number | null;
   readonly profundidadeCm: number | null;
+  /**
+   * Set exactly when the five values above were COMPUTED from components
+   * (#2358) — what lets a `sem-peso`/`sem-dimensoes` refusal name the
+   * components instead of the kit's own (hidden) fields. Absent/`null` ⇒ the
+   * produto's stored values, as before.
+   */
+  readonly dimensoesCalculadas?: DimensoesCalculadasShopee | null;
   /** Keyed by ListaDePrecos DOC ID — see {@link ArgsMontarAnuncio.tabelaNormalId}. */
   readonly precos: Record<string, { readonly valor: number }> | null;
   readonly variacoesUid: readonly string[];
@@ -478,6 +492,12 @@ export function condicaoDoProduto(produto: ProdutoParaPublicar): ShopeeCondition
  * ⚠️ **Never a default.** The legacy exporter sent `1` kg when the produto had
  * none (`exportar.dart:1000`), which published a freight quote nobody chose and
  * a parcel nobody weighed. An absent weight is a refusal.
+ *
+ * ⚠️ The ONE sanctioned exception lives upstream, not here: a kit's weight is
+ * COMPUTED from its components (#2358), and a component with no weight of its
+ * own nor of its parent's contributes the shared 0.3 kg bruto / 0.25 kg líquido
+ * fallback — the owner's decision 2, applied on every surface Shopee included.
+ * This function still never invents a number; it reads what the projection holds.
  *
  * ⚠️ The order is gross THEN net and the test is "usable", not "present": a
  * stored `0` gross beside a real net weight is a produto whose gross was never
@@ -920,7 +940,9 @@ export function montarAnuncio(args: ArgsMontarAnuncio): ItemMontado {
       problema(
         'weight',
         MOTIVO_PUBLICACAO_BLOQUEADA.semPeso,
-        'o produto não tem peso bruto nem líquido utilizável',
+        // #2358: a computed parcel names the components, never the kit's own fields.
+        mensagemDeMedidasDoKit(produto.dimensoesCalculadas, 'peso') ??
+          'o produto não tem peso bruto nem líquido utilizável',
       ),
     );
   }
@@ -933,7 +955,8 @@ export function montarAnuncio(args: ArgsMontarAnuncio): ItemMontado {
       problema(
         'dimension',
         MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes,
-        'altura, largura e profundidade são todas obrigatórias no Brasil e alguma está ausente',
+        mensagemDeMedidasDoKit(produto.dimensoesCalculadas, 'caixa') ??
+          'altura, largura e profundidade são todas obrigatórias no Brasil e alguma está ausente',
       ),
     );
   }

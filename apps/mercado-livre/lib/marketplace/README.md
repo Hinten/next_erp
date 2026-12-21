@@ -15,6 +15,7 @@ cross-theme edges this layout exists to expose. Same convention as
 | [`notificacoes/`](notificacoes/)               | Inbound webhook ingestion, the Cloud Tasks queue, and the two backstop sweeps.                                     |
 | [`pedidos/`](pedidos/)                         | The order → pedido import pipeline. Largest theme.                                                                 |
 | [`claims/`](claims/)                           | Claims and mediations → Incidente + Conversa.                                                                      |
+| [`devolucoes/`](devolucoes/)                   | "Auditar devolução no marketplace" — fees and reputation of a returned sale, re-checked daily.                     |
 | [`chat/`](chat/)                               | Perguntas, post-sale mensagens, and the outbound send path.                                                        |
 | [`importacao/`](importacao/)                   | Product import, ML → ERP.                                                                                          |
 | [`mass-import/`](mass-import/)                 | The resumable "importar todos os anúncios" job.                                                                    |

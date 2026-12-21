@@ -638,3 +638,89 @@ ASKED, never opened: a one-shot `get_return_list` pass over the return horizon
 for the returns open at the cutover (the legacy app wrote no Shopee incidente,
 and the poller's first run sees only 15 days), and this deploy order joining
 #1208.
+
+## 19. The return audit — what the first real BR responses showed
+
+"Auditar devolução no marketplace" (`auditoria.ts`, `leitorAuditoria.ts`) was
+written from the documentation over mock fixtures. In 2026-12 the operator ran
+`capturar:auditoria-devolucao` (read-only, `scripts/README.md` §20) on three
+returned orders of the production shop — two SETTLED returns (order
+`COMPLETED`) and one in progress (order `TO_RETURN`). The bodies stay outside
+every checkout; the tests carry MOCK fixtures with the same SHAPES. What they
+showed, and what changed:
+
+- **`status` stays `ACCEPTED` on a settled return** — the refund paid, the
+  escrow final — and reads `PROCESSING` mid-return. The audit used the
+  importer's `STATUS_DEVOLUCAO_TERMINAIS` (`CLOSED` / `CANCELLED`), so every
+  settled return kept the fee half `pendente` for ever. The audit now has its
+  OWN set, `STATUS_DEVOLUCAO_DINHEIRO_FINAL` (`ACCEPTED`, `CLOSED`,
+  `CANCELLED`). ⚠️ `STATUS_DEVOLUCAO_TERMINAIS` is unchanged on purpose — it
+  answers "does the return still block the pedido?" — but this is evidence for
+  register 232: the importer likely keeps settled `ACCEPTED` returns OPEN (and
+  blocking) too. That is a separate decision (§5's healing caveats apply).
+- **`shipping_fee_responsibility` arrives UPPER-CASE (`SHOPEE`)**, not the
+  page's `Shopee`, and the old exact match read it as an unknown token — i.e.
+  pending — so the audit could never conclude. The comparison now folds case
+  only (`responsabilidadeDefinida`). `shipping_fee_responsibility_reason`
+  arrives as a STRING token (`SHIPPING_FEE_RESPONSIBILITY_REASON_<n>`), not the
+  documented int32, and the int-only schema silently read `null`; it is now
+  kept verbatim as `string | number`.
+- **The escrow of a settled full return**: `commission_fee`, `service_fee` and
+  `seller_transaction_fee` read `0` (given back); every return field
+  (`reverse_shipping_fee`, `final_return_to_seller_shipping_fee`,
+  `return_handling_fee`, `total_adjustment_amount`) reads `0`; there is NO
+  `order_adjustment` key; `seller_return_refund` is minus the price; and
+  `escrow_amount` is NEGATIVE — exactly the two BR fees Shopee kept,
+  `ads_escrow_top_up_fee_or_technical_support_fee` and
+  `shipping_seller_protection_fee_amount`. The audit used to list only
+  return-caused charges, so that lost money was invisible. `tarifas.itens` now
+  also lists every seller-side SALE fee still non-zero on a settled FULL return
+  whose refund hit the escrow (`fonte: 'venda-nao-estornada'`), never on a
+  partial one (`is_partial_quantity_return`), plus an
+  `escrow-negativo-nao-explicado` residual if a negative escrow is not fully
+  explained. The in-progress order still carried every sale fee with a
+  positive escrow — which is why that half waits for final money.
+- **Gross, not `net_*`**: the escrow equals the price minus the GROSS
+  `commission_fee` / `service_fee` (and the BR extras) to the centavo;
+  `net_commission_fee` / `net_service_fee` are those minus
+  `seller_product_rebate`'s offsets. The audit reads the gross fields only.
+- **`get_metric_source_detail`** answered `{ metrics_id, total_count: 0 }` with
+  NO list key for all six metrics on all three orders (and spells the echo
+  `metrics_id`, not the page's `metric_id`). That parses as an empty, complete
+  page. The reputation verdict is unchanged — not listed is `pendente` within
+  30 days of the return, `desconhecido` after, never `naoAfetada` — and a page
+  that falls short of a readable `total_count` now reads as INCOMPLETE, because
+  a populated page has never been seen and its list key is still the page's
+  word. ⚠️ That terminator rests on the page's reading of `total_count` (rows
+  in the lists this build reads); if Shopee counts something else, every
+  populated metric ends its audits `desconhecido` + `metrica-truncada`.
+  **Re-check it on the first non-empty capture.**
+- `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
+  response; the audit reads only `order_income`, stores only enums, codes and
+  centavos, and a test pins that neither reaches the result.
+
+### 19.1 Decisions from the review of those fixes
+
+- **`nenhuma` is never a claim on missing money evidence.** An `ACCEPTED`
+  return that promises a refund (`refund_amount` > 0, or absent) while the
+  escrow does not carry one yet (`seller_return_refund` absent or `0`) keeps
+  the fee half `pendente` — the refund is late, not absent. `CLOSED` /
+  `CANCELLED` with no refund in the escrow still conclude (`nenhuma` when
+  nothing else is found): the sale stands.
+- **The negative-escrow cross-check runs on every final reading**, not only a
+  settled full return: on a partial return, an unreadable partial flag or a
+  return with no refund field, a negative escrow the items do not explain is
+  still listed as `escrow-negativo-nao-explicado` (never as
+  `venda-nao-estornada`, which stays full-return only). Its baseline is
+  `escrow_amount_after_adjustment` (net of the adjustments that are not the
+  return's); when only `escrow_amount` came, which excludes every adjustment,
+  the adjustment rows are left out of both sides.
+- **`ACCEPTED` concludes only after a settling window**
+  (`JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS`, 14 days after its `update_time`). The
+  module's own warning still holds — a return's charges can post as
+  adjustments after the escrow release — and two settled captures (no late
+  adjustment weeks after their last update) cannot rule that out. A
+  still-`pendente` audit costs a re-check; the shared core expires it after 60
+  days. `CLOSED` / `CANCELLED` conclude at once, as before. No usable clock ⇒
+  inside the window (fail closed). If a late "Return Handling Fee deduction"
+  is ever seen past 14 days, widen the window.

@@ -1,8 +1,9 @@
 /**
  * Thin binding to the shared Bearer/permission guard (#1431). The Admin client,
- * log label and NextResponse construction stay local to this backend.
+ * log label and error-Response construction stay local to this backend. It returns
+ * a web-standard `Response` (no `next/server`), so the App Hosting routes and the
+ * functions codebase share it.
  */
-import { NextResponse } from 'next/server';
 import { FirebaseAppError } from 'firebase-admin/app';
 import { FirebaseAuthError } from 'firebase-admin/auth';
 import { createCallerVerifier, type VerifiedCaller } from '@delfrance/data/admin/auth';
@@ -14,8 +15,8 @@ interface ErrorBody {
   readonly code?: string;
 }
 
-export function authError(status: number, body: ErrorBody): NextResponse {
-  return NextResponse.json(body, { status });
+export function authError(status: number, body: ErrorBody): Response {
+  return Response.json(body, { status });
 }
 
 const verifyCallerCore = createCallerVerifier({
@@ -28,7 +29,7 @@ const verifyCallerCore = createCallerVerifier({
 export async function verifyCaller(
   req: Request,
   required: bigint,
-): Promise<{ caller: VerifiedCaller } | { error: NextResponse }> {
+): Promise<{ caller: VerifiedCaller } | { error: Response }> {
   const result = await verifyCallerCore(req, required);
   return 'error' in result ? { error: authError(result.error.status, result.error.body) } : result;
 }

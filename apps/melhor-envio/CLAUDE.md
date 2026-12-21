@@ -21,7 +21,7 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
   billed to — a stranger's account. `melhorEnvioOauthState.consume` is the anchor
   that makes it single-use; it runs BEFORE the exchange and fails as `bad_state`.
 - `app/api/webhooks/melhor-envio/route.ts` — ME status webhook (HMAC-signed; no Bearer).
-- `functions/` — isolated task processor + 30-minute resilience sweep for the
+- `functions/` — isolated task processor + ten-minute resilience sweep for the
   enqueue-first notification pipeline, and the 30-minute tracking poll
   (`lib/freight/rastreioPeriodico.ts`, the port of the legacy
   `rastreioMelhorEnvios`). ⚠️ The webhook alone is not enough: Melhor Envio

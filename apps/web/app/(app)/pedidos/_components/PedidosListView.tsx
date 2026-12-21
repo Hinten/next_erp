@@ -39,6 +39,7 @@ import { EtiquetaAcaoHost } from './EtiquetaAcaoHost';
 import { IntegracaoColumnFilter } from './IntegracaoColumnFilter';
 import { formatIntegracaoFilterValue, type IntegracaoLookup } from './integracaoLookup';
 import { NfColumnFilter } from './NfColumnFilter';
+import { useVendedorPreset } from './VendedorFiltro';
 import { buscaReferenciaDevolucao } from './ReferenciaDevolucaoFilter';
 import { PedidoRowReadsContext, usePedidoRowReadPrefetch } from './rowReadPrefetch';
 import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
@@ -301,9 +302,10 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
       }),
     [integracaoRows, integracaoById, integracaoStatus],
   );
+  const vendedor = useVendedorPreset();
   const presetFilters = useMemo(
-    () => [despachoInicioPreset((id) => integracaoById.get(id)?.nome ?? id)],
-    [integracaoById],
+    () => [despachoInicioPreset((id) => integracaoById.get(id)?.nome ?? id), vendedor],
+    [integracaoById, vendedor],
   );
   return (
     <PedidoRowReadsContext.Provider value={rowReads.status}>

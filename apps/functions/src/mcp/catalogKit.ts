@@ -21,8 +21,6 @@ import {
   unidadeVendavel,
   kitSchema,
   custoDoKit,
-  dimensoesDoKit,
-  patchDimensoes,
   estoqueNoDeposito,
   estoqueDisponivel,
   estoqueProdutoSchema,
@@ -30,9 +28,8 @@ import {
   kitEstoqueDisponivel,
   produtoPageIssues,
   resolveComponentCusto,
-  type ProdutoMedidas,
+  produtoParaDimensoesArmazenado,
   projetarMedidas,
-  CAMPOS_DIMENSOES_KIT,
   FORMA_RAIZ_ERP,
   generateKitForVariacoes,
   parseFakePath,
@@ -47,6 +44,8 @@ import {
   productFields,
   productLink,
   guardFamily,
+  dimensoesNaTransacao,
+  novoMapaDimensoes,
   validateProduct,
   type Item,
   MAX_VARIANTS,
@@ -76,18 +75,17 @@ export async function loadComponents(ctx: ToolContext, ids: string[]) {
   const products = new Map([...loaded, ...(await readProducts(ctx, dependencies))]);
   const resolved: KitResolucao = {
     custoByProdutoId: {},
-    pesoBrutoByProdutoId: {},
-    pesoLiquidoByProdutoId: {},
     paiByProdutoId: {},
   };
-  const measurements: Record<string, ProdutoMedidas> = {};
+  // What the kit reader (`dimensoesNaTransacao`) needs of each loaded produto —
+  // its five values, `paiId`, and whether (and from what) it is a kit — so the
+  // previews compute a kit's weight and box from these reads, never re-reading.
+  const measurements = novoMapaDimensoes();
   const include = ({ id, data, versao }: Item) => {
     products.set(id, { id, data, versao });
     resolved.custoByProdutoId[id] = data.custo;
-    resolved.pesoBrutoByProdutoId[id] = data.pesoBrutoKg;
-    resolved.pesoLiquidoByProdutoId[id] = data.pesoLiquidoKg;
     resolved.paiByProdutoId[id] = data.paiId;
-    measurements[id] = projetarMedidas(data);
+    measurements[id] = produtoParaDimensoesArmazenado(data);
   };
   products.forEach(include);
   const cache = new Map<string, Item[]>();
@@ -149,7 +147,7 @@ export async function recipePlan(
   virtual: boolean,
   allowGroup = false,
 ) {
-  const { products, resolved, measurements } = components;
+  const { products, resolved } = components;
   const map: ComponentesKit = {};
   for (const row of recipe) {
     const doc = products.get(row.produtoId)?.data;
@@ -194,11 +192,13 @@ export async function recipePlan(
     throw new McpError(
       'Custo não confirmado para o kit. Confira os componentes: ' + faltando.join(', '),
     );
-  const measures = dimensoesDoKit(map, measurements);
+  // ⛔ No weight or box: a kit's are computed from its components wherever they
+  // are used (#2358), so the patch never writes them — a stored copy is one
+  // nothing reads and nothing keeps current. The previews compute them through
+  // `dimensoesNaTransacao`, and `catalogPort` refuses the five fields on a kit.
   const patch = {
     ...camposDeKitDoMembroUnico({ ehKit: true, ehKitVirtual: virtual, componentesKit: map }),
     custo,
-    ...Object.fromEntries(Object.entries(measures).filter(([, v]) => v !== null)),
   };
   return { patch, map };
 }
@@ -293,7 +293,7 @@ export function componentInfo({ products, resolved }: Components) {
 }
 
 export const auditarKit = catalogTool(
-  'Confira o kit e as variações, os componentes, o custo, peso, dimensões e a disponibilidade no depósito indicado. Não altera estoque.',
+  'Confira o kit e as variações, os componentes, o custo, o peso e as dimensões calculados pelos componentes e a disponibilidade no depósito indicado. Não altera estoque.',
   z.strictObject({ produtoId: catalogId, depositoId: catalogId }),
   'read',
   async (ctx, { produtoId, depositoId }) => {
@@ -304,6 +304,10 @@ export const auditarKit = catalogTool(
     const ids = [...new Set(rows.flatMap((p) => Object.keys(p.data.componentesKit ?? {})))].sort();
     const inputs = await loadComponents(ctx, ids);
     const { products, resolved, measurements } = inputs;
+    // Each version's weight and box computed from its OWN recipe (#2358) — the
+    // stored copy is never compared, since nothing reads or maintains it. The
+    // component reads above are reused.
+    const calculadas = await dimensoesNaTransacao(ctx, rows, measurements);
     const warnings: string[] = [];
     if (
       family.forma === FORMA_RAIZ_ERP.formaIlegivel ||
@@ -366,7 +370,7 @@ export const auditarKit = catalogTool(
           quantidade: recipe![key]!.quantidade,
           disponivel: available[key],
           custo,
-          medidas: p ? measurements[key] : null,
+          medidas: p ? projetarMedidas(p) : null,
         };
       });
       const cost = custoDoKit(recipe, resolved.custoByProdutoId, resolved.paiByProdutoId);
@@ -374,11 +378,22 @@ export const auditarKit = catalogTool(
         errors.push('Custo incompleto: ' + cost.faltando.join(', '));
       else if (data.custo !== cost.custo && !data.paiId)
         errors.push('Custo salvo diverge da composição.');
-      const dimensions = dimensoesDoKit(recipe, measurements);
-      if (Object.keys(patchDimensoes(data, dimensions)).length)
-        errors.push('Peso ou dimensões divergentes.');
-      if (CAMPOS_DIMENSOES_KIT.some((k) => dimensions[k] == null))
-        errors.push('Dimensões incompletas.');
+      const efetivas = calculadas.get(id);
+      const dimensions = efetivas?.origem === 'kit' ? efetivas.dimensoes : null;
+      if (efetivas?.origem === 'recusado')
+        errors.push(
+          'Peso e dimensões não calculados (' +
+            efetivas.motivo +
+            (efetivas.ids.length ? ': ' + efetivas.ids.join(', ') : '') +
+            ').',
+        );
+      else if (
+        dimensions &&
+        (dimensions.alturaCm === null ||
+          dimensions.larguraCm === null ||
+          dimensions.profundidadeCm === null)
+      )
+        errors.push('Nenhum componente tem as três medidas: o envio aos canais é recusado.');
       warnings.push(...errors.map((e) => id + ' — ' + e));
       const disponivelPorComponentes = kitEstoqueDisponivel(recipe, available);
       return {
@@ -479,11 +494,23 @@ export const proporKit = catalogTool(
       validateProduct(item.id, next, item !== f.parent);
       planned.push({ item, next, patch: plan.patch });
     }
+    // Weight and box are computed from each version's OWN recipe (#2358), never
+    // the kit's stored copy; the component reads above are reused.
+    const antes = await dimensoesNaTransacao(
+      ctx,
+      planned.map(({ item }) => item),
+      components.measurements,
+    );
+    const depois = await dimensoesNaTransacao(
+      ctx,
+      planned.map(({ item, next }) => ({ id: item.id, data: next })),
+      components.measurements,
+    );
     const changes = planned.map(({ item, next }) => ({
       produtoId: item.id,
       versao: item.versao,
-      antes: productFields(item.data),
-      depois: productFields(next),
+      antes: productFields(item.data, antes.get(item.id)),
+      depois: productFields(next, depois.get(item.id)),
     }));
     await port.commit(
       planned.map(({ item, patch }) => ({

@@ -32,9 +32,11 @@ import {
   SHOPEE_ITEM_STATUS,
   SHOPEE_MODEL_STATUS,
   TIPO_ACAO_SUGERIDA_PUBLICACAO_SHOPEE,
+  dimensoesEfetivas,
   entradaTabelaShopeeSchema,
   inicioDaJanelaDaCriacaoShopeeS,
   logisticaGravadaPeloErpShopee,
+  produtoParaDimensoesArmazenado,
   varianteFakePath,
 } from '@delfrance/schemas';
 
@@ -6557,5 +6559,193 @@ describe('publicarAnuncioShopee — o RASCUNHO sob a trava (#1911, D4/D15)', () 
       expect(f.liberacoes()).toBe(1);
       travaIntacta(db);
     });
+  });
+});
+
+/* ========================================================================== */
+/*  #2358 — a kit's parcel is COMPUTED from its components                    */
+/* ========================================================================== */
+
+describe('#2358 — o anúncio COMUM de um kit envia o peso e a caixa CALCULADOS', () => {
+  /** A parcel no kit may send: every stored measure of the kit below is WRONG. */
+  const ERRADO = {
+    pesoBrutoKg: 9.9,
+    pesoLiquidoKg: 9.5,
+    alturaCm: 99,
+    larguraCm: 99,
+    profundidadeCm: 99,
+  } as const;
+
+  function semearComponentes(db: FakeDb): void {
+    db.seed('produtos/comp-caneca', {
+      nome: 'Caneca',
+      sku: 'CAN',
+      paiId: null,
+      pesoBrutoKg: 0.4,
+      pesoLiquidoKg: 0.35,
+      alturaCm: 10,
+      larguraCm: 12,
+      profundidadeCm: 9,
+    });
+    db.seed('produtos/comp-pires', {
+      nome: 'Pires',
+      sku: 'PIR',
+      paiId: null,
+      pesoBrutoKg: 0.2,
+      pesoLiquidoKg: 0.18,
+      alturaCm: 2,
+      larguraCm: 15,
+      profundidadeCm: 15,
+    });
+  }
+
+  /** The shared rule over the seeded documents — what the loader must reproduce. */
+  function esperado(db: FakeDb): { peso: number; dimension: Record<string, number> } {
+    const mapa = Object.fromEntries(
+      Object.entries(db.store)
+        .filter(([caminho]) => /^produtos\/[^/]+$/.test(caminho))
+        .map(([caminho, d]) => [
+          caminho.slice('produtos/'.length),
+          produtoParaDimensoesArmazenado(d.data),
+        ]),
+    );
+    const e = dimensoesEfetivas(PAI, mapa, { exigirCaixa: true });
+    if (e.origem !== 'kit') throw new Error('fixture: o kit deveria ser calculado');
+    return {
+      peso: e.dimensoes.pesoBrutoKg,
+      dimension: {
+        package_height: Math.ceil(e.dimensoes.alturaCm!),
+        package_width: Math.ceil(e.dimensoes.larguraCm!),
+        package_length: Math.ceil(e.dimensoes.profundidadeCm!),
+      },
+    };
+  }
+
+  it('um kit que ARMAZENA peso e caixa errados: o add_item e o encaixe nos canais usam os calculados', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db, {
+      ...ERRADO,
+      ehKit: true,
+      componentesKit: { 'comp-caneca': { quantidade: 2 }, 'comp-pires': { quantidade: 1 } },
+    });
+    semearComponentes(db);
+    const e = esperado(db);
+
+    const { plano, contexto } = await planejar(db, clienteFake());
+
+    // Nothing about the parcel is refused (the kit's stock is the components', unseeded here).
+    expect(
+      plano.problemas.filter((p) =>
+        ['weight', 'dimension', 'logistic_info'].includes(p.campo ?? ''),
+      ),
+    ).toEqual([]);
+    expect(plano.item.criar.weight).toBe(e.peso);
+    expect(plano.item.criar.weight).not.toBe(ERRADO.pesoBrutoKg);
+    expect(plano.item.criar.dimension).toEqual(e.dimension);
+    expect(Object.values(plano.item.criar.dimension ?? {})).not.toContain(99);
+    // The channel fit reads the SAME projection — `construirLogistica` is handed
+    // `pesoParaPublicar(contexto.produto)`, never the stored document.
+    expect(contexto.produto.pesoBrutoKg).toBe(e.peso);
+    expect(contexto.produto.dimensoesCalculadas?.fonte).toBe('kit');
+    expect(plano.logistica.logistic_info).toEqual([
+      expect.objectContaining({ logistic_id: CANAL, enabled: true }),
+    ]);
+  });
+
+  it('o update_item de um kit já publicado também leva os calculados', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db, {
+      ...ERRADO,
+      ehKit: true,
+      componentesKit: { 'comp-caneca': { quantidade: 2 }, 'comp-pires': { quantidade: 1 } },
+    });
+    semearComponentes(db);
+    semearLink(db, { kitNativo: false });
+    const e = esperado(db);
+
+    const { plano } = await planejar(db, clienteFake());
+
+    expect(plano.item.atualizar?.weight).toBe(e.peso);
+    expect(plano.item.atualizar?.dimension).toEqual(e.dimension);
+  });
+
+  it('componentes sem caixa ⇒ sem-dimensoes NOMEANDO os componentes; o peso calculado continua no corpo', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db, {
+      ...ERRADO,
+      ehKit: true,
+      componentesKit: { 'comp-sem-caixa': { quantidade: 1 } },
+    });
+    db.seed('produtos/comp-sem-caixa', { nome: 'Sem caixa', sku: 'SC', paiId: null });
+
+    const { plano } = await planejar(db, clienteFake());
+
+    const semDimensoes = plano.problemas.filter(
+      (p) => p.motivo === MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes,
+    );
+    expect(semDimensoes).toHaveLength(1);
+    expect(semDimensoes[0]?.campo).toBe('dimension');
+    expect(semDimensoes[0]?.mensagem).toContain('comp-sem-caixa');
+    expect(semDimensoes[0]?.mensagem).toContain('aba Kit');
+    // Owner decision 2: a component with no weight takes the shared fallback.
+    expect(plano.problemas.map((p) => p.motivo)).not.toContain(MOTIVO_PUBLICACAO_BLOQUEADA.semPeso);
+    expect(plano.item.criar.weight).not.toBe(ERRADO.pesoBrutoKg);
+    expect(plano.item.criar.weight).toBeGreaterThan(0);
+  });
+
+  it('uma FAMÍLIA de kits envia o filho mais pesado', async () => {
+    const db = new FakeDb();
+    // A parent flagged ehKit with NO recipe of its own: its stored copy is ignored.
+    semearCatalogo(db, { ...ERRADO, ehKit: true });
+    semearComponentes(db);
+    semearFilho(db, { ehKit: true, componentesKit: { 'comp-caneca': { quantidade: 3 } } });
+    db.seed('produtos/prod-filho-b', {
+      nome: 'Camiseta básica branca M',
+      sku: 'CAM-BR-M',
+      paiId: PAI,
+      ordem: 2,
+      ehKit: true,
+      variacoesUid: [CAMINHO_VARIANTE],
+      precos: { [TABELA_NORMAL]: { valor: 49.9 } },
+      fotos: [],
+      componentesKit: { 'comp-pires': { quantidade: 1 } },
+    });
+
+    const contexto = await prepararPublicacao(
+      deps(db, clienteFake()),
+      entrada(),
+      resolvedorQueRecusa(),
+    );
+
+    // 3 × caneca (1.2 kg) beats 1 × pires (0.2 kg).
+    expect(contexto?.produto.dimensoesCalculadas?.fonte).toBe('familia');
+    expect(contexto?.produto.pesoBrutoKg).toBeCloseTo(1.2);
+    expect(contexto?.produto.pesoBrutoKg).not.toBe(ERRADO.pesoBrutoKg);
+    expect(contexto?.produto.alturaCm).not.toBe(ERRADO.alturaCm);
+  });
+
+  it('⚠️ NEAR-MISS: um NÃO-kit com os MESMOS valores armazenados envia exatamente os armazenados', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db, { ...ERRADO });
+    semearComponentes(db);
+
+    const { plano, contexto } = await planejar(db, clienteFake());
+
+    expect(contexto.produto.dimensoesCalculadas).toBeUndefined();
+    expect(plano.item.criar.weight).toBe(9.9);
+    expect(plano.item.criar.dimension).toEqual({
+      package_height: 99,
+      package_width: 99,
+      package_length: 99,
+    });
+  });
+
+  it('⚠️ NEAR-MISS: um ehKit SEM componentes é um produto normal — os armazenados valem', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db, { ...ERRADO, ehKit: true, componentesKit: {} });
+
+    const { plano } = await planejar(db, clienteFake());
+
+    expect(plano.item.criar.weight).toBe(9.9);
   });
 });

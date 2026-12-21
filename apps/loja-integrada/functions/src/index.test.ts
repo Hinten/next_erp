@@ -10,7 +10,6 @@ import {
   historicoFreteInicialCollection,
   importacaoLojaIntegradaCollection,
   integracaoCollection,
-  produtoCollection,
   produtoLojaIntegradaLinkCollection,
 } from '@delfrance/data/admin/collections';
 import { MAX_TENTATIVAS_DEFERRED, TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
@@ -128,7 +127,6 @@ const {
   onHistoricoFreteLojaIntegrada,
   onImportacaoLojaIntegradaCriada,
   onIntegracaoLojaIntegradaChanged,
-  onPrecoLojaIntegrada,
   onProdutoLojaIntegradaLinkChanged,
   pollLojaIntegradaPedidos,
   reconciliarEstoqueLojaIntegrada,
@@ -197,11 +195,10 @@ const FILAS = {
  * and fourth (`onProdutoLojaIntegradaLinkChanged`, the anchor, and
  * `onImportacaoLojaIntegradaCriada`, the import's job-creation trigger), step 12
  * the fifth (`onEstoqueLojaIntegrada`, the stock trigger, on every ERP stock
- * record — the same path `apps/functions`' storage codebase listens on), step 13
- * the sixth (`onPrecoLojaIntegrada`, the price trigger, on every ERP produto —
- * the same path other codebases' produto triggers listen on); the
- * `every GATILHO…` tests below walk the MAP, never a named trigger, so each one
- * lands covered.
+ * record — the same path `apps/functions`' storage codebase listens on). Step 13's
+ * price trigger (`onPrecoLojaIntegrada`) was REMOVED: a price reaches the store
+ * only through an operator's click. The `every GATILHO…` tests below walk the MAP,
+ * never a named trigger, so each one lands covered.
  */
 const GATILHOS = {
   onIntegracaoLojaIntegradaChanged,
@@ -209,7 +206,6 @@ const GATILHOS = {
   onProdutoLojaIntegradaLinkChanged,
   onImportacaoLojaIntegradaCriada,
   onEstoqueLojaIntegrada,
-  onPrecoLojaIntegrada,
 } as const;
 
 /**
@@ -243,11 +239,6 @@ const CAMINHOS_DOS_GATILHOS = {
     colecao: estoqueCollection.resolvePath({ produtoId: '{produtoId}' }),
     ancora: 'produtos/{produtoId}/estoques',
     folha: '{estoqueId}',
-  },
-  onPrecoLojaIntegrada: {
-    colecao: produtoCollection.resolvePath({}),
-    ancora: 'produtos',
-    folha: '{produtoId}',
   },
 } as const satisfies Record<
   keyof typeof GATILHOS,
@@ -340,12 +331,19 @@ afterEach(() => {
 /* -------------------------------------------------------------------------- */
 
 describe('reprocessLojaIntegradaNotifications — the options', () => {
-  it('runs every 30 minutes on the half hour, America/Sao_Paulo', () => {
+  it('runs every ten minutes, America/Sao_Paulo', () => {
     // The hot lane re-drives `failed` rows older than 1 h, the deferred lane
-    // rides the same tick on a 24 h per-row window. Both are backstops, so the
-    // cadence bounds how late a lost notification is recovered.
-    expect(gatilhoDe(reprocessLojaIntegradaNotifications).schedule).toBe('*/30 * * * *');
+    // rides the same tick on a 24 h per-row window, so the tick does not set
+    // the per-row cadence. Ten minutes keeps the instance warm (a 30-minute
+    // tick paid a whole cold start every time).
+    expect(gatilhoDe(reprocessLojaIntegradaNotifications).schedule).toBe('*/10 * * * *');
     expect(gatilhoDe(reprocessLojaIntegradaNotifications).timeZone).toBe('America/Sao_Paulo');
+  });
+
+  it('the interval between two ticks outlasts the timeout — ticks never overlap (the sweep has no claim step)', () => {
+    const timeoutS = Number(endpointOf(reprocessLojaIntegradaNotifications).timeoutSeconds);
+    expect(timeoutS).toBe(540);
+    expect(10 * 60).toBeGreaterThan(timeoutS);
   });
 
   it('has timeoutSeconds 540 — twenty paced rows do not fit the 60 s default', () => {
@@ -1214,7 +1212,7 @@ describe('every trigger of the codebase', () => {
     ]);
   });
 
-  it('every event-trigger export is in GATILHOS — exactly {onEstoqueLojaIntegrada, onHistoricoFreteLojaIntegrada, onImportacaoLojaIntegradaCriada, onIntegracaoLojaIntegradaChanged, onPrecoLojaIntegrada, onProdutoLojaIntegradaLinkChanged}', () => {
+  it('every event-trigger export is in GATILHOS — exactly {onEstoqueLojaIntegrada, onHistoricoFreteLojaIntegrada, onImportacaoLojaIntegradaCriada, onIntegracaoLojaIntegradaChanged, onProdutoLojaIntegradaLinkChanged}', () => {
     // The third exhaustiveness twin: the two above filter on `scheduleTrigger`
     // and `taskQueueTrigger`, so an `onDocument*` export would otherwise have its
     // `database`, region, secrets and `retry` read by nothing.
@@ -1224,9 +1222,11 @@ describe('every trigger of the codebase', () => {
       'onHistoricoFreteLojaIntegrada',
       'onImportacaoLojaIntegradaCriada',
       'onIntegracaoLojaIntegradaChanged',
-      'onPrecoLojaIntegrada',
       'onProdutoLojaIntegradaLinkChanged',
     ]);
+    // The price trigger was removed on purpose: a price reaches the store only
+    // through an operator's click. It must never come back as an export.
+    expect(exportadosCom('eventTrigger')).not.toContain('onPrecoLojaIntegrada');
   });
 
   it('there is no HTTPS or callable trigger', () => {

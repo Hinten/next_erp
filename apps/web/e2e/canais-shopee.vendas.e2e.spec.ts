@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupShopeeFixtures,
@@ -130,7 +131,7 @@ test.describe.serial('Canais Shopee e2e — TableView / ObjectView', () => {
     await expectFieldAfterReload(page, 'Nome', `${prefix}-004-editada`);
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/shopee/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/shopee$/, { timeout: 15_000 });

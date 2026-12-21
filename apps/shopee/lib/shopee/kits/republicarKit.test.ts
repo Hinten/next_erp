@@ -41,6 +41,9 @@ import {
   chaveAvisoReceitaKitShopee,
   chaveReceitaKitErp,
   importacaoShopeeOptionsSchema,
+  dimensoesEfetivas,
+  maisPesadoDaFamilia,
+  produtoParaDimensoesArmazenado,
   toOuterRef,
   varianteFakePath,
 } from '@delfrance/schemas';
@@ -120,7 +123,18 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: K's parcel is COMPUTED from these measures (Verde = 2 × A ⇒ 0.8 kg, the
+  // family's heaviest), never read off K — whose stored copy below is stale on purpose.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: REF_CONTA,
@@ -138,7 +152,32 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
+}
+
+/**
+ * #2358: strip the components' boxes. K's parcel is computed from them, so K then
+ * has a weight (computed) and NO box — phase A's `sem-dimensoes`, naming the
+ * components. Nulling K's own stored weight would change nothing any more.
+ */
+function semCaixaNosComponentes(db: FakeDb): void {
+  for (const id of ['comp-a-filho', 'comp-b-membro']) {
+    db.seed(`produtos/${id}`, {
+      ...db.store[`produtos/${id}`]!.data,
+      alturaCm: null,
+      larguraCm: null,
+      profundidadeCm: null,
+    });
+  }
 }
 
 const K_COMUM: Json = {
@@ -1434,16 +1473,13 @@ describe('o que recusa a republicação — só linhas que NÃO são receita (§
     }
   });
 
-  it('(M184) sem-peso CARREGADO com fotos em K ⇒ a recusa é SÓ sem-peso (nunca sem-fotos), e nada sobe; ⚠️ near-miss: fotos resolvidas e VAZIAS ⇒ sem-fotos', async () => {
+  it('(M184) sem-dimensoes CARREGADO com fotos em K ⇒ a recusa é SÓ sem-dimensoes (nunca sem-fotos), e nada sobe; ⚠️ near-miss: fotos resolvidas e VAZIAS ⇒ sem-fotos', async () => {
     const semPeso = await familiaCriada();
-    semPeso.db.seed(`produtos/${K}`, {
-      ...(doc(semPeso.db, `produtos/${K}`) ?? {}),
-      pesoBrutoKg: null,
-    });
+    semCaixaNosComponentes(semPeso.db);
 
     const erro = await recusaDe(republicar(semPeso.db, semPeso.loja));
 
-    expect(erro.problemas.map((p) => p.motivo)).toEqual([MOTIVO_PUBLICACAO_BLOQUEADA.semPeso]);
+    expect(erro.problemas.map((p) => p.motivo)).toEqual([MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes]);
     expect(semPeso.loja.ops.some((o) => o.startsWith('upload'))).toBe(false);
     expect(contar(semPeso.loja, 'update_kit_item')).toBe(0);
 
@@ -1633,13 +1669,13 @@ describe('a republicação COMPLETA uma criação interrompida (S2C-06)', () => 
     );
   });
 
-  it('(M168) C2 + sem-peso ⇒ o #2 e TODAS as linhas são escritos, zero update_kit_item, e a recusa vem DEPOIS', async () => {
+  it('(M168) C2 + sem-dimensoes ⇒ o #2 e TODAS as linhas são escritos, zero update_kit_item, e a recusa vem DEPOIS', async () => {
     const { db, loja } = await criacaoInterrompida();
-    db.seed(`produtos/${K}`, { ...(doc(db, `produtos/${K}`) ?? {}), pesoBrutoKg: null });
+    semCaixaNosComponentes(db);
 
     const erro = await recusaDe(republicar(db, loja));
 
-    expect(erro.problemas.map((p) => p.motivo)).toEqual([MOTIVO_PUBLICACAO_BLOQUEADA.semPeso]);
+    expect(erro.problemas.map((p) => p.motivo)).toEqual([MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes]);
     expect(contar(loja, 'update_kit_item')).toBe(0);
     expect(doc(db, `produtos/${K}/prodshopee/${VINCULO}`)?.item_status).toBe('NORMAL');
     expect(linhasDoVinculo(db, VINCULO)).toEqual([
@@ -1656,7 +1692,7 @@ describe('a republicação COMPLETA uma criação interrompida (S2C-06)', () => 
     const semDois: Json = { ...(doc(db, caminho) ?? {}) };
     delete semDois.item_status;
     db.seed(caminho, semDois);
-    db.seed(`produtos/${K}`, { ...(doc(db, `produtos/${K}`) ?? {}), pesoBrutoKg: null });
+    semCaixaNosComponentes(db);
     expect(linhasDoVinculo(db, VINCULO)).toEqual([
       [K_AZUL, KIT_MODELO],
       [K_VERDE, KIT_MODELO_2],
@@ -1664,7 +1700,7 @@ describe('a republicação COMPLETA uma criação interrompida (S2C-06)', () => 
 
     const erro = await recusaDe(republicar(db, loja));
 
-    expect(erro.problemas.map((p) => p.motivo)).toEqual([MOTIVO_PUBLICACAO_BLOQUEADA.semPeso]);
+    expect(erro.problemas.map((p) => p.motivo)).toEqual([MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes]);
     expect(contar(loja, 'update_kit_item')).toBe(0);
     expect(doc(db, caminho)?.item_status).toBe('NORMAL');
   });
@@ -1911,5 +1947,61 @@ describe('RT9 — importação → republicação (L2: "republicar um kit import
       ['sonda-b', KIT_MODELO_2],
       ['sonda-c', KIT_MODELO_ANEXADO],
     ]);
+  });
+});
+
+/* ========================================================================== */
+/*  #2358 — K's parcel is COMPUTED from the children's recipes                */
+/* ========================================================================== */
+
+/** A parcel K may never send: every stored measure of K below is WRONG. */
+const PARCELA_ERRADA = {
+  pesoBrutoKg: 9.9,
+  pesoLiquidoKg: 9.5,
+  alturaCm: 99,
+  larguraCm: 99,
+  profundidadeCm: 99,
+} as const;
+
+/** The shared rule over the seeded documents: the family's heaviest child. */
+function parcelaEsperada(
+  db: FakeDb,
+  membros: readonly string[],
+): { readonly weight: number; readonly dimension: Record<string, number> } {
+  const mapa = Object.fromEntries(
+    Object.entries(db.store)
+      .filter(([caminho]) => /^produtos\/[^/]+$/.test(caminho))
+      .map(([caminho, d]) => [
+        caminho.slice('produtos/'.length),
+        produtoParaDimensoesArmazenado(d.data),
+      ]),
+  );
+  const e = maisPesadoDaFamilia(
+    membros.map((id) => dimensoesEfetivas(id, mapa, { exigirCaixa: true })),
+  );
+  if (e === null || e.origem === 'recusado')
+    throw new Error('fixture: a família deveria ser calculada');
+  return {
+    weight: e.dimensoes.pesoBrutoKg!,
+    dimension: {
+      package_height: Math.ceil(e.dimensoes.alturaCm!),
+      package_width: Math.ceil(e.dimensoes.larguraCm!),
+      package_length: Math.ceil(e.dimensoes.profundidadeCm!),
+    },
+  };
+}
+
+describe('#2358 — a republicação do kit nativo envia o peso e a caixa CALCULADOS', () => {
+  it('K armazena peso e caixa errados ⇒ o update_kit_item leva o filho mais pesado', async () => {
+    const { db, loja } = await familiaCriada();
+    db.seed(`produtos/${K}`, { ...(doc(db, `produtos/${K}`) ?? {}), ...PARCELA_ERRADA });
+    const e = parcelaEsperada(db, [K_AZUL, K_VERDE]);
+
+    await republicar(db, loja);
+
+    const corpo = corpoDoUpdate(loja);
+    expect(corpo.item_setting?.weight).toBe(e.weight);
+    expect(corpo.item_setting?.weight).not.toBe(PARCELA_ERRADA.pesoBrutoKg);
+    expect(corpo.item_setting?.dimension).toEqual(e.dimension);
   });
 });

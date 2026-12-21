@@ -20,8 +20,7 @@ import { CODEBASES } from './preflight.mjs';
  * enqueuer compiled to a live `process.env` read, the deploy artifact ships no
  * `.env`, and gen2/Cloud Run exposes no region variable — so post-deploy every
  * enqueue would have thrown `MissingRegionError`: `finalizarBalanco` →
- * `processarBalanco`, `onProdutoChanged` → `recalcularDimensoesKit`, and the whole
- * Mercado Livre fan-out.
+ * `processarBalanco`, and the whole Mercado Livre fan-out.
  *
  * ⚠️ **No other check could have caught it.** The emulator lanes set the region in
  * the job `env:` and `emulators:exec` inherits the shell, so the dynamic read

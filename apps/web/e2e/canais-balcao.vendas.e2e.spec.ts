@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupBalcaoFixtures,
@@ -109,7 +110,7 @@ test.describe.serial('Canais Balcão e2e — TableView / ObjectView', () => {
     await expectFieldAfterReload(page, 'Nome', `${prefix}-004-editado`);
   });
 
-  test('deletes a balcao through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a balcao through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/balcao/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/balcao$/, { timeout: 15_000 });

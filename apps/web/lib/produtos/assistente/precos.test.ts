@@ -179,4 +179,110 @@ describe('sugerirPrecosAssistente', () => {
       });
     },
   );
+
+  describe('kit weight (#2358)', () => {
+    /** A lista whose price depends on the weight band: ≤0,5 kg → +3, above → +6. */
+    function listaPorPeso() {
+      return {
+        id: 'Varejo',
+        data: listaDePrecosSchema.parse({
+          nome: 'Varejo',
+          ativo: true,
+          formulasCalculoPreco: [
+            {
+              formula: 'C*2+T',
+              limiar: 1000,
+              faixasTaxaFixaPeso: [
+                { pesoMinKg: 0, pesoMaxKg: 0.5, taxaFixa: 3 },
+                { pesoMinKg: 0.51, pesoMaxKg: 200, taxaFixa: 6 },
+              ],
+            },
+          ],
+        }),
+      };
+    }
+
+    it('uses the líquido weight COMPUTED from the components, never the form copy', async () => {
+      const carregarProdutos = vi.fn<SugestaoInput['carregarProdutos']>(async (ids) => {
+        const docs = new Map([
+          [
+            'parte',
+            {
+              custo: 5,
+              paiId: null,
+              sku: 'P',
+              nome: 'Parte',
+              pesoBrutoKg: 0.3,
+              pesoLiquidoKg: 0.2,
+              alturaCm: 1,
+              larguraCm: 1,
+              profundidadeCm: 1,
+            },
+          ],
+        ]);
+        return new Map([...docs].filter(([id]) => ids.includes(id)));
+      });
+      const resultado = await sugerirPrecosAssistente(
+        entrada({
+          listas: () => [listaPorPeso()],
+          lerForm: () => ({
+            ehKit: true,
+            // A stale stored copy in the heavy band — must not be read.
+            pesoLiquidoKg: 99,
+            componentesKit: { parte: { quantidade: 2, limitarEstoque: true, timestamp: null } },
+          }),
+          carregarProdutos,
+        }),
+      );
+
+      // custo 2×5 = 10; weight 2×0,2 = 0,4 kg → band +3 → 23 (99 kg would give 26).
+      expect(resultado).toEqual({ alteracoes: [{ listaId: 'Varejo', valor: 23 }], avisos: [] });
+      // The cost and the weight share ONE read of the component.
+      expect(carregarProdutos.mock.calls).toEqual([[['parte']]]);
+    });
+
+    it('near-miss: a non-kit keeps its form weight', async () => {
+      const resultado = await sugerirPrecosAssistente(
+        entrada({
+          listas: () => [listaPorPeso()],
+          lerForm: () => ({ custo: 10, pesoLiquidoKg: 0.9 }),
+        }),
+      );
+      expect(resultado).toEqual({ alteracoes: [{ listaId: 'Varejo', valor: 26 }], avisos: [] });
+    });
+
+    it('refuses a kit that contains itself instead of guessing a weight', async () => {
+      const resultado = await sugerirPrecosAssistente(
+        entrada({
+          lerForm: () => ({
+            id: 'k1',
+            ehKit: true,
+            componentesKit: { k1: { quantidade: 1, limitarEstoque: true, timestamp: null } },
+          }),
+          carregarProdutos: async (ids) =>
+            new Map(
+              ids
+                .filter((id) => id === 'k1')
+                .map((id) => [
+                  id,
+                  {
+                    custo: 5,
+                    paiId: null,
+                    sku: null,
+                    nome: 'Kit',
+                    ehKit: true,
+                    componentesKit: {
+                      k1: { quantidade: 1, limitarEstoque: true, timestamp: null },
+                    },
+                  },
+                ]),
+            ),
+        }),
+      );
+      expect(resultado).toEqual({
+        alteracoes: [],
+        avisos: ['Não foi possível calcular o peso do kit: o kit contém a si mesmo (k1 → k1).'],
+      });
+    });
+  });
 });
