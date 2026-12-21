@@ -130,6 +130,31 @@ describe('useRecalcularPrecosAction — where it goes', () => {
     );
   });
 
+  it('keeps both choices, with no key clash, when both tables point at the same lista', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result } = renderHook(() => useRecalcularPrecosAction());
+    act(() => {
+      void result.current.action?.run([
+        row({ normal: 'listaPreco/mesma', promocional: 'listaPreco/mesma' }),
+      ]);
+    });
+
+    render(
+      <MantineTestProvider>
+        <RecalcularPrecosDialog state={result.current.state} />
+      </MantineTestProvider>,
+    );
+    for (const name of ['Tabela normal', 'Tabela promocional']) {
+      expect(screen.getByRole('link', { name }).getAttribute('href')).toBe(
+        '/produtos/recalcular-precos?listaId=mesma',
+      );
+    }
+    expect(consoleError.mock.calls.some((args) => String(args[0]).includes('same key'))).toBe(
+      false,
+    );
+    consoleError.mockRestore();
+  });
+
   it('closes the picker', () => {
     const { result } = renderHook(() => useRecalcularPrecosAction());
     act(() => {

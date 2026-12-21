@@ -131,7 +131,9 @@ export function RecalcularPrecosDialog({ state }: { state: RecalcularPrecosActio
         <Stack gap="xs">
           {state.listas.map((lista) => (
             <Button
-              key={lista.listaId}
+              // `rotulo`, not `listaId`: a conta may point both tables at the
+              // same lista, and the two buttons would then share a key.
+              key={lista.rotulo}
               component={Link}
               href={hrefRecalculo(lista.listaId)}
               variant="light"
