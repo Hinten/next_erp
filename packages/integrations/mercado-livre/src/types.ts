@@ -296,6 +296,19 @@ export type MlItem = z.infer<typeof itemSchema>;
 export const ML_MULTIGET_MAX_IDS = 20;
 
 /**
+ * One item as `getItemsByIds` returns it — the `body` of a verbose-envelope entry.
+ * Since ML retired the Multiget for this application (2026-12-21) the client reads
+ * each id with `GET /items/{id}?attributes=…` and validates THIS schema, so both
+ * shapes stay one definition.
+ */
+export const itemsMultigetBodySchema = z
+  .object({
+    id: z.string().nullable().optional(),
+    user_product_id: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+/**
  * `GET /items?ids=<csv>&attributes=<csv>` — ML's **Multiget**, capped at 20 ids.
  *
  * ⚠️ The response is NOT an array of items. Multiget answers in the *verbose*
@@ -310,6 +323,11 @@ export const ML_MULTIGET_MAX_IDS = 20;
  * (`sweepRemovedMembers`' membership check), and `attributes=` makes ML omit
  * everything else, so reusing `itemSchema` here would claim fields the request
  * never asked for. `.passthrough()` keeps whatever else a wider caller requests.
+ *
+ * ⚠️ The envelope is now SYNTHESISED by the client: ML answers the Multiget with
+ * `403 ResourceDeprecated` / `429 local_rate_limited` for this application
+ * (measured 2026-12-21), so `getItemsByIds` reads each id on its own and builds
+ * the same `[{ code, body }]` — callers keep reading `code`.
  */
 export const itemsMultigetSchema = z.array(
   z
@@ -320,14 +338,7 @@ export const itemsMultigetSchema = z.array(
       // entry would fail `code !== 200`, the sweep would confirm nothing, and it
       // would stop closing anything at all.
       code: wireInt().nullable().optional(),
-      body: z
-        .object({
-          id: z.string().nullable().optional(),
-          user_product_id: z.string().nullable().optional(),
-        })
-        .passthrough()
-        .nullable()
-        .optional(),
+      body: itemsMultigetBodySchema.nullable().optional(),
     })
     .passthrough(),
 );
