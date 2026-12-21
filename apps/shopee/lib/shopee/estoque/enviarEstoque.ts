@@ -499,6 +499,11 @@ function classificarCodigoDeEstoque(
   // ---- J: Shopee's own hiccup. ----
   if (kind === SHOPEE_ERROR_KIND.transient) return { arm: 'transitorio' };
   if (nu === 'error_inner' || nu === 'error_system_busy') return { arm: 'transitorio' };
+  // `product.error_internal` — an ENVELOPE code no page documents, measured on
+  // BR production at the 05:10Z daily burst of 2026-12-21, beside the "rate
+  // limiter" refusals and two `error_server`s; the same listing was accepted
+  // the five days before. The EXACT code: a longer one stays arm K.
+  if (nu === 'error_internal') return { arm: 'transitorio' };
   if (msg.includes('please try later')) return { arm: 'transitorio' };
   // Shopee's INTERNAL product-service limiter, measured on BR production as a
   // per-model `failed_reason` ("Failed to update product : failed to wait for

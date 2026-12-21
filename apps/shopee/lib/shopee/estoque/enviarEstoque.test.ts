@@ -1486,6 +1486,26 @@ describe('a tabela dos braços, na ordem declarada', () => {
     expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
   });
 
+  it('41b — J · `product.error_internal` (BR, 2026-12-21) SOBE para a fila, sem escrever nada', async () => {
+    // Shopee's own internal error at the 05:10Z burst: recorded as arm K it was
+    // never retried and the listing stayed stale until its next stock move.
+    const c = cenario({
+      updateStock: [apiError('product.error_internal', 'internal error')],
+    });
+    await expect(correr(c)).rejects.toBeInstanceOf(ShopeeApiError);
+    expect(patchesEm(c.db, CAMINHO_LINK)).toEqual([]);
+  });
+
+  it('41c — ⚠️ QUASE-IGUAL: um código que só COMEÇA com `error_internal` continua K — gravado, sem retry', async () => {
+    const c = cenario({
+      updateStock: [apiError('product.error_internal_quota', 'internal quota')],
+    });
+    const r = await correr(c);
+    expect(r.outcome).toBe('erro-registrado');
+    expect(r.motivo).toBe(MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida);
+    expect(c.client.updateStock).toHaveBeenCalledTimes(1);
+  });
+
   it('42 — J · `kind: transient` sozinho basta, quando nenhum braço acima casou', async () => {
     const c = cenario({
       updateStock: [apiError('error_qualquer', 'hiccup', SHOPEE_ERROR_KIND.transient)],

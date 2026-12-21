@@ -45,6 +45,7 @@ import {
   cartInsertRequestSchema,
   comprarEtiqueta,
   type ComprarEtiquetaApi,
+  type ComprarEtiquetaStep,
   MelhorEnvioTimeoutError,
 } from '@delfrance/integrations-freight-br';
 
@@ -140,6 +141,8 @@ export async function POST(req: Request): Promise<NextResponse> {
   // outcome is unknown, so the claim is kept until it expires instead of freeing
   // an immediate re-buy, and the operator is told to check, not to retry.
   let etapaIncerta: EtapaPagaCompraEtiqueta | null = null;
+  // The buy step running when Melhor Envio answered — only for the refusal log.
+  let etapaMe: ComprarEtiquetaStep | null = null;
 
   try {
     const ctx = await loadMelhorEnvioContext(db, intFreteId);
@@ -172,6 +175,9 @@ export async function POST(req: Request): Promise<NextResponse> {
       buildCartPayload: () => cartPayload,
       // Anti-loss anchor, now a compare-and-set against the claim (#1677).
       persistPrintLabelId: (id) => ancorarEtiqueta(db, posse, id),
+      onProgress: (etapa) => {
+        etapaMe = etapa;
+      },
     });
 
     // Persist the drop-off agency the buy carried (#377) so the operator's
@@ -216,7 +222,9 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (etapaIncerta !== null && !(err instanceof MelhorEnvioTimeoutError)) {
       return desfechoPagoIncertoResponse(etapaIncerta);
     }
-    if (isMelhorEnvioError(err)) return melhorEnvioErrorResponse(err);
+    if (isMelhorEnvioError(err)) {
+      return melhorEnvioErrorResponse(err, { rota: 'comprar', pedidoId, etapa: etapaMe });
+    }
     throw err;
   } finally {
     // `finalizar` already deleted the claim in its own commit.
