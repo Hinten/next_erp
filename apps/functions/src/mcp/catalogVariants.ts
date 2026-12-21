@@ -67,6 +67,7 @@ export async function validateSkus(ctx: ToolContext, rows: { id: string; sku: st
   const keys = rows.map((r) => ({ key: r.id, sku: r.sku ?? '', deleteMark: false }));
   if (findDuplicateSkus(keys).size > 0) throw new McpError('Um SKU se repete na família.');
   const bySku = new Map(rows.map((r) => [skuInput.parse(r.sku), r.id]));
+  const members = new Set(rows.map((r) => r.id));
   const taken = new Set<string>();
   const skus = [...bySku.keys()];
   for (let i = 0; i < skus.length; i += 30) {
@@ -79,7 +80,8 @@ export async function validateSkus(ctx: ToolContext, rows: { id: string; sku: st
         .limit(list.length + 1),
     );
     for (const hit of found.docs) {
-      if (bySku.get(hit.get('sku')) !== hit.id) taken.add(String(hit.get('sku')));
+      // A member's stored SKU is about to be replaced by its row here, so it blocks nobody.
+      if (!members.has(hit.id)) taken.add(String(hit.get('sku')));
     }
   }
   if (taken.size)
@@ -187,7 +189,7 @@ async function applyDetails(
         if (seen.has(plan.id)) throw new McpError('combinação repetida.');
         seen.add(plan.id);
         if (plan.before)
-          throw new McpError('esta combinação já existe. Edite-a com propor_alteracao_variacoes.');
+          throw new McpError('esta combinação já existe. Edite-a pelo ID da variação.');
         const after = produtoCollection.parse({ ...plan.after, ...values });
         validateProduct(plan.id, after);
         plan.after = after;
@@ -328,6 +330,21 @@ export async function planVariants(
   return { plans, patch, grupos: snapshots.map((s) => ({ grupoId: s.id, versao: version(s) })) };
 }
 
+export function guardNewCombinations({ parent, children }: Family) {
+  if (parent.data.ehKit || children.some((c) => c.data.ehKit || c.data.componentesKit))
+    throw new McpError('A alteração de grupos de um kit exige revisar as receitas no ERP.');
+}
+/** What the operator confirms when a single product's unit becomes one of the combinations. */
+export function reuseConfirmation(family: Family, sku?: string) {
+  return family.implicit
+    ? [
+        'Confirmo o reaproveitamento do cadastro, dos vínculos de estoque e do histórico em ' +
+          sku +
+          ', com a remoção do GTIN herdado.',
+      ]
+    : [];
+}
+
 const variationSchema = z.strictObject({
   produtoId: catalogId,
   variacoes: variantSelection,
@@ -342,8 +359,7 @@ async function propose(
   const family = await readFamily(ctx, produtoId);
   guardFamily(family);
   const { parent } = family;
-  if (parent.data.ehKit || family.children.some((c) => c.data.ehKit || c.data.componentesKit))
-    throw new McpError('A alteração de grupos de um kit exige revisar as receitas no ERP.');
+  guardNewCombinations(family);
   const { plans, patch, grupos } = await planVariants(
     ctx,
     produtoId,
@@ -367,13 +383,7 @@ async function propose(
       grupos,
     },
     links: [productLink(produtoId)],
-    confirmations: family.implicit
-      ? [
-          'Confirmo o reaproveitamento do cadastro, dos vínculos de estoque e do histórico em ' +
-            reaproveitarEmSku +
-            ', com a remoção do GTIN herdado.',
-        ]
-      : [],
+    confirmations: reuseConfirmation(family, reaproveitarEmSku),
     ...(write
       ? {
           apply: () => {
@@ -430,11 +440,62 @@ export const simularVariacoes = catalogTool(
 );
 
 const childEdit = z.strictObject({ produtoId: catalogId, ...childIdentity });
+export const childEdits = z.array(childEdit).max(50);
+export const childOrder = z.array(catalogId).min(1).max(50);
 const childEditSchema = z.strictObject({
   produtoId: catalogId,
-  variacoes: z.array(childEdit).max(50).default([]),
-  ordem: z.array(catalogId).min(1).max(50).optional(),
+  variacoes: childEdits.default([]),
+  ordem: childOrder.optional(),
 });
+
+/**
+ * Edits and order of a family's stored variations: one plan per variation, with
+ * no patch when nothing changes. The caller checks SKUs against the final family.
+ */
+export function planChildEdits(
+  { children, implicit }: Family,
+  parentIsKit: boolean,
+  variacoes: z.infer<typeof childEdits>,
+  ordem?: string[],
+): ChildPlan[] {
+  if (implicit)
+    throw new McpError('Este produto não tem variações. Edite os dados do produto pai.');
+  const byId = new Map(children.map((c) => [c.id, c]));
+  const edits = new Map<string, z.infer<typeof childEdit>>();
+  for (const row of variacoes) {
+    if (!byId.has(row.produtoId)) throw new McpError('Variação fora desta família.');
+    if (edits.has(row.produtoId)) throw new McpError('Variação repetida na proposta.');
+    edits.set(row.produtoId, row);
+  }
+  if (
+    ordem &&
+    (ordem.length !== children.length ||
+      new Set(ordem).size !== ordem.length ||
+      ordem.some((id) => !byId.has(id)))
+  )
+    throw new McpError('A ordem precisa listar cada variação da família uma única vez.');
+  return children.map((before) => {
+    const { produtoId: _id, ...values } = edits.get(before.id) ?? { produtoId: before.id };
+    const position = ordem?.indexOf(before.id);
+    const raw = {
+      ...values,
+      ...(position !== undefined && position !== before.data.ordem ? { ordem: position } : {}),
+    };
+    const after = produtoSchema.parse({ ...before.data, ...raw });
+    validateProduct(before.id, after, parentIsKit);
+    const changed = !isDeepStrictEqual(before.data, after);
+    return {
+      id: before.id,
+      before,
+      after,
+      patch: changed ? produtoCollection.parseMerge(raw) : null,
+    };
+  });
+}
+export const skuWarning = (plans: readonly ChildPlan[]) =>
+  plans.some((p) => p.before && p.after.sku !== p.before.data.sku)
+    ? ['Anúncios vinculados pelo SKU podem precisar de revisão nos canais.']
+    : [];
 
 // Edits identity fields of existing variation children and their order. It never
 // adds, removes or regroups a child, and never touches stock, price or media.
@@ -446,42 +507,10 @@ export const proporAlteracaoVariacoes = catalogTool(
     const family = await readFamily(ctx, produtoId);
     guardFamily(family);
     const { parent, children } = family;
-    if (family.implicit)
-      throw new McpError(
-        'Este produto não tem variações. Edite o produto pai com propor_alteracao_produto.',
-      );
-    if (!variacoes.length && !ordem) throw new McpError('Nenhuma alteração nas variações.');
+    if (!family.implicit && !variacoes.length && !ordem)
+      throw new McpError('Nenhuma alteração nas variações.');
     const byId = new Map(children.map((c) => [c.id, c]));
-    const edits = new Map<string, z.infer<typeof childEdit>>();
-    for (const row of variacoes) {
-      if (!byId.has(row.produtoId)) throw new McpError('Variação fora desta família.');
-      if (edits.has(row.produtoId)) throw new McpError('Variação repetida na proposta.');
-      edits.set(row.produtoId, row);
-    }
-    if (
-      ordem &&
-      (ordem.length !== children.length ||
-        new Set(ordem).size !== ordem.length ||
-        ordem.some((id) => !byId.has(id)))
-    )
-      throw new McpError('A ordem precisa listar cada variação da família uma única vez.');
-    const plans: ChildPlan[] = children.map((before) => {
-      const { produtoId: _id, ...values } = edits.get(before.id) ?? { produtoId: before.id };
-      const position = ordem?.indexOf(before.id);
-      const raw = {
-        ...values,
-        ...(position !== undefined && position !== before.data.ordem ? { ordem: position } : {}),
-      };
-      const after = produtoSchema.parse({ ...before.data, ...raw });
-      validateProduct(before.id, after, parent.data.ehKit);
-      const changed = !isDeepStrictEqual(before.data, after);
-      return {
-        id: before.id,
-        before,
-        after,
-        patch: changed ? produtoCollection.parseMerge(raw) : null,
-      };
-    });
+    const plans = planChildEdits(family, parent.data.ehKit, variacoes, ordem);
     const changed = plans.filter((p) => p.patch);
     if (!changed.length) throw new McpError('Nenhuma alteração nas variações.');
     if (changed.some((p) => p.after.sku !== p.before?.data.sku))
@@ -513,9 +542,7 @@ export const proporAlteracaoVariacoes = catalogTool(
           : {}),
       },
       links: [productLink(produtoId)],
-      warnings: changed.some((p) => p.after.sku !== p.before?.data.sku)
-        ? ['Anúncios vinculados pelo SKU podem precisar de revisão nos canais.']
-        : [],
+      warnings: skuWarning(changed),
       apply: () => applyChildren(ctx, changed, Date.now()),
     };
   },

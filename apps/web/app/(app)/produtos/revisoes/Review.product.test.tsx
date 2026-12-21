@@ -345,6 +345,43 @@ describe('product proposal in the product editor', () => {
     expect(screen.queryByText('Outros dados da proposta')).toBeNull();
   });
 
+  it('opens a complete edit in the editor with its photo order, media diff and variations', () => {
+    vi.mocked(useGrupos).mockReturnValue({ grupos: [tamanho] });
+    const foto = { ...buildFotoRefsFromArquivoId('x'), variantePath: option('tam', 'g') };
+    vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'CCCC' });
+    mount({
+      ...edit,
+      tool: 'propor_edicao_completa',
+      input: { produtoId: 'p1', fotos: { novas: [{ uploadId: 'x' }] }, anexos: { remover: [0] } },
+      preview: {
+        ...edit.preview,
+        fotos: {
+          before: [],
+          after: [foto],
+          removidas: [],
+          fotosNovas: [{ ...foto, uploadId: 'x' }],
+        },
+        anexos: {
+          antes: [{ indice: 0, arquivoId: 'velho', nome: null }],
+          depois: [],
+          removidos: [0],
+          novos: [],
+        },
+        variacoes: [
+          { produtoId: 'v1', antes: { nome: 'P', sku: 'C-P' }, depois: { nome: 'P', sku: 'C-1' } },
+          { produtoId: 'v2', antes: null, depois: { nome: 'G', sku: 'C-G' } },
+        ],
+      },
+    });
+    expect(screen.getByText('Tamanho: Grande')).toBeTruthy();
+    expect(screen.getByText('1. velho')).toBeTruthy();
+    expect(screen.queryByText('[]')).toBeNull();
+    expect(screen.queryByText('Outros dados da proposta')).toBeNull();
+    fireEvent.click(tab(/Variações/));
+    expect(screen.getByText('Alterada')).toBeTruthy();
+    expect(screen.getByText('Nova')).toBeTruthy();
+  });
+
   it('shows the size chart a new product is created with, and marks the field it links', () => {
     const tabelaMedidas = {
       tabMediId: 't1',

@@ -248,6 +248,10 @@ existing migration queue and preserve the receipts.
   copy itself is interrupted, retry after three minutes: files already copied
   are skipped, and copied files of a product that was never created are
   removed by the unreferenced arquivo sweep after its grace window.
+- Edit an existing family with one `propor_edicao_completa`: change the parent's
+  weight, add an option, rename a variation, and add a photo for the new option.
+  The review opens it in the product editor with the photo order, and one
+  approval applies everything.
 - Edit a family's variations with `propor_alteracao_variacoes`: rename one,
   change a SKU to one already in use (refused), and reorder with the full list
   of variation IDs. A product without variations is edited on the parent.

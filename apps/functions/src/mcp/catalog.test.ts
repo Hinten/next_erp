@@ -1527,3 +1527,210 @@ describe('tabela de medidas no cadastro', () => {
     expect((await plain.run('propor_produto', withoutChart)).preview.tabelaMedidas).toBeUndefined();
   });
 });
+
+describe('propor_edicao_completa', () => {
+  const cor = {
+    'grupoDeVariacoes/g': {
+      nome: 'Tamanho',
+      variacoes: ['p', 'm', 'g'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+    },
+  };
+  const path = (id: string) => 'documents/grupoDeVariacoes/g/variacoes/' + id;
+  const child = (id: string, ordem: number) => ({
+    nome: 'Camisa ' + id,
+    sku: 'C01-' + id,
+    paiId: 'p',
+    ordem,
+    pesoBrutoKg: 0.2,
+    variacoesUid: [path(id)],
+    grupoDeVariacoesUid: ['g'],
+  });
+  const uploadId = (n: number) => '11111111-1111-4111-8111-11111111111' + String(n);
+  const upload = (n: number) => ({
+    ['mcpUploads/' + uploadId(n)]: {
+      uid: 'agente',
+      expiresAt: Date.now() + 60_000,
+      hash: String(n).repeat(128),
+      count: 1,
+    },
+  });
+  const stored = {
+    ...cor,
+    'produtos/p': {
+      nome: 'Camisa',
+      sku: 'C01',
+      custo: 60,
+      precos: prices,
+      pesoBrutoKg: 0.2,
+      grupoDeVariacoesUid: ['g'],
+      variacoesUid: [path('p'), path('m')],
+      fotos: [
+        { arquivoOuterRef: 'documents/arquivos/f0', variantePath: null },
+        { arquivoOuterRef: 'documents/arquivos/f1', variantePath: path('m') },
+      ],
+      anexos: [{ arquivoOuterRef: 'documents/arquivos/a0' }],
+    },
+    'produtos/a': child('p', 0),
+    'produtos/b': child('m', 1),
+  };
+  function edit(seed: Record<string, Row> = {}) {
+    const harness = setup({ ...stored, ...upload(1), ...upload(2), ...seed });
+    Object.assign(harness.ctx, { uid: 'agente', applying: false });
+    return harness;
+  }
+  const options = (...ids: string[]) => ids.map((varianteId) => ({ grupoId: 'g', varianteId }));
+
+  it('planeja pai, variações e fotos sobre a mesma família, com uma escrita por documento', async () => {
+    const { run, writes, ctx, seed } = edit();
+    const input = {
+      produtoId: 'p',
+      alteracoes: { pesoBrutoKg: 0.5, extraData: { marca: 'Acme' } },
+      variacoes: options('p', 'm', 'g'),
+      detalhesVariacoes: [{ opcoes: options('g'), gtin: '7891234567895' }],
+      edicoesVariacoes: [{ produtoId: 'a', nome: 'Camisa Pequena' }],
+      ordemVariacoes: ['b', 'a'],
+      fotos: {
+        // The new option exists only in this proposal.
+        novas: [{ uploadId: uploadId(1), variacao: options('g')[0] }],
+        remover: [0],
+        ordem: [1, 0],
+      },
+      anexos: { remover: [0] },
+    };
+    const result = await run('propor_edicao_completa', input);
+    expect(result.preview).toMatchObject({
+      produtoId: 'p',
+      antes: { pesoBrutoKg: 0.2, extraData: null },
+      depois: { pesoBrutoKg: 0.5, extraData: { marca: 'Acme' } },
+      fotos: {
+        after: [{ variantePath: path('g') }, { arquivoOuterRef: 'documents/arquivos/f1' }],
+        removidas: [0],
+      },
+      anexos: { depois: [], removidos: [0] },
+    });
+    // In the final order: the existing ones as asked, then the new one.
+    expect(result.preview.variacoes).toMatchObject([
+      { produtoId: 'b', depois: { ordem: 0 } },
+      { produtoId: 'a', depois: { ordem: 1, nome: 'Camisa Pequena' } },
+      { antes: null, depois: { ordem: 2, sku: 'C01-g', gtin: '7891234567895', pesoBrutoKg: 0.5 } },
+    ]);
+    // Approval re-runs the proposal after the promotion and compares the preview.
+    ctx.applying = true;
+    await expect(run('propor_edicao_completa', input)).rejects.toThrow(/envio incompleto/);
+    const photo = productOriginalPath('p', '1'.repeat(128), 'jpg');
+    seed['arquivos/' + productArquivoId('p', '1'.repeat(128))] = {
+      filepath: photo.slice(0, photo.lastIndexOf('/')),
+      filename: photo.slice(photo.lastIndexOf('/') + 1),
+      url: 'https://storage.test/' + photo,
+    };
+    const approved = await run('propor_edicao_completa', input);
+    expect(approved.preview).toEqual(result.preview);
+    approved.apply!();
+    const created = Object.keys(writes).filter((k) => k.startsWith('produtos/draft-v'));
+    expect(created).toHaveLength(1);
+    expect(Object.keys(writes).sort()).toEqual(
+      [
+        'produtos/a',
+        'produtos/b',
+        'produtos/p',
+        'produtos/p/extraData/singleton',
+        ...created,
+      ].sort(),
+    );
+    expect(writes['produtos/p']).toMatchObject({
+      pesoBrutoKg: 0.5,
+      variacoesUid: [path('p'), path('m'), path('g')],
+      anexos: [],
+    });
+    expect(writes['produtos/p']!.fotos).toHaveLength(2);
+    // Untouched fields never travel, and existing variations keep their own weight.
+    expect(writes['produtos/p']).not.toHaveProperty('custo');
+    expect(writes['produtos/p']).not.toHaveProperty('videos');
+    expect(writes['produtos/a']).toMatchObject({ nome: 'Camisa Pequena', ordem: 1 });
+    expect(writes['produtos/a']).not.toHaveProperty('pesoBrutoKg');
+  });
+
+  it('converte um produto simples, junta a sincronização da unidade e pede a confirmação', async () => {
+    const { run, writes } = setup({ ...cor, ...family });
+    const result = await run('propor_edicao_completa', {
+      produtoId: 'p',
+      alteracoes: { pesoBrutoKg: 0.5 },
+      variacoes: options('p', 'm'),
+      reaproveitarEmSku: 'C01-p',
+    });
+    expect(result.confirmations).toEqual([expect.stringMatching(/reaproveitamento/)]);
+    result.apply!();
+    expect(writes['produtos/u']).toMatchObject({
+      sku: 'C01-p',
+      pesoBrutoKg: 0.5,
+      variacoesUid: [path('p')],
+      gtin: null,
+    });
+    expect(writes['produtos/p']).toMatchObject({ filhoUnicoId: null, pesoBrutoKg: 0.5 });
+  });
+
+  it('deixa duas variações trocarem de SKU, mas não tomarem o de outro produto', async () => {
+    const swap = [
+      { produtoId: 'a', sku: 'C01-m' },
+      { produtoId: 'b', sku: 'C01-p' },
+    ];
+    const { run } = edit({ 'produtos/x': { nome: 'Outro', sku: 'X01' } });
+    const result = await run('propor_edicao_completa', { produtoId: 'p', edicoesVariacoes: swap });
+    expect(result.warnings).toEqual([expect.stringMatching(/vinculados pelo SKU/)]);
+    await expect(
+      run('propor_edicao_completa', {
+        produtoId: 'p',
+        edicoesVariacoes: [{ produtoId: 'a', sku: 'X01' }],
+      }),
+    ).rejects.toThrow(/SKU X01/);
+    await expect(
+      run('propor_edicao_completa', {
+        produtoId: 'p',
+        edicoesVariacoes: [{ produtoId: 'a', sku: 'C01-m' }],
+      }),
+    ).rejects.toThrow(/repete/);
+  });
+
+  it('lista os problemas de partes independentes em uma recusa e não aceita proposta vazia', async () => {
+    const { run } = edit();
+    const error = await run('propor_edicao_completa', {
+      produtoId: 'p',
+      alteracoes: { categoriaId: 'sumiu' },
+      fotos: { novas: [{ uploadId: uploadId(9) }, { uploadId: uploadId(8) }] },
+      videos: { remover: [3] },
+    }).then(
+      () => '',
+      (err: unknown) => (err instanceof Error ? err.message : ''),
+    );
+    for (const part of [/Categoria/, /fotos\[0\]: /, /fotos\[1\]: /, /remover/])
+      expect(error).toMatch(part);
+    await expect(run('propor_edicao_completa', { produtoId: 'p' })).rejects.toThrow(/Nenhuma/);
+    await expect(
+      run('propor_edicao_completa', { produtoId: 'p', alteracoes: { nome: 'Camisa' } }),
+    ).rejects.toThrow(/Nenhuma/);
+    await expect(
+      run('propor_edicao_completa', {
+        produtoId: 'p',
+        fotos: { novas: [{ uploadId: uploadId(1), variacao: options('g')[0] }] },
+      }),
+    ).rejects.toThrow(/Variação fora/);
+    await expect(
+      run('propor_edicao_completa', {
+        produtoId: 'p',
+        detalhesVariacoes: [{ opcoes: options('g') }],
+      }),
+    ).rejects.toThrow(/exigem variacoes/);
+  });
+
+  it('não muda os grupos de um kit nem remove variações', async () => {
+    const { run } = edit({
+      'produtos/p': { ...stored['produtos/p'], ehKit: true },
+    });
+    await expect(
+      run('propor_edicao_completa', { produtoId: 'p', variacoes: options('p', 'm', 'g') }),
+    ).rejects.toThrow(/kit/);
+    await expect(
+      edit().run('propor_edicao_completa', { produtoId: 'p', variacoes: options('p', 'g') }),
+    ).rejects.toThrow(/Inclua todas as variações/);
+  });
+});

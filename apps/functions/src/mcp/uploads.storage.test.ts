@@ -241,3 +241,81 @@ it('registers a complete product in one round: upload by ticket, one proposal, o
   });
   expect(bySku.get(sku + '-azul')?.gtin ?? null).toBeNull();
 });
+
+it('edits an existing product in one round: parent, new option with its photo, existing variation', async () => {
+  const grupoId = randomUUID();
+  const path = (v: string) => `documents/grupoDeVariacoes/${grupoId}/variacoes/${v}`;
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Cor',
+    variacoes: ['azul', 'verde', 'rosa'].map((id) => ({ id, nome: id, codigo: '-' + id })),
+  });
+  const id = randomUUID();
+  const sku = 'EDIT' + id.slice(0, 8);
+  const product = (key: string) => produtoCollection.docRef(db, {}, key);
+  await product(id).set({
+    nome: 'Camisa',
+    sku,
+    custo: 10,
+    grupoDeVariacoesUid: [grupoId],
+    variacoesUid: [path('azul'), path('verde')],
+    // Written by another screen, unknown to the proposal: an update must keep it.
+    campoLegado: 'intacto',
+  });
+  for (const [ordem, cor] of ['azul', 'verde'].entries())
+    await product(id + '-' + cor).set({
+      nome: 'Camisa ' + cor,
+      sku: sku + '-' + cor,
+      paiId: id,
+      ordem,
+      grupoDeVariacoesUid: [grupoId],
+      variacoesUid: [path(cor)],
+    });
+  const { envios } = await prepare({ tipo: 'foto' });
+  const { uploadId } = await sent(await send(envios[0]!.ticket, await photo('pink')));
+  const request = {
+    produtoId: id,
+    alteracoes: { pesoBrutoKg: 0.4 },
+    variacoes: ['azul', 'verde', 'rosa'].map((varianteId) => ({ grupoId, varianteId })),
+    edicoesVariacoes: [{ produtoId: id + '-azul', gtin: '7891234567895' }],
+    fotos: { novas: [{ uploadId, variacao: { grupoId, varianteId: 'rosa' } }] },
+  };
+  const propose = async (requestId: string) =>
+    runTool(db, agent, 'propor_edicao_completa', { requestId, ...request });
+  const approve = (key: string) =>
+    review(
+      db,
+      { uid, mask: agent.mask, authTime: agent.authTime },
+      { action: 'review', id: key, revision: 1, decision: 'approve', confirmations: [] },
+    );
+  const [first, stale] = [randomUUID(), randomUUID()];
+  expect(await propose(first)).toMatchObject({ status: 'review' });
+  await runTool(db, agent, 'propor_edicao_completa', {
+    requestId: stale,
+    produtoId: id,
+    alteracoes: { pesoBrutoKg: 0.9 },
+  });
+  expect((await product(id).get()).get('fotos')).toBeUndefined();
+  expect(await approve(first)).toMatchObject({ status: 'applied' });
+  const parent = (await product(id).get()).data();
+  expect(parent).toMatchObject({
+    custo: 10,
+    pesoBrutoKg: 0.4,
+    campoLegado: 'intacto',
+    variacoesUid: [path('azul'), path('verde'), path('rosa')],
+    fotos: [{ variantePath: path('rosa') }],
+  });
+  expect((await product(id + '-azul').get()).data()).toMatchObject({
+    nome: 'Camisa azul',
+    gtin: '7891234567895',
+  });
+  const family = await produtoCollection.ref(db, {}).where('paiId', '==', id).get();
+  expect(family.docs.map((d) => d.get('sku') as string).sort()).toEqual([
+    sku + '-azul',
+    sku + '-rosa',
+    sku + '-verde',
+  ]);
+  // A second proposal planned over the old product never overwrites the new state.
+  expect(await approve(stale)).toMatchObject({ status: 'conflict' });
+  expect((await product(id).get()).get('pesoBrutoKg')).toBe(0.4);
+  expect((await produtoCollection.ref(db, {}).where('paiId', '==', id).get()).size).toBe(3);
+});

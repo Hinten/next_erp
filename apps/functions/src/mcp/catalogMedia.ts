@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { deriveFotosArquivosIds, varianteFakePath, type Produto } from '@delfrance/schemas';
 import type { Principal } from './auth';
 import { catalogId } from './catalogBase';
-import { promoteMedia, stagedMedia } from './media';
+import { promoteMedia, stagedMedia, videoWarning } from './media';
 import { PHOTOS_PER_CALL, photoBits, promote, stagedPhoto } from './photos';
 import type { Problems } from './problems';
 import { McpError, type ToolContext } from './types';
@@ -120,35 +120,37 @@ export async function planNewProductMedia(
       videos: videos.novos,
       anexos: anexos.novos,
     },
-    warnings: videosIn.length
-      ? [
-          'Depois de aprovar, marque na aba Vídeos se cada vídeo vai para o Mercado Livre ou a Shopee. Formato e duração não são preenchidos pelo MCP.',
-        ]
-      : [],
+    warnings: videosIn.length ? [videoWarning] : [],
   };
 }
 
 /**
- * Approval's copy of a new product's staged media to the product it creates
- * (`key`, the proposal id), through the same promoters as `organizar_fotos`
- * and `organizar_midia`. Runs outside any transaction, under the review's
- * owner lock; the final transaction then requires every arquivo `url`.
+ * Approval's copy of a proposal's staged media to its product, through the same
+ * promoters as `organizar_fotos` and `organizar_midia`. Runs outside any
+ * transaction, under the review's owner lock; the final transaction then
+ * requires every arquivo `url`.
  */
-export async function promoteNewProduct(
+export async function promoteUploads(
   db: Firestore,
   actor: Principal,
-  input: Record<string, unknown>,
-  key: string,
+  { fotos, videos, anexos }: ReturnType<typeof newProductUploads>,
+  id: string,
 ) {
-  const { fotos, videos, anexos } = newProductUploads(input);
   // `fotos` takes more uploads than one promote call; promote is per upload
   // and skips one already copied, so slices are independent and resumable.
   for (let i = 0; i < fotos.length; i += PHOTOS_PER_CALL)
     await promote(db, actor, {
       owner: 'product',
-      id: key,
+      id,
       uploadIds: fotos.slice(i, i + PHOTOS_PER_CALL),
     });
-  if (videos.length) await promoteMedia(db, actor, { id: key, tipo: 'video', uploadIds: videos });
-  if (anexos.length) await promoteMedia(db, actor, { id: key, tipo: 'anexo', uploadIds: anexos });
+  if (videos.length) await promoteMedia(db, actor, { id, tipo: 'video', uploadIds: videos });
+  if (anexos.length) await promoteMedia(db, actor, { id, tipo: 'anexo', uploadIds: anexos });
 }
+/** A new product's media lands under the product it creates, whose id is the proposal id. */
+export const promoteNewProduct = (
+  db: Firestore,
+  actor: Principal,
+  input: Record<string, unknown>,
+  key: string,
+) => promoteUploads(db, actor, newProductUploads(input), key);

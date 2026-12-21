@@ -16,6 +16,7 @@ export const status = {
 const names: Record<string, string> = {
   propor_produto: 'Novo produto',
   propor_alteracao_produto: 'Editar produto',
+  propor_edicao_completa: 'Editar produto completo',
   propor_variacoes: 'Variações',
   propor_alteracao_variacoes: 'Editar variações',
   propor_kit: 'Composição do kit',

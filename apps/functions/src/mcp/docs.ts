@@ -10,7 +10,7 @@ import type { Tool } from './types';
  *
  * Keys are paths: `a.b` for a nested field, `a[]` for an array item. A key
  * prefixed with `<tool>:` wins over the shared one. Fields under
- * `propor_alteracao_produto.alteracoes` use the shared product keys.
+ * `alteracoes` use the shared product keys.
  */
 const shared: Record<string, string> = {
   // Product identity
@@ -131,6 +131,40 @@ const perTool: Record<string, string> = {
     'Índice da guia dentro da tabela, como listado em buscar_tabelas_medidas. Omita para conferir todas as guias da conta.',
   'propor_alteracao_produto:alteracoes':
     'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
+  'propor_edicao_completa:alteracoes':
+    'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
+  'propor_edicao_completa:variacoes':
+    'Envie só para incluir combinações: todas as opções do produto, as atuais e as novas. O ERP cria as combinações que faltam e não remove nenhuma.',
+  'propor_edicao_completa:detalhesVariacoes':
+    'Nome, SKU, GTIN e código no fornecedor de cada combinação nova, uma por item. Para as que já existem use edicoesVariacoes.',
+  'propor_edicao_completa:edicoesVariacoes':
+    'Variações existentes a editar, uma por item, pelo ID (obter_produto em variacoes[].produtoId). Envie só os campos que mudam.',
+  'propor_edicao_completa:ordemVariacoes':
+    'Todos os IDs das variações existentes na nova ordem de exibição. As combinações novas entram depois delas. Omita para manter a ordem.',
+  'propor_edicao_completa:fotos':
+    'Mudanças na galeria: fotos novas, a remover e a ordem final. Leia os índices em obter_produto.',
+  'propor_edicao_completa:fotos.novas':
+    'Fotos a incluir, no fim da galeria. Envie antes com preparar_envios.',
+  'propor_edicao_completa:fotos.novas[].variacao':
+    'Opção de variação desta foto: uma opção atual ou incluída em variacoes. Omita para todas as variações.',
+  'propor_edicao_completa:fotos.remover':
+    'Índices (desde 0) das fotos atuais a remover, como listados em obter_produto.',
+  'propor_edicao_completa:fotos.ordem':
+    'Nova ordem como permutação desde 0 da lista resultante: fotos mantidas na ordem atual, depois as novas. Omita para manter.',
+  'propor_edicao_completa:videos': 'Mudanças nos vídeos: novos, a remover e a ordem final.',
+  'propor_edicao_completa:videos.novos':
+    'Vídeos a incluir, no fim da lista. Envie antes com preparar_envios (tipo video).',
+  'propor_edicao_completa:videos.remover':
+    'Índices (desde 0) dos vídeos atuais a remover, como listados em obter_produto.',
+  'propor_edicao_completa:videos.ordem':
+    'Nova ordem como permutação desde 0 da lista resultante: vídeos mantidos, depois os novos. Omita para manter.',
+  'propor_edicao_completa:anexos': 'Mudanças nos anexos: novos, a remover e a ordem final.',
+  'propor_edicao_completa:anexos.novos':
+    'Anexos a incluir, no fim da lista. Envie antes com preparar_envios (tipo anexo).',
+  'propor_edicao_completa:anexos.remover':
+    'Índices (desde 0) dos anexos atuais a remover, como listados em obter_produto.',
+  'propor_edicao_completa:anexos.ordem':
+    'Nova ordem como permutação desde 0 da lista resultante: anexos mantidos, depois os novos. Omita para manter.',
   'propor_alteracao_variacoes:variacoes':
     'Variações a editar, uma por item, identificadas pelo ID (obter_produto em variacoes[].produtoId). Envie só os campos que mudam.',
   'propor_alteracao_variacoes:variacoes[].produtoId': 'ID da variação (produto filho).',
@@ -206,11 +240,21 @@ const perTool: Record<string, string> = {
 const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** `propor_edicao_completa` groups fields other tools document. */
+const EDIT = 'propor_edicao_completa';
+function sameAs(path: string) {
+  if (path.startsWith('detalhesVariacoes[]')) return 'propor_produto:' + path;
+  if (path.startsWith('edicoesVariacoes[]'))
+    return 'propor_alteracao_variacoes:' + path.replace('edicoesVariacoes', 'variacoes');
+  return 'propor_produto:' + path.replace(/^(fotos|videos|anexos)\.nov[ao]s/, '$1');
+}
+
 /** The description for one input path of a tool, or undefined. */
 export function fieldDoc(tool: string, path: string) {
-  const own = perTool[tool + ':' + path];
+  const own = perTool[tool + ':' + path] ?? (tool === EDIT ? perTool[sameAs(path)] : undefined);
   if (own) return own;
-  const plain = tool === 'propor_alteracao_produto' ? path.replace(/^alteracoes\./, '') : path;
+  const plain =
+    tool === 'propor_alteracao_produto' || tool === EDIT ? path.replace(/^alteracoes\./, '') : path;
   return Object.hasOwn(shared, plain) ? shared[plain] : undefined;
 }
 
@@ -261,6 +305,12 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Até lá, nenhuma ferramenta age sobre ele: propor_alteracao_produto, propor_alteracao_variacoes, organizar_fotos, organizar_midia, propor_vinculo_tabela e as ferramentas de anúncio falham porque o produto ainda não existe. Não tente contornar.
 - propor_vinculo_tabela vincula uma tabela de medidas a um produto que já existe. Use-a depois da aprovação quando a tabela não foi informada no próprio propor_produto.
 - Envie antes todos os arquivos com preparar_envios e inclua os uploadIds no propor_produto (os envios expiram em 7 dias). Quando listar_propostas mostrar applied, siga com as propostas que dependem do produto.
+
+## Produto existente
+- Para mais de um tipo de mudança, faça um único propor_edicao_completa: dados do pai (alteracoes), combinações novas (variacoes e detalhesVariacoes), variações atuais (edicoesVariacoes e ordemVariacoes), fotos, videos e anexos.
+- As partes são aplicadas nesta ordem: pai, variações, mídia. As combinações novas herdam o peso e as dimensões já alterados, e uma foto pode citar uma opção incluída na mesma proposta.
+- Para uma única mudança simples, as ferramentas específicas continuam valendo: propor_alteracao_produto, propor_variacoes, propor_alteracao_variacoes, organizar_fotos e organizar_midia.
+- Aumentos de preço, composição de kit, tabela de medidas e anúncios têm propostas próprias.
 
 ## Família de produtos
 - Todo produto vendável tem um pai. As variações são produtos filhos com paiId apontando para o pai.
