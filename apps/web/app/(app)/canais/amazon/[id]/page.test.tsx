@@ -30,9 +30,6 @@ vi.mock('@delfrance/ui', async (importActual) => ({
   ...(await importActual<typeof import('@delfrance/ui')>()),
   ObjectView: secao('form'),
 }));
-vi.mock('../../_components/RecalcularPrecosCanalAction', () => ({
-  RecalcularPrecosCanalAction: () => null,
-}));
 vi.mock('../_components/ContaAmazonPanel', () => ({ ContaAmazonPanel: secao('conexao') }));
 vi.mock('../_components/AtualizacaoPrecosAmazon', () => ({
   AtualizacaoPrecosAmazon: secao('precos'),

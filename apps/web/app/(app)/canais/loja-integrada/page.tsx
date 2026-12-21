@@ -17,6 +17,10 @@ import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { type ContaRef, contaRefFromRow } from '@/lib/marketplace/contaJobs/types';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import type { AlvoResultadoImportacaoLi } from './_components/CartaoImportacaoLi';
 import { DialogoImportacaoLi } from './_components/DialogoImportacaoLi';
 import { ImportacoesLiPanel } from './_components/ImportacoesLiPanel';
@@ -51,6 +55,7 @@ export default function CanalLojaIntegradaPage() {
   const { allowed: canImportOrders } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarProdutosLiAction();
   const pedidoManual = useImportarPedidoManualLiAction();
+  const recalcular = useRecalcularPrecosAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
   // The ended job whose result is open, or `null`. Set from a card's "Ver resultado".
   const [resultado, setResultado] = useState<AlvoResultadoImportacaoLi | null>(null);
@@ -172,6 +177,7 @@ export default function CanalLojaIntegradaPage() {
         actions={[
           ...(canWrite ? [importacao.action] : []),
           ...(canImportOrders ? [pedidoManual.action] : []),
+          ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
             ? [
                 {
@@ -204,6 +210,7 @@ export default function CanalLojaIntegradaPage() {
       {/* Portalled — its position in the tree is irrelevant, but it must stay
           mounted unconditionally: the action opens it. */}
       <DialogoImportacaoLi state={importacao.state} />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {canImportOrders && pedidoManual.dialogo}
       {/* Same: opened from a card in the rail. "Importar selecionados" starts
           through the action's own state, so only a writer gets it. */}

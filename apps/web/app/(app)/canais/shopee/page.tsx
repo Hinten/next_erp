@@ -17,6 +17,10 @@ import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { type ContaRef, contaRefFromRow } from '@/lib/marketplace/contaJobs/types';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import { AtualizarPrecosShopeeDialog } from './_components/AtualizarPrecosShopeeDialog';
 import { ImportarPedidoShopeeDialog } from './_components/ImportarPedidoShopeeDialog';
 import { ImportarTodosShopeeDialog } from './_components/ImportarTodosShopeeDialog';
@@ -50,6 +54,7 @@ export default function CanalShopeePage() {
   const { allowed: canImportarPedido } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarTodosShopeeAction();
   const precos = useAtualizarPrecosShopeeAction();
+  const recalcular = useRecalcularPrecosAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
   const [contaParaImportarPedido, setContaParaImportarPedido] = useState<ContaRef | null>(null);
 
@@ -165,6 +170,7 @@ export default function CanalShopeePage() {
                 } satisfies ActionConfig<Integracao>,
               ]
             : []),
+          ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
             ? [
                 {
@@ -198,6 +204,7 @@ export default function CanalShopeePage() {
           stay mounted unconditionally: the actions open them. */}
       <ImportarTodosShopeeDialog state={importacao.state} />
       <AtualizarPrecosShopeeDialog state={precos.state} />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {canImportarPedido && contaParaImportarPedido !== null && (
         <ImportarPedidoShopeeDialog
           conta={contaParaImportarPedido}

@@ -29,6 +29,12 @@ vi.mock('@delfrance/ui', () => ({
     return null;
   },
 }));
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', () => ({
   usePermission: (perm: bigint) => ({
     allowed: perm === (PERM.integracao.read | PERM.pedido.write) ? h.podeImportar : h.podeLer,

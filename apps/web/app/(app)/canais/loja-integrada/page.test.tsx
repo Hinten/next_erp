@@ -32,12 +32,20 @@ import type { AlvoResultadoImportacaoLi } from './_components/CartaoImportacaoLi
  */
 const h = vi.hoisted(() => ({
   podeImportarPedidos: false,
+  // `produto.write` gates the shared "Recalcular preços" action.
+  podeRecalcularPrecos: false,
   permissoes: { read: true, write: true, delete: true },
   tableViewProps: null as null | Record<string, unknown>,
   client: null as LojaIntegradaClient | null,
 }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', async () => {
   const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } = await import('@delfrance/auth');
   return {
@@ -45,11 +53,13 @@ vi.mock('@/lib/auth', async () => {
       allowed:
         bit === PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE
           ? h.podeImportarPedidos
-          : bit === PERM.integracao.read
-            ? h.permissoes.read
-            : bit === PERM.integracao.write
-              ? h.permissoes.write
-              : h.permissoes.delete,
+          : bit === PERM.produto.write
+            ? h.podeRecalcularPrecos
+            : bit === PERM.integracao.read
+              ? h.permissoes.read
+              : bit === PERM.integracao.write
+                ? h.permissoes.write
+                : h.permissoes.delete,
       loading: false,
     }),
   };
@@ -116,6 +126,7 @@ function renderPage(superUser = false) {
 
 beforeEach(() => {
   h.podeImportarPedidos = false;
+  h.podeRecalcularPrecos = false;
   h.permissoes = { read: true, write: true, delete: true };
   h.tableViewProps = null;
   h.client = null;
@@ -295,6 +306,12 @@ describe('/canais/loja-integrada', () => {
     expect(await screen.findByText('SKU-FALSO-101')).not.toBeNull();
     expect(screen.queryByRole('button', { name: /^Importar selecionados/ })).toBeNull();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+  });
+
+  it('offers "Recalcular preços" to whoever may write produtos', () => {
+    h.podeRecalcularPrecos = true;
+    h.permissoes = { read: true, write: false, delete: false };
+    expect(renderPage().actionIds).toEqual(['recalcular-precos']);
   });
 
   it('the delete stays gated on its own bit', () => {

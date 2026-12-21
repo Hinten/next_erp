@@ -17,6 +17,10 @@ import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { contaRefFromRow, type ContaRef } from '@/lib/marketplace/contaJobs/types';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import { AmazonCallbackToast } from './_components/AmazonCallbackToast';
 import { ImportarPedidoAmazonDialog } from './_components/ImportarPedidoAmazonDialog';
 
@@ -38,6 +42,7 @@ export default function CanalAmazonPage() {
   const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { allowed: podeImportar } = usePermission(PERM.integracao.read | PERM.pedido.write);
   const [contaParaImportar, setContaParaImportar] = useState<ContaRef | null>(null);
+  const recalcular = useRecalcularPrecosAction();
 
   const importarPedido: ActionConfig<Integracao> = {
     id: 'amazon-importar-pedido-manual',
@@ -125,6 +130,7 @@ export default function CanalAmazonPage() {
         selectable
         actions={[
           ...(podeImportar ? [importarPedido] : []),
+          ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
             ? [
                 {
@@ -153,6 +159,7 @@ export default function CanalAmazonPage() {
             : []),
         ]}
       />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {podeImportar && contaParaImportar !== null && (
         <ImportarPedidoAmazonDialog
           conta={contaParaImportar}
