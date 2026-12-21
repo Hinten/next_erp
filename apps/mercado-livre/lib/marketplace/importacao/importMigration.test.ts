@@ -456,6 +456,19 @@ describe('startUptinMigration', () => {
     expect(store.docs.get(parent)?.estado).toBe('am');
   });
 
+  it('accepts the wider target the migrar-anuncio route passes and stores only the receipt fields', async () => {
+    // Production 2026-12-21: the route's target also carries integracaoId +
+    // itemId, and spreading it into the receipt failed the write parse (500).
+    const { deps, store, arm, api } = fixture();
+    const routeTarget = { integracaoId: 'conta', ...target, itemId };
+    expect(await startUptinMigration(deps, itemId, routeTarget, arm)).toBe('iniciada');
+    expect(api.startUptin).toHaveBeenCalledExactlyOnceWith(itemId);
+    const receipt = [...store.docs.values()].find((d) => typeof d.attempt === 'string');
+    expect(receipt).toMatchObject({ produtoId: 'base', linkDocId: 'old', completed: false });
+    expect(receipt).not.toHaveProperty('integracaoId');
+    expect(receipt).not.toHaveProperty('itemId');
+  });
+
   it('reports eligibility causes and never claims a missing ERP variation', async () => {
     const { deps, store, arm, api } = fixture();
     api.validateUptin.mockResolvedValueOnce({

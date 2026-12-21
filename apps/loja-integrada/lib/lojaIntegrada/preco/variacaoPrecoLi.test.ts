@@ -99,20 +99,40 @@ describe('the store base, through the shared fold', () => {
     }
   });
 
-  it('⚠️ NEAR-MISS: a store price that is empty or 0 is NO base — refused, never read as equal', () => {
+  it('a store that shows NO price (empty or 0) bounds nothing: the first price passes', () => {
+    // The owner, 2026-12-21: going from no price to a price is a rise the operator asked for.
     for (const cheio of [null, 0, '0.00', '0.0000']) {
-      expect(guarda(alvo(5555), atual(cheio)), String(cheio)).toEqual({
-        tipo: 'suspeita',
-        folhas: ['cheio', 'efetivo'],
-        pct: null,
-      });
+      for (const promocional of [null, 0, '0.0000']) {
+        expect(guarda(alvo(5555), atual(cheio, promocional), 1), String(cheio)).toEqual({
+          tipo: 'dentro',
+        });
+        // A new promotion with it: what the buyer pays had no price either.
+        expect(guarda(alvo(5555, 4444), atual(cheio, promocional), 1)).toEqual({ tipo: 'dentro' });
+      }
     }
-    // Even under the widest bound: no value turns the guard off.
-    expect(guarda(alvo(5555), atual(null), 999)).toMatchObject({ tipo: 'suspeita', pct: null });
   });
 
-  it('an unreadable store price is no base either (the plan answers `atual-ilegivel` first)', () => {
+  it('⚠️ NEAR-MISS: a store price of 0.01 IS a price — the move from it is bounded', () => {
+    expect(guarda(alvo(5555), atual('0.01'))).toEqual({
+      tipo: 'suspeita',
+      folhas: ['cheio', 'efetivo'],
+      pct: 555_400,
+    });
+  });
+
+  it('⚠️ NEAR-MISS: a store with no full price but a PROMOTION still bounds what the buyer pays', () => {
+    // The buyer pays 30.00 now; a send making it 55.55 is +85 %.
+    expect(guarda(alvo(5555), atual(null, 30))).toEqual({
+      tipo: 'suspeita',
+      folhas: ['efetivo'],
+      pct: 85,
+    });
+    expect(guarda(alvo(3900), atual(null, 30))).toEqual({ tipo: 'dentro' });
+  });
+
+  it('an unreadable store price is no base: refused (the plan answers `atual-ilegivel` first)', () => {
     expect(guarda(alvo(5555), atual('abc'))).toMatchObject({ tipo: 'suspeita', pct: null });
+    expect(guarda(alvo(5555), atual(100, 'abc'))).toMatchObject({ tipo: 'suspeita', pct: null });
   });
 
   it('a zero TARGET is refused against any base (the plan holds it earlier, `sem-preco`)', () => {

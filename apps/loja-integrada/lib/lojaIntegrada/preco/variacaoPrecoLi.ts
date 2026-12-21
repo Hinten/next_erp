@@ -13,9 +13,13 @@
  *    promotion, and a promotion cleared (the buyer price rises), are judged too.
  *
  * A leaf is suspicious when `|novo − atual| × 100 > atual × limite`: exactly the bound passes.
- * A store leaf with no positive price (empty, 0, or unreadable) gives the guard nothing to compare
- * with, so the leaf is suspicious too (`pct: null`) — fail CLOSED. An unreadable store price never
- * reaches here in practice: the plan answers `atual-ilegivel` first.
+ *
+ * A store leaf with NO price (empty, or 0) gives nothing to compare with, and the leaf PASSES: a
+ * product the store shows without a price takes its first one (decided by the owner, 2026-12-21:
+ * going from no price to a price is a rise, and a send from a click is what the operator asked
+ * for). An UNREADABLE store leaf, or a target with no positive price, is suspicious (`pct: null`)
+ * — fail closed. Neither reaches here in practice: the plan answers `atual-ilegivel` first, and a
+ * target with no price is held as `sem-preco` before any store call.
  *
  * Every value is integer centavos read through the shared fold (`valorPrecoLi`,
  * `efetivoPrecoLi`, `@delfrance/schemas`); the comparison is exact integer arithmetic (BigInt,
@@ -44,7 +48,7 @@ export type VariacaoPrecoLi =
       readonly folhas: readonly FolhaVariacaoPrecoLi[];
       /**
        * The largest move among those leaves, in whole percent cut toward zero; `null` when a
-       * leaf had no store price to compare with.
+       * leaf could not be compared at all (an unreadable store value, a target with no price).
        */
       readonly pct: number | null;
     };
@@ -54,13 +58,29 @@ function positivo(v: ValorPrecoLi): number | null {
   return typeof v !== 'string' && v.centavos > 0 ? v.centavos : null;
 }
 
-/** One leaf: `null` = within the bound; else the move in whole percent, `null` with no base. */
+/** What the store holds for one leaf, as the guard compares it. */
+type BaseDaLoja = number | 'sem-preco' | 'ilegivel';
+
+/**
+ * A store leaf: its positive centavos; `'sem-preco'` for empty or 0 (nothing to bound, the leaf
+ * passes); `'ilegivel'` for a value that cannot be read (fail closed).
+ */
+function baseDaLoja(v: ValorPrecoLi): BaseDaLoja {
+  if (v === 'ilegivel') return 'ilegivel';
+  return positivo(v) ?? 'sem-preco';
+}
+
+/**
+ * One leaf: `null` = within the bound, or no store price to bound it; else the move in whole
+ * percent, `null` when the leaf cannot be compared at all.
+ */
 function moverDemais(
   novo: number | null,
-  atual: number | null,
+  atual: BaseDaLoja,
   limitePct: number,
 ): { readonly pct: number | null } | null {
-  if (novo === null || atual === null) return { pct: null };
+  if (novo === null || atual === 'ilegivel') return { pct: null };
+  if (atual === 'sem-preco') return null;
   const distancia = BigInt(Math.abs(novo - atual)) * 100n;
   if (distancia <= BigInt(atual) * BigInt(limitePct)) return null;
   return { pct: Number(distancia / BigInt(atual)) };
@@ -83,13 +103,13 @@ export function variacaoPrecoLi(a: {
       alvo.promo === 'limpar' ? null : valorDosCentavosSnapshotLi(alvo.promo.centavos),
     ),
   );
-  const pares: readonly [FolhaVariacaoPrecoLi, number | null, number | null][] = [
+  const pares: readonly [FolhaVariacaoPrecoLi, number | null, BaseDaLoja][] = [
     [
       'cheio',
       alvo.cheioCentavos > 0 ? alvo.cheioCentavos : null,
-      positivo(valorPrecoLi(atual.cheio)),
+      baseDaLoja(valorPrecoLi(atual.cheio)),
     ],
-    ['efetivo', novoEfetivo, positivo(efetivoPrecoLi(atual.cheio, atual.promocional))],
+    ['efetivo', novoEfetivo, baseDaLoja(efetivoPrecoLi(atual.cheio, atual.promocional))],
   ];
 
   const folhas: FolhaVariacaoPrecoLi[] = [];

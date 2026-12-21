@@ -138,6 +138,17 @@ const LOOKUPS: Array<{ file: string; needle: string; index: RequiredIndex }> = [
       field: 'itemId',
     },
   },
+  // A Shopee listing id (a NUMBER) and an Amazon ASIN — collection groups.
+  {
+    file: 'lib/produtos/buscaProduto.ts',
+    needle: "where: { field: 'item_id', op: '==', value: item.numeroItem }",
+    index: { collectionGroup: 'prodshopee', queryScope: 'COLLECTION_GROUP', field: 'item_id' },
+  },
+  {
+    file: 'lib/produtos/buscaProduto.ts',
+    needle: "where: { field: 'asin', op: '==', value: asin }",
+    index: { collectionGroup: 'prodAmazon', queryScope: 'COLLECTION_GROUP', field: 'asin' },
+  },
 ];
 
 const describeIndex = (i: RequiredIndex) =>
