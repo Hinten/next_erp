@@ -11,6 +11,7 @@ import { warmRoutes } from './helpers/warmup';
 test.describe.serial('Pedidos e2e — Incidentes', () => {
   const prefix = e2ePrefix('pedinc');
   const pedidoId = `${prefix}-001`;
+  const conta = prefix + '-me';
   let fixtures: Awaited<ReturnType<typeof seedPedidoFixtures>>;
 
   test.beforeAll(async ({ browser }) => {
@@ -48,6 +49,16 @@ test.describe.serial('Pedidos e2e — Incidentes', () => {
         timestamp: Date.now() * 1000,
       });
 
+    await db()
+      .collection('int_frete')
+      .doc(conta)
+      .set({
+        nome: conta,
+        tipo: 'melhorEnvios',
+        ativo: true,
+        filialIntegracaoFreteOuterRef: 'documents/filiais/' + prefix,
+        dataCadastro: Date.now(),
+      });
     await warmRoutes(browser, ['/pedidos']);
   });
 
@@ -61,6 +72,7 @@ test.describe.serial('Pedidos e2e — Incidentes', () => {
   test.afterAll(async () => {
     const inc = await db().collection('pedidos').doc(pedidoId).collection('incidentes').get();
     await Promise.all(inc.docs.map((d) => d.ref.delete()));
+    await db().collection('int_frete').doc(conta).delete();
     await cleanupPedidoFixtures(prefix);
   });
 
@@ -149,4 +161,117 @@ test.describe.serial('Pedidos e2e — Incidentes', () => {
       )
       .toEqual({ tipo: 3, valor: 15 });
   });
+
+  for (const op of ['codigo', 'devolucao', 'reenvio'] as const) {
+    test(
+      'quotes a partial incident shipment and restores it after reload — ' + op,
+      async ({ page }) => {
+        const pedido = db().collection('pedidos').doc(pedidoId);
+        const inc = pedido.collection('incidentes').doc('frete');
+        const original = (await pedido.get()).get('freteInicial');
+        const codigo = op === 'codigo';
+        const reverso = op !== 'reenvio';
+        const titulo = codigo
+          ? 'Código de devolução'
+          : reverso
+            ? 'Etiqueta de devolução'
+            : 'Nova etiqueta de envio';
+        let compras = 0;
+        await inc.set({
+          tipo: reverso ? 'returns' : 't',
+          timestamp: Date.now() * 1000,
+          resolucao: { tipo: reverso ? 2 : 1 },
+        });
+        // Stub the complete ME boundary, including the backend's Firestore echo.
+        // No real carrier endpoint or wallet is used in this suite.
+        await page.route('**/api/freight/melhor-envio/**', async (route) => {
+          const url = new URL(route.request().url());
+          if (url.pathname.endsWith('/conta'))
+            return route.fulfill({
+              json: { connected: true, me: null, balance: { balance: 100 } },
+            });
+          if (url.pathname.endsWith('/agencias')) return route.fulfill({ json: { agencies: [] } });
+          if (!url.pathname.endsWith('/incidente')) return route.abort();
+          const body = route.request().postDataJSON();
+          const cliente = {
+            nome: 'Cliente',
+            endereco: 'Rua A, 1',
+            cidade: 'Porto Alegre',
+            uf: 'RS',
+            cep: '90123456',
+          };
+          const loja = { ...cliente, nome: 'Loja', endereco: 'Rua B, 2' };
+          if (body.acao === 'preparar')
+            return route.fulfill({
+              json: {
+                tipo: 'preparo',
+                resumo: {
+                  versao: 'v1',
+                  remetente: reverso ? cliente : loja,
+                  destinatario: reverso ? loja : cliente,
+                  email: 'a@example.org',
+                  telefone: '51999998888',
+                  itens: [{ nome: 'Camisa', quantidade: 2, unitario: 25 }],
+                  volumes: [{ height: 10, length: 20, width: 15, weight: 1 }],
+                },
+              },
+            });
+          if (body.acao === 'cotar')
+            return route.fulfill({
+              json: { tipo: 'cotacao', opcoes: [{ id: 1, name: 'PAC', price: 20 }] },
+            });
+          expect(body).toMatchObject({
+            acao: 'comprar',
+            operacao: op,
+            confirmacao: op,
+            pedidoId,
+            incidenteId: 'frete',
+            dados: { itens: [{ linha: 0, quantidade: 1 }] },
+          });
+          compras++;
+          await inc.update({
+            'resolucao.frete': {
+              ehReverso: reverso,
+              estado: 'aguardandoPostagem',
+              operacaoIncidente: op,
+              printLabelId: 'teste-me',
+              codigoDevolucao: codigo ? 'RET-123' : null,
+              codRastreio: 'RET-123',
+            },
+          });
+          return route.fulfill({
+            json: {
+              tipo: 'situacao',
+              id: 'teste-me',
+              gerado: true,
+              codigo: codigo ? 'RET-123' : null,
+            },
+          });
+        });
+        await page.goto('/pedidos/' + pedidoId + '/editar');
+        await page.getByRole('tab', { name: /Incidentes/ }).click();
+        if (reverso)
+          await expect(page.getByRole('button', { name: 'Nova etiqueta de envio' })).toHaveCount(0);
+        await page.getByRole('button', { name: titulo, exact: true }).click();
+        await page.getByRole('combobox', { name: 'Integração de frete', exact: true }).click();
+        await page.getByRole('option', { name: new RegExp(conta) }).click();
+        await page.getByLabel('Quantidade de Camisa').fill('1');
+        if (!reverso) await page.getByLabel(/Confirmo que este envio/).check();
+        await page.getByRole('button', { name: 'Cotar frete' }).click();
+        await page.getByRole('combobox', { name: 'Transportadora e serviço' }).click();
+        await page.getByRole('option', { name: /PAC/ }).click();
+        const comprar = page.getByRole('button', { name: /Comprar .*R\$/ });
+        await expect(comprar).toBeDisabled();
+        await page.getByLabel(reverso ? /Confirmo que o cliente/ : /Confirmo que a loja/).check();
+        await comprar.click();
+        await expect(page.getByText(/RET-123/)).toBeVisible();
+        await page.reload();
+        await page.getByRole('tab', { name: /Incidentes/ }).click();
+        await expect(page.getByText(/RET-123/)).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Excluir', exact: true })).toBeDisabled();
+        expect(compras).toBe(1);
+        expect((await pedido.get()).get('freteInicial')).toEqual(original);
+      },
+    );
+  }
 });

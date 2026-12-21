@@ -8,7 +8,8 @@ import {
   ESTADO_PEDIDO_LABELS,
   type EstadoPedido,
   type Pedido,
-  buscaNumeroPedido,
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
   pedidoMeta,
   pedidoSchema,
 } from '@delfrance/schemas';
@@ -38,12 +39,15 @@ import { EtiquetaAcaoHost } from './EtiquetaAcaoHost';
 import { IntegracaoColumnFilter } from './IntegracaoColumnFilter';
 import { formatIntegracaoFilterValue, type IntegracaoLookup } from './integracaoLookup';
 import { NfColumnFilter } from './NfColumnFilter';
+import { useVendedorPreset } from './VendedorFiltro';
+import { buscaReferenciaDevolucao } from './ReferenciaDevolucaoFilter';
 import { PedidoRowReadsContext, usePedidoRowReadPrefetch } from './rowReadPrefetch';
 import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
 import { PrintComumDialog } from './print/PrintComumDialog';
 import { usePrintComumAction } from './print/usePrintComumAction';
 import { useConfirmarEntregaAction } from './useConfirmarEntregaAction';
 import { useDownloadAnexosAction } from './useDownloadAnexosAction';
+import { useDesvincularNfeAction } from './useDesvincularNfeAction';
 import { useDuplicarPedidoAction } from './useDuplicarPedidoAction';
 import { DIRECAO, type Direcao } from './direcao';
 import { DirecaoBadge } from './DirecaoBadge';
@@ -275,6 +279,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
   const { action: downloadAnexosAction } = useDownloadAnexosAction();
   const { action: duplicarAction } = useDuplicarPedidoAction(direcao);
   const { action: confirmarEntregaAction } = useConfirmarEntregaAction();
+  const { action: desvincularNfeAction, element: desvincularNfeDialog } = useDesvincularNfeAction();
   // One batched read per collection for the whole page, instead of one `getDoc`
   // per row from `ClienteCell` and `FreteCell` (#1216). The provider only ever
   // makes those cells' reads cheaper — see `rowReadPrefetch` for why it can
@@ -297,9 +302,10 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
       }),
     [integracaoRows, integracaoById, integracaoStatus],
   );
+  const vendedor = useVendedorPreset();
   const presetFilters = useMemo(
-    () => [despachoInicioPreset((id) => integracaoById.get(id)?.nome ?? id)],
-    [integracaoById],
+    () => [despachoInicioPreset((id) => integracaoById.get(id)?.nome ?? id), vendedor],
+    [integracaoById, vendedor],
   );
   return (
     <PedidoRowReadsContext.Provider value={rowReads.status}>
@@ -338,6 +344,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             db={getFirebaseFirestore()}
             meta={pedidoMeta}
             queryParams={{ ehSaida: cfg.ehSaida }}
+            search={direcao === 'entrada' ? buscaReferenciaDevolucao : undefined}
             presetFilters={presetFilters}
             virtualColumns={virtualColumns}
             fields={{
@@ -347,14 +354,15 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
                   // prefix range on `pedidos(ehSaida, numero DESC)`. "Contém"
                   // reads the whole ehSaida slice (~163k pedidos, ~16 s), so
                   // it is offered only as an explicit, labelled choice.
-                  smart: buscaNumeroPedido,
+                  smart: buscaInteligentePedido,
+                  smartFallbacks: alternativasBuscaPedido,
                   containsLabel: 'Contém (lento: lê todos os pedidos)',
                   isValid: (value) => value.trim().length > 0,
                   // ⚠️ Keep this short: the popover opens under the column header,
                   // and a taller one pushed "Aplicar" under the fixed AppShell
                   // header, failing every /pedidos e2e that filters Número.
                   description:
-                    'Número exato do ERP (VEN-000042 ou VEN-42), Loja Integrada, Mercado Livre, Shopee, Amazon e TikTok; nos demais casos, busca pelo início do número. Para um trecho do meio, use Contém (lento).',
+                    'Número do pedido (VEN-42 ou início do número), ID de envio do Mercado Livre ou código de rastreio. Para envio e rastreio, digite o código completo.',
                 },
               },
               estado: {
@@ -384,11 +392,11 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               </Button>
             )}
             selectable
-            // 8 actions on saída (emit + print + print/emit + download anexos + duplicar +
-            // confirmar entrega + nova troca + devolução integral). Default ActionBar
-            // threshold is 3 → overflow menu, which hid labeled buttons and
-            // broke every pedidos bulk-action e2e.
-            overflowThreshold={8}
+            // 9 actions on saída (emit + print + print/emit + download anexos + duplicar +
+            // confirmar entrega + desvincular NF-e + nova troca + devolução integral).
+            // Default ActionBar threshold is 3 → overflow menu, which hid labeled
+            // buttons and broke every pedidos bulk-action e2e.
+            overflowThreshold={9}
             actions={[
               emitNFeAction,
               printAction,
@@ -396,9 +404,12 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               downloadAnexosAction,
               duplicarAction,
               confirmarEntregaAction,
+              // Present only with fiscal + pedido write (the route needs both).
+              ...(desvincularNfeAction ? [desvincularNfeAction] : []),
               ...extraActions,
             ]}
           />
+          {desvincularNfeDialog}
           <EmitirLoteDialog
             opened={loteModal.opened}
             pedidoIds={loteModal.pedidoIds}

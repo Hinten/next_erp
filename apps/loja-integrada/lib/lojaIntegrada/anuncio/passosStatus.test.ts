@@ -83,7 +83,7 @@ async function pausarTudo(rig: RigStatusLi): Promise<RodadaStatusLi[]> {
 const desfechos = (rodadas: readonly RodadaStatusLi[]) => rodadas.map(desfechoStatusLi);
 const codigosDasNotas = (rig: RigStatusLi) => rig.lido().avisos.map((a) => a.codigo);
 const avisoAberto = (rig: RigStatusLi) => {
-  const aviso = rig.db.ler(rig.caminhos.aviso);
+  const aviso = rig.db.ler(rig.caminhos.avisoStatus);
   return aviso !== undefined && (aviso.resolvidoEm ?? null) === null;
 };
 
@@ -303,7 +303,7 @@ describe('Pausar — failures', () => {
       expect(rig.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toMatchObject({
         status: 401,
       });
-      expect(rig.db.ler(rig.caminhos.aviso)).toMatchObject({
+      expect(rig.db.ler(rig.caminhos.avisoStatus)).toMatchObject({
         motivo: CODIGO_ANUNCIO_LI.credencial,
       });
       const reconexao = rig.db.ler(caminhoAviso(chaveReconexao(CONTA)));
@@ -447,7 +447,7 @@ describe('Pausar — failures', () => {
     expect(perdido.lido().codigo).toBe(CODIGO_ANUNCIO_LI.dadoPerdido);
     await pausarTudo(perdido);
     expect(perdido.lido()).toMatchObject({ estado: E.concluido, pausado: true });
-    expect(perdido.db.ler(perdido.caminhos.aviso)).toMatchObject({
+    expect(perdido.db.ler(perdido.caminhos.avisoStatus)).toMatchObject({
       motivo: CODIGO_ANUNCIO_LI.dadoPerdido,
     });
     expect(avisoAberto(perdido)).toBe(true);
@@ -485,7 +485,7 @@ describe('Pausar — the brake', () => {
       codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
     });
     expect(rig.lido().emEscrita).toEqual({});
-    expect(rig.db.ler(rig.caminhos.aviso)).toMatchObject({
+    expect(rig.db.ler(rig.caminhos.avisoStatus)).toMatchObject({
       motivo: CODIGO_ANUNCIO_LI.dadoPerdido,
       severidade: SEVERIDADE_AVISO.critico,
     });

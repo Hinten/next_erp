@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -89,7 +90,7 @@ test.describe.serial('Endereços e2e — cliente sub-table + address search', ()
 
   test('finds the cliente by address from the /clientes list', async ({ page }) => {
     await page.goto('/clientes');
-    await page.getByLabel('Buscar cliente por endereço', { exact: true }).fill(logradouro);
+    await page.getByLabel('Buscar cliente', { exact: true }).fill(logradouro);
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
 
     // The collection-group Pipelines search can lag the default expect budget.
@@ -102,16 +103,22 @@ test.describe.serial('Endereços e2e — cliente sub-table + address search', ()
 
   test('shows an empty state when no address matches', async ({ page }) => {
     await page.goto('/clientes');
-    await page
-      .getByLabel('Buscar cliente por endereço', { exact: true })
-      .fill(`${prefix}-inexistente`);
+    await page.getByLabel('Buscar cliente', { exact: true }).fill(`${prefix}-inexistente`);
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
     await expect(page.getByText('Nenhum cliente encontrado para este endereço.')).toBeVisible({
       timeout: 30_000,
     });
   });
 
-  test('deletes the endereço through the modal', async ({ page }) => {
+  test('a regular operator can edit a saved address without a delete button', async ({ page }) => {
+    await page.goto(`/clientes/${clienteId}`);
+    await page.getByRole('row', { name: new RegExp(logradouro) }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button', { name: 'Salvar alterações' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Excluir', exact: true })).toHaveCount(0);
+  });
+
+  superUserTest('deletes the endereço through the modal', async ({ page }) => {
     await page.goto(`/clientes/${clienteId}`);
     await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
     await page.getByRole('row', { name: new RegExp(logradouro) }).click();

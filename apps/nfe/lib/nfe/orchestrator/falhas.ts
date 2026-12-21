@@ -114,7 +114,7 @@ export const FALHAS_CONHECIDAS: ReadonlyArray<readonly [ClasseDeFalha, string]> 
   // SDK wraps only an HTTP error reply in `FirebaseFunctionsError`; a network
   // error, a timeout or a credential it could not mint a token for is a
   // `FirebaseAppError` — a SIBLING class, not a subclass
-  // (`apps/functions/src/produtos/kitRollupTasks.ts` contains the same two).
+  // (`apps/melhor-envio/lib/freight/meTasks.ts` contains the same two).
   // The service-account lookup it does NOT wrap — the metadata server, asked
   // on each instance's first enqueue under Application Default Credentials —
   // fails as gaxios' `GaxiosError`, which `tasks.ts` converts to

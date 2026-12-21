@@ -5,6 +5,7 @@ import { lerEstoqueTikTok } from './stock';
 const mocks = vi.hoisted(() => ({
   getDocsFromServer: vi.fn<(request: unknown) => Promise<unknown>>(),
   getDocsByIds: vi.fn(),
+  lookup: vi.fn(),
 }));
 
 vi.mock('firebase/firestore', () => ({
@@ -17,10 +18,14 @@ vi.mock('@delfrance/data', () => ({
   buildQuery: (base: unknown, filters: unknown[]) => ({ base, filters }),
   paginate: ({ after, pageSize }: { after?: unknown; pageSize: number }) => [{ after, pageSize }],
   whereOp: (field: string, op: string, values: string[]) => ({ field, op, values }),
+  // The converter's own soft parse; the fakes below are deliberately partial.
+  parseSoftRead: (_schema: unknown, raw: unknown) => raw,
 }));
 vi.mock('@/lib/data/produtoCollection', () => ({
-  produtoCollection: { ref: () => 'produtos' },
+  produtoCollection: { resolvePath: () => 'produtos' },
 }));
+// The SKU batches run as one-shot pipelines (`lookupByValue` has its own test).
+vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: mocks.lookup }));
 vi.mock('@/lib/data/estoqueProdutoCollection', () => ({
   estoqueProdutoCollection: { converter: {} },
 }));
@@ -68,6 +73,26 @@ function simularFirestore(produtos: Record<string, ProdutoFake>, estoques: Estoq
       return Promise.resolve(new Map(Object.entries(produtos).filter(([id]) => ids.includes(id))));
     },
   );
+  mocks.lookup.mockImplementation(
+    (
+      _db: unknown,
+      spec: {
+        source: { collection: { resolvePath: () => string } };
+        where: { field: string; op: string; value: string[] };
+      },
+    ) => {
+      // An `in` — so a pipeline, never a Listen, which on Enterprise walks all of
+      // `produtos` for every batch.
+      expect(spec.source.collection.resolvePath()).toBe('produtos');
+      expect(spec.where).toMatchObject({ field: 'sku', op: 'in' });
+      expect(spec.where.value.length).toBeLessThanOrEqual(30);
+      return Promise.resolve(
+        Object.entries(produtos)
+          .filter(([, produto]) => spec.where.value.includes(produto.sku))
+          .map(([id, produto]) => ({ id, ref: { path: 'produtos/' + id }, data: produto })),
+      );
+    },
+  );
   mocks.getDocsFromServer.mockImplementation((request) => {
     const { base, filters } = request as {
       base: string;
@@ -79,14 +104,6 @@ function simularFirestore(produtos: Record<string, ProdutoFake>, estoques: Estoq
     };
     const [consulta, , pagina] = filters;
     expect(consulta.op).toBe('in');
-    if (base === 'produtos') {
-      expect(consulta.field).toBe('sku');
-      expect(consulta.values.length).toBeLessThanOrEqual(30);
-      const docs = Object.entries(produtos)
-        .filter(([, produto]) => consulta.values.includes(produto.sku))
-        .map(([id, produto]) => ({ id, data: () => produto }));
-      return Promise.resolve({ docs, size: docs.length });
-    }
     expect(base).toBe('estoques');
     expect(consulta).toEqual({
       field: 'depositoOuterRef',
@@ -129,7 +146,9 @@ describe('lerEstoqueTikTok', () => {
     expect(result.get('001-A')).toMatchObject({ status: 'ok', quantidade: 8 });
     expect(result.get('1-A')).toEqual({ status: 'sku-nao-encontrado' });
     expect(result.get('SEM-SALDO')).toMatchObject({ status: 'ok', quantidade: 0 });
-    expect(mocks.getDocsFromServer).toHaveBeenCalledTimes(3);
+    // 32 SKUs: two batches of at most 30, then one warehouse page.
+    expect(mocks.lookup).toHaveBeenCalledTimes(2);
+    expect(mocks.getDocsFromServer).toHaveBeenCalledTimes(1);
   });
 
   it('resolves variants and sole-member legacy stock without summing duplicate warehouse documents', async () => {
@@ -205,14 +224,13 @@ describe('lerEstoqueTikTok', () => {
     simularFirestore({ p: { sku: 'P' } }, [...anteriores, estoque('p', 7, 1)]);
     const result = await lerEstoqueTikTok(db, DEPOSITO, ['P']);
     expect(result.get('P')).toMatchObject({ status: 'ok', quantidade: 6 });
-    expect(mocks.getDocsFromServer).toHaveBeenCalledTimes(3);
+    expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    expect(mocks.getDocsFromServer).toHaveBeenCalledTimes(2);
   });
 
   it('fails on a server stock read error without manufacturing zeros', async () => {
     simularFirestore({ p: { sku: 'P' } });
-    mocks.getDocsFromServer
-      .mockResolvedValueOnce({ docs: [{ id: 'p', data: () => ({ sku: 'P' }) }] })
-      .mockRejectedValueOnce(new Error('stock read failed'));
+    mocks.getDocsFromServer.mockRejectedValueOnce(new Error('stock read failed'));
     await expect(lerEstoqueTikTok(db, DEPOSITO, ['P'])).rejects.toThrow('stock read failed');
   });
 });

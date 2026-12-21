@@ -76,7 +76,7 @@ describe('default tracking-poll adapters', () => {
     expect(h.tracking).toHaveBeenCalledWith(['label-1']);
     expect(result.contagem).toEqual({
       'integracao-ausente-ou-invalida': 1,
-      'sem-status-mapeado': 1,
+      'nao-postada': 1,
     });
   });
 

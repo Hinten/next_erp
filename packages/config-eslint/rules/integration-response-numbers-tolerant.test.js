@@ -154,6 +154,10 @@ const UNION_LINE = /z\.union\(\[/;
  * @type {Record<string, Record<string, string>>}
  */
 const ALLOWED_STRICT = {
+  'packages/integrations/freight-br/src/melhor-envio/incidente.ts': {
+    'const numeroPedido = z.number();':
+      'REQUEST — quantities, dimensions, ids and prices entered by the operator must be JSON numbers.',
+  },
   'packages/integrations/freight-br/src/melhor-envio/types.ts': {
     // `dimensionsWeightSchema` — the volume we SEND on `shipment/calculate` and
     // on the cart insert, built by `normalizeVolume` from the pedido's own

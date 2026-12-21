@@ -1,6 +1,55 @@
 import { describe, expect, it } from 'vitest';
-import { buscaNumeroPedido } from './buscaNumero';
+import { alternativasBuscaPedido, buscaInteligentePedido, buscaNumeroPedido } from './buscaNumero';
 import { formatPedidoNumero } from './numeroErp';
+
+describe('buscaInteligentePedido', () => {
+  it('keeps the live number lookup and accelerates only full shipping identifiers', () => {
+    expect(buscaInteligentePedido('ven-42')).toEqual({ op: 'eq', value: 'VEN-000042' });
+    expect(alternativasBuscaPedido('VEN-000042')).toEqual([]);
+    expect(buscaInteligentePedido(' 41602594503 ')).toMatchObject({
+      op: 'eq',
+      predicate: {
+        and: [
+          { field: 'freteInicial.externalId', op: 'eq', value: '41602594503' },
+          { field: 'freteInicial.externalOptionIntegracao', op: 'eq', value: 'mercadoLivre' },
+        ],
+      },
+    });
+    expect(buscaInteligentePedido('ab123456789br')).toMatchObject({
+      op: 'eq',
+      predicate: { field: 'freteInicial.codRastreio', op: 'eq', value: 'AB123456789BR' },
+    });
+  });
+
+  it.each(['4160259450', 'AB123456789B', '00042', 'ven', 'Other-123'])(
+    'keeps %s exact on shipping branches only',
+    (value) => {
+      const result = buscaInteligentePedido(value);
+      expect(result).toMatchObject({
+        op: 'between',
+        predicate: {
+          or: [
+            {
+              and: [
+                { field: 'numero', op: 'gte', value: buscaNumeroPedido(value).value },
+                { field: 'numero', op: 'lte' },
+              ],
+            },
+            { and: [{ op: 'eq', value }, { value: 'mercadoLivre' }] },
+            { field: 'freteInicial.codRastreio', op: 'eq', value },
+          ],
+        },
+      });
+      expect(buscaInteligentePedido(result.value)).toEqual(result);
+      expect(alternativasBuscaPedido(value)).toEqual([]);
+    },
+  );
+  it.each(['41602594503', 'AB123456789BR'])('broadens %s once', (value) => {
+    expect(alternativasBuscaPedido(value)).toMatchObject([
+      { op: 'between', predicate: { or: expect.any(Array) } },
+    ]);
+  });
+});
 
 const prefixo = (value: string) => ({ op: 'between', value, valueTo: value + '\uf8ff' });
 

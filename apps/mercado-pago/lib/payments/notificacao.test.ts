@@ -11,13 +11,16 @@ import {
   type MpPayment,
 } from '@delfrance/integrations-mercado-pago';
 
+import { MercadoPagoConfigError } from './mercadoPago';
 import {
   MAX_TENTATIVAS,
+  MAX_TENTATIVAS_DEFERRED,
   TASK_MAX_ATTEMPTS,
   defaultProcessDeps,
   handleNotificationTask,
   isPaymentTopic,
   parseNotificationBody,
+  reprocessDeferredNotifications,
   reprocessNotifications,
   resolveMetodoByCollector,
   type LinkCloser,
@@ -122,6 +125,14 @@ class FakeDb {
           },
           delete: async () => {
             col.delete(docId);
+          },
+          // `store.redrive` is `mergeIfExists`, i.e. `update()`: an ABSENT doc
+          // must raise gRPC 5 like Firestore does, or a test would pass that
+          // upserts a ghost in production.
+          update: async (data: DocData) => {
+            const atual = col.get(docId);
+            if (!atual) throw Object.assign(new Error('no document to update'), { code: 5 });
+            col.set(docId, { ...atual, ...data });
           },
         };
       },
@@ -302,17 +313,23 @@ describe('resolveMetodoByCollector', () => {
     });
   });
 
-  it('parks a known collector with no matching account (may connect later)', async () => {
+  it('fails a known collector with no matching account as `sem-conta` (may connect later)', async () => {
     const db = new FakeDb();
     seedMetodo(db, 'metodo-X', 55, 2); // wrong tipo — filtered out
-    expect((await resolveMetodoByCollector(asDb(db), 55)).kind).toBe('failed');
+    expect(await resolveMetodoByCollector(asDb(db), 55)).toMatchObject({
+      kind: 'failed',
+      motivo: 'sem-conta',
+    });
   });
 
-  it('parks an ambiguous collector (two accounts share the denorm)', async () => {
+  it('fails an ambiguous collector (two accounts share the denorm) as `ambigua`', async () => {
     const db = new FakeDb();
     seedMetodo(db, 'metodo-A', 55);
     seedMetodo(db, 'metodo-B', 55);
-    expect((await resolveMetodoByCollector(asDb(db), 55)).kind).toBe('failed');
+    expect(await resolveMetodoByCollector(asDb(db), 55)).toMatchObject({
+      kind: 'failed',
+      motivo: 'ambigua',
+    });
   });
 
   it('v1 (null collector) falls back to the single connected MP account', async () => {
@@ -329,16 +346,22 @@ describe('resolveMetodoByCollector', () => {
   // v1 key against different FakeDbs, so as a single test it only passed because
   // `negativeTtlMs: 0` refuses to cache either failure — a latent false pass that
   // would have started lying the moment that setting changed.
-  it('v1 parks when ZERO MP accounts are connected', async () => {
+  it('v1 fails as `sem-conta` when ZERO MP accounts are connected', async () => {
     const empty = new FakeDb();
-    expect((await resolveMetodoByCollector(asDb(empty), null)).kind).toBe('failed');
+    expect(await resolveMetodoByCollector(asDb(empty), null)).toMatchObject({
+      kind: 'failed',
+      motivo: 'sem-conta',
+    });
   });
 
-  it('v1 parks when MULTIPLE MP accounts are connected', async () => {
+  it('v1 fails as `ambigua` when MULTIPLE MP accounts are connected', async () => {
     const many = new FakeDb();
     seedMetodo(many, 'metodo-A', 55);
     seedMetodo(many, 'metodo-B', 66);
-    expect((await resolveMetodoByCollector(asDb(many), null)).kind).toBe('failed');
+    expect(await resolveMetodoByCollector(asDb(many), null)).toMatchObject({
+      kind: 'failed',
+      motivo: 'ambigua',
+    });
   });
 });
 
@@ -579,13 +602,14 @@ describe('handleNotificationTask', () => {
     expect(db.docs(NOTIF).size).toBe(0);
   });
 
-  it('known collector with no matching account → failed park (was dropped), no refetch', async () => {
+  it('known collector with no connected account → DEFERRED (a connect may come tomorrow), no refetch', async () => {
     const db = new FakeDb();
     const deps = fakeDeps();
     const r = await handleNotificationTask(asDb(db), payloadOf({ collectorUserId: 999 }), 0, deps);
-    expect(r.outcome).toBe('failed');
+    expect(r).toMatchObject({ outcome: 'deferred', kind: 'deferred' });
     const doc = db.docs(NOTIF).get('N1')!;
-    expect(doc.status).toBe('failed');
+    expect(doc.status).toBe('deferred');
+    expect(doc.tentativas).toBe(0);
     expect(deps.fetchPayment).not.toHaveBeenCalled();
   });
 
@@ -625,6 +649,15 @@ describe('handleNotificationTask', () => {
     expect(deps.fetchPayment).not.toHaveBeenCalled();
   });
 
+  it('v1 IPN with NO connected account → deferred, no refetch', async () => {
+    const db = new FakeDb();
+    const deps = fakeDeps();
+    const r = await handleNotificationTask(asDb(db), payloadOf({ collectorUserId: null }), 0, deps);
+    expect(r.outcome).toBe('deferred');
+    expect(db.docs(NOTIF).get('N1')!.status).toBe('deferred');
+    expect(deps.fetchPayment).not.toHaveBeenCalled();
+  });
+
   it('refetched collector_id disagreeing with the resolved account → failed park, no reconcile', async () => {
     const db = new FakeDb();
     seedMetodo(db, 'metodo-A', 55);
@@ -637,7 +670,7 @@ describe('handleNotificationTask', () => {
     expect(deps.reconcile).not.toHaveBeenCalled();
   });
 
-  it('reauth-required refetch error → failed park immediately (dead OAuth grant)', async () => {
+  it('reauth-required refetch error → DEFERRED immediately (a human must reconnect)', async () => {
     const db = new FakeDb();
     seedMetodo(db, 'metodo-A', 55);
     const deps = fakeDeps({
@@ -646,8 +679,29 @@ describe('handleNotificationTask', () => {
       }),
     });
     const r = await handleNotificationTask(asDb(db), payloadOf(), 0, deps);
-    expect(r.outcome).toBe('failed');
-    expect(db.docs(NOTIF).get('N1')!.status).toBe('failed');
+    expect(r).toMatchObject({ outcome: 'deferred', kind: 'deferred', metodoId: 'metodo-A' });
+    const doc = db.docs(NOTIF).get('N1')!;
+    expect(doc.status).toBe('deferred');
+    expect(String(doc.erro)).toContain('reautenticação');
+  });
+
+  it('missing app credentials (MercadoPagoConfigError) → DEFERRED on the FIRST attempt, never thrown', async () => {
+    // 2026-12-16 in production: the functions bound no secrets, every refetch
+    // threw this, and as a transient throw it burned the queue retries and five
+    // hourly sweeps, then parked a real payment's notifications for good.
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    const deps = fakeDeps({
+      fetchPayment: vi.fn(async () => {
+        throw new MercadoPagoConfigError('MERCADO_PAGO_CLIENT_ID ausente');
+      }),
+    });
+    const r = await handleNotificationTask(asDb(db), payloadOf(), 0, deps);
+    expect(r).toMatchObject({ outcome: 'deferred', kind: 'deferred', metodoId: 'metodo-A' });
+    const doc = db.docs(NOTIF).get('N1')!;
+    expect(doc.status).toBe('deferred');
+    expect(doc.tentativas).toBe(0);
+    expect(deps.reconcile).not.toHaveBeenCalled();
   });
 
   it('HTTP 404 refetch error → failed park (payment id does not exist)', async () => {
@@ -1144,5 +1198,179 @@ describe('reprocessNotifications', () => {
     const n2 = db.docs(NOTIF).get('N2')!; // N2 bumped, not aborted
     expect(n2.status).toBe('failed');
     expect(n2.tentativas).toBe(1);
+  });
+
+  it('MIGRATES a `failed` row whose real blocker is a reconnect into the deferred lane, fresh clock', async () => {
+    // The receiver persists `failed` when its ENQUEUE fails, before anything ran
+    // `process` — so the hot sweep is the first to learn the blocker.
+    const db = new FakeDb();
+    seedFailed(db, 'N1', { processedAt: 1_000, paymentId: '111', tentativas: 2 });
+    const deps = fakeDeps({
+      fetchPayment: vi.fn(async () => {
+        throw new MercadoPagoReauthRequiredError('refresh_failed', 'grant revoked');
+      }),
+    });
+    seedMetodo(db, 'metodo-A', 55);
+
+    const res = await reprocessNotifications(asDb(db), { now: 10_000, olderThanMs: 100 }, deps);
+    expect(res.outcomes.deferred).toBe(1);
+    const n1 = db.docs(NOTIF).get('N1')!;
+    expect(n1.status).toBe('deferred');
+    expect(n1.tentativas).toBe(0);
+  });
+});
+
+/* ------------------------- the deferred lane (#808 class) ----------------- */
+
+const ONE_DAY = 24 * 60 * 60 * 1000;
+
+/** A persisted `deferred` notification doc (what the daily lane re-drives). */
+function seedDeferred(db: FakeDb, id: string, over: DocData = {}): void {
+  seedFailed(db, id, { status: 'deferred', erro: 'conta desconectada', ...over });
+}
+
+describe('reprocessDeferredNotifications', () => {
+  it('END TO END: deferred by the task, untouched by the hourly sweep, reconciled after the reconnect', async () => {
+    // The 2026-12-16 shape: a real payment arrives while the refetch cannot run.
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    let conectada = false;
+    const deps = fakeDeps({
+      fetchPayment: vi.fn(async () => {
+        if (!conectada) throw new MercadoPagoReauthRequiredError('no_token', 'sem credencial');
+        return paymentOf();
+      }),
+    });
+
+    const t0 = 1_700_000_000_000;
+    const relogio = vi.spyOn(Date, 'now').mockReturnValue(t0); // the store stamps processedAt
+    const r = await handleNotificationTask(asDb(db), payloadOf(), 0, deps);
+    relogio.mockRestore();
+    expect(r.outcome).toBe('deferred');
+    expect(db.docs(NOTIF).get('N1')!.status).toBe('deferred');
+
+    // The hourly lane runs all day and NEVER touches it — that is what parked
+    // these at ~6 h before.
+    for (let h = 1; h <= 2 * MAX_TENTATIVAS; h += 1) {
+      const hot = await reprocessNotifications(asDb(db), { now: t0 + h * 60 * 60 * 1000 }, deps);
+      expect(hot.processed).toBe(0);
+    }
+    expect(db.docs(NOTIF).get('N1')).toMatchObject({ status: 'deferred', tentativas: 0 });
+
+    // Next morning a human reconnects; the daily lane reconciles and deletes it.
+    conectada = true;
+    const daily = await reprocessDeferredNotifications(asDb(db), { now: t0 + ONE_DAY + 1 }, deps);
+    expect(daily.outcomes.reconciled).toBe(1);
+    expect(db.docs(NOTIF).has('N1')).toBe(false);
+    expect(deps.reconcile).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits a full DAY between re-drives — the window is the cadence', async () => {
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedDeferred(db, 'N1', { processedAt: 10_000_000 });
+    const deps = fakeDeps();
+
+    const cedo = await reprocessDeferredNotifications(
+      asDb(db),
+      { now: 10_000_000 + ONE_DAY - 1 },
+      deps,
+    );
+    expect(cedo.processed).toBe(0);
+    expect(deps.fetchPayment).not.toHaveBeenCalled();
+
+    const aTempo = await reprocessDeferredNotifications(
+      asDb(db),
+      { now: 10_000_000 + ONE_DAY + 1 },
+      deps,
+    );
+    expect(aTempo.outcomes.reconciled).toBe(1);
+  });
+
+  it('a still-blocked row stays deferred (tentativas++), and parks only at the DEFERRED cap', async () => {
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedDeferred(db, 'N1', { processedAt: 1_000, paymentId: '111', tentativas: 0 });
+    seedDeferred(db, 'N2', {
+      processedAt: 1_000,
+      paymentId: '222',
+      tentativas: MAX_TENTATIVAS_DEFERRED - 1,
+    });
+    const deps = fakeDeps({
+      fetchPayment: vi.fn(async () => {
+        throw new MercadoPagoConfigError('MERCADO_PAGO_CLIENT_ID ausente');
+      }),
+    });
+
+    const res = await reprocessDeferredNotifications(asDb(db), { now: 2 * ONE_DAY }, deps);
+    expect(res.outcomes).toEqual({ deferred: 1, parked: 1 });
+    expect(db.docs(NOTIF).get('N1')).toMatchObject({ status: 'deferred', tentativas: 1 });
+    expect(db.docs(NOTIF).get('N2')).toMatchObject({
+      status: 'parked',
+      tentativas: MAX_TENTATIVAS_DEFERRED,
+    });
+  });
+
+  it('the hot cap does NOT apply: a row past MAX_TENTATIVAS is still re-driven in the deferred lane', async () => {
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedDeferred(db, 'N1', { processedAt: 1_000, tentativas: MAX_TENTATIVAS });
+    const deps = fakeDeps({
+      fetchPayment: vi.fn(async () => {
+        throw new MercadoPagoReauthRequiredError('refresh_failed', 'grant revoked');
+      }),
+    });
+    await reprocessDeferredNotifications(asDb(db), { now: 2 * ONE_DAY }, deps);
+    expect(db.docs(NOTIF).get('N1')).toMatchObject({
+      status: 'deferred',
+      tentativas: MAX_TENTATIVAS + 1,
+    });
+  });
+
+  it('precondition cleared but the work FAILS → back to the hourly lane with a fresh budget', async () => {
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedDeferred(db, 'N1', { processedAt: 1_000, tentativas: 3 });
+    const deps = fakeDeps({
+      reconcile: vi.fn(async () => {
+        throw new PedidoReconcileNotFoundError('pedido-1');
+      }) as never,
+    });
+
+    const res = await reprocessDeferredNotifications(asDb(db), { now: 2 * ONE_DAY }, deps);
+    expect(res.outcomes.redriven).toBe(1);
+    expect(db.docs(NOTIF).get('N1')).toMatchObject({
+      status: 'failed',
+      tentativas: 0,
+      processedAt: 0,
+    });
+  });
+
+  it('precondition cleared but the re-drive THROWS (MP 5xx) → graduates to the hourly lane, not charged daily', async () => {
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedDeferred(db, 'N1', { processedAt: 1_000, tentativas: 3 });
+    const deps = fakeDeps({
+      fetchPayment: vi.fn(async () => {
+        throw new MercadoPagoHttpError('bad gateway', 502, null);
+      }),
+    });
+
+    const res = await reprocessDeferredNotifications(asDb(db), { now: 2 * ONE_DAY }, deps);
+    expect(res.outcomes.redriven).toBe(1);
+    expect(res.errors).toEqual([]);
+    expect(db.docs(NOTIF).get('N1')).toMatchObject({ status: 'failed', tentativas: 0 });
+  });
+
+  it('never re-drives a `failed` or `parked` row — the lanes share one collection, told apart by status', async () => {
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedFailed(db, 'N1', { processedAt: 1_000 });
+    seedFailed(db, 'N2', { processedAt: 1_000, status: 'parked' });
+    const deps = fakeDeps();
+
+    const res = await reprocessDeferredNotifications(asDb(db), { now: 2 * ONE_DAY }, deps);
+    expect(res.processed).toBe(0);
+    expect(deps.fetchPayment).not.toHaveBeenCalled();
   });
 });

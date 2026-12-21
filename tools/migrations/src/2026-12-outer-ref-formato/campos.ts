@@ -172,6 +172,11 @@ export const ALVOS: readonly Alvo[] = [
       ref('enderecoFiscalOuterRef'),
       ref('listaDePrecosOuterRef'),
       ...refsDeFrete('freteInicial'),
+      // "Desvincular NF-e" links — written only by apps/nfe's move, canonical
+      // by construction; read like every other ref leaf of a walked collection.
+      ref('nfeDesvinculadaDe'),
+      ref('nfesDesvinculadas[].pedidoOuterRef'),
+      ref('nfesDesvinculadas[].usuarioOuterRef'),
     ],
   },
   {

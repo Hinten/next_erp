@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
-import { useConfirmDialog, type UseConfirmDialogResult } from './ConfirmDialog';
+import {
+  useConfirmDialog,
+  useEscolhaDialog,
+  type UseConfirmDialogResult,
+  type UseEscolhaDialogResult,
+} from './ConfirmDialog';
 
 /**
  * The `/pedidos` awaitable confirm, and its `ciencia` option (master plan
@@ -98,5 +103,87 @@ describe('useConfirmDialog — the `ciencia` option', () => {
 
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(continuar().disabled).toBe(false);
+  });
+});
+
+type Escolha = 'desvincular' | 'cancelar' | 'nada';
+
+function montarEscolha() {
+  let api: UseEscolhaDialogResult<Escolha> | null = null;
+  function Host() {
+    const r = useEscolhaDialog<Escolha>();
+    api = r;
+    return <>{r.element}</>;
+  }
+  render(
+    <MantineTestProvider>
+      <Host />
+    </MantineTestProvider>,
+  );
+  return () => api!;
+}
+
+function perguntar(api: () => UseEscolhaDialogResult<Escolha>, titulo = 'E o pedido?') {
+  let resposta: Escolha | undefined;
+  act(() => {
+    void api()
+      .escolher({
+        title: titulo,
+        message: 'Escolha.',
+        opcoes: [
+          { value: 'desvincular', label: 'Desvincular para emitir nova NF-e' },
+          { value: 'cancelar', label: 'Cancelar o pedido também', variant: 'light' },
+          { value: 'nada', label: 'Nada por enquanto', variant: 'subtle' },
+        ],
+      })
+      .then((r) => {
+        resposta = r;
+      });
+  });
+  return () => resposta;
+}
+
+describe('useEscolhaDialog — a question with more than two answers', () => {
+  it.each([
+    ['Desvincular para emitir nova NF-e', 'desvincular'],
+    ['Cancelar o pedido também', 'cancelar'],
+    ['Nada por enquanto', 'nada'],
+  ] as const)('clicking "%s" resolves %s and closes the dialog', async (rotulo, valor) => {
+    const api = montarEscolha();
+    const resposta = perguntar(api);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: rotulo }));
+    });
+
+    expect(resposta()).toBe(valor);
+    expect(screen.queryByRole('button', { name: rotulo })).toBeNull();
+  });
+
+  it('offers the buttons in the given order', () => {
+    const api = montarEscolha();
+    perguntar(api);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Desvincular para emitir nova NF-e',
+      'Cancelar o pedido também',
+      'Nada por enquanto',
+    ]);
+  });
+
+  it('a question replaced before its answer resolves with ITS last option — never hangs', async () => {
+    const api = montarEscolha();
+    const primeira = perguntar(api, 'Primeira');
+    const segunda = perguntar(api, 'Segunda');
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(primeira()).toBe('nada');
+    expect(segunda()).toBeUndefined();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Desvincular para emitir nova NF-e' }));
+    });
+    expect(segunda()).toBe('desvincular');
   });
 });

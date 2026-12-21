@@ -157,8 +157,25 @@ function estadoFreteFromBaseStatus(status: string): EstadoFrete {
  * ignoring substatus even when present. This port uses ONE substatus-honoring
  * function everywhere (this one, called from `orderShipmentMapping.ts`).
  *
- * A `printed` label is still awaiting carrier handoff. Mapping it to
- * `aguardandoPostagem` lets the shipment merge preserve a completed checkout.
+ * ⚠️ **Under `ready_to_ship`, a substatus means "posted" only when it is on the
+ * {@link SUBSTATUS_ENTREGUE_A_TRANSPORTADORA} list. Anything else, including a
+ * substatus this switch has never seen, means `aguardandoPostagem`.** The default
+ * used to be `postado`, and that erased checkouts in production: printing the
+ * label at checkout moves the shipment to a substatus seconds later, the
+ * `shipments` task mapped it to `postado`, and `mergeEstadoFretePreservando`
+ * keeps `checkFinalizado` only against a PRE-checkout estado. So an order the
+ * operator had just checked out became `postado` before it left the shelf, and
+ * dropped out of the `/inicio` dispatch card, which counts neither. (12-17, ML
+ * order 2000020277696764: `checkFinalizado` 08:35:16 → `postado` 08:35:33.)
+ * The account ships by Coleta, Agência and Flex, each with its own pre-handoff
+ * substatuses, and none of them is stored or logged, so an allow-list of
+ * "not posted" values would fail again on the next one we have not met.
+ *
+ * The two mistakes are not symmetric. Saying `postado` too early is permanent:
+ * the checkout is overwritten and no later ML event restores it. Saying
+ * `aguardandoPostagem` too long heals itself: a handed-over package reaches
+ * `status: shipped` (→ `postado`) within hours, and `aguardandoPostagem` is
+ * already the estado a label bought before checkout sits in.
  *
  * `waiting_for_carrier_authorization` maps to `aguardandoValidacaoTransporadora`
  * — reproducing the legacy enum member name CHARACTER-FOR-CHARACTER, typo
@@ -167,11 +184,12 @@ function estadoFreteFromBaseStatus(status: string): EstadoFrete {
  * spelling, so this is a byte-exact match to an existing schema value, not a
  * bug being introduced here.
  *
- * Unrecognized base statuses fall back to `iniciado`. Remaining
- * `ready_to_ship` substatuses fall back to `postado`.
+ * Unrecognized base statuses fall back to `iniciado`. Unrecognized
+ * `ready_to_ship` substatuses fall back to `aguardandoPostagem` (see above).
  */
 export function estadoFreteFromShipment(status: string, substatus?: string | null): EstadoFrete {
   if (status === 'ready_to_ship' && substatus != null) {
+    if (SUBSTATUS_ENTREGUE_A_TRANSPORTADORA.has(substatus)) return ESTADO_FRETE.postado;
     switch (substatus) {
       case 'invoice_pending':
         return ESTADO_FRETE.aguardandoNFe;
@@ -179,12 +197,25 @@ export function estadoFreteFromShipment(status: string, substatus?: string | nul
         return ESTADO_FRETE.aguardandoValidacaoTransporadora;
       case 'ready_to_print':
         return ESTADO_FRETE.despachoAutorizado;
-      case 'printed':
-      case 'ready_for_pickup':
-        return ESTADO_FRETE.aguardandoPostagem;
       default:
-        return ESTADO_FRETE.postado;
+        // `printed`, `ready_for_pickup` and every substatus not listed anywhere.
+        return ESTADO_FRETE.aguardandoPostagem;
     }
   }
   return estadoFreteFromBaseStatus(status);
 }
+
+/**
+ * The `ready_to_ship` substatuses that say the carrier already HAS the package —
+ * the only ones {@link estadoFreteFromShipment} maps to `postado`. The legacy
+ * capture at `.old/packages/canais_de_venda/mercado_livre/lib/src/models.dart:3121-3126`
+ * shows `ready_to_print → picked_up → in_hub → in_packing_list`, all still under
+ * `ready_to_ship`; `dropped_off` is the agência drop-off counterpart of
+ * `picked_up`. Add a value here only on evidence that the package left our hands.
+ */
+const SUBSTATUS_ENTREGUE_A_TRANSPORTADORA: ReadonlySet<string> = new Set([
+  'picked_up',
+  'dropped_off',
+  'in_hub',
+  'in_packing_list',
+]);

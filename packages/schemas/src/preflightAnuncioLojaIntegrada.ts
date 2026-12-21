@@ -5,7 +5,13 @@ import {
   descricaoGrandeDemaisLi,
   type TabelaDaDescricaoLi,
 } from './descricaoLojaIntegrada';
-import { medidasDoMembroLi } from './medidasLojaIntegrada';
+import {
+  ehKitLi,
+  medidasDoMembroLi,
+  medidasFaltandoLi,
+  produtosAMedirLi,
+  type MedidasLi,
+} from './medidasLojaIntegrada';
 import {
   CODIGO_RECUSA_ANUNCIO_LI,
   codigoRecusaAnuncioLiSchema,
@@ -25,6 +31,7 @@ import {
   type GrupoComLinksLi,
   type OpcaoDaVarianteLi,
 } from './produto/collection/lojaIntegradaLinkVariacoes';
+import type { DimensoesEfetivas } from './produto/pureLogic/dimensoesKit';
 import { ehMembroUnicoImplicito } from './produto/pureLogic/familia';
 import { propagaPrecoAosFilhos } from './produto/pureLogic/precoCalculo';
 import { mesmoSkuLi } from './produtoImportacaoLi';
@@ -38,7 +45,12 @@ import { mesmoSkuLi } from './produtoImportacaoLi';
  * a product that sells today can always be edited. A pause and a resume look only at the main
  * product's link.
  *
- * Pure and total: facts that need a read (`estoquesAmbiguos`, `outroDono`) come in as input.
+ * One exception, a KIT whose weight and box cannot be computed from its components (#2358: no
+ * component with a whole box, a cycle, a chain too deep, a component not read): refused new or not
+ * (owner decision 1), naming the produtos to fix, because no box it could send would be its own.
+ *
+ * Pure and total: facts that need a read (`estoquesAmbiguos`, `outroDono`, `dimensoesKit`) come in
+ * as input.
  */
 
 const MAX_SKU_LI = 255;
@@ -58,6 +70,23 @@ export interface MembroDoPreflightLi {
   readonly estoquesAmbiguos: readonly { readonly produtoId: string; readonly rotulo: string }[];
   /** Another ERP produto linked to the same store id. */
   readonly outroDono: { readonly id: string; readonly nome: string | null } | null;
+  /**
+   * A kit's weight and box, computed from its components by the Admin loader (#2358). `null` for a
+   * member that is no kit, and where no measure is judged (a pause, a resume): a kit with `null`
+   * here reads no measure at all, never its stored copy.
+   */
+  readonly dimensoesKit: DimensoesDoKitLi | null;
+}
+
+/** What the read hands over for one kit member. */
+export interface DimensoesDoKitLi {
+  /** `dimensoesEfetivas` of the member, without `exigirCaixa`: a box it cannot derive is `null`. */
+  readonly efetivas: DimensoesEfetivas;
+  /**
+   * How a sentence names each produto `produtosAMedirLi` names for this kit, by id. One left out is
+   * named by its id.
+   */
+  readonly rotulos: Readonly<Record<string, string>>;
 }
 
 export interface ContaDoPreflightLi {
@@ -301,6 +330,42 @@ function recusasDasOpcoes(
   return recusas;
 }
 
+/** The measures the send would take for this member: a kit's computed ones, never its stored. */
+function medidasDoMembroPreflightLi(e: ContextoDoMembro): MedidasLi {
+  const { raiz, membro } = e;
+  const filho = membro.id !== raiz.id;
+  return medidasDoMembroLi(membro.dados, filho ? raiz.dados : null, {
+    proprias: membro.dimensoesKit?.efetivas ?? null,
+    doPai: filho ? (raiz.dimensoesKit?.efetivas ?? null) : null,
+  });
+}
+
+/**
+ * A kit's measures are its components' (#2358), so its refusal names them: each produto to fix, the
+ * one to open. New or already in the store alike (owner decision 1: a kit whose box cannot be
+ * computed is refused, an edit too — the store's own box would ride along with a weight it does not
+ * belong to):
+ *
+ *  - short of a box (`kit-sem-caixa`): each direct component, to measure;
+ *  - not computable at all (`kit-nao-calculavel`: a cycle, a chain too deep, a produto not read):
+ *    each produto of the chain, with what to fix. Never "fill in the kit's measures": nothing reads
+ *    them.
+ */
+function recusasDoKit(e: ContextoDoMembro): RecusaAnuncioLi[] {
+  const { membro } = e;
+  const calculadas = membro.dimensoesKit?.efetivas ?? null;
+  const ids = produtosAMedirLi(membro.dados, calculadas);
+  if (ids.length === 0 || calculadas === null) return [];
+  const rotulos = membro.dimensoesKit?.rotulos ?? {};
+  const nome = (id: string) => (Object.hasOwn(rotulos, id) ? (rotulos[id] ?? id) : id);
+  if (calculadas.origem !== 'recusado' || calculadas.motivo === 'semCaixa') {
+    return ids.map((id) => recusa(R.kitSemCaixa, id, { rotulo: nome(id) }));
+  }
+  const { motivo } = calculadas;
+  const cadeia = motivo === 'naoCarregado' ? [] : calculadas.ids.map(nome);
+  return ids.map((id) => recusa(R.kitNaoCalculavel, id, { rotulo: nome(id), motivo, cadeia }));
+}
+
 /** Every rule that looks at one member. The one copy, for the click and for each later task. */
 function julgarMembro(
   e: ContextoDoMembro,
@@ -319,12 +384,14 @@ function julgarMembro(
     recusas.push(recusa(R.skuInvalido, membro.id, { sku }));
   }
 
+  recusas.push(...recusasDoKit(e));
   if (vinculo.tipo === 'novo') {
-    const medidas = medidasDoMembroLi(membro.dados, filho ? raiz.dados : null);
-    const campos = (['peso', 'altura', 'largura', 'profundidade'] as const).filter(
-      (c) => medidas[c] === null,
-    );
-    if (campos.length > 0) recusas.push(recusa(R.medidaFaltando, membro.id, { ...quem, campos }));
+    const campos = medidasFaltandoLi(medidasDoMembroPreflightLi(e));
+    const doKit = produtosAMedirLi(membro.dados, membro.dimensoesKit?.efetivas ?? null);
+    // A kit's missing measure is its components', named by `recusasDoKit`.
+    if (campos.length > 0 && doKit.length === 0) {
+      recusas.push(recusa(R.medidaFaltando, membro.id, { ...quem, campos }));
+    }
 
     const nomeDaConta = { conta: nomeOu(conta.nome, conta.id) };
     if (emBranco(conta.tabelaNormalId)) recusas.push(recusa(R.semTabelaPreco, null, nomeDaConta));
@@ -503,8 +570,9 @@ export function preflightEnviarLi(e: EntradaEnviarLi): ResultadoPreflightLi {
       ...j.recusas.filter((r) => {
         if (j.membro === raiz) return true;
         // A measure a child lacks, the main product lacks too. While that one is refused for it, one
-        // line is enough.
-        if (r.codigo === R.medidaFaltando) return !raizNova;
+        // line is enough. Not a kit's: a kit takes no measure from the main product, so that one's
+        // line never covers it.
+        if (r.codigo === R.medidaFaltando) return !raizNova || ehKitLi(j.membro.dados);
         return r.codigo !== R.familiaQuebrada || !nenhumCombina;
       }),
     );

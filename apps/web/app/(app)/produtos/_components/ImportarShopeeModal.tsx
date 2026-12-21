@@ -60,7 +60,11 @@ export function ImportarShopeeModal({
     .filter(({ data }) => data.tipo === INTEGRACAO_TIPO.shopee && data.ativo)
     .map(({ id, data }) => ({ value: id, label: data.nome }));
   const contaValida = integracaoId !== null && contas.some((conta) => conta.value === integracaoId);
-  const termoValido = buscaAnuncioShopeeTermoSchema.safeParse({ modo, termo }).success;
+  const termoNormalizado = termo.trim();
+  const termoValido = buscaAnuncioShopeeTermoSchema.safeParse({
+    modo,
+    termo: termoNormalizado,
+  }).success;
 
   const chaveBusca = ['shopee-busca-anuncios', busca];
   const consulta = useInfiniteQuery({
@@ -161,10 +165,11 @@ export function ImportarShopeeModal({
             if (!podeBuscar || integracaoId === null || consulta.isFetching) return;
             setSelecionado(null);
             importacao.reset();
+            setTermo(termoNormalizado);
             if (busca) {
               void queryClient.resetQueries({ queryKey: chaveBusca, exact: true });
             } else {
-              setBusca({ integracaoId, modo, termo: termo.trim() });
+              setBusca({ integracaoId, modo, termo: termoNormalizado });
             }
           }}
         >
@@ -198,13 +203,15 @@ export function ImportarShopeeModal({
               value={termo}
               inputMode={modo === MODO_BUSCA_ANUNCIO_SHOPEE.id ? 'numeric' : undefined}
               error={
-                modo === MODO_BUSCA_ANUNCIO_SHOPEE.id && termo.trim() && !termoValido
+                modo === MODO_BUSCA_ANUNCIO_SHOPEE.id && termoNormalizado && !termoValido
                   ? 'Informe um ID de anúncio válido.'
                   : undefined
               }
+              onBlur={() => setTermo(termoNormalizado)}
               onChange={(event) => {
-                setTermo(event.currentTarget.value);
-                limparBusca();
+                const draft = event.currentTarget.value;
+                setTermo(draft);
+                if (draft.trim() !== termoNormalizado) limparBusca();
               }}
               disabled={importacao.isPending}
             />

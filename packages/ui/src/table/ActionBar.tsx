@@ -66,6 +66,7 @@ export function ActionBar<T>({
   overflowThreshold = 3,
 }: ActionBarProps<T>) {
   const { trigger, confirmModal } = useActionRunner({
+    actions,
     selectedRows,
     visibleRows,
     onActionComplete,

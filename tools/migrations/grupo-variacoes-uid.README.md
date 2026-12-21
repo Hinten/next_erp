@@ -168,7 +168,7 @@ functions deploy).**
   the report there, and expect `--apply` to put load on the functions fleet.
 - **Order against the other passes.** Run it sequentially with the other
   produto writers (`outer-ref-formato`, `produto-ultima-modificacao`,
-  `kit-dimensoes`, `drop-embeddings`). They touch other fields, and the guard
+  `drop-embeddings`). They touch other fields, and the guard
   turns a race into a `changed-since-read` skip. That skip is harmless, and a
   re-run picks the produto up, but there is no reason to race.
 

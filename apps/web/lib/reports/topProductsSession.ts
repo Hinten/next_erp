@@ -84,6 +84,73 @@ export function createTopProductsRunner(
   const pending = new Map<string, Promise<TopProductsResult>>();
   const queues = new Map<string, Promise<unknown>>();
 
+  // A null limit requests the complete ranking without report-only decorations.
+  function resolveSnapshot(
+    db: Firestore,
+    scope: ReportCacheScope,
+    filters: TopProductsFilters,
+    topN: number | null,
+    force = false,
+  ): Promise<TopProductsResult> {
+    if (topN !== null && (!Number.isInteger(topN) || topN < 1 || topN > 50)) {
+      return Promise.reject(new RangeError('Selecione um Top entre 1 e 50.'));
+    }
+    const normalized = normalizeTopProductsFilters(filters);
+    const key = topProductsCacheKey(scope, normalized);
+    const pendingKey = JSON.stringify([key, topN, force]);
+    const existing = pending.get(pendingKey);
+    if (existing) return existing;
+    // Serializing enrichment prevents two Top-N views of the same snapshot
+    // from overwriting each other's newly resolved photos/labels.
+    const operation = async (): Promise<TopProductsResult> => {
+      const cached = force ? null : await cache.get(key, isStoredReport, mergeStoredReports);
+      const requestStartedAt = cached?.requestStartedAt ?? now();
+      const report = cached?.data.report ?? (await load(db, normalized));
+      const generatedAt = cached?.generatedAt ?? now();
+      const hydrated = new Map(
+        (cached?.data.hydratedRows ?? []).map((row) => [row.produtoId, row]),
+      );
+      const visible = report.rows.slice(0, topN ?? 0);
+      const missing = visible.filter((row) => !hydrated.has(row.produtoId));
+      if (missing.length > 0) {
+        const rows = await hydrate(db, missing);
+        for (const row of rows) hydrated.set(row.produtoId, row);
+      }
+      const rows = visible.map((row) => {
+        const resolved = hydrated.get(row.produtoId);
+        if (!resolved) throw new TypeError('Produto do relatório não foi resolvido.');
+        return resolved;
+      });
+      if (!cached || missing.length > 0) {
+        await cache.put(
+          key,
+          {
+            data: { report, hydratedRows: [...hydrated.values()] },
+            generatedAt,
+            requestStartedAt,
+          },
+          mergeStoredReports,
+        );
+      }
+      return {
+        report,
+        rows,
+        generatedAt,
+        expiresAt: generatedAt + REPORT_CACHE_TTL_MS,
+        fromCache: cached !== null,
+      };
+    };
+    const previous = queues.get(key) ?? Promise.resolve();
+    const promise = previous.then(operation, operation);
+    pending.set(pendingKey, promise);
+    queues.set(key, promise);
+    const release = () => {
+      if (pending.get(pendingKey) === promise) pending.delete(pendingKey);
+      if (queues.get(key) === promise) queues.delete(key);
+    };
+    void promise.then(release, release);
+    return promise;
+  }
   return {
     run(
       db: Firestore,
@@ -91,65 +158,11 @@ export function createTopProductsRunner(
       filters: TopProductsFilters,
       topN: number,
       force = false,
-    ): Promise<TopProductsResult> {
-      if (!Number.isInteger(topN) || topN < 1 || topN > 50) {
-        return Promise.reject(new RangeError('Selecione um Top entre 1 e 50.'));
-      }
-      const normalized = normalizeTopProductsFilters(filters);
-      const key = topProductsCacheKey(scope, normalized);
-      const pendingKey = JSON.stringify([key, topN, force]);
-      const existing = pending.get(pendingKey);
-      if (existing) return existing;
-      // Serializing enrichment prevents two Top-N views of the same snapshot
-      // from overwriting each other's newly resolved photos/labels.
-      const operation = async (): Promise<TopProductsResult> => {
-        const cached = force ? null : await cache.get(key, isStoredReport, mergeStoredReports);
-        const requestStartedAt = cached?.requestStartedAt ?? now();
-        const report = cached?.data.report ?? (await load(db, normalized));
-        const generatedAt = cached?.generatedAt ?? now();
-        const hydrated = new Map(
-          (cached?.data.hydratedRows ?? []).map((row) => [row.produtoId, row]),
-        );
-        const visible = report.rows.slice(0, topN);
-        const missing = visible.filter((row) => !hydrated.has(row.produtoId));
-        if (missing.length > 0) {
-          const rows = await hydrate(db, missing);
-          for (const row of rows) hydrated.set(row.produtoId, row);
-        }
-        const rows = visible.map((row) => {
-          const resolved = hydrated.get(row.produtoId);
-          if (!resolved) throw new TypeError('Produto do relatório não foi resolvido.');
-          return resolved;
-        });
-        if (!cached || missing.length > 0) {
-          await cache.put(
-            key,
-            {
-              data: { report, hydratedRows: [...hydrated.values()] },
-              generatedAt,
-              requestStartedAt,
-            },
-            mergeStoredReports,
-          );
-        }
-        return {
-          report,
-          rows,
-          generatedAt,
-          expiresAt: generatedAt + REPORT_CACHE_TTL_MS,
-          fromCache: cached !== null,
-        };
-      };
-      const previous = queues.get(key) ?? Promise.resolve();
-      const promise = previous.then(operation, operation);
-      pending.set(pendingKey, promise);
-      queues.set(key, promise);
-      const release = () => {
-        if (pending.get(pendingKey) === promise) pending.delete(pendingKey);
-        if (queues.get(key) === promise) queues.delete(key);
-      };
-      void promise.then(release, release);
-      return promise;
+    ) {
+      return resolveSnapshot(db, scope, filters, topN, force);
+    },
+    ranking(db: Firestore, scope: ReportCacheScope, filters: TopProductsFilters, force = false) {
+      return resolveSnapshot(db, scope, filters, null, force);
     },
   };
 }

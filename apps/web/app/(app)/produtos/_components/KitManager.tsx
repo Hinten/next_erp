@@ -27,78 +27,35 @@ import { type DocumentReference, type Firestore, getDocFromServer } from 'fireba
 import { useFormContext } from 'react-hook-form';
 import { useObjectViewSections, useSectionActive, valuesEqual } from '@delfrance/ui';
 import {
-  CAMPOS_DIMENSOES_KIT,
   custoDoKit,
   dimensoesDoKit,
   idFromRef,
+  decidirComponente,
+  projetarMedidas,
   unidadeVendavel,
-  type CampoDimensoesKit,
   type ComponentesKit,
-  type DimensoesKit,
   type ProdutoMedidas,
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import type { StageAssistantKit } from './productAssistantFormBridge';
 import { stripKitForSave, type KitDraft } from '@/lib/produtos/kitDraft';
 
 export { stripKitForSave } from '@/lib/produtos/kitDraft';
 
-type KitRollupField = 'custo' | CampoDimensoesKit;
+/**
+ * The one field this manager writes into the form. A kit's weight and box are
+ * NOT written: they are computed from the components at the moment they are
+ * used (every marketplace send and the pedido freight quote, #2358), so the
+ * header only displays them and the kit's own stored values are never touched.
+ */
+type KitRollupField = 'custo';
 
 interface AssistantKitRollups {
   recipe: Record<string, KitDraft>;
   writes: Map<KitRollupField, { before: unknown; after: number }>;
-}
-
-/**
- * Decide which of the five derived fields to push to the form — pure, so the
- * sync logic is unit-testable without a React render. Returns the
- * `(field, value)` patches only when syncing is on, the produto is a kit, the
- * rollup has resolved, AND the form's current value differs (so a consistent kit
- * isn't needlessly dirtied).
- *
- * ⚠️ A `null` field is SKIPPED, never written. It means one of two things and
- * both must leave the stored value alone: the component reads are still in
- * flight, or `dimensoesDoKit` could not derive that field at all (no component
- * resolved a full box). Writing the estimator's `DIMENSOES_PADRAO` fallback
- * would turn a guess into a stored measurement — the server rollup
- * (`recalcularDimensoesKit`, #1152) skips it for exactly the same reason.
- */
-export function kitDimensoesFormPatches(
-  syncPesoToForm: boolean,
-  ehKit: boolean,
-  dimensoesResult: DimensoesKit | null,
-  current: Readonly<Partial<Record<CampoDimensoesKit, unknown>>>,
-): Array<{ field: CampoDimensoesKit; value: number }> {
-  if (!syncPesoToForm || !ehKit || !dimensoesResult) return [];
-  const patches: Array<{ field: CampoDimensoesKit; value: number }> = [];
-  for (const field of CAMPOS_DIMENSOES_KIT) {
-    const value = dimensoesResult[field];
-    if (value === null) continue;
-    if (current[field] === value) continue;
-    patches.push({ field, value });
-  }
-  return patches;
-}
-
-/**
- * The component fields the kit rollup reads, projected out of a raw produto doc.
- * Both read paths (the batched effect and `addComponent`'s validate-and-seed) go
- * through this, so neither can cache a narrower shape than `dimensoesDoKit`
- * expects.
- */
-function projetarMedidas(d: Record<string, unknown> | undefined): ProdutoMedidas {
-  const num = (k: string) => (d?.[k] as number | null | undefined) ?? null;
-  return {
-    pesoBrutoKg: num('pesoBrutoKg'),
-    pesoLiquidoKg: num('pesoLiquidoKg'),
-    alturaCm: num('alturaCm'),
-    larguraCm: num('larguraCm'),
-    profundidadeCm: num('profundidadeCm'),
-    paiId: (d?.paiId as string | null | undefined) ?? null,
-  };
 }
 
 /** A component that cannot supply its own weight — the rollup needs the parent. */
@@ -135,151 +92,11 @@ function refToId(ref: unknown): string | null {
   return null;
 }
 
-/** The stored produto fields the component decision reads. Deliberately loose —
- *  these are raw Firestore values, not a parsed `Produto`. */
-export interface ProdutoComponenteBruto {
-  ehKit?: unknown;
-  paiId?: string | null;
-  filhoUnicoId?: string | null;
-  componentesKit?: unknown;
-}
-
-export type DecisaoDeComponente =
-  | { tipo: 'recusar'; motivo: string }
-  | {
-      tipo: 'adicionar';
-      /** The id to STORE — the sellable unit, not necessarily what was picked. */
-      alvo: string;
-      /** A staged-deleted entry to revive (its key, which may differ from `alvo`). */
-      reaproveitarDe: string | null;
-      /**
-       * Keys the caller must DELETE before writing `alvo` — every other key that
-       * named this same produto. Dropping only the revived one leaves the map
-       * holding two entries for one physical produto.
-       */
-      removerChaves: string[];
-    };
-
-/**
- * Whether a component may be added to this kit, and under WHICH id.
- *
- * ## ⚠️ The id that is stored is the sellable unit, not the one picked
- *
- * A produto with no variations is a family of one (#1398): the parent is a
- * wrapper and the CHILD owns the estoque. The picker cannot tell them apart —
- * both carry the same nome and SKU and neither is badged — and `componentesKit`
- * is read by ~fifteen surfaces of which only two resolve the hop themselves. So
- * the map has to name the child, and this is where that happens for every kit
- * built from now on. Without it the #1402 migration fixes the corpus once and the
- * next kit an operator builds re-creates the bug.
- *
- * ## ⚠️ Every guard runs on BOTH ids
- *
- * The two were not symmetric before, and one gap was reachable: `id ===
- * produtoId` was checked while `excludeIds` was checked against the PROP, which
- * does not contain `produtoId` (only `pickerExcludeIds` does, and this function
- * never saw it). In the per-variation editor `produtoId` is the CHILD and the
- * parent sits in `excludeIds` — so picking the parent resolves straight onto
- * `produtoId` with nothing left to refuse it, and the kit contains itself.
- * `existeKitAninhado` in the dimensions rollup then has a real cycle to bound.
- *
- * ## ⚠️ Pure, and exported, because the guards are the part that can be wrong
- *
- * This file already keeps its decisions out of the component for that reason
- * (`stripKitForSave`, `kitDimensoesFormPatches`, `projetarMedidas`). The caller
- * does the two reads and shows the notification; everything that decides is here.
- *
- * @param doc the PICKED produto's stored document, or `undefined` when it could
- *   not be read.
- * @param docAlvo the resolved sole member's stored document — only consulted when
- *   the resolution moved the id. `undefined` means the pointer names a document
- *   that is gone, and then the component resolves to ITSELF: `unidadeVendavel`
- *   never proves the child exists, and a dangling `filhoUnicoId` is a state the
- *   repo has seen and never repairs. Adopting the id anyway would add a component
- *   with no custo and no weight that reads 0 for ever.
- */
-export function decidirComponente(args: {
-  id: string;
-  /** `null` in create mode — the produto has no id yet, so no self-check applies. */
-  produtoId: string | null;
-  excludeIds?: readonly string[];
-  componentes: Readonly<Record<string, { _delete?: boolean }>>;
-  doc: ProdutoComponenteBruto | undefined;
-  docAlvo?: ProdutoComponenteBruto | undefined;
-}): DecisaoDeComponente {
-  const { id, produtoId, componentes, doc, docAlvo } = args;
-  const excludeIds = args.excludeIds ?? [];
-
-  if (!doc) {
-    return { tipo: 'recusar', motivo: 'Não foi possível ler este produto.' };
-  }
-  if (produtoId !== null && id === produtoId) {
-    return { tipo: 'recusar', motivo: 'Um produto não pode ser componente de si mesmo.' };
-  }
-  // A kit cannot be a component of another kit. The picker filters `ehKit`, but
-  // the "Recentes" group is unfiltered and a produto can become a kit mid-edit.
-  if (doc.ehKit === true) {
-    return { tipo: 'recusar', motivo: 'Um kit não pode ser componente de outro kit.' };
-  }
-  if (produtoId !== null && doc.paiId === produtoId) {
-    return {
-      tipo: 'recusar',
-      motivo: 'Uma variação do próprio produto não pode ser componente do kit.',
-    };
-  }
-
-  const resolvido = unidadeVendavel({ id, paiId: doc.paiId, filhoUnicoId: doc.filhoUnicoId });
-  // See `docAlvo` above: an unreadable sole member means the component stays
-  // itself rather than becoming an id nothing can resolve.
-  const alvo = resolvido !== id && !docAlvo ? id : resolvido;
-  const docDoAlvo = alvo === id ? doc : docAlvo;
-
-  if (produtoId !== null && alvo === produtoId) {
-    return { tipo: 'recusar', motivo: 'Um produto não pode ser componente de si mesmo.' };
-  }
-  // ⚠️ Re-checked on the CHILD, not just the picked parent. The mirror freezes
-  // the four kit fields the moment an operator diverges any of them, so "member
-  // is a kit under a non-kit parent" is a state the code allows — and
-  // `buildChildrenComponentesKitOps` writes a child's `componentesKit` WITHOUT
-  // `ehKit`, so "not a kit" is not the same as "has no composition".
-  if (docDoAlvo && (docDoAlvo.ehKit === true || docDoAlvo.componentesKit != null)) {
-    return { tipo: 'recusar', motivo: 'Um kit não pode ser componente de outro kit.' };
-  }
-  if (excludeIds.includes(id) || excludeIds.includes(alvo)) {
-    return {
-      tipo: 'recusar',
-      motivo: 'Este produto não pode ser componente deste kit.',
-    };
-  }
-
-  // ⚠️ BOTH keys, and EITHER of them being active refuses. A legacy map still
-  // names the parent, so guarding only the resolved id lets one physical produto
-  // occupy two entries — and `kitEstoqueDisponivel` takes the MIN, so the parent
-  // scores 0 and the kit reads 0. The fix producing the bug.
-  //
-  // ⛔ An earlier version collapsed the two lookups into one (`sobAlvo ?? sobId`)
-  // before testing `_delete`, and that hid an ACTIVE parent entry behind a
-  // staged-deleted child entry: nothing refused, the child was revived, and
-  // `reaproveitarDe === alvo` made the caller's drop-the-old-key branch a no-op,
-  // so the map kept BOTH — the exact state this guard exists to prevent, reached
-  // through the guard. Reviewer-found; the reverse direction was already correct,
-  // which is what made it a one-sided hole.
-  const relacionadas = [...new Set([id, alvo])].filter((k) => componentes[k] !== undefined);
-  if (relacionadas.some((k) => componentes[k]!._delete !== true)) {
-    return { tipo: 'recusar', motivo: 'Este componente já foi adicionado.' };
-  }
-
-  return {
-    tipo: 'adicionar',
-    alvo,
-    // A staged-deleted entry keeps its quantidade when re-added. The one filed
-    // under `alvo` is preferred because that is the key being written.
-    reaproveitarDe: relacionadas.includes(alvo) ? alvo : (relacionadas[0] ?? null),
-    // ⚠️ Every OTHER key naming this produto goes, whether or not it is the one
-    // being revived — that is what stops an un-delete leaving a second entry.
-    removerChaves: relacionadas.filter((k) => k !== alvo),
-  };
-}
+export {
+  decidirComponente,
+  type ProdutoComponenteBruto,
+  type DecisaoDeComponente,
+} from '@delfrance/schemas';
 
 /** Resolves a component produto's `<sku> - <nome>` for display. */
 function ComponentLabel({ db, produtoId }: { db: Firestore; produtoId: string }) {
@@ -317,12 +134,6 @@ export interface KitManagerProps {
    */
   syncCustoToForm?: boolean;
   /**
-   * Push the computed kit weight into the form's `pesoBrutoKg`/`pesoLiquidoKg`
-   * fields (default `true`). Pass `false` for variation-child instances — they
-   * have no weight fields in the parent form; the weight is still shown.
-   */
-  syncPesoToForm?: boolean;
-  /**
    * Extra produto ids to hide from the component picker (beyond `produtoId`
    * itself, always excluded) — e.g. the kit's variation children. Mirrors the
    * Flutter `optionsFilter` (excludes self + variations).
@@ -353,7 +164,6 @@ export function KitManager({
   resetRevisionRef,
   ehKit: ehKitProp,
   syncCustoToForm = true,
-  syncPesoToForm = true,
   excludeIds,
   assistantStageRef,
   assistantCanPromote = false,
@@ -375,8 +185,8 @@ export function KitManager({
    * registration down — so this component now MOUNTS at page load instead of on
    * first open. Its eager work must not follow it there: the component reads
    * below are `getDocFromServer` (one per component, one per component parent,
-   * and once more per nested per-variation `KitManager`), and the two form-sync
-   * effects write with `shouldDirty: true`, which arms the unsaved-changes guard
+   * and once more per nested per-variation `KitManager`), and the cost form-sync
+   * effect writes with `shouldDirty: true`, which arms the unsaved-changes guard
    * before the operator has touched anything. Both were previously gated behind
    * "the operator opened the Kit tab"; the latch keeps them there.
    *
@@ -639,9 +449,10 @@ export function KitManager({
   }, [activeIds, custoCache, paiCache, components]);
 
   // Kit weight AND box are DYNAMIC (Flutter `getPesoBrutoKg`/`getPesoLiquidoKg`
-  // for the weight; the box is #1152). `null` until every component is cached —
-  // and note `dimensoesDoKit` is the SAME function the `recalcularDimensoesKit`
-  // task calls, so the two directions cannot drift.
+  // for the weight; the box is #1152). `null` until every component is cached.
+  // DISPLAY ONLY: nothing writes them into the form or onto the kit (#2358) —
+  // every send and quote computes them through `dimensoesEfetivas`, whose kit
+  // branch is this same `dimensoesDoKit`.
   const dimensoesResult = useMemo(() => {
     if (activeIds.length === 0) return null;
     if (activeIds.some((id) => !(id in dimensoesCache))) return null; // wait for reads
@@ -673,23 +484,6 @@ export function KitManager({
       return;
     setKitRollup('custo', custoResult.custo, components);
   }, [syncCustoToForm, ehKit, sectionOpened, custoResult, setKitRollup, components]);
-
-  // Push the computed weights and box into the "Dimensões e peso" fields. Only
-  // when they actually differ, so loading an already-consistent kit doesn't mark
-  // the form dirty.
-  useEffect(() => {
-    if (!sectionOpened) return;
-    const patches = kitDimensoesFormPatches(syncPesoToForm, ehKit, dimensoesResult, {
-      pesoBrutoKg: form?.getValues('pesoBrutoKg'),
-      pesoLiquidoKg: form?.getValues('pesoLiquidoKg'),
-      alturaCm: form?.getValues('alturaCm'),
-      larguraCm: form?.getValues('larguraCm'),
-      profundidadeCm: form?.getValues('profundidadeCm'),
-    });
-    for (const { field, value } of patches) {
-      setKitRollup(field, value, components);
-    }
-  }, [syncPesoToForm, ehKit, sectionOpened, dimensoesResult, form, setKitRollup, components]);
 
   const setComponent = (id: string, patch: Partial<KitDraft>) => {
     onChange({ ...components, [id]: { ...components[id], ...patch } as KitDraft });
@@ -829,9 +623,11 @@ export function KitManager({
       <Group justify="space-between" align="flex-start" wrap="nowrap">
         <Text size="sm" c="dimmed">
           Produtos que compõem o kit. O custo, o peso e as dimensões do kit são calculados
-          automaticamente a partir dos componentes e preenchem os campos Custo e Dimensões.
+          automaticamente a partir dos componentes: o custo preenche o campo Custo, e o peso e as
+          dimensões são calculados no envio aos canais e na cotação de frete.
         </Text>
-        <Stack gap={2} align="flex-end" style={{ flexShrink: 0 }}>
+        {/* Capped so a long status line wraps instead of pushing the column off a phone screen. */}
+        <Stack gap={2} align="flex-end" ta="right" style={{ flexShrink: 0, maxWidth: '55%' }}>
           {custoKit !== null && (
             <Text size="sm" fw={600}>
               Custo do kit: {fmtBRL(custoKit)}
@@ -846,6 +642,11 @@ export function KitManager({
             <Text size="xs" c="dimmed">
               Dimensões: {fmtCm(caixaKit.alturaCm)} × {fmtCm(caixaKit.larguraCm)} ×{' '}
               {fmtCm(caixaKit.profundidadeCm)} cm
+            </Text>
+          )}
+          {dimensoesResult && !caixaKit && (
+            <Text size="xs" c="orange">
+              Dimensões: nenhum componente tem as três medidas
             </Text>
           )}
         </Stack>
@@ -928,7 +729,7 @@ export function KitManager({
         <CollectionSelect
           collection={produtoCollection}
           labelField="nome"
-          searchFields={['nome', 'sku']}
+          searchOptions={pesquisarProdutos}
           optionHintField="sku"
           fieldName="kit-add-component"
           label="Adicionar componente"

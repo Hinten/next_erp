@@ -125,6 +125,7 @@ export const TIPO_AVISO_LABELS = {
   lojaIntegradaPrecoNaoBaixado: 'Redução de preço não enviada à Loja Integrada',
   lojaIntegradaPrecoParado: 'Envio de preços da Loja Integrada parado',
   lojaIntegradaAnuncio: 'Anúncio na Loja Integrada',
+  lojaIntegradaAnuncioStatus: 'Pausa ou reativação do anúncio na Loja Integrada',
   amazonReconexaoPendente: 'Autorização da Amazon recusada',
   amazonReautorizacaoExpirando: 'Autorização da Amazon expirando',
   amazonSegredoLwaExpirando: 'Segredo do aplicativo da Amazon expirando',
@@ -1596,21 +1597,34 @@ export const TIPO_AVISO_LABELS = {
  *    nothing to send — never when it had something to send and queued none);
  *    and the orphan pass once the conta is gone.
  *
- * **`lojaIntegradaAnuncio`** — a listing job of one ROOT produto in one Loja
- *    Integrada conta (master plan step 11: Enviar, Pausar or Reativar) ended in
- *    `erro`. A Pausar or Reativar that fails over a row an Enviar raised, or
- *    over a `dado-perdido` row, leaves that row as it is: the card carries the
- *    failure. `critico` for `dado-perdido` and `criacao-incerta`, else `atencao`.
+ * **`lojaIntegradaAnuncio`** — an Enviar of one ROOT produto in one Loja
+ *    Integrada conta (master plan step 11) ended in `erro`. Pausar and Reativar
+ *    never touch this row: their failures are `lojaIntegradaAnuncioStatus`.
+ *    `critico` for `dado-perdido` and `criacao-incerta`, else `atencao`.
  *
  *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: produtoId })`
  *    — one row per (conta, root produto).
  *  - **`params`**: `loja`, `produto` (the ERP produto id), `acao`, `codigo` (also
  *    the `motivo`) and `mensagem` (the job's own sentence).
  *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
+ *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`;
+ *    and the orphan pass once the conta is gone.
+ *
+ * **`lojaIntegradaAnuncioStatus`** — a Pausar or a Reativar of one ROOT produto
+ *    in one Loja Integrada conta (master plan step 11) ended in `erro`. `critico`
+ *    for `dado-perdido`, else `atencao`. An open row that holds a lost value, or
+ *    whose params do not read, keeps its text: a later Pausar or Reativar that
+ *    fails raises it again as `critico`, without marking it unread again, and
+ *    that newer failure shows only on the produto's card.
+ *
+ *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: produtoId })`
+ *    — one row per (conta, root produto), beside the Enviar's.
+ *  - **`params`**: as `lojaIntegradaAnuncio`'s, `acao` being `pausar` or
+ *    `reativar`.
+ *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
  *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
- *    (any open row); a Pausar or Reativar that ends `concluido` (only a row a
- *    status job raised that is not `dado-perdido`); and the orphan pass once the
- *    conta is gone.
+ *    (any open row); a Pausar or Reativar that ends `concluido` (only a row whose
+ *    params read and lost nothing); and the orphan pass once the conta is gone.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1651,6 +1665,7 @@ export const tipoAvisoSchema = z
     'lojaIntegradaPrecoNaoBaixado',
     'lojaIntegradaPrecoParado',
     'lojaIntegradaAnuncio',
+    'lojaIntegradaAnuncioStatus',
     'amazonReconexaoPendente',
     'amazonReautorizacaoExpirando',
     'amazonSegredoLwaExpirando',
@@ -1701,6 +1716,7 @@ export const TIPO_AVISO = {
   lojaIntegradaPrecoNaoBaixado: 'lojaIntegradaPrecoNaoBaixado',
   lojaIntegradaPrecoParado: 'lojaIntegradaPrecoParado',
   lojaIntegradaAnuncio: 'lojaIntegradaAnuncio',
+  lojaIntegradaAnuncioStatus: 'lojaIntegradaAnuncioStatus',
   amazonReconexaoPendente: 'amazonReconexaoPendente',
   amazonReautorizacaoExpirando: 'amazonReautorizacaoExpirando',
   amazonSegredoLwaExpirando: 'amazonSegredoLwaExpirando',
@@ -2562,7 +2578,9 @@ export const aviso = { schema: avisoSchema, meta: avisoMeta };
  * on the same path would not help, because Firestore ORs every matching `allow`
  * — a second block WIDENS access, it cannot narrow it. So the only rule for this
  * path is the hand-written `EXTRA_MATCH_BLOCK` in `@delfrance/rules-gen`, scoped
- * to `request.auth.uid == uid`.
+ * to `request.auth.uid == uid` and checking each write against this schema's
+ * fields — no other key, `ultimaVisualizacaoUs` an int, `lidos` a list of at
+ * most {@link AVISOS_LEITURA_MAX_LIDOS} entries.
  *
  * That is the `grupoEconomico` shape exactly (schema outside `ALL_DOMAINS`, one
  * extra block, a `defineCollection` handle in `apps/web`, and an allow-list entry
@@ -2598,10 +2616,13 @@ export const avisosLeituraSchema = z
      *
      * ⚠️ That is a reset, **not a bound**: an operator who only ever marks rows
      * individually never triggers it, and the array grows by one per individual
-     * read — roughly 1.4 years to Firestore's 1 MiB document limit at 50
-     * avisos/day. Re-reading a REOPENED aviso adds a second entry for the same id;
-     * the older one never matches again and waits for the same reset. Slow, but
-     * real, and worth stating rather than implying otherwise.
+     * read. Re-reading a REOPENED aviso adds a second entry for the same id; the
+     * older one never matches again and waits for the same reset. Slow, but real,
+     * and worth stating rather than implying otherwise.
+     *
+     * The bound is the RULESET's: {@link AVISOS_LEITURA_MAX_LIDOS}. A write that
+     * would leave more entries than that is refused, so the next individual read
+     * fails until "marcar todas como lidas" resets the array.
      *
      * Deliberately not pruned client-side. Dropping ids that have left the
      * visible page would need a read-modify-write, and the write path uses
@@ -2616,6 +2637,19 @@ export const avisosLeituraSchema = z
   .passthrough();
 
 export type AvisosLeitura = z.infer<typeof avisosLeituraSchema>;
+
+/**
+ * The most `avisosLeitura.lidos` entries the generated ruleset accepts on a
+ * client write (`@delfrance/rules-gen`, the `avisosLeitura/{uid}` block).
+ *
+ * Sized so the cap, not Firestore's 1 MiB document limit, is what stops the
+ * array: a typical entry (`chaveDeAviso` output, `@`, a 16-digit µs stamp) is
+ * well under 110 bytes, so 5,000 of them stay near half a MiB. Legitimate use
+ * sits far below it — the bell lists at most 50 open avisos, and "marcar todas
+ * como lidas" empties the array. Raising it is safe; lowering it below a live
+ * document's length refuses that operator's next individual read.
+ */
+export const AVISOS_LEITURA_MAX_LIDOS = 5000;
 
 /* -------------------------------------------------------------------------- */
 /*                                Pure folds                                  */

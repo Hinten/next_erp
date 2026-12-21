@@ -167,6 +167,10 @@ export {
   whatsappVinculoDetalheSchema as whatsappVinculoDetailSchema,
   whatsappVinculoResultadoSchema as whatsappVinculoResolvidoSchema,
 } from '@delfrance/schemas';
+export const trocarClienteResultadoSchema = z.object({
+  conversaId: conflictDocIdSchema,
+  clienteId: conflictDocIdSchema,
+});
 export const whatsappConversaAliasSchema = z.object({
   conversaId: z.string().nullable(),
   mensagemId: z.string().nullable(),
@@ -197,6 +201,15 @@ export interface WhatsappClient {
     id: string,
     mensagemId?: string,
   ): Promise<z.infer<typeof whatsappConversaAliasSchema>>;
+  /**
+   * "Trocar cliente": moves the conversation and its contact to another cliente
+   * (PERM.chat.write + PERM.cliente.read). A 409 carries the conflicting
+   * conversation, e.g. when the new cliente already has one in this integração.
+   */
+  trocarCliente(
+    conversaId: string,
+    input: { clienteAtualId: string; novoClienteId: string },
+  ): Promise<z.infer<typeof trocarClienteResultadoSchema>>;
   /** Connection status: the Cloud API phone-number identity or `connected: false`. */
   conta(integracaoId: string): Promise<WhatsappConta>;
   /**
@@ -365,6 +378,13 @@ export function createWhatsappClient(config: {
         'GET',
         `/api/whatsapp/conversas/${encodeURIComponent(id)}/alias${mensagemId ? `?mensagemId=${encodeURIComponent(mensagemId)}` : ''}`,
         whatsappConversaAliasSchema,
+      ),
+    trocarCliente: (conversaId, input) =>
+      call(
+        'POST',
+        `/api/whatsapp/conversas/${encodeURIComponent(conversaId)}/cliente`,
+        trocarClienteResultadoSchema,
+        input,
       ),
     conta: (integracaoId) =>
       call(

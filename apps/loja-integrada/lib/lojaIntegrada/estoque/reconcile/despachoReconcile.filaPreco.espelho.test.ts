@@ -2,8 +2,10 @@
  * The price queue phase's mirror (master plan step 13, PR 13-f3; the MIRROR suite's measure): a
  * fault in the price QUEUE phase never moves the stock flow. The GOLDEN world
  * (`testing/reconcilePrecoLi.ts`, imported, never edited) carrying both arms — stock `on`, price
- * `on` with canary `*`, the by-id reader bound and the invented store answering it — runs once
- * clean and once with ONE fault injected in `fila-preco`, for the first conta only:
+ * `on` with canary `*`, the by-id reader bound and the invented store answering it, the run
+ * started by the first conta's "Atualizar preços" request (only a request sends, so the first
+ * conta is the one whose batches can fail) — runs once clean and once with ONE fault injected in
+ * `fila-preco`, for the first conta only:
  *
  *  - a `TypeError`, then a `RangeError`, thrown by the price producer for that conta's sends: no
  *    rejection the producer names, so the batch rethrows it and the slice contains it
@@ -17,12 +19,14 @@
  *
  * The stock side — every `sincEstoqueLojaIntegrada/**` write, every stock enqueue, every aviso
  * that is not a price one, and the run counters but the price arm's — equals the clean run's; the
- * faulted conta's end still writes its `ultimoReconcilePreco`; the other conta is queued; the
- * lease is released only by the run's own end (`encerrado`). The faulted conta holds an OPEN
+ * faulted conta's end still writes its `ultimoReconcilePreco`; the other conta (no request names
+ * it) still runs its queue start after the fault — compared, its row counted `naoSolicitada`,
+ * never sent; the lease is released only by the run's own end (`encerrado`). The faulted conta holds an OPEN
  * `lojaIntegradaPrecoParado` row (`divergencia-em-massa`) from an earlier run: a contained fault
  * (`armaFalhou`) decides no aviso, so that row stays byte for byte as it was; after the other two
- * faults the conta's queue start ran and its gate did not trip, so the end resolves it, as the
- * clean run does. Invented ids and prices only; the global `fetch` throws.
+ * faults the conta's queue start ran, but its request queued NOTHING of what it had to send
+ * (`naoEnfileirados`), and such a request answers no row (`fimPrecoReconcile.ts`): the row stays
+ * as it was too, where the clean run (its sends queued) resolves it. Invented ids and prices only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -87,6 +91,9 @@ const AMBIENTE: AmbienteLi = {
 const PASSOS = { porLeituraMs: 0, porChamadaMs: 9_000 } as const;
 const SLOT_PRECO = 'reconcileEstoqueLojaIntegrada/slot-preco';
 const RAIZ_A = `sincPrecoLojaIntegrada/${CONTA_PRECO_A}`;
+const RAIZ_B = `sincPrecoLojaIntegrada/${CONTA_PRECO_B}`;
+/** CONTA_PRECO_A's askable children: the sends its request makes on a clean run. */
+const ENVIOS_DE_A = 5;
 const IDS = [1001, 1002, 1003, 1004, 1007, 2001];
 
 /** Every price aviso key the run can write, for both contas: set aside from the stock side. */
@@ -164,7 +171,13 @@ async function rodar(falha: Falha | null) {
   for (let n = 0; n < 80; n += 1) {
     const r = await despacharReconcileEstoqueLi(
       m.db,
-      { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId: RUN_A, seq },
+      {
+        tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
+        execucaoId: RUN_A,
+        seq,
+        // The run's first task carries the first conta's "Atualizar preços" request.
+        ...(n === 0 ? { precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: false } } : {}),
+      },
       m.deps({ inicioMs: m.relogio.agora, ...extra }),
     );
     resultados.push(r);
@@ -212,12 +225,13 @@ describe('a fault in the price queue phase never moves the stock flow', () => {
     ['grpc-ultima', 'tentativas-esgotadas'],
     ['recusa', 'fila-preco-recusada'],
   ] as const)(
-    '%s for the first conta: the stock side EQUAL to the clean run’s; that conta ONE ERROR (%s), its end written; the other conta queued; the lease released only at the run’s end',
+    '%s for the first conta: the stock side EQUAL to the clean run’s; that conta ONE ERROR (%s), its end written; the other conta still compared; the lease released only at the run’s end',
     { timeout: 60_000 },
     async (falha, motivo) => {
       const limpo = await rodar(null);
       expect(limpo.resultados.at(-1)).toEqual({ kind: 'encerrado' });
-      expect(limpo.preco.enviadas).toHaveLength(IDS.length);
+      expect(limpo.preco.enviadas).toHaveLength(ENVIOS_DE_A);
+      expect(limpo.preco.enviadas.every((e) => e.tarefa.contaId === CONTA_PRECO_A)).toBe(true);
       // The clean run decides the Parado rows: the open one is resolved.
       expect(limpo.m.fake.ler(PARADO_A)?.resolvidoEm).not.toBeNull();
 
@@ -245,8 +259,9 @@ describe('a fault in the price queue phase never moves the stock flow', () => {
           });
           expect(contadoresDe(m, RAIZ_A).tentativasEsgotadas).toBeUndefined();
         }
-        // The queue start ran and its gate did not trip: the end resolves the open row.
-        expect(m.fake.ler(PARADO_A)?.resolvidoEm).not.toBeNull();
+        // The queue start ran, but the request queued nothing of what it had to send: it answers
+        // no row, so the open one stays as it was (the clean run, its sends queued, resolved it).
+        expect(m.fake.ler(PARADO_A)).toEqual(PARADO_ABERTO);
       }
       // Its end still written; never a nao-converge row (nothing held).
       expect(
@@ -258,8 +273,11 @@ describe('a fault in the price queue phase never moves the stock flow', () => {
         entidade: 'nao-converge',
       });
       expect(m.fake.ler(`avisos/${naoConverge}`)).toBeUndefined();
-      // The other conta queued normally; nothing of the faulted one went out.
-      expect(preco.enviadas.map((e) => e.tarefa.contaId)).toEqual([CONTA_PRECO_B]);
+      // Nothing of the faulted conta went out; the other conta's queue start still ran after the
+      // fault, as on the clean run: its row compared and counted naoSolicitada, never sent.
+      expect(preco.enviadas).toEqual([]);
+      expect(contadoresDe(m, RAIZ_B)).toMatchObject({ filaIniciada: 1, naoSolicitada: 1 });
+      expect(contadoresDe(m, RAIZ_B)).toEqual(contadoresDe(limpo.m, RAIZ_B));
       // Released by the run's own end, never by a failure's release.
       expect(m.fake.ler(CAMINHO_RUN_RECONCILE_LI)).toMatchObject({ emExecucaoAteMs: 0 });
       expect(m.log.linhas.filter((l) => l.meta.motivo === 'falha-nao-retentavel')).toEqual([]);

@@ -75,6 +75,16 @@ import {
 } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
 import { aoVivoDeTeste } from '../kits/testing/reservaDeTeste';
+import { lerValvulaPreco } from './valvulaPreco';
+
+/**
+ * The valve and the cap of a sender test written before the production
+ * switch-on: every listing WRITES (`on`, canary `*`) and there is no change
+ * cap — the behaviour these pins were written against. The valve's own pins
+ * live in `valvulaPreco.test.ts` and `enviarPreco.valvula.test.ts`.
+ */
+const VALVULA_AO_VIVO = lerValvulaPreco('on', '*');
+const SEM_LIMITES_DE_VARIACAO = { maxAltaPct: null, maxQuedaPct: null } as const;
 
 /* -------------------------------------------------------------------------- */
 /*  Fixture ids — the kit ROLES (s19-ctx), never a real partner, shop or item.  */
@@ -560,7 +570,7 @@ class FakeDbComProjecao extends FakeDb {
     });
   }
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const mascara =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo
@@ -599,7 +609,19 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: the kit's weight and box are COMPUTED from these measures (Verde = 2 × A
+  // ⇒ 0.8 kg, the family's heaviest), never read off K — with no component box the
+  // kit is refused `sem-dimensoes` before anything reaches Shopee.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: REF_CONTA,
@@ -616,7 +638,16 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /** K, a 2-child FAMILY on one axis: Azul = A + B, Verde = 2 × A; K's price propagates. */
@@ -1075,6 +1106,8 @@ describe('RT4 — a criação REAL → o preço do passo 13 → a releitura', ()
       nowMs: AGORA + 60_000,
       baixarPreco: false,
       lerBase: criarLeitorDeBaseEmLote(loja.client, [KIT]),
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     });
 
     // EXACTLY the changed model, its live option, its live recipe — no other key.
@@ -1129,6 +1162,8 @@ describe('RT4 — a criação REAL → o preço do passo 13 → a releitura', ()
       nowMs: AGORA + 60_000,
       baixarPreco: false,
       lerBase: criarLeitorDeBaseEmLote(loja.client, [KIT]),
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     });
 
     expect(loja.corposDoKit).toHaveLength(1);
@@ -1214,6 +1249,8 @@ async function enviarTodos(
       nowMs: AGORA + 60_000,
       baixarPreco: false,
       lerBase,
+      valvula: VALVULA_AO_VIVO,
+      limites: SEM_LIMITES_DE_VARIACAO,
     });
     resultados.push([planejado.itemId, r] as const);
   }

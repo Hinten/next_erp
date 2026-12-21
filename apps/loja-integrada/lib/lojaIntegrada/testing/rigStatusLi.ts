@@ -14,13 +14,18 @@
 import { type Mock, vi } from 'vitest';
 import { PRAZO_LI_MS } from '@delfrance/integrations-loja-integrada';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
-import { ACAO_ANUNCIO_LI, anuncioLojaIntegradaSchema } from '@delfrance/schemas';
+import {
+  ACAO_ANUNCIO_LI,
+  type TarefaFilaEstoqueLi,
+  type TarefaPrecoLi,
+  anuncioLojaIntegradaSchema,
+} from '@delfrance/schemas';
 
 import {
   type OpcoesEnfileiramentoAnuncioLi,
   criarAgendadorAnuncioLi,
 } from '../anuncio/agendadorAnuncio';
-import { chaveDoAvisoAnuncioLi } from '../anuncio/avisosAnuncio';
+import { chaveDoAvisoStatusAnuncioLi } from '../anuncio/avisosAnuncio';
 import {
   type DepsAnuncioLi,
   type ResultadoDespachoAnuncioLi,
@@ -29,6 +34,9 @@ import {
 } from '../anuncio/despachoAnuncio';
 import { iniciarStatusAnuncioLi } from '../anuncio/inicioStatus';
 import { CANARIO_ENV_LI, CHAMADAS_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
+import { criarAgendadorEstoqueLi } from '../estoque/agendadorEstoque';
+import { criarAgendadorPrecoLi } from '../preco/agendadorPreco';
+import { falhaDoFunctions } from './falhaDeEnfileiramento';
 import { type DocData, FakeDb, asDb, increment } from './fakeDb';
 import { AGORA_MS, caminhoAviso, gravadorDeLog, seedConta, seedCredencial } from './fixtures';
 import {
@@ -63,6 +71,54 @@ export interface OpcoesRigStatusLi {
   readonly cronometrado?: boolean;
   /** The dispatch's step table (default: the production one). */
   readonly passos?: TabelaDePassosLi;
+  /** The price and stock producers built with their sweep-only valve closed. */
+  readonly tarefasDesligadas?: boolean;
+  /** How long a failed task waits before its retry (default: the queue's 300 s). */
+  readonly backoffMs?: number;
+  /** No link documents, and the store holds neither product: a family not published yet. */
+  readonly semFamiliaNaLoja?: boolean;
+}
+
+/** A price or stock queue as the rig records it: every enqueue, and the next one's failure. */
+export interface FilaGravadaLi<T> {
+  /** `depoisDe`: how many store requests the rig had seen when the task was queued. */
+  readonly chamadas: {
+    readonly payload: T;
+    readonly id: string;
+    readonly scheduleTime: Date;
+    readonly depoisDe: number;
+  }[];
+  /** The next enqueue throws this (one-shot). */
+  falha: Error | null;
+  /** The next enqueue first awaits this, then queues (one-shot). */
+  antes: (() => Promise<unknown>) | null;
+}
+
+/** A queue that keeps one task per name: a name already queued answers as Cloud Tasks does. */
+function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
+  readonly fila: () => {
+    enqueue: (
+      payload: T,
+      opcoes: { readonly id: string; readonly scheduleTime: Date },
+    ) => Promise<void>;
+  };
+} {
+  const nomes = new Set<string>();
+  const gravada: FilaGravadaLi<T> = { chamadas: [], falha: null, antes: null };
+  return Object.assign(gravada, {
+    fila: () => ({
+      enqueue: async (payload: T, opcoes: { readonly id: string; readonly scheduleTime: Date }) => {
+        const { falha, antes } = gravada;
+        gravada.falha = null;
+        gravada.antes = null;
+        if (antes !== null) await antes();
+        if (falha !== null) throw falha;
+        if (nomes.has(opcoes.id)) throw falhaDoFunctions('task-already-exists', 409);
+        nomes.add(opcoes.id);
+        gravada.chamadas.push({ payload, ...opcoes, depoisDe: requisicoes() });
+      },
+    }),
+  });
 }
 
 /** One dispatch as the queue saw it: its answer or its throw, and how long it took. */
@@ -96,6 +152,18 @@ export interface PutRegistrado {
   readonly emEscrita: Record<string, DocData>;
   readonly estado: unknown;
   readonly ativoNaLoja: unknown;
+  /** The step the job document named when the PUT went out. */
+  readonly etapa: unknown;
+}
+
+/** A POST as the store received it, with the job document's run, state and intent at that moment. */
+export interface PostRegistrado {
+  readonly caminho: string;
+  readonly corpo: DocData;
+  readonly execucao: unknown;
+  readonly despacho: string | null;
+  readonly estado: unknown;
+  readonly intencao: DocData | null;
 }
 
 export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
@@ -104,19 +172,24 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const db = new FakeDb();
   seedConta(db, CONTA);
   seedCredencial(db, CONTA);
+  const naLoja = o.semFamiliaNaLoja !== true;
   db.seed(`produtos/${raiz}`, { sku: 'SKU-A', nome: 'Produto A' });
   db.seed(`produtos/${FILHO}`, {
     sku: 'SKU-A-1',
     nome: 'Produto A 1',
     paiId: raiz,
-    integracoesComProduto: [CONTA],
+    ...(naLoja ? { integracoesComProduto: [CONTA] } : {}),
   });
-  seedLinkFilho(db, raiz, 'link-500', CONTA, ID_PAI_ANUNCIO_LI, { paiProdutoIntegradaId: null });
-  seedLinkFilho(db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
-    paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
-  });
+  if (naLoja) {
+    seedLinkFilho(db, raiz, 'link-500', CONTA, ID_PAI_ANUNCIO_LI, { paiProdutoIntegradaId: null });
+    seedLinkFilho(db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
+      paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+    });
+  }
   const p = criarPlataformaEscritaLi({
-    produtos: [paiNaLojaLi(o.pai), filhoNaLojaLi({ preco_cheio: '10.00', ...o.filho })],
+    produtos: naLoja
+      ? [paiNaLojaLi(o.pai), filhoNaLojaLi({ preco_cheio: '10.00', ...o.filho })]
+      : [],
     anuncio: criarLojaAnuncioLi(o.loja),
   });
   const relogio = { agoraMs: AGORA_MS };
@@ -131,6 +204,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const fila = {
     /** The next enqueue throws this (one-shot). */
     falha: null as Error | null,
+    /** The tasks valve of the listing queue: closed while `true`. */
+    desligado: false,
     chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
   };
   const agendador = criarAgendadorAnuncioLi({
@@ -152,11 +227,20 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         return Promise.resolve();
       },
     }),
-    desligado: false,
+    get desligado() {
+      return fila.desligado;
+    },
   });
+
+  const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length);
+  const filaEstoque = filaGravadaLi<TarefaFilaEstoqueLi>(() => p.requisicoes.length);
+  const desligado = o.tarefasDesligadas === true;
+  const agendadorPreco = criarAgendadorPrecoLi({ fila: filaPreco.fila, desligado });
+  const agendadorEstoque = criarAgendadorEstoqueLi({ fila: filaEstoque.fila, desligado });
 
   let despachoAtual: string | null = null;
   const registroDosPuts: PutRegistrado[] = [];
+  const registroDosPosts: PostRegistrado[] = [];
   /** The variations the store lists under the main product, visible, with no price above zero. */
   const visiveisSemPreco = (): number[] => {
     const filhos = p.estado.produtos.get(ID_PAI_ANUNCIO_LI)?.filhos;
@@ -174,6 +258,18 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     if (o.cronometrado === true) {
       relogio.agoraMs += metodo === 'GET' ? PRAZO_LI_MS.leitura : PRAZO_LI_MS.escrita;
     }
+    if (metodo === 'POST') {
+      const doc = db.ler(caminhoDoc);
+      const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      registroDosPosts.push({
+        caminho: new URL(String(input)).pathname,
+        corpo: corpo as DocData,
+        execucao: doc?.execucao,
+        despacho: despachoAtual,
+        estado: doc?.estado,
+        intencao: (doc?.intencao ?? null) as DocData | null,
+      });
+    }
     if (metodo === 'PUT') {
       const doc = db.ler(caminhoDoc);
       const emEscrita = doc?.emEscrita as Record<string, DocData> | undefined;
@@ -189,6 +285,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         emEscrita: { ...emEscrita },
         estado: doc?.estado,
         ativoNaLoja: p.estado.produtos.get(Number(/\d+$/.exec(caminho)?.[0]))?.ativo,
+        etapa: (doc?.passo as DocData | null | undefined)?.etapa,
       });
     }
     return p.fetch(input, init);
@@ -216,6 +313,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     increment,
     tentativa: t.tentativa,
     agendador,
+    agendadorPreco,
+    agendadorEstoque,
     novoId: () => {
       despachoAtual = `despacho-${String(++despachos)}`;
       return despachoAtual;
@@ -257,12 +356,22 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
           pendentes.push({
             ...proxima,
             tentativa: proxima.tentativa + 1,
-            prontaEm: relogio.agoraMs + BACKOFF_MS,
+            prontaEm: relogio.agoraMs + (o.backoffMs ?? BACKOFF_MS),
           });
         }
         return { ...base, erro, decorridoMs: relogio.agoraMs - inicio };
       },
     );
+  }
+
+  /** Cloud Tasks may deliver a task twice: a copy of the task due first, queued beside it. */
+  function duplicarProxima(): void {
+    const proxima = pendentes.reduce<TarefaNaFila | undefined>(
+      (a, t) => (a === undefined || t.prontaEm < a.prontaEm ? t : a),
+      undefined,
+    );
+    if (proxima === undefined) throw new Error('rigStatusLi: a fila está vazia');
+    pendentes.push({ ...proxima });
   }
 
   /** Every task until the queue is empty; more than `max` dispatches is a loop. */
@@ -325,14 +434,21 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     db,
     p,
     fila,
+    filaPreco,
+    filaEstoque,
     logger,
     gravador,
     relogio,
     agendador,
-    caminhos: { doc: caminhoDoc, aviso: caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, raiz)) },
+    ambiente,
+    caminhos: {
+      doc: caminhoDoc,
+      avisoStatus: caminhoAviso(chaveDoAvisoStatusAnuncioLi(CONTA, raiz)),
+    },
     iniciar,
     rodarProxima,
     rodarTudo,
+    duplicarProxima,
     depoisDoPut,
     pendentes: () => pendentes.length,
     lido,
@@ -342,6 +458,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     metodos,
     corpoDosPuts,
     registroDosPuts,
+    registroDosPosts,
     invariantes,
   };
 }

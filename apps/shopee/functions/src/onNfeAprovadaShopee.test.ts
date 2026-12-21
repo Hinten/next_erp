@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 import { pedidoCollection } from '@delfrance/data/admin/collections';
-import { ESTADO_NFE, INTEGRACAO_FRETE, TIPO_AVISO } from '@delfrance/schemas';
+import {
+  ESTADO_NFE,
+  INTEGRACAO_FRETE,
+  INTEGRACAO_TIPO,
+  TIPO_AVISO,
+  type Integracao,
+} from '@delfrance/schemas';
 
 import { chaveAvisoNfeShopee } from '../../lib/shopee/nfe/avisoNfe';
 import {
@@ -53,6 +59,9 @@ vi.mock('../../lib/shopee/nfe/shopeeNfeUploadTasks', () => ({
   createShopeeNfeUploadScheduler: tasks.createShopeeNfeUploadScheduler,
 }));
 
+const contas = vi.hoisted(() => ({ readConta: vi.fn() }));
+vi.mock('../../lib/shopee/core/contaCache', () => ({ readConta: contas.readConta }));
+
 const { onNfeAprovadaShopee, tratarEscritaNfeShopee } = await import('./onNfeAprovadaShopee');
 
 /* ---------------------------------- fixtures ------------------------------ */
@@ -98,11 +107,14 @@ function pedidoRaw(o: DocData = {}): DocData {
 }
 
 type Chamada = [TarefaNfeShopee, OpcoesDeEnfileiramentoNfe | undefined];
+type ContaLida = Pick<Integracao, 'tipo'> | null;
 
 let db: FakeDb;
 let chamadas: Chamada[];
 let falhaDoEnqueue: Error | null;
 let dbSpy: ReturnType<typeof vi.fn<() => Firestore>>;
+/** The conta T3b reads — a Shopee conta unless a test says otherwise. */
+let lerConta: ReturnType<typeof vi.fn<(db: Firestore, id: string) => Promise<ContaLida>>>;
 let criarAgendador: ReturnType<typeof vi.fn<() => AgendadorNfeShopee>>;
 let agoraMs: ReturnType<typeof vi.fn<() => number>>;
 let info: ReturnType<typeof vi.spyOn>;
@@ -121,10 +133,12 @@ beforeEach(() => {
     },
   };
   dbSpy = vi.fn(() => asDb(db));
+  lerConta = vi.fn(async () => ({ tipo: INTEGRACAO_TIPO.shopee }));
   criarAgendador = vi.fn(() => agendador);
   agoraMs = vi.fn(() => NOW_MS);
   admin.getDb.mockImplementation(() => asDb(db));
   tasks.createShopeeNfeUploadScheduler.mockImplementation(() => agendador);
+  contas.readConta.mockImplementation(async () => ({ tipo: INTEGRACAO_TIPO.shopee }));
   info = vi.spyOn(logger, 'info').mockImplementation(() => {});
   warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
   erro = vi.spyOn(logger, 'error').mockImplementation(() => {});
@@ -142,7 +156,7 @@ function tratar(
   pedidoId = PEDIDO_ID,
 ): Promise<void> {
   return tratarEscritaNfeShopee(
-    { db: dbSpy, agendador: criarAgendador, agoraMs, increment },
+    { db: dbSpy, lerConta, agendador: criarAgendador, agoraMs, increment },
     { pedidoId, nfeId: NFE_ID, before, after },
   );
 }
@@ -373,10 +387,98 @@ describe('T2/T3 — UMA leitura e a PROVA de posse', () => {
 
     await expect(
       tratarEscritaNfeShopee(
-        { db: () => quebrado, agendador: criarAgendador, agoraMs, increment },
+        { db: () => quebrado, lerConta, agendador: criarAgendador, agoraMs, increment },
         { pedidoId: PEDIDO_ID, nfeId: NFE_ID, before: undefined, after: nfe() },
       ),
     ).rejects.toBe(falha);
+    expect(criarAgendador).not.toHaveBeenCalled();
+  });
+});
+
+describe('T3b — a conta provada é uma conta SHOPEE', () => {
+  // Amazon's legacy pedido id is `sha256("<conta>-<order>")` too
+  // (`apps/amazon/lib/amazon/pedidos/orderIds.ts`), byte for byte the Shopee
+  // preimage — so an Amazon pedido PASSES the T3 digest. Production, 2026-12-21:
+  // 16 Amazon NF-e enqueued here, each discarded by the handler 6 min later.
+  const CONTA_AMAZON = 'int-amazon';
+  const ORDER_AMAZON = '701-0000000-0000000';
+  const PEDIDO_AMAZON = makePedidoIdShopee(CONTA_AMAZON, ORDER_AMAZON);
+  const PEDIDO_AMAZON_PATH = pedidoCollection.docPath({}, PEDIDO_AMAZON);
+
+  function pedidoAmazon(): DocData {
+    return pedidoRaw({
+      numero: ORDER_AMAZON,
+      integracaoPedidoOuterRef: `documents/integracao/${CONTA_AMAZON}`,
+      freteInicial: null,
+    });
+  }
+
+  it('PAR: uma conta Shopee ⇒ enfileira, depois de UMA leitura da conta provada', async () => {
+    db.seed(PEDIDO_PATH, pedidoRaw());
+
+    await tratar(undefined, nfe());
+
+    expect(lerConta).toHaveBeenCalledTimes(1);
+    expect(lerConta).toHaveBeenCalledWith(asDb(db), CONTA);
+    expect(chamadas).toHaveLength(1);
+  });
+
+  it('⛔ QUASE-FALHA: um pedido AMAZON passa no digest, mas a conta tipo 8 ⇒ `nao-shopee`, nada enfileirado', async () => {
+    db.seed(PEDIDO_AMAZON_PATH, pedidoAmazon());
+    lerConta.mockResolvedValue({ tipo: INTEGRACAO_TIPO.amazon });
+
+    await tratar(undefined, nfe(), PEDIDO_AMAZON);
+
+    expect(lerConta).toHaveBeenCalledWith(asDb(db), CONTA_AMAZON);
+    expect(criarAgendador).not.toHaveBeenCalled();
+    expect(chamadas).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledTimes(1);
+    expect((info.mock.calls[0] as unknown[])[1]).toEqual({
+      pedidoId: PEDIDO_AMAZON,
+      nfeId: NFE_ID,
+      motivo: MOTIVO_NFE_SHOPEE.naoShopee,
+    });
+  });
+
+  it('⚠️ mesmo com a válvula fechada, um pedido de outra conta NÃO ganha o aviso `tasks-desabilitadas`', async () => {
+    db.seed(PEDIDO_AMAZON_PATH, pedidoAmazon());
+    lerConta.mockResolvedValue({ tipo: INTEGRACAO_TIPO.amazon });
+    falhaDoEnqueue = new ShopeeNfeUploadTasksDisabledError();
+
+    await tratar(undefined, nfe(), PEDIDO_AMAZON);
+
+    expect(Object.keys(db.store).filter((p) => p.startsWith('avisos/'))).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('uma conta AUSENTE segue como antes — enfileira, e o handler responde `conta-nao-configurada`', async () => {
+    db.seed(PEDIDO_PATH, pedidoRaw());
+    lerConta.mockResolvedValue(null);
+
+    await tratar(undefined, nfe());
+
+    expect(chamadas).toHaveLength(1);
+  });
+
+  it('a conta só é lida para um pedido PROVADO — nem num pulo do T1, nem num digest que não recomputa', async () => {
+    db.seed(PEDIDO_PATH, pedidoRaw({ integracaoPedidoOuterRef: 'documents/integracao/int-2' }));
+
+    await tratar(nfe(), { ...nfe(), totais: { vNF: 10 } });
+    await tratar(undefined, nfe());
+
+    expect(lerConta).not.toHaveBeenCalled();
+    expect(((info.mock.calls[0] as unknown[])[1] as Record<string, unknown>).motivo).toBe(
+      MOTIVO_NFE_SHOPEE.naoShopee,
+    );
+  });
+
+  it('uma falha na leitura da conta PROPAGA — o Eventarc re-tenta, nada enfileirado', async () => {
+    db.seed(PEDIDO_PATH, pedidoRaw());
+    const falha = grpc(14, 'unavailable');
+    lerConta.mockRejectedValue(falha);
+
+    await expect(tratar(undefined, nfe())).rejects.toBe(falha);
     expect(criarAgendador).not.toHaveBeenCalled();
   });
 });
@@ -513,6 +615,8 @@ describe('o invólucro onDocumentWritten', () => {
     await run(null, nfe());
 
     expect(admin.getDb).toHaveBeenCalledTimes(1);
+    // T3b goes through the channel's CACHED conta reader.
+    expect(contas.readConta).toHaveBeenCalledWith(asDb(db), CONTA);
     expect(tasks.createShopeeNfeUploadScheduler).toHaveBeenCalledTimes(1);
     expect(chamadas.map(([p]) => [p.pedidoId, p.nfeId])).toEqual([[PEDIDO_ID, NFE_ID]]);
   });

@@ -93,6 +93,7 @@ export {
   IE_SENTINELA,
   normalizarIe,
   refineClienteTipoDocumento,
+  tipoClienteEfetivo,
   type Cliente,
   type TipoCliente,
 } from './cliente';
@@ -232,6 +233,7 @@ export {
   isFreteSelecionavelManualmente,
   modalidadeFreteSchema,
   pacoteFreteSchema,
+  rastreiosPacotes,
   podeAutorizarDespacho,
   reboqueSchema,
   seedFreteInicial,
@@ -1405,6 +1407,9 @@ export {
   isEstadoFinalNFe,
   nfeImprimivel,
   envioSemResposta,
+  motivoNaoDesvincularNfe,
+  pedidoCopiaDesvinculoId,
+  PEDIDO_COPIA_DESVINCULO_PREFIXO,
   CHAVE_NFE_REGEX,
   nfeTotaisSchema,
   nfeTotaisRtcSchema,
@@ -1840,6 +1845,7 @@ export {
   avisoMeta,
   avisosLeituraSchema,
   AVISOS_LEITURA_COLLECTION_PATH,
+  AVISOS_LEITURA_MAX_LIDOS,
   urlInternaAvisoSchema,
   tipoAvisoSchema,
   severidadeAvisoSchema,
@@ -1911,6 +1917,7 @@ export {
   type SituacaoAnuncioForaDaSincronizacao,
 } from './aviso';
 export * from './shared/inicio';
+export * from './shared/vendasPeriodo';
 
 // Firestore's storage formula (the 1 MiB document limit's own measure): the stock reconcile's byte
 // budgets (`apps/loja-integrada`, which adds the Admin SDK's value types) and the import job's size
@@ -2285,5 +2292,11 @@ export {
 } from './definicaoAmazon';
 export * from './tiktokCsv';
 
-export { buscaNumeroPedido, type BuscaNumeroPedido } from './pedido/buscaNumero';
+export {
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
+  rastreioCorreios,
+  buscaNumeroPedido,
+  type BuscaNumeroPedido,
+} from './pedido/buscaNumero';
 export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';

@@ -11,19 +11,25 @@
  * (`criarAgendadorPrecoLiDoAmbiente`), behind a wrapper that records what each enqueue carried.
  * Each run's clock is FROZEN (an in-process number), so every instant below is exact.
  *
+ * Only a request sends (`filaPrecoReconcile.ts`, "Only a request sends"): a run enqueues only for
+ * the conta its own "Atualizar preços" request names, so every run that sends here carries one
+ * for the suite's conta (`PEDIDO`, on its first slice), and its sends are `atualizacao` ones with
+ * the request's `permitirBaixar`. A run with no request (the nightly) sends nothing.
+ *
  * What the server proves here, beyond the offline suites:
- *  - **A.** Three askable children whose store rows sit under their targets: run 1 enqueues three
- *    ids-only sends, ACCEPTED by the Cloud Tasks emulator, named by the run's window and scheduled
- *    8 000 ms apart; `slot-preco` CREATED holding only `proximoSlotMs` (the slot's floor plus three
+ *  - **A.** Three askable children whose store rows sit under their targets: run 1 (a request)
+ *    enqueues three ids-only sends, ACCEPTED by the Cloud Tasks emulator, named by the run's
+ *    window and scheduled 8 000 ms apart; `slot-preco` CREATED holding only `proximoSlotMs` (the slot's floor plus three
  *    intervals), read twice (the run start's drain read, the one reservation: no 9 re-read), and
  *    the stock slot `atual.proximoSlotMs` absent; the conta's root with `candidatos` and
  *    `mantidos` empty and the memory `enviadosPreco` = three rows `n: 1`, sorted. Run 2 (another
- *    run, one hour past run 1's last instant): `slot-preco` UPDATED from the new floor with no 9,
+ *    request, one hour past run 1's last instant): `slot-preco` UPDATED from the new floor with no 9,
  *    the same keys enqueued again, every row `n: 2`. No aviso, zero ERROR lines.
- *  - **B.** The drain: run 2 two minutes after run 1, while run 1's reservations still hold the
- *    price slot ahead (the slot's floor is three minutes past the clock): ONE INFO
+ *  - **B.** The drain: run 2 (the nightly, no request) two minutes after run 1 (a request), while
+ *    run 1's reservations still hold the price slot ahead (the slot's floor is three minutes past the clock): ONE INFO
  *    `drenagem-em-curso`, nothing enqueued, `slot-preco` read once and its `updateTime` unchanged,
- *    `drenagem: 1` in the root, the memory emptied (a night with no send restarts the counts) and
+ *    `drenagem: 1` in the root (its rows `adiadosDrenagem`, never `naoSolicitada`), the memory
+ *    emptied (a night with no send restarts the counts) and
  *    no `lojaIntegradaPrecoParado` decided: an OPEN divergence row, which run 1 (no drain)
  *    resolves, seeded open again before run 2 stays as it was, its `updateTime` unchanged.
  *
@@ -300,8 +306,18 @@ function lojaDoMundo() {
   });
 }
 
-/** Run `execucaoId` to its end, every slice at the FROZEN clock `agoraMs`. */
-async function rodar(execucaoId: string, agoraMs: number): Promise<RunObservadoLi> {
+/** The "Atualizar preços" request for the suite's conta, carried by a run's first slice. */
+const PEDIDO = { contaId: CONTA, permitirBaixar: false } as const;
+
+/**
+ * Run `execucaoId` to its end, every slice at the FROZEN clock `agoraMs`; its first slice carries
+ * `pedido` (or nothing: the nightly).
+ */
+async function rodar(
+  execucaoId: string,
+  agoraMs: number,
+  pedido: typeof PEDIDO | null,
+): Promise<RunObservadoLi> {
   __resetAllReadCaches();
   const loja = lojaDoMundo();
   let leiturasDoSlot = 0;
@@ -324,7 +340,12 @@ async function rodar(execucaoId: string, agoraMs: number): Promise<RunObservadoL
     if (n >= 60) throw new Error('a cadeia do reconcile não terminou em 60 fatias');
     const r = await despacharReconcileEstoqueLi(
       dbDaCadeia,
-      { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId, seq },
+      {
+        tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
+        execucaoId,
+        seq,
+        ...(n === 0 && pedido !== null ? { precoSolicitado: pedido } : {}),
+      },
       {
         ambiente,
         agoraMs: () => agoraMs,
@@ -393,7 +414,7 @@ async function runEncerrado(r: RunObservadoLi, execucaoId: string): Promise<void
   expect(run).not.toHaveProperty('proximoSlotMs');
 }
 
-/** The run's three sends, as the producer handed them to the SDK, all accepted. */
+/** The run's three sends (its request's), as the producer handed them to the SDK, all accepted. */
 function enviosDoRun(r: RunObservadoLi, inicioDoRunMs: number, primeiroMs: number): void {
   expect(r.envios.map((e) => e.aceito)).toEqual([true, true, true]);
   expect(r.envios.map((e) => e.tarefa.produtoId)).toEqual(ORDEM_DOS_ENVIOS);
@@ -404,9 +425,9 @@ function enviosDoRun(r: RunObservadoLi, inicioDoRunMs: number, primeiroMs: numbe
       tipo: TIPO_TAREFA_PRECO_LI,
       contaId: CONTA,
       produtoId: ORDEM_DOS_ENVIOS[k],
-      origem: ORIGEM_TAREFA_PRECO_LI.reconcile,
+      origem: ORIGEM_TAREFA_PRECO_LI.atualizacao,
       geracao: 0,
-      baixar: false,
+      baixar: PEDIDO.permitirBaixar,
       janela,
       tabelaNormalId: TAB_N,
       tabelaPromocionalId: null,
@@ -456,7 +477,7 @@ describe.skipIf(!EMULATED || !TASKS)(
     });
 
     it(
-      'price on + canary * as parameters: run 1 creates slot-preco and enqueues three ids-only sends 8 s apart; run 2 an hour later updates it with no 9 and counts every key a second time',
+      'price on + canary * as parameters, each run a request for the conta: run 1 creates slot-preco and enqueues three ids-only sends 8 s apart; run 2 an hour later updates it with no 9 and counts every key a second time',
       // Two whole runs on the real emulators; CI runners are several times slower.
       { timeout: 240_000 },
       async () => {
@@ -468,7 +489,7 @@ describe.skipIf(!EMULATED || !TASKS)(
 
         // ---- Run 1 ----------------------------------------------------------------------------
         const t1 = AGORA_RECONCILE_MS;
-        const run1 = await rodar('estoque-reconcile-ci-preco-fila-1', t1);
+        const run1 = await rodar('estoque-reconcile-ci-preco-fila-1', t1, PEDIDO);
         await runEncerrado(run1, 'estoque-reconcile-ci-preco-fila-1');
         // The slot did not exist: the reservation starts at the slot's floor, three sends on.
         const piso1 = pisoDoSlotEstoqueLi(t1);
@@ -497,7 +518,7 @@ describe.skipIf(!EMULATED || !TASKS)(
 
         // ---- Run 2, one hour past run 1's last instant -----------------------------------------
         const t2 = piso1 + 3 * INTERVALO_SLOT_PRECO_LOTE_LI_MS + 3_600_000;
-        const run2 = await rodar('estoque-reconcile-ci-preco-fila-2', t2);
+        const run2 = await rodar('estoque-reconcile-ci-preco-fila-2', t2, PEDIDO);
         await runEncerrado(run2, 'estoque-reconcile-ci-preco-fila-2');
         const piso2 = pisoDoSlotEstoqueLi(t2);
         // Advanced from the NEW floor (the stored instant is long past), by an update.
@@ -532,7 +553,7 @@ describe.skipIf(!EMULATED || !TASKS)(
     );
 
     it(
-      'the drain: run 2 two minutes after run 1, while run 1’s sends still hold slot-preco ahead — ONE INFO, nothing enqueued, the slot untouched, the memory emptied, an open Parado row left as it was (run 1 resolved one)',
+      'the drain: the nightly two minutes after a request’s run, while its sends still hold slot-preco ahead — ONE INFO, nothing enqueued, the slot untouched, the memory emptied, an open Parado row left as it was (the request’s run resolved one)',
       // Two whole runs on the real emulators; CI runners are several times slower.
       { timeout: 240_000 },
       async () => {
@@ -540,14 +561,14 @@ describe.skipIf(!EMULATED || !TASKS)(
         expect(process.env[VALVULA_ENV_LI.preco]).not.toBe('on');
         await semearMundo();
 
-        // An OPEN divergence row of an earlier run: run 1, no drain, decides it (its gate did not
-        // trip) and resolves it.
+        // An OPEN divergence row of an earlier run: run 1 (a request that queued its sends, no
+        // drain) answers it and resolves it.
         const parado = db().collection('avisos').doc(CHAVE_PARADO_DIVERGENCIA);
         await parado.set(PARADO_ABERTO);
 
         // A day after case A's clock, so no send here shares a name with one of case A's.
         const t1 = AGORA_RECONCILE_MS + 86_400_000;
-        const run1 = await rodar('estoque-reconcile-ci-preco-fila-b1', t1);
+        const run1 = await rodar('estoque-reconcile-ci-preco-fila-b1', t1, PEDIDO);
         await runEncerrado(run1, 'estoque-reconcile-ci-preco-fila-b1');
         enviosDoRun(run1, t1, pisoDoSlotEstoqueLi(t1));
         expect((await parado.get()).data()?.resolvidoEm).not.toBeNull();
@@ -558,10 +579,11 @@ describe.skipIf(!EMULATED || !TASKS)(
         const antes = await carimbos(SLOT_PRECO_PATH);
         expect(antes).not.toBeNull();
 
-        // Two minutes later: another minute window (so the run is taken), the slot still ahead.
+        // Two minutes later, the nightly (no request — a request's own conta is never drained):
+        // another minute window (so the run is taken), the slot still ahead.
         const t2 = t1 + 120_000;
         expect(armazenado).toBeGreaterThan(t2);
-        const run2 = await rodar('estoque-reconcile-ci-preco-fila-b2', t2);
+        const run2 = await rodar('estoque-reconcile-ci-preco-fila-b2', t2, null);
         await runEncerrado(run2, 'estoque-reconcile-ci-preco-fila-b2');
 
         // ONE INFO, decided once for the run; nothing enqueued; the slot read once, never written.
@@ -588,6 +610,8 @@ describe.skipIf(!EMULATED || !TASKS)(
         });
         expect(contadores[F.enfileirados] ?? 0).toBe(0);
         expect(contadores[F.reservasSlot] ?? 0).toBe(0);
+        // Drained, so its rows are the drain's, never counted naoSolicitada.
+        expect(contadores[F.naoSolicitada] ?? 0).toBe(0);
         const raiz2 = await raiz();
         expect(raiz2?.execucaoPreco?.candidatos).toEqual([]);
         expect(raiz2?.enviadosPreco).toEqual([]);

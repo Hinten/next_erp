@@ -94,6 +94,18 @@ function setup() {
 }
 
 describe('top-products report session', () => {
+  it('shares all ranked IDs with the catalog in both directions without fetching report decorations', async () => {
+    const { runner, load, hydrate } = setup();
+    const first = await runner.ranking(db, scope, filters);
+    expect(first.report.rows).toHaveLength(3);
+    expect(hydrate).not.toHaveBeenCalled();
+    expect((await runner.run(db, scope, filters, 1)).fromCache).toBe(true);
+    expect((await runner.ranking(db, scope, filters)).fromCache).toBe(true);
+    expect(hydrate).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+    await runner.ranking(db, scope, filters, true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
   it('reuses the complete snapshot and resolved photos without another data read', async () => {
     const { runner, load, hydrate } = setup();
     const first = await runner.run(db, scope, filters, 2);

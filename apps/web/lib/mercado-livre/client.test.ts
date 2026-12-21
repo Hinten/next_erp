@@ -42,6 +42,43 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('UPtin migration client', () => {
+  const target = { integracaoId: 'account', produtoId: 'p1', linkDocId: 'listing' };
+  const request = {
+    ...target,
+    acao: 'iniciar' as const,
+    mcp: { id: 'c8802d3f-0a92-4a2f-9430-73e1284efdb1', revision: 9 },
+  };
+
+  it('sends only the reviewed identity and exact target and preserves manual recovery', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ estado: 'iniciada' }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ estado: 'pendente' }));
+    const ml = client(fetchImpl);
+    expect(await ml.migrarAnuncio(request)).toEqual({ estado: 'iniciada' });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'http://localhost:3006/api/marketplace/mercado-livre/migrar-anuncio',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(request),
+        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+      }),
+    );
+    const manual = { ...target, acao: 'reverificar' as const };
+    expect(await ml.migrarAnuncio(manual)).toEqual({ estado: 'pendente' });
+    expect(fetchImpl.mock.calls[1]![1].body).toBe(JSON.stringify(manual));
+  });
+
+  it('never retries a reviewed start on a dropped response', async () => {
+    const fetchImpl = vi.fn().mockRejectedValue(new TypeError('offline'));
+    await expect(client(fetchImpl).migrarAnuncio(request)).rejects.toBeInstanceOf(
+      MercadoLivreClientNetworkError,
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('shipment tracking client', () => {
   it('GETs with the Firebase token and only the encoded pedido ID', async () => {
     const body = { name: 'Carrier', url: 'http://carrier.example/track?pedido=01' };

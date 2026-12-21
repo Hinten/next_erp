@@ -18,6 +18,7 @@ import {
   ShopeePriceSyncTasksDisabledError,
 } from '@/lib/shopee/precos/errosPreco';
 import type { ContextoContaPreco } from '@/lib/shopee/precos/regiaoPreco';
+import { CODIGO_PRECO_DESLIGADO, MSG_PRECO_DESLIGADO } from '@/lib/shopee/precos/valvulaPreco';
 import { FakeDb, asDb, grpc, type DocData } from '@/lib/shopee/testing/fakeDb';
 
 /**
@@ -134,6 +135,9 @@ beforeEach(() => {
   h.avaliar.mockResolvedValue({ ok: true, contexto: CONTEXTO });
   h.enqueue.mockResolvedValue(undefined);
   vi.stubEnv('SHOPEE_TASKS_DISABLED', '');
+  // Written before the valve: the route's own valve pins override this.
+  vi.stubEnv('SHOPEE_MODO_PRECO', 'on');
+  vi.stubEnv('SHOPEE_CANARIO_PRECO', '*');
   vi.spyOn(Date, 'now').mockReturnValue(AGORA_MS);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -242,6 +246,32 @@ describe('(3) a válvula é lida ANTES de qualquer leitura ou criação (M27)', 
 });
 
 /* ------------------------------ (4) the conta ------------------------------ */
+
+describe('(3b) a válvula de PREÇO — a ativação em produção', () => {
+  it('⛔ `SHOPEE_MODO_PRECO` AUSENTE ⇒ 503 SHOPEE_PRECO_DESLIGADO: ZERO documentos, zero conta, zero enfileiramento', async () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', '');
+
+    const res = await POST(req({ integracaoId: INT }, AUTORIZADO));
+
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({
+      error: MSG_PRECO_DESLIGADO,
+      code: CODIGO_PRECO_DESLIGADO,
+    });
+    expect(db.writes).toEqual([]);
+    expect(h.loadCtx).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('PAR — `dry-run` INICIA o job (o despacho simula; o relatório é o ensaio)', async () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', 'dry-run');
+
+    const res = await POST(req({ integracaoId: INT }, AUTORIZADO));
+
+    expect(res.status).toBe(202);
+    expect(h.enqueue).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('(4) as guardas da conta — ANTES do job (C-j)', () => {
   it('uma conta inexistente ou de outro tipo ⇒ 404, nenhum job', async () => {

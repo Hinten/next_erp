@@ -217,12 +217,14 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
     if (text?.smart && value?.op === 'eq') return 'eq';
     return text?.allowSuffix && value?.op === 'endsWith' ? 'endsWith' : 'contains';
   });
+  const term = local.trim();
   const apply = () => {
+    setLocal(term);
     if (op === 'smart') {
-      if (text?.smart) onApply({ ...text.smart(local.trim()), smart: true });
+      if (text?.smart) onApply({ ...text.smart(term), smart: true });
       return;
     }
-    onApply({ op, value: local.trim() });
+    onApply({ op, value: term });
   };
   const labels = {
     smart: 'busca inteligente',
@@ -230,7 +232,7 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
     contains: 'contém',
     endsWith: 'termina com',
   };
-  const disabled = text ? !text.isValid(local) : local.trim() === '';
+  const disabled = term === '' || (text !== undefined && !text.isValid(term));
   return (
     <FilterShell
       onClear={() => {
@@ -247,7 +249,7 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
             ...(text?.smart
               ? [
                   { value: 'smart', label: 'Inteligente' },
-                  { value: 'eq', label: 'Igual a' },
+                  { value: 'eq', label: text.exactLabel ?? 'Igual a' },
                 ]
               : []),
             { value: 'contains', label: text?.containsLabel ?? 'Contém' },
@@ -267,6 +269,7 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
         description={text?.description}
         value={local}
         onChange={(e) => setLocal(e.currentTarget.value)}
+        onBlur={() => setLocal(term)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !disabled) {
             e.preventDefault();

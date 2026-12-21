@@ -541,6 +541,49 @@ describe('importShipmentMercadoLivre — happy path write', () => {
     });
   });
 
+  // 12-17 incident: an update with a substatus the mapper did not list arrived
+  // seconds after the checkout and was read as "postado", erasing it.
+  it.each([
+    [
+      'an unlisted pre-handoff substatus',
+      'a_substatus_ml_adds_tomorrow',
+      ESTADO_FRETE.checkFinalizado,
+    ],
+    ['a carrier-handoff substatus', 'picked_up', ESTADO_FRETE.postado],
+  ])('a checked-out freight receiving %s (%s) ends as %s', async (_caso, substatus, expected) => {
+    const db = new FakeDb();
+    seedConta(db);
+    seedIntFreteCanonico(db);
+    seedOrderMl(db, 'pedido-1', 1);
+    db.seed('pedidos', 'pedido-1', {
+      estado: ESTADO_PEDIDO.pago,
+      ehSaida: true,
+      integracaoPedidoOuterRef: `documents/integracao/${INTEGRACAO_ID}`,
+      freteInicial: {
+        estado: ESTADO_FRETE.checkFinalizado,
+        externalId: '777',
+        ultimaModificacao: Date.parse('2026-01-15T11:35:16.000Z') * 1000,
+        prazoDespacho: Date.parse('2026-01-15T19:00:00.000Z') * 1000,
+      },
+    });
+    const getShipment = vi.fn(async () =>
+      makeShipment({
+        id: 777,
+        status: 'ready_to_ship',
+        substatus,
+        lastUpdated: '2026-01-15T11:35:20.000Z',
+      }),
+    );
+
+    expect(await importShipmentMercadoLivre(deps(db, makeApi({ getShipment })), 777)).toEqual({
+      pedidoId: 'pedido-1',
+      skipped: null,
+    });
+    expect(db.lastPatch('pedidos', 'pedido-1')!.freteInicial).toMatchObject({
+      estado: expected,
+    });
+  });
+
   it('merges freteInicial (preserving unmapped + null-mapped fields and estado) and writes EXACTLY {freteInicial, ultimaModificacao}', async () => {
     const db = new FakeDb();
     seedConta(db);

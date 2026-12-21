@@ -73,14 +73,25 @@ describe.skipIf(!EMULATED)('member stock gate — production Enterprise pipeline
       expect((await produtoCollection.docRef(db(), {}, String(id)).get()).exists).toBe(false);
   });
 
-  it.each(['sweep', 'manual'] as const)(
+  // `window` is the incremental tier: the moved estoques by collection group
+  // (`depositoOuterRef equalAny` + `ultimaModificacao >`), then two
+  // `documents()` key reads (paiId, then the S1 admission) — the reads that
+  // replaced the per-anchor MAX aggregates which could not finish inside the
+  // 60 s pipeline deadline on production.
+  it.each(['sweep', 'window', 'manual'] as const)(
     '%s projects the real member block and sends only the sibling',
     async (source) => {
       const args = { integracaoId: conta, depositoId: deposito };
       const rows =
         source === 'manual'
           ? await fetchStockFamiliesByIds(db(), { ...args, anchorIds: [parent] })
-          : (await fetchStockFamilies(db(), { ...args, changedSinceMs: -1, pageLimit: 10 })).rows;
+          : (
+              await fetchStockFamilies(db(), {
+                ...args,
+                changedSinceMs: source === 'window' ? Date.now() - 3_600_000 : -1,
+                pageLimit: 10,
+              })
+            ).rows;
       expect(rows).toHaveLength(1);
       const row = rows[0]!;
       expect(row.anchorId).toBe(parent);

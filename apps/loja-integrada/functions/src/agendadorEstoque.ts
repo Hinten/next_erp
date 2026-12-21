@@ -13,7 +13,9 @@ import { getAdminApp } from './lib/admin';
 /**
  * The COMPOSITION ROOT of the STOCK-queue producer for this functions codebase (master plan
  * step 12, PR 12-e): the send run's one `deriva` follow-up, the stock trigger and its kit fan-out
- * (PR 12-f) and the daily reconcile's queue phase (PR 12-g) enqueue through it. The manual push
+ * (PR 12-f), the daily reconcile's queue phase (PR 12-g) and the listing Enviar's step of an
+ * existing variation (`lib/lojaIntegrada/anuncio/tarefasDoFilho.ts`, step 11, bound by
+ * `./depsEscrita`) enqueue through it. The manual push
  * (PR 12-h) enqueues from App Hosting, through that backend's own root (`lib/firebase/filasLi.ts`). What a rejection means, the window, the task name and
  * the schedule are the pure module's (`lib/lojaIntegrada/estoque/agendadorEstoque.ts`); this
  * file only binds the Admin SDK's task queue, mapping the producer's `agendarParaMs` onto the

@@ -9,8 +9,8 @@ import { db } from './admin';
  *
  * It crafts the exact envelope ME sends (`{ event, data: { id, status,
  * tracking } }`), signs it with `X-ME-Signature = HMAC-SHA256(rawBody,
- * MELHOR_ENVIO_CLIENT_SECRET)` (base64, the shape of the example in ME's webhook
- * doc; the route tries base64 first and still accepts hex as a fallback),
+ * MELHOR_ENVIO_CLIENT_SECRET)` (base64, the only encoding the route accepts:
+ * every production delivery used it, so the earlier hex fallback was removed),
  * POSTs it to the running app, then reads the targeted pedido back so you can see
  * `freteInicial.estado` / `codRastreio` change. The route's guards still apply
  * (terminal estados never regress; unmapped status → no-op).

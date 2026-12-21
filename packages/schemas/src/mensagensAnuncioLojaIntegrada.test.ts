@@ -92,6 +92,26 @@ const RECUSAS = [
     'SKU-A: preencha o peso bruto, a altura, a largura e a profundidade na aba Dimensões e peso.',
   ),
   recusa(
+    R.kitSemCaixa,
+    { rotulo: 'COMP-A' },
+    'COMP-A: preencha a altura, a largura e a profundidade na aba Dimensões e peso. É componente de um kit, e a caixa do kit é calculada pelos componentes: nenhum deles tem as três medidas.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'KIT-B', motivo: 'ciclo', cadeia: ['KIT-A', 'KIT-B', 'KIT-A'] },
+    'KIT-B está num ciclo de kits (KIT-A › KIT-B › KIT-A): um kit não pode conter a si mesmo, e o peso e a caixa não podem ser calculados. Tire o componente que fecha o ciclo, na aba Kit.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'K5', motivo: 'profundidade', cadeia: ['K1', 'K2', 'K3', 'K4', 'K5'] },
+    'K5 está numa cadeia de kits dentro de kits com mais de 4 níveis (K1 › K2 › K3 › K4 › K5), e o peso e a caixa não podem ser calculados. Use componentes que não sejam kits, na aba Kit.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'COMP-A', motivo: 'naoCarregado', cadeia: [] },
+    'COMP-A não pôde ser lido para calcular o peso e a caixa do kit. Envie de novo; se continuar, confira os componentes do kit na aba Kit.',
+  ),
+  recusa(
     R.semOpcoes,
     { rotulo: 'SKU-A' },
     'A variação SKU-A não tem opções escolhidas (cor, tamanho...). Abra essa variação e escolha as opções na aba Variações dela.',
@@ -487,6 +507,26 @@ const NOTAS = [
     N.trocadoNaLoja,
     { campo: CAMPO_PRODUTO_LI.marca, antes: null, depois: 'Marca Y' },
     'Trocado na loja: Marca, de vazio para Marca Y.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.destaque, antes: 'false', depois: 'true' },
+    'Trocado na loja: Destaque, de não para sim.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.usado, antes: 'true', depois: 'false' },
+    'Trocado na loja: Produto usado, de sim para não.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.usado, antes: null, depois: 'true' },
+    'Trocado na loja: Produto usado, de vazio para sim.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.categorias, antes: 'true', depois: '12,34' },
+    'Trocado na loja: Categoria, de true para 12,34.',
   ),
   nota(
     N.vazioNoErp,

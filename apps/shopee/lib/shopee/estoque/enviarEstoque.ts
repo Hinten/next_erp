@@ -106,6 +106,7 @@ import {
   MAX_MODELOS_POR_TASK,
   MOTIVOS_DE_PAUSA,
   PAUSE_REENQUEUE_JITTER_MAX_S,
+  STOCK_SEND_MAX_ATTEMPTS,
   isShopeeStockSyncEnabled,
   maxPauseReenqueues,
   pausaFeriasH,
@@ -118,6 +119,7 @@ import {
   MENSAGEM_POR_MOTIVO,
   MOTIVO_ESTOQUE_SHOPEE,
   RESULTADO_MODELO,
+  ShopeeEstoqueNadaAceitoError,
   ShopeeStockTasksDisabledError,
   limitarMensagemEstoque,
   type LinhaDeModeloEnviada,
@@ -283,11 +285,14 @@ export interface EnvioEstoqueDeps {
   /** The ONE clock reading of this dispatch, in MILLISECONDS. */
   readonly nowMs: number;
   /**
-   * The queue's attempt counter, LOGGED and never branched on.
+   * The queue's attempt counter, 0-based.
    *
-   * Nothing this handler does depends on which attempt it is: the payload is
-   * sent verbatim every time, and every arm either finishes the task or
-   * rethrows for the queue's own ladder. It is carried so a log line can say
+   * The payload is sent verbatim on every attempt, and every arm either
+   * finishes the task or rethrows for the queue's own ladder. ONE branch reads
+   * it: a 200 that landed NOTHING because Shopee refused every model for its own
+   * transient reason throws {@link ShopeeEstoqueNadaAceitoError} on every
+   * attempt but the last (`STOCK_SEND_MAX_ATTEMPTS - 1`), which records the
+   * partial instead. Absent reads as `0`. It is also logged, so a line can say
    * "this listing has now failed twice" without a second data source.
    */
   readonly retryCount?: number;
@@ -494,7 +499,18 @@ function classificarCodigoDeEstoque(
   // ---- J: Shopee's own hiccup. ----
   if (kind === SHOPEE_ERROR_KIND.transient) return { arm: 'transitorio' };
   if (nu === 'error_inner' || nu === 'error_system_busy') return { arm: 'transitorio' };
+  // `product.error_internal` — an ENVELOPE code no page documents, measured on
+  // BR production at the 05:10Z daily burst of 2026-12-21, beside the "rate
+  // limiter" refusals and two `error_server`s; the same listing was accepted
+  // the five days before. The EXACT code: a longer one stays arm K.
+  if (nu === 'error_internal') return { arm: 'transitorio' };
   if (msg.includes('please try later')) return { arm: 'transitorio' };
+  // Shopee's INTERNAL product-service limiter, measured on BR production as a
+  // per-model `failed_reason` ("Failed to update product : failed to wait for
+  // rate limiter: rate: Wait(n=1) would exceed context deadline", 2026-12-19).
+  // Not our `error_limit` quota — that arrives as `ShopeeRateLimitError` and
+  // never reaches this table.
+  if (msg.includes('rate limiter')) return { arm: 'transitorio' };
 
   // ---- K ----
   return { arm: 'desconhecida' };
@@ -569,6 +585,9 @@ function motivoDoModeloRecusado(texto: string): MotivoEstoqueShopee {
       // A transient-looking reason on ONE model of an otherwise accepted call
       // is not retryable either: the other models landed, and re-driving the
       // task would republish them. Recorded with the raw text instead.
+      // (When NO model landed and every reason is transient, the call never
+      // gets here before its last attempt: `atribuirEGravar` throws for a
+      // retry — see `nadaAceitoPorFalhaTransitoria`.)
       return MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida;
   }
 }
@@ -719,6 +738,24 @@ interface ClampDoModelo {
 }
 
 /**
+ * The model a `failure_list` row refuses. An ABSENT `model_id` is the no-model
+ * item's key, `0` — the page's own "0 for no model item".
+ *
+ * ⚠️ Measured, not assumed: on BR production (2026-12-16) Shopee refused nine
+ * NO-model items with a refusal row that carried no `model_id` at all, while it
+ * keyed the same kind of item's ACCEPTED row `0`. The package reads the absent
+ * key as `null`; this is the ONE place that turns it into `0`, and every reader
+ * of `failure_list` below goes through it, so the attribution, the floor's
+ * refused set and the retry merge can never disagree about which model a row
+ * names. On a HAS-model listing a `0` matches no model in the payload, so such a
+ * row attributes to nothing and its models stay `sem-resposta` (counted, never
+ * recorded as a refusal) — the safe reading of a refusal nobody can attribute.
+ */
+function modeloDaRecusa(linha: ShopeeUpdateStock['failure_list'][number]): number {
+  return linha.model_id ?? 0;
+}
+
+/**
  * Attribution by `model_id`, through a `Map`.
  *
  * ⚠️ **Never by position.** Shopee is free to reorder either list and to answer
@@ -746,7 +783,7 @@ function atribuirPorModelo(
   for (const linha of envelope.success_list) aceitos.add(linha.model_id);
   const recusas = new Map<number, string>();
   for (const linha of envelope.failure_list) {
-    recusas.set(linha.model_id, linha.failed_reason ?? '');
+    recusas.set(modeloDaRecusa(linha), linha.failed_reason ?? '');
   }
 
   const linhas: LinhaDeModeloEnviada[] = [];
@@ -1255,7 +1292,38 @@ async function atribuirEGravar(
   if (!pisoJaTentado && algumaRecusaDePiso(envelope)) {
     return caminhoDoPisoPorModelo(ctx, envelope, a);
   }
+  if (
+    nadaAceitoPorFalhaTransitoria(envelope, a) &&
+    (ctx.deps.retryCount ?? 0) < STOCK_SEND_MAX_ATTEMPTS - 1
+  ) {
+    // Nothing is written: a retry that succeeds must not find a refusal
+    // recorded behind it (arm J's rule, one altitude down).
+    throw new ShopeeEstoqueNadaAceitoError(
+      ctx.payload.itemId,
+      envelope.failure_list.length,
+      envelope.failure_list[0]?.failed_reason ?? '',
+    );
+  }
   return gravarEnvelope(ctx, a, false);
+}
+
+/**
+ * Whether this 200 LANDED NOTHING because Shopee refused every model of the
+ * call for its own hiccup: no model accepted, an empty `success_list`, and
+ * every `failure_list` reason read as arm J (`transitorio`) by the ONE table.
+ *
+ * ⚠️ All three, and each is the safe direction. One accepted model means a
+ * retry would republish it (the per-model rule in `motivoDoModeloRecusado`);
+ * one refusal of any other arm is a verdict a retry cannot change, so the call
+ * is recorded as today; and an empty `failure_list` is not a refusal at all.
+ */
+function nadaAceitoPorFalhaTransitoria(envelope: ShopeeUpdateStock, a: Atribuicao): boolean {
+  if (a.enviados > 0 || envelope.success_list.length > 0) return false;
+  if (envelope.failure_list.length === 0) return false;
+  return envelope.failure_list.every((linha) => {
+    const texto = linha.failed_reason ?? '';
+    return classificarCodigoDeEstoque(texto, texto, SHOPEE_ERROR_KIND.other).arm === 'transitorio';
+  });
 }
 
 /**
@@ -1303,7 +1371,7 @@ async function caminhoDoPisoPorModelo(
   a: Atribuicao,
 ): Promise<ResultadoEnvioEstoqueShopee> {
   const recusados = new Set<number>();
-  for (const linha of primeiro.failure_list) recusados.add(linha.model_id);
+  for (const linha of primeiro.failure_list) recusados.add(modeloDaRecusa(linha));
 
   let promocoes;
   try {
@@ -1388,7 +1456,7 @@ function mesclarEnvelopes(
       ...segundo.success_list,
     ],
     failure_list: [
-      ...primeiro.failure_list.filter((l) => !reenviados.has(l.model_id)),
+      ...primeiro.failure_list.filter((l) => !reenviados.has(modeloDaRecusa(l))),
       ...segundo.failure_list,
     ],
   };

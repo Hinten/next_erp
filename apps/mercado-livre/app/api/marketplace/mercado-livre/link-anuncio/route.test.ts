@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   searchItemsByUserProduct: vi.fn(),
   getItem: vi.fn(),
   docRef: vi.fn(),
+  membrosDaFamilia: vi.fn(),
 }));
 
 vi.mock('@/lib/firebase/admin', () => ({ getAdminFirestore: () => ({}) }));
@@ -42,6 +43,13 @@ vi.mock('@delfrance/data/admin/collections', async (importActual) => {
       docRef: h.docRef,
     },
   };
+});
+
+// The stored-member fallback's Firestore read; its query shape is covered by
+// `upMemberLink`'s own tests, so here only the wiring is under test.
+vi.mock('@/lib/marketplace/anuncios/upMemberLink', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/marketplace/anuncios/upMemberLink')>();
+  return { ...actual, membrosDaFamilia: h.membrosDaFamilia };
 });
 
 const { POST } = await import('./route');
@@ -90,6 +98,7 @@ beforeEach(() => {
   h.getUserProductFamily.mockResolvedValue({ user_products_ids: ['MLBU1'] });
   h.searchItemsByUserProduct.mockResolvedValue({ results: ['MLB999'] });
   h.getItem.mockResolvedValue({ id: 'MLB999', permalink: 'https://ml/MLB999' });
+  h.membrosDaFamilia.mockResolvedValue([]);
   seedLink({
     contaOuterRef: `documents/integracao/${CONTA}`,
     id: FAMILIA,
@@ -151,6 +160,33 @@ describe('POST /api/marketplace/mercado-livre/link-anuncio', () => {
     h.getItem.mockRejectedValue(gone);
 
     expect((await POST(req(validBody))).status).toBe(404);
+  });
+
+  it('opens a stored member when ML no longer resolves the família id', async () => {
+    // The production case: the família endpoint 404s for a live listing whose
+    // variations all open fine. The route falls back to the member links on
+    // disk instead of answering "o anúncio não existe mais".
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    h.getUserProductFamily.mockRejectedValue(
+      new MercadoLivreHttpError('ML 404: not found', 404, null),
+    );
+    h.membrosDaFamilia.mockResolvedValue([
+      { itemId: 'MLB5505755561', status: 'active' },
+      { itemId: 'MLB5505755559', status: 'paused' },
+    ]);
+    h.getItem.mockResolvedValue({ id: 'MLB5505755561', permalink: 'https://ml/MLB5505755561' });
+
+    const res = await POST(req(validBody));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: 'https://ml/MLB5505755561' });
+    // Asked for THIS listing's members — produto and parent link from the body.
+    expect(h.membrosDaFamilia).toHaveBeenCalledWith(expect.anything(), {
+      produtoId: PRODUTO,
+      linkDocId: LINK,
+    });
+    expect(h.getItem).toHaveBeenCalledWith('MLB5505755561');
+    vi.mocked(console.warn).mockRestore();
   });
 
   it('maps an ML failure instead of throwing a 500', async () => {

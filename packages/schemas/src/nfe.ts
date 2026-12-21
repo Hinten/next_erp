@@ -127,6 +127,65 @@ export function envioSemResposta(
 }
 
 /**
+ * Prefix of the id of the copy pedido "Desvincular NF-e" moves an NF-e onto.
+ * The id is `desvinc-<chave>` — deterministic, so a retried move finds the
+ * copy it already made (root `CLAUDE.md` rule 7, tier 0), and a late
+ * cancelamento of a moved note can follow it there.
+ */
+export const PEDIDO_COPIA_DESVINCULO_PREFIXO = 'desvinc-';
+
+/** The copy pedido id for the NF-e of `chave` (see {@link PEDIDO_COPIA_DESVINCULO_PREFIXO}). Pure. */
+export function pedidoCopiaDesvinculoId(chave: string): string {
+  return `${PEDIDO_COPIA_DESVINCULO_PREFIXO}${chave}`;
+}
+
+/**
+ * Why this NF-e cannot be unlinked from its pedido ("Desvincular NF-e"), or
+ * `null` when it can.
+ *
+ * Every SETTLED estado can be unlinked: `aprovada` (SEFAZ refused the
+ * cancelamento, so the copy becomes the origin of a devolução), `cancelada`,
+ * `numeracaoInutilizada`, and `rejeitada`/`error`. What it refuses is an NF-e
+ * SEFAZ may still be working on: an in-flight estado (`gerado`, `enviando`,
+ * `aguardandoResposta`, `'3'`/`'4'`), and an EPEC (`'p'`) not yet transmitted.
+ * The reconciler's tasks and the emit claim are keyed on the pedido id, so a
+ * note moved mid-flight would be lost by them. That also covers a live send
+ * reservation and an unanswered send (`envioSemResposta`): both exist only on
+ * an in-flight doc.
+ *
+ * ⚠️ apps/nfe refuses three more cases on the server, which this rule cannot
+ * see: a `rejeitada`/`error` whose cStat still blocks re-emission (SEFAZ may
+ * hold that número), an EPEC awaiting conciliation, and a carta de correção
+ * still in flight. Its 409 carries the reason, which apps/web shows as is.
+ *
+ * Shared by apps/nfe (the move) and apps/web (the action's pre-check). Pure.
+ */
+export function motivoNaoDesvincularNfe(
+  nota: Pick<NotaFiscalEletronica, 'estado' | 'chave'>,
+): string | null {
+  if (!nota.chave) {
+    return 'Esta NF-e não tem chave de acesso: não há nota a desvincular.';
+  }
+  if (ESTADOS_DESVINCULAVEIS.has(nota.estado)) return null;
+  if (nota.estado === ESTADO_NFE.epecAprovado) {
+    return 'NF-e em contingência EPEC: transmita a NF-e completa à SEFAZ antes de desvincular.';
+  }
+  return (
+    'A NF-e ainda está em processamento na SEFAZ. Aguarde o resultado ' +
+    '(ou use "Verificar novamente") antes de desvincular.'
+  );
+}
+
+/** The settled estados "Desvincular NF-e" may move (see {@link motivoNaoDesvincularNfe}). */
+const ESTADOS_DESVINCULAVEIS: ReadonlySet<EstadoNFe> = new Set<EstadoNFe>([
+  ESTADO_NFE.aprovada,
+  ESTADO_NFE.cancelada,
+  ESTADO_NFE.numeracaoInutilizada,
+  ESTADO_NFE.rejeitada,
+  ESTADO_NFE.error,
+]);
+
+/**
  * NF-e chave de acesso: 44 characters, of which positions 6–17 may be
  * alphanumeric. Shared source for every place that validates a chave string
  * (pedido `chNFeReferenciadas`, UI inputs, the generator's NFref guard).

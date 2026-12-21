@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   MercadoLivreError,
   MercadoLivreHttpError,
+  isMigrationReportAbsent,
   MercadoLivreLabelUnavailableError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
@@ -435,6 +436,45 @@ describe('createMercadoLivreApi — order payments + shipments (order import, St
     expect(payment.id).toBe(174034247387);
     expect(payment.transaction_amount).toBe(1000.02);
     expect(payment.external_reference).toBe('2000018052464608');
+  });
+
+  it('getPayment keeps a NON-numeric order_id as text instead of rejecting the body', async () => {
+    // A payment that is not an ML order's — a `marketplace: 'NONE'` charge or a
+    // Mercado Pago payment link — reaches the `payments` topic too, with the
+    // integrator's own reference text in `order_id`. A number-only shape threw
+    // on the whole body, so the handler's own skips never ran and the
+    // notification parked. Mock values only.
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse({
+        id: 9000001,
+        order_id: 'LNK-000123',
+        external_reference: 'LNK-000123',
+        marketplace: 'NONE',
+        transaction_amount: 10,
+        status: 'approved',
+      }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const payment = await api.getPayment(9000001);
+    expect(payment.order_id).toBe('LNK-000123');
+    expect(payment.marketplace).toBe('NONE');
+    expect(payment.transaction_amount).toBe(10);
+  });
+
+  it('getPayment still reads a quoted numeric order_id as a NUMBER, and never rounds one', async () => {
+    // The near-miss pair for the widening above: a digit string is still the
+    // #1087 quoted number, while one past 2^53 must NOT come back rounded to a
+    // neighbouring id — it stays the exact text ML sent.
+    const body = (orderId: string) =>
+      vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+        jsonResponse({ id: 9000002, order_id: orderId, status: 'approved' }),
+      );
+    const quoted = await createMercadoLivreApi(cfg(body('2000000000000001'))).getPayment(9000002);
+    expect(quoted.order_id).toBe(2000000000000001);
+    expect(typeof quoted.order_id).toBe('number');
+
+    const unsafe = await createMercadoLivreApi(cfg(body('9007199254740993'))).getPayment(9000002);
+    expect(unsafe.order_id).toBe('9007199254740993');
   });
 
   it('a schema failure names the offending field in the MESSAGE, not only in issues', async () => {
@@ -1342,6 +1382,38 @@ describe('createMercadoLivreApi — User-Products family fan-out (#521)', () => 
     });
   });
 
+  it('getUserProductFamilyDetail hits /user-products-families/{id} — NO /sites prefix', async () => {
+    // A different resource from getUserProductFamily's: this one is the família's
+    // own record, the source of which attributes are "de agrupamento" (21/12/2026).
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse({
+        family_id: 1034108706118545,
+        family_name: 'Boné Esportivo',
+        attributes: [{ id: 'BRAND', name: 'Marca', hierarchy: 'PARENT_PK' }],
+        child_attributes_ids: ['COLOR', 'SIZE'],
+        custom_attributes_names: [],
+      }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const family = await api.getUserProductFamilyDetail('1034108706118545');
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+      'https://api.mercadolibre.com/user-products-families/1034108706118545',
+    );
+    expect(family.attributes.map((a) => a.id)).toEqual(['BRAND']);
+    expect(family.child_attributes_ids).toEqual(['COLOR', 'SIZE']);
+  });
+
+  it('getUserProductFamilyDetail defaults the three arrays to [] when ML omits or nulls them', async () => {
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse({ family_id: 1, attributes: null }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const family = await api.getUserProductFamilyDetail('1');
+    expect(family.attributes).toEqual([]);
+    expect(family.child_attributes_ids).toEqual([]);
+    expect(family.custom_attributes_names).toEqual([]);
+  });
+
   it('searchItemsByUserProduct joins ids with a comma and hits /users/{sellerId}/items/search', async () => {
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
       jsonResponse({ results: ['MLB111', 'MLB222'] }),
@@ -1541,6 +1613,44 @@ describe('createMercadoLivreApi — User-Products migration (#441)', () => {
       constructor: MercadoLivreHttpError,
       status: 404,
     });
+  });
+
+  // ⚠️ Production answers a never-migrated listing with this 400, NOT a 404
+  // (measured 2026-12-21). Driven through the real client so `err.body` is
+  // asserted in the shape the request path actually builds.
+  it.each([
+    [
+      400,
+      {
+        cause: [],
+        message: 'The item variations are not migrated yet.',
+        error: 'bad_request',
+        status: 400,
+      },
+      true,
+    ],
+    [404, { message: 'not found' }, true],
+    [400, { message: 'Invalid item id', error: 'bad_request' }, false],
+    [403, { message: 'The item variations are not migrated yet.' }, false],
+    [500, { message: 'boom' }, false],
+  ])('isMigrationReportAbsent(%i %j) is %s', async (status, body, expected) => {
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse(body, status),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const err: unknown = await api.getMigrationLiveListing('MLB1').then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(MercadoLivreHttpError);
+    expect(isMigrationReportAbsent(err)).toBe(expected);
+  });
+
+  it('isMigrationReportAbsent refuses anything that is not an HTTP error', () => {
+    expect(isMigrationReportAbsent(new Error('The item variations are not migrated yet.'))).toBe(
+      false,
+    );
+    expect(isMigrationReportAbsent(null)).toBe(false);
   });
 
   it('getMigrationLiveListing maps a 500 to an HTTP error', async () => {

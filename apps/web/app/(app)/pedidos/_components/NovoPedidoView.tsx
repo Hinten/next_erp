@@ -40,12 +40,9 @@ import { useNFeClient } from '@/lib/nfe/client';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
 import { usePedidoEnderecoCopyPreparation } from './usePedidoEnderecoCopyPreparation';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
-import {
-  integracaoPadraoTroca,
-  carregarTroca,
-  trocaAlterada,
-  type NovaTrocaSeed,
-} from './novaTroca';
+import { useOperacoesPedido } from '@/components/pickers/OperacaoPicker';
+import { novoPedidoDefaults, type NovoPedidoDefaults } from './novoPedidoDefaults';
+import { carregarTroca, trocaAlterada, type NovaTrocaSeed } from './novaTroca';
 
 // Fills the AppShell main area so the form's flex layout can pin the sticky
 // footer to the bottom regardless of how short a tab's content is.
@@ -89,7 +86,21 @@ function NovoPedidoInner({ direcao }: { direcao: Direcao }) {
   if (copiarDe) {
     return <NovoPedidoCopia direcao={direcao} originId={copiarDe} />;
   }
-  return <NovoPedidoCreate direcao={direcao} />;
+  return <NovoPedidoSimples key={direcao} direcao={direcao} />;
+}
+
+function NovoPedidoSimples({ direcao }: { direcao: Direcao }) {
+  const db = getFirebaseFirestore();
+  const ehSaida = DIRECAO[direcao].ehSaida;
+  const integracoes = useIntegracoes(db);
+  const operacoes = useOperacoesPedido(db, ehSaida);
+  if (integracoes.status === 'pending' || operacoes.isPending) return <Skeleton height={400} />;
+  return (
+    <NovoPedidoCreate
+      direcao={direcao}
+      novoDefaults={novoPedidoDefaults(integracoes.rows, ehSaida, operacoes.data ?? [])}
+    />
+  );
 }
 
 /**
@@ -267,7 +278,6 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 }
 
 function NovaTroca({ ids }: { ids: string[] }) {
-  const integracoes = useIntegracoes(getFirebaseFirestore());
   const { data, error } = useQuery({
     queryKey: ['nova-troca', ids],
     queryFn: () => carregarTroca(createClientPedidoPort(getFirebaseFirestore()), ids),
@@ -285,27 +295,18 @@ function NovaTroca({ ids }: { ids: string[] }) {
         </Anchor>
       </Alert>
     );
-  if (!data || integracoes.status === 'pending') return <Skeleton height={400} />;
-  // React Hook Form consumes these defaults only on mount.
-  const integracaoPedidoOuterRef =
-    integracoes.status === 'success' ? integracaoPadraoTroca(integracoes.rows) : null;
-  return (
-    <NovoPedidoCreate
-      direcao="saida"
-      troca={data}
-      integracaoPedidoOuterRef={integracaoPedidoOuterRef}
-    />
-  );
+  if (!data) return <Skeleton height={400} />;
+  return <NovoPedidoCreate direcao="saida" troca={data} />;
 }
 
 function NovoPedidoCreate({
   direcao,
+  novoDefaults,
   troca,
-  integracaoPedidoOuterRef = null,
 }: {
   direcao: Direcao;
+  novoDefaults?: NovoPedidoDefaults;
   troca?: NovaTrocaSeed;
-  integracaoPedidoOuterRef?: string | null;
 }) {
   const cfg = DIRECAO[direcao];
   const {
@@ -331,7 +332,8 @@ function NovoPedidoCreate({
         {emitirPromptElement}
         {enderecoCopyPromptElement}
         <PedidoForm
-          trocaDefaults={troca ? { ...troca.defaults, integracaoPedidoOuterRef } : undefined}
+          novoDefaults={novoDefaults}
+          trocaDefaults={troca?.defaults}
           ehSaida={cfg.ehSaida}
           submitLabel="Criar"
           prepareSubmit={prepareEnderecoCopy}

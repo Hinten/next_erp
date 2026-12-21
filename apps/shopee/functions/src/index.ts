@@ -331,16 +331,23 @@ export { onIntegracaoShopeeChanged } from './onIntegracaoShopeeChanged';
  * Both run each doc inline, per-doc isolated, deduped, bounded — success deletes
  * the doc, a persistent blocker parks it at its lane's cap.
  *
- * The deferred lane rides this 30-minute schedule rather than an `onSchedule` of
- * its own because its 24h WINDOW is already the per-doc cadence: 47 runs out of
- * 48 it is one indexed query that returns nothing.
+ * The deferred lane rides this ten-minute schedule rather than an `onSchedule` of
+ * its own because its 24h WINDOW is already the per-doc cadence: nearly every
+ * run it is one indexed query that returns nothing.
+ *
+ * Every ten minutes is a COST choice: a 30-minute tick finds no warm instance and
+ * pays a whole cold start (~16 vCPU-s each, measured on production 2026-12-18),
+ * while a 10-minute one mostly lands on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old — and ten minutes is above the timeout, so two ticks never overlap (the
+ * shared sweep has no claim step).
  *
  * Secrets: the conta arms sign a PUBLIC Shopee call, so a re-drive needs the
  * partner credentials bound exactly as the queue handler does.
  */
 export const reprocessShopeeNotifications = onSchedule(
   {
-    schedule: 'every 30 minutes',
+    schedule: 'every 10 minutes',
     timeZone: 'America/Sao_Paulo',
     secrets: SHOPEE_SECRETS,
     // Up to a bounded page of docs processed SEQUENTIALLY, each of which may
@@ -463,9 +470,10 @@ export const sweepShopeeAuthorizationExpiry = onSchedule(
  *
  * Every 2 h at :20 — 36 ticks inside the 3-day window, so losing 30 consecutive
  * ticks still leaves 12 h of margin (the invariant `index.test.ts` derives from
- * the cron literal). The :20 keeps it clear of the 30-minute reprocess sweep's
- * :00/:30 and of the Monday 04:00 walk, all of which draw on one undocumented
- * rate-limit budget — `rate_limit` is published EMPTY on both push pages.
+ * the cron literal). The :20 keeps it clear of the Monday 04:00 walk; the
+ * reprocess sweep (`every 10 minutes`) is an unanchored interval schedule, so
+ * no minute avoids it. All of them draw on one undocumented rate-limit budget —
+ * `rate_limit` is published EMPTY on both push pages.
  *
  * Secrets: both provider calls are PUBLIC-signed, so they still work when every
  * conta's access token is dead — which is exactly when they matter — but they

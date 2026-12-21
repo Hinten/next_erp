@@ -54,6 +54,7 @@ import {
   type PrecosDoProduto,
 } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
+import { lerValvulaPreco } from './valvulaPreco';
 
 /**
  * `enviarPrecoManual.ts` — the manual price push's RUN (#1521, step 13;
@@ -90,7 +91,7 @@ class FakeDbComLote extends FakeDb {
   /** Every `getAll`: the ids read and the mask. */
   readonly leiturasEmLote: { ids: string[]; campos: string[] | null }[] = [];
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const opcoes =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo
@@ -341,6 +342,9 @@ function deps(m: Mundo, over: Partial<DepsEnvioPrecoManual> = {}): DepsEnvioPrec
     lerFamilias: m.lerFamilias as unknown as DepsEnvioPrecoManual['lerFamilias'],
     lerPrecos: m.lerPrecos as unknown as DepsEnvioPrecoManual['lerPrecos'],
     enviar: m.enviar as unknown as DepsEnvioPrecoManual['enviar'],
+    // Written before the valve: every listing writes, no change cap.
+    valvula: lerValvulaPreco('on', '*'),
+    limites: { maxAltaPct: null, maxQuedaPct: null },
     ...over,
   };
 }
@@ -414,6 +418,41 @@ describe('paraListagensDePreco — uma linha do remetente, uma linha do envelope
       variacoes: null,
       codigo: null,
     });
+  });
+
+  it('PAR (ativação): uma linha `pulado simulacao` leva `preco` = o alvo — o que SERIA enviado é o ponto do ensaio', () => {
+    const [a, b] = paraListagensDePreco(
+      item,
+      {
+        tipo: 'pulado',
+        motivo: MOTIVO_PRECO_SHOPEE.simulacao,
+        modelos: linhas(item, 'pulado', MOTIVO_PRECO_SHOPEE.simulacao),
+        chamadasShopee: 1,
+      },
+      'Âncora',
+    );
+    expect(a).toMatchObject({
+      outcome: 'pulado',
+      motivo: 'simulacao',
+      preco: 12,
+      precoAnterior: 10,
+    });
+    expect(b).toMatchObject({ outcome: 'pulado', motivo: 'simulacao', preco: 22 });
+    expect(a?.mensagem).toContain('Simulação');
+  });
+
+  it('⛔ QUASE-IGUAL (ativação): um `pulado` por OUTRO motivo (`preco-menor-bloqueado`) continua com `preco` NULO', () => {
+    const [a] = paraListagensDePreco(
+      item,
+      {
+        tipo: 'pulado',
+        motivo: MOTIVO_PRECO_SHOPEE.precoMenorBloqueado,
+        modelos: linhas(item, 'pulado', MOTIVO_PRECO_SHOPEE.precoMenorBloqueado),
+        chamadasShopee: 1,
+      },
+      'Âncora',
+    );
+    expect(a).toMatchObject({ outcome: 'pulado', preco: null, precoAnterior: 10 });
   });
 
   it('QUASE-IGUAL (M20): uma linha `falha` do MESMO alvo leva `preco` NULO e mantém `precoAnterior`', () => {

@@ -36,12 +36,14 @@ export function ThreadSearchBar({
         <TextInput
           value={term}
           onChange={(e) => onTermChange(e.currentTarget.value)}
+          onBlur={() => onTermChange(term.trim())}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.preventDefault();
               onClose();
             } else if (e.key === 'Enter') {
               e.preventDefault();
+              onTermChange(term.trim());
               if (e.shiftKey) search.prev();
               else search.next();
             }

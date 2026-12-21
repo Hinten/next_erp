@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import {
   ESTADO_PUBLICACAO_ML,
   ML_CAUSA_TIPO,
+  dimensoesEfetivas,
   type ProdutoMercadoLivreLink,
 } from '@delfrance/schemas';
 
@@ -23,6 +24,8 @@ const h = vi.hoisted(() => ({
   links: [] as Array<{ id: string; data: unknown }>,
   /** What the per-variation table's group query answers (#1142). */
   membros: [] as Array<{ id: string; data: Record<string, unknown> }>,
+  /** The produto's variation children (`paiId ==`), read for a kit family's values (#2358). */
+  filhos: [] as Array<{ id: string; data: Record<string, unknown> }>,
   /** Every ListingForm stub's registered save, keyed by link doc id. */
   saves: new Map<string, ReturnType<typeof vi.fn>>(),
   /** The control→messages map each ListingForm stub received, keyed by link doc id. */
@@ -35,6 +38,12 @@ const h = vi.hoisted(() => ({
   markLoading: null as null | ((linkDocId: string, loading: boolean) => void),
   /** The produto doc snapshot's `loading` — it resolves AFTER the buttons render. */
   produtoLoading: false,
+  /** The produto doc the snapshot answers with. */
+  produtoDoc: {} as Record<string, unknown>,
+  /** The kit weight/box loader (#2358) — what `fetchMedidasParaDimensoes` answers. */
+  fetchMedidas: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
+  /** The `produtoMedidas` each ListingForm stub received, keyed by link doc id. */
+  medidas: new Map<string, unknown>(),
   notify: vi.fn(),
   /**
    * What `useMercadoLivreClient()` answers. Empty by default — most tests here
@@ -78,11 +87,12 @@ vi.mock('@delfrance/data/hooks', () => ({
   useSnapshot: (q: { __col?: string; __grupo?: string } | null) => {
     if (q?.__col === 'integracao') return { data: h.contas, loading: false, error: null };
     if (q?.__col === 'produtoMercadoLivre') return { data: h.links, loading: false, error: null };
+    if (q?.__col === 'produtos') return { data: h.filhos, loading: false, error: null };
     // The per-variation table: its group query, or `null` on a legacy listing.
     return { data: h.membros, loading: false, error: null };
   },
   useDocSnapshot: () => ({
-    data: { id: 'prod-1', data: { nome: 'Camiseta Básica', fotos: ['a'], ehUsado: false } },
+    data: { id: 'prod-1', data: h.produtoDoc },
     // Unlike the two `useSnapshot` queries above, this one does NOT hold back the
     // render — the editor paints its buttons and resolves this afterwards, which
     // is the window a publish could be fired in.
@@ -103,7 +113,9 @@ vi.mock('@/lib/mercado-livre/client', async (importActual) => {
 vi.mock('@/lib/data/integracaoCollection', () => ({
   integracaoCollection: { ref: () => ({ __col: 'integracao' }) },
 }));
-vi.mock('@/lib/data/produtoCollection', () => ({ produtoCollection: { docRef: () => ({}) } }));
+vi.mock('@/lib/data/produtoCollection', () => ({
+  produtoCollection: { docRef: () => ({}), ref: () => ({ __col: 'produtos' }) },
+}));
 // Stubbed like its siblings so the real module's `defineCollection` call never
 // runs against the `@delfrance/data` mock above.
 vi.mock('@/lib/data/variacaoMercadoLivreLinkCollection', () => ({
@@ -125,6 +137,10 @@ vi.mock('@/lib/data/produtoMercadoLivreLinkCollection', () => ({
 vi.mock('@/lib/data/tabelaDeMedidasCollection', () => ({
   tabelaDeMedidasCollection: { docRef: () => ({ __col: 'tabMedi' }) },
 }));
+vi.mock('@/lib/produtos/medidas', () => ({
+  fetchMedidasParaDimensoes: h.fetchMedidas,
+  medidasParaDimensoesQueryKey: (ids: string[]) => ['produto-medidas-dimensoes', ids],
+}));
 vi.mock('@/lib/mercado-livre/listingDraft', () => ({
   createListingDraft: h.createListingDraft,
   removeListing: h.removeListing,
@@ -143,7 +159,9 @@ vi.mock('./ListingForm', () => ({
     onLoadingChange,
     registerFlush,
     serverErrors,
+    produtoMedidas,
   }: {
+    produtoMedidas?: unknown;
     linkDocId: string;
     onDirtyChange: (id: string, dirty: boolean) => void;
     onLoadingChange: (id: string, loading: boolean) => void;
@@ -155,6 +173,7 @@ vi.mock('./ListingForm', () => ({
     // Captured the same way the two reporters above are: the editor merges THREE
     // sources into this prop and a test needs to see the result (#1087).
     h.serverErrors.set(linkDocId, serverErrors ?? {});
+    h.medidas.set(linkDocId, produtoMedidas);
     if (!h.saves.has(linkDocId))
       h.saves.set(
         linkDocId,
@@ -189,12 +208,17 @@ beforeEach(() => {
   h.contas = [conta('conta-1', 'Loja Principal')];
   h.links = [];
   h.membros = [];
+  h.filhos = [];
   h.saves = new Map();
   h.serverErrors = new Map();
   h.outcomes = new Map();
   h.markDirty = null;
   h.markLoading = null;
   h.produtoLoading = false;
+  h.produtoDoc = { nome: 'Camiseta Básica', fotos: ['a'], ehUsado: false };
+  h.fetchMedidas.mockReset();
+  h.fetchMedidas.mockResolvedValue({});
+  h.medidas = new Map();
   h.notify.mockClear();
   h.client = {};
   h.createListingDraft.mockClear();
@@ -1456,6 +1480,29 @@ describe('variações de uma família User-Products (#1142)', () => {
     expect(screen.getByText('Cor: Verde')).toBeDefined();
   });
 
+  it('links the família\'s "ver no Mercado Livre" to a live member, with no round trip', async () => {
+    // The production case: ML stopped resolving the stored família id, so the
+    // backend answered "o anúncio não existe mais" while every member's own link
+    // in the table opened fine. With the members on hand, the parent link is a
+    // plain anchor to one of them — an ACTIVE one, never the paused MLB-A.
+    h.links = [link('L-FAM', { id: '6264141844942250', isUserProductModel: true })];
+    h.membros = [
+      { id: 'v1', data: membro({ itemId: 'MLB-1', status: 'paused' }) },
+      { id: 'v2', data: membro({ itemId: 'MLB-2', status: 'active' }) },
+    ];
+    const linkAnuncio = vi.fn();
+    h.client = { linkAnuncio };
+    renderEditor();
+
+    const strip = await screen.findByText('Anúncio 6264141844942250');
+    const anchor = within(strip.parentElement!).getByRole('link', {
+      name: 'ver no Mercado Livre',
+    });
+    expect(anchor.getAttribute('href')).toBe('https://produto.mercadolivre.com.br/MLB-2');
+    expect(screen.queryByRole('button', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(linkAnuncio).not.toHaveBeenCalled();
+  });
+
   it('shows nothing for a LEGACY listing, whose variations are not listings', async () => {
     h.links = [link('L-LEG', { id: 'MLB1', isUserProductModel: false })];
     h.membros = [{ id: 'v1', data: membro() }];
@@ -1708,5 +1755,157 @@ describe('Pausar / Reativar anúncio', () => {
     const toast = h.notify.mock.calls.at(-1)![0] as { color: string; message: string };
     expect(toast.color).toBe('red');
     expect(toast.message).not.toContain('reativa no Mercado Livre');
+  });
+});
+
+describe('a kit shows the weight and box COMPUTED from its components (#2358)', () => {
+  const ERRADO = {
+    pesoBrutoKg: 99,
+    pesoLiquidoKg: 99,
+    alturaCm: 99,
+    larguraCm: 99,
+    profundidadeCm: 99,
+  };
+  const componente = (over: Record<string, unknown>) => ({
+    pesoBrutoKg: 0.2,
+    pesoLiquidoKg: 0.18,
+    alturaCm: 2,
+    larguraCm: 20,
+    profundidadeCm: 30,
+    paiId: null,
+    ehKit: false,
+    componentesKit: null,
+    ...over,
+  });
+  const RECEITA = { 'comp-a': { quantidade: 2, limitarEstoque: true } };
+
+  it('passes the computed values, flagged as a kit — never the stored 99s', async () => {
+    h.produtoDoc = { nome: 'Kit', fotos: ['a'], ehKit: true, componentesKit: RECEITA, ...ERRADO };
+    h.fetchMedidas.mockResolvedValue({
+      'prod-1': componente({ ehKit: true, componentesKit: RECEITA, ...ERRADO }),
+      'comp-a': componente({}),
+    });
+    h.links = [link('L-K', { id: 'MLB1' })];
+    renderEditor();
+    await abrirConta('Loja Principal');
+
+    await waitFor(() => {
+      expect(h.medidas.get('L-K')).toMatchObject({
+        pesoBrutoKg: 0.4,
+        pesoLiquidoKg: 0.36,
+        calculadoDoKit: { recusa: null },
+      });
+    });
+    expect(JSON.stringify(h.medidas.get('L-K'))).not.toMatch(/99/);
+    expect(h.fetchMedidas).toHaveBeenCalledWith(expect.anything(), ['prod-1']);
+  });
+
+  it('a kit with no computable box carries the refusal, naming the components', async () => {
+    h.produtoDoc = { nome: 'Kit', fotos: ['a'], ehKit: true, componentesKit: RECEITA, ...ERRADO };
+    h.fetchMedidas.mockResolvedValue({
+      'prod-1': componente({ ehKit: true, componentesKit: RECEITA, ...ERRADO }),
+      'comp-a': componente({ alturaCm: null }),
+    });
+    h.links = [link('L-K', { id: 'MLB1' })];
+    renderEditor();
+    await abrirConta('Loja Principal');
+
+    await waitFor(() => {
+      expect(h.medidas.get('L-K')).toMatchObject({
+        alturaCm: null,
+        pesoLiquidoKg: null,
+        calculadoDoKit: { recusa: expect.stringContaining('comp-a') },
+      });
+    });
+  });
+
+  describe('a kit FAMILY (recipes on the variations) shows what publish sends for THAT listing model', () => {
+    const KIT_P = { 'comp-p': { quantidade: 1, limitarEstoque: true } };
+    const KIT_G = { 'comp-g': { quantidade: 1, limitarEstoque: true } };
+    function familia() {
+      // The root: `ehKit`, NO recipe of its own, a stale imported 9.9 kg / 99 cm.
+      h.produtoDoc = {
+        nome: 'Kit',
+        fotos: ['a'],
+        ehKit: true,
+        componentesKit: null,
+        paiId: null,
+        pesoBrutoKg: 9.9,
+        pesoLiquidoKg: 9.9,
+        alturaCm: 99,
+        larguraCm: 99,
+        profundidadeCm: 99,
+      };
+      h.filhos = [
+        { id: 'K-P', data: { nome: 'Kit P', paiId: 'prod-1', componentesKit: KIT_P } },
+        { id: 'K-G', data: { nome: 'Kit G', paiId: 'prod-1', componentesKit: KIT_G } },
+      ];
+      const mapa = {
+        'prod-1': componente({ ehKit: true, componentesKit: null, ...ERRADO }),
+        'K-P': componente({ paiId: 'prod-1', componentesKit: KIT_P, ...ERRADO }),
+        'K-G': componente({ paiId: 'prod-1', componentesKit: KIT_G, ...ERRADO }),
+        'comp-p': componente({ pesoBrutoKg: 0.3, pesoLiquidoKg: 0.25, ...caixa(2, 20, 25) }),
+        'comp-g': componente({ pesoBrutoKg: 0.8, pesoLiquidoKg: 0.7, ...caixa(8, 25, 30) }),
+      };
+      h.fetchMedidas.mockResolvedValue(mapa);
+      return mapa;
+    }
+    const caixa = (a: number, l: number, p: number) => ({
+      alturaCm: a,
+      larguraCm: l,
+      profundidadeCm: p,
+    });
+
+    it('legacy `variations[]`: the heaviest member’s computed values — never the root’s stored 9.9 / 99', async () => {
+      const mapa = familia();
+      // K-G is both the heaviest AND the largest member, so the envelope is its box.
+      const kg = dimensoesEfetivas('K-G', mapa as Parameters<typeof dimensoesEfetivas>[1]);
+      if (kg.origem !== 'kit') throw new Error('K-G must compute');
+      h.links = [link('L-LEG', { id: 'MLB1', isUserProductModel: false })];
+      renderEditor();
+      await abrirConta('Loja Principal');
+      await waitFor(() =>
+        expect(h.medidas.get('L-LEG')).toMatchObject({
+          pesoBrutoKg: 0.8,
+          pesoLiquidoKg: 0.7,
+          alturaCm: kg.dimensoes.alturaCm,
+          larguraCm: kg.dimensoes.larguraCm,
+          profundidadeCm: kg.dimensoes.profundidadeCm,
+          calculadoDoKit: { recusa: null, nota: expect.stringMatching(/único pacote/) },
+        }),
+      );
+      expect(JSON.stringify(h.medidas.get('L-LEG'))).not.toMatch(/9\.9|99/);
+      expect(h.fetchMedidas).toHaveBeenCalledWith(expect.anything(), ['prod-1', 'K-P', 'K-G']);
+    });
+
+    it('User Products: the root’s own values, captioned as what non-kit members inherit', async () => {
+      familia();
+      h.links = [link('L-UP', { id: 'MLB2', isUserProductModel: true })];
+      renderEditor();
+      await abrirConta('Loja Principal');
+      await waitFor(() =>
+        expect(h.medidas.get('L-UP')).toMatchObject({
+          calculadoDoKit: { recusa: null, nota: expect.stringMatching(/Cada variação kit/) },
+        }),
+      );
+    });
+  });
+
+  it('near-miss: a non-kit shows its own fields and reads nothing', async () => {
+    h.produtoDoc = { nome: 'Camiseta', fotos: ['a'], ...ERRADO, componentesKit: RECEITA };
+    h.links = [link('L-N', { id: 'MLB1' })];
+    renderEditor();
+    await abrirConta('Loja Principal');
+
+    await waitFor(() => {
+      expect(h.medidas.get('L-N')).toEqual({
+        alturaCm: 99,
+        larguraCm: 99,
+        profundidadeCm: 99,
+        pesoBrutoKg: 99,
+        pesoLiquidoKg: 99,
+      });
+    });
+    expect(h.fetchMedidas).not.toHaveBeenCalled();
   });
 });

@@ -28,6 +28,27 @@ export function meStatusToEstadoFrete(status: string | null | undefined): Estado
   }
 }
 
+/**
+ * Melhor Envio statuses a label holds BEFORE it leaves the sender. They map to
+ * no freight state on purpose: `pending` is an unpaid cart item (the
+ * `order.created` event) and `released` is a paid one, which Melhor Envio keeps
+ * through `order.generated` and `order.ready-to-print`.
+ *
+ * They are named so that "not mapped" stays reserved for a status this code
+ * has never seen. From 2026-12-14 to 2026-12-18, 10 of the 75 production
+ * deliveries were reported as unmapped, and every one of them was `pending`, so
+ * a genuinely new status would have been lost in that noise.
+ */
+export const STATUS_ME_ANTES_DA_POSTAGEM = ['pending', 'released'] as const;
+export type StatusMeAntesDaPostagem = (typeof STATUS_ME_ANTES_DA_POSTAGEM)[number];
+
+/** Exact match only: `Pending`, `released ` or `generated` are NOT known statuses. */
+export function ehStatusMeAntesDaPostagem(
+  status: string | null | undefined,
+): status is StatusMeAntesDaPostagem {
+  return (STATUS_ME_ANTES_DA_POSTAGEM as readonly unknown[]).includes(status);
+}
+
 /** Raw Firestore states are tolerant; only these two exact states are terminal. */
 export function ehEstadoFreteTerminal(
   estado: unknown,

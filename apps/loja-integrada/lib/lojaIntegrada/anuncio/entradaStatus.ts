@@ -12,6 +12,7 @@ import {
   depositoDaConta,
   idDocumentoEstoqueLiSchema,
   paiDoProdutoErp,
+  rotuloDoProdutoErpLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
 
@@ -28,6 +29,11 @@ export async function lerProdutoBrutoLi(
 ): Promise<DadosDoProdutoLi | null> {
   const snap = await produtoCollection.docRef(db, {}, produtoId).get();
   return snap.exists ? (snap.data() ?? {}) : null;
+}
+
+/** The root's ERP label for a sentence: one Firestore read, only on an ending that names it. */
+export async function rotuloDaRaizLi(db: Firestore, raiz: string): Promise<string> {
+  return rotuloDoProdutoErpLi({ id: raiz, dados: (await lerProdutoBrutoLi(db, raiz)) ?? {} });
 }
 
 /**
@@ -83,7 +89,14 @@ export async function membroDoStatusLi(
   raiz: { readonly id: string; readonly dados: DadosDoProdutoLi },
   links: readonly unknown[],
 ): Promise<MembroDoPreflightLi> {
-  const membro = { id: raiz.id, dados: raiz.dados, links, estoquesAmbiguos: [] };
+  // A pause or a resume judges no measure: a kit's are not computed here (the Enviar's read does).
+  const membro = {
+    id: raiz.id,
+    dados: raiz.dados,
+    links,
+    estoquesAmbiguos: [],
+    dimensoesKit: null,
+  };
   if (paiDoProdutoErp(raiz.dados, raiz.id) !== null) return { ...membro, outroDono: null };
   return { ...membro, outroDono: await outroDonoLi(db, contaId, raiz.id, links) };
 }

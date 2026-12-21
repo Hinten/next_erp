@@ -11,6 +11,10 @@ its status and moderation state current. The inverse direction (ML → ERP) is
 - `publishCore.ts` — pure `buildItemPayload` assembly from the loaded graph.
 - `publishUserProduct.ts` — User-Products fan-out (one ML item per variation,
   shared family).
+- `agrupamentoUp.ts` — the fan-out's pre-flight for ML's 21/12/2026 change:
+  reads each member being updated + its família record, refuses a republish
+  that would change a grouping attribute (PARENT_PK / CHILD_PK / custom), and
+  hands the builder the classification it strips from every member `PUT`.
 
 **Per-SKU fiscal data for ML's Faturador (#745)**
 

@@ -6,12 +6,18 @@ import {
   ESTADO_ENVI_NFE_MSG,
   ESTADO_NFE,
   idFromRef,
+  pedidoCopiaDesvinculoId,
   type NotaFiscalEletronica,
 } from '@delfrance/schemas';
 
 import type { NFeBaseRuntime } from '../runtime';
 import { resolveFilialRuntime } from '../filial-cert';
-import { NFeCancelamentoError, NFeOrchestratorError, NFePedidoNotFoundError } from './errors';
+import {
+  NFeCancelamentoError,
+  NFeDocAusenteError,
+  NFeOrchestratorError,
+  NFePedidoNotFoundError,
+} from './errors';
 import { getField, refToPath, type EmitResult } from './bundle';
 import { enviNfeCollection } from './audit';
 import { sefazCallFor } from './sefaz-call';
@@ -191,11 +197,37 @@ export async function cancelarNFeService(
   }
 
   // Persist estado='cancelada' transactionally (guard a concurrent cancel).
-  await fs.runTransaction(async (tx) => {
-    const cur = (await tx.get(nfeRef)).data() as NotaFiscalEletronica | undefined;
-    if (cur?.estado === ESTADO_NFE.cancelada) return;
+  //
+  // The note is found BY CHAVE, never assumed to still be in this slot: SEFAZ
+  // answered seconds after our read, and "Desvincular NF-e" may have moved it
+  // onto its copy pedido meanwhile (`desvincular.ts`) — after which this slot
+  // is empty, or already holds the NEW note re-emitted in its place. A blind
+  // merge would then resurrect a partial doc, or mark the new note cancelled.
+  const chave = nota.chave;
+  const alvoPedidoId = await fs.runTransaction(async (tx) => {
+    const aqui = (await tx.get(nfeRef)).data() as NotaFiscalEletronica | undefined;
+    let alvo = nfeRef;
+    let cur = aqui;
+    let alvoId = pedidoId;
+    if (aqui?.chave !== chave) {
+      const copiaId = pedidoCopiaDesvinculoId(chave);
+      const movidaRef = nfev4Collection.docRef(fs, { pedidoId: copiaId }, nfeId);
+      const movida = (await tx.get(movidaRef)).data() as NotaFiscalEletronica | undefined;
+      if (movida?.chave !== chave) {
+        throw new NFeDocAusenteError(
+          nfeRef.path,
+          `A SEFAZ registrou o cancelamento da NF-e ${chave} (cStat ${cStat}), mas ela não está ` +
+            `mais no pedido '${pedidoId}' nem na cópia '${copiaId}'. Use "Verificar novamente" ` +
+            'no pedido que guarda a nota.',
+        );
+      }
+      alvo = movidaRef;
+      cur = movida;
+      alvoId = copiaId;
+    }
+    if (cur?.estado === ESTADO_NFE.cancelada) return alvoId;
     tx.set(
-      nfeRef,
+      alvo,
       nfev4Collection.parseMerge({
         estado: ESTADO_NFE.cancelada,
         cStat,
@@ -205,11 +237,12 @@ export async function cancelarNFeService(
       }),
       { merge: true },
     );
+    return alvoId;
   });
 
   return {
     nfeId,
-    pedidoId,
+    pedidoId: alvoPedidoId,
     estado: ESTADO_NFE.cancelada,
     chave: nota.chave,
     nRec: null,

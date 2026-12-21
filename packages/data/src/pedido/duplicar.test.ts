@@ -79,6 +79,8 @@ describe('buildDuplicarPedidoSeed', () => {
       externalOptionData: { agency: '42' },
       externalOptionSelectionDate: 1_000,
       codRastreio: 'BR123',
+      pacotes: [{ numero: 'P1', codRastreio: 'BR123' }],
+      rastreiosPacotes: ['BR123'],
       valorCobrado: 30,
       custoCalculado: 21,
       custoFinal: 22,
@@ -222,6 +224,8 @@ describe('buildDuplicarPedidoSeed', () => {
     // `codRastreio` from `FRETE_QUOTE_RESET_KEYS` also drops it from the loop
     // and the suite stays green. These literals are what actually fails.
     expect(frete.codRastreio).toBeNull();
+    expect(frete.pacotes).toBeUndefined();
+    expect(frete.rastreiosPacotes).toBeUndefined();
     expect(frete.externalId).toBeNull();
     expect(frete.printLabelId).toBeNull();
     expect(frete.externalOptionId).toBeNull();

@@ -182,7 +182,7 @@ function novoQueryClient(): QueryClient {
 
 function renderPanel(qc: QueryClient = novoQueryClient()): { readonly desmontar: () => void } {
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <MantineTestProvider>
+    <MantineTestProvider allowSavedDeletion>
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
     </MantineTestProvider>
   );

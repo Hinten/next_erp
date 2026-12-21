@@ -138,6 +138,17 @@ describe('every Cloud Functions bundle loads under firebase-tools trigger analys
       try {
         const { bundle } = await import(pathToFileURL(buildScript).href);
         await bundle(join(outDir, 'index.js'));
+
+        // No Functions bundle may inline Next.js. The nested codebases import their
+        // parent app's `lib/` — and `apps/mercado-pago/functions` serves the very
+        // handlers its retired App Hosting routes did — so one stray `next/server`
+        // import in a shared file would drag the framework into the artifact, where
+        // nothing provides what it expects. esbuild's per-module path comments are
+        // what this reads; a deliberate `next/server` leak was shown to match.
+        expect(
+          readFileSync(join(outDir, 'index.js'), 'utf8'),
+          `${spec.buildScript}: the bundle inlines Next.js — some file it reaches imports \`next/*\``,
+        ).not.toMatch(/[\\/]node_modules[\\/]next[\\/]/);
         // The fields of the artifact manifest the loader reads: ESM, entry point.
         writeFileSync(
           join(outDir, 'package.json'),

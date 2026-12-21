@@ -35,6 +35,7 @@ import {
 import type { FamiliaDePreco, ItemDePreco } from '@/lib/shopee/precos/planoPreco';
 import { type DocData, FakeDb, asDb, grpc } from '@/lib/shopee/testing/fakeDb';
 import { falhaDeEnvelope, verificarEnvelopeRedigido } from '@/lib/shopee/testing/falhaDeEnvelope';
+import { CODIGO_PRECO_DESLIGADO, MSG_PRECO_DESLIGADO } from '@/lib/shopee/precos/valvulaPreco';
 
 /**
  * `POST /api/marketplace/shopee/enviar-precos` (#1521, step 13; reconcile
@@ -110,7 +111,7 @@ const CONFIG_FLAG_COM_HOST_DE_PRODUCAO = {
 
 /** The same double as the discovery suite: `getAll(...refs, { fieldMask })` with a real mask. */
 class FakeDbComLote extends FakeDb {
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const opcoes =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo
@@ -332,6 +333,9 @@ beforeEach(() => {
   h.db.atual = asDb(db);
   h.verifyIdToken.mockResolvedValue(ESCRITOR);
   h.loadCtx.mockResolvedValue(ctxDouble());
+  // Written before the valve: the route's own valve pins override this.
+  vi.stubEnv('SHOPEE_MODO_PRECO', 'on');
+  vi.stubEnv('SHOPEE_CANARIO_PRECO', '*');
   h.enviar.mockImplementation(comRemetente(sempreEnviado));
   h.avaliar.mockImplementation((...args: Parameters<ModuloRegiao['avaliarContaParaPreco']>) => {
     if (h.real.avaliar === null) throw new Error('fixture: o veredito real não foi capturado');
@@ -785,6 +789,43 @@ describe('(4) o envelope — R-12 a R-16', () => {
     expect(deps?.contaNome).toBe('Loja teste');
     expect(typeof deps?.agora).toBe('function');
     expect(typeof deps?.esperar).toBe('function');
+  });
+});
+
+/* ----------------------- the price valve (switch-on) ---------------------- */
+
+describe('(4a) a válvula de preço — a ativação em produção', () => {
+  it('⛔ `SHOPEE_MODO_PRECO` AUSENTE ⇒ 503 SHOPEE_PRECO_DESLIGADO, antes da conta: zero contexto, zero envio', async () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', '');
+
+    const res = await POST(req(corpoValido(), AUTORIZADO));
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({
+      error: MSG_PRECO_DESLIGADO,
+      code: CODIGO_PRECO_DESLIGADO,
+    });
+    expect(h.loadCtx).not.toHaveBeenCalled();
+    expect(h.enviar).not.toHaveBeenCalled();
+  });
+
+  it('⛔ QUASE-IGUAL — uma grafia que não é EXATAMENTE `on`/`dry-run` também é `off` (503)', async () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', 'ON');
+    expect((await POST(req(corpoValido(), AUTORIZADO))).status).toBe(503);
+  });
+
+  it('PAR — `dry-run` segue (200) e a MESMA leitura da válvula chega ao envio', async () => {
+    vi.stubEnv('SHOPEE_MODO_PRECO', 'dry-run');
+    vi.stubEnv('SHOPEE_CANARIO_PRECO', '');
+    h.enviar.mockResolvedValue(respostaDouble());
+
+    const res = await POST(req(corpoValido(), AUTORIZADO));
+
+    expect(res.status).toBe(200);
+    expect(argsDoEnvio()[0]?.[2]?.valvula).toMatchObject({
+      modo: 'dry-run',
+      canario: { tipo: 'nenhum' },
+    });
   });
 });
 

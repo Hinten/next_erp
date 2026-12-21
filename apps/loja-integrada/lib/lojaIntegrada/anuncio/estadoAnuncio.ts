@@ -104,6 +104,9 @@ export type LeituraAnuncioLi =
       readonly versao: Timestamp;
       /** What a start needs, when that much still reads. */
       readonly cabecalho: CabecalhoAnuncioLi | null;
+      /** The stored card and its stamp, each read on its own; `null` when it does not read. */
+      readonly ficha: FichaAnuncioLi | null;
+      readonly fichaEm: number | null;
     }
   | {
       readonly kind: 'lido';
@@ -208,11 +211,15 @@ export async function lerAnuncioLi(
   const lido = anuncioLojaIntegradaSchema.safeParse(bruto);
   if (lido.success && daChave(lido.data)) return { kind: 'lido', doc: lido.data, bruto, versao };
   const cabecalho = cabecalhoAnuncioLiSchema.safeParse(bruto);
+  const ficha = anuncioLojaIntegradaSchema.shape.ficha.safeParse(proprio(bruto, 'ficha'));
+  const fichaEm = anuncioLojaIntegradaSchema.shape.fichaEm.safeParse(proprio(bruto, 'fichaEm'));
   return {
     kind: 'ilegivel',
     bruto,
     versao,
     cabecalho: cabecalho.success && daChave(cabecalho.data) ? cabecalho.data : null,
+    ficha: ficha.success ? ficha.data : null,
+    fichaEm: fichaEm.success ? fichaEm.data : null,
   };
 }
 

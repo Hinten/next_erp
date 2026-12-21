@@ -30,6 +30,7 @@ import {
   type CelulaLi,
   type ColunaRastreioLi,
   ESTADOS_DESPACHADOS_LI,
+  JANELA_RASTREIO_LI_DIAS,
   MATRIZ_RASTREIO_LI,
   type MatrizRastreioLi,
   type MotivoRecusaSituacaoLi,
@@ -40,6 +41,7 @@ import {
   decidirObjetoRastreioLi,
   decidirSequenciaRastreioLi,
   decidirSituacaoRastreioLi,
+  eventoForaDaJanelaLi,
   eventoSuperadoLi,
 } from './planoRastreio';
 
@@ -342,6 +344,57 @@ describe('freshness: an event acts only while the pedido still describes it', ()
     expect(eventoSuperadoLi(ESTADO_RASTREIO_LI.aguardandoRetirada, ESTADO_FRETE.postado)).toBe(
       'evento-desatualizado',
     );
+  });
+});
+
+describe('freshness: an event more than JANELA_RASTREIO_LI_DIAS after the order is not written back', () => {
+  const DIA_MS = 24 * 60 * 60 * 1000;
+  /** The order's creation, 2026-12-01T12:00:00Z, as the importer stores it (µs). */
+  const CRIADO_MS = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const CRIADO_US = CRIADO_MS * 1000;
+
+  it('the window is 90 days', () => {
+    expect(JANELA_RASTREIO_LI_DIAS).toBe(90);
+  });
+
+  it('EQUAL pair: an event the same day, and one EXACTLY 90 days later, still act', () => {
+    expect(eventoForaDaJanelaLi(CRIADO_MS + 60_000, CRIADO_US)).toBeNull();
+    expect(eventoForaDaJanelaLi(CRIADO_MS + 90 * DIA_MS, CRIADO_US)).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: one millisecond past 90 days ⇒ pedido-antigo', () => {
+    expect(eventoForaDaJanelaLi(CRIADO_MS + 90 * DIA_MS + 1, CRIADO_US)).toBe('pedido-antigo');
+  });
+
+  it('the 2026-12-14 case: a Feb-2025 order delivered in Dec-2026 ⇒ pedido-antigo', () => {
+    const fev2025Us = Date.UTC(2025, 1, 14, 14, 27, 21) * 1000;
+    expect(eventoForaDaJanelaLi(Date.UTC(2026, 11, 14, 16, 31, 0), fev2025Us)).toBe(
+      'pedido-antigo',
+    );
+  });
+
+  it('EQUAL pair: the same creation stored in ms, as ISO text or as a Date reads like the µs one', () => {
+    const vinteDiasDepois = CRIADO_MS + 20 * DIA_MS;
+    const cemDiasDepois = CRIADO_MS + 100 * DIA_MS;
+    for (const armazenado of [CRIADO_US, CRIADO_MS, '2026-12-01T12:00:00Z', new Date(CRIADO_MS)]) {
+      expect(eventoForaDaJanelaLi(vinteDiasDepois, armazenado), String(armazenado)).toBeNull();
+      expect(eventoForaDaJanelaLi(cemDiasDepois, armazenado), String(armazenado)).toBe(
+        'pedido-antigo',
+      );
+    }
+  });
+
+  it('⚠️ units: a recent order stored in ms is never read as µs (it would look 55 years old)', () => {
+    // Read as µs, the ms number would be ~1970-01-21: every event "too late".
+    expect(eventoForaDaJanelaLi(CRIADO_MS + DIA_MS, CRIADO_MS)).toBeNull();
+  });
+
+  it('⚠️ fail open: an absent or unreadable creation stamp acts (never dropped for a bad date)', () => {
+    for (const armazenado of [undefined, null, '', 'x', Number.NaN, {}, true]) {
+      expect(eventoForaDaJanelaLi(CRIADO_MS + 400 * DIA_MS, armazenado), String(armazenado)).toBe(
+        null,
+      );
+    }
   });
 });
 

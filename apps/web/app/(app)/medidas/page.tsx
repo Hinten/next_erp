@@ -1,17 +1,16 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
 import { tabelaDeMedidasMeta, tabelaDeMedidasSchema } from '@delfrance/schemas';
 import { TableView } from '@delfrance/ui';
-import { usePermission } from '@/lib/auth';
 import { tabelaDeMedidasCollection } from '@/lib/data/tabelaDeMedidasCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 
 export default function MedidasPage() {
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   return (
     <TableView
@@ -50,6 +49,7 @@ export default function MedidasPage() {
                     'Tabelas de medidas excluídas não podem ser restauradas. Confirmar exclusão?',
                 },
                 run: async (rows) => {
+                  if (!canDeleteNow()) return;
                   const db = getFirebaseFirestore();
                   await Promise.all(
                     rows.map((r) => deleteDoc(tabelaDeMedidasCollection.docRef(db, {}, r.id))),

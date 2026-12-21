@@ -40,9 +40,13 @@
  *    `|r| ≤ 0.01` closes; `r > 0.01` is an un-itemized buyer offset (a PIX or
  *    payment promotion) and becomes `descontoTotal`, which the NF-e apportions;
  *    a negative `r` within one centavo PER UNIT is the lines' own per-unit
- *    rounding and closes too; below that it invents nothing: the pagamento
- *    states the NF-e total and the importer files `shp-pagamento-divergente`
- *    (Amazon's rule).
+ *    rounding and closes too; a negative `r` that the buyer's card-instalment
+ *    charge explains ({@link encargoDoCompradorShopee}) closes as
+ *    `encargo-do-comprador` — money the buyer paid and the seller never gets;
+ *    anything else below the bound invents nothing: the pagamento states the
+ *    NF-e total and the importer files `shp-pagamento-divergente` (Amazon's
+ *    rule) — except on a `CANCELLED` order, where the escrow no longer
+ *    describes a sale ({@link DinheiroShopee.pagamento}'s `divergente`).
  *  - **floor**: the NF-e goods total never goes below
  *    `max(R$ 5,00, 50 % × Σ original_price, the shipping cost)`. When it binds
  *    the line discounts are scaled down (largest remainder, to the centavo),
@@ -93,6 +97,7 @@ import type {
 } from '@delfrance/integrations-shopee';
 
 import { positivoOuNull, segundosShopeeUtilizaveis } from './orderMapping';
+import { SHOPEE_ORDER_STATUS } from './orderStatusMaps';
 
 /* -------------------------------------------------------------------------- */
 /*                                  constants                                  */
@@ -130,6 +135,13 @@ export type FechamentoDinheiroShopee =
   | 'fechado'
   /** `r > 0.01`: an un-itemized buyer offset, stated as `descontoTotal`. */
   | 'desconto-nao-detalhado'
+  /**
+   * `r` below the rounding bound, and EXACTLY the buyer's card-instalment charge
+   * ({@link encargoDoCompradorShopee}) to within that same bound: the buyer paid
+   * a financing charge on top of the goods, which Shopee keeps. Closed — not
+   * seller money, not a discount, nothing for a human to reconcile.
+   */
+  | 'encargo-do-comprador'
   /** `r` below the rounding bound: the buyer paid MORE than the lines — nothing invented. */
   | 'pago-acima'
   /** The escrow did not answer ({@link totalDoCompradorShopee}): no residual, no floor. */
@@ -139,6 +151,7 @@ export type FechamentoDinheiroShopee =
 export const FECHAMENTO_DINHEIRO_SHOPEE = {
   fechado: 'fechado',
   descontoNaoDetalhado: 'desconto-nao-detalhado',
+  encargoDoComprador: 'encargo-do-comprador',
   pagoAcima: 'pago-acima',
   semEscrow: 'sem-escrow',
 } as const satisfies Record<string, FechamentoDinheiroShopee>;
@@ -188,6 +201,54 @@ export function totalDoCompradorShopee(
     (i) => positivoOuNull(i.discounted_price) != null,
   );
   return pago && linhasComDinheiro ? 0 : null;
+}
+
+/**
+ * The buyer's card-instalment charge inside `order_income.buyer_total_amount`,
+ * in reais, or `null` when none counts — the ONE reader, shared by the money
+ * close ({@link fecharDinheiroShopee}) and the `tarifas` spread
+ * (`pagamentoMapping.ts`'s `tarifasDeShopee`, which the weekly settlement sweep
+ * also calls), so the import and the settlement can never disagree about it.
+ *
+ * ## What it is (BR production, 2026-12-16 → 18)
+ *
+ * A buyer who pays by credit card in instalments pays a financing charge on
+ * top of the goods. `buyer_total_amount` includes it; the escrow is computed on
+ * the goods alone, so Shopee (or the lender) keeps it and the seller never sees
+ * it. Read off 464 order imports whose log carried the candidate fields:
+ * `buyer_payment_info.initial_buyer_txn_fee` was positive on exactly the 34
+ * imports whose buyer paid above lines + freight, and on every one of them it
+ * equalled that excess to the centavo. On no other import was it positive.
+ * `order_income.buyer_transaction_fee` agreed on 32 of the 34 and read `0` on
+ * the other 2 (one order), so it is NOT the field.
+ *
+ * ## ⚠️ The clock guard
+ *
+ * `buyer_payment_info` is the CHECKOUT snapshot — "not updated after
+ * return/refund or cancellation" (`shopeeBuyerPaymentInfoSchema`) — while
+ * `order_income` keeps moving. So the snapshot fee is trusted only while the
+ * snapshot's own `buyer_total_amount` still equals the live one to the
+ * centavo: nothing has moved the money since checkout, and the fee is still
+ * inside the live total. Once a refund or an adjustment moved it, this answers
+ * `null` and every caller keeps its pre-existing behaviour (the residual reads
+ * `pago-acima` and files the incidente a human reconciles). A fee at or above
+ * the live total is no financing charge on goods either.
+ *
+ * ⚠️ The equality itself is measured only on the SG sandbox body (31.99 both
+ * sides); no BR body has shown it yet. The import log's
+ * `cobrancaDoComprador.totalNoCheckout` / `totalAgora` settle it. If they turn
+ * out never to match on a quiet BR order, this reader is inert — the safe
+ * direction, today's behaviour — and the guard needs another clock.
+ */
+export function encargoDoCompradorShopee(escrow: ShopeeEscrowDetail | null): number | null {
+  const encargo = positivoOuNull(escrow?.buyer_payment_info?.initial_buyer_txn_fee);
+  if (encargo == null) return null;
+  const noCheckout = positivoOuNull(escrow?.buyer_payment_info?.buyer_total_amount);
+  const agora = positivoOuNull(escrow?.order_income?.buyer_total_amount);
+  if (noCheckout == null || agora == null) return null;
+  if (centavosDeReais(noCheckout) !== centavosDeReais(agora)) return null;
+  if (centavosDeReais(encargo) >= centavosDeReais(agora)) return null;
+  return roundReais(encargo);
 }
 
 export interface FreteDoDinheiroShopee {
@@ -419,6 +480,15 @@ export interface PagamentoDoDinheiroShopee {
    * what the buyer paid, and the importer files `shp-pagamento-divergente`.
    * When the floor binds the buyer leg is what the buyer paid and the cupom
    * takes the rest, so there is nothing to reconcile.
+   *
+   * ⚠️ Never on a `CANCELLED` order. There the escrow stops describing money:
+   * Shopee zeroes `buyer_paid_shipping_fee` while `buyer_total_amount` keeps
+   * the checkout figure, which still includes that freight, so the residual
+   * reads "paid above" by exactly the freight (BR production, 2026-12-18/19:
+   * every `pago-acima` import after #2582 was such an order, two of them
+   * never paid). There is no sale left to reconcile and no NF-e to emit, so
+   * `fechamento` stays `pago-acima` as a diagnostic and no incidente is filed.
+   * `IN_CANCEL` is NOT covered: the sale may still go ahead.
    */
   readonly divergente: boolean;
 }
@@ -434,6 +504,12 @@ export interface DinheiroShopee {
   /** Σ nets + freight paid − buyer total, BEFORE the floor; `null` without escrow. */
   readonly residual: number | null;
   readonly fechamento: FechamentoDinheiroShopee;
+  /**
+   * The buyer's card-instalment charge the residual was attributed to — set
+   * only on `encargo-do-comprador`, else `null`. Already OUT of every figure
+   * here: the cupom leg is computed against `buyer total − this`.
+   */
+  readonly encargoDoComprador: number | null;
   /**
    * A PAID order (usable `pay_time`) whose escrow did not answer: the money is
    * the provisional `sem-escrow` reading, so an UPDATE keeps the stored lines'
@@ -483,6 +559,7 @@ export function fecharDinheiroShopee(args: FecharDinheiroShopeeArgs): DinheiroSh
   let residual: number | null = null;
   let fechamento: FechamentoDinheiroShopee = FECHAMENTO_DINHEIRO_SHOPEE.semEscrow;
   let piso: PisoDaNotaShopee | null = null;
+  let encargoDoComprador: number | null = null;
 
   if (totalDoComprador != null) {
     const fretePago = frete.valorCobrado ?? 0;
@@ -501,6 +578,12 @@ export function fecharDinheiroShopee(args: FecharDinheiroShopeeArgs): DinheiroSh
     } else if (-centavosDeReais(residual) <= toleranciaDeArredondamento(itens)) {
       // The lines' own per-unit rounding, not money the buyer paid on top.
       fechamento = FECHAMENTO_DINHEIRO_SHOPEE.fechado;
+    } else if (encargoExplicaOExcesso(residual, encargoDoCompradorShopee(escrow), itens)) {
+      // The buyer paid a card-instalment charge on top of the goods. Not seller
+      // money and not a discount: the NF-e keeps the goods, the cupom leg below
+      // is computed without it, and no incidente is filed.
+      fechamento = FECHAMENTO_DINHEIRO_SHOPEE.encargoDoComprador;
+      encargoDoComprador = encargoDoCompradorShopee(escrow);
     } else {
       fechamento = FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima;
     }
@@ -533,10 +616,14 @@ export function fecharDinheiroShopee(args: FecharDinheiroShopeeArgs): DinheiroSh
   // `vNF − (buyer total − freight unless CIF)`, which is the same number under
   // either modalidade: `goods + freight paid − buyer total`. On `pago-acima` too:
   // with the floor bound the buyer leg is then what the buyer really paid, and
-  // without it the formula is ≤ 0.
+  // without it the formula is ≤ 0. On `encargo-do-comprador` the buyer total is
+  // taken WITHOUT the charge: it paid the lender, not the goods, so counting it
+  // would shrink the cupom by money the seller never receives.
+  const pagoPelosBens =
+    totalDoComprador == null ? null : roundReais(totalDoComprador - (encargoDoComprador ?? 0));
   const cupomShopee =
-    piso?.aplicado === true && totalDoComprador != null
-      ? Math.max(0, roundReais(bensDaNota + (frete.valorCobrado ?? 0) - totalDoComprador))
+    piso?.aplicado === true && pagoPelosBens != null
+      ? Math.max(0, roundReais(bensDaNota + (frete.valorCobrado ?? 0) - pagoPelosBens))
       : 0;
   // Without the escrow: the detail's `total_amount` (what the order says the
   // buyer paid), else the pedido's own total (lines + freight) — the
@@ -564,6 +651,7 @@ export function fecharDinheiroShopee(args: FecharDinheiroShopeeArgs): DinheiroSh
     totalDoComprador,
     residual,
     fechamento,
+    encargoDoComprador,
     provisorio:
       fechamento === FECHAMENTO_DINHEIRO_SHOPEE.semEscrow &&
       segundosShopeeUtilizaveis(detalhe.pay_time) != null,
@@ -578,7 +666,10 @@ export function fecharDinheiroShopee(args: FecharDinheiroShopeeArgs): DinheiroSh
       // NF-e total itself on `pago-acima` — so Σ vPag = vNF on every such arm.
       valorDoComprador,
       cupomShopee,
-      divergente: fechamento === FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima && cupomShopee === 0,
+      divergente:
+        fechamento === FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima &&
+        cupomShopee === 0 &&
+        detalhe.order_status !== SHOPEE_ORDER_STATUS.cancelled,
     },
     ofertasDaOrdem: somaOuNull(renda, ['coins', 'voucher_from_shopee', 'voucher_from_seller']),
     descontosDePagamento: somaOuNull(renda, ['pix_discount', 'payment_promotion']),
@@ -598,6 +689,24 @@ function somaOuNull(
 ): number | null {
   if (renda == null) return null;
   return roundReais(campos.reduce((s, c) => s + (renda[c] ?? 0), 0));
+}
+
+/**
+ * Does the buyer's card-instalment charge account for a NEGATIVE residual?
+ *
+ * Yes only when `residual + encargo` lands within the same per-unit rounding
+ * bound that closes a plain residual ({@link toleranciaDeArredondamento}) — on
+ * EITHER side, since the lines' rounding can leave it a centavo per unit above
+ * or below. A charge that explains only PART of the excess is not an answer: the
+ * remainder is still money nobody has named, so it stays `pago-acima`.
+ */
+function encargoExplicaOExcesso(
+  residual: number,
+  encargo: number | null,
+  itens: readonly ItemDoPedido[],
+): boolean {
+  if (encargo == null) return false;
+  return Math.abs(centavosDeReais(residual + encargo)) <= toleranciaDeArredondamento(itens);
 }
 
 /**
