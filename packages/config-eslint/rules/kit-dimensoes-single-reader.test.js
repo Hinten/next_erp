@@ -286,6 +286,8 @@ const INVENTARIO = {
   'packages/schemas/src/produto/collection/produto.ts': 'S — the produto schema fields',
   'packages/schemas/src/produto/assistente.ts': 'S — assistant suggestion/confirmation schemas',
   'apps/functions/src/mcp/docs.ts': 'S — MCP field docs (say a kit’s values are computed)',
+  'packages/schemas/src/produto/pureLogic/mcpCamposPropostos.ts':
+    'S — the input KEYS propor_produto / propor_alteracao_produto accept; MCP_PRODUTO_CAMPOS_DO_KIT lists the five as refused for a kit; reads no value',
   'apps/functions/src/produtos/assistente/sugestoes.ts':
     'S — names the fields only to filter suggestions; on a kit with components they are dropped and hidden from the model',
   'apps/web/lib/produtos/assistente/rascunho.ts':
