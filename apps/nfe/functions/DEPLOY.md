@@ -1,5 +1,11 @@
 # Deploying `apps/nfe/functions` (codebase `nfe`)
 
+> **Production** deploys of this codebase run from CI once it is switched on: a
+> push to `production` runs `.github/workflows/deploy-functions-production.yml`
+> (`tools/deploy-env/CI-DEPLOY.md`). The steps below stay for staging and for
+> anything CI refuses (it never passes `--force`). Never run them against
+> production while a CI deploy is in progress.
+
 The async NF-e reconciler Cloud Functions — `reconciliarNfe` (`onTaskDispatched`)
 and `nfeReconcileSweep` (`onSchedule`). They **execute the reconcile/sweep
 in-process** (the shared handlers in `apps/nfe/lib/nfe/handlers/`) — no HTTP hop
@@ -153,6 +159,17 @@ then refuses to continue if either of these is true:
 - **the task/schedule region has no Cloud Tasks** (`us-east5`). That deploy fails
   every queue and schedule function at once while the Firestore triggers succeed —
   the asymmetric failure list from #1108, now refused up front instead.
+- **`TASKS_INVOKER_SA` names an `…@<project>.iam.gserviceaccount.com` of another
+  project** than the deploy target (`GCLOUD_PROJECT`, which `firebase deploy` hands
+  the hook). On 2026-12-15 a stale repo-root `.env.functions` deployed the staging
+  list to production: the deploy REPLACED both bindings, the backend's enqueue was
+  denied, and async lotes stayed at cStat 103 with no reconcile task. A
+  `<number>-compute@developer…` account names its project by number and is not
+  checked; a manual run (no `GCLOUD_PROJECT`) checks nothing and says so.
+
+Every function in this codebase runs with **1 GiB** (`setGlobalOptions` in
+`src/options.ts`). At the 256 MiB default the sweep reconciled one lote per run and
+then died out of memory (2026-12-15).
 
 Run it by hand any time; it changes nothing:
 

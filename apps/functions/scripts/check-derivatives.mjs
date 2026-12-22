@@ -28,12 +28,14 @@ import { getFirestore } from 'firebase-admin/firestore';
 // Targets the named `default` database (Firestore Enterprise; see deploy gotcha
 // #8 in apps/functions/CLAUDE.md), overridable via FIREBASE_DATABASE_ID.
 //
-// ⚠️ COST. This Enterprise edition auto-creates NO index and bills DATA SCANNED,
-// and `arquivos(resizeState)` is NOT declared in firestore.indexes.json — so the
-// pending query below SCANS the whole arquivos collection on every run. Its
-// `limit()` bounds the RESULTS, not the data scanned: it stops the scan early
-// only once PENDING_SAMPLE matches are found, and in the normal case (a backlog
-// below the cap) every run reads all of arquivos. Its `select()` trims what comes
+// ⚠️ COST. This Enterprise edition auto-creates NO index and bills DATA SCANNED.
+// `arquivos(resizeState)` is declared in firestore.indexes.json (since the
+// 2026-12 read-cost audit), so once that index is DEPLOYED the pending query
+// below is an index seek over the 'pending' and 'failed' entries only. On a
+// project where it is not deployed yet, the query SCANS the whole arquivos
+// collection on every run: its `limit()` bounds the RESULTS, not the data
+// scanned. Prove which one you have with check-sweep-indexes.mjs (section 6).
+// Its `select()` trims what comes
 // back over the wire, not what is billed. The produto sample is index-backed
 // (implicit key order over the declared `produtos(__name__ ASC)`), projected to
 // the two fields read, and its arquivo lookups are point reads batched into at
@@ -65,24 +67,37 @@ console.log(`project=${projectId} database=${databaseId}`);
 // `uploadProductImage` stamps every original `resizeState: 'pending'`;
 // `processProductOriginal` flips it to 'done'. So a pending doc is an original
 // whose derivatives were never finished — by the trigger OR by the 48h
-// `reconcileProductImages` sweep, which reads exactly this query.
+// `reconcileProductImages` sweep, which reads exactly the 'pending' half of this
+// query. 'failed' = sharp could not decode the original (HEVC-coded HEIC, a
+// corrupt file): it left the sweep's queue for good and needs a re-upload as JPG
+// (the picker now converts HEIC in the browser) — or, once a sharp that decodes
+// it is deployed, a reset to 'pending'. Both halves come from ONE scan: an `in`
+// over the same unindexed field costs what the old equality did.
 const pendentes = await db
   .collection('arquivos')
-  .where('resizeState', '==', 'pending')
+  .where('resizeState', 'in', ['pending', 'failed'])
   .limit(PENDING_SAMPLE)
-  .select('criadoEm')
+  .select('criadoEm', 'resizeState', 'contentType')
   .get();
 
+let pendingCount = 0;
 let maisAntigo = null;
+const falhasPorTipo = new Map();
 for (const doc of pendentes.docs) {
+  if (doc.get('resizeState') === 'failed') {
+    const tipo = doc.get('contentType') ?? '(sem contentType)';
+    falhasPorTipo.set(tipo, (falhasPorTipo.get(tipo) ?? 0) + 1);
+    continue;
+  }
+  pendingCount += 1;
   const criadoEm = doc.get('criadoEm');
   if (typeof criadoEm === 'number' && (maisAntigo === null || criadoEm < maisAntigo)) {
     maisAntigo = criadoEm;
   }
 }
 
-console.log(`\n=== resize backlog (arquivos where resizeState == 'pending') ===`);
-console.log(`pending (capped at ${PENDING_SAMPLE}):`, pendentes.size);
+console.log(`\n=== resize backlog (arquivos where resizeState in ['pending', 'failed']) ===`);
+console.log(`pending:`, pendingCount);
 if (maisAntigo !== null) {
   // criadoEm is microseconds since epoch.
   const data = new Date(maisAntigo / 1000);
@@ -94,8 +109,13 @@ if (maisAntigo !== null) {
       : '  within the 48h sweep window — could still be normal lag',
   );
 }
+const totalFalhas = [...falhasPorTipo.values()].reduce((a, b) => a + b, 0);
+console.log(`failed (undecodable originals):`, totalFalhas);
+for (const [tipo, n] of falhasPorTipo) console.log(`  ${tipo}: ${n}`);
 if (pendentes.size === PENDING_SAMPLE) {
-  console.log('  ⚠️  hit the cap — the real backlog is larger than this number');
+  console.log(
+    `  ⚠️  hit the cap (${PENDING_SAMPLE}, both states together) — the real numbers are larger`,
+  );
 }
 
 /* ------------------------------------------------------------------------- */

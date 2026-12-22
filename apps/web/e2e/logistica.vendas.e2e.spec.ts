@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupIntFreteFixtures,
@@ -130,27 +131,28 @@ test.describe.serial('Logística e2e — int_frete TableView / ObjectView', () =
     await expect.poll(() => intFreteFaixaCount(row(3)), { timeout: 15_000 }).toBe(3);
   });
 
-  test('staged deletion: a marked (even invalid) faixa does not block the save, then is dropped', async ({
-    page,
-  }) => {
-    await page.goto(`/logistica/motoboy/${row(4)}`);
-    await page.getByRole('tab', { name: 'Faixas de CEP' }).click();
-    await expect(page.getByLabel('CEP Inicial 1')).toHaveValue('01000000');
+  superUserTest(
+    'staged deletion: a marked (even invalid) faixa does not block the save, then is dropped',
+    async ({ page }) => {
+      await page.goto(`/logistica/motoboy/${row(4)}`);
+      await page.getByRole('tab', { name: 'Faixas de CEP' }).click();
+      await expect(page.getByLabel('CEP Inicial 1')).toHaveValue('01000000');
 
-    // Corrupt the row FIRST (schema-invalid CEP), then mark it for deletion —
-    // validation must ignore rows that will be stripped on save. The trash
-    // click is deliberately immediate: rendering the inline error must not
-    // move the action out from under the pointer.
-    await page.getByLabel('CEP Inicial 1').fill('1');
-    await page.getByRole('button', { name: 'Excluir faixa 1' }).click();
-    await expect(page.getByText('Será excluída')).toBeVisible();
-    // Nothing committed yet — the doc still has both rows.
-    expect(await intFreteFaixaCount(row(4))).toBe(2);
+      // Corrupt the row FIRST (schema-invalid CEP), then mark it for deletion —
+      // validation must ignore rows that will be stripped on save. The trash
+      // click is deliberately immediate: rendering the inline error must not
+      // move the action out from under the pointer.
+      await page.getByLabel('CEP Inicial 1').fill('1');
+      await page.getByRole('button', { name: 'Excluir faixa 1' }).click();
+      await expect(page.getByText('Será excluída')).toBeVisible();
+      // Nothing committed yet — the doc still has both rows.
+      expect(await intFreteFaixaCount(row(4))).toBe(2);
 
-    await clickSave(page, 'Salvar alterações');
-    await page.waitForURL(/\/logistica\/motoboy$/, { timeout: 15_000 });
-    await expect.poll(() => intFreteFaixaCount(row(4)), { timeout: 15_000 }).toBe(1);
-  });
+      await clickSave(page, 'Salvar alterações');
+      await page.waitForURL(/\/logistica\/motoboy$/, { timeout: 15_000 });
+      await expect.poll(() => intFreteFaixaCount(row(4)), { timeout: 15_000 }).toBe(1);
+    },
+  );
 
   test('invalid create from a non-first tab toasts and jumps back to Dados gerais', async ({
     page,
@@ -254,7 +256,7 @@ test.describe.serial('Logística e2e — int_frete TableView / ObjectView', () =
     expect(data?.pais).toBe('Brasil');
   });
 
-  test('deletes a motoboy through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a motoboy through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/logistica/motoboy/${row(1)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/logistica\/motoboy$/, { timeout: 15_000 });

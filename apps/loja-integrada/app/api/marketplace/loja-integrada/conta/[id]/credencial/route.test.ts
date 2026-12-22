@@ -366,6 +366,18 @@ describe('PUT …/credencial — refused before anything is read or sent', () =>
     expect(db.leituras).not.toContain(CAMINHO);
   });
 
+  it('⚠️ a body that FORGETS expiraEm is a 400 naming the field — never a silent "não expira"', async () => {
+    const chamadas = aceitarTudo();
+    const res = await salvar({ token: TOKEN_A, versaoEsperada: null });
+    expect(res.status).toBe(400);
+    expect(await corpoDe(res)).toMatchObject({
+      code: CODIGO_ERRO_LI.corpoInvalido,
+      issues: ['expiraEm'],
+    });
+    expect(chamadas).toHaveLength(0);
+    expect(db.escritas).toEqual([]);
+  });
+
   it('near-miss: today and today + 120 days are accepted', async () => {
     aceitarTudo();
     expect(
@@ -683,6 +695,88 @@ describe('PUT …/credencial — aceito', () => {
       resolucaoMotivo: 'token-validado',
     });
     expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).not.toBeNull();
+  });
+
+  it('no expiry (null): stored as a null key, answered nao-expira, no expiry aviso raised', async () => {
+    const chamadas = aceitarTudo();
+    const res = await salvar({ token: TOKEN_A, expiraEm: null, versaoEsperada: null });
+    expect(res.status).toBe(200);
+    // The same ONE validation as a dated save: "não expira" skips the window, nothing else.
+    expect(chamadas).toHaveLength(1);
+    expect(db.ler(CAMINHO)).toEqual({
+      personalToken: TOKEN_A,
+      tokenFingerprint: fingerprintDoToken(TOKEN_A),
+      tokenExpiraEmMs: null,
+      tokenAtualizadoEmMs: AGORA_MS,
+      webhookPedido: null,
+      reconexaoPendente: null,
+    });
+    const corpo = respostaCredencialLojaIntegradaSchema.parse(await corpoDe(res));
+    expect(corpo).toEqual({
+      configurado: true,
+      expiraEm: null,
+      diasParaExpirar: null,
+      situacaoValidade: 'nao-expira',
+      atualizadoEmMs: AGORA_MS,
+      versaoCredencialUs: relogioDoDocumentoUs(db.carimboDe(CAMINHO)!),
+      reconexaoPendente: null,
+      reconexaoResolvida: false,
+    });
+    const exp = db.ler(caminhoAviso(chaveExpiracao(ID)));
+    expect(exp === undefined || exp.resolvidoEm !== null).toBe(true);
+  });
+
+  it('null re-saved over null: an update with the null key, still nao-expira', async () => {
+    aceitarTudo();
+    const carimbo = seedCredencial(db, ID, { personalToken: TOKEN_B, tokenExpiraEmMs: null });
+    const res = await salvar({
+      token: TOKEN_A,
+      expiraEm: null,
+      versaoEsperada: relogioDoDocumentoUs(carimbo),
+    });
+    expect(res.status).toBe(200);
+    const [escrita] = db.escritasEm(CAMINHO);
+    expect(escrita?.verbo).toBe('update');
+    expect(escrita?.dados).toMatchObject({ personalToken: TOKEN_A, tokenExpiraEmMs: null });
+    expect(db.ler(CAMINHO)?.tokenExpiraEmMs).toBeNull();
+    expect(respostaCredencialLojaIntegradaSchema.parse(await corpoDe(res))).toMatchObject({
+      situacaoValidade: 'nao-expira',
+      expiraEm: null,
+    });
+  });
+
+  it('date → null → date: the null save closes the row the near date opened; a near date reopens it', async () => {
+    aceitarTudo();
+    const versao = async (res: Response) =>
+      respostaCredencialLojaIntegradaSchema.parse(await corpoDe(res)).versaoCredencialUs;
+
+    const perto = await salvar({ token: TOKEN_A, expiraEm: EXPIRA_PERTO, versaoEsperada: null });
+    expect(perto.status).toBe(200);
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).toBeNull();
+
+    const semValidade = await salvar({
+      token: TOKEN_A,
+      expiraEm: null,
+      versaoEsperada: await versao(perto),
+    });
+    expect(semValidade.status).toBe(200);
+    expect(db.ler(CAMINHO)?.tokenExpiraEmMs).toBeNull();
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))).toMatchObject({
+      resolucaoMotivo: 'token-sem-validade',
+    });
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).not.toBeNull();
+
+    const pertoDeNovo = await salvar({
+      token: TOKEN_A,
+      expiraEm: EXPIRA_PERTO,
+      versaoEsperada: await versao(semValidade),
+    });
+    expect(pertoDeNovo.status).toBe(200);
+    expect(db.ler(CAMINHO)?.tokenExpiraEmMs).toBe(EXPIRA_PERTO_MS);
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))).toMatchObject({
+      resolvidoEm: null,
+      params: { dias: 20, expiraEm: EXPIRA_PERTO },
+    });
   });
 
   it('the conta deleted while the token was validated: the credential is undone and the answer is 404', async () => {

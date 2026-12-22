@@ -4,29 +4,16 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ORIGEM_CONVERSA, conversaSchema, type Conversa } from '@delfrance/schemas';
 
-const {
-  batchSet,
-  batchCommit,
-  newDocIdMock,
-  permAllowed,
-  notifShow,
-  whatsappClientRef,
-  acaoPergunta,
-  mlClientRef,
-} = vi.hoisted(() => ({
-  acaoPergunta: vi.fn(),
-  mlClientRef: { value: null as { acaoPergunta: unknown } | null },
-  batchSet: vi.fn(),
-  batchCommit: vi.fn(async () => undefined),
-  newDocIdMock: vi.fn(() => 'evt-id'),
-  permAllowed: { value: true },
-  notifShow: vi.fn(),
-  whatsappClientRef: {
-    value: { templateMessage: vi.fn(async () => ({ ok: true })) } as {
-      templateMessage: (id: string) => Promise<{ ok: boolean }>;
-    } | null,
-  },
-}));
+const { batchSet, batchCommit, newDocIdMock, permAllowed, notifShow, acaoPergunta, mlClientRef } =
+  vi.hoisted(() => ({
+    acaoPergunta: vi.fn(),
+    mlClientRef: { value: null as { acaoPergunta: unknown } | null },
+    batchSet: vi.fn(),
+    batchCommit: vi.fn(async () => undefined),
+    newDocIdMock: vi.fn(() => 'evt-id'),
+    permAllowed: { value: true },
+    notifShow: vi.fn(),
+  }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/data/newDocId', () => ({ newDocId: newDocIdMock }));
@@ -39,10 +26,6 @@ vi.mock('@/lib/auth', () => ({
 vi.mock('@/lib/mercado-livre/client', async (importActual) => {
   const actual = await importActual<typeof import('@/lib/mercado-livre/client')>();
   return { ...actual, useMercadoLivreClient: () => mlClientRef.value };
-});
-vi.mock('@/lib/whatsapp/client', async (importActual) => {
-  const actual = await importActual<typeof import('@/lib/whatsapp/client')>();
-  return { ...actual, useWhatsappClient: () => whatsappClientRef.value };
 });
 vi.mock('@/lib/data/conversaCollection', () => ({
   conversaCollection: {
@@ -86,7 +69,6 @@ function openMenu() {
 
 beforeEach(() => {
   permAllowed.value = true;
-  whatsappClientRef.value = { templateMessage: vi.fn(async () => ({ ok: true })) };
   mlClientRef.value = { acaoPergunta };
   acaoPergunta.mockResolvedValue({ conversaId: 'c1', acao: 'excluir' });
 });
@@ -112,7 +94,6 @@ describe('ConversaActionsMenu — gating', () => {
     expect(screen.getByText('Entrar na conversa')).toBeTruthy();
     expect(screen.getByText('Definir etiqueta')).toBeTruthy();
     expect(screen.getByText('Renomear')).toBeTruthy();
-    expect(screen.getByText('Enviar mensagem padrão')).toBeTruthy();
     expect(screen.getByText('Transferir para outro atendente')).toBeTruthy();
     expect(screen.getByText('Incluir outro atendente')).toBeTruthy();
     expect(screen.getByText('Encerrar atendimento')).toBeTruthy();
@@ -142,7 +123,6 @@ describe('ConversaActionsMenu — gating', () => {
     ).toBe('var(--mantine-color-red-text)');
     // Gated out:
     expect(screen.queryByText('Entrar na conversa')).toBeNull();
-    expect(screen.queryByText('Enviar mensagem padrão')).toBeNull();
     expect(screen.queryByText('Transferir para outro atendente')).toBeNull();
     expect(screen.queryByText('Incluir outro atendente')).toBeNull();
     expect(screen.queryByText('Encerrar atendimento')).toBeNull();
@@ -177,34 +157,6 @@ describe('ConversaActionsMenu — rename flow', () => {
     expect(typeof patch.ultima_modificacao).toBe('number');
     expect(event.tipo).toBe('e');
     expect(event.conteudo).toBe('Operador X renomeou a conversa de Antigo para Novo nome');
-  });
-});
-
-describe('ConversaActionsMenu — mensagem padrão', () => {
-  it('shows a red notification and closes the modal when the whatsapp backend is not configured', async () => {
-    whatsappClientRef.value = null;
-    wrap(
-      <ConversaActionsMenu
-        conversaId="c1"
-        conversa={makeConversa({ origem: ORIGEM_CONVERSA.whatsapp, usuarios: [] })}
-      />,
-    );
-    openMenu();
-    fireEvent.click(screen.getByText('Enviar mensagem padrão'));
-
-    const dialog = await screen.findByRole('dialog');
-    await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Enviar' }));
-    });
-
-    expect(notifShow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        color: 'red',
-        message: 'Backend WhatsApp não configurado.',
-      }),
-    );
-    // The confirm modal is dismissed (no silent hang).
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
 

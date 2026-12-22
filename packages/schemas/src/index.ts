@@ -93,6 +93,7 @@ export {
   IE_SENTINELA,
   normalizarIe,
   refineClienteTipoDocumento,
+  tipoClienteEfetivo,
   type Cliente,
   type TipoCliente,
 } from './cliente';
@@ -113,16 +114,20 @@ export {
   CLIENTE_STRONG_KEYS,
   CLIENTE_WEAK_KEYS,
   emailLookupShapes,
+  escolherClienteAmbiguo,
   idCompatible,
   identityValue,
   isSameCliente,
   isSameEmail,
   isSameTelefone,
+  nomeDoContato,
+  nomePlaceholder,
   normalizeDocumento,
   normalizeNome,
   sanitizeTelefone,
   shouldUpdateName,
   telefoneLookupShapes,
+  type CandidatoClienteAmbiguo,
   type ClienteIdentityKeys,
   type ClienteMatchKey,
   type ClienteResolveFields,
@@ -228,6 +233,7 @@ export {
   isFreteSelecionavelManualmente,
   modalidadeFreteSchema,
   pacoteFreteSchema,
+  rastreiosPacotes,
   podeAutorizarDespacho,
   reboqueSchema,
   seedFreteInicial,
@@ -928,6 +934,7 @@ export {
   relatorioEnvioPrecoShardId,
   relatorioEnvioPrecoRowKey,
   RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
   RELATORIO_ENVIO_PRECO_ERRO_MAX,
   type EnvioPrecoResultado,
   type EnvioPrecoFase,
@@ -1401,6 +1408,9 @@ export {
   isEstadoFinalNFe,
   nfeImprimivel,
   envioSemResposta,
+  motivoNaoDesvincularNfe,
+  pedidoCopiaDesvinculoId,
+  PEDIDO_COPIA_DESVINCULO_PREFIXO,
   CHAVE_NFE_REGEX,
   nfeTotaisSchema,
   nfeTotaisRtcSchema,
@@ -1836,6 +1846,7 @@ export {
   avisoMeta,
   avisosLeituraSchema,
   AVISOS_LEITURA_COLLECTION_PATH,
+  AVISOS_LEITURA_MAX_LIDOS,
   urlInternaAvisoSchema,
   tipoAvisoSchema,
   severidadeAvisoSchema,
@@ -1907,6 +1918,7 @@ export {
   type SituacaoAnuncioForaDaSincronizacao,
 } from './aviso';
 export * from './shared/inicio';
+export * from './shared/vendasPeriodo';
 
 // Firestore's storage formula (the 1 MiB document limit's own measure): the stock reconcile's byte
 // budgets (`apps/loja-integrada`, which adds the Admin SDK's value types) and the import job's size
@@ -1928,6 +1940,12 @@ export {
 // parser, the reclamação routes and the web mount all read it. Not a collection,
 // so no `registry.ts` entry; outside `pedido/`, so no NF-e live run.
 export { RETURN_SN_SHOPEE_MAX, ehReturnSnShopee } from './devolucaoShopee';
+
+// "Auditar devolução no marketplace": the verdict block the ML/Shopee backends
+// write on the origin pedido's audit incidente and the web reads, its deterministic
+// id and the stub the devolução's creation transaction writes (#1369 — one copy).
+// Not a collection, so no `registry.ts` entry; outside `pedido/`, so no NF-e live run.
+export * from './auditoriaDevolucao';
 
 // The ONE Shopee native-kit recipe module (step 19, #1527): ERP componentesKit ⇄
 // Shopee component_list, THE recipe fold, the bounds and the L4 aviso decision —
@@ -2281,4 +2299,11 @@ export {
 } from './definicaoAmazon';
 export * from './tiktokCsv';
 
-export { buscaNumeroPedido } from './pedido/buscaNumero';
+export {
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
+  rastreioCorreios,
+  buscaNumeroPedido,
+  type BuscaNumeroPedido,
+} from './pedido/buscaNumero';
+export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';

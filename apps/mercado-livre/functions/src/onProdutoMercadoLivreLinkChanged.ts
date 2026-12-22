@@ -1,4 +1,5 @@
 import { logger } from 'firebase-functions';
+import { FieldValue } from 'firebase-admin/firestore';
 import { FUNCTIONS_REGION } from './options';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { linkHasLiveListing, produtoMercadoLivre } from '@delfrance/schemas';
@@ -9,6 +10,7 @@ import {
   removerContaSeOrfa,
   sobrevivemLinksDoProduto,
 } from '../../lib/marketplace/anuncios/integracoesComProduto';
+import { tratarModeracaoDoLink } from '../../lib/marketplace/anuncios/avisoModeracao';
 import { getDb } from './lib/admin';
 
 /**
@@ -45,8 +47,13 @@ import { getDb } from './lib/admin';
  * `mergeIfExists` — so the overwhelming majority of invocations must cost zero
  * reads and zero writes.
  *
- * No loop risk: it writes ONE key on `produtos`, which has no trigger that
- * writes back to `produtos`. `onProdutoChanged` does fire, which is why
+ * Second arm: the `anuncioComViolacao` aviso for a listing ML paused until the
+ * seller fixes it (`avisoModeracao.ts`). It shares this trigger rather than
+ * adding one, because a function of its own would be invoked on every link write
+ * too. Its gate is payload-only as well, and it runs whatever the first arm did.
+ *
+ * No loop risk: besides `avisos`, it writes ONE key on `produtos`, which has no
+ * trigger that writes back to `produtos`. `onProdutoChanged` does fire, which is why
  * `integracoesComProduto` sits in its `PRODUTO_HISTORY_IGNORE_FIELDS` — denorm
  * churn is not an operator edit.
  */
@@ -71,12 +78,10 @@ export const onProdutoMercadoLivreLinkChanged = onDocumentWritten(
       : null;
 
     const plano = planLinkChange(before, after, linkHasLiveListing);
-    if (plano.add.length === 0 && plano.check.length === 0) return; // 0 reads, 0 writes
 
-    const db = getDb();
-
+    // Both arms decide from the payload: a routine writeback never reaches `getDb()`.
     for (const integracaoId of plano.add) {
-      const escrito = await adicionarConta(db, produtoId, integracaoId);
+      const escrito = await adicionarConta(getDb(), produtoId, integracaoId);
       logger.info('[mercado-livre] onProdutoMercadoLivreLinkChanged add', {
         produtoId,
         linkId,
@@ -86,6 +91,7 @@ export const onProdutoMercadoLivreLinkChanged = onDocumentWritten(
     }
 
     for (const integracaoId of plano.check) {
+      const db = getDb();
       const removido = await removerContaSeOrfa(
         db,
         produtoId,
@@ -99,5 +105,13 @@ export const onProdutoMercadoLivreLinkChanged = onDocumentWritten(
         removido,
       });
     }
+
+    await tratarModeracaoDoLink(
+      getDb,
+      { origem: 'pai', produtoId, linkDocId: linkId },
+      before,
+      after,
+      { increment: (by) => FieldValue.increment(by), nowMs: Date.now(), logger },
+    );
   },
 );

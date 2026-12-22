@@ -32,8 +32,10 @@ const MAX_REF_CREDENCIAL = 64;
  * `integracao/{integracaoId}/credenciaisLojaIntegrada/current`.
  *
  * The Personal Token is the store's live API key: the store owner generates it
- * in the painel, it is shown ONCE, and it lasts three months unless renewed
- * there (renewal keeps the same token). It is secret and must never live on the
+ * in the painel and it is shown ONCE. Loja Integrada's help documents it as
+ * lasting three months unless renewed there (renewal keeps the same token), but
+ * a painel can show a token with no expiry, which is stored as
+ * `tokenExpiraEmMs: null`. It is secret and must never live on the
  * client-readable `integracao` doc, so it is split out here, the
  * `credenciaisWhatsapp` shape.
  *
@@ -75,8 +77,19 @@ export const credenciaisLojaIntegradaSchema = z.strictObject({
   personalToken: z.string().min(1),
   /** 16 lowercase hex characters — a domain-prefixed sha256 prefix. Diagnostic only. */
   tokenFingerprint: z.string().regex(/^[0-9a-f]{16}$/),
-  /** ms — 23:59:59 São Paulo time on the date the operator copied from the painel. */
-  tokenExpiraEmMs: millisSinceEpoch(),
+  /**
+   * ms — 23:59:59 São Paulo time on the date the operator copied from the
+   * painel, or `null` when the operator stated the token does not expire (the
+   * painel shows it with no expiry). `null` is that statement, never "unknown",
+   * and nothing turns it into a date.
+   *
+   * ⚠️ `.nullable()` WITHOUT `.default(null)`, on purpose: every writer sets the
+   * key, so a document missing it is corrupt (`LiCredencialInvalidaError`), not
+   * a token that never expires. A default would make an absent key read as "não
+   * expira". Documents stored before this field could be `null` all carry a
+   * number, so they read exactly as before — no migration.
+   */
+  tokenExpiraEmMs: millisSinceEpoch().nullable(),
   /** ms — wall clock of the last VALIDATED save or renewal. Part of the park ref. */
   tokenAtualizadoEmMs: millisSinceEpoch(),
   webhookPedido: z

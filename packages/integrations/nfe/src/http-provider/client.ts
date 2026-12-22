@@ -30,6 +30,7 @@ import {
   NFeCartaCorrecaoSequenciaOcupadaError,
   NFeCertificateError,
   NFeDanfeUnavailableError,
+  NFeDesvinculoRecusadoError,
   type NFeHttpError,
   NFeInutilizacaoAbortedError,
   NFeInutilizacaoNaoSeAplicaError,
@@ -220,6 +221,17 @@ export const nfeInutilizarResultSchema = z.object({
 });
 export type NFeInutilizarResult = z.infer<typeof nfeInutilizarResultSchema>;
 
+/** Mirrors `apps/nfe/lib/nfe/orchestrator/desvincular.ts:DesvincularNFeResult`. */
+export const nfeDesvincularResultSchema = z.object({
+  /** The `cancelado` copy pedido now holding the NF-e. */
+  pedidoCopiaId: z.string().min(1),
+  numeroCopia: z.string().nullable(),
+  chave: z.string(),
+  /** `true` when the NF-e had already been moved: nothing was written. */
+  reused: z.boolean(),
+});
+export type NFeDesvincularResult = z.infer<typeof nfeDesvincularResultSchema>;
+
 /** DANFE output formats the `GET /api/nfe/danfe` route serves. */
 export type NFeDanfeFormat = 'simplificado' | 'retrato' | 'paisagem' | 'zpl2';
 
@@ -366,6 +378,13 @@ export interface NFeHttpClient {
   cancelar(pedidoId: string, nfeId: string, xJust: string): Promise<NFeEmitResult>;
   /** Inutilizar an unused número range (NfeInutilizacao4). */
   inutilizar(args: NFeInutilizarArgs): Promise<NFeInutilizarResult>;
+  /**
+   * "Desvincular NF-e": move the NF-e `nfeId` of a pedido — which must still
+   * hold `chave` — onto a new `cancelado` copy pedido, so the pedido can be
+   * re-emitted with a new número. No SEFAZ call. A refusal is
+   * `NFeDesvinculoRecusadoError` (409); a repeat is `reused`.
+   */
+  desvincular(pedidoId: string, nfeId: string, chave: string): Promise<NFeDesvincularResult>;
   /** Register a carta de correção (CC-e) for an authorized NF-e (RecepcaoEvento, tpEvento=110110). */
   cartaCorrecao(
     pedidoId: string,
@@ -425,10 +444,12 @@ export interface NFeHttpClient {
  * observes a client abort — the server keeps running, possibly mid-SOAP with
  * SEFAZ — so a deadline is only harmless where a RE-SEND is harmless:
  *
- *  - `curto` (90 s) — the route writes nothing a repeat could duplicate: a
+ *  - `curto` (300 s) — the route writes nothing a repeat could duplicate: a
  *    consult, a status probe, a Consulta Cadastro, a DANFE/CC-e render (whose
- *    print or save runs only AFTER it resolves). 90 s covers one SEFAZ call
- *    (the SOAP transport's 60 s) plus a cold start.
+ *    print or save runs only AFTER it resolves). It covers one SEFAZ call (the
+ *    SOAP transport's `SEFAZ_SOAP_TIMEOUT_MS`, 240 s since 2026-12-14) plus a
+ *    cold start, so the browser never gives up on a consult the server is still
+ *    waiting on.
  *  - `longo` — a repeat could overlap a live run: an emission retransmits the
  *    stored bytes, a CC-e registers a second sequence, `verificar` and
  *    `processarPendentes` are sequential SEFAZ loops (cStat 656), and the
@@ -441,7 +462,7 @@ export interface NFeHttpClient {
  * window would reopen. The ceiling invariant is pinned by
  * `packages/config-eslint/rules/http-client-timeout-ceiling.test.js`.
  */
-export const NFE_PRAZO_MS = { curto: 90_000, longo: 360_000 } as const;
+export const NFE_PRAZO_MS = { curto: 300_000, longo: 360_000 } as const;
 
 type Nivel = keyof typeof NFE_PRAZO_MS;
 type Operacao = keyof NFeHttpClient;
@@ -458,6 +479,9 @@ export const NFE_NIVEL_POR_OPERACAO = {
   processarPendentes: 'longo',
   cancelar: 'longo',
   inutilizar: 'longo',
+  // No SEFAZ call, and a repeat is harmless: the copy's id is deterministic,
+  // so a re-POST after a lost answer comes back `reused`, writing nothing.
+  desvincular: 'curto',
   cartaCorrecao: 'longo',
   danfe: 'curto',
   cartaCorrecaoDanfe: 'curto',
@@ -627,6 +651,13 @@ function errorFromResponse(
   }
   if (status === 503) return new NFeRuntimeNotReadyError(message, body);
   return new NFeServerError(message, status, body);
+}
+
+/** The route's `error` text, or `HTTP <status>` when the body has none. */
+function mensagemDoCorpo(body: unknown, status: number): string {
+  return body !== null && typeof body === 'object' && 'error' in body
+    ? String((body as { error: unknown }).error)
+    : `HTTP ${status}`;
 }
 
 /**
@@ -855,6 +886,17 @@ export function createNFeHttpClient(config: NFeHttpClientConfig): NFeHttpClient 
     inutilizar: (args) =>
       call('inutilizar', 'POST', '/api/nfe/inutilizar', nfeInutilizarResultSchema, {
         body: { ...args },
+      }),
+    desvincular: (pedidoId, nfeId, chave) =>
+      call('desvincular', 'POST', '/api/nfe/desvincular', nfeDesvincularResultSchema, {
+        body: { pedidoId, nfeId, chave },
+        context: { pedidoId },
+        // Every 409 of this route is a refusal with its own pt-BR reason — never
+        // the emit block the generic mapping reads a 409 as.
+        mapError: (status, body) =>
+          status === 409
+            ? new NFeDesvinculoRecusadoError(mensagemDoCorpo(body, status), body)
+            : errorFromResponse(status, body, { pedidoId }),
       }),
     cartaCorrecao: (pedidoId, nfeId, xCorrecao) =>
       call('cartaCorrecao', 'POST', '/api/nfe/carta-correcao', nfeCartaCorrecaoResultSchema, {

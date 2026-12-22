@@ -8,6 +8,7 @@ import {
   Anchor,
   Badge,
   Box,
+  Button,
   Divider,
   Drawer,
   Group,
@@ -29,10 +30,13 @@ import {
   usuarioIdDaRef,
   type Conversa,
 } from '@delfrance/schemas';
+import { PERM } from '@delfrance/auth';
+import { usePermission } from '@/lib/auth';
 import { argbToRgba, hasEtiqueta } from '@/lib/chat/etiquetaCores';
 import { isHttpUrl } from '@/lib/chat/safeUrl';
 import { useAutorNome } from '../_hooks/useAutorNome';
 import { useClienteLink } from '../_hooks/useClienteLink';
+import { TrocarClienteModal } from './TrocarClienteModal';
 
 const PANEL_WIDTH = 300;
 
@@ -51,8 +55,10 @@ function ParticipantRow({ uid }: { uid: string }) {
   );
 }
 
-function ClienteSection({ conversa }: { conversa: Conversa }) {
+function ClienteSection({ conversa, conversaId }: { conversa: Conversa; conversaId?: string }) {
   const link = useClienteLink(conversa.clienteOuterRef, conversa.usarioOuterRef);
+  const trocar = usePermission(PERM.chat.write | PERM.cliente.read);
+  const [trocando, setTrocando] = useState(false);
 
   if (
     conversa.origem === ORIGEM_CONVERSA.whatsapp &&
@@ -97,6 +103,26 @@ function ClienteSection({ conversa }: { conversa: Conversa }) {
         <Anchor component={Link} href={`/clientes/${link.clienteId}`} size="sm">
           Abrir cliente
         </Anchor>
+        {conversa.origem === ORIGEM_CONVERSA.whatsapp && conversaId && trocar.allowed && (
+          <>
+            <Button
+              variant="light"
+              size="xs"
+              mt={4}
+              style={{ alignSelf: 'flex-start' }}
+              onClick={() => setTrocando(true)}
+            >
+              Trocar cliente
+            </Button>
+            <TrocarClienteModal
+              opened={trocando}
+              onClose={() => setTrocando(false)}
+              conversaId={conversaId}
+              clienteAtualId={link.clienteId}
+              clienteAtualNome={link.nome}
+            />
+          </>
+        )}
       </Stack>
     );
   }
@@ -142,9 +168,12 @@ function ClienteSection({ conversa }: { conversa: Conversa }) {
  */
 export function ConversaSidePanel({
   conversa,
+  conversaId,
   variant = 'panel',
 }: {
   conversa: Conversa;
+  /** The conversa's document id (`conversa.id` is the provider's account id). */
+  conversaId?: string;
   variant?: 'panel' | 'drawer';
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -168,15 +197,27 @@ export function ConversaSidePanel({
           position="right"
           size="sm"
         >
-          <ConversaPanelContent conversa={conversa} onClose={() => setDrawerOpen(false)} />
+          <ConversaPanelContent
+            conversa={conversa}
+            conversaId={conversaId}
+            onClose={() => setDrawerOpen(false)}
+          />
         </Drawer>
       </>
     );
   }
-  return <ConversaPanelContent conversa={conversa} />;
+  return <ConversaPanelContent conversa={conversa} conversaId={conversaId} />;
 }
 
-function ConversaPanelContent({ conversa, onClose }: { conversa: Conversa; onClose?: () => void }) {
+function ConversaPanelContent({
+  conversa,
+  conversaId,
+  onClose,
+}: {
+  conversa: Conversa;
+  conversaId?: string;
+  onClose?: () => void;
+}) {
   const [open, setOpen] = useState(true);
   const dataCadastro = formatMs(conversa.data_cadastro);
   const prazo = formatMs(conversa.prazo_resposta);
@@ -245,7 +286,7 @@ function ConversaPanelContent({ conversa, onClose }: { conversa: Conversa; onClo
           <Text size="xs" c="dimmed" tt="uppercase" fw={600} mb={4}>
             Cliente
           </Text>
-          <ClienteSection conversa={conversa} />
+          <ClienteSection conversa={conversa} conversaId={conversaId} />
         </div>
 
         {externalLinkOk && (

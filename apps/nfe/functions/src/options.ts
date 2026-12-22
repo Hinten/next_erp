@@ -41,6 +41,16 @@ export const FUNCTIONS_REGION = region;
 
 setGlobalOptions({
   region,
+  // Memory for EVERY function in this codebase; the 256 MiB default is not
+  // enough. Every SOAP call validates its request and its reply with
+  // `xmllint-wasm` (`packages/integrations/nfe/src/xsd`), and a lote reply
+  // carries one `protNFe` per member. On 2026-12-15 the first production sweep
+  // with real lotes to reconcile approved ONE lote per run and then died with
+  // "Memory limit of 256 MiB exceeded", leaving the rest of the batch stuck at
+  // cStat 103. The App Hosting backend runs the same SEFAZ work at 512 MiB;
+  // 1 GiB leaves headroom for a full 20-member lote. Pinned by
+  // `globalOptions.test.ts`.
+  memory: '1GiB',
   maxInstances: 10,
   // Sensitive cert material, bound from Secret Manager for EVERY function in this
   // codebase (both reconciliarNfe and nfeReconcileSweep resolve filial certs) —

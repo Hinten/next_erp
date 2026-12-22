@@ -19,6 +19,7 @@ import { readCacheDelta, readCacheMark } from '@delfrance/data/admin/cache';
 import { createShopeePartnerClient } from '@delfrance/integrations-shopee';
 
 import { runShopeeAuthorizationExpirySweep } from '../../lib/shopee/conta/expiracaoSweep';
+import { runShopeeAuditoriaSweep } from '../../lib/shopee/devolucoes/auditoriaSweep';
 import {
   MOTIVO_SWEEP_DEVOLUCOES,
   SHOPEE_DEVOLUCAO_SWEEP_DISABLED_ENV,
@@ -166,6 +167,11 @@ import * as stockSendHandlers from './sendStock';
  * never reports (negotiation, due dates, compensation) this tick is the
  * PRIMARY signal (register 233).
  *
+ * "Auditar devolução no marketplace" (PR 3, Shopee) adds the THIRTEENTH
+ * `onSchedule`, `reconferirAuditoriasDevolucaoShopee` — the daily re-check of
+ * the return audits the shared core says are due. It writes only through that
+ * core (`@delfrance/data/admin/auditoria-devolucao`) and enqueues nothing.
+ *
  * Master plan step 20 (#1528) adds the THIRD Firestore trigger,
  * `onIntegracaoShopeeChanged` (./onIntegracaoShopeeChanged) — the SECOND `onDocumentWritten`
  * on `integracao` (Mercado Livre's is the first), so it fires for every channel's conta write
@@ -180,7 +186,7 @@ import * as stockSendHandlers from './sendStock';
  * The Shopee partner credentials, bound to every trigger that can reach a
  * PUBLIC-signed Shopee call.
  *
- * ⚠️ It covers the nine `onSchedule` triggers defined in THIS file only. The
+ * ⚠️ It covers the ten `onSchedule` triggers defined in THIS file only. The
  * FIVE queue functions — `processShopeeNotification` (./processNotification),
  * `processShopeeMassImport` (./processMassImport, master plan step 9),
  * `sendShopeeStock` (./sendStock, step 12), `processShopeePriceSync`
@@ -331,16 +337,23 @@ export { onIntegracaoShopeeChanged } from './onIntegracaoShopeeChanged';
  * Both run each doc inline, per-doc isolated, deduped, bounded — success deletes
  * the doc, a persistent blocker parks it at its lane's cap.
  *
- * The deferred lane rides this 30-minute schedule rather than an `onSchedule` of
- * its own because its 24h WINDOW is already the per-doc cadence: 47 runs out of
- * 48 it is one indexed query that returns nothing.
+ * The deferred lane rides this ten-minute schedule rather than an `onSchedule` of
+ * its own because its 24h WINDOW is already the per-doc cadence: nearly every
+ * run it is one indexed query that returns nothing.
+ *
+ * Every ten minutes is a COST choice: a 30-minute tick finds no warm instance and
+ * pays a whole cold start (~16 vCPU-s each, measured on production 2026-12-18),
+ * while a 10-minute one mostly lands on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old — and ten minutes is above the timeout, so two ticks never overlap (the
+ * shared sweep has no claim step).
  *
  * Secrets: the conta arms sign a PUBLIC Shopee call, so a re-drive needs the
  * partner credentials bound exactly as the queue handler does.
  */
 export const reprocessShopeeNotifications = onSchedule(
   {
-    schedule: 'every 30 minutes',
+    schedule: 'every 10 minutes',
     timeZone: 'America/Sao_Paulo',
     secrets: SHOPEE_SECRETS,
     // Up to a bounded page of docs processed SEQUENTIALLY, each of which may
@@ -463,9 +476,10 @@ export const sweepShopeeAuthorizationExpiry = onSchedule(
  *
  * Every 2 h at :20 — 36 ticks inside the 3-day window, so losing 30 consecutive
  * ticks still leaves 12 h of margin (the invariant `index.test.ts` derives from
- * the cron literal). The :20 keeps it clear of the 30-minute reprocess sweep's
- * :00/:30 and of the Monday 04:00 walk, all of which draw on one undocumented
- * rate-limit budget — `rate_limit` is published EMPTY on both push pages.
+ * the cron literal). The :20 keeps it clear of the Monday 04:00 walk; the
+ * reprocess sweep (`every 10 minutes`) is an unanchored interval schedule, so
+ * no minute avoids it. All of them draw on one undocumented rate-limit budget —
+ * `rate_limit` is published EMPTY on both push pages.
  *
  * Secrets: both provider calls are PUBLIC-signed, so they still work when every
  * conta's access token is dead — which is exactly when they matter — but they
@@ -726,14 +740,14 @@ const VARIAVEL_DO_MOTIVO_ARRANJO = {
  * whole term in 1573's 15-minute SLA.
  *
  * Every five minutes on the minutes ≡ 2 (mod 5): no minute shared with the
- * nine fixed-minute crons (eight until step 17's `sweepShopeeReturns` took
- * :35), every one of whose minutes is a multiple of five —
+ * ten fixed-minute crons (nine until the return audit's re-check took :05,
+ * eight until step 17's `sweepShopeeReturns` took :35), every one of whose minutes is a multiple of five —
  * a property `index.test.ts` DERIVES from the crons rather than trusting this
  * sentence. The two `every N minutes` schedules (the reprocess sweep and the
  * backfill) have no fixed minute, so no choice of minutes here can avoid them;
  * the test reads them ALIGNED (multiples of N from :00), the one reading under
  * which a choice of minutes matters at all. `every 5 minutes` would land on all
- * nine crons, against one undocumented per-APP rate-limit budget.
+ * ten crons, against one undocumented per-APP rate-limit budget.
  *
  * ⚠️ It ships ON, with its own opt-in-to-DISABLE valve
  * `SHOPEE_ARRANJO_SWEEP_DISABLED` (exactly `'1'`), and it also stops — reading
@@ -1331,6 +1345,64 @@ export const sweepShopeeReturns = onSchedule(
     if (erros.length > 0) {
       logger.warn('[shopee] returns sweep com falhas por conta', {
         erros: erros.slice(0, 10),
+      });
+    }
+  },
+);
+
+/**
+ * The RETURN-AUDIT RE-CHECK ("Auditar devolução no marketplace", PR 3) — once a
+ * day, the Shopee audits the shared core lists as due (`proximaConferenciaEm`
+ * reached, status `pendente`, oldest first, ≤ 50), each re-checked through the
+ * SAME core + reader as the "Conferir agora" route
+ * (`lib/shopee/devolucoes/auditoriaSweep.ts`). ONE metric cache for the tick:
+ * each shop's `account_health` metric pages are read once, never stored.
+ *
+ * Daily is the cadence of the thing being read: an escrow settles in days and
+ * a seller metric moves with its period, so an hourly tick would re-read the
+ * same answer. At 07:05 America/Sao_Paulo — :05 is a minute NO other schedule
+ * here lands on (the fixed crons, and the `every 10/15 minutes` ticks read
+ * aligned from :00), and a multiple of five, so the auto-arrange sweep's ≡ 2
+ * (mod 5) minutes stay clear (`index.test.ts` derives both). It was :50 until
+ * the reprocess sweep moved to `every 10 minutes`, which lands on :50.
+ *
+ * ⚠️ It writes only through the core (its own class-B transaction, under the
+ * watermark the route shares) and ENQUEUES nothing, so it needs no
+ * `TASKS_INVOKER_SA`. Shop-signed: both secrets, a live access token per conta;
+ * a conta whose grant is gone records `conta-desconectada`, never a verdict. A
+ * per-conta / channel throw is contained per item (`erroContidoPorConta`);
+ * `ShopeeConfigError` and anything unclassified fail the tick. The audit is
+ * opt-in per operação, so it reads nothing until an operator turns
+ * "Auditar devolução no marketplace" on.
+ */
+export const reconferirAuditoriasDevolucaoShopee = onSchedule(
+  {
+    schedule: '5 7 * * *',
+    timeZone: 'America/Sao_Paulo',
+    secrets: SHOPEE_SECRETS,
+    // Per audit ≈ 4 + N(returns) sequential Shopee reads (escrow, order, each
+    // return) plus six metrics paged ONCE per shop per tick, and the core's
+    // transaction: 50 audits take minutes, which the gen2 60 s default cannot
+    // absorb. A timeout mid-tick loses nothing — each audit's write is its own,
+    // and an unchecked one stays due for the next tick.
+    timeoutSeconds: 540,
+    // No `region:` anywhere in this file — `options.ts` sets it globally.
+  },
+  async () => {
+    const mark = readCacheMark();
+    const result = await runShopeeAuditoriaSweep(getDb(), { nowMs: Date.now(), logger });
+    logger.info('[shopee] return-audit re-check', {
+      devidas: result.devidas,
+      conferidas: result.conferidas,
+      gravadas: result.gravadas,
+      porStatus: result.porStatus,
+      alvosInvalidos: result.alvosInvalidos,
+      errorCount: result.erros.length,
+      readCache: readCacheDelta(mark),
+    });
+    if (result.erros.length > 0) {
+      logger.warn('[shopee] return-audit re-check com falhas por item', {
+        erros: result.erros.slice(0, 10),
       });
     }
   },

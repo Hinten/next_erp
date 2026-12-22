@@ -168,8 +168,9 @@ real BR order answered 202 `gerando-documento` for minutes and nothing said
 which answer Shopee gave. The same rule as above: tokens through `codigoSeguro`
 and `tokenParaLog`, never an order, package or tracking number, an address, a
 byte or Shopee's sentence. A normal first print logs ONE
-`falha:resultado-documento:linha:shipping_document_should_print_first`: the
-result read before the create; that is not an error.
+`falha:resultado-documento:<linha|api>:shipping_document_should_print_first`:
+the result read before the create (BR answers it as `api`, §8); that is not an
+error.
 
 **The 202 body** has three shapes, told apart by `acao`:
 
@@ -518,6 +519,17 @@ one) → poll the result every `INTERVALO_DOCUMENTO_MS` → download. A `FAILED`
 task is re-created once per call, and a second failure refuses with
 `documento-falhou`. `shipping_document_should_print_first` means nothing was
 created yet. A result status nobody documented reads as NOT ready.
+
+⚠️ **On the result read, "nothing created yet" arrives in TWO forms, and both
+mean the same.** The pages document it as a row's `fail_error`; BR production
+(2026-12-14) answered it as an ENVELOPE error on the whole call. Read as a
+re-derive, the envelope form looped: every call re-read the same answer, never
+sent `create_shipping_document`, and the web gave up with "a etiqueta ainda não
+ficou pronta". So on `resultado-documento` a `fase-desatualizada` verdict, row
+or envelope, marks the package for the create. An envelope names no package, so
+a split lot is re-read one package at a time and never guessed. A package whose
+create Shopee ACCEPTED in this call waits and is read again instead: a second
+create would send a call whose answer nobody has seen.
 
 **Batch rows are matched by `(order_sn, package_number)`, never by position.**
 Fewer rows than were asked for is a valid answer, and an absent or `null`

@@ -10,6 +10,7 @@ import {
 } from '@delfrance/integrations-nfe';
 import {
   IND_INTERMED_OPERACAO,
+  UF_SIGLA,
   freteDoPedidoSchema,
   integracaoSchema,
   isPagamentoPagante,
@@ -82,7 +83,7 @@ export interface PedidoBundle {
   readonly filial: Filial;
   readonly clienteId: string;
   readonly cliente: Cliente;
-  /** The FISCAL address (`pedido.enderecoFiscalOuterRef`) — `<dest><enderDest>`. */
+  /** `<dest><enderDest>` — explicit fiscal address or, domestically, the delivery fallback. */
   readonly enderecoDest: Endereco;
   /**
    * Where the goods go, when that is another document (#422). Resolved at
@@ -144,6 +145,7 @@ export interface PedidoBundle {
  *  - `enderecoFiscal` — no frete, no delivery ref, or a ref to the SAME
  *    document as the fiscal one (path compared after normalization, so
  *    `documents/clientes/C/enderecos/E` and `clientes/C/enderecos/E` are one);
+ *  - `comoDestinatario` — the delivery address itself supplies enderDest;
  *  - `outroEndereco` — a different document, read and `cMun`-resolved;
  *  - `irresolvivel` — a delivery ref that cannot be followed. Kept as data
  *    here and refused only by generation (`entregaDaOperacao`).
@@ -155,6 +157,7 @@ export interface PedidoBundle {
  */
 export type EntregaDoPedido =
   | { readonly tipo: 'enderecoFiscal' }
+  | { readonly tipo: 'comoDestinatario' }
   | { readonly tipo: 'outroEndereco'; readonly path: string; readonly endereco: Endereco }
   | { readonly tipo: 'irresolvivel'; readonly motivo: string };
 
@@ -372,10 +375,16 @@ export async function loadPedidoBundle(
     );
   if (!clientePath)
     throw new NFeOrchestratorError(`pedido '${pedidoId}': clientePedidoOuterRef missing`);
-  if (!operacaoPath)
-    throw new NFeOrchestratorError(`pedido '${pedidoId}': operacaoPedidoOuterRef missing`);
-  if (!enderecoPath)
-    throw new NFeOrchestratorError(`pedido '${pedidoId}': enderecoFiscalOuterRef missing`);
+  if (!operacaoPath) {
+    const numero = getField(pedido, 'numero');
+    const identificacao =
+      typeof numero === 'string' && numero.trim() ? `nº ${numero.trim()}` : pedidoId;
+    throw new NFeOrchestratorError(
+      `O pedido ${identificacao} está sem operação fiscal. Abra o pedido, acesse a aba “Principal”, ` +
+        'selecione a “Operação fiscal”, salve e tente emitir a NF-e novamente.',
+      'OPERACAO_FISCAL_AUSENTE',
+    );
+  }
 
   // The delivery address (#422), from the RAW frete field rather than the
   // parsed `frete` below: `parseFreteFromPedido` drops the WHOLE block on any
@@ -385,6 +394,11 @@ export async function loadPedidoBundle(
   const entregaRef = lerRef(
     getField(getField(pedido, 'freteInicial'), 'enderecoFreteOuterReference'),
   );
+  if (!enderecoPath && entregaRef.tipo === 'ausente') {
+    throw new NFeOrchestratorError(
+      `Informe o endereço fiscal no pedido ${pedidoId} ou, para operações nacionais, o endereço de entrega. Salve e tente emitir a NF-e novamente.`,
+    );
+  }
   const entregaPath =
     entregaRef.tipo === 'caminho' && entregaRef.path !== enderecoPath ? entregaRef.path : null;
 
@@ -400,7 +414,7 @@ export async function loadPedidoBundle(
     getDoc(filialPath),
     getDoc(clientePath),
     getDoc(operacaoPath),
-    getDoc(enderecoPath),
+    enderecoPath === null ? null : getDoc(enderecoPath),
     // eslint-disable-next-line no-restricted-syntax -- read-only `pagamentos` subcollection
     fs.collection('pedidos').doc(pedidoId).collection('pagamentos').get(),
     getRegra(operacaoPath),
@@ -410,7 +424,8 @@ export async function loadPedidoBundle(
   if (!filialSnap.exists) throw new NFeOrchestratorError(`filial '${filialPath}' not found`);
   if (!clienteSnap.exists) throw new NFeOrchestratorError(`cliente '${clientePath}' not found`);
   if (!operacaoSnap.exists) throw new NFeOrchestratorError(`operacao '${operacaoPath}' not found`);
-  if (!enderecoSnap.exists) throw new NFeOrchestratorError(`endereco '${enderecoPath}' not found`);
+  if (enderecoSnap && !enderecoSnap.exists)
+    throw new NFeOrchestratorError(`endereco '${enderecoPath}' not found`);
 
   const pagamentos = loadPagamentosFromSnapshot(pedidoId, pagamentoSnap);
   safeLog(
@@ -433,6 +448,12 @@ export async function loadPedidoBundle(
     );
   }
   const operacao: Operacao = operacaoParse.data;
+  // An export's delivery ref can name a domestic forwarder, not the foreign buyer.
+  if (!enderecoSnap && operacao.ehExterior) {
+    throw new NFeOrchestratorError(
+      `Informe o endereço fiscal na aba Fiscal do pedido ${pedidoId} para emitir a NF-e de exportação.`,
+    );
+  }
   const frete = parseFreteFromPedido(pedidoId, pedido);
   const integracao = intermediadorFromSnap(pedidoId, integracaoPath, integracaoSnap, operacao);
   const integracaoTipo = integracaoTipoFromSnap(integracaoSnap);
@@ -450,15 +471,34 @@ export async function loadPedidoBundle(
   // The patched `filial` MUST be the one returned: `ide.ts` reads
   // `filial.sede.codigoMunicipio` for cMunFG and `parties.ts` for enderEmit.
   const filialRaw = filialSnap.data() as Filial;
-  const [enderecoDest, sede, entrega] = await Promise.all([
-    ensureCodigoMunicipio(fs, enderecoSnap.data() as Endereco, {
-      contexto: `endereco '${enderecoPath}'`,
-    }),
+  const [fiscal, sede, entrega] = await Promise.all([
+    enderecoSnap
+      ? ensureCodigoMunicipio(fs, enderecoSnap.data() as Endereco, {
+          contexto: `endereco '${enderecoPath}'`,
+        })
+      : null,
     ensureCodigoMunicipio(fs, filialRaw.sede, {
       contexto: `filial '${filialPath}'.sede`,
     }),
     resolverEntrega(fs, pedidoId, entregaRef, entregaPath, entregaSnap),
   ]);
+
+  // Reuse the already resolved address. A broken *separate* delivery remains
+  // deferred to generation, but a missing recipient cannot supply enderDest.
+  let enderecoDest: Endereco | null = fiscal;
+  if (!enderecoDest) {
+    if (entrega.tipo === 'irresolvivel') {
+      throw new NFeOrchestratorError(
+        `Confira o endereço de entrega do pedido ${pedidoId} ou informe o endereço fiscal. ${entrega.motivo}`,
+      );
+    }
+    if (entrega.tipo !== 'outroEndereco' || entrega.endereco.estado === UF_SIGLA.EX) {
+      throw new NFeOrchestratorError(
+        `Informe um endereço brasileiro no pedido ${pedidoId} para emitir uma NF-e nacional.`,
+      );
+    }
+    enderecoDest = entrega.endereco;
+  }
 
   return {
     pedidoId,
@@ -468,7 +508,7 @@ export async function loadPedidoBundle(
     clienteId: clienteSnap.id,
     cliente: clienteSnap.data() as Cliente,
     enderecoDest,
-    entrega,
+    entrega: fiscal ? entrega : { tipo: 'comoDestinatario' },
     operacaoId: operacaoSnap.id,
     operacao,
     pagamentos,
@@ -701,7 +741,7 @@ export type RefLida =
  * same document referenced in two forms is read once.
  */
 export function lerRef(ref: unknown): RefLida {
-  if (!ref) return { tipo: 'ausente' };
+  if (ref == null || ref === '') return { tipo: 'ausente' };
   const bruto = typeof ref === 'object' && 'path' in ref ? (ref as { path?: unknown }).path : ref;
   const path = toDocPathOrNull(bruto);
   return path === null ? { tipo: 'malformada', bruto: ref } : { tipo: 'caminho', path };

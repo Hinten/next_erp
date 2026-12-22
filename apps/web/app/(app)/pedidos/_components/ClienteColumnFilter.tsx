@@ -3,10 +3,11 @@
 import { useState } from 'react';
 import { Button, Group, SegmentedControl, Stack, Text } from '@mantine/core';
 import type { ColumnFilterValue } from '@delfrance/ui';
-import { idFromRefOrNull } from '@delfrance/schemas';
+import { idFromRefOrNull, RECENCY_SORT } from '@delfrance/schemas';
 
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { pesquisarClientes } from '@/components/pickers/pesquisaCliente';
 import { ANONIMO_LABEL } from '@/lib/clientes/clienteDisplay';
 
 /**
@@ -31,10 +32,6 @@ import { ANONIMO_LABEL } from '@/lib/clientes/clienteDisplay';
  * over on this same table, already uses this shape for the same reason.
  */
 const SEARCH_FIELDS = ['nome', 'cpf_cnpj', 'idEstrangeiro', 'email', 'telefone'];
-const RECENCY_ORDER = [
-  { field: 'ultimaModificacao', direction: 'desc' as const },
-  { field: 'timestamp', direction: 'desc' as const },
-];
 
 // Keep the existing export while sharing the display helper's null-ref label.
 export { ANONIMO_LABEL };
@@ -104,6 +101,8 @@ export function ClienteColumnFilter({ value, onChange }: ClienteColumnFilterProp
           collection={clienteCollection}
           labelField="nome"
           searchFields={SEARCH_FIELDS}
+          // Indexed per-class lookups, never the default regex scan.
+          searchOptions={pesquisarClientes}
           optionHintField="cpf_cnpj"
           fieldName="pedido-cliente-filter"
           label="Filtrar por cliente"
@@ -112,7 +111,7 @@ export function ClienteColumnFilter({ value, onChange }: ClienteColumnFilterProp
             onChange(typeof next === 'string' && next ? { op: 'eq', value: next } : undefined)
           }
           limit={5}
-          orderBy={RECENCY_ORDER}
+          orderBy={RECENCY_SORT}
           // Render the dropdown inline: a portaled option click reads as a
           // click-outside and closes the surrounding FilterPopover, and the
           // dialog-scoped e2e locators cannot reach a portaled listbox.

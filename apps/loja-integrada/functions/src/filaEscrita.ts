@@ -2,15 +2,16 @@ import { logger } from 'firebase-functions/v2';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
-import { TIPO_TAREFA_ESCRITA_LI } from '@delfrance/schemas';
+import { TIPO_TAREFA_ANUNCIO_LI, TIPO_TAREFA_ESCRITA_LI } from '@delfrance/schemas';
 
+import { despacharAnuncioLi } from '../../lib/lojaIntegrada/anuncio/despachoAnuncio';
 import { TIPO_TAREFA_VARREDURA_ESCRITA_LI } from '../../lib/lojaIntegrada/rastreio/agendadorEscrita';
 import {
   FILA_ESCRITA_LI,
   tratarTarefaEscritaLi,
   varrerEscritasLi,
 } from '../../lib/lojaIntegrada/rastreio/notificacaoEscrita';
-import { depsDeEscritaLi } from './depsEscrita';
+import { depsDeAnuncioLi, depsDeEscritaLi } from './depsEscrita';
 import { getDb } from './lib/admin';
 import { tasksInvokerOptions } from './tasksInvoker';
 
@@ -50,6 +51,13 @@ function campoBruto(dados: unknown, chave: string): string | null {
   return typeof valor === 'string' && valor.length <= 128 ? valor : null;
 }
 
+/** One raw `seq` off a task's data, for the log: a safe integer, else `null`. */
+function seqBruto(dados: unknown): number | null {
+  if (typeof dados !== 'object' || dados === null || !Object.hasOwn(dados, 'seq')) return null;
+  const valor: unknown = Reflect.get(dados, 'seq');
+  return typeof valor === 'number' && Number.isSafeInteger(valor) ? valor : null;
+}
+
 /**
  * The writes queue's ONE line per dispatch. The ids are read off the RAW data —
  * so they survive a payload the schema dropped — one by one, as short strings
@@ -86,6 +94,26 @@ async function despachar(
       contaId: campoBruto(dados, 'contaId'),
       numero: campoBruto(dados, 'numero'),
       evento: campoBruto(dados, 'evento'),
+      tentativa,
+    });
+    return;
+  }
+
+  if (tipo === TIPO_TAREFA_ANUNCIO_LI) {
+    const r = await despacharAnuncioLi(
+      getDb(),
+      dados,
+      depsDeAnuncioLi({ tentativa, idTarefa }, inicioDaTarefaMs),
+    );
+    logger.info(LINHA_DA_TAREFA, {
+      ...comum,
+      outcome: r.desfecho,
+      kind: r.estado,
+      detail: r.etapa,
+      contaId: campoBruto(dados, 'contaId'),
+      produtoId: campoBruto(dados, 'produtoId'),
+      execucao: campoBruto(dados, 'execucao'),
+      seq: seqBruto(dados),
       tentativa,
     });
     return;
@@ -131,6 +159,9 @@ async function despachar(
  *    pickup) written back to its Loja Integrada order, through the shared
  *    pipeline (`lib/lojaIntegrada/rastreio/notificacaoEscrita.ts`). Its producer
  *    is the freight-history trigger (`./onHistoricoFreteLojaIntegrada`).
+ *  - `anuncio`: one listing step (master plan step 11) of one listing job
+ *    (`lib/lojaIntegrada/anuncio/despachoAnuncio.ts`): the step's writes, then
+ *    the next step, a soft pause or the end. Its producer is the dispatch itself.
  *  - `varredura`: the failure store's two lanes, run INSIDE this queue's single
  *    dispatch slot (`varrerEscritasLi`), enqueued by `./varrerEscritas` every
  *    30 minutes. The shared sweep runs `process` inline, so running it anywhere
@@ -138,7 +169,7 @@ async function despachar(
  *    a delivered order back to "enviado" and e-mail the buyer after "entregue".
  *  - anything else: dropped, with one line.
  *
- * Later write kinds (the catalogue) join THIS queue, so they stay single-file
+ * The listing job (step 11) joins THIS queue, so its writes stay single-file
  * with the status write-back. Stock does NOT (master plan step 12), and neither
  * does price (step 13): a full stock pass, like a whole-catalogue reprice,
  * enqueues one task per produto, and the write-back must never wait behind it,
@@ -166,6 +197,12 @@ async function despachar(
  *   (should the platform also free the instance's request slot once the caller
  *   is gone), and a rare duplicate delivery by Cloud Tasks. Both are logged as
  *   `escrita-duplicada` by the situação history check that follows a write.
+ * - `cpu: 'gcf_gen1'`: 1/6 vCPU at the 256-MiB default instead of the gen2
+ *   default of one. A run waits on the pacer and the store: 4–6 % of one vCPU
+ *   at p95 in production (2026-12-16/17), outside its cold starts, which still
+ *   run on the platform's 2-vCPU startup boost. Fractional CPU requires the
+ *   `concurrency: 1` above. Measurements: `functions/DEPLOY.md`, "Fractional
+ *   CPU".
  * - `retryConfig`: `maxAttempts` IS `TASK_MAX_ATTEMPTS` (the pipeline persists
  *   on the attempt that constant calls last). A FLAT 300 s backoff (+5, then
  *   +10 minutes): no write starts later than 260 s after a dispatch began, and a
@@ -194,6 +231,7 @@ export const filaEscritaLojaIntegrada = onTaskDispatched(
     timeoutSeconds: 300,
     concurrency: 1,
     maxInstances: 1,
+    cpu: 'gcf_gen1',
     retryConfig: {
       maxAttempts: TASK_MAX_ATTEMPTS,
       minBackoffSeconds: 300,

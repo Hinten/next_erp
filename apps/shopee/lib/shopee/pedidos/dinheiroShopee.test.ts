@@ -17,6 +17,7 @@ import {
   FONTE_FRETE_SHOPEE,
   PISO_NFE_MINIMO_REAIS,
   descontoUnitario,
+  encargoDoCompradorShopee,
   fecharDinheiroShopee,
   freteDoPedidoShopee,
   modalidadeDoPedidoShopee,
@@ -25,6 +26,7 @@ import {
 } from './dinheiroShopee';
 import { mapearItensShopee } from './itens';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee } from './orderIds';
+import { SHOPEE_ORDER_STATUS } from './orderStatusMaps';
 import { mapearPagamentosShopee, tarifasDeShopee } from './pagamentoMapping';
 import type { ResolvedShopeeLineProduto } from './produtoResolve';
 
@@ -343,6 +345,190 @@ describe('o resíduo — Σ líquidos + frete pago − o que o comprador pagou',
       cupomShopee: 48.33,
       divergente: false,
     });
+  });
+});
+
+/* ========================================================================== */
+/*  The buyer's card-instalment charge (BR production, 2026-12-18)            */
+/* ========================================================================== */
+
+describe('o encargo do parcelamento no cartão — dinheiro do comprador que o vendedor nunca recebe', () => {
+  // Lines 100, escrow 80. The buyer paid 107.58: 100 of goods + 7.58 of
+  // instalment charge, which Shopee keeps (the shape of all 34 production
+  // imports whose buyer paid above the lines).
+  const COM_ENCARGO = vetor({ buyerTotal: 107.58, encargoComprador: 7.58 });
+
+  it('o encargo explica o excesso ⇒ fecha como encargo-do-comprador, sem incidente', () => {
+    const { dinheiro } = mapear(COM_ENCARGO);
+    expect(dinheiro.residual).toBe(-7.58);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.encargoDoComprador);
+    expect(dinheiro.encargoDoComprador).toBe(7.58);
+    expect(dinheiro.descontoTotal).toBe(0);
+    expect(dinheiro.totalDaNota).toBe(100);
+    expect(dinheiro.pagamento).toEqual({
+      valorDoComprador: 100,
+      cupomShopee: 0,
+      divergente: false,
+    });
+  });
+
+  it('tarifas = o spread SEM o encargo: 107,58 − 7,58 − 80 = 20 (era 27,58)', () => {
+    expect(tarifasDeShopee(escrowDoVetor(COM_ENCARGO))).toMatchObject({ tarifas: 20, bruto: 20 });
+  });
+
+  it('⚠️ NEAR-MISS: o MESMO excesso sem encargo informado continua pago-acima, divergente, e o spread inteiro', () => {
+    const v = vetor({ buyerTotal: 107.58 });
+    const { dinheiro } = mapear(v);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.encargoDoComprador).toBeNull();
+    expect(dinheiro.pagamento.divergente).toBe(true);
+    expect(tarifasDeShopee(escrowDoVetor(v)).tarifas).toBe(27.58);
+  });
+
+  it('⚠️ NEAR-MISS: um encargo que explica só PARTE do excesso (5 de 7,58) continua pago-acima', () => {
+    const v = vetor({ buyerTotal: 107.58, encargoComprador: 5 });
+    const { dinheiro } = mapear(v);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.encargoDoComprador).toBeNull();
+    expect(dinheiro.pagamento.divergente).toBe(true);
+    // The charge itself is still not the seller's cut; only the 2.58 nobody
+    // named is left for the human the incidente calls.
+    expect(tarifasDeShopee(escrowDoVetor(v)).tarifas).toBe(22.58);
+  });
+
+  it('⚠️ NEAR-MISS (relógio): um reembolso moveu o total ao vivo — o encargo do checkout não conta', () => {
+    // The snapshot says 120 at checkout; the live total now reads 107.58.
+    const v = vetor({ buyerTotal: 107.58, encargoComprador: 7.58, totalNoCheckout: 120 });
+    expect(encargoDoCompradorShopee(escrowDoVetor(v))).toBeNull();
+    const { dinheiro } = mapear(v);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento.divergente).toBe(true);
+    expect(tarifasDeShopee(escrowDoVetor(v)).tarifas).toBe(27.58);
+  });
+
+  it('lê initial_buyer_txn_fee — um buyer_transaction_fee 0 (2 de 34 em produção) não importa', () => {
+    const { dinheiro } = mapear(COM_ENCARGO, { rendaOver: { buyer_transaction_fee: 0 } });
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.encargoDoComprador);
+    expect(dinheiro.encargoDoComprador).toBe(7.58);
+  });
+
+  it('⚠️ NEAR-MISS: buyer_transaction_fee sozinho, sem initial_buyer_txn_fee, NÃO é o encargo', () => {
+    const { dinheiro } = mapear(vetor({ buyerTotal: 107.58 }), {
+      rendaOver: { buyer_transaction_fee: 7.58 },
+    });
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.encargoDoComprador).toBeNull();
+  });
+
+  it('o arredondamento POR UNIDADE vale também aqui: qtd 5, 2 centavos além do encargo ainda fecham', () => {
+    // The lines net 93.65 (6.33 / 5 rounds to 1.27), the buyer paid 93.67 + 4.
+    const { dinheiro } = mapear(
+      vetor({
+        quantidade: 5,
+        voucherShopee: 6.33,
+        buyerTotal: 97.67,
+        encargoComprador: 4,
+        actualEscrow: 0,
+      }),
+    );
+    expect(dinheiro.residual).toBe(-4.02);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.encargoDoComprador);
+    expect(dinheiro.pagamento).toEqual({
+      valorDoComprador: 93.65,
+      cupomShopee: 0,
+      divergente: false,
+    });
+  });
+
+  it('⚠️ NEAR-MISS: numa linha de 1 unidade, 2 centavos além do encargo já passam do limite', () => {
+    const { dinheiro } = mapear(vetor({ buyerTotal: 104.02, encargoComprador: 4 }));
+    expect(dinheiro.residual).toBe(-4.02);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento.divergente).toBe(true);
+  });
+
+  it('piso + encargo: o cupom é calculado SEM o encargo — a perna do comprador é só o que pagou pelos bens', () => {
+    // Lines net 10 (voucher 90), the buyer paid 10 + 3 of charge. Floor 50 ⇒
+    // NF 50 = 10 + a cupom of 40. Counting the charge would read 13 + 37.
+    const { dinheiro } = mapear(
+      vetor({ voucherShopee: 90, buyerTotal: 13, encargoComprador: 3, actualEscrow: 0 }),
+    );
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.encargoDoComprador);
+    expect(dinheiro.piso?.aplicado).toBe(true);
+    expect(dinheiro.totalDaNota).toBe(50);
+    expect(dinheiro.pagamento).toEqual({
+      valorDoComprador: 10,
+      cupomShopee: 40,
+      divergente: false,
+    });
+  });
+
+  it('encargoDoCompradorShopee recusa o que não é um encargo sobre bens', () => {
+    expect(encargoDoCompradorShopee(null)).toBeNull();
+    // Without a snapshot total there is nothing to check the clock against.
+    expect(
+      encargoDoCompradorShopee(
+        escrowDoVetor(COM_ENCARGO, {
+          buyer_payment_info: { initial_buyer_txn_fee: 7.58, buyer_total_amount: null },
+        }),
+      ),
+    ).toBeNull();
+    // A charge at or above the whole total is no charge on goods.
+    expect(
+      encargoDoCompradorShopee(
+        escrowDoVetor(vetor({ buyerTotal: 7.58, encargoComprador: 7.58, totalNoCheckout: 7.58 })),
+      ),
+    ).toBeNull();
+    // The guard compares CENTAVOS, so float noise in a wire number is not a move.
+    expect(
+      encargoDoCompradorShopee(
+        escrowDoVetor(
+          vetor({ buyerTotal: 107.58, encargoComprador: 7.58, totalNoCheckout: 107.58000000001 }),
+        ),
+      ),
+    ).toBe(7.58);
+  });
+});
+
+/* ========================================================================== */
+/*  A CANCELLED order (BR production, 2026-12-18/19)                          */
+/* ========================================================================== */
+
+describe('pedido CANCELADO — a Shopee zera o frete pago e mantém o total do checkout', () => {
+  // The shape of both production orders: lines 100, the buyer's checkout total
+  // 109.62 still holds the 9.62 of freight, while the cancelled escrow now
+  // reads `buyer_paid_shipping_fee: 0` — so the residual is −9.62.
+  const CANCELADO = vetor({ buyerTotal: 109.62, buyerPaidShipping: 0 });
+  const comStatus = (order_status: string) => ({ detalheOver: { order_status } });
+
+  it('CANCELLED ⇒ continua pago-acima no diagnóstico, mas sem incidente', () => {
+    const { dinheiro } = mapear(CANCELADO, comStatus(SHOPEE_ORDER_STATUS.cancelled));
+    expect(dinheiro.residual).toBe(-9.62);
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento).toEqual({
+      valorDoComprador: 100,
+      cupomShopee: 0,
+      divergente: false,
+    });
+  });
+
+  it('CANCELLED nunca pago (pay_time 0, Pix) ⇒ também sem incidente', () => {
+    const { dinheiro } = mapear(CANCELADO, {
+      detalheOver: { ...NAO_PAGO, order_status: SHOPEE_ORDER_STATUS.cancelled },
+    });
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento.divergente).toBe(false);
+  });
+
+  it.each([
+    SHOPEE_ORDER_STATUS.readyToShip,
+    SHOPEE_ORDER_STATUS.inCancel,
+    SHOPEE_ORDER_STATUS.toReturn,
+    SHOPEE_ORDER_STATUS.completed,
+  ])('⚠️ NEAR-MISS: os MESMOS valores num pedido %s continuam divergentes', (status) => {
+    const { dinheiro } = mapear(CANCELADO, comStatus(status));
+    expect(dinheiro.fechamento).toBe(FECHAMENTO_DINHEIRO_SHOPEE.pagoAcima);
+    expect(dinheiro.pagamento.divergente).toBe(true);
   });
 });
 

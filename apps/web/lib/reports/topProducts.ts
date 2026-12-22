@@ -5,6 +5,7 @@ import {
   array,
   conditional,
   constant,
+  descending,
   documentId,
   execute,
   field,
@@ -94,6 +95,7 @@ export interface HydratedTopProductsRow extends TopProductsVariation, TopProduct
 }
 
 const DOCUMENT_BATCH_SIZE = 30;
+const DOCUMENT_CONCURRENCY = 6;
 const STRUCTURAL_FIELDS = ['paiId', 'ehKit', 'componentesKit'];
 const DISPLAY_FIELDS = ['nome', 'sku', 'fotos', 'variacoesUid'];
 
@@ -110,8 +112,17 @@ export function buildSalesOrdersPipeline(db: Firestore, input: OrderReportFilter
   // A malformed legacy bucket is represented by one invalid line, so it is
   // visible in diagnostics instead of disappearing behind unnest/sum semantics.
   const items = field('itens').ifAbsent({}).ifNull(false);
+  // Without a sort, the planner may answer the estado filter from an index
+  // whose date is not a key (salesReport.ts saw estado/numero on staging) and
+  // then walk every pago/finalizado order ever made. The timestamp sort lets the
+  // (ehSaida, [integracaoPedidoOuterRef,] estado, timestamp DESC) composite
+  // bound the scan by date. Aggregation ignores the order.
   return {
-    pipeline: db.pipeline().collection('pedidos').where(predicate),
+    pipeline: db
+      .pipeline()
+      .collection('pedidos')
+      .where(predicate)
+      .sort(descending(field('timestamp'))),
     groups: mapEntries(conditional(isType(items, 'map'), items, map({ NONE: [{}] }))),
   };
 }
@@ -336,23 +347,44 @@ export async function readProjectedDocuments(
   fields: readonly string[],
 ): Promise<Map<string, Record<string, unknown>>> {
   const ids = [...new Set(inputIds)].filter(validId);
-  const documents = new Map<string, Record<string, unknown>>();
+  const batches: string[][] = [];
   for (let start = 0; start < ids.length; start += DOCUMENT_BATCH_SIZE) {
-    const batch = ids.slice(start, start + DOCUMENT_BATCH_SIZE);
-    const snapshot = await execute(
-      db
-        .pipeline()
-        .documents(batch.map((id) => collection + '/' + id))
-        .select(documentId(field('__name__')).as('rowId'), ...fields),
-    );
-    for (const result of snapshot.results) {
-      const data = result.data();
-      if (!validId(data.rowId) || !batch.includes(data.rowId)) {
-        throw new TypeError('Identificador de documento projetado inválido.');
-      }
-      documents.set(data.rowId, data);
-    }
+    batches.push(ids.slice(start, start + DOCUMENT_BATCH_SIZE));
   }
+  const documents = new Map<string, Record<string, unknown>>();
+  // A ranking can name thousands of SKUs. Awaiting one batch at a time made the
+  // report as slow as the sum of every round trip; a few in flight keep it
+  // near the slowest one without flooding the connection.
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < batches.length) {
+      const batch = batches[next++]!;
+      let read = false;
+      try {
+        const snapshot = await execute(
+          db
+            .pipeline()
+            .documents(batch.map((id) => collection + '/' + id))
+            .select(documentId(field('__name__')).as('rowId'), ...fields),
+        );
+        for (const result of snapshot.results) {
+          const data = result.data();
+          if (!validId(data.rowId) || !batch.includes(data.rowId)) {
+            throw new TypeError('Identificador de documento projetado inválido.');
+          }
+          documents.set(data.rowId, data);
+        }
+        read = true;
+      } finally {
+        // Stop the other workers from billing reads for a result already lost.
+        if (!read) failed = true;
+      }
+    }
+  };
+  // Promise.all rejects on the first failed batch, so a partial map is never
+  // returned as if it were complete.
+  await Promise.all(Array.from({ length: Math.min(DOCUMENT_CONCURRENCY, batches.length) }, worker));
   return documents;
 }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -337,3 +338,50 @@ describe.skipIf(!EMULATED)('resizeProductImage (emulator)', () => {
     expect((await db.collection('arquivos').doc(origId).get()).data()?.resizeState).toBe('done');
   });
 });
+
+describe.skipIf(!EMULATED)(
+  'resizeProductImage — an original sharp cannot decode (emulator)',
+  () => {
+    it("stamps a HEIC original resizeState 'failed' and writes no derivative", async () => {
+      // The synthetic HEVC-coded HEIC in ./testdata — what an iPhone photo is. The
+      // prebuilt sharp decodes AVIF only, so the render throws. With the trigger at
+      // `retry: false` that throw used to leave the doc 'pending' forever, where it
+      // then aborted every reconcile sweep. The PNG suite above is the near-miss:
+      // the same handler ends at 'done'.
+      const db = getDb();
+      const produtoId = `p${randomUUID().replace(/-/g, '')}`;
+      const hash = randomUUID().replace(/-/g, '');
+      const heic = readFileSync(new URL('./testdata/amostra.heic', import.meta.url));
+      const oPath = productOriginalPath(produtoId, hash, 'heic');
+      const slash = oPath.lastIndexOf('/');
+      const origId = productArquivoId(produtoId, hash);
+      await db
+        .collection('arquivos')
+        .doc(origId)
+        .set({
+          filetype: 'image',
+          filepath: oPath.slice(0, slash),
+          filename: oPath.slice(slash + 1),
+          contentType: 'image/heic',
+          url: null,
+          externalIds: [],
+          resizeState: 'pending',
+        });
+      await getBucket().file(oPath).save(heic, { contentType: 'image/heic' });
+
+      // 'failed' is written only after the render rejected, so seeing it is
+      // positive proof the resize branch ran to its end for THIS object.
+      const orig = await waitFor(async () => {
+        const d = await db.collection('arquivos').doc(origId).get();
+        return d.data()?.resizeState === 'failed' ? d : null;
+      }, WAIT_LABELS.arquivoDoc);
+      expect(orig.data()?.resizeState).toBe('failed');
+
+      expect(await listDerivatives(produtoId)).toEqual([]);
+      for (const variant of PRODUCT_IMAGE_VARIANTS) {
+        const id = derivativeArquivoId(produtoId, hash, variant.key);
+        expect((await db.collection('arquivos').doc(id).get()).exists).toBe(false);
+      }
+    });
+  },
+);

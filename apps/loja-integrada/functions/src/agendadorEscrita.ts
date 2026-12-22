@@ -1,5 +1,11 @@
 import { getFunctions } from 'firebase-admin/functions';
 
+import type { TarefaAnuncioLi } from '@delfrance/schemas';
+
+import {
+  type AgendadorAnuncioLi,
+  criarAgendadorAnuncioLi,
+} from '../../lib/lojaIntegrada/anuncio/agendadorAnuncio';
 import {
   type AgendadorEscritaLi,
   type TarefaFilaEscritaLi,
@@ -34,6 +40,22 @@ export function criarAgendadorEscritaLiDoAmbiente(): AgendadorEscritaLi {
   return criarAgendadorEscritaLi({
     fila: () =>
       getFunctions(getAdminApp()).taskQueue<TarefaFilaEscritaLi>(
+        `locations/${regiaoDaFilaLi()}/functions/${FILA_ESCRITA_LI}`,
+      ),
+    desligado: tarefasLiDesligadas(),
+  });
+}
+
+/**
+ * The same queue binding for a listing job's steps (master plan step 11): the WRITES queue, so a
+ * listing write stays single-file with the status write-back. The region and the valve come
+ * through the same readers; what a delay, a name or a rejection means is the pure producer's
+ * (`lib/lojaIntegrada/anuncio/agendadorAnuncio.ts`).
+ */
+export function criarAgendadorAnuncioLiDoAmbiente(): AgendadorAnuncioLi {
+  return criarAgendadorAnuncioLi({
+    fila: () =>
+      getFunctions(getAdminApp()).taskQueue<TarefaAnuncioLi>(
         `locations/${regiaoDaFilaLi()}/functions/${FILA_ESCRITA_LI}`,
       ),
     desligado: tarefasLiDesligadas(),

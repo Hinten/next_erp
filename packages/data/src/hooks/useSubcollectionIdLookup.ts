@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { type Firestore, collectionGroup, getDocs } from 'firebase/firestore';
-import { buildQuery, limit as limitConstraint, whereEqual } from '../queries';
+import { buildQuery, limit as limitConstraint, orderByField, whereEqual } from '../queries';
 import { isRetryableFirestoreError, retryAsync } from './retry';
 
 /** Equality match on a child field (`numeracao` / `chave` for the NF lookup). */
@@ -43,6 +43,7 @@ const IDLE: SubcollectionIdLookupResult = {
   error: null,
   truncated: false,
 };
+const LOADING = { ...IDLE, loading: true };
 
 /**
  * Dedupe + cap the parent ids of the matched subcollection docs. `parentIds`
@@ -91,20 +92,22 @@ export function useSubcollectionIdLookup(
     [spec, cap],
   );
 
-  const [state, setState] = useState<SubcollectionIdLookupResult>(() =>
-    spec ? { ...IDLE, loading: true } : IDLE,
-  );
+  const [settled, setSettled] = useState<{
+    db: Firestore;
+    key: string;
+    result: SubcollectionIdLookupResult;
+  } | null>(null);
 
   useEffect(() => {
-    if (!spec || key === null) {
-      setState(IDLE);
-      return;
-    }
-    setState((s) => ({ ...s, loading: true, error: null }));
+    setSettled(null);
+    if (!spec || key === null) return;
 
     let cancelled = false;
     const qy = buildQuery(collectionGroup(db, spec.subcollection), [
       ...spec.match.map((m) => whereEqual(m.field, m.value)),
+      // Every match has the same value. Ordering by it lets Enterprise seek
+      // the field index instead of scanning the group in document-key order.
+      ...(spec.match.length === 1 ? [orderByField(spec.match[0]!.field)] : []),
       limitConstraint(cap + 1),
     ]);
     retryAsync(() => getDocs(qy), {
@@ -119,13 +122,13 @@ export function useSubcollectionIdLookup(
           snap.docs.map((d) => d.ref.parent.parent?.id),
           cap,
         );
-        setState({ ids, loading: false, error: null, truncated });
+        setSettled({ db, key, result: { ids, loading: false, error: null, truncated } });
       })
       .catch((err) => {
         if (cancelled) return;
         // Mirror usePipelineSnapshot: wrap a non-Error throw for a stable shape.
         const error = err instanceof Error ? err : new Error(String(err));
-        setState({ ids: null, loading: false, error, truncated: false });
+        setSettled({ db, key, result: { ...IDLE, error } });
       });
 
     return () => {
@@ -134,5 +137,8 @@ export function useSubcollectionIdLookup(
     // `db` is stable; `key` encodes the spec content (and `cap`).
   }, [db, key]);
 
-  return state;
+  // A new filter renders before its effect starts. Never expose the previous
+  // filter's ids (or its error) to the parent query during that render.
+  if (key === null) return IDLE;
+  return settled?.db === db && settled.key === key ? settled.result : LOADING;
 }

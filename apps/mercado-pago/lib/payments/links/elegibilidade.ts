@@ -85,7 +85,7 @@ function numeroOuZero(valor: unknown): number {
  * read as stored; anything else (a corrupt row) becomes `NaN`, which equals no
  * status and therefore does NOT pay — what the reconcile does with a stray string.
  */
-function linhaDeCobertura(dados: unknown): PagamentoCoberturaRow {
+export function linhaDeCobertura(dados: unknown): PagamentoCoberturaRow {
   const d = comoRegistro(dados);
   const status = d.status_pagamento;
   return {

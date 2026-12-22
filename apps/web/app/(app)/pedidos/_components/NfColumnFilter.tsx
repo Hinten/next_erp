@@ -30,10 +30,12 @@ export function NfColumnFilter({ value, onChange }: NfColumnFilterProps) {
   const initial = parseValue(value);
   const [mode, setMode] = useState(initial.mode);
   const [term, setTerm] = useState(initial.term);
-  const disabled = term.trim() === '';
+  const trimmedTerm = term.trim();
+  const disabled = trimmedTerm === '';
   const apply = () => {
     if (disabled) return;
-    onChange({ op: 'eq', value: `${mode}:${term.trim()}` });
+    setTerm(trimmedTerm);
+    onChange({ op: 'eq', value: `${mode}:${trimmedTerm}` });
   };
   const onEnter = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && !disabled) {
@@ -63,6 +65,7 @@ export function NfColumnFilter({ value, onChange }: NfColumnFilterProps) {
           label="Chave de acesso"
           value={term}
           onChange={(e) => setTerm(e.currentTarget.value)}
+          onBlur={() => setTerm(trimmedTerm)}
           onKeyDown={onEnter}
           autoFocus
         />

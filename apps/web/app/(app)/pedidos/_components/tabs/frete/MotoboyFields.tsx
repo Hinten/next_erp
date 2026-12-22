@@ -3,8 +3,7 @@
 import { useMemo } from 'react';
 import { Alert, Group, Select, Stack } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
-import { faixaCepOptionString, getPrazoDespacho, type IntFrete } from '@delfrance/schemas';
-import { dateToMicros } from '@delfrance/core/datetime';
+import { faixaCepOptionString, type IntFrete } from '@delfrance/schemas';
 import {
   FreteDateTimeField,
   FreteNumberField,
@@ -75,10 +74,6 @@ export function MotoboyFields({
       form.setValue(fretePath('custoCalculado'), option.custo, { shouldDirty: true });
       form.setValue(fretePath('custoFinal'), option.custo, { shouldDirty: true });
     }
-    const dataPostagem = getPrazoDespacho(integracao.horarioDeCorte, new Date());
-    form.setValue(fretePath('prazoDespacho'), dataPostagem ? dateToMicros(dataPostagem) : null, {
-      shouldDirty: true,
-    });
   };
 
   return (

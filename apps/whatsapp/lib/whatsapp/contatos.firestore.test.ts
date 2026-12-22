@@ -28,8 +28,10 @@ import {
   RETENCAO_VINCULO_WHATSAPP_DIAS,
   TIPO_MENSAGEM,
 } from '@delfrance/schemas';
+import { valuePayloadSchema } from '@delfrance/integrations-whatsapp-cloud-api';
 import {
   aplicarTransicaoWhatsapp,
+  clienteAutomaticoWhatsappId,
   conversaWhatsappKey,
   identidadeWhatsappId,
   resolverContatoWhatsapp,
@@ -37,10 +39,15 @@ import {
   WhatsappVinculoConflitoError,
   type ContatoWhatsapp,
 } from './contatos';
-import { confirmarVinculoSchema, confirmarVinculoWhatsapp } from './vinculos';
+import {
+  confirmarVinculoSchema,
+  confirmarVinculoWhatsapp,
+  guardarContatoPendente,
+} from './vinculos';
 import { replayVinculoWhatsapp } from './vinculoReplay';
 import { processMessagesField, type WhatsappProcessDeps } from './processMessages';
 import { mensagemDocId } from './ids';
+import { trocarClienteWhatsapp } from './trocarCliente';
 
 // Collection-wide cleanup is safe only on this named local emulator database.
 // Missing configuration is a failing suite, never a silent skip or a staging fallback.
@@ -117,15 +124,25 @@ async function seedIdentity(clienteId: string, c: ContatoWhatsapp, type: 'telefo
   );
   return id;
 }
+/**
+ * Seeds a queue entry exactly as the pipeline parks a contact it cannot decide.
+ * An unknown contact is no longer one of those (it gets a cliente automatically),
+ * so the entry is written directly rather than provoked through the resolver.
+ */
 async function park(c = contato(), sourceNotificationId: string | null = null) {
-  const result = await processMessagesField(
+  const value = valuePayloadSchema.parse(payload('wamid.parked', c));
+  const message = value.messages?.[0];
+  if (!message) throw new Error('Fixture payload has no message.');
+  const id = await guardarContatoPendente(
     db,
-    payload('wamid.parked', c),
-    deps,
+    c,
+    'Revisão manual.',
+    value,
+    message,
+    () => deps.mediaContext(db, accountId),
     sourceNotificationId,
   );
-  expect(result.kind).toBe('parked');
-  const id = vinculoWhatsappId(c);
+  expect(id).toBe(vinculoWhatsappId(c));
   expect((await whatsappVinculoCollection.docRef(db, {}, id).get()).exists).toBe(true);
   return id;
 }
@@ -297,16 +314,447 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     expect((await usuarioCollection.ref(db, {}).get()).empty).toBe(true);
   });
 
-  it('unknown contacts park and deduplicate the payload without creating a client, user or chat', async () => {
+  it('a contact waiting in the manual queue keeps waiting and deduplicates the payload', async () => {
     const id = await park();
+    // Even a matching cadastro does not pre-empt the operator's pending decision.
+    await seedCliente();
     expect((await processMessagesField(db, payload('wamid.parked'), deps)).kind).toBe('parked');
-    expect((await whatsappVinculoMensagemCollection.ref(db, { vinculoId: id }).get()).size).toBe(1);
     expect(
-      (await whatsappVinculoCollection.docRef(db, {}, id).get()).data()?.quantidadeMensagens,
-    ).toBe(1);
-    expect((await clienteCollection.ref(db, {}).get()).empty).toBe(true);
+      (
+        await processMessagesField(
+          db,
+          payload('wamid.later', contato({ timestamp: T + 1000 })),
+          deps,
+        )
+      ).kind,
+    ).toBe('parked');
+    expect((await whatsappVinculoMensagemCollection.ref(db, { vinculoId: id }).get()).size).toBe(2);
+    expect((await whatsappVinculoCollection.docRef(db, {}, id).get()).data()).toMatchObject({
+      quantidadeMensagens: 2,
+      motivo: 'Revisão manual.',
+      estado: 'aguardando',
+    });
+    expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+    expect((await whatsappIdentidadeCollection.ref(db, {}).get()).empty).toBe(true);
     expect((await usuarioCollection.ref(db, {}).get()).empty).toBe(true);
     expect((await conversaCollection.ref(db, {}).get()).empty).toBe(true);
+  });
+
+  it('an unknown number creates one cliente and conversation, and says so in the chat', async () => {
+    const c = contato({ nome: 'Maria Silva' });
+    expect((await processMessagesField(db, payload('wamid.new', c), deps)).kind).toBe('processed');
+    expect((await processMessagesField(db, payload('wamid.new', c), deps)).kind).toBe('processed');
+    const clientes = await clienteCollection.ref(db, {}).get();
+    expect(clientes.docs.map((d) => d.id)).toEqual([clienteAutomaticoWhatsappId(c)]);
+    expect(clientes.docs[0]!.data()).toMatchObject({
+      nome: 'Maria Silva',
+      telefone: A,
+      telefoneGerenciado: true,
+      nomeBusca: 'maria silva',
+    });
+    const chats = await conversaCollection.ref(db, {}).get();
+    expect(chats.size).toBe(1);
+    expect(chats.docs[0]!.data()).toMatchObject({
+      nome: 'Maria Silva',
+      clienteOuterRef: 'documents/clientes/' + clienteAutomaticoWhatsappId(c),
+      whatsappDestino: { tipo: 'telefone', valor: A },
+    });
+    const messages = await mensagemCollection.ref(db, { conversaId: chats.docs[0]!.id }).get();
+    expect(messages.docs.map((d) => d.data().conteudo)).toContain(
+      'Cliente criado automaticamente a partir do WhatsApp.',
+    );
+    expect(
+      messages.docs.filter((d) => d.data().estadoEnvio === ESTADO_ENVIO.recebido),
+    ).toHaveLength(1);
+    expect(
+      (
+        await whatsappIdentidadeCollection
+          .docRef(db, {}, identidadeWhatsappId(accountId, 'telefone', A))
+          .get()
+      ).data(),
+    ).toMatchObject({ clienteId: clientes.docs[0]!.id, ativa: true, confirmadaManualmente: false });
+    expect((await whatsappVinculoCollection.ref(db, {}).get()).empty).toBe(true);
+    expect((await usuarioCollection.ref(db, {}).get()).empty).toBe(true);
+  });
+
+  it('two simultaneous first messages from an unknown number create exactly one cliente', async () => {
+    const results = await Promise.all([
+      processMessagesField(db, payload('wamid.first'), deps),
+      processMessagesField(db, payload('wamid.second', contato({ timestamp: T + 1 })), deps),
+    ]);
+    expect(results.map((r) => r.kind)).toEqual(['processed', 'processed']);
+    expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+    const chats = await conversaCollection.ref(db, {}).get();
+    expect(chats.size).toBe(1);
+    const messages = await mensagemCollection.ref(db, { conversaId: chats.docs[0]!.id }).get();
+    expect(
+      messages.docs.filter((d) => d.data().estadoEnvio === ESTADO_ENVIO.recebido),
+    ).toHaveLength(2);
+  });
+
+  it('a one-character profile name becomes the phone until a real name arrives', async () => {
+    await processMessagesField(db, payload('wamid.dot', contato({ nome: '.' })), deps);
+    const [cliente] = (await clienteCollection.ref(db, {}).get()).docs;
+    expect(cliente!.data().nome).toBe('+55 (11) 99999-8888');
+    const [chat] = (await conversaCollection.ref(db, {}).get()).docs;
+    expect(chat!.data().nome).toBe('+55 (11) 99999-8888');
+    await processMessagesField(
+      db,
+      payload('wamid.real', contato({ nome: 'Maria', timestamp: T + 1000 })),
+      deps,
+    );
+    expect((await cliente!.ref.get()).data()).toMatchObject({ nome: 'Maria', nomeBusca: 'maria' });
+    expect((await chat!.ref.get()).data()?.nome).toBe('Maria');
+    // A later placeholder never replaces the real name.
+    await processMessagesField(
+      db,
+      payload('wamid.dot2', contato({ nome: '👍🏽', timestamp: T + 2000 })),
+      deps,
+    );
+    expect((await cliente!.ref.get()).data()?.nome).toBe('Maria');
+  });
+
+  it('a recycled number never goes back to the auto-created cliente that left it', async () => {
+    const first = contato();
+    expect((await processMessagesField(db, payload('wamid.first', first), deps)).kind).toBe(
+      'processed',
+    );
+    const autoId = clienteAutomaticoWhatsappId(first);
+    if (!autoId) throw new Error('Fixture contact has no automatic id.');
+    expect(
+      (
+        await aplicarTransicaoWhatsapp(
+          db,
+          { ...first, timestamp: T + 1000 },
+          { type: 'user_changed_number', wa_id: B },
+        )
+      ).kind,
+    ).toBe('resolved');
+    const autoRef = clienteCollection.docRef(db, {}, autoId);
+    expect((await autoRef.get()).data()?.telefone).toBe(B);
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const retired = (await phoneA.get()).data();
+    expect(retired).toMatchObject({ clienteId: autoId, ativa: false });
+
+    // Someone else now writes from A: its id still names A, but it is not theirs.
+    expect(
+      await resolverContatoWhatsapp(db, contato({ nome: 'Pessoa nova', timestamp: T + 2000 })),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'Este número já pertenceu a outro cliente, que mudou de número. Confirme o cliente.',
+    });
+    expect((await phoneA.get()).data()).toEqual(retired);
+    expect((await autoRef.get()).data()?.telefone).toBe(B);
+    expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+  });
+
+  it("a late message from before a number changed owner is never the new owner's", async () => {
+    await seedCliente();
+    const alice = contato({ nome: 'Alice' });
+    await seedIdentity('cliente-a', alice, 'telefone');
+    expect((await resolverContatoWhatsapp(db, alice)).kind).toBe('resolved');
+    expect(
+      (
+        await aplicarTransicaoWhatsapp(
+          db,
+          { ...alice, timestamp: T + 1000 },
+          { type: 'user_changed_number', wa_id: B },
+        )
+      ).kind,
+    ).toBe('resolved');
+    // Someone else now writes from A: a cliente is created and A is handed to it.
+    const bob = await resolverContatoWhatsapp(db, contato({ nome: 'Bob', timestamp: T + 2000 }));
+    expect(bob).toMatchObject({ kind: 'resolved', clienteId: clienteAutomaticoWhatsappId(alice) });
+    if (bob.kind !== 'resolved') throw new Error('unreachable');
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const handed = (await phoneA.get()).data();
+    expect(handed).toMatchObject({
+      clienteId: bob.clienteId,
+      ativa: true,
+      ultimaTransicaoEm: T + 1000,
+      sucessoraId: null,
+      vinculadaDesde: T + 2000,
+    });
+    const bobMessages = (await mensagemCollection.ref(db, { conversaId: bob.conversaId }).get())
+      .size;
+
+    // Alice's messages from before her change arrive late (a retry, a sweep re-drive).
+    for (const timestamp of [T + 500, T + 1000])
+      expect(await resolverContatoWhatsapp(db, contato({ nome: 'Alice', timestamp }))).toEqual({
+        kind: 'pending',
+        motivo: 'Mensagem anterior à troca de dono deste número. Confirme o cliente.',
+      });
+    expect((await phoneA.get()).data()).toEqual(handed);
+    expect((await mensagemCollection.ref(db, { conversaId: bob.conversaId }).get()).size).toBe(
+      bobMessages,
+    );
+    // The new owner's own messages keep routing to him.
+    expect(
+      await resolverContatoWhatsapp(db, contato({ nome: 'Bob', timestamp: T + 3000 })),
+    ).toMatchObject({ kind: 'resolved', clienteId: bob.clienteId });
+  });
+
+  it("a cadastro edit that moves a number keeps a late earlier message out of the new owner's chat", async () => {
+    await seedCliente();
+    expect(await resolverContatoWhatsapp(db, contato({ nome: 'Alice' }))).toMatchObject({
+      kind: 'resolved',
+      clienteId: 'cliente-a',
+    });
+    // No provider event: the operators simply move A from Alice to Bob.
+    await clienteCollection
+      .docRef(db, {}, 'cliente-a')
+      .update({ telefone: '5511912345678', telefonesAdicionais: [A] });
+    await seedCliente('cliente-b', A);
+    const moving = contato({ nome: 'Bob', timestamp: T + 2000 });
+    const bob = await resolverContatoWhatsapp(db, moving);
+    expect(bob).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const moved = (await phoneA.get()).data();
+    expect(moved).toMatchObject({ clienteId: 'cliente-b', vinculadaDesde: T + 2000 });
+
+    // Sent before the move, delivered after it: whose it is cannot be established.
+    expect(
+      await resolverContatoWhatsapp(db, contato({ nome: 'Alice', timestamp: T + 1000 })),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'Mensagem anterior à troca de dono deste número. Confirme o cliente.',
+    });
+    // A redelivery of the message that moved the number, and later ones, stay Bob's.
+    for (const c of [moving, contato({ nome: 'Bob', timestamp: T + 3000 })])
+      expect(await resolverContatoWhatsapp(db, c)).toMatchObject({
+        kind: 'resolved',
+        clienteId: 'cliente-b',
+      });
+    expect((await phoneA.get()).data()).toEqual(moved);
+  });
+
+  it("a delayed number change from before the number moved never rewrites the new owner's cadastro", async () => {
+    await seedCliente();
+    expect((await resolverContatoWhatsapp(db, contato({ nome: 'Alice' }))).kind).toBe('resolved');
+    await clienteCollection
+      .docRef(db, {}, 'cliente-a')
+      .update({ telefone: '5511912345678', telefonesAdicionais: [A] });
+    await seedCliente('cliente-b', A);
+    const bob = await resolverContatoWhatsapp(db, contato({ nome: 'Bob', timestamp: T + 2000 }));
+    expect(bob).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const moved = (await phoneA.get()).data();
+    expect(moved).toMatchObject({ clienteId: 'cliente-b', vinculadaDesde: T + 2000 });
+    const C = '5511977776666';
+    const phoneC = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', C),
+    );
+
+    // Alice changed number BEFORE A moved; the event is only delivered now.
+    expect(
+      await aplicarTransicaoWhatsapp(
+        db,
+        { ...contato({ nome: 'Alice' }), timestamp: T + 1000 },
+        { type: 'user_changed_number', wa_id: C },
+      ),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'Troca de número anterior à troca de dono deste número. Revise o contato.',
+    });
+    expect((await clienteCollection.docRef(db, {}, 'cliente-b').get()).data()?.telefone).toBe(A);
+    expect((await phoneA.get()).data()).toEqual(moved);
+    expect((await phoneC.get()).exists).toBe(false);
+
+    // Bob's own number change, after the move, still applies.
+    expect(
+      await aplicarTransicaoWhatsapp(
+        db,
+        { ...contato({ nome: 'Bob' }), timestamp: T + 3000 },
+        { type: 'user_changed_number', wa_id: C },
+      ),
+    ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    expect((await clienteCollection.docRef(db, {}, 'cliente-b').get()).data()?.telefone).toBe(C);
+    expect((await phoneC.get()).data()).toMatchObject({ clienteId: 'cliente-b', ativa: true });
+  });
+
+  it('a number change completes for a cliente stored with the 9th digit its wa_id lacks', async () => {
+    const eightDigits = contato({ telefone: '551187654321' });
+    expect((await processMessagesField(db, payload('wamid.eight', eightDigits), deps)).kind).toBe(
+      'processed',
+    );
+    const autoId = clienteAutomaticoWhatsappId(eightDigits);
+    if (!autoId) throw new Error('Fixture contact has no automatic id.');
+    const clienteRef = clienteCollection.docRef(db, {}, autoId);
+    expect((await clienteRef.get()).data()?.telefone).toBe('5511987654321');
+    expect(
+      await aplicarTransicaoWhatsapp(
+        db,
+        { ...eightDigits, timestamp: T + 1000 },
+        { type: 'user_changed_number', wa_id: B },
+      ),
+    ).toMatchObject({ kind: 'resolved', clienteId: autoId });
+    expect((await clienteRef.get()).data()).toMatchObject({
+      telefone: B,
+      telefonesAdicionais: ['5511987654321'],
+    });
+    expect(
+      (
+        await whatsappIdentidadeCollection
+          .docRef(db, {}, identidadeWhatsappId(accountId, 'telefone', '551187654321'))
+          .get()
+      ).data(),
+    ).toMatchObject({ clienteId: autoId, ativa: false });
+  });
+
+  it('a number change still stops when the cadastro moved to a different number', async () => {
+    await seedCliente('cliente-a', '5511912345678');
+    await seedIdentity('cliente-a', contato(), 'telefone');
+    expect(
+      await aplicarTransicaoWhatsapp(
+        db,
+        { ...contato(), timestamp: T + 1000 },
+        { type: 'user_changed_number', wa_id: B },
+      ),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'O telefone atual mudou desde a identificação do telefone anterior.',
+    });
+    expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()?.telefone).toBe(
+      '5511912345678',
+    );
+  });
+
+  describe('a number change that names a BSUID we never stored', () => {
+    // Meta's live `user_changed_number` names the BSUID the contact had, while the
+    // cutover seeded phone identities only. `processInboundMessage` hands the
+    // transition that old BSUID and the number the contact changed FROM.
+    const identity = (escopo: string, tipo: 'telefone' | 'bsuid', valor: string) =>
+      whatsappIdentidadeCollection.docRef(db, {}, identidadeWhatsappId(escopo, tipo, valor));
+    const event = (patch: Partial<ContatoWhatsapp> = {}) =>
+      contato({ nome: 'Alice', bsuid: 'business-user-A', timestamp: T + 1000, ...patch });
+
+    it('falls back to the phone identity and keeps the customer on one cliente', async () => {
+      await seedCliente();
+      const migrated = contato({ nome: 'Alice' });
+      await seedIdentity('cliente-a', migrated, 'telefone');
+      const first = await resolverContatoWhatsapp(db, migrated);
+      if (first.kind !== 'resolved') throw new Error('Fixture contact did not resolve.');
+
+      expect(
+        await aplicarTransicaoWhatsapp(db, event(), {
+          type: 'user_changed_number',
+          previous_user_id: 'business-user-A',
+          user_id: 'business-user-B',
+          wa_id: B,
+        }),
+      ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: first.conversaId });
+      expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()).toMatchObject({
+        telefone: B,
+        telefonesAdicionais: [A],
+      });
+      expect((await identity(accountId, 'telefone', A).get()).data()).toMatchObject({
+        clienteId: 'cliente-a',
+        ativa: false,
+        ultimaTransicaoEm: T + 1000,
+      });
+      for (const ref of [
+        identity(accountId, 'telefone', B),
+        identity(portfolio, 'bsuid', 'business-user-B'),
+      ])
+        expect((await ref.get()).data()).toMatchObject({ clienteId: 'cliente-a', ativa: true });
+
+      // The customer's next message, from the new number, is the same cliente's.
+      expect(
+        await resolverContatoWhatsapp(
+          db,
+          contato({ nome: 'Alice', bsuid: 'business-user-B', telefone: B, timestamp: T + 2000 }),
+        ),
+      ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: first.conversaId });
+      expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+      expect((await conversaCollection.ref(db, {}).get()).size).toBe(1);
+    });
+
+    it('still waits for an operator when the contact is unknown by both', async () => {
+      expect(
+        await aplicarTransicaoWhatsapp(db, event(), {
+          type: 'user_changed_number',
+          previous_user_id: 'business-user-A',
+          user_id: 'business-user-B',
+          wa_id: B,
+        }),
+      ).toEqual({ kind: 'pending', motivo: 'Identidade anterior não vinculada.' });
+      expect((await whatsappIdentidadeCollection.ref(db, {}).get()).empty).toBe(true);
+      expect((await clienteCollection.ref(db, {}).get()).empty).toBe(true);
+    });
+
+    it('never retires the phone for a BSUID rotation, which keeps its number', async () => {
+      await seedCliente();
+      const migrated = contato({ nome: 'Alice' });
+      await seedIdentity('cliente-a', migrated, 'telefone');
+      await resolverContatoWhatsapp(db, migrated);
+      const phone = (await identity(accountId, 'telefone', A).get()).data();
+
+      expect(
+        await aplicarTransicaoWhatsapp(db, event(), {
+          type: 'user_changed_user_id',
+          previous_user_id: 'business-user-A',
+          user_id: 'business-user-B',
+        }),
+      ).toEqual({ kind: 'pending', motivo: 'Identidade anterior não vinculada.' });
+      expect((await identity(accountId, 'telefone', A).get()).data()).toEqual(phone);
+      expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()?.telefone).toBe(A);
+    });
+  });
+
+  it('an old 9th-digit-less wa_id finds the cliente registered with the 9', async () => {
+    await seedCliente('cliente-a', '5511987654321');
+    const resolved = await resolverContatoWhatsapp(db, contato({ telefone: '551187654321' }));
+    expect(resolved).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a' });
+    expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+  });
+
+  it('several clientes with the number: migration rule 6 picks one and the chat says so', async () => {
+    const seed = (id: string, extra: Record<string, unknown>) =>
+      clienteCollection
+        .docRef(db, {}, id)
+        .create(clienteCollection.parse({ nome: id, telefone: A, ...extra }));
+    await seed('cliente-novo', { timestamp: T });
+    await seed('cliente-cpf', { cpf_cnpj: '52998224725', timestamp: T - 5000 });
+    await seed('cliente-velho', { timestamp: T - 9000 });
+    const resolved = await resolverContatoWhatsapp(db, contato());
+    expect(resolved).toMatchObject({ kind: 'resolved', clienteId: 'cliente-cpf' });
+    if (resolved.kind !== 'resolved') throw new Error('unreachable');
+    const messages = await mensagemCollection.ref(db, { conversaId: resolved.conversaId }).get();
+    expect(messages.docs.map((d) => d.data().conteudo)).toContain(
+      'Telefone encontrado em 3 cadastros; conversa vinculada automaticamente a cliente-cpf.',
+    );
+    expect((await clienteCollection.ref(db, {}).get()).size).toBe(3);
+  });
+
+  it('without a portfolio the phone identifies a contact that also carries a BSUID', async () => {
+    await integracaoCollection.docRef(db, {}, accountId).update({ portfolioId: null });
+    await seedCliente();
+    const c = contato({ portfolioId: null, bsuid: 'business-user-A' });
+    expect(await resolverContatoWhatsapp(db, c)).toMatchObject({
+      kind: 'resolved',
+      clienteId: 'cliente-a',
+      destino: { tipo: 'telefone', valor: A },
+    });
+    const identities = await whatsappIdentidadeCollection.ref(db, {}).get();
+    expect(identities.docs.map((d) => d.data().tipo)).toEqual(['telefone']);
   });
 
   // Regression coverage for #1629. Keep the real contention and assertions below: under
@@ -384,20 +832,62 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()?.telefone).toBe(A);
   });
 
-  it('editing the principal phone invalidates an old telephone alias', async () => {
+  it('an old number stays with its cliente after a phone edit, unless another cliente takes it', async () => {
     await seedCliente();
-    expect((await resolverContatoWhatsapp(db, contato())).kind).toBe('resolved');
+    const first = await resolverContatoWhatsapp(db, contato());
+    if (first.kind !== 'resolved') throw new Error('Fixture contact did not resolve.');
     await clienteCollection
       .docRef(db, {}, 'cliente-a')
       .update({ telefone: B, telefonesAdicionais: [A] });
-    const before = await conversaCollection.ref(db, {}).get();
-    expect((await resolverContatoWhatsapp(db, contato({ timestamp: T + 1000 }))).kind).toBe(
-      'pending',
+    const claimRef = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
     );
-    expect((await conversaCollection.ref(db, {}).get()).docs[0]!.data()).toEqual(
-      before.docs[0]!.data(),
+    expect(await resolverContatoWhatsapp(db, contato({ timestamp: T + 1000 }))).toMatchObject({
+      kind: 'resolved',
+      clienteId: 'cliente-a',
+      conversaId: first.conversaId,
+    });
+    // The inbound message re-proves the number for the outbound guard.
+    expect((await claimRef.get()).data()).toMatchObject({
+      clienteId: 'cliente-a',
+      telefoneClienteNoVinculo: B,
+    });
+
+    await seedCliente('cliente-b', A);
+    const moved = await resolverContatoWhatsapp(db, contato({ timestamp: T + 2000 }));
+    expect(moved).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    if (moved.kind !== 'resolved') throw new Error('unreachable');
+    expect(moved.conversaId).not.toBe(first.conversaId);
+    expect((await claimRef.get()).data()).toMatchObject({
+      clienteId: 'cliente-b',
+      ativa: true,
+      confirmadaManualmente: false,
+      telefoneClienteNoVinculo: A,
+    });
+    const events = await mensagemCollection.ref(db, { conversaId: moved.conversaId }).get();
+    expect(events.docs.map((d) => d.data().conteudo)).toContain(
+      'Este número está no cadastro de cliente-b; conversa vinculada automaticamente.',
     );
-    expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+    expect((await clienteCollection.docRef(db, {}, 'cliente-a').get()).data()?.telefone).toBe(B);
+  });
+
+  it('a manually confirmed number never moves to another cliente on its own', async () => {
+    await seedCliente('cliente-a', B);
+    await seedCliente('cliente-b', A);
+    const id = await seedIdentity('cliente-a', contato(), 'telefone');
+    await whatsappIdentidadeCollection
+      .docRef(db, {}, id)
+      .update({ confirmadaManualmente: true, telefoneClienteNoVinculo: B });
+    expect(await resolverContatoWhatsapp(db, contato())).toMatchObject({
+      kind: 'resolved',
+      clienteId: 'cliente-a',
+    });
+    expect((await whatsappIdentidadeCollection.docRef(db, {}, id).get()).data()).toMatchObject({
+      clienteId: 'cliente-a',
+      confirmadaManualmente: true,
+    });
   });
 
   it('replay recovers each retained message once and can resume after completion', async () => {
@@ -675,9 +1165,15 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
           .get()
       ).data()?.clienteMensagemOuterRef,
     ).toBe('documents/clientes/cliente-a');
-    expect(
-      (await resolverContatoWhatsapp(db, contato({ telefone: A, timestamp: T + 4000 }))).kind,
-    ).toBe('pending');
+    // The phone alone was never this cliente's: as an unknown number it gets its own.
+    const phoneOnly = await resolverContatoWhatsapp(
+      db,
+      contato({ telefone: A, timestamp: T + 4000 }),
+    );
+    expect(phoneOnly).toMatchObject({
+      kind: 'resolved',
+      clienteId: clienteAutomaticoWhatsappId(contato({ telefone: A })),
+    });
   });
 
   it('an active alternative predecessor cannot rewind a target retired by a later transition', async () => {
@@ -797,13 +1293,22 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     // Confirmation of one contradictory phone cannot suppress a new contradiction.
     await seedCliente('cliente-c', B);
     await seedIdentity('cliente-c', contato({ telefone: B }), 'telefone');
+    // A new contradictory phone does not move the reviewed BSUID: the person's
+    // identity wins and the other cliente's phone claim is left as it is.
+    const phoneC = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', B),
+    );
+    const phoneCBefore = (await phoneC.get()).data();
     expect(
-      (await resolverContatoWhatsapp(db, { ...rotated, telefone: B, timestamp: T + 4000 })).kind,
-    ).toBe('pending');
+      await resolverContatoWhatsapp(db, { ...rotated, telefone: B, timestamp: T + 4000 }),
+    ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: linked.conversaId });
+    expect((await phoneC.get()).data()).toEqual(phoneCBefore);
     expect((await whatsappConversaCollection.ref(db, {}).get()).size).toBe(2);
   });
   it.each([false, true])(
-    'a reviewed BSUID does not claim a new contradictory phone without an identity (ambiguous=%s)',
+    'a reviewed BSUID keeps routing, without claiming a contradictory new phone (ambiguous=%s)',
     async (ambiguous) => {
       await seedCliente('cliente-a', null);
       await seedCliente('cliente-b', A);
@@ -843,16 +1348,15 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
       expect((await newPhoneRef.get()).exists).toBe(false);
       expect(
         await resolverContatoWhatsapp(db, { ...reviewed, telefone: B, timestamp: T + 2000 }),
-      ).toEqual({
-        kind: 'pending',
-        motivo: ambiguous
-          ? 'Telefone corresponde a vários clientes.'
-          : 'Telefone e identidade WhatsApp indicam clientes diferentes.',
-      });
+      ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: linked.conversaId });
+      // The cadastro gives B to someone else, so the BSUID's cliente does not claim it.
       expect((await newPhoneRef.get()).exists).toBe(false);
       expect((await bsuidRef.get()).updateTime).toEqual(beforeBsuid.updateTime);
       expect((await reviewedPhoneRef.get()).updateTime).toEqual(beforeReviewedPhone.updateTime);
-      expect((await chatRef.get()).updateTime).toEqual(beforeChat.updateTime);
+      expect((await chatRef.get()).data()?.clienteOuterRef).toBe(
+        beforeChat.data()?.clienteOuterRef,
+      );
+      expect((await clienteCollection.ref(db, {}).get()).size).toBe(ambiguous ? 4 : 3);
       expect((await whatsappConversaCollection.ref(db, {}).get()).size).toBe(1);
     },
   );
@@ -1008,5 +1512,283 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
       releaseSnapshot();
       getSpy.mockRestore();
     }
+  });
+});
+
+describe('Trocar cliente moves a WhatsApp conversation to the right cliente', () => {
+  const C = '5511912345678';
+  const D = '5511977776666';
+  const bsuid = 'BR.bsuid-1';
+  async function linked() {
+    await seedCliente();
+    await seedCliente('cliente-b', C);
+    const first = await resolverContatoWhatsapp(db, contato({ bsuid }));
+    if (first.kind !== 'resolved') throw new Error('Fixture contact did not resolve.');
+    return first.conversaId;
+  }
+  const identity = (type: 'telefone' | 'bsuid', value: string, scope?: string) =>
+    whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(scope ?? (type === 'bsuid' ? portfolio : accountId), type, value),
+    );
+  const trocaEventos = async (conversaId: string) =>
+    (await mensagemCollection.ref(db, { conversaId }).get()).docs.filter((d) =>
+      d.id.startsWith('evento_troca_cliente_'),
+    );
+  const troca = (conversaId: string, clienteAtualId: string, novoClienteId: string) =>
+    trocarClienteWhatsapp(db, conversaId, { clienteAtualId, novoClienteId }, 'operador-1', T + 500);
+  const integracao = (id: string, portfolioId: string | null) =>
+    integracaoCollection.docRef(db, {}, id).create(
+      integracaoCollection.parse({
+        tipo: INTEGRACAO_TIPO.whatsapp,
+        nome: id,
+        wa_id: 'wa-' + id,
+        phoneNumberId: 'wa-' + id,
+        portfolioId,
+      }),
+    );
+
+  it('moves the conversation, its reservation and the contact; later messages follow', async () => {
+    const conversaId = await linked();
+    // The contact's BSUID before a rotation: retired, but the resolver still
+    // files its late messages under its cliente, so it moves too.
+    const anterior = 'BR.bsuid-0';
+    const predecessora = identity('bsuid', anterior);
+    await predecessora.create(
+      whatsappIdentidadeCollection.parse({
+        escopo: portfolio,
+        tipo: 'bsuid',
+        valor: anterior,
+        clienteId: 'cliente-a',
+        ativa: false,
+        sucessoraId: identidadeWhatsappId(portfolio, 'bsuid', bsuid),
+        ultimaTransicaoEm: T - 1,
+      }),
+    );
+    // Identities that do NOT route into this conversation stay with the old cliente.
+    await seedIdentity('cliente-a', contato({ integracaoId: 'outra-integracao' }), 'telefone');
+    const retired = identity('telefone', D);
+    await retired.create(
+      whatsappIdentidadeCollection.parse({
+        escopo: accountId,
+        tipo: 'telefone',
+        valor: D,
+        clienteId: 'cliente-a',
+        ativa: false,
+      }),
+    );
+
+    expect(await troca(conversaId, 'cliente-a', 'cliente-b')).toEqual({
+      conversaId,
+      clienteId: 'cliente-b',
+    });
+    expect((await conversaCollection.docRef(db, {}, conversaId).get()).data()).toMatchObject({
+      clienteOuterRef: 'documents/clientes/cliente-b',
+      nome: 'cliente-b',
+    });
+    const reservas = whatsappConversaCollection;
+    expect(
+      (await reservas.docRef(db, {}, conversaWhatsappKey(accountId, 'cliente-a')).get()).exists,
+    ).toBe(false);
+    expect(
+      (await reservas.docRef(db, {}, conversaWhatsappKey(accountId, 'cliente-b')).get()).data(),
+    ).toMatchObject({ clienteId: 'cliente-b', conversaId });
+    for (const ref of [identity('telefone', A), identity('bsuid', bsuid)])
+      expect((await ref.get()).data()).toMatchObject({
+        clienteId: 'cliente-b',
+        ativa: true,
+        confirmadaManualmente: true,
+        // What the outbound guard compares with cliente-b's main phone.
+        telefoneClienteNoVinculo: C,
+        vinculadaDesde: null,
+      });
+    expect((await identity('telefone', A, 'outra-integracao').get()).data()?.clienteId).toBe(
+      'cliente-a',
+    );
+    expect((await retired.get()).data()?.clienteId).toBe('cliente-a');
+    expect((await predecessora.get()).data()).toMatchObject({
+      clienteId: 'cliente-b',
+      ativa: false,
+      sucessoraId: identidadeWhatsappId(portfolio, 'bsuid', bsuid),
+    });
+    const [evento, ...extra] = await trocaEventos(conversaId);
+    expect(extra).toEqual([]);
+    expect(evento?.data()).toMatchObject({
+      tipo: TIPO_MENSAGEM.evento,
+      conteudo: 'Cliente da conversa alterado de cliente-a para cliente-b.',
+      user_id: 'operador-1',
+      timestamp: T + 500,
+    });
+
+    // A retry of the same switch answers the same and writes nothing more.
+    expect(await troca(conversaId, 'cliente-a', 'cliente-b')).toEqual({
+      conversaId,
+      clienteId: 'cliente-b',
+    });
+    expect(await trocaEventos(conversaId)).toHaveLength(1);
+    // The operator's decision holds: the contact's next messages are cliente-b's,
+    // although cliente-a's cadastro still has the number.
+    for (const c of [
+      contato({ bsuid, timestamp: T + 1000 }),
+      contato({ timestamp: T + 2000 }),
+      // A late message from the retired BSUID joins the moved history.
+      contato({ bsuid: anterior, telefone: null, timestamp: T - 2 }),
+    ])
+      expect(await resolverContatoWhatsapp(db, c)).toMatchObject({
+        kind: 'resolved',
+        clienteId: 'cliente-b',
+        conversaId,
+      });
+  });
+
+  it("refuses when a moving BSUID also routes the old cliente's chat in another integration of the portfolio", async () => {
+    const conversaId = await linked();
+    await integracao('integracao-2', portfolio);
+    const there = await resolverContatoWhatsapp(
+      db,
+      contato({ integracaoId: 'integracao-2', bsuid, timestamp: T + 100 }),
+    );
+    if (there.kind !== 'resolved' || there.clienteId !== 'cliente-a')
+      throw new Error('Fixture contact did not resolve to cliente-a.');
+    const before = async () => ({
+      conversa: (await conversaCollection.docRef(db, {}, conversaId).get()).data(),
+      bsuid: (await identity('bsuid', bsuid).get()).data(),
+      phone: (await identity('telefone', A).get()).data(),
+    });
+    const snapshot = await before();
+
+    await expect(troca(conversaId, 'cliente-a', 'cliente-b')).rejects.toMatchObject({
+      message:
+        'O cliente atual também conversa com este contato por outra integração do mesmo portfólio do WhatsApp. Trocar só aqui separaria o contato entre dois clientes.',
+      clienteId: 'cliente-a',
+      conversaId: there.conversaId,
+    });
+    expect(await before()).toEqual(snapshot);
+    expect(await trocaEventos(conversaId)).toEqual([]);
+
+    // An integration in another portfolio does not share the BSUID.
+    await integracaoCollection.docRef(db, {}, 'integracao-2').update({ portfolioId: 'outro' });
+    expect(await troca(conversaId, 'cliente-a', 'cliente-b')).toEqual({
+      conversaId,
+      clienteId: 'cliente-b',
+    });
+  });
+
+  it('a phone-only contact moves although the old cliente talks through another integration', async () => {
+    await seedCliente();
+    await seedCliente('cliente-b', C);
+    await integracao('integracao-2', portfolio);
+    const here = await resolverContatoWhatsapp(db, contato());
+    const there = await resolverContatoWhatsapp(db, contato({ integracaoId: 'integracao-2' }));
+    if (here.kind !== 'resolved' || there.kind !== 'resolved')
+      throw new Error('Fixture contacts did not resolve.');
+    // Phones are scoped per integration: the other conversation keeps its cliente.
+    expect(await troca(here.conversaId, 'cliente-a', 'cliente-b')).toEqual({
+      conversaId: here.conversaId,
+      clienteId: 'cliente-b',
+    });
+    expect(
+      await resolverContatoWhatsapp(
+        db,
+        contato({ integracaoId: 'integracao-2', timestamp: T + 1 }),
+      ),
+    ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: there.conversaId });
+  });
+
+  it('refuses while a manual link is still recovering retained messages into the conversation', async () => {
+    await seedCliente();
+    await seedCliente('cliente-b', C);
+    await seedCliente('cliente-c', D);
+    // The operator linked the parked contact to cliente-a; its replay has not run yet.
+    const vinculo = whatsappVinculoCollection.docRef(db, {}, await park());
+    const decided = await confirmarVinculoWhatsapp(
+      db,
+      vinculo.id,
+      existingChoice('cliente-a', 'request-a'),
+      'operator-a',
+    );
+    // Another contact's unfinished recovery, into ANOTHER conversation, is not this one's.
+    const outro = await park(contato({ telefone: D, timestamp: T + 10 }));
+    await confirmarVinculoWhatsapp(
+      db,
+      outro,
+      existingChoice('cliente-c', 'request-c'),
+      'operator-a',
+    );
+    const conversaId = decided.conversaId;
+    const before = async () => ({
+      conversa: (await conversaCollection.docRef(db, {}, conversaId).get()).data(),
+      phone: (await identity('telefone', A).get()).data(),
+      vinculo: (await vinculo.get()).data(),
+    });
+
+    for (const estado of ['recuperando', 'erro'] as const) {
+      await vinculo.update({ estado });
+      const snapshot = await before();
+      await expect(troca(conversaId, 'cliente-a', 'cliente-b')).rejects.toMatchObject({
+        message:
+          'Ainda há mensagens retidas deste contato sendo recuperadas para esta conversa. Conclua a recuperação em "Contatos aguardando vínculo" antes de trocar o cliente.',
+      });
+      expect(await before()).toEqual(snapshot);
+    }
+    expect(await trocaEventos(conversaId)).toEqual([]);
+
+    // Once its history is recovered, the switch goes through.
+    await vinculo.update({ estado: 'resolvido' });
+    expect(await troca(conversaId, 'cliente-a', 'cliente-b')).toEqual({
+      conversaId,
+      clienteId: 'cliente-b',
+    });
+  });
+
+  it("the old cliente's next conversation never lands in the one that moved", async () => {
+    const conversaId = await linked();
+    await troca(conversaId, 'cliente-a', 'cliente-b');
+    // cliente-a's id derived the moved conversation's id; its next one must differ.
+    await clienteCollection.docRef(db, {}, 'cliente-a').update({ telefone: D });
+    const next = await resolverContatoWhatsapp(db, contato({ telefone: D, timestamp: T + 3000 }));
+    expect(next).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a' });
+    if (next.kind !== 'resolved') throw new Error('unreachable');
+    expect(next.conversaId).not.toBe(conversaId);
+    expect((await conversaCollection.docRef(db, {}, next.conversaId).get()).data()).toMatchObject({
+      clienteOuterRef: 'documents/clientes/cliente-a',
+    });
+    expect((await conversaCollection.docRef(db, {}, conversaId).get()).data()).toMatchObject({
+      clienteOuterRef: 'documents/clientes/cliente-b',
+    });
+  });
+
+  it('refuses a stale view, a cliente that already has a conversation here, and a missing cliente', async () => {
+    const conversaId = await linked();
+    await seedCliente('cliente-c', D);
+    const other = await resolverContatoWhatsapp(db, contato({ telefone: D, timestamp: T + 100 }));
+    if (other.kind !== 'resolved') throw new Error('Fixture contact did not resolve.');
+    const before = async () => ({
+      conversa: (await conversaCollection.docRef(db, {}, conversaId).get()).data(),
+      phone: (await identity('telefone', A).get()).data(),
+    });
+    const snapshot = await before();
+
+    await expect(troca(conversaId, 'cliente-z', 'cliente-b')).rejects.toMatchObject({
+      message: 'O cliente desta conversa mudou. Atualize a página e confira antes de trocar.',
+      clienteId: 'cliente-a',
+    });
+    await expect(troca(conversaId, 'cliente-a', 'cliente-c')).rejects.toMatchObject({
+      message:
+        'O cliente escolhido já tem uma conversa nesta integração. Abra-a para continuar o atendimento.',
+      conversaId: other.conversaId,
+    });
+    await expect(troca(conversaId, 'cliente-a', 'cliente-x')).rejects.toBeInstanceOf(
+      WhatsappVinculoConflitoError,
+    );
+    await whatsappConversaCollection
+      .docRef(db, {}, conversaWhatsappKey(accountId, 'cliente-a'))
+      .update({ conversaId: 'outra-conversa' });
+    await expect(troca(conversaId, 'cliente-a', 'cliente-b')).rejects.toMatchObject({
+      message: 'Esta não é a conversa principal do cliente nesta integração.',
+    });
+    expect(await before()).toEqual(snapshot);
+    expect(await trocaEventos(conversaId)).toEqual([]);
   });
 });

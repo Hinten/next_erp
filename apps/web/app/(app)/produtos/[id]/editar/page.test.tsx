@@ -12,6 +12,7 @@ import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopeePendente';
 
 /**
@@ -313,7 +314,8 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     const daTela = Object.keys(schema?.shape ?? {}).filter(
       (chave) => !(chave in produtoObjectViewSchema.shape),
     );
-    expect(daTela).toEqual(['modificacoes', 'amazon']);
+    expect(daTela).toEqual(['modificacoes', 'amazon', ...(ERP_MCP_ENABLED ? ['contextoMcp'] : [])]);
+    if (ERP_MCP_ENABLED) expect(fields?.contextoMcp?.section).toBe('Contexto MCP');
     expect(transientFields).toEqual(expect.arrayContaining(daTela));
     expect(fields?.amazon?.section).toBe(SECTION_AMAZON);
     expect(sections).toContain(SECTION_AMAZON);

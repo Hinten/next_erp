@@ -24,6 +24,23 @@ export interface OperacaoPickerProps {
   error?: string;
 }
 
+export function useOperacoesPedido(db: Firestore, ehSaida: boolean) {
+  return useQuery({
+    queryKey: ['operacoes', ehSaida],
+    queryFn: async () => {
+      const base = operacaoCollection.ref(db, {});
+      const tipo = ehSaida ? 1 : 0;
+      const q = buildQuery(base, [whereOp('tipo', '==', tipo), orderByField('nome')]);
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({
+        id: d.id,
+        ref: d.ref,
+        data: d.data(),
+      }));
+    },
+  });
+}
+
 export function OperacaoPicker({
   db,
   ehSaida,
@@ -34,28 +51,7 @@ export function OperacaoPicker({
   disabled,
   error,
 }: OperacaoPickerProps) {
-  const query = useQuery({
-    queryKey: ['operacoes', ehSaida],
-    queryFn: async () => {
-      const base = operacaoCollection.ref(db, {});
-      const tipo = ehSaida ? 1 : 0;
-      const q = buildQuery(base, [whereOp('tipo', '==', tipo), orderByField('nome')]);
-      try {
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => ({
-          id: d.id,
-          ref: d.ref,
-          data: d.data(),
-        }));
-      } catch (err) {
-        if (err instanceof FirebaseError) {
-          throw err;
-        }
-        throw err;
-      }
-    },
-  });
-
+  const query = useOperacoesPedido(db, ehSaida);
   const rows = useMemo(() => query.data ?? [], [query.data]);
 
   const currentId = useMemo(() => {

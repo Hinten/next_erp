@@ -19,6 +19,7 @@ export {
   remotelyChangedFields,
   buildIncidenteOp,
   saveIncidente,
+  FreteIncidenteProtegidoError,
   deleteIncidente,
   buildPagamentoOp,
   savePagamento,
@@ -61,19 +62,30 @@ export {
 } from './enderecoCopy';
 export {
   DEVOLUCAO_INTEGRAL_STRIP_KEYS,
+  DevolucaoInvalidaError,
   PEDIDO_PATH,
   buildDevolucaoIntegralSeed,
   buildDevolucaoPedido,
   criarEntradaDevolucaoIntegral,
   criarSaidaComDevolucao,
+  estadoInicialDevolucaoIntegral,
+  lerOperacaoDevolucao,
   novosOriginsDeTroca,
   prepareDevolucaoSave,
   registrarIncidenteDeDevolucaoIntegral,
   registrarIncidentesDeTroca,
   resolveDevolucaoOperacao,
+  type AuditoriaDaDevolucao,
   type DevolucaoOperacaoInfo,
   type DevolucaoSavePrepared,
 } from './devolucao';
+export {
+  localizarAuditoriasDevolucao,
+  type AlvoAuditoriaExistente,
+  type AuditoriasLocalizadas,
+  type ParAuditoria,
+  type RecusaAuditoria,
+} from './auditoriaExistente';
 export {
   lerNotasDeOrigem,
   notasDeOrigemDe,
@@ -89,6 +101,12 @@ export {
   FRETE_QUOTE_RESET_KEYS,
   buildDuplicarPedidoSeed,
 } from './duplicar';
+export {
+  DESVINCULO_COPIA_STRIP_KEYS,
+  FRETE_IDENTIDADE_KEYS,
+  buildPedidoDesvinculoSeed,
+  registrarNfeDesvinculada,
+} from './desvincular';
 export {
   CAMPOS_ESTOQUE_SYNC,
   calcularAlteracoesEstoque,

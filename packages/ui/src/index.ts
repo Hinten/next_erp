@@ -27,6 +27,7 @@ export type {
 
 // Table primitives
 export { TableView, type TableViewProps } from './table/TableView';
+export type { RankedFilter, RankedResult } from './table/useRankedRows';
 export type { TablePresetFilter } from './table/presetFilters';
 export { ColumnPicker, type ColumnPickerItem, type ColumnPickerProps } from './table/ColumnPicker';
 export { ActionBar, type ActionBarProps } from './table/ActionBar';
@@ -94,6 +95,8 @@ export { RecordPager, type RecordPagerProps } from './object/RecordPager';
 export { SectionTabs, useSectionActive, type SectionTabsProps } from './object/SectionTabs';
 export { isEmpty, pickDirty, valuesEqual } from './object/diff';
 export { DELETE_MARK, stripMarkedForDeletion } from './object/markForDeletion';
+export { DRAFT_ROW, draftEditorRow, hasSavedDeletion } from './object/markForDeletion';
+export { ObjectViewDeletionContext } from './object/ObjectViewDeletionContext';
 export {
   NothingChangedError,
   RecordConflictError,

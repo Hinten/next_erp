@@ -4,41 +4,33 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 
-const { getDocsMock, getDocMock, whereOpMock } = vi.hoisted(() => ({
-  getDocsMock: vi.fn(),
+// `lookupMock` stands in for the legacy `userCliente in` hop, which runs as a
+// one-shot pipeline (`lookupByValue` has its own test); `getDocMock` for the
+// direct-ref read.
+const { lookupMock, getDocMock } = vi.hoisted(() => ({
+  lookupMock: vi.fn(),
   getDocMock: vi.fn(),
-  whereOpMock: vi.fn(),
 }));
 
 beforeEach(() => {
-  getDocsMock.mockReset();
+  lookupMock.mockReset();
   getDocMock.mockReset();
-  whereOpMock.mockReset();
 });
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => db }));
 vi.mock('@/lib/data/clienteCollection', () => ({
   clienteCollection: {
-    ref: () => ({ __ref: true }),
+    resolvePath: () => 'clientes',
     docRef: (_db: unknown, _ctx: unknown, id: string) => ({ __docRef: id }),
   },
 }));
-vi.mock('@delfrance/data', async (importActual) => {
-  const actual = await importActual<typeof import('@delfrance/data')>();
-  return {
-    ...actual,
-    buildQuery: (ref: unknown) => ref,
-    whereOp: (...args: Parameters<typeof actual.whereOp>) => {
-      whereOpMock(...args);
-      return actual.whereOp(...args);
-    },
-  };
-});
+vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: lookupMock }));
 vi.mock('firebase/firestore', async (importActual) => {
   const actual = await importActual<typeof import('firebase/firestore')>();
-  return { ...actual, getDocs: getDocsMock, getDoc: getDocMock };
+  return { ...actual, getDoc: getDocMock };
 });
 
+import { clienteCollection } from '@/lib/data/clienteCollection';
 import { clienteUserRefCandidates, useClienteLink } from './useClienteLink';
 
 const db = getFirestore(
@@ -85,7 +77,7 @@ function wrapper() {
 
 describe('useClienteLink', () => {
   it('surfaces a query failure as "error" (never "not-found", which would offer "Criar cliente")', async () => {
-    getDocsMock.mockRejectedValueOnce(new Error('permission-denied'));
+    lookupMock.mockRejectedValueOnce(new Error('permission-denied'));
     const { result } = renderHook(() => useClienteLink(null, 'documents/usuarios/abc123'), {
       wrapper: wrapper(),
     });
@@ -93,7 +85,7 @@ describe('useClienteLink', () => {
   });
 
   it('resolves to "not-found" when the query returns no cliente', async () => {
-    getDocsMock.mockResolvedValueOnce({ docs: [] });
+    lookupMock.mockResolvedValueOnce([]);
     const { result } = renderHook(() => useClienteLink(null, 'documents/usuarios/abc123'), {
       wrapper: wrapper(),
     });
@@ -101,9 +93,7 @@ describe('useClienteLink', () => {
   });
 
   it('resolves to "found" with the cliente id + nome', async () => {
-    getDocsMock.mockResolvedValueOnce({
-      docs: [{ id: 'cli1', data: () => ({ nome: 'Ana' }) }],
-    });
+    lookupMock.mockResolvedValueOnce([{ id: 'cli1', data: { nome: 'Ana' } }]);
     const { result } = renderHook(() => useClienteLink(null, 'documents/usuarios/abc123'), {
       wrapper: wrapper(),
     });
@@ -112,19 +102,20 @@ describe('useClienteLink', () => {
   });
 
   it('queries a legacy `documents/user/<uid>` thread with every stored spelling and finds its cliente', async () => {
-    getDocsMock.mockResolvedValueOnce({
-      docs: [{ id: 'cli1', data: () => ({ nome: 'Ana' }) }],
-    });
+    lookupMock.mockResolvedValueOnce([{ id: 'cli1', data: { nome: 'Ana' } }]);
     const { result } = renderHook(() => useClienteLink(null, 'documents/user/U1'), {
       wrapper: wrapper(),
     });
     await waitFor(() => expect(result.current.status).toBe('found'));
-    expect(whereOpMock).toHaveBeenCalledWith('userCliente', 'in', [
-      'documents/usuarios/U1',
-      'usuarios/U1',
-      'documents/user/U1',
-      'user/U1',
-    ]);
+    expect(lookupMock).toHaveBeenCalledWith(db, {
+      source: { collection: clienteCollection },
+      where: {
+        field: 'userCliente',
+        op: 'in',
+        value: ['documents/usuarios/U1', 'usuarios/U1', 'documents/user/U1', 'user/U1'],
+      },
+      limit: 1,
+    });
   });
 
   it('is "error" — never "no-user" or "not-found" — for a ref that names no usuario', () => {
@@ -132,13 +123,13 @@ describe('useClienteLink', () => {
       wrapper: wrapper(),
     });
     expect(result.current.status).toBe('error');
-    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(lookupMock).not.toHaveBeenCalled();
   });
 
   it('is "no-user" for an anonymous conversa without hitting Firestore', () => {
     const { result } = renderHook(() => useClienteLink(null, null), { wrapper: wrapper() });
     expect(result.current.status).toBe('no-user');
-    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(lookupMock).not.toHaveBeenCalled();
   });
 });
 
@@ -151,12 +142,12 @@ describe('useClienteLink — the direct clienteOuterRef path', () => {
       });
       expect(result.current.status).toBe('error');
       expect(getDocMock).not.toHaveBeenCalled();
-      expect(getDocsMock).not.toHaveBeenCalled();
+      expect(lookupMock).not.toHaveBeenCalled();
     },
   );
 
   it('does not expose a cached legacy result when the direct ref becomes invalid', async () => {
-    getDocsMock.mockResolvedValueOnce({ docs: [{ id: 'cli1', data: () => ({ nome: 'Ana' }) }] });
+    lookupMock.mockResolvedValueOnce([{ id: 'cli1', data: { nome: 'Ana' } }]);
     const { result, rerender } = renderHook(
       ({ ref }: { ref: string | null }) => useClienteLink(ref, 'documents/usuarios/abc123'),
       {
@@ -165,11 +156,11 @@ describe('useClienteLink — the direct clienteOuterRef path', () => {
       },
     );
     await waitFor(() => expect(result.current.status).toBe('found'));
-    getDocsMock.mockClear();
+    lookupMock.mockClear();
     rerender({ ref: 'documents/produtos/cli1' });
     expect(result.current.status).toBe('error');
     expect(getDocMock).not.toHaveBeenCalled();
-    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(lookupMock).not.toHaveBeenCalled();
   });
 
   it('reads the cliente doc directly, with no usuarios hop and no query', async () => {
@@ -184,7 +175,7 @@ describe('useClienteLink — the direct clienteOuterRef path', () => {
     await waitFor(() => expect(result.current.status).toBe('found'));
     expect(result.current).toMatchObject({ status: 'found', clienteId: 'cli9', nome: 'Bia' });
     // A getDoc, not a where(...in...) — so this path needs no composite index.
-    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(lookupMock).not.toHaveBeenCalled();
   });
 
   it('PREFERS the direct ref when a doc carries both fields', async () => {
@@ -203,7 +194,7 @@ describe('useClienteLink — the direct clienteOuterRef path', () => {
     );
     await waitFor(() => expect(result.current.status).toBe('found'));
     expect(result.current).toMatchObject({ clienteId: 'cli9' });
-    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(lookupMock).not.toHaveBeenCalled();
   });
 
   it('is "not-found" when the direct ref dangles', async () => {
@@ -215,7 +206,7 @@ describe('useClienteLink — the direct clienteOuterRef path', () => {
   });
 
   it('still falls back to the usuarios hop for a legacy conversa', async () => {
-    getDocsMock.mockResolvedValueOnce({ docs: [{ id: 'cli1', data: () => ({ nome: 'Ana' }) }] });
+    lookupMock.mockResolvedValueOnce([{ id: 'cli1', data: { nome: 'Ana' } }]);
     const { result } = renderHook(() => useClienteLink(null, 'documents/usuarios/abc123'), {
       wrapper: wrapper(),
     });

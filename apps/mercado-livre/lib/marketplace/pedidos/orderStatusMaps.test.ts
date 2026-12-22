@@ -88,6 +88,7 @@ describe('estadoFreteFromShipment', () => {
     ['invoice_pending', ESTADO_FRETE.aguardandoNFe],
     ['waiting_for_carrier_authorization', ESTADO_FRETE.aguardandoValidacaoTransporadora],
     ['ready_to_print', ESTADO_FRETE.despachoAutorizado],
+    ['printed', ESTADO_FRETE.aguardandoPostagem],
     ['ready_for_pickup', ESTADO_FRETE.aguardandoPostagem],
   ] as const)(
     'honors the "ready_to_ship" substatus override "%s" -> "%s"',
@@ -96,8 +97,27 @@ describe('estadoFreteFromShipment', () => {
     },
   );
 
-  it('an unrecognized substatus under ready_to_ship falls back to "postado"', () => {
-    expect(estadoFreteFromShipment('ready_to_ship', 'some_future_substatus')).toBe('postado');
+  // Only a substatus saying the carrier HAS the package is a posting.
+  it.each(['picked_up', 'dropped_off', 'in_hub', 'in_packing_list'])(
+    'a "ready_to_ship" handoff substatus "%s" maps to "postado"',
+    (substatus) => {
+      expect(estadoFreteFromShipment('ready_to_ship', substatus)).toBe(ESTADO_FRETE.postado);
+    },
+  );
+
+  // Near-misses: the 12-17 incident was an unlisted pre-handoff substatus read
+  // as "postado", which overwrote a completed checkout. Unknown means "not yet".
+  it.each([
+    'some_future_substatus',
+    'ready_for_dropoff',
+    'authorized_by_carrier',
+    'PICKED_UP',
+    'picked_up ',
+    '',
+  ])('an unrecognized "ready_to_ship" substatus %j is NOT a posting', (substatus) => {
+    expect(estadoFreteFromShipment('ready_to_ship', substatus)).toBe(
+      ESTADO_FRETE.aguardandoPostagem,
+    );
   });
 
   it('substatus is IGNORED when status is not "ready_to_ship" (matches legacy fallthrough)', () => {

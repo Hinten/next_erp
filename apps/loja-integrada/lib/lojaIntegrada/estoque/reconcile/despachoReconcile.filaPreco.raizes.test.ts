@@ -14,7 +14,10 @@
  *  - two queue starts whose in-transit flags mark every bucket: the second start hands off, so
  *    no conta loses its arm to the commit's bound.
  *
- * The clock is frozen, so every hand-off here is the byte check's. The global `fetch` throws.
+ * Only a request sends (`filaPrecoReconcile.ts`, "Only a request sends"): the runs `semear` builds
+ * carry an "Atualizar preços" request for `conta-1`, which alone enqueues; every other conta's
+ * queue start still rewrites its root (its rows counted `naoSolicitada`, its memory rewritten), so
+ * each is still weighed. The clock is frozen, so every hand-off here is the byte check's. The global `fetch` throws.
  * Invented ids and keys only.
  */
 import type { DocumentReference } from 'firebase-admin/firestore';
@@ -120,7 +123,8 @@ function candidatoDe(n: number, k: number, tamanho = 380): CandidatoPrecoLi {
 /**
  * `n` contas at `fila-preco`, each with `filhos` candidates (produto ids of `tamanho` characters),
  * a memory row for the first `memoria` of them (another key: each send changes it), and
- * `mantidos` kept rows the memory holds too (so every rewritten memory carries them).
+ * `mantidos` kept rows the memory holds too (so every rewritten memory carries them); the run
+ * started by `conta-1`'s "Atualizar preços" request (the only conta it sends for).
  */
 function semear(
   n: number,
@@ -146,7 +150,10 @@ function semear(
       ],
     };
   });
-  semearNaFilaPrecoLi(fake, { contas });
+  semearNaFilaPrecoLi(fake, {
+    contas,
+    run: { precoSolicitado: { execucaoId: RUN_A, contaId: 'conta-1', permitirBaixar: false } },
+  });
   return { fake, contas: contas.map((c) => c.contaId) };
 }
 
@@ -203,7 +210,7 @@ const FILHOS = 20;
 
 describe('six priced contas whose roots, in ONE commit, would pass the share', () => {
   it(
-    'every commit’s price documents within the share; every conta drained and ended; every root as the run leaves it at the default share',
+    'every commit’s price documents within the share; every conta drained and ended (the requested one sent, the others naoSolicitada); every root as the run leaves it at the default share',
     { timeout: 30_000 },
     async () => {
       const w = semear(6, 10, { memoria: 5, mantidos: 50, tamanho: 100 });
@@ -231,12 +238,13 @@ describe('six priced contas whose roots, in ONE commit, would pass the share', (
       ).toBeGreaterThanOrEqual(2);
       expect(fatias.at(-1)?.resultado).toEqual({ kind: 'encerrado' });
       expect(log.linhas.filter((l) => l.nivel !== 'info')).toEqual([]);
-      expect(enviadas).toBe(6 * 10);
+      expect(enviadas).toBe(10);
       for (const conta of w.contas) {
-        expect(contadoresDe(w.fake, conta)).toMatchObject({
-          filaIniciada: 1,
-          enfileirados: 10,
-        });
+        expect(contadoresDe(w.fake, conta)).toMatchObject(
+          conta === 'conta-1'
+            ? { filaIniciada: 1, enfileirados: 10 }
+            : { filaIniciada: 1, naoSolicitada: 10 },
+        );
         expect(contadoresDe(w.fake, conta).armaFalhou).toBeUndefined();
       }
 
@@ -269,7 +277,11 @@ describe('no livelock: the first root of a slice always proceeds', () => {
       for (const f of fatias.filter((x) => fases([x.resultado])[0] === 'fila/fila-preco')) {
         expect(f.escritas.filter((e) => ehRaizDePreco(e.caminho)).length).toBeLessThanOrEqual(1);
       }
-      expect(enviadas).toBe(4 * FILHOS);
+      // Only the requested conta sends; the three others count their rows naoSolicitada.
+      expect(enviadas).toBe(FILHOS);
+      for (const conta of w.contas.slice(1)) {
+        expect(contadoresDe(w.fake, conta)).toMatchObject({ naoSolicitada: FILHOS });
+      }
       expect(log.linhas.filter((l) => l.nivel !== 'info')).toEqual([]);
     },
   );

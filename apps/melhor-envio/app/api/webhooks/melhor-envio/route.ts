@@ -4,6 +4,17 @@
  * The raw body is HMAC-verified once, normalized, enqueued and acknowledged.
  * Successful processing writes no notification document; if enqueueing fails,
  * the payload is persisted for the scheduled sweep before the same 200 ACK.
+ *
+ * Signature: `X-ME-Signature` = HMAC-SHA256 of the raw request body, keyed with
+ * the app's own client secret (https://docs.melhorenvio.com.br/docs/webhooks),
+ * BASE64-encoded. The doc never names the encoding (its example value is 44
+ * characters and `=`-padded), so #2443 accepted base64 or hex and logged which
+ * one matched. Production settled it: every delivery from 2026-12-14 to
+ * 2026-12-18 (75 of 75) matched base64 and none matched hex, so hex is no
+ * longer accepted. Per the same doc, a delivery that gets no success response
+ * within 6 s fails, it is attempted 5 times 15 minutes apart, and then it is
+ * dropped; the tracking poll (`lib/freight/rastreioPeriodico.ts`) catches up
+ * whatever a refused delivery would have carried.
  */
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
@@ -18,6 +29,19 @@ export const runtime = 'nodejs';
 
 const ACK = { ok: true, received: true } as const;
 
+/**
+ * Whether `signature` is the base64 HMAC-SHA256 of the raw body.
+ *
+ * `verifyHmac` decodes the signature as base64 and compares constant-time only
+ * after checking that the decoded length equals the 32-byte digest. A hex
+ * digest read as base64 is 48 bytes, so it fails that check, as does any other
+ * malformed value: the answer is `false`, never a throw, and a wrong digest can
+ * never match.
+ */
+function assinaturaValida(raw: string, signature: string, secret: string): boolean {
+  return verifyHmac({ payload: raw, signature, secret, algorithm: 'sha256', encoding: 'base64' });
+}
+
 export async function POST(req: Request): Promise<NextResponse> {
   const secret = process.env.MELHOR_ENVIO_CLIENT_SECRET;
   if (!secret) {
@@ -30,7 +54,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
 
   const raw = await req.text();
-  if (!verifyHmac({ payload: raw, signature, secret, algorithm: 'sha256', encoding: 'hex' })) {
+  if (!assinaturaValida(raw, signature, secret)) {
     return NextResponse.json({ error: 'Assinatura inválida.' }, { status: 401 });
   }
 

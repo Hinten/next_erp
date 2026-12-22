@@ -3,24 +3,26 @@
 Dev-only CLIs. **Never run by an agent** (root `CLAUDE.md` rule 8) — a human
 runs them, from this worktree, against the project the environment points at.
 
-| script                   | what it does                                                                 | writes?                                         |
-| ------------------------ | ---------------------------------------------------------------------------- | ----------------------------------------------- |
-| `oauth-url.ts`           | mints a Shopee consent URL without the web UI                                | one `oauthState` document                       |
-| `importar-pedido.ts`     | imports ONE order through the real step-5 path                               | only with `--live`                              |
-| `liquidar-pagamentos.ts` | rehearses the weekly escrow settlement (step 6)                              | only with `--live`                              |
-| `rastrear-pedido.ts`     | rehearses the shipment merge of ONE order (step 7)                           | only with `--live`                              |
-| `varrer-reservas.ts`     | rehearses the weekly stuck-reservation sweep (step 8)                        | only with `--live`                              |
-| `importar-anuncio.ts`    | imports ONE anúncio through the real step-9 path                             | only with `--live`                              |
-| `publicar-anuncio.ts`    | publishes ONE produto (step 11), or as a native kit (step 19)                | only with `--live`                              |
-| `enviar-estoque.ts`      | sends the stock of up to 50 produtos through the real step-12 path           | only with `--live`                              |
-| `enviar-precos.ts`       | sends the price of up to 50 produtos through the real step-13 path           | only with `--live`                              |
-| `enviar-nfe.ts`          | uploads the approved NF-e of up to 50 pedidos (step 14)                      | only with `--live`                              |
-| `etiqueta.ts`            | downloads the label of ONE pedido, arranging it first (step 15)              | only with `--live`                              |
-| `importar-devolucao.ts`  | rehearses the import of ONE return (step 17) — dry run ONLY                  | never — there is no live                        |
-| `reverificar-anuncio.ts` | re-reads ONE listing, how a Seller-Centre delete is learned (19)             | the READING — no modes                          |
-| `reproduzir-pedido.ts`   | replays CAPTURED real order bodies through step 5, fully offline             | in-memory only — never                          |
-| `capturar-pedido.ts`     | captures those two raw bodies from the PRODUCTION BR shop, read-only (§19.1) | two NEW local files — never Shopee or Firestore |
-| `pedidos-a-despachar.ts` | imports the orders still to ship (cutover); runbook: its own `.README.md`    | only with `--apply`                             |
+| script                            | what it does                                                                                     | writes?                                          |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| `oauth-url.ts`                    | mints a Shopee consent URL without the web UI                                                    | one `oauthState` document                        |
+| `importar-pedido.ts`              | imports ONE order through the real step-5 path                                                   | only with `--live`                               |
+| `liquidar-pagamentos.ts`          | rehearses the weekly escrow settlement (step 6)                                                  | only with `--live`                               |
+| `rastrear-pedido.ts`              | rehearses the shipment merge of ONE order (step 7)                                               | only with `--live`                               |
+| `varrer-reservas.ts`              | rehearses the weekly stuck-reservation sweep (step 8)                                            | only with `--live`                               |
+| `importar-anuncio.ts`             | imports ONE anúncio through the real step-9 path                                                 | only with `--live`                               |
+| `publicar-anuncio.ts`             | publishes ONE produto (step 11), or as a native kit (step 19)                                    | only with `--live`                               |
+| `enviar-estoque.ts`               | sends the stock of up to 50 produtos through the real step-12 path                               | only with `--live`                               |
+| `enviar-precos.ts`                | sends the price of up to 50 produtos through the real step-13 path                               | only with `--live`                               |
+| `enviar-nfe.ts`                   | uploads the approved NF-e of up to 50 pedidos (step 14)                                          | only with `--live`                               |
+| `etiqueta.ts`                     | downloads the label of ONE pedido, arranging it first (step 15)                                  | only with `--live`                               |
+| `importar-devolucao.ts`           | rehearses the import of ONE return (step 17) — dry run ONLY                                      | never — there is no live                         |
+| `reverificar-anuncio.ts`          | re-reads ONE listing, how a Seller-Centre delete is learned (19)                                 | the READING — no modes                           |
+| `reproduzir-pedido.ts`            | replays CAPTURED real order bodies through step 5, fully offline                                 | in-memory only — never                           |
+| `capturar-pedido.ts`              | captures those two raw bodies from the PRODUCTION BR shop, read-only (§19.1)                     | two NEW local files — never Shopee or Firestore  |
+| `capturar-auditoria-devolucao.ts` | captures the return audit's raw reads + its verdict from the PRODUCTION BR shop, read-only (§20) | one NEW local folder — never Shopee or Firestore |
+| `pedidos-a-despachar.ts`          | imports the orders still to ship (cutover); runbook: its own `.README.md`                        | only with `--apply`                              |
+| `reparar-linhas-legadas.ts`       | removes the copied lines the importer appended to legacy pedidos                                 | only with `--apply`                              |
 
 ⚠️ No `--` separator in any command below: pnpm forwards that token into the
 script, which parses `process.argv` itself and rejects it.
@@ -1961,8 +1963,13 @@ both files keeps it that way. The reasoning behind every line it prints is
 Same `.env.local` as every other script here, and the same variables as §1. Step
 13's two manual knobs (`SHOPEE_PRICE_MANUAL_DEADLINE_MS`,
 `SHOPEE_PRICE_MANUAL_CONCURRENCY`) are read by the `--live` run exactly as the
-route reads them; there is **no master valve** for price — every send is an
-operator's act. The preamble prints, on stderr and BEFORE anything is read:
+route reads them. ⚠️ So is the PRICE VALVE (`lib/shopee/precos/README.md` §19),
+because the sender reads it: `--live` writes only with `SHOPEE_MODO_PRECO=on`
+and a `SHOPEE_CANARIO_PRECO` naming the listing (or `*`) in the local env —
+anything else makes the live run read, decide and log, and write NOTHING (rows
+`pulado simulacao`). The change cap (`SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT`)
+applies to both branches. The preamble prints, on stderr and BEFORE anything is
+read:
 
 | line              | what it tells you                                                                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2857,3 +2864,239 @@ real buyer's CPF, name, phone and address.
 | `1`  | a bad command line, a relative path or one inside a checkout, a missing file, an existing `--saida` |
 | `1`  | a capture that is not a Shopee envelope, has no order, or pairs two different orders                |
 | `1`  | a WITHHELD report (residue found), or any throw — described by CLASS and field PATHS, never a value |
+
+---
+
+## `capturar:auditoria-devolucao` — capturing what the return audit REALLY reads
+
+The "Auditar devolução no marketplace" reader (`lib/shopee/devolucoes/leitorAuditoria.ts`)
+and its verdict builder (`auditoria.ts`) were written from Shopee's documentation
+alone, over MOCK fixtures: nobody has seen what the production BR shop answers to
+those reads. This command records it, for 2–3 real returned orders, so the wire
+schemas and the verdict can later be compared with reality and mock fixtures
+derived from it. It runs the REAL reader and the REAL builder — only the client and
+the known `return_sn`s are injected — so the requests are the ones production
+makes, in its order, and the verdict printed is the one the audit WOULD store.
+
+Per order, the reader makes these read-only, **shop-signed** GETs against the
+PRODUCTION BR shop:
+
+1. `GET /api/v2/payment/get_escrow_detail` — `order_sn=<order_sn>`;
+2. `GET /api/v2/order/get_order_detail` — `order_sn_list=<order_sn>` (for
+   `order_status`);
+3. `GET /api/v2/returns/get_return_detail` — once per return: every `--return-sn`
+   you pass ∪ the escrow's `return_order_sn_list` (sorted, at most 20);
+4. `GET /api/v2/account_health/get_metric_source_detail` — the six audited metrics
+   (43, 92, 3, 88, 42, 91), each paged 100 rows at a time until `total_count`
+   (at most 30 pages per metric).
+
+What the command guarantees, structurally (`scripts/capturar-auditoria-devolucao.ts`
+and `lib/shopee/devolucoes/capturarAuditoriaCli.ts`):
+
+- **Those four paths and nothing else.** Before anything else runs,
+  `globalThis.fetch` is replaced by `capturar:pedido`'s guard over the four paths
+  above: only a `GET` to `https://openplatform.shopee.com.br`, no redirect
+  followed. The token endpoints live on that same host and are refused like
+  everything else, so the command **cannot renew the token**.
+- **No Firestore at all.** It opens no project, reads no document and writes
+  nothing — no audit block, no aviso. The verdict goes to a file and to the screen.
+- **Only the four `SHOPEE_CAP_*` variables** — the same four as §19.1, from the
+  live legacy app. No `.env.local` is loaded.
+- **The bytes Shopee sent, one file per request**, written as they arrived (never
+  re-serialised, never redacted), atomically and never over an existing file — the
+  same writer as `capturar:pedido`. A failed write is reported, not thrown.
+- **Outside every checkout.** `--pasta` and `<pasta>/<nome>` are refused inside any
+  checkout (as typed and behind any junction) before any credential is read.
+- **Nothing printed carries a value.** No URL, token, key, sign, shop id,
+  `return_sn` or body value — sequence numbers, API paths, metric ids and pages,
+  HTTP statuses, Shopee error codes, file names, the verdict enums and the fee
+  totals in centavos.
+
+### 20.1 Running it
+
+The credentials: the four `SHOPEE_CAP_*` values typed into ONE PowerShell window
+with §19.1's `Ler-Segredo`, the token checked to be valid for at least ~75
+minutes, and **never renewed**.
+
+⚠️ **Since the 12-13 cutover, take them from THIS ERP, not from the legacy app.**
+§19.1's table predates the cutover: this ERP now owns the shop's token and its
+refresher rotates it, so the legacy `actokshopee` documents are stale.
+
+| value          | where to find it (production project)                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `partner_id`   | the live app's page in the Shopee Open Platform Console (the same value as the Secret Manager secret `SHOPEE_PARTNER_ID` the backend binds)                  |
+| `partner_key`  | the same Console page (Secret Manager `SHOPEE_PARTNER_KEY`)                                                                                                  |
+| `shop_id`      | the Shopee conta document `integracao/<id>`, field `shop_id`                                                                                                 |
+| `access_token` | `integracao/<id>/credenciais/current`, field `access_token` — copy **only** that field, never `refresh_token`; `expirationDate` (ms) must be ≥ ~75 min ahead |
+
+If the token expires sooner, **wait** — do not renew it: Shopee's refresh token is
+single-use and rotating, and only this ERP's leased refresher may spend it; it
+writes a fresh `current` document the next time a Shopee job needs the token.
+Then, in that window, from INSIDE the checkout that has this script:
+
+```powershell
+Set-Location <the checkout that has scripts\capturar-auditoria-devolucao.ts>
+New-Item -ItemType Directory -Force C:\Users\<você>\capturas-shopee-auditoria | Out-Null
+pnpm --filter @delfrance/shopee-app capturar:auditoria-devolucao --order-sn <order_sn> --return-sn <return_sn> --pasta C:\Users\<você>\capturas-shopee-auditoria --nome devolucao-1
+```
+
+| flag               | meaning                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `--order-sn <sn>`  | **required** — the RETURNED order, as Shopee shows it (upper-case letters and digits, 6 to 32 characters)          |
+| `--pasta <pasta>`  | **required** — an ABSOLUTE path to an existing folder outside every checkout and outside OneDrive                  |
+| `--nome <rótulo>`  | **required** — the NEW subfolder `<pasta>\<rótulo>` that receives the files (`a-z`, `0-9`, `-`, up to 40)          |
+| `--return-sn <sn>` | the return's id (letters and digits; repeatable, up to 20). Without it, only the returns the escrow lists are read |
+| `--help`, `-h`     | usage, exit `0`                                                                                                    |
+
+`<pasta>\<rótulo>` must not exist: the command creates it (and only it) once the
+credentials are accepted, and never writes into an older capture. A second capture
+of the same order takes a new `--nome`. Pass the `--return-sn` the Seller Centre
+shows for the return — the escrow's `return_order_sn_list` is exactly what this
+capture is meant to verify, so it is not trusted to be the only source.
+
+**Which orders to capture** (2–3 in all):
+
+| order                                              | why                                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------ |
+| a return CLOSED a few days ago, order `COMPLETED`  | the settled case: return fees in the escrow, the order listed in the metrics   |
+| a return still OPEN (requested / processing)       | the `pendente` ladder, and what `shipping_fee_responsibility` reads mid-return |
+| optionally, a return closed more than ~30 days ago | what the metrics say once the period rolled over                               |
+
+### 20.2 What gets written
+
+Into `<pasta>\<rótulo>\`, one file per request and the verdict:
+
+| file                               | what                                                                          |
+| ---------------------------------- | ----------------------------------------------------------------------------- |
+| `001-escrow.json`                  | the raw `get_escrow_detail` body                                              |
+| `002-pedido.json`                  | the raw `get_order_detail` body                                               |
+| `003-devolucao-1.json`, …          | one raw `get_return_detail` body per return, in the reader's (sorted) order   |
+| `NNN-metrica-<id>-pagina-<n>.json` | one raw `get_metric_source_detail` body per metric PAGE                       |
+| `veredito.json`                    | the verdict the reader + builder returned — what the audit would fold & store |
+
+The number is the request's position in the run. Only an HTTP **200** takes the
+bare name; any other status is a suffix (`005-metrica-43-pagina-1.403.json`), so a
+refusal never reads as the resource. A request that got no response saves nothing
+and is reported.
+
+⚠️ **The folder is private data.** The escrow, order and return bodies carry the
+buyer's data, and **every metric page lists the `order_sn` of OTHER orders of the
+shop** (a metric has no order filter — the reader pages the whole period). Never
+paste, send or commit any file of it; keep it outside every checkout.
+
+### 20.3 What to read in the output
+
+One line per request: its number, the API path (with `[devolução #n]` or
+`[métrica <id> · página <n>]`), the HTTP status, Shopee's envelope `error` code
+and the file — `SALVO` or `NÃO salvo — a gravação falhou (<código>)`. On a
+return line, `error=(vazio: "-")` (or `" "`) is Shopee's own "no error" spelling
+for that endpoint family, not an anomaly. When the client refused a body, an
+indented `↳ o cliente recusou:` line says how: a `ShopeeSchemaError` with the
+field PATHS that did not match the schema (that is a finding — exactly what this
+capture is for), or the class and code. A refusal of the token, the signature or
+the IP adds `capturar:pedido`'s `🛑 PARE` lines under it, and the run then ends
+`🛑 PARE — captura RECUSADA (código 1)` instead of `✅ captura completa`.
+
+Then the verdict: `tarifas.veredito`, `tarifas.totalCentavos` (Σ of the fee
+items, as the core stores it), `tarifas.estornadas`, `reputacao.veredito`, the
+motivos, `reputacao.detalhes` (which metric listed the order), how many returns
+were read, `motivoIndisponivel`, and whether `veredito.json` was saved.
+
+| you see                                                           | do                                                                                                                                                 |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `⚠️ account_health: sem permissão`                                | the live app may not read the shop's metrics. **Check** (change nothing) whether the app has the Account Health permission in the Console; tell us |
+| `⚠️ payment/returns: sem permissão`                               | the same for the escrow or the return reads                                                                                                        |
+| `🛑` / `PARE` — `error_auth`, a dead authorisation                | the token expired or is wrong: **stop, never renew it**; send us only the report                                                                   |
+| `🛑 PARE` — `error_sign`, `source_ip_undeclared`, a bare HTTP 4xx | §19.1's stop conditions apply as they are                                                                                                          |
+| `sem resposta — nada salvo`                                       | a network failure: run once more with a new `--nome`                                                                                               |
+| `NÃO salvo — a gravação falhou`, `sobrou o arquivo parcial`       | the disk refused a file: fix that, delete the partial (it holds real data), run again with a new `--nome`                                          |
+
+A permission refusal on `account_health` is DATA, not a failure: its body is saved
+(`.403.json` or whatever status Shopee sent), the verdict says
+`sem-permissao-metricas`, and the exit code stays `0`. The same holds for a
+permission refusal in a Shopee envelope on any of the four paths
+(`error_permission` and the codes the reader files as a missing permission):
+unlike `capturar:pedido`, this capture does not `🛑 PARE` on them — recording them
+is its job.
+
+| code | when                                                                                                                                                   |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | the verdict was built and every response that arrived is on disk (Shopee error envelopes included)                                                     |
+| `1`  | a bad command line, a refused path or credential, a request with no response, a failed write, a `🛑 PARE` refusal (token, signature, IP), or any throw |
+
+### 20.4 What to send back
+
+**Only the report (stdout)** — it is built to be pasted. Keep the folders, private
+and outside every checkout, until we agree how to compare them with the schemas and
+derive the mock fixtures; then delete them.
+
+### 20.5 What the first captures showed (2026-12)
+
+Three returned orders (two settled, one in progress) were captured and compared
+with the schemas and the verdict. Every body parsed; the verdict was wrong on the
+two settled ones (`pendente` for ever). The findings — `ACCEPTED` on a settled
+return, the upper-case `SHOPEE` responsibility, the string reason code, the sale
+fees Shopee keeps after a full return, and the empty metric pages — and what
+changed are in `lib/shopee/devolucoes/README.md` §19. Re-run this capture on a
+new return only to confirm a change there; the mock fixtures already carry the
+shapes.
+
+---
+
+## `reparar:linhas-legadas` — removing the lines the importer doubled (one-time)
+
+Before `lib/shopee/pedidos/linhasLegadas.ts`, the first post-cutover delivery of
+a legacy (Flutter-era) pedido appended a COPY of each of its lines, because the
+legacy lines carry no `ensureUniqueId`. On a legacy-marker pedido the stock sync
+(#795) then read the growth as a pack merge and deducted the copied units a
+second time. And when a copy resolved to no produto, the importer raised a
+"produto não vinculado" incidente for it, although its legacy twin was bound.
+This script removes the copies and closes those incidentes; the stock sync
+gives the units back. The design, the pairing rule and its refusals are in
+`lib/shopee/pedidos/reparoLinhasLegadas.ts`'s header.
+
+```bash
+pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id>
+pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id> --pedido <id>
+pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id> --apply
+```
+
+| flag                 | meaning                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `--project <id>`     | REQUIRED, and must be the service account's own project                                   |
+| `--apply`            | writes; without it nothing is written anywhere but the evidence file                      |
+| `--desde AAAA-MM-DD` | scans the pedidos modified since that day, 00:00 São Paulo (default `2026-12-12`)         |
+| `--pedido <id>`      | only that pedido (repeatable, up to 50) — no scan; try ONE this way before the whole scan |
+
+**Order of operations.**
+
+1. Roll out the importer fix first (the Shopee functions codebase AND the App
+   Hosting backend). Until then every new delivery of a legacy pedido doubles
+   it again.
+2. Dry run. Read every `⏸` line: `ambiguo`, `quantidade-divergente`, `revisar`
+   and `interacao-humana` are never written, and each one is a pedido for a
+   person to open.
+3. `--apply` with one `--pedido`, then open that pedido: one line per item, in
+   its stock history a `devolucao` for the copied units when the dry run said
+   `o estoque volta`, and in its Incidentes tab the "não vinculado" row closed
+   when the dry run said `fecha … incidente(s)`.
+4. `--apply` for the whole scan.
+5. Run the dry run again: the expected result is `a reparar 0` (the idempotence
+   check). A `conflito` (exit code 1) only means another write landed between
+   the read and the write; the re-run picks it up.
+
+**What it writes, and what it does not.** Per pedido, in ONE batch: `itens`,
+`itensIds` and `ultimaModificacao`, plus `resolucao` + `ultimaModificacao` on
+each false "não vinculado" incidente — only an open one, and only where the
+line carries a produto after the repair (an incidente on a line that is still
+unbound is true and stays). Every write is guarded by its own snapshot's
+`updateTime`, so a concurrent change to any of them refuses the whole batch
+(`conflito`) and the re-run redoes it. It moves no stock itself and calls
+nothing at Shopee. An NF-e already issued with the doubled
+quantities is not touched: check whether any repaired pedido was invoiced after
+the cutover.
+
+| exit | when                                                                     |
+| ---- | ------------------------------------------------------------------------ |
+| `0`  | every planned write landed (or a dry run), refused pedidos included      |
+| `1`  | a bad command line, a `conflito` (re-run), or any throw (safe to repeat) |

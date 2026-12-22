@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   docPaths: [] as string[],
   loadCtx: vi.fn(),
   getLabels: vi.fn(),
+  getShipment: vi.fn(),
   apiConfigs: [] as Array<{
     getAccessToken: () => Promise<string>;
     onAccessTokenRejected?: (token: string) => void;
@@ -57,7 +58,7 @@ vi.mock('@delfrance/integrations-mercado-livre', async (importActual) => {
       onAccessTokenRejected?: (token: string) => void;
     }) => {
       h.apiConfigs.push(config);
-      return { getShipmentLabels: h.getLabels };
+      return { getShipmentLabels: h.getLabels, getShipment: h.getShipment };
     },
   };
 });
@@ -226,6 +227,7 @@ beforeEach(() => {
   h.get.mockResolvedValue({ exists: true, data: () => pedidoDoc() });
   h.loadCtx.mockResolvedValue(mlContext());
   h.getLabels.mockResolvedValue({ bytes: PDF_BYTES, contentType: 'application/pdf' });
+  h.getShipment.mockResolvedValue({ id: 44440001, status: 'handling', substatus: null });
 });
 
 describe('GET /api/marketplace/mercado-livre/etiqueta', () => {
@@ -429,6 +431,91 @@ describe('GET /api/marketplace/mercado-livre/etiqueta', () => {
     const res2 = await GET(req(QUERY));
     expect(res2.status).toBe(409);
     expect((await res2.json()).error).toBe('O Mercado Livre retornou uma etiqueta vazia.');
+  });
+
+  describe('a shipment ML holds for a later day (pending/buffered)', () => {
+    const naoPronta = () =>
+      new MercadoLivreLabelUnavailableError(
+        'Etiqueta indisponível no Mercado Livre: not ready',
+        'Shipment 44440001 not ready_to_print',
+      );
+
+    it('409s ML_ETIQUETA_AGENDADA with the release time in São Paulo and liberacaoEm', async () => {
+      h.getLabels.mockRejectedValue(naoPronta());
+      h.getShipment.mockResolvedValue({
+        id: 44440001,
+        status: 'pending',
+        substatus: 'buffered',
+        lead_time: { buffering: { date: '2026-12-18T13:00:00.000-03:00' } },
+      });
+      const res = await GET(req(QUERY));
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.code).toBe('ML_ETIQUETA_AGENDADA');
+      expect(body.liberacaoEm).toBe('2026-12-18T16:00:00.000Z');
+      expect(body.error).toBe(
+        'O Mercado Livre libera esta etiqueta em 18/12 às 13:00. ' +
+          'A NF-e será enviada automaticamente; imprima a etiqueta a partir desse horário.',
+      );
+      expect(h.getShipment).toHaveBeenCalledWith('44440001');
+    });
+
+    it('formats in São Paulo even across midnight UTC (02:30Z → previous day 23:30)', async () => {
+      h.getLabels.mockRejectedValue(naoPronta());
+      h.getShipment.mockResolvedValue({
+        id: 44440001,
+        status: 'pending',
+        substatus: 'buffered',
+        lead_time: { buffering: { date: '2026-12-19T02:30:00.000Z' } },
+      });
+      const body = await (await GET(req(QUERY))).json();
+      expect(body.error).toContain('18/12 às 23:30');
+    });
+
+    it('near-miss: buffered with NO release date keeps ML_ETIQUETA_INDISPONIVEL', async () => {
+      h.getLabels.mockRejectedValue(naoPronta());
+      h.getShipment.mockResolvedValue({
+        id: 44440001,
+        status: 'pending',
+        substatus: 'buffered',
+        lead_time: { buffering: null },
+      });
+      expect((await (await GET(req(QUERY))).json()).code).toBe('ML_ETIQUETA_INDISPONIVEL');
+    });
+
+    it('near-miss: pending with another substatus keeps ML_ETIQUETA_INDISPONIVEL', async () => {
+      h.getLabels.mockRejectedValue(naoPronta());
+      h.getShipment.mockResolvedValue({
+        id: 44440001,
+        status: 'pending',
+        substatus: 'manufacturing',
+        lead_time: { buffering: { date: '2026-12-18T13:00:00.000-03:00' } },
+      });
+      expect((await (await GET(req(QUERY))).json()).code).toBe('ML_ETIQUETA_INDISPONIVEL');
+    });
+
+    it('a failed shipment read falls back to ML_ETIQUETA_INDISPONIVEL; an unexpected error rethrows', async () => {
+      h.getLabels.mockRejectedValue(naoPronta());
+      h.getShipment.mockRejectedValue(new MercadoLivreHttpError('ML 500', 500, null));
+      const res = await GET(req(QUERY));
+      expect(res.status).toBe(409);
+      expect((await res.json()).code).toBe('ML_ETIQUETA_INDISPONIVEL');
+
+      h.getShipment.mockRejectedValue(new Error('boom'));
+      await expect(GET(req(QUERY))).rejects.toThrow('boom');
+    });
+
+    it('invoice_pending and a printable label never pay the extra shipment read', async () => {
+      await GET(req(QUERY));
+      h.getLabels.mockRejectedValue(
+        new MercadoLivreLabelUnavailableError(
+          'Etiqueta indisponível no Mercado Livre: invoice_pending',
+          'Shipment 44440001 is in invoice_pending substatus',
+        ),
+      );
+      await GET(req(QUERY));
+      expect(h.getShipment).not.toHaveBeenCalled();
+    });
   });
 
   it('maps other known ML errors through respond.ts (token / upstream HTTP)', async () => {

@@ -1,4 +1,4 @@
-import { getDocs, limit, orderBy, query, where, type Firestore } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import {
   add,
   and,
@@ -22,7 +22,10 @@ import {
   variable,
 } from 'firebase/firestore/pipelines';
 import { dataCivilNoFuso, microsDeDataHoraNoFuso, somarDiasCivis } from '@delfrance/core/datetime';
-import { naoDocId, type EstadoPedido } from '@delfrance/schemas';
+import { parseSoftRead } from '@delfrance/data';
+import { naoDocId, produtoSchema, type EstadoPedido } from '@delfrance/schemas';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import {
   buildSalesOrdersPipeline,
@@ -87,38 +90,31 @@ export function printSalesDateRange(start: string, end: string) {
     : null;
 }
 
+/**
+ * The four fixed print SKUs, as a one-shot pipeline. A `getDocs` here was a
+ * Listen `in`, which on Firestore Enterprise walked all of `produtos` — 46.9k
+ * read units and 5.2 s, measured on production — every time the report opened
+ * (`lib/data/lookupByValue.ts`). Rows are parsed exactly as the collection
+ * converter would have.
+ */
 export async function loadLegacyPrintOptions(db: Firestore): Promise<PrintOption[]> {
-  const products = produtoCollection.ref(db, {});
-  const snapshot = await getDocs(query(products, where('sku', 'in', LEGACY_PRINT_SKUS)));
-  return snapshot.docs.map((doc) => {
-    const { nome, sku } = doc.data();
-    return { id: doc.id, nome, sku };
+  const rows = await lookupByValue(db, {
+    source: { collection: produtoCollection },
+    where: { field: 'sku', op: 'in', value: LEGACY_PRINT_SKUS },
+  });
+  return rows.map(({ id, ref, data }) => {
+    const { nome, sku } = parseSoftRead(produtoSchema, data, ref.path);
+    return { id, nome, sku };
   });
 }
 
-export async function searchPrintOptions(db: Firestore, term: string): Promise<PrintOption[]> {
-  const products = produtoCollection.ref(db, {});
-  // The ERP's catalog search uses the (paiId, nome) prefix index. Exact SKU
-  // lookup also lets operators select a specific variation.
-  const [bySku, byName] = await Promise.all([
-    getDocs(query(products, where('sku', '==', term), limit(20))),
-    getDocs(
-      query(
-        products,
-        where('paiId', '==', null),
-        orderBy('nome'),
-        where('nome', '>=', term),
-        where('nome', '<=', term + '\uf8ff'),
-        limit(20),
-      ),
-    ),
-  ]);
-  const options = new Map<string, PrintOption>();
-  for (const doc of [...bySku.docs, ...byName.docs]) {
-    const { nome, sku } = doc.data();
-    options.set(doc.id, { id: doc.id, nome, sku });
-  }
-  return [...options.values()];
+export async function searchPrintOptions(
+  db: Firestore,
+  term: string,
+  signal?: AbortSignal,
+): Promise<PrintOption[]> {
+  const { rows } = await pesquisarProdutos(db, term, { limit: 20, parentNames: true, signal });
+  return rows.map(({ id, data }) => ({ id, nome: data.nome, sku: data.sku }));
 }
 
 export function buildPrintSalesPipeline(db: Firestore, filters: PrintSalesFilters) {

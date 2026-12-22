@@ -2,9 +2,11 @@
 
 import type { ReactNode } from 'react';
 import { ErpProviders } from '../ErpProviders';
+import Link from 'next/link';
 import { AppShell, Burger, Center, Group, Loader, ScrollArea, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useRequireAuth } from '@/lib/auth';
+import { SavedDeletionProvider } from '@/lib/auth/SavedDeletionProvider';
 import { SidebarNav } from './_components/SidebarNav';
 import { ClearCacheButton } from './_components/ClearCacheButton';
 import { TenantBadge } from './_components/TenantBadge';
@@ -48,7 +50,9 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
         <Group h="100%" px="md" justify="space-between">
           <Group>
             <Burger opened={opened} onClick={toggle} size="sm" aria-label="Alternar menu" />
-            <Title order={4}>Delfrance</Title>
+            <Link href="/inicio" style={{ color: 'inherit', textDecoration: 'none' }}>
+              <Title order={4}>Delfrance</Title>
+            </Link>
             <TenantBadge />
           </Group>
           <Group gap="xs">
@@ -69,7 +73,9 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
           <ClearCacheButton />
         </AppShell.Section>
       </AppShell.Navbar>
-      <AppShell.Main>{children}</AppShell.Main>
+      <AppShell.Main>
+        <SavedDeletionProvider key={user.uid}>{children}</SavedDeletionProvider>
+      </AppShell.Main>
     </AppShell>
   );
 }

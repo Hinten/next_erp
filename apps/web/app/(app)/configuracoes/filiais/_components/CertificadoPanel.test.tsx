@@ -45,7 +45,7 @@ function renderPanel(certificado: typeof CERTIFICADO | null = CERTIFICADO) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MantineTestProvider>
+      <MantineTestProvider allowSavedDeletion>
         <CertificadoPanel filialId="F-1" />
       </MantineTestProvider>
     </QueryClientProvider>,

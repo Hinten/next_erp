@@ -10,9 +10,11 @@ import {
   preflightEnviarLi,
   preflightStatusLi,
   recusasDoMembroAnuncioLi,
+  rotuloDoProdutoErpLi,
   varianteFakePath,
   type CodigoRecusaAnuncioLi,
   type ContaDoPreflightLi,
+  type DimensoesEfetivas,
   type EntradaEnviarLi,
   type GrupoDoPreflightLi,
   type MembroDoPreflightLi,
@@ -54,6 +56,7 @@ const membro = (
   links: [],
   estoquesAmbiguos: [],
   outroDono: null,
+  dimensoesKit: null,
   ...resto,
 });
 
@@ -230,6 +233,28 @@ interface Caso {
 const VINCULE = 'Desvincule esta variação e importe de novo com "Só vincular".';
 const VINCULE_TUDO = 'Desvincule o produto inteiro e importe de novo com "Só vincular".';
 
+/**
+ * A kit variation (#2358) whose STORED copy is whole (`MEDIDAS`) — the refusals below come from the
+ * computed values alone, so a stored box never stands in.
+ */
+const kitAzulCalculado = (efetivas: DimensoesEfetivas, rotulos: Record<string, string> = {}) =>
+  filho(
+    'azul',
+    [azul],
+    { componentesKit: { 'comp-a': { quantidade: 1, limitarEstoque: true, timestamp: null } } },
+    { dimensoesKit: { efetivas, rotulos } },
+  );
+const KIT_CALCULADO: DimensoesEfetivas = {
+  origem: 'kit',
+  dimensoes: {
+    pesoBrutoKg: 0.8,
+    pesoLiquidoKg: 0.7,
+    alturaCm: 6,
+    larguraCm: 21,
+    profundidadeCm: 31,
+  },
+};
+
 const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
   'conta-inativa': {
     recusado: enviar({ conta: { ...CONTA, ativo: false } }),
@@ -307,6 +332,48 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     produtoId: 'prod-pai',
     texto: 'CAMISA: preencha o peso bruto e a altura na aba Dimensões e peso.',
     vizinho: enviar({ raiz: raiz({ pesoBrutoKg: 0.1, alturaCm: 0.1 }) }),
+  },
+  'kit-sem-caixa': {
+    recusado: enviar({
+      filhos: [
+        kitAzulCalculado(
+          {
+            origem: 'kit',
+            dimensoes: {
+              ...KIT_CALCULADO.dimensoes,
+              alturaCm: null,
+              larguraCm: null,
+              profundidadeCm: null,
+            },
+          } as DimensoesEfetivas,
+          { 'comp-a': 'COMP-A' },
+        ),
+        VERDE,
+      ],
+    }),
+    produtoId: 'comp-a',
+    texto:
+      'COMP-A: preencha a altura, a largura e a profundidade na aba Dimensões e peso. ' +
+      'É componente de um kit, e a caixa do kit é calculada pelos componentes: ' +
+      'nenhum deles tem as três medidas.',
+    vizinho: enviar({ filhos: [kitAzulCalculado(KIT_CALCULADO), VERDE] }),
+  },
+  'kit-nao-calculavel': {
+    recusado: enviar({
+      filhos: [
+        kitAzulCalculado(
+          { origem: 'recusado', motivo: 'ciclo', ids: ['prod-azul', 'prod-azul'] },
+          { 'prod-azul': 'CAMISA-azul' },
+        ),
+        VERDE,
+      ],
+    }),
+    produtoId: 'prod-azul',
+    texto:
+      'CAMISA-azul está num ciclo de kits (CAMISA-azul › CAMISA-azul): ' +
+      'um kit não pode conter a si mesmo, e o peso e a caixa não podem ser calculados. ' +
+      'Tire o componente que fecha o ciclo, na aba Kit.',
+    vizinho: enviar({ filhos: [kitAzulCalculado(KIT_CALCULADO), VERDE] }),
   },
   'sem-opcoes': {
     recusado: enviar({ filhos: [AZUL, filho('verde', [])] }),
@@ -573,13 +640,23 @@ describe('a healthy family is never refused', () => {
     ]);
   });
 
-  it('a kit family', () => {
+  it('a kit family, its measures computed from its components (#2358)', () => {
     const kit = { ehKit: true, componentesKit: { 'prod-peca': { quantidade: 2 } } };
+    const dimensoes = {
+      pesoBrutoKg: 0.6,
+      pesoLiquidoKg: 0.5,
+      alturaCm: 4,
+      larguraCm: 5,
+      profundidadeCm: 6,
+    };
+    const resto = {
+      dimensoesKit: { efetivas: { origem: 'kit' as const, dimensoes }, rotulos: {} },
+    };
     expect(
       tipos({
         ...NOVA,
-        raiz: raiz(kit),
-        filhos: [filho('azul', [azul], kit), filho('verde', [verde], kit)],
+        raiz: raiz(kit, resto),
+        filhos: [filho('azul', [azul], kit, resto), filho('verde', [verde], kit, resto)],
       }),
     ).toHaveLength(3);
   });
@@ -859,6 +936,167 @@ describe('measures', () => {
       filhos: [filho('azul', [azul], MEDIDAS), filho('verde', [verde], MEDIDAS)],
     });
     expect(recusas.map((r) => [r.codigo, r.produtoId])).toEqual([[R.medidaFaltando, 'prod-pai']]);
+  });
+});
+
+describe("measures of a kit (#2358): its components', never its stored copy", () => {
+  /** A kit's computed values, as the Admin loader hands them over. */
+  const calculado = (
+    d: Partial<Record<'alturaCm' | 'larguraCm' | 'profundidadeCm', number | null>> = {},
+    rotulos: Record<string, string> = {},
+  ) => ({
+    efetivas: {
+      origem: 'kit' as const,
+      dimensoes: {
+        pesoBrutoKg: 0.8,
+        pesoLiquidoKg: 0.7,
+        alturaCm: 6,
+        larguraCm: 21,
+        profundidadeCm: 31,
+        ...d,
+      },
+    },
+    rotulos,
+  });
+  const SEM_CAIXA = calculado(
+    { alturaCm: null, larguraCm: null, profundidadeCm: null },
+    { 'comp-a': 'COMP-A', 'comp-b': 'COMP-B' },
+  );
+  const RECEITA = {
+    'comp-a': { quantidade: 1, limitarEstoque: true, timestamp: null },
+    'comp-b': { quantidade: 2, limitarEstoque: true, timestamp: null },
+  };
+  /** A kit variation: its own recipe (no `ehKit` needed on a variation), its stored copy WRONG. */
+  const kitAzul = (resto: Partial<MembroDoPreflightLi> = {}) =>
+    filho('azul', [azul], { componentesKit: RECEITA, pesoBrutoKg: 99, alturaCm: 99 }, resto);
+  const resumoKit = (recusas: readonly RecusaAnuncioLi[]) =>
+    recusas.map((r) => [r.codigo, r.produtoId, r.params]);
+
+  it('a new kit with NO stored measure passes on its computed ones', () => {
+    const semNada = filho('azul', [azul], { componentesKit: RECEITA, ...SEM_MEDIDAS });
+    expect(enviar({ filhos: [{ ...semNada, dimensoesKit: calculado() }, VERDE] })).toEqual([]);
+  });
+
+  it('a new kit whose box cannot be computed names each component to measure, never the kit', () => {
+    const recusas = enviar(
+      { filhos: [kitAzul({ dimensoesKit: SEM_CAIXA }), VERDE_LIGADO] },
+      { ...LIGADA, raiz: RAIZ_LIGADA },
+    );
+    expect(resumoKit(recusas)).toEqual([
+      [R.kitSemCaixa, 'comp-a', { rotulo: 'COMP-A' }],
+      [R.kitSemCaixa, 'comp-b', { rotulo: 'COMP-B' }],
+    ]);
+    // The stored box (99) never stands in for the computed one, and the line says to measure the
+    // COMPONENT, never to fill in the kit's own sizes.
+    expect(recusas[0]?.mensagem).toBe(
+      'COMP-A: preencha a altura, a largura e a profundidade na aba Dimensões e peso. ' +
+        'É componente de um kit, e a caixa do kit é calculada pelos componentes: ' +
+        'nenhum deles tem as três medidas.',
+    );
+  });
+
+  it('two kit variations sharing a component short of a box name it ONCE', () => {
+    const kitVerde = filho(
+      'verde',
+      [verde],
+      { componentesKit: RECEITA },
+      { dimensoesKit: SEM_CAIXA },
+    );
+    const recusas = enviar({ filhos: [kitAzul({ dimensoesKit: SEM_CAIXA }), kitVerde] }, LIGADA);
+    expect(recusas.map((r) => [r.codigo, r.produtoId])).toEqual([
+      [R.kitSemCaixa, 'comp-a'],
+      [R.kitSemCaixa, 'comp-b'],
+    ]);
+  });
+
+  it("…and its line is kept under a new main product: the main product's never covers a kit", () => {
+    const recusas = enviar({
+      raiz: raiz(SEM_MEDIDAS),
+      filhos: [kitAzul({ dimensoesKit: SEM_CAIXA }), VERDE],
+    });
+    expect(recusas.map((r) => [r.codigo, r.produtoId])).toEqual([
+      [R.medidaFaltando, 'prod-pai'],
+      [R.kitSemCaixa, 'comp-a'],
+      [R.kitSemCaixa, 'comp-b'],
+    ]);
+  });
+
+  it('a kit not computed reads NO measure (a new one is refused by its own name), never its stored', () => {
+    const recusas = enviar({ filhos: [kitAzul(), VERDE] }, { ...NOVA, raiz: RAIZ_LIGADA });
+    expect(resumoKit(recusas)).toEqual([
+      [
+        R.medidaFaltando,
+        'prod-azul',
+        { rotulo: 'CAMISA-azul', campos: ['peso', 'altura', 'largura', 'profundidade'] },
+      ],
+    ]);
+  });
+
+  it('⭐ a kit ALREADY in the store short of a box is refused too (owner decision 1), naming the components', () => {
+    const ligado = kitAzul({ links: [link(1001, 1000)], dimensoesKit: SEM_CAIXA });
+    expect(resumoKit(enviar({ filhos: [ligado, VERDE_LIGADO] }, LIGADA))).toEqual([
+      [R.kitSemCaixa, 'comp-a', { rotulo: 'COMP-A' }],
+      [R.kitSemCaixa, 'comp-b', { rotulo: 'COMP-B' }],
+    ]);
+    // Near-miss: the same kit in the store with its whole box computed passes.
+    const inteiro = kitAzul({ links: [link(1001, 1000)], dimensoesKit: calculado() });
+    expect(enviar({ filhos: [inteiro, VERDE_LIGADO] }, LIGADA)).toEqual([]);
+  });
+
+  it('a pause/resume-style member (`dimensoesKit: null`) judges no kit measure at all', () => {
+    const ligado = kitAzul({ links: [link(1001, 1000)] });
+    expect(enviar({ filhos: [ligado, VERDE_LIGADO] }, LIGADA)).toEqual([]);
+  });
+
+  it.each([
+    ['a cycle', 'ciclo', ['prod-azul', 'kit-b', 'prod-azul']],
+    ['a chain too deep', 'profundidade', ['prod-azul', 'k1', 'k2', 'k3', 'k4']],
+    ['a component not read', 'naoCarregado', ['comp-a']],
+  ] as const)(
+    '%s ⇒ refused even in the store, naming each produto to fix once',
+    (_caso, motivo, ids) => {
+      const recusado = {
+        efetivas: { origem: 'recusado' as const, motivo, ids: [...ids] },
+        rotulos: { 'kit-b': 'KIT-B' },
+      };
+      const ligado = kitAzul({ links: [link(1001, 1000)], dimensoesKit: recusado });
+      const recusas = enviar({ filhos: [ligado, VERDE_LIGADO] }, LIGADA);
+      expect(recusas.map((r) => r.produtoId)).toEqual([...new Set(ids)]);
+      expect(
+        recusas.every((r) => r.codigo === R.kitNaoCalculavel && r.params.motivo === motivo),
+      ).toBe(true);
+      // Never "fill in … on the Dimensões e peso tab": the kit's own sizes are not the problem.
+      expect(recusas.some((r) => r.mensagem.includes('Dimensões e peso'))).toBe(false);
+      if (motivo === 'ciclo') {
+        expect(recusas[1]?.params).toMatchObject({
+          rotulo: 'KIT-B',
+          cadeia: ['prod-azul', 'KIT-B', 'prod-azul'],
+        });
+      }
+      if (motivo === 'naoCarregado') expect(recusas[0]?.params).toMatchObject({ cadeia: [] });
+    },
+  );
+
+  it('near-miss: a kit with NO component is a normal produto, judged on its stored measures', () => {
+    const vazio = filho('azul', [azul], { ehKit: true, componentesKit: {}, ...MEDIDAS });
+    expect(enviar({ filhos: [vazio, VERDE] }, { ...NOVA, raiz: RAIZ_LIGADA })).toEqual([]);
+    const semMedidas = filho('azul', [azul], { ehKit: true, componentesKit: {}, ...SEM_MEDIDAS });
+    // Its measures come from the main product, as any variation's.
+    expect(enviar({ filhos: [semMedidas, VERDE] }, { ...NOVA, raiz: RAIZ_LIGADA })).toEqual([]);
+  });
+
+  it('a main product that is a kit lends a variation its COMPUTED measures, never its stored', () => {
+    const kitRaiz = raiz({ ehKit: true, componentesKit: RECEITA, ...SEM_MEDIDAS });
+    const comCalculo = { ...kitRaiz, links: [link(1000)], dimensoesKit: calculado() };
+    expect(enviar({ raiz: comCalculo, filhos: [AZUL, VERDE_LIGADO] }, LIGADA)).toEqual([]);
+    // The near-miss: the same main product not computed lends nothing, though it stores a box.
+    const semCalculo = {
+      ...raiz({ ehKit: true, componentesKit: RECEITA }),
+      links: [link(1000)],
+    };
+    expect(
+      enviar({ raiz: semCalculo, filhos: [AZUL, VERDE_LIGADO] }, LIGADA).map((r) => r.produtoId),
+    ).toEqual(['prod-azul']);
   });
 });
 
@@ -1238,6 +1476,19 @@ describe('what has no name goes by its id', () => {
     expect(enviar({ grupos: [cor], filhos: [AZUL, semNome] }).map((r) => r.params)).toEqual([
       { grupo: 'cor', variante: 'constructor', conta: 'Loja Teste' },
     ]);
+  });
+});
+
+describe('rotuloDoProdutoErpLi', () => {
+  it.each([
+    ['the SKU', { sku: 'SKU-A', nome: 'Produto A' }, 'SKU-A'],
+    ['a blank SKU ⇒ the name', { sku: ' ', nome: 'Produto A' }, 'Produto A'],
+    ['no SKU ⇒ the name', { nome: 'Produto A' }, 'Produto A'],
+    ['a SKU that is no text ⇒ the name', { sku: 1001, nome: 'Produto A' }, 'Produto A'],
+    ['both blank ⇒ the id', { sku: '', nome: ' ' }, 'prod-pai'],
+    ['nothing ⇒ the id', {}, 'prod-pai'],
+  ])('%s', (_caso, dados, esperado) => {
+    expect(rotuloDoProdutoErpLi({ id: 'prod-pai', dados })).toBe(esperado);
   });
 });
 

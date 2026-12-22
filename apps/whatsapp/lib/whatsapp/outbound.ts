@@ -81,6 +81,7 @@ import {
   type Integracao,
   type WhatsappDestino,
   mesmoDestinoWhatsapp,
+  janelaWhatsappAberta,
 } from '@delfrance/schemas';
 import {
   WhatsAppHttpError,
@@ -147,7 +148,7 @@ export type OutboundResult =
 type MediaType = SendMediaInput['type'];
 
 type SendSpec =
-  | { kind: 'template'; templateName: string }
+  | { kind: 'template'; templateName: string; languageCode?: string }
   | { kind: 'text'; text: string }
   | { kind: 'media'; type: MediaType; link: string; caption: string | null };
 
@@ -211,7 +212,7 @@ function mediaTypeForFiletype(filetype: Filetype): MediaType {
 }
 
 /**
- * Decide what to transmit: a media send when the doc carries an `anexoStorage`
+ * Server-owned templates take precedence. Otherwise send media when the doc carries an `anexoStorage`
  * ref (legacy `mensagemUpload.anexoStorage`), else the text `conteudo`. The
  * `Arquivo`'s public download `url` is the media LINK Meta fetches server-side.
  * Deterministic problems throw {@link OutboundSendError} (terminal → `erro`); a
@@ -222,11 +223,18 @@ async function resolveSendSpec(
   db: Firestore,
   doc: {
     whatsappTemplate?: string | null;
+    whatsappTemplateIdioma?: string | null;
     conteudo: string | null;
     anexoStorage?: string | null;
     anexoDescription?: string | null;
   },
 ): Promise<SendSpec> {
+  if (typeof doc.whatsappTemplate === 'string' && doc.whatsappTemplate)
+    return {
+      kind: 'template',
+      templateName: doc.whatsappTemplate,
+      ...(doc.whatsappTemplateIdioma ? { languageCode: doc.whatsappTemplateIdioma } : {}),
+    };
   const anexoRef = typeof doc.anexoStorage === 'string' ? doc.anexoStorage : null;
   if (anexoRef) {
     const arquivoId = idFromRef(anexoRef);
@@ -255,8 +263,6 @@ async function resolveSendSpec(
     };
   }
 
-  if (typeof doc.whatsappTemplate === 'string' && doc.whatsappTemplate)
-    return { kind: 'template', templateName: doc.whatsappTemplate };
   const text = doc.conteudo;
   if (!text || text.trim() === '') {
     throw new OutboundSendError('Mensagem sem conteúdo para envio.');
@@ -272,7 +278,8 @@ async function performSend(
 ): Promise<string> {
   const recipient = destino.tipo === 'bsuid' ? { recipient: destino.valor } : { to: destino.valor };
   if (spec.kind === 'template') {
-    return (await client.sendTemplate({ ...recipient, templateName: spec.templateName })).messageId;
+    const { kind: _kind, ...template } = spec;
+    return (await client.sendTemplate({ ...recipient, ...template })).messageId;
   }
   if (spec.kind === 'text') {
     const res = await client.sendText({ ...recipient, text: spec.text });
@@ -480,6 +487,13 @@ async function claimOutbound(
       });
       return { kind: 'skip', reason: 'integração indisponível' };
     }
+    if (fresh.whatsappTemplateWabaId && fresh.whatsappTemplateWabaId !== account.waba_id) {
+      txn.update(ref, {
+        estadoEnvio: ESTADO_ENVIO.erro,
+        error: 'A conta WhatsApp mudou. Selecione o modelo novamente.',
+      });
+      return { kind: 'skip', reason: 'conta alterada' };
+    }
     // The context loader caches account configuration. A changed number or
     // portfolio invalidates the client prepared outside the transaction.
     if (
@@ -516,11 +530,11 @@ async function claimOutbound(
     }
     if (
       !fresh.whatsappTemplate &&
-      (conversation.whatsappDestino?.ultimaMensagemEm ?? 0) + 86400000 <= Date.now()
+      !janelaWhatsappAberta(conversation.whatsappDestino?.ultimaMensagemEm, Date.now())
     ) {
       txn.update(ref, {
         estadoEnvio: ESTADO_ENVIO.erro,
-        error: 'Janela de atendimento encerrada. Envie a mensagem padrão.',
+        error: 'Janela de atendimento encerrada. Envie um modelo aprovado.',
       });
       return { kind: 'skip', reason: 'janela encerrada' };
     }

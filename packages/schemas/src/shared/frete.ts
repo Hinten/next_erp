@@ -864,6 +864,13 @@ export const pacoteFreteSchema = z
   .passthrough();
 export type PacoteFrete = z.infer<typeof pacoteFreteSchema>;
 
+// Keep the full per-package codes even when the shipping summary is abbreviated.
+export function rastreiosPacotes(pacotes: readonly Pick<PacoteFrete, 'codRastreio'>[]) {
+  const codes = new Set<string>();
+  for (const { codRastreio } of pacotes) if (codRastreio) codes.add(codRastreio);
+  return [...codes];
+}
+
 /* -------------------------------------------------------------------------- */
 /*                          FreteDoPedido — main schema                       */
 /* -------------------------------------------------------------------------- */
@@ -987,6 +994,11 @@ export const freteDoPedidoSchema = z
      * ⚠️ Never write `undefined` — the Firebase SDK rejects it. Omit the key
      * (leaving a stored block byte-identical) or write `null`.
      */
+    rastreiosPacotes: z
+      .array(z.string().max(200))
+      .nullable()
+      .optional()
+      .describe('Rastreios dos pacotes'),
     pacotes: z.array(pacoteFreteSchema).nullable().optional().describe('Pacotes'),
 
     // Costs -----------------------------------------------------------------

@@ -23,7 +23,9 @@
  *    stamp (`WriteBatch.update` in `@google-cloud/firestore`), so the server
  *    only ever sees an update-time precondition, and a document that is gone
  *    fails it;
- *  - `doc.delete()` — idempotent, like the real one;
+ *  - `doc.delete()` — idempotent, like the real one; `doc.delete({ lastUpdateTime })` rejects 9
+ *    on a stale stamp AND on a missing doc, as the update does (the stamp is the only
+ *    precondition the server sees);
  *  - `doc.set(data, { merge: true })` — an upsert of FLAT fields (step 3: the
  *    shared notification store's `mark` is a merge-set). Exactly that option:
  *    any other option throws, and so does a nested map in the patch, whose
@@ -46,6 +48,8 @@
  *    path rejects, the one after it reads normally — a re-read that failed transiently once;
  *  - a hook BEFORE a query is answered ({@link FakeDb.antesDaProximaConsulta}, step 9): the
  *    one-shot window a concurrent writer lands in while a reader pages a collection;
+ *  - a hook BEFORE a document read ({@link FakeDb.antesDaProximaLeitura}, step 11): the one-shot
+ *    window a concurrent writer lands in between a write whose reply was lost and its re-read;
  *  - the `{ __increment: n }` sentinel ({@link increment}), APPLIED on write,
  *    because `escreverAviso` writes `deps.increment(1)`;
  *  - the `{ __arrayUnion: [...] }` sentinel ({@link arrayUnion}), APPLIED on
@@ -509,6 +513,24 @@ interface PrecondicaoFake {
   readonly lastUpdateTime?: unknown;
 }
 
+/**
+ * A single delete's precondition: none, or exactly `{ lastUpdateTime }` (module header); any other
+ * shape is not modelled and throws before anything is written.
+ */
+function carimboDaPrecondicaoDeRemocao(precondicao: unknown): unknown {
+  if (precondicao === undefined) return undefined;
+  if (
+    typeof precondicao === 'object' &&
+    precondicao !== null &&
+    Object.keys(precondicao).length === 1 &&
+    'lastUpdateTime' in precondicao &&
+    precondicao.lastUpdateTime !== undefined
+  ) {
+    return precondicao.lastUpdateTime;
+  }
+  throw new Error('FakeDb: delete com precondição não é modelado');
+}
+
 /** The refusals a `create` payload meets when it is handed over (module header). */
 function validarCriacao(caminho: string, data: DocData): void {
   recusarIndefinido(data, caminho);
@@ -613,6 +635,7 @@ export class FakeDb {
   private readonly respostasPerdidas = new Map<string, Error>();
   private readonly falhasDeLeituraUnicas = new Map<string, Error[]>();
   private readonly ganchosDeConsulta = new Map<string, (() => Promise<void> | void)[]>();
+  private readonly ganchosDeLeitura = new Map<string, (() => Promise<void> | void)[]>();
   private lotes = 0;
   private idsAutomaticos = 0;
 
@@ -691,6 +714,14 @@ export class FakeDb {
    */
   antesDaProximaConsulta(colecao: string, fn: () => Promise<void> | void): void {
     this.ganchosDeConsulta.set(colecao, [...(this.ganchosDeConsulta.get(colecao) ?? []), fn]);
+  }
+
+  /**
+   * Run `fn` right before the NEXT `get()` on `caminho` reads (one-shot; queue several to
+   * intercept several reads). `fn` may write and read through this same fake.
+   */
+  antesDaProximaLeitura(caminho: string, fn: () => Promise<void> | void): void {
+    this.ganchosDeLeitura.set(caminho, [...(this.ganchosDeLeitura.get(caminho) ?? []), fn]);
   }
 
   /** Every query on `colecao` rejects with `err` until cleared with `null`. */
@@ -774,29 +805,36 @@ export class FakeDb {
   }
 
   private docRef(caminho: string, id: string) {
+    const ler = () => {
+      this.leituras.push(caminho);
+      const falha = this.falhasDeLeitura.get(caminho);
+      if (falha) return Promise.reject(falha);
+      const unica = this.falhasDeLeituraUnicas.get(caminho)?.shift();
+      if (this.falhasDeLeituraUnicas.get(caminho)?.length === 0) {
+        this.falhasDeLeituraUnicas.delete(caminho);
+      }
+      if (unica !== undefined) return Promise.reject(unica);
+      const atual = this.store.get(caminho);
+      const dados = atual === undefined ? undefined : structuredClone(atual.data);
+      return Promise.resolve({
+        id,
+        exists: atual !== undefined,
+        createTime: atual?.createTime,
+        updateTime: atual?.updateTime,
+        readTime: this.carimboDeLeitura(),
+        data: () => dados,
+      });
+    };
     return {
       id,
       path: caminho,
       parent: paiDoCaminho(caminho),
       get: () => {
-        this.leituras.push(caminho);
-        const falha = this.falhasDeLeitura.get(caminho);
-        if (falha) return Promise.reject(falha);
-        const unica = this.falhasDeLeituraUnicas.get(caminho)?.shift();
-        if (this.falhasDeLeituraUnicas.get(caminho)?.length === 0) {
-          this.falhasDeLeituraUnicas.delete(caminho);
-        }
-        if (unica !== undefined) return Promise.reject(unica);
-        const atual = this.store.get(caminho);
-        const dados = atual === undefined ? undefined : structuredClone(atual.data);
-        return Promise.resolve({
-          id,
-          exists: atual !== undefined,
-          createTime: atual?.createTime,
-          updateTime: atual?.updateTime,
-          readTime: this.carimboDeLeitura(),
-          data: () => dados,
-        });
+        const fila = this.ganchosDeLeitura.get(caminho);
+        const gancho = fila?.shift();
+        if (fila !== undefined && fila.length === 0) this.ganchosDeLeitura.delete(caminho);
+        if (gancho === undefined) return ler();
+        return Promise.resolve(gancho()).then(ler);
       },
       create: async (data: DocData) => {
         recusarIndefinido(data, caminho);
@@ -827,10 +865,14 @@ export class FakeDb {
         return { writeTime };
       },
       delete: async (precondicao?: unknown) => {
-        if (precondicao !== undefined) {
-          throw new Error('FakeDb: delete com precondição não é modelado');
-        }
+        const carimbo = carimboDaPrecondicaoDeRemocao(precondicao);
         await this.antesDeEscrever(caminho);
+        if (carimbo !== undefined) {
+          const atual = this.store.get(caminho);
+          if (atual === undefined || !atual.updateTime.isEqual(carimbo)) {
+            throw grpc(9, 'FAILED_PRECONDITION');
+          }
+        }
         const writeTime = this.registrar('delete', caminho, null);
         this.store.delete(caminho);
         return { writeTime };

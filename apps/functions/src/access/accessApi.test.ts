@@ -108,6 +108,12 @@ const operacaoArmazenada = {
   errorTarget: null,
 };
 const operation = accessOperationSchema.parse(operacaoArmazenada);
+/** The stored operation, as a snapshot whose actor is `actorId`. */
+const operacaoDe = (actorId: string) => ({
+  exists: true,
+  data: () => ({ ...operacaoArmazenada, actorId }),
+  updateTime: { seconds: 1, nanoseconds: 2 },
+});
 const corpo = { operationId: 'op', nome: 'User', email: 'u@example.com', senha: 'secret123' };
 
 /**
@@ -259,18 +265,19 @@ describe('authentication', () => {
     expect(err.details).toEqual({ status: 403, code: 'READ_PERMISSION', operationId: null });
     expect(m.snapshot).not.toHaveBeenCalled();
     m.verify.mockResolvedValue({ uid: 'actor', su: true });
-    await criarUsuarioAcessoHandler(req(corpo));
-    expect(m.start.mock.calls[0]?.[1].tokenBits).toBe(0n);
+    const criar = await rejeicao(criarUsuarioAcessoHandler(req(corpo)));
+    expect(criar.details).toEqual({ status: 403, code: 'ACTOR_PERMISSION', operationId: null });
+    expect(m.start).not.toHaveBeenCalled();
   });
 
   it.each([['12abc'], ['-1'], [42], [null]])(
     'reads a malformed permissions claim %j as no bits',
     async (permissions) => {
       m.verify.mockResolvedValue({ uid: 'actor', permissions });
-      await comandarAcessoHandler(
-        req({ tipo: 'recalcularClaims', uid: 'target', operationId: 'op' }),
-      );
-      expect(m.ceiling).toHaveBeenCalledWith(expect.anything(), 'actor', 0n);
+      // The operation's own actor passes the early check, so the bits reach the coordinator.
+      m.snapshot.mockResolvedValue(operacaoDe('actor'));
+      await comandarAcessoHandler(req({ tipo: 'retomar', operationId: 'op' }));
+      expect(m.retry).toHaveBeenCalledWith(expect.anything(), 'op', 'actor', 0n);
     },
   );
 });
@@ -329,13 +336,18 @@ describe('lerAcesso', () => {
 
   it('lets a self-demoted actor read their operation, but denies unrelated readers', async () => {
     m.verify.mockResolvedValue({ uid: 'actor', permissions: '0' });
+    m.snapshot.mockResolvedValue(operacaoDe('actor'));
     m.get.mockResolvedValue({ ...operation, actorId: 'actor' });
     expect(await lerAcessoHandler(req({ tipo: 'operacao', id: 'op-lida' }))).toEqual(operation);
+    expect(m.snapshot.mock.calls).toEqual([['accessOperations', 'op-lida']]);
     expect(m.get).toHaveBeenCalledWith(expect.anything(), 'op-lida');
-    m.get.mockResolvedValue({ ...operation, actorId: 'another' });
+    m.get.mockClear();
+    m.snapshot.mockResolvedValue(operacaoDe('another'));
     const err = await rejeicao(lerAcessoHandler(req({ tipo: 'operacao', id: 'op' })));
     expect(err.details).toEqual({ status: 403, code: 'READ_PERMISSION', operationId: null });
+    expect(m.get).not.toHaveBeenCalled();
     m.verify.mockResolvedValue({ uid: 'actor', permissions: BITS.toString() });
+    m.get.mockResolvedValue({ ...operation, actorId: 'another' });
     expect(await lerAcessoHandler(req({ tipo: 'operacao', id: 'op' }))).toMatchObject({
       actorId: 'another',
     });
@@ -578,6 +590,156 @@ describe('criarUsuarioAcesso', () => {
     const err = await rejeicao(criarUsuarioAcessoHandler(req({ ...corpo, senha: '123' })));
     expect(err.details.code).toBe('INVALID_INPUT');
     expect(m.start).not.toHaveBeenCalled();
+  });
+});
+
+describe('the permission check comes first', () => {
+  const COMANDOS = ENTRADAS.filter(([nome]) => !nome.startsWith('lerAcesso'));
+  const NAO_ALTERA = {
+    code: 'permission-denied',
+    message: 'Sem permissão atual para alterar acessos.',
+    details: { status: 403, code: 'ACTOR_PERMISSION', operationId: null },
+  };
+  const NAO_LE = {
+    code: 'permission-denied',
+    message: 'Sem permissão para consultar esta operação.',
+    details: { status: 403, code: 'READ_PERMISSION', operationId: null },
+  };
+  /**
+   * Server states, each with the answers the coordinator would give in it. Were
+   * the check not first, a caller without the permission would read them apart
+   * (and the refresh's target read would answer 404 in the first two).
+   */
+  const ESTADOS: [string, () => void][] = [
+    [
+      'another operation holds the reservation',
+      () => {
+        m.snapshot.mockResolvedValue({ exists: false });
+        m.start.mockRejectedValue(new AccessError(409, 'ACCESS_BUSY', 'Aguarde', 'other'));
+        m.retry.mockRejectedValue(new AccessError(409, 'NOT_RETRYABLE', 'Indisponível'));
+        m.get.mockResolvedValue({ ...operation, actorId: 'another' });
+      },
+    ],
+    [
+      'the named operation does not exist',
+      () => {
+        const ausente = new AccessError(404, 'OPERATION_MISSING', 'Operação não encontrada.');
+        m.snapshot.mockResolvedValue({ exists: false });
+        m.start.mockRejectedValue(new AccessError(409, 'VERSION_CONFLICT', 'Recarregue'));
+        m.retry.mockRejectedValue(ausente);
+        m.get.mockRejectedValue(ausente);
+      },
+    ],
+    [
+      "the named operation is another actor's",
+      () => {
+        m.snapshot.mockResolvedValue(operacaoDe('another'));
+        m.start.mockRejectedValue(new AccessError(409, 'IDEMPOTENCY_CONFLICT', 'Outro comando'));
+        m.retry.mockRejectedValue(new AccessError(409, 'NOT_RETRYABLE', 'Indisponível'));
+        m.get.mockResolvedValue({ ...operation, actorId: 'another' });
+      },
+    ],
+  ];
+  async function recusa(chamar: () => Promise<unknown>) {
+    const err = await rejeicao(chamar());
+    for (const efeito of [m.start, m.get, m.retry, m.ceiling, m.provision]) {
+      expect(efeito).not.toHaveBeenCalled();
+    }
+    // The one read allowed is the named operation's actor, for the exception below.
+    for (const [path] of m.snapshot.mock.calls) expect(path).toBe('accessOperations');
+    return { code: err.code, message: err.message, details: err.details };
+  }
+
+  describe.each([
+    ['no permissions claim', { uid: 'actor' }],
+    ['an empty mask', { uid: 'actor', permissions: '0' }],
+    ['configuracoes.read only', { uid: 'actor', permissions: PERM.configuracoes.read.toString() }],
+  ])('a caller with %s', (_, token) => {
+    describe.each(ESTADOS)('when %s', (_, preparar) => {
+      it.each(COMANDOS)('%s answers the same refusal, before any state', async (_, chamar) => {
+        m.verify.mockResolvedValue(token);
+        preparar();
+        expect(await recusa(chamar)).toEqual(NAO_ALTERA);
+      });
+    });
+  });
+
+  describe.each([
+    ['no permissions claim', { uid: 'actor' }],
+    ['an empty mask', { uid: 'actor', permissions: '0' }],
+  ])('a reader with %s', (_, token) => {
+    it.each(ESTADOS)('is refused the operation alike when %s', async (_, preparar) => {
+      m.verify.mockResolvedValue(token);
+      preparar();
+      expect(await recusa(() => lerAcessoHandler(req({ tipo: 'operacao', id: 'op' })))).toEqual(
+        NAO_LE,
+      );
+    });
+  });
+
+  it('a refresh reads nothing at all, even naming an operation of its own', async () => {
+    m.verify.mockResolvedValue({ uid: 'actor', permissions: '0' });
+    m.snapshot.mockResolvedValue(operacaoDe('actor'));
+    expect(
+      await recusa(() =>
+        comandarAcessoHandler(req({ tipo: 'recalcularClaims', uid: 'target', operationId: 'op' })),
+      ),
+    ).toEqual(NAO_ALTERA);
+    expect(m.snapshot).not.toHaveBeenCalled();
+  });
+
+  it.each(ENTRADAS)('%s costs an authorised caller no extra read', async (_, chamar) => {
+    await chamar();
+    expect(m.snapshot.mock.calls.filter(([path]) => path === 'accessOperations')).toEqual([]);
+  });
+
+  it('leaves an authorised caller every answer the coordinator gives', async () => {
+    m.retry.mockRejectedValueOnce(new AccessError(409, 'NOT_RETRYABLE', 'Indisponível'));
+    expect(
+      (await rejeicao(comandarAcessoHandler(req({ tipo: 'retomar', operationId: 'op' })))).details,
+    ).toEqual({ status: 409, code: 'NOT_RETRYABLE', operationId: null });
+    m.retry.mockRejectedValueOnce(new AccessError(404, 'OPERATION_MISSING', 'Não encontrada.'));
+    expect(
+      (await rejeicao(comandarAcessoHandler(req({ tipo: 'retomar', operationId: 'op' })))).details,
+    ).toEqual({ status: 404, code: 'OPERATION_MISSING', operationId: null });
+    m.get.mockRejectedValueOnce(new AccessError(404, 'OPERATION_MISSING', 'Não encontrada.'));
+    expect((await rejeicao(lerAcessoHandler(req({ tipo: 'operacao', id: 'op' })))).details).toEqual(
+      { status: 404, code: 'OPERATION_MISSING', operationId: null },
+    );
+    m.start.mockRejectedValueOnce(new AccessError(409, 'IDEMPOTENCY_CONFLICT', 'Outro comando'));
+    expect((await rejeicao(criarUsuarioAcessoHandler(req(corpo)))).details).toEqual({
+      status: 409,
+      code: 'IDEMPOTENCY_CONFLICT',
+      operationId: null,
+    });
+  });
+
+  describe("an operation's own actor, self-demoted", () => {
+    beforeEach(() => {
+      m.verify.mockResolvedValue({ uid: 'actor', permissions: '0' });
+      m.snapshot.mockResolvedValue(operacaoDe('actor'));
+    });
+
+    it('resumes it under the accepted authorization', async () => {
+      expect(await comandarAcessoHandler(req({ tipo: 'retomar', operationId: 'op' }))).toEqual({
+        operationId: 'op',
+        targetId: 'role',
+      });
+      expect(m.snapshot.mock.calls).toEqual([['accessOperations', 'op']]);
+      expect(m.retry.mock.calls[0]?.slice(1)).toEqual(['op', 'actor', 0n]);
+    });
+
+    it('resends a command and the coordinator answers it, as before', async () => {
+      expect(
+        await comandarAcessoHandler(
+          req(editar({ action: A.updateCargo, targetId: 'role', cargo: role })),
+        ),
+      ).toEqual({ operationId: 'op', targetId: 'role' });
+      expect(m.start.mock.calls[0]?.[1]).toMatchObject({ id: 'op', tokenBits: 0n });
+      await criarUsuarioAcessoHandler(req(corpo));
+      expect(m.start.mock.calls[1]?.[1]).toMatchObject({ id: 'op', tokenBits: 0n });
+      expect(m.provision).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

@@ -9,10 +9,10 @@ rules_version = '2';
 // `apps/functions/src/arquivos/storageRules.claims.test.ts` fails if they drift or
 // if a `d_*` named here stops being a PERM domain.
 //
-// Deploy is a MANUAL, coordinated human step — agents never run `firebase deploy`
-// (CLAUDE.md rule 2/8). Staging: `firebase deploy --only storage --config
-// firebase.staging.json --project <staging>`; production: inside the cutover
-// window (ADR 0013), via the root `firebase.json`.
+// Agents never run `firebase deploy` (CLAUDE.md rule 2). Production deploys from
+// CI on every push to `production` (.github/workflows/deploy-rules-production.yml,
+// root `firebase.json`). Staging is a hand deploy: `firebase deploy --only storage
+// --config firebase.staging.json --project <staging>`.
 //
 // What these rules do NOT govern, on purpose:
 //   - Reads through a stored `arquivo.url`. Every display surface, Meta (WhatsApp

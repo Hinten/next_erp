@@ -16,7 +16,10 @@
  *   from the stored one, in centavos, BLOCKS like a line change — derived
  *   against derived, so a covered short sum never reads as a change, and only
  *   on a pagamento this importer wrote (`lastProviderUpdate` set): the legacy's
- *   `valor` is adopted once, never compared;
+ *   `valor` is adopted once, never compared. A stored `valor` equal to the RAW
+ *   remainder of a payment whose excess Amazon kept is not a change either: it
+ *   is what this importer derived from the same evidence before 2026-12-17, and
+ *   the pagamento write corrects it (`pagamentoAmazon.ts`);
  * - a block writes no pagamento (a cancellation's status move excepted, which
  *   stays paired with the estado it moves);
  * - a possible reversal on a read Amazon approved never creates one either;
@@ -207,6 +210,7 @@ import {
 import {
   dinheiroDoPedidoAmazon,
   mesmosCentavos,
+  recebidoPeloVendedorAmazon,
   ressalvasDoDinheiroAmazon,
   type DinheiroDoPedidoAmazon,
   type RessalvasDinheiroAmazon,
@@ -890,6 +894,7 @@ export function montarEscritaPedidoAmazon(
   const modalidadeSemente = entradas.modalidadeFreteImportacao ?? MODALIDADE_FRETE.fob;
   const execucoes = execucoesPagamentoAmazon(order);
   const soma = somaPagamentoAmazon(execucoes);
+  const recebidoPeloVendedor = recebidoPeloVendedorAmazon(order);
   const totaisDe = (r: ReconciliacaoItensAmazon): TotaisDoPedidoAmazon | null => {
     if (armazenadoRaw === null) {
       const dinheiro = r.dinheiro ?? { descontoTotal: 0, valorFrete: null };
@@ -919,18 +924,29 @@ export function montarEscritaPedidoAmazon(
   const valorDe = (totais: TotaisDoPedidoAmazon | null): ValorPagamentoAmazon | null =>
     totais === null
       ? null
-      : valorPagamentoAmazon({ soma, freteDoComprador: mapeado.dinheiro.valorFrete, totais });
+      : valorPagamentoAmazon({
+          soma,
+          freteDoComprador: mapeado.dinheiro.valorFrete,
+          recebidoPeloVendedor,
+          totais,
+        });
 
   // Row 10's pagamento term (module header): derived against derived, on a
-  // positive `valor` this importer wrote.
+  // positive `valor` this importer wrote. A stored `valor` equal to the raw
+  // remainder of an excess Amazon keeps is what this importer derived from the
+  // SAME evidence before the excess was told apart (`pagamentoAmazon.ts`): no
+  // change on Amazon's side, so no block — the pagamento write corrects it.
   const derivadoAntes =
     pagamentoNosso && valorPagamentoGuardado !== null && valorPagamentoGuardado > 0
       ? valorDe(totaisDe(reconciliado))
       : null;
+  const valorDerivadoAntes = (d: ValorPagamentoAmazon, guardado: number): boolean =>
+    mesmosCentavos(d.valor, guardado) ||
+    (d.acrescimoRetidoPelaAmazon && mesmosCentavos(d.restante, guardado));
   const reconciliacao =
     derivadoAntes !== null &&
     valorPagamentoGuardado !== null &&
-    !mesmosCentavos(derivadoAntes.valor, valorPagamentoGuardado)
+    !valorDerivadoAntes(derivadoAntes, valorPagamentoGuardado)
       ? bloquearPorValorDoPagamento(reconciliado, linhasGuardadas)
       : reconciliado;
   const acaoItens: AcaoItensAmazon = reconciliacao.acao ?? reconciliado.acao;

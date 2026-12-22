@@ -31,6 +31,7 @@ export interface SearchIdResolutionState {
 
 /** The last settled resolution, tagged with the term + generation it answers. */
 interface Settled {
+  resolver?: SearchIdResolver;
   term: string;
   generation: number;
   ids: readonly string[] | undefined;
@@ -106,6 +107,7 @@ export function useSearchIdResolution(
       .then((res) => {
         if (cancelled) return;
         setSettled({
+          resolver: resolve,
           term,
           generation,
           ids: res?.ids,
@@ -118,6 +120,7 @@ export function useSearchIdResolution(
         // Mirror usePipelineSnapshot / useSubcollectionIdLookup: wrap a
         // non-Error throw so consumers always get a `.message`.
         setSettled({
+          resolver: resolve,
           term,
           generation,
           ids: undefined,
@@ -135,7 +138,7 @@ export function useSearchIdResolution(
   }, [resolve, term, generation]);
 
   if (resolve === undefined || term === '') return IDLE;
-  if (settled.term !== term || settled.generation !== generation) {
+  if (settled.resolver !== resolve || settled.term !== term || settled.generation !== generation) {
     return { ids: undefined, loading: true, error: null, truncated: false };
   }
   return {

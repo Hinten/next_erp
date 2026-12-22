@@ -124,6 +124,30 @@ const JANELAS = [
     constante: 'COMPRA_ETIQUETA_JANELA_PAGA_MS',
     backend: 'apps/melhor-envio',
   },
+  // The SEFAZ SOAP wait (2026-12-14: 60 s → 240 s). Same inequality, seen from
+  // the transport: the wait must END while the request can still record its
+  // outcome — the "Sem resposta da SEFAZ" mark included. The nfe service runs
+  // with CPU throttled outside a request, so a wait that reaches the ceiling is
+  // a platform 504 with nothing recorded and the doc left "Enviando".
+  {
+    arquivo: 'packages/integrations/nfe/src/soap/index.ts',
+    constante: 'SEFAZ_SOAP_TIMEOUT_MS',
+    backend: 'apps/nfe',
+  },
+];
+
+/**
+ * A browser `curto` budget must outlast the ONE upstream call its route waits
+ * on, plus the client-side margin — otherwise the operator sees a timeout for a
+ * consult the server is still waiting on, and the answer is lost.
+ */
+const CURTOS_SOBRE_UPSTREAM = [
+  {
+    cliente: 'packages/integrations/nfe/src/http-provider/client.ts',
+    constante: 'NFE_PRAZO_MS',
+    upstreamArquivo: 'packages/integrations/nfe/src/soap/index.ts',
+    upstreamConstante: 'SEFAZ_SOAP_TIMEOUT_MS',
+  },
 ];
 
 /** Room between a paid window closing and the platform's 504. */
@@ -153,11 +177,16 @@ function lerEscalarMs(fonte, constante) {
  * fails the anti-vacuity assertion rather than passing silently.
  */
 function lerLongoMs(fonte, constante) {
+  return lerNivelMs(fonte, constante, 'longo');
+}
+
+/** The `<nivel>` value of `export const <constante> = { curto: …, longo: … }`. */
+function lerNivelMs(fonte, constante, nivel) {
   const bloco = new RegExp(`export const ${constante}\\s*=\\s*\\{([^}]*)\\}`).exec(fonte);
   if (bloco === null) return null;
-  const longo = /\blongo\s*:\s*([\d_]+)/.exec(bloco[1]);
-  if (longo === null) return null;
-  const ms = Number(longo[1].replaceAll('_', ''));
+  const valor = new RegExp(`\\b${nivel}\\s*:\\s*([\\d_]+)`).exec(bloco[1]);
+  if (valor === null) return null;
+  const ms = Number(valor[1].replaceAll('_', ''));
   return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
@@ -274,6 +303,29 @@ describe('HTTP client `longo` budgets outlast their backend ceiling (#1094)', ()
           `${backend}'s smallest ceiling (${String(tetoS)} s) — otherwise a paid step can start ` +
           'in a request the platform is about to abandon.',
       ).toBeLessThanOrEqual(tetoS * 1000);
+    },
+  );
+
+  it.each(CURTOS_SOBRE_UPSTREAM)(
+    '$constante (its curto) ≥ $upstreamConstante + margin',
+    ({ cliente, constante, upstreamArquivo, upstreamConstante }) => {
+      const curtoMs = lerNivelMs(
+        readFileSync(resolve(REPO_ROOT, cliente), 'utf8'),
+        constante,
+        'curto',
+      );
+      const upstreamMs = lerEscalarMs(
+        readFileSync(resolve(REPO_ROOT, upstreamArquivo), 'utf8'),
+        upstreamConstante,
+      );
+      expect(curtoMs, `${cliente}: ${constante}.curto`).not.toBeNull();
+      expect(upstreamMs, `${upstreamArquivo}: ${upstreamConstante}`).not.toBeNull();
+      expect(
+        curtoMs,
+        `${constante}.curto (${String(curtoMs)} ms) must be ≥ ${upstreamConstante} ` +
+          `(${String(upstreamMs)} ms) + ${String(MARGEM_MS)} ms — otherwise the browser gives up ` +
+          'on a consult the server is still waiting on.',
+      ).toBeGreaterThanOrEqual(upstreamMs + MARGEM_MS);
     },
   );
 

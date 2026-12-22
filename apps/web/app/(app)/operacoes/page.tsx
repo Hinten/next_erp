@@ -1,17 +1,16 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
 import { TIPO_NFE_LABELS, operacaoMeta, operacaoSchema, type TipoNFe } from '@delfrance/schemas';
 import { TableView } from '@delfrance/ui';
-import { usePermission } from '@/lib/auth';
 import { operacaoCollection } from '@/lib/data/operacaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 
 export default function OperacoesPage() {
-  const { allowed: canDelete } = usePermission(PERM.fiscal.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   return (
     <TableView
@@ -59,6 +58,7 @@ export default function OperacoesPage() {
                     'As operações e suas regras de imposto serão excluídas e não poderão ser restauradas. Confirmar?',
                 },
                 run: async (rows) => {
+                  if (!canDeleteNow()) return;
                   const db = getFirebaseFirestore();
                   await Promise.all(
                     rows.map((r) => deleteDoc(operacaoCollection.docRef(db, {}, r.id))),

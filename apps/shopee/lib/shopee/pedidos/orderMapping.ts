@@ -42,6 +42,7 @@ import {
 import type { ShopeeOrderDetailRow } from '@delfrance/integrations-shopee';
 
 import type { CapturaComprador } from './comprador';
+import { mktplaceIdLegadoShopee } from './linhasLegadas';
 import { estadoPedidoDeOrderStatus, type AlvoEstadoShopee } from './orderStatusMaps';
 
 /* -------------------------------------------------------------------------- */
@@ -283,6 +284,13 @@ export interface GrupoDadosShopee {
    * the freight figures (`orderPedidoTx.ts`).
    */
   readonly dinheiroProvisorio: boolean;
+  /**
+   * NOT a field — a MATCHING input: the legacy Flutter importer's `mktplaceId`
+   * (`order_item_id` as a string) per `item_list` index, so `orderPedidoTx.ts`
+   * can recognise a pre-cutover line that has no `ensureUniqueId` instead of
+   * appending a duplicate of it (`linhasLegadas.ts`).
+   */
+  readonly mktplaceIdsLegados: readonly (string | null)[];
 }
 
 /** Written only where the stored document holds nothing. */
@@ -462,6 +470,7 @@ export function mapearPedidoShopee(args: MapearPedidoShopeeArgs): PedidoMapeadoS
       // the transaction that FIRST fills the fiscal ref.
       freteInicial: { ...frete, enderecoFreteOuterReference: args.enderecoFiscalOuterRef },
       dinheiroProvisorio: args.dinheiroProvisorio ?? false,
+      mktplaceIdsLegados: (detalhe.item_list ?? []).map(mktplaceIdLegadoShopee),
     },
     preencherUmaVez: {
       // `numero` is the `order_sn` VERBATIM, a string. `defaultQuery` orders by

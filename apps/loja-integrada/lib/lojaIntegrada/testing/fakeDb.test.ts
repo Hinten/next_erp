@@ -61,6 +61,34 @@ describe('FakeDb', () => {
     expect(db.ler('integracao/a')).toEqual({ x: 4 });
   });
 
+  it('delete under lastUpdateTime: the current stamp removes it; a stale one, or a doc already gone, is 9 and removes nothing', async () => {
+    const db = new FakeDb();
+    const ref = refDe(db, 'a');
+    await ref.create({ x: 1 });
+    const antes = await ref.get();
+    await ref.update({ x: 2 });
+    await expect(ref.delete({ lastUpdateTime: antes.updateTime })).rejects.toSatisfy(
+      isFailedPrecondition,
+    );
+    expect(db.ler('integracao/a')).toEqual({ x: 2 });
+    const agora = await ref.get();
+    await ref.delete({ lastUpdateTime: agora.updateTime });
+    expect(db.ler('integracao/a')).toBeUndefined();
+    const err: unknown = await ref
+      .delete({ lastUpdateTime: agora.updateTime })
+      .catch((e: unknown) => e);
+    expect(isFailedPrecondition(err)).toBe(true);
+    expect(isNotFound(err)).toBe(false);
+  });
+
+  it('delete with any other precondition is not modelled: it throws and removes nothing', async () => {
+    const db = new FakeDb();
+    const ref = refDe(db, 'a');
+    await ref.create({ x: 1 });
+    await expect(ref.delete({ exists: true })).rejects.toThrow('não é modelado');
+    expect(db.ler('integracao/a')).toEqual({ x: 1 });
+  });
+
   it('stamps rise strictly by ONE microsecond, so two commits share a millisecond', async () => {
     const db = new FakeDb();
     const ref = refDe(db, 'a');
@@ -174,6 +202,22 @@ describe('FakeDb', () => {
     expect((await refDe(db, 'b').get()).data()).toEqual({ x: 2 });
     await expect(refDe(db, 'a').get()).rejects.toBe(fora);
     expect((await refDe(db, 'a').get()).data()).toEqual({ x: 1 });
+  });
+
+  it('antesDaProximaLeitura runs ONCE before the next get of that document, and the get sees its write', async () => {
+    const db = new FakeDb();
+    db.seed('integracao/a', { x: 1 });
+    db.seed('integracao/b', { x: 2 });
+    db.antesDaProximaLeitura('integracao/a', async () => {
+      await refDe(db, 'a').update({ x: 99 });
+    });
+    // ⚠️ NEAR-MISS: a get of ANOTHER document never runs it.
+    expect((await refDe(db, 'b').get()).data()).toEqual({ x: 2 });
+    expect(db.ler('integracao/a')).toEqual({ x: 1 });
+    expect((await refDe(db, 'a').get()).data()).toEqual({ x: 99 });
+    // One-shot: the next get runs no hook.
+    db.seed('integracao/a', { x: 3 });
+    expect((await refDe(db, 'a').get()).data()).toEqual({ x: 3 });
   });
 
   it('antesDaProximaConsulta runs ONCE before the next query on that collection, and the query sees its write', async () => {

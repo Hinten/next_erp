@@ -4,21 +4,30 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-import { runDevolucaoDialogs, type DevolucaoDialogsInput } from './devolucaoSaveFlow';
+import {
+  podeEmitirDevolucao,
+  runDevolucaoDialogs,
+  type DevolucaoDialogsInput,
+} from './devolucaoSaveFlow';
 
 function input(
-  over: Partial<DevolucaoDialogsInput['operacao']> & {
+  over: Partial<DevolucaoDialogsInput['entradas'][number]['operacao']> & {
     temOutraDevolucao?: boolean;
     referenciasPendentes?: number;
   } = {},
 ): DevolucaoDialogsInput {
   return {
     temOutraDevolucao: over.temOutraDevolucao ?? false,
-    operacao: {
-      nome: 'nome' in over ? (over.nome ?? null) : 'Devolução de venda',
-      fiscalCapable: over.fiscalCapable ?? true,
-    },
-    referenciasPendentes: over.referenciasPendentes ?? 0,
+    entradas: [
+      {
+        movimentaEstoque: true,
+        operacao: {
+          nome: 'nome' in over ? (over.nome ?? null) : 'Devolução de venda',
+          fiscalCapable: over.fiscalCapable ?? true,
+        },
+        referenciasPendentes: over.referenciasPendentes ?? 0,
+      },
+    ],
   };
 }
 
@@ -52,7 +61,7 @@ describe('runDevolucaoDialogs', () => {
     expect(titles()).toEqual(['Criar devolução', 'Emitir NF-e']);
   });
 
-  it('dialog 1 = Não short-circuits to the plain create (confirm called exactly once)', async () => {
+  it('dialog 1 = Não stops the save (confirm called exactly once)', async () => {
     const { fn, titles } = confirmStub([false]);
     const warn = vi.fn();
 
@@ -117,6 +126,38 @@ describe('runDevolucaoDialogs', () => {
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('2 itens da devolução estão sem a referência'),
     );
+  });
+
+  it('explains a fiscal-only entry without skipping its NF-e prompt', async () => {
+    const { fn } = confirmStub([true, true]);
+    const en = { ...input().entradas[0]!, movimentaEstoque: false };
+    const answers = await runDevolucaoDialogs({ ...input(), entradas: [en] }, fn, vi.fn());
+    expect(answers.emitirNfe).toBe(true);
+    expect(fn.mock.calls[0]![0].message).toContain('não repõe estoque');
+  });
+
+  it('asks once for all receipts and once for all eligible NF-es', async () => {
+    const { fn } = confirmStub([true, true]);
+    const en = input().entradas[0]!;
+    const answers = await runDevolucaoDialogs({ ...input(), entradas: [en, en] }, fn, vi.fn());
+    expect(answers.emitirNfe).toBe(true);
+    expect(fn.mock.calls[0]![0].message).toContain('2 entradas');
+    expect(fn.mock.calls[1]![0].message).toContain('2 NF-e');
+  });
+
+  it('allows emission only for the ready entries in a mixed exchange', async () => {
+    const { fn } = confirmStub([true, true]);
+    const warn = vi.fn();
+    const entradas = [
+      ...input({ referenciasPendentes: 1 }).entradas,
+      ...input().entradas,
+      ...input({ fiscalCapable: false }).entradas,
+    ];
+    const answers = await runDevolucaoDialogs({ ...input(), entradas }, fn, warn);
+    expect(answers.emitirNfe).toBe(true);
+    expect(fn.mock.calls[1]![0].message).toContain('1 de 3');
+    expect(entradas.map(podeEmitirDevolucao)).toEqual([false, true, false]);
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   it('NEAR-MISS: zero pending references still asks dialog 3', async () => {

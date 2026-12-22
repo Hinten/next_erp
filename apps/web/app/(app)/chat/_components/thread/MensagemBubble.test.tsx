@@ -90,7 +90,6 @@ describe('MensagemBubble — which side the bubble lands on', () => {
       { myUid: 'me', customerUid: null },
     );
     expect(side(container)).toBe('saida');
-    // The tick rides the same flag, so a wrong side also loses the receipt.
     expect(screen.getByLabelText('Enviado')).toBeTruthy();
   });
 
@@ -226,12 +225,37 @@ describe('MensagemBubble', () => {
     expect(screen.queryByLabelText('Enviado')).toBeNull();
   });
 
-  it('shows the author label for another attendant', () => {
-    renderBubble(base('m3', { user_id: 'other-agent', estadoEnvio: ESTADO_ENVIO.enviado }), {
-      myUid: 'me',
-      customerUid: 'cust',
-    });
+  it.each([
+    [ESTADO_ENVIO.enviando, 'Enviando'],
+    [ESTADO_ENVIO.enviado, 'Enviado'],
+    [ESTADO_ENVIO.erro, 'Erro no envio'],
+  ] as const)('shows another attendant’s name and status %s', (estadoEnvio, label) => {
+    renderBubble(base('m3', { user_id: 'other-agent', estadoEnvio }), { myUid: 'me' });
     expect(screen.getByText('Fulano')).toBeTruthy();
+    expect(screen.getByLabelText(label)).toBeTruthy();
+  });
+
+  it('keeps a teammate on the left with their name after a WhatsApp read receipt', () => {
+    const { container } = renderBubble(
+      base('read', {
+        user_id: 'other-agent',
+        estadoEnvio: ESTADO_ENVIO.recebido,
+        visualizado: 123,
+      }),
+      { myUid: 'me', origem: ORIGEM_CONVERSA.whatsapp },
+    );
+    expect(side(container)).toBe('entrada');
+    expect(screen.getByText('Fulano')).toBeTruthy();
+    expect(screen.getByLabelText('Visualizado')).toBeTruthy();
+  });
+
+  it('does not mistake a WhatsApp customer for a teammate when visualizado is present', () => {
+    renderBubble(
+      base('customer', { user_id: 'cust', estadoEnvio: ESTADO_ENVIO.recebido, visualizado: 123 }),
+      { customerUid: 'cust', origem: ORIGEM_CONVERSA.whatsapp },
+    );
+    expect(screen.queryByLabelText('Visualizado')).toBeNull();
+    expect(screen.queryByLabelText('Recebido')).toBeNull();
   });
 
   it('renders the erro status icon with the error tooltip source', () => {

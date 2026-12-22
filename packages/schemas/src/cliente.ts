@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { validateCNPJ, validateCPF, validateCpfCnpj } from '@delfrance/core/documents';
+import {
+  normalizeDocumento,
+  validateCNPJ,
+  validateCPF,
+  validateCpfCnpj,
+} from '@delfrance/core/documents';
 import { isValidTelefone } from '@delfrance/core/phone';
 import { millisSinceEpoch } from './shared/datetime';
 import type { CollectionMetadata } from './types';
@@ -42,6 +47,38 @@ export const TIPO_CLIENTE = {
   pessoaJuridica: '1',
   estrangeiro: '2',
 } as const satisfies Record<string, TipoCliente>;
+
+/**
+ * The kind a cliente IS for an NF-e destinatário: the stored `tipo` when the
+ * cadastro has one, otherwise the kind its `cpf_cnpj` reads as — 11 characters
+ * is a CPF (pessoa física), 14 a CNPJ (pessoa jurídica) — otherwise `null`.
+ *
+ * Legacy parity: Flutter's `Cliente.ehPF` / `ehPJ`
+ * (`.old/packages/clientes/lib/src/models.dart:169-171`) fell back to the
+ * document's length, so legacy authorized notes to migrated clientes that have
+ * a CPF and no `tipo`, and this app refused every one of them with
+ * `cliente.tipo='null'` (return DEV-000026, 2026-12-17). Read-only: nothing
+ * writes the deduced kind back to the cadastro.
+ *
+ * ⚠️ An explicit `tipo` always wins, even over a document of the other length
+ * (`refineClienteTipoDocumento` refuses that pair on save). Legacy read ANY
+ * length above 11 as PJ; only 14 is a CNPJ length, so 12 or 13 stay `null`.
+ * The length picks the kind and nothing else — a caller that emits the
+ * document still validates its check digit.
+ *
+ * One reader for the generator's `dest` (`packages/integrations/nfe`) and the
+ * web's rejection guidance, which must classify the destinatário the same way.
+ */
+export function tipoClienteEfetivo(cliente: {
+  readonly tipo?: TipoCliente | null;
+  readonly cpf_cnpj?: string | null;
+}): TipoCliente | null {
+  if (cliente.tipo != null) return cliente.tipo;
+  const documento = normalizeDocumento(cliente.cpf_cnpj ?? '');
+  if (documento.length === 11) return TIPO_CLIENTE.pessoaFisica;
+  if (documento.length === 14) return TIPO_CLIENTE.pessoaJuridica;
+  return null;
+}
 
 /**
  * The two sentinels `ie` carries instead of a real inscrição estadual —
@@ -287,6 +324,13 @@ export const clienteMeta: CollectionMetadata = {
     // `cpf_cnpj` and `telefone` render masked/formatted (LGPD) at the page.
     columns: ['nome', 'tipo', 'cpf_cnpj', 'email', 'telefone', 'ultimaModificacao'],
   },
+  // ClientePicker (new pedido, Frete tab, WhatsApp links) and the /pedidos
+  // Cliente column filter open a CollectionSelect ordered by RECENCY_SORT
+  // (`ultimaModificacao desc, timestamp desc`). Both pickers used to re-declare
+  // that sort locally with this flag unset, so the meta-test never asked for
+  // the composite and none was declared: on Enterprise every picker opening
+  // was a full `clientes` scan (2026-12 read-cost audit).
+  pickerRecencySort: true,
 };
 
 export const cliente = { schema: clienteSchema, meta: clienteMeta };

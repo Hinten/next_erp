@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   ActionIcon,
@@ -65,6 +66,7 @@ import { useDocSnapshot } from '@delfrance/data/hooks';
 import { DELETE_MARK } from '@delfrance/ui';
 import { chaveDeMidia, idFromRef } from './arquivoRef';
 import { FotoViewerModal } from './FotoViewerModal';
+import { ConversaoHeicError, prepararFotoParaEnvio } from './heic';
 import classes from './PhotoManager.module.css';
 
 /** A `Foto` plus the transient staged-deletion marker (keyed by `DELETE_MARK`). */
@@ -102,6 +104,19 @@ export function buildSortableIds(fotos: readonly FotoIdParts[]): string[] {
  * served from a public tokened URL), so the picker must not offer it.
  */
 export const PHOTO_MIME = IMAGE_MIME_TYPE.filter((t) => t !== MIME_TYPES.svg);
+
+/**
+ * The dropzone's `accept`: every {@link PHOTO_MIME} type, plus HEIC/HEIF by
+ * EXTENSION — Windows often hands a `.heic` over with an empty MIME type, and a
+ * type-only list would refuse it. A HEIC is converted to JPG in the browser
+ * before upload (`prepararFotoParaEnvio`), because the resize function cannot
+ * decode it.
+ */
+export const PHOTO_ACCEPT: Record<string, string[]> = {
+  ...Object.fromEntries(PHOTO_MIME.map((t) => [t, [] as string[]])),
+  [MIME_TYPES.heic]: ['.heic'],
+  [MIME_TYPES.heif]: ['.heif'],
+};
 
 /** Mirrors the 20 MiB photo cap in `storage.rules`. */
 export const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
@@ -167,7 +182,7 @@ export interface PhotoManagerProps {
    * create mode (nothing saved yet) → the manager renders `emptyOwnerMessage`
    * instead of a dead dropzone.
    */
-  uploadFoto?: (file: FileWithPath) => Promise<FotoRefs>;
+  uploadFoto?: (file: File) => Promise<FotoRefs>;
   /** Save-first message shown when `uploadFoto` is absent. */
   emptyOwnerMessage?: string;
   db: Firestore;
@@ -213,6 +228,7 @@ export function PhotoManager({
   onChange,
   disabled,
 }: PhotoManagerProps) {
+  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   const fotos = useMemo<EditableFoto[]>(() => value ?? [], [value]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -287,8 +303,14 @@ export function PhotoManager({
       const dedupKey = (ref: string, variantePath: string | null | undefined) =>
         `${chaveDeMidia(ref)}|${variantePath ? (remakeFakePath(variantePath) ?? variantePath) : ''}`;
       const seen = new Set(fotos.map((f) => dedupKey(f.arquivoOuterRef, f.variantePath)));
+      // HEIC → JPG first, for EVERY file before ANY upload: a photo that cannot
+      // be converted aborts the whole drop with nothing written to Storage.
+      // Non-HEIC files come back untouched, and the decoder chunk is only
+      // fetched when one of them really is HEIC.
+      const ready: File[] = [];
+      for (const file of files) ready.push(await prepararFotoParaEnvio(file, MAX_PHOTO_BYTES));
       const added: Foto[] = [];
-      for (const file of files) {
+      for (const file of ready) {
         const refs = await upload(file);
         const key = dedupKey(refs.arquivoOuterRef, section?.uid ?? null);
         if (seen.has(key)) continue; // dedup identical uploads in the same gallery
@@ -300,7 +322,7 @@ export function PhotoManager({
         });
       }
       if (added.length > 0) {
-        onChange([...fotos, ...added]);
+        onChange([...fotos, ...added.map(newRow)]);
         notifications.show({ color: 'green', message: `${added.length} foto(s) enviada(s).` });
       } else {
         notifications.show({ color: 'gray', message: 'Foto(s) já adicionada(s).' });
@@ -311,7 +333,7 @@ export function PhotoManager({
       console.error('[PhotoManager] upload failed', err);
       if (err instanceof FirebaseError) {
         setError(`Falha ao enviar a foto (${err.code}). ${err.message}`);
-      } else if (err instanceof StorageUploadError) {
+      } else if (err instanceof StorageUploadError || err instanceof ConversaoHeicError) {
         setError(err.message);
       } else {
         // Unexpected (non-Firebase) error: already logged above; rethrow so it
@@ -331,6 +353,8 @@ export function PhotoManager({
   // an undo) instead of removing it. ObjectView strips marked items on save via
   // the `prepareForSave: stripMarkedForDeletion` wired on the `fotos` field.
   function toggleDelete(index: number) {
+    const row = fotos[index];
+    if (!row || (!row[DELETE_MARK] && !mayRemove(row))) return;
     onChange(fotos.map((f, i) => (i === index ? { ...f, [DELETE_MARK]: !f[DELETE_MARK] } : f)));
   }
 
@@ -338,7 +362,11 @@ export function PhotoManager({
   function toggleDeleteSection(indexes: number[]) {
     const set = new Set(indexes);
     const anyMarked = indexes.some((i) => fotos[i]?.[DELETE_MARK]);
-    onChange(fotos.map((f, i) => (set.has(i) ? { ...f, [DELETE_MARK]: !anyMarked } : f)));
+    onChange(
+      fotos.map((f, i) =>
+        set.has(i) && (anyMarked || mayRemove(f)) ? { ...f, [DELETE_MARK]: !anyMarked } : f,
+      ),
+    );
   }
 
   /**
@@ -383,7 +411,7 @@ export function PhotoManager({
       return;
     }
     const set = new Set(taggedIndexes);
-    onChange(fotos.map((f, i) => (set.has(i) ? { ...f, [DELETE_MARK]: true } : f)));
+    onChange(fotos.map((f, i) => (set.has(i) && mayRemove(f) ? { ...f, [DELETE_MARK]: true } : f)));
     notifications.show({
       color: 'yellow',
       message: 'Fotos das variações marcadas para exclusão — salve para aplicar.',
@@ -500,7 +528,7 @@ export function PhotoManager({
         <Dropzone
           onDrop={(files) => handleDrop(files)}
           onReject={notifyRejected}
-          accept={PHOTO_MIME}
+          accept={PHOTO_ACCEPT}
           maxSize={MAX_PHOTO_BYTES}
           loading={uploading}
           multiple
@@ -510,7 +538,7 @@ export function PhotoManager({
             <div>
               <Text size="sm">Arraste imagens aqui ou clique para selecionar</Text>
               <Text size="xs" c="dimmed">
-                JPG, PNG, GIF, WEBP, AVIF ou HEIC · até 20 MB
+                JPG, PNG, GIF, WEBP, AVIF ou HEIC (convertido para JPG) · até 20 MB
               </Text>
             </div>
           </Group>
@@ -529,9 +557,11 @@ export function PhotoManager({
           >
             Mover fotos para o produto pai
           </Button>
-          <Button variant="subtle" color="red" size="xs" onClick={deleteAllVariantFotos}>
-            Excluir fotos das variações
-          </Button>
+          {taggedIndexes.some((i) => canRemove(fotos[i])) && (
+            <Button variant="subtle" color="red" size="xs" onClick={deleteAllVariantFotos}>
+              Excluir fotos das variações
+            </Button>
+          )}
         </Group>
       )}
 
@@ -551,16 +581,19 @@ export function PhotoManager({
                     <Text size="sm" fw={600}>
                       {section.grupoNome}: {section.varianteNome}
                     </Text>
-                    {!disabled && section.fotoIndexes.length > 0 && (
-                      <Button
-                        variant="subtle"
-                        color="red"
-                        size="compact-xs"
-                        onClick={() => toggleDeleteSection(section.fotoIndexes)}
-                      >
-                        {sectionDeleteLabel(section.fotoIndexes)}
-                      </Button>
-                    )}
+                    {!disabled &&
+                      section.fotoIndexes.some(
+                        (i) => fotos[i]?.[DELETE_MARK] || canRemove(fotos[i]),
+                      ) && (
+                        <Button
+                          variant="subtle"
+                          color="red"
+                          size="compact-xs"
+                          onClick={() => toggleDeleteSection(section.fotoIndexes)}
+                        >
+                          {sectionDeleteLabel(section.fotoIndexes)}
+                        </Button>
+                      )}
                   </Group>
                 }
                 labelPosition="left"
@@ -575,7 +608,7 @@ export function PhotoManager({
                 <Dropzone
                   onDrop={(files) => handleDrop(files, section)}
                   onReject={notifyRejected}
-                  accept={PHOTO_MIME}
+                  accept={PHOTO_ACCEPT}
                   maxSize={MAX_PHOTO_BYTES}
                   loading={uploading}
                   multiple
@@ -757,6 +790,7 @@ function SortableFoto({
   onToggleDelete,
   onOpen,
 }: SortableFotoProps) {
+  const { canRemove } = useEditorDeletion();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortableId,
     disabled,
@@ -882,7 +916,7 @@ function SortableFoto({
             >
               <IconArrowBackUp size={14} />
             </ActionIcon>
-          ) : (
+          ) : canRemove(foto) ? (
             <ActionIcon
               variant="subtle"
               color="red"
@@ -892,7 +926,7 @@ function SortableFoto({
             >
               <IconTrash size={14} />
             </ActionIcon>
-          )}
+          ) : null}
         </Group>
       )}
     </Paper>

@@ -402,6 +402,33 @@ export function moderacaoRemoveuAnuncio(
   return status === 'under_review' && (subStatus ?? []).includes('forbidden');
 }
 
+/** The `under_review` substatuses ML expects the SELLER to answer. */
+const SUB_STATUS_AGUARDA_VENDEDOR: ReadonlySet<string> = new Set([
+  'waiting_for_patch',
+  'pending_documentation',
+]);
+
+/**
+ * Has Mercado Livre paused this listing until the SELLER does something?
+ *
+ * The gate of the `anuncioComViolacao` aviso, so it is narrow on purpose: an
+ * aviso asks a person to act, and there is no dismiss button. Of the substatuses
+ * tabled above, `waiting_for_patch` (edit the listing) and
+ * `pending_documentation` (send documents) are the two with an answer only the
+ * seller can give. `held`, `suspended*` and `picture_downloading_pending` wait on
+ * ML; `forbidden` has no way back ({@link moderacaoRemoveuAnuncio}) and wins when
+ * both appear; a penalised `active` or `paused` listing is not down for review.
+ *
+ * Reads ML's RAW pair, pure and total, like its two siblings.
+ */
+export function moderacaoAguardaCorrecao(
+  status: string | null | undefined,
+  subStatus: readonly string[] | null | undefined,
+): boolean {
+  if (status !== 'under_review' || moderacaoRemoveuAnuncio(status, subStatus)) return false;
+  return (subStatus ?? []).some((s) => SUB_STATUS_AGUARDA_VENDEDOR.has(s));
+}
+
 /**
  * Outcome of the last per-SKU fiscal registration with ML's Faturador
  * (`items/fiscal_information`, #745): `enviado` (registered and linked),

@@ -40,6 +40,48 @@ describe('SearchBar', () => {
     vi.useRealTimers();
   });
 
+  it('commits a trimmed multi-word term while keeping the draft until blur', async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const { rerender } = wrap(<SearchBar value="" onChange={onChange} />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '  blue ' } });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchValue()).toBe('  blue ');
+    fireEvent.change(input, { target: { value: '  blue  shirt  ' } });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onChange.mock.calls).toEqual([['blue'], ['blue  shirt']]);
+
+    rerender(
+      <MantineTestProvider>
+        <SearchBar value="blue  shirt" onChange={onChange} />
+      </MantineTestProvider>,
+    );
+    expect(searchValue()).toBe('  blue  shirt  ');
+    fireEvent.blur(input);
+    expect(searchValue()).toBe('blue  shirt');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('ignores padding-only edits and clears a committed search for whitespace-only input', async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    wrap(<SearchBar value="SKU42" onChange={onChange} />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: ' SKU42 ' } });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.blur(input);
+    expect(searchValue()).toBe('');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onChange.mock.calls).toEqual([['']]);
+    vi.useRealTimers();
+  });
+
   it('shows a value that arrives after mount, without echoing it back', async () => {
     // The sticky restore: `useTableUrlState` applies the remembered term in an
     // effect, so it reaches this component on a later render than the mount.

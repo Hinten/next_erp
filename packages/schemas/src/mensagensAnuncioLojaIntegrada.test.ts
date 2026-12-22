@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ACAO_ANUNCIO_LI } from './anuncioLojaIntegrada';
+import { ACAO_ANUNCIO_LI, type AcaoAnuncioLi } from './anuncioLojaIntegrada';
 import { CAMPO_PRODUTO_LI } from './comparacaoProdutoLojaIntegrada';
 import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
   ROTULO_CAMPO_PRODUTO_LI,
+  avisoAnuncioDeStatusLi,
   codigoAnuncioLiSchema,
   codigoNotaAnuncioLiSchema,
   codigoRecusaAnuncioLiSchema,
   mensagemAnuncioLi,
+  mensagemDoFimAnuncioLi,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
   type CodigoAnuncioLi,
@@ -88,6 +90,26 @@ const RECUSAS = [
     R.medidaFaltando,
     { rotulo: 'SKU-A', campos: ['peso', 'altura', 'largura', 'profundidade'] },
     'SKU-A: preencha o peso bruto, a altura, a largura e a profundidade na aba Dimensões e peso.',
+  ),
+  recusa(
+    R.kitSemCaixa,
+    { rotulo: 'COMP-A' },
+    'COMP-A: preencha a altura, a largura e a profundidade na aba Dimensões e peso. É componente de um kit, e a caixa do kit é calculada pelos componentes: nenhum deles tem as três medidas.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'KIT-B', motivo: 'ciclo', cadeia: ['KIT-A', 'KIT-B', 'KIT-A'] },
+    'KIT-B está num ciclo de kits (KIT-A › KIT-B › KIT-A): um kit não pode conter a si mesmo, e o peso e a caixa não podem ser calculados. Tire o componente que fecha o ciclo, na aba Kit.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'K5', motivo: 'profundidade', cadeia: ['K1', 'K2', 'K3', 'K4', 'K5'] },
+    'K5 está numa cadeia de kits dentro de kits com mais de 4 níveis (K1 › K2 › K3 › K4 › K5), e o peso e a caixa não podem ser calculados. Use componentes que não sejam kits, na aba Kit.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'COMP-A', motivo: 'naoCarregado', cadeia: [] },
+    'COMP-A não pôde ser lido para calcular o peso e a caixa do kit. Envie de novo; se continuar, confira os componentes do kit na aba Kit.',
   ),
   recusa(
     R.semOpcoes,
@@ -411,6 +433,11 @@ const CODIGOS = [
     { n: 2 },
     'O envio terminou, mas 2 itens não foram atualizados. Veja a lista.',
   ),
+  codigo(
+    C.semCopiaSegura,
+    { rotulo: 'SKU-A', acao: ACAO_ANUNCIO_LI.pausar },
+    'Não foi possível pausar SKU-A sem arriscar apagar dados da loja, e nada foi enviado. Confira o produto no painel da loja.',
+  ),
 ];
 
 const N = CODIGO_NOTA_ANUNCIO_LI;
@@ -480,6 +507,26 @@ const NOTAS = [
     N.trocadoNaLoja,
     { campo: CAMPO_PRODUTO_LI.marca, antes: null, depois: 'Marca Y' },
     'Trocado na loja: Marca, de vazio para Marca Y.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.destaque, antes: 'false', depois: 'true' },
+    'Trocado na loja: Destaque, de não para sim.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.usado, antes: 'true', depois: 'false' },
+    'Trocado na loja: Produto usado, de sim para não.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.usado, antes: null, depois: 'true' },
+    'Trocado na loja: Produto usado, de vazio para sim.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.categorias, antes: 'true', depois: '12,34' },
+    'Trocado na loja: Categoria, de true para 12,34.',
   ),
   nota(
     N.vazioNoErp,
@@ -633,5 +680,84 @@ describe('long lists and field names', () => {
       url: 'Endereço na loja',
       imagens: 'Fotos',
     });
+  });
+});
+
+describe('how a job’s end is told', () => {
+  const NA_VENDA = 'ainda pode estar à venda';
+  const params = (
+    acao: AcaoAnuncioLi,
+  ): { readonly [K in CodigoAnuncioLi]: ParamsAnuncioLi[K] } => ({
+    'categoria-inexistente': { nome: 'Categoria A', conta: 'Loja 1' },
+    'marca-inexistente': { nome: 'Marca A', conta: 'Loja 1' },
+    'sku-ja-existe': { sku: 'SKU-A', id: 501 },
+    'sku-na-lixeira': { sku: 'SKU-A', id: 501 },
+    'opcao-ja-existe': { rotulo: 'SKU-A', id: 501, sku: null },
+    'busca-inconclusiva': { sku: 'SKU-A' },
+    'criacao-incerta': { sku: 'SKU-A' },
+    'sku-diferente': { id: 501, naLoja: null, noErp: 'SKU-A' },
+    'produto-nao-encontrado': { rotulo: 'SKU-A', id: 501, pai: true },
+    'produto-removido': { rotulo: 'SKU-A', id: 501 },
+    'produto-bloqueado': { rotulo: 'SKU-A', id: 501 },
+    'familia-diferente': { rotulo: 'SKU-A', pai: false },
+    'grades-diferentes': {},
+    'preco-nao-chegou': { rotulo: 'SKU-A', motivo: 'a loja recusou' },
+    'estoque-nao-chegou': { rotulo: 'SKU-A', motivo: 'a loja recusou' },
+    'filho-sem-preco': { rotulo: 'SKU-A' },
+    'filho-sem-estoque-gerenciado': { rotulo: 'SKU-A' },
+    'sem-fotos': {},
+    'recusado-pela-loja': { rotulo: 'SKU-A', status: 400 },
+    'dado-perdido': { rotulo: 'SKU-A', campo: CAMPO_PRODUTO_LI.nome },
+    'loja-nao-respondeu': { acao },
+    'falha-interna': { acao },
+    valvula: { acao },
+    fila: {},
+    credencial: { conta: 'Loja 1' },
+    conferencia: { acao },
+    'com-problemas': { n: 2 },
+    'sem-copia-segura': { rotulo: 'SKU-A', acao },
+  });
+  const fim = (acao: AcaoAnuncioLi, c: CodigoAnuncioLi) =>
+    mensagemDoFimAnuncioLi(acao, c, params(acao)[c]);
+
+  it.each(codigoAnuncioLiSchema.options)(
+    'a Pausar that ends `%s` says once that the product may still be on sale',
+    (c) => {
+      expect(fim(ACAO_ANUNCIO_LI.pausar, c).split(NA_VENDA)).toHaveLength(2);
+    },
+  );
+
+  it.each([ACAO_ANUNCIO_LI.enviar, ACAO_ANUNCIO_LI.reativar])(
+    'NEAR-MISS: %s is told each code’s own sentence, nothing added',
+    (acao) => {
+      for (const c of codigoAnuncioLiSchema.options) {
+        expect(fim(acao, c)).toBe(mensagemAnuncioLi(c, params(acao)[c]));
+      }
+    },
+  );
+
+  it('a Pausar refused for its credential, written out', () => {
+    expect(fim(ACAO_ANUNCIO_LI.pausar, C.credencial)).toBe(
+      'A conta Loja 1 está sem credencial válida. Abra a conta em Canais de venda › Loja Integrada e confira a credencial. O produto ainda pode estar à venda.',
+    );
+  });
+});
+
+describe('whose open listing row a Pausar or a Reativar may touch', () => {
+  it.each([
+    [
+      'a Pausar’s, the store did not answer',
+      { acao: 'pausar', codigo: 'loja-nao-respondeu' },
+      true,
+    ],
+    ['a Reativar’s, the credential', { acao: 'reativar', codigo: 'credencial' }, true],
+    ['NEAR-MISS: a Pausar’s lost value', { acao: 'pausar', codigo: 'dado-perdido' }, false],
+    ['NEAR-MISS: an Enviar’s', { acao: 'enviar', codigo: 'loja-nao-respondeu' }, false],
+    ['NEAR-MISS: a Pausar’s with no code', { acao: 'pausar' }, false],
+    ['NEAR-MISS: a Pausar’s whose code is not text', { acao: 'pausar', codigo: 1 }, false],
+    ['NEAR-MISS: no params', undefined, false],
+    ['NEAR-MISS: params that are not an object', null, false],
+  ])('%s ⇒ %s', (_caso, params, esperado) => {
+    expect(avisoAnuncioDeStatusLi(params)).toBe(esperado);
   });
 });

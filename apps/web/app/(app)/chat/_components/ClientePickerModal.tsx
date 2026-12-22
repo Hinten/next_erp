@@ -13,13 +13,13 @@ import {
   UnstyledButton,
 } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
-import { getDocs, limit, query, where } from 'firebase/firestore';
 import { execute } from 'firebase/firestore/pipelines';
 import { buildPipeline, PIPELINE_ID_FIELD } from '@delfrance/data/pipeline-queries';
 import { formatCPF, normalizeDocumento } from '@delfrance/core/documents';
 import { formatTelefone } from '@delfrance/core/phone';
 import { filtrosBuscaCliente } from '@/lib/clientes/busca';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 
 const LIMITE_CLIENTES = 15;
@@ -67,15 +67,16 @@ async function searchClientes(
 ): Promise<ClienteHit[]> {
   const db = getFirebaseFirestore();
   if (busca.cpf !== undefined) {
-    const snap = await getDocs(
-      query(
-        // A raw snapshot preserves the legacy masked spelling accepted by this lookup.
-        clienteCollection.ref(db, {}).withConverter(null),
-        where('cpf_cnpj', 'in', [busca.cpf, formatCPF(busca.cpf)]),
-        limit(LIMITE_CLIENTES),
-      ),
-    );
-    return snap.docs.map((d) => clienteHit(d.id, d.get('nome'), d.get('telefone')));
+    // A one-shot pipeline, never a `getDocs`: on Firestore Enterprise a Listen
+    // `in` walks the whole `clientes` collection whatever index exists
+    // (`lib/data/lookupByValue.ts`). Its rows are raw, which keeps the legacy
+    // masked spelling this lookup also accepts.
+    const rows = await lookupByValue(db, {
+      source: { collection: clienteCollection },
+      where: { field: 'cpf_cnpj', op: 'in', value: [busca.cpf, formatCPF(busca.cpf)] },
+      limit: LIMITE_CLIENTES,
+    });
+    return rows.map((r) => clienteHit(r.id, r.data.nome, r.data.telefone));
   }
   const snap = await execute(
     buildPipeline(db, {
@@ -171,6 +172,7 @@ export function ClientePickerModal({
           }
           value={term}
           onChange={(e) => setTerm(e.currentTarget.value)}
+          onBlur={() => setTerm(trimmed)}
         />
 
         {enabled && isError && <Alert color="red">Não foi possível buscar clientes.</Alert>}

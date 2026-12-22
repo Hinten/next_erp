@@ -13,6 +13,7 @@ import {
   parseOwnedOriginalPath,
 } from '@delfrance/schemas';
 
+import { decodeOrUndecodable } from './undecodable';
 import { renderAllVariants } from './variants';
 
 type Bucket = ReturnType<Storage['bucket']>;
@@ -69,7 +70,7 @@ export async function processProductOriginal(
   }
 
   const [input] = await bucket.file(name).download();
-  const variants = await renderAllVariants(input);
+  const variants = await decodeOrUndecodable(name, () => renderAllVariants(input));
 
   let written = 0;
   for (const v of variants) {

@@ -7,12 +7,13 @@
  * "Cancelar NF-e" action redirects here. Replaces the old inline dialog
  * (matching the old Flutter dedicated screen).
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
   Anchor,
   Badge,
+  Button,
   Card,
   Group,
   type MantineColor,
@@ -21,6 +22,7 @@ import {
   Text,
   Title,
 } from '@mantine/core';
+import { IconLinkOff } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
 import { useDocSnapshot, useSnapshot } from '@delfrance/data/hooks';
 import {
@@ -28,6 +30,7 @@ import {
   ESTADO_NFE,
   type EstadoNFe,
   type Integracao,
+  motivoNaoDesvincularNfe,
   nfeImprimivel,
   type Pedido,
 } from '@delfrance/schemas';
@@ -48,6 +51,7 @@ import {
 import { NfeHistory } from './_components/NfeHistory';
 import { CancelarNFeForm } from './_components/CancelarNFeForm';
 import { useCancelarPedidoPrompt } from './_components/useCancelarPedidoPrompt';
+import { useDesvincularNfe } from '../../_components/useDesvincularNfe';
 
 function estadoColor(estado: EstadoNFe): MantineColor {
   switch (estado) {
@@ -98,11 +102,28 @@ function PedidoNfeContent() {
   // Owned here, not by CancelarNFeForm: a homologated cancelamento flips the
   // NF-e to `cancelada` through the snapshot above, which unmounts the form. A
   // dialog living inside it would vanish before the operator could answer.
-  const { promptCancelarPedido, element: cancelarPedidoDialog } = useCancelarPedidoPrompt();
+  // ONE instance for the per-note button AND the post-cancel prompt's
+  // "Desvincular" answer, so its confirm dialog renders once.
+  const desvinculo = useDesvincularNfe();
+  const { promptCancelarPedido, element: cancelarPedidoDialog } =
+    useCancelarPedidoPrompt(desvinculo);
+  const [desvinculando, setDesvinculando] = useState<string | null>(null);
+  // The copy pedido that already holds a moved note: nothing further to move.
+  const ehCopiaDesvinculo = (pedidoDoc?.data as Pedido | undefined)?.nfeDesvinculadaDe != null;
+
+  async function desvincularNota(nfeId: string) {
+    setDesvinculando(nfeId);
+    try {
+      await desvinculo.desvincular(pedidoId, { nfeId });
+    } finally {
+      setDesvinculando(null);
+    }
+  }
 
   return (
     <Stack p="md" gap="lg">
       {cancelarPedidoDialog}
+      {desvinculo.element}
       <Group justify="space-between" align="center">
         <Title order={2}>Notas Fiscais do pedido</Title>
         <Anchor component={Link} href={`/pedidos/${pedidoId}/editar`}>
@@ -176,9 +197,34 @@ function PedidoNfeContent() {
                   pedidoId={pedidoId}
                   nfeId={row.id}
                   numero={nfe.numeracao}
-                  onCancelamentoConcluido={() => promptCancelarPedido(pedidoId)}
+                  // The copy is already `cancelado` and cannot be unlinked again:
+                  // nothing left to ask once its note is cancelled.
+                  onCancelamentoConcluido={
+                    ehCopiaDesvinculo ? undefined : () => promptCancelarPedido(pedidoId, row.id)
+                  }
                 />
               )}
+
+              {desvinculo.permitido &&
+                !ehCopiaDesvinculo &&
+                motivoNaoDesvincularNfe(nfe) === null && (
+                  <Group gap="xs">
+                    <Button
+                      variant="light"
+                      color="orange"
+                      size="xs"
+                      leftSection={<IconLinkOff size={14} />}
+                      loading={desvinculando === row.id}
+                      disabled={desvinculando !== null && desvinculando !== row.id}
+                      onClick={() => void desvincularNota(row.id)}
+                    >
+                      Desvincular NF-e
+                    </Button>
+                    <Text size="xs" c="dimmed">
+                      Move esta NF-e para um pedido cópia, para emitir uma nova neste pedido.
+                    </Text>
+                  </Group>
+                )}
             </Stack>
           </Card>
         );

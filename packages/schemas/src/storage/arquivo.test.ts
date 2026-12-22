@@ -68,6 +68,11 @@ describe('arquivoSchema', () => {
       arquivoSchema.parse({ filetype: 'image', filename: 'a.png', resizeState: 'done' })
         .resizeState,
     ).toBe('done');
+    // An original sharp cannot decode leaves the sweep's queue as 'failed'.
+    expect(
+      arquivoSchema.parse({ filetype: 'image', filename: 'a.heic', resizeState: 'failed' })
+        .resizeState,
+    ).toBe('failed');
     expect(
       arquivoSchema.safeParse({ filetype: 'image', filename: 'a.png', resizeState: 'nope' })
         .success,

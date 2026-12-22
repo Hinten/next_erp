@@ -44,9 +44,11 @@ function scrollIntoView(el: HTMLElement | undefined) {
 export function MensagemThread({
   conversaId,
   conversa,
+  abrirModelos,
 }: {
   conversaId: string;
   conversa: Conversa;
+  abrirModelos?: (() => void) | undefined;
 }) {
   const { user } = useAuth();
 
@@ -80,7 +82,7 @@ export function MensagemThread({
 
   const [searchMode, setSearchMode] = useState(false);
   const [term, setTerm] = useState('');
-  const search = useThreadSearch(searchMode ? term : '', messages);
+  const search = useThreadSearch(searchMode ? term.trim() : '', messages);
 
   // Clear the deep-link target from the URL → the hook restores the live window.
   const voltarAoPresente = useCallback(() => {
@@ -384,6 +386,7 @@ export function MensagemThread({
         />
       ) : (
         <ChatComposer
+          abrirModelos={abrirModelos}
           conversaId={conversaId}
           conversa={conversa}
           addOptimistic={addOptimistic}

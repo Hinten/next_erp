@@ -84,6 +84,7 @@ export function rejeicaoPrecisaContexto(cStat: string | null | undefined): boole
 /** What the cliente cadastro says TODAY — each field `null` when unknown or not a string. */
 export interface CadastroClienteRejeicao {
   readonly nome: string | null;
+  /** The EFFECTIVE kind (`tipoClienteEfetivo`): the stored `tipo`, else deduced from `cpf_cnpj`. */
   readonly tipo: TipoCliente | null;
   readonly ie: string | null;
 }
@@ -118,7 +119,9 @@ export interface OrientacaoRejeicao {
  * Would the cadastro AS IT STANDS still produce `indIEDest='2'`? The web mirror
  * of the generator's ladder — `classifyIe` + `buildDest` in
  * `packages/integrations/nfe/src/generator/parties.ts`: '2' is reachable ONLY
- * for a pessoa jurídica whose `ie` normalises to `IE_SENTINELA.isento`. A
+ * for a pessoa jurídica — the EFFECTIVE kind, which `cadastroClienteRejeicao`
+ * derives through the same `tipoClienteEfetivo` the generator reads — whose
+ * `ie` normalises to `IE_SENTINELA.isento`. A
  * PF/estrangeiro, a `NAO CONTRIBUINTE` or a blank `ie` all yield '9', and
  * anything else yields '1'. (The ladder's first rung — exterior → '9' — is
  * idDest=3, which never gets this far: see `ID_DEST_COM_ORIENTACAO_805`.)
@@ -256,6 +259,21 @@ export function notificationForNFeResult(result: NFeEmitResult): NotificationSha
         color: 'yellow',
       };
     }
+    // The slot still holds a closed note, so this pedido cannot get a new one
+    // until "Desvincular NF-e" moves it onto a copy pedido.
+    if (
+      result.estado === ESTADO_NFE.cancelada ||
+      result.estado === ESTADO_NFE.numeracaoInutilizada
+    ) {
+      return {
+        title: `NF-e ${ESTADO_NFE_LABELS[result.estado].toLowerCase()}`,
+        message:
+          `A NF-e deste pedido está ${ESTADO_NFE_LABELS[result.estado].toLowerCase()}. ` +
+          'Para emitir outra, use "Desvincular NF-e" na lista de pedidos: a nota antiga ' +
+          `passa para um pedido cópia e este pedido fica livre para uma nova NF-e.${sufixoSefaz}`,
+        color: 'yellow',
+      };
+    }
     return {
       title: 'Situação da NF-e',
       message: `Estado registrado no pedido — ${ESTADO_NFE_LABELS[result.estado]}${sufixoSefaz}`,
@@ -317,6 +335,10 @@ export function notificationForNFeResult(result: NFeEmitResult): NotificationSha
     message: `Estado: ${result.estado} (cStat=${result.cStat} ${result.xMotivo}).`,
     color: 'gray',
   };
+}
+
+export function tituloErroEmissao(code: unknown): string | null {
+  return code === 'OPERACAO_FISCAL_AUSENTE' ? 'Operação fiscal não informada' : null;
 }
 
 /**
@@ -426,8 +448,10 @@ export function notificationForNFeError(
     };
   }
   if (err instanceof NFeBadRequestError) {
+    const code =
+      err.body && typeof err.body === 'object' && 'code' in err.body ? err.body.code : null;
     return {
-      title: 'Requisição inválida',
+      title: tituloErroEmissao(code) ?? 'Requisição inválida',
       message: err.message,
       color: 'red',
     };

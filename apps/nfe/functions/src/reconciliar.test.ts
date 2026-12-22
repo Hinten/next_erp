@@ -4,9 +4,13 @@
  * (bad payload, cert-unavailable) RETURN; transient failures (runtime not
  * ready, transport) THROW. 656 must never re-run (SEFAZ-ban risk).
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { NFeCertError } from '@delfrance/integrations-nfe';
+import {
+  NFeCertError,
+  SEFAZ_SOAP_TIMEOUT_MS,
+  timeoutDaChamadaSefaz,
+} from '@delfrance/integrations-nfe';
 
 // vi.hoisted so the mock fns exist before the hoisted vi.mock factories run.
 const { getNFeRuntime, runReconcile, runReconcileCce } = vi.hoisted(() => ({
@@ -100,6 +104,62 @@ describe('handleReconciliarTask disposition', () => {
   it('throws (queue retries) on a transport error during the CC-e re-check', async () => {
     runReconcileCce.mockRejectedValue(new Error('ETIMEDOUT'));
     await expect(handleReconciliarTask(CCE_PAYLOAD)).rejects.toThrow(/ETIMEDOUT/);
+  });
+});
+
+// One SEFAZ deadline per task, started at its entry — the same 240 s an apps/nfe
+// route gets — so a hung consult ends inside the function's 300 s as a recorded
+// transport error, never as a platform 504 (timeoutSefaz.ts). Read through the
+// transport's own `timeoutDaChamadaSefaz`, with the clock moved inside the run.
+describe('handleReconciliarTask SEFAZ deadline', () => {
+  const T0 = Date.UTC(2026, 11, 18, 15, 32, 0);
+  const SEM_PRAZO = 10_000_000; // a budget above any deadline: shows the cap
+  const ORCAMENTOS: Array<number | null> = [];
+
+  function lerOrcamentosDaRodada(): void {
+    ORCAMENTOS.push(timeoutDaChamadaSefaz(SEM_PRAZO));
+    vi.setSystemTime(T0 + 239_000);
+    ORCAMENTOS.push(timeoutDaChamadaSefaz(SEM_PRAZO));
+    vi.setSystemTime(T0 + 240_000);
+    ORCAMENTOS.push(timeoutDaChamadaSefaz(SEM_PRAZO));
+  }
+
+  beforeEach(() => {
+    ORCAMENTOS.length = 0;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('outside a task a call keeps its own budget (the control)', () => {
+    expect(timeoutDaChamadaSefaz(SEM_PRAZO)).toBe(SEM_PRAZO);
+  });
+
+  it('a consulta-lote round gets 240 s from entry, then nothing is sent', async () => {
+    runReconcile.mockImplementation(async () => {
+      lerOrcamentosDaRodada();
+      return {
+        scanned: 1,
+        stillPending: 0,
+        recovered: 1,
+        errored: 0,
+        cStat: '104',
+        reEnqueued: false,
+      };
+    });
+    await handleReconciliarTask(PAYLOAD);
+    expect(ORCAMENTOS).toEqual([SEFAZ_SOAP_TIMEOUT_MS, 1_000, null]);
+  });
+
+  it('a cce-vinculo re-check gets the same deadline', async () => {
+    runReconcileCce.mockImplementation(async () => {
+      lerOrcamentosDaRodada();
+      return { cStat: '135', disposition: 'concluido', reEnqueued: false };
+    });
+    await handleReconciliarTask(CCE_PAYLOAD);
+    expect(ORCAMENTOS).toEqual([SEFAZ_SOAP_TIMEOUT_MS, 1_000, null]);
   });
 });
 

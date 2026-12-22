@@ -67,7 +67,7 @@ export interface LogisticaRascunhoShopeeProps {
   linkDocId: string;
   /** The conta (`integracao` id) the channels are read for; `null` = the draft's tab names no conta document that can answer — then NO read and no control, the stored channels as plain lines. */
   contaId: string | null;
-  /** The produto whose STORED weight and measures the route checks each channel against. */
+  /** The produto whose STORED weight and measures the route checks each channel against — for a kit with components, the ones COMPUTED from them (#2358), never the kit's own stored copy. */
   produtoId: string;
   /** The STORED produto's `ultimaModificacao` (`null` while unknown) — in the read's key, so a produto save reads the channels again (D16-10). */
   revisaoDoProduto: number | null;
@@ -142,14 +142,23 @@ export const FRASE_CANAL_DESLIGADO_NO_ANUNCIO_SHOPEE =
 /** A published listing's zero-ON sentence (there is no «Automática» to go back to). */
 export const FRASE_NENHUM_CANAL_LIGADO_ANUNCIO_SHOPEE = 'Ligue ao menos um canal.';
 
-/** The basis of every fit verdict: the route reads the STORED produto. */
+/**
+ * The basis of every fit verdict: the route reads the STORED produto — and,
+ * for a kit with components, computes its weight and box from them (#2358),
+ * so the sentence names both rather than promising the kit's own fields.
+ */
 export const FRASE_BASE_DA_CONFERENCIA_CANAIS_SHOPEE =
-  'Conferido com o peso e as medidas salvos do produto.';
+  'Conferido com o peso e as medidas salvos do produto (num kit, os calculados pelos componentes).';
 
-/** `medidasCompletas: false` — the stored produto lacks its weight or a dimension. */
+/**
+ * `medidasCompletas: false` — the stored produto lacks its weight or a
+ * dimension; a kit (#2358) — whose weight always computes, with the 0,3 kg
+ * fallback — lacks a box because no component has all three measures, which
+ * are fixed on the components, never on the kit.
+ */
 export const FRASE_MEDIDAS_INCOMPLETAS_CANAIS_SHOPEE =
   'Cadastre o peso e as três medidas do produto e salve-o para o ERP conferir em quais canais o ' +
-  'pacote cabe.';
+  'pacote cabe. Num kit, eles vêm dos componentes: cadastre as medidas dos componentes (aba Kit).';
 
 /** The read is on its way. */
 export const FRASE_LENDO_CANAIS_SHOPEE = 'Lendo os canais de envio da loja na Shopee…';

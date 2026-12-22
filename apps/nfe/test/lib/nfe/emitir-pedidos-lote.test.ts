@@ -85,6 +85,7 @@ import {
   type ConsultaTaskInput,
   type TaskScheduler,
 } from '../../../lib/nfe/tasks';
+import { SLOTS_ENCERRADOS, slotEncerradoDoc } from '../../helpers/slots-encerrados';
 import { assertSignedXmlNeverLost } from '../../helpers/xml-invariant';
 
 /** Fake Cloud Tasks scheduler that records what the orchestrator would enqueue. */
@@ -1326,6 +1327,39 @@ describe('emitirPedidosLote — bulk numeração (PR-δ win #5)', () => {
     expect(goods.map((r) => nnfOf(r)).sort()).toEqual(['000000001', '000000002']);
   });
 
+  it('rejects a destinatário with no tipo and no document before allocation — no nNF consumed, no placeholder', async () => {
+    // Left to generation (4b) this NFePartiesError would have consumed a
+    // número and left a chave-less placeholder; the identity pre-flight fails
+    // the member before it is counted. Synthetic cliente.
+    const events: string[] = [];
+    const { fs, docs } = fakeFirestore({
+      events,
+      pedidos: [
+        { pedidoId: 'PED-GOOD', filialId: 'F-1' },
+        { pedidoId: 'PED-SEMDOC', filialId: 'F-1' },
+      ],
+      extraDocs: {
+        'clientes/C-SEMDOC': { ...clienteDoc(), tipo: null, cpf_cnpj: null, ie: null },
+      },
+    });
+    docs['pedidos/PED-SEMDOC']!.clientePedidoOuterRef = 'clientes/C-SEMDOC';
+    autorizarLoteAsync('RECIBO-1');
+    consultarLoteResolvesGenerated();
+
+    const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-GOOD', 'PED-SEMDOC']);
+
+    const bad = out.results.find((r) => r.pedidoId === 'PED-SEMDOC')!;
+    expect('errorCode' in bad ? bad.errorCode : null).toBe('NFeOrchestratorError');
+    expect('errorMessage' in bad ? bad.errorMessage : '').toMatch(
+      /^pedido 'PED-SEMDOC': destinatário \(cliente 'C-SEMDOC'\) — .*missing cpf_cnpj/,
+    );
+    expect(docs['pedidos/PED-SEMDOC/nfev4/s1']).toBeUndefined();
+    expect(events.some((e) => e.startsWith('set:pedidos/PED-SEMDOC/'))).toBe(false);
+    expect(
+      (docs['filiais/F-1/nfeconfig/default'] as { numeracao_atual: number }).numeracao_atual,
+    ).toBe(1);
+  });
+
   it('rejects a both-rates PISOutr config before allocation — no nNF consumed, no placeholder (#509)', async () => {
     // The same pre-flight as the partial CSOSN 900 case above, reached by the
     // PIS/COFINS pair choice: the counter advances by 2 (not 3, as it does for
@@ -1564,6 +1598,45 @@ describe('emitirPedidosLote — bulk numeração (PR-δ win #5)', () => {
 // #422 — a delivery address the nota cannot carry is refused by the SAME
 // pre-flight, before a número is allocated.
 describe('emitirPedidosLote — the delivery address is judged before allocation (#422)', () => {
+  it('counts only usable addresses and shares the fallback read with fiscal orders', async () => {
+    const events: string[] = [];
+    const ids = ['FISCAL', 'DELIVERY', 'INVALID', 'MISSING'];
+    const { fs, docs } = fakeFirestore({
+      events,
+      pedidos: ids.map((pedidoId) => ({ pedidoId, filialId: 'F-1' })),
+      extraDocs: {
+        'clientes/C-1/enderecos/BAD': { ...enderecoDoc(), logradouro: '  ' },
+      },
+    });
+    for (const id of ['DELIVERY', 'INVALID', 'MISSING']) {
+      const order = docs[`pedidos/${id}`]!;
+      order.enderecoFiscalOuterRef = null;
+      if (id !== 'MISSING') {
+        order.freteInicial = {
+          enderecoFreteOuterReference: `documents/clientes/C-1/enderecos/${id === 'INVALID' ? 'BAD' : 'E-1'}`,
+        };
+      }
+    }
+    autorizarLoteAsync('RECIBO-1');
+    consultarLoteAutorizaGerados();
+    const out = await emitirPedidosLote(fs as never, fakeRuntime(), ids);
+    expect(
+      out.results
+        .filter((r) => 'estado' in r)
+        .map((r) => r.pedidoId)
+        .sort(),
+    ).toEqual(['DELIVERY', 'FISCAL']);
+    for (const id of ['INVALID', 'MISSING']) {
+      expect(out.results.find((r) => r.pedidoId === id)).toMatchObject({
+        errorCode: 'NFeOrchestratorError',
+      });
+      expect(docs[`pedidos/${id}/nfev4/s1`]).toBeUndefined();
+    }
+    expect(docs['filiais/F-1/nfeconfig/default']?.numeracao_atual).toBe(2);
+    expect(vi.mocked(autorizarLote).mock.calls[0]![1].NFe).toHaveLength(2);
+    expect(events.filter((e) => e === 'get:clientes/C-1/enderecos/E-1')).toHaveLength(1);
+  });
+
   it('refuses an unresolvable or uncarriable delivery address — no nNF, no placeholder', async () => {
     const events: string[] = [];
     const ENTREGA_RJ = {
@@ -1852,6 +1925,121 @@ describe('emitirPedidosLote — partial-failure aggregation', () => {
   });
 });
 
+// A closed slot (`slotEncerrado`) is a skip in 4a, like a bloqueada one. Before,
+// a cancelada (event cStat 135/155/573) or inutilizada doc was classified as a
+// REUSE member: 4a stamped the chunk's idLote onto it and 4b regenerated it with
+// the número SEFAZ had consumed (only 4b's final-estado re-check kept that
+// anchor from overwriting the cancelled proc).
+describe('emitirPedidosLote — a closed slot never rides a lote (slotEncerrado)', () => {
+  const FECHADO = 'pedidos/PED-FECHADO/nfev4/s1';
+  const CONFIG = 'filiais/F-1/nfeconfig/default';
+  const CHAVE_FECHADA = fakeChave(7, 9);
+
+  it.each(SLOTS_ENCERRADOS)(
+    '$caso → reported as is: no idLote stamp, no regenerate, not in the lote; the fresh member still emits',
+    async (slot) => {
+      const events: string[] = [];
+      const { fs, docs, writes } = fakeFirestore({
+        events,
+        pedidos: [
+          {
+            pedidoId: 'PED-FECHADO',
+            filialId: 'F-1',
+            existingNFe: slotEncerradoDoc(slot, CHAVE_FECHADA, '1'),
+          },
+          { pedidoId: 'PED-NEW', filialId: 'F-1' },
+        ],
+        nfeConfigByFilial: { 'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: 100, idLote: 20 } },
+      });
+      const antes = { ...docs[FECHADO] };
+      // The one member left rides a sync lote: the fresh pedido, nNF 101, cNF 1.
+      autorizarLoteSync([fakeChave(101, 1)]);
+
+      const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FECHADO', 'PED-NEW']);
+
+      const fechado = out.results.find((r) => r.pedidoId === 'PED-FECHADO')!;
+      expect(fechado).toMatchObject({
+        reused: true,
+        estado: slot.estado,
+        chave: CHAVE_FECHADA,
+        cStat: slot.cStat ?? '',
+      });
+      // Never regenerated: no generate for its número 7, nothing written to it —
+      // not even the chunk's idLote — and its proc is where it was.
+      expect(vi.mocked(generateNFe).mock.calls.some((c) => c[0]?.numeracao === 7)).toBe(false);
+      expect(writes.some((w) => w.path === FECHADO)).toBe(false);
+      expect(docs[FECHADO]).toEqual(antes);
+      expect(docs[FECHADO]?.xml_nfe_proc).toBe(antes.xml_nfe_proc);
+      // Only the fresh pedido rode the lote and took a número.
+      expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
+      const enviados = vi.mocked(autorizarLote).mock.calls[0]?.[1].NFe ?? [];
+      expect(enviados).toHaveLength(1);
+      expect(enviados[0]).not.toContain(CHAVE_FECHADA);
+      expect(docs[CONFIG]).toMatchObject({ numeracao_atual: 101, idLote: 21 });
+      const novo = out.results.find((r) => r.pedidoId === 'PED-NEW')!;
+      expect('reused' in novo ? novo.reused : null).toBe(false);
+    },
+  );
+
+  it.each(SLOTS_ENCERRADOS)(
+    '$caso, alone in the batch → reported as is; no número taken, nothing generated or sent',
+    async (slot) => {
+      const events: string[] = [];
+      const { fs, docs, writes } = fakeFirestore({
+        events,
+        pedidos: [
+          {
+            pedidoId: 'PED-FECHADO',
+            filialId: 'F-1',
+            existingNFe: slotEncerradoDoc(slot, CHAVE_FECHADA, '1'),
+          },
+        ],
+        nfeConfigByFilial: { 'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: 100, idLote: 20 } },
+      });
+      const antes = { ...docs[FECHADO] };
+
+      const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FECHADO']);
+
+      expect(out.results).toHaveLength(1);
+      expect(out.results[0]).toMatchObject({ reused: true, estado: slot.estado });
+      expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+      expect(vi.mocked(autorizarLote)).not.toHaveBeenCalled();
+      expect(writes.some((w) => w.path === FECHADO)).toBe(false);
+      expect(docs[FECHADO]).toEqual(antes);
+      expect((docs[CONFIG] as { numeracao_atual: number }).numeracao_atual).toBe(100);
+    },
+  );
+
+  it('near-miss: a rejeitada slot of the same shape rides the lote, regenerated with its SAME número and cNF', async () => {
+    const events: string[] = [];
+    const rejeitada = {
+      ...slotEncerradoDoc(SLOTS_ENCERRADOS[0]!, CHAVE_FECHADA, '1'),
+      estado: ESTADO_NFE.rejeitada,
+      cStat: '215',
+      xMotivo: 'Rejeicao: Falha no Schema XML',
+      xml_nfe_proc: null,
+      xml_assinado: '<signed/>',
+    };
+    const { fs, docs } = fakeFirestore({
+      events,
+      pedidos: [{ pedidoId: 'PED-FECHADO', filialId: 'F-1', existingNFe: rejeitada }],
+      nfeConfigByFilial: { 'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: 100, idLote: 20 } },
+    });
+    autorizarLoteSync([CHAVE_FECHADA]);
+
+    const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FECHADO']);
+
+    const r = out.results[0]!;
+    expect('reused' in r ? r.reused : null).toBe(false);
+    const gen = vi.mocked(generateNFe).mock.calls.find((c) => c[0]?.numeracao === 7);
+    expect(gen?.[0].cNF).toBe(CHAVE_FECHADA.slice(35, 43));
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
+    expect(docs[FECHADO]).toMatchObject({ numeracao: 7, idLote: '21' });
+    // The número is reused, the lote is fresh.
+    expect(docs[CONFIG]).toMatchObject({ numeracao_atual: 100, idLote: 21 });
+  });
+});
+
 describe('emitirPedidosLote — a lote send SEFAZ never answers (2026-12-13)', () => {
   it('every member SENT is marked and reported NFeEnvioSemRespostaError; a member that never rode the lote keeps its own result; nothing retried or enqueued', async () => {
     const existingApproved = {
@@ -1908,6 +2096,8 @@ describe('emitirPedidosLote — a lote send SEFAZ never answers (2026-12-13)', (
       expect(typeof doc.xml_assinado).toBe('string');
       expect(envioSemResposta(doc as never)).toBe(true);
       expect(doc.error).not.toContain('corpo-bruto');
+      // Released with the mark: a re-emit right away is not held as in flight.
+      expect(doc.proximaConsultaEm).toBeNull();
     }
     // Near-miss: the member that never rode the lote is NOT smeared with the
     // lote's failure (a rejected chunk used to report every member alike).
@@ -3472,6 +3662,16 @@ describe('#1654 §3 — toEmitError reports only known failure classes', () => {
   }
 
   describe('toEmitError (direct)', () => {
+    it('preserves the missing operation code and guidance for the affected order', () => {
+      const errorMessage = 'O pedido nº 12345 está sem operação fiscal.';
+      const errorCode = 'OPERACAO_FISCAL_AUSENTE';
+      expect(toEmitError('PED-1', new NFeOrchestratorError(errorMessage, errorCode))).toEqual({
+        pedidoId: 'PED-1',
+        errorCode,
+        errorMessage,
+      });
+    });
+
     it('reports a known class by its literal code and its own message', () => {
       const e = new NFeConsumoIndevidoError({
         cStat: '656',

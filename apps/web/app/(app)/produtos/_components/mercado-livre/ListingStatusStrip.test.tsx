@@ -87,6 +87,27 @@ describe('ListingStatusStrip', () => {
     expect(onAbrirAnuncio).toHaveBeenCalledTimes(1);
   });
 
+  it("links a member's own item when one is known — no round trip, no button", () => {
+    // The fix for a família ML no longer resolves: the backend answered "o
+    // anúncio não existe mais" while every member's own link opened. A member
+    // item is a buyable page in its own right.
+    const onAbrirAnuncio = vi.fn();
+    renderStrip(FAMILIA, vi.fn(), { onAbrirAnuncio, membroItemId: 'MLB5505755561' });
+
+    const anchor = screen.getByRole('link', { name: 'ver no Mercado Livre' });
+    expect(anchor.getAttribute('href')).toBe('https://produto.mercadolivre.com.br/MLB-5505755561');
+    expect(anchor.getAttribute('target')).toBe('_blank');
+    expect(screen.queryByRole('button', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(onAbrirAnuncio).not.toHaveBeenCalled();
+  });
+
+  it('still asks the backend when no member is known', () => {
+    renderStrip(FAMILIA, vi.fn(), { onAbrirAnuncio: vi.fn(), membroItemId: null });
+
+    expect(screen.queryByRole('link', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'ver no Mercado Livre' })).toBeDefined();
+  });
+
   it('becomes an ordinary new-tab anchor once the URL is resolved', () => {
     // Which is also what stops a second click from costing another round trip.
     renderStrip(FAMILIA, vi.fn(), {
@@ -445,6 +466,74 @@ describe('ListingStatusStrip — moderações do Mercado Livre (#1087)', () => {
     });
 
     expect(screen.getByTestId('ml-moderacoes').textContent).toContain('Apple - Iphone-BDM-BDS');
+  });
+
+  describe('photo evidence', () => {
+    const FOTO = '798737-MLB109108073820_042026';
+    const FOTO_2 = '604505-MLA82848669458_022025';
+
+    it('shows the flagged photo, linked to the full image, with the id as its name', () => {
+      renderStrip({ moderacoes: [moderacaoFixture({ evidencias: [FOTO] })] });
+
+      const img = screen.getByRole('img', { name: `Foto ${FOTO}` });
+      expect(img.getAttribute('src')).toBe(`https://http2.mlstatic.com/D_${FOTO}-O.jpg`);
+      const link = screen.getByRole('link', { name: `Foto ${FOTO}` });
+      expect(link.contains(img)).toBe(true);
+      expect(link.getAttribute('href')).toBe(`https://http2.mlstatic.com/D_${FOTO}-F.jpg`);
+      // The thumbnail REPLACES the raw id.
+      expect(screen.getByTestId('ml-moderacoes').textContent).not.toContain(FOTO);
+    });
+
+    it('keeps a phrase as text beside the photo when ML flagged both sections', () => {
+      renderStrip({
+        moderacoes: [
+          moderacaoFixture({ secoes: ['title', 'pictures'], evidencias: ['Marca X', FOTO] }),
+        ],
+      });
+
+      expect(screen.getAllByRole('img')).toHaveLength(1);
+      expect(screen.getByTestId('ml-moderacoes').textContent).toContain('Detectado: Marca X');
+    });
+
+    it('builds no image for an id-shaped value of another section', () => {
+      renderStrip({ moderacoes: [moderacaoFixture({ secoes: ['title'], evidencias: [FOTO] })] });
+
+      expect(screen.queryByRole('img')).toBeNull();
+      expect(screen.getByTestId('ml-moderacoes').textContent).toContain(`Detectado: ${FOTO}`);
+    });
+
+    it.each([
+      ['a phrase', 'foto com texto'],
+      ['an id with a path after it', `${FOTO}/../x`],
+      ['an id with text before it', `x ${FOTO}`],
+      ['an id with a second line', `${FOTO}\nx`],
+      ['an id with no date', '798737-MLB109108073820'],
+      ['an id with a short date', '798737-MLB109108073820_0420'],
+      ['an item id', 'MLB6159883528'],
+    ])('builds no image for %s', (_caso, evidencia) => {
+      renderStrip({ moderacoes: [moderacaoFixture({ evidencias: [evidencia] })] });
+
+      expect(screen.queryByRole('img')).toBeNull();
+      expect(screen.getByTestId('ml-moderacoes').textContent).toContain(`Detectado: ${evidencia}`);
+    });
+
+    it('falls back to the id when one image fails, and leaves the other alone', () => {
+      renderStrip({ moderacoes: [moderacaoFixture({ evidencias: [FOTO, FOTO_2] })] });
+
+      fireEvent.error(screen.getByRole('img', { name: `Foto ${FOTO}` }));
+
+      expect(screen.queryByRole('img', { name: `Foto ${FOTO}` })).toBeNull();
+      expect(screen.getByText(FOTO)).toBeDefined();
+      expect(screen.getByRole('img', { name: `Foto ${FOTO_2}` })).toBeDefined();
+    });
+
+    it('applies the same cap to photos', () => {
+      const ids = [1, 2, 3, 4, 5].map((n) => `79873${String(n)}-MLB109108073820_042026`);
+      renderStrip({ moderacoes: [moderacaoFixture({ evidencias: ids })] });
+
+      expect(screen.getAllByRole('img')).toHaveLength(3);
+      expect(screen.getByTestId('ml-moderacoes').textContent).toContain('(+2)');
+    });
   });
 
   it('caps a long evidence list instead of flooding the strip', () => {

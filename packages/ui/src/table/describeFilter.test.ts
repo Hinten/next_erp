@@ -37,6 +37,16 @@ describe('describeFilter', () => {
     expect(d('Nome', { op: 'startsWith', value: 'ana' }, NOME)).toBe('Nome começa com "ana"');
   });
 
+  it('phrases a smart prefix range as a prefix, never printing its sentinel', () => {
+    expect(
+      d(
+        'Número',
+        { op: 'between', value: 'VEN-0004', valueTo: 'VEN-0004\uf8ff', smart: true },
+        NOME,
+      ),
+    ).toBe('Número começa com "VEN-0004"');
+  });
+
   it('uses the enum OPTION label, not the stored code', () => {
     // `tipo: '0'` is what Firestore holds; "Pessoa Física" is what the operator
     // picked and the only form they would recognise.

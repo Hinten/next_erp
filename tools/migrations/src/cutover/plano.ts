@@ -54,8 +54,8 @@ import {
  * ## What moved from "after the functions deploy" to the night
  *
  * The runbook ran ml-integracoes-com-produto, the shopee/li/amazon anchor
- * censuses, kit-dimensoes, ml-lastmarketplaceupdate, check:deposito-source and
- * the two freight audits AFTER the functions deploy. For each, the only reason
+ * censuses, ml-lastmarketplaceupdate, check:deposito-source and the two
+ * freight audits AFTER the functions deploy. For each, the only reason
  * was the same: a write landing between the script and the deploy reopens the
  * gap the script closes, and nothing would re-derive it. Overnight the new
  * project has NO writer at all — operators are frozen, no function is deployed,
@@ -838,14 +838,6 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
       ...censoAncora('amazon'),
       ...(config.censoAmazon ? {} : { pularPorque: 'censoAmazon: false (W11 em aberto)' }),
     },
-    migracao({
-      id: 'kit-dimensoes',
-      titulo: 'Peso/caixa dos kits',
-      referencia: '#2358',
-      aplicarMin: 30,
-      script: 'migrate:kit-dimensoes',
-      revisar: ['sem-caixa-derivavel', 'kit-sem-componentes', 'componentes-nao-carregados'],
-    }),
     migracao({
       id: 'ml-lastmarketplaceupdate',
       titulo: 'lastMarketplaceUpdate dos pedidos ML',

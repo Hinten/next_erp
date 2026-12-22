@@ -13,18 +13,14 @@ import {
 } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { useQuery } from '@tanstack/react-query';
-import { FirebaseError } from 'firebase/app';
-import { type DocumentReference, type Firestore, getDocs } from 'firebase/firestore';
-import { buildQuery, limit, orderByField, whereOp } from '@delfrance/data';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
+import type { DocumentReference, Firestore } from 'firebase/firestore';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import type { Produto } from '@delfrance/schemas';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 
 const PAGE_SIZE = 20;
-// U+F8FF: a very high private-use code point. Appended to the search term it
-// bounds a nome prefix range (nome >= term && nome <= term + sentinel).
-const PREFIX_SENTINEL = '';
 
 export interface ProdutoPickerResult {
   ref: DocumentReference<Produto>;
@@ -43,12 +39,6 @@ export interface ProdutoPickerProps {
   placeholder?: string;
 }
 
-function isSku(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  return /^[A-Z0-9_-]+$/.test(trimmed);
-}
-
 export function ProdutoPicker({
   db,
   value,
@@ -64,7 +54,8 @@ export function ProdutoPicker({
   });
 
   const [search, setSearch] = useState('');
-  const [debouncedSearch] = useDebouncedValue(search, 250);
+  const trimmedSearch = search.trim();
+  const [term] = useDebouncedValue(trimmedSearch, 250);
 
   const currentRef = useMemo(() => {
     const r = dereferenceOuterRef(db, value);
@@ -73,46 +64,14 @@ export function ProdutoPicker({
   const { data: currentDoc, loading: loadingCurrent } = useDocSnapshot(currentRef);
   const currentLabel = currentDoc?.data.nome ?? '';
 
+  const pending = term !== trimmedSearch;
   const query = useQuery({
-    queryKey: ['produtosPicker', debouncedSearch],
-    queryFn: async () => {
-      const base = produtoCollection.ref(db, {});
-      const trimmed = debouncedSearch.trim();
-      try {
-        // SKU exact match fallback when the search looks like a SKU.
-        if (trimmed && isSku(trimmed)) {
-          const skuQ = buildQuery(base, [whereOp('sku', '==', trimmed), limit(PAGE_SIZE)]);
-          const skuSnap = await getDocs(skuQ);
-          if (!skuSnap.empty) {
-            return skuSnap.docs.map((d) => ({
-              id: d.id,
-              ref: d.ref,
-              data: d.data(),
-            }));
-          }
-        }
-        const q = trimmed
-          ? buildQuery(base, [
-              orderByField('nome'),
-              whereOp('nome', '>=', trimmed),
-              whereOp('nome', '<=', `${trimmed}${PREFIX_SENTINEL}`),
-              limit(PAGE_SIZE),
-            ])
-          : buildQuery(base, [orderByField('nome'), limit(PAGE_SIZE)]);
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => ({
-          id: d.id,
-          ref: d.ref,
-          data: d.data(),
-        }));
-      } catch (err) {
-        if (err instanceof FirebaseError) {
-          throw err;
-        }
-        throw err;
-      }
+    queryKey: ['produtosPicker', term],
+    queryFn: async ({ signal }) => {
+      const { rows } = await pesquisarProdutos(db, term, { limit: PAGE_SIZE, signal });
+      return rows.map((row) => ({ ...row, ref: produtoCollection.docRef(db, {}, row.id) }));
     },
-    enabled: combobox.dropdownOpened,
+    enabled: combobox.dropdownOpened && !pending,
   });
 
   useEffect(() => {
@@ -122,7 +81,7 @@ export function ProdutoPicker({
     }
   }, [currentLabel, combobox.dropdownOpened]);
 
-  const rows = query.data ?? [];
+  const rows = pending || query.isError ? [] : (query.data ?? []);
 
   return (
     <Combobox
@@ -146,13 +105,13 @@ export function ProdutoPicker({
           label={label}
           required={required}
           disabled={disabled}
-          error={error}
+          error={error ?? (combobox.dropdownOpened && !pending ? query.error?.message : undefined)}
           rightSection={
             // Gate the fetch-loader on THIS picker being open. The query key is
             // shared across all picker instances (same search), so TanStack's
             // `isFetching` is shared too — without this, opening one picker shows
             // the Loader on every other picker on the screen.
-            loadingCurrent || (query.isFetching && combobox.dropdownOpened) ? (
+            loadingCurrent || ((pending || query.isFetching) && combobox.dropdownOpened) ? (
               <Loader size={16} />
             ) : currentRef ? (
               <CloseButton
@@ -186,8 +145,8 @@ export function ProdutoPicker({
         {/* Scroll the options so a full page of results isn't clipped. */}
         <ScrollArea.Autosize mah={280} type="scroll">
           <Combobox.Options>
-            {query.isLoading && <Combobox.Empty>Carregando…</Combobox.Empty>}
-            {!query.isLoading && rows.length === 0 && (
+            {(pending || query.isLoading) && <Combobox.Empty>Carregando…</Combobox.Empty>}
+            {!pending && !query.isError && !query.isLoading && rows.length === 0 && (
               <Combobox.Empty>Nenhum produto encontrado.</Combobox.Empty>
             )}
             {rows.map((row) => (

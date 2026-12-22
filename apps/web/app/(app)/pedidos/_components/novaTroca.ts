@@ -1,3 +1,6 @@
+import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
+import { integracaoCollection } from '@/lib/data/integracaoCollection';
+import { operacaoCollection } from '@/lib/data/operacaoCollection';
 import { idFromRefOrNull, type Pedido } from '@delfrance/schemas';
 import {
   remotelyChangedFields,
@@ -12,6 +15,11 @@ import {
 } from './tabs/devolucaoForm';
 
 export class TrocaInvalidaError extends Error {}
+
+function sharedRef(refs: unknown[], path: string) {
+  const id = idFromRefOrNull(refs[0]);
+  return id && refs.every((ref) => idFromRefOrNull(ref) === id) ? `documents/${path}/${id}` : null;
+}
 
 function clientesIncompativeis(refs: unknown[]) {
   const first = idFromRefOrNull(refs[0]);
@@ -60,6 +68,18 @@ export async function carregarTroca(
     title: `Nova troca — ${origins.map((o) => o.label).join(', ')}`,
     originals: new Map(origins.map((o) => [o.id, o.pedido])),
     defaults: {
+      listaDePrecosOuterRef: sharedRef(
+        origins.map(({ pedido }) => pedido.listaDePrecosOuterRef),
+        listaDePrecosCollection.resolvePath({}),
+      ),
+      integracaoPedidoOuterRef: sharedRef(
+        origins.map(({ pedido }) => pedido.integracaoPedidoOuterRef),
+        integracaoCollection.resolvePath({}),
+      ),
+      operacaoPedidoOuterRef: sharedRef(
+        origins.map(({ pedido }) => pedido.operacaoPedidoOuterRef),
+        operacaoCollection.resolvePath({}),
+      ),
       clientePedidoOuterRef: cliente,
       enderecoFiscalOuterRef: cliente
         ? (first.enderecoFiscalOuterRef ?? first.freteInicial?.enderecoFreteOuterReference ?? null)
@@ -95,6 +115,10 @@ export function trocaAlterada(
           'ehSaida',
           'estado',
           'itens',
+          'integracaoPedidoOuterRef',
+          'operacaoPedidoOuterRef',
+          'descontoTotal',
+          'listaDePrecosOuterRef',
           'clientePedidoOuterRef',
           'enderecoFiscalOuterRef',
           'freteInicial',

@@ -85,9 +85,14 @@ import {
   syncItemStatus,
 } from '../anuncios/itemsStatusSync';
 import { type ClaimImportResult, importClaimMercadoLivre } from '../claims/claimImport';
-import { type QuestionImportResult, importQuestionMercadoLivre } from '../chat/questionImport';
+import {
+  type QuestionImportResult,
+  type QuestionImportSkip,
+  importQuestionMercadoLivre,
+} from '../chat/questionImport';
 import {
   type OrderMessageImportResult,
+  type OrderMessageImportSkip,
   importOrderMessageMercadoLivre,
 } from '../chat/orderMessageImport';
 import { resolveContaAtivaPorUserId } from '../core/contaCache';
@@ -161,10 +166,10 @@ export const REDRIVE_PAGE_LIMIT = 500;
  * NOTHING; removing it routes the topic to `unknown-topic`, which PARKS a
  * document on EVERY delivery. Do not re-attach a handler.
  *
- * ⚠️ The three `ignore` topics were the expensive half of #813: absent from this
+ * ⚠️ The `ignore` topics were the expensive half of #813: absent from this
  * table they parked one permanent Firestore document per delivery, and
- * `user-products-families` fires on every family change for a User-Products
- * seller. Unsubscribing them in the ML application manager stops the traffic at
+ * `user-products-families` (live spelling `user_products_families`) fires on
+ * every family change for a User-Products seller. Unsubscribing them in the ML application manager stops the traffic at
  * the source, but that is a panel checkbox anyone can flip back — and
  * `missed_feeds` replays regardless — so this table is the durable half.
  *
@@ -245,7 +250,23 @@ export const TOPIC_DISPOSITION = {
   // Delivered routinely, deliberately not our business.
   public_offers: 'ignore',
   public_candidates: 'ignore',
+  // ⚠️ BOTH SPELLINGS of the User-Products family topic, and neither is a spare
+  // to tidy away — the same lesson as `stock-location(s)` (#1129) and
+  // `post_purchase`/`claims` (#1322). The hyphenated one is what ML sent in 2025
+  // (the legacy app's captured delivery) and how its API names the resource
+  // (`/user-products-families/{id}`); the UNDERSCORE one is what production
+  // traffic actually carries in `topic` now. Measured 2026-12-14/15, the
+  // first day this backend received live ML traffic: ~150 deliveries in ~17 hours
+  // arrived as `user_products_families`, matched no key, routed to
+  // `unknown-topic` and PARKED one permanent document each.
+  //
+  // ⚠️ `ignore` is the standing #813 decision, NOT a settled answer: #1179 asks
+  // whether this topic must be HANDLED, because it is ML's only signal that it
+  // regrouped a family, and the family↔member mapping is load-bearing since
+  // #1142. Whatever #1179 decides moves BOTH keys together — a handler wired to
+  // one spelling silently misses the other (pinned in notificacao.test.ts).
   'user-products-families': 'ignore',
+  user_products_families: 'ignore',
 } as const satisfies Record<string, 'handled' | 'ack' | 'park' | 'ignore'>;
 
 export type TopicDisposition = (typeof TOPIC_DISPOSITION)[keyof typeof TOPIC_DISPOSITION];
@@ -1119,6 +1140,8 @@ export type PaymentImportOutcome =
   | 'pedido-nao-encontrado-expirado'
   /** #1087 — no pedido, and the payment is terminally dead. Nothing to reserve. */
   | 'pedido-nao-encontrado-pagamento-morto'
+  /** No pedido, and ML has no order or pack by the payment's key (e.g. a shipment id). */
+  | 'pedido-nao-encontrado-order-inexistente'
   | 'stale';
 
 /**
@@ -1130,6 +1153,7 @@ export type PaymentImportOutcome =
 const PAYMENT_OUTCOMES_DROP: ReadonlySet<PaymentImportOutcome> = new Set([
   'pedido-nao-encontrado-expirado',
   'pedido-nao-encontrado-pagamento-morto',
+  'pedido-nao-encontrado-order-inexistente',
 ]);
 
 /**
@@ -1184,12 +1208,35 @@ export type ClaimImportOutcome =
   | 'sem-cliente'
   | 'sem-conversa-acionavel';
 
+/**
+ * What the `questions` import actually DID, for the log.
+ *
+ * ⚠️ The two chat branches were the last data-bearing topics that logged a bare
+ * `done`. A skip did print a `console.warn`, but the task line itself could not
+ * say whether a thread was written, so checking that a question landed meant
+ * reading `chat` documents (the 12-18 production audit had to). `imported` is
+ * the success arm; every other member is the runner's own deterministic skip.
+ */
+export type QuestionNotificationOutcome = 'imported' | QuestionImportSkip;
+
+/**
+ * What the `messages` handler actually DID, for the log.
+ *
+ * `acao-ignorada` is the subtopic early return: a delivery whose `actions`
+ * name no `created` (a read receipt) is acked without any ML call. Without its
+ * own value it logged exactly like a message that was imported, and the two are
+ * the most common outcomes of this topic.
+ */
+export type MessageNotificationOutcome = 'imported' | 'acao-ignorada' | OrderMessageImportSkip;
+
 export type HandlerOutcome =
   | ItemsSyncOutcome
   | OrderImportOutcome
   | PaymentImportOutcome
   | ShipmentImportOutcome
-  | ClaimImportOutcome;
+  | ClaimImportOutcome
+  | QuestionNotificationOutcome
+  | MessageNotificationOutcome;
 
 /** Deterministic result of processing one payload (transient failures THROW). */
 export type ProcessOutcome =
@@ -1367,8 +1414,9 @@ export async function processNotificationPayload(
     // `orders_v2` will ever arrive for it and the pedido would never exist,
     // leaving the unit unreserved while the buyer holds it. Ask the order topic
     // to import it. `orderImport.ts` stays the only pedido creator; this only
-    // addresses it. The two refusal arms (`-expirado`, `-pagamento-morto`) never
-    // reach here — they carry their own skip value and dispose as `drop`.
+    // addresses it. The three refusal arms (`-expirado`, `-pagamento-morto`,
+    // `-order-inexistente`) never reach here — they carry their own skip value
+    // and dispose as `drop`.
     if (result.skipped === 'pedido-nao-encontrado' && result.orderId != null) {
       const agendamento = await bootstrapRunner({
         orderId: result.orderId,
@@ -1501,7 +1549,8 @@ export async function processNotificationPayload(
         skipped: result.skipped,
       });
     }
-    return { kind: 'done', integracaoId };
+    const detail: QuestionNotificationOutcome = result.skipped ?? 'imported';
+    return { kind: 'done', integracaoId, detail };
   }
 
   // `messages` — a post-sale buyer message (#532).
@@ -1513,7 +1562,8 @@ export async function processNotificationPayload(
   if (payload.topic === 'messages') {
     const acoes = payload.actions ?? [];
     if (acoes.length > 0 && !acoes.includes('created')) {
-      return { kind: 'done', integracaoId };
+      const ignorada: MessageNotificationOutcome = 'acao-ignorada';
+      return { kind: 'done', integracaoId, detail: ignorada };
     }
     const resourceId = parseMessageResourceId(payload.resource);
     if (resourceId == null) return { kind: 'malformed-resource', integracaoId };
@@ -1530,7 +1580,8 @@ export async function processNotificationPayload(
         skipped: result.skipped,
       });
     }
-    return { kind: 'done', integracaoId };
+    const detail: MessageNotificationOutcome = result.skipped ?? 'imported';
+    return { kind: 'done', integracaoId, detail };
   }
 
   // Data-bearing, importer not written yet (#532/#533). Parked rather than

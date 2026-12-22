@@ -4,16 +4,20 @@
  * (`app/api/marketplace/shopee/canais/route.ts`), which the draft editor's
  * Logística section (P16) reads.
  *
- * ## The sequence — one read by id, then one Shopee call
+ * ## The sequence — Firestore reads, then one Shopee call
  *
  * 1. The produto, by id (`produtoCollection`), FIRST: an absent produto answers
  *    `produto-inexistente` before any Shopee call, so the route's 404 costs the
  *    shop nothing.
  * 2. Its parcel through the publisher's OWN readers — `produtoParaPublicar`,
- *    then `pesoParaPublicar` / `dimensaoParaPublicar` — the projection a publish
- *    reads, so the editor and the publish can never read a weight or a box two
- *    ways (#1369). The fit is therefore the STORED produto's: an unsaved weight
- *    edit is not reflected, exactly as a publish would not see it.
+ *    the kit overlay (`lerFilhos` + `carregarDimensoesDoAnuncio` +
+ *    `aplicarDimensoesShopee`, #2358), then `pesoParaPublicar` /
+ *    `dimensaoParaPublicar` — the projection a publish reads, so the editor and
+ *    the publish can never read a weight or a box two ways (#1369). The fit is
+ *    therefore the SAVED produto's: a non-kit's stored values, a kit's (or a kit
+ *    family's) parcel COMPUTED from its saved components — never the kit's own
+ *    stored copy. An unsaved edit is not reflected, exactly as a publish would
+ *    not see it.
  * 2b. OPTIONALLY (`linkDocId`, a PUBLISHED listing's editor): that produto's
  *    `prodshopee` link, read by id BEFORE any Shopee call. Absent or another
  *    conta's ⇒ `vinculo-inexistente` (the route's 404). Its stored
@@ -61,9 +65,15 @@ import {
 } from '@delfrance/schemas';
 import { produtoCollection, produtoShopeeLinkCollection } from '@delfrance/data/admin/collections';
 
+import { aplicarDimensoesShopee } from './dimensoesAnuncio';
 import { avaliarCanaisDaLojaShopee, type MotivoCanalPulado } from './logisticaPublicacao';
 import { dimensaoParaPublicar, pesoParaPublicar } from './montagemAnuncio';
-import { lerCanaisDaLoja, produtoParaPublicar } from './publicarAnuncio';
+import {
+  carregarDimensoesDoAnuncio,
+  lerCanaisDaLoja,
+  lerFilhos,
+  produtoParaPublicar,
+} from './publicarAnuncio';
 
 /**
  * What one read answers: the produto is gone, the named link is not this
@@ -117,9 +127,13 @@ export async function lerCanaisDoRascunhoShopee(
 ): Promise<LeituraCanaisDoRascunhoShopee> {
   const snap = await produtoCollection.docRef(deps.db, {}, entrada.produtoId).get();
   if (!snap.exists) return { tipo: 'produto-inexistente' };
-  const produto = produtoParaPublicar(
-    entrada.produtoId,
-    (snap.data() ?? {}) as Record<string, unknown>,
+  const raw = (snap.data() ?? {}) as Record<string, unknown>;
+  // #2358: the children too (the family rule), then the computed parcel — the
+  // very overlay a publish applies, Firestore-only and before the Shopee call.
+  const filhos = await lerFilhos(deps.db, entrada.produtoId);
+  const produto = aplicarDimensoesShopee(
+    produtoParaPublicar(entrada.produtoId, raw),
+    await carregarDimensoesDoAnuncio(deps.db, { id: entrada.produtoId, raw }, filhos),
   );
   const pesoKg = pesoParaPublicar(produto);
   const dimensaoCm = dimensaoParaPublicar(produto);

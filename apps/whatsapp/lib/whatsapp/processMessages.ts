@@ -1,8 +1,11 @@
 /**
  * Inbound WhatsApp processing. Identity claims resolve the ERP cliente and a
  * transactional integration + cliente reservation selects its canonical chat.
- * Unknown contacts retain messages/media for explicit operator identification.
- * Message IDs remain deterministic on integration + wamid; no usuario is created.
+ * An unknown contact is linked by its main phone in the cadastro or, failing
+ * that, gets a cliente created automatically (`resolverContatoWhatsapp`); only
+ * the few contacts that still cannot be decided retain messages/media for an
+ * operator. Message IDs remain deterministic on integration + wamid; no usuario
+ * is created.
  * The one-time migration imports claims for old chats before writers start.
  *
  * ── `ultima_modificacao` recency bump ──────────────────────────────────────────
@@ -65,6 +68,7 @@ import {
   ESTADO_ENVIO,
   INTEGRACAO_TIPO,
   ORIGEM_CONVERSA,
+  janelaWhatsappAberta,
   decodeHorarioMs,
   podeReabrirConversa,
   toOuterRef,
@@ -77,6 +81,7 @@ import {
   mesmoDestinoWhatsapp,
   idFromRef,
   extractMensagemArquivoIds,
+  nomeDoContato,
 } from '@delfrance/schemas';
 import {
   valuePayloadSchema,
@@ -610,7 +615,9 @@ async function processInboundMessage(
     portfolioId: conta.portfolioId,
     bsuid: message.system?.previous_user_id ?? message.from_user_id ?? profile?.user_id ?? null,
     telefone: normalizeTelefoneInternacional(message.from ?? profile?.wa_id ?? ''),
-    nome: profile?.profile?.name ?? null,
+    // The richest name Meta sent: the profile name, else the username. A
+    // placeholder (`.`, one emoji) stays, so the resolver can prefer the phone.
+    nome: nomeDoContato([profile?.profile?.name, profile?.profile?.username], null),
     timestamp: waTimestampToMs(message.timestamp),
   };
   if (!contato.bsuid && !contato.telefone) return 'unidentified';
@@ -1018,6 +1025,38 @@ function mapReferral(message: IncomingMessage): Record<string, unknown> | null {
 
 /* ------------------------------- auto-reply ------------------------------- */
 
+/** How recent an operator's message must be to keep the auto-reply quiet. */
+export const OPERADOR_ATIVO_MS = 60 * 60 * 1000;
+/**
+ * Messages looked at, newest first. A FULL page counts as an operator being
+ * active: the operator's message may sit just past the page (a busy hour that
+ * crossed opening time, the out-of-hours dedupe already spent), and a conversa
+ * this busy is attended or spam — either way no greeting. The read runs only on
+ * the first inbound past the daily dedupe, so the page size costs little.
+ */
+export const OPERADOR_ATIVO_LIMITE = 100;
+
+/**
+ * Whether a stored mensagem was written by a person on our side: the composer
+ * and the template route stamp the operator's `user_id`; inbound messages and
+ * auto-replies carry none. ⚠️ `estadoEnvio` cannot tell the side here — a READ
+ * outbound message is stamped `recebido` (legacy wire), the inbound state. A
+ * failed send reached nobody, and events/errors are not conversation.
+ */
+export function mensagemDoOperador(mensagem: {
+  user_id?: unknown;
+  tipo?: unknown;
+  estadoEnvio?: unknown;
+}): boolean {
+  return (
+    typeof mensagem.user_id === 'string' &&
+    mensagem.user_id !== '' &&
+    mensagem.tipo !== TIPO_MENSAGEM.evento &&
+    mensagem.tipo !== TIPO_MENSAGEM.erro &&
+    mensagem.estadoEnvio !== ESTADO_ENVIO.erro
+  );
+}
+
 /**
  * Daily auto-reply (messages.dart:474-535). Sends `mensagem_automatica` in
  * business hours, else `mensagem_inatividade`, at most once per UTC day per
@@ -1025,6 +1064,15 @@ function mapReferral(message: IncomingMessage): Record<string, unknown> | null {
  * `recebido_fora_atendimento` date fields (a full 24h since the last, legacy
  * `.inDays >= 1`). Writes the reply as an OUTBOUND doc for PR-3 (see the file
  * header's contract), not an inline Graph send.
+ *
+ * ⚠️ One deliberate departure from legacy (Lucas, 2026-12-21): no auto-reply
+ * while an operator is already talking in the conversa — a message written by
+ * one of us in the last {@link OPERADOR_ATIVO_MS}. Legacy greeted anyway, so a
+ * customer answering an operator's reopening template got the bot's greeting
+ * right after the operator spoke. A page too full to tell also skips (see
+ * {@link OPERADOR_ATIVO_LIMITE}). The skip still stamps the dedupe field: the
+ * operator's attendance IS today's greeting, so the bot does not greet later
+ * in the same running conversation either.
  */
 async function enviarMsgAutomatica(
   db: Firestore,
@@ -1051,9 +1099,25 @@ async function enviarMsgAutomatica(
     if (!conv.exists || message.exists) return;
     const current = conversaCollection.parseRead(conv.data());
     if (!mesmoDestinoWhatsapp(current.whatsappDestino, destino)) return;
-    if ((current.whatsappDestino?.ultimaMensagemEm ?? 0) + DAY_MS <= now.getTime()) return;
+    if (!janelaWhatsappAberta(current.whatsappDestino?.ultimaMensagemEm, now.getTime())) return;
     const last = toEpochMs(current[field]);
     if (last != null && now.getTime() - last < DAY_MS) return;
+    // After the dedupe on purpose: this read runs at most once per conversa,
+    // kind and day, never once per inbound message. Index: mensagem(timestamp desc).
+    const recentes = await tx.get(
+      mensagemCollection
+        .ref(db, { conversaId })
+        .where('timestamp', '>=', now.getTime() - OPERADOR_ATIVO_MS)
+        .orderBy('timestamp', 'desc')
+        .limit(OPERADOR_ATIVO_LIMITE),
+    );
+    if (
+      recentes.size >= OPERADOR_ATIVO_LIMITE ||
+      recentes.docs.some((doc) => mensagemDoOperador(doc.data()))
+    ) {
+      tx.update(convRef, { [field]: now.getTime() });
+      return;
+    }
     tx.create(
       msgRef,
       mensagemCollection.parse({

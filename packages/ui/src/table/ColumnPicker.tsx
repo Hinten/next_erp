@@ -164,6 +164,7 @@ export function ColumnPicker({
                   leftSection={<IconSearch size={14} />}
                   value={query}
                   onChange={(e) => setQuery(e.currentTarget.value)}
+                  onBlur={() => setQuery((draft) => draft.trim())}
                 />
               )}
               <ScrollArea.Autosize mah={400} type="auto" offsetScrollbars>

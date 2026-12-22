@@ -7,10 +7,10 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import {
   Alert,
   Anchor,
-  Badge,
   Button,
   Group,
   Paper,
+  Progress,
   SegmentedControl,
   SimpleGrid,
   Skeleton,
@@ -21,6 +21,10 @@ import {
 import { PieChart } from '@mantine/charts';
 import {
   DESPACHO_METRICAS,
+  despachoPorMetrica,
+  proximoDespacho,
+  rotuloDespacho,
+  type DespachoMetrica,
   inicioCheckoutJanela,
   inicioDespachoHref,
   inicioDespachoJanela,
@@ -28,7 +32,6 @@ import {
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
   CHECKOUT_PERIODOS,
-  DESPACHO_KEYS,
   INICIO_CACHE_MS,
   loadCanaisInicio,
   loadCheckoutInicio,
@@ -36,6 +39,8 @@ import {
   loadVendasInicio,
   type CheckoutPeriodo,
 } from '@/lib/inicio/queries';
+
+import styles from './InicioDashboard.module.css';
 
 const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const COLORS = [
@@ -73,10 +78,12 @@ function useLocalCalendar() {
 
 function Card<T>({
   title,
+  titleHref,
   query,
   children,
 }: {
   title: string;
+  titleHref?: Route;
   query: UseQueryResult<T>;
   children: (data: T) => ReactNode;
 }) {
@@ -84,7 +91,15 @@ function Card<T>({
     <Paper component="section" aria-label={title} withBorder radius="md" p="md">
       <Stack gap="sm">
         <Group justify="space-between">
-          <Title order={4}>{title}</Title>
+          <Title order={4}>
+            {titleHref ? (
+              <Anchor component={Link} href={titleHref} inherit>
+                {title}
+              </Anchor>
+            ) : (
+              title
+            )}
+          </Title>
           <Button
             variant="subtle"
             size="compact-xs"
@@ -115,7 +130,7 @@ function Card<T>({
   );
 }
 
-function DespachoCard({
+export function DespachoCard({
   uid,
   canalId,
   nome,
@@ -126,7 +141,8 @@ function DespachoCard({
   nome: string;
   day: number;
 }) {
-  const window = { canalId, ...inicioDespachoJanela(new Date(day)) };
+  const date = new Date(day);
+  const window = { canalId, ...inicioDespachoJanela(date), amanha: proximoDespacho(date) };
   const query = useQuery({
     queryKey: ['inicio', uid, 'despacho', canalId, day, window.inicioUs, window.fimUs],
     staleTime: INICIO_CACHE_MS,
@@ -134,22 +150,79 @@ function DespachoCard({
   });
   return (
     <Card title={nome} query={query}>
-      {(counts) => (
-        <Stack gap={4}>
-          <Text size="xs" c="dimmed">
-            {new Date(window.inicioUs / 1000).toLocaleDateString('pt-BR')} a{' '}
-            {new Date(window.fimUs / 1000).toLocaleDateString('pt-BR')}
-          </Text>
-          {DESPACHO_KEYS.map((metrica) => (
-            <Group key={metrica} justify="space-between">
-              <Anchor component={Link} href={inicioDespachoHref({ ...window, metrica }) as Route}>
-                {DESPACHO_METRICAS[metrica]}
-              </Anchor>
-              <Badge variant="light">{counts[metrica]}</Badge>
+      {(counts) => {
+        const { total, despachados, faltam } = counts;
+        const progress = total ? (despachados / total) * 100 : 0;
+        const metric = (metrica: DespachoMetrica, color?: string, primary = false) => (
+          <Anchor
+            component={Link}
+            href={inicioDespachoHref(despachoPorMetrica(window, metrica)) as Route}
+            aria-label={DESPACHO_METRICAS[metrica]}
+            aria-description={String(counts[metrica])}
+            c={counts[metrica] ? (color ?? 'text') : 'dimmed'}
+            size="sm"
+            fw={500}
+            style={{
+              display: 'flex',
+              flexDirection: primary ? 'column' : 'row',
+              justifyContent: 'space-between',
+              alignItems: primary ? 'flex-start' : 'center',
+              gap: 4,
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {DESPACHO_METRICAS[metrica]}
+            <Text component="span" inherit fw={700} fz={primary ? 28 : 'md'} lh={1.15}>
+              {counts[metrica]}
+            </Text>
+          </Anchor>
+        );
+        return (
+          <Stack gap="xs">
+            <Text size="xs" c="dimmed">
+              {new Date(window.inicioUs / 1000).toLocaleDateString('pt-BR')} a{' '}
+              {new Date(window.fimUs / 1000).toLocaleDateString('pt-BR')}
+            </Text>
+            <Group justify="space-between" gap="xs">
+              {metric('faltam', 'orange', true)}
+              {metric('despachados', 'teal', true)}
+              {metric('total', 'text', true)}
             </Group>
-          ))}
-        </Stack>
-      )}
+            <Progress aria-label="Progresso do despacho" value={progress} color="teal" size="sm" />
+            <Text size="xs" fw={600} c={faltam ? 'dimmed' : total ? 'teal' : 'dimmed'}>
+              {faltam
+                ? 'Checkout pendente, incluindo atrasados'
+                : total
+                  ? 'Todos os checkouts concluídos'
+                  : 'Nenhum pedido no período'}
+            </Text>
+            {metric('atrasados', 'red')}
+            {metric('faltaImprimir', 'orange')}
+            <div className={styles.upcoming}>
+              {(['paraAmanha', 'proximosDias', 'proximosDiasSemImpressao'] as const).map(
+                (metrica) => {
+                  const filter = despachoPorMetrica(window, metrica);
+                  const label = rotuloDespacho(filter);
+                  return (
+                    <Link
+                      key={metrica}
+                      className={styles.preview}
+                      href={inicioDespachoHref(filter) as Route}
+                      aria-label={label}
+                      aria-description={String(counts[metrica])}
+                    >
+                      <span>
+                        {metrica === 'proximosDiasSemImpressao' ? 'Sem impressão' : label}
+                      </span>
+                      <strong>{counts[metrica]}</strong>
+                    </Link>
+                  );
+                },
+              )}
+            </div>
+          </Stack>
+        );
+      }}
     </Card>
   );
 }
@@ -162,7 +235,7 @@ export function CheckoutCard({ uid, day }: { uid: string; day: number }) {
     queryFn: () => loadCheckoutInicio(getFirebaseFirestore(), inicioCheckoutJanela(new Date())),
   });
   return (
-    <Card title="Checkout" query={query}>
+    <Card title="Checkout" titleHref="/despacho/checkout" query={query}>
       {(data) => (
         <Stack>
           <SimpleGrid cols={3}>

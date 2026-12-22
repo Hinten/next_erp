@@ -157,6 +157,7 @@ describe('bandeiraDoNomeDaMarca', () => {
     ['MasterCard', BANDEIRA.mastercard],
     ['master', BANDEIRA.mastercard],
     ['American Express', BANDEIRA.american_express],
+    ['AmericanExpress', BANDEIRA.american_express],
     ['amex', BANDEIRA.american_express],
     ['american_express', BANDEIRA.american_express],
     ['Diners Club', BANDEIRA.diners],
@@ -179,17 +180,18 @@ describe('bandeiraDoNomeDaMarca', () => {
     }
   });
 
-  it("the two aliases beyond the Shopee importer's fold are KNOWN — its migration turns exactly these from unknown into known", () => {
+  it("the three aliases beyond the Shopee importer's fold are KNOWN — its migration turns exactly these from unknown into known", () => {
     // The Shopee fold knows the member names plus `master` and `amex`, and files
     // any other spelling as an unknown 99. This fold keeps every one of those
-    // verdicts and adds exactly the two below, so moving the Shopee importer
-    // here changes those two (unknown 99 ⇒ a known code), and nothing else.
+    // verdicts and adds exactly the three below, so moving the Shopee importer
+    // here changes those three (unknown 99 ⇒ a known code), and nothing else.
     const comumAosDois = { master: BANDEIRA.mastercard, amex: BANDEIRA.american_express };
     for (const [nome, codigo] of Object.entries(comumAosDois)) {
       expect(bandeiraDoNomeDaMarca(nome), nome).toEqual(conhecida(codigo));
     }
     const soNesteFold = {
       'american express': BANDEIRA.american_express,
+      americanexpress: BANDEIRA.american_express,
       'diners club': BANDEIRA.diners,
     };
     for (const [nome, codigo] of Object.entries(soNesteFold)) {
@@ -197,12 +199,20 @@ describe('bandeiraDoNomeDaMarca', () => {
     }
   });
 
-  it.each(['Visas', 'Visa Electron', 'Master Card', 'american  express', 'mastercard platinum'])(
-    '★ NEAR-MISS: %j is UNKNOWN (99 + desconhecida), never the brand it contains',
-    (raw) => {
-      expect(bandeiraDoNomeDaMarca(raw)).toEqual(DESCONHECIDA);
-    },
-  );
+  it.each([
+    'Visas',
+    'Visa Electron',
+    'Master Card',
+    'american  express',
+    'mastercard platinum',
+    // The CamelCase alias is ONE exact spelling, not a pattern: a separator, a
+    // suffix or Amazon's style for another brand is still unknown.
+    'American-Express',
+    'AmericanExpressCard',
+    'DinersClub',
+  ])('★ NEAR-MISS: %j is UNKNOWN (99 + desconhecida), never the brand it contains', (raw) => {
+    expect(bandeiraDoNomeDaMarca(raw)).toEqual(DESCONHECIDA);
+  });
 
   it('★ NEAR-MISS: an explicit `outros` is 99 WITHOUT the unknown flag — distinct from an unknown brand', () => {
     expect(bandeiraDoNomeDaMarca('outros')).toEqual(conhecida(BANDEIRA.outros));

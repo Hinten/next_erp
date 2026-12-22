@@ -11,7 +11,10 @@
  *  (b) `nao-baixado` only when `baixar` is false, with exactly the oracle's leaves;
  *  (c) `refletido` ⇔ the oracle's "same centavos, or the clear under the forma";
  *  (d) `atual-ilegivel` ⇔ an unreadable store leaf;
- *  (e) every `enviar` echoes the detail's custo and `sob_consulta` by identity.
+ *  (e) every `enviar` echoes the detail's custo and `sob_consulta` by identity;
+ *  (f) `variacao-suspeita` ⇔ (past (b)–(d)) the full price or the effective price moves by MORE
+ *      than the drawn bound against the store's, or the store shows no positive one to compare
+ *      with — with exactly the oracle's leaves; an `enviar` therefore never moves either past it.
  *
  * Deterministic: a 32-bit seeded generator (mulberry32), no new dependency. Invented values only.
  */
@@ -86,6 +89,16 @@ interface Oraculo {
   readonly ilegivel: boolean;
   readonly refletido: boolean;
   readonly folhas: readonly FolhaBaixaPrecoLi[];
+  /** (f): the leaves past the bound (a leaf the store shows no price for passes). */
+  readonly variacao: readonly ('cheio' | 'efetivo')[];
+}
+
+/**
+ * (f), per leaf, in plain integers (the drawn amounts are far below 2^53 / 1 000). A store leaf
+ * with no positive price bounds nothing: the first price passes (the owner, 2026-12-21).
+ */
+function passa(novo: number, loja: number | null, limite: number): boolean {
+  return loja === null || Math.abs(novo - loja) * 100 <= loja * limite;
 }
 
 /** The oracle, in integer centavos, from the MEANINGS alone. */
@@ -94,9 +107,10 @@ function oraculo(
   cheio: SentidoLi,
   promo: SentidoLi,
   forma: FormaPromoLimpaLi,
+  limite: number,
 ): Oraculo {
   if (cheio === 'ilegivel' || promo === 'ilegivel') {
-    return { ilegivel: true, refletido: false, folhas: [] };
+    return { ilegivel: true, refletido: false, folhas: [], variacao: [] };
   }
   const cheioLoja = positivo(cheio);
   const promoLoja = positivo(promo);
@@ -117,10 +131,15 @@ function oraculo(
     folhas.push('promocional');
   }
   if (efetivoLoja !== null && efetivoNovo < efetivoLoja) folhas.push('efetivo');
-  return { ilegivel: false, refletido, folhas };
+  const variacao: ('cheio' | 'efetivo')[] = [];
+  if (!passa(alvo.cheio, cheioLoja, limite)) variacao.push('cheio');
+  if (!passa(efetivoNovo, efetivoLoja, limite)) variacao.push('efetivo');
+  return { ilegivel: false, refletido, folhas, variacao };
 }
 
 const SORTEIOS = 3_000;
+/** The change guard's bound: tight, the default, wide, and the widest the setting reads. */
+const LIMITES = [1, 5, 30, 100, 999] as const;
 const FORMAS = [
   FORMA_PROMO_LIMPA_LI.nulo,
   FORMA_PROMO_LIMPA_LI.zero,
@@ -131,7 +150,15 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
   // CI runners are ~5× slower under load: 3 000 seeded draws get their own budget.
   it(`${String(SORTEIOS)} seeded draws: (a)–(e)`, { timeout: 60_000 }, () => {
     const r = mulberry32(13_013);
-    const vistos = { enviar: 0, refletido: 0, naoBaixado: 0, ilegivel: 0 };
+    const vistos = {
+      enviar: 0,
+      refletido: 0,
+      naoBaixado: 0,
+      ilegivel: 0,
+      variacao: 0,
+      // A send over a store full price that is empty or 0 (the first price).
+      primeiroPreco: 0,
+    };
     for (let i = 0; i < SORTEIOS; i++) {
       const alvoCheio = escolher(r, CENTAVOS);
       const alvoPromo = r() < 0.4 ? null : escolher(r, CENTAVOS);
@@ -143,6 +170,7 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
       const sobConsulta = r() < 0.5;
       const baixar = r() < 0.5;
       const forma = escolher(r, FORMAS);
+      const limite = escolher(r, LIMITES);
       const alvo: EnvioPrecoLi = {
         cheioCentavos: alvoCheio,
         promo: alvoPromo === null ? 'limpar' : { centavos: alvoPromo },
@@ -154,14 +182,22 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
         preco_custo: custo,
         preco_sob_consulta: sobConsulta,
       };
-      const p = planoPrecoLi({ alvo, detalhe, idLi: 1001, baixar, forma });
+      const p = planoPrecoLi({
+        alvo,
+        detalhe,
+        idLi: 1001,
+        baixar,
+        forma,
+        variacaoMaxPct: limite,
+      });
       const o = oraculo(
         { cheio: alvoCheio, promo: alvoPromo },
         cheio.sentido,
         promo.sentido,
         forma,
+        limite,
       );
-      const rotulo = `sorteio ${String(i)}: ${JSON.stringify({ cheio: cheio.valor, promo: promo.valor, alvoCheio, alvoPromo, baixar, forma })}`;
+      const rotulo = `sorteio ${String(i)}: ${JSON.stringify({ cheio: cheio.valor, promo: promo.valor, alvoCheio, alvoPromo, baixar, forma, limite })}`;
 
       // (d)
       expect(p.tipo === 'atual-ilegivel', rotulo).toBe(o.ilegivel);
@@ -182,9 +218,17 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
         expect(p.folhas, rotulo).toEqual(o.folhas);
         continue;
       }
+      // (f)
+      expect(p.tipo === 'variacao-suspeita', rotulo).toBe(o.variacao.length > 0);
+      if (p.tipo === 'variacao-suspeita') {
+        vistos.variacao += 1;
+        expect(p.folhas, rotulo).toEqual(o.variacao);
+        continue;
+      }
       expect(p.tipo, rotulo).toBe('enviar');
       if (p.tipo !== 'enviar') continue;
       vistos.enviar += 1;
+      if (positivo(cheio.sentido) === null) vistos.primeiroPreco += 1;
       // (a)
       if (!baixar) expect(o.folhas, rotulo).toEqual([]);
       // (e)

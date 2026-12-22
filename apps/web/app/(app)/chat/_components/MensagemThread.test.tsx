@@ -117,7 +117,7 @@ const conversa: Conversa = conversaSchema.parse({
     valor: '5511999998888',
     identidadeId: 'wa-contact',
     revision: 1,
-    ultimaMensagemEm: 1,
+    ultimaMensagemEm: Date.now(),
   },
   nome: 'Cliente Teste',
 });

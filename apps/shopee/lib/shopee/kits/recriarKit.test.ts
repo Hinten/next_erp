@@ -149,7 +149,18 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: K's parcel is COMPUTED from these measures (Verde = 2 × A ⇒ 0.8 kg, the
+  // family's heaviest), never read off K — whose stored copy below is stale on purpose.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: REF_CONTA,
@@ -166,7 +177,16 @@ function semearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: REF_CONTA,
     category_id: CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /**
@@ -246,6 +266,22 @@ function semearFilho(
 function salvar(db: FakeDb, produtoId: string, patch: Json): void {
   const atual = db.store[`produtos/${produtoId}`]?.data as Json;
   db.seed(`produtos/${produtoId}`, { ...atual, ...patch });
+}
+
+/**
+ * #2358: strip the components' boxes. K's parcel is computed from them, so K then
+ * has a weight (computed) and NO box — phase A's `sem-dimensoes`, naming the
+ * components. Nulling K's own stored weight would change nothing any more.
+ */
+function semCaixaNosComponentes(db: FakeDb): void {
+  for (const id of ['comp-a-filho', 'comp-b-membro']) {
+    db.seed(`produtos/${id}`, {
+      ...db.store[`produtos/${id}`]!.data,
+      alturaCm: null,
+      larguraCm: null,
+      profundidadeCm: null,
+    });
+  }
 }
 
 /** The ERP recipe edit every recriar here exists for: Verde 2 × A → `n` × A. */
@@ -1786,18 +1822,18 @@ describe('passo 3 e as retomadas da recriação (§2.5.4 R0–R5)', () => {
     expect(quantas(loja, 'delete_item', desde)).toBe(1);
   });
 
-  it('(M181, metade do PR 6) uma RETOMADA (R2) com uma falha de FASE A (`sem-peso`) ⇒ recusada na fase A: ZERO chamada à Shopee e o log de escritas vazio', async () => {
+  it('(M181, metade do PR 6) uma RETOMADA (R2) com uma falha de FASE A (`sem-dimensoes`) ⇒ recusada na fase A: ZERO chamada à Shopee e o log de escritas vazio', async () => {
     const db = new FakeDb();
     const loja = novaLoja();
     await kitAntigoComReceitaEditada(db, loja);
     await recriacaoInterrompidaEmR2(db, loja);
-    salvar(db, K, { pesoBrutoKg: null });
+    semCaixaNosComponentes(db);
     const ops = loja.ops.length;
     const escritas = db.writes.length;
 
     const erro = await recusaDe(recriar(db, loja, VINCULO_1));
 
-    expect(motivos(erro)).toContain(MOTIVO_PUBLICACAO_BLOQUEADA.semPeso);
+    expect(motivos(erro)).toContain(MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes);
     expect(loja.ops.slice(ops)).toEqual([]);
     expect(semEscritasDaReserva(db.writes.slice(escritas))).toEqual([]);
   });
@@ -2098,7 +2134,7 @@ describe('converterEmKit — o kit nativo novo, o anúncio comum SUBSTITUÍDO (L
     expect(outro.antecessor).toMatchObject({ substituido: true });
   });
 
-  it('(M181, metade do PR 6) uma retomada do converter (V2) com `sem-peso` ⇒ recusada na fase A: ZERO chamada à Shopee e o log de escritas vazio', async () => {
+  it('(M181, metade do PR 6) uma retomada do converter (V2) com `sem-dimensoes` ⇒ recusada na fase A: ZERO chamada à Shopee e o log de escritas vazio', async () => {
     const db = new FakeDb();
     const loja = novaLoja();
     kitComAnuncioComum(db, loja);
@@ -2108,13 +2144,13 @@ describe('converterEmKit — o kit nativo novo, o anúncio comum SUBSTITUÍDO (L
       depois: 0,
     };
     await falhaDe(converter(db, loja));
-    salvar(db, K, { pesoBrutoKg: null });
+    semCaixaNosComponentes(db);
     const ops = loja.ops.length;
     const escritas = db.writes.length;
 
     const erro = await recusaDe(converter(db, loja));
 
-    expect(motivos(erro)).toContain(MOTIVO_PUBLICACAO_BLOQUEADA.semPeso);
+    expect(motivos(erro)).toContain(MOTIVO_PUBLICACAO_BLOQUEADA.semDimensoes);
     expect(loja.ops.slice(ops)).toEqual([]);
     expect(semEscritasDaReserva(db.writes.slice(escritas))).toEqual([]);
   });

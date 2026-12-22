@@ -159,6 +159,54 @@ describe('the expiry aviso', () => {
     );
     expect(s31).toEqual({ acao: 'resolvido', dias: 31, fechou: true });
   });
+
+  it('a null expiry ("não expira") never raises: with no row it writes no open one', async () => {
+    const db = new FakeDb();
+    for (const motivo of [MOTIVO_AVISO_LI.tokenValidado, MOTIVO_AVISO_LI.validadeEmDia]) {
+      const s = await sincronizarAvisoDeExpiracao(
+        asDb(db),
+        { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: null },
+        motivo,
+        deps,
+      );
+      expect(s).toEqual({ acao: 'resolvido', dias: null, fechou: false });
+    }
+    const row = db.ler(caminhoAviso(chaveExpiracao(ID)));
+    expect(row === undefined || row.resolvidoEm !== null).toBe(true);
+  });
+
+  it('a null expiry closes the row a date had opened, as token-sem-validade, whoever asks', async () => {
+    for (const motivo of [MOTIVO_AVISO_LI.tokenValidado, MOTIVO_AVISO_LI.validadeEmDia]) {
+      const db = new FakeDb();
+      await avisarExpiracaoToken(
+        asDb(db),
+        { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: EXPIRA_20_DIAS },
+        deps,
+      );
+      const s = await sincronizarAvisoDeExpiracao(
+        asDb(db),
+        { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: null },
+        motivo,
+        deps,
+      );
+      expect(s).toEqual({ acao: 'resolvido', dias: null, fechou: true });
+      expect(db.ler(caminhoAviso(chaveExpiracao(ID)))).toMatchObject({
+        resolucaoMotivo: 'token-sem-validade',
+      });
+      expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).not.toBeNull();
+    }
+  });
+
+  it('⚠️ NEAR-MISS: a date long past still raises — only null means "não expira"', async () => {
+    const db = new FakeDb();
+    const s = await sincronizarAvisoDeExpiracao(
+      asDb(db),
+      { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: AGORA_MS - 400 * DIA_MS },
+      MOTIVO_AVISO_LI.validadeEmDia,
+      deps,
+    );
+    expect(s).toMatchObject({ acao: 'avisado', resultado: 'criado' });
+  });
 });
 
 describe('the reconexão aviso clock (commit time, µs)', () => {
@@ -363,6 +411,9 @@ describe('the import-stopped tipo (step 3) in the orphan pass', () => {
         TIPO_AVISO.lojaIntegradaPrecoRecusado,
         TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
         TIPO_AVISO.lojaIntegradaPrecoParado,
+        // The listing job (step 11): one row per root produto, each of its two tipos (by key PREFIX).
+        TIPO_AVISO.lojaIntegradaAnuncio,
+        TIPO_AVISO.lojaIntegradaAnuncioStatus,
       ].sort(),
     );
     const { chave } = await raise(new FakeDb(), 1_000);
@@ -554,6 +605,32 @@ describe('sincronizarAvisosAposValidacao', () => {
       resolvidoEm: null,
       params: { loja: 'Loja', dias: 20, expiraEm: '2027-02-04' },
     });
+  });
+
+  it('a save with no expiry resolves the reconexão row AND the expiry row a date had opened', async () => {
+    const db = new FakeDb();
+    await avisarReconexaoPendente(
+      asDb(db),
+      { integracaoId: ID, lojaNome: 'Loja', status: 401, relogioUs: 1_000 },
+      deps,
+    );
+    await avisarExpiracaoToken(
+      asDb(db),
+      { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: EXPIRA_20_DIAS },
+      deps,
+    );
+    const r = await sincronizarAvisosAposValidacao(
+      asDb(db),
+      { ...escrita, tokenExpiraEmMs: null },
+      deps,
+    );
+    expect(r).toEqual({ reconexaoResolvida: true, sincronizado: true });
+    expect(db.ler(caminhoAviso(chaveReconexao(ID)))).toMatchObject({
+      resolucaoMotivo: 'token-validado',
+    });
+    const exp = db.ler(caminhoAviso(chaveExpiracao(ID)));
+    expect(exp?.resolvidoEm).not.toBeNull();
+    expect(exp?.resolucaoMotivo).toBe('token-sem-validade');
   });
 
   it('a TRANSIENT gRPC failure is contained and reported; the warn names the conta, nothing else', async () => {

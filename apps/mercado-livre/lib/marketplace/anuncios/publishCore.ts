@@ -69,6 +69,11 @@ export interface PublishProduto {
   nome: string;
   sku: string | null;
   ehUsado: boolean;
+  /*
+   * ⚠️ The five weight/box fields are the EFFECTIVE values (#2358), never a
+   * kit's stored copy: `publish.ts` fills them through `planejarDimensoesPublicacao`
+   * — a kit's are computed from its components, a non-kit's are its own.
+   */
   pesoLiquidoKg: number | null;
   pesoBrutoKg: number | null;
   alturaCm: number | null;
@@ -138,6 +143,15 @@ export interface PublishVariationChild {
    * VOLTAGE/FLAVOR/MODEL a Flutter user configured survives a republish.
    */
   storedCombinations?: MlAttribute[];
+  /**
+   * User Products only (#2358): this member is a kit computed from its OWN
+   * components, so it ships its own `WEIGHT` + `SELLER_PACKAGE_*` (from
+   * `produto`) instead of inheriting the família's. Member attributes override
+   * família ones by id (`userProductMemberAttributes`), so this is all it takes.
+   * Ignored by the legacy `variations[]` branch, which carries ONE item-level
+   * package — publish puts the heaviest member's there instead.
+   */
+  pesoEPacoteProprios?: boolean;
 }
 
 /**
@@ -878,6 +892,22 @@ export function buildParentAttributes(
   // the link (`skuPaiAtributo`), never a per-publish choice. Passing it from a new
   // call site can split a live família — see `attrSkuPai`.
   if (options.skuPai) attrs.push(attrSkuPai(options.skuPai));
+  attrs.push(...atributosDePesoEPacote(produto));
+  return attrs;
+}
+
+/**
+ * `WEIGHT` + `SELLER_PACKAGE_*` from a produto's (effective) five values — the
+ * ONE builder, used for the família/item level and for a User-Products kit
+ * member's own override.
+ */
+export function atributosDePesoEPacote(
+  produto: Pick<
+    PublishProduto,
+    'pesoLiquidoKg' | 'pesoBrutoKg' | 'alturaCm' | 'larguraCm' | 'profundidadeCm'
+  >,
+): MlAttribute[] {
+  const attrs: MlAttribute[] = [];
   if (produto.pesoLiquidoKg != null) attrs.push(attrWeightKg(produto.pesoLiquidoKg));
   // ⚠️ `dimensoesDoPacote` is the ONE implementation of "which fields, all four
   // or nothing, rounded how" — shared with the produto's Mercado Livre tab,
@@ -1237,6 +1267,10 @@ export function assemblePublishInput(args: AssemblePublishArgs): BuildItemPayloa
     }
     const attrs: MlAttribute[] = [];
     if (child.produto.sku) attrs.push(attrSku(child.produto.sku));
+    // #2358: a User-Products kit member weighs and boxes as ITS OWN components.
+    if (args.isUserProductSeller && child.pesoEPacoteProprios === true) {
+      attrs.push(...atributosDePesoEPacote(child.produto));
+    }
     // Size-chart row binding: SIZE_GRID_ROW_ID rides the variation ATTRIBUTES
     // (never the combinations), and the chart row's SIZE label REPLACES the
     // variante's nome in the combinations — ML flags a SIZE/row mismatch

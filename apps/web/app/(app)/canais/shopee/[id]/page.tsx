@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -8,13 +9,16 @@ import { deleteDoc } from 'firebase/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import type { FieldConfig } from '@delfrance/ui';
+import { AfterSaveBlockedError, type FieldConfig } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
-import { CAMPO_MARCAS_SHOPEE, escritasMarcasDaContaShopee } from '@/lib/shopee/marcasDaConta';
-import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
+import {
+  CAMPO_MARCAS_SHOPEE,
+  escritasMarcasDaContaShopee,
+  lerAlteracoesMarcasShopee,
+} from '@/lib/shopee/marcasDaConta';
 import { ContaShopeePanel } from '../_components/ContaShopeePanel';
 import { MarcasShopeeManager } from '../_components/MarcasShopeeManager';
 import { shopeeExcludedFields, shopeeFields } from '../_components/shopeeFieldOverrides';
@@ -50,7 +54,7 @@ export default function ContaShopeePage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const integracaoId = params.id;
 
@@ -77,6 +81,7 @@ export default function ContaShopeePage() {
   );
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(integracaoCollection.docRef(db, {}, id));
     router.replace('/canais/shopee');
   }
@@ -85,14 +90,9 @@ export default function ContaShopeePage() {
     <Stack>
       <Group justify="space-between" align="center">
         <Title order={2}>Conta Shopee</Title>
-        <Group gap="sm">
-          {/* Channel-agnostic: it recalculates produto prices for whichever
-              integração this page is showing. */}
-          <RecalcularPrecosCanalAction integracaoId={integracaoId} />
-          <Anchor component={Link} href="/canais/shopee" size="sm">
-            ← Voltar à lista
-          </Anchor>
-        </Group>
+        <Anchor component={Link} href="/canais/shopee" size="sm">
+          ← Voltar à lista
+        </Anchor>
       </Group>
 
       {/* key: a param-only A->B navigation must remount the panel — its local
@@ -114,9 +114,15 @@ export default function ContaShopeePage() {
         excludedFields={shopeeExcludedFields}
         fields={fields}
         transientFields={CAMPOS_TRANSIENTES}
-        transactionWrites={(_id, values, context) =>
-          escritasMarcasDaContaShopee(db, integracaoId, values, context)
-        }
+        transactionWrites={(_id, values, context) => {
+          const delta = lerAlteracoesMarcasShopee(values[CAMPO_MARCAS_SHOPEE]);
+          if (delta?.remover.length && !canDeleteNow()) {
+            throw new AfterSaveBlockedError(
+              'Desfaça as exclusões pendentes para salvar sem acesso de Super user.',
+            );
+          }
+          return escritasMarcasDaContaShopee(db, integracaoId, values, context);
+        }}
         saveLabel="Salvar alterações"
         canEdit={canWrite}
         readOnly={!canWrite}

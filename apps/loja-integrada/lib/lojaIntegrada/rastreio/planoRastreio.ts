@@ -64,6 +64,7 @@ import {
 } from '@delfrance/schemas';
 
 import { deepEqual } from '../core/igualdadeJsonLi';
+import { microsArmazenadoLi, microsDeMillisLi } from '../pedidos/dataLi';
 import { limparHistoricoLi } from '../pedidos/estadoPedidoLi';
 import { vazioArmazenadoLi } from '../pedidos/vazioArmazenado';
 import type { EnvioDoPedidoLi } from './identidadeRastreio';
@@ -245,8 +246,43 @@ export const ESTADOS_DESPACHADOS_LI: ReadonlySet<string> = new Set<string>([
   ESTADO_FRETE.enderecoNaoEncontrado,
 ]);
 
-/** Why an event no longer acts: the delivery superseded it, or the pedido moved backwards. */
-export type MotivoSuperadoLi = 'superado-por-entrega' | 'evento-desatualizado';
+/**
+ * Why an event no longer acts: the delivery superseded it, the pedido moved
+ * backwards, or the event came too long after the order was created
+ * ({@link eventoForaDaJanelaLi}).
+ */
+export type MotivoSuperadoLi = 'superado-por-entrega' | 'evento-desatualizado' | 'pedido-antigo';
+
+/**
+ * How many days after the order's creation a freight event is still written
+ * back. Past it, the event is housekeeping on an old order (a bulk "Confirmar
+ * entrega" of 2025 orders on 2026-12-14 queued ~270 of them), and writing it
+ * would move a long-closed order in the store and may e-mail its buyer.
+ */
+export const JANELA_RASTREIO_LI_DIAS = 90;
+
+/** {@link JANELA_RASTREIO_LI_DIAS} in µs, the unit the comparison runs in. */
+const JANELA_RASTREIO_LI_US = JANELA_RASTREIO_LI_DIAS * 24 * 60 * 60 * 1_000_000;
+
+/**
+ * Whether an event comes too long after its order was created: `pedido-antigo`
+ * when the event is MORE than {@link JANELA_RASTREIO_LI_DIAS} days after the
+ * stored creation stamp (exactly the window still acts), else `null` = act.
+ *
+ * Both sides in µs: the event clock is ms (`microsDeMillisLi`), the stored
+ * `timestamp` is read tolerantly (`microsArmazenadoLi`: µs, ms, ISO or `Date`),
+ * so a stamp another writer left in ms never makes a recent order look old.
+ * An absent or unreadable stamp ACTS (fail open: an order is never dropped
+ * because its creation date could not be read).
+ */
+export function eventoForaDaJanelaLi(
+  eventoEmMs: number,
+  timestampArmazenado: unknown,
+): 'pedido-antigo' | null {
+  const criadoUs = microsArmazenadoLi(timestampArmazenado);
+  if (criadoUs === null) return null;
+  return microsDeMillisLi(eventoEmMs) - criadoUs > JANELA_RASTREIO_LI_US ? 'pedido-antigo' : null;
+}
 
 /**
  * Whether the event the pedido no longer describes: `null` = act.

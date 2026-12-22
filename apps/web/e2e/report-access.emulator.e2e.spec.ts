@@ -75,6 +75,25 @@ test('keeps report routes out of packing work and honors a checkout report grant
     } finally {
       await supervisor.close();
     }
+    const manager = await openWithPermissions(PERM.pedido.read | PERM.relatoriosVendas.read);
+    try {
+      const page = await manager.newPage();
+      await page.goto('/relatorios');
+      await page.getByRole('main').getByRole('link', { name: '→ Vendas por período' }).click();
+      await expect(page).toHaveURL('/relatorios/vendas');
+      await expect(page.getByRole('tab', { name: 'Comparativo anual' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await page.getByLabel('Data inicial', { exact: true }).fill('2025-06-12');
+      await page.getByLabel('Data final', { exact: true }).fill('2025-06-12');
+      await page.getByRole('button', { name: 'Consultar', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Atualizar', exact: true })).toBeVisible({
+        timeout: 20000,
+      });
+    } finally {
+      await manager.close();
+    }
   } finally {
     await auth.deleteUser(uid);
   }

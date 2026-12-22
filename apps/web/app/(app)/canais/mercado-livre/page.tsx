@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
@@ -15,6 +16,10 @@ import { TableView, type ActionConfig } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import { ImportarPedidoDialog } from './_components/ImportarPedidoDialog';
 import { MassImportDialog } from './_components/MassImportDialog';
 import { MercadoLivreCallbackToast } from './_components/MercadoLivreCallbackToast';
@@ -32,10 +37,11 @@ export default function CanalMercadoLivrePage() {
   // /canais/whatsapp). `usePermission` reports `false` while claims resolve,
   // so the buttons appear a beat after mount.
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { allowed: canImportOrder } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const massImport = useMassImportAction();
   const priceSync = usePriceSyncAction();
+  const recalcular = useRecalcularPrecosAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
   const [contaImportacao, setContaImportacao] = useState<ContaRef | null>(null);
   const importOrderAction: ActionConfig<Integracao> = {
@@ -122,6 +128,7 @@ export default function CanalMercadoLivrePage() {
         actions={[
           ...(canImportOrder ? [importOrderAction] : []),
           ...(canWrite ? [massImport.action, priceSync.action] : []),
+          ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
             ? [
                 {
@@ -141,6 +148,7 @@ export default function CanalMercadoLivrePage() {
                       'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
                   },
                   run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                    if (!canDeleteNow()) return;
                     await Promise.all(
                       rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
                     );
@@ -155,6 +163,7 @@ export default function CanalMercadoLivrePage() {
           stay mounted unconditionally: the action opens them. */}
       <MassImportDialog state={massImport.state} />
       <PriceSyncDialog state={priceSync.state} />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {contaImportacao && canImportOrder && (
         <ImportarPedidoDialog conta={contaImportacao} onClose={() => setContaImportacao(null)} />
       )}

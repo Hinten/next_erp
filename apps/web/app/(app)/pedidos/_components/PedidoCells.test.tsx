@@ -1168,7 +1168,7 @@ describe('IntegracaoCell — page-wide lookup, no per-row read', () => {
   });
 });
 
-describe('FreteCell — passthrough', () => {
+describe('FreteCell — status badges', () => {
   afterEach(() => {
     dereferenceMock.mockReset();
     queryState.current = { data: null, isLoading: false };
@@ -1212,7 +1212,7 @@ describe('FreteCell — passthrough', () => {
       />,
     );
     // Mantine encodes the variant on a data attribute on the Badge root —
-    // present only on the HoverCard branch, absent from the plain-text one.
+    // present on statuses with label actions.
     expect(container.querySelector('[data-variant]')).toBeTruthy();
   });
 
@@ -1240,7 +1240,7 @@ describe('FreteCell — passthrough', () => {
     expect(container.querySelector('[data-variant]')).toBeTruthy();
   });
 
-  it('keeps the lightweight tooltip for a non-generic tipo with nothing to act on yet', () => {
+  it('keeps the plain-text status for a non-generic tipo without label actions', () => {
     dereferenceMock.mockReturnValue({ id: 'ret-1', path: 'int_frete/ret-1' });
     queryState.current = { data: 'retiradaNaLoja', isLoading: false };
     const { container } = wrap(

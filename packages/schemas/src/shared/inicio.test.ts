@@ -1,21 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { ESTADO_PEDIDO } from '../pedido/collection/pedido';
+import { ESTADO_PEDIDO, pedidoSchema } from '../pedido/collection/pedido';
 import { ESTADO_FRETE } from './frete';
 import { INTEGRACAO_TIPO } from '../integracao';
 import {
   canalInicioElegivel,
   DESPACHO_METRICAS,
   inicioCheckoutJanela,
+  despachoPorMetrica,
+  proximoDespacho,
+  rotuloDespacho,
   inicioDespachoJanela,
+  inicioDespachoFonte,
+  inicioDespachoCondicao,
   inicioDespachoPredicado,
   inicioDespachoHref,
   inicioVendasPredicado,
+  vendedorPedidoPredicado,
+  vendedoresPedidoSchema,
   parseInicioDespacho,
   vendasInicioResultado,
   mapQueryPredicate,
   type QueryPredicate,
   type DespachoMetrica,
 } from './inicio';
+
+it('matches the two seller paths without changing the stored value or including other users', () => {
+  const field = pedidoSchema.shape.vendedorPedidoOuterRef;
+  const predicate = vendedorPedidoPredicado('abc');
+  for (const path of ['usuarios/abc', 'documents/usuarios/abc']) {
+    expect(field.parse(path)).toBe(path);
+    expect(matches(predicate, { vendedorPedidoOuterRef: path })).toBe(true);
+  }
+  for (const path of [null, 'usuarios/abcd', 'documents/usuarios/ABC', 'clientes/abc']) {
+    expect(matches(predicate, { vendedorPedidoOuterRef: path })).toBe(false);
+  }
+  expect(field.safeParse('clientes/abc').success).toBe(false);
+  expect(field.safeParse('usuarios/abc/more').success).toBe(false);
+  expect(
+    vendedoresPedidoSchema.safeParse([{ uid: 'abc', nome: 'Ana', email: 'private' }]).success,
+  ).toBe(false);
+});
 
 function matches(predicate: QueryPredicate, row: Record<string, unknown>): boolean {
   return mapQueryPredicate<boolean>(predicate, {
@@ -54,6 +78,24 @@ describe('dashboard local calendar', () => {
       fimUs: (new Date(2026, 8, next).getTime() - 1) * 1000,
     });
   });
+  it.each([
+    [8, 24, 25, 26],
+    [8, 25, 26, 29],
+    [8, 26, 27, 28],
+    [8, 27, 28, 29],
+    [8, 28, 29, 30],
+    [8, 30, 31, 32],
+    [11, 31, 32, 33],
+  ] as const)('previews local deadlines from month %i day %i', (month, day, first, next) => {
+    const amanha = proximoDespacho(new Date(2026, month, day, 14));
+    expect(amanha).toEqual({
+      inicioUs: new Date(2026, month, first).getTime() * 1000,
+      fimUs: new Date(2026, month, next).getTime() * 1000 - 1,
+    });
+    expect(rotuloDespacho({ ...amanha, canalId: 'a', metrica: 'paraAmanha' })).toBe(
+      day === 25 ? 'Para segunda' : 'Para amanhã',
+    );
+  });
   it('keeps the Monday week crossing a month boundary', () => {
     const now = new Date(2026, 9, 1, 13);
     expect(inicioCheckoutJanela(now)).toEqual({
@@ -86,38 +128,66 @@ describe('dispatch counters and destination sets', () => {
     row('overdue', 999, ESTADO_FRETE.emSeparacao),
     row('start', 1000, ESTADO_FRETE.iniciado),
     row('packed', 1500, ESTADO_FRETE.empacotado),
+    row('label', 1500, ESTADO_FRETE.aguardandoPostagem, true),
+    row('checkout', 1500, ESTADO_FRETE.checkFinalizado),
+    row('pickup', 1500, ESTADO_FRETE.aguardandoRetirada),
     row('end', 2000, ESTADO_FRETE.iniciado, true),
     row('future', 2001, ESTADO_FRETE.iniciado),
     row('future-printed', 2001, ESTADO_FRETE.iniciado, true),
     row('future-ready', 9000, ESTADO_FRETE.checkFinalizado),
     row('future-packed', 9000, ESTADO_FRETE.empacotado),
     row('old-ready', 999, ESTADO_FRETE.checkFinalizado),
-    row('posted', 1500, ESTADO_FRETE.aCaminho),
+    row('posted', 1500, ESTADO_FRETE.postado),
+    row('in-transit', 1500, ESTADO_FRETE.aCaminho),
     row('incoming', 1500, ESTADO_FRETE.iniciado, false, { ehSaida: false }),
     row('unpaid', 1500, ESTADO_FRETE.iniciado, false, { estado: ESTADO_PEDIDO.iniciado }),
     row('other-channel', 1500, ESTADO_FRETE.iniciado, false, {
       integracaoPedidoOuterRef: 'documents/integracao/b',
     }),
   ];
+  it('includes pending orders at both preview boundaries even inside the current weekend', () => {
+    const date = new Date(2026, 8, 26);
+    const current = { canalId: 'a', ...inicioDespachoJanela(date), amanha: proximoDespacho(date) };
+    const { inicioUs, fimUs } = current.amanha;
+    const predicate = inicioDespachoPredicado(despachoPorMetrica(current, 'paraAmanha'));
+    for (const deadline of [inicioUs - 1, inicioUs, fimUs, fimUs + 1]) {
+      const order = row('order', deadline, ESTADO_FRETE.iniciado);
+      expect(matches(inicioDespachoFonte(current), order)).toBe(true);
+      expect(matches(predicate, order)).toBe(deadline === inicioUs || deadline === fimUs);
+    }
+    expect(matches(predicate, row('ready', inicioUs, ESTADO_FRETE.checkFinalizado))).toBe(false);
+  });
   const expected: Record<DespachoMetrica, string[]> = {
-    faltam: ['start', 'packed', 'end'],
+    faltam: ['overdue', 'start', 'packed', 'label', 'end'],
     atrasados: ['overdue'],
-    despachados: ['packed', 'future-ready', 'future-packed'],
+    despachados: ['checkout', 'pickup', 'future-ready'],
     faltaImprimir: ['overdue', 'start', 'packed'],
+    paraAmanha: ['future', 'future-printed'],
     proximosDias: ['future', 'future-printed', 'future-packed'],
     proximosDiasSemImpressao: ['future', 'future-packed'],
-    total: ['overdue', 'start', 'packed', 'end', 'future-ready', 'future-packed'],
+    total: ['overdue', 'start', 'packed', 'label', 'checkout', 'pickup', 'end', 'future-ready'],
   };
   it.each(Object.keys(DESPACHO_METRICAS) as DespachoMetrica[])(
     '%s links match their counter, including exact bounds and future prepared orders',
     (metrica) => {
-      const value = { ...window, metrica };
+      const value = despachoPorMetrica(
+        { ...window, amanha: { inicioUs: 2001, fimUs: 8999 } },
+        metrica,
+      );
       const decoded = parseInicioDespacho(
         new URL(inicioDespachoHref(value), 'https://example.com').searchParams
           .get('inicioDespacho')!
           .slice(3),
       );
       expect(decoded).toEqual(value);
+      expect(
+        rows
+          .filter(
+            (r) =>
+              matches(inicioDespachoFonte(window), r) && matches(inicioDespachoCondicao(value), r),
+          )
+          .map((r) => r.id),
+      ).toEqual(expected[metrica]);
       expect(
         rows.filter((r) => matches(inicioDespachoPredicado(decoded!), r)).map((r) => r.id),
       ).toEqual(expected[metrica]);

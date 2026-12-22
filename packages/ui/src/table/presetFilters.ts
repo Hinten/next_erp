@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { QueryPredicate } from '@delfrance/schemas';
 import type { PipelineOrderSpec } from '@delfrance/data';
 import type { ColumnFilterValue } from '../schema/types';
@@ -5,6 +6,10 @@ import type { ColumnFilterValue } from '../schema/types';
 export interface TablePresetFilter {
   key: string;
   label: string;
+  renderToolbar?: (props: {
+    value: ColumnFilterValue | undefined;
+    onChange: (next: ColumnFilterValue | undefined) => void;
+  }) => ReactNode;
   formatValue: (value: ColumnFilterValue['value']) => string;
   resolve: (
     value: ColumnFilterValue,

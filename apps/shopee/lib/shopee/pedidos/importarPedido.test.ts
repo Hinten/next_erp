@@ -45,6 +45,7 @@ import { salvarFreteShopee } from './freteTx';
 import { SUBTIPO_PAGAMENTO_DIVERGENTE } from './incidentesProduto';
 import { mapearItensShopee } from './itens';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee, makePedidoIdShopee } from './orderIds';
+import { MOTIVO_FORMA_SHOPEE } from './pagamentoMapping';
 import { microsDeSegundosShopee } from './orderMapping';
 
 /**
@@ -1023,6 +1024,91 @@ describe('importarPedidoShopee — o dinheiro da ordem (paridade com o legado)',
       c.db.idsEm(`${PEDIDO_PATH}/incidentes`).filter((id) => id === SUBTIPO_PAGAMENTO_DIVERGENTE),
     ).toHaveLength(1);
     expect(linhaDoImport(0).pagamentoDivergente).toBe(false);
+  });
+
+  it('a linha de log leva o que o comprador pagou ALÉM das linhas — os campos candidatos do escrow', async () => {
+    // Valores de mentira. O que se testa é QUAL campo do escrow vai para QUAL
+    // chave do log, para que uma leitura de log diga onde mora o excedente.
+    const base = escrowSGCom({
+      renda: {
+        buyer_total_amount: 35,
+        instalment_plan: '3',
+        buyer_transaction_fee: 1.25,
+        credit_card_transaction_fee: 1.89,
+      },
+    });
+    const c = cenario({
+      escrow: {
+        ...base,
+        buyer_payment_info: {
+          ...base.buyer_payment_info!,
+          initial_buyer_txn_fee: 2.5,
+          iof_tax_amount: 0.12,
+          is_paid_by_credit_card: true,
+        },
+      },
+    });
+
+    await importar(c);
+
+    const campos = linhaDoImport(0);
+    expect(campos.fechamento).toBe('pago-acima');
+    expect(campos.metodoPagamento).toBe(detalheSG().payment_method);
+    expect(campos.formaMotivo).toBe(MOTIVO_FORMA_SHOPEE.carteira);
+    expect(campos.parcelas).toBe(3);
+    expect(campos.cobrancaDoComprador).toEqual({
+      instalmentPlan: '3',
+      buyerTransactionFee: 1.25,
+      creditCardTransactionFee: 1.89,
+      initialBuyerTxnFee: 2.5,
+      // The snapshot keeps the SG checkout's 31,99 while the live total moved
+      // to 35 — so the clock guard refuses and the residual stays `pago-acima`.
+      totalNoCheckout: 31.99,
+      totalAgora: 35,
+      iofTaxAmount: 0.12,
+      pagoComCartao: true,
+    });
+    expect(campos.encargoDoComprador).toBeNull();
+  });
+
+  it('o encargo do parcelamento explica o excesso: SEM incidente, e `tarifas` sem o encargo', async () => {
+    // Lines 30 + freight 1,99 = 31,99; the buyer paid 35 = 31,99 + 3,01 of
+    // instalment charge, the snapshot and the live total agree, escrow 30,70.
+    const base = escrowSGCom({ renda: { buyer_total_amount: 35 } });
+    const c = cenario({
+      escrow: {
+        ...base,
+        buyer_payment_info: {
+          ...base.buyer_payment_info!,
+          buyer_total_amount: 35,
+          initial_buyer_txn_fee: 3.01,
+          is_paid_by_credit_card: true,
+        },
+      },
+    });
+
+    await importar(c);
+
+    const campos = linhaDoImport(0);
+    expect(campos.fechamento).toBe('encargo-do-comprador');
+    expect(campos.encargoDoComprador).toBe(3.01);
+    expect(campos.pagamentoDivergente).toBe(false);
+    expect(c.db.store[INCIDENTE_DIVERGENTE_PATH]).toBeUndefined();
+    const pagamento = c.db.store[`${PAGAMENTOS_PATH}/${PAGAMENTO_ID}`]!.data;
+    expect(pagamento.valor).toBe(30);
+    // 35 − 3,01 − 30,70 — the pre-fix spread read 4,30.
+    expect(pagamento.tarifas).toBe(1.29);
+  });
+
+  it('⚠️ NEAR-MISS: sem escrow, a cobrança do comprador é `null` — nunca um objeto de zeros', async () => {
+    const c = cenario();
+    c.getEscrowDetail.mockRejectedValue(erroApi('error_server', 'transient'));
+    await importar(c);
+    const campos = linhaDoImport(0);
+    expect(campos.escrow).toBe(false);
+    expect(campos.cobrancaDoComprador).toBeNull();
+    // O método vem do DETALHE, então continua lá mesmo sem escrow.
+    expect(campos.metodoPagamento).toBe(detalheSG().payment_method);
   });
 
   it('⚠️ NEAR-MISS: o pedido que FECHA não abre o incidente', async () => {

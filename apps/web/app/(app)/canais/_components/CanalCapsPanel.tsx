@@ -111,6 +111,14 @@ export const CAMPOS_CAPS: Record<CampoCaps, DescritorCampo> = {
   perguntas: { rotulo: 'Perguntas', ler: (c) => c.perguntas },
   mensagensPosVenda: { rotulo: 'Mensagens pós-venda', ler: (c) => c.mensagensPosVenda },
   reclamacoes: { rotulo: 'Reclamações', ler: (c) => c.reclamacoes },
+  auditoriaTarifasDevolucao: {
+    rotulo: 'Auditar tarifas da devolução',
+    ler: (c) => c.auditoriaTarifasDevolucao,
+  },
+  auditoriaReputacaoDevolucao: {
+    rotulo: 'Auditar impacto da devolução na reputação',
+    ler: (c) => c.auditoriaReputacaoDevolucao,
+  },
   origensConversa: { rotulo: 'Origens na caixa de entrada', ler: (c) => c.origensConversa },
 };
 
@@ -153,6 +161,10 @@ const GRUPOS: ReadonlyArray<{ readonly titulo: string; readonly campos: readonly
   {
     titulo: 'Mensagens',
     campos: ['perguntas', 'mensagensPosVenda', 'reclamacoes', 'origensConversa'],
+  },
+  {
+    titulo: 'Devoluções',
+    campos: ['auditoriaTarifasDevolucao', 'auditoriaReputacaoDevolucao'],
   },
 ];
 

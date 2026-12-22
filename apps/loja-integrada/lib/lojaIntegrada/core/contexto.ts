@@ -69,8 +69,8 @@
  * request is never sent; a request the getter refuses (a park) reports nothing.
  *
  * There is no local expiry refusal: `tokenExpiraEmMs` is advisory (a renewal in
- * the painel keeps the token alive past it), and Loja Integrada's 401 is the
- * verdict.
+ * the painel keeps the token alive past it; `null` is a token the operator
+ * stated never expires), and Loja Integrada's 401 is the verdict.
  *
  * ## Every call is logged, and the caller cannot change how
  *

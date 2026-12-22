@@ -21,8 +21,14 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
   billed to — a stranger's account. `melhorEnvioOauthState.consume` is the anchor
   that makes it single-use; it runs BEFORE the exchange and fails as `bad_state`.
 - `app/api/webhooks/melhor-envio/route.ts` — ME status webhook (HMAC-signed; no Bearer).
-- `functions/` — isolated task processor + 30-minute resilience sweep for the
-  enqueue-first notification pipeline. See `functions/DEPLOY.md`.
+- `functions/` — isolated task processor + ten-minute resilience sweep for the
+  enqueue-first notification pipeline, and the 30-minute tracking poll
+  (`lib/freight/rastreioPeriodico.ts`, the port of the legacy
+  `rastreioMelhorEnvios`). ⚠️ The webhook alone is not enough: Melhor Envio
+  sends a status change once, only to the webhook registered at that moment,
+  and drops it after 5 failed attempts. The poll is what catches those up, and
+  it writes through the webhook's own `processMelhorEnvioNotification`. See
+  `functions/DEPLOY.md`.
 - `lib/freight/*` — `loadMelhorEnvioContext`, the Firestore token store, the
   signed-state HMAC, and the error→HTTP mapper.
   ⚠️ **Every Melhor Envio call is bounded (#1679)** — `PRAZO_ME_MS` in the
@@ -76,8 +82,10 @@ in the shared package `@delfrance/integrations-freight-br`.
 3. **All Firestore access via `@delfrance/data/admin/collections` handles** —
    raw `.collection()`/`.doc()`/`.collectionGroup()` is lint-banned (except the
    `lib/firebase/admin.ts` singleton).
-4. **Secrets in Cloud Secret Manager** (`MELHOR_ENVIO_CLIENT_SECRET`,
-   `MELHOR_ENVIO_STATE_SECRET`). Never commit them.
+4. **Secrets in Cloud Secret Manager** (`MELHOR_ENVIO_CLIENT_ID`,
+   `MELHOR_ENVIO_CLIENT_SECRET`, `MELHOR_ENVIO_STATE_SECRET`), mapped by the
+   `env:` block of `apphosting.yaml` under the same secret ids the `functions/`
+   bind. Never commit the values.
 5. **CORS** is handled by `proxy.ts` (Next 16 middleware) for `/api/freight/*`
    only. The callback + webhook stay OUT of the matcher (no browser preflight).
 
@@ -95,7 +103,10 @@ Set `NEXT_PUBLIC_MELHOR_ENVIO_URL=http://localhost:3005` so apps/web's
 ## Deploy
 
 Firebase App Hosting, own backend (e.g. `melhor-envio-<org>`), root
-`apps/melhor-envio`. Env + secrets via the Firebase console. The OAuth
+`apps/melhor-envio`. Plain env via the Firebase console; the three secrets come
+from `apphosting.yaml`, so grant the backend before its first rollout
+(`firebase apphosting:secrets:grantaccess … --backend melhor-envio`) or the
+build fails. The OAuth
 `redirect_uri` registered in the Melhor Envio dashboard must point at this
 backend: `https://<this-app>/api/oauth/melhor-envio/callback`.
 

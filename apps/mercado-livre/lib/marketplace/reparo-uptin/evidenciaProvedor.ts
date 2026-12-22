@@ -13,6 +13,7 @@
  * that quota, and a 429 it meets pauses the conta's sync.
  */
 import {
+  isMigrationReportAbsent,
   itemSchema,
   ML_MULTIGET_MAX_IDS,
   MercadoLivreError,
@@ -94,7 +95,7 @@ export async function lerEvidenciaProvedor(
     try {
       relatorio = await api.getMigrationLiveListing(itemId);
     } catch (err) {
-      if (!(err instanceof MercadoLivreHttpError) || err.status !== 404) throw err;
+      if (!isMigrationReportAbsent(err)) throw err;
       relatorio = null;
     }
     const destinos = new Map<string, MlItem>();

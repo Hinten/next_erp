@@ -8,7 +8,10 @@
  * different ML resources, neither of which the browser can turn into a URL on its
  * own. Telling them apart is `resolveAnuncioUrl`'s job, not this route's. A legacy
  * listing never gets here — `listingPermalink` builds its URL client-side with no
- * round trip.
+ * round trip — and neither does a família whose member links the browser already
+ * holds (it links a member's own item). When ML no longer resolves the stored
+ * família id, this route falls back to those same member links on disk
+ * (`membrosDaFamilia`) before answering 404.
  *
  * `read`, not `write`: it answers with a public URL and persists nothing (see the
  * ⚠️ in `lib/marketplace/anuncios/anuncioUrl.ts` for why it is not cached).
@@ -25,6 +28,7 @@ import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collect
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { AnuncioUrlSemUserIdError, resolveAnuncioUrl } from '@/lib/marketplace/anuncios/anuncioUrl';
+import { membrosDaFamilia } from '@/lib/marketplace/anuncios/upMemberLink';
 import { refMatchesIntegracao } from '@/lib/marketplace/core/linkRefs';
 import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
@@ -94,13 +98,22 @@ export async function POST(req: Request): Promise<NextResponse> {
 
     // A família's members are found through `GET /users/{sellerId}/items/search`,
     // so the conta's own ML id is part of the question — see `familyItemUrl`.
+    // A família ML no longer resolves falls back to the member links on disk —
+    // the same ones whose own links already open fine in the browser. No conta
+    // filter: ownership was proven through the parent link above.
     const url = await resolveAnuncioUrl(
-      { api, sellerUserId: asNumberOrNull(ctx.conta.user_id) },
+      {
+        api,
+        sellerUserId: asNumberOrNull(ctx.conta.user_id),
+        membrosArmazenados: () => membrosDaFamilia(db, { produtoId, linkDocId }),
+      },
       link,
     );
     if (url == null) {
       // `link.id` was present, so this is ML saying the listing is gone — not
-      // the "never published" case the 409 above covers.
+      // the "never published" case the 409 above covers. For a família that
+      // includes its stored members: ML resolved neither the família nor the
+      // member it was asked about.
       return NextResponse.json(
         { error: 'O anúncio não existe mais no Mercado Livre.' },
         { status: 404 },

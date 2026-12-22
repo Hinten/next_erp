@@ -3,13 +3,15 @@
  * push's two tunables of the Shopee PRICE sync (#1521, step 13) — the
  * `precos/` folder's ONE environment reader family.
  *
- * ⚠️ **The only module under `precos/` that reads the environment**, and it
- * does so exclusively through `envInt` from `@delfrance/data/admin/estoque` —
- * the family step 12's `estoque/constantesEstoque.ts` uses, which treats a
- * blank value as unset and a non-integer or negative one as the default. The
- * folder's raw-text discipline grep exempts THIS file from its environment
- * check and no other, so a second reader anywhere under `precos/` reds that
- * gate. It is the app's THIRD reader family (after `lib/shopee/env.ts` and the
+ * ⚠️ **The only module under `precos/` that reads the environment.** Every
+ * NUMBER goes through `envInt` from `@delfrance/data/admin/estoque` — the
+ * family step 12's `estoque/constantesEstoque.ts` uses, which treats a blank
+ * value as unset and a non-integer or negative one as the default. The ONE
+ * exception is the price valve (the production switch-on, 2026-12-18): its two
+ * values are TEXT, so {@link valvulaPreco} hands them raw to the pure parser in
+ * `./valvulaPreco`, which owns every rule about them. The folder's raw-text
+ * discipline grep exempts THIS file from its environment check and no other,
+ * so a second reader anywhere under `precos/` reds that gate. It is the app's THIRD reader family (after `lib/shopee/env.ts` and the
  * stock constants), and every read is LAZY: a test may stub the environment
  * after import, and a rehearsal retunes with a redeploy instead of a patch.
  *
@@ -34,6 +36,7 @@
 import { envInt } from '@delfrance/data/admin/estoque';
 
 import { concurrentDispatches } from '../estoque/constantesEstoque';
+import { lerValvulaPreco, type ValvulaPreco } from './valvulaPreco';
 
 /* ------------------------- the three wire decisions ------------------------ */
 
@@ -266,9 +269,9 @@ const PAGINA_DE_PRECO_MAXIMA = 50;
  * clamped into `[1, 50]`.
  *
  * The page bounds what one plan write carries: every listing of every anchor on
- * the page lands in `fila` in ONE checkpoint, and the job document is rewritten
- * after every drained item, so a wide page is a large document written many
- * times. A zero would plan nothing and walk no further, so the floor is 1.
+ * the page lands in `fila` in ONE checkpoint, and every later checkpoint
+ * rewrites the whole job document, so a wide page is a large document written
+ * many times. A zero would plan nothing and walk no further, so the floor is 1.
  */
 export function pageLimitPreco(): number {
   return Math.min(PAGINA_DE_PRECO_MAXIMA, Math.max(1, envInt('SHOPEE_PRICE_PAGE_LIMIT', 25)));
@@ -283,17 +286,63 @@ const ITENS_POR_DESPACHO_MAXIMO = 10;
  *
  * Budget arithmetic, stated rather than discovered: per item one masked
  * `precos` read, at most one `get_model_list`, one `update_price`, the link
- * write-backs and the per-item checkpoint — a worst case of ≈ 20 s, so the
+ * write-backs and the checkpoint — a worst case of ≈ 20 s, so the
  * CEILING spends ≈ 200 s of the queue's 300 s timeout, inside the 70 % budget
  * a test pins — so NO value the knob accepts can outrun the timeout. The
  * default IS the ceiling; the knob only goes DOWN. Raising the ceiling is a
  * decision on a MEASURED per-item time (the step's open register item), never
  * an env change: a dispatch that runs out of time is killed mid-item and
- * retried from its last per-item checkpoint.
+ * retried from its last checkpoint.
  */
 export function itensPorDespachoPreco(): number {
   return Math.min(
     ITENS_POR_DESPACHO_MAXIMO,
     Math.max(1, envInt('SHOPEE_PRICE_ITEMS_PER_DISPATCH', 10)),
   );
+}
+
+/* ------------------------ the production switch-on ------------------------ */
+
+/**
+ * The price valve — `SHOPEE_MODO_PRECO` (`off` | `dry-run` | `on`) and
+ * `SHOPEE_CANARIO_PRECO` (blank, `*`, or `<integracaoId>:<item_id>,…`), parsed
+ * by `./valvulaPreco`, whose docblock is the contract. Unset is `off`.
+ *
+ * Read LAZILY on every call, like the knobs above: the App Hosting routes read
+ * it per request, the job's dispatch once per dispatch. ⚠️ The two surfaces
+ * read their OWN deployment's copy — the backend's env and the functions
+ * codebase's `.env.deploy` — and must be set alike.
+ */
+export function valvulaPreco(): ValvulaPreco {
+  return lerValvulaPreco(process.env.SHOPEE_MODO_PRECO, process.env.SHOPEE_CANARIO_PRECO);
+}
+
+/**
+ * The change cap the sender applies against the CURRENT Shopee price (gate
+ * G6b in `./decisaoPreco`): a percentage per direction, `null` = no cap.
+ */
+export interface LimitesDeVariacaoPreco {
+  /** Refuse a rise above `atual × (1 + maxAltaPct / 100)`. */
+  readonly maxAltaPct: number | null;
+  /** Refuse a drop below `atual × (1 − maxQuedaPct / 100)`; only reached with `baixarPreco`. */
+  readonly maxQuedaPct: number | null;
+}
+
+/**
+ * The change cap — `SHOPEE_PRECO_MAX_ALTA_PCT` and `SHOPEE_PRECO_MAX_QUEDA_PCT`,
+ * whole percentages, default 50 each (a proposal the first dry run tests), and
+ * an explicit `0` turns that direction OFF. ⚠️ Blank, non-integer and negative read as the
+ * DEFAULT (`envInt`'s rule), never as off: a typo must not remove a guard.
+ *
+ * ⚠️ A drop cap of 100 or more can never trip (a price is always above zero),
+ * and the decrease guard still refuses every drop the operator did not
+ * authorise — this cap is the second line behind it, for the runs that do.
+ */
+export function limitesDeVariacaoPreco(): LimitesDeVariacaoPreco {
+  const alta = envInt('SHOPEE_PRECO_MAX_ALTA_PCT', 50);
+  const queda = envInt('SHOPEE_PRECO_MAX_QUEDA_PCT', 50);
+  return {
+    maxAltaPct: alta > 0 ? alta : null,
+    maxQuedaPct: queda > 0 ? queda : null,
+  };
 }

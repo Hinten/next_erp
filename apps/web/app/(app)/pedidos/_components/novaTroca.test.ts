@@ -32,6 +32,54 @@ function load(...docs: (Record<string, unknown> | null)[]) {
 }
 
 describe('Nova troca', () => {
+  const refs = {
+    integracaoPedidoOuterRef: 'documents/integracao/1',
+    operacaoPedidoOuterRef: 'documents/operacao/2',
+  };
+  const sale = { ...origin, ...refs };
+
+  it('inherits both references from a single order or equivalent legacy references', async () => {
+    expect((await load(sale)).defaults).toMatchObject(refs);
+    const legacy = {
+      ...origin,
+      integracaoPedidoOuterRef: '1',
+      operacaoPedidoOuterRef: 'operacao/2',
+    };
+    expect((await load(legacy, sale)).defaults).toMatchObject(refs);
+    expect((await load(origin)).defaults).toMatchObject({
+      integracaoPedidoOuterRef: null,
+      operacaoPedidoOuterRef: null,
+    });
+  });
+
+  it.each(['integracaoPedidoOuterRef', 'operacaoPedidoOuterRef'] as const)(
+    'leaves only %s empty when missing or conflicting',
+    async (field) => {
+      const expected = { ...refs, [field]: null };
+      const missing = { ...sale, [field]: null };
+      expect((await load(missing)).defaults).toMatchObject(expected);
+      expect((await load(missing, sale)).defaults).toMatchObject(expected);
+      expect((await load(sale, missing)).defaults).toMatchObject(expected);
+      expect(
+        (await load(sale, sale, { ...sale, [field]: refs[field] + '1' })).defaults,
+      ).toMatchObject(expected);
+    },
+  );
+
+  it('uses only a price list shared by all selected orders', async () => {
+    const ref = 'documents/listaDePrecos/1';
+    const a = { ...origin, listaDePrecosOuterRef: ref };
+    const b = { ...origin, listaDePrecosOuterRef: 'listaDePrecos/1' };
+    expect((await load(a)).defaults.listaDePrecosOuterRef).toBe(ref);
+    expect(
+      (await load(b, a, { ...origin, listaDePrecosOuterRef: '1' })).defaults.listaDePrecosOuterRef,
+    ).toBe(ref);
+    expect(
+      (await load(a, b, { ...origin, listaDePrecosOuterRef: '11' })).defaults.listaDePrecosOuterRef,
+    ).toBeNull();
+    expect((await load(a, origin)).defaults.listaDePrecosOuterRef).toBeNull();
+    expect((await load(origin, a)).defaults.listaDePrecosOuterRef).toBeNull();
+  });
   it('preserves each line and the first fiscal address, without copying sale fields', async () => {
     const seed = await load(origin, {
       ...origin,
@@ -43,7 +91,10 @@ describe('Nova troca', () => {
     expect(Object.keys(seed.defaults).sort()).toEqual([
       'clientePedidoOuterRef',
       'enderecoFiscalOuterRef',
+      'integracaoPedidoOuterRef',
       'itensDevolvidos',
+      'listaDePrecosOuterRef',
+      'operacaoPedidoOuterRef',
     ]);
     expect(seed.defaults.clientePedidoOuterRef).toBe(origin.clientePedidoOuterRef);
     expect(seed.defaults.enderecoFiscalOuterRef).toBe(origin.enderecoFiscalOuterRef);
@@ -110,6 +161,11 @@ describe('Nova troca', () => {
     ).toBe(true);
     expect(changed({ ...origin, estado: ESTADO_PEDIDO.cancelado })).toBe(true);
     expect(changed({ ...origin, clientePedidoOuterRef: '10' })).toBe(true);
+    expect(changed({ ...origin, integracaoPedidoOuterRef: 'documents/integracao/nova' })).toBe(
+      true,
+    );
+    expect(changed({ ...origin, operacaoPedidoOuterRef: 'documents/operacao/nova' })).toBe(true);
+    expect(changed({ ...origin, descontoTotal: 10 })).toBe(true);
     expect(changed({ ...origin, itens: { p: [item] } })).toBe(true);
   });
 });

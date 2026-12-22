@@ -12,6 +12,7 @@ import { CHAVE_NFE_REGEX } from '@delfrance/schemas';
 import { NFeCertError, consultarSituacaoNFe } from '@delfrance/integrations-nfe';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
+import { comPrazoSefazDaRequisicao } from '@/lib/nfe/prazo-sefaz';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { resolveFilialRuntimeByCnpj } from '@/lib/nfe/filial-cert';
 import { safeLog } from '@/lib/nfe/log';
@@ -29,7 +30,7 @@ const querySchema = z.object({
   chave: z.string().regex(CHAVE_NFE_REGEX, 'chave deve ter 44 caracteres no formato da NF-e'),
 });
 
-export async function GET(req: Request): Promise<NextResponse> {
+async function tratarGet(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.fiscal.read);
   if ('error' in auth) return auth.error;
 
@@ -91,3 +92,5 @@ export async function GET(req: Request): Promise<NextResponse> {
     });
   }
 }
+
+export const GET = comPrazoSefazDaRequisicao(tratarGet);

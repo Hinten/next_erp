@@ -19,7 +19,7 @@
  * `precoPlan.ts`) with draining up to `precoItemsPerDispatch()` queued drafts,
  * re-enqueuing itself until the plan cursor exhausts AND the `fila` drains.
  * The resume model (plan only when `fila` is empty and planning isn't
- * concluded), the per-item checkpoint, the capped skip/failure detail lists
+ * concluded), the checkpoint, the capped skip/failure detail lists
  * with uncapped counters, and the final-attempt `failed` stamp all mirror
  * massImport.ts — see its module doc for the rationale behind each.
  *
@@ -53,10 +53,26 @@
  *
  * ---- Per-item gates (1)-(8) live in `precoDraftSend.ts`, shared verbatim
  * with the manual produto-scoped push (#804) so there is only ever ONE place
- * the sent price is decided. This module owns gate (9), the per-item
- * checkpoint, plus the job-level meaning of each outcome: a `pausa` re-enqueues
- * WITHOUT consuming the draft, a `fatal` stamps the job `failed`, and
- * `pulado`/`falha` feed the capped detail lists behind uncapped counters.
+ * the sent price is decided. This module owns gate (9), the checkpoint, plus
+ * the job-level meaning of each outcome: a `pausa` re-enqueues WITHOUT
+ * consuming the draft, a `fatal` stamps the job `failed`, and `pulado`/`falha`
+ * feed the capped detail lists behind uncapped counters.
+ *
+ * ---- ⚠️ Gate (9): an `enviado`/`falha` is checkpointed AT ONCE; a run of
+ * `pulado` shares ONE checkpoint, at the latest when the drain ends. Firestore
+ * bills an update at the size of the WHOLE document, and a checkpoint rewrites
+ * two that grow (this job, with its skip sample, and the open report shard), so
+ * one per skip made a run that sent nothing cost as much as one that sent
+ * everything (~180 write units per listing, 2026-12-21). What the per-item
+ * write protects is a price that LANDED: a crash still replays at most one of
+ * those. A replayed skip only re-reads the listing and rewrites the same row.
+ *
+ * ---- The price valve (`precoValvula.ts`, 2026-12-18): the start route
+ * refuses while `MERCADO_LIVRE_MODO_PRECO` is not `dry-run`/`on` on App Hosting,
+ * and every dispatch re-reads the FUNCTIONS copy — `off` fails the job, and
+ * `dry-run` makes every would-be write a `SIMULADO` skip row carrying both
+ * prices, so a dry run's report (and CSV) is the census of what a live run
+ * would change. The job doc does not record the mode; the rows do.
  *
  * ---- ⚠️ Every terminal `status` write goes through `finalizePriceSyncJob`
  * (#1144), and nothing may reintroduce a bare `merge()` for that field. Six
@@ -113,6 +129,7 @@ import {
   precoReconciliacaoHabilitada,
 } from './precoReconciliacao';
 import { type PriceSyncApi, enviarPrecoDraft } from './precoDraftSend';
+import { MODO_PRECO, MODO_PRECO_ENV, type ValvulaPreco, lerValvulaPreco } from './precoValvula';
 import { loadMercadoLivreContext } from '../core/mercadoLivre';
 import type { MlPriceSyncScheduler } from './mlPriceSyncTasks';
 
@@ -291,6 +308,8 @@ export interface PriceSyncRunDeps {
   fetchReconPage?: FetchPrecoReconPage;
   /** Injectable clock (tests) — one call per dispatch, reused for every persisted timestamp. */
   now?: () => number;
+  /** Injectable price valve (tests); defaults to the env read, `lerValvulaPreco`. */
+  valvula?: () => ValvulaPreco;
 }
 
 function asStringOrNull(v: unknown): string | null {
@@ -640,6 +659,14 @@ export async function processPriceSyncJob(
      */
     let pendentes: LinhaRelatorioEnvioPreco[] = [];
 
+    /**
+     * Drafts consumed in memory whose checkpoint is still owed — skips only, see
+     * gate (9) in the module doc. Zeroed when a checkpoint STARTS, not when it
+     * commits: a commit that throws ends the dispatch, and must not be tried
+     * again on the way out.
+     */
+    let pulosPorGravar = 0;
+
     /** Queue one report row. Deduped by KEY at flush time, never by outcome. */
     const registrarLinha = (linha: LinhaRelatorioEnvioPreco): void => {
       pendentes.push(linha);
@@ -786,6 +813,7 @@ export async function processPriceSyncJob(
      * truthful either way and the evasion is no longer needed.
      */
     const checkpoint = async (): Promise<void> => {
+      pulosPorGravar = 0;
       // Assign each pending row its shard from the PERSISTED counter, so a
       // retried dispatch recomputes the same index rather than drifting.
       const porShard = new Map<number, Record<string, LinhaRelatorioEnvioPreco>>();
@@ -956,6 +984,17 @@ export async function processPriceSyncJob(
       return failJob('integração sem tabela de preços normal');
     }
 
+    // The price valve (`precoValvula.ts`), read ONCE per dispatch so a batch
+    // never mixes two modes. `off` here means the functions env was closed
+    // after the job started (the start route refuses an `off` backend): the
+    // job ends, loudly, rather than draining its fila into skip rows.
+    const valvula = (deps.valvula ?? lerValvulaPreco)();
+    if (valvula.modo === MODO_PRECO.off) {
+      return failJob(
+        `envio de preços do Mercado Livre desligado nas functions (${MODO_PRECO_ENV})`,
+      );
+    }
+
     // (a) PLAN one produto page ONLY when there's nothing left to drain and
     // the plan cursor isn't exhausted — the massImport resume model, with the
     // explicit `planejamentoConcluido` flag standing in for `scrollId == null`
@@ -1009,72 +1048,79 @@ export async function processPriceSyncJob(
       // Fall through: the SAME dispatch starts draining what it just planned.
     }
 
-    // (b) DRAIN up to the per-dispatch cap, checkpointing after EVERY item.
+    // (b) DRAIN up to the per-dispatch cap, checkpointing as gate (9) says.
     const perDispatch = precoItemsPerDispatch();
     let drained = 0;
-    while (fila.length > 0 && drained < perDispatch) {
-      drained += 1;
-      const draft = fila[0]!;
+    try {
+      while (fila.length > 0 && drained < perDispatch) {
+        drained += 1;
+        const draft = fila[0]!;
 
-      // (9) Per-item checkpoint — a crash right after this write resumes from
-      // exactly here on retry, losing at most the one in-flight item; a
-      // replayed already-sent item converges as PRECO_ANTIGO_IGUAL via gate (2).
-      const consume = async (): Promise<void> => {
+        // ---- Gates (1)-(8), shared verbatim with the manual push. The job's
+        // only remaining say is what each outcome MEANS to the checkpoint.
+        const outcome = await enviarPrecoDraft(db, draft, ctx.api, {
+          nowMs,
+          baixarPreco: job.baixarPreco,
+          valvula,
+          origem: { superficie: 'job', jobId: payload.jobId },
+        });
+
+        // A dead credential fails every remaining item identically — reconnecting
+        // the conta is a human action, so fail the whole job.
+        if (outcome.kind === 'fatal') return await failJob(outcome.erro);
+        // NOT consumed: the delayed re-dispatch retries this same draft (a PUT
+        // that landed before the 429 replays as PRECO_ANTIGO_IGUAL via gate 2).
+        if (outcome.kind === 'pausa') return await pausePath(outcome.err);
+
+        // The three terminal branches, each now recording what it did rather than
+        // only that it happened. `outcome.precoAtual` rides every one of them —
+        // this is where the job used to drop it.
+        if (outcome.kind === 'pulado') {
+          registerSkip({
+            itemId: draft.itemId,
+            produtoId: draft.produtoId,
+            code: outcome.code,
+            fase: ENVIO_PRECO_FASE.envio,
+            linkDocId: draft.linkDocId,
+            variacaoProdutoId: draft.variacaoProdutoId,
+            precoAnterior: outcome.precoAtual,
+            preco: draft.preco,
+          });
+        } else if (outcome.kind === 'falha') {
+          registerFailure({
+            itemId: draft.itemId,
+            produtoId: draft.produtoId,
+            code: outcome.code,
+            error: outcome.error,
+            linkDocId: draft.linkDocId,
+            variacaoProdutoId: draft.variacaoProdutoId,
+            precoAnterior: outcome.precoAtual,
+            preco: draft.preco,
+          });
+        } else {
+          registerEnviado({
+            itemId: draft.itemId,
+            produtoId: draft.produtoId,
+            linkDocId: draft.linkDocId,
+            variacaoProdutoId: draft.variacaoProdutoId,
+            preco: outcome.preco,
+            precoAnterior: outcome.precoAtual,
+            variacoes: outcome.variacoes,
+          });
+        }
+
+        // (9) A crash right after this write resumes from exactly here on retry,
+        // losing at most the one in-flight item; a replayed already-sent item
+        // converges as PRECO_ANTIGO_IGUAL via gate (2).
         fila = fila.slice(1);
-        await checkpoint();
-      };
-
-      // ---- Gates (1)-(8), shared verbatim with the manual push. The job's
-      // only remaining say is what each outcome MEANS to the checkpoint.
-      const outcome = await enviarPrecoDraft(db, draft, ctx.api, {
-        nowMs,
-        baixarPreco: job.baixarPreco,
-      });
-
-      // A dead credential fails every remaining item identically — reconnecting
-      // the conta is a human action, so fail the whole job.
-      if (outcome.kind === 'fatal') return failJob(outcome.erro);
-      // NOT consumed: the delayed re-dispatch retries this same draft (a PUT
-      // that landed before the 429 replays as PRECO_ANTIGO_IGUAL via gate 2).
-      if (outcome.kind === 'pausa') return pausePath(outcome.err);
-
-      // The three terminal branches, each now recording what it did rather than
-      // only that it happened. `outcome.precoAtual` rides every one of them —
-      // this is where the job used to drop it.
-      if (outcome.kind === 'pulado') {
-        registerSkip({
-          itemId: draft.itemId,
-          produtoId: draft.produtoId,
-          code: outcome.code,
-          fase: ENVIO_PRECO_FASE.envio,
-          linkDocId: draft.linkDocId,
-          variacaoProdutoId: draft.variacaoProdutoId,
-          precoAnterior: outcome.precoAtual,
-          preco: draft.preco,
-        });
-      } else if (outcome.kind === 'falha') {
-        registerFailure({
-          itemId: draft.itemId,
-          produtoId: draft.produtoId,
-          code: outcome.code,
-          error: outcome.error,
-          linkDocId: draft.linkDocId,
-          variacaoProdutoId: draft.variacaoProdutoId,
-          precoAnterior: outcome.precoAtual,
-          preco: draft.preco,
-        });
-      } else {
-        registerEnviado({
-          itemId: draft.itemId,
-          produtoId: draft.produtoId,
-          linkDocId: draft.linkDocId,
-          variacaoProdutoId: draft.variacaoProdutoId,
-          preco: outcome.preco,
-          precoAnterior: outcome.precoAtual,
-          variacoes: outcome.variacoes,
-        });
+        if (outcome.kind === 'pulado') pulosPorGravar += 1;
+        else await checkpoint();
       }
-      await consume();
+    } finally {
+      // Every way out of the drain — the cap, an empty fila, a rethrown 5xx —
+      // records the skips it still owes, so neither a retry nor the
+      // final-attempt stamp (which reads the stored doc) sees them un-attempted.
+      if (pulosPorGravar > 0) await checkpoint();
     }
 
     // (b2) RECONCILE one link page (#1072) — only once the anchor plan is

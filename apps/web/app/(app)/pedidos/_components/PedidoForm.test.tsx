@@ -73,6 +73,29 @@ vi.mock('./tabs', () => {
       };
     }) => (
       <>
+        <span data-testid="exchange-operation">
+          {String(form.getValues('operacaoPedidoOuterRef'))}
+        </span>
+        <span data-testid="exchange-fields">
+          {String(form.getValues('integracaoPedidoOuterRef'))}|
+          {String(form.getValues('listaDePrecosOuterRef'))}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            form.setValue('integracaoPedidoOuterRef', 'documents/integracao/manual', {
+              shouldDirty: true,
+            });
+            form.setValue('operacaoPedidoOuterRef', 'documents/operacao/manual', {
+              shouldDirty: true,
+            });
+            form.setValue('listaDePrecosOuterRef', 'documents/listaDePrecos/manual', {
+              shouldDirty: true,
+            });
+          }}
+        >
+          Alterar seleção
+        </button>
         <span data-testid="principal-lock" hidden>
           {String(disabled)}:{String(podeVincularItemTikTok)}
         </span>
@@ -127,7 +150,20 @@ vi.mock('./tabs', () => {
     FreteTab: Empty,
     DevolucaoTab: Empty,
     CheckoutTab: Empty,
-    EstadoHistoricoTab: Empty,
+    EstadoHistoricoTab: ({
+      disabled,
+      form,
+    }: {
+      disabled: boolean;
+      form: { getValues: (name: string) => string };
+    }) => (
+      <input
+        aria-label="Estado"
+        readOnly
+        disabled={disabled}
+        value={form.getValues('estado') ?? ''}
+      />
+    ),
     EstoqueSyncTab: Empty,
     ModificacoesTab: Empty,
   };
@@ -267,6 +303,61 @@ import {
 } from '@delfrance/schemas';
 import { PedidoForm } from './PedidoForm';
 
+it.each([true, false])('seeds a clean ordinary draft once (ehSaida=%s)', (ehSaida) => {
+  const draft = (id: string) => (
+    <MantineTestProvider>
+      <PedidoForm
+        ehSaida={ehSaida}
+        onSubmit={async () => {}}
+        novoDefaults={{
+          integracaoPedidoOuterRef: `documents/integracao/${id}`,
+          listaDePrecosOuterRef: `documents/listaDePrecos/${id}`,
+          operacaoPedidoOuterRef: null,
+        }}
+      />
+    </MantineTestProvider>
+  );
+  const { rerender } = render(draft('initial'));
+  const fields = () => screen.getByTestId('exchange-fields').textContent;
+  expect(fields()).toBe('documents/integracao/initial|documents/listaDePrecos/initial');
+  expect(guardState.dirty).toBe(false);
+  fireEvent.click(screen.getByText('Alterar seleção'));
+  rerender(draft('refreshed'));
+  expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
+});
+
+it('keeps manual exchange selections across a refresh and tab switch', () => {
+  const draft = (id: string) => (
+    <MantineTestProvider>
+      <PedidoForm
+        ehSaida
+        onSubmit={async () => {}}
+        trocaDefaults={{
+          clientePedidoOuterRef: null,
+          enderecoFiscalOuterRef: null,
+          itensDevolvidos: null,
+          operacaoPedidoOuterRef: `documents/operacao/${id}`,
+          integracaoPedidoOuterRef: `documents/integracao/${id}`,
+          listaDePrecosOuterRef: `documents/listaDePrecos/${id}`,
+        }}
+      />
+    </MantineTestProvider>
+  );
+  const { rerender } = render(draft('initial'));
+  const operation = () => screen.getByTestId('exchange-operation').textContent;
+  expect(operation()).toBe('documents/operacao/initial');
+  const fields = () => screen.getByTestId('exchange-fields').textContent;
+  expect(fields()).toBe('documents/integracao/initial|documents/listaDePrecos/initial');
+  fireEvent.click(screen.getByText('Alterar seleção'));
+  rerender(draft('refreshed'));
+  expect(operation()).toBe('documents/operacao/manual');
+  expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
+  fireEvent.click(screen.getByRole('tab', { name: /Devolução/ }));
+  fireEvent.click(screen.getByRole('tab', { name: /Principal/ }));
+  expect(operation()).toBe('documents/operacao/manual');
+  expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
+});
+
 function renderCreateForm(ehSaida: boolean) {
   return render(
     <MantineTestProvider>
@@ -338,6 +429,44 @@ describe('PedidoForm — the vendedor is stamped on create, never on edit', () =
 
     expect(screen.getByText('vendedor:documents/usuarios/u-maria')).toBeTruthy();
   });
+});
+
+it.each([true, false])(
+  'keeps the seeded status locked only for a cancelled full return (fixed=%s)',
+  (fixed) => {
+    const estado = fixed ? ESTADO_PEDIDO.cancelado : ESTADO_PEDIDO.iniciado;
+    render(
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={pedidoSalvo({ ehSaida: false, estado })}
+          ehSaida={false}
+          estadoFixo={fixed}
+          onSubmit={async () => {}}
+        />
+      </MantineTestProvider>,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Estado/Histórico' }));
+    const field = screen.getByLabelText<HTMLInputElement>('Estado');
+    expect(field.value).toBe(estado);
+    expect(field.disabled).toBe(fixed);
+  },
+);
+
+it.each([
+  ['the "Desvincular NF-e" copy', 'pedidos/PED-0', true],
+  ['a plain cancelled pedido (near-miss)', null, false],
+] as const)('locks the estado on %s, and says so atop the form', (_rotulo, origem, travado) => {
+  render(
+    <MantineTestProvider>
+      <PedidoForm
+        defaultValues={pedidoSalvo({ estado: ESTADO_PEDIDO.cancelado, nfeDesvinculadaDe: origem })}
+        onSubmit={async () => {}}
+      />
+    </MantineTestProvider>,
+  );
+  expect(screen.queryByText('Pedido cópia de NF-e desvinculada') !== null).toBe(travado);
+  fireEvent.click(screen.getByRole('tab', { name: 'Estado/Histórico' }));
+  expect(screen.getByLabelText<HTMLInputElement>('Estado').disabled).toBe(travado);
 });
 
 describe('PedidoForm — Pagamento tab in create mode', () => {

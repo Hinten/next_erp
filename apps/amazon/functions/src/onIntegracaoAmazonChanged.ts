@@ -38,7 +38,7 @@ import { getDb } from './lib/admin';
  *
  * ONE arm, unlike Shopee's two: Shopee's second arm re-drives deferred pushes when a conta becomes
  * resolvable. This channel chose no connect re-drive (step-3 plan), and its deferred lane already
- * re-drives `adiado/sem-conta` rows (`reprocessAmazonNotifications`, twice an hour).
+ * re-drives `adiado/sem-conta` rows (`reprocessAmazonNotifications`, every ten minutes).
  *
  * ---- The database binding, and what the build define does and does not do ----
  * ⚠️ `database` is the repo's NAMED `default` database, never the `(default)` sentinel: a trigger
