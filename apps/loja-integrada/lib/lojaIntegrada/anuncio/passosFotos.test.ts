@@ -1101,6 +1101,33 @@ describe('photos the store shows only after the run that refused them', () => {
   });
 
   it.each([
+    ['a visible product with no old set', false],
+    ['a hidden product beside a panel photo', true],
+  ] as const)(
+    'one of the three answered 4xx, on %s ⇒ the other two are the set: nothing is sent, and the note tells no one to wait',
+    async (_caso, oculto) => {
+      const fotos = ['arq-1', 'arq-2', 'arq-3'];
+      const loja: Mostra = { fotoAceita: 'nunca-mostra' };
+      const rig = oculto ? montarNova(fotos, { loja }) : montar({ fotos, loja });
+      const idLi = oculto ? N1 : ID;
+      await enviarAte(rig, ETAPA.foto);
+      if (oculto) porFotosNoPainelLi(rig, idLi, [PAINEL_1]);
+      recusarPost(rig, 400);
+      await rig.rodarTudo();
+      expect(notasDeFoto(rig).map((n) => n.itens)).toEqual([['nº 1', 'nº 2', 'nº 3']]);
+      mostrar(rig, idLi);
+      const naLoja = fotosNaLojaLi(rig, idLi);
+      const escritas = rig.registroDasFotos.length;
+      await enviar(rig);
+      expect(rig.registroDasFotos).toHaveLength(escritas);
+      expect(fotosNaLojaLi(rig, idLi)).toEqual(naLoja);
+      expect(notasDeFoto(rig)).toEqual([
+        nota(N.fotosRecusadas, { nomes: ['nº 1'], resultado: 'outras-na-loja' }, ['nº 1']),
+      ]);
+    },
+  );
+
+  it.each([
     ['a panel photo', [PAINEL_1]],
     ['our own photo', []],
   ] as const)(
@@ -1544,6 +1571,36 @@ describe('the photos judged at `corpo`', () => {
     expect(notasDeFoto(rig)).toEqual([nota(N.tabelaNaoEncontrada, {})]);
     expect(fotosNaLojaLi(rig, ID)).toEqual([PAINEL_1]);
   });
+
+  it.each([
+    [
+      'the one with no file gone from the ERP since ⇒ the set is right, and its note tells no one to wait',
+      ['arq-1', 'arq-2', 'arq-3'],
+      'outras-na-loja',
+    ],
+    [
+      'NEAR-MISS the ERP as it was ⇒ the same list waits, and its note says so',
+      ['arq-1', 'arq-2', 'arq-3', 'arq-4'],
+      'so-as-outras',
+    ],
+  ] as const)(
+    'two of four in the store, one refused and one with no file, %s; no photo call',
+    async (_caso, hoje, resultado) => {
+      const rig = montar({
+        fotos: ['arq-1', 'arq-2', 'arq-3', 'arq-4'],
+        familia: { arquivos: semArquivo('arq-4') },
+      });
+      await enviarAte(rig, ETAPA.foto);
+      recusarPost(rig, 400);
+      await rig.rodarTudo();
+      expect(registro(rig).fase).toBe(F.mantida);
+      trocarFotosDoErp(rig, hoje, { semArquivos: ['arq-4'] });
+      expect(await chamadasDe(rig, () => enviar(rig))).toEqual([GET_PAI, GET_FILHO]);
+      expect(notasDeFoto(rig).filter((n) => n.codigo === N.fotosRecusadas)).toEqual([
+        nota(N.fotosRecusadas, { nomes: ['nº 1'], resultado }, ['nº 1']),
+      ]);
+    },
+  );
 
   it('a refused list ⇒ not tried again for 24 h, its note each time; after that, tried again', async () => {
     const rig = montar({ fotos: ['arq-1'], painel: [PAINEL_1] });

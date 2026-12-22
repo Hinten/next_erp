@@ -224,16 +224,19 @@ function notasDaDecisaoLi(
     if (nomes.length === 0) return [];
     return [notaAcumuladaLi(e, N.fotoSemArquivo, nomes, (t) => ({ nomes: t, motivo }), motivo)];
   });
-  if (decisao.acao === 'apagar-extras') {
-    // The set stays and the others go, whatever the record's phase was.
-    const r = x.registro && { ...x.registro, fase: FASE_FOTOS_LI.apagandoAntigas };
-    return [...semArquivo, ...notaDasRecusadasLi(e, erp, r, x.imagens)];
-  }
+  const comRecusadas = (r: RegistroFotosLi | null): NotaAnuncioLi[] => [
+    ...semArquivo,
+    ...notaDasRecusadasLi(e, erp, r, x.imagens),
+  ];
+  // A right set, with or without others to delete: it stays, whatever the record's phase was.
+  const certa = x.registro && { ...x.registro, fase: FASE_FOTOS_LI.apagandoAntigas };
+  if (decisao.acao === 'apagar-extras') return comRecusadas(certa);
   if (decisao.acao !== 'nada') return semArquivo;
   switch (decisao.motivo) {
     case 'igual':
+      return comRecusadas(certa);
     case 'mantida-recente':
-      return [...semArquivo, ...notaDasRecusadasLi(e, erp, x.registro, x.imagens)];
+      return comRecusadas(x.registro);
     case 'sem-fotos-no-erp': {
       const novo = e.crencas.raizOculta && x.imagens.length === 0;
       // A product shown before, with no photo on either side, has nothing to say.
