@@ -689,15 +689,16 @@ export function taxasDaVendaNaoEstornadas(income: ShopeeOrderIncome): ValorAudit
  *   of the debt, an unrelated credit reduces it;
  * - `escrow_amount` (the fallback when the former is absent) EXCLUDES every
  *   adjustment, so the adjustment rows are left out of BOTH sides — the
- *   return's own `order_adjustment` items and the unrelated ones alike.
+ *   return's own `order_adjustment` items and the unrelated ones alike. Except a
+ *   refund debited as one: it is in no list, so it is taken off the balance here, or
+ *   a refund larger than the sale would go unseen.
  *   Subtracting them there would understate (an unrelated charge) or overstate
  *   (an unrelated credit) the residual.
  */
 export function escrowNegativoNaoExplicadoCentavos(
   income: ShopeeOrderIncome,
   itens: readonly ValorAuditoriaDevolucao[],
-  estornadas: readonly ValorAuditoriaDevolucao[],
-  ajustesAlheiosCentavos: number,
+  { estornadas, ajustesAlheiosCentavos, reembolsoPorAjusteCentavos }: TarifasDoEscrow,
 ): number {
   const aposAjustes = income.escrow_amount_after_adjustment;
   if (aposAjustes !== null) {
@@ -708,7 +709,7 @@ export function escrowNegativoNaoExplicadoCentavos(
     return Math.max(0, devido - explicado);
   }
   if (income.escrow_amount === null) return 0;
-  const devido = -centavosDeReais(income.escrow_amount);
+  const devido = -centavosDeReais(income.escrow_amount) - Math.min(0, reembolsoPorAjusteCentavos);
   if (devido <= 0) return 0;
   const naoAjuste = (v: ValorAuditoriaDevolucao) => v.codigo !== CODIGO_TARIFA_SHOPEE.ajuste;
   const explicado =
@@ -834,12 +835,7 @@ export function previaTarifas(
   const retidas = devolucaoTotal ? taxasMantidas : [];
   const retidoCentavos =
     somaCentavosAuditoria(retidas) +
-    escrowNegativoNaoExplicadoCentavos(
-      income,
-      [...achadas.itens, ...retidas],
-      achadas.estornadas,
-      achadas.ajustesAlheiosCentavos,
-    );
+    escrowNegativoNaoExplicadoCentavos(income, [...achadas.itens, ...retidas], achadas);
   const cobradoCentavos = somaCentavosAuditoria(achadas.itens);
 
   const legivel =
@@ -943,19 +939,17 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   const parcial = detalhes.some((d) => d.is_partial_quantity_return === true);
   const alcanceIlegivel = detalhes.some((d) => d.is_partial_quantity_return === null);
   // A reduced refund leaves part of the sale standing, like a partial return does.
-  const reduzido = detalhes.some((d) => d.is_refund_amount_adjusted === true);
+  // A cancelled one refunds nothing: it must not speak for a live one.
+  const reduzido = detalhes.some(
+    (d) => d.status !== STATUS_DEVOLUCAO_SHOPEE.cancelled && d.is_refund_amount_adjusted === true,
+  );
   const devolucaoTotal = reembolsado && !parcial && !alcanceIlegivel && !reduzido;
 
   const itens = [...achadas.itens];
   if (devolucaoTotal) itens.push(...taxasDaVendaNaoEstornadas(income));
   // The cross-check runs on EVERY final reading — partial, unreadable flag or
   // no refund too: a negative escrow is money owed whatever (b) could say.
-  const residual = escrowNegativoNaoExplicadoCentavos(
-    income,
-    itens,
-    achadas.estornadas,
-    achadas.ajustesAlheiosCentavos,
-  );
+  const residual = escrowNegativoNaoExplicadoCentavos(income, itens, achadas);
   if (residual > 0) {
     itens.push(
       valor(
