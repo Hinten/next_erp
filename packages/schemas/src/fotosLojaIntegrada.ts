@@ -19,7 +19,8 @@ import { arquivoIdDaRefDeMidia } from './storage/refDeMidia';
  *     ({@link registroFotosLiSchema}) and what the store shows now. A right set costs no call;
  *  5. the steps of a send, each on one read of the store: {@link resolverEmEnvioLi} (a POST that may
  *     have landed), {@link proximaFotoLi} (what to post next), {@link conferenciaDasFotosLi} (the
- *     look after the posts), {@link alvosDaFaseLi} and {@link fecharFaseLi} (the deletes).
+ *     look after the posts), {@link alvosDaFaseLi}, {@link semFotoApagadaLi} and {@link fecharFaseLi}
+ *     (the deletes).
  *
  * The size chart's photo travels in the list but never counts as a product photo.
  *
@@ -437,8 +438,7 @@ export function decidirFotosLi(e: {
     r.lista.every((f, i) => f.arquivoId === oferta.lista[i]?.arquivoId);
 
   const dePe = new Set(imagens.map((i) => i.id));
-  const novasDePe = (r?.novas ?? []).filter((f) => dePe.has(f.idLi));
-  const recusadas = (r?.recusadas ?? []).filter((id) => !novasDePe.some((f) => f.arquivoId === id));
+  const { novas: novasDePe, recusadas } = comoEstaoLi(r, imagens);
   const contagem = ({ lista, totalFotos }: ListaContadaLi) =>
     contagemFotosLi({ lista, totalFotos, novas: novasDePe, recusadas });
   const ehTabela = (id: number) => nossas.get(id)?.tabela === true;
@@ -504,6 +504,14 @@ function nossasPorIdLi(r: RegistroFotosLi | null): Map<number, FotoPostadaLi> {
   return new Map([...(r?.naLoja ?? []), ...(r?.novas ?? [])].map((f) => [f.idLi, f]));
 }
 
+/** The posted photos that stand now, and the refused files with none of them: a late one counts. */
+function comoEstaoLi(r: RegistroFotosLi | null, imagens: readonly ImagemDoDetalheLi[]) {
+  const dePe = new Set(imagens.map((i) => i.id));
+  const novas = (r?.novas ?? []).filter((f) => dePe.has(f.idLi));
+  const recusadas = (r?.recusadas ?? []).filter((id) => !novas.some((f) => f.arquivoId === id));
+  return { novas, recusadas };
+}
+
 /**
  * OUR photos the store lists now: an image whose store id the record holds (`naLoja` or `novas`),
  * with the store's place. A photo of our file under another id is not ours.
@@ -532,13 +540,11 @@ export function faseDeApagarSegueLi(
   r: RegistroFotosLi,
   imagens: readonly ImagemDoDetalheLi[],
 ): boolean {
-  const dePe = new Set(imagens.map((i) => i.id));
   if (r.fase === FASE_FOTOS_LI.apagandoAntigas) {
-    const novas = r.novas.filter((f) => dePe.has(f.idLi));
-    const recusadas = r.recusadas.filter((id) => !novas.some((f) => f.arquivoId === id));
-    return contagemFotosLi({ ...r, novas, recusadas }) === 'maioria';
+    return contagemFotosLi({ ...r, ...comoEstaoLi(r, imagens) }) === 'maioria';
   }
   if (r.fase !== FASE_FOTOS_LI.desfazendo) return false;
+  const dePe = new Set(imagens.map((i) => i.id));
   const nossas = nossasPorIdLi(r);
   return r.antigas.some((id) => dePe.has(id) && nossas.get(id)?.tabela !== true);
 }
@@ -649,6 +655,20 @@ export function alvosDaFaseLi(r: RegistroFotosLi, imagens: readonly ImagemDoDeta
 }
 
 /**
+ * The record after a photo's delete was answered: the photo is out of every list. So a phase deletes
+ * each photo once, also when the store goes on listing it, and never keeps it as ours.
+ */
+export function semFotoApagadaLi(r: RegistroFotosLi, idLi: number): RegistroFotosLi {
+  const outra = (f: { readonly idLi: number }) => f.idLi !== idLi;
+  return {
+    ...r,
+    antigas: r.antigas.filter((id) => id !== idLi),
+    novas: r.novas.filter(outra),
+    naLoja: r.naLoja.filter(outra),
+  };
+}
+
+/**
  * Close an open delete phase on the read that found nothing left to delete: `apagando-antigas` is
  * `completa`; `desfazendo` is `mantida`, keeping only the new ones that stand. Any other phase is a
  * `TypeError`.
@@ -668,6 +688,15 @@ export function fecharFaseLi(
   const dePe = new Set(imagens.map((i) => i.id));
   const novas = r.novas.filter((f) => dePe.has(f.idLi));
   return { ...r, fase: FASE_FOTOS_LI.mantida, novas, naLoja, antigas: [], em: agoraMs };
+}
+
+/** The files of `lista` the store refused, in order: one that shows now was accepted late. */
+export function recusadasDaListaLi(
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+): string[] {
+  const { recusadas } = comoEstaoLi(r, imagens);
+  return r.lista.map((f) => f.arquivoId).filter((id) => recusadas.includes(id));
 }
 
 /**

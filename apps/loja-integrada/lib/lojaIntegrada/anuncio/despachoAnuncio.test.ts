@@ -68,6 +68,7 @@ import {
   falhaDaEscritaAnuncioLi,
 } from './despachoAnuncio';
 import { type ErroDoFimLi, type FimAnuncioLi, mesclarFatosLi } from './estadoAnuncio';
+import { ACAO_ENVIAR_LI } from './passosEnviar';
 
 const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
@@ -460,9 +461,11 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
-  it('⚠️ not built — an Enviar step the production table has no executor for (the photos) ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
+  it('⚠️ not built — an Enviar step its table has no executor for ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
     const passo = { produtoId: RAIZ, etapa: P.foto, pausas: 0 };
-    const m = montar({ doc: { acao: 'enviar', seq: 1, passo } });
+    const { [P.foto]: _foto, ...semFoto } = ACAO_ENVIAR_LI.passos;
+    const passos = { [ACAO_ANUNCIO_LI.enviar]: { ...ACAO_ENVIAR_LI, passos: semFoto } };
+    const m = montar({ passos, doc: { acao: 'enviar', seq: 1, passo } });
     expect(await m.rodar(1)).toEqual({ desfecho: 'fim', estado: E.erro, etapa: P.foto });
     expect(m.lido()).toMatchObject({
       codigo: CODIGO_ANUNCIO_LI.falhaInterna,

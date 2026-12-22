@@ -13,9 +13,11 @@ import {
   ofertaDeFotosLi,
   origemDasCandidatasLi,
   proximaFotoLi,
+  recusadasDaListaLi,
   registroFotosLiSchema,
   resolverEmEnvioLi,
   resultadoDasRecusadasLi,
+  semFotoApagadaLi,
   type CandidataFotoLi,
   type DecisaoFotosLi,
   type FotoNaLojaLi,
@@ -1168,6 +1170,20 @@ describe('the delete phases', () => {
     expect(alvosDaFaseLi(registro(), [...dez, imagemVelha(901)])).toEqual([]);
   });
 
+  it('`semFotoApagadaLi`: the photo leaves every list, and the others stay as they are', () => {
+    const r = registro({ ...desfazendo, naLoja: [naLoja(1), naLoja(2)] });
+    const { idLi } = postada(1);
+    expect(semFotoApagadaLi(r, idLi)).toEqual({
+      ...r,
+      novas: [postada(0), ...numeros(8, 2).map(postada)],
+      naLoja: [naLoja(2)],
+    });
+    expect(semFotoApagadaLi(apagando, 901)).toEqual({ ...apagando, antigas: [902] });
+    expect(semFotoApagadaLi(r, 777)).toEqual(r);
+    // So a photo the store goes on listing is not a target again.
+    expect(alvosDaFaseLi(semFotoApagadaLi(r, idLi), [imagem(1), imagem(2)])).toEqual([3]);
+  });
+
   it('`fecharFaseLi`: `apagando-antigas` closes `completa`, `desfazendo` `mantida` with what stands', () => {
     expect(fecharFaseLi(apagando, dez, AGORA)).toEqual({
       ...apagando,
@@ -1208,6 +1224,23 @@ describe('the delete phases', () => {
     });
     expect(faseDeApagarSegueLi(soChart, [{ id: CHART.idLi }])).toBe(false);
     expect(faseDeApagarSegueLi(registro({ antigas: VELHAS }), [imagemVelha(901)])).toBe(false);
+  });
+});
+
+describe('recusadasDaListaLi', () => {
+  it('the refused files of the list, in its order; one seen now, or of an older list, is none', () => {
+    const [a, b, c] = ['arq-3', 'arq-1', 'arq-2'].map((arquivoId) => ({
+      arquivoId,
+      tabela: false,
+    }));
+    const r = registro({
+      lista: [a!, b!, c!],
+      novas: [{ arquivoId: 'arq-1', idLi: 61, tabela: false }],
+      recusadas: ['arq-velho', 'arq-1', 'arq-2', 'arq-3'],
+    });
+    expect(recusadasDaListaLi(r, [])).toEqual(['arq-3', 'arq-1', 'arq-2']);
+    expect(recusadasDaListaLi(r, [{ id: 61 }])).toEqual(['arq-3', 'arq-2']);
+    expect(recusadasDaListaLi({ ...r, recusadas: [] }, [])).toEqual([]);
   });
 });
 

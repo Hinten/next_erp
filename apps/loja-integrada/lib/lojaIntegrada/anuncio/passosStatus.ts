@@ -168,11 +168,11 @@ function idLiDaRaiz(e: EntradaDoPassoLi): number | null {
 }
 
 /**
- * The root's store id for a gate step, which never runs for a root with no store id: a Reativar's
- * from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it created included,
- * else as its link names it.
+ * The root's store id for a gate or photo step, which never runs for a root with no store id: a
+ * Reativar's from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it
+ * created included, else as its link names it.
  */
-async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
+export async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
   const idLi =
     e.doc.acao === ACAO_ANUNCIO_LI.enviar
       ? ((await idLiCriadoLi(e, e.doc.produtoId)) ?? idLiDoVinculoDaRaiz(e))
@@ -210,7 +210,7 @@ async function mostradoLi(
   }
   await espelharMembroLi(e, { produtoId: raiz, idLi, pai: true }, d);
   await marcarProdutoPublicado(e.db, raiz);
-  const f = fimDoEnviar(e, {});
+  const f = fimDoEnviar(e, {}, notas);
   const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId: raiz, tirar: idLi };
   return fim({ ...f, fatos: [...fatos, mostrado, ...f.fatos], notas: [...notas, ...f.notas] });
 }
@@ -262,7 +262,7 @@ type LeituraDoPaiLi<L extends LeituraDoDetalheLi> = Exclude<
 >;
 
 /** The main product's deciding GET, then identity, then the brake on the stored fingerprint. */
-async function lerPaiLi<L extends LeituraDoDetalheLi>(
+export async function lerPaiLi<L extends LeituraDoDetalheLi>(
   e: EntradaComMotorLi,
   idLi: number,
   leitura: L,
@@ -287,7 +287,7 @@ async function lerPaiLi<L extends LeituraDoDetalheLi>(
 }
 
 /** The main product's own refusals, each with its label. */
-async function erroDoPai(
+export async function erroDoPai(
   e: EntradaDoPassoLi,
   codigo:
     | typeof CODIGO_ANUNCIO_LI.produtoNaoEncontrado
@@ -529,7 +529,7 @@ async function fimDoEnviarSimuladoLi(
   fatos: readonly FatoAnuncioLi[],
   notas: readonly NotaAnuncioLi[],
 ): Promise<DesfechoDoPassoLi> {
-  const f = fimDoEnviar(e, {});
+  const f = fimDoEnviar(e, {}, notas);
   if (f.estado === ESTADO_ANUNCIO_LI.erro) {
     return fim({ ...f, fatos: [...fatos, ...f.fatos], notas: [...notas, ...f.notas] });
   }

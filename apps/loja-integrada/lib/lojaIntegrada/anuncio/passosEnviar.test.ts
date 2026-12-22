@@ -140,6 +140,9 @@ function naLoja(rig: RigEnviarLi, id: number): DocData {
   return d;
 }
 
+/** A photo the store does not have: with it, the photo steps follow the members'. */
+const COM_FOTO = { fotos: { raiz: ['arq-1'] } } satisfies OpcoesRigEnviarLi['familia'];
+
 /** The rig with the photo steps stubbed, so the job reaches its end. */
 const ate0Fim = (o: OpcoesRigEnviarLi = {}) =>
   montarEnviarLi({ passos: PASSOS_COM_FOTOS_LI, ...o });
@@ -158,20 +161,16 @@ describe('Enviar — an untouched family', () => {
     expect(rig.lido().membros.map((m) => m.feito)).toEqual([true, true]);
   });
 
-  it('the production table: the photo step after the members has no executor ⇒ `erro falha-interna`, ONE ERROR line', async () => {
+  it('the production table: a family with no photo anywhere ends `concluido` with no photo call', async () => {
     const rig = montarEnviarLi();
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
     expect(rig.lido()).toMatchObject({
-      estado: E.erro,
-      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
-      passo: { etapa: ETAPA.foto },
+      estado: E.concluido,
+      avisos: NOTAS_FLUXOS_FECHADOS_LI,
+      fotos: null,
     });
-    expect(rig.logger.error).toHaveBeenCalledTimes(1);
-    expect(rig.logger.error).toHaveBeenCalledWith(
-      '[loja-integrada/anuncio] passo-nao-construido',
-      expect.objectContaining({ etapa: ETAPA.foto }),
-    );
+    expect(rig.logger.error).not.toHaveBeenCalled();
   });
 });
 
@@ -705,7 +704,10 @@ describe('Enviar — a linked variation', () => {
   ] as const)(
     'the store’s variation with %s otherwise ⇒ a problem recorded, nothing sent for it, the chain goes on',
     async (_c, filho, codigo) => {
-      const rig = montarEnviarLi({ filho, familia: { filho: { nome: 'Produto 501 novo' } } });
+      const rig = montarEnviarLi({
+        filho,
+        familia: { filho: { nome: 'Produto 501 novo' }, ...COM_FOTO },
+      });
       await enviarAte(rig, ETAPA.foto);
       expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
       const [problema] = rig.lido().problemas;
@@ -716,7 +718,7 @@ describe('Enviar — a linked variation', () => {
   );
 
   it('the problem’s sentence is the end sentence the same refusal would have given the job', async () => {
-    const rig = montarEnviarLi({ filho: { sku: 'SKU-Z' } });
+    const rig = montarEnviarLi({ filho: { sku: 'SKU-Z' }, familia: COM_FOTO });
     await enviarAte(rig, ETAPA.foto);
     const x = {
       codigo: CODIGO_ANUNCIO_LI.skuDiferente,
@@ -767,7 +769,7 @@ describe('Enviar — a linked variation', () => {
   it('the store shows it as a main product ⇒ its `familia-diferente` problem, nothing sent for it', async () => {
     const rig = montarEnviarLi({
       filho: { tipo: 'atributo' },
-      familia: { filho: { nome: 'Produto 501 novo' } },
+      familia: { filho: { nome: 'Produto 501 novo' }, ...COM_FOTO },
     });
     await enviarAte(rig, ETAPA.foto);
     expect(rig.puts()).toEqual([]);
@@ -890,7 +892,7 @@ describe('Enviar — the end', () => {
         },
       },
     };
-    const rig = montarEnviarLi({ passos, filho: { sku: 'SKU-Z' } });
+    const rig = montarEnviarLi({ passos, filho: { sku: 'SKU-Z' }, familia: COM_FOTO });
     await enviarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, mensagem: comProblemas(2) });
     expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
@@ -924,7 +926,11 @@ describe('Enviar — the end', () => {
 
   it('one variation with two problems of different codes ⇒ both kept', async () => {
     const foto = { produtoId: FILHO_ENVIAR_LI, codigo: 'foto-x', mensagem: 'Uma foto.' };
-    const rig = montarEnviarLi({ passos: ultimoPassoAcrescenta([foto]), filho: { sku: 'SKU-Z' } });
+    const rig = montarEnviarLi({
+      passos: ultimoPassoAcrescenta([foto]),
+      filho: { sku: 'SKU-Z' },
+      familia: COM_FOTO,
+    });
     await enviarTudo(rig);
     expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
       [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
@@ -938,7 +944,7 @@ describe('Enviar — the end', () => {
       codigo: 'codigo-x',
       mensagem: 'Um problema.',
     }));
-    const rig = montarEnviarLi({ passos: ultimoPassoAcrescenta(novos) });
+    const rig = montarEnviarLi({ passos: ultimoPassoAcrescenta(novos), familia: COM_FOTO });
     await enviarTudo(rig);
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
@@ -979,10 +985,15 @@ describe('Enviar — the end', () => {
     expect(rig.puts()).toEqual([]);
   });
 
-  it('the production table: the photo step’s `falha-interna` keeps a variation’s problem', async () => {
-    const rig = montarEnviarLi({ filho: { sku: 'SKU-Z' } });
-    await enviarTudo(rig);
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+  it('an error end at a photo step keeps a variation’s problem', async () => {
+    const rig = montarEnviarLi({ filho: { sku: 'SKU-Z' }, familia: COM_FOTO });
+    await enviarAte(rig, ETAPA.foto);
+    rig.p.fila.push(
+      naProxima('/v1/produto_imagem', 'POST', () => respostaJson(401, {})),
+      naProxima('/v1/produto/500/', 'GET', () => respostaJson(401, {})),
+    );
+    await enviarRestante(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
     expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
       [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
     ]);
@@ -1580,7 +1591,7 @@ describe('Enviar — lost replies', () => {
   ])(
     'the checkpoint recording a variation’s problem lands behind %s ⇒ the chain goes on; the problem once',
     async (_caso, erro, inicio) => {
-      const rig = ate0Fim({ filho: { sku: 'SKU-Z' } });
+      const rig = ate0Fim({ filho: { sku: 'SKU-Z' }, familia: COM_FOTO });
       await enviarAte(rig, ETAPA.corpo);
       const doFilho = async () => {
         while (rig.lido().passo?.produtoId !== FILHO_ENVIAR_LI) await rig.rodarProxima();
