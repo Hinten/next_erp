@@ -656,7 +656,7 @@ describe('filaLeituraLojaIntegrada — the declared options', () => {
     expect(timeout).not.toBe(540);
   });
 
-  it('has 512 MiB of memory — the 256-MiB default ran out on the production nightly', () => {
+  it('has 512 MiB of memory — 256 MiB ran out on the production nightly', () => {
     // The nightly reconcile's first slice peaked at 271-272 MiB with the price
     // arm alone at the production catalogue; the stock arm adds the store's
     // stock list, the snapshot and the kits map to the same slices
@@ -1400,6 +1400,16 @@ describe('every trigger of the codebase', () => {
       expect(fila.rateLimits.maxConcurrentDispatches ?? Infinity, nome).toBeLessThanOrEqual(
         endpoint.maxInstances as number,
       );
+    }
+  });
+
+  it('every function has 512 MiB — the whole bundle loads in each, and fractional CPU allows no more', () => {
+    // Read off the REAL exports, with `options.ts` applied: 256 MiB left the stock
+    // queue and the poller 8–9 % of room in production. And Cloud Run refuses more
+    // than 512 MiB below half a vCPU, so a larger default would fail the deploy of
+    // the four functions above; one that needs more declares it for itself.
+    for (const [nome, fn] of Object.entries(TODOS)) {
+      expect(endpointOf(fn).availableMemoryMb, nome).toBe(512);
     }
   });
 

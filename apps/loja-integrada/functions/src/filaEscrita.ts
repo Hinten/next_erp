@@ -197,7 +197,7 @@ async function despachar(
  *   (should the platform also free the instance's request slot once the caller
  *   is gone), and a rare duplicate delivery by Cloud Tasks. Both are logged as
  *   `escrita-duplicada` by the situação history check that follows a write.
- * - `cpu: 'gcf_gen1'`: 1/6 vCPU at the 256-MiB default instead of the gen2
+ * - `cpu: 'gcf_gen1'`: 1/3 vCPU at the 512-MiB default instead of the gen2
  *   default of one. A run waits on the pacer and the store: 4–6 % of one vCPU
  *   at p95 in production (2026-12-16/17), outside its cold starts, which still
  *   run on the platform's 2-vCPU startup boost. Fractional CPU requires the

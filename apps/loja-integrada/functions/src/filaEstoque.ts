@@ -201,9 +201,9 @@ async function despachar(
  *   dispatch still running when the next starts, and a rare duplicate delivery. Both write an
  *   ABSOLUTE quantity decided by their own fresh read, and both are bounded by the next event of
  *   the produto or the daily reconcile.
- * - `cpu: 'gcf_gen1'`: 1/6 vCPU at the 256-MiB default instead of the gen2 default of one. A send
+ * - `cpu: 'gcf_gen1'`: 1/3 vCPU at the 512-MiB default instead of the gen2 default of one. A send
  *   run is I/O-bound (the pacer's sleeps and the store's round trips): it used 1–2 % of one vCPU
- *   at p95 through the 12-16/17 catch-up, so a full vCPU billed ~6× the CPU it needed. A cold start
+ *   at p95 through the 12-16/17 catch-up, so a full vCPU bills far more than the CPU it needs. A cold start
  *   still runs on the platform's 2-vCPU startup boost. Fractional CPU requires `concurrency: 1`,
  *   which this queue already has. Measurements: `functions/DEPLOY.md`, "Fractional CPU".
  * - `retryConfig`: `maxAttempts` IS `TASK_MAX_ATTEMPTS` (the run concludes a refused write on the

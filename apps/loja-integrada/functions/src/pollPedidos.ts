@@ -68,7 +68,7 @@ export function depsDoPollLi(): DepsPollLi {
  * one conta. Every 5 minutes on the clock, `America/Sao_Paulo` like the other
  * schedules; a tick that finds a conta's lease still held skips it.
  *
- * `cpu: 'gcf_gen1'` (1/6 vCPU at the 256-MiB default) with `concurrency: 1`,
+ * `cpu: 'gcf_gen1'` (1/3 vCPU at the 512-MiB default) with `concurrency: 1`,
  * which fractional CPU requires. A tick waits on the pacer and the store: about
  * 5 s of billed time per tick, at 1 % of one vCPU (p95, 2026-12-14/17), on an
  * instance the 5-minute schedule keeps warm (one cold start a day). It was the

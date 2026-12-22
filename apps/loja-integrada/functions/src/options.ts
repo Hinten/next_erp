@@ -25,7 +25,18 @@ if (!region) {
 process.env.LOJA_INTEGRADA_TASKS_REGION =
   (process.env.LOJA_INTEGRADA_TASKS_REGION?.trim() || undefined) ?? region;
 
+// ⚠️ `memory: '512MiB'` is a STOP-GAP, as in the Shopee and Amazon codebases. The
+// codebase is ONE bundle, so every function pays the whole startup footprint: in
+// production from 2026-12-17 to 12-22 a function that did almost nothing already
+// sat at 73–81 % of the 256-MiB default, and the daily p99 of the stock queue and
+// of the order poller reached 92 % and 91 %. #2194 brings the footprint down; a
+// per-function `memory` still overrides this one.
+//
+// ⚠️ Do not raise it further here: Cloud Run accepts at most 512 MiB below half a
+// vCPU, and four functions run on fractional CPU (`functions/DEPLOY.md`,
+// "Fractional CPU"). A function that needs more declares its own `memory`.
 setGlobalOptions({
   region,
   maxInstances: 10,
+  memory: '512MiB',
 });

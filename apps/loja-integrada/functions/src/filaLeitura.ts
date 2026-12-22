@@ -161,8 +161,9 @@ async function despachar(
  *   The stock reconcile is ONE co-tenant whatever the number of contas (one
  *   chain, its slices held to the same 100 s): alone it is K = 1, beside one
  *   import K = 2.
- * - `memory: '512MiB'`: the 256-MiB default is too small for the nightly
- *   reconcile at the production catalogue. With the price arm alone its first
+ * - `memory: '512MiB'`: its own floor, whatever the codebase's default
+ *   (`options.ts`) becomes: 256 MiB is too small for the nightly reconcile at
+ *   the production catalogue. With the price arm alone its first
  *   slice already peaked at 271-272 MiB, and Cloud Run killed the instance
  *   right after the slice answered, on 2026-12-15 and 2026-12-16. The stock arm adds the store's whole stock list, the snapshot
  *   and the kits map to the same slices; a kill BEFORE the answer fails the

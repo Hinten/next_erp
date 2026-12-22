@@ -800,8 +800,9 @@ across passes is a row on its way to a silent park; read its `erro`.
 Four functions run on a fraction of a vCPU instead of the gen2 default of one:
 `filaEstoqueLojaIntegrada`, `filaEscritaLojaIntegrada`, `filaPrecoLojaIntegrada`
 and `pollLojaIntegradaPedidos`. `gcf_gen1` is the CPU that gen1 gave the same
-memory: 1/6 vCPU at this codebase's 256-MiB default. `src/index.test.ts` pins the
-list and each one's `concurrency: 1`.
+memory: 1/3 vCPU at this codebase's 512-MiB default (`src/options.ts`; it was 1/6
+vCPU while the default was 256 MiB). `src/index.test.ts` pins the list, the memory
+and each one's `concurrency: 1`.
 
 **Why.** Cloud Run bills a request-based function for the CPU it ALLOCATES while
 a request runs (`run.googleapis.com/container/cpu/allocation_time`), not for the
@@ -816,8 +817,7 @@ from 2026-12-13 to 12-17 (Cloud Monitoring, per service, read-only):
 | `pollLojaIntegradaPedidos` | ~4,800 (~1,440 a day, warm, 1 start a day) | ~1.3 % (p99 5.5 %)                 |
 | `filaLeituraLojaIntegrada` | ~2,300                                     | p99 37 %: stays at one vCPU        |
 
-At 1/6 vCPU the same wall time bills 1/6 of the vCPU-seconds. Memory (GiB-s)
-is unchanged.
+At 1/3 vCPU the same wall time bills 1/3 of the vCPU-seconds.
 
 **What it does not change.** A cold start runs on Cloud Run's startup CPU boost,
 2 vCPU for the whole start plus 10 s whatever the configured CPU, and is billed
@@ -831,6 +831,9 @@ an instance limit is answered 429.
 
 **Constraints.**
 
+- Below half a vCPU, Cloud Run accepts at most 512 MiB, which is this codebase's
+  default. A larger default would fail the deploy of these four functions, so a
+  function that needs more memory declares its own.
 - Fractional CPU requires `concurrency: 1`; the deploy refuses any other value.
   The three write queues already had it. The poller gained it: its ticks are 5
   minutes apart, cut at 300 s and serialized per conta by the lease, so a second
@@ -844,19 +847,19 @@ an instance limit is answered 429.
   kits map at 512 MiB. At 1/3 vCPU that CPU-bound work runs 3× slower inside a
   100 s slice budget, to save a few hundred vCPU-seconds a day.
 - A function's timeout does not change. The CPU-bound share of a send run (JSON
-  parsing, the diff) is milliseconds at one vCPU, so 6× of it stays far inside
+  parsing, the diff) is milliseconds at one vCPU, so 3× of it stays far inside
   the 300 s.
 
 **Verify after the deploy** (read-only, `--configuration` of the project):
 
 ```powershell
-gcloud run services describe filaestoquelojaintegrada --region us-central1 --format="value(spec.template.spec.containers[0].resources.limits.cpu,spec.template.spec.containerConcurrency)"
+gcloud run services describe filaestoquelojaintegrada --region us-central1 --format="value(spec.template.spec.containers[0].resources.limits.cpu,spec.template.spec.containers[0].resources.limits.memory,spec.template.spec.containerConcurrency)"
 ```
 
-Expect a CPU limit below 1 (about 0.17) and concurrency `1`; the same for
+Expect a CPU limit below 1 (about 0.33), 512 MiB and concurrency `1`; the same for
 `filaescritalojaintegrada`, `filaprecolojaintegrada` and
 `polllojaintegradapedidos`. On the next full billing day, per service,
-`run.googleapis.com/container/cpu/allocation_time` should fall to about 1/6 of
+`run.googleapis.com/container/cpu/allocation_time` should sit at about 1/3 of
 `billable_instance_time` outside cold starts (it was about 1× warm and 2× with
 the boost), and the Cloud Run CPU SKU of the billing report with it.
 

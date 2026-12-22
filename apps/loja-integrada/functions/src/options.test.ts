@@ -79,7 +79,7 @@ describe('options.ts — the blank-region guard', () => {
     await expect(import('./options')).rejects.toThrow(/FUNCTIONS_REGION/);
   });
 
-  it('registers the global options with the inlined region and the instance cap', async () => {
+  it('registers the global options with the inlined region, the instance cap and 512 MiB', async () => {
     process.env.FUNCTIONS_REGION = 'us-central1';
     const { setGlobalOptions } = await import('firebase-functions/v2');
 
@@ -88,6 +88,7 @@ describe('options.ts — the blank-region guard', () => {
     expect(setGlobalOptions).toHaveBeenCalledExactlyOnceWith({
       region: 'us-central1',
       maxInstances: 10,
+      memory: '512MiB',
     });
   });
 });
