@@ -297,7 +297,7 @@ are local builds; neither deploys anything.
 | `reprocessLojaIntegradaNotifications` | `onSchedule('*/10 * * * *')`                    | The backstop, draining BOTH lanes on one tick (`limit 10` each): `failed` notifications older than the hot window, then the deferred lane (a parked conta, an inactive conta, a missing credential, the switch off). Logged separately — summing them would hide a growing deferred backlog inside a healthy `processed`. `America/Sao_Paulo`, `timeoutSeconds 540`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `sweepLojaIntegradaTokenExpiry`       | `onSchedule('30 6 * * *')`                      | The DAILY token-expiry sweep: raises the expiry and reconnection avisos at the 30-day horizon, resolves them once a new date or credential lands, and closes the orphaned rows of contas that no longer exist. Reads only the stored credential — **no Loja Integrada call**, so the read switch does not gate it. `America/Sao_Paulo`, `timeoutSeconds 120`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `pollLojaIntegradaPedidos`            | `onSchedule('*/5 * * * *')`                     | The 5-minute order poller, behind TWO gates that each stop a tick with zero reads: the importer seam (filled in master-plan step 5, so it passes) and the read switch. Per active conta, one after another, starting from a different conta each tick (220 s per tick, at most 100 s per conta): a single-flight lease and a durable cursor on `pollPedidosLojaIntegrada/{id}`, `GET /v1/pedido/search/` paced at the reads interval (at most 20 pages), one synthetic notification per changed order onto the reads queue (persisted `failed` instead in sweep-only mode). A refusal or a stuck window is counted on the same document and raises the `critico` aviso `lojaIntegradaImportacaoParada`. Reads `LOJA_INTEGRADA_POLL_LOOKBACK_H`. `America/Sao_Paulo`, `timeoutSeconds 300`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `filaEscritaLojaIntegrada`            | `onTaskDispatched` (Cloud Tasks queue)          | Master-plan step 7 — the writes queue of the channel: every write to Loja Integrada but stock and price (today the status write-back; later the catalogue writes) and its own sweep. The body dispatches on the task's `tipo`: `rastreio` runs one write event through the writes pipeline (a fresh pedido read, the deciding read of the order, at most one write, the read-back), `varredura` runs both lanes of `notificacoesEscritaLojaIntegrada` INSIDE the queue (one row at a time, a 140 s budget), any other `tipo` is logged and dropped. `rateLimits { maxConcurrentDispatches: 1, maxDispatchesPerSecond: 1 }`, **`concurrency: 1` and `maxInstances: 1`** (one instance serving one request), `retryConfig` 3 attempts with a FLAT 300 s backoff (no doubling) — no write starts later than 260 s after a dispatch began, so a retry starts only after an abandoned attempt can no longer write — `timeoutSeconds 300`. **No `secrets:`.** Persists to `notificacoesEscritaLojaIntegrada` only on retry-exhaustion, a landed write whose effect is not confirmed, park or defer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `filaEscritaLojaIntegrada`            | `onTaskDispatched` (Cloud Tasks queue)          | Master-plan step 7 — the writes queue of the channel: every write to Loja Integrada but stock and price (the status write-back and, since step 11, the listing jobs) and its own sweep. The body dispatches on the task's `tipo`: `rastreio` runs one write event through the writes pipeline (a fresh pedido read, the deciding read of the order, at most one write, the read-back), `anuncio` runs one step of a listing job and queues the next (its first task comes from App Hosting, `POST …/publicar`), `varredura` runs both lanes of `notificacoesEscritaLojaIntegrada` INSIDE the queue (one row at a time, a 140 s budget), any other `tipo` is logged and dropped. `rateLimits { maxConcurrentDispatches: 1, maxDispatchesPerSecond: 1 }`, **`concurrency: 1` and `maxInstances: 1`** (one instance serving one request), `retryConfig` 3 attempts with a FLAT 300 s backoff (no doubling) — no write starts later than 260 s after a dispatch began, so a retry starts only after an abandoned attempt can no longer write — `timeoutSeconds 300`. **No `secrets:`.** Persists to `notificacoesEscritaLojaIntegrada` only on retry-exhaustion, a landed write whose effect is not confirmed, park or defer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `onHistoricoFreteLojaIntegrada`       | `onDocumentCreated` (Firestore)                 | Master-plan step 7 — the status write-back's producer, on `pedidos/{pedidoId}/historicoFtIni/{historicoId}`. For a created freight history row whose estado is `postado`, `entregue` or `aguardandoRetirada`, with the write valve at `dry-run` or `on`, it reads the pedido ONCE and, for an imported Loja Integrada order, enqueues ONE task named `rastreio-<event digest>` onto `filaEscritaLojaIntegrada` (`task-already-exists` is success). A non-target estado or the valve `off` returns with ZERO reads and no line; an unrecognised valve value logs ONE WARNING. Tasks disabled or a transient Cloud Tasks failure ⇒ the event is persisted `failed` for the varredura. `database` **`default`**, `retry: true`, **no secrets**, no Loja Integrada call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `varrerEscritasLojaIntegrada`         | `onSchedule('15,45 * * * *')`                   | Master-plan step 7 — the writes queue's backstop timer. It only enqueues ONE `varredura` task per tick onto `filaEscritaLojaIntegrada`, named after the tick's schedule time; the sweep runs inside the queue, never here, so a retry can never race a fresh write. It does not read the write valve (the task does). Tasks disabled or a transient failure ⇒ one WARNING and the next tick tries again. `America/Sao_Paulo`, `timeoutSeconds 60`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `reconciliarEstoqueLojaIntegrada`     | `onSchedule('23 4 * * *')`, `America/Sao_Paulo` | Master-plan step 12 (PR 12-g) — the NIGHTLY start of the daily stock reconcile. It reads NO Firestore document and calls no Loja Integrada endpoint: with `LOJA_INTEGRADA_MODO_ESTOQUE` AND (since step 13, PR 13-f1, whose run carries the price arm too) `LOJA_INTEGRADA_MODO_PRECO` both `off` (unset) it does nothing; otherwise — whatever the read switch says: the run's ERP side rebuilds the kits map, its store phase stops at the switch — it enqueues ONE named task, the run's first slice (`estoque-reconcile-<AAAAMMDD of the schedule time in São Paulo>`, seq 0), onto `filaLeituraLojaIntegrada`. `timeoutSeconds 60`, `retryCount 3` (a transient enqueue failure is rethrown; the retry carries the same schedule time, so the same name). The minute 23 is one no other schedule of this codebase fires at (`src/index.test.ts`). **No `secrets:`.**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -1020,7 +1020,14 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # and a run still carrying price asks ONE `retabela` re-run at its release when a
 # conta was re-pointed while it ran.
 # The whole price sync is `lib/lojaIntegrada/preco/README.md`.
-# The anúncio and webhook-registration pairs have no reader yet.
+# Since step 11 this codebase reads LOJA_INTEGRADA_MODO_ANUNCIO and
+# LOJA_INTEGRADA_CANARIO_ANUNCIO in every step of a listing job (the WRITES queue):
+# `off` (or unset) ends the job in error at its next step, with no store call;
+# `dry-run`, or a family off the canary list, reads the store and sends nothing;
+# `on` with a canary entry writes. The App Hosting backend reads both too (`POST
+# …/publicar`: 503 with the valve `off`; the list only says whether the click is a
+# simulation).
+# LOJA_INTEGRADA_MODO_WEBHOOK_REGISTRO has no reader yet.
 # ⚠️ STAGING HAZARD. Loja Integrada has no sandbox and the origin is fixed, so a
 # conta holding a token — real or invented — makes our code read LIVE (the
 # validating GET on a save, and the poller). With a valve `on` and a canary entry
@@ -1029,7 +1036,8 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # locally, before the window (D17), and these lines stay commented out. Set them
 # ALIKE here and in the App Hosting console where that backend reads one (since
 # PR 12-h: LOJA_INTEGRADA_MODO_ESTOQUE; since PR 13-g: LOJA_INTEGRADA_MODO_PRECO;
-# the rest, every canary list included, are applied here only), and only in the window — with TWO
+# since step 11: LOJA_INTEGRADA_MODO_ANUNCIO and the anúncio, price and stock canary
+# lists, which its listing send reads), and only in the window — with TWO
 # exceptions before it: LOJA_INTEGRADA_MODO_ESTOQUE=dry-run, alike on both
 # surfaces (the daily reconcile's staging measurement path, above), and
 # LOJA_INTEGRADA_MODO_PRECO=dry-run, functions only (the App Hosting copy stays
@@ -1175,9 +1183,10 @@ The import's start route (App Hosting) only creates the job document and never
 enqueues.
 
 **The writes queue (master-plan step 7) needs the same three, for its own
-queue.** `filaEscritaLojaIntegrada` is enqueued by the history trigger and the
-varredura timer, both running as the functions runtime SA and nothing else, so
-`<enqueuing-sa>` is that SA. Grants 1 and 3 are per QUEUE and per SERVICE: run
+queue.** `filaEscritaLojaIntegrada` is enqueued by the history trigger, the
+varredura timer and a listing job's own steps (step 11), all running as the
+functions runtime SA, and by the listing send, whose first task is enqueued as the
+App Hosting runtime SA. Grants 1 and 3 are per QUEUE and per SERVICE: run
 grant 1 a second time with the queue `filaEscritaLojaIntegrada` in place of
 `filaLeituraLojaIntegrada`, and grant 3 with the service
 `filaescritalojaintegrada` in place of `filaleituralojaintegrada` (or let
@@ -1214,10 +1223,10 @@ is ONE authoritative list for the whole codebase: every identity named in it
 gets `roles/cloudtasks.enqueuer` on EVERY queue and `roles/run.invoker` on EVERY
 queue's service (four of each since master-plan step 13: the stock and price
 queues spread the same options). Since PR 12-h that list names the App Hosting
-runtime SA too, so that identity holds the same rights on the writes queue,
-although nothing in App Hosting enqueues onto it (the code pin in "App Hosting
-enqueues since PR 12-h" below, which pins that root's queue set exactly, is what
-keeps it so). PR 12-h accepts that
+runtime SA too, so that identity holds the same rights on every queue: the listing
+send (step 11) needed no new grant. On the writes queue it may create any task,
+although App Hosting enqueues only a listing job's (the code pin in "App Hosting
+enqueues since PR 12-h" below is what keeps it so). PR 12-h accepts that
 rather than giving each queue its own invoker list; splitting the list is the
 fix if the exposure ever matters.
 
@@ -1272,8 +1281,8 @@ with NO failure document written anywhere.
 
 ### App Hosting enqueues since PR 12-h
 
-Four operator routes of the `apps/loja-integrada` App Hosting backend enqueue
-through `lib/firebase/filasLi.ts`, the two price ones since PR 13-g:
+These operator routes of the `apps/loja-integrada` App Hosting backend enqueue
+through `lib/firebase/filasLi.ts`:
 
 | Route                                   | Queue                                               |
 | --------------------------------------- | --------------------------------------------------- |
@@ -1281,16 +1290,19 @@ through `lib/firebase/filasLi.ts`, the two price ones since PR 13-g:
 | `POST …/enviar-precos`                  | PRICE, `filaPrecoLojaIntegrada`                     |
 | `POST …/conta/[id]/estoque/reconciliar` | READS, `filaLeituraLojaIntegrada` (one first slice) |
 | `POST …/conta/[id]/preco/atualizar`     | READS, `filaLeituraLojaIntegrada` (one first slice) |
+| `POST …/conta/[id]/pedidos/importar`    | READS, `filaLeituraLojaIntegrada` (one order)       |
+| `POST …/publicar`                       | WRITES, `filaEscritaLojaIntegrada` (one first task) |
 
-None ever enqueues onto the writes queue (`estrutura.test.ts` pins each root's
-queue set). Before any of them is used on a project, the App Hosting runtime SA
-needs:
+Onto the writes queue App Hosting enqueues a listing job's task and nothing else
+(`estrutura.test.ts` pins each root's queue set and that payload). Before any of
+them is used on a project, the App Hosting runtime SA needs:
 
-1. **Grants 1 and 3 on the reads, stock and price queues** — name it in
+1. **Grants 1 and 3 on the reads, stock, price and writes queues** — name it in
    `TASKS_INVOKER_SA` beside the functions runtime SA (below), and the deploy
    applies both. Without it the enqueue is refused (a push answers 500 or a
-   `falha` row) or the task is created and its dispatch 403s with no failure
-   document anywhere.
+   `falha` row; the listing send answers 500 and its card says the job did not
+   start) or the task is created and its dispatch 403s with no failure document
+   anywhere (a listing's card then stays running).
 2. **Grant 2 on ITSELF** — the Admin SDK stamps the task's OIDC token with the
    enqueuer's own identity, so the App Hosting runtime SA needs
    `roles/iam.serviceAccountUser` on the App Hosting runtime SA. No deploy makes
@@ -1306,18 +1318,19 @@ needs:
 3. **Two console values on that backend** (never an `apphosting.yaml` `env:`
    row): `LOJA_INTEGRADA_TASKS_REGION` set to exactly this codebase's
    `FUNCTIONS_REGION` (the preflight prints the cross-check; unset is the safe
-   state — the four routes answer 500 before any read — and a well-formed WRONG
+   state — these routes answer 500 before any read — and a well-formed WRONG
    region drops every task while the route answers success, #1108), and
-   optionally `LOJA_INTEGRADA_TASKS_DISABLED=1` (the four routes answer 503,
+   optionally `LOJA_INTEGRADA_TASKS_DISABLED=1` (these routes answer 503,
    nothing read). The set-alike pairs follow the `.env.deploy` rules above:
    `LOJA_INTEGRADA_MODO_ESTOQUE=dry-run` on BOTH surfaces is the one value
    allowed before the window (the reconcile's staging measurement path);
-   `LOJA_INTEGRADA_MODO_PRECO` stays UNSET here until the window, then follows
-   the functions copy; `LOJA_INTEGRADA_MODO_ESTOQUE=on` and
+   `LOJA_INTEGRADA_MODO_PRECO` and `LOJA_INTEGRADA_MODO_ANUNCIO` stay UNSET here
+   until the window, then follow the functions copies; `LOJA_INTEGRADA_MODO_ESTOQUE=on` and
    `LOJA_INTEGRADA_CHAMADAS=on` are set
    alike, and only in the window. Nothing cross-checks the two copies, and the
-   operator copy of the four routes is written so that it promises nothing the
-   functions copy decides.
+   operator copy of the stock and price routes is written so that it promises nothing the
+   functions copy decides. A listing valve open here and closed there queues a job
+   that ends in error, which its card shows.
 
 **Deploy order:** this functions codebase first (the queues' consumers and the
 invoker list naming both SAs), then the `apps/loja-integrada` App Hosting
@@ -1335,13 +1348,14 @@ window, the canary included, is `lib/lojaIntegrada/preco/README.md`, section 15.
 **Verify, on staging** (the stock valve at `dry-run` on BOTH surfaces, the read
 switch unset on both, as the rules above require). ⚠️ **Only the stock reconcile
 route can be exercised end to end before the window**: the two pushes refuse with
-the read switch off, and both price routes with the price valve unset on App
-Hosting (503 `LI_PRECO_DESLIGADO`), by design.
+the read switch off, both price routes with the price valve unset on App Hosting
+(503 `LI_PRECO_DESLIGADO`) and the listing send with the listing valve unset there
+(503 `LI_ANUNCIO_DESLIGADO`), by design.
 
 - **The reconcile route** (the reads queue): POST it for one conta and expect a
   202 with `chamadas: false`; within minutes `reconcileEstoqueLojaIntegrada/atual`
   takes its lease under an `estoque-reconcile-manual-…` id, and the functions
-  log shows no 403 on dispatch. That exercises what the four routes share: the
+  log shows no 403 on dispatch. That exercises what these routes share: the
   region value, the act-as grant (2) and the `TASKS_INVOKER_SA` list the deploy
   applied — on the reads queue only.
 - **The pushes** (the stock and price queues): POST the stock one for one linked
@@ -1363,7 +1377,9 @@ Hosting (503 `LI_PRECO_DESLIGADO`), by design.
   Each queue must list the App Hosting runtime SA under
   `roles/cloudtasks.enqueuer`, each service under `roles/run.invoker`. A missing
   `run.invoker` there is the SILENT case: the task is created, its dispatch
-  403s, and the push had answered `enfileirado`.
+  403s, and the push had answered `enfileirado`. Check the writes queue the same
+  way for the listing send (`filaEscritaLojaIntegrada`, service
+  `filaescritalojaintegrada`).
 
 - **In the window, once the read switch is `on` on both surfaces** (a runbook
   step, never earlier): push ONE linked child and find the stock queue's

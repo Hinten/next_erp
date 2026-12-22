@@ -607,11 +607,11 @@ the one in the path. The operator copy of both routes states only what this back
 THIS backend's read switch, and the functions codebase's own copy of each set-alike pair decides
 what the run and the sends do.
 
-**The App Hosting producer root** `lib/firebase/filasLi.ts` binds the stock, reads and, since PR
-13-g, price queues only (never the writes queue; `estrutura.test.ts` pins every root's queue set)
-through ONE `getFunctions(` call. The region is `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, with NO default,
+**The App Hosting producer root** `lib/firebase/filasLi.ts` binds the stock and reads queues, the
+price queue since PR 13-g and the writes queue since step 11 (for a listing job's first task alone;
+`estrutura.test.ts` pins every root's queue set) through ONE `getFunctions(` call. The region is `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, with NO default,
 resolved per enqueue and once more by each route before any read. `LOJA_INTEGRADA_TASKS_DISABLED`
-exactly `1` closes all three. No `oidcToken`: the Admin SDK stamps the enqueuer's own identity. Both are
+exactly `1` closes them all. No `oidcToken`: the Admin SDK stamps the enqueuer's own identity. Both are
 console values of that backend only, never an `apphosting.yaml` `env:` row. The IAM it needs is
 section 16.
 

@@ -163,7 +163,8 @@ async function despachar(
  *    is the freight-history trigger (`./onHistoricoFreteLojaIntegrada`).
  *  - `anuncio`: one listing step (master plan step 11) of one listing job
  *    (`lib/lojaIntegrada/anuncio/despachoAnuncio.ts`): the step's writes, then
- *    the next step, a soft pause or the end. Its producer is the dispatch itself.
+ *    the next step, a soft pause or the end. App Hosting enqueues the first
+ *    (`POST …/publicar`), the dispatch itself every other.
  *  - `varredura`: the failure store's two lanes, run INSIDE this queue's single
  *    dispatch slot (`varrerEscritasLi`), enqueued by `./varrerEscritas` every
  *    30 minutes. The shared sweep runs `process` inline, so running it anywhere
