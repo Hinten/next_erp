@@ -573,7 +573,8 @@ export function faseDeApagarSegueLi(
  * `vistas` nor already ours is the POST's (`resolvido`, filed under `novas`): one at most, the lowest
  * id, since a POST makes one photo. None: younger than `prazoMs` it may still show (`em-voo`); older,
  * it did not land (`resolvido`, nothing filed). ⚠️ A photo a person adds in the panel while the POST is
- * open is taken for the POST's when it is the only new one or has the lowest id.
+ * open, or an earlier one of ours the store shows only then, is taken for the POST's when it is the only
+ * new one or has the lowest id. The POST stays open until a photo step reads the store, maybe days.
  */
 export function resolverEmEnvioLi(e: {
   readonly registro: RegistroFotosLi;
