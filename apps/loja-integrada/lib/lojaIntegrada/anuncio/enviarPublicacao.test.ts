@@ -377,7 +377,7 @@ const ANTES = { [FILHO]: ID_FILHO_ANUNCIO_LI };
 interface OpcoesOculto {
   /** Over the store's stock row of `prod-filho-1` (default: unmanaged, quantity 0). */
   readonly linha?: DocData;
-  /** Over the store's detail of `prod-filho-1` (default: hidden). */
+  /** Over the store's detail of `prod-filho-1` (default: hidden, its price near the ERP's 50). */
   readonly filho?: DocData;
   /** The id the earlier run's `ocultos` entry names (default: the one its link names). */
   readonly idOculto?: number;
@@ -394,7 +394,7 @@ async function comOcultoAnterior(o: OpcoesOculto = {}): Promise<RigEnviarLi> {
   const rig = montarEnviarLi({
     passos: PASSOS_COM_FOTOS_LI,
     filas: 'abertas',
-    filho: { ativo: false, ...o.filho },
+    filho: { ativo: false, preco_cheio: '40.00', ...o.filho },
     familia: { raiz: PRECO_DA_RAIZ_ENVIAR_LI },
     ...(o.ambiente === undefined ? {} : { ambiente: o.ambiente }),
   });
@@ -502,6 +502,39 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     lidoComo(rig, MOSTRADA);
     conferir(rig);
   });
+
+  it.each([
+    ['a rise', '10.00'],
+    ['a fall', '100.00'],
+  ])(
+    'hidden, its price in the store too far from the ERP’s (%s) ⇒ `preco-nao-chegou`, no price, stock or show PUT; it stays hidden',
+    async (_, preco) => {
+      const rig = await comOcultoAnterior({ filho: { preco_cheio: preco } });
+      await rig.rodarTudo();
+      expect(rig.registroDosPuts.filter((p) => p.membro === FILHO)).toEqual([]);
+      expect(rig.p.chamadas().filter((c) => c.includes('/produto_estoque/'))).toEqual([]);
+      lidoComo(rig, naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.variacaoSuspeita, 'SKU-A-1', ANTES));
+      conferir(rig);
+    },
+  );
+
+  it.each([
+    ['none', null],
+    ['zero', '0.00'],
+  ])(
+    'NEAR-MISS: hidden, no price in the store yet (%s) ⇒ it takes its first price, however large',
+    async (_, preco) => {
+      const rig = await comOcultoAnterior({ filho: { preco_cheio: preco } });
+      await rig.rodarTudo();
+      const puts = rig.registroDosPuts.filter((p) => p.etapa === ETAPA_ANUNCIO_LI.preco);
+      expect(puts.map((p) => p.caminho)).toEqual([
+        `/v1/produto_preco/${String(ID_FILHO_ANUNCIO_LI)}`,
+      ]);
+      expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toHaveLength(1);
+      lidoComo(rig, MOSTRADA);
+      conferir(rig);
+    },
+  );
 
   it('shown in the store since, its stock managed ⇒ edited as a visible variation: its queue tasks, no direct run, no show; it leaves `ocultos`', async () => {
     const rig = await comOcultoAnterior({ filho: { ativo: true }, linha: { gerenciado: true } });

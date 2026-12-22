@@ -720,6 +720,7 @@ export const motivoNaoChegouLiSchema = z.enum([
   'preco-zerado',
   'estoque-sem-controle',
   'nao-confirmado',
+  'variacao-suspeita',
 ]);
 export type MotivoNaoChegouLi = z.infer<typeof motivoNaoChegouLiSchema>;
 
@@ -743,6 +744,7 @@ export const MOTIVO_NAO_CHEGOU_LI = {
   precoZerado: 'preco-zerado',
   estoqueSemControle: 'estoque-sem-controle',
   naoConfirmado: 'nao-confirmado',
+  variacaoSuspeita: 'variacao-suspeita',
 } as const satisfies Record<string, MotivoNaoChegouLi>;
 
 /** What the send carried, for a store that has not confirmed it. */
@@ -774,6 +776,9 @@ const CLAUSULA_NAO_CHEGOU: {
   'preco-zerado': () => 'a loja ficou com a variação sem preço',
   'estoque-sem-controle': () => 'a loja ficou sem controle do estoque da variação',
   'nao-confirmado': (fluxo) => `a loja não confirmou ${ENVIADO_DO_FLUXO[fluxo]}`,
+  'variacao-suspeita': () =>
+    'o preço do ERP está longe demais do preço que a loja tem; ' +
+    'confira o preço e, se ele estiver certo, coloque-o no painel da loja',
 };
 
 /** The `motivo` clause of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`. */
