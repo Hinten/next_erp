@@ -35,7 +35,8 @@ import { REGRA_FICHA_AMAZON as R } from './regras';
  *   leave the list. A warning.
  */
 
-function bytesUtf8(texto: string): number {
+/** A text's size in UTF-8 bytes. */
+export function bytesUtf8(texto: string): number {
   return new TextEncoder().encode(texto).length;
 }
 

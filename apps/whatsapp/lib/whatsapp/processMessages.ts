@@ -91,6 +91,7 @@ import {
 import { parseIsoToMillis } from '@delfrance/core/datetime';
 import { normalizeTelefoneInternacional } from '@delfrance/core/phone';
 import { type ContaIdLookup, readContaIdByWaId, readWhatsappConta } from './contaCache';
+import { conteudoDaMensagem } from './conteudo';
 import { mensagemDocId } from './ids';
 import {
   identidadesDoContato,
@@ -846,7 +847,7 @@ async function createOrUpdateMensagem(
   const fields: Record<string, unknown> = {
     estadoEnvio: ESTADO_ENVIO.recebido,
     tipo: tipoForMessage(message),
-    conteudo: message.text?.body ?? message.system?.body ?? null,
+    conteudo: conteudoDaMensagem(message),
     whatsappIdentidadeId: identidadeId,
     user_id: null,
     usarioMensagemOuterRef: null,

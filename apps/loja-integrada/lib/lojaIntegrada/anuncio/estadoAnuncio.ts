@@ -135,11 +135,15 @@ export function decisaoSemFatosLi(
   );
 }
 
-/** A fact: lands for whoever holds the job. `tirar` carries the value the step judged. */
+/**
+ * A fact: lands for whoever holds the job. `tirar` carries the value the step judged. A field's
+ * `antes` makes its `por` a compare-and-set: it lands only while the stored value (absent read as
+ * `null`) equals `antes`, so a late writer never replaces a newer value of the whole field.
+ */
 export type FatoAnuncioLi =
   | { readonly mapa: MapaDeFatosLi; readonly produtoId: string; readonly por: unknown }
   | { readonly mapa: MapaDeFatosLi; readonly produtoId: string; readonly tirar: unknown }
-  | { readonly campo: CampoDeFatoLi; readonly por: unknown }
+  | { readonly campo: CampoDeFatoLi; readonly por: unknown; readonly antes?: unknown }
   | { readonly campo: CampoDeFatoLi; readonly tirar: unknown };
 
 /** A job's error end: a code and the params its sentence takes. */
@@ -242,7 +246,8 @@ export function mesmoPassoEmExecucaoLi(
 
 /**
  * Pure: the WHOLE top-level fields the facts change, from the stored raw document (later facts see
- * earlier ones). A `tirar` that no longer matches leaves its field untouched.
+ * earlier ones). A `tirar` that no longer matches leaves its field untouched, and so does a field's
+ * `por` whose `antes` no longer matches.
  */
 export function materializarFatosLi(
   bruto: BrutoAnuncioLi,
@@ -264,6 +269,9 @@ export function materializarFatosLi(
       }
       saida[fato.mapa] = mapa;
     } else if ('por' in fato) {
+      if (Object.hasOwn(fato, 'antes') && !deepEqual(atual(fato.campo) ?? null, fato.antes)) {
+        continue;
+      }
       saida[fato.campo] = fato.por;
     } else if (deepEqual(atual(fato.campo), fato.tirar)) {
       saida[fato.campo] = null;
@@ -427,7 +435,9 @@ export interface RelogioAnuncioLi {
  * The reservation, right before a store write is sent: the facts (the fingerprint) and the
  * decision stamp, on `posse.versao`. Lost to the same run and step ⇒
  * `LiReservaPerdidaError('pausa')`, the posse moved to the fresh version; lost to anything else (a
- * takeover, a deleted document) ⇒ `('parar')`. Either way NOTHING is sent.
+ * takeover, a deleted document) ⇒ `('parar')`. Either way NOTHING is sent. A compare-and-set fact
+ * that cannot land on the posse's read is a loss to the same step (`'pausa'`, nothing written): the
+ * step re-reads and decides again.
  */
 export async function reservarLi(
   db: Firestore,
@@ -435,8 +445,16 @@ export async function reservarLi(
   fatos: readonly FatoAnuncioLi[],
   relogio: RelogioAnuncioLi,
 ): Promise<void> {
+  const materializado = materializarFatosLi(posse.bruto, fatos);
+  for (const f of fatos) {
+    if ('mapa' in f || !('por' in f) || !Object.hasOwn(f, 'antes')) continue;
+    const pousa = Object.hasOwn(materializado, f.campo)
+      ? deepEqual(materializado[f.campo], f.por)
+      : deepEqual(proprio(posse.bruto, f.campo) ?? null, f.por);
+    if (!pousa) throw new LiReservaPerdidaError('pausa');
+  }
   const patch = parsePatch({
-    ...materializarFatosLi(posse.bruto, fatos),
+    ...materializado,
     despacho: posse.despacho,
     atualizadoEm: relogio.agoraMs(),
   });

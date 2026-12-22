@@ -135,7 +135,8 @@ function lidoComo(rig: RigEnviarLi, esperado: Readonly<Record<string, unknown>>)
 
 describe('mostrar: a created variation, once priced and stocked', () => {
   it('shown: its read, ONE PUT of the edit with `ativo: true`, the read-back; it leaves `ocultos`, its link says shown', async () => {
-    const rig = await ateMostrar();
+    // A photo to send, so a step follows the variation's last one.
+    const rig = await ateMostrar({ familia: { fotos: { raiz: ['arq-1'] } } });
     expect(vinculo(rig)?.ativo).toBe(false);
     const antes = rig.p.chamadas().length;
     expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
@@ -657,9 +658,9 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     await ateOPassoLi(rig, FILHO, ETAPA_ANUNCIO_LI.mostrar);
     rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos: {} });
     const antes = rig.p.chamadas().length;
-    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    // The family has no photo anywhere, so this is the run's last step.
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('fim');
     expect(rig.p.chamadas().slice(antes)).toEqual([]);
-    await rig.rodarTudo();
     expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
     lidoComo(rig, { estado: E.concluido, ocultos: {}, problemas: [] });
   });
@@ -821,7 +822,6 @@ describe('a whole family created by one Enviar', () => {
       `${RAIZ}/corpo`,
       `${FILHO}/corpo`,
       `${FILHO_2}/corpo`,
-      ...FOTOS,
     ]);
     expect(rig.registroDosPosts).toHaveLength(3);
     expect(rig.registroDosPuts.slice(puts)).toEqual([]);

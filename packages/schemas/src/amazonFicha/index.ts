@@ -1,7 +1,8 @@
 /**
  * `@delfrance/schemas/amazon-ficha`: an Amazon listing draft against the JSON Schema of its product
- * type. Pure and total, so the browser and the server run the same code. The contract is in
- * `validar.ts`.
+ * type. Pure and total, so the browser and the server run the same code. The contract of the check
+ * is in `validar.ts`, of the stored values in `textoJson.ts`, of the proposed SKU in
+ * `skuProposto.ts`.
  *
  * A subpath, and never re-exported by the package root: every app imports the root, and only the
  * listing editor and its server need this. `schemas-root-amazon-ficha.test.js` in
@@ -15,10 +16,11 @@ export {
 export { regrasNaoSuportadasAmazon } from './esquema';
 export { textoComoCorrigirAmazon } from './mensagens';
 export {
+  type AvaliacaoFichaAmazon,
   MOTIVO_OBRIGATORIO_AMAZON,
   type MotivoObrigatorioAmazon,
   type ObrigatorioAmazon,
-  atributosObrigatoriosAmazon,
+  avaliarFichaAmazon,
 } from './obrigatorios';
 export { type OpcaoFichaAmazon, opcoesDaFichaAmazon, valorDoRotuloAmazon } from './opcoes';
 export {
@@ -48,4 +50,23 @@ export {
   type RegraNaoVerificadaAmazon,
   type ResultadoFichaAmazon,
 } from './regras';
-export { validarFichaAmazon } from './validar';
+export {
+  MOTIVO_SKU_RECUSADO_AMAZON,
+  type MotivoSkuRecusadoAmazon,
+  conferirSkuPropostoAmazon,
+  skusRepetidosNaFamiliaAmazon,
+  textoSkuRecusadoAmazon,
+} from './skuProposto';
+export {
+  type EscritaTextoJsonAmazon,
+  type LeituraTextoJsonAmazon,
+  MOTIVO_TEXTO_JSON_AMAZON,
+  type MotivoTextoJsonAmazon,
+  lerTextoJsonAmazon,
+  textoJsonAmazon,
+} from './textoJson';
+export {
+  type AtributoIlegivelAmazon,
+  type ValoresFichaAmazon,
+  valoresDaFichaAmazon,
+} from './valoresDaFicha';

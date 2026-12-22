@@ -17,11 +17,14 @@ import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from './lojaAnuncioLi';
 import {
   FILHO_2_ENVIAR_LI,
   FILHO_ENVIAR_LI,
+  ID_NOVO_ENVIAR_LI,
   RAIZ_ENVIAR_LI,
   type RigEnviarLi,
+  enderecoDaFotoLi,
   montarEnviarLi,
+  porFotosNoPainelLi,
 } from './rigEnviarLi';
-import type { PostRegistrado, PutRegistrado } from './rigStatusLi';
+import type { EscritaDeFotoRegistrada, PostRegistrado, PutRegistrado } from './rigStatusLi';
 
 const INTENCAO = { produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A', execucao: 'exec-1', despacho: 'd-1' };
 
@@ -53,6 +56,43 @@ function put(id: number, produtoId: string, over: Partial<PutRegistrado> = {}): 
     ...over,
   };
 }
+
+/** The job document at a photo write: a `foto` step of a running Enviar, `arq-1` reserved for 500. */
+const docDaFoto = (over: DocData = {}): DocData => ({
+  acao: 'enviar',
+  estado: 'executando',
+  passo: { produtoId: RAIZ_ENVIAR_LI, etapa: ETAPA_ANUNCIO_LI.foto },
+  ocultos: {},
+  fotos: { idLi: ID_PAI_ANUNCIO_LI, emEnvio: { arquivoId: 'arq-1' } },
+  ...over,
+});
+
+/** `arq-1` posted on 500, in its own dispatch. */
+const postDeFoto = (
+  over: Partial<EscritaDeFotoRegistrada> = {},
+  doc: DocData = {},
+): EscritaDeFotoRegistrada => ({
+  metodo: 'POST',
+  caminho: '/v1/produto_imagem',
+  corpo: {
+    imagem_url: enderecoDaFotoLi('arq-1'),
+    produto: `/api/v1/produto/${String(ID_PAI_ANUNCIO_LI)}`,
+  },
+  despacho: 'd-9',
+  doc: docDaFoto(doc),
+  ...over,
+});
+
+const APAGAR = { passo: { produtoId: RAIZ_ENVIAR_LI, etapa: ETAPA_ANUNCIO_LI.apagarFoto } };
+
+/** Photo `id` deleted in an `apagar-foto` dispatch. */
+const deleteDeFoto = (id: number, doc: DocData = {}): EscritaDeFotoRegistrada => ({
+  metodo: 'DELETE',
+  caminho: `/v1/produto_imagem/${String(id)}`,
+  corpo: null,
+  despacho: 'd-9',
+  doc: docDaFoto({ ...APAGAR, ...doc }),
+});
 
 /** A direct run's price PUT for `prod-filho-1`, in its own `preco` dispatch: no fingerprint. */
 const precoDireto = (over: Partial<PutRegistrado> = {}): PutRegistrado =>
@@ -249,10 +289,116 @@ describe('invariantesPublicacao', () => {
     ]);
   });
 
-  it('flags any verb but GET, PUT and POST', () => {
+  it('flags a DELETE no photo step was allowed to send', () => {
     const rig = montarEnviarLi();
     rig.p.requisicoes.push({ metodo: 'DELETE', caminho: '/v1/produto_imagem/9', corpo: null });
     expect(rig.invariantesPublicacao()).toEqual(['DELETE /v1/produto_imagem/9']);
+  });
+});
+
+describe('invariantesFotos', () => {
+  const PANEL = 901;
+  const NOVA = ID_NOVO_ENVIAR_LI;
+  const OCULTA = { ocultos: { [RAIZ_ENVIAR_LI]: ID_PAI_ANUNCIO_LI } };
+
+  it('passes a POST under its file’s reservation, and a DELETE of either photo of a visible product', () => {
+    const rig = montarEnviarLi();
+    rig.registroDasFotos.push(
+      postDeFoto(),
+      { ...deleteDeFoto(PANEL), despacho: 'd-10' },
+      { ...deleteDeFoto(NOVA, { passo: docDaFoto().passo }), despacho: 'd-11' },
+    );
+    expect(rig.invariantesFotos()).toEqual([]);
+    expect(rig.invariantesPublicacao()).toEqual([]);
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a POST with no reservation',
+      postDeFoto({}, { fotos: { idLi: ID_PAI_ANUNCIO_LI, emEnvio: null } }),
+      'foto 1: POST sem a reserva deste arquivo',
+    ],
+    [
+      'a POST under another file’s reservation',
+      postDeFoto({}, { fotos: { idLi: ID_PAI_ANUNCIO_LI, emEnvio: { arquivoId: 'arq-2' } } }),
+      'foto 1: POST sem a reserva deste arquivo',
+    ],
+    [
+      'a POST on another product than the record’s',
+      postDeFoto({}, { fotos: { idLi: 999, emEnvio: { arquivoId: 'arq-1' } } }),
+      'foto 1: POST em /api/v1/produto/500',
+    ],
+    ['a POST in a delete step', postDeFoto({}, APAGAR), 'foto 1: POST em apagar-foto'],
+    [
+      'a POST after the job ended',
+      postDeFoto({}, { estado: 'concluido' }),
+      'foto 1: POST sem um Enviar em execução',
+    ],
+    [
+      'a DELETE while a Pausar runs',
+      deleteDeFoto(PANEL, { acao: 'pausar' }),
+      'foto 1: DELETE sem um Enviar em execução',
+    ],
+    [
+      'a DELETE in the check',
+      deleteDeFoto(PANEL, {
+        passo: { produtoId: RAIZ_ENVIAR_LI, etapa: ETAPA_ANUNCIO_LI.conferirFotos },
+      }),
+      'foto 1: DELETE em conferir-fotos',
+    ],
+    [
+      'a DELETE of a photo that is not ours, the product held hidden',
+      deleteDeFoto(PANEL, OCULTA),
+      'foto 1: apagou a foto 901, que não é nossa',
+    ],
+    [
+      'a DELETE of something else',
+      { ...deleteDeFoto(PANEL), caminho: '/v1/produto/501' },
+      'foto 1: DELETE /v1/produto/501',
+    ],
+  ])('flags %s', (_caso, escrita, quebra) => {
+    const rig = montarEnviarLi();
+    rig.registroDasFotos.push(escrita);
+    expect(rig.invariantesFotos()).toEqual([quebra]);
+    expect(rig.invariantesPublicacao()).toEqual([quebra]);
+  });
+
+  it('NEAR-MISS: one of ours deleted while the product is held hidden ⇒ passes', () => {
+    const rig = montarEnviarLi();
+    rig.registroDasFotos.push(deleteDeFoto(NOVA, OCULTA));
+    expect(rig.invariantesFotos()).toEqual([]);
+  });
+
+  it('flags a second photo write of one dispatch, and one beside a PUT', () => {
+    const rig = montarEnviarLi();
+    rig.registroDasFotos.push(deleteDeFoto(PANEL), deleteDeFoto(NOVA));
+    expect(rig.invariantesFotos()).toEqual(['foto 2: outra escrita no mesmo despacho']);
+    const comPut = montarEnviarLi();
+    comPut.registroDosPuts.push(put(ID_FILHO_ANUNCIO_LI, FILHO_ENVIAR_LI));
+    comPut.registroDasFotos.push({ ...deleteDeFoto(PANEL), despacho: 'd-2' });
+    expect(comPut.invariantesFotos()).toEqual(['foto 1: outra escrita no mesmo despacho']);
+  });
+
+  it('flags a photo of ours the record does not know; not one it knows, nor the panel’s, nor under an open POST', () => {
+    const rig = montarEnviarLi();
+    porFotosNoPainelLi(rig, ID_PAI_ANUNCIO_LI, [PANEL, NOVA]);
+    const semear = (over: DocData) => {
+      const fotos = { idLi: ID_PAI_ANUNCIO_LI, novas: [], naLoja: [], emEnvio: null, ...over };
+      rig.db.seed(rig.caminhos.doc, { fotos });
+    };
+    semear({});
+    expect(rig.invariantesFotos()).toEqual([
+      `a foto ${String(NOVA)} é nossa e o registro não sabe`,
+    ]);
+    for (const over of [
+      { novas: [{ idLi: NOVA }] },
+      { naLoja: [{ idLi: NOVA }] },
+      { emEnvio: { arquivoId: 'arq-1' } },
+    ]) {
+      semear(over);
+      expect(rig.invariantesFotos()).toEqual([]);
+    }
   });
 });
 

@@ -21,6 +21,7 @@ import {
   type MlBillingOrderDetail,
 } from '@delfrance/integrations-mercado-livre';
 import {
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
@@ -168,6 +169,7 @@ function faturamento(...linhas: Record<string, unknown>[]): LeituraMl<MlBillingO
 function entrada(over: Partial<EntradaAuditoriaMl> = {}): EntradaAuditoriaMl {
   return {
     orderIds: [ORDER],
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     claims: [claimAuditada()],
     claimsCompletas: ok(true as const),
     // The sale fee charged, then given back by its BONUS — nothing kept.
@@ -434,7 +436,7 @@ describe('tarifas', () => {
       expect(codigos(r.tarifas.itens)).toEqual(['CVVML', 'CXDE', 'CDSDB']);
     });
 
-    it('a return PARTIAL on one order of a pack withholds the kept fees of the whole return', () => {
+    it('a return PARTIAL on one order of a pack withholds the kept fees of THAT order only', () => {
       const r = construirResultadoAuditoriaMl(
         entrada({
           orderIds: [ORDER, OUTRO_ORDER],
@@ -448,19 +450,28 @@ describe('tarifas', () => {
               ),
             }),
           ],
-          faturamento: faturamento(CVVML, CDSDB),
+          faturamento: ok([
+            mlBillingOrderDetailSchema.parse({ order_id: ORDER, details: [CVVML, CDSDB] }),
+            mlBillingOrderDetailSchema.parse({ order_id: OUTRO_ORDER, details: [CXDE] }),
+          ]),
         }),
       );
       expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
-      expect(codigos(r.tarifas.itens)).toEqual(['CDSDB']);
+      expect(codigos(r.tarifas.itens)).toEqual(['CVVML', 'CDSDB']);
     });
 
-    it('a partial return with no return charge is nenhuma — the kept fees are the sale’s', () => {
+    it.each([
+      ['the order says part of it came back', [pedidoDevolvido(ORDER, '3.0', '1.0')]],
+      ['only the subtype says so', []],
+      ['the quantities are unreadable', [{ ...pedidoDevolvido(ORDER), return_quantity: null }]],
+    ])('a partial return keeps no sale fee when %s', (_nome, orders) => {
       const r = construirResultadoAuditoriaMl(
         entrada({
           claims: [
             claimAuditada({
-              devolucao: ok(devolucaoReembolsada({ subtype: ML_RETURN_SUBTYPE.returnPartial })),
+              devolucao: ok(
+                devolucaoReembolsada({ subtype: ML_RETURN_SUBTYPE.returnPartial }, orders),
+              ),
             }),
           ],
           faturamento: faturamento(CVVML),
@@ -468,6 +479,42 @@ describe('tarifas', () => {
       );
       expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
       expect(r.tarifas.itens).toEqual([]);
+    });
+
+    it('NEAR MISS: a return partial for the PACK, but total for the audited order, keeps its fee', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
+          claims: [
+            claimAuditada({
+              devolucao: ok(
+                devolucaoReembolsada({ subtype: ML_RETURN_SUBTYPE.returnPartial }, [
+                  pedidoDevolvido(ORDER),
+                  pedidoDevolvido(OUTRO_ORDER, '3.0', '1.0'),
+                ]),
+              ),
+            }),
+          ],
+          faturamento: faturamento(CVVML),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+      expect(codigos(r.tarifas.itens)).toEqual(['CVVML']);
+      expect(r.escopo).toBe(ESCOPO_AUDITORIA_DEVOLUCAO.pedidos);
+    });
+
+    it('a refunded return that names none of the audited orders leaves the fee waiting', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [
+            claimAuditada({
+              devolucao: ok(devolucaoReembolsada({}, [pedidoDevolvido(OUTRO_ORDER)])),
+            }),
+          ],
+          faturamento: faturamento(CVVML),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
     });
 
     it('a pack sibling no return covers keeps its fees out of the audit', () => {

@@ -17,6 +17,7 @@ import {
   mensagemRecusaAnuncioLi,
   motivoNaoChegouLi,
   motivoNaoChegouLiSchema,
+  nomeDaFotoLi,
   paramsNaoChegouLi,
   type CodigoAnuncioLi,
   type CodigoNotaAnuncioLi,
@@ -373,6 +374,16 @@ const CODIGOS = [
     'A loja recusou SKU-A (erro 400). Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, e tente de novo.',
   ),
   codigo(
+    C.recusadoPelaLoja,
+    { rotulo: 'SKU-A', status: 400, foto: 'antiga' },
+    'A loja não apagou uma foto antiga de SKU-A (erro 400). Apague essa foto no painel da loja e envie de novo.',
+  ),
+  codigo(
+    C.recusadoPelaLoja,
+    { rotulo: 'SKU-A', status: 409, foto: 'nova' },
+    'A loja não apagou uma foto nova de SKU-A (erro 409). Apague essa foto no painel da loja e envie de novo.',
+  ),
+  codigo(
     C.dadoPerdido,
     { rotulo: 'PAI', campo: CAMPO_PRODUTO_LI.descricao },
     'O campo Descrição de PAI mudou na loja durante o envio. Pode ter sido o nosso envio ou alguém no painel. O envio parou. Confira no painel da loja antes de enviar de novo.',
@@ -576,27 +587,27 @@ const NOTAS = [
   nota(
     N.fotoSemArquivo,
     { nomes: ['3'], motivo: 'sem-arquivo' },
-    'Foto 3: o arquivo não está no ERP. Coloque a foto de novo na aba Fotos do produto.',
+    'Foto 3: o arquivo não está no ERP. Coloque a foto de novo.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3', '4'], motivo: 'sem-arquivo' },
-    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo na aba Fotos do produto.',
+    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3'], motivo: 'nao-e-imagem' },
-    'Foto 3: o arquivo não é uma imagem. Troque a foto na aba Fotos do produto.',
+    'Foto 3: o arquivo não é uma imagem. Troque a foto.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3', '4'], motivo: 'nao-e-imagem' },
-    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos na aba Fotos do produto.',
+    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos.',
   ),
   nota(
     N.poucosArquivos,
     {},
-    'Faltam arquivos de muitas fotos no ERP, então as fotos da loja não foram trocadas. Coloque essas fotos de novo na aba Fotos do produto.',
+    'Faltam arquivos de muitas fotos no ERP, então nenhuma foto foi enviada à loja. Coloque essas fotos de novo no ERP.',
   ),
   nota(N.semFotosNoErp, { novo: true }, 'Este produto não tem fotos no ERP. Ele vai sem foto.'),
   nota(
@@ -615,8 +626,8 @@ const NOTAS = [
     {},
     'O estoque deste kit passa a acompanhar os componentes a partir de amanhã.',
   ),
-  nota(N.simulacao, { n: 1 }, 'Simulação: 1 alteração. Nada foi enviado.'),
-  nota(N.simulacao, { n: 0 }, 'Simulação: 0 alterações. Nada foi enviado.'),
+  nota(N.simulacao, { n: 1 }, 'Simulação: 1 alteração não foi enviada.'),
+  nota(N.simulacao, { n: 0 }, 'Simulação: 0 alterações não foram enviadas.'),
   nota(
     N.sobrasNaLoja,
     { ids: [1005, 1006] },
@@ -910,5 +921,39 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
       MOTIVO_NAO_CHEGOU_LI.desligado,
       MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
     ]);
+  });
+});
+
+describe('how a note names a photo', () => {
+  it('by where the ERP keeps it: a variation’s, the main product’s k-th, the chart’s, the list sent', () => {
+    expect(nomeDaFotoLi({ de: 'filho', rotulo: 'SKU-A-1' })).toBe('de SKU-A-1');
+    expect(nomeDaFotoLi({ de: 'pai', indice: 2 })).toBe('nº 3');
+    expect(nomeDaFotoLi({ de: 'tabela' })).toBe('da tabela de medidas');
+    expect(nomeDaFotoLi({ de: 'enviada', indice: 1 })).toBe('nº 2 da lista enviada');
+  });
+
+  it('the photo notes read with those names', () => {
+    const nomes = [
+      nomeDaFotoLi({ de: 'filho', rotulo: 'SKU-A-1' }),
+      nomeDaFotoLi({ de: 'tabela' }),
+    ];
+    expect(
+      mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotoSemArquivo, {
+        nomes,
+        motivo: 'sem-arquivo',
+      }),
+    ).toBe(
+      'Fotos de SKU-A-1 e da tabela de medidas: os arquivos não estão no ERP. ' +
+        'Coloque as fotos de novo.',
+    );
+    expect(
+      mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotosRecusadas, {
+        nomes: [nomeDaFotoLi({ de: 'pai', indice: 0 })],
+        resultado: 'outras-na-loja',
+      }),
+    ).toBe(
+      'A loja não aceitou 1 foto: nº 1. ' +
+        'As outras estão na loja. Para tentar de novo, troque o que foi recusado no ERP e envie.',
+    );
   });
 });

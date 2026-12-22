@@ -60,7 +60,8 @@
  * each other's. The verdict hands back, as `envioRecente`, the entry of the
  * flow's field with the latest `emMs` among the `dono`'s link docs (a tie
  * keeps the smallest link id's); an entry the flow's reader refuses is
- * skipped, never read as a send.
+ * skipped, never read as a send. That selection is the schemas package's
+ * `envioMaisRecenteAmazon`, so every surface that asks gets this answer.
  *
  * ## Exact comparisons
  *
@@ -83,6 +84,7 @@ import {
   LIMITE_FILHOS_UNIDADE_AMAZON,
   type PonteiroPaiVinculoAmazon,
   type UnidadeComFilhosAmazon,
+  envioMaisRecenteAmazon,
   ponteiroPaiDoVinculoAmazon,
   unidadeComVariacoesAmazon,
 } from '@delfrance/schemas';
@@ -278,19 +280,19 @@ function envioDesligado(
   return ehObjeto(entrada) && entrada.enviarEstoque === false;
 }
 
-/** The flow's stored outcome with the latest `emMs`; a tie keeps the smallest link id. Refused entries are skipped. */
+/**
+ * The flow's stored outcome with the latest `emMs`; a tie keeps the smallest link id; refused
+ * entries are skipped. The schemas package's `envioMaisRecenteAmazon` over the flow's own field:
+ * one rule, never a copy.
+ */
 function envioMaisRecente<E extends EnvioDoVinculoListingAmazon>(
   links: readonly LinkDoSkuListingAmazon[],
   regra: RegraVinculoListingAmazon<E>,
 ): E | null {
   const campo = CAMPO_ENVIO_LISTING_AMAZON[regra.fluxo];
-  let recente: E | null = null;
-  for (const link of links) {
-    const lido = regra.lerEnvio(link.dados[campo]);
-    if (lido === null) continue;
-    if (recente === null || lido.emMs > recente.emMs) recente = lido;
-  }
-  return recente;
+  return envioMaisRecenteAmazon(
+    links.map((link) => ({ linkId: link.linkId, envio: regra.lerEnvio(link.dados[campo]) })),
+  );
 }
 
 /**

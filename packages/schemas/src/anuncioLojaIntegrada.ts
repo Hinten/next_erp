@@ -63,8 +63,8 @@ export const ACAO_ANUNCIO_LI = {
 } as const satisfies Record<string, AcaoAnuncioLi>;
 
 /**
- * Where the job stands. `rascunho`: only the card was saved, nothing ran. `simulado`: a dry run
- * ended, and nothing was sent.
+ * Where the job stands. `rascunho`: only the card was saved, nothing ran. `simulado`: it ended with
+ * changes a dry run did not send. When the valve turned to dry run midway, others were sent before.
  */
 export const estadoAnuncioLiSchema = z.enum([
   'rascunho',

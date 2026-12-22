@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -71,7 +71,7 @@ describe('@delfrance/schemas: the root entry stays apart from amazon-ficha', () 
     `export type { A } from './amazonFicha/index';`,
     `import './amazonFicha/index.js';`,
     `const ficha = () => import(/* webpackChunkName: 'f' */ './amazonFicha');`,
-    `import { validarFichaAmazon } from '@delfrance/schemas/amazon-ficha';`,
+    `import { avaliarFichaAmazon } from '@delfrance/schemas/amazon-ficha';`,
   ])('the walk follows: %s', (linha) => {
     const raiz = resolve(pacote, entradas['.']);
     const seguidos = [...linha.matchAll(SPECIFIER)].map(([, nome]) => resolverLocal(raiz, nome));
@@ -84,5 +84,23 @@ describe('@delfrance/schemas: the root entry stays apart from amazon-ficha', () 
     expect(arquivos).toContain('amazonFicha/projecao.ts');
     expect(arquivos).toContain('amazonFicha/validar.ts');
     expect(arquivos).toContain('amazonFicha/jsonCanonico.ts');
+    expect(arquivos).toContain('amazonFicha/textoJson.ts');
+  });
+
+  it('amazonFicha imports only relative files, zod and @delfrance/core', () => {
+    const pasta = resolve(pacote, 'src/amazonFicha');
+    const fontes = readdirSync(pasta).filter((nome) => /(?<!\.test)\.ts$/.test(nome));
+    const importados = fontes.flatMap((nome) =>
+      [...readFileSync(resolve(pasta, nome), 'utf8').matchAll(SPECIFIER)].map(([, de]) => de),
+    );
+    // An allow-list: a new React, Firebase or `node:` import reds here without being named.
+    const permitido = /^(?:\.{1,2}\/|zod$|@delfrance\/core(?:\/|$))/;
+    expect(importados.filter((de) => !permitido.test(de))).toEqual([]);
+    // Guards the guard: the files were read and their imports were found.
+    expect(fontes).toContain('skuProposto.ts');
+    expect(importados).toContain('zod');
+    expect(importados).toContain('./jsonCanonico');
+    const proibidos = ['node:fs', 'react', 'firebase/firestore', '@delfrance/data', 'zodiac'];
+    expect(proibidos.filter((de) => permitido.test(de))).toEqual([]);
   });
 });

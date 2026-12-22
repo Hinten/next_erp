@@ -300,6 +300,30 @@ export function pipelinePredicate(predicate: QueryPredicate): BooleanExpression 
   });
 }
 
+/** The conditions a predicate requires together, with nested ANDs flattened. */
+function conjuncts(predicate: QueryPredicate): QueryPredicate[] {
+  return 'and' in predicate ? predicate.and.flatMap(conjuncts) : [predicate];
+}
+
+/**
+ * Split a predicate on its first `fanOut` membership: one predicate per distinct
+ * value, each with an equality in its place. `null` when there is none.
+ *
+ * Only a condition the whole predicate requires qualifies; under an OR the
+ * branches would overlap. Values are de-duplicated because `union` keeps
+ * duplicates, so a repeated value would repeat its rows.
+ */
+function fanOutPredicate(predicate: QueryPredicate): QueryPredicate[] | null {
+  const all = conjuncts(predicate);
+  for (const [at, leaf] of all.entries()) {
+    if (!('field' in leaf) || leaf.op !== 'in' || !leaf.fanOut || !leaf.value.length) continue;
+    return [...new Set(leaf.value)].map((value) => ({
+      and: all.map((p, i) => (i === at ? { field: leaf.field, op: 'eq' as const, value } : p)),
+    }));
+  }
+  return null;
+}
+
 function filterExpr(f: PipelineFieldFilter): BooleanExpression {
   // Only `array-contains-any` takes a candidate LIST; every other op compares
   // against a single scalar. The type on `PipelineFieldFilter.value` admits
@@ -392,49 +416,78 @@ export function buildPipeline(db: Firestore, spec: PipelineSpec): Pipeline {
     );
   }
 
-  let pipe: Pipeline = spec.idIn
-    ? db.pipeline().documents(spec.idIn.map((id) => `${spec.collection}/${id}`))
-    : db.pipeline().collection(spec.collection);
+  // Everything up to the sort: source, search stages and `where`s.
+  const matching = (predicate: QueryPredicate | undefined): Pipeline => {
+    let pipe: Pipeline = spec.idIn
+      ? db.pipeline().documents(spec.idIn.map((id) => `${spec.collection}/${id}`))
+      : db.pipeline().collection(spec.collection);
 
-  // ⚠️ FIRST, before every `where` below, because Firestore requires it — see
-  // PipelineSpec.textSearch for what that costs. Moving this after the filters
-  // does not reorder a plan, it makes the pipeline invalid.
-  if (spec.textSearch) {
-    pipe = pipe.search({
-      query: documentMatches(spec.textSearch.query),
-      ...(spec.textSearch.retrievalDepth === undefined
-        ? {}
-        : { retrievalDepth: spec.textSearch.retrievalDepth }),
-    });
-  }
-
-  if (spec.search && spec.search.fields.length > 0) {
-    const pattern = buildSimilarityPattern(spec.search.term);
-    if (pattern) {
-      const perField = spec.search.fields.map((f) => regexContains(f, pattern));
-      pipe =
-        perField.length === 1
-          ? pipe.where(perField[0]!)
-          : pipe.where(or(perField[0]!, perField[1]!, ...perField.slice(2)));
+    // ⚠️ FIRST, before every `where` below, because Firestore requires it — see
+    // PipelineSpec.textSearch for what that costs. Moving this after the filters
+    // does not reorder a plan, it makes the pipeline invalid.
+    if (spec.textSearch) {
+      pipe = pipe.search({
+        query: documentMatches(spec.textSearch.query),
+        ...(spec.textSearch.retrievalDepth === undefined
+          ? {}
+          : { retrievalDepth: spec.textSearch.retrievalDepth }),
+      });
     }
-  }
 
-  if (spec.filters?.length) {
-    const exprs = spec.filters.map(filterExpr);
-    pipe =
-      exprs.length === 1
-        ? pipe.where(exprs[0]!)
-        : pipe.where(and(exprs[0]!, exprs[1]!, ...exprs.slice(2)));
-  }
+    if (spec.search && spec.search.fields.length > 0) {
+      const pattern = buildSimilarityPattern(spec.search.term);
+      if (pattern) {
+        const perField = spec.search.fields.map((f) => regexContains(f, pattern));
+        pipe =
+          perField.length === 1
+            ? pipe.where(perField[0]!)
+            : pipe.where(or(perField[0]!, perField[1]!, ...perField.slice(2)));
+      }
+    }
 
-  if (spec.predicate) pipe = pipe.where(pipelinePredicate(spec.predicate));
+    if (spec.filters?.length) {
+      const exprs = spec.filters.map(filterExpr);
+      pipe =
+        exprs.length === 1
+          ? pipe.where(exprs[0]!)
+          : pipe.where(and(exprs[0]!, exprs[1]!, ...exprs.slice(2)));
+    }
 
-  if (spec.orderBy?.length) {
+    return predicate ? pipe.where(pipelinePredicate(predicate)) : pipe;
+  };
+
+  const sorted = (pipe: Pipeline): Pipeline => {
+    if (!spec.orderBy?.length) return pipe;
     const orderings = spec.orderBy.map((o) =>
       (o.direction ?? 'asc') === 'desc' ? descending(field(o.field)) : ascending(field(o.field)),
     );
-    pipe = pipe.sort(orderings[0]!, ...orderings.slice(1));
+    return pipe.sort(orderings[0]!, ...orderings.slice(1));
+  };
+
+  // ⚠️ A `fanOut` membership becomes a union of equality branches. For an `in`
+  // (even of ONE value) or an OR with a sort and a limit, Enterprise walks the
+  // index that serves the SORT and discards rows until the page is full, so a
+  // value with fewer rows than a page reads everything. Measured in production
+  // on 2026-12-22 for the /pedidos seller filter: 40,904 rows read to return 10,
+  // 4.5 s on average and 18 s at worst. The equalities seek
+  // `(vendedorPedidoOuterRef, ehSaida, timestamp desc)`: 14 rows read for 14.
+  // Each branch sorts and limits itself, or it would hand the union every row it
+  // matches; the sort and limit below then rank the merged rows. Not for `idIn`
+  // (point reads) or `textSearch` (its own index).
+  const { limit } = spec;
+  const branches =
+    spec.predicate && spec.orderBy?.length && !spec.idIn && !spec.textSearch
+      ? fanOutPredicate(spec.predicate)
+      : null;
+  let pipe: Pipeline;
+  if (branches && branches.length > 1 && limit !== undefined) {
+    pipe = branches
+      .map((predicate) => sorted(matching(predicate)).limit(limit))
+      .reduce((merged, branch) => merged.union(branch));
+  } else {
+    pipe = matching(branches?.length === 1 ? branches[0] : spec.predicate);
   }
+  pipe = sorted(pipe);
 
   if (spec.select?.length) {
     // Project the requested fields PLUS the document id. `.select()` drops

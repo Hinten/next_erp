@@ -1764,7 +1764,7 @@ describe('Enviar — an open intent naming a member the store already lists, at 
     expect(rig.registroDosPosts).toEqual([]);
     expect(rig.lido().intencao).toBeNull();
     expect(rig.lido().ocultos).toEqual({});
-    expect(rig.lido().passo).not.toMatchObject({ produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.corpo });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
   });
 });
 

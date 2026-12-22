@@ -518,6 +518,7 @@ export function alvoDaCaptura(orderSn: string): AlvoAuditoria {
     pedidoOrigemId: MARCADOR_DA_CAPTURA,
     entradaId: MARCADOR_DA_CAPTURA,
     origem: {},
+    entrada: {},
     numeroPedido: orderSn,
   };
 }

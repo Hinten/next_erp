@@ -4,10 +4,10 @@
  * also what ajv cannot say (bad schemas, "not verified", reasons, warnings).
  */
 import { describe, expect, it } from 'vitest';
-import { motivoObrigatorioAmazonSchema } from './obrigatorios';
+import { atributosObrigatoriosAmazon, motivoObrigatorioAmazonSchema } from './obrigatorios';
 import { nivelFichaAmazonSchema, regraFichaAmazonSchema } from './regras';
-import { PASSOS_MAXIMOS } from './validar';
-// Through the barrel: proof that the subpath exports the whole API.
+import { PASSOS_MAXIMOS, validarFichaAmazon } from './validar';
+// Through the barrel: proof that the subpath exports them.
 import {
   type ErroFichaAmazon,
   MOTIVO_OBRIGATORIO_AMAZON,
@@ -15,9 +15,7 @@ import {
   REGRA_FICHA_AMAZON as R,
   type RegraFichaAmazon,
   type ResultadoFichaAmazon,
-  atributosObrigatoriosAmazon,
   regrasNaoSuportadasAmazon,
-  validarFichaAmazon,
 } from './index';
 
 type Objeto = Record<string, unknown>;
