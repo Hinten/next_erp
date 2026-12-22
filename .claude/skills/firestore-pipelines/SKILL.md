@@ -302,6 +302,15 @@ row, and without an index that seek is a scan multiplied by the outer count.
 `aggregate` and `distinct` without a covering index buffer all groups/values in
 the 128 MiB memory budget and can `RESOURCE_EXHAUSTED`.
 
+⚠️ **A declared index is not enough when a membership meets a sort and a
+limit.** With `equalAny` (even of one value) or an `or(...)`, the planner walks
+the index that serves the SORT and discards rows until the page is full, so a
+value with few rows reads the whole collection; it does not merge one seek per
+value (measured 2026-12-22, the `/pedidos` seller filter: 40,904 rows read for
+10). A `union` of equality branches seeks each one. In `buildPipeline`, mark the
+`in` leaf `fanOut: true` when its values usually match fewer rows than a page;
+leave it off when they match many, where the sort index fills the page sooner.
+
 Entry shape (`arrayConfig` for an `array-contains`/`array-contains-any`
 predicate, `order` for everything else, filters before sorts, matching
 declaration order):
