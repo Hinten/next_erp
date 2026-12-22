@@ -74,6 +74,21 @@ export const NOTAS_FLUXOS_FECHADOS_LI = [
   notaFluxoFechadoLi('estoque'),
 ];
 
+/** The token of every invented address: it must reach no line, note, fact or field. */
+export const TOKEN_DA_FOTO_LI = 'SEGREDO-1';
+
+/** The download address of one invented file. */
+export const enderecoDaFotoLi = (arquivoId: string): string =>
+  `https://fotos.invalid/${arquivoId}?alt=media&token=${TOKEN_DA_FOTO_LI}`;
+
+/** One stored ERP photo: the file `arquivoId` and its JPEG copy, `<arquivoId>_jpeg`. */
+export const fotoErpLi = (arquivoId: string, over: DocData = {}): DocData => ({
+  arquivoOuterRef: `documents/arquivos/${arquivoId}`,
+  arquivoJpegOuterRef: `documents/arquivos/${arquivoId}_jpeg`,
+  variantePath: null,
+  ...over,
+});
+
 export interface OpcoesFamiliaEnviarLi {
   /** Over the root's document. */
   readonly raiz?: DocData;
@@ -86,17 +101,55 @@ export interface OpcoesFamiliaEnviarLi {
   /** A second grupo, `grupo-2`: grade 8947, its option 3 standing for `var-x`. */
   readonly segundoGrupo?: boolean;
   /**
+   * The photos of each produto and of the size chart the root names (`tabMedi/tab-1`, there only
+   * with this list), by file id: each file a PNG with its JPEG copy ({@link fotoErpLi}).
+   */
+  readonly fotos?: {
+    readonly raiz?: readonly string[];
+    readonly filho?: readonly string[];
+    readonly segundoFilho?: readonly string[];
+    readonly tabela?: readonly string[];
+  };
+  /** Over those files' documents, by id; `null`: no such document. */
+  readonly arquivos?: Readonly<Record<string, DocData | null>>;
+  /**
    * The family is not in the store yet: no link documents, no anchor field, and the store holds
    * none of its products.
    */
   readonly semVinculos?: true;
 }
 
-/** The ERP family, its links, its grupo and the root's description. */
+/** The files of every photo list, and the size chart when it has one. */
+function seedFotosEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi): void {
+  const arquivos: Record<string, DocData | null> = {};
+  for (const id of Object.values(o.fotos ?? {}).flat()) {
+    arquivos[id] = { url: enderecoDaFotoLi(id), contentType: 'image/png' };
+    arquivos[`${id}_jpeg`] = { url: enderecoDaFotoLi(`${id}_jpeg`), contentType: 'image/jpeg' };
+  }
+  for (const [id, over] of Object.entries(o.arquivos ?? {})) {
+    arquivos[id] = over === null ? null : { ...arquivos[id], ...over };
+  }
+  for (const [id, dados] of Object.entries(arquivos)) {
+    if (dados !== null) db.seed(`arquivos/${id}`, dados);
+  }
+  if (o.fotos?.tabela !== undefined) {
+    db.seed('tabMedi/tab-1', {
+      nome: 'Camisas',
+      descricao: null,
+      fotos: o.fotos.tabela.map((id) => fotoErpLi(id)),
+    });
+  }
+}
+
+const fotosDoErp = (ids: readonly string[] | undefined): DocData =>
+  ids === undefined ? {} : { fotos: ids.map((id) => fotoErpLi(id)) };
+
+/** The ERP family, its links, its grupo, its photos and the root's description. */
 export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): void {
   const vinculos = o.semVinculos !== true;
   const ancora = vinculos ? { integracoesComProduto: [CONTA_ENVIAR_LI] } : {};
   seedConta(db, CONTA_ENVIAR_LI);
+  seedFotosEnviarLi(db, o);
   db.seed(`produtos/${RAIZ_ENVIAR_LI}`, {
     sku: 'SKU-A',
     nome: 'Produto 500',
@@ -105,6 +158,8 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
     alturaCm: 10,
     larguraCm: 12,
     profundidadeCm: 14,
+    ...fotosDoErp(o.fotos?.raiz),
+    ...(o.fotos?.tabela === undefined ? {} : { tabelaDeMedidasModaUid: 'tabMedi/tab-1' }),
     ...o.raiz,
   });
   db.seed(`produtos/${FILHO_ENVIAR_LI}`, {
@@ -114,6 +169,7 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
     ordem: 1,
     variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-1')],
     ...ancora,
+    ...fotosDoErp(o.fotos?.filho),
     ...o.filho,
   });
   if (vinculos) {
@@ -133,6 +189,7 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
       ordem: 2,
       variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-2')],
       ...ancora,
+      ...fotosDoErp(o.fotos?.segundoFilho),
       ...o.segundoFilho,
     });
     if (vinculos) {

@@ -114,22 +114,29 @@ export function modoDoEnviarLi(ambiente: AmbienteLi, contaId: string, raizId: st
 }
 
 /** The produtos naming the root as parent, in `ordem` (a missing one last), then by id. */
-async function lerFilhosLi(
+export async function lerDocsDosFilhosLi(
   db: Firestore,
-  contaId: string,
   raizId: string,
-): Promise<MembroDoPreflightLi[]> {
+): Promise<{ readonly id: string; readonly dados: DadosLi }[]> {
   const snap = await produtoCollection
     .ref(db, {})
     .where('paiId', '==', raizId)
     .limit(MAX_VARIACOES_LI + 2)
     .get();
-  const docs = snap.docs
+  return snap.docs
     .filter((d) => d.id !== raizId)
     .map((d) => ({ id: d.id, dados: d.data() as DadosLi }))
     .sort((a, b) => ordemDe(a.dados) - ordemDe(b.dados) || (a.id < b.id ? -1 : 1));
+}
+
+/** Those variations as pre-flight members, each with its links and its store id's other owner. */
+async function lerFilhosLi(
+  db: Firestore,
+  contaId: string,
+  raizId: string,
+): Promise<MembroDoPreflightLi[]> {
   const membros: MembroDoPreflightLi[] = [];
-  for (const d of docs) {
+  for (const d of await lerDocsDosFilhosLi(db, raizId)) {
     const links = await lerVinculosDoProdutoLi(db, d.id);
     const outroDono = await outroDonoLi(db, contaId, d.id, links);
     membros.push({
@@ -184,14 +191,28 @@ async function lerDescricaoErpLi(db: Firestore, produtoId: string): Promise<stri
   return textoOuNuloLi(snap.exists ? (snap.data() as DadosLi).descricao : null, 'descricao');
 }
 
-/** The size chart the produto names, as the description composer takes it. */
-async function lerTabelaDaDescricaoLi(db: Firestore, dados: DadosLi): Promise<TabelaDaDescricaoLi> {
+/** The size chart document the produto names, raw. A ref that names none is one not found. */
+export async function lerDocDaTabelaLi(
+  db: Firestore,
+  dados: DadosLi,
+): Promise<
+  | { readonly tipo: 'sem-tabela' }
+  | { readonly tipo: 'nao-encontrada' }
+  | { readonly tipo: 'tabela'; readonly dados: DadosLi }
+> {
   const ref = lerRefTabelaDeMedidas(dados.tabelaDeMedidasModaUid);
   if (ref.tipo === 'sem-tabela') return { tipo: 'sem-tabela' };
   if (ref.tipo === 'ref-invalida') return { tipo: 'nao-encontrada' };
   const snap = await tabelaDeMedidasCollection.docRef(db, {}, ref.id).get();
   if (!snap.exists) return { tipo: 'nao-encontrada' };
-  return { tipo: 'tabela', texto: textoOuNuloLi((snap.data() as DadosLi).descricao, 'tabela') };
+  return { tipo: 'tabela', dados: snap.data() as DadosLi };
+}
+
+/** That size chart, as the description composer takes it. */
+async function lerTabelaDaDescricaoLi(db: Firestore, dados: DadosLi): Promise<TabelaDaDescricaoLi> {
+  const tabela = await lerDocDaTabelaLi(db, dados);
+  if (tabela.tipo !== 'tabela') return tabela;
+  return { tipo: 'tabela', texto: textoOuNuloLi(tabela.dados.descricao, 'tabela') };
 }
 
 function textoOuNuloLi(v: unknown, campo: string): string | null {
