@@ -37,7 +37,10 @@ import {
 } from './catalogBase';
 import {
   auditarKit,
+  avisoDivergencia,
   componentInfo,
+  conferirTamanhoFixo,
+  kitTamanhoFixo,
   loadComponents,
   matchRecipes,
   proporKit,
@@ -172,6 +175,7 @@ const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
   detalhesVariacoes: variantDetails.optional(),
+  kitTamanhoFixo,
   listasDePrecoIds: z.array(catalogId).max(20).default([]),
   tabelaMedidas: productChart.optional(),
   ...newProductMedia,
@@ -222,29 +226,57 @@ async function newMembers(
   const warnings: string[] = [];
   if (kit) {
     const { dependencies, recipe } = kit;
-    const generated = await matchRecipes(
-      ctx,
-      dependencies,
-      recipe.map,
-      plans.map((c) => ({ id: c.id, data: c.after })),
-    );
-    if (generated.errors.length) throw new McpError(generated.errors.join(' '));
-    warnings.push(...generated.warnings);
-    const familyIds = [id, ...plans.map((c) => c.id)];
-    for (const child of plans) {
-      const map = generated.porFilho[child.id];
-      if (!map || Object.keys(map).length !== Object.keys(recipe.map).length)
-        throw new McpError('A combinação das receitas gerou um componente duplicado ou ausente.');
-      const childRecipe = await recipePlan(
-        child.id,
-        familyIds,
+    // The matcher only suggests: a variation sent with its own recipe keeps it, and
+    // the suggestion fills in the others. Asked for apart, so that a component the
+    // matcher cannot place never blocks a variation that did not need it.
+    const sugerir = (rows: ChildPlan[]) =>
+      matchRecipes(
+        ctx,
         dependencies,
-        recipeView(map),
-        null,
-        false,
+        recipe.map,
+        rows.map((c) => ({ id: c.id, data: c.after })),
       );
-      child.after = produtoCollection.parse({ ...child.after, ...childRecipe.patch });
-      validateProduct(child.id, child.after, true);
+    const proprias = plans.filter((c) => c.componentes);
+    const automaticas = plans.filter((c) => !c.componentes);
+    const generated = await sugerir(automaticas);
+    warnings.push(...generated.warnings);
+    const nome = (c: ChildPlan) => c.after.sku || c.after.nome;
+    const semSugestao = automaticas.filter(
+      (c) => Object.keys(generated.porFilho[c.id] ?? {}).length !== Object.keys(recipe.map).length,
+    );
+    if (semSugestao.length)
+      problems.add(
+        [
+          ...new Set(generated.errors),
+          'O ERP não conseguiu gerar a composição de: ' +
+            semSugestao.map(nome).join(', ') +
+            '. Informe os componentes de cada uma em detalhesVariacoes[].componentes.',
+        ].join('. '),
+      );
+    const familyIds = [id, ...plans.map((c) => c.id)];
+    const informadas: Parameters<typeof avisoDivergencia>[0] = [];
+    for (const child of plans) {
+      if (semSugestao.includes(child)) continue;
+      await problems.run(
+        async () => {
+          const { map, patch: kitPatch } = await recipePlan(
+            child.id,
+            familyIds,
+            dependencies,
+            child.componentes ?? recipeView(generated.porFilho[child.id]!),
+            null,
+            false,
+          );
+          child.after = produtoCollection.parse({ ...child.after, ...kitPatch });
+          validateProduct(child.id, child.after, true);
+          if (child.componentes) informadas.push({ id: child.id, data: child.after, map });
+        },
+        'Composição de ' + nome(child) + ': ',
+      );
+    }
+    if (informadas.length) {
+      const aviso = avisoDivergencia(informadas, (await sugerir(proprias)).porFilho);
+      if (aviso) warnings.push(aviso);
     }
   }
   return { parent: { ...parent, ...patch }, children: plans, grupos, warnings };
@@ -255,7 +287,7 @@ const CONFIRM_PUBLICADO =
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas (basta o tabMediId, sem conta do Mercado Livre). Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e pense na composição de cada variação: o ERP sugere uma receita por variação; onde ela não serve, envie a certa em detalhesVariacoes[].componentes. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas (basta o tabMediId, sem conta do Mercado Livre). Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
   async (
@@ -264,6 +296,7 @@ const proporProduto = catalogTool(
       componentes,
       variacoes,
       detalhesVariacoes,
+      kitTamanhoFixo: fixo,
       listasDePrecoIds,
       tabelaMedidas,
       fotos,
@@ -303,14 +336,42 @@ const proporProduto = catalogTool(
     const patch = await problems.run(() => productPatch(values, !!componentes));
     const categoria = await problems.run(() => readCategoria(ctx, values.categoriaId));
     const dependencies = await problems.run(() =>
-      loadComponents(ctx, componentes?.map((row) => row.produtoId) ?? []),
+      loadComponents(
+        ctx,
+        componentes
+          ? [...componentes, ...(detalhesVariacoes?.flatMap((v) => v.componentes ?? []) ?? [])].map(
+              (row) => row.produtoId,
+            )
+          : [],
+      ),
     );
+    if (!componentes && detalhesVariacoes?.some((v) => v.componentes))
+      problems.add(
+        'detalhesVariacoes[].componentes exige também componentes, a composição do produto pai.',
+      );
+    if (fixo && (!componentes || variacoes))
+      problems.add('kitTamanhoFixo vale só para um kit (componentes) sem variacoes.');
+    // Before the parent's recipe, whose own refusal would only ask for ONE variation of
+    // the component: the way an agent ends up with a kit made of a single size.
+    const tamanhoFixo =
+      componentes && !variacoes && dependencies
+        ? await problems.run(() =>
+            conferirTamanhoFixo(
+              dependencies,
+              componentes,
+              fixo,
+              'Envie variacoes para criar uma variação do kit para cada tamanho.',
+            ),
+          )
+        : null;
     const recipe =
-      componentes && dependencies
+      componentes && dependencies && tamanhoFixo !== undefined
         ? await problems.run(() =>
             recipePlan(id, [id], dependencies, componentes, null, false, !!variacoes),
           )
-        : null;
+        : componentes
+          ? undefined
+          : null;
     const draft =
       patch && recipe !== undefined
         ? await problems.run(() => produtoCollection.parse({ ...patch, ...recipe?.patch }))
@@ -381,6 +442,7 @@ const proporProduto = catalogTool(
       throw new Error('A step failed without reporting a problem.');
     const { parent, children, grupos } = members;
     warnings.push(...members.warnings);
+    if (tamanhoFixo) warnings.push(tamanhoFixo);
     if (chart) {
       parent.tabelaDeMedidasModaUid = chart.ref;
       warnings.push(...chart.warnings);

@@ -247,6 +247,70 @@ it('creates a product with its size chart in one approval and refuses a chart ch
   }
 });
 
+it('keeps the recipe of each kit variation through an operator edit and the approval', async () => {
+  const [grupoId, pecaId] = [randomUUID(), randomUUID()];
+  const uid = (variante: string) => `documents/grupoDeVariacoes/${grupoId}/variacoes/${variante}`;
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  const save = (id: string, data: object) =>
+    produtoCollection.docRef(db, {}, id).set(produtoCollection.parse(data));
+  // The component has no size M, so the matcher cannot suggest one: only the
+  // recipe sent for that variation can fill it.
+  await save(pecaId, { nome: 'Peça', sku: 'PC' + pecaId.slice(0, 8), custo: 5 });
+  for (const variante of ['p', 'g'])
+    await save(pecaId + '-' + variante, {
+      nome: 'Peça ' + variante,
+      sku: 'PC' + pecaId.slice(0, 8) + variante,
+      paiId: pecaId,
+      variacoesUid: [uid(variante)],
+    });
+  const id = randomUUID();
+  const detalhesVariacoes = [
+    {
+      opcoes: [{ grupoId, varianteId: 'm' }],
+      componentes: [{ produtoId: pecaId + '-g', quantidade: 3 }],
+    },
+  ];
+  const input = {
+    sku: 'KT' + id.slice(0, 8),
+    nome: 'Kit',
+    componentes: [{ produtoId: pecaId, quantidade: 2 }],
+    variacoes: ['p', 'm'].map((varianteId) => ({ grupoId, varianteId })),
+    detalhesVariacoes,
+  };
+  await runTool(db, delegated, 'propor_produto', { requestId: id, ...input });
+  const stored = (await runTool(db, delegated, 'consultar_proposta', { id })) as {
+    input: Record<string, unknown>;
+  };
+  expect(stored.input).toMatchObject({ detalhesVariacoes });
+  await review(db, operator, {
+    action: 'edit',
+    id,
+    revision: 1,
+    input: { ...stored.input, nome: 'Kit revisado' },
+  });
+  const { confirmations } = (await runTool(db, delegated, 'consultar_proposta', { id })) as {
+    confirmations: string[];
+  };
+  expect(await review(db, operator, { ...approve(id), revision: 2, confirmations })).toMatchObject({
+    status: 'applied',
+  });
+  const filhos = await produtoCollection.ref(db, {}).where('paiId', '==', id).get();
+  const receitas = Object.fromEntries(
+    filhos.docs.map((d) => [
+      (d.get('variacoesUid') as string[])[0],
+      { ehKit: d.get('ehKit'), chaves: d.get('componentesKitKeys'), custo: d.get('custo') },
+    ]),
+  );
+  expect(receitas).toEqual({
+    [uid('p')]: { ehKit: true, chaves: [pecaId + '-p'], custo: 10 },
+    [uid('m')]: { ehKit: true, chaves: [pecaId + '-g'], custo: 15 },
+  });
+});
+
 it('chooses and links a size chart with no account, no integration permission and no Mercado Livre call', async () => {
   const [conta, outra, grupoId, tabMediId] = [
     randomUUID(),

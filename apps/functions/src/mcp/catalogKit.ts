@@ -45,6 +45,7 @@ import {
   productLink,
   guardFamily,
   dimensoesNaTransacao,
+  exigirComposicaoDaFamilia,
   novoMapaDimensoes,
   validateProduct,
   type Item,
@@ -247,6 +248,65 @@ export async function matchRecipes(
   });
 }
 
+/** How a message names a produto: what the operator reads first, else its id. */
+const rotulo = ({ id, data }: { id: string; data: Pick<Produto, 'sku' | 'nome'> }) =>
+  data.sku || data.nome || id;
+
+/**
+ * The notice for recipes that differ from the generated suggestion, or `null`. The
+ * matcher is a heuristic and the agent knows what the kit is, so a difference is
+ * something for the operator to look at, never a refusal.
+ */
+export function avisoDivergencia(
+  rows: { id: string; data: Produto; map: ComponentesKit }[],
+  sugestao: Record<string, ComponentesKit>,
+) {
+  const diferentes = rows.filter((row) => !matches(sugestao[row.id], row.map));
+  return diferentes.length
+    ? 'Composição diferente da sugestão automática em: ' +
+        diferentes.map(rotulo).join(', ') +
+        '. Confira se é intencional.'
+    : null;
+}
+
+export const kitTamanhoFixo = z.literal(true).optional();
+
+/**
+ * A kit without variations whose components come in several: either the kit is
+ * missing its variations (an agent once picked size M for the whole kit), or its
+ * sizes are fixed on purpose. Only the agent can tell, so it has to say it. Returns
+ * the notice for the operator, or `null` when no component has a choice.
+ */
+export async function conferirTamanhoFixo(
+  components: Components,
+  recipe: Recipe,
+  fixo: true | undefined,
+  comoCriarVariacoes: string,
+) {
+  const comEscolha: string[] = [];
+  for (const id of new Set(recipe.map((row) => row.produtoId))) {
+    const item = components.products.get(id);
+    if (!item) continue;
+    const familia = item.data.paiId ?? id;
+    if ((await components.members(familia)).length > 1) comEscolha.push(rotulo(item));
+  }
+  if (!comEscolha.length) return null;
+  const nomes = comEscolha.join(', ');
+  if (!fixo)
+    throw new McpError(
+      'Estes componentes têm variações: ' +
+        nomes +
+        '. ' +
+        comoCriarVariacoes +
+        ' Só se o kit tem mesmo tamanhos fixos de propósito, envie kitTamanhoFixo: true com a variação exata de cada componente.',
+    );
+  return (
+    'Kit sem variações, com tamanhos fixos informados pelo agente: ' +
+    nomes +
+    '. Confira se o kit não precisa de uma variação por tamanho.'
+  );
+}
+
 function matches(expected: ComponentesKit | undefined, actual: ComponentesKit | null) {
   return (
     !!expected &&
@@ -259,6 +319,7 @@ function matches(expected: ComponentesKit | undefined, actual: ComponentesKit | 
 // A generic name, category or price edit must not bypass the aggregate's
 // validation of kit flags just because the composition isn't in the patch.
 export function validateStoredRecipes(items: Item[], inputs: Components) {
+  exigirComposicaoDaFamilia({ parent: items[0]!, children: items.slice(1) });
   for (const { id, data } of items) {
     const keys = Object.keys(data.componentesKit ?? {});
     if (!data.ehKit && keys.length)
@@ -320,7 +381,6 @@ export const auditarKit = catalogTool(
       family.parent.data.componentesKit ?? {},
       family.children,
     );
-    warnings.push(...expected.warnings, ...expected.errors);
     const available: Record<string, number> = {};
     for (const id of ids) {
       const status = await stock(ctx, id, depositoId);
@@ -331,8 +391,6 @@ export const auditarKit = catalogTool(
       const recipe = data.componentesKit;
       const errors: string[] = [];
       if (!data.ehKit) errors.push('Cadastro sem a marcação de kit.');
-      if (data.paiId && !matches(expected.porFilho[id], recipe))
-        errors.push('A composição diverge da receita esperada para a variação.');
       errors.push(
         ...produtoPageIssues({
           id,
@@ -405,6 +463,11 @@ export const auditarKit = catalogTool(
         disponivelPorComponentes,
         kitsInteiros: Math.max(0, Math.floor(disponivelPorComponentes ?? 0)),
         problemas: errors,
+        // The matcher only suggests: a different recipe is worth a look, not a problem.
+        observacoes:
+          data.paiId && !matches(expected.porFilho[id], recipe)
+            ? ['Composição diferente da sugestão automática. Confira se é intencional.']
+            : [],
       };
     });
     return {
@@ -423,7 +486,7 @@ export const auditarKit = catalogTool(
 );
 
 export const proporKit = catalogTool(
-  'Proponha a composição completa de um produto existente. Para um kit com variações, informe uma receita por variação. Para criar um kit novo use propor_produto.',
+  'Proponha a composição completa de um produto existente. Para um kit com variações, informe uma receita por variação, pensada para ela. Para criar um kit novo use propor_produto.',
   z.strictObject({
     produtoId: catalogId,
     componentes: recipeInput,
@@ -436,23 +499,40 @@ export const proporKit = catalogTool(
       )
       .max(MAX_VARIANTS)
       .default([]),
+    kitTamanhoFixo,
   }),
   'proposal',
-  async (ctx, { produtoId, componentes, variacoes }) => {
+  async (ctx, { produtoId, componentes, variacoes, kitTamanhoFixo: fixo }) => {
     const f = await readFamily(ctx, produtoId);
     guardFamily(f);
     const port = createAdminProdutoPort(ctx, { kind: 'kit', family: f });
     const ids = [produtoId, ...f.children.map((p) => p.id)];
     const recipes = new Map(variacoes.map((row) => [row.produtoId, row.componentes]));
-    if (
-      recipes.size !== variacoes.length ||
-      (f.implicit
-        ? recipes.size !== 0
-        : recipes.size !== f.children.length || f.children.some((c) => !recipes.has(c.id)))
-    )
-      throw new McpError(
-        'Informe exatamente uma composição por variação real e nenhuma para o membro implícito.',
-      );
+    if (f.implicit) {
+      if (variacoes.length)
+        throw new McpError(
+          'Este produto não tem variações: informe só componentes, sem variacoes.',
+        );
+    } else {
+      const reais = new Set(f.children.map((c) => c.id));
+      const faltando = f.children.filter((c) => !recipes.has(c.id));
+      const estranhas = [...recipes.keys()].filter((id) => !reais.has(id));
+      const erros = [
+        ...(faltando.length
+          ? [
+              'Envie em variacoes a composição de cada variação do kit. Faltam: ' +
+                faltando.map((c) => rotulo(c) + ' (' + c.id + ')').join(', ') +
+                '.',
+            ]
+          : []),
+        ...(estranhas.length
+          ? ['Estas variações não são deste produto: ' + estranhas.join(', ') + '.']
+          : []),
+        ...(recipes.size !== variacoes.length ? ['Há variações repetidas em variacoes.'] : []),
+        ...(fixo ? ['kitTamanhoFixo vale só para um kit sem variações.'] : []),
+      ];
+      if (erros.length) throw new McpError(erros.join(' '));
+    }
     for (const row of [f.parent, ...f.children]) {
       if (row.data.ehKit) continue;
       if ((await port.getKitReferences(row.id, 1)).length)
@@ -462,7 +542,23 @@ export const proporKit = catalogTool(
       ctx,
       [...componentes, ...variacoes.flatMap((v) => v.componentes)].map((c) => c.produtoId),
     );
-    const planned: { item: Item; next: Produto; patch: Record<string, unknown> }[] = [];
+    const avisoFixo = f.implicit
+      ? await conferirTamanhoFixo(
+          components,
+          componentes,
+          fixo,
+          // `propor_variacoes` refuses a produto that is already a kit.
+          f.parent.data.ehKit
+            ? 'Para um kit com variações, peça ao operador para criá-las no ERP e depois envie uma composição por variação.'
+            : 'Crie primeiro as variações com propor_variacoes e, depois da aprovação, envie uma composição por variação.',
+        )
+      : null;
+    const planned: {
+      item: Item;
+      next: Produto;
+      patch: Record<string, unknown>;
+      map: ComponentesKit;
+    }[] = [];
     const parentPlan = await recipePlan(
       produtoId,
       ids,
@@ -473,7 +569,6 @@ export const proporKit = catalogTool(
       !f.implicit,
     );
     const expected = await matchRecipes(ctx, components, parentPlan.map, f.children);
-    if (expected.errors.length) throw new McpError(expected.errors.join(' '));
     for (const item of [f.parent, ...f.children]) {
       const plan =
         item === f.parent || f.implicit
@@ -486,14 +581,16 @@ export const proporKit = catalogTool(
               item.data.componentesKit,
               f.parent.data.ehKitVirtual,
             );
-      if (item !== f.parent && !matches(expected.porFilho[item.id], plan.map))
-        throw new McpError(
-          'A receita não corresponde às opções e quantidades da variação ' + item.id + '.',
-        );
       const next = produtoCollection.parse({ ...item.data, ...plan.patch });
       validateProduct(item.id, next, item !== f.parent);
-      planned.push({ item, next, patch: plan.patch });
+      planned.push({ item, next, patch: plan.patch, map: plan.map });
     }
+    const divergencia = f.implicit
+      ? null
+      : avisoDivergencia(
+          planned.slice(1).map(({ item, next, map }) => ({ id: item.id, data: next, map })),
+          expected.porFilho,
+        );
     // Weight and box are computed from each version's OWN recipe (#2358), never
     // the kit's stored copy; the component reads above are reused.
     const antes = await dimensoesNaTransacao(
@@ -533,6 +630,8 @@ export const proporKit = catalogTool(
       links: [productLink(produtoId)],
       warnings: [
         ...expected.warnings,
+        ...(divergencia ? [divergencia] : []),
+        ...(avisoFixo ? [avisoFixo] : []),
         'Alterações na composição afetam a disponibilidade e os pedidos futuros.',
       ],
       apply: port.apply,

@@ -77,7 +77,9 @@ const shared: Record<string, string> = {
   componentes:
     'Composição do kit: cada componente com a quantidade por kit. Custo, peso e dimensões do kit passam a ser calculados.',
   'componentes[].produtoId':
-    'ID do produto componente. Use a variação exata quando o componente tem variações.',
+    'ID do produto componente. Num kit com variações, use aqui o produto pai do componente e a variação exata na composição de cada variação do kit. Num kit sem variações, use a variação exata.',
+  kitTamanhoFixo:
+    'Envie true só quando o kit, de propósito, não tem variações e usa sempre as mesmas variações dos componentes (ex.: um kit com uma peça P, uma M e uma G). Se o cliente escolhe o tamanho ou a cor do kit, crie as variações.',
   'componentes[].quantidade': 'Unidades deste componente em um kit.',
   listasDePrecoIds:
     'Listas de preço ativas em que o preço inicial é calculado pela fórmula da lista a partir do custo.',
@@ -117,6 +119,12 @@ const perTool: Record<string, string> = {
   'obter_produto:produtoId': 'ID do produto pai ou de uma variação.',
   'propor_produto:sku':
     'SKU do produto pai: código único no ERP. Use o SKU do fornecedor ou da loja, se existir. Omita para o ERP gerar um SKU único, mostrado na prévia. Não invente um SKU.',
+  'propor_produto:detalhesVariacoes[].componentes':
+    'Só em kits: a composição desta variação, com a variação exata de cada componente. Sem ela, o ERP sugere uma a partir de componentes; confira a sugestão na prévia.',
+  'propor_produto:detalhesVariacoes[].componentes[].produtoId':
+    'ID do produto componente (variação exata).',
+  'propor_produto:detalhesVariacoes[].componentes[].quantidade':
+    'Unidades deste componente nesta variação do kit.',
   'simular_variacoes:produtoId': 'ID de um produto existente. Omita para simular por nome e SKU.',
   'simular_variacoes:nome': 'Nome base de um produto ainda não cadastrado.',
   'simular_variacoes:sku': 'SKU base de um produto ainda não cadastrado.',
@@ -309,7 +317,10 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Custo, peso e dimensões do kit são calculados a partir dos componentes. Não informe esses campos num kit.
 - Peso e dimensões de um kit com componentes são calculados no momento do uso (publicação nos canais e frete), nunca lidos do cadastro do kit. Nas consultas, um kit com componentes nunca mostra valores salvos no kit: mostra os calculados ou null, e dimensoesDoKit diz se o cálculo foi feito e, se foi recusado, quais produtos conferir. Sem nenhum componente com as três medidas, os canais recusam a publicação: meça os componentes, não o kit.
 - Um kit sem componentes é tratado como produto comum: peso e dimensões são os do cadastro.
-- Kit com variações tem uma receita por variação. Componentes com variação devem apontar para a variação exata.
+- Kit com variações tem uma composição por variação, sempre com a variação exata de cada componente. Um kit em que só o pai tem componentes é recusado.
+- Monte cada variação do kit com lógica: combine o tamanho, a cor e as outras opções dela com as mesmas opções dos componentes, quando couber (kit P com as peças P, kit M com as peças M). Se um componente não tem aquela opção, escolha a que faz sentido ou pergunte ao operador.
+- Em propor_produto, o ERP sugere a composição de cada variação a partir de componentes. É só uma sugestão, por uma regra simples: confira variacoes na prévia e, onde ela erra, informe a certa em detalhesVariacoes[].componentes. Em propor_kit, informe todas.
+- Se os componentes têm tamanhos, o kit quase sempre precisa de variacoes. Não escolha um tamanho só para o kit inteiro. Use kitTamanhoFixo apenas quando os tamanhos são fixos de propósito.
 - Kit virtual não é criado pelo MCP.
 
 ## Preços
