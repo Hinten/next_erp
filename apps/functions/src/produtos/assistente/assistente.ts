@@ -381,7 +381,7 @@ export async function modelosProdutoAssistenteHandler(
 // the same `proxy.ts` matcher.
 
 /**
- * `memory` + `concurrency`, because the 256 MiB default does not hold this one. A
+ * `memory` + `concurrency`: Firebase's 256 MiB default does not hold this one. A
  * worst-case request (three 2 MiB photos, ~8 MiB of base64) is held several times
  * over at its peak — the raw body, the parsed strings, the decoded photos, the
  * Vertex request's JSON and its bytes. Measured on the built bundle (2026-12-09):

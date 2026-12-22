@@ -28,4 +28,11 @@ if (!region) {
  */
 export const FUNCTIONS_REGION = region;
 
-setGlobalOptions({ region, maxInstances: 10 });
+// ⚠️ `memory: '512MiB'` is a STOP-GAP, as in the Shopee and Amazon codebases. The
+// codebase is ONE bundle, so every function pays the whole startup footprint: in
+// production on 2026-12-21 a trigger that had handled no event already sat at 87 %
+// of the 256 MiB default, and `onPedidoEstoqueSync` peaked at 94–95 %. Those
+// triggers do not retry, so running out of memory would lose the event: a stock
+// movement, for that one. #2194 brings the footprint down; a per-function
+// `memory` still overrides this one.
+setGlobalOptions({ region, maxInstances: 10, memory: '512MiB' });
