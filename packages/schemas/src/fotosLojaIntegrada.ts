@@ -331,8 +331,8 @@ interface ListaContadaLi {
  * any more (`perdida`)? Exactly half is not more than half. The chart never counts (`lista` says which
  * one it is); a photo we could not offer counts in the total.
  *
- * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo empties `novas` and
- * keeps `recusadas`, so it does not change a `perdida`.
+ * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo leaves no accepted
+ * photo in `novas` and keeps `recusadas`, so it does not change a `perdida`.
  */
 export function contagemFotosLi(
   r: ListaContadaLi & {
