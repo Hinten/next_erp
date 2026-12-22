@@ -269,9 +269,9 @@ const PAGINA_DE_PRECO_MAXIMA = 50;
  * clamped into `[1, 50]`.
  *
  * The page bounds what one plan write carries: every listing of every anchor on
- * the page lands in `fila` in ONE checkpoint, and the job document is rewritten
- * after every drained item, so a wide page is a large document written many
- * times. A zero would plan nothing and walk no further, so the floor is 1.
+ * the page lands in `fila` in ONE checkpoint, and every later checkpoint
+ * rewrites the whole job document, so a wide page is a large document written
+ * many times. A zero would plan nothing and walk no further, so the floor is 1.
  */
 export function pageLimitPreco(): number {
   return Math.min(PAGINA_DE_PRECO_MAXIMA, Math.max(1, envInt('SHOPEE_PRICE_PAGE_LIMIT', 25)));
@@ -286,13 +286,13 @@ const ITENS_POR_DESPACHO_MAXIMO = 10;
  *
  * Budget arithmetic, stated rather than discovered: per item one masked
  * `precos` read, at most one `get_model_list`, one `update_price`, the link
- * write-backs and the per-item checkpoint — a worst case of ≈ 20 s, so the
+ * write-backs and the checkpoint — a worst case of ≈ 20 s, so the
  * CEILING spends ≈ 200 s of the queue's 300 s timeout, inside the 70 % budget
  * a test pins — so NO value the knob accepts can outrun the timeout. The
  * default IS the ceiling; the knob only goes DOWN. Raising the ceiling is a
  * decision on a MEASURED per-item time (the step's open register item), never
  * an env change: a dispatch that runs out of time is killed mid-item and
- * retried from its last per-item checkpoint.
+ * retried from its last checkpoint.
  */
 export function itensPorDespachoPreco(): number {
   return Math.min(
