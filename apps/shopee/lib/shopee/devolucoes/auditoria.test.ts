@@ -26,6 +26,9 @@ import type { AlvoAuditoria } from '@delfrance/data/admin/auditoria-devolucao';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
+  PAGADOR_FRETE_DEVOLUCAO,
+  SITUACAO_PREVIA_REPUTACAO,
+  SITUACAO_PREVIA_TARIFAS,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
 } from '@delfrance/schemas';
@@ -102,7 +105,7 @@ function devolucao(extra: Record<string, unknown> = {}): ShopeeReturnDetail {
 }
 
 const metrica = (pedidos: PedidoDeMetrica[] = [], completa = true): Leitura<MetricaLida> =>
-  ok({ pedidos, completa });
+  ok({ pedidos, completa, linhasIlegiveis: 0, totalConhecido: true });
 
 function metricasVazias(): EntradaAuditoriaShopee['metricas'] {
   return METRICAS_AUDITADAS.map((metricId) => ({ metricId, leitura: metrica() }));
@@ -1313,7 +1316,305 @@ function paginaDeMetrica(metricId: number, ordens: string[], total: number | nul
   });
 }
 
+describe('previa — o que a Shopee já mostra enquanto está pendente', () => {
+  const previaDe = (
+    income: Record<string, unknown>,
+    detalhe: Record<string, unknown> = {},
+    over: Partial<EntradaAuditoriaShopee> = {},
+  ) => {
+    const r = montarResultadoAuditoriaShopee({
+      // An order still being returned: never final, so always `pendente`.
+      ...entradaReal(income, devolucaoReal(detalhe), SHOPEE_ORDER_STATUS.toReturn),
+      ...over,
+    });
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    return r.tarifas;
+  };
+
+  it('cobrando: a cobrança já lançada, com o total', () => {
+    const t = previaDe({ ...incomeEmAndamentoReal(), reverse_shipping_fee: -9 });
+    expect(t.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.cobrando,
+      cobradoCentavos: 900,
+      lidaEmUs: AGORA_US,
+    });
+  });
+
+  it('retendo: reembolso debitado e taxas mantidas — em `retidoCentavos`, NUNCA em `itens`', () => {
+    const t = previaDe(incomeLiquidadoReal());
+    expect(t.previa).toEqual({
+      situacao: SITUACAO_PREVIA_TARIFAS.retendo,
+      lidaEmUs: AGORA_US,
+      cobradoCentavos: 0,
+      retidoCentavos: 175,
+      statusDevolucao: STATUS_DEVOLUCAO_SHOPEE.accepted,
+      pagadorFrete: PAGADOR_FRETE_DEVOLUCAO.marketplace,
+      reembolsoDebitado: true,
+      repasseCentavos: -175,
+    });
+    expect(t.itens).toEqual([]);
+  });
+
+  it('retendo: repasse negativo que nada explica, mesmo sem reembolso debitado', () => {
+    const t = previaDe({
+      ...incomeEmAndamentoReal(),
+      escrow_amount: -3,
+      escrow_amount_after_adjustment: -3,
+    });
+    expect(t.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.retendo,
+      retidoCentavos: 300,
+      reembolsoDebitado: false,
+    });
+  });
+
+  it('semCobranca: frete da Shopee, repasse positivo, reembolso ainda não debitado', () => {
+    // The sale fees are all still there: they are the sale's, not the return's.
+    const t = previaDe(incomeEmAndamentoReal());
+    expect(t.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.semCobranca,
+      retidoCentavos: 0,
+      repasseCentavos: 2725,
+    });
+  });
+
+  it('aguardandoCobranca: o frete é do vendedor e nada foi lançado — nunca "nenhuma"', () => {
+    const t = previaDe(incomeEmAndamentoReal(), { shipping_fee_responsibility: 'SELLER' });
+    expect(t.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.aguardandoCobranca,
+      pagadorFrete: PAGADOR_FRETE_DEVOLUCAO.vendedor,
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ['responsabilidade PENDING', {}, { shipping_fee_responsibility: 'PENDING' }],
+    ['responsabilidade desconhecida', {}, { shipping_fee_responsibility: 'Buyer' }],
+    ['responsabilidade ausente', {}, { shipping_fee_responsibility: null }],
+    ['ajuste ilegível', { total_adjustment_amount: -2 }, {}],
+    ['campo de frete reverso ausente', { reverse_shipping_fee: null }, {}],
+    ['repasse ausente', { escrow_amount: null, escrow_amount_after_adjustment: null }, {}],
+    ['reembolso ausente', { seller_return_refund: null }, {}],
+    [
+      'reembolso PARCIAL debitado com taxas da venda',
+      { seller_return_refund: -10 },
+      { is_partial_quantity_return: true },
+    ],
+    [
+      'frete do vendedor já lançado e coberto pela proteção',
+      { reverse_shipping_fee: 9, rsf_seller_protection_fee_claim_amount: 9 },
+      { shipping_fee_responsibility: 'SELLER' },
+    ],
+  ])('QUASE-FALHA: %s → desconhecido, nunca "nenhuma cobrança"', (_nome, income, detalhe) => {
+    const t = previaDe({ ...incomeEmAndamentoReal(), ...income }, detalhe);
+    expect(t.previa?.situacao).toBe(SITUACAO_PREVIA_TARIFAS.desconhecido);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'linha de ajuste sem valor',
+      {
+        order_adjustment: [{ adjustment_reason: 'Return Handling Fee deduction', amount: null }],
+      },
+    ],
+    [
+      'total de ajustes que a lista não explica',
+      { order_adjustment: [], total_adjustment_amount: -9 },
+    ],
+  ])('QUASE-FALHA: %s → desconhecido', (_nome, income) => {
+    const t = previaDe({ ...incomeEmAndamentoReal(), ...income });
+    expect(t.previa?.situacao).toBe(SITUACAO_PREVIA_TARIFAS.desconhecido);
+  });
+
+  it('IGUAL: um total que bate com as linhas (ou zerado) segue legível', () => {
+    const order_adjustment = [{ adjustment_reason: 'Shipping Fee Adjustment', amount: -3 }];
+    for (const total_adjustment_amount of [-3, 0]) {
+      const t = previaDe({ ...incomeEmAndamentoReal(), order_adjustment, total_adjustment_amount });
+      expect(t.previa?.situacao).toBe(SITUACAO_PREVIA_TARIFAS.semCobranca);
+    }
+  });
+
+  it('o reembolso lançado como AJUSTE é reembolso, não cobrança — e revela as taxas retidas', () => {
+    const t = previaDe({
+      ...incomeEmAndamentoReal(),
+      escrow_amount: 27.25,
+      escrow_amount_after_adjustment: -12.75,
+      order_adjustment: [{ adjustment_reason: 'Return Refund deduction', amount: -40 }],
+      total_adjustment_amount: -40,
+    });
+    // 6.10 + 5.20 + 1.00 + 0.45, the sale fees still there.
+    expect(t.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.retendo,
+      cobradoCentavos: 0,
+      retidoCentavos: 1275,
+      reembolsoDebitado: true,
+    });
+  });
+
+  it('QUASE-FALHA: um reembolso REDUZIDO não transforma as taxas da venda em retenção', () => {
+    const t = previaDe(
+      { ...incomeEmAndamentoReal(), seller_return_refund: -5 },
+      { is_refund_amount_adjusted: true },
+    );
+    expect(t.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.desconhecido,
+      retidoCentavos: 0,
+    });
+  });
+
+  it('uma devolução CANCELADA não fala pela que está viva', () => {
+    const cancelada = {
+      returnSn: '2611010000000003',
+      detalhe: ok(
+        devolucaoReal({
+          status: STATUS_DEVOLUCAO_SHOPEE.cancelled,
+          shipping_fee_responsibility: 'SELLER',
+        }),
+      ),
+    };
+    const comViva = previaDe(
+      incomeEmAndamentoReal(),
+      {},
+      { devolucoes: [cancelada, { returnSn: RETURN_SN, detalhe: ok(devolucaoReal()) }] },
+    );
+    expect(comViva.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.semCobranca,
+      pagadorFrete: PAGADOR_FRETE_DEVOLUCAO.marketplace,
+      statusDevolucao: STATUS_DEVOLUCAO_SHOPEE.accepted,
+    });
+    const soCancelada = previaDe(incomeEmAndamentoReal(), {}, { devolucoes: [cancelada] });
+    expect(soCancelada.previa).toMatchObject({
+      statusDevolucao: STATUS_DEVOLUCAO_SHOPEE.cancelled,
+      pagadorFrete: null,
+    });
+    expect(soCancelada.previa?.situacao).not.toBe(SITUACAO_PREVIA_TARIFAS.aguardandoCobranca);
+  });
+
+  it('duas devoluções vivas com UM reembolso no escrow → não diz "já debitado"', () => {
+    const t = previaDe(
+      { ...incomeEmAndamentoReal(), seller_return_refund: -10 },
+      {},
+      {
+        devolucoes: [
+          { returnSn: RETURN_SN, detalhe: ok(devolucaoReal()) },
+          { returnSn: '2611010000000002', detalhe: ok(devolucaoReal()) },
+        ],
+      },
+    );
+    expect(t.previa).toMatchObject({ reembolsoDebitado: null, retidoCentavos: 0 });
+  });
+
+  it('sem devolução lida → desconhecido; devoluções que divergem → fato omitido', () => {
+    const nenhuma = previaDe(incomeEmAndamentoReal(), {}, { devolucoes: [] });
+    expect(nenhuma.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.desconhecido,
+      statusDevolucao: null,
+      pagadorFrete: null,
+    });
+    const duas = previaDe(
+      incomeEmAndamentoReal(),
+      {},
+      {
+        devolucoes: [
+          { returnSn: RETURN_SN, detalhe: ok(devolucaoReal()) },
+          {
+            returnSn: '2611010000000002',
+            detalhe: ok(
+              devolucaoReal({
+                status: STATUS_DEVOLUCAO_SHOPEE.judging,
+                shipping_fee_responsibility: 'SELLER',
+              }),
+            ),
+          },
+        ],
+      },
+    );
+    expect(duas.previa).toMatchObject({
+      situacao: SITUACAO_PREVIA_TARIFAS.aguardandoCobranca,
+      statusDevolucao: null,
+      pagadorFrete: null,
+    });
+  });
+
+  it('um veredito final não carrega previa', () => {
+    const r = montarResultadoAuditoriaShopee(entradaReal(incomeLiquidadoReal()));
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(r.tarifas.previa).toBeUndefined();
+  });
+
+  const reputacaoCom = (primeira: Partial<MetricaLida>) => {
+    const [m0, ...resto] = metricasVazias();
+    return montarResultadoAuditoriaShopee(
+      entrada({
+        metricas: [
+          {
+            metricId: m0!.metricId,
+            leitura: ok({
+              pedidos: [],
+              completa: true,
+              linhasIlegiveis: 0,
+              totalConhecido: true,
+              ...primeira,
+            }),
+          },
+          ...resto,
+        ],
+      }),
+    ).reputacao;
+  };
+
+  it('reputação: as seis métricas lidas por inteiro → naoListada, e o veredito segue pendente', () => {
+    const r = reputacaoCom({});
+    expect(r.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.pendente);
+    expect(r.previa).toEqual({
+      situacao: SITUACAO_PREVIA_REPUTACAO.naoListada,
+      lidaEmUs: AGORA_US,
+    });
+  });
+
+  it.each<[string, Partial<MetricaLida>]>([
+    ['uma linha ilegível', { linhasIlegiveis: 1 }],
+    ['total desconhecido', { totalConhecido: false }],
+  ])('QUASE-FALHA: %s → desconhecido', (_nome, primeira) => {
+    expect(reputacaoCom(primeira).previa?.situacao).toBe(SITUACAO_PREVIA_REPUTACAO.desconhecido);
+  });
+
+  it('QUASE-FALHA: métrica faltando, ou o pedido listado por OUTRO motivo (NFR 1) → desconhecido', () => {
+    const faltando = montarResultadoAuditoriaShopee(
+      entrada({ metricas: metricasVazias().slice(1) }),
+    );
+    expect(faltando.reputacao.previa?.situacao).toBe(SITUACAO_PREVIA_REPUTACAO.desconhecido);
+    const outroMotivo = montarResultadoAuditoriaShopee(
+      entrada({
+        metricas: METRICAS_AUDITADAS.map((metricId) => ({
+          metricId,
+          leitura:
+            metricId === SHOPEE_METRICA_CONTA.naoCumprimento
+              ? metrica([{ orderSn: ORDER_SN, lista: 'naoCumprimento', tipo: 1 }])
+              : metrica(),
+        })),
+      }),
+    );
+    expect(outroMotivo.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.pendente);
+    expect(outroMotivo.reputacao.previa?.situacao).toBe(SITUACAO_PREVIA_REPUTACAO.desconhecido);
+  });
+});
+
 describe('paginarMetrica', () => {
+  it('conta linhas ilegíveis e registra um `total_count` ausente', async () => {
+    const lida = await paginarMetrica(
+      {
+        getMetricSourceDetail: vi.fn(async () =>
+          shopeeMetricSourceDetailPayloadSchema.parse({
+            metric_id: 43,
+            return_refund_order_list: [{ order_sn: OUTRO_ORDER_SN }, 'ilegivel'],
+          }),
+        ),
+      } as never,
+      43,
+    );
+    expect(lida).toMatchObject({ linhasIlegiveis: 1, totalConhecido: false, completa: true });
+  });
+
   it('pagina a partir de 1 até `total_count`', async () => {
     const cheia = Array.from({ length: 100 }, (_, i) => `ORD${String(i).padStart(4, '0')}`);
     const getMetricSourceDetail = vi.fn(async (p: { pageNo: number }) =>
@@ -1331,7 +1632,12 @@ describe('paginarMetrica', () => {
     );
     const lida = await paginarMetrica({ getMetricSourceDetail } as never, 43);
     expect(getMetricSourceDetail).toHaveBeenCalledTimes(1);
-    expect(lida).toEqual({ pedidos: [], completa: true });
+    expect(lida).toEqual({
+      pedidos: [],
+      completa: true,
+      linhasIlegiveis: 0,
+      totalConhecido: true,
+    });
   });
 
   it('QUASE-FALHA: `total_count` > 0 sem lista legível → NÃO completa (nunca "não listado")', async () => {
@@ -1340,7 +1646,12 @@ describe('paginarMetrica', () => {
     );
     const lida = await paginarMetrica({ getMetricSourceDetail } as never, 43);
     expect(getMetricSourceDetail).toHaveBeenCalledTimes(1);
-    expect(lida).toEqual({ pedidos: [], completa: false });
+    expect(lida).toEqual({
+      pedidos: [],
+      completa: false,
+      linhasIlegiveis: 0,
+      totalConhecido: true,
+    });
   });
 
   it('para no teto de páginas e marca `completa: false`', async () => {
@@ -1350,6 +1661,13 @@ describe('paginarMetrica', () => {
     expect(getMetricSourceDetail).toHaveBeenCalledTimes(MAX_PAGINAS_POR_METRICA);
     expect(lida.completa).toBe(false);
   });
+});
+
+it('paginarMetrica: um total MENOR que as linhas lidas não é um total conhecido', async () => {
+  const cheia = Array.from({ length: 100 }, (_, i) => `ORD${String(i)}`);
+  const getMetricSourceDetail = vi.fn(async () => paginaDeMetrica(43, cheia, 0));
+  const lida = await paginarMetrica({ getMetricSourceDetail } as never, 43);
+  expect(lida.totalConhecido).toBe(false);
 });
 
 describe('criarCacheMetricasShopee', () => {
@@ -1374,11 +1692,16 @@ describe('criarCacheMetricasShopee', () => {
     const carregar = vi
       .fn<() => Promise<MetricaLida>>()
       .mockRejectedValueOnce(new ShopeeConfigError('env ausente'))
-      .mockResolvedValueOnce({ pedidos: [], completa: true });
+      .mockResolvedValueOnce({
+        pedidos: [],
+        completa: true,
+        linhasIlegiveis: 0,
+        totalConhecido: true,
+      });
     await expect(cache.ler('conta-1', 43, carregar)).rejects.toBeInstanceOf(ShopeeConfigError);
     await expect(cache.ler('conta-1', 43, carregar)).resolves.toEqual({
       ok: true,
-      valor: { pedidos: [], completa: true },
+      valor: { pedidos: [], completa: true, linhasIlegiveis: 0, totalConhecido: true },
     });
   });
 });

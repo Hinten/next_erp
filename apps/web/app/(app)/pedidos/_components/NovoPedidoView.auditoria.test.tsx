@@ -221,7 +221,7 @@ describe('NovoPedidoView — integral devolução (?devolucaoDe=)', () => {
     integral(AGENDADA_ML);
     fireEvent.click(await screen.findByRole('button', { name: 'Criar' }));
 
-    await screen.findByText('O sistema vai reconferir automaticamente.');
+    await screen.findByText(/^Próxima conferência automática: a partir de \d{2}\/\d{2}$/);
     expect(h.mlAuditoria).toHaveBeenCalledWith(IDS);
     expect(h.spAuditoria).not.toHaveBeenCalled();
     // The flow waits on the dialog.
@@ -303,7 +303,7 @@ describe('NovoPedidoView — troca with returned items', () => {
     renderView('saida');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Criar' }));
-    await screen.findByText('O sistema vai reconferir automaticamente.');
+    await screen.findByText(/^Próxima conferência automática: a partir de \d{2}\/\d{2}$/);
     expect(h.mlAuditoria).toHaveBeenCalledWith(IDS);
     // One dialog at a time: the second audit waits for the first to close.
     expect(h.spAuditoria).not.toHaveBeenCalled();

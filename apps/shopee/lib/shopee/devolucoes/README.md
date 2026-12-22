@@ -695,6 +695,12 @@ showed, and what changed:
   in the lists this build reads); if Shopee counts something else, every
   populated metric ends its audits `desconhecido` + `metrica-truncada`.
   **Re-check it on the first non-empty capture.**
+- **A `pendente` half also carries a `previa`** (`previaTarifas`,
+  `previaReputacao`): what Shopee shows SO FAR, for the "Até agora" box. Never a
+  verdict, and it fails toward `desconhecido`. Fees Shopee keeps after a refund go to
+  `previa.retidoCentavos`, never to `itens` (which feeds the total and the aviso).
+  ⚠️ Its reputation line ("não aparece nas métricas") rests on the same six lists,
+  always empty in the captures: compare it with Seller Centre's "Saúde da Conta".
 - `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
   response; the audit reads only `order_income`, stores only enums, codes and
   centavos, and a test pins that neither reaches the result.

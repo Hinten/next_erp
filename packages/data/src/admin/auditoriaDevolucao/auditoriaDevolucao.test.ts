@@ -3,7 +3,9 @@ import type { Firestore } from 'firebase-admin/firestore';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CHAVE_AUDITORIA_DEVOLUCAO,
+  auditoriaDevolucaoInicial,
   INTEGRACAO_TIPO,
+  VEREDITO_TARIFAS_DEVOLUCAO,
   chaveDeAviso,
   TIPO_AVISO,
   type ResultadoConferenciaAuditoria,
@@ -11,6 +13,7 @@ import {
 import {
   conferirAuditoriaDevolucao,
   gravarConferenciaAuditoria,
+  listarAuditoriasDevidas,
   registrarCienteAuditoria,
   resultadoIndisponivel,
 } from './index';
@@ -229,6 +232,34 @@ describe('conferirAuditoriaDevolucao', () => {
     expect(store[AVISO]?.data.resolvidoEm).not.toBeNull();
   });
 
+  it('a read that failed keeps the charge AND its aviso', async () => {
+    const { db, store } = makeDb(seedValido());
+    const conferir = (r: ResultadoConferenciaAuditoria, agora: number) =>
+      conferirAuditoriaDevolucao(
+        db,
+        PEDIDO,
+        CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+        () => Promise.resolve(r),
+        deps(agora),
+      );
+    await conferir(resultado('cobradas'), AGORA);
+    const falhou = resultado('pendente');
+    const out = await conferir(
+      {
+        ...falhou,
+        tarifas: {
+          ...falhou.tarifas,
+          veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido,
+          motivo: 'erro-do-canal',
+        },
+      },
+      AGORA + 10,
+    );
+    expect(out.auditoria?.tarifas).toMatchObject({ veredito: 'cobradas', totalCentavos: 2390 });
+    expect(out.auditoria?.status).toBe('pendente');
+    expect(store[AVISO]?.data.resolvidoEm).toBeNull();
+  });
+
   it('never calls the provider, and mints nothing, when the operação switch is off', async () => {
     const { db, store } = makeDb(seedValido({ operacao: { auditarDevolucaoMarketplace: false } }));
     let chamado = false;
@@ -396,6 +427,63 @@ describe('gravarConferenciaAuditoria — the watermark (rule 7, tier 2)', () => 
     });
     expect(out.gravado).toBe(false);
     expect(store[INCIDENTE]).toBeUndefined();
+  });
+});
+
+describe('listarAuditoriasDevidas', () => {
+  const HORA = 60 * 60 * 1_000_000;
+
+  /** One stored audit due at `proxima`, behind a double that APPLIES the query's filters. */
+  function dbComAuditoria(proxima: number) {
+    const dados: Doc = {
+      [CHAVE_AUDITORIA_DEVOLUCAO]: {
+        ...auditoriaDevolucaoInicial({
+          canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
+          entradaId: 'entrada1',
+          integracaoId: 'conta1',
+          criadaEmUs: AGORA,
+        }),
+        proximaConferenciaEm: proxima,
+      },
+    };
+    let passou = true;
+    const doc = {
+      id: 'auditoria-devolucao-entrada1',
+      data: () => dados,
+      ref: { path: INCIDENTE, parent: { parent: { id: 'origem1' } } },
+    };
+    const query = {
+      where: (campo: string, op: string, valor: unknown) => {
+        const atual = campo
+          .split('.')
+          .reduce<unknown>((o, k) => (o as Doc | undefined)?.[k], dados);
+        if (op === '==') passou &&= atual === valor;
+        else if (op === '<=') passou &&= Number(atual) <= Number(valor);
+        else throw new Error(`operador não suportado: ${op}`);
+        return query;
+      },
+      orderBy: () => query,
+      limit: () => query,
+      get: () => Promise.resolve({ docs: passou ? [doc] : [], empty: !passou }),
+    };
+    return { collectionGroup: () => query } as unknown as Firestore;
+  }
+  const devidas = (proxima: number) =>
+    listarAuditoriasDevidas(dbComAuditoria(proxima), {
+      canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
+      agoraUs: AGORA,
+      limite: 50,
+    });
+
+  it('takes an audit due later the same day — the sweep runs once, early in the morning', async () => {
+    expect(await devidas(AGORA + 3 * HORA)).toHaveLength(1);
+    expect(await devidas(AGORA + 15 * HORA)).toHaveLength(1);
+  });
+
+  it('NEAR MISS: one due only tomorrow waits for tomorrow’s run', async () => {
+    expect(await devidas(AGORA + 17 * HORA)).toHaveLength(0);
+    // What this very run just checked (the 1-day step) is not taken again.
+    expect(await devidas(AGORA + 24 * HORA)).toHaveLength(0);
   });
 });
 

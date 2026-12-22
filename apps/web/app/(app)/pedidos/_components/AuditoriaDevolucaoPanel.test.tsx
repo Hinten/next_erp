@@ -85,8 +85,9 @@ describe('AuditoriaDevolucaoPanel', () => {
   it('shows the stored verdict, the last and the next check, and a link to the entrada', () => {
     renderPanel(incidente({ conferidoEmUs: AGORA, proximaConferenciaEm: AGORA + 86_400_000_000 }));
     expect(screen.getByText(/Última conferência:/).textContent).not.toContain('—');
-    expect(screen.getByText(/Próxima conferência:/).textContent).not.toContain('—');
-    expect(screen.getByText('O sistema vai reconferir automaticamente.')).toBeTruthy();
+    expect(
+      screen.getByText(/^Próxima conferência automática: a partir de \d{2}\/\d{2}$/),
+    ).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Abrir devolução' }).getAttribute('href')).toBe(
       '/pedidos/entradas/entrada-1/editar',
     );
@@ -107,7 +108,7 @@ describe('AuditoriaDevolucaoPanel', () => {
   it('a never-checked stub says so (no fabricated dates)', () => {
     renderPanel(incidente({ proximaConferenciaEm: null }));
     expect(screen.getByText(/Última conferência:/).textContent).toContain('—');
-    expect(screen.getByText(/Próxima conferência:/).textContent).toContain('—');
+    expect(screen.getByText('O sistema vai reconferir automaticamente.')).toBeTruthy();
   });
 
   it.each([

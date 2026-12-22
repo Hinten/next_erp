@@ -155,6 +155,15 @@
  * - after that ⇒ `desconhecido` (no motivo) — the period that could have counted
  *   it has rolled over, and Shopee keeps no history we can read.
  *
+ * ## `previa` — what is already visible while a half is `pendente`
+ *
+ * A `pendente` half also says what Shopee shows SO FAR ({@link previaTarifas},
+ * {@link previaReputacao}). It is never a verdict, and it fails toward
+ * `desconhecido`: "no charge posted" and "not listed" are claimed only when
+ * everything that could contradict them was read. Sale fees Shopee still keeps go to
+ * `previa.retidoCentavos`, NEVER to `itens` — `itens` feeds the stored total and the
+ * aviso, and those wait for final money. A final or `desconhecido` half has none.
+ *
  * A failed metric read ⇒ `desconhecido` + `sem-permissao-metricas` (permission)
  * or `erro-do-canal`; a metric whose paging was truncated by our page cap (or
  * whose last page fell short of a readable `total_count`) ⇒
@@ -173,12 +182,19 @@ import { centavosDeReais } from '@delfrance/core/money';
 import { resultadoIndisponivel } from '@delfrance/data/admin/auditoria-devolucao';
 import {
   MOTIVO_AUDITORIA_INDISPONIVEL,
+  PAGADOR_FRETE_DEVOLUCAO,
+  SITUACAO_PREVIA_REPUTACAO,
+  SITUACAO_PREVIA_TARIFAS,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
   somaCentavosAuditoria,
   type DetalheReputacaoDevolucao,
+  type PagadorFreteDevolucao,
+  type PreviaReputacaoAuditoria,
+  type PreviaTarifasAuditoria,
   type ReputacaoAuditoriaDevolucao,
   type ResultadoConferenciaAuditoria,
+  type SituacaoPreviaTarifas,
   type TarifasAuditoriaDevolucao,
   type ValorAuditoriaDevolucao,
 } from '@delfrance/schemas';
@@ -216,6 +232,10 @@ export interface MetricaLida {
    * no list this build reads carried).
    */
   readonly completa: boolean;
+  /** Rows the wire schema could not read — any of them may be this order. */
+  readonly linhasIlegiveis: number;
+  /** Every page carried a readable `total_count`. */
+  readonly totalConhecido: boolean;
 }
 
 /** Everything one check read — what {@link montarResultadoAuditoriaShopee} decides on. */
@@ -439,16 +459,36 @@ export const CODIGO_REPUTACAO_SHOPEE = {
 const MAX_ITENS = 50;
 const MAX_REFERENCIAS = 20;
 const MAX_DESCRICAO = 500;
+const MAX_STATUS_DEVOLUCAO = 100;
 
 /* -------------------------------------------------------------------------- */
 /*                        Which adjustments are the return's                  */
 /* -------------------------------------------------------------------------- */
 
+const AJUSTE_DE_REEMBOLSO = 'return refund deduction';
+
 /** The labels on record, folded (see {@link ajusteEhDaDevolucao}). */
 const MOTIVOS_AJUSTE_DEVOLUCAO: ReadonlySet<string> = new Set([
   'return handling fee deduction',
-  'return refund deduction',
+  AJUSTE_DE_REEMBOLSO,
 ]);
+
+function dobrarMotivoDeAjuste(motivo: string): string {
+  return motivo.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Is this item the BUYER'S refund, debited as an adjustment after the escrow release
+ * — money going back, not a fee? The same fold as {@link ajusteEhDaDevolucao}, matched
+ * against the ONE label on record: `'Return Handling Fee deduction'` is not one.
+ */
+function ehReembolsoPorAjuste(item: ValorAuditoriaDevolucao): boolean {
+  return (
+    item.codigo === CODIGO_TARIFA_SHOPEE.ajuste &&
+    item.descricao !== null &&
+    dobrarMotivoDeAjuste(item.descricao) === AJUSTE_DE_REEMBOLSO
+  );
+}
 
 /**
  * Is this `order_adjustment.adjustment_reason` caused by a RETURN?
@@ -464,7 +504,7 @@ const MOTIVOS_AJUSTE_DEVOLUCAO: ReadonlySet<string> = new Set([
  * there), `''`. `auditoria.test.ts` pins both halves.
  */
 export function ajusteEhDaDevolucao(motivo: string): boolean {
-  const dobrado = motivo.trim().replace(/\s+/g, ' ').toLowerCase();
+  const dobrado = dobrarMotivoDeAjuste(motivo);
   if (dobrado === '') return false;
   return MOTIVOS_AJUSTE_DEVOLUCAO.has(dobrado) || /\breturn(s|ed)?\b/.test(dobrado);
 }
@@ -544,12 +584,15 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
     const total = income.total_adjustment_amount;
     if (total !== null && centavosDeReais(total) !== 0) ajustesIlegiveis = true;
   } else {
+    let somaDasLinhas = 0;
     for (const ajuste of ajustes) {
-      if (ajuste === null) {
+      if (ajuste === null || ajuste.amount === null) {
+        // An amount that did not come is not a zero.
         ajustesIlegiveis = true;
         continue;
       }
-      const centavos = ajuste.amount === null ? 0 : centavosDeReais(ajuste.amount);
+      const centavos = centavosDeReais(ajuste.amount);
+      somaDasLinhas += centavos;
       if (centavos === 0) continue;
       const motivo = ajuste.adjustment_reason;
       if (motivo === null) {
@@ -565,6 +608,10 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
       if (centavos < 0) itens.push(linha);
       else estornadas.push(linha);
     }
+    // A total the rows do not add up to is an adjustment missing from the list. A
+    // zero total beside real rows is Shopee's zero-fill, and proves nothing.
+    const total = centavosDeReais(income.total_adjustment_amount ?? 0);
+    if (total !== 0 && total !== somaDasLinhas) ajustesIlegiveis = true;
   }
 
   return {
@@ -689,6 +736,122 @@ function reembolsoPrometido(detalhe: ShopeeReturnDetail): boolean {
   return detalhe.refund_amount === null || centavosDeReais(detalhe.refund_amount) > 0;
 }
 
+/** The one value every return agrees on; `null` when there is none, or they disagree. */
+function unanime<T>(valores: readonly (T | null)[]): T | null {
+  const primeiro = valores[0] ?? null;
+  return valores.every((v) => v === primeiro) ? primeiro : null;
+}
+
+/** Who pays this return's shipping; `null` for an absent or unknown token. */
+function pagadorDoFrete(detalhe: ShopeeReturnDetail): PagadorFreteDevolucao | null {
+  // The same case-only fold as `responsabilidadeDefinida`.
+  const r = detalhe.shipping_fee_responsibility?.toUpperCase();
+  if (r === RESPONSABILIDADE_FRETE_DEVOLUCAO.vendedor) return PAGADOR_FRETE_DEVOLUCAO.vendedor;
+  if (r === RESPONSABILIDADE_FRETE_DEVOLUCAO.shopee) return PAGADOR_FRETE_DEVOLUCAO.marketplace;
+  if (r === RESPONSABILIDADE_FRETE_DEVOLUCAO.pendente) return PAGADOR_FRETE_DEVOLUCAO.aDecidir;
+  return null;
+}
+
+/**
+ * Was the buyer's refund debited? `null` when Shopee did not say — or when several
+ * returns share the escrow: it carries ONE figure, and a refund of the first would
+ * read as "all debited" while another is still to come.
+ */
+function reembolsoDebitado(
+  income: ShopeeOrderIncome,
+  noEscrow: boolean,
+  devolucoesVivas: number,
+): boolean | null {
+  if (noEscrow) return devolucoesVivas > 1 ? null : true;
+  return income.seller_return_refund === null ? null : false;
+}
+
+/**
+ * What Shopee shows so far about the fees of a `pendente` half. Pure.
+ *
+ * ⚠️ Every branch but the first two needs POSITIVE evidence, because "nothing was
+ * charged so far" is a sentence the operator will rely on: a return read, the
+ * return-shipping field sent, every adjustment classifiable. On top of that,
+ * `semCobranca` needs the shipping decided on Shopee for EVERY return, a repasse that
+ * was sent and is not negative, and — once the refund was debited — no sale fee kept.
+ */
+export function previaTarifas(
+  e: Pick<EntradaAuditoriaShopee, 'agoraUs'>,
+  income: ShopeeOrderIncome,
+  achadas: TarifasDoEscrow,
+  detalhes: readonly ShopeeReturnDetail[],
+): PreviaTarifasAuditoria {
+  // A cancelled return charges and refunds nothing: it must not speak for a live one.
+  const vivas = detalhes.filter((d) => d.status !== STATUS_DEVOLUCAO_SHOPEE.cancelled);
+  const cobrancas = achadas.itens.filter((item) => !ehReembolsoPorAjuste(item));
+  const reembolsoNoEscrow =
+    cobrancas.length < achadas.itens.length ||
+    centavosDeReais(income.seller_return_refund ?? 0) !== 0;
+  const repasse = income.escrow_amount_after_adjustment ?? income.escrow_amount;
+  const repasseCentavos = repasse === null ? null : centavosDeReais(repasse);
+  const pagadores = vivas.map(pagadorDoFrete);
+
+  // The sale fees are the return's cost only once the ONE return, in full, was
+  // refunded; before that (or on what stands of a partial or reduced refund) they are
+  // simply the sale's.
+  const taxasMantidas = reembolsoNoEscrow ? taxasDaVendaNaoEstornadas(income) : [];
+  const [unica, ...outras] = vivas;
+  const devolucaoTotal =
+    unica !== undefined &&
+    outras.length === 0 &&
+    unica.is_partial_quantity_return === false &&
+    unica.is_refund_amount_adjusted !== true;
+  const retidas = devolucaoTotal ? taxasMantidas : [];
+  const retidoCentavos =
+    somaCentavosAuditoria(retidas) +
+    escrowNegativoNaoExplicadoCentavos(
+      income,
+      [...achadas.itens, ...retidas],
+      achadas.estornadas,
+      achadas.ajustesAlheiosCentavos,
+    );
+  const cobradoCentavos = somaCentavosAuditoria(cobrancas);
+
+  const legivel =
+    detalhes.length > 0 && achadas.camposDeDevolucaoPresentes && !achadas.ajustesIlegiveis;
+  let situacao: SituacaoPreviaTarifas = SITUACAO_PREVIA_TARIFAS.desconhecido;
+  if (cobradoCentavos > 0) {
+    situacao = SITUACAO_PREVIA_TARIFAS.cobrando;
+  } else if (retidoCentavos > 0) {
+    situacao = SITUACAO_PREVIA_TARIFAS.retendo;
+  } else if (legivel && pagadores.includes(PAGADOR_FRETE_DEVOLUCAO.vendedor)) {
+    // A reverse fee the seller protection covered WAS posted: it nets to nothing,
+    // but "not posted yet" would be false.
+    if ((magnitudeCentavos(income.reverse_shipping_fee) ?? 0) === 0) {
+      situacao = SITUACAO_PREVIA_TARIFAS.aguardandoCobranca;
+    }
+  } else if (
+    legivel &&
+    pagadores.every((p) => p === PAGADOR_FRETE_DEVOLUCAO.marketplace) &&
+    repasseCentavos !== null &&
+    repasseCentavos >= 0 &&
+    income.seller_return_refund !== null &&
+    taxasMantidas.length === 0
+  ) {
+    situacao = SITUACAO_PREVIA_TARIFAS.semCobranca;
+  }
+
+  return {
+    situacao,
+    lidaEmUs: e.agoraUs,
+    cobradoCentavos,
+    retidoCentavos,
+    statusDevolucao:
+      unanime((vivas.length > 0 ? vivas : detalhes).map((d) => d.status))?.slice(
+        0,
+        MAX_STATUS_DEVOLUCAO,
+      ) ?? null,
+    pagadorFrete: unanime(pagadores),
+    reembolsoDebitado: reembolsoDebitado(income, reembolsoNoEscrow, vivas.length),
+    repasseCentavos,
+  };
+}
+
 /** The fee verdict. Pure. See the module header for the ladder. */
 export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolucao {
   if (!e.escrow.ok) return tarifasDesconhecidas(motivoDaFalhaDeTarifas(e.escrow.falha));
@@ -743,6 +906,7 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
       itens: achadas.itens.slice(0, MAX_ITENS),
       estornadas: achadas.estornadas.slice(0, MAX_ITENS),
       motivo: null,
+      previa: previaTarifas(e, income, achadas, detalhes),
     };
   }
 
@@ -819,6 +983,32 @@ function relogioDaDevolucao(e: EntradaAuditoriaShopee): number | null {
   return maior;
 }
 
+/**
+ * What the metrics show so far, for a `pendente` half. Pure. `naoListada` needs every
+ * audited metric read whole: no truncation, no unreadable row (it could be this
+ * order) and a known total. ⚠️ Matched by `order_sn` ALONE, not by {@link linhaConta}:
+ * an order listed for another reason (an NFR type 1/2) does not move the verdict, but
+ * "it is in no metric" would be false.
+ */
+export function previaReputacao(e: EntradaAuditoriaShopee): PreviaReputacaoAuditoria {
+  const naoListada = METRICAS_AUDITADAS.every((id) => {
+    const leitura = e.metricas.find((m) => m.metricId === id)?.leitura;
+    return (
+      leitura?.ok === true &&
+      leitura.valor.completa &&
+      leitura.valor.totalConhecido &&
+      leitura.valor.linhasIlegiveis === 0 &&
+      !leitura.valor.pedidos.some((p) => p.orderSn === e.orderSn)
+    );
+  });
+  return {
+    situacao: naoListada
+      ? SITUACAO_PREVIA_REPUTACAO.naoListada
+      : SITUACAO_PREVIA_REPUTACAO.desconhecido,
+    lidaEmUs: e.agoraUs,
+  };
+}
+
 /** The reputation verdict. Pure. See the module header for the ladder. */
 export function montarReputacao(e: EntradaAuditoriaShopee): ReputacaoAuditoriaDevolucao {
   const detalhes: DetalheReputacaoDevolucao[] = [];
@@ -865,12 +1055,14 @@ export function montarReputacao(e: EntradaAuditoriaShopee): ReputacaoAuditoriaDe
   const naoListado = [{ codigo: CODIGO_REPUTACAO_SHOPEE.naoListado, valorBruto: null }];
   const relogio = relogioDaDevolucao(e);
   const recente = relogio === null || e.agoraUs - relogio <= JANELA_METRICA_RECENTE_DIAS * DIA_US;
+  if (!recente) {
+    return { ...base, veredito: VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido, detalhes: naoListado };
+  }
   return {
     ...base,
-    veredito: recente
-      ? VEREDITO_REPUTACAO_DEVOLUCAO.pendente
-      : VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido,
+    veredito: VEREDITO_REPUTACAO_DEVOLUCAO.pendente,
     detalhes: naoListado,
+    previa: previaReputacao(e),
   };
 }
 

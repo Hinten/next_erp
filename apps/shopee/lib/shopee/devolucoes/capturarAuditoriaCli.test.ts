@@ -308,7 +308,13 @@ function vereditoEsperado() {
           shopeeMetricSourceDetailPayloadSchema.parse(paginaDeMetrica(metricId, p)),
         ).pedidos,
     );
-    return { metricId, leitura: { ok: true as const, valor: { pedidos, completa: true } } };
+    return {
+      metricId,
+      leitura: {
+        ok: true as const,
+        valor: { pedidos, completa: true, linhasIlegiveis: 0, totalConhecido: true },
+      },
+    };
   });
   return montarResultadoAuditoriaShopee({
     orderSn: ORDER_SN,
