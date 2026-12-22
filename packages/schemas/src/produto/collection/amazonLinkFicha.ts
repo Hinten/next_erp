@@ -17,7 +17,7 @@ import { naoDocId } from '../../shared/outerRef';
  *  - `productType`: Amazon's product type, in its own grammar (upper case, digits, `_`).
  *  - `skuProposto` (a `sku` ficha) or `skuPaiProposto` (a family): the SKU the person proposes,
  *    as text. It is never the doc's `sku` field, which only a live link carries. The schema only
- *    bounds it; the SKU rule comes with its first writer.
+ *    bounds it; the SKU rule is `conferirSkuPropostoAmazon`, in the `amazon-ficha` entry.
  *  - A family also has `paiExistente` (the person chose a parent that is already live on Amazon;
  *    such a parent keeps its SKU and its theme), `variationTheme`, and `eixos`: for each ERP
  *    variation grupo id, the Amazon attribute that grupo fills.
@@ -41,7 +41,8 @@ import { naoDocId } from '../../shared/outerRef';
  *
  * This file checks only the text's size (at most {@link MAX_BYTES_TEXTO_JSON_FICHA_AMAZON} UTF-8
  * bytes). The package root never reaches the `amazon-ficha` entry, so the JSON and canonical-form
- * checks belong to the reader there, which comes with the first writer of a value.
+ * checks are in that entry: read a text through `lerTextoJsonAmazon` (a whole draft through
+ * `valoresDaFichaAmazon`), and make one only through `textoJsonAmazon`.
  *
  * ## Rules for every reader and writer
  *  - Write the whole `ficha` with `update({ ficha })`. Never through the Admin handle's `merge()`,
