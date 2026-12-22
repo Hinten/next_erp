@@ -12,6 +12,7 @@ import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
+  ESPERA_FOTOS_MANTIDAS_LI_MS,
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   type EtapaAnuncioLi,
@@ -20,12 +21,14 @@ import {
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
-import { MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
+import { CANARIO_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
 import { asDb } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
 import { ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import {
+  CONTA_ENVIAR_LI,
+  FILHO_ENVIAR_LI,
   ID_NOVO_ENVIAR_LI,
   type OpcoesFamiliaEnviarLi,
   type OpcoesRigEnviarLi,
@@ -334,6 +337,24 @@ describe('the gate looks at the photos of a main product the store does not show
     expect(fotosNaLojaLi(rig, ID)).toEqual([PAINEL_1]);
   });
 
+  it('every photo refused, then one a person put in the panel ⇒ an Enviar within 24 h posts nothing and says why; the first one after them posts again and shows it', async () => {
+    const rig = familiaDeUm();
+    recusar(rig, 1);
+    await enviar(rig, true);
+    porFotosNoPainelLi(rig, ID, [PAINEL_1]);
+    expect(await chamadasDe(rig, () => enviar(rig, true))).not.toContain(POST_FOTO);
+    semFotos(rig);
+    const params = { nomes: ['nº 1'], resultado: 'antigas-mantidas' } as const;
+    expect(rig.lido().avisos).toContainEqual(
+      expect.objectContaining({ mensagem: mensagemNotaAnuncioLi(N.fotosRecusadas, params) }),
+    );
+
+    rig.relogio.agoraMs += ESPERA_FOTOS_MANTIDAS_LI_MS;
+    await enviar(rig, true);
+    expect(fotosPostadasLi(rig)).toHaveLength(2);
+    mostrada(rig);
+  });
+
   it('the record of another store product names no photo of this one ⇒ `sem-fotos`', async () => {
     const rig = familiaDeUm();
     await ateOPortao(rig);
@@ -350,6 +371,21 @@ describe('the gate looks at the photos of a main product the store does not show
     expect(fotosPostadasLi(rig)).toEqual([]);
     expect(rig.lido().avisos).toContainEqual(
       expect.objectContaining({ codigo: N.fotoSemArquivo, itens: ['nº 1'] }),
+    );
+  });
+
+  it('the size chart not found when the photos’ turn comes ⇒ none is posted: `sem-fotos`, and its note', async () => {
+    const rig = familiaDeUm();
+    await rig.iniciarEnviar({ mostrar: true });
+    await ateOPassoLi(rig, RAIZ, ETAPA.foto);
+    const raiz = rig.db.ler(`produtos/${RAIZ}`);
+    rig.db.seed(`produtos/${RAIZ}`, { ...raiz, tabelaDeMedidasModaUid: 'tabMedi/tab-9' });
+    await rig.rodarTudo();
+    conferir(rig);
+    semFotos(rig);
+    expect(fotosPostadasLi(rig)).toEqual([]);
+    expect(rig.lido().avisos).toContainEqual(
+      expect.objectContaining({ codigo: N.tabelaNaoEncontrada }),
     );
   });
 
@@ -401,6 +437,105 @@ describe('the gate looks at the photos of a main product the store does not show
     await enviar(rig, true);
     expect(rig.lido()).toMatchObject({ estado: E.simulado, codigo: null });
     expect(paiNaLoja(rig).ativo).toBe(false);
+  });
+
+  it('NEAR-MISS: the valve on, the family outside the canary ⇒ `simulado`: the gate does not ask either', async () => {
+    const rig = familiaDeUm();
+    recusar(rig, 1);
+    await enviar(rig, true);
+    rig.ambiente[CANARIO_ENV_LI.anuncio] = `${CONTA_ENVIAR_LI}:erp:prod-outro`;
+    await enviar(rig, true);
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, codigo: null });
+    expect(paiNaLoja(rig).ativo).toBe(false);
+  });
+
+  it('NEAR-MISS: a dry run and a photo list that does not read ⇒ `simulado`, with no second look', async () => {
+    const rig = familiaDeUm();
+    recusar(rig, 1);
+    await enviar(rig, true);
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.dryRun;
+    paiNaLoja(rig).imagens = 'x';
+    await ateOPortao(rig);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, codigo: null });
+  });
+
+  it('NEAR-MISS: a Reativar does not look again at a photo list that does not read', async () => {
+    const rig = montarEnviarLi({ familia: { fotos: { raiz: ['arq-1'] } } });
+    await rig.iniciar(ACAO_ANUNCIO_LI.pausar);
+    await rig.rodarTudo();
+    rig.paiNaLoja().imagens = 'x';
+    await rig.iniciar(ACAO_ANUNCIO_LI.reativar);
+    // The run's first task is the gate's.
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    expect(rig.lido()).toMatchObject({ gate: { ids: [501] }, estado: E.executando });
+  });
+
+  it('a variation list that does not read ⇒ looked at again before the photos are judged', async () => {
+    const rig = familiaDeUm();
+    recusar(rig, 1);
+    await ateOPortao(rig);
+    const { filhos } = paiNaLoja(rig);
+    paiNaLoja(rig).filhos = 'x';
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.lido()).toMatchObject({ estado: E.executando, codigo: null });
+    paiNaLoja(rig).filhos = filhos;
+    await doPortaoAoFim(rig);
+    semFotos(rig);
+  });
+
+  it.each([
+    ['no photo of ours ⇒ `sem-fotos` comes first', 1, C.semFotos],
+    ['NEAR-MISS: its photo there ⇒ `conferencia`', 0, C.conferencia],
+  ] as const)('every variation still held hidden, and %s', async (_caso, recusadas, codigo) => {
+    const rig = familiaDeUm();
+    recusar(rig, recusadas);
+    await ateOPortao(rig);
+    const ocultos = { [RAIZ]: ID, [FILHO_ENVIAR_LI]: FILHO_NA_LOJA };
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos });
+    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([get(ID)]);
+    conferir(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo });
+  });
+
+  it('a photo of ours stands ⇒ the ERP’s photos are not read again', async () => {
+    const rig = familiaDeUm();
+    await ateOPortao(rig);
+    rig.db.leituras.length = 0;
+    await rig.rodarProxima();
+    expect(rig.db.leituras).not.toContain(`produtos/${RAIZ}`);
+
+    // NEAR-MISS: none stands ⇒ read once.
+    const outro = familiaDeUm();
+    recusar(outro, 1);
+    await ateOPortao(outro);
+    outro.db.leituras.length = 0;
+    await outro.rodarProxima();
+    expect(outro.db.leituras.filter((c) => c === `produtos/${RAIZ}`)).toHaveLength(1);
+  });
+
+  it('a photo list that does not read, and no photo in the ERP ⇒ looked at again too, then shown', async () => {
+    const rig = familiaDeUm({ fotos: {} });
+    await ateOPortao(rig);
+    const { imagens } = paiNaLoja(rig);
+    paiNaLoja(rig).imagens = 'x';
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    paiNaLoja(rig).imagens = imagens;
+    await doPortaoAoFim(rig);
+    mostrada(rig);
+  });
+
+  it('the look at a photo list that does not read settles a fingerprint a dead write left', async () => {
+    const rig = familiaDeUm();
+    await ateOPortao(rig);
+    const resumo = { ecoados: {}, enviados: {}, tinhaPreco: false, estoqueGerenciado: false };
+    const entrada = { idLi: ID, resumo, vezes: 0, despacho: 'despacho-velho', em: 1 };
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), emEscrita: { [RAIZ]: entrada } });
+    paiNaLoja(rig).imagens = 'x';
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('a photo list that does not read ⇒ looked at again, never taken for no photo', async () => {

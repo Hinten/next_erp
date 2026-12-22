@@ -4,9 +4,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { varianteFakePath } from '@delfrance/schemas';
+
 import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
 import {
   FILHO_2_ENVIAR_LI as FILHO_2,
+  GRUPO_ENVIAR_LI,
   type OpcoesFamiliaEnviarLi,
   RAIZ_ENVIAR_LI as RAIZ,
   TOKEN_DA_FOTO_LI,
@@ -72,6 +75,15 @@ describe('lerFotosDoErpLi', () => {
       filho: { ordem: 2 },
       segundoFilho: { ordem: 1 },
       fotos: { filho: ['arq-1'], segundoFilho: ['arq-2'] },
+    });
+    expect(ofertados(lidas)).toEqual(['arq-2_jpeg', 'arq-1_jpeg']);
+  });
+
+  it('a variation with no photo of its own ⇒ the main product’s photo of ITS option comes first', async () => {
+    const DO_VAR_1 = varianteFakePath(GRUPO_ENVIAR_LI, 'var-1');
+    const { lidas } = await ler({
+      fotos: { raiz: ['arq-1', 'arq-2'] },
+      raiz: { fotos: [fotoErpLi('arq-1'), fotoErpLi('arq-2', { variantePath: DO_VAR_1 })] },
     });
     expect(ofertados(lidas)).toEqual(['arq-2_jpeg', 'arq-1_jpeg']);
   });

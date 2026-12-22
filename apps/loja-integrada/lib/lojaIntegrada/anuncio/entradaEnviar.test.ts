@@ -250,7 +250,7 @@ describe('lerEntradaEnviarLi', () => {
 
 describe('contarFotosDoErpLi', () => {
   const contar = (db: FakeDb) => contarFotosDoErpLi(asDb(db), RAIZ);
-  const vinte = Array.from({ length: 21 }, (_, i) => `arq-${String(i + 1)}`);
+  const vinteEUma = Array.from({ length: 21 }, (_, i) => `arq-${String(i + 1)}`);
 
   it('the main product’s photos and each variation’s first, once each; neither the chart nor a file is read', async () => {
     const db = montar({
@@ -262,18 +262,14 @@ describe('contarFotosDoErpLi', () => {
   });
 
   it.each([
-    ['a photo with no file at all', { fotos: { raiz: ['arq-1'] }, arquivos: { 'arq-1': null } }, 1],
-    ['a photo list that does not read', { raiz: { fotos: 'x' } }, 1],
-    [
-      'more photos than a list holds, and a chart',
-      { fotos: { raiz: vinte, tabela: ['arq-t'] } },
-      20,
-    ],
-    ['NEAR-MISS: the size chart’s photo alone', { fotos: { tabela: ['arq-5'] } }, 0],
-    ['no photo', {}, 0],
-  ] as const satisfies readonly (readonly [string, OpcoesFamiliaEnviarLi, number])[])(
-    '%s ⇒ counted as stored',
-    async (_caso, o, n) => {
+    ['a photo with no file at all', 1, { fotos: { raiz: ['arq-1'] }, arquivos: { 'arq-1': null } }],
+    ['a photo list that does not read', 1, { raiz: { fotos: 'x' } }],
+    ['21 photos and a chart', 20, { fotos: { raiz: vinteEUma, tabela: ['arq-t'] } }],
+    ['NEAR-MISS: the size chart’s photo alone', 0, { fotos: { tabela: ['arq-5'] } }],
+    ['no photo', 0, {}],
+  ] as const satisfies readonly (readonly [string, number, OpcoesFamiliaEnviarLi])[])(
+    '%s ⇒ %i',
+    async (_caso, n, o) => {
       expect(await contar(montar(o))).toBe(n);
     },
   );
