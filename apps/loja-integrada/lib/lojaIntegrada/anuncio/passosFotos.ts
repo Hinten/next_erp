@@ -221,8 +221,8 @@ function notasDaDecisaoLi(
     case 'mantida-recente':
       return [...semArquivo, ...notaDasRecusadasLi(e, erp, x.registro, x.imagens)];
     case 'sem-fotos-no-erp': {
-      const novo = e.crencas.raizOculta;
-      // A product in the store with no photo on either side has nothing to say.
+      const novo = e.crencas.raizOculta && x.imagens.length === 0;
+      // A product shown before, with no photo on either side, has nothing to say.
       if (!novo && x.imagens.length === 0) return semArquivo;
       return [...semArquivo, notaAcumuladaLi(e, N.semFotosNoErp, [], () => ({ novo }))];
     }
@@ -370,7 +370,8 @@ async function apagarFotoLi(
       const f = await falhaDaEscritaAnuncioLi(e, aberto, { alvo }, err);
       if (f === null) throw err;
       if (f.kind === 'credencial') return fimDeCredencialLi(e, aberto, f0);
-      const params = { rotulo: await rotuloDaRaizLi(e.db, raiz), status: f.status };
+      const foto = r.fase === FASE_FOTOS_LI.desfazendo ? 'nova' : 'antiga';
+      const params = { rotulo: await rotuloDaRaizLi(e.db, raiz), status: f.status, foto } as const;
       return fim(erro({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, params }, f0));
     }
   }

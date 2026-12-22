@@ -18,6 +18,7 @@ import {
   FASE_FOTOS_LI,
   type ParamsNotaAnuncioLi,
   type RegistroFotosLi,
+  mensagemAnuncioLi,
   mensagemNotaAnuncioLi,
 } from '@delfrance/schemas';
 
@@ -1075,23 +1076,54 @@ describe('apagar-foto', () => {
     },
   );
 
-  it('a DELETE refused 400 ⇒ `recusado-pela-loja`, the phase left open; the next Enviar finishes it', async () => {
+  /** The delete of `id` refused 400, and the job's end that says so. */
+  async function recusarDelete(rig: RigEnviarLi, id: number, foto: 'antiga' | 'nova') {
+    rig.p.fila.push(
+      naProxima(`/v1/produto_imagem/${String(id)}`, 'DELETE', () => respostaJson(400, {})),
+    );
+    await rig.rodarTudo();
+    const params = { rotulo: 'SKU-A', status: 400, foto } as const;
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.recusadoPelaLoja,
+      mensagem: mensagemAnuncioLi(C.recusadoPelaLoja, params),
+    });
+    conferir(rig);
+  }
+
+  it('the DELETE of an old photo refused 400 ⇒ `recusado-pela-loja` says which, the phase left open; the next Enviar finishes it', async () => {
     const rig = montar({ painel: [P1, P2] });
     await enviarAte(rig, ETAPA.apagarFoto);
     await rig.rodarProxima();
-    rig.p.fila.push(
-      naProxima(`/v1/produto_imagem/${String(P2)}`, 'DELETE', () => respostaJson(400, {})),
-    );
-    await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.recusadoPelaLoja });
-    expect(rig.lido().mensagem).toContain('400');
+    await recusarDelete(rig, P2, 'antiga');
     expect(registro(rig)).toMatchObject({ fase: F.apagandoAntigas, antigas: [P2] });
-    conferir(rig);
     await enviar(rig);
     expect(fotosApagadasLi(rig)).toEqual([P1, P2, P2]);
     expect(fotosPostadasLi(rig)).toHaveLength(2);
     expect(rig.lido().estado).toBe(E.concluido);
     expect(registro(rig).fase).toBe(F.completa);
+  });
+
+  it('the same photo deleted in the panel, as the message asks ⇒ the next Enviar ends well with no DELETE', async () => {
+    const rig = montar({ painel: [P1] });
+    await enviarAte(rig, ETAPA.apagarFoto);
+    await recusarDelete(rig, P1, 'antiga');
+    const { imagens } = rig.paiNaLoja();
+    rig.paiNaLoja().imagens = (imagens as DocData[]).filter((i) => i.id !== P1);
+    await enviar(rig);
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(registro(rig).fase).toBe(F.completa);
+    expect(fotosApagadasLi(rig)).toEqual([P1]);
+  });
+
+  it('NEAR-MISS: the DELETE of a new photo being undone refused 400 ⇒ the message says a new one', async () => {
+    const rig = montar({ painel: [P1] });
+    await enviarAte(rig, ETAPA.foto);
+    await rig.rodarProxima();
+    recusarPost(rig, 400);
+    await ateOPassoLi(rig, RAIZ_ENVIAR_LI, ETAPA.apagarFoto);
+    await recusarDelete(rig, N1, 'nova');
+    expect(registro(rig)).toMatchObject({ fase: F.desfazendo, novas: [postada('arq-1', N1)] });
   });
 
   it('a DELETE refused 401 with the credential refused too ⇒ `credencial`, the phase left open', async () => {
@@ -1315,6 +1347,17 @@ describe('the photos judged at `corpo`', () => {
       expect(rig.lido()).toMatchObject({ estado: E.concluido, fotos: null });
     },
   );
+
+  it('a hidden product with our photos, none left in the ERP ⇒ they stay, and the note says so', async () => {
+    const rig = montarNova(['arq-1']);
+    await enviar(rig);
+    expect(rig.lido().ocultos).toHaveProperty(RAIZ_ENVIAR_LI);
+    trocarFotosDoErp(rig, []);
+    await enviar(rig);
+    expect(notasDeFoto(rig)).toEqual([nota(N.semFotosNoErp, { novo: false })]);
+    expect(fotosNaLojaLi(rig, N1)).toEqual(registro(rig).novas.map((f) => f.idLi));
+    expect(fotosApagadasLi(rig)).toEqual([]);
+  });
 
   it('NEAR-MISS: 47 in the store and 3 to send ⇒ sent', async () => {
     const rig = montar({ fotos: ['arq-1', 'arq-2', 'arq-3'], painel: painelDe(47) });

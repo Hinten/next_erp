@@ -374,6 +374,16 @@ const CODIGOS = [
     'A loja recusou SKU-A (erro 400). Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, e tente de novo.',
   ),
   codigo(
+    C.recusadoPelaLoja,
+    { rotulo: 'SKU-A', status: 400, foto: 'antiga' },
+    'A loja não apagou uma foto antiga de SKU-A (erro 400). Apague essa foto no painel da loja e envie de novo.',
+  ),
+  codigo(
+    C.recusadoPelaLoja,
+    { rotulo: 'SKU-A', status: 409, foto: 'nova' },
+    'A loja não apagou uma foto nova de SKU-A (erro 409). Apague essa foto no painel da loja e envie de novo.',
+  ),
+  codigo(
     C.dadoPerdido,
     { rotulo: 'PAI', campo: CAMPO_PRODUTO_LI.descricao },
     'O campo Descrição de PAI mudou na loja durante o envio. Pode ter sido o nosso envio ou alguém no painel. O envio parou. Confira no painel da loja antes de enviar de novo.',
@@ -577,27 +587,27 @@ const NOTAS = [
   nota(
     N.fotoSemArquivo,
     { nomes: ['3'], motivo: 'sem-arquivo' },
-    'Foto 3: o arquivo não está no ERP. Coloque a foto de novo na aba Fotos do produto.',
+    'Foto 3: o arquivo não está no ERP. Coloque a foto de novo.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3', '4'], motivo: 'sem-arquivo' },
-    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo na aba Fotos do produto.',
+    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3'], motivo: 'nao-e-imagem' },
-    'Foto 3: o arquivo não é uma imagem. Troque a foto na aba Fotos do produto.',
+    'Foto 3: o arquivo não é uma imagem. Troque a foto.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3', '4'], motivo: 'nao-e-imagem' },
-    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos na aba Fotos do produto.',
+    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos.',
   ),
   nota(
     N.poucosArquivos,
     {},
-    'Faltam arquivos de muitas fotos no ERP, então as fotos da loja não foram trocadas. Coloque essas fotos de novo na aba Fotos do produto.',
+    'Faltam arquivos de muitas fotos no ERP, então nenhuma foto foi enviada à loja. Coloque essas fotos de novo no ERP.',
   ),
   nota(N.semFotosNoErp, { novo: true }, 'Este produto não tem fotos no ERP. Ele vai sem foto.'),
   nota(
@@ -934,7 +944,7 @@ describe('how a note names a photo', () => {
       }),
     ).toBe(
       'Fotos de SKU-A-1 e da tabela de medidas: os arquivos não estão no ERP. ' +
-        'Coloque as fotos de novo na aba Fotos do produto.',
+        'Coloque as fotos de novo.',
     );
     expect(
       mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotosRecusadas, {
