@@ -11,3 +11,18 @@ runConfig:
 # NEXT_PUBLIC_FIREBASE_PROJECT_ID, NEXT_PUBLIC_FIREBASE_API_KEY,
 # NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
 # NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID, NEXT_PUBLIC_FIREBASE_APP_ID.
+#
+# Env for the public legal pages — the `(legal)` route group: /governanca,
+# /termos-de-uso, /politica-privacidade (set per-environment in the Firebase
+# console → App Hosting → Environment variables, as plain values — public
+# information, never Secret Manager):
+#   LEGAL_CONTROLLER_NAME       controller's legal name
+#   LEGAL_CONTROLLER_CNPJ       controller's CNPJ
+#   LEGAL_PRIVACY_EMAIL         privacy contact e-mail
+# ⚠️ They must be available at BUILD, not only at RUNTIME: `next build` prerenders
+# those pages as static HTML and reads the values then, so a RUNTIME-only value is
+# never seen, and changing one needs a new web rollout, not a restart. A blank or
+# missing value is omitted from the page in production.
+# COMMENT ROWS ONLY, on purpose: App Hosting refuses an `env:` row with an empty
+# value (packages/config-eslint/rules/apphosting-env-entries.test.js), and whether
+# the real identity is committed to this public repo is #2261's open decision.

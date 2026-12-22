@@ -61,11 +61,13 @@ import {
   type ClienteIdentidadeTipo,
   type ClienteMatchKey,
   type ClienteResolveFields,
+  buildClienteBuscaPatch,
   buildClienteTelefonePatch,
   emailLookupShapes,
   identityValue,
   isSameCliente,
   isSameEmail,
+  nomeDoContato,
   normalizeNome,
   sanitizeTelefone,
   shouldUpdateName,
@@ -96,8 +98,10 @@ export interface FindOrCreateClienteInput {
 
 /**
  * A marketplace observation cannot mint a cliente from weak signals alone.
- * Manual web creation and WhatsApp confirmation use different flows and are
- * deliberately unaffected by this server-side importer guard.
+ * Manual web creation and WhatsApp use different flows and are deliberately
+ * unaffected by this server-side importer guard: a WhatsApp contact creates its
+ * cliente from its phone (`resolverContatoWhatsapp` in `apps/whatsapp`), where
+ * the number is the identity the channel itself verified.
  */
 export class ClienteSemIdentidadeForteError extends Error {
   constructor() {
@@ -655,12 +659,22 @@ async function findOrCreateClienteTx(
       outroDono == null ? null : { outroCliente: outroDono, carimboRecusado: vaiCarimbar };
     if (outroDono != null && vaiCarimbar) delete patch.idMercadoLivre;
 
+    const searchPatch = buildClienteBuscaPatch(patch);
     if (Object.keys(patch).length > 0) {
-      const parsed = clienteCollection.parseMerge({ ...patch, ultimaModificacao: nowMs });
+      const parsed = clienteCollection.parseMerge({
+        ...patch,
+        ...searchPatch,
+        ultimaModificacao: nowMs,
+      });
       tx.update(clienteCollection.docRef(db, {}, alvo.id), parsed as DocumentData);
     }
     selectedId = alvo.id;
-    selectedCliente = { ...alvo.data, ...patch, ultimaModificacao: nowMs } as Cliente;
+    selectedCliente = {
+      ...alvo.data,
+      ...patch,
+      ...searchPatch,
+      ultimaModificacao: nowMs,
+    } as Cliente;
     created = false;
   } else {
     if (identidadeSpecs.length === 0) throw new ClienteSemIdentidadeForteError();
@@ -673,15 +687,19 @@ async function findOrCreateClienteTx(
     idMercadoLivreConflito =
       outroDonoNoCreate == null ? null : { outroCliente: outroDonoNoCreate, carimboRecusado: true };
 
+    // A placeholder name (empty, `Anônimo`, one character) is stored as the
+    // formatted phone instead — the rule the WhatsApp resolver applies too.
+    const nome = nomeDoContato([fields.nome], telefone);
     selectedCliente = clienteCollection.parse({
       tipo: fields.tipo,
-      nome: normalizeNome(fields.nome),
+      nome,
       cpf_cnpj: documentoNormalizado(fields.cpf_cnpj),
       idEstrangeiro:
         documentoNormalizado(fields.idEstrangeiro) == null ? null : fields.idEstrangeiro,
       idMercadoLivre: outroDonoNoCreate == null ? idMlNovo : null,
       ie: fields.ie,
       telefone,
+      ...buildClienteBuscaPatch({ nome, telefone }),
       email: identityValue(fields.email),
       timestamp: nowMs,
       ultimaModificacao: nowMs,

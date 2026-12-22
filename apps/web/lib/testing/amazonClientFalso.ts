@@ -28,6 +28,8 @@ export function amazonClientFalso(metodos: Partial<AmazonClient> = {}): AmazonCl
     statusAtualizacaoPrecos: naoEsperado('statusAtualizacaoPrecos'),
     cancelarAtualizacaoPrecos: naoEsperado('cancelarAtualizacaoPrecos'),
     enviarNfe: naoEsperado('enviarNfe'),
+    importarPedidoManual: naoEsperado('importarPedidoManual'),
+    statusImportacaoPedidoManual: naoEsperado('statusImportacaoPedidoManual'),
     vincularSku: naoEsperado('vincularSku'),
     vincularItemPedido: naoEsperado('vincularItemPedido'),
   };

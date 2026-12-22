@@ -6,6 +6,7 @@ import {
   dinheiroDoPedidoAmazon,
   mesmosCentavos,
   reaisDeMoneyAmazon,
+  recebidoPeloVendedorAmazon,
   ressalvasDoDinheiroAmazon,
   somaReais,
 } from './dinheiroAmazon';
@@ -128,7 +129,7 @@ describe('dinheiroDoPedidoAmazon — the order-money group from the line breakdo
     expect(dinheiroDoPedidoAmazon(tokens).valorFrete).toBeNull();
   });
 
-  it('proceeds.grandTotal is never read (it is what the SELLER receives)', () => {
+  it('proceeds.grandTotal is never part of the group (it is what the SELLER receives)', () => {
     const order = pedidoAmazon({
       linhas: [
         linhaAmazon('L1', {
@@ -140,6 +141,31 @@ describe('dinheiroDoPedidoAmazon — the order-money group from the line breakdo
       extra: { proceeds: { grandTotal: brl('9999.99') } },
     });
     expect(dinheiroDoPedidoAmazon(order)).toEqual({ descontoTotal: 0, valorFrete: 10 });
+  });
+});
+
+describe('recebidoPeloVendedorAmazon — proceeds.grandTotal, the payment check’s evidence only', () => {
+  const com = (proceeds: unknown) => pedidoAmazon({ extra: { proceeds } });
+
+  it('reads the BRL amount to the centavo (EQUAL: "100.0" and "100.00" are one value)', () => {
+    expect(recebidoPeloVendedorAmazon(com({ grandTotal: brl('100.00') }))).toBe(100);
+    expect(recebidoPeloVendedorAmazon(com({ grandTotal: brl('100.0') }))).toBe(100);
+  });
+
+  it('NEAR-MISS: one centavo apart stays apart', () => {
+    expect(recebidoPeloVendedorAmazon(com({ grandTotal: brl('99.99') }))).toBe(99.99);
+  });
+
+  it('absent, another currency or an unreadable amount ⇒ null, never 0', () => {
+    expect(recebidoPeloVendedorAmazon(pedidoAmazon({}))).toBeNull();
+    expect(recebidoPeloVendedorAmazon(com({}))).toBeNull();
+    expect(recebidoPeloVendedorAmazon(com({ grandTotal: null }))).toBeNull();
+    expect(
+      recebidoPeloVendedorAmazon(com({ grandTotal: { amount: '100.00', currencyCode: 'USD' } })),
+    ).toBeNull();
+    expect(
+      recebidoPeloVendedorAmazon(com({ grandTotal: { amount: 100, currencyCode: 'BRL' } })),
+    ).toBeNull();
   });
 });
 

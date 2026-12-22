@@ -111,6 +111,9 @@ describe('the constants', () => {
     });
     expect(barril.PARENTESCO_DEFINICAO).toEqual({ nenhum: 'NONE', pai: 'PARENT', filho: 'CHILD' });
     expect(barril.MAX_ESQUEMA_DEFINICAO_BYTES).toBe(4 * 1024 * 1024);
+    // Sellers (self-authorization).
+    expect(barril.OPERACAO_PARTICIPACOES).toBe('getMarketplaceParticipations');
+    expect(barril.CAMINHO_PARTICIPACOES).toBe('/sellers/v1/marketplaceParticipations');
   });
 });
 
@@ -126,6 +129,7 @@ describe('the barrel', () => {
       'credencialLwaValida',
       'applicationIdValido',
       'buscarPedidosAtualizados',
+      'buscarPedidosADespachar',
       'buscarPedido',
       'caminhoGetOrder',
       'criarClienteEscritaSpApi',
@@ -158,6 +162,8 @@ describe('the barrel', () => {
       'lerDefinicaoProdutoAmazon',
       'baixarEsquemaDefinicaoAmazon',
       'ehTransitoriaDocumentoDefinicao',
+      'lerParticipacoesAmazon',
+      'participaDoMarketplaceBr',
     ] as const) {
       expect(typeof barril[nome], nome).toBe('function');
     }
@@ -186,6 +192,7 @@ describe('the barrel', () => {
       'relatorioProcessamentoListingsSchema',
       'buscaTiposProdutoAmazonSchema',
       'definicaoProdutoAmazonSchema',
+      'participacoesAmazonSchema',
     ] as const) {
       expect(typeof barril[nome].safeParse, nome).toBe('function');
     }

@@ -25,6 +25,17 @@ import {
 // ⚠️ BLOCKING pre-merge gate for Step 10 PR C — run MANUALLY against staging
 // (agents never run firebase; index deploy is a coordinated human step).
 //
+// ⚠️ OUT OF DATE since 2026-12-16 for THE query's discovery half. Its spike (a)
+// and the "full incremental page-1 query" below still build the RETIRED single
+// pipeline (S3 `maxOwn`/`maxChildren` aggregates over every anchor → window →
+// projection), which `fetchStockFamilies` no longer runs: it could not finish
+// inside Firestore's 60 s pipeline deadline on production. The live reader now
+// reads the moved estoques by collection group (`depositoOuterRef equalAny` +
+// `ultimaModificacao >`), two `documents()` key reads, and the projection a few
+// families per pipeline — see `fetchStockFamilies` and its index ledger. The
+// ledger pre-pass sections are unaffected. Rewriting the discovery sections is
+// a follow-up; until then, judge the new reads from that ledger, not from here.
+//
 // Live proof that `fetchStockFamilies` AND the ledger pre-pass
 // (`fetchMovimentosDaJanela`) in lib/marketplace/estoque/bulkEstoquePlan.ts ride the declared
 // indexes instead of silently full-scanning: this Firestore Enterprise
@@ -739,6 +750,9 @@ const childrenJoin = () =>
       compEstoques('childKitKeys').as('componentEstoques'),
       pipelines
         .subcollection('variacaoMercadoLivre')
+        // Mirrors `childrenJoin`: without this sort production scanned the whole
+        // COLLECTION_GROUP `(__name__)` index per child (2026-12-17).
+        .sort(pipelines.ascending(pipelines.field('__name__')))
         .select(
           'itemId',
           'id',

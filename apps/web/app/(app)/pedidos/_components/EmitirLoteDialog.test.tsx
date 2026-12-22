@@ -38,11 +38,28 @@ const h = vi.hoisted(() => {
     carregador: vi.fn(),
     loader: vi.fn(),
     db: { __db: true },
+    /** Live nfev4 listeners by doc path: push a snapshot with `emit`. */
+    escutas: new Map<string, { emit: (snap: unknown) => void; unsub: ReturnType<typeof vi.fn> }>(),
   };
 });
 
 vi.mock('@/lib/nfe/client', () => ({ useNFeClient: () => h.client }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => h.db }));
+vi.mock('@/lib/data/nfeCollection', () => ({
+  nfeCollection: {
+    docRef: (_db: unknown, ctx: { pedidoId: string }, id: string) => ({
+      path: `pedidos/${ctx.pedidoId}/nfev4/${id}`,
+    }),
+  },
+}));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  onSnapshot: (ref: { path: string }, _opts: unknown, next: (snap: unknown) => void) => {
+    const unsub = vi.fn();
+    h.escutas.set(ref.path, { emit: next, unsub });
+    return unsub;
+  },
+}));
 vi.mock('@/lib/nfe/contextoRejeicao', () => ({
   carregadorContextoRejeicao: (db: unknown) => {
     h.carregador(db);
@@ -142,6 +159,7 @@ beforeEach(() => {
   h.carregador.mockReset();
   h.loader.mockReset();
   h.loader.mockResolvedValue(CONTEXTO);
+  h.escutas.clear();
 });
 
 afterEach(() => {
@@ -150,6 +168,16 @@ afterEach(() => {
 });
 
 describe('EmitirLoteDialog — cStat 805 guidance per row (#852)', () => {
+  it('shows the missing operation guidance without the technical code', async () => {
+    const errorCode = 'OPERACAO_FISCAL_AUSENTE';
+    const errorMessage = 'O pedido nº 12345 está sem operação fiscal. Abra o pedido.';
+    h.emitirLote.mockResolvedValue({ results: [{ pedidoId: 'p3', errorCode, errorMessage }] });
+    renderDialog();
+    await screen.findByText('Operação fiscal não informada');
+    expect(screen.getByText(errorMessage)).toBeTruthy();
+    expect(screen.queryByText(errorCode)).toBeNull();
+  });
+
   it('explains the 805 row with the cadastro link; the 226 and EmitError rows stay raw', async () => {
     renderDialog();
 
@@ -338,4 +366,95 @@ describe('EmitirLoteDialog — a lote whose request failed (#1654)', () => {
       expect(screen.queryByText(`0/${PEDIDO_IDS.length}`)).toBeNull();
     },
   );
+});
+
+/**
+ * An async lote answers cStat 103 and the reconcile authorizes it later: the
+ * rows that came back in flight follow their nfev4 docs, so the counters move
+ * without closing the dialog.
+ */
+describe('EmitirLoteDialog — in-flight notes update live', () => {
+  const EM_VOO = (pedidoId: string, nfeId: string) =>
+    ({
+      nfeId,
+      pedidoId,
+      estado: ESTADO_NFE.aguardandoResposta,
+      chave: CHAVE,
+      nRec: '351000000000001',
+      cStat: '103',
+      xMotivo: 'Lote recebido com sucesso',
+    }) satisfies NFeBatchEmitResult['results'][number];
+
+  const snap = (estado: string, cStat: string, xMotivo: string, fromCache = false) => ({
+    metadata: { fromCache },
+    data: () => ({ estado, cStat, xMotivo }),
+  });
+
+  function contador(label: string): string | null {
+    const rotulo = screen.getByText(`${label}:`);
+    return rotulo.parentElement?.lastElementChild?.textContent ?? null;
+  }
+
+  beforeEach(() => {
+    h.emitirLote.mockResolvedValue({
+      results: [EM_VOO('p1', 'n1'), EM_VOO('p2', 'n2'), REJEITADA_805],
+    } satisfies NFeBatchEmitResult);
+  });
+
+  it('moves rows from "Em processamento" as their docs land, and stops at the final estado', async () => {
+    renderDialog();
+    await screen.findByText(/Atualizando automaticamente/);
+    expect(contador('Em processamento')).toBe('2/3');
+    // Only the in-flight rows are watched — never the rejeitada one.
+    expect([...h.escutas.keys()].sort()).toEqual(['pedidos/p1/nfev4/n1', 'pedidos/p2/nfev4/n2']);
+
+    const n1 = h.escutas.get('pedidos/p1/nfev4/n1')!;
+    act(() => n1.emit(snap(ESTADO_NFE.aprovada, '100', 'Autorizado o uso da NF-e')));
+    expect(contador('Sucesso')).toBe('1/3');
+    expect(contador('Em processamento')).toBe('1/3');
+    expect(screen.getByText('Autorizado o uso da NF-e')).toBeTruthy();
+    expect(n1.unsub).toHaveBeenCalled();
+    expect(screen.getByText(/Atualizando automaticamente/)).toBeTruthy();
+
+    act(() =>
+      h.escutas.get('pedidos/p2/nfev4/n2')!.emit(snap(ESTADO_NFE.rejeitada, '539', 'Duplicidade')),
+    );
+    expect(contador('Falhas')).toBe('2/3');
+    expect(contador('Em processamento')).toBe('0/3');
+    expect(screen.queryByText(/Atualizando automaticamente/)).toBeNull();
+  });
+
+  it('ignores a CACHED snapshot — it may be the previous attempt of a reused nfeId', async () => {
+    renderDialog();
+    await screen.findByText(/Atualizando automaticamente/);
+    const n1 = h.escutas.get('pedidos/p1/nfev4/n1')!;
+
+    act(() => n1.emit(snap(ESTADO_NFE.rejeitada, '539', 'Duplicidade', true)));
+    expect(contador('Em processamento')).toBe('2/3');
+    expect(n1.unsub).not.toHaveBeenCalled();
+
+    act(() => n1.emit(snap(ESTADO_NFE.aprovada, '100', 'Autorizado o uso da NF-e')));
+    expect(contador('Sucesso')).toBe('1/3');
+  });
+
+  it('a doc still in flight keeps its row processando and its listener open', async () => {
+    renderDialog();
+    await screen.findByText(/Atualizando automaticamente/);
+    const n1 = h.escutas.get('pedidos/p1/nfev4/n1')!;
+
+    act(() => n1.emit(snap(ESTADO_NFE.aguardandoResposta, '105', 'Lote em processamento')));
+    expect(contador('Em processamento')).toBe('2/3');
+    expect(screen.getByText('Lote em processamento')).toBeTruthy();
+    expect(n1.unsub).not.toHaveBeenCalled();
+  });
+
+  it('closing the dialog drops every listener', async () => {
+    const view = renderDialog();
+    await screen.findByText(/Atualizando automaticamente/);
+    const escutas = [...h.escutas.values()];
+    view.rerender(dialog({ opened: false }));
+    await waitFor(() => {
+      for (const e of escutas) expect(e.unsub).toHaveBeenCalled();
+    });
+  });
 });

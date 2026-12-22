@@ -1,12 +1,13 @@
 name: E2E — Vendas
 
-# Sales / fiscal / config e2e suite (configuracoes + crud-vendas: pedidos,
-# pedidos-nfe-snapshot, canais-balcao, bandeiras-cartao, motivos-incidente).
-# Triggers on the PR (so it self-tests on the PR that introduces it), then
-# delegates to e2e-reusable.yml, which builds apps/web for production, serves
-# it, and runs the suite concurrently with the offline `CI` workflow (not
-# gated on it). Runs concurrently with E2E — Cadastros; its own GITHUB_RUN_ID
-# isolates its Firestore namespace + ephemeral user.
+# Sales / fiscal / config e2e suite against staging: the `crud-vendas` project,
+# i.e. every `*.vendas.e2e.spec.ts`. The configuracoes suite left this lane in
+# #2264 for e2e-emulator.yml, which serves the access callables it drives from
+# the PR's own source. Triggers on the PR (so it self-tests on the PR that
+# introduces it), then delegates to e2e-reusable.yml, which builds apps/web for
+# production, serves it, and runs the suite concurrently with the offline `CI`
+# workflow (not gated on it). Runs concurrently with E2E — Cadastros; its own
+# GITHUB_RUN_ID isolates its Firestore namespace + ephemeral user.
 #
 # ⚠️ There is deliberately NO top-level `paths:` filter here — see the same note
 # in e2e-cadastros.yml. The skip decision lives in the `changes` job below, where
@@ -107,8 +108,8 @@ jobs:
       - name: Decide whether this lane must run
         id: decide
         if: steps.collect.outputs.decided != 'true'
-        # Two roots: this lane also BUILDS AND SERVES apps/integrations on :3001
-        # for the configuracoes suite, so a change there can break it.
+        # One root: this lane builds and serves apps/web alone. The functions it
+        # calls are staging's deployed ones, not this PR's source.
         #
         # ⚠️ The `if !` fallback is load-bearing, not defensive noise. This YAML comes
         # from the merge ref while the checkout above is the PR head, so on a branch
@@ -119,7 +120,7 @@ jobs:
         run: |
           if ! node .github/scripts/e2e-affected.mjs \
                  --lane vendas \
-                 --roots @delfrance/web @delfrance/integrations-app \
+                 --roots @delfrance/web \
                  --self .github/workflows/e2e-vendas.yml .github/workflows/e2e-reusable.yml \
                  --files "${{ steps.collect.outputs.files }}"
           then
@@ -143,7 +144,7 @@ jobs:
            github.event.pull_request.head.repo.fork == false) }}
     uses: ./.github/workflows/e2e-reusable.yml
     with:
-      projects: configuracoes crud-vendas
+      projects: crud-vendas
       # ⚠️ `slug` names the report artifact, so it MUST differ per shard —
       # two jobs uploading `playwright-report-vendas` would collide.
       slug: vendas-1
@@ -154,9 +155,6 @@ jobs:
       # distinct slot each would sweep the other's LIVE fixtures and delete the
       # shared ephemeral auth user mid-suite. Must be digits, and must differ.
       run_slot: '1'
-      # configuracoes.spec.ts POSTs to /api/admin/users + .../claims, which are
-      # served by apps/integrations on :3001, not by apps/web.
-      integrations: true
     secrets: inherit
 
   vendas-2:
@@ -172,7 +170,7 @@ jobs:
            github.event.pull_request.head.repo.fork == false) }}
     uses: ./.github/workflows/e2e-reusable.yml
     with:
-      projects: configuracoes crud-vendas
+      projects: crud-vendas
       # ⚠️ `slug` names the report artifact, so it MUST differ per shard —
       # two jobs uploading `playwright-report-vendas` would collide.
       slug: vendas-2
@@ -183,9 +181,6 @@ jobs:
       # distinct slot each would sweep the other's LIVE fixtures and delete the
       # shared ephemeral auth user mid-suite. Must be digits, and must differ.
       run_slot: '2'
-      # configuracoes.spec.ts POSTs to /api/admin/users + .../claims, which are
-      # served by apps/integrations on :3001, not by apps/web.
-      integrations: true
     secrets: inherit
 
   # THE pinnable check for this lane. Everything above can legitimately be

@@ -3,6 +3,7 @@
  * operation journal serializes sends and retains every remote receipt; a
  * transaction guards only the target chart when progress is written back.
  */
+import { createHash } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   type MercadoLivreApi,
@@ -396,6 +397,9 @@ export interface SizeChartSyncDeps {
   db: Firestore;
   api: MercadoLivreApi;
   integracaoId: string;
+  /** One token for /users/me and every mutation, even if the ERP account changes mid-send. */
+  reviewedApi?: () => Promise<MercadoLivreApi>;
+  reviewerUid?: string;
 }
 
 const responseAttributesSchema = z.array(
@@ -503,6 +507,36 @@ function assertRemoteChart(chart: MlSizeChart, response: MlSizeChartApi): void {
   if (response.site_id != null && response.site_id !== chartSiteId(chart)) throw chartUnconfirmed();
 }
 
+/** Bind a reviewed edit to the provider's version, excluding volatile timestamps. */
+export function chartFingerprint(remote: MlSizeChartApi): string {
+  const stable = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(stable);
+    if (value == null || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, child]) => [key, stable(child)]),
+    );
+  };
+  const snapshot = [
+    remote.id,
+    remote.seller_id,
+    remote.names,
+    remote.site_id,
+    remote.chart_status,
+    remote.domain_id,
+    remote.main_attribute_id,
+    remote.measure_type,
+    remote.attributes,
+    [...(remote.rows ?? [])]
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      .map((row) => [row.id, row.attributes]),
+  ];
+  return createHash('sha256')
+    .update(JSON.stringify(stable(snapshot)))
+    .digest('hex');
+}
+
 /** One guarded saved chart; local desired content is NEVER the remote diff baseline. */
 export async function syncSizeCharts(
   deps: SizeChartSyncDeps,
@@ -511,7 +545,16 @@ export async function syncSizeCharts(
 ): Promise<SyncSizeChartsResult> {
   const request = mlSizeChartSyncRequestSchema.parse(input);
   const ctx = operationContext(deps.db, tabMediId, deps.integracaoId);
-  let op = await acquireOperation(ctx, request.operationId, request.chartIndex, request.chart);
+  let op = await acquireOperation(
+    ctx,
+    request.operationId,
+    request.chartIndex,
+    request.chart,
+    'sync',
+    request.reviewedSellerId,
+    request.reviewedSellerId != null ? deps.reviewerUid : undefined,
+    request.reviewedBaseline,
+  );
   const result = async (): Promise<SyncSizeChartsResult> => {
     const tabelas = await operationCharts(ctx);
     if (!valuesEqual(tabelas[op.chartIndex], op.projected)) throw chartConflict();
@@ -583,6 +626,14 @@ export async function syncSizeCharts(
   }
 
   try {
+    // The account document may have been re-authorized since the operator
+    // approved. A new guide has no provider fingerprint to reveal that change.
+    const api =
+      op.reviewedSellerId != null && deps.reviewedApi ? await deps.reviewedApi() : deps.api;
+    if (op.reviewedSellerId != null && (await api.getMe()).id !== op.reviewedSellerId) {
+      op = await checkpointOperation(ctx, op, { status: 'conflict' }, false, true);
+      throw chartConflict();
+    }
     // A pending step means the previous process may have died AFTER ML accepted
     // it. Never blindly replay a creation, including a failed receipt commit.
     if (op.pending != null) {
@@ -592,8 +643,8 @@ export async function syncSizeCharts(
           request.recoveryChartId ??
           (typeof knownId === 'string' || typeof knownId === 'number' ? String(knownId) : null);
         if (!recoveryId) throw chartUnconfirmed();
-        const remote = await deps.api.getSizeChart(recoveryId);
-        const me = await deps.api.getMe();
+        const remote = await api.getSizeChart(recoveryId);
+        const me = await api.getMe();
         if (
           wireInt().safeParse(remote.seller_id).data !== me.id ||
           remote.names?.[chartSiteId(op.projected)] !== op.projected.nome ||
@@ -619,7 +670,7 @@ export async function syncSizeCharts(
           throw chartUnconfirmed();
         await receipt(remote, true);
       } else {
-        const remote = await deps.api.getSizeChart(op.projected.id!);
+        const remote = await api.getSizeChart(op.projected.id!);
         assertRemoteChart(op.projected, remote);
         if (op.pending.kind === 'row' && !op.projected.rows?.[op.pending.rowIndex!]?.id) {
           // Unknown row POST: a unique main-value match can recover its ID.
@@ -635,8 +686,16 @@ export async function syncSizeCharts(
 
     if (op.projected.id) {
       await checkpointOperation(ctx, op, {});
-      const remote = await deps.api.getSizeChart(op.projected.id);
+      const remote = await api.getSizeChart(op.projected.id);
       assertRemoteChart(op.projected, remote);
+      if (
+        request.reviewedBaseline &&
+        !op.updated &&
+        chartFingerprint(remote) !== request.reviewedBaseline
+      ) {
+        op = await checkpointOperation(ctx, op, { status: 'conflict' }, false, true);
+        throw chartConflict();
+      }
       op = await checkpointOperation(ctx, op, { baseline: remote as Record<string, unknown> });
     }
 
@@ -684,12 +743,12 @@ export async function syncSizeCharts(
     }
 
     if (!op.projected.id) {
-      await send('create', null, () => deps.api.createSizeChart(chartCreatePayload(op.projected)));
+      await send('create', null, () => api.createSizeChart(chartCreatePayload(op.projected)));
     } else {
       const remote = op.baseline as MlSizeChartApi;
       if (remote.names?.[chartSiteId(op.projected)] !== op.projected.nome) {
         await send('rename', null, () =>
-          deps.api.updateSizeChartName(op.projected.id!, {
+          api.updateSizeChartName(op.projected.id!, {
             [chartSiteId(op.projected)]: op.projected.nome ?? '',
           }),
         );
@@ -706,12 +765,8 @@ export async function syncSizeCharts(
         if (row.id && !remoteRow) throw chartConflict();
         await send('row', index, () =>
           row.id
-            ? deps.api.updateSizeChartRow(
-                op.projected.id!,
-                row.id,
-                chartRowPayload(op.projected, row),
-              )
-            : deps.api.addSizeChartRow(op.projected.id!, chartRowPayload(op.projected, row)),
+            ? api.updateSizeChartRow(op.projected.id!, row.id, chartRowPayload(op.projected, row))
+            : api.addSizeChartRow(op.projected.id!, chartRowPayload(op.projected, row)),
         );
       }
     }

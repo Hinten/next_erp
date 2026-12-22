@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CODIGO_ERRO_LI,
   ESTADO_FRETE,
@@ -16,7 +16,7 @@ import { showErrorNotification } from '@/lib/notifications/showErrorNotification
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
 
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
-import type { CheckoutData } from '@/lib/checkout/loadPedidoCheckout';
+import type { CheckoutData, FindPedidoResult } from '@/lib/checkout/loadPedidoCheckout';
 import type { PostSaveResult } from '@/lib/checkout/postSave';
 
 /**
@@ -31,6 +31,7 @@ import type { PostSaveResult } from '@/lib/checkout/postSave';
  * `?pedido=` deep link, the gates answer ok and the transaction resolves.
  */
 const h = vi.hoisted(() => ({
+  user: { uid: 'u1' } as { uid: string } | null,
   SHOPEE_SENTINEL: { __sentinela: 'shopee' },
   LI_SENTINEL: { __sentinela: 'loja-integrada' },
   AMAZON_SENTINEL: { __sentinela: 'amazon' },
@@ -51,7 +52,7 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({ __db: true }) }));
 vi.mock('@/lib/auth', () => ({
-  useAuth: () => ({ user: { uid: 'u1' } }),
+  useAuth: () => ({ user: h.user }),
   usePermission: () => ({ allowed: true }),
 }));
 vi.mock('@/lib/nfe/client', () => ({ useNFeClient: () => null }));
@@ -161,13 +162,137 @@ describe("CheckoutScreen — the post-save gets the SCREEN's Shopee client (#152
   });
 });
 
-function renderTela() {
+function renderTela(fixture = staticFixture(DADOS)) {
   return render(
     <MantineTestProvider>
-      <CheckoutScreen fixture={staticFixture(DADOS)} />
+      <CheckoutScreen fixture={fixture} />
     </MantineTestProvider>,
   );
 }
+
+describe('CheckoutScreen — print preferences', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    h.user = { uid: 'u1' };
+  });
+
+  function choose(label: string, option: string) {
+    fireEvent.click(screen.getByRole('combobox', { name: label }));
+    fireEvent.click(screen.getByRole('option', { name: option }));
+  }
+
+  function expectFormats(danfe: string, etiqueta: string) {
+    const value = (name: string) =>
+      (screen.getByRole('combobox', { name }) as HTMLInputElement).value;
+    expect(value('Formato do DANFE')).toBe(danfe);
+    expect(value('Formato da etiqueta')).toBe(etiqueta);
+  }
+
+  it('remembers choices before saving and uses them for reprints and post-save', async () => {
+    const first = renderTela();
+    await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Simplificado PDF', 'PDF');
+    choose('Formato do DANFE', 'Retrato PDF');
+    choose('Formato da etiqueta', 'ZPL2');
+    first.unmount();
+
+    renderTela();
+    const save = await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Retrato PDF', 'ZPL2');
+    const formats = expect.objectContaining({ formatoDanfe: 'retrato', formatoEtiqueta: 'zpl2' });
+    expect(h.outroCheckoutModal).toHaveBeenLastCalledWith(formats);
+    fireEvent.click(save);
+    await waitFor(() => expect(h.runCheckoutPostSave).toHaveBeenCalledWith(formats));
+    expectFormats('Retrato PDF', 'ZPL2');
+  });
+
+  it('restores only valid choices for the current operator as auth changes', async () => {
+    localStorage.setItem('delfrance:checkout:u1:formatoDanfe', 'obsolete');
+    localStorage.setItem('delfrance:checkout:u1:formatoEtiqueta', 'zpl2');
+    h.user = null;
+    const fixture = staticFixture(DADOS);
+    const view = renderTela(fixture);
+    await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Simplificado PDF', 'PDF');
+    function switchUser(uid: string) {
+      h.user = { uid };
+      view.rerender(
+        <MantineTestProvider>
+          <CheckoutScreen fixture={fixture} />
+        </MantineTestProvider>,
+      );
+    }
+    switchUser('u1');
+    expectFormats('Simplificado PDF', 'ZPL2');
+    switchUser('u2');
+    expectFormats('Simplificado PDF', 'PDF');
+    choose('Formato do DANFE', 'Paisagem PDF');
+    switchUser('u1');
+    expectFormats('Simplificado PDF', 'ZPL2');
+    switchUser('u2');
+    expectFormats('Paisagem PDF', 'PDF');
+  });
+
+  it('keeps the selectors usable when storage is blocked', async () => {
+    const blocked = () => {
+      throw new DOMException('Blocked', 'SecurityError');
+    };
+    vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked });
+    renderTela();
+    await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Simplificado PDF', 'PDF');
+    choose('Formato do DANFE', 'Simplificado ZPL2');
+    choose('Formato da etiqueta', 'ZPL2');
+    expectFormats('Simplificado ZPL2', 'ZPL2');
+  });
+});
+
+describe('CheckoutScreen — Limpar and Reiniciar', () => {
+  it('Limpar returns to the empty finder and ignores a pending lookup', async () => {
+    const fixture = staticFixture(DADOS);
+    let finishLookup!: (result: FindPedidoResult) => void;
+    const pending = new Promise<FindPedidoResult>((resolve) => {
+      finishLookup = resolve;
+    });
+    const load = vi.fn(fixture.load);
+    const find = vi.fn((text: string) => (text === 'pending' ? pending : fixture.find!(text)));
+    renderTela({ load, find });
+    const clear = await screen.findByRole('button', { name: 'Limpar' });
+    const finder = screen.getByPlaceholderText('Bipe ou digite o pedido') as HTMLInputElement;
+    fireEvent.change(finder, { target: { value: 'pending' } });
+    fireEvent.keyDown(finder, { key: 'Enter' });
+    expect(find).toHaveBeenLastCalledWith('pending');
+    fireEvent.click(clear);
+    await act(async () => {
+      finishLookup({ kind: 'one', candidate: { id: 'PED-2', numero: '5678' } });
+      await pending;
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(finder.value).toBe('');
+    expect(document.activeElement).toBe(finder);
+    expect(screen.queryByLabelText('Escanear produto')).toBeNull();
+    fireEvent.change(finder, { target: { value: 'PED-1' } });
+    fireEvent.keyDown(finder, { key: 'Enter' });
+    expect(await screen.findByLabelText('Escanear produto')).toBe(document.activeElement);
+    expect(h.salvar).not.toHaveBeenCalled();
+  });
+
+  it('Reiniciar reloads the selected order and focuses a blank scanner', async () => {
+    const fixture = staticFixture(DADOS);
+    const load = vi.fn(fixture.load);
+    renderTela({ ...fixture, load });
+    const scanner = await screen.findByLabelText('Escanear produto');
+    fireEvent.change(scanner, { target: { value: 'partial' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reiniciar' }));
+    const fresh = (await screen.findByLabelText('Escanear produto')) as HTMLInputElement;
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenLastCalledWith('PED-1');
+    expect(fresh.value).toBe('');
+    expect(document.activeElement).toBe(fresh);
+    expect(h.salvar).not.toHaveBeenCalled();
+  });
+});
 
 async function salvar() {
   const botao = (await screen.findByRole('button', { name: /Salvar/ })) as HTMLButtonElement;
@@ -266,6 +391,41 @@ describe('CheckoutScreen — the reprint pane and the pickup question (#1523)', 
     await waitFor(() => expect(resposta).toBeNull());
     // The post-save returned, so the screen reset for the next pedido.
     await waitFor(() => expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull());
+  });
+});
+
+describe('CheckoutScreen — ready for the next pedido after Salvar', () => {
+  it('empties the pedido finder when the screen resets after a save', async () => {
+    renderTela();
+    const finder = screen.getByPlaceholderText<HTMLInputElement>('Bipe ou digite o pedido');
+    // The deep link loads without writing into the field — type the number an
+    // operator would have scanned, so an un-cleared field is observable.
+    fireEvent.change(finder, { target: { value: '1234' } });
+    expect(finder.value).toBe('1234');
+
+    await salvar();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull());
+    expect(finder.value).toBe('');
+  });
+
+  it('keeps "Outros checkouts" (and its reprint clients) on screen with no pedido loaded', async () => {
+    renderTela();
+    await salvar();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull());
+
+    expect(screen.getByText('Outros checkouts')).toBeTruthy();
+    const depoisDoReset = h.outroCheckoutModal.mock.calls.length;
+    // The pane is still mounted after the reset: it re-renders with the
+    // pedido gone, and the reprint chain still carries the screen's client.
+    fireEvent.change(screen.getByPlaceholderText('Bipe ou digite o pedido'), {
+      target: { value: '9' },
+    });
+    await waitFor(() =>
+      expect(h.outroCheckoutModal.mock.calls.length).toBeGreaterThan(depoisDoReset),
+    );
+    for (const [props] of h.outroCheckoutModal.mock.calls.slice(depoisDoReset)) {
+      expect(props).toEqual(expect.objectContaining({ shopeeClient: h.SHOPEE_SENTINEL }));
+    }
   });
 });
 

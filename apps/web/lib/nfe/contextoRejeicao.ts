@@ -40,7 +40,7 @@
  */
 import { FirebaseError } from 'firebase/app';
 import { getDoc, type Firestore } from 'firebase/firestore';
-import { TIPO_CLIENTE, type TipoCliente } from '@delfrance/schemas';
+import { TIPO_CLIENTE, tipoClienteEfetivo, type TipoCliente } from '@delfrance/schemas';
 
 import { nfeCollection } from '@/lib/data/nfeCollection';
 import { pedidoCollection } from '@/lib/data/pedidoCollection';
@@ -76,10 +76,12 @@ export interface CamposClienteRejeicao {
   readonly nome?: unknown;
   readonly tipo?: unknown;
   readonly ie?: unknown;
+  readonly cpf_cnpj?: unknown;
 }
 
 /**
- * Map a (possibly RAW) cliente document to the three fields the guidance reads.
+ * Map a (possibly RAW) cliente document to the three fields the guidance reads
+ * (`tipo` as the effective kind, deduced from `cpf_cnpj` when the cadastro has none).
  * Shared with NFCell's `OrientacaoRejeicaoCliente`, which reads the same
  * document under the same `clienteQueryKey`: a non-string `ie` would otherwise
  * throw out of `normalizarIe` (it calls `.normalize()`) during a cell's render.
@@ -87,7 +89,13 @@ export interface CamposClienteRejeicao {
 export function cadastroClienteRejeicao(doc: CamposClienteRejeicao): CadastroClienteRejeicao {
   return {
     nome: stringOuNull(doc.nome),
-    tipo: ehTipoCliente(doc.tipo) ? doc.tipo : null,
+    // The EFFECTIVE kind the nota declared (`tipoClienteEfetivo`, shared with
+    // the generator's `buildDest`): a cadastro with a CNPJ and no `tipo` is a
+    // pessoa jurídica there, so the 805 guidance must read it as one too.
+    tipo: tipoClienteEfetivo({
+      tipo: ehTipoCliente(doc.tipo) ? doc.tipo : null,
+      cpf_cnpj: stringOuNull(doc.cpf_cnpj),
+    }),
     ie: stringOuNull(doc.ie),
   };
 }

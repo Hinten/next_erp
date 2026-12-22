@@ -53,6 +53,7 @@ const ENTRADAS: EntradasPedidoAmazon = {
   operacaoPedidoOuterRef: 'documents/operacao/op-teste',
   clientePedidoOuterRef: null,
   enderecoFreteOuterReference: null,
+  enderecoFiscalOuterRef: null,
   integracaoFreteOuterRef: 'documents/int_frete/amz-conta-teste',
   modalidadeFreteImportacao: null,
   vinculos: new Map(),
@@ -234,6 +235,58 @@ describe('create', () => {
       decisao(montar(null, { status: 'PENDING', linhas: [linhaAmazon('L1', { qtd: 1 })] }))
         .incidentes,
     ).toEqual([]);
+  });
+});
+
+describe('★ the fiscal endereço (enderecoFiscalOuterRef) — fill-once, never an overwrite', () => {
+  const FISCAL = 'documents/clientes/cli-1/enderecos/e-1';
+  const DO_OPERADOR = 'documents/clientes/cli-1/enderecos/do-operador';
+  const comFiscal = { entradas: { enderecoFiscalOuterRef: FISCAL } };
+
+  it('a create writes the input, and an explicit null when there is none', () => {
+    const r = montar(null, { linhas: DUAS }, comFiscal);
+    expect(r.tipo === 'criar' ? r.corpo.enderecoFiscalOuterRef : 'nao-criou').toBe(FISCAL);
+    const sem = montar(null, { linhas: DUAS });
+    expect(sem.tipo === 'criar' ? Object.hasOwn(sem.corpo, 'enderecoFiscalOuterRef') : false).toBe(
+      true,
+    );
+    expect(sem.tipo === 'criar' ? sem.corpo.enderecoFiscalOuterRef : 'nao-criou').toBeNull();
+  });
+
+  it('★ an update FILLS an empty stored ref — the only change at an equal clock (a pedido imported before the field existed)', () => {
+    const r = montar(PAGO(), { linhas: DUAS }, comFiscal);
+    expect(r.tipo).toBe('atualizar');
+    expect(patchDe(r)).toEqual({ enderecoFiscalOuterRef: FISCAL, ultimaModificacao: NOW_US });
+    expect(r.tipo === 'atualizar' ? r.grupos : []).toEqual(['preencher-uma-vez']);
+  });
+
+  it('★ a stored ref (an operator’s pick) is NEVER replaced; NEAR-MISS: an absent key and an empty string are empty, so they ARE filled', () => {
+    expect(
+      montar(PAGO({ enderecoFiscalOuterRef: DO_OPERADOR }), { linhas: DUAS }, comFiscal).tipo,
+    ).toBe('sem-mudanca');
+    expect(
+      patchDe(montar(PAGO({ enderecoFiscalOuterRef: '' }), { linhas: DUAS }, comFiscal))
+        .enderecoFiscalOuterRef,
+    ).toBe(FISCAL);
+    const semChave = PAGO();
+    delete semChave.enderecoFiscalOuterRef;
+    expect(patchDe(montar(semChave, { linhas: DUAS }, comFiscal)).enderecoFiscalOuterRef).toBe(
+      FISCAL,
+    );
+  });
+
+  it('NEAR-MISS: no input ⇒ nothing written, and a stored ref is never cleared', () => {
+    expect(montar(PAGO(), { linhas: DUAS }).tipo).toBe('sem-mudanca');
+    expect(montar(PAGO({ enderecoFiscalOuterRef: DO_OPERADOR }), { linhas: DUAS }).tipo).toBe(
+      'sem-mudanca',
+    );
+  });
+
+  it('★ an operator-edited pedido (hasUserInteraction ⇒ congeladas) still gets the empty ref filled; its lines stay', () => {
+    const r = montar(PAGO({ hasUserInteraction: true }), { linhas: DUAS }, comFiscal);
+    expect(decisao(r).itens).toBe('congeladas');
+    expect(patchDe(r).enderecoFiscalOuterRef).toBe(FISCAL);
+    expect(Object.hasOwn(patchDe(r), 'itens')).toBe(false);
   });
 });
 
@@ -714,6 +767,98 @@ describe('D17 — approved, still to ship (row 10)', () => {
     expect(decisao(montar(migrado, { linhas: incoming('OI-0000003') })).itens).toBe(
       'divergencia-itens-aprovado',
     );
+  });
+});
+
+/*
+ * The Shopee importer once appended a SECOND copy of every Flutter-era line on
+ * re-import (it merged on `ensureUniqueId`, which legacy lines lack), and the
+ * stock sync then deducted the copy too. This importer keys lines on
+ * `mktplaceId`, which the legacy Amazon importer DID store (the orderItemId,
+ * `importOrderAmazon.dart`), so the same re-import must adopt the stored line.
+ * These cases pin that on the two paths that WRITE lines on an existing pedido:
+ * the pre-approval mirror (rows 8–9) and the binding re-emit (rows 11–13).
+ */
+describe('a Flutter-era pedido re-imported: one line per orderItemId, adopted as stored', () => {
+  /** A line as the legacy importer stored it: no `ensureUniqueId`, `ordem` 1, a float quantity. */
+  const legado = (id: string, produtoUid: string | null, quantidade: number, preco: number) =>
+    itemDoPedidoSchema.parse({
+      produtoUid,
+      mktplaceId: id,
+      ensureUniqueId: null,
+      ordem: 1,
+      sku: `SKU-TESTE-${id}`,
+      nomeDeVenda: `Produto teste ${id}`,
+      precoDeVenda: preco,
+      quantidade,
+    });
+  /** The stored map: a bound line under its produto, an unbound one under NONE. */
+  const itensLegados = (idLigado = 'L1') => ({
+    itens: { 'prod-1': [legado(idLigado, 'prod-1', 2, 10)], NONE: [legado('L2', null, 1, 5)] },
+    itensIds: ['prod-1', 'NONE'],
+  });
+  type Linha = { chave: string; id: unknown; uid: unknown; ordem: unknown; q: unknown };
+  const linhasCompletas = (itens: unknown): Linha[] =>
+    Object.entries((itens ?? {}) as Record<string, Doc[]>)
+      .flatMap(([chave, lista]) =>
+        lista.map((l) => ({
+          chave,
+          id: l.mktplaceId,
+          uid: l.ensureUniqueId,
+          ordem: l.ordem,
+          q: l.quantidade,
+        })),
+      )
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+
+  it('the mirror (row 8): an unchanged order writes no line; a changed one updates each stored line IN PLACE (no copy, no ensureUniqueId backfill, ordem kept)', () => {
+    const armazenado = PENDENTE(itensLegados());
+
+    const igual = montar(armazenado, { status: 'PENDING', linhas: DUAS });
+    expect(igual.tipo === 'atualizar' && Object.hasOwn(igual.patch, 'itens')).toBe(false);
+
+    const mudou = montar(armazenado, {
+      status: 'PENDING',
+      linhas: [
+        linhaAmazon('L1', { qtd: 3, preco: '10.00' }),
+        linhaAmazon('L2', { qtd: 1, preco: '5.00' }),
+      ],
+      atualizadoEm: depois(60),
+    });
+    expect(decisao(mudou)).toMatchObject({ itens: 'espelhadas', linhaD17: 8 });
+    expect(linhasCompletas(patchDe(mudou).itens)).toEqual([
+      { chave: 'prod-1', id: 'L1', uid: null, ordem: 1, q: 3 },
+      { chave: 'NONE', id: 'L2', uid: null, ordem: 1, q: 1 },
+    ]);
+  });
+
+  it('NEAR-MISS: a stored line at the same position with ANOTHER orderItemId is not adopted — it is removed and the incoming one added as a new line', () => {
+    const armazenado = PENDENTE(itensLegados('L9'));
+    const r = montar(armazenado, { status: 'PENDING', linhas: DUAS, atualizadoEm: depois(60) });
+    expect(decisao(r).itens).toBe('espelhadas');
+    expect(linhasCompletas(patchDe(r).itens)).toEqual([
+      { chave: 'NONE', id: 'L1', uid: 'L1', ordem: 2, q: 2 },
+      { chave: 'NONE', id: 'L2', uid: null, ordem: 1, q: 1 },
+    ]);
+  });
+
+  it('rows 11–13: a shipped re-import writes no line, and a new link re-binds the NONE line in place (still one line per orderItemId)', () => {
+    const armazenado = PAGO(itensLegados());
+
+    const semVinculo = montar(armazenado, { status: 'SHIPPED', linhas: DUAS });
+    expect(decisao(semVinculo).itens).toBe('mantidas');
+    expect(semVinculo.tipo === 'atualizar' && Object.hasOwn(semVinculo.patch, 'itens')).toBe(false);
+
+    const religado = montar(
+      armazenado,
+      { status: 'SHIPPED', linhas: DUAS, atualizadoEm: depois(60) },
+      { entradas: { vinculos: new Map([['L2', 'prod-2']]) } },
+    );
+    expect(decisao(religado).itens).toBe('mantidas');
+    expect(linhasCompletas(patchDe(religado).itens)).toEqual([
+      { chave: 'prod-1', id: 'L1', uid: null, ordem: 1, q: 2 },
+      { chave: 'prod-2', id: 'L2', uid: null, ordem: 1, q: 1 },
+    ]);
   });
 });
 
@@ -2177,6 +2322,43 @@ describe('★ PR 6 — the pagamento terms of D17', () => {
       { pagamento: { ...NOSSO(), valor: 33 } },
     );
     expect(decisao(nosso).bloqueio).toMatchObject({ causa: 'pagamento' });
+  });
+
+  it('★ an excess Amazon kept, stored as valor = Σ before 2026-12-17: NOT a change — no block, and the pagamento is corrected to the total with its juros (NEAR-MISS: one centavo off our old Σ still blocks)', () => {
+    // The production shape on DUAS: the buyer paid 25.80, the seller receives 25.00.
+    const acima: OpcoesPedidoTeste = {
+      status: 'UNSHIPPED',
+      linhas: DUAS,
+      atualizadoEm: depois(60),
+      pagamento: [execucaoAmazon('Standard', '25.80')],
+      extra: { proceeds: { grandTotal: brl('25.00') } },
+    };
+    const antigo = montar(PAGO(), acima, { pagamento: { ...NOSSO(), valor: 25.8 } });
+    expect(decisao(antigo)).toMatchObject({ itens: 'mantidas', bloqueio: null });
+    expect(decisao(antigo).incidentes).not.toContain('pagamento-divergente');
+    expect(pagamentoDe(antigo)).toMatchObject({
+      tipo: 'atualizar',
+      patch: { valor: 25, juros: 0.8 },
+    });
+    // NEAR-MISS: a stored valor one centavo from our old Σ is not ours: the
+    // blocking divergence, and no pagamento write.
+    const outro = montar(PAGO(), acima, { pagamento: { ...NOSSO(), valor: 25.79 } });
+    expect(decisao(outro).bloqueio).toEqual({ causa: 'pagamento', linhas: [] });
+    expect(pagamentoDe(outro)).toEqual({ tipo: 'nada' });
+    // NEAR-MISS: the same stored Σ when the proceeds do NOT prove the excess is
+    // Amazon's (one centavo off the total) — derived = Σ again, no block, no correction.
+    const semProva = montar(
+      PAGO(),
+      { ...acima, extra: { proceeds: { grandTotal: brl('25.01') } } },
+      { pagamento: { ...NOSSO(), valor: 25.8 } },
+    );
+    expect(decisao(semProva).bloqueio).toBeNull();
+    expect(pagamentoDe(semProva)).toEqual({ tipo: 'nada' });
+    expect(decisao(semProva).incidentes).toContain('pagamento-divergente');
+    // Already corrected (valor 25, juros 0.8): nothing more to write.
+    const corrigido = montar(PAGO(), acima, { pagamento: { ...NOSSO(), juros: 0.8 } });
+    expect(decisao(corrigido).bloqueio).toBeNull();
+    expect(pagamentoDe(corrigido)).toEqual({ tipo: 'nada' });
   });
 
   it('split legs, an unknown forma and a refused acquirer reach the pedido’s incidentes and events', () => {

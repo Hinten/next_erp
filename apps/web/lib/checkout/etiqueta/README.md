@@ -278,7 +278,7 @@ exactly `{ pedidoId }`, through `deps.amazonClient`. The route decides
 everything from the stored pedido and the LIVE Amazon order: for a scheduled
 pickup it answers that schedule's label; for an order not scheduled yet whose
 NF-e Amazon has accepted, the same call schedules the pickup first (that needs
-`frete.write`; `frete.read` prints a scheduled one).
+`pedido.write` or `frete.write`; `frete.read` prints a scheduled one).
 
 - **ZPL only.** The route answers the label's ZPL as `text/plain`, an
   attachment named `amazon-<orderId>.zpl`, and the client refuses any other

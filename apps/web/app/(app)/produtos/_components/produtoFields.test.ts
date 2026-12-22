@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { produtoSchema } from '@delfrance/schemas';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { REVERTIBLE_PRODUTO_FIELDS } from '@/lib/produtos/revert';
 import {
   PRODUTO_EXCLUDED_FIELDS,
@@ -52,6 +53,7 @@ describe('produto section (tab) order', () => {
       'Amazon',
       'Shopee',
       'Mercado Livre',
+      ...(ERP_MCP_ENABLED ? ['Contexto MCP'] : []),
       'Histórico',
     ]);
   });

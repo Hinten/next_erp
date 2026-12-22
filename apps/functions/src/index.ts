@@ -1,11 +1,19 @@
 // Import side-effect first: registers global function options (region) before
 // any trigger is defined. Throws if FUNCTIONS_REGION is unset (see options.ts).
 import './options';
+export { erpMcp, erpMcpConsole } from './mcp/http';
 export {
   onAccessOperationCreated,
   processarOperacaoAcesso,
   recoverAccessOperations,
 } from './access/processAccessOperation';
+export { lerAcesso, comandarAcesso, criarUsuarioAcesso } from './access/accessApi';
+// The product registration assistant (#2264), ported from `apps/integrations`.
+export {
+  sugerirProdutoAssistente,
+  pesquisarProdutoAssistente,
+  modelosProdutoAssistente,
+} from './produtos/assistente/assistente';
 
 /**
  * Cloud Functions entrypoint (gen2). Firebase deploys each exported trigger.
@@ -19,7 +27,6 @@ export { onMensagemDeleted } from './arquivos/onMensagemDeleted';
 export { reconcileArquivoOrphans } from './arquivos/arquivoOrphanSweep';
 export { onProdutoDeleted } from './produtos/onProdutoDeleted';
 export { onProdutoChanged } from './produtos/onProdutoChanged';
-export { recalcularDimensoesKit } from './produtos/kitRollup';
 export { onProdutoExtraDataChanged } from './produtos/onProdutoExtraDataChanged';
 export { onProdutoImpostoChanged } from './produtos/onProdutoImpostoChanged';
 export { onEstoqueDeleted } from './estoques/onEstoqueDeleted';
@@ -55,3 +62,5 @@ export { liberarBloqueioIncidente } from './pedidos/liberarBloqueioIncidente';
 export { finalizarBalanco, processarBalanco } from './estoques/aplicarBalanco';
 export { sweepAvisosResolvidos } from './avisos/sweepAvisosResolvidos';
 export { consultarVendasInicio } from './inicio/consultarVendasInicio';
+export { listarVendedoresPedido } from './pedidos/listarVendedoresPedido';
+export { consultarVendasPeriodo } from './relatorios/consultarVendasPeriodo';

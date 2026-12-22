@@ -1,5 +1,6 @@
 // Repo-state guard: Melhor Envio's monetary fields are read through
-// `parseMePrice` and nothing else.
+// `parseMePrice` — or `meOptionPrice`, its one wrapper for a quote option's
+// `custom_price ?? price` — and nothing else.
 //
 // ## Why this one needs a guard of its own
 //
@@ -65,8 +66,8 @@ const MUST_REACH = [
 ];
 
 const FIX = [
-  'Fix: read it through `parseMePrice` (exported from',
-  '`@delfrance/integrations-freight-br/http-client`), which is built on',
+  'Fix: read it through `parseMePrice` — or `meOptionPrice` for a quote option —',
+  '(both exported from `@delfrance/integrations-freight-br/http-client`), built on',
   '`parseWireDecimal` and returns null — never 0 — for anything it cannot read.',
   '',
   "A bare `Number(s)` reads '' as 0, '0x1F' as 31 and '1e3' as 1000. On a freight",
@@ -83,10 +84,16 @@ function textOf(hit) {
 
 describe('Melhor Envio money is read in exactly one place', () => {
   it('the scan actually reaches the files that matter', () => {
-    // `parseMePrice` itself is the probe: it exists in the definition file and
-    // in the screen that consumes it, so finding it proves both pathspecs match.
+    // The reader itself is the probe: it exists in the definition file and in
+    // the screen that consumes it (through `meOptionPrice`, its quote-option
+    // wrapper), so finding it proves both pathspecs match.
     const reached = new Set(
-      gitGrep({ patterns: ['parseMePrice'], pathspecs: PATHSPECS, mode: 'extended', list: true }),
+      gitGrep({
+        patterns: ['parseMePrice|meOptionPrice'],
+        pathspecs: PATHSPECS,
+        mode: 'extended',
+        list: true,
+      }),
     );
     const missing = MUST_REACH.filter((f) => !reached.has(f));
     expect(

@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import type { MantineColor } from '@mantine/core';
 import type { z, ZodTypeAny } from 'zod';
-import type { PipelineFilterOp } from '@delfrance/data';
+import type { PipelineFieldFilter, PipelineFilterOp } from '@delfrance/data';
 import type { SnapshotRow } from '@delfrance/data/hooks';
+import type { QueryPredicate } from '@delfrance/schemas';
 
 /**
  * Discrete renderer "kind" a field maps to. Drives both cell renderers in
@@ -63,7 +64,7 @@ export interface FieldDescriptor {
 export type FilterableField = Pick<
   FieldDescriptor,
   'key' | 'kind' | 'label' | 'enumValues' | 'dateUnit'
-> & { preset?: boolean };
+> & { preset?: boolean; smart?: TextColumnFilterOptions['smart'] };
 
 /**
  * A single column filter — the value emitted by a ColumnFilter / virtual
@@ -103,6 +104,11 @@ export type FilterableField = Pick<
 export type ColumnFilterOp = PipelineFilterOp | 'between' | 'isNull';
 
 export interface ColumnFilterValue {
+  /** Preserve the selected mode separately from the resolved query operator. */
+  smart?: boolean;
+  /** Replaces the scalar constraint. The op still controls range ordering. */
+  predicate?: QueryPredicate;
+  smartLabel?: string;
   op: ColumnFilterOp;
   value: string | number | boolean | null | ReadonlyArray<string>;
   /**
@@ -213,6 +219,14 @@ export interface FieldConfig<TValue = unknown> {
   editable?: boolean;
   renderCell?: (value: TValue, row: unknown) => ReactNode;
   renderInput?: (props: FieldRenderProps) => ReactNode;
+  /** Text modes for a column using the standard query and row predicates. */
+  textFilter?: TextColumnFilterOptions;
+  /** TableView filter backed by search fields derived from this column. */
+  tableFilter?: {
+    toFilters: (filter: ColumnFilterValue) => readonly PipelineFieldFilter[];
+    matches: (value: unknown, filter: ColumnFilterValue) => boolean;
+    text?: TextColumnFilterOptions;
+  };
   /**
    * Transform this field's value immediately before it is written on save
    * (create or update). The app convention is staged deletion: an editor field
@@ -290,6 +304,35 @@ export interface FieldConfig<TValue = unknown> {
    * what this save changed) now compares against the version just accepted.
    */
   rebaseOnConflict?: ConflictRebase;
+}
+
+export interface TextColumnFilterOptions {
+  /**
+   * The "Inteligente" mode: classifies what the operator typed into the filter
+   * to issue. A `between` answer is a string RANGE (`value` ≤ field ≤
+   * `valueTo`, e.g. a prefix bounded by `'\uf8ff'`), and TableView forces a
+   * `between` field to lead the sort, so the range is an index seek rather than
+   * the regex scan a `contains` is.
+   *
+   * ⚠️ The URL keeps a smart filter as `smart:<value>` and calls this again on
+   * reload, so it must be idempotent on its own `value`.
+   */
+  smart?: (
+    input: string,
+  ) => Pick<ColumnFilterValue, 'predicate' | 'smartLabel'> &
+    ({ op: 'eq' | 'contains'; value: string } | { op: 'between'; value: string; valueTo: string });
+  /**
+   * Label of the "Contém" mode in the mode picker. A column whose substring
+   * search is a full scan says so here, since choosing it is the only way left
+   * to issue one once `smart` stops answering `contains`.
+   */
+  containsLabel?: string;
+  exactLabel?: string;
+  /** Broaden a standalone smart filter only after the filtered query returns no rows. */
+  smartFallbacks?: (input: string) => ColumnFilterValue[];
+  allowSuffix?: boolean;
+  description: string;
+  isValid: (value: string) => boolean;
 }
 
 /** What a field's {@link ConflictRebase} merges. */

@@ -1,0 +1,44 @@
+# App Hosting ENVIRONMENT override for apps/shopee — the Shopee static egress
+# (#1531). Runbook: apps/shopee/EGRESS.md.
+#
+# App Hosting merges this file over apphosting.yaml ONLY on a backend whose
+# Environment name (console → App Hosting → shopee → Settings → Environment) is
+# exactly `production`. Staging leaves that name empty and never reads it:
+# staging talks to the sandbox test app, which declares no IP, so its calls may
+# leave from Cloud Run's rotating pool.
+#
+# ⚠️ Set the Environment name to `production` only AFTER the VPC network, the
+# subnet and the proxy VM below exist in that project (EGRESS.md steps 1–4).
+# A vpcAccess naming a network that does not exist fails the rollout.
+#
+# Why this shape, and not ALL_TRAFFIC + Cloud NAT:
+# - PRIVATE_RANGES_ONLY sends ONLY RFC 1918 destinations into the VPC, so
+#   Firestore, Secret Manager, Cloud Tasks and every other public call keep
+#   their direct path and their latency. The one thing that goes through the
+#   VPC is the proxy's internal address below.
+# - The app chooses the proxy per call: `shopeeConfig().fetch` routes the
+#   Shopee clients (and only them) through SHOPEE_EGRESS_PROXY_URL. The proxy
+#   VM's reserved external IPv4 is the address Shopee sees, and the one to
+#   declare in the Shopee console ("PII Necessity Declaration").
+# - No Cloud NAT gateway, no Serverless VPC Access connector: Cloud Run warns
+#   of 30 s+ cold starts with Direct VPC egress through Cloud NAT, and Shopee
+#   waits ~3 s for a push ack.
+#
+# The functions codebase gets the SAME three values at build time
+# (SHOPEE_EGRESS_PROXY_URL, SHOPEE_VPC_NETWORK, SHOPEE_VPC_SUBNET — see
+# functions/DEPLOY.md). Change a name or the address here and there together.
+runConfig:
+  vpcAccess:
+    egress: PRIVATE_RANGES_ONLY
+    networkInterfaces:
+      - network: shopee-egress
+        subnetwork: shopee-egress-run
+
+env:
+  # The proxy VM's INTERNAL origin (EGRESS.md step 4 reserves 10.8.4.2). Not a
+  # secret: an RFC 1918 address reachable only from the subnet above. Scheme,
+  # host and port only — lib/shopee/env.ts refuses a path or a query.
+  - variable: SHOPEE_EGRESS_PROXY_URL
+    value: http://10.8.4.2:3128
+    availability:
+      - RUNTIME

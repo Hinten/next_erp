@@ -48,6 +48,11 @@ export interface PedidoRastreioLi {
   readonly externalId: unknown;
   /** `freteInicial.estado` as stored: what freshness reads. */
   readonly estadoFrete: unknown;
+  /**
+   * `timestamp` as stored: the order's creation (the importer writes the Loja
+   * Integrada `data_criacao`, in µs). Raw: the age check reads it tolerantly.
+   */
+  readonly timestamp: unknown;
 }
 
 /**
@@ -75,6 +80,7 @@ export function pedidoRastreioLi(pedidoId: string, raw: unknown): PedidoRastreio
     codRastreio: frete?.codRastreio,
     externalId: frete?.externalId,
     estadoFrete: frete?.estado,
+    timestamp: pedido.timestamp,
   };
 }
 

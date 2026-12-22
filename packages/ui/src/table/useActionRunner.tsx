@@ -39,10 +39,12 @@ function refusalMessage<T>(
  * render `confirmModal` somewhere in its tree.
  */
 export function useActionRunner<T>({
+  actions,
   selectedRows,
   visibleRows = [],
   onActionComplete,
 }: {
+  actions: ActionConfig<T>[];
   /** Rows currently checked in the table. */
   selectedRows: SnapshotRow<T>[];
   /**
@@ -56,7 +58,9 @@ export function useActionRunner<T>({
   trigger: (action: ActionConfig<T>) => Promise<void>;
   confirmModal: ReactNode;
 } {
-  const [pending, setPending] = useState<ActionConfig<T> | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const pending = actions.find((action) => action.id === pendingId);
+  if (pendingId !== null && !pending) setPendingId(null);
 
   /**
    * Runs the action and makes a rejection VISIBLE. Both call sites are
@@ -103,7 +107,7 @@ export function useActionRunner<T>({
 
   async function trigger(action: ActionConfig<T>) {
     if (action.confirm) {
-      setPending(action);
+      setPendingId(action.id);
       return;
     }
     await execute(action);
@@ -144,7 +148,7 @@ export function useActionRunner<T>({
   const confirmModal = (
     <Modal
       opened={!!pending}
-      onClose={() => setPending(null)}
+      onClose={() => setPendingId(null)}
       title={pending?.confirm?.title ?? 'Confirmar'}
       centered
     >
@@ -165,7 +169,7 @@ export function useActionRunner<T>({
           </Alert>
         )}
         <Group justify="flex-end">
-          <Button variant="default" onClick={() => setPending(null)}>
+          <Button variant="default" onClick={() => setPendingId(null)}>
             Cancelar
           </Button>
           <Button
@@ -173,9 +177,8 @@ export function useActionRunner<T>({
             disabled={!!pendingDisabledReason}
             title={pendingDisabledReason ?? undefined}
             onClick={async () => {
-              const action = pending!;
-              setPending(null);
-              await execute(action);
+              setPendingId(null);
+              if (pending) await execute(pending);
             }}
           >
             Confirmar

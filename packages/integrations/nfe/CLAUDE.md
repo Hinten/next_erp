@@ -117,8 +117,9 @@ runs the codegen + asserts no diff to catch out-of-sync states.
 
 - A1 PFX certificate, loaded once at boot (see `src/cert/index.ts`).
 - SEFAZ TLS chain vendored under `ca/sefaz-<uf>-<ambiente>.pem`,
-  refreshed by `pnpm fetch:sefaz-ca`. Different concern from MOC
-  versions — TLS chains don't need MOC pinning.
+  refreshed by `pnpm fetch:sefaz-ca`. Produção is committed and verified by
+  hand, homologação is gitignored (`ca/README.md`). Different concern from
+  MOC versions — TLS chains don't need MOC pinning.
 
 ### Cert leak prevention (audit surface)
 

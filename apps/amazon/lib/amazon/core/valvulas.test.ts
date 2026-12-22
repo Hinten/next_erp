@@ -10,6 +10,7 @@ import {
   CANARIO_ENV_AMAZON,
   CANARIO_TODOS,
   CHAMADAS_ENV_AMAZON,
+  CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON,
   FLUXOS_COM_LOTE,
   FLUXO_AMAZON,
   type FluxoAmazon,
@@ -25,6 +26,7 @@ import {
   decidirLote,
   lerCanario,
   lerChaveDeChamadasAmazon,
+  lerEditorDeAnunciosAmazon,
   lerModo,
   lerValvula,
   registrarChamadaBloqueadaAmazon,
@@ -55,6 +57,34 @@ describe('lerChaveDeChamadasAmazon', () => {
     ['1', '1'],
   ])('%s → off', (_c, valor) => {
     expect(lerChaveDeChamadasAmazon({ AMAZON_CHAMADAS: valor })).toBe(false);
+  });
+});
+
+describe('lerEditorDeAnunciosAmazon — the listing editor switch (step 10)', () => {
+  it('pins the variable name, and it is not the read switch', () => {
+    expect(CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON).toBe('AMAZON_EDITOR_ANUNCIOS');
+    expect(CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON).not.toBe(CHAMADAS_ENV_AMAZON);
+  });
+
+  it('passes ONLY the exact `on`, and reads ONLY its own name', () => {
+    expect(lerEditorDeAnunciosAmazon({ AMAZON_EDITOR_ANUNCIOS: 'on' })).toBe(true);
+    // NEAR-MISS: the read switch on does not open the editor, nor the reverse.
+    expect(lerEditorDeAnunciosAmazon({ AMAZON_CHAMADAS: 'on' })).toBe(false);
+    expect(lerChaveDeChamadasAmazon({ AMAZON_EDITOR_ANUNCIOS: 'on' })).toBe(false);
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['blank', ''],
+    ['off', 'off'],
+    // Near-misses: each LOOKS right, and must still keep the editor off.
+    ['ON', 'ON'],
+    ['trailing space', 'on '],
+    ['leading space', ' on'],
+    ['true', 'true'],
+    ['dry-run', 'dry-run'],
+  ])('%s → off', (_c, valor) => {
+    expect(lerEditorDeAnunciosAmazon({ AMAZON_EDITOR_ANUNCIOS: valor })).toBe(false);
   });
 });
 
@@ -878,16 +908,17 @@ describe('the names: one valve and one list per flow, documented where the opera
     ...Object.values(VALVULA_ENV_AMAZON),
     ...Object.values(CANARIO_ENV_AMAZON),
     CHAMADAS_ENV_AMAZON,
+    CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON,
   ];
   const linhasDe = (relativo: string) =>
     readFileSync(fileURLToPath(new URL(relativo, import.meta.url)), 'utf8').split(/\r?\n/);
   const ENV_EXAMPLE = linhasDe('../../../../../.env.example');
   const APPHOSTING = linhasDe('../../../apphosting.yaml');
 
-  it('four valves, four canary lists, one switch — distinct, prefixed, none secret-shaped', () => {
+  it('four valves, four canary lists, two switches — distinct, prefixed, none secret-shaped', () => {
     expect(Object.keys(VALVULA_ENV_AMAZON)).toEqual(FLUXOS);
     expect(Object.keys(CANARIO_ENV_AMAZON)).toEqual(FLUXOS);
-    expect(new Set(NOMES).size).toBe(9);
+    expect(new Set(NOMES).size).toBe(10);
     for (const nome of NOMES) {
       expect(nome).toMatch(/^AMAZON_[A-Z_]+$/);
       // `env-example-split.test.js`'s credential suffixes: these are config.
@@ -936,9 +967,9 @@ describe('the names: one valve and one list per flow, documented where the opera
     expect(CANARIO_TODOS).toBe('*');
   });
 
-  it('★ the offline vitest config pins the switch, every valve, every canary list and the preview flag to "" (≡ unset for every reader), so a developer’s shell never reaches a test; a test’s own stub wins', () => {
+  it('★ the offline vitest config pins both switches, every valve, every canary list and the preview flag to "" (≡ unset for every reader), so a developer’s shell never reaches a test; a test’s own stub wins', () => {
     const PINADOS = [...NOMES, PRECO_SO_VALIDACAO_ENV];
-    expect(new Set(PINADOS).size).toBe(10);
+    expect(new Set(PINADOS).size).toBe(11);
     // Without the pin CI's shell has none of them (undefined), and a later flow
     // added to the two maps reds here until it is pinned too.
     for (const nome of PINADOS) expect(process.env[nome], nome).toBe('');
@@ -957,6 +988,9 @@ describe('the names: one valve and one list per flow, documented where the opera
       lerPrecoSoValidacaoAmazon({}),
     );
     expect(classificarValorDeChamadas('')).toBe(classificarValorDeChamadas(undefined));
+    expect(lerEditorDeAnunciosAmazon({ [CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON]: '' })).toBe(
+      lerEditorDeAnunciosAmazon({}),
+    );
 
     const lista = lerCanario('off', TIPO_DE_ALVO.estoque);
     expect(lista.tipo).toBe('lista');

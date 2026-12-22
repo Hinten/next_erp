@@ -16,6 +16,7 @@ import { dataCivilNoFuso } from '@delfrance/core/datetime';
 import {
   type CredenciaisLojaIntegrada,
   FUSO_FISCAL,
+  SITUACAO_VALIDADE_TOKEN_LI,
   type StatusContaLojaIntegrada,
   diasParaExpirarLi,
   situacaoValidadeTokenLi,
@@ -44,6 +45,35 @@ export type CamposDoStatus = Pick<
   'tokenExpiraEmMs' | 'tokenAtualizadoEmMs' | 'reconexaoPendente'
 >;
 
+/** The three expiry fields of the projection. */
+type ValidadeDoStatus = Pick<
+  StatusContaLojaIntegrada,
+  'expiraEm' | 'diasParaExpirar' | 'situacaoValidade'
+>;
+
+/**
+ * A stored `null` is the operator's "o token não expira": no date, no count,
+ * and the explicit `nao-expira` verdict — never `null`, which is "no token",
+ * and never a date nobody typed.
+ */
+function validadeDoStatus(tokenExpiraEmMs: number | null, agoraMs: number): ValidadeDoStatus {
+  if (tokenExpiraEmMs === null) {
+    return {
+      expiraEm: null,
+      diasParaExpirar: null,
+      situacaoValidade: SITUACAO_VALIDADE_TOKEN_LI.naoExpira,
+    };
+  }
+  const dias = diasParaExpirarLi(tokenExpiraEmMs, agoraMs);
+  return {
+    // The stored instant is 23:59:59 São Paulo on the operator's date, so this
+    // reads back as exactly the date they typed.
+    expiraEm: dataCivilNoFuso(tokenExpiraEmMs, FUSO_FISCAL),
+    diasParaExpirar: dias,
+    situacaoValidade: situacaoValidadeTokenLi(dias),
+  };
+}
+
 /**
  * Project a stored (or just-written) credential.
  *
@@ -57,15 +87,10 @@ export function statusDaCredencial(
   versaoUs: number,
   agoraMs: number,
 ): StatusContaLojaIntegrada {
-  const dias = diasParaExpirarLi(c.tokenExpiraEmMs, agoraMs);
   const parada = c.reconexaoPendente;
   return {
     configurado: true,
-    // The stored instant is 23:59:59 São Paulo on the operator's date, so this
-    // reads back as exactly the date they typed.
-    expiraEm: dataCivilNoFuso(c.tokenExpiraEmMs, FUSO_FISCAL),
-    diasParaExpirar: dias,
-    situacaoValidade: situacaoValidadeTokenLi(dias),
+    ...validadeDoStatus(c.tokenExpiraEmMs, agoraMs),
     atualizadoEmMs: c.tokenAtualizadoEmMs,
     versaoCredencialUs: versaoUs,
     // Two fields, named: the park's ref is a guard input, not a display value.

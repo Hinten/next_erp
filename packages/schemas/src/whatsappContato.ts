@@ -26,6 +26,15 @@ export const whatsappIdentidadeSchema = z.object({
   telefoneClienteNoVinculo: z.string().nullable().default(null),
   sucessoraId: z.string().nullable().default(null),
   ultimaTransicaoEm: z.number().nullable().default(null),
+  /**
+   * Message clock (ms) of the message that AUTOMATICALLY handed this phone to
+   * `clienteId` from another owner: a number retired by a provider number change,
+   * or taken over by a cadastro edit. A message timestamped strictly before it
+   * was sent while the number was someone else's (or arrived late from either),
+   * so it goes to an operator instead of this cliente's chat. `null` = no
+   * automatic change of owner recorded; an operator's decision clears it.
+   */
+  vinculadaDesde: z.number().nullable().default(null),
 });
 export const whatsappConversaSchema = z.object({
   integracaoId: z.string(),
@@ -135,6 +144,28 @@ export const whatsappVinculoResultadoSchema = z.object({
   conversaId: z.string(),
   replayPending: z.boolean(),
 });
+
+export function prazoWhatsapp(ultimaMensagemEm: number | null | undefined): number | null {
+  return ultimaMensagemEm == null ? null : ultimaMensagemEm + 86_400_000;
+}
+
+/** Only inbound customer activity opens the WhatsApp service window. */
+export function janelaWhatsappAberta(
+  ultimaMensagemEm: number | null | undefined,
+  agora: number,
+): boolean {
+  const prazo = prazoWhatsapp(ultimaMensagemEm);
+  return prazo != null && prazo > agora;
+}
+
+export const whatsappModeloSchema = z.object({
+  id: z.string().min(1),
+  nome: z.string().min(1),
+  idioma: z.string().min(1),
+  conteudo: z.string().min(1),
+  versao: z.string().min(1),
+});
+export type WhatsappModelo = z.infer<typeof whatsappModeloSchema>;
 
 /** Equality used both before browser writes and inside the outbound claim. */
 export function mesmoDestinoWhatsapp(

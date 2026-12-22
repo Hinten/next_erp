@@ -243,7 +243,21 @@ export const resolucaoSchema = z
     valor: z.number().min(0).default(0).describe('Despesa da resolução'),
     tipo: tipoResolucaoSchema.describe('Tipo de resolução'),
     comentarios: z.string().nullable().default(null).describe('Comentários sobre a resolução'),
-    frete: freteDoPedidoSchema.nullable().default(null).describe('Frete da resolução'),
+    frete: freteDoPedidoSchema
+      .extend({
+        operacaoIncidente: z.enum(['devolucao', 'codigo', 'reenvio']).nullable().optional(),
+        itensIncidente: z
+          .array(z.object({ linha: z.number().int(), quantidade: z.number(), nome: z.string() }))
+          .nullable()
+          .optional(),
+        codigoDevolucao: z.string().nullable().optional(),
+        geradoEm: z.string().nullable().optional(),
+        validadeCodigo: z.string().nullable().optional(),
+        compraPendente: z.boolean().nullable().optional(),
+      })
+      .nullable()
+      .default(null)
+      .describe('Frete da resolução'),
   })
   .passthrough();
 export type Resolucao = z.infer<typeof resolucaoSchema>;

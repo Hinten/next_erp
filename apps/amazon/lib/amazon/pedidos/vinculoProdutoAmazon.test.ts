@@ -7,7 +7,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CAMPOS_INDICE_VINCULO_AMAZON } from '@delfrance/schemas';
+import {
+  CAMPOS_INDICE_VINCULO_AMAZON,
+  PAPEL_FICHA_AMAZON,
+  docRascunhoAmazon,
+  fichaSkuAmazonSchema,
+} from '@delfrance/schemas';
 
 import { FakeDb, asDb } from '../testing/fakeDb';
 import {
@@ -57,6 +62,28 @@ describe('the link lookup — one owner binds; ambiguity fails closed', () => {
     produto('p2');
     vinculo('p1', 'l1', 'SKU-1');
     vinculo('p2', 'l2', 'SKU-1');
+    expect(await resolver('SKU-1')).toEqual({ produtoId: null, via: FALHA_VINCULO_AMAZON.ambiguo });
+  });
+
+  it('★ a draft (master plan step 11: sku null, a ficha) under ANOTHER produto is no owner ⇒ bound to the link’s; NEAR-MISS: a doc there carrying the SKU is a second owner ⇒ ambiguous', async () => {
+    const rascunho = docRascunhoAmazon({
+      contaId: CONTA,
+      nome: 'Produto teste',
+      ficha: fichaSkuAmazonSchema.parse({
+        papel: PAPEL_FICHA_AMAZON.sku,
+        versao: 1,
+        productType: 'TIPO_TESTE',
+        skuProposto: 'SKU-1',
+      }),
+    });
+    expect(rascunho.dados.contaAmazonOuterRef).toBe(CANONICA);
+    produto('pa');
+    produto('pb');
+    vinculo('pa', 'l1', 'SKU-1');
+    db.seed(`produtos/pb/prodAmazon/${rascunho.id}`, rascunho.dados);
+    expect(await resolver('SKU-1')).toEqual({ produtoId: 'pa', via: 'vinculo-amazon' });
+
+    db.seed(`produtos/pb/prodAmazon/${rascunho.id}`, { ...rascunho.dados, sku: 'SKU-1' });
     expect(await resolver('SKU-1')).toEqual({ produtoId: null, via: FALHA_VINCULO_AMAZON.ambiguo });
   });
 
@@ -142,6 +169,18 @@ describe('the link lookup — one owner binds; ambiguity fails closed', () => {
   it('no sellerSku ⇒ unbound, with no read at all', async () => {
     expect(await resolver(null)).toEqual({ produtoId: null, via: 'unresolved' });
     expect(db.operacoes).toBe(0);
+  });
+
+  it('★ the link query returns the keys alone (`select()`): a link doc’s ficha or publicacao (step 11) is never read', async () => {
+    db.exigirMascaraEm('prodAmazon');
+    produto('p1');
+    db.seed('produtos/p1/prodAmazon/l1', {
+      contaAmazonOuterRef: CANONICA,
+      sku: 'SKU-1',
+      ficha: { papel: PAPEL_FICHA_AMAZON.sku, versao: 1, productType: 'TIPO_TESTE' },
+    });
+    expect(await resolver('SKU-1')).toEqual({ produtoId: 'p1', via: 'vinculo-amazon' });
+    expect(db.consultas.map((c) => c.selecao)).toEqual([[]]);
   });
 
   it('memoised per SKU: a SKU sold on two lines costs one query and one owner read', async () => {

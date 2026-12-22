@@ -182,7 +182,7 @@ function novoQueryClient(): QueryClient {
 
 function renderPanel(qc: QueryClient = novoQueryClient()): { readonly desmontar: () => void } {
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <MantineTestProvider>
+    <MantineTestProvider allowSavedDeletion>
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
     </MantineTestProvider>
   );
@@ -196,6 +196,15 @@ const botao = (nome: string | RegExp) => screen.getByRole('button', { name: nome
 const botaoSalvar = () => botao('Validar e salvar');
 const botaoRenovar = () => botao(/^Só atualizar a validade/);
 const botaoRemover = () => botao('Remover token');
+const caixaNaoExpira = () => screen.getByLabelText('O token não expira') as HTMLInputElement;
+
+/** A stored token the operator saved as never expiring. */
+const SEM_VALIDADE: StatusContaLojaIntegrada = {
+  ...COM_TOKEN,
+  expiraEm: null,
+  diasParaExpirar: null,
+  situacaoValidade: SITUACAO_VALIDADE_TOKEN_LI.naoExpira,
+};
 
 function preencher(token: string, data: string): void {
   fireEvent.change(campoToken(), { target: { value: token } });
@@ -302,6 +311,30 @@ describe('ContaLojaIntegradaPanel — what is stored', () => {
     expect(screen.getByText('Validade informada: 31/12/2026')).toBeTruthy();
   });
 
+  it('a token saved as never expiring: green "não expira", no date, nothing to do', async () => {
+    h.conta.mockResolvedValue(SEM_VALIDADE);
+    renderPanel();
+
+    expect(await screen.findByText('não expira')).toBeTruthy();
+    expect(estiloDoBadge('não expira')).toContain('green');
+    expect(screen.queryByText(/^Validade até/)).toBeNull();
+    expect(screen.queryByText('validade desconhecida')).toBeNull();
+    expect(screen.queryByText(/Renove o token/)).toBeNull();
+    // The tick is a per-write choice, never prefilled from what is stored.
+    expect(caixaNaoExpira().checked).toBe(false);
+  });
+
+  it('a parked token that never expires still shows the reconexão, and says it does not expire', async () => {
+    h.conta.mockResolvedValue({
+      ...SEM_VALIDADE,
+      reconexaoPendente: { desdeMs: Date.UTC(2026, 9, 7, 15, 0), status: 401 },
+    });
+    renderPanel();
+
+    expect(await screen.findByText('Reconexão pendente')).toBeTruthy();
+    expect(screen.getByText('Validade informada: o token não expira')).toBeTruthy();
+  });
+
   it('the token field is never prefilled — the status has no token to prefill it with', async () => {
     h.conta.mockResolvedValue(COM_TOKEN);
     renderPanel();
@@ -405,6 +438,53 @@ describe('ContaLojaIntegradaPanel — save', () => {
     expect(botaoSalvar()).toHaveProperty('disabled', true);
     fireEvent.change(campoToken(), { target: { value: TOKEN } });
     expect(botaoSalvar()).toHaveProperty('disabled', false);
+  });
+
+  it('⭐ "O token não expira" disables and empties the date, and sends expiraEm null', async () => {
+    h.conta.mockResolvedValue(SEM_TOKEN);
+    h.salvarCredencial.mockResolvedValue(
+      resposta({
+        expiraEm: null,
+        diasParaExpirar: null,
+        situacaoValidade: SITUACAO_VALIDADE_TOKEN_LI.naoExpira,
+      }),
+    );
+    renderPanel();
+    await screen.findByText('Sem token');
+
+    preencher(TOKEN, '2027-01-15');
+    fireEvent.click(caixaNaoExpira());
+    expect(campoData().value).toBe('');
+    expect(campoData()).toHaveProperty('disabled', true);
+    expect(botaoSalvar()).toHaveProperty('disabled', false);
+    fireEvent.click(botaoSalvar());
+
+    expect(await screen.findByText('Token validado e salvo. O token não expira.')).toBeTruthy();
+    expect(h.salvarCredencial).toHaveBeenCalledWith('conta-1', {
+      token: TOKEN,
+      expiraEm: null,
+      versaoEsperada: null,
+    });
+    // The form empties after the write, the tick included.
+    expect(caixaNaoExpira().checked).toBe(false);
+    expect(campoData()).toHaveProperty('disabled', false);
+    expect(await screen.findByText('não expira')).toBeTruthy();
+  });
+
+  it('⭐ the near miss: an empty date with the box unticked sends nothing', async () => {
+    h.conta.mockResolvedValue(SEM_TOKEN);
+    renderPanel();
+    await screen.findByText('Sem token');
+
+    fireEvent.change(campoToken(), { target: { value: TOKEN } });
+    expect(botaoSalvar()).toHaveProperty('disabled', true);
+    // Ticked then unticked is back to "no choice made".
+    fireEvent.click(caixaNaoExpira());
+    expect(botaoSalvar()).toHaveProperty('disabled', false);
+    fireEvent.click(caixaNaoExpira());
+    expect(botaoSalvar()).toHaveProperty('disabled', true);
+    fireEvent.click(botaoSalvar());
+    expect(h.salvarCredencial).not.toHaveBeenCalled();
   });
 
   it('a date past the window is refused HERE, before anything is sent', async () => {
@@ -626,6 +706,42 @@ describe('ContaLojaIntegradaPanel — renewal', () => {
       expiraEm: '2027-01-15',
       versaoEsperada: VERSAO,
     });
+    expect(h.salvarCredencial).not.toHaveBeenCalled();
+  });
+
+  it('⭐ switches a stored token from a date to "não expira" and back, without re-pasting it', async () => {
+    h.conta.mockResolvedValue(COM_TOKEN);
+    h.renovarValidade
+      .mockResolvedValueOnce(
+        resposta({
+          expiraEm: null,
+          diasParaExpirar: null,
+          situacaoValidade: SITUACAO_VALIDADE_TOKEN_LI.naoExpira,
+        }),
+      )
+      .mockResolvedValueOnce(resposta({ versaoCredencialUs: VERSAO_NOVA + 1 }));
+    renderPanel();
+    await screen.findByText('vence em 84 dias');
+
+    fireEvent.click(caixaNaoExpira());
+    fireEvent.click(botaoRenovar());
+    expect(
+      await screen.findByText('Token salvo revalidado na Loja Integrada. O token não expira.'),
+    ).toBeTruthy();
+    expect(h.renovarValidade).toHaveBeenLastCalledWith('conta-1', {
+      expiraEm: null,
+      versaoEsperada: VERSAO,
+    });
+    expect(await screen.findByText('não expira')).toBeTruthy();
+
+    fireEvent.change(campoData(), { target: { value: '2027-01-15' } });
+    fireEvent.click(botaoRenovar());
+    await waitFor(() => expect(h.renovarValidade).toHaveBeenCalledTimes(2));
+    expect(h.renovarValidade).toHaveBeenLastCalledWith('conta-1', {
+      expiraEm: '2027-01-15',
+      versaoEsperada: VERSAO_NOVA,
+    });
+    expect(await screen.findByText('vence em 98 dias')).toBeTruthy();
     expect(h.salvarCredencial).not.toHaveBeenCalled();
   });
 

@@ -16,8 +16,11 @@ import type { SnapshotRow, SnapshotState } from './useSnapshot';
  *
  * Pass `null` to no-op (e.g. while context is still loading).
  */
-export function usePipelineSnapshot<T>(pipeline: Pipeline | null): SnapshotState<SnapshotRow<T>[]> {
-  const [state, setState] = useState<SnapshotState<SnapshotRow<T>[]>>({
+// Consumers that chain queries must distinguish a fresh empty result from the
+// previous pipeline’s retained rows on the render before this effect runs.
+type PipelineState<T> = SnapshotState<SnapshotRow<T>[]> & { settledFor?: Pipeline };
+export function usePipelineSnapshot<T>(pipeline: Pipeline | null): PipelineState<T> {
+  const [state, setState] = useState<PipelineState<T>>({
     data: undefined,
     loading: true,
     error: undefined,
@@ -28,7 +31,7 @@ export function usePipelineSnapshot<T>(pipeline: Pipeline | null): SnapshotState
       setState({ data: undefined, loading: false, error: undefined });
       return;
     }
-    setState((s) => ({ ...s, loading: true }));
+    setState((s) => ({ ...s, settledFor: undefined, loading: true }));
 
     let cancelled = false;
     // `execute()` is a one-shot RPC with no internal retry — wrap it so a
@@ -42,6 +45,7 @@ export function usePipelineSnapshot<T>(pipeline: Pipeline | null): SnapshotState
       .then((snap) => {
         if (cancelled) return;
         setState({
+          settledFor: pipeline,
           data: snap.results.map((r) => {
             const data = r.data() as Record<string, unknown>;
             // A pipeline with `.select(...)` returns ad-hoc records whose

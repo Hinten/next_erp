@@ -66,7 +66,6 @@ on the reads queue `filaLeituraLojaIntegrada`, delay 0 ("Atualizar preços" alon
 | ------------------------------------------------ | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
 | The nightly schedule, 04:23 São Paulo            | `estoque-reconcile-<AAAAMMDD>`                                     | NOTHING                                                                                 |
 | The conta trigger's depósito arm (section 10)    | `estoque-reconcile-deposito-<µs of the write>`                     | NOTHING                                                                                 |
-| The conta trigger's tabela arm (section 17)      | `estoque-reconcile-tabela-<µs of the write>`                       | NOTHING                                                                                 |
 | The operator route (PR 12-h, App Hosting)        | `estoque-reconcile-manual-<minute ms>`                             | the conta (uncached) and the run document's lease, masked to 4 fields                   |
 | "Atualizar preços" (PR 13-g, App Hosting)        | `estoque-reconcile-preco-<minute ms>-<b\|n>-<16 hex of the conta>` | the conta (uncached), the lease and `slot-preco`, masked; in a drain, 1 or 2 aviso rows |
 | A release that saw a depósito change (section 9) | `estoque-reconcile-redeposito-<µs>`                                | the release's one listing                                                               |
@@ -483,8 +482,8 @@ its valve is not `off`, so an `off` valve never reports a misspelt setting.
 
 - **Both valves `off`** ⇒ a slice, the nightly start and the depósito arm return at ZERO reads
   (each unrecognised value one WARNING). With either one set they run, and the run carries
-  whichever flow can run. So stopping a running chain takes BOTH valves `off`. The conta trigger's
-  tabela arm reads the price valve ALONE (section 17).
+  whichever flow can run. So stopping a running chain takes BOTH valves `off`. (The conta trigger's
+  tabela arm, which read the price valve alone, was REMOVED: section 17.)
 - **Price not active** ⇒ the stock-only path, exactly: an unreadable cap is ONE ERROR and
   `teto-invalido`, zero reads. A price valve set over an unreadable forma adds ONE ERROR
   `forma-promo-invalida`; with the stock valve `off` too the slice returns `forma-invalida`, zero
@@ -1050,9 +1049,17 @@ run re-derives everything when the task runs, from its own deciding GET: no pric
 the queue phase never calls the store. `estrutura.test.ts` walks it with the trigger's rules: it
 reaches the pure producer and the slot writer, never the send run or a context loader.
 
-⚠️ **Only the price valve exactly `on` plus a canary entry enqueues.** Under `dry-run` the phase
-decides and logs everything, flags the deferred rows and rewrites the memory, and enqueues
-NOTHING: no `slot-preco` read or write, no enqueue, no conta re-read.
+⚠️ **Only the conta an "Atualizar preços" request names is sent, and only under the price valve
+exactly `on` plus a canary entry.** Since 2026-12-17 a price goes out only on an operator's click
+(`../../preco/README.md`, section 1): every OTHER conta — all of them on a nightly — is decided and
+logged as under `dry-run` (flags, memory, avisos, the mass gate), and under `on` its remaining rows
+are counted `naoSolicitada` with the bloqueio `nao-solicitada`; it enqueues nothing. Every task the
+phase still builds is `atualizacao` (`tarefaDe` throws a `TypeError` without a request); the
+schema keeps the `reconcile` origin only so a task queued before the change still parses. Read the
+subsections below with that in mind: what they say a nightly "enqueues" now applies to the
+requested conta alone. Under `dry-run` the phase decides and logs everything, flags the deferred
+rows and rewrites the memory, and enqueues NOTHING: no `slot-preco` read or write, no enqueue, no
+conta re-read.
 
 ### The run start (once per run)
 
@@ -1082,8 +1089,8 @@ the time budget admit the unit (below):
    another run replaced and marked to write); a conta with none reads none.
 2. **In transit** (`emTransitoPrecoLi`): the entry's target moved since the previous run (`a` and
    `ap` differ), the previous run did not defer it (`tp`), and the previous run's end
-   (`ultimoReconcilePreco`) priced with the SAME tabelas. The trigger's send for tonight's move is
-   then likely queued already, so the candidate is deferred ONE night: `t: true` on its entry (its
+   (`ultimoReconcilePreco`) priced with the SAME tabelas. The (now REMOVED) trigger's send for
+   tonight's move was then likely queued already, so the candidate is deferred ONE night: `t: true` on its entry (its
    bucket written), out of the list. Never deferred: a new link (no `ap`), a re-pointed conta, a
    conta with no previous end, the run's requested conta. The set is decided BEFORE anything is
    marked, and the buckets its flags will mark are weighed with the conta's root in the roots'
@@ -1359,48 +1366,27 @@ named-task dedup, that the queue honours `scheduleTime`, or a store call.
 ## 17. Tabela re-points (PR 13-f4)
 
 A priced conta's tabelas are fixed at the take (section 14) and the run prices with them to its
-end. Since PR 13-f4 a re-point no longer waits for the next night: the conta trigger starts a run
-for it, a run it lands during asks for ONE re-run at its release, and the queue phase's drain lets
-the re-pointed conta through.
+end. PR 13-f4 added three pieces: a conta trigger arm that started a run on a re-point, a release
+that asks ONE re-run when a re-point landed during the run, and a drain exemption for the
+re-pointed conta.
 
-### The arm (`../../preco/gatilhoTabelaPrecoLi.ts`)
+⚠️ **The arm was REMOVED (2026-12-17)** with the produto price trigger: a price goes out only on an
+operator's click (`../../preco/README.md`, section 1). The release check and the `retabela`
+re-run stay, but that re-run carries no request, so it sends NO price: it only refreshes the
+reconcile state (`ultimoReconcilePreco` with the new tabelas, the avisos). A re-point reaches the
+store with the operator's next "Enviar preços" or "Atualizar preços". The drain exemption below is
+moot under that rule (only the requested conta sends, and it is never drained), but its code stays.
 
-The conta trigger's third arm, bound by `functions/src/onIntegracaoLojaIntegradaChanged.ts` after
-the freight doc and the depósito arm. Its pure filter (`mudouTabelaDaContaLi`) fires on an UPDATE
-of a Loja Integrada conta (both sides), not inactive after it (`ativo` absent counts as active),
-with a depósito and a normal tabela after it, whose FOLDED tabelas (`tabelasDobradasLi` over
-`tabelasDaContaLi`, `../../preco/tabelasLi.ts`) differ from the before side's, none → N included.
-It never fires on:
+### The arm (`gatilhoTabelaPrecoLi.ts`) — REMOVED
 
-- a create (the nightly run bootstraps a new conta) or a delete;
-- a spelling change (`documents/listaDePrecos/N` ≡ `listaDePrecos/N`), or a promotional tabela
-  naming the normal one (`{ N, N }` ≡ `{ N, — }`, the same pricing);
-- N → none, a malformed normal ref (it folds to none), another channel's conta or a retyped one;
-- an inactive conta, a conta with no depósito after the write;
-- a write that also moves the depósito: that write is the depósito arm's (section 10), whose full
-  run carries price whenever the price valve is set and fixes the tabelas current at its take, so
-  the two arms never both enqueue and no write is answered by two runs.
-
-Then the PRICE valve ALONE — the stock valve plays no part, the run exists for price: `off`, or
-the clear's forma unreadable (no take would carry price) ⇒ nothing, the producer never built; an
-unrecognised value is registered as the depósito arm registers its own. Otherwise ONE named first
-slice `estoque-reconcile-tabela-<µs of the AFTER side's update time>` on the reads queue, delay 0,
-so an Eventarc redelivery or the trigger's own retry (`retry: true`) re-meets the same task (an
-answered already-exists is success). Zero reads, no write, no read-switch check. The closed
-sweep-only valve is ONE WARNING; every other failure is rethrown. Its lines carry the conta id and
-the run id only — never a tabela, the depósito or the conta's name.
-
-The fold moved, verbatim, from `contasPrecoReconcile.ts` (which re-exports it) to the pure
-`tabelasLi.ts`, so the arm never reaches `core/contas.ts` and through it the credential store:
-`estrutura.test.ts` walks the arm with the reconcile start's rules and bans both.
-
-The run it starts meets the slice's decision (section 2): `ocupado` while a run holds the lease
-(one INFO; a running chain that carries price catches the re-point, below), `adiar` in the same
-minute window, otherwise a full run carrying price, and stock when its valve is set.
+It used to fire on an UPDATE of an active Loja Integrada conta whose folded tabelas moved, and
+enqueue ONE named first slice `estoque-reconcile-tabela-<µs of the AFTER side's update time>`.
+`estrutura.test.ts` fails if its file comes back, and `functions/src/onIntegracaoLojaIntegradaChanged.ts`
+no longer binds it. Its git history holds the design.
 
 ### During a run
 
-The running chain catches a re-point itself, whatever refused the arm's run, while it carries
+The running chain catches a re-point itself while it carries
 price:
 
 - under exact `on` with no drain, the queue phase's conta re-read blocks the conta's candidates
@@ -1472,7 +1458,8 @@ preços", `../../preco/README.md`, section 21); until then the gate trips again 
 
 ### `dry-run`
 
-The arm fires (the price arm is active at `dry-run`). Its run reads the ERP and writes the
+(The arm is gone; a `retabela` re-run, or any run that sees a re-point, behaves as below.) The run
+reads the ERP and writes the
 reconcile state, `ultimoReconcilePreco` with the NEW tabelas included, so the review lines reflect
 them; it enqueues no send and never touches `slot-preco`. The queue phase's re-read does not run
 off exact `on`, the release check does: a mid-run re-point still asks ONE `retabela`. There is no
@@ -1480,17 +1467,11 @@ drain off exact `on`, so the exemption is moot.
 
 ### Costs
 
-- **Per conta write event (the arm):** 0 Firestore operations, 0 store calls, at most ONE Cloud
-  Tasks create — only on a tabela-moving update of an active conta with a depósito, the price arm
-  active; the producer is built only then. Every other channel's conta write stops at `tipo`.
-- **Per fired arm:** one full run, a nightly's cost; the re-pointed conta's sends go behind the
-  slot, 8 s each, under the gate.
 - **Per release** (price carried, the depósito counter 0): `(stock carried ? 0 : 1)` query of the
   `L` listed contas, plus `R` masked roots (0 on a one-slice end) and `S` suspects (0 in the steady
   state); at most ONE enqueue. A nightly carrying both arms adds `R`; a price-only one adds the
   listing too.
-- **Per burst of re-points:** at most two full runs — the arm's, plus one `retabela` when a later
-  re-point lands after that run's take. Every further re-point inside a run folds into its single
+- **Per burst of re-points:** at most one `retabela` full run per run a re-point lands during. Every further re-point inside a run folds into its single
   `retabela`.
 - **The drain exemption:** its decision reads nothing (state already loaded). An exempt conta that
   passes the gate pays its normal queue phase: the per-slice conta re-read (one `getAll` over the
@@ -1500,8 +1481,6 @@ drain off exact `on`, so the exemption is moot.
 
 ### Persistence (root `CLAUDE.md` rule 7)
 
-- The arm's Cloud Tasks `estoque-reconcile-tabela-<µs>`: tier 0, named by the after side's commit
-  time; a redelivery or a retry re-meets the name.
 - `tabelaMudouEmUs` in the release patch's counters: tier 1, riding the run document's chained
   precondition in the slice's last batch; a max, so a repeat never lowers it.
 - The `estoque-reconcile-retabela-<µs>` task: tier 0, named by the stamp; every re-ask collides.
@@ -1521,15 +1500,8 @@ check" above; the alert lines are listed in `functions/DEPLOY.md`.
 
 ### The emulator lane
 
-`../../preco/gatilhoTabelaPrecoLi.tasks.test.ts`: re-pointing its own conta's normal tabela (an
-UPDATE after a create) fires the DEPLOYED conta trigger, whose arm enqueues the named run on the
-reads queue, and the deployed queue runs it to its end. Asserted: the run named by that write's
-commit time, `fase: fim` and the lease released, its contas exactly that conta, the price arm
-carried and no re-run asked, and the conta's price end of that run with the new tabelas. No
-dispatched negative: a wrongly fired run would meet the same-minute `adiar`, be retried and walk
-the emulator after the file, so the negatives (a create, a spelling change, no depósito, the price
-valve off) are pinned offline. It cannot prove named-task dedup, Eventarc redelivery or a store
-call.
+The arm's dispatched suite (`gatilhoTabelaPrecoLi.tasks.test.ts`) was removed with the arm. The
+release check and the `retabela` re-run are pinned offline.
 
 ### Residuals
 

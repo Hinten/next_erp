@@ -37,6 +37,7 @@ const CORPO_DA_ETIQUETA = 'lib/amazon/agendamento/etiquetaAmazon.ts';
 /** The manual stock push route (step 12, PR 12-g), and its body: enqueue-only. */
 const ROTA_ENVIO_MANUAL_ESTOQUE = 'app/api/marketplace/amazon/enviar-estoque/route.ts';
 const CORPO_DO_ENVIO_MANUAL_ESTOQUE = 'lib/amazon/estoque/envioManualEstoque.ts';
+const CORPO_DA_IMPORTACAO_MANUAL = 'lib/amazon/pedidos/solicitarImportacaoManual.ts';
 
 /**
  * The four price routes (step 13, PR 13-g) — the manual push and the conta
@@ -67,12 +68,26 @@ const ROTAS_DE_VINCULO = [
 const CORPO_DAS_ROTAS_DE_VINCULO = 'lib/amazon/vinculos/vinculoManual.ts';
 
 /**
+ * The listing editor's two read routes (step 10, PR 10-c2) — one product type's schema and
+ * the product type search —, their ONE body, and the service it calls: reads only, through
+ * the context (a definition, its schema's download; a search), never a write to Amazon.
+ */
+const ROTAS_DE_DEFINICAO = [
+  'app/api/marketplace/amazon/definicao-produto/route.ts',
+  'app/api/marketplace/amazon/tipos-de-produto/route.ts',
+] as const;
+const CORPO_DAS_ROTAS_DE_DEFINICAO = 'lib/amazon/definicoes/corpoDefinicao.ts';
+const SERVICO_DE_DEFINICOES = 'lib/amazon/definicoes/obterDefinicao.ts';
+const CLIENTE_DE_DEFINICOES = 'lib/amazon/definicoes/clienteDefinicoes.ts';
+
+/**
  * The routes, and how many code exchanges each may make: status / start /
  * callback / the NF-e re-drive (step 14, PR 14-d — ZERO Amazon calls of any
  * kind, below) / the label route (step 15, PR 15-d — through its body, never an
  * exchange: a stale token's refresh is the context's) / the manual stock push
  * (step 12, PR 12-g — ZERO Amazon calls of any kind, below) / the two link routes
- * (step 9, PR 9-a — two reads through their body, never an exchange).
+ * (step 9, PR 9-a — two reads through their body, never an exchange) / the two definition
+ * routes (step 10, PR 10-c2 — reads through their body's service, never an exchange).
  */
 const ROTAS: readonly (readonly [string, number])[] = [
   ['app/api/marketplace/amazon/conta/[id]/route.ts', 0],
@@ -85,13 +100,20 @@ const ROTAS: readonly (readonly [string, number])[] = [
   ...ROTAS_DE_PRECO.map((rota) => [rota, 0] as const),
   // The two link routes (step 9, PR 9-a — reads only, through the context, below).
   ...ROTAS_DE_VINCULO.map((rota) => [rota, 0] as const),
+  // The two definition routes (step 10, PR 10-c2 — reads only, through the service, below).
+  ...ROTAS_DE_DEFINICAO.map((rota) => [rota, 0] as const),
+  // Manual imports enqueue or read a receipt. The reads worker calls Amazon.
+  ['app/api/marketplace/amazon/importar-pedido/route.ts', 0],
+  ['app/api/marketplace/amazon/importar-pedido/status/route.ts', 0],
+  [CORPO_DA_IMPORTACAO_MANUAL, 0],
   // The callback's body lives in `conectar.ts`; the ONE exchange is counted there.
   ['lib/amazon/conta/conectar.ts', 1],
 ];
 
 /**
- * The bodies of the other ROTAS (all but the label route's and the link routes'): none calls
- * the context or the scheduling run.
+ * The bodies of the other ROTAS (all but the label route's, the link routes' and the
+ * definition routes'): none calls the context or the scheduling run. The definition routes'
+ * body is left out on purpose: it names no context itself, but its service loads one.
  */
 const CORPOS_SEM_CONTEXTO = [
   'lib/amazon/conta/status.ts',
@@ -101,6 +123,7 @@ const CORPOS_SEM_CONTEXTO = [
   CORPO_DO_ENVIO_MANUAL_ESTOQUE,
   CORPO_DAS_ROTAS_DE_PRECO,
   CORPO_DA_EXECUCAO_DE_PRECO,
+  CORPO_DA_IMPORTACAO_MANUAL,
 ];
 
 /**
@@ -172,7 +195,7 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
   });
 
   it(
-    'status / start / callback / re-drive / label / stock push / links make 0 / 0 / 1 / 0 / 0 / 0 / 0 code exchanges, and no route ever refreshes',
+    'status / start / callback / re-drive / label / stock push / links / definitions make 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 code exchanges, and no route ever refreshes',
     { timeout: 30_000 },
     () => {
       for (const [arquivo, trocas] of ROTAS) {
@@ -185,8 +208,15 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
         expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
         expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
       }
-      // Neither do the label route's body and the link routes' body.
-      for (const corpo of [CORPO_DA_ETIQUETA, CORPO_DAS_ROTAS_DE_VINCULO]) {
+      // Neither do the label route's body, the link routes' body, nor the definition routes'
+      // body, its service and its client (step 10).
+      for (const corpo of [
+        CORPO_DA_ETIQUETA,
+        CORPO_DAS_ROTAS_DE_VINCULO,
+        CORPO_DAS_ROTAS_DE_DEFINICAO,
+        SERVICO_DE_DEFINICOES,
+        CLIENTE_DE_DEFINICOES,
+      ]) {
         expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
         expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
       }
@@ -194,14 +224,16 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
   );
 
   it(
-    '★ the twelve route files are thin (no context, no client, no raw fetch); the seven other bodies call neither the context nor the run, the label route’s body calls each once, and the link routes’ body the context once and never the run or a client',
+    '★ routes are thin and their bodies keep their declared paths to the context and scheduling',
     { timeout: 30_000 },
     () => {
       const rotas = ROTAS.map(([arquivo]) => arquivo).filter((a) => a.startsWith('app/'));
-      expect(rotas).toHaveLength(12);
+      expect(rotas).toHaveLength(16);
       expect(rotas).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
       expect(rotas).toContain(ROTA_ETIQUETA);
       expect(rotas).toEqual(expect.arrayContaining([...ROTAS_DE_VINCULO]));
+      expect(rotas).toEqual(expect.arrayContaining([...ROTAS_DE_DEFINICAO]));
+      expect(CORPOS_SEM_CONTEXTO).not.toContain(CORPO_DAS_ROTAS_DE_DEFINICAO);
       for (const arquivo of rotas) {
         expect(ler(arquivo), arquivo).not.toMatch(
           /loadAmazonContext|criarClienteSpApi|criarClienteEscritaSpApi|executarAgendamentoAmazon|fetch\(/,
@@ -220,6 +252,22 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
       expect(vinculo).not.toMatch(
         /criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|fetch\(/,
       );
+      // The definition routes' body: no context of its own, ONE through the service per
+      // request (the search's goes through the same helper), never the run, a client or a
+      // write.
+      const corpoDefinicao = ler(CORPO_DAS_ROTAS_DE_DEFINICAO);
+      expect(contar(corpoDefinicao, 'loadAmazonContext')).toBe(0);
+      expect(contar(ler(SERVICO_DE_DEFINICOES), 'loadAmazonContext(')).toBe(1);
+      for (const arquivo of [
+        CORPO_DAS_ROTAS_DE_DEFINICAO,
+        SERVICO_DE_DEFINICOES,
+        CLIENTE_DE_DEFINICOES,
+      ]) {
+        expect(contar(ler(arquivo), 'executarAgendamentoAmazon('), arquivo).toBe(0);
+        expect(ler(arquivo), arquivo).not.toMatch(
+          /criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|fetch\(/,
+        );
+      }
     },
   );
 
@@ -385,6 +433,67 @@ describe('the link routes’ worst case fits the backend ceiling', () => {
       expect([piorCasoDoVinculoMs, tetoS]).toEqual([140_000, 300]);
     },
   );
+});
+
+/**
+ * The listing editor's two read routes (step 10, PR 10-c2) run inside ONE request on this
+ * backend too. Neither writes to Amazon, so a request the PLATFORM cuts loses only its
+ * answer; the editor asks again. A request that JOINS a definition load already in flight
+ * (the read cache) waits at most for that load, which started earlier: its own worst case is
+ * not longer than the one below.
+ *
+ * Read off the package's own deadlines: a stale token's refresh at the first request, then
+ * the definition read (or the search) under the reads' forced-refresh-once rule, then, for a
+ * definition, at most ONE download of its schema (`documento`: a pre-signed link, no LWA, no
+ * refresh). A stored copy that answers, or a confirmed checksum, makes fewer calls. The
+ * Firestore reads and the one stored-copy write are the margin's.
+ */
+describe('the definition routes’ worst case fits the backend ceiling', () => {
+  const piorCasoDaDefinicaoMs =
+    PRAZO_AMAZON_MS.lwa + // the stale token's refresh, at the first request
+    PRAZO_AMAZON_MS.leitura + // getDefinitionsProductType
+    PRAZO_AMAZON_MS.lwa + // its forced refresh
+    PRAZO_AMAZON_MS.leitura + // the definition read again
+    PRAZO_AMAZON_MS.documento; // the schema's download
+
+  const piorCasoDaBuscaMs =
+    PRAZO_AMAZON_MS.lwa + // the stale token's refresh, at the first request
+    PRAZO_AMAZON_MS.leitura + // searchDefinitionsProductTypes
+    PRAZO_AMAZON_MS.lwa + // its forced refresh
+    PRAZO_AMAZON_MS.leitura; // the search again
+
+  it(
+    '★ the definition: worst case + 30 s ≤ the smallest ceiling, anchored at [100 000 ms, 300 s]',
+    { timeout: 30_000 },
+    () => {
+      const tetoS = tetoDoBackendS();
+      expect(piorCasoDaDefinicaoMs + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
+      // ÂNCORA: a new call on this path, a longer deadline or a lower pin moves this
+      // pair on purpose, and the web client's own deadline must then be looked at.
+      expect([piorCasoDaDefinicaoMs, tetoS]).toEqual([100_000, 300]);
+    },
+  );
+
+  it(
+    '★ the search: worst case + 30 s ≤ the smallest ceiling, anchored at [80 000 ms, 300 s]',
+    { timeout: 30_000 },
+    () => {
+      const tetoS = tetoDoBackendS();
+      expect(piorCasoDaBuscaMs + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
+      expect([piorCasoDaBuscaMs, tetoS]).toEqual([80_000, 300]);
+    },
+  );
+
+  it('★ the service has exactly the calls counted above: ONE definition read, ONE download, ONE search, each read under the forced-refresh-once rule', () => {
+    const servico = ler(SERVICO_DE_DEFINICOES);
+    const cliente = ler(CLIENTE_DE_DEFINICOES);
+    expect(contar(servico, 'lerDefinicaoNaAmazon(')).toBe(1);
+    expect(contar(servico, '.baixarEsquema(')).toBe(1);
+    expect(contar(servico, 'buscarTiposNaAmazon(')).toBe(1);
+    // The two reads, each inside ONE forced-refresh-once wrapper; the download outside any.
+    expect(contar(cliente, 'executarComRenovacaoUnica(')).toBe(2);
+    expect(contar(cliente, 'baixarEsquemaDefinicaoAmazon(')).toBe(1);
+  });
 });
 
 /**

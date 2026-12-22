@@ -41,6 +41,9 @@ import {
   Text,
   TextInput,
 } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { useQuery } from '@tanstack/react-query';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { notifications } from '@mantine/notifications';
 import { FirebaseError } from 'firebase/app';
 import {
@@ -79,7 +82,7 @@ const WINDOW_STEP = 50;
  */
 export const CAP = 10_000;
 
-type SearchField = 'nome' | 'sku';
+type SearchField = 'smart' | 'nome' | 'sku';
 
 export interface ProdutoPickerModalProps {
   opened: boolean;
@@ -155,7 +158,7 @@ async function* pageFilteredProdutos(
 export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPickerModalProps) {
   const db = useMemo(() => getFirebaseFirestore(), []);
 
-  const [field, setField] = useState<SearchField>('nome');
+  const [field, setField] = useState<SearchField>('smart');
   const [search, setSearch] = useState('');
   const [windowSize, setWindowSize] = useState(WINDOW_INITIAL);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -164,6 +167,15 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
   const abortRef = useRef<AbortController | null>(null);
 
   const trimmed = search.trim();
+  const [term] = useDebouncedValue(trimmed, 250);
+  const smart = field === 'smart' && !!trimmed;
+  const result = useQuery({
+    queryKey: ['produtosPreco', term, windowSize],
+    enabled: opened && smart && term === trimmed,
+    queryFn: ({ signal }) =>
+      pesquisarProdutos(db, term, { limit: windowSize, parents: true, signal }),
+    refetchOnWindowFocus: false,
+  });
 
   // A new search identity (field or term) invalidates the current window and
   // its selection — see the file-level comment on why selection never outlives
@@ -190,7 +202,7 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
     abortRef.current?.abort();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset-on-close, which also aborts the in-flight bulk fetch
     setSearch('');
-    setField('nome');
+    setField('smart');
     setWindowSize(WINDOW_INITIAL);
     setSelected(new Set());
     setLoadingTodos(false);
@@ -203,12 +215,12 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
   // rather than through `produtoMeta.defaultQuery` (which fixes `orderBy` to
   // `nome`).
   const searchConstraints = useMemo((): QueryConstraint[] => {
-    const orderField = trimmed ? field : 'nome';
+    const orderField = trimmed && field !== 'smart' ? field : 'nome';
     const constraints: QueryConstraint[] = [whereEqual('paiId', null), orderByField(orderField)];
     if (trimmed) {
       constraints.push(
-        whereOp(field, '>=', trimmed),
-        whereOp(field, '<=', `${trimmed}${PREFIX_SENTINEL}`),
+        whereOp(orderField, '>=', trimmed),
+        whereOp(orderField, '<=', `${trimmed}${PREFIX_SENTINEL}`),
       );
     }
     return constraints;
@@ -216,13 +228,16 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
 
   const listQuery = useMemo(
     () =>
-      opened
+      opened && !smart
         ? buildQuery(produtoCollection.ref(db, {}), [...searchConstraints, limit(windowSize)])
         : null,
-    [db, opened, searchConstraints, windowSize],
+    [db, opened, smart, searchConstraints, windowSize],
   );
-  const { data, loading, error } = useSnapshot(listQuery);
-  const rows = data ?? [];
+  const live = useSnapshot(listQuery);
+  const loading = smart ? term !== trimmed || result.isFetching : live.loading;
+  const error = smart ? term === trimmed && result.error : live.error;
+  const rows = smart ? (loading || error ? [] : (result.data?.rows ?? [])) : (live.data ?? []);
+  const stage = smart ? result.data?.stage : undefined;
 
   const selectedLoadedCount = rows.filter((r) => selected.has(r.id)).length;
   const allLoadedSelected = rows.length > 0 && selectedLoadedCount === rows.length;
@@ -262,7 +277,7 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
     // Re-entrancy guard (Copilot review): a second invocation while a bulk
     // load is in flight would start a concurrent paged loop and duplicate
     // `onInclude` emissions. The button is also disabled while loading.
-    if (loadingTodos) return;
+    if (loadingTodos || loading || error || (smart && !stage)) return;
     const controller = new AbortController();
     abortRef.current = controller;
     setLoadingTodos(true);
@@ -271,14 +286,27 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
     const acc: ProdutoPrecoRow[] = [];
     let capped = false;
     try {
-      for await (const page of pageFilteredProdutos(db, searchConstraints, controller.signal)) {
-        acc.push(...page);
-        setCarregadosTodos(acc.length);
-        if (acc.length >= CAP) {
-          capped = true;
-          break;
+      // Never reclassify while including all. A changed result could otherwise
+      // silently switch the set of products whose prices will be edited.
+      if (stage && stage !== 'prefixo') {
+        const all = await pesquisarProdutos(db, trimmed, {
+          parents: true,
+          stage,
+          limit: CAP,
+          signal: controller.signal,
+        });
+        throwIfAborted(controller.signal);
+        acc.push(...all.rows.map((row) => toRowFromSnapshotRow(row.id, row.data)));
+        capped = acc.length >= CAP;
+      } else
+        for await (const page of pageFilteredProdutos(db, searchConstraints, controller.signal)) {
+          acc.push(...page);
+          setCarregadosTodos(acc.length);
+          if (acc.length >= CAP) {
+            capped = true;
+            break;
+          }
         }
-      }
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof FirebaseError) {
@@ -310,9 +338,16 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
           <TextInput
             style={{ flex: 1 }}
             label="Buscar"
-            placeholder={field === 'nome' ? 'Buscar por nome…' : 'Buscar por SKU…'}
+            placeholder={
+              field === 'smart'
+                ? 'Nome, SKU, GTIN/EAN ou ID…'
+                : field === 'nome'
+                  ? 'Buscar por nome…'
+                  : 'Buscar por SKU…'
+            }
             value={search}
             onChange={(e) => changeSearch({ search: e.currentTarget.value })}
+            onBlur={() => setSearch(trimmed)}
             disabled={loadingTodos}
           />
           <SegmentedControl
@@ -320,6 +355,7 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
             onChange={(value) => changeSearch({ field: value as SearchField })}
             disabled={loadingTodos}
             data={[
+              { label: 'Inteligente', value: 'smart' },
               { label: 'Nome', value: 'nome' },
               { label: 'SKU', value: 'sku' },
             ]}
@@ -358,7 +394,7 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
                   </Table.Td>
                 </Table.Tr>
               )}
-              {!loading && rows.length === 0 && (
+              {!loading && !error && rows.length === 0 && (
                 <Table.Tr>
                   <Table.Td colSpan={4} align="center">
                     Nenhum produto encontrado.
@@ -415,13 +451,13 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
             <Button
               variant="default"
               loading={loadingTodos}
-              disabled={loadingTodos}
+              disabled={loadingTodos || loading || !!error || !rows.length}
               onClick={() => void handleIncluirFiltrados()}
             >
               Incluir todos os filtrados
             </Button>
             <Button
-              disabled={selected.size === 0 || loadingTodos}
+              disabled={selectedLoadedCount === 0 || loadingTodos || loading}
               onClick={handleIncluirSelecionados}
             >
               Incluir selecionados

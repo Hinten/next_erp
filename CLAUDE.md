@@ -7,8 +7,7 @@ skills in `.claude/skills/`, the ADRs under `apps/docs/`, and package READMEs.
 
 `@delfrance/erp-next` (Apache-2.0) — a multi-app Next.js/Turborepo monorepo, the
 OSS rewrite of the Delfrance Flutter ERP at feature parity on the same data
-model. See `README.md` and `.github/CONTRIBUTING.md`. It **replaces** that app at a
-single cutover (rule 8) and never runs beside it. The Flutter app is a separate
+model. See `README.md` and `.github/CONTRIBUTING.md`. Next ERP is in production (rule 8). The Flutter app is a separate
 repo; a read-only copy sits at `.old/` (gitignored, present only in local
 checkouts) and is the **parity reference for ports**.
 
@@ -133,27 +132,32 @@ not "deduplicate" them without changing how required checks are published.
    firestore+functions+tasks, which serves the ML functions artifact so
    `*.tasks.test.ts` can drive receiver → enqueue → the real `onTaskDispatched`
    → Firestore), `ci-shopee.yml`/`ci-loja-integrada.yml`/`ci-amazon.yml`
-   (`firebase.<canal>.tasks.json`, the same round trip). Both `e2e-emulator.yml`
-   and `e2e-cadastros.yml` use `firebase.e2e.json` (Auth, Enterprise Firestore,
-   Storage and Functions). The former runs every `*.emulator.e2e.spec.ts`, and
-   the latter runs smoke, cadastro CRUD and price recalculation. Vendas uses staging. Do
+   (`firebase.<canal>.tasks.json`, the same round trip). `e2e-emulator.yml`
+   (every `*.emulator.e2e.spec.ts`) and `e2e-cadastros.yml` (smoke, cadastro
+   CRUD, price recalculation) use `firebase.e2e.json` (Auth, Enterprise
+   Firestore, Storage, Functions); vendas uses staging. Do
    **not** add a local-dev emulator mode: `NEXT_PUBLIC_USE_FIREBASE_EMULATOR`
    is scoped to those CI runs and is off by default.
 5. **`apps/web` is client-first.** Default to `'use client'` — the ERP is behind
    auth, no SEO. Server Components, Server Actions, route handlers and
-   **middleware** need PR justification; the one standing exception is
-   `app/layout.tsx`, which must stay a Server Component because Next requires
-   `export const metadata` there. **No app has a `middleware.ts`** — the auth
-   guard is `useRequireAuth()` and security lives in Firestore rules. Server
-   compute belongs in the API-only sibling apps and `apps/functions`, never in
-   `apps/web`. See `apps/web/CLAUDE.md`.
+   **middleware** need PR justification. Three standing exceptions: the thin root
+   `app/layout.tsx` (Next requires `export const metadata` there), the static
+   `app/(legal)/` pages, prerendered at build with `export const dynamic = 'error'`
+   and no Firebase/auth/query/Mantine (backstops:
+   `packages/config-eslint/rules/legal-pages-isolated.test.js`,
+   `apps/web/e2e/legal-publico.smoke.spec.ts`), and the
+   `app/recuperar-carregamento/` route handler — a site-data reset page that
+   loads even when the client bundle fails. **No app has a `middleware.ts`** — the
+   auth guard is `useRequireAuth()` and security lives in Firestore rules.
+   Server compute belongs in the API-only sibling apps and `apps/functions`,
+   never in `apps/web`. See `apps/web/CLAUDE.md`.
 6. **No generic `catch`.** Narrow with `err instanceof <SpecificError>`
    (`FirebaseError`, `ZodError`, an in-repo class) and `throw err` for anything
    else. `err instanceof Error` does **not** count — it is the parent of every
    exception. ESLint blocks the mechanical part (`no-empty` + two
    `no-restricted-syntax` selectors); which class sits on the RHS is convention.
    ⚠️ Flat config **replaces** a rule by name instead of merging, so a workspace
-   that redeclares `no-restricted-syntax` drops the base selectors. Eight apps
+   that redeclares `no-restricted-syntax` drops the base selectors. Seven apps
    re-spread them; **`apps/nfe`** and **`packages/integrations/nfe`**
    deliberately opt out (the nfe package via an explicit `'no-restricted-syntax': 'off'`
    block) — there the catch rule is OFF and the convention is on you, which is
@@ -168,7 +172,7 @@ not "deduplicate" them without changing how required checks are published.
    retries do the same, a trigger races the client write that fired it, and the
    ERP is multi-user (two operators, two tabs). ⚠️ **The legacy Flutter app is NOT
    one of them** — see rule 8; it never writes a document this app writes, and
-   after the cutover this app is the *sole* writer of the real data, which makes a
+   this app is the *sole* writer of the real data, which makes a
    lost update here unattributable and unrecoverable rather than less likely. Pick
    the cheapest tier that holds. **(0) Make the race impossible** —
    `FieldValue.increment`/`maximum`/`minimum`, or a deterministic doc id from
@@ -194,69 +198,41 @@ not "deduplicate" them without changing how required checks are published.
    self-contained · **B** outside decision + a named guard · **C** network I/O in
    the window), and a new or renamed call site reds CI until it says which it is.
    A class-B/C site with no guard is a finding, not an inventory line.
-8. **The production data has not moved yet — everything here runs on staging.**
-   The real data still sits in the legacy Flutter project on Firestore
-   **Standard**, where the Flutter app is its sole live writer. It moves exactly
-   once, in a coordinated window, into a **new project on Enterprise with its own
-   billing** — phase order, what an export silently leaves behind, and the
-   rollback are ADR 0013. ⚠️ **There is no dual run, and there never will be one.**
-   The two apps never share a document: Flutter writes only the legacy project,
-   this repo writes only staging. The cutover is one switch — the data moves, the
-   `needs-migration-window` queue is worked through, and the legacy app is turned
-   **off** in favour of this one. What *does* survive it is the legacy **data**:
-   the export carries legacy field names, wire-format enums, unnormalised phones,
-   bare outerRefs and rows these schemas do not model, so read-tolerance for
-   legacy shapes stays mandatory — that is a fact about the **corpus**, never
-   about a second live writer. **Agents never run any of it.** What this means while
-   you work: anything your change needs *done* to real data or real
-   infrastructure is not yours to do, and is not a TODO — **surface it and
-   stop.** Backfills, seed imports, index/rule/TTL deploys, claim re-mints, URL
-   rewrites, provider webhook re-registration, secret re-creation: all of it
-   belongs to that window, and a run done earlier is superseded by the legacy
-   app's own later writes — it is the sole live writer on the *source* project
-   until the window switches it off (#869 is the worked example). Say what needs
-   running and why it cannot happen now, **ask whether to open the tracking
-   issue, and open it only once you have a yes** — the migration queue is
-   curated, not a place agents append to unasked. When approved, label it
-   `needs-migration-window` plus a `task:` label (usually `ops-deploy`), and link
-   it from **#1208** — the tracker that folds every window *operation* into one
-   ordered runbook in ADR 0013 phase order. Match the shape its steps use: why
-   the timing is load-bearing, the exact commands, how you verify it worked. The
-   worked examples stay readable, now closed as duplicates of that tracker —
-   **#899**–**#908** deploy-shaped, **#869** backfill-shaped. ⚠️ What is still
-   *open* on the label is deliberately **not** window work: code that must merge
-   first (#96, #173, #829) and decisions that gate the day (#1115, #163). So the
-   label is no longer the checklist — if yours is something to *run*, it is a
-   phase step in #1208. ⚠️ A Firestore **import fires no Cloud Functions
-   triggers** — nothing is recomputed on arrival, so any state a trigger would
-   derive must already be in the export.
+8. **Next ERP is already in production.** It is the sole live ERP writer.
+   Flutter is a historical parity reference. ADR 0013 records the completed
+   migration. Never rerun that cutover or assume a future import will repair
+   existing records. Preserve legacy field names, wire enums, bare outerRefs,
+   document IDs, marketplace links and unrelated fields on partial updates.
+   Test against representative legacy shapes and account for live concurrent
+   edits. Keep new capabilities additive and opt-in where possible.
+   Staging is the default for authorized integration tests. Keep staging,
+   offline fixtures and production credentials strictly separate.
+   **Agents never deploy, backfill, seed, rotate credentials, change claims,
+   or run operational commands against production.** Describe required operator
+   actions, verification and rollback. Ask before opening a tracking issue.
 
 ## Layout
 
 **apps/** — dev port in parens, all Next.js unless noted.
 
-- `web` (:3000) — internal ERP UI, client-first. Only app with Playwright e2e.
-- `integrations` (:3001) — generic webhook/OAuth scaffolding; per-channel routes
-  have moved out to their own apps.
-- `legal` (:3002) — public Terms of Use and Privacy Policy, server-rendered without
-  auth or Firebase SDKs. Canonical PT-BR text and runtime public identity config.
-- `docs` (:3003) Astro Starlight (hosts the ADRs) — the only app left in this
-  bullet, because **both of its former neighbours are gone**. :3002 now serves
-  `legal`; it was `webchat`, the embeddable widget, **dropped on 2026-09-07** and never to be
-  ported (#153, #558 closed as not planned). The `site` origem it produced STAYS in
-  `conversaSchema` — the imported legacy corpus carries `site` conversas and `origem`
-  defaults to it, so the writer went and the reader stayed. ⚠️ `apps/example` (the OSS
-  demo) was **deleted** in #1444 — it demoed the plugin registry, and nothing ever ran
-  it, so the rest of it had silently drifted out of sync with the schemas. A
-  replacement is planned.
+- `web` (:3000) — internal ERP UI, client-first, plus the public Terms of Use and
+  Privacy Policy in `app/(legal)/`. Only app with Playwright e2e.
+- `docs` (:3003) Astro Starlight (hosts the ADRs). Nothing serves
+  :3002: `legal` was folded into `web` (#2264), and `webchat`, the widget, was
+  **dropped on 2026-09-07**, never to be ported (#153, #558). The `site` origem it
+  produced STAYS in `conversaSchema` — the imported legacy corpus carries `site`
+  conversas and `origem` defaults to it, so the writer went and the reader stayed.
+  ⚠️ `apps/example` (the OSS demo) was **deleted** in #1444 — it had drifted out of
+  sync with the schemas. A replacement is planned.
 - `nfe` (:3004) · `melhor-envio` (:3005) · `mercado-livre` (:3006) ·
   `mercado-pago` (:3007) · `whatsapp` (:3008) · `shopee` (:3009) ·
   `loja-integrada` (:3010) · `amazon` (:3011) — API-only App
   Hosting backends, **one deployable per channel**, each importing its logic
   from the matching `packages/integrations/<channel>`.
-- `functions` — **not** a Next app: gen2 Cloud Functions, codebase `storage`.
+- `functions` — **not** a Next app: gen2 Cloud Functions, codebase `storage`;
+  also the access-admin callables (`src/access/`, #2264).
 
-The seven `apps/*/functions/` are **nested**
+The eight `apps/*/functions/` are **nested**
 Functions codebases deployed via `firebase.<name>.deploy.json`. They are **not**
 pnpm workspace members — the parent app's tsconfig/eslint/vitest cover them.
 
@@ -299,12 +275,12 @@ re-adding an interface fails nothing.
 **tools/** — `test-fixtures` (Admin SDK seed/teardown, `create-super-user`) ·
 `migrations` · `cmun-table` (moves the legacy `CMUN` CEP-faixa → IBGE table
 between projects, #785) · `deploy-env` (**the** source of truth for which `.env*`
-files a Functions deploy artifact may contain — shared by all eight
+files a Functions deploy artifact may contain — shared by all nine
 `prepare-deploy.mjs`, and what keeps `.env.secrets` out of `gcf-sources-*`).
 Firebase configs: `firebase.json` (prod), `firebase.staging.json`,
 emulator-only `firebase.{functions,rules,e2e}.json` plus
 `firebase.mercado-livre{,.tasks}.json` and
-`firebase.{shopee,loja-integrada}.tasks.json`, and eight deploy-isolated
+`firebase.{shopee,loja-integrada,amazon}.tasks.json`, and nine deploy-isolated
 `firebase.<codebase>.deploy.json`. ⚠️ **Three** `firebase.mercado-livre*.json`
 now sit one dot apart, and only one of them deploys:
 `firebase.mercado-livre.json` (emulator, firestore only) and
@@ -321,7 +297,7 @@ can push nothing.
 ```bash
 pnpm install                                # per worktree too; apps read ../../.env.local
 pnpm --filter @delfrance/web dev            # ONE app — prefer this
-pnpm dev                                    # WARNING: 12 dev servers, :3000-:3011
+pnpm dev                                    # WARNING: 10 dev servers, :3000 + :3003-:3011
 pnpm turbo run lint typecheck               # before commits
 pnpm format:check                           # a CI gate; `pnpm format` fixes
 pnpm turbo run test
@@ -380,10 +356,9 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   skill. **New page or form in `apps/web`** → `apps/web/CLAUDE.md`.
 - **New channel webhook or OAuth callback** → its **own app**,
   `apps/<channel>/app/api/{webhooks,oauth}/<channel>/…` — one App Hosting
-  backend per channel. Never in `apps/web`, and no longer in
-  `apps/integrations`. Heavy work dispatches to a Cloud Function; the route
-  handler responds 200 fast. For an **inbound notification receiver**, build on
-  the shared pipeline (`defineNotificationPipeline` in
+  backend per channel. Never in `apps/web`. Heavy work dispatches to a Cloud
+  Function; the route handler responds 200 fast. For an **inbound notification
+  receiver**, build on the shared pipeline (`defineNotificationPipeline` in
   `@delfrance/data/admin/notifications`) via the `webhook-notifications` skill —
   never hand-roll the persistence/retry/sweep triad again.
 - **A whole new MARKETPLACE channel** (Shopee, Magalu, Amazon…) → the
@@ -394,13 +369,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   is EVIDENCE, not a template: the `orderML` pedido mirror, User Products,
   `tokenDuravel` and its unsigned webhook are ML-only, and a capability ML LACKS
   (virtual kits) is not one the domain lacks.
-- **Does your change need something *run* against production data or infra?**
-  Don't do it and don't leave a TODO — surface it, **ask whether to open the
-  tracking issue**, and open it only on a yes. Then label it
-  **`needs-migration-window`** (plus a `task:` label, usually `ops-deploy`), link
-  it from the PR **and from #1208** — the one ordered cutover runbook — and say
-  in the issue *why earlier is wrong*. Shape: the closed-but-readable #899–#908
-  for a deploy, #869 for a backfill. Rule 8 / ADR 0013.
+- **Production operations** follow rule 8. Document prerequisites and an
+  explicit human rollout. The original project migration is complete.
 - **Re-implementing a rule that already runs on another surface? Extract it to
   `packages/schemas` instead.** `apps/web` has no dependency edge to any `apps/*`
   and none is possible, so a browser surface that needs a server rule has exactly
@@ -416,29 +386,12 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   Both were green, both were commented, and one painted a ✗ on a row the same
   module labelled *vincula*. Reviewers cannot diff two files by eye; the compiler
   can, once there is only one.
-- **Changing the shape of data that already exists? Write a one-time migration
-  script — do not migrate gradually.** A one-time `tools/migrations` script beats
-  every incremental alternative here: dual-shape reads, a compat/fallback branch,
-  lazy backfill-on-read, a derived field kept in sync by a trigger. All of those
-  buy one thing — *surviving indefinitely without a cutover* — and there **is** a
-  cutover (rule 8), so they pay for something already bought and leave permanent
-  compat code nobody deletes. #869 worked this exact trade and rejected the
-  derived-field version: schema change → both rulesets regenerate → both
-  snapshots refresh → a sync trigger → a new index → every query site touched →
-  *and it still needs a backfill*. The script is strictly less machinery. Follow
-  the `tools/migrations` contract (`README.md`): `--project` required and matched
-  against the service account, dry-run the default, JSONL log in `out/`, a pure
-  `transform.ts` with unit tests. **Idempotent and re-runnable is not optional** —
-  the legacy app keeps writing the *source* project until the window switches it
-  off, so a run before the window is partially superseded and the authoritative
-  run is the one *inside* it. ⚠️ **Staging data does not
-  need to migrate.** The window moves *production* data; staging is disposable and
-  re-seedable from `tools/test-fixtures`, so a script only has to be correct
-  against production shapes — if staging is easier to re-seed than to fix, re-seed
-  it, and never hold a design hostage to staging rows. A staging run is a
-  **rehearsal** (dry-run counts, then a clean second pass as the idempotence
-  check), never a data-preservation goal. ⚠️ **The script is not done until its
-  issue exists** — a merged script nobody runs is a no-op.
+- **Changing existing document shapes** requires a backwards-compatible
+  rollout and, if existing rows must change, a one-time `tools/migrations`
+  script. Match `--project` against the service account, default to dry-run,
+  log JSONL into `out/`, and test the pure transition and idempotent rerun.
+  Guard writes against production changes during the scan. Rehearse on staging
+  and include verification and rollback in the runbook. Rule 8 applies.
 - **Writing something that decides whether two values are "the same"? Test the
   fold's SCOPE, not just that it applies.** A *fold* is any transform whose
   output drives an equality, a `Set`/`Map` key or a diff — `normalizeLoose`, the
@@ -492,8 +445,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
 - Firebase backend stays. **Node 24 everywhere**, named by `.nvmrc` and
   guarded by `node-runtime-unified.test.js`; App Hosting's runtime is a backend
   setting, recorded in ADR 0013 Phase 3 step 2. Zod is the schema source of truth.
-- **firebase-admin and firebase-functions are pinned EXACT — `14.5.1` and
-  `7.4.0` — in the catalog AND in all nine deploy-artifact manifests, and do not
+- **firebase-admin and firebase-functions are pinned EXACT — `14.7.0` and
+  `7.4.1` — in the catalog AND in all nine deploy-artifact manifests, and do not
   lower either below admin v14 / functions 7.3.0.** `apps/functions` needs the v8
   Pipelines API + `FieldValue.maximum/minimum` (a downgrade fails typecheck), and
   7.3.0 is the first firebase-functions whose peer range admits
@@ -517,7 +470,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   core, `./react` adds the `react-hooks` warns (plugin supplied by
   `eslint-config-next`, or registered locally as in `packages/ui`), and
   `typeAware(...)` layers the async-correctness rules scoped to the workspace's
-  tsconfig `include`. The 11 Next apps spread base + react + `eslint-config-next`
+  tsconfig `include`. The 9 Next apps spread base + react + `eslint-config-next`
   + `typeAware(...)` with `prettier` LAST; libraries spread base + `typeAware(scoped)`
   + `prettier`. Only `apps/docs` (Astro) and `packages/config-tsconfig` (JSON-only)
   are not linted.
@@ -526,7 +479,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   `noUnusedLocals` in `packages/config-tsconfig/base.json`, with core
   `no-unused-vars` re-enabled for `.js`/`.mjs` only — `typeAware`'s glob is
   TS-only, which would silently exclude every rule and backstop in
-  `packages/config-eslint/rules` and the eight `prepare-deploy.mjs`. Before #1445
+  `packages/config-eslint/rules` and the nine `prepare-deploy.mjs`. Before #1445
   all three mechanisms were off at once and a dead import was invisible
   repo-wide: #1442 orphaned a `useQuery` import that survived typecheck 28/28,
   lint 30/30 and 3013 web tests. ⚠️ The severity is not cosmetic — **no lint
@@ -607,11 +560,11 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   type — never by the member set, which is not an identity: `'1' | '2'` is both
   `IndIncentivo` and the NF-e engine's `TpAmb`, and matching on the set once
   rewrote `tpImp: '1'` (DANFE layout) to `MOD_BCST.listaNegativa`.
-- Firebase App Hosting deploys **every** Next app — 11 `apphosting.yaml` files, 11
-  Next apps, no exception since `webchat` (the one static export, served by
-  `firebase.json` hosting) was dropped on 2026-09-07; `firebase.json` no longer
-  has a `hosting` key at all. Heavy work goes to Cloud Functions. Public legal
-  pages live in `apps/legal`; broader public portal pages remain deferred.
+- Firebase App Hosting deploys **every** Next app — 9 `apphosting.yaml` files for
+  9 Next apps; `firebase.json` has no `hosting` key since `webchat` (the one
+  static export) was dropped on 2026-09-07. Heavy work goes to Cloud Functions.
+  Public legal pages live in `apps/web`'s `app/(legal)/`; broader public portal
+  pages remain deferred.
   ⚠️ An `apphosting.yaml` carries only `runConfig` +
   `env` — no build-root and no build command — so anything the **buildpack**
   gets wrong has to be fixed in the manifest itself (see the `next` pin under
@@ -621,12 +574,12 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   cataloged and referenced as `catalog:`; single-consumer deps stay literal.
   `catalogMode: strict` routes `pnpm add` through the catalog. **Five** things
   NEVER use `catalog:`, and all five are ONE rule — an **external resolver
-  reads the manifest without our lockfile or workspace context**: the 7 nested
+  reads the manifest without our lockfile or workspace context**: the 8 nested
   `apps/*/functions` manifests (not workspace members), `apps/functions`'
   runtime `dependencies` (every `prepare-deploy.mjs` copies `dependencies`
   verbatim into an artifact that plain cloud `npm install` must resolve), all
   `peerDependencies` (libraries keep broad ranges), `workspace:*` specs, and
-  **`next` in the 11 `apps/*/package.json` that have an `apphosting.yaml`** —
+  **`next` in the 9 `apps/*/package.json` that have an `apphosting.yaml`** —
   an exact literal there, never `catalog:` and never a `^` range. The App
   Hosting buildpack `google.nodejs.firebasenextjs` derives `FRAMEWORK_VERSION`
   from a lockfile it cannot read (`pnpm-lock.yaml`), silently falls back to the
@@ -641,21 +594,21 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   fixed this once (with `^16.2.6`); the catalog migration silently undid it and
   nothing failed until a human tried to deploy months later —
   `packages/config-eslint/rules/apphosting-next-pinned.test.js` is that missing
-  signal. ⚠️ Those eight artifact
+  signal. ⚠️ Those nine artifact
   `dependencies` blocks are literal **and**, for `firebase-admin` +
   `firebase-functions`, **exact** — no lockfile reaches the cloud, so a range
   there ships an untested version (see the firebase pins above);
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` enforces it.
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
-  "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.5.1`)
-  and `firebase-functions` (`7.4.0`). ⚠️ `next` propagates by **copy**, not by
-  reference: the catalog is still where a bump *starts*, but it is **12
-  deliberate edits** — the catalog plus the 11 App Hosting app manifests — and
+  "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.7.0`)
+  and `firebase-functions` (`7.4.1`). ⚠️ `next` propagates by **copy**, not by
+  reference: the catalog is still where a bump *starts*, but it is **10
+  deliberate edits** — the catalog plus the 9 App Hosting app manifests — and
   the guard above fails on drift. ⚠️ `packages/ui`'s devDependency is now its
   **SOLE** remaining `catalog:` consumer — `apps/webchat` was the other, deleted
   with the webchat widget — which makes that one spec load-bearing: literalise it
   and `cleanupUnusedCatalogs: true` deletes `next: 16.5.1` from the catalog on the
-  next install, leaving the 11 app pins agreeing with nothing. There is no margin
+  next install, leaving the 9 app pins agreeing with nothing. There is no margin
   left; a change that must touch it adds a replacement keeper in the same commit. Do not bump it with `pnpm add` — under `catalogMode: strict`
   that rewrites the spec back to `catalog:`, the exact string that blocks the
   deploy. **`packageManager` is the sole authority for pnpm *in CI*** — corepack

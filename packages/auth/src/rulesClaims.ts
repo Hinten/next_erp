@@ -10,8 +10,10 @@ import { PERM } from './permissions';
  *
  * The `permissions` claim stays the source of truth for app code (`hasPerm`);
  * these claims are a rules-only projection and must always be minted together
- * with it (see the 3 mint points: apps/integrations admin routes +
- * tools/test-fixtures grant-all-perms).
+ * with it (see the mint points: `@delfrance/data/admin/cargo-claims`, driven
+ * by the access coordinator in apps/functions/src/access/ — callables in
+ * accessApi.ts, worker in processAccessOperation.ts — + tools/test-fixtures
+ * grant-all-perms / create-super-user / access-operations).
  */
 export const ACTION_K = { read: 1, write: 2, delete: 4 } as const;
 

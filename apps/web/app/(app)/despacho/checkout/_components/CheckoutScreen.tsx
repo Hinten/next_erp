@@ -42,6 +42,7 @@ import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
 import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
 
 import { useCheckoutReducer } from './useCheckoutReducer';
+import { readPrintFormats, savePrintFormat } from './printPreferences';
 import { useScanPipeline } from './useScanPipeline';
 import { useConfirm } from './useConfirm';
 import { useComprarEtiquetaBridge } from './useComprarEtiquetaBridge';
@@ -90,6 +91,12 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
   } | null>(null);
 
   const { state, dispatch, bumpEpoch, currentEpoch } = useCheckoutReducer();
+  const uid = user?.uid ?? null;
+  useEffect(() => {
+    const formats = readPrintFormats(uid);
+    dispatch({ type: 'format/danfe', value: formats.formatoDanfe });
+    dispatch({ type: 'format/etiqueta', value: formats.formatoEtiqueta });
+  }, [uid, dispatch]);
   // What Salvar is waiting on, when it is not the save itself (the Loja
   // Integrada paid re-check can take a cold start plus a paced read).
   const [statusSalvar, setStatusSalvar] = useState<string | null>(null);
@@ -116,6 +123,9 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
 
   const finderRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  // The finder's text: screen state (not the reducer), so the post-save reset
+  // can empty it for the next pedido.
+  const [finderText, setFinderText] = useState('');
 
   // ── Load ──────────────────────────────────────────────────────────────────
   const loadPedido = useCallback(
@@ -143,11 +153,14 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
   // ── Finder ──────────────────────────────────────────────────────────────────
   const handleFind = useCallback(
     async (text: string) => {
+      const epoch = currentEpoch();
       dispatch({ type: 'finder/busy', busy: true });
       try {
         const result = fixture?.find
           ? await fixture.find(text)
           : await findPedidoCandidates(db, text);
+        // A reset or reload supersedes searches that could reopen the old order.
+        if (epoch !== currentEpoch()) return;
         if (result.kind === 'none') {
           dispatch({ type: 'finder/busy', busy: false });
           showErrorNotification({
@@ -161,15 +174,13 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
           dispatch({ type: 'finder/many', candidates: result.candidates });
         }
       } catch (err) {
-        dispatch({ type: 'finder/busy', busy: false });
-        if (err instanceof FirebaseError) {
-          showErrorNotification({ title: 'Erro ao buscar', message: err.message });
-        } else {
-          throw err;
-        }
+        const active = epoch === currentEpoch();
+        if (active) dispatch({ type: 'finder/busy', busy: false });
+        if (!(err instanceof FirebaseError)) throw err;
+        if (active) showErrorNotification({ title: 'Erro ao buscar', message: err.message });
       }
     },
-    [db, fixture, loadPedido, dispatch],
+    [db, fixture, loadPedido, dispatch, currentEpoch],
   );
 
   const handlePick = useCallback(
@@ -186,12 +197,17 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     [dispatch],
   );
 
-  const handleClear = useCallback(() => {
+  const resetCheckout = useCallback(() => {
     const epoch = bumpEpoch();
     resetQueue(epoch);
-    dispatch({ type: 'clear', epoch });
-    scanRef.current?.focus();
+    dispatch({ type: 'reset', epoch });
+    setFinderText('');
   }, [bumpEpoch, resetQueue, dispatch]);
+
+  const handleClear = useCallback(() => {
+    setTikTokConcluido(null);
+    resetCheckout();
+  }, [resetCheckout]);
 
   const handleReload = useCallback(() => {
     const { pedidoId } = stateRef.current;
@@ -458,11 +474,8 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
         }
       }
 
-      // 5. Reset the screen + focus the finder for the next pedido.
-      const epoch = bumpEpoch();
-      resetQueue(epoch);
-      dispatch({ type: 'reset', epoch });
-      finderRef.current?.focus();
+      // 5. Reset the screen + empty and focus the finder for the next pedido.
+      resetCheckout();
     } finally {
       if (tiktokTab && !tiktokTabUtilizada && !tiktokTab.closed) tiktokTab.close();
       dispatch({ type: 'save/done' });
@@ -479,8 +492,7 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     ui,
     confirmDialog,
     reportPostSave,
-    bumpEpoch,
-    resetQueue,
+    resetCheckout,
     dispatch,
   ]);
 
@@ -508,6 +520,8 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     <Stack gap="md" h="calc(100vh - 120px)">
       <PedidoFinder
         ref={finderRef}
+        value={finderText}
+        onChange={setFinderText}
         onFind={handleFind}
         busy={state.finderBusy}
         manyCandidates={state.manyCandidates}
@@ -515,71 +529,86 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
         onDismiss={() => dispatch({ type: 'finder/dismiss' })}
       />
 
-      {state.status === 'loading' && (
-        <Center flex={1}>
-          <Loader />
-        </Center>
-      )}
+      <Group align="stretch" gap="md" style={{ flex: 1, minHeight: 0 }} wrap="nowrap">
+        <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
+          {state.status === 'loading' && (
+            <Center flex={1}>
+              <Loader />
+            </Center>
+          )}
 
-      {state.status === 'error' && state.message && (
-        <Alert color="red" variant="light" title="Erro">
-          {state.message}
-        </Alert>
-      )}
+          {state.status === 'error' && state.message && (
+            <Alert color="red" variant="light" title="Erro">
+              {state.message}
+            </Alert>
+          )}
 
-      {!loaded && tiktokConcluido && (
-        <Alert
-          title={'TikTok Shop · Pedido ' + (tiktokConcluido.numero ?? tiktokConcluido.pedidoId)}
-        >
-          <Stack gap="xs">
-            <TikTokSellerLink href={tiktokConcluido.url} />
-            <NfeStatusTile db={db} pedidoId={tiktokConcluido.pedidoId} mostrarXml />
-          </Stack>
-        </Alert>
-      )}
+          {!loaded && tiktokConcluido && (
+            <Alert
+              title={'TikTok Shop · Pedido ' + (tiktokConcluido.numero ?? tiktokConcluido.pedidoId)}
+            >
+              <Stack gap="xs">
+                <TikTokSellerLink href={tiktokConcluido.url} />
+                <NfeStatusTile db={db} pedidoId={tiktokConcluido.pedidoId} mostrarXml />
+              </Stack>
+            </Alert>
+          )}
 
-      {loaded && state.pedido && state.pedidoId && state.engine && (
-        <Group align="stretch" gap="md" style={{ flex: 1, minHeight: 0 }} wrap="nowrap">
-          <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
-            <PedidoHeader pedido={state.pedido} pedidoId={state.pedidoId} />
-            <CheckoutBanners
-              observacoesInternas={state.pedido.observacoesInternas}
-              existingCheckout={state.existingCheckout}
-              incidentes={state.incidentes}
-            />
-            <ScanInput ref={scanRef} onScan={enqueueScan} />
-            <SimpleGrid cols={2} spacing="md" style={{ flex: 1, minHeight: 0 }}>
-              <ScanLogPane log={state.engine.log} onDelete={handleDelete} />
-              <ExpectedPane db={db} expected={state.engine.expected} produtos={state.produtos} />
-            </SimpleGrid>
-            <BottomBar
-              onClear={handleClear}
-              onReload={handleReload}
-              onSave={handleSave}
-              saving={state.saving}
-              status={statusSalvar}
-              canSave={user !== null && canWrite}
-            />
-          </Stack>
-          <CheckoutSidebar
-            db={db}
-            pedido={state.pedido}
-            pedidoId={state.pedidoId}
-            uid={user?.uid ?? null}
-            nfeClient={nfeClient}
-            freightClient={freightClient}
-            mercadoLivreClient={mercadoLivreClient}
-            shopeeClient={shopeeClient}
-            lojaIntegradaClient={lojaIntegradaClient}
-            amazonClient={amazonClient}
-            formatoDanfe={state.formatoDanfe}
-            onFormatoDanfe={(v) => dispatch({ type: 'format/danfe', value: v })}
-            formatoEtiqueta={state.formatoEtiqueta}
-            onFormatoEtiqueta={(v) => dispatch({ type: 'format/etiqueta', value: v })}
-            onReload={handleReload}
-          />
-        </Group>
-      )}
+          {loaded && state.pedido && state.pedidoId && state.engine && (
+            <>
+              <PedidoHeader pedido={state.pedido} pedidoId={state.pedidoId} />
+              <CheckoutBanners
+                observacoesInternas={state.pedido.observacoesInternas}
+                existingCheckout={state.existingCheckout}
+                incidentes={state.incidentes}
+              />
+              <ScanInput key={state.epoch} ref={scanRef} onScan={enqueueScan} />
+              <SimpleGrid cols={2} spacing="md" style={{ flex: 1, minHeight: 0 }}>
+                <ScanLogPane log={state.engine.log} onDelete={handleDelete} />
+                <ExpectedPane
+                  db={db}
+                  expected={state.engine.expected}
+                  produtos={state.produtos}
+                  onRestoreFocus={() => scanRef.current?.focus()}
+                />
+              </SimpleGrid>
+              <BottomBar
+                onClear={handleClear}
+                onReload={handleReload}
+                onSave={handleSave}
+                saving={state.saving}
+                status={statusSalvar}
+                canSave={user !== null && canWrite}
+              />
+            </>
+          )}
+        </Stack>
+        {/* Always mounted: the "Outros checkouts" history stays visible between
+            pedidos, which is exactly when a reprint is most likely. */}
+        <CheckoutSidebar
+          db={db}
+          pedido={loaded ? state.pedido : null}
+          pedidoId={loaded ? state.pedidoId : null}
+          uid={uid}
+          nfeClient={nfeClient}
+          freightClient={freightClient}
+          mercadoLivreClient={mercadoLivreClient}
+          shopeeClient={shopeeClient}
+          lojaIntegradaClient={lojaIntegradaClient}
+          amazonClient={amazonClient}
+          formatoDanfe={state.formatoDanfe}
+          onFormatoDanfe={(value) => {
+            dispatch({ type: 'format/danfe', value });
+            savePrintFormat(uid, 'formatoDanfe', value);
+          }}
+          formatoEtiqueta={state.formatoEtiqueta}
+          onFormatoEtiqueta={(value) => {
+            dispatch({ type: 'format/etiqueta', value });
+            savePrintFormat(uid, 'formatoEtiqueta', value);
+          }}
+          onReload={handleReload}
+        />
+      </Group>
 
       {confirmDialog.element}
       {comprarBridge.element}

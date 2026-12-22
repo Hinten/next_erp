@@ -91,6 +91,15 @@ export interface DeleteSubtreeOptions {
    * half-committed batch.
    */
   deadline?: number;
+  /**
+   * Leave `ref` itself alone and delete only what lies below it. For a delete
+   * cascade, whose root is already gone when it runs: deleting it again is at
+   * best a no-op, and at worst deletes a NEW document written at the same path
+   * after the delete that fired the cascade (the NF-e slot that "Desvincular
+   * NF-e" empties and the operator then re-emits into, #2511). Defaults to
+   * `false` — every other caller deletes the root too.
+   */
+  keepRoot?: boolean;
 }
 
 export interface DeleteSubtreeReport {
@@ -173,19 +182,25 @@ async function deleteCollection(col: CollectionReference, walk: Walk): Promise<v
   }
 }
 
-/** Delete `ref` (parent-first) then recurse into whatever `listCollections()` reports. */
-async function walkSubtree(ref: DocumentReference, walk: Walk): Promise<void> {
-  // Fire-and-forget onto the shared writer, which batches and retries on its
-  // own; awaiting each delete would serialize the whole walk. The rejection is
-  // RECORDED, never swallowed — one stale ref racing another sweep to NOT_FOUND
-  // must not abandon the backlog, but a permission or quota failure has to be
-  // visible in the report. Mirrors `RecursiveDelete.onQueryEnd`, which does the
-  // same thing with an error counter.
-  walk.writer.delete(ref).catch((err: unknown) => {
-    walk.report.failedDeletes += 1;
-    walk.report.firstError ??= err;
-  });
-  walk.report.documentsDeleted += 1;
+/**
+ * Delete `ref` (parent-first) then recurse into whatever `listCollections()`
+ * reports. `deleteRef: false` skips the first step — only for the top-level ref
+ * under {@link DeleteSubtreeOptions.keepRoot}; every descendant is deleted.
+ */
+async function walkSubtree(ref: DocumentReference, walk: Walk, deleteRef = true): Promise<void> {
+  if (deleteRef) {
+    // Fire-and-forget onto the shared writer, which batches and retries on its
+    // own; awaiting each delete would serialize the whole walk. The rejection is
+    // RECORDED, never swallowed — one stale ref racing another sweep to NOT_FOUND
+    // must not abandon the backlog, but a permission or quota failure has to be
+    // visible in the report. Mirrors `RecursiveDelete.onQueryEnd`, which does the
+    // same thing with an error counter.
+    walk.writer.delete(ref).catch((err: unknown) => {
+      walk.report.failedDeletes += 1;
+      walk.report.firstError ??= err;
+    });
+    walk.report.documentsDeleted += 1;
+  }
 
   if (outOfTime(walk)) return;
 
@@ -226,7 +241,7 @@ export async function deleteDocumentSubtree(
   };
 
   try {
-    await walkSubtree(ref, walk);
+    await walkSubtree(ref, walk, options.keepRoot !== true);
   } finally {
     // Only a writer we created is ours to close; a shared one belongs to the
     // caller, who is still queueing work onto it.

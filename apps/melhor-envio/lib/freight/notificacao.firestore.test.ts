@@ -2,6 +2,8 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  binding: vi.fn(async () => ({ exists: false }) as { exists: boolean; data?: () => unknown }),
+  inc: vi.fn(),
   where: vi.fn(),
   limit: vi.fn(),
   get: vi.fn(),
@@ -18,6 +20,11 @@ vi.mock('./melhorEnvio', () => ({
 }));
 
 vi.mock('@delfrance/data/admin/collections', () => ({
+  etiquetaIncidenteCollection: { docRef: () => ({ get: h.binding }), parse: (v: unknown) => v },
+  incidenteCollection: {
+    docRef: () => ({ get: h.inc, update: h.update }),
+    parseRead: (v: unknown) => v,
+  },
   notificacaoMelhorEnvioCollection: {},
   pedidoCollection: {
     ref: () => ({ where: h.where }),
@@ -72,4 +79,49 @@ describe('default Melhor Envio Firestore adapter', () => {
       { lastUpdateTime: updateTime },
     );
   });
+});
+
+it('routes the mapped label only to its incident, guarding concurrent edits', async () => {
+  h.where.mockClear();
+  h.update.mockClear();
+  h.binding.mockResolvedValueOnce({
+    exists: true,
+    data: () => ({ pedidoId: 'p', incidenteId: 'i', intFreteId: 'me', operacao: 'codigo' }),
+  });
+  h.inc.mockResolvedValueOnce({
+    exists: true,
+    updateTime: { seconds: 123 },
+    data: () => ({
+      resolucao: {
+        frete: {
+          printLabelId: 'x',
+          compraPendente: true,
+          estado: 'aguardandoPostagem',
+          integracaoFreteOuterRef: 'documents/int_frete/me',
+        },
+      },
+    }),
+  });
+  h.getOrder.mockResolvedValueOnce({
+    id: 'x',
+    status: 'posted',
+    tracking: 'RET1',
+    generated_at: '2026-12-01',
+  });
+  await processMelhorEnvioNotification({} as Firestore, {
+    labelId: 'x',
+    event: 'order.posted',
+    providerStatus: 'posted',
+    tracking: null,
+  });
+  expect(h.where).not.toHaveBeenCalled();
+  expect(h.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      'resolucao.frete.estado': 'postado',
+      'resolucao.frete.codigoDevolucao': 'RET1',
+      'resolucao.frete.geradoEm': '2026-12-01',
+      'resolucao.frete.compraPendente': false,
+    }),
+    { lastUpdateTime: { seconds: 123 } },
+  );
 });

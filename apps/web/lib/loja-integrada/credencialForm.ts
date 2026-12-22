@@ -26,6 +26,15 @@
  * BEFORE its own token check runs, as a 400 `LI_CORPO_INVALIDO` — whose copy
  * says "reload the page, call support", which is wrong for a bad paste. So the
  * field refuses it first ({@link bloqueioDoTokenLi}), with the same bound.
+ *
+ * ## The expiry: a date, or "o token não expira" — always said explicitly
+ *
+ * Loja Integrada's help documents a Personal Token as lasting three months, but
+ * a painel can show a token with NO expiry. The operator then ticks "O token não
+ * expira", and the write sends `expiraEm: null`. ⚠️ An EMPTY date field is never
+ * read as "não expira": it keeps the buttons disabled (`sem-data`), and the body
+ * builders answer `null` (nothing to send) rather than a `null` date — so a
+ * forgotten field can never pass as a token that does not expire.
  */
 import {
   type CorpoRenovarValidadeLi,
@@ -33,6 +42,7 @@ import {
   type JanelaDeValidadeTokenLi,
   MAX_TOKEN_LI,
   type RespostaCredencialLojaIntegrada,
+  SITUACAO_VALIDADE_TOKEN_LI,
   type StatusContaLojaIntegrada,
 } from '@delfrance/schemas';
 
@@ -62,7 +72,7 @@ export type BloqueioDoFormularioLi =
   /** The status has not loaded: there is no version to send. */
   | 'sem-status'
   | BloqueioDoTokenLi
-  /** No expiry date picked. */
+  /** No expiry date picked, and "O token não expira" not ticked either. */
   | 'sem-data'
   /** A date outside today..today + 120 days (São Paulo). */
   | 'data-fora-da-janela'
@@ -86,22 +96,40 @@ export const MENSAGEM_TOKEN_LONGO =
   `O texto colado tem mais de ${String(MAX_TOKEN_LI)} caracteres: longo demais para um ` +
   'Personal Token. Copie de novo só o token no painel da Loja Integrada.';
 
-export interface EntradaDoFormularioLi {
+/** The expiry part of the form: the date field and the "O token não expira" checkbox. */
+export interface ValidadeDoFormularioLi {
+  /**
+   * The "O token não expira" checkbox. Ticked ⇒ the write sends `expiraEm: null`
+   * and the date field plays no part (the panel disables and empties it).
+   */
+  readonly naoExpira: boolean;
+  /** The date field, `YYYY-MM-DD`; `null` while empty — NEVER read as "não expira". */
+  readonly expiraEm: string | null;
+}
+
+export interface EntradaDoFormularioLi extends ValidadeDoFormularioLi {
   /** {@link bloqueioDoTokenLi} of the field — never the token itself. */
   readonly bloqueioDoToken: BloqueioDoTokenLi | null;
-  readonly expiraEm: string | null;
   readonly janela: JanelaDeValidadeTokenLi;
   /** The last status the panel holds; `undefined` while it loads or after it failed. */
   readonly status: StatusContaLojaIntegrada | undefined;
+}
+
+/** What is wrong with the expiry part, or `null`: "não expira" needs no date. */
+function bloqueioDaValidade(
+  e: ValidadeDoFormularioLi & { readonly janela: JanelaDeValidadeTokenLi },
+): BloqueioDoFormularioLi | null {
+  if (e.naoExpira) return null;
+  if (e.expiraEm === null) return 'sem-data';
+  if (!dataNaJanela(e.expiraEm, e.janela)) return 'data-fora-da-janela';
+  return null;
 }
 
 /** Why "Validar e salvar" is disabled, or `null` when it may be sent. */
 export function bloqueioAoSalvar(e: EntradaDoFormularioLi): BloqueioDoFormularioLi | null {
   if (e.status === undefined) return 'sem-status';
   if (e.bloqueioDoToken !== null) return e.bloqueioDoToken;
-  if (e.expiraEm === null) return 'sem-data';
-  if (!dataNaJanela(e.expiraEm, e.janela)) return 'data-fora-da-janela';
-  return null;
+  return bloqueioDaValidade(e);
 }
 
 /**
@@ -114,32 +142,48 @@ export function bloqueioAoRenovar(
 ): BloqueioDoFormularioLi | null {
   if (e.status === undefined) return 'sem-status';
   if (!e.status.configurado || e.status.versaoCredencialUs === null) return 'sem-credencial';
-  if (e.expiraEm === null) return 'sem-data';
-  if (!dataNaJanela(e.expiraEm, e.janela)) return 'data-fora-da-janela';
-  return null;
+  return bloqueioDaValidade(e);
+}
+
+/**
+ * The `expiraEm` a write sends: `null` when "O token não expira" is ticked, the
+ * picked date otherwise — and `undefined` when there is neither, so an empty
+ * date field can never go out as "não expira".
+ */
+function expiraEmDoEnvio(v: ValidadeDoFormularioLi): string | null | undefined {
+  if (v.naoExpira) return null;
+  return v.expiraEm === null ? undefined : v.expiraEm;
 }
 
 /**
  * The save body, exactly the route's three keys: the token trimmed at both
- * ends, the picked date, and the version of the status the operator saw.
+ * ends, the picked date (or `null` for "o token não expira"), and the version of
+ * the status the operator saw. `null` — nothing to send — when the form has
+ * neither a date nor "não expira".
  */
 export function montarCorpoSalvar(
   token: string,
-  expiraEm: string,
+  validade: ValidadeDoFormularioLi,
   status: StatusContaLojaIntegrada,
-): CorpoSalvarCredencialLi {
+): CorpoSalvarCredencialLi | null {
+  const expiraEm = expiraEmDoEnvio(validade);
+  if (expiraEm === undefined) return null;
   return { token: token.trim(), expiraEm, versaoEsperada: status.versaoCredencialUs };
 }
 
 /**
  * The renewal body, or `null` when there is no stored credential to renew (its
- * version is never `null` on the wire: there is always a token to renew).
+ * version is never `null` on the wire: there is always a token to renew), or
+ * when the form has neither a date nor "não expira". A renewal moves the stored
+ * token between a date and no expiry, either way.
  */
 export function montarCorpoRenovar(
-  expiraEm: string,
+  validade: ValidadeDoFormularioLi,
   status: StatusContaLojaIntegrada,
 ): CorpoRenovarValidadeLi | null {
   if (!status.configurado || status.versaoCredencialUs === null) return null;
+  const expiraEm = expiraEmDoEnvio(validade);
+  if (expiraEm === undefined) return null;
   return { expiraEm, versaoEsperada: status.versaoCredencialUs };
 }
 
@@ -165,8 +209,12 @@ function sufixoReconexao(r: RespostaCredencialLojaIntegrada): string {
   return r.reconexaoResolvida ? ' A reconexão pendente foi resolvida.' : '';
 }
 
-/** `'até 31/12/2026'`, or nothing when the answer carries no date. */
+/**
+ * `' Validade até 31/12/2026.'`, `' O token não expira.'` for a token saved with
+ * no expiry, or nothing when the answer carries neither.
+ */
 function ateADataDe(r: RespostaCredencialLojaIntegrada): string {
+  if (r.situacaoValidade === SITUACAO_VALIDADE_TOKEN_LI.naoExpira) return ' O token não expira.';
   return r.expiraEm === null ? '' : ` Validade até ${dataCivilParaExibicao(r.expiraEm)}.`;
 }
 

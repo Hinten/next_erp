@@ -17,6 +17,7 @@ import {
 } from '@/lib/freight/compraEtiqueta';
 import { MelhorEnvioContaNotConfiguredError } from '@/lib/freight/melhorEnvioErrors';
 import { processMelhorEnvioNotification } from '@/lib/freight/notificacao';
+import { TAG_LOG_RECUSA_MELHOR_ENVIO } from '@/lib/freight/respond';
 import { FirestoreFake } from '@/lib/freight/testing/fakeFirestore';
 
 // The route runs the REAL comprarEtiqueta pipeline and the REAL claim
@@ -120,9 +121,52 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     expect((await POST(req(VALID_BODY))).status).toBe(401);
   });
 
-  it('returns 403 for a caller without frete.write', async () => {
-    h.verifyIdToken.mockResolvedValue({ uid: 'u1', permissions: PERM.frete.read.toString() });
-    expect((await comprar()).status).toBe(403);
+  describe('who may buy (podeComprarEtiqueta)', () => {
+    const comPermissoes = (...bits: bigint[]) =>
+      h.verifyIdToken.mockResolvedValue({
+        uid: 'u1',
+        permissions: bits.reduce((a, b) => a | b, 0n).toString(),
+      });
+
+    it('⭐ the packer cargo (Frete Ler + Pedidos Editar, no Frete Editar) buys the label', async () => {
+      comPermissoes(PERM.frete.read, PERM.pedido.read, PERM.pedido.write);
+      const res = await comprar();
+      expect(res.status).toBe(200);
+      expect(h.checkout).toHaveBeenCalledTimes(1);
+      expect(frete()).toMatchObject({ printLabelId: 'new-label' });
+    });
+
+    it('frete.write still buys, as before', async () => {
+      comPermissoes(PERM.frete.read, PERM.frete.write);
+      expect((await comprar()).status).toBe(200);
+    });
+
+    it.each<[string, bigint[]]>([
+      ['frete.read alone (quote and print only)', [PERM.frete.read]],
+      ['frete.read + pedido.read', [PERM.frete.read, PERM.pedido.read]],
+      ['frete.read + pedido.delete', [PERM.frete.read, PERM.pedido.delete]],
+      ['frete.read + frete.delete', [PERM.frete.read, PERM.frete.delete]],
+    ])(
+      'NEAR-MISS: %s ⇒ 403 ME_COMPRA_SEM_PERMISSAO before any read, claim or Melhor Envio call',
+      async (_rotulo, bits) => {
+        comPermissoes(...bits);
+        const res = await comprar();
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({ code: 'ME_COMPRA_SEM_PERMISSAO' });
+        expect(h.loadCtx).not.toHaveBeenCalled();
+        expect(h.addToCart).not.toHaveBeenCalled();
+        expect(fake.dados(CLAIM)).toBeUndefined();
+        expect(frete()).toEqual({});
+      },
+    );
+
+    it('NEAR-MISS: pedido.write WITHOUT frete.read is refused at the door (the generic 403)', async () => {
+      comPermissoes(PERM.pedido.write);
+      const res = await comprar();
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Sem permissão para esta operação.' });
+      expect(h.addToCart).not.toHaveBeenCalled();
+    });
   });
 
   it('returns 400 when the body is missing pedidoId', async () => {
@@ -219,6 +263,41 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     h.addToCart.mockRejectedValue(new MelhorEnvioValidationError('inválido', { to: ['x'] }, {}));
     const res = await comprar();
     expect(res.status).toBe(422);
+  });
+
+  it.each([
+    [
+      'add-to-cart',
+      () =>
+        h.addToCart.mockRejectedValue(
+          new MelhorEnvioValidationError('inválido', { to: ['x'] }, {}),
+        ),
+    ],
+    [
+      'checkout',
+      () =>
+        h.checkout.mockRejectedValue(new MelhorEnvioValidationError('inválido', { to: ['x'] }, {})),
+    ],
+  ])('logs a 422 refused at %s with the pedido and the step', async (etapa, preparar) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    preparar();
+    expect((await comprar()).status).toBe(422);
+    const linhas = warn.mock.calls
+      .map(([linha]) => (typeof linha === 'string' && linha.startsWith('{') ? linha : null))
+      .filter((linha): linha is string => linha !== null)
+      .map((linha) => JSON.parse(linha) as Record<string, unknown>)
+      .filter((linha) => linha.message === TAG_LOG_RECUSA_MELHOR_ENVIO);
+    expect(linhas).toEqual([
+      {
+        rota: 'comprar',
+        pedidoId: 'ped-1',
+        etapa,
+        mensagem: 'inválido',
+        campos: { to: 'x' },
+        severity: 'WARNING',
+        message: TAG_LOG_RECUSA_MELHOR_ENVIO,
+      },
+    ]);
   });
 
   describe('shipment progress (#1801)', () => {

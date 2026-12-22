@@ -129,16 +129,28 @@ async function openColumnFilter(page: Page, columnLabel: string) {
 }
 
 /**
- * Open a column's filter popover, type a substring and apply (string columns →
- * `contains`).
+ * Apply a text filter using the column default unless a mode is requested.
  */
 export async function applyTextFilter(
   page: Page,
   columnLabel: string,
   value: string,
+  mode?: 'Contém' | 'Termina com' | 'Igual a' | 'Inteligente',
 ): Promise<void> {
   const popover = await openColumnFilter(page, columnLabel);
-  await popover.getByLabel(`${columnLabel} contém`, { exact: true }).fill(value);
+  if (mode) {
+    await popover.getByRole('combobox', { name: 'Modo de busca', exact: true }).click();
+    // A column may append a warning to a mode's label (/pedidos' Número shows
+    // "Contém (lento: …)"), so match the mode name with an optional "(…)" suffix.
+    await popover.getByRole('option', { name: new RegExp(`^${mode}(?: \\(.*\\))?$`) }).click();
+  }
+  const input = mode
+    ? popover.getByLabel(
+        `${columnLabel} ${mode === 'Inteligente' ? 'busca inteligente' : mode.toLowerCase()}`,
+        { exact: true },
+      )
+    : popover.getByRole('textbox');
+  await input.fill(value);
   await popover.getByRole('button', { name: 'Aplicar', exact: true }).click();
 }
 

@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -11,12 +12,16 @@ import { jobBlocks, stripComments } from './lib/workflow-scan.js';
  *
  * ## Why this exists
  *
- * `packages/integrations/nfe/ca/` tracks exactly one file — its own
- * `.gitignore`, which ignores every `sefaz-*.pem`. So a chain is on a runner's
- * disk only if that job's `fetch:sefaz-ca` put it there (or a cache restored a
- * previous run's fetch). A slot no job fetches is not "degraded": it is ENOENT
- * at the first call, thrown by `runtime.ts:loadChain` before a byte reaches
- * SEFAZ.
+ * `packages/integrations/nfe/ca/` tracks the PRODUCAO chains and ignores every
+ * HOMOLOGACAO one, and homologacao is the only ambiente a live lane reaches. So
+ * a homologacao chain is on a runner's disk only if that job's `fetch:sefaz-ca`
+ * put it there (or a cache restored a previous run's fetch). A slot no job
+ * fetches is not "degraded": it is ENOENT at the first call, thrown by
+ * `runtime.ts:loadChain` before a byte reaches SEFAZ.
+ *
+ * The producao half is the second `describe` below: App Hosting builds from a
+ * clean clone and runs no fetch, so an uncommitted producao chain is a 503 on
+ * every route of the deployed backend, with every CI lane green.
  *
  * ⚠️ And that failure is INVISIBLE until the job runs, because the contingency
  * transports are **lazy**: `rt.svc()` and `rt.an()` read their chain on first
@@ -46,8 +51,20 @@ import { jobBlocks, stripComments } from './lib/workflow-scan.js';
 /** Where the chain slots are declared and read. */
 const RUNTIME_FILE = 'apps/nfe/lib/nfe/runtime.ts';
 
-/** The `ca/` directory whose emptiness is this guard's whole premise. */
+/** The `ca/` directory: homologacao chains ignored, producao chains committed. */
 const CA_DIR = 'packages/integrations/nfe/ca';
+
+/**
+ * SHA-256 of the self-signed anchor each committed producao bundle must end in.
+ * `ca/README.md` records how each one was verified against a source other than
+ * SEFAZ's own server; a changed anchor needs that check again, then this row.
+ */
+const ANCORAS_PRODUCAO = {
+  SP: '6e0bff069a26994c15de2c4888cc54af84882e5495b7fbf66be9ccffec7489f6', // ICP-Brasil v10
+  'SVC-RS': '6e0bff069a26994c15de2c4888cc54af84882e5495b7fbf66be9ccffec7489f6', // ICP-Brasil v10
+  'SVC-AN': '4fa3126d8d3a11d1c4855a4f807cbad6cf919d3a5a88b03bea2c6372d93c40c9', // GlobalSign Root R46
+  AN: '96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6', // ISRG Root X1
+};
 
 /**
  * ⚠️ Normalize line endings. `core.autocrlf=true` checks these files out as
@@ -299,23 +316,25 @@ function chainCallSites(source) {
 }
 
 describe('every SEFAZ chain slot the runtime loads is fetched by its live lane', () => {
-  it('nothing is vendored — the premise still holds', () => {
-    // ⚠️ The whole guard rests on this. If chains were ever committed, a
-    // missing fetch would stop being fatal and these assertions would be
-    // enforcing a rule that no longer means anything.
-    const tracked = gitLsFiles(`${CA_DIR}/*.pem`, { includeUntracked: false });
+  it('no homologacao chain is vendored — the premise still holds', () => {
+    // ⚠️ The whole describe rests on this. If homologacao chains were ever
+    // committed, a missing fetch would stop being fatal and these assertions
+    // would be enforcing a rule that no longer means anything.
+    const tracked = gitLsFiles(`${CA_DIR}/*.pem`, { includeUntracked: false }).filter(
+      (p) => !/\/sefaz-[a-z-]+-producao\.pem$/.test(p),
+    );
     expect(
       tracked,
       [
-        `${CA_DIR}/ now tracks .pem files, so a chain no longer has to be fetched`,
-        'per run. Re-read this guard before deleting it: the reason it exists is',
-        'that an unfetched slot is ENOENT, and that is no longer true for these:',
+        `${CA_DIR}/ now tracks these non-producao chains, so they no longer have to`,
+        'be fetched per run. Re-read this guard before deleting it: the reason it',
+        'exists is that an unfetched slot is ENOENT, and that is no longer true for:',
         ...tracked.map((p) => `  - ${p}`),
       ].join('\n'),
     ).toEqual([]);
 
     expect(
-      read(`${CA_DIR}/.gitignore`),
+      read(`${CA_DIR}/.gitignore`).split('\n'),
       `${CA_DIR}/.gitignore no longer ignores sefaz-*.pem — see the message above.`,
     ).toContain('sefaz-*.pem');
   });
@@ -513,4 +532,65 @@ describe('every SEFAZ chain slot the runtime loads is fetched by its live lane',
       ].join('\n'),
     ).toEqual([]);
   });
+});
+
+describe('every SEFAZ chain slot the runtime loads ships with a producao deploy', () => {
+  const slots = Object.values(CHAIN_CALL_SITES).flatMap((c) => c.slots);
+
+  /** Certificates of one committed bundle, in file order. */
+  const bundle = (file) =>
+    (read(file).match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? []).map(
+      (pem) => new X509Certificate(pem),
+    );
+
+  const sha256 = (cert) => cert.fingerprint256.replaceAll(':', '').toLowerCase();
+
+  it('commits one producao bundle per slot, outside the ignore rule', () => {
+    // `gitLsFiles` lists tracked files plus untracked ones git does NOT ignore,
+    // so an ignored bundle sitting on this disk reads as missing here: exactly
+    // how a clean clone sees it.
+    const visible = gitLsFiles(`${CA_DIR}/*.pem`);
+    const missing = slots
+      .map((slot) => `${CA_DIR}/sefaz-${slot.toLowerCase()}-producao.pem`)
+      .filter((file) => !visible.includes(file));
+
+    expect(
+      missing,
+      [
+        'App Hosting builds apps/nfe from a clean clone and runs no fetch, and the',
+        'nfe functions artifact copies ca/ from the checkout that deploys. Without',
+        'these files the producao service answers 503 (home slot) or fails the',
+        'first time contingency is used:',
+        ...missing.map((m) => `  - ${m}`),
+        '',
+        `Capture, verify and commit them as ${CA_DIR}/README.md describes.`,
+      ].join('\n'),
+    ).toEqual([]);
+  });
+
+  it('pins an anchor for every slot, and only for real slots', () => {
+    expect(Object.keys(ANCORAS_PRODUCAO).sort()).toEqual([...slots].sort());
+  });
+
+  it.each(Object.entries(ANCORAS_PRODUCAO))(
+    '%s: CA certificates only, each signed by the next, ending in the verified anchor',
+    (slot, anchor) => {
+      const certs = bundle(`${CA_DIR}/sefaz-${slot.toLowerCase()}-producao.pem`);
+      // ⚠️ At least one intermediate AND the anchor: a lone certificate would
+      // satisfy every loop below without checking anything.
+      expect(certs.length).toBeGreaterThanOrEqual(2);
+
+      // A leaf in the bundle would be trust pinned to a certificate SEFAZ
+      // replaces every year.
+      expect(certs.filter((c) => !c.ca).map((c) => c.subject)).toEqual([]);
+
+      for (const [i, cert] of certs.entries()) {
+        const issuer = certs[i + 1] ?? cert;
+        expect(cert.verify(issuer.publicKey), `${cert.subject} is not signed by the next`).toBe(
+          true,
+        );
+      }
+      expect(sha256(certs.at(-1))).toBe(anchor);
+    },
+  );
 });

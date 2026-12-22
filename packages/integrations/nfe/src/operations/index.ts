@@ -319,6 +319,11 @@ export async function consultarLote(
  *
  * Phase A typically calls this with `args.NFe.length === 1` (one NF-e per
  * lote); batching up to 50 is a Phase B optimization.
+ *
+ * ⚠️ A REJECTED `protNFe` may come back with no `infProt.chNFe` at all
+ * (`validateRetEnviNFe`, SEFAZ-SP since 2026-12-08): the field is then
+ * `undefined` although `TProtNFe` types it `string`. Compare it, never
+ * dereference it.
  */
 export async function autorizarLote(
   call: SefazCall,

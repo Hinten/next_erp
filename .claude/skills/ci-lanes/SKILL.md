@@ -51,7 +51,7 @@ Everything here exists because of these. None is obvious, all three bite.
 | lane | gate | roots |
 | --- | --- | --- |
 | e2e-cadastros | `E2E gate (cadastros)` | `web`, `functions` |
-| e2e-vendas | `E2E gate (vendas)` | `web`, `integrations-app` |
+| e2e-vendas | `E2E gate (vendas)` | `web` |
 | e2e-emulator | `E2E gate (emulator)` | `web`, `functions` |
 | ci-nfe | `CI gate (nfe)` | `nfe-app`, `integrations-nfe` |
 | ci-freight | `CI gate (freight)` | `melhor-envio-app`, `integrations-freight-br` |
@@ -263,6 +263,39 @@ Verdict table:
 The gate writes to `$GITHUB_STEP_SUMMARY` and emits `::notice`/`::error`. It must
 **not** comment on the PR — the `report-*` jobs own that, and doubling up spams.
 
+### ⚠️ `nfe-live` goes RED on a SEFAZ outage, and `CI gate (nfe)` excuses it — by design
+
+Since SEFAZ-SP's 2026-12-13 outage blocked every NF-e PR, `nfe-live`'s first step
+is a **status probe** (`id: sefaz-probe`) with three verdicts, classified in
+`packages/integrations/nfe/test/helpers/sefaz-status-probe.ts`:
+
+| probe | job | `CI gate (nfe)` |
+| --- | --- | --- |
+| `available` (cStat 107) | live suites run; any later failure fails as always | certified as before |
+| `unavailable` (108/109, timeout, refused/reset/unroutable, DNS, HTTP 502–504) | later live steps skipped; the **last step** (`SEFAZ-SP unavailable — live NOT verified (fails by design)`) fails the job **on purpose** | **green + `::warning::`**, heading "passed with a WARNING — live NOT verified" |
+| `failed` (TLS/cert, 4xx, SOAP Fault, other cStat, non-transport throw) | fails | **red** |
+
+Until #2415 the outage run ended `NFe live` **green**, which read as a false
+positive in the PR's check list. Now the live job is honestly red, one sticky PR
+comment (`report-sefaz-status`, marker `<!-- ci-nfe:sefaz-status -->`) says SEFAZ
+is down and is edited to "✅ back" once a later run passes, and the pinned gate
+excuses **that one failure only**: it needs `needs.nfe-live.outputs.sefaz ==
+'unavailable'` **and** the jobs API showing the marker step (named byte for byte in
+the gate's `LIVE_SEFAZ_STEP`) as the job's **sole** failed step. Anything else
+stays red, including a `success` that carries `unavailable` and any successful
+live job with no verdict. `workflow_dispatch` fails on `unavailable` (a human asked
+for a live answer). `report-failure`/`report-consumo-indevido` stand down for the
+outage case. On `main`, `main-red-alert` reads the red `NFe live` as third-party
+(`THIRD_PARTY_JOBS`), so no `main-red` issue opens. Every live step after the probe
+carries exactly `if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}`.
+`ci-nfe-sefaz-probe.test.js` pins the wiring and **executes** the gate body under
+bash with synthetic job results and failed-step lists; touch either and run it.
+
+⚠️ The detection lives in the PR **head**'s status suite, so a branch older than the
+probe gets the YAML but not the verdict: its old suite still fails on a timeout.
+Such a branch needs `main` merged in to benefit. The workflow degrades a missing
+verdict file toward **running** the live suites, never toward skipping them.
+
 ## Traps
 
 ⚠️ **A job-level `if:` REPLACES the implicit `success()`.** Adding
@@ -359,6 +392,41 @@ What it does **not** cover: `ci.yml` excludes eight workspaces from `turbo run t
 and the seven domain lanes' `push:` triggers are path-filtered, so a merge-skew break
 inside a lane-owned suite still runs nowhere on `main`. Same mechanism as #1167, one
 surface further in.
+
+## The production functions deploy (not a lane)
+
+`deploy-functions-production.yml` deploys the Cloud Functions codebases on a push
+to `production` (and on `workflow_dispatch` there). It is in `UNGATED`: it never
+runs on a PR and gates nothing. The operator guide is
+`tools/deploy-env/CI-DEPLOY.md`; three things about it are load-bearing:
+
+- ⚠️ **`concurrency: { group: deploy-functions-production, cancel-in-progress: false }`**
+  is the whole queue design: one run going, at most one waiting, a newer push
+  REPLACES the waiting one. `true` would kill a deploy midway; a per-ref or
+  per-event group would let two deploys run at once.
+- ⚠️ **It never passes `--force`.** Non-interactive firebase-tools then ABORTS
+  instead of deleting functions, which is what stops a wrong-region build from
+  deleting production. It also means `--only functions` (not
+  `functions:<codebase>`) with the isolated config, because the codebase form
+  disables firebase-tools' unchanged-function skip.
+- ⚠️ **It reports itself.** Its `report` job (`if: always()`, no environment)
+  opens the `functions-deploy-red` issues; `main-red-alert.yml` does not watch it,
+  because it has no `push:` on `main`.
+
+Like `main-red-alert`, no PR can exercise it, so its decisions live in
+`.github/scripts/functions-deploy-{plan,run,alert}.mjs` and
+`deploy-functions-production.test.js` is the only proof before merge, including
+a line scan of the workflow's permissions, triggers, pins and order of steps.
+
+`deploy-rules-production.yml` is its sibling for `firestore.rules`,
+`firestore.indexes.json` and `storage.rules` (also `UNGATED`, same environment and
+deployer, its own concurrency group and `rules-deploy-red` issues). It regenerates
+`firestore.rules` before deploying and deploys the regenerated file even when it
+differs from the commit. Its preflight refuses a missing or non-Enterprise
+`default` database (a real deploy would CREATE one) and a text-search index that
+matches no live one under firebase-tools' own `indexMatchesSpec` (it would create
+it without its language). A manual subset run never closes its issue. Without `--force` it never
+deletes a live index or TTL policy. Its proof is `deploy-rules-production.test.js`.
 
 ## Adding a lane
 

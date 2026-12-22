@@ -1,6 +1,8 @@
 /**
  * `PUT /api/marketplace/loja-integrada/conta/[id]/credencial/validade` — the
- * owner renewed the Personal Token in the painel; store its new expiry date.
+ * owner renewed the Personal Token in the painel; store its new expiry date —
+ * or `null`, the operator's "o token não expira", so a stored token moves
+ * between a date and no expiry, either way, without being pasted again.
  * Requires `PERM.integracao.write`. Body `{ expiraEm, versaoEsperada }`.
  *
  * Renewing in the painel keeps the SAME token, which is shown only once, so the
@@ -17,6 +19,7 @@
  *     read and before any Loja Integrada call (D17);
  *  1. the body;
  *  2. the expiry date: a real date, today..today + 120 days in São Paulo (422);
+ *     `null` skips this check;
  *  3. the conta, read UNCACHED; only `tipo === 3` is required (404);
  *  4. the stored credential: absent ⇒ 409 `LI_CREDENCIAL_AUSENTE`; corrupt ⇒
  *     409 `LI_CREDENCIAL_INVALIDA`; a version other than `versaoEsperada` ⇒

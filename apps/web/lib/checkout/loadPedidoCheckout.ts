@@ -1,5 +1,5 @@
 import { getDoc, getDocs, type Firestore } from 'firebase/firestore';
-import { buildQuery, limit, orderByField, whereEqual } from '@delfrance/data';
+import { buildQuery, whereEqual } from '@delfrance/data';
 import {
   flattenPedidoItens,
   type EngineProduto,
@@ -10,7 +10,7 @@ import {
 } from '@delfrance/schemas';
 import { pedidoCollection } from '../data/pedidoCollection';
 import { produtoCollection } from '../data/produtoCollection';
-import { checkoutCollection } from '../data/checkoutCollection';
+import { latestCheckoutQuery } from './queries';
 import { incidenteCollection } from '../data/incidenteCollection';
 import { getDocsByIds } from '../data/getDocsByIds';
 
@@ -90,6 +90,7 @@ function toEngineProduto(id: string, p: Produto): EngineProduto {
     ehKit: p.ehKit,
     componentesKit: p.componentesKit,
     fotos: p.fotos,
+    variacoesUid: p.variacoesUid,
     // Only a MEMBER may contribute a parent-form sku to the scan index.
     paiId: p.paiId ?? null,
   };
@@ -135,14 +136,7 @@ export async function loadCheckoutData(db: Firestore, pedidoId: string): Promise
 
   // Existing-checkout warning + incidentes (parallel).
   const [existingSnap, incidentesSnap] = await Promise.all([
-    // Order by timestamp desc so the warning refers to the NEWEST checkout,
-    // not an arbitrary one (the warning shows its timestamp).
-    getDocs(
-      buildQuery(checkoutCollection.ref(db, { pedidoId }), [
-        orderByField('timestamp', 'desc'),
-        limit(1),
-      ]),
-    ),
+    getDocs(latestCheckoutQuery(db, pedidoId)),
     getDocs(incidenteCollection.ref(db, { pedidoId })),
   ]);
   const firstCheckout = existingSnap.docs[0];

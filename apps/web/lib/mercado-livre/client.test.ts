@@ -42,6 +42,43 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('UPtin migration client', () => {
+  const target = { integracaoId: 'account', produtoId: 'p1', linkDocId: 'listing' };
+  const request = {
+    ...target,
+    acao: 'iniciar' as const,
+    mcp: { id: 'c8802d3f-0a92-4a2f-9430-73e1284efdb1', revision: 9 },
+  };
+
+  it('sends only the reviewed identity and exact target and preserves manual recovery', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ estado: 'iniciada' }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ estado: 'pendente' }));
+    const ml = client(fetchImpl);
+    expect(await ml.migrarAnuncio(request)).toEqual({ estado: 'iniciada' });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'http://localhost:3006/api/marketplace/mercado-livre/migrar-anuncio',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(request),
+        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+      }),
+    );
+    const manual = { ...target, acao: 'reverificar' as const };
+    expect(await ml.migrarAnuncio(manual)).toEqual({ estado: 'pendente' });
+    expect(fetchImpl.mock.calls[1]![1].body).toBe(JSON.stringify(manual));
+  });
+
+  it('never retries a reviewed start on a dropped response', async () => {
+    const fetchImpl = vi.fn().mockRejectedValue(new TypeError('offline'));
+    await expect(client(fetchImpl).migrarAnuncio(request)).rejects.toBeInstanceOf(
+      MercadoLivreClientNetworkError,
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('shipment tracking client', () => {
   it('GETs with the Firebase token and only the encoded pedido ID', async () => {
     const body = { name: 'Carrier', url: 'http://carrier.example/track?pedido=01' };
@@ -75,6 +112,27 @@ describe('shipment tracking client', () => {
     await expect(
       client(async () => response(JSON.stringify(body), { status: 409 })).rastrear('p1'),
     ).rejects.toMatchObject({ code: body.code, status: 409 });
+  });
+});
+
+describe('manual order import client', () => {
+  const input = { integracaoId: 'conta-a', orderId: '2000018144679512' };
+
+  it('sends the order ID as text and reads the import result', async () => {
+    const result = { pedidoId: 'pedido-1', created: true };
+    const fetchImpl = vi.fn().mockResolvedValue(Response.json(result));
+    expect(await client(fetchImpl).importarPedido(input)).toEqual(result);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'http://localhost:3006/api/marketplace/mercado-livre/importar-pedido',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) }),
+    );
+  });
+
+  it('rejects a malformed success body', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(
+      client(async () => Response.json({ pedidoId: 'pedido-1' })).importarPedido(input),
+    ).rejects.toBeInstanceOf(MercadoLivreClientRespostaInvalidaError);
   });
 });
 

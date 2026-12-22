@@ -68,6 +68,7 @@ import {
   type ShopeeHosts,
   resolveShopeeHosts,
 } from '@delfrance/integrations-shopee';
+import { fetchDeEgressoShopee } from './core/egressoShopee';
 
 /**
  * ⚠️ ONE class, re-exported rather than redeclared.
@@ -101,6 +102,13 @@ export interface ShopeeConfig {
    * See {@link shopeeVariationsPath}.
    */
   readonly variationsPath: string | null;
+  /**
+   * The transport for EVERY Shopee call, already bound to the static-egress
+   * proxy when {@link shopeeEgressProxyUrl} is set (#1531). Pass it on to every
+   * package config: the package makes `fetch` required, so a config that drops
+   * it does not compile.
+   */
+  readonly fetch: typeof globalThis.fetch;
 }
 
 /**
@@ -216,6 +224,33 @@ export function shopeePushCallbackUrl(): string | null {
 }
 
 /**
+ * The HMAC key behind every inbound push's `Authorization` header — the
+ * console's **Push Partner Key** — or `null` when unset/blank (the receiver
+ * answers 503).
+ *
+ * ⚠️⚠️ **It is NOT `SHOPEE_PARTNER_KEY`, and it must never fall back to it.**
+ * `guide 18` says "Retrieve your partner key from your App details", but the
+ * live app's Push Mechanism page shows a separate **Live Push Partner Key**,
+ * and BR production proved the difference on 2026-12-13: with the callback url
+ * byte-exact (`urlConfigurada` equal to the registered url), the console's
+ * Verify push answered **401** — the digest computed with the API partner key
+ * did not match. The API partner key still signs every API call and the OAuth
+ * exchange (`shopeeConfig().partnerKey`); this one only verifies pushes.
+ *
+ * Why no fallback: a backend missing this value must say so (503 naming
+ * `SHOPEE_PUSH_PARTNER_KEY`), not verify against the wrong key and answer 401
+ * to every genuine push — that 401 reads as a URL or signature problem, the
+ * exact misdirection this variable exists to remove. If an app's push key ever
+ * equals its partner key (the sandbox test app verified pushes with the test
+ * partner key on 2026-09-09), set this variable to that value explicitly.
+ *
+ * ⚠️ Never logged and never quoted in an error message: it is a credential.
+ */
+export function shopeePushPartnerKey(): string | null {
+  return envValue('SHOPEE_PUSH_PARTNER_KEY');
+}
+
+/**
  * The partner credentials plus the resolved hosts and redirect URI.
  *
  * ⚠️ `partnerId` is parsed with `/^\d+$/` **and** `Number.isSafeInteger`, never
@@ -224,7 +259,8 @@ export function shopeePushCallbackUrl(): string | null {
  * on every call, with nothing in the message pointing at the env var.
  *
  * ⚠️ The messages name the VARIABLE and never its value: `SHOPEE_PARTNER_KEY`
- * is the HMAC secret.
+ * is the HMAC secret of every API call. It does NOT verify inbound pushes —
+ * that is {@link shopeePushPartnerKey}.
  */
 export function shopeeConfig(): ShopeeConfig {
   const partnerIdRaw = envValue('SHOPEE_PARTNER_ID');
@@ -251,7 +287,47 @@ export function shopeeConfig(): ShopeeConfig {
     redirectUri: shopeeRedirectUri(),
     sandbox: shopeeSandbox(),
     variationsPath: shopeeVariationsPath(),
+    fetch: fetchDeEgressoShopee(shopeeEgressProxyUrl()),
   };
+}
+
+/**
+ * The static-egress forward proxy every Shopee call goes through, as a
+ * normalised origin (`http://10.8.4.2:3128`), or `null` when unset or blank —
+ * the direct path (#1531, runbook `apps/shopee/EGRESS.md`).
+ *
+ * ⚠️ Read by DOT ACCESS, not through `envValue`: the functions bundle INLINES
+ * this value at build time (`functions/build.mjs` `define`, together with the
+ * VPC network and subnet it must agree with), and esbuild can only replace a
+ * static member expression. On App Hosting it is a plain runtime read.
+ *
+ * ⚠️ A value that is not a bare `http(s)://host[:port]` origin THROWS rather
+ * than falling back to the direct path: with the PII Necessity Declaration ON,
+ * the direct path is refused by Shopee anyway, and a typo should name the
+ * variable here instead of surfacing as Shopee errors on every call. The
+ * messages never echo the value, which may carry proxy credentials.
+ */
+export function shopeeEgressProxyUrl(): string | null {
+  const raw = process.env.SHOPEE_EGRESS_PROXY_URL?.trim();
+  if (raw == null || raw.length === 0) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new ShopeeConfigError('SHOPEE_EGRESS_PROXY_URL não é uma URL válida.');
+    }
+    throw err;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new ShopeeConfigError('SHOPEE_EGRESS_PROXY_URL deve usar http:// ou https://.');
+  }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+    throw new ShopeeConfigError(
+      'SHOPEE_EGRESS_PROXY_URL deve ser só a origem do proxy (esquema, host e porta), sem caminho nem consulta.',
+    );
+  }
+  return url.href.replace(/\/$/, '');
 }
 
 /**

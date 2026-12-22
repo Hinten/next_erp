@@ -8,7 +8,7 @@
  *
  * Returns:
  *   200 { nfeId, estado, chave, nRec, cStat, xMotivo }   — happy paths (incl. 103, 100, 105)
- *   400  bad body
+ *   400  bad body; an operator-fixable cadastro/fiscal error (nothing written or sent)
  *   401  no/invalid token
  *   403  insufficient perm
  *   404  pedido not found
@@ -19,15 +19,17 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
-import { NFeCertError } from '@delfrance/integrations-nfe';
+import { NFeCertError, NFePartiesError } from '@delfrance/integrations-nfe';
 import { ESTADO_NFE } from '@delfrance/schemas';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
+import { comPrazoSefazDaRequisicao } from '@/lib/nfe/prazo-sefaz';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { safeLog } from '@/lib/nfe/log';
 import {
   emitirPedido,
   NFeBlockedError,
+  NFeEnvioSemRespostaError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
 } from '@/lib/nfe/orchestrator';
@@ -41,7 +43,7 @@ const bodySchema = z.object({
   pedidoId: z.string().min(1).max(200),
 });
 
-export async function POST(req: Request): Promise<NextResponse> {
+async function tratarPost(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.fiscal.write);
   if ('error' in auth) return auth.error;
 
@@ -90,7 +92,25 @@ export async function POST(req: Request): Promise<NextResponse> {
       return authError(409, { error: e.message });
     }
     if (e instanceof NFeOrchestratorError) {
-      return authError(400, { error: e.message });
+      return authError(400, { error: e.message, ...(e.code && { code: e.code }) });
+    }
+    if (e instanceof NFeEnvioSemRespostaError) {
+      // SEFAZ never answered the send. Already recorded (the anchor marked, an
+      // enviNfe audit row) and deliberately NOT retried: the operator re-sends.
+      // Still a 5xx — the outcome is unknown, not a rejection — with a `code`
+      // apps/web reads to say exactly that. `e.message` is the pt-BR guidance;
+      // the transport detail stays in the log and on the doc, never `cause`.
+      safeLog('warn', '[nfe/emitir]', e.message);
+      return authError(500, { error: e.message, code: e.name });
+    }
+    if (e instanceof NFePartiesError) {
+      // A generator-only class, raised while the NF-e is being BUILT — inside the
+      // allocation transaction, before its first write and before any send. The
+      // pre-flight (`validarDestinatario`) converts the destinatário's to a 400
+      // already; this catches any other (the emitente's, a delivery recebedor's)
+      // so the operator reads the cadastro fix instead of a 500 that apps/web
+      // must call "may have been sent".
+      return authError(400, { error: e.message, code: e.name });
     }
     if (e instanceof NFeCertError) {
       // No SEFAZ contact — a per-filial cert pre-flight failure (no stored cert /
@@ -112,3 +132,5 @@ export async function POST(req: Request): Promise<NextResponse> {
     });
   }
 }
+
+export const POST = comPrazoSefazDaRequisicao(tratarPost);

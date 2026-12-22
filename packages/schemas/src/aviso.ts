@@ -133,6 +133,7 @@ export const TIPO_AVISO_LABELS = {
   amazonImportacaoParada: 'Importação de pedidos da Amazon parada',
   amazonPedidoPrecisaAtencao: 'Pedido da Amazon precisa de atenção',
   amazonContaPrecisaAtencao: 'Conta da Amazon precisa de atenção',
+  devolucaoComImpacto: 'Devolução com tarifa ou impacto na reputação',
 } as const;
 
 /**
@@ -534,8 +535,10 @@ export const TIPO_AVISO_LABELS = {
  * **`lojaIntegradaTokenExpirando`** (Loja Integrada step 2, #1829 — producers in
  * `apps/loja-integrada/lib/lojaIntegrada/avisos/avisos.ts`) — the conta's
  * Personal Token nears the expiry date the operator copied from the Loja
- * Integrada painel. The token lasts three months unless the store owner renews
- * it there, and an unrenewed token is revoked for good.
+ * Integrada painel. The help documents three months unless the store owner
+ * renews it there, and an unrenewed token is revoked for good. A token stored
+ * with NO expiry (the operator's explicit "o token não expira",
+ * `tokenExpiraEmMs: null`) never raises it.
  *
  *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId })` — deliberately **no
  *    `janela` and no `entidade`**: a new expiry date must refresh the SAME row,
@@ -552,10 +555,12 @@ export const TIPO_AVISO_LABELS = {
  *  - **Raised for every Loja Integrada conta holding a token, active or not**:
  *    deactivating a conta in the ERP does not stop the token's clock.
  *  - **Machine resolvers** (this docblock's own rule, above): a validated save
- *    or renewal whose new date is more than 30 days away; the removal of the
- *    token (`credencial-removida`); the daily sweep when more than 30 days
- *    remain or the conta holds no token (`credencial-removida`), and when the
- *    conta no longer exists as a Loja Integrada conta (`conta-removida`).
+ *    or renewal whose new date is more than 30 days away; a save, renewal or
+ *    sweep that finds the token stored with no expiry (`token-sem-validade`);
+ *    the removal of the token (`credencial-removida`); the daily sweep when
+ *    more than 30 days remain or the conta holds no token
+ *    (`credencial-removida`), and when the conta no longer exists as a Loja
+ *    Integrada conta (`conta-removida`).
  *
  * ---
  *
@@ -1621,6 +1626,40 @@ export const TIPO_AVISO_LABELS = {
  *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
  *    (any open row); a Pausar or Reativar that ends `concluido` (only a row whose
  *    params read and lost nothing); and the orphan pass once the conta is gone.
+ *
+ * ---
+ *
+ * **`devolucaoComImpacto`** ("Auditar devolução no marketplace",
+ * `auditoriaDevolucao.ts`) — the marketplace audit of a devolução found that
+ * the ORIGIN sale cost the seller something: a charge caused by the return
+ * (return shipping, a return-handling fee, a deduction), a reputation/metric
+ * hit, or a reputation RISK the seller can still act on before a deadline.
+ *
+ *  - **Name is CHANNEL-NEUTRAL**, for the `estoqueAcimaDoDisponivel` reason
+ *    above; `canal` says which marketplace (Mercado Livre or Shopee in v1).
+ *  - **Raised by** the channel backend that wrote the audit (the on-demand
+ *    route or the re-check sweep), only when `auditoriaTemImpacto` holds — a
+ *    verdict that could not be READ (`desconhecido`) never raises one.
+ *  - **Machine resolvers** (this docblock's own rule, above), each a
+ *    TRANSITION of the stored audit: an operator acknowledges it in the audit
+ *    panel (the route stamps `cienteEm` and resolves the row in the same
+ *    request); or a later re-check of the same audit no longer shows an impact
+ *    (a fee reversed, the claim excluded from reputation, the risk window
+ *    passed with no hit).
+ *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: entradaId })`
+ *    — ONE row per DEVOLUÇÃO. The entrada id is a Firestore auto-id, so the
+ *    segment fold never touches it.
+ *  - **`prazo`** = the provider's deadline when the reputation is `emRisco`
+ *    (ML's reply window), copied, never computed; otherwise none.
+ *  - **`params`**: `pedido` (the provider's order id, as displayed),
+ *    `tarifas` and `reputacao` (the verdict CODES — wording lives in the web)
+ *    and `totalCentavos` (a NUMBER).
+ *  - **`urlInterna`** = the ORIGIN pedido (`ROTAS_AVISO.pedido`), where the
+ *    audit incidente and its panel live.
+ *  - **Severity `atencao`**: money already left, or reputation is at stake; it
+ *    is not an outage, and `critico` escalates out of the app.
+ *  - **`relogioEvento`** = the audit's `conferidoEmUs` watermark, so a late,
+ *    older check can neither reopen nor close a newer row.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1669,6 +1708,7 @@ export const tipoAvisoSchema = z
     'amazonImportacaoParada',
     'amazonPedidoPrecisaAtencao',
     'amazonContaPrecisaAtencao',
+    'devolucaoComImpacto',
   ])
   .meta({ labels: TIPO_AVISO_LABELS });
 export type TipoAviso = z.infer<typeof tipoAvisoSchema>;
@@ -1720,6 +1760,7 @@ export const TIPO_AVISO = {
   amazonImportacaoParada: 'amazonImportacaoParada',
   amazonPedidoPrecisaAtencao: 'amazonPedidoPrecisaAtencao',
   amazonContaPrecisaAtencao: 'amazonContaPrecisaAtencao',
+  devolucaoComImpacto: 'devolucaoComImpacto',
 } as const satisfies Record<string, TipoAviso>;
 
 /**
@@ -2574,7 +2615,9 @@ export const aviso = { schema: avisoSchema, meta: avisoMeta };
  * on the same path would not help, because Firestore ORs every matching `allow`
  * — a second block WIDENS access, it cannot narrow it. So the only rule for this
  * path is the hand-written `EXTRA_MATCH_BLOCK` in `@delfrance/rules-gen`, scoped
- * to `request.auth.uid == uid`.
+ * to `request.auth.uid == uid` and checking each write against this schema's
+ * fields — no other key, `ultimaVisualizacaoUs` an int, `lidos` a list of at
+ * most {@link AVISOS_LEITURA_MAX_LIDOS} entries.
  *
  * That is the `grupoEconomico` shape exactly (schema outside `ALL_DOMAINS`, one
  * extra block, a `defineCollection` handle in `apps/web`, and an allow-list entry
@@ -2610,10 +2653,13 @@ export const avisosLeituraSchema = z
      *
      * ⚠️ That is a reset, **not a bound**: an operator who only ever marks rows
      * individually never triggers it, and the array grows by one per individual
-     * read — roughly 1.4 years to Firestore's 1 MiB document limit at 50
-     * avisos/day. Re-reading a REOPENED aviso adds a second entry for the same id;
-     * the older one never matches again and waits for the same reset. Slow, but
-     * real, and worth stating rather than implying otherwise.
+     * read. Re-reading a REOPENED aviso adds a second entry for the same id; the
+     * older one never matches again and waits for the same reset. Slow, but real,
+     * and worth stating rather than implying otherwise.
+     *
+     * The bound is the RULESET's: {@link AVISOS_LEITURA_MAX_LIDOS}. A write that
+     * would leave more entries than that is refused, so the next individual read
+     * fails until "marcar todas como lidas" resets the array.
      *
      * Deliberately not pruned client-side. Dropping ids that have left the
      * visible page would need a read-modify-write, and the write path uses
@@ -2628,6 +2674,19 @@ export const avisosLeituraSchema = z
   .passthrough();
 
 export type AvisosLeitura = z.infer<typeof avisosLeituraSchema>;
+
+/**
+ * The most `avisosLeitura.lidos` entries the generated ruleset accepts on a
+ * client write (`@delfrance/rules-gen`, the `avisosLeitura/{uid}` block).
+ *
+ * Sized so the cap, not Firestore's 1 MiB document limit, is what stops the
+ * array: a typical entry (`chaveDeAviso` output, `@`, a 16-digit µs stamp) is
+ * well under 110 bytes, so 5,000 of them stay near half a MiB. Legitimate use
+ * sits far below it — the bell lists at most 50 open avisos, and "marcar todas
+ * como lidas" empties the array. Raising it is safe; lowering it below a live
+ * document's length refuses that operator's next individual read.
+ */
+export const AVISOS_LEITURA_MAX_LIDOS = 5000;
 
 /* -------------------------------------------------------------------------- */
 /*                                Pure folds                                  */

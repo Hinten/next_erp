@@ -58,6 +58,7 @@ import { NFeTasksConfigError, NFeTasksEnqueueError } from '../tasks';
 import {
   NFeBlockedError,
   NFeCartaCorrecaoError,
+  NFeEnvioSemRespostaError,
   NFeMissingImpostoError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
@@ -95,7 +96,10 @@ export const FALHAS_CONHECIDAS: ReadonlyArray<readonly [ClasseDeFalha, string]> 
   [TributeFormatError, 'TributeFormatError'],
   [NFeSignatureError, 'NFeSignatureError'],
   [NFeProductionGuardError, 'NFeProductionGuardError'],
-  // SEFAZ transport and wire.
+  // SEFAZ transport and wire. `NFeEnvioSemRespostaError` is the emit's own
+  // record of a failed `autorizarLote` (the anchor marked, the failure audited):
+  // a batch member reports it so the operator knows to re-send that NF-e.
+  [NFeEnvioSemRespostaError, 'NFeEnvioSemRespostaError'],
   [NFeTransportError, 'NFeTransportError'],
   [NFeXsdValidationError, 'NFeXsdValidationError'],
   [NFeXmlError, 'NFeXmlError'],
@@ -110,7 +114,7 @@ export const FALHAS_CONHECIDAS: ReadonlyArray<readonly [ClasseDeFalha, string]> 
   // SDK wraps only an HTTP error reply in `FirebaseFunctionsError`; a network
   // error, a timeout or a credential it could not mint a token for is a
   // `FirebaseAppError` — a SIBLING class, not a subclass
-  // (`apps/functions/src/produtos/kitRollupTasks.ts` contains the same two).
+  // (`apps/melhor-envio/lib/freight/meTasks.ts` contains the same two).
   // The service-account lookup it does NOT wrap — the metadata server, asked
   // on each instance's first enqueue under Application Default Credentials —
   // fails as gaxios' `GaxiosError`, which `tasks.ts` converts to

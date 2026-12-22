@@ -108,6 +108,18 @@ Cliente deve esperar `tMed` segundos (mínimo 15s pela MOC) e então chamar
 `<infRec>` é **omitido**. O cliente recebe o protocolo imediatamente e já
 pode montar o `<nfeProc>` (envelope para arquivamento e DANFE).
 
+⚠️ **Rejeição sem `chNFe`.** Desde 2026-12-08 a SEFAZ-SP homologação devolve a
+nota de débito 05 (`gTransfCred`) com um `infProt` que pula do `verAplic` direto
+para o `dhRecbto`, embora `TProtNFe` exija o `chNFe`. O portão XSD da resposta
+lançava `NFeXsdValidationError` (`Expected is ( chNFe )`) antes de alguém ler o
+cStat. `validateRetEnviNFe` (`src/xsd`, só no contrato `NFeAutorizacao`) aceita
+esse formato apenas quando o cStat é uma recusa (rejeição, schema, certificado,
+ambiente ou 656) e a resposta passa no XSD inteiro com uma chave provisória
+depois do `verAplic`. Autorização, denegação, duplicidade ou código de lote sem
+a chave continuam erro, e `retConsReciNFe`/`retConsSitNFe` continuam estritos.
+O XML não é reescrito: `infProt.chNFe` fica **ausente**, e o casamento estrito
+por chave do `apps/nfe` (#1654 §1) nunca o toma como protocolo de NF-e alguma.
+
 ## Contrato anterior à transição (NT 2025.001)
 
 O formato abaixo descreve o caminho pré-transição. Na adaptação para 2027,

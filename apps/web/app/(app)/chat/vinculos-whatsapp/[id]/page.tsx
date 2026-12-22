@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Anchor, Badge, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { PERM } from '@delfrance/auth';
-import { idFromRef } from '@delfrance/schemas';
+import { idFromRef, nomeDoContato } from '@delfrance/schemas';
 import { formatTelefoneInternacional } from '@delfrance/core/phone';
 import { usePermission } from '@/lib/auth';
 import { ClientePicker } from '@/components/pickers/ClientePicker';
@@ -21,7 +21,7 @@ import {
   type WhatsappVinculoChoice,
 } from '@/lib/whatsapp/client';
 import { WHATSAPP_VINCULOS_QUERY } from '../../_hooks/useWhatsappVinculos';
-import { motivoVinculo, estadoVinculo } from '../motivoVinculo';
+import { motivoVinculo, estadoVinculo, nomeVinculo } from '../motivoVinculo';
 
 function VinculoConflictActions({
   error,
@@ -166,7 +166,7 @@ export default function WhatsappVinculoPage() {
           Voltar aos contatos
         </Anchor>
       </Group>
-      <Title order={3}>{pending.nome ?? 'Contato sem nome'}</Title>
+      <Title order={3}>{nomeVinculo(pending)}</Title>
       <Text>
         {pending.telefone
           ? formatTelefoneInternacional(pending.telefone)
@@ -333,7 +333,7 @@ export default function WhatsappVinculoPage() {
                           .join(' · ')}
                       </Text>
                       <Text size="sm">
-                        Contato WhatsApp: {pending.nome ?? 'Contato sem nome'} ·{' '}
+                        Contato WhatsApp: {nomeVinculo(pending)} ·{' '}
                         {pending.telefone
                           ? formatTelefoneInternacional(pending.telefone)
                           : 'Telefone não informado'}
@@ -383,7 +383,8 @@ export default function WhatsappVinculoPage() {
                 <ClienteQuickCreateForm
                   key={id}
                   initialValues={{
-                    nome: pending.nome ?? '',
+                    // Same name an automatic link would give: never `.` or ''.
+                    nome: nomeDoContato([pending.nome], pending.telefone) ?? '',
                     telefone: pending.telefone ? `+${pending.telefone}` : null,
                   }}
                   saveLabel="Criar cliente e vincular"

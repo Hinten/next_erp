@@ -45,6 +45,7 @@ import {
   countTotalItens,
   itemsSubtotal,
   kitComponentQuantidade,
+  parentIdForCover,
   pickCoverFotoIds,
   resolveVariacoesText,
   stockText,
@@ -368,15 +369,34 @@ async function readProdutos(db: Firestore, ids: readonly string[]): Promise<Map<
  * broken-image placeholder to make that visible. Exported for `assemble.test.ts`,
  * which pins the read count. Every distinct id is still
  * fetched exactly once, shared across the produtos that name it.
+ *
+ * ⚠️ A variation child with no photos of its own takes its PARENT's cover
+ * (`pickCoverFotoIds`), so the parent has to be loaded first. That costs one
+ * produto read per distinct parent, and only for children without photos: a
+ * parent already on the sheet (a kit root, another line) is reused, and a
+ * produto with its own photo reads nothing extra.
  */
 export async function buildFotoResolver(
   db: Firestore,
   produtos: ReadonlyMap<string, Produto>,
 ): Promise<(produtoId: string | null) => string | null> {
+  const paiIdDe = new Map<string, string>();
+  for (const [pid, p] of produtos) {
+    const paiId = parentIdForCover(pid, p);
+    if (paiId !== null) paiIdDe.set(pid, paiId);
+  }
+  const paisFaltando = [...new Set(paiIdDe.values())].filter((id) => !produtos.has(id));
+  const paisLidos = await readProdutos(db, paisFaltando);
+  const paiDe = (pid: string): Produto | null => {
+    const paiId = paiIdDe.get(pid);
+    if (paiId === undefined) return null;
+    return produtos.get(paiId) ?? paisLidos.get(paiId) ?? null;
+  };
+
   const idsByProduto = new Map<string, readonly string[]>();
   let maxRungs = 0;
   for (const [pid, p] of produtos) {
-    const aids = pickCoverFotoIds(p);
+    const aids = pickCoverFotoIds(p, paiDe(pid));
     if (aids.length > 0) {
       idsByProduto.set(pid, aids);
       maxRungs = Math.max(maxRungs, aids.length);

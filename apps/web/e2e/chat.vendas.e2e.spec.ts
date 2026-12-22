@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { formatCPF } from '@delfrance/core/documents';
 import {
   CHAT_ETIQUETA_RED,
   cleanupByNamePrefix,
@@ -7,6 +8,7 @@ import {
   seedClientes,
   seedConversas,
   seedSearchMessages,
+  validTestCpf,
   type SeededChat,
   type SeededSearchMessages,
 } from './_helpers/seed-data';
@@ -26,6 +28,7 @@ test.describe.serial('Chat inbox — list pane', () => {
   const prefix = e2ePrefix('chat');
   const clientePrefix = `${prefix}-sem-conversas`;
   const clienteNome = `${clientePrefix}-001`;
+  const clienteBuscaNome = `${clientePrefix} Açucena-002`;
   let seeded: SeededChat;
   let searchSeed: SeededSearchMessages;
 
@@ -33,7 +36,9 @@ test.describe.serial('Chat inbox — list pane', () => {
     test.setTimeout(240_000);
     seeded = await seedConversas(prefix);
     // userCliente is null; no conversa references this run/worker-scoped cliente.
-    await seedClientes(clientePrefix, 1);
+    await seedClientes(clientePrefix, 2, (i) =>
+      i === 2 ? { nome: clienteBuscaNome, telefone: '5511987689123' } : {},
+    );
     // Two token-bearing messages (old in BLUE, recent in RED) for global search.
     searchSeed = await seedSearchMessages(prefix, seeded);
     await warmRoutes(browser, ['/chat', '/chat/__aquecimento__', '/whatsapp']);
@@ -61,6 +66,33 @@ test.describe.serial('Chat inbox — list pane', () => {
     await expect(page.getByText(seeded.vermelha.nome)).toBeVisible({ timeout: 20_000 });
     // The preview is fetched one-shot per tile (orderBy timestamp desc, limit 1).
     await expect(page.getByText(seeded.vermelha.previewText)).toBeVisible({ timeout: 20_000 });
+  });
+
+  test('finds a client by a name fragment, phone fragment, suffix and formatted CPF', async ({
+    page,
+  }) => {
+    await page.goto('/chat?tab=todas');
+    await page.getByRole('button', { name: 'Filtrar por cliente', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Filtrar por cliente' });
+    const input = picker.getByRole('textbox', { name: 'Termo da busca', exact: true });
+    const hit = picker.getByRole('button', { name: new RegExp(clienteBuscaNome) });
+    await input.fill('cucena-002');
+    await expect(hit).toBeVisible();
+    await input.fill('876-89');
+    await expect(hit).toBeVisible();
+    await picker.getByRole('combobox', { name: 'Buscar por', exact: true }).click();
+    await page.getByRole('option', { name: 'Telefone termina com', exact: true }).click();
+    await input.fill('689-123');
+    await expect(hit).toBeVisible();
+    await picker.getByRole('combobox', { name: 'Buscar por', exact: true }).click();
+    await page.getByRole('option', { name: 'CPF', exact: true }).click();
+    const cpf = validTestCpf(2);
+    await input.fill(formatCPF(cpf));
+    await hit.click();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get('cliente') === `documents/clientes/${clientePrefix}-002`,
+    );
+    await expect(page).not.toHaveURL(new RegExp(cpf));
   });
 
   test('selecting a cliente without conversations clears the inbox and finishes loading', async ({
@@ -126,6 +158,36 @@ test.describe.serial('Chat inbox — list pane', () => {
     });
   });
 
+  test('remembers inbox filters from the sidebar and through mobile thread navigation', async ({
+    page,
+  }) => {
+    await page.goto('/chat?tab=todas');
+    const red = page.getByRole('button', { name: `Etiqueta ${CHAT_ETIQUETA_RED}` });
+    await red.click();
+    await expect(red).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'Buscar em todas as conversas' }).click();
+    await expect(page.getByRole('textbox', { name: 'Buscar em todas as conversas' })).toBeVisible();
+
+    const menu = page.getByRole('button', { name: 'Alternar menu', exact: true });
+    await menu.click();
+    await page.getByRole('link', { name: 'Início', exact: true }).click();
+    await expect(page).toHaveURL(/\/inicio$/);
+    await page.getByRole('link', { name: 'Atendimento', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Todas' })).toHaveAttribute('aria-selected', 'true');
+    await expect(red).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('textbox', { name: 'Buscar em todas as conversas' })).toHaveCount(
+      0,
+    );
+
+    await menu.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByText(seeded.vermelha.nome, { exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/chat/${seeded.vermelha.id}\\?.*etiqueta=`));
+    await page.getByRole('link', { name: 'Voltar às conversas' }).click();
+    await expect(page).toHaveURL(/\/chat\?tab=todas&etiqueta=/);
+    await expect(red).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('/whatsapp redirects into the unified inbox', async ({ page }) => {
     await page.goto('/whatsapp');
     await expect(page).toHaveURL(/\/chat(\?|$)/, { timeout: 15_000 });
@@ -165,7 +227,7 @@ test.describe.serial('Chat inbox — list pane', () => {
 
     const replyText = `${prefix}-reply-e2e`;
     await composer.fill(replyText);
-    await page.getByLabel('Enviar').click();
+    await page.getByLabel('Enviar', { exact: true }).click();
 
     // The optimistic bubble shows the reply immediately (client-side), before
     // any server round-trip; a delivery-status icon confirms it's an outbound.
@@ -208,11 +270,39 @@ test.describe.serial('Chat inbox — list pane', () => {
     });
 
     await page.getByRole('button', { name: 'Ações da conversa' }).click();
-    // Always-present items + the whatsapp-only "Enviar mensagem padrão" (the
-    // seeded conversa is origem `whatsapp`).
     await expect(page.getByRole('menuitem', { name: 'Renomear' })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole('menuitem', { name: 'Definir etiqueta' })).toBeVisible();
-    await expect(page.getByRole('menuitem', { name: 'Enviar mensagem padrão' })).toBeVisible();
+  });
+
+  test('previews and submits an approved WhatsApp template from the header', async ({ page }) => {
+    const modelo = {
+      id: '1',
+      nome: 'retomar',
+      idioma: 'pt_BR',
+      conteudo: 'Podemos continuar?',
+      versao: 'v1',
+    };
+    let enviado: unknown;
+    await page.route('**/api/whatsapp/templates?*', (route) =>
+      route.fulfill({ json: { modelos: [modelo] } }),
+    );
+    await page.route('**/api/whatsapp/template-message', async (route) => {
+      enviado = route.request().postDataJSON();
+      await route.fulfill({ json: { ok: true, enviado: true, messageId: 'mock-id' } });
+    });
+    await page.goto('/chat/' + seeded.vermelha.id);
+    await page.getByRole('button', { name: 'Enviar modelo' }).click();
+    await page.getByPlaceholder('Buscar por nome ou idioma').click();
+    await page.getByText('retomar · pt_BR').click();
+    const dialog = page.getByRole('dialog', { name: 'Enviar modelo' });
+    await expect(dialog.getByText(modelo.conteudo)).toBeVisible();
+    expect(enviado).toBeUndefined();
+    await dialog.getByRole('button', { name: 'Enviar', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(enviado).toMatchObject({
+      conversaId: seeded.vermelha.id,
+      modelo: { id: '1', nome: 'retomar', versao: 'v1' },
+    });
   });
 
   // Cross-conversation search (PR-C5): the token hits BOTH seeded conversas;

@@ -68,6 +68,16 @@ describe('missed-feeds provider probe', () => {
     );
     expect(rows.every((row) => row.shape === shape && row.count === null)).toBe(true);
   });
+  it('reports the LIVE empty feed `{"messages":null}` as its own shape, counted 0', async () => {
+    const rows = await probeMissedFeeds(
+      '42',
+      async () => 'token',
+      'MLB',
+      vi.fn<typeof fetch>(async () => new Response('{"messages":null}')),
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.every((row) => row.shape === 'messages-null' && row.count === 0)).toBe(true);
+  });
 });
 
 describe('probe account discovery', () => {
@@ -104,6 +114,15 @@ describe('probe account discovery', () => {
       'C-owner',
     ]);
     expect(JSON.stringify(result)).not.toContain('SECRET');
+  });
+  it('selects an account whose items answer is the live null empty feed', async () => {
+    // Production answers an empty feed with `{"messages":null}`; a probe that
+    // selected only on an array could never pick the app owner there.
+    h.candidates.mockResolvedValue(['A']);
+    h.loadCtx.mockResolvedValue(connected());
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{"messages":null}'));
+    const result = await probeMissedFeedsAccounts(db, '42', 'MLB', () => {}, fetchMock);
+    expect(result).toMatchObject({ examined: 1, rejected: 0, selectedIntegracaoId: 'A' });
   });
   it('returns all three contract rows when every site-qualified items request fails', async () => {
     h.candidates.mockResolvedValue(['A']);

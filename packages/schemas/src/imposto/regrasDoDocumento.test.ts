@@ -514,6 +514,49 @@ describe('violacoesDaOperacao — finalidade and tipo (B25, B25.1, B25.2)', () =
     ]);
   });
 
+  it('1289 (B25.1-30, v1.60) — SEFAZ blocks exactly débito 03 and 08', () => {
+    const todos = ['01', '02', '03', '04', '05', '06', '07', '08'] as const;
+    const bloqueados = todos.filter((tp) =>
+      op({ ...DEBITO, tpNFDebito: tp }).includes(REGRA_DOCUMENTO.tpNFDebitoBloqueado),
+    );
+    expect(bloqueados).toEqual([
+      TP_NF_DEBITO.debitoNotaNaoProcessada,
+      TP_NF_DEBITO.desenquadramentoSimples,
+    ]);
+    // Near-miss: 01, 02, 04, 05, 06 and 07 are clean, not merely un-blocked.
+    for (const tp of ['01', '02', '04', '05', '06', '07'] as const) {
+      expect(op({ ...DEBITO, tpNFDebito: tp })).toEqual([]);
+    }
+    expect(
+      violacoesDaOperacao({
+        ...DEBITO,
+        tpNFDebito: TP_NF_DEBITO.desenquadramentoSimples,
+        tpNFCredito: null,
+        anoEmissao: 2026,
+      }),
+    ).toEqual([
+      {
+        regra: REGRA_DOCUMENTO.tpNFDebitoBloqueado,
+        cStat: '1289',
+        severidade: SEVERIDADE_VIOLACAO.bloqueia,
+        nItem: null,
+      },
+    ]);
+  });
+
+  it('1289 judges only a nota de débito — a stray 03 elsewhere is 1139, not 1289', () => {
+    expect(op({ tpNFDebito: TP_NF_DEBITO.debitoNotaNaoProcessada })).toEqual([
+      REGRA_DOCUMENTO.tpNFDebitoIndevido,
+    ]);
+    expect(
+      op({
+        ...CREDITO,
+        tpNFCredito: TP_NF_CREDITO.multaJuros,
+        tpNFDebito: TP_NF_DEBITO.desenquadramentoSimples,
+      }),
+    ).toEqual([REGRA_DOCUMENTO.tpNFDebitoIndevido]);
+  });
+
   it('1163 / 1164 — tpNFCredito belongs to finNFe 5, and finNFe 5 needs one', () => {
     expect(op({ tpNF: '0', tpNFCredito: TP_NF_CREDITO.reducaoValores })).toEqual([
       REGRA_DOCUMENTO.tpNFCreditoIndevido,
@@ -778,6 +821,8 @@ describe('violacoesDoDocumento — item references on a nota de crédito/débito
   });
 
   it('débito 03 references whole notas: 1039 on nItem, and no 1048 / 1130', () => {
+    // SEFAZ blocks débito 03 since NT 2025.002 v1.60 (1289), but VC02/VC03 still
+    // name it, so its reference rules keep their own verdicts beside 1289.
     const debito03 = { ...DEBITO, tpNFDebito: '03' as const };
     expect(
       regras({
@@ -787,13 +832,13 @@ describe('violacoesDoDocumento — item references on a nota de crédito/débito
           { nItem: 2, dfeReferenciado: ref(CHAVE_B, null), cClassTrib: '811002' },
         ],
       }),
-    ).toEqual([]);
+    ).toEqual([REGRA_DOCUMENTO.tpNFDebitoBloqueado]);
     expect(
       regras({
         ...debito03,
         itens: [{ nItem: 1, dfeReferenciado: ref(CHAVE_A, 1), cClassTrib: '811002' }],
       }),
-    ).toEqual([REGRA_DOCUMENTO.refItemNItemIndevido]);
+    ).toEqual([REGRA_DOCUMENTO.tpNFDebitoBloqueado, REGRA_DOCUMENTO.refItemNItemIndevido]);
   });
 });
 
@@ -814,7 +859,7 @@ describe('violacoesDoDocumento — the adjustment amounts (gTransfCred / gAjuste
     const v = violacoesDoDocumento({
       ...BASE,
       ...debito(TP_NF_DEBITO.transferenciaCreditoCooperativa),
-      itens: [item(ajuste(1, 9)), item(null, 2), item(undefined, 3)],
+      itens: [item(ajuste(1, 9, '2026-09')), item(null, 2), item(undefined, 3)],
     });
     expect(v).toEqual([
       expect.objectContaining({ regra: REGRA_DOCUMENTO.ajusteAusente, nItem: 2 }),
@@ -825,7 +870,7 @@ describe('violacoesDoDocumento — the adjustment amounts (gTransfCred / gAjuste
     expect(
       regras({
         ...debito(TP_NF_DEBITO.transferenciaCreditoSucessao),
-        itens: [{ ...item(ajuste(0, 5)), cClassTrib: null }],
+        itens: [{ ...item(ajuste(0, 5, '2026-09')), cClassTrib: null }],
       }),
     ).toEqual([]);
   });
@@ -835,36 +880,69 @@ describe('violacoesDoDocumento — the adjustment amounts (gTransfCred / gAjuste
       TP_NF_DEBITO.transferenciaCreditoCooperativa,
       TP_NF_DEBITO.transferenciaCreditoSucessao,
     ]) {
-      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0))] })).toEqual([
+      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0, '2026-09'))] })).toEqual([
         REGRA_DOCUMENTO.ajusteTransfCredZerado,
       ]);
       // Near-miss: one of the two is enough.
-      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0.01))] })).toEqual([]);
+      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0.01, '2026-09'))] })).toEqual([]);
     }
   });
 
-  it('1171 + competApur — gAjusteCompet (débito 02, 03 and 08)', () => {
+  it('competApur — gTransfCred carries it too since NT 2025.002 v1.60 (UB106a, débito 01 and 05)', () => {
     for (const tp of [
-      TP_NF_DEBITO.anulacaoCreditoSaidaImuneIsenta,
-      TP_NF_DEBITO.debitoNotaNaoProcessada,
-      TP_NF_DEBITO.desenquadramentoSimples,
+      TP_NF_DEBITO.transferenciaCreditoCooperativa,
+      TP_NF_DEBITO.transferenciaCreditoSucessao,
     ]) {
-      const base = {
-        ...debito(tp),
-        // débito 03 references whole notas (1038) — give it one.
-        itens: [],
-      };
-      const com = (a: ReturnType<typeof ajuste>) =>
-        regras({
-          ...base,
-          itens: [{ ...item(a), dfeReferenciado: ref(CHAVE_A, null) }],
-        }).filter((r) => r !== REGRA_DOCUMENTO.refItemSemNItem);
-      expect(com(ajuste(1, 9, '2026-09'))).toEqual([]);
-      expect(com(ajuste(0, 0, '2026-09'))).toEqual([REGRA_DOCUMENTO.ajusteCompetZerado]);
-      expect(com(ajuste(1, 9, null))).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
-      expect(com(ajuste(1, 9, '2026-13'))).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
-      expect(com(ajuste(1, 9, '2026-9'))).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+      const com = (competApur: string | null) =>
+        regras({ ...debito(tp), itens: [item(ajuste(1, 9, competApur))] });
+      expect(com('2026-09')).toEqual([]);
+      expect(com('2025-12')).toEqual([]);
+      expect(com(null)).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+      expect(com('2026-13')).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+      expect(com('2026-10')).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaFutura]);
     }
+    // Near-miss: gEstornoCred (débito 07) has no competApur and asks for none.
+    expect(
+      regras({ ...debito(TP_NF_DEBITO.perdaEstoque), itens: [item(ajuste(1, 9, null))] }),
+    ).toEqual([]);
+  });
+
+  it('1171 + competApur — gAjusteCompet (débito 02)', () => {
+    const com = (a: ReturnType<typeof ajuste>) =>
+      regras({ ...debito(TP_NF_DEBITO.anulacaoCreditoSaidaImuneIsenta), itens: [item(a)] });
+    expect(com(ajuste(1, 9, '2026-09'))).toEqual([]);
+    expect(com(ajuste(0, 0, '2026-09'))).toEqual([REGRA_DOCUMENTO.ajusteCompetZerado]);
+    expect(com(ajuste(1, 9, null))).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+    expect(com(ajuste(1, 9, '2026-13'))).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+    expect(com(ajuste(1, 9, '2026-9'))).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+  });
+
+  it('a blocked débito (03, 08 — 1289) raises 1289 alone: its amounts are moot', () => {
+    const vazio = ajuste(0, 0, null);
+    // débito 03 references whole notas (1038) — give it one, without nItem (1039).
+    expect(
+      regras({
+        ...debito(TP_NF_DEBITO.debitoNotaNaoProcessada),
+        itens: [{ ...item(vazio), dfeReferenciado: ref(CHAVE_A, null) }],
+      }),
+    ).toEqual([REGRA_DOCUMENTO.tpNFDebitoBloqueado]);
+    expect(
+      regras({
+        ...debito(TP_NF_DEBITO.desenquadramentoSimples),
+        itens: [item(vazio), item(null, 2)],
+      }),
+    ).toEqual([REGRA_DOCUMENTO.tpNFDebitoBloqueado]);
+    // Near-miss: débito 02 binds the same gAjusteCompet and still judges them.
+    expect(
+      regras({
+        ...debito(TP_NF_DEBITO.anulacaoCreditoSaidaImuneIsenta),
+        itens: [item(vazio), item(null, 2)],
+      }),
+    ).toEqual([
+      REGRA_DOCUMENTO.ajusteCompetZerado,
+      REGRA_DOCUMENTO.ajusteCompetenciaInvalida,
+      REGRA_DOCUMENTO.ajusteAusente,
+    ]);
   });
 
   it('competApur is the emission month or an earlier one (BASE emits in 2026-09)', () => {

@@ -27,6 +27,7 @@ export interface FotoViewerModalProps {
   /** Move `delta` photos within the gallery (already clamped by the caller). */
   onNavigate: (delta: -1 | 1) => void;
   onClose: () => void;
+  onRestoreFocus?: () => void;
 }
 
 /**
@@ -48,6 +49,7 @@ export function FotoViewerModal({
   total,
   onNavigate,
   onClose,
+  onRestoreFocus,
 }: FotoViewerModalProps) {
   // Track failed loads BY url, not a single boolean: paging to another photo
   // must not inherit the previous one's broken state.
@@ -141,6 +143,8 @@ export function FotoViewerModal({
     <Modal
       opened={foto !== null}
       onClose={handleClose}
+      returnFocus={!onRestoreFocus}
+      onExitTransitionEnd={onRestoreFocus}
       fullScreen
       title={total > 0 ? `Foto ${pos + 1} de ${total}` : ''}
     >

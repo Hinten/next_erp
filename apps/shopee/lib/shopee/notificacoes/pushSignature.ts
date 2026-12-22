@@ -9,11 +9,21 @@
  * >    with the **HMAC-SHA256** hashing algorithm. The output … is a binary
  * >    string. This requires **hex encoding**."
  *
- * So `sign = lowercase_hex(HMAC_SHA256(partner_key, callback_url + '|' + raw_body))`,
+ * So `sign = lowercase_hex(HMAC_SHA256(push_partner_key, callback_url + '|' + raw_body))`,
  * compared against the RAW header value.
  *
- * ## Four things that are easy to get wrong
+ * ## Five things that are easy to get wrong
  *
+ * - ⚠️⚠️ **The key is the PUSH partner key, not the API partner key.** Step 2
+ *   above says "partner key", and that sentence is wrong for a live app: the
+ *   console's Push Mechanism page shows a separate **Live Push Partner Key**,
+ *   and BR production answered the console's Verify push with **401**
+ *   (2026-12-13) while the callback url matched the registered one byte for
+ *   byte — the digest computed with `SHOPEE_PARTNER_KEY` simply disagreed. The
+ *   key is `SHOPEE_PUSH_PARTNER_KEY` (`shopeePushPartnerKey()` in `env.ts`),
+ *   with NO fallback to the API key; `SHOPEE_PARTNER_KEY` keeps signing every
+ *   API call and the OAuth exchange. The field below is named `pushPartnerKey`
+ *   so that a caller handing it the API key has to write the wrong name.
  * - ⚠️ **The header value IS the bare hex digest.** No `Bearer`, no `sha256=`
  *   scheme token — Shopee's own reference implementation compares
  *   `authorization == cal_auth` with nothing stripped. So this module does NOT
@@ -35,8 +45,8 @@
  *   visible rather than guessed.
  *
  * ⚠️ **This module contains no `console.*` and must not grow one.** The base
- * string embeds the whole push body and the digest is computed from the partner
- * key; neither belongs in a log line.
+ * string embeds the whole push body and the digest is computed from the push
+ * partner key; neither belongs in a log line.
  */
 import { timingSafeEqual } from 'node:crypto';
 import { signBaseString } from '@delfrance/integrations-shopee';
@@ -46,13 +56,13 @@ import { signBaseString } from '@delfrance/integrations-shopee';
  * fail-closed policy: an unconfigured verifier must never silently accept an
  * unsigned push.
  *
- * ⚠️ It names the VARIABLE and never its value. `SHOPEE_PARTNER_KEY` is the
- * HMAC secret, and `SHOPEE_PUSH_CALLBACK_URL` is inside the base string.
+ * ⚠️ It names the VARIABLE and never its value. `SHOPEE_PUSH_PARTNER_KEY` is
+ * the HMAC secret, and `SHOPEE_PUSH_CALLBACK_URL` is inside the base string.
  */
 export class ShopeePushConfigError extends Error {
-  readonly variavel: 'SHOPEE_PARTNER_KEY' | 'SHOPEE_PUSH_CALLBACK_URL';
+  readonly variavel: 'SHOPEE_PUSH_PARTNER_KEY' | 'SHOPEE_PUSH_CALLBACK_URL';
 
-  constructor(variavel: 'SHOPEE_PARTNER_KEY' | 'SHOPEE_PUSH_CALLBACK_URL') {
+  constructor(variavel: 'SHOPEE_PUSH_PARTNER_KEY' | 'SHOPEE_PUSH_CALLBACK_URL') {
     super(`${variavel} não configurado — verificação de assinatura do push obrigatória.`);
     this.name = 'ShopeePushConfigError';
     this.variavel = variavel;
@@ -60,8 +70,11 @@ export class ShopeePushConfigError extends Error {
 }
 
 export interface PushSignatureConfig {
-  /** `SHOPEE_PARTNER_KEY`, or null when unset/blank. */
-  readonly partnerKey: string | null;
+  /**
+   * `SHOPEE_PUSH_PARTNER_KEY` (the console's Push Partner Key), or null when
+   * unset/blank. ⚠️ Never `SHOPEE_PARTNER_KEY` — see the module header.
+   */
+  readonly pushPartnerKey: string | null;
   /** `SHOPEE_PUSH_CALLBACK_URL`, byte-for-byte as configured, or null. */
   readonly callbackUrl: string | null;
 }
@@ -79,11 +92,11 @@ export function pushBaseString(callbackUrl: string, rawBody: string): string {
  * more than a prefix: the full value is a valid credential for that one body.
  */
 export function expectedPushSignature(rawBody: string, config: PushSignatureConfig): string {
-  const partnerKey = config.partnerKey;
-  if (partnerKey == null) throw new ShopeePushConfigError('SHOPEE_PARTNER_KEY');
+  const pushPartnerKey = config.pushPartnerKey;
+  if (pushPartnerKey == null) throw new ShopeePushConfigError('SHOPEE_PUSH_PARTNER_KEY');
   const callbackUrl = config.callbackUrl;
   if (callbackUrl == null) throw new ShopeePushConfigError('SHOPEE_PUSH_CALLBACK_URL');
-  return signBaseString(pushBaseString(callbackUrl, rawBody), partnerKey);
+  return signBaseString(pushBaseString(callbackUrl, rawBody), pushPartnerKey);
 }
 
 /**
@@ -94,8 +107,8 @@ export function expectedPushSignature(rawBody: string, config: PushSignatureConf
  *                digest), or null.
  * @returns true when the digests match; false when the header is absent, the
  *          wrong length, or simply disagrees.
- * @throws  {@link ShopeePushConfigError} when the partner key or the callback
- *          URL is unset — the route answers 503, never a silent accept.
+ * @throws  {@link ShopeePushConfigError} when the push partner key or the
+ *          callback URL is unset — the route answers 503, never a silent accept.
  */
 export function verifyShopeePushSignature(
   rawBody: string,

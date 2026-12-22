@@ -337,7 +337,7 @@ export function MarcasShopeeManager({
       )}
       {!podeRemover && (
         <Text size="sm" c="dimmed" data-testid="shopee-marcas-sem-permissao-remover">
-          Remover marcas requer permissão de exclusão em integrações.
+          Somente superusuários podem remover marcas salvas.
         </Text>
       )}
 

@@ -41,6 +41,18 @@ describe('printJob', () => {
     expect(atob(body.docDataBase64)).toBe('hello');
   });
 
+  it('downloads the original ZPL with its .zpl2 name when the agent is unreachable', async () => {
+    const blob = new Blob(['^XA^XZ'], { type: 'text/plain' });
+    const saveBlob = vi.fn();
+    const result = await printJob(
+      blob,
+      { fileName: 'etiqueta-123.zpl2', contentType: 'text/plain', tamanho: 'etq' },
+      { fetch: async () => Promise.reject(new TypeError('Failed to fetch')), saveBlob },
+    );
+    expect(result).toBe('downloaded');
+    expect(saveBlob).toHaveBeenCalledWith(blob, 'etiqueta-123.zpl2');
+  });
+
   it('falls back to a browser download when the agent is unreachable (TypeError)', async () => {
     const fetchMock = vi.fn(reject(new TypeError('Failed to fetch')));
     const saveBlob = vi.fn();

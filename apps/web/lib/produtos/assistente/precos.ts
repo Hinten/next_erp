@@ -3,32 +3,62 @@ import { roundReais } from '@delfrance/core/money';
 import {
   calcularPreco,
   idFromRefOrNull,
+  temComposicaoDeKit,
+  type DimensoesEfetivas,
   type ListaDePrecos,
   type Produto,
 } from '@delfrance/schemas';
+import {
+  carregarDimensoesDoRascunho,
+  descreverRecusaDimensoes,
+  memoizarLeituraDeProdutos,
+  rascunhoParaDimensoes,
+} from '../dimensoesDoRascunho';
 import { carregarCustoDoKit } from '../kitCusto';
 import { stripKitForSave } from '../kitDraft';
 
 interface FormPrecosAssistente {
+  /** The produto doc id (a transient form field in edit mode) — keys the draft so a self-reference reads as a cycle. */
+  id?: unknown;
   custo?: number | null;
   pesoLiquidoKg?: number | null;
   categoriaProdutoOuterRef?: unknown;
   ehKit?: boolean | null;
   componentesKit?: unknown;
+  paiId?: string | null;
   precos?: Readonly<Record<string, { valor?: number | null; _delete?: boolean }>> | null;
+}
+
+/**
+ * Does the form's produto take its weight from its components (#2358)? A kit
+ * with components, or a kit-variation child carrying its own recipe. Its
+ * stored `pesoLiquidoKg` is then a copy nothing maintains and is never used.
+ */
+function pesoDosComponentes(form: FormPrecosAssistente): boolean {
+  return temComposicaoDeKit(
+    rascunhoParaDimensoes({
+      ehKit: form.ehKit,
+      componentesKit: form.componentesKit,
+      paiId: form.paiId,
+    }).produto,
+  );
 }
 
 /** Capture only the live inputs feeding the calculation and price-row guards. */
 export function lerBasePrecosAssistente(form: FormPrecosAssistente) {
+  const pesoDoKit = pesoDosComponentes(form);
   return {
     custo: form.ehKit ? null : (form.custo ?? null),
-    pesoKg: form.pesoLiquidoKg ?? 0.25,
+    // `null` for a kit: its weight is computed from the components, and the
+    // form's stored copy must not even take part in the "did it change" guard.
+    pesoKg: pesoDoKit ? null : (form.pesoLiquidoKg ?? 0.25),
     idCategoria: idFromRefOrNull(form.categoriaProdutoOuterRef),
     ehKit: form.ehKit === true,
+    pesoDoKit,
     quantidades: Object.fromEntries(
-      Object.entries(form.ehKit ? (stripKitForSave(form.componentesKit) ?? {}) : {}).map(
-        ([id, componente]) => [id, componente.quantidade],
-      ),
+      Object.entries(
+        form.ehKit || pesoDoKit ? (stripKitForSave(form.componentesKit) ?? {}) : {},
+      ).map(([id, componente]) => [id, componente.quantidade]),
     ),
     precos: Object.fromEntries(
       Object.entries(form.precos ?? {}).map(([id, entrada]) => [
@@ -46,7 +76,24 @@ export function basePrecosAssistenteIgual(a: BasePrecosAssistente, b: BasePrecos
 }
 
 type Lista = { id: string; data: ListaDePrecos };
-type Componente = Pick<Produto, 'custo' | 'paiId' | 'nome' | 'sku'>;
+/**
+ * What `carregarProdutos` returns per id — the caller reads whole produto docs;
+ * the kit weight additionally reads the composition and the five measurements,
+ * tolerantly (a missing one reads `null`).
+ */
+type Componente = Pick<Produto, 'custo' | 'paiId' | 'nome' | 'sku'> &
+  Partial<
+    Pick<
+      Produto,
+      | 'ehKit'
+      | 'componentesKit'
+      | 'pesoBrutoKg'
+      | 'pesoLiquidoKg'
+      | 'alturaCm'
+      | 'larguraCm'
+      | 'profundidadeCm'
+    >
+  >;
 
 interface SugestaoPrecosInput {
   /** Only price lists eligible for an ERP price draft. */
@@ -91,6 +138,9 @@ export async function sugerirPrecosAssistente({
   }
 
   let custo = base.custo;
+  // One read per produto for the kit cost AND the kit weight.
+  const ler = memoizarLeituraDeProdutos(carregarProdutos);
+  let resolvido: Awaited<ReturnType<typeof carregarCustoDoKit<Componente>>> | null = null;
   if (base.ehKit) {
     const componentes = stripKitForSave(form.componentesKit);
     if (
@@ -102,17 +152,27 @@ export async function sugerirPrecosAssistente({
       );
       return resultado;
     }
-    const resolvido = await carregarCustoDoKit(componentes, carregarProdutos);
-    if (
-      !basePrecosAssistenteIgual(base, lerBasePrecosAssistente(lerForm())) ||
-      !valuesEqual(listasAtivas, lerListasAtivas())
-    ) {
-      resultado.avisos.push('Os dados do cálculo mudaram. Recalcule os preços novamente.');
-      return resultado;
-    }
-    if (resolvido.faltando.length > 0) {
-      const nomes = resolvido.faltando.map((id) => {
-        const produto = resolvido.produtos.get(id);
+    resolvido = await carregarCustoDoKit(componentes, ler);
+  }
+  // The kit's líquido weight, computed from the components on screen — the
+  // series this screen always used, now from the same reader the sends use.
+  let dimensoes: DimensoesEfetivas | null = null;
+  if (base.pesoDoKit) {
+    dimensoes = await carregarDimensoesDoRascunho(rascunhoParaDimensoes(form), ler);
+  }
+  if (
+    (base.ehKit || base.pesoDoKit) &&
+    (!basePrecosAssistenteIgual(base, lerBasePrecosAssistente(lerForm())) ||
+      !valuesEqual(listasAtivas, lerListasAtivas()))
+  ) {
+    resultado.avisos.push('Os dados do cálculo mudaram. Recalcule os preços novamente.');
+    return resultado;
+  }
+  if (resolvido) {
+    const { faltando, produtos } = resolvido;
+    if (faltando.length > 0) {
+      const nomes = faltando.map((id) => {
+        const produto = produtos.get(id);
         return produto?.sku || produto?.nome || id;
       });
       resultado.avisos.push(`Componentes sem custo cadastrado: ${nomes.join(', ')}.`);
@@ -120,12 +180,20 @@ export async function sugerirPrecosAssistente({
     }
     custo = resolvido.custo;
   }
+  if (dimensoes?.origem === 'recusado') {
+    resultado.avisos.push(
+      `Não foi possível calcular o peso do kit: ${descreverRecusaDimensoes(dimensoes)}`,
+    );
+    return resultado;
+  }
+  const pesoKg =
+    dimensoes === null ? (base.pesoKg ?? 0.25) : (dimensoes.dimensoes.pesoLiquidoKg ?? 0.25);
 
   if (custo === null || !Number.isFinite(custo) || custo <= 0) {
     resultado.avisos.push('Informe um custo válido e maior que zero para recalcular.');
     return resultado;
   }
-  if (!Number.isFinite(base.pesoKg) || base.pesoKg < 0) {
+  if (!Number.isFinite(pesoKg) || pesoKg < 0) {
     resultado.avisos.push('Informe um peso líquido válido para recalcular.');
     return resultado;
   }
@@ -138,7 +206,7 @@ export async function sugerirPrecosAssistente({
     }
     const preco = calcularPreco(data, custo, {
       idCategoria: base.idCategoria,
-      pesoKg: base.pesoKg,
+      pesoKg,
     });
     if (!preco || !Number.isFinite(preco.valor) || preco.valor <= 0) {
       resultado.avisos.push(`Nenhuma fórmula aplicável gerou um preço válido para “${data.nome}”.`);

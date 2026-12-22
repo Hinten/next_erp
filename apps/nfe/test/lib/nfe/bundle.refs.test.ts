@@ -146,6 +146,20 @@ function seed(
 const frete = (ref: unknown) => ({ freteInicial: { enderecoFreteOuterReference: ref } });
 
 describe('loadPedidoBundle — canonical refs and the delivery address (#422)', () => {
+  it.each([
+    [' 00123 ', 'nº 00123'],
+    [null, 'PED-1'],
+    ['   ', 'PED-1'],
+  ])('explains the missing operation for order number %j', async (numero, identificacao) => {
+    const fs = fakeFs(seed({ numero, operacaoPedidoOuterRef: null }), []);
+    await expect(loadPedidoBundle(fs, 'PED-1')).rejects.toMatchObject({
+      code: 'OPERACAO_FISCAL_AUSENTE',
+      message:
+        `O pedido ${identificacao} está sem operação fiscal. Abra o pedido, acesse a aba “Principal”, ` +
+        'selecione a “Operação fiscal”, salve e tente emitir a NF-e novamente.',
+    });
+  });
+
   it('loads a pedido whose every ref is canonical', async () => {
     const reads: string[] = [];
     const bundle = await loadPedidoBundle(fakeFs(seed({}), reads), 'PED-1');
@@ -153,6 +167,37 @@ describe('loadPedidoBundle — canonical refs and the delivery address (#422)', 
     expect(bundle.clienteId).toBe('C-1');
     expect(bundle.enderecoDest.estado).toBe('SP');
     expect(reads.some((p) => p.startsWith('documents/'))).toBe(false);
+  });
+
+  it.each([
+    [null, 'documents/clientes/C-1/enderecos/E-2'],
+    [undefined, 'clientes/C-1/enderecos/E-2'],
+    ['', { path: 'documents/clientes/C-1/enderecos/E-2' }],
+  ])('uses the raw delivery ref once when the fiscal ref is %j', async (fiscal, delivery) => {
+    const reads: string[] = [];
+    const path = 'clientes/C-1/enderecos/E-2';
+    const docs = seed(
+      {
+        enderecoFiscalOuterRef: fiscal,
+        freteInicial: { enderecoFreteOuterReference: delivery, modalidade: 'bogus' },
+      },
+      { [path]: ENDERECO_RJ },
+    );
+    const bundle = await loadPedidoBundle(fakeFs(docs, reads), 'PED-1');
+    expect(bundle.frete).toBeNull();
+    expect(bundle.enderecoDest).toEqual(ENDERECO_RJ);
+    expect(bundle.pedido.enderecoFiscalOuterRef).toBe(fiscal);
+    expect(reads.filter((p) => p.includes('/enderecos/'))).toEqual([path]);
+  });
+
+  it.each([
+    ['clientes/C-1/enderecos', /enderecoFiscalOuterRef: malformed/],
+    ['clientes/C-1/enderecos/GONE', /GONE' not found/],
+    [false, /enderecoFiscalOuterRef: malformed/],
+    [0, /enderecoFiscalOuterRef: malformed/],
+  ] as const)('never replaces an explicit broken fiscal ref %j', async (fiscal, error) => {
+    const docs = seed({ enderecoFiscalOuterRef: fiscal, ...frete('clientes/C-1/enderecos/E-1') });
+    await expect(loadPedidoBundle(fakeFs(docs, []), 'PED-1')).rejects.toThrow(error);
   });
 
   it('no frete / no delivery ref → the fiscal address', async () => {

@@ -107,6 +107,99 @@ describe('TASKS_INVOKER_SA is mandatory to deploy (#1133)', () => {
   });
 });
 
+describe("TASKS_INVOKER_SA must name the deploy target's own accounts", () => {
+  // The exact pair the production `reconciliarNfe` queue was left with: a staging
+  // list from a stale .env.functions, deployed to production.
+  const STAGING_APPHOSTING =
+    'firebase-app-hosting-compute@veste-france-debug.iam.gserviceaccount.com';
+  const STAGING_COMPUTE = '713530889153-compute@developer.gserviceaccount.com';
+  const PROD_APPHOSTING =
+    'firebase-app-hosting-compute@production-veste-france.iam.gserviceaccount.com';
+  const PROD_COMPUTE = '912637802308-compute@developer.gserviceaccount.com';
+  const TARGET = { GCLOUD_PROJECT: 'production-veste-france' };
+
+  it('refuses an account from another project, naming it and the target', () => {
+    const { errors } = run(
+      { ...TARGET, TASKS_INVOKER_SA: `${STAGING_COMPUTE},${STAGING_APPHOSTING}` },
+      'nfe',
+    );
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('ANOTHER project');
+    expect(errors[0]).toContain('GCLOUD_PROJECT=production-veste-france');
+    expect(errors[0]).toContain(`  ${STAGING_APPHOSTING}`);
+    // The WHY travels with the error: the deploy takes the roles away.
+    expect(errors[0]).toContain('LOSE');
+    expect(errors[0]).toContain('export TASKS_INVOKER_SA=');
+    expect(errors[0]).toContain('apps/nfe/functions/DEPLOY.md');
+  });
+
+  it('refuses one foreign account even beside a correct one', () => {
+    const { errors } = run(
+      { ...TARGET, TASKS_INVOKER_SA: `${PROD_APPHOSTING},${STAGING_APPHOSTING}` },
+      'nfe',
+    );
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(STAGING_APPHOSTING);
+    expect(errors[0]).not.toContain(PROD_APPHOSTING);
+  });
+
+  it("passes the target project's own accounts", () => {
+    const { errors } = run(
+      { ...TARGET, TASKS_INVOKER_SA: `${PROD_APPHOSTING},${PROD_COMPUTE}` },
+      'nfe',
+    );
+
+    expect(errors).toEqual([]);
+  });
+
+  it('does not judge a compute account, which names its project by number', () => {
+    // The near miss: a staging NUMBER cannot be told apart offline, so the check
+    // must stay silent rather than refuse a legitimate deploy.
+    const { errors } = run({ ...TARGET, TASKS_INVOKER_SA: STAGING_COMPUTE }, 'nfe');
+
+    expect(errors).toEqual([]);
+  });
+
+  it('does not match a project whose id merely CONTAINS the target', () => {
+    const { errors } = run(
+      {
+        GCLOUD_PROJECT: 'veste-france',
+        TASKS_INVOKER_SA: 'sa@veste-france-debug.iam.gserviceaccount.com',
+      },
+      'nfe',
+    );
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('sa@veste-france-debug.iam.gserviceaccount.com');
+  });
+
+  it('checks nothing without a target — a manual run outside `firebase deploy`', () => {
+    const { errors } = run({ TASKS_INVOKER_SA: STAGING_APPHOSTING }, 'nfe');
+
+    expect(errors).toEqual([]);
+  });
+
+  it('says when the value came from .env.functions, the file behind the incident', () => {
+    const { errors } = preflight(
+      'nfe',
+      { ...REGIONS, ...TARGET, TASKS_INVOKER_SA: STAGING_APPHOSTING },
+      new Set(['TASKS_INVOKER_SA']),
+    );
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('.env.functions at the repo root');
+  });
+
+  it('applies to every codebase, since the preflight is shared', () => {
+    for (const codebase of Object.keys(CODEBASES)) {
+      const { errors } = preflight(codebase, { ...TARGET, TASKS_INVOKER_SA: STAGING_APPHOSTING });
+      expect(errors.some((e) => e.includes('ANOTHER project'))).toBe(true);
+    }
+  });
+});
+
 describe('a region with no Cloud Tasks is refused up front (#1108)', () => {
   it('rejects a task region of us-east5', () => {
     // mercado-pago's onTaskDispatched inherits setGlobalOptions({ region }), so

@@ -51,6 +51,7 @@ import {
 } from '@delfrance/integrations-nfe';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
+import { comPrazoSefazDaRequisicao } from '@/lib/nfe/prazo-sefaz';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { safeLog } from '@/lib/nfe/log';
 import { resolveFilialRuntime } from '@/lib/nfe/filial-cert';
@@ -97,7 +98,7 @@ function toFriendlyInfCad(raw: ConsultaCadastroInfCad): NFeConsultaCadastroInfCa
   };
 }
 
-export async function POST(req: Request): Promise<NextResponse> {
+async function tratarPost(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.fiscal.read);
   if ('error' in auth) return auth.error;
 
@@ -215,3 +216,5 @@ export async function POST(req: Request): Promise<NextResponse> {
     });
   }
 }
+
+export const POST = comPrazoSefazDaRequisicao(tratarPost);

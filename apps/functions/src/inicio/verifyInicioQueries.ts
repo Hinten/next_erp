@@ -6,7 +6,8 @@ import {
   inicioDespachoFonte,
   inicioDespachoCondicao,
   inicioDespachoPredicado,
-  type InicioDespacho,
+  despachoPorMetrica,
+  type JanelaDespacho,
   type DespachoMetrica,
 } from '@delfrance/schemas';
 import { adminInicioPredicate, buildVendasInicioPipeline } from './consultarVendasInicio';
@@ -14,7 +15,7 @@ import { adminInicioPredicate, buildVendasInicioPipeline } from './consultarVend
 export async function verifyInicioQueries(
   db: Firestore,
   uid: string,
-  window: Omit<InicioDespacho, 'metrica'>,
+  window: JanelaDespacho,
   checkout: { inicioMs: number; diaMs: number; semanaMs: number; mesMs: number; fimMs: number },
 ) {
   const keys = Object.keys(DESPACHO_METRICAS) as DespachoMetrica[];
@@ -39,7 +40,7 @@ export async function verifyInicioQueries(
             pipelines
               .sum(
                 pipelines.conditional(
-                  adminInicioPredicate(inicioDespachoCondicao({ ...window, metrica })),
+                  adminInicioPredicate(inicioDespachoCondicao(despachoPorMetrica(window, metrica))),
                   pipelines.constant(1),
                   pipelines.constant(0),
                 ),
@@ -53,7 +54,7 @@ export async function verifyInicioQueries(
       pipeline: db
         .pipeline()
         .collection('pedidos')
-        .where(adminInicioPredicate(inicioDespachoPredicado({ ...window, metrica })))
+        .where(adminInicioPredicate(inicioDespachoPredicado(despachoPorMetrica(window, metrica))))
         .sort(pipelines.descending('freteInicial.prazoDespacho'))
         .select('numero', 'timestamp')
         .limit(50),
@@ -104,21 +105,29 @@ export async function verifyInicioQueries(
 // Supply concrete OPERATOR-LOCAL bounds from a dashboard link, avoiding a
 // server's ambient timezone. The command deliberately requires a project.
 if (process.argv[1]?.endsWith('verifyInicioQueries.ts')) {
-  const [project, uid, canalId, start, end, day, week, month, now] = process.argv.slice(2);
+  const [project, uid, canalId, start, end, day, week, month, now, nextStart, nextEnd] =
+    process.argv.slice(2);
   if (
     !project ||
     !uid ||
     !canalId ||
-    [start, end, day, week, month, now].some((v) => !v || !Number.isSafeInteger(Number(v)))
+    [start, end, day, week, month, now, nextStart, nextEnd].some(
+      (v) => !v || !Number.isSafeInteger(Number(v)),
+    )
   ) {
     throw new Error(
-      'Usage: verifyInicioQueries.ts PROJECT UID CHANNEL START_US END_US DAY_MS WEEK_MS MONTH_MS NOW_MS',
+      'Usage: verifyInicioQueries.ts PROJECT UID CHANNEL START_US END_US DAY_MS WEEK_MS MONTH_MS NOW_MS NEXT_START_US NEXT_END_US',
     );
   }
   await verifyInicioQueries(
     new Firestore({ projectId: project, databaseId: 'default' }),
     uid,
-    { canalId, inicioUs: Number(start), fimUs: Number(end) },
+    {
+      canalId,
+      inicioUs: Number(start),
+      fimUs: Number(end),
+      amanha: { inicioUs: Number(nextStart), fimUs: Number(nextEnd) },
+    },
     {
       inicioMs: Math.min(Number(week), Number(month)),
       diaMs: Number(day),

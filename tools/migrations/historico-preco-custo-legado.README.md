@@ -83,7 +83,12 @@ button. Never "fix" them to `subcolecao: null`. The feed labels them "Preço
 
 - `fora-de-produtos`: the path is not `produtos/<id>/<colecao>/<id>`.
 - `sem-dados`: the row is not an object.
-- `lista-invalida`: the lista ref is not `[documents/]listaDePrecos/<id>`.
+- `lista-fantasma`: the lista ref is exactly
+  `documents/listaDePrecos/documents/listaDePrecos/<id>`. The row records a change
+  to a #803 **ghost** `precos` key, not to the lista's price. See below.
+- `lista-invalida`: the lista ref is not `[documents/]listaDePrecos/<id>`, and is
+  not the exact `lista-fantasma` shape either. A tripled prefix, another collection
+  in between or an empty id lands here.
 - `valor-invalido`: a value is present but is not a finite number.
 - `sem-valores`: no value at all.
 - `sem-mudanca`: both price sides are equal.
@@ -93,6 +98,31 @@ A `pulado` row under a live produto stays after the purge: it is the only copy o
 whatever it holds, and it costs storage only. The produto delete cascade
 (`onProdutoDeleted`) still sweeps it, because that cascade walks
 `listCollections()` and does not need the schema.
+
+### `lista-fantasma`: rows that record a price nothing read
+
+`Produto.save()` writes one history row for each changed `precos` **key**. It
+builds the lista ref from the key itself (`getReferenceFromId(<key>)`, then
+`pathWithDocuments`). A bare-id key gives the normal `documents/listaDePrecos/<id>`.
+A key that is itself a path gives the doubled shape. The only writer of path keys
+is the legacy Mercado Livre `items_prices` handler, which wrote
+`precos[tabelanormal_path]` (and the promotional tabela). That is the #803 ghost
+key cleaned by `ml-precos-ghost-keys`: every legacy reader looked a price up by the
+path's last segment, so nothing ever read it.
+
+The last segment does name the lista. The **value** is the price Mercado Livre
+reported, written only when it differed from the ERP's own price for that lista,
+and `valorOriginal` is the previous ghost value. It never was that lista's price.
+Converting these rows would mix ML-reported "changes" into the lista's history, so
+they are skipped and kept like any other `pulado` row. They are never converted,
+and the purge never deletes them, except as `orfao`. Owner decision, 2026-12-10.
+
+The legacy app still writes this shape, so expect it on every import.
+
+Measured on the rehearsal copy on 2026-12-10, `historicoDePrecos`: 86,392 rows,
+**14,209 `lista-fantasma`** (every one of them the exact doubled shape, dated
+2023-10 to 2026-11, naming 2 listas that also have correctly shaped rows),
+**71,810 `convertido`**, 373 `orfao`, 0 `lista-invalida`.
 
 ## When to run it
 
@@ -150,7 +180,9 @@ how many produtos exceed 100 rows. Judge it from those numbers.
 **On the rehearsal import, before the day:**
 
 1. `--report-only`, and keep the output: the `pulado` breakdown, the `orfao` count,
-   and the depth line.
+   and the depth line. On the 2026-12-10 copy, `historicoDePrecos` read
+   `convertido` 71,810, `pulado` 14,209 (all `lista-fantasma`) and `orfao` 373. A
+   non-zero `lista-invalida` is a new shape: read its JSONL rows before converting.
 2. Dry-run the converter, then `--apply` and time it.
 3. `--report-only` again as the idempotence check: `convertido` must read **0**, and
    every convertible row reads `ja-convertido`.

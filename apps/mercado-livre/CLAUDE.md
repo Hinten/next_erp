@@ -22,10 +22,12 @@ all and records the cross-theme edges. There is deliberately **no barrel
 | `notificacoes/` | webhook ingestion, Cloud Tasks queue, backstop sweeps |
 | `pedidos/` | the order → pedido import pipeline |
 | `claims/` | claims & mediations |
+| `devolucoes/` | "Auditar devolução no marketplace" — the ML verdict builder, reader and daily re-check |
 | `chat/` | perguntas, post-sale mensagens, outbound send |
 | `importacao/` | product import, ML → ERP |
 | `mass-import/` | the resumable "importar todos os anúncios" job |
 | `reparo-uptin/` | #2094 one-time repair of inherited UPtin links (`reparo:uptin` CLI) — its `README.md` is the runbook |
+| `pedidos-a-despachar/` | cutover catch-up of paid orders still to ship (`pedidos:a-despachar` CLI) — its `README.md` is the runbook |
 | `anuncios/` | publishing & listing lifecycle, ERP → ML |
 | `estoque/` | stock sync |
 | `preco/` | price sync |
@@ -42,6 +44,12 @@ disk), and the two path-keyed inventories
 The per-surface notes below stay the authority on behaviour.
 
 - `app/api/health` — uptime check (no auth).
+- `app/api/marketplace/mercado-livre/devolucao/auditoria` (+ `/ciente`) — `PERM.pedido.write`-gated
+  "Auditar devolução no marketplace": one check of a devolução's origin sale (fees from the
+  billing report, reputation from `affects-reputation`) through the shared core
+  `@delfrance/data/admin/auditoria-devolucao`; `200 { auditoria }`, `422 { error: <motivo> }` for a
+  target that is not auditable. `/ciente` stamps `cienteEm` and resolves the aviso (404 when there is
+  no audit). Logic in `lib/marketplace/devolucoes/` — read its README for the honesty rules.
 - `app/api/marketplace/mercado-livre/rastreio` — **#759**: `PERM.frete.read`-gated
   carrier tracking link for a persisted pedido. Resolves the current ML shipment
   and account, then calls `GET /shipments/{id}/carrier`; no freight writes.
@@ -73,8 +81,10 @@ The per-surface notes below stay the authority on behaviour.
   rode along until the first live run (2026-08-19) settled the signature question from real
   traffic — **no signature header of any kind**, matching the written reference — after which
   it was removed. ⚠️ Do not re-add it: the question is answered, and the remaining follow-up
-  is a secret path segment on the callback URL. It fails OPEN when unconfigured or when `application_id` is absent — a misconfigured
+  is a secret path segment on the callback URL. It fails OPEN only when unconfigured — a misconfigured
   backend must not be able to stall the stream, since ML disables a topic after ~1h of non-200.
+  Since 2026-12-18 a notification it would enqueue with NO `application_id` is refused like a
+  foreign one (403, logged `disposition="recusado"`); pings and ignored topics without it still ack 200.
   ML's published notification source IPs were considered and **declined** (an undocumented
   rotation would reject every genuine notification). Follow-up if the logs show no signature
   header: a secret path segment on the registered callback URL.
@@ -125,6 +135,9 @@ The per-surface notes below stay the authority on behaviour.
   `probe:missed-feeds --project <id>` reports sanitized live contract evidence
   without enqueueing; token refresh may persist a fresh credential. Live provider
   verification remains required before acceptance; agents do not deploy.
+  ⚠️ The first live answer (2026-12-15) was an EMPTY feed sent as
+  `{"messages":null}`, not `[]` — it failed discovery as `ML_BAD_RESPONSE` until
+  `mlMissedFeedsSchema` folded null to empty; a non-empty page is still unobserved.
 - `lib/marketplace/core/mercadoLivre.ts` — resolves an `integracao` account into a
   `ChannelContext` (newest valid token or a concurrency-safe refresh) + the plugin channel.
 - `lib/marketplace/core/tokenStore.ts` — the durable-token store over the admin-only
@@ -418,8 +431,8 @@ own suffix, and `vitest.config.ts` excludes the other three):
   functions' region MUST match — a mismatch is the silent drop `mlTasks.ts` warns about,
   and it is what this test detects. Both are `MERCADO_LIVRE_TASKS_REGION` (inlined into
   the bundle), which is deliberately NOT `FUNCTIONS_REGION`: Cloud Tasks and Cloud
-  Scheduler do not exist in every region, so where they are absent the thirteen queue/schedule
-  functions (5 `onTaskDispatched` + 8 `onSchedule`, counted from `functions/src/index.ts`)
+  Scheduler do not exist in every region, so where they are absent the fourteen queue/schedule
+  functions (5 `onTaskDispatched` + 9 `onSchedule`, counted from `functions/src/index.ts`)
   live one region away from the six Firestore triggers. See `functions/DEPLOY.md`. It uses a seller with no integração so the path needs no ML API call, no
   token and no real secret, and executes only classic queries (the Pipelines API does not
   run in the emulator; `bulkEstoquePlan.ts` is bundled but never executed on this path).
@@ -583,7 +596,7 @@ matters:
 | `messages` | `handled` | post-sale pack thread → chat conversa/mensagem import (#532) |
 | `items_prices` | `ack` | **permanent no-op** (#803) — persists nothing |
 | `orders_feedback`, `stock-location`, `stock-locations` | `ack` | nothing to do; persists nothing |
-| `public_offers`, `public_candidates`, `user-products-families` | `ignore` | never enqueued, never persisted (#813) |
+| `public_offers`, `public_candidates`, `user-products-families` + `user_products_families` | `ignore` | never enqueued, never persisted (#813); live traffic sends the underscore spelling |
 
 ⚠️ **The ERP owns `estado` on the link doc — for User-Products listings too.**
 `itemsStatusSync` used to defer on `isUserProductModel` and on `estado === 'am'`,
@@ -740,14 +753,16 @@ and this module's 404 branch records `closed`: on a family that is `estado 'c'`,
 the conta dropped from `integracoesComProduto`, and the produto out of BOTH
 sweeps, from an operator pressing a button to diagnose ONE listing. So
 `reverificarAnuncio` asks the member links FIRST (one indexed group query on
-`produtoMercadoLivreOuterRef`, no ML call), multigets every member
-(`getItemsByIds`, ⌈N/20⌉ requests — ⚠️ ML TRUNCATES an over-long multiget rather
-than refusing it), and folds once. Two refusals hold it together: a family id
-with **no member links on disk** throws `ReverificacaoFamiliaSemMembrosError`
-(409) rather than falling back to the item endpoint, and a member ML could not
-read (`code !== 200`, which is how a 403/5xx arrives inside a 200) is left
-**unobserved** rather than assumed closed. Only a per-entry **404** records
-`closed`, and even then only for that member. This is also the ONLY thing that
+`produtoMercadoLivreOuterRef`, no ML call), reads every member
+(`getItemsByIds` — ⚠️ since #2646 that is ONE `GET /items/{id}` per member, at most
+4 in flight, because ML retired the `/items?ids=` multiget for this application
+with 403 `ResourceDeprecated` / 429; `chamadasMl` counts those requests), and folds
+once. Two refusals hold it together: a family id with **no member links on disk**
+throws `ReverificacaoFamiliaSemMembrosError` (409) rather than falling back to the
+item endpoint, and a member ML **could not read** is never assumed closed — a
+403/429/5xx on ANY member now fails the whole re-verification (nothing is
+recorded, the operator retries), where the multiget used to leave just that member
+unobserved. Only a **404** records `closed`, and even then only for that member. This is also the ONLY thing that
 clears the un-concludable backlog `upFamilyStatus.ts` documents — a family
 concludes only once every member is observed, and a listing that never changes
 never fires the `items` notification that would observe it.
@@ -989,8 +1004,11 @@ one of its children's identities.
 ⛔ **The custom characteristic's PRESENCE must be uniform across a família; its
 VALUE is free.** ML computes a família from `family_name`, `domain_id`, `user_id`
 and the attributes, and a custom attribute contributes its **name** to that hash
-while values may vary between members. So an edited parent sku republishes
-safely, but *adding* the attribute to a família that lacks it moves its members
+while values may vary between members. ⚠️ Free to VARY is not free to EDIT: since
+ML's 21/12/2026 change a custom is a grouping attribute, so a member UPDATE no
+longer carries it and an edited parent sku is REFUSED by the publish pre-flight
+(see "Grouping attributes" below) instead of republishing. *Adding* the
+attribute to a família that lacks it moves its members
 into a different família — and creating ONE new member with it beside siblings
 without it hashes that member into a família of its own, silently splitting a
 live listing. That is what "add one more variation to an existing produto" walks
@@ -1055,6 +1073,26 @@ paragraph used to assert — that the characteristic is publicly visible, that M
 echo shape is unverified, and that the reader ignores any id — was measured and
 is **false**; the ⭐ block above is the single description of what ML does, and
 `skuPaiFromAttributes` matches **id-LESS only**.
+
+⛔ **Grouping attributes never ride a member UPDATE (ML, 21/12/2026).** From that
+date `PUT /items/{id}` errors when it edits an "atributo de agrupamento" on a
+listing created in or migrated to User Products (DevCenter news of 09/12/2026;
+reference `pt_br/preco-variacao`). Grouping = the família record's PARENT_PK
+`attributes[]` and `child_attributes_ids` (`GET /user-products-families/{id}` —
+NOT the `/sites/MLB/…` resource), plus, whatever that record says, every id-less
+custom, `ITEM_CONDITION` and the member's own axes (`userProductGrouping.ts` in the
+package). `anuncios/agrupamentoUp.ts` reads each member being updated + its
+família BEFORE the first write; a republish whose intended grouping value differs
+from ML's throws `MercadoLivrePublishError` (422, nothing sent), and every PUT that
+does go out has them stripped by `buildUserProductItemPayload`, which THROWS on an
+update without a classification. A failed read fails the publish — it is never
+"no grouping". A member ML returns with no `family_id` gets the structural floor
+only. Members being CREATED are unaffected (`POST /items` is not part of the
+change). ⚠️ Not yet done: routing a real edit through
+`PUT /user-products-families/{id}` (PARENT_PK) and `…/user-products` (CHILD_PK /
+custom — asynchronous, every member in the body, `family_id.collision` possible);
+ML asks for that to be validated with a test user first. Stock and price senders
+were never affected — they send only `available_quantity` / `price`.
 
 Four facts from the ML docs that the payload builder now encodes (#797) — check
 these before "fixing" what looks wrong in `publishCore.ts`:
@@ -1136,12 +1174,14 @@ re-drives, then `parked`), and because it carries `id: null` the pipeline keys i
 failure doc on `orders_v2:_orders_<id>` — the **order**, not the payment, of which
 ML sends several per order. The `orders_v2` handler cannot re-enter the payments
 branch, so no cycle exists.
-⚠️ Two guards refuse the bootstrap and each reports **`dropped`, not `done`**: a
+⚠️ Three guards refuse the bootstrap and each reports **`dropped`, not `done`**: a
 payment older than `MERCADO_LIVRE_PEDIDO_BOOTSTRAP_MAX_AGE_H` (default 72h — the
 hot sweep re-drives hour-old payloads and `missed_feeds` replays up to 48h, and
-neither may reserve stock for a long-closed order), and a terminally dead payment
-status. The age bound ships with a FUTURE-SKEW half; without it a forward-dated
-`date_created` keeps `now - created` negative and can never expire.
+neither may reserve stock for a long-closed order), a terminally dead payment
+status, and a key ML knows as neither an order nor a pack (404 on both — some
+payments carry a SHIPMENT id there; transient errors still retry). The age bound
+ships with a FUTURE-SKEW half; without it a forward-dated `date_created` keeps
+`now - created` negative and can never expire.
 
 ⚠️ **A pedido created before payment needs the estado PROMOTION arm, or it is a
 dead end.** `estado` is written only on pedido CREATE (`orderPedidoTx.ts`) and

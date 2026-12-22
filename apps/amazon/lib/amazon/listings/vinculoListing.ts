@@ -38,7 +38,9 @@
  *    order import binds the kit root itself, never that member. A non-kit unit
  *    with any child, a kit with two, or one whose single child is not the one
  *    it names, is refused. {@link unidadeComVariacoesListingAmazon} is the
- *    rule; a reader seeks the unit's children with `paiId == <unit>` and
+ *    rule (the schemas package's `unidadeComVariacoesAmazon`, moved there
+ *    unchanged so the web reads it too, re-exported under this name); a reader
+ *    seeks the unit's children with `paiId == <unit>` and
  *    `limit(LIMITE_FILHOS_UNIDADE_LISTING_AMAZON)`, which is all it needs to
  *    tell none, one and more apart;
  * 5. `envio-desligado` — the STOCK flow only: the `dono`'s
@@ -77,9 +79,12 @@
  * PURE: no Firestore, no clock.
  */
 import {
+  CAMPOS_UNIDADE_DO_DONO_AMAZON,
+  LIMITE_FILHOS_UNIDADE_AMAZON,
   type PonteiroPaiVinculoAmazon,
-  ehFamiliaDeUm,
+  type UnidadeComFilhosAmazon,
   ponteiroPaiDoVinculoAmazon,
+  unidadeComVariacoesAmazon,
 } from '@delfrance/schemas';
 
 import type { ResolucaoVinculoAmazon } from '../pedidos/vinculoProdutoAmazon';
@@ -145,24 +150,26 @@ export const CAMPOS_DONO_LISTING_AMAZON = {
 /** Everything the verdict reads off the document a parent pointer names. */
 export const CAMPOS_PAI_DO_VINCULO_LISTING_AMAZON = ['sku', 'asin'] as const;
 
-/** Everything the verdict reads off the UNIT's produto document (refusal 4). */
-export const CAMPOS_UNIDADE_VINCULO_LISTING_AMAZON = ['ehKit', 'paiId', 'filhoUnicoId'] as const;
+/**
+ * Everything the verdict reads off the UNIT's produto document (refusal 4): the
+ * unit rule's own fields (`CAMPOS_UNIDADE_DO_DONO_AMAZON`, `packages/schemas`).
+ */
+export const CAMPOS_UNIDADE_VINCULO_LISTING_AMAZON = CAMPOS_UNIDADE_DO_DONO_AMAZON;
 
 /**
  * The most children of the unit a reader seeks (`paiId == <unit>`): two tell
- * none, one and more apart, which is all refusal 4 asks.
+ * none, one and more apart, which is all refusal 4 asks. The schemas package's
+ * `LIMITE_FILHOS_UNIDADE_AMAZON`, under this name.
  */
-export const LIMITE_FILHOS_UNIDADE_LISTING_AMAZON = 2;
+export const LIMITE_FILHOS_UNIDADE_LISTING_AMAZON = LIMITE_FILHOS_UNIDADE_AMAZON;
 
 /* -------------------------------- the shapes -------------------------------- */
 
-/** The unit as refusal 4 reads it: its own document and the children a seek found. */
-export interface UnidadeDoVinculoListingAmazon {
-  /** The unit's produto document (at least {@link CAMPOS_UNIDADE_VINCULO_LISTING_AMAZON}). */
-  readonly raw: Readonly<Record<string, unknown>>;
-  /** The ids of the unit's children the seek returned, in any order (empty = none). */
-  readonly filhosIds: readonly string[];
-}
+/**
+ * The unit as refusal 4 reads it: its own document and the children a seek
+ * found. The schemas package's `UnidadeComFilhosAmazon`, under this name.
+ */
+export type UnidadeDoVinculoListingAmazon = UnidadeComFilhosAmazon;
 
 /** One link doc of the SKU, as a reader read it. */
 export interface LinkDoSkuListingAmazon {
@@ -291,19 +298,10 @@ function envioMaisRecente<E extends EnvioDoVinculoListingAmazon>(
  * than its own sole member as a kit root — `ehKit` exactly `true`, no `paiId`,
  * and a `filhoUnicoId` naming EXACTLY the one child the seek found. Any other
  * child, two of them, or a field that cannot be read, refuses (fail closed).
+ * The schemas package's `unidadeComVariacoesAmazon`, under this name: one rule,
+ * never a copy.
  */
-export function unidadeComVariacoesListingAmazon(
-  unidadeId: string,
-  unidade: UnidadeDoVinculoListingAmazon,
-): boolean {
-  const [unico, ...outros] = unidade.filhosIds;
-  if (unico === undefined) return false;
-  if (outros.length > 0) return true;
-  const { ehKit, paiId, filhoUnicoId } = unidade.raw;
-  if (ehKit !== true || typeof filhoUnicoId !== 'string') return true;
-  if (paiId !== null && paiId !== undefined) return true;
-  return !(ehFamiliaDeUm({ id: unidadeId, paiId: null, filhoUnicoId }) && unico === filhoUnicoId);
-}
+export const unidadeComVariacoesListingAmazon = unidadeComVariacoesAmazon;
 
 function recusa<E extends EnvioDoVinculoListingAmazon>(
   motivo: RecusaVinculoListingAmazon,

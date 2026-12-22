@@ -15,7 +15,7 @@
 // silently bypassed.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { deriveRequiredIndex, formatIndexJson, indexSatisfies } from './lib/required-index.js';
+import { deriveLiveIndexes, formatIndexJson, indexSatisfies } from './lib/required-index.js';
 
 const PARSE_ERROR = Symbol('parse-error');
 
@@ -196,14 +196,15 @@ const rule = {
           return;
         }
 
-        const required = deriveRequiredIndex(collectionPath, defaultQuery);
-        const indexes = Array.isArray(parsed.indexes) ? parsed.indexes : [];
-        if (!indexes.some((idx) => indexSatisfies(idx, required))) {
-          context.report({
-            node: node.value,
-            messageId: 'missingIndex',
-            data: { json: formatIndexJson(required) },
-          });
+        for (const required of deriveLiveIndexes(collectionPath, defaultQuery)) {
+          const indexes = Array.isArray(parsed.indexes) ? parsed.indexes : [];
+          if (!indexes.some((idx) => indexSatisfies(idx, required))) {
+            context.report({
+              node: node.value,
+              messageId: 'missingIndex',
+              data: { json: formatIndexJson(required) },
+            });
+          }
         }
       },
     };

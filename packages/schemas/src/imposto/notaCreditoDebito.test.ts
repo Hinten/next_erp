@@ -13,11 +13,14 @@ import {
   COMPETENCIA_AAAA_MM,
   GRUPO_AJUSTE_RTC,
   MODO_GRUPOS_IMPOSTO,
+  TP_NF_DEBITO_BLOQUEADOS,
   cClassTribCompativelComTipo,
   cClassTribDoTipo,
   cClassTribVinculadoATipoDeNota,
   grupoDeAjusteDoTipo,
+  grupoExigeCompetencia,
   modoGruposImposto,
+  tpNFDebitoBloqueadoPelaSefaz,
 } from './notaCreditoDebito';
 
 /**
@@ -170,6 +173,20 @@ describe('grupoDeAjusteDoTipo — derived from the Anexo III indicators', () => 
   });
 });
 
+describe('grupoExigeCompetencia — which emitted groups carry competApur', () => {
+  it.each([
+    // NT 2025.002 v1.60 (PL_010i): UB106a is 1-1 inside gTransfCred.
+    [GRUPO_AJUSTE_RTC.transfCred, true],
+    [GRUPO_AJUSTE_RTC.ajusteCompet, true],
+    // Near-misses: no competApur in gEstornoCred; crédito 02 (ZFM) is never emitted.
+    [GRUPO_AJUSTE_RTC.estornoCred, false],
+    [GRUPO_AJUSTE_RTC.credPresIBSZFM, false],
+    [null, false],
+  ] as const)('%s → %s', (grupo, exige) => {
+    expect(grupoExigeCompetencia(grupo)).toBe(exige);
+  });
+});
+
 describe('COMPETENCIA_AAAA_MM', () => {
   it('accepts a real month and refuses its near-misses', () => {
     for (const ok of ['2026-01', '2026-09', '2026-12'])
@@ -185,5 +202,18 @@ describe('COMPETENCIA_AAAA_MM', () => {
     ]) {
       expect(COMPETENCIA_AAAA_MM.test(bad), bad).toBe(false);
     }
+  });
+});
+
+describe('TP_NF_DEBITO_BLOQUEADOS — B25.1-30 (1289, NT 2025.002 v1.60)', () => {
+  it('blocks exactly 03 and 08; every other tipo, and no tipo at all, passes', () => {
+    expect([...TP_NF_DEBITO_BLOQUEADOS].sort()).toEqual([
+      TP_NF_DEBITO.debitoNotaNaoProcessada,
+      TP_NF_DEBITO.desenquadramentoSimples,
+    ]);
+    for (const tp of ['01', '02', '04', '05', '06', '07'] as const) {
+      expect(tpNFDebitoBloqueadoPelaSefaz(tp), tp).toBe(false);
+    }
+    expect(tpNFDebitoBloqueadoPelaSefaz(null)).toBe(false);
   });
 });

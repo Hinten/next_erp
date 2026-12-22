@@ -67,6 +67,7 @@ export function describeFilter(
   options?: DescribeFilterOptions,
 ): string {
   const { op, value } = filter;
+  if (filter.smartLabel) return `${filter.smartLabel}: "${String(value)}"`;
 
   if (options?.formatValue) return `${label}: ${options.formatValue(value)}`;
 
@@ -92,6 +93,10 @@ export function describeFilter(
 
   if (field.kind === 'enum') return `${label}: ${enumLabel(field, value)}`;
 
+  // A smart text search answered with a prefix range (`TextColumnFilterOptions.
+  // smart`): its upper bound is a sentinel, never something to print.
+  if (op === 'between' && filter.smart) return `${label} começa com "${String(value)}"`;
+
   // A range is ONE chip, not two. Still a single text node — the rule at the
   // top of this file — so the sort locators keep resolving to one element.
   if (op === 'between') {
@@ -116,8 +121,10 @@ export function describeFilter(
     return `${label}: ${when}`;
   }
 
+  if (op === 'eq' && field.smart) return `${label} igual a "${String(value)}"`;
   if (op === 'contains') return `${label} contém "${String(value)}"`;
   if (op === 'startsWith') return `${label} começa com "${String(value)}"`;
+  if (op === 'endsWith') return `${label} termina com "${String(value)}"`;
   if (op === 'array-contains') return `${label}: ${String(value)}`;
 
   const symbol = OP_SYMBOL[op];

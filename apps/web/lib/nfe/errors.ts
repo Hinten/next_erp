@@ -38,6 +38,7 @@ import {
 import { z } from 'zod';
 
 import { ID_DEST, IND_IE_DEST, type DestinatarioNFe, type IdDest } from './destinatarioNFe';
+import { CODIGO_ENVIO_SEM_RESPOSTA } from './envioSemResposta';
 import { isRuntimeNotReadyBeforeSend } from './withNFeRetry';
 
 /** An in-app route the notification offers under its message. */
@@ -83,6 +84,7 @@ export function rejeicaoPrecisaContexto(cStat: string | null | undefined): boole
 /** What the cliente cadastro says TODAY — each field `null` when unknown or not a string. */
 export interface CadastroClienteRejeicao {
   readonly nome: string | null;
+  /** The EFFECTIVE kind (`tipoClienteEfetivo`): the stored `tipo`, else deduced from `cpf_cnpj`. */
   readonly tipo: TipoCliente | null;
   readonly ie: string | null;
 }
@@ -117,7 +119,9 @@ export interface OrientacaoRejeicao {
  * Would the cadastro AS IT STANDS still produce `indIEDest='2'`? The web mirror
  * of the generator's ladder — `classifyIe` + `buildDest` in
  * `packages/integrations/nfe/src/generator/parties.ts`: '2' is reachable ONLY
- * for a pessoa jurídica whose `ie` normalises to `IE_SENTINELA.isento`. A
+ * for a pessoa jurídica — the EFFECTIVE kind, which `cadastroClienteRejeicao`
+ * derives through the same `tipoClienteEfetivo` the generator reads — whose
+ * `ie` normalises to `IE_SENTINELA.isento`. A
  * PF/estrangeiro, a `NAO CONTRIBUINTE` or a blank `ie` all yield '9', and
  * anything else yields '1'. (The ladder's first rung — exterior → '9' — is
  * idDest=3, which never gets this far: see `ID_DEST_COM_ORIENTACAO_805`.)
@@ -255,6 +259,21 @@ export function notificationForNFeResult(result: NFeEmitResult): NotificationSha
         color: 'yellow',
       };
     }
+    // The slot still holds a closed note, so this pedido cannot get a new one
+    // until "Desvincular NF-e" moves it onto a copy pedido.
+    if (
+      result.estado === ESTADO_NFE.cancelada ||
+      result.estado === ESTADO_NFE.numeracaoInutilizada
+    ) {
+      return {
+        title: `NF-e ${ESTADO_NFE_LABELS[result.estado].toLowerCase()}`,
+        message:
+          `A NF-e deste pedido está ${ESTADO_NFE_LABELS[result.estado].toLowerCase()}. ` +
+          'Para emitir outra, use "Desvincular NF-e" na lista de pedidos: a nota antiga ' +
+          `passa para um pedido cópia e este pedido fica livre para uma nova NF-e.${sufixoSefaz}`,
+        color: 'yellow',
+      };
+    }
     return {
       title: 'Situação da NF-e',
       message: `Estado registrado no pedido — ${ESTADO_NFE_LABELS[result.estado]}${sufixoSefaz}`,
@@ -316,6 +335,10 @@ export function notificationForNFeResult(result: NFeEmitResult): NotificationSha
     message: `Estado: ${result.estado} (cStat=${result.cStat} ${result.xMotivo}).`,
     color: 'gray',
   };
+}
+
+export function tituloErroEmissao(code: unknown): string | null {
+  return code === 'OPERACAO_FISCAL_AUSENTE' ? 'Operação fiscal não informada' : null;
 }
 
 /**
@@ -425,8 +448,10 @@ export function notificationForNFeError(
     };
   }
   if (err instanceof NFeBadRequestError) {
+    const code =
+      err.body && typeof err.body === 'object' && 'code' in err.body ? err.body.code : null;
     return {
-      title: 'Requisição inválida',
+      title: tituloErroEmissao(code) ?? 'Requisição inválida',
       message: err.message,
       color: 'red',
     };
@@ -455,6 +480,13 @@ export function notificationForNFeError(
       message: err.message,
       color: 'red',
     };
+  }
+  // SEFAZ never answered the send (apps/nfe's `NFeEnvioSemRespostaError`): the
+  // NF-e is saved and nothing retries it, so the server's own pt-BR text says
+  // what to do. Yellow, like every unknown outcome — never the red that invites
+  // a re-click while SEFAZ is still down.
+  if (envioSemRespostaDoServidor(err)) {
+    return { title: 'Sem resposta da SEFAZ', message: err.message, color: 'yellow' };
   }
   if (err instanceof NFeServerError) {
     return {
@@ -490,6 +522,21 @@ const alvoRejeicaoSchema = z.object({
   nfeId: z.string().min(1),
 });
 
+/**
+ * True for apps/nfe's answer to a send SEFAZ never answered: a 5xx whose body
+ * carries `code: 'NFeEnvioSemRespostaError'`. The NF-e is saved in flight with
+ * its signed XML and an `error` mark; the operator re-sends it later.
+ */
+function envioSemRespostaDoServidor(err: unknown): err is NFeServerError {
+  return (
+    err instanceof NFeServerError &&
+    err.body !== null &&
+    typeof err.body === 'object' &&
+    'code' in err.body &&
+    (err.body as { code: unknown }).code === CODIGO_ENVIO_SEM_RESPOSTA
+  );
+}
+
 function notificationForUnknownEmitOutcome(diagnostic: string): NotificationShape {
   return {
     title: 'Resultado da emissão desconhecido',
@@ -512,6 +559,9 @@ export async function notificationForNFeErrorComContexto(
   carregar: CarregarContextoRejeicao,
 ): Promise<NotificationShape> {
   if (err instanceof NFeTimeoutError) return notificationForNFeError(err);
+  // Not an unknown outcome to the server: it KNOWS SEFAZ did not answer and
+  // already recorded it — its message says what to do.
+  if (envioSemRespostaDoServidor(err)) return notificationForNFeError(err);
   if (err instanceof NFeNetworkError) {
     return notificationForUnknownEmitOutcome('Falha de comunicação com a integração fiscal.');
   }

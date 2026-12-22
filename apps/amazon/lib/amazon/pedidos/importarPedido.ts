@@ -51,25 +51,34 @@
  *     incoming lines `S` does not already hold bound — never a SKU fallback.
  *  5. **The freight doc**: the conta's ACTIVE `amz` `int_frete`, through the
  *     app's one binding (`syncIntFreteAmazon`), raw and uncached.
- *  6. **The cliente and the endereço**, each only while `S` holds none and only
- *     for an order Amazon approved (`UNSHIPPED`, `PARTIALLY_SHIPPED`,
- *     `SHIPPED`): a PENDING order's buyer data is withheld, and the PENDING →
- *     UNSHIPPED re-fetch fills them. `findOrCreateCliente` (its own transaction
- *     in `packages/data`, inventoried there); `ClienteSemIdentidadeForteError`
- *     caught NARROWLY. The endereço: `buildEnderecoForcado`, the ViaCEP
- *     recovery for an unknown UF, then `ensureEndereco` (tier 0, never an
- *     overwrite) UNDER the cliente the pedido will carry — the stored one when
- *     there is one (an operator's included), else the one just resolved.
+ *  6. **The cliente and the endereço**, only for an order Amazon approved
+ *     (`UNSHIPPED`, `PARTIALLY_SHIPPED`, `SHIPPED`): a PENDING order's buyer
+ *     data is withheld, and the PENDING → UNSHIPPED re-fetch fills them. The
+ *     cliente only while `S` holds none: `findOrCreateCliente` (its own
+ *     transaction in `packages/data`, inventoried there);
+ *     `ClienteSemIdentidadeForteError` caught NARROWLY. The endereço while `S`
+ *     lacks EITHER ref it fills — the freight block's delivery ref or the
+ *     pedido's `enderecoFiscalOuterRef` (so the re-import of a pedido imported
+ *     before the fiscal ref was written fills it): `buildEnderecoForcado`, the
+ *     ViaCEP recovery for an unknown UF, then `ensureEndereco` (tier 0, a
+ *     create at a deterministic id, never an overwrite) UNDER the cliente the
+ *     pedido will carry — the stored one when there is one (an operator's
+ *     included), else the one just resolved. Amazon sends ONE address, the
+ *     delivery one, so it is both the delivery and the fiscal endereço; with
+ *     no usable one (absent, no usable CEP) neither ref is filled and the
+ *     pedido gets `amz-endereco-fiscal-ausente` (step 8) — never an address
+ *     taken from anywhere else.
  *  7. **The pedido and its pagamento in ONE batch** (`escritaPedido.ts`, the
  *     rule-7 contract; the pagamento's writes from `escritaPagamento.ts`):
  *     every group re-derived from each attempt's snapshot; a lost precondition
  *     aborts and re-derives (at most 3 attempts). Steps 4–6 are NOT redone:
  *     their results reach every attempt as inputs, and the fill-once group and
  *     the PAIRING keep them only while that attempt's snapshot allows —
- *     ⚠️ never a cliente beside another cliente's endereço: the endereço is
- *     filled only when it is stored under the cliente the pedido will carry,
- *     and the cliente only when the pedido's stored freight endereço (if any) is
- *     that cliente's.
+ *     ⚠️ never a cliente beside another cliente's endereço: each endereço ref
+ *     is filled only when its own field is empty and the endereço is stored
+ *     under the cliente the pedido will carry, and the cliente only when every
+ *     endereço the pedido stores (the freight delivery one, the fiscal one) is
+ *     that cliente's ({@link parClienteEnderecoAmazon}).
  *  8. **Incidentes, then avisos**, after the commit, on `importado` AND
  *     `sem-mudanca` (so a crash between 7 and 8 converges on the retry), NEVER
  *     on `obsoleto`; each decided from the WINNING attempt's snapshot and
@@ -194,7 +203,7 @@ import { escolherNfeParaEnvioAmazon } from '../nfe/pedidoNfe';
 import type {
   DepsImportadorAmazon,
   DetalheImportacaoAmazon,
-  PayloadNotificacaoAmazon,
+  EntradaImportacaoPedidoAmazon,
   ResultadoImportacaoAmazon,
 } from '../notificacoes/notificacao';
 import {
@@ -206,6 +215,7 @@ import {
 import {
   EVENTOS_DINHEIRO_AMAZON,
   EVENTOS_FRETE_AMAZON,
+  EVENTOS_INFO_AMAZON,
   MOTIVO_NAO_IMPORTADO_AMAZON,
   type EventoPedidoAmazon,
   type MotivoNaoImportadoAmazon,
@@ -419,6 +429,11 @@ function enderecoFreteArmazenado(armazenado: DocumentoArmazenadoAmazon | null): 
   return objetoOuNulo(armazenado?.freteInicial)?.enderecoFreteOuterReference ?? null;
 }
 
+/** The pedido's stored fiscal endereço, raw. */
+function enderecoFiscalArmazenado(armazenado: DocumentoArmazenadoAmazon | null): unknown {
+  return armazenado?.enderecoFiscalOuterRef ?? null;
+}
+
 /** What steps 4–6 resolved, handed to every attempt. */
 interface ResolvidoAntesDoLote {
   readonly vinculos: ReadonlyMap<string, string>;
@@ -428,35 +443,52 @@ interface ResolvidoAntesDoLote {
 }
 
 /**
- * The cliente and the endereço this import may FILL against ONE snapshot (step
- * 7's pairing, module header). PURE; asked of every attempt's snapshot.
+ * The cliente and the two endereço refs this import may FILL against ONE
+ * snapshot (step 7's pairing, module header). PURE; asked of every attempt's
+ * snapshot.
+ *
+ * - `cliente`: only when none is stored, and only when every stored endereço —
+ *   the freight block's delivery one and the fiscal one — is THAT cliente's.
+ * - `endereco` (the freight block's delivery ref) and `enderecoFiscal` (the
+ *   pedido's `enderecoFiscalOuterRef`): each only when its own field holds
+ *   none, and only when the endereço step 6 resolved is stored under the
+ *   cliente the pedido will carry (the stored one, else the one filled here).
+ *   Both are the SAME endereço — Amazon sends one address — but each is filled
+ *   on its own: a pedido imported before the fiscal ref was written holds the
+ *   delivery ref and gets the fiscal one alone.
  */
 export function parClienteEnderecoAmazon(
   armazenado: DocumentoArmazenadoAmazon | null,
   resolvido: { readonly clienteRef: string | null; readonly enderecoRef: string | null },
-): { readonly cliente: string | null; readonly endereco: string | null } {
+): {
+  readonly cliente: string | null;
+  readonly endereco: string | null;
+  readonly enderecoFiscal: string | null;
+} {
   const clienteArm = armazenadoOuNulo(armazenado?.clientePedidoOuterRef);
   const enderecoArm = armazenadoOuNulo(enderecoFreteArmazenado(armazenado));
-  // The cliente: only when none is stored, and only when the stored delivery
-  // endereço (if any) is THAT cliente's.
+  const fiscalArm = armazenadoOuNulo(enderecoFiscalArmazenado(armazenado));
   const clienteResolvido = clienteCanonicoAmazon(resolvido.clienteRef);
+  /** A stored endereço is absent, or stored under the resolved cliente. */
+  const doResolvido = (guardado: unknown): boolean =>
+    guardado === null || clienteDoEnderecoAmazon(guardado) === clienteResolvido;
   const cliente =
     clienteArm === null &&
     clienteResolvido !== null &&
-    (enderecoArm === null || clienteDoEnderecoAmazon(enderecoArm) === clienteResolvido)
+    doResolvido(enderecoArm) &&
+    doResolvido(fiscalArm)
       ? clienteResolvido
       : null;
-  // The endereço: only when none is stored, and only under the cliente the
-  // pedido will carry (the stored one, else the one filled above).
   const clienteDoPedido = clienteArm === null ? cliente : clienteCanonicoAmazon(clienteArm);
-  const endereco =
-    enderecoArm === null &&
+  const resolvidoPareia =
     resolvido.enderecoRef !== null &&
     clienteDoPedido !== null &&
-    clienteDoEnderecoAmazon(resolvido.enderecoRef) === clienteDoPedido
-      ? resolvido.enderecoRef
-      : null;
-  return { cliente, endereco };
+    clienteDoEnderecoAmazon(resolvido.enderecoRef) === clienteDoPedido;
+  return {
+    cliente,
+    endereco: enderecoArm === null && resolvidoPareia ? resolvido.enderecoRef : null,
+    enderecoFiscal: fiscalArm === null && resolvidoPareia ? resolvido.enderecoRef : null,
+  };
 }
 
 /** The lines the pedido holds once the winning attempt landed (its write, else its snapshot). */
@@ -469,14 +501,17 @@ function linhasFinais(gravacao: Extract<GravacaoPedidoAmazon, { escrita: unknown
   return linhasArmazenadasAmazon(armazenado?.itens);
 }
 
-/** The cliente ref the pedido holds once the winning attempt landed. */
-function clienteFinal(gravacao: Extract<GravacaoPedidoAmazon, { escrita: unknown }>): unknown {
+/** A top-level ref the pedido holds once the winning attempt landed (its write, else its snapshot). */
+function refFinal(
+  gravacao: Extract<GravacaoPedidoAmazon, { escrita: unknown }>,
+  campo: 'clientePedidoOuterRef' | 'enderecoFiscalOuterRef',
+): unknown {
   const { escrita, armazenado } = gravacao;
-  if (escrita.tipo === 'criar') return escrita.corpo.clientePedidoOuterRef;
-  if (escrita.tipo === 'atualizar' && Object.hasOwn(escrita.patch, 'clientePedidoOuterRef')) {
-    return escrita.patch.clientePedidoOuterRef;
+  if (escrita.tipo === 'criar') return escrita.corpo[campo];
+  if (escrita.tipo === 'atualizar' && Object.hasOwn(escrita.patch, campo)) {
+    return escrita.patch[campo];
   }
-  return armazenado?.clientePedidoOuterRef;
+  return armazenado?.[campo];
 }
 
 /** The freight estado a winning UPDATE writes, or `null` when it writes no freight block. */
@@ -598,6 +633,10 @@ const MENSAGEM_DO_CODIGO: Readonly<Record<CodigoLogPedidoAmazon, string>> = {
   'desconto-nao-detalhado':
     'desconto sem a parte do frete separada em item com frete; confira a NF-e antes de emitir',
   'imposto-destacado': 'imposto destacado nos valores da Amazon; confira a NF-e antes de emitir',
+  'desconto-coberto-pela-amazon':
+    'pagamento menor que a nota, coberto pelo valor que a Amazon repassa ao vendedor',
+  'acrescimo-retido-pela-amazon':
+    'pagamento maior que a nota; o excedente fica com a Amazon e foi gravado em juros',
   'cancelado-nao-importado': 'pedido nunca visto já cancelado; não importado',
   'reversao-nao-importada': 'pedido nunca visto já revertido; não importado',
 };
@@ -657,7 +696,7 @@ async function resolverProdutos(
   return { vinculos, falhas };
 }
 
-/** Step 6: the cliente and its endereço (module header). */
+/** Step 6: the cliente and its endereço, the delivery and fiscal one (module header). */
 async function resolverClienteEEndereco(
   db: Firestore,
   contaId: string,
@@ -687,7 +726,15 @@ async function resolverClienteEEndereco(
     }
   }
 
-  if (armazenadoOuNulo(enderecoFreteArmazenado(armazenado)) !== null) {
+  // The endereço is needed while EITHER ref it fills is empty: the freight
+  // block's delivery ref or the fiscal one. A pedido imported before the
+  // fiscal ref was written holds the first and lacks the second, so its next
+  // import re-derives the same endereço (`ensureEndereco` is a create at a
+  // deterministic id: ALREADY_EXISTS, the same ref) and fills the fiscal one.
+  if (
+    armazenadoOuNulo(enderecoFreteArmazenado(armazenado)) !== null &&
+    armazenadoOuNulo(enderecoFiscalArmazenado(armazenado)) !== null
+  ) {
     return { clienteRef, enderecoRef: null };
   }
   // Stored UNDER the cliente the pedido will carry: the stored one, else this one.
@@ -758,7 +805,7 @@ function naoImportado(
 export async function importarPedidoAmazon(
   db: Firestore,
   contexto: ContextoAmazon,
-  payload: PayloadNotificacaoAmazon,
+  payload: EntradaImportacaoPedidoAmazon,
   deps: DepsImportadorAmazon,
 ): Promise<ResultadoImportacaoAmazon> {
   // 0. Now, ONCE.
@@ -788,6 +835,9 @@ export async function importarPedidoAmazon(
   const contaLida = await lerContaAmazon(db, contaId);
   if (contaLida === null) throw new ContaAmazonNaoEncontradaError(contaId);
   const { conta } = contaLida;
+  if (payload.origem === 'manual' && conta.selling_partner_id !== payload.sellerId) {
+    return { kind: 'vendedor-mudou' };
+  }
 
   // 3. S, and the decisions that write nothing at all.
   const pedidoId = makePedidoIdAmazon(contaId, orderId);
@@ -796,7 +846,11 @@ export async function importarPedidoAmazon(
   const integracaoPedidoOuterRef = toOuterRef(integracaoCollection.docPath({}, contaId));
   const entradasBase: Omit<
     EntradasPedidoAmazon,
-    'clientePedidoOuterRef' | 'enderecoFreteOuterReference' | 'integracaoFreteOuterRef' | 'vinculos'
+    | 'clientePedidoOuterRef'
+    | 'enderecoFreteOuterReference'
+    | 'enderecoFiscalOuterRef'
+    | 'integracaoFreteOuterRef'
+    | 'vinculos'
   > = {
     integracaoPedidoOuterRef,
     operacaoPedidoOuterRef: conta.operacaoOuterRef ?? null,
@@ -809,6 +863,7 @@ export async function importarPedidoAmazon(
       ...entradasBase,
       clientePedidoOuterRef: null,
       enderecoFreteOuterReference: null,
+      enderecoFiscalOuterRef: null,
       integracaoFreteOuterRef: null,
       vinculos: new Map(),
     }),
@@ -846,12 +901,14 @@ export async function importarPedidoAmazon(
     pedidoId,
     primeiraLeitura,
     nowUs,
+    ...(payload.origem === 'manual' ? { registrarGravacao: payload.registrarGravacao } : {}),
     mapear: (armazenado) => {
       const par = parClienteEnderecoAmazon(armazenado, resolvido);
       return mapearPedidoAmazon(order, {
         ...entradasBase,
         clientePedidoOuterRef: par.cliente,
         enderecoFreteOuterReference: par.endereco,
+        enderecoFiscalOuterRef: par.enderecoFiscal,
         integracaoFreteOuterRef: resolvido.integracaoFreteOuterRef,
         vinculos: resolvido.vinculos,
       });
@@ -868,7 +925,8 @@ export async function importarPedidoAmazon(
   }
   const { decisao } = gravacao.escrita;
   for (const evento of decisao.eventos) {
-    registrar(deps, contaId, orderId, 'WARNING', evento, {
+    const severidade = EVENTOS_INFO_AMAZON.has(evento) ? 'INFO' : 'WARNING';
+    registrar(deps, contaId, orderId, severidade, evento, {
       linhasDivergentes: decisao.contagens.linhasDivergentes,
       linhasPreservadas: decisao.contagens.linhasPreservadas,
       // A freight event (PR 7) also counts the packages: counts and Amazon's
@@ -911,7 +969,12 @@ export async function importarPedidoAmazon(
     clienteSemIdentidade:
       aprovadoNaAmazon &&
       clienteEEndereco.clienteRef === null &&
-      armazenadoOuNulo(clienteFinal(gravacao)) === null,
+      armazenadoOuNulo(refFinal(gravacao, 'clientePedidoOuterRef')) === null,
+    // An approved pedido the winning attempt leaves WITHOUT a fiscal endereço:
+    // its NF-e cannot be emitted until a person picks one (no usable delivery
+    // address from Amazon, no cliente to store it under, or a pairing refused).
+    enderecoFiscalAusente:
+      aprovadoNaAmazon && armazenadoOuNulo(refFinal(gravacao, 'enderecoFiscalOuterRef')) === null,
     codigos: decisao.incidentes,
     nowUs,
   });

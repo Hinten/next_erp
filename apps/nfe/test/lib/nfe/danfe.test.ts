@@ -87,7 +87,7 @@ describe('danfeArtifactService', () => {
     const art = await danfeArtifactService(fs, 'PED-1', 's1', { format: 'zpl2', dpi: 300 });
 
     expect(art.contentType).toBe('text/plain; charset=utf-8');
-    expect(art.filename).toBe('danfe-7.txt');
+    expect(art.filename).toBe('danfe-7.zpl2');
     expect(typeof art.body).toBe('string');
     expect(art.body as string).toContain('^XA');
     expect(art.body as string).toContain('^PW1181'); // 300 dpi

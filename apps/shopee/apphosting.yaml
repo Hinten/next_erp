@@ -28,7 +28,7 @@ runConfig:
   # What is accepted instead: the receiver now EXISTS (step 3), so a cold start
   # can genuinely miss a push — and a missed push is not lost, because every
   # push that fails to enqueue is persisted as `failed` and drained by
-  # `reprocessShopeeNotifications` (every 30 min). What that backstop cannot
+  # `reprocessShopeeNotifications` (every 10 min). What that backstop cannot
   # recover is a push we never received at all; the lost-push sweep and the
   # push-health monitor that close THAT gap are step 4. Until they ship the
   # exposure is a cold start on a push Shopee then retries three times over
@@ -73,10 +73,11 @@ runConfig:
 # Everything else here is still short, and `get_brand_list` is still the next
 # candidate to page a slow endpoint itself (the caller loops today, deliberately).
 #
-# No `runConfig.vpcAccess` — Shopee's IP allow-list (master plan P2 option D:
-# a static-egress VPC connector + reserved IP) is migration-window
-# infrastructure (root CLAUDE.md rule 8) — #1531, a #1208 phase step — and
-# this block lands only in a code PR after that infrastructure exists.
+# No `runConfig.vpcAccess` HERE, on purpose: the Shopee static egress (#1531)
+# lives in `apphosting.production.yaml`, which App Hosting merges over this file
+# only on a backend whose Environment name is `production`. A vpcAccess here
+# would reach staging too, which has no such VPC and needs none (the sandbox
+# test app declares no IP). Infrastructure and order: apps/shopee/EGRESS.md.
 #
 # Env (set per-environment in the Firebase console → App Hosting → Environment
 # variables, or via Cloud Secret Manager for secrets; required unless marked
@@ -87,6 +88,17 @@ runConfig:
 #   FIREBASE_DATABASE_ID    Firestore database id (default: "default")
 #   SHOPEE_PARTNER_ID       Shopee Open Platform partner id       (Secret Manager)
 #   SHOPEE_PARTNER_KEY      Shopee Open Platform partner key      (Secret Manager)
+#                           — signs every API call and the OAuth exchange. It
+#                           does NOT verify inbound pushes (next row).
+#   SHOPEE_PUSH_PARTNER_KEY the console's Push Partner Key        (Secret Manager)
+#                           (live app → Push Mechanism → "Live Push Partner
+#                           Key"; the sandbox test app's "Test Push Partner
+#                           Key" on staging). The ONLY key the push receiver
+#                           verifies `Authorization` with, and it is NOT the
+#                           partner key: verifying with SHOPEE_PARTNER_KEY
+#                           answered 401 to BR production's Verify push on
+#                           2026-12-13 with the callback URL byte-exact. No
+#                           fallback to the partner key — unset ⇒ 503.
 #   SHOPEE_STATE_SECRET     HMAC key for the OAuth state          (Secret Manager)
 #   SHOPEE_SANDBOX          OPTIONAL — exactly "1" selects the Shopee sandbox
 #                           hosts; unset/anything else means PRODUCTION. This
@@ -201,11 +213,23 @@ runConfig:
 #                           parallel (default 2), CLAMPED into
 #                           [1, SHOPEE_STOCK_CONCURRENT_DISPATCHES]: price spends
 #                           the same per-APPLICATION quota as the stock queue.
-#                           There is no price master valve (every price send is
-#                           an operator's request) and no price pause knob — a
-#                           burst with no `Retry-After` pauses for
-#                           SHOPEE_STOCK_RATE_PAUSE_MIN above. These two get no
-#                           `env:` row either, for the same reason as the six.
+#                           There is no price pause knob — a burst with no
+#                           `Retry-After` pauses for SHOPEE_STOCK_RATE_PAUSE_MIN
+#                           above. These two get no `env:` row either, for the
+#                           same reason as the six.
+#   SHOPEE_MODO_PRECO       ⚠️ THE PRICE VALVE (production switch-on, 2026-12).
+#                           Unset/blank = OFF: /enviar-precos and /atualizar-precos
+#                           answer 503 SHOPEE_PRECO_DESLIGADO. `dry-run` reads and
+#                           decides, writes nothing; `on` writes to the canary.
+#   SHOPEE_CANARIO_PRECO    blank = none, `*` = all, else
+#                           `<integracaoId>:<item_id>,…`.
+#   SHOPEE_PRECO_MAX_ALTA_PCT / SHOPEE_PRECO_MAX_QUEDA_PCT
+#                           the change cap vs the current Shopee price, % (default
+#                           50; an explicit 0 turns that side off).
+#                           ⚠️ All four are console variables (no `env:` row — a
+#                           `value: ''` row kills the build) and must ALSO be set,
+#                           to the SAME values, in functions/.env.deploy: the
+#                           job's drain reads them there.
 #   WEB_APP_URL             apps/web origin (the callback redirects back here)
 #   ALLOWED_ADMIN_ORIGINS   CSV of apps/web origins for CORS. ⚠️ REQUIRED in
 #                           prod: localhost is no longer implicitly allowed
@@ -245,6 +269,19 @@ env:
 
   - variable: SHOPEE_PARTNER_KEY
     secret: SHOPEE_PARTNER_KEY
+    availability:
+      - RUNTIME
+
+  # The push receiver's HMAC key — a DIFFERENT value from SHOPEE_PARTNER_KEY
+  # (the console's Push Partner Key; see the Env list above). ⚠️ A `secret:`
+  # row whose secret does not exist in the project FAILS the build, and this
+  # file reaches every project's backend: create it in each project
+  # (`firebase apphosting:secrets:set SHOPEE_PUSH_PARTNER_KEY --project <id>`,
+  # granting the `shopee` backend access) BEFORE that project's next rollout.
+  # Only App Hosting reads it — the nested functions never verify a push, so
+  # they do not bind it.
+  - variable: SHOPEE_PUSH_PARTNER_KEY
+    secret: SHOPEE_PUSH_PARTNER_KEY
     availability:
       - RUNTIME
 

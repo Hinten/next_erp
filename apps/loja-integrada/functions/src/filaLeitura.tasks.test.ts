@@ -68,22 +68,31 @@
  * then reads the whole collection. The queue dispatches in creation order, so a
  * stray row for the earlier task would be there by then.
  */
+import { randomUUID } from 'node:crypto';
 import { getFunctions } from 'firebase-admin/functions';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { pedidoManualLojaIntegradaCollection } from '@delfrance/data/admin/collections';
 
 import {
   INTEGRACAO_TIPO,
   NOTIFICACAO_RESILIENCIA_STATUS,
   ORIGEM_NOTIFICACAO_LI,
+  STATUS_PEDIDO_MANUAL_LI,
   TIPO_TAREFA_LI,
+  TIPO_TAREFA_PEDIDO_MANUAL_LI,
 } from '@delfrance/schemas';
 
 import { getAdminApp, getAdminFirestore } from '@/lib/firebase/admin';
+import { enfileirarPedidoManualLiAppHosting } from '@/lib/firebase/filasLi';
 
 import {
   FILA_LEITURA_LI,
   type PayloadNotificacaoLi,
 } from '../../lib/lojaIntegrada/notificacoes/notificacao';
+import {
+  lerPedidoManualLi,
+  registrarPedidoManualLi,
+} from '../../lib/lojaIntegrada/pedidos/solicitacaoPedidoManualLi';
 import { criarAgendadorLiDoAmbiente, regiaoDaFilaLi } from './agendador';
 
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -199,6 +208,42 @@ describe.skipIf(!EMULATED || !TASKS)(
         ativo: true,
       });
     });
+
+    it('records the result of a manual request through the real read queue', async () => {
+      const solicitacaoId = randomUUID();
+      const uid = 'operador-teste';
+      const banco = db();
+      const ref = pedidoManualLojaIntegradaCollection.docRef(banco, {}, solicitacaoId);
+      try {
+        await registrarPedidoManualLi(
+          banco,
+          CONTA_ID,
+          uid,
+          { numero: '424200', solicitacaoId },
+          Date.now(),
+        );
+        await enfileirarPedidoManualLiAppHosting({
+          tipo: TIPO_TAREFA_PEDIDO_MANUAL_LI,
+          solicitacaoId,
+        });
+        await expect
+          .poll(
+            async () => (await lerPedidoManualLi(banco, CONTA_ID, uid, solicitacaoId))?.status,
+            {
+              timeout: 45_000,
+              interval: 250,
+            },
+          )
+          .toBe(STATUS_PEDIDO_MANUAL_LI.chamadasDesligadas);
+        const doc = await aguardarDocumento(`${CONTA_ID}:424200:manual:-:${solicitacaoId}`);
+        expect(doc).toMatchObject({
+          solicitacaoId,
+          status: NOTIFICACAO_RESILIENCIA_STATUS.deferred,
+        });
+      } finally {
+        await ref.delete();
+      }
+    }, 50_000);
 
     it('adia na chave de leitura desligada — a função despachada grava `deferred`, sem chamar a plataforma', async () => {
       await criarAgendadorLiDoAmbiente().enfileirar(payload('424201'));

@@ -12,11 +12,13 @@ import type { PricePushChannelResult, PricePushInput, PricePushProvider } from '
  * Loja Integrada price push — `POST /api/marketplace/loja-integrada/enviar-precos`
  * on the apps/loja-integrada backend (master plan step 13, PR 13-g).
  *
- * ⚠️ UNREACHABLE until the step-22 caps flip: the caps row still says
- * `implementado: false`, and `resolvePricePushProvider` asks the caps BEFORE the
- * provider map, so every Loja Integrada conta gets the placeholder's
- * `canal-nao-implementado` row today (`caps/registriesAlinhadas.test.ts` pins
- * that middle state, the rows-first precedent).
+ * ⚠️ Reachable AHEAD of the step-22 caps flip: the caps row still says
+ * `implementado: false`, but `resolvePricePushProvider` asks the registry's
+ * verdict, and `PRECO_LIBERADO_ANTES_DO_FLIP` (`../registry.ts`, the owner's
+ * decision of 2026-12-21) opens it for Loja Integrada alone. The caps-level
+ * middle state stays pinned in `caps/registriesAlinhadas.test.ts`. The
+ * backend's own valve is the real switch: the route refuses when its price is
+ * off, and the functions' `dry-run` writes nothing.
  *
  * ⚠️ The backend QUEUES, it does not send. Each row is one CHILD (every Loja
  * Integrada child is its own listing), `enfileirado` and never `enviado`: its

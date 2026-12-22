@@ -425,6 +425,157 @@ describe('decidirAgendamentoAmazon — one row per decision', () => {
   });
 });
 
+describe('decidirAgendamentoAmazon — row 5: Amazon marks a DBA order SHIPPED once its pickup is scheduled', () => {
+  /** A SHIPPED Delivery-by-Amazon order with `packages` (`null` = absent). */
+  const enviado = (packages: readonly Json[] | null, nota: string | null = 'ACCEPTED') =>
+    variante(packages, nota, 'SHIPPED');
+
+  it('★ the production shape: ONE package at PENDING_DROP_OFF / PENDING, ACCEPTED ⇒ ja-agendado, never ja-enviado', () => {
+    expect(decidir(enviado(pendente('PENDING_DROP_OFF')))).toEqual({
+      acao: 'ja-agendado',
+      motivo: null,
+      fase: 'SHIPPED',
+      invoiceStatus: 'ACCEPTED',
+    });
+  });
+
+  it('★ 5a: PENDING_PICK_UP too, whatever the order-level invoice status (the package rows never read it)', () => {
+    for (const nota of ['ACCEPTED', 'PROCESSING', null]) {
+      expect(decidir(enviado(pendente('PENDING_PICK_UP'), nota)), String(nota)).toMatchObject({
+        acao: 'ja-agendado',
+        motivo: null,
+      });
+    }
+  });
+
+  it.each<[string, () => PedidoWireAmazon]>([
+    ['no packages', () => enviado(null)],
+    ['an empty package list', () => enviado([])],
+    [
+      'a package still at PENDING_SCHEDULE with ACCEPTED',
+      () => enviado(pendente('PENDING_SCHEDULE')),
+    ],
+    ['PICKED_UP (c1-dba-e-transito)', () => pedidoDoFixture('c1-dba-e-transito.json')],
+    ['DELIVERED (c1-dba-f-entregue)', () => pedidoDoFixture('c1-dba-f-entregue.json')],
+    [
+      'PENDING_PICK_UP beside a package whose goods are out',
+      () =>
+        enviado([
+          pacoteAmazon('PKG-1', 'PENDING_PICK_UP', { status: 'PENDING' }),
+          pacoteAmazon('PKG-2', 'PICKED_UP', { status: 'IN_TRANSIT' }),
+        ]),
+    ],
+    [
+      'PENDING_PICK_UP beside LABEL_CANCELLED',
+      () =>
+        enviado([
+          pacoteAmazon('PKG-1', 'PENDING_PICK_UP', { status: 'PENDING' }),
+          pacoteAmazon('PKG-2', 'LABEL_CANCELLED', { status: 'CANCELLED' }),
+        ]),
+    ],
+    ['an unknown token (PENDING_CARRIER_SCAN)', () => enviado(pendente('PENDING_CARRIER_SCAN'))],
+    [
+      'PENDING_PICK_UP beside an unknown token',
+      () =>
+        enviado([
+          pacoteAmazon('PKG-1', 'PENDING_PICK_UP', { status: 'PENDING' }),
+          pacoteAmazon('PKG-2', 'NEW_TOKEN', { status: 'PENDING' }),
+        ]),
+    ],
+    [
+      'PENDING_PICK_UP without a package reference',
+      () => enviado([pacoteAmazon(undefined, 'PENDING_PICK_UP')]),
+    ],
+  ])(
+    '★ NEAR-MISS 5b: SHIPPED with %s ⇒ ja-enviado — a SHIPPED order is never scheduled',
+    (_t, order) => {
+      expect(decidir(order())).toMatchObject({
+        acao: 'recusar',
+        motivo: 'ja-enviado',
+        fase: 'SHIPPED',
+      });
+    },
+  );
+
+  it('★ ONE reading of "scheduled": over the same packages, SHIPPED is ja-agendado EXACTLY where UNSHIPPED is, and ja-enviado everywhere else', () => {
+    const conjuntos: readonly (readonly Json[] | null)[] = [
+      null,
+      pendente('PENDING_SCHEDULE'),
+      pendente('PENDING_PICK_UP'),
+      pendente('PENDING_DROP_OFF'),
+      pendente('LABEL_CANCELLED'),
+      pendente('NEW_TOKEN'),
+      [pacote('PICKED_UP', 'IN_TRANSIT')],
+      [pacote('DELIVERED', 'DELIVERED')],
+      [
+        pacoteAmazon('PKG-1', 'PENDING_SCHEDULE', { status: 'PENDING' }),
+        pacoteAmazon('PKG-2', 'PENDING_PICK_UP', { status: 'PENDING' }),
+      ],
+      [
+        pacoteAmazon('PKG-1', 'PENDING_PICK_UP', { status: 'PENDING' }),
+        pacoteAmazon('PKG-2', 'PENDING_DROP_OFF', { status: 'PENDING' }),
+      ],
+    ];
+    let agendados = 0;
+    for (const pacotes of conjuntos) {
+      const rotulo = JSON.stringify(pacotes);
+      const aprovado = decidir(variante(pacotes));
+      const enviadoJa = decidir(enviado(pacotes));
+      if (aprovado.acao === 'ja-agendado') {
+        agendados += 1;
+        expect(enviadoJa, rotulo).toMatchObject({ acao: 'ja-agendado', motivo: null });
+      } else {
+        expect(enviadoJa, rotulo).toMatchObject({ acao: 'recusar', motivo: 'ja-enviado' });
+      }
+    }
+    // The matrix is not vacuous: both outcomes occur.
+    expect(agendados).toBe(3);
+  });
+
+  it('★ the rows stay ordered: on a SHIPPED order at PENDING_PICK_UP, a cancellation, an open request and a non-DBA order still answer first; no SHIPPED read reaches row 6', () => {
+    const agendado = pendente('PENDING_PICK_UP');
+    expect(decidir(variante(agendado, 'ACCEPTED', 'CANCELLED'))).toMatchObject({
+      motivo: 'pedido-cancelado',
+    });
+    expect(
+      decidir(
+        variante(agendado, 'ACCEPTED', 'SHIPPED', (c) => {
+          const itens = c.orderItems as Json[];
+          c.orderItems = itens.map((item, i) =>
+            i === 0
+              ? { ...item, cancellation: { cancellationRequest: { requester: 'BUYER' } } }
+              : item,
+          );
+        }),
+      ),
+    ).toMatchObject({ acao: 'recusar', motivo: 'cancelamento-solicitado' });
+    expect(
+      decidir(
+        variante(agendado, 'ACCEPTED', 'SHIPPED', (c) => {
+          c.programs = ['PRIME'];
+        }),
+      ),
+    ).toMatchObject({ acao: 'recusar', motivo: 'nao-dba' });
+    // NEAR-MISS: the same packages on PARTIALLY_SHIPPED stay row 6.
+    expect(decidir(variante(agendado, 'ACCEPTED', 'PARTIALLY_SHIPPED'))).toMatchObject({
+      acao: 'recusar',
+      motivo: 'status-pedido-inesperado',
+    });
+  });
+
+  it('★ the plans over it: printing writes (the bulk IS the label fetch) even without podeAgendar; the task never writes', () => {
+    const d = decidir(enviado(pendente('PENDING_DROP_OFF')));
+    const segue = { segue: true } as const;
+    expect(planoAgendamentoAmazon(d, 'impressao', false, segue, false).escrever).toBe(true);
+    expect(planoAgendamentoAmazon(d, 'tarefa', true, segue, false).escrever).toBe(false);
+    // NEAR-MISS: SHIPPED at PENDING_SCHEDULE writes in neither mode, whoever prints.
+    const nunca = decidir(enviado(pendente('PENDING_SCHEDULE')));
+    for (const modo of ['impressao', 'tarefa'] as const) {
+      expect(planoAgendamentoAmazon(nunca, modo, true, segue, false).escrever, modo).toBe(false);
+    }
+  });
+});
+
 /* -------------------------------------------------------------------------- */
 /*                     the stored pedido (gatesArmazenados…)                   */
 /* -------------------------------------------------------------------------- */

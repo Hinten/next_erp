@@ -9,6 +9,7 @@ import {
   nfeUploadTaskSchema,
   processNfeUploadTask,
 } from '../../lib/marketplace/nfe/nfeUpload';
+import { createMlNfeUploadScheduler } from '../../lib/marketplace/nfe/mlNfeUploadTasks';
 import { getDb } from './lib/admin';
 import { TASKS_SCHEDULER_REGION } from './options';
 import { tasksInvokerOptions } from './tasksInvoker';
@@ -30,6 +31,12 @@ import { tasksInvokerOptions } from './tasksInvoker';
  * ambiente / non-ML pedido — `processNfeUploadTask` resolves those without
  * throwing) or operator-paced (reauth), and re-enters via the poke/route
  * re-drive rather than by stretching this window.
+ *
+ * ⚠️ A shipment ML holds for a LATER day (`pending` + `buffered`, e.g. an order
+ * checked out a day early) does NOT ride this window: the release is usually
+ * the next day, far past ~30 minutes. `processNfeUploadTask` re-enqueues the
+ * NF-e with a `scheduleTime` of `lead_time.buffering.date + 5 min` and resolves
+ * `agendado`; that new task starts its own fresh 6-attempt window.
  *
  * `retryConfig.maxAttempts` mirrors `NFE_UPLOAD_MAX_ATTEMPTS`: a transient
  * failure retries with backoff, and on the FINAL attempt `processNfeUploadTask`
@@ -89,7 +96,7 @@ export const processMercadoLivreNfeUpload = onTaskDispatched(
     }
 
     const result = await processNfeUploadTask(
-      { db: getDb(), nowMs: Date.now() },
+      { db: getDb(), nowMs: Date.now(), scheduler: createMlNfeUploadScheduler() },
       payload,
       req.retryCount ?? 0,
     );
@@ -104,6 +111,7 @@ export const processMercadoLivreNfeUpload = onTaskDispatched(
       outcome: result.outcome,
       motivo: result.motivo,
       retryCount: req.retryCount ?? 0,
+      reagendamentos: payload.reagendamentos ?? 0,
     });
   },
 );

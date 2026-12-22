@@ -284,6 +284,38 @@ export const MAX_MODELOS_POR_TASK = SHOPEE_UPDATE_STOCK_MAX_MODELS;
 export const MAX_PAGES_PER_SWEEP = 10;
 
 /**
+ * How many families ONE projection pipeline reads, and how many of those
+ * pipelines run at once — the discovery's two latency bounds.
+ *
+ * ⚠️ Not configuration: a MEASUREMENT. Firestore kills a pipeline at its 60 s
+ * execution deadline (`14 UNAVAILABLE: The operation exceeded the deadline
+ * during execution`), and the family projection costs about **65 ms per
+ * variation child** inside one pipeline — measured on production on
+ * 2026-12-16: 40 families with 314 children took 21.7 s, while 1 family took
+ * 1.5 s and 5 took 2.1 s (the rest is per-pipeline overhead). A 250-family page
+ * in ONE pipeline is therefore ~2 minutes and can never finish. Five families of
+ * the largest family seen (100 children) stay near 35 s.
+ *
+ * The width is measured too, on the same day and the same conta, through the
+ * real reader: a force-all page of 250 families (2,251 and 2,590 children) took
+ * 38–42 s with five pipelines in flight and 20–24 s with ten, and no pipeline
+ * failed. Ten is what keeps the reconciliação tier — up to
+ * {@link MAX_PAGES_PER_SWEEP} pages plus its enqueues — inside the sweep
+ * function's 540 s timeout with room to spare.
+ */
+export const FAMILIAS_POR_PROJECAO = 5;
+
+/** See {@link FAMILIAS_POR_PROJECAO}. */
+export const PROJECOES_EM_PARALELO = 10;
+
+/**
+ * How many produto keys ONE `documents()` read of the discovery carries — the
+ * header reads that resolve a changed produto to its family anchor. A key read
+ * with a two-field projection: 286 keys answered in 0.7 s on production.
+ */
+export const CHAVES_POR_LEITURA_DE_CABECALHO = 250;
+
+/**
  * How long a conta stays paused when Shopee reports the LOJA itself is blocked
  * (banned, frozen, under penalty), in HOURS.
  *

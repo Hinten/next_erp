@@ -8,8 +8,10 @@ import { COLOR_SCHEME_STORAGE_KEY } from '@/lib/theme/colorScheme';
 const colorSchemeManager = localStorageColorSchemeManager({ key: COLOR_SCHEME_STORAGE_KEY });
 
 /**
- * Client-side MantineProvider wrapper: `cssVariablesResolver` is a function and
- * cannot cross the RSC serialization boundary from the server root layout.
+ * The ERP's MantineProvider: theme, CSS-variable resolver and the colour-scheme
+ * manager keyed like the root layout's `ColorSchemeScript`. Mounted only through
+ * `ErpProviders` (a client component, so `cssVariablesResolver` — a function —
+ * never has to cross the RSC boundary), never by the root layout (#2264).
  */
 export function MantineAppProvider({ children }: { children: ReactNode }) {
   return (

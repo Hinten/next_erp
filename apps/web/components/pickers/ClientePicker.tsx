@@ -4,8 +4,10 @@ import { useState } from 'react';
 import { Anchor, Button, Stack } from '@mantine/core';
 import { IconExternalLink } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
-import { clientePhoneSearchQuery, describeClienteOption } from './clientePhoneSearch';
+import { RECENCY_SORT } from '@delfrance/schemas';
+import { describeClienteOption } from './clientePhoneSearch';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { pesquisarClientes } from './pesquisaCliente';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { usePermission } from '@/lib/auth';
@@ -20,10 +22,10 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
  *   (`ultimaModificacao desc, timestamp desc` — `clienteSchema` already
  *   carries the stamp; pipeline sorts treat a missing field as null, so
  *   legacy Flutter-written clientes sort last instead of being excluded).
- * - Typing triggers the pipeline **regex** search (case/accent-insensitive
- *   `regexContains`) across nome, CPF/CNPJ, idEstrangeiro, e-mail and
- *   telefone — any cliente is reachable regardless of the 5-doc initial
- *   window.
+ * - Typing runs `pesquisarClientes`: one indexed lookup per term class
+ *   (CPF/CNPJ, e-mail, phone or partial document, name). Never a regex scan:
+ *   the old 5-field `regexContains` OR walked ~79k clientes per keystroke in
+ *   production. A full phone also matches inactive `telefonesAdicionais`.
  * - Emits the Flutter-ODM doc-path string `documents/clientes/<id>` for every
  *   cliente ref (`clientePedidoOuterRef`, `clienteRecebedorOuterReference`, …).
  * - "+ Novo cliente" opens the quick-create modal (issue #143): minimal
@@ -33,10 +35,6 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
  */
 
 const INITIAL_LIMIT = 5;
-const RECENCY_ORDER: Array<{ field: string; direction: 'desc' }> = [
-  { field: 'ultimaModificacao', direction: 'desc' },
-  { field: 'timestamp', direction: 'desc' },
-];
 const SEARCH_FIELDS = ['nome', 'cpf_cnpj', 'idEstrangeiro', 'email', 'telefone'];
 
 export interface ClientePickerProps {
@@ -81,7 +79,7 @@ export function ClientePicker({
         labelField="nome"
         searchFields={SEARCH_FIELDS}
         optionHintField="cpf_cnpj"
-        extraSearchQuery={clientePhoneSearchQuery}
+        searchOptions={pesquisarClientes}
         optionDescription={describeClienteOption}
         fieldName={fieldName}
         label={label}
@@ -93,7 +91,7 @@ export function ClientePicker({
         disabled={disabled}
         error={error}
         limit={INITIAL_LIMIT}
-        orderBy={RECENCY_ORDER}
+        orderBy={RECENCY_SORT}
       />
       {clienteRef && (
         <Button

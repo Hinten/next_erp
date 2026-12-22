@@ -33,7 +33,13 @@
  *    `code` only through the closed {@link CODIGOS_ERRO_AMAZON}. `message` and
  *    `details` never survive. LI's three review rounds on #1877 each broke a
  *    shape rule, so no code word, value shape or key is ever added "to see the
- *    error".
+ *    error". ⚠️ ONE named exception lives OUTSIDE the walk, in the `log`
+ *    profile only: {@link mensagemDeErroListingAmazon} keeps the top-level
+ *    `errors[].message` of a 4xx (never 401/403) on the listings item path,
+ *    masked and capped. A refused listing write (`InvalidInput`, the price
+ *    preview of 2026-12-21) is otherwise undiagnosable — the code alone does
+ *    not say which parameter Amazon refused, and the request cannot be replayed
+ *    because it is a write. The walk above, and every fixture, are unchanged.
  * 4. **A body that is not a JSON object or array** keeps its form and byte
  *    count only. No Amazon class needs text, and a proxy page or an echo is
  *    where PII hides (§3 decision 8).
@@ -1417,12 +1423,12 @@ function modelo(
 export const NOTIFICACAO_ORDER_CHANGE = 'notificacao:ORDER_CHANGE';
 
 /**
- * Every operation of §4.26 and C1–C6, plus the Sellers, Tokens, Application
- * and Notifications paths and the LWA token endpoint. The PATH redactor needs
- * them all (a later write step's URL is logged by this code); body TABLES
- * exist only for the operations this integration calls: orders, the
- * notification, Delivery, Easy Ship and, since step 12a, listings and feeds.
- * A slot is `{name:kind}`.
+ * Every operation of §4.26 and C1–C6, plus the Sellers, Tokens, Application,
+ * Product Type Definitions and Notifications paths and the LWA token endpoint.
+ * The PATH redactor needs them all (a later write step's URL is logged by this
+ * code); body TABLES exist only for the operations this integration calls:
+ * orders, the notification, Delivery, Easy Ship and, since step 12a, listings
+ * and feeds. A slot is `{name:kind}`.
  */
 export const MODELOS_DE_CAMINHO_AMAZON: readonly ModeloDeCaminhoAmazon[] = [
   modelo('searchOrders', '/orders/2026-01-01/orders', 'estrutural', TABELAS_AMAZON.searchOrders),
@@ -1495,6 +1501,15 @@ export const MODELOS_DE_CAMINHO_AMAZON: readonly ModeloDeCaminhoAmazon[] = [
     '/listings/2021-08-01/items/{sellerId:sellerId}/{sku:sku}',
     'estrutural',
     TABELAS_AMAZON.getListingsItem,
+  ),
+  // Product Type Definitions (step 10). The search answers names only: no table, so a log
+  // keeps its keys. The definition answer carries the schema's PRE-SIGNED link, a bearer
+  // credential until it expires: `segredo`, so no line ever excerpts it.
+  modelo('searchDefinitionsProductTypes', '/definitions/2020-09-01/productTypes', 'estrutural'),
+  modelo(
+    'getDefinitionsProductType',
+    '/definitions/2020-09-01/productTypes/{productType:enum}',
+    'segredo',
   ),
   modelo('getMarketplaceParticipations', '/sellers/v1/marketplaceParticipations', 'estrutural'),
   modelo('getAccount', '/sellers/v1/account', 'estrutural'),
@@ -2242,6 +2257,90 @@ export function redigirCorpo(
 ): CorpoParaLogAmazon | CorpoParaFixtureAmazon {
   if (perfil === 'log') return corpoParaLog(e, o as OpcoesLogAmazon);
   return corpoParaFixture(e, o as OpcoesFixtureAmazon);
+}
+
+/* -------------------------------------------------------------------------- */
+/*              The listings error message: the ONE named exception            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The templates whose 4xx `errors[].message` a LOG line may carry: the listings
+ * item path only (`getListingsItem`, and `patchListingsItem` answering on the
+ * same path). Every other path — orders, Easy Ship, Delivery, feeds, the
+ * notification, an unknown path — keeps the walk's rule: no message, ever.
+ */
+export const MODELOS_COM_MENSAGEM_DE_ERRO_AMAZON: ReadonlySet<string> = new Set([
+  'getListingsItem',
+]);
+
+/** At most this many `errors[]` entries are read. */
+export const MAX_MENSAGENS_DE_ERRO_AMAZON = 3;
+
+/** What {@link mensagemDeErroListingAmazon} keeps: `texto: null` when nothing may be shown. */
+export interface MensagemDeErroAmazon {
+  readonly texto: string | null;
+  readonly truncado: boolean;
+  readonly mascarados: number;
+}
+
+const SEM_MENSAGEM: MensagemDeErroAmazon = { texto: null, truncado: false, mascarados: 0 };
+
+/** A 4xx a message may be read from: never a 401/403 (a token echo, `log.ts` rule 2). */
+const ehRecusaComMensagem = (status: number | null) =>
+  status !== null &&
+  Number.isInteger(status) &&
+  status >= 400 &&
+  status <= 499 &&
+  status !== 401 &&
+  status !== 403;
+
+/**
+ * The module header's ONE exception, `log` profile only (never a fixture): the
+ * top-level `errors[].message` strings of a 4xx (not 401/403) answered on a
+ * {@link MODELOS_COM_MENSAGEM_DE_ERRO_AMAZON} path, for a refused listing write
+ * whose code alone (`InvalidInput`) does not say what Amazon refused.
+ *
+ * Fails closed, in this order: another status, a `segredo` or other path, no
+ * body, a body that is empty, over {@link LIMITE_ANALISE_BYTES}, too deep, not a
+ * JSON OBJECT, or without an `errors` array ⇒ `texto: null`. Then the first
+ * {@link MAX_MENSAGENS_DE_ERRO_AMAZON} entries' `message` — a STRING directly
+ * under an entry object; `details`, a nested `message`, any other key and any
+ * non-string are never read — each through {@link mascararTexto} with the digit
+ * pass (a CPF or CNPJ an echo carries), joined with ` | `, and cut LAST to
+ * `maxBytes` (mask first, cut second). No message at all ⇒ `texto: null`.
+ * Pure and total.
+ */
+export function mensagemDeErroListingAmazon(
+  e: EntradaCorpoAmazon,
+  maxBytes: number,
+): MensagemDeErroAmazon {
+  if (!ehRecusaComMensagem(e.status)) return SEM_MENSAGEM;
+  const { politica, modelo: nome } = classificarCaminho(e.caminho);
+  if (
+    politica !== 'estrutural' ||
+    nome === null ||
+    !MODELOS_COM_MENSAGEM_DE_ERRO_AMAZON.has(nome)
+  ) {
+    return SEM_MENSAGEM;
+  }
+  if (e.corpo === null) return SEM_MENSAGEM;
+  const analise = analisar(e.corpo, LIMITE_ANALISE_BYTES.log);
+  if (analise.forma !== 'json' || !ehObjeto(analise.valor)) return SEM_MENSAGEM;
+  const erros = Object.getOwnPropertyDescriptor(analise.valor, 'errors')?.value;
+  if (!Array.isArray(erros)) return SEM_MENSAGEM;
+  const partes: string[] = [];
+  let mascarados = 0;
+  for (const erro of erros.slice(0, MAX_MENSAGENS_DE_ERRO_AMAZON)) {
+    if (!ehObjeto(erro)) continue;
+    const mensagem = Object.getOwnPropertyDescriptor(erro, 'message')?.value;
+    if (typeof mensagem !== 'string' || mensagem.length === 0) continue;
+    const m = mascararTexto(mensagem, { digitos: true });
+    mascarados += m.mascarados;
+    partes.push(m.texto);
+  }
+  if (partes.length === 0) return SEM_MENSAGEM;
+  const corte = cortarUtf8(partes.join(' | '), maxBytes);
+  return { texto: corte.texto, truncado: corte.truncado, mascarados };
 }
 
 /** A captured REQUEST body (`<nome>.req.json`): its path and method pick the table. */

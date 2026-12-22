@@ -24,15 +24,16 @@ import { useObjectViewSections } from '@delfrance/ui';
 import {
   idFromRefOrNull,
   produtoAssistenteRequestSchema,
-  produtoAssistenteResponseSchema,
   PRODUTO_ASSISTENTE_MAX_FOTOS,
   PRODUTO_ASSISTENTE_MAX_FOTO_BYTES,
   type ProdutoAssistenteAcao,
   type ProdutoAssistenteRequest,
+  type ProdutoAssistenteResponse,
 } from '@delfrance/schemas';
-import { AdminClientHttpError, AdminClientNetworkError, call } from '@/lib/admin/users';
 import { useAuth } from '@/lib/auth';
 import { categoriaCollection } from '@/lib/data/categoriaCollection';
+import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
+import { sugerirCadastroProduto } from '@/lib/produtos/assistente/client';
 import {
   CAMPOS_ASSISTENTE,
   gravarNoRascunho,
@@ -43,6 +44,7 @@ import {
   type MudancaRascunho,
 } from '@/lib/produtos/assistente/rascunho';
 import { AssistenteConfirmacoes } from './AssistenteConfirmacoes';
+import { medidaCalculadaPeloKit } from './medidaDoKitNoAssistente';
 import { AssistenteOperacoes } from './AssistenteOperacoes';
 import { AssistentePesquisa } from './AssistentePesquisa';
 import type { ListaComId } from './PrecoCustoManager';
@@ -57,7 +59,7 @@ interface ProductAssistantProps {
   onMarksChange: (marks: ReadonlySet<string>) => void;
 }
 
-type Sugestao = ReturnType<typeof produtoAssistenteResponseSchema.parse>['sugestoes'][number];
+type Sugestao = ProdutoAssistenteResponse['sugestoes'][number];
 interface Proposta extends MudancaRascunho {
   motivo: string;
   evidencias: Sugestao['evidencias'];
@@ -209,12 +211,9 @@ function ProductAssistantDrawer({
         setErro('Confira os dados confirmados e o formato e tamanho dos anexos.');
         return;
       }
-      const resultado = await call(
-        '/api/produtos/assistente',
-        produtoAssistenteResponseSchema,
-        { method: 'POST', signal: controller.signal, body: JSON.stringify(parsed.data) },
-        await user.getIdToken(),
-      );
+      // A callable cannot be aborted: a cancelled review still runs to the end on
+      // the server, and its late answer is dropped here.
+      const resultado = await sugerirCadastroProduto(parsed.data);
       if (controller.signal.aborted) return;
       const propostas = resultado.sugestoes.flatMap((sugestao) => {
         const mudanca = mudancaDaSugestao(sugestao, base);
@@ -276,8 +275,11 @@ function ProductAssistantDrawer({
           continue;
         }
         if (
-          form.getValues('ehKit') === true &&
-          /^(peso|altura|largura|profundidade)/.test(proposta.campo)
+          medidaCalculadaPeloKit(proposta.campo, {
+            ehKit: form.getValues('ehKit'),
+            componentesKit: form.getValues('componentesKit'),
+            paiId: form.getValues('paiId'),
+          })
         ) {
           conflitos.push(`${proposta.rotulo} é calculado pelos componentes do kit`);
           continue;

@@ -25,9 +25,18 @@ runConfig:
 #   MERCADO_PAGO_CLIENT_SECRET   MP application secret          (Secret Manager)
 #   MERCADO_PAGO_STATE_SECRET    HMAC key for the OAuth state   (Secret Manager)
 #   MERCADO_PAGO_WEBHOOK_SECRET  OPTIONAL — the MP webhook signing secret; when set
-#                                the receiver verifies the x-signature header (401 on
-#                                mismatch). Unset ⇒ skip (the payment refetch is the
-#                                security anchor).                (Secret Manager)
+#                                the receiver checks the x-signature header and LOGS
+#                                the verdict. Unset ⇒ skip (the payment refetch is
+#                                the security anchor).            (Secret Manager)
+#   MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED
+#                                OPTIONAL — "1" makes a bad/absent signature a 401;
+#                                anything else only logs it. ⚠️ Leave UNSET here:
+#                                App Hosting's edge strips the x-request-id header MP
+#                                signs (proven 2026-12-16), so every real notification
+#                                logs `signature mismatch` and "1" would 401 them all.
+#                                Turn it on only once real traffic logs `signature
+#                                ok`. Not a secret — a plain console var, so it has NO
+#                                `env:` entry below.
 #   MERCADO_PAGO_PUBLIC_URL      this backend's public origin — used to build the
 #                                OAuth redirect_uri (must match the URI registered
 #                                in the Mercado Pago application dashboard)
@@ -72,8 +81,9 @@ env:
       - RUNTIME
 
   # OPTIONAL (#531): the MP webhook signing secret. When present the receiver
-  # verifies the x-signature header; absent ⇒ the check is skipped and the
-  # payment refetch is the security anchor.
+  # checks the x-signature header and logs the verdict (it rejects only under
+  # MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1); absent ⇒ the check is skipped
+  # and the payment refetch is the security anchor.
   - variable: MERCADO_PAGO_WEBHOOK_SECRET
     secret: mercado-pago-webhook-secret
     availability:

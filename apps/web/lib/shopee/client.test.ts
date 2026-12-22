@@ -76,6 +76,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('manual Shopee order import', () => {
+  const input = { integracaoId: 'conta-a', orderSn: '260910KJBHUJDM' };
+
+  it('posts the selected integration and order number with the caller token', async () => {
+    const resultado = { pedidoId: 'pedido-a', status: 'criado' };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(ok(JSON.stringify(resultado)));
+
+    await expect(client(fetchImpl).importarPedido(input)).resolves.toEqual(resultado);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'http://localhost:3009/api/marketplace/shopee/importar-pedido',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(input),
+        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+      }),
+    );
+  });
+
+  it('rejects a response with an unknown outcome', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(ok(JSON.stringify({ pedidoId: 'pedido-a', status: 'pendente' })));
+    await expect(client(fetchImpl).importarPedido(input)).rejects.toBeInstanceOf(
+      ShopeeClientRespostaInvalidaError,
+    );
+  });
+});
+
 describe('single Shopee listing import', () => {
   it('encodes the search query and forwards its abort signal', async () => {
     const fetchImpl = vi
@@ -620,8 +648,8 @@ describe('etiqueta — 200: the label bytes', () => {
 
   it.each([
     ['application/zip', 'etiqueta-ped-1.zip'],
-    ['text/plain', 'etiqueta-ped-1.txt'],
-    ['text/plain; charset=utf-8', 'etiqueta-ped-1.txt'],
+    ['text/plain', 'etiqueta-ped-1.zpl2'],
+    ['text/plain; charset=utf-8', 'etiqueta-ped-1.zpl2'],
     ['Application/PDF', 'etiqueta-ped-1.pdf'],
   ])(
     'the three types the route serves each name their own extension — %s ⇒ %s, whatever was requested',

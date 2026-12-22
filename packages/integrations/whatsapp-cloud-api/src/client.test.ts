@@ -7,6 +7,89 @@ import {
   WhatsAppRecipientError,
 } from './client';
 
+describe('approved WhatsApp template catalog', () => {
+  const body = { type: 'BODY', text: 'Olá!' };
+  const model = { id: '1', name: 'ola', language: 'pt_BR', status: 'APPROVED', components: [body] };
+  const build = (fetcher: ReturnType<typeof fakeFetch>) =>
+    new WhatsAppClient({ phoneNumberId: '111', accessToken: 'tk', fetch: fetcher as typeof fetch });
+  it('uses the WABA and cursor on every page, allowing static text and fixed buttons', async () => {
+    const paging = { next: 'https://example.org/not-graph', cursors: { after: 'next +/=' } };
+    const fetcher = fakeFetch([
+      { status: 200, body: { data: [model, { ...model, id: '3', status: 'PAUSED' }], paging } },
+      {
+        status: 200,
+        body: {
+          data: [
+            {
+              ...model,
+              id: '2',
+              language: 'en_US',
+              components: [
+                { type: 'HEADER', format: 'TEXT', text: 'Hello' },
+                { type: 'BODY', text: 'Welcome' },
+                { type: 'FOOTER', text: 'Team' },
+                {
+                  type: 'BUTTONS',
+                  buttons: [
+                    { type: 'QUICK_REPLY', text: 'Yes' },
+                    { type: 'URL', text: 'Site', url: 'https://example.org' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(await build(fetcher).listStaticTemplates('222', 'ola')).toEqual([
+      { id: '1', name: 'ola', language: 'pt_BR', content: 'Olá!' },
+      {
+        id: '2',
+        name: 'ola',
+        language: 'en_US',
+        content: 'Hello\n\nWelcome\n\nTeam\n\nYes\nSite (https://example.org)',
+      },
+    ]);
+    const url = new URL(fetcher.mock.calls[1]![0]);
+    expect(url.origin).toBe('https://graph.facebook.com');
+    expect(url.pathname).toBe('/' + DEFAULT_GRAPH_API_VERSION + '/222/message_templates');
+    expect(url.searchParams.get('name')).toBe('ola');
+    expect(url.searchParams.get('after')).toBe('next +/=');
+    expect(fetcher.mock.calls[1]![1]?.headers).toEqual({ authorization: 'Bearer tk' });
+  });
+  it('excludes placeholders, media, unsupported components and buttons requiring input', async () => {
+    const data = [
+      [{ ...body, text: 'Olá {{1}}' }],
+      [{ type: 'HEADER', format: 'TEXT', text: '{{name}}' }, body],
+      [{ type: 'HEADER', format: 'IMAGE' }, body],
+      [body, { type: 'CAROUSEL' }],
+      [
+        body,
+        {
+          type: 'BUTTONS',
+          buttons: [{ type: 'URL', text: 'Site', url: 'https://example.org/{{1}}' }],
+        },
+      ],
+      [body, { type: 'BUTTONS', buttons: [{ type: 'COPY_CODE', text: 'Coupon' }] }],
+    ].map((components, i) => ({ ...model, id: String(i), components }));
+    expect(
+      await build(fakeFetch([{ status: 200, body: { data } }])).listStaticTemplates('222'),
+    ).toEqual([]);
+  });
+  it('rejects malformed pages and looping pagination', async () => {
+    const page = {
+      status: 200,
+      body: { data: [], paging: { next: 'more', cursors: { after: 'same' } } },
+    };
+    await expect(build(fakeFetch([page, page])).listStaticTemplates('222')).rejects.toBeInstanceOf(
+      WhatsAppHttpError,
+    );
+    await expect(
+      build(fakeFetch([{ status: 200, body: {} }])).listStaticTemplates('222'),
+    ).rejects.toBeInstanceOf(WhatsAppHttpError);
+  });
+});
+
 describe('WhatsAppClient BSUID recipients', () => {
   it.each(['text', 'media', 'template'] as const)('sends %s using recipient only', async (kind) => {
     const fetcher = fakeFetch([{ status: 200, body: { messages: [{ id: 'wamid.bsuid' }] } }]);

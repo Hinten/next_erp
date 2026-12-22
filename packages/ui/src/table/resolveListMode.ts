@@ -12,32 +12,9 @@
  * `live` is therefore not "better", it is NARROWER. This function decides which
  * one a given screen state is allowed to use.
  *
- * ⚠️ THE RULE, and the reason it is this strict: LIVE is permitted only when the
- * query about to be issued is byte-for-byte the collection's DECLARED
- * `meta.defaultQuery` — same filters (none beyond the declared base), same sort.
- * That is what makes the live query set provably identical to what
- * `deriveRequiredIndex` derives, and therefore to what the
- * `delfrance/default-query-needs-index` rule and `defaultQuery.indexes.test.ts`
- * already assert an index exists for. So the live path needs no new index and no
- * new guard: an unindexed streaming listener is unreachable BY CONSTRUCTION.
- *
- * Widening this — letting a filter or a non-declared sort stay live — is exactly
- * the mistake that rule prevents. Firestore Enterprise never raises
- * `FAILED_PRECONDITION` for a missing index; it silently full-scans and bills
- * data scanned. Today an unindexed sort costs ONE scan. Live, it becomes a
- * PERSISTENT watch over a full collection scan, held open until the operator
- * navigates away, with no error, no lint failure and no red test.
- *
- * ⚠️ So a header sort drops to `static` too, not just a filter. `/clientes` has
- * eight indexes and none on `tipo`; clicking that header while live would open
- * precisely that watch.
- *
- * To widen it later (the intended path — some pedidos filters should stream),
- * you must FIRST teach `deriveRequiredIndex` to derive an index per declared
- * filter and per declared sort, and declare them on the meta. Until then the
- * index guard cannot see the shapes a widened rule would issue.
- * `resolveListMode.test.ts` carries a tripwire that fails the moment this rule
- * is loosened, with those instructions attached.
+ * Only the default query and its individually declared live equalities are
+ * covered by deriveLiveIndexes. A different sort or combined filters could
+ * hold open an unindexed full scan on Firestore Enterprise.
  */
 export type ListMode = 'live' | 'static';
 
@@ -60,6 +37,8 @@ export interface ResolveListModeInput {
   hasDeclaredQuery: boolean;
   /** Active per-column filters. */
   columnFilterCount: number;
+  /** A single equality covered by deriveLiveIndexes. */
+  hasIndexedEquality?: boolean;
   /** Active page-owned `extraFilters`. */
   extraFilterCount: number;
   /** The free-text search term, already trimmed by the caller. */
@@ -88,7 +67,10 @@ export function resolveListMode(input: ResolveListModeInput): ListModeResult {
   if (!input.hasDeclaredQuery) return { mode: 'static', reason: 'no-declared-query' };
   if (input.idRestrictionActive) return { mode: 'static', reason: 'ids' };
   if (input.searchTerm !== '') return { mode: 'static', reason: 'search' };
-  if (input.columnFilterCount > 0 || input.extraFilterCount > 0) {
+  if (
+    (input.columnFilterCount > 0 && !(input.columnFilterCount === 1 && input.hasIndexedEquality)) ||
+    input.extraFilterCount > 0
+  ) {
     return { mode: 'static', reason: 'filter' };
   }
   if (input.orderBySerial !== input.declaredOrderBySerial) {

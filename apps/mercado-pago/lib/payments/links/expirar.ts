@@ -37,6 +37,28 @@ export function expirePatch(agoraMs: number): MpPreferenceExpireRequest {
 }
 
 /**
+ * The `cause` entries of a Mercado Pago error body as `code: description`
+ * strings — at most five, and nothing else from the body, which is logged. A body
+ * of any other shape (raw text, no `cause`) gives an empty list.
+ */
+export function causasDaRecusa(body: unknown): string[] {
+  if (typeof body !== 'object' || body === null || !('cause' in body)) return [];
+  const { cause } = body;
+  if (!Array.isArray(cause)) return [];
+  const causas: string[] = [];
+  for (const item of cause.slice(0, 5)) {
+    if (typeof item !== 'object' || item === null) continue;
+    const code: unknown = 'code' in item ? item.code : undefined;
+    const description: unknown = 'description' in item ? item.description : undefined;
+    const partes = [code, description].filter(
+      (p): p is string | number => typeof p === 'string' || typeof p === 'number',
+    );
+    if (partes.length > 0) causas.push(partes.join(': '));
+  }
+  return causas;
+}
+
+/**
  * Close ONE preference — what `cancelarLink`, `encerrarLink` and the orphan
  * cleanup below all call, so the three cannot drift on how a preference is closed.
  *
@@ -58,8 +80,13 @@ export async function expirarPreferencia(
     await api.updatePreference(preferenceId, patch);
   } catch (err) {
     if (!(err instanceof MercadoPagoHttpError && err.status === 400)) throw err;
+    // WHY, in Mercado Pago's own words: production refused 3 of 3 first PUTs
+    // (2026-12-17/18) and the line said nothing more, so whether a past deadline,
+    // its format or the field itself is refused — the P5 question — stayed open.
     console.warn('[mercado-pago] expire refused with 400 — retrying without date_of_expiration', {
       preferenceId,
+      motivo: err.message,
+      causas: causasDaRecusa(err.body),
     });
     await api.updatePreference(preferenceId, {
       expires: patch.expires,

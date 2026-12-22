@@ -22,7 +22,7 @@ const CORPO_GUIA =
   '{"shop_id": 123, "code": 1, "success": 1, "extra": "shop_id 123 is authorized successfully", "data": {"more_info": "more info"}, "timestamp": 1470198856}';
 const DIGEST_GUIA = '501aac61724c5ebfcbf8759d47a4e155ad45f4e1f766e5407a2a9c05ac76c950';
 
-const config = { partnerKey: CHAVE, callbackUrl: URL_GUIA };
+const config = { pushPartnerKey: CHAVE, callbackUrl: URL_GUIA };
 
 describe('pushBaseString', () => {
   it('junta URL e corpo com o pipe do guide 18', () => {
@@ -96,11 +96,11 @@ describe('a URL entra byte a byte', () => {
   // teste fica vermelho — é essa a razão de o reader NÃO normalizar.
   it('uma barra final muda o digest', () => {
     const semBarra = expectedPushSignature(CORPO_GUIA, {
-      partnerKey: CHAVE,
+      pushPartnerKey: CHAVE,
       callbackUrl: 'https://erp.example/api/webhooks/shopee',
     });
     const comBarra = expectedPushSignature(CORPO_GUIA, {
-      partnerKey: CHAVE,
+      pushPartnerKey: CHAVE,
       callbackUrl: 'https://erp.example/api/webhooks/shopee/',
     });
     expect(semBarra).not.toBe(comBarra);
@@ -108,11 +108,11 @@ describe('a URL entra byte a byte', () => {
 
   it('o esquema muda o digest', () => {
     const http = expectedPushSignature(CORPO_GUIA, {
-      partnerKey: CHAVE,
+      pushPartnerKey: CHAVE,
       callbackUrl: 'http://erp.example/api/webhooks/shopee',
     });
     const https = expectedPushSignature(CORPO_GUIA, {
-      partnerKey: CHAVE,
+      pushPartnerKey: CHAVE,
       callbackUrl: 'https://erp.example/api/webhooks/shopee',
     });
     expect(http).not.toBe(https);
@@ -120,29 +120,29 @@ describe('a URL entra byte a byte', () => {
 });
 
 describe('configuração ausente falha FECHADO', () => {
-  it('lança nomeando SHOPEE_PARTNER_KEY quando a chave está ausente', () => {
+  it('lança nomeando SHOPEE_PUSH_PARTNER_KEY quando a chave de push está ausente', () => {
     expect(() =>
       verifyShopeePushSignature(CORPO_GUIA, DIGEST_GUIA, {
-        partnerKey: null,
+        pushPartnerKey: null,
         callbackUrl: URL_GUIA,
       }),
     ).toThrow(ShopeePushConfigError);
     try {
       verifyShopeePushSignature(CORPO_GUIA, DIGEST_GUIA, {
-        partnerKey: null,
+        pushPartnerKey: null,
         callbackUrl: URL_GUIA,
       });
     } catch (err) {
       if (!(err instanceof ShopeePushConfigError)) throw err;
-      expect(err.variavel).toBe('SHOPEE_PARTNER_KEY');
-      expect(err.message).toContain('SHOPEE_PARTNER_KEY');
+      expect(err.variavel).toBe('SHOPEE_PUSH_PARTNER_KEY');
+      expect(err.message).toContain('SHOPEE_PUSH_PARTNER_KEY');
     }
   });
 
   it('lança nomeando SHOPEE_PUSH_CALLBACK_URL quando a URL está ausente', () => {
     try {
       verifyShopeePushSignature(CORPO_GUIA, DIGEST_GUIA, {
-        partnerKey: CHAVE,
+        pushPartnerKey: CHAVE,
         callbackUrl: null,
       });
       expect.unreachable('deveria ter lançado');
@@ -156,7 +156,7 @@ describe('configuração ausente falha FECHADO', () => {
   it('a mensagem do erro nunca contém o valor da chave', () => {
     try {
       verifyShopeePushSignature(CORPO_GUIA, DIGEST_GUIA, {
-        partnerKey: null,
+        pushPartnerKey: null,
         callbackUrl: URL_GUIA,
       });
     } catch (err) {
@@ -169,7 +169,7 @@ describe('configuração ausente falha FECHADO', () => {
   // quando o push chegou sem header nenhum.
   it('lança mesmo com header nulo (503 vence 401)', () => {
     expect(() =>
-      verifyShopeePushSignature(CORPO_GUIA, null, { partnerKey: null, callbackUrl: URL_GUIA }),
+      verifyShopeePushSignature(CORPO_GUIA, null, { pushPartnerKey: null, callbackUrl: URL_GUIA }),
     ).toThrow(ShopeePushConfigError);
   });
 });

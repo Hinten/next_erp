@@ -39,12 +39,15 @@ import {
   MercadoLivreError,
   type MlItem,
   buildUserProductItemPayload,
+  userProductMemberAttributes,
   userProductMemberInputs,
 } from '@delfrance/integrations-mercado-livre';
 import { type MlModeracao, precisaConsultarModeracao, toOuterRef } from '@delfrance/schemas';
 import { variacaoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
 
 import { resolveFamilyItemIds } from '../importacao/importFamily';
+import { mensagensDeDivergencia, prepararAgrupamento } from './agrupamentoUp';
+import { MercadoLivrePublishError } from './publishCore';
 
 /** One family member's existing ERP state, resolved before the fan-out. */
 export interface UserProductMember {
@@ -121,6 +124,13 @@ export interface PublishUserProductResult {
  * Publish every member of a family, sequentially. Any `MercadoLivreError`
  * propagates to the caller (which stamps `estado: 'E'` on the parent link),
  * with every member already confirmed left recorded.
+ *
+ * ⚠️ **21/12/2026 — grouping attributes.** Before the first write, every member
+ * this run will UPDATE is read back from ML with its família record
+ * (`agrupamentoUp.ts`): a republish that means to change a PARENT_PK, CHILD_PK or
+ * custom value throws {@link MercadoLivrePublishError} with nothing sent, and
+ * every update body that does go out carries none of those attributes. Members
+ * being CREATED are untouched — `POST /items` is not part of the change.
  */
 export async function publishUserProductMembers(
   deps: PublishUserProductDeps,
@@ -134,20 +144,52 @@ export async function publishUserProductMembers(
   const written: PublishedMember[] = [];
   let familyId: string | null = null;
 
+  const memberInputs = userProductMemberInputs(input);
+
+  // ⚠️ ABOVE the loop, so a refusal sends nothing: one member updated and the
+  // next refused would leave the família half-republished for an edit the
+  // operator is now told did not happen.
+  const agrupamento = await prepararAgrupamento(
+    api,
+    memberInputs.flatMap((memberInput) => {
+      const itemId = byProdutoId.get(memberInput.member.produtoId)?.itemId ?? null;
+      if (itemId == null) return [];
+      return [
+        {
+          produtoId: memberInput.member.produtoId,
+          itemId,
+          pretendidos: userProductMemberAttributes(memberInput),
+          eixos: memberInput.member.attributeCombinations,
+        },
+      ];
+    }),
+  );
+  if (agrupamento.divergencias.length > 0) {
+    throw new MercadoLivrePublishError(mensagensDeDivergencia(agrupamento.divergencias));
+  }
+
   // Sequential, legacy parity. ML computes the family from each item's own
   // `family_name` + attributes, so ordering is not a correctness requirement —
   // but a family is a handful of items against a rate-limited API, and a
   // sequential loop is what makes "everything before the failure is recorded"
   // a property rather than a hope.
-  for (const memberInput of userProductMemberInputs(input)) {
+  for (const memberInput of memberInputs) {
     const childId = memberInput.member.produtoId;
     const state = byProdutoId.get(childId) ?? null;
     const existingItemId = state?.itemId ?? null;
     const isUpdate = existingItemId != null;
 
-    const payload = buildUserProductItemPayload({ ...memberInput, isUpdate });
+    const payload = buildUserProductItemPayload({
+      ...memberInput,
+      isUpdate,
+      // Null on a create (ignored there); on an update, always the entry the
+      // pre-flight just stored — it was built from this same `memberInputs`.
+      grouping: isUpdate ? (agrupamento.porItem.get(existingItemId) ?? null) : null,
+    });
     // #1400 — read off the payload rather than off the caller's intent, so what
-    // is recorded below is what ML was actually told about THIS member.
+    // is recorded below is what ML was actually told about THIS member. Since
+    // 21/12/2026 that is a CREATE only: a custom is a grouping attribute, so an
+    // update never carries it and the stored flag is left as it was (omitted key).
     const enviouSkuPai = payloadCarregaSkuPai(payload);
     const item = isUpdate
       ? await api.updateItem(existingItemId, payload)

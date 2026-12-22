@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ACAO_ANUNCIO_LI, type AcaoAnuncioLi } from './anuncioLojaIntegrada';
 import { CAMPO_PRODUTO_LI, type CampoProdutoLi } from './comparacaoProdutoLojaIntegrada';
+import { PROFUNDIDADE_MAX_KIT, type MotivoRecusaDimensoes } from './produto/pureLogic/dimensoesKit';
 
 /**
  * Every sentence a Loja Integrada listing says to a person (master plan step 11), in pt-BR: what is
@@ -17,6 +18,8 @@ import { CAMPO_PRODUTO_LI, type CampoProdutoLi } from './comparacaoProdutoLojaIn
 type SemParams = Readonly<Record<string, never>>;
 type FluxoDoAnuncioLi = 'preco' | 'estoque';
 type MedidaDoAnuncioLi = 'peso' | 'altura' | 'largura' | 'profundidade';
+/** Why a kit's weight and box cannot be computed at all (#2358) — `semCaixa` has its own code. */
+export type MotivoKitNaoCalculavelLi = Exclude<MotivoRecusaDimensoes, 'semCaixa'>;
 
 /** What a person calls each product field. */
 export const ROTULO_CAMPO_PRODUTO_LI: Readonly<Record<CampoProdutoLi, string>> = {
@@ -122,6 +125,8 @@ export const codigoRecusaAnuncioLiSchema = z.enum([
   'sku-invalido',
   'sku-repetido',
   'medida-faltando',
+  'kit-sem-caixa',
+  'kit-nao-calculavel',
   'sem-opcoes',
   'variante-inexistente',
   'variante-sem-opcao',
@@ -159,6 +164,8 @@ export const CODIGO_RECUSA_ANUNCIO_LI = {
   skuInvalido: 'sku-invalido',
   skuRepetido: 'sku-repetido',
   medidaFaltando: 'medida-faltando',
+  kitSemCaixa: 'kit-sem-caixa',
+  kitNaoCalculavel: 'kit-nao-calculavel',
   semOpcoes: 'sem-opcoes',
   varianteInexistente: 'variante-inexistente',
   varianteSemOpcao: 'variante-sem-opcao',
@@ -195,6 +202,21 @@ export interface ParamsRecusaAnuncioLi {
   'sku-invalido': { readonly sku: string };
   'sku-repetido': { readonly sku: string };
   'medida-faltando': { readonly rotulo: string; readonly campos: readonly MedidaDoAnuncioLi[] };
+  /**
+   * A kit's box comes from its components (#2358) and none has all three sizes. `rotulo`: ONE
+   * component to measure (one line per component, so the line is the same for every kit that uses
+   * it). The kit's own sizes are never asked for: nothing reads them.
+   */
+  'kit-sem-caixa': { readonly rotulo: string };
+  /**
+   * A kit whose weight and box cannot be computed at all (#2358). `rotulo`: one produto to fix;
+   * `cadeia`: the kits of the cycle or of the chain too deep, in order (empty for `naoCarregado`).
+   */
+  'kit-nao-calculavel': {
+    readonly rotulo: string;
+    readonly motivo: MotivoKitNaoCalculavelLi;
+    readonly cadeia: readonly string[];
+  };
   'sem-opcoes': { readonly rotulo: string };
   'variante-inexistente': { readonly rotulo: string };
   'variante-sem-opcao': {
@@ -247,6 +269,33 @@ export interface ParamsRecusaAnuncioLi {
 const desvincule = (raiz: boolean) =>
   `Desvincule ${raiz ? 'o produto inteiro' : 'esta variação'} e importe de novo com "Só vincular".`;
 
+/** The kits of a cycle or of a chain too deep, as a person follows them. */
+const cadeiaDeKits = (cadeia: readonly string[]) => cadeia.join(' › ');
+
+/** A kit's measures cannot be computed: what to fix, never "fill in the kit's measures". */
+function textoKitNaoCalculavel(p: ParamsRecusaAnuncioLi['kit-nao-calculavel']): string {
+  switch (p.motivo) {
+    case 'ciclo':
+      return (
+        `${p.rotulo} está num ciclo de kits (${cadeiaDeKits(p.cadeia)}): ` +
+        'um kit não pode conter a si mesmo, e o peso e a caixa não podem ser calculados. ' +
+        'Tire o componente que fecha o ciclo, na aba Kit.'
+      );
+    case 'profundidade':
+      return (
+        `${p.rotulo} está numa cadeia de kits dentro de kits com mais de ` +
+        `${String(PROFUNDIDADE_MAX_KIT + 1)} níveis (${cadeiaDeKits(p.cadeia)}), ` +
+        'e o peso e a caixa não podem ser calculados. ' +
+        'Use componentes que não sejam kits, na aba Kit.'
+      );
+    case 'naoCarregado':
+      return (
+        `${p.rotulo} não pôde ser lido para calcular o peso e a caixa do kit. ` +
+        'Envie de novo; se continuar, confira os componentes do kit na aba Kit.'
+      );
+  }
+}
+
 const textoCredencial = (p: { readonly conta: string }) =>
   `A conta ${p.conta} está sem credencial válida. ` +
   `Abra a conta em ${CONTA_LI} e confira a credencial.`;
@@ -276,6 +325,11 @@ const TEXTOS_RECUSA: {
   'medida-faltando': (p) =>
     `${p.rotulo}: preencha ${lista(p.campos.map((c) => ROTULO_MEDIDA[c]))} ` +
     'na aba Dimensões e peso.',
+  'kit-sem-caixa': (p) =>
+    `${p.rotulo}: preencha a altura, a largura e a profundidade na aba Dimensões e peso. ` +
+    'É componente de um kit, e a caixa do kit é calculada pelos componentes: ' +
+    'nenhum deles tem as três medidas.',
+  'kit-nao-calculavel': textoKitNaoCalculavel,
   'sem-opcoes': (p) =>
     `A variação ${p.rotulo} não tem opções escolhidas (cor, tamanho...). ` +
     'Abra essa variação e escolha as opções na aba Variações dela.',

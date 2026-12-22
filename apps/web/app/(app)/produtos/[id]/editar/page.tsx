@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -44,6 +45,8 @@ import { buildProdutoTransactionWrites, createClientProdutoPort } from '@/lib/pr
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
+import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { useKitNativoShopee } from '@/lib/shopee/kitNativo';
 import { AmazonVinculosTab } from '../../_components/amazon/AmazonVinculosTab';
 import { AnexoManager } from '../../_components/AnexoManager';
@@ -81,12 +84,14 @@ import {
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
   SECTION_AMAZON,
+  SECTION_CONTEXT,
   SECTION_HISTORICO,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
   SECTION_SHOPEE,
   SECTION_VARIACOES,
   produtoFieldOverrides,
+  produtoFieldOverridesEditar,
   produtoObjectViewSchema,
 } from '../../_components/produtoFields';
 
@@ -96,8 +101,8 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 
 /**
  * Edit-only page schema: the shared produto page model (which already carries
- * the `mercadoLivre` and `shopee` tab anchors) plus two more UI-anchor keys,
- * `modificacoes` and `amazon`, whose only job is giving each tab a field
+ * the `mercadoLivre` and `shopee` tab anchors) plus edit-only UI-anchor keys
+ * whose only job is giving each tab a field
  * descriptor — the tabs are self-contained; nothing is read from or written to
  * the form value. Edit-only because a modification history and an Amazon link
  * both need a SAVED produto, and there is nothing useful to show for one that
@@ -106,10 +111,16 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
   amazon: z.null().default(null),
+  ...(ERP_MCP_ENABLED ? { contextoMcp: z.null().default(null) } : {}),
 });
 
-/** The shared transient keys plus the two edit-only tab anchors. */
-const PRODUTO_TRANSIENT_FIELDS_EDITAR = [...PRODUTO_TRANSIENT_FIELDS, 'modificacoes', 'amazon'];
+/** The shared transient keys plus the edit-only tab anchors. */
+const PRODUTO_TRANSIENT_FIELDS_EDITAR = [
+  ...PRODUTO_TRANSIENT_FIELDS,
+  'modificacoes',
+  'amazon',
+  'contextoMcp',
+];
 
 /**
  * KNOWN #9 (#1911 P11 review, round 2): does a SAVED variation child, as the
@@ -144,7 +155,7 @@ export default function EditarProdutoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const storage = getFirebaseStorage();
   // Client adapter for the framework-agnostic produto use-cases (kit-status
@@ -440,13 +451,7 @@ export default function EditarProdutoPage() {
   // to this product and uploads are enabled.
   const fields = useMemo<Record<string, FieldConfig>>(
     () => ({
-      ...produtoFieldOverrides,
-      ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
-      permiteVendaSemEstoque: {
-        ...produtoFieldOverrides.permiteVendaSemEstoque,
-        section: 'Dados gerais',
-      },
-      ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
+      ...produtoFieldOverridesEditar,
       propagatePriceToChildren: {
         ...produtoFieldOverrides.propagatePriceToChildren,
         renderInput: (p) => (
@@ -702,6 +707,11 @@ export default function EditarProdutoPage() {
           />
         ),
       },
+      contextoMcp: {
+        label: SECTION_CONTEXT,
+        section: SECTION_CONTEXT,
+        renderInput: () => <ContextPanel target={{ scope: 'product', id: params.id }} />,
+      },
       modificacoes: {
         label: SECTION_HISTORICO,
         section: SECTION_HISTORICO,
@@ -782,6 +792,7 @@ export default function EditarProdutoPage() {
   // error — e.g. a FirebaseError from the batch — propagates to ObjectView's
   // alert). Subcollection orphans are swept server-side (#136).
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     if (paiId) return;
     try {
       await deleteProdutoCascade(port, id);
@@ -1059,6 +1070,7 @@ export default function EditarProdutoPage() {
       canEdit={canWrite && !childFamilyUnverified && produtoSnap.loading !== true}
       readOnly={!canWrite || childFamilyUnverified || produtoSnap.loading === true}
       canDelete={canDelete && !paiId && produtoSnap.loading !== true}
+      protectSavedItems={false}
       onDelete={handleDelete}
       deleteConfirmMessage="O produto e suas variações serão excluídos permanentemente. Esta ação não pode ser desfeita."
       onSaved={() => router.replace('/produtos')}

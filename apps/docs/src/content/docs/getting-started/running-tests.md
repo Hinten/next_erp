@@ -4,9 +4,9 @@ description: Run the unit, lint/typecheck/build and Playwright e2e suites on you
 ---
 
 The same suites that CI runs (`.github/workflows/ci.yml` and the e2e workflows
-`e2e-cadastros.yml` / `e2e-vendas.yml`) can all run locally. Unit tests, lint,
-typecheck and build need nothing but a clean install; only the e2e suite needs
-Firebase credentials.
+`e2e-cadastros.yml` / `e2e-vendas.yml` / `e2e-emulator.yml`) can all run locally.
+Unit tests, lint, typecheck and build need nothing but a clean install; only the
+e2e suite needs Firebase credentials or the Firebase Emulator Suite.
 
 ## Prerequisites
 
@@ -40,9 +40,11 @@ pnpm turbo run lint typecheck build
 
 ## E2E tests
 
-Playwright drives `apps/web` against a **real Firebase project** — there are no
-emulators (they are unstable for our use case). Point local runs at the
-staging project.
+Playwright drives `apps/web`. The steps below run it against a **real Firebase
+project**: point local runs at the staging project. The `emulator` project is the
+exception: it runs only against the Firebase Emulator Suite (see
+[Emulator specs](#emulator-specs)). In CI, `e2e-cadastros.yml` also serves its
+projects from emulators; only `e2e-vendas.yml` uses staging.
 
 ### 1. Environment variables
 
@@ -60,7 +62,6 @@ All e2e variables live in the **single `.env.local` at the repo root**.
 | `NEXT_PUBLIC_FIREBASE_APP_ID` | yes | " |
 | `FIREBASE_PROJECT_ID` | yes | Admin SDK target project (staging) |
 | `FIREBASE_SERVICE_ACCOUNT_PATH` | yes | Path to the service-account JSON key |
-| `E2E_SU_EMAIL` / `E2E_SU_PASSWORD` | optional | Pre-provisioned superuser — only the `configuracoes` suite uses it; without it that suite self-skips |
 | `FIREBASE_DATABASE_ID` | optional | Firestore database id (default `default`) |
 
 `FIREBASE_SERVICE_ACCOUNT_PATH` is preferred over the inline
@@ -101,26 +102,50 @@ lands in `apps/web/playwright-report/`.
 
 ### Suites & lifecycle
 
-Locally, a plain `playwright test` runs all four projects; CI splits them across
-two workflows (`e2e-cadastros.yml`, `e2e-vendas.yml`) that run concurrently with
-`ci.yml` (not gated on it), each serving a production build:
+A plain `playwright test` runs every project, but the `emulator` specs need the
+Emulator Suite, so against staging pick projects with `--project`. CI splits them
+across three workflows (`e2e-cadastros.yml`, `e2e-vendas.yml`,
+`e2e-emulator.yml`) that run concurrently with `ci.yml` (not gated on it), each
+serving a production build:
 
 - **`smoke`** — unauthenticated specs (`*.smoke.spec.ts`): login page,
   auth-guard redirects. _(e2e-cadastros)_
-- **`configuracoes`** — User + Cargo CRUD; signs in as the SU
-  (`E2E_SU_*`). _(e2e-vendas)_
-- **`crud-cadastros`** — master-data CRUD specs (`*.cadastros.e2e.spec.ts`):
-  clientes, enderecos, categorias, depositos, filiais. _(e2e-cadastros)_
+- **`crud-cadastros`** (+ **`crud-cadastros-recalculo`**) — master-data CRUD
+  specs (`*.cadastros.e2e.spec.ts`): clientes, enderecos, categorias,
+  depositos, filiais. _(e2e-cadastros)_
 - **`crud-vendas`** — sales/fiscal/config CRUD specs (`*.vendas.e2e.spec.ts`):
   pedidos, pedidos-nfe-snapshot, canais-balcao, bandeiras-cartao,
-  motivos-incidente. _(e2e-vendas)_ The filename suffix decides the project
-  (and CI workflow) — a new spec named with the right suffix is collected
-  automatically.
+  motivos-incidente. _(e2e-vendas)_
+- **`emulator`** — flows through the `storage` Functions codebase's callables
+  and triggers (`*.emulator.e2e.spec.ts`), among them User + Cargo CRUD
+  (`configuracoes.emulator.e2e.spec.ts`), which drives the access callables
+  with its own ephemeral superuser actor. _(e2e-emulator)_
+
+The filename suffix decides the project (and CI workflow) — a new spec named
+with the right suffix is collected automatically.
 
 `globalSetup` runs once per run: it seeds the namespaced tenant and mints an
 **ephemeral** Firebase Auth user (`e2e-user-<runId>@example.com`) with all
 permission bits, then captures its session. `globalTeardown` deletes that user
 afterwards — there is no shared persistent test account.
+
+### Emulator specs
+
+The `emulator` project needs the Firebase Emulator Suite (JDK 21+ and
+`firebase-tools`), never a real project: `firebase.e2e.json` serves
+`apps/functions` from source. Build both apps in emulator mode, then let
+`emulators:exec` hand the emulator hosts to Playwright. `e2e-emulator.yml` is
+the reference for the exact build env:
+
+```bash
+pnpm --filter @delfrance/functions build
+# NEXT_PUBLIC_USE_FIREBASE_EMULATOR=true plus the demo-erp config from
+# e2e-emulator.yml's "Build web (emulator mode)" step:
+pnpm --filter @delfrance/web exec next build
+firebase emulators:exec --config firebase.e2e.json --project demo-erp \
+  --only auth,firestore,storage,functions \
+  "PLAYWRIGHT_WEB_CMD='pnpm exec next start --port 3000' pnpm --filter @delfrance/web exec playwright test --project=emulator"
+```
 
 ### Troubleshooting
 
@@ -135,8 +160,6 @@ afterwards — there is no shared persistent test account.
   `NODE_OPTIONS=--use-system-ca` to your root `.env.local` (it propagates to
   `globalSetup`, the workers and the dev server). The browser already trusts
   the OS store, so only the Node-side Admin SDK calls need this.
-- **`configuracoes` specs skipped.** `E2E_SU_EMAIL` / `E2E_SU_PASSWORD` are not
-  set — expected if you only configured the ephemeral-user flow.
 - **Every spec times out on the first `page.goto` (~30s+ per navigation).**
   `next dev` is being throttled — almost always antivirus / endpoint-security
   software scanning the many files Turbopack touches per compile. Add the repo

@@ -82,9 +82,16 @@ export const BUILD_ENV_FILE = '.env.functions';
  */
 export const BUILD_ENV_KEYS = new Set([
   'TASKS_INVOKER_SA',
+  // Dedicated Functions runtime identity for read-only marketplace preflight.
+  'ERP_MCP_ML_SERVICE_ACCOUNT',
   'FUNCTIONS_REGION',
   'FIREBASE_DATABASE_ID',
   'MERCADO_LIVRE_TASKS_REGION',
+  // The Shopee static egress (#1531): inlined by apps/shopee/functions/build.mjs
+  // only, all three or none. A proxy URL is an internal address, not a secret.
+  'SHOPEE_EGRESS_PROXY_URL',
+  'SHOPEE_VPC_NETWORK',
+  'SHOPEE_VPC_SUBNET',
 ]);
 
 /**
@@ -94,7 +101,7 @@ export const BUILD_ENV_KEYS = new Set([
  * `firebase-functions` child that `firebase deploy` spawns AFTER the predeploy
  * hooks. That child is a SIBLING of this process and inherits the DEPLOY SHELL's
  * env, so nothing a predeploy hook writes to its own `process.env` is visible to
- * it. Worse, these two are read as `envInt(name, 2)` →
+ * it. Worse, these two are read as `envInt(name, <code default>)` →
  * `process.env[name]` — COMPUTED access, which esbuild's `define` cannot rewrite
  * either, so they are not inlined the way the keys above are.
  *
@@ -120,7 +127,6 @@ export const RUNTIME_KEYS = new Set([
   'WHATSAPP_TASKS_REGION',
   'NFE_TASKS_REGION',
   'BALANCO_TASKS_REGION',
-  'KIT_ROLLUP_TASKS_REGION',
 ]);
 
 /**

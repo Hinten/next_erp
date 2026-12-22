@@ -11,6 +11,7 @@ vi.mock('@mantine/notifications', async () => {
   return { ...actual, notifications: { show: (...args: unknown[]) => notifyShow(...args) } };
 });
 
+import { ActionBar } from './ActionBar';
 import { ActionSidePanel } from './ActionSidePanel';
 import { useActionRunner } from './useActionRunner';
 import type { ActionConfig } from '../schema/types';
@@ -89,13 +90,12 @@ describe('useActionRunner failure handling', () => {
     // deliberate unhandled rejection, which fails the whole run.
     notifyShow.mockClear();
     const run = vi.fn().mockRejectedValue(new TypeError('undefined is not a function'));
+    const action = { id: 'oops', label: 'Ação', run };
     const { result } = renderHook(() =>
-      useActionRunner<Row>({ selectedRows: [ROW], visibleRows: [ROW] }),
+      useActionRunner<Row>({ actions: [action], selectedRows: [ROW], visibleRows: [ROW] }),
     );
 
-    await expect(result.current.trigger({ id: 'oops', label: 'Ação', run })).rejects.toThrow(
-      TypeError,
-    );
+    await expect(result.current.trigger(action)).rejects.toThrow(TypeError);
     expect(notifyShow).not.toHaveBeenCalled();
   });
 
@@ -118,6 +118,29 @@ describe('useActionRunner failure handling', () => {
         message: 'Excluir: Sem permissão.',
       });
     });
+  });
+
+  it('closes and clears confirmation when the action is withdrawn', () => {
+    const run = vi.fn();
+    const action = {
+      id: 'delete',
+      label: 'Excluir',
+      confirm: { title: 'Excluir?', message: 'Tem certeza?' },
+      run,
+    };
+    const toolbar = (actions: ActionConfig<Row>[]) => (
+      <MantineTestProvider>
+        <ActionBar actions={actions} selectedRows={[ROW]} />
+      </MantineTestProvider>
+    );
+    const { rerender } = render(toolbar([action]));
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }));
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeDefined();
+    rerender(toolbar([]));
+    expect(screen.queryByRole('button', { name: 'Confirmar' })).toBeNull();
+    rerender(toolbar([action]));
+    expect(screen.queryByRole('button', { name: 'Confirmar' })).toBeNull();
+    expect(run).not.toHaveBeenCalled();
   });
 });
 

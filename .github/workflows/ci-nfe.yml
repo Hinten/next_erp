@@ -440,6 +440,13 @@ jobs:
             github.event.pull_request.head.repo.fork == false)) }}
     outputs:
       advisory: ${{ steps.advisory.outputs.failed }}
+      # `available` | `unavailable` — the SEFAZ probe's verdict, which the gate
+      # REQUIRES on every successful run. `unavailable` means this job verified
+      # NOTHING live and was failed on purpose by its last step; the gate excuses
+      # that failure only when the verdict says `unavailable` AND the jobs API
+      # shows that step as the only failed one. See the `sefaz-probe` step.
+      sefaz: ${{ steps.sefaz-probe.outputs.sefaz }}
+      sefaz_reason: ${{ steps.sefaz-probe.outputs.sefaz_reason }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -528,27 +535,113 @@ jobs:
             fi
           fi
 
-      - name: SEFAZ-SP HOM status gate (single status call per CI run)
-        # Dedicated step so the emission + orchestrator steps below
-        # don't each need their own pre-flight (one status call total
-        # per CI run instead of three). If SEFAZ is paralisado
-        # (cStat 108/109) or the SOAP round-trip fails, this step fails
-        # and the heavy emission step skips automatically via
-        # step-level `if: success()` (the GitHub Actions default).
+      - name: SEFAZ-SP HOM status probe (decides whether the live suites run)
+        # Dedicated step so the emission + orchestrator steps below don't each
+        # need their own pre-flight: one status call per CI run while SEFAZ is
+        # up, at most three while it looks down (a retry rescues a blip, and
+        # stays well clear of the cStat=656 throttle).
+        #
+        # THREE outcomes, decided by `test/helpers/sefaz-status-probe.ts` and
+        # unit-tested offline there with synthetic inputs:
+        #   - available   (cStat 107) -> every live step below runs, and ANY
+        #                  failure from here on fails the job exactly as before.
+        #   - unavailable (108/109, a timeout, a refused/reset/unroutable
+        #                  connection, DNS, HTTP 502/503/504) -> this step
+        #                  SUCCEEDS and records the verdict, every live step below
+        #                  is SKIPPED, and the LAST step of this job (`SEFAZ-SP
+        #                  unavailable — live NOT verified`) fails it ON PURPOSE:
+        #                  a green `NFe live` that verified nothing read as a
+        #                  false positive (#2415). `CI gate (nfe)` — the pinned
+        #                  check — excuses exactly that failure, so the PR still
+        #                  merges (2026-12-13: SEFAZ-SP was down, and this lane
+        #                  had blocked every NF-e PR until it came back), and
+        #                  `report-sefaz-status` keeps one sticky PR comment.
+        #   - failed      (anything else: TLS/cert, 4xx, SOAP Fault, any other
+        #                  cStat, an expired cert, missing secrets) -> the step
+        #                  fails, exactly as before.
+        #
+        # ⚠️ This is the ONLY place unavailability is detected, and it happens
+        # before any emission. Nothing after it is softened: no step below
+        # gained a `continue-on-error`, and each one keeps `success()`
+        # explicitly, so a failure after a passing probe still stops the job.
+        #
+        # ⚠️ `workflow_dispatch` is the exception and fails on `unavailable`: a
+        # human dispatched the live suite to get a live answer, and a green run
+        # that verified nothing would be the wrong one. Same posture as the gate,
+        # which never excuses a skip on dispatch.
+        #
+        # ⚠️ VERSION SKEW (root CLAUDE.md CI rule 5). This YAML comes from the
+        # MERGE ref and the suite from the PR HEAD. A head older than the probe
+        # writes no verdict file; its suite then has the OLD semantics (a
+        # transport error fails, 107/108/109 pass), so a pass there degrades to
+        # `available` and the job behaves exactly as it did before this step
+        # changed. The degradation is always toward RUNNING the live suites —
+        # never toward skipping them.
+        id: sefaz-probe
         env:
           NFE_CERT_BASE64:          ${{ secrets.NFE_CERT_BASE64 }}
           NFE_CERT_PASSWORD:        ${{ secrets.NFE_CERT_PASSWORD }}
           NFE_TEST_IE:              ${{ secrets.NFE_TEST_IE }}
           FIREBASE_PROJECT_ID:      ${{ secrets.FIREBASE_PROJECT_ID_STAGING }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STAGING }}
+          # Switches operations.homologacao into probe mode; read nowhere else.
+          NFE_SEFAZ_PROBE_FILE:     ${{ runner.temp }}/sefaz-probe.txt
+          EVENT_NAME:               ${{ github.event_name }}
         run: |
+          set -euo pipefail
+          rm -f "$NFE_SEFAZ_PROBE_FILE"
+
+          # A failing suite stops the step HERE (`set -e`), before the verdict
+          # file is read — so `failed` can never be read as anything else.
           pnpm --filter @delfrance/integrations-nfe test operations.homologacao
 
+          verdict=""; reason=""
+          if [ -f "$NFE_SEFAZ_PROBE_FILE" ]; then
+            verdict=$(sed -n 1p "$NFE_SEFAZ_PROBE_FILE")
+            reason=$(sed -n 2p "$NFE_SEFAZ_PROBE_FILE")
+          fi
+
+          case "$verdict" in
+            available)
+              echo "SEFAZ-SP homologação is in operation — running the live suites. ${reason}"
+              ;;
+            unavailable)
+              if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+                echo "::error title=SEFAZ-SP unavailable::SEFAZ-SP homologação is unavailable (${reason}). This run was dispatched to verify the live suites and verified NOTHING, so it fails. Dispatch it again once SEFAZ is back."
+                exit 1
+              fi
+              msg="SEFAZ-SP homologação is unavailable (${reason}). Every live NF-e suite after this probe was SKIPPED — nothing was sent to SEFAZ and NOTHING live was verified on this run, so this job is marked FAILED on purpose by its last step. \`CI gate (nfe)\` excuses that failure, so the PR is not blocked. Re-run this job once SEFAZ is back."
+              echo "::warning title=SEFAZ-SP unavailable::$msg"
+              {
+                echo "### ⚠️ SEFAZ-SP unavailable — live NF-e suites NOT verified"
+                echo
+                echo "$msg"
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            '')
+              # VERSION SKEW — see the step comment. Old semantics, toward running.
+              verdict=available
+              reason="no verdict recorded: this PR's head predates the probe; its status suite passed, so the live suites run as they always did"
+              echo "::notice title=SEFAZ-SP probe::$reason. Merge main into this branch for the availability verdict."
+              ;;
+            *)
+              echo "::error title=SEFAZ-SP probe::unrecognised probe verdict \`$verdict\` — refusing to guess whether SEFAZ was reachable."
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "sefaz=$verdict"
+            echo "sefaz_reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Live homologação emission + orchestrator round-trips
-        # Inherits the gate's verdict — runs only if the status check
-        # above succeeded (implicit `if: success()`). Each test inside
-        # these suites assumes SEFAZ is up; the shield guard in the
-        # test code catches cStat=656 if SEFAZ throttles us mid-run.
+        # Runs only when the probe above found SEFAZ in operation. `success()`
+        # is spelled out so the probe's verdict ADDS a condition and can never
+        # replace the implicit one. Each test inside these suites assumes SEFAZ
+        # is up; the shield guard in the test code catches cStat=656 if SEFAZ
+        # throttles us mid-run, and any failure here fails the job as before.
+        if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}
         env:
           NFE_CERT_BASE64:          ${{ secrets.NFE_CERT_BASE64 }}
           NFE_CERT_PASSWORD:        ${{ secrets.NFE_CERT_PASSWORD }}
@@ -589,6 +682,8 @@ jobs:
         # `codex/**` push runs the offline lane only).
         # Library-level — no Firestore; reuses the vendored SP HOM chain. #313.
         id: rtc-live
+        # Same probe condition as the emission step; see there.
+        if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           NFE_CERT_BASE64:   ${{ secrets.NFE_CERT_BASE64 }}
@@ -611,6 +706,11 @@ jobs:
         # so the only FATAL case here is workflow_dispatch.
         # Issue #129.
         id: svc-live
+        # Same probe condition as the emission step. SVC talks to SERPRO, not
+        # SEFAZ-SP, but it is skipped too: on an outage the lane's verdict is
+        # "nothing live was verified", and a half-run would make that untrue in
+        # a way nobody reads (this step is advisory on every PR anyway).
+        if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}
         continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
         env:
           NFE_CERT_BASE64:          ${{ secrets.NFE_CERT_BASE64 }}
@@ -730,15 +830,38 @@ jobs:
           path: packages/integrations/nfe/ca/*.pem
           key: sefaz-chains-${{ github.run_id }}
 
+      - name: SEFAZ-SP unavailable — live NOT verified (fails by design)
+        # #2415. When the probe found SEFAZ-SP unavailable, every live suite
+        # above was skipped, and a GREEN `NFe live` would claim a verification
+        # that never happened. So this job goes RED, honestly, and the PR is
+        # unblocked elsewhere: `CI gate (nfe)` excuses this failure, and ONLY
+        # this one — it requires `sefaz=unavailable` AND reads the jobs API to
+        # prove this step (matched by its exact `name:`, copied into the gate's
+        # `LIVE_SEFAZ_STEP`) is the only failed step. Rename it in both places.
+        #
+        # ⚠️ LAST step, after the cache save, so the chains are still cached.
+        # `success()` is spelled out: after any OTHER failure this step must not
+        # run, or the gate's "only failed step" proof would be muddied by a
+        # failure it is meant to keep red. Pinned by ci-nfe-sefaz-probe.test.js.
+        if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'unavailable' }}
+        env:
+          REASON: ${{ steps.sefaz-probe.outputs.sefaz_reason }}
+        run: |
+          echo "::error title=SEFAZ-SP unavailable::SEFAZ-SP homologação is unavailable (${REASON}). No live NF-e suite ran, so this job is RED on purpose: nothing live was verified. CI gate (nfe) excuses this failure, so the PR is not blocked. Re-run this job once SEFAZ is back."
+          exit 1
+
   report-consumo-indevido:
     name: Detect Consumo Indevido Shield (cStat=656)
     needs: [nfe-live]
     # Fork guard added for consistency with ci.yml and ci-freight.yml: this job
     # holds `pull-requests: write`, which a fork run's read-only token cannot
     # exercise — it would 403 and mask the original failure.
+    # A SEFAZ-unavailable run sent nothing after the probe, so it cannot have
+    # tripped the shield; `report-sefaz-status` owns that failure's comment.
     if: >-
       ${{ failure() && github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.fork == false }}
+          github.event.pull_request.head.repo.fork == false &&
+          needs.nfe-live.outputs.sefaz != 'unavailable' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -793,9 +916,16 @@ jobs:
     # carries no workflow prefix, so those were indistinguishable in the PR list.
     name: NFe failure note
     needs: [changes, nfe-build-test, nfe-live]
+    # The last clause hands the SEFAZ-unavailable failure (and nothing else) to
+    # `report-sefaz-status`: when the scope and offline jobs passed and the only
+    # failure is `nfe-live` marking an outage, a generic "❌ ci-nfe.yml failed"
+    # would read as the PR's fault. Any offline failure still lands here.
     if: >-
       ${{ failure() && github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.fork == false }}
+          github.event.pull_request.head.repo.fork == false &&
+          !(needs.nfe-live.outputs.sefaz == 'unavailable' &&
+            needs.nfe-build-test.result == 'success' &&
+            needs.changes.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -845,6 +975,85 @@ jobs:
               owner, repo, issue_number: prNumber, body,
             });
 
+  # #2415: ONE sticky PR comment for a SEFAZ-SP outage, edited in place on every
+  # later run instead of piling up a comment per push. `NFe live` is red on
+  # purpose on an outage (see its last step); this note is what tells the
+  # author that the red is SEFAZ's, not theirs, and that the gate still passes.
+  # When a later run finds SEFAZ up and the live job passes, the same comment is
+  # edited to say live was verified again. A PR that never saw an outage never
+  # gets a comment.
+  #
+  # `always()` is deliberate: this reports on `nfe-live` in BOTH directions (a
+  # red outage run and the green run that resolves it), and it is a reporter —
+  # not in the gate's `needs:`, so its own result never certifies anything.
+  report-sefaz-status:
+    name: NFe SEFAZ status note
+    needs: [nfe-live]
+    if: >-
+      ${{ always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.fork == false &&
+          needs.nfe-live.outputs.sefaz != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Post or update the SEFAZ status comment
+        uses: actions/github-script@v9
+        env:
+          SEFAZ: ${{ needs.nfe-live.outputs.sefaz }}
+          SEFAZ_REASON: ${{ needs.nfe-live.outputs.sefaz_reason }}
+          LIVE_RESULT: ${{ needs.nfe-live.result }}
+        with:
+          script: |
+            // This marker is how the comment finds itself again on later runs.
+            // Changing it orphans every existing note.
+            const MARKER = '<!-- ci-nfe:sefaz-status -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const runUrl = `https://github.com/${owner}/${repo}/actions/runs/${context.runId}`;
+            const { SEFAZ, SEFAZ_REASON, LIVE_RESULT } = process.env;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number, per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => c.user?.type === 'Bot' && (c.body ?? '').includes(MARKER),
+            );
+
+            let body = null;
+            if (SEFAZ === 'unavailable') {
+              body = [
+                MARKER,
+                '⚠️ **SEFAZ-SP homologação is unavailable**, so the live NF-e suites did not run on this PR.',
+                '',
+                `\`NFe live\` is red **on purpose**: nothing live was verified. This is SEFAZ's outage, not a defect in this PR, and \`CI gate (nfe)\` (the required check) excuses it, so the PR can still be merged.`,
+                '',
+                `- Reason: \`${(SEFAZ_REASON || 'no reason recorded').replace(/`/g, "'")}\``,
+                `- Run: ${runUrl}`,
+                `- Checked at: ${new Date().toISOString()}`,
+                '',
+                'Re-run the `NFe live` job once SEFAZ is back to get a live answer. This comment is updated in place.',
+              ].join('\n');
+            } else if (SEFAZ === 'available' && LIVE_RESULT === 'success' && existing
+                       && !existing.body.includes('✅ **SEFAZ-SP is back**')) {
+              body = [
+                MARKER,
+                `✅ **SEFAZ-SP is back**: the live NF-e suites ran and passed on ${runUrl}.`,
+                '',
+                `<sub>Earlier runs on this PR found SEFAZ-SP unavailable and verified nothing live. Updated at ${new Date().toISOString()}.</sub>`,
+              ].join('\n');
+            }
+
+            if (body === null) {
+              core.info(`Nothing to report (sefaz=${SEFAZ}, nfe-live=${LIVE_RESULT}, comment=${existing ? 'yes' : 'no'}).`);
+            } else if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
   # THE pinnable check for this lane. Everything above can legitimately be
   # skipped; this cannot.
   #
@@ -891,6 +1100,15 @@ jobs:
           RESULT_OFFLINE: ${{ needs.nfe-build-test.result }}
           RESULT_LIVE: ${{ needs.nfe-live.result }}
           ADVISORY_LIVE: ${{ needs.nfe-live.outputs.advisory }}
+          # nfe-live's SEFAZ probe verdict. Qualifies RESULT_LIVE's `success`:
+          # `unavailable` = the job passed having verified nothing live. See (6).
+          LIVE_SEFAZ: ${{ needs.nfe-live.outputs.sefaz }}
+          LIVE_SEFAZ_REASON: ${{ needs.nfe-live.outputs.sefaz_reason }}
+          # The exact `name:` of nfe-live's last step, which fails the job ON
+          # PURPOSE when SEFAZ-SP is unavailable (#2415). The ONLY failure this
+          # gate excuses, and only when the jobs API shows it as the sole failed
+          # step. Byte-for-byte; pinned by ci-nfe-sefaz-probe.test.js.
+          LIVE_SEFAZ_STEP: SEFAZ-SP unavailable — live NOT verified (fails by design)
 
           # --- the manifest. One row per certified job:
           #       <result env var>|required|optional:<guard>[+<guard>]|<published check-run name>
@@ -977,7 +1195,7 @@ jobs:
           #     `done <<< "$JOBS"` is a HERESTRING, not a pipe: a pipe would run the
           #     loop in a subshell and every RED/BROKEN assignment would be
           #     discarded, making this gate unconditionally green.
-          RED=""; BROKEN=""
+          RED=""; BROKEN=""; LIVE_SEFAZ_FAIL=""
           while IFS='|' read -r var class check; do
             case "${var:-}" in ''|'#'*) continue ;; esac
             result="${!var:-}"
@@ -991,7 +1209,12 @@ jobs:
             case "$result" in
               success)
                 printf '%s\n' "$check" >> "$CERTIFY"
-                row "$check" "$result" "ran and passed"
+                if [ "$var" = "RESULT_LIVE" ]; then LIVE_CHECK="$check"; fi
+                if [ "$var" = "RESULT_LIVE" ] && [ "${LIVE_SEFAZ:-}" = "unavailable" ]; then
+                  row "$check" "$result" "**passed with an \`unavailable\` verdict** — its SEFAZ marker step did not fail it"
+                else
+                  row "$check" "$result" "ran and passed"
+                fi
                 ;;
               skipped)
                 if [ -n "$BROKEN" ]; then
@@ -1019,6 +1242,25 @@ jobs:
               '')
                 row "$check" "$result" "**NO RESULT**"
                 RED="${RED}This gate has no result for \`$check\` — its \`needs:\` list and its manifest disagree. "
+                ;;
+              failure)
+                if [ "$var" = "RESULT_LIVE" ] && [ "${LIVE_SEFAZ:-}" = "unavailable" ] \
+                   && [ "$GUARD_DISPATCH" != "true" ]; then
+                  # #2415: nfe-live fails ON PURPOSE when SEFAZ-SP is unavailable.
+                  # Not excused yet — only CLAIMED. Step (6) asks the jobs API
+                  # whether the marker step is the only failed one, and reds the
+                  # gate if it is not.
+                  LIVE_CHECK="$check"; LIVE_SEFAZ_FAIL="yes"
+                  row "$check" "$result" "**failed by design** — SEFAZ-SP was unavailable, nothing live was verified"
+                else
+                  row "$check" "$result" "**NOT a pass**"
+                  if [ "$var" = "RESULT_LIVE" ] && [ "${LIVE_SEFAZ:-}" = "unavailable" ]; then
+                    RED="${RED}\`$check\` was dispatched to verify the live suites, but SEFAZ-SP was unavailable (${LIVE_SEFAZ_REASON:-no reason recorded}) and nothing live ran. A dispatched live run that verified nothing is not a pass. "
+                  else
+                    RED="${RED}\`$check\` concluded \`$result\`. "
+                  fi
+                  BROKEN="$check"
+                fi
                 ;;
               *)
                 row "$check" "$result" "**NOT a pass**"
@@ -1113,9 +1355,81 @@ jobs:
             echo "::warning title=$LANE::advisory step failure(s) in nfe-live: $ADVISORY_LIVE"
           fi
 
+          # (6) nfe-live's result is only as good as its SEFAZ probe (#2413, #2415).
+          #     When SEFAZ-SP is unavailable (timeout / refused / 502-504 / cStat
+          #     108-109) the job skips every live suite and its LAST step fails it
+          #     ON PURPOSE, so the check list never shows a green `NFe live` that
+          #     verified nothing.
+          #
+          #     - success + `available`   -> certified as before.
+          #     - success + `unavailable` -> RED. The marker step should have
+          #                                  failed the job and did not, so this
+          #                                  gate cannot say what ran.
+          #     - success + anything else -> RED. A successful live job that
+          #                                  recorded no verdict cannot say whether
+          #                                  it reached SEFAZ.
+          #     - failure + `unavailable` (claimed in the walk above, never on
+          #       workflow_dispatch) -> PASS as a deliberate, visible WARNING, but
+          #       ONLY once the jobs API proves the marker step is the job's sole
+          #       failed step. The verdict alone is not trusted: any other failed
+          #       step, or an answer this gate cannot read, keeps it RED.
+          #
+          #     ⚠️ Every other live failure (after an `available` probe, a
+          #     cancellation, a dispatch) was already turned RED by the manifest
+          #     walk above, whatever its probe said — nothing here softens it.
+          SEFAZ_DOWN=""
+          if [ "${RESULT_LIVE:-}" = "success" ]; then
+            case "${LIVE_SEFAZ:-}" in
+              available) : ;;
+              unavailable)
+                RED="${RED}\`${LIVE_CHECK:-nfe-live}\` concluded \`success\` with a SEFAZ \`unavailable\` verdict, but its step \`$LIVE_SEFAZ_STEP\` should have failed it and did not, so this gate cannot tell what ran. Refusing to certify it. "
+                ;;
+              *)
+                RED="${RED}\`${LIVE_CHECK:-nfe-live}\` concluded \`success\` but recorded no SEFAZ availability verdict (\`sefaz=${LIVE_SEFAZ:-<empty>}\`), so this gate cannot tell a run that verified the live suites from one that skipped them all. Refusing to certify it. "
+                ;;
+            esac
+          fi
+
+          if [ -n "$LIVE_SEFAZ_FAIL" ]; then
+            # The failed steps of the LAST job entry under that name (a re-run
+            # appends one). Re-read on an empty answer, bounded like step (4):
+            # the API is eventually consistent, and an empty list proves nothing.
+            export LIVE_CHECK
+            FAILED_STEPS=""; STEPS_READ=""
+            attempt=1
+            while : ; do
+              if FAILED_STEPS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
+                   --jq '[.jobs[] | select(.name == env.LIVE_CHECK)] | last | (.steps // [])[] | select(.conclusion == "failure") | .name')
+              then
+                STEPS_READ="yes"
+                [ -z "$FAILED_STEPS" ] || break
+              fi
+              [ "$attempt" -lt "$POLL_ATTEMPTS" ] || break
+              attempt=$((attempt + 1))
+              sleep "$POLL_SLEEP"
+            done
+
+            if [ -z "$STEPS_READ" ]; then
+              RED="${RED}\`$LIVE_CHECK\` failed with a SEFAZ \`unavailable\` verdict, but this gate could not list its steps to prove the failure was only the outage marker. Refusing to excuse it. "
+            elif [ "$FAILED_STEPS" != "$LIVE_SEFAZ_STEP" ]; then
+              RED="${RED}\`$LIVE_CHECK\` failed with a SEFAZ \`unavailable\` verdict, but its failed steps are not exactly \`$LIVE_SEFAZ_STEP\` (found: $(printf '%s' "${FAILED_STEPS:-<none>}" | tr '\n' ';')). Only the outage marker is excused; anything else is a real failure. "
+            else
+              SEFAZ_DOWN="SEFAZ-SP homologação was unavailable when \`$LIVE_CHECK\` probed it (${LIVE_SEFAZ_REASON:-no reason recorded}), so every live NF-e suite after the probe was SKIPPED and that job is red ON PURPOSE. **Nothing was sent to SEFAZ and nothing live was verified on this run** — only the offline suite stands behind this lane. Re-run the live job once SEFAZ is back to get a live answer."
+              note "**⚠️ SEFAZ-SP unavailable — live NOT verified.** $SEFAZ_DOWN"
+              echo "::warning title=$LANE::SEFAZ-SP unavailable — nothing live was verified. $SEFAZ_DOWN"
+            fi
+          fi
+
           [ -z "$RED" ] || fail "$RED"
 
           if [ ! -s "$CERTIFY" ]; then
             pass "No run was required — $REASON See the \`$SCOPE_JOB\` job summary for the full path attribution."
+          fi
+          if [ -n "$SEFAZ_DOWN" ]; then
+            # A pass, but never the plain "verified" one: the heading, the
+            # annotation above and the note all say what was NOT checked.
+            report "passed with a WARNING — SEFAZ-SP unavailable, live NOT verified" \
+              "Every required job concluded \`success\`, but the live suite verified nothing: $SEFAZ_DOWN Scope: $REASON"
+            exit 0
           fi
           pass "Every required job for this lane concluded \`success\`. Scope: $REASON"

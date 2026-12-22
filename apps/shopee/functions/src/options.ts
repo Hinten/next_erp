@@ -24,6 +24,24 @@ if (!region) {
 // success (#887, #1108). Blank must count as unset.
 process.env.SHOPEE_TASKS_REGION = (process.env.SHOPEE_TASKS_REGION?.trim() || undefined) ?? region;
 
+// Static egress (#1531, runbook apps/shopee/EGRESS.md). With the Shopee app's
+// PII Necessity Declaration ON, every OpenAPI call must leave from the declared
+// IP: the proxy VM's. These functions reach that proxy by its INTERNAL address,
+// so they need Direct VPC egress onto its subnet — with `PRIVATE_RANGES_ONLY`,
+// which routes only internal addresses into the VPC and leaves Firestore and the
+// Google APIs on the default path. Inlined at build time like the region
+// (codebase analysis reads no env); build.mjs refuses a network/subnet without
+// the proxy URL and the reverse, so unset here means "all three unset" — the
+// direct path, as before #1531.
+const vpcNetwork = process.env.SHOPEE_VPC_NETWORK?.trim() ?? '';
+const vpcSubnet = process.env.SHOPEE_VPC_SUBNET?.trim() ?? '';
+if ((vpcNetwork === '') !== (vpcSubnet === '')) {
+  throw new Error(
+    'SHOPEE_VPC_NETWORK and SHOPEE_VPC_SUBNET were inlined one without the other. ' +
+      'Set both (with SHOPEE_EGRESS_PROXY_URL) or none — see apps/shopee/EGRESS.md.',
+  );
+}
+
 // ⚠️ `memory: '512MiB'` is a STOP-GAP (Lucas, 2026-11-19). On staging, triggers
 // that do almost nothing (`onIntegracaoShopeeChanged`, `onProdutoShopeeLinkChanged`)
 // and schedules (`reprocessShopeeNotifications`, `sweepShopeeLostPushes`) died with
@@ -34,4 +52,10 @@ setGlobalOptions({
   region,
   maxInstances: 10,
   memory: '512MiB',
+  ...(vpcSubnet === ''
+    ? {}
+    : {
+        networkInterface: { network: vpcNetwork, subnetwork: vpcSubnet },
+        vpcEgress: 'PRIVATE_RANGES_ONLY' as const,
+      }),
 });

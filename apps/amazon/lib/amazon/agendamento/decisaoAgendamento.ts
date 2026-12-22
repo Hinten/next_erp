@@ -19,7 +19,8 @@
  * | 2 | `PENDING` / `PENDING_AVAILABILITY` | `recusar` `pedido-pendente` |
  * | 3 | an OPEN cancellation request | `recusar` `cancelamento-solicitado` |
  * | 4 | not Delivery by Amazon (`MERCHANT` + `DELIVERY_BY_AMAZON`; never keyed on `AMAZON_EASY_SHIP`) | `recusar` `nao-dba` |
- * | 5 | `SHIPPED` | `recusar` `ja-enviado` |
+ * | 5a | `SHIPPED`, and the package rows (7a–7d) answer `ja-agendado` | `ja-agendado` |
+ * | 5b | `SHIPPED`, anything else (no packages, a package still to schedule, unknown, `LABEL_CANCELLED` or out) | `recusar` `ja-enviado` |
  * | 6 | anything but `UNSHIPPED` (`PARTIALLY_SHIPPED`, `UNFULFILLABLE`, unknown, absent) | `recusar` `status-pedido-inesperado` |
  * | 7a | the fold is blocked (a package unknown or unkeyed) | `recusar` `pacote-desconhecido` |
  * | 7b | some package is `LABEL_CANCELLED` | `recusar` `coleta-cancelada` (rescheduling stays in Seller Central) |
@@ -33,6 +34,24 @@
  * A mixed package set follows the fold: its least-advanced package decides, so
  * `PENDING_SCHEDULE` beside `PENDING_PICK_UP` is `agendar` and Amazon answers
  * for the order.
+ *
+ * ### `SHIPPED` does not mean the goods left (row 5)
+ *
+ * Amazon marks a Delivery-by-Amazon order `SHIPPED` as soon as its pickup is
+ * scheduled, before any carrier holds the goods. Production showed it
+ * (2026-12-14): minutes after the bulk answered the package `ReadyForPickup`,
+ * the label route's own `getOrder` read one package at `PENDING_DROP_OFF` /
+ * `PENDING` with every line counted as fulfilled, and row 5 refused the print
+ * as `ja-enviado`. The model is consistent with it: `SHIPPED` is "all items
+ * have been shipped", on a status that runs "to handover to carrier". So on a
+ * `SHIPPED` order the PACKAGE rows speak for an existing schedule, through
+ * the same function rows 7a–7d use ({@link respostaDosPacotesAmazon}).
+ *
+ * A `SHIPPED` order is still never scheduled: 5a answers `ja-agendado`, which
+ * the task never writes on, and over which a print's bulk is the label fetch
+ * of the schedule that exists. Every other `SHIPPED` read stays `ja-enviado`,
+ * including a package still at `PENDING_SCHEDULE`, an unknown token and a
+ * `LABEL_CANCELLED` one, because nothing showed those.
  *
  * ## The stored pedido ({@link gatesArmazenadosAgendamentoAmazon})
  *
@@ -99,6 +118,7 @@ import {
   ESTADO_FRETE_AGENDADO_AMAZON,
   ESTADO_FRETE_A_AGENDAR_AMAZON,
   INVOICE_STATUS_AMAZON,
+  type LeituraFreteAmazon,
   lerFreteAmazon,
 } from '../frete/estadoFreteAmazon';
 import { ehPedidoDbaAmazon, solicitacaoCancelamentoAbertaAmazon } from '../nfe/gatesPedidoNfe';
@@ -200,6 +220,40 @@ function motivoAceitePendente(invoiceStatus: unknown): MotivoAceitePendenteAgend
   return MOTIVO_ETIQUETA_AMAZON.nfeEmProcessamento;
 }
 
+/** What the package rows alone answer (7a–7d), or `null`: the invoice rows decide (7e–7h). */
+export type RespostaDosPacotesAmazon =
+  | { readonly acao: typeof ACAO_AGENDAMENTO_AMAZON.jaAgendado }
+  | {
+      readonly acao: typeof ACAO_AGENDAMENTO_AMAZON.recusar;
+      readonly motivo:
+        | typeof MOTIVO_ETIQUETA_AMAZON.pacoteDesconhecido
+        | typeof MOTIVO_ETIQUETA_AMAZON.coletaCancelada
+        | typeof MOTIVO_ETIQUETA_AMAZON.jaEnviado;
+    }
+  | null;
+
+/**
+ * Rows 7a–7d over step 7's fold, first match wins: a blocked fold, a
+ * `LABEL_CANCELLED` package, a package with the goods out, then the target
+ * {@link ESTADO_FRETE_AGENDADO_AMAZON}. The ONE reading of "the pickup is
+ * scheduled" for both an `UNSHIPPED` order (row 7) and a `SHIPPED` one (row 5).
+ */
+export function respostaDosPacotesAmazon(frete: LeituraFreteAmazon): RespostaDosPacotesAmazon {
+  const recusa = (
+    motivo: Extract<
+      RespostaDosPacotesAmazon,
+      { acao: typeof ACAO_AGENDAMENTO_AMAZON.recusar }
+    >['motivo'],
+  ): RespostaDosPacotesAmazon => ({ acao: ACAO_AGENDAMENTO_AMAZON.recusar, motivo });
+  if (frete.dobra?.bloqueado === true) return recusa(MOTIVO_ETIQUETA_AMAZON.pacoteDesconhecido); // 7a
+  if (frete.dobra?.coletaCancelada === true) return recusa(MOTIVO_ETIQUETA_AMAZON.coletaCancelada); // 7b
+  if (frete.mercadoriaFora) return recusa(MOTIVO_ETIQUETA_AMAZON.jaEnviado); // 7c
+  if (frete.alvo === ESTADO_FRETE_AGENDADO_AMAZON) {
+    return { acao: ACAO_AGENDAMENTO_AMAZON.jaAgendado }; // 7d
+  }
+  return null;
+}
+
 /** The decision over the live order: the module header's table, first match wins. */
 export function decidirAgendamentoAmazon(leitura: LeituraPedidoAmazon): DecisaoAgendamentoAmazon {
   // 0. A foreign marketplace: there is no order to read tokens from.
@@ -231,22 +285,30 @@ export function decidirAgendamentoAmazon(leitura: LeituraPedidoAmazon): DecisaoA
     return recusar(MOTIVO_ETIQUETA_AMAZON.cancelamentoSolicitado); // 3
   }
   if (!ehPedidoDbaAmazon(order)) return recusar(MOTIVO_ETIQUETA_AMAZON.naoDba); // 4
-  if (fase === 'env') return recusar(MOTIVO_ETIQUETA_AMAZON.jaEnviado); // 5
+
+  // Step 7's own fold, over the live order alone (no stored rows): rows 5 and 7.
+  const frete = lerFreteAmazon(order, { relogioUs: leitura.watermarkUs, armazenados: null });
+  const pacotes = respostaDosPacotesAmazon(frete);
+  const jaAgendado: DecisaoAgendamentoAmazon = {
+    acao: ACAO_AGENDAMENTO_AMAZON.jaAgendado,
+    motivo: null,
+    ...tokens,
+  };
+  if (fase === 'env') {
+    // 5a / 5b: Amazon marks the order SHIPPED once the pickup is scheduled (module header).
+    return pacotes?.acao === ACAO_AGENDAMENTO_AMAZON.jaAgendado
+      ? jaAgendado
+      : recusar(MOTIVO_ETIQUETA_AMAZON.jaEnviado);
+  }
   if (statusPedido !== FULFILLMENT_STATUS_AMAZON.unshipped) {
     return recusar(MOTIVO_ETIQUETA_AMAZON.statusPedidoInesperado); // 6
   }
 
-  // 7. Step 7's own fold, over the live order alone (no stored rows).
-  const frete = lerFreteAmazon(order, { relogioUs: leitura.watermarkUs, armazenados: null });
-  if (frete.dobra?.bloqueado === true) {
-    return recusar(MOTIVO_ETIQUETA_AMAZON.pacoteDesconhecido); // 7a
-  }
-  if (frete.dobra?.coletaCancelada === true) {
-    return recusar(MOTIVO_ETIQUETA_AMAZON.coletaCancelada); // 7b
-  }
-  if (frete.mercadoriaFora) return recusar(MOTIVO_ETIQUETA_AMAZON.jaEnviado); // 7c
-  if (frete.alvo === ESTADO_FRETE_AGENDADO_AMAZON) {
-    return { acao: ACAO_AGENDAMENTO_AMAZON.jaAgendado, motivo: null, ...tokens }; // 7d
+  // 7a–7d.
+  if (pacotes !== null) {
+    return pacotes.acao === ACAO_AGENDAMENTO_AMAZON.jaAgendado
+      ? jaAgendado
+      : recusar(pacotes.motivo);
   }
   if (frete.alvo === ESTADO_FRETE_A_AGENDAR_AMAZON) {
     if (statusNota === INVOICE_STATUS_AMAZON.accepted) {

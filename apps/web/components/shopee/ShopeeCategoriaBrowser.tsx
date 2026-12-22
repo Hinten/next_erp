@@ -228,10 +228,10 @@ export function ShopeeCategoriaBrowser({
 
   const client = useShopeeClient();
   const [busca, setBusca] = useState('');
-  const [buscaAdiada] = useDebouncedValue(busca, BUSCA_CATEGORIAS_ESPERA_MS);
-  const consultaBusca = buscaAdiada.trim();
+  const buscaSemEspacos = busca.trim();
+  const [consultaBusca] = useDebouncedValue(buscaSemEspacos, BUSCA_CATEGORIAS_ESPERA_MS);
   // The box emptied ⇒ back to the levels at once, never after the debounce.
-  const buscando = busca.trim() !== '' && [...consultaBusca].length >= BUSCA_CATEGORIAS_MINIMO;
+  const buscando = buscaSemEspacos !== '' && [...consultaBusca].length >= BUSCA_CATEGORIAS_MINIMO;
   const resultadoBusca = useQuery({
     queryKey: chaveBuscaCategoriasShopee(integracaoId, consultaBusca),
     queryFn: () => lerBusca(client, integracaoId, consultaBusca),
@@ -400,6 +400,7 @@ export function ShopeeCategoriaBrowser({
             if (e.key === 'Enter') e.preventDefault();
           }}
           onChange={(e) => setBusca(e.currentTarget.value)}
+          onBlur={() => setBusca(buscaSemEspacos)}
           data-testid="shopee-categoria-busca"
         />
         {corpo}

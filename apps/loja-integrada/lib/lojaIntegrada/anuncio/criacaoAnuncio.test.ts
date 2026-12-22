@@ -321,6 +321,63 @@ describe('Enviar — what the POSTs of a new family carry, and what its links re
     }).toEqual(medidas);
   });
 
+  it("a variation that is a KIT (#2358): POSTed with its components' weight and box, never the wrong ones it stores", async () => {
+    const rig = novaFamilia({
+      loja: { categorias: [categoriaLi(1), categoriaLi(2, 1)] },
+      familia: {
+        filho: {
+          componentesKit: { 'comp-1': { quantidade: 1, limitarEstoque: true, timestamp: null } },
+          pesoBrutoKg: 9,
+          alturaCm: 99,
+          larguraCm: 99,
+          profundidadeCm: 99,
+        },
+      },
+    });
+    rig.db.seed('produtos/comp-1', {
+      sku: 'C-1',
+      pesoBrutoKg: 0.15,
+      alturaCm: 5,
+      larguraCm: 6,
+      profundidadeCm: 7.2,
+    });
+    await rig.iniciarEnviar({ ficha: FICHA });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    const filho = rig.registroDosPosts[1]?.corpo ?? {};
+    // `dimensoesDoKit`'s package for the one component (the estimator's minimum sizes included).
+    expect([filho.peso, filho.altura, filho.largura, filho.profundidade]).toEqual([
+      0.15, 5, 12, 18,
+    ]);
+    // The near-miss: the main product is no kit and keeps its own stored measures.
+    const raiz = rig.registroDosPosts[0]?.corpo ?? {};
+    expect([raiz.peso, raiz.altura, raiz.largura, raiz.profundidade]).toEqual([0.2, 10, 12, 14]);
+  });
+
+  it('a variation that is a KIT whose components give no box: no POST of it, the components named', async () => {
+    const rig = novaFamilia({
+      familia: {
+        filho: {
+          componentesKit: { 'comp-1': { quantidade: 1, limitarEstoque: true, timestamp: null } },
+          ...{ pesoBrutoKg: 9, alturaCm: 99, larguraCm: 99, profundidadeCm: 99 },
+        },
+      },
+    });
+    rig.db.seed('produtos/comp-1', { sku: 'C-1', pesoBrutoKg: 0.15 });
+    await rig.iniciarEnviar({ ficha: FICHA });
+    await rig.rodarTudo();
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido().problemas).toContainEqual({
+      produtoId: 'comp-1',
+      codigo: CODIGO_RECUSA_ANUNCIO_LI.kitSemCaixa,
+      mensagem:
+        'C-1: preencha a altura, a largura e a profundidade na aba Dimensões e peso. ' +
+        'É componente de um kit, e a caixa do kit é calculada pelos componentes: ' +
+        'nenhum deles tem as três medidas.',
+    });
+  });
+
   it('the links record the grades (main product) and the options (variation) the POSTs sent', async () => {
     const rig = await publicar();
     const vRaiz = vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ);

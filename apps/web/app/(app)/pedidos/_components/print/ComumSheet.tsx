@@ -58,9 +58,10 @@ export const COMUM_CSS = `
 .po-com .comp td { background: #f4f6f8; }
 .po-com .comp .indent { padding-left: 16px; position: relative; }
 .po-com .comp .indent::before { content: '↳'; position: absolute; left: 4px; color: #888; }
-.po-com .foto { width: 40px; height: 40px; object-fit: cover; border: 1px solid #ddd;
+.po-com .foto, .po-com .foto-empty { width: 60px; height: 60px; }
+.po-com .foto { object-fit: cover; border: 1px solid #ddd;
   background: #f1f3f5; display: block; }
-.po-com .foto-empty { width: 40px; height: 40px; border: 1px dashed #ccc; background: #f1f3f5;
+.po-com .foto-empty { border: 1px dashed #ccc; background: #f1f3f5;
   display: flex; align-items: center; justify-content: center; color: #aaa; font-size: 8px; }
 @media print {
   .po-com { width: auto; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }

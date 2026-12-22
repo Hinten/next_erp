@@ -36,10 +36,10 @@ import {
   tipoClienteSchema,
 } from '@delfrance/schemas';
 import { saveRecord } from '@delfrance/ui';
-import { formatCNPJ, formatCPF, validateCNPJ } from '@delfrance/core/documents';
+import { formatCNPJ, formatCPF } from '@delfrance/core/documents';
 import { formatTelefone } from '@delfrance/core/phone';
 import { CpfCnpjTextInput } from '@/components/inputs/CpfCnpjInput';
-import { deriveClienteTelefonePatch } from '@/lib/clientes/formFields';
+import { deriveClienteTransactionPatch } from '@/lib/clientes/formFields';
 import {
   TelefonesAdicionaisInput,
   prepareForSaveTelefonesAdicionais,
@@ -55,11 +55,12 @@ import {
 } from '@/lib/clientes/dedup';
 import type { ClienteCnpjEndereco } from '@/lib/clientes/consultaCnpj';
 import { findExistingEndereco } from '@/lib/clientes/enderecoDedup';
-import { resolveCnpj } from '@/lib/clientes/resolveCnpj';
+import { CPF_NOVO, useDocumentoLookup } from '@/lib/clientes/useDocumentoLookup';
+import { documentoCliente } from '@/lib/clientes/documento';
 import { useDefaultFilialId } from '@/lib/clientes/useDefaultFilialId';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
-import { useNFeClient } from '@/lib/nfe/client';
+
 import { useAuth, usePermission } from '@/lib/auth';
 
 /**
@@ -177,7 +178,7 @@ export function ClienteQuickCreateForm({
 }) {
   const db = getFirebaseFirestore();
   const { user } = useAuth();
-  const nfe = useNFeClient();
+
   // Filial whose A1 cert signs the (best-effort) SEFAZ Consulta Cadastro leg of
   // the CNPJ lookup — first filial, same default the cliente pages use.
   const filialId = useDefaultFilialId();
@@ -185,7 +186,7 @@ export function ClienteQuickCreateForm({
   const [dedup, setDedup] = useState<ClienteDedupResult | null>(null);
   const [confirmRequired, setConfirmRequired] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [lookupLoading, setLookupLoading] = useState(false);
+  const { lookup, loading: lookupLoading, invalidate } = useDocumentoLookup(filialId);
   // Address resolved by the CNPJ lookup, held until create then relayed to the
   // cliente's cadastro (the modal has no endereço UI). `enderecoFound` drives the
   // pre-create hint; the ref carries the value (mirrors the create page).
@@ -240,6 +241,7 @@ export function ClienteQuickCreateForm({
 
   const runLiveCheck = useDebouncedCallback(() => {
     const input = toDedupInput(form.getValues() as QuickCreateOutput);
+    input.cpf_cnpj = documentoCliente(input.cpf_cnpj) ?? '';
     const seq = ++checkSeq.current;
     if (!input.nome && !input.cpf_cnpj && !input.idEstrangeiro && !input.email && !input.telefone) {
       setDedup(null);
@@ -261,75 +263,83 @@ export function ClienteQuickCreateForm({
       });
   }, 300);
 
-  // PJ-only CNPJ lookup (issue #250): fills nome + inscrição estadual from the
-  // public BrasilAPI + best-effort SEFAZ Consulta Cadastro (shared `resolveCnpj`,
-  // same as the cliente pages). No endereço — this modal has no endereço UI.
+  function clearDocument() {
+    invalidate();
+    checkSeq.current++;
+    setDedup(null);
+    pendingEnderecoRef.current = null;
+    setEnderecoFound(false);
+  }
+
   async function buscarDados() {
-    const cnpj = form.getValues('cpf_cnpj') ?? '';
-    // Validate on click (the button is always enabled): an invalid/empty CNPJ
-    // surfaces a red notification and never hits the API. The modal feeds back
-    // via notifications (not an inline field error, which renders unreliably
-    // inside the Mantine Modal portal) — matching the green/yellow success ones.
-    // ⚠️ `validateCNPJ`, never `^\d{14}$` — see `CnpjLookupField`: the numeric
-    // gate refused a valid alphanumeric CNPJ (RFB IN 2.229/2024) and told the
-    // operator their CNPJ was wrong.
-    if (!validateCNPJ(cnpj)) {
-      notifications.show({
-        color: 'red',
-        message: 'Informe um CNPJ válido (14 caracteres) para buscar os dados.',
+    runLiveCheck.cancel();
+    checkSeq.current++;
+    const result = await lookup(form.getValues('cpf_cnpj') ?? '', true);
+    if (!result) return;
+    if (result.kind === 'error') {
+      notifications.show({ color: 'red', message: result.message });
+      return;
+    }
+    if (result.kind === 'existing') {
+      setDedup({
+        blocking: result.matches,
+        similarNome: [],
+        telefoneMatches: [],
+        emailMatches: [],
       });
       return;
     }
-    setLookupLoading(true);
-    try {
-      const outcome = await resolveCnpj(cnpj, nfe, filialId);
-      if (!outcome.ok) {
-        notifications.show({
-          // ⚠️ `sem-base-publica` is a YELLOW notice, not a red one: the CNPJ is
-          // valid, the public base simply does not answer for the alphanumeric
-          // shape, and there is nothing for the operator to correct.
-          color: outcome.reason === 'sem-base-publica' ? 'yellow' : 'red',
-          message:
-            outcome.reason === 'network'
-              ? 'Falha de rede ao consultar o CNPJ.'
-              : outcome.reason === 'invalid-response'
-                ? 'Resposta inválida da API de CNPJ.'
-                : outcome.reason === 'sem-base-publica'
-                  ? 'CNPJ alfanumérico: a base pública não responde por ele. Preencha os dados manualmente.'
-                  : 'CNPJ não encontrado na base pública.',
-        });
-        return;
-      }
-      const { nome, ie, endereco, sefazNote } = outcome.data;
-      const SET_OPTS = { shouldDirty: true, shouldValidate: true } as const;
-      // A CNPJ belongs to a Pessoa Jurídica — switch the tipo so the form stays
-      // valid (PF + CNPJ is rejected) and the PJ-only IE field is revealed.
-      const switchedToPJ = form.getValues('tipo') !== '1';
-      if (switchedToPJ) form.setValue('tipo', '1', SET_OPTS);
-      form.setValue('nome', nome, SET_OPTS);
-      if (ie) form.setValue('ie', ie, SET_OPTS);
-      // Hold the resolved address (null too — a no-address lookup retracts a
-      // previously captured one); it's offered after the cliente is created.
-      pendingEnderecoRef.current = endereco;
-      setEnderecoFound(endereco !== null);
-      // Nome changed — re-run the dedup check against the resolved razão social.
-      runLiveCheck();
-      // Announce the silent tipo change so the operator notices it.
-      const tipoNote = switchedToPJ ? 'Tipo alterado para Pessoa Jurídica. ' : '';
-      if (ie) {
-        notifications.show({
-          color: 'green',
-          message: `${tipoNote}Dados de ${nome} preenchidos (IE ${ie})`,
-        });
-      } else {
-        const why = sefazNote ?? 'IE não disponível';
-        notifications.show({
-          color: 'yellow',
-          message: `${tipoNote}Dados de ${nome} preenchidos. ${why} — preencha a IE manualmente.`,
-        });
-      }
-    } finally {
-      setLookupLoading(false);
+    if (result.kind === 'cpf') {
+      form.setValue('tipo', TIPO_CLIENTE.pessoaFisica, { shouldValidate: true });
+      form.setValue('ie', null);
+      notifications.show({ color: 'blue', message: CPF_NOVO });
+      return;
+    }
+    const { outcome } = result;
+    if (!outcome.ok) {
+      notifications.show({
+        // ⚠️ `sem-base-publica` is a YELLOW notice, not a red one: the CNPJ is
+        // valid, the public base simply does not answer for the alphanumeric
+        // shape, and there is nothing for the operator to correct.
+        color: outcome.reason === 'sem-base-publica' ? 'yellow' : 'red',
+        message:
+          outcome.reason === 'network'
+            ? 'Falha de rede ao consultar o CNPJ.'
+            : outcome.reason === 'invalid-response'
+              ? 'Resposta inválida da API de CNPJ.'
+              : outcome.reason === 'sem-base-publica'
+                ? 'CNPJ alfanumérico: a base pública não responde por ele. Preencha os dados manualmente.'
+                : 'CNPJ não encontrado na base pública.',
+      });
+      return;
+    }
+    const { nome, ie, endereco, sefazNote } = outcome.data;
+    const SET_OPTS = { shouldDirty: true, shouldValidate: true } as const;
+    // A CNPJ belongs to a Pessoa Jurídica — switch the tipo so the form stays
+    // valid (PF + CNPJ is rejected) and the PJ-only IE field is revealed.
+    const switchedToPJ = form.getValues('tipo') !== '1';
+    if (switchedToPJ) form.setValue('tipo', '1', SET_OPTS);
+    form.setValue('nome', nome, SET_OPTS);
+    if (ie) form.setValue('ie', ie, SET_OPTS);
+    // Hold the resolved address (null too — a no-address lookup retracts a
+    // previously captured one); it's offered after the cliente is created.
+    pendingEnderecoRef.current = endereco;
+    setEnderecoFound(endereco !== null);
+    // Nome changed — re-run the dedup check against the resolved razão social.
+    runLiveCheck();
+    // Announce the silent tipo change so the operator notices it.
+    const tipoNote = switchedToPJ ? 'Tipo alterado para Pessoa Jurídica. ' : '';
+    if (ie) {
+      notifications.show({
+        color: 'green',
+        message: `${tipoNote}Dados de ${nome} preenchidos (IE ${ie})`,
+      });
+    } else {
+      const why = sefazNote ?? 'IE não disponível';
+      notifications.show({
+        color: 'yellow',
+        message: `${tipoNote}Dados de ${nome} preenchidos. ${why} — preencha a IE manualmente.`,
+      });
     }
   }
 
@@ -358,7 +368,7 @@ export function ClienteQuickCreateForm({
           dirtyFields: {},
           currentUserUid: user?.uid ?? '',
           stampUnit: 'ms',
-          deriveTransactionPatch: deriveClienteTelefonePatch,
+          deriveTransactionPatch: deriveClienteTransactionPatch,
         });
     // Hand the created cliente + its resolved address up; the modal opens the
     // endereço review in place (no more new-tab relay).
@@ -429,6 +439,7 @@ export function ClienteQuickCreateForm({
               data={TIPO_OPTIONS}
               value={field.value ?? '0'}
               onChange={(next) => {
+                if (next === '2') clearDocument();
                 field.onChange(next ?? '0');
                 // The hidden counterpart must not leak into dedup/create.
                 form.setValue(next === '2' ? 'cpf_cnpj' : 'idEstrangeiro', null);
@@ -472,11 +483,7 @@ export function ClienteQuickCreateForm({
                 onChange={(next) => {
                   // Editing clears a stale zod validation error mid-edit.
                   if (fieldState.error) form.clearErrors('cpf_cnpj');
-                  // Editing the CNPJ invalidates any address a prior lookup held.
-                  if (pendingEnderecoRef.current) {
-                    pendingEnderecoRef.current = null;
-                    setEnderecoFound(false);
-                  }
+                  clearDocument();
                   field.onChange(next === '' ? null : next);
                 }}
                 onBlur={() => {
@@ -485,17 +492,14 @@ export function ClienteQuickCreateForm({
                 }}
                 label="CPF / CNPJ"
                 error={fieldState.error?.message}
-                // "buscar dados" — shown for any tipo and always clickable; it
-                // validates on click (invalid CNPJ → error, no API call) and a
-                // successful lookup switches tipo to PJ.
                 rightSection={
-                  <Tooltip label="Buscar dados do CNPJ (razão social, IE)" withArrow>
+                  <Tooltip label="Buscar por CPF ou CNPJ" withArrow>
                     <ActionIcon
                       type="button"
                       variant="subtle"
                       onClick={buscarDados}
                       loading={lookupLoading}
-                      aria-label="Buscar dados do CNPJ"
+                      aria-label="Buscar por CPF ou CNPJ"
                     >
                       <IconSearch size={16} />
                     </ActionIcon>
@@ -629,14 +633,6 @@ export function ClienteQuickCreateForm({
                   }
                 />
               ))}
-              {/* The endereço review on "Usar cliente existente" needs a resolved
-                  address; without a lookup there's nothing to review, so nudge the
-                  operator to run one (CNPJ tipo only). */}
-              {tipo !== '2' && !enderecoFound && (
-                <Text size="xs" c="dimmed">
-                  Clique em &quot;Buscar dados&quot; para revisar o endereço deste cliente.
-                </Text>
-              )}
             </Stack>
           </Alert>
         )}

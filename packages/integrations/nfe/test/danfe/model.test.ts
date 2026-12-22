@@ -98,6 +98,17 @@ describe('danfe/model edge cases', () => {
     expect(model.ide.refNFes).toEqual([]);
   });
 
+  it('reads every DFeReferenciado of ONE item — VC01 repeats since PL_010i (débito de perda)', () => {
+    const REF_A = '35260514200166000187550010000000061000000010';
+    const REF_B = '35260514200166000187550010000000071000000015';
+    const refs =
+      `<DFeReferenciado><chaveAcesso>${REF_A}</chaveAcesso><nItem>1</nItem></DFeReferenciado>` +
+      `<DFeReferenciado><chaveAcesso>${REF_B}</chaveAcesso><nItem>2</nItem></DFeReferenciado></det>`;
+    // Only the first det carries them.
+    const xml = PROCNFE_FIXTURE.replace('</det>', refs);
+    expect(parseProcNFe(xml).ide.refDFes).toEqual([REF_A, REF_B]);
+  });
+
   it('unescapes XML-escaped characters in text fields', () => {
     const xml = PROCNFE_FIXTURE.replace(
       'CAMISETA ALGODAO PRETA M',

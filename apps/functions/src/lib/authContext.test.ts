@@ -22,6 +22,9 @@ describe('resolveUsuarioOuterRef', () => {
     // to null would be a silent audit gap.
     const custom = 'tenant_acme-user-000042xyz';
     expect(resolveUsuarioOuterRef('api_key', custom)).toBe(`documents/usuarios/${custom}`);
+    // The access administration's own uid shape (`criarUsuarioAcesso`): 71 chars.
+    const access = 'access-' + 'a1'.repeat(32);
+    expect(resolveUsuarioOuterRef('api_key', access)).toBe(`documents/usuarios/${access}`);
   });
 
   it('returns null when there is no authId at all', () => {

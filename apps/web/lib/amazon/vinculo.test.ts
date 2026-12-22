@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   ESTOQUE_VINCULO_AMAZON,
+  FONTE_VALOR_FICHA_AMAZON,
+  PAPEL_FICHA_AMAZON,
   REIMPORTACAO_VINCULO_AMAZON,
   RESULTADO_VINCULO_AMAZON,
+  docFamiliaAmazon,
+  docRascunhoAmazon,
   estoqueVinculoAmazonSchema,
+  fichaFamiliaAmazonSchema,
+  fichaSkuAmazonSchema,
   reimportacaoVinculoAmazonSchema,
   resultadoVinculoAmazonSchema,
   type ProdutoDeFamilia,
@@ -22,6 +28,24 @@ import {
   sugestoesDeProdutoAmazon,
   vinculosQueApontamAmazon,
 } from './vinculo';
+
+/** A sku ficha, and a draft and a family doc of conta c1 (master plan step 11). Invented values. */
+const FICHA_SKU = fichaSkuAmazonSchema.parse({
+  papel: PAPEL_FICHA_AMAZON.sku,
+  versao: 1,
+  productType: 'TIPO_TESTE',
+  valores: { item_name: { valor: '"Azul"', fonte: FONTE_VALOR_FICHA_AMAZON.editado } },
+});
+const RASCUNHO = docRascunhoAmazon({ contaId: 'c1', nome: 'Produto teste', ficha: FICHA_SKU });
+const FAMILIA = docFamiliaAmazon({
+  contaId: 'c1',
+  nome: 'Produto teste',
+  ficha: fichaFamiliaAmazonSchema.parse({
+    papel: PAPEL_FICHA_AMAZON.familia,
+    versao: 1,
+    productType: 'TIPO_TESTE',
+  }),
+});
 
 it('the two limits are the plan of reads they bound', () => {
   expect(LIMITE_SUGESTOES_VINCULO_AMAZON).toBe(10);
@@ -138,7 +162,20 @@ describe('lerVinculoAmazonDoProduto — the tolerant row reader', () => {
     expect(ler({ ...DADOS, contaAmazonOuterRef: 'integracao/conta-1' })).toStrictEqual(linha);
   });
 
+  it('NEAR MISS — a published link carrying its step-11 ficha still shows its row', () => {
+    expect(ler({ ...DADOS, ficha: FICHA_SKU })).toStrictEqual({
+      linkId: 'l1',
+      produtoId: 'p1',
+      contaId: 'conta-1',
+      sku: 'SKU-1',
+      asin: 'B000000001',
+      nome: 'Produto X',
+    });
+  });
+
   it.each([
+    ['⭐ a draft built by its builder (master plan step 11: sku null, a ficha)', RASCUNHO.dados],
+    ['⭐ a family doc built by its builder (sku null)', FAMILIA.dados],
     ['a draft with no sku', { ...DADOS, sku: undefined }],
     ['a null sku', { ...DADOS, sku: null }],
     ['an empty sku', { ...DADOS, sku: '' }],
@@ -183,6 +220,16 @@ describe('vinculosQueApontamAmazon — who names this link as its parent', () =>
     const a = filho('documents/produtos/p1/prodAmazon/l1');
     const b = filho('produtos/p1/prodAmazon/l1', 'f2');
     expect(apontam(a, b)).toEqual([a, b]);
+  });
+
+  it('⭐ a step-11 draft names no pointer, so it does not block; NEAR MISS — the same draft carrying a pointer to the link blocks', () => {
+    const rascunho = { produtoId: 'f1', linkId: RASCUNHO.id, dados: RASCUNHO.dados };
+    expect(vinculosQueApontamAmazon(ALVO, [rascunho])).toEqual([]);
+    const apontando = {
+      ...rascunho,
+      dados: { ...RASCUNHO.dados, produtoAmazonPaiOuterRef: 'produtos/p1/prodAmazon/l1' },
+    };
+    expect(vinculosQueApontamAmazon(ALVO, [apontando])).toEqual([apontando]);
   });
 
   it('a pointing DRAFT (no sku) counts: the candidates are raw docs', () => {

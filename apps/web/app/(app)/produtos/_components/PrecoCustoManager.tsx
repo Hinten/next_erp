@@ -12,10 +12,17 @@ import {
   type PrecosMap,
   calcularPreco,
   idFromRefOrNull,
+  temComposicaoDeKit,
   temFormulas,
 } from '@delfrance/schemas';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 import { produtoCollection } from '@/lib/data/produtoCollection';
+import {
+  carregarDimensoesDoRascunho,
+  descreverRecusaDimensoes,
+  memoizarLeituraDeProdutos,
+  rascunhoParaDimensoes,
+} from '@/lib/produtos/dimensoesDoRascunho';
 import { carregarCustoDoKit } from '@/lib/produtos/kitCusto';
 import { stripKitForSave } from '@/lib/produtos/kitDraft';
 import { CurrencyInput } from './CurrencyInput';
@@ -68,6 +75,11 @@ export interface PrecoCustoManagerProps {
  * Kit tab. The recalc handler resolves the kit cost itself on demand instead
  * (legacy parity: `custoProdutoContabilizandoKit` computes on demand rather
  * than trusting a cached field).
+ *
+ * The kit's WEIGHT is resolved on demand too (#2358): a kit's stored
+ * `pesoLiquidoKg` is a copy nothing maintains, so the recalc computes the
+ * líquido series from the components — the same reader the marketplace sends
+ * use — over the recipe on screen.
  */
 export function PrecoCustoManager({
   produtoId,
@@ -132,38 +144,67 @@ export function PrecoCustoManager({
   }
 
   async function recalcular(lista: ListaComId) {
-    const { custo: custoDoForm, pesoKg, idCategoria } = recalcInputs();
+    const { custo: custoDoForm, pesoKg: pesoDoForm, idCategoria } = recalcInputs();
     const ehKit = form?.getValues('ehKit') === true;
     const componentesKit = ehKit ? stripKitForSave(form?.getValues('componentesKit')) : null;
+    // Weight: a produto with a composition (a kit, or a kit-variation child)
+    // never uses its own stored weight — see the docblock.
+    const rascunho = rascunhoParaDimensoes({
+      id: produtoId,
+      ehKit: form?.getValues('ehKit'),
+      componentesKit: form?.getValues('componentesKit'),
+      paiId: form?.getValues('paiId'),
+    });
+    const pesoDoKit = temComposicaoDeKit(rascunho.produto);
 
-    let custo: number | null;
-    if (componentesKit) {
+    let custo: number | null = custoDoForm;
+    let pesoKg = pesoDoForm;
+    if (componentesKit || pesoDoKit) {
       setRecalculandoId(lista.id);
       try {
-        const {
-          custo: custoKit,
-          faltando,
-          produtos,
-        } = await carregarCustoDoKit(componentesKit, (ids) =>
-          getDocsByIds(db, produtoCollection, ids),
+        // One server read per produto for both halves. `source: 'server'`: an
+        // id the cache never saw would otherwise read as "does not exist" and
+        // take the 0.3/0.25 kg fallback — a plausible wrong weight.
+        const ler = memoizarLeituraDeProdutos((ids: string[]) =>
+          getDocsByIds(db, produtoCollection, ids, {}, { source: 'server' }),
         );
-        if (faltando.length > 0) {
-          const nomes = faltando.map((id) => {
-            const c = produtos.get(id);
-            return c ? `${c.sku ?? 'Sem SKU'} - ${c.nome} (${id})` : id;
-          });
-          notifications.show({
-            color: 'red',
-            message: `Componentes do kit sem custo: ${nomes.join(', ')}`,
-          });
-          return;
+        if (componentesKit) {
+          const {
+            custo: custoKit,
+            faltando,
+            produtos,
+          } = await carregarCustoDoKit(componentesKit, ler);
+          if (faltando.length > 0) {
+            const nomes = faltando.map((id) => {
+              const c = produtos.get(id);
+              return c ? `${c.sku ?? 'Sem SKU'} - ${c.nome} (${id})` : id;
+            });
+            notifications.show({
+              color: 'red',
+              message: `Componentes do kit sem custo: ${nomes.join(', ')}`,
+            });
+            return;
+          }
+          custo = custoKit;
         }
-        custo = custoKit;
+        if (pesoDoKit) {
+          const dimensoes = await carregarDimensoesDoRascunho(rascunho, ler);
+          if (dimensoes.origem === 'recusado') {
+            notifications.show({
+              color: 'red',
+              message: `Não foi possível calcular o peso do kit: ${descreverRecusaDimensoes(dimensoes)}`,
+            });
+            return;
+          }
+          // A kit result always carries a líquido weight (per-component
+          // fallback); the `??` only serves the type of a `proprio` result.
+          pesoKg = dimensoes.dimensoes.pesoLiquidoKg ?? pesoDoForm;
+        }
       } catch (err) {
         if (err instanceof FirebaseError) {
           notifications.show({
             color: 'red',
-            message: `Falha ao calcular o custo do kit: ${err.message}`,
+            message: `Falha ao ler os componentes do kit: ${err.message}`,
           });
           return;
         }
@@ -171,8 +212,6 @@ export function PrecoCustoManager({
       } finally {
         setRecalculandoId(null);
       }
-    } else {
-      custo = custoDoForm;
     }
 
     if (custo === null || custo <= 0) {

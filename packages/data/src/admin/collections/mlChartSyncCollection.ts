@@ -14,6 +14,7 @@ export const mlChartOperationSchema = z.object({
   kind: z.enum(['sync', 'delete', 'verify']),
   chartIndex: z.number().int().nonnegative(),
   desired: mlSizeChartSchema,
+  reviewedSellerId: z.number().int().positive().nullable().optional(),
   projected: mlSizeChartSchema,
   baseline: z.record(z.string(), z.unknown()).nullable(),
   pending: z

@@ -8,7 +8,13 @@
  */
 import { normalizeDocumento, validateCNPJ, validateCPF } from '@delfrance/core/documents';
 import type { Cliente, Endereco, Filial } from '@delfrance/schemas';
-import { IE_SENTINELA, ISUF_EMIT_REGEX, TIPO_CLIENTE, normalizarIe } from '@delfrance/schemas';
+import {
+  IE_SENTINELA,
+  ISUF_EMIT_REGEX,
+  TIPO_CLIENTE,
+  normalizarIe,
+  tipoClienteEfetivo,
+} from '@delfrance/schemas';
 
 import { sanitizeNFeEmail, sanitizeNFeText, temTextoCorrompido } from '../sanitize';
 import type {
@@ -139,7 +145,42 @@ export function buildDest(
   requireIntegro('cliente.nome', cliente.nome);
   const xNomeReal = sanitizeNFeText(cliente.nome, 60) ?? '';
   const xNome = ambiente === 'homologacao' ? HOMOLOGACAO_XNOME : xNomeReal;
+  const enderDest = buildEnderDest(endereco);
 
+  return {
+    xNome: xNome.length > 0 ? xNome : undefined,
+    ...buildIdentidadeDest(cliente, ehExterior),
+    enderDest,
+    // Inscrição SUFRAMA. Obrigatória nas operações com as áreas de livre
+    // comércio / Zona Franca sob controle da SUFRAMA (MOC, grupo E); omitting
+    // it on such an operation forfeits the incentive on a note SEFAZ otherwise
+    // ACCEPTS, so the loss is silent. `clienteSchema.isUF` is already
+    // `[0-9]{8,9}` — exactly the XSD facet — so this needs no strip, unlike IE.
+    //
+    // Not to be confused with `ISUFEmit` (C22), the EMITTER's SUFRAMA
+    // inscription, which belongs to the RTC/gALCZFMCBS work.
+    ISUF: cliente.isUF ?? undefined,
+    IM: cliente.imun ?? undefined,
+    // Emails MUST keep `@` — sanitizeNFeText would strip it (the `@` is
+    // in the restricted-char set for free-text descriptive fields).
+    email: sanitizeNFeEmail(cliente.email) ?? undefined,
+  };
+}
+
+/** Who the destinatário IS on the nota: its `indIEDest`, `IE` and one document. */
+export type IdentidadeDoDest = Pick<
+  TNFe_infNFe_dest,
+  'indIEDest' | 'IE' | 'CNPJ' | 'CPF' | 'idEstrangeiro'
+>;
+
+/**
+ * The identity part of `dest` — exactly what `buildDest` emits for it, and the
+ * part a cadastro can leave unemittable whatever the address says (no kind, no
+ * document, an IE that is not one). Exported so `apps/nfe` dry-runs it before a
+ * número is allocated (`validarDestinatario`), with the same code generation
+ * runs. Field ORDER is irrelevant: the serializer follows the XSD sequence.
+ */
+export function buildIdentidadeDest(cliente: Cliente, ehExterior: boolean): IdentidadeDoDest {
   // `indIEDest` ladder, ported from `.old/packages/pedido_nfe/lib/src/
   // pedido_nfe_base.dart:675-683,720`. First match wins:
   //
@@ -172,7 +213,11 @@ export function buildDest(
   // cliente with a blank `ie` is classified differently here than it was before
   // the cutover. That divergence was accepted (#787) — it is about how this app
   // reads inherited data, not two apps disagreeing at runtime.
-  const ehPJ = cliente.tipo === TIPO_CLIENTE.pessoaJuridica;
+  //
+  // "PJ" is the EFFECTIVE kind (`tipoClienteEfetivo`): a migrated cliente with a
+  // CNPJ and no `tipo` is a pessoa jurídica here, as it was for legacy's `ehPJ`.
+  const tipo = tipoClienteEfetivo(cliente);
+  const ehPJ = tipo === TIPO_CLIENTE.pessoaJuridica;
   const ieToken = classifyIe(cliente.ie);
   const indIEDest: TNFe_infNFe_dest['indIEDest'] =
     ehExterior || !ehPJ || ieToken === 'naoContribuinte' || ieToken === 'ausente'
@@ -181,43 +226,44 @@ export function buildDest(
         ? '2'
         : '1';
 
-  const dest: TNFe_infNFe_dest = {
-    xNome: xNome.length > 0 ? xNome : undefined,
+  const base: IdentidadeDoDest = {
     indIEDest,
-    enderDest: buildEnderDest(endereco),
     // Emitted ONLY for indIEDest='1' — that is what keeps a sentinel (or a
     // stray IE on a pessoa física) out of the signed XML.
     IE: indIEDest === '1' ? requireIeDigits(cliente.ie) : undefined,
-    // Inscrição SUFRAMA. Obrigatória nas operações com as áreas de livre
-    // comércio / Zona Franca sob controle da SUFRAMA (MOC, grupo E); omitting
-    // it on such an operation forfeits the incentive on a note SEFAZ otherwise
-    // ACCEPTS, so the loss is silent. `clienteSchema.isUF` is already
-    // `[0-9]{8,9}` — exactly the XSD facet — so this needs no strip, unlike IE.
-    //
-    // Not to be confused with `ISUFEmit` (C22), the EMITTER's SUFRAMA
-    // inscription, which belongs to the RTC/gALCZFMCBS work.
-    ISUF: cliente.isUF ?? undefined,
-    IM: cliente.imun ?? undefined,
-    // Emails MUST keep `@` — sanitizeNFeText would strip it (the `@` is
-    // in the restricted-char set for free-text descriptive fields).
-    email: sanitizeNFeEmail(cliente.email) ?? undefined,
   };
+
+  // No `tipo` on the cadastro, but a document whose length names the kind
+  // (legacy parity, see `tipoClienteEfetivo`): emit that document, and only
+  // once its check digit holds — the length is a guess the digit confirms.
+  if (cliente.tipo == null && tipo != null) {
+    return {
+      ...base,
+      ...documentoValido(
+        'cliente.cpf_cnpj (cliente sem tipo)',
+        normalizeDocumento(cliente.cpf_cnpj ?? ''),
+      ),
+    };
+  }
 
   // Each tipo picks its own document field: pessoaFisica → CPF,
   // pessoaJuridica → CNPJ, estrangeiro → idEstrangeiro.
   if (cliente.tipo === TIPO_CLIENTE.pessoaJuridica && cliente.cpf_cnpj) {
-    return { ...dest, CNPJ: cliente.cpf_cnpj };
+    return { ...base, CNPJ: cliente.cpf_cnpj };
   }
   if (cliente.tipo === TIPO_CLIENTE.pessoaFisica && cliente.cpf_cnpj) {
-    return { ...dest, CPF: cliente.cpf_cnpj };
+    return { ...base, CPF: cliente.cpf_cnpj };
   }
   if (cliente.tipo === TIPO_CLIENTE.estrangeiro) {
     if (!cliente.idEstrangeiro) {
       throw new NFePartiesError('cliente.tipo=2 (Estrangeiro) requires idEstrangeiro');
     }
-    return { ...dest, idEstrangeiro: cliente.idEstrangeiro };
+    return { ...base, idEstrangeiro: cliente.idEstrangeiro };
   }
-  throw new NFePartiesError(`cliente.tipo='${cliente.tipo}' missing cpf_cnpj / idEstrangeiro`);
+  throw new NFePartiesError(
+    `cliente.tipo='${cliente.tipo}' missing cpf_cnpj / idEstrangeiro — fill in the ` +
+      `cliente's Tipo and CPF/CNPJ (or ID estrangeiro) on the cadastro`,
+  );
 }
 
 function buildEnderDest(endereco: Endereco): TEndereco {
@@ -260,6 +306,12 @@ function buildEnderDest(endereco: Endereco): TEndereco {
  * `dest/xNome` only.
  */
 export function buildEntrega(cliente: Cliente, endereco: Endereco): TLocal {
+  const local = buildEnderecoEntrega(endereco);
+  return { ...recebedorDaEntrega(cliente, endereco), ...local };
+}
+
+/** Also used when this is enderDest: validate the location without using the recebedor's identity. */
+export function buildEnderecoEntrega(endereco: Endereco) {
   const cMun = requireCMun('entrega.codigoMunicipio', endereco.codigoMunicipio);
   // Rule 279: cMun must belong to the UF. A mismatch here is a cadastro whose
   // CEP was resolved to another state's município — refuse it with the values.
@@ -277,7 +329,6 @@ export function buildEntrega(cliente: Cliente, endereco: Endereco): TLocal {
     );
   }
   return {
-    ...recebedorDaEntrega(cliente, endereco),
     xLgr: requireSanitizedMin2('entrega.logradouro', endereco.logradouro),
     nro: requireSanitized('entrega.numero', endereco.numero, 60),
     xCpl: sanitizeOptional('entrega.complemento', endereco.complemento, 60),
@@ -286,7 +337,7 @@ export function buildEntrega(cliente: Cliente, endereco: Endereco): TLocal {
     xMun: requireSanitizedMin2('entrega.cidade', endereco.cidade),
     UF: endereco.estado as TLocal['UF'],
     CEP: cep,
-  };
+  } satisfies TLocal;
 }
 
 type RecebedorDaEntrega = Pick<TLocal, 'CNPJ' | 'CPF' | 'xNome'>;
@@ -305,9 +356,12 @@ function recebedorDaEntrega(cliente: Cliente, endereco: Endereco): RecebedorDaEn
   }
 
   const docCliente = normalizeDocumento(cliente.cpf_cnpj ?? '');
+  // The EFFECTIVE kind, as in `buildDest`: a cliente with no `tipo` falls back
+  // on its document when the length names one (`tipoClienteEfetivo`).
+  const tipoCliente = tipoClienteEfetivo(cliente);
   if (
     docCliente.length === 0 ||
-    (cliente.tipo !== TIPO_CLIENTE.pessoaFisica && cliente.tipo !== TIPO_CLIENTE.pessoaJuridica)
+    (tipoCliente !== TIPO_CLIENTE.pessoaFisica && tipoCliente !== TIPO_CLIENTE.pessoaJuridica)
   ) {
     throw new NFePartiesError(
       `the delivery address needs an identified recebedor (CPF or CNPJ) and the cliente has ` +

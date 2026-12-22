@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -40,7 +41,7 @@ export default function CategoriaPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.categoria.write);
-  const { allowed: canDelete } = usePermission(PERM.categoria.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const parentBreadcrumbRef = useRef<string | null>(null);
   /** True only when deriveOnSave produced a different `nomeCompleto`. */
@@ -62,6 +63,7 @@ export default function CategoriaPage() {
   }, [db, params.id]);
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(categoriaCollection.docRef(db, {}, id));
     router.replace('/categorias');
   }

@@ -54,8 +54,8 @@ export default defineConfig({
         ['json', { outputFile: 'playwright-report/results.json' }],
       ]
     : 'list',
-  // Composed setup: seeds the tenant + mints the ephemeral test user, and
-  // logs the SU in (E2E_SU_*). Each step skips itself when its env is not set.
+  // Composed setup: sweeps orphaned fixtures, seeds the tenant + mints the
+  // ephemeral test user. See `e2e/_setup/combined.ts`.
   globalSetup: './e2e/_setup/combined.ts',
   globalTeardown: './e2e/global-teardown.ts',
   use: {
@@ -79,13 +79,6 @@ export default defineConfig({
     {
       name: 'smoke',
       testMatch: /.*\.smoke\.spec\.ts$/,
-      use: { ...devices['Desktop Chrome'] },
-    },
-    // Auth-gated User+Cargo CRUD (uses the SU storageState, set in the spec).
-    // → e2e-vendas.yml
-    {
-      name: 'configuracoes',
-      testMatch: /configuracoes\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
     },
     // Schema-driven TableView/ObjectView CRUD suites, split into two domain
@@ -127,10 +120,11 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
     {
-      // Estoque server-owned write path (the `aplicarEstoque` callable). Runs
-      // ONLY against the Firebase Emulator Suite (→ e2e-emulator.yml), where the
-      // callable is served locally — no staging deploy needed. Its filename ends
-      // in `.emulator.e2e.spec.ts`, which assigns it exclusively to this project.
+      // Flows through the `storage` Functions codebase's callables and triggers
+      // (`aplicarEstoque`, the access callables behind /configuracoes, …). Runs
+      // ONLY against the Firebase Emulator Suite (→ e2e-emulator.yml), which
+      // serves those functions from source — no staging deploy needed. The
+      // `.emulator.e2e.spec.ts` suffix assigns a spec exclusively to this project.
       name: 'emulator',
       testMatch: /\.emulator\.e2e\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
@@ -174,25 +168,5 @@ export default defineConfig({
             stderr: 'pipe' as const,
           },
         ]),
-    // configuracoes.spec.ts drives the admin endpoints (user creation + claims
-    // refresh), which live in apps/integrations on :3001 — apps/web has no route
-    // handlers at all, so without this server those calls 404 against :3000 and
-    // the suite fails on a status assertion. Opt-in via the env var, mirroring
-    // PLAYWRIGHT_WEB_CMD above: only the vendas CI lane sets it (see
-    // e2e-reusable.yml's `integrations` input). Unset locally, where root
-    // `pnpm dev` already serves :3001 — and where the client falls back to
-    // http://localhost:3001 in development anyway.
-    ...(process.env.PLAYWRIGHT_INTEGRATIONS_CMD
-      ? [
-          {
-            command: process.env.PLAYWRIGHT_INTEGRATIONS_CMD,
-            port: 3001,
-            reuseExistingServer: !process.env.CI,
-            timeout: 180_000,
-            stdout: 'pipe' as const,
-            stderr: 'pipe' as const,
-          },
-        ]
-      : []),
   ],
 });

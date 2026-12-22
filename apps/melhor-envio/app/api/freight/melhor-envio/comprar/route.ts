@@ -30,14 +30,22 @@
  * The anchor comes from the pedido document only. The body's `printLabelId` is
  * still accepted (older tabs send it) and ignored: a value the pedido does not
  * hold could only resume a label from a frete that was cleared or changed.
+ *
+ * Who may buy: `frete.read` to call the route, plus `pedido.write` or
+ * `frete.write` (`podeComprarEtiqueta`) — a 403 `ME_COMPRA_SEM_PERMISSAO` before
+ * anything is read otherwise. It used to be `frete.write` alone, which the
+ * packing cargo does not hold after the cutover, so packers could quote but not
+ * buy. In the legacy app they bought labels without editing the freight configs.
  */
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { podeComprarEtiqueta } from '@delfrance/auth';
 import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import {
   cartInsertRequestSchema,
   comprarEtiqueta,
   type ComprarEtiquetaApi,
+  type ComprarEtiquetaStep,
   MelhorEnvioTimeoutError,
 } from '@delfrance/integrations-freight-br';
 
@@ -59,6 +67,7 @@ import { loadMelhorEnvioContext } from '@/lib/freight/melhorEnvio';
 import {
   compraEmAndamentoResponse,
   compraEtiquetaErrorResponse,
+  compraSemPermissaoResponse,
   desfechoPagoIncertoResponse,
   etiquetaDesvinculadaResponse,
   isMelhorEnvioError,
@@ -79,8 +88,11 @@ const bodySchema = z.object({
 export async function POST(req: Request): Promise<NextResponse> {
   // The paid window counts from ARRIVAL: the platform's request ceiling does.
   const inicioMs = Date.now();
-  const auth = await verifyCaller(req, PERM.frete.write);
+  // `frete.read` to call the route (the account and its quotes); buying needs
+  // `pedido.write` or `frete.write` on top — legacy parity, see `podeComprarEtiqueta`.
+  const auth = await verifyCaller(req, PERM.frete.read);
   if ('error' in auth) return auth.error;
+  if (!podeComprarEtiqueta(auth.caller.permissions)) return compraSemPermissaoResponse();
 
   let json: unknown;
   try {
@@ -129,6 +141,8 @@ export async function POST(req: Request): Promise<NextResponse> {
   // outcome is unknown, so the claim is kept until it expires instead of freeing
   // an immediate re-buy, and the operator is told to check, not to retry.
   let etapaIncerta: EtapaPagaCompraEtiqueta | null = null;
+  // The buy step running when Melhor Envio answered — only for the refusal log.
+  let etapaMe: ComprarEtiquetaStep | null = null;
 
   try {
     const ctx = await loadMelhorEnvioContext(db, intFreteId);
@@ -161,6 +175,9 @@ export async function POST(req: Request): Promise<NextResponse> {
       buildCartPayload: () => cartPayload,
       // Anti-loss anchor, now a compare-and-set against the claim (#1677).
       persistPrintLabelId: (id) => ancorarEtiqueta(db, posse, id),
+      onProgress: (etapa) => {
+        etapaMe = etapa;
+      },
     });
 
     // Persist the drop-off agency the buy carried (#377) so the operator's
@@ -205,7 +222,9 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (etapaIncerta !== null && !(err instanceof MelhorEnvioTimeoutError)) {
       return desfechoPagoIncertoResponse(etapaIncerta);
     }
-    if (isMelhorEnvioError(err)) return melhorEnvioErrorResponse(err);
+    if (isMelhorEnvioError(err)) {
+      return melhorEnvioErrorResponse(err, { rota: 'comprar', pedidoId, etapa: etapaMe });
+    }
     throw err;
   } finally {
     // `finalizar` already deleted the claim in its own commit.

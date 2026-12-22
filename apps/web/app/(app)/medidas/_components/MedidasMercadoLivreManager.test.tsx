@@ -172,7 +172,7 @@ function show(disabled = false) {
     );
   }
   const tree = () => (
-    <MantineTestProvider>
+    <MantineTestProvider allowSavedDeletion>
       <Host />
     </MantineTestProvider>
   );

@@ -82,6 +82,10 @@ const APELIDOS_DA_MARCA: Readonly<Record<string, Bandeira>> = {
   master: BANDEIRA.mastercard,
   amex: BANDEIRA.american_express,
   'american express': BANDEIRA.american_express,
+  // Amazon's CamelCase `cardBrand` (`AmericanExpress`, observed on production
+  // order reads), lower-cased by the fold. Observed only for this brand: a
+  // `DinersClub` stays UNKNOWN until Amazon is seen sending it.
+  americanexpress: BANDEIRA.american_express,
   'diners club': BANDEIRA.diners,
 };
 
@@ -109,9 +113,9 @@ const APELIDOS_DA_MARCA: Readonly<Record<string, Bandeira>> = {
  * A SUPERSET of the per-channel fold the Shopee importer carries (the member
  * names and the `master` / `amex` aliases, with the same unknown flag): every
  * spelling that fold knows keeps its code and flag here. This one also knows
- * `american express` and `diners club`, which that fold files as an unknown
- * `99`, so moving that caller onto this one turns exactly those two from
- * unknown into known (`bandeiraCartao.test.ts` pins the delta). It logs
+ * `american express`, `americanexpress` and `diners club`, which that fold files
+ * as an unknown `99`, so moving that caller onto this one turns exactly those
+ * three from unknown into known (`bandeiraCartao.test.ts` pins the delta). It logs
  * nothing: the caller counts `desconhecida`.
  */
 export function bandeiraDoNomeDaMarca(raw: unknown): BandeiraDaMarca {

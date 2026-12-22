@@ -84,9 +84,11 @@ function findCleanupSites(): CleanupSite[] {
  * Registered but with no cleanup call site, on purpose:
  *  - `arquivos` is swept by doc id only (its fields carry the prefix inside a
  *    filename, not as a value prefix) and is cleaned per-spec by captured id.
- *  - `cargos` / `usuarios` are created by `configuracoes.spec.ts`, which cleans
- *    up by captured id — precisely the cleanup a cancelled run loses, which is
- *    why they are registered here.
+ *  - `cargos` / `usuarios` were created on staging by the configuracoes suite,
+ *    which cleans up by captured id — precisely the cleanup a cancelled run
+ *    loses. That suite now runs on the emulator lane
+ *    (`configuracoes.emulator.e2e.spec.ts`, whose emulators die with the job),
+ *    so the registration only reclaims staging orphans of older runs.
  */
 const REGISTRY_ONLY = new Set(['arquivos', 'cargos', 'usuarios']);
 

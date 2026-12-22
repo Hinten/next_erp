@@ -16,7 +16,10 @@
  *   from the stored one, in centavos, BLOCKS like a line change — derived
  *   against derived, so a covered short sum never reads as a change, and only
  *   on a pagamento this importer wrote (`lastProviderUpdate` set): the legacy's
- *   `valor` is adopted once, never compared;
+ *   `valor` is adopted once, never compared. A stored `valor` equal to the RAW
+ *   remainder of a payment whose excess Amazon kept is not a change either: it
+ *   is what this importer derived from the same evidence before 2026-12-17, and
+ *   the pagamento write corrects it (`pagamentoAmazon.ts`);
  * - a block writes no pagamento (a cancellation's status move excepted, which
  *   stays paired with the estado it moves);
  * - a possible reversal on a read Amazon approved never creates one either;
@@ -150,13 +153,24 @@
  * D17's approval of our own error and the resurrection discriminator both read
  * the stored status.
  *
+ * ## The fiscal endereço
+ *
+ * `enderecoFiscalOuterRef` is in the fill-once group: written on a create, and
+ * on an update only while the stored value is empty (absent, `null`, `''`), so
+ * an operator's pick is never replaced. Its value is the importer's
+ * ({@link EntradasPedidoAmazon.enderecoFiscalOuterRef}): the endereço built
+ * from Amazon's delivery address, paired with the cliente the pedido will
+ * carry, or `null` — then nothing is written and the NF-e refuses the pedido
+ * for want of it (the importer files `amz-endereco-fiscal-ausente`), never an
+ * address guessed from elsewhere.
+ *
  * ## Never written
  *
  * `historicoEstadoPedido`, `historicoFtIni`, `historicoDeModificacoes`,
  * `estoqueAplicado`, `dataIndisponivelEstoque`, `dataRemocaoEstoque`,
  * `disputaAbertaEm`, `devolucaoAbertaEm`, `bloqueiosLiberados`,
  * `hasUserInteraction`, `foiImpresso`, `dtImpressao`, `vendedorPedidoOuterRef`,
- * `enderecoFiscalOuterRef`, `listaDePrecosOuterRef`, `observacoesInternas`,
+ * `listaDePrecosOuterRef`, `observacoesInternas`,
  * `infCpl`, `bloquearEmissaoNFe`, `itensDevolvidos`, the NF-e keys, the label
  * ids (step 15), the removed money caches, `capturaComprador`, and on the
  * marketplace block `cancelReason` (free text a buyer may type), `pendingTerms`
@@ -196,6 +210,7 @@ import {
 import {
   dinheiroDoPedidoAmazon,
   mesmosCentavos,
+  recebidoPeloVendedorAmazon,
   ressalvasDoDinheiroAmazon,
   type DinheiroDoPedidoAmazon,
   type RessalvasDinheiroAmazon,
@@ -287,6 +302,13 @@ export interface EntradasPedidoAmazon {
   readonly clientePedidoOuterRef: string | null;
   /** The delivery endereço under that cliente (fill-once, on the freight block). */
   readonly enderecoFreteOuterReference: string | null;
+  /**
+   * The FISCAL endereço (`<dest><enderDest>` of the NF-e), fill-once at the
+   * pedido's top level: the endereço built from Amazon's delivery address
+   * under the cliente the pedido will carry — Amazon sends no other address.
+   * Paired per attempt by the importer, like the freight one.
+   */
+  readonly enderecoFiscalOuterRef: string | null;
   /** The conta's active `amz` freight doc (fill-once, on the freight block). */
   readonly integracaoFreteOuterRef: string | null;
   /** The conta's `modalidadeFreteImportacao` (`null` ⇒ FOB). */
@@ -872,6 +894,7 @@ export function montarEscritaPedidoAmazon(
   const modalidadeSemente = entradas.modalidadeFreteImportacao ?? MODALIDADE_FRETE.fob;
   const execucoes = execucoesPagamentoAmazon(order);
   const soma = somaPagamentoAmazon(execucoes);
+  const recebidoPeloVendedor = recebidoPeloVendedorAmazon(order);
   const totaisDe = (r: ReconciliacaoItensAmazon): TotaisDoPedidoAmazon | null => {
     if (armazenadoRaw === null) {
       const dinheiro = r.dinheiro ?? { descontoTotal: 0, valorFrete: null };
@@ -901,18 +924,29 @@ export function montarEscritaPedidoAmazon(
   const valorDe = (totais: TotaisDoPedidoAmazon | null): ValorPagamentoAmazon | null =>
     totais === null
       ? null
-      : valorPagamentoAmazon({ soma, freteDoComprador: mapeado.dinheiro.valorFrete, totais });
+      : valorPagamentoAmazon({
+          soma,
+          freteDoComprador: mapeado.dinheiro.valorFrete,
+          recebidoPeloVendedor,
+          totais,
+        });
 
   // Row 10's pagamento term (module header): derived against derived, on a
-  // positive `valor` this importer wrote.
+  // positive `valor` this importer wrote. A stored `valor` equal to the raw
+  // remainder of an excess Amazon keeps is what this importer derived from the
+  // SAME evidence before the excess was told apart (`pagamentoAmazon.ts`): no
+  // change on Amazon's side, so no block — the pagamento write corrects it.
   const derivadoAntes =
     pagamentoNosso && valorPagamentoGuardado !== null && valorPagamentoGuardado > 0
       ? valorDe(totaisDe(reconciliado))
       : null;
+  const valorDerivadoAntes = (d: ValorPagamentoAmazon, guardado: number): boolean =>
+    mesmosCentavos(d.valor, guardado) ||
+    (d.acrescimoRetidoPelaAmazon && mesmosCentavos(d.restante, guardado));
   const reconciliacao =
     derivadoAntes !== null &&
     valorPagamentoGuardado !== null &&
-    !mesmosCentavos(derivadoAntes.valor, valorPagamentoGuardado)
+    !valorDerivadoAntes(derivadoAntes, valorPagamentoGuardado)
       ? bloquearPorValorDoPagamento(reconciliado, linhasGuardadas)
       : reconciliado;
   const acaoItens: AcaoItensAmazon = reconciliacao.acao ?? reconciliado.acao;
@@ -1169,6 +1203,7 @@ export function montarEscritaPedidoAmazon(
       integracaoPedidoOuterRef: entradas.integracaoPedidoOuterRef,
       operacaoPedidoOuterRef: entradas.operacaoPedidoOuterRef,
       clientePedidoOuterRef: entradas.clientePedidoOuterRef,
+      enderecoFiscalOuterRef: entradas.enderecoFiscalOuterRef,
       // "When we first saw it" is the honest fallback: a pedido without a
       // timestamp sorts to the bottom of the list for ever.
       timestamp: mapeado.criadoUs ?? opcoes.nowUs,
@@ -1235,6 +1270,10 @@ export function montarEscritaPedidoAmazon(
     ['integracaoPedidoOuterRef', entradas.integracaoPedidoOuterRef],
     ['operacaoPedidoOuterRef', entradas.operacaoPedidoOuterRef],
     ['clientePedidoOuterRef', entradas.clientePedidoOuterRef],
+    // Fill-once like the rest: a stored value (an operator's pick included) is
+    // never replaced, and a pedido imported before this field was written gets
+    // it on its next import (`importarPedido.ts`, step 6).
+    ['enderecoFiscalOuterRef', entradas.enderecoFiscalOuterRef],
     ['timestamp', mapeado.criadoUs],
   ];
   for (const [campo, valor] of preencher) {

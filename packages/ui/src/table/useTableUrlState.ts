@@ -60,6 +60,7 @@ export const MAX_RESTORED_PAGES = 3;
 const FILTER_OPS = new Set<ColumnFilterOp>([
   'contains',
   'startsWith',
+  'endsWith',
   'eq',
   'lt',
   'lte',
@@ -135,6 +136,11 @@ export function parseFiltersFromParams(
     }
     const sep = raw.indexOf(':');
     if (sep < 0) continue;
+    if (raw.startsWith('smart:') && descriptor.smart) {
+      const term = raw.slice(6).trim();
+      if (term) out[key] = { ...descriptor.smart(term), smart: true };
+      continue;
+    }
     const op = raw.slice(0, sep) as ColumnFilterOp;
     if (!FILTER_OPS.has(op)) continue;
     const rawValue = raw.slice(sep + 1);
@@ -284,7 +290,10 @@ export function encodeTableState(
 ): string {
   const params = new URLSearchParams();
   for (const [field, v] of Object.entries(filters)) {
-    params.set(field, `${v.op}:${encodeFilterValue(v)}`);
+    // A smart filter stores what `smart` classified, not the resolved operands:
+    // the parse re-runs `smart` on it, and a `between` answer's `lo..hi` would
+    // reach `smart` as one garbled term.
+    params.set(field, v.smart ? `smart:${String(v.value)}` : `${v.op}:${encodeFilterValue(v)}`);
   }
   if (sort) params.set(SORT_PARAM, `${sort.field}:${sort.direction}`);
   if (search !== '') params.set(SEARCH_PARAM, search);
@@ -306,6 +315,9 @@ export function encodeTableState(
 export function sameTableState(a: string, b: string): boolean {
   const canonical = (qs: string) => {
     const params = new URLSearchParams(qs);
+    const search = params.get(SEARCH_PARAM)?.trim();
+    if (search) params.set(SEARCH_PARAM, search);
+    else params.delete(SEARCH_PARAM);
     params.sort();
     return params.toString();
   };
@@ -381,7 +393,7 @@ export function resolveInitialTableState(params: {
   if (!memoryKey || urlCarriesTableState(searchParams, fields, ownsSearch)) {
     const filters = parseFiltersFromParams(searchParams, fields);
     const sort = parseSortFromParams(searchParams) ?? fallbackSort;
-    const search = ownsSearch ? (searchParams.get(SEARCH_PARAM) ?? '') : '';
+    const search = ownsSearch ? (searchParams.get(SEARCH_PARAM)?.trim() ?? '') : '';
     const pages = parsePagesFromParams(searchParams, MAX_PAGES);
     // The URL owns WHAT is being looked at, always. The offset is still the
     // memory's to give back, but only when the URL describes the very view it
@@ -414,7 +426,7 @@ export function resolveInitialTableState(params: {
   return {
     filters: parseFiltersFromParams(remembered, fields),
     sort: parseSortFromParams(remembered) ?? fallbackSort,
-    search: ownsSearch ? (remembered.get(SEARCH_PARAM) ?? '') : '',
+    search: ownsSearch ? (remembered.get(SEARCH_PARAM)?.trim() ?? '') : '',
     // The implicit tier, so the lower ceiling applies.
     pages: parsePagesFromParams(remembered, MAX_RESTORED_PAGES),
     restored: { scroll: memory.scroll },
@@ -651,8 +663,7 @@ export function useTableUrlState(
   // an embedded TableView (the endereços table on `/clientes/<id>`) did on
   // mount, to a param the page it lives in was still going to read.
   //
-  // The first run rewrites what was just restored, which is a no-op by
-  // construction — the state it serialises IS the state it read.
+  // The first run writes the canonical form of the restored state.
   useEffect(() => {
     const ownQs = encodeTableState(filters, sort, search, pages);
     const own = new URLSearchParams(ownQs);

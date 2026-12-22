@@ -8,6 +8,8 @@ import {
   ESTADO_PEDIDO_LABELS,
   type EstadoPedido,
   type Pedido,
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
   pedidoMeta,
   pedidoSchema,
 } from '@delfrance/schemas';
@@ -37,11 +39,16 @@ import { EtiquetaAcaoHost } from './EtiquetaAcaoHost';
 import { IntegracaoColumnFilter } from './IntegracaoColumnFilter';
 import { formatIntegracaoFilterValue, type IntegracaoLookup } from './integracaoLookup';
 import { NfColumnFilter } from './NfColumnFilter';
+import { useVendedorPreset } from './VendedorFiltro';
+import { buscaReferenciaDevolucao } from './ReferenciaDevolucaoFilter';
 import { PedidoRowReadsContext, usePedidoRowReadPrefetch } from './rowReadPrefetch';
+import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
 import { PrintComumDialog } from './print/PrintComumDialog';
 import { usePrintComumAction } from './print/usePrintComumAction';
+import { useAuditarDevolucaoAction } from './useAuditarDevolucaoAction';
 import { useConfirmarEntregaAction } from './useConfirmarEntregaAction';
 import { useDownloadAnexosAction } from './useDownloadAnexosAction';
+import { useDesvincularNfeAction } from './useDesvincularNfeAction';
 import { useDuplicarPedidoAction } from './useDuplicarPedidoAction';
 import { DIRECAO, type Direcao } from './direcao';
 import { DirecaoBadge } from './DirecaoBadge';
@@ -265,10 +272,17 @@ export interface PedidosListViewProps {
 export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewProps) {
   const cfg = DIRECAO[direcao];
   const { action: emitNFeAction, loteModal } = useEmitirNFeAction();
-  const { action: printAction, printModal } = usePrintComumAction();
+  const {
+    action: printAction,
+    printAndEmitAction,
+    printModal,
+  } = usePrintComumAction(emitNFeAction);
   const { action: downloadAnexosAction } = useDownloadAnexosAction();
   const { action: duplicarAction } = useDuplicarPedidoAction(direcao);
   const { action: confirmarEntregaAction } = useConfirmarEntregaAction();
+  const { action: desvincularNfeAction, element: desvincularNfeDialog } = useDesvincularNfeAction();
+  const { action: auditarDevolucaoAction, element: auditarDevolucaoDialog } =
+    useAuditarDevolucaoAction();
   // One batched read per collection for the whole page, instead of one `getDoc`
   // per row from `ClienteCell` and `FreteCell` (#1216). The provider only ever
   // makes those cells' reads cheaper — see `rowReadPrefetch` for why it can
@@ -291,9 +305,10 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
       }),
     [integracaoRows, integracaoById, integracaoStatus],
   );
+  const vendedor = useVendedorPreset();
   const presetFilters = useMemo(
-    () => [despachoInicioPreset((id) => integracaoById.get(id)?.nome ?? id)],
-    [integracaoById],
+    () => [despachoInicioPreset((id) => integracaoById.get(id)?.nome ?? id), vendedor],
+    [integracaoById, vendedor],
   );
   return (
     <PedidoRowReadsContext.Provider value={rowReads.status}>
@@ -312,6 +327,10 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
           <ContingenciaBanner />
           <TableView
             onRowsChange={rowReads.onRows}
+            singleRowDetails={{
+              dependsOn: ['itens', 'observacoesInternas'],
+              render: ({ id, data }) => <PedidoSingleRowDetails pedidoId={id} pedido={data} />,
+            }}
             title={
               direcao === 'entrada' ? (
                 <Group gap="xs" align="center">
@@ -328,9 +347,27 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             db={getFirebaseFirestore()}
             meta={pedidoMeta}
             queryParams={{ ehSaida: cfg.ehSaida }}
+            search={direcao === 'entrada' ? buscaReferenciaDevolucao : undefined}
             presetFilters={presetFilters}
             virtualColumns={virtualColumns}
             fields={{
+              numero: {
+                textFilter: {
+                  // Never a substring scan: an unrecognised number becomes a
+                  // prefix range on `pedidos(ehSaida, numero DESC)`. "Contém"
+                  // reads the whole ehSaida slice (~163k pedidos, ~16 s), so
+                  // it is offered only as an explicit, labelled choice.
+                  smart: buscaInteligentePedido,
+                  smartFallbacks: alternativasBuscaPedido,
+                  containsLabel: 'Contém (lento: lê todos os pedidos)',
+                  isValid: (value) => value.trim().length > 0,
+                  // ⚠️ Keep this short: the popover opens under the column header,
+                  // and a taller one pushed "Aplicar" under the fixed AppShell
+                  // header, failing every /pedidos e2e that filters Número.
+                  description:
+                    'Número do pedido (VEN-42 ou início do número), ID de envio do Mercado Livre ou código de rastreio. Para envio e rastreio, digite o código completo.',
+                },
+              },
               estado: {
                 label: 'Pagamento',
                 renderCell: (value) => (
@@ -358,20 +395,28 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               </Button>
             )}
             selectable
-            // 6 actions on saída (emit + print + download anexos + duplicar +
-            // confirmar entrega + devolução integral). Default ActionBar
-            // threshold is 3 → overflow menu, which hid labeled buttons and
-            // broke every pedidos bulk-action e2e.
-            overflowThreshold={6}
+            // 10 actions on saída (emit + print + print/emit + download anexos + duplicar +
+            // confirmar entrega + desvincular NF-e + auditar devolução + nova troca +
+            // devolução integral).
+            // Default ActionBar threshold is 3 → overflow menu, which hid labeled
+            // buttons and broke every pedidos bulk-action e2e.
+            overflowThreshold={10}
             actions={[
               emitNFeAction,
               printAction,
+              printAndEmitAction,
               downloadAnexosAction,
               duplicarAction,
               confirmarEntregaAction,
+              // Present only with fiscal + pedido write (the route needs both).
+              ...(desvincularNfeAction ? [desvincularNfeAction] : []),
+              // Present only with pedido write plus the reads the flow makes.
+              ...(auditarDevolucaoAction ? [auditarDevolucaoAction] : []),
               ...extraActions,
             ]}
           />
+          {desvincularNfeDialog}
+          {auditarDevolucaoDialog}
           <EmitirLoteDialog
             opened={loteModal.opened}
             pedidoIds={loteModal.pedidoIds}
@@ -381,6 +426,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             opened={printModal.opened}
             pedidoIds={printModal.pedidoIds}
             alreadyPrintedCount={printModal.alreadyPrintedCount}
+            onEmit={printModal.onEmit}
             onClose={printModal.close}
           />
         </DirecaoSurface>

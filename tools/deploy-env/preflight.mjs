@@ -108,7 +108,7 @@ const CODEBASES = {
     // same "silent default" shape, and equally invisible after the fact.
     // ⚠️ Source of truth: `envInt(...)` in bulkEstoquePlan.ts, drift-checked.
     deployShell: {
-      MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES: '2',
+      MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES: '1',
       MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND: '2',
     },
     deployShellSource: 'apps/mercado-livre/lib/marketplace/estoque/bulkEstoquePlan.ts',
@@ -170,7 +170,19 @@ const CODEBASES = {
     // `lists EVERY build.mjs default` test makes a new `define` that this table
     // omits an error — the table would otherwise print the old two rows on
     // every deploy, green.
-    inlined: { FUNCTIONS_REGION: null, FIREBASE_DATABASE_ID: 'default' },
+    // The three SHOPEE_* keys are the static egress (#1531, apps/shopee/EGRESS.md):
+    // blank = OFF (every Shopee call leaves from Cloud Run's rotating pool, which
+    // is right for staging's sandbox app), and `build.mjs` refuses one or two
+    // set without the third. Listed so the table shows which way this deploy
+    // goes — a production bundle built without them is refused by Shopee once
+    // the PII Necessity Declaration is ON.
+    inlined: {
+      FUNCTIONS_REGION: null,
+      FIREBASE_DATABASE_ID: 'default',
+      SHOPEE_EGRESS_PROXY_URL: '',
+      SHOPEE_VPC_NETWORK: '',
+      SHOPEE_VPC_SUBNET: '',
+    },
     tasksRegionVar: 'FUNCTIONS_REGION',
     backendVar: 'SHOPEE_TASKS_REGION',
     backendManifest: 'apps/shopee/apphosting.yaml',
@@ -290,16 +302,17 @@ const CODEBASES = {
     deployConfig: 'firebase.functions.deploy.json',
     buildScript: 'apps/functions/build.mjs',
     deployDoc: 'apps/functions/DEPLOY.md',
-    inlined: { FUNCTIONS_REGION: null },
+    // A blank service account leaves the MCP endpoints disabled.
+    inlined: { FUNCTIONS_REGION: null, ERP_MCP_ML_SERVICE_ACCOUNT: '' },
     tasksRegionVar: 'FUNCTIONS_REGION',
     // No App Hosting backend enqueues this one — `processarBalanco` is enqueued
     // by the `finalizarBalanco` callable and by itself, both inside the codebase.
     backendVar: null,
     backendManifest: null,
     deployShell: {},
-    // ⚠️ Neither queue has a sweep behind it, and both regions have a runtime
+    // ⚠️ The queue has no sweep behind it, and its region has a runtime
     // override the inlined value does not cover.
-    runtimeOverrides: ['BALANCO_TASKS_REGION', 'KIT_ROLLUP_TASKS_REGION'],
+    runtimeOverrides: ['BALANCO_TASKS_REGION'],
   },
 };
 
@@ -351,6 +364,67 @@ function checkWhitespace(env, names) {
 }
 
 /**
+ * The project id in a user-managed service account
+ * (`<name>@<project-id>.iam.gserviceaccount.com`), or `null` for any other shape.
+ * `<project-number>-compute@developer.gserviceaccount.com` names its project by
+ * NUMBER, which cannot be matched to a project id offline, so it is not checked.
+ */
+function projectOfServiceAccount(sa) {
+  const match = /^[^@\s]+@([a-z][a-z0-9-]*)\.iam\.gserviceaccount\.com$/.exec(sa);
+  return match ? match[1] : null;
+}
+
+/**
+ * `TASKS_INVOKER_SA` must name THIS project's accounts. firebase-tools gives a
+ * predeploy hook the target as `GCLOUD_PROJECT` (`getChildEnvironment` in its
+ * `deploy/lifecycleHooks`). A manual run has no target, so nothing is checked.
+ *
+ * The list is authoritative: the deploy REPLACES the members of
+ * `roles/cloudtasks.enqueuer` on every queue of the codebase and of
+ * `roles/run.invoker` on every task function. A list copied from another project
+ * deploys cleanly and takes both roles away from this project's own runtime
+ * accounts. On 2026-12-15 that is how the production `reconciliarNfe` queue ended
+ * up trusting only the staging accounts: the value came from a stale
+ * `.env.functions`, the backend's enqueue was denied, and async NF-e lotes stayed
+ * at cStat 103 with no reconcile task.
+ */
+function checkInvokerProject(invoker, env, source, spec) {
+  const target = valueOf(env, 'GCLOUD_PROJECT');
+  if (!invoker || !target) return [];
+  const foreign = invoker
+    .split(',')
+    .map((sa) => sa.trim())
+    .filter((sa) => {
+      const project = projectOfServiceAccount(sa);
+      return project !== null && project !== target;
+    });
+  if (foreign.length === 0) return [];
+  return [
+    [
+      `TASKS_INVOKER_SA names a service account from ANOTHER project than this`,
+      `deploy's target (GCLOUD_PROJECT=${target}):`,
+      '',
+      ...foreign.map((sa) => `  ${sa}`),
+      '',
+      'The list is AUTHORITATIVE: the deploy REPLACES the members of',
+      'roles/cloudtasks.enqueuer on every queue and roles/run.invoker on every task',
+      "function of this codebase, so this project's own runtime accounts would LOSE",
+      'both roles. Every enqueue from the backend then fails PERMISSION_DENIED and',
+      'every dispatch answers 403.',
+      '',
+      source === BUILD_ENV_FILE
+        ? `The value came from ${BUILD_ENV_FILE} at the repo root: fix or remove that line,`
+        : 'The value came from the shell environment.',
+      "Export this project's accounts instead:",
+      '',
+      '  export TASKS_INVOKER_SA="<apphosting-runtime-sa>,<functions-runtime-sa>"',
+      '',
+      `Both emails and the rest: ${spec.deployDoc}.`,
+    ].join('\n'),
+  ];
+}
+
+/**
  * Resolve every build-time value for `codebase` and decide whether the deploy may
  * proceed. Pure: takes the env, returns rows + errors, prints nothing.
  *
@@ -396,6 +470,7 @@ export function preflight(codebase, env = process.env, fromFile = new Set()) {
       ].join('\n'),
     );
   }
+  errors.push(...checkInvokerProject(invoker, env, sourceOf('TASKS_INVOKER_SA'), spec));
 
   for (const [name, fallback] of Object.entries(spec.inlined)) {
     const set = valueOf(env, name);
@@ -465,7 +540,10 @@ export function preflight(codebase, env = process.env, fromFile = new Set()) {
 /** Fixed-width table so the values are readable, not buried in deploy output. */
 export function formatRows(rows) {
   const width = Math.max(...rows.map((r) => r.name.length));
-  return rows.map((r) => `  ${r.name.padEnd(width)}  ${r.value}  [${r.source}]`).join('\n');
+  // A blank default (the Shopee egress keys) would otherwise print as nothing.
+  return rows
+    .map((r) => `  ${r.name.padEnd(width)}  ${r.value === '' ? "''" : r.value}  [${r.source}]`)
+    .join('\n');
 }
 
 /**
@@ -553,6 +631,12 @@ ${err.message}
   console.log(formatRows(rows));
   const note = crossCheckNote(codebase, tasksRegion);
   if (note) console.log(`\n${note}`);
+  if (!process.env.GCLOUD_PROJECT?.trim()) {
+    console.log(
+      '\nℹ️  GCLOUD_PROJECT is unset (not run by `firebase deploy`), so TASKS_INVOKER_SA\n' +
+        '    was NOT checked against the target project.',
+    );
+  }
   if (errors.length > 0) {
     console.error(`\n✖ deploy preflight FAILED for '${codebase}':\n`);
     for (const e of errors) console.error(`${e}\n`);

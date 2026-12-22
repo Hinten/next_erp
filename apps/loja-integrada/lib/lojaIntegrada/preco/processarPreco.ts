@@ -16,7 +16,10 @@
  *  3. The clear's forma (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`, from the environment the entry point
  *     passes): unset or blank ⇒ `nulo`; anything but an exact forma refuses EVERY run that
  *     passed the valve (`forma-invalida`, one ERROR line, zero reads), under `dry-run` and `on`
- *     alike — an `off` valve returns at step 2, before the forma is read.
+ *     alike — an `off` valve returns at step 2, before the forma is read. Then, the same way, the
+ *     change guard's bound (`LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT`): unset or blank ⇒ 30 %;
+ *     anything but a canonical integer from 1 to 999 refuses every such run (`variacao-invalida`,
+ *     one ERROR line, zero reads).
  *  4. The conta (the cached reader): gone, not a Loja Integrada conta, inactive, or no normal
  *     tabela (`sem-tabela`, one WARNING) ⇒ skipped. A BULK send (`reconcile`, `atualizacao`)
  *     carries the tabelas its run priced at: a cached conta naming others is read once more past
@@ -42,7 +45,9 @@
  * 13. The plan (`planoPrecoLi`): the guard on the detail as read (its id, a variation, removido and
  *     bloqueado, a boolean `sob_consulta`), then the decision in integer centavos — an unreadable
  *     current price, already reflected (resolves the refusal aviso under `on`), a lowering the task
- *     may not make (`nao-baixado`, nothing sent, no aviso read), or the builder inputs to send.
+ *     may not make (`nao-baixado`, nothing sent, no aviso read), a move past the change guard's
+ *     bound (`variacao-suspeita`, one WARNING, nothing sent, no aviso read), or the builder inputs
+ *     to send.
  * 14. The ONE write, by origin ({@link tipoEscritaDaOrigemPrecoLi}): an event, a manual push, a
  *     publish and a `deriva` follow-up write `preco-produto` and are READ BACK (two intervals
  *     later); a reconcile and an "Atualizar preços" run write `preco-produto-lote`, with NO
@@ -183,7 +188,12 @@ import {
   avisarPrecoRecusadoLi,
   resolverPrecoRecusadoLi,
 } from './avisosPreco';
-import { FORMA_PROMO_LIMPA_ENV_LI, lerFormaPromoLimpaLi } from './configPrecoLi';
+import {
+  FORMA_PROMO_LIMPA_ENV_LI,
+  VARIACAO_MAX_PCT_ENV_LI,
+  lerFormaPromoLimpaLi,
+  lerVariacaoMaxPrecoLi,
+} from './configPrecoLi';
 import {
   lerProdutoPrecoLi,
   lerVinculosDoProdutoLi,
@@ -197,6 +207,7 @@ import {
   tipoEscritaDaOrigemPrecoLi,
 } from './planoPrecoLi';
 import { mesmasTabelasDoEnvioLi, tabelasDaContaLi } from './tabelasLi';
+import type { FolhaVariacaoPrecoLi } from './variacaoPrecoLi';
 
 /* -------------------------------------------------------------------------- */
 /*                         The deps, the bound, the outcomes                   */
@@ -284,12 +295,23 @@ export type ResultadoPrecoLi =
   | { readonly kind: 'desligado' }
   /** The clear's forma cannot be read: nothing was read. */
   | { readonly kind: 'forma-invalida' }
+  /** The change guard's bound cannot be read: nothing was read. */
+  | { readonly kind: 'variacao-invalida' }
   | { readonly kind: 'pulado'; readonly motivo: MotivoPuloPrecoLi }
   | { readonly kind: 'descartado'; readonly motivo: MotivoDescartePrecoLi }
   /** The store already shows the target: nothing written. */
   | { readonly kind: 'refletido' }
   /** The send would lower a buyer price and the task may not: nothing written. */
   | { readonly kind: 'nao-baixado'; readonly folhas: readonly FolhaBaixaPrecoLi[] }
+  /**
+   * The send would move a price the store shows past the change guard's bound: nothing written.
+   * `pct` is the largest move in whole percent, `null` when the store showed no price to compare.
+   */
+  | {
+      readonly kind: 'variacao-suspeita';
+      readonly folhas: readonly FolhaVariacaoPrecoLi[];
+      readonly pct: number | null;
+    }
   /** Dry-run, outside the canary or no canary: the engine's diff line, nothing sent. */
   | { readonly kind: 'nao-enviado'; readonly motivo: MotivoDryRunLi }
   /** A read-back write landed. */
@@ -373,6 +395,11 @@ export async function processarTarefaPrecoLi(
   if (forma === null) {
     linhas.erro('forma-promo-invalida', { variavel: FORMA_PROMO_LIMPA_ENV_LI });
     return { kind: 'forma-invalida' };
+  }
+  const variacaoMaxPct = lerVariacaoMaxPrecoLi(deps.ambiente);
+  if (variacaoMaxPct === null) {
+    linhas.erro('variacao-max-invalida', { variavel: VARIACAO_MAX_PCT_ENV_LI });
+    return { kind: 'variacao-invalida' };
   }
 
   // 4. The conta and its tabelas.
@@ -467,6 +494,7 @@ export async function processarTarefaPrecoLi(
     linhas,
     idLi,
     forma,
+    variacaoMaxPct,
     envio: { cheioCentavos: alvoPreco.cheioCentavos, promo: alvoPreco.promo },
   };
   return depoisDoContexto(e);
@@ -491,6 +519,8 @@ interface ExecucaoPrecoLi {
   readonly idLi: string;
   /** The configured clear. */
   readonly forma: FormaPromoLimpaLi;
+  /** The change guard's bound, in whole percent. */
+  readonly variacaoMaxPct: number;
   /** The target, in integer centavos. */
   readonly envio: EnvioPrecoLi;
 }
@@ -644,6 +674,7 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
     idLi: e.alvo.recurso,
     baixar: e.tarefa.baixar,
     forma: e.forma,
+    variacaoMaxPct: e.variacaoMaxPct,
   });
   switch (plano.tipo) {
     case 'linha-divergente':
@@ -664,6 +695,15 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
     case 'nao-baixado':
       // Neither landed nor proved anything: the refusal aviso is not read, let alone closed.
       return { kind: 'nao-baixado', folhas: plano.folhas };
+    case 'variacao-suspeita':
+      // A person must look first (variacaoPrecoLi.ts): no aviso read, nothing sent.
+      e.linhas.aviso('variacao-suspeita', {
+        idLi: e.idLi,
+        folhas: plano.folhas.join(','),
+        pct: plano.pct,
+        limitePct: e.variacaoMaxPct,
+      });
+      return { kind: 'variacao-suspeita', folhas: plano.folhas, pct: plano.pct };
     case 'enviar':
       return escrever(e, base, plano);
   }

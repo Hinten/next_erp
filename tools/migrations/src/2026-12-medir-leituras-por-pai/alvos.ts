@@ -94,7 +94,7 @@ export const ALVOS: readonly Alvo[] = [
     leitores: [
       'apps/nfe/lib/nfe/orchestrator/bundle.ts:407 — every NF-e emission and consulta',
       'packages/data/src/admin/pedidoReconcile.ts:367 — tx.get, every Mercado Pago payment notification',
-      'apps/mercado-livre/lib/marketplace/pedidos/orderPaymentImport.ts:381 — tx.get, every ML payments notification',
+      'apps/mercado-livre/lib/marketplace/pedidos/orderPaymentImport.ts:444 — tx.get, every ML payments notification',
       'apps/shopee/lib/shopee/pedidos/pagamentoTx.ts:750 — tx.get, Shopee order/payment import',
       'apps/mercado-pago/lib/payments/links/linkStore.ts:155 — tx.get, payment-link creation',
     ],
@@ -168,7 +168,7 @@ export const ALVOS: readonly Alvo[] = [
     sub: 'estoques',
     forma: SEM_ORDEM,
     leitores: [
-      'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:1388 — every ML publish, per produto and child',
+      'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:1441 — every ML publish, per produto and child',
       'apps/mercado-livre/lib/marketplace/importacao/import.ts:1293 — ML product import',
       'apps/shopee/lib/shopee/produtos/estoquePrecos.ts:104 — Shopee publish and listing import',
       'apps/amazon/lib/amazon/estoque/familiaEstoqueFirestore.ts:129 — Amazon stock family read',
@@ -181,7 +181,7 @@ export const ALVOS: readonly Alvo[] = [
     sub: 'produtoMercadoLivre',
     forma: SEM_ORDEM,
     leitores: [
-      'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:220 — every ML publish',
+      'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:228 — every ML publish',
       'apps/mercado-livre/lib/marketplace/importacao/import.ts:993 — ML product import, SKU branch',
       'apps/mercado-livre/lib/marketplace/anuncios/categoriaAnuncio.ts:406 — onProdutoCategoriaAlterada',
     ],
@@ -192,9 +192,9 @@ export const ALVOS: readonly Alvo[] = [
     sub: 'variacaoMercadoLivre',
     forma: SEM_ORDEM,
     leitores: [
-      'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:1415 — ML publish, per child',
+      'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:1468 — ML publish, per child',
       'apps/mercado-livre/lib/marketplace/anuncios/integracoesComProduto.ts:301 — tx.get, link-change trigger',
-      'apps/mercado-livre/lib/marketplace/estoque/estoqueSend.ts:1858 — ML stock-send task',
+      'apps/mercado-livre/lib/marketplace/estoque/estoqueSend.ts:2407 — ML stock-send task',
     ],
   },
   {

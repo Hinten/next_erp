@@ -114,7 +114,20 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     await db()
       .collection('pedidos')
       .doc(originId)
-      .set(pedidoBody({ estado: 'pago', numero: originNumero }));
+      .set(
+        pedidoBody({
+          estado: 'pago',
+          numero: originNumero,
+          freteInicial: {
+            estado: 'iniciado',
+            modalidade: '1',
+            valorCobrado: 7.5,
+            codRastreio: 'ORIGINAL',
+          },
+          valorCobrado: 27.5,
+          listaDePrecosOuterRef: `documents/${fixtures.listaPath}`,
+        }),
+      );
 
     // #488/#551 fixtures: an entrada devolução operação (fiscal, finNFe 4),
     // an APROVADA NF-e on the paid origin whose proc XML carries the origin
@@ -229,25 +242,35 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       .toEqual({ quantidade: 1, precoDeVenda: 10 });
   });
 
-  test('#488 — new saída with devolução rows creates the entrada pedido + troca incident', async ({
+  test('#488 — Nova troca creates the saída, entrada and troca incident from the selected order', async ({
     page,
   }) => {
     // Many real staging round-trips (form fill + dialog chain + transaction).
     test.setTimeout(120_000);
 
-    await page.goto('/pedidos/novo');
-    await expect(page.getByRole('heading', { name: 'Novo pedido' })).toBeVisible({
+    await page.goto('/pedidos');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
+    const troca = page.getByRole('button', { name: 'Nova troca', exact: true });
+    await expect(troca).toBeDisabled();
+    await applyTextFilter(page, 'Número', originNumero);
+    await expectRowVisible(page, originNumero);
+    await selectRowByText(page, originNumero);
+    await troca.click();
+    await page.waitForURL(
+      (url) => url.pathname === '/pedidos/novo' && url.searchParams.get('trocaDe') === originId,
+    );
+    await expect(page.getByRole('heading', { name: `Nova troca — ${originNumero}` })).toBeVisible({
       timeout: 15_000,
     });
 
-    // Minimum valid saída (mirrors pedidos.vendas): operação (numero prefix),
-    // integração (required), lista (enables the item picker) and one item.
-    await page.getByRole('combobox', { name: 'Operação fiscal', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.operacaoNome }).click();
-    await page.getByRole('combobox', { name: 'Integração', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.integracaoNome }).click();
-    await page.getByRole('combobox', { name: 'Lista de preços', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.listaNome }).click();
+    const operacao = page.getByRole('combobox', { name: 'Operação fiscal', exact: true });
+    await expect(operacao).toBeEnabled();
+    await expect(operacao).toHaveValue(fixtures.operacaoNome);
+    const integracao = page.getByRole('combobox', { name: 'Integração', exact: true });
+    await expect(integracao).toBeEnabled();
+    await expect(integracao).toHaveValue(fixtures.integracaoNome);
+    const lista = page.getByRole('combobox', { name: 'Lista de preços', exact: true });
+    await expect(lista).toHaveValue(fixtures.listaNome);
     await page.getByRole('button', { name: 'Adicionar produto' }).click();
     await page.getByPlaceholder('Buscar produto…').fill(fixtures.produtoNome);
     await page
@@ -259,17 +282,19 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       timeout: 15_000,
     });
 
-    // Devolução tab: add the paid origin (mode A) and keep the cloned row at
-    // the full sold quantity (2).
+    // The selected origin is already present at the full sold quantity.
     await page.getByRole('tab', { name: 'Devolução' }).click();
-    await page.getByRole('button', { name: '+ Adicionar pedido' }).click();
-    await page.getByLabel('Buscar por número').fill(originNumero);
-    await page.getByRole('button', { name: `Adicionar ${originNumero}` }).click();
-    await page.getByRole('button', { name: 'Fechar' }).click();
-    await expect(page.getByLabel(`Quantidade devolvida de ${fixtures.produtoNome}`)).toBeVisible({
-      timeout: 15_000,
-    });
+    await expect(page.getByLabel(`Quantidade devolvida de ${fixtures.produtoNome}`)).toHaveValue(
+      /^2([.,]0+)?$/,
+      {
+        timeout: 15_000,
+      },
+    );
 
+    await expect(page.getByRole('link', { name: `SKU: ${fixtures.produtoSku}` })).toBeVisible();
+    await page.getByRole('tab', { name: 'Principal' }).click();
+    await expect(integracao).toHaveValue(fixtures.integracaoNome);
+    await expect(lista).toHaveValue(fixtures.listaNome);
     await page.getByRole('button', { name: 'Criar' }).click();
 
     // #488 dialog chain. A Playwright retry can find the origin already linked
@@ -301,6 +326,11 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     if (!match) throw new Error(`Unexpected URL after create: ${page.url()}`);
     const saidaId = match[1]!;
 
+    expect((await db().collection('pedidos').doc(saidaId).get()).data()).toMatchObject({
+      integracaoPedidoOuterRef: `documents/${fixtures.integracaoPath}`,
+      operacaoPedidoOuterRef: `documents/${fixtures.operacaoPath}`,
+    });
+
     // The saída links exactly the created devolução.
     let devolucaoId = '';
     await expect
@@ -324,7 +354,15 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     expect(devolucoes.docs.map((d) => d.id)).toContain(devolucaoId);
     const dev = devolucoes.docs.find((d) => d.id === devolucaoId)!.data();
     expect(dev.ehSaida).toBe(false);
-    expect(dev.estado).toBe('pago');
+    // Paid, but with no physical removal on this sale. Still offered its NF-e.
+    expect(dev.estado).toBe('iniciado');
+    expect(dev).toMatchObject({
+      integracaoPedidoOuterRef: `documents/${fixtures.integracaoPath}`,
+      operacaoPedidoOuterRef: `documents/operacao/${entradaOp.id}`,
+      listaDePrecosOuterRef: `documents/${fixtures.listaPath}`,
+      freteInicial: { modalidade: '1', valorCobrado: 7.5, ehReverso: true, codRastreio: null },
+      valorCobrado: 27.5,
+    });
     // Per item, never per nota (VC02-14 + 1010, #1683): the returned item
     // references the origin's SECOND det, read from the seeded proc XML.
     expect(dev.chNFeReferenciadas).toBeNull();
@@ -382,6 +420,18 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       ]);
   });
 
+  test('"Auditar devolução" on a sale with no devolução says so', async ({ page }) => {
+    await page.goto('/pedidos');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
+    await applyTextFilter(page, 'Número', pedidoId);
+    await expectRowVisible(page, pedidoId);
+    await selectRowByText(page, pedidoId);
+    await page.getByRole('button', { name: 'Auditar devolução', exact: true }).click();
+    await expect(page.getByText('Este pedido não tem devolução vinculada.')).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+
   test('#551 — "Devolução integral" pre-seeds the entrada create from the origin (no save)', async ({
     page,
   }) => {
@@ -415,6 +465,12 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     await expect(page.getByRole('combobox', { name: 'Operação fiscal', exact: true })).toHaveValue(
       entradaOp.nome,
       { timeout: 15_000 },
+    );
+    await expect(page.getByRole('combobox', { name: 'Integração', exact: true })).toHaveValue(
+      fixtures.integracaoNome,
+    );
+    await expect(page.getByRole('combobox', { name: 'Lista de preços', exact: true })).toHaveValue(
+      fixtures.listaNome,
     );
     // …and the item already references its line in the origin NF-e — the
     // SECOND det of the seeded proc XML (VC02-14, #1683).
@@ -491,7 +547,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
     await db()
       .collection('pedidos')
       .doc(entId)
-      .set(pedidoBody(entId, false, 'iniciado'));
+      .set({ ...pedidoBody(entId, false, 'iniciado'), saidasRelacionadas: [saiId] });
     await seedNfeForPedido(saiId, `${saiId}-nfe`, { estado: '0', numeracao: nfNumeracao });
 
     await warmRoutes(browser, ['/pedidos', '/pedidos/entradas', '/pedidos/entradas/novo']);
@@ -504,6 +560,26 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
     await cleanupByFieldPrefix('pedidos', 'observacoesInternas', prefix);
     await cleanupPedidoSubcollection(saiId, 'nfev4');
     await cleanupPedidoFixtures(prefix);
+  });
+
+  test('filters returns by the sale invoice and restores the reference after reload', async ({
+    page,
+  }) => {
+    await page.goto('/pedidos/entradas');
+    const busca = page.getByRole('search', { name: 'Referência da devolução' });
+    await busca.locator('label').filter({ hasText: 'NF-e' }).click();
+    const input = busca.getByLabel('NF-e de origem');
+    await input.fill(String(nfNumeracao));
+    await input.press('Enter');
+    await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('nfe:' + nfNumeracao);
+    await expectRowVisible(page, entId);
+    await page.reload();
+    await expect(input).toHaveValue(String(nfNumeracao));
+    await expectRowVisible(page, entId);
+    await applyTextFilter(page, 'Número', saiId);
+    await expect(page.getByText(/Nenhuma devolução encontrada/)).toBeVisible();
+    await busca.getByRole('button', { name: 'Limpar' }).click();
+    await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
   });
 
   test('lists split by direction: /pedidos/entradas shows entradas, /pedidos shows saídas', async ({
@@ -521,6 +597,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
     await page.goto('/pedidos');
     await expect(page.getByRole('heading', { name: 'Pedidos' })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-direcao="entrada"]')).toHaveCount(0);
+    await expect(page.getByRole('search', { name: 'Referência da devolução' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Novo pedido' })).toBeVisible();
     await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
     await applyTextFilter(page, 'Número', prefix);
@@ -650,6 +727,10 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
 
     // The shared bulk actions stay; the saída-only action is not wired in.
     await expect(page.getByRole('button', { name: 'Emitir NF-e', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Auditar devolução', exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Nova troca', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Devolução integral', exact: true })).toHaveCount(
       0,
     );

@@ -74,18 +74,17 @@ export function FiscalTab({ form, db, disabled }: FiscalTabProps) {
           {!enderecoFiscalRef &&
             (clienteDoc ? (
               <Text size="sm" c="dimmed">
-                Sem endereço fiscal definido. A emissão da NF-e exige um endereço fiscal. Selecione
-                um endereço do cliente
+                Cliente
                 <Text component="span" inherit fw={500}>
                   {' '}
                   {clienteDoc.data.nome ?? '(sem nome)'}
                 </Text>
-                .
+                . Se nenhum endereço fiscal for informado, a NF-e utilizará o endereço de entrega do
+                pedido. Para operações de exportação, informe o endereço fiscal.
               </Text>
             ) : (
               <Text size="sm" c="dimmed">
-                Selecione um cliente na aba Principal e depois um endereço fiscal dele, obrigatório
-                para emitir a NF-e.
+                Selecione um cliente na aba Principal.
               </Text>
             ))}
         </Stack>

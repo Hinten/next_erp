@@ -7,6 +7,8 @@ import type { Route } from 'next';
 import { usePathname } from 'next/navigation';
 import { PERM, hasPerm } from '@delfrance/auth';
 import { useTenant } from '@/lib/auth';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { REPORT_LINKS } from '@/lib/reports/access';
 
 interface NavLeaf {
   href: Route;
@@ -17,7 +19,8 @@ interface NavLeaf {
 interface NavGroup {
   label: string;
   perm?: bigint;
-  children: NavLeaf[];
+  children: readonly NavLeaf[];
+  hideInaccessibleChildren?: boolean;
 }
 
 type NavEntry = NavLeaf | NavGroup;
@@ -57,6 +60,15 @@ const NAV: NavEntry[] = [
     perm: PERM.produto.read,
     children: [
       { href: '/produtos', label: 'Produtos', perm: PERM.produto.read },
+      ...(ERP_MCP_ENABLED
+        ? [
+            {
+              href: '/produtos/revisoes',
+              label: 'Revisões do catálogo',
+              perm: PERM.produto.write,
+            } as const,
+          ]
+        : []),
       { href: '/variacoes', label: 'Variações', perm: PERM.produto.read },
       { href: '/categorias', label: 'Categorias', perm: PERM.categoria.read },
       { href: '/medidas', label: 'Medidas', perm: PERM.produto.read },
@@ -121,15 +133,8 @@ const NAV: NavEntry[] = [
   },
   {
     label: 'Relatórios',
-    perm: PERM.pedido.read,
-    children: [
-      { href: '/relatorios/checkouts', label: 'Checkouts' },
-      { href: '/relatorios/localizacao-produtos', label: 'Localização de produtos' },
-      { href: '/relatorios/produtos', label: 'Vendas por produto' },
-      { href: '/relatorios/vendas', label: 'Vendas por período' },
-      { href: '/relatorios/mais-vendidos', label: 'Produtos Mais Vendidos' },
-      { href: '/relatorios/vendas-estampas', label: 'Vendas por estampa' },
-    ],
+    children: REPORT_LINKS,
+    hideInaccessibleChildren: true,
   },
   {
     label: 'Configurações',
@@ -184,11 +189,16 @@ export function SidebarNav() {
   }, [claims?.permissions]);
 
   const filtered = useMemo(() => {
+    const available = NAV.flatMap<NavEntry>((entry) => {
+      if (!isGroup(entry) || !entry.hideInaccessibleChildren) return [entry];
+      const children = entry.children.filter((child) => permitted(child.perm));
+      return children.length > 0 ? [{ ...entry, children }] : [];
+    });
     const needle = search.trim().toLocaleLowerCase();
-    if (!needle) return NAV.map((entry) => ({ entry, expand: false }));
+    if (!needle) return available.map((entry) => ({ entry, expand: false }));
 
     const out: { entry: NavEntry; expand: boolean }[] = [];
-    for (const entry of NAV) {
+    for (const entry of available) {
       if (isGroup(entry)) {
         const titleHit = matches(entry.label, needle);
         const childHits = entry.children.filter((c) => matches(c.label, needle));
@@ -203,7 +213,7 @@ export function SidebarNav() {
       }
     }
     return out;
-  }, [search]);
+  }, [permitted, search]);
 
   if (loading) {
     return (
@@ -221,6 +231,7 @@ export function SidebarNav() {
         placeholder="Pesquisar"
         value={search}
         onChange={(e) => setSearch(e.currentTarget.value)}
+        onBlur={() => setSearch((draft) => draft.trim())}
         size="sm"
       />
       <Stack gap={2}>

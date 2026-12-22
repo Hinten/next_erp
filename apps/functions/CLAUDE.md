@@ -20,12 +20,18 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   and deduped, so a re-upload won't re-fire the trigger; instead, the client stamps
   each original's `arquivos` doc `resizeState: 'pending'`, the resize flips it to
   `'done'`, and the sweep queries ONLY `where resizeState == 'pending'` — a filtered
-  query (O(missing)), never a full catalog scan. Both share the idempotent
+  query (O(missing)), never a full catalog scan, **because** `arquivos(resizeState)`
+  is declared in `firestore.indexes.json` (it was not until the 2026-12 read-cost
+  audit, so every run scanned all arquivos; `reconcileSweep.indexes.test.ts` pins
+  the pairing). Both share the idempotent
   `processProductOriginal` (`src/product-images/processOriginal.ts`), which writes
-  only missing derivatives and skips the download when complete.
+  only missing derivatives and skips the download when complete. Both call it via
+  `resizeOriginalIsolated`: an original sharp cannot decode (HEVC HEIC, corrupt) is
+  stamped `resizeState: 'failed'` and leaves the queue — it used to abort every sweep.
   ⚠️ **Live diagnostic for "some produtos show no thumbnail":**
-  `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded — the
-  `resizeState` query is NOT index-backed, and Enterprise bills data scanned).
+  `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded; its `resizeState`
+  query rides the `arquivos(resizeState)` index once that is deployed — before it
+  is, every run scans all arquivos, and Enterprise bills data scanned).
   It reports the `resizeState: 'pending'` backlog with its oldest entry, and
   over a sample of produtos how many cover fotos name a derivative document that
   **does not exist**. That last count separates the two causes: a produto whose
@@ -236,67 +242,34 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   `ALL_DOMAINS` does not register (`variacoesml` is the one the emulator suite
   pins), so a registry walk orphans them silently. Verify live with
   `scripts/check-delete-cost.mjs`.
-- **`recalcularDimensoesKit`** (`onTaskDispatched`, `src/produtos/kitRollup.ts`)
-  — recomputes a **kit's** stored `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/
-  `larguraCm`/`profundidadeCm` when one of its COMPONENTS changes (#1152). The
-  rollup used to run only in the browser (`KitManager`), so editing a component
-  left every kit containing it stale forever — and `pesoPedido` reads the kit's
-  **stored** weight (legacy parity, #1093), so that stale number becomes a wrong
-  freight quote and then a carrier re-billing. `onProdutoChanged` gates on a raw
-  before/after diff of those five fields and does **one enqueue, zero reads**;
-  this worker does the fan-out.
-  ⚠️ **That "zero reads" is the ROLLUP gate, not the whole trigger.** Since #1398
-  `onProdutoChanged` also repoints inbound KIT REFERENCES when a produto's
-  `filhoUnicoId` moves (`reapontarKitsQueReferenciam`): one
-  `componentesKitKeys array-contains` query per moved id, then a rule-7 **tier 1**
-  write per referencing kit. It exists because the #1402 migration deliberately
-  skips produtos that sell on ML — publish's `'adotar'` arm converts one later, and
-  a kit naming it then reads 0 and the sweep pushes that 0 to ML.
-  It fires on a pointer MOVE, which happens about once per produto ever, where the
-  rollup fires on any of five fields on every edit — **that frequency gap is the
-  whole reason one is inline and the other is a queue**, and it is why
-  `cleanupInboundKitReferences`' unguarded 400-doc batch is not the precedent it
-  looks like (that sweep almost always matches zero rows, because the client
-  BLOCKS deleting a referenced produto). Capped at 200 kits, above which it writes
-  nothing and defers to `migrate:produto-sem-variacoes --target kits`; read the
-  census's worst-fan-out line before raising the cap, and if the corpus is near
-  ADR 0014's ~2 000 the answer is this worker's queued shape, not a bigger cap.
-  ⚠️ **A queue, not inline trigger work, because the fan-out is `O(kits
-  containing the component)` — ADR 0014 measured ~2 000** for the printed-shirt
-  catalogue where every kit shares the same blank shirt + print. That ADR
-  *rejected* this exact fan-out for **stock**; the difference is frequency (a
-  sale vs. a rare operator edit), and the ADR now carries the note. Paged with a
-  `FieldPath.documentId()` cursor over
-  `componentesKitKeys array-contains-any <=30 seeds>`, projected with `.select()`
-  because Enterprise bills data scanned, and self-continuing through the
-  scheduler seam (`kitRollupTasks.ts`, the `balancoTasks.ts` shape).
-  ⚠️ **Two races, two ADR 0011 tiers, both named in the code.** *Superseded
-  input* is **tier 2** with the five VALUES as the clock: every dispatch re-reads
-  the root produto and drops the task when they no longer match the payload —
-  deliberately not `updateTime`/`ultimaModificacao`, which also advance on an
-  unrelated edit and would drop a task no successor replaces. *A concurrent
-  writer on a kit* is **tier 1**: `update(..., { lastUpdateTime })`, with the
-  `FAILED_PRECONDITION` losers re-read and retried exactly once.
-  ⚠️ **Do NOT give the task a deterministic Cloud Tasks name for dedup** — a name
-  cannot be reused for ~1h after the previous task with it completed, so an
-  A → B → A edit inside that hour would have the third enqueue silently rejected
-  and the rollup lost.
-  ⚠️ **Do NOT reach for `@delfrance/data/admin/cache` here.** A process-scoped TTL
-  cache would serve a warm instance the component's PRE-EDIT weight and persist
-  it onto every kit — the very bug this function fixes. The reads are memoized
-  per DISPATCH instead (zero staleness bound), and each distinct component set is
-  computed once, which is where the win actually is.
-  Both weight and box come from `dimensoesDoKit`
-  (`packages/schemas/src/produto/pureLogic/dimensoesKit.ts`) — **the same
-  function `KitManager` calls**, so the two directions cannot drift. The box half
-  reuses the pedido estimator with `fatorOcupacao: 1`; the pedido level applies
-  the 0.7 packing allowance, and applying it twice would declare ~2x the volume.
-  A `null` result means "not derivable" and is never written.
-  New infrastructure: its own Cloud Tasks queue (created by the deploy),
-  `KIT_ROLLUP_TASKS_REGION` / `KIT_ROLLUP_TASKS_DISABLED`, and the
-  `produtos(componentesKitKeys CONTAINS, __name__ ASC)` index for the paged
-  query. `ci-storage.yml` sets `KIT_ROLLUP_TASKS_DISABLED=1` — there is no Cloud
-  Tasks emulator and the live trigger fires on every produto write in that lane.
+- **`onProdutoChanged`'s kit sweep** (`reapontarKitsQueReferenciam`,
+  `src/produtos/onProdutoChanged.ts`) — repoints inbound KIT REFERENCES when a produto's `filhoUnicoId` moves (#1398):
+  one `componentesKitKeys array-contains` query per moved id, then a rule-7
+  **tier 1** write per referencing kit. It exists because the #1402 migration
+  deliberately skips produtos that sell on ML — publish's `'adotar'` arm converts
+  one later, and a kit naming it then reads 0 and the sweep pushes that 0 to ML.
+  ⚠️ **Inline, not a queue, because of frequency.** It fires on a pointer MOVE,
+  which happens about once per produto ever, so its `O(kits containing the
+  component)` fan-out — ADR 0014 measured **~2 000** for the printed-shirt
+  catalogue, where every kit shares the same blank shirt + print — is paid
+  almost never. It is also why `cleanupInboundKitReferences`' unguarded 400-doc
+  batch is not the precedent it looks like (that sweep almost always matches
+  zero rows, because the client BLOCKS deleting a referenced produto). Capped at
+  200 kits, above which it writes nothing and defers to
+  `migrate:produto-sem-variacoes --target kits`; read the census's worst-fan-out
+  line before raising the cap, and if the corpus is near ADR 0014's ~2 000 the
+  answer is a queued, paged worker over the
+  `produtos(componentesKitKeys CONTAINS, __name__ ASC)` index, not a bigger cap.
+  ⚠️ **There is no kit weight/box rollup any more (#2358).** A kit's
+  `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/`larguraCm`/`profundidadeCm` are
+  computed ON DEMAND from its components at send/quote time
+  (`dimensoesEfetivas`, `packages/schemas/src/produto/pureLogic/dimensoesKit.ts`),
+  and no send/quote path reads a kit's stored values (only a kit with no
+  components still answers with its own), so a component edit fans out to
+  nothing. The `recalcularDimensoesKit` queue worker that kept those stored values
+  current was deleted with its `KIT_ROLLUP_TASKS_*` env — do not bring back a
+  trigger that writes them: a stored copy is exactly what went stale before.
+  Stored values on existing kits were left untouched (no migration).
 - **`onPedidoChanged`** (`onDocumentWrittenWithAuthContext('pedidos/{pedidoId}')`)
   — the SOLE writer of BOTH pedido audit trails: the order state
   (`pedidos/{pedidoId}/historicoEstadoPedido`) and the freight state
@@ -482,12 +455,131 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   Only `firebase-admin`, `firebase-functions`, `@google-cloud/firestore` (the
   balanço aggregate imports builders from `@google-cloud/firestore/pipelines`),
   and `sharp` are `external`; everything else (incl. `@delfrance/data`,
-  `@delfrance/schemas`) is inlined.
+  `@delfrance/schemas`, `@delfrance/ai` and its `@google/genai`) is inlined.
+  ⚠️ `build.mjs` prepends a `createRequire` banner because some inlined CommonJS
+  (`google-auth-library`) calls `require('child_process')`, which esbuild's ESM
+  output cannot serve: without it the bundle dies at LOAD with `Dynamic require of
+  "child_process" is not supported`, taking every function of the codebase with
+  it. `node -e "import(...)"` hides this; check with `node --input-type=module`.
 - The function **region is inlined at build time** (`build.mjs`, esbuild
   `define`), and REQUIRED — there is no default, so an unset value stops the
   build. It must equal the Storage bucket region, which the gen2
   trigger must match. It is **never** read from `.env.local` (secrets). Override
   for another env via the `FUNCTIONS_REGION` env var only.
+
+## Access administration (`src/access/`)
+
+The cargo/usuario authorization coordinator (#559; design:
+`apps/functions/src/access/ACCESS_OPERATIONS.md`). Every transaction lives in
+`@delfrance/data/admin/cargo-claims`; these files never name the transaction API
+(`firestore-transaction-inventory.test.js`).
+
+- **Async half** (`processAccessOperation.ts`): `onAccessOperationCreated`
+  (create of `accessOperations/{id}`, `retry: true`) enqueues the operation;
+  `processarOperacaoAcesso` (`onTaskDispatched`, export name = queue name, one
+  dispatch at a time, `timeoutSeconds` = `WORKER_TIMEOUT_SECONDS`, 5 attempts)
+  runs one validation/application slice and enqueues the next while the operation
+  is in progress and no other delivery holds its lease;
+  `recoverAccessOperations` (every 5 min) re-enqueues the operation that
+  `accessControl/current` names when it is not `failed`, its lease has expired and
+  it has made no progress for a minute. No enqueue under `FIRESTORE_EMULATOR_HOST`
+  (the lanes drive the worker core themselves). One of `DEPLOY.md`'s three Cloud
+  Tasks targets: same `TASKS_INVOKER_SA` treatment.
+- **Sync half** (`accessApi.ts`, #2264): three `onCall`s, ported from the `/api/admin/*`
+  routes of the deleted `apps/integrations`. The un-wrapped `*Handler`s are exported
+  for tests.
+  - `lerAcesso` `{ tipo: 'cargo' | 'usuario' | 'operacao', id }` → `{ value, version }`
+    (needs `configuracoes.read`), or the `AccessOperation` (its own actor, or
+    `configuracoes.read`).
+  - `comandarAcesso`, on `tipo`:
+    `editar` `{ action, targetId, operationId, expectedVersion, cargo, usuario }`
+    (`action` ∈ createCargo / updateCargo / deleteCargo / updateUser; `targetId` is
+    null exactly for createCargo, which targets `operationId`) →
+    `{ operationId, targetId }`; `recalcularClaims` `{ uid, operationId }` →
+    `{ uid, operationId, targetId }`; `retomar` `{ operationId }` →
+    `{ operationId, targetId }`.
+  - `criarUsuarioAcesso` (`timeoutSeconds: 120`), the creation body
+    `{ operationId, email, nome, senha, cargos, colaborador, isSuperUser }` →
+    `{ uid, operationId, targetId }`, uid `access-<sha256(actor:operationId)>`.
+    `senha` goes only to `auth.createUser`: never log `request.data`. The client SDK
+    gives up at 70 s by default, so call it with `{ timeout: 130_000 }` (a margin past
+    the 120 s); otherwise a slow creation surfaces as `deadline-exceeded`, with no
+    `operationId`, while the server keeps provisioning.
+  - ⚠️ **Transport.** The callable SDK sends an `undefined` value as `null` (the old
+    `JSON.stringify` body dropped it), and a `.default()` fills only `undefined`. The
+    client must therefore omit undefined keys, in the creation body and in `editar`'s
+    `cargo`/`usuario`, or a call the HTTP API accepted fails `INVALID_INPUT`.
+  - ⚠️ **Auth.** `onCall`'s own token check skips revocation, so each handler
+    re-verifies `request.auth.rawToken` with `verifyIdToken(token, true)` and reads
+    the bits ONLY from that result's `permissions`. There is **no `su` short-circuit**,
+    unlike the callables above: the coordinator intersects the mask with the actor's
+    current authorization. Do not "align" it.
+  - **Errors.** `HttpsError` with `details: { status, code, operationId }`: the old
+    HTTP status (400 invalid-argument, 401 unauthenticated, 403 permission-denied, 404
+    not-found, 409 aborted, 422 failed-precondition, 502/503 unavailable, anything
+    else internal) and the coordinator's code. Unclassified errors propagate.
+    ⚠️ `details` exists only on what `accessCall` maps. The framework's own
+    refusals carry none: an invalid or EXPIRED token (`onCall` checks it before
+    the handler, so only a revoked or disabled one reaches the detailed 401), a
+    malformed request (`invalid-argument`), and anything unclassified (`internal`).
+    Without `details`, the web client maps `internal` / `unavailable` /
+    `deadline-exceeded` to `AdminClientNetworkError` (the screen keeps its operation
+    id for a resend), and any other code to `AdminClientHttpError` with the status
+    derived from the code (else 500), `code` = the SDK's `functions/…` code and
+    `operationId` null. That mapping is shared with the assistant's client
+    (`apps/web/lib/firebase/callable.ts`), which also strips the ` [409]` the SDK
+    appends to a mapped error's message, so the operator reads the server's
+    sentence.
+  - **CORS.** `cors: ADMIN_ORIGINS` (`src/lib/adminOrigins.ts`, the one list the
+    assistant callables below also use) = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
+    origins only (an entry with `*`, a path, a trailing slash or uppercase is dropped
+    with a warning, because `cors` reads a lone `*` as any origin), plus
+    `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`, which just keeps
+    the list non-empty: the emulator's `enableCors` debug feature reflects ANY origin
+    for a non-empty list, so no emulator run tests the allow-list. Unset in a
+    deployed function ⇒ every browser origin is refused (the installed
+    firebase-functions turns `[]` into "no CORS headers"; `accessApi.test.ts` drives
+    a preflight through it). Read at module load, so a change needs a redeploy; how it
+    reaches the runtime: `DEPLOY.md`.
+
+## Product registration assistant (`src/produtos/assistente/`)
+
+Ported from the `/api/produtos/assistente` routes of the deleted `apps/integrations`
+(#2264). Three `onCall`s, named by `PRODUTO_ASSISTENTE_CALLABLE` in
+`@delfrance/schemas` (the export name IS the deployed name the browser calls);
+client: `apps/web/lib/produtos/assistente/client.ts`. Both paid callables read
+`configIa/<CONFIG_IA_PRODUTO_DOC_ID>` (`ativo`, `provedor: 'vertex'`), call Vertex AI with the
+runtime service account's Application Default Credentials, and write nothing.
+
+- `sugerirProdutoAssistente` — reviews the draft (photos included) and returns
+  proposals to stage; `memory: '512MiB'`, `concurrency: 4` (measured in the file).
+- `pesquisarProdutoAssistente` — sends ONLY the operator's query to Google Search
+  grounding and returns the answer with its Search Suggestions for display.
+- `modelosProdutoAssistente` — the settings page's model list and effective model.
+- **Auth** = the old routes' `verifyCaller`: `produto.read | produto.write` for the
+  two paid ones, `integracao.read` for `modelos`, from the verified token's
+  `permissions`; no `su` short-circuit, no revocation re-check (nothing is written).
+- **Errors** keep the routes' codes and Portuguese messages: `HttpsError` with
+  `details: { status, code }`, code by meaning (400/413 invalid-argument, 409
+  failed-precondition, `AI_JA_EM_ANDAMENTO` aborted, 502/503 unavailable, 504
+  deadline-exceeded). Unclassified errors propagate.
+- **Limits** (9 MiB / 2048 bytes) are measured on `rawRequest.rawBody` before any
+  work. The callable body parser accepts far more (deployed: 1024mb; emulator:
+  32mb), so the check here is the limit; above 32 MiB Cloud Run itself refuses.
+- **Time**: the provider call aborts at 45 s or when the client disconnects
+  (`CallableResponse.signal`); `timeoutSeconds: 60`; the web waits 70 s. A browser
+  callable cannot be cancelled, so a screen that gives up ignores the late answer
+  while the server finishes it (and holds that operator's single-flight slot).
+- **Single flight** is per operator AND per callable
+  (`produto-assistente:<callable>:<uid>`), per instance. ⚠️ The routes shared one
+  key across review and search inside one Next process; deployed, each callable is
+  its own Cloud Run service, so a shared key could only hold in a test — a search
+  no longer waits for that operator's review.
+- **Never log `request.data`**: it carries the operator's prompt, draft and photos.
+- **Deploy**: the Vertex AI API enabled and `roles/aiplatform.user` on the
+  Functions runtime service account; optionally `PRODUTO_ASSISTENTE_AI_MODEL`, a
+  FALLBACK used only while `configIa` names no `modelo` (a model chosen on the
+  settings page wins) — `DEPLOY.md`.
 
 ## Testing
 
@@ -499,6 +591,11 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   and exhaustively tested) and `typecheck`.
 
 ## Deploying (manual & coordinated)
+
+**Production** deploys run from CI once it is switched on: a push to `production`
+runs `.github/workflows/deploy-functions-production.yml` (`tools/deploy-env/CI-DEPLOY.md`),
+which never passes `--force`. The command below is for staging and for what CI refuses;
+never run it against production while a CI deploy is in progress.
 
 One command, from the checkout that carries `firebase.functions.deploy.json`, ASK USER FOR PERMISSION BEFORE RUNNING IT:
 
@@ -539,12 +636,17 @@ deploy config or `prepare-deploy.mjs`.
    ⚠️ **That artifact carries no lockfile**, so the cloud install resolves each
    spec fresh and a `^` range installs whatever is newest *at deploy time* — a
    version no CI lane ever tested. `firebase-admin` + `firebase-functions` are
-   therefore pinned **exact** (`14.5.1` / `7.4.0`); `firebase-functions@7.3.2`
+   therefore pinned **exact** (`14.7.0` / `7.4.1`); `firebase-functions@7.3.2`
    moved `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
    Express 5 in production against CI on Express 4. Bump them together with
-   `pnpm-workspace.yaml`'s catalog and the seven nested artifact manifests —
+   `pnpm-workspace.yaml`'s catalog and the eight nested artifact manifests —
    `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on drift.
    (`@google-cloud/firestore` and `sharp` still float; a known carve-out.)
+   ⚠️ Since `firebase-functions@7.4.1` a function that declares no `secrets:`
+   deploys with its secret bindings **cleared** (upstream #1968: the omitted
+   option is the SDK's `RESET_VALUE`, JSON `null`). Bind a secret only through
+   `secrets:` in code, never by hand in the console or with `gcloud`: the next
+   deploy of that codebase removes a hand-made binding.
 
 4. **`Failed to find location of Firebase Functions SDK`** — firebase-tools'
    *local* trigger analysis locates AND spawns the SDK from
@@ -586,7 +688,7 @@ deploy config or `prepare-deploy.mjs`.
    `'default'`, overridable via `FIREBASE_DATABASE_ID` — never call `getFirestore()` without the
    id, or it targets the non-existent `(default)` database and every operation fails with
    `5 NOT_FOUND`. The emulator suite must read the same id (see the storage test's `getDb`). The
-   convention is repo-wide (apps/web, apps/integrations, apps/nfe, tools/test-fixtures,
+   convention is repo-wide (apps/web, apps/nfe, tools/test-fixtures,
    `.env.example`).
 
 ## Build notes

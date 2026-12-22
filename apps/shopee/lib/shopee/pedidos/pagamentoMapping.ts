@@ -72,7 +72,7 @@ import type {
   ShopeeTenureInfo,
 } from '@delfrance/integrations-shopee';
 
-import { DESCRICAO_CUPOM_SHOPEE } from './dinheiroShopee';
+import { DESCRICAO_CUPOM_SHOPEE, encargoDoCompradorShopee } from './dinheiroShopee';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee, sufixoPagamentoShopee } from './orderIds';
 import {
   REGIAO_BR_PEDIDO,
@@ -185,9 +185,18 @@ export interface TarifasShopee {
  * where they differ.
  *
  * **(b) `spread-escrow`** (the shipped one, {@link COMPOSICAO_TARIFAS_SHOPEE}) —
- * `buyer_total_amount − (escrow_amount_after_adjustment ?? escrow_amount)`:
- * what the buyer paid minus what Shopee releases. This is the legacy
- * importer's rule, minus its `abs()`.
+ * `buyer_total_amount − encargo − (escrow_amount_after_adjustment ?? escrow_amount)`:
+ * what the buyer paid for the GOODS minus what Shopee releases. This is the
+ * legacy importer's rule, minus its `abs()`, minus the buyer's card-instalment
+ * charge ({@link encargoDoCompradorShopee}).
+ *
+ * ⚠️ The `encargo` is not a fee the SELLER pays, so it is not part of the cut.
+ * The buyer pays it on top of the goods and Shopee keeps it; the escrow is
+ * computed on the goods alone. Before 2026-12-18 the spread counted it, so
+ * `tarifas` overstated Shopee's cut by exactly that charge on every instalment
+ * order (and `valor − tarifas` understated the payout). One reader, shared with
+ * the money close, so the import and the weekly settlement subtract the same
+ * figure — `null` (nothing subtracted) whenever its clock guard refuses.
  *
  * Both arms: `tarifas = max(0, roundReais(bruto))`. ⚠️ **The clamp is
  * mandatory**, not defensive — `pagamentoSchema.tarifas` is `.min(0)`, and
@@ -230,7 +239,8 @@ export function tarifasDeShopee(
   if (composicao === COMPOSICAO_TARIFAS.spreadEscrow) {
     const pago = oi.buyer_total_amount;
     const liberado = oi.escrow_amount_after_adjustment ?? oi.escrow_amount;
-    bruto = pago == null || liberado == null ? undefined : roundReais(pago - liberado);
+    const encargo = encargoDoCompradorShopee(escrow) ?? 0;
+    bruto = pago == null || liberado == null ? undefined : roundReais(pago - encargo - liberado);
   } else {
     const comissao = oi.net_commission_fee ?? oi.commission_fee ?? 0;
     const servico = oi.net_service_fee ?? oi.service_fee ?? 0;
@@ -296,6 +306,11 @@ export type MotivoFormaShopee =
   | 'credito'
   | 'debito'
   | 'carteira'
+  /**
+   * `"SParcelado"` — Shopee BR's own buy-now-pay-later credit line. RECOGNISED,
+   * and still `outros` (99): see {@link formaPagamentoDeShopee}.
+   */
+  | 'sparcelado'
   | 'desconhecida'
   /** Nothing usable arrived — a non-string, `''` or whitespace. */
   | 'ausente';
@@ -307,6 +322,7 @@ export const MOTIVO_FORMA_SHOPEE = {
   credito: 'credito',
   debito: 'debito',
   carteira: 'carteira',
+  sparcelado: 'sparcelado',
   desconhecida: 'desconhecida',
   ausente: 'ausente',
 } as const satisfies Record<string, MotivoFormaShopee>;
@@ -356,6 +372,27 @@ const CARTEIRAS_COM_PAY: readonly string[] = ['apple', 'google', 'samsung'];
  * (register item 23): that log is how the BR vocabulary gets discovered, and it
  * carries the method name only, never a buyer field.
  *
+ * ## Two BR values that log found (production, 2026-12-14)
+ *
+ * Neither appears in any Open Platform page, sample or announcement; what they
+ * ARE comes from Shopee's consumer help pages, and the forma is Lucas's call.
+ *
+ * - **`"Maree Balance"` → 18** (`carteira_digital_transferencia_bancaria`).
+ *   Maree is the digital wallet Shopee BR renamed ShopeePay to, and this is its
+ *   BALANCE — the same forma `ShopeePay` already folds to. The arm needs BOTH
+ *   tokens, `maree` and `balance`: Maree also hosts Shopee's loans and credit,
+ *   so a bare `"Maree"` or any other Maree product must stay unmapped (and
+ *   logged) until a log shows what it is.
+ * - **`"SParcelado"` → still 99, but RECOGNISED** (`motivo: 'sparcelado'`, no
+ *   unmapped log). It is Shopee's own credit line: no card, a monthly invoice,
+ *   up to 12 installments. 03 would need a card block NT 2025.001 has nothing
+ *   true to fill with; 05 is the EMITTER's store credit (and drives the troca
+ *   credit here); 19 is loyalty, cashback or virtual credit, not a financing
+ *   line. So `xPag` stays
+ *   `"Shopee: SParcelado"`. The match is the ONE token `sparcelado`: a
+ *   `"Parcelado"` or `"Shopee Parcelado"` is not that string, and a card in
+ *   installments is a CARD (`credit` wins first).
+ *
  * ⚠️ A blank string answers `ausente` with `bruto: null`, NOT `desconhecida`
  * with `bruto: ''`. `descricaoPagamento` would otherwise be the literal
  * `"Shopee: "`, which is what SEFAZ would receive as the payment description.
@@ -392,13 +429,17 @@ export function formaPagamentoDeShopee(raw: unknown): FormaShopee {
     tokens.has('wallet') ||
     tokens.has('carteira') ||
     (tokens.has('pay') && CARTEIRAS_COM_PAY.some((marca) => tokens.has(marca))) ||
-    (tokens.has('bank') && tokens.has('transfer'));
+    (tokens.has('bank') && tokens.has('transfer')) ||
+    (tokens.has('maree') && tokens.has('balance'));
   if (carteira) {
     return {
       forma: FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria,
       motivo: MOTIVO_FORMA_SHOPEE.carteira,
       bruto,
     };
+  }
+  if (tokens.has('sparcelado')) {
+    return { forma: FORMA_PAGAMENTO.outros, motivo: MOTIVO_FORMA_SHOPEE.sparcelado, bruto };
   }
 
   reportarUmaVez('forma', bruto, () => {

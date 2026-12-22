@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 const h = vi.hoisted(() => ({
   enqueue: vi.fn(async (_payload: unknown) => {}),
@@ -33,21 +33,40 @@ vi.mock('@delfrance/data/admin/collections', () => ({
 const { POST } = await import('./route');
 
 const SECRET = 'me-webhook-secret';
+const URL_WEBHOOK = 'http://localhost:3005/api/webhooks/melhor-envio';
 
-function req(body: unknown, opts: { sig?: string; raw?: string } = {}): Request {
+type Encoding = 'base64' | 'hex';
+
+function sign(raw: string, encoding: Encoding, secret = SECRET): string {
+  return createHmac('sha256', secret).update(raw).digest(encoding);
+}
+
+/** Same length, one character changed; `a`/`b` are valid in both alphabets. */
+function flipFirst(signature: string): string {
+  return (signature.startsWith('a') ? 'b' : 'a') + signature.slice(1);
+}
+
+/** Signs in base64 by default: the shape of the example in ME's webhook doc. */
+function req(
+  body: unknown,
+  opts: { sig?: string; raw?: string; encoding?: Encoding } = {},
+): Request {
   const raw = opts.raw ?? JSON.stringify(body);
-  const signature = opts.sig ?? createHmac('sha256', SECRET).update(raw).digest('hex');
-  return new Request('http://localhost:3005/api/webhooks/melhor-envio', {
+  const signature = opts.sig ?? sign(raw, opts.encoding ?? 'base64');
+  return new Request(URL_WEBHOOK, {
     method: 'POST',
     body: raw,
     headers: { 'content-type': 'application/json', 'x-me-signature': signature },
   });
 }
 
+let info: MockInstance<typeof console.info>;
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('MELHOR_ENVIO_CLIENT_SECRET', SECRET);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  info = vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -65,7 +84,7 @@ describe('POST /api/webhooks/melhor-envio', () => {
   it('returns 401 for a missing or invalid signature', async () => {
     const raw = JSON.stringify({ event: 'order.posted', data: { id: 'lbl-1' } });
     const missing = await POST(
-      new Request('http://localhost:3005/api/webhooks/melhor-envio', {
+      new Request(URL_WEBHOOK, {
         method: 'POST',
         body: raw,
         headers: { 'content-type': 'application/json' },
@@ -76,6 +95,72 @@ describe('POST /api/webhooks/melhor-envio', () => {
     const invalid = await POST(req({}, { sig: 'deadbeef' }));
     expect(invalid.status).toBe(401);
     expect(h.enqueue).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  describe('X-ME-Signature encoding (base64 only)', () => {
+    const BODY = { event: 'order.posted', data: { id: 'lbl-1', status: 'posted' } };
+    const RAW = JSON.stringify(BODY);
+    const OTHER_RAW = JSON.stringify({ ...BODY, data: { ...BODY.data, status: 'delivered' } });
+    // base64 is the doc example's shape: 44 characters, `=`-padded.
+    const SHAPE = { base64: /^[A-Za-z0-9+/]{43}=$/, hex: /^[0-9a-f]{64}$/ } as const;
+
+    it('accepts a base64-signed body and logs nothing about the signature', async () => {
+      const sig = sign(RAW, 'base64');
+      expect(sig).toMatch(SHAPE.base64);
+
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(200);
+      expect(h.enqueue).toHaveBeenCalledOnce();
+      expect(info).not.toHaveBeenCalled();
+    });
+
+    // Production settled the encoding (75 of 75 deliveries were base64, none
+    // hex), so the #2443 hex fallback is gone: the RIGHT digest of the RIGHT
+    // body, made with the RIGHT secret, is refused when it arrives as hex.
+    it('rejects a correctly keyed HMAC of the same body when it is hex-encoded', async () => {
+      const sig = sign(RAW, 'hex');
+      expect(sig).toMatch(SHAPE.hex);
+      expect(Buffer.from(sig, 'hex').equals(Buffer.from(sign(RAW, 'base64'), 'base64'))).toBe(true);
+
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('rejects a base64 signature made with the wrong secret', async () => {
+      const res = await POST(req(BODY, { sig: sign(RAW, 'base64', 'not-the-secret') }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('rejects a valid base64 signature of a DIFFERENT body (near-miss)', async () => {
+      const sig = sign(OTHER_RAW, 'base64');
+      expect(sig).not.toBe(sign(RAW, 'base64'));
+
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+
+      // The same signature still opens the body it was made for.
+      const own = await POST(req(null, { raw: OTHER_RAW, sig }));
+      expect(own.status).toBe(200);
+    });
+
+    it.each([
+      ['base64 missing its last data character', sign(RAW, 'base64').slice(0, -2) + '='],
+      ['base64 with one character flipped', flipFirst(sign(RAW, 'base64'))],
+      ['hex missing its last character', sign(RAW, 'hex').slice(0, -1)],
+      ['hex with one character flipped', flipFirst(sign(RAW, 'hex'))],
+      ['hex digest re-encoded as base64 text', Buffer.from(sign(RAW, 'hex')).toString('base64')],
+      ['64 characters valid in both alphabets', 'A'.repeat(64)],
+      ['neither encoding', 'not a signature!'],
+      ['a lone padding character', '='],
+    ])('rejects a malformed value without throwing: %s', async (_label, sig) => {
+      const res = await POST(req(BODY, { sig }));
+      expect(res.status).toBe(401);
+      expect(h.enqueue).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps invalid JSON as a deterministic 400', async () => {

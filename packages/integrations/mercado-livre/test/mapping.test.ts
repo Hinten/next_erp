@@ -20,8 +20,15 @@ import {
   buildItemPayload,
   buildUserProductItemPayload,
   estadoFromMlStatus,
+  userProductMemberAttributes,
   userProductMemberInputs,
 } from '../src/mapping/itemPayload';
+import {
+  ML_ATTR_ITEM_CONDITION,
+  USER_PRODUCT_GROUPING_FLOOR,
+  groupingFromFamily,
+  isGroupingAttribute,
+} from '../src/mapping/userProductGrouping';
 import {
   attributesFromItem,
   skuFromAttributes,
@@ -436,6 +443,9 @@ describe('buildUserProductItemPayload', () => {
     attributes: [attrSku('SKU-PAI'), attrWeightKg(0.3)],
     pictures: [{ id: 'PIC-PAI' }],
     member,
+    // Ignored on a create; an update without it throws (21/12/2026 — see the
+    // grouping describe below).
+    grouping: USER_PRODUCT_GROUPING_FLOOR,
   };
 
   it('a CREATE carries family_name, the create-only fields and the price', () => {
@@ -504,23 +514,32 @@ describe('buildUserProductItemPayload', () => {
     expect(attrs.find((a) => a.id === 'SELLER_SKU')?.value_name).toBe('SKU-PAI');
   });
 
-  it('carries the parent-sku characteristic to the member, id-less (#1400)', () => {
+  it('carries the parent-sku characteristic to a CREATED member, id-less (#1400)', () => {
     // The family attribute list is what `assemblePublishInput` produces, so an
     // id-less entry there is exactly how the parent sku reaches a member.
     const attributes = [...(base.attributes ?? []), attrSkuPai('SKU-PAI')];
-    for (const isUpdate of [false, true]) {
-      const data = buildUserProductItemPayload({ ...base, attributes, isUpdate });
-      const attrs = data.attributes as Array<Record<string, unknown>>;
-      const skuPai = attrs.filter((a) => a.name === ML_ATTR_SKU_PAI_NOME);
-      // Present on the UPDATE too: its VALUE is not in ML's family hash, so an
-      // edited parent sku must be able to propagate.
-      expect(skuPai).toHaveLength(1);
-      expect(skuPai[0]).toEqual({ name: ML_ATTR_SKU_PAI_NOME, value_name: 'SKU-PAI' });
-      // ⚠️ It must NOT carry an id — `SELLER_SKU` is the member's and ML allows
-      // one per item. And it must not displace that one.
-      expect(skuPai[0]!.id).toBeUndefined();
-      expect(attrs.find((a) => a.id === 'SELLER_SKU')?.value_name).toBe('SKU-M');
-    }
+    const data = buildUserProductItemPayload({ ...base, attributes, isUpdate: false });
+    const attrs = data.attributes as Array<Record<string, unknown>>;
+    const skuPai = attrs.filter((a) => a.name === ML_ATTR_SKU_PAI_NOME);
+    expect(skuPai).toHaveLength(1);
+    expect(skuPai[0]).toEqual({ name: ML_ATTR_SKU_PAI_NOME, value_name: 'SKU-PAI' });
+    // ⚠️ It must NOT carry an id — `SELLER_SKU` is the member's and ML allows
+    // one per item. And it must not displace that one.
+    expect(skuPai[0]!.id).toBeUndefined();
+    expect(attrs.find((a) => a.id === 'SELLER_SKU')?.value_name).toBe('SKU-M');
+  });
+
+  it('⚠️ an UPDATE no longer carries it — a custom is a grouping attribute (21/12/2026)', () => {
+    // It used to ride the update so an edited parent sku would propagate. From
+    // 21/12/2026 ML refuses a custom-attribute edit on `PUT /items` (they go
+    // through `PUT /user-products-families/{id}/user-products`), and the publish
+    // pre-flight refuses a CHANGED value before this builder runs — so what is
+    // dropped here is always the value ML already holds.
+    const attributes = [...(base.attributes ?? []), attrSkuPai('SKU-PAI')];
+    const data = buildUserProductItemPayload({ ...base, attributes, isUpdate: true });
+    const attrs = data.attributes as Array<Record<string, unknown>>;
+    expect(attrs.some((a) => a.name === ML_ATTR_SKU_PAI_NOME)).toBe(false);
+    expect(attrs.find((a) => a.id === 'SELLER_SKU')?.value_name).toBe('SKU-M');
   });
 
   it('sends NO parent-sku characteristic when the caller passes none', () => {
@@ -543,6 +562,171 @@ describe('buildUserProductItemPayload', () => {
         member: { ...member, pictureIds: ['PIC-AZUL'] },
       }).pictures,
     ).toEqual([{ id: 'PIC-AZUL' }]);
+  });
+});
+
+/**
+ * 21/12/2026 (DevCenter news of 09/12/2026, reference `pt_br/preco-variacao`):
+ * `PUT /items/{id}` answers an error when it edits a grouping attribute
+ * ("atributo de agrupamento") on a listing created in or migrated to User
+ * Products. Every member republish is such a PUT, so its body must carry none —
+ * while the attributes that are NOT grouping must keep going, or the fix turns a
+ * loud rejection into a silent loss of every other attribute edit.
+ */
+describe('buildUserProductItemPayload — grouping attributes (21/12/2026)', () => {
+  // What `GET /user-products-families/{id}` says about this família.
+  const grouping = groupingFromFamily({
+    attributes: [
+      { id: 'BRAND', name: 'Marca', hierarchy: 'PARENT_PK' },
+      { id: 'MODEL', name: 'Modelo', hierarchy: 'PARENT_PK' },
+    ],
+    child_attributes_ids: ['SIZE'],
+    custom_attributes_names: [ML_ATTR_SKU_PAI_NOME],
+  });
+  const member = {
+    produtoId: 'child-1',
+    availableQuantity: 4,
+    // COLOR is the member's own axis, and deliberately ABSENT from the família's
+    // `child_attributes_ids` above: the floor must not depend on that read.
+    attributeCombinations: [attrColor('Azul'), attrSize('M'), { name: 'Sabor', value_name: 'Uva' }],
+    attributes: [attrSku('SKU-M'), attrSizeGridRowId('GRID:3')],
+  };
+  const input = {
+    familyName: 'Camiseta Básica',
+    condition: 'new' as const,
+    attributes: [
+      attrBrand('Del'),
+      { id: 'MODEL', value_name: 'Básica' },
+      { id: ML_ATTR_ITEM_CONDITION, value_id: '2230284' },
+      { id: 'MATERIAL', value_name: 'Algodão' },
+      attrWeightKg(0.3),
+      attrSkuPai('SKU-PAI'),
+    ],
+    member,
+    grouping,
+  };
+  const idsOf = (data: Record<string, unknown>): Array<string | null> =>
+    (data.attributes as Array<{ id?: string; name?: string }>).map((a) => a.id ?? a.name ?? null);
+
+  it('an UPDATE sends no PARENT_PK, CHILD_PK, custom, ITEM_CONDITION or member axis', () => {
+    const ids = idsOf(buildUserProductItemPayload({ ...input, isUpdate: true }));
+    for (const grouped of [
+      'BRAND',
+      'MODEL',
+      ML_ATTR_ITEM_CONDITION,
+      'SIZE',
+      'COLOR',
+      'Sabor',
+      ML_ATTR_SKU_PAI_NOME,
+    ]) {
+      expect(ids).not.toContain(grouped);
+    }
+  });
+
+  it('⚠️ NEAR-MISS: the attributes that are NOT grouping still ride the update', () => {
+    // MATERIAL / WEIGHT / SELLER_SKU / SIZE_GRID_ROW_ID are none of PARENT_PK,
+    // CHILD_PK or custom — exactly the per-variant attributes ML says stay free.
+    // Dropping them would silently lose every non-grouping edit.
+    expect(idsOf(buildUserProductItemPayload({ ...input, isUpdate: true }))).toEqual([
+      'MATERIAL',
+      'WEIGHT',
+      'SELLER_SKU',
+      'SIZE_GRID_ROW_ID',
+    ]);
+  });
+
+  it('a CREATE still carries every attribute — POST /items is not affected', () => {
+    const ids = idsOf(buildUserProductItemPayload({ ...input, isUpdate: false }));
+    expect(ids).toEqual(
+      expect.arrayContaining(['BRAND', 'MODEL', 'COLOR', 'SIZE', 'Sabor', ML_ATTR_SKU_PAI_NOME]),
+    );
+  });
+
+  it('the FLOOR alone still strips customs, ITEM_CONDITION and the member axes', () => {
+    // ML gave the member no `family_id`, so there was no record to read.
+    const ids = idsOf(
+      buildUserProductItemPayload({
+        ...input,
+        grouping: USER_PRODUCT_GROUPING_FLOOR,
+        isUpdate: true,
+      }),
+    );
+    expect(ids).toEqual(['BRAND', 'MODEL', 'MATERIAL', 'WEIGHT', 'SELLER_SKU', 'SIZE_GRID_ROW_ID']);
+  });
+
+  it('an UPDATE left with only grouping attributes sends NO attributes key at all', () => {
+    const data = buildUserProductItemPayload({
+      ...input,
+      attributes: [attrBrand('Del')],
+      member: { ...member, attributes: [] },
+      isUpdate: true,
+    });
+    expect(data).not.toHaveProperty('attributes');
+    // …while the rest of the edit still goes.
+    expect(data.available_quantity).toBe(4);
+  });
+
+  it('an UPDATE without a classification THROWS rather than send everything', () => {
+    expect(() =>
+      buildUserProductItemPayload({ ...input, grouping: undefined, isUpdate: true }),
+    ).toThrow(/grouping/);
+    expect(() => buildUserProductItemPayload({ ...input, grouping: null, isUpdate: true })).toThrow(
+      /grouping/,
+    );
+  });
+
+  it('userProductMemberAttributes is exactly what a create sends', () => {
+    const created = buildUserProductItemPayload({ ...input, isUpdate: false });
+    expect(userProductMemberAttributes(input).map(attributeToMercadoLivre)).toEqual(
+      created.attributes,
+    );
+  });
+});
+
+describe('groupingFromFamily / isGroupingAttribute', () => {
+  const grouping = groupingFromFamily({
+    attributes: [
+      { id: 'BRAND', hierarchy: 'PARENT_PK' },
+      // ⚠️ Counted as PARENT_PK even when the tag is not spelled so — see the
+      // docblock: over-classifying costs an edit, under-classifying a rejection.
+      { id: 'LINE', hierarchy: null },
+      { id: null },
+    ],
+    child_attributes_ids: ['COLOR', 'SIZE', ''],
+    custom_attributes_names: ['Código de referência'],
+  });
+
+  it('reads PARENT_PK from attributes[] and CHILD_PK from child_attributes_ids', () => {
+    expect([...grouping.parentIds]).toEqual(['BRAND', 'LINE']);
+    expect([...grouping.childIds]).toEqual(['COLOR', 'SIZE']);
+    expect([...grouping.customNames]).toEqual(['Código de referência']);
+  });
+
+  it('classifies ids and every id-less custom as grouping', () => {
+    for (const id of ['BRAND', 'LINE', 'COLOR', 'SIZE', ML_ATTR_ITEM_CONDITION]) {
+      expect(isGroupingAttribute({ id }, grouping)).toBe(true);
+    }
+    // A custom the família does not list is STILL grouping: ML hashes every
+    // custom's name, so the record cannot vouch for a new one.
+    expect(isGroupingAttribute({ id: undefined }, grouping)).toBe(true);
+    expect(isGroupingAttribute({ id: null }, grouping)).toBe(true);
+    expect(isGroupingAttribute({ id: '' }, grouping)).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: a lookalike or a lower-cased id is a different attribute', () => {
+    for (const id of ['COLOR_FAMILY', 'color', 'BRAND ', 'SELLER_SKU', 'GTIN', 'MATERIAL']) {
+      expect(isGroupingAttribute({ id }, grouping)).toBe(false);
+    }
+  });
+
+  it('a sparse família record yields the floor, not a parse failure', () => {
+    const vazio = groupingFromFamily({
+      attributes: [],
+      child_attributes_ids: [],
+      custom_attributes_names: [],
+    });
+    expect(isGroupingAttribute({ id: 'BRAND' }, vazio)).toBe(false);
+    expect(isGroupingAttribute({ id: ML_ATTR_ITEM_CONDITION }, vazio)).toBe(true);
   });
 });
 
@@ -629,6 +813,7 @@ describe('buildItemPayload / buildUserProductItemPayload — shipping mode', () 
       availableQuantity: 4,
       attributeCombinations: [attrColor('Azul')],
     },
+    grouping: USER_PRODUCT_GROUPING_FLOOR,
   };
 
   it.each([false, true])('legacy builder sends it — isUpdate=%s', (isUpdate) => {

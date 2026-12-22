@@ -55,8 +55,8 @@ const linha = (e: Partial<EventoDeChamada>, o: Partial<OpcoesObservadorAmazon> =
   linhaDaChamada(eventoDeChamada(e), opcoes(o)).linha;
 
 describe('the call line is a projection', () => {
-  it('★ has EXACTLY the 26 keys of CHAVES_DA_LINHA, in order, and every value is a primitive', () => {
-    expect(CHAVES_DA_LINHA).toHaveLength(26);
+  it('★ has EXACTLY the 27 keys of CHAVES_DA_LINHA, in order, and every value is a primitive', () => {
+    expect(CHAVES_DA_LINHA).toHaveLength(27);
     const l = linha({});
     expect(Object.keys(l)).toEqual([...CHAVES_DA_LINHA]);
     for (const [k, v] of Object.entries(l)) {
@@ -634,6 +634,37 @@ describe('registrarEventoAmazon', () => {
     expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
   });
 
+  it('step 10 adds `definicao`: written as given, with its `conta` and `fluxo`; its near-misses are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    registrarEventoAmazon(
+      logger,
+      'definicao',
+      'INFO',
+      '[amazon] definicao baixada',
+      { acao: 'definicao', resultado: 'baixada', productType: 'TIPO_TESTE' },
+      { conta: CONTA, fluxo: 'definicao' },
+    );
+    expect(linhas).toEqual([
+      {
+        nivel: 'info',
+        mensagem: '[amazon] definicao baixada',
+        meta: {
+          acao: 'definicao',
+          resultado: 'baixada',
+          productType: 'TIPO_TESTE',
+          evento: 'definicao',
+          conta: CONTA,
+          fluxo: 'definicao',
+        },
+      },
+    ]);
+    const quase = ['definicoes', 'Definicao', 'definição', 'definition', 'definicao ', 'esquema'];
+    for (const evento of quase) {
+      registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
+    }
+    expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
+  });
+
   it('an evento outside the closed set is <invalido> (near-misses of the step-3, step-4, step-5, step-14, step-15 and step-20 names)', () => {
     const { logger, linhas } = loggerEspiao();
     registrarEventoAmazon(logger, 'tarefas' as never, 'INFO', 'm', {});
@@ -1104,5 +1135,57 @@ describe('★ totality: the observer never throws (the code exchange runs it aft
     for (const corpo of corpos) {
       if (corpo !== null) expect(() => mascararTexto(corpo, { digitos: true })).not.toThrow();
     }
+  });
+});
+
+describe("mensagemErro — the listings 4xx message (redacao.ts's one named exception)", () => {
+  const LISTING = '/listings/2021-08-01/items/AXXXXXXXXXXXXX/SKU-1';
+  const corpo = JSON.stringify({
+    errors: [{ code: 'InvalidInput', message: `Invalid mode (cpf ${CPF_PONTUADO})`, details: 'd' }],
+  });
+
+  it('★ a refused listings PATCH carries the masked message; the excerpt still redacts it', () => {
+    const l = linha({
+      operacao: 'patchListingsItem',
+      metodo: 'PATCH',
+      caminho: LISTING,
+      status: 400,
+      resultado: 'http',
+      codigosErro: ['InvalidInput'],
+      corpo,
+    });
+    expect(l.mensagemErro).not.toBeNull();
+    expect(l.mensagemErro).toContain('Invalid mode');
+    expect(l.mensagemErro).not.toContain(CPF_PONTUADO);
+    expect(l.trechoCorpo).toBe(
+      `{"errors":[{"code":"InvalidInput","message":"<redacted>","details":"<redacted>"}]}`,
+    );
+    expect(l.mascarados).toBeGreaterThanOrEqual(1);
+    expect(l.mensagemErro).not.toContain('AXXXXXXXXXXXXX');
+  });
+
+  it('★ near-miss: the same body on an orders path, a listings 401/403/5xx, an LWA call or no ref version → null', () => {
+    const base = { caminho: LISTING, status: 400, resultado: 'http' as const, corpo };
+    expect(linha({ ...base, caminho: GET_ORDER }).mensagemErro).toBeNull();
+    for (const status of [401, 403]) {
+      expect(linha({ ...base, status, resultado: 'auth' }).mensagemErro, String(status)).toBeNull();
+    }
+    expect(linha({ ...base, status: 500 }).mensagemErro).toBeNull();
+    expect(linha({ ...base, destino: 'lwa' }).mensagemErro).toBeNull();
+    expect(linha({ ...base, refCredencial: REF_CONSENTIMENTO }).mensagemErro).toBeNull();
+  });
+
+  it('a success line never carries one', () => {
+    expect(
+      linha({ caminho: LISTING, status: 200, corpo: '{"sku":"SKU-1"}' }).mensagemErro,
+    ).toBeNull();
+  });
+
+  it(`is cut to MAX_CAMPO_TEXTO_BYTES (${MAX_CAMPO_TEXTO_BYTES})`, () => {
+    const longo = JSON.stringify({
+      errors: [{ code: 'InvalidInput', message: 'word '.repeat(80) }],
+    });
+    const l = linha({ caminho: LISTING, status: 400, resultado: 'http', corpo: longo });
+    expect(bytesUtf8(l.mensagemErro ?? '')).toBe(MAX_CAMPO_TEXTO_BYTES);
   });
 });

@@ -98,6 +98,17 @@ export function createFakeDevolucaoPort(init?: {
       return readDoc(`pedidos/${pedidoId}`);
     },
 
+    async listSaidasDaEntrada(entradaId) {
+      return [...docs].flatMap(([path, doc]) =>
+        path.startsWith('pedidos/') &&
+        doc?.ehSaida === true &&
+        Array.isArray(doc.entradasRelacionadas) &&
+        doc.entradasRelacionadas.includes(entradaId)
+          ? [path.split('/')[1]!]
+          : [],
+      );
+    },
+
     async getIntegracao(integracaoId) {
       return readDoc(`integracao/${integracaoId}`);
     },

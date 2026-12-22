@@ -482,6 +482,30 @@ describe('findOrCreateCliente — cascade and stamps', () => {
     });
   });
 
+  it('creates a placeholder-named cliente under its formatted phone, and keeps a real short name', async () => {
+    const fake = new FakeDb();
+    const dot = await findOrCreateCliente(db(fake), {
+      fields: fields({ nome: '.', telefone: TELEFONE_RAW }),
+      nowMs: NOW_MS,
+    });
+    expect(fake.storedDoc(CLIENTES, dot.clienteId)).toMatchObject({
+      nome: '+55 (11) 99999-8888',
+    });
+    const fakeJo = new FakeDb();
+    const jo = await findOrCreateCliente(db(fakeJo), {
+      fields: fields({ nome: 'Jo', cpf_cnpj: CPF_B, telefone: TELEFONE_RAW }),
+      nowMs: NOW_MS,
+    });
+    expect(fakeJo.storedDoc(CLIENTES, jo.clienteId)).toMatchObject({ nome: 'Jo' });
+    const semTelefone = new FakeDb();
+    const semNome = await findOrCreateCliente(db(semTelefone), {
+      fields: fields({ nome: '.', telefone: null }),
+      nowMs: NOW_MS,
+    });
+    // Nothing better to show: the one character stays rather than nothing.
+    expect(semTelefone.storedDoc(CLIENTES, semNome.clienteId)).toMatchObject({ nome: '.' });
+  });
+
   it('dedups by cpf_cnpj first, reporting the leg that matched', async () => {
     const fake = new FakeDb();
     fake.seed(CLIENTES, 'cli-a', { nome: 'Ana Maria Souza', cpf_cnpj: CPF_A });
@@ -565,6 +589,8 @@ describe('findOrCreateCliente — cascade and stamps', () => {
     expect(fake.storedDoc(CLIENTES, 'cli-a')).toEqual({
       tipo: TIPO_CLIENTE.pessoaFisica,
       nome: 'Ana Maria Souza',
+      nomeBusca: 'ana maria souza',
+      nomeBuscaFragmentos: expect.arrayContaining(['mar', 'sou']),
       cpf_cnpj: CPF_A,
       observacoesInternas: 'cliente antigo',
       ultimaModificacao: NOW_MS,

@@ -12,9 +12,11 @@
  * a payload announcing a foreign `application_id` is refused 403 before anything
  * is enqueued or written, which removes the anonymous amplification (an enqueue,
  * a Firestore create on the failure path, up to 5 sweep re-drives and one
- * rate-limited ML API call per POST). It fails OPEN when unconfigured or when
- * the field is absent — see lib/marketplace/notificacoes/webhookOrigin.ts for why, and for
- * why ML's published source-IP list was declined. A header-inventory probe used
+ * rate-limited ML API call per POST). Since 2026-12-18 a notification that would
+ * be enqueued WITHOUT an `application_id` is refused the same way (see the
+ * `absent` branch below). It still fails OPEN when unconfigured — see
+ * lib/marketplace/notificacoes/webhookOrigin.ts for why, and for why ML's
+ * published source-IP list was declined. A header-inventory probe used
  * to run first, to settle from live traffic whether ML ever sends a signature
  * header; the first live run answered NO and the probe was removed, so the
  * remaining follow-up is a secret path segment on the callback URL.
@@ -144,7 +146,7 @@ const REFETCH_SCHEDULE_DELAY_SECONDS = 10;
  * the root pulls the Functions runtime into an App Hosting server bundle.
  */
 function logDelivery(
-  disposition: 'enfileirado' | 'persistido' | 'ignorado' | 'ruido' | 'descartado',
+  disposition: 'enfileirado' | 'persistido' | 'ignorado' | 'ruido' | 'descartado' | 'recusado',
   payload: { topic: string; resource: string; user_id?: number | null } | null,
   extra?: Readonly<Record<string, unknown>>,
 ): void {
@@ -181,11 +183,6 @@ export async function POST(req: Request): Promise<NextResponse> {
     console.warn('[mercado-livre/webhook] rejecting notification from a foreign application_id');
     return NextResponse.json({ error: 'application_id desconhecido' }, { status: 403 });
   }
-  if (origin === 'absent') {
-    // Accepted (see webhookOrigin.ts), but ML documents this field on every
-    // topic — if this ever fires for genuine traffic we want to know.
-    console.warn('[mercado-livre/webhook] notification without application_id — origin unverified');
-  }
 
   // Noise (health ping / missing topic+resource) → ack without enqueuing.
   const payload = parseNotificationBody(body);
@@ -204,6 +201,30 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!shouldEnqueueTopic(payload.topic)) {
     logDelivery('ignorado', payload);
     return NextResponse.json({ ok: true, accepted: false, ignored: true });
+  }
+
+  // A notification that would be ENQUEUED must name our application. A body with
+  // no readable `application_id` is refused exactly like a foreign one: it is the
+  // same anonymous amplification #811 closes (an enqueue, a function run, ML API
+  // calls and, on failure, a Firestore document plus sweep re-drives).
+  //
+  // ⚠️ Placed HERE on purpose, not beside the `foreign` check. Noise and ignored
+  // topics above cost nothing, so they keep their 200: a ping or a URL check
+  // without the field must not get a 403. The verdict is still the RAW-body one
+  // computed before the parse, and nothing is enqueued or written before it.
+  //
+  // This used to fail open (`absent` was accepted with a warn) until live traffic
+  // showed ML always sends the field: 22,960 deliveries over 9 topics from
+  // 2026-12-14 to 12-18, none without it. `post_purchase` was not yet subscribed
+  // then. If it ever arrives without the field, it shows as
+  // `jsonPayload.disposition="recusado"`; and when ML posts to this route
+  // directly (no relay in between), ML files a refused delivery in
+  // `missed_feeds`, which the daily missed-feeds sweep replays without passing
+  // through this gate. The unconfigured case (`skip`) still fails open.
+  if (origin === 'absent') {
+    console.warn('[mercado-livre/webhook] rejecting a notification without application_id');
+    logDelivery('recusado', payload, { motivo: 'application_id ausente' });
+    return NextResponse.json({ error: 'application_id ausente' }, { status: 403 });
   }
 
   // Enqueue the lean payload; the queue processes it out-of-band at a bounded

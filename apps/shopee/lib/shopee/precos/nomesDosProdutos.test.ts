@@ -18,7 +18,7 @@ class FakeDbComLote extends FakeDb {
   /** Every `getAll`: the ids read and the mask. */
   readonly leiturasEmLote: { ids: string[]; campos: string[] | null }[] = [];
 
-  getAll(...args: unknown[]) {
+  override getAll(...args: unknown[]) {
     const ultimo = args[args.length - 1];
     const opcoes =
       typeof ultimo === 'object' && ultimo !== null && 'fieldMask' in ultimo

@@ -86,7 +86,7 @@ export function getApp(serviceAccountPath?: string): App {
  * edition uses a database literally named `default` — NOT the free-tier
  * `(default)` that the Admin SDK assumes when no id is passed; omitting the
  * id there yields `5 NOT_FOUND` on every read/write. Mirrors
- * `apps/web`'s `getFirebaseFirestore()` and `apps/integrations`.
+ * `apps/web`'s `getFirebaseFirestore()` and `apps/functions`' `getDb()`.
  */
 export function db(serviceAccountPath?: string): Firestore {
   const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || 'default';

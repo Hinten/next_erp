@@ -1,15 +1,13 @@
 # tools/migrations/
 
-One-time, re-runnable scripts that reshape data that already exists. This is the
-repo's answer to a schema change on live data — **not** a dual-shape read, a
-compat branch, a lazy backfill-on-read, or a derived field kept in sync by a
-trigger. Those all buy "survive indefinitely without a cutover", and there **is**
-a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
-bought and leave permanent compat code nobody deletes.
+One-time, re-runnable scripts that reshape data that already exists. Next ERP is
+in production. Treat the original project cutover as historical. Rehearse
+changes in staging, preserve compatible reads during rollout and guard every
+write against concurrent changes. See root `CLAUDE.md` rule 8.
 
-Forty-three dated subfolders live under `src/` today — thirty-two that write
+Forty-nine dated subfolders live under `src/` today — thirty-seven that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
-`audit.ts`), nine read-only audits (`audit.ts` alone), and two read-only
+`audit.ts`), ten read-only audits (`audit.ts` alone, or `auditar.ts`), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
 the whole-`pedidos` walks and plans the queries proposed to speed them up
 ([`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)), and
@@ -25,11 +23,18 @@ they share.
 `2026-08-ml-precos-ghost-keys` has no runbook. It is the exception, not the
 pattern.
 
-One undated folder sits beside them: `src/intFreteAdocao/`, the `int_frete`
+Two undated folders sit beside them. `src/intFreteAdocao/` is the `int_frete`
 adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `2026-10-li-int-frete` and `2026-10-amazon-int-frete`, each a thin
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
-(`executar.ts`), so the STOP verdict exists once.
+(`executar.ts`), so the STOP verdict exists once. `src/cutover/` is not a
+migration at all: it is the `cutover` command that runs the data move and every
+pass of the window overnight, in order, behind guards, and resumably after a
+crash — [`cutover.README.md`](cutover.README.md). One migration of the window is
+deliberately not in it: `2026-12-nfe-config-default` copies each filial's legacy
+NF-e numbering to the document the services read, and a person runs it after the
+night and compares the numbers before the first invoice
+([`nfe-config-default.README.md`](nfe-config-default.README.md)).
 
 Two one-time Mercado Livre tools follow this contract from OUTSIDE this
 package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
@@ -45,10 +50,7 @@ the target would still pass it.
 
 ## The contract
 
-1. **Idempotent and re-runnable.** Not optional: the legacy app keeps writing
-   the source project until the window switches it off, so a run before the
-   migration window is superseded and the authoritative run is the one
-   _inside_ it.
+1. **Idempotent and re-runnable.** Confirm that a second pass makes no changes.
 2. **`--project <id>` is required and is matched against the service account.**
    The runner never infers the target from the environment, and `migrationDb`
    refuses when the credentials name a different project (`src/admin.ts`) — so a
@@ -99,7 +101,7 @@ pnpm --filter @delfrance/migrations migrate:<name> --project <staging-id> --appl
 
 ### Concurrency
 
-These scripts run inside the cutover freeze, where every minute is downtime, so
+These scripts were designed for the original cutover freeze, so
 a strictly sequential loop of one round trip per document is a cost, not a
 style. And the round trip is long: from a laptop, `pedido-itens-chaves`
 measured ≈0.2–0.3 s per guarded write on the production copy (2026-12-03), not
@@ -184,6 +186,7 @@ with one write per document, formerly 16 per page unless the row says otherwise:
 | `pedido-itens-chaves` (#2303)                             | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
 | `drop-embeddings`                                         | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
 | `cliente-ultima-modificacao`                              | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
+| `cliente-busca` (the pool drains at each page)            | not measured                 | ≈ 12 min                    |
 | `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
 | `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
 | `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |
@@ -203,9 +206,7 @@ plus a round trip.
 - `pedido-pagamento-micros`, `historico-estoque-v2`, `deposito-outer-ref` —
   blind (tier 0) 400-op `WriteBatch`es committed inline in the walk: one RPC per
   400 writes, so the width does not apply; only read-ahead would.
-- `kit-dimensoes` pools its whole write phase in one go after the walk, and its
-  write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
-  write per-unit transactions or atomic batches, not one guarded
+- `ml-lastmarketplaceupdate` and `produto-sem-variacoes` write per-unit transactions or atomic batches, not one guarded
   update per document; `claims-remint` writes Auth claims, not Firestore;
   `whatsapp-contato-cliente` has its own walk (`walk.ts`) and commits atomic
   100-op batches with a native precondition on every operation, paced by a ramp
@@ -247,9 +248,12 @@ So a key walk needs exactly one index, and it must be declared:
    when a key-only index has no listed reader.
 3. After the index deploy, prove the planner uses it:
    `node --env-file=../../.env.local scripts/check-key-walks.mjs --project <id>`
-   (exit 1 = a page that scans, or a usage error such as an unknown flag or an
-   `--only` naming no collection in `key-walks.json`; 2 = an empty collection it
-   couldn't plan; 0 = every probed walk seeks). A row with `parent` is not probed: the checker
+   (exit 1 = a page that scans, a page whose rows came back with no plan at any
+   limit tried (`PLAN LOST` — unproven, not proven bad; the SDK drops explain
+   stats sent in a row-less message, see the script's header), or a usage error
+   such as an unknown flag or an `--only` naming no collection in
+   `key-walks.json`; 2 = a collection whose page 1 returned 0 rows; 0 = every
+   probed walk seeks). A row with `parent` is not probed: the checker
    builds a root `collection(<collection>)`, which plans nothing for a per-parent
    subcollection walk. It prints that row as `NOT PROBED`, counts it toward no
    exit code, and its index is confirmed **READY** in the project's index list
@@ -273,8 +277,7 @@ So #1896 deletes the key indexes `key-walks.json` lists, minus `PERMANENTES`.
 ⚠️ **Agents never run these against production.** Staging is a rehearsal —
 dry-run counts, then a clean second pass as the idempotence check — and staging
 data is disposable and re-seedable from `tools/test-fixtures`, so a script only
-has to be correct against _production_ shapes. The production run belongs to the
-migration window; surface it, ask, and open a `needs-migration-window` issue.
+has to be correct against _production_ shapes. Document production steps, verification and rollback for a human operator.
 
 ⚠️ **A merged script nobody runs is a no-op** — the script is not done until its
 issue exists.
