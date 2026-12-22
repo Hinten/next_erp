@@ -123,7 +123,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     ...(r.kind === 'recusado'
       ? {
           recusas: r.recusas.length,
-          codigos: [...new Set(r.recusas.map((x) => x.codigo))].sort().join(','),
+          codigos: [...new Set(r.recusas.map((x) => x.codigo))].join(','),
         }
       : {}),
   });
