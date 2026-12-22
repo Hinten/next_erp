@@ -27,17 +27,19 @@
  * An Enviar with "Mostrar na loja" ends with the same three steps, with these differences: the main
  * product's store id is the one this run knows (a product it created included); the gate also reads
  * the run's own variations its index query does not return yet; a main product already shown at the
- * gate goes on to `mostrar-pai`; and a shown main product's end mirrors its link documents, marks the
- * produto published, takes it out of `ocultos`, and is the Enviar's own end (`com-problemas` when a
- * variation's problem was recorded). Under a listing dry run that end is `simulado`, or
- * `com-problemas` when a problem was recorded, and a main product found shown is neither mirrored,
- * marked published nor taken out of `ocultos`.
+ * gate goes on to `mostrar-pai`; one still hidden is not shown (`sem-fotos`) while the ERP has a
+ * product photo and the store shows none of ours, but a listing dry run does not ask; and a shown
+ * main product's end mirrors its link documents, marks the produto published, takes it out of
+ * `ocultos`, and is the Enviar's own end (`com-problemas` when a variation's problem was recorded).
+ * Under a listing dry run that end is `simulado`, or `com-problemas` when a problem was recorded, and
+ * a main product found shown is neither mirrored, marked published nor taken out of `ocultos`.
  */
 import { produtoCollection } from '@delfrance/data/admin/collections';
 import { marcarProdutoPublicado } from '@delfrance/data/admin/produtos';
 import {
   type ProdutoCompletoDetalheLi,
   type ResultadoIdPrecoLi,
+  lerImagensDaListaLi,
   lerPrecosPorIdLi,
 } from '@delfrance/integrations-loja-integrada';
 import {
@@ -54,6 +56,7 @@ import {
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
   preflightStatusLi,
+  temFotoNossaNaLojaLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
 
@@ -74,9 +77,9 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import { fimDoEnviar } from './desfechoEnviar';
+import { ausenteNoErp, fimDoEnviar } from './desfechoEnviar';
 import { ecoDoPaiLi } from './ecoAnuncio';
-import { modoDoEnviarLi } from './entradaEnviar';
+import { contarFotosDoErpLi, modoDoEnviarLi } from './entradaEnviar';
 import {
   lerContaDoPreflightLi,
   lerProdutoBrutoLi,
@@ -466,6 +469,26 @@ async function filhosVinculadosLi(e: EntradaDoPassoLi): Promise<FilhoVinculadoLi
 const precoDaLinhaAcimaDeZeroLi = (r: ResultadoIdPrecoLi | undefined) =>
   r?.tipo === 'linha' && precoAcimaDeZeroLi(r.linha.cheio);
 
+/**
+ * What an Enviar checks of a main product the store does not show yet: with a product photo in the
+ * ERP, whether its file is usable or not, one of ours must stand in the store. `null`: it does, the
+ * ERP has none, or nothing is going to be shown (a dry run). A photo list that does not read is
+ * looked at again.
+ */
+async function semFotoNossaLi(
+  e: EntradaDoPassoLi,
+  { base, idLi, f0 }: MembroLidoLi<'produto-imagens'>,
+): Promise<DesfechoDoPassoLi | null> {
+  const { contaId, produtoId: raiz, fotos } = e.doc;
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) return null;
+  const imagens = lerImagensDaListaLi(base.detalhe.imagens);
+  if (imagens.leitura !== 'ok') return olharLi(f0);
+  if (temFotoNossaNaLojaLi(fotos, idLi, imagens.itens)) return null;
+  const noErp = await contarFotosDoErpLi(e.db, raiz);
+  if (noErp === null) return ausenteNoErp(e, raiz, f0);
+  return noErp > 0 ? fim(erro({ codigo: CODIGO_ANUNCIO_LI.semFotos, params: {} }, f0)) : null;
+}
+
 /** The `gate` step (module header). Writes nothing to the store. */
 async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao, produtoId: raiz } = e.doc;
@@ -480,6 +503,8 @@ async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   }
   const ids = idsDosFilhosLi(d);
   if (ids === null) return olharLi(f0);
+  const semFoto = acao === ACAO_ANUNCIO_LI.enviar ? await semFotoNossaLi(e, pai) : null;
+  if (semFoto !== null) return semFoto;
 
   const naLoja = (await filhosVinculadosLi(e)).filter((c) => ids.includes(c.idLi));
   const crido = (c: FilhoVinculadoLi) =>

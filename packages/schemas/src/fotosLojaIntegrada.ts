@@ -552,6 +552,16 @@ export function nossasNaLojaLi(
 }
 
 /**
+ * Does the store show a product photo of OURS on `idLi`? One that stands, not only one we posted. Our
+ * size chart does not count, nor does a record of another store product.
+ */
+export const temFotoNossaNaLojaLi = (
+  r: RegistroFotosLi | null,
+  idLi: number,
+  imagens: readonly ImagemDoDetalheLi[],
+): boolean => r?.idLi === idLi && nossasNaLojaLi(r, imagens).some((f) => !f.tabela);
+
+/**
  * Does an open delete phase still have a reason to delete, on this read? `apagando-antigas`: more
  * than half of the new product photos stand. `desfazendo`: a photo of the old set stands that is not
  * our chart. Any other phase: no. Line 1 of {@link decidirFotosLi}; a delete step asks it again on

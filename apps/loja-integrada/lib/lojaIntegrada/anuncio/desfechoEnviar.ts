@@ -63,11 +63,15 @@ export function notaAcumuladaLi<C extends CodigoNotaAnuncioLi>(
 }
 
 /** The member's ERP produto is gone: the family the run started from no longer stands. */
-export function ausenteNoErp(e: EntradaDoPassoLi, produtoId: string): DesfechoDoPassoLi {
+export function ausenteNoErp(
+  e: EntradaDoPassoLi,
+  produtoId: string,
+  fatos: readonly FatoAnuncioLi[] = [],
+): DesfechoDoPassoLi {
   const codigo = CODIGO_RECUSA_ANUNCIO_LI.produtoAusente;
   const problema = { produtoId, codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) };
   const x = { codigo: CODIGO_ANUNCIO_LI.conferencia, params: { acao: e.doc.acao } };
-  return fim(erro(x, [], [problema]));
+  return fim(erro(x, fatos, [problema]));
 }
 
 /**

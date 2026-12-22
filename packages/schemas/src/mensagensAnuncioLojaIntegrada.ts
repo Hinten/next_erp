@@ -626,8 +626,9 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
     'O produto continua oculto. Veja se ela tem estoque no ERP e use "Enviar estoque", ' +
     'ou oculte a variação no painel da loja. Depois tente de novo.',
   'sem-fotos': () =>
-    'Nenhuma foto do produto foi aceita pela loja. O produto continua oculto. ' +
-    'Clique em Enviar para tentar de novo. Se continuar, troque as fotos no ERP.',
+    'Nenhuma foto do produto enviada pelo ERP está na loja. O produto continua oculto. ' +
+    'Se houver um aviso sobre as fotos neste envio, siga o que ele pede. ' +
+    'Depois, clique em Enviar de novo.',
   'recusado-pela-loja': (p) =>
     p.foto === undefined
       ? `A loja recusou ${p.rotulo} (erro ${String(p.status)}). ` +
