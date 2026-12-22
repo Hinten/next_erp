@@ -68,6 +68,7 @@ import {
   falhaDaEscritaAnuncioLi,
 } from './despachoAnuncio';
 import { type ErroDoFimLi, type FimAnuncioLi, mesclarFatosLi } from './estadoAnuncio';
+import { ACAO_ENVIAR_LI } from './passosEnviar';
 
 const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
@@ -460,9 +461,11 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
-  it('⚠️ not built — an Enviar step the production table has no executor for (the photos) ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
+  it('⚠️ not built — an Enviar step its table has no executor for ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
     const passo = { produtoId: RAIZ, etapa: P.foto, pausas: 0 };
-    const m = montar({ doc: { acao: 'enviar', seq: 1, passo } });
+    const { [P.foto]: _foto, ...semFoto } = ACAO_ENVIAR_LI.passos;
+    const passos = { [ACAO_ANUNCIO_LI.enviar]: { ...ACAO_ENVIAR_LI, passos: semFoto } };
+    const m = montar({ passos, doc: { acao: 'enviar', seq: 1, passo } });
     expect(await m.rodar(1)).toEqual({ desfecho: 'fim', estado: E.erro, etapa: P.foto });
     expect(m.lido()).toMatchObject({
       codigo: CODIGO_ANUNCIO_LI.falhaInterna,
@@ -816,6 +819,57 @@ describe('the soft pause', () => {
 });
 
 /* --------------------------------- failures --------------------------------- */
+
+describe('a compare-and-set reservation nothing followed', () => {
+  /** A photo record of store product 500, in phase `fase`. */
+  const registro = (fase: string): DocData => ({
+    idLi: 500,
+    fase,
+    totalFotos: 1,
+    lista: [{ arquivoId: 'arq-1', tabela: false }],
+    novas: [],
+    recusadas: [],
+    antigas: [],
+    emEnvio: null,
+    naLoja: [],
+    em: AGORA_MS,
+  });
+  /** Reserves the record `enviando` over `completa`, runs `depois`, then looks: nothing is sent. */
+  const reservaELha = (depois: () => void): ExecutorDePassoLi => ({
+    async executar(e) {
+      await e.reservar([
+        { campo: 'fotos', por: registro('enviando'), antes: registro('completa') },
+      ]);
+      depois();
+      return { kind: 'pausa', fatos: [], notas: [], olhada: true };
+    },
+  });
+
+  it('the pause puts back exactly the value it replaced', async () => {
+    const m = montar({
+      doc: { fotos: registro('completa') },
+      passos: pausar(reservaELha(() => undefined)),
+    });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.lido().fotos).toEqual(registro('completa'));
+  });
+
+  it('⚠️ NEAR-MISS: a record another writer stored over ours is never overwritten', async () => {
+    const outro = { m: null as ReturnType<typeof montar> | null };
+    const m = montar({
+      doc: { fotos: registro('completa') },
+      passos: pausar(
+        reservaELha(() => {
+          const db = outro.m?.db;
+          if (db !== undefined) db.seed(DOC, { ...db.ler(DOC), fotos: registro('mantida') });
+        }),
+      ),
+    });
+    outro.m = m;
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.lido().fotos).toEqual(registro('mantida'));
+  });
+});
 
 describe('failures', () => {
   it('a 403 on the PUT while reads work ⇒ `recusado-pela-loja`, nothing parked, aviso', async () => {

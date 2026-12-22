@@ -229,9 +229,13 @@ export interface AcaoConstruidaLi {
   readonly passos: Partial<Record<EtapaAnuncioLi, ExecutorDePassoLi>>;
   /**
    * How the job ends when no step is left (default `concluido`), given the last step's decisions
-   * (`{}` when no step ran): `e.doc` is the document as this dispatch read it, before them.
+   * and notes (none when no step ran): `e.doc` is the document as this dispatch read it, before them.
    */
-  readonly fim?: (e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi) => FimAnuncioLi;
+  readonly fim?: (
+    e: EntradaDoPassoLi,
+    decisoes: DecisoesDoPassoLi,
+    notas: readonly NotaAnuncioLi[],
+  ) => FimAnuncioLi;
 }
 
 export type TabelaDePassosLi = Partial<Record<AcaoAnuncioLi, AcaoConstruidaLi>>;
@@ -313,13 +317,17 @@ function nadaEmVoo(x: DespachoLi, err: unknown): boolean {
   return metodo === undefined || metodo === 'GET';
 }
 
-/** The `tirar` of every fact our reservations landed, when nothing of ours is in flight. */
+/**
+ * The undoing of every fact our reservations landed, when nothing of ours is in flight: a `tirar`,
+ * or for a compare-and-set field the value it replaced, put back only while ours still stands.
+ */
 function tirarReservado(x: DespachoLi): FatoAnuncioLi[] {
   if (x.posse === null || (x.aberto !== null && !nadaEnviadoLi(x.aberto.motor))) return [];
   return x.posse.reservado.map((f): FatoAnuncioLi => {
     if (!('por' in f)) return f;
-    return 'mapa' in f
-      ? { mapa: f.mapa, produtoId: f.produtoId, tirar: f.por }
+    if ('mapa' in f) return { mapa: f.mapa, produtoId: f.produtoId, tirar: f.por };
+    return Object.hasOwn(f, 'antes')
+      ? { campo: f.campo, por: f.antes, antes: f.por }
       : { campo: f.campo, tirar: f.por };
   });
 }
@@ -427,7 +435,7 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     const primeiro = decidirPassoLi(atual, null, crencas);
     const marcados = marcarFeitos(atual.membros, primeiro.concluidos);
     if (primeiro.kind === 'fim') {
-      return terminar(x, construida.fim?.(base, {}) ?? concluido(), { membros: marcados });
+      return terminar(x, construida.fim?.(base, {}, []) ?? concluido(), { membros: marcados });
     }
     passo = primeiro.passo;
     membros = marcados;
@@ -631,7 +639,7 @@ async function seguir(
   const agora = decidir(posse.bruto);
   const fatos = [...d.fatos, ...tirarReservado(x)];
   if (agora.proximo.kind === 'fim') {
-    const fimDaAcao = construida.fim?.(base, d.decisoes) ?? concluido();
+    const fimDaAcao = construida.fim?.(base, d.decisoes, d.notas) ?? concluido();
     const fim = {
       ...fimDaAcao,
       fatos: [...fatos, ...fimDaAcao.fatos],

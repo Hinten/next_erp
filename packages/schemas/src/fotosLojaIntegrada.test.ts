@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
   FASE_FOTOS_LI,
+  alvosDaFaseLi,
   candidatasDeFotosLi,
+  conferenciaDasFotosLi,
   contagemFotosLi,
   decidirFotosLi,
+  faseDeApagarSegueLi,
   faseFotosLiSchema,
+  fecharFaseLi,
+  naoAdiantaPostarLi,
+  nossasNaLojaLi,
   ofertaDeFotosLi,
+  origemDasCandidatasLi,
+  proximaFotoLi,
+  recusadasDaListaLi,
   registroFotosLiSchema,
+  resolverEmEnvioLi,
+  resultadoDasRecusadasLi,
+  semFotoApagadaLi,
   type CandidataFotoLi,
   type DecisaoFotosLi,
   type FotoNaLojaLi,
@@ -603,6 +615,69 @@ describe('decidirFotosLi', () => {
     expect(caso(2, quatro.slice(2), 2)).toEqual({ acao: 'nada', motivo: 'mantida-recente' });
   });
 
+  it('a refused set that shows up late is the right one: only the old set goes, ours or the panel’s', () => {
+    const quatro = DEZ.slice(0, 4);
+    const nossaVelha: FotoNaLojaLi = {
+      arquivoId: 'foto-velha',
+      idLi: 901,
+      tabela: false,
+      posicao: 0,
+      principal: false,
+    };
+    /** Every photo refused as never seen, the old set (901) kept; now `novas` stand beside it. */
+    const caso = (
+      nossa: boolean,
+      primeira: boolean,
+      novas = numeros(4),
+      recusadas: string[] = quatro,
+    ) =>
+      decidir({
+        registro: registro({
+          fase: FASE_FOTOS_LI.mantida,
+          totalFotos: 4,
+          lista: quatro.map((arquivoId) => ({ arquivoId, tabela: false })),
+          novas: novas.map(postada),
+          recusadas,
+          naLoja: nossa ? [nossaVelha] : [],
+        }),
+        oferta: oferta(quatro),
+        imagens: [imagemVelha(901), ...novas.map(imagem)],
+        primeira,
+      });
+    const soAVelha = { acao: 'apagar-extras', ids: [901] };
+    expect(caso(false, false)).toEqual(soAVelha);
+    expect(caso(true, false)).toEqual(soAVelha);
+    expect(caso(true, true)).toEqual(soAVelha);
+    // NEAR-MISS: the photo a person put on a hidden product stays.
+    expect(caso(false, true)).toEqual(IGUAL);
+    // Three of four, the fourth refused: still the right set.
+    expect(caso(true, false, numeros(3))).toEqual(soAVelha);
+    // NEAR-MISS: the fourth stood and was undone: the whole list again.
+    expect(caso(true, false, numeros(3), quatro.slice(0, 3))).toMatchObject({
+      acao: 'comecar',
+      antigas: [901, 1, 2, 3],
+    });
+  });
+
+  it('EQUAL: a kept set that is more than half of TODAY’s photos costs nothing. NEAR-MISS: of the record’s alone', () => {
+    const quatro = DEZ.slice(0, 4);
+    const caso = (doRegistro: number, hoje: number) =>
+      decidir({
+        registro: registro({
+          fase: FASE_FOTOS_LI.mantida,
+          totalFotos: doRegistro,
+          lista: quatro.map((arquivoId) => ({ arquivoId, tabela: false })),
+          novas: numeros(4).map(postada),
+          naLoja: numeros(4).map(naLoja),
+        }),
+        oferta: oferta(quatro, hoje - 4),
+        imagens: numeros(4).map(imagem),
+      });
+    // Four photos had no file when it was sent; they left the ERP since.
+    expect(caso(8, 4)).toEqual(IGUAL);
+    expect(caso(4, 8)).not.toEqual(IGUAL);
+  });
+
   it('NEAR-MISS: one of ours moved, changed or gone starts over', () => {
     const trocar = (troca: Partial<ImagemDoDetalheLi>) =>
       numeros(10).map((i) => (i === 3 ? { ...imagem(i), ...troca } : imagem(i)));
@@ -828,7 +903,502 @@ describe('registroFotosLiSchema', () => {
     expect(registroFotosLiSchema.safeParse({ ...MINIMO, lista: lista(20) }).success).toBe(true);
     expect(registroFotosLiSchema.safeParse({ ...MINIMO, lista: lista(21) }).success).toBe(false);
     const aberto = (emEnvio: unknown) => registroFotosLiSchema.safeParse({ ...MINIMO, emEnvio });
-    expect(aberto({ arquivoId: 'A', vistas: [] }).success).toBe(true);
-    expect(aberto({ arquivoId: 'A' }).success).toBe(false);
+    expect(aberto({ arquivoId: 'A', vistas: [], em: AGORA }).success).toBe(true);
+    expect(aberto({ arquivoId: 'A', em: AGORA }).success).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                               The send's steps                              */
+/* -------------------------------------------------------------------------- */
+
+describe('registroFotosLiSchema, the open POST', () => {
+  it('needs the time it was reserved', () => {
+    const MINIMO = { idLi: 1, fase: 'enviando', totalFotos: 0, lista: [], em: AGORA };
+    const aberto = (emEnvio: unknown) => registroFotosLiSchema.safeParse({ ...MINIMO, emEnvio });
+    expect(aberto({ arquivoId: 'A', vistas: [1], em: AGORA }).success).toBe(true);
+    expect(aberto({ arquivoId: 'A', vistas: [1] }).success).toBe(false);
+  });
+});
+
+describe('origemDasCandidatasLi', () => {
+  const foto = (id: string, variantePath: string | null = null) => ({
+    arquivoOuterRef: `arquivos/${id}`,
+    arquivoJpegOuterRef: `arquivos/${id}_jpeg`,
+    variantePath,
+  });
+  const azul = varianteFakePath('g-cor', 'azul');
+  const filho = (fotos: unknown, variacoesUid: unknown = null) => ({ fotos, variacoesUid });
+  const entradas: Parameters<typeof candidatasDeFotosLi>[0][] = [
+    { filhos: [], fotosDoPai: null, fotosDaTabela: null },
+    {
+      filhos: [filho([foto('B')]), filho([foto('A')])],
+      fotosDoPai: [foto('A')],
+      fotosDaTabela: [foto('T')],
+    },
+    { filhos: [filho(null, 'x')], fotosDoPai: 'quebrado', fotosDaTabela: null },
+    {
+      filhos: [],
+      fotosDoPai: numeros(25).map((i) => foto(`pai-${i}`)),
+      fotosDaTabela: [foto('pai-21')],
+    },
+  ];
+
+  it.each(entradas.map((e, i) => [i, e] as const))(
+    'one walk: as many origins as candidates, in their order (input %i)',
+    (_i, e) => {
+      const origens = origemDasCandidatasLi(e);
+      const candidatas = candidatasDeFotosLi(e);
+      expect(origens).toHaveLength(candidatas.length);
+      expect(origens.map((o) => o.de === 'tabela')).toEqual(candidatas.map((c) => c.tabela));
+    },
+  );
+
+  it('a child’s own photo, a parent photo by its stored place (an unreadable one counted), the chart', () => {
+    const e = {
+      filhos: [filho([foto('B')]), filho([], [azul])],
+      fotosDoPai: ['ilegível', foto('A'), foto('C', azul)],
+      fotosDaTabela: [foto('T')],
+    };
+    expect(candidatasDeFotosLi(e).map((c) => c.arquivoId)).toEqual(['B', 'C', null, 'A', 'T']);
+    expect(origemDasCandidatasLi(e)).toEqual([
+      { de: 0, indice: 0 },
+      { de: 'pai', indice: 2 },
+      { de: 'pai', indice: 0 },
+      { de: 'pai', indice: 1 },
+      { de: 'tabela', indice: 0 },
+    ]);
+  });
+
+  it('NEAR-MISS: a child that falls back to the parent’s photo 2 names the parent’s place, not the child', () => {
+    const fotosDoPai = [foto('A'), foto('B'), foto('C', azul)];
+    expect(
+      origemDasCandidatasLi({ filhos: [filho([], [azul])], fotosDoPai, fotosDaTabela: null })[0],
+    ).toEqual({
+      de: 'pai',
+      indice: 2,
+    });
+    expect(
+      origemDasCandidatasLi({
+        filhos: [filho([foto('C')], [azul])],
+        fotosDoPai,
+        fotosDaTabela: null,
+      })[0],
+    ).toEqual({ de: 0, indice: 0 });
+  });
+
+  it('a photo two children share is named by the first one', () => {
+    const e = {
+      filhos: [filho([foto('A')]), filho([foto('A')])],
+      fotosDoPai: null,
+      fotosDaTabela: null,
+    };
+    expect(origemDasCandidatasLi(e)).toEqual([{ de: 0, indice: 0 }]);
+  });
+});
+
+/** A record posting `lista` (no old set, nothing posted yet), over `over`. */
+const enviando = (over: Partial<RegistroFotosLi> = {}): RegistroFotosLi =>
+  registro({
+    fase: FASE_FOTOS_LI.enviando,
+    totalFotos: 4,
+    lista: numeros(4).map((i) => ({ arquivoId: arquivoDe(i), tabela: false })),
+    novas: [],
+    naLoja: [],
+    antigas: [],
+    ...over,
+  });
+
+describe('nossasNaLojaLi', () => {
+  it('EQUAL: an image whose store id the record holds is ours, with the store’s place', () => {
+    expect(nossasNaLojaLi(registro(), [imagem(0), imagem(3), imagemVelha(901)])).toEqual([
+      { ...postada(0), posicao: 0, principal: true },
+      { ...postada(3), posicao: 3, principal: false },
+    ]);
+  });
+
+  it('NEAR-MISS: an image under an id the record does not hold is not ours, whatever its place', () => {
+    expect(nossasNaLojaLi(registro(), [{ id: 999, posicao: '0', principal: true }])).toEqual([]);
+    expect(nossasNaLojaLi(null, [imagem(0)])).toEqual([]);
+  });
+});
+
+describe('resolverEmEnvioLi', () => {
+  const PRAZO = 300_000;
+  /** Photo 0 posted (id 1), photo 1's POST open, the store showing `vistas` right before it. */
+  const aberto = (vistas: number[], over: Partial<RegistroFotosLi> = {}) =>
+    enviando({
+      novas: [postada(0)],
+      emEnvio: { arquivoId: arquivoDe(1), vistas, em: AGORA },
+      ...over,
+    });
+  const resolver = (r: RegistroFotosLi, ids: number[], agoraMs = AGORA + 1_000) =>
+    resolverEmEnvioLi({
+      registro: r,
+      imagens: ids.map((id) => ({ id, posicao: '0', principal: false })),
+      agoraMs,
+      prazoMs: PRAZO,
+    });
+
+  it('no open POST ⇒ `fechado`', () => {
+    expect(resolver(enviando(), [5])).toEqual({ kind: 'fechado' });
+  });
+
+  it('one new id ⇒ filed under `novas` with the POST’s file; two ⇒ only the lowest', () => {
+    expect(resolver(aberto([901]), [901, 1, 7])).toEqual({
+      kind: 'resolvido',
+      registro: {
+        ...aberto([901]),
+        novas: [postada(0), { arquivoId: arquivoDe(1), idLi: 7, tabela: false }],
+        emEnvio: null,
+      },
+    });
+    const dois = resolver(aberto([901]), [901, 1, 10, 9]);
+    if (dois.kind !== 'resolvido') throw new Error(dois.kind);
+    expect(dois.registro.novas.map((f) => f.idLi)).toEqual([1, 9]);
+  });
+
+  it('NEAR-MISS: a photo the store showed before the POST is never taken for it', () => {
+    expect(resolver(aberto([901, 902]), [901, 902, 1])).toEqual({ kind: 'em-voo' });
+  });
+
+  it('NEAR-MISS: one of ours is never taken for it', () => {
+    const r = aberto([], { naLoja: [{ ...postada(2), posicao: 2, principal: false }] });
+    expect(resolver(r, [1, 3])).toEqual({ kind: 'em-voo' });
+  });
+
+  it('nothing new: one ms inside the window it may still show; at the window it did not land', () => {
+    expect(resolver(aberto([901]), [901, 1], AGORA + PRAZO - 1)).toEqual({ kind: 'em-voo' });
+    expect(resolver(aberto([901]), [901, 1], AGORA + PRAZO)).toEqual({
+      kind: 'resolvido',
+      registro: { ...aberto([901]), emEnvio: null },
+    });
+  });
+
+  it('the chart’s POST files the new photo as the chart', () => {
+    const r = aberto([], {
+      lista: [
+        { arquivoId: arquivoDe(0), tabela: false },
+        { arquivoId: arquivoDe(1), tabela: true },
+      ],
+    });
+    const x = resolver(r, [1, 9]);
+    if (x.kind !== 'resolvido') throw new Error(x.kind);
+    expect(x.registro.novas.at(-1)).toEqual({ arquivoId: arquivoDe(1), idLi: 9, tabela: true });
+  });
+});
+
+describe('proximaFotoLi', () => {
+  const comT = (over: Partial<RegistroFotosLi> = {}) =>
+    enviando({
+      lista: [
+        { arquivoId: 'A', tabela: false },
+        { arquivoId: 'B', tabela: false },
+        { arquivoId: 'T', tabela: true },
+      ],
+      ...over,
+    });
+  const posta = (arquivoId: string, idLi: number, tabela = false) => ({ arquivoId, idLi, tabela });
+
+  it('in list order: the first is the main one at 0, the next one at its own place', () => {
+    expect(proximaFotoLi(comT())).toEqual({
+      arquivoId: 'A',
+      tabela: false,
+      principal: true,
+      posicao: 0,
+    });
+    expect(proximaFotoLi(comT({ novas: [posta('A', 1)] }))).toEqual({
+      arquivoId: 'B',
+      tabela: false,
+      principal: false,
+      posicao: 1,
+    });
+  });
+
+  it('a refused first photo makes the next one the main one, at 0; a refused file is never posted again', () => {
+    expect(proximaFotoLi(comT({ recusadas: ['A'] }))).toEqual({
+      arquivoId: 'B',
+      tabela: false,
+      principal: true,
+      posicao: 0,
+    });
+    expect(proximaFotoLi(comT({ novas: [posta('A', 1)], recusadas: ['A'] }))?.arquivoId).toBe('B');
+  });
+
+  it('the chart waits for an accepted product photo, never main; never when all were refused', () => {
+    expect(proximaFotoLi(comT({ novas: [posta('A', 1)], recusadas: ['B'] }))).toEqual({
+      arquivoId: 'T',
+      tabela: true,
+      principal: false,
+      posicao: 2,
+    });
+    expect(proximaFotoLi(comT({ recusadas: ['A', 'B'] }))).toBeNull();
+    // A posted chart is no accepted product photo: B is still the main one.
+    expect(proximaFotoLi(comT({ novas: [posta('T', 1, true)], recusadas: ['A'] }))).toMatchObject({
+      arquivoId: 'B',
+      principal: true,
+    });
+  });
+
+  it('every photo posted or refused ⇒ null', () => {
+    const novas = [posta('A', 1), posta('B', 2), posta('T', 3, true)];
+    expect(proximaFotoLi(comT({ novas }))).toBeNull();
+  });
+});
+
+describe('naoAdiantaPostarLi', () => {
+  /** Six photos and the old set 901; the first `n` refused. */
+  const caso = (n: number, imagens: ImagemDoDetalheLi[], over: Partial<RegistroFotosLi> = {}) =>
+    naoAdiantaPostarLi(
+      enviando({
+        totalFotos: 6,
+        lista: DEZ.slice(0, 6).map((arquivoId) => ({ arquivoId, tabela: false })),
+        recusadas: DEZ.slice(0, n),
+        antigas: [901],
+        ...over,
+      }),
+      imagens,
+    );
+
+  it('half refused and an old photo stands ⇒ yes; NEAR-MISS one fewer refused ⇒ no', () => {
+    expect(caso(3, [imagemVelha(901)])).toBe(true);
+    expect(caso(2, [imagemVelha(901)])).toBe(false);
+  });
+
+  it('NEAR-MISS: no old photo stands, or only our old chart ⇒ no', () => {
+    expect(caso(3, [])).toBe(false);
+    expect(caso(3, [imagem(3)], { novas: [postada(3)] })).toBe(false);
+    const soTabela = {
+      antigas: [CHART.idLi],
+      naLoja: [{ ...CHART, posicao: 0, principal: false }],
+    };
+    expect(caso(3, [imagemVelha(CHART.idLi)], soTabela)).toBe(false);
+  });
+});
+
+describe('conferenciaDasFotosLi', () => {
+  /** Photos 0–3 posted as ids 1–4. */
+  const postadas = (over: Partial<RegistroFotosLi> = {}) =>
+    enviando({ novas: numeros(4).map(postada), em: AGORA - HORA, ...over });
+  const conferir = (
+    r: RegistroFotosLi,
+    imagens: readonly ImagemDoDetalheLi[],
+    ultimaOlhada = false,
+  ) => conferenciaDasFotosLi({ registro: r, imagens, ultimaOlhada, agoraMs: AGORA });
+  const todas = numeros(4).map(imagem);
+
+  it('every photo seen, no old set ⇒ `completa`, the whole record', () => {
+    expect(conferir(postadas(), todas)).toEqual({
+      kind: 'fechar',
+      registro: {
+        ...postadas(),
+        fase: FASE_FOTOS_LI.completa,
+        recusadas: [],
+        antigas: [],
+        naLoja: numeros(4).map((i) => ({ ...postada(i), posicao: i, principal: i === 0 })),
+        em: AGORA,
+      },
+    });
+  });
+
+  it('a photo not seen ⇒ look again; at the last look it is refused', () => {
+    const tres = todas.slice(0, 3);
+    expect(conferir(postadas(), tres)).toEqual({ kind: 'olhar' });
+    const x = conferir(postadas(), tres, true);
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.recusadas).toEqual([arquivoDe(3)]);
+    expect(x.registro.novas).toEqual(numeros(4).map(postada));
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.completa);
+  });
+
+  it('a photo already refused is not looked at again', () => {
+    const x = conferir(postadas({ recusadas: [arquivoDe(3)] }), todas.slice(0, 3));
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.recusadas).toEqual([arquivoDe(3)]);
+  });
+
+  it('a refused photo seen late is accepted: out of `recusadas`', () => {
+    const x = conferir(postadas({ recusadas: [arquivoDe(3)] }), todas);
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.recusadas).toEqual([]);
+  });
+
+  it('more than half and an old set standing ⇒ `apagando-antigas`, the old set kept', () => {
+    const r = postadas({ antigas: VELHAS });
+    const x = conferir(r, [...todas.slice(0, 3), imagemVelha(901)], true);
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.apagandoAntigas);
+    expect(x.registro.antigas).toEqual(VELHAS);
+  });
+
+  it('NEAR-MISS: exactly half and an old set standing ⇒ `desfazendo`, never the old set', () => {
+    const x = conferir(
+      postadas({ antigas: VELHAS }),
+      [...todas.slice(0, 2), imagemVelha(901)],
+      true,
+    );
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.desfazendo);
+    expect(x.registro.antigas).toEqual(VELHAS);
+  });
+
+  it('exactly half and no old set standing ⇒ `mantida`, no old set kept', () => {
+    const x = conferir(postadas({ antigas: VELHAS }), todas.slice(0, 2), true);
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.mantida);
+    expect(x.registro.antigas).toEqual([]);
+  });
+
+  it('our old chart alone is no old set: half accepted beside it ⇒ `mantida`', () => {
+    const r = postadas({
+      antigas: [CHART.idLi],
+      naLoja: [{ ...CHART, posicao: 9, principal: false }],
+    });
+    const chart = { id: CHART.idLi, posicao: '9', principal: false };
+    const x = conferir(r, [...todas.slice(0, 2), chart], true);
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.mantida);
+  });
+});
+
+describe('conferenciaDasFotosLi, our old chart beside an accepted set', () => {
+  it('⚠️ NEAR-MISS of “no old set”: more than half accepted ⇒ the old chart goes too', () => {
+    const r = enviando({
+      novas: numeros(4).map(postada),
+      antigas: [CHART.idLi],
+      naLoja: [{ ...CHART, posicao: 9, principal: false }],
+    });
+    const chart = { id: CHART.idLi, posicao: '9', principal: false };
+    const imagens = [...numeros(4).map(imagem), chart];
+    const x = conferenciaDasFotosLi({ registro: r, imagens, ultimaOlhada: false, agoraMs: AGORA });
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.apagandoAntigas);
+    expect(alvosDaFaseLi(x.registro, imagens)).toEqual([CHART.idLi]);
+  });
+});
+
+describe('the delete phases', () => {
+  const apagando = registro({ fase: FASE_FOTOS_LI.apagandoAntigas, antigas: [901, 902, 901] });
+  const desfazendo = registro({ fase: FASE_FOTOS_LI.desfazendo, antigas: VELHAS });
+  const dez = numeros(10).map(imagem);
+
+  it('`alvosDaFaseLi`: the standing old set, or our standing new ones, each once; else none', () => {
+    expect(alvosDaFaseLi(apagando, [...dez, imagemVelha(902), imagemVelha(901)])).toEqual([
+      901, 902,
+    ]);
+    expect(alvosDaFaseLi(apagando, [...dez, imagemVelha(902)])).toEqual([902]);
+    expect(alvosDaFaseLi(desfazendo, [imagem(4), imagem(1), imagemVelha(901)])).toEqual([2, 5]);
+    expect(alvosDaFaseLi(registro(), [...dez, imagemVelha(901)])).toEqual([]);
+  });
+
+  it('`semFotoApagadaLi`: the photo leaves every list, and the others stay as they are', () => {
+    const r = registro({ ...desfazendo, naLoja: [naLoja(1), naLoja(2)] });
+    const { idLi } = postada(1);
+    expect(semFotoApagadaLi(r, idLi)).toEqual({
+      ...r,
+      novas: [postada(0), ...numeros(8, 2).map(postada)],
+      naLoja: [naLoja(2)],
+    });
+    expect(semFotoApagadaLi(apagando, 901)).toEqual({ ...apagando, antigas: [902] });
+    expect(semFotoApagadaLi(r, 777)).toEqual(r);
+    // So a photo the store goes on listing is not a target again.
+    expect(alvosDaFaseLi(semFotoApagadaLi(r, idLi), [imagem(1), imagem(2)])).toEqual([3]);
+  });
+
+  it('`fecharFaseLi`: `apagando-antigas` closes `completa`, `desfazendo` `mantida` with the photos the store never showed', () => {
+    expect(fecharFaseLi(apagando, dez, AGORA)).toEqual({
+      ...apagando,
+      fase: FASE_FOTOS_LI.completa,
+      antigas: [],
+      naLoja: numeros(10).map(naLoja),
+      em: AGORA,
+    });
+    const nuncaVistas = { ...desfazendo, novas: [postada(3), postada(4)] };
+    expect(fecharFaseLi(nuncaVistas, [imagem(3), imagemVelha(901)], AGORA)).toEqual({
+      ...nuncaVistas,
+      fase: FASE_FOTOS_LI.mantida,
+      antigas: [],
+      naLoja: [naLoja(3)],
+      em: AGORA,
+    });
+  });
+
+  it.each([FASE_FOTOS_LI.enviando, FASE_FOTOS_LI.completa, FASE_FOTOS_LI.mantida])(
+    '`fecharFaseLi` refuses a %s phase',
+    (fase) => {
+      expect(() => fecharFaseLi(registro({ fase }), dez, AGORA)).toThrow(TypeError);
+    },
+  );
+
+  it('`faseDeApagarSegueLi`: deleting the old set goes on while more than half of the new one stands', () => {
+    expect(faseDeApagarSegueLi(apagando, dez.slice(0, 6))).toBe(true);
+    expect(faseDeApagarSegueLi(apagando, dez.slice(0, 5))).toBe(false);
+  });
+
+  it('`faseDeApagarSegueLi`: an undo goes on while an old photo stands that is not our chart', () => {
+    expect(faseDeApagarSegueLi(desfazendo, [imagemVelha(902)])).toBe(true);
+    expect(faseDeApagarSegueLi(desfazendo, dez)).toBe(false);
+    const soChart = registro({
+      fase: FASE_FOTOS_LI.desfazendo,
+      antigas: [CHART.idLi],
+      naLoja: [{ ...CHART, posicao: 9, principal: false }],
+    });
+    expect(faseDeApagarSegueLi(soChart, [{ id: CHART.idLi }])).toBe(false);
+    expect(faseDeApagarSegueLi(registro({ antigas: VELHAS }), [imagemVelha(901)])).toBe(false);
+  });
+});
+
+describe('recusadasDaListaLi', () => {
+  it('the refused files of the list, in its order; one seen now, or of an older list, is none', () => {
+    const [a, b, c] = ['arq-3', 'arq-1', 'arq-2'].map((arquivoId) => ({
+      arquivoId,
+      tabela: false,
+    }));
+    const r = registro({
+      lista: [a!, b!, c!],
+      novas: [{ arquivoId: 'arq-1', idLi: 61, tabela: false }],
+      recusadas: ['arq-velho', 'arq-1', 'arq-2', 'arq-3'],
+    });
+    expect(recusadasDaListaLi(r, [])).toEqual(['arq-3', 'arq-1', 'arq-2']);
+    expect(recusadasDaListaLi(r, [{ id: 61 }])).toEqual(['arq-3', 'arq-2']);
+    expect(recusadasDaListaLi({ ...r, recusadas: [] }, [])).toEqual([]);
+  });
+});
+
+describe('resultadoDasRecusadasLi', () => {
+  const r = (fase: RegistroFotosLi['fase']) => registro({ fase });
+
+  it('the new set goes on ⇒ `outras-na-loja`, whatever else stands', () => {
+    expect(resultadoDasRecusadasLi(r(FASE_FOTOS_LI.completa), [imagemVelha(901)])).toBe(
+      'outras-na-loja',
+    );
+    expect(resultadoDasRecusadasLi(r(FASE_FOTOS_LI.apagandoAntigas), [])).toBe('outras-na-loja');
+  });
+
+  it('a photo not ours stands ⇒ `antigas-mantidas`; NEAR-MISS only ours ⇒ `so-as-outras`', () => {
+    expect(resultadoDasRecusadasLi(r(FASE_FOTOS_LI.mantida), [imagem(0), imagemVelha(901)])).toBe(
+      'antigas-mantidas',
+    );
+    expect(resultadoDasRecusadasLi(r(FASE_FOTOS_LI.desfazendo), [imagem(0)])).toBe('so-as-outras');
+  });
+
+  it('a photo of our older list stands ⇒ `antigas-mantidas`; NEAR-MISS our old chart alone ⇒ `so-as-outras`', () => {
+    const caso = (velha: FotoNaLojaLi) =>
+      resultadoDasRecusadasLi(
+        registro({ fase: FASE_FOTOS_LI.desfazendo, novas: [postada(0)], naLoja: [velha] }),
+        [imagem(0), { id: velha.idLi }],
+      );
+    expect(caso(naLoja(5))).toBe('antigas-mantidas');
+    expect(caso({ ...CHART, posicao: 9, principal: false })).toBe('so-as-outras');
+  });
+
+  it('only our chart, or nothing, stands ⇒ `sem-foto`', () => {
+    const comChart = registro({
+      fase: FASE_FOTOS_LI.mantida,
+      novas: [CHART],
+      naLoja: [],
+    });
+    expect(resultadoDasRecusadasLi(comChart, [{ id: CHART.idLi }])).toBe('sem-foto');
+    expect(resultadoDasRecusadasLi(r(FASE_FOTOS_LI.mantida), [])).toBe('sem-foto');
   });
 });

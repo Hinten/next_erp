@@ -14,6 +14,7 @@ import {
 
 import {
   type CrencasAnuncioLi,
+  ETAPAS_FOTOS_LI,
   type PassoTerminadoLi,
   crencasDoAnuncioLi,
   decidirPassoLi,
@@ -259,6 +260,56 @@ describe('Enviar: the order contract', () => {
   });
 });
 
+describe('Enviar: the photo steps the root skips', () => {
+  const comFotos = (raiz: EtapaAnuncioLi[], filho: EtapaAnuncioLi[] = []) =>
+    doc(ACAO_ANUNCIO_LI.enviar, {
+      membros: [membro(RAIZ, 500, { pular: raiz }), membro('f-vinc', 501, { pular: filho })],
+    });
+  const antes = [`${RAIZ}/conferir-cadastro`, `${RAIZ}/corpo`, 'f-vinc/corpo'];
+
+  it.each<[EtapaAnuncioLi[], string[]]>([
+    [[], ['foto', 'conferir-fotos', 'apagar-foto']],
+    [[E.foto], ['conferir-fotos', 'apagar-foto']],
+    [[E.conferirFotos], ['foto', 'apagar-foto']],
+    [[E.apagarFoto], ['foto', 'conferir-fotos']],
+    [[E.foto, E.conferirFotos], ['apagar-foto']],
+    [[E.foto, E.apagarFoto], ['conferir-fotos']],
+    [[E.conferirFotos, E.apagarFoto], ['foto']],
+    [[E.foto, E.conferirFotos, E.apagarFoto], []],
+  ])('skipping %j ⇒ %j after the members', (pular, fotos) => {
+    expect(percorrer(comFotos(pular), nada)).toEqual([
+      ...antes,
+      ...fotos.map((f) => `${RAIZ}/${f}`),
+    ]);
+  });
+
+  it('every photo step skipped and "Mostrar" marked on a hidden root ⇒ the gate follows the members', () => {
+    const { membros, ...resto } = comFotos([...ETAPAS_FOTOS_LI]);
+    const d = {
+      ...resto,
+      membros: membros.map((m) => ({ ...m, feito: m.produtoId === RAIZ })),
+      opcoes: { mostrar: true, baixarPreco: false },
+    };
+    const oculta = { raizOculta: true, ocultosCridos: new Set<string>() };
+    expect(nome(decidirPassoLi(d, fim(E.corpo, 'f-vinc'), oculta))).toBe(`${RAIZ}/gate`);
+    expect(nome(decidirPassoLi(d, fim(E.corpo, 'f-vinc'), nada))).toBe('fim');
+  });
+
+  it('⚠️ NEAR-MISS: a variation’s `pular` never skips the root’s photos', () => {
+    expect(percorrer(comFotos([], [...ETAPAS_FOTOS_LI]), nada)).toEqual([
+      ...antes,
+      `${RAIZ}/foto`,
+      `${RAIZ}/conferir-fotos`,
+      `${RAIZ}/apagar-foto`,
+    ]);
+  });
+
+  it('an open photo step is named again even when the root skips the later ones', () => {
+    const d = comFotos([E.conferirFotos, E.apagarFoto]);
+    expect(nome(decidirPassoLi(d, meio(E.foto), nada))).toBe(`${RAIZ}/foto`);
+  });
+});
+
 describe('an Enviar after a Pausar never shows the parent unless its own click marked "Mostrar"', () => {
   const casos = [false, true].flatMap((pausado) =>
     [false, true].flatMap((mostrar) =>
@@ -369,6 +420,17 @@ describe('pularNoMembroLi', () => {
       E.preco,
       E.estoque,
       E.mostrar,
+    ]);
+  });
+
+  it('the photo steps go after the member’s own, in their order', () => {
+    const r = pularNoMembroLi(membros, RAIZ, [E.apagarFoto, E.foto]);
+    expect(r[0]?.pular).toEqual([E.foto, E.apagarFoto]);
+    expect(pularNoMembroLi(r, RAIZ, [E.conferirFotos, E.preco])[0]?.pular).toEqual([
+      E.preco,
+      E.foto,
+      E.conferirFotos,
+      E.apagarFoto,
     ]);
   });
 
