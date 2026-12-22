@@ -11,11 +11,13 @@ import { createAdminProdutoPort } from './catalogPort';
 import {
   CAMPOS_DIMENSOES_KIT,
   googleMerchantDataSchema,
+  medidasPadraoOmitidas,
   planejarSincronizacaoDoMembroUnico,
   produtoExtraDataSchema,
   produtoPageSchema,
   produtoSchema,
   varianteFakePath,
+  type CampoDimensoesKit,
   type Produto,
 } from '@delfrance/schemas';
 import {
@@ -144,6 +146,28 @@ async function readCategoria(ctx: ToolContext, categoriaId: string | null | unde
   };
 }
 
+const ROTULO_MEDIDA: Record<CampoDimensoesKit, [rotulo: string, unidade: string]> = {
+  pesoBrutoKg: ['peso bruto', 'kg'],
+  pesoLiquidoKg: ['peso líquido', 'kg'],
+  alturaCm: ['altura', 'cm'],
+  larguraCm: ['largura', 'cm'],
+  profundidadeCm: ['profundidade', 'cm'],
+};
+function avisoMedidasPadrao(padrao: ReturnType<typeof medidasPadraoOmitidas>) {
+  const lista = CAMPOS_DIMENSOES_KIT.flatMap((campo) => {
+    const valor = padrao[campo];
+    const [rotulo, unidade] = ROTULO_MEDIDA[campo];
+    return valor === undefined
+      ? []
+      : [rotulo + ' ' + new Intl.NumberFormat('pt-BR').format(valor) + ' ' + unidade];
+  });
+  return (
+    'Valores padrão do ERP, não medidos: ' +
+    lista.join(', ') +
+    '. Confira com o produto real antes de aprovar, porque o frete usa esses valores.'
+  );
+}
+
 const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
@@ -231,7 +255,7 @@ const CONFIRM_PUBLICADO =
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas (basta o tabMediId, sem conta do Mercado Livre). Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
   async (
@@ -263,6 +287,14 @@ const proporProduto = catalogTool(
         );
       values.sku = sku;
       warnings.push('SKU gerado pelo ERP: ' + sku + '. Confira antes de aprovar.');
+    }
+    // The same starting weight and box as the ERP's "Novo produto" screen, so freight
+    // quoting works; a kit's come from its components. The warning tells them apart
+    // from real measures, for the operator and for the agent.
+    const padrao = componentes ? {} : medidasPadraoOmitidas(values);
+    if (Object.keys(padrao).length) {
+      Object.assign(values, padrao);
+      warnings.push(avisoMedidasPadrao(padrao));
     }
     // Independent checks are collected, so one refusal lists everything to fix. A
     // check that needs a failed one's result is skipped: it would only add noise.
@@ -314,9 +346,9 @@ const proporProduto = catalogTool(
     // The same field the product screen and propor_vinculo_tabela write, created with the product.
     const chart = tabelaMedidas
       ? await problems.run(() => {
-          if (!(ctx.bits & PERM.integracao.read))
+          if (tabelaMedidas.integracaoId && !(ctx.bits & PERM.integracao.read))
             throw new McpError(
-              'É necessário acesso de leitura a integrações para conferir a tabela.',
+              'É necessário acesso de leitura a integrações para usar tabelaMedidas.integracaoId. Omita-o para escolher a tabela só pelos dados do ERP.',
             );
           return chartForNewProduct(
             ctx,

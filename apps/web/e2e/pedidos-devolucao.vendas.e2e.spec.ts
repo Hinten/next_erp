@@ -567,7 +567,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
   }) => {
     await page.goto('/pedidos/entradas');
     const busca = page.getByRole('search', { name: 'Referência da devolução' });
-    await busca.locator('label').filter({ hasText: 'NF-e' }).click();
+    await busca.getByLabel('Buscar por').selectOption({ label: 'NF-e' });
     const input = busca.getByLabel('NF-e de origem');
     await input.fill(String(nfNumeracao));
     await input.press('Enter');
@@ -578,7 +578,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
     await expectRowVisible(page, entId);
     await applyTextFilter(page, 'Número', saiId);
     await expect(page.getByText(/Nenhuma devolução encontrada/)).toBeVisible();
-    await busca.getByRole('button', { name: 'Limpar' }).click();
+    await busca.getByRole('button', { name: 'Limpar busca' }).click();
     await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
   });
 

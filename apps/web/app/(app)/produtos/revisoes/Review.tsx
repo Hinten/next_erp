@@ -268,7 +268,6 @@ export function Review({
             </Group>
             {decision && (
               <ConfirmAction
-                recent={decision === 'approve'}
                 destructive={decision === 'reject'}
                 title={decisions[decision].title}
                 confirm={decisions[decision].label}

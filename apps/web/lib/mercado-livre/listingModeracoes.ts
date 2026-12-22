@@ -233,6 +233,43 @@ export function secoesLabel(secoes: readonly string[]): string {
   return [...new Set(textosNaoVazios(secoes).map(secaoLabel))].join(', ');
 }
 
+/** ML's section name for photos — the one whose evidences are picture ids. */
+const SECAO_FOTOS = 'pictures';
+
+/** A Mercado Livre picture id, whole: `798737-MLB109108073820_042026`. */
+const ID_FOTO_ML = /^\d+-[A-Z]{3}\d+_\d{6}$/;
+
+/** One evidence shown as a photo: a rendition for the strip and the largest one. */
+export interface FotoDaEvidencia {
+  miniatura: string;
+  original: string;
+}
+
+/**
+ * The CDN URLs of a photo ML pointed at, or null when the evidence is not one.
+ *
+ * ⚠️ BOTH tests are needed. `evidencias` and `secoes` are independent lists, so
+ * a `pictures` + `title` moderação mixes picture ids with phrases and nothing
+ * says which came from where; and a value ML wrote may only reach a URL when all
+ * of it is a picture id. Anything else stays text.
+ *
+ * `-O` is the 500px rendition and `-F` the largest, the same size codes
+ * `highResPictureUrl` (`@delfrance/integrations-mercado-livre`) rewrites. That
+ * helper needs a URL ML already sent; here there is only the id.
+ *
+ * ⚠️ An id ML no longer serves does NOT fail to load: the CDN redirects it to an
+ * "image not available" GIF with a 200, so no `error` event fires (checked
+ * 2026-12-22).
+ */
+export function fotoDaEvidencia(
+  secoes: readonly string[],
+  evidencia: string,
+): FotoDaEvidencia | null {
+  if (!secoes.includes(SECAO_FOTOS) || !ID_FOTO_ML.test(evidencia)) return null;
+  const base = `https://http2.mlstatic.com/D_${evidencia}`;
+  return { miniatura: `${base}-O.jpg`, original: `${base}-F.jpg` };
+}
+
 /**
  * ML section → the listing-form control that can fix it, reusing the ONE control
  * vocabulary `ML_CAUSA_CAMPO` already defines so a moderação and a causa land on

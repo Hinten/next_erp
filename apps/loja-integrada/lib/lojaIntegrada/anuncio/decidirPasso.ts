@@ -3,10 +3,10 @@
  * just ended. Pure: no clock, no I/O, no Firestore, no input mutated.
  *
  * Status actions (Pausar, Reativar) name the ROOT in every step. Enviar walks the members in their
- * stored order, parent first, then the photos, then — only when the root is believed hidden AND
- * this click marked "Mostrar" — the same gate rows as Reativar. This module fixes only the ORDER
- * the steps run in: a member not done is never passed over, a step that did
- * not finish its stage is named again, and the parent is shown only on that click's "Mostrar".
+ * stored order, parent first, then the photos (those the root does not skip), then — only when the
+ * root is believed hidden AND this click marked "Mostrar" — the same gate rows as Reativar. This
+ * module fixes only the ORDER the steps run in: a member not done is never passed over, a step that
+ * did not finish its stage is named again, and the parent is shown only on that click's "Mostrar".
  */
 import {
   ACAO_ANUNCIO_LI,
@@ -82,7 +82,8 @@ const RANK_DO_MEMBRO: readonly EtapaAnuncioLi[] = [
   E.mostrar,
 ];
 
-const FOTOS: readonly EtapaAnuncioLi[] = [E.foto, E.conferirFotos, E.apagarFoto];
+/** The photo steps, in their order: they run on the root, after every member's own steps. */
+export const ETAPAS_FOTOS_LI: readonly EtapaAnuncioLi[] = [E.foto, E.conferirFotos, E.apagarFoto];
 
 const PORTAO: readonly EtapaAnuncioLi[] = [E.gate, E.conferirFilho, E.mostrarPai];
 
@@ -118,6 +119,29 @@ function portao(
     : passo(raiz, E.mostrarPai, concluidos);
 }
 
+/** Every step `pular` may name, in the order the steps run. */
+const ETAPAS_PULAVEIS: readonly EtapaAnuncioLi[] = [...RANK_DO_MEMBRO, ...ETAPAS_FOTOS_LI];
+
+/**
+ * `membros` with `etapas` added to `produtoId`'s `pular`, in the order the steps run, each once; every
+ * other member is the same object. The one writer of a non-empty `pular`. A photo step is skipped
+ * only through the ROOT's `pular`.
+ */
+export function pularNoMembroLi(
+  membros: readonly Membro[],
+  produtoId: string,
+  etapas: readonly EtapaAnuncioLi[],
+): Membro[] {
+  if (!membros.some((m) => m.produtoId === produtoId)) {
+    throw new TypeError('decidirPasso: membro desconhecido');
+  }
+  return membros.map((m) =>
+    m.produtoId !== produtoId
+      ? m
+      : { ...m, pular: ETAPAS_PULAVEIS.filter((x) => m.pular.includes(x) || etapas.includes(x)) },
+  );
+}
+
 /** A member's own steps, by its class for the run, minus `pular`. */
 function etapasDoMembro(
   membro: Membro,
@@ -141,7 +165,10 @@ function enviar(
   const raiz = doc.produtoId;
   const concluidos: string[] = [];
   if (terminado === null) return passo(raiz, E.conferirCadastro, concluidos);
-  if (!terminado.estagioTerminado) return passo(terminado.produtoId, terminado.etapa, concluidos);
+  // `mostrar-pai` sent back by a changed variation list goes through the gate rows.
+  if (!terminado.estagioTerminado && terminado.etapa !== E.mostrarPai) {
+    return passo(terminado.produtoId, terminado.etapa, concluidos);
+  }
 
   const doMembro = RANK_DO_MEMBRO.includes(terminado.etapa);
   if (doMembro && !doc.membros.some((m) => m.produtoId === terminado.produtoId)) programacao();
@@ -157,10 +184,10 @@ function enviar(
     concluidos.push(membro.produtoId);
   }
 
-  const iFoto = FOTOS.indexOf(terminado.etapa);
-  const proximaFoto = iFoto === -1 && doMembro ? FOTOS[0] : FOTOS[iFoto + 1];
+  const iFoto = ETAPAS_FOTOS_LI.indexOf(terminado.etapa);
   if (terminado.etapa === E.conferirCadastro || doMembro || iFoto !== -1) {
-    const foto = terminado.etapa === E.conferirCadastro ? FOTOS[0] : proximaFoto;
+    const puladas = doc.membros.find((m) => m.produtoId === raiz)?.pular ?? [];
+    const foto = ETAPAS_FOTOS_LI.find((f, i) => i > iFoto && !puladas.includes(f));
     if (foto !== undefined) return passo(raiz, foto, concluidos);
     return crencas.raizOculta && doc.opcoes.mostrar
       ? portao(doc, null, concluidos)

@@ -37,6 +37,14 @@ type Bucket = ReturnType<Storage['bucket']>;
  *
  * Writes ONLY to the `arquivos` collection (the derivative docs + the original's
  * marker), never to the owner doc. Returns the number of derivatives written.
+ *
+ * Each derivative doc records the pixel size of its own bytes (`larguraPx` /
+ * `alturaPx`); a derivative doc without them was rendered before the flatten onto
+ * white. Only missing derivatives are written, so one original can have both
+ * kinds. The object save and the doc write are separate, so during a deploy two
+ * overlapping runs of different versions can pair a doc and bytes from different
+ * renders (the size beside older bytes, or no size beside new ones); a size, when
+ * present, is still exact, since the flatten never changes it.
  */
 export async function processProductOriginal(
   bucket: Bucket,
@@ -85,6 +93,8 @@ export async function processProductOriginal(
       url,
       externalIds: [],
       criadoEm: nowMicros(),
+      larguraPx: v.width,
+      alturaPx: v.height,
     });
     written += 1;
   }

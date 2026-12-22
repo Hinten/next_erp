@@ -206,6 +206,47 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     }
   });
 
+  test('finds a sale and a return by their tracking codes in the search bar', async ({ page }) => {
+    const pedidos = db().collection('pedidos');
+    const a = pedidos.doc(fixtures.comClienteCanalA);
+    const entrada = pedidos.doc(fixtures.entradaComCliente);
+    const pacote = `${a.id}-pacote`;
+    const retorno = `${a.id}-retorno`;
+    try {
+      // Only the package list has the code, as on a Shopee order with two packages.
+      await a.update({ freteInicial: { rastreiosPacotes: [`${a.id}-outro`, pacote] } });
+      await entrada.update({ freteInicial: { codRastreio: retorno } });
+
+      await page.goto('/pedidos');
+      const busca = page.getByRole('search', { name: 'Rastreio do pedido' });
+      const campo = busca.getByRole('textbox', { name: 'Rastreio do pedido' });
+      await campo.fill(pacote);
+      await campo.press('Enter');
+      await expectRowVisible(page, a.id);
+      await expectRowHidden(page, fixtures.comClienteCanalB);
+      await page.reload();
+      await expect(campo).toHaveValue(pacote);
+      await expectRowVisible(page, a.id);
+      // The code of a return is not a sale.
+      await campo.fill(retorno);
+      await campo.press('Enter');
+      await expect(page.getByText(/Nenhum pedido com este rastreio/)).toBeVisible();
+      await busca.getByRole('button', { name: 'Limpar busca' }).click();
+      await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
+
+      await page.goto('/pedidos/entradas');
+      const devolucao = page.getByRole('search', { name: 'Referência da devolução' });
+      await devolucao.getByLabel('Buscar por').selectOption({ label: 'Rastreio' });
+      const codigo = devolucao.getByRole('textbox', { name: 'Rastreio da venda ou da devolução' });
+      await codigo.fill(retorno);
+      await codigo.press('Enter');
+      await expectRowVisible(page, entrada.id);
+    } finally {
+      await a.update({ freteInicial: null });
+      await entrada.update({ freteInicial: null });
+    }
+  });
+
   test('switches between a live exact number and a partial search', async ({ page }) => {
     await openList(page);
     await applyTextFilter(page, 'Número', fixtures.comClienteCanalA, 'Igual a');

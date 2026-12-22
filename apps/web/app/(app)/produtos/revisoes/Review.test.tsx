@@ -5,7 +5,10 @@ import { UPTIN_CONFIRMATION, type MlUptinPreview } from '@delfrance/schemas/merc
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
-import { MercadoLivreClientNetworkError } from '@/lib/mercado-livre/client';
+import {
+  MercadoLivreClientHttpError,
+  MercadoLivreClientNetworkError,
+} from '@/lib/mercado-livre/client';
 import { Review } from './Review';
 
 const mocks = vi.hoisted(() => ({
@@ -116,6 +119,7 @@ describe('UPtin review', () => {
   const check = 'Consultar recibo da migração';
 
   it('shows the seller and variations and approves a version without starting the migration', async () => {
+    mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
     const review = vi.spyOn(consoleApi, 'review').mockResolvedValue(approved);
     mount(proposal);
     expect(screen.getByText('Anúncio MLB4321')).toBeTruthy();
@@ -130,6 +134,7 @@ describe('UPtin review', () => {
     fireEvent.click(button('Confirmar aprovação'));
     await waitFor(() => expect(onResult).toHaveBeenCalledWith(approved));
     expect(review).toHaveBeenCalledWith(proposal, 'approve', [UPTIN_CONFIRMATION], undefined);
+    expect(screen.queryByLabelText('Senha do ERP')).toBeNull();
     expect(mocks.migrate).not.toHaveBeenCalled();
   });
 
@@ -145,7 +150,7 @@ describe('UPtin review', () => {
     expect(mocks.migrate).not.toHaveBeenCalled();
   });
 
-  it('requires a second recent sign-in and checks the ERP receipt even for a provider success', async () => {
+  it('requires a recent sign-in to start and checks the ERP receipt even for a provider success', async () => {
     mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
     mocks.migrate.mockResolvedValue({ estado: 'concluida' });
     const ack = vi
@@ -160,7 +165,11 @@ describe('UPtin review', () => {
     fireEvent.change(password, { target: { value: 'example-test-password' } });
     fireEvent.click(button('Confirmar migração'));
     await waitFor(() => expect(ack).toHaveBeenCalledWith(approved, 'unconfirmed', undefined));
+    expect(mocks.credential).toHaveBeenCalledWith('review@example.test', 'example-test-password');
     expect(mocks.refresh).toHaveBeenCalledWith(true);
+    expect(JSON.stringify([mocks.migrate.mock.calls, ack.mock.calls])).not.toContain(
+      'example-test-password',
+    );
     expect(mocks.migrate).toHaveBeenCalledExactlyOnceWith({
       ...target,
       acao: 'iniciar',
@@ -279,20 +288,19 @@ describe('catalog review', () => {
     expect(call).toHaveBeenCalledWith(base, 'approve', base.confirmations, undefined);
     expect(mocks.reauth).not.toHaveBeenCalled();
   });
-  it('requires recent authentication and never sends the password to the callable', async () => {
+  it('approves from an old login without asking for the password', async () => {
     mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
-    const call = vi.spyOn(consoleApi, 'review').mockResolvedValue({ ...base, status: 'applied' });
-    mount({ ...base, confirmations: [] });
+    const applied: Proposal = { ...base, status: 'applied', revision: 9 };
+    const call = vi.spyOn(consoleApi, 'review').mockResolvedValue(applied);
+    const proposal = { ...base, confirmations: [] };
+    mount(proposal);
     fireEvent.click(button('Aprovar versão 8'));
-    fireEvent.click(button('Confirmar aprovação'));
-    const password = await screen.findByLabelText('Senha do ERP');
     expect(call).not.toHaveBeenCalled();
-    fireEvent.change(password, { target: { value: 'example-test-password' } });
     fireEvent.click(button('Confirmar aprovação'));
-    await waitFor(() => expect(call).toHaveBeenCalledTimes(1));
-    expect(mocks.credential).toHaveBeenCalledWith('review@example.test', 'example-test-password');
-    expect(mocks.refresh).toHaveBeenCalledWith(true);
-    expect(JSON.stringify(call.mock.calls)).not.toContain('example-test-password');
+    await waitFor(() => expect(onResult).toHaveBeenCalledWith(applied));
+    expect(call).toHaveBeenCalledExactlyOnceWith(proposal, 'approve', [], undefined);
+    expect(screen.queryByLabelText('Senha do ERP')).toBeNull();
+    expect(mocks.reauth).not.toHaveBeenCalled();
   });
   it('allows a corrected preview without applying the blocked version', async () => {
     const edit = vi.spyOn(consoleApi, 'edit').mockResolvedValue({ ...base, revision: 9 });
@@ -323,7 +331,8 @@ describe('catalog review', () => {
     );
     expect(review).not.toHaveBeenCalled();
   });
-  it('shows the source image and grid, sends only after the second confirmation and identifies a rejected cell', async () => {
+  it('shows the source image and grid, sends only after a recent sign-in and identifies a rejected cell', async () => {
+    mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
     const uploadId = '59be6a0b-6cd5-400a-a4de-542f072034e8';
     vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: '/9j/' });
     const chart = {
@@ -362,6 +371,10 @@ describe('catalog review', () => {
     fireEvent.click(button('Enviar guia ao Mercado Livre'));
     expect(mocks.sync).not.toHaveBeenCalled();
     fireEvent.click(button('Enviar agora'));
+    const password = await screen.findByLabelText('Senha do ERP');
+    expect(mocks.sync).not.toHaveBeenCalled();
+    fireEvent.change(password, { target: { value: 'example-test-password' } });
+    fireEvent.click(button('Enviar agora'));
     await waitFor(() =>
       expect(ack).toHaveBeenCalledWith(proposal, 'validation', 'Linha 1 · LARGO · Medida inválida'),
     );
@@ -398,6 +411,75 @@ describe('catalog review', () => {
     fireEvent.click(button('Consultar recibo sem reenviar'));
     await waitFor(() => expect(ack).toHaveBeenCalledWith(proposal, 'unconfirmed', undefined));
     expect(mocks.sync).not.toHaveBeenCalled();
+  });
+  describe('size-chart send refused by the backend', () => {
+    const proposal: Proposal = {
+      ...base,
+      tool: 'preparar_envio_tabela_ml',
+      status: 'sending',
+      preview: { tabMediId: 't1' },
+      send: {
+        operationId: id,
+        integracaoId: 'conta',
+        tabMediId: 't1',
+        chartIndex: 0,
+        chart: { nome: 'Guia de calças', domain_id: 'MLB-PANTS', rows: [] },
+        reviewedSellerId: 7,
+        reviewedBaseline: null,
+      },
+    };
+    const open = 'Enviar guia ao Mercado Livre';
+    const receipt = 'Consultar recibo sem reenviar';
+    const refusal = 'Envio recusado: entre novamente no ERP. Nada foi enviado.';
+    const refuse = (code: string | null) =>
+      mocks.sync.mockRejectedValueOnce(new MercadoLivreClientHttpError(refusal, 403, code));
+
+    it('keeps the approval ready to send when the login was not recent enough', async () => {
+      refuse('ML_LOGIN_RECENTE_NECESSARIO');
+      const applied: Proposal = { ...proposal, status: 'applied' };
+      const ack = vi.spyOn(consoleApi, 'sent').mockResolvedValue(applied);
+      mount(proposal);
+      fireEvent.click(button(open));
+      fireEvent.click(button('Enviar agora'));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Enviar agora' })).toBeNull(),
+      );
+      expect(ack).not.toHaveBeenCalled();
+      expect(onResult).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: receipt })).toBeNull();
+
+      mocks.sync.mockResolvedValueOnce({
+        status: 'completed',
+        operationId: id,
+        chartIndex: 0,
+        validationErrors: [],
+      });
+      fireEvent.click(button(open));
+      fireEvent.click(button('Enviar agora'));
+      await waitFor(() => expect(onResult).toHaveBeenCalledWith(applied));
+      expect(ack).toHaveBeenCalledExactlyOnceWith(proposal, 'applied', undefined);
+      expect(mocks.sync).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
+
+    it.each([null, 'ML_REAUTH_REQUIRED'])(
+      'records another 403 (code %s) as unconfirmed and does not offer to send again',
+      async (code) => {
+        refuse(code);
+        const ack = vi
+          .spyOn(consoleApi, 'sent')
+          .mockResolvedValue({ ...proposal, status: 'unconfirmed' });
+        mount(proposal);
+        fireEvent.click(button(open));
+        fireEvent.click(button('Enviar agora'));
+        await waitFor(() =>
+          expect(ack).toHaveBeenCalledExactlyOnceWith(proposal, 'unconfirmed', refusal),
+        );
+        expect(screen.queryByRole('button', { name: open })).toBeNull();
+        expect(button(receipt)).toBeTruthy();
+      },
+    );
   });
   it('pairs private thumbnails with the proposed order instead of the upload order', async () => {
     const first = { ...buildFotoRefsFromArquivoId('one'), variantePath: null };

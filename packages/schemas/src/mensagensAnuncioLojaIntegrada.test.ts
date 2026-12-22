@@ -5,6 +5,7 @@ import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
+  MOTIVO_NAO_CHEGOU_LI,
   ROTULO_CAMPO_PRODUTO_LI,
   avisoAnuncioDeStatusLi,
   codigoAnuncioLiSchema,
@@ -14,9 +15,14 @@ import {
   mensagemDoFimAnuncioLi,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
+  motivoNaoChegouLi,
+  motivoNaoChegouLiSchema,
+  nomeDaFotoLi,
+  paramsNaoChegouLi,
   type CodigoAnuncioLi,
   type CodigoNotaAnuncioLi,
   type CodigoRecusaAnuncioLi,
+  type MotivoNaoChegouLi,
   type ParamsAnuncioLi,
   type ParamsNotaAnuncioLi,
   type ParamsRecusaAnuncioLi,
@@ -360,12 +366,22 @@ const CODIGOS = [
   codigo(
     C.semFotos,
     {},
-    'Nenhuma foto do produto foi aceita pela loja. O produto continua oculto. Clique em Enviar para tentar de novo. Se continuar, troque as fotos no ERP.',
+    'Nenhuma foto do produto enviada pelo ERP está na loja. O produto continua oculto. Se houver um aviso sobre as fotos neste envio, siga o que ele pede. Depois, clique em Enviar de novo.',
   ),
   codigo(
     C.recusadoPelaLoja,
     { rotulo: 'SKU-A', status: 400 },
     'A loja recusou SKU-A (erro 400). Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, e tente de novo.',
+  ),
+  codigo(
+    C.recusadoPelaLoja,
+    { rotulo: 'SKU-A', status: 400, foto: 'antiga' },
+    'A loja não apagou uma foto antiga de SKU-A (erro 400). Apague essa foto no painel da loja e envie de novo.',
+  ),
+  codigo(
+    C.recusadoPelaLoja,
+    { rotulo: 'SKU-A', status: 409, foto: 'nova' },
+    'A loja não apagou uma foto nova de SKU-A (erro 409). Apague essa foto no painel da loja e envie de novo.',
   ),
   codigo(
     C.dadoPerdido,
@@ -571,27 +587,27 @@ const NOTAS = [
   nota(
     N.fotoSemArquivo,
     { nomes: ['3'], motivo: 'sem-arquivo' },
-    'Foto 3: o arquivo não está no ERP. Coloque a foto de novo na aba Fotos do produto.',
+    'Foto 3: o arquivo não está no ERP. Coloque a foto de novo.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3', '4'], motivo: 'sem-arquivo' },
-    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo na aba Fotos do produto.',
+    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3'], motivo: 'nao-e-imagem' },
-    'Foto 3: o arquivo não é uma imagem. Troque a foto na aba Fotos do produto.',
+    'Foto 3: o arquivo não é uma imagem. Troque a foto.',
   ),
   nota(
     N.fotoSemArquivo,
     { nomes: ['3', '4'], motivo: 'nao-e-imagem' },
-    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos na aba Fotos do produto.',
+    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos.',
   ),
   nota(
     N.poucosArquivos,
     {},
-    'Faltam arquivos de muitas fotos no ERP, então as fotos da loja não foram trocadas. Coloque essas fotos de novo na aba Fotos do produto.',
+    'Faltam arquivos de muitas fotos no ERP, então nenhuma foto foi enviada à loja. Coloque essas fotos de novo no ERP.',
   ),
   nota(N.semFotosNoErp, { novo: true }, 'Este produto não tem fotos no ERP. Ele vai sem foto.'),
   nota(
@@ -610,8 +626,8 @@ const NOTAS = [
     {},
     'O estoque deste kit passa a acompanhar os componentes a partir de amanhã.',
   ),
-  nota(N.simulacao, { n: 1 }, 'Simulação: 1 alteração. Nada foi enviado.'),
-  nota(N.simulacao, { n: 0 }, 'Simulação: 0 alterações. Nada foi enviado.'),
+  nota(N.simulacao, { n: 1 }, 'Simulação: 1 alteração não foi enviada.'),
+  nota(N.simulacao, { n: 0 }, 'Simulação: 0 alterações não foram enviadas.'),
   nota(
     N.sobrasNaLoja,
     { ids: [1005, 1006] },
@@ -759,5 +775,185 @@ describe('whose open listing row a Pausar or a Reativar may touch', () => {
     ['NEAR-MISS: params that are not an object', null, false],
   ])('%s ⇒ %s', (_caso, params, esperado) => {
     expect(avisoAnuncioDeStatusLi(params)).toBe(esperado);
+  });
+});
+
+describe('why a hidden variation’s price or stock did not arrive', () => {
+  const CONTA = 'Canais de venda › Loja Integrada';
+  /** Each reason's clause for the price. */
+  const DO_PRECO: { readonly [M in MotivoNaoChegouLi]: string } = {
+    desligado: 'o envio de preços está desligado ou em teste',
+    configuracao: 'a configuração do envio não pôde ser lida',
+    'sem-tabela': `a conta não tem tabela de preços. Escolha uma em ${CONTA}`,
+    'sem-deposito': `a conta não tem depósito. Escolha um em ${CONTA}`,
+    'conta-mudou': 'a tabela de preços ou o depósito da conta mudou durante o envio',
+    conta: 'a conta da Loja Integrada não existe mais ou está inativa',
+    credencial: 'a credencial da conta precisa ser revista',
+    'chamadas-desligadas': 'as chamadas à Loja Integrada estão desligadas',
+    vinculo: 'o produto no ERP ou o vínculo dele com a loja mudou',
+    'sem-preco-no-erp': 'o ERP não tem um preço que a loja possa mostrar',
+    'estoque-indeciso': 'o estoque do ERP não pôde ser decidido',
+    leitura: 'a loja não deixou ler o produto',
+    'sem-copia':
+      'não foi possível guardar uma cópia do que a loja tem antes de enviar; confira o produto no painel da loja',
+    'removido-ou-bloqueado': 'o produto foi removido ou bloqueado na loja',
+    recusado: 'a loja recusou o envio',
+    'preco-zerado': 'a loja ficou com a variação sem preço',
+    'estoque-sem-controle': 'a loja ficou sem controle do estoque da variação',
+    'nao-confirmado': 'a loja não confirmou o preço enviado',
+    'variacao-suspeita':
+      'o preço ou a promoção do ERP está longe demais do que a loja tem; confira os dois e, se estiverem certos, deixe-os iguais no painel da loja',
+  };
+  /** The stock's: the price's, but for the one that names the flow. */
+  const DO_ESTOQUE: { readonly [M in MotivoNaoChegouLi]: string } = {
+    ...DO_PRECO,
+    desligado: 'o envio de estoque está desligado ou em teste',
+    'nao-confirmado': 'a loja não confirmou o estoque enviado',
+  };
+
+  it('lists its reasons, each with its named member', () => {
+    expect(motivoNaoChegouLiSchema.options).toEqual([
+      'desligado',
+      'configuracao',
+      'sem-tabela',
+      'sem-deposito',
+      'conta-mudou',
+      'conta',
+      'credencial',
+      'chamadas-desligadas',
+      'vinculo',
+      'sem-preco-no-erp',
+      'estoque-indeciso',
+      'leitura',
+      'sem-copia',
+      'removido-ou-bloqueado',
+      'recusado',
+      'preco-zerado',
+      'estoque-sem-controle',
+      'nao-confirmado',
+      'variacao-suspeita',
+    ]);
+    expect(Object.values(MOTIVO_NAO_CHEGOU_LI).sort()).toEqual(
+      [...motivoNaoChegouLiSchema.options].sort(),
+    );
+  });
+
+  /** The two reasons with nothing to correct but to wait: the send is switched off. */
+  const ESPERA: readonly MotivoNaoChegouLi[] = [
+    MOTIVO_NAO_CHEGOU_LI.desligado,
+    MOTIVO_NAO_CHEGOU_LI.chamadasDesligadas,
+  ];
+  const depois = (m: MotivoNaoChegouLi) => {
+    if (ESPERA.includes(m)) return 'Tente de novo quando o envio voltar.';
+    if (m === MOTIVO_NAO_CHEGOU_LI.naoConfirmado) {
+      return 'Clique em Enviar de novo em alguns minutos.';
+    }
+    return 'Corrija e clique em Enviar.';
+  };
+
+  it.each(motivoNaoChegouLiSchema.options)('`%s`: the price’s whole sentence', (m) => {
+    const params = paramsNaoChegouLi('preco', m, 'SKU-A-1', false);
+    expect(mensagemAnuncioLi(C.precoNaoChegou, params)).toBe(
+      `SKU-A-1 foi criado e está oculto. O preço não chegou: ${DO_PRECO[m]}. ${depois(m)}`,
+    );
+  });
+
+  it.each(motivoNaoChegouLiSchema.options)('`%s`: the stock’s whole sentence', (m) => {
+    const params = paramsNaoChegouLi('estoque', m, 'SKU-A-1', false);
+    expect(mensagemAnuncioLi(C.estoqueNaoChegou, params)).toBe(
+      `SKU-A-1 foi criado e está oculto. O estoque não chegou: ${DO_ESTOQUE[m]}. ${depois(m)}`,
+    );
+  });
+
+  it('a variation the store shows ⇒ the sentence says so, never that it is hidden', () => {
+    const M = MOTIVO_NAO_CHEGOU_LI;
+    const preco = paramsNaoChegouLi('preco', M.precoZerado, 'SKU-A-1', true);
+    const estoque = paramsNaoChegouLi('estoque', M.estoqueSemControle, 'SKU-A-1', true);
+    expect(mensagemAnuncioLi(C.precoNaoChegou, preco)).toBe(
+      'SKU-A-1 foi criado e está visível na loja. ' +
+        'O preço não chegou: a loja ficou com a variação sem preço. Corrija e clique em Enviar.',
+    );
+    expect(mensagemAnuncioLi(C.estoqueNaoChegou, estoque)).toBe(
+      'SKU-A-1 foi criado e está visível na loja. O estoque não chegou: ' +
+        'a loja ficou sem controle do estoque da variação. Corrija e clique em Enviar.',
+    );
+  });
+
+  it('NEAR-MISS: only the switched-off send asks to wait and only an unconfirmed send to click again; every other reason asks for a correction', () => {
+    const depoisDe = (m: MotivoNaoChegouLi) =>
+      paramsNaoChegouLi('preco', m, 'SKU-A-1', false).depois;
+    const opcoes = motivoNaoChegouLiSchema.options;
+    expect(opcoes.filter((m) => depoisDe(m) === 'esperar')).toEqual(ESPERA);
+    expect(opcoes.filter((m) => depoisDe(m) === 'repetir')).toEqual([
+      MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
+    ]);
+    expect(paramsNaoChegouLi('estoque', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', true)).toEqual({
+      rotulo: 'SKU-A-1',
+      motivo: 'o envio de estoque está desligado ou em teste',
+      visivel: true,
+      depois: 'esperar',
+    });
+    expect(paramsNaoChegouLi('preco', MOTIVO_NAO_CHEGOU_LI.recusado, 'SKU-A-1', false)).toEqual({
+      rotulo: 'SKU-A-1',
+      motivo: 'a loja recusou o envio',
+      visivel: false,
+    });
+  });
+
+  it('the switched-off flow and a conta without a tabela or a depósito read as their notes do', () => {
+    for (const [fluxo, motivo] of [
+      ['preco', 'desligado'],
+      ['estoque', 'desligado'],
+      ['preco', 'sem-tabela'],
+      ['estoque', 'sem-deposito'],
+    ] as const) {
+      expect(mensagemNotaAnuncioLi(N.fluxoNaoEnviado, { fluxo, motivo })).toContain(
+        `não foi enviado: ${motivoNaoChegouLi(fluxo, motivo)}.`,
+      );
+    }
+  });
+
+  it('NEAR-MISS: only `desligado` and `nao-confirmado` name the flow, so their two clauses differ', () => {
+    const diferentes = motivoNaoChegouLiSchema.options.filter(
+      (m) => motivoNaoChegouLi('preco', m) !== motivoNaoChegouLi('estoque', m),
+    );
+    expect(diferentes).toEqual([
+      MOTIVO_NAO_CHEGOU_LI.desligado,
+      MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
+    ]);
+  });
+});
+
+describe('how a note names a photo', () => {
+  it('by where the ERP keeps it: a variation’s, the main product’s k-th, the chart’s, the list sent', () => {
+    expect(nomeDaFotoLi({ de: 'filho', rotulo: 'SKU-A-1' })).toBe('de SKU-A-1');
+    expect(nomeDaFotoLi({ de: 'pai', indice: 2 })).toBe('nº 3');
+    expect(nomeDaFotoLi({ de: 'tabela' })).toBe('da tabela de medidas');
+    expect(nomeDaFotoLi({ de: 'enviada', indice: 1 })).toBe('nº 2 da lista enviada');
+  });
+
+  it('the photo notes read with those names', () => {
+    const nomes = [
+      nomeDaFotoLi({ de: 'filho', rotulo: 'SKU-A-1' }),
+      nomeDaFotoLi({ de: 'tabela' }),
+    ];
+    expect(
+      mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotoSemArquivo, {
+        nomes,
+        motivo: 'sem-arquivo',
+      }),
+    ).toBe(
+      'Fotos de SKU-A-1 e da tabela de medidas: os arquivos não estão no ERP. ' +
+        'Coloque as fotos de novo.',
+    );
+    expect(
+      mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotosRecusadas, {
+        nomes: [nomeDaFotoLi({ de: 'pai', indice: 0 })],
+        resultado: 'outras-na-loja',
+      }),
+    ).toBe(
+      'A loja não aceitou 1 foto: nº 1. ' +
+        'As outras estão na loja. Para tentar de novo, troque o que foi recusado no ERP e envie.',
+    );
   });
 });

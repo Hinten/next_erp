@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { fotosForVariacao } from './produto/pureLogic/fotosVariacao';
 import { posicaoDaImagemLi } from './produtoImportacaoLi';
 import { millisSinceEpoch } from './shared/datetime';
+import type { ResultadoFotosRecusadasLi } from './mensagensAnuncioLojaIntegrada';
 import { idDocumentoEstoqueLiSchema } from './sincEstoqueLojaIntegrada';
 import { normalizeContentType } from './storage/arquivo';
 import { arquivoIdDaRefDeMidia } from './storage/refDeMidia';
@@ -15,11 +16,16 @@ import { arquivoIdDaRefDeMidia } from './storage/refDeMidia';
  *  3. {@link contagemFotosLi}: did MORE THAN HALF of the product photos get in? Only then the old set
  *     goes. Otherwise the new ones go and the old set stays;
  *  4. {@link decidirFotosLi}: what a send has to do, from the record of the last one
- *     ({@link registroFotosLiSchema}) and what the store shows now. A right set costs no call.
+ *     ({@link registroFotosLiSchema}) and what the store shows now. A right set costs no call;
+ *  5. the steps of a send, each on one read of the store: {@link resolverEmEnvioLi} (a POST that may
+ *     have landed), {@link proximaFotoLi} (what to post next), {@link conferenciaDasFotosLi} (the
+ *     look after the posts), {@link alvosDaFaseLi}, {@link semFotoApagadaLi} and {@link fecharFaseLi}
+ *     (the deletes).
  *
  * The size chart's photo travels in the list but never counts as a product photo.
  *
- * Pure and total: no clock, no network, no Firestore, and no input throws.
+ * Pure and total: no clock, no network, no Firestore, and no input throws but a phase
+ * {@link fecharFaseLi} cannot close.
  */
 
 /** The most photos one list may hold, the size chart's included. */
@@ -102,15 +108,18 @@ export const registroFotosLiSchema = z.object({
   novas: z.array(fotoPostadaLiSchema).default([]),
   /** Answered with a 4xx, or posted and still not seen after the check's last look. */
   recusadas: z.array(arquivoIdSchema).default([]),
-  /** The store photos this run replaces, fixed by its first photo read. */
+  /**
+   * The old set: the store photos the new one replaces, less the ones already deleted. Empty once the
+   * phase is closed.
+   */
   antigas: z.array(idImagemSchema).default([]),
   /**
-   * A POST that may have landed, and every photo the store showed right before it. After a cut POST,
-   * only an id that is neither in `vistas` nor already ours can be it: a photo that stood there
-   * before must never be taken for ours, because ours may be deleted.
+   * A POST that may have landed, every photo the store showed right before it, and when it was
+   * reserved. After a cut POST, only an id that is neither in `vistas` nor already ours can be it: a
+   * photo that stood there before must never be taken for ours, because ours may be deleted.
    */
   emEnvio: z
-    .object({ arquivoId: arquivoIdSchema, vistas: z.array(idImagemSchema) })
+    .object({ arquivoId: arquivoIdSchema, vistas: z.array(idImagemSchema), em: millisSinceEpoch() })
     .nullable()
     .default(null),
   /** OUR photos as the store listed them at our last look. */
@@ -170,36 +179,70 @@ function lerFotos(valor: unknown): FotoLida[] {
  * The same photo: the same ORIGINAL file id. Without one, the same stored element (three children
  * that fall back to one unreadable parent photo give it once).
  */
-export function candidatasDeFotosLi(e: {
+export function candidatasDeFotosLi(e: EntradaCandidatasLi): CandidataFotoLi[] {
+  return percorrerCandidatas(e).map((p) => p.candidata);
+}
+
+type EntradaCandidatasLi = {
   readonly filhos: readonly { readonly fotos: unknown; readonly variacoesUid: unknown }[];
   readonly fotosDoPai: unknown;
   readonly fotosDaTabela: unknown;
-}): CandidataFotoLi[] {
+};
+
+/**
+ * Where the ERP keeps one candidate: the first photo of the child at that index of `filhos`, the
+ * parent's photo at `indice` of its stored list (an unreadable element counted), or the chart's.
+ */
+export interface OrigemFotoLi {
+  readonly de: number | 'pai' | 'tabela';
+  readonly indice: number;
+}
+
+/**
+ * Where each of {@link candidatasDeFotosLi}'s photos comes from, in the same order: both come from
+ * one walk. A child that falls back to a parent photo names the parent's place, never the child.
+ */
+export function origemDasCandidatasLi(e: EntradaCandidatasLi): OrigemFotoLi[] {
+  return percorrerCandidatas(e).map((p) => p.origem);
+}
+
+function percorrerCandidatas(
+  e: EntradaCandidatasLi,
+): { readonly candidata: CandidataFotoLi; readonly origem: OrigemFotoLi }[] {
   const doPai = lerFotos(e.fotosDoPai);
-  const doProduto = new Map<string | FotoLida, CandidataFotoLi>();
-  const juntar = (foto: FotoLida) => {
+  const doProduto = new Map<
+    string | FotoLida,
+    { readonly candidata: CandidataFotoLi; readonly origem: OrigemFotoLi }
+  >();
+  const juntar = (foto: FotoLida, origem: OrigemFotoLi) => {
     const chave = foto.arquivoId ?? foto;
     if (doProduto.has(chave)) return;
-    doProduto.set(chave, { arquivoId: foto.arquivoId, jpegId: foto.jpegId, tabela: false });
+    const candidata = { arquivoId: foto.arquivoId, jpegId: foto.jpegId, tabela: false };
+    doProduto.set(chave, { candidata, origem });
   };
-  for (const filho of e.filhos) {
+  for (const [i, filho] of e.filhos.entries()) {
     const uids = Array.isArray(filho.variacoesUid) ? (filho.variacoesUid as unknown[]) : [];
     const primeira = fotosForVariacao(
       lerFotos(filho.fotos),
       doPai,
       uids.filter((uid) => typeof uid === 'string'),
     )[0];
-    if (primeira !== undefined) juntar(primeira);
+    if (primeira === undefined) continue;
+    const noPai = doPai.indexOf(primeira);
+    juntar(primeira, noPai === -1 ? { de: i, indice: 0 } : { de: 'pai', indice: noPai });
   }
-  for (const foto of doPai) juntar(foto);
+  for (const [indice, foto] of doPai.entries()) juntar(foto, { de: 'pai', indice });
 
   const lista = [...doProduto.values()].slice(0, MAX_FOTOS_LISTA_LI);
   const tabela = lerFotos(e.fotosDaTabela)[0];
   if (lista.length === 0 || tabela === undefined) return lista;
-  if (tabela.arquivoId !== null && lista.some((c) => c.arquivoId === tabela.arquivoId))
+  if (tabela.arquivoId !== null && lista.some((c) => c.candidata.arquivoId === tabela.arquivoId))
     return lista;
   const { arquivoId, jpegId } = tabela;
-  return [...lista.slice(0, MAX_FOTOS_LISTA_LI - 1), { arquivoId, jpegId, tabela: true }];
+  return [
+    ...lista.slice(0, MAX_FOTOS_LISTA_LI - 1),
+    { candidata: { arquivoId, jpegId, tabela: true }, origem: { de: 'tabela', indice: 0 } },
+  ];
 }
 
 /** A file the store can download: it stands in the map only with a usable file AND address. */
@@ -288,8 +331,8 @@ interface ListaContadaLi {
  * any more (`perdida`)? Exactly half is not more than half. The chart never counts (`lista` says which
  * one it is); a photo we could not offer counts in the total.
  *
- * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo empties `novas` and
- * keeps `recusadas`, so it does not change a `perdida`.
+ * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo leaves in `novas`
+ * only photos the store was not showing and keeps `recusadas`, so it does not change a `perdida`.
  */
 export function contagemFotosLi(
   r: ListaContadaLi & {
@@ -312,7 +355,7 @@ export interface ImagemDoDetalheLi {
 }
 
 export type DecisaoFotosLi =
-  /** No photo call. Every reason but `igual` is a note for the person. */
+  /** No photo call. */
   | {
       readonly acao: 'nada';
       readonly motivo:
@@ -323,18 +366,26 @@ export type DecisaoFotosLi =
         | 'tabela-nao-encontrada'
         | 'muitas-fotos';
     }
-  /** Our set is right; delete only these other photos. */
+  /**
+   * Our set is right; delete only these other photos (phase `apagando-antigas`). The record goes on
+   * with the counts line 5 took: today's `lista` and `totalFotos` for a `mantida` one, its own for a
+   * `completa` one.
+   */
   | { readonly acao: 'apagar-extras'; readonly ids: readonly number[] }
   /**
    * Store today's `lista` and `totalFotos` in the record (the same files: only a chart flag or the
    * total may differ), and post what is missing.
    */
   | { readonly acao: 'continuar' }
-  /** Finish the deletes of the open phase, close it, then read the store and decide again. */
+  /** Finish the deletes of the open phase and close it, then decide again. */
   | { readonly acao: 'terminar' }
-  /** Delete our `novas` (phase `desfazendo`), close as `mantida`, then read and decide again. */
+  /** Delete our `novas` (phase `desfazendo`), close as `mantida`, then decide again. */
   | { readonly acao: 'desfazer' }
-  /** A new record: post the whole list. `antigas` go after it, `nossas` is its first `naLoja`. */
+  /**
+   * A new record: post the whole list. `antigas` go after it, `nossas` is its first `naLoja`. ⚠️ A
+   * photo we posted that the store never showed is in neither. If it shows up later it is nobody's:
+   * it stays while `primeira`, and the next send after that deletes it.
+   */
   | {
       readonly acao: 'comecar';
       readonly antigas: readonly number[];
@@ -352,10 +403,11 @@ export type DecisaoFotosLi =
  *     the old set now, and the lines below decide;
  *  3. the produto's chart cannot be found (the list is not complete), or the ERP has no product photo;
  *  4. no file for any product photo, or for half of them or fewer while there is something to replace;
- *  5. our set is whole: the same list, every photo we posted stands (the refused ones aside), a
- *     product photo among them, and the ones of our last look are in their place. Nothing, or only the
- *     photos that are not ours go (never while `primeira`). The phase is `completa`, or `mantida` and
- *     more than half stand by now, because some showed up late;
+ *  5. our set is whole: the same list, each of its files posted or refused, every photo we posted
+ *     stands (the refused ones aside), a product photo among them, and the ones of our last look are in
+ *     their place. Then only what may be deleted and is not of this set goes: other people's photos and
+ *     our older ones. With none, nothing. The phase is `completa`, or `mantida` and more than half of
+ *     TODAY's photos stand by now: some showed up late, or photos with no file left the ERP;
  *  6. `mantida` less than 24 hours ago, the same list, a photo in the store that is not our chart's,
  *     and too many refused for this list ({@link contagemFotosLi}): wait. An undo for another reason
  *     refused nothing, so it does not wait;
@@ -385,16 +437,8 @@ export function decidirFotosLi(e: {
 }): DecisaoFotosLi {
   const { oferta, imagens } = e;
   const r = e.registro !== null && e.registro.idLi === e.idLi ? e.registro : null;
-  const nossas = new Map<number, FotoPostadaLi>(
-    [...(r?.naLoja ?? []), ...(r?.novas ?? [])].map((f) => [f.idLi, f]),
-  );
-  const nossasNaLoja = imagens.flatMap((imagem): FotoNaLojaLi[] => {
-    const nossa = nossas.get(imagem.id);
-    if (nossa === undefined) return [];
-    const { arquivoId, idLi, tabela } = nossa;
-    const principal = typeof imagem.principal === 'boolean' ? imagem.principal : null;
-    return [{ arquivoId, idLi, tabela, posicao: posicaoDaImagemLi(imagem.posicao), principal }];
-  });
+  const nossas = nossasPorIdLi(r);
+  const nossasNaLoja = nossasNaLojaLi(r, imagens);
 
   let bloqueio: 'tabela-nao-encontrada' | 'sem-fotos-no-erp' | null = null;
   if (!e.tabelaEncontrada) bloqueio = 'tabela-nao-encontrada';
@@ -406,22 +450,17 @@ export function decidirFotosLi(e: {
     r.lista.every((f, i) => f.arquivoId === oferta.lista[i]?.arquivoId);
 
   const dePe = new Set(imagens.map((i) => i.id));
-  const novasDePe = (r?.novas ?? []).filter((f) => dePe.has(f.idLi));
-  const recusadas = (r?.recusadas ?? []).filter((id) => !novasDePe.some((f) => f.arquivoId === id));
+  const { novas: novasDePe, recusadas } = comoEstaoLi(r, imagens);
   const contagem = ({ lista, totalFotos }: ListaContadaLi) =>
     contagemFotosLi({ lista, totalFotos, novas: novasDePe, recusadas });
   const ehTabela = (id: number) => nossas.get(id)?.tabela === true;
-  const velhaDePe = r !== null && r.antigas.some((id) => dePe.has(id) && !ehTabela(id));
 
   // 1
-  if (r?.fase === FASE_FOTOS_LI.apagandoAntigas && contagem(r) === 'maioria') {
-    return { acao: 'terminar' };
-  }
-  if (r?.fase === FASE_FOTOS_LI.desfazendo && velhaDePe) return { acao: 'terminar' };
+  if (r !== null && faseDeApagarSegueLi(r, imagens)) return { acao: 'terminar' };
   // 2
   if (r?.fase === FASE_FOTOS_LI.enviando) {
     if (mesma) return { acao: 'continuar' };
-    if (velhaDePe) return { acao: 'desfazer' };
+    if (velhaDePeLi(r, imagens)) return { acao: 'desfazer' };
   }
   // 3
   if (bloqueio !== null) return { acao: 'nada', motivo: bloqueio };
@@ -436,16 +475,19 @@ export function decidirFotosLi(e: {
     nossasNaLoja.some(
       (n) => n.idLi === f.idLi && n.posicao === f.posicao && n.principal === f.principal,
     );
+  const tratadas = new Set([...(r?.novas ?? []).map((f) => f.arquivoId), ...(r?.recusadas ?? [])]);
   if (
     mesma &&
     (r.fase === FASE_FOTOS_LI.completa
       ? novasDePe.some((f) => !f.tabela)
       : r.fase === FASE_FOTOS_LI.mantida && contagem(oferta) === 'maioria') &&
+    r.lista.every(({ arquivoId }) => tratadas.has(arquivoId)) &&
     r.novas.every((f) => dePe.has(f.idLi) || r.recusadas.includes(f.arquivoId)) &&
     r.naLoja.every(noLugar)
   ) {
-    const extras = imagens.filter((i) => !nossas.has(i.id)).map((i) => i.id);
-    return e.primeira || extras.length === 0
+    const doConjunto = new Set(r.novas.map((f) => f.idLi));
+    const extras = antigas.filter((id) => !doConjunto.has(id));
+    return extras.length === 0
       ? { acao: 'nada', motivo: 'igual' }
       : { acao: 'apagar-extras', ids: extras };
   }
@@ -465,4 +507,252 @@ export function decidirFotosLi(e: {
   }
   // 8
   return { acao: 'comecar', antigas, nossas: nossasNaLoja };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                               The send's steps                              */
+/* -------------------------------------------------------------------------- */
+
+/** Our photos by their store id: the last look's and the posted ones (`null`: none). */
+function nossasPorIdLi(r: RegistroFotosLi | null): Map<number, FotoPostadaLi> {
+  return new Map([...(r?.naLoja ?? []), ...(r?.novas ?? [])].map((f) => [f.idLi, f]));
+}
+
+/** The posted photos that stand now, and the refused files with none of them: a late one counts. */
+function comoEstaoLi(r: RegistroFotosLi | null, imagens: readonly ImagemDoDetalheLi[]) {
+  const dePe = new Set(imagens.map((i) => i.id));
+  const novas = (r?.novas ?? []).filter((f) => dePe.has(f.idLi));
+  const recusadas = (r?.recusadas ?? []).filter((id) => !novas.some((f) => f.arquivoId === id));
+  return { novas, recusadas };
+}
+
+/** Does a photo of the old set stand? Our old chart alone is no old set. */
+function velhaDePeLi(r: RegistroFotosLi, imagens: readonly ImagemDoDetalheLi[]): boolean {
+  const dePe = new Set(imagens.map((i) => i.id));
+  const nossas = nossasPorIdLi(r);
+  return r.antigas.some((id) => dePe.has(id) && nossas.get(id)?.tabela !== true);
+}
+
+/**
+ * OUR photos the store lists now: an image whose store id the record holds (`naLoja` or `novas`),
+ * with the store's place. A photo of our file under another id is not ours.
+ */
+export function nossasNaLojaLi(
+  r: RegistroFotosLi | null,
+  imagens: readonly ImagemDoDetalheLi[],
+): FotoNaLojaLi[] {
+  const nossas = nossasPorIdLi(r);
+  return imagens.flatMap((imagem): FotoNaLojaLi[] => {
+    const nossa = nossas.get(imagem.id);
+    if (nossa === undefined) return [];
+    const { arquivoId, idLi, tabela } = nossa;
+    const principal = typeof imagem.principal === 'boolean' ? imagem.principal : null;
+    return [{ arquivoId, idLi, tabela, posicao: posicaoDaImagemLi(imagem.posicao), principal }];
+  });
+}
+
+/**
+ * Does the store show a product photo of OURS on `idLi`? One that stands, not only one we posted. Our
+ * size chart does not count, nor does a record of another store product.
+ */
+export const temFotoNossaNaLojaLi = (
+  r: RegistroFotosLi | null,
+  idLi: number,
+  imagens: readonly ImagemDoDetalheLi[],
+): boolean => r?.idLi === idLi && nossasNaLojaLi(r, imagens).some((f) => !f.tabela);
+
+/**
+ * Does an open delete phase still have a reason to delete, on this read? `apagando-antigas`: more
+ * than half of the new product photos stand. `desfazendo`: a photo of the old set stands that is not
+ * our chart. Any other phase: no. Line 1 of {@link decidirFotosLi}; a delete step asks it again on
+ * its own read, so a phase a person emptied meanwhile is never followed. ⚠️ An undo already decided
+ * goes on: new photos the store shows only then are deleted too.
+ */
+export function faseDeApagarSegueLi(
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+): boolean {
+  if (r.fase === FASE_FOTOS_LI.apagandoAntigas) {
+    return contagemFotosLi({ ...r, ...comoEstaoLi(r, imagens) }) === 'maioria';
+  }
+  return r.fase === FASE_FOTOS_LI.desfazendo && velhaDePeLi(r, imagens);
+}
+
+/**
+ * The record's open POST, judged on a fresh read. `fechado`: none. An image that is neither in
+ * `vistas` nor already ours is the POST's (`resolvido`, filed under `novas`): one at most, the lowest
+ * id, since a POST makes one photo. None: younger than `prazoMs` it may still show (`em-voo`); older,
+ * it did not land (`resolvido`, nothing filed). ⚠️ A photo a person adds in the panel while the POST is
+ * open, or an earlier one of ours the store shows only then, is taken for the POST's when it is the only
+ * new one or has the lowest id. The POST stays open until a photo step reads the store, maybe days.
+ */
+export function resolverEmEnvioLi(e: {
+  readonly registro: RegistroFotosLi;
+  readonly imagens: readonly ImagemDoDetalheLi[];
+  readonly agoraMs: number;
+  readonly prazoMs: number;
+}):
+  | { readonly kind: 'fechado' }
+  | { readonly kind: 'em-voo' }
+  | { readonly kind: 'resolvido'; readonly registro: RegistroFotosLi } {
+  const r = e.registro;
+  if (r.emEnvio === null) return { kind: 'fechado' };
+  const { arquivoId, vistas, em } = r.emEnvio;
+  const conhecidas = new Set([...vistas, ...nossasPorIdLi(r).keys()]);
+  const ids = e.imagens.map((i) => i.id).filter((id) => !conhecidas.has(id));
+  if (ids.length === 0 && e.agoraMs - em < e.prazoMs) return { kind: 'em-voo' };
+  const tabela = r.lista.find((f) => f.arquivoId === arquivoId)?.tabela === true;
+  const dela = ids.sort((a, b) => a - b).slice(0, 1);
+  const novas = [...r.novas, ...dela.map((idLi) => ({ arquivoId, idLi, tabela }))];
+  return { kind: 'resolvido', registro: { ...r, novas, emEnvio: null } };
+}
+
+/**
+ * Is posting on of no use? More than half can no longer get in and an old photo stands, so the new
+ * ones would be undone. With no old set, every photo that gets in stays: post on. ⚠️ When the old
+ * photos disappear right after the stop, the ones that got in stay, and the files never tried wait for
+ * the first send after 24 hours.
+ */
+export const naoAdiantaPostarLi = (
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+): boolean => contagemFotosLi(r) === 'perdida' && velhaDePeLi(r, imagens);
+
+/**
+ * The next photo of the list to post: the first neither posted nor refused. The chart waits until a
+ * product photo was accepted (posted, not refused). The first product photo posted while none is
+ * accepted is the main one, at 0; every other one takes its place in the list.
+ */
+export function proximaFotoLi(r: RegistroFotosLi): {
+  readonly arquivoId: string;
+  readonly tabela: boolean;
+  readonly principal: boolean;
+  readonly posicao: number;
+} | null {
+  const postadas = new Set(r.novas.map((f) => f.arquivoId));
+  const recusadas = new Set(r.recusadas);
+  const aceita = r.novas.some((f) => !f.tabela && !recusadas.has(f.arquivoId));
+  for (const [i, f] of r.lista.entries()) {
+    if (postadas.has(f.arquivoId) || recusadas.has(f.arquivoId)) continue;
+    if (f.tabela && !aceita) continue;
+    // The chart is reached only once a product photo was accepted: never the main one.
+    const principal = !aceita;
+    return { arquivoId: f.arquivoId, tabela: f.tabela, principal, posicao: principal ? 0 : i };
+  }
+  return null;
+}
+
+/**
+ * The look after the posts (phase `enviando`, no open POST). A posted photo the store does not show
+ * makes it look again, until `ultimaOlhada`: then it is refused. A refused photo seen now is not.
+ * More than half accepted: the old set goes (`apagando-antigas`), or with none standing the phase
+ * is `completa`. Otherwise our new ones go while an old photo stands (`desfazendo`), else what got in
+ * stays (`mantida`). Our old chart alone is no old set. A closed phase keeps no old set.
+ */
+export function conferenciaDasFotosLi(e: {
+  readonly registro: RegistroFotosLi;
+  readonly imagens: readonly ImagemDoDetalheLi[];
+  readonly ultimaOlhada: boolean;
+  readonly agoraMs: number;
+}): { readonly kind: 'olhar' } | { readonly kind: 'fechar'; readonly registro: RegistroFotosLi } {
+  const r = e.registro;
+  const dePe = new Set(e.imagens.map((i) => i.id));
+  const naoVistas = r.novas.filter((f) => !r.recusadas.includes(f.arquivoId) && !dePe.has(f.idLi));
+  if (naoVistas.length > 0 && !e.ultimaOlhada) return { kind: 'olhar' };
+  const todas = [...new Set([...r.recusadas, ...naoVistas.map((f) => f.arquivoId)])];
+  const { novas, recusadas } = comoEstaoLi({ ...r, recusadas: todas }, e.imagens);
+  let fase: FaseFotosLi;
+  if (contagemFotosLi({ ...r, novas, recusadas }) === 'maioria') {
+    const velha = r.antigas.some((id) => dePe.has(id));
+    fase = velha ? FASE_FOTOS_LI.apagandoAntigas : FASE_FOTOS_LI.completa;
+  } else {
+    fase = velhaDePeLi(r, e.imagens) ? FASE_FOTOS_LI.desfazendo : FASE_FOTOS_LI.mantida;
+  }
+  const fechada = fase === FASE_FOTOS_LI.completa || fase === FASE_FOTOS_LI.mantida;
+  return {
+    kind: 'fechar',
+    registro: {
+      ...r,
+      recusadas,
+      fase,
+      antigas: fechada ? [] : r.antigas,
+      naLoja: nossasNaLojaLi(r, e.imagens),
+      em: e.agoraMs,
+    },
+  };
+}
+
+/**
+ * What the open delete phase still has to delete, in record order, each id once: the old set's
+ * standing photos (`apagando-antigas`), or our standing new ones (`desfazendo`). Else none.
+ */
+export function alvosDaFaseLi(r: RegistroFotosLi, imagens: readonly ImagemDoDetalheLi[]): number[] {
+  const dePe = new Set(imagens.map((i) => i.id));
+  let ids: number[] = [];
+  if (r.fase === FASE_FOTOS_LI.apagandoAntigas) ids = r.antigas;
+  else if (r.fase === FASE_FOTOS_LI.desfazendo) ids = r.novas.map((f) => f.idLi);
+  return [...new Set(ids)].filter((id) => dePe.has(id));
+}
+
+/**
+ * The record after a photo's delete was answered: the photo is out of every list. So a phase deletes
+ * each photo once, also when the store goes on listing it, and never keeps it as ours.
+ */
+export function semFotoApagadaLi(r: RegistroFotosLi, idLi: number): RegistroFotosLi {
+  const outra = (f: { readonly idLi: number }) => f.idLi !== idLi;
+  return {
+    ...r,
+    antigas: r.antigas.filter((id) => id !== idLi),
+    novas: r.novas.filter(outra),
+    naLoja: r.naLoja.filter(outra),
+  };
+}
+
+/**
+ * Close an open delete phase on the read that found nothing left to delete: `apagando-antigas` is
+ * `completa`, `desfazendo` is `mantida`. Its `novas` stay: they are the photos the store never showed,
+ * and one that shows up later is ours. Any other phase is a `TypeError`.
+ */
+export function fecharFaseLi(
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+  agoraMs: number,
+): RegistroFotosLi {
+  const naLoja = nossasNaLojaLi(r, imagens);
+  if (r.fase === FASE_FOTOS_LI.apagandoAntigas) {
+    return { ...r, fase: FASE_FOTOS_LI.completa, naLoja, antigas: [], em: agoraMs };
+  }
+  if (r.fase !== FASE_FOTOS_LI.desfazendo) {
+    throw new TypeError(`fecharFaseLi: a fase ${r.fase} não apaga`);
+  }
+  return { ...r, fase: FASE_FOTOS_LI.mantida, naLoja, antigas: [], em: agoraMs };
+}
+
+/** The files of `lista` the store refused, in order: one that shows now was accepted late. */
+export function recusadasDaListaLi(
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+): string[] {
+  const { recusadas } = comoEstaoLi(r, imagens);
+  return r.lista.map((f) => f.arquivoId).filter((id) => recusadas.includes(id));
+}
+
+/**
+ * How a refusal note ends: the new set goes on (`outras-na-loja`), the old one stays
+ * (`antigas-mantidas`: a photo stands that is neither of this list nor our old chart), only the other
+ * photos of this list stand (`so-as-outras`), or no product photo stands at all (`sem-foto`).
+ */
+export function resultadoDasRecusadasLi(
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+): ResultadoFotosRecusadasLi {
+  if (r.fase === FASE_FOTOS_LI.completa || r.fase === FASE_FOTOS_LI.apagandoAntigas) {
+    return 'outras-na-loja';
+  }
+  const nossas = nossasPorIdLi(r);
+  const daLista = new Set(r.novas.map((f) => f.idLi));
+  if (imagens.some((i) => !daLista.has(i.id) && nossas.get(i.id)?.tabela !== true)) {
+    return 'antigas-mantidas';
+  }
+  return imagens.some((i) => nossas.get(i.id)?.tabela === false) ? 'so-as-outras' : 'sem-foto';
 }

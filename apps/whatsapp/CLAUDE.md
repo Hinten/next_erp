@@ -223,8 +223,11 @@ Three rules follow, all load-bearing:
    `narrowWaStatus`, which keeps the literal union at both `processStatus` switches
    so `switch-exhaustiveness-check` still covers them. The fold is **exact** — no
    trim, no case-fold: `'Sent'` is `desconhecido`, never `'sent'`, because writing a
-   confident wrong `estadoEnvio` is worse than the honest one. `type` is read by
-   **nothing** (the mensagem tipo comes from which media key is present).
+   confident wrong `estadoEnvio` is worse than the honest one. The
+   mensagem tipo comes from which media key is present, never from `type`; the only
+   readers are the `system` checks and `conteudoDaMensagem` (`conteudo.ts`), which
+   turns every kind with no text, media or reaction into readable text, or into a
+   notice naming the kind plus a warn. A customer message never lands as an empty bubble.
 2. **`messages[]` and `statuses[]` are element-tolerant** — `.nullable().catch(null)`
    — and the nulls are **KEPT, not filtered**, so the consumers can count them.
 3. **Tolerance is never silent.** Every coerced or dropped element lands in

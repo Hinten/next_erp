@@ -11,7 +11,7 @@ import { CHAVE_AUDITORIA_DEVOLUCAO, auditoriaDevolucaoSchema } from './auditoria
  *   collectionGroup('incidentes')
  *     .where('auditoriaDevolucao.canal', '==', <canal>)
  *     .where('auditoriaDevolucao.status', '==', 'pendente')
- *     .where('auditoriaDevolucao.proximaConferenciaEm', '<=', <agora µs>)
+ *     .where('auditoriaDevolucao.proximaConferenciaEm', '<=', <agora µs + 16 h>)
  *     .orderBy('auditoriaDevolucao.proximaConferenciaEm')
  *
  * It is no `meta.defaultQuery`, so `delfrance/default-query-needs-index` cannot see it;

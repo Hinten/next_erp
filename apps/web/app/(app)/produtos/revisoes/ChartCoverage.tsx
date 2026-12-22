@@ -7,7 +7,8 @@ import { object, shown } from './presentation';
 /**
  * The size chart a proposal links, if any: `propor_produto` nests it in
  * `preview.tabelaMedidas` (#2611), `propor_vinculo_tabela` lists the guides of
- * an unlisted product in `preview.guias`.
+ * an unlisted product in `preview.guias`. Checked without an account, each guide
+ * carries the `integracaoId` it is stored under, and the list may be empty.
  */
 export function proposalSizeChart(
   p: Proposal,
@@ -36,12 +37,22 @@ export function ChartCoverage({
           Tabela de medidas
           {table ? ' · ' + shown(table.nome ?? table.tabMediId) : ''}
         </Text>
+        {!guides.length && (
+          <Text size="sm" c="dimmed">
+            A tabela não tem guias de tamanhos no ERP. As variações não foram conferidas.
+          </Text>
+        )}
         {guides.filter(object).map((g, i) => (
           <Stack gap={4} key={i}>
             <Group gap="sm">
               <Text size="sm" fw={500}>
                 {shown(g.nome ?? 'Guia ' + String(g.chartIndex))}
               </Text>
+              {typeof g.integracaoId === 'string' && (
+                <Badge variant="outline" color="gray" tt="none">
+                  Conta {g.integracaoId}
+                </Badge>
+              )}
               {typeof g.dominio === 'string' && <Badge variant="outline">{g.dominio}</Badge>}
               <Badge color={g.enviada ? 'teal' : 'yellow'} variant="light">
                 {g.enviada ? 'Enviada ao Mercado Livre' : 'Não enviada'}
