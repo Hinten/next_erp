@@ -11,6 +11,14 @@ import {
 import { FreteIncidente } from './FreteIncidente';
 
 const client = vi.hoisted(() => ({ incidente: vi.fn(), conta: vi.fn(), agencias: vi.fn() }));
+const intFrete = vi.hoisted(() => ({ ler: vi.fn() }));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  getDoc: intFrete.ler,
+}));
+vi.mock('@/lib/data/intFreteCollection', () => ({
+  intFreteCollection: { docRef: (_db: unknown, _p: unknown, id: string) => id },
+}));
 vi.mock('@/lib/freight/client', () => ({ useFreightClient: () => client }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/auth/usePermission', () => ({ usePermission: () => ({ allowed: true }) }));
@@ -122,7 +130,7 @@ async function cotarPac() {
   fireEvent.click(await screen.findByLabelText('Transportadora e serviço', { selector: 'input' }));
   fireEvent.click(await screen.findByRole('option', { name: /PAC/ }));
   // A return looks up drop-off agencies first; the confirmation waits for it.
-  await waitFor(() => expect(screen.queryByText('Consultando agências…')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('Buscando agências de postagem…')).toBeNull());
 }
 const compras = () =>
   client.incidente.mock.calls
@@ -264,6 +272,76 @@ it('near-miss: picking another drop-off agency drops the accepted cart price', a
   await waitFor(() => expect(compras()).toHaveLength(2));
   expect(compras()[1]).toMatchObject({ agencia: 8, preco: 20 });
   expect(compras()[1]).not.toHaveProperty('precoAceito');
+});
+/** Two agencies, the default being the SECOND, on a Jadlog quote. */
+function comAgenciaPadrao() {
+  client.agencias.mockResolvedValue({
+    agencies: [
+      { id: 7, name: 'Agência Centro' },
+      { id: 8, name: 'Agência Norte' },
+    ],
+  });
+  intFrete.ler.mockResolvedValue({
+    data: () => ({
+      agenciasPadrao: [
+        {
+          companyId: 2,
+          companyNome: 'Jadlog',
+          agenciaId: 8,
+          agenciaNome: 'Agência Norte',
+          uf: 'RS',
+          cidade: 'Porto Alegre',
+        },
+      ],
+    }),
+  });
+  const original = client.incidente.getMockImplementation()!;
+  client.incidente.mockImplementation(async (req: PedidoFreteIncidente) =>
+    req.acao === 'cotar'
+      ? {
+          tipo: 'cotacao',
+          opcoes: [{ id: 3, name: 'PAC', price: 20, company: { id: 2, name: 'Jadlog' } }],
+        }
+      : original(req),
+  );
+}
+it('a new shipment to the customer opens with the integration default agency', async () => {
+  comAgenciaPadrao();
+  render(
+    <MantineTestProvider>
+      <QueryClientProvider client={new QueryClient()}>
+        <FreteIncidente
+          pedidoId="p"
+          incidenteId="i"
+          incidente={incidenteSchema.parse({
+            tipo: TIPO_INCIDENTE.outros,
+            resolucao: { tipo: TIPO_RESOLUCAO.enviadoOutroItem },
+          })}
+        />
+      </QueryClientProvider>
+    </MantineTestProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Nova etiqueta de envio' }));
+  fireEvent.click(screen.getByText('Conta ME'));
+  await screen.findByText('Rua Um, 2');
+  fireEvent.click(screen.getByLabelText(/permite declaração de conteúdo/));
+  await cotarPac();
+  expect(await screen.findByText('Agência padrão da integração.')).toBeDefined();
+  fireEvent.click(screen.getByLabelText(/Confirmo que a loja/));
+  fireEvent.click(screen.getByRole('button', { name: /Comprar novo envio ao cliente/ }));
+  await waitFor(() => expect(compras()).toHaveLength(1));
+  expect(compras()[0]).toMatchObject({ agencia: 8 });
+});
+it('near-miss: a RETURN ignores the default — the customer posts it, not the store', async () => {
+  comAgenciaPadrao();
+  await abrirDevolucao();
+  await cotarPac();
+  expect(await screen.findByText(/Confira com o cliente onde ele vai postar/)).toBeDefined();
+  expect(intFrete.ler).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
+  fireEvent.click(screen.getByRole('button', { name: /Comprar etiqueta de devolução ·/ }));
+  await waitFor(() => expect(compras()).toHaveLength(1));
+  expect(compras()[0]).toMatchObject({ agencia: 7 });
 });
 it('near-miss: a re-quote drops the accepted cart price', async () => {
   await abrirDevolucao();

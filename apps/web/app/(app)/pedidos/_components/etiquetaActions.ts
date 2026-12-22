@@ -15,6 +15,7 @@
  */
 import { type DocumentReference, type Firestore, getDoc, getDocs } from 'firebase/firestore';
 import {
+  type AgenciaPadrao,
   ESTADO_NFE,
   type Endereco,
   type EstadoFrete,
@@ -163,6 +164,13 @@ export type ResolveEtiquetaCartResult =
        * agency picker query. Empty address parts come through as null.
        */
       readonly remetente: { readonly estado: string | null; readonly cidade: string | null };
+      /** The customer posts this package, not the store. */
+      readonly reverso: boolean;
+      /**
+       * The integração's default agency per carrier. Always empty on a reverse
+       * shipment: the store's agency says nothing about where the CUSTOMER posts.
+       */
+      readonly agenciasPadrao: readonly AgenciaPadrao[];
     }
   | { readonly ok: false; readonly error: string };
 
@@ -345,5 +353,13 @@ export async function resolveEtiquetaCartInput(
     cidade: from?.city?.trim() || null,
   };
 
-  return { ok: true, payload, intFreteId: integracaoRef.id, remetente };
+  const reverso = frete.ehReverso ?? false;
+  return {
+    ok: true,
+    payload,
+    intFreteId: integracaoRef.id,
+    remetente,
+    reverso,
+    agenciasPadrao: reverso ? [] : (integracao.agenciasPadrao ?? []),
+  };
 }

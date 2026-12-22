@@ -234,9 +234,15 @@ The single biggest gotcha. **Jadlog** (and other drop-off carriers, ME services
 insert. Without it ME returns an **opaque HTTP 500** with *no* validation hint —
 not a 422. This is auto-resolved server-side in `freight-br/src/melhor-envio/agency.ts`:
 `addToCart` calls `ensureCartAgency`, which (when the caller hasn't set an agency)
-looks up the service's company via `listServices`, finds the nearest agency via
-`listAgencies({company, country, state, city})`, and picks the first. **Correios**
-(services 1/2) is NOT agency-based — it instead needs a real NF-e key or a
+looks up the service's company via `listServices`, finds the agencies via
+`listAgencies({company, country, state, city})`, and picks the first.
+⚠️ **The first is an ARBITRARY agency, not the nearest**: ME documents no order and
+the query carries only UF + city. The label is tied to it, and another agency may
+refuse the package. So the buy screens send the integração's default for the
+carrier (`int_frete.agenciasPadrao`, edited on `/logistica/melhor-envios/[id]`),
+chosen by `escolherAgencia` (`apps/web/lib/freight/agenciaPostagem.ts`), and warn
+when they fall back to the first. A REVERSE shipment never uses the default: the
+customer posts it. **Correios** (services 1/2) is NOT agency-based — it instead needs a real NF-e key or a
 **DC-e** (declaração de conteúdo eletrônica, a 2026-04 ME change) for
 `non_commercial` shipments (DC-e generation is a deferred follow-up). When
 debugging a cart 500, reach for `tools/test-fixtures/src/debug-me-cart.ts`
