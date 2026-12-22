@@ -16,10 +16,20 @@
  * ---- Durable cursor: ONE admin-only doc per conta at
  * `backfillPedidosMercadoLivre/{integracaoId}` (top-level, NOT in
  * `ALL_DOMAINS` — no client access, no generated rules block; mirrors the
- * `importacoesMercadoLivre` job-doc precedent). `cursorUs` is the high-water
- * mark of `order.date_last_updated` (µs since epoch — project standard;
- * converted to ISO only at the ML API boundary) already covered by a completed
- * sweep. Each tick re-covers `OVERLAP_US` behind the cursor: clock skew between
+ * `importacoesMercadoLivre` job-doc precedent). `cursorUs` is the instant (µs
+ * since epoch — project standard; converted to ISO only at the ML API boundary)
+ * up to which every order change is already covered by a completed sweep.
+ *
+ * ⚠️ A DRAINED window advances the cursor to this tick's own clock (`nowUs`),
+ * whether or not it held orders — never to the newest `last_updated` returned.
+ * The search is open-ended (`from` only), so a drained window covered everything
+ * up to now. And the two dates are not the same clock: ML's search matches an
+ * order on a `date_last_updated` that can be days newer than the `last_updated`
+ * its row carries, so a cursor taken from the rows stands still and every order
+ * touched since is enqueued again on every tick (production, 2026-12-22: 83 % of
+ * a day's enqueues were such repeats, up to 62 orders per tick).
+ *
+ * Each tick re-covers `OVERLAP_US` behind the cursor: clock skew between
  * our clock and ML's, plus the race between a sweep and an order updated during
  * it, could otherwise lose an order — re-imports are harmless because the
  * order import is idempotent and staleness-gated, so duplicates converge. A
@@ -28,7 +38,7 @@
  *
  * ---- Bounded pages per tick: at most `MAX_PAGES_PER_TICK` pages of
  * `PAGE_LIMIT` orders per conta per tick. When the cap is hit with backlog
- * remaining, the cursor STILL advances to the max `date_last_updated` fetched
+ * remaining, the cursor STILL advances to the max `last_updated` fetched
  * so far and a LOUD `console.warn` fires. This is a BOUNDED-RISK heuristic,
  * not a guarantee: ML's `sort=date_asc` orders by `date_created`, not by
  * `date_last_updated`, so an unfetched page could in principle hold an order
@@ -276,7 +286,8 @@ async function sweepConta(
       await scheduler.enqueue(payload);
       enqueued += 1;
 
-      // (e) Track the high-water mark of `date_last_updated` (tolerate null).
+      // (e) Track the newest `last_updated` fetched (tolerate null) — read by
+      // the TRUNCATED branch only, see (f).
       const us = coerceToMicros(order.last_updated ?? null);
       if (us != null && (maxLastUpdatedUs == null || us > maxLastUpdatedUs)) {
         maxLastUpdatedUs = us;
@@ -303,11 +314,12 @@ async function sweepConta(
   }
 
   // (f) Advance the cursor ONLY after every page + enqueue succeeded. A fully
-  // drained empty window advances to `nowUs`; a truncated tick advances only
-  // to the max `date_last_updated` actually fetched (never past the backlog —
-  // and defensively not at all if no order carried a parseable timestamp).
-  const drainedCursorUs = maxLastUpdatedUs ?? nowUs;
-  const nextCursorUs = truncated ? maxLastUpdatedUs : drainedCursorUs;
+  // drained window advances to `nowUs` — ⚠️ even when it held orders: the rows'
+  // `last_updated` lags the date ML filters on, so advancing to their max pins
+  // the window (module doc). A truncated tick advances only to the max
+  // `last_updated` actually fetched (never past the backlog — and defensively
+  // not at all if no order carried a parseable timestamp).
+  const nextCursorUs = truncated ? maxLastUpdatedUs : nowUs;
   const patch: Record<string, unknown> = { lastSweepAtUs: nowUs, lastError: null };
   if (nextCursorUs != null) patch.cursorUs = nextCursorUs;
   await backfillPedidosMercadoLivreCollection.merge(db, {}, integracaoId, patch);
