@@ -270,6 +270,14 @@ function recusarPost(rig: RigEnviarLi, status: number, leitura?: number): void {
   }
 }
 
+/** One finished Enviar with `arq-1` and `arq-2` (`N1`, `N2`) in the store. */
+async function comUmEnvio(o: Montagem = {}): Promise<RigEnviarLi> {
+  const rig = montar(o);
+  await enviar(rig);
+  expect(registro(rig).fase).toBe(F.completa);
+  return rig;
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                    foto                                     */
 /* -------------------------------------------------------------------------- */
@@ -600,14 +608,6 @@ describe('foto — a POST with no answer to trust', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('foto — what an earlier run left', () => {
-  /** One finished Enviar with `arq-1` and `arq-2` (`N1`, `N2`) in the store. */
-  async function comUmEnvio(o: Montagem = {}): Promise<RigEnviarLi> {
-    const rig = montar(o);
-    await enviar(rig);
-    expect(registro(rig).fase).toBe(F.completa);
-    return rig;
-  }
-
   it('a run ended after its first photo ⇒ the next Enviar posts only the other one; the old set it fixed goes', async () => {
     const rig = montar({ painel: [PAINEL_1] });
     await enviarAte(rig, ETAPA.foto);
@@ -1781,6 +1781,7 @@ describe('a listing dry run', () => {
       expect(rig.pendentes()).toBe(0);
       expect(rig.registroDasFotos).toHaveLength(escritas);
       expect(rig.lido().estado).toBe(E.simulado);
+      expect(linhasDeFoto(rig)).toEqual([]);
       expect(rig.lido().avisos).toContainEqual(nota(N.simulacao, { n: 1 }, ['SKU-A']));
       expect(rig.lido().fotos).toEqual(fotos);
       conferir(rig);
@@ -1793,13 +1794,6 @@ describe('a listing dry run', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('the photos a dry run lists are the ones the next Enviar writes', () => {
-  /** One finished Enviar. */
-  async function comEnvio(o: Montagem = {}): Promise<RigEnviarLi> {
-    const rig = montar(o);
-    await enviar(rig);
-    return rig;
-  }
-
   /** The conta's token refused at the main product's next read: the run ends where it stands. */
   async function cortar(rig: RigEnviarLi): Promise<void> {
     rig.p.fila.push(naProxima(`/v1/produto/${String(ID)}/`, 'GET', () => respostaJson(401, {})));
@@ -1808,19 +1802,19 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
     reabrirCredencial(rig);
   }
 
-  /** `arq-1` of the list posted over a panel photo, and the run ended there. */
-  async function cortadoNaPrimeira(): Promise<RigEnviarLi> {
-    const rig = montar({ painel: [PAINEL_1] });
+  /** The first `n` photos of the list posted over a panel photo, and the run ended there. */
+  async function cortadoApos(n: 1 | 2, fotos = ['arq-1', 'arq-2']): Promise<RigEnviarLi> {
+    const rig = montar({ fotos, painel: [PAINEL_1] });
     await enviarAte(rig, ETAPA.foto);
-    await rig.rodarProxima();
+    for (let i = 0; i < n; i++) await rig.rodarProxima();
     await cortar(rig);
-    expect(fotosNaLojaLi(rig, ID)).toEqual([PAINEL_1, N1]);
+    expect(fotosNaLojaLi(rig, ID)).toEqual([PAINEL_1, N1, N2].slice(0, n + 1));
     return rig;
   }
 
   /** A POST of `arq-2` left open: the store showed `N1` before it, and shows `ids` now. */
   async function comEnvioAberto(ids: readonly number[]): Promise<RigEnviarLi> {
-    const rig = await comEnvio();
+    const rig = await comUmEnvio();
     semear(rig, {
       fase: F.enviando,
       novas: [postada('arq-1', N1)],
@@ -1875,7 +1869,7 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
     [
       'our own photos to replace by another list',
       async () => {
-        const rig = await comEnvio();
+        const rig = await comUmEnvio();
         trocarFotosDoErp(rig, ['arq-3', 'arq-1']);
         return rig;
       },
@@ -1884,7 +1878,7 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
     [
       'a photo of the panel beside our right set',
       async () => {
-        const rig = await comEnvio();
+        const rig = await comUmEnvio();
         acrescentarNaLoja(rig, ID, [PAINEL_1]);
         return rig;
       },
@@ -1892,13 +1886,31 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
     ],
     [
       'a send cut after its first photo',
-      cortadoNaPrimeira,
+      () => cortadoApos(1),
       [POSTAR(jpeg('arq-2'), 1), APAGAR(PAINEL_1)],
+    ],
+    [
+      'a send of three cut after its first photo, that one gone from the store since',
+      async () => {
+        const rig = await cortadoApos(1, ['arq-1', 'arq-2', 'arq-3']);
+        porFotosNoPainelLi(rig, ID, [PAINEL_1]);
+        return rig;
+      },
+      [POSTAR(jpeg('arq-2'), 1), POSTAR(jpeg('arq-3'), 2), APAGAR(PAINEL_1)],
+    ],
+    [
+      'a send cut after its two photos, the second one gone from the store since: the photo of the panel stays',
+      async () => {
+        const rig = await cortadoApos(2);
+        porFotosNoPainelLi(rig, ID, [PAINEL_1, N1]);
+        return rig;
+      },
+      [APAGAR(N1)],
     ],
     [
       'a send of another list, cut after its first photo',
       async () => {
-        const rig = await cortadoNaPrimeira();
+        const rig = await cortadoApos(1);
         trocarFotosDoErp(rig, ['arq-3']);
         return rig;
       },
@@ -1907,7 +1919,7 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
     [
       'an open delete phase, and another list since',
       async () => {
-        const rig = await comEnvio();
+        const rig = await comUmEnvio();
         semear(rig, { fase: F.apagandoAntigas, antigas: [PAINEL_1] });
         porFotosNoPainelLi(rig, ID, [PAINEL_1, N1, N2]);
         trocarFotosDoErp(rig, ['arq-3']);
@@ -1931,6 +1943,18 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
       [APAGAR(N1)],
     ],
     ['a POST left open and never landed', () => comEnvioAberto([N1]), [POSTAR(jpeg('arq-2'), 1)]],
+    [
+      'a list refused more than 24 h ago',
+      async () => {
+        const rig = montar({ fotos: ['arq-1'], painel: [PAINEL_1] });
+        await enviarAte(rig, ETAPA.foto);
+        recusarPost(rig, 400);
+        await rig.rodarTudo();
+        rig.relogio.agoraMs += 25 * 3_600_000;
+        return rig;
+      },
+      [POSTAR(jpeg('arq-1'), 0), APAGAR(PAINEL_1)],
+    ],
     [
       'NEAR-MISS a product still held hidden: the photo of the panel stays',
       async () => {
@@ -1959,7 +1983,7 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
   );
 
   it.each([
-    ['the same photos', () => comEnvio(), []],
+    ['the same photos', () => comUmEnvio(), []],
     ['a POST left open whose photo landed', () => comEnvioAberto([N1, N2]), []],
     [
       'no photo in the ERP, one in the store',
@@ -1987,6 +2011,51 @@ describe('the photos a dry run lists are the ones the next Enviar writes', () =>
       expect([r.notas, r.notasDoEnvio]).toEqual([notas, notas]);
     },
   );
+
+  it.each([
+    [
+      'a photo with no file beside the ones to send',
+      async () =>
+        montar({
+          fotos: ['arq-1', 'arq-2', 'arq-3'],
+          familia: { arquivos: { 'arq-2': null, [jpeg('arq-2')]: null } },
+        }),
+      [POSTAR(jpeg('arq-1'), 0), POSTAR(jpeg('arq-3'), 1)],
+      [nota(N.fotoSemArquivo, { nomes: ['nº 2'], motivo: 'sem-arquivo' }, ['nº 2'], 'sem-arquivo')],
+    ],
+    [
+      'an open delete phase, and no photo left in the ERP: what the second decision says',
+      async () => {
+        const rig = await comUmEnvio();
+        semear(rig, { fase: F.apagandoAntigas, antigas: [PAINEL_1] });
+        porFotosNoPainelLi(rig, ID, [PAINEL_1, N1, N2]);
+        trocarFotosDoErp(rig, []);
+        return rig;
+      },
+      [APAGAR(PAINEL_1)],
+      [nota(N.semFotosNoErp, { novo: false })],
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    () => Promise<RigEnviarLi>,
+    readonly string[],
+    Avisos,
+  ])[])('%s ⇒ the lines AND the notes the Enviar gives', async (_caso, preparar, plano, notas) => {
+    const r = await simularEEnviar(await preparar());
+    expect([r.plano, r.escritas]).toEqual([plano, plano]);
+    expect([r.notas, r.notasDoEnvio]).toEqual([notas, notas]);
+    expect(r.simulado.avisos).toEqual([...notas, SIMULACAO]);
+  });
+
+  it('⚠️ a send of two cut after its first photo, that one gone from the store since ⇒ the photo of the panel is not listed, and it stays', async () => {
+    const rig = await cortadoApos(1);
+    porFotosNoPainelLi(rig, ID, [PAINEL_1]);
+    const { plano, escritas } = await simularEEnviar(rig);
+    expect(plano).toEqual([POSTAR(jpeg('arq-2'), 1)]);
+    // Half of the list is not enough: the Enviar takes its own post back, which has no id to list.
+    expect(escritas).toEqual([...plano, APAGAR(N2)]);
+    expect(fotosNaLojaLi(rig, ID)).toEqual([PAINEL_1]);
+  });
 });
 
 describe('the photos a dry run lists: which product, and when it lists none', () => {
@@ -2060,6 +2129,18 @@ describe('the photos a dry run lists: which product, and when it lists none', ()
     expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
     expect(semPlano(rig)).toHaveLength(1);
     expect(linhasDeFoto(rig)).toEqual([]);
+  });
+
+  it('⚠️ the valve turned to dry run before the first photo of a product THIS run created ⇒ no list either', async () => {
+    const rig = montarNova(['arq-1']);
+    await enviarAte(rig, ETAPA.foto);
+    expect(rig.lido()).toMatchObject({ ocultos: { [RAIZ_ENVIAR_LI]: N1 }, fotos: null });
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.dryRun;
+    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([]);
+    expect(linhasDeFoto(rig)).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, fotos: null });
+    expect(rig.lido().avisos).toContainEqual(SIMULACAO);
+    conferir(rig);
   });
 
   it('⚠️ the valve turned to dry run after the first photo ⇒ no list: the photos left are not named', async () => {

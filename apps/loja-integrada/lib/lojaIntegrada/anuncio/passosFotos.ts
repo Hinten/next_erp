@@ -462,8 +462,10 @@ async function apagarFotoLi(
 
 /**
  * The photo writes a run under `on` would make from this read, in its order and by the same rules,
- * and what the decision tells the card. Every post is taken as accepted and shown; an open one is
- * settled on this read, whatever its age. Nothing is sent and nothing is stored.
+ * and what the decision tells the card. Every post it lists is taken as accepted and shown. A photo
+ * posted earlier counts only when this read shows it, and an open POST is settled on this read,
+ * whatever its age. A listed photo has no id yet: a run that would undo it deletes it too, and that
+ * delete is not listed. Nothing is sent and nothing is stored.
  */
 function planejarFotosLi(
   e: EntradaComMotorLi,
@@ -482,7 +484,7 @@ function planejarFotosLi(
   };
   const envio = guardado && resolverEmEnvioLi({ registro: guardado, imagens, agoraMs, prazoMs: 0 });
   let r = envio?.kind === 'resolvido' ? envio.registro : guardado;
-  // Twice at most: a phase it closes is never open for the second decision.
+  // It ends: an open phase closes once, the extra photos go once, and a decision to post returns.
   for (;;) {
     const d = decidirLi(e, erp, { registro: r, idLi, imagens, agoraMs });
     const notas = notasDaDecisaoLi(e, erp, { registro: r, imagens }, d);
@@ -497,7 +499,7 @@ function planejarFotosLi(
         // Zero: no photo of the store has that id, so it is never one to delete.
         aberta = { ...aberta, novas: [...aberta.novas, { arquivoId, idLi: 0, tabela }] };
       }
-      const vistas = [...imagens, ...aberta.novas.map((f) => ({ id: f.idLi }))];
+      const vistas = [...imagens, { id: 0 }];
       const c = conferenciaDasFotosLi({
         registro: aberta,
         imagens: vistas,
@@ -639,8 +641,8 @@ export interface FotosNoCorpoLi {
 /**
  * The photo decision on the main product's detail as `corpo` leaves it, with no store call. Nothing
  * to send or delete ⇒ the notes, and the photo steps skipped. `null`: the photo steps run. A dry run
- * always skips them and logs what they would do; a photo list or an ERP produto it cannot read is
- * one WARN line, and no plan.
+ * always skips them and logs what they would do; a photo list that does not read, or a main product
+ * gone from the ERP, is one WARN line and no plan.
  */
 export async function fotosNoCorpoLi(
   e: EntradaComMotorLi,
