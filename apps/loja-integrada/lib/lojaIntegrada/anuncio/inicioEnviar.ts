@@ -54,6 +54,7 @@ export type RespostaInicioEnviarLi =
       readonly fichaEm: number;
     }
   | { readonly kind: 'recusado'; readonly recusas: readonly RecusaAnuncioLi[] }
+  | { readonly kind: 'documento-ilegivel'; readonly produtoId: string }
   | { readonly kind: 'em-andamento'; readonly produtoId: string }
   | {
       readonly kind: 'ficha-desatualizada';
@@ -94,6 +95,7 @@ export async function iniciarEnviarAnuncioLi(
   let leitura = await lerAnuncioLi(db, contaId, produtoId);
   for (let tentativa = 0; tentativa < MAX_TENTATIVAS_INICIO_LI; tentativa++) {
     const h = cabecalhoDoInicioLi(leitura);
+    if (h === 'ilegivel') return { kind: 'documento-ilegivel', produtoId };
     const agoraMs = deps.agoraMs();
     if (h !== null && emAndamentoAnuncioLi(h, agoraMs)) return { kind: 'em-andamento', produtoId };
     const { guardada, guardadaEm } = fichaGuardadaLi(leitura);

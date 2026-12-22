@@ -234,6 +234,19 @@ describe('a stale card', () => {
 });
 
 describe('an unreadable listing document', () => {
+  it('not even its header reads ⇒ documento-ilegivel, nothing written, nothing queued', async () => {
+    const rig = montar();
+    await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    escreverPorFora(rig, { estado: 'estado-futuro' });
+    const antes = rig.bruto();
+    expect(await rig.clicarEnviar({ ficha: OUTRA_FICHA })).toEqual({
+      kind: 'documento-ilegivel',
+      produtoId: RAIZ_ENVIAR_LI,
+    });
+    expect(rig.bruto()).toEqual(antes);
+    expect(rig.fila.chamadas).toHaveLength(1);
+  });
+
   it('its stamp does not read, the page shows none ⇒ iniciado, and the click repairs it', async () => {
     const rig = montar();
     await enviadoAntes(rig, FICHA_ENVIAR_LI);
