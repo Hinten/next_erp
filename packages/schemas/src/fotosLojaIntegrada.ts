@@ -331,8 +331,8 @@ interface ListaContadaLi {
  * any more (`perdida`)? Exactly half is not more than half. The chart never counts (`lista` says which
  * one it is); a photo we could not offer counts in the total.
  *
- * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo leaves no accepted
- * photo in `novas` and keeps `recusadas`, so it does not change a `perdida`.
+ * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo leaves in `novas`
+ * only photos the store was not showing and keeps `recusadas`, so it does not change a `perdida`.
  */
 export function contagemFotosLi(
   r: ListaContadaLi & {
@@ -555,7 +555,8 @@ export function nossasNaLojaLi(
  * Does an open delete phase still have a reason to delete, on this read? `apagando-antigas`: more
  * than half of the new product photos stand. `desfazendo`: a photo of the old set stands that is not
  * our chart. Any other phase: no. Line 1 of {@link decidirFotosLi}; a delete step asks it again on
- * its own read, so a phase a person emptied meanwhile is never followed.
+ * its own read, so a phase a person emptied meanwhile is never followed. ⚠️ An undo already decided
+ * goes on: new photos the store shows only then are deleted too.
  */
 export function faseDeApagarSegueLi(
   r: RegistroFotosLi,
@@ -572,7 +573,7 @@ export function faseDeApagarSegueLi(
  * `vistas` nor already ours is the POST's (`resolvido`, filed under `novas`): one at most, the lowest
  * id, since a POST makes one photo. None: younger than `prazoMs` it may still show (`em-voo`); older,
  * it did not land (`resolvido`, nothing filed). ⚠️ A photo a person adds in the panel while the POST is
- * open, when it is the only new one, is taken for the POST's.
+ * open is taken for the POST's when it is the only new one or has the lowest id.
  */
 export function resolverEmEnvioLi(e: {
   readonly registro: RegistroFotosLi;
@@ -597,7 +598,9 @@ export function resolverEmEnvioLi(e: {
 
 /**
  * Is posting on of no use? More than half can no longer get in and an old photo stands, so the new
- * ones would be undone. With no old set, every photo that gets in stays: post on.
+ * ones would be undone. With no old set, every photo that gets in stays: post on. ⚠️ When the old
+ * photos disappear right after the stop, the ones that got in stay, and the files never tried wait for
+ * the first send after 24 hours.
  */
 export const naoAdiantaPostarLi = (
   r: RegistroFotosLi,

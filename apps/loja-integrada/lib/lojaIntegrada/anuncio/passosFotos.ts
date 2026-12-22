@@ -87,8 +87,8 @@ import { type MembroLidoLi, olharLi } from './membroLido';
 import { lerPaiNaLojaLi } from './passosStatus';
 
 /**
- * More looks at a store list that lacks our photos: before a posted one counts as refused, and before
- * an open delete phase is left as it is.
+ * More looks at a store list that lacks the photos a step counts on: before a posted one counts as
+ * refused, and before an open delete phase is left as it is.
  */
 const MAX_OLHADAS_FOTOS_LI = 2;
 
