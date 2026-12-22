@@ -5,6 +5,7 @@ import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
+  MOTIVO_NAO_CHEGOU_LI,
   ROTULO_CAMPO_PRODUTO_LI,
   avisoAnuncioDeStatusLi,
   codigoAnuncioLiSchema,
@@ -14,9 +15,13 @@ import {
   mensagemDoFimAnuncioLi,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
+  motivoNaoChegouLi,
+  motivoNaoChegouLiSchema,
+  paramsNaoChegouLi,
   type CodigoAnuncioLi,
   type CodigoNotaAnuncioLi,
   type CodigoRecusaAnuncioLi,
+  type MotivoNaoChegouLi,
   type ParamsAnuncioLi,
   type ParamsNotaAnuncioLi,
   type ParamsRecusaAnuncioLi,
@@ -759,5 +764,151 @@ describe('whose open listing row a Pausar or a Reativar may touch', () => {
     ['NEAR-MISS: params that are not an object', null, false],
   ])('%s ⇒ %s', (_caso, params, esperado) => {
     expect(avisoAnuncioDeStatusLi(params)).toBe(esperado);
+  });
+});
+
+describe('why a hidden variation’s price or stock did not arrive', () => {
+  const CONTA = 'Canais de venda › Loja Integrada';
+  /** Each reason's clause for the price. */
+  const DO_PRECO: { readonly [M in MotivoNaoChegouLi]: string } = {
+    desligado: 'o envio de preços está desligado ou em teste',
+    configuracao: 'a configuração do envio não pôde ser lida',
+    'sem-tabela': `a conta não tem tabela de preços. Escolha uma em ${CONTA}`,
+    'sem-deposito': `a conta não tem depósito. Escolha um em ${CONTA}`,
+    'conta-mudou': 'a tabela de preços ou o depósito da conta mudou durante o envio',
+    conta: 'a conta da Loja Integrada não existe mais ou está inativa',
+    credencial: 'a credencial da conta precisa ser revista',
+    'chamadas-desligadas': 'as chamadas à Loja Integrada estão desligadas',
+    vinculo: 'o produto no ERP ou o vínculo dele com a loja mudou',
+    'sem-preco-no-erp': 'o ERP não tem um preço que a loja possa mostrar',
+    'estoque-indeciso': 'o estoque do ERP não pôde ser decidido',
+    leitura: 'a loja não deixou ler o produto',
+    'sem-copia':
+      'não foi possível guardar uma cópia do que a loja tem antes de enviar; confira o produto no painel da loja',
+    'removido-ou-bloqueado': 'o produto foi removido ou bloqueado na loja',
+    recusado: 'a loja recusou o envio',
+    'preco-zerado': 'a loja ficou com a variação sem preço',
+    'estoque-sem-controle': 'a loja ficou sem controle do estoque da variação',
+    'nao-confirmado': 'a loja não confirmou o preço enviado',
+    'variacao-suspeita':
+      'o preço ou a promoção do ERP está longe demais do que a loja tem; confira os dois e, se estiverem certos, deixe-os iguais no painel da loja',
+  };
+  /** The stock's: the price's, but for the one that names the flow. */
+  const DO_ESTOQUE: { readonly [M in MotivoNaoChegouLi]: string } = {
+    ...DO_PRECO,
+    desligado: 'o envio de estoque está desligado ou em teste',
+    'nao-confirmado': 'a loja não confirmou o estoque enviado',
+  };
+
+  it('lists its reasons, each with its named member', () => {
+    expect(motivoNaoChegouLiSchema.options).toEqual([
+      'desligado',
+      'configuracao',
+      'sem-tabela',
+      'sem-deposito',
+      'conta-mudou',
+      'conta',
+      'credencial',
+      'chamadas-desligadas',
+      'vinculo',
+      'sem-preco-no-erp',
+      'estoque-indeciso',
+      'leitura',
+      'sem-copia',
+      'removido-ou-bloqueado',
+      'recusado',
+      'preco-zerado',
+      'estoque-sem-controle',
+      'nao-confirmado',
+      'variacao-suspeita',
+    ]);
+    expect(Object.values(MOTIVO_NAO_CHEGOU_LI).sort()).toEqual(
+      [...motivoNaoChegouLiSchema.options].sort(),
+    );
+  });
+
+  /** The two reasons with nothing to correct but to wait: the send is switched off. */
+  const ESPERA: readonly MotivoNaoChegouLi[] = [
+    MOTIVO_NAO_CHEGOU_LI.desligado,
+    MOTIVO_NAO_CHEGOU_LI.chamadasDesligadas,
+  ];
+  const depois = (m: MotivoNaoChegouLi) => {
+    if (ESPERA.includes(m)) return 'Tente de novo quando o envio voltar.';
+    if (m === MOTIVO_NAO_CHEGOU_LI.naoConfirmado) {
+      return 'Clique em Enviar de novo em alguns minutos.';
+    }
+    return 'Corrija e clique em Enviar.';
+  };
+
+  it.each(motivoNaoChegouLiSchema.options)('`%s`: the price’s whole sentence', (m) => {
+    const params = paramsNaoChegouLi('preco', m, 'SKU-A-1', false);
+    expect(mensagemAnuncioLi(C.precoNaoChegou, params)).toBe(
+      `SKU-A-1 foi criado e está oculto. O preço não chegou: ${DO_PRECO[m]}. ${depois(m)}`,
+    );
+  });
+
+  it.each(motivoNaoChegouLiSchema.options)('`%s`: the stock’s whole sentence', (m) => {
+    const params = paramsNaoChegouLi('estoque', m, 'SKU-A-1', false);
+    expect(mensagemAnuncioLi(C.estoqueNaoChegou, params)).toBe(
+      `SKU-A-1 foi criado e está oculto. O estoque não chegou: ${DO_ESTOQUE[m]}. ${depois(m)}`,
+    );
+  });
+
+  it('a variation the store shows ⇒ the sentence says so, never that it is hidden', () => {
+    const M = MOTIVO_NAO_CHEGOU_LI;
+    const preco = paramsNaoChegouLi('preco', M.precoZerado, 'SKU-A-1', true);
+    const estoque = paramsNaoChegouLi('estoque', M.estoqueSemControle, 'SKU-A-1', true);
+    expect(mensagemAnuncioLi(C.precoNaoChegou, preco)).toBe(
+      'SKU-A-1 foi criado e está visível na loja. ' +
+        'O preço não chegou: a loja ficou com a variação sem preço. Corrija e clique em Enviar.',
+    );
+    expect(mensagemAnuncioLi(C.estoqueNaoChegou, estoque)).toBe(
+      'SKU-A-1 foi criado e está visível na loja. O estoque não chegou: ' +
+        'a loja ficou sem controle do estoque da variação. Corrija e clique em Enviar.',
+    );
+  });
+
+  it('NEAR-MISS: only the switched-off send asks to wait and only an unconfirmed send to click again; every other reason asks for a correction', () => {
+    const depoisDe = (m: MotivoNaoChegouLi) =>
+      paramsNaoChegouLi('preco', m, 'SKU-A-1', false).depois;
+    const opcoes = motivoNaoChegouLiSchema.options;
+    expect(opcoes.filter((m) => depoisDe(m) === 'esperar')).toEqual(ESPERA);
+    expect(opcoes.filter((m) => depoisDe(m) === 'repetir')).toEqual([
+      MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
+    ]);
+    expect(paramsNaoChegouLi('estoque', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', true)).toEqual({
+      rotulo: 'SKU-A-1',
+      motivo: 'o envio de estoque está desligado ou em teste',
+      visivel: true,
+      depois: 'esperar',
+    });
+    expect(paramsNaoChegouLi('preco', MOTIVO_NAO_CHEGOU_LI.recusado, 'SKU-A-1', false)).toEqual({
+      rotulo: 'SKU-A-1',
+      motivo: 'a loja recusou o envio',
+      visivel: false,
+    });
+  });
+
+  it('the switched-off flow and a conta without a tabela or a depósito read as their notes do', () => {
+    for (const [fluxo, motivo] of [
+      ['preco', 'desligado'],
+      ['estoque', 'desligado'],
+      ['preco', 'sem-tabela'],
+      ['estoque', 'sem-deposito'],
+    ] as const) {
+      expect(mensagemNotaAnuncioLi(N.fluxoNaoEnviado, { fluxo, motivo })).toContain(
+        `não foi enviado: ${motivoNaoChegouLi(fluxo, motivo)}.`,
+      );
+    }
+  });
+
+  it('NEAR-MISS: only `desligado` and `nao-confirmado` name the flow, so their two clauses differ', () => {
+    const diferentes = motivoNaoChegouLiSchema.options.filter(
+      (m) => motivoNaoChegouLi('preco', m) !== motivoNaoChegouLi('estoque', m),
+    );
+    expect(diferentes).toEqual([
+      MOTIVO_NAO_CHEGOU_LI.desligado,
+      MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
+    ]);
   });
 });

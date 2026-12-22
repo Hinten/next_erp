@@ -81,9 +81,11 @@ import {
 } from '../core/escrita';
 import { FLUXO_LI } from '../core/valvulas';
 import type { AgendadorEstoqueLi } from '../estoque/agendadorEstoque';
+import type { DepsEstoqueLi } from '../estoque/processarEstoque';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { guardaOPatchLi } from '../importacao/job';
 import type { AgendadorPrecoLi } from '../preco/agendadorPreco';
+import type { DepsPrecoLi } from '../preco/processarPreco';
 import type { DepsEscritaLi } from '../rastreio/processarRastreio';
 import {
   ATRASO_PAUSA_ANUNCIO_LI_S,
@@ -139,6 +141,11 @@ export interface DepsAnuncioLi extends DepsEscritaLi {
   readonly agendadorPreco: AgendadorPrecoLi;
   /** The stock queue's producer, for an edited variation's stock task. */
   readonly agendadorEstoque: AgendadorEstoqueLi;
+  /**
+   * The deps of the price and the stock send run, bound by their own binders: what a publish hands
+   * them when it runs them for a variation it holds hidden.
+   */
+  readonly publicacao: { readonly preco: DepsPrecoLi; readonly estoque: DepsEstoqueLi };
   /** One id per dispatch (`randomUUID` in production). */
   readonly novoId: () => string;
   /** Test seam; production = {@link PASSOS_ANUNCIO_LI}. */
@@ -181,7 +188,10 @@ export interface EntradaComMotorLi extends EntradaDoPassoLi {
 
 /** The decision fields a finished step may set. */
 export type DecisoesDoPassoLi = Partial<
-  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas'>
+  Pick<
+    AnuncioLojaIntegrada,
+    'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas' | 'membros'
+  >
 >;
 
 export type DesfechoDoPassoLi =
@@ -599,6 +609,9 @@ async function seguir(
 ): Promise<ResultadoDespachoAnuncioLi> {
   const posse = x.posse;
   if (posse === null) throw new TypeError('anuncio: posse ausente');
+  if (membros !== null && d.decisoes.membros !== undefined) {
+    throw new TypeError('anuncio: membros decididos duas vezes');
+  }
   const terminado = {
     etapa: passo.etapa,
     produtoId: passo.produtoId,

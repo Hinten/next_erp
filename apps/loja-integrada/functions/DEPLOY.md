@@ -1114,12 +1114,13 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # LOJA_INTEGRADA_PRECO_PROMO_LIMPO=
 
 # The price send's CHANGE GUARD (added before the price valve first goes `on`),
-# read by the price queue's send run at each run, right after the clear forma.
+# read by every price send run (the price queue's, and the publish's on the writes
+# queue), right after the clear forma.
 # A send that would move the store's full price, or what the buyer pays, by MORE
 # than this many percent — up or down, whatever the task's `baixar` says — is
 # refused: ONE WARNING `variacao-suspeita` (`folhas`, `pct`, `limitePct`), no
-# PUT. A store price that is empty or 0 gives nothing to compare with and is
-# refused too (`pct: null`). Unset or blank = 30. A whole number from 1 to 999
+# PUT. A store price that is empty or 0 bounds nothing: the first price goes. One
+# that cannot be read is refused (`pct: null`). Unset or blank = 30. A whole number from 1 to 999
 # without a leading zero; anything else refuses every price run that passes the
 # valve with ONE ERROR `variacao-max-invalida`, zero reads. No value turns the
 # guard off: for a legitimate large change, set the price in the store panel, or

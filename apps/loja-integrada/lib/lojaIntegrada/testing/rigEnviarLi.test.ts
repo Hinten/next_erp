@@ -4,11 +4,23 @@
  * only; no store call.
  */
 import { describe, expect, it } from 'vitest';
-import { ETAPA_ANUNCIO_LI } from '@delfrance/schemas';
+import {
+  ETAPA_ANUNCIO_LI,
+  ORIGEM_TAREFA_PRECO_LI,
+  TIPO_TAREFA_PRECO_LI,
+  type TarefaPrecoLi,
+  tarefaPrecoLiSchema,
+} from '@delfrance/schemas';
 
 import type { DocData } from './fakeDb';
 import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from './lojaAnuncioLi';
-import { FILHO_ENVIAR_LI, RAIZ_ENVIAR_LI, montarEnviarLi } from './rigEnviarLi';
+import {
+  FILHO_2_ENVIAR_LI,
+  FILHO_ENVIAR_LI,
+  RAIZ_ENVIAR_LI,
+  type RigEnviarLi,
+  montarEnviarLi,
+} from './rigEnviarLi';
 import type { PostRegistrado, PutRegistrado } from './rigStatusLi';
 
 const INTENCAO = { produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A', execucao: 'exec-1', despacho: 'd-1' };
@@ -37,8 +49,44 @@ function put(id: number, produtoId: string, over: Partial<PutRegistrado> = {}): 
     estado: 'executando',
     ativoNaLoja: false,
     etapa: ETAPA_ANUNCIO_LI.corpo,
+    membro: produtoId,
     ...over,
   };
+}
+
+/** A direct run's price PUT for `prod-filho-1`, in its own `preco` dispatch: no fingerprint. */
+const precoDireto = (over: Partial<PutRegistrado> = {}): PutRegistrado =>
+  put(ID_FILHO_ANUNCIO_LI, FILHO_ENVIAR_LI, {
+    caminho: `/v1/produto_preco/${String(ID_FILHO_ANUNCIO_LI)}`,
+    corpo: { cheio: 10, promocional: null, sob_consulta: false },
+    emEscrita: {},
+    etapa: ETAPA_ANUNCIO_LI.preco,
+    ...over,
+  });
+
+/**
+ * A price task as the queue recorded it (generation 0 `manual` for `prod-filho-1` unless said).
+ * `cru`: a payload the producer's own parse would refuse, written as is.
+ */
+function tarefaPreco(rig: RigEnviarLi, id: string, over: DocData = {}, cru = false): void {
+  const dados = {
+    tipo: TIPO_TAREFA_PRECO_LI,
+    contaId: 'conta-1',
+    produtoId: FILHO_ENVIAR_LI,
+    origem: ORIGEM_TAREFA_PRECO_LI.manual,
+    janela: 1,
+    geracao: 0,
+    baixar: false,
+    ...over,
+  };
+  const payload = cru ? (dados as unknown as TarefaPrecoLi) : tarefaPrecoLiSchema.parse(dados);
+  rig.filaPreco.chamadas.push({
+    payload,
+    id,
+    scheduleTime: new Date(0),
+    depoisDe: 0,
+    execucao: 'exec-1',
+  });
 }
 
 describe('the Enviar rig, a family not in the store yet', () => {
@@ -205,5 +253,119 @@ describe('invariantesPublicacao', () => {
     const rig = montarEnviarLi();
     rig.p.requisicoes.push({ metodo: 'DELETE', caminho: '/v1/produto_imagem/9', corpo: null });
     expect(rig.invariantesPublicacao()).toEqual(['DELETE /v1/produto_imagem/9']);
+  });
+});
+
+describe('invariantesPublicacao, the direct price and stock runs', () => {
+  it('a price PUT in its member’s `preco` dispatch passes with no fingerprint; so does a stock one in `estoque`', () => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(
+      precoDireto(),
+      precoDireto({
+        caminho: `/v1/produto_estoque/${String(ID_FILHO_ANUNCIO_LI)}`,
+        corpo: { gerenciado: true, quantidade: 3 },
+        despacho: 'd-3',
+        etapa: ETAPA_ANUNCIO_LI.estoque,
+      }),
+    );
+    expect(rig.invariantesPublicacao()).toEqual([]);
+  });
+
+  it.each([
+    ['in a `corpo` dispatch', { etapa: ETAPA_ANUNCIO_LI.corpo }, '/v1/produto_preco/501'],
+    [
+      'in another member’s `preco` dispatch',
+      { membro: FILHO_2_ENVIAR_LI },
+      '/v1/produto_preco/501',
+    ],
+    [
+      'a stock path in a `preco` dispatch',
+      { caminho: '/v1/produto_estoque/501' },
+      '/v1/produto_estoque/501',
+    ],
+    ['the price set by ids', { caminho: '/v1/produto_preco/set/501' }, '/v1/produto_preco/set/501'],
+    [
+      'to another product resource in an `estoque` dispatch',
+      { caminho: '/v1/produto_imagem/501', etapa: ETAPA_ANUNCIO_LI.estoque },
+      '/v1/produto_imagem/501',
+    ],
+  ])('flags a direct PUT %s', (_caso, over, caminho) => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(precoDireto(over));
+    expect(rig.invariantesPublicacao()).toEqual([`PUT 1: ${caminho}`]);
+  });
+
+  it('flags a direct PUT carrying `ativo`, and a second PUT of its dispatch', () => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(precoDireto({ corpo: { cheio: 10, ativo: false } }));
+    expect(rig.invariantesPublicacao()).toEqual(['PUT 1: mandou o ativo']);
+    const dois = montarEnviarLi();
+    dois.registroDosPuts.push(precoDireto(), precoDireto());
+    expect(dois.invariantesPublicacao()).toEqual(['d-2: 2 PUTs']);
+  });
+});
+
+describe('invariantesFilas, the direct runs’ follow-ups', () => {
+  const DERIVA = { origem: ORIGEM_TAREFA_PRECO_LI.deriva, geracao: 1, baixar: true };
+
+  it('a generation-1 follow-up for a variation a direct price run wrote passes', () => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(precoDireto());
+    tarefaPreco(rig, 'deriva-1', DERIVA);
+    expect(rig.invariantesFilas()).toEqual([]);
+  });
+
+  it.each([
+    ['generation 0', true, { ...DERIVA, geracao: 0 }, ['preço: deriva de geração 0']],
+    ['with no lowering', true, { ...DERIVA, baixar: false }, ['preço: deriva sem baixar']],
+    [
+      'for a variation no direct run wrote',
+      false,
+      DERIVA,
+      [`preço: deriva sem envio direto de ${FILHO_ENVIAR_LI}`],
+    ],
+  ])('flags a follow-up %s', (_caso, direto, over, quebras) => {
+    const rig = montarEnviarLi();
+    if (direto) rig.registroDosPuts.push(precoDireto());
+    tarefaPreco(rig, 'deriva-1', over, over.geracao === 0);
+    expect(rig.invariantesFilas()).toEqual(quebras);
+  });
+
+  it('flags a second price follow-up of one variation', () => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(precoDireto());
+    tarefaPreco(rig, 'deriva-1', DERIVA);
+    tarefaPreco(rig, 'deriva-2', DERIVA);
+    expect(rig.invariantesFilas()).toEqual([`preço: 2 derivas de ${FILHO_ENVIAR_LI}`]);
+  });
+
+  it('flags a generation-0 task for a variation the run created or holds hidden, and not for another', () => {
+    const rig = montarEnviarLi();
+    tarefaPreco(rig, 'manual-1');
+    expect(rig.invariantesFilas()).toEqual([]);
+    const criado = montarEnviarLi();
+    const intencao = { ...INTENCAO, produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' };
+    criado.registroDosPosts.push(post({ intencao }, { sku: 'SKU-A-1' }));
+    tarefaPreco(criado, 'manual-1');
+    expect(criado.invariantesFilas()).toEqual([`preço: ${FILHO_ENVIAR_LI} criado ou oculto`]);
+    const oculto = montarEnviarLi();
+    oculto.db.seed(oculto.caminhos.doc, { ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI } });
+    tarefaPreco(oculto, 'manual-1');
+    expect(oculto.invariantesFilas()).toEqual([`preço: ${FILHO_ENVIAR_LI} criado ou oculto`]);
+  });
+
+  it('NEAR-MISS: a variation an earlier run created ⇒ a later run’s task for it is no finding', () => {
+    const rig = montarEnviarLi();
+    const intencao = { ...INTENCAO, produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' };
+    rig.registroDosPosts.push(post({ intencao, execucao: 'exec-0' }, { sku: 'SKU-A-1' }));
+    tarefaPreco(rig, 'manual-1');
+    expect(rig.invariantesFilas()).toEqual([]);
+  });
+
+  it('an `ocultos` entry naming another store id than the link ⇒ not held hidden, no finding', () => {
+    const rig = montarEnviarLi();
+    rig.db.seed(rig.caminhos.doc, { ocultos: { [FILHO_ENVIAR_LI]: 999 } });
+    tarefaPreco(rig, 'manual-1');
+    expect(rig.invariantesFilas()).toEqual([]);
   });
 });

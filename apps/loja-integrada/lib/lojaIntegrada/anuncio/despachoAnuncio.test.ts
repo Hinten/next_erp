@@ -307,7 +307,7 @@ function montar(o: OpcoesMontagem = {}) {
     [CANARIO_ENV_LI.anuncio]: '*',
   };
   let despachos = 0;
-  const deps = (tentativa = 0, passos = o.passos): DepsAnuncioLi => ({
+  const depsDaTarefa = (tentativa = 0, passos = o.passos) => ({
     ambiente: amb,
     esperar: p.esperar,
     inicioDaTarefaMs: relogio.agoraMs,
@@ -325,6 +325,15 @@ function montar(o: OpcoesMontagem = {}) {
     novoId: () => `despacho-${String(++despachos)}`,
     passos,
   });
+  /** The send runs' deps carry this suite's rejecting producers: no step here runs one. */
+  const deps = (tentativa = 0, passos = o.passos): DepsAnuncioLi => {
+    const d = depsDaTarefa(tentativa, passos);
+    const publicacao = {
+      preco: { ...d, agendador: d.agendadorPreco },
+      estoque: { ...d, agendador: d.agendadorEstoque },
+    };
+    return { ...d, publicacao };
+  };
   const rodar = (seq = 0, tentativa = 0, passos = o.passos) => {
     relogio.agoraMs += 1_000;
     return despacharAnuncioLi(asDb(db), tarefa(seq), deps(tentativa, passos));
@@ -1631,5 +1640,30 @@ describe('the queue’s last attempt', () => {
     await expect(m.rodar(0, ULTIMA)).rejects.toBeInstanceOf(TypeError);
     expect(m.db.ler(DOC)).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
     expect(m.metodos()).toEqual([]);
+  });
+});
+
+describe('a step that decides the members', () => {
+  const comInicio = (decisoes: Feito['decisoes']) => ({
+    [ACAO_ANUNCIO_LI.reativar]: acao(
+      { [P.gate]: feitoCom({ decisoes }) },
+      { inicio: { problemas: [], membros: MEMBROS }, pausado: false },
+    ),
+  });
+
+  it('at `seq` 0, where the start decided them ⇒ `TypeError` on the last attempt: `falha-interna`, no checkpoint', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: comInicio({ membros: MEMBROS }) });
+    await expect(m.rodar(0, 2)).rejects.toThrow('anuncio: membros decididos duas vezes');
+    expect(m.lido()).toMatchObject({
+      seq: 0,
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+    });
+  });
+
+  it('NEAR-MISS: the same start and a step that decides none ⇒ checkpointed at `seq` 1', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: comInicio({ gate: GATE }) });
+    await m.rodar(0, 2);
+    expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando });
   });
 });
