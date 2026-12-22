@@ -83,7 +83,7 @@ The families are the seam, not a filing convention.
   `scripts/enviar-precos.ts`.
 - **The job (second PR)** — `atualizarPrecos.ts` (the account-wide job: the
   start with its one-active guard, one dispatch that plans a page or drains a
-  slice, the per-item batch checkpoint, the pause and the park, the cancel, and
+  slice, the batch checkpoint, the pause and the park, the cancel, and
   the folder's ONE transaction, the class-B finalize) and
   `shopeePriceSyncTasks.ts` (the scheduler: the region-qualified
   `processShopeePriceSync` queue path, and the `SHOPEE_TASKS_DISABLED` valve
@@ -683,7 +683,7 @@ table lowered freely. The split is kept on purpose — a bulk run over every
 listing of a conta must not quietly lower prices an operator never looked at,
 and a push the operator aimed at named produtos is exactly that look.
 
-## 13. The job: identities at plan, prices at drain, one checkpoint per item
+## 13. The job: identities at plan, prices at drain, one checkpoint per sent item
 
 `POST /api/marketplace/shopee/atualizar-precos` (`PERM.integracao.write`)
 takes `{ integracaoId, baixarPreco? }` and answers **202 `{ jobId }`** once the
@@ -736,7 +736,8 @@ once:
    READ, then the conta verdict runs — the only place a Shopee client is built
    and the shop read spent — then ONE batched base reader serves the whole
    lote. Per listing: re-read the `status`, read its `precos` NOW, price it,
-   send it through the manual push's own per-item sender, checkpoint.
+   send it through the manual push's own per-item sender; checkpoint as
+   described below.
 5. Re-enqueue itself (after one more `status` read), or finish: `completed`
    with `relatorioCompleto: true`, through the one transaction below.
 
@@ -756,15 +757,20 @@ identities only, and each listing's `precos` are read through
 `precificarItem` and the sender run — the manual push's send-time read (§1). A
 produto deleted between plan and drain reads `preco-nao-encontrado`.
 
-⚠️ **The checkpoint is PER ITEM, and it is ONE batch** (reconcile C-p). After
-every drained listing the job patch — the consumed head of `fila`, the
-counters, the capped samples, the cursor — and that listing's report rows
-commit in ONE `db.batch()`. Written apart there are two windows and both lose:
+⚠️ **The checkpoint is ONE batch, and a SENT listing never waits for it**
+(reconcile C-p). The job patch — the consumed head of `fila`, the counters, the
+capped samples, the cursor — and the drained listings' report rows commit in
+ONE `db.batch()`. Written apart there are two windows and both lose:
 row-then-consume duplicates the listing on a retry, consume-then-row drops its
-rows. Per item rather than per dispatch, because a crash then replays AT MOST
-ONE landed send, which the sender's skip-if-equal reads back as `pulado
-preco-igual`: the price is right and the report under-reports one row set per
-crash (register 147). It is a batch and not a transaction, and it never writes
+rows. A listing with any row that is not `pulado` commits at once, because a
+crash then replays AT MOST ONE landed send, which the sender's skip-if-equal
+reads back as `pulado preco-igual`: the price is right and the report
+under-reports one row set per crash (register 147). Listings skipped WHOLE share
+one checkpoint, at the latest when the lote ends — its end, a cancel, a pause or
+a throw: Firestore bills an update at the size of the whole document, and this
+batch rewrites two that grow, so one per skip made a run that sent nothing cost
+as much as one that sent everything (~230 write units per listing, measured
+2026-12-21). A crash replays those skips onto the same row keys. It is a batch and not a transaction, and it never writes
 `status`, so it cannot clobber a terminal stamp. Its two report counters are
 TIER 0 (root `CLAUDE.md` rule 7): `relatorioLinhas` is
 `FieldValue.increment(<rows it adds>)` and `relatorioShards` is
@@ -775,20 +781,22 @@ back its pre-stamp count would lose that increment. So `relatorioLinhas`
 counts committed row WRITES: an upper bound on distinct rows, exact unless a
 replay re-writes a key. A row's shard still derives from the dispatch's local
 cursor, which a retry recomputes; after that race the cursor can trail the
-stored count by the one synthetic row, so a shard may hold one row past 500 —
+stored count by the one synthetic row, so a shard may hold one row past its size —
 never a row outside the declared shard count, since `maximum` only raises it.
 `updatedAt` is `FieldValue.maximum(<the dispatch's clock>)` for the same race:
 the cancel stamps `updatedAt = finishedAt` at its own instant, and the
-in-flight listing's checkpoint, landing after it with an older clock, must not
+checkpoint still owed, landing after it with an older clock, must not
 move the stamp back behind `finishedAt`.
 
 ⚠️ **A cancel stops the lote after the listing in flight.** The job's
 `status` is re-read — ONE masked read of that one field — before the drain,
 before EACH listing of the lote, before a pause or a park is stamped, and
 before the continuation is enqueued; anything but `running` answers `noop`.
-The listing being sent when the cancel lands finishes and checkpoints (its
-checkpoint ADDS its rows and writes no `status`), and nothing after it is
-sent: the rest stays in `fila`, counted by the cancel's `filaRestante`. The
+The listing being sent when the cancel lands finishes and checkpoints, together
+with any skips still owed — so up to a whole lote can be recorded after the
+cancel. That checkpoint ADDS its rows, shortens `fila` and `filaRestante` as
+one, and writes no `status`. Nothing after that listing is sent: the rest stays
+in `fila`, counted by `filaRestante`. The
 re-read is a check, not a guard, and the one listing it cannot stop is the
 designed exception. The PLAN checkpoint is guarded for real, because nothing
 was sent before it: it writes the job with the job read's `updateTime` as a
@@ -802,8 +810,10 @@ by `relatorioEnvioPrecoRowKey`, which is identity only. The row SET is a
 function of the queue entry and never of the outcome: a listing skipped whole
 still writes one row per model, so a replay overwrites the same keys instead
 of leaving two truths for one listing. The rows reuse Mercado Livre's
-channel-neutral `relatorioEnvioPrecoSchema`, 500 to a shard under
-`enviosPrecoShopee/{id}/relatorios`; the job document keeps EXACT counters
+channel-neutral `relatorioEnvioPrecoSchema`,
+`RELATORIO_ENVIO_PRECO_SHARD_SIZE` (100) to a shard under
+`enviosPrecoShopee/{id}/relatorios` — small because every checkpoint is billed
+for the whole open shard; older runs hold 500 to a shard; the job document keeps EXACT counters
 beside capped samples (`skips` 200, `failures` 100).
 
 **Burst, park, fail.** A BURST — Shopee's, or the stock sync's quota pause with
@@ -883,7 +893,7 @@ resumes at X" on `status` or `historico`.
 `fila`; `GET historico` lists runs newest first (`limite` 1–50, default 20,
 refused rather than clamped) on the `(integracaoId, startedAt DESC)` composite
 and HIDES a run whose `expiraEm` has passed, after the limit, so a page can
-come back short; `GET relatorio` pages four shards at a time by document id
+come back short; `GET relatorio` pages about 2,000 rows at a time by document id
 (`depois`, four or more digits) and joins each row's `nome` and `sku` — the
 variation's on a model row, the anchor's on a no-model one. Every row's
 `mensagem` is `mensagemDoMotivoDePreco`'s sentence, rendered at READ time. ⚠️

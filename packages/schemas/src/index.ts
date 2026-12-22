@@ -934,6 +934,7 @@ export {
   relatorioEnvioPrecoShardId,
   relatorioEnvioPrecoRowKey,
   RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
   RELATORIO_ENVIO_PRECO_ERRO_MAX,
   type EnvioPrecoResultado,
   type EnvioPrecoFase,

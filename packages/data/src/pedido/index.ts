@@ -80,6 +80,13 @@ export {
   type DevolucaoSavePrepared,
 } from './devolucao';
 export {
+  localizarAuditoriasDevolucao,
+  type AlvoAuditoriaExistente,
+  type AuditoriasLocalizadas,
+  type ParAuditoria,
+  type RecusaAuditoria,
+} from './auditoriaExistente';
+export {
   lerNotasDeOrigem,
   notasDeOrigemDe,
   preencherReferenciasPendentes,
