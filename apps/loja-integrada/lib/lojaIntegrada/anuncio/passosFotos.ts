@@ -220,7 +220,9 @@ function notasDaDecisaoLi(
     return [notaAcumuladaLi(e, N.fotoSemArquivo, nomes, (t) => ({ nomes: t, motivo }), motivo)];
   });
   if (decisao.acao === 'apagar-extras') {
-    return [...semArquivo, ...notaDasRecusadasLi(e, erp, x.registro, x.imagens)];
+    // The set stays and the others go, whatever the record's phase was.
+    const r = x.registro && { ...x.registro, fase: FASE_FOTOS_LI.apagandoAntigas };
+    return [...semArquivo, ...notaDasRecusadasLi(e, erp, r, x.imagens)];
   }
   if (decisao.acao !== 'nada') return semArquivo;
   switch (decisao.motivo) {

@@ -377,7 +377,11 @@ export type DecisaoFotosLi =
   | { readonly acao: 'terminar' }
   /** Delete our `novas` (phase `desfazendo`), close as `mantida`, then decide again. */
   | { readonly acao: 'desfazer' }
-  /** A new record: post the whole list. `antigas` go after it, `nossas` is its first `naLoja`. */
+  /**
+   * A new record: post the whole list. `antigas` go after it, `nossas` is its first `naLoja`. ⚠️ A
+   * photo we posted that the store never showed is in neither. If it shows up later it is nobody's:
+   * it stays while `primeira`, and the next send after that deletes it.
+   */
   | {
       readonly acao: 'comecar';
       readonly antigas: readonly number[];
@@ -395,10 +399,11 @@ export type DecisaoFotosLi =
  *     the old set now, and the lines below decide;
  *  3. the produto's chart cannot be found (the list is not complete), or the ERP has no product photo;
  *  4. no file for any product photo, or for half of them or fewer while there is something to replace;
- *  5. our set is whole: the same list, every photo we posted stands (the refused ones aside), a
- *     product photo among them, and the ones of our last look are in their place. Nothing, or only the
- *     photos that are not ours go (never while `primeira`). The phase is `completa`, or `mantida` and
- *     more than half stand by now, because some showed up late;
+ *  5. our set is whole: the same list, each of its files posted or refused, every photo we posted
+ *     stands (the refused ones aside), a product photo among them, and the ones of our last look are in
+ *     their place. Then only what may be deleted and is not of this set goes: other people's photos and
+ *     our older ones. With none, nothing. The phase is `completa`, or `mantida` and more than half stand
+ *     by now, because some showed up late;
  *  6. `mantida` less than 24 hours ago, the same list, a photo in the store that is not our chart's,
  *     and too many refused for this list ({@link contagemFotosLi}): wait. An undo for another reason
  *     refused nothing, so it does not wait;
@@ -466,16 +471,19 @@ export function decidirFotosLi(e: {
     nossasNaLoja.some(
       (n) => n.idLi === f.idLi && n.posicao === f.posicao && n.principal === f.principal,
     );
+  const tratadas = new Set([...(r?.novas ?? []).map((f) => f.arquivoId), ...(r?.recusadas ?? [])]);
   if (
     mesma &&
     (r.fase === FASE_FOTOS_LI.completa
       ? novasDePe.some((f) => !f.tabela)
       : r.fase === FASE_FOTOS_LI.mantida && contagem(oferta) === 'maioria') &&
+    r.lista.every(({ arquivoId }) => tratadas.has(arquivoId)) &&
     r.novas.every((f) => dePe.has(f.idLi) || r.recusadas.includes(f.arquivoId)) &&
     r.naLoja.every(noLugar)
   ) {
-    const extras = imagens.filter((i) => !nossas.has(i.id)).map((i) => i.id);
-    return e.primeira || extras.length === 0
+    const doConjunto = new Set(r.novas.map((f) => f.idLi));
+    const extras = antigas.filter((id) => !doConjunto.has(id));
+    return extras.length === 0
       ? { acao: 'nada', motivo: 'igual' }
       : { acao: 'apagar-extras', ids: extras };
   }
@@ -556,9 +564,11 @@ export function faseDeApagarSegueLi(
 }
 
 /**
- * The record's open POST, judged on a fresh read. `fechado`: none. Every image that is neither in
- * `vistas` nor already ours is the POST's (`resolvido`, filed under `novas`). None: younger than
- * `prazoMs` it may still show (`em-voo`); older, it did not land (`resolvido`, nothing filed).
+ * The record's open POST, judged on a fresh read. `fechado`: none. An image that is neither in
+ * `vistas` nor already ours is the POST's (`resolvido`, filed under `novas`): one at most, the lowest
+ * id, since a POST makes one photo. None: younger than `prazoMs` it may still show (`em-voo`); older,
+ * it did not land (`resolvido`, nothing filed). ⚠️ A photo a person adds in the panel while the POST is
+ * open, when it is the only new one, is taken for the POST's.
  */
 export function resolverEmEnvioLi(e: {
   readonly registro: RegistroFotosLi;
@@ -573,10 +583,11 @@ export function resolverEmEnvioLi(e: {
   if (r.emEnvio === null) return { kind: 'fechado' };
   const { arquivoId, vistas, em } = r.emEnvio;
   const conhecidas = new Set([...vistas, ...nossasPorIdLi(r).keys()]);
-  const ids = [...new Set(e.imagens.map((i) => i.id))].filter((id) => !conhecidas.has(id));
+  const ids = e.imagens.map((i) => i.id).filter((id) => !conhecidas.has(id));
   if (ids.length === 0 && e.agoraMs - em < e.prazoMs) return { kind: 'em-voo' };
   const tabela = r.lista.find((f) => f.arquivoId === arquivoId)?.tabela === true;
-  const novas = [...r.novas, ...ids.map((idLi) => ({ arquivoId, idLi, tabela }))];
+  const dela = ids.sort((a, b) => a - b).slice(0, 1);
+  const novas = [...r.novas, ...dela.map((idLi) => ({ arquivoId, idLi, tabela }))];
   return { kind: 'resolvido', registro: { ...r, novas, emEnvio: null } };
 }
 
@@ -672,8 +683,8 @@ export function semFotoApagadaLi(r: RegistroFotosLi, idLi: number): RegistroFoto
 
 /**
  * Close an open delete phase on the read that found nothing left to delete: `apagando-antigas` is
- * `completa`; `desfazendo` is `mantida`, keeping only the new ones that stand. Any other phase is a
- * `TypeError`.
+ * `completa`, `desfazendo` is `mantida`. Its `novas` stay: they are the photos the store never showed,
+ * and one that shows up later is ours. Any other phase is a `TypeError`.
  */
 export function fecharFaseLi(
   r: RegistroFotosLi,
@@ -687,9 +698,7 @@ export function fecharFaseLi(
   if (r.fase !== FASE_FOTOS_LI.desfazendo) {
     throw new TypeError(`fecharFaseLi: a fase ${r.fase} não apaga`);
   }
-  const dePe = new Set(imagens.map((i) => i.id));
-  const novas = r.novas.filter((f) => dePe.has(f.idLi));
-  return { ...r, fase: FASE_FOTOS_LI.mantida, novas, naLoja, antigas: [], em: agoraMs };
+  return { ...r, fase: FASE_FOTOS_LI.mantida, naLoja, antigas: [], em: agoraMs };
 }
 
 /** The files of `lista` the store refused, in order: one that shows now was accepted late. */
@@ -703,8 +712,8 @@ export function recusadasDaListaLi(
 
 /**
  * How a refusal note ends: the new set goes on (`outras-na-loja`), the old one stays
- * (`antigas-mantidas`: a photo stands that is not ours), only our other photos stand
- * (`so-as-outras`), or no product photo stands at all (`sem-foto`).
+ * (`antigas-mantidas`: a photo stands that is neither of this list nor our old chart), only the other
+ * photos of this list stand (`so-as-outras`), or no product photo stands at all (`sem-foto`).
  */
 export function resultadoDasRecusadasLi(
   r: RegistroFotosLi,
@@ -714,6 +723,9 @@ export function resultadoDasRecusadasLi(
     return 'outras-na-loja';
   }
   const nossas = nossasPorIdLi(r);
-  if (imagens.some((i) => !nossas.has(i.id))) return 'antigas-mantidas';
+  const daLista = new Set(r.novas.map((f) => f.idLi));
+  if (imagens.some((i) => !daLista.has(i.id) && nossas.get(i.id)?.tabela !== true)) {
+    return 'antigas-mantidas';
+  }
   return imagens.some((i) => nossas.get(i.id)?.tabela === false) ? 'so-as-outras' : 'sem-foto';
 }

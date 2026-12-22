@@ -171,6 +171,15 @@ function trocarFotosDoErp(rig: RigEnviarLi, ids: readonly string[]): void {
   rig.db.seed(caminho, { ...rig.db.ler(caminho), fotos: ids.map((id) => fotoErpLi(id)) });
 }
 
+/** Photos added to the store's list of `idLi`, after the ones it shows. */
+function acrescentarNaLoja(rig: RigEnviarLi, idLi: number, ids: readonly number[]): void {
+  const produto = rig.p.estado.produtos.get(idLi);
+  if (produto === undefined) throw new Error(`o produto ${String(idLi)} não está na loja`);
+  const antes = Array.isArray(produto.imagens) ? (produto.imagens as DocData[]) : [];
+  const novas = ids.map((id, i) => ({ id, posicao: String(i), principal: i === 0 }));
+  produto.imagens = [...antes, ...novas];
+}
+
 /** What every run keeps (module header). */
 function conferir(rig: RigEnviarLi): void {
   expect(rig.invariantesPublicacao()).toEqual([]);
@@ -467,6 +476,30 @@ describe('foto — a POST with no answer to trust', () => {
     expect(fotosNaLojaLi(rig, N1)).toEqual([P1, N3]);
     conferir(rig);
   });
+
+  it.each([
+    ['the POST’s photo landed ⇒ only it is ours', true, [80_001, 80_002]],
+    ['it never landed ⇒ one of theirs at most is taken for it', false, [80_002]],
+  ] as const)(
+    '⚠️ cut on a hidden product, two panel photos added meanwhile: %s; the next list deletes no other',
+    async (_caso, chegou, ficam) => {
+      const rig = montarNova(['arq-1'], {
+        loja: { postImagem: { uma: [{ perdida: true, chegou }] } },
+      });
+      await enviarAte(rig, ETAPA.foto);
+      expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+      acrescentarNaLoja(rig, N1, [80_002, 80_001]);
+      await rig.rodarTudo();
+      expect(registro(rig)).toMatchObject({ fase: F.completa });
+      expect(registro(rig).novas).toHaveLength(1);
+      trocarFotosDoErp(rig, ['arq-2']);
+      // Without `conferir`: to the rig, an id as high as the panel's here is a photo a POST made.
+      await rig.iniciarEnviar();
+      await rig.rodarTudo();
+      const nova = registro(rig).novas[0]?.idLi;
+      expect(new Set(fotosNaLojaLi(rig, N1))).toEqual(new Set([...ficam, nova]));
+    },
+  );
 
   it('a 503 after the photo was sent ⇒ the task fails with the open POST kept, no refusal recorded', async () => {
     const rig = await comResposta({ status: 503, chegou: true });
@@ -772,6 +805,25 @@ describe('conferir-fotos', () => {
     conferir(rig);
   });
 
+  it('half accepted over our own old set ⇒ the note says the old ones stay, and says it again on the next Enviar', async () => {
+    const rig = montar();
+    await enviar(rig);
+    trocarFotosDoErp(rig, ['arq-3', 'arq-4']);
+    await enviarAte(rig, ETAPA.foto);
+    await rig.rodarProxima();
+    recusarPost(rig, 400);
+    await rig.rodarTudo();
+    expect(fotosApagadasLi(rig)).toEqual([N3]);
+    expect(fotosNaLojaLi(rig, ID)).toEqual([N1, N2]);
+    const notas = [
+      nota(N.fotosRecusadas, { nomes: ['nº 2'], resultado: 'antigas-mantidas' }, ['nº 2']),
+    ];
+    expect(notasDeFoto(rig)).toEqual(notas);
+    conferir(rig);
+    expect(await chamadasDe(rig, () => enviar(rig))).toEqual([GET_PAI, GET_FILHO]);
+    expect(notasDeFoto(rig)).toEqual(notas);
+  });
+
   it('a photo that took the `foto` step’s own looks to be found ⇒ the check still looks twice at the next one', async () => {
     const rig = montar({ loja: { fotoAceita: 2, postImagem: { uma: ['sem-id'] } } });
     await enviarAte(rig, ETAPA.conferirFotos);
@@ -847,6 +899,111 @@ describe('conferir-fotos', () => {
     expect(rig.lido().estado).toBe(E.concluido);
     conferir(rig);
   });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                  A photo the store shows after the run refused it           */
+/* -------------------------------------------------------------------------- */
+
+describe('photos the store shows only after the run that refused them', () => {
+  /** What the store does with a photo it accepts, changed between two POSTs. */
+  interface Mostra {
+    fotoAceita?: 'nunca-mostra';
+  }
+  /** The store lists the record's photos now. */
+  const mostrar = (rig: RigEnviarLi, idLi: number) =>
+    acrescentarNaLoja(
+      rig,
+      idLi,
+      registro(rig).novas.map((f) => f.idLi),
+    );
+
+  it.each([
+    ['a panel photo', false, [P1]],
+    ['our own photo', false, []],
+    ['our own photo, on a hidden product', true, []],
+  ] as const)(
+    'the old set %s ⇒ kept, then the next Enviar posts nothing and deletes only it',
+    async (_caso, oculto, painel) => {
+      const loja: Mostra = {};
+      const rig = oculto
+        ? montarNova(['arq-1'], { loja })
+        : montar({ fotos: ['arq-1'], loja, painel });
+      const idLi = oculto ? N1 : ID;
+      if (painel.length === 0) await enviar(rig);
+      const velhas = fotosNaLojaLi(rig, idLi);
+      expect(velhas).toHaveLength(1);
+      trocarFotosDoErp(rig, ['arq-2']);
+      loja.fotoAceita = 'nunca-mostra';
+      await enviar(rig);
+      expect(fotosNaLojaLi(rig, idLi)).toEqual(velhas);
+      expect(registro(rig)).toMatchObject({ fase: F.mantida, recusadas: [jpeg('arq-2')] });
+      expect(notasDeFoto(rig)).toEqual([
+        nota(N.fotosRecusadas, { nomes: ['nº 1'], resultado: 'antigas-mantidas' }, ['nº 1']),
+      ]);
+
+      mostrar(rig, idLi);
+      const postadas = fotosPostadasLi(rig).length;
+      await enviar(rig);
+      expect(fotosPostadasLi(rig)).toHaveLength(postadas);
+      expect(fotosApagadasLi(rig)).toEqual(velhas);
+      expect(fotosNaLojaLi(rig, idLi)).toEqual(registro(rig).novas.map((f) => f.idLi));
+      expect(registro(rig).fase).toBe(F.completa);
+      expect(notasDeFoto(rig)).toEqual([]);
+      const escritas = rig.registroDasFotos.length;
+      await enviar(rig);
+      expect(rig.registroDasFotos).toHaveLength(escritas);
+    },
+  );
+
+  it('one of the three answered 4xx ⇒ the other two are the set; the note names it, and not the old one', async () => {
+    const rig = montar({
+      fotos: ['arq-1', 'arq-2', 'arq-3'],
+      painel: [P1],
+      loja: { fotoAceita: 'nunca-mostra' },
+    });
+    await enviarAte(rig, ETAPA.foto);
+    recusarPost(rig, 400);
+    await rig.rodarTudo();
+    expect(fotosNaLojaLi(rig, ID)).toEqual([P1]);
+    mostrar(rig, ID);
+    await enviar(rig);
+    expect(fotosPostadasLi(rig)).toHaveLength(3);
+    expect(fotosNaLojaLi(rig, ID)).toEqual([N1, N2]);
+    expect(notasDeFoto(rig)).toEqual([
+      nota(N.fotosRecusadas, { nomes: ['nº 1'], resultado: 'outras-na-loja' }, ['nº 1']),
+    ]);
+  });
+
+  it.each([
+    ['a panel photo', [P1]],
+    ['our own photo', []],
+  ] as const)(
+    '⚠️ NEAR-MISS: the first of the three stood and was undone, the old set %s ⇒ the whole list again, one set in the end',
+    async (_caso, painel) => {
+      const loja: Mostra = {};
+      const rig = montar({ fotos: ['arq-1'], loja, painel });
+      if (painel.length === 0) await enviar(rig);
+      const velhas = fotosNaLojaLi(rig, ID);
+      trocarFotosDoErp(rig, ['arq-2', 'arq-3', 'arq-4']);
+      await enviarAte(rig, ETAPA.foto);
+      await rig.rodarProxima();
+      loja.fotoAceita = 'nunca-mostra';
+      await rig.rodarTudo();
+      expect(fotosNaLojaLi(rig, ID)).toEqual(velhas);
+      const tardias = registro(rig).novas.map((f) => f.arquivoId);
+      expect(tardias).toEqual([jpeg('arq-3'), jpeg('arq-4')]);
+
+      mostrar(rig, ID);
+      delete loja.fotoAceita;
+      await enviar(rig);
+      expect(registro(rig)).toMatchObject({ fase: F.completa, recusadas: [] });
+      expect(registro(rig).novas.map((f) => f.arquivoId)).toEqual(
+        ['arq-2', 'arq-3', 'arq-4'].map(jpeg),
+      );
+      expect(fotosNaLojaLi(rig, ID)).toEqual(registro(rig).novas.map((f) => f.idLi));
+    },
+  );
 });
 
 /* -------------------------------------------------------------------------- */
