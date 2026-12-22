@@ -1013,6 +1013,30 @@ describe('mensagem dedup + media population', () => {
     expect(msg.image).toEqual({ image: 'documents/arquivos/wa_MED1', caption: 'foto' });
   });
 
+  it('a customer message of a kind with no text, media or reaction is never saved blank', async () => {
+    const db = new FakeDb();
+    seedConta(db);
+    const enviar = (id: string, over: DocData) =>
+      handleNotificationTask(
+        asDb(db),
+        messagesPayload(
+          inboundValue({ messages: [{ from: FROM, id, timestamp: '1700000000', ...over }] }),
+        ),
+        0,
+        deps,
+      );
+    await enviar('wamid.BTN', { type: 'button', button: { text: 'Quero sim', payload: 'P1' } });
+    const r = await enviar('wamid.UNS', {
+      type: 'unsupported',
+      unsupported: { type: 'edit' },
+      errors: [{ code: 131051, title: 'Message type unknown' }],
+    });
+    expect(r).toMatchObject({ outcome: 'done', detail: 'mensagens' });
+    const salva = (id: string) => db.docs(CONV_PATH).get(mensagemDocId(CONTA, id))!;
+    expect(salva('wamid.BTN')).toMatchObject({ tipo: 'c', conteudo: 'Quero sim' });
+    expect(salva('wamid.UNS').conteudo).toContain('(tipo: edit)');
+  });
+
   it('aborts the mensagem transaction when the media anchor disappeared', async () => {
     const db = new FakeDb();
     seedConta(db);
@@ -1716,6 +1740,23 @@ describe('pending contact retention', () => {
     expect(media.getAndUploadMedia).toHaveBeenCalledWith(expect.anything(), 'retained-image');
     expect(db.docs(NOTIF).get('wamid.PENDING.MEDIA')).toMatchObject({ status: 'parked' });
     expect(db.docs('chat').size).toBe(0);
+  });
+
+  it('shows the operator what a button reply said while the contact waits', async () => {
+    const db = new FakeDb();
+    seedConta(db);
+    db.docs('clientes').clear();
+    seedFilaAguardando(db);
+    const button = { text: 'Quero sim', payload: 'P1' };
+    const value = inboundValue({
+      messages: [
+        { from: FROM, id: 'wamid.PENDING.BTN', timestamp: '1700000000', type: 'button', button },
+      ],
+    });
+    await handleNotificationTask(asDb(db), messagesPayload(value), 0, deps);
+    const [pendingId] = [...db.docs('whatsappVinculos')][0]!;
+    const [retida] = [...db.docs(`whatsappVinculos/${pendingId}/mensagens`).values()];
+    expect(retida).toMatchObject({ conteudo: 'Quero sim', anexoTipo: null });
   });
 
   it('does not park media after the arquivo anchor disappeared', async () => {
