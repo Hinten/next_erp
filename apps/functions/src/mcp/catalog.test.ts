@@ -121,6 +121,14 @@ function setup(seed: Record<string, Row> = {}) {
   return { run, seed, writes, ctx };
 }
 const identity = { nome: 'Camisa', sku: 'C01' };
+/** Real measures, so a new product draws no default weight or box (and no warning). */
+const medidas = {
+  pesoBrutoKg: 0.3,
+  pesoLiquidoKg: 0.25,
+  alturaCm: 3,
+  larguraCm: 20,
+  profundidadeCm: 25,
+};
 const prices = { varejo: { valor: 100 }, clube: { valor: 75 } };
 const family = {
   'produtos/p': { ...identity, custo: 60, precos: prices, filhoUnicoId: 'u' },
@@ -506,6 +514,7 @@ describe('mídia do produto novo', () => {
   }
   const all = {
     ...identity,
+    ...medidas,
     fotos: [{ uploadId: foto }],
     videos: [{ uploadId: clip }],
     anexos: [{ uploadId: pdf }],
@@ -611,7 +620,7 @@ describe('mídia do produto novo', () => {
 });
 
 describe('SKU gerado pelo ERP', () => {
-  const nome = { nome: 'Camisa' };
+  const nome = { nome: 'Camisa', ...medidas };
   // The candidates `propor_produto` draws for the proposal id used by setup().
   function candidatos(id = 'draft') {
     const sortear = sorteioDaProposta(id);
@@ -677,9 +686,71 @@ describe('SKU gerado pelo ERP', () => {
 
   it('mantém o SKU informado, sem gerar nem avisar', async () => {
     const { run } = setup();
-    const result = await run('propor_produto', identity);
+    const result = await run('propor_produto', { ...identity, ...medidas });
     expect(result.preview.depois).toMatchObject({ sku: 'C01' });
     expect(result.warnings).toEqual([]);
+  });
+});
+
+describe('peso e embalagem padrão de um produto novo', () => {
+  const padrao = {
+    pesoBrutoKg: 1,
+    pesoLiquidoKg: 0.9,
+    alturaCm: 5,
+    larguraCm: 10,
+    profundidadeCm: 10,
+  };
+
+  it('usa os valores da tela Novo produto, avisa e grava no pai e em cada membro', async () => {
+    const { run, writes, ctx } = setup(group);
+    ctx.applying = false;
+    const draft = await run('propor_produto', { ...identity, variacoes });
+    expect(draft.preview.depois).toMatchObject(padrao);
+    expect(draft.warnings).toEqual([
+      'Valores padrão do ERP, não medidos: peso bruto 1 kg, peso líquido 0,9 kg, altura 5 cm, largura 10 cm, profundidade 10 cm. Confira com o produto real antes de aprovar, porque o frete usa esses valores.',
+    ]);
+    expect(writes).toEqual({});
+    // Approval re-runs the tool on the same input: same preview, same warnings.
+    ctx.applying = true;
+    const approved = await run('propor_produto', { ...identity, variacoes });
+    expect(approved.preview).toEqual(draft.preview);
+    expect(approved.warnings).toEqual(draft.warnings);
+    approved.apply!();
+    const saved = Object.entries(writes).filter(([path]) => /^produtos\/[^/]+$/u.test(path));
+    expect(saved).toHaveLength(3);
+    for (const [, data] of saved) expect(data).toMatchObject(padrao);
+  });
+
+  it('completa só o que faltou, e null deixa o campo vazio sem aviso', async () => {
+    const { run } = setup();
+    const parcial = await run('propor_produto', {
+      ...identity,
+      pesoBrutoKg: 0.3,
+      alturaCm: 2,
+      larguraCm: null,
+      profundidadeCm: 30,
+    });
+    expect(parcial.preview.depois).toMatchObject({
+      pesoBrutoKg: 0.3,
+      pesoLiquidoKg: 0.3,
+      alturaCm: 2,
+      larguraCm: null,
+      profundidadeCm: 30,
+    });
+    expect(parcial.warnings).toEqual([
+      expect.stringContaining('não medidos: peso líquido 0,3 kg.'),
+    ]);
+  });
+
+  it('não avisa quando tudo foi informado nem mexe num produto que já existe', async () => {
+    const completo = await setup().run('propor_produto', { ...identity, ...medidas });
+    expect(completo.warnings).toEqual([]);
+    const edicao = await setup(family).run('propor_alteracao_produto', {
+      produtoId: 'p',
+      alteracoes: { nome: 'Camisa nova' },
+    });
+    expect(edicao.preview.depois).toMatchObject({ pesoBrutoKg: null, alturaCm: null });
+    expect(edicao.warnings ?? []).toEqual([]);
   });
 });
 
@@ -1434,7 +1505,7 @@ describe('tabela de medidas no cadastro', () => {
     },
   });
   const chart = { integracaoId: 'acc', tabMediId: 't1' };
-  const input = { ...identity, variacoes, tabelaMedidas: chart };
+  const input = { ...identity, ...medidas, variacoes, tabelaMedidas: chart };
 
   it('grava a tabela junto com o produto e mostra a linha de cada variação', async () => {
     const { run, writes } = setup(seed([guide(['p', 'm'])]));

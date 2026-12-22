@@ -207,6 +207,11 @@ existing migration queue and preserve the receipts.
 - Send one `propor_produto` with several mistakes (a wrong category, a wrong
   option, an expired photo): the refusal lists all of them. A valid but thin one
   answers with `faltando`, which is advice for the agent and is not stored.
+- Propose a product without weight and package measures. The preview must show
+  the ERP defaults (1 kg gross, 0.9 kg net, 5 × 10 × 10 cm), the warning
+  `Valores padrão do ERP, não medidos` and the mark on each field, and
+  `faltando` must still ask for the real ones. Clear one in the editor and
+  regenerate: it stays empty.
 - Propose a product without `sku`. The preview must show the generated SKU
   (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
   check that the product holds exactly that SKU.

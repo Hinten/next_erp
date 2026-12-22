@@ -506,6 +506,7 @@ async function missing(db: Firestore, row: Proposal) {
   return missingFromProduct(
     row.preview,
     groups.map((g) => g.get('tipo') as unknown),
+    row.input,
   );
 }
 export async function runTool(
