@@ -1,8 +1,9 @@
 /**
  * The Enviar's photo steps (master plan step 11), each through the start write and the REAL dispatch
  * over the fake Firestore and the fake listing store, with the production step table. Every row ends
- * in {@link conferir}: the photo writes' rules, and a photo's token in no document, line, note or
- * request but the photo's own POST. Invented values only; the global `fetch` throws.
+ * in {@link conferir}, but one that says why not: the photo writes' rules, and a photo's token in no
+ * document but the ERP's own files, and in no line, note or request but the photo's own POST.
+ * Invented values only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -202,9 +203,11 @@ function acrescentarNaLoja(rig: RigEnviarLi, idLi: number, ids: readonly number[
 /** What every run keeps (module header). */
 function conferir(rig: RigEnviarLi): void {
   expect(rig.invariantesPublicacao()).toEqual([]);
+  const documentos = rig.db.caminhos().filter((c) => !c.startsWith('arquivos/'));
+  expect(documentos).toContain(rig.caminhos.doc);
   const fora = [
-    rig.bruto(),
-    rig.db.ler(`produtos/${RAIZ_ENVIAR_LI}`),
+    documentos.map((c) => rig.db.ler(c)),
+    rig.db.escritas,
     rig.gravador.linhas,
     rig.logger.warn.mock.calls,
     rig.logger.error.mock.calls,
@@ -416,6 +419,7 @@ describe('foto — what is posted', () => {
     await produtoCollection.docRef(asDb(rig.db), {}, RAIZ_ENVIAR_LI).delete();
     expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([]);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
+    conferir(rig);
   });
 });
 
@@ -555,6 +559,7 @@ describe('foto — a POST with no answer to trust', () => {
     recusarPost(rig, 401);
     expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
     expect(registro(rig)).toMatchObject({ recusadas: [jpeg('arq-1')], emEnvio: null });
+    conferir(rig);
   });
 
   it('the reservation landed past the last write’s deadline ⇒ nothing sent, no record left behind, then posted', async () => {
@@ -980,6 +985,7 @@ describe('conferir-fotos', () => {
     await produtoCollection.docRef(asDb(rig.db), {}, RAIZ_ENVIAR_LI).delete();
     expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([]);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
+    conferir(rig);
   });
 
   it('half accepted, no old set ⇒ what got in stays', async () => {
@@ -1343,6 +1349,7 @@ describe('apagar-foto, a read that lacks photos', () => {
     expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([GET_PAI]);
     expect(fotosApagadasLi(rig)).toEqual([]);
     expect(rig.lido().estado).toBe(E.concluido);
+    conferir(rig);
   });
 });
 
@@ -1370,7 +1377,7 @@ describe('the main product at a photo step', () => {
       await rig.rodarTudo();
       expect(rig.lido()).toMatchObject({ estado: E.erro, codigo });
       expect(rig.registroDasFotos).toHaveLength(escritas);
-      expect(rig.invariantesPublicacao()).toEqual([]);
+      conferir(rig);
     },
   );
 
