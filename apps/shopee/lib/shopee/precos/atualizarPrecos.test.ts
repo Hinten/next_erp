@@ -53,6 +53,7 @@ import type { OccReadable, OccTransaction } from '@delfrance/data/testing';
 import {
   ENVIO_PRECO_FASE,
   ENVIO_PRECO_SHOPEE_STATUS,
+  RELATORIO_ENVIO_PRECO_SHARD_SIZE,
   RETENCAO_ENVIO_PRECO_SHOPEE_DIAS,
   envioPrecoShopeeSchema,
   type EnvioPrecoShopee,
@@ -2037,6 +2038,31 @@ describe('os pulos dividem UM checkpoint; um envio que pousou nunca espera', () 
     // As 2 linhas dos pulos + a do cancelamento, e o contador concorda.
     expect(linhasEmTodosOsShards(m)).toBe(3);
     expect(job.relatorioLinhas).toBe(3);
+  });
+
+  it('⚠️ na FRONTEIRA do shard, os pulos gravados depois do cancelamento passam do tamanho por UMA linha, nunca fora do que `relatorioShards` declara', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM, ITEM + 1, ITEM + 2]);
+    semearJob(m, {
+      fila: tresItens(),
+      planejamentoConcluido: true,
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE - 2,
+      relatorioShards: 1,
+    });
+    const real = remetente(m.loja);
+    m.enviar = vi.fn<Enviar>(async (item, d) => {
+      if (item.itemId === ITEM + 1) await cancelarAgora(m);
+      return real(item, d);
+    });
+    expect(await rodar(m)).toBe('noop');
+    // O cancelamento escreveu a linha dele; os 2 pulos devidos pousaram DEPOIS,
+    // com o cursor do despacho, que não a conta.
+    expect(jobNoBanco(m)).toMatchObject({
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
+      relatorioShards: 1,
+    });
+    expect(Object.keys(linhasDoShard(m, '0000'))).toHaveLength(3);
+    expect(linhasEmTodosOsShards(m)).toBe(3);
   });
 
   it('⚠️ um job APAGADO depois de um pulo ⇒ `noop`, e o checkpoint devido não o recria', async () => {

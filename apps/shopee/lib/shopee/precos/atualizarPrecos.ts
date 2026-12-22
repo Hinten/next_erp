@@ -33,7 +33,7 @@
  *    the conta verdict — the only place a Shopee client is built and the shop
  *    read spent — then ONE batched base reader for the whole lote. Per listing:
  *    re-read the status, read its `precos` NOW, price it, send it; checkpoint
- *    as "One batch" below says.
+ *    as "The checkpoint is ONE batch" below says.
  * 5. Continue (re-enqueue) or finish (the `completed` flip, through the ONE
  *    transaction).
  *
@@ -89,16 +89,16 @@
  * checkpoint adds>)` and `relatorioShards` is `FieldValue.maximum(<shards they
  * reach>)`, never an absolute value computed from this dispatch's copy. A
  * terminal stamp that lands while a listing is in flight writes its synthetic
- * row and its own `+1` in the transaction; the in-flight listing's checkpoint
- * then ADDS its rows instead of writing back a count that predates that row. The
+ * row and its own `+1` in the transaction; the checkpoint that lands after it —
+ * the listing in flight AND every skip still owed, so up to a whole lote — then
+ * ADDS its rows instead of writing back a count that predates that row. The
  * shard a row lands in still derives from the dispatch's local cursor (a retry
  * recomputes the same one); after such a race it can trail the stored count by
- * the one synthetic row, so a shard may hold one row past
- * {@link RELATORIO_ENVIO_PRECO_SHARD_SIZE} — never a row outside the declared
+ * the one synthetic row, however many rows land late, so a shard may hold one
+ * row past {@link RELATORIO_ENVIO_PRECO_SHARD_SIZE} — never a row outside the declared
  * shard count, since `maximum` only ever raises it. `updatedAt` is
- * `FieldValue.maximum(nowMs)` for the same race: the in-flight listing's
- * checkpoint carries a clock older than the cancel's, and must not move the
- * stamp behind `finishedAt`.
+ * `FieldValue.maximum(nowMs)` for the same race: that late checkpoint carries a
+ * clock older than the cancel's, and must not move the stamp behind `finishedAt`.
  *
  * ## ⚠️ The report row SET is a function of the queue entry, never of the outcome
  *
@@ -954,8 +954,8 @@ export async function processarEnvioPrecoShopee(
    * `precondicao` — the PLAN checkpoint's alone: the job read's `updateTime`,
    * making the job write an `update` that fails whole (`FAILED_PRECONDITION`,
    * the rows included) when anything wrote the job since that read. Every other
-   * checkpoint is a plain merge, because the listing it records WAS sent and its
-   * row must land even after a cancel.
+   * checkpoint is a plain merge, because what it records already happened — a
+   * price sent, a listing decided — and its rows must land even after a cancel.
    */
   const checkpoint = async (precondicao?: Timestamp): Promise<void> => {
     pulosPorGravar = 0;
@@ -980,8 +980,8 @@ export async function processarEnvioPrecoShopee(
     // refuse a sentinel. A checkpoint with NO rows moves neither.
     //
     // `updatedAt` is the same tier for the same race: a cancel stamps
-    // `updatedAt = finishedAt = <its instant>`, and the in-flight listing's
-    // checkpoint lands AFTER it carrying this dispatch's older clock. A plain
+    // `updatedAt = finishedAt = <its instant>`, and the checkpoint still owed
+    // then lands AFTER it carrying this dispatch's older clock. A plain
     // value would move the stamp backwards (`updatedAt < finishedAt` on the
     // status and history routes); `maximum` only ever raises it.
     const transformacoes = {

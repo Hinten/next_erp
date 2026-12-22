@@ -785,16 +785,18 @@ stored count by the one synthetic row, so a shard may hold one row past 500 —
 never a row outside the declared shard count, since `maximum` only raises it.
 `updatedAt` is `FieldValue.maximum(<the dispatch's clock>)` for the same race:
 the cancel stamps `updatedAt = finishedAt` at its own instant, and the
-in-flight listing's checkpoint, landing after it with an older clock, must not
+checkpoint still owed, landing after it with an older clock, must not
 move the stamp back behind `finishedAt`.
 
 ⚠️ **A cancel stops the lote after the listing in flight.** The job's
 `status` is re-read — ONE masked read of that one field — before the drain,
 before EACH listing of the lote, before a pause or a park is stamped, and
 before the continuation is enqueued; anything but `running` answers `noop`.
-The listing being sent when the cancel lands finishes and checkpoints (its
-checkpoint ADDS its rows and writes no `status`), and nothing after it is
-sent: the rest stays in `fila`, counted by the cancel's `filaRestante`. The
+The listing being sent when the cancel lands finishes and checkpoints, together
+with any skips still owed — so up to a whole lote can be recorded after the
+cancel. That checkpoint ADDS its rows, shortens `fila` and `filaRestante` as
+one, and writes no `status`. Nothing after that listing is sent: the rest stays
+in `fila`, counted by `filaRestante`. The
 re-read is a check, not a guard, and the one listing it cannot stop is the
 designed exception. The PLAN checkpoint is guarded for real, because nothing
 was sent before it: it writes the job with the job read's `updateTime` as a
