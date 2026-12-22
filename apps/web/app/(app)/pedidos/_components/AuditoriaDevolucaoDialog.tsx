@@ -17,6 +17,17 @@ export const AVISO_AUDITORIA_AMAZON = 'Auditoria ainda não disponível para Ama
 /** Said when the immediate check failed; the stub is already due for the sweep. */
 export const AVISO_AUDITORIA_AGENDADA = 'Auditoria agendada — o sistema vai reconferir';
 
+/**
+ * The failure title for a devolução that already existed: there may be no stub,
+ * so nothing is scheduled and the operator has to try again.
+ */
+export const AVISO_AUDITORIA_NAO_FEITA = 'Não foi possível auditar a devolução';
+
+export interface MostrarAuditoriaOpcoes {
+  /** Asked by hand for an existing devolução, not right after a creation commit. */
+  readonly devolucaoExistente?: boolean;
+}
+
 export interface AuditoriaDevolucaoDialogProps {
   opened: boolean;
   /** The check is still running on the channel backend. */
@@ -68,9 +79,14 @@ export interface UseAuditoriaDevolucaoPromptResult {
    *
    * Best-effort: a failed check closes the dialog and says the audit is
    * scheduled — the stub the creation transaction wrote is due right away, so
-   * the daily sweep answers it. Never throws for an expected channel failure.
+   * the daily sweep answers it. With `devolucaoExistente` it says the audit was
+   * NOT done instead: no stub may exist. Never throws for an expected channel
+   * failure.
    */
-  mostrarAuditoria: (auditoria: AuditoriaDaDevolucao) => Promise<void>;
+  mostrarAuditoria: (
+    auditoria: AuditoriaDaDevolucao,
+    opcoes?: MostrarAuditoriaOpcoes,
+  ) => Promise<void>;
   /** Render once in the view that owns the hook. */
   element: ReactNode;
 }
@@ -95,7 +111,10 @@ export function useAuditoriaDevolucaoPrompt(): UseAuditoriaDevolucaoPromptResult
   }, []);
 
   const mostrarAuditoria = useCallback(
-    async (auditoria: AuditoriaDaDevolucao): Promise<void> => {
+    async (
+      auditoria: AuditoriaDaDevolucao,
+      { devolucaoExistente = false }: MostrarAuditoriaOpcoes = {},
+    ): Promise<void> => {
       if (auditoria === null) return;
       if (auditoria.situacao === 'amazonIndisponivel') {
         notifications.show({
@@ -137,7 +156,7 @@ export function useAuditoriaDevolucaoPrompt(): UseAuditoriaDevolucaoPromptResult
           if (atual) fechar();
           notifications.show({
             color: 'yellow',
-            title: AVISO_AUDITORIA_AGENDADA,
+            title: devolucaoExistente ? AVISO_AUDITORIA_NAO_FEITA : AVISO_AUDITORIA_AGENDADA,
             message: mensagem,
             autoClose: 10000,
           });

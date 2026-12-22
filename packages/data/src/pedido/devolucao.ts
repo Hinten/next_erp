@@ -452,12 +452,15 @@ export interface DevolucaoSavePrepared {
 
 export class DevolucaoInvalidaError extends Error {}
 
-function entradasVinculadas(origin: Record<string, unknown>): string[] {
-  return Array.isArray(origin.entradasRelacionadas)
-    ? origin.entradasRelacionadas.filter(
-        (id): id is string => typeof id === 'string' && !!id && !id.includes('/'),
-      )
+/** The usable pedido ids of a stored `entradasRelacionadas` / `saidasRelacionadas`. */
+export function idsVinculados(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((id): id is string => typeof id === 'string' && !!id && !id.includes('/'))
     : [];
+}
+
+function entradasVinculadas(origin: Record<string, unknown>): string[] {
+  return idsVinculados(origin.entradasRelacionadas);
 }
 
 export async function prepareDevolucaoSave(

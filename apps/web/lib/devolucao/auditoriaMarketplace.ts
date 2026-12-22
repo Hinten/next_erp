@@ -105,7 +105,8 @@ export function mensagemDeFalhaDaAuditoria(err: unknown): string | null {
     err instanceof ShopeeClientNetworkError ||
     err instanceof AuditoriaSemSessaoError
   ) {
-    return err.message;
+    // A refusal (422) carries the bare reason code as its message.
+    return ROTULO_MOTIVO.get(err.message) ?? err.message;
   }
   if (err instanceof FirebaseError) return 'Não foi possível validar a sessão. Tente novamente.';
   return null;

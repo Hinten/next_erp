@@ -80,6 +80,11 @@ vi.mock('../AuditoriaDevolucaoPanel', () => ({
     </div>
   ),
 }));
+vi.mock('../AuditarDevolucaoButton', () => ({
+  AuditarDevolucaoButton: (p: { pedidoId: string }) => (
+    <div data-testid="auditar-devolucao">{p.pedidoId}</div>
+  ),
+}));
 vi.mock('../VincularItemAmazon', () => ({
   VincularItemAmazon: (p: { pedidoId: string; orderItemId: string; sku: string }) => (
     <div data-testid="vincular-amazon">
@@ -707,5 +712,23 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
     renderRows([linhaAuditoria()]);
     fireEvent.click(screen.getByRole('button', { name: 'Excluir' }));
     expect(paineisAuditoria()).toHaveLength(0);
+  });
+});
+
+describe('IncidentesTab — "Auditar devolução"', () => {
+  it.each([
+    [true, 1],
+    [false, 0],
+    [undefined, 0],
+  ])('temDevolucaoVinculada=%s: %s button', (temDevolucaoVinculada, quantos) => {
+    snapState.current = { data: [], loading: false, error: undefined };
+    render(
+      <MantineTestProvider>
+        <IncidentesTab pedidoId="ped-1" temDevolucaoVinculada={temDevolucaoVinculada} />
+      </MantineTestProvider>,
+    );
+    expect(screen.queryAllByTestId('auditar-devolucao').map((e) => e.textContent)).toEqual(
+      Array(quantos).fill('ped-1'),
+    );
   });
 });
