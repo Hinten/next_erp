@@ -1494,10 +1494,10 @@ function seedWhatsappFixtureBindings(
       portfolioId: ids.portfolioId,
     }),
   );
-  batch.set(
-    db().collection('clientes').doc(ids.clienteId),
-    clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
-  );
+  batch.set(db().collection('clientes').doc(ids.clienteId), {
+    ...clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
+    ...buildClienteBuscaPatch({ nome: ids.clienteId, telefone: null }),
+  });
   batch.set(
     db().collection('whatsappIdentidades').doc(ids.identidadeId),
     whatsappIdentidadeSchema.parse({
@@ -2050,6 +2050,7 @@ export async function seedPedidoFixtures(
     // `ultimaModificacao desc`; Firestore skips docs missing the field).
     ultimaModificacao: clienteNow,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteNome, telefone: null }),
   });
   batch.set(db().collection('operacao').doc(operacaoId), {
     nome: operacaoNome,
@@ -2452,6 +2453,7 @@ export async function seedPedidoImpressaoFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7, // balcao
@@ -5359,6 +5361,7 @@ export async function seedCheckoutFixtures(prefix: string): Promise<CheckoutFixt
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
 
   batch.set(db().collection('integracao').doc(integracaoId), {
@@ -5713,6 +5716,7 @@ export async function seedPedidoAnexosFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7,

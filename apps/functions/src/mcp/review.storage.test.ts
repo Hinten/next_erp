@@ -298,6 +298,72 @@ it('lets the agent replace its own pending proposal: twin warning, full read-bac
   ).toMatch(/"status":"conflict"/);
 });
 
+it('replaces its own pending proposal in one call, or changes nothing', async () => {
+  const sku = 'SUB' + randomUUID().slice(0, 8);
+  const file = (requestId: string, extra: Record<string, unknown> = {}) =>
+    runTool(db, delegated, 'propor_produto', { requestId, sku, nome: 'Camisa', ...extra });
+  const status = async (id: string) => {
+    const doc = await mcpRecords.proposals.docRef(db, {}, id).get();
+    return doc.exists
+      ? z.object({ status: z.string() }).parse(JSON.parse(z.string().parse(doc.get('json')))).status
+      : null;
+  };
+  const [first, second] = [randomUUID(), randomUUID()];
+  const original = await file(first);
+  // Advice for the agent only: the operator's record never carries it.
+  expect(original).toMatchObject({ faltando: expect.arrayContaining([expect.any(String)]) });
+  expect(
+    z.string().parse((await mcpRecords.proposals.docRef(db, {}, first).get()).get('json')),
+  ).not.toContain('faltando');
+
+  // A stale revision, an unknown proposal or a reused key create nothing.
+  for (const substitui of [
+    { id: first, revision: 2 },
+    { id: randomUUID(), revision: 1 },
+  ])
+    await expect(file(second, { substitui })).rejects.toThrow(/não foi criada/);
+  await expect(file(first, { substitui: { id: first, revision: 1 } })).rejects.toThrow(/novo/);
+  expect(await status(second)).toBeNull();
+  expect(await status(first)).toBe('review');
+
+  const change = { nome: 'Camisa polo', substitui: { id: first, revision: 1, motivo: 'Nome' } };
+  const replaced = await file(second, change);
+  expect(replaced).toMatchObject({
+    id: second,
+    status: 'review',
+    substituida: { id: first, status: 'withdrawn' },
+  });
+  expect(replaced).not.toHaveProperty('propostasPendentesMesmoSku');
+  expect(replaced).toMatchObject({ input: { sku, nome: 'Camisa polo' } });
+  expect(await runTool(db, delegated, 'consultar_proposta', { id: first })).toMatchObject({
+    status: 'withdrawn',
+    revision: 2,
+    comment: expect.stringContaining(second),
+  });
+  // A lost answer is repeated as is: same proposal, nothing withdrawn twice.
+  expect(await file(second, change)).toMatchObject({ id: second, revision: 1 });
+  expect(await status(first)).toBe('withdrawn');
+  // The same key cannot claim a replacement the first call never made.
+  const other = randomUUID();
+  await file(other, { sku: 'OTHER' + other.slice(0, 8) });
+  await expect(
+    file(second, { nome: 'Camisa polo', substitui: { id: other, revision: 1 } }),
+  ).rejects.toThrow(/não substituiu/);
+  expect(await status(other)).toBe('review');
+
+  // An operator approving the old one while the agent replaces it: exactly one wins.
+  const third = randomUUID();
+  const race = await Promise.allSettled([
+    review(db, operator, approve(second)),
+    file(third, { sku: 'X' + sku, substitui: { id: second, revision: 1 } }),
+  ]);
+  expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  const approved = (await status(second)) === 'applied';
+  expect(await status(second)).toBe(approved ? 'applied' : 'withdrawn');
+  expect(await status(third)).toBe(approved ? null : 'review');
+  expect((await produtoCollection.docRef(db, {}, second).get()).exists).toBe(approved);
+});
+
 it('keeps a generated SKU from proposal to approval and re-reviews when it was taken meanwhile', async () => {
   const skuOf = (row: unknown) =>
     z.object({ preview: z.object({ depois: z.object({ sku: z.string() }) }) }).parse(row).preview

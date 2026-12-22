@@ -1,5 +1,5 @@
-import { formatCpfCnpj } from '@delfrance/core/documents';
 import { buildSimilarityRegExp } from '@delfrance/data/pipeline-queries';
+import { formasDocumento } from '@/lib/clientes/documento';
 import type { FieldConfig } from '@delfrance/ui';
 import { buscaNumeroPedido, normalizeDocumento, rastreioCorreios } from '@delfrance/schemas';
 
@@ -48,9 +48,7 @@ export function lerBusca(term: string): { modo: ModoBusca; input: string } {
   return { modo: 'Inteligente', input: term };
 }
 
-export function formasDocumento(value: string) {
-  return [value, formatCpfCnpj(value)];
-}
+export { formasDocumento };
 
 export function filtroDocumentoIndexado(input: string) {
   const filter = filtroDocumento(input);

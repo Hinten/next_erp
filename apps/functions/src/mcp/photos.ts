@@ -29,7 +29,7 @@ import {
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, digest, expiry, type Principal } from './auth';
 import { PRODUTO_INEXISTENTE } from './catalogBase';
-import { McpError, type Tool, type ToolContext } from './types';
+import { McpError, type Claim, type Tool, type ToolContext } from './types';
 
 export const photoBits =
   PERM.produto.read | PERM.produto.write | PERM.arquivo.read | PERM.arquivo.write;
@@ -123,17 +123,30 @@ export const uploadRef = (db: Firestore, id: string) => mcpRecords.uploads.docRe
 export async function stage(db: Firestore, person: Principal, raw: unknown) {
   const input = upload.parse(raw);
   await db.runTransaction((tx) => authorize(db, tx, person, photoBits));
-  const bytes = await photoBytes(await suppliedBytes(input));
+  return stagePhoto(db, person, await suppliedBytes(input));
+}
+
+/** Checks, normalises and stages one photo, whichever way its bytes arrived. */
+export async function stagePhoto(db: Firestore, person: Principal, raw: Buffer, claim?: Claim) {
+  const bytes = await photoBytes(raw);
   const uploadId = randomUUID(),
     hash = photoHash(bytes);
   const expiresAt = Date.now() + 7 * 86400000;
   const count = Math.ceil(bytes.length / slice);
   return db.runTransaction(async (tx) => {
     await authorize(db, tx, person, photoBits);
+    const claimed = await claim?.(tx);
+    if (claimed?.done) return { ...claimed.done, hash };
     const key = uploadRef(db, 'digest-' + digest(person.uid + ':' + hash));
     const found = (await tx.get(key)).data();
-    if (found?.uid === person.uid && found.expiresAt > Date.now() + 60000)
-      return { uploadId: z.uuid().parse(found.uploadId), hash, expiresAt: Number(found.expiresAt) };
+    if (found?.uid === person.uid && found.expiresAt > Date.now() + 60000) {
+      const same = {
+        uploadId: z.uuid().parse(found.uploadId),
+        expiresAt: Number(found.expiresAt),
+      };
+      claimed?.use(same);
+      return { ...same, hash };
+    }
     const stamp = { uid: person.uid, expiresAt, expiraEm: expiry(expiresAt) };
     tx.set(key, { ...stamp, uploadId });
     tx.create(uploadRef(db, uploadId), { ...stamp, count, hash });
@@ -142,6 +155,7 @@ export async function stage(db: Firestore, person: Principal, raw: unknown) {
         ...stamp,
         bytes: bytes.subarray(i * slice, (i + 1) * slice),
       });
+    claimed?.use({ uploadId, expiresAt });
     return { uploadId, hash, expiresAt };
   });
 }
@@ -436,7 +450,7 @@ export const photoTools: Record<string, Tool> = {
   },
   enviar_foto: {
     description:
-      'Prepare uma imagem privada (JPEG, PNG ou WebP até 5 MiB). Use o uploadId em fotos de propor_produto (produto novo), em organizar_fotos ou como evidência. Não envie URLs avulsas.',
+      'Prepare uma imagem anexada na conversa (JPEG, PNG ou WebP até 5 MiB). Para arquivos locais, prefira preparar_envios. Use o uploadId em fotos de propor_produto (produto novo), em organizar_fotos ou como evidência. Não envie URLs avulsas.',
     schema: upload,
     permissions: photoBits,
     kind: 'upload',
