@@ -7,7 +7,7 @@ import { AfterSaveBlockedError } from '@delfrance/ui';
 import type { ChildKitEdit } from '@/lib/produtos/kitChildren';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import type { VariationRow } from './VariationManager';
-import type { KitVariacoesFlush } from './KitVariacoesManager';
+import type { ComposicaoDasVariacoes, KitVariacoesFlush } from './KitVariacoesManager';
 
 const h = vi.hoisted(() => ({
   /** Every `saveChildrenComponentesKit` call, so a second save can be asserted absent. */
@@ -20,6 +20,9 @@ const h = vi.hoisted(() => ({
     data: (): { ehKit: boolean } | undefined => ({ ehKit: false }),
   })),
   toasts: [] as string[],
+  /** The server re-read after the writes (`exigirComposicaoDasVariacoes`). */
+  exigir: vi.fn(async (_db: unknown, _id: string) => {}),
+  snap: {} as { loading?: boolean; error?: Error; fromCache?: boolean },
   rows: [] as unknown[],
   /** Every value the grid reported through `onDirtyChange`, in order (KNOWN #9 round 3). */
   relatos: [] as boolean[],
@@ -31,7 +34,7 @@ vi.mock('@delfrance/data', () => ({
 }));
 
 vi.mock('@delfrance/data/hooks', () => ({
-  useSnapshot: () => ({ data: h.children, loading: false, error: undefined }),
+  useSnapshot: () => ({ data: h.children, loading: false, error: undefined, ...h.snap }),
 }));
 
 vi.mock('firebase/firestore', async (importOriginal) => ({
@@ -40,6 +43,7 @@ vi.mock('firebase/firestore', async (importOriginal) => ({
 }));
 
 vi.mock('@/lib/produtos/kitChildren', () => ({
+  exigirComposicaoDasVariacoes: h.exigir,
   commitChildKitEdits: async (
     _db: unknown,
     _id: string,
@@ -126,6 +130,7 @@ function rows(): VariationRow[] {
 
 function renderManager() {
   const flushRef: { current: KitVariacoesFlush | null } = { current: null };
+  const composicaoRef: { current: ComposicaoDasVariacoes | null } = { current: null };
   function Host() {
     const form = useForm({
       defaultValues: {
@@ -156,6 +161,7 @@ function renderManager() {
           grupos={[]}
           rows={rows()}
           flushRef={flushRef}
+          composicaoRef={composicaoRef}
           resetRevisionRef={h.resetRevisionRef}
           onDirtyChange={relatar}
         />
@@ -173,7 +179,7 @@ function renderManager() {
         <Host />
       </MantineTestProvider>,
     );
-  return { flushRef, rerender };
+  return { flushRef, composicaoRef, rerender };
 }
 
 beforeEach(() => {
@@ -182,6 +188,8 @@ beforeEach(() => {
   h.generation = undefined;
   h.resetRevisionRef.current = 0;
   h.readParent.mockReset();
+  h.exigir.mockReset();
+  h.snap = {};
   h.toasts.length = 0;
   h.children = [{ id: 'c1', data: { componentesKit: null } }];
   h.rows.length = 0;
@@ -562,5 +570,75 @@ describe('Recomeçar cadastro do kit', () => {
       await flushRef.current!('p1', {});
     });
     expect(h.saves).toEqual([]);
+  });
+});
+
+describe('KitVariacoesManager — every variation needs components', () => {
+  const linha = (key: string, extra: Partial<VariationRow> = {}): VariationRow => ({
+    key,
+    id: key,
+    nome: 'Kit ' + key,
+    sku: key.toUpperCase(),
+    variacoesUid: [],
+    precos: null,
+    deleteMark: false,
+    ...extra,
+  });
+  const receita = { c: { quantidade: 1 } };
+
+  it('publishes the recipe each live row will have: staged, saved, new and never a deleted one', () => {
+    h.children = [
+      { id: 'a', data: { componentesKit: receita } },
+      { id: 'b', data: { componentesKit: null } },
+      { id: 'x', data: { componentesKit: null } },
+    ];
+    h.rows = [linha('a'), linha('b'), linha('x', { deleteMark: true }), linha('n', { id: null })];
+    const { composicaoRef } = renderManager();
+    expect(composicaoRef.current).toMatchObject({
+      estado: 'pronto',
+      variacoes: [
+        { rotulo: 'A – Kit a', componentesKit: receita },
+        { rotulo: 'B – Kit b', componentesKit: null },
+        { rotulo: 'N – Kit n', componentesKit: null },
+      ],
+    });
+    expect(screen.getByText(/Sem componentes: B – Kit b, N – Kit n\./)).toBeTruthy();
+    expect(screen.getAllByText('Sem componentes')).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByTestId('stage-kit')[1]!);
+    fireEvent.click(screen.getAllByTestId('stage-kit')[2]!);
+    expect(composicaoRef.current?.variacoes.map((v) => v.componentesKit)).toEqual([
+      receita,
+      { 'comp-1': { quantidade: 1 } },
+      { 'comp-1': { quantidade: 1 } },
+    ]);
+    expect(screen.queryByText('Variações sem componentes')).toBeNull();
+  });
+
+  it.each([
+    ['loading', { loading: true }, 'carregando'],
+    ['only the browser cache answered', { fromCache: true }, 'carregando'],
+    ['the read failed', { error: new Error('x') }, 'falhou'],
+  ])('is not ready while %s, and accuses no variation yet', (_label, snap, estado) => {
+    h.snap = snap;
+    const { composicaoRef } = renderManager();
+    expect(composicaoRef.current?.estado).toBe(estado);
+    expect(screen.queryByText('Variações sem componentes')).toBeNull();
+  });
+
+  it('re-reads the family after a save, staged or not, but not when discarding', async () => {
+    const { flushRef } = renderManager();
+    await act(() => flushRef.current!('p1', {}));
+    expect(h.exigir).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('stage-kit'));
+    h.exigir.mockRejectedValueOnce(new AfterSaveBlockedError('Sem componentes: G'));
+    await act(async () => {
+      await expect(flushRef.current!('p1', {})).rejects.toThrow('Sem componentes: G');
+    });
+    // The recipe was written before the check, so the draft is released.
+    expect(h.saves).toHaveLength(1);
+    expect(ultimoRelato()).toBe(false);
+    await act(() => flushRef.current!('p1', {}, 'discard'));
+    expect(h.exigir).toHaveBeenCalledTimes(2);
   });
 });

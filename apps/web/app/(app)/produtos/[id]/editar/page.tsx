@@ -60,7 +60,11 @@ import { EstoqueManager } from '../../_components/EstoqueManager';
 import { ExtraDataManager } from '../../_components/ExtraDataManager';
 import { ImpostoManager } from '../../_components/ImpostoManager';
 import { KitManager, stripKitForSave } from '../../_components/KitManager';
-import { KitVariacoesManager, type KitVariacoesFlush } from '../../_components/KitVariacoesManager';
+import {
+  KitVariacoesManager,
+  type ComposicaoDasVariacoes,
+  type KitVariacoesFlush,
+} from '../../_components/KitVariacoesManager';
 import { ModificacoesManager } from '../../_components/ModificacoesManager';
 import { PrecoCustoManager, stripPrecosForSave } from '../../_components/PrecoCustoManager';
 import { ProductAssistantFormHost } from '../../_components/ProductAssistantFormHost';
@@ -192,6 +196,9 @@ export default function EditarProdutoPage() {
   // Staged per-variation kit maps (the "Gerar Variações" grid), flushed AFTER
   // the variation-children flush so the child docs exist.
   const flushKitVariacoesRef = useRef<KitVariacoesFlush | null>(null);
+  // The recipe each variation would have after the save, for `validate` below. The
+  // Kit tab is a persistent section, so it is published from the page load on.
+  const composicaoVariacoesRef = useRef<ComposicaoDasVariacoes | null>(null);
   const kitResetRevision = useRef(0);
   const assistantKitStageRef = useRef<StageAssistantKit | null>(null);
   const assistantVariationStageRef = useRef<StageAssistantVariations | null>(null);
@@ -749,6 +756,7 @@ export default function EditarProdutoPage() {
               disabled={p.disabled}
               resetRevisionRef={kitResetRevision}
               flushRef={flushKitVariacoesRef}
+              composicaoRef={composicaoVariacoesRef}
               onDirtyChange={setKitVariacoesDirty}
             />
           </Stack>
@@ -947,6 +955,7 @@ export default function EditarProdutoPage() {
         };
       }}
       validate={(values) => {
+        const composicao = composicaoVariacoesRef.current;
         // Cross-document rules, concentrated in the page model
         // (`produtoPageIssues`). Estoque is edited directly in its tab (not on
         // this save), so it's not part of the form value here.
@@ -958,8 +967,21 @@ export default function EditarProdutoPage() {
             parentIsKit,
             componentesKit: values.componentesKit as Record<string, { quantidade: number }> | null,
             impostos: (values.impostos as ImpostoProduto[] | null) ?? null,
+            // Every variation of a kit needs its own components, on every save.
+            variacoesDoKit: composicao?.estado === 'pronto' ? composicao.variacoes : null,
           }),
         ];
+        // Not read yet is not the same as complete: a save now could leave a
+        // variation without components, so it waits.
+        if (values.ehKit === true && composicao?.estado !== 'pronto') {
+          issues.push({
+            path: 'componentesKit',
+            message:
+              composicao?.estado === 'falhou'
+                ? 'Não foi possível ler os componentes das variações. Recarregue a página.'
+                : 'Aguarde o carregamento dos componentes das variações.',
+          });
+        }
         // Guard the #298 race: a child whose parent doc hasn't loaded yet would
         // see `parentIsKit = false` and slip past the child-edit guard. Block
         // the save until the parent snapshot resolves.

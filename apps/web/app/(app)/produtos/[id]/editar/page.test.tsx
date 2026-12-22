@@ -49,6 +49,7 @@ interface Capturado {
   extraDirty?: boolean;
   fields?: Record<string, FieldConfig>;
   transactionWrites?: (id: string, values: Record<string, unknown>) => unknown[];
+  validate?: (values: Record<string, unknown>, context: never) => readonly unknown[];
   deriveOnSave?: (values: Record<string, unknown>) => Record<string, unknown>;
   deriveTransactionPatch?: (
     current: Record<string, unknown> | null,
@@ -204,6 +205,7 @@ import {
 import type { VariationConversion, VariationRow } from '../../_components/VariationManager';
 import {
   KitVariacoesManager,
+  type ComposicaoDasVariacoes,
   type KitVariacoesManagerProps,
 } from '../../_components/KitVariacoesManager';
 
@@ -885,6 +887,51 @@ it('keeps the converted variation’s reused ID through a failed recipe flush an
 
   await capturado().onAfterSave!('p1', values);
   expect(flushRecipes).toHaveBeenNthCalledWith(3, 'p1', {}, 'save');
+});
+
+describe('produtos/[id]/editar — every variation of a kit needs components before the save', () => {
+  const receita = { c: { quantidade: 1 } };
+  const validar = (values: Record<string, unknown>) =>
+    capturado().validate!({ componentesKit: receita, ...values }, {} as never);
+  const publicar = (composicao: ComposicaoDasVariacoes | null) => {
+    kitVariacoesManager().composicaoRef!.current = composicao;
+  };
+  beforeEach(() => {
+    h.docs.set('produtos/p1', { nome: 'Kit', paiId: null, ehKit: true });
+    montar();
+  });
+
+  it('blocks on the Kit tab, naming the variation, whatever the save changed', () => {
+    publicar({
+      estado: 'pronto',
+      variacoes: [
+        { rotulo: 'KIT-P', componentesKit: receita },
+        { rotulo: 'KIT-M', componentesKit: null },
+      ],
+    });
+    expect(validar({ ehKit: true })).toEqual([
+      { path: 'componentesKit', message: expect.stringContaining('Sem componentes: KIT-M.') },
+    ]);
+    expect(validar({ ehKit: false })).toEqual([]);
+  });
+
+  it('accepts a complete family', () => {
+    publicar({ estado: 'pronto', variacoes: [{ rotulo: 'KIT-P', componentesKit: receita }] });
+    expect(validar({ ehKit: true })).toEqual([]);
+  });
+
+  it.each([
+    [null, 'Aguarde o carregamento'],
+    [{ estado: 'carregando', variacoes: [] } as const, 'Aguarde o carregamento'],
+    [{ estado: 'falhou', variacoes: [] } as const, 'Recarregue a página'],
+  ])('waits for the recipes of a kit: %o', (composicao, texto) => {
+    publicar(composicao && { ...composicao, variacoes: [] });
+    expect(validar({ ehKit: true })).toEqual([
+      { path: 'componentesKit', message: expect.stringContaining(texto) },
+    ]);
+    // NEAR-MISS: a produto that is not a kit never waits for them.
+    expect(validar({ ehKit: false })).toEqual([]);
+  });
 });
 
 /** What the grid does when a composition is staged / flushed: report, outside any render. */
