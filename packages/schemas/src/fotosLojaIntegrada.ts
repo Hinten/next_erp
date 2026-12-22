@@ -108,7 +108,10 @@ export const registroFotosLiSchema = z.object({
   novas: z.array(fotoPostadaLiSchema).default([]),
   /** Answered with a 4xx, or posted and still not seen after the check's last look. */
   recusadas: z.array(arquivoIdSchema).default([]),
-  /** The store photos this run replaces, fixed by its first photo read. */
+  /**
+   * The old set: the store photos the new one replaces, less the ones already deleted. Empty once the
+   * phase is closed.
+   */
   antigas: z.array(idImagemSchema).default([]),
   /**
    * A POST that may have landed, every photo the store showed right before it, and when it was
@@ -352,7 +355,7 @@ export interface ImagemDoDetalheLi {
 }
 
 export type DecisaoFotosLi =
-  /** No photo call. Every reason but `igual` is a note for the person. */
+  /** No photo call. */
   | {
       readonly acao: 'nada';
       readonly motivo:
@@ -370,9 +373,9 @@ export type DecisaoFotosLi =
    * total may differ), and post what is missing.
    */
   | { readonly acao: 'continuar' }
-  /** Finish the deletes of the open phase, close it, then read the store and decide again. */
+  /** Finish the deletes of the open phase and close it, then decide again. */
   | { readonly acao: 'terminar' }
-  /** Delete our `novas` (phase `desfazendo`), close as `mantida`, then read and decide again. */
+  /** Delete our `novas` (phase `desfazendo`), close as `mantida`, then decide again. */
   | { readonly acao: 'desfazer' }
   /** A new record: post the whole list. `antigas` go after it, `nossas` is its first `naLoja`. */
   | {
@@ -442,14 +445,13 @@ export function decidirFotosLi(e: {
   const contagem = ({ lista, totalFotos }: ListaContadaLi) =>
     contagemFotosLi({ lista, totalFotos, novas: novasDePe, recusadas });
   const ehTabela = (id: number) => nossas.get(id)?.tabela === true;
-  const velhaDePe = r !== null && r.antigas.some((id) => dePe.has(id) && !ehTabela(id));
 
   // 1
   if (r !== null && faseDeApagarSegueLi(r, imagens)) return { acao: 'terminar' };
   // 2
   if (r?.fase === FASE_FOTOS_LI.enviando) {
     if (mesma) return { acao: 'continuar' };
-    if (velhaDePe) return { acao: 'desfazer' };
+    if (velhaDePeLi(r, imagens)) return { acao: 'desfazer' };
   }
   // 3
   if (bloqueio !== null) return { acao: 'nada', motivo: bloqueio };
@@ -512,6 +514,13 @@ function comoEstaoLi(r: RegistroFotosLi | null, imagens: readonly ImagemDoDetalh
   return { novas, recusadas };
 }
 
+/** Does a photo of the old set stand? Our old chart alone is no old set. */
+function velhaDePeLi(r: RegistroFotosLi, imagens: readonly ImagemDoDetalheLi[]): boolean {
+  const dePe = new Set(imagens.map((i) => i.id));
+  const nossas = nossasPorIdLi(r);
+  return r.antigas.some((id) => dePe.has(id) && nossas.get(id)?.tabela !== true);
+}
+
 /**
  * OUR photos the store lists now: an image whose store id the record holds (`naLoja` or `novas`),
  * with the store's place. A photo of our file under another id is not ours.
@@ -543,10 +552,7 @@ export function faseDeApagarSegueLi(
   if (r.fase === FASE_FOTOS_LI.apagandoAntigas) {
     return contagemFotosLi({ ...r, ...comoEstaoLi(r, imagens) }) === 'maioria';
   }
-  if (r.fase !== FASE_FOTOS_LI.desfazendo) return false;
-  const dePe = new Set(imagens.map((i) => i.id));
-  const nossas = nossasPorIdLi(r);
-  return r.antigas.some((id) => dePe.has(id) && nossas.get(id)?.tabela !== true);
+  return r.fase === FASE_FOTOS_LI.desfazendo && velhaDePeLi(r, imagens);
 }
 
 /**
@@ -615,18 +621,14 @@ export function conferenciaDasFotosLi(e: {
   const dePe = new Set(e.imagens.map((i) => i.id));
   const naoVistas = r.novas.filter((f) => !r.recusadas.includes(f.arquivoId) && !dePe.has(f.idLi));
   if (naoVistas.length > 0 && !e.ultimaOlhada) return { kind: 'olhar' };
-  const novasDePe = r.novas.filter((f) => dePe.has(f.idLi));
-  const recusadas = [...new Set([...r.recusadas, ...naoVistas.map((f) => f.arquivoId)])].filter(
-    (id) => !novasDePe.some((f) => f.arquivoId === id),
-  );
-  const nossas = nossasPorIdLi(r);
-  const antigasDePe = r.antigas.filter((id) => dePe.has(id));
+  const todas = [...new Set([...r.recusadas, ...naoVistas.map((f) => f.arquivoId)])];
+  const { novas, recusadas } = comoEstaoLi({ ...r, recusadas: todas }, e.imagens);
   let fase: FaseFotosLi;
-  if (contagemFotosLi({ ...r, novas: novasDePe, recusadas }) === 'maioria') {
-    fase = antigasDePe.length > 0 ? FASE_FOTOS_LI.apagandoAntigas : FASE_FOTOS_LI.completa;
+  if (contagemFotosLi({ ...r, novas, recusadas }) === 'maioria') {
+    const velha = r.antigas.some((id) => dePe.has(id));
+    fase = velha ? FASE_FOTOS_LI.apagandoAntigas : FASE_FOTOS_LI.completa;
   } else {
-    const velhaDePe = antigasDePe.some((id) => nossas.get(id)?.tabela !== true);
-    fase = velhaDePe ? FASE_FOTOS_LI.desfazendo : FASE_FOTOS_LI.mantida;
+    fase = velhaDePeLi(r, e.imagens) ? FASE_FOTOS_LI.desfazendo : FASE_FOTOS_LI.mantida;
   }
   const fechada = fase === FASE_FOTOS_LI.completa || fase === FASE_FOTOS_LI.mantida;
   return {
