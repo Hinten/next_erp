@@ -49,6 +49,11 @@ import {
  * The rules that made it unsure are added to `regrasNaoVerificadas`. When the verdict was sure
  * without them, they are not: they decided nothing.
  *
+ * A value that is not known YET is one more thing that could not be checked. The browser names the
+ * attributes only the send computes; while one is absent, a `required` that asks for it and a
+ * `properties` that describes it are unsure. So a condition on the price gives no verdict, and what
+ * another condition requires stays required. The row follows the same rule: only where it decided.
+ *
  * ## What the person sees
  *
  * - The errors inside an `if`, a `not`, an `anyOf`, a `oneOf` or a `contains` are not shown: each of
@@ -92,6 +97,8 @@ interface Chamada {
   readonly dobrar: boolean;
   /** The `$ref` targets being applied, each with its value path. */
   readonly refsAtivos: Set<string>;
+  /** The attributes whose value is not known yet. */
+  readonly desconhecidos: ReadonlySet<string>;
   passos: number;
 }
 
@@ -105,6 +112,8 @@ interface Lugar {
 interface Coleta {
   readonly erros: ErroFichaAmazon[];
   readonly naoVerificadas: RegraNaoVerificadaAmazon[];
+  /** What waits for a value not known yet: a row only if a verdict turns out to depend on it. */
+  readonly esperas: RegraNaoVerificadaAmazon[];
   /** Attribute required at the root, and the conditions that require it. `[]` = always. */
   readonly obrigatorios: Map<string, readonly string[]>;
 }
@@ -117,7 +126,7 @@ interface Ramo {
 }
 
 function novaColeta(): Coleta {
-  return { erros: [], naoVerificadas: [], obrigatorios: new Map() };
+  return { erros: [], naoVerificadas: [], esperas: [], obrigatorios: new Map() };
 }
 
 /** A loop: `push(...origem)` with a very long list overflows the stack. */
@@ -226,8 +235,9 @@ class Avaliacao {
         for (const nome of Object.keys(argumento as ObjetoJson)) {
           this.chamada.passos += 1;
           const campo = lerPropria(this.valor, nome);
-          if (campo === undefined) continue;
-          this.aplicarNoFilho((argumento as ObjetoJson)[nome], campo, nome, palavra, nome);
+          if (campo !== undefined) {
+            this.aplicarNoFilho((argumento as ObjetoJson)[nome], campo, nome, palavra, nome);
+          } else if (this.desconhecido(nome)) this.esperar(palavra);
         }
         return;
       case 'additionalProperties':
@@ -276,6 +286,10 @@ class Avaliacao {
   private exigir(nomes: readonly string[]): void {
     const { coleta, lugar } = this;
     for (const nome of nomes) {
+      if (this.desconhecido(nome)) {
+        this.esperar('required');
+        continue;
+      }
       if (lugar.caminho.length === 0) {
         const antes = coleta.obrigatorios.get(nome) ?? lugar.porCausaDe;
         coleta.obrigatorios.set(nome, juntarCausas(antes, lugar.porCausaDe));
@@ -386,6 +400,20 @@ class Avaliacao {
     if (veredito > this.veredito) this.veredito = veredito;
   }
 
+  /** An attribute with no value here, and nobody can tell yet whether it will have one. */
+  private desconhecido(nome: string): boolean {
+    const { chamada, lugar, valor } = this;
+    const ehAtributo = lugar.caminho.length === 0;
+    return ehAtributo && chamada.desconhecidos.has(nome) && lerPropria(valor, nome) === undefined;
+  }
+
+  private esperar(palavra: string): void {
+    const { caminho, esquema } = this.lugar;
+    const caminhoEsquema = descerNoEsquema(esquema, palavra);
+    this.coleta.esperas.push({ regra: palavra, caminhoEsquema, caminho });
+    this.marcar(VEREDITO.incerto);
+  }
+
   /** `palavra` is the keyword's own path; without one, the row is at the schema itself. */
   private naoVerificar(regra: string, palavra?: string): void {
     const { caminho, esquema } = this.lugar;
@@ -423,6 +451,7 @@ class Avaliacao {
     for (const { veredito, coleta } of ramos) {
       if (veredito !== VEREDITO.incerto) continue;
       anexar(naoVerificadas, coleta.naoVerificadas);
+      anexar(naoVerificadas, coleta.esperas);
       for (const { regra, caminhoEsquema, caminho } of coleta.erros) {
         if (regra === R.minUniqueItems) naoVerificadas.push({ regra, caminhoEsquema, caminho });
       }
@@ -574,9 +603,11 @@ export function percorrerFichaAmazon(
   esquema: Readonly<Record<string, unknown>>,
   valores: Readonly<Record<string, unknown>>,
   dobrar = true,
+  desconhecidos: ReadonlySet<string> = new Set(),
 ): ResultadoFichaAmazon & { readonly obrigatorios: ReadonlyMap<string, readonly string[]> } {
   const coleta = novaColeta();
-  const chamada: Chamada = { raiz: esquema, dobrar, refsAtivos: new Set(), passos: 0 };
+  const refsAtivos = new Set<string>();
+  const chamada: Chamada = { raiz: esquema, dobrar, refsAtivos, desconhecidos, passos: 0 };
   const lugar: Lugar = { caminho: [], esquema: '#', porCausaDe: [], nivel: 0 };
   avaliar(chamada, esquema, valores, lugar, coleta);
   conferirValores({ ...chamada, passos: 0 }, valores, lugar, coleta);

@@ -14,7 +14,7 @@
  *
  * A schema or a value may have a key named `constructor`, `toString` or `__proto__` (`JSON.parse`
  * creates a real own `__proto__`). Every read by a variable key goes through {@link lerPropria} or
- * `Object.keys`, and no object is ever written by a variable key.
+ * `Object.keys`, and no object is ever written with `objeto[chave] = …`.
  *
  * ## The equality
  *

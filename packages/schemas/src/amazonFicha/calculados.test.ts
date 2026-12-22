@@ -1,0 +1,158 @@
+/** The attributes the ERP computes: which ones, and what the browser may say about them. */
+import { describe, expect, it } from 'vitest';
+import {
+  ATRIBUTOS_CALCULADOS_AMAZON,
+  CALCULO_AMAZON as C,
+  type CalculadosFichaAmazon,
+  avaliarFichaAmazon,
+  calculoDoAtributoAmazon,
+  pendentesDoEnvioAmazon,
+} from './index';
+
+describe('which attributes are computed', () => {
+  it.each([
+    ['purchasable_offer', C.preco],
+    ['fulfillment_availability', C.estoque],
+    ['main_product_image_locator', C.foto],
+    ['other_product_image_locator_1', C.foto],
+    ['other_product_image_locator_8', C.foto],
+    ['item_package_weight', C.pacote],
+    ['item_package_dimensions', C.pacote],
+    ['parentage_level', C.parentesco],
+    ['child_parent_sku_relationship', C.parentesco],
+    ['variation_theme', C.parentesco],
+  ])('%s: %s', (atributo, calculo) => {
+    expect(calculoDoAtributoAmazon(atributo)).toBe(calculo);
+  });
+
+  it.each([
+    'item_weight',
+    'item_dimensions',
+    'list_price',
+    'condition_type',
+    'swatch_product_image_locator',
+    'other_product_image_locator_9',
+    'other_product_image_locator',
+    'Purchasable_offer',
+    'constructor',
+    '__proto__',
+  ])('%s is an ordinary attribute', (atributo) => {
+    expect(calculoDoAtributoAmazon(atributo)).toBeNull();
+  });
+
+  it('one main photo and eight others', () => {
+    const outras = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `other_product_image_locator_${i}`);
+    const fotos = Object.entries(ATRIBUTOS_CALCULADOS_AMAZON).filter(([, dele]) => dele === C.foto);
+    expect(fotos.map(([nome]) => nome).sort()).toEqual(['main_product_image_locator', ...outras]);
+  });
+});
+
+describe('what depends on a value only the send knows', () => {
+  const texto = { type: 'string' };
+  /** As the page asks: what the ERP will compute later is not known. */
+  const avaliar = (
+    esquema: Record<string, unknown>,
+    valores: Record<string, unknown>,
+    calculados: CalculadosFichaAmazon = {},
+  ) => {
+    const todos = { ...valores, ...calculados };
+    const avaliacao = avaliarFichaAmazon(esquema, todos, pendentesDoEnvioAmazon(calculados));
+    return {
+      nomes: avaliacao.erros.flatMap(({ atributos }) => atributos).sort(),
+      obrigatorios: [...avaliacao.obrigatorios.keys()].sort(),
+      semVeredito: avaliacao.regrasNaoVerificadas,
+    };
+  };
+
+  const doFilho = {
+    if: { properties: { parentage_level: { const: 'child' } }, required: ['parentage_level'] },
+    then: { required: ['item_package_weight', 'main_product_image_locator', 'cor'] },
+  };
+  const seTemOferta = {
+    if: { required: ['purchasable_offer'] },
+    then: { required: ['garantia'] },
+    else: { required: ['motivo'] },
+  };
+  const esquema = {
+    required: ['frase', 'fulfillment_availability'],
+    properties: { parentage_level: { enum: ['child', 'parent'] }, purchasable_offer: texto },
+    allOf: [doFilho, seTemOferta],
+  };
+  const filho = { parentage_level: 'child' };
+
+  it('a complete child has no error, and only the condition without an answer is told', () => {
+    expect(avaliar(esquema, { frase: 'Oi', cor: 'Azul' }, filho)).toEqual({
+      nomes: [],
+      obrigatorios: ['cor', 'frase'],
+      semVeredito: [{ regra: 'required', caminhoEsquema: '#/allOf/1/if/required', caminho: [] }],
+    });
+  });
+
+  it('what a person can fill in, and a wrong computed value, are still errors', () => {
+    expect(avaliar(esquema, { cor: 'Azul' }, filho).nomes).toEqual(['frase']);
+    expect(avaliar(esquema, { frase: 'Oi' }, filho).nomes).toEqual(['cor']);
+    const neto = { parentage_level: 'neto' };
+    expect(avaliar(esquema, { frase: 'Oi' }, neto).nomes).toEqual(['parentage_level']);
+  });
+
+  it('with the value known, its rules count again', () => {
+    const cheia = { frase: 'Oi', cor: 'Azul' };
+    const comOferta = { ...filho, purchasable_offer: 'x' };
+    expect(avaliar(esquema, cheia, comOferta).nomes).toEqual(['garantia']);
+    // Given with no value: it is known that there is none.
+    const semOferta = { ...filho, purchasable_offer: undefined };
+    expect(avaliar(esquema, cheia, semOferta).nomes).toEqual(['motivo']);
+    // In the draft, it is known too, whatever the caller says.
+    const { erros: nenhum } = avaliarFichaAmazon({ required: ['x'] }, { x: 1 }, new Set(['x']));
+    expect(nenhum).toEqual([]);
+    const { obrigatorios } = avaliarFichaAmazon({ required: ['x'] }, { x: 1 }, new Set(['x']));
+    expect([...obrigatorios.keys()]).toEqual(['x']);
+    // On the server nothing is pending: what is missing is missing.
+    const { erros } = avaliarFichaAmazon(esquema, { ...cheia, ...filho });
+    expect(erros.flatMap(({ atributos }) => atributos)).toEqual([
+      'fulfillment_availability',
+      'item_package_weight',
+      'main_product_image_locator',
+      'motivo',
+    ]);
+  });
+
+  it('what another condition requires stays required', () => {
+    const semEstoque = { not: { required: ['fulfillment_availability'] } };
+    const duas = {
+      allOf: [
+        { if: { required: ['bateria'] }, then: { required: ['x'] } },
+        { if: semEstoque, then: { required: ['x'] } },
+      ],
+    };
+    expect(avaliar(duas, { bateria: true })).toMatchObject({ nomes: ['x'], obrigatorios: ['x'] });
+    expect(avaliar(duas, {})).toMatchObject({ nomes: [], obrigatorios: [] });
+  });
+
+  it('and so does what a condition requires with the value or without it', () => {
+    const seAmbos = { if: { required: ['y', 'purchasable_offer'] }, else: { required: ['x'] } };
+    expect(avaliar(seAmbos, {})).toMatchObject({ nomes: ['x'], semVeredito: [] });
+    expect(avaliar(seAmbos, { y: 1 })).toMatchObject({ nomes: [], obrigatorios: [] });
+  });
+
+  it.each<[string, object, readonly string[]]>([
+    ['one of the two', { anyOf: [{ required: ['purchasable_offer'] }, { required: ['x'] }] }, []],
+    ['none of it', { not: { required: ['purchasable_offer'] } }, []],
+    [
+      'a condition that describes it',
+      { if: { properties: { purchasable_offer: texto } }, then: { required: ['x'] } },
+      [],
+    ],
+    // The near-miss: the same name inside an attribute is an ordinary field.
+    ['a field with that name', { properties: { y: { required: ['purchasable_offer'] } } }, ['y']],
+  ])('%s: %#', (_caso, regra, nomes) => {
+    const daqui = avaliar(regra as Record<string, unknown>, { y: {} });
+    expect(daqui.nomes).toEqual(nomes);
+    expect(daqui.semVeredito).toHaveLength(nomes.length === 0 ? 1 : 0);
+  });
+
+  it('a rule nobody could check before is still in the list', () => {
+    const comPadrao = { properties: { frase: { ...texto, pattern: '(' } } };
+    expect(avaliar(comPadrao, { frase: 'Oi' }).semVeredito).toMatchObject([{ regra: 'pattern' }]);
+  });
+});

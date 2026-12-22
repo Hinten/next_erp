@@ -202,7 +202,7 @@ const NIVEIS_MAXIMOS = 4;
 export const NOS_MAXIMOS = 20_000;
 
 /** The last section: what Amazon put in no group. */
-const SECAO_OUTROS = { id: 'outros', titulo: 'Outros', descricao: null } as const;
+export const SECAO_OUTROS = { id: 'outros', titulo: 'Outros', descricao: null } as const;
 
 /** A schema that describes a value. */
 interface Lugar extends LugarNoEsquema {

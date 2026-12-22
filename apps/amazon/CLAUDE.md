@@ -408,6 +408,10 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   neither counts, nothing sends to one, and their writes cost the trigger no read. Tell the kinds
   apart only with `classificarDocAmazon` (`packages/schemas`), which asks this count first.
 
+- The editor's form, its checks and what a send may carry are ONE pure module, the subpath
+  `@delfrance/schemas/amazon-ficha` (its `index.ts` says which file holds what): use it here and
+  in the web, never a second reading of a product type's schema or of a stored value.
+
 ## Product type definitions (step 10)
 
 - `lib/amazon/definicoes/` serves the listing editor's two read routes; each header holds its
