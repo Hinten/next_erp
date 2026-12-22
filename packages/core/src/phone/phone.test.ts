@@ -8,7 +8,10 @@ import {
   localTelefoneOrNull,
   normalizeTelefone,
   normalizeTelefoneInternacional,
+  telefoneCanonicoWhatsapp,
+  telefoneCorrespondeWhatsapp,
   telefoneQueryShapes,
+  telefoneShapesWhatsapp,
 } from './index';
 
 describe('normalizeTelefone', () => {
@@ -216,5 +219,46 @@ describe('formatTelefoneInternacional', () => {
   it('does not reinterpret an opaque identity or incomplete phone', () => {
     expect(formatTelefoneInternacional('bsuid-123')).toBe('bsuid-123');
     expect(formatTelefoneInternacional('123')).toBe('123');
+  });
+});
+
+describe('WhatsApp 9th-digit fold', () => {
+  it('pairs an old 8-digit wa_id with the 9-digit cadastro, both ways, plus local shapes', () => {
+    expect(telefoneShapesWhatsapp('551187654321').sort()).toEqual(
+      ['1187654321', '11987654321', '551187654321', '5511987654321'].sort(),
+    );
+    expect(telefoneShapesWhatsapp('5511987654321').sort()).toEqual(
+      ['1187654321', '11987654321', '551187654321', '5511987654321'].sort(),
+    );
+    expect(telefoneCorrespondeWhatsapp('5511987654321', '551187654321')).toBe(true);
+    expect(telefoneCorrespondeWhatsapp('11987654321', '551187654321')).toBe(true);
+    expect(telefoneCorrespondeWhatsapp('1187654321', '5511987654321')).toBe(true);
+  });
+
+  it('never adds a 9 to a landline (subscriber starting 2-5)', () => {
+    expect(telefoneShapesWhatsapp('551132654321').sort()).toEqual(
+      ['1132654321', '551132654321'].sort(),
+    );
+    expect(telefoneCorrespondeWhatsapp('5511932654321', '551132654321')).toBe(false);
+  });
+
+  it('keeps different subscribers distinct', () => {
+    expect(telefoneCorrespondeWhatsapp('5511987654322', '5511987654321')).toBe(false);
+    expect(telefoneCorrespondeWhatsapp('5521987654321', '5511987654321')).toBe(false);
+    expect(telefoneCorrespondeWhatsapp(null, '5511987654321')).toBe(false);
+    expect(telefoneCorrespondeWhatsapp('', '5511987654321')).toBe(false);
+  });
+
+  it('never touches a number without the 55 country code', () => {
+    expect(telefoneShapesWhatsapp('14155552671')).toEqual(['14155552671']);
+    expect(telefoneShapesWhatsapp('bsuid-123')).toEqual([]);
+    expect(telefoneCanonicoWhatsapp('14155552671')).toBe('14155552671');
+  });
+
+  it('stores a BR mobile in its current 13-digit form and leaves the rest alone', () => {
+    expect(telefoneCanonicoWhatsapp('551187654321')).toBe('5511987654321');
+    expect(telefoneCanonicoWhatsapp('5511987654321')).toBe('5511987654321');
+    expect(telefoneCanonicoWhatsapp('551132654321')).toBe('551132654321');
+    expect(telefoneCanonicoWhatsapp('nope')).toBeNull();
   });
 });

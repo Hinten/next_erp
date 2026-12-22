@@ -1,11 +1,8 @@
 'use client';
 
 import { useMemo, useRef } from 'react';
-import Link from 'next/link';
 import {
   ActionIcon,
-  Anchor,
-  Badge,
   Button,
   Group,
   Stack,
@@ -21,13 +18,11 @@ import { Controller, useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { getDoc, type Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import {
-  INTEGRACAO_TIPO,
   type Pedido,
   type Produto,
   estoqueDisponivel,
   itemSubtotal,
   makeEstoqueUid,
-  nomeDoItem,
   unidadeVendavel,
 } from '@delfrance/schemas';
 import { formatReais } from '@delfrance/core/money';
@@ -39,18 +34,20 @@ import { OperacaoPicker } from '@/components/pickers/OperacaoPicker';
 import { IntegracaoPicker } from '@/components/pickers/IntegracaoPicker';
 import { ListaDePrecosPicker } from '@/components/pickers/ListaDePrecosPicker';
 import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
-import { integracaoCollection } from '@/lib/data/integracaoCollection';
-import { produtoCollection } from '@/lib/data/produtoCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { linhaSemProdutoAmazon } from '@/lib/amazon/vinculo';
 import type { PedidoFormState } from '../types';
 import { makeRowId } from '../flattenItens';
 import { lerProdutoUmaVez, precoFromProduto } from '../precoLookup';
-import { ProdutoThumbnail } from '@/components/ProdutoThumbnail';
-import { ProdutoVariacaoLabel } from '../ProdutoVariacaoLabel';
 import { VendedorField } from '../VendedorField';
+import { useConfirmDialog } from '../ConfirmDialog';
 import { VincularItemAmazon } from '../VincularItemAmazon';
-import { useEstoqueDisponivel } from '../useEstoqueDisponivel';
+import {
+  ProdutoDoPedido,
+  ProdutoSemVinculo,
+  useIntegracaoPedido,
+  useProdutoDoPedido,
+} from './ProdutoDoPedido';
 import { DecimalInput } from '@delfrance/ui';
 
 function brl(value: number): string {
@@ -58,6 +55,7 @@ function brl(value: number): string {
 }
 
 export interface PrincipalTabProps {
+  sugerirListaDaIntegracao?: boolean;
   form: UseFormReturn<PedidoFormState, unknown, Pedido>;
   db: Firestore;
   disabled?: boolean;
@@ -74,6 +72,7 @@ export interface PrincipalTabProps {
 }
 
 export function PrincipalTab({
+  sugerirListaDaIntegracao,
   form,
   db,
   disabled,
@@ -82,6 +81,7 @@ export function PrincipalTab({
   pedidoId,
 }: PrincipalTabProps) {
   const ehSaida = form.watch('ehSaida') ?? true;
+  const { confirm, element: confirmLista } = useConfirmDialog();
   // ⚠️ Read from the FORM, not from `useAuth`. This line used to render the
   // logged-in user unconditionally, so a colleague's pedido was attributed to
   // whoever opened it. `PedidoForm` seeds the field on create, so the value
@@ -90,24 +90,7 @@ export function PrincipalTab({
   const listaDePrecosOuterRef = form.watch('listaDePrecosOuterRef');
   const integracaoOuterRef = form.watch('integracaoPedidoOuterRef');
 
-  // The pedido's fulfillment depósito, resolved ONCE (integração →
-  // `depositoOuterRef`) and shared by every item's stock badge (#427). Null
-  // until an integração with a depósito is picked — the badge then falls back
-  // to the all-depósito own sum. Same deref chain as the pedido-print assembler.
-  const integracaoRef = useMemo(
-    () => dereferenceOuterRef(db, integracaoOuterRef),
-    [db, integracaoOuterRef],
-  );
-  const integracaoRefTyped = useMemo(
-    () => (integracaoRef ? integracaoCollection.docRef(db, {}, integracaoRef.id) : null),
-    [db, integracaoRef],
-  );
-  const { data: integracaoDoc } = useDocSnapshot(integracaoRefTyped);
-  const ehAmazon = integracaoDoc?.data.tipo === INTEGRACAO_TIPO.amazon;
-  const depositoId = useMemo(
-    () => dereferenceOuterRef(db, integracaoDoc?.data.depositoOuterRef)?.id ?? null,
-    [db, integracaoDoc],
-  );
+  const { ehAmazon, depositoId } = useIntegracaoPedido(db, integracaoOuterRef);
 
   const fieldArray = useFieldArray({
     control: form.control,
@@ -175,7 +158,7 @@ export function PrincipalTab({
   //
   // ⚠️ Driven by the picker's `onChange`, which is the one unambiguous "the
   // operator chose a different tabela" signal on this screen: the picker never
-  // auto-selects, and nothing else in the app writes `listaDePrecosOuterRef`.
+  // auto-selects. Exchange defaults arrive at mount without firing onChange.
   // This used to be a `useEffect` watching the lista id, and an effect cannot
   // tell the operator's pick from the value merely ARRIVING. Three different
   // arrivals looked identical to it, and each one rewrote historical prices and
@@ -194,6 +177,7 @@ export function PrincipalTab({
     // A locked pedido's prices are history. The picker itself is already
     // `disabled`, so this is defence in depth for any programmatic caller.
     if (disabled) return;
+    const token = ++repriceToken.current;
     const novaListaId = dereferenceOuterRef(db, outerRef)?.id ?? null;
     if (!novaListaId) return;
     const rows = form.getValues('_itensFlat') ?? [];
@@ -204,7 +188,6 @@ export function PrincipalTab({
 
     // Two picks in quick succession: only the LAST may write. Without this the
     // first lookup can land second and restore the prices it read.
-    const token = ++repriceToken.current;
     const priceById = new Map<string, number | null>();
     // Every variation line reads its parent (only the parent's flag says whose
     // price counts), so share one reader across the batch: sizes of one family
@@ -223,7 +206,8 @@ export function PrincipalTab({
         }
       }),
     );
-    if (token !== repriceToken.current) return;
+    if (token !== repriceToken.current || form.getValues('listaDePrecosOuterRef') !== outerRef)
+      return;
     const current = form.getValues('_itensFlat') ?? [];
     current.forEach((row, i) => {
       if (!row.produtoUid || row._delete) return;
@@ -238,24 +222,29 @@ export function PrincipalTab({
     notifications.show({ message: 'Preços atualizados pela nova tabela' });
   }
 
+  async function sugerirLista(ref: string | null, tabela: string | null) {
+    if (!sugerirListaDaIntegracao || disabled || !ref || !tabela) return;
+    const atual = form.getValues('listaDePrecosOuterRef');
+    if (atual === tabela) return;
+    const alterar = await confirm({
+      title: 'Alterar lista de preços?',
+      message: 'Deseja utilizar a lista de preços normal da integração selecionada?',
+      cancelLabel: 'Manter atual',
+      confirmLabel: 'Alterar lista',
+    });
+    if (
+      !alterar ||
+      form.getValues('integracaoPedidoOuterRef') !== ref ||
+      form.getValues('listaDePrecosOuterRef') !== atual
+    )
+      return;
+    form.setValue('listaDePrecosOuterRef', tabela, { shouldDirty: true, shouldValidate: true });
+    await reprecificarPelaLista(tabela);
+  }
+
   return (
     <Stack>
-      <Controller
-        control={form.control}
-        name="clientePedidoOuterRef"
-        render={({ field, fieldState }) => (
-          <ClientePicker
-            fieldName={field.name}
-            value={field.value}
-            onChange={field.onChange}
-            onBlur={field.onBlur}
-            disabled={disabled}
-            error={fieldState.error?.message}
-            showCustomerLink
-          />
-        )}
-      />
-
+      {confirmLista}
       <Group grow align="flex-start">
         <VendedorField db={db} outerRef={vendedorOuterRef} />
         <Controller
@@ -279,7 +268,10 @@ export function PrincipalTab({
             <IntegracaoPicker
               db={db}
               value={field.value}
-              onChange={(ref) => field.onChange(ref)}
+              onChange={(ref, tabela) => {
+                field.onChange(ref);
+                void sugerirLista(ref, tabela);
+              }}
               required
               disabled={disabled}
               error={fieldState.error?.message}
@@ -303,6 +295,22 @@ export function PrincipalTab({
           )}
         />
       </Group>
+
+      <Controller
+        control={form.control}
+        name="clientePedidoOuterRef"
+        render={({ field, fieldState }) => (
+          <ClientePicker
+            fieldName={field.name}
+            value={field.value}
+            onChange={field.onChange}
+            onBlur={field.onBlur}
+            disabled={disabled}
+            error={fieldState.error?.message}
+            showCustomerLink
+          />
+        )}
+      />
 
       <Stack gap="xs">
         <Title order={4}>Itens</Title>
@@ -419,26 +427,7 @@ function ItemRow({
   const desconto = item?.descontoUnitario ?? 0;
   const descontoError = desconto > preco ? 'Desconto maior que o preço' : undefined;
 
-  // Live produto doc (for the preview thumbnail / variation label / stock).
-  const produtoRef = useMemo(
-    () => (produtoUid ? produtoCollection.docRef(db, {}, produtoUid) : null),
-    [db, produtoUid],
-  );
-  const { data: produtoDoc, fromCache: produtoFromCache } = useDocSnapshot(produtoRef);
-  const produto: Produto | null = produtoDoc?.data ?? null;
-  // ⚠️ FOUR states, and the badge below may fire on exactly one of them.
-  // `undefined` is "still loading, or the read failed"; `null` is "the latest
-  // emission carried no document" (packages/data/src/hooks/useSnapshot.ts) — and
-  // that is NOT the same as "the server says it is gone". This app runs
-  // `persistentLocalCache` (lib/firebase/client.ts), so a listener offline, or
-  // after the online state flips on a dropped stream, raises an EMPTY snapshot
-  // for a doc that merely is not in the local cache — a produto that is
-  // perfectly alive. Badging on `null` alone would paint "Produto removido"
-  // across the whole item table on a flaky connection.
-  //
-  // `useSnapshot` passes `includeMetadataChanges: true` precisely so the
-  // cache→server transition is delivered, so require the server emission.
-  const produtoAusente = produtoDoc === null && produtoFromCache === false;
+  const preview = useProdutoDoPedido(db, produtoUid);
   // The item's own denormalised identity, written at pick time and by every
   // marketplace importer. It OUTLIVES the produto, which is the whole point:
   // it is what still names the line when the produto was deleted or was never
@@ -450,28 +439,7 @@ function ItemRow({
   // with nothing in it.
   const temIdentidade = !!(item?.nomeDeVenda || item?.sku || item?.gtin);
   const vinculoDisponivel = podeVincularItemTikTok && !!item?.ensureUniqueId && !!item.sku;
-  // The live produto wins, but a line whose produto is gone still knows its own
-  // SKU. Reading `produto?.sku` alone printed "Sem SKU" over a stored one.
-  const skuDoItem = produto?.sku ?? item?.sku ?? null;
   const linhaAmazon = ehAmazon && item && !marked ? linhaSemProdutoAmazon(item) : null;
-
-  // `id: produtoUid` immediately (own-badge starts before the doc lands); kit
-  // fields fill in from the produto doc, so kits become kit-aware a beat later.
-  const produtoParaEstoque = useMemo(
-    () =>
-      produtoUid
-        ? {
-            id: produtoUid,
-            ehKit: produto?.ehKit ?? false,
-            componentesKit: produto?.componentesKit ?? null,
-            // From the doc this component already subscribes to — no extra read.
-            paiId: produto?.paiId ?? null,
-            filhoUnicoId: produto?.filhoUnicoId ?? null,
-          }
-        : null,
-    [produtoUid, produto?.ehKit, produto?.componentesKit, produto?.paiId, produto?.filhoUnicoId],
-  );
-  const estoque = useEstoqueDisponivel(db, produtoParaEstoque, depositoId);
 
   const qtyRef = useRef<HTMLInputElement>(null);
 
@@ -586,56 +554,14 @@ function ItemRow({
       </Table.Td>
       <Table.Td>
         {produtoUid ? (
-          // Selected: a compact produto display with a de-select button (the
-          // search picker collapses away). Shows name + SKU + stock + variation.
-          <Group gap="xs" wrap="nowrap" align="center">
-            <ProdutoThumbnail db={db} produto={produto} />
-            <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
-              <Group gap={6} align="center">
-                <Text size="sm" fw={500} td={marked ? 'line-through' : undefined} truncate>
-                  {nomeDoItem(item, produto)}
-                </Text>
-                {produtoAusente && (
-                  <Tooltip
-                    label="O produto vinculado não existe mais no cadastro. O nome e o SKU abaixo são os gravados no pedido."
-                    withArrow
-                  >
-                    <Badge size="xs" color="orange" variant="light">
-                      Produto removido
-                    </Badge>
-                  </Tooltip>
-                )}
-                {estoque !== null && (
-                  <Badge size="xs" color={estoque > 0 ? 'green' : 'red'}>
-                    {estoque} em estoque
-                  </Badge>
-                )}
-                {marked && (
-                  <Badge size="xs" color="gray" variant="light">
-                    Será excluída
-                  </Badge>
-                )}
-              </Group>
-              <ProdutoVariacaoLabel db={db} produto={produto} />
-              {/* A deleted produto has no page to open — render the SKU as plain
-                  text rather than a link into a 404. */}
-              {produtoAusente ? (
-                <Text size="xs" c="dimmed">
-                  {skuDoItem ? `SKU: ${skuDoItem}` : 'Sem SKU'}
-                </Text>
-              ) : (
-                <Anchor
-                  component={Link}
-                  href={`/produtos/${produtoUid}/editar`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  size="xs"
-                  c="dimmed"
-                >
-                  {skuDoItem ? `SKU: ${skuDoItem}` : 'Sem SKU'}
-                </Anchor>
-              )}
-            </Stack>
+          <ProdutoDoPedido
+            db={db}
+            produtoUid={produtoUid}
+            {...preview}
+            item={item}
+            marked={marked}
+            depositoId={depositoId}
+          >
             <Tooltip label="Trocar produto" withArrow>
               <ActionIcon
                 type="button"
@@ -648,7 +574,7 @@ function ItemRow({
                 <IconX size={16} />
               </ActionIcon>
             </Tooltip>
-          </Group>
+          </ProdutoDoPedido>
         ) : temIdentidade ? (
           // Bound to NOTHING, but the line knows what was sold: a marketplace
           // import that matched no ERP produto (`produtoUid: null` is an
@@ -658,39 +584,7 @@ function ItemRow({
           // stored name, SKU, GTIN and anúncio id were all on the document and
           // none of them reached the screen, so the operator saw a blank line
           // carrying a quantity and a price with no way to tell what it was.
-          <Stack gap={4}>
-            <Group gap={6} align="center" wrap="nowrap">
-              {/* Same resolver as the bound row above — there is no produto doc
-                  to read here, so it resolves from the item's own snapshot and
-                  ends on the shared placeholder. */}
-              <Text size="sm" fw={500} td={marked ? 'line-through' : undefined} truncate>
-                {nomeDoItem(item, null)}
-              </Text>
-              <Tooltip
-                label="Este item veio de um canal externo e não corresponde a nenhum produto cadastrado. Vincule um produto para movimentar estoque."
-                withArrow
-              >
-                <Badge size="xs" color="yellow" variant="light">
-                  Não cadastrado
-                </Badge>
-              </Tooltip>
-              {marked && (
-                <Badge size="xs" color="gray" variant="light">
-                  Será excluída
-                </Badge>
-              )}
-            </Group>
-            {(item?.sku || item?.gtin || item?.mktplaceId) && (
-              <Text size="xs" c="dimmed">
-                {[
-                  item?.sku && `SKU: ${item.sku}`,
-                  item?.gtin && `GTIN: ${item.gtin}`,
-                  item?.mktplaceId && `Anúncio: ${item.mktplaceId}`,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </Text>
-            )}
+          <ProdutoSemVinculo item={item} marked={marked}>
             {/* ⚠️ NOT gated on `disabled`: it acts on the channel's link, and an
                 approved pedido, whose items are locked, is where it is needed. */}
             {pedidoId && linhaAmazon && (
@@ -713,7 +607,7 @@ function ItemRow({
               placeholder="Vincular produto…"
               disabled={(disabled && !vinculoDisponivel) || marked}
             />
-          </Stack>
+          </ProdutoSemVinculo>
         ) : (
           // Empty row: the search picker.
           <ProdutoPicker

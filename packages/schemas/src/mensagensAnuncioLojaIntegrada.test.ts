@@ -98,6 +98,26 @@ const RECUSAS = [
     'SKU-A: preencha o peso bruto, a altura, a largura e a profundidade na aba Dimensões e peso.',
   ),
   recusa(
+    R.kitSemCaixa,
+    { rotulo: 'COMP-A' },
+    'COMP-A: preencha a altura, a largura e a profundidade na aba Dimensões e peso. É componente de um kit, e a caixa do kit é calculada pelos componentes: nenhum deles tem as três medidas.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'KIT-B', motivo: 'ciclo', cadeia: ['KIT-A', 'KIT-B', 'KIT-A'] },
+    'KIT-B está num ciclo de kits (KIT-A › KIT-B › KIT-A): um kit não pode conter a si mesmo, e o peso e a caixa não podem ser calculados. Tire o componente que fecha o ciclo, na aba Kit.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'K5', motivo: 'profundidade', cadeia: ['K1', 'K2', 'K3', 'K4', 'K5'] },
+    'K5 está numa cadeia de kits dentro de kits com mais de 4 níveis (K1 › K2 › K3 › K4 › K5), e o peso e a caixa não podem ser calculados. Use componentes que não sejam kits, na aba Kit.',
+  ),
+  recusa(
+    R.kitNaoCalculavel,
+    { rotulo: 'COMP-A', motivo: 'naoCarregado', cadeia: [] },
+    'COMP-A não pôde ser lido para calcular o peso e a caixa do kit. Envie de novo; se continuar, confira os componentes do kit na aba Kit.',
+  ),
+  recusa(
     R.semOpcoes,
     { rotulo: 'SKU-A' },
     'A variação SKU-A não tem opções escolhidas (cor, tamanho...). Abra essa variação e escolha as opções na aba Variações dela.',
@@ -771,6 +791,8 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
     'preco-zerado': 'a loja ficou com a variação sem preço',
     'estoque-sem-controle': 'a loja ficou sem controle do estoque da variação',
     'nao-confirmado': 'a loja não confirmou o preço enviado',
+    'variacao-suspeita':
+      'o preço ou a promoção do ERP está longe demais do que a loja tem; confira os dois e, se estiverem certos, deixe-os iguais no painel da loja',
   };
   /** The stock's: the price's, but for the one that names the flow. */
   const DO_ESTOQUE: { readonly [M in MotivoNaoChegouLi]: string } = {
@@ -799,6 +821,7 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
       'preco-zerado',
       'estoque-sem-controle',
       'nao-confirmado',
+      'variacao-suspeita',
     ]);
     expect(Object.values(MOTIVO_NAO_CHEGOU_LI).sort()).toEqual(
       [...motivoNaoChegouLiSchema.options].sort(),

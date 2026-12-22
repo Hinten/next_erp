@@ -27,9 +27,16 @@ export interface DanfeMenuProps {
   readonly nfeId: string;
   readonly size?: ButtonProps['size'];
   readonly variant?: ButtonProps['variant'];
+  readonly withinPortal?: boolean;
 }
 
-export function DanfeMenu({ pedidoId, nfeId, size = 'xs', variant = 'light' }: DanfeMenuProps) {
+export function DanfeMenu({
+  pedidoId,
+  nfeId,
+  size = 'xs',
+  variant = 'light',
+  withinPortal = true,
+}: DanfeMenuProps) {
   const client = useNFeClient();
   const [busy, setBusy] = useState(false);
 
@@ -58,7 +65,7 @@ export function DanfeMenu({ pedidoId, nfeId, size = 'xs', variant = 'light' }: D
   };
 
   return (
-    <Menu withinPortal position="bottom-start" shadow="md">
+    <Menu withinPortal={withinPortal} position="bottom-start" shadow="md">
       <Menu.Target>
         <Button
           color="blue"

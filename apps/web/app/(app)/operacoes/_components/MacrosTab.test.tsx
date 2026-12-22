@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   deleteDoc: vi.fn(),
 }));
 
+vi.mock('@/lib/produtos/pesquisaProduto', () => ({ pesquisarProdutos: vi.fn() }));
 vi.mock('@delfrance/data', () => ({
   buildQuery: (base: unknown) => ({ base }),
   orderByField: vi.fn(),

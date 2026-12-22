@@ -62,9 +62,11 @@ import { ShopeeError } from '@delfrance/integrations-shopee';
  * Why a produto, an item, a model or a whole conta did not send a price.
  *
  * Each member is a MECHANISM; the sentence is
- * {@link MENSAGEM_POR_MOTIVO_PRECO}'s. Forty-five members: forty-four from the
+ * {@link MENSAGEM_POR_MOTIVO_PRECO}'s. Forty-seven members: forty-four from the
  * first PR, plus the account-wide job's two terminal rows, minus the plan's
- * native-kit skip that step 19 retired when it gave kits a price transport.
+ * native-kit skip that step 19 retired when it gave kits a price transport,
+ * plus the production switch-on's two (2026-12-18): `variacao-suspeita`, the
+ * change-cap gate, and `simulacao`, the valve's would-have-sent row.
  */
 export type MotivoPrecoShopee =
   // ---- the plan, per family / listing (6) ----
@@ -78,16 +80,19 @@ export type MotivoPrecoShopee =
   | 'produto-nao-encontrado'
   | 'tempo-esgotado'
   | 'conta-pausada'
-  // ---- the sender's pre-wire gates (9) ----
+  // ---- the sender's pre-wire gates (10) ----
   | 'preco-nao-encontrado'
   | 'preco-igual'
   | 'preco-menor-bloqueado'
   | 'preco-atual-ilegivel'
+  | 'variacao-suspeita'
   | 'razao-de-precos-excedida'
   | 'moeda-divergente'
   | 'modelo-ausente'
   | 'anuncio-banido'
   | 'anuncio-em-revisao'
+  // ---- the price valve (1) ----
+  | 'simulacao'
   // ---- Shopee's refusal, the code table (13) ----
   | 'modelo-invalido'
   | 'anuncio-inexistente'
@@ -137,16 +142,19 @@ export const MOTIVO_PRECO_SHOPEE = {
   produtoNaoEncontrado: 'produto-nao-encontrado',
   tempoEsgotado: 'tempo-esgotado',
   contaPausada: 'conta-pausada',
-  // ---- the sender's pre-wire gates (9) ----
+  // ---- the sender's pre-wire gates (10) ----
   precoNaoEncontrado: 'preco-nao-encontrado',
   precoIgual: 'preco-igual',
   precoMenorBloqueado: 'preco-menor-bloqueado',
   precoAtualIlegivel: 'preco-atual-ilegivel',
+  variacaoSuspeita: 'variacao-suspeita',
   razaoDePrecosExcedida: 'razao-de-precos-excedida',
   moedaDivergente: 'moeda-divergente',
   modeloAusente: 'modelo-ausente',
   anuncioBanido: 'anuncio-banido',
   anuncioEmRevisao: 'anuncio-em-revisao',
+  // ---- the price valve (1) ----
+  simulacao: 'simulacao',
   // ---- Shopee's refusal, the code table (13) ----
   modeloInvalido: 'modelo-invalido',
   anuncioInexistente: 'anuncio-inexistente',
@@ -221,6 +229,8 @@ export const MENSAGEM_POR_MOTIVO_PRECO: Record<MotivoPrecoShopee, string> = {
   'preco-menor-bloqueado': 'O novo preço é menor que o atual e a redução não foi autorizada.',
   'preco-atual-ilegivel':
     'A Shopee não informou o preço atual; sem ele a redução não pode ser conferida. Envie autorizando a redução para forçar.',
+  'variacao-suspeita':
+    'A diferença entre o novo preço e o preço atual na Shopee passa do limite de variação configurado; o ERP não enviou. Confira o preço na tabela.',
   'razao-de-precos-excedida':
     'A diferença entre o maior e o menor preço das variações excede o limite da Shopee para a região.',
   'moeda-divergente':
@@ -228,6 +238,9 @@ export const MENSAGEM_POR_MOTIVO_PRECO: Record<MotivoPrecoShopee, string> = {
   'modelo-ausente': 'Esta variação não existe mais no anúncio da Shopee; reimporte o anúncio.',
   'anuncio-banido': 'O anúncio está banido na Shopee.',
   'anuncio-em-revisao': 'O anúncio está em revisão na Shopee.',
+  // ---- the price valve ----
+  simulacao:
+    'Simulação: este preço seria enviado à Shopee, mas o envio de preços está em modo de teste. Nada foi alterado.',
   // ---- Shopee's refusal ----
   'modelo-invalido': 'A Shopee não reconheceu esta variação; reimporte o anúncio.',
   'anuncio-inexistente': 'O anúncio não existe mais na Shopee.',
@@ -340,7 +353,12 @@ export function mensagemDoMotivoDePreco(motivo: string | null): string {
  *   and every conta verdict: a property of the SHOP, not of this listing;
  * - the job's two terminal rows (`job-interrompido`, `job-cancelado`): they
  *   name a RUN that stopped, and are written into a report, never onto a link;
- * - every plan and gate skip: nothing reached Shopee to be refused.
+ * - every plan and gate skip: nothing reached Shopee to be refused;
+ * - `variacao-suspeita`: a configured change cap held the price back — a
+ *   question about OUR tabela, not a property of the listing, and the cap can
+ *   move;
+ * - `simulacao`: nothing was sent, and a simulated run writes no link field at
+ *   all.
  *
  * `preco-recusado` is IN: Shopee's catch-all price refusal was measured as
  * deterministic on the sandbox (a ratio, a deleted listing, a changed variation

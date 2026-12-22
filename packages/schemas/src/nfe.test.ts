@@ -3,10 +3,14 @@ import {
   CHAVE_NFE_REGEX,
   ESTADO_NFE,
   ESTADO_NFE_LABELS,
+  envioSemResposta,
   estadoNFeSchema,
+  motivoNaoDesvincularNfe,
   nfeImprimivel,
   nfeMeta,
   nfeSchema,
+  pedidoCopiaDesvinculoId,
+  type EstadoNFe,
 } from './nfe';
 import { pedidoMeta } from './pedido';
 
@@ -188,5 +192,90 @@ describe('nfeImprimivel (#1675)', () => {
     [ESTADO_NFE.error, null, false],
   ] as const)('estado %s · xml_epec_proc %s → %s', (estado, xml_epec_proc, esperado) => {
     expect(nfeImprimivel({ estado, xml_epec_proc })).toBe(esperado);
+  });
+});
+
+describe('envioSemResposta — a send SEFAZ never answered', () => {
+  const MARCA = 'A SEFAZ não respondeu ao envio desta NF-e.';
+
+  it.each([
+    [ESTADO_NFE.enviando, null, MARCA],
+    [ESTADO_NFE.aguardandoResposta, null, MARCA],
+  ] as const)('marked: estado %s · nRec %s · error set → true', (estado, nRec, error) => {
+    expect(envioSemResposta({ estado, nRec, error })).toBe(true);
+  });
+
+  it.each([
+    // the same in-flight anchor, but no mark — an ordinary crash window
+    ['no error', ESTADO_NFE.enviando, null, null],
+    ['an empty error', ESTADO_NFE.enviando, null, ''],
+    ['a blank error', ESTADO_NFE.aguardandoResposta, null, '   '],
+    // in flight on a receipt: the reconcile owns it, never this rule
+    ['a receipt', ESTADO_NFE.aguardandoResposta, '351000000000001', MARCA],
+    // out of flight: the mark no longer describes the doc
+    ['rejeitada', ESTADO_NFE.rejeitada, null, MARCA],
+    ['error', ESTADO_NFE.error, null, MARCA],
+    ['aprovada', ESTADO_NFE.aprovada, null, MARCA],
+    ['EPEC aprovado', ESTADO_NFE.epecAprovado, null, MARCA],
+  ] as const)('near-miss — %s → false', (_caso, estado, nRec, error) => {
+    expect(envioSemResposta({ estado, nRec, error })).toBe(false);
+  });
+
+  it('reads a raw stored doc whose error is not a string as unmarked', () => {
+    const cru = { estado: ESTADO_NFE.enviando, nRec: null, error: 42 } as unknown as Parameters<
+      typeof envioSemResposta
+    >[0];
+    expect(envioSemResposta(cru)).toBe(false);
+  });
+});
+
+describe('motivoNaoDesvincularNfe — which NF-e "Desvincular NF-e" may move', () => {
+  const CHAVE = '35260514200166000187550010000000071000000018';
+
+  it.each([
+    ESTADO_NFE.aprovada,
+    ESTADO_NFE.cancelada,
+    ESTADO_NFE.numeracaoInutilizada,
+    ESTADO_NFE.rejeitada,
+    ESTADO_NFE.error,
+  ])('a settled estado %s can be unlinked', (estado) => {
+    expect(motivoNaoDesvincularNfe({ estado, chave: CHAVE })).toBeNull();
+  });
+
+  it.each([
+    ESTADO_NFE.gerado,
+    ESTADO_NFE.enviando,
+    ESTADO_NFE.aguardandoResposta,
+    ESTADO_NFE.processamentoCompleto,
+    ESTADO_NFE.processamentoCancelado,
+  ])('an in-flight estado %s is refused: SEFAZ may still answer it', (estado) => {
+    expect(motivoNaoDesvincularNfe({ estado, chave: CHAVE })).toMatch(/processamento/);
+  });
+
+  it('an EPEC not yet transmitted is refused with its own reason', () => {
+    expect(motivoNaoDesvincularNfe({ estado: ESTADO_NFE.epecAprovado, chave: CHAVE })).toMatch(
+      /EPEC/,
+    );
+  });
+
+  it('covers every estado: none falls through unclassified', () => {
+    const permitidos = new Set<EstadoNFe>(
+      estadoNFeSchema.options.filter(
+        (e) => motivoNaoDesvincularNfe({ estado: e, chave: CHAVE }) === null,
+      ),
+    );
+    expect([...permitidos].sort()).toEqual(['a', 'c', 'e', 'i', 'n']);
+  });
+
+  it('a doc without a chave is refused even when settled (near-miss)', () => {
+    expect(motivoNaoDesvincularNfe({ estado: ESTADO_NFE.cancelada, chave: null })).toMatch(/chave/);
+    expect(motivoNaoDesvincularNfe({ estado: ESTADO_NFE.cancelada, chave: '' })).toMatch(/chave/);
+  });
+
+  it('the copy pedido id is deterministic per chave', () => {
+    expect(pedidoCopiaDesvinculoId(CHAVE)).toBe(`desvinc-${CHAVE}`);
+    expect(pedidoCopiaDesvinculoId(CHAVE)).not.toBe(
+      pedidoCopiaDesvinculoId(`${CHAVE.slice(0, 43)}9`),
+    );
   });
 });

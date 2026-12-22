@@ -406,6 +406,7 @@ describe.skipIf(!EMULATED)('the NF-e task on real Firestore (emulator)', () => {
           operacaoPedidoOuterRef: null,
           clientePedidoOuterRef: null,
           enderecoFreteOuterReference: null,
+          enderecoFiscalOuterRef: null,
           integracaoFreteOuterRef: null,
           modalidadeFreteImportacao: null,
           vinculos: new Map(),

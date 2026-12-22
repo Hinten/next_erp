@@ -160,12 +160,20 @@
       "scope": "COLLECTION_GROUP"
     },
     { "script": "2026-12-arquivo-url-bucket", "collection": "arquivos", "scope": "COLLECTION" },
+    { "script": "2026-12-cliente-busca", "collection": "clientes", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-cliente-nome-placeholder",
+      "collection": "clientes",
+      "scope": "COLLECTION"
+    },
+    { "script": "2026-12-cliente-nome-placeholder", "collection": "chat", "scope": "COLLECTION" },
     {
       "script": "2026-12-integracao-nome-audit",
       "collection": "integracao",
       "scope": "COLLECTION"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-shopee-rastreios", "collection": "pedidos", "scope": "COLLECTION" },
     { "script": "2026-12-li-pagamento-chave", "collection": "pedidos", "scope": "COLLECTION" },
     {
       "script": "2026-12-li-pagamento-chave",
@@ -191,6 +199,12 @@
     },
     { "script": "2026-12-drop-embeddings", "collection": "produtos", "scope": "COLLECTION" },
     { "script": "2026-12-drop-embeddings", "collection": "clientes", "scope": "COLLECTION" },
+    { "script": "2026-12-grupo-variacoes-uid", "collection": "produtos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-variacoes-uid-repetidas",
+      "collection": "produtos",
+      "scope": "COLLECTION"
+    },
     {
       "script": "2026-12-token-historico-legado",
       "collection": "tokenDuravel",
@@ -253,7 +267,6 @@
       "collection": "historicoDeCusto",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" },
     {
       "script": "2026-12-medir-caminhadas-pedidos",
       "collection": "pedidos",

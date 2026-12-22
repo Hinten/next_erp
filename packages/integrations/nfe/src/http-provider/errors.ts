@@ -129,6 +129,27 @@ export class NFeCartaCorrecaoEmAndamentoError extends NFeHttpError {
 }
 
 /**
+ * 409 from `POST /desvincular`: "Desvincular NF-e" refused to move the note,
+ * and wrote NOTHING. `code` says why (`NFE_EM_PROCESSAMENTO`, `NFE_ALTERADA`,
+ * `CCE_PENDENTE`, `PEDIDO_E_COPIA`, `NFE_SUBCOLECAO_DESCONHECIDA`,
+ * `COPIA_INCONSISTENTE` — `NFeDesvinculoError` in apps/nfe); the message is the
+ * route's pt-BR text, ready to show. Its own class because the generic 409 is
+ * the emit block (`NFeBlockedError`). Never retried.
+ */
+export class NFeDesvinculoRecusadoError extends NFeHttpError {
+  public readonly code: string | null;
+  constructor(message: string, body: unknown) {
+    super(message, 409, body);
+    this.name = 'NFeDesvinculoRecusadoError';
+    const code =
+      body !== null && typeof body === 'object' && 'code' in body
+        ? (body as { code: unknown }).code
+        : null;
+    this.code = typeof code === 'string' ? code : null;
+  }
+}
+
+/**
  * 422 from `POST /carta-correcao` with `code === 'CCE_SEQUENCIA_OCUPADA'`
  * (#1676): SEFAZ answered 573 — it already holds that sequence for a carta the
  * ERP does not know. A subclass of `NFeRejectedError` (cStat 573), but its

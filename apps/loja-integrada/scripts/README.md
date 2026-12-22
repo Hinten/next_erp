@@ -223,3 +223,10 @@ Read-only requests only (`GET`). A capture made with an invalid token gets its
 - **Legacy logs:** copy the body into `<nome>.json`, write the request line, and set
   `credencial: chave-api-aplicacao` and `data:` to the log's date. A write echo (`PUT`)
   is accepted as metadata; nothing is ever sent.
+
+## Other scripts in this folder
+
+- `pedidos-a-despachar.ts` (`pnpm --filter @delfrance/loja-integrada-app pedidos:a-despachar`):
+  the one-time import of the orders still waiting to ship, after the cutover. It calls Loja
+  Integrada with each conta's saved token, so it is NOT an offline tool like the sanitizer.
+  Runbook: [`pedidos-a-despachar.README.md`](pedidos-a-despachar.README.md).

@@ -90,7 +90,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { POST, __resetContadorDeEntregasParaTestes } from '../../../app/api/webhooks/shopee/route';
 import { getAdminFirestore } from '../../firebase/admin';
-import { shopeeConfig, shopeePushCallbackUrl } from '../env';
+import { shopeePushCallbackUrl, shopeePushPartnerKey } from '../env';
 import { expectedPushSignature } from './pushSignature';
 
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -199,10 +199,10 @@ describe.skipIf(!EMULATED || !TASKS)(
       });
 
       // Signed with the SAME configuration the route reads, so a lane that
-      // forgot SHOPEE_PUSH_CALLBACK_URL or SHOPEE_PARTNER_KEY fails here (or at
+      // forgot SHOPEE_PUSH_CALLBACK_URL or SHOPEE_PUSH_PARTNER_KEY fails here (or at
       // the 204 assertion below) instead of looking like a queue problem.
       const assinatura = expectedPushSignature(raw, {
-        partnerKey: shopeeConfig().partnerKey,
+        pushPartnerKey: shopeePushPartnerKey(),
         callbackUrl: shopeePushCallbackUrl(),
       });
 
@@ -215,7 +215,7 @@ describe.skipIf(!EMULATED || !TASKS)(
       );
 
       // ⚠️ ASSERTED BEFORE ANY POLLING, and that order is the point. A 503 (no
-      // callback url / no partner key) or a 401 (the wrong url string signed)
+      // callback url / no push partner key) or a 401 (the wrong url string signed)
       // enqueues NOTHING, so the poll below would spend 45 seconds and then
       // blame the region — the one message that would send the reader to the
       // wrong place. `204` with an EMPTY body is also the only ack Shopee

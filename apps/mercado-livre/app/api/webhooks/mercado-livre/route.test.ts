@@ -133,7 +133,13 @@ describe('POST /api/webhooks/mercado-livre', () => {
     // but only stopping here avoids paying for the enqueue, the function
     // invocation and the conta lookup — and `user-products-families` fires on
     // every family change for a User-Products seller.
-    for (const topic of ['public_offers', 'public_candidates', 'user-products-families']) {
+    for (const topic of [
+      'public_offers',
+      'public_candidates',
+      'user-products-families',
+      // The spelling live traffic actually sends (2026-12-14/15).
+      'user_products_families',
+    ]) {
       h.enqueue.mockClear();
       const res = await POST(req({ _id: `ign-${topic}`, resource: '/x/1', topic, user_id: 1 }));
       expect(res.status).toBe(200);
@@ -232,14 +238,56 @@ describe('POST /api/webhooks/mercado-livre — origin gate', () => {
     expect(h.enqueue).toHaveBeenCalledOnce();
   });
 
-  it('accepts (and warns about) a notification with no application_id', async () => {
+  it('refuses a notification with no application_id with 403, without enqueuing or writing', async () => {
+    // Live traffic settled it (2026-12-14 → 12-18: 22,960 deliveries, none
+    // without the field), so a missing id is the same anonymous enqueue as a
+    // foreign one.
     vi.stubEnv('MERCADO_LIVRE_CLIENT_ID', String(APP_ID));
 
     const res = await POST(req(notification()));
 
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'application_id ausente' });
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.loggerInfo).toHaveBeenCalledWith(
+      '[mercado-livre/webhook] entrega',
+      expect.objectContaining({ disposition: 'recusado', topic: 'orders_v2' }),
+    );
+  });
+
+  it('refuses an UNREADABLE application_id the same way as a missing one', async () => {
+    vi.stubEnv('MERCADO_LIVRE_CLIENT_ID', String(APP_ID));
+
+    for (const bad of [null, 0, -1, 'abc', '']) {
+      h.enqueue.mockClear();
+      const res = await POST(req(notification(bad)));
+      expect(res.status).toBe(403);
+      expect(h.enqueue).not.toHaveBeenCalled();
+    }
+  });
+
+  it('still acks noise and IGNORED topics without an application_id — they cost nothing', async () => {
+    // A ping or URL check without the field must never get a 403.
+    vi.stubEnv('MERCADO_LIVRE_CLIENT_ID', String(APP_ID));
+
+    const noise = await POST(req({ hello: 'world' }));
+    expect(noise.status).toBe(200);
+    expect(await noise.json()).toMatchObject({ accepted: false });
+
+    const ignored = await POST(req({ resource: '/x/1', topic: 'public_candidates', user_id: 55 }));
+    expect(ignored.status).toBe(200);
+    expect(await ignored.json()).toMatchObject({ accepted: false, ignored: true });
+
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('still fails OPEN on a missing application_id when MERCADO_LIVRE_CLIENT_ID is unset', async () => {
+    const res = await POST(req(notification()));
+
     expect(res.status).toBe(200);
     expect(h.enqueue).toHaveBeenCalledOnce();
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('without application_id'));
   });
 
   it('fails OPEN when MERCADO_LIVRE_CLIENT_ID is unset — a misconfigured backend must not stall the stream', async () => {

@@ -24,9 +24,10 @@
  *  - **No token store, no refresh scheduling, no lease.** `refreshAccessToken`
  *    is a pure wire call; persisting the rotation, serialising it per id class,
  *    and the weekly authorization-expiry sweep are step 2.
- *  - **No proxy and no `undici`.** `fetch` is injected on every config, so
- *    `apps/shopee` can compose a static-egress fetch when the IP whitelist
- *    lands (P2 of the master plan).
+ *  - **No proxy and no `undici`.** `fetch` is a REQUIRED field of every config
+ *    (#1531): `apps/shopee` composes the static-egress fetch, and the compiler
+ *    is what proves no client is built on a transport nobody chose — once the
+ *    PII Necessity Declaration is ON, Shopee refuses an undeclared IP.
  *  - **No retry, no backoff.** `ShopeeRateLimitError` carries `kind` and
  *    `retryAfterSeconds`; durable retry is the Cloud Tasks pipeline.
  *  - **No merchant flows** beyond `merchantBaseString` existing.
@@ -88,7 +89,15 @@
  * `types.ts`'s section "Kits — escrita (step 19)". `test/kits.test.ts` pins this
  * module at this door.
  *
- * ⚠️ These eleven re-exports are WILDCARD, so every step-11 addition — the twelve
+ * ⚠️ The return audit ("Auditar devolução no marketplace") added one more NEW
+ * MODULE, with its own line below: `accountHealth.ts` — the
+ * `v2.account_health.get_metric_source_detail` path, request shape and guard,
+ * the metric ids (`SHOPEE_METRICA_CONTA`) and `lerPaginaDeMetrica`, the one
+ * reader of a metric page. The operation is `api.ts`'s
+ * (`getMetricSourceDetail`) and the response schema `types.ts`'s section
+ * "Account health". `test/accountHealth.test.ts` pins it at this door.
+ *
+ * ⚠️ These twelve re-exports are WILDCARD, so every step-11 addition — the twelve
  * operations, their wire-shaped request interfaces, the response schemas and the
  * wire bounds — reaches `@delfrance/integrations-shopee` with no line to add
  * here. A NEW MODULE would need one; a new export inside these eleven does not,
@@ -107,3 +116,4 @@ export * from './logistica';
 export * from './devolucoes';
 export * from './tabelasDeMedidas';
 export * from './kits';
+export * from './accountHealth';

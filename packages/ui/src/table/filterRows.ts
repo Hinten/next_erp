@@ -1,6 +1,7 @@
 import type { SnapshotRow } from '@delfrance/data/hooks';
 import { buildSimilarityRegExp } from '@delfrance/data/pipeline-queries';
 import type { ColumnFilterValue } from './ColumnFilter';
+import type { FieldConfig } from '../schema/types';
 
 /**
  * Apply per-column filters to already-fetched rows, matching the Pipeline
@@ -16,13 +17,20 @@ import type { ColumnFilterValue } from './ColumnFilter';
 export function applyColumnFilters<T>(
   rows: SnapshotRow<T>[],
   filters: Record<string, ColumnFilterValue>,
+  fields?: Readonly<Record<string, FieldConfig>>,
 ): SnapshotRow<T>[] {
   const entries = Object.entries(filters);
   if (entries.length === 0) return rows;
   // Compile each filter to a value predicate ONCE per pass: a `contains` filter
   // builds a similarity RegExp that depends only on the filter value, not the
   // row, so compiling it per row (over a whole page) is wasted work.
-  const predicates = entries.map(([field, f]) => [field, compileFilter(f)] as const);
+  const predicates = entries.map(([field, filter]) => {
+    const override = fields?.[field]?.tableFilter;
+    const test = override
+      ? (value: unknown) => override.matches(value, filter)
+      : compileFilter(filter);
+    return [field, test] as const;
+  });
   return rows.filter((row) =>
     predicates.every(([field, test]) => test(getByPath(row.data, field))),
   );
@@ -51,6 +59,19 @@ function getByPath(data: unknown, path: string): unknown {
 function compileFilter(f: ColumnFilterValue): (value: unknown) => boolean {
   switch (f.op) {
     case 'between': {
+      // A STRING range — the prefix a smart text search answers — compares
+      // lexically, as Firestore does. `Number()` below would turn both bounds
+      // into NaN and let every row through.
+      if (typeof f.value === 'string' || typeof f.valueTo === 'string') {
+        const lo = f.value == null ? null : String(f.value);
+        const hi = f.valueTo == null ? null : String(f.valueTo);
+        return (value) => {
+          if (typeof value !== 'string') return false;
+          if (lo !== null && value < lo) return false;
+          if (hi !== null && value > hi) return false;
+          return true;
+        };
+      }
       // Inclusive both ends, matching the gte+lte that `expandColumnFilter`
       // emits server-side.
       // absent bound is not a constraint — the same degradation the server
@@ -73,6 +94,14 @@ function compileFilter(f: ColumnFilterValue): (value: unknown) => boolean {
     case 'startsWith': {
       const prefix = String(f.value);
       return (value) => value != null && String(value).startsWith(prefix);
+    }
+    case 'literalContains': {
+      const term = String(f.value);
+      return (value) => typeof value === 'string' && value.includes(term);
+    }
+    case 'endsWith': {
+      const term = String(f.value);
+      return (value) => typeof value === 'string' && value.endsWith(term);
     }
     case 'eq':
       // eq null matches missing/null; otherwise strict equality.

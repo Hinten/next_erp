@@ -127,6 +127,11 @@ const ROTAS_DA_IMPORTACAO: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/importacao/listaRevisaoFiscal.ts', 0],
 ];
 
+const ROTAS_DO_PEDIDO_MANUAL: readonly string[] = [
+  'app/api/marketplace/loja-integrada/conta/[id]/pedidos/importar/route.ts',
+  'app/api/marketplace/loja-integrada/conta/[id]/pedidos/importar/[solicitacaoId]/route.ts',
+];
+
 /** Every package read the import makes (in its dispatch), and the other ways out — none in a request. */
 const SAIDAS_PARA_A_LOJA =
   /lerPaginaLi\(|lerPaginaProdutosLi\(|buscarProdutoLi\(|baixarImagemLi\(|criarLeitorCdnLi|listarCategoriasLi\(|listarMarcasLi\(|listarGradesLi\(|buscarGradeLi\(|criarClienteLeituraLi|validarPersonalToken|paginarLi|buscarPedidoLi|listarHistoricoSituacaoLi|buscarProdutoPorIdExternoLi|\.get\(\s*\{\s*operacao|fetch\(/;
@@ -310,8 +315,7 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
         /criarClienteLeituraLi|validarPersonalToken|paginarLi|buscarPedidoLi|listarHistoricoSituacaoLi|buscarProdutoPorIdExternoLi|\.get\(\s*\{\s*operacao|fetch\(/,
       );
     }
-    // Complete: every route under the conta folder is a catalogue, a conta, an import, a stock or
-    // a price route, so a new read route cannot skip every list.
+    // Every route under the conta folder must appear in a route inventory.
     const pastaDaConta = 'app/api/marketplace/loja-integrada/conta/[id]';
     const naPasta = readdirSync(path.join(APP_DIR, pastaDaConta), { recursive: true })
       .map((f) => `${pastaDaConta}/${String(f).replaceAll('\\', '/')}`)
@@ -321,19 +325,29 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
     const daImportacao = new Set(ROTAS_DA_IMPORTACAO.map(([a]) => a));
     const doEstoque = new Set(ROTAS_DO_ESTOQUE.map(([a]) => a));
     const doPreco = new Set(ROTAS_DO_PRECO.map(([a]) => a));
-    const listas = [doCatalogo, daConta, daImportacao, doEstoque, doPreco];
+    const doPedidoManual = new Set(ROTAS_DO_PEDIDO_MANUAL);
+    const listas = [doCatalogo, daConta, daImportacao, doEstoque, doPreco, doPedidoManual];
     expect(naPasta.filter((f) => !listas.some((lista) => lista.has(f)))).toEqual([]);
     expect(naPasta.filter((f) => doCatalogo.has(f))).toHaveLength(4);
     expect(naPasta.filter((f) => daConta.has(f))).toHaveLength(3);
     expect(naPasta.filter((f) => daImportacao.has(f))).toHaveLength(5);
     expect(naPasta.filter((f) => doEstoque.has(f))).toHaveLength(1);
     expect(naPasta.filter((f) => doPreco.has(f))).toHaveLength(1);
+    expect(naPasta.filter((f) => doPedidoManual.has(f))).toHaveLength(2);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {
       const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
       expect(contar(fonte, 'lerCatalogoLi('), arquivo).toBe(1);
     }
   });
+});
+
+it('manual order import leaves Loja Integrada reads to the queue worker', () => {
+  for (const arquivo of ROTAS_DO_PEDIDO_MANUAL) {
+    const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
+    expect(contar(fonte, 'loadLojaIntegradaContext('), arquivo).toBe(0);
+    expect(fonte, arquivo).not.toMatch(SAIDAS_PARA_A_LOJA);
+  }
 });
 
 /**

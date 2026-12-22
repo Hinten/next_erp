@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import { MantineContext, useMantineContext } from '@mantine/core';
 import type { SnapshotRow, SnapshotState } from '@delfrance/data/hooks';
 import { ESTADO_NFE, IE_SENTINELA, TIPO_CLIENTE } from '@delfrance/schemas';
 import type { Integracao, NotaFiscalEletronica, Pedido } from '@delfrance/schemas';
 
 import { nfeAssinadoXml, type NfeAssinadoFixtureInput } from '@/lib/nfe/nfeAssinadoFixture';
+import { downloadDanfe } from '@/lib/nfe/downloadDanfe';
+
+vi.mock('@/lib/nfe/client', () => ({ useNFeClient: () => ({}) }));
+vi.mock('@/lib/nfe/downloadDanfe', () => ({ downloadDanfe: vi.fn() }));
 
 // Hoisted, mutable state objects so each test can swap the value the mocked
 // hooks return before re-rendering. Mirrors the pattern in
@@ -172,6 +177,12 @@ function wrap(node: React.ReactNode) {
   return render(<MantineTestProvider>{node}</MantineTestProvider>);
 }
 
+// Test mode inlines every portal, hiding regressions in the nested DANFE menu.
+function WithPortals({ children }: { children: React.ReactNode }) {
+  const context = useMantineContext();
+  return <MantineContext value={{ ...context, env: 'default' }}>{children}</MantineContext>;
+}
+
 /** Build a fully-typed NFe doc with the given estado + overrides. */
 function makeNFe(
   estado: NotaFiscalEletronica['estado'],
@@ -305,6 +316,38 @@ describe('NFCell — Firestore snapshot-driven cell', () => {
     expect(screen.getByText(label)).toBeTruthy();
   });
 
+  it.each<[string, NotaFiscalEletronica['estado']]>([
+    ['enviando', ESTADO_NFE.enviando],
+    ['aguardando resposta', ESTADO_NFE.aguardandoResposta],
+  ])(
+    'a send SEFAZ never answered (%s, no nRec, error set) reads "Sem resposta da SEFAZ", with the guidance under Erro',
+    async (_caso, estado) => {
+      const marca = 'A SEFAZ não respondeu ao envio desta NF-e. Clique em Emitir NF-e.';
+      setSnap({
+        data: [rowFromNFe(makeNFe(estado, { chave: '3'.repeat(44), error: marca }))],
+      });
+      const { container } = wrap(<NFCell pedidoId="p1" />);
+
+      expect(screen.getByText('Sem resposta da SEFAZ')).toBeTruthy();
+      expect(screen.queryByText('Enviando')).toBeNull();
+      expect(container.querySelector('[data-variant]')?.getAttribute('style') ?? '').toContain(
+        'orange',
+      );
+      fireEvent.mouseEnter(container.querySelector('[data-variant]')!);
+      expect(await screen.findByText(marca)).toBeTruthy();
+    },
+  );
+
+  it.each<[string, Partial<NotaFiscalEletronica>, string]>([
+    ['no error', { error: null }, 'Enviando'],
+    ['a receipt in flight', { error: 'x', nRec: '351000000000001' }, 'Enviando'],
+  ])('near-miss: an in-flight NF-e with %s keeps its estado label', (_caso, over, label) => {
+    setSnap({ data: [rowFromNFe(makeNFe(ESTADO_NFE.enviando, over))] });
+    wrap(<NFCell pedidoId="p1" />);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.queryByText('Sem resposta da SEFAZ')).toBeNull();
+  });
+
   it('updates the badge text when the snapshot mutates (no remount)', () => {
     // The load-bearing assertion for the listener-per-row design: when
     // useSnapshot's state changes (which `onSnapshot` will do in
@@ -361,6 +404,56 @@ describe('NFCell — Firestore snapshot-driven cell', () => {
         configurable: true,
         writable: true,
       });
+    });
+
+    it.each([
+      ['Retrato A4 (PDF)', 'retrato'],
+      ['Paisagem A4 (PDF)', 'paisagem'],
+      ['Simplificado (PDF)', 'simplificado'],
+      ['Etiqueta (ZPL)', 'zpl2'],
+    ])('keeps the card open while choosing %s without opening the order', async (name, format) => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(downloadDanfe).mockClear();
+        const openOrder = vi.fn();
+        setSnap({ data: [rowFromNFe(makeNFe(ESTADO_NFE.aprovada))] });
+        const { container } = wrap(
+          <WithPortals>
+            <div onClick={openOrder}>
+              <NFCell pedidoId="p1" />
+            </div>
+          </WithPortals>,
+        );
+        const badge = container.querySelector('[data-variant]')!;
+        const advance = async (ms: number) => {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(ms);
+          });
+        };
+        fireEvent.mouseEnter(badge);
+        await advance(150);
+        fireEvent.mouseLeave(badge);
+        await advance(500);
+        // Floating UI sees a zero-sized reference in jsdom and hides the portal.
+        const card = screen.getByRole('dialog', { hidden: true });
+        fireEvent.mouseEnter(card);
+        const print = within(card).getByRole('button', { name: /imprimir danfe/i, hidden: true });
+        fireEvent.mouseEnter(print);
+        fireEvent.click(print);
+        const item = within(card).getByRole('menuitem', { name, hidden: true });
+        fireEvent.mouseLeave(print, { relatedTarget: item });
+        await advance(1000);
+        expect(document.body.contains(item)).toBe(true);
+        fireEvent.click(item);
+        await advance(0);
+        expect(downloadDanfe).toHaveBeenCalledWith(expect.anything(), 'p1', 'nfe-1', format);
+        expect(openOrder).not.toHaveBeenCalled();
+        fireEvent.mouseLeave(card);
+        await advance(600);
+        expect(document.body.contains(card)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('shows cStat and xMotivo on hover regardless of estado (load-bearing)', async () => {
@@ -1075,7 +1168,7 @@ describe('IntegracaoCell — page-wide lookup, no per-row read', () => {
   });
 });
 
-describe('FreteCell — passthrough', () => {
+describe('FreteCell — status badges', () => {
   afterEach(() => {
     dereferenceMock.mockReset();
     queryState.current = { data: null, isLoading: false };
@@ -1119,7 +1212,7 @@ describe('FreteCell — passthrough', () => {
       />,
     );
     // Mantine encodes the variant on a data attribute on the Badge root —
-    // present only on the HoverCard branch, absent from the plain-text one.
+    // present on statuses with label actions.
     expect(container.querySelector('[data-variant]')).toBeTruthy();
   });
 
@@ -1147,7 +1240,7 @@ describe('FreteCell — passthrough', () => {
     expect(container.querySelector('[data-variant]')).toBeTruthy();
   });
 
-  it('keeps the lightweight tooltip for a non-generic tipo with nothing to act on yet', () => {
+  it('keeps the plain-text status for a non-generic tipo without label actions', () => {
     dereferenceMock.mockReturnValue({ id: 'ret-1', path: 'int_frete/ret-1' });
     queryState.current = { data: 'retiradaNaLoja', isLoading: false };
     const { container } = wrap(

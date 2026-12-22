@@ -17,6 +17,8 @@ import { createContext, useContext } from 'react';
  * two halves of the same gesture.
  */
 export interface ObjectViewSections {
+  /** Whether saved items in this editor follow the host's deletion policy. */
+  protectSavedItems?: boolean;
   /** The tab currently rendered, or `null` when the view has no `sections`. */
   activeSection: string | null;
   /**

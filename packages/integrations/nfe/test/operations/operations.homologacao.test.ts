@@ -37,12 +37,27 @@ import {
   type NFeCertificate,
 } from '../../src/cert';
 import { logSefaz } from '../helpers/sefaz-log';
+import { probeSefazStatus, writeSefazProbeVerdict } from '../helpers/sefaz-status-probe';
 import { getEndpoints } from '../../src/endpoints';
 import { createSefazAgent, type SefazCall } from '../../src/soap';
 import { consultarStatusServico } from '../../src/operations/index';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VENDORED_CHAIN = resolve(HERE, '..', '..', 'ca', 'sefaz-sp-homologacao.pem');
+
+/**
+ * Set by `ci-nfe.yml`'s `sefaz-probe` step, and ONLY there. It switches this
+ * suite into probe mode: retry while SEFAZ looks unavailable, write the
+ * verdict to this file, and SKIP (not fail) when SEFAZ stays unavailable — the
+ * step then skips every later live suite and emits a warning the gate repeats.
+ *
+ * Unset (a local run, `nfe-epec-scheduled.yml`), the suite keeps its historic
+ * semantics exactly: one status call, a transport error fails, 107/108/109 pass.
+ * See `../helpers/sefaz-status-probe.ts` for where the verdict line sits.
+ */
+const PROBE_FILE = process.env.NFE_SEFAZ_PROBE_FILE || undefined;
+const PROBE_ATTEMPTS = 3;
+const PROBE_DELAY_MS = 20_000;
 
 // Local run without credentials → skip cleanly (a dev checkout without
 // .env.local must not fail `pnpm turbo run test`). In CI the beforeAll
@@ -74,7 +89,8 @@ describeOrSkip('SEFAZ-SP homologação smoke (typed)', () => {
     warnIfCertNearExpiry(cert);
   });
 
-  it('consultarStatusServico returns a typed TRetConsStatServ with cStat=107', async () => {
+  // Budget: PROBE_ATTEMPTS × the 30 s SOAP timeout + the waits between them.
+  it('consultarStatusServico returns a typed TRetConsStatServ with cStat=107', async (ctx) => {
     assertCertNotExpired(cert); // fail fast before any SEFAZ traffic
     // SEFAZ chains through Brazilian CAs that aren't all in Node's bundled
     // Mozilla list. Resolution order:
@@ -93,14 +109,34 @@ describeOrSkip('SEFAZ-SP homologação smoke (typed)', () => {
     const url = getEndpoints('SP', 'homologacao').NfeStatusServico;
     const call: SefazCall = { url, cert, agent, tpAmb: '2', timeoutMs: 30_000 };
 
-    const result = await consultarStatusServico(call, { cUF: '35' });
+    // Only `NFeTransportError` is turned into a verdict; any other throw (XSD
+    // gate, produção guard, parse) propagates and fails this test as before.
+    const probe = await probeSefazStatus(
+      () => consultarStatusServico(call, { cUF: '35' }),
+      PROBE_FILE
+        ? { attempts: PROBE_ATTEMPTS, delayMs: PROBE_DELAY_MS }
+        : { attempts: 1, delayMs: 0 },
+    );
 
-    expect(result.tpAmb).toBe('2');
-    // 107 (operating) is the happy path; 108/109 (paralisado) is a
-    // non-failure outcome that still proves the typed pipeline works.
-    expect(['107', '108', '109']).toContain(result.cStat);
-    expect(result.xMotivo).toBeTruthy();
-    expect(result.cUF).toBe('35');
-    logSefaz('SEFAZ-SP homologação', result);
-  }, 45_000);
+    const result = probe.answer;
+    if (result) {
+      expect(result.tpAmb).toBe('2');
+      // 107 (operating) is the happy path; 108/109 (paralisado) is a
+      // non-failure outcome that still proves the typed pipeline works.
+      expect(['107', '108', '109']).toContain(result.cStat);
+      expect(result.xMotivo).toBeTruthy();
+      expect(result.cUF).toBe('35');
+      logSefaz('SEFAZ-SP homologação', result);
+    }
+    // A transport error that is not an outage (TLS, 4xx, SOAP Fault, …).
+    if (probe.verdict === 'failed') throw probe.error ?? new Error(probe.reason);
+
+    if (PROBE_FILE)
+      writeSefazProbeVerdict(PROBE_FILE, { verdict: probe.verdict, reason: probe.reason });
+    if (probe.verdict === 'unavailable') {
+      // Historic semantics outside the probe step: an unreachable SEFAZ fails.
+      if (!PROBE_FILE && probe.error) throw probe.error;
+      if (PROBE_FILE) ctx.skip(`SEFAZ-SP homologação unavailable — ${probe.reason}`);
+    }
+  }, 150_000);
 });

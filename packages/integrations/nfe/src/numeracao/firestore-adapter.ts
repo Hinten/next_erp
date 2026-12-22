@@ -77,8 +77,7 @@ export const NFE_CONFIG_TX_BACKOFF_MAX_MS = 1000;
 const GRPC_ABORTED = 10;
 
 /**
- * Narrow to a Firestore `ABORTED` transaction conflict. Mirrors the
- * duck-typed error inspection used in `apps/integrations/app/api/admin/*`
+ * Narrow to a Firestore `ABORTED` transaction conflict by duck-typing
  * — the Admin SDK doesn't export a transaction-aborted class to
  * `instanceof`, so we narrow on `Error` + a numeric `code === 10`.
  */

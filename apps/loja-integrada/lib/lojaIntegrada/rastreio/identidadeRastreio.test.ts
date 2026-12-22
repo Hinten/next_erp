@@ -33,6 +33,7 @@ function pedido(over: Record<string, unknown> = {}): Record<string, unknown> {
       codRastreio: 'PJ258408772BR',
       externalId: '69291055',
     },
+    timestamp: 1_765_000_000_000_000,
     cliente: { nome: 'Comprador' },
     ...over,
   };
@@ -46,7 +47,14 @@ describe('pedidoRastreioLi: the identity proof', () => {
       codRastreio: 'PJ258408772BR',
       externalId: '69291055',
       estadoFrete: ESTADO_FRETE.postado,
+      timestamp: 1_765_000_000_000_000,
     });
+  });
+
+  it('the stored creation `timestamp` passes through RAW, whatever its shape (the age check reads it)', () => {
+    for (const timestamp of ['2025-02-14T11:27:21Z', 1_765_000_000_000, null, undefined, 'x']) {
+      expect(pedidoRastreioLi(ID_CONTA1_165, pedido({ timestamp }))?.timestamp).toBe(timestamp);
+    }
   });
 
   it('EQUAL pair: a migrated NUMBER numero and a `documents/` conta ref are the same order', () => {
@@ -83,6 +91,7 @@ describe('pedidoRastreioLi: the identity proof', () => {
       codRastreio: undefined,
       externalId: undefined,
       estadoFrete: undefined,
+      timestamp: 1_765_000_000_000_000,
     });
   });
 });

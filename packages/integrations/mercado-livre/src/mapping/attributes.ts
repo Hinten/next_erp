@@ -43,8 +43,10 @@ export function attrSku(sku: string): MlAttribute {
  * custom attribute contributes its *name* to that hash ("os customizados apenas
  * contribuem com seu id e nome para o cálculo") — so renaming this string moves
  * every member of every família that carries it into a DIFFERENT família.
- * Its *value* is explicitly free to vary, which is what lets an edited parent
- * sku republish safely; see {@link attrSkuPai}.
+ * Its *value* is explicitly free to vary between members — but since ML's
+ * 21/12/2026 change NOT free to edit on `PUT /items`: a custom is a grouping
+ * attribute, so a member update never carries it (`userProductGrouping.ts`) and an
+ * edited parent sku is refused by the publish pre-flight; see {@link attrSkuPai}.
  * Pinned by a test asserting the literal, because every other reference goes
  * through this constant and a rename would otherwise be invisible to the suite.
  *

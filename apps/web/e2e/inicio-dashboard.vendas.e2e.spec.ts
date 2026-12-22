@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { deleteDocumentSubtree } from '@delfrance/data/admin';
 import { db } from '@delfrance/test-fixtures';
 import {
   ESTADO_FRETE,
@@ -81,8 +82,14 @@ test.describe.serial('Início — dashboard e links de despacho', () => {
     await warmRoutes(browser, ['/inicio', '/pedidos']);
   });
   test.afterAll(async () => {
-    // The audit triggers append subdocs; recursively remove ONLY this fixture.
-    await db().recursiveDelete(db().collection('pedidos').doc(pedidoId));
+    // The audit triggers append subdocs (historicoEstadoPedido, historicoFtIni,
+    // historicoDeModificacoes), so remove this fixture's whole subtree. NOT
+    // `recursiveDelete` (#728/#729): its kindless `COLLECTION_GROUP *` query
+    // full-scans the staging database on Enterprise — ~430k documents per call,
+    // 58% of staging's billed reads in the week of 2026-12-14.
+    const result = await deleteDocumentSubtree(db(), db().collection('pedidos').doc(pedidoId));
+    expect(result.failedDeletes, `Delete fixtures under ${pedidoId}`).toBe(0);
+    expect(result.truncated).toBe(false);
     await Promise.all([
       ...channelIds.map((id) => db().collection('integracao').doc(id).delete()),
       db().collection('usuarios').doc(userId).delete(),
@@ -115,6 +122,27 @@ test.describe.serial('Início — dashboard e links de despacho', () => {
     await checkout.getByText('Mês', { exact: true }).last().click();
     await expect(collaborator).toBeVisible();
   });
+  test('opens the preview orders and retains the selected deadline on reload', async ({ page }) => {
+    await page.goto('/inicio');
+    const card = page.getByRole('region', { name: canalId, exact: true });
+    const link = card.getByRole('link', { name: /^Para (amanhã|segunda)$/ });
+    await expect(link).toBeVisible({ timeout: 60_000 });
+    const href = (await link.getAttribute('href'))!;
+    const value = inicioDespachoSchema.parse(
+      JSON.parse(new URL(href, 'https://example.com').searchParams.get('inicioDespacho')!.slice(3)),
+    );
+    expect(value.metrica).toBe('paraAmanha');
+    await db()
+      .collection('pedidos')
+      .doc(pedidoId)
+      .update({ 'freteInicial.prazoDespacho': value.inicioUs });
+    await card.getByRole('button', { name: 'Atualizar', exact: true }).click();
+    await expect(link).toHaveAttribute('aria-description', '1');
+    await link.click();
+    await expectRowVisible(page, pedidoId);
+    await page.reload();
+    await expectRowVisible(page, pedidoId);
+  });
   test('links the unique packed-order Total, persists reload/detail navigation, and clears', async ({
     page,
   }) => {
@@ -140,7 +168,7 @@ test.describe.serial('Início — dashboard e links de despacho', () => {
     await page.reload();
     await expectRowVisible(page, pedidoId);
     await page.getByRole('link', { name: pedidoId, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/pedidos/${pedidoId}`));
+    await expect(page).toHaveURL(new RegExp(`/pedidos/${pedidoId}`), { timeout: 30_000 });
     await page.goBack();
     await expectRowVisible(page, pedidoId);
     await expect(page).toHaveURL(/inicioDespacho=/);

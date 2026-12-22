@@ -14,7 +14,7 @@ export interface CheckoutReducerHandle {
   /**
    * Advance the epoch and return the new value. The SYNCHRONOUS source of truth
    * for "which pedido is current" — call it right before dispatching a
-   * `load/start` / `clear` / `reset` (pass the returned epoch into that action),
+   * `load/start` / `reset` (pass the returned epoch into that action),
    * and read {@link currentEpoch} when kicking off any other async op so its
    * completion action carries the epoch it started under. See the reducer's
    * epoch-guard doc.

@@ -6,7 +6,7 @@ import {
 } from '@delfrance/integrations-mercado-pago';
 
 import { AGORA_MS } from './testing/suporte';
-import { expirarPreferencia, expirarPreferencias, expirePatch } from './expirar';
+import { causasDaRecusa, expirarPreferencia, expirarPreferencias, expirePatch } from './expirar';
 
 /** The fallback body: the full patch minus `date_of_expiration`. */
 const SEM_PRAZO_OFFLINE = {
@@ -60,6 +60,24 @@ describe('expirarPreferencia — the 400 fallback', () => {
     expect(api.updatePreference.mock.calls[1]![1]).not.toHaveProperty('date_of_expiration');
   });
 
+  it('logs WHY Mercado Pago refused: its message and cause codes', async () => {
+    api.updatePreference.mockRejectedValueOnce(
+      new MercadoPagoHttpError('MP 400: date_of_expiration inválida', 400, {
+        message: 'date_of_expiration inválida',
+        cause: [{ code: 4021, description: 'date_of_expiration must be in the future' }],
+      }),
+    );
+    await expirarPreferencia(comoApi(), 'p1', AGORA_MS);
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mercado-pago] expire refused with 400 — retrying without date_of_expiration',
+      {
+        preferenceId: 'p1',
+        motivo: 'MP 400: date_of_expiration inválida',
+        causas: ['4021: date_of_expiration must be in the future'],
+      },
+    );
+  });
+
   it('throws the RETRY’s error when the fallback is refused too — never a third PUT', async () => {
     const segunda = new MercadoPagoHttpError('MP 400 de novo', 400, {});
     api.updatePreference
@@ -78,6 +96,38 @@ describe('expirarPreferencia — the 400 fallback', () => {
     api.updatePreference.mockRejectedValueOnce(erro);
     await expect(expirarPreferencia(comoApi(), 'p1', AGORA_MS)).rejects.toBe(erro);
     expect(api.updatePreference).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('causasDaRecusa', () => {
+  it('reads `code: description` from each cause, and a lone code or description', () => {
+    expect(
+      causasDaRecusa({
+        cause: [
+          { code: 'invalid_date', description: 'bad' },
+          { code: 7 },
+          { description: 'só texto' },
+        ],
+      }),
+    ).toEqual(['invalid_date: bad', '7', 'só texto']);
+  });
+
+  it('near-miss: takes NOTHING else from the body — other fields, odd items and odd shapes', () => {
+    expect(
+      causasDaRecusa({
+        message: 'm',
+        payer: { email: 'x' },
+        cause: [null, 'texto', { code: { aninhado: 1 } }, { outro: 'y' }],
+      }),
+    ).toEqual([]);
+    expect(causasDaRecusa({ cause: 'não é lista' })).toEqual([]);
+    expect(causasDaRecusa('corpo em texto')).toEqual([]);
+    expect(causasDaRecusa(null)).toEqual([]);
+  });
+
+  it('keeps at most five', () => {
+    const cause = Array.from({ length: 7 }, (_, i) => ({ code: i }));
+    expect(causasDaRecusa({ cause })).toEqual(['0', '1', '2', '3', '4']);
   });
 });
 

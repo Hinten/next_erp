@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -205,28 +206,31 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
     await expect(page).toHaveURL(/\/listas-de-precos\/novo$/);
   });
 
-  test('a formula row marked for deletion is stripped before validation, so save succeeds', async ({
-    page,
-  }) => {
-    const nome = `${prefix}-deletada`;
-    await page.goto('/listas-de-precos/novo');
-    await fillField(page, 'Nome', nome);
-    await page.getByRole('tab', { name: 'Fórmulas de cálculo' }).click();
-    await page.getByRole('button', { name: 'Adicionar fórmula', exact: true }).click();
-    // Leave the row invalid (unparsable formula, zero limiar) — normally
-    // blocked by F1 — then mark it for deletion instead of fixing it.
-    await fillField(page, 'Fórmula 1', 'C*');
-    await page.getByRole('button', { name: 'Excluir fórmula 1', exact: true }).click();
-    await expect(page.getByText('Será excluída')).toBeVisible();
+  superUserTest(
+    'a formula row marked for deletion is stripped before validation, so save succeeds',
+    async ({ page }) => {
+      const nome = `${prefix}-deletada`;
+      await page.goto('/listas-de-precos/novo');
+      await fillField(page, 'Nome', nome);
+      await page.getByRole('tab', { name: 'Fórmulas de cálculo' }).click();
+      await page.getByRole('button', { name: 'Adicionar fórmula', exact: true }).click();
+      // Leave the row invalid (unparsable formula, zero limiar) — normally
+      // blocked by F1 — then mark it for deletion instead of fixing it.
+      await fillField(page, 'Fórmula 1', 'C*');
+      await page.getByRole('button', { name: 'Excluir fórmula 1', exact: true }).click();
+      await expect(page.getByText('Será excluída')).toBeVisible();
 
-    await clickSave(page, 'Criar');
-    await page.waitForURL(/\/listas-de-precos\/[^/]+\/editar$/, { timeout: 15_000 });
-    await expect.poll(() => docExistsByName('listaDePrecos', nome), { timeout: 15_000 }).toBe(true);
+      await clickSave(page, 'Criar');
+      await page.waitForURL(/\/listas-de-precos\/[^/]+\/editar$/, { timeout: 15_000 });
+      await expect
+        .poll(() => docExistsByName('listaDePrecos', nome), { timeout: 15_000 })
+        .toBe(true);
 
-    const data = await getListaDePrecosByName(nome);
-    // The only row was marked for deletion → the array collapses to null.
-    expect(data?.formulasCalculoPreco).toBeNull();
-  });
+      const data = await getListaDePrecosByName(nome);
+      // The only row was marked for deletion → the array collapses to null.
+      expect(data?.formulasCalculoPreco).toBeNull();
+    },
+  );
 
   test('opens an existing lista from the list (redirects to the editor)', async ({ page }) => {
     await page.goto('/listas-de-precos');
@@ -277,29 +281,34 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
       .toBe(1);
   });
 
-  test('staged deletion: marking a formula defers removal until save', async ({ page }) => {
-    await page.goto(`/listas-de-precos/${row(3)}/editar`);
-    await page.getByRole('tab', { name: 'Fórmulas de cálculo' }).click();
-    await expect(page.getByLabel('Fórmula 1', { exact: true })).toHaveValue('C*2');
+  superUserTest(
+    'staged deletion: marking a formula defers removal until save',
+    async ({ page }) => {
+      await page.goto(`/listas-de-precos/${row(3)}/editar`);
+      await page.getByRole('tab', { name: 'Fórmulas de cálculo' }).click();
+      await expect(page.getByLabel('Fórmula 1', { exact: true })).toHaveValue('C*2');
 
-    // Mark → "Será excluída" appears; undo → it reverts; re-mark → save drops it.
-    await page.getByRole('button', { name: 'Excluir fórmula 1', exact: true }).click();
-    await expect(page.getByText('Será excluída')).toBeVisible();
-    await page.getByRole('button', { name: 'Desfazer exclusão da fórmula 1', exact: true }).click();
-    await expect(page.getByText('Será excluída')).toHaveCount(0);
+      // Mark → "Será excluída" appears; undo → it reverts; re-mark → save drops it.
+      await page.getByRole('button', { name: 'Excluir fórmula 1', exact: true }).click();
+      await expect(page.getByText('Será excluída')).toBeVisible();
+      await page
+        .getByRole('button', { name: 'Desfazer exclusão da fórmula 1', exact: true })
+        .click();
+      await expect(page.getByText('Será excluída')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Excluir fórmula 1', exact: true }).click();
-    await expect(page.getByText('Será excluída')).toBeVisible();
-    await clickSave(page, 'Salvar alterações');
-    await page.waitForURL(/\/listas-de-precos$/, { timeout: 15_000 });
+      await page.getByRole('button', { name: 'Excluir fórmula 1', exact: true }).click();
+      await expect(page.getByText('Será excluída')).toBeVisible();
+      await clickSave(page, 'Salvar alterações');
+      await page.waitForURL(/\/listas-de-precos$/, { timeout: 15_000 });
 
-    // Every formula removed → the field collapses to null.
-    await expect
-      .poll(async () => (await getListaDePrecosByName(row(3)))?.formulasCalculoPreco, {
-        timeout: 15_000,
-      })
-      .toBeNull();
-  });
+      // Every formula removed → the field collapses to null.
+      await expect
+        .poll(async () => (await getListaDePrecosByName(row(3)))?.formulasCalculoPreco, {
+          timeout: 15_000,
+        })
+        .toBeNull();
+    },
+  );
 
   test('configures a formula bucket per categoria (record editor) and saves', async ({ page }) => {
     await page.goto(`/listas-de-precos/${row(2)}/editar`);
@@ -310,6 +319,14 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
     await page.getByRole('button', { name: 'Adicionar fórmula', exact: true }).click();
     await fillField(page, 'Limiar 1', '80');
     await fillField(page, 'Fórmula 1', 'C*1,3');
+    await page.getByRole('button', { name: 'Adicionar faixa de peso', exact: true }).click();
+    await fillField(page, 'Peso máximo 1 da fórmula 1', '2');
+    await fillField(page, 'Taxa fixa por peso 1 da fórmula 1', '5');
+    await clickSaveAndContinue(page);
+    await expectToast(page, /Salvo/);
+    await expect(page.getByRole('button', { name: 'Excluir fórmula 1', exact: true })).toHaveCount(
+      0,
+    );
 
     await page.getByRole('tab', { name: 'Fórmulas por categoria' }).click();
     await selectFieldWithSearch(page, 'Adicionar categoria', catId);
@@ -325,6 +342,17 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
       'C*1,3',
       { timeout: 10_000 },
     );
+    const deleteCopiedFormula = page.getByRole('button', {
+      name: `Excluir fórmula 1 da categoria ${catId}`,
+      exact: true,
+    });
+    await deleteCopiedFormula.click();
+    await page
+      .getByRole('button', { name: `Desfazer exclusão da fórmula 1 da categoria ${catId}` })
+      .click();
+    await page
+      .getByRole('button', { name: `Excluir faixa de peso 1 da fórmula 1 da categoria ${catId}` })
+      .click();
     // The picked categoria becomes a card; rename it and save.
     await fillField(page, `Nome da categoria ${catId}`, 'Camisetas');
     await clickSave(page, 'Salvar alterações');
@@ -352,6 +380,17 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
     expect(formulas).toHaveLength(1);
     expect(formulas?.[0]?.formula).toBe('C*1,3');
     expect(formulas?.[0]?.limiar).toBe(80);
+    expect(formulas?.[0]?.faixasTaxaFixaPeso).toBeNull();
+    expect(data?.formulasCalculoPreco).toMatchObject([
+      { faixasTaxaFixaPeso: [{ pesoMaxKg: 2, taxaFixa: 5 }] },
+    ]);
+
+    await page.goto(`/listas-de-precos/${row(2)}/editar`);
+    await page.getByRole('tab', { name: 'Fórmulas por categoria' }).click();
+    await expect(page.getByLabel(`Fórmula 1 da categoria ${catId}`, { exact: true })).toHaveValue(
+      'C*1,3',
+    );
+    await expect(deleteCopiedFormula).toHaveCount(0);
   });
 
   test('edits a lista and continues editing', async ({ page }) => {
@@ -362,7 +401,7 @@ test.describe.serial('Listas de preços e2e — TableView / ObjectView', () => {
     await expect(page).toHaveURL(/\/listas-de-precos\/[^/]+\/editar$/);
   });
 
-  test('deletes a lista through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a lista through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/listas-de-precos/${row(7)}/editar`);
     await confirmDelete(page);
     await page.waitForURL(/\/listas-de-precos$/, { timeout: 15_000 });

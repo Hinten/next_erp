@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -34,7 +35,7 @@ export default function GrupoVariacaoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   // Each link tab publishes the form's seed to its state; `validar` checks the
   // links this save edits against it (see `estadoVinculadorLi`).
@@ -53,6 +54,7 @@ export default function GrupoVariacaoPage() {
   );
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(grupoDeVariacoesCollection.docRef(db, {}, id));
     router.replace('/variacoes');
   }

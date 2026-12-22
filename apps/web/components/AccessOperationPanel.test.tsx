@@ -6,9 +6,10 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 const m = vi.hoisted(() => ({
   read: vi.fn(),
   retry: vi.fn(),
-  token: vi.fn().mockResolvedValue('token'),
 }));
-vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { uid: 'actor', getIdToken: m.token } }) }));
+// No `getIdToken`: the callables attach the signed-in user's token themselves,
+// so a component that still fetched one would throw here.
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { uid: 'actor' } }) }));
 vi.mock('@/lib/admin/access', () => ({
   readAccessOperation: m.read,
   retryAccessOperation: m.retry,
@@ -63,6 +64,7 @@ describe('access operation progress', () => {
     wrap(<AccessOperationPanel id="op" />);
     expect(await screen.findByText(/o registro ainda não mudou/)).toBeTruthy();
     expect(screen.queryByText('Atualização concluída')).toBeNull();
+    expect(m.read).toHaveBeenCalledWith('op');
   });
   it('shows a rejected operation and preserves its durable link', async () => {
     m.read.mockResolvedValue({
@@ -86,7 +88,7 @@ describe('access operation progress', () => {
     wrap(<AccessOperationPanel id="op" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Retomar atualização' }));
     expect(await screen.findByText('Atualização concluída')).toBeTruthy();
-    expect(m.retry).toHaveBeenCalledWith('op', 'token');
+    expect(m.retry).toHaveBeenCalledWith('op');
     expect(screen.queryByRole('link', { name: 'Abrir registro' })).toBeNull();
   });
   it('restores the operation ID for the same user and editor after remount', async () => {

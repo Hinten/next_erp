@@ -4,7 +4,7 @@ import { defineAdminCollection } from '../defineAdminCollection';
 
 /**
  * Admin-SDK handle for the `pedidos` collection. The Melhor Envio freight
- * routes in apps/integrations use it to anchor a bought label
+ * routes in apps/melhor-envio use it to anchor a bought label
  * (`freteInicial.printLabelId`, persisted before checkout) and to apply
  * estado/codRastreio updates — including the webhook receiver, which finds the
  * pedido by `freteInicial.printLabelId`. Those writes use dot-path

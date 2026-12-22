@@ -1,6 +1,10 @@
 import type { Firestore } from 'firebase-admin/firestore';
 
-import { nfeConfigCollection, nfev4Collection } from '@delfrance/data/admin/collections';
+import {
+  nfeConfigCollection,
+  nfev4Collection,
+  pedidoCollection,
+} from '@delfrance/data/admin/collections';
 import {
   applyOutcome,
   autorizarLote,
@@ -9,9 +13,9 @@ import {
   consultarSituacaoNFe,
   extractCNFFromChave,
   generateNFe,
-  isBloqueada,
   isCStat,
   NFeConfigNotFoundError,
+  NFeTransportError,
   nextConsultaDelayMs,
   outcomeFromInfProt,
   outcomeFromRetConsSit,
@@ -19,6 +23,7 @@ import {
   resolveTpEmis,
   sanitizeNFeText,
   signNFe,
+  slotEncerrado,
   type NFeStatePatch,
   type SefazCall,
   type SefazOutcome,
@@ -31,7 +36,10 @@ import {
   CONTINGENCIA_MODO,
   emissaoNFeBloqueadaPorEstado,
   ESTADO_NFE,
+  ESTADO_PEDIDO,
+  FIN_NFE_OPERACAO,
   nfeConfigSchema,
+  origemDevolucaoCancelada,
   TIPO_NFE,
   type ContingenciaModo,
   type EstadoPedido,
@@ -42,7 +50,12 @@ import {
 import type { NFeBaseRuntime, NFeRuntime } from '../runtime';
 import { resolveFilialRuntime } from '../filial-cert';
 import { safeLog } from '../log';
-import { NFeBlockedError, NFeOrchestratorError } from './errors';
+import {
+  MENSAGEM_ENVIO_SEM_RESPOSTA,
+  NFeBlockedError,
+  NFeEnvioSemRespostaError,
+  NFeOrchestratorError,
+} from './errors';
 import { descreverFalhaConhecida } from './falhas';
 import {
   createBatchReadContext,
@@ -67,12 +80,14 @@ import {
 import {
   buildEnviNFeMsgFromConsulta,
   buildEnviNFeMsgFromLote,
+  buildEnviNFeMsgSemResposta,
   buildProcForAuthorizedOutcome,
   enviNfeCollection,
   envioEmCurso,
   envioEmCursoAte,
   existingToEmitResult,
   gravarAncoraDoLote,
+  marcarEnvioSemResposta,
   outcomeFromConsReci,
   persistPatchUnlessFinal,
   recusaToEmitResult,
@@ -148,6 +163,24 @@ export type TxOutcome =
  */
 export type OrigemDosBytes = 'gerados' | 'armazenados' | 'pos-epec';
 
+/** Only the return may emit. Verify both ends of the link written at creation. */
+async function devolucaoDeVendaCancelada(fs: Firestore, bundle: PedidoBundle, pedidoId: string) {
+  const origemId = origemDevolucaoCancelada(bundle.pedido);
+  if (
+    origemId === null ||
+    bundle.operacao.finNFe !== FIN_NFE_OPERACAO.devolucao ||
+    bundle.operacao.tipo !== TIPO_NFE.entrada
+  )
+    return false;
+  const origem = (await pedidoCollection.docRef(fs, {}, origemId).get()).data();
+  return (
+    origem?.ehSaida === true &&
+    origem.estado === ESTADO_PEDIDO.cancelado &&
+    Array.isArray(origem.entradasRelacionadas) &&
+    origem.entradasRelacionadas.includes(pedidoId)
+  );
+}
+
 /**
  * Phase 1 of the emit cycle: load + resolve + validate + compute the
  * stable nfev4 doc id. Pure (no SOAP, no Firestore writes). Throws
@@ -176,7 +209,11 @@ export async function prepareEmission(
   // — issuing one creates an undue tax liability. Blocks both the single-emit
   // route (→ 409) and the batch (→ "não emitidas" bucket).
   const estado = (bundle.pedido as { estado?: EstadoPedido }).estado;
-  if (estado != null && emissaoNFeBloqueadaPorEstado(estado)) {
+  if (
+    estado != null &&
+    emissaoNFeBloqueadaPorEstado(estado) &&
+    !(await devolucaoDeVendaCancelada(fs, bundle, pedidoId))
+  ) {
     throw new NFeBlockedError(
       pedidoId,
       `estado '${estado}' não permite emissão de NF-e (venda cancelada/estornada/fraude)`,
@@ -427,7 +464,7 @@ export function buildNfeDocWrite(
  * §1 a sync reply — whose LOTE cStat was 103/104/105
  * (`patchForLoteSemRecibo`): the doc matches this predicate's shape, but it
  * carries a `STATUS_BLOQUEADORES` cStat, so both emit paths stop at
- * `isBloqueada` BEFORE this branch. An operator re-emit of it is a no-op — the
+ * `slotEncerrado` BEFORE this branch. An operator re-emit of it is a no-op — the
  * persisted doc comes back `reused` (the web dialog's "Em processamento") with
  * no SEFAZ call and no regeneration — and only the backstop sweep's
  * `consSitNFe(chave)` ever recovers it.
@@ -459,13 +496,83 @@ function isCrashWindowAnchor(
  * a crash-window retransmit stamps it because its SOAP call follows; a batch
  * reuse member stamped in 4a does not — its bytes are generated in 4b, which
  * may still fail, and a failed member must stay re-emittable at once.
+ *
+ * A claim that stamps the reservation also clears `error`: the stored bytes
+ * are about to be sent again, so a "no answer from SEFAZ" mark left by an
+ * earlier send (`marcarEnvioSemResposta`) no longer describes the doc. If this
+ * send gets no answer either, its own run marks it again.
  */
 function loteStampMerge(idLote: number, envioEmCursoAteUs?: MicrosSinceEpoch) {
   return nfev4Collection.parseMerge({
     idLote: String(idLote),
-    ...(envioEmCursoAteUs != null ? { proximaConsultaEm: envioEmCursoAteUs } : {}),
+    ...(envioEmCursoAteUs != null ? { proximaConsultaEm: envioEmCursoAteUs, error: null } : {}),
     ultima_modificacao: new Date().toISOString(),
   });
+}
+
+/** One NF-e a lote sent — what `registrarEnvioSemResposta` records for it. */
+interface MembroEnviado {
+  readonly pedidoId: string;
+  readonly nfeRef: FirebaseFirestore.DocumentReference;
+  readonly chave: string;
+  readonly signedXml: string;
+}
+
+/**
+ * `autorizarLote` threw `NFeTransportError` — the send got no answer, so SEFAZ
+ * may or may not hold these NF-es. Record it and stop; nothing is retried
+ * (Lucas, 2026-12-13: "Se der timeout salve o erro, não precisa ficar dando
+ * retry"). For each member: an `enviNfe` audit row (estado `'e'`, the
+ * transport's message), then the `error` mark on its anchor, guarded on this
+ * run's `idLote` (`marcarEnvioSemResposta`). The operator re-sends with
+ * "Emitir NF-e", which retransmits the stored bytes and recovers the NF-e
+ * whether or not SEFAZ received the first send.
+ *
+ * Returns the error the caller throws (single emit) or reports per member
+ * (batch). A Firestore failure here propagates as itself: the anchor is then
+ * left exactly as it was before this mark existed.
+ */
+async function registrarEnvioSemResposta(args: {
+  readonly fs: Firestore;
+  readonly filialId: string;
+  readonly tpEmis: TpEmis;
+  readonly idLote: number;
+  readonly indSinc: '0' | '1';
+  readonly membros: ReadonlyArray<MembroEnviado>;
+  readonly falha: NFeTransportError;
+}): Promise<NFeEnvioSemRespostaError> {
+  const { fs, filialId, tpEmis, idLote, indSinc, membros, falha } = args;
+  // The message only — `responseBody` stays out of logs and documents (rule 9).
+  const detalhe = `${falha.name}: ${falha.message}`;
+  safeLog(
+    'warn',
+    `[nfe/orchestrator] lote ${idLote} (filial ${filialId}): sem resposta da SEFAZ ` +
+      `para ${membros.length} NF-e(s) — ${detalhe}. Nada será reenviado automaticamente.`,
+  );
+  const mensagem = `${MENSAGEM_ENVIO_SEM_RESPOSTA} Detalhe: ${falha.message}`;
+  await Promise.all(
+    membros.map(async (m) => {
+      await enviNfeCollection(fs, filialId).add(
+        buildEnviNFeMsgSemResposta({
+          chave: m.chave,
+          idLote,
+          tpEmis,
+          signedXml: m.signedXml,
+          indSinc,
+          erro: detalhe,
+        }),
+      );
+      const marcado = await marcarEnvioSemResposta(fs, m.nfeRef, idLote, mensagem);
+      if (!marcado.written) {
+        safeLog(
+          'debug',
+          `[nfe/orchestrator] lote ${idLote}: ${m.nfeRef.path} changed since the send ` +
+            `(estado=${marcado.estadoAtual}) — envio sem resposta not marked on it`,
+        );
+      }
+    }),
+  );
+  return new NFeEnvioSemRespostaError(MENSAGEM_ENVIO_SEM_RESPOSTA, falha);
 }
 
 /**
@@ -494,7 +601,7 @@ export async function runAllocateGenerateSignTx(
     const nfeSnap = await tx.get(nfeRef);
     const existing = nfeSnap.exists ? (nfeSnap.data() as NotaFiscalEletronica) : null;
 
-    // EPEC-approved docs (estado 'p') are checked BEFORE isBloqueada — their
+    // EPEC-approved docs (estado 'p') are checked BEFORE slotEncerrado — their
     // event cStat (135/136) is not in STATUS_BLOQUEADORES, so they'd
     // otherwise fall into the reuse branch and re-send a duplicate EPEC.
     // The emit cycle routes them into the pós-EPEC full transmission.
@@ -502,16 +609,20 @@ export async function runAllocateGenerateSignTx(
       return { skip: true, epecPending: true, existing };
     }
 
-    // Bloqueada NFes (cStat in STATUS_BLOQUEADORES) short-circuit —
-    // covers both the normal pre-check AND the race where another emit
-    // wrote the doc between attempts of this transaction.
+    // A closed slot short-circuits (`slotEncerrado`: a STATUS_BLOQUEADORES
+    // cStat, or a cancelada / numeracaoInutilizada doc whatever its cStat —
+    // a cancelamento by this app leaves the event's 135/155/573, which no
+    // cStat check catches). Regenerating it would re-send a número SEFAZ
+    // already consumed and overwrite its `xml_nfe_proc`. Covers both the
+    // normal pre-check AND the race where another emit wrote the doc between
+    // attempts of this transaction.
     // An EPEC an earlier, DIFFERENT send holds this número/chave for (#1675,
     // fresh bytes + 485/573): never re-sent — manual conciliation only.
-    if (existing && (isBloqueada(existing.cStat) || epecPendenteDeConciliacao(existing))) {
+    if (existing && (slotEncerrado(existing) || epecPendenteDeConciliacao(existing))) {
       safeLog(
         'debug',
-        `[nfe/orchestrator] pedido '${pedidoId}' has existing bloqueada NFe ` +
-          `(cStat=${existing.cStat}) — skipping emit and returning persisted state`,
+        `[nfe/orchestrator] pedido '${pedidoId}' has a closed NFe slot ` +
+          `(estado=${existing.estado}, cStat=${existing.cStat}) — skipping emit and returning persisted state`,
       );
       return { skip: true, existing };
     }
@@ -554,8 +665,8 @@ export async function runAllocateGenerateSignTx(
 
     safeLog(
       'debug',
-      `[nfe/orchestrator] No bloqueada NFe found for pedidoId '${pedidoId}' — proceeding with emit. ` +
-        `Existing NFe doc ${existing ? 'is not bloqueada (cStat=' + existing.cStat + ')' : 'does not exist'}.`,
+      `[nfe/orchestrator] No closed NFe slot found for pedidoId '${pedidoId}' — proceeding with emit. ` +
+        `Existing NFe doc ${existing ? 'is not closed (cStat=' + existing.cStat + ')' : 'does not exist'}.`,
     );
 
     const cfgSnap = await tx.get(nfeConfigRef);
@@ -799,7 +910,9 @@ export async function runChunkAllocateTx(
         members.push({ skip: true, pedidoId: sp.pedidoId, prep: sp.prep, existing });
         continue;
       }
-      if (existing && (isBloqueada(existing.cStat) || epecPendenteDeConciliacao(existing))) {
+      // A closed slot (`slotEncerrado`, see runAllocateGenerateSignTx) never
+      // rides a lote: no reuse stamp, no regenerate — reported as is.
+      if (existing && (slotEncerrado(existing) || epecPendenteDeConciliacao(existing))) {
         members.push({ skip: true, pedidoId: sp.pedidoId, prep: sp.prep, existing });
         continue;
       }
@@ -1280,10 +1393,26 @@ export async function emitirPedido(
 
   const call: SefazCall = sefazCallFor(rt, prep.tpEmis, 'NfeAutorizacao');
 
-  const retEnvi = await autorizarLote(call, {
-    idLote: String(idLote),
-    NFe: [signedXml],
-  });
+  let retEnvi: TRetEnviNFe;
+  try {
+    retEnvi = await autorizarLote(call, {
+      idLote: String(idLote),
+      NFe: [signedXml],
+    });
+  } catch (e) {
+    // No answer from SEFAZ: record it on the anchor and stop — never retried
+    // here; the operator re-sends (`registrarEnvioSemResposta`).
+    if (!(e instanceof NFeTransportError)) throw e;
+    throw await registrarEnvioSemResposta({
+      fs,
+      filialId: prep.bundle.filialId,
+      tpEmis: prep.tpEmis,
+      idLote,
+      indSinc: '1',
+      membros: [{ pedidoId, nfeRef: prep.nfeRef, chave, signedXml }],
+      falha: e,
+    });
+  }
   safeLog(
     'debug',
     `[nfe/orchestrator] autorizarLote cStat=${retEnvi.cStat} nRec=${retEnvi.infRec?.nRec ?? '-'}`,
@@ -1522,7 +1651,7 @@ export interface LoteSemReciboPatch {
  *    about any member: the doc stays `enviando` with the cStat recorded —
  *    never `aprovada` without a proc, never a número-reusing `rejeitada`. A
  *    re-emit then either reports it (a `STATUS_BLOQUEADORES` cStat — 100/101/
- *    102/104/150/151 — stops it at `isBloqueada`) or retransmits the SAME
+ *    102/104/150/151 — stops it at `slotEncerrado`) or retransmits the SAME
  *    stored bytes as a #396 crash-window anchor (every other one); it never
  *    regenerates. The doc has no `proximaConsultaEm`, so the sweep's
  *    due-fallback (`isStuckEnviando`) picks it up once its
@@ -1900,11 +2029,35 @@ export async function processChunk(
   const chunkTpEmis = toSend[0]!.prep.tpEmis;
   const call: SefazCall = sefazCallFor(rt, chunkTpEmis, 'NfeAutorizacao');
   const indSinc: '0' | '1' = toSend.length === 1 ? '1' : '0';
-  const retEnvi = await autorizarLote(call, {
-    idLote: String(sharedIdLote),
-    NFe: toSend.map((s) => s.signedXml),
-    indSinc,
-  });
+  let retEnvi: TRetEnviNFe;
+  try {
+    retEnvi = await autorizarLote(call, {
+      idLote: String(sharedIdLote),
+      NFe: toSend.map((s) => s.signedXml),
+      indSinc,
+    });
+  } catch (e) {
+    // No answer from SEFAZ for the whole lote: every member sent is marked and
+    // reported with the same failure; members that never rode the lote
+    // (skipped, failed to generate, refused at 4b) keep their own result.
+    if (!(e instanceof NFeTransportError)) throw e;
+    const falha = await registrarEnvioSemResposta({
+      fs,
+      filialId,
+      tpEmis: chunkTpEmis,
+      idLote: sharedIdLote,
+      indSinc,
+      membros: toSend.map((s) => ({
+        pedidoId: s.pedidoId,
+        nfeRef: s.prep.nfeRef,
+        chave: s.chave,
+        signedXml: s.signedXml,
+      })),
+      falha: e,
+    });
+    txResults.push(...toSend.map((s) => toEmitError(s.pedidoId, falha)));
+    return txResults;
+  }
   safeLog(
     'debug',
     `[nfe/orchestrator] Batch chunk autorizarLote — filial=${filialId} ` +
@@ -2047,7 +2200,7 @@ export async function processChunk(
 /**
  * A batch member's failure as a JSON-safe EmitError — only when its class is a
  * KNOWN failure (`descreverFalhaConhecida`, the one table in `./falhas`, #1654
- * §3): the code is the table's literal, the message the error's own. Anything
+ * §3): a specific validation code takes precedence over the class code. Anything
  * else is a bug and is rethrown as it came (rule 6), so `emitirPedidosLote`
  * rejects and `POST /emitir-lote` answers 500 instead of filing a bug as an
  * ordinary per-pedido error. The price is every other member's report in that
@@ -2056,7 +2209,9 @@ export async function processChunk(
 export function toEmitError(pedidoId: string, reason: unknown): EmitError {
   const falha = descreverFalhaConhecida(reason);
   if (falha == null) throw reason;
-  return { pedidoId, errorCode: falha.codigo, errorMessage: falha.mensagem };
+  const errorCode =
+    reason instanceof NFeOrchestratorError ? (reason.code ?? falha.codigo) : falha.codigo;
+  return { pedidoId, errorCode, errorMessage: falha.mensagem };
 }
 
 /* cStat=539 recovery moved to `./recover539` (keeps the heavy emit graph out of

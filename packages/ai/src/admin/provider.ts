@@ -26,9 +26,10 @@
  * ## Auth
  *
  * Vertex mode with Application Default Credentials. **No API key exists
- * anywhere in this repo**, and `apphosting.yaml` gains no `secret:` entry — the
- * App Hosting compute service account authenticates itself, exactly as
- * `firebase-admin` already does here.
+ * anywhere in this repo**, and no deploy gains a `secret:` entry — the runtime
+ * service account authenticates itself (App Hosting's compute account for the
+ * Mercado Livre agents; the `storage` Functions runtime account for the product
+ * assistant's callables), exactly as `firebase-admin` already does here.
  */
 import { GoogleGenAI, type Part } from '@google/genai';
 import type { AiPromptRequest } from '../prompt';

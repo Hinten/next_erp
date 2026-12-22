@@ -1,17 +1,16 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
 import { grupoDeVariacoesMeta, grupoDeVariacoesSchema } from '@delfrance/schemas';
 import { TableView } from '@delfrance/ui';
-import { usePermission } from '@/lib/auth';
 import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 
 export default function VariacoesPage() {
-  const { allowed: canDelete } = usePermission(PERM.produto.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   return (
     <TableView
@@ -49,6 +48,7 @@ export default function VariacoesPage() {
                   message: 'Grupos excluídos não podem ser restaurados. Confirmar exclusão?',
                 },
                 run: async (rows) => {
+                  if (!canDeleteNow()) return;
                   const db = getFirebaseFirestore();
                   await Promise.all(
                     rows.map((r) => deleteDoc(grupoDeVariacoesCollection.docRef(db, {}, r.id))),

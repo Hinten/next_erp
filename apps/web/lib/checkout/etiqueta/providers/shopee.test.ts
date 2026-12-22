@@ -316,12 +316,12 @@ describe('shopeeProvider — the file', () => {
 
   it('W13 — a charset-suffixed text/plain reaches the agent BARE (round-trip check 2)', async () => {
     const { client } = fakeClient([
-      arquivo('text/plain; charset=utf-8', 'etiqueta-shopee-1234.txt'),
+      arquivo('text/plain; charset=utf-8', 'etiqueta-shopee-1234.zpl2'),
     ]);
     const printJob = vi.fn(async () => 'printed' as const);
     await createShopeeProvider().emitirOuImprimir(makeInput({ client, printJob, formato: 'zpl2' }));
     expect(printJob).toHaveBeenCalledWith(expect.any(Blob), {
-      fileName: 'etiqueta-shopee-1234.txt',
+      fileName: 'etiqueta-shopee-1234.zpl2',
       contentType: 'text/plain',
       tamanho: 'etq',
     });

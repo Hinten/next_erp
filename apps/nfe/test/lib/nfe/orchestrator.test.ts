@@ -36,14 +36,18 @@ import {
   enviarEpec,
   generateNFe,
   isBloqueada,
+  NFeTransportError,
   signNFe,
 } from '@delfrance/integrations-nfe';
+import { buildPfxFixture } from '@delfrance/integrations-nfe/test-helpers/pfx-fixture';
 import {
   CONTINGENCIA_MODO,
   AMBIENTE_NFE,
   CRT,
   CSOSN,
   CST_PIS_COFINS,
+  envioSemResposta,
+  ESTADO_ENVI_NFE_MSG,
   ESTADO_NFE,
   FORMA_PAGAMENTO,
   IND_INCENTIVO,
@@ -65,7 +69,9 @@ import {
   CONSUMO_INDEVIDO_ESPERA_MS,
   consultarPedido,
   emitirPedido,
+  MENSAGEM_ENVIO_SEM_RESPOSTA,
   NFeBlockedError,
+  NFeEnvioSemRespostaError,
   NFeMissingImpostoError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
@@ -73,6 +79,7 @@ import {
 } from '../../../lib/nfe/orchestrator';
 import type { NFeBaseRuntime, NFeRuntime } from '../../../lib/nfe/runtime';
 import type { ConsultaTaskInput, TaskScheduler } from '../../../lib/nfe/tasks';
+import { SLOTS_ENCERRADOS, slotEncerradoDoc } from '../../helpers/slots-encerrados';
 import { assertSignedXmlNeverLost } from '../../helpers/xml-invariant';
 
 const CHAVE = '35260514200166000187550010000000071000000018';
@@ -1678,6 +1685,70 @@ describe('emitirPedido — cStat=539 (duplicidade with different chave)', () => 
 });
 
 describe('emitirPedido — guards', () => {
+  function retornoCancelado(
+    operacao: Record<string, unknown> = {},
+    pedido: Record<string, unknown> = {},
+  ) {
+    const base = pedidoComImposto({
+      ...impostoCsosn102(),
+      cfop: '1202',
+      cfopInterestadual: '2202',
+    });
+    const itens = base.itens as Record<string, Record<string, unknown>[]>;
+    itens['P-1']![0]!.dfeReferenciado = { chaveAcesso: OTHER_CHAVE, nItem: 1 };
+    const fake = fakeFirestore({
+      events: [],
+      pedido: {
+        ...base,
+        ehSaida: false,
+        estado: 'cancelado',
+        saidasRelacionadas: ['VEN'],
+        ...pedido,
+      },
+      operacao: { tipo: 0, finNFe: 4, naturezaDaOperacao: 'Devolução de venda', ...operacao },
+    });
+    fake.docs['pedidos/VEN'] = {
+      ehSaida: true,
+      estado: 'cancelado',
+      entradasRelacionadas: ['PED-1'],
+    };
+    return fake;
+  }
+
+  it('allows a cancelled fiscal return linked to its cancelled sale', async () => {
+    const { fs } = retornoCancelado();
+    vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+    await emitirPedido(fs, fakeRuntime(), 'PED-1');
+    expect(autorizarLote).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['regular entrada', { finNFe: 1 }, {}],
+    ['non-fiscal operation', { ehFiscal: false }, {}],
+    ['outbound operation', { tipo: 1 }, {}],
+    ['manual block', {}, { bloquearEmissaoNFe: true }],
+    ['open dispute', {}, { disputaAbertaEm: 123 }],
+    ['missing link', {}, { saidasRelacionadas: null }],
+    ['multiple sales', {}, { saidasRelacionadas: ['VEN', 'OTHER'] }],
+    ['unrelated sale', {}, { saidasRelacionadas: ['OTHER'] }],
+    ['fraud', {}, { estado: 'fraude' }],
+  ] as const)('still blocks a cancelled return with %s', async (_, operacao, pedido) => {
+    const { fs, writes } = retornoCancelado(operacao, pedido);
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(NFeBlockedError);
+    expect(writes).toHaveLength(0);
+  });
+
+  it.each([
+    { ehSaida: true, estado: 'pago', entradasRelacionadas: ['PED-1'] },
+    { ehSaida: false, estado: 'cancelado', entradasRelacionadas: ['PED-1'] },
+    { ehSaida: true, estado: 'cancelado', entradasRelacionadas: ['OTHER'] },
+  ])('requires the cancelled sale to link back to the return (%j)', async (origem) => {
+    const { fs, docs, writes } = retornoCancelado();
+    docs['pedidos/VEN'] = origem;
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(NFeBlockedError);
+    expect(writes).toHaveLength(0);
+  });
+
   it('throws NFePedidoNotFoundError when the pedido is missing', async () => {
     const events: string[] = [];
     const { fs } = fakeFirestore({ events, pedido: null });
@@ -1753,6 +1824,21 @@ describe('emitirPedido — guards', () => {
     await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toThrow(
       /operacao 'operacao\/O-1' failed operacaoSchema — tipo/,
     );
+  });
+
+  it('emits under a legacy operação that has NO infCpl key (2026-12-15)', async () => {
+    // The Flutter app wrote `infCpl` only when it saved an operação, so an
+    // imported one never re-saved after the field joined its model lacks the
+    // key. A strict read failed every emission under it — the first operator to
+    // hit it was a devolução integral ("infCpl … recebeu undefined").
+    const { fs, docs, writes } = fakeFirestore({ events: [] });
+    delete docs['operacao/O-1']!.infCpl;
+    vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+
+    await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(autorizarLote).toHaveBeenCalledOnce();
+    expect(writes.some((w) => w.path.startsWith('pedidos/PED-1/nfev4/'))).toBe(true);
   });
 
   it('throws NFeOrchestratorError BEFORE allocation when natOp sanitizes to empty (#515)', async () => {
@@ -2302,6 +2388,96 @@ describe('emitirPedido — canonical refs and the delivery address (#422)', () =
     return input;
   }
 
+  it.each([
+    ['SP', 'E-1', '1', '5102', 'Av B', '1', '3550308', '01001000'],
+    ['RJ', 'E-RJ', '2', '6102', 'Rua do Ouvidor', '50', '3304557', '20040030'],
+  ])(
+    'signs a valid %s delivery-only NF-e with the customer identity',
+    async (uf, id, idDest, cfop, street, number, cMun, cep) => {
+      const order = pedido({
+        freteInicial: { enderecoFreteOuterReference: `documents/clientes/C-1/enderecos/${id}` },
+      });
+      delete order.enderecoFiscalOuterRef;
+      const { fs, writes } = fakeFirestore({
+        events: [],
+        pedido: order,
+        extraDocs: { 'clientes/C-1/enderecos/E-RJ': { ...ENTREGA_RJ, cep: '20040-030' } },
+      });
+      const nfe = await vi.importActual<typeof import('@delfrance/integrations-nfe')>(
+        '@delfrance/integrations-nfe',
+      );
+      const cert = nfe.loadCertificateFromBase64(
+        buildPfxFixture({ password: 'pw', commonName: 'ACME:14200166000187' }),
+        'pw',
+      );
+      vi.mocked(generateNFe).mockImplementationOnce(nfe.generateNFe);
+      vi.mocked(signNFe).mockImplementationOnce((xml) => nfe.signNFe(xml, cert));
+      await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+      const xml = vi.mocked(autorizarLote).mock.calls[0]![1].NFe[0]!;
+      await expect(nfe.validateXsd('NFe', xml)).resolves.toBeUndefined();
+      const dest = xml.match(/<dest>.*?<\/dest>/)?.[0];
+      expect(dest).toContain('<CNPJ>99999999000191</CNPJ>');
+      expect(dest).toContain('<IE>222222222</IE>');
+      expect(dest).toContain(`<enderDest><xLgr>${street}</xLgr><nro>${number}</nro>`);
+      expect(dest).toContain(`<cMun>${cMun}</cMun>`);
+      expect(dest).toContain(`<UF>${uf}</UF><CEP>${cep}</CEP>`);
+      expect(xml).not.toContain('<entrega>');
+      expect(xml).not.toContain(ENTREGA_RJ.cpf_cnpj);
+      expect(xml).toContain(`<idDest>${idDest}</idDest>`);
+      expect(xml).toContain(`<CFOP>${cfop}</CFOP>`);
+      expect(writes.some((w) => w.path === 'pedidos/PED-1' || w.path.startsWith('clientes/'))).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([
+    ['neither address', null, {}, false, /endereço fiscal.*endereço de entrega/i],
+    ['malformed ref', 'clientes/C-1/enderecos', {}, false, /enderecoFreteOuterReference/],
+    ['missing doc', 'clientes/C-1/enderecos/GONE', {}, false, /GONE/],
+    ['invalid UF', 'clientes/C-1/enderecos/E-1', { estado: 'Rio' }, false, /estado/],
+    [
+      'foreign shipping on a domestic order',
+      'clientes/C-1/enderecos/E-1',
+      { estado: 'EX', codigoMunicipio: '9999999' },
+      false,
+      /endereço brasileiro/,
+    ],
+    [
+      'municipality in a different state',
+      'clientes/C-1/enderecos/E-1',
+      { codigoMunicipio: '3304557' },
+      false,
+      /codigoMunicipio/,
+    ],
+    [
+      'unresolved municipality',
+      'clientes/C-1/enderecos/E-1',
+      { codigoMunicipio: null, cep: '' },
+      false,
+      /codigoMunicipio/,
+    ],
+    ['export', 'clientes/C-1/enderecos/E-1', {}, true, /endereço fiscal.*exportação/i],
+  ] as const)(
+    'rejects an unusable delivery fallback before allocation — %s',
+    async (_label, ref, endereco, ehExterior, error) => {
+      const { fs, writes } = fakeFirestore({
+        events: [],
+        pedido: pedido({
+          enderecoFiscalOuterRef: null,
+          freteInicial: { enderecoFreteOuterReference: ref },
+        }),
+        endereco,
+        operacao: { ehExterior },
+      });
+      await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toThrow(error);
+      expect(writes).toHaveLength(0);
+      expect(generateNFe).not.toHaveBeenCalled();
+      expect(autorizarLote).not.toHaveBeenCalled();
+    },
+  );
+
   it('a pedido whose refs are ALL canonical `documents/…` loads and emits', async () => {
     const { fs } = fakeFirestore({
       events: [],
@@ -2443,9 +2619,15 @@ describe('emitirPedido — dedup (stable s${tpEmis} doc id)', () => {
     expect(nfeWrite?.path).toBe('pedidos/PED-1/nfev4/s1');
   });
 
-  it('returns existing result without re-emitting when cStat is bloqueada (100)', async () => {
+  it.each([true, false])('reuses cStat 100 (fiscal ref: %s)', async (fiscal) => {
     const events: string[] = [];
     const { fs, writes, docs } = fakeFirestore({ events });
+    if (!fiscal) {
+      docs['pedidos/PED-1']!.enderecoFiscalOuterRef = null;
+      docs['pedidos/PED-1']!.freteInicial = {
+        enderecoFreteOuterReference: 'clientes/C-1/enderecos/E-1',
+      };
+    }
     docs['pedidos/PED-1/nfev4/s1'] = {
       numeracao: 7,
       serie: 1,
@@ -2761,6 +2943,81 @@ describe('emitirPedido — dedup (stable s${tpEmis} doc id)', () => {
     const cfgWrite = writes.find((w) => w.path === 'filiais/F-1/nfeconfig/default');
     expect(cfgWrite?.data.numeracao_atual).toBe(100); // unchanged — reused
     expect(cfgWrite?.data.idLote).toBe(21); // 20 + 1 — still bumped
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A closed slot is reported, never regenerated (`slotEncerrado`). After a
+// cancelamento by this app the slot stays `cancelada` with the EVENT's cStat
+// (135/155/573) — not in STATUS_BLOQUEADORES — so a re-emit took the reuse
+// branch: it regenerated with the número/série/cNF SEFAZ had consumed, re-sent
+// it, and the full overwrite wiped the cancelled `xml_nfe_proc`. The same for a
+// numeracaoInutilizada doc, whatever its cStat.
+// ---------------------------------------------------------------------------
+
+describe('emitirPedido — a closed slot is reported, never regenerated (slotEncerrado)', () => {
+  const NFEV4 = 'pedidos/PED-1/nfev4/s1';
+  const CONFIG = 'filiais/F-1/nfeconfig/default';
+
+  it.each(SLOTS_ENCERRADOS)(
+    '$caso → reused as is: nothing generated, sent or written',
+    async (slot) => {
+      const events: string[] = [];
+      const { fs, writes, docs } = fakeFirestore({
+        events,
+        nfeConfig: { numeracao_atual: 100, serie: 1, idLote: 20, ambiente: '2' },
+      });
+      docs[NFEV4] = slotEncerradoDoc(slot, CHAVE, 1);
+      const antes = { ...docs[NFEV4] };
+      vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+
+      const result = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+      expect(result.reused).toBe(true);
+      expect(result.estado).toBe(slot.estado);
+      expect(result.chave).toBe(CHAVE);
+      expect(result.cStat).toBe(slot.cStat ?? '');
+      expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+      expect(vi.mocked(signNFe)).not.toHaveBeenCalled();
+      expect(vi.mocked(autorizarLote)).not.toHaveBeenCalled();
+      // Neither counter moves: no número, no lote.
+      expect(writes.some((w) => w.path === CONFIG)).toBe(false);
+      expect(docs[CONFIG]).toMatchObject({ numeracao_atual: 100, idLote: 20 });
+      // The slot is untouched — its idLote, and above all the cancelled proc.
+      expect(writes.some((w) => w.path.startsWith('pedidos/PED-1/nfev4/'))).toBe(false);
+      expect(docs[NFEV4]).toEqual(antes);
+      expect(docs[NFEV4]?.xml_nfe_proc).toBe(antes.xml_nfe_proc);
+    },
+  );
+
+  it('near-miss: a rejeitada slot of the same shape still regenerates with its SAME número/série/cNF and is re-sent', async () => {
+    const events: string[] = [];
+    const { fs, writes, docs } = fakeFirestore({
+      events,
+      nfeConfig: { numeracao_atual: 100, serie: 1, idLote: 20, ambiente: '2' },
+    });
+    docs[NFEV4] = {
+      ...slotEncerradoDoc(SLOTS_ENCERRADOS[0]!, CHAVE, 1),
+      estado: ESTADO_NFE.rejeitada,
+      cStat: '215',
+      xMotivo: 'Rejeicao: Falha no Schema XML',
+      xml_nfe_proc: null,
+      xml_assinado: '<signed/>',
+    };
+    vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+
+    const result = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(result.reused).toBe(false);
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
+    const gen = vi.mocked(generateNFe).mock.calls[0]?.[0];
+    expect(gen?.numeracao).toBe(7);
+    expect(gen?.cNF).toBe(CHAVE.slice(35, 43));
+    const nfeWrite = writes.find((w) => w.path === NFEV4);
+    expect(nfeWrite?.data).toMatchObject({ numeracao: 7, serie: 1, estado: ESTADO_NFE.enviando });
+    const cfgWrite = writes.find((w) => w.path === CONFIG);
+    expect(cfgWrite?.data.numeracao_atual).toBe(100); // the número is reused
+    expect(cfgWrite?.data.idLote).toBe(21); // a fresh lote
   });
 });
 
@@ -3971,13 +4228,19 @@ describe('emitirPedido — #396 crash-window stored bytes + digest guard', () =>
     };
   }
 
-  it('retransmits the STORED signed XML — no regenerate/re-sign, idLote-only merge', async () => {
+  it.each([true, false])('resends stored XML (fiscal ref: %s)', async (fiscal) => {
     const events: string[] = [];
     const { fs, writes, docs } = fakeFirestore({
       events,
       nfeConfig: { numeracao_atual: 50, serie: 1, idLote: 7, ambiente: '2' },
     });
     seedCrashWindowDoc(docs);
+    if (!fiscal) {
+      docs['pedidos/PED-1']!.enderecoFiscalOuterRef = null;
+      docs['pedidos/PED-1']!.freteInicial = {
+        enderecoFreteOuterReference: 'clientes/C-1/enderecos/E-1',
+      };
+    }
     vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
 
     await emitirPedido(fs, fakeRuntime(), 'PED-1');
@@ -4808,5 +5071,241 @@ describe('overlapping emits (#1675) — one live run per nfev4 doc', () => {
 
     r.soltarSegunda(RET_ENVI_100_SYNC);
     await r.segunda();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A send SEFAZ never answers (2026-12-13, the first production NF-e after the
+// cutover): SEFAZ-SP was down, `autorizarLote` timed out after 60 s, and the
+// NF-e sat "Enviando" with no trace anywhere. Lucas's rule: save the error, do
+// NOT retry; the operator re-sends later, and that re-send recovers it.
+// ---------------------------------------------------------------------------
+
+describe('a send SEFAZ never answers — saved, never retried', () => {
+  const NFE = 'pedidos/PED-1/nfev4/s1';
+  const ARMAZENADO = `<NFe xmlns="${NFE_NS}"><infNFe>…ARMAZENADO…</infNFe></NFe>`;
+  const MARCA = `${MENSAGEM_ENVIO_SEM_RESPOSTA} Detalhe: tempo esgotado`;
+
+  /** What the transport throws on a 60 s timeout — with a raw body that must never leak. */
+  function tempoEsgotado(): NFeTransportError {
+    return new NFeTransportError(
+      'SOAP request to https://sefaz.example/ws/NFeAutorizacao4.asmx failed: ' +
+        'ECONNABORTED — timeout of 60000ms exceeded',
+      0,
+      '<soap:Envelope>corpo-bruto-da-sefaz</soap:Envelope>',
+    );
+  }
+
+  /** The persist-before-send anchor of a send that got no answer, already marked. */
+  function ancoraMarcada(over: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      numeracao: 12,
+      serie: 1,
+      tpEmis: 1,
+      filialId: 'F-1',
+      estado: ESTADO_NFE.enviando,
+      chave: CHAVE,
+      xml_assinado: ARMAZENADO,
+      idLote: '7',
+      nRec: null,
+      retries: 0,
+      cStat: null,
+      xMotivo: null,
+      error: MARCA,
+      ...over,
+    };
+  }
+
+  function linhasDeErro(
+    writes: ReadonlyArray<{ path: string; data: Record<string, unknown> }>,
+  ): Array<{ path: string; data: Record<string, unknown> }> {
+    return writes.filter(
+      (w) =>
+        w.path.startsWith('filiais/F-1/enviNfe/') && w.data.estado === ESTADO_ENVI_NFE_MSG.error,
+    );
+  }
+
+  it('a fresh emit whose send times out: ONE send, the anchor kept and marked, its reservation released, one audit row, nothing enqueued', async () => {
+    const { fs, docs, writes } = fakeFirestore({ events: [] });
+    const janelas = janelasDeTransacao(fs, writes);
+    const { scheduler, enfileirados } = schedulerGravador();
+    vi.mocked(autorizarLote).mockRejectedValueOnce(tempoEsgotado());
+
+    const erro = await emitirPedido(fs, fakeRuntime(), 'PED-1', scheduler).catch((e: unknown) => e);
+
+    expect(erro).toBeInstanceOf(NFeEnvioSemRespostaError);
+    expect((erro as NFeEnvioSemRespostaError).message).toBe(MENSAGEM_ENVIO_SEM_RESPOSTA);
+    expect((erro as NFeEnvioSemRespostaError).cause).toBeInstanceOf(NFeTransportError);
+    // Nothing retried, nothing consulted, nothing enqueued.
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(consultarSituacaoNFe)).not.toHaveBeenCalled();
+    expect(vi.mocked(consultarLote)).not.toHaveBeenCalled();
+    expect(enfileirados).toEqual([]);
+
+    // The anchor is intact — the re-send retransmits exactly these bytes.
+    const doc = docs[NFE]!;
+    expect(doc).toMatchObject({
+      estado: ESTADO_NFE.enviando,
+      chave: CHAVE,
+      nRec: null,
+      cStat: null,
+      xMotivo: null,
+    });
+    expect(typeof doc.xml_assinado).toBe('string');
+    expect(doc.error).toContain(MENSAGEM_ENVIO_SEM_RESPOSTA);
+    expect(doc.error).toContain('timeout of 60000ms exceeded');
+    expect(doc.error).not.toContain('corpo-bruto');
+    expect(envioSemResposta(doc as never)).toBe(true);
+    // The send reservation is released: this run's SOAP call is over, so an
+    // operator re-send must not be held (2026-12-14, lote 26698).
+    expect(doc.proximaConsultaEm).toBeNull();
+    // The mark is a guarded (transactional) write.
+    const marca = writes.findIndex((w) => w.path === NFE && typeof w.data.error === 'string');
+    expect(marca).toBeGreaterThanOrEqual(0);
+    expect(dentroDeTransacao(janelas, marca)).toBe(true);
+
+    // The comunicações screen and "Verificar novamente" now see the send.
+    const linhas = linhasDeErro(writes);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]!.data).toMatchObject({
+      targetsChnfe: [CHAVE],
+      idLote: 1,
+      indSinc: '1',
+      nRec: null,
+      cStat: null,
+      xMotivo: null,
+      xml_retorno: null,
+      tpEmis: 1,
+    });
+    expect(linhas[0]!.data.xml_enviado).toBe(doc.xml_assinado);
+    expect(linhas[0]!.data.error).toMatch(/^NFeTransportError: .*timeout of 60000ms exceeded$/);
+    expect(JSON.stringify(linhas[0]!.data)).not.toContain('corpo-bruto');
+  });
+
+  it('near-miss: a doc another emit claimed during the SOAP call is NOT marked — the audit row and the error stay', async () => {
+    const { fs, docs, writes } = fakeFirestore({ events: [] });
+    vi.mocked(autorizarLote).mockImplementationOnce(async () => {
+      docs[NFE] = { ...docs[NFE]!, idLote: '99' };
+      throw tempoEsgotado();
+    });
+
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(
+      NFeEnvioSemRespostaError,
+    );
+
+    expect(docs[NFE]).toMatchObject({ idLote: '99', error: null });
+    expect(linhasDeErro(writes)).toHaveLength(1);
+  });
+
+  it('near-miss: a failure that is not the transport (a bug) is rethrown as it came — no mark, no audit row', async () => {
+    const { fs, docs, writes } = fakeFirestore({ events: [] });
+    const bug = new TypeError("Cannot read properties of undefined (reading 'cStat')");
+    vi.mocked(autorizarLote).mockRejectedValueOnce(bug);
+
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBe(bug);
+
+    expect(docs[NFE]!.error).toBeNull();
+    expect(linhasDeErro(writes)).toEqual([]);
+  });
+
+  it('regression (lote 26698): a re-send RIGHT AFTER a timeout reaches SEFAZ with the STORED bytes — it is not swallowed as "send in progress"', async () => {
+    const { fs, docs } = fakeFirestore({ events: [] });
+    vi.mocked(autorizarLote).mockRejectedValueOnce(tempoEsgotado());
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(
+      NFeEnvioSemRespostaError,
+    );
+    const enviado = vi.mocked(autorizarLote).mock.calls[0]![1].NFe;
+    const assinado = docs[NFE]!.xml_assinado;
+    vi.mocked(generateNFe).mockClear();
+    vi.mocked(autorizarLote).mockResolvedValueOnce(RET_ENVI_103);
+
+    // No clock advance: the operator clicks "Emitir NF-e" at once.
+    const r = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(autorizarLote).mock.calls[1]![1].NFe).toEqual(enviado);
+    expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+    expect(docs[NFE]!.xml_assinado).toBe(assinado);
+    expect(r).toMatchObject({ estado: ESTADO_NFE.aguardandoResposta, reused: false });
+    expect(envioSemResposta(docs[NFE] as never)).toBe(false);
+  });
+
+  it('the operator re-sends once the reservation expired: the STORED bytes go out and the mark is cleared', async () => {
+    const { fs, docs } = fakeFirestore({ events: [] });
+    docs[NFE] = ancoraMarcada({ proximaConsultaEm: nowMicros() - 60_000_000 });
+    vi.mocked(autorizarLote).mockResolvedValueOnce(RET_ENVI_103);
+
+    const r = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(autorizarLote).mock.calls[0]![1].NFe).toEqual([ARMAZENADO]);
+    expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ estado: ESTADO_NFE.aguardandoResposta, reused: false });
+    expect(docs[NFE]!.error).toBeNull();
+    expect(envioSemResposta(docs[NFE] as never)).toBe(false);
+  });
+
+  it('near-miss: a re-send while the reservation is still live sends nothing and keeps the mark', async () => {
+    const { fs, docs } = fakeFirestore({ events: [] });
+    docs[NFE] = ancoraMarcada({ proximaConsultaEm: nowMicros() + 60_000_000 });
+
+    const r = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(vi.mocked(autorizarLote)).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ estado: ESTADO_NFE.enviando, reused: true });
+    expect(docs[NFE]!.error).toBe(MARCA);
+  });
+
+  it('a re-send SEFAZ again leaves unanswered is marked again under its own lote', async () => {
+    const { fs, docs } = fakeFirestore({ events: [] });
+    docs[NFE] = ancoraMarcada({ proximaConsultaEm: nowMicros() - 60_000_000 });
+    vi.mocked(autorizarLote).mockRejectedValueOnce(tempoEsgotado());
+
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(
+      NFeEnvioSemRespostaError,
+    );
+
+    expect(vi.mocked(autorizarLote).mock.calls[0]![1].NFe).toEqual([ARMAZENADO]);
+    expect(docs[NFE]).toMatchObject({ estado: ESTADO_NFE.enviando, xml_assinado: ARMAZENADO });
+    expect(docs[NFE]!.idLote).not.toBe('7');
+    expect(envioSemResposta(docs[NFE] as never)).toBe(true);
+  });
+
+  describe('"Verificar novamente" (consultarPedido → consultarChavePersistida)', () => {
+    it('a 217 for a marked NF-e writes NOTHING to it — it stays in flight with its mark, never rejeitada', async () => {
+      const { fs, docs, writes } = fakeFirestore({ events: [] });
+      docs[NFE] = ancoraMarcada({ proximaConsultaEm: null });
+      vi.mocked(consultarSituacaoNFe).mockResolvedValue(RET_SIT_217);
+
+      const r = await consultarPedido(fs, fakeRuntime(), 'PED-1');
+
+      expect(vi.mocked(consultarSituacaoNFe)).toHaveBeenCalledTimes(1);
+      expect(writes.filter((w) => w.path === NFE)).toEqual([]);
+      expect(docs[NFE]).toMatchObject({ estado: ESTADO_NFE.enviando, error: MARCA });
+      expect(r).toMatchObject({ estado: ESTADO_NFE.enviando, cStat: '217' });
+      expect(r.xMotivo).toContain('Emitir NF-e');
+    });
+
+    it('near-miss: the same 217 for an UNMARKED anchor still writes rejeitada, as before', async () => {
+      const { fs, docs } = fakeFirestore({ events: [] });
+      docs[NFE] = ancoraMarcada({ proximaConsultaEm: null, error: null });
+      vi.mocked(consultarSituacaoNFe).mockResolvedValue(RET_SIT_217);
+
+      const r = await consultarPedido(fs, fakeRuntime(), 'PED-1');
+
+      expect(r).toMatchObject({ estado: ESTADO_NFE.rejeitada, cStat: '217' });
+      expect(docs[NFE]!.estado).toBe(ESTADO_NFE.rejeitada);
+    });
+
+    it('a marked NF-e SEFAZ did authorize becomes aprovada and sheds the mark in the same write', async () => {
+      const { fs, docs } = fakeFirestore({ events: [] });
+      docs[NFE] = ancoraMarcada({ proximaConsultaEm: null });
+      vi.mocked(consultarSituacaoNFe).mockResolvedValue(RET_SIT_100);
+
+      const r = await consultarPedido(fs, fakeRuntime(), 'PED-1');
+
+      expect(r.estado).toBe(ESTADO_NFE.aprovada);
+      expect(docs[NFE]).toMatchObject({ estado: ESTADO_NFE.aprovada, error: null });
+    });
   });
 });

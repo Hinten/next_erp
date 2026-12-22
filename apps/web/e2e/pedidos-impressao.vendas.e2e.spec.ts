@@ -24,8 +24,7 @@ import { warmRoutes } from './helpers/warmup';
  *    "reprint?" confirm step before building.
  *
  * Runs serially — the tests share one seeded fixture set (a not-yet-printed and
- * an already-printed pedido); each test targets a disjoint pedido so ordering
- * never couples them.
+ * an already-printed pedido). The combined action reprints the latter.
  */
 test.describe.serial('Pedidos e2e — impressão (orçamento + comum)', () => {
   const prefix = e2ePrefix('imp');
@@ -90,6 +89,42 @@ test.describe.serial('Pedidos e2e — impressão (orçamento + comum)', () => {
     // Back out — no print, no write.
     await dialog.getByRole('button', { name: 'Cancelar' }).click();
     await expect(dialog).toBeHidden();
+  });
+
+  test('reprinting issues NF-e only after confirmation and keeps the print on rejection', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.print = () => undefined;
+    });
+    const requests: unknown[] = [];
+    await page.route('**/api/nfe/emitir**', async (route) => {
+      const request = route.request();
+      if (request.method() === 'POST') requests.push(request.postDataJSON());
+      await route.fulfill({
+        status: 422,
+        json: { cStat: '108', xMotivo: 'Serviço Paralisado Momentaneamente' },
+      });
+    });
+    const ref = db().collection('pedidos').doc(fixtures.impressoId);
+    const before = (await ref.get()).get('dtImpressao');
+    await page.goto('/pedidos');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
+    await applyTextFilter(page, 'Número', fixtures.impressoNumero);
+    await expectRowVisible(page, fixtures.impressoNumero);
+    await selectRowByText(page, fixtures.impressoNumero);
+    await page.getByRole('button', { name: 'Imprimir + Emitir NF-e', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Imprimir mesmo assim' }).click();
+    await dialog.getByRole('button', { name: 'Imprimir', exact: true }).click({ timeout: 30_000 });
+    const confirm = dialog.getByRole('button', { name: 'Imprimi, emitir NF-e' });
+    await expect(confirm).toBeVisible({ timeout: 15_000 });
+    expect(requests).toEqual([]);
+    expect((await ref.get()).get('dtImpressao')).toBe(before);
+    await confirm.click();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    expect(requests).toEqual([{ pedidoId: fixtures.impressoId }]);
+    expect((await ref.get()).get('dtImpressao')).not.toBe(before);
   });
 
   test('comum: printing a pedido marks it foiImpresso + dtImpressao', async ({ page }) => {

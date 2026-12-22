@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   CANAL_AVISO,
+  buildClienteBuscaPatch,
   clienteSchema,
   ESTADO_ENVIO,
   ESTADO_FRETE,
@@ -209,25 +210,34 @@ export function fixtureClienteCnpj(): string {
  * the orderBy field). The increment also makes the default order deterministic —
  * the highest `i` sorts first.
  */
-export async function seedClientes(prefix: string, n: number): Promise<void> {
+export async function seedClientes(
+  prefix: string,
+  n: number,
+  registro?: (i: number) => { nome?: string; telefone?: string; telefonesAdicionais?: string[] },
+): Promise<void> {
   const tipos = ['0', '1', '2'] as const;
   const col = db().collection('clientes');
   const batch = db().batch();
   for (let i = 1; i <= n; i += 1) {
+    const overrides = registro?.(i);
+    const nome = overrides?.nome ?? `${prefix}-${pad(i)}`;
+    const telefone = overrides?.telefone ?? null;
     batch.set(col.doc(`${prefix}-${pad(i)}`), {
       tipo: tipos[i % tipos.length],
-      nome: `${prefix}-${pad(i)}`,
+      nome,
       cpf_cnpj: validTestCpf(i),
       idEstrangeiro: null,
       ie: null,
       imun: null,
       isUF: null,
       email: i % 2 === 0 ? `${prefix}-${pad(i)}@example.com` : null,
-      telefone: null,
+      telefone,
       observacoesInternas: null,
       timestamp: Date.now(),
       ultimaModificacao: Date.now() + i,
       userCliente: null,
+      ...overrides,
+      ...buildClienteBuscaPatch({ nome, telefone }),
     });
   }
   await batch.commit();
@@ -1484,10 +1494,10 @@ function seedWhatsappFixtureBindings(
       portfolioId: ids.portfolioId,
     }),
   );
-  batch.set(
-    db().collection('clientes').doc(ids.clienteId),
-    clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
-  );
+  batch.set(db().collection('clientes').doc(ids.clienteId), {
+    ...clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
+    ...buildClienteBuscaPatch({ nome: ids.clienteId, telefone: null }),
+  });
   batch.set(
     db().collection('whatsappIdentidades').doc(ids.identidadeId),
     whatsappIdentidadeSchema.parse({
@@ -1986,7 +1996,10 @@ export async function intFreteFaixaCount(nome: string): Promise<number> {
  * Returns the seeded paths so the spec can build outer refs without
  * hitting the UI search.
  */
-export async function seedPedidoFixtures(prefix: string): Promise<{
+export async function seedPedidoFixtures(
+  prefix: string,
+  { vincularTabela = false } = {},
+): Promise<{
   clientePath: string;
   operacaoPath: string;
   integracaoPath: string;
@@ -1997,6 +2010,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
   integracaoNome: string;
   produtoNome: string;
   produtoSku: string;
+  listaPath: string;
   listaNome: string;
   listaPreco: number;
 }> {
@@ -2036,6 +2050,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     // `ultimaModificacao desc`; Firestore skips docs missing the field).
     ultimaModificacao: clienteNow,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteNome, telefone: null }),
   });
   batch.set(db().collection('operacao').doc(operacaoId), {
     nome: operacaoNome,
@@ -2077,7 +2092,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     cor: null,
     modalidadeFreteImportacao: null,
     filialIntegracaoPedidoOuterRef: null,
-    tabelaNormalOuterRef: null,
+    tabelaNormalOuterRef: vincularTabela ? `documents/listaDePrecos/${listaId}` : null,
     tabelaPromocionalOuterRef: null,
     operacaoOuterRef: null,
     operacaoDevolucaoOuterRef: null,
@@ -2144,6 +2159,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     integracaoNome,
     produtoNome,
     produtoSku,
+    listaPath: `listaDePrecos/${listaId}`,
     listaNome,
     listaPreco,
   };
@@ -2437,6 +2453,7 @@ export async function seedPedidoImpressaoFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7, // balcao
@@ -2529,6 +2546,8 @@ export async function cleanupPedidoImpressaoFixtures(prefix: string): Promise<vo
  *   | `-002` | B     | set     |
  *   | `-003` | A     | **null**|
  *
+ * One entrada with the same cliente exercises the customer link to Entradas.
+ *
  * `-003` is the point: `clientePedidoOuterRef: null` is what a marketplace
  * import writes when the buyer was redacted, and it is the only state the
  * Anônimo filter can find.
@@ -2550,6 +2569,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   comClienteCanalA: string;
   comClienteCanalB: string;
   anonimoCanalA: string;
+  entradaComCliente: string;
 }> {
   const clienteId = `${prefix}-cli-001`;
   const canalAId = `${prefix}-int-a`;
@@ -2557,6 +2577,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   const comClienteCanalA = `${prefix}-001`;
   const comClienteCanalB = `${prefix}-002`;
   const anonimoCanalA = `${prefix}-003`;
+  const entradaComCliente = `${prefix}-entrada-001`;
   const now = Date.now();
   const nowMicros = millisToMicros(now);
 
@@ -2602,6 +2623,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   batch.set(db().collection('clientes').doc(clienteId), {
     tipo: '1',
     nome: clienteId,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
     cpf_cnpj: fixtureClienteCnpj(),
     idEstrangeiro: null,
     ie: null,
@@ -2647,6 +2669,13 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
     // invisible to the very filter under test.
     clientePedidoOuterRef: null,
   });
+  batch.set(db().collection('pedidos').doc(entradaComCliente), {
+    ...pedidoBase,
+    ehSaida: false,
+    numero: entradaComCliente,
+    integracaoPedidoOuterRef: `documents/integracao/${canalAId}`,
+    clientePedidoOuterRef: `documents/clientes/${clienteId}`,
+  });
   await batch.commit();
 
   return {
@@ -2658,6 +2687,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
     comClienteCanalA,
     comClienteCanalB,
     anonimoCanalA,
+    entradaComCliente,
   };
 }
 
@@ -5331,6 +5361,7 @@ export async function seedCheckoutFixtures(prefix: string): Promise<CheckoutFixt
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
 
   batch.set(db().collection('integracao').doc(integracaoId), {
@@ -5685,6 +5716,7 @@ export async function seedPedidoAnexosFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7,
@@ -5858,13 +5890,12 @@ export async function resetAvisosLeitura(uid: string): Promise<void> {
   // Refuse an empty uid loudly. Firestore's own error for `.doc('')` is
   // "Value for argument \"documentPath\" is not a valid resource path", which
   // says nothing about WHERE the uid went missing — and that is precisely how
-  // this helper first failed, masking the real cause (an unset `E2E_SU_EMAIL`
-  // two frames up).
+  // this helper first failed, masking the real cause (a lookup of an unset
+  // superuser email two frames up — that superuser login no longer exists).
   if (!uid) {
     throw new Error(
       'resetAvisosLeitura: empty uid. The signed-in identity in the e2e lanes is ' +
-        'the ephemeral test user from `e2eUserEmail()`, not the SU — `E2E_SU_EMAIL` ' +
-        'is only set for the `configuracoes` project.',
+        'the ephemeral test user from `e2eUserEmail()`; resolve its uid from that email.',
     );
   }
   await db().collection('avisosLeitura').doc(uid).delete();

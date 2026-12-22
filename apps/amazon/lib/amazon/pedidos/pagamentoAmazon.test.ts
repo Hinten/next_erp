@@ -20,6 +20,7 @@ import { gerarCnpj, gerarCpf, pontuarCnpj } from '../testing/documentos';
 import { execucaoAmazon, pedidoAmazon } from '../testing/pedidoWireAmazon';
 import {
   DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+  METODO_PAGAMENTO_NAO_DETALHADO_AMAZON,
   alvoStatusPagamentoAmazon,
   codigoAutorizacaoAmazon,
   execucaoPrincipalAmazon,
@@ -32,6 +33,7 @@ import {
   valorPagamentoAmazon,
   type EntradaPagamentoAmazon,
   type TotaisDoPedidoAmazon,
+  type ValorPagamentoAmazon,
 } from './pagamentoAmazon';
 
 const NOW_US = 1_900_000_000_000_000;
@@ -53,6 +55,22 @@ function item(preco: number, quantidade: number): ItemDoPedido {
   } as ItemDoPedido;
 }
 
+/**
+ * A derived `valor` (`valorPagamentoAmazon`'s answer): every flag off, no
+ * `juros`, and `restante` equal to `valor`, unless stated.
+ */
+function derivado(valor: number, over: Partial<ValorPagamentoAmazon> = {}): ValorPagamentoAmazon {
+  return {
+    valor,
+    divergente: false,
+    cobertoPelaAmazon: false,
+    acrescimoRetidoPelaAmazon: false,
+    juros: null,
+    restante: valor,
+    ...over,
+  };
+}
+
 /** An entrada for an approved, live order ("aprovado" target) with sane defaults. */
 function entrada(over: Partial<EntradaPagamentoAmazon> = {}): EntradaPagamentoAmazon {
   const execucoes = over.execucoes ?? legs(execucaoAmazon('CreditCard', '20.00'));
@@ -64,7 +82,7 @@ function entrada(over: Partial<EntradaPagamentoAmazon> = {}): EntradaPagamentoAm
     cancelamento: false,
     modoValor: 'espelhar',
     execucoes,
-    valor: { valor: 20, divergente: false },
+    valor: derivado(20),
     ...over,
   };
 }
@@ -94,6 +112,7 @@ describe('the forma: an EXACT match', () => {
     expect(formaDePagamentoAmazon('CreditCard')).toEqual({
       forma: FORMA_PAGAMENTO.cartao_credito,
       conhecida: true,
+      alertar: false,
       descricao: null,
     });
     expect(formaDePagamentoAmazon('Pix').forma).toBe(FORMA_PAGAMENTO.pix);
@@ -102,7 +121,26 @@ describe('the forma: an EXACT match', () => {
       expect(formaDePagamentoAmazon(outro)).toEqual({
         forma: FORMA_PAGAMENTO.outros,
         conhecida: false,
+        alertar: true,
         descricao: `Amazon: ${outro}`,
+      });
+    }
+  });
+
+  it('★ `Standard` ⇒ 99 "não informada" with NO alert; NEAR-MISS: another case or a space around it alerts like any unknown word', () => {
+    expect(formaDePagamentoAmazon(METODO_PAGAMENTO_NAO_DETALHADO_AMAZON)).toEqual({
+      forma: FORMA_PAGAMENTO.outros,
+      conhecida: false,
+      alertar: false,
+      descricao: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+    });
+    expect(METODO_PAGAMENTO_NAO_DETALHADO_AMAZON).toBe('Standard');
+    for (const quase of ['standard', 'STANDARD', 'Standard ', ' Standard', 'Standards']) {
+      expect(formaDePagamentoAmazon(quase), quase).toEqual({
+        forma: FORMA_PAGAMENTO.outros,
+        conhecida: false,
+        alertar: true,
+        descricao: `Amazon: ${quase}`,
       });
     }
   });
@@ -112,15 +150,17 @@ describe('the forma: an EXACT match', () => {
       expect(formaDePagamentoAmazon(quase), quase).toMatchObject({
         forma: FORMA_PAGAMENTO.outros,
         conhecida: false,
+        alertar: true,
       });
     }
     // A prototype key is no method.
     expect(formaDePagamentoAmazon('constructor').forma).toBe(FORMA_PAGAMENTO.outros);
   });
 
-  it('blank or absent ⇒ 99 "não informada"; a long method is cut to xPag’s 60', () => {
+  it('blank or absent ⇒ 99 "não informada", alerted; a long method is cut to xPag’s 60', () => {
     for (const nada of [undefined, null, '', '   ', 7]) {
       expect(formaDePagamentoAmazon(nada).descricao).toBe(DESCRICAO_FORMA_NAO_INFORMADA_AMAZON);
+      expect(formaDePagamentoAmazon(nada).alertar).toBe(true);
     }
     const longa = formaDePagamentoAmazon('X'.repeat(100)).descricao ?? '';
     expect(longa).toHaveLength(60);
@@ -220,27 +260,38 @@ describe('★ valor = what the NF-e states (CIF carries the freight, every other
 
   it('★ CIF: Σ = lines − discount + freight ⇒ Σ, nothing filed (EQUAL); one centavo short ⇒ the total + divergente (NEAR-MISS); above ⇒ Σ + divergente', () => {
     const cif = (soma: number | null) =>
-      valorPagamentoAmazon({ soma, freteDoComprador: 15, totais: comFrete('0') });
-    expect(cif(105)).toEqual({ valor: 105, divergente: false });
-    expect(cif(104.99)).toEqual({ valor: 105, divergente: true });
-    expect(cif(105.01)).toEqual({ valor: 105.01, divergente: true });
-    expect(cif(null)).toEqual({ valor: 105, divergente: true });
+      valorPagamentoAmazon({
+        soma,
+        freteDoComprador: 15,
+        recebidoPeloVendedor: null,
+        totais: comFrete('0'),
+      });
+    expect(cif(105)).toEqual(derivado(105));
+    expect(cif(104.99)).toEqual(derivado(105, { divergente: true, restante: 104.99 }));
+    expect(cif(105.01)).toEqual(derivado(105.01, { divergente: true }));
+    expect(cif(null)).toEqual(derivado(105, { divergente: true, restante: null }));
   });
 
   it('★ FOB: the buyer-paid freight is EXCLUDED — Σ − freight = lines − discount ⇒ that, nothing filed (EQUAL); one centavo off ⇒ divergente (NEAR-MISS)', () => {
     const fob = (soma: number | null, frete: number | null = 15) =>
-      valorPagamentoAmazon({ soma, freteDoComprador: frete, totais: comFrete('1') });
-    expect(fob(105)).toEqual({ valor: 90, divergente: false });
-    expect(fob(105.01)).toEqual({ valor: 90.01, divergente: true });
-    expect(fob(104.99)).toEqual({ valor: 90, divergente: true });
+      valorPagamentoAmazon({
+        soma,
+        freteDoComprador: frete,
+        recebidoPeloVendedor: null,
+        totais: comFrete('1'),
+      });
+    expect(fob(105)).toEqual(derivado(90));
+    expect(fob(105.01)).toEqual(derivado(90.01, { divergente: true }));
+    expect(fob(104.99)).toEqual(derivado(90, { divergente: true, restante: 89.99 }));
     // No freight row at all: nothing to exclude.
     expect(
       valorPagamentoAmazon({
         soma: 90,
         freteDoComprador: null,
+        recebidoPeloVendedor: null,
         totais: { ...comFrete('1'), valorFrete: null },
       }),
-    ).toEqual({ valor: 90, divergente: false });
+    ).toEqual(derivado(90));
   });
 
   it('never negative: a negative total floors at 0, still divergente', () => {
@@ -248,33 +299,164 @@ describe('★ valor = what the NF-e states (CIF carries the freight, every other
       valorPagamentoAmazon({
         soma: 0,
         freteDoComprador: null,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: null, modalidade: '1' },
       }),
-    ).toEqual({ valor: 0, divergente: true });
+    ).toEqual(derivado(0, { divergente: true }));
     // ABOVE a negative total, the remainder itself may be negative: floored too
     // (the pagamento schema refuses a negative valor, which would refuse the order).
     expect(
       valorPagamentoAmazon({
         soma: 0,
         freteDoComprador: 3,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: 3, modalidade: '1' },
       }),
-    ).toEqual({ valor: 0, divergente: true });
+    ).toEqual(derivado(0, { divergente: true, restante: -3 }));
     expect(
       valorPagamentoAmazon({
         soma: -1,
         freteDoComprador: 3,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: null, modalidade: '0' },
       }),
-    ).toEqual({ valor: 0, divergente: true });
+    ).toEqual(derivado(0, { divergente: true, restante: -1 }));
     // NEAR-MISS: a positive remainder above the total is kept as it is.
     expect(
       valorPagamentoAmazon({
         soma: 1,
         freteDoComprador: null,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: null, modalidade: '0' },
       }),
-    ).toEqual({ valor: 1, divergente: true });
+    ).toEqual(derivado(1, { divergente: true }));
+  });
+});
+
+describe('★ money Amazon paid or kept: a payment off the total whose difference the seller’s proceeds account for exactly is not a divergence', () => {
+  const linha100: TotaisDoPedidoAmazon = {
+    itens: [item(100, 1)],
+    descontoTotal: 0,
+    valorFrete: null,
+    modalidade: '1',
+  };
+  const v = (
+    soma: number | null,
+    recebido: number | null,
+    totais: TotaisDoPedidoAmazon = linha100,
+    frete: number | null = null,
+  ) =>
+    valorPagamentoAmazon({ soma, freteDoComprador: frete, recebidoPeloVendedor: recebido, totais });
+  const coberto = (valor: number, restante: number) =>
+    derivado(valor, { cobertoPelaAmazon: true, restante });
+  const retido = (valor: number, juros: number, restante: number) =>
+    derivado(valor, { acrescimoRetidoPelaAmazon: true, juros, restante });
+  const divergente = (valor: number, restante: number | null = valor) =>
+    derivado(valor, { divergente: true, restante });
+
+  describe('SHORT: a discount Amazon paid', () => {
+    it('EQUAL: Pix 95.00 on a 100.00 line, proceeds 100.00 ⇒ the valor is the total, nothing filed, counted as covered', () => {
+      expect(v(95, 100)).toEqual(coberto(100, 95));
+    });
+
+    it('NEAR-MISS: proceeds one centavo off, either way ⇒ divergente, exactly as before', () => {
+      expect(v(95, 99.99)).toEqual(divergente(100, 95));
+      expect(v(95, 100.01)).toEqual(divergente(100, 95));
+    });
+
+    it('no evidence: proceeds absent or unreadable ⇒ divergente', () => {
+      expect(v(95, null)).toEqual(divergente(100, 95));
+    });
+
+    it('FOB with freight: the Pix discount is on the goods only, and the proceeds go through the SAME freight subtraction as the payment', () => {
+      const comFrete: TotaisDoPedidoAmazon = { ...linha100, itens: [item(200, 1)], valorFrete: 40 };
+      // The buyer pays 200 × 0.95 + 40 = 230; the seller receives 200 + 40 = 240.
+      expect(v(230, 240, comFrete, 40)).toEqual(coberto(200, 190));
+      // NEAR-MISS: proceeds already net of the freight would lose it twice.
+      expect(v(230, 200, comFrete, 40)).toEqual(divergente(200, 190));
+    });
+
+    it('CIF: the note carries the freight, so the proceeds are compared whole', () => {
+      const cif: TotaisDoPedidoAmazon = {
+        ...linha100,
+        itens: [item(200, 1)],
+        valorFrete: 40,
+        modalidade: '0',
+      };
+      expect(v(230, 240, cif, 40)).toEqual(coberto(240, 230));
+      // NEAR-MISS: under CIF nothing is subtracted, so the goods-only proceeds fall short.
+      expect(v(230, 200, cif, 40)).toEqual(divergente(240, 230));
+    });
+
+    it('a discount the lines state (the seller’s) is in the note’s total and in the proceeds alike', () => {
+      const comDesconto: TotaisDoPedidoAmazon = { ...linha100, descontoTotal: 10 };
+      // Note 90; Amazon takes 5% more off the buyer's 90; the seller still receives 90.
+      expect(v(85.5, 90, comDesconto)).toEqual(coberto(90, 85.5));
+      // NEAR-MISS: proceeds at the price BEFORE the seller's discount are not the note's total.
+      expect(v(85.5, 100, comDesconto)).toEqual(divergente(90, 85.5));
+    });
+  });
+
+  describe('ABOVE: an excess Amazon kept (2026-12-17)', () => {
+    it('★ EQUAL, the shape seen in production: one line, a Standard execution about 3 % above it, proceeds = the line (ITEM only) ⇒ the valor is the total, the excess in juros, nothing filed', () => {
+      const linha: TotaisDoPedidoAmazon = { ...linha100, itens: [item(80.15, 1)] };
+      expect(v(82.76, 80.15, linha)).toEqual(retido(80.15, 2.61, 82.76));
+    });
+
+    it('the smallest excess (one centavo) is still measured to the centavo', () => {
+      expect(v(100.01, 100)).toEqual(retido(100, 0.01, 100.01));
+    });
+
+    it('NEAR-MISS: proceeds one centavo off either way, or absent ⇒ divergente at Σ, no juros, exactly as before', () => {
+      expect(v(100.01, 99.99)).toEqual(divergente(100.01));
+      expect(v(100.01, 100.01)).toEqual(divergente(100.01));
+      expect(v(103, 100.01)).toEqual(divergente(103));
+      expect(v(103, null)).toEqual(divergente(103));
+    });
+
+    it('FOB with freight: the excess is measured net of the freight on BOTH sides, and juros never carries the freight', () => {
+      const comFrete: TotaisDoPedidoAmazon = { ...linha100, itens: [item(200, 1)], valorFrete: 40 };
+      // The buyer pays 200 × 1.03 + 40 = 246; the seller receives 200 + 40 = 240.
+      expect(v(246, 240, comFrete, 40)).toEqual(retido(200, 6, 206));
+      // NEAR-MISS: proceeds already net of the freight would lose it twice.
+      expect(v(246, 200, comFrete, 40)).toEqual(divergente(206));
+    });
+
+    it('CIF: the note carries the freight, so the payment and the proceeds are compared whole', () => {
+      const cif: TotaisDoPedidoAmazon = {
+        ...linha100,
+        itens: [item(200, 1)],
+        valorFrete: 40,
+        modalidade: '0',
+      };
+      expect(v(246, 240, cif, 40)).toEqual(retido(240, 6, 246));
+      // NEAR-MISS: under CIF the goods-only proceeds are not the note's total.
+      expect(v(246, 200, cif, 40)).toEqual(divergente(246));
+    });
+
+    it('a discount the lines state (the seller’s) is in the note’s total and in the proceeds alike', () => {
+      const comDesconto: TotaisDoPedidoAmazon = { ...linha100, descontoTotal: 10 };
+      // Note 90; the buyer pays 3% more to Amazon; the seller receives 90.
+      expect(v(92.7, 90, comDesconto)).toEqual(retido(90, 2.7, 92.7));
+      // NEAR-MISS: proceeds at the price BEFORE the seller's discount are not the note's total.
+      expect(v(92.7, 100, comDesconto)).toEqual(divergente(92.7));
+    });
+
+    it('a note with no positive total has nothing to measure an excess against ⇒ divergente', () => {
+      const zerada: TotaisDoPedidoAmazon = { ...linha100, descontoTotal: 100 };
+      expect(v(5, 0, zerada)).toEqual(divergente(5));
+    });
+  });
+
+  it('Σ unreadable or zero ⇒ divergente in either direction, whatever the proceeds say', () => {
+    expect(v(null, 100)).toEqual(divergente(100, null));
+    expect(v(0, 100)).toEqual(divergente(100, 0));
+  });
+
+  it('an EQUAL payment never consults the proceeds: a lower, higher or absent grand total changes nothing', () => {
+    expect(v(100, 80)).toEqual(derivado(100));
+    expect(v(100, 120)).toEqual(derivado(100));
+    expect(v(100, null)).toEqual(derivado(100));
   });
 });
 
@@ -472,6 +654,23 @@ describe('the CREATE', () => {
     expect(nenhuma.incidentes).toContain('forma-pagamento-desconhecida');
   });
 
+  it('★ a `Standard` leg ⇒ a 99 "não informada" pagamento and NO incidente; NEAR-MISS: `standard` still files forma-pagamento-desconhecida', () => {
+    const padrao = montar(null, entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }));
+    expect(corpoDe(padrao)).toMatchObject({
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+      cartao: null,
+      valor: 20,
+    });
+    expect(padrao.incidentes).toEqual([]);
+    const quase = montar(null, entrada({ execucoes: legs(execucaoAmazon('standard', '20.00')) }));
+    expect(corpoDe(quase)).toMatchObject({
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: 'Amazon: standard',
+    });
+    expect(quase.incidentes).toEqual(['forma-pagamento-desconhecida']);
+  });
+
   it('★ the acquirer: a valid punctuated CNPJ ⇒ its 14 digits; a root, a CPF, one wrong digit ⇒ null + ONE count event, never the value', () => {
     const cnpj = gerarCnpj('112223330001');
     const ok = montar(
@@ -514,18 +713,21 @@ describe('the CREATE', () => {
         }),
       );
     // Amazon's CamelCase compound spelling (capture C1 shows `MasterCard`):
-    // neither a BANDEIRA member name nor an alias once lower-cased.
-    for (const marca of ['AmericanExpress', 'DinersClub']) {
+    // neither a BANDEIRA member name nor an alias once lower-cased. Only the
+    // OBSERVED `AmericanExpress` has an alias; another compound stays unknown.
+    for (const marca of ['DinersClub', 'AmericanExpressCard']) {
       const r = comMarca('CreditCard', marca);
       expect(corpoDe(r).cartao).toMatchObject({ bandeira: BANDEIRA.outros });
       expect(r.eventos).toEqual(['bandeira-desconhecida']);
       expect(JSON.stringify(r.eventos)).not.toContain(marca);
     }
-    // NEAR-MISS: the real C1 spellings are known and count nothing.
+    // NEAR-MISS: the real spellings (C1, and Amazon's `AmericanExpress`) are
+    // known and count nothing.
     for (const [marca, bandeira] of [
       ['MasterCard', BANDEIRA.mastercard],
       ['Visa', BANDEIRA.visa],
       ['Elo', BANDEIRA.elo],
+      ['AmericanExpress', BANDEIRA.american_express],
     ] as const) {
       const r = comMarca('CreditCard', marca);
       expect(corpoDe(r).cartao).toMatchObject({ bandeira });
@@ -533,7 +735,7 @@ describe('the CREATE', () => {
     }
     // NEAR-MISS: a Pix leg never carries a brand, so an unknown one counts nothing;
     // neither does a card leg with no brand at all.
-    expect(comMarca('Pix', 'AmericanExpress').eventos).toEqual([]);
+    expect(comMarca('Pix', 'DinersClub').eventos).toEqual([]);
     expect(comMarca('CreditCard').eventos).toEqual([]);
   });
 
@@ -628,9 +830,59 @@ describe('the CREATE', () => {
   });
 
   it('the money arm of pagamento-divergente rides the derived valor', () => {
-    expect(montar(null, entrada({ valor: { valor: 20, divergente: true } })).incidentes).toEqual([
-      'pagamento-divergente',
-    ]);
+    expect(montar(null, entrada({ valor: derivado(20, { divergente: true }) })).incidentes).toEqual(
+      ['pagamento-divergente'],
+    );
+  });
+
+  it('★ a discount Amazon paid: the pagamento is created at the TOTAL, no incidente, the event counted', () => {
+    const r = montar(
+      null,
+      entrada({
+        execucoes: legs(execucaoAmazon('Pix', '19.00')),
+        valor: derivado(20, { cobertoPelaAmazon: true }),
+      }),
+    );
+    expect(corpoDe(r)).toMatchObject({ valor: 20, forma_de_pagamento: FORMA_PAGAMENTO.pix });
+    expect(r.incidentes).toEqual([]);
+    expect(r.eventos).toEqual(['desconto-coberto-pela-amazon']);
+    // NEAR-MISS: the same money on an order that is not live counts nothing.
+    const manter = montar(
+      null,
+      entrada({
+        alvo: { tipo: 'manter' },
+        valor: derivado(20, { cobertoPelaAmazon: true }),
+      }),
+    );
+    expect(manter.eventos).toEqual([]);
+  });
+
+  it('★ an excess Amazon kept: the pagamento is created at the TOTAL with the excess in juros, no incidente, the event counted', () => {
+    const r = montar(
+      null,
+      entrada({
+        execucoes: legs(execucaoAmazon('Standard', '20.60')),
+        valor: derivado(20, { acrescimoRetidoPelaAmazon: true, juros: 0.6, restante: 20.6 }),
+      }),
+    );
+    expect(corpoDe(r)).toMatchObject({
+      valor: 20,
+      juros: 0.6,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+    });
+    expect(r.incidentes).toEqual([]);
+    expect(r.eventos).toEqual(['acrescimo-retido-pela-amazon']);
+    // NEAR-MISS: the same money on an order that is not live counts nothing.
+    const manter = montar(
+      null,
+      entrada({
+        alvo: { tipo: 'manter' },
+        valor: derivado(20, { acrescimoRetidoPelaAmazon: true, juros: 0.6, restante: 20.6 }),
+      }),
+    );
+    expect(manter.eventos).toEqual([]);
+    // NEAR-MISS: a payment that matches creates no juros.
+    expect(corpoDe(montar(null)).juros).toBeNull();
   });
 });
 
@@ -657,6 +909,16 @@ describe('the UPDATE', () => {
     ultimaModificacao: NOW_US - 1,
   };
 
+  it('★ a discount Amazon paid on a stored pagamento: the valor stays the total, no incidente, the event counted', () => {
+    const r = montar(
+      { ...GUARDADO },
+      entrada({ valor: derivado(20, { cobertoPelaAmazon: true }) }),
+    );
+    expect(r.escrita).toEqual({ tipo: 'nada' });
+    expect(r.incidentes).toEqual([]);
+    expect(r.eventos).toEqual(['desconto-coberto-pela-amazon']);
+  });
+
   it('★ an unchanged order ⇒ NOTHING (an empty patch is never written; no stamp alone)', () => {
     expect(montar({ ...GUARDADO }).escrita).toEqual({ tipo: 'nada' });
   });
@@ -677,8 +939,88 @@ describe('the UPDATE', () => {
     );
     expect(veioPix.forma_de_pagamento).toBe(FORMA_PAGAMENTO.pix);
     expect(veioPix.cartao).toMatchObject({ tpIntegra: '2', bandeira: null });
+    // The 99's text goes with it: `xPag` lives only beside a 99.
+    expect(veioPix.descricaoPagamento).toBeNull();
     expect(veioPix.lastProviderUpdate).toBe(WATERMARK_US);
     expect(veioPix.ultimaModificacao).toBe(NOW_US);
+  });
+
+  it('★ a stored 99 read again as `Standard` ⇒ NO incidente, its text rewritten to "não informada" once; NEAR-MISS: an unknown word on the same 99 still files it', () => {
+    const guardado99 = {
+      ...GUARDADO,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: 'Amazon: Standard',
+      cartao: null,
+    };
+    const padrao = montar(
+      guardado99,
+      entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }),
+    );
+    expect(padrao.incidentes).toEqual([]);
+    expect(padrao.escrita).toMatchObject({
+      tipo: 'atualizar',
+      campos: ['descricaoPagamento'],
+      patch: { descricaoPagamento: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON },
+    });
+    // Already that text ⇒ nothing at all.
+    const igual = montar(
+      { ...guardado99, descricaoPagamento: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON },
+      entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }),
+    );
+    expect(igual.escrita).toEqual({ tipo: 'nada' });
+    expect(igual.incidentes).toEqual([]);
+    const outro = montar(
+      guardado99,
+      entrada({ execucoes: legs(execucaoAmazon('Other', '20.00')) }),
+    );
+    expect(outro.incidentes).toEqual(['forma-pagamento-desconhecida']);
+  });
+
+  it('★ Amazon names the card after a `Standard` 99 ⇒ forma 3 + the brand, and the 99 text cleared', () => {
+    const guardado99 = {
+      ...GUARDADO,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: 'Amazon: Standard',
+      cartao: null,
+    };
+    const r = montar(
+      guardado99,
+      entrada({
+        execucoes: legs(execucaoAmazon('CreditCard', '20.00', { cardBrand: 'MasterCard' })),
+      }),
+    );
+    expect(r.incidentes).toEqual([]);
+    expect(patchDe(r)).toMatchObject({
+      forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito,
+      cartao: { bandeira: BANDEIRA.mastercard },
+      descricaoPagamento: null,
+    });
+  });
+
+  it('★ a stale 99 text beside a known forma Amazon confirms ⇒ ONLY that text cleared; NEAR-MISS: under a 99 leg the stored forma and its text are left alone', () => {
+    // Upgraded before this rule: forma 3 kept "Amazon: Standard".
+    const velho = { ...GUARDADO, descricaoPagamento: 'Amazon: Standard' };
+    const r = montar(velho, entrada({ execucoes: legs(execucaoAmazon('CreditCard', '20.00')) }));
+    expect(r.escrita).toMatchObject({
+      tipo: 'atualizar',
+      campos: ['descricaoPagamento'],
+      patch: { descricaoPagamento: null },
+    });
+    // A 99 leg never touches a stored known forma (the operator's, maybe), nor its text.
+    const sob99 = montar(velho, entrada({ execucoes: legs(execucaoAmazon('GC', '20.00')) }));
+    expect(sob99.escrita).toEqual({ tipo: 'nada' });
+    const sobPadrao = montar(
+      velho,
+      entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }),
+    );
+    expect(sobPadrao.escrita).toEqual({ tipo: 'nada' });
+    // No text stored ⇒ nothing to clear.
+    expect(
+      montar(
+        { ...GUARDADO, descricaoPagamento: null },
+        entrada({ execucoes: legs(execucaoAmazon('CreditCard', '20.00')) }),
+      ).escrita,
+    ).toEqual({ tipo: 'nada' });
   });
 
   it('★ the card overlay, PER SUBFIELD: a stored non-null subfield is kept while a null one is filled (never a whole-block fill-once)', () => {
@@ -835,10 +1177,8 @@ describe('the UPDATE', () => {
 
   it('★ valor by mode: espelhar writes the derived one but a 0 never replaces a stored positive; preencher fills only a non-positive one; manter never touches it', () => {
     const v = (modoValor: EntradaPagamentoAmazon['modoValor'], valor: number, guardado: unknown) =>
-      montar(
-        { ...GUARDADO, valor: guardado },
-        entrada({ modoValor, valor: { valor, divergente: false } }),
-      ).escrita;
+      montar({ ...GUARDADO, valor: guardado }, entrada({ modoValor, valor: derivado(valor) }))
+        .escrita;
     expect(v('espelhar', 25, 20)).toMatchObject({ tipo: 'atualizar', patch: { valor: 25 } });
     expect(v('espelhar', 0, 20)).toEqual({ tipo: 'nada' });
     expect(v('preencher', 25, 20)).toEqual({ tipo: 'nada' });
@@ -849,6 +1189,69 @@ describe('the UPDATE', () => {
     expect(v('espelhar', 20, 19.999999999999996)).toEqual({ tipo: 'nada' });
   });
 
+  it('★ an excess Amazon kept, stored before 2026-12-17 as valor = Σ: corrected to the total with its juros under espelhar AND preencher; an operator’s amount never', () => {
+    const retido = derivado(20, { acrescimoRetidoPelaAmazon: true, juros: 0.6, restante: 20.6 });
+    const antigo = { ...GUARDADO, valor: 20.6, juros: null };
+    for (const modoValor of ['espelhar', 'preencher'] as const) {
+      const r = montar(antigo, entrada({ modoValor, valor: retido }));
+      expect(patchDe(r), modoValor).toEqual({
+        valor: 20,
+        juros: 0.6,
+        lastProviderUpdate: WATERMARK_US,
+        ultimaModificacao: NOW_US,
+      });
+      expect(r.incidentes, modoValor).toEqual([]);
+      expect(r.eventos, modoValor).toEqual(['acrescimo-retido-pela-amazon']);
+    }
+    // NEAR-MISS: under preencher an amount that is NOT our old Σ (an operator's
+    // 20.59) stays, and no juros is written beside it.
+    expect(
+      montar({ ...antigo, valor: 20.59 }, entrada({ modoValor: 'preencher', valor: retido }))
+        .escrita,
+    ).toEqual({ tipo: 'nada' });
+    // NEAR-MISS: the same stored Σ without the evidence (a plain divergence) stays.
+    expect(
+      montar(
+        antigo,
+        entrada({ modoValor: 'preencher', valor: derivado(20.6, { divergente: true }) }),
+      ).escrita,
+    ).toEqual({ tipo: 'nada' });
+    // manter never touches either.
+    expect(montar(antigo, entrada({ modoValor: 'manter', valor: retido })).escrita).toEqual({
+      tipo: 'nada',
+    });
+    // Already corrected: an empty patch is never written.
+    expect(
+      montar({ ...GUARDADO, juros: 0.6 }, entrada({ modoValor: 'preencher', valor: retido }))
+        .escrita,
+    ).toEqual({ tipo: 'nada' });
+  });
+
+  it('★ juros rides the valor it was derived beside: espelhar mirrors it (back to null too); preencher fills only an empty one; never beside a valor the pagamento does not end at', () => {
+    const comJuros = derivado(20, { acrescimoRetidoPelaAmazon: true, juros: 0.6, restante: 20.6 });
+    const j = (
+      modoValor: EntradaPagamentoAmazon['modoValor'],
+      valor: ReturnType<typeof derivado>,
+      guardado: Record<string, unknown>,
+    ) => montar({ ...GUARDADO, ...guardado }, entrada({ modoValor, valor })).escrita;
+    expect(j('espelhar', comJuros, {})).toEqual({
+      tipo: 'atualizar',
+      patch: { juros: 0.6, lastProviderUpdate: WATERMARK_US, ultimaModificacao: NOW_US },
+      campos: ['juros'],
+    });
+    expect(j('espelhar', comJuros, { juros: 0.5 })).toMatchObject({ patch: { juros: 0.6 } });
+    expect(j('espelhar', derivado(20), { juros: 0.6 })).toMatchObject({ patch: { juros: null } });
+    expect(j('preencher', comJuros, {})).toMatchObject({ patch: { juros: 0.6 } });
+    expect(j('preencher', comJuros, { juros: 0.5 })).toEqual({ tipo: 'nada' });
+    expect(j('preencher', derivado(20), { juros: 0.6 })).toEqual({ tipo: 'nada' });
+    // NEAR-MISS: the pagamento keeps another valor (an operator's 25 under
+    // preencher) ⇒ no juros beside it, even with none stored.
+    expect(j('preencher', comJuros, { valor: 25 })).toEqual({ tipo: 'nada' });
+    expect(j('manter', comJuros, {})).toEqual({ tipo: 'nada' });
+    // Centavos, never floats: a legacy 0.6000000000000001 is 0.60.
+    expect(j('espelhar', comJuros, { juros: 0.6000000000000001 })).toEqual({ tipo: 'nada' });
+  });
+
   it('★ CANCELLED on a stored aprovado ⇒ estornado + dataCancelamento (fill-once); the valor never touched', () => {
     const r = montar(
       { ...GUARDADO },
@@ -856,7 +1259,7 @@ describe('the UPDATE', () => {
         alvo: { tipo: 'status', status: STATUS_PAGAMENTO.estornado },
         cancelamento: true,
         modoValor: 'manter',
-        valor: { valor: 0, divergente: true },
+        valor: derivado(0, { divergente: true }),
       }),
     );
     expect(patchDe(r)).toEqual({
@@ -927,7 +1330,7 @@ describe('the UPDATE', () => {
     for (const status of [STATUS_PAGAMENTO.recusado, STATUS_PAGAMENTO.em_disputa]) {
       const r = montar(
         { ...GUARDADO, status_pagamento: status, forma_de_pagamento: FORMA_PAGAMENTO.outros },
-        entrada({ valor: { valor: 99, divergente: true } }),
+        entrada({ valor: derivado(99, { divergente: true }) }),
       );
       expect(r.escrita).toEqual({ tipo: 'nada' });
       expect(r.statusFinal).toBe(status);

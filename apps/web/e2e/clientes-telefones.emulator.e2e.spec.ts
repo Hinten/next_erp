@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import { db } from '@delfrance/test-fixtures';
 import { cleanupByNamePrefix, e2ePrefix, seedClientes } from './_helpers/seed-data';
@@ -25,53 +26,57 @@ test.describe.serial('Cadastro de telefones do cliente', () => {
     await cleanupByNamePrefix('clientes', prefix);
   });
 
-  test('salva extras, desfaz remoção e conserva o principal anterior no histórico', async ({
-    page,
-  }) => {
-    await page.goto(`/clientes/${id}`);
-    await expect(page.getByLabel('Telefone adicional 1', { exact: true })).toHaveValue(
-      '+14155552671',
-    );
-    await fillField(page, 'Telefone principal', '11911112222');
-    await page.getByRole('button', { name: 'Adicionar telefone', exact: true }).click();
-    await fillField(page, 'Telefone adicional 2', '21999998888');
-    await page.getByRole('button', { name: 'Remover', exact: true }).first().click();
-    await expect(page.getByText('Será excluído ao salvar')).toBeVisible();
-    expect((await read())?.telefonesAdicionais).toEqual(['14155552671']);
-    await page.getByRole('button', { name: 'Desfazer', exact: true }).click();
-    await clickSaveAndContinue(page);
-    await expect.poll(read).toMatchObject({
-      telefone: '5511911112222',
-      telefonesAdicionais: ['14155552671', '5521999998888', '5511999998888'],
-    });
-    await page.reload();
-    await expect(page.getByLabel('Telefone principal', { exact: true })).toHaveValue(
-      '+5511911112222',
-    );
-    await expect(page.getByLabel('Telefone adicional 1', { exact: true })).toHaveValue(
-      '+14155552671',
-    );
-  });
+  superUserTest(
+    'salva extras, desfaz remoção e conserva o principal anterior no histórico',
+    async ({ page }) => {
+      await page.goto(`/clientes/${id}`);
+      await expect(page.getByLabel('Telefone adicional 1', { exact: true })).toHaveValue(
+        '+14155552671',
+      );
+      await fillField(page, 'Telefone principal', '11911112222');
+      await page.getByRole('button', { name: 'Adicionar telefone', exact: true }).click();
+      await fillField(page, 'Telefone adicional 2', '21999998888');
+      await page.getByRole('button', { name: 'Remover', exact: true }).first().click();
+      await expect(page.getByText('Será excluído ao salvar')).toBeVisible();
+      expect((await read())?.telefonesAdicionais).toEqual(['14155552671']);
+      await page.getByRole('button', { name: 'Desfazer', exact: true }).click();
+      await clickSaveAndContinue(page);
+      await expect.poll(read).toMatchObject({
+        telefone: '5511911112222',
+        telefonesAdicionais: ['14155552671', '5521999998888', '5511999998888'],
+      });
+      await page.reload();
+      await expect(page.getByLabel('Telefone principal', { exact: true })).toHaveValue(
+        '+5511911112222',
+      );
+      await expect(page.getByLabel('Telefone adicional 1', { exact: true })).toHaveValue(
+        '+14155552671',
+      );
+    },
+  );
 
-  test('edita e remove extras somente ao salvar, persistindo após recarregar', async ({ page }) => {
-    await page.goto(`/clientes/${id}`);
-    await fillField(page, 'Telefone adicional 1', '+1 (415) 555-2672');
-    await page.getByRole('button', { name: 'Remover', exact: true }).nth(1).click();
-    await expect(page.getByText('Será excluído ao salvar')).toBeVisible();
-    expect((await read())?.telefonesAdicionais).toContain('5521999998888');
-    await clickSaveAndContinue(page);
-    await expect
-      .poll(async () => (await read())?.telefonesAdicionais)
-      .toEqual(['14155552672', '5511999998888']);
-    await page.reload();
-    await expect(page.getByLabel('Telefone adicional 1', { exact: true })).toHaveValue(
-      '+14155552672',
-    );
-    await expect(page.getByLabel('Telefone adicional 2', { exact: true })).toHaveValue(
-      '+5511999998888',
-    );
-    await expect(page.getByLabel('Telefone adicional 3', { exact: true })).toHaveCount(0);
-  });
+  superUserTest(
+    'edita e remove extras somente ao salvar, persistindo após recarregar',
+    async ({ page }) => {
+      await page.goto(`/clientes/${id}`);
+      await fillField(page, 'Telefone adicional 1', '+1 (415) 555-2672');
+      await page.getByRole('button', { name: 'Remover', exact: true }).nth(1).click();
+      await expect(page.getByText('Será excluído ao salvar')).toBeVisible();
+      expect((await read())?.telefonesAdicionais).toContain('5521999998888');
+      await clickSaveAndContinue(page);
+      await expect
+        .poll(async () => (await read())?.telefonesAdicionais)
+        .toEqual(['14155552672', '5511999998888']);
+      await page.reload();
+      await expect(page.getByLabel('Telefone adicional 1', { exact: true })).toHaveValue(
+        '+14155552672',
+      );
+      await expect(page.getByLabel('Telefone adicional 2', { exact: true })).toHaveValue(
+        '+5511999998888',
+      );
+      await expect(page.getByLabel('Telefone adicional 3', { exact: true })).toHaveCount(0);
+    },
+  );
   test('copia telefone internacional sem reaproveitar o histórico ou vínculo de usuário', async ({
     page,
   }) => {

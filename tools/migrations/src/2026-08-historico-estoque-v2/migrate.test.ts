@@ -1,6 +1,7 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { avaliarHistoricoEstoqueV2 } from '../cutover/guardas';
 import { BatchWriter, type ChangeSink, type MigrationContext } from '../runner';
 import { PAGE_SIZE, run } from './migrate';
 import { CAMPOS_DO_ESTOQUE_PAI, MOTIVO_SEM_CHAVES } from './transform';
@@ -283,6 +284,51 @@ describe('historico-estoque-v2 walk — auto-id estoques', () => {
     expect(reg.updates).toEqual([]);
     expect(s.changes).toEqual([]);
     expect(s.skips).toEqual([]);
+  });
+
+  /**
+   * The cutover's convergence check (#2380 review). A balanço with no
+   * recoverable delta is written WITHOUT `movimento` on purpose, so it
+   * re-plans on every later run: a dry-run never reads 0 after a correct
+   * apply. `--report-only` with `migrado` at 0 is the check that converges.
+   */
+  it('after an apply the dry-run still plans the unknown balanço; the report-only check passes', async () => {
+    const mundo = mundoMisto();
+    const primeiro = fakeDb(mundo);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    await rodar(contexto(primeiro.db, { apply: true }));
+    const aplicado: Mundo = { ...mundo, linhas: { ...mundo.linhas } };
+    for (const { path, data } of primeiro.reg.updates) {
+      aplicado.linhas[path] = { ...(aplicado.linhas[path] as Dados), ...data };
+    }
+
+    const seco = contexto(fakeDb(aplicado).db, { apply: false });
+    await rodar(seco);
+    expect(new Set(seco.changes.map((c) => c.path))).toEqual(
+      new Set([`${AUTO}/historicoEstoque/c`]),
+    );
+
+    const relatorio = async (m: Mundo): Promise<string> => {
+      // spyOn on a spied method returns the same spy: drop the earlier calls.
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      log.mockClear();
+      await rodar(contexto(fakeDb(m).db, { apply: false, reportOnly: true }));
+      return log.mock.calls.map((c) => String(c[0])).join('\n');
+    };
+    const saida = (texto: string) => ({
+      codigo: 0,
+      texto,
+      logJsonl: null,
+      duracaoMs: 1,
+      estourouTempo: false,
+    });
+    const depois = avaliarHistoricoEstoqueV2()(saida(await relatorio(aplicado)));
+    expect(depois.estado).toBe('aviso');
+    expect(depois.motivo).toContain('movimento-desconhecido=1');
+    // Before the apply, the same check fails: rows are still convertible.
+    const antes = avaliarHistoricoEstoqueV2()(saida(await relatorio(mundoMisto())));
+    expect(antes.estado).toBe('falhou');
+    expect(antes.motivo).toContain('2 linha(s) ainda conversíveis');
   });
 
   it('reads a parent estoque ONCE even when its rows straddle a page boundary', async () => {

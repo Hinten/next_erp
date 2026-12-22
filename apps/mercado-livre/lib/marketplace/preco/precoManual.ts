@@ -48,7 +48,8 @@ import {
   buildPrecoDrafts,
   fetchPrecoFamiliasByIds,
 } from './precoPlan';
-import { type PriceSyncApi, enviarPrecoDraft } from './precoDraftSend';
+import { type PriceSyncApi, CODIGO_PRECO_VALVULA, enviarPrecoDraft } from './precoDraftSend';
+import { type ValvulaPreco, lerValvulaPreco } from './precoValvula';
 // The price vocabulary moved to its own module so a ROUTE can import the wording
 // without dragging `runPool`/`resolverAnchors`/`fetchPrecoFamiliasByIds` — the
 // whole manual-push machinery — into a bundle that only wants a string. Re-exported
@@ -222,6 +223,12 @@ export interface EnviarPrecoManualDeps {
   fetchFamilias?: FetchPrecoFamiliasByIds;
   /** Injectable purely so tests do not go near the real sender. */
   sendDraft?: typeof enviarPrecoDraft;
+  /**
+   * The price valve, read ONCE for the whole request (`precoValvula.ts`).
+   * Defaults to the App Hosting env; the route refuses an `off` valve before
+   * this runs, so `off` reaching here only skips every draft `PRECO_DESLIGADO`.
+   */
+  valvula?: ValvulaPreco;
 }
 
 export async function enviarPrecoManual(
@@ -232,6 +239,7 @@ export async function enviarPrecoManual(
   const { nowMs, conta, api } = deps;
   const fetchFamilias = deps.fetchFamilias ?? fetchPrecoFamiliasByIds;
   const sendDraft = deps.sendDraft ?? enviarPrecoDraft;
+  const valvula = deps.valvula ?? lerValvulaPreco();
   const baixarPreco = args.baixarPreco === true;
   // `!== false`, not `=== true`: this flag defaults ON. See the field's docblock
   // for why the two neighbouring booleans read opposite ways.
@@ -409,7 +417,12 @@ export async function enviarPrecoManual(
     }
 
     try {
-      const result = await sendDraft(db, draft, api, { nowMs, baixarPreco });
+      const result = await sendDraft(db, draft, api, {
+        nowMs,
+        baixarPreco,
+        valvula,
+        origem: { superficie: 'manual', jobId: null },
+      });
       switch (result.kind) {
         case 'enviado':
           listings.push({
@@ -430,8 +443,14 @@ export async function enviarPrecoManual(
             ...base,
             outcome: 'pulado',
             motivo: result.code,
-            mensagem: mensagemDe(result.code),
-            preco: null,
+            mensagem:
+              // The dry run's row is the one an operator reads to decide, so it
+              // names both prices — the table's text alone says only "would send".
+              result.code === CODIGO_PRECO_VALVULA.simulado && result.preco != null
+                ? `${mensagemDe(result.code)} De ${result.precoAtual ?? '?'} para ${result.preco}.`
+                : mensagemDe(result.code),
+            // Only the skips whose point IS the unsent price carry it.
+            preco: result.preco ?? null,
             precoAnterior: result.precoAtual,
           });
           return;

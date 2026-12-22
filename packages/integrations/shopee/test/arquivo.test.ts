@@ -47,7 +47,7 @@ const ZIP_ESPERADO: ShopeeFormatoDeArquivo = {
 const ZPL_ESPERADO: ShopeeFormatoDeArquivo = {
   formato: 'zpl',
   contentType: 'text/plain',
-  extensao: 'txt',
+  extensao: 'zpl2',
 };
 const DESCONHECIDO: ShopeeFormatoDeArquivo = { formato: 'desconhecido' };
 

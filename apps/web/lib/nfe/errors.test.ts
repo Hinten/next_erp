@@ -203,19 +203,32 @@ describe('notificationForNFeResult', () => {
     expect(n.message).not.toMatch(/nenhum novo envio|emita novamente/i);
   });
 
+  it.each([
+    [ESTADO_NFE.cancelada, 'NF-e cancelada'],
+    [ESTADO_NFE.numeracaoInutilizada, 'NF-e numeração inutilizada'],
+  ])('a reused closed note (%s) points at "Desvincular NF-e"', (estado, titulo) => {
+    const n = notificationForNFeResult(
+      emitResult({ estado, reused: true, cStat: '101', xMotivo: 'Cancelamento homologado' }),
+    );
+    expect(n.title).toBe(titulo);
+    expect(n.message).toContain('Desvincular NF-e');
+    expect(n.message).toContain('cStat=101: Cancelamento homologado');
+    expect(n.message).not.toMatch(/já emitida|pulada/i);
+  });
+
   it('uses the recorded estado label for other reused results', () => {
     const n = notificationForNFeResult(
       emitResult({
-        estado: ESTADO_NFE.cancelada,
+        estado: ESTADO_NFE.rejeitada,
         reused: true,
-        cStat: '101',
-        xMotivo: 'Cancelamento homologado',
+        cStat: '204',
+        xMotivo: 'Duplicidade de NF-e',
       }),
     );
     expect(n.title).toBe('Situação da NF-e');
-    expect(n.message).toContain('Cancelada');
-    expect(n.message).toContain('cStat=101: Cancelamento homologado');
-    expect(n.message).not.toMatch(/já emitida|pulada/i);
+    expect(n.message).toContain('Rejeitada');
+    expect(n.message).toContain('cStat=204: Duplicidade de NF-e');
+    expect(n.message).not.toMatch(/Desvincular/);
   });
 });
 
@@ -321,6 +334,16 @@ describe('notificationForNFeError', () => {
     expect(n.message).toContain('certificado, chain TLS ou runtime');
   });
 
+  it('names the missing fiscal operation and preserves the guidance', () => {
+    const message = 'O pedido nº 12345 está sem operação fiscal.';
+    const err = new NFeBadRequestError(message, { code: 'OPERACAO_FISCAL_AUSENTE' });
+    expect(notificationForNFeError(err)).toEqual({
+      title: 'Operação fiscal não informada',
+      message,
+      color: 'red',
+    });
+  });
+
   it('NFeBadRequestError → red with the underlying message', () => {
     const err = new NFeBadRequestError('pedidoId deve ser uma string', {});
     const n = notificationForNFeError(err);
@@ -358,6 +381,28 @@ describe('notificationForNFeError', () => {
     expect(n.color).toBe('red');
     expect(n.title).toBe('Erro no servidor de NF-e');
     expect(n.message).toBe('transport failed');
+  });
+
+  it('a 500 with code NFeEnvioSemRespostaError → yellow "Sem resposta da SEFAZ" with the server’s own guidance', () => {
+    const guia =
+      'A SEFAZ não respondeu ao envio desta NF-e (tempo esgotado ou falha de comunicação). Quando a SEFAZ voltar, clique em Emitir NF-e.';
+    const err = new NFeServerError(guia, 500, { error: guia, code: 'NFeEnvioSemRespostaError' });
+    expect(notificationForNFeError(err)).toStrictEqual({
+      title: 'Sem resposta da SEFAZ',
+      message: guia,
+      color: 'yellow',
+    });
+  });
+
+  it('near-miss: a 500 with any other code keeps the red server-error toast', () => {
+    const err = new NFeServerError('SOAP request failed', 500, {
+      error: 'SOAP request failed',
+      code: 'NFeTransportError',
+    });
+    expect(notificationForNFeError(err)).toMatchObject({
+      title: 'Erro no servidor de NF-e',
+      color: 'red',
+    });
   });
 
   it('keeps the direct schema error mapping used outside single emission', () => {
@@ -695,6 +740,19 @@ describe('notificationForNFeErrorComContexto', () => {
     );
     expect(n.message).toContain(detail);
     expect(n.message).not.toMatch(/tente novamente|<html>|não chegou à rota/i);
+    expect(carregar).not.toHaveBeenCalled();
+  });
+
+  it('a send SEFAZ never answered is NOT an unknown outcome: the server says what happened and what to do', async () => {
+    const carregar = loader();
+    const guia =
+      'A SEFAZ não respondeu ao envio desta NF-e (tempo esgotado ou falha de comunicação). Quando a SEFAZ voltar, clique em Emitir NF-e.';
+    const err = new NFeServerError(guia, 500, { error: guia, code: 'NFeEnvioSemRespostaError' });
+    await expect(notificationForNFeErrorComContexto(err, carregar)).resolves.toStrictEqual({
+      title: 'Sem resposta da SEFAZ',
+      message: guia,
+      color: 'yellow',
+    });
     expect(carregar).not.toHaveBeenCalled();
   });
 

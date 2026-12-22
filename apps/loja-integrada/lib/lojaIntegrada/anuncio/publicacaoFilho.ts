@@ -13,7 +13,9 @@
  * queue's LAST one (a write refused for good concludes `recusado` at once: no price or stock queue
  * retries this run), the price allowed to go down (`baixar`: a first price lowers nothing the buyer
  * saw) and the stock plan's zero option set (a variation the ERP never stocked goes to the store
- * with zero).
+ * with zero). The price run's change guard still judges it: a store that has no price yet takes the
+ * first one, and one whose price or promotion is too far from the ERP's keeps it
+ * (`variacao-suspeita`).
  *
  * The run's answer ({@link desfechoDoPrecoLi}, {@link desfechoDoEstoqueLi}): shown or written ⇒ the
  * step is done; the row not found ⇒ a look; anything that stopped the send ⇒ the job ends
@@ -179,7 +181,10 @@ export function desfechoDoPrecoLi(r: ResultadoPrecoLi): DesfechoDaPublicacaoLi {
     case 'desligado':
       return naoChegou(M.desligado);
     case 'forma-invalida':
+    case 'variacao-invalida':
       return naoChegou(M.configuracao);
+    case 'variacao-suspeita':
+      return naoChegou(M.variacaoSuspeita);
     case 'nao-enviado':
       return naoChegou(MOTIVO_DO_NAO_ENVIADO[r.motivo]);
     case 'recusado':

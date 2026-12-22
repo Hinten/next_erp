@@ -38,7 +38,7 @@ import { buildScanIndex, type ScanIndex } from './resolveScan';
 export type CheckoutStatus = 'empty' | 'loading' | 'loaded' | 'error';
 
 export interface CheckoutState {
-  /** Monotonic load counter — the epoch guard. Bumped by load/clear/reset. */
+  /** Monotonic load counter — the epoch guard. Bumped by load/reset. */
   epoch: number;
   status: CheckoutStatus;
   /** null until a pedido is loaded. */
@@ -93,7 +93,6 @@ export interface ScanMeta {
 export type CheckoutAction =
   // ── epoch-bumping (the component bumps the ref, then dispatches the new epoch) ──
   | { type: 'load/start'; epoch: number; pedidoId: string }
-  | { type: 'clear'; epoch: number }
   | { type: 'reset'; epoch: number }
   // ── async completions (dropped when `epoch !== state.epoch`) ──
   | { type: 'load/success'; epoch: number; data: CheckoutData }
@@ -125,18 +124,6 @@ function notFoundEntry(code: string, meta: ScanMeta): ScanLogEntry {
     error: 'Produto não encontrado',
     timestampMs: meta.timestampMs,
     excluidoMs: null,
-  };
-}
-
-/** A cleared-but-loaded state: same pedido, fresh engine + scan index, no scans. */
-function reloadedEngine(state: CheckoutState, epoch: number): CheckoutState {
-  return {
-    ...state,
-    epoch,
-    engine: state.pedido
-      ? buildEngineState({ itens: state.itens, produtos: state.produtos })
-      : null,
-    saving: false,
   };
 }
 
@@ -195,10 +182,6 @@ export function checkoutReducer(state: CheckoutState, action: CheckoutAction): C
       if (state.engine === null) return state;
       return { ...state, engine: applyDelete(state.engine, action.entryUid, action.nowMs) };
     }
-
-    case 'clear':
-      // Same pedido, wiped scans (also bumps epoch so in-flight scans self-drop).
-      return reloadedEngine(state, action.epoch);
 
     case 'reset':
       return {

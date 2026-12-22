@@ -177,8 +177,9 @@ name: CI — Shopee
 #     offline in `pushSignature.test.ts`; here the signature is produced by the
 #     same helper the route verifies with, so this job proves the queue hop, not
 #     the digest.
-#   - None of the TWELVE `onSchedule` triggers — nine in index.ts (step 15b
-#     added `sweepShopeeAutoArrange`, step 17 `sweepShopeeReturns`), plus step
+#   - None of the THIRTEEN `onSchedule` triggers — ten in index.ts (step 15b
+#     added `sweepShopeeAutoArrange`, step 17 `sweepShopeeReturns`, the return
+#     audit `reconferirAuditoriasDevolucaoShopee`), plus step
 #     12's three stock sweeps. Step 17's returns suite drives the code-29 arm
 #     only; the sweep's body is pinned offline in
 #     apps/shopee/lib/shopee/devolucoes/devolucoesSweep.test.ts.
@@ -468,7 +469,7 @@ jobs:
       # success check counts COLLECTED files, not run tests — and this job is a
       # `required` row in the gate manifest.
       REQUIRE_EMULATOR: '1'
-      # SEVENTEEN of the codebase's twenty triggers declare both of these as
+      # EIGHTEEN of the codebase's twenty-one triggers declare both of these as
       # `secrets:` — the exceptions are the three Firestore triggers, which never
       # call Shopee — and demo-erp has no Secret Manager. Invented values are
       # safe AND sufficient: every exercised path refuses before any Shopee call,
@@ -491,6 +492,14 @@ jobs:
       # fixture rather than mistaken for a real partner account.
       SHOPEE_PARTNER_ID: '1000001'
       SHOPEE_PARTNER_KEY: dummy-partner-key-not-a-credential
+      # The push receiver's HMAC key — read by the route the three round trips
+      # POST to IN THE VITEST PROCESS, never by the dispatched functions (they
+      # do not verify pushes and do not bind it). Unset ⇒ the receiver answers
+      # 503 and `expectedPushSignature` throws before the POST. ⚠️ Deliberately
+      # NOT the partner key's value: a live app signs pushes with a separate
+      # "Live Push Partner Key" (BR production, 2026-12-13), and two different
+      # invented values keep a regression back to the API key from passing here.
+      SHOPEE_PUSH_PARTNER_KEY: dummy-push-partner-key-not-a-credential
       # ⚠️ Load-bearing, and its absence has a specific symptom. It is INSIDE the
       # push HMAC base string (`callback_url + "|" + raw_body`), so an unset
       # value makes the receiver answer 503 and a wrong one 401 — never a queue

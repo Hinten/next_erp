@@ -287,6 +287,13 @@ function recusa(motivo: MotivoEtiquetaShopee) {
 }
 
 /** The runner's one call, typed. */
+/** The warn calls minus the per-call diagnostic line (its own describe pins it). */
+function semDiagnostico(warn: MockInstance): unknown[][] {
+  return warn.mock.calls.filter(
+    (c) => !(typeof c[0] === 'string' && c[0].startsWith('[shopee/etiqueta] diagnostico ')),
+  );
+}
+
 function chamadaDoExecutor(): { deps: DepsExecucaoEtiqueta; entrada: EntradaEtiqueta } {
   expect(h.executar).toHaveBeenCalledTimes(1);
   const [deps, entrada] = h.executar.mock.calls[0] as [DepsExecucaoEtiqueta, EntradaEtiqueta];
@@ -321,7 +328,7 @@ afterEach(() => {
 
 /* ---------------------------------- auth ---------------------------------- */
 
-describe('auth — base `frete.read`; `frete.write` só para ORGANIZAR (R-h)', () => {
+describe('auth — base `frete.read`; `pedido.write` ou `frete.write` só para ORGANIZAR (R-h)', () => {
   it('401 sem bearer, antes de qualquer leitura', async () => {
     const db = cenario();
     const { status } = await responder(corpo(), {});
@@ -345,6 +352,31 @@ describe('auth — base `frete.read`; `frete.write` só para ORGANIZAR (R-h)', (
     expect((await POST(req(corpo()))).status).toBe(200);
     expect(chamadaDoExecutor().deps.podeProgramar).toBe(true);
   });
+
+  it('PAR: `frete.read` + `pedido.write` (o cargo do empacotador) ⇒ `podeProgramar: true`', async () => {
+    cenario();
+    autorizar(perms(PERM.frete.read, PERM.pedido.write));
+    expect((await POST(req(corpo()))).status).toBe(200);
+    expect(chamadaDoExecutor().deps.podeProgramar).toBe(true);
+  });
+
+  it.each<[string, string]>([
+    ['`pedido.read` — ler pedidos não é despachá-los', perms(PERM.frete.read, PERM.pedido.read)],
+    ['`pedido.delete` sem `pedido.write`', perms(PERM.frete.read, PERM.pedido.delete)],
+    ['`frete.delete` sem `frete.write`', perms(PERM.frete.read, PERM.frete.delete)],
+    [
+      '`integracao.write` (o bit das outras rotas Shopee)',
+      perms(PERM.frete.read, PERM.integracao.write),
+    ],
+  ])(
+    'QUASE-MISS do organizar: `frete.read` + %s ⇒ 200 do reprint, `podeProgramar: false`',
+    async (_rotulo, claim) => {
+      cenario();
+      autorizar(claim);
+      expect((await POST(req(corpo()))).status).toBe(200);
+      expect(chamadaDoExecutor().deps.podeProgramar).toBe(false);
+    },
+  );
 
   it('S38 (metade da rota): o executor responde `sem-permissao` ⇒ 403 SHOPEE_ETIQUETA_SEM_PERMISSAO, corpo exato', async () => {
     cenario();
@@ -653,11 +685,18 @@ describe('dono, bloco e conta — antes de qualquer cliente', () => {
 /* ---------------------------------- the runner --------------------------------- */
 
 describe('o executor — o que a rota lhe entrega', () => {
-  it('as dependências são EXATAMENTE cliente, relógio, espera e a permissão — nada de leitura-só nem outro orçamento', async () => {
+  it('as dependências são EXATAMENTE cliente, relógio, espera, a permissão e o diagnóstico — nada de leitura-só nem outro orçamento', async () => {
     cenario();
     await POST(req(corpo()));
     const { deps } = chamadaDoExecutor();
-    expect(Object.keys(deps).sort()).toEqual(['agora', 'client', 'dormir', 'podeProgramar']);
+    expect(Object.keys(deps).sort()).toEqual([
+      'agora',
+      'client',
+      'diagnostico',
+      'dormir',
+      'podeProgramar',
+    ]);
+    expect(typeof deps.diagnostico).toBe('function');
     expect(deps.client).toBe(CLIENTE);
     expect(deps.agora()).toBe(NOW_MS);
     await expect(deps.dormir(0)).resolves.toBeUndefined();
@@ -699,21 +738,21 @@ describe('as respostas — o mapeamento de `respostaEtiqueta.ts`, na rota', () =
     expect(res.headers.get('cache-control')).toBe('no-store');
   });
 
-  it('200 ZPL: `text/plain` NU (sem charset) e a extensão `.txt`', async () => {
+  it('200 ZPL: `text/plain` NU (sem charset) e a extensão `.zpl2`', async () => {
     cenario();
     h.executar.mockResolvedValue(
       bytes({
         bytes: new TextEncoder().encode('^XA^FO50,50^FDteste^FS^XZ'),
         formato: 'zpl',
         contentType: 'text/plain',
-        extensao: 'txt',
+        extensao: 'zpl2',
       }),
     );
     const res = await POST(req(corpo({ formato: 'zpl2' })));
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/plain');
     expect(res.headers.get('content-disposition')).toBe(
-      `attachment; filename="etiqueta-shopee-${ORDER_SN}.txt"`,
+      `attachment; filename="etiqueta-shopee-${ORDER_SN}.zpl2"`,
     );
   });
 
@@ -791,7 +830,7 @@ describe('as respostas — o mapeamento de `respostaEtiqueta.ts`, na rota', () =
       ...recusa(MOTIVO_ETIQUETA_SHOPEE.recusaDesconhecida),
       shopeeCode: 'some_new_code',
     });
-    expect(warn.mock.calls).toEqual([
+    expect(semDiagnostico(warn)).toEqual([
       ['[shopee/etiqueta] recusa-desconhecida', { op: 'programar', code: 'some_new_code' }],
     ]);
     const linha = JSON.stringify(warn.mock.calls);
@@ -810,7 +849,7 @@ describe('as respostas — o mapeamento de `respostaEtiqueta.ts`, na rota', () =
     const { status, body } = await responder(corpo());
     expect(status).toBe(409);
     expect(body).toStrictEqual(recusa(MOTIVO_ETIQUETA_SHOPEE.recusaDesconhecida));
-    expect(warn).not.toHaveBeenCalled();
+    expect(semDiagnostico(warn)).toEqual([]);
   });
 
   it('S44: `formato-desconhecido` ⇒ 502 JSON SHOPEE_ETIQUETA_FORMATO_DESCONHECIDO, nunca octet-stream', async () => {
@@ -1040,5 +1079,96 @@ describe('PII — nenhuma resposta JSON carrega o rastreio', () => {
       expect(texto).not.toContain(RASTREIO);
       expect(texto).not.toContain(ORDER_SN);
     }
+  });
+});
+
+describe('o diagnóstico — UMA linha por chamada que chegou ao executor (2026-12-14)', () => {
+  const PREFIXO = '[shopee/etiqueta] diagnostico ';
+
+  /** The diagnostic lines, parsed. */
+  function linhas(aviso: MockInstance): unknown[] {
+    return aviso.mock.calls
+      .map((c) => c[0])
+      .filter((m): m is string => typeof m === 'string' && m.startsWith(PREFIXO))
+      .map((m) => JSON.parse(m.slice(PREFIXO.length)) as unknown);
+  }
+
+  it('um 202 de espera ⇒ uma linha com a fase, a espera e os eventos que o executor registrou', async () => {
+    cenario();
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    h.executar.mockImplementation(async (deps: DepsExecucaoEtiqueta) => {
+      deps.diagnostico?.({ tipo: 'acao', acao: 'criar-documento' });
+      deps.diagnostico?.({
+        tipo: 'falha',
+        op: 'criar-documento',
+        origem: 'linha',
+        code: 'tracking_number_invalid',
+        httpStatus: null,
+        veredito: 'fase-desatualizada',
+      });
+      return pendente({
+        acao: 'aguardar',
+        fase: 'gerando-documento',
+        tentarEmMs: 10_000,
+        mensagem: 'Envio organizado; a Shopee está gerando a etiqueta.',
+        progresso: { total: 1, organizados: 1, comRastreio: 1, prontos: 0 },
+      });
+    });
+    expect((await POST(req(corpo()))).status).toBe(202);
+    expect(linhas(aviso)).toStrictEqual([
+      {
+        resultado: 'pendente',
+        acao: 'aguardar',
+        fase: 'gerando-documento',
+        tentarEmMs: 10_000,
+        progresso: { total: 1, organizados: 1, comRastreio: 1, prontos: 0 },
+        eventos: [
+          'acao:criar-documento',
+          'falha:criar-documento:linha:tracking_number_invalid=>fase-desatualizada',
+        ],
+        eventosOmitidos: 0,
+      },
+    ]);
+    const texto = JSON.stringify(aviso.mock.calls);
+    for (const proibido of [ORDER_SN, PEDIDO_ID, RASTREIO]) {
+      expect(texto, proibido).not.toContain(proibido);
+    }
+  });
+
+  it('PAR: a etiqueta entregue também ⇒ uma linha, com o formato e o tamanho — nunca os bytes', async () => {
+    cenario();
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect((await POST(req(corpo()))).status).toBe(200);
+    expect(linhas(aviso)).toStrictEqual([
+      {
+        resultado: 'bytes',
+        formato: 'pdf',
+        bytes: expect.any(Number),
+        eventos: [],
+        eventosOmitidos: 0,
+      },
+    ]);
+  });
+
+  it('o executor LANÇOU ⇒ a linha diz `erro` com os eventos até ali, e o mapeamento segue igual', async () => {
+    cenario();
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    h.executar.mockImplementation(async (deps: DepsExecucaoEtiqueta) => {
+      deps.diagnostico?.({ tipo: 'acao', acao: 'ler-tudo' });
+      throw new ShopeeSemCredencialError('sem credencial');
+    });
+    const { status, body } = await responder(corpo());
+    expect(status).toBe(409);
+    expect(body.code).toBe('SHOPEE_REAUTH_REQUIRED');
+    expect(linhas(aviso)).toStrictEqual([
+      { resultado: 'erro', eventos: ['acao:ler-tudo'], eventosOmitidos: 0 },
+    ]);
+  });
+
+  it('near-miss: um degrau ANTES do executor (o pedido não existe) ⇒ nenhuma linha', async () => {
+    cenario({ pedido: null });
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect((await POST(req(corpo()))).status).toBe(404);
+    expect(linhas(aviso)).toStrictEqual([]);
   });
 });

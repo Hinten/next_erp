@@ -17,11 +17,21 @@ import {
   envioGuardadoListingAmazonSchema,
   envioPrecoAmazonSchema,
   ponteiroPaiDoVinculoAmazon,
+  ESTADO_ENVIO_ANUNCIO_AMAZON,
+  MAX_BYTES_DOC_VINCULO_AMAZON,
+  MAX_BYTES_PUBLICACAO_AMAZON,
+  MAX_PROBLEMAS_PUBLICACAO_AMAZON,
+  RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON,
+  envioPublicacaoAmazonSchema,
+  estadoEnvioAnuncioAmazonSchema,
+  publicacaoAmazonSchema,
 } from './amazonLink';
+import { MAX_BYTES_FICHA_AMAZON, PAPEL_FICHA_AMAZON } from './amazonLinkFicha';
 import * as barrel from '../../index';
 import { z } from 'zod';
 import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
 import { faixaPrecoAmazonSchema } from '../../precoAmazon';
+import { bytesArmazenadosFirestore } from '../../shared/bytesFirestore';
 import { contaIdFromRef } from '../../shared/outerRef';
 
 describe('produtoAmazonLinkSchema', () => {
@@ -52,7 +62,7 @@ describe('produtoAmazonLinkSchema', () => {
     });
   });
 
-  it('requires non-empty name and sku', () => {
+  it('requires a non-empty name; a sku is non-empty text or null (a draft or a family doc)', () => {
     expect(
       produtoAmazonLinkSchema.safeParse({
         contaAmazonOuterRef: 'documents/integracao/int1',
@@ -67,6 +77,17 @@ describe('produtoAmazonLinkSchema', () => {
         sku: '',
       }).success,
     ).toBe(false);
+    expect(
+      produtoAmazonLinkSchema.parse({
+        contaAmazonOuterRef: 'documents/integracao/int1',
+        name: 'X',
+        sku: null,
+      }).sku,
+    ).toBeNull();
+    expect(
+      produtoAmazonLinkSchema.parse({ contaAmazonOuterRef: 'documents/integracao/int1', name: 'X' })
+        .sku,
+    ).toBeNull();
   });
 
   it('rejects when contaAmazonOuterRef is missing', () => {
@@ -306,18 +327,21 @@ describe('CAMPOS_INDICE_VINCULO_AMAZON (Amazon step 5)', () => {
     expect(CAMPOS_INDICE_VINCULO_AMAZON).toEqual(['contaAmazonOuterRef', 'sku']);
   });
 
-  it('names fields the link schema really has, both REQUIRED (a doc without one is no link)', () => {
+  it('the conta is required; the SKU may be null (a draft or a family doc)', () => {
     const campos = Object.keys(produtoAmazonLinkSchema.shape);
-    for (const campo of CAMPOS_INDICE_VINCULO_AMAZON) {
-      expect(campos, campo).toContain(campo);
-      const semCampo: Record<string, unknown> = {
+    const semCampo = (campo: string): Record<string, unknown> => {
+      const doc: Record<string, unknown> = {
         contaAmazonOuterRef: 'documents/integracao/int1',
         name: 'X',
         sku: 'Y',
       };
-      delete semCampo[campo];
-      expect(produtoAmazonLinkSchema.safeParse(semCampo).success, campo).toBe(false);
-    }
+      delete doc[campo];
+      return doc;
+    };
+    for (const campo of CAMPOS_INDICE_VINCULO_AMAZON) expect(campos, campo).toContain(campo);
+    expect(produtoAmazonLinkSchema.safeParse(semCampo('contaAmazonOuterRef')).success).toBe(false);
+    // NEAR-MISS: a doc with no SKU parses (sku: null): the query's `sku ==` never matches it.
+    expect(produtoAmazonLinkSchema.parse(semCampo('sku')).sku).toBeNull();
   });
 });
 
@@ -766,6 +790,15 @@ const CONTAM: [string, Record<string, unknown>][] = [
   ],
   ['a sku of one space (the backends reach it too)', { ...REF_C1, sku: ' ' }],
   ['a sku that looks like a path', { ...REF_C1, sku: 'a/b' }],
+  [
+    'a published link carrying its ficha and publicacao (step 11)',
+    {
+      ...REF_C1,
+      sku: 'X',
+      ficha: { papel: 'sku', versao: 1, productType: 'TIPO_TESTE', valores: {} },
+      publicacao: { versaoEnviada: 1 },
+    },
+  ],
 ];
 
 const NAO_CONTAM: [string, Record<string, unknown>][] = [
@@ -774,6 +807,22 @@ const NAO_CONTAM: [string, Record<string, unknown>][] = [
   ['a null sku', { ...REF_C1, sku: null }],
   ['a numeric sku', { ...REF_C1, sku: 123 }],
   ['a sku in an array', { ...REF_C1, sku: ['X'] }],
+  [
+    'a family doc (sku null, a family ficha, step 11)',
+    {
+      ...REF_C1,
+      sku: null,
+      ficha: { papel: 'familia', versao: 1, productType: 'TIPO_TESTE', valores: {}, modelo: {} },
+    },
+  ],
+  [
+    'a draft (sku null, a sku ficha with a proposed SKU, step 11)',
+    {
+      ...REF_C1,
+      sku: null,
+      ficha: { papel: 'sku', versao: 1, productType: 'TIPO_TESTE', skuProposto: 'X' },
+    },
+  ],
 ];
 
 describe('★ step 9b: vinculoAmazonConta — the anchor’s counts predicate', () => {
@@ -877,5 +926,310 @@ describe('★ ponteiroPaiDoVinculoAmazon (the link parent pointer, Amazon step 9
 
   it('is exported from the package barrel', () => {
     expect(barrel.ponteiroPaiDoVinculoAmazon).toBe(ponteiroPaiDoVinculoAmazon);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*            Step 11: the two optional maps and the doc budget                 */
+/* -------------------------------------------------------------------------- */
+
+const EM_PUB = 1_800_000_000_000;
+const ENVIO_ACEITO = {
+  estado: ESTADO_ENVIO_ANUNCIO_AMAZON.aceito,
+  execucaoId: 'exec-1',
+  versao: 1,
+  emMs: EM_PUB,
+};
+const PROBLEMA = {
+  code: 'CODIGO_TESTE',
+  message: 'm',
+  severity: 'ERROR',
+  attributeNames: null,
+  categories: null,
+};
+/** Every field set: a valid publish map. */
+const PUBLICACAO = {
+  versaoEnviada: 1,
+  previa: { quandoMs: EM_PUB, versao: 2, problemas: [PROBLEMA], calculados: { preco: 10 } },
+  envio: { ...ENVIO_ACEITO, submissionId: 'sub-1' },
+  problemas: [PROBLEMA],
+  verificadoEmMs: EM_PUB,
+  pausa: { porErp: true, emMs: EM_PUB, endAt: '2026-12-10T00:00:00Z' },
+};
+/** Every default spelled out: the parsed output weighs what the input weighs. */
+const PUBLICACAO_VAZIA = {
+  versaoEnviada: null,
+  previa: null,
+  envio: null,
+  problemas: [],
+  verificadoEmMs: null,
+  pausa: null,
+};
+
+describe('★ step 11: a link step 9 creates keeps its 15 keys', () => {
+  const LINK = { contaAmazonOuterRef: 'documents/integracao/c1', name: 'X', sku: 'SKU-1' };
+
+  it('a 15-key doc parses to the same 15 keys: ficha and publicacao stay absent', () => {
+    const lido = produtoAmazonLinkSchema.parse(LINK);
+    expect(Object.keys(lido)).toHaveLength(15);
+    expect('ficha' in lido).toBe(false);
+    expect('publicacao' in lido).toBe(false);
+  });
+
+  it('NEAR-MISS: a stored ficha: null is kept as null (16 keys), never dropped', () => {
+    const lido = produtoAmazonLinkSchema.parse({ ...LINK, ficha: null });
+    expect(Object.keys(lido)).toHaveLength(16);
+    expect(lido.ficha).toBeNull();
+    expect(produtoAmazonLinkSchema.parse({ ...LINK, publicacao: null }).publicacao).toBeNull();
+  });
+
+  it('a link may carry a ficha / a bad ficha refuses the link (a full parse is for writes)', () => {
+    const ficha = { papel: PAPEL_FICHA_AMAZON.sku, versao: 1, productType: 'TIPO_TESTE' };
+    expect(produtoAmazonLinkSchema.parse({ ...LINK, ficha }).ficha).toMatchObject(ficha);
+    expect(
+      produtoAmazonLinkSchema.safeParse({ ...LINK, ficha: { ...ficha, versao: 0 } }).success,
+    ).toBe(false);
+  });
+
+  it('★ the link object carries no refinement: .partial() works / a refined copy throws (why)', () => {
+    expect(() => produtoAmazonLinkSchema.partial()).not.toThrow();
+    expect(() => produtoAmazonLinkSchema.refine(() => true).partial()).toThrow();
+  });
+
+  it('a partial patch of the maps still validates them (the refinements sit inside)', () => {
+    const parcial = produtoAmazonLinkSchema.partial();
+    expect(
+      parcial.safeParse({ publicacao: { envio: { ...ENVIO_ACEITO, submissionId: 's1' } } }).success,
+    ).toBe(true);
+    expect(
+      parcial.safeParse({
+        publicacao: {
+          envio: {
+            ...ENVIO_ACEITO,
+            estado: ESTADO_ENVIO_ANUNCIO_AMAZON.enviando,
+            submissionId: 's1',
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('step 11: publicacao, what the publish tasks wrote', () => {
+  it('a full valid map passes, unchanged / an unknown key is kept', () => {
+    expect(publicacaoAmazonSchema.parse(PUBLICACAO)).toEqual(PUBLICACAO);
+    expect(publicacaoAmazonSchema.parse({ ...PUBLICACAO, resultado: 'x' })).toMatchObject({
+      resultado: 'x',
+    });
+    expect(publicacaoAmazonSchema.parse({})).toEqual(PUBLICACAO_VAZIA);
+    // An unknown key is kept in every nested map too.
+    const comExtras = {
+      ...PUBLICACAO,
+      previa: { ...PUBLICACAO.previa, futuro: 1 },
+      envio: { ...PUBLICACAO.envio, futuro: 1 },
+      pausa: { ...PUBLICACAO.pausa, futuro: 1 },
+    };
+    expect(publicacaoAmazonSchema.parse(comExtras)).toEqual(comExtras);
+  });
+
+  it('★ envio: aceito with or without a submissionId, concluido with one / reservado, enviando, incerto with one are refused', () => {
+    expect(envioPublicacaoAmazonSchema.parse(ENVIO_ACEITO).submissionId).toBeNull();
+    expect(
+      envioPublicacaoAmazonSchema.safeParse({ ...ENVIO_ACEITO, submissionId: 's' }).success,
+    ).toBe(true);
+    expect(
+      envioPublicacaoAmazonSchema.safeParse({
+        ...ENVIO_ACEITO,
+        estado: ESTADO_ENVIO_ANUNCIO_AMAZON.concluido,
+        submissionId: 's',
+      }).success,
+    ).toBe(true);
+    for (const estado of [
+      ESTADO_ENVIO_ANUNCIO_AMAZON.reservado,
+      ESTADO_ENVIO_ANUNCIO_AMAZON.enviando,
+      ESTADO_ENVIO_ANUNCIO_AMAZON.incerto,
+    ]) {
+      expect(
+        envioPublicacaoAmazonSchema.safeParse({ ...ENVIO_ACEITO, estado }).success,
+        estado,
+      ).toBe(true);
+      const r = envioPublicacaoAmazonSchema.safeParse({
+        ...ENVIO_ACEITO,
+        estado,
+        submissionId: 's',
+      });
+      expect(r.success, estado).toBe(false);
+      expect(r.error?.issues.map((i) => i.path.join('.'))).toEqual(['submissionId']);
+    }
+  });
+
+  it('a 300-character submissionId on aceito passes (no bound of its own) / a bad execucaoId is refused', () => {
+    expect(
+      envioPublicacaoAmazonSchema.safeParse({ ...ENVIO_ACEITO, submissionId: 's'.repeat(300) })
+        .success,
+    ).toBe(true);
+    expect(
+      envioPublicacaoAmazonSchema.safeParse({ ...ENVIO_ACEITO, execucaoId: 'a/b' }).success,
+    ).toBe(false);
+    expect(
+      envioPublicacaoAmazonSchema.safeParse({ ...ENVIO_ACEITO, submissionId: '' }).success,
+    ).toBe(false);
+    expect(
+      envioPublicacaoAmazonSchema.safeParse({ ...ENVIO_ACEITO, estado: 'ACEITO' }).success,
+    ).toBe(false);
+  });
+
+  it('issue lists: 100 pass / 101 are refused, in the map and in the preview', () => {
+    const cem = Array.from({ length: MAX_PROBLEMAS_PUBLICACAO_AMAZON }, () => PROBLEMA);
+    expect(MAX_PROBLEMAS_PUBLICACAO_AMAZON).toBe(100);
+    expect(publicacaoAmazonSchema.safeParse({ problemas: cem }).success).toBe(true);
+    expect(publicacaoAmazonSchema.safeParse({ problemas: [...cem, PROBLEMA] }).success).toBe(false);
+    expect(
+      publicacaoAmazonSchema.safeParse({ previa: { ...PUBLICACAO.previa, problemas: cem } })
+        .success,
+    ).toBe(true);
+    expect(
+      publicacaoAmazonSchema.safeParse({
+        previa: { ...PUBLICACAO.previa, problemas: [...cem, PROBLEMA] },
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    [
+      'envio.versao',
+      { envio: { ...ENVIO_ACEITO, versao: 1 } },
+      { envio: { ...ENVIO_ACEITO, versao: 0 } },
+    ],
+    ['versaoEnviada', { versaoEnviada: 1 }, { versaoEnviada: 0 }],
+    [
+      'previa.versao',
+      { previa: { ...PUBLICACAO.previa, versao: 1 } },
+      { previa: { ...PUBLICACAO.previa, versao: 0 } },
+    ],
+    [
+      'previa.quandoMs',
+      { previa: { ...PUBLICACAO.previa, quandoMs: 0 } },
+      { previa: { ...PUBLICACAO.previa, quandoMs: 1.5 } },
+    ],
+    ['verificadoEmMs', { verificadoEmMs: 0 }, { verificadoEmMs: -1 }],
+    [
+      'envio.emMs',
+      { envio: { ...ENVIO_ACEITO, emMs: 0 } },
+      { envio: { ...ENVIO_ACEITO, emMs: '1' } },
+    ],
+    [
+      'envio.emMs (a negative number)',
+      { envio: { ...ENVIO_ACEITO, emMs: 0 } },
+      { envio: { ...ENVIO_ACEITO, emMs: -1 } },
+    ],
+  ])('%s: the pass case passes / the near-miss is refused', (_campo, passa, recusa) => {
+    expect(publicacaoAmazonSchema.safeParse(passa).success).toBe(true);
+    expect(publicacaoAmazonSchema.safeParse(recusa).success).toBe(false);
+  });
+
+  it('★ pausa: endAt up to 64 characters passes / an empty or 65-character endAt, a missing porErp or endAt, a negative emMs are refused', () => {
+    const pausa = { porErp: true, emMs: 1, endAt: 'x'.repeat(64) };
+    expect(publicacaoAmazonSchema.safeParse({ pausa }).success).toBe(true);
+    expect(
+      publicacaoAmazonSchema.safeParse({ pausa: { ...pausa, endAt: 'x'.repeat(65) } }).success,
+    ).toBe(false);
+    expect(publicacaoAmazonSchema.safeParse({ pausa: { ...pausa, endAt: '' } }).success).toBe(
+      false,
+    );
+    expect(publicacaoAmazonSchema.safeParse({ pausa: { ...pausa, emMs: -1 } }).success).toBe(false);
+    const { porErp: _p, ...semPorErp } = pausa;
+    expect(publicacaoAmazonSchema.safeParse({ pausa: semPorErp }).success).toBe(false);
+    const { endAt: _e, ...semEndAt } = pausa;
+    expect(publicacaoAmazonSchema.safeParse({ pausa: semEndAt }).success).toBe(false);
+  });
+
+  it('previa.calculados: null and a map pass / a string is refused', () => {
+    expect(
+      publicacaoAmazonSchema.safeParse({ previa: { ...PUBLICACAO.previa, calculados: null } })
+        .success,
+    ).toBe(true);
+    expect(
+      publicacaoAmazonSchema.safeParse({ previa: { ...PUBLICACAO.previa, calculados: {} } })
+        .success,
+    ).toBe(true);
+    expect(
+      publicacaoAmazonSchema.safeParse({ previa: { ...PUBLICACAO.previa, calculados: 'x' } })
+        .success,
+    ).toBe(false);
+    // An absent calculados reads null.
+    const { calculados: _c, ...semCalculados } = PUBLICACAO.previa;
+    expect(publicacaoAmazonSchema.parse({ previa: semCalculados }).previa?.calculados).toBeNull();
+  });
+
+  it('★ exactly 256 KiB as Firestore sizes it passes / one byte more is refused', () => {
+    /** The empty map plus an unknown key padded to weigh exactly `alvo`. */
+    const comBytes = (alvo: number) => {
+      const p = { ...PUBLICACAO_VAZIA, nota: '' };
+      p.nota = 'x'.repeat(alvo - bytesArmazenadosFirestore(p));
+      return p;
+    };
+    const noLimite = comBytes(MAX_BYTES_PUBLICACAO_AMAZON);
+    expect(bytesArmazenadosFirestore(noLimite)).toBe(MAX_BYTES_PUBLICACAO_AMAZON);
+    expect(bytesArmazenadosFirestore(publicacaoAmazonSchema.parse(noLimite))).toBe(
+      MAX_BYTES_PUBLICACAO_AMAZON,
+    );
+    const umAMais = comBytes(MAX_BYTES_PUBLICACAO_AMAZON + 1);
+    const r = publicacaoAmazonSchema.safeParse(umAMais);
+    expect(r.success).toBe(false);
+    expect(r.error?.issues.map((i) => i.message)).toEqual(['publicacao acima de 256 KiB']);
+  });
+
+  it('the closed send vocabulary and its prefer-schema-enum companion, both ways', () => {
+    const mesmoConjunto = (constante: Record<string, string>, opcoes: readonly string[]) => {
+      const valores = Object.values(constante);
+      return (
+        valores.length === opcoes.length &&
+        valores.every((v) => opcoes.includes(v)) &&
+        opcoes.every((o) => valores.includes(o))
+      );
+    };
+    expect(estadoEnvioAnuncioAmazonSchema.options).toEqual([
+      'reservado',
+      'enviando',
+      'incerto',
+      'aceito',
+      'concluido',
+    ]);
+    expect(mesmoConjunto(ESTADO_ENVIO_ANUNCIO_AMAZON, estadoEnvioAnuncioAmazonSchema.options)).toBe(
+      true,
+    );
+    // NEAR-MISS: a constant missing an option, or with an extra one, fails the same comparison.
+    const { concluido: _c, ...semConcluido } = ESTADO_ENVIO_ANUNCIO_AMAZON;
+    expect(mesmoConjunto(semConcluido, estadoEnvioAnuncioAmazonSchema.options)).toBe(false);
+    expect(
+      mesmoConjunto(
+        { ...ESTADO_ENVIO_ANUNCIO_AMAZON, pausado: 'pausado' },
+        estadoEnvioAnuncioAmazonSchema.options,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('★ step 11: the doc budget keeps room for the stock and price outcomes', () => {
+  it('the two caps and the reserve fit in 1 MiB; the doc budget is 1 MiB less the reserve', () => {
+    expect(
+      MAX_BYTES_FICHA_AMAZON +
+        MAX_BYTES_PUBLICACAO_AMAZON +
+        RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON,
+    ).toBeLessThanOrEqual(1_048_576);
+    expect(MAX_BYTES_DOC_VINCULO_AMAZON + RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON).toBe(1_048_576);
+    // NEAR-MISS: the sums read the exported constants, so a cap raised past the reserve reds the
+    // first line; and the reserve is real room, never zero.
+    expect(RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON).toBeGreaterThan(0);
+    expect(MAX_BYTES_DOC_VINCULO_AMAZON).toBeLessThan(1_048_576);
+    // The cap and the reserve themselves: the sums above hold for many values, so pin these two.
+    expect(MAX_BYTES_PUBLICACAO_AMAZON).toBe(256 * 1024);
+    expect(RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON).toBe(128 * 1024);
+  });
+
+  it('is exported from the package barrel', () => {
+    expect(barrel.MAX_BYTES_DOC_VINCULO_AMAZON).toBe(MAX_BYTES_DOC_VINCULO_AMAZON);
+    expect(barrel.publicacaoAmazonSchema).toBe(publicacaoAmazonSchema);
   });
 });

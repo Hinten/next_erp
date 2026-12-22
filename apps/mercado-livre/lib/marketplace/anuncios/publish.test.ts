@@ -7,7 +7,7 @@ import {
 } from '@delfrance/integrations-mercado-livre';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 
-import type { ComponentesKit } from '@delfrance/schemas';
+import { type ComponentesKit, type ProdutoMedidas, dimensoesDoKit } from '@delfrance/schemas';
 
 import {
   type PublishDeps,
@@ -23,6 +23,7 @@ import {
 import {
   MercadoLivrePublishError,
   TABELA_BINDING_RECUSA,
+  atributosDePesoEPacote,
   type TabelaBindingMotivo,
   sizeChartIssue,
 } from './publishCore';
@@ -103,6 +104,30 @@ class FakeDb {
 
   docs(path: string): Map<string, DocData> {
     return this.col(path);
+  }
+
+  /** Every `getAll` round trip: the doc paths it named and its field mask (#2358). */
+  readonly getAllCalls: Array<{ paths: string[]; fieldMask: string[] | null }> = [];
+
+  /**
+   * `Firestore.getAll(...refs, { fieldMask })` — what the kit weight/box loader
+   * (`CarregadorDimensoes`) reads with. The mask is honoured, so a reader that
+   * leans on an unmasked field reads it as absent, as it would in production.
+   */
+  async getAll(...args: unknown[]) {
+    const ultimo = args[args.length - 1] as { fieldMask?: string[]; __path?: string } | undefined;
+    const temOpcoes = ultimo != null && ultimo.__path === undefined;
+    const refs = (temOpcoes ? args.slice(0, -1) : args) as Array<{ __path: string; __id: string }>;
+    const fieldMask = temOpcoes ? (ultimo.fieldMask ?? null) : null;
+    this.getAllCalls.push({ paths: refs.map((r) => `${r.__path}/${r.__id}`), fieldMask });
+    return refs.map((r) => {
+      const d = this.col(r.__path).get(r.__id);
+      const data =
+        d && fieldMask
+          ? Object.fromEntries(fieldMask.filter((f) => f in d).map((f) => [f, d[f]]))
+          : d;
+      return { exists: d !== undefined, id: r.__id, data: () => data };
+    });
   }
 
   /**
@@ -274,6 +299,25 @@ const ITEM_RESPONSE = {
   variations: null,
 };
 
+/**
+ * What ML holds for each UP fixture member, as `GET /items/{id}` answers it: the
+ * `Tamanho` axis the fixtures publish (`M` on MLB901, `G` on MLB902) and the
+ * parent-sku characteristic, id-less as ML echoes it (#1400).
+ */
+const ML_MEMBROS_PUBLICADOS: Record<string, Array<Record<string, unknown>>> = {
+  MLB901: [
+    { id: 'SIZE', name: 'Tamanho', value_id: null, value_name: 'M' },
+    { id: null, name: 'Código de referência', value_name: 'SKU-1' },
+  ],
+  MLB902: [
+    { id: 'SIZE', name: 'Tamanho', value_id: null, value_name: 'G' },
+    { id: null, name: 'Código de referência', value_name: 'SKU-1' },
+  ],
+};
+
+/** A família record naming no PK of its own — only the structural floor applies. */
+const FAMILIA_SEM_PK = { attributes: [], child_attributes_ids: [], custom_attributes_names: [] };
+
 function makeApi(overrides: Partial<Record<keyof MercadoLivreApi, unknown>> = {}): {
   api: MercadoLivreApi;
   mocks: Record<string, ReturnType<typeof vi.fn>>;
@@ -295,6 +339,18 @@ function makeApi(overrides: Partial<Record<keyof MercadoLivreApi, unknown>> = {}
     // tag. Untagged by default — every fixture in this file is a legacy-model
     // listing, and an accidental UP resolution would change the payload shape.
     getMe: vi.fn(async () => ({ id: 9, tags: [] as string[] })),
+    // 21/12/2026 — the User-Products republish reads every member it will UPDATE
+    // back from ML, plus its família record, before the first write
+    // (`agrupamentoUp.ts`). The default is ML holding exactly what the fixtures
+    // published, so a republish that changes nothing is NOT refused; the tests of
+    // the refusal itself override these.
+    getItem: vi.fn(async (id: string) => ({
+      ...ITEM_RESPONSE,
+      id,
+      family_id: 4260899048783356,
+      attributes: ML_MEMBROS_PUBLICADOS[id] ?? [],
+    })),
+    getUserProductFamilyDetail: vi.fn(async () => FAMILIA_SEM_PK),
     ...overrides,
   } as Record<string, ReturnType<typeof vi.fn>>;
   return { api: mocks as unknown as MercadoLivreApi, mocks };
@@ -1215,6 +1271,23 @@ describe('publishProduto — kit-aware stock (#797 E5)', () => {
   /** seedBase gives the parent 10 − 2 reservada = 8 of its own. */
   const OWN_DISPONIVEL = 8;
 
+  /**
+   * A measured component. Since #2358 a kit's box is computed from its
+   * components and a kit with no measurable one is REFUSED, so these stock
+   * fixtures need a component that carries a box.
+   */
+  function seedComponente(db: FakeDb, id: string): void {
+    db.seed('produtos', id, {
+      nome: 'Malha',
+      paiId: null,
+      pesoBrutoKg: 0.2,
+      pesoLiquidoKg: 0.18,
+      alturaCm: 2,
+      larguraCm: 20,
+      profundidadeCm: 30,
+    });
+  }
+
   function seedKit(db: FakeDb, produtoPatch: DocData): void {
     seedBase(db, {
       externalIds: [{ externalId: 'PIC-CACHED', integracaoPath: `documents/integracao/${CONTA}` }],
@@ -1228,7 +1301,7 @@ describe('publishProduto — kit-aware stock (#797 E5)', () => {
       ehKit: true,
       componentesKit: { 'comp-a': { quantidade: 2, limitarEstoque: true } },
     });
-    db.seed('produtos', 'comp-a', { nome: 'Malha', paiId: null });
+    seedComponente(db, 'comp-a');
     db.seed('produtos/comp-a/estoques', 'est-a', {
       depositoOuterRef: 'documents/depositos/dep-1',
       quantidade: 5,
@@ -1251,6 +1324,9 @@ describe('publishProduto — kit-aware stock (#797 E5)', () => {
       ehKit: true,
       componentesKit: { 'comp-sem-estoque': { quantidade: 1, limitarEstoque: true } },
     });
+    // The produto exists (a kit with no measurable component is refused since
+    // #2358); it simply has no estoque row.
+    seedComponente(db, 'comp-sem-estoque');
     const { api, mocks } = makeApi();
 
     await publishProduto(makeDeps(db, api), PROD);
@@ -1266,7 +1342,7 @@ describe('publishProduto — kit-aware stock (#797 E5)', () => {
       ehKitVirtual: true,
       componentesKit: { 'comp-a': { quantidade: 1, limitarEstoque: true } },
     });
-    db.seed('produtos', 'comp-a', { nome: 'Malha', paiId: null });
+    seedComponente(db, 'comp-a');
     db.seed('produtos/comp-a/estoques', 'est-a', {
       depositoOuterRef: 'documents/depositos/dep-1',
       quantidade: 3,
@@ -1645,10 +1721,18 @@ describe('publishProduto — User-Products model resolution (#798)', () => {
       for (const call of mocks2.createItem!.mock.calls) {
         expect(carregaSkuPai(call[0])).toBe(true);
       }
-      // …and the member that already existed is UPDATED, never re-created.
+      // …and the member that already existed is UPDATED, never re-created —
+      // WITHOUT the characteristic since 21/12/2026: a custom is a grouping
+      // attribute ML refuses on `PUT /items`. It already holds it (created with it
+      // above), and its link keeps saying so: an update that did not send it has
+      // no authority to clear the flag.
+      expect(mocks2.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901']);
       for (const call of mocks2.updateItem!.mock.calls) {
-        expect(carregaSkuPai(call[1])).toBe(true);
+        expect(carregaSkuPai(call[1])).toBe(false);
       }
+      expect(
+        [...db.docs('produtos/child-1/variacaoMercadoLivre').values()][0]?.skuPaiAtributo,
+      ).toBe(true);
     });
 
     it('a família whose members all lack it never gains one', async () => {
@@ -1872,6 +1956,195 @@ describe('publishProduto — User-Products model resolution (#798)', () => {
       category_id: 'MLB31447',
       listing_type_id: 'gold_special',
       price: 79.9,
+    });
+  });
+
+  describe('grouping attributes on the member PUT (ML, 21/12/2026)', () => {
+    // From 21/12/2026 `PUT /items/{id}` errors when it edits a PARENT_PK,
+    // CHILD_PK or custom attribute on a User-Products listing (DevCenter news of
+    // 09/12/2026). The fan-out reads each member back first; these pin both
+    // halves — nothing grouping rides the PUT, and a real edit is refused with
+    // NOTHING sent rather than dropped in silence.
+    const FAMILIA = {
+      family_id: 4260899048783356,
+      attributes: [{ id: 'BRAND', name: 'Marca', hierarchy: 'PARENT_PK' }],
+      child_attributes_ids: ['SIZE'],
+      custom_attributes_names: ['Código de referência'],
+    };
+    /** A fresh `updateItem` per test — a shared mock would carry calls across them. */
+    const echo = () =>
+      vi.fn(async (id: string) => ({ ...ITEM_RESPONSE, id, family_id: 4260899048783356 }));
+    type Attr = { id?: string | null; name?: string | null; value_name?: string | null };
+    const attrsOf = (call: unknown[]): Attr[] =>
+      ((call[1] as Record<string, unknown>).attributes as Attr[] | undefined) ?? [];
+
+    it('a republish PUTs NO grouping attribute — and still sends the rest', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      for (const call of mocks.updateItem!.mock.calls) {
+        const attrs = attrsOf(call);
+        expect(attrs.find((a) => a.id === 'SIZE')).toBeUndefined();
+        expect(attrs.filter((a) => a.id == null)).toEqual([]);
+        // ⚠️ NEAR-MISS: the member's SELLER_SKU is not grouping — it must still go.
+        expect(attrs.find((a) => a.id === 'SELLER_SKU')?.value_name).toMatch(/^SKU-1-[MG]$/);
+      }
+      // Each member read back once; the família record once, not once per member.
+      expect(mocks.getItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      expect(mocks.getUserProductFamilyDetail).toHaveBeenCalledExactlyOnceWith('4260899048783356');
+    });
+
+    it('⛔ REFUSES a real grouping edit, naming it, with NOTHING sent', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        // ML holds `P` on member 1; the ERP's variante says `M`.
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: 4260899048783356,
+          attributes:
+            id === 'MLB901'
+              ? [{ id: 'SIZE', name: 'Tamanho', value_name: 'P' }]
+              : ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      const err = await publishProduto(makeDeps(db, api), PROD).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(MercadoLivrePublishError);
+      const issues = (err as MercadoLivrePublishError).issues;
+      expect(issues).toContain('Tamanho: no Mercado Livre "P", no ERP "M" (MLB901)');
+      // ⚠️ Not one member — member 2 is unchanged, and a half-republished família
+      // would contradict "nenhum anúncio foi alterado".
+      expect(mocks.updateItem).not.toHaveBeenCalled();
+      expect(mocks.createItem).not.toHaveBeenCalled();
+    });
+
+    it('⚠️ NEAR-MISS: a capitalisation ML normalised is no edit — it publishes', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: 4260899048783356,
+          attributes:
+            id === 'MLB901' ? [{ id: 'SIZE', value_name: ' m ' }] : ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+    });
+
+    it('⚠️ an imported família — axes only in the ROOT attribute_combinations — republishes', async () => {
+      // The shape `mapUpMemberToImport` reads: the variation identity at the item
+      // root, `attributes` holding only the rest. Comparing `attributes` alone read
+      // SIZE as absent and refused a republish that changes nothing (Codex, #2520).
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        getItem: vi.fn(async (id: string) => {
+          const publicados = ML_MEMBROS_PUBLICADOS[id] ?? [];
+          return {
+            ...ITEM_RESPONSE,
+            id,
+            family_id: 4260899048783356,
+            attribute_combinations: publicados.filter((a) => a.id === 'SIZE'),
+            attributes: publicados.filter((a) => a.id !== 'SIZE'),
+          };
+        }),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      for (const call of mocks.updateItem!.mock.calls) {
+        expect(attrsOf(call).map((a) => a.id)).not.toContain('SIZE');
+      }
+    });
+
+    it('a FAILED família read fails the publish with nothing sent — never the floor alone', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => {
+          throw new MercadoLivreHttpError('ML 503', 503, null);
+        }),
+      });
+
+      await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toThrow(MercadoLivreHttpError);
+
+      expect(mocks.updateItem).not.toHaveBeenCalled();
+      // An ML call, so the reason lands on the doc like every other one.
+      expect(db.docs(LINKS_PATH).get('ML-DOC-1')?.estado).toBe('E');
+    });
+
+    it('a member ML returns WITHOUT family_id is checked on the structural floor', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: null,
+          attributes: ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      // Nothing to read — but the member's own axis is still grouping.
+      expect(mocks.getUserProductFamilyDetail).not.toHaveBeenCalled();
+      for (const call of mocks.updateItem!.mock.calls) {
+        expect(attrsOf(call).find((a) => a.id === 'SIZE')).toBeUndefined();
+      }
+    });
+
+    it('a member CREATED in the same run still POSTs its axis, unread', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1']); // child-2 has never been published
+      const { api, mocks } = upApi({
+        createItem: vi.fn(async () => ({
+          ...ITEM_RESPONSE,
+          id: 'MLB902',
+          family_id: 4260899048783356,
+        })),
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      // `POST /items` is not part of the change: the new member needs its axis.
+      const criado = mocks.createItem!.mock.calls[0]![0] as { attributes: Attr[] };
+      expect(criado.attributes.find((a) => a.id === 'SIZE')?.value_name).toBe('G');
+      // …and only the member being UPDATED was read back.
+      expect(mocks.getItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901']);
     });
   });
 
@@ -3636,5 +3909,342 @@ describe('publishProduto — per-SKU fiscal data for ML’s Faturador (#745)', (
 
     expect(mocks.updateFiscalInformation).toHaveBeenCalledTimes(1);
     expect(mocks.linkFiscalInformationItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('publishProduto — a kit weighs and boxes as its components (#2358)', () => {
+  /** The wrong copy a kit may still carry — nothing may publish it. */
+  const ERRADO = {
+    pesoBrutoKg: 99,
+    pesoLiquidoKg: 99,
+    alturaCm: 99,
+    larguraCm: 99,
+    profundidadeCm: 99,
+  };
+  const MEDIDAS: Record<string, ProdutoMedidas> = {
+    'comp-a': {
+      pesoBrutoKg: 0.2,
+      pesoLiquidoKg: 0.18,
+      alturaCm: 2,
+      larguraCm: 20,
+      profundidadeCm: 30,
+      paiId: null,
+    },
+    'comp-b': {
+      pesoBrutoKg: 0.1,
+      pesoLiquidoKg: 0.08,
+      alturaCm: 1,
+      larguraCm: 10,
+      profundidadeCm: 10,
+      paiId: null,
+    },
+    'comp-c': {
+      pesoBrutoKg: 1,
+      pesoLiquidoKg: 0.9,
+      alturaCm: 10,
+      larguraCm: 30,
+      profundidadeCm: 40,
+      paiId: null,
+    },
+  };
+  const RECEITA: ComponentesKit = {
+    'comp-a': { quantidade: 2, limitarEstoque: true, timestamp: null },
+    'comp-b': { quantidade: 1, limitarEstoque: true, timestamp: null },
+  };
+  const PACOTE_IDS = new Set([
+    'WEIGHT',
+    'SELLER_PACKAGE_HEIGHT',
+    'SELLER_PACKAGE_WIDTH',
+    'SELLER_PACKAGE_LENGTH',
+    'SELLER_PACKAGE_WEIGHT',
+  ]);
+
+  function seedComponentes(db: FakeDb): void {
+    for (const [id, m] of Object.entries(MEDIDAS)) db.seed('produtos', id, { nome: id, ...m });
+  }
+
+  /** WEIGHT + SELLER_PACKAGE_* of a payload, by id. */
+  function pesoEPacote(payload: unknown): Record<string, unknown> {
+    const attrs = (payload as { attributes?: Array<{ id?: string; value_name?: unknown }> })
+      .attributes;
+    return Object.fromEntries(
+      (attrs ?? []).filter((a) => a.id && PACOTE_IDS.has(a.id)).map((a) => [a.id, a.value_name]),
+    );
+  }
+
+  /** What the payload must carry for a kit of `receita` — `dimensoesDoKit` is THE arithmetic. */
+  function esperado(receita: ComponentesKit): Record<string, unknown> {
+    return Object.fromEntries(
+      atributosDePesoEPacote(dimensoesDoKit(receita, MEDIDAS)).map((a) => [a.id, a.value_name]),
+    );
+  }
+
+  function semNoventaENove(attrs: Record<string, unknown>): void {
+    for (const v of Object.values(attrs)) expect(String(v)).not.toMatch(/99/);
+  }
+
+  it('a kit storing a WRONG weight and box publishes the COMPUTED values', async () => {
+    const db = new FakeDb();
+    seedBase(db);
+    Object.assign(db.docs('produtos').get(PROD)!, {
+      ehKit: true,
+      componentesKit: RECEITA,
+      ...ERRADO,
+    });
+    seedComponentes(db);
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const attrs = pesoEPacote(mocks.createItem!.mock.calls[0]![0]);
+    // 2 × 0.18 + 0.08 — the NET weight rides `WEIGHT`.
+    expect(attrs.WEIGHT).toBe('0.44 kg');
+    expect(attrs).toEqual(esperado(RECEITA));
+    expect(Object.keys(attrs)).toHaveLength(5);
+    semNoventaENove(attrs);
+    // ONE masked, batched round trip for both components — never a query, and
+    // never a second billed read of the root publish already holds (it is
+    // seeded into the loader).
+    expect(db.getAllCalls).toHaveLength(1);
+    expect(db.getAllCalls.every((c) => c.fieldMask?.includes('componentesKit'))).toBe(true);
+    expect(db.getAllCalls.flatMap((c) => c.paths).filter((x) => x.endsWith(`/${PROD}`))).toEqual(
+      [],
+    );
+  });
+
+  it('near-miss: a NON-kit keeps its own stored values — and reads nothing more', async () => {
+    const db = new FakeDb();
+    seedBase(db);
+    Object.assign(db.docs('produtos').get(PROD)!, {
+      pesoBrutoKg: 1.5,
+      pesoLiquidoKg: 1.2,
+      alturaCm: 10,
+      larguraCm: 20,
+      profundidadeCm: 30,
+      // A stale recipe on a non-kit ROOT cannot make it a kit.
+      componentesKit: RECEITA,
+    });
+    seedComponentes(db);
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const attrs = pesoEPacote(mocks.createItem!.mock.calls[0]![0]);
+    expect(attrs).toEqual(
+      Object.fromEntries(
+        atributosDePesoEPacote({
+          pesoBrutoKg: 1.5,
+          pesoLiquidoKg: 1.2,
+          alturaCm: 10,
+          larguraCm: 20,
+          profundidadeCm: 30,
+        }).map((a) => [a.id, a.value_name]),
+      ),
+    );
+    expect(attrs.WEIGHT).toBe('1.2 kg');
+    expect(db.getAllCalls).toEqual([]);
+  });
+
+  it('near-miss: a kit with NO components is a normal produto — its stored values ship', async () => {
+    const db = new FakeDb();
+    seedBase(db);
+    // The shape an ML import writes from IS_KIT (#2358 owner decision 4).
+    Object.assign(db.docs('produtos').get(PROD)!, {
+      ehKit: true,
+      componentesKit: null,
+      pesoBrutoKg: 2,
+      pesoLiquidoKg: 1.8,
+      alturaCm: 5,
+      larguraCm: 5,
+      profundidadeCm: 5,
+    });
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    expect(pesoEPacote(mocks.createItem!.mock.calls[0]![0]).WEIGHT).toBe('1.8 kg');
+    expect(db.getAllCalls).toEqual([]);
+  });
+
+  it('a kit with no computable box is REFUSED naming the components — before any picture', async () => {
+    const db = new FakeDb();
+    seedBase(db);
+    Object.assign(db.docs('produtos').get(PROD)!, {
+      ehKit: true,
+      componentesKit: RECEITA,
+      ...ERRADO,
+    });
+    // Weighed, never measured — and the kit's own 99³ box must not stand in.
+    db.seed('produtos', 'comp-a', {
+      nome: 'a',
+      paiId: null,
+      pesoBrutoKg: 0.2,
+      pesoLiquidoKg: 0.18,
+    });
+    db.seed('produtos', 'comp-b', {
+      nome: 'b',
+      paiId: null,
+      pesoBrutoKg: 0.1,
+      pesoLiquidoKg: 0.08,
+    });
+    const { api, mocks } = makeApi();
+
+    const err = await publishProduto(makeDeps(db, api), PROD).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(MercadoLivrePublishError);
+    const [issue] = (err as MercadoLivrePublishError).issues;
+    expect(issue).toContain('comp-a');
+    expect(issue).toContain('comp-b');
+    expect(issue).toContain('aba Kit');
+    expect(mocks.uploadPicture).not.toHaveBeenCalled();
+    expect(mocks.createItem).not.toHaveBeenCalled();
+  });
+
+  it('a nested kit is computed recursively; a cycle is refused', async () => {
+    const db = new FakeDb();
+    seedBase(db);
+    seedComponentes(db);
+    db.seed('produtos', 'sub-kit', {
+      nome: 'Sub',
+      paiId: null,
+      ehKit: true,
+      componentesKit: RECEITA,
+      ...ERRADO,
+    });
+    Object.assign(db.docs('produtos').get(PROD)!, {
+      ehKit: true,
+      componentesKit: { 'sub-kit': { quantidade: 1, limitarEstoque: true, timestamp: null } },
+      ...ERRADO,
+    });
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+    // One sub-kit of the recipe weighs exactly the recipe.
+    expect(pesoEPacote(mocks.createItem!.mock.calls[0]![0]).WEIGHT).toBe('0.44 kg');
+
+    // …and a sub-kit that contains the root is a cycle, not a number.
+    db.docs('produtos').get('sub-kit')!.componentesKit = {
+      [PROD]: { quantidade: 1, limitarEstoque: true, timestamp: null },
+    };
+    const { api: api2, mocks: mocks2 } = makeApi();
+    const err = await publishProduto(makeDeps(db, api2), PROD).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MercadoLivrePublishError);
+    expect((err as MercadoLivrePublishError).issues[0]).toMatch(/contém o próprio kit/);
+    expect(mocks2.createItem).not.toHaveBeenCalled();
+  });
+
+  /** Parent kit + two kit variations with DIFFERENT recipes, all storing 99s. */
+  function seedFamiliaDeKits(db: FakeDb): void {
+    seedBase(db);
+    seedComponentes(db);
+    Object.assign(db.docs('produtos').get(PROD)!, {
+      ehKit: true,
+      componentesKit: RECEITA,
+      ...ERRADO,
+    });
+    const filhos: Array<[string, string, string, ComponentesKit]> = [
+      [
+        'child-1',
+        'Kit M',
+        'v-m',
+        { 'comp-a': { quantidade: 1, limitarEstoque: true, timestamp: null } },
+      ],
+      [
+        'child-2',
+        'Kit G',
+        'v-g',
+        { 'comp-c': { quantidade: 2, limitarEstoque: true, timestamp: null } },
+      ],
+    ];
+    for (const [id, nome, variante, receita] of filhos) {
+      // ⚠️ No `ehKit`: a kit-variation child carries its own recipe and an
+      // unreliable flag (`paiId` is what makes it a kit).
+      db.seed('produtos', id, {
+        nome,
+        sku: `SKU-${id}`,
+        paiId: PROD,
+        precos: { 'lista-1': { valor: 79.9 } },
+        variacoesUid: [`documents/grupoDeVariacoes/g-tam/variacoes/${variante}`],
+        componentesKit: receita,
+        ...ERRADO,
+      });
+    }
+    db.seed('grupoDeVariacoes', 'g-tam', {
+      nome: 'Tamanho',
+      tipo: 1,
+      variacoes: [
+        { id: 'v-m', nome: 'M' },
+        { id: 'v-g', nome: 'G' },
+      ],
+    });
+  }
+
+  it('User Products: EACH member ships its own computed weight and box', async () => {
+    const db = new FakeDb();
+    seedFamiliaDeKits(db);
+    let n = 0;
+    const { api, mocks } = makeApi({
+      getMe: vi.fn(async () => ({ id: 9, tags: ['user_product_seller'] })),
+      createItem: vi.fn(async () => ({ ...ITEM_RESPONSE, id: `MLB90${++n}`, family_id: 42 })),
+      getUserProductFamily: vi.fn(async () => ({ user_products_ids: ['MLBU1'] })),
+      searchItemsByUserProduct: vi.fn(async () => ({ results: ['MLB901', 'MLB902'] })),
+      getItemsByIds: vi.fn(async (ids: readonly string[]) =>
+        ids.map((id) => ({ code: 200, body: { id, user_product_id: 'MLBU1' } })),
+      ),
+    });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    expect(mocks.createItem).toHaveBeenCalledTimes(2);
+    const m = pesoEPacote(mocks.createItem!.mock.calls[0]![0]);
+    const g = pesoEPacote(mocks.createItem!.mock.calls[1]![0]);
+    expect(m).toEqual(
+      esperado({ 'comp-a': { quantidade: 1, limitarEstoque: true, timestamp: null } }),
+    );
+    expect(g).toEqual(
+      esperado({ 'comp-c': { quantidade: 2, limitarEstoque: true, timestamp: null } }),
+    );
+    expect(m.WEIGHT).toBe('0.18 kg');
+    expect(g.WEIGHT).toBe('1.8 kg');
+    semNoventaENove(m);
+    semNoventaENove(g);
+    // One WEIGHT per member — the member's overrides the família's, never beside it.
+    const pesos = (
+      mocks.createItem!.mock.calls[0]![0] as { attributes: Array<{ id?: string }> }
+    ).attributes.filter((a) => a.id === 'WEIGHT');
+    expect(pesos).toHaveLength(1);
+  });
+
+  it('legacy variations[]: ONE package — the heaviest/largest member', async () => {
+    const db = new FakeDb();
+    seedFamiliaDeKits(db);
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const attrs = pesoEPacote(mocks.createItem!.mock.calls[0]![0]);
+    // child-2 (2 × comp-c) outweighs and outsizes child-1 and the parent's own recipe.
+    expect(attrs).toEqual(
+      esperado({ 'comp-c': { quantidade: 2, limitarEstoque: true, timestamp: null } }),
+    );
+    semNoventaENove(attrs);
+  });
+
+  it('a kit member with no computable box refuses the publish, naming that member', async () => {
+    const db = new FakeDb();
+    seedFamiliaDeKits(db);
+    db.seed('produtos', 'comp-sem-caixa', { nome: 'x', paiId: null, pesoLiquidoKg: 1 });
+    db.docs('produtos').get('child-1')!.componentesKit = {
+      'comp-sem-caixa': { quantidade: 1, limitarEstoque: true, timestamp: null },
+    };
+    const { api, mocks } = makeApi();
+
+    const err = await publishProduto(makeDeps(db, api), PROD).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(MercadoLivrePublishError);
+    expect((err as MercadoLivrePublishError).issues).toEqual([
+      expect.stringMatching(/kit "Kit M".*comp-sem-caixa/),
+    ]);
+    expect(mocks.uploadPicture).not.toHaveBeenCalled();
   });
 });

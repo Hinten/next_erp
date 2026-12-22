@@ -42,9 +42,9 @@ export function EnviNfeFilterBar({ onApply, disabled }: EnviNfeFilterBarProps) {
   // the previous mode's filter behind an empty-looking input.
   const [hasApplied, setHasApplied] = useState(false);
 
-  const chaveInvalid = mode === 'chave' && term.length > 0 && !CHAVE_NFE_REGEX.test(term);
-  const canApply =
-    !disabled && term.trim().length > 0 && (mode !== 'chave' || CHAVE_NFE_REGEX.test(term));
+  const trimmedTerm = term.trim();
+  const chaveInvalid = mode === 'chave' && trimmedTerm !== '' && !CHAVE_NFE_REGEX.test(trimmedTerm);
+  const canApply = !disabled && trimmedTerm !== '' && !chaveInvalid;
 
   const modes = [
     { value: 'chave', label: 'Chave' },
@@ -65,8 +65,9 @@ export function EnviNfeFilterBar({ onApply, disabled }: EnviNfeFilterBarProps) {
 
   const apply = () => {
     if (!canApply) return;
+    setTerm(trimmedTerm);
     setHasApplied(true);
-    onApply({ mode, term: term.trim() });
+    onApply({ mode, term: trimmedTerm });
   };
 
   const clear = () => {
@@ -107,7 +108,8 @@ export function EnviNfeFilterBar({ onApply, disabled }: EnviNfeFilterBarProps) {
               label="Chave NF-e"
               placeholder="44 caracteres"
               value={term}
-              onChange={(e) => setTerm(e.currentTarget.value.trim())}
+              onChange={(e) => setTerm(e.currentTarget.value)}
+              onBlur={() => setTerm(trimmedTerm)}
               error={
                 chaveInvalid
                   ? 'Chave inválida: 44 caracteres — letras A-Z apenas nas posições 7 a 18 (CNPJ do emitente)'
@@ -135,6 +137,7 @@ export function EnviNfeFilterBar({ onApply, disabled }: EnviNfeFilterBarProps) {
               placeholder="ex.: 2026-000123"
               value={term}
               onChange={(e) => setTerm(e.currentTarget.value)}
+              onBlur={() => setTerm(trimmedTerm)}
               disabled={disabled}
               w={260}
             />
@@ -144,7 +147,8 @@ export function EnviNfeFilterBar({ onApply, disabled }: EnviNfeFilterBarProps) {
               label="ID do pedido"
               placeholder="id do documento"
               value={term}
-              onChange={(e) => setTerm(e.currentTarget.value.trim())}
+              onChange={(e) => setTerm(e.currentTarget.value)}
+              onBlur={() => setTerm(trimmedTerm)}
               disabled={disabled}
               w={300}
             />

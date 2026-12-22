@@ -8,6 +8,18 @@
  * re-derives everything when the task runs: no price ever rides a task. Next-free, `db` a
  * parameter, no process environment.
  *
+ * ## Only a request sends
+ *
+ * ⚠️ A price reaches Loja Integrada ONLY through an operator's click. So this phase sends for ONE
+ * conta at most: the one the run's own "Atualizar preços" request names (`precoSolicitado`, below).
+ * The nightly, a depósito re-run and a `retabela` re-run carry no request: every conta of theirs is
+ * compared and logged exactly as under `dry-run` — the mass gate, its `lojaIntegradaPrecoParado`
+ * row and the summary line still tell the operator what differs — and under the exact `on` the
+ * rows left are counted `naoSolicitada` (the summary's `bloqueio` says `nao-solicitada`), never
+ * enqueued. The automatic `reconcile` sends this phase used to make were REMOVED, with the price
+ * trigger and the conta trigger's tabela arm; the schema keeps the `reconcile` origin only so a task
+ * queued before the change still parses.
+ *
  * ## The run start, once per run (run counter `filaPrecoIniciada`)
  *
  * At the run's first conta the phase works on (one it does not skip, below), before anything of
@@ -33,8 +45,8 @@
  *     candidate reads none);
  *  2. per candidate, IN TRANSIT ({@link emTransitoPrecoLi}): the entry's ERP target moved since the
  *     previous run (`a` ≠ `ap`), the previous run did not defer it (`tp`), and the previous run
- *     priced with the SAME tabelas (a re-point is no transit) — the send of a target that moved
- *     tonight is likely already queued by the trigger, so it is deferred ONE night: `t: true` on its
+ *     priced with the SAME tabelas (a re-point is no transit) — kept from when an automatic trigger
+ *     queued such a send; it is deferred ONE night: `t: true` on its
  *     entry, out of the list. A new link (no `ap`) and the run's requested conta are never deferred.
  *     The set is decided BEFORE anything is marked, and the buckets its flags will mark are weighed
  *     with the conta's root in the roots' hand-off (`sem-orcamento` when they could pass the
@@ -43,7 +55,7 @@
  *     fit are deferred ({@link transitoQueCabePrecoLi}) and the other ids in transit are not —
  *     counted `emTransitoNaoAdiados`, kept in the list and, like a deferred one, out of the gate's
  *     numerator — so the checkpoint's bound never drops the conta's arm for its own flags (at worst
- *     one more send, whose deciding read finds the price the trigger's send already set);
+ *     one more send, whose deciding read finds the price already set);
  *  3. per candidate, HELD as non-converging (`memoriaPrecoReconcile.ts`): its key enqueued on each
  *     of the last two runs — out of the list, its memory row kept, sampled `nao-converge`. The two
  *     are disjoint: a target that moved changes the key. A conta RE-POINTED since its previous end
@@ -66,7 +78,9 @@
  *     byte cap dropped (`candidatosDescartados`) against the evaluated ids (`avaliados`) — more
  *     than max(50, 10 %) and NOTHING of the conta is enqueued: ONE ERROR, sampled
  *     `divergencia-em-massa`, the `lojaIntegradaPrecoParado` row at the end. Exactly 10 % passes;
- *  5. only under the valve EXACTLY `on`, no drain and an open gate: the conta read again uncached
+ *  5. only under the valve EXACTLY `on`, for the run's REQUESTED conta ("Only a request sends";
+ *     any other conta: its rows counted `naoSolicitada`, nothing else), no drain and an open
+ *     gate: the conta read again uncached
  *     (`contasPrecoReconcile.ts`, once per slice): gone, inactive or re-pointed at other tabelas ⇒
  *     nothing of it is sent (ONE WARNING per conta per run), and a re-point is recorded in the run
  *     counter `tabelaMudouEmUs` (the release asks one `retabela` run from it,
@@ -92,8 +106,8 @@
  * night, `adiadosHorizonte`), the requested conta's to the schedule limit only; past that limit ⇒
  * ONE ERROR `slot-preco-esgotado`, nothing enqueued. Then the tasks, 20 at a time, NAMED by the
  * RUN's own window (`janelaPrecoLi(iniciadoEmMs)`) and scheduled at exactly their instants: `origem`
- * `reconcile` and `baixar: false` — or, for the run's requested conta, `atualizacao` and its
- * `permitirBaixar` — with the tabelas the run fixed. An answered already-exists is this run's own
+ * `atualizacao` and the request's `permitirBaixar` (only the requested conta reaches a batch; any
+ * other is a `TypeError`), with the tabelas the run fixed. An answered already-exists is this run's own
  * earlier enqueue (a retried slice re-meets its sends by name). What was enqueued leaves the list
  * and its memory row counts one more run on the same key; a strict-parse refusal (`ZodError`)
  * leaves it uncounted; the closed sweep-only valve ⇒ ONE WARNING, the rest dropped; the queue
@@ -243,6 +257,11 @@ export const CONTADOR_FILA_PRECO_LI = {
   contaIndisponivel: 'contaIndisponivel',
   candidatosBloqueados: 'candidatosBloqueados',
   foraDoCanario: 'foraDoCanario',
+  /**
+   * The rows left of a conta no "Atualizar preços" request names, under the exact `on`: NOTHING of
+   * such a conta is sent (module header, "Only a request sends").
+   */
+  naoSolicitada: 'naoSolicitada',
   enfileirados: 'enfileirados',
   recusadosFila: 'recusadosFila',
   naoEnfileirados: 'naoEnfileirados',
@@ -259,6 +278,8 @@ export const MOTIVO_FILA_PRECO_LI = {
   valvula: 'valvula',
   /** The queue refused a send the way only a broken deploy does (module header, "One batch"). */
   filaPrecoRecusada: 'fila-preco-recusada',
+  /** A conta no "Atualizar preços" request names: compared, never sent (module header). */
+  naoSolicitada: 'nao-solicitada',
 } as const;
 
 /**
@@ -467,6 +488,15 @@ export class FilaPrecoReconcileLi {
 
   private solicitado(conta: ContaDaFilaPrecoLi): boolean {
     return this.args.pedido?.contaId === conta.contaId;
+  }
+
+  /**
+   * Whether ANY price of `conta` may be sent by this run: the valve exactly `on` AND the run's own
+   * "Atualizar preços" request names the conta (module header, "Only a request sends"). The
+   * nightly, a depósito re-run and a `retabela` re-run send nothing for any other conta.
+   */
+  private enviaPara(conta: ContaDaFilaPrecoLi): boolean {
+    return this.ligada && this.solicitado(conta);
   }
 
   /** ONE unit of the queue phase (module header). */
@@ -712,10 +742,15 @@ export class FilaPrecoReconcileLi {
       });
     }
 
-    // 5. Exact `on`, no drain and an open gate: the conta re-read, the canary, the order.
+    // 5. Exact `on`, the run's requested conta, no drain and an open gate: the conta re-read, the
+    // canary, the order. Every other conta is compared and never sent ("Only a request sends").
     let enfileiraveis: CandidatoPrecoLi[] = [];
     let foraDoCanario = 0;
-    if (this.ligada && !drenada && !bloqueado) {
+    if (this.ligada && !solicitado && !drenada && !bloqueado) {
+      bloqueio = MOTIVO_FILA_PRECO_LI.naoSolicitada;
+      estado.contar(C.naoSolicitada, ficam.length);
+    }
+    if (this.enviaPara(conta) && !drenada && !bloqueado) {
       const motivo = await this.indisponivel(conta, estado);
       if (motivo !== null) {
         bloqueio = motivo;
@@ -808,13 +843,15 @@ export class FilaPrecoReconcileLi {
     c: CandidatoPrecoLi,
   ): TarefaPrecoSemJanelaLi {
     const pedido = this.solicitado(conta) ? this.args.pedido : null;
+    // Only the requested conta ever reaches a batch ({@link enviaPara}): a send without its request
+    // is a coding bug, contained by the slice like any (`armaFalhou`).
+    if (pedido === null) throw new TypeError('reconcile: envio de preço sem pedido de atualização');
     return {
       contaId: conta.contaId,
       produtoId: c.p,
-      origem:
-        pedido === null ? ORIGEM_TAREFA_PRECO_LI.reconcile : ORIGEM_TAREFA_PRECO_LI.atualizacao,
+      origem: ORIGEM_TAREFA_PRECO_LI.atualizacao,
       geracao: 0,
-      baixar: pedido === null ? false : pedido.permitirBaixar,
+      baixar: pedido.permitirBaixar,
       tabelaNormalId: estado.conta.tabelas.normal,
       tabelaPromocionalId: estado.conta.tabelas.promocional,
     };

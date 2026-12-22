@@ -8,25 +8,27 @@ concrete files (`@/lib/marketplace/pedidos/orderImport`). Barrels would hide the
 cross-theme edges this layout exists to expose. Same convention as
 `apps/web/lib/marketplace/{estoque,preco,push}/`.
 
-| Folder                           | What lives there                                                                                           |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| [`core/`](core/)                 | Shared runtime — channel context, token store, HTTP responder, link refs. The sink every theme may import. |
-| [`conta/`](conta/)               | OAuth connect, PKCE state, ML test-user bootstrap.                                                         |
-| [`notificacoes/`](notificacoes/) | Inbound webhook ingestion, the Cloud Tasks queue, and the two backstop sweeps.                             |
-| [`pedidos/`](pedidos/)           | The order → pedido import pipeline. Largest theme.                                                         |
-| [`claims/`](claims/)             | Claims and mediations → Incidente + Conversa.                                                              |
-| [`chat/`](chat/)                 | Perguntas, post-sale mensagens, and the outbound send path.                                                |
-| [`importacao/`](importacao/)     | Product import, ML → ERP.                                                                                  |
-| [`mass-import/`](mass-import/)   | The resumable "importar todos os anúncios" job.                                                            |
-| [`anuncios/`](anuncios/)         | Publishing and listing lifecycle, ERP → ML.                                                                |
-| [`estoque/`](estoque/)           | Stock sync — sweeps, per-listing sends, the plan core, the monthly link audit.                             |
-| [`preco/`](preco/)               | Price sync — the bulk job and the manual push.                                                             |
-| [`size-charts/`](size-charts/)   | Grades de tamanho: selection at publish, CRUD sync.                                                        |
-| [`categorias/`](categorias/)     | Category tree and catalog metadata reads.                                                                  |
-| [`nfe/`](nfe/)                   | Uploading an approved NF-e to ML.                                                                          |
-| [`frete/`](frete/)               | `int_frete` ⇆ ML conta sync.                                                                               |
-| [`fixtures/`](fixtures/)         | #1342 — capturing raw ML response bodies as fixtures. A diagnostic: imports no theme, imported by none.    |
-| [`reparo-uptin/`](reparo-uptin/) | #2094 — the one-time repair of UPtin links the legacy app left behind, run by `scripts/reparo-uptin.ts`.   |
+| Folder                                         | What lives there                                                                                                   |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| [`core/`](core/)                               | Shared runtime — channel context, token store, HTTP responder, link refs. The sink every theme may import.         |
+| [`conta/`](conta/)                             | OAuth connect, PKCE state, ML test-user bootstrap.                                                                 |
+| [`notificacoes/`](notificacoes/)               | Inbound webhook ingestion, the Cloud Tasks queue, and the two backstop sweeps.                                     |
+| [`pedidos/`](pedidos/)                         | The order → pedido import pipeline. Largest theme.                                                                 |
+| [`claims/`](claims/)                           | Claims and mediations → Incidente + Conversa.                                                                      |
+| [`devolucoes/`](devolucoes/)                   | "Auditar devolução no marketplace" — fees and reputation of a returned sale, re-checked daily.                     |
+| [`chat/`](chat/)                               | Perguntas, post-sale mensagens, and the outbound send path.                                                        |
+| [`importacao/`](importacao/)                   | Product import, ML → ERP.                                                                                          |
+| [`mass-import/`](mass-import/)                 | The resumable "importar todos os anúncios" job.                                                                    |
+| [`anuncios/`](anuncios/)                       | Publishing and listing lifecycle, ERP → ML.                                                                        |
+| [`estoque/`](estoque/)                         | Stock sync — sweeps, per-listing sends, the plan core, the monthly link audit.                                     |
+| [`preco/`](preco/)                             | Price sync — the bulk job and the manual push.                                                                     |
+| [`size-charts/`](size-charts/)                 | Grades de tamanho: selection at publish, CRUD sync.                                                                |
+| [`categorias/`](categorias/)                   | Category tree and catalog metadata reads.                                                                          |
+| [`nfe/`](nfe/)                                 | Uploading an approved NF-e to ML.                                                                                  |
+| [`frete/`](frete/)                             | `int_frete` ⇆ ML conta sync.                                                                                       |
+| [`fixtures/`](fixtures/)                       | #1342 — capturing raw ML response bodies as fixtures. A diagnostic: imports no theme, imported by none.            |
+| [`reparo-uptin/`](reparo-uptin/)               | #2094 — the one-time repair of UPtin links the legacy app left behind, run by `scripts/reparo-uptin.ts`.           |
+| [`pedidos-a-despachar/`](pedidos-a-despachar/) | Cutover catch-up: paid orders still to ship, imported through `runOrderImport` (`scripts/pedidos-a-despachar.ts`). |
 
 ## Reading order for a newcomer
 

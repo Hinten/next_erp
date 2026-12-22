@@ -29,14 +29,19 @@
  * DROP as `conta-inexistente` and write nothing.
  */
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { importacaoManualAmazonCollection } from '@delfrance/data/admin/collections';
 
 import {
   NOTIFICACAO_RESILIENCIA_STATUS,
   ORIGEM_NOTIFICACAO_AMAZON,
+  expiraEmApos,
+  STATUS_IMPORTACAO_MANUAL_AMAZON,
+  TIPO_IMPORTACAO_MANUAL_AMAZON,
   TIPO_TAREFA_AMAZON,
 } from '@delfrance/schemas';
 
 import { getAdminFirestore } from '@/lib/firebase/admin';
+import { enfileirarImportacaoManualAmazon } from '@/lib/firebase/filaLeitura';
 import { SPID_A } from '@/lib/amazon/testing/fixtures';
 
 import type { PayloadNotificacaoAmazon } from '../../lib/amazon/notificacoes/notificacao';
@@ -107,6 +112,35 @@ describe.skipIf(!EMULATED || !TASKS)(
     beforeEach(async () => {
       const refs = await db().collection(NOTIF).listDocuments();
       await Promise.all(refs.map((r) => r.delete()));
+    });
+
+    it('dispatches one named manual request to the existing queue and exposes its terminal result', async () => {
+      const solicitacaoId = crypto.randomUUID();
+      const ref = importacaoManualAmazonCollection.docRef(db(), {}, solicitacaoId);
+      await ref.create({
+        uid: 'operador-amazon-fila',
+        integracaoId: CONTA_ID,
+        amazonOrderId: PEDIDO,
+        sellerId: SPID_A,
+        gravacao: null,
+        resultado: null,
+        expiraEm: expiraEmApos(Date.now(), 1),
+      });
+      try {
+        const tarefa = { tipo: TIPO_IMPORTACAO_MANUAL_AMAZON, solicitacaoId } as const;
+        await enfileirarImportacaoManualAmazon(tarefa);
+        await enfileirarImportacaoManualAmazon(tarefa);
+        await expect
+          .poll(async () => (await ref.get()).data()?.resultado, { timeout: 45_000 })
+          .toEqual({
+            status: STATUS_IMPORTACAO_MANUAL_AMAZON.falhou,
+            pedidoId: null,
+            motivo: 'chamadas-desligadas',
+          });
+        expect((await db().collection(NOTIF).get()).empty).toBe(true);
+      } finally {
+        await ref.delete();
+      }
     });
 
     // A real queue hop: the enqueue, the emulator's dispatch and the poll (~1 s locally).

@@ -15,8 +15,8 @@ import { useFocusWithin, useHover, useMergedRef } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { IconArrowForward, IconCopy, IconDots, IconFileText } from '@tabler/icons-react';
 import type { Mensagem, OrigemConversa } from '@delfrance/schemas';
-import { ESTADO_ENVIO, TIPO_MENSAGEM } from '@delfrance/schemas';
-import { mensagemEhNossa } from '@/lib/chat/direcao';
+import { TIPO_MENSAGEM } from '@delfrance/schemas';
+import { apresentacaoMensagem } from '@/lib/chat/direcao';
 import { formatMensagemTime } from '@/lib/chat/mensagemTime';
 import { HighlightedText } from '@/lib/chat/highlight';
 import { type AnyMensagem, isOptimistic, mensagemKey } from '../../_hooks/useMensagensWindow';
@@ -106,13 +106,9 @@ export function MensagemBubble(props: MensagemBubbleProps) {
   // state and why the origem outranks both for an authorless doc. Keying on
   // `user_id === myUid` alone made `mine` unreachable for every marketplace
   // message, so our own replies rendered as the buyer's, grey and tickless.
-  const mine = isOptimistic(mensagem) || mensagemEhNossa(mensagem, { myUid, origem });
-  const isCustomer =
-    !mine &&
-    (!!mensagem.clienteMensagemOuterRef ||
-      mensagem.estadoEnvio === ESTADO_ENVIO.recebido ||
-      (!!customerUid && mensagem.user_id === customerUid));
-  const isOtherAgent = !mine && !isCustomer && !!mensagem.user_id;
+  const { mine, isOtherAgent, showStatus } = isOptimistic(mensagem)
+    ? { mine: true, isOtherAgent: false, showStatus: true }
+    : apresentacaoMensagem(mensagem, { myUid, origem, customerUid });
 
   return (
     <Group
@@ -126,14 +122,14 @@ export function MensagemBubble(props: MensagemBubbleProps) {
     >
       <BubbleBody
         mensagem={mensagem}
-        variant={mine ? 'mine' : isCustomer ? 'customer' : isOtherAgent ? 'agent' : 'customer'}
+        variant={mine ? 'mine' : isOtherAgent ? 'agent' : 'customer'}
         showAuthor={isOtherAgent}
         isHtml={isHtml}
         searchRegex={searchRegex}
         searchActive={searchActive}
         onNavigate={onNavigate}
         time={time}
-        showStatus={mine}
+        showStatus={showStatus}
       />
     </Group>
   );

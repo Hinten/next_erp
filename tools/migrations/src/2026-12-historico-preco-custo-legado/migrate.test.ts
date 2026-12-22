@@ -321,6 +321,29 @@ describe('purgar', () => {
     expect(store.has(PRECO_A)).toBe(true);
   });
 
+  it('a lista-fantasma row is never converted and the purge keeps it — unless it is an orphan', async () => {
+    const FANTASMA = 'documents/listaDePrecos/documents/listaDePrecos/L1';
+    const VIVO = `produtos/P1/historicoDePrecos/${ID_A}`;
+    const SEM_PAI = `produtos/P2/historicoDePrecos/${ID_C}`;
+    const { db, store, reg } = fakeDb({
+      'produtos/P1': { nome: 'um', ultimaModificacao: 1 },
+      [VIVO]: preco({ listaDePrecoHistoricoOuterRef: FANTASMA }),
+      [SEM_PAI]: preco({ listaDePrecoHistoricoOuterRef: FANTASMA }),
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const conv = contexto(db, { apply: true });
+    await rodar(conv);
+    expect(reg.sets).toEqual([]);
+    expect(conv.skips).toContainEqual({ path: VIVO, reason: 'lista-fantasma' });
+
+    const purga = contexto(db, { apply: true, targets: ['purgar'] });
+    await rodar(purga);
+    expect(reg.deletes).toEqual([SEM_PAI]);
+    expect(store.get(VIVO)).toEqual(preco({ listaDePrecoHistoricoOuterRef: FANTASMA }));
+    expect(purga.skips).toContainEqual({ path: VIVO, reason: 'lista-fantasma' });
+  });
+
   it('a second purge finds nothing left to delete', async () => {
     const { db, reg } = fakeDb(mundo());
     vi.spyOn(console, 'log').mockImplementation(() => undefined);

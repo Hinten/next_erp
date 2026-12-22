@@ -122,15 +122,20 @@ permission bit but does not bypass tenancy.
 
 ## Deploying (humans only)
 
-Rules deploys stay manual and coordinated — **agents never run
-`firebase deploy`**.
+**Agents never run `firebase deploy`.**
+
+**Production** deploys from CI: `.github/workflows/deploy-rules-production.yml`
+runs on every push to `production`, regenerates `firestore.rules` with
+`gen:rules`, and deploys it with the indexes and `storage.rules` through the root
+`firebase.json`. Operator guide: `tools/deploy-env/CI-DEPLOY.md`, section "Rules,
+indexes and Storage rules". Never hand-deploy production while a run is in
+progress.
+
+**Staging** stays a hand deploy, and MUST use the staging config, which points at
+`firestore.e2e.rules`:
 
 ```bash
-# staging — MUST use the staging config, which points at firestore.e2e.rules
 firebase deploy --only firestore:rules --config firebase.staging.json --project <staging>
-
-# production — root firebase.json, no --config flag
-firebase deploy --only firestore:rules --project <prod>
 ```
 
 Never pass a staging config to a production project.

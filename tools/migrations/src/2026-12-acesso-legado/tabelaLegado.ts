@@ -1,7 +1,13 @@
 import type { PERM } from '@delfrance/auth';
 
-/** A `PERM` domain — the unit a `d_<domain>` rules claim gates. */
-export type PermDomain = keyof typeof PERM;
+type PermissionCatalog = typeof PERM;
+
+/** Legacy grants can carry write or update, so mapped domains must expose a write bit. */
+export type PermDomain = {
+  [Domain in keyof PermissionCatalog]: PermissionCatalog[Domain] extends { write: bigint }
+    ? Domain
+    : never;
+}[keyof PermissionCatalog];
 
 /**
  * One legacy permission code (the `<code>` in a `'<code>__<verb>'` grant) and

@@ -119,10 +119,8 @@ function OrigemPedidoList({
         label="Buscar por número"
         placeholder="Número do pedido…"
         value={search}
-        onChange={(e) => {
-          const value = e.currentTarget.value;
-          setSearch(value);
-        }}
+        onChange={(e) => setSearch(e.currentTarget.value)}
+        onBlur={() => setSearch((draft) => draft.trim())}
       />
       {error && (
         <Text c="red" size="sm">

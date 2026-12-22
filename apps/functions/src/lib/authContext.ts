@@ -24,16 +24,17 @@ const NON_USER_AUTH_TYPES: ReadonlySet<string> = new Set([
  * user may also carry `_` and `-`, up to 128 chars. Both are accepted so a real
  * actor is never dropped to `null`.
  *
- * Every call site in this repo currently lets Firebase generate the uid
- * (`apps/integrations/.../admin/users/route.ts`, `tools/test-fixtures`), so the
- * wider class costs nothing today — it just removes a silent trap if a custom
- * uid ever appears.
+ * The wider class is load-bearing: the access administration creates every
+ * account with its own uid, `access-<sha256 hex of actor:operationId>` (71
+ * chars, with a `-`; `criarUsuarioAcesso` in `../access/accessApi.ts`). A
+ * 28-char class would record every user created there as `null`.
+ * `tools/test-fixtures` lets Firebase generate its uids.
  *
  * The class stays strict about what it EXCLUDES, which is the whole point: no
  * `@` and no `.`, so emails never pass. That is what rejects Firebase-console
  * writes (operator email), service-account identifiers, and the emulator's
  * hardcoded `fake-auth-id@gmail.com`. The 20-char floor keeps short junk out;
- * every uid this project mints is 28.
+ * a Firebase-generated uid is 28 chars, an access-created one 71.
  */
 const UID_PATTERN = /^[A-Za-z0-9_-]{20,128}$/;
 

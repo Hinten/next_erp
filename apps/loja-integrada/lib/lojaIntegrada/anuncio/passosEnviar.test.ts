@@ -175,6 +175,97 @@ describe('Enviar — an untouched family', () => {
   });
 });
 
+describe("Enviar — a kit's weight and box are its components' (#2358)", () => {
+  const RECEITA = { 'comp-1': { quantidade: 1, limitarEstoque: true, timestamp: null } };
+  /** Every stored value WRONG: none of it may reach the store. */
+  const ERRADAS = { pesoBrutoKg: 9, alturaCm: 99, larguraCm: 99, profundidadeCm: 99 };
+  /** `dimensoesDoKit`'s package for the one component, as the store keeps it. */
+  const CALCULADAS = { peso: 0.15, altura: 5, largura: 12, profundidade: 18 };
+  const componente = (rig: RigEnviarLi) =>
+    rig.db.seed('produtos/comp-1', {
+      sku: 'C-1',
+      pesoBrutoKg: 0.15,
+      alturaCm: 5,
+      larguraCm: 6,
+      profundidadeCm: 7.2,
+    });
+
+  it('a variation that is a kit storing WRONG values ⇒ ONE PUT with the computed ones; a second Enviar ⇒ no PUT (no flap)', async () => {
+    const rig = ate0Fim({ familia: { filho: { componentesKit: RECEITA, ...ERRADAS } } });
+    componente(rig);
+    const filho = naLoja(rig, ID_FILHO_ANUNCIO_LI);
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO, PUT_FILHO, GET_FILHO]);
+    expect(naLoja(rig, ID_FILHO_ANUNCIO_LI)).toEqual({ ...filho, ...CALCULADAS });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, problemas: [] });
+
+    const antes = rig.p.chamadas().length;
+    await enviarTudo(rig);
+    expect(rig.p.chamadas().slice(antes)).toEqual([GET_PAI, GET_FILHO]);
+  });
+
+  it("a main product that is a kit ⇒ its computed values; the variation with none of its own takes THOSE, never the root's stored ones", async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { ehKit: true, componentesKit: RECEITA, ...ERRADAS } },
+    });
+    componente(rig);
+    const pai = naLoja(rig, ID_PAI_ANUNCIO_LI);
+    const filho = naLoja(rig, ID_FILHO_ANUNCIO_LI);
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO, PUT_FILHO, GET_FILHO]);
+    expect(naLoja(rig, ID_PAI_ANUNCIO_LI)).toEqual({ ...pai, ...CALCULADAS });
+    expect(naLoja(rig, ID_FILHO_ANUNCIO_LI)).toEqual({ ...filho, ...CALCULADAS });
+  });
+
+  it('near-miss: the same values on a variation that is NO kit (no recipe) are its own, sent as stored', async () => {
+    const rig = ate0Fim({ familia: { filho: { pesoBrutoKg: 0.35, alturaCm: 11 } } });
+    componente(rig);
+    const filho = naLoja(rig, ID_FILHO_ANUNCIO_LI);
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO, PUT_FILHO, GET_FILHO]);
+    // Its own weight and height; the rest still from the main product.
+    expect(naLoja(rig, ID_FILHO_ANUNCIO_LI)).toEqual({ ...filho, peso: 0.35, altura: 11 });
+  });
+
+  it('⭐ a kit ALREADY in the store whose components give no box ⇒ refused at the start (owner decision 1), the component named, nothing sent', async () => {
+    const rig = ate0Fim({ familia: { filho: { componentesKit: RECEITA, ...ERRADAS } } });
+    rig.db.seed('produtos/comp-1', { sku: 'C-1', pesoBrutoKg: 0.15 });
+    const filho = naLoja(rig, ID_FILHO_ANUNCIO_LI);
+    await rig.iniciarEnviar();
+    await rig.rodarTudo();
+    expect(rig.puts()).toEqual([]);
+    // The store keeps exactly what it had: not the computed weight, not the stored 99 cm.
+    expect(naLoja(rig, ID_FILHO_ANUNCIO_LI)).toEqual(filho);
+    expect(rig.lido().problemas.map((p) => [p.codigo, p.produtoId, p.mensagem])).toEqual([
+      [
+        CODIGO_RECUSA_ANUNCIO_LI.kitSemCaixa,
+        'comp-1',
+        expect.stringMatching(/^C-1: preencha a altura, a largura e a profundidade/),
+      ],
+    ]);
+  });
+
+  it('a kit in a cycle ⇒ refused at the start, naming the kits, nothing sent', async () => {
+    const rig = ate0Fim({ familia: { filho: { componentesKit: RECEITA, ...ERRADAS } } });
+    rig.db.seed('produtos/comp-1', {
+      sku: 'KIT-C',
+      ehKit: true,
+      componentesKit: {
+        [FILHO_ENVIAR_LI]: { quantidade: 1, limitarEstoque: true, timestamp: null },
+      },
+    });
+    await rig.iniciarEnviar();
+    await rig.rodarTudo();
+    expect(rig.puts()).toEqual([]);
+    expect(rig.lido().problemas.map((p) => [p.codigo, p.produtoId])).toEqual([
+      [CODIGO_RECUSA_ANUNCIO_LI.kitNaoCalculavel, FILHO_ENVIAR_LI],
+      [CODIGO_RECUSA_ANUNCIO_LI.kitNaoCalculavel, 'comp-1'],
+    ]);
+    // What to fix — the cycle — never "fill in the kit's measures".
+    expect(rig.lido().problemas[1]?.mensagem).toMatch(/^KIT-C está num ciclo de kits/);
+  });
+});
+
 describe('Enviar — the main product', () => {
   it.each([
     ['its name', { familia: { raiz: { nome: 'Produto novo' } } }, { nome: 'Produto novo' }],

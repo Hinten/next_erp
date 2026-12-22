@@ -7,6 +7,7 @@ import { MercadoLivreHttpError } from '@delfrance/integrations-mercado-livre';
 import {
   type AnuncioUrlApi,
   AnuncioUrlSemUserIdError,
+  type MembroArmazenado,
   mlbProductUrl,
   resolveAnuncioUrl,
 } from './anuncioUrl';
@@ -347,6 +348,147 @@ describe('resolveAnuncioUrl', () => {
     expect(await resolveAnuncioUrl(deps(api), { id: null, isUserProductModel: true })).toBeNull();
     expect(await resolveAnuncioUrl(deps(api), { id: '', isUserProductModel: false })).toBeNull();
     expect(mocks.getUserProductFamily).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveAnuncioUrl — a família ML no longer resolves (stored members)', () => {
+  /**
+   * The production shape that motivated this: a live família whose stored id the
+   * família endpoint no longer resolves, while every member's own item opens.
+   * Unsorted on purpose — the pick must not depend on delivery order.
+   */
+  const MEMBROS: MembroArmazenado[] = [
+    { itemId: 'MLB5505755575', status: 'active' },
+    { itemId: 'MLB5505755559', status: 'paused' },
+    { itemId: 'MLB5505755561', status: 'active' },
+  ];
+
+  const depsComMembros = (api: AnuncioUrlApi, membros: MembroArmazenado[] = MEMBROS) => {
+    const membrosArmazenados = vi.fn(async () => membros);
+    return { deps: { api, sellerUserId: SELLER, membrosArmazenados }, membrosArmazenados };
+  };
+
+  const familia404 = () =>
+    vi.fn(async () => {
+      throw httpError(404);
+    });
+
+  it('opens a stored ACTIVE member when the família lookup 404s', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { api, mocks } = makeApi({ getUserProductFamily: familia404() });
+    const { deps: d, membrosArmazenados } = depsComMembros(api);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBe(
+      'https://ml/MLB5505755561',
+    );
+    expect(membrosArmazenados).toHaveBeenCalledTimes(1);
+    // Never the paused MLB…559, even though it sorts first: active wins.
+    expect(mocks.getItem).toHaveBeenCalledTimes(1);
+    expect(mocks.getItem).toHaveBeenCalledWith('MLB5505755561');
+    expect(mocks.searchItemsByUserProduct).not.toHaveBeenCalled();
+    // The root cause, recorded where nothing else records it.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('link-anuncio'), {
+      familyId: FAMILIA,
+      etapa: 'familia-404',
+    });
+    warn.mockRestore();
+  });
+
+  it('falls back to ANY member when none is active', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { api } = makeApi({ getUserProductFamily: familia404() });
+    const { deps: d } = depsComMembros(api, [
+      { itemId: 'MLB9', status: 'paused' },
+      { itemId: 'MLB3', status: null },
+    ]);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBe(
+      'https://ml/MLB3',
+    );
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it('uses the stored members when the família reports none', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { api } = makeApi({
+      getUserProductFamily: vi.fn(async () => ({ user_products_ids: [] })),
+    });
+    const { deps: d } = depsComMembros(api);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBe(
+      'https://ml/MLB5505755561',
+    );
+    expect(warn).toHaveBeenCalledWith(expect.any(String), {
+      familyId: FAMILIA,
+      etapa: 'familia-sem-membros',
+    });
+    warn.mockRestore();
+  });
+
+  it('uses the stored members when both searches come back empty', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { api, mocks } = makeApi({
+      searchItemsByUserProduct: vi.fn(async () => ({ results: [] })),
+    });
+    const { deps: d } = depsComMembros(api);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBe(
+      'https://ml/MLB5505755561',
+    );
+    expect(mocks.searchItemsByUserProduct).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), {
+      familyId: FAMILIA,
+      etapa: 'busca-vazia',
+    });
+    warn.mockRestore();
+  });
+
+  it('still answers null when there are no stored members either', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { api, mocks } = makeApi({ getUserProductFamily: familia404() });
+    const { deps: d } = depsComMembros(api, []);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBeNull();
+    expect(mocks.getItem).not.toHaveBeenCalled();
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it('still answers null when ML says the stored member is gone too', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { api } = makeApi({
+      getUserProductFamily: familia404(),
+      getItem: vi.fn(async () => {
+        throw httpError(404);
+      }),
+    });
+    const { deps: d } = depsComMembros(api);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBeNull();
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it('never reads the stored members while the família route works', async () => {
+    const { api } = makeApi();
+    const { deps: d, membrosArmazenados } = depsComMembros(api);
+
+    expect(await resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).toBe(
+      'https://ml/MLB555',
+    );
+    expect(membrosArmazenados).not.toHaveBeenCalled();
+  });
+
+  it('does not reach for stored members on a failure to ANSWER (5xx)', async () => {
+    const { api } = makeApi({
+      getUserProductFamily: vi.fn(async () => {
+        throw httpError(502, 'indisponível');
+      }),
+    });
+    const { deps: d, membrosArmazenados } = depsComMembros(api);
+
+    await expect(resolveAnuncioUrl(d, { id: FAMILIA, isUserProductModel: true })).rejects.toThrow(
+      'indisponível',
+    );
+    expect(membrosArmazenados).not.toHaveBeenCalled();
   });
 });
 

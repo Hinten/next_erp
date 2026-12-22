@@ -443,7 +443,7 @@ export type ResumoChamadaEtiqueta =
       readonly tipo: 'bytes';
       readonly formato: 'pdf' | 'zip' | 'zpl';
       readonly contentType: string;
-      readonly extensao: 'pdf' | 'zip' | 'txt';
+      readonly extensao: 'pdf' | 'zip' | 'zpl2';
       /** The byte LENGTH — never a byte. */
       readonly tamanho: number;
       readonly indice: number | null;

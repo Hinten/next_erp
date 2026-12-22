@@ -45,6 +45,7 @@ export {
 // notification collection. Exported so a NEW channel's schema can spread the same
 // block the pipeline in `@delfrance/data/admin/notifications` writes/reads blind.
 export * from './accessOperation';
+export * from './accessApi';
 export * from './shared/accessRead';
 
 export * from './whatsappContato';
@@ -92,6 +93,7 @@ export {
   IE_SENTINELA,
   normalizarIe,
   refineClienteTipoDocumento,
+  tipoClienteEfetivo,
   type Cliente,
   type TipoCliente,
 } from './cliente';
@@ -112,16 +114,20 @@ export {
   CLIENTE_STRONG_KEYS,
   CLIENTE_WEAK_KEYS,
   emailLookupShapes,
+  escolherClienteAmbiguo,
   idCompatible,
   identityValue,
   isSameCliente,
   isSameEmail,
   isSameTelefone,
+  nomeDoContato,
+  nomePlaceholder,
   normalizeDocumento,
   normalizeNome,
   sanitizeTelefone,
   shouldUpdateName,
   telefoneLookupShapes,
+  type CandidatoClienteAmbiguo,
   type ClienteIdentityKeys,
   type ClienteMatchKey,
   type ClienteResolveFields,
@@ -133,6 +139,13 @@ export {
   type ClienteTelefoneState,
   type ClienteTelefoneChange,
 } from './clienteTelefone';
+export {
+  buildClienteBuscaPatch,
+  fragmentoNomeBusca,
+  normalizarNomeBusca,
+  normalizarTelefoneBusca,
+  termoTelefoneBusca,
+} from './clienteBusca';
 
 // The shared "is this provider value usable, or is it a redaction?" rule.
 // Provider-neutral on purpose: every marketplace that hides buyer data outside
@@ -220,6 +233,7 @@ export {
   isFreteSelecionavelManualmente,
   modalidadeFreteSchema,
   pacoteFreteSchema,
+  rastreiosPacotes,
   podeAutorizarDespacho,
   reboqueSchema,
   seedFreteInicial,
@@ -326,6 +340,7 @@ export {
 } from './configIa';
 
 export {
+  PRODUTO_ASSISTENTE_CALLABLE,
   PRODUTO_ASSISTENTE_MAX_FOTOS,
   PRODUTO_ASSISTENTE_MAX_FOTO_BYTES,
   produtoAssistenteRequestSchema,
@@ -336,6 +351,7 @@ export {
   type ProdutoAssistenteRequest,
   type ProdutoAssistenteResponse,
   type ProdutoAssistenteAcao,
+  type ProdutoAssistenteCallable,
   type ProdutoAssistenteSugestao,
   type ProdutoAssistentePesquisaRequest,
   type ProdutoAssistentePesquisaResponse,
@@ -518,6 +534,7 @@ export * from './catalogoLojaIntegrada';
 export * from './produtoImportacaoLi';
 export * from './categoriaLojaIntegrada';
 export * from './importacaoLojaIntegrada';
+export * from './pedidoManualLojaIntegrada';
 
 // THE Loja Integrada situação table (master plan step 5, #1817): codigo →
 // create estado and payment status, the capture sets, the contest motivo — the
@@ -632,6 +649,7 @@ export {
   type TarefaAmazon,
   type TipoTarefaAmazon,
 } from './notificacaoAmazon';
+export * from './importacaoPedidoAmazon';
 
 // The per-attempt OAuth connect record (#821, #1034) — ONE shape shared by
 // Mercado Livre, Melhor Envio and Mercado Pago. Admin-only and default-deny like
@@ -728,6 +746,7 @@ export {
   notificacaoLojaIntegradaSchema,
   numeroPedidoLiSchema,
   origemNotificacaoLiSchema,
+  solicitacaoPedidoManualLiIdSchema,
   tipoTarefaLiSchema,
   type NotificacaoLojaIntegrada,
   type OrigemNotificacaoLi,
@@ -833,6 +852,15 @@ export {
   type ShopeeImportacaoFalha,
   type ImportacaoShopee,
 } from './importacaoShopee';
+export {
+  importarPedidoShopeeInputSchema,
+  orderSnImportacaoShopeeSchema,
+  respostaImportarPedidoShopeeSchema,
+  SHOPEE_PEDIDO_NAO_ENCONTRADO,
+  STATUS_IMPORTACAO_PEDIDO_SHOPEE,
+  type ImportarPedidoShopeeInput,
+  type RespostaImportarPedidoShopee,
+} from './importarPedidoShopeeDto';
 export * from './importacaoAnuncioShopeeDto';
 
 export {
@@ -906,6 +934,7 @@ export {
   relatorioEnvioPrecoShardId,
   relatorioEnvioPrecoRowKey,
   RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
   RELATORIO_ENVIO_PRECO_ERRO_MAX,
   type EnvioPrecoResultado,
   type EnvioPrecoFase,
@@ -1378,6 +1407,10 @@ export {
   ESTADOS_FINAIS_NFE,
   isEstadoFinalNFe,
   nfeImprimivel,
+  envioSemResposta,
+  motivoNaoDesvincularNfe,
+  pedidoCopiaDesvinculoId,
+  PEDIDO_COPIA_DESVINCULO_PREFIXO,
   CHAVE_NFE_REGEX,
   nfeTotaisSchema,
   nfeTotaisRtcSchema,
@@ -1697,11 +1730,14 @@ export {
   COMPETENCIA_AAAA_MM,
   GRUPO_AJUSTE_RTC,
   MODO_GRUPOS_IMPOSTO,
+  TP_NF_DEBITO_BLOQUEADOS,
   cClassTribCompativelComTipo,
   cClassTribDoTipo,
   cClassTribVinculadoATipoDeNota,
   grupoDeAjusteDoTipo,
+  grupoExigeCompetencia,
   modoGruposImposto,
+  tpNFDebitoBloqueadoPelaSefaz,
   type GrupoAjusteRtc,
   type ModoGruposImposto,
   type TipoNotaAjuste,
@@ -1810,6 +1846,7 @@ export {
   avisoMeta,
   avisosLeituraSchema,
   AVISOS_LEITURA_COLLECTION_PATH,
+  AVISOS_LEITURA_MAX_LIDOS,
   urlInternaAvisoSchema,
   tipoAvisoSchema,
   severidadeAvisoSchema,
@@ -1881,6 +1918,7 @@ export {
   type SituacaoAnuncioForaDaSincronizacao,
 } from './aviso';
 export * from './shared/inicio';
+export * from './shared/vendasPeriodo';
 
 // Firestore's storage formula (the 1 MiB document limit's own measure): the stock reconcile's byte
 // budgets (`apps/loja-integrada`, which adds the Admin SDK's value types) and the import job's size
@@ -1891,11 +1929,23 @@ export {
   mercadoLivreRastreioResultSchema,
   type MercadoLivreRastreioResult,
 } from './rastreioMercadoLivre';
+export {
+  mercadoLivreImportarPedidoInputSchema,
+  mercadoLivreImportarPedidoResultSchema,
+  type MercadoLivreImportarPedidoInput,
+  type MercadoLivreImportarPedidoResult,
+} from './importarPedidoMercadoLivre';
 
 // The ONE copy of the Shopee `return_sn` shape (step 17, #1525) — the push
 // parser, the reclamação routes and the web mount all read it. Not a collection,
 // so no `registry.ts` entry; outside `pedido/`, so no NF-e live run.
 export { RETURN_SN_SHOPEE_MAX, ehReturnSnShopee } from './devolucaoShopee';
+
+// "Auditar devolução no marketplace": the verdict block the ML/Shopee backends
+// write on the origin pedido's audit incidente and the web reads, its deterministic
+// id and the stub the devolução's creation transaction writes (#1369 — one copy).
+// Not a collection, so no `registry.ts` entry; outside `pedido/`, so no NF-e live run.
+export * from './auditoriaDevolucao';
 
 // The ONE Shopee native-kit recipe module (step 19, #1527): ERP componentesKit ⇄
 // Shopee component_list, THE recipe fold, the bounds and the L4 aviso decision —
@@ -2212,4 +2262,48 @@ export {
   type RespostaVinculoAmazon,
   type ResultadoVinculoAmazon,
 } from './vinculoAmazon';
+
+// What an Amazon product type requires (step 10): the two read routes' strict queries and
+// answers, their own (seventh) closed code set and motivos, and the server-only stored schema
+// (`definicoesAmazon`, NOT in ALL_DOMAINS: no rules block, no client access).
+export {
+  CODIGO_ERRO_DEFINICAO_AMAZON,
+  MAX_BUSCA_TIPOS_AMAZON,
+  MIN_BUSCA_TIPOS_AMAZON,
+  MOTIVO_ERRO_DEFINICAO_AMAZON,
+  PARENTESCO_DEFINICAO_AMAZON,
+  codigoErroDefinicaoAmazonSchema,
+  consultaDefinicaoAmazonSchema,
+  consultaTiposAmazonSchema,
+  conteudoDefinicaoAmazonSchema,
+  definicaoAmazonGuardadaSchema,
+  erroDefinicaoAmazonSchema,
+  esquemaDefinicaoAmazonSchema,
+  grupoDefinicaoAmazonSchema,
+  idDefinicaoAmazon,
+  motivoErroDefinicaoAmazonSchema,
+  parentescoDefinicaoAmazonSchema,
+  respostaDefinicaoAmazonSchema,
+  respostaTiposAmazonSchema,
+  type CodigoErroDefinicaoAmazon,
+  type ConsultaDefinicaoAmazon,
+  type ConsultaTiposAmazon,
+  type ConteudoDefinicaoAmazon,
+  type DefinicaoAmazonGuardada,
+  type ErroDefinicaoAmazon,
+  type GrupoDefinicaoAmazon,
+  type MotivoErroDefinicaoAmazon,
+  type ParentescoDefinicaoAmazon,
+  type RespostaDefinicaoAmazon,
+  type RespostaTiposAmazon,
+} from './definicaoAmazon';
 export * from './tiktokCsv';
+
+export {
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
+  rastreioCorreios,
+  buscaNumeroPedido,
+  type BuscaNumeroPedido,
+} from './pedido/buscaNumero';
+export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';

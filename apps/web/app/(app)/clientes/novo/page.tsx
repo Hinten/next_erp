@@ -4,14 +4,13 @@ import { Suspense, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Alert, Anchor, Group, Stack, Title } from '@mantine/core';
-import { FirebaseError } from 'firebase/app';
 import { IconMapPin, IconUserExclamation } from '@tabler/icons-react';
 import { clienteFormSchema } from '@delfrance/schemas';
 import { ObjectView } from '@delfrance/ui';
 import { CnpjLookupConfigProvider } from '@/components/inputs/CnpjLookupField';
 import {
   CLIENTE_FORM_FIELDS,
-  deriveClienteTelefonePatch,
+  deriveClienteTransactionPatch,
   prepareClienteCopy,
 } from '@/lib/clientes/formFields';
 import { clienteCollection } from '@/lib/data/clienteCollection';
@@ -19,7 +18,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { PERM } from '@delfrance/auth';
 import { useAuth, usePermission } from '@/lib/auth';
 import type { ClienteCnpjEndereco } from '@/lib/clientes/consultaCnpj';
-import { type DedupCandidate, checkClienteDuplicates } from '@/lib/clientes/dedup';
+import type { DedupCandidate } from '@/lib/clientes/dedup';
 import { useDefaultFilialId } from '@/lib/clientes/useDefaultFilialId';
 import { stashEnderecoForCliente } from '@/lib/clientes/pendingEndereco';
 
@@ -50,48 +49,15 @@ function NovoClienteForm() {
   // subcollection. Hold it and relay to the detail page after the cliente saves.
   const pendingEnderecoRef = useRef<ClienteCnpjEndereco | null>(null);
   const [enderecoFound, setEnderecoFound] = useState(false);
-  // A cliente already registered under the looked-up CNPJ, if any — offered as a
+  // A cliente already registered under the looked-up document, if any — offered as a
   // link to its cadastro so the operator can go there instead of duplicating it.
   const [existingCliente, setExistingCliente] = useState<DedupCandidate | null>(null);
-  // Monotonic lookup id: only the latest async dedup may update state, so a slow
-  // in-flight check can't overwrite a newer lookup or a CNPJ edit with a stale hit.
-  const lookupSeq = useRef(0);
 
   function handleAddressResolved(endereco: ClienteCnpjEndereco | null) {
     // Track the latest lookup result — null retracts a previously found address
     // (no-address lookup or an edited CNPJ) so we never relay a stale one.
     pendingEnderecoRef.current = endereco;
     setEnderecoFound(endereco !== null);
-  }
-
-  async function handleCnpjLookedUp(cnpj: string | null) {
-    // Bump first — a CNPJ edit (null) also invalidates any in-flight lookup.
-    const seq = ++lookupSeq.current;
-    if (!cnpj) {
-      setExistingCliente(null);
-      return;
-    }
-    try {
-      // Only the cpf_cnpj sub-check runs — the empty inputs skip theirs. An exact
-      // match lands in `blocking`; surface the first as a link to its cadastro.
-      const { blocking } = await checkClienteDuplicates(getFirebaseFirestore(), {
-        cpf_cnpj: cnpj,
-        idEstrangeiro: '',
-        nome: '',
-        email: '',
-        telefone: '',
-      });
-      // Drop the result if a newer lookup/edit superseded this one.
-      if (seq !== lookupSeq.current) return;
-      setExistingCliente(blocking[0] ?? null);
-    } catch (err) {
-      // Best-effort: a transient read failure just skips the warning.
-      if (err instanceof FirebaseError) {
-        if (seq === lookupSeq.current) setExistingCliente(null);
-        return;
-      }
-      throw err;
-    }
   }
 
   function handleSaved(id: string) {
@@ -114,7 +80,7 @@ function NovoClienteForm() {
           icon={<IconUserExclamation size={16} />}
           title="Cliente já cadastrado"
         >
-          Já existe um cliente com este CNPJ:{' '}
+          Já existe um cliente com este CPF/CNPJ:{' '}
           {existingCliente.nome ?? existingCliente.cpf_cnpj ?? 'sem nome'}.{' '}
           <Anchor component={Link} href={`/clientes/${existingCliente.id}`}>
             Abrir cadastro existente
@@ -132,7 +98,7 @@ function NovoClienteForm() {
         value={{
           filialId,
           onAddressResolved: handleAddressResolved,
-          onCnpjLookedUp: (cnpj) => void handleCnpjLookedUp(cnpj),
+          onExistingCliente: setExistingCliente,
         }}
       >
         <ObjectView
@@ -155,7 +121,7 @@ function NovoClienteForm() {
           ]}
           fields={CLIENTE_FORM_FIELDS}
           transformCopiedValues={prepareClienteCopy}
-          deriveTransactionPatch={deriveClienteTelefonePatch}
+          deriveTransactionPatch={deriveClienteTransactionPatch}
           saveLabel="Criar"
           canEdit={canWrite}
           readOnly={!canWrite}

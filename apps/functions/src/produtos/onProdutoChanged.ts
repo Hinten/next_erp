@@ -10,13 +10,16 @@ import { onDocumentWrittenWithAuthContext } from 'firebase-functions/v2/firestor
 import { produtoCollection } from '@delfrance/data/admin/collections';
 import { millisToMicros, nowMicros, parseIsoToMillis } from '@delfrance/core/datetime';
 import {
+  CAMPOS_DIMENSOES_KIT,
   camposEspelhadosQueMudaram,
   planejarSincronizacaoDoMembroUnico,
   ehMembroUnicoImplicito,
   produtoMeta,
+  produtoParaDimensoesArmazenado,
   reapontarComponentesKit,
   type ComponentesKit,
   samePrecos,
+  temComposicaoDeKit,
   type PrecosMap,
 } from '@delfrance/schemas';
 import { isFailedPrecondition } from '@delfrance/data/admin';
@@ -26,12 +29,6 @@ import { resolveUsuarioOuterRef } from '../lib/authContext';
 import { PRODUTO_HISTORY_ROOT } from '../lib/historyRoots';
 import { buildModificationEntry, recordModification } from '../lib/modificationHistory';
 import { avisarReceitaKitShopee } from './avisoReceitaKitShopee';
-import { CAMPOS_ROLLUP_KIT, planejarRollupKit, type KitRollupPayload } from './kitRollupPayload';
-import {
-  createKitRollupScheduler,
-  isFalhaDeEnfileiramentoContivel,
-  type KitRollupScheduler,
-} from './kitRollupTasks';
 
 /**
  * Unified produto modification history
@@ -88,16 +85,25 @@ export function produtoExtraIgnores(
   const doc = after ?? before;
   const ignores: string[] = [];
   if (doc?.paiId != null && usuarioOuterRef === null) ignores.push('precos');
-  // On a KIT the weight and box are server-DERIVED — rolled up from the
-  // components by `dimensoesDoKit`, pushed in by `KitManager` on save and
-  // rewritten by `recalcularDimensoesKit` whenever a component changes (#1152).
-  // The produto form makes all five read-only for a kit, so a row here would
-  // attribute a machine's arithmetic to whoever last touched a component.
+  // On a kit WITH components the weight and box are DERIVED — computed on demand
+  // from the components at send/quote time (`dimensoesEfetivas`, #2358), never
+  // read from the kit's own stored values, which are left over from the retired
+  // rollup. PesoField hides the inputs for exactly such a kit, so a row here
+  // could only record a leftover machine value, not an operator edit.
   //
-  // ⚠️ Conditional on `ehKit`, NOT added to `PRODUTO_HISTORY_IGNORE_FIELDS`: on
-  // an ordinary produto these are exactly the operator edits most worth
-  // auditing, since they decide what the freight quote and the NF-e declare.
-  if (doc?.ehKit === true) ignores.push(...CAMPOS_ROLLUP_KIT);
+  // ⚠️ Gated on `temComposicaoDeKit` — the predicate PesoField and every
+  // send/quote reader use — NOT on the `ehKit` flag. A kit with NO components
+  // (`ehKit: true`, empty recipe, e.g. an ML IS_KIT import) keeps its own stored
+  // values (owner decision 4): the operator edits them, `dimensoesEfetivas`
+  // answers with them (`origem: 'proprio'`), and every channel ships them, so
+  // they are audited like an ordinary produto's.
+  //
+  // ⚠️ NOT added to `PRODUTO_HISTORY_IGNORE_FIELDS` either: on an ordinary
+  // produto these are exactly the operator edits most worth auditing, since
+  // they decide what the freight quote and the NF-e declare.
+  if (doc && temComposicaoDeKit(produtoParaDimensoesArmazenado(doc))) {
+    ignores.push(...CAMPOS_DIMENSOES_KIT);
+  }
   return ignores;
 }
 
@@ -174,8 +180,7 @@ async function findChildrenToPropagate(
  *
  * 1. **Zero extra reads on the common path.** `camposEspelhadosQueMudaram` is
  *    pure, so a save that moved nothing mirrored — a stock edit, a photo, a
- *    price — never touches the member. Same trade `planejarRollupKit` makes
- *    above.
+ *    price — never touches the member.
  * 2. **A three-way merge, never a copy.** The member is an ordinary produto and
  *    appears as a row in the Variações tab, so an operator can diverge it. A
  *    field moves only when the member still holds the parent's PREVIOUS value.
@@ -282,7 +287,7 @@ export async function sincronizarMembroUnico(
  * How many referencing kits one pointer move may repoint inline.
  *
  * ⚠️ Not a round number picked for tidiness. ADR 0014 measured **~2 000 kits
- * sharing one component** on the printed-shirt catalogue (`kitRollup.ts`), and
+ * sharing one component** on the printed-shirt catalogue, and
  * this sweep is tier 1 — one RPC per document, because a 400-doc `WriteBatch`
  * commits atomically and a single stale kit would fail the other 399. So the
  * fan-out is bounded rather than assumed small: past the cap the trigger stops,
@@ -290,9 +295,9 @@ export async function sincronizarMembroUnico(
  * `--target kits` phase, which is built for exactly this shape of work.
  *
  * The census (`audit:produto-sem-variacoes`) reports the corpus's real worst
- * fan-out. If it comes back near the ADR's number, the fix is the queued
- * `recalcularDimensoesKit` shape — the paged index
- * (`componentesKitKeys CONTAINS, __name__ ASC`) already exists — not a bigger cap.
+ * fan-out. If it comes back near the ADR's number, the fix is a queued, paged
+ * worker — the paged index (`componentesKitKeys CONTAINS, __name__ ASC`) already
+ * exists — not a bigger cap.
  */
 const LIMITE_DE_KITS_INLINE = 200;
 
@@ -367,7 +372,6 @@ export async function reapontarKitsQueReferenciam(
       // the whole produto — `fotos`, the marketplace
       // denorms — and the cap below fires AFTER the query, so the ADR 0014 ~2 000
       // case would read 2 000 full documents just to log that it wrote nothing.
-      // `recalcularDimensoesKit` projects for exactly this reason.
       .select('componentesKit')
       // ⚠️ Bounds the SCAN, not just the writes. `+ 1` is what lets the cap tell
       // "exactly at the limit" from "over it" without reading the whole tail.
@@ -444,43 +448,6 @@ export async function reapontarKitsQueReferenciam(
 }
 
 /**
- * Fan the kit weight/box rollup out to a queue when — and only when — this write
- * actually moved one of the five derived fields on a produto that can be a kit
- * component. One enqueue, no Firestore reads: a component can sit in thousands
- * of kits (ADR 0014), which is work for `recalcularDimensoesKit`, not for a
- * trigger with a 60s timeout and no checkpoint.
- *
- * A failed enqueue is logged, not thrown: this trigger does not retry and there
- * is no document to park. The kits then wait for the next edit to any of their
- * components — or for the one-time backfill script.
- *
- * ⚠️ The payload is DECIDED early (from the raw before/after) but DISPATCHED
- * last, after the history row has landed. An earlier revision enqueued first,
- * which made a failed enqueue also cost the operator's audit row on a trigger
- * that never retries — so `TASKS_INVOKER_SA` missing the functions runtime SA
- * would have turned "the kits stay stale" into "the edit is also unaudited".
- */
-async function enfileirarRollupDeKit(
-  scheduler: KitRollupScheduler,
-  produtoId: string,
-  payload: KitRollupPayload | null,
-): Promise<void> {
-  if (payload === null) return;
-  try {
-    await scheduler.enqueue(payload);
-  } catch (err: unknown) {
-    if (isFalhaDeEnfileiramentoContivel(err)) {
-      logger.error(
-        `onProdutoChanged: falha ao enfileirar o rollup de kits de ${produtoId} — os kits que o ` +
-          `contêm ficam desatualizados até a próxima edição de um componente: ${String(err)}`,
-      );
-      return;
-    }
-    throw err;
-  }
-}
-
-/**
  * Record one modification-history entry for this produto write, then —
  * parent writes only, and only when `precos` actually changed and the parent
  * didn't opt out — propagate the new map to every existing variation child.
@@ -511,22 +478,8 @@ export async function recordProdutoModificationAndPropagate(
    * pure and drivable from the emulator suite.
    */
   usuarioOuterRef: string | null = null,
-  /**
-   * Enqueue seam for the kit weight/box rollup (#1152) — threaded in so the
-   * emulator suite and the unit tests can record enqueues instead of reaching
-   * Cloud Tasks.
-   */
-  kitScheduler: KitRollupScheduler = createKitRollupScheduler(),
 ): Promise<void> {
   if (after === undefined) return; // produto delete — no entry (see doc comment)
-
-  // ⚠️ DECIDED here, from the RAW before/after rather than from `entry.campos`.
-  // A produto whose weight or box changed must fan out to the kits containing
-  // it even if some future ignore-list edit made that change invisible to the
-  // history — the two decisions are deliberately decoupled. `planejarRollupKit`
-  // is pure, so an ordinary produto save still costs ZERO extra reads here.
-  // The DISPATCH waits until the bottom: see `enfileirarRollupDeKit`.
-  const rollup = planejarRollupKit(produtoId, before, after);
 
   const entry = buildModificationEntry({
     before,
@@ -544,7 +497,7 @@ export async function recordProdutoModificationAndPropagate(
   });
 
   // An empty diff writes no entry and propagates nothing — but it must NOT skip
-  // the rollup below, which is decided independently.
+  // the mirror and the sweeps below, which are decided independently.
   if (entry !== null) {
     await recordModification(db, PRODUTO_HISTORY_ROOT, produtoId, entry);
 
@@ -592,26 +545,17 @@ export async function recordProdutoModificationAndPropagate(
     );
   }
 
-  // Dispatched before the mirror below, and that order is the point: a failed
-  // enqueue must not cost the history row above, and the mirror must not cost the
-  // enqueue. See the mirror's own note.
-  await enfileirarRollupDeKit(kitScheduler, produtoId, rollup);
-
-  // ⚠️ LAST, and OUTSIDE the `entry !== null` block.
+  // ⚠️ Below the history row, and OUTSIDE the `entry !== null` block.
   //
-  // Outside, because the mirror is decided from the raw before/after exactly as
-  // the rollup is — an ignore-list edit that hides a field from the history must
-  // not stop the sellable half of the produto from following it.
+  // Outside, because the mirror is decided from the raw before/after — an
+  // ignore-list edit that hides a field from the history must not stop the
+  // sellable half of the produto from following it.
   //
-  // ⛔ Last, because `sincronizarMembroUnico` RETHROWS everything that is not
-  // `FAILED_PRECONDITION` (rule 6). Placed above the enqueue, a transient
+  // ⛔ Below the history row, because `sincronizarMembroUnico` RETHROWS
+  // everything that is not `FAILED_PRECONDITION` (rule 6): a transient
   // `UNAVAILABLE` from either read, or a `NOT_FOUND` from a member deleted between
-  // the read and the update, would propagate out of a handler that does not
-  // retry — and the kit rollup enqueue would simply be lost, leaving every kit
-  // containing this produto with a stale weight and box until someone edits
-  // another component. A wrong freight quote is exactly the harm #1152 was filed
-  // on, and `enfileirarRollupDeKit` was moved last once already for the mirror
-  // image of this reason.
+  // the read and the update, propagates out of a handler that does not retry, and
+  // must not cost the operator's audit row above.
   //
   // ⚠️ Still below the precos propagation, which is what it needs: that write is
   // inside the `entry !== null` block above either way, so the member read here
@@ -622,7 +566,7 @@ export async function recordProdutoModificationAndPropagate(
   }
 
   // ⚠️ LAST, below the mirror, and for the same reason the mirror sits below the
-  // enqueue: this one rethrows anything that is not `FAILED_PRECONDITION` (rule
+  // history row: this one rethrows anything that is not `FAILED_PRECONDITION` (rule
   // 6), and a handler that does not retry must not lose the work above to a
   // transient `UNAVAILABLE` from a query this sweep makes.
   //

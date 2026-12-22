@@ -358,7 +358,7 @@ a page of the 3-day queue irreversibly.
 - `functions/` — the nested Cloud Functions codebase (a deploy-artifact
   sub-build; see `functions/DEPLOY.md`). Covered by this app's
   typecheck/lint/test tasks. Mirrors `apps/mercado-pago/functions`.
-- `scripts/` — **fifteen** dev-only CLIs; the table, flags and runbook are
+- `scripts/` — **seventeen** dev-only CLIs; the table, flags and runbook are
   `scripts/README.md`. **Never run by an agent** (root CLAUDE.md rule 8), except
   `reproduzir:pedido` on fake captures (offline FakeDb, no network). Their pure
   halves (args, summaries, renderers, simulations) live in `lib/shopee/**`
@@ -406,8 +406,9 @@ the three transactions — is the `tokenStore.ts` header. The rules:
 ## Inbound push (`app/api/webhooks/shopee/`, `lib/shopee/notificacoes/`, step 3)
 
 The receiver reads the raw body **once**, verifies the `Authorization` header —
-a bare lowercase hex HMAC-SHA256 over `SHOPEE_PUSH_CALLBACK_URL + "|" + rawBody`
-— and enqueues onto the `processShopeeNotification` Cloud Tasks queue. It writes
+a bare lowercase hex HMAC-SHA256 over `SHOPEE_PUSH_CALLBACK_URL + "|" + rawBody`,
+keyed with **`SHOPEE_PUSH_PARTNER_KEY`** (below) — and enqueues onto the
+`processShopeeNotification` Cloud Tasks queue. It writes
 **no Firestore document on the happy path**. The resilience behaviour itself
 (retry disposition, failures-only persistence to `notificacoesShopee`, the
 durable-cursor sweep) is the SHARED core in `@delfrance/data/admin/notifications`
@@ -438,8 +439,29 @@ answered it on 2026-09-09**: Shopee signs the url EXACTLY as configured in the
 console, and every push verified while the request-side url — the app behind a
 tunnel — read as a different string entirely, the real host arriving only in
 `x-forwarded-host`. So a received url is never a substitute for the configured
-one, on any proxy. The log stays until the first App Hosting delivery says the
-same on the real host, and then it goes.
+one, on any proxy. BR production's first delivery (2026-12-13) said the same on
+the real host and failed on the KEY instead (below); the log stays until a
+verified delivery there, and then it goes.
+
+⚠️⚠️ **The push key is NOT the partner key — a doc contradiction, settled on BR
+production (2026-12-13).** `guide 18` says "Retrieve your partner key from your
+App details", and this receiver read that as `SHOPEE_PARTNER_KEY`. The live
+app's Push Mechanism page shows a separate **Live Push Partner Key**. Evidence:
+the console's Verify got **401**, and the log read `urlConfigurada` equal to the
+registered url, the real `forwardedHost`/`forwardedProto`, `assinaturaOk:
+false` — url right, key wrong — while API calls and OAuth with that same
+partner key worked the same day. So:
+
+1. The receiver verifies with `SHOPEE_PUSH_PARTNER_KEY` ONLY (`env.ts`
+   `shopeePushPartnerKey`; `PushSignatureConfig.pushPartnerKey`), never
+   `shopeeConfig()` — it no longer reads the API config at all.
+2. **No fallback** to `SHOPEE_PARTNER_KEY`: unset ⇒ 503 naming the push key.
+   A fallback would answer 401 to every genuine push and read as a url problem.
+3. Secret Manager, App Hosting only. The nested functions never verify a push
+   and do not bind it.
+4. Staging: the test app most likely shows a **Test Push Partner Key**. Its
+   2026-09-09 pushes verified with the test app's partner key, so if that page
+   shows none, set the push variable to that value — explicitly.
 
 ⚠️ **Keyed on the push CODE, never `push_api_id`.** They differ, and not by a
 constant: `shop_penalty_update_push` is code **28** and push_api_id **31**. The
@@ -648,12 +670,14 @@ conta), `monitorShopeePushConfig` (daily) and step 8's
 fires none); it has its own section below. Each module's header carries its
 full contract, and `functions/DEPLOY.md` has the schedule table.
 
-⚠️ **Twelve `onSchedule` triggers in all** — nine in `functions/src/index.ts`
+⚠️ **Thirteen `onSchedule` triggers in all** — ten in `functions/src/index.ts`
 plus step 12's three in `functions/src/sweepStock.ts`. `index.test.ts` pins
-twelve, and `ci-shopee.yml`, this file and `DEPLOY.md` each say it in prose;
+thirteen, and `ci-shopee.yml`, this file and `DEPLOY.md` each say it in prose;
 they must never disagree. Only the four above are backstops: the expiry sweep
 watches a clock, step 6's escrow settlement reads money no push announces, and
-step 15b's / step 17's sweeps are the primary signal for what they cover.
+step 15b's / step 17's sweeps are the primary signal for what they cover, and
+the return audit's `reconferirAuditoriasDevolucaoShopee` re-checks
+"Auditar devolução no marketplace" verdicts (`lib/shopee/devolucoes/auditoria.ts`).
 
 - **Lost pushes.** The queue pages by ACKNOWLEDGEMENT, so **every entry is
   enqueued, persisted `failed` or parked FIRST, then one confirm per page**, and
@@ -1217,6 +1241,10 @@ The first SENDER of a price. Reasoning: `precos/README.md`.
   retry (probe B-3).
 - Manual only (`enviar-precos`; the `atualizar-precos` job, TTL 180 days,
   report shards 187). Push 22 stays `ack`: Seller Centre edits fire it too.
+- The SENDER obeys `SHOPEE_MODO_PRECO` (unset = off ⇒ 503 / job fails;
+  `dry-run` writes nothing) + `SHOPEE_CANARIO_PRECO`, logs one
+  `evento: decisao` line per item, and refuses a change past
+  `SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT` (`variacao-suspeita`). Both homes: §19.
 - ONE conta ladder for both routes, `exigirContaParaPreco`. In the job a
   cancel lets only the listing in flight finish; the report counters are
   tier-0 `increment`/`maximum`, the plan checkpoint tier-1 `lastUpdateTime`;
@@ -1270,7 +1298,7 @@ One stateless POST route; every call re-derives the phase from Shopee
   `freteInicial.estado === 'error'`, never `INVOICE_PENDING`. Ownership is
   `provaDeIdentidadeShopee`, NOT the NF-e predicate (it refuses every SG
   order).
-- `frete.read` reprints; an arrange needs `frete.write` (403 before
+- `frete.read` reprints; an arrange needs `pedido.write` or `frete.write` (403 before
   `get_shipping_parameter`); `nfe-pendente` re-drives the NF-e through
   `nfe/reenvioNfe.ts` only with `pedido.write`, and is a TERMINAL 409.
 - Downloads go through `shopeeCallArquivo` (bytes; the first byte decides). An
@@ -1397,15 +1425,17 @@ Depth, registers 270–306 and 330–333: `kits/README.md`.
 1. **No UI code** beyond the placeholder root page. Thin route handlers.
 2. **Auth is per-endpoint**: Firebase ID token (`verifyCaller`) for
    `/api/marketplace/shopee/*`; the signed OAuth `state` for the callback; the
-   `Authorization` HMAC over `callback_url` + raw body for the push receiver. No
+   `Authorization` HMAC over `callback_url` + raw body, keyed with the Push
+   Partner Key (`SHOPEE_PUSH_PARTNER_KEY`), for the push receiver. No
    Firebase Auth user sessions, and no `verifyCaller` on the receiver — it is a
    server→server call from Shopee.
 3. **All Firestore access via `@delfrance/data/admin/collections` handles** —
    raw `.collection()`/`.doc()`/`.collectionGroup()` is lint-banned (except the
    `lib/firebase/admin.ts` singleton).
 4. **Secrets in Cloud Secret Manager** (`SHOPEE_PARTNER_KEY`,
-   `SHOPEE_STATE_SECRET`). Never committed, and **never logged** — the partner
-   key signs every call, and a `code` is a live credential until it is exchanged.
+   `SHOPEE_PUSH_PARTNER_KEY`, `SHOPEE_STATE_SECRET`). Never committed, and
+   **never logged** — the partner key signs every call, the push key every push,
+   and a `code` is a live credential until it is exchanged.
    A schema failure logs field PATHS, never the body: on the token endpoint that
    body IS the credential (#1015).
 5. **CORS** is handled by `proxy.ts` (Next 16 middleware) for
@@ -1425,11 +1455,13 @@ Depth, registers 270–306 and 330–333: `kits/README.md`.
 
 Every non-secret variable is documented in the repo-root `.env.example` (one
 template set, #730), and the functions-only ones also in `functions/DEPLOY.md`;
-the two secrets are in `.env.secrets.example` (rule 4). The rules:
+the three secrets are in `.env.secrets.example` (rule 4). The rules:
 
 - `SHOPEE_PUSH_CALLBACK_URL` is the EXACT url registered in the Shopee console,
   used byte for byte inside the HMAC base string; blank ⇒ the receiver answers
-  503.
+  503. So does a blank `SHOPEE_PUSH_PARTNER_KEY`, which never falls back to
+  `SHOPEE_PARTNER_KEY` (**Inbound push**). Its `secret:` row in
+  `apphosting.yaml` fails the build of any project whose Secret Manager lacks it.
 - `SHOPEE_TASKS_REGION` falls back to `FUNCTIONS_REGION` and has no default —
   both unset THROWS on the first enqueue rather than dropping the task behind a
   204 (#1108) — and `apphosting.yaml` has NO row for it. ⚠️ Never a `value: ''` row in `apphosting.yaml`: App
@@ -1505,8 +1537,8 @@ or register `localhost`.
 
 The other CLIs — each one's flags, expected output and caveats — are in
 `scripts/README.md`, and like `oauth:url` they are **never run by an agent**
-(root CLAUDE.md rule 8; `reproduzir:pedido` only on fake captures). Eleven are
-**dry-run by default**, and every dry run still CALLS Shopee. ⚠️ ONE dry run
+(root CLAUDE.md rule 8; `reproduzir:pedido` only on fake captures). Thirteen are
+**dry-run by default**; all but `reparar:linhas-legadas` CALL Shopee. ⚠️ ONE dry run
 writes to Shopee: `publicar:anuncio` UPLOADS the pictures in both modes, because
 `montarAnuncio` needs real `image_id`s to build a body at all.
 
@@ -1516,7 +1548,7 @@ Firebase App Hosting, own backend, root `apps/shopee`. Env + secrets via the
 Firebase console / Secret Manager. The nested Cloud Functions codebase
 (`functions/`) deploys separately — see **`functions/DEPLOY.md`**, including the
 three IAM roles the receiver needs before it can enqueue. Since step 20 it
-holds **twenty** functions: twelve `onSchedule`s, five queues and three
+holds **twenty-one** functions: thirteen `onSchedule`s, five queues and three
 Firestore triggers. `firebase.shopee.deploy.json` is **inert**; running it is a
 manual coordinated human step, and the production rollout is a migration-window
 step (root CLAUDE.md rule 8, #1998).
@@ -1526,7 +1558,7 @@ step (root CLAUDE.md rule 8, #1998).
 and the redirect URL's **domain** is registered per app in the Shopee console —
 `https://<this-app>/api/oauth/shopee/callback`.
 
-⚠️ **Static egress is a prerequisite, not a step here.** Shopee's IP allow-list
-(master plan P2, option D: a VPC connector, a subnet, a firewall rule, a reserved
-IP and a proxy VM) is migration-window infrastructure (root CLAUDE.md rule 8,
-#1531); `apphosting.yaml` gains no `vpcAccess` before it exists.
+⚠️ **Static egress (#1531, `EGRESS.md`).** With the PII declaration ON, Shopee
+refuses EVERY call from an undeclared IP, so each Shopee client takes
+`shopeeConfig().fetch` (`core/egressoShopee.ts`): a proxy VM via
+`apphosting.production.yaml` + three functions build vars. Infra: rule 8.

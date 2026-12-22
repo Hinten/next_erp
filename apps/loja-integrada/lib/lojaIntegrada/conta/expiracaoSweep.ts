@@ -3,11 +3,14 @@
  * `onSchedule` in the channel's functions codebase; step 2 ships and tests the
  * body offline, so the expiry tipo lands with its producer.
  *
- * A Personal Token lasts three months unless the store owner renews it in the
- * painel, and an unrenewed token is revoked for good: only the owner can
- * generate a new one. Nothing tells us it is about to lapse except the date the
- * operator copied, so this keeps the two avisos in step with every conta's
- * stored credential — while there is still time to act.
+ * Loja Integrada's help documents a Personal Token as lasting three months
+ * unless the store owner renews it in the painel, and an unrenewed token is
+ * revoked for good: only the owner can generate a new one. Nothing tells us it
+ * is about to lapse except the date the operator copied, so this keeps the two
+ * avisos in step with every conta's stored credential — while there is still
+ * time to act. A painel can also show a token with NO expiry; the operator
+ * saves it as "o token não expira" (`tokenExpiraEmMs: null`), and it is never
+ * warned about.
  *
  * ## Pass (a): every Loja Integrada conta, ACTIVE OR NOT
  *
@@ -29,6 +32,8 @@
  *    sweep raise that landed after a removal's resolve.
  *  - **expiry**: `dias <= LIMIAR_AVISO_TOKEN_LI_DIAS` raises, else resolves —
  *    the one decision in `sincronizarAvisoDeExpiracao`, shared with the routes.
+ *    A token with no expiry (`null`) resolves the row as `token-sem-validade`
+ *    and never raises it.
  *  - **parked** → raise the reconexão aviso at the credential document's commit
  *    time (µs of `updateTime`); **not parked** → resolve it with that same
  *    clock. A repeat at an equal clock is dropped, so a daily re-raise costs no

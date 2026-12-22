@@ -49,8 +49,11 @@ timestamp:
 
 - **`uploadState`**: `pending` → `finalized` (the bytes arrived). Set on every
   non-derivative upload.
-- **`resizeState`**: `pending` → `done` (derivatives written). **Product image
-  originals only**; `null` for videos / generic media.
+- **`resizeState`**: `pending` → `done` (derivatives written), or `pending` →
+  `failed` when sharp cannot decode the original (HEVC-coded HEIC, a corrupt file) —
+  a final verdict that takes it out of the sweep's queue; set it back to `pending` to
+  retry. **Product image originals only**; `null` for videos / generic media. The
+  photo picker converts HEIC to JPEG in the browser, so `failed` is the backstop.
 - **`criadoEm`**: microseconds since epoch, schema default `nowMicros()` — a required
   numeric field so the sweeps can range-query it for the grace window.
 - **`markedForDeletionAt`**: microseconds since epoch, or `null` (the default = not
@@ -117,7 +120,7 @@ sequenceDiagram
         opt product image original
             Fn->>GCS: write 200 / 400 / jpeg derivatives (resized true)
             Fn->>FS: create derivative docs
-            Fn->>FS: original.resizeState 'done'
+            Fn->>FS: original.resizeState 'done' (or 'failed' if sharp cannot decode it)
         end
     end
 ```
@@ -135,6 +138,7 @@ stateDiagram-v2
     state "uploadState pending" as Pending
     state "uploadState finalized" as Finalized
     state "finalized + resizeState done" as Resized
+    state "finalized + resizeState failed" as Undecodable
     state "phantom (no object)" as Phantom
     state "markedForDeletionAt set" as Marked
     state "unreferenced" as Unreferenced
@@ -143,6 +147,7 @@ stateDiagram-v2
     Pending --> Finalized: onObjectFinalized (object arrived)
     Pending --> Finalized: sweepPhantomDocs self-heal (object present, trigger missed)
     Finalized --> Resized: processProductOriginal (product image only)
+    Finalized --> Undecodable: sharp cannot decode (HEIC, corrupt) — leaves the resize queue
     Pending --> Phantom: object absent, past 48h grace
     Phantom --> [*]: sweepPhantomDocs deletes the doc
     Finalized --> Marked: owner ref or mensagem removed
@@ -208,7 +213,7 @@ flowchart TD
 
     Sched --> RPI[reconcileProductImages]
     RPI --> RPIQ["query arquivos<br/>where resizeState == 'pending' (limit 100)"]
-    RPIQ --> PPO["processProductOriginal<br/>backfill missing 200 / 400 / jpeg derivatives"]
+    RPIQ --> PPO["resizeOriginalIsolated → processProductOriginal<br/>backfill missing 200 / 400 / jpeg derivatives<br/>(undecodable → resizeState 'failed', next doc)"]
 
     Sched --> RAO[reconcileArquivoOrphans]
 
@@ -239,7 +244,10 @@ Two independent scheduled functions:
 - **`reconcileProductImages`** — a *filtered* query (`resizeState == 'pending'`), so it
   scans only originals whose derivatives are missing, never the whole catalog. Shares
   the idempotent `processProductOriginal` with the finalize trigger (writes only what's
-  missing, skips the download when complete).
+  missing, skips the download when complete). No doc may abort the run for the docs
+  behind it: an original sharp cannot decode is stamped `failed` (both paths go through
+  `resizeOriginalIsolated`), a gRPC-shaped failure stays `pending` for the next run, and
+  only an unclassified error still aborts.
 - **`reconcileArquivoOrphans`** — three bounded passes:
   - **`sweepMarkedForDeletion`** — the back half of the eager reap: deletes arquivos
     owner/mensagem triggers marked (`markedForDeletionAt < cutoff`) once they're past a
@@ -350,7 +358,8 @@ after indexes reach `READY`.
 
 - **#135 — reference cascade (Phase 3, blocked).** Replace the produto delete-*block* with
   a confirmed cascade (kit entries, marketplace variation links, remote delist) — blocked
-  on the `apps/integrations` remote-delist design.
+  on the remote-delist design, which belongs to each channel's backend (`apps/<channel>`
+  and its Functions codebase).
 
 ## See also
 

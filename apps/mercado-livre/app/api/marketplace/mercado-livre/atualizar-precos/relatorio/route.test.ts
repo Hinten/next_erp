@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
+  RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+} from '@delfrance/schemas';
 
 const h = vi.hoisted(() => ({
   verifyCaller: vi.fn(),
@@ -147,17 +151,94 @@ describe('GET /api/marketplace/mercado-livre/atualizar-precos/relatorio', () => 
     expect(((await res.json()) as { proximoDepois: string | null }).proximoDepois).toBeNull();
   });
 
-  it('hands back a cursor when the page came back full', async () => {
-    h.shardsGet.mockResolvedValue({
-      docs: ['0000', '0001', '0002', '0003'].map((id) => ({
+  /** A run's stored shards, served to `limit(n)` / `startAfter(id)` as Firestore would. */
+  function semearShards(tamanhos: readonly number[]): void {
+    const shards = tamanhos.map((linhas, i) => {
+      const id = String(i).padStart(4, '0');
+      return {
         id,
-        data: () => ({ linhas: { [id]: linha() } }),
-      })),
+        data: () => ({
+          linhas: Object.fromEntries(
+            Array.from({ length: linhas }, (_, n) => [
+              `${id}-${String(n)}`,
+              linha({ anuncioId: `${id}-${String(n)}` }),
+            ]),
+          ),
+        }),
+      };
     });
+    h.shardsGet.mockImplementation(async () => {
+      const apos = (h.startAfter.mock.lastCall?.[0] as string[] | undefined)?.[0] ?? null;
+      const n = (h.limit.mock.lastCall![0] as number[])[0]!;
+      return { docs: shards.filter((s) => apos === null || s.id > apos).slice(0, n) };
+    });
+  }
+  const iguais = (quantos: number, linhas: number) => Array.from({ length: quantos }, () => linhas);
+  const pagina = async (query = '') => {
+    const res = await GET(req(`?integracaoId=int-1&jobId=job-1${query}`));
+    expect(res.status).toBe(200);
+    return (await res.json()) as { linhas: { anuncioId: string }[]; proximoDepois: string | null };
+  };
 
-    const res = await GET(req('?integracaoId=int-1&jobId=job-1'));
+  it('⭐ a run of current-size shards fills a page of 2,000 rows, not of 4 shards', async () => {
+    semearShards(iguais(25, RELATORIO_ENVIO_PRECO_SHARD_SIZE));
 
-    expect(((await res.json()) as { proximoDepois: string | null }).proximoDepois).toBe('0003');
+    const p = await pagina();
+
+    expect(p.linhas).toHaveLength(RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA);
+    expect(p.proximoDepois).toBe('0019');
+    expect(h.shardsGet).toHaveBeenCalledTimes(5);
+  });
+
+  it('NEAR MISS: an OLD run (500 rows to a shard) still pages 4 shards, in one read', async () => {
+    semearShards(iguais(11, 500));
+
+    const p = await pagina();
+
+    expect(p.linhas).toHaveLength(2000);
+    expect(p.proximoDepois).toBe('0003');
+    expect(h.shardsGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('⭐ paging a run that mixes both sizes returns every row once, in order', async () => {
+    // A run in flight across the deploy: 500-row shards, then 100-row ones.
+    semearShards([...iguais(3, 500), ...iguais(24, 100), 37]);
+
+    const ids: string[] = [];
+    let depois: string | null = null;
+    let paginas = 0;
+    do {
+      h.startAfter.mockClear();
+      const p: Awaited<ReturnType<typeof pagina>> = await pagina(
+        depois === null ? '' : `&depois=${depois}`,
+      );
+      ids.push(...p.linhas.map((l) => l.anuncioId));
+      depois = p.proximoDepois;
+      paginas += 1;
+    } while (depois !== null && paginas < 10);
+
+    expect(ids).toHaveLength(3 * 500 + 24 * 100 + 37);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual([...ids].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })));
+    expect(paginas).toBe(2);
+  });
+
+  it('an explicit `limite` still means exactly that many shards, in one read', async () => {
+    semearShards(iguais(25, RELATORIO_ENVIO_PRECO_SHARD_SIZE));
+
+    const p = await pagina('&limite=2');
+
+    expect(p.linhas).toHaveLength(2 * RELATORIO_ENVIO_PRECO_SHARD_SIZE);
+    expect(p.proximoDepois).toBe('0001');
+    expect(h.shardsGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('a run that ends exactly on a full read hands back a cursor, and the next page is empty', async () => {
+    semearShards(iguais(20, 100));
+
+    expect((await pagina()).proximoDepois).toBe('0019');
+    h.startAfter.mockClear();
+    expect(await pagina('&depois=0019')).toMatchObject({ linhas: [], proximoDepois: null });
   });
 
   it('carries the job facts the CSV trailer needs', async () => {

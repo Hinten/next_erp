@@ -1436,10 +1436,10 @@ describe('LogisticaRascunhoShopee — as frases (design-C-LOG §5.3; P16 §7)', 
       'Só os canais ligados abaixo vão na publicação. O frete grátis vale por canal: a opção «Oferece frete grátis» do produto não vale para este anúncio.',
     );
     expect(FRASE_BASE_DA_CONFERENCIA_CANAIS_SHOPEE).toBe(
-      'Conferido com o peso e as medidas salvos do produto.',
+      'Conferido com o peso e as medidas salvos do produto (num kit, os calculados pelos componentes).',
     );
     expect(FRASE_MEDIDAS_INCOMPLETAS_CANAIS_SHOPEE).toBe(
-      'Cadastre o peso e as três medidas do produto e salve-o para o ERP conferir em quais canais o pacote cabe.',
+      'Cadastre o peso e as três medidas do produto e salve-o para o ERP conferir em quais canais o pacote cabe. Num kit, eles vêm dos componentes: cadastre as medidas dos componentes (aba Kit).',
     );
     expect(FRASE_LENDO_CANAIS_SHOPEE).toBe('Lendo os canais de envio da loja na Shopee…');
     expect(FRASE_FALHA_CANAIS_SHOPEE).toBe(

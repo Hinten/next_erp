@@ -150,6 +150,7 @@ import {
   produtoExtraDataCollection,
   produtoShopeeLinkCollection,
 } from '@delfrance/data/admin/collections';
+import { CarregadorDimensoes } from '@delfrance/data/admin/produtos';
 
 import { ShopeeImportBlockedError } from '../produtos/errosImportacao';
 import { lerLinhaDeEstoque } from '../produtos/estoquePrecos';
@@ -199,6 +200,13 @@ import {
   type ResolvedorDeImagensShopee,
   type ResumoFotosPublicacao,
 } from './fotosPublicacao';
+import {
+  aplicarDimensoesShopee,
+  dimensoesDaListagemShopee,
+  planoDeDimensoesShopee,
+  type DimensoesCalculadasShopee,
+  type ProdutoCruShopee,
+} from './dimensoesAnuncio';
 import { criarLeitorDeImpostoShopee } from './lerImpostoDoProduto';
 import { lerTabelaMedidasDoProduto } from './lerTabelaMedidasDoProduto';
 import {
@@ -554,6 +562,11 @@ function ordemDeProduto(bruto: unknown): number {
  * route judges each channel's fit from the SAME projection publish uses, so
  * the editor and the publish can never read a produto's weight or dimensions
  * two ways (#1369).
+ *
+ * ⚠️ The five measure fields here are the STORED ones. For a kit (or a kit
+ * family) they are a legacy copy, and both callers overlay the computed parcel
+ * ({@link carregarDimensoesDoAnuncio} + `aplicarDimensoesShopee`) before any
+ * reader sees them (#2358).
  */
 export function produtoParaPublicar(id: string, raw: Record<string, unknown>): ProdutoParaPublicar {
   return {
@@ -702,7 +715,7 @@ export async function prepararPublicacao(
   const produtoSnap = await produtoCollection.docRef(db, {}, entrada.produtoId).get();
   if (!produtoSnap.exists) return null;
   const raw = (produtoSnap.data() ?? {}) as Record<string, unknown>;
-  const produto = produtoParaPublicar(entrada.produtoId, raw);
+  const produtoArmazenado = produtoParaPublicar(entrada.produtoId, raw);
 
   const linkResolvido = await resolverLinkPorProduto(
     db,
@@ -720,7 +733,7 @@ export async function prepararPublicacao(
   // first Shopee call, and it keeps its precedence over the 404 below: a produto
   // that may never be published this way is told so, whichever linkDocId the
   // caller named.
-  recusarProdutoNaoPublicavel(produto, link);
+  recusarProdutoNaoPublicavel(produtoArmazenado, link);
 
   // A named link that resolves to nothing is a 404, not a first publish: the
   // conta filter runs FIRST inside the resolver, so an id can only ever narrow
@@ -731,6 +744,14 @@ export async function prepararPublicacao(
 
   const descricao = await lerDescricao(db, entrada.produtoId);
   const filhosCrus = await lerFilhos(db, entrada.produtoId);
+  // #2358: a kit's (or a kit family's) parcel is COMPUTED from its components
+  // here, Firestore-only and before any Shopee call, and every reader below —
+  // the item body, the update body, the channel fit, both refusals — sees only
+  // the computed one. A non-kit reads nothing more and keeps its stored values.
+  const produto = aplicarDimensoesShopee(
+    produtoArmazenado,
+    await carregarDimensoesDoAnuncio(db, { id: entrada.produtoId, raw }, filhosCrus),
+  );
   // ⚠️ PER LISTING (step 19, L8): only the rows that point at the RESOLVED link.
   // A child may also carry another listing's rows — the native kit a converted
   // ordinary listing now sits beside — and binding a child to that listing's
@@ -939,6 +960,41 @@ export async function lerFilhos(db: Firestore, produtoPaiId: string): Promise<re
     id: d.id,
     raw: (d.data() ?? {}) as Record<string, unknown>,
   }));
+}
+
+/**
+ * #2358 — the listing's COMPUTED parcel, or `null` when the produto is neither a
+ * kit with components nor a family with a kit-model child (its stored values
+ * then stand). The decision is {@link planoDeDimensoesShopee}'s, over the
+ * documents the caller already read, so a non-kit costs no read at all.
+ *
+ * ONE `CarregadorDimensoes` per call — the shared Admin loader: masked `getAll`
+ * waves (components, the parents they fall back to, sub-kits), memoized for
+ * this call only and never through a TTL cache, which would publish a
+ * component's pre-edit weight. A read failure propagates.
+ *
+ * Exported for the `canais` route (`canaisDoRascunho.ts`) and step 19's kit arm
+ * (`kits/prepararKit.ts`): one reader, so the editor, the ordinary listing and
+ * the native kit can never compute a kit's parcel two ways (#1369).
+ */
+export async function carregarDimensoesDoAnuncio(
+  db: Firestore,
+  produto: ProdutoCruShopee,
+  filhos: readonly ProdutoCruShopee[],
+): Promise<DimensoesCalculadasShopee | null> {
+  const plano = planoDeDimensoesShopee(produto, filhos);
+  if (plano === null) return null;
+  // Seeded with the documents in hand: wave 1 reads only components, parents
+  // and sub-kits, never a second billed copy of the family.
+  const carregador = new CarregadorDimensoes(db).conhecer(
+    [produto, ...filhos].map((p) => ({ id: p.id, data: p.raw })),
+  );
+  await carregador.carregar(plano.membros);
+  return dimensoesDaListagemShopee(
+    plano.fonte,
+    plano.membros.map((id) => carregador.dimensoes(id)),
+    plano.membros.map((id) => carregador.dimensoes(id, { exigirCaixa: true })),
+  );
 }
 
 /** Every kit component id whose availability a quantity decision reads. */

@@ -1,13 +1,14 @@
 'use client';
 
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Alert, Button, Group, MultiSelect, Select, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, MultiSelect, Select, Stack, Switch, Text } from '@mantine/core';
 import { z } from 'zod';
 import {
   FIN_NFE_OPERACAO,
   FIN_NFE_OPERACAO_LABELS,
   REGRA_DOCUMENTO,
   TP_NF_CREDITO_LABELS,
+  TP_NF_DEBITO_BLOQUEADOS,
   TP_NF_DEBITO_LABELS,
   descreverViolacaoDocumento,
   tpNFCreditoSchema,
@@ -18,6 +19,7 @@ import {
   IND_INTERMED_OPERACAO_LABELS,
   IND_PRES_OPERACAO_LABELS,
   ORIGEM_PRODUTO_LABELS,
+  TIPO_NFE,
   TIPO_NFE_LABELS,
   operacaoSchema,
   problemasDeEmissaoDoImposto,
@@ -67,6 +69,7 @@ const CAMPO_DA_REGRA: Partial<Record<RegraDocumento, string>> = {
   [REGRA_DOCUMENTO.creditoRetornoNaoEhEntrada]: 'tipo',
   [REGRA_DOCUMENTO.tpNFDebitoIndevido]: 'tpNFDebito',
   [REGRA_DOCUMENTO.tpNFDebitoAusente]: 'tpNFDebito',
+  [REGRA_DOCUMENTO.tpNFDebitoBloqueado]: 'tpNFDebito',
   [REGRA_DOCUMENTO.tpNFCreditoIndevido]: 'tpNFCredito',
   [REGRA_DOCUMENTO.tpNFCreditoAusente]: 'tpNFCredito',
 };
@@ -96,15 +99,21 @@ export function validarOperacao(values: Record<string, unknown>): ValidationIssu
  * The tipo of a nota de débito/crédito — shown only for its finalidade, or
  * while it still holds a value (so a stale one stays visible and clearable
  * next to the error `validarOperacao` puts on it).
+ *
+ * A tipo in `bloqueados` (débito 03/08, which SEFAZ refuses with 1289 since NT
+ * 2025.002 v1.60) stays listed but disabled, its reason in the label — so an
+ * operação that already holds one still shows it beside that error.
  */
 function TipoNotaAjusteSelect({
   p,
   finalidade,
   labels,
+  bloqueados,
 }: {
   p: FieldRenderProps;
   finalidade: FinNFeOperacao;
   labels: Record<string, string>;
+  bloqueados?: ReadonlySet<string>;
 }) {
   const finNFe = useWatch({ name: 'finNFe' }) as unknown;
   if (finNFe !== finalidade && p.value == null) return null;
@@ -114,10 +123,14 @@ function TipoNotaAjusteSelect({
       description={p.hint}
       error={p.error}
       disabled={p.disabled}
-      data={Object.entries(labels).map(([value, label]) => ({
-        value,
-        label: `${value} — ${label}`,
-      }))}
+      data={Object.entries(labels).map(([value, label]) => {
+        const bloqueado = bloqueados?.has(value) ?? false;
+        return {
+          value,
+          label: `${value} — ${label}${bloqueado ? ' — bloqueado pela SEFAZ (1289)' : ''}`,
+          disabled: bloqueado,
+        };
+      })}
       value={(p.value as string | null) ?? null}
       onChange={(v) => p.onChange(v)}
       onBlur={p.onBlur}
@@ -156,7 +169,53 @@ export function validarImpostoDaOperacao(values: Record<string, unknown>): Valid
  * ({@link validarImpostoDaOperacao}, #1655).
  */
 export function validarFormularioDaOperacao(values: Record<string, unknown>): ValidationIssue[] {
-  return [...validarOperacao(values), ...validarImpostoDaOperacao(values)];
+  return [
+    ...validarOperacao(values),
+    ...validarAuditoriaDaOperacao(values),
+    ...validarImpostoDaOperacao(values),
+  ];
+}
+
+/**
+ * "Auditar devolução no marketplace" only means something on an ENTRADA
+ * operação: a devolução is always an entrada, and the audit runs when one is
+ * created under the operação. On a saída the switch would be inert, so the form
+ * refuses it rather than store a setting that silently does nothing.
+ *
+ * Deliberately NOT tied to `finNFe === 4`: a conta may route its returns to a
+ * non-fiscal entrada operação (`integracao.operacaoDevolucaoOuterRef`), and the
+ * marketplace's fees and reputation do not depend on whether a nota is emitted.
+ */
+export function validarAuditoriaDaOperacao(values: Record<string, unknown>): ValidationIssue[] {
+  if (values.auditarDevolucaoMarketplace !== true) return [];
+  if (values.tipo === TIPO_NFE.entrada) return [];
+  return [
+    {
+      path: 'auditarDevolucaoMarketplace',
+      message: 'A auditoria de devolução só se aplica a operações de entrada.',
+    },
+  ];
+}
+
+/**
+ * The audit switch — shown on an entrada operação, or while it is still on (so a
+ * stale `true` on a saída stays visible and can be turned off next to the error
+ * {@link validarAuditoriaDaOperacao} puts on it).
+ */
+function AuditarDevolucaoSwitch({ p }: { p: FieldRenderProps }) {
+  const tipo = useWatch({ name: 'tipo' }) as unknown;
+  if (tipo !== TIPO_NFE.entrada && p.value !== true) return null;
+  return (
+    <Switch
+      checked={p.value === true}
+      onChange={(e) => p.onChange(e.currentTarget.checked)}
+      onBlur={p.onBlur}
+      label={p.label}
+      description={p.hint}
+      error={p.error}
+      disabled={p.disabled}
+    />
+  );
 }
 
 /**
@@ -268,6 +327,14 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
     section: 'Dados gerais',
     label: 'Movimenta indisponibilização do estoque?',
   },
+  auditarDevolucaoMarketplace: {
+    section: 'Dados gerais',
+    label: 'Auditar devolução no marketplace',
+    hint:
+      'Ao criar uma devolução de um pedido do Mercado Livre ou da Shopee, consulta no canal ' +
+      'as tarifas cobradas e o impacto na reputação, e continua conferindo até o canal concluir.',
+    renderInput: (p) => <AuditarDevolucaoSwitch p={p} />,
+  },
   finNFe: {
     section: 'Dados gerais',
     label: 'Finalidade da emissão',
@@ -296,6 +363,7 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
         p={p}
         finalidade={FIN_NFE_OPERACAO.debito}
         labels={TP_NF_DEBITO_LABELS}
+        bloqueados={TP_NF_DEBITO_BLOQUEADOS}
       />
     ),
   },

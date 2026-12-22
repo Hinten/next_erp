@@ -36,7 +36,55 @@ export function isMelhorEnvioError(err: unknown): err is KnownError {
   );
 }
 
-export function melhorEnvioErrorResponse(err: KnownError): NextResponse {
+/**
+ * Where a Melhor Envio refusal happened, for the server log only. Never sent
+ * to the browser. `etapa` is the step that was running (`add-to-cart`,
+ * `checkout`, an incident `acao`…), when the route knows it.
+ */
+export interface ContextoRecusaMelhorEnvio {
+  readonly rota: string;
+  readonly pedidoId?: string | null;
+  readonly etapa?: string | null;
+}
+
+/** At most this many fields, each message cut at this many characters. */
+const MAX_CAMPOS_RECUSA = 20;
+const MAX_TEXTO_CAMPO_RECUSA = 200;
+
+/**
+ * Melhor Envio's field errors, shortened for one log line: the field paths and
+ * ME's own messages, capped. The raw response body (`err.body`) is NOT logged.
+ */
+export function resumirCamposRecusa(
+  errors: Readonly<Record<string, readonly string[]>>,
+): Record<string, string> {
+  const resumo: Record<string, string> = {};
+  for (const [campo, mensagens] of Object.entries(errors).slice(0, MAX_CAMPOS_RECUSA)) {
+    const texto = mensagens.join(' | ');
+    resumo[campo] =
+      texto.length > MAX_TEXTO_CAMPO_RECUSA ? `${texto.slice(0, MAX_TEXTO_CAMPO_RECUSA)}…` : texto;
+  }
+  return resumo;
+}
+
+/** The tag a log query filters on (`jsonPayload.message`). */
+export const TAG_LOG_RECUSA_MELHOR_ENVIO = '[melhor-envio] Melhor Envio recusou os dados (422)';
+
+/**
+ * ONE structured log line: a single JSON line, so Cloud Run files it as ONE
+ * `jsonPayload` entry at `WARNING`. A `console.warn(text, object)` here would be
+ * a plain-text entry with no severity, split across lines once the object is
+ * long. `severity` and `message` are spread LAST so no field can overwrite the
+ * tag a query filters on (the `apps/shopee` `linhaDeLogEstruturada` shape).
+ */
+export function linhaRecusaMelhorEnvio(campos: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify({ ...campos, severity: 'WARNING', message: TAG_LOG_RECUSA_MELHOR_ENVIO });
+}
+
+export function melhorEnvioErrorResponse(
+  err: KnownError,
+  contexto?: ContextoRecusaMelhorEnvio,
+): NextResponse {
   if (err instanceof MelhorEnvioConfigError) {
     // Server misconfig (missing app credentials) — not the caller's fault.
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -58,6 +106,19 @@ export function melhorEnvioErrorResponse(err: KnownError): NextResponse {
     );
   }
   if (err instanceof MelhorEnvioValidationError) {
+    // Logged: the browser shows ME's message to the operator, and before this
+    // line nothing reached the server log — on 2026-12-21, 5 of 11 label buys
+    // came back 422 and the log check could not say why. Field paths and ME's
+    // own messages only; never the request or the raw response body.
+    console.warn(
+      linhaRecusaMelhorEnvio({
+        rota: contexto?.rota ?? null,
+        pedidoId: contexto?.pedidoId ?? null,
+        etapa: contexto?.etapa ?? null,
+        mensagem: err.message,
+        campos: resumirCamposRecusa(err.errors),
+      }),
+    );
     return NextResponse.json({ error: err.message, errors: err.errors }, { status: 422 });
   }
   if (err instanceof MelhorEnvioHttpError) {
@@ -189,6 +250,27 @@ export function desfechoPagoIncertoResponse(etapa: 'checkout' | 'generate'): Nex
   return NextResponse.json(
     { error, code: FREIGHT_CODIGO_ME_TIMEOUT, operacao: etapa, timeoutMs: null },
     { status: 504 },
+  );
+}
+
+export const ME_CODIGO_COMPRA_SEM_PERMISSAO = 'ME_COMPRA_SEM_PERMISSAO';
+
+/**
+ * The caller may read the freight (`frete.read` let it in, so it can quote and
+ * print) but may not BUY a label: it holds neither `pedido.write` nor
+ * `frete.write` (`podeComprarEtiqueta`). Answered before any read or Melhor
+ * Envio call. The browser shows the `error` text as is (a 403 is its
+ * `FreightAuthError`), so it names the permission to ask for.
+ */
+export function compraSemPermissaoResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      error:
+        'Você não tem permissão para comprar etiquetas: é preciso poder editar pedidos ' +
+        '(Pedidos → Editar) ou o frete (Frete → Editar). Peça a quem tem essa permissão.',
+      code: ME_CODIGO_COMPRA_SEM_PERMISSAO,
+    },
+    { status: 403 },
   );
 }
 

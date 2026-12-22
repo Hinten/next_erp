@@ -89,7 +89,14 @@ export async function membroDoStatusLi(
   raiz: { readonly id: string; readonly dados: DadosDoProdutoLi },
   links: readonly unknown[],
 ): Promise<MembroDoPreflightLi> {
-  const membro = { id: raiz.id, dados: raiz.dados, links, estoquesAmbiguos: [] };
+  // A pause or a resume judges no measure: a kit's are not computed here (the Enviar's read does).
+  const membro = {
+    id: raiz.id,
+    dados: raiz.dados,
+    links,
+    estoquesAmbiguos: [],
+    dimensoesKit: null,
+  };
   if (paiDoProdutoErp(raiz.dados, raiz.id) !== null) return { ...membro, outroDono: null };
   return { ...membro, outroDono: await outroDonoLi(db, contaId, raiz.id, links) };
 }

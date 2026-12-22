@@ -39,6 +39,12 @@
  *    array (no excerpt), else the allow-list walk — every leaf masked, then
  *    serialized, then cut to {@link MAX_TRECHO_CORPO_BYTES}.
  *
+ * `mensagemErro` passes the SAME gates 1–3, then `redacao.ts`'s ONE named
+ * exception (`mensagemDeErroListingAmazon`): Amazon's top-level
+ * `errors[].message` of a 4xx on the listings item path only, masked, cut to
+ * {@link MAX_CAMPO_TEXTO_BYTES}. Everywhere else it is `null`, and the excerpt
+ * still shows `message` as `<redacted>`.
+ *
  * ## Total by construction — there is no `catch` here
  *
  * The package rethrows an observer's error in place of the call's outcome. For
@@ -73,6 +79,7 @@ import {
   codigoDeErroSeguro,
   cortarUtf8,
   mascararTexto,
+  mensagemDeErroListingAmazon,
   redigirCaminhoEQuery,
   redigirCorpo,
 } from './redacao';
@@ -125,7 +132,14 @@ export interface LoggerAmazon {
  * request-time on App Hosting: the two link routes' one line per answer — `rota`
  * the route, `resultado` a code, `criado`, `existente` or `falhou`, closed
  * tokens, the conta and order ids and the stock task's reference only, never a
- * SKU, an ASIN, a name, a link id or a produto id).
+ * SKU, an ASIN, a name, a link id or a produto id) or a product type's
+ * requirements (step 10, request-time on App Hosting: the definitions service's
+ * one line per answer — `acao` (`definicao` or `busca`), `resultado` a closed
+ * token, the product type, the parentage, byte counts and a `motivo`: a slug
+ * of the definitions motivo set, `chamadas-desligadas` on a stale answer, or,
+ * on `falhou`, the failure's class (`Firestore/<code>`, a class name or
+ * `<outro>`); never the search text, the schema's link, a checksum or a
+ * label).
  */
 export type EventoAmazon =
   | 'chamada'
@@ -143,7 +157,8 @@ export type EventoAmazon =
   | 'preco'
   | 'feed'
   | 'ancora'
-  | 'vinculo';
+  | 'vinculo'
+  | 'definicao';
 
 /** What a NON-call line is about: `chamada` is written by the observer alone. */
 export type EventoAvulsoAmazon = Exclude<EventoAmazon, 'chamada'>;
@@ -165,6 +180,7 @@ const EVENTOS_AVULSOS: Readonly<Record<EventoAvulsoAmazon, true>> = {
   feed: true,
   ancora: true,
   vinculo: true,
+  definicao: true,
 };
 
 /** The body excerpt's cap, in UTF-8 bytes, applied AFTER the regex layer. */
@@ -256,6 +272,11 @@ export type LinhaChamadaAmazon = {
   readonly requestIdAmazon: string | null;
   /** The distinct codes through the closed set, joined with `,`; `null` when none. */
   readonly codigosErro: string | null;
+  /**
+   * Amazon's `errors[].message` of a refused listings call (4xx, never 401/403),
+   * masked and cut: `redacao.ts`'s one named exception. `null` everywhere else.
+   */
+  readonly mensagemErro: string | null;
   readonly codigoLwa: string | null;
   readonly trechoCorpo: string | null;
   readonly corpoBytes: number | null;
@@ -264,7 +285,7 @@ export type LinhaChamadaAmazon = {
   readonly mascarados: number;
 };
 
-/** Every key of a `chamada` line, in order (26). */
+/** Every key of a `chamada` line, in order (27). */
 export const CHAVES_DA_LINHA = [
   'evento',
   'conta',
@@ -286,6 +307,7 @@ export const CHAVES_DA_LINHA = [
   'correlationId',
   'requestIdAmazon',
   'codigosErro',
+  'mensagemErro',
   'codigoLwa',
   'trechoCorpo',
   'corpoBytes',
@@ -434,6 +456,7 @@ function credencialDaLinha(
 interface Trecho {
   readonly politica: PoliticaCorpoAmazon;
   readonly trechoCorpo: string | null;
+  readonly mensagemErro: string | null;
   readonly corpoBytes: number | null;
   readonly corpoForma: FormaCorpoAmazon | null;
   readonly corpoTruncado: boolean;
@@ -452,6 +475,7 @@ function trechoDaChamada(
   const semTrecho: Trecho = {
     politica,
     trechoCorpo: null,
+    mensagemErro: null,
     corpoBytes: corpo === null ? null : bytesUtf8(corpo),
     corpoForma: null,
     corpoTruncado: false,
@@ -465,16 +489,18 @@ function trechoDaChamada(
   // 3. No stored version: a candidate credential, or a malformed ref.
   if (versaoCredencial === null) return semTrecho;
   // 4–8. The redactor: `segredo`, empty, too big, too deep, not JSON, else the walk.
-  const r = redigirCorpo({ caminho: caminhoBruto, status, corpo }, 'log', {
-    maxBytes: MAX_TRECHO_CORPO_BYTES,
-  });
+  const entrada = { caminho: caminhoBruto, status, corpo };
+  const r = redigirCorpo(entrada, 'log', { maxBytes: MAX_TRECHO_CORPO_BYTES });
+  // The one named exception (module header): listings 4xx only, else `null`.
+  const m = mensagemDeErroListingAmazon(entrada, MAX_CAMPO_TEXTO_BYTES);
   return {
     politica: r.politica,
     trechoCorpo: r.trecho,
+    mensagemErro: m.texto,
     corpoBytes: r.bytes,
     corpoForma: r.forma,
     corpoTruncado: r.truncado,
-    mascarados: r.mascarados,
+    mascarados: r.mascarados + m.mascarados,
   };
 }
 
@@ -519,6 +545,7 @@ export function linhaDaChamada(
     correlationId: textoOuInvalido(e.correlationId, CORRELATION_ID) ?? INVALIDO,
     requestIdAmazon: textoOuInvalido(e.requestIdAmazon, CORRELATION_ID),
     codigosErro: codigosSeguros(e.codigosErro),
+    mensagemErro: trecho.mensagemErro,
     codigoLwa:
       e.codigoLwa === null || e.codigoLwa === undefined
         ? null

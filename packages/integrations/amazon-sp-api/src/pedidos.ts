@@ -1,6 +1,7 @@
 /**
  * Orders v2026-01-01: `searchOrders` — the ONE list read the backstop poll
- * makes (`apps/amazon/lib/amazon/pedidos/pollPedidos.ts`, step 4) — and
+ * makes (`apps/amazon/lib/amazon/pedidos/pollPedidos.ts`, step 4), plus the
+ * read-only "pedidos a despachar" report's variant of it (its own section) — and
  * `getOrder` — the ONE order read the importer (step 5, PR 5-d) will make; its
  * section is at the end of this file. Written from the model
  * (`amzn/selling-partner-api-models`, `orders_2026-01-01.json`, printed by
@@ -106,6 +107,89 @@ export function buscarPedidosAtualizados(
   const query: Record<string, string | number> = {
     lastUpdatedAfter: filtro.lastUpdatedAfter,
     marketplaceIds: filtro.marketplaceIds,
+    maxResultsPerPage: filtro.maxResultsPerPage,
+  };
+  const token = filtro.paginationToken;
+  if (token !== undefined && token !== null) query.paginationToken = token;
+  return cliente.get({
+    operacao: OPERACAO_SEARCH_ORDERS,
+    caminho: CAMINHO_SEARCH_ORDERS,
+    query,
+    schema: respostaSearchOrdersSchema,
+    sinal: filtro.sinal,
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/*              searchOrders: the "pedidos a despachar" report                */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * The SAME operation as {@link buscarPedidosAtualizados} — path, operation id,
+ * page schema — asked a different question: which merchant-fulfilled orders
+ * CREATED since a date are still waiting to ship. Its one caller is the
+ * read-only operator report (`apps/amazon/lib/amazon/pedidos/
+ * pedidosADespacharRelatorio.ts`), which refuses any conta whose backstop poll
+ * is live, so the two never share a conta's `searchOrders` bucket.
+ *
+ * ## The request sends EXACTLY these keys
+ *
+ * {@link buscarPedidosADespachar} builds its query from NAMED fields — never a
+ * spread of the caller's object:
+ *
+ * - `createdAfter` — and so NEVER `lastUpdatedAfter` / `lastUpdatedBefore`: the
+ *   model makes `createdAfter` and the `lastUpdated*` pair mutually exclusive;
+ * - `marketplaceIds`, `maxResultsPerPage` and, on a later page,
+ *   `paginationToken`, as in the poll's read;
+ * - `fulfillmentStatuses` = {@link STATUS_A_DESPACHAR_AMAZON} and `fulfilledBy`
+ *   = {@link CUMPRIDO_POR_A_DESPACHAR_AMAZON}, each ONE comma-separated value
+ *   (`client.ts`): Amazon filters, the caller re-checks every row anyway;
+ * - `includedData` = {@link DADOS_INCLUIDOS_A_DESPACHAR_AMAZON}, the
+ *   FULFILLMENT block ALONE — where the status, the channel and the ship-by
+ *   window live. Never BUYER or RECIPIENT (D5): the report names no person.
+ *
+ * Every parameter but `maxResultsPerPage` must be resent byte-identical with a
+ * token (the model's rule), so the caller fixes `createdAfter` once per drain.
+ */
+
+/** The fulfilment statuses an order still to be shipped can be in (the model's enum). */
+export const STATUS_A_DESPACHAR_AMAZON = Object.freeze(['UNSHIPPED', 'PARTIALLY_SHIPPED'] as const);
+
+/** Merchant-fulfilled only: an AMAZON (FBA) order is never ours to ship. */
+export const CUMPRIDO_POR_A_DESPACHAR_AMAZON = 'MERCHANT';
+
+/** The ONE dataset the report reads: status, channel and ship-by window — no buyer block (D5). */
+export const DADOS_INCLUIDOS_A_DESPACHAR_AMAZON = Object.freeze(['FULFILLMENT'] as const);
+
+/** What one "a despachar" page request carries (section header) — nothing else can reach the query. */
+export interface FiltroPedidosADespachar {
+  /** ISO-8601 instant; resent byte-identical on every page of one drain. */
+  readonly createdAfter: string;
+  /** The marketplace ids as ONE comma-separated string (`client.ts`). */
+  readonly marketplaceIds: string;
+  /** Rows per page; the model caps it at 100. */
+  readonly maxResultsPerPage: number;
+  /** The previous page's `pagination.nextToken`; absent or `null` on the first page. */
+  readonly paginationToken?: string | null;
+  /** The caller's cancellation, as `client.ts` takes it. */
+  readonly sinal?: AbortSignal;
+}
+
+/**
+ * One `searchOrders` page of merchant-fulfilled orders still to ship, through
+ * the read-only client (section header). Every error is the client's
+ * (`errors.ts`).
+ */
+export function buscarPedidosADespachar(
+  cliente: SpApiLeituraClient,
+  filtro: FiltroPedidosADespachar,
+): Promise<RespostaSpApi<RespostaSearchOrders>> {
+  const query: Record<string, string | number> = {
+    createdAfter: filtro.createdAfter,
+    marketplaceIds: filtro.marketplaceIds,
+    fulfillmentStatuses: STATUS_A_DESPACHAR_AMAZON.join(','),
+    fulfilledBy: CUMPRIDO_POR_A_DESPACHAR_AMAZON,
+    includedData: DADOS_INCLUIDOS_A_DESPACHAR_AMAZON.join(','),
     maxResultsPerPage: filtro.maxResultsPerPage,
   };
   const token = filtro.paginationToken;

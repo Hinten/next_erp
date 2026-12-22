@@ -39,6 +39,14 @@ export const sendOutbound = onDocumentCreated(
       mensagemId: string;
     };
     const result = await dispatchOutbound(getDb(), conversaId, mensagemId, snap.data());
-    logger.info('[whatsapp] sendOutbound', { conversaId, mensagemId, outcome: result.kind });
+    // `reason` is what makes a `skipped` diagnosable: "configuração alterada"
+    // (the 15-min account cache) and an inbound's `estadoEnvio 7` read the same
+    // without it. Fixed strings and states only — never message content.
+    logger.info('[whatsapp] sendOutbound', {
+      conversaId,
+      mensagemId,
+      outcome: result.kind,
+      ...(result.kind === 'sent' ? {} : { reason: result.reason }),
+    });
   },
 );

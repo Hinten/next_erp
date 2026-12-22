@@ -221,7 +221,7 @@ function firstNonEmpty(...vals: Array<unknown>): number | null {
  *
  * ⚠️ The **promotional** tabela is deliberately NOT written here (#803, owner
  * decision 2026-08-06). `tabelaPromocionalOuterRef` belongs to promotions the
- * user authors in the ERP — `RecalcularPrecosCanalAction` already offers it as
+ * user authors in the ERP — the canal lists' "Recalcular preços" action offers it as
  * a formula-recalculation target — so an ML deal must not land in it, and the
  * `FieldValue.delete()` that used to clear it when a deal ended is gone with
  * the write that motivated it. `precoPublicado` on the ML LINK doc still

@@ -33,16 +33,19 @@ cat .env.example .env.secrets.example > .env.local
 
 ```bash
 pnpm dev
-# apps/web         http://localhost:3000
-# apps/integrations http://localhost:3001
-# apps/docs        http://localhost:3003
+# apps/web        http://localhost:3000, also the public legal pages
+#                 (/governanca, /termos-de-uso, /politica-privacidade)
+# apps/docs       http://localhost:3003
+# apps/<channel>  http://localhost:3004 … :3011, one API-only backend per channel
+#                 (nfe, melhor-envio, mercado-livre, mercado-pago, whatsapp,
+#                 shopee, loja-integrada, amazon)
 ```
 
 ## Verify
 
 ```bash
-curl http://localhost:3001/api/health
-# {"status":"ok","service":"integrations","timestamp":"..."}
+curl http://localhost:3005/api/health
+# {"status":"ok","service":"melhor-envio","timestamp":"..."}
 ```
 
 ## Next steps

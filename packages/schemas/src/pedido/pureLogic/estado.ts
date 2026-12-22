@@ -1,6 +1,6 @@
 import { ESTADO_NFE, type EstadoNFe } from '../../nfe';
 import { ESTADO_PEDIDO } from '../collection/pedido';
-import type { EstadoPedido } from '../collection/pedido';
+import type { EstadoPedido, Pedido } from '../collection/pedido';
 
 /* -------------------------------------------------------------------------- */
 /*                          Kanban / status helpers                           */
@@ -44,7 +44,7 @@ export function bucketOf(estado: EstadoPedido): EstadoBucket {
 }
 
 /**
- * States from which a pedido's items can be RETURNED (devolução): only
+ * States from which a pedido's items can be exchanged (troca): only
  * paid/settled orders. The legacy `ESTADOS_PEDIDO.podeTrocar`
  * (`.old/.../models.dart:2430`) used an exclusion list; we use the equivalent
  * ALLOW-list (its complement) so a newly-added `EstadoPedido` defaults to
@@ -90,6 +90,25 @@ const EMISSAO_NFE_BLOQUEADA: ReadonlySet<EstadoPedido> = new Set<EstadoPedido>([
  */
 export function emissaoNFeBloqueadaPorEstado(estado: EstadoPedido): boolean {
   return EMISSAO_NFE_BLOQUEADA.has(estado);
+}
+
+/**
+ * Candidate for a fiscal return of a cancelled sale. The list only has the
+ * entrada. The issuer must verify the operação and the linked sale as well.
+ */
+export function origemDevolucaoCancelada(
+  pedido: Pick<Pedido, 'estado' | 'ehSaida' | 'saidasRelacionadas'>,
+): string | null {
+  const ids = pedido.saidasRelacionadas;
+  if (
+    pedido.estado !== ESTADO_PEDIDO.cancelado ||
+    pedido.ehSaida !== false ||
+    !Array.isArray(ids) ||
+    ids.length !== 1
+  )
+    return null;
+  const id = ids[0];
+  return typeof id === 'string' && id.trim() !== '' && !id.includes('/') ? id : null;
 }
 
 /* -------------------------------------------------------------------------- */

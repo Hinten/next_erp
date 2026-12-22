@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { type Auth, getAuth } from 'firebase-admin/auth';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
+import { ProjetoDaCredencialError, motivoParaRecusarProjeto } from '@delfrance/data/admin/cli';
 
 let app: App | undefined;
 
@@ -121,4 +122,32 @@ export function getAdminAuth(): Auth {
 export function getAdminFirestore(): Firestore {
   const databaseId = process.env.FIREBASE_DATABASE_ID ?? 'default';
   return getFirestore(getAdminApp(), databaseId);
+}
+
+/**
+ * The project check of a one-time CLI script (`--project` matched against the
+ * service account). The rule lives in `@delfrance/data/admin/cli`, shared with
+ * the other channel apps' scripts; re-exported here for this app's callers.
+ */
+export { ProjetoDaCredencialError, motivoParaRecusarProjeto };
+
+/**
+ * The Firestore handle a one-time CLI script uses (`scripts/`) — bound to
+ * `projectId` and PROVEN to be its project: the service account's own
+ * `project_id` must equal it, and application default credentials are refused.
+ *
+ * It returns the DEFAULT app's handle on purpose, so every library path the
+ * script reaches that calls {@link getAdminApp} itself reuses this verified app
+ * instead of initialising another from the environment.
+ */
+export function getAdminFirestoreDoProjeto(projectId: string): Firestore {
+  const existing = app ?? getApps()[0];
+  const motivo = motivoParaRecusarProjeto(
+    projectId,
+    loadServiceAccount(),
+    existing?.options.projectId ?? null,
+  );
+  if (motivo != null) throw new ProjetoDaCredencialError(motivo);
+  process.env.FIREBASE_PROJECT_ID = projectId;
+  return getAdminFirestore();
 }

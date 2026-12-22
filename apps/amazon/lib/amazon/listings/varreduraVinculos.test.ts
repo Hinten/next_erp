@@ -5,7 +5,12 @@
  * page and counted `ja-visto` on the other, for both flows.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON } from '@delfrance/schemas';
+import {
+  CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON,
+  PAPEL_FICHA_AMAZON,
+  docRascunhoAmazon,
+  fichaSkuAmazonSchema,
+} from '@delfrance/schemas';
 
 import type { LeituraVinculosDoSkuAmazon } from '../pedidos/vinculoProdutoAmazon';
 import { FakeDb, asDb } from '../testing/fakeDb';
@@ -153,6 +158,30 @@ describe('★ the dedupe: a SKU straddling a page boundary is evaluated on exact
     expect(Object.entries(p2.porChave)).toEqual([[CONTADOR_VARREDURA_VINCULOS_AMAZON.jaVisto, 1]]);
     expect(p1.skus).not.toContain('');
   });
+
+  it.each([FLUXO_LISTING_AMAZON.estoque, FLUXO_LISTING_AMAZON.preco])(
+    '★ %s: a stored draft (master plan step 11: sku null, a ficha) is counted sem-sku and never grouped; NEAR-MISS: the link beside it is grouped by its SKU',
+    async (fluxo) => {
+      const rascunho = docRascunhoAmazon({
+        contaId: CONTA,
+        nome: 'Produto teste',
+        ficha: fichaSkuAmazonSchema.parse({
+          papel: PAPEL_FICHA_AMAZON.sku,
+          versao: 1,
+          productType: 'TIPO_TESTE',
+          skuProposto: 'SKU-2',
+        }),
+      });
+      db.seed(`produtos/p1/prodAmazon/${rascunho.id}`, rascunho.dados);
+      vinculo('p2', 'l', 'SKU-2');
+      const p = await pagina(INICIO, fluxo);
+      if (p.tipo !== 'pagina') throw new Error('truncou');
+      expect(p.vinculos).toBe(2);
+      expect(p.skus).toEqual(['SKU-2']);
+      expect(p.aAvaliar).toEqual(['SKU-2']);
+      expect(p.porChave).toEqual({ [CONTADOR_VARREDURA_VINCULOS_AMAZON.semSku]: 1 });
+    },
+  );
 });
 
 describe('the smallest-path rule, pure', () => {

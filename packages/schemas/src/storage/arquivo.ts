@@ -149,7 +149,15 @@ export const arquivoSchema = z
     // (derivatives, videos, generic/chat media). The scheduled reconcile sweep
     // queries `where resizeState == 'pending'` to find originals whose
     // derivatives are missing — see apps/functions `reconcileProductImages`.
-    resizeState: z.enum(['pending', 'done']).nullable().default(null).describe('Estado do resize'),
+    // 'failed' = sharp could not decode the original (HEVC-coded HEIC, a corrupt
+    // file): stamped by the resize function instead of throwing, so it leaves the
+    // sweep's queue rather than aborting every run. Set it back to 'pending' to
+    // retry (e.g. after a sharp that decodes it is deployed).
+    resizeState: z
+      .enum(['pending', 'done', 'failed'])
+      .nullable()
+      .default(null)
+      .describe('Estado do resize'),
     // Upload lifecycle marker (general — images, videos AND generic media):
     // 'pending' when the client CREATES the doc just before uploading the bytes
     // (create-first), flipped to 'finalized' by the `onObjectFinalized` trigger

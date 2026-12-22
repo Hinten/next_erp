@@ -14,6 +14,7 @@ import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import {
   EFEITO_ESTOQUE_NENHUM,
   ESTADO_PEDIDO,
+  FORMA_PAGAMENTO,
   MODALIDADE_FRETE,
   MOTIVO_CONTA_AMAZON,
   MOTIVO_PEDIDO_AMAZON,
@@ -86,7 +87,10 @@ import {
   parClienteEnderecoAmazon,
   transicoesNfeDoPedidoAmazon,
 } from './importarPedido';
-import { ID_INCIDENTE_NFE_PEDIDO_CANCELADO_AMAZON } from './incidentesPedidoAmazon';
+import {
+  ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON,
+  ID_INCIDENTE_NFE_PEDIDO_CANCELADO_AMAZON,
+} from './incidentesPedidoAmazon';
 import { makePedidoIdAmazon } from './orderIds';
 
 const m = vi.hoisted(() => ({ findOrCreateCliente: vi.fn(), ensureEndereco: vi.fn() }));
@@ -279,6 +283,8 @@ describe('★ create', () => {
       numero: ORDER_ID_TESTE,
       integracaoPedidoOuterRef: `documents/integracao/${CONTA_IMPORTADOR}`,
       clientePedidoOuterRef: CLIENTE,
+      // The NF-e's <dest> address: the SAME endereço as the delivery one (Amazon sends one).
+      enderecoFiscalOuterRef: ENDERECO,
       lastMarketplaceUpdate: ATUALIZADO_US,
       marketplace: { tipo: 'amazon', status: 'UNSHIPPED', statusEm: ATUALIZADO_US },
     });
@@ -370,6 +376,7 @@ describe('★ the cliente and the endereço — approved orders only, fill-once,
     expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBe(
       ENDERECO,
     );
+    expect(doc.enderecoFiscalOuterRef).toBe(ENDERECO);
   });
 
   it('★ a STORED cliente is never replaced, and the endereço is stored UNDER it (an operator’s cliente included)', async () => {
@@ -391,7 +398,7 @@ describe('★ the cliente and the endereço — approved orders only, fill-once,
     );
   });
 
-  it('★ a stored freight endereço is never replaced (and ensureEndereco is not even called)', async () => {
+  it('★ a stored freight endereço is never replaced; the EMPTY fiscal ref still gets the endereço resolved under the same cliente', async () => {
     const ex = montar();
     await ex.importar(pedido({ status: 'PENDING' }));
     const doc0 = ex.h.db.ler(CAMINHO) ?? {};
@@ -405,12 +412,40 @@ describe('★ the cliente and the endereço — approved orders only, fill-once,
     await ex.importar(
       pedido({ status: 'UNSHIPPED', atualizadoEm: depois(60), extra: comprador() }),
     );
+    expect(m.ensureEndereco).toHaveBeenCalledTimes(1);
+    expect(m.ensureEndereco.mock.calls[0]?.[1]).toBe('cli-1');
+    const doc = ex.h.db.ler(CAMINHO) ?? {};
+    expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBe(
+      'documents/clientes/cli-1/enderecos/do-operador',
+    );
+    expect(doc.enderecoFiscalOuterRef).toBe(ENDERECO);
+    // Its owner IS the resolved cliente: the cliente pairs, and is filled.
+    expect(doc.clientePedidoOuterRef).toBe(CLIENTE);
+  });
+
+  it('NEAR-MISS: BOTH endereço refs stored ⇒ ensureEndereco is not even called, and neither is replaced', async () => {
+    const ex = montar();
+    await ex.importar(pedido({ status: 'PENDING' }));
+    const doc0 = ex.h.db.ler(CAMINHO) ?? {};
+    ex.h.db.seed(CAMINHO, {
+      ...doc0,
+      enderecoFiscalOuterRef: 'documents/clientes/cli-1/enderecos/fiscal-do-operador',
+      freteInicial: {
+        ...(doc0.freteInicial as object),
+        enderecoFreteOuterReference: 'documents/clientes/cli-1/enderecos/do-operador',
+      },
+    });
+    await ex.importar(
+      pedido({ status: 'UNSHIPPED', atualizadoEm: depois(60), extra: comprador() }),
+    );
     expect(m.ensureEndereco).not.toHaveBeenCalled();
     const doc = ex.h.db.ler(CAMINHO) ?? {};
     expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBe(
       'documents/clientes/cli-1/enderecos/do-operador',
     );
-    // Its owner IS the resolved cliente: the cliente pairs, and is filled.
+    expect(doc.enderecoFiscalOuterRef).toBe(
+      'documents/clientes/cli-1/enderecos/fiscal-do-operador',
+    );
     expect(doc.clientePedidoOuterRef).toBe(CLIENTE);
   });
 
@@ -450,6 +485,27 @@ describe('★ the cliente and the endereço — approved orders only, fill-once,
     const doc = ex.h.db.ler(CAMINHO) ?? {};
     expect(doc.clientePedidoOuterRef).toBe('documents/clientes/operador');
     expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBeNull();
+    // The fiscal ref is paired the same way: never cli-1's endereço beside the operador.
+    expect(doc.enderecoFiscalOuterRef).toBeNull();
+    expect(incidente(ex, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON)).toBeDefined();
+  });
+
+  it('NEAR-MISS per attempt: the SAME cliente linked between the read and the batch ⇒ both endereço refs ARE filled', async () => {
+    const ex = montar();
+    await ex.importar(pedido({ status: 'PENDING' }));
+    ex.h.db.antesDaProximaEscrita(CAMINHO, () => {
+      ex.h.db.seed(CAMINHO, { ...(ex.h.db.ler(CAMINHO) ?? {}), clientePedidoOuterRef: CLIENTE });
+    });
+    const r = await ex.importar(
+      pedido({ status: 'UNSHIPPED', atualizadoEm: depois(60), extra: comprador() }),
+    );
+    expect(r.kind).toBe('importado');
+    const doc = ex.h.db.ler(CAMINHO) ?? {};
+    expect(doc.enderecoFiscalOuterRef).toBe(ENDERECO);
+    expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBe(
+      ENDERECO,
+    );
+    expect(incidente(ex, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON)).toBeUndefined();
   });
 
   it('a buyer without a usable identity ⇒ no cliente call, and the approved pedido gets amz-cliente-sem-identidade', async () => {
@@ -560,6 +616,183 @@ describe('★ the cliente and the endereço — approved orders only, fill-once,
       falha,
     );
     expect(outra.h.db.ler(CAMINHO)).toBeUndefined();
+  });
+});
+
+/* --------------------------- the fiscal endereço (NF-e dest) --------------------------- */
+
+describe('★ the fiscal endereço (enderecoFiscalOuterRef) — the NF-e’s <dest> address', () => {
+  /** A pedido as imported BEFORE the fiscal ref was written: cliente + delivery endereço, no fiscal. */
+  async function importadoSemFiscal(ex: Execucao, extra: Record<string, unknown> = {}) {
+    await ex.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }));
+    ex.h.db.seed(CAMINHO, {
+      ...(ex.h.db.ler(CAMINHO) ?? {}),
+      enderecoFiscalOuterRef: null,
+      ...extra,
+    });
+    m.ensureEndereco.mockClear();
+  }
+
+  it('★ the RE-IMPORT of an existing pedido missing the ref fills it — the same endereço as the delivery one, under the STORED cliente; the redelivery after it changes nothing', async () => {
+    const ex = montar();
+    await importadoSemFiscal(ex);
+    m.findOrCreateCliente.mockClear();
+    const r = await ex.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }));
+    expect(r).toMatchObject({ kind: 'importado', detalhe: { acao: 'atualizado' } });
+    expect(m.findOrCreateCliente).not.toHaveBeenCalled();
+    expect(m.ensureEndereco).toHaveBeenCalledTimes(1);
+    expect(m.ensureEndereco.mock.calls[0]?.[1]).toBe('cli-1');
+    const doc = ex.h.db.ler(CAMINHO) ?? {};
+    expect(doc.enderecoFiscalOuterRef).toBe(ENDERECO);
+    expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBe(
+      ENDERECO,
+    );
+    // NEAR-MISS: with both refs stored, the next import resolves no endereço and writes nothing.
+    m.ensureEndereco.mockClear();
+    expect((await ex.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }))).kind).toBe(
+      'sem-mudanca',
+    );
+    expect(m.ensureEndereco).not.toHaveBeenCalled();
+  });
+
+  it('★ an operator-edited pedido (hasUserInteraction ⇒ lines frozen) is NOT skipped: its re-import fills the empty ref and keeps the lines', async () => {
+    const ex = montar();
+    await importadoSemFiscal(ex, { hasUserInteraction: true });
+    const r = await ex.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }));
+    expect(r).toMatchObject({ kind: 'importado', detalhe: { itens: 'congeladas' } });
+    expect(ex.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBe(ENDERECO);
+  });
+
+  it('★ the operator’s MANUAL import ("Importar pedido manualmente") fills it too', async () => {
+    const ex = montar();
+    await importadoSemFiscal(ex);
+    ex.h.respostas = [respostaDoPedido(pedido({ status: 'UNSHIPPED', extra: comprador() }))];
+    const gravacoes: unknown[] = [];
+    const r = await importarPedidoAmazon(
+      asDb(ex.h.db),
+      await ex.h.contexto(),
+      {
+        origem: 'manual',
+        solicitacaoId: 'solicitacao-teste-1',
+        contaId: CONTA_IMPORTADOR,
+        sellerId: String(ex.h.db.ler(caminhoConta(CONTA_IMPORTADOR))?.selling_partner_id),
+        amazonOrderId: ORDER_ID_TESTE,
+        registrarGravacao: (_lote, gravacao) => gravacoes.push(gravacao),
+      },
+      ex.deps(),
+    );
+    expect(r).toMatchObject({ kind: 'importado', detalhe: { acao: 'atualizado' } });
+    expect(gravacoes).toHaveLength(1);
+    expect(ex.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBe(ENDERECO);
+  });
+
+  it('★ NEVER an overwrite: a stored fiscal ref (the operator’s pick, even another cliente’s endereço) stays; NEAR-MISS: an empty string is empty and IS filled', async () => {
+    const ex = montar();
+    await importadoSemFiscal(ex, {
+      enderecoFiscalOuterRef: 'documents/clientes/cli-1/enderecos/escolhido-pelo-operador',
+    });
+    expect((await ex.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }))).kind).toBe(
+      'sem-mudanca',
+    );
+    expect(m.ensureEndereco).not.toHaveBeenCalled();
+    expect(ex.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBe(
+      'documents/clientes/cli-1/enderecos/escolhido-pelo-operador',
+    );
+
+    const outra = montar();
+    await importadoSemFiscal(outra, { enderecoFiscalOuterRef: '' });
+    await outra.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }));
+    expect(outra.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBe(ENDERECO);
+  });
+
+  it('★ PAIRING: a stored fiscal endereço of ANOTHER cliente ⇒ the resolved cliente is NOT filled beside it; NEAR-MISS: of the same cliente ⇒ filled', async () => {
+    const ex = montar();
+    await ex.importar(pedido({ status: 'PENDING' }));
+    ex.h.db.seed(CAMINHO, {
+      ...(ex.h.db.ler(CAMINHO) ?? {}),
+      enderecoFiscalOuterRef: 'documents/clientes/outro/enderecos/x',
+    });
+    await ex.importar(
+      pedido({ status: 'UNSHIPPED', atualizadoEm: depois(60), extra: comprador() }),
+    );
+    const doc = ex.h.db.ler(CAMINHO) ?? {};
+    expect(doc.clientePedidoOuterRef).toBeNull();
+    expect(doc.enderecoFiscalOuterRef).toBe('documents/clientes/outro/enderecos/x');
+    // With no cliente on the pedido, no endereço of cli-1 is filled either.
+    expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBeNull();
+
+    const outra = montar();
+    await outra.importar(pedido({ status: 'PENDING' }));
+    outra.h.db.seed(CAMINHO, {
+      ...(outra.h.db.ler(CAMINHO) ?? {}),
+      enderecoFiscalOuterRef: 'documents/clientes/cli-1/enderecos/x',
+    });
+    await outra.importar(
+      pedido({ status: 'UNSHIPPED', atualizadoEm: depois(60), extra: comprador() }),
+    );
+    const doc2 = outra.h.db.ler(CAMINHO) ?? {};
+    expect(doc2.clientePedidoOuterRef).toBe(CLIENTE);
+    expect(doc2.enderecoFiscalOuterRef).toBe('documents/clientes/cli-1/enderecos/x');
+    expect((doc2.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBe(
+      ENDERECO,
+    );
+  });
+
+  it('★ NO usable address from Amazon (none sent, or no usable CEP) ⇒ no ref at all, never a guess, and the approved pedido gets amz-endereco-fiscal-ausente', async () => {
+    const semEndereco = { ...comprador(), recipient: undefined };
+    const ex = montar();
+    expect((await ex.importar(pedido({ status: 'UNSHIPPED', extra: semEndereco }))).kind).toBe(
+      'importado',
+    );
+    expect(m.ensureEndereco).not.toHaveBeenCalled();
+    const doc = ex.h.db.ler(CAMINHO) ?? {};
+    expect(doc.clientePedidoOuterRef).toBe(CLIENTE);
+    expect(doc.enderecoFiscalOuterRef).toBeNull();
+    expect((doc.freteInicial as Record<string, unknown>).enderecoFreteOuterReference).toBeNull();
+    const filed = incidente(ex, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON);
+    expect(filed).toMatchObject({ subtipo: 'amz-endereco-fiscal-ausente', externalId: null });
+    expect(String(filed?.motivoDoIncidente)).toContain(ORDER_ID_TESTE);
+
+    const semCep = comprador();
+    const recipient = semCep.recipient as { deliveryAddress: Record<string, unknown> };
+    recipient.deliveryAddress.postalCode = 'sem cep';
+    const outra = montar();
+    await outra.importar(pedido({ status: 'UNSHIPPED', extra: semCep }));
+    expect(outra.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBeNull();
+    expect(linhasPedido(outra).map((l) => l.codigo)).toContain('endereco-sem-cep');
+    expect(incidente(outra, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON)).toBeDefined();
+  });
+
+  it('NEAR-MISS: a usable address ⇒ no such incidente; a PENDING order (buyer data withheld) ⇒ none either', async () => {
+    const ex = montar();
+    await ex.importar(pedido({ status: 'UNSHIPPED', extra: comprador() }));
+    expect(incidente(ex, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON)).toBeUndefined();
+
+    const outra = montar();
+    await outra.importar(pedido({ status: 'PENDING', extra: comprador() }));
+    expect(outra.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBeNull();
+    expect(incidente(outra, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON)).toBeUndefined();
+  });
+
+  it('…decided from the WINNING snapshot: a fiscal endereço an operator picks between the read and the batch ⇒ kept, and NO incidente', async () => {
+    const ex = montar();
+    await importadoSemFiscal(ex);
+    const semEndereco = { ...comprador(), recipient: undefined };
+    ex.h.db.antesDaProximaEscrita(CAMINHO, () => {
+      ex.h.db.seed(CAMINHO, {
+        ...(ex.h.db.ler(CAMINHO) ?? {}),
+        enderecoFiscalOuterRef: 'documents/clientes/cli-1/enderecos/do-operador',
+      });
+    });
+    const r = await ex.importar(
+      pedido({ status: 'UNSHIPPED', atualizadoEm: depois(60), extra: semEndereco }),
+    );
+    expect(r.kind).toBe('importado');
+    expect(ex.h.db.ler(CAMINHO)?.enderecoFiscalOuterRef).toBe(
+      'documents/clientes/cli-1/enderecos/do-operador',
+    );
+    // NEAR-MISS: decided from the first read (no fiscal ref), the incidente would be filed.
+    expect(incidente(ex, ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON)).toBeUndefined();
   });
 });
 
@@ -1453,20 +1686,22 @@ describe('motivosDaContaAmazon', () => {
 describe('parClienteEnderecoAmazon — never a cliente beside another cliente’s endereço', () => {
   const resolvido = { clienteRef: CLIENTE, enderecoRef: ENDERECO };
 
-  it('nothing stored ⇒ both filled; a stored cliente ⇒ only an endereço under IT', () => {
+  it('nothing stored ⇒ all three filled; a stored cliente ⇒ only endereços under IT', () => {
     expect(parClienteEnderecoAmazon(null, resolvido)).toEqual({
       cliente: CLIENTE,
       endereco: ENDERECO,
+      enderecoFiscal: ENDERECO,
     });
     expect(
       parClienteEnderecoAmazon({ clientePedidoOuterRef: 'documents/clientes/outro' }, resolvido),
-    ).toEqual({ cliente: null, endereco: null });
+    ).toEqual({ cliente: null, endereco: null, enderecoFiscal: null });
+    const doOutro = 'documents/clientes/outro/enderecos/e';
     expect(
       parClienteEnderecoAmazon(
         { clientePedidoOuterRef: 'documents/clientes/outro' },
-        { clienteRef: CLIENTE, enderecoRef: 'documents/clientes/outro/enderecos/e' },
+        { clienteRef: CLIENTE, enderecoRef: doOutro },
       ),
-    ).toEqual({ cliente: null, endereco: 'documents/clientes/outro/enderecos/e' });
+    ).toEqual({ cliente: null, endereco: doOutro, enderecoFiscal: doOutro });
   });
 
   it('a stored freight endereço of another cliente ⇒ no cliente filled; of the same ⇒ filled', () => {
@@ -1475,13 +1710,75 @@ describe('parClienteEnderecoAmazon — never a cliente beside another cliente’
         { freteInicial: { enderecoFreteOuterReference: 'documents/clientes/outro/enderecos/e' } },
         resolvido,
       ),
-    ).toEqual({ cliente: null, endereco: null });
+    ).toEqual({ cliente: null, endereco: null, enderecoFiscal: null });
     expect(
       parClienteEnderecoAmazon(
         { freteInicial: { enderecoFreteOuterReference: 'documents/clientes/cli-1/enderecos/e' } },
         resolvido,
       ),
-    ).toEqual({ cliente: CLIENTE, endereco: null });
+    ).toEqual({ cliente: CLIENTE, endereco: null, enderecoFiscal: ENDERECO });
+  });
+
+  it('★ a stored FISCAL endereço of another cliente ⇒ no cliente filled; of the same ⇒ filled (the guard covers both stored endereços)', () => {
+    expect(
+      parClienteEnderecoAmazon(
+        { enderecoFiscalOuterRef: 'documents/clientes/outro/enderecos/e' },
+        resolvido,
+      ),
+    ).toEqual({ cliente: null, endereco: null, enderecoFiscal: null });
+    expect(
+      parClienteEnderecoAmazon(
+        { enderecoFiscalOuterRef: 'documents/clientes/cli-1/enderecos/e' },
+        resolvido,
+      ),
+    ).toEqual({ cliente: CLIENTE, endereco: ENDERECO, enderecoFiscal: null });
+    // An unreadable stored fiscal ref owns nothing, so it pairs with no cliente.
+    expect(
+      parClienteEnderecoAmazon({ enderecoFiscalOuterRef: 'pedidos/x/enderecos/y' }, resolvido)
+        .cliente,
+    ).toBeNull();
+  });
+
+  it('★ each endereço ref is fill-once on its OWN field: a stored delivery ref leaves the empty fiscal one to fill, and back; NEAR-MISS: an empty string is empty', () => {
+    const stored = 'documents/clientes/cli-1/enderecos/guardado';
+    expect(
+      parClienteEnderecoAmazon(
+        { clientePedidoOuterRef: CLIENTE, freteInicial: { enderecoFreteOuterReference: stored } },
+        resolvido,
+      ),
+    ).toEqual({ cliente: null, endereco: null, enderecoFiscal: ENDERECO });
+    expect(
+      parClienteEnderecoAmazon(
+        { clientePedidoOuterRef: CLIENTE, enderecoFiscalOuterRef: stored },
+        resolvido,
+      ),
+    ).toEqual({ cliente: null, endereco: ENDERECO, enderecoFiscal: null });
+    expect(
+      parClienteEnderecoAmazon(
+        { clientePedidoOuterRef: CLIENTE, enderecoFiscalOuterRef: '' },
+        resolvido,
+      ).enderecoFiscal,
+    ).toBe(ENDERECO);
+  });
+
+  it('★ PAIRING: a resolved endereço under ANOTHER cliente than the pedido’s is never the fiscal one; NEAR-MISS: under the same, it is', () => {
+    const doOutro = 'documents/clientes/outro/enderecos/e';
+    expect(
+      parClienteEnderecoAmazon(
+        { clientePedidoOuterRef: CLIENTE },
+        { clienteRef: null, enderecoRef: doOutro },
+      ).enderecoFiscal,
+    ).toBeNull();
+    expect(
+      parClienteEnderecoAmazon(
+        { clientePedidoOuterRef: CLIENTE },
+        { clienteRef: null, enderecoRef: ENDERECO },
+      ).enderecoFiscal,
+    ).toBe(ENDERECO);
+    // No cliente on the pedido and none resolved ⇒ nothing to pair with.
+    expect(
+      parClienteEnderecoAmazon(null, { clienteRef: null, enderecoRef: ENDERECO }).enderecoFiscal,
+    ).toBeNull();
   });
 
   it('the bare stored form of a ref pairs with the canonical one', () => {
@@ -1489,7 +1786,7 @@ describe('parClienteEnderecoAmazon — never a cliente beside another cliente’
     expect(clienteDoEnderecoAmazon('pedidos/x/enderecos/y')).toBeNull();
     expect(
       parClienteEnderecoAmazon({ clientePedidoOuterRef: 'clientes/cli-1' }, resolvido),
-    ).toEqual({ cliente: null, endereco: ENDERECO });
+    ).toEqual({ cliente: null, endereco: ENDERECO, enderecoFiscal: ENDERECO });
   });
 });
 
@@ -2374,6 +2671,94 @@ describe('★ PR 5-f — a money shape the pagamento check cannot see ⇒ a pedi
     await zero.importar(comImposto('0.00'));
     expect(incidente(zero, 'amz-imposto-destacado')).toBeUndefined();
     expect(linhasDoCodigo(zero, 'imposto-destacado')).toEqual([]);
+  });
+});
+
+describe('★ a discount Amazon paid (a Pix discount): no pagamento-divergente, ONE INFO count line', () => {
+  /** One 100.00 line paid 95.00 by Pix, with `recebido` as the seller's proceeds. */
+  const pix = (recebido: string) =>
+    pedido({
+      status: 'UNSHIPPED',
+      linhas: [linhaAmazon('L1', { qtd: 1, preco: '100.00' })],
+      pagamento: [execucaoAmazon('Pix', '95.00')],
+      extra: { ...comprador(), proceeds: { grandTotal: brl(recebido) } },
+    });
+  const linhasDoEvento = (ex: Execucao) =>
+    ex.h.log.linhas.filter(
+      (l) => l.meta?.evento === 'pedido' && l.meta.codigo === 'desconto-coberto-pela-amazon',
+    );
+
+  it('proceeds = the note’s total ⇒ the pagamento at the total (Pix), no incidente, the line at INFO with ids only', async () => {
+    const ex = montar();
+    await ex.importar(pix('100.00'));
+    expect(ex.h.db.ler(`${CAMINHO}/pagamentos/${PEDIDO_ID}`)).toMatchObject({
+      valor: 100,
+      forma_de_pagamento: FORMA_PAGAMENTO.pix,
+      status_pagamento: STATUS_PAGAMENTO.aprovado,
+    });
+    expect(incidente(ex, 'amz-pagamento-divergente')).toBeUndefined();
+    const linhas = linhasDoEvento(ex);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]?.nivel).toBe('info');
+    expect(linhas[0]?.meta).toMatchObject({ pedido: ORDER_ID_TESTE, conta: CONTA_IMPORTADOR });
+    // Counts only: never an amount.
+    expect(JSON.stringify(linhas[0]?.meta)).not.toMatch(/95|100/);
+  });
+
+  it('NEAR-MISS: proceeds one centavo below ⇒ amz-pagamento-divergente, as before, and no line', async () => {
+    const ex = montar();
+    await ex.importar(pix('99.99'));
+    expect(incidente(ex, 'amz-pagamento-divergente')).toMatchObject({
+      subtipo: 'pagamento-divergente',
+    });
+    expect(ex.h.db.ler(`${CAMINHO}/pagamentos/${PEDIDO_ID}`)).toMatchObject({ valor: 100 });
+    expect(linhasDoEvento(ex)).toEqual([]);
+  });
+});
+
+describe('★ an excess Amazon kept (likely card instalment interest): no pagamento-divergente, the excess in juros, ONE INFO count line', () => {
+  /** One 80.15 line paid 82.76 (a `Standard` execution), with `recebido` as the seller's proceeds. */
+  const acima = (recebido: string) =>
+    pedido({
+      status: 'UNSHIPPED',
+      linhas: [linhaAmazon('L1', { qtd: 1, preco: '80.15' })],
+      pagamento: [execucaoAmazon('Standard', '82.76')],
+      extra: { ...comprador(), proceeds: { grandTotal: brl(recebido) } },
+    });
+  const linhasDoEvento = (ex: Execucao) =>
+    ex.h.log.linhas.filter(
+      (l) => l.meta?.evento === 'pedido' && l.meta.codigo === 'acrescimo-retido-pela-amazon',
+    );
+
+  it('proceeds = the note’s total ⇒ the pagamento at the total with the 2.61 in juros, no incidente, the line at INFO with ids only', async () => {
+    const ex = montar();
+    await ex.importar(acima('80.15'));
+    expect(ex.h.db.ler(`${CAMINHO}/pagamentos/${PEDIDO_ID}`)).toMatchObject({
+      valor: 80.15,
+      juros: 2.61,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      status_pagamento: STATUS_PAGAMENTO.aprovado,
+    });
+    expect(incidente(ex, 'amz-pagamento-divergente')).toBeUndefined();
+    const linhas = linhasDoEvento(ex);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]?.nivel).toBe('info');
+    expect(linhas[0]?.meta).toMatchObject({ pedido: ORDER_ID_TESTE, conta: CONTA_IMPORTADOR });
+    // Counts only: never an amount.
+    expect(JSON.stringify(linhas[0]?.meta)).not.toMatch(/82\.76|80\.15|2\.61/);
+  });
+
+  it('NEAR-MISS: proceeds one centavo below ⇒ amz-pagamento-divergente at Σ, no juros, and no line', async () => {
+    const ex = montar();
+    await ex.importar(acima('80.14'));
+    expect(incidente(ex, 'amz-pagamento-divergente')).toMatchObject({
+      subtipo: 'pagamento-divergente',
+    });
+    expect(ex.h.db.ler(`${CAMINHO}/pagamentos/${PEDIDO_ID}`)).toMatchObject({
+      valor: 82.76,
+      juros: null,
+    });
+    expect(linhasDoEvento(ex)).toEqual([]);
   });
 });
 

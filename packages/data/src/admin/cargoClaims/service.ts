@@ -6,7 +6,6 @@ import {
   ACCESS_ACTION as A,
   ACCESS_PHASE as P,
   accessCommandSchema,
-  isSuperUserBits,
   type AccessCommand,
   type AccessOperation,
 } from '@delfrance/schemas';
@@ -31,6 +30,9 @@ import {
   usuarioAccessSchema,
 } from './claims';
 
+const EMAIL_ALREADY_EXISTS = 'auth/email-already-exists';
+const EMAIL_ALREADY_EXISTS_MESSAGE = 'Este e-mail já está em uso. Informe outro e-mail.';
+
 export function snapshotVersion(doc: DocumentSnapshot): string | null {
   return doc.exists && doc.updateTime
     ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}`
@@ -42,6 +44,9 @@ function targetRef(db: Firestore, command: AccessCommand) {
     {},
     command.targetId,
   );
+}
+function currentUserAccess(command: AccessCommand, target: DocumentSnapshot) {
+  return !isCargo({ command }) && target.exists ? usuarioAccessSchema.parse(target.data()) : null;
 }
 function fingerprint(command: AccessCommand) {
   return createHash('sha256')
@@ -102,6 +107,9 @@ export async function startAccessOperation(
           'Identificador já utilizado com outro comando.',
         );
       }
+      if (op.phase === P.provisioning && command.usuario?.isSuperUser) {
+        await actorCeiling(db, input.actorId, input.tokenBits, { tx, requireSuperUser: true });
+      }
       return op;
     }
     const control = await tx.get(controlRef);
@@ -114,7 +122,11 @@ export async function startAccessOperation(
         'VERSION_CONFLICT',
         'O registro foi alterado. Recarregue a página.',
       );
-    const ceiling = await actorCeiling(db, input.actorId, input.tokenBits, tx);
+    const old = currentUserAccess(command, current);
+    const ceiling = await actorCeiling(db, input.actorId, input.tokenBits, {
+      tx,
+      requireSuperUser: old?.isSuperUser === true || command.usuario?.isSuperUser === true,
+    });
     if ((BigInt(command.cargo?.permissoes ?? '0') & ~ceiling) !== 0n) {
       throw new AccessError(
         403,
@@ -123,14 +135,6 @@ export async function startAccessOperation(
       );
     }
     if (!isCargo({ command })) {
-      const old = current.exists ? usuarioAccessSchema.parse(current.data()) : null;
-      if ((old?.isSuperUser || command.usuario?.isSuperUser) && !isSuperUserBits(ceiling)) {
-        throw new AccessError(
-          403,
-          'SUPERUSER_PERMISSION',
-          'Apenas superusuários podem alterar superusuários.',
-        );
-      }
       if (command.usuario && command.action === A.createUser) {
         const roles = await readCargos(db, command.usuario.cargos, tx);
         prepareClaims(command.usuario, roles, { disabled: false, customClaims: {} }, ceiling);
@@ -288,7 +292,12 @@ async function commitMutation(db: Firestore, op: AccessOperation) {
       throw new AccessError(409, 'VERSION_CONFLICT', 'O registro mudou durante a validação.');
     // All supported permission writers remain excluded by the global slot.
     // Re-read actor data nonetheless; no stale token can authorize the commit.
-    const currentCeiling = await actorCeiling(db, op.actorId, BigInt(op.ceiling), tx);
+    const currentAccess = currentUserAccess(op.command, target);
+    const currentCeiling = await actorCeiling(db, op.actorId, BigInt(op.ceiling), {
+      tx,
+      requireSuperUser:
+        currentAccess?.isSuperUser === true || op.command.usuario?.isSuperUser === true,
+    });
     if ((BigInt(op.ceiling) & ~currentCeiling) !== 0n)
       throw new AccessError(
         403,
@@ -509,7 +518,7 @@ export async function retryAccessOperation(
     // a new mutation. Preserve the original actor's accepted authorization,
     // including self-demotion; other actors must cover the original ceiling.
     if (actorId !== op.actorId) {
-      const ceiling = await actorCeiling(db, actorId, tokenBits, tx);
+      const ceiling = await actorCeiling(db, actorId, tokenBits, { tx });
       if ((BigInt(op.ceiling) & ~ceiling) !== 0n)
         throw new AccessError(
           403,
@@ -528,9 +537,56 @@ export async function retryAccessOperation(
   });
 }
 
+function isRejectedForDuplicateEmail(op: AccessOperation) {
+  return op.phase === P.rejected && op.errorCode === EMAIL_ALREADY_EXISTS;
+}
+
+function duplicateEmailError(id: string) {
+  return new AccessError(409, EMAIL_ALREADY_EXISTS, EMAIL_ALREADY_EXISTS_MESSAGE, id);
+}
+
+async function rejectDuplicateEmail(db: Firestore, id: string) {
+  const opRef = accessOperations.docRef(db, {}, id);
+  const controlRef = accessControl.docRef(db, {}, 'current');
+  return db.runTransaction(async (tx) => {
+    const doc = await tx.get(opRef);
+    if (!doc.exists) return false;
+    const op = accessOperations.parse(doc.data());
+    if (isRejectedForDuplicateEmail(op)) return true;
+    const control = await tx.get(controlRef);
+    if (
+      !control.exists ||
+      accessControl.parse(control.data()).activeId !== id ||
+      op.phase !== P.provisioning ||
+      op.committed
+    )
+      return false;
+
+    const now = Date.now();
+    tx.update(opRef, {
+      phase: P.rejected,
+      errorCode: EMAIL_ALREADY_EXISTS,
+      errorMessage: EMAIL_ALREADY_EXISTS_MESSAGE,
+      errorTarget: op.command.targetId,
+      finishedAt: now,
+      progressAt: now,
+      leaseOwner: null,
+      leaseUntil: 0,
+    });
+    tx.set(controlRef, { activeId: null, lastId: id });
+    return true;
+  });
+}
+
 // The API never persists a password. Reserve a deterministic Auth UID before
 // provisioning; a crashed response is recoverable by the watchdog's UID lookup.
-export async function provisionAccessUser(auth: Auth, op: AccessOperation, password: string) {
+export async function provisionAccessUser(
+  db: Firestore,
+  auth: Auth,
+  op: AccessOperation,
+  password: string,
+) {
+  if (isRejectedForDuplicateEmail(op)) throw duplicateEmailError(op.id);
   if (op.phase !== P.provisioning) return;
   const user = op.command.usuario!;
   const existing = await getAuthUser(auth, op.command.targetId);
@@ -550,7 +606,11 @@ export async function provisionAccessUser(auth: Auth, op: AccessOperation, passw
       password,
     });
   } catch (err) {
-    if (err instanceof auth.errorType && err.code === 'auth/uid-already-exists') return;
-    throw err;
+    if (!(err instanceof auth.errorType)) throw err;
+    if (err.code === 'auth/uid-already-exists') return;
+    if (err.code !== EMAIL_ALREADY_EXISTS) throw err;
+    // A concurrent retry can create this operation's account after the first lookup.
+    if (await getAuthUser(auth, op.command.targetId)) return;
+    if (await rejectDuplicateEmail(db, op.id)) throw duplicateEmailError(op.id);
   }
 }

@@ -111,6 +111,42 @@ describe('the marketplace variation link fields that stay tolerant JSON', () => 
     expect(linkVariacoesLiSchema.safeParse({ legacy: ['v1', 1, null] }).success).toBe(false);
     expect(linkVariacoesLiSchema.safeParse({ integracaoLiId: 'CONTA1' }).success).toBe(false);
   });
+
+  it('★ the Amazon pre-fill field (step 11) accepts any JSON list, and a stored entry survives a parse exactly', () => {
+    // Opaque on purpose: the entry's shape comes with the field's first reader.
+    const entrada = { chaveInventada: 'valor inventado', lista: ['v1', 1, null] };
+    for (const valor of [null, [], [{}], [entrada], ['x', 1, null]]) {
+      expect(
+        grupoDeVariacoesSchema.safeParse({ nome: 'Cor', vinculosVariacoesAmazon: valor }).success,
+        JSON.stringify(valor),
+      ).toBe(true);
+    }
+    expect(
+      grupoDeVariacoesSchema.parse({ nome: 'Cor', vinculosVariacoesAmazon: [entrada] })
+        .vinculosVariacoesAmazon,
+    ).toEqual([entrada]);
+    // An absent field stays absent: a strip-parse writer never adds the key.
+    expect('vinculosVariacoesAmazon' in grupoDeVariacoesSchema.parse({ nome: 'Cor' })).toBe(false);
+  });
+
+  it('⚠️ NEAR-MISS: the Amazon pre-fill field refuses a value that is not a list', () => {
+    for (const valor of ['x', { contaId: 'c1' }, 1]) {
+      expect(
+        grupoDeVariacoesSchema.safeParse({ nome: 'Cor', vinculosVariacoesAmazon: valor }).success,
+        JSON.stringify(valor),
+      ).toBe(false);
+    }
+  });
+
+  it('the old Amazon field still parses unchanged beside the new one', () => {
+    const lido = grupoDeVariacoesSchema.parse({
+      nome: 'Cor',
+      linksVariacoesAmazon: ['legacy-id'],
+      vinculosVariacoesAmazon: null,
+    });
+    expect(lido.linksVariacoesAmazon).toEqual(['legacy-id']);
+    expect(lido.vinculosVariacoesAmazon).toBeNull();
+  });
 });
 
 describe('tipoVariacaoSchema + labels', () => {

@@ -22,6 +22,8 @@ describe('usuarioSchema', () => {
       isSuperUser: false,
       jaFoiColaborador: false,
       jaFoiSuperUser: false,
+      timestamp: null,
+      ultimaModificacao: null,
       externalId: null,
     });
   });

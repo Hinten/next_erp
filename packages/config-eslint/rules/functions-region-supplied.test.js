@@ -102,6 +102,15 @@ const REGION_COMMANDS = [
     filter: '@delfrance/amazon-app',
   },
   { command: 'playwright test', variable: 'NEXT_PUBLIC_FUNCTIONS_REGION' },
+  // `functions-deploy-run.mjs deploy` runs `firebase deploy`, whose predeploy hooks
+  // run `tools/deploy-env/preflight.mjs` FIRST — and that refuses outright, before
+  // any build, when FUNCTIONS_REGION is unset (every codebase) or
+  // MERCADO_LIVRE_TASKS_REGION is (the mercado-livre leg). Measured against the
+  // preflight's own `inlined` table, where both defaults are `null`. The ML row
+  // stays file-wide rather than filtered: the leg is a matrix value, so the job
+  // body never names the codebase.
+  { command: 'functions-deploy-run.mjs deploy', variable: 'FUNCTIONS_REGION' },
+  { command: 'functions-deploy-run.mjs deploy', variable: 'MERCADO_LIVRE_TASKS_REGION' },
 ];
 
 /**
@@ -117,6 +126,7 @@ const KNOWN_BUILDERS = [
   '.github/workflows/ci-mercado-livre.yml',
   '.github/workflows/ci-shopee.yml',
   '.github/workflows/ci-storage.yml',
+  '.github/workflows/deploy-functions-production.yml',
   '.github/workflows/e2e-emulator.yml',
   '.github/workflows/e2e-reusable.yml',
 ];

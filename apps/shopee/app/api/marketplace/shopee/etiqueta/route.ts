@@ -11,15 +11,17 @@
  * IS the resume path and nothing is stored between calls (R-o: this route
  * writes ZERO documents).
  *
- * ## Auth — `PERM.frete.read`, and `frete.write` only to ARRANGE (R-h)
+ * ## Auth — `PERM.frete.read`, and `pedido.write` or `frete.write` to ARRANGE (R-h)
  *
  * A reprint is a read (ML's `etiqueta` and Melhor Envio's `imprimir` are
- * `frete.read`); `ship_order` is an irreversible act (Melhor Envio's `comprar`
- * is `frete.write`). This route is both, so the base bit is `frete.read` and
- * the runner receives `podeProgramar = hasPerm(perms, PERM.frete.write)`: it
- * answers `sem-permissao` (403) BEFORE `get_shipping_parameter` when an
- * arrange is due and the caller lacks it. A caller with `frete.read` alone
- * still prints an ARRANGED package (S37).
+ * `frete.read`); `ship_order` is an irreversible act. This route is both, so
+ * the base bit is `frete.read` and the runner receives
+ * `podeProgramar = podeDespacharNoMarketplace(perms)` — `pedido.write` or
+ * `frete.write` (`@delfrance/auth`; `frete.write` alone shut the packers out,
+ * since it also buys Melhor Envio labels and reads its tokens). It answers
+ * `sem-permissao` (403) BEFORE `get_shipping_parameter` when an arrange is due
+ * and the caller lacks both. A caller with `frete.read` alone still prints an
+ * ARRANGED package (S37).
  *
  * ## The ladder — every body rung before any read
  *
@@ -68,17 +70,20 @@
  * `SHOPEE_REAUTH_REQUIRED`, 503 on the network, 502 on a schema drift, …), and
  * anything else rethrows (rule 6).
  *
- * ⚠️ PII: ONE log line here, and only for a `recusa-desconhecida` that carries
+ * ⚠️ PII: two log lines here. One for a `recusa-desconhecida` that carries
  * a `shopeeCode` — `{ op, code }`, the op slug and the token-gated canonical
  * code (review 1, R3-F1), which the 409 body also carries as the optional
- * `shopeeCode`. No answer and no log carries the access key, a tracking
+ * `shopeeCode`. And `[shopee/etiqueta] diagnostico`, once per call that reached
+ * the runner: the result's slugs and counts plus every step and classified
+ * Shopee answer as tokens (`diagnosticoEtiqueta.ts`, 2026-12-14). No answer and
+ * no log carries the access key, a tracking
  * number, an address, Shopee's sentence or the bytes of anything but the label
  * itself. The filename carries the pedido's `numero` under Mercado Livre's
  * guard and a package's POSITION — never a package number
  * (`pendenteEtiqueta.ts`).
  */
 import { NextResponse } from 'next/server';
-import { hasPerm } from '@delfrance/auth';
+import { hasPerm, podeDespacharNoMarketplace } from '@delfrance/auth';
 import { pedidoCollection } from '@delfrance/data/admin/collections';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
@@ -92,6 +97,7 @@ import {
   avaliarPedidoParaEtiquetaShopee,
 } from '@/lib/shopee/etiqueta/alvoEtiqueta';
 import { TAMANHO_MAX_PACOTE } from '@/lib/shopee/etiqueta/constantesEtiqueta';
+import { coletorDiagnosticoEtiqueta } from '@/lib/shopee/etiqueta/diagnosticoEtiqueta';
 import {
   executarEtiquetaShopee,
   type ResultadoEtiqueta,
@@ -291,6 +297,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!conta.ok) return recusar(conta.motivo);
 
   // ---- the runner. ----
+  const diagnostico = coletorDiagnosticoEtiqueta();
   let r: ResultadoEtiqueta;
   try {
     const client = (await loadShopeeContext(db, prova.contaId)).createShopClient();
@@ -299,14 +306,18 @@ export async function POST(req: Request): Promise<NextResponse> {
         client,
         agora: () => Date.now(),
         dormir,
-        podeProgramar: hasPerm(permissoes, PERM.frete.write),
+        podeProgramar: podeDespacharNoMarketplace(permissoes),
+        diagnostico: diagnostico.registrar,
       },
       { orderSn: prova.orderSn, formato, pacote: pacote.valor, envio: envio.valor },
     );
   } catch (err) {
+    console.warn(`[shopee/etiqueta] diagnostico ${JSON.stringify(diagnostico.linha(null))}`);
     if (isShopeeError(err)) return shopeeErrorResponse(err);
     throw err;
   }
+  // The call's steps and Shopee's classified answers, ONE line (tokens only).
+  console.warn(`[shopee/etiqueta] diagnostico ${JSON.stringify(diagnostico.linha(r))}`);
 
   // The dry run is the CLI's alone; the route never asks for it, so a
   // `simulado` here is a defect — a 500, never a 2xx with nothing in it.

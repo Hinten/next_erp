@@ -129,8 +129,22 @@ export interface AjusteIbsCbsItem {
   readonly grupo: GrupoAjusteRtc;
   readonly vIBS: number;
   readonly vCBS: number;
-  /** `AAAA-MM` — `gAjusteCompet` only. */
+  /**
+   * `AAAA-MM` — required by `gTransfCred` (UB106a, NT 2025.002 v1.60 /
+   * PL_010i) and `gAjusteCompet` (UB113): `grupoExigeCompetencia`. Ignored by
+   * the other groups.
+   */
   readonly competApur: string | null;
+}
+
+/** The item's `competApur`, or a throw: the group cannot be emitted without it. */
+function competApurDe(a: AjusteIbsCbsItem): string {
+  if (a.competApur == null || !COMPETENCIA_AAAA_MM.test(a.competApur)) {
+    throw new NFeTributeError(
+      `${a.grupo} requires competApur as AAAA-MM, got ${JSON.stringify(a.competApur)}`,
+    );
+  }
+  return a.competApur;
 }
 
 /**
@@ -148,20 +162,17 @@ export function buildIBSCBSAjuste(a: AjusteIbsCbsItem): TTribNFe {
       return {
         ...base,
         gTransfCred: {
+          // UB106a — 1-1 since NT 2025.002 v1.60; SEFAZ refuses the lote (225) without it.
+          competApur: competApurDe(a),
           vIBS: fmtMoney('gTransfCred.vIBS', a.vIBS),
           vCBS: fmtMoney('gTransfCred.vCBS', a.vCBS),
         },
       };
     case GRUPO_AJUSTE_RTC.ajusteCompet:
-      if (a.competApur == null || !COMPETENCIA_AAAA_MM.test(a.competApur)) {
-        throw new NFeTributeError(
-          `gAjusteCompet requires competApur as AAAA-MM, got ${JSON.stringify(a.competApur)}`,
-        );
-      }
       return {
         ...base,
         gAjusteCompet: {
-          competApur: a.competApur,
+          competApur: competApurDe(a),
           vIBS: fmtMoney('gAjusteCompet.vIBS', a.vIBS),
           vCBS: fmtMoney('gAjusteCompet.vCBS', a.vCBS),
         },

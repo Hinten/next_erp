@@ -9,11 +9,83 @@ import {
   isSameCliente,
   isSameEmail,
   isSameTelefone,
+  escolherClienteAmbiguo,
+  nomeDoContato,
+  nomePlaceholder,
   normalizeNome,
   sanitizeTelefone,
   shouldUpdateName,
   telefoneLookupShapes,
 } from './clienteIdentity';
+
+describe('nomePlaceholder', () => {
+  it('treats blank, Anônimo, one grapheme and phone-only strings as placeholders', () => {
+    for (const nome of [
+      null,
+      '',
+      '   ',
+      'Anônimo',
+      'anonimo',
+      'A',
+      '.',
+      '  B  ',
+      '👍🏽',
+      '+55 11 98765-4321',
+      '123',
+    ])
+      expect(nomePlaceholder(nome)).toBe(true);
+  });
+
+  it('keeps every real name, even a two-letter one', () => {
+    for (const nome of ['Jo', 'Ana', 'Ana Maria', 'Lú', 'A.', '🙂🙂', 'Loja 2'])
+      expect(nomePlaceholder(nome)).toBe(false);
+  });
+});
+
+describe('nomeDoContato', () => {
+  it('prefers the first real candidate, in order', () => {
+    expect(nomeDoContato(['.', 'Maria Silva'], '5511987654321')).toBe('Maria Silva');
+    expect(nomeDoContato(['Maria', 'Maria Silva'], '5511987654321')).toBe('Maria');
+  });
+
+  it('falls back to the formatted phone when every candidate is a placeholder', () => {
+    expect(nomeDoContato(['.', '', null], '5511987654321')).toBe('+55 (11) 98765-4321');
+    expect(nomeDoContato([], '14155552671')).toBe('+14155552671');
+  });
+
+  it('without a phone keeps even a one-character name rather than none', () => {
+    expect(nomeDoContato(['.'], null)).toBe('.');
+    expect(nomeDoContato(['', '  '], null)).toBeNull();
+  });
+});
+
+describe('escolherClienteAmbiguo (rule 6)', () => {
+  const c = (id: string, cpf_cnpj: string | null, timestamp: number | null) => ({
+    id,
+    cpf_cnpj,
+    timestamp,
+  });
+
+  it('prefers a valid CPF/CNPJ over a newer cliente without one', () => {
+    expect(escolherClienteAmbiguo([c('b', null, 20), c('a', '52998224725', 10)]).id).toBe('a');
+  });
+
+  it('ignores an INVALID document', () => {
+    expect(escolherClienteAmbiguo([c('b', '11111111111', 10), c('a', null, 20)]).id).toBe('a');
+  });
+
+  it('then the most recently created, an unknown date being the oldest', () => {
+    expect(escolherClienteAmbiguo([c('a', null, null), c('b', null, 5)]).id).toBe('b');
+  });
+
+  it('then the smallest id on a full tie', () => {
+    expect(escolherClienteAmbiguo([c('z', null, 5), c('m', null, 5)]).id).toBe('m');
+  });
+
+  it('refuses an empty list', () => {
+    expect(() => escolherClienteAmbiguo([])).toThrow(RangeError);
+  });
+});
 
 const CPF = '52998224725';
 const CPF_PUNCTUATED = '529.982.247-25';
@@ -201,6 +273,14 @@ describe('shouldUpdateName', () => {
   it('accepts a multi-word name over anything', () => {
     expect(shouldUpdateName('Ana', 'Ana Maria Souza')).toBe(true);
     expect(shouldUpdateName('Ana Maria Souza', 'Ana Maria de Souza')).toBe(true);
+  });
+
+  it('a placeholder never overwrites, and a stored placeholder always yields', () => {
+    expect(shouldUpdateName('Ana', '.')).toBe(false);
+    expect(shouldUpdateName(null, 'A')).toBe(false);
+    expect(shouldUpdateName('Ana', 'Anônimo')).toBe(false);
+    expect(shouldUpdateName('.', 'Ana')).toBe(true);
+    expect(shouldUpdateName('+55 (11) 98765-4321', 'Ana')).toBe(true);
   });
 });
 

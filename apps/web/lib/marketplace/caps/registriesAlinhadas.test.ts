@@ -54,8 +54,13 @@ const TODOS_OS_TIPOS = Object.values(INTEGRACAO_TIPO);
  * structural reason: `vereditoCanal` answers `canal-nao-implementado` BEFORE it
  * consults any provider map, so the dialog's warning, the run's `suportado` and
  * the registry's `resolve*Provider` all still report that channel as not built.
- * The row is unreachable, not offered. The middle state is pinned per pair below,
- * so a flip turns its own pair red.
+ * The row is unreachable, not offered — with ONE deliberate exception: the
+ * price registry's `PRECO_LIBERADO_ANTES_DO_FLIP` (`preco/registry.ts`, the
+ * owner's decision of 2026-12-21) opens `suportePrecoDoCanal` for
+ * (preco, Loja Integrada) while its caps row stays `false`. This test reads the
+ * caps through `vereditoCanal` directly, so the pair stays pinned here all the
+ * same. The middle state is pinned per pair below, so a flip turns its own pair
+ * red.
  *
  * Keyed by the PAIR, never by the tipo: these channels' other action (the pause
  * row of each) must keep passing the equality loop until its own row lands.

@@ -12,6 +12,9 @@
     "test": "vitest run",
     "test:tasks": "vitest run --config vitest.tasks.config.ts",
     "sanitizar": "tsx scripts/sanitizar.ts",
+    "pedidos:a-despachar": "dotenv -e ../../.env.local -- tsx scripts/pedidos-a-despachar.ts",
+    "conta:autorizacao-manual": "dotenv -e ../../.env.local -- tsx scripts/conta-autorizacao-manual.ts",
+    "vinculos:reparar-asin": "dotenv -e ../../.env.local -- tsx scripts/vinculos-reparar-asin.ts",
     "clean": "rm -rf .next .turbo dist coverage"
   },
   "dependencies": {

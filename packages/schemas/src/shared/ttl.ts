@@ -168,6 +168,19 @@ export interface TtlPolicy {
  */
 export const TTL_POLICIES: readonly TtlPolicy[] = [
   {
+    collectionGroup: 'mcpSessions',
+    motivo: 'MCP OAuth sessions expire after ten minutes or up to seven days with offline access.',
+  },
+  {
+    collectionGroup: 'mcpCredentials',
+    motivo: 'MCP consent requests, single-use codes, spent refresh tokens and request counters.',
+  },
+  {
+    collectionGroup: 'mcpUploads',
+    motivo:
+      'Private MCP photo metadata and every binary chunk expire individually after seven days.',
+  },
+  {
     collectionGroup: 'historicoDeModificacoes',
     motivo:
       'apps/functions modification-history trigger: produto rows 365 days, pedido rows 6 calendar years; ' +
@@ -211,5 +224,13 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
     motivo:
       'apps/amazon price run: each part, 7 days after the page that wrote it (past the 48-hour ' +
       'wait of its feed batches). The run document (precosAmazon) is never stamped.',
+  },
+  {
+    collectionGroup: 'importacoesManuaisAmazon',
+    motivo: 'apps/amazon manual order import: each request receipt, 24 hours after submission.',
+  },
+  {
+    collectionGroup: 'importacoesManuaisPedidoLojaIntegrada',
+    motivo: 'Loja Integrada manual order import: each request, seven days after submission.',
   },
 ];

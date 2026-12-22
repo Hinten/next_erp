@@ -1,8 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
 // /api/nfe/* endpoints are called from the apps/web browser (a different
-// origin in both dev and prod), so the CORS preflight rules from
-// apps/integrations apply here too. processar-pendentes is also reachable
+// origin in both dev and prod), so the same CORS preflight rules as
+// the other channel backends apply here too. processar-pendentes is also reachable
 // from Cloud Scheduler (server-to-server, no preflight) — the matcher
 // covers it harmlessly because OPTIONS isn't issued there.
 //

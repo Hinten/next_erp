@@ -157,6 +157,7 @@ const ORIGINAL: Doc = {
   linksVariacoesli: [MEIA_BOCA, LINK],
   linksVariacoesShopee: [LINK_SHOPEE],
   linksVariacoesAmazon: [{ chaveInventada: 'valor inventado', variantes: ['v1'] }],
+  vinculosVariacoesAmazon: [{ chaveInventada: 'valor inventado' }],
 };
 
 async function esperar() {
@@ -215,6 +216,7 @@ describe('/variacoes/novo?copyFrom', () => {
         linksVariacoesli: null,
         linksVariacoesShopee: null,
         linksVariacoesAmazon: null,
+        vinculosVariacoesAmazon: null,
       }),
     );
     expect(h.docs.get(ORIGEM)).toStrictEqual(ORIGINAL);

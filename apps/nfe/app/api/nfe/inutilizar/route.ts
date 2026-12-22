@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { NFeCertError, NFeInutilizacaoError, sanitizeNFeText } from '@delfrance/integrations-nfe';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
+import { comPrazoSefazDaRequisicao } from '@/lib/nfe/prazo-sefaz';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { safeLog } from '@/lib/nfe/log';
 import {
@@ -54,7 +55,7 @@ const bodySchema = z
     path: ['xJust'],
   });
 
-export async function POST(req: Request): Promise<NextResponse> {
+async function tratarPost(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.fiscal.write);
   if ('error' in auth) return auth.error;
 
@@ -111,3 +112,5 @@ export async function POST(req: Request): Promise<NextResponse> {
     });
   }
 }
+
+export const POST = comPrazoSefazDaRequisicao(tratarPost);

@@ -7,6 +7,7 @@
  *   - 200 happy path
  *   - 422 when SEFAZ rejected
  *   - 503 if the runtime is misconfigured; any other boot failure is rethrown
+ *   - 500 + `code: 'NFeEnvioSemRespostaError'` when SEFAZ never answered the send
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -35,11 +36,13 @@ import { ESTADO_NFE } from '@delfrance/schemas';
 import { verifyCaller } from '@/lib/nfe/auth';
 import {
   emitirPedido,
+  MENSAGEM_ENVIO_SEM_RESPOSTA,
   NFeBlockedError,
+  NFeEnvioSemRespostaError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
 } from '@/lib/nfe/orchestrator';
-import { NFeEndpointError } from '@delfrance/integrations-nfe';
+import { NFeEndpointError, NFePartiesError, NFeTransportError } from '@delfrance/integrations-nfe';
 import { getNFeRuntime, NFeRuntimeConfigError } from '@/lib/nfe/runtime';
 
 import { POST } from '../../../../../app/api/nfe/emitir/route';
@@ -129,6 +132,15 @@ describe('POST /api/nfe/emitir', () => {
     expect(res.status).toBe(409);
   });
 
+  it('returns the missing operation code and guidance with HTTP 400', async () => {
+    const error = 'O pedido nº 12345 está sem operação fiscal.';
+    const code = 'OPERACAO_FISCAL_AUSENTE';
+    vi.mocked(emitirPedido).mockRejectedValue(new NFeOrchestratorError(error, code));
+    const res = await POST(req({ pedidoId: 'PED-1' }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error, code });
+  });
+
   it('400 when emitirPedido throws NFeOrchestratorError, message passed through', async () => {
     // A contract pin on the ROUTE only: the NFeOrchestratorError → 400 mapping
     // predates #506, and the #506 fix relies on it to answer an unbuildable tax
@@ -174,6 +186,34 @@ describe('POST /api/nfe/emitir', () => {
     });
     const res = await POST(req({ pedidoId: 'PED-1' }));
     expect(res.status).toBe(422);
+  });
+
+  it('500 with code NFeEnvioSemRespostaError when SEFAZ never answered — the pt-BR guidance, never the transport body', async () => {
+    vi.mocked(emitirPedido).mockRejectedValue(
+      new NFeEnvioSemRespostaError(
+        MENSAGEM_ENVIO_SEM_RESPOSTA,
+        new NFeTransportError('timeout of 60000ms exceeded', 0, '<soap>corpo-bruto</soap>'),
+      ),
+    );
+
+    const res = await POST(req({ pedidoId: 'PED-1' }));
+
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({ error: MENSAGEM_ENVIO_SEM_RESPOSTA, code: 'NFeEnvioSemRespostaError' });
+    expect(JSON.stringify(body)).not.toContain('corpo-bruto');
+  });
+
+  it('400 with code NFePartiesError — a cadastro error raised while BUILDING the NF-e, before any write or send', async () => {
+    // Was the generic 500, which apps/web must call "a NF-e pode ter sido
+    // enviada" — false for a nota that was never built (2026-12-17).
+    const message = "cliente.ie='abc' is not a valid inscrição estadual";
+    vi.mocked(emitirPedido).mockRejectedValue(new NFePartiesError(message));
+
+    const res = await POST(req({ pedidoId: 'PED-1' }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: message, code: 'NFePartiesError' });
   });
 
   it('500 on unexpected library errors', async () => {

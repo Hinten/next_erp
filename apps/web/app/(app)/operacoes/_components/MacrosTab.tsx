@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   Alert,
@@ -30,6 +31,7 @@ import { useSnapshot } from '@delfrance/data/hooks';
 import { nowMillis } from '@delfrance/core/datetime';
 import { regraImpostoCollection } from '@/lib/data/regraImpostoCollection';
 import { categoriaCollection } from '@/lib/data/categoriaCollection';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
@@ -78,6 +80,7 @@ function formFromRegra(r: RegraImposto): MacroForm {
 }
 
 function MacrosManager({ operacaoId, disabled }: { operacaoId: string; disabled?: boolean }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
 
   const q = useMemo(
@@ -190,7 +193,7 @@ function MacrosManager({ operacaoId, disabled }: { operacaoId: string; disabled?
   }
 
   async function handleDelete() {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !canDeleteNow()) return;
     await deleteDoc(regraImpostoCollection.docRef(db, { operacaoId }, deleteTarget));
     setDeleteTarget(null);
   }
@@ -255,7 +258,7 @@ function MacrosManager({ operacaoId, disabled }: { operacaoId: string; disabled?
                 key={produtoPickerKey}
                 collection={produtoCollection}
                 labelField="nome"
-                searchFields={['nome', 'sku']}
+                searchOptions={pesquisarProdutos}
                 fieldName="macro-add-produto"
                 value={null}
                 onChange={addProduto}
@@ -328,21 +331,23 @@ function MacrosManager({ operacaoId, disabled }: { operacaoId: string; disabled?
                 >
                   Editar
                 </Button>
-                <Button
-                  size="xs"
-                  variant="light"
-                  color="red"
-                  onClick={() => setDeleteTarget(id)}
-                  disabled={disabled}
-                >
-                  Excluir
-                </Button>
+                {canDelete && (
+                  <Button
+                    size="xs"
+                    variant="light"
+                    color="red"
+                    onClick={() => setDeleteTarget(id)}
+                    disabled={disabled}
+                  >
+                    Excluir
+                  </Button>
+                )}
               </Group>
             </Group>
           </Card>
         ))}
 
-      {deleteTarget && (
+      {canDelete && deleteTarget && (
         <Alert color="red" title="Excluir regra">
           <Group justify="space-between">
             <Text size="sm">Tem certeza que deseja excluir esta regra?</Text>

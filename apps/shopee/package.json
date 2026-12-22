@@ -22,10 +22,13 @@
     "importar:pedido": "dotenv -e ../../.env.local -- tsx scripts/importar-pedido.ts",
     "reproduzir:pedido": "tsx scripts/reproduzir-pedido.ts",
     "capturar:pedido": "tsx scripts/capturar-pedido.ts",
+    "capturar:auditoria-devolucao": "tsx scripts/capturar-auditoria-devolucao.ts",
     "liquidar:pagamentos": "dotenv -e ../../.env.local -- tsx scripts/liquidar-pagamentos.ts",
     "rastrear:pedido": "dotenv -e ../../.env.local -- tsx scripts/rastrear-pedido.ts",
     "varrer:reservas": "dotenv -e ../../.env.local -- tsx scripts/varrer-reservas.ts",
     "importar:devolucao": "dotenv -e ../../.env.local -- tsx scripts/importar-devolucao.ts",
+    "pedidos:a-despachar": "dotenv -e ../../.env.local -- tsx scripts/pedidos-a-despachar.ts",
+    "reparar:linhas-legadas": "dotenv -e ../../.env.local -- tsx scripts/reparar-linhas-legadas.ts",
     "clean": "rm -rf .next .turbo dist coverage"
   },
   "dependencies": {
@@ -41,6 +44,7 @@
     "next": "16.5.1",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "undici": "^7.25.0",
     "zod": "catalog:"
   },
   "devDependencies": {

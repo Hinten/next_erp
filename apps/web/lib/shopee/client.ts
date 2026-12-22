@@ -46,25 +46,30 @@
  */
 import { useMemo } from 'react';
 import type { z } from 'zod';
-import type {
-  AcaoStatusAnuncio,
-  AlvoEdicaoShopee,
-  AtributoShopeeRequisicao,
-  CamposRascunhoShopee,
-  ConteudoRascunhoShopee,
-  corpoAtualizarRascunhoShopeeSchema,
-  corpoCriarRascunhoShopeeSchema,
-  corpoDescartarEdicoesAnuncioShopeeSchema,
-  corpoDescartarRascunhoShopeeSchema,
-  importacaoShopeeOptionsSchema,
-  MarcaRascunhoShopee,
-  ModoBuscaAnuncioShopee,
-  RespostaBuscaAnunciosShopee,
-  RespostaImportarAnuncioShopee,
-} from '@delfrance/schemas';
 import {
+  ROTAS_AUDITORIA_DEVOLUCAO,
+  respostaAuditoriaDevolucaoSchema,
   respostaBuscaAnunciosShopeeSchema,
   respostaImportarAnuncioShopeeSchema,
+  respostaImportarPedidoShopeeSchema,
+  type AcaoStatusAnuncio,
+  type AlvoEdicaoShopee,
+  type AtributoShopeeRequisicao,
+  type CamposRascunhoShopee,
+  type ConteudoRascunhoShopee,
+  type corpoAtualizarRascunhoShopeeSchema,
+  type corpoCriarRascunhoShopeeSchema,
+  type corpoDescartarEdicoesAnuncioShopeeSchema,
+  type corpoDescartarRascunhoShopeeSchema,
+  type importacaoShopeeOptionsSchema,
+  type ImportarPedidoShopeeInput,
+  type MarcaRascunhoShopee,
+  type ModoBuscaAnuncioShopee,
+  type PedidoAuditoriaDevolucao,
+  type RespostaAuditoriaDevolucao,
+  type RespostaBuscaAnunciosShopee,
+  type RespostaImportarAnuncioShopee,
+  type RespostaImportarPedidoShopee,
 } from '@delfrance/schemas';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
@@ -542,6 +547,7 @@ export interface DescartarRascunhoShopeeInput {
 }
 
 export interface ShopeeClient {
+  importarPedido(input: ImportarPedidoShopeeInput): Promise<RespostaImportarPedidoShopee>;
   buscarAnuncios(input: {
     integracaoId: string;
     modo: ModoBuscaAnuncioShopee;
@@ -559,8 +565,8 @@ export interface ShopeeClient {
   /** Connection status — the two clocks. Always 200 (PERM.integracao.read). */
   conta(integracaoId: string): Promise<ShopeeContaStatus>;
   /**
-   * ONE call of the label flow (PERM.frete.read; an arrange needs frete.write,
-   * answered as a 403 otherwise). Stateless on both sides: the caller loops on
+   * ONE call of the label flow (PERM.frete.read; an arrange needs pedido.write
+   * or frete.write, answered as a 403 otherwise). Stateless on both sides: the caller loops on
    * the 202s, and re-calling IS the resume path.
    *
    * ⚠️ An abort through `opts.signal` surfaces like every other transport
@@ -597,6 +603,15 @@ export interface ShopeeClient {
    * network error with no CORS headers. Never retry it automatically.
    */
   reclamacaoAcao(input: ReclamacaoAcaoShopeeInput): Promise<ShopeeReclamacaoAcaoResposta>;
+  /**
+   * "Auditar devolução no marketplace": run ONE check of a devolução's origin
+   * order now and answer the block as stored after it. The backend re-reads the
+   * entrada, its link, the operação switch and the conta, and trusts none of the
+   * ids from here. A failure leaves the stub to the daily sweep.
+   */
+  auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
+  cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /**
    * The conta's category tree, one level at a time (`PERM.integracao.read`):
    * the ROOTS when `categoryId` is `null` (the query key is then OMITTED,
@@ -976,6 +991,7 @@ const REVERIFICAR_ANUNCIO_PATH = '/api/marketplace/shopee/reverificar-anuncio';
 /** The two account-wide jobs (#1529, step 21): the mass import and the price update. */
 const BUSCA_ANUNCIOS_PATH = '/api/marketplace/shopee/anuncios/busca';
 const IMPORTAR_PATH = '/api/marketplace/shopee/importar';
+const IMPORTAR_PEDIDO_PATH = '/api/marketplace/shopee/importar-pedido';
 const IMPORTAR_TODOS_PATH = '/api/marketplace/shopee/importar-todos';
 const IMPORTAR_TODOS_STATUS_PATH = '/api/marketplace/shopee/importar-todos/status';
 const IMPORTAR_TODOS_CANCELAR_PATH = '/api/marketplace/shopee/importar-todos/cancelar';
@@ -1144,7 +1160,7 @@ function essenciaDoTipo(contentType: string): string {
 const EXTENSAO_DA_ETIQUETA: ReadonlyMap<string, string> = new Map([
   ['application/pdf', 'pdf'],
   ['application/zip', 'zip'],
-  ['text/plain', 'txt'],
+  ['text/plain', 'zpl2'],
 ]);
 
 /**
@@ -1592,6 +1608,21 @@ export function createShopeeClient(config: {
       ),
     reclamacaoAcao: (input) =>
       call(RECLAMACAO_ACAO_PATH, shopeeReclamacaoAcaoRespostaSchema, corpoDaReclamacao(input)),
+    // The two audit routes (POST): the body is exactly the shared contract's
+    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // the backend's strict schema.
+    auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.auditoria, respostaAuditoriaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
+        entradaId,
+      }),
+    cienteAuditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.ciente, respostaAuditoriaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
+        entradaId,
+      }),
     // The four step-18 reads: GETs, no body (W18 — only a call WITH a body is a
     // POST), every parameter percent-encoded, each body parsed against its
     // schema by the shared `call()`.
@@ -1688,6 +1719,8 @@ export function createShopeeClient(config: {
       ),
     importarAnuncio: ({ integracaoId, itemId, options }) =>
       call(IMPORTAR_PATH, respostaImportarAnuncioShopeeSchema, { integracaoId, itemId, options }),
+    importarPedido: ({ integracaoId, orderSn }) =>
+      call(IMPORTAR_PEDIDO_PATH, respostaImportarPedidoShopeeSchema, { integracaoId, orderSn }),
     startMassImport: (input) =>
       call(IMPORTAR_TODOS_PATH, jobIdShopeeSchema, {
         integracaoId: input.integracaoId,

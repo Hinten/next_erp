@@ -5,9 +5,12 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 import type { ProductLocationRow } from '@/lib/reports/productLocation';
 import { ProductLocationReportScreen, type ProductLocationLoader } from './page';
 
-const h = vi.hoisted(() => ({ db: {} }));
+const h = vi.hoisted(() => ({ db: {}, downloadCsv: vi.fn() }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => h.db }));
+vi.mock('@/lib/reports/productLocationCsv', () => ({
+  downloadProductLocationCsv: h.downloadCsv,
+}));
 vi.mock('@/components/pickers/DepositoPicker', () => ({
   DepositoPicker: ({
     onChange,
@@ -88,8 +91,8 @@ describe('ProductLocationReportScreen', () => {
     expect(screen.getByRole('button', { name: 'Baixar CSV' }).hasAttribute('disabled')).toBe(true);
   });
 
-  it('renders the six report columns and availability result', async () => {
-    const loader = vi.fn<ProductLocationLoader>(async () => [
+  it('renders the six report columns and exports the displayed results', async () => {
+    const rows = [
       {
         key: 'produtos/p1/estoques/e1',
         produtoId: 'p1',
@@ -100,7 +103,8 @@ describe('ProductLocationReportScreen', () => {
         reservado: 2,
         disponivel: 8,
       },
-    ]);
+    ];
+    const loader = vi.fn<ProductLocationLoader>().mockResolvedValue(rows);
     renderReport(loader);
 
     fireEvent.click(screen.getByRole('button', { name: 'Selecionar depósito Central' }));
@@ -111,5 +115,7 @@ describe('ProductLocationReportScreen', () => {
       expect(screen.getByRole('columnheader', { name: heading })).toBeTruthy();
     }
     expect(screen.getByRole('row', { name: /CAM-1 Camiseta A-10 10 2 8/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Baixar CSV' }));
+    expect(h.downloadCsv).toHaveBeenCalledWith(rows, 'documents/depositos/dep-1');
   });
 });

@@ -57,10 +57,10 @@ function makeSearch(over: Partial<GlobalSearch> = {}): GlobalSearch {
   };
 }
 
-function renderResults(search: GlobalSearch) {
+function renderResults(search: GlobalSearch, queryString = '') {
   return render(
     <MantineTestProvider>
-      <GlobalSearchResults search={search} term="orçamento" />
+      <GlobalSearchResults search={search} term="orçamento" queryString={queryString} />
     </MantineTestProvider>,
   );
 }
@@ -78,6 +78,22 @@ describe('GlobalSearchResults', () => {
     // One <mark> per matched message (2 groups, 1 match each).
     expect(marks.length).toBe(2);
     expect([...marks].every((m) => m.textContent?.toLowerCase() === 'orçamento')).toBe(true);
+  });
+
+  it('carries inbox filters and the current search into the selected message link', () => {
+    renderResults(makeSearch(), 'tab=pendentes&etiqueta=3&busca=old&msg=previous');
+    const href = screen
+      .getByRole('link', { name: /preciso do orçamento hoje/ })
+      .getAttribute('href');
+    const url = new URL(href ?? '', 'http://localhost');
+    expect(url.pathname).toBe('/chat/c1');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      tab: 'pendentes',
+      etiqueta: '3',
+      busca: 'orçamento',
+      msg: 'm1',
+      ts: '30',
+    });
   });
 
   it('shows the progress note with checked + match counts', () => {

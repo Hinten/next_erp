@@ -18,7 +18,7 @@ import {
   type TpEmis,
   type TRetConsReciNFe,
 } from '@delfrance/integrations-nfe';
-import { ESTADO_NFE, type NotaFiscalEletronica } from '@delfrance/schemas';
+import { envioSemResposta, ESTADO_NFE, type NotaFiscalEletronica } from '@delfrance/schemas';
 
 import type { NFeBaseRuntime, NFeRuntime } from '../runtime';
 import { resolveFilialRuntime } from '../filial-cert';
@@ -29,6 +29,7 @@ import { sefazCallFor } from './sefaz-call';
 import { extrasDaTrocaDeChave, recover539IfNeeded } from './recover539';
 import {
   classificarConsSitDeRecuperacao,
+  CSTAT_NFE_NAO_CONSTA_NA_BASE,
   decidirRodadaDoRecibo,
   type MotivoConsultaPorChave,
   terminalBloqueante,
@@ -69,7 +70,8 @@ export interface ConsultaChaveResult {
    * since the caller's read, or is under a live send — so nothing was written
    * and `patch` reports the doc's LIVE state, set by another run. `false` when
    * the outcome was written, and when there was deliberately nothing to write
-   * (a stored `rejeitada` left alone).
+   * (a stored `rejeitada` left alone, or a send SEFAZ never answered kept on a
+   * 217 — `envioSemResposta`).
    */
   readonly recusado: boolean;
 }
@@ -99,7 +101,10 @@ export interface ConsultaChaveResult {
  * chave stands and nothing is written. Unlike the reconcile nothing is
  * counted and a 106 is consulted at once: the call is operator-initiated, and
  * it still resets `retries` (`applyOutcome`). With no receipt at all it goes
- * straight to `consSitNFe`.
+ * straight to `consSitNFe`; for a send SEFAZ never answered
+ * (`envioSemResposta`) a 217 there is kept, not `rejeitada` — nothing written,
+ * the operator re-sends the stored bytes — and any answer that takes the doc
+ * out of flight clears its `error` mark.
  *
  * Every SEFAZ round-trip appends an `enviNfe` audit doc. The final outcome
  * runs `applyOutcome` (with the doc's current estado/cStat/xMotivo, so the
@@ -245,6 +250,11 @@ export async function consultarChavePersistida(params: {
   // it back in flight (see the `aguardar` arm below).
   const rejeicaoConclusiva = current.estado === ESTADO_NFE.rejeitada;
   let rejeicaoMantida = false;
+  // A send SEFAZ never answered (`envioSemResposta`): a 217 on the consult by
+  // chave only says SEFAZ does not hold it NOW, and the operator's re-send of
+  // the stored bytes is what recovers it — so a 217 writes nothing (below).
+  const semResposta = envioSemResposta(nota);
+  let envioSemRespostaMantido = false;
   if (msgWithNRec?.nRec) {
     const nRec = msgWithNRec.nRec;
     // Per-run dedupe: N chaves of the same lote share one consReciNFe
@@ -319,6 +329,34 @@ export async function consultarChavePersistida(params: {
     // The no-nRec path already IS the consSit, so it never re-consults.
     outcome = await consultarPorChave();
     patch = applyOutcome(current, outcome);
+    if (semResposta && outcome.cStat === CSTAT_NFE_NAO_CONSTA_NA_BASE) {
+      envioSemRespostaMantido = true;
+    }
+  }
+
+  if (envioSemRespostaMantido) {
+    // 217 for a send SEFAZ never answered. Written as `rejeitada` it would let
+    // the next emit REGENERATE the NF-e (new dhEmi, new digest) over bytes
+    // SEFAZ may still be processing; kept, the next emit retransmits the very
+    // bytes it holds (#396). Nothing is written — the answer is in the audit
+    // log — and the report says what to do.
+    return {
+      patch: {
+        estado: current.estado,
+        cStat: outcome.cStat,
+        xMotivo:
+          `${outcome.xMotivo} — NF-e mantida como enviada sem resposta: clique em Emitir ` +
+          'NF-e para reenviar o mesmo XML assinado',
+        retries: current.retries,
+        nRec: null,
+        action: 'backoff',
+        tMed: null,
+      },
+      chaveFinal: chave,
+      nRecUsado: null,
+      consumoIndevido,
+      recusado: false,
+    };
   }
 
   if (rejeicaoMantida) {
@@ -393,15 +431,22 @@ export async function consultarChavePersistida(params: {
   // (e.g. cancelada) mid-call must not be blindly merged over, and a refused
   // write swaps no chave either. Owned by the caller's read (#1675): a doc
   // changed since — an emit claimed it — or under a live send is left alone.
-  const persisted = await persistPatchUnlessFinal(
-    fs,
-    nfeRef,
-    patch,
+  const extras =
     nfeProcXml != null
       ? swapAnchorForProc(nfeProcXml)
       : troca != null || pacing != null
         ? { ...troca, ...pacing }
-        : undefined,
+        : undefined;
+  // A marked doc this consult takes OUT of flight (authorized, cancelled, a
+  // final rejection) sheds the "no answer" mark in the same write: it no
+  // longer describes the doc. One that stays in flight (108/109) keeps it.
+  const saiDeVoo =
+    patch.estado !== ESTADO_NFE.enviando && patch.estado !== ESTADO_NFE.aguardandoResposta;
+  const persisted = await persistPatchUnlessFinal(
+    fs,
+    nfeRef,
+    patch,
+    semResposta && saiDeVoo ? { ...extras, error: null } : extras,
     { expectedUpdateTime: params.updateTimeLido, refuseWhileReserved: true },
   );
   // The doc's chave after this call: the recovered one only if the write

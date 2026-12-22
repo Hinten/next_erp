@@ -4,7 +4,7 @@ import { onObjectFinalized } from 'firebase-functions/v2/storage';
 import { arquivoIdForObject, markUploadFinalized } from '../arquivos/markUploadFinalized';
 import { getAdminApp, getDb } from '../lib/admin';
 import { shouldResize } from './guards';
-import { processProductOriginal } from './processOriginal';
+import { resizeOriginalIsolated } from './resizeOriginal';
 
 /**
  * The `onObjectFinalized` handler does two things, in order:
@@ -17,7 +17,11 @@ import { processProductOriginal } from './processOriginal';
  *     generates the 200px / 400px / full-JPEG derivatives via
  *     {@link processProductOriginal} (shared with the reconcile sweep; writes
  *     ONLY the `arquivos` collection — derivative docs + the original's
- *     `resizeState: 'done'` — never `produtos`, and is idempotent).
+ *     `resizeState: 'done'` — never `produtos`, and is idempotent). An original
+ *     sharp cannot decode (HEVC-coded HEIC, a corrupt file) is stamped
+ *     `resizeState: 'failed'` by {@link resizeOriginalIsolated} instead of
+ *     throwing: with `retry: false` a throw left it `'pending'` for the sweep,
+ *     which then aborted on it.
  *
  * Derivatives carry `resized=true` metadata and live under a different prefix,
  * so they never re-trigger this function (the loop guard).
@@ -38,7 +42,7 @@ export const resizeProductImage = onObjectFinalized(
 
     if (shouldResize({ name, contentType: event.data.contentType, metadata })) {
       const bucket = getStorage(getAdminApp()).bucket(event.data.bucket);
-      await processProductOriginal(bucket, db, name);
+      await resizeOriginalIsolated(bucket, db, name);
     }
   },
 );

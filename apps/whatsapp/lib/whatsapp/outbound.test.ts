@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { ESTADO_ENVIO } from '@delfrance/schemas';
 import {
   WhatsAppHttpError,
   WhatsAppNetworkError,
@@ -18,6 +19,10 @@ function matches(data: DocData, clauses: Clause[]): boolean {
   return clauses.every((c) => {
     const v = data[c.field];
     if (c.op === '==') return v === c.value;
+    if (c.op === '>=') {
+      // The sweep's lookback lower bound — numeric like the cutoff below.
+      return typeof v === 'number' && typeof c.value === 'number' && v >= c.value;
+    }
     if (c.op === '<') {
       // `timestamp` is millisecondsSinceEpoch INT now (#484/#486), so the sweep
       // cutoff is numeric; keep the string branch for any legacy string range.
@@ -141,32 +146,42 @@ class FakeDb {
   collectionGroup(groupId: string) {
     const self = this;
     const suffix = `/${groupId}`;
+    // `after` is the document key a `startAfter(snapshot)` cursor resumes behind.
+    // Rows tie-break on that key, the way Firestore tie-breaks on `__name__`, so
+    // a page boundary is deterministic.
     const query = (
       clauses: Clause[],
       order: { field: string; dir: 'asc' | 'desc' } | null,
       lim: number | null,
+      after: string | null,
     ) => ({
       where: (field: string, op: string, value: unknown) =>
-        query([...clauses, { field, op, value }], order, lim),
-      orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') => query(clauses, { field, dir }, lim),
-      limit: (n: number) => query(clauses, order, n),
+        query([...clauses, { field, op, value }], order, lim, after),
+      orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') =>
+        query(clauses, { field, dir }, lim, after),
+      limit: (n: number) => query(clauses, order, n, after),
+      startAfter: (cursor: { _key: string }) => query(clauses, order, lim, cursor._key),
       get: async () => {
-        const rows: Array<{ path: string; id: string; data: DocData }> = [];
+        const rows: Array<{ key: string; path: string; id: string; data: DocData }> = [];
         for (const [path, col] of self.cols.entries()) {
           if (!path.endsWith(suffix)) continue;
           for (const [id, d] of col.entries()) {
-            if (matches(d, clauses)) rows.push({ path, id, data: d });
+            if (matches(d, clauses)) rows.push({ key: `${path}/${id}`, path, id, data: d });
           }
         }
         if (order) {
           rows.sort((a, b) => {
             const cmp = compareField(a.data[order.field], b.data[order.field]);
-            return order.dir === 'desc' ? -cmp : cmp;
+            const byField = order.dir === 'desc' ? -cmp : cmp;
+            return byField !== 0 ? byField : a.key.localeCompare(b.key);
           });
         }
-        const sliced = lim != null ? rows.slice(0, lim) : rows;
+        const start = after === null ? 0 : rows.findIndex((r) => r.key === after) + 1;
+        const resumed = rows.slice(start);
+        const sliced = lim != null ? resumed.slice(0, lim) : resumed;
         return {
           docs: sliced.map((r) => ({
+            _key: r.key,
             id: r.id,
             data: () => r.data,
             exists: true,
@@ -175,7 +190,7 @@ class FakeDb {
         };
       },
     });
-    return query([], null, null);
+    return query([], null, null, null);
   }
 
   async runTransaction<T>(fn: (txn: unknown) => Promise<T>): Promise<T> {
@@ -764,22 +779,27 @@ describe('sweepStaleOutbound', () => {
       outboundDoc({ timestamp: Date.parse('2026-07-15T11:40:00.000Z') }),
     );
 
-    // Capture the `timestamp <` bound the sweep passes to the group query.
+    // Capture both `timestamp` bounds the sweep passes to the group query: the
+    // `<` cutoff and the `>=` lookback floor are compared the same way.
     interface QueryLike {
       where(field: string, op: string, value: unknown): QueryLike;
       orderBy(field: string, dir?: 'asc' | 'desc'): QueryLike;
       limit(n: number): QueryLike;
+      startAfter(cursor: unknown): QueryLike;
       get(): Promise<unknown>;
     }
     const cutoffs: unknown[] = [];
+    const floors: unknown[] = [];
     const realGroup = db.collectionGroup.bind(db);
     const wrapQuery = (q: QueryLike): QueryLike => ({
       where: (field, op, value) => {
         if (field === 'timestamp' && op === '<') cutoffs.push(value);
+        if (field === 'timestamp' && op === '>=') floors.push(value);
         return wrapQuery(q.where(field, op, value));
       },
       orderBy: (field, dir) => wrapQuery(q.orderBy(field, dir)),
       limit: (n) => wrapQuery(q.limit(n)),
+      startAfter: (cursor) => wrapQuery(q.startAfter(cursor)),
       get: () => q.get(),
     });
     (db as unknown as { collectionGroup: (g: string) => QueryLike }).collectionGroup = (g) =>
@@ -790,6 +810,83 @@ describe('sweepStaleOutbound', () => {
 
     expect(cutoffs.length).toBeGreaterThan(0);
     for (const c of cutoffs) expect(typeof c).toBe('number');
+    expect(floors.length).toBeGreaterThan(0);
+    for (const f of floors) expect(typeof f).toBe('number');
+  });
+
+  it('reaches a stuck send behind more than a page of older lifecycle events', async () => {
+    // The production shape that silently killed the backstop: every chat EVENT
+    // (tipo 'e' — "Nova conversa iniciada por…", assignments) is written
+    // `estadoEnvio: salva` and is never sent, so it stays a sweep candidate
+    // forever. Read oldest-first with one page of 50, those events filled the
+    // page on every run and a newer stuck reply was never reached.
+    const db = new FakeDb();
+    const now = Date.parse('2026-07-15T12:00:00.000Z');
+    for (let i = 0; i < 60; i += 1) {
+      db.seed(`chat/conv-ev-${i}/mensagem`, `ev-${i}`, {
+        estadoEnvio: 1,
+        tipo: 'e',
+        conteudo: 'Nova conversa iniciada.',
+        mid: null,
+        timestamp: Date.parse('2026-07-15T08:00:00.000Z') + i,
+      });
+    }
+    seedWhatsappConversa(db, 'conv-stuck');
+    db.seed(
+      'chat/conv-stuck/mensagem',
+      'm-stuck',
+      outboundDoc({ timestamp: Date.parse('2026-07-15T11:40:00.000Z') }),
+    );
+    const client = fakeClient();
+
+    const result = await sweepStaleOutbound(asDb(db), { now, limit: 50 }, fakeDeps(client));
+
+    expect(client.sendText).toHaveBeenCalledTimes(1);
+    expect(result.outcomes.sent).toBe(1);
+    expect(result.outcomes.skipped).toBe(60);
+  });
+
+  it('leaves a send stuck longer than the lookback window to a human', async () => {
+    // Past the 24-h customer-service window a text reply can only fail, and an
+    // automatic send a day late is not a recovery. The floor also keeps the
+    // imported corpus's never-sent legacy rows out of every run.
+    const db = new FakeDb();
+    const now = Date.parse('2026-07-15T12:00:00.000Z');
+    seedWhatsappConversa(db, 'conv-old');
+    db.seed(
+      'chat/conv-old/mensagem',
+      'm-old',
+      outboundDoc({ timestamp: now - 25 * 60 * 60 * 1000 }),
+    );
+    const client = fakeClient();
+
+    const result = await sweepStaleOutbound(asDb(db), { now }, fakeDeps(client));
+
+    expect(client.sendText).not.toHaveBeenCalled();
+    expect(result.processed).toBe(0);
+    expect(db.docs('chat/conv-old/mensagem').get('m-old')).toMatchObject({ estadoEnvio: 1 });
+  });
+
+  it('stops at the per-pass cap instead of walking an unbounded backlog', async () => {
+    const db = new FakeDb();
+    const now = Date.parse('2026-07-15T12:00:00.000Z');
+    for (let i = 0; i < 12; i += 1) {
+      db.seed(`chat/conv-cap-${i}/mensagem`, `ev-${i}`, {
+        estadoEnvio: 1,
+        tipo: 'e',
+        conteudo: 'evento',
+        mid: null,
+        timestamp: Date.parse('2026-07-15T08:00:00.000Z') + i,
+      });
+    }
+
+    const result = await sweepStaleOutbound(
+      asDb(db),
+      { now, limit: 5, maxPerPass: 10 },
+      fakeDeps(fakeClient()),
+    );
+
+    expect(result.processed).toBe(10);
   });
 
   it('re-drives a crashed claim (stale enviando + mid==null), re-anchoring it', async () => {
@@ -912,6 +1009,47 @@ describe('dispatchOutbound — accepted identity snapshot', () => {
       await dispatchOutbound(asDb(db), CONV_ID, 'm1', outboundDoc(), fakeDeps(client)),
     ).toMatchObject({ kind: 'skipped', reason: 'janela encerrada' });
     expect(client.sendText).not.toHaveBeenCalled();
+  });
+
+  it('only a recovery dispatch can reclaim a template and keeps the chosen locale', async () => {
+    const db = new FakeDb();
+    seedWhatsappConversa(db);
+    db.docs('integracao').get(CONTA)!.waba_id = '123';
+    vi.setSystemTime(TS_NOON + 86400000);
+    const data = outboundDoc({
+      whatsappTemplate: 'continuar',
+      whatsappTemplateIdioma: 'es',
+      whatsappTemplateWabaId: '123',
+      estadoEnvio: ESTADO_ENVIO.enviando,
+    });
+    db.seed(MSG_COL, 'm1', data);
+    const client = fakeClient();
+    const deps = fakeDeps(client);
+    expect(await dispatchOutbound(asDb(db), CONV_ID, 'm1', data, deps)).toMatchObject({
+      kind: 'skipped',
+    });
+    expect(
+      await dispatchOutbound(asDb(db), CONV_ID, 'm1', data, deps, { claimEnviando: true }),
+    ).toMatchObject({ kind: 'sent' });
+    expect(client.sendTemplate).toHaveBeenCalledTimes(1);
+    expect(client.sendTemplate).toHaveBeenCalledWith({
+      to: FROM,
+      templateName: 'continuar',
+      languageCode: 'es',
+    });
+  });
+
+  it('blocks an outbox template if the WABA changes before dispatch', async () => {
+    const db = new FakeDb();
+    seedWhatsappConversa(db);
+    const data = outboundDoc({ whatsappTemplate: 'continuar', whatsappTemplateWabaId: '123' });
+    db.seed(MSG_COL, 'm1', data);
+    const client = fakeClient();
+    expect(await dispatchOutbound(asDb(db), CONV_ID, 'm1', data, fakeDeps(client))).toMatchObject({
+      kind: 'skipped',
+      reason: 'conta alterada',
+    });
+    expect(client.sendTemplate).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

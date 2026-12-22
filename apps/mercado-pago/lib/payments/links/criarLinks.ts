@@ -65,10 +65,17 @@ import {
   type LinkCriado,
 } from '@delfrance/schemas';
 
+import {
+  createAgendadorLinkExpirado,
+  ehFalhaDeAgendamento,
+  idTarefaLinkExpirado,
+  type AgendadorLinkExpirado,
+} from '../linkExpiradoTasks';
 import { loadMercadoPagoContext } from '../mercadoPago';
 import { invalidateMercadoPagoMetodo } from '../metodoCache';
 import { type FabricaApi, fabricaApiPadrao } from './api';
 import { avaliarElegibilidade } from './elegibilidade';
+import { verificarEmParaPrazos } from './expiracao';
 import { expirarPreferencias } from './expirar';
 import {
   comoRegistro,
@@ -91,9 +98,45 @@ import {
 // Re-exported so the create flow stays the one import site for the expire body.
 export { expirePatch } from './expirar';
 
-/** Test seam: the Mercado Pago client, built from the account's live token. */
+/** Test seams: the Mercado Pago client, and the expired-link check's scheduler. */
 export interface CriarLinksDeps {
   api?: FabricaApi;
+  agendador?: AgendadorLinkExpirado;
+}
+
+/**
+ * Schedule the expired-link check for a batch that now exists (owner decision,
+ * 2026-12-17): 5 minutes after the batch's deadline, the pedido is released to
+ * `pagamentoNaoRealizado` if nothing was paid (`liberarPedidoComLinksExpirados`).
+ *
+ * Runs only once the links are PERSISTED, on every path that answers with them —
+ * a fresh create, our own ambiguous commit and a replay — and the task id is
+ * per batch, so those paths converge on ONE task. Best effort: a transport failure
+ * ({@link ehFalhaDeAgendamento}) is logged, never surfaced — the operator already
+ * holds a valid link, and failing the request would make the client retry into a
+ * replay that fails the same way. The daily sweep releases what no task covers.
+ */
+async function agendarVerificacaoDeExpiracao(
+  agendador: AgendadorLinkExpirado,
+  i: { pedidoId: string; grupoId: string; prazosMs: ReadonlyArray<number>; agoraMs: number },
+): Promise<void> {
+  if (i.prazosMs.length === 0) return;
+  try {
+    await agendador.agendar(
+      { pedidoId: i.pedidoId, verificarEmMs: verificarEmParaPrazos(i.prazosMs) },
+      { agoraMs: i.agoraMs, id: idTarefaLinkExpirado(i.pedidoId, i.grupoId) },
+    );
+  } catch (err) {
+    if (!ehFalhaDeAgendamento(err)) throw err;
+    console.error(
+      '[mercado-pago] could not schedule the expired-link check — the sweep covers it',
+      {
+        pedidoId: i.pedidoId,
+        grupoId: i.grupoId,
+        motivo: err.message,
+      },
+    );
+  }
 }
 
 /** A preference already minted at Mercado Pago, with the request link it belongs to. */
@@ -225,6 +268,7 @@ export async function criarLinks(
 ): Promise<RespostaLink<CriarLinksPagamentoResposta>> {
   const { uid, corpo, agoraMs } = i;
   const criadoPorOuterRef = usuarioOuterRef(uid);
+  const agendador = deps.agendador ?? createAgendadorLinkExpirado();
 
   // 1. The account. `loadMercadoPagoContext`'s own errors (no such account, not
   // a Mercado Pago one, server misconfigured) propagate to the route's mapper.
@@ -288,6 +332,14 @@ export async function criarLinks(
         ? linksDeReplay(corpo, existentes, criadoPorOuterRef)
         : null;
     if (replay === null) return recusaLink(MOTIVO_RECUSA_LINK.conflitoLinkId);
+    // The first attempt may have died between its commit and its enqueue: the
+    // per-batch task id makes this a no-op when it did not.
+    await agendarVerificacaoDeExpiracao(agendador, {
+      pedidoId: corpo.pedidoId,
+      grupoId: corpo.links[0]?.linkId ?? corpo.pedidoId,
+      prazosMs: replay.map((link) => link.dataExpiracao),
+      agoraMs,
+    });
     return respostaOk({ links: replay, estado: null, reaproveitado: true });
   }
 
@@ -383,9 +435,21 @@ export async function criarLinks(
       parcelasMaximas: corpo.parcelasMaximas,
     },
   }));
-  /** The 201 of a creation: the links minted HERE, and the estado the pedido moved to. */
-  const respostaCriada = (estado: EstadoPedido | null): RespostaLink<CriarLinksPagamentoResposta> =>
-    respostaOk(
+  /**
+   * The 201 of a creation: the links minted HERE, and the estado the pedido moved
+   * to. Every caller has just seen OUR links persisted, so the expiry check is
+   * scheduled first.
+   */
+  const respostaCriada = async (
+    estado: EstadoPedido | null,
+  ): Promise<RespostaLink<CriarLinksPagamentoResposta>> => {
+    await agendarVerificacaoDeExpiracao(agendador, {
+      pedidoId: corpo.pedidoId,
+      grupoId: grupoId ?? corpo.pedidoId,
+      prazosMs: [expiraEmMs],
+      agoraMs,
+    });
+    return respostaOk(
       {
         links: criadas.map(({ link, pref }) => ({
           linkId: link.linkId,
@@ -402,6 +466,7 @@ export async function criarLinks(
       },
       201,
     );
+  };
 
   let resultado: ResultadoPersistencia;
   try {
@@ -434,14 +499,14 @@ export async function criarLinks(
     // The commit landed: this IS the creation. Whether it flipped the estado
     // cannot be re-derived here, so it is reported as `null` — the flip, if any,
     // already happened in that commit, and the tab reads the live estado.
-    if (ehNossoCommit(criadas, persistidos)) return respostaCriada(null);
+    if (ehNossoCommit(criadas, persistidos)) return await respostaCriada(null);
     await expirarPreferencias(api, preferenciasSemLink(preferenceIds, persistidos), agoraMs);
     throw err;
   }
 
   switch (resultado.kind) {
     case 'criado':
-      return respostaCriada(resultado.transicao);
+      return await respostaCriada(resultado.transicao);
     case 'reaproveitado': {
       // Expire only what no stored link carries (see `preferenciasSemLink`).
       await expirarPreferencias(api, preferenciasSemLink(preferenceIds, resultado.links), agoraMs);
@@ -450,10 +515,16 @@ export async function criarLinks(
       // that second attempt read our own docs as a replay. This IS the creation.
       // The flip, if any, already happened in the landed commit and is not guessed
       // here — `estado: null`; the tab reads the live estado.
-      if (ehNossoCommit(criadas, resultado.links)) return respostaCriada(null);
+      if (ehNossoCommit(criadas, resultado.links)) return await respostaCriada(null);
       // An identical twin won the race: its links are the answer, ours were surplus.
       const replay = linksDeReplay(corpo, resultado.links, criadoPorOuterRef);
       if (replay === null) return recusaLink(MOTIVO_RECUSA_LINK.conflitoLinkId);
+      await agendarVerificacaoDeExpiracao(agendador, {
+        pedidoId: corpo.pedidoId,
+        grupoId: corpo.links[0]?.linkId ?? corpo.pedidoId,
+        prazosMs: replay.map((link) => link.dataExpiracao),
+        agoraMs,
+      });
       return respostaOk({ links: replay, estado: null, reaproveitado: true });
     }
     case 'recusado':

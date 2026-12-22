@@ -13,16 +13,17 @@
  * stored, and a functions HTTPS endpoint would be a new surface for no gain
  * (step-15 plan §3 decision 13).
  *
- * `PERM.frete.read` prints; `PERM.frete.write` is what may make a FIRST schedule,
- * since for an order not scheduled yet the same Amazon call schedules it. A reprint
- * over an existing schedule needs only the read bit.
+ * `PERM.frete.read` prints; `pedido.write` or `frete.write`
+ * (`podeDespacharNoMarketplace`, the shared auth package) is what may make a FIRST
+ * schedule, since for an order not scheduled yet the same Amazon call schedules it.
+ * A reprint over an existing schedule needs only the read bit.
  *
  * What the body module rethrows (the LWA pair missing from the deploy, a Firestore
  * failure, a bug) reaches the platform as a 500. Every answer built here carries
  * `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
  */
 import type { NextResponse } from 'next/server';
-import { hasPerm } from '@delfrance/auth';
+import { podeDespacharNoMarketplace } from '@delfrance/auth';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
@@ -41,7 +42,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     ambiente: process.env,
     db: getAdminFirestore,
     logger: LOGGER_STDOUT_AMAZON,
-    podeAgendar: hasPerm(auth.caller.permissions, PERM.frete.write),
+    podeAgendar: podeDespacharNoMarketplace(auth.caller.permissions),
   });
   return r.tipo === 'zpl' ? respostaEtiquetaZpl(r) : respostaJson(r.status, r.corpo);
 }

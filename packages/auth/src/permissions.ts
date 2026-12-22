@@ -228,14 +228,29 @@ export const PERM = {
     write: 1n << 113n,
     delete: 1n << 114n,
   },
+  // Byte 15 holds the read-only report groups. They gate the report pages and
+  // exports. The source collections still use their operational permissions.
+  relatoriosVendas: {
+    read: 1n << 120n,
+  },
+  relatoriosCheckouts: {
+    read: 1n << 121n,
+  },
+  relatoriosLocalizacao: {
+    read: 1n << 122n,
+  },
 } as const;
 
-export const PERMISSOES_IMPORTAR_TIKTOK =
+export const PERMISSOES_RELATORIOS_VENDAS = PERM.relatoriosVendas.read | PERM.pedido.read;
+
+export const PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE =
   PERM.integracao.read |
   PERM.produto.read |
   PERM.cliente.write |
   PERM.pedido.write |
   PERM.pagamento.write;
+
+export const PERMISSOES_IMPORTAR_TIKTOK = PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE;
 
 export function hasPerm(grantedClaim: string | undefined, requiredBit: bigint): boolean {
   if (!grantedClaim) return false;
@@ -247,4 +262,41 @@ export function hasPerm(grantedClaim: string | undefined, requiredBit: bigint): 
     }
     throw err;
   }
+}
+
+/**
+ * May the caller make the marketplace dispatch act that the FIRST print of a
+ * marketplace label performs — Shopee's arrange (`ship_order`) and Amazon's
+ * first Easy Ship pickup schedule? Either `pedido.write` or `frete.write`.
+ *
+ * The label routes still require `frete.read` to be called at all; this only
+ * decides the dispatch step inside them. It is NOT `frete.write` alone because
+ * that bit also edits the `int_frete` configs, reconnects the Melhor Envio
+ * account and reads its OAuth tokens — none of which a packer needs to dispatch
+ * an order sold on a marketplace. Dispatching an order is order work, so
+ * `pedido.write` (the bit the Shopee NF-e re-send already uses) qualifies as
+ * well. Buying a carrier label is the same kind of act: {@link podeComprarEtiqueta}.
+ */
+export function podeDespacharNoMarketplace(grantedClaim: string | undefined): boolean {
+  return hasPerm(grantedClaim, PERM.pedido.write) || hasPerm(grantedClaim, PERM.frete.write);
+}
+
+/**
+ * May the caller BUY a carrier label for a pedido — the Melhor Envio `comprar`
+ * (cart → checkout → generate, which spends the account's balance) and the Loja
+ * Integrada `rota-etiqueta` that points a pedido at the label target before that
+ * buy? Either `pedido.write` or `frete.write`. Both routes still require
+ * `frete.read` to be called at all (they read the account and the freight
+ * configs).
+ *
+ * Legacy parity: the Flutter app bought the label from the browser with the
+ * account's token, so its only gate was the token collection (`tokenMelEnv`,
+ * legacy code `M2`). The packing and sales cargos held `M2` in full and
+ * `int_frete` (`F0`) as read-only: they bought labels but could not edit the
+ * freight configs. `frete.write` alone would grant that edit too (plus the
+ * account reconnect and the token read), so it is too wide to be the buy bit.
+ * Both routes write the pedido's `freteInicial`, so `pedido.write` qualifies.
+ */
+export function podeComprarEtiqueta(grantedClaim: string | undefined): boolean {
+  return hasPerm(grantedClaim, PERM.pedido.write) || hasPerm(grantedClaim, PERM.frete.write);
 }

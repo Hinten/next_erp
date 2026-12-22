@@ -69,6 +69,8 @@ export interface EngineProduto {
   componentesKit: Record<string, { quantidade: number }> | null;
   /** passthrough for UI photo resolution (PR 5); the engine ignores it. */
   fotos: Produto['fotos'] | null;
+  /** Lets the UI select a matching cover from the parent product's gallery. */
+  variacoesUid?: Produto['variacoesUid'];
   /**
    * Passthrough, ignored by the engine — the checkout SCAN index needs it to
    * tell a família-de-um MEMBER from an ordinary root (#1398).

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PERM, hasPerm } from './permissions';
+import { PERM, hasPerm, podeComprarEtiqueta, podeDespacharNoMarketplace } from './permissions';
 
 describe('hasPerm', () => {
   it('returns false when claim is undefined', () => {
@@ -37,6 +37,66 @@ describe('hasPerm', () => {
     const granted = PERM.pedido.read | PERM.pedido.write;
     const required = PERM.pedido.read | PERM.pedido.write;
     expect(hasPerm(granted.toString(), required)).toBe(true);
+  });
+});
+
+describe('podeDespacharNoMarketplace', () => {
+  const claim = (...bits: bigint[]) => bits.reduce((a, b) => a | b, 0n).toString();
+
+  it('accepts pedido.write — the packer cargo (Frete Ler + Pedidos Editar)', () => {
+    expect(podeDespacharNoMarketplace(claim(PERM.frete.read, PERM.pedido.write))).toBe(true);
+    expect(podeDespacharNoMarketplace(claim(PERM.pedido.write))).toBe(true);
+  });
+
+  it('still accepts frete.write, the bit that gated the dispatch before', () => {
+    expect(podeDespacharNoMarketplace(claim(PERM.frete.read, PERM.frete.write))).toBe(true);
+    expect(podeDespacharNoMarketplace(claim(PERM.frete.write))).toBe(true);
+  });
+
+  it.each<[string, string | undefined]>([
+    ['frete.read alone (it only reprints)', claim(PERM.frete.read)],
+    ['pedido.read — reading orders is not dispatching them', claim(PERM.pedido.read)],
+    ['pedido.delete without pedido.write', claim(PERM.pedido.delete)],
+    ['frete.delete without frete.write', claim(PERM.frete.delete)],
+    ['integracao.write — the other Shopee routes’ bit', claim(PERM.integracao.write)],
+    [
+      'every OTHER bit of both domains',
+      claim(PERM.frete.read, PERM.frete.delete, PERM.pedido.read, PERM.pedido.delete),
+    ],
+    ['no claim', undefined],
+    ['an unparseable claim', 'not-a-number'],
+  ])('NEAR-MISS: %s ⇒ false', (_rotulo, granted) => {
+    expect(podeDespacharNoMarketplace(granted)).toBe(false);
+  });
+});
+
+describe('podeComprarEtiqueta', () => {
+  const claim = (...bits: bigint[]) => bits.reduce((a, b) => a | b, 0n).toString();
+
+  it('accepts pedido.write — the packer cargo buys labels without editing the freight configs', () => {
+    expect(podeComprarEtiqueta(claim(PERM.frete.read, PERM.pedido.write))).toBe(true);
+    expect(podeComprarEtiqueta(claim(PERM.pedido.write))).toBe(true);
+  });
+
+  it('still accepts frete.write, the bit that gated the buy before', () => {
+    expect(podeComprarEtiqueta(claim(PERM.frete.read, PERM.frete.write))).toBe(true);
+    expect(podeComprarEtiqueta(claim(PERM.frete.write))).toBe(true);
+  });
+
+  it.each<[string, string | undefined]>([
+    ['frete.read alone (it quotes and prints, it does not buy)', claim(PERM.frete.read)],
+    ['pedido.read — reading orders is not dispatching them', claim(PERM.pedido.read)],
+    ['pedido.delete without pedido.write', claim(PERM.pedido.delete)],
+    ['frete.delete without frete.write', claim(PERM.frete.delete)],
+    ['integracao.write — a channel bit, not a dispatch bit', claim(PERM.integracao.write)],
+    [
+      'every OTHER bit of both domains',
+      claim(PERM.frete.read, PERM.frete.delete, PERM.pedido.read, PERM.pedido.delete),
+    ],
+    ['no claim', undefined],
+    ['an unparseable claim', 'not-a-number'],
+  ])('NEAR-MISS: %s ⇒ false', (_rotulo, granted) => {
+    expect(podeComprarEtiqueta(granted)).toBe(false);
   });
 });
 

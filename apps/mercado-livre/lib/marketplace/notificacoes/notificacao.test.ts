@@ -531,6 +531,28 @@ describe('TOPIC_DISPOSITION', () => {
     expect(isIgnoredTopic('user-products-families')).toBe(true);
   });
 
+  it('ignores the family topic under the UNDERSCORE spelling live traffic sends', () => {
+    // Production, 2026-12-14/15: every family delivery arrived as
+    // `user_products_families` and parked a document because only the hyphenated
+    // key existed. Both must stay — dropping either re-opens one of the two leaks.
+    expect(isIgnoredTopic('user_products_families')).toBe(true);
+    expect(isIgnoredTopic('user-products-families')).toBe(true);
+    // Near-miss: the fold is EXACT spellings, not a normaliser — a genuinely new
+    // topic that merely resembles it must still park and stay visible.
+    expect(isIgnoredTopic('user_products_family')).toBe(false);
+    expect(isKnownTopic('user_products_family')).toBe(false);
+  });
+
+  it('keeps BOTH family-topic spellings on ONE disposition, whatever #1179 decides', () => {
+    // #1179 may turn this topic into a real handler (ML regroups families; the
+    // family-member mapping is load-bearing since #1142). ML already switched
+    // spellings once — hyphen in 2025, underscore on 2026-12-14 — so a handler
+    // wired to one key would silently miss the other. Move them together.
+    expect(TOPIC_DISPOSITION.user_products_families).toBe(
+      TOPIC_DISPOSITION['user-products-families'],
+    );
+  });
+
   it('never ignores a data-bearing or handled topic', () => {
     for (const [topic, disposition] of Object.entries(TOPIC_DISPOSITION)) {
       expect(isIgnoredTopic(topic)).toBe(disposition === 'ignore');
@@ -728,8 +750,30 @@ describe('handleNotificationTask', () => {
       123,
       1_700_000_000_000,
     );
-    expect(r.outcome).toBe('done');
+    // `detail` is what tells an imported question from a skipped one in the
+    // task log — both resolve to `done` and persist nothing.
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'imported' });
     // A processed question persists NOTHING — the whole point of the failures-only store.
+    expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  it("reports a skipped question's reason as its detail, still acked done", async () => {
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const questionImportRunner = vi.fn(async () => ({
+      conversaId: null,
+      clienteId: null,
+      skipped: 'nao-respondivel' as const,
+    }));
+
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({ topic: 'questions', resource: '/questions/123' }),
+      0,
+      { questionImportRunner },
+    );
+
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'nao-respondivel' });
     expect(db.docs(NOTIF).size).toBe(0);
   });
 
@@ -786,8 +830,63 @@ describe('handleNotificationTask', () => {
       'fd1d2e37ad004ede9e0bf25d1215002d',
       1_700_000_000_000,
     );
-    expect(r.outcome).toBe('done');
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'imported' });
     expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  it("reports a skipped message's reason as its detail, still acked done", async () => {
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const orderMessageImportRunner = vi.fn(async () => ({
+      conversaId: null,
+      pedidoId: null,
+      skipped: 'sem-pack' as const,
+    }));
+
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({
+        topic: 'messages',
+        resource: 'fd1d2e37ad004ede9e0bf25d1215002d',
+        actions: ['created'],
+      }),
+      0,
+      { orderMessageImportRunner },
+    );
+
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'sem-pack' });
+    expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  it('keeps the three messages outcomes apart in the log: imported, read receipt, skip', async () => {
+    // All three resolve to `done` and persist nothing, so `detail` is the ONLY
+    // field that separates them. Distinctness is the property, not presence.
+    const run = async (actions: string[], skipped: 'sem-mensagens' | null) => {
+      const db = new FakeDb();
+      seedConta(db, 'conta-A', 55);
+      const r = await handleNotificationTask(
+        asDb(db),
+        payloadOf({ topic: 'messages', resource: 'fd1d2e37ad004ede9e0bf25d1215002d', actions }),
+        0,
+        {
+          orderMessageImportRunner: vi.fn(async () => ({
+            conversaId: null,
+            pedidoId: null,
+            skipped,
+          })),
+        },
+      );
+      expect(r.outcome).toBe('done');
+      return r.detail;
+    };
+
+    const detalhes = [
+      await run(['created'], null),
+      await run(['read'], null),
+      await run(['created'], 'sem-mensagens'),
+    ];
+    expect(detalhes).toEqual(['imported', 'acao-ignorada', 'sem-mensagens']);
+    expect(new Set(detalhes).size).toBe(3);
   });
 
   it('does NOT import on a read receipt — it carries no content', async () => {
@@ -809,7 +908,7 @@ describe('handleNotificationTask', () => {
     );
 
     expect(orderMessageImportRunner).not.toHaveBeenCalled();
-    expect(r.outcome).toBe('done');
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'acao-ignorada' });
     expect(db.docs(NOTIF).size).toBe(0);
   });
 
@@ -1202,6 +1301,25 @@ describe('handleNotificationTask', () => {
     );
     expect(r).toMatchObject({ kind: 'ignored-topic' });
     expect(r.detail).toBeUndefined();
+  });
+
+  it('drops the UNDERSCORE family topic as ignored — never parks it (live spelling)', async () => {
+    // The task-side half: a delivery already queued (or a `missed_feeds` replay)
+    // must settle as `ignored-topic`, not `unknown-topic`, which is what parked
+    // ~150 documents on the first day of live traffic.
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({
+        id: 'N10e',
+        resource: '/user-products-families/MLBU1',
+        topic: 'user_products_families',
+      }),
+      0,
+      {},
+    );
+    expect(r).toMatchObject({ kind: 'ignored-topic' });
   });
 });
 
@@ -2736,7 +2854,7 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
   ];
 
   /**
-   * #1087's other half. These two arms DECIDE something and then deliberately do
+   * #1087's other half. These three arms DECIDE something and then deliberately do
    * NOTHING, and reporting them as `done` is the failure mode the whole issue is
    * about: an outcome indistinguishable from work performed. They must report
    * `dropped` — the `ack` vs `ignore` distinction #813 turned on — and each must
@@ -2745,6 +2863,8 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
   const PAYMENT_DROP_CASES: ReadonlyArray<PaymentImportResult['skipped']> = [
     'pedido-nao-encontrado-expirado',
     'pedido-nao-encontrado-pagamento-morto',
+    // The key named no ML order or pack (a shipment id, measured 2026-12-14).
+    'pedido-nao-encontrado-order-inexistente',
   ];
 
   it.each(PAYMENT_DROP_CASES)('payments: a refused bootstrap (%s) reports DROPPED', async (s) => {
@@ -2796,13 +2916,14 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
       expect(r).toMatchObject({ outcome: 'done', detail: 'pedido-bootstrap-agendado' });
     });
 
-    it.each(['pedido-nao-encontrado-expirado', 'pedido-nao-encontrado-pagamento-morto'] as const)(
-      'never enqueues when the guard refused (%s)',
-      async (skipped) => {
-        const { pendingOrderBootstrapRunner } = await runComBootstrap(skipped, 424242);
-        expect(pendingOrderBootstrapRunner).not.toHaveBeenCalled();
-      },
-    );
+    it.each([
+      'pedido-nao-encontrado-expirado',
+      'pedido-nao-encontrado-pagamento-morto',
+      'pedido-nao-encontrado-order-inexistente',
+    ] as const)('never enqueues when the guard refused (%s)', async (skipped) => {
+      const { pendingOrderBootstrapRunner } = await runComBootstrap(skipped, 424242);
+      expect(pendingOrderBootstrapRunner).not.toHaveBeenCalled();
+    });
 
     it.each(['payment-404', 'marketplace-none', 'sem-order-key', 'stale', null] as const)(
       'never enqueues for an unrelated skip (%s)',

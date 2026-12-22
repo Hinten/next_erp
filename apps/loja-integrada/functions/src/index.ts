@@ -45,7 +45,7 @@ import { getDb } from './lib/admin';
  * Master plan step 3 wires the notification pipeline: ONE reads queue
  * (`filaLeituraLojaIntegrada`, ./filaLeitura) dispatching on the task's `tipo`,
  * the 5-minute order poller that is its first producer (./pollPedidos), the
- * 30-minute reprocess sweep over both lanes, and the daily token-expiry sweep.
+ * ten-minute reprocess sweep over both lanes, and the daily token-expiry sweep.
  *
  * Master plan step 20 adds the codebase's FIRST Firestore trigger,
  * `onIntegracaoLojaIntegradaChanged` (./onIntegracaoLojaIntegradaChanged): it
@@ -102,25 +102,16 @@ import { getDb } from './lib/admin';
  * Master plan step 13 (PR 13-d) adds the PRICE queue (`filaPrecoLojaIntegrada`,
  * ./filaPreco): one price send run of one produto per task, options identical to
  * the stock queue's, a queue of its own so a whole-catalogue reprice never holds
- * the status write-back or a stock send behind it. Its producers today are the
- * price trigger (below), the run's own `deriva` follow-up and, since PR 13-f3,
- * the nightly reconcile's price queue phase (only under the price valve exactly
- * `on` and a canary entry), all through ./agendadorPreco, and since PR 13-g the
- * operator's manual push, from App Hosting. Until the window the price valve is
- * unset, or `dry-run` (the one value allowed before it), so no run sends anything.
- *
- * Master plan step 13 (PR 13-e) adds the price TRIGGER, `onPrecoLojaIntegrada`
- * (./onPrecoLojaIntegrada), on every ERP produto write: zero reads for a write
- * that moves no tabela entry, propagation flag or parent, or with the price valve
- * off; then the cached map of the contas' price tabelas, and at most ONE masked
- * parent read for a child or ONE family query per concerned conta for a root. It
- * enqueues named price tasks, writes nothing and makes no Loja Integrada call.
- *
- * Master plan step 13 (PR 13-f4) gives the conta trigger its tabela arm
- * (`preco/gatilhoTabelaPrecoLi.ts`): an UPDATE re-pointing an active Loja
- * Integrada conta with a depósito at other price tabelas enqueues ONE full
- * reconcile run at once, zero reads, whenever the price valve is not `off` (a
- * write that also moves the depósito is the depósito arm's alone).
+ * the status write-back or a stock send behind it. ⚠️ A price reaches the store
+ * ONLY through an operator's click: the operator's "Enviar preços" push and the
+ * listing Enviar's step (`manual`), and the reconcile run an "Atualizar preços"
+ * request starts (`atualizacao`, for the requested conta alone), plus the send
+ * run's own `deriva` follow-up of such a send, all through ./agendadorPreco; and
+ * the listing Enviar of a variation it holds hidden (`publicacao`), which runs the
+ * price send itself inside the listing task, on the WRITES queue. The
+ * automatic paths were REMOVED: the price trigger on every ERP produto write
+ * (`onPrecoLojaIntegrada`, PR 13-e), the conta trigger's tabela arm (PR 13-f4),
+ * and the nightly's own `reconcile` sends (the nightly still compares and warns).
  *
  * Every export below is a Cloud Function name, and the names are unique across
  * codebases (`functions-export-names.test.js`): keep the exports explicit and
@@ -237,12 +228,6 @@ export { onImportacaoLojaIntegradaCriada } from './onImportacaoLojaIntegradaCria
 export { onEstoqueLojaIntegrada } from './onEstoqueLojaIntegrada';
 
 /**
- * The price trigger: an ERP produto write ⇒ the named price send tasks it may
- * need, on the price queue (master plan step 13, ./onPrecoLojaIntegrada).
- */
-export { onPrecoLojaIntegrada } from './onPrecoLojaIntegrada';
-
-/**
  * Documents examined per lane on each tick of the reprocess sweep. NOT exported:
  * every runtime export of this file is read as a Cloud Function name.
  */
@@ -305,10 +290,18 @@ function registrarRaia(
  * 2 000 ms before each: ≥ 80 s of pacing alone for twenty rows, which the gen2
  * 60 s default cannot absorb. A sweep the timeout cuts short loses nothing:
  * the rows it never reached stay unmarked and re-run on the next tick.
+ *
+ * Every ten minutes, not thirty, is a COST choice: a 30-minute tick finds no
+ * warm instance and pays a whole cold start (~16 vCPU-s each, measured on
+ * production 2026-12-18), while a 10-minute one mostly lands on a warm one. The
+ * per-row cadence does not change — a hot row is re-driven only once its
+ * `processedAt` is an hour old, a deferred one once a day — and ten minutes is
+ * above the 540-s timeout, so two ticks never overlap (the shared sweep has no
+ * claim step).
  */
 export const reprocessLojaIntegradaNotifications = onSchedule(
   {
-    schedule: '*/30 * * * *',
+    schedule: '*/10 * * * *',
     timeZone: 'America/Sao_Paulo',
     timeoutSeconds: 540,
   },

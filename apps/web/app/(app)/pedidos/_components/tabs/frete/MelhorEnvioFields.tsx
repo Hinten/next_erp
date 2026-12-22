@@ -1,9 +1,10 @@
 'use client';
 
+import { opcoesCotacao } from './quoteOptions';
 import { useMemo, useState } from 'react';
-import { Alert, Button, Group, Select, Stack } from '@mantine/core';
+import { Alert, Button, Group, Select, Stack, Text } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
-import type { IntFrete } from '@delfrance/schemas';
+import { formaEnvioLiDoFrete, type IntFrete } from '@delfrance/schemas';
 import { millisToMicros, nowMicros } from '@delfrance/core/datetime';
 import {
   type CalculateOption,
@@ -14,11 +15,13 @@ import {
   FreightValidationError,
   buildCalculatePayload,
   isErroredOption,
-  parseMePrice,
+  meOptionPrice,
   toVolumeInput,
 } from '@delfrance/integrations-freight-br/http-client';
 
 import { useFreightClient } from '@/lib/freight/client';
+import { useServicosMelhorEnvio } from '@/lib/freight/useServicosMelhorEnvio';
+import { rotuloServicoMelhorEnvioLi } from '@/lib/loja-integrada/freteDaConta';
 import type { VolumeFormState } from '../../types';
 import {
   FreteDateTimeField,
@@ -38,7 +41,7 @@ import { EtiquetaMelhorEnvioPanel } from './EtiquetaMelhorEnvioPanel';
  * (`custom_price` → valorCobrado/custoCalculado/custoFinal). Etiqueta
  * purchase/print/tracking arrive in F5.
  *
- * All ME calls go through `apps/integrations` (the browser never holds a
+ * All ME calls go through `apps/melhor-envio` (the browser never holds a
  * ME token). Origin CEP comes from the integração's "Endereço de origem"
  * (configured on /logistica/melhor-envios); destination CEP from the
  * "Quem recebe" address.
@@ -73,10 +76,17 @@ export function MelhorEnvioFields({
   // `keepMounted={false}`, which unmounts this tab and would otherwise drop the
   // local `quotes` state (the Select then vanishes even though the form still
   // holds `externalOptionId`/`externalOptionData`).
+  //
+  // ⚠️ Not when the stored value is a Loja Integrada shipping method: the LI importer keeps the
+  // customer's `forma_envio` there (`{ id, code, nome, tipo }`), and its `id` is LI's gateway, not
+  // a Melhor Envio service — seeded as a quote it became one option nobody could match to the
+  // stored `externalOptionId`, so the select showed nothing. That pedido's service is shown below
+  // as the LINKED service instead (`servicoVinculado`).
   const [quotes, setQuotes] = useState<CalculateOption[] | null>(() => {
     const saved = form.getValues(fretePath('externalOptionData')) as CalculateOption | null;
-    return saved ? [saved] : null;
+    return saved && formaEnvioLiDoFrete(saved) === null ? [saved] : null;
   });
+  const formaEnvioLi = formaEnvioLiDoFrete(form.watch(fretePath('externalOptionData')));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,22 +135,25 @@ export function MelhorEnvioFields({
 
   const quoteOptions = useMemo(() => {
     if (!quotes) return [];
-    return quotes.map((q) => {
-      const errored = isErroredOption(q);
-      const carrier = `${q.company?.name ?? ''} ${q.name}`.trim();
-      // ⚠️ Through `parseMePrice` — the SAME reading `onSelectQuote` saves with,
-      // not the raw wire value. Otherwise the two disagree: an option ME priced
-      // in a shape the rule refuses ('1.234,56', 'R$ 37,79', '') would render a
-      // real price here, and selecting it would write 0 into valorCobrado /
-      // custoCalculado / custoFinal with nothing on screen saying so. Rendering
-      // `R$ ?` makes the zero exactly as visible as the fallback claims it is.
-      const price = parseMePrice(q.custom_price ?? q.price);
-      const label = errored
-        ? `${carrier} — indisponível`
-        : `${carrier} — R$ ${price ?? '?'}${q.delivery_time != null ? ` (${q.delivery_time} dia(s))` : ''}`;
-      return { value: String(q.id), label, disabled: errored };
-    });
+    return opcoesCotacao(quotes);
   }, [quotes]);
+
+  // A stored service no quote on screen names — a Loja Integrada pedido routed by its conta's
+  // Mapeamento do Frete (or by "Definir transportadora"), whose `externalOptionId` is the
+  // Melhor Envio service id and whose `externalOptionData` is the customer's LI method. Named
+  // through the account's service list (the cache entry the conta screen's select shares),
+  // read only in that case; while it loads, or when it cannot be read, the bare id shows.
+  const servicoVinculado =
+    selectedOptionId != null && !quoteOptions.some((o) => o.value === selectedOptionId);
+  const { servicos } = useServicosMelhorEnvio(intFreteId, servicoVinculado);
+  const selectOptions = useMemo(() => {
+    if (!servicoVinculado || selectedOptionId == null) return quoteOptions;
+    const servico = servicos.data?.servicos.find((s) => String(s.id) === selectedOptionId);
+    const label = servico
+      ? rotuloServicoMelhorEnvioLi(servico)
+      : `Serviço Melhor Envio ${selectedOptionId}`;
+    return [{ value: selectedOptionId, label }, ...quoteOptions];
+  }, [servicoVinculado, selectedOptionId, servicos.data, quoteOptions]);
 
   function onSelectQuote(value: string | null) {
     if (value == null) {
@@ -158,13 +171,13 @@ export function MelhorEnvioFields({
     }
     const option = quotes?.find((q) => String(q.id) === value);
     if (!option || isErroredOption(option)) return;
-    // ⚠️ `?? 0` is a deliberate, visible choice, not a coercion. `parseMePrice`
+    // ⚠️ `?? 0` is a deliberate, visible choice, not a coercion. `meOptionPrice`
     // returns null rather than inventing a value (it replaced a private
     // `Number(s)` here, which read '' as 0, '0x1F' as 31 and '1e3' as 1000), so
     // falling back to zero is this screen SAYING "quote it at R$ 0,00". It is
     // reachable only for an option ME priced unreadably — the no-price case is
     // already filtered by `isErroredOption` above.
-    const price = parseMePrice(option.custom_price ?? option.price) ?? 0;
+    const price = meOptionPrice(option) ?? 0;
     // Strip any `undefined` so Firestore accepts the stored snapshot.
     const optionData = JSON.parse(JSON.stringify(option)) as Record<string, unknown>;
 
@@ -216,17 +229,25 @@ export function MelhorEnvioFields({
 
       {error && <Alert color="red">{error}</Alert>}
 
-      {quotes && (
-        <Select
-          label="Opção de frete"
-          data={quoteOptions}
-          value={selectedOptionId}
-          onChange={onSelectQuote}
-          placeholder="Selecione uma cotação"
-          nothingFoundMessage="Nenhuma cotação disponível."
-          clearable
-          disabled={disabled}
-        />
+      {(quotes || selectedOptionId != null) && (
+        <Stack gap={4}>
+          <Select
+            label="Opção de frete"
+            data={selectOptions}
+            value={selectedOptionId}
+            onChange={onSelectQuote}
+            placeholder="Selecione uma cotação"
+            nothingFoundMessage="Nenhuma cotação disponível."
+            clearable
+            disabled={disabled}
+          />
+          {servicoVinculado && formaEnvioLi && (
+            <Text size="xs" c="dimmed">
+              Serviço vinculado à forma de envio da Loja Integrada pelo Mapeamento do Frete da
+              conta.
+            </Text>
+          )}
+        </Stack>
       )}
 
       <Group gap="xs" grow align="end">

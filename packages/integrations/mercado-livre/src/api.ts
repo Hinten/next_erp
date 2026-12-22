@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { wireInt } from '@delfrance/core/wire';
 import { type MlClaimSearchParams, validateClaimSearchParams } from './claimSearch';
 import {
   MercadoLivreError,
@@ -27,6 +28,10 @@ import {
   type MlPartialRefundOffers,
   type MlClaimReason,
   type MlClaimSearch,
+  type MlClaimAffectsReputation,
+  type MlClaimReturn,
+  type MlClaimReturnCost,
+  type MlBillingOrderDetail,
   type MlDomainDiscovery,
   type MlItem,
   type MlItemsMultiget,
@@ -63,6 +68,7 @@ import {
   type MlTestUser,
   type MlUser,
   type MlUserProductFamily,
+  type MlUserProductFamilyDetail,
   type MlUserProductItemsSearch,
   type MlUserProductStock,
   STOCK_LOCATION_TYPE,
@@ -79,6 +85,7 @@ import {
   itemPricesSchema,
   itemSchema,
   ML_MULTIGET_MAX_IDS,
+  itemsMultigetBodySchema,
   itemsMultigetSchema,
   listingPricesSchema,
   migrationLiveListingSchema,
@@ -95,6 +102,11 @@ import {
   mlPackMessagesSchema,
   mlQuestionSchema,
   mlClaimSearchSchema,
+  mlClaimAffectsReputationSchema,
+  mlClaimReturnSchema,
+  mlClaimReturnCostSchema,
+  mlBillingOrderDetailsSchema,
+  ML_BILLING_ORDER_DETAILS_MAX_IDS,
   mlMissedFeedsSchema,
   mlFreeShippingOptionsSchema,
   mlPaymentSchema,
@@ -117,6 +129,7 @@ import {
   technicalSpecsSchema,
   testUserSchema,
   tokenErrorSchema,
+  userProductFamilyDetailSchema,
   userProductFamilySchema,
   userProductItemsSearchSchema,
   userProductStockSchema,
@@ -125,6 +138,12 @@ import {
 
 const DEFAULT_USER_AGENT = '@delfrance/erp-next';
 const DEFAULT_MAX_RETRIES = 3;
+/**
+ * How many `GET /items/{id}` reads `getItemsByIds` keeps in flight. It replaced ML's
+ * retired Multiget, so a 20-id chunk is now 20 requests: bounded, so a family
+ * re-check cannot burst the application's rate limit.
+ */
+export const ITEMS_LEITURA_PARALELA = 4;
 
 export interface MercadoLivreApiConfig {
   /**
@@ -203,9 +222,14 @@ export interface MercadoLivreApi {
   criarUsuarioTeste(siteId: string): Promise<MlTestUser>;
   getItem(id: string): Promise<MlItem>;
   /**
-   * `GET /items?ids=<csv>&attributes=<csv>` — ML's **Multiget**: up to
-   * {@link ML_MULTIGET_MAX_IDS} items in one request, each entry carrying its own
-   * status code (see {@link itemsMultigetSchema} for why `code` must be read).
+   * Up to {@link ML_MULTIGET_MAX_IDS} items in ML's **Multiget** shape — one
+   * `{ code, body }` entry per id, in request order (see
+   * {@link itemsMultigetSchema} for why `code` must be read).
+   *
+   * ⚠️ No longer ONE request: ML retired `GET /items?ids=` for this application
+   * (403 `ResourceDeprecated` / 429 `local_rate_limited`, 2026-12-21), so each id
+   * is read with `GET /items/{id}?attributes=…` ({@link ITEMS_LEITURA_PARALELA} at
+   * a time). A 404 stays a per-entry `code: 404`; any other failure throws.
    *
    * `attributes` trims the response to the named fields. Omit it for whole items
    * — but prefer naming them: this exists to make a bulk check affordable, and an
@@ -351,6 +375,15 @@ export interface MercadoLivreApi {
    * ids of a family (User-Products model family fan-out, #521).
    */
   getUserProductFamily(familyId: string): Promise<MlUserProductFamily>;
+  /**
+   * `GET /user-products-families/{familyId}` — the família's OWN record: its
+   * PARENT_PK attributes, `child_attributes_ids` and `custom_attributes_names`,
+   * i.e. which attributes are "de agrupamento". ⚠️ A different resource from
+   * {@link getUserProductFamily} (no `/sites/MLB` prefix, a different body).
+   * The publish fan-out reads it before it edits any member: from 21/12/2026
+   * `PUT /items/{id}` refuses those attributes on a User-Products listing.
+   */
+  getUserProductFamilyDetail(familyId: string): Promise<MlUserProductFamilyDetail>;
   /**
    * `GET /users/{sellerId}/items/search?user_product_id=<csv>` — resolves a
    * batch of User-Product ids to their MLB item ids (#521 family fan-out).
@@ -528,6 +561,14 @@ export interface MercadoLivreApi {
   createSizeChart(payload: Record<string, unknown>): Promise<MlSizeChartApi>;
   /** `GET /catalog/charts/{id}` — one chart, incl. `chart_status` while a deletion is pending. */
   getSizeChart(chartId: string): Promise<MlSizeChartApi>;
+  /** Search by account and domain. Suggestions still need seller verification. */
+  searchSizeCharts(input: {
+    sellerId: number;
+    domainId: string;
+    attributes: Array<Record<string, unknown>>;
+    offset: number;
+    limit: number;
+  }): Promise<{ charts: MlSizeChartApi[]; paging?: { total: number } }>;
   /**
    * `DELETE /catalog/charts/{id}` — REQUEST the chart's removal. ML acks 200 and
    * then checks asynchronously (up to 24h) that no listing still links it;
@@ -741,6 +782,36 @@ export interface MercadoLivreApi {
    * api.dart:1533-1539). The `filename` ML issues is the download key.
    */
   downloadClaimAttachment(claimId: number, filename: string): Promise<MlAttachmentDownload>;
+
+  /* ------------------ Devolução audit reads ("auditoria") ------------------ */
+
+  /**
+   * `GET /post-purchase/v1/claims/{id}/affects-reputation` — whether this claim
+   * counts against the seller's reputation (`affected` · `not_affected` ·
+   * `not_applies`). Errors propagate as usual; the caller decides what a 401/403
+   * means (a missing permission, never "not affected").
+   */
+  getClaimAffectsReputation(claimId: number): Promise<MlClaimAffectsReputation>;
+  /**
+   * `GET /post-purchase/v2/claims/{id}/returns` — the claim's return, or `null`
+   * when ML answers **404** (the claim has no return).
+   */
+  getClaimReturns(claimId: number): Promise<MlClaimReturn | null>;
+  /**
+   * `GET /post-purchase/v1/claims/{id}/charges/return-cost` — the return's
+   * shipping cost, or `null` on a **404**. ⚠️ Unconfirmed for MLB, so `null` means
+   * "not offered here", never "costs nothing".
+   */
+  getClaimReturnCost(claimId: number): Promise<MlClaimReturnCost | null>;
+  /**
+   * `GET /billing/integration/group/ML/order/details?order_ids=…` — the billed
+   * charges and credits per order. 1 to {@link ML_BILLING_ORDER_DETAILS_MAX_IDS}
+   * ids, else a `RangeError` before any request. Needs the ML app's
+   * **"Faturamento"** functional permission: without it ML answers 401/403, which
+   * surfaces as `MercadoLivreReauthRequiredError` (401) / `MercadoLivreHttpError`
+   * (403) — the caller must read both as "sem permissão", never as "no charges".
+   */
+  getBillingOrderDetails(orderIds: readonly (string | number)[]): Promise<MlBillingOrderDetail[]>;
   /**
    * `GET /messages/attachments/{id}?tag=post_sale&site_id=MLB` — a post-sale
    * message attachment as raw bytes.
@@ -1154,14 +1225,52 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
           `multiget aceita no máximo ${String(ML_MULTIGET_MAX_IDS)} ids (recebeu ${String(ids.length)})`,
         );
       }
-      return request('GET', '/items', itemsMultigetSchema, {
-        query: {
-          ids: ids.join(','),
-          ...(attributes != null && attributes.length > 0
-            ? { attributes: attributes.join(',') }
-            : {}),
-        },
-      });
+      // ML retired `GET /items?ids=` for this application (2026-12-21: every
+      // call answered 403 ResourceDeprecated or 429 local_rate_limited, while
+      // `GET /items/{id}` kept answering 200). Read each id on its own and
+      // rebuild the verbose envelope, so no caller changes what it reads.
+      const opts: RequestOpts =
+        attributes != null && attributes.length > 0
+          ? { query: { attributes: attributes.join(',') } }
+          : {};
+      const lerUm = async (id: string): Promise<MlItemsMultiget[number]> => {
+        try {
+          return {
+            code: 200,
+            body: await request('GET', `/items/${id}`, itemsMultigetBodySchema, opts),
+          };
+        } catch (err) {
+          // A missing item was a per-entry 404 inside the Multiget; keep it one.
+          // Anything else (401/403/429/5xx/network) fails the whole read, as a
+          // failed Multiget request did — never an entry a caller could skip.
+          if (err instanceof MercadoLivreHttpError && err.status === 404) {
+            return { code: 404, body: null };
+          }
+          throw err;
+        }
+      };
+      const out = new Array<MlItemsMultiget[number]>(ids.length);
+      let proximo = 0;
+      // One failure ends the whole read, so no worker may START another request
+      // after it: the typical failure is a 429, and every read sent after ML said
+      // `local_rate_limited` only digs the hole deeper (reads already in flight
+      // finish and are discarded).
+      let falhou = false;
+      const trabalhador = async () => {
+        while (!falhou && proximo < ids.length) {
+          const indice = proximo++;
+          try {
+            out[indice] = await lerUm(ids[indice]!);
+          } catch (err) {
+            falhou = true;
+            throw err;
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(ITEMS_LEITURA_PARALELA, ids.length) }, trabalhador),
+      );
+      return out;
     },
     getPrices: (itemId) => request('GET', `/items/${itemId}/prices`, itemPricesSchema),
     getOrder: (id) => request('GET', `/orders/${id}`, orderSchema),
@@ -1243,6 +1352,12 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
 
     getUserProductFamily: (familyId) =>
       request('GET', `/sites/MLB/user-products-families/${familyId}`, userProductFamilySchema),
+    getUserProductFamilyDetail: (familyId) =>
+      request(
+        'GET',
+        `/user-products-families/${encodeURIComponent(familyId)}`,
+        userProductFamilyDetailSchema,
+      ),
     searchItemsByUserProduct: (sellerId, userProductIds, page) =>
       request('GET', `/users/${sellerId}/items/search`, userProductItemsSearchSchema, {
         query: {
@@ -1362,6 +1477,26 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     createSizeChart: (payload) =>
       request('POST', '/catalog/charts', sizeChartApiSchema, { body: payload }),
     getSizeChart: (chartId) => request('GET', `/catalog/charts/${chartId}`, sizeChartApiSchema),
+    searchSizeCharts: ({ sellerId, domainId, attributes, offset, limit }) =>
+      request(
+        'POST',
+        '/catalog/charts/search',
+        z.object({
+          charts: z.array(sizeChartApiSchema),
+          paging: z.object({ total: wireInt().refine((total) => total >= 0) }).optional(),
+        }),
+        {
+          query: { offset, limit },
+          headers: { 'x-caller-id': String(sellerId) },
+          body: {
+            seller_id: sellerId,
+            site_id: 'MLB',
+            domain_id: domainId.replace(/^MLB-/, ''),
+            attributes,
+            type: 'SPECIFIC',
+          },
+        },
+      ),
     deleteSizeChart: (chartId) =>
       request('DELETE', `/catalog/charts/${chartId}`, sizeChartDeleteResponseSchema),
     updateSizeChartName: (chartId, names) =>
@@ -1505,6 +1640,39 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     downloadClaimAttachment,
     downloadPostSaleAttachment,
 
+    getClaimAffectsReputation: (claimId) =>
+      request(
+        'GET',
+        `/post-purchase/v1/claims/${claimId}/affects-reputation`,
+        mlClaimAffectsReputationSchema,
+      ),
+    getClaimReturns: (claimId) =>
+      nullOn404(request('GET', `/post-purchase/v2/claims/${claimId}/returns`, mlClaimReturnSchema)),
+    getClaimReturnCost: (claimId) =>
+      nullOn404(
+        request(
+          'GET',
+          `/post-purchase/v1/claims/${claimId}/charges/return-cost`,
+          mlClaimReturnCostSchema,
+        ),
+      ),
+    getBillingOrderDetails: async (orderIds) => {
+      // ⚠️ BEFORE the request: an empty list would ask ML for nothing and read
+      // back as "nothing billed"; more than the cap is a documented refusal.
+      if (orderIds.length === 0 || orderIds.length > ML_BILLING_ORDER_DETAILS_MAX_IDS) {
+        throw new RangeError(
+          `getBillingOrderDetails aceita de 1 a ${ML_BILLING_ORDER_DETAILS_MAX_IDS} pedidos — recebido ${orderIds.length}.`,
+        );
+      }
+      const body = await request(
+        'GET',
+        '/billing/integration/group/ML/order/details',
+        mlBillingOrderDetailsSchema,
+        { query: { order_ids: orderIds.map(String).join(',') } },
+      );
+      return body.results;
+    },
+
     // `buildUrl` drops every `undefined` query value, so an omitted `topic` /
     // `limit` / `offset` simply does not reach the URL — do NOT add `?? 0`
     // defaults here, that would pin ML's own defaults to ours.
@@ -1563,7 +1731,9 @@ async function parseOk<T>(res: Response, schema: z.ZodType<T>): Promise<T> {
       // A Mercado Livre family ID can be larger than Number.MAX_SAFE_INTEGER.
       // Keep the wire digits for item responses before using the ID as a key.
       const preserveFamilyIds =
-        Object.is(schema, itemSchema) || Object.is(schema, itemsMultigetSchema);
+        Object.is(schema, itemSchema) ||
+        Object.is(schema, itemsMultigetSchema) ||
+        Object.is(schema, itemsMultigetBodySchema);
       parsed = JSON.parse(
         text,
         preserveFamilyIds
@@ -1708,6 +1878,20 @@ function parseRetryAfterSec(raw: string | null): number | null {
   if (raw == null) return null;
   const s = raw.trim();
   return /^\d+$/.test(s) ? Number(s) : null;
+}
+
+/**
+ * `null` when the request failed with a 404 — for the endpoints where ML uses a
+ * 404 to say "there is no such thing" (a claim with no return) or where the
+ * endpoint itself is not offered on this site. Every other failure propagates.
+ */
+async function nullOn404<T>(pending: Promise<T>): Promise<T | null> {
+  try {
+    return await pending;
+  } catch (err) {
+    if (err instanceof MercadoLivreHttpError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 function sleep(ms: number): Promise<void> {

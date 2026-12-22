@@ -19,10 +19,9 @@ import { useQuery } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { z } from 'zod';
-import { PERM } from '@delfrance/auth';
 import { ESTADO_PEDIDO, ESTADO_PEDIDO_LABELS, estadoPedidoSchema } from '@delfrance/schemas';
 import { PageHeader } from '@delfrance/ui';
-import { RequirePerm, useAuth } from '@/lib/auth';
+import { useAuth } from '@/lib/auth';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
   defaultPrintSalesDates,
@@ -79,7 +78,7 @@ function ReportForm({ userId, defaults }: { userId: string; defaults: PrintOptio
   );
   const options = useQuery({
     queryKey: ['print-sales-options', userId, term],
-    queryFn: () => searchPrintOptions(db, term),
+    queryFn: ({ signal }) => searchPrintOptions(db, term, signal),
     enabled: term.length > 0 && search.trim() === term,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -270,9 +269,5 @@ function ReportContent({ userId }: { userId: string }) {
 export default function VendasEstampasPage() {
   const { user } = useAuth();
   if (!user) return null;
-  return (
-    <RequirePerm bit={PERM.pedido.read | PERM.produto.read} fallback={<Skeleton height={168} />}>
-      <ReportContent key={user.uid} userId={user.uid} />
-    </RequirePerm>
-  );
+  return <ReportContent key={user.uid} userId={user.uid} />;
 }

@@ -8,14 +8,13 @@ Open-source ERP for business process automation: clients, products, orders, paym
 
 Multi-app Turborepo monorepo split by **persona/runtime**, not by ERP domain:
 
-| App                  | Persona                                          | Runtime         | Hosting              |
-| -------------------- | ------------------------------------------------ | --------------- | -------------------- |
-| `apps/web/`          | Internal staff (auth)                            | SSR             | Firebase App Hosting |
-| `apps/legal/`        | Public Terms of Use and Privacy Policy (no auth) | SSR             | Firebase App Hosting |
-| `apps/integrations/` | External systems (webhooks, OAuth callbacks)     | SSR API-only    | Firebase App Hosting |
-| `apps/docs/`         | Contributors / users                             | Astro Starlight | external (TBD)       |
+| App               | Persona                                                           | Runtime         | Hosting              |
+| ----------------- | ----------------------------------------------------------------- | --------------- | -------------------- |
+| `apps/web/`       | Internal staff (auth) + the public legal pages, `app/(legal)/`    | SSR             | Firebase App Hosting |
+| `apps/<channel>/` | External systems (webhooks, OAuth callbacks), one app per channel | SSR API-only    | Firebase App Hosting |
+| `apps/docs/`      | Contributors / users                                              | Astro Starlight | external (TBD)       |
 
-Heavy webhook work is dispatched from `apps/integrations` to **Cloud Functions** (Node 24 + the existing Python functions).
+Each channel backend (see [Domain integrations](#domain-integrations)) dispatches heavy work to **Cloud Functions** (Node 24 + the existing Python functions); `apps/functions` also serves the access-administration callables (users, cargos, claims) and the product registration assistant's callables (Vertex AI).
 
 Shared code lives under `packages/`:
 
@@ -45,15 +44,12 @@ pnpm install
 pnpm dev
 ```
 
-Boots all apps, including `apps/web` on :3000, `apps/integrations` on :3001 and
-`apps/legal` on :3002. To run only the public legal documents:
-
-```bash
-pnpm --filter @delfrance/legal dev
-```
-
-See [legal app configuration](apps/legal/README.md) for public identity variables
-and the login links.
+Boots all apps, including `apps/web` on :3000. The public legal documents are
+part of `apps/web` — `/governanca`, `/termos-de-uso` and `/politica-privacidade`,
+the static `app/(legal)/` route group, prerendered at build with no auth — so
+`pnpm --filter @delfrance/web dev` serves them too. See
+[the legal pages' README](<apps/web/app/(legal)/README.md>) for the public identity
+variables.
 
 ## Domain integrations
 

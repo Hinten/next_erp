@@ -60,7 +60,9 @@ is a named constant (§14).
   (`pedidos/arranjoAutomatico.ts`) calls it from the step-7 push arm, with the
   `ENVIO_AUTOMATICO` sentinel. `executarEtiqueta.ts` is the runner: the loop,
   the reads, the document steps, the download and the budget (§8).
-- **The answers.** `pendenteEtiqueta.ts` holds the 202 body type, the frozen
+- **The answers.** `diagnosticoEtiqueta.ts` builds the route's diagnostic
+  line from the runner's events (§2); pure, and it logs nothing itself.
+  `pendenteEtiqueta.ts` holds the 202 body type, the frozen
   pt-BR phase sentences, the NF-e outcome type and the filename; it is pure,
   so the runner that reads its sentences stays Next-free.
   `respostaEtiqueta.ts` is the ONE mapper from the runner's result to an HTTP
@@ -135,7 +137,7 @@ ignored key. Then the ladder reads the clock ONCE, for the NF-e re-drive's
 | 200    | the label                                            | the bytes, under the EXACT sniffed `Content-Type`, `attachment` with our filename, `no-store` |
 | 202    | a wait or a question                                 | `EtiquetaPendente`, `no-store`                                                                |
 | 400    | a body rung                                          | `{ error }`                                                                                   |
-| 403    | an arrange is due and the caller lacks `frete.write` | `SHOPEE_ETIQUETA_SEM_PERMISSAO`, `motivo: 'programar-envio'`                                  |
+| 403    | arrange due without `pedido.write` and `frete.write` | `SHOPEE_ETIQUETA_SEM_PERMISSAO`, `motivo: 'programar-envio'`                                  |
 | 404    | no pedido document                                   | `SHOPEE_ETIQUETA_PEDIDO_NAO_ENCONTRADO`                                                       |
 | 409    | a refusal, `nfe-pendente` included                   | `SHOPEE_ETIQUETA_RECUSADA`, `motivo`, `mensagem`, `nfe?`, `tentarApos?`, `shopeeCode?`        |
 | 502    | a file whose signature we do not know                | `SHOPEE_ETIQUETA_FORMATO_DESCONHECIDO`                                                        |
@@ -149,9 +151,26 @@ A refusal the table does not know (`recusa-desconhecida`) carries Shopee's
 canonical code as the optional `shopeeCode`, through `codigoSeguro` (a token of
 at most 64 characters with fewer than seven digits, so an order or package
 number can never ride it), and the route logs it ONCE as
-`[shopee/etiqueta] recusa-desconhecida { op, code }` — the route's one log line
-of its own. That code is the datum the table needs to learn the refusal;
-Shopee's sentence is never logged or answered.
+`[shopee/etiqueta] recusa-desconhecida { op, code }`. That code is the datum
+the table needs to learn the refusal; Shopee's sentence is never logged or
+answered.
+
+**The diagnostic line** (2026-12-14). The route also logs ONE
+`[shopee/etiqueta] diagnostico <json>` per call that reached the runner: the
+result's slugs and counts (`resultado`, `acao`, `fase`, `tentarEmMs`,
+`progresso`, the refusal's `motivo`/`operacao`/`shopeeCode`, a file's `formato`
+and byte LENGTH) plus up to `MAX_EVENTOS_DIAGNOSTICO` events — each step the
+call took (`acao:criar-documento`), each classified Shopee answer
+(`falha:<op>:<origem>:<code>=>veredito`), each document type and status token.
+The runner hands them to the optional `deps.diagnostico`, and
+`diagnosticoEtiqueta.ts` (pure) builds the line. It exists because the first
+real BR order answered 202 `gerando-documento` for minutes and nothing said
+which answer Shopee gave. The same rule as above: tokens through `codigoSeguro`
+and `tokenParaLog`, never an order, package or tracking number, an address, a
+byte or Shopee's sentence. A normal first print logs ONE
+`falha:resultado-documento:<linha|api>:shipping_document_should_print_first`:
+the result read before the create (BR answers it as `api`, §8); that is not an
+error.
 
 **The 202 body** has three shapes, told apart by `acao`:
 
@@ -189,8 +208,13 @@ The house split already exists: Mercado Livre's `etiqueta` and Melhor Envio's
 
 - the base bit is **`PERM.frete.read`**, and an operator with it alone still
   prints an ARRANGED package;
-- the runner receives `podeProgramar = hasPerm(perms, PERM.frete.write)`, and an
-  arrange that is due without it answers **403 BEFORE `get_shipping_parameter`**;
+- the runner receives `podeProgramar = podeDespacharNoMarketplace(perms)`
+  (`@delfrance/auth`): **`pedido.write` or `frete.write`**, and an arrange that is
+  due without both answers **403 BEFORE `get_shipping_parameter`**. Until
+  2026-12-14 it was `frete.write` alone, which shut the packers out: their cargo
+  holds Frete → Ler and Pedidos → Editar, and `frete.write` would also have let
+  them buy Melhor Envio labels, edit the `int_frete` configs and read the Melhor
+  Envio tokens. Amazon's first Easy Ship schedule uses the same rule;
 - the NF-e re-drive needs **`PERM.pedido.write`**, the `enviar-nfe` route's own
   bit (§7).
 
@@ -496,6 +520,17 @@ task is re-created once per call, and a second failure refuses with
 `documento-falhou`. `shipping_document_should_print_first` means nothing was
 created yet. A result status nobody documented reads as NOT ready.
 
+⚠️ **On the result read, "nothing created yet" arrives in TWO forms, and both
+mean the same.** The pages document it as a row's `fail_error`; BR production
+(2026-12-14) answered it as an ENVELOPE error on the whole call. Read as a
+re-derive, the envelope form looped: every call re-read the same answer, never
+sent `create_shipping_document`, and the web gave up with "a etiqueta ainda não
+ficou pronta". So on `resultado-documento` a `fase-desatualizada` verdict, row
+or envelope, marks the package for the create. An envelope names no package, so
+a split lot is re-read one package at a time and never guessed. A package whose
+create Shopee ACCEPTED in this call waits and is read again instead: a second
+create would send a call whose answer nobody has seen.
+
 **Batch rows are matched by `(order_sn, package_number)`, never by position.**
 Fewer rows than were asked for is a valid answer, and an absent or `null`
 `result_list` reads as no rows (this API prints `null` for an empty list),
@@ -590,7 +625,7 @@ print and prints nothing. An empty download is waited out once per call; the
 second one is the 502 of `respond.ts`'s schema arm. The only log line in the
 folder counts the bytes of an unknown file and names Shopee's header and status.
 
-**The filename** is `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|txt>`.
+**The filename** is `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|zpl2>`.
 `numero` is the pedido's display number — on this channel, Shopee's order
 number — under Mercado Livre's `[\w.-]+` guard (a failing one falls back to the
 bare name). The `-p<i>de<n>` suffix is the package's POSITION on a per-package

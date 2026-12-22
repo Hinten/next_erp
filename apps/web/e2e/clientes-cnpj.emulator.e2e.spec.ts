@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { cleanupByNamePrefix, e2ePrefix } from './_helpers/seed-data';
+import { cleanupByNamePrefix, e2ePrefix, validTestCpf, runDigits } from './_helpers/seed-data';
 import { clickSave, fillField, selectField } from './helpers/object-view';
 import { warmRoutes } from './helpers/warmup';
 
@@ -50,7 +50,7 @@ async function stubCnpjLookup(page: Page): Promise<void> {
  * robustness pattern as the pedidos quick-create spec.
  */
 async function lookupUntilNome(page: Page, razao: string): Promise<void> {
-  const buscar = page.getByRole('button', { name: 'Buscar dados do CNPJ' });
+  const buscar = page.getByRole('button', { name: 'Buscar por CPF ou CNPJ' });
   await expect(async () => {
     await buscar.click();
     await expect(page.getByLabel('Nome', { exact: true })).toHaveValue(razao, { timeout: 2_000 });
@@ -65,12 +65,12 @@ test.describe.serial('Clientes e2e — CNPJ lookup', () => {
     await warmRoutes(browser, ['/clientes/novo']);
   });
 
-  test.afterAll(async () => {
+  test.afterEach(async () => {
     await cleanupByNamePrefix('clientes', prefix);
   });
 
   test('shows the "buscar dados" button for any tipo and validates on click', async ({ page }) => {
-    const button = page.getByRole('button', { name: 'Buscar dados do CNPJ' });
+    const button = page.getByRole('button', { name: 'Buscar por CPF ou CNPJ' });
     // A valid CNPJ would call BrasilAPI; track that an INVALID click never does.
     let apiCalled = false;
     await page.route('https://brasilapi.com.br/api/cnpj/v1/**', (route) => {
@@ -92,7 +92,7 @@ test.describe.serial('Clientes e2e — CNPJ lookup', () => {
     // hits the API.
     await button.click();
     await expect(
-      page.getByText('Informe um CNPJ válido (14 caracteres) para buscar os dados.'),
+      page.getByText('Informe um CPF ou CNPJ válido para buscar os dados.'),
     ).toBeVisible();
     expect(apiCalled).toBe(false);
 
@@ -105,6 +105,35 @@ test.describe.serial('Clientes e2e — CNPJ lookup', () => {
     await button.click();
     await expect(page.getByText('a base pública não responde por ele')).toBeVisible();
     expect(apiCalled).toBe(false);
+  });
+
+  test('finds a registered CPF and opens its existing customer link without public lookup', async ({
+    page,
+  }) => {
+    const cpf = validTestCpf(Number(runDigits(7)));
+    let calls = 0;
+    await page.route('https://brasilapi.com.br/api/cnpj/v1/**', (route) => {
+      calls++;
+      return route.fulfill({ json: {} });
+    });
+    await page.goto('/clientes/novo');
+    await fillField(page, 'CPF / CNPJ', cpf);
+    await fillField(page, 'Nome', prefix + '-cpf');
+    await clickSave(page, 'Criar');
+    await page.waitForURL(
+      (url) => /^\/clientes\/[^/]+$/.test(url.pathname) && url.pathname !== '/clientes/novo',
+    );
+    const path = new URL(page.url()).pathname;
+    await page.goto('/clientes/novo');
+    await fillField(page, 'CPF / CNPJ', cpf);
+    await page.getByRole('button', { name: 'Buscar por CPF ou CNPJ' }).click();
+    const link = page.getByRole('link', { name: 'Abrir cadastro existente' });
+    await expect(link).toHaveAttribute('href', path);
+    // Typing the CPF dirties the new form. Confirm leaving it for the existing record.
+    page.once('dialog', (dialog) => void dialog.accept());
+    await link.click();
+    await expect(page).toHaveURL((url) => url.pathname === path);
+    expect(calls).toBe(0);
   });
 
   test('auto-switches Pessoa Física to PJ when a CNPJ is looked up', async ({ page }) => {
@@ -138,7 +167,7 @@ test.describe.serial('Clientes e2e — CNPJ lookup', () => {
     await fillField(page, 'CPF / CNPJ', CNPJ);
     await lookupUntilNome(page, RAZAO);
 
-    // Rename to a run-scoped prefix so afterAll cleanup catches the doc.
+    // Rename to a run-scoped prefix so afterEach cleanup catches the doc.
     const nome = `${prefix}-pj`;
     await fillField(page, 'Nome', nome);
     await clickSave(page, 'Criar');
@@ -259,7 +288,7 @@ test.describe.serial('Clientes e2e — CNPJ lookup', () => {
     await page.goto('/clientes/novo');
     await selectField(page, 'Tipo', 'Pessoa Jurídica');
     await fillField(page, 'CPF / CNPJ', CNPJ);
-    const buscar = page.getByRole('button', { name: 'Buscar dados do CNPJ' });
+    const buscar = page.getByRole('button', { name: 'Buscar por CPF ou CNPJ' });
     const warning = page.getByRole('alert').filter({ hasText: 'Cliente já cadastrado' });
     await expect(async () => {
       await buscar.click();

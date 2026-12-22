@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { conversaSchema, ORIGEM_CONVERSA } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { ConversaSidePanel } from './ConversaSidePanel';
@@ -15,9 +15,25 @@ const { clienteLink } = vi.hoisted(() => ({
 vi.mock('../_hooks/useClienteLink', () => ({
   useClienteLink: () => clienteLink.current,
 }));
+const { access } = vi.hoisted(() => ({ access: { trocar: true } }));
+vi.mock('@/lib/auth', () => ({
+  usePermission: () => ({ allowed: access.trocar, loading: false }),
+}));
+vi.mock('./TrocarClienteModal', () => ({
+  TrocarClienteModal: (props: {
+    opened: boolean;
+    conversaId: string;
+    clienteAtualId: string;
+    clienteAtualNome: string;
+  }) =>
+    props.opened ? (
+      <p>{`Trocando ${props.clienteAtualNome} (${props.clienteAtualId}) em ${props.conversaId}`}</p>
+    ) : null,
+}));
 afterEach(() => {
   cleanup();
   clienteLink.current = { status: 'found', clienteId: 'c1', nome: 'Cliente' };
+  access.trocar = true;
 });
 const base = conversaSchema.parse({
   origem: ORIGEM_CONVERSA.whatsapp,
@@ -123,4 +139,30 @@ describe('"Criar cliente" prefills the CANONICAL usuario ref (#1173)', () => {
       expect(prefill(ref)).toBeNull();
     },
   );
+});
+
+describe('Trocar cliente in the side panel', () => {
+  const whatsapp = { ...base, whatsappDestino: destination };
+  const withId = (conversa: ReturnType<typeof conversaSchema.parse>, conversaId?: string) => (
+    <MantineTestProvider>
+      <ConversaSidePanel conversa={conversa} conversaId={conversaId} />
+    </MantineTestProvider>
+  );
+
+  it('opens the switch for the linked cliente of a WhatsApp conversation', () => {
+    render(withId(whatsapp, 'conversa-1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar cliente' }));
+    expect(screen.getByText('Trocando Cliente (c1) em conversa-1')).toBeTruthy();
+  });
+
+  it.each([
+    ['without the permission', whatsapp, 'conversa-1', false],
+    ['without the conversation id', whatsapp, undefined, true],
+    ['for another channel', { ...whatsapp, origem: ORIGEM_CONVERSA.site }, 'conversa-1', true],
+  ] as const)('is not offered %s', (_label, conversa, conversaId, allowed) => {
+    access.trocar = allowed;
+    render(withId(conversa, conversaId));
+    expect(screen.getByText('Abrir cliente')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Trocar cliente' })).toBeNull();
+  });
 });

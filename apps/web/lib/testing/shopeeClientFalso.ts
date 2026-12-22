@@ -18,11 +18,14 @@ import type { ShopeeClient } from '@/lib/shopee/client';
  */
 export function shopeeClientFalso(metodos: Partial<ShopeeClient> = {}): ShopeeClient {
   const base: ShopeeClient = {
+    importarPedido: naoEsperado('importarPedido'),
     oauthStart: naoEsperado('oauthStart'),
     conta: naoEsperado('conta'),
     etiqueta: naoEsperado('etiqueta'),
     reclamacaoEstado: naoEsperado('reclamacaoEstado'),
     reclamacaoAcao: naoEsperado('reclamacaoAcao'),
+    auditoriaDevolucao: naoEsperado('auditoriaDevolucao'),
+    cienteAuditoriaDevolucao: naoEsperado('cienteAuditoriaDevolucao'),
     categorias: naoEsperado('categorias'),
     buscarCategorias: naoEsperado('buscarCategorias'),
     limites: naoEsperado('limites'),

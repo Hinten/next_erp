@@ -165,6 +165,8 @@ const PRECO_SEM_MOTIVO = [
   [{ kind: 'escrito', seguimento: 'tarefas-desligadas' }, 'nao-chegou nao-confirmado'],
   [{ kind: 'desligado' }, 'nao-chegou desligado'],
   [{ kind: 'forma-invalida' }, 'nao-chegou configuracao'],
+  [{ kind: 'variacao-invalida' }, 'nao-chegou configuracao'],
+  [{ kind: 'variacao-suspeita', folhas: ['cheio'], pct: 400 }, 'nao-chegou variacao-suspeita'],
   [{ kind: 'recusado', status: 400 }, 'nao-chegou recusado'],
 ] as const satisfies readonly (readonly [ResultadoPrecoLi, string])[];
 

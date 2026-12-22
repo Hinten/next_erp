@@ -84,7 +84,8 @@ describe('pending WhatsApp detail — current-phone candidate equivalence', () =
         path: 'clientes',
         field: 'telefone',
         op: 'in',
-        value: ['5511999998888', '11999998888'],
+        // Both 9th-digit spellings, each in its international and national shape.
+        value: ['5511999998888', '11999998888', '551199998888', '1199998888'],
         limit: 20,
       },
     ]);
@@ -92,17 +93,38 @@ describe('pending WhatsApp detail — current-phone candidate equivalence', () =
     expect(db.collections.has('chat')).toBe(false);
   });
 
-  it('does not fold the ninth digit or suggest a cliente from its inactive history', async () => {
+  it('folds the pre-2016 spelling without the 9th digit, and nothing wider', async () => {
+    // Meta's wa_id keeps the 8-digit form for older Brazilian accounts; it is the
+    // SAME subscriber as the 9-digit cadastro number (Lucas, 2026-12-15).
     const db = new PendingReadDb('5511999998888');
     db.seed('clientes', 'exact', { nome: 'Atual', telefone: '5511999998888' });
-    db.seed('clientes', 'without-ninth', { nome: 'Outro número', telefone: '551199998888' });
-    db.seed('clientes', 'legacy-without-ninth', { nome: 'Outro legado', telefone: '1199998888' });
+    db.seed('clientes', 'without-ninth', { nome: 'Sem o nono', telefone: '551199998888' });
+    db.seed('clientes', 'legacy-without-ninth', {
+      nome: 'Legado sem o nono',
+      telefone: '1199998888',
+    });
+    // Near-misses that must stay distinct: one digit apart, and a landline whose
+    // subscriber starts below 6 (only mobiles gained the 9th digit).
+    db.seed('clientes', 'one-digit-off', { nome: 'Outro número', telefone: '5511999998887' });
+    db.seed('clientes', 'landline', { nome: 'Fixo', telefone: '551139998888' });
     db.seed('clientes', 'historical-only', {
       nome: 'Inativo',
       telefone: '5511888887777',
       telefonesAdicionais: ['5511999998888'],
     });
-    expect((await db.candidates()).map((candidate) => candidate.id)).toEqual(['exact']);
+    expect((await db.candidates()).map((candidate) => candidate.id)).toEqual([
+      'exact',
+      'without-ninth',
+      'legacy-without-ninth',
+    ]);
+  });
+
+  it('a landline is never given a 9th digit', async () => {
+    const db = new PendingReadDb('551139998888');
+    db.seed('clientes', 'landline', { nome: 'Fixo', telefone: '551139998888' });
+    db.seed('clientes', 'with-nine', { nome: 'Celular', telefone: '5511939998888' });
+    expect((await db.candidates()).map((candidate) => candidate.id)).toEqual(['landline']);
+    expect(db.queries[0]?.value).toEqual(['551139998888', '1139998888']);
   });
 
   it('keeps an explicit international country code distinct from the Brazilian national interpretation', async () => {

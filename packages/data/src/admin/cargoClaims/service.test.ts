@@ -11,6 +11,7 @@ class FirebaseAuthError extends Error {
 const AuthErrorCode = {
   USER_NOT_FOUND: 'auth/user-not-found',
   INTERNAL_ERROR: 'auth/internal-error',
+  EMAIL_ALREADY_EXISTS: 'auth/email-already-exists',
 };
 import { PERM } from '@delfrance/auth';
 import {
@@ -122,6 +123,7 @@ export function memoryFirestore() {
 import {
   getAccessOperation,
   processAccessOperation,
+  provisionAccessUser,
   startAccessOperation,
   retryAccessOperation,
 } from './service';
@@ -135,9 +137,10 @@ const user = (extra: Record<string, unknown> = {}) =>
 let store: ReturnType<typeof memoryFirestore>;
 let accounts: Map<
   string,
-  { uid: string; disabled: boolean; customClaims: Record<string, unknown> }
+  { uid: string; email?: string; disabled: boolean; customClaims: Record<string, unknown> }
 >;
 let auth: Auth;
+let create: ReturnType<typeof vi.fn<Auth['createUser']>>;
 let write: ReturnType<
   typeof vi.fn<(uid: string, claims: Record<string, unknown>) => Promise<void>>
 >;
@@ -159,6 +162,13 @@ beforeEach(() => {
       throw new FirebaseAuthError({ code: AuthErrorCode.USER_NOT_FOUND, message: 'gone' });
     account.customClaims = claims;
   });
+  create = vi.fn<Auth['createUser']>(async ({ uid, email }) => {
+    if (!uid) throw new TypeError('test expects the reserved UID');
+    if (email && [...accounts.values()].some((account) => account.email === email))
+      throw new FirebaseAuthError({ code: AuthErrorCode.EMAIL_ALREADY_EXISTS, message: 'taken' });
+    accounts.set(uid, { uid, email, disabled: false, customClaims: {} });
+    return auth.getUser(uid);
+  });
   auth = {
     errorType: FirebaseAuthError,
     getUser: vi.fn(async (uid: string) => {
@@ -172,6 +182,7 @@ beforeEach(() => {
         accounts.has(uid) ? [structuredClone(accounts.get(uid)!)] : [],
       ),
     })),
+    createUser: create,
     setCustomUserClaims: write,
   } as unknown as Auth;
 });
@@ -580,19 +591,29 @@ it('rejects an actor demoted between validation pages and source commit', async 
   expect(write).not.toHaveBeenCalled();
 });
 
-it('recovers provisioned creation without persisting a password', async () => {
-  await startAccessOperation(store.db, {
-    id: 'op',
+function startUserCreation(
+  usuario = user({ email: 'new@example.test' }),
+  tokenBits = SUPERUSER_MASK,
+  { id = 'op', targetId = 'new' } = {},
+) {
+  return startAccessOperation(store.db, {
+    id,
     actorId: 'actor',
-    tokenBits: SUPERUSER_MASK,
+    tokenBits,
     command: {
       action: A.createUser,
-      targetId: 'new',
+      targetId,
       expectedVersion: null,
       cargo: null,
-      usuario: user({ email: 'new@example.test' }),
+      usuario,
     },
   });
+}
+
+it('recovers a regular user creation by a role administrator without persisting a password', async () => {
+  store.seed('cargos/admin', role(CONFIG | PERM.cliente.read));
+  store.seed('usuarios/actor', user({ cargos: ['admin'] }));
+  await startUserCreation(undefined, CONFIG | PERM.cliente.read);
   expect((await tick()).phase).toBe(P.provisioning);
   expect(store.get('usuarios/new')).toBeUndefined();
   accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
@@ -601,23 +622,136 @@ it('recovers provisioned creation without persisting a password', async () => {
   expect(accounts.get('new')?.customClaims.permissions).toBe('1');
   expect(store.get('accessOperations/op')?.command).not.toHaveProperty('senha');
 });
-it('releases an unprovisioned operation only after its creation window expired', async () => {
-  await startAccessOperation(store.db, {
-    id: 'op',
-    actorId: 'actor',
-    tokenBits: SUPERUSER_MASK,
-    command: {
-      action: A.createUser,
-      targetId: 'new',
-      expectedVersion: null,
-      cargo: null,
-      usuario: user({ email: 'new@example.test' }),
-    },
+
+it('allows an active superuser with the full token mask to create a superuser', async () => {
+  const newUser = user({ email: 'new@example.test', colaborador: false, isSuperUser: true });
+  await expect(startUserCreation(newUser, CONFIG)).rejects.toMatchObject({
+    code: 'SUPERUSER_PERMISSION',
   });
+  await startUserCreation(newUser);
+  accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
+  expect((await finish()).phase).toBe(P.completed);
+  expect(store.get('usuarios/new')?.isSuperUser).toBe(true);
+  expect(accounts.get('new')?.customClaims).toMatchObject({
+    permissions: SUPERUSER_MASK.toString(),
+    su: true,
+  });
+});
+
+it('requires an explicit superuser profile to reserve superuser creation', async () => {
+  store.seed('cargos/admin', role(SUPERUSER_MASK));
+  store.seed('usuarios/actor', user({ cargos: ['admin'] }));
+  await expect(startUserCreation(user({ isSuperUser: true }))).rejects.toMatchObject({
+    status: 403,
+    code: 'SUPERUSER_PERMISSION',
+  });
+  expect(store.get('accessOperations/op')).toBeUndefined();
+  expect(store.get('accessControl/current')).toBeUndefined();
+});
+
+it('keeps role-derived permissions without issuing a superuser claim', async () => {
+  store.seed('cargos/admin', role(SUPERUSER_MASK));
+  await startUserCreation(user({ cargos: ['admin'] }));
+  accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
+  expect((await finish()).phase).toBe(P.completed);
+  expect(accounts.get('new')?.customClaims).toMatchObject({
+    permissions: SUPERUSER_MASK.toString(),
+    su: false,
+  });
+});
+
+it('checks superuser status again during provisioning retries and before commit', async () => {
+  const newUser = user({ email: 'new@example.test', isSuperUser: true });
+  await startUserCreation(newUser);
+  store.seed('cargos/admin', role(SUPERUSER_MASK));
+  store.seed('usuarios/actor', user({ cargos: ['admin'] }));
+  await expect(startUserCreation(newUser)).rejects.toMatchObject({ code: 'SUPERUSER_PERMISSION' });
+
+  accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
+  expect(await finish()).toMatchObject({ phase: P.rejected, errorCode: 'SUPERUSER_PERMISSION' });
+  expect(store.get('usuarios/new')).toBeUndefined();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('releases an unprovisioned operation only after its creation window expired', async () => {
+  await startUserCreation();
   clock += LEASE_MS + 1;
   expect((await tick()).errorCode).toBe('PROVISIONING_INCOMPLETE');
   expect(store.get('accessControl/current')?.activeId).toBeNull();
   expect(store.get('usuarios/new')).toBeUndefined();
+});
+
+it('rejects an Auth-only email conflict, releases the reservation and accepts a corrected email', async () => {
+  accounts.set('existing', {
+    uid: 'existing',
+    email: 'new@example.test',
+    disabled: false,
+    customClaims: {},
+  });
+  const conflict = { status: 409, code: AuthErrorCode.EMAIL_ALREADY_EXISTS, operationId: 'op' };
+  const pending = await startUserCreation();
+  await expect(provisionAccessUser(store.db, auth, pending, 'secret123')).rejects.toMatchObject(
+    conflict,
+  );
+  expect(await tick()).toMatchObject({
+    phase: P.rejected,
+    errorCode: conflict.code,
+    finishedAt: clock,
+    committed: false,
+  });
+  expect(store.get('accessControl/current')).toEqual({ activeId: null, lastId: 'op' });
+  expect(store.get('usuarios/existing')).toBeUndefined();
+  expect(store.get('usuarios/new')).toBeUndefined();
+
+  const replay = await startUserCreation();
+  await expect(provisionAccessUser(store.db, auth, replay, 'secret123')).rejects.toMatchObject(
+    conflict,
+  );
+  expect(create).toHaveBeenCalledOnce();
+
+  const corrected = await startUserCreation(user({ email: 'corrected@example.test' }), undefined, {
+    id: 'retry',
+    targetId: 'corrected',
+  });
+  await provisionAccessUser(store.db, auth, corrected, 'secret123');
+  expect((await finish('retry')).phase).toBe(P.completed);
+  expect(store.get('usuarios/corrected')?.email).toBe('corrected@example.test');
+});
+
+it('continues the same operation when a concurrent submission already created its Auth account', async () => {
+  const pending = await startUserCreation();
+  create.mockImplementationOnce(async () => {
+    accounts.set('new', {
+      uid: 'new',
+      email: 'new@example.test',
+      disabled: false,
+      customClaims: {},
+    });
+    throw new FirebaseAuthError({ code: AuthErrorCode.EMAIL_ALREADY_EXISTS, message: 'taken' });
+  });
+
+  await provisionAccessUser(store.db, auth, pending, 'secret123');
+  expect(store.get('accessControl/current')?.activeId).toBe('op');
+  expect((await finish()).phase).toBe(P.completed);
+});
+
+it.each([
+  { phase: P.provisioning, activeId: 'another-operation' },
+  { phase: P.validating, activeId: 'op' },
+])('preserves concurrent provisioning state $phase and reservation $activeId', async (winner) => {
+  const pending = await startUserCreation();
+  create.mockImplementationOnce(async () => {
+    store.seed('accessOperations/op', { ...pending, phase: winner.phase });
+    store.seed('accessControl/current', { activeId: winner.activeId, lastId: winner.activeId });
+    throw new FirebaseAuthError({ code: AuthErrorCode.EMAIL_ALREADY_EXISTS, message: 'taken' });
+  });
+
+  await provisionAccessUser(store.db, auth, pending, 'secret123');
+  expect(store.get('accessControl/current')?.activeId).toBe(winner.activeId);
+  expect(await getAccessOperation(store.db, 'op')).toMatchObject({
+    phase: winner.phase,
+    errorCode: null,
+  });
 });
 
 it('lets a self-demoted original actor resume the already committed command', async () => {

@@ -359,15 +359,20 @@ function registrarRaia(
  * precondition"), and a sum would hide a growing deferred backlog inside a
  * healthy `processed`.
  *
- * `10,40`: twice an hour, staggered off the on-the-half-hour cron of the other
- * channels' reprocess sweeps. 540 s: up to twenty rows processed SEQUENTIALLY, each of which may make an LWA
+ * `1,11,…,51`: every ten minutes, on minutes no other schedule of this codebase
+ * fires. Ten minutes, not thirty, is a COST choice: a 30-minute tick finds no warm
+ * instance and pays a full cold start (~16 vCPU-s each, measured on production
+ * 2026-12-18), while a 10-minute one mostly lands on a warm instance. The per-row
+ * cadence is unchanged — the hot lane re-drives a row only once its `processedAt`
+ * is an hour old, the deferred lane once a day — and ten minutes is above the
+ * 540-s timeout, so two ticks never overlap. 540 s: up to twenty rows processed SEQUENTIALLY, each of which may make an LWA
  * refresh and an SP-API read once the read switch and the importer are on — the
  * gen2 60 s default cannot absorb that. The LWA client secret is bound for the
  * same reason as on the queue.
  */
 export const reprocessAmazonNotifications = onSchedule(
   {
-    schedule: '10,40 * * * *',
+    schedule: '1,11,21,31,41,51 * * * *',
     timeZone: 'America/Sao_Paulo',
     timeoutSeconds: 540,
     secrets: [...SEGREDOS_DE_LEITURA_AMAZON],

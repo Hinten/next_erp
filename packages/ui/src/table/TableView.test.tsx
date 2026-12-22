@@ -1,5 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
+import { useSubcollectionIdLookup } from '@delfrance/data/hooks';
+import { initializeApp } from 'firebase/app';
+import {
+  collectionGroup,
+  getFirestore,
+  limit,
+  orderBy,
+  query,
+  queryEqual,
+  where,
+  type Query,
+} from 'firebase/firestore';
 import { MantineTestProvider } from '../testing/mantine';
 import { z } from 'zod';
 import type { CollectionHandle } from '@delfrance/data';
@@ -106,6 +126,17 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParamsRef.current,
 }));
 
+const readInvoices = vi.hoisted(() => vi.fn<(q: Query) => Promise<unknown>>());
+const readRanked = vi.hoisted(() => vi.fn());
+vi.mock('firebase/firestore/pipelines', async (original) => ({
+  ...(await original<typeof import('firebase/firestore/pipelines')>()),
+  execute: readRanked,
+}));
+vi.mock('firebase/firestore', async (original) => ({
+  ...(await original<typeof import('firebase/firestore')>()),
+  getDocs: readInvoices,
+}));
+
 vi.mock('@delfrance/data/hooks', async () => {
   const actual =
     await vi.importActual<typeof import('@delfrance/data/hooks')>('@delfrance/data/hooks');
@@ -119,7 +150,12 @@ vi.mock('@delfrance/data/hooks', async () => {
 });
 vi.mock('@delfrance/data/hooks/usePipelineSnapshot', () => ({
   usePipelineSnapshot: (p: { __widen?: boolean } | null) =>
-    p?.__widen ? widenState.current : snapState.current,
+    p?.__widen
+      ? widenState.current
+      : {
+          ...snapState.current,
+          settledFor: !snapState.current.loading && !snapState.current.error ? p : undefined,
+        },
 }));
 vi.mock('@delfrance/data/pipeline-queries', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@delfrance/data/pipeline-queries')>();
@@ -136,6 +172,7 @@ vi.mock('@delfrance/data', async () => {
     // Bypass real query construction — the TableView calls these but the
     // returned object only matters as a stable identity for useSnapshot deps.
     buildQuery: buildQuerySpy,
+    whereEqual: (field: string, value: unknown) => ({ field, value }),
     orderByField: () => ({ __c: 'orderBy' }),
     limit: () => ({ __c: 'limit' }),
     whereOp: whereOpSpy,
@@ -173,6 +210,124 @@ function wrap(node: React.ReactNode) {
 }
 
 describe('TableView', () => {
+  describe('invoice lookup', () => {
+    const db = getFirestore(
+      initializeApp({ projectId: 'demo-invoices' }, 'invoice-test'),
+      'default',
+    );
+    const invoices = (...ids: string[]) => ({
+      docs: ids.map((id) => ({ ref: { parent: { parent: { id } } } })),
+    });
+    function deferredRead() {
+      let resolve!: (value: unknown) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<unknown>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+    function mountInvoices() {
+      readInvoices.mockClear();
+      buildPipelineSpy.mockClear();
+      useSnapshotSpy.mockClear();
+      searchParamsRef.current = new URLSearchParams('nf=eq:numeracao:42');
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={db}
+          defaultColumns={['nome', 'nf']}
+          virtualColumns={[
+            {
+              key: 'nf',
+              label: 'NF',
+              renderCell: () => null,
+              filter: {
+                field: 'nf',
+                subcollectionLookup: {
+                  subcollection: 'nfev4',
+                  fields: [
+                    { value: 'numeracao', label: 'Número', numeric: true },
+                    { value: 'chave', label: 'Chave' },
+                  ],
+                },
+                renderFilter: () => null,
+              },
+            },
+          ]}
+        />,
+      );
+    }
+
+    it('orders by the equality field and ignores a late response for a previous number', async () => {
+      const first = deferredRead();
+      const second = deferredRead();
+      readInvoices
+        .mockReset()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const initialProps: { field: string; value: number | string } = {
+        field: 'numeracao',
+        value: 42,
+      };
+      const { result, rerender } = renderHook(
+        (match) => useSubcollectionIdLookup(db, { subcollection: 'nfev4', match: [match] }),
+        { initialProps },
+      );
+      rerender({ field: 'chave', value: '001A' });
+      const group = collectionGroup(db, 'nfev4');
+      expect(readInvoices).toHaveBeenCalledTimes(2);
+      expect(
+        queryEqual(
+          readInvoices.mock.calls[0]![0],
+          query(group, where('numeracao', '==', 42), orderBy('numeracao'), limit(31)),
+        ),
+      ).toBe(true);
+      expect(
+        queryEqual(
+          readInvoices.mock.calls[1]![0],
+          query(group, where('chave', '==', '001A'), orderBy('chave'), limit(31)),
+        ),
+      ).toBe(true);
+      expect(result.current.loading).toBe(true);
+      await act(async () => second.resolve(invoices('b', 'b', 'c')));
+      await act(async () => first.resolve(invoices('a')));
+      expect(result.current.ids).toEqual(['b', 'c']);
+      const third = deferredRead();
+      readInvoices.mockReturnValueOnce(third.promise);
+      rerender(initialProps);
+      expect(result.current).toMatchObject({ loading: true, ids: null });
+      await act(async () => third.resolve(invoices('a')));
+      expect(result.current.ids).toEqual(['a']);
+    });
+
+    it.each(['empty', 'failed', 'matched'])(
+      'restricts order reads for a %s lookup',
+      async (outcome) => {
+        const pending = deferredRead();
+        readInvoices.mockReturnValueOnce(pending.promise);
+        mountInvoices();
+        expect(buildPipelineSpy).not.toHaveBeenCalled();
+        await act(async () => {
+          if (outcome === 'matched') pending.resolve(invoices('b', 'b', 'c'));
+          else if (outcome === 'empty') pending.resolve(invoices());
+          else pending.reject(new Error('Invoice lookup failed'));
+        });
+        if (outcome === 'failed') expect(screen.getByText('Invoice lookup failed')).toBeTruthy();
+        expect(readInvoices).toHaveBeenCalledTimes(1);
+        if (outcome === 'matched') {
+          expect(buildPipelineSpy).toHaveBeenCalledTimes(1);
+          expect(buildPipelineSpy).toHaveBeenCalledWith(
+            db,
+            expect.objectContaining({ idIn: ['b', 'c'] }),
+          );
+        } else expect(buildPipelineSpy).not.toHaveBeenCalled();
+        expect(useSnapshotSpy.mock.calls.every(([q]) => q === null)).toBe(true);
+      },
+    );
+  });
+
   describe('named presets', () => {
     const predicate = {
       and: [
@@ -275,6 +430,128 @@ describe('TableView', () => {
     monitorFieldRef.current = undefined;
     monitorGenRef.current = undefined;
     widenState.current = { data: [], loading: false, error: undefined };
+  });
+
+  it('restores a global ranking, reads past filtered batches and extends it without rereading earlier IDs', async () => {
+    searchParamsRef.current = new URLSearchParams('sales=eq:30&tipo=eq:1');
+    const ids = Array.from({ length: 65 }, (_, i) => String(65 - i));
+    const result = (id: string) => ({
+      data: () => ({ rowId: id, nome: 'product-' + id, tipo: '1' }),
+    });
+    readRanked
+      .mockReset()
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [result('18'), result('33')] })
+      .mockResolvedValueOnce({ results: [result('2')] });
+    buildPipelineSpy.mockClear();
+    useSnapshotSpy.mockClear();
+    wrap(
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        pageSize={2}
+        defaultColumns={['nome']}
+        rankedFilter={{
+          key: 'sales',
+          label: 'Vendas',
+          afterColumn: 'nome',
+          formatValue: (v) => v + ' dias',
+          renderControl: ({ value, publish }) => (
+            <button
+              onClick={() =>
+                publish({
+                  value: value!,
+                  ids,
+                  columns: [
+                    {
+                      key: 'quantity',
+                      label: 'Vendidos ↓',
+                      dependsOn: [],
+                      renderCell: (row) => row.id,
+                    },
+                  ],
+                })
+              }
+            >
+              Resolve {value}
+            </button>
+          ),
+        }}
+      />,
+    );
+    expect(buildPipelineSpy).not.toHaveBeenCalled();
+    expect(useSnapshotSpy.mock.calls.every(([query]) => query === null)).toBe(true);
+    fireEvent.click(screen.getByText('Resolve 30'));
+    await screen.findByText('product-33');
+    expect(screen.getAllByText(/^product-/).map((cell) => cell.textContent)).toEqual([
+      'product-33',
+      'product-18',
+    ]);
+    expect(buildPipelineSpy.mock.calls[0]?.[1]).toMatchObject({
+      idIn: ids.slice(0, 30),
+      filters: [{ field: 'tipo', op: 'eq', value: '1' }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await screen.findByText('product-2');
+    expect(readRanked).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('button', { name: /Carregar mais/ })).toBeNull();
+    expect(screen.getByText('Vendidos ↓')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Remover filtro Vendas/ }));
+    expect(screen.queryByText('Vendidos ↓')).toBeNull();
+    expect(window.location.search).not.toContain('sales=');
+    expect(window.location.search).toContain('tipo=');
+  });
+
+  it('shows details for the sole visible row, independently of selection, and projects its fields', () => {
+    const original = snapState.current;
+    const list = () => (
+      <MantineTestProvider>
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          defaultColumns={['nome']}
+          selectable
+          singleRowDetails={{
+            dependsOn: ['nome', 'observacoes'],
+            render: (row) => <div>Details {row.data.nome}</div>,
+          }}
+        />
+      </MantineTestProvider>
+    );
+    buildPipelineSpy.mockClear();
+    const view = render(list());
+    expect(buildPipelineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ select: ['nome', 'observacoes'] }),
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar 1' }));
+    expect(screen.queryByText(/Details/)).toBeNull();
+
+    function show(ids: string[], loading = false) {
+      snapState.current = {
+        ...original,
+        data: original.data?.filter((row) => ids.includes(row.id)),
+        loading,
+      };
+      view.rerender(list());
+    }
+    try {
+      show(['2']);
+      expect(screen.getByText('Details Bob').closest('table')).toBeNull();
+      show(['2'], true);
+      expect(screen.queryByText(/Details/)).toBeNull();
+      show(['1']);
+      expect(screen.getByText('Details Alice')).toBeTruthy();
+      show(['2']);
+      expect(screen.queryByText('Details Alice')).toBeNull();
+      expect(screen.getByText('Details Bob')).toBeTruthy();
+      show([]);
+      expect(screen.queryByText(/Details/)).toBeNull();
+    } finally {
+      snapState.current = original;
+    }
   });
 
   it('renders one header per non-unknown field by default', () => {
@@ -1198,15 +1475,106 @@ describe('TableView', () => {
       );
     });
 
-    it('STREAMS the declared query, and drops to the pipeline for anything else', () => {
-      // The #40 fix, pinned at the seam. The declared query — no filter, no
-      // search, declared sort — is the ONLY shape both index guards already
-      // assert an index for, so it is the only shape allowed to hold an open
-      // listener. Everything else must fall back to the one-shot pipeline.
-      //
-      // Without this case the gate could be deleted and every other test here
-      // would still pass: they assert what the PIPELINE is built with, and
-      // removing the gate simply routes everything back through it.
+    it('restores smart mode and moves the equality before the limit when the number changes', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:Alice');
+      buildPipelineSpy.mockClear();
+      const meta = {
+        ...metaBase,
+        defaultQuery: {
+          where: [{ field: 'tipo', value: '0' }],
+          liveEqualityFields: ['nome'],
+          orderBy: [{ field: 'observacoes', direction: 'desc' as const }],
+          limit: 25,
+        },
+      };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          meta={meta}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value }),
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      const check = (value: string) => {
+        expect(buildQuerySpy).toHaveBeenLastCalledWith(
+          expect.anything(),
+          [
+            { field: 'tipo', value: '0' },
+            { field: 'nome', value },
+            { __c: 'orderBy' },
+            { __c: 'limit' },
+          ],
+          undefined,
+        );
+        expect(buildPipelineSpy).not.toHaveBeenCalled();
+      };
+      check('Alice');
+      fireEvent.click(screen.getByRole('button', { name: 'Filtrar Nome' }));
+      fireEvent.change(screen.getByLabelText('Nome busca inteligente'), {
+        target: { value: 'Bob' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }));
+      check('Bob');
+    });
+
+    it('restores a smart prefix range from the URL and lets it lead the sort', () => {
+      // `smart:<term>` holds what smart classified; the range is re-derived on
+      // load, and as a `between` it takes the sort so the index seek is used.
+      searchParamsRef.current = new URLSearchParams('nome=smart:ali');
+      buildPipelineSpy.mockClear();
+      const meta = {
+        ...metaBase,
+        defaultQuery: {
+          where: [{ field: 'tipo', value: '0' }],
+          liveEqualityFields: ['nome'],
+          orderBy: [{ field: 'observacoes', direction: 'desc' as const }],
+          limit: 25,
+        },
+      };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          meta={meta}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (input) => {
+                  const value = input.toUpperCase();
+                  return { op: 'between', value, valueTo: value + '\uf8ff' };
+                },
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      expect(buildPipelineSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          filters: [
+            { field: 'tipo', op: 'eq', value: '0' },
+            { field: 'nome', op: 'gte', value: 'ALI' },
+            { field: 'nome', op: 'lte', value: 'ALI\uf8ff' },
+          ],
+          orderBy: [{ field: 'nome', direction: 'desc' }],
+        }),
+      );
+      expect(screen.getByText('Nome começa com "ALI"')).toBeTruthy();
+    });
+
+    it('streams the default query and switches to a pipeline for undeclared filters', () => {
       const meta = {
         ...metaBase,
         defaultQuery: { orderBy: [{ field: 'nome', direction: 'asc' as const }], limit: 25 },
@@ -2811,6 +3179,30 @@ describe('TableView', () => {
     });
 
     describe('resolveIds', () => {
+      it('keeps a failed custom lookup restricted until its chip is removed', async () => {
+        searchParamsRef.current = new URLSearchParams('q=pedido%3A42');
+        buildPipelineSpy.mockClear();
+        wrap(
+          <TableView
+            schema={testSchema}
+            collection={fakeCollection()}
+            db={{} as never}
+            search={{
+              ...search,
+              renderControl: ({ value }) => <span>{value}</span>,
+              formatChip: (term) => term.replace('pedido:', 'Venda '),
+              resolveIds: () => Promise.reject(new Error('Falha na consulta')),
+            }}
+          />,
+        );
+        await screen.findByText('Falha na consulta');
+        expect(screen.getByText('pedido:42')).toBeTruthy();
+        expect(buildPipelineSpy).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: /Remover filtro .*Venda 42/ }));
+        expect(screen.queryByText('Falha na consulta')).toBeNull();
+        expect(buildPipelineSpy).toHaveBeenCalled();
+      });
+
       function renderWithResolver(resolveIds: (term: string) => Promise<unknown>) {
         searchParamsRef.current = new URLSearchParams('q=MLB1');
         buildPipelineSpy.mockClear();
@@ -2990,6 +3382,144 @@ describe('TableView', () => {
           pipelineSupportedRef.current = true;
         }
       });
+    });
+  });
+
+  describe('ordered search stages', () => {
+    function renderStages(resolveIds: () => Promise<{ ids: string[] }>) {
+      searchParamsRef.current = new URLSearchParams('q=Blusa&tipo=eq:0');
+      buildPipelineSpy.mockClear();
+      return wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          search={{
+            toFilters: () => [],
+            stages: (term) => [
+              { filters: [{ field: 'nome', op: 'gte', value: term }] },
+              { resolveIds },
+              { search: { fields: ['nome'], term } },
+            ],
+          }}
+        />,
+      );
+    }
+    it('replaces a scalar smart filter with a predicate and broadens only on an empty page', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:123');
+      buildPipelineSpy.mockClear();
+      snapState.current = { data: [], error: undefined, loading: false };
+      const exact = { field: 'shipping.id', op: 'eq' as const, value: '123' };
+      const combined = { or: [exact, { field: 'nome', op: 'gte' as const, value: '123' }] };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value, predicate: exact, smartLabel: 'Envio' }),
+                smartFallbacks: (value) => [
+                  {
+                    op: 'between',
+                    value,
+                    valueTo: value + '\uf8ff',
+                    predicate: combined,
+                    smartLabel: 'Nome ou envio',
+                  },
+                ],
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      expect(buildPipelineSpy.mock.calls.map(([, spec]) => spec)).toEqual([
+        expect.objectContaining({ filters: [], predicate: exact }),
+        expect.objectContaining({
+          filters: [],
+          predicate: combined,
+          orderBy: [{ field: 'nome', direction: 'desc' }],
+        }),
+      ]);
+      expect(screen.getByText('Nome ou envio: "123"')).toBeTruthy();
+    });
+
+    it('tries an opted-in smart SKU equality, then prefix, then contains on empty responses', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:00a');
+      buildPipelineSpy.mockClear();
+      snapState.current = { data: [], error: undefined, loading: false };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value }),
+                smartFallbacks: (value) => [
+                  { op: 'between', value, valueTo: value + '\uf8ff' },
+                  { op: 'contains', value },
+                ],
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      const specs = buildPipelineSpy.mock.calls.map(([, spec]) => spec);
+      expect(specs).toEqual([
+        expect.objectContaining({ filters: [{ field: 'nome', op: 'eq', value: '00a' }] }),
+        expect.objectContaining({
+          filters: [
+            { field: 'nome', op: 'gte', value: '00a' },
+            { field: 'nome', op: 'lte', value: '00a\uf8ff' },
+          ],
+          orderBy: [{ field: 'nome', direction: 'asc' }],
+        }),
+        expect.objectContaining({ filters: [{ field: 'nome', op: 'contains', value: '00a' }] }),
+      ]);
+    });
+    it('stops on a name hit and never starts the id lookup', () => {
+      snapState.current = {
+        data: [{ id: 'a', path: 'tests/a', data: { nome: 'Alice', tipo: '0' } }],
+        loading: false,
+        error: undefined,
+      };
+      const lookup = vi.fn(async () => ({ ids: [] }));
+      renderStages(lookup);
+      expect(screen.getByText('Alice')).toBeTruthy();
+      expect(lookup).not.toHaveBeenCalled();
+    });
+    it('advances after filtered-out ids without dropping column filters', async () => {
+      const lookup = vi.fn(async () => ({ ids: ['child'] }));
+      snapState.current = { data: [], error: undefined, loading: false };
+      renderStages(lookup);
+      await vi.waitFor(() =>
+        expect(buildPipelineSpy).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            search: { fields: ['nome'], term: 'Blusa' },
+            filters: expect.arrayContaining([expect.objectContaining({ field: 'tipo' })]),
+          }),
+        ),
+      );
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(buildPipelineSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ idIn: ['child'] }),
+      );
+    });
+    it('never widens failed queries', () => {
+      const lookup = vi.fn(async () => ({ ids: [] }));
+      snapState.current = { data: [], error: new Error('failed') as never, loading: false };
+      renderStages(lookup);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(screen.getByText('failed')).toBeTruthy();
     });
   });
 

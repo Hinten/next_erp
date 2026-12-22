@@ -617,7 +617,19 @@ function t5SemearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: T5_REF_CONTA,
     category_id: T5_CATEGORIA,
   });
-  db.seed('produtos/comp-a-filho', { nome: 'Camiseta P', sku: 'CAM-P', paiId: 'comp-a' });
+  // #2358: the kit's weight and box are COMPUTED from these measures (Verde = 2 × A
+  // ⇒ 0.8 kg, the family's heaviest), never read off K — with no component box the
+  // kit is refused `sem-dimensoes` before anything reaches Shopee.
+  db.seed('produtos/comp-a-filho', {
+    nome: 'Camiseta P',
+    sku: 'CAM-P',
+    paiId: 'comp-a',
+    pesoBrutoKg: 0.4,
+    pesoLiquidoKg: 0.35,
+    alturaCm: 4,
+    larguraCm: 25,
+    profundidadeCm: 30,
+  });
   db.seed('produtos/comp-a-filho/variashopee/var-comp-a', {
     model_id: T5_COMP_A_MODELO,
     contaVariacaoShopeeOuterRef: T5_REF_CONTA,
@@ -634,7 +646,16 @@ function t5SemearComponentes(db: FakeDb): void {
     contaProdutoShopeeOuterRef: T5_REF_CONTA,
     category_id: T5_CATEGORIA,
   });
-  db.seed('produtos/comp-b-membro', { nome: 'Boné', sku: 'BONE-UN', paiId: 'comp-b' });
+  db.seed('produtos/comp-b-membro', {
+    nome: 'Boné',
+    sku: 'BONE-UN',
+    paiId: 'comp-b',
+    pesoBrutoKg: 0.3,
+    pesoLiquidoKg: 0.25,
+    alturaCm: 12,
+    larguraCm: 20,
+    profundidadeCm: 20,
+  });
 }
 
 /** K — «É kit» + «É kit virtual», NO listing yet: the dispatcher's `kit-criar` (rule 5). */

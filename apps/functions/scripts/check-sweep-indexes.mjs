@@ -33,6 +33,10 @@ import {
 //  4. the pending-contact refcount → collection group `mensagens(arquivoId)`
 //  5. the ROUND-ROBIN PAGE of `sweepUnreferencedArquivos` (#234), page 1 and a
 //     cursor page → `arquivos(__name__ ASC)`.
+//  6. `reconcileProductImages`' pending query (its own 48h schedule, the
+//     product-image sibling of this sweep) → `arquivos(resizeState)`. Declared
+//     only after the 2026-12-14 read-cost audit: until then the equality
+//     table-scanned every arquivo on each run, and its `limit(100)` hid it.
 //
 // ⚠️ 5 used to be skipped here as "document-key ordering is native, no index
 // needed". That is Firestore STANDARD. On Enterprise there is no key index unless
@@ -164,6 +168,21 @@ await verificar(
     minIndexesClassico: 1,
   },
 );
+
+/* --------------------- 6. reconcileProductImages pending --------------------- */
+
+// Mirrors `reconcilePendingOriginals` (src/product-images/reconcileSweep.ts),
+// pinned to the index by `reconcileSweep.indexes.test.ts`. A healthy project has
+// NO pending original, and a zero-row proxy carries no plan, so the widened form
+// asks for 'done' — the same equality on the same index.
+const resizePendente = (estado) =>
+  db.collection('arquivos').where('resizeState', '==', estado).limit(BATCH_LIMIT);
+await verificar('resize backlog — arquivos where resizeState=="pending" limit 100', {
+  consulta: resizePendente('pending'),
+  alternativas: [{ rotulo: 'widened: resizeState=="done"', query: resizePendente('done') }],
+  esperados: [indiceRe('COLLECTION', 'arquivos', ['resizeState ASC'])],
+  minIndexesClassico: 1,
+});
 
 /* ------------------------- 3 + 4. mensagem refcounts ------------------------- */
 

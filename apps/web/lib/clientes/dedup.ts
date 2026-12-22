@@ -6,12 +6,12 @@ import {
   buildQuery,
   limit,
   orderByField,
-  whereEqual,
   whereOp,
 } from '@delfrance/data';
 import { telefoneQueryShapes } from '@delfrance/core/phone';
 import { type ClienteIdentityKeys, isSameCliente, normalizeDocumento } from '@delfrance/schemas';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { type LookupCondition, lookupByValue } from '@/lib/data/lookupByValue';
 
 const CANDIDATE_LIMIT = 5;
 /** Firestore prefix-range upper sentinel — sorts above any string with the prefix. */
@@ -80,6 +80,19 @@ function toCandidate(
   };
 }
 
+/**
+ * Every cliente with exactly this CPF/CNPJ. A cached miss must never authorize
+ * sending a document to a public service: `lookupByValue` reads the server on
+ * both of its executors, so an empty answer here is the server's.
+ */
+export function findClientesByDocumento(db: Firestore, cpf_cnpj: string) {
+  return lookupCandidates(
+    db,
+    { field: 'cpf_cnpj', op: '==', value: cpf_cnpj },
+    { cpf_cnpj, idEstrangeiro: '' },
+  );
+}
+
 async function queryCandidates(
   db: Firestore,
   constraints: Parameters<typeof buildQuery>[1],
@@ -87,6 +100,28 @@ async function queryCandidates(
 ): Promise<DedupCandidate[]> {
   const snap = await getDocs(buildQuery(clienteCollection.ref(db, {}), constraints));
   return snap.docs.map((d) => toCandidate(d.id, d.data() as Record<string, unknown>, typed));
+}
+
+/**
+ * An exact-key candidate lookup, run as a one-shot pipeline.
+ *
+ * ⚠️ Never as a `getDocs`: on Firestore Enterprise that Listen walked the whole
+ * `clientes` collection — 131,582 docs, 138k read units and 20.8 s for one
+ * `cpf_cnpj ==` miss, measured on production — and this check fires four such
+ * lookups on every debounced keystroke of the quick-create form. As a
+ * pipeline each one rides its single-field index (0 read units).
+ */
+async function lookupCandidates(
+  db: Firestore,
+  where: LookupCondition,
+  typed: ClienteIdentityKeys,
+): Promise<DedupCandidate[]> {
+  const rows = await lookupByValue(db, {
+    source: { collection: clienteCollection },
+    where,
+    limit: CANDIDATE_LIMIT,
+  });
+  return rows.map((r) => toCandidate(r.id, r.data, typed));
 }
 
 /**
@@ -155,25 +190,17 @@ export async function checkClienteDuplicates(
   const [byCpfCnpj, byIdEstrangeiro, byNome, byTelefone, byEmail] = await Promise.all([
     cpfCnpj === ''
       ? []
-      : queryCandidates(db, [whereEqual('cpf_cnpj', cpfCnpj), limit(CANDIDATE_LIMIT)], typed),
+      : lookupCandidates(db, { field: 'cpf_cnpj', op: '==', value: cpfCnpj }, typed),
     idEstrangeiro === ''
       ? []
-      : queryCandidates(
-          db,
-          [whereEqual('idEstrangeiro', idEstrangeiro), limit(CANDIDATE_LIMIT)],
-          typed,
-        ),
+      : lookupCandidates(db, { field: 'idEstrangeiro', op: '==', value: idEstrangeiro }, typed),
     nome === '' ? [] : querySimilarNome(db, nome, typed),
     telefoneShapes.length === 0
       ? []
-      : queryCandidates(
-          db,
-          [whereOp('telefone', 'in', telefoneShapes), limit(CANDIDATE_LIMIT)],
-          typed,
-        ),
+      : lookupCandidates(db, { field: 'telefone', op: 'in', value: telefoneShapes }, typed),
     email === ''
       ? []
-      : queryCandidates(db, [whereOp('email', 'in', emailShapes), limit(CANDIDATE_LIMIT)], typed),
+      : lookupCandidates(db, { field: 'email', op: 'in', value: emailShapes }, typed),
   ]);
 
   const blocking = [...byCpfCnpj, ...byIdEstrangeiro.filter((c) => !hasId(byCpfCnpj, c.id))];

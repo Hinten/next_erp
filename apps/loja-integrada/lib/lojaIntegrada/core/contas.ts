@@ -4,9 +4,8 @@
  * enumeration of Loja Integrada contas, and the wrong-store guard built on it.
  *
  * ⚠️ Every read here decides a write, so none of them may come from
- * `contaCache.ts`. TWO callers cache the enumeration, each in its own module:
- * the stock trigger's depósito map (`estoque/depositosLi.ts`) and the price
- * trigger's tabela map (`preco/mapaTabelasLi.ts`), each for 15 min, whose
+ * `contaCache.ts`. ONE caller caches the enumeration, in its own module:
+ * the stock trigger's depósito map (`estoque/depositosLi.ts`), for 15 min, whose
  * answers decide only whether to ENQUEUE a send run — the run reads the conta
  * again itself before it writes anything. Every other caller reads it here,
  * uncached.
@@ -17,7 +16,7 @@
  * unindexed query does not throw, it silently full-scans and bills the data
  * scanned (root rule 1), so a third clause needs its own index in the same
  * commit. And it is deliberately NOT filtered on `ativo`: an inactive conta's
- * token keeps its three-month clock, and a browser can reactivate the conta
+ * token keeps its expiry clock, and a browser can reactivate the conta
  * without passing through any route.
  *
  * ⚠️ **A tipo-3 conta with NO `nome` field is outside the enumeration.** A

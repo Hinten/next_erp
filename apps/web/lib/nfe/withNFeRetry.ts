@@ -17,9 +17,11 @@
  *     that set although it arrives as a 5xx (`NFeXsdValidationFailedError`): it
  *     is deterministic, and a retried `consultaCadastro` would re-POST to SEFAZ
  *     (#1602).
- *   - the server-deduped POST (`cancelar`) → full transient set. A re-POST
- *     converges to a no-op: `cancelar` reconciles a duplicate-event 573 →
- *     `cancelada`.
+ *   - the server-deduped POSTs (`cancelar`, `desvincular`) → full transient
+ *     set. A re-POST converges to a no-op: `cancelar` reconciles a
+ *     duplicate-event 573 → `cancelada`, and `desvincular` (no SEFAZ call, one
+ *     transaction) finds the copy its deterministic id already made and answers
+ *     `reused`.
  *   - cert management (`uploadCertificado`, `deleteCertificado`) → full
  *     transient set (upload overwrites the same cert; delete is idempotent).
  *   - **`emitir`, `emitirLote`, `cartaCorrecao` and `inutilizar` → pre-send 503
@@ -110,6 +112,9 @@ export function withNFeRetry(client: NFeHttpClient): NFeHttpClient {
     processarPendentes: () => client.processarPendentes(),
     cancelar: (pedidoId, nfeId, xJust) =>
       retryTransient(() => client.cancelar(pedidoId, nfeId, xJust)),
+    // One transaction, no SEFAZ, deterministic copy id: a re-POST answers `reused`.
+    desvincular: (pedidoId, nfeId, chave) =>
+      retryTransient(() => client.desvincular(pedidoId, nfeId, chave)),
     // Not idempotent on a re-send (563 duplicidade) — retry only the pre-send 503.
     inutilizar: (args) => retryAsync(() => client.inutilizar(args), { isRetryable: isPreSendOnly }),
     // Reserved before the send (#1676), yet a takeover is a SEFAZ request — pre-send 503 only.

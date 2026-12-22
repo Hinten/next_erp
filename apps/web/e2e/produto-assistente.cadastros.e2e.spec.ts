@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
+  PRODUTO_ASSISTENTE_CALLABLE,
   PRODUTO_EXTRA_DATA_DOC_ID,
   produtoExtraDataSchema,
   type ProdutoAssistenteSugestao,
@@ -21,23 +22,32 @@ const INITIAL_DESCRIPTION = 'Camiseta básica de algodão na cor azul.';
 const PROPOSED_DESCRIPTION = 'Camiseta básica azul, confeccionada em algodão.';
 const PHOTO_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X0W04AAAAASUVORK5CYII=';
-const ASSISTANT_PATH = '/api/produtos/assistente';
+/**
+ * The review callable (#2264), by its LAST path segment: the SDK calls
+ * `<emulator>/<project>/<region>/<name>` in this lane and
+ * `https://<region>-<project>.cloudfunctions.net/<name>` against a deployed
+ * project, and the suffix matches both. Mocked, because the real one calls Vertex.
+ */
+const SUGERIR = PRODUTO_ASSISTENTE_CALLABLE.sugerir;
+const ehSugerir = (url: string) => new URL(url).pathname.endsWith(`/${SUGERIR}`);
 
-const CORS = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'Authorization, Content-Type',
-  'access-control-allow-methods': 'POST, OPTIONS',
-};
-
+/**
+ * A callable answers on the callable wire: `{ result }` for the value the
+ * function returned (the request was `{ data }`). The page is on another origin
+ * than the Functions endpoint, so the POST carries CORS headers; its preflight
+ * never reaches this handler — Playwright's Chromium driver answers every
+ * intercepted preflight itself (204, origin and headers reflected) while any
+ * route is set. The real allow-list is pinned by `apps/functions`' unit tests.
+ */
 async function mockAssistant(page: Page, sugestoes: ProdutoAssistenteSugestao[]) {
-  await page.route(`**${ASSISTANT_PATH}`, async (route) => {
-    if (route.request().method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: CORS });
-      return;
-    }
+  await page.route(`**/${SUGERIR}`, async (route) => {
+    const request = route.request();
     await route.fulfill({
-      headers: CORS,
-      json: { resposta: 'Revisei o cadastro.', pendencias: [], sugestoes },
+      headers: {
+        'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+        vary: 'Origin',
+      },
+      json: { result: { resposta: 'Revisei o cadastro.', pendencias: [], sugestoes } },
     });
   });
 }
@@ -130,15 +140,15 @@ test.describe('Assistente de cadastro de produtos', () => {
     });
 
     const [request] = await Promise.all([
-      page.waitForRequest(
-        (req) => req.method() === 'POST' && new URL(req.url()).pathname === ASSISTANT_PATH,
-      ),
+      page.waitForRequest((req) => req.method() === 'POST' && ehSugerir(req.url())),
       drawer.getByRole('button', { name: 'Pedir revisão' }).click(),
     ]);
     expect(request.postDataJSON()).toMatchObject({
-      pedido: 'Melhore a descrição.',
-      cadastro: { descricao: INITIAL_DESCRIPTION },
-      fotos: [{ mimeType: 'image/png', base64: PHOTO_BASE64 }],
+      data: {
+        pedido: 'Melhore a descrição.',
+        cadastro: { descricao: INITIAL_DESCRIPTION },
+        fotos: [{ mimeType: 'image/png', base64: PHOTO_BASE64 }],
+      },
     });
     await expect(drawer.getByText(`Proposta: ${PROPOSED_DESCRIPTION}`)).toBeVisible();
     await expectDraftOnly();

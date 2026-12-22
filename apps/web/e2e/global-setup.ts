@@ -310,10 +310,12 @@ async function verifyStorageState(
         () => 'authenticated' as const,
         () => 'inconclusive' as const,
       ),
-      page.waitForURL('**/login', { timeout: 20_000 }).then(
-        () => 'login' as const,
-        () => 'inconclusive' as const,
-      ),
+      page
+        .waitForURL((url) => url.pathname === '/login', { timeout: 20_000 })
+        .then(
+          () => 'login' as const,
+          () => 'inconclusive' as const,
+        ),
     ]);
     return outcome === 'authenticated';
   } finally {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   CONVERSA_ORDENS,
@@ -65,31 +65,112 @@ function parseEtiqueta(raw: string | null): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function useConversaFilters(): ConversaFiltersState {
-  const searchParams = useSearchParams();
+const FILTER_PARAMS = ['tab', 'ordem', 'integracao', 'etiqueta', 'cliente'] as const;
 
-  const tab = parseTab(searchParams.get('tab'));
-  const ordem = parseOrdem(searchParams.get('ordem'), tab);
-  const integracaoId = searchParams.get('integracao') || null;
-  const etiqueta = parseEtiqueta(searchParams.get('etiqueta'));
+export function conversaListParams(params: Pick<URLSearchParams, 'get'>): URLSearchParams {
+  const list = new URLSearchParams();
+  for (const key of [...FILTER_PARAMS, 'busca']) {
+    const value = params.get(key);
+    if (value !== null) list.set(key, value);
+  }
+  return list;
+}
+
+function normalizeSavedFilters(params: URLSearchParams, tab: ConversaTab): URLSearchParams {
+  const saved = new URLSearchParams({ tab });
+  const cliente = resolverFiltroCliente(params, tab);
+  if (cliente !== null) {
+    saved.set('cliente', cliente);
+    return saved;
+  }
+  const ordem = parseOrdem(params.get('ordem'), tab);
+  if (ordem !== DEFAULT_ORDEM[tab]) saved.set('ordem', ordem);
+  const integracao = params.get('integracao');
+  if (integracao && !integracao.includes('/')) saved.set('integracao', integracao);
+  const rawEtiqueta = params.get('etiqueta');
+  const etiqueta = parseEtiqueta(rawEtiqueta);
+  if (etiqueta !== null && Number.isSafeInteger(etiqueta) && String(etiqueta) === rawEtiqueta) {
+    saved.set('etiqueta', rawEtiqueta);
+  }
+  return saved;
+}
+
+function readSavedFilters(key: string | null): string | null {
+  if (key === null) return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch (err) {
+    if (!(err instanceof DOMException)) throw err;
+    return null;
+  }
+}
+
+function saveFilters(key: string | null, params: URLSearchParams): void {
+  if (key === null) return;
+  const saved = normalizeSavedFilters(params, parseTab(params.get('tab')));
+  try {
+    window.localStorage.setItem(key, saved.toString());
+  } catch (err) {
+    if (!(err instanceof DOMException)) throw err;
+  }
+}
+
+function subscribeToStorage(notify: () => void) {
+  window.addEventListener('storage', notify);
+  return () => window.removeEventListener('storage', notify);
+}
+
+function applySavedFilters(params: URLSearchParams, raw: string | null): void {
+  if (raw === null || FILTER_PARAMS.some((key) => params.has(key))) return;
+  const saved = new URLSearchParams(raw);
+  const tab = CONVERSA_TABS.find((tab) => tab === saved.get('tab'));
+  if (!tab) return;
+  normalizeSavedFilters(saved, tab).forEach((value, key) => params.set(key, value));
+}
+
+export function useConversaFilters(uid: string | null): ConversaFiltersState {
+  const searchParams = useSearchParams();
+  const storageKey = uid === null ? null : `delfrance:chat:${uid}:filters`;
+  const saved = useSyncExternalStore(
+    subscribeToStorage,
+    () => readSavedFilters(storageKey),
+    () => null,
+  );
+  const params = new URLSearchParams(searchParams.toString());
+  applySavedFilters(params, saved);
+  const tab = parseTab(params.get('tab'));
+  const ordem = parseOrdem(params.get('ordem'), tab);
+  const integracaoId = params.get('integracao') || null;
+  const etiqueta = parseEtiqueta(params.get('etiqueta'));
   // ⚠️ Resolved against the WHOLE URL, not just its own param. Every param
   // here is deep-linkable by design, so a bookmarked or hand-edited
   // `?tab=pendentes&cliente=…` would otherwise reach Firestore as a shape no
   // index covers — see the INVARIANT in `clienteFilterParam.ts`.
-  const clienteRef = resolverFiltroCliente(searchParams, tab);
+  const clienteRef = resolverFiltroCliente(params, tab);
   // NOT `|| null`: an empty `?busca=` means "search mode on, blank input" and
   // must stay distinct from an absent param (search mode off).
-  const busca = searchParams.get('busca');
+  const busca = params.get('busca');
 
   // These filters only change client-side Firestore queries. Native history
   // syncs Next's useSearchParams without a route navigation that can restore
   // the previous query string. Read the current URL so consecutive changes
   // compose even before React renders the first one.
-  const commit = useCallback((mutate: (p: URLSearchParams) => void) => {
-    const next = new URL(window.location.href);
-    mutate(next.searchParams);
-    window.history.replaceState(null, '', `${next.pathname}${next.search}${next.hash}`);
-  }, []);
+  const commit = useCallback(
+    (mutate: (p: URLSearchParams) => void, remember = true) => {
+      const next = new URL(window.location.href);
+      applySavedFilters(next.searchParams, readSavedFilters(storageKey));
+      mutate(next.searchParams);
+      if (remember) {
+        // An explicit default prevents the saved filters from filling a cleared URL.
+        if (!FILTER_PARAMS.some((key) => next.searchParams.has(key))) {
+          next.searchParams.set('tab', 'atendimento');
+        }
+        saveFilters(storageKey, next.searchParams);
+      }
+      window.history.replaceState(null, '', `${next.pathname}${next.search}${next.hash}`);
+    },
+    [storageKey],
+  );
 
   const setTab = useCallback(
     (nextTab: ConversaTab) => commit((p) => aplicarTab(p, nextTab)),
@@ -143,11 +224,11 @@ export function useConversaFilters(): ConversaFiltersState {
     // `term === ''` keeps the param present (search mode, blank input); `null`
     // removes it (exit search mode). Any non-null string is set verbatim.
     (term: string | null) =>
-      commit((p) => (term == null ? p.delete('busca') : p.set('busca', term))),
+      commit((p) => (term == null ? p.delete('busca') : p.set('busca', term)), false),
     [commit],
   );
 
-  const queryString = searchParams.toString();
+  const queryString = params.toString();
   const buildHref = useCallback(
     (conversaId: string) =>
       queryString ? `/chat/${conversaId}?${queryString}` : `/chat/${conversaId}`,

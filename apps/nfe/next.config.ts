@@ -8,7 +8,8 @@ import type { NextConfig } from 'next';
 const config: NextConfig = {
   reactStrictMode: true,
   // Workspace packages need transpilation. The library lives in
-  // @delfrance/integrations-nfe; the rest are shared with apps/integrations.
+  // @delfrance/integrations-nfe; the rest are the shared packages every channel backend
+  // transpiles.
   transpilePackages: [
     '@delfrance/auth',
     '@delfrance/data',

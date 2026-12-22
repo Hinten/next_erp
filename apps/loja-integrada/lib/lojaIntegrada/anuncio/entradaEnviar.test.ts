@@ -168,6 +168,74 @@ describe('lerEntradaEnviarLi', () => {
     await expect(ler(db)).rejects.toThrow(TypeError);
   });
 
+  describe("a kit's weight and box (#2358): computed from its components, in ONE loader", () => {
+    const RECEITA = {
+      'comp-1': { quantidade: 1, limitarEstoque: true, timestamp: null },
+      'comp-2': { quantidade: 2, limitarEstoque: true, timestamp: null },
+    };
+    const ERRADAS = { pesoBrutoKg: 9, alturaCm: 99, larguraCm: 99, profundidadeCm: 99 };
+    const componentes = (db: FakeDb) => {
+      db.seed('produtos/comp-1', {
+        sku: 'C-1',
+        pesoBrutoKg: 0.1,
+        alturaCm: 5,
+        larguraCm: 6,
+        profundidadeCm: 7,
+      });
+      db.seed('produtos/comp-2', {
+        sku: 'C-2',
+        pesoBrutoKg: 0.2,
+        alturaCm: 3,
+        larguraCm: 8,
+        profundidadeCm: 9,
+      });
+    };
+
+    it('every kit variation gets its computed values; a component shared by all is read ONCE', async () => {
+      const db = montar({ filho: { componentesKit: RECEITA, ...ERRADAS } });
+      for (const n of [2, 3, 4]) {
+        db.seed(`produtos/prod-filho-${String(n)}`, {
+          sku: `SKU-A-${String(n)}`,
+          paiId: RAIZ,
+          componentesKit: RECEITA,
+          ...ERRADAS,
+        });
+      }
+      componentes(db);
+      const e = await ler(db);
+      expect(e.filhos).toHaveLength(4);
+      for (const f of e.filhos) {
+        expect(f.dimensoesKit?.efetivas).toMatchObject({
+          origem: 'kit',
+          dimensoes: { pesoBrutoKg: 0.5 },
+        });
+      }
+      expect(db.leituras.filter((c) => c === 'produtos/comp-1')).toHaveLength(1);
+      expect(db.leituras.filter((c) => c === 'produtos/comp-2')).toHaveLength(1);
+      // The main product is no kit: nothing computed for it.
+      expect(e.raiz?.dimensoesKit).toBeNull();
+    });
+
+    it('⚠️ NEAR-MISS: no kit in the family ⇒ no component read, nothing computed', async () => {
+      const db = montar();
+      componentes(db);
+      const e = await ler(db);
+      expect(e.filhos[0]?.dimensoesKit).toBeNull();
+      expect(db.leituras.filter((c) => c.startsWith('produtos/comp-'))).toEqual([]);
+    });
+
+    it('a kit whose components give no box ⇒ how a refusal names those components (SKU, else name)', async () => {
+      const db = montar({ filho: { componentesKit: RECEITA, ...ERRADAS } });
+      db.seed('produtos/comp-1', { sku: 'C-1', pesoBrutoKg: 0.1 });
+      db.seed('produtos/comp-2', { nome: 'Peça dois' });
+      const e = await ler(db);
+      expect(e.filhos[0]?.dimensoesKit?.rotulos).toEqual({
+        'comp-1': 'C-1',
+        'comp-2': 'Peça dois',
+      });
+    });
+  });
+
   it('no root ⇒ no member at all', async () => {
     const db = new FakeDb();
     seedFamiliaEnviarLi(db);

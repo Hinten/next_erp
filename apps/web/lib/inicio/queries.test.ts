@@ -56,16 +56,23 @@ beforeEach(() => {
   }));
 });
 describe('dashboard aggregates', () => {
-  it('counts all seven dispatch conditions in one aggregate, including zero orders', async () => {
+  it('counts all eight dispatch conditions in one aggregate, including zero orders', async () => {
     const { db, stage } = database();
-    buildDespachoInicioPipeline(db, { canalId: 'a', inicioUs: 1000, fimUs: 2000 });
-    expect(stage.aggregate.mock.calls[0]![0].accumulators).toHaveLength(7);
+    const window = {
+      canalId: 'a',
+      inicioUs: 1000,
+      fimUs: 2000,
+      amanha: { inicioUs: 2001, fimUs: 3000 },
+    };
+    buildDespachoInicioPipeline(db, window);
+    expect(stage.aggregate.mock.calls[0]![0].accumulators).toHaveLength(8);
     expect(stage.where).toHaveBeenCalledOnce();
     const zeros = {
       faltam: 0,
       atrasados: 0,
       despachados: 0,
       faltaImprimir: 0,
+      paraAmanha: 0,
       proximosDias: 0,
       proximosDiasSemImpressao: 0,
       total: 0,
@@ -75,12 +82,12 @@ describe('dashboard aggregates', () => {
       Object.fromEntries(Object.keys(zeros).map((key) => [key, null])),
     ]) {
       mocks.execute.mockResolvedValue({ results: data ? [{ data: () => data }] : [] });
-      expect(await loadDespachoInicio(db, { canalId: 'a', inicioUs: 1, fimUs: 2 })).toEqual(zeros);
+      expect(await loadDespachoInicio(db, window)).toEqual(zeros);
     }
     mocks.execute.mockResolvedValue({
       results: [{ data: () => ({ ...zeros, total: 'invalid' }) }],
     });
-    await expect(loadDespachoInicio(db, { canalId: 'a', inicioUs: 1, fimUs: 2 })).rejects.toThrow();
+    await expect(loadDespachoInicio(db, window)).rejects.toThrow();
   });
   it('groups all three checkout periods once and resolves every returned user without a top-20 cap', async () => {
     const window = inicioCheckoutJanela(new Date(2026, 9, 1, 13));

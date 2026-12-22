@@ -16,7 +16,6 @@ import {
   TextInput,
 } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { PERM } from '@delfrance/auth';
 import {
   ESTADO_PEDIDO,
   ESTADO_PEDIDO_LABELS,
@@ -24,12 +23,8 @@ import {
   type EstadoPedido,
 } from '@delfrance/schemas';
 import { PageHeader } from '@delfrance/ui';
-import { RequirePerm, useAuth, useTenant } from '@/lib/auth';
-import {
-  getFirebaseApp,
-  getFirebaseFirestore,
-  isUsingFirebaseEmulator,
-} from '@/lib/firebase/client';
+import { useTopProductsScope } from '@/lib/reports/useTopProductsScope';
+import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { defaultOrderReportDates } from '@/lib/reports/orderReportFilters';
 import { topProductsDateRange, type TopProductsFilters } from '@/lib/reports/topProducts';
@@ -37,7 +32,6 @@ import { topProductsCacheKey, topProductsRunner } from '@/lib/reports/topProduct
 import type { ReportCacheScope } from '@/lib/reports/reportCache';
 import { TopProductsResults, formatQuantity } from './_components/TopProductsResults';
 
-const REPORT_PERMISSIONS = PERM.pedido.read | PERM.produto.read | PERM.integracao.read;
 const STATES = Object.entries(ESTADO_PEDIDO_LABELS).map(([value, label]) => ({ value, label }));
 
 interface Submission {
@@ -284,23 +278,7 @@ function ReportContent({ scope }: { scope: ReportCacheScope }) {
 }
 
 export default function BestSellingProductsPage() {
-  const { user, loading } = useAuth();
-  const { claims, loading: claimsLoading } = useTenant();
-  if (loading || claimsLoading) return <Skeleton height={120} />;
-  if (!user) return null;
-  const scope: ReportCacheScope = {
-    version: 'best-selling-products:2',
-    project: getFirebaseApp().options.projectId ?? '',
-    database: process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID ?? 'default',
-    transport: isUsingFirebaseEmulator()
-      ? 'emulator:' + (process.env.NEXT_PUBLIC_FIREBASE_EMULATOR_HOST ?? '127.0.0.1') + ':8080'
-      : 'remote',
-    userId: user.uid,
-    permissions: claims?.permissions ?? '',
-  };
-  return (
-    <RequirePerm bit={REPORT_PERMISSIONS}>
-      <ReportContent key={JSON.stringify(scope)} scope={scope} />
-    </RequirePerm>
-  );
+  const scope = useTopProductsScope();
+  if (!scope) return <Skeleton height={120} />;
+  return <ReportContent key={JSON.stringify(scope)} scope={scope} />;
 }

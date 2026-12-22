@@ -159,6 +159,54 @@ describe('the expiry aviso', () => {
     );
     expect(s31).toEqual({ acao: 'resolvido', dias: 31, fechou: true });
   });
+
+  it('a null expiry ("não expira") never raises: with no row it writes no open one', async () => {
+    const db = new FakeDb();
+    for (const motivo of [MOTIVO_AVISO_LI.tokenValidado, MOTIVO_AVISO_LI.validadeEmDia]) {
+      const s = await sincronizarAvisoDeExpiracao(
+        asDb(db),
+        { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: null },
+        motivo,
+        deps,
+      );
+      expect(s).toEqual({ acao: 'resolvido', dias: null, fechou: false });
+    }
+    const row = db.ler(caminhoAviso(chaveExpiracao(ID)));
+    expect(row === undefined || row.resolvidoEm !== null).toBe(true);
+  });
+
+  it('a null expiry closes the row a date had opened, as token-sem-validade, whoever asks', async () => {
+    for (const motivo of [MOTIVO_AVISO_LI.tokenValidado, MOTIVO_AVISO_LI.validadeEmDia]) {
+      const db = new FakeDb();
+      await avisarExpiracaoToken(
+        asDb(db),
+        { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: EXPIRA_20_DIAS },
+        deps,
+      );
+      const s = await sincronizarAvisoDeExpiracao(
+        asDb(db),
+        { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: null },
+        motivo,
+        deps,
+      );
+      expect(s).toEqual({ acao: 'resolvido', dias: null, fechou: true });
+      expect(db.ler(caminhoAviso(chaveExpiracao(ID)))).toMatchObject({
+        resolucaoMotivo: 'token-sem-validade',
+      });
+      expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).not.toBeNull();
+    }
+  });
+
+  it('⚠️ NEAR-MISS: a date long past still raises — only null means "não expira"', async () => {
+    const db = new FakeDb();
+    const s = await sincronizarAvisoDeExpiracao(
+      asDb(db),
+      { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: AGORA_MS - 400 * DIA_MS },
+      MOTIVO_AVISO_LI.validadeEmDia,
+      deps,
+    );
+    expect(s).toMatchObject({ acao: 'avisado', resultado: 'criado' });
+  });
 });
 
 describe('the reconexão aviso clock (commit time, µs)', () => {
@@ -559,6 +607,32 @@ describe('sincronizarAvisosAposValidacao', () => {
     });
   });
 
+  it('a save with no expiry resolves the reconexão row AND the expiry row a date had opened', async () => {
+    const db = new FakeDb();
+    await avisarReconexaoPendente(
+      asDb(db),
+      { integracaoId: ID, lojaNome: 'Loja', status: 401, relogioUs: 1_000 },
+      deps,
+    );
+    await avisarExpiracaoToken(
+      asDb(db),
+      { integracaoId: ID, lojaNome: 'Loja', tokenExpiraEmMs: EXPIRA_20_DIAS },
+      deps,
+    );
+    const r = await sincronizarAvisosAposValidacao(
+      asDb(db),
+      { ...escrita, tokenExpiraEmMs: null },
+      deps,
+    );
+    expect(r).toEqual({ reconexaoResolvida: true, sincronizado: true });
+    expect(db.ler(caminhoAviso(chaveReconexao(ID)))).toMatchObject({
+      resolucaoMotivo: 'token-validado',
+    });
+    const exp = db.ler(caminhoAviso(chaveExpiracao(ID)));
+    expect(exp?.resolvidoEm).not.toBeNull();
+    expect(exp?.resolucaoMotivo).toBe('token-sem-validade');
+  });
+
   it('a TRANSIENT gRPC failure is contained and reported; the warn names the conta, nothing else', async () => {
     const db = new FakeDb();
     db.falharLeitura(caminhoAviso(chaveReconexao(ID)), grpc(14, 'UNAVAILABLE'));
@@ -837,9 +911,8 @@ describe('⚠️ the µs boundary: two converting modules, every conversion coun
     expect(arquivos).toContain(avisos);
     expect(arquivos).toContain(dataLi);
     // The three credential routes, the four catalogue reads (step 10), the product import's
-    // five route files (step 9: start and list, status, cancel, report, tax-review list), the
-    // operator's stock reconcile (step 12, PR 12-h) and "Atualizar preços" (step 13, PR 13-g).
-    expect(rotas.filter((r) => r.includes('conta'))).toHaveLength(14);
+    // five route files, the stock reconcile, the price update and the two manual order routes.
+    expect(rotas.filter((r) => r.includes('conta'))).toHaveLength(16);
   });
 
   it('this module calls the ms → µs converter exactly twice (agoraUsDe, prazoUsDe)', () => {

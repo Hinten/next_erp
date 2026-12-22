@@ -6,53 +6,29 @@
  * The wire quirks (39-char address cap, 50-char product name, insurance floor
  * of 1, `non_commercial` ↔ NF-e key, reverse from/to swap) live in
  * `buildCartItem`; this file only resolves the primitives, exactly as the
- * `apps/integrations` comprar route expects them (it takes a client-built
+ * `apps/melhor-envio` comprar route expects them (it takes a client-built
  * `cartPayload`, mirroring the F4 `calculate` request).
  *
  * When the pedido has an authorized NF-e, the resolved `invoiceKey` is sent as
  * `invoice.key` and flips `non_commercial` off (#209); without one it sends
  * `non_commercial: true` (declaração de conteúdo).
  */
-import { normalizeDocumento } from '@delfrance/core/documents';
-
-import { localTelefoneOrNull } from '@delfrance/core/phone';
+import {
+  partesFrete,
+  type ClienteDestinoLike,
+  type Endereco,
+  type Filial,
+  type ItemDoPedido,
+} from '@delfrance/schemas';
+export type { ClienteDestinoLike } from '@delfrance/schemas';
 import {
   type CartInsertRequest,
   type VolumeInput,
   buildCartItem,
   toVolumeInput,
 } from '@delfrance/integrations-freight-br/http-client';
-import type { Endereco, Filial, ItemDoPedido } from '@delfrance/schemas';
 
 import type { FreteInicialFormState } from '../../types';
-
-/** The recipient identity fields read off the pedido's cliente, as a fallback
- *  for the destination address party. Structural subset of `Cliente`. */
-export interface ClienteDestinoLike {
-  readonly nome?: string | null;
-  readonly cpf_cnpj?: string | null;
-  readonly ie?: string | null;
-  readonly email?: string | null;
-  readonly telefone?: string | null;
-}
-
-/*
- * Why `from.phone` / `to.phone` go out in the LOCAL BR shape (DDD + subscriber,
- * no country code), through `localTelefoneOrNull` below:
- *
- * That is the documented ME contract: the cart reference uses `11912345678`
- * / `41912345678`, and the store-phone reference uses `11987654321`. Neither
- * promises that an E.164 `55…` value is accepted or normalized. This app,
- * meanwhile, stores phones `55`-prefixed (`normalizeTelefone`), so #868 chose
- * the documented local shape at this provider boundary rather than depending
- * on undocumented tolerance. The strip is a no-op on legacy raw values already
- * in the corpus. `localTelefone` only ever strips a leading `55`, so a foreign
- * number keeps its own country code.
- *
- * References (checked 2026-09-25):
- * https://docs.melhorenvio.com.br/reference/inserir-fretes-no-carrinho
- * https://docs.melhorenvio.com.br/reference/cadastrar-telefones-de-uma-loja
- */
 
 export interface BuildPedidoCartInput {
   readonly frete: FreteInicialFormState;
@@ -73,29 +49,6 @@ export interface BuildPedidoCartInput {
    * (declaração de conteúdo), only accepted for non-commercial shipments.
    */
   readonly invoiceKey?: string | null;
-}
-
-/**
- * 14 characters = CNPJ (PJ); anything else (typically 11 = CPF) is treated as PF.
- *
- * ⚠️ Normalises punctuation without stripping letters. A `replace(/\D/g, '')`
- * here classified an alphanumeric-CNPJ cliente (RFB IN 2.229/2024) as PF, so
- * Melhor Envio received the document under the wrong party key and the label
- * went out with the wrong party type — no error anywhere.
- */
-function isPessoaJuridica(document: string | null): boolean {
-  return normalizeDocumento(document ?? '').length === 14;
-}
-
-/**
- * ME's `country_id` is an ISO-2 code (`BR`). Our endereços store the NF-e
- * **numeric** country code (`cPais`, `1058` = Brasil) or null, so passing it
- * straight through makes ME reject "country id inválido". Pass through only a
- * genuine 2-letter code; everything else (numeric / null) defaults to `BR`.
- */
-function toCountryId(cPais: string | null | undefined): string {
-  const v = (cPais ?? '').trim();
-  return /^[A-Za-z]{2}$/.test(v) ? v.toUpperCase() : 'BR';
 }
 
 export function buildPedidoCartPayload(input: BuildPedidoCartInput): CartInsertRequest {
@@ -120,48 +73,7 @@ export function buildPedidoCartPayload(input: BuildPedidoCartInput): CartInsertR
   const agencyRaw = frete.externalOptionData?.agency;
   const agency = typeof agencyRaw === 'number' ? agencyRaw : null;
 
-  // Origin (store/filial): address from the integração, fiscal identity from
-  // the filial doc.
-  const from = {
-    name: filial?.razaoSocial ?? '',
-    // Some carriers (e.g. Jadlog, service 3) require the sender phone; fall back
-    // to the filial's sede phone when the integração's origin address has none.
-    phone: localTelefoneOrNull(enderecoOrigem?.telefone ?? filial?.sede?.telefone),
-    email: enderecoOrigem?.email ?? filial?.sede?.email ?? null,
-    companyDocument: filial?.cnpj ?? null,
-    stateRegister: filial?.ie ?? null,
-    economicActivityCode: filial?.cnae ?? null,
-    address: enderecoOrigem?.logradouro ?? '',
-    complement: enderecoOrigem?.complemento ?? null,
-    number: enderecoOrigem?.numero ?? '',
-    district: enderecoOrigem?.bairro ?? '',
-    city: enderecoOrigem?.cidade ?? '',
-    stateAbbr: enderecoOrigem?.estado ?? '',
-    countryId: toCountryId(enderecoOrigem?.cPais),
-    postalCode: enderecoOrigem?.cep ?? '',
-  };
-
-  // Recipient: address fields from the endereço, identity falling back to the
-  // cliente. PF/PJ decides document vs company_document (+ IE).
-  const destDocument = enderecoDestino?.cpf_cnpj ?? clienteDestino?.cpf_cnpj ?? null;
-  const pj = isPessoaJuridica(destDocument);
-  const to = {
-    name: enderecoDestino?.nome ?? clienteDestino?.nome ?? '',
-    phone: localTelefoneOrNull(enderecoDestino?.telefone ?? clienteDestino?.telefone),
-    email: enderecoDestino?.email ?? clienteDestino?.email ?? null,
-    document: pj ? null : destDocument,
-    companyDocument: pj ? destDocument : null,
-    stateRegister: pj ? (enderecoDestino?.ie ?? clienteDestino?.ie ?? null) : null,
-    address: enderecoDestino?.logradouro ?? '',
-    complement: enderecoDestino?.complemento ?? null,
-    number: enderecoDestino?.numero ?? '',
-    district: enderecoDestino?.bairro ?? '',
-    city: enderecoDestino?.cidade ?? '',
-    stateAbbr: enderecoDestino?.estado ?? '',
-    countryId: toCountryId(enderecoDestino?.cPais),
-    postalCode: enderecoDestino?.cep ?? '',
-  };
-
+  const { from, to } = partesFrete({ enderecoOrigem, filial, enderecoDestino, clienteDestino });
   const products = itens.map((it) => ({
     name: it.nomeDeVenda ?? it.sku ?? 'Item',
     quantity: it.quantidade,

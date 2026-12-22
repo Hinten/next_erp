@@ -242,12 +242,16 @@ response schemas in `types.ts` (`shopeeKitItemWriteSchema`,
   library, not a plugin, and the ERP orchestration lives in its app.
 - **No token store, no refresh scheduling, no lease.** `refreshAccessToken` is a pure
   wire call; persisting and serialising the rotation is step 2 of the master plan.
-- **No proxy and no `undici`.** `fetch` is injected, so `apps/shopee` can compose a
-  static-egress fetch when the IP whitelist lands (P2 of the master plan).
+- **No proxy and no `undici`.** `fetch` is a **required** field of every config (#1531):
+  `apps/shopee` composes the static-egress fetch, and a config without one does not
+  compile — once the PII Necessity Declaration is ON, Shopee refuses an undeclared IP.
 - **No retry or backoff.** `ShopeeRateLimitError` carries `kind` (`'burst'` vs
   `'daily'`) and `retryAfterSeconds`; durable retry is the Cloud Tasks pipeline.
 - **No push/webhook verification.** That signature is a _different_ base string (with
-  a `|` separator) and belongs with the receiver.
+  a `|` separator) **and a different key** — the console's Push Partner Key, not the
+  partner key every config here takes (BR production answered 401 to a push verified
+  with the partner key, 2026-12-13). It belongs with the receiver
+  (`apps/shopee/lib/shopee/notificacoes/pushSignature.ts`, `SHOPEE_PUSH_PARTNER_KEY`).
 - **No merchant flows** beyond `merchantBaseString` existing.
 - **No `build` script**, deliberately: `ci.yml`'s seven-job split relies on no
   `packages/*` workspace defining one.

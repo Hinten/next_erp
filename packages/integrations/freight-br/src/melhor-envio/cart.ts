@@ -2,7 +2,7 @@
  * Build a `POST /api/v2/me/cart` request — pure port of the legacy
  * `inserirFreteCarrinho` payload (`.old/.../melhor_envio/lib/src/api/api.dart:485-590`).
  *
- * Domain-neutral: callers (the apps/integrations comprar route / apps/web Frete
+ * Domain-neutral: callers (the apps/melhor-envio comprar route / apps/web Frete
  * tab) resolve the pedido + frete + filial + cliente + endereços into the
  * primitive inputs here; this file has no Firestore / schema deps. Faithful
  * quirks kept from the legacy:

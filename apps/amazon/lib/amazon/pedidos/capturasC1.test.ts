@@ -332,9 +332,10 @@ describe('★ the corpus: what every C1 read states (a new or re-sanitized captu
       expect(registroMarketplaceAmazon(order)).toBeNull();
       expect(order.tax?.taxInvoicing?.invoiceStatus).toBe('ACCEPTED');
       expect(order.payment?.paymentExecutions).toHaveLength(1);
-      // grandTotal is undeclared (passthrough) and read by nothing. The model
-      // calls it what the seller receives; on C1 it equals Σ executions on every
-      // read, the cancelled order included (no fee is deducted there).
+      // grandTotal is what the model calls the seller's proceeds; on C1 it
+      // equals Σ executions on every read, the cancelled order included (no fee
+      // is deducted there). It is read only to tell a discount Amazon paid,
+      // where the two part (`recebidoPeloVendedorAmazon`, `pagamentoAmazon.ts`).
       const grandTotal = valorEm(bruto, 'proceeds', 'grandTotal') as { amount: string };
       expect(somaPagamentoAmazon(execucoesPagamentoAmazon(order))).toBe(
         reaisDeMoneyAmazon(grandTotal),
@@ -768,11 +769,13 @@ describe('★ C1 item 2 — the payment', () => {
     expect(formaDePagamentoAmazon('CreditCard')).toEqual({
       forma: FORMA_PAGAMENTO.cartao_credito,
       conhecida: true,
+      alertar: false,
       descricao: null,
     });
     expect(formaDePagamentoAmazon('Pix')).toEqual({
       forma: FORMA_PAGAMENTO.pix,
       conhecida: true,
+      alertar: false,
       descricao: null,
     });
     expect(formaDePagamentoAmazon('PIX')).toMatchObject({
@@ -794,7 +797,7 @@ describe('★ C1 item 2 — the payment', () => {
 
   // The real brands log nothing (the first-sight table above asserts no code but
   // the UF artifact); this is the other half, on a real order with ONE leaf changed.
-  it('★ an unknown brand in Amazon’s CamelCase style (AmericanExpress) on a real card order ⇒ bandeira 99 AND the bandeira-desconhecida line; the real MasterCard ⇒ neither', async () => {
+  it('★ an unknown brand in Amazon’s CamelCase style (DinersClub) on a real card order ⇒ bandeira 99 AND the bandeira-desconhecida line; the real MasterCard and the observed AmericanExpress ⇒ neither', async () => {
     const real = montar();
     const orderReal = pedidoC1('c1-busca-mesmo-pedido.json');
     expect(valorEm(orderReal, 'payment', 'paymentExecutions', 0, 'cardBrand')).toBe('MasterCard');
@@ -805,17 +808,25 @@ describe('★ C1 item 2 — the payment', () => {
     });
     expect(codigosDeLog(real)).not.toContain('bandeira-desconhecida');
 
-    const ex = montar();
-    const order = pedidoC1('c1-busca-mesmo-pedido.json');
-    const [execucao] = (order.payment as { paymentExecutions: Json[] }).paymentExecutions;
-    if (execucao === undefined) throw new Error('c1-busca-mesmo-pedido sem execução');
-    execucao.cardBrand = 'AmericanExpress';
-    configurar(ex, order);
-    await ex.importar(order);
-    expect(ex.h.db.ler(caminhoPagamento(order))).toMatchObject({
-      cartao: { bandeira: BANDEIRA.outros },
-    });
-    expect(codigosDeLog(ex).filter((c) => c === 'bandeira-desconhecida')).toHaveLength(1);
+    const comMarca = async (cardBrand: string) => {
+      const h = montar();
+      const order = pedidoC1('c1-busca-mesmo-pedido.json');
+      const [execucao] = (order.payment as { paymentExecutions: Json[] }).paymentExecutions;
+      if (execucao === undefined) throw new Error('c1-busca-mesmo-pedido sem execução');
+      execucao.cardBrand = cardBrand;
+      configurar(h, order);
+      await h.importar(order);
+      return { bandeira: h.h.db.ler(caminhoPagamento(order)), codigos: codigosDeLog(h) };
+    };
+
+    // Amazon's spelling of American Express, as production order reads send it.
+    const amex = await comMarca('AmericanExpress');
+    expect(amex.bandeira).toMatchObject({ cartao: { bandeira: BANDEIRA.american_express } });
+    expect(amex.codigos).not.toContain('bandeira-desconhecida');
+
+    const ex = await comMarca('DinersClub');
+    expect(ex.bandeira).toMatchObject({ cartao: { bandeira: BANDEIRA.outros } });
+    expect(ex.codigos.filter((c) => c === 'bandeira-desconhecida')).toHaveLength(1);
   });
 });
 
@@ -1257,6 +1268,7 @@ describe('★ C1 item 3 — what the freight and the pedido never read', () => {
       operacaoPedidoOuterRef: null,
       clientePedidoOuterRef: null,
       enderecoFreteOuterReference: null,
+      enderecoFiscalOuterRef: null,
       integracaoFreteOuterRef: null,
       modalidadeFreteImportacao: null,
       vinculos: new Map<string, string>(),

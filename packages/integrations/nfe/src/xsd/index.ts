@@ -22,6 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 import { validateXML, type XMLFileInfo } from 'xmllint-wasm';
 
+import { classifyCStat, type CStatCategory } from '../state';
+
 // MOC version of the XSDs we validate against. Must stay in sync with
 // the `src/types/nfe-schema.ts` shim and the `ACTIVE_MOC` constant in
 // `src/codegen/generate.mjs`. The XSDs themselves live under
@@ -211,6 +213,90 @@ async function isRejeicaoSemDhRecbto(xml: string): Promise<boolean> {
   const standIn = xml.replace(dhRecbto[0], `<${qName}>${DH_RECBTO_STAND_IN}</${qName}>`);
   try {
     await validateXsd('retInutNFe', standIn);
+    return true;
+  } catch (err) {
+    if (err instanceof NFeXsdValidationError) return false;
+    throw err;
+  }
+}
+
+/**
+ * The cStat classes of a protocol under which SEFAZ holds NOTHING for the chave:
+ * the NF-e was refused, so the chave names no authorization, denial, cancelamento
+ * or duplicidade to recover. Only these may arrive without `chNFe`. A 656 is here
+ * on purpose: hiding Consumo Indevido behind an XSD crash invites a resend.
+ */
+const CLASSES_SEM_CHAVE: ReadonlySet<CStatCategory> = new Set<CStatCategory>([
+  'rejeitada',
+  'rejeitada-schema',
+  'rejeitada-certificado',
+  'rejeitada-ambiente',
+  'consumo-indevido',
+]);
+
+/** A value `TChNFe` accepts — stands in for the missing chave in the re-check copy only. */
+const CH_NFE_STAND_IN = '0'.repeat(44);
+
+/** `<infProt>` with its attributes (`Id`) and body, with or without a namespace prefix. */
+const INF_PROT = /<((?:[A-Za-z_][\w.-]*:)?infProt)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/;
+
+/**
+ * Validate a `retEnviNFe` (synchronous authorization reply): {@link validateXsd}
+ * with ONE tolerance, for a REJECTION whose `protNFe/infProt` carries no `chNFe`.
+ *
+ * `TProtNFe` requires `chNFe`, yet since 2026-12-08 SEFAZ-SP homologação answers
+ * the nota de débito 05 (`gTransfCred`) with an `infProt` that goes straight from
+ * `verAplic` to `dhRecbto`. The gate threw `Element 'dhRecbto': This element is
+ * not expected. Expected is ( chNFe )` before anyone read the cStat — the same
+ * failure mode #2029 fixed for inutilização.
+ *
+ * The tolerance is exactly as wide as that reading: the reply carries ONE
+ * `infProt`, it has no `chNFe` at all, its cStat is a refusal
+ * ({@link CLASSES_SEM_CHAVE} — an authorization, a denial or a duplicidade
+ * without its chave stays an error, since the chave is what the caller keys its
+ * recovery on), and the reply passes the XSD in full once a stand-in chave sits
+ * after `verAplic`, so any other defect still throws the ORIGINAL error. The XML
+ * is never rewritten: the parsed `infProt.chNFe` is ABSENT (undefined at
+ * runtime, whatever `TProtNFe` says), so a caller matching it by strict equality
+ * — `apps/nfe` does (#1654 §1) — never takes it for any NF-e's protocol.
+ *
+ * Only the sync reply gets it: a `retEnviNFe` holds at most one `protNFe`, the
+ * one NF-e of the lote. In `retConsReciNFe` (up to 50 protocols) or
+ * `retConsSitNFe` (consulted BY chave) a missing chave would mean something
+ * else, and those keep the strict check. Throws `NFeXsdValidationError`
+ * (`rootKey: 'retEnviNFe'`).
+ */
+export async function validateRetEnviNFe(xml: string): Promise<void> {
+  try {
+    await validateXsd('retEnviNFe', xml);
+  } catch (err) {
+    if (err instanceof NFeXsdValidationError && (await isRejeicaoSemChNFe(xml))) return;
+    throw err;
+  }
+}
+
+/**
+ * Only the cStat and the anchor are checked here; the re-check does the rest. A
+ * `chNFe` already present (empty, self-closing, misplaced), a second `protNFe`
+ * or a cStat that is not `TStat`-shaped each leave the stand-in copy invalid, so
+ * they keep throwing without a clause of their own.
+ */
+async function isRejeicaoSemChNFe(xml: string): Promise<boolean> {
+  const infProt = INF_PROT.exec(xml);
+  if (!infProt) return false;
+  const corpo = infProt[2]!;
+  const cStat = elementoSimples('cStat').exec(corpo)?.[2];
+  if (cStat === undefined || !CLASSES_SEM_CHAVE.has(classifyCStat(cStat))) return false;
+  const verAplic = elementoSimples('verAplic').exec(corpo);
+  if (!verAplic) return false;
+  const prefixo = verAplic[1]!.slice(0, verAplic[1]!.length - 'verAplic'.length);
+  const chNFe = `<${prefixo}chNFe>${CH_NFE_STAND_IN}</${prefixo}chNFe>`;
+  // Spliced by index (never `String.replace`, whose `$` patterns an xMotivo
+  // could trigger): the stand-in goes right after this infProt's own verAplic.
+  const posicao = infProt.index + infProt[0].indexOf(verAplic[0]) + verAplic[0].length;
+  const standIn = xml.slice(0, posicao) + chNFe + xml.slice(posicao);
+  try {
+    await validateXsd('retEnviNFe', standIn);
     return true;
   } catch (err) {
     if (err instanceof NFeXsdValidationError) return false;

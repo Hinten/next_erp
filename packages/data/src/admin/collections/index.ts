@@ -9,6 +9,7 @@
  * `delfrance/no-inline-admin-collection` ESLint rule (warn).
  */
 export { cmunCollection } from './cmunCollection';
+export { mcpRecords } from './erpMcpCollection';
 export { configIaCollection } from './configIaCollection';
 export { nfev4Collection } from './nfev4Collection';
 export { enviNfeMsgCollection } from './enviNfeMsgCollection';
@@ -21,6 +22,7 @@ export { certificadoSecretoCollection } from './certificadoSecretoCollection';
 export { filialCollection } from './filialCollection';
 export { inutNumeracaoCollection } from './inutNumeracaoCollection';
 export { cartaCorrecaoCollection } from './cartaCorrecaoCollection';
+export { counterCollection } from './counterCollection';
 export { cargoCollection } from './cargoCollection';
 export { usuarioCollection } from './usuarioCollection';
 export { arquivoCollection } from './arquivoCollection';
@@ -65,6 +67,7 @@ export {
   variacaoShopeeLinkCollection,
 } from './produtoShopeeLinkCollection';
 export { produtoAmazonLinkCollection } from './produtoAmazonLinkCollection';
+export { produtoMagaluLinkCollection } from './produtoMagaluLinkCollection';
 export { produtoLojaIntegradaLinkCollection } from './produtoLojaIntegradaLinkCollection';
 export { grupoDeVariacoesCollection } from './grupoDeVariacoesCollection';
 export { produtoExtraDataCollection } from './produtoExtraDataCollection';
@@ -80,9 +83,11 @@ export {
   paginaImportacaoLiCollection,
   revisaoFiscalImportacaoLiCollection,
 } from './importacaoLojaIntegradaCollection';
+export { pedidoManualLojaIntegradaCollection } from './pedidoManualLojaIntegradaCollection';
 export { pedidoCollection } from './pedidoCollection';
 export {
   COMPRA_ETIQUETA_DOC_ID,
+  etiquetaIncidenteCollection,
   compraEtiquetaCollection,
   compraEtiquetaSchema,
   type CompraEtiqueta,
@@ -121,6 +126,7 @@ export {
 } from './sincPrecoLojaIntegradaCollection';
 export { anuncioLojaIntegradaCollection } from './anuncioLojaIntegradaCollection';
 export { notificacaoAmazonCollection } from './notificacaoAmazonCollection';
+export { importacaoManualAmazonCollection } from './importacaoManualAmazonCollection';
 export { pollPedidosAmazonCollection } from './pollPedidosAmazonCollection';
 export { feedAmazonCollection } from './feedAmazonCollection';
 export { vezFeedAmazonCollection } from './vezFeedAmazonCollection';
@@ -130,6 +136,7 @@ export { pedidoReconciliacaoEstoqueAmazonCollection } from './pedidoReconciliaca
 export { divergenciaEstoqueAmazonCollection } from './divergenciaEstoqueAmazonCollection';
 export { precoAmazonCollection } from './precoAmazonCollection';
 export { divergenciaPrecoAmazonCollection } from './divergenciaPrecoAmazonCollection';
+export { definicaoAmazonCollection } from './definicaoAmazonCollection';
 export { clienteCollection } from './clienteCollection';
 export { clienteIdentidadeCollection } from './clienteIdentidadeCollection';
 export { conversaCollection } from './conversaCollection';

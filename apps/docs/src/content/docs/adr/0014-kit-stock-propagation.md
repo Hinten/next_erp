@@ -169,13 +169,26 @@ The sweep now sends the component-min like publish, behind
 
 ⚠️ **This changes no cost in this ADR.** The arithmetic below turns on the
 *discovery* side, and none of it moves: the anchor predicate carries no `ehKit`
-term, the window filter is `max(maxOwn, maxChildren)` — fed by the very stamp
-this section describes, virtual kits included — and the component join is keyed
+term, the window is "the anchor's own estoque or a child's moved" — fed by the
+very stamp this section describes, virtual kits included — and the component join is keyed
 on `componentesKitKeys` with no kit-flag predicate, so a virtual kit's components
 were already being read on every tick. What grows is the **write** side (send
 tasks, `PUT /items`, link writebacks), bounded by the virtual kits whose
 published number actually changed, under the same three tiers as every other kit.
 Nothing here restores a per-component fan-out.
+
+⚠️ **Update (2026-12-16): the window is asked of the ESTOQUES, not computed per
+anchor — on both channels.** It used to be `max(maxOwn, maxChildren)`: two
+correlated MAX aggregates per anchor, over every anchor, inside ONE pipeline.
+Firestore kills a pipeline at 60 s, and on production that shape measured
+~97 s (Shopee, 1,701 anchors) and ~96–128 s (Mercado Livre, 3,062), so every
+tick failed with `14 UNAVAILABLE`. Both now read the moved estoques with ONE
+collection-group range (`depositoOuterRef IN [both encodings]` +
+`ultimaModificacao > since`), resolve each to its family by key, admit through
+the same two anchor terms, and project a few families per pipeline (Shopee
+#2499; ML `bulkEstoquePlan.ts`). The candidates are the same set — same field,
+same comparison, still no component arm — so nothing in this ADR's arithmetic
+moves.
 
 ### 3. The sweep runs three tiers and deliberately under-sends
 
@@ -462,17 +475,17 @@ refresh; without this ADR that reads as a defect.
   trigger over `estoques` plus `produtos where componentesKitKeys array-contains …`)
   → rejected on the same arithmetic: ~2 000 writes per sale. Cheaper per write,
   identical in magnitude.
-  ⚠️ **That rejection is about STOCK, and #1152 deliberately builds the same
-  fan-out for weight and dimensions** — `recalcularDimensoesKit`
-  (`apps/functions/src/produtos/kitRollup.ts`). It is not a contradiction, and
-  the difference is *frequency*, not shape. Stock moves on **every sale**, on the
-  order-ingestion path; a produto's weight or box changes only when an operator
-  edits it, which is rare and never on a hot path. The economics that killed it
-  here are what permit it there. It is also built differently: a Cloud Tasks
-  queue rather than inline trigger work, paged with a cursor, writing only the
-  documents whose values actually differ, and dropping itself when a newer edit
-  has superseded it. Do **not** read this bullet as licence to restore a stock
-  fan-out, and do not read `kitRollup.ts` as a violation of this ADR.
+  ⚠️ **Weight and dimensions now follow the same rule, with no fan-out at all.**
+  #1152 once built this fan-out for a kit's weight and box
+  (`recalcularDimensoesKit`, a Cloud Tasks queue that rewrote every kit holding
+  an edited component), on the argument that a weight edit is rare where a sale
+  is not. #2358 deleted it: a kit's weight and box are now **computed on demand
+  from its components at send/quote time** (`dimensoesEfetivas`,
+  `packages/schemas/src/produto/pureLogic/dimensoesKit.ts`), exactly as this ADR
+  computes kit stock on demand, and nothing reads the kit's stored values. So
+  there is no rollup fan-out left to reconcile with this decision. Do **not**
+  read the deleted worker as licence to restore a stock fan-out, or a stored
+  weight/box copy as something to keep current.
 - **Keep `maxComp` in the window filter** (the status quo) → rejected. It is
   correct and unaffordable: it makes ~2 000 sibling kits candidates 96× a day.
 - **Reverse `historicoEstoque` per family**, as #695 first proposed → superseded

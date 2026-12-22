@@ -150,10 +150,15 @@ named exceptions. Once reachable:
 
 ## Loja Integrada (master plan step 13)
 
-`providers/lojaIntegrada.ts` is registered rows-first too, so it is
-**unreachable** until the channel's own step-22 caps flip:
-`registriesAlinhadas.test.ts` pins (preco, Loja Integrada) as another named
-exception. Once reachable:
+`providers/lojaIntegrada.ts` is registered rows-first too, and its caps row
+still says `implementado: false` (`registriesAlinhadas.test.ts` pins
+(preco, Loja Integrada) as another named exception, at the caps level). It is
+nonetheless **reachable**: `PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the
+owner's decision, 2026-12-21) opens THIS registry's verdict
+(`suportePrecoDoCanal`) for Loja Integrada alone, so the price buttons show
+while nothing else of the channel does — not its stock push, not its other
+caps. The release opens only a `canal-nao-implementado` verdict of a listed tipo
+that HAS a provider; the channel's step-22 flip deletes the entry.
 
 - **It queues, it does not send.** The route enqueues one price send task per
   linked child; each run derives the price when it runs, reads the store and
@@ -175,5 +180,10 @@ exception. Once reachable:
   minute, and a later run re-reads everything. From `/produtos` a run is always
   one slice.
 - **The conta-level run**, "Atualizar preços na loja", is NOT this flow: it lives
-  on the conta's own page (`/canais/loja-integrada/[id]`), behind the same caps
-  verdict (`suportePrecoDoCanal`), so it appears with the step-22 flip.
+  on the conta's own page (`/canais/loja-integrada/[id]`) AND in the action rail
+  of the conta list (`/canais/loja-integrada`, one conta at a time), both behind
+  the same verdict (`suportePrecoDoCanal`) and sharing one request
+  (`pedidoAtualizacaoPrecoLi.ts`) and one confirm step. Its route only QUEUES a
+  run and has no status or report, so the rail keeps a per-conta RECEIPT (the
+  202's sentence and run id, this tab's session only), never a progress card:
+  what the run decided is in the backend's logs.

@@ -9,18 +9,18 @@
  * row scrolls away, so the list's page size is no longer its concurrent-
  * listener count. `useLatestNfe` owns that mechanism and documents why (#1216).
  *
- * The other cells are static — `ClienteCell` does a one-shot cached read
- * via TanStack Query + `getDoc`, `FreteCell` and `ImpCell` are passthroughs.
+ * The other cells read from the row or use one-shot cached reads. `FreteCell`
+ * reads the checkout only when its HoverCard opens.
  */
 import { type ReactNode, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { getDoc, type DocumentReference } from 'firebase/firestore';
+import { getDoc, getDocs, type DocumentReference, type Firestore } from 'firebase/firestore';
 import { useQuery } from '@tanstack/react-query';
 import {
   ESTADO_FRETE_LABELS,
   ESTADO_NFE,
-  ESTADO_NFE_LABELS,
+  envioSemResposta,
   type EstadoNFe,
   INTEGRACAO_TIPO_LABELS,
   type IntegracaoFrete,
@@ -35,7 +35,7 @@ import {
   nfeImprimivel,
   pedidoTotal,
 } from '@delfrance/schemas';
-import { microsToMillis } from '@delfrance/core/datetime';
+import { coerceToMillis, microsToMillis } from '@delfrance/core/datetime';
 import { formatReais } from '@delfrance/core/money';
 import { formatCpfCnpj } from '@delfrance/core/documents';
 import {
@@ -46,6 +46,7 @@ import {
   Button,
   Group,
   HoverCard,
+  Loader,
   type MantineColor,
   Skeleton,
   Stack,
@@ -57,11 +58,13 @@ import {
   IconArrowBackUp,
   IconBan,
   IconCheck,
+  IconClockCheck,
   IconFileDownload,
   IconFileText,
 } from '@tabler/icons-react';
 
 import { CopyIconButton } from '@/components/CopyIconButton';
+import { latestCheckoutQuery } from '@/lib/checkout/queries';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { resolveClienteDisplay } from '@/lib/clientes/clienteDisplay';
@@ -71,6 +74,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { cadastroClienteRejeicao } from '@/lib/nfe/contextoRejeicao';
 import type { DestinatarioNFe } from '@/lib/nfe/destinatarioNFe';
 import { downloadNfeXml, selectNfeXml } from '@/lib/nfe/downloadXml';
+import { COR_ENVIO_SEM_RESPOSTA, rotuloEstadoNfe } from '@/lib/nfe/envioSemResposta';
 import { orientacaoRejeicaoNFe, rejeicaoPrecisaContexto } from '@/lib/nfe/errors';
 import { DanfeMenu } from '@/components/DanfeMenu';
 import { EtiquetaRowAction } from './EtiquetaRowAction';
@@ -176,8 +180,12 @@ export function NFCell({
   // document, and `xml_assinado` is nulled by the same write that persists
   // `xml_nfe_proc`, so a remembered copy can disagree about which XML exists.
   const hasXml = doc != null && selectNfeXml(doc) != null;
-  const color = NFE_STATE_COLOR[latest.estado] ?? 'gray';
-  const label = ESTADO_NFE_LABELS[latest.estado] ?? latest.estado;
+  // A send SEFAZ never answered reads "Sem resposta da SEFAZ" in orange, not
+  // "Enviando" in yellow: nothing is in progress, it waits for the operator to
+  // re-send (`envioSemResposta`). Its `error` row below carries the guidance.
+  const semResposta = envioSemResposta(latest);
+  const color = semResposta ? COR_ENVIO_SEM_RESPOSTA : (NFE_STATE_COLOR[latest.estado] ?? 'gray');
+  const label = rotuloEstadoNfe(latest);
   // tpEmis === 1 is the normal (SEFAZ síncrono) path. Anything else
   // (4 EPEC, 6 SVC-AN, 7 SVC-RS, 2/5 FS) is a contingência variant — use
   // the outline variant so the operator can tell at a glance.
@@ -190,7 +198,7 @@ export function NFCell({
       withinPortal
       shadow="md"
       openDelay={150}
-      closeDelay={100}
+      closeDelay={600}
       position="bottom-start"
       width={360}
     >
@@ -280,7 +288,10 @@ export function NFCell({
 
           {doc != null && latestId && (canPrintDanfe || hasXml) && (
             <Group gap="xs" mt="xs">
-              {canPrintDanfe && <DanfeMenu pedidoId={pedidoId} nfeId={latestId} />}
+              {/* Keep the format list inside the card so hovering it keeps the card open. */}
+              {canPrintDanfe && (
+                <DanfeMenu pedidoId={pedidoId} nfeId={latestId} withinPortal={false} />
+              )}
               {hasXml && (
                 <Button
                   color="gray"
@@ -591,17 +602,13 @@ export function ExpedicaoCell({ pedido }: { pedido: Pedido }) {
 /* -------------------------------------------------------------------------- */
 /*                                 FreteCell                                  */
 /*                                                                            */
-/*  Reads pedido.freteInicial?.estado (typed enum). With no bought ME label   */
-/*  it stays a lightweight tracking tooltip; when `printLabelId` is set it     */
-/*  opens a HoverCard with an "Imprimir etiqueta" action (re-print, no spend)  */
-/*  via `client.imprimir`. The click-for-history dialog from the legacy UX     */
-/*  waits on the historicoFrete subcollection — deferred per issue #52.        */
+/*  The status opens a HoverCard with tracking, deadline, checkout date and    */
+/*  label actions as available.                                               */
 /* -------------------------------------------------------------------------- */
 
 export function FreteCell({ pedido, pedidoId }: { pedido: Pedido; pedidoId: string }) {
   const db = getFirebaseFirestore();
   const frete = pedido.freteInicial;
-  const estado = frete?.estado;
 
   // A generic-label tipo (motoboy/outros) has no denormalized marker on
   // `freteInicial` the way `externalOptionIntegracao` marks a fetch-label
@@ -634,43 +641,47 @@ export function FreteCell({ pedido, pedidoId }: { pedido: Pedido; pedidoId: stri
     },
   });
 
-  if (!estado) return <Text c="dimmed">{DASH}</Text>;
+  if (!frete?.estado) return <Text c="dimmed">{DASH}</Text>;
+  const { estado } = frete;
   const label = ESTADO_FRETE_LABELS[estado] ?? estado;
 
-  // Show the etiqueta HoverCard when there's something to act on — a bought
+  // Show the label actions when there's something to act on — a bought
   // label (reprint/track), a selected quote (buy), a fetch-label marketplace
   // frete (real ML pedidos carry NEITHER printLabelId nor externalOptionId —
   // only externalOptionIntegracao identifies them), a generic-label tipo
   // (its on-demand PDF needs no prior state), or a ROUTER doc (a Loja
   // Integrada pedido not routed to a carrier yet: its routing action needs no
-  // prior state either). Otherwise keep the lightweight tracking tooltip.
+  // prior state either).
   const isGenericLabel = intTipo != null && freightCapsFor(intTipo).labelMode === 'generic';
   const hasEtiquetaAction = knownEtiquetaAction || isGenericLabel || ehFreteRoteado(intTipo);
-  if (!hasEtiquetaAction) {
-    const tooltipParts: string[] = [];
-    if (frete?.codRastreio) tooltipParts.push(`Rastreio: ${frete.codRastreio}`);
-    if (frete?.prazoDespacho != null)
-      tooltipParts.push(`Prazo: ${formatMicros(frete.prazoDespacho)}`);
-    if (tooltipParts.length === 0) return <Text>{label}</Text>;
-    return (
-      <Tooltip label={tooltipParts.join(' • ')} withinPortal>
-        <Text style={{ cursor: 'help' }}>{label}</Text>
-      </Tooltip>
-    );
-  }
+  const hasFreteDetails = !!frete.codRastreio || frete.prazoDespacho != null || hasEtiquetaAction;
 
   return (
-    <HoverCard withinPortal shadow="md" openDelay={150} closeDelay={100} position="bottom-start">
+    <HoverCard
+      withinPortal
+      withArrow
+      radius="md"
+      shadow="md"
+      openDelay={150}
+      closeDelay={100}
+      position="bottom-start"
+    >
       <HoverCard.Target>
-        <Badge variant="light" color="gray" style={{ cursor: 'help' }} tabIndex={0}>
-          {label}
-        </Badge>
+        <Box component="span" display="inline-flex" style={{ cursor: 'help' }} tabIndex={0}>
+          {hasEtiquetaAction ? (
+            <Badge component="span" variant="light" color="gray">
+              {label}
+            </Badge>
+          ) : (
+            <Text component="span">{label}</Text>
+          )}
+        </Box>
       </HoverCard.Target>
       <HoverCard.Dropdown>
         {/* Portaled but React-bubbles to the row onClick — stop it so the
             controls don't navigate to the pedido detail. */}
         <Stack gap="xs" onClick={(e) => e.stopPropagation()}>
-          {frete?.codRastreio && (
+          {frete.codRastreio && (
             <Group gap="xs" wrap="nowrap" justify="space-between">
               <Text size="sm">
                 <Text span fw={500}>
@@ -681,7 +692,7 @@ export function FreteCell({ pedido, pedidoId }: { pedido: Pedido; pedidoId: stri
               <CopyIconButton value={frete.codRastreio} label="Copiar rastreio" />
             </Group>
           )}
-          {frete?.prazoDespacho != null && (
+          {frete.prazoDespacho != null && (
             <Text size="sm">
               <Text span fw={500}>
                 Prazo:
@@ -689,10 +700,62 @@ export function FreteCell({ pedido, pedidoId }: { pedido: Pedido; pedidoId: stri
               {formatMicros(frete.prazoDespacho)}
             </Text>
           )}
-          <EtiquetaRowAction pedido={pedido} pedidoId={pedidoId} />
+          <FreteCheckoutRow db={db} pedidoId={pedidoId} showEmpty={!hasFreteDetails} />
+          {hasEtiquetaAction && <EtiquetaRowAction pedido={pedido} pedidoId={pedidoId} />}
         </Stack>
       </HoverCard.Dropdown>
     </HoverCard>
+  );
+}
+
+function FreteCheckoutRow({
+  db,
+  pedidoId,
+  showEmpty,
+}: {
+  db: Firestore;
+  pedidoId: string;
+  showEmpty: boolean;
+}) {
+  // The dropdown mounts on open, so table renders never start a checkout read.
+  const {
+    data: timestamp,
+    isFetching,
+    isError,
+  } = useQuery({
+    queryKey: ['pedido-frete-checkout', pedidoId],
+    staleTime: (query) => (query.state.data == null ? 0 : 30_000),
+    queryFn: async () => {
+      const snapshot = await getDocs(latestCheckoutQuery(db, pedidoId));
+      // Soft reads can return a raw legacy document when another field fails validation.
+      const millis = coerceToMillis(snapshot.docs[0]?.data().timestamp);
+      return millis != null && Number.isFinite(new Date(millis).getTime()) ? millis : null;
+    },
+  });
+
+  if (timestamp == null && !isFetching && !isError && !showEmpty) return null;
+
+  const checkoutDate = timestamp != null ? new Date(timestamp) : null;
+  return (
+    <Group gap="xs" wrap="nowrap" mih={36}>
+      <IconClockCheck size={16} aria-hidden color="var(--mantine-color-dimmed)" />
+      <Stack gap={2}>
+        <Text size="xs" fw={500} c="dimmed">
+          Checkout
+        </Text>
+        {checkoutDate ? (
+          <Text component="time" dateTime={checkoutDate.toISOString()} size="sm">
+            {checkoutDate.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
+          </Text>
+        ) : isFetching ? (
+          <Loader size="xs" role="status" aria-label="Carregando data do checkout" />
+        ) : (
+          <Text size="xs" c="dimmed">
+            {isError ? 'Não foi possível carregar o checkout.' : 'Nenhum checkout registrado.'}
+          </Text>
+        )}
+      </Stack>
+    </Group>
   );
 }
 

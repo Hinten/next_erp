@@ -15,24 +15,17 @@ import { FreteSummary } from './FreteSummary';
 import { OutrosCheckoutsPane } from './OutrosCheckoutsPane';
 import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
 import { TikTokSellerLink } from './TikTokSellerLink';
-
-const DANFE_OPTIONS: { value: CheckoutDanfeFormat; label: string }[] = [
-  { value: 'simplificadoPdf', label: 'Simplificado PDF' },
-  { value: 'simplificadoZpl2', label: 'Simplificado ZPL2' },
-  { value: 'retrato', label: 'Retrato PDF' },
-  { value: 'paisagem', label: 'Paisagem PDF' },
-];
-
-const ETIQUETA_OPTIONS: { value: 'pdf' | 'zpl2'; label: string }[] = [
-  { value: 'pdf', label: 'PDF' },
-  { value: 'zpl2', label: 'ZPL2' },
-];
+import { DANFE_OPTIONS, ETIQUETA_OPTIONS } from './printPreferences';
 
 export interface CheckoutSidebarProps {
   db: Firestore;
-  /** the loaded pedido (the parent renders the sidebar only when one is loaded). */
-  pedido: Pedido;
-  pedidoId: string;
+  /**
+   * the loaded pedido, or `null` between pedidos — the rail is always mounted so
+   * the "Outros Checkouts" history stays visible; with no pedido it shows only
+   * the print formats (which drive the reprints) and that history.
+   */
+  pedido: Pedido | null;
+  pedidoId: string | null;
   /** current operator uid for the Outros-Checkouts query; `null` while unresolved. */
   uid: string | null;
   nfeClient: NFeHttpClient | null;
@@ -54,7 +47,8 @@ export interface CheckoutSidebarProps {
  * (link-out + reload), the DANFE / etiqueta print-format selects that drive both
  * the Salvar post-save and the reprints, and the "Outros Checkouts" reprint
  * panel. The print-target reliability lives in `OutroCheckoutModal` — this shell
- * just wires the pieces for the loaded pedido.
+ * just wires the pieces for the loaded pedido (the pedido-specific tiles only
+ * when one is loaded).
  */
 export function CheckoutSidebar({
   db,
@@ -73,13 +67,17 @@ export function CheckoutSidebar({
   onFormatoEtiqueta,
   onReload,
 }: CheckoutSidebarProps) {
-  const tiktokUrl = tiktokSellerOrderUrl(pedido.freteInicial);
+  const tiktokUrl = pedido ? tiktokSellerOrderUrl(pedido.freteInicial) : null;
   return (
     <Stack gap="sm" w={240}>
-      <NfeStatusTile db={db} pedidoId={pedidoId} mostrarXml={tiktokUrl !== null} />
-      <FreteSummary pedidoId={pedidoId} frete={pedido.freteInicial} onReload={onReload} />
+      {pedido && pedidoId && (
+        <>
+          <NfeStatusTile db={db} pedidoId={pedidoId} mostrarXml={tiktokUrl !== null} />
+          <FreteSummary pedidoId={pedidoId} frete={pedido.freteInicial} onReload={onReload} />
 
-      <Divider />
+          <Divider />
+        </>
+      )}
 
       <Select
         label="Formato do DANFE"

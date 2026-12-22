@@ -106,7 +106,7 @@ function classeDaFalha(err: unknown): string {
  * The numbers (`index.test.ts` pins them off the deployed endpoint):
  *
  * - `44 3 * * *`: daily at 03:44 in São Paulo, a minute no other schedule of
- *   this codebase uses (`7,22,37,52` poll, `10,40` reprocess, `15 7` expiry,
+ *   this codebase uses (`7,22,37,52` poll, `1,11,…,51` reprocess, `15 7` expiry,
  *   the tick's `3,8,…,58`);
  * - `timeoutSeconds: 120`: a few by-id reads, writes and enqueues per conta —
  *   the walk itself runs on the jobs queue, page by page;

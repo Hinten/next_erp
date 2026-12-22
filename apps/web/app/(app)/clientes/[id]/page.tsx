@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -9,7 +10,7 @@ import { PERM } from '@delfrance/auth';
 import { clienteFormSchema } from '@delfrance/schemas';
 import { ObjectView } from '@delfrance/ui';
 import { CnpjLookupConfigProvider } from '@/components/inputs/CnpjLookupField';
-import { CLIENTE_FORM_FIELDS, deriveClienteTelefonePatch } from '@/lib/clientes/formFields';
+import { CLIENTE_FORM_FIELDS, deriveClienteTransactionPatch } from '@/lib/clientes/formFields';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
@@ -23,7 +24,7 @@ export default function ClientePage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.cliente.write);
-  const { allowed: canDelete } = usePermission(PERM.cliente.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const filialId = useDefaultFilialId();
 
@@ -44,6 +45,7 @@ export default function ClientePage() {
   }, [params.id]);
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(clienteCollection.docRef(db, {}, id));
     router.replace('/clientes');
   }
@@ -73,7 +75,7 @@ export default function ClientePage() {
             'idEstrangeiro',
           ]}
           fields={CLIENTE_FORM_FIELDS}
-          deriveTransactionPatch={deriveClienteTelefonePatch}
+          deriveTransactionPatch={deriveClienteTransactionPatch}
           saveLabel="Salvar alterações"
           canEdit={canWrite}
           readOnly={!canWrite}

@@ -35,6 +35,7 @@ import {
   cancelarNFeService,
   inutilizarNumeracao,
   NFeCancelamentoError,
+  NFeDocAusenteError,
   NFeInutilizacaoAbortedError,
   NFeInutilizacaoNaoSeAplicaError,
   NFeOrchestratorError,
@@ -681,6 +682,63 @@ describe('cancelarNFeService', () => {
     expect((docs['pedidos/PED-1/nfev4/s1'] as { estado: string }).estado).toBe(
       ESTADO_NFE.cancelada,
     );
+  });
+
+  describe('a note moved by "Desvincular NF-e" while SEFAZ answered', () => {
+    const ORIGINAL = 'pedidos/PED-1/nfev4/s1';
+    const COPIA_ID = `desvinc-${CHAVE}`;
+    const NA_COPIA = `pedidos/${COPIA_ID}/nfev4/s1`;
+    const NOVA_CHAVE = '35260514200166000187550010000000081000000010';
+
+    it('the cancel follows it to the copy and never resurrects the emptied slot', async () => {
+      const events: string[] = [];
+      const { fs, docs, writes } = fakeFirestore({ events, nfev4: aprovadaNfev4() });
+      vi.mocked(cancelarNFe).mockImplementation(() => {
+        docs[NA_COPIA] = docs[ORIGINAL]!;
+        delete docs[ORIGINAL];
+        return Promise.resolve(cancelResult('135') as never);
+      });
+
+      const result = await cancelarNFeService(fs, fakeRuntime(), 'PED-1', 's1', XJUST);
+
+      expect(result).toMatchObject({ pedidoId: COPIA_ID, estado: ESTADO_NFE.cancelada });
+      expect(docs[NA_COPIA]).toMatchObject({ estado: ESTADO_NFE.cancelada, cStat: '135' });
+      expect(docs[ORIGINAL]).toBeUndefined();
+      expect(writes.some((w) => w.path === ORIGINAL)).toBe(false);
+    });
+
+    it('a NEW note re-emitted into the slot meanwhile is left alone', async () => {
+      const events: string[] = [];
+      const { fs, docs } = fakeFirestore({ events, nfev4: aprovadaNfev4() });
+      vi.mocked(cancelarNFe).mockImplementation(() => {
+        docs[NA_COPIA] = docs[ORIGINAL]!;
+        docs[ORIGINAL] = { ...aprovadaNfev4(), chave: NOVA_CHAVE, numeracao: 2 };
+        return Promise.resolve(cancelResult('135') as never);
+      });
+
+      await cancelarNFeService(fs, fakeRuntime(), 'PED-1', 's1', XJUST);
+
+      expect(docs[ORIGINAL]).toMatchObject({ chave: NOVA_CHAVE, estado: ESTADO_NFE.aprovada });
+      expect(docs[NA_COPIA]).toMatchObject({ chave: CHAVE, estado: ESTADO_NFE.cancelada });
+    });
+
+    it('a note found in neither place is reported, and nothing is written over the slot', async () => {
+      const events: string[] = [];
+      const { fs, docs, writes } = fakeFirestore({ events, nfev4: aprovadaNfev4() });
+      vi.mocked(cancelarNFe).mockImplementation(() => {
+        delete docs[ORIGINAL];
+        return Promise.resolve(cancelResult('135') as never);
+      });
+
+      const err = await cancelarNFeService(fs, fakeRuntime(), 'PED-1', 's1', XJUST).catch(
+        (e: unknown) => e,
+      );
+
+      expect(err).toBeInstanceOf(NFeDocAusenteError);
+      expect((err as Error).message).toContain('Verificar novamente');
+      expect(docs[ORIGINAL]).toBeUndefined();
+      expect(writes.some((w) => w.path.includes('/nfev4/'))).toBe(false);
+    });
   });
 
   it('already cancelada in the DB → idempotent: NO event sent, returns cancelada', async () => {

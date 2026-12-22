@@ -13,6 +13,7 @@ export interface VirtualRow {
 export interface VirtualRowsResult {
   rows: VirtualRow[];
   totalSize: number;
+  measureElement: (element: HTMLElement | null) => void;
 }
 
 /**
@@ -25,12 +26,14 @@ export function useVirtualRows(
   count: number,
   scrollRef: RefObject<HTMLElement | null>,
   estimateSize = 72,
+  getItemKey?: (index: number) => string,
 ): VirtualRowsResult {
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual cannot be memoized by the React Compiler; this wrapper is its one call site
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => estimateSize,
+    ...(getItemKey && { getItemKey }),
     overscan: 8,
   });
   // getVirtualItems() already returns a fresh array each measure, so mapping it
@@ -40,5 +43,6 @@ export function useVirtualRows(
       .getVirtualItems()
       .map((i) => ({ index: i.index, start: i.start, size: i.size })),
     totalSize: virtualizer.getTotalSize(),
+    measureElement: virtualizer.measureElement,
   };
 }

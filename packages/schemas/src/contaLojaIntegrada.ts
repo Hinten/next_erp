@@ -37,9 +37,14 @@ export const LIMIAR_AVISO_TOKEN_LI_DIAS = 30;
 
 /**
  * The furthest expiry date a save or a renewal accepts, in whole days from
- * today (São Paulo). A Personal Token lasts three months, so anything past this
- * is a typo in the year, never a real date. Some slack over 92 days on purpose:
- * a renewal on the last day of a month must not be refused.
+ * today (São Paulo). Loja Integrada's help documents a Personal Token as valid
+ * for three months, so a DATE past this is a typo in the year, never a real
+ * one. Some slack over 92 days on purpose: a renewal on the last day of a month
+ * must not be refused.
+ *
+ * ⚠️ A token whose painel shows NO expiry is not a far-away date: the operator
+ * says so explicitly and the write carries `expiraEm: null`
+ * ({@link corpoSalvarCredencialLiSchema}), which no window applies to.
  */
 export const VALIDADE_TOKEN_LI_MAX_DIAS = 120;
 
@@ -90,14 +95,19 @@ export function diasParaExpirarLi(expiraEmMs: number, agoraMs: number): number {
   return Math.floor((expiraEmMs - agoraMs) / DIA_MS);
 }
 
-/** How the stored expiry date reads today. */
-export const situacaoValidadeTokenLiSchema = z.enum(['ok', 'expirando', 'vencido']);
+/**
+ * How the stored expiry reads today. `nao-expira` is the operator's explicit
+ * "o token não expira" (a stored `tokenExpiraEmMs: null`), never an unknown
+ * date: nothing about it is ever warned about.
+ */
+export const situacaoValidadeTokenLiSchema = z.enum(['ok', 'expirando', 'vencido', 'nao-expira']);
 export type SituacaoValidadeTokenLi = z.infer<typeof situacaoValidadeTokenLiSchema>;
 
 export const SITUACAO_VALIDADE_TOKEN_LI = {
   ok: 'ok',
   expirando: 'expirando',
   vencido: 'vencido',
+  naoExpira: 'nao-expira',
 } as const satisfies Record<string, SituacaoValidadeTokenLi>;
 
 /**
@@ -300,9 +310,15 @@ const DATA_CIVIL = /^\d{4}-\d{2}-\d{2}$/;
  */
 export const statusContaLojaIntegradaSchema = z.object({
   configurado: z.boolean(),
-  /** The expiry as a São Paulo civil date. `null` when no token is stored. */
+  /**
+   * The expiry as a São Paulo civil date. `null` when no token is stored, and
+   * when the stored token does not expire — `situacaoValidade` tells the two
+   * apart (`null` vs `nao-expira`), never this field.
+   */
   expiraEm: z.string().regex(DATA_CIVIL).nullable(),
+  /** `null` exactly when `expiraEm` is. */
   diasParaExpirar: z.number().int().nullable(),
+  /** `null` only when no token is stored; `nao-expira` for a token with no expiry. */
   situacaoValidade: situacaoValidadeTokenLiSchema.nullable(),
   /** ms — when the stored token was last validated (save or renewal). */
   atualizadoEmMs: z.number().int().nullable(),
@@ -349,9 +365,13 @@ const versaoCredencialSchema = z.number().int().nonnegative();
  *   line break), and never anywhere else. Whitespace INSIDE it is kept: the
  *   package refuses it before any request, and the route answers that as a
  *   malformed token rather than guessing what was meant.
- * - `expiraEm` is the date the operator copied from the painel. Only its type is
- *   checked here: a bad or out-of-window date is a 422 from the route, so the
- *   panel can show it on the date field instead of as a malformed request.
+ * - `expiraEm` is the date the operator copied from the painel, or `null` when
+ *   the operator states the token does not expire (the painel shows no expiry).
+ *   ⚠️ The key is REQUIRED either way, `.nullable()` and never `.default(null)`:
+ *   a body that forgets the field is a 400, never a silent "não expira". Only
+ *   its type is checked here: a bad or out-of-window date is a 422 from the
+ *   route, so the panel can show it on the date field instead of as a
+ *   malformed request; `null` skips the window altogether.
  * - `versaoEsperada` is `null` when the panel saw no stored token, otherwise the
  *   `versaoCredencialUs` it last read. A mismatch is a 409, before any call.
  *
@@ -359,7 +379,7 @@ const versaoCredencialSchema = z.number().int().nonnegative();
  */
 export const corpoSalvarCredencialLiSchema = z.strictObject({
   token: z.string().trim().min(1).max(MAX_TOKEN_LI),
-  expiraEm: z.string(),
+  expiraEm: z.string().nullable(),
   versaoEsperada: versaoCredencialSchema.nullable(),
 });
 export type CorpoSalvarCredencialLi = z.input<typeof corpoSalvarCredencialLiSchema>;
@@ -369,9 +389,13 @@ export type CorpoSalvarCredencialLi = z.input<typeof corpoSalvarCredencialLiSche
  * token was renewed in the painel (renewal keeps the SAME token, which is never
  * shown again), so the stored one is re-validated and only its expiry changes.
  * There is always a stored token to renew, so the version is never `null`.
+ *
+ * `expiraEm` as in {@link corpoSalvarCredencialLiSchema}: a date, or `null` for
+ * "o token não expira" — so the stored token moves between the two either way
+ * without being pasted again.
  */
 export const corpoRenovarValidadeLiSchema = z.strictObject({
-  expiraEm: z.string(),
+  expiraEm: z.string().nullable(),
   versaoEsperada: versaoCredencialSchema,
 });
 export type CorpoRenovarValidadeLi = z.input<typeof corpoRenovarValidadeLiSchema>;

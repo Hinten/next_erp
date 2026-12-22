@@ -15,16 +15,15 @@ const PERM_CONFIG_WRITE = 1n << 41n;
  * format as the `permissions` custom claim.
  */
 export const cargoSchema = z.object({
-  nome: z.string().min(1).max(255),
+  nome: z.string().min(1).max(255).describe('Nome'),
   // Firebase JS SDK v12 rejects `undefined` in addDoc/setDoc payloads, so
   // optional Firestore fields must resolve to `T | null` after parse — never
   // `T | null | undefined`. Forms default empty inputs to `null`.
-  descricao: z.string().max(500).nullable(),
+  descricao: z.string().max(500).nullable().describe('Descrição'),
   permissoes: z.string().regex(/^\d+$/, 'apenas dígitos').default('0'),
-  // System stamps — create-only `timestamp` (nullish coalesce) and
-  // `ultimaModificacao` on every write; both stamped by `saveRecord`.
-  timestamp: millisSinceEpoch().nullable().default(null),
-  ultimaModificacao: millisSinceEpoch('Última modificação').nullable().optional(),
+  // The access service preserves the creation date and stamps each modification.
+  timestamp: millisSinceEpoch('Data de cadastro').nullable().default(null),
+  ultimaModificacao: millisSinceEpoch('Última modificação').nullable().default(null),
 });
 
 export type Cargo = z.infer<typeof cargoSchema>;
@@ -37,6 +36,11 @@ export const cargoMeta: CollectionMetadata = {
     read: PERM_CONFIG_READ,
     write: PERM_CONFIG_WRITE,
     delete: PERM_CONFIG_WRITE,
+  },
+  defaultQuery: {
+    orderBy: [{ field: 'nome', direction: 'asc' }],
+    limit: 50,
+    columns: ['nome', 'descricao', 'permissoesCount', 'timestamp', 'ultimaModificacao'],
   },
 };
 

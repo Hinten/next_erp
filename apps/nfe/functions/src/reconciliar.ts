@@ -9,8 +9,10 @@ import { runReconcileCce } from '../../lib/nfe/handlers/runReconcileCce';
 import { getNFeRuntime } from '../../lib/nfe/runtime';
 import { RECONCILE_FUNCTION, createTaskScheduler, taskPayloadSchema } from '../../lib/nfe/tasks';
 import { safeErrorShape } from '../../lib/nfe/log';
+import { comPrazoSefazDaRequisicao } from '../../lib/nfe/prazo-sefaz';
 import { getDb } from './lib/admin';
 import { tasksInvokerOptions } from './tasksInvoker';
+import { SEFAZ_FUNCTION_TIMEOUT_SECONDS } from './timeoutSefaz';
 
 /**
  * Cloud Tasks dispatcher for the async NF-e reconciler. apps/nfe enqueues two
@@ -34,9 +36,14 @@ import { tasksInvokerOptions } from './tasksInvoker';
  *     Firestore failure on one doc leaves it pending for the next round, and a
  *     failed SOAP call of a 539 recovery counts the round — so the run returns,
  *     with the consSit breaker it tripped, and re-enqueues at normal backoff.
+ *
+ * Every SEFAZ call of one task shares ONE deadline from its entry, as in an
+ * apps/nfe route (`comPrazoSefazDaRequisicao`), inside the function's
+ * `SEFAZ_FUNCTION_TIMEOUT_SECONDS`: a hung consult ends as a recorded
+ * `NFeTransportError` → **throw** → queue retry, never as a platform 504 with
+ * the run still going.
  */
-/** The dispatcher body, extracted so the throw/return disposition is unit-testable. */
-export async function handleReconciliarTask(data: unknown): Promise<void> {
+async function reconciliarTarefa(data: unknown): Promise<void> {
   let payload;
   try {
     payload = taskPayloadSchema.parse(data);
@@ -97,6 +104,12 @@ export async function handleReconciliarTask(data: unknown): Promise<void> {
 }
 
 /**
+ * The dispatcher body under its SEFAZ deadline, exported so the throw/return
+ * disposition and the deadline are unit-testable.
+ */
+export const handleReconciliarTask = comPrazoSefazDaRequisicao(reconciliarTarefa);
+
+/**
  * ⚠️ The export name below IS the deployed function + auto-provisioned queue name —
  * it MUST equal `RECONCILE_FUNCTION` (apps/nfe/lib/nfe/tasks.ts), which the producer
  * uses to build the enqueue path. Rename both together, or the enqueue targets a
@@ -109,6 +122,8 @@ export const reconciliarNfe = onTaskDispatched(
     ...tasksInvokerOptions(),
     retryConfig: { maxAttempts: 5, minBackoffSeconds: 30, maxBackoffSeconds: 300, maxDoublings: 3 },
     rateLimits: { maxConcurrentDispatches: 5, maxDispatchesPerSecond: 10 },
+    // Not gen2's 60 s default: one SEFAZ call may take 240 s (./timeoutSefaz).
+    timeoutSeconds: SEFAZ_FUNCTION_TIMEOUT_SECONDS,
     // Cert secrets are declared once in src/options.ts (setGlobalOptions) for the
     // whole codebase.
   },

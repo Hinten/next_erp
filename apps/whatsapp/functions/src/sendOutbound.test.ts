@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { logger } from 'firebase-functions';
 
 // `sendOutbound.ts` takes its `region:` from `./options`, which is where the
 // build-time-inlined FUNCTIONS_REGION is validated once — so the region cannot be
@@ -42,6 +43,33 @@ describe('sendOutbound trigger wiring', () => {
       params: { conversaId: 'conv-1', mensagemId: 'msg-1' },
     });
     expect(outbound.dispatchOutbound).toHaveBeenCalledWith(admin.db, 'conv-1', 'msg-1', snapData);
+  });
+
+  it('logs WHY a send was skipped, and no reason on a sent one', async () => {
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const event = {
+      data: { data: () => ({ estadoEnvio: 1 }) },
+      params: { conversaId: 'conv-1', mensagemId: 'msg-1' },
+    };
+    outbound.dispatchOutbound.mockResolvedValueOnce({
+      kind: 'skipped',
+      reason: 'configuração alterada; aguarda nova tentativa',
+    } as never);
+    await run(event);
+    expect(info).toHaveBeenLastCalledWith('[whatsapp] sendOutbound', {
+      conversaId: 'conv-1',
+      mensagemId: 'msg-1',
+      outcome: 'skipped',
+      reason: 'configuração alterada; aguarda nova tentativa',
+    });
+
+    await run(event);
+    expect(info).toHaveBeenLastCalledWith('[whatsapp] sendOutbound', {
+      conversaId: 'conv-1',
+      mensagemId: 'msg-1',
+      outcome: 'sent',
+    });
+    info.mockRestore();
   });
 
   it('is a no-op when the create event carries no snapshot', async () => {

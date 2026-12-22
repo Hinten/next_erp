@@ -13,7 +13,8 @@
  * a pickup channel), so this is not cosmetic.
  *
  * So the host, mounted ONCE by `PedidosListView` outside every HoverCard, owns
- * five things and nothing else:
+ * the following:
+ *   - `abrirCompra` — the Melhor Envio buy dialog, including its print result;
  *   - `confirm` — the awaitable confirm dialog (the posted-risk and
  *     direction-mismatch questions, and — with `ciencia: true` — the Loja
  *     Integrada paid re-check's "Estou ciente do risco" warning);
@@ -26,7 +27,7 @@
  *   - the ROUTED-FRETE map keyed by `pedidoId` — `registrarRota(pedidoId,
  *     registro)` keeps the route a routing call just wrote, and
  *     `rotaConhecida(pedidoId)` hands it to the row's next mount.
- * All three questions go through ONE queue (below).
+ * All four dialogs go through ONE queue (below).
  *
  * ⚠️ The queue (#1523 review 2, Q2-F1): the in-flight guard is PER PEDIDO, so
  * pedido B's flow runs while A's is still asking — batch printing is the point.
@@ -34,7 +35,7 @@
  * answers a still-open question as cancelled when a new one arrives. Without
  * the queue, B's question silently resolved A's as `null`: A ended `skipped`
  * (a silent outcome on the row), and the operator answered B's question
- * believing it was A's. So every question — confirm, pickup AND carrier, in ONE
+ * believing it was A's. So every dialog — buy, confirm, pickup and carrier, in ONE
  * FIFO — waits for the previous one's answer; only one is ever on screen, and
  * its title names its pedido (`pedidoRotulo`). A question still queued when the
  * page unmounts is answered as cancelled, like the open one, so no flow hangs.
@@ -69,7 +70,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { FreteDoPedido, RespostaRotaEtiquetaLi } from '@delfrance/schemas';
 
 import { useEscolherEnvio } from '@/components/etiqueta/EscolherEnvioDialog';
@@ -82,9 +83,16 @@ import { aplicarRotaLi } from '@/lib/checkout/etiqueta/providers/lojaIntegrada';
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
 
 import { useConfirmDialog, type ConfirmDialogOptions } from './ConfirmDialog';
+import { EtiquetaComprarModal } from './EtiquetaComprarModal';
+
+type DadosCompra = Pick<
+  ComponentProps<typeof EtiquetaComprarModal>,
+  'pedido' | 'pedidoId' | 'intFreteId' | 'needsPostedConfirm'
+>;
 
 /** Which etiqueta action a row is running. */
 export type EtiquetaAcaoChave =
+  | 'comprar'
   | 'imprimir'
   | 'rastrear'
   | 'fetch-zpl2'
@@ -131,6 +139,8 @@ export function freteComRotaConhecida(
 }
 
 export interface EtiquetaAcaoContextValue {
+  /** Resolves on dismissal, including after the operator prints a purchased label. */
+  abrirCompra(dados: DadosCompra): Promise<void>;
   /**
    * The awaitable confirm dialog; `true` = the operator confirmed. Queued FIFO.
    * `ciencia: true` requires the "Estou ciente do risco" tick first.
@@ -176,12 +186,13 @@ export function useEtiquetaAcao(): EtiquetaAcaoContextValue | null {
 }
 
 /**
- * The host's state and its two dialog elements, as a hook. `EtiquetaAcaoHost`
+ * The host's state and dialog elements, as a hook. `EtiquetaAcaoHost`
  * provides it page-wide; a row rendered WITHOUT a host (an isolated test, a
  * future second mount point) builds its own instance and renders the elements
  * itself — the hooks stay unconditional either way.
  */
 export function useEtiquetaAcaoValor(): { valor: EtiquetaAcaoContextValue; elementos: ReactNode } {
+  const [compra, setCompra] = useState<{ dados: DadosCompra; resolve: () => void } | null>(null);
   const { confirm: abrirConfirm, element: confirmElement } = useConfirmDialog();
   const { escolherEnvio: abrirEscolherEnvio, element: escolherEnvioElement } = useEscolherEnvio();
   const {
@@ -241,6 +252,11 @@ export function useEtiquetaAcaoValor(): { valor: EtiquetaAcaoContextValue; eleme
     return vez;
   }, []);
 
+  const abrirCompra = useCallback(
+    (dados: DadosCompra) =>
+      enfileirar<void>(() => new Promise((resolve) => setCompra({ dados, resolve })), undefined),
+    [enfileirar],
+  );
   const confirm = useCallback(
     (opts: ConfirmDialogOptions) => enfileirar(() => abrirConfirm(opts), false),
     [enfileirar, abrirConfirm],
@@ -275,6 +291,7 @@ export function useEtiquetaAcaoValor(): { valor: EtiquetaAcaoContextValue; eleme
 
   const valor = useMemo<EtiquetaAcaoContextValue>(
     () => ({
+      abrirCompra,
       confirm,
       escolherEnvio,
       escolherTransportadora,
@@ -283,13 +300,34 @@ export function useEtiquetaAcaoValor(): { valor: EtiquetaAcaoContextValue; eleme
       rotaConhecida: (pedidoId) => rotas.get(pedidoId) ?? null,
       registrarRota,
     }),
-    [confirm, escolherEnvio, escolherTransportadora, emVoo, executar, rotas, registrarRota],
+    [
+      abrirCompra,
+      confirm,
+      escolherEnvio,
+      escolherTransportadora,
+      emVoo,
+      executar,
+      rotas,
+      registrarRota,
+    ],
   );
 
   return {
     valor,
     elementos: (
       <>
+        {compra && (
+          <EtiquetaComprarModal
+            key={compra.dados.pedidoId}
+            {...compra.dados}
+            opened
+            onClose={() => {
+              // A late response from a dismissed buy must not close the next one.
+              setCompra((atual) => (atual === compra ? null : atual));
+              compra.resolve();
+            }}
+          />
+        )}
         {confirmElement}
         {escolherEnvioElement}
         {escolherTransportadoraElement}

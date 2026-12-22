@@ -5,6 +5,7 @@ import { onIdTokenChanged } from 'firebase/auth';
 import { FirebaseError } from 'firebase/app';
 import { getFirebaseAuth } from '../firebase/client';
 export interface TenantClaims {
+  uid: string;
   grupoEconomico: string | null;
   permissions: string | null;
 }
@@ -25,6 +26,7 @@ export function useTenant(): { claims: TenantClaims | null; loading: boolean } {
         .then((result) => {
           if (current !== generation) return;
           setClaims({
+            uid: user.uid,
             grupoEconomico:
               typeof result.claims.grupoEconomico === 'string'
                 ? result.claims.grupoEconomico
