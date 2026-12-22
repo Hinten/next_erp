@@ -4,7 +4,9 @@
  * tabela, operationId, chartIndex and the committed chart snapshot. Remote GET
  * supplies the baseline. Validation failures are 200 data; conflict/busy/unknown
  * outcomes are distinct 409 codes. Requires
- * `PERM.integracao.write`.
+ * `PERM.integracao.write`. A send approved in the ERP review (`reviewedSellerId`)
+ * also needs the operator's login to be recent, or it is refused with 403
+ * `ML_LOGIN_RECENTE_NECESSARIO` before anything reaches ML.
  */
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
@@ -16,6 +18,7 @@ import {
 import { createChartApi } from '@/lib/marketplace/size-charts/sizeChartApi';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
+import { verifyRecentOwner } from '@/lib/auth/verifyRecentOwner';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
@@ -60,6 +63,17 @@ export async function POST(req: Request): Promise<NextResponse> {
   const db = getAdminFirestore();
   try {
     const request = mlSizeChartSyncRequestSchema.parse(parsed);
+    const reviewed = request.reviewedSellerId != null;
+    // Before the context: resolving the account can already refresh its ML token.
+    if (reviewed && !(await verifyRecentOwner(req, auth.caller)))
+      return NextResponse.json(
+        {
+          error:
+            'Envio recusado: entre novamente no ERP com a conta autorizada. Nada foi enviado ao Mercado Livre.',
+          code: 'ML_LOGIN_RECENTE_NECESSARIO',
+        },
+        { status: 403 },
+      );
     const ctx = await loadMercadoLivreContext(db, body.integracaoId);
     const channelCtx = await ctx.resolveChannelContext();
     const api = createChartApi({
@@ -79,7 +93,7 @@ export async function POST(req: Request): Promise<NextResponse> {
         api,
         reviewedApi,
         integracaoId: body.integracaoId,
-        ...(request.reviewedSellerId != null ? { reviewerUid: auth.caller.uid } : {}),
+        ...(reviewed ? { reviewerUid: auth.caller.uid } : {}),
       },
       body.tabMediId,
       request,
