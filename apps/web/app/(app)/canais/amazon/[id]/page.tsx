@@ -11,7 +11,6 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
-import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { amazonExcludedFields, amazonFields } from '../_components/amazonFieldOverrides';
 import { ContaAmazonPanel } from '../_components/ContaAmazonPanel';
 import { VinculoSkuAmazon } from '../_components/VinculoSkuAmazon';
@@ -34,14 +33,9 @@ export default function ContaAmazonPage() {
     <Stack>
       <Group justify="space-between" align="center">
         <Title order={2}>Conta Amazon</Title>
-        <Group gap="sm">
-          {/* Channel-agnostic: it recalculates produto prices for whichever
-              integração this page is showing. */}
-          <RecalcularPrecosCanalAction integracaoId={params.id} />
-          <Anchor component={Link} href="/canais/amazon" size="sm">
-            ← Voltar à lista
-          </Anchor>
-        </Group>
+        <Anchor component={Link} href="/canais/amazon" size="sm">
+          ← Voltar à lista
+        </Anchor>
       </Group>
 
       {/* The connection panel sits above the form and is always visible, so the

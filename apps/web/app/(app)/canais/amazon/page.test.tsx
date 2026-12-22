@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
   onSelectionChange: undefined as ((rows: unknown[]) => void) | undefined,
   podeImportar: true,
   podeLer: true,
+  // `produto.write` gates the shared "Recalcular preços" action.
+  podeRecalcularPrecos: false,
   importarPedidoManual: vi.fn(),
   statusImportacaoPedidoManual: vi.fn(),
   statusAtualizacaoPrecos: vi.fn(),
@@ -65,9 +67,20 @@ vi.mock('@delfrance/ui', () => ({
     );
   },
 }));
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', () => ({
   usePermission: (perm: bigint) => ({
-    allowed: perm === (PERM.integracao.read | PERM.pedido.write) ? h.podeImportar : h.podeLer,
+    allowed:
+      perm === (PERM.integracao.read | PERM.pedido.write)
+        ? h.podeImportar
+        : perm === PERM.produto.write
+          ? h.podeRecalcularPrecos
+          : h.podeLer,
   }),
 }));
 vi.mock('@/lib/amazon/client', () => ({
@@ -107,12 +120,25 @@ function renderPage() {
 beforeEach(() => {
   h.podeImportar = true;
   h.podeLer = true;
+  h.podeRecalcularPrecos = false;
   h.importarPedidoManual
     .mockReset()
     .mockImplementation(({ solicitacaoId }) => Promise.resolve({ solicitacaoId }));
   h.statusImportacaoPedidoManual.mockReset();
   h.statusAtualizacaoPrecos.mockReset().mockResolvedValue(null);
   window.sessionStorage.clear();
+});
+
+describe('"Recalcular preços"', () => {
+  it('is offered, after the conta actions, to whoever may write produtos', () => {
+    h.podeRecalcularPrecos = true;
+    renderPage();
+    expect(h.actions.map(({ id }) => id)).toEqual([
+      'amazon-atualizar-precos',
+      'amazon-importar-pedido-manual',
+      'recalcular-precos',
+    ]);
+  });
 });
 
 describe('the price run in the action rail', () => {

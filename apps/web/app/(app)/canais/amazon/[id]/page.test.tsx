@@ -32,9 +32,6 @@ vi.mock('@delfrance/ui', async (importActual) => ({
   ...(await importActual<typeof import('@delfrance/ui')>()),
   ObjectView: secao('form'),
 }));
-vi.mock('../../_components/RecalcularPrecosCanalAction', () => ({
-  RecalcularPrecosCanalAction: () => null,
-}));
 vi.mock('../_components/ContaAmazonPanel', () => ({ ContaAmazonPanel: secao('conexao') }));
 // Shows the conta it was MOUNTED for: unless the page remounts it, a SKU searched
 // on one conta would be linked on the next.

@@ -17,6 +17,10 @@ import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { contaRefFromRow, type ContaRef } from '@/lib/marketplace/contaJobs/types';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import { AmazonCallbackToast } from './_components/AmazonCallbackToast';
 import {
   AmazonJobsCards,
@@ -55,6 +59,7 @@ export default function CanalAmazonPage() {
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
   const contentorPrecos = useContentorDoTrilho();
   const [contaParaImportar, setContaParaImportar] = useState<ContaRef | null>(null);
+  const recalcular = useRecalcularPrecosAction();
 
   const importarPedido: ActionConfig<Integracao> = {
     id: 'amazon-importar-pedido-manual',
@@ -163,6 +168,7 @@ export default function CanalAmazonPage() {
         actions={[
           ...(canWrite ? [precos.action] : []),
           ...(podeImportar ? [importarPedido] : []),
+          ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
             ? [
                 {
@@ -191,6 +197,7 @@ export default function CanalAmazonPage() {
             : []),
         ]}
       />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {canWrite && (
         <AmazonJobsCards
           selecionadas={selecionadas}

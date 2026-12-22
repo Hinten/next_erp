@@ -18,6 +18,10 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { ROTULO_ATUALIZAR_PRECOS_LI } from '@/lib/loja-integrada/atualizacaoPreco';
 import { type ContaRef, contaRefFromRow } from '@/lib/marketplace/contaJobs/types';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import { AtualizarPrecosLiDialog } from './_components/AtualizarPrecosLiDialog';
 import { canalLiEnviaPreco } from './_components/AtualizarPrecosLi';
 import type { AlvoResultadoImportacaoLi } from './_components/CartaoImportacaoLi';
@@ -59,6 +63,7 @@ export default function CanalLojaIntegradaPage() {
   const { allowed: canImportOrders } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarProdutosLiAction();
   const pedidoManual = useImportarPedidoManualLiAction();
+  const recalcular = useRecalcularPrecosAction();
   const precos = useAtualizarPrecosLiAction();
   // The route's bit AND the price verdict (the conta page's button asks both).
   const podeAtualizarPrecos = canWrite && canalLiEnviaPreco();
@@ -199,6 +204,7 @@ export default function CanalLojaIntegradaPage() {
           ...(canWrite ? [importacao.action] : []),
           ...(podeAtualizarPrecos ? [precos.action] : []),
           ...(canImportOrders ? [pedidoManual.action] : []),
+          ...(recalcular.action ? [recalcular.action] : []),
           ...(canDelete
             ? [
                 {
@@ -231,6 +237,7 @@ export default function CanalLojaIntegradaPage() {
       {/* Portalled — its position in the tree is irrelevant, but it must stay
           mounted unconditionally: the action opens it. */}
       <DialogoImportacaoLi state={importacao.state} />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {podeAtualizarPrecos && <AtualizarPrecosLiDialog state={precos.state} />}
       {canImportOrders && pedidoManual.dialogo}
       {/* Same: opened from a card in the rail. "Importar selecionados" starts
