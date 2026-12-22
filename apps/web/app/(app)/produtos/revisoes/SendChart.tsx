@@ -25,6 +25,9 @@ const sendSchema = mlSizeChartSyncRequestSchema
   })
   .refine((v) => !v.chart.id || Boolean(v.reviewedBaseline));
 
+/** The backend refuses with this code before it calls Mercado Livre. A bare 403 proves nothing. */
+const LOGIN_REQUIRED = 'ML_LOGIN_RECENTE_NECESSARIO';
+
 function cellError(error: MercadoLivreChartValidationError) {
   const row =
     error.rowIndex != null ? 'Linha ' + (error.rowIndex + 1) : (error.rowMainValue ?? 'Guia');
@@ -45,6 +48,8 @@ export function SendChart({
   const { allowed } = usePermission(PERM.integracao.write);
   const [confirm, setConfirm] = useState(false);
   const [lastAttempt, setLastAttempt] = useState<string | null>(null);
+  /** The reason of a refusal that sent nothing, so the same approval can still be sent. */
+  const [refused, setRefused] = useState<string | null>(null);
   const parsed = sendSchema.safeParse(p.send);
   const send = parsed.data;
   const tabMediId = send?.tabMediId ?? p.preview.tabMediId;
@@ -56,6 +61,7 @@ export function SendChart({
   });
   async function sendOnce() {
     if (!send || !ml || !canSend) return;
+    setRefused(null);
     let result: 'applied' | 'validation' | 'unconfirmed' = 'unconfirmed';
     let comment: string | undefined;
     try {
@@ -71,6 +77,10 @@ export function SendChart({
       }
     } catch (error) {
       if (error instanceof MercadoLivreClientHttpError) {
+        if (error.code === LOGIN_REQUIRED) {
+          setRefused(error.message);
+          return;
+        }
         comment =
           error.status === 409
             ? 'A guia mudou ou já há um envio em andamento. Confira o histórico em Medidas.'
@@ -101,7 +111,8 @@ export function SendChart({
         <Text size="sm">
           {lastAttempt ??
             (canSend
-              ? 'A revisão foi aprovada. Confirme o envio desta guia à conta indicada abaixo.'
+              ? (refused ??
+                'A revisão foi aprovada. Confirme o envio desta guia à conta indicada abaixo.')
               : 'Confira o resultado na tabela de medidas. Algumas linhas podem ter sido aceitas pelo Mercado Livre.')}
         </Text>
         <Group>
