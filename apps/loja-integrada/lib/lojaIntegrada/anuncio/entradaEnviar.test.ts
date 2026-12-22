@@ -22,7 +22,7 @@ import {
   seedFamiliaEnviarLi,
 } from '../testing/rigEnviarLi';
 import type { DepsAnuncioLi, EntradaDoPassoLi } from './despachoAnuncio';
-import { conferirInicioDoEnviarLi, lerEntradaEnviarLi } from './entradaEnviar';
+import { conferirInicioDoEnviarLi, contarFotosDoErpLi, lerEntradaEnviarLi } from './entradaEnviar';
 import type { PosseAnuncioLi } from './estadoAnuncio';
 
 beforeEach(() => {
@@ -245,6 +245,41 @@ describe('lerEntradaEnviarLi', () => {
     }
     const e = await ler(semRaiz);
     expect(e).toMatchObject({ raiz: null, filhos: [], tabela: { tipo: 'sem-tabela' } });
+  });
+});
+
+describe('contarFotosDoErpLi', () => {
+  const contar = (db: FakeDb) => contarFotosDoErpLi(asDb(db), RAIZ);
+  const vinte = Array.from({ length: 21 }, (_, i) => `arq-${String(i + 1)}`);
+
+  it('the main product’s photos and each variation’s first, once each; neither the chart nor a file is read', async () => {
+    const db = montar({
+      fotos: { raiz: ['arq-1', 'arq-2'], filho: ['arq-3', 'arq-4'], tabela: ['arq-5'] },
+    });
+    db.leituras.length = 0;
+    expect(await contar(db)).toBe(3);
+    expect(db.leituras).toEqual([`produtos/${RAIZ}`]);
+  });
+
+  it.each([
+    ['a photo with no file at all', { fotos: { raiz: ['arq-1'] }, arquivos: { 'arq-1': null } }, 1],
+    ['a photo list that does not read', { raiz: { fotos: 'x' } }, 1],
+    [
+      'more photos than a list holds, and a chart',
+      { fotos: { raiz: vinte, tabela: ['arq-t'] } },
+      20,
+    ],
+    ['NEAR-MISS: the size chart’s photo alone', { fotos: { tabela: ['arq-5'] } }, 0],
+    ['no photo', {}, 0],
+  ] as const satisfies readonly (readonly [string, OpcoesFamiliaEnviarLi, number])[])(
+    '%s ⇒ counted as stored',
+    async (_caso, o, n) => {
+      expect(await contar(montar(o))).toBe(n);
+    },
+  );
+
+  it('the root produto gone ⇒ `null`, never 0', async () => {
+    expect(await contar(new FakeDb())).toBeNull();
   });
 });
 

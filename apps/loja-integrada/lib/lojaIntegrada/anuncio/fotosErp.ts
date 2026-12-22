@@ -21,8 +21,7 @@ import {
   rotuloDoProdutoErpLi,
 } from '@delfrance/schemas';
 
-import { lerDocDaTabelaLi, lerDocsDosFilhosLi } from './entradaEnviar';
-import { lerProdutoBrutoLi } from './entradaStatus';
+import { lerDocDaTabelaLi, lerFotosDaFamiliaLi } from './entradaEnviar';
 
 export interface FotosDoErpLi {
   readonly oferta: OfertaDeFotosLi;
@@ -64,15 +63,11 @@ async function lerArquivosUsaveisLi(
 
 /** The family's photos as the store is offered them; `null`: the root produto is gone. */
 export async function lerFotosDoErpLi(db: Firestore, raizId: string): Promise<FotosDoErpLi | null> {
-  const raiz = await lerProdutoBrutoLi(db, raizId);
-  if (raiz === null) return null;
-  const filhos = await lerDocsDosFilhosLi(db, raizId);
+  const lida = await lerFotosDaFamiliaLi(db, raizId);
+  if (lida === null) return null;
+  const { raiz, filhos, fotos } = lida;
   const tabela = await lerDocDaTabelaLi(db, raiz);
-  const familia = {
-    filhos: filhos.map(({ dados }) => ({ fotos: dados.fotos, variacoesUid: dados.variacoesUid })),
-    fotosDoPai: raiz.fotos,
-    fotosDaTabela: tabela.tipo === 'tabela' ? tabela.dados.fotos : null,
-  };
+  const familia = { ...fotos, fotosDaTabela: tabela.tipo === 'tabela' ? tabela.dados.fotos : null };
   const candidatas = candidatasDeFotosLi(familia);
   const rotulos = filhos.map(rotuloDoProdutoErpLi);
   const nomes = origemDasCandidatasLi(familia).map(({ de, indice }) => {
