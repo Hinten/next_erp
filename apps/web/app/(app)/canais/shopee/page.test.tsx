@@ -19,6 +19,12 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', async () => {
   const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } = await import('@delfrance/auth');
   const permissoes = new Map([
@@ -51,10 +57,10 @@ vi.mock('@delfrance/ui', async (importOriginal) => {
 
 const { default: CanalShopeePage } = await import('./page');
 
-function renderPage() {
+function renderPage(superUser = false) {
   const qc = new QueryClient();
   render(
-    <MantineTestProvider>
+    <MantineTestProvider allowSavedDeletion={superUser}>
       <QueryClientProvider client={qc}>
         <CanalShopeePage />
       </QueryClientProvider>
@@ -87,7 +93,6 @@ describe('/canais/shopee', () => {
       'shopee-importar-todos',
       'shopee-atualizar-precos',
       'shopee-importar-pedido',
-      'delete',
     ]);
     expect(actionsPanel).toEqual({ width: 300 });
     expect(painel).toBeTypeOf('function');
@@ -96,13 +101,14 @@ describe('/canais/shopee', () => {
   it('⭐ a viewer without integracao.write gets neither the actions NOR the panel — its reads are .write routes', () => {
     h.permissoes = { write: false, delete: true, importarPedido: false };
     const { actionIds, painel } = renderPage();
-    expect(actionIds).toEqual(['delete']);
+    expect(actionIds).toEqual([]);
     expect(painel).toBeUndefined();
   });
 
-  it('the delete stays gated on its own bit', () => {
-    h.permissoes = { write: true, delete: false, importarPedido: false };
+  it('keeps deletion behind the Super user role', () => {
+    h.permissoes = { write: true, delete: true, importarPedido: false };
     expect(renderPage().actionIds).toEqual(['shopee-importar-todos', 'shopee-atualizar-precos']);
+    expect(renderPage(true).actionIds).toContain('delete');
   });
 
   it('opens manual import for exactly one selected account with the marketplace order mask', () => {

@@ -1,11 +1,12 @@
 /**
  * The price-queue PRODUCER, pure (master plan step 13, PR 13-d): what an enqueue onto
  * `filaPrecoLojaIntegrada` means, with the transport handed in, and how a price task is NAMED and
- * SCHEDULED. Its callers are the price trigger (`preco/gatilhoPreco.ts`, PR 13-e), the send run's
- * ONE `deriva` follow-up (`preco/processarPreco.ts`), the reconcile's price queue phase
- * (`estoque/reconcile/filaPrecoReconcile.ts`, PR 13-f3: bulk `reconcile` and `atualizacao` sends
- * named by the RUN's window, each with a not-before bound at its `slot-preco` instant) and the
- * operator's manual push (`preco/envioManualPrecoLi.ts`, PR 13-g: `manual`, never slotted).
+ * SCHEDULED. Every caller answers an operator's click — the automatic price trigger (PR 13-e) was
+ * REMOVED. They are the send run's ONE `deriva` follow-up (`preco/processarPreco.ts`), the
+ * reconcile's price queue phase (`estoque/reconcile/filaPrecoReconcile.ts`, PR 13-f3: bulk
+ * `atualizacao` sends for the conta an "Atualizar preços" request names, named by the RUN's window, each with a not-before bound at its `slot-preco` instant), the
+ * operator's manual push (`preco/envioManualPrecoLi.ts`, PR 13-g: `manual`, never slotted) and the
+ * listing Enviar's step of an existing variation (`anuncio/tarefasDoFilho.ts`, step 11: `manual`).
  *
  * The queue itself is bound by a composition root, never here — the functions codebase's
  * (`functions/src/agendadorPreco.ts`) or App Hosting's (`lib/firebase/filasLi.ts`, the push) —

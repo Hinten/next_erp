@@ -59,10 +59,17 @@ const metodoReader = createCachedDocReader(metodoPagamentoCollection, {
   now: () => nowFn(),
 });
 
-/** Outcome of resolving the owning `metodo_pgto` account for a notification. */
+/**
+ * Outcome of resolving the owning `metodo_pgto` account for a notification.
+ *
+ * A failure says WHY, because the two causes are cleared by different things:
+ * `sem-conta` (no connected account owns the collector yet) clears when a human
+ * connects the conta, which may be days away; `ambigua` (two accounts claim the
+ * same collector) is bad data that no connect will fix.
+ */
 export type MetodoResolution =
   | { kind: 'resolved'; metodoId: string; userId: number | null }
-  | { kind: 'failed'; reason: string };
+  | { kind: 'failed'; reason: string; motivo: 'sem-conta' | 'ambigua' };
 
 /**
  * Collector → the owning account. ONE cache for BOTH query shapes: the v2

@@ -33,6 +33,7 @@ const expressions = vi.hoisted(() => {
     conditional: factory('conditional'),
     constant: factory('constant'),
     countAll: factory('countAll'),
+    descending: factory('descending'),
     documentId: factory('documentId'),
     equal: factory('equal'),
     equalAny: factory('equalAny'),
@@ -59,6 +60,7 @@ function capturePipeline() {
   const chain = {
     collection: stage('collection'),
     where: stage('where'),
+    sort: stage('sort'),
     select: stage('select'),
     unnest: stage('unnest'),
     aggregate: stage('aggregate'),
@@ -89,6 +91,7 @@ describe('top-products client and Explain query parity', () => {
       expect(admin.stages.map(({ name }) => name)).toEqual([
         'collection',
         'where',
+        'sort',
         'select',
         'unnest',
         'unnest',
@@ -100,6 +103,7 @@ describe('top-products client and Explain query parity', () => {
       expect(serialized).toContain('invalidLines');
       expect(serialized).toContain('ifAbsent');
       expect(serialized).toContain('ifNull');
+      expect(serialized).toContain('descending');
     }
   });
 });

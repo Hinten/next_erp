@@ -1,5 +1,6 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   ActionIcon,
@@ -76,6 +77,7 @@ export interface VarianteEditorProps {
  * survivors via `deriveOnSave`.
  */
 export function VarianteEditor({ value, onChange, disabled, error }: VarianteEditorProps) {
+  const { mayRemove, newRow } = useEditorDeletion();
   const variantes = useMemo<EditableVariante[]>(() => value ?? [], [value]);
   // Search filter (#114) — long groups (dozens of sizes/colors) are hard to
   // scan. Matches nome OR código, case-insensitive.
@@ -100,7 +102,7 @@ export function VarianteEditor({ value, onChange, disabled, error }: VarianteEdi
 
   function addVariante() {
     const ids = new Set(variantes.map((v) => v.id));
-    onChange([...variantes, { id: genVarianteId(ids), nome: '', codigo: null }]);
+    onChange([...variantes, newRow({ id: genVarianteId(ids), nome: '', codigo: null })]);
     setFiltro(''); // make sure the fresh (empty-named) row is visible
   }
 
@@ -111,6 +113,8 @@ export function VarianteEditor({ value, onChange, disabled, error }: VarianteEdi
   }
 
   function toggleDelete(id: string) {
+    const row = variantes.find((item) => item.id === id);
+    if (!row || (!row[DELETE_MARK] && !mayRemove(row))) return;
     onChange(variantes.map((v) => (v.id === id ? { ...v, [DELETE_MARK]: !v[DELETE_MARK] } : v)));
   }
 
@@ -133,6 +137,7 @@ export function VarianteEditor({ value, onChange, disabled, error }: VarianteEdi
           leftSection={<IconSearch size={14} />}
           value={filtro}
           onChange={(e) => setFiltro(e.currentTarget.value)}
+          onBlur={() => setFiltro((draft) => draft.trim())}
           aria-label="Pesquisar variantes"
         />
       )}
@@ -205,6 +210,7 @@ function SortableVariante({
   onCodigo,
   onToggleDelete,
 }: SortableVarianteProps) {
+  const { canRemove } = useEditorDeletion();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: variante.id,
     disabled: disabled || dragDisabled,
@@ -261,7 +267,7 @@ function SortableVariante({
             >
               <IconArrowBackUp size={16} />
             </ActionIcon>
-          ) : (
+          ) : canRemove(variante) ? (
             <ActionIcon
               variant="subtle"
               color="red"
@@ -271,7 +277,7 @@ function SortableVariante({
             >
               <IconTrash size={16} />
             </ActionIcon>
-          ))}
+          ) : null)}
       </Group>
     </Paper>
   );

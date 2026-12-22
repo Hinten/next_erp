@@ -65,9 +65,12 @@ function detalheDoResultado(r: ResultadoPrecoLi): string | number | null {
       return r.status;
     case 'nao-baixado':
       return r.folhas.join(',');
+    case 'variacao-suspeita':
+      return `${r.folhas.join(',')}:${r.pct === null ? 'sem-base' : r.pct}`;
     case 'payload-invalido':
     case 'desligado':
     case 'forma-invalida':
+    case 'variacao-invalida':
     case 'refletido':
     case 'escrito-lote':
       return null;
@@ -133,10 +136,11 @@ async function despachar(
  * three writes in flight per store, each paced by the engine (the worst per store rises to 180
  * calls a minute, `core/ritmo.ts`).
  *
- * Its enqueuers: the price trigger `onPrecoLojaIntegrada` (PR 13-e), the send run ITSELF — its one
- * `deriva` follow-up after a read-back saw a drift — and the reconcile's price queue phase (PR
- * 13-f3: one named `reconcile` or `atualizacao` send per candidate at its reserved `slot-preco`
- * instant; "Atualizar preços", PR 13-g, only starts one such full reconcile run), all through
+ * Its enqueuers — every one an operator's click or its follow-up, since the automatic price trigger
+ * (`onPrecoLojaIntegrada`, PR 13-e) was REMOVED: the send run ITSELF — its one `deriva` follow-up
+ * after a read-back saw a drift — and the reconcile's price queue phase (PR 13-f3: one named
+ * `atualizacao` send per candidate of the conta an "Atualizar preços" request names, at its reserved
+ * `slot-preco` instant; the route, PR 13-g, only starts one such full reconcile run), all through
  * `./agendadorPreco`, under the functions runtime SA; and the manual price push `POST
  * …/enviar-precos` (PR 13-g: one named `manual` send per linked child, unslotted) under the App
  * Hosting runtime SA — an identity the one codebase-wide `TASKS_INVOKER_SA` list must name.
@@ -154,6 +158,9 @@ async function despachar(
  *   instance limits NARROW that window; they do not close it. Two residuals remain: an abandoned
  *   dispatch still running when the next starts, and a rare duplicate delivery. Both write an
  *   ABSOLUTE price decided by their own fresh read of the ERP and of the store.
+ * - `cpu: 'gcf_gen1'`: 1/6 vCPU at the 256-MiB default, as the stock queue — a send run waits on
+ *   the pacer and the store, and fractional CPU requires the `concurrency: 1` above. Measurements:
+ *   `functions/DEPLOY.md`, "Fractional CPU".
  * - `retryConfig`: `maxAttempts` IS `TASK_MAX_ATTEMPTS` (the run concludes a refused write on the
  *   attempt that constant calls last). A FLAT 300 s backoff: no write starts later than 260 s
  *   after a dispatch began, and a write is cut at 20 s, so a RETRY of the same task can only start
@@ -180,6 +187,7 @@ export const filaPrecoLojaIntegrada = onTaskDispatched(
     timeoutSeconds: 300,
     concurrency: 1,
     maxInstances: 1,
+    cpu: 'gcf_gen1',
     retryConfig: {
       maxAttempts: TASK_MAX_ATTEMPTS,
       minBackoffSeconds: 300,

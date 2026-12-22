@@ -11,6 +11,7 @@
  * the moment the request settles — it is never re-displayed, logged, or kept
  * in any state beyond the transient controlled input.
  */
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   Alert,
@@ -59,6 +60,7 @@ function notifyMutationError(err: unknown, title: string, networkMessage: string
 }
 
 export function ContaWhatsappPanel({ integracaoId }: { integracaoId: string }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const client = useWhatsappClient();
   const queryClient = useQueryClient();
   // The backend token route is PERM.integracao.write-gated — gate the form
@@ -109,10 +111,12 @@ export function ContaWhatsappPanel({ integracaoId }: { integracaoId: string }) {
 
   const revoke = useMutation({
     mutationFn: async () => {
-      if (!client) return;
+      if (!client || !canDeleteNow()) return false;
       await client.revokeToken(integracaoId);
+      return true;
     },
-    onSuccess: () => {
+    onSuccess: (revoked) => {
+      if (!revoked) return;
       notifications.show({ color: 'green', message: 'Token revogado.' });
       void queryClient.invalidateQueries({ queryKey: contaQueryKey });
     },
@@ -263,18 +267,20 @@ export function ContaWhatsappPanel({ integracaoId }: { integracaoId: string }) {
             >
               Salvar token
             </Button>
-            <Button
-              type="button"
-              color="red"
-              variant="light"
-              onClick={() => revoke.mutate()}
-              loading={revoke.isPending}
-              // Gate on hasToken, NOT connected: a dead/expired (or número-less)
-              // credential is not "connected" yet must still be clearable.
-              disabled={!canWrite || !client || !hasToken}
-            >
-              Revogar
-            </Button>
+            {canDelete && (
+              <Button
+                type="button"
+                color="red"
+                variant="light"
+                onClick={() => canDeleteNow() && revoke.mutate()}
+                loading={revoke.isPending}
+                // Gate on hasToken, NOT connected: a dead/expired (or número-less)
+                // credential is not "connected" yet must still be clearable.
+                disabled={!canWrite || !client || !hasToken}
+              >
+                Revogar
+              </Button>
+            )}
           </Group>
           {!canWrite && (
             <Text size="xs" c="dimmed">

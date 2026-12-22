@@ -168,10 +168,46 @@ optional; each replaces a defect someone already paid for.
 | Money | `@delfrance/core/money` (`roundReais`) | Ad-hoc rounding; lint-enforced |
 | Resilience fields | `notificationResilienceFields()` (`@delfrance/schemas`) | The 4 local fields every notification schema spreads |
 | Region | `@delfrance/core/region` (`requireRegion`) | A hardcoded region. An enqueue against the wrong one is **dropped while the route returns 200** (#1108) |
+| Kit weight / box | `dimensoesEfetivas` (`@delfrance/schemas`) fed by `CarregadorDimensoes` (`@delfrance/data/admin/produtos`) | Reading `pesoBrutoKg`/`pesoLiquidoKg`/`alturaCm`/`larguraCm`/`profundidadeCm` off a kit — a stored copy nothing maintains (#2358). See the section below |
 
 `findOrCreateCliente` is also the model for *when* to extract: it was promoted out of
 `apps/mercado-livre` only once a second caller existed and its defect was understood.
 Extracting before that point is how the deleted contract was created.
+
+## ⚠️ A kit's weight and box are computed, never read (#2358)
+
+**A channel never reads a kit's stored weight or box.** When it builds a send
+payload (publish, republish, a native kit body, fiscal weights) it calls
+`dimensoesEfetivas` — through one Admin `CarregadorDimensoes` per request/batch
+(masked `getAll` waves, per-instance memo; **never** `admin/cache`, which would
+serve a pre-edit weight). The browser uses `@/lib/produtos/medidas`. The rules
+(owner decisions, 2026-12-18) live in the reader; do not re-derive them:
+
+- **No computable box** (no component, nor its parent, has all three axes > 0) →
+  the publish is **refused**, naming the components to measure
+  (`exigirCaixa: true` → `semCaixa`). Never fall back to the kit's stored box.
+- **A component with no weight** (own and parent's) → 0.3 kg bruto / 0.25 kg
+  líquido, everywhere.
+- **Nested kits** are computed recursively to `PROFUNDIDADE_MAX_KIT`; a cycle or
+  anything deeper is refused (`ciclo` / `profundidade`), as is an unread
+  component (`naoCarregado`). A refusal sends **no** weight, not a fallback.
+- **A kit with no components** (`ehKit` set, empty recipe — e.g. ML `IS_KIT`) is a
+  normal product: `origem: 'proprio'`, its stored values.
+- **Families** send per-member values where the channel accepts them (ML User
+  Products members, LI members); where only one item-level value fits (Shopee item
+  level, ML legacy `variations[]`) send `maisPesadoDaFamilia` — the heaviest
+  weight and the per-side ENVELOPE of the boxes (each side the largest of that
+  rank, so every member fits — never the largest-volume box), and any refused
+  member refuses the family. The family's members are the sellable ones: the
+  kit variations, plus the parent only when it is a plain non-kit.
+
+Enforced by `packages/config-eslint/rules/kit-dimensoes-single-reader.test.js`: a
+file naming the five fields must be inventoried, and a send path (class E) must
+name the reader. It is lexical — the behavioural proof is a per-channel test that
+stores a **wrong** weight/box on the kit and asserts the payload carries the
+computed one. ⚠️ **Amazon** sends no weight or box today (stock and price only;
+Easy Ship sends no `packageDetails`), so it had nothing to change — its future
+publish/listing step must take them from this reader, with that test.
 
 ## ⚠️ The stock chapter — this is the cost centre
 

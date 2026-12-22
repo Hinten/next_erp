@@ -1,3 +1,4 @@
+import { formatReais } from '@delfrance/core/money';
 import {
   ESTADO_RASTREIO_LI,
   MOTIVO_CATEGORIA_SEM_VINCULO_LI,
@@ -15,6 +16,8 @@ import {
   PENDENCIA_RECLAMACAO,
   SITUACAO_ANUNCIO_FORA_DA_SINCRONIZACAO,
   TIPO_AVISO,
+  VEREDITO_REPUTACAO_DEVOLUCAO,
+  VEREDITO_TARIFAS_DEVOLUCAO,
   avisoAnuncioDeStatusLi,
   motivoCategoriaSemVinculoLiSchema,
   motivoContaAmazonSchema,
@@ -272,11 +275,21 @@ function fraseMotivoPrecoParado(valor: Aviso['params'][string] | undefined): str
     : 'confira os preços desses produtos no ERP e na loja';
 }
 
-/** What closes a listing aviso: the producer's own rule ({@link avisoAnuncioDeStatusLi}). */
+const FECHA_COM_ENVIAR_LI = 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
+const FECHA_COM_STATUS_LI =
+  'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.';
+
+/** What closes a status row: the producer's own rule ({@link avisoAnuncioDeStatusLi}). */
 function fraseDeEncerramentoAnuncioLi(params: Aviso['params']): string {
-  return avisoAnuncioDeStatusLi(params)
-    ? 'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.'
-    : 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
+  return avisoAnuncioDeStatusLi(params) ? FECHA_COM_STATUS_LI : FECHA_COM_ENVIAR_LI;
+}
+
+/** The body both listing avisos share: the store, the produto, the job's own sentence, the end. */
+function corpoDoAnuncioLi(params: Aviso['params'], encerramento: string): string {
+  return (
+    `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
+    encerramento
+  );
 }
 
 /**
@@ -1318,12 +1331,15 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
       'de preços não encontrar mais nenhum caso.',
   },
   // A frase vem pronta do job (`params.mensagem`, o mesmo texto do cartão do produto): o leitor
-  // não a remonta a partir do código.
+  // não a remonta a partir do código. Vale para os dois avisos do anúncio.
   [TIPO_AVISO.lojaIntegradaAnuncio]: {
     titulo: 'Anúncio na Loja Integrada',
-    corpo: (params) =>
-      `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
-      fraseDeEncerramentoAnuncioLi(params),
+    // Só um Enviar levanta ou encerra este aviso.
+    corpo: (params) => corpoDoAnuncioLi(params, FECHA_COM_ENVIAR_LI),
+  },
+  [TIPO_AVISO.lojaIntegradaAnuncioStatus]: {
+    titulo: 'Pausa ou reativação do anúncio na Loja Integrada',
+    corpo: (params) => corpoDoAnuncioLi(params, fraseDeEncerramentoAnuncioLi(params)),
   },
   // Sem `runbook` nos dois avisos por CONTA da Amazon: o conserto está no app —
   // uma nova autorização pelo painel de conexão da conta (o link do aviso).
@@ -1411,7 +1427,42 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
     corpo: (params) =>
       `A conta da Amazon precisa de atenção: ${fraseMotivoContaAmazon(params.motivo)}.`,
   },
+  // Sem `runbook`: o conserto está no app — o painel da auditoria, na aba Incidentes
+  // do pedido de origem (o link do aviso). ⚠️ A frase diz como o aviso se encerra
+  // ("Ciente" no painel), porque não há botão de dispensar no sino.
+  [TIPO_AVISO.devolucaoComImpacto]: {
+    titulo: 'Devolução com tarifa ou impacto na reputação',
+    corpo: (params) =>
+      `A devolução do pedido ${p(params, 'pedido')} ${fraseImpactoDevolucao(params)} ` +
+      'Confira o detalhe na aba Incidentes do pedido; o aviso se encerra ao marcar ' +
+      '"Ciente" na auditoria.',
+  },
 };
+
+/**
+ * O que a auditoria encontrou, em pt-BR — TOTAL sobre os códigos gravados
+ * (`params.tarifas`, `params.reputacao`, códigos de `auditoriaDevolucao.ts`). Um
+ * código desconhecido por esta tela (um backend mais novo) cai no texto neutro,
+ * nunca em "undefined".
+ */
+function fraseImpactoDevolucao(params: Aviso['params']): string {
+  const partes: string[] = [];
+  if (params.tarifas === VEREDITO_TARIFAS_DEVOLUCAO.cobradas) {
+    const total = params.totalCentavos;
+    partes.push(
+      typeof total === 'number' && Number.isInteger(total) && total > 0
+        ? `gerou tarifas de ${formatReais(total / 100)}`
+        : 'gerou tarifas',
+    );
+  }
+  if (params.reputacao === VEREDITO_REPUTACAO_DEVOLUCAO.afetada) {
+    partes.push('afetou a reputação no canal');
+  } else if (params.reputacao === VEREDITO_REPUTACAO_DEVOLUCAO.emRisco) {
+    partes.push('pode afetar a reputação se não houver resposta até o prazo');
+  }
+  if (partes.length === 0) return 'teve impacto no canal.';
+  return `${partes.join(' e ')}.`;
+}
 
 /**
  * Hosts an aviso's `urlExterna` may point at. Provider-supplied URLs are

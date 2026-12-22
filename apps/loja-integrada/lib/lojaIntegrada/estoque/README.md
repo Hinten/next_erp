@@ -53,7 +53,7 @@ short list in [`apps/loja-integrada/CLAUDE.md`](../../../CLAUDE.md), "Stock sync
    └─ estoque-reconcile slices:              └───── POST …/enviar-estoque
         erp → li → fila → fim  ◄─────────────────── POST …/conta/[id]/estoque/reconciliar
         ▲              ▲
- nightly 04:23 SP      conta trigger's depósito and tabela arms (and a release's re-run)
+ nightly 04:23 SP      conta trigger's depósito arm (and a release's re-run)
 ```
 
 **Who enqueues what:**
@@ -65,12 +65,13 @@ short list in [`apps/loja-integrada/CLAUDE.md`](../../../CLAUDE.md), "Stock sync
 | A send run's read-back                                           | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
 | The reconcile's queue phase                                      | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
 | The manual push (`POST …/enviar-estoque`)                        | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
+| The listing Enviar's step of an existing variation (step 11)     | functions runtime SA   | stock | `estoque` (`publicacao`)                         | the clock's minute window                  |
 | The nightly start, either conta arm, a release                   | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 | A slice's hand-off                                               | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
 | The operator's reconcile route, and "Atualizar preços" (step 13) | App Hosting runtime SA | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 
-The `publicacao` origin is reserved for a publish (step 11, not built), which will enqueue a send
-and compute no stock of its own.
+The `publicacao` origin is the listing Enviar's (step 11): a variation its edit settled, unless the ERP
+never stocked it; it computes no stock of its own.
 
 ## 2. Files
 
@@ -531,8 +532,8 @@ One chain of time-boxed slices on the READS queue covers every conta, one phase 
 ERP side (`erp`: the key walk of every link, the snapshot, the kits map), the store's stock list
 (`li`: read whole and diffed, rows out of step become candidates), the sends (`fila`: the safety
 gate, then the candidates enqueued over-advertising first on the global slot), the avisos (`fim`).
-It starts seven ways — nightly at 04:23 São Paulo, the conta trigger's depósito and (since PR
-13-f4) tabela arms, the operator's route, "Atualizar preços" (PR 13-g), and a release that saw a
+It starts six ways — nightly at 04:23 São Paulo, the conta trigger's depósito arm (PR 13-f4's
+tabela arm was REMOVED), the operator's route, "Atualizar preços" (PR 13-g), and a release that saw a
 depósito or a tabela change — and none of them is gated on the read switch (the two operator routes
 only report it): with it off the
 ERP side still rebuilds the kits map the trigger reads, and every store phase stops at the switch.
@@ -743,8 +744,8 @@ depósito arm fires on an UPDATE that moves a Loja Integrada conta's depósito, 
 walks every link and conta in the emulator — and, at the lane's `dry-run` price valve (since PR
 13-f1), carries the price arm, writing `sincPrecoLojaIntegrada/{conta}` for a conta naming a normal
 tabela (`../../../vitest.tasks.config.ts`, the seventh rule set); the run document is the one the
-fan-out writes its slot on. Since PR 13-f4 its tabela arm does the same on an UPDATE that re-points
-such a conta's price tabelas, which only `../preco/gatilhoTabelaPrecoLi.tasks.test.ts` does. So a
+fan-out writes its slot on. (PR 13-f4's tabela arm, which did the same on a tabela re-point, was
+REMOVED.) So a
 suite that writes stock records or contas:
 
 - uses produtos and contas no other suite seeds, and seeds contas with a depósito by a CREATE (the

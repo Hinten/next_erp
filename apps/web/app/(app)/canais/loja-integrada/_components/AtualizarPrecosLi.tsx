@@ -6,11 +6,17 @@
  * waiting for the nightly reconcile. One POST (`…/conta/[id]/preco/atualizar`)
  * that only QUEUES a reconcile run; the copy and the failure ladder live in
  * `lib/loja-integrada/atualizacaoPreco.ts`, and the 202's sentence is the
- * backend's.
+ * backend's. The same request is also on the `/canais/loja-integrada` rail
+ * (`useAtualizarPrecosLiAction.tsx`); the two share the request
+ * (`pedidoAtualizacaoPrecoLi.ts`) and the confirm step
+ * (`FormularioAtualizacaoPrecoLi.tsx`). This one stays because the channel's
+ * price avisos send the operator to the conta page.
  *
- * - **Caps first, then permission.** Nothing renders until the caps clear the
- *   channel's price push (the step-22 flip, the verdict "Enviar preços" on
- *   `/produtos` asks too), nor without `PERM.integracao.write`, the route's bit.
+ * - **The price verdict first, then permission.** Nothing renders until the
+ *   price registry clears the channel's price push (`suportePrecoDoCanal`, the
+ *   verdict "Enviar preços" on `/produtos` asks too — today through its
+ *   price-only release ahead of the step-22 caps flip), nor without
+ *   `PERM.integracao.write`, the route's bit.
  * - **"Permitir baixar preços" starts OFF on every open**: the open REPLACES the
  *   whole dialog state, so one request's consent never reaches the next. A retry
  *   after a failure happens inside the same opening and keeps the choice: the
@@ -24,41 +30,32 @@
  *   conta A must never show on conta B.
  */
 import { useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Group, Modal, Stack, Text } from '@mantine/core';
-import { FirebaseError } from 'firebase/app';
+import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { PERM } from '@delfrance/auth';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 
 import { usePermission } from '@/lib/auth';
 import {
-  AVISO_PEDIDO_PODE_BAIXAR_LI,
-  DESCRICAO_PERMITIR_BAIXAR_LI,
-  MENSAGEM_FALHA_ATUALIZACAO_PRECO_LI,
   NOTA_RECALCULO_PRECOS_LI,
-  PARAGRAFOS_ATUALIZACAO_PRECO_LI,
   ROTULO_ATUALIZAR_PRECOS_LI,
-  ROTULO_PERMITIR_BAIXAR_LI,
-  descreverFalhaAtualizacaoPrecoLi,
 } from '@/lib/loja-integrada/atualizacaoPreco';
-import {
-  LojaIntegradaClientHttpError,
-  LojaIntegradaClientNetworkError,
-  useBackendLojaIntegrada,
-} from '@/lib/loja-integrada/client';
-import { mensagemBackendIndisponivel } from '@/lib/loja-integrada/erros';
+import { useBackendLojaIntegrada } from '@/lib/loja-integrada/client';
 import { suportePrecoDoCanal } from '@/lib/marketplace/preco/registry';
+import { FormularioAtualizacaoPrecoLi } from './FormularioAtualizacaoPrecoLi';
+import { pedirAtualizacaoPrecoLi } from './pedidoAtualizacaoPrecoLi';
 
-/** The caps verdict both exports ask, before any hook. */
-const canalEnviaPreco = (): boolean => suportePrecoDoCanal(INTEGRACAO_TIPO.lojaIntegrada).suportado;
+/** The price verdict every Loja Integrada price surface asks, before any hook. */
+export const canalLiEnviaPreco = (): boolean =>
+  suportePrecoDoCanal(INTEGRACAO_TIPO.lojaIntegrada).suportado;
 
 export function AtualizarPrecosLi({ integracaoId }: { integracaoId: string }) {
-  if (!canalEnviaPreco()) return null;
+  if (!canalLiEnviaPreco()) return null;
   return <AcaoAtualizarPrecosLi integracaoId={integracaoId} />;
 }
 
 /** One line under the header: what "Recalcular preços" changes reaches the store too, slowly. */
 export function NotaRecalculoPrecosLi() {
-  if (!canalEnviaPreco()) return null;
+  if (!canalLiEnviaPreco()) return null;
   return (
     <Text size="sm" c="dimmed">
       {NOTA_RECALCULO_PRECOS_LI}
@@ -112,24 +109,13 @@ function AcaoAtualizarPrecosLi({ integracaoId }: { integracaoId: string }) {
     emVoo.current = true;
     irPara({ tipo: 'enviando' });
     try {
-      const { mensagem } = await client.atualizarPrecos(integracaoId, { permitirBaixar });
-      irPara({ tipo: 'enfileirado', mensagem });
-    } catch (err) {
-      // ⚠️ Nothing may rethrow out of here: this is an ASYNC click handler, so a
-      // throw becomes an unhandled rejection no error boundary sees, and the
-      // operator would be told nothing.
-      let mensagem: string | null = null;
-      if (
-        err instanceof LojaIntegradaClientHttpError ||
-        err instanceof LojaIntegradaClientNetworkError ||
-        err instanceof FirebaseError
-      ) {
-        mensagem = descreverFalhaAtualizacaoPrecoLi(err);
-      } else {
-        // Not a failure of the call at all: keep the original where it can be read.
-        console.error('[loja-integrada] o pedido de atualização de preços falhou', err);
-      }
-      irPara({ tipo: 'falhou', mensagem: mensagem ?? MENSAGEM_FALHA_ATUALIZACAO_PRECO_LI });
+      // Never rejects (its header): this is an ASYNC click handler.
+      const resultado = await pedirAtualizacaoPrecoLi(client, integracaoId, permitirBaixar);
+      irPara(
+        resultado.tipo === 'enfileirado'
+          ? { tipo: 'enfileirado', mensagem: resultado.resposta.mensagem }
+          : resultado,
+      );
     } finally {
       emVoo.current = false;
     }
@@ -168,50 +154,18 @@ function AcaoAtualizarPrecosLi({ integracaoId }: { integracaoId: string }) {
             </Group>
           </Stack>
         ) : (
-          <Stack>
-            {PARAGRAFOS_ATUALIZACAO_PRECO_LI.map((paragrafo) => (
-              <Text key={paragrafo} size="sm">
-                {paragrafo}
-              </Text>
-            ))}
-            <Checkbox
-              label={ROTULO_PERMITIR_BAIXAR_LI}
-              description={DESCRICAO_PERMITIR_BAIXAR_LI}
-              checked={permitirBaixar}
-              disabled={enviando}
-              onChange={(e) => {
-                const marcado = e.currentTarget.checked;
-                setDialogo((atual) => ({ ...atual, permitirBaixar: marcado }));
-              }}
-            />
-            {permitirBaixar && (
-              <Alert color="orange" variant="light">
-                {AVISO_PEDIDO_PODE_BAIXAR_LI}
-              </Alert>
-            )}
-            {indisponivel !== null && (
-              <Alert color="yellow" variant="light">
-                {mensagemBackendIndisponivel(indisponivel)}
-              </Alert>
-            )}
-            {etapa.tipo === 'falhou' && (
-              <Alert color="red" variant="light" role="alert">
-                {etapa.mensagem}
-              </Alert>
-            )}
-            <Group justify="flex-end">
-              <Button variant="default" onClick={fechar} disabled={enviando}>
-                Voltar
-              </Button>
-              <Button
-                onClick={() => void confirmar()}
-                loading={enviando}
-                disabled={client === null}
-              >
-                Atualizar preços
-              </Button>
-            </Group>
-          </Stack>
+          <FormularioAtualizacaoPrecoLi
+            permitirBaixar={permitirBaixar}
+            enviando={enviando}
+            falha={etapa.tipo === 'falhou' ? etapa.mensagem : null}
+            indisponivel={indisponivel}
+            podeConfirmar={client !== null}
+            onPermitirBaixar={(marcado) =>
+              setDialogo((atual) => ({ ...atual, permitirBaixar: marcado }))
+            }
+            onVoltar={fechar}
+            onConfirmar={() => void confirmar()}
+          />
         )}
       </Modal>
     </>

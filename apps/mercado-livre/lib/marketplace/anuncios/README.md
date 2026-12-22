@@ -11,6 +11,10 @@ its status and moderation state current. The inverse direction (ML → ERP) is
 - `publishCore.ts` — pure `buildItemPayload` assembly from the loaded graph.
 - `publishUserProduct.ts` — User-Products fan-out (one ML item per variation,
   shared family).
+- `agrupamentoUp.ts` — the fan-out's pre-flight for ML's 21/12/2026 change:
+  reads each member being updated + its família record, refuses a republish
+  that would change a grouping attribute (PARENT_PK / CHILD_PK / custom), and
+  hands the builder the classification it strips from every member `PUT`.
 
 **Per-SKU fiscal data for ML's Faturador (#745)**
 
@@ -78,6 +82,9 @@ its status and moderation state current. The inverse direction (ML → ERP) is
     transaction and adds only while a live one survives. A plain `arrayUnion`
     landing after a close would be a PERMANENT false positive — the close's
     event already ran, and nothing revisits a closed link.
+- `avisoModeracao.ts` — raises and closes the `anuncioComViolacao` aviso when ML
+  pauses a listing the seller can fix. Called by both link triggers, one row per
+  ML item; its gate is `moderacaoAguardaCorrecao` in `@delfrance/schemas`.
 - `linksNaoEnumerados.ts` — **#1200**, the **link-side walk** shared by the
   price job's reconciliation (`preco/precoReconciliacao.ts`) and the monthly
   stock audit (`estoque/auditoriaNaoEnumerados.ts`). It asks the LINKS "which

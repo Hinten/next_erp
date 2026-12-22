@@ -8,6 +8,11 @@
  * The OAuth callback is hit by Melhor Envio's redirect, not by this
  * client, so there is no method for it.
  */
+import {
+  resultadoFreteIncidenteSchema,
+  type PedidoFreteIncidente,
+  type ResultadoFreteIncidente,
+} from '../melhor-envio/incidente';
 import { z } from 'zod';
 
 import {
@@ -41,6 +46,7 @@ import {
   FreightLabelTerminalError,
   FreightNetworkError,
   FreightNotFoundError,
+  FreightPrecoCarrinhoError,
   FreightReauthRequiredError,
   FreightServerError,
   FreightTimeoutError,
@@ -130,6 +136,7 @@ export interface FreightHttpClientConfig {
 }
 
 export interface FreightHttpClient {
+  incidente(req: PedidoFreteIncidente): Promise<ResultadoFreteIncidente>;
   /** Mint the signed-state ME authorize URL for an int_frete account. */
   oauthStart(intFreteId: string): Promise<FreightOAuthStartResult>;
   /** Quote freight (`shipment/calculate`) for the given account. */
@@ -197,6 +204,7 @@ type Operacao = keyof FreightHttpClient;
  * safe — that decision is the whole point of the table.
  */
 export const FREIGHT_NIVEL_POR_OPERACAO = {
+  incidente: 'longo',
   oauthStart: 'curto',
   calculate: 'curto',
   conta: 'curto',
@@ -305,6 +313,22 @@ function errorFromResponse(status: number, body: unknown): FreightHttpError {
   if (status === 404) return new FreightNotFoundError(message, body);
   if (status === 409) {
     const obj = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    if (obj.code === 'ME_INCIDENTE') {
+      // The incident buy's price refusal carries the cart's real price; any
+      // other incident refusal (and an older route) stays a plain bad request.
+      const precoCarrinho = numeroDe(body, 'precoCarrinho');
+      return precoCarrinho != null && precoCarrinho > 0
+        ? new FreightPrecoCarrinhoError(
+            message,
+            {
+              precoCarrinho,
+              precoCotado: numeroDe(body, 'precoCotado'),
+              seguroCarrinho: numeroDe(body, 'seguroCarrinho'),
+            },
+            body,
+          )
+        : new FreightBadRequestError(message, body);
+    }
     if (obj.code === 'ME_LABEL_TERMINAL') {
       const reason = typeof obj.reason === 'string' ? obj.reason : undefined;
       return new FreightLabelTerminalError(message, reason, body);
@@ -486,6 +510,14 @@ export function createFreightHttpClient(config: FreightHttpClientConfig): Freigh
         'GET',
         `/api/freight/melhor-envio/servicos?intFreteId=${encodeURIComponent(intFreteId)}`,
         freightServicosResultSchema,
+      ),
+    incidente: (req) =>
+      call(
+        'incidente',
+        'POST',
+        '/api/freight/melhor-envio/incidente',
+        resultadoFreteIncidenteSchema,
+        req,
       ),
     comprar: (intFreteId, pedidoId, cartPayload, printLabelId) =>
       call('comprar', 'POST', '/api/freight/melhor-envio/comprar', freightComprarResultSchema, {

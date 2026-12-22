@@ -469,7 +469,10 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
      of the moving message does not. An operator's decision clears it. ⚠️ System events
      bypass the resolver, so `aplicarTransicaoWhatsapp` checks the same boundary on its
      predecessor: an older number change never rewrites the new owner's cadastro.
-     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
+     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling.
+     A `user_changed_number` naming a BSUID we never stored falls back to the phone claim
+     it changed FROM (the cutover seeded phone identities only, so this is every migrated
+     contact until their next message); a `user_changed_user_id` never does;
   2. `clientes.telefone` in every shape, both 9th-digit spellings included
      (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
   3. nobody → a cliente created in the same transaction under `clienteAutomaticoWhatsappId`
@@ -506,6 +509,19 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
   POST additionally requires chat.write, plus cliente.write to create.
   Responses are projections; provider payloads and identity registries stay Admin-only.
 - `GET /api/whatsapp/conversas/[id]/alias` requires chat.read and preserves old chat/message links.
+- **Trocar cliente** (`trocarCliente.ts`, `POST /api/whatsapp/conversas/[id]/cliente`, chat.read +
+  chat.write + cliente.read; the side panel's button): one transaction moves a conversa linked to
+  the wrong cliente — its canonical reservation, every identity of the old cliente the resolver
+  routes into it (`identidadeRoteiaCliente`: active phones in this integration, BSUIDs in this
+  portfolio including a retired one with a successor; as `confirmadaManualmente`, boundary cleared)
+  and the conversa's `clienteOuterRef`/`nome` — and writes an operator event. 409 when the conversa's
+  cliente is no longer the one the operator saw, when it is not the canonical conversa, when the new
+  cliente already has a conversa here (never a merge), when a moving BSUID would also reroute the
+  old cliente's conversa in another integration of the same portfolio, or while a manual link is
+  still recovering retained messages into it (`recuperando`/`erro`: its replay checks the binding's
+  cliente, so it could never finish after a switch; the operator finishes it from the queue first). Past messages keep their `clienteMensagemOuterRef`;
+  the old cliente stays. ⚠️ A moved conversa keeps its id, which was derived from the OLD cliente,
+  so `prepararConversa` gives that cliente's next conversa the next id in a fixed sequence.
 - Inbound messages carry clienteMensagemOuterRef and their original whatsappIdentidadeId;
   outbound messages retain operator authorship and a versioned whatsappDestino snapshot.
 - Real transaction tests use vitest.firestore.config.ts under the existing e2e-emulator

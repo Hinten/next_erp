@@ -28,6 +28,7 @@ describe('dispatch card', () => {
         total: faltam + despachados,
         atrasados: faltam ? 1 : 0,
         faltaImprimir: 0,
+        paraAmanha: faltam,
         proximosDias: 5,
         proximosDiasSemImpressao: 2,
       });
@@ -35,13 +36,27 @@ describe('dispatch card', () => {
       const view = render(
         <MantineTestProvider>
           <QueryClientProvider client={client}>
-            <DespachoCard uid="u" day={Date.now()} canalId="a" nome="Balcão" />
+            <DespachoCard
+              uid="u"
+              day={new Date(2026, 8, faltam ? 25 : 26).getTime()}
+              canalId="a"
+              nome="Balcão"
+            />
           </QueryClientProvider>
         </MantineTestProvider>,
       );
       await screen.findByText(message);
       expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(progress));
-      expect(screen.getAllByRole('link')).toHaveLength(7);
+      expect(screen.getAllByRole('link')).toHaveLength(8);
+      const preview = screen.getByRole('link', { name: faltam ? 'Para segunda' : 'Para amanhã' });
+      expect(preview.getAttribute('aria-description')).toBe(String(faltam));
+      const url = new URL(preview.getAttribute('href')!, 'https://example.com');
+      expect(JSON.parse(url.searchParams.get('inicioDespacho')!.slice(3))).toEqual({
+        canalId: 'a',
+        metrica: 'paraAmanha',
+        inicioUs: new Date(2026, 8, faltam ? 26 : 27).getTime() * 1000,
+        fimUs: new Date(2026, 8, faltam ? 29 : 28).getTime() * 1000 - 1,
+      });
       const pending = screen.getByRole('link', { name: 'Faltam' });
       expect(pending.textContent).toBe('Faltam' + faltam);
       expect(decodeURIComponent(pending.getAttribute('href')!)).toContain('"metrica":"faltam"');

@@ -36,9 +36,15 @@ export default function ConversaDetailPage() {
   return (
     <ChatInboxShell
       activeId={params.id}
-      rightPane={!loading && data ? <ConversaSidePanel conversa={data.data} /> : undefined}
+      rightPane={
+        !loading && data ? (
+          <ConversaSidePanel conversa={data.data} conversaId={data.id} />
+        ) : undefined
+      }
       mobileRightPane={
-        !loading && data ? <ConversaSidePanel conversa={data.data} variant="drawer" /> : undefined
+        !loading && data ? (
+          <ConversaSidePanel conversa={data.data} conversaId={data.id} variant="drawer" />
+        ) : undefined
       }
     >
       <Stack style={{ flex: 1, minHeight: 0 }} gap={0}>

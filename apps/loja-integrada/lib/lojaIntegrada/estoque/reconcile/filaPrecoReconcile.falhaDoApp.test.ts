@@ -69,7 +69,8 @@ const linha = (i: string, n = 1): EnviadoPrecoLi => ({ i, h: H1, n });
 
 /**
  * One conta, 25 candidates (two rounds of 20), each with a memory row, the run start already
- * counted; the send of p-1005 fails with `falha`. Returns the steps up to the first non-`unidade`.
+ * counted, the run started by its "Atualizar preços" request (only a request sends); the send of
+ * p-1005 fails with `falha`. Returns the steps up to the first non-`unidade`.
  */
 async function falhou(falha: Error, tentativa: number) {
   const fake = new FakeDb();
@@ -101,7 +102,7 @@ async function falhou(falha: Error, tentativa: number) {
     runIniciadoEmMs: INICIO_RUN_RECONCILE_MS,
     contas: ['C1'],
     valvula: lerValvula(FLUXO_LI.preco, ON),
-    pedido: null,
+    pedido: { contaId: 'C1', permitirBaixar: false },
     estadoDe: () => Promise.resolve(estados.get('C1') ?? null),
     raizCabeNoLote: () => true,
     cabe: () => true,

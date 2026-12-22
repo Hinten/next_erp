@@ -70,8 +70,7 @@ import { paiArmazenadoLi } from './paiArmazenadoLi';
 /**
  * The COLLECTION index the expansion rides, in order — `produtos (paiId, integracoesComProduto,
  * __name__)`: an equality on the first, `array-contains` on the second. The SAME constant the
- * `.where()` calls are built from — here and in the price trigger's family query
- * (`preco/gatilhoPreco.ts`, step 13), which rides the same index.
+ * `.where()` calls are built from.
  */
 export const CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI = ['paiId', 'integracoesComProduto'] as const;
 

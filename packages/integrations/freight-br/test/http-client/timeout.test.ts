@@ -90,6 +90,8 @@ function observar(promise: Promise<unknown>) {
  * error here until it is added — so no method can ship without a timeout test.
  */
 const INVOCAR = {
+  incidente: (c: FreightHttpClient) =>
+    c.incidente({ acao: 'consultar', pedidoId: 'p', incidenteId: 'i' }),
   oauthStart: (c: FreightHttpClient) => c.oauthStart('int-1'),
   calculate: (c: FreightHttpClient) =>
     c.calculate('int-1', { from: { postal_code: 'a' }, to: { postal_code: 'b' } }),
@@ -103,6 +105,7 @@ const INVOCAR = {
 
 /** The #1094 design, written out — NOT read from the table under test. */
 const NIVEL_ESPERADO = {
+  incidente: 'longo',
   oauthStart: 'curto',
   calculate: 'curto',
   conta: 'curto',

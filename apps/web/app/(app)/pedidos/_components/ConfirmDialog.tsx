@@ -106,3 +106,85 @@ export function useConfirmDialog(): UseConfirmDialogResult {
 
   return { confirm, element };
 }
+
+export interface EscolhaOpcao<T extends string> {
+  readonly value: T;
+  readonly label: string;
+  /** `filled` (default) for the recommended answer, `subtle` for "do nothing". */
+  readonly variant?: 'filled' | 'light' | 'subtle';
+}
+
+export interface EscolhaDialogOptions<T extends string> {
+  readonly title: string;
+  readonly message: ReactNode;
+  /** Rendered stacked, in this order — the first is the recommended answer. */
+  readonly opcoes: ReadonlyArray<EscolhaOpcao<T>>;
+}
+
+export interface UseEscolhaDialogResult<T extends string> {
+  /** Open the dialog and resolve with the chosen option's `value`. */
+  readonly escolher: (opts: EscolhaDialogOptions<T>) => Promise<T>;
+  /** Render once in the view that owns the hook. */
+  readonly element: ReactNode;
+}
+
+/**
+ * The same awaitable bridge as `useConfirmDialog`, for a question with more
+ * than two answers (the post-cancelamento "what now?" prompt). Closable ONLY
+ * through its buttons, like the confirm, so every promise settles with one of
+ * the offered values — the caller always has an answer to act on.
+ */
+export function useEscolhaDialog<T extends string>(): UseEscolhaDialogResult<T> {
+  const [opts, setOpts] = useState<EscolhaDialogOptions<T> | null>(null);
+  // The pending promise's resolver plus the answer it gets if a newer question
+  // replaces it — refs, not state: they never affect rendering.
+  const pendenteRef = useRef<{ resolve: (answer: T) => void; seSubstituida: T } | null>(null);
+
+  const escolher = useCallback(
+    (next: EscolhaDialogOptions<T>) =>
+      new Promise<T>((resolve) => {
+        // A dangling previous question (should not happen — prompts are awaited
+        // one at a time) resolves with ITS last option, the "do nothing" answer
+        // by convention, so no caller hangs forever.
+        const anterior = pendenteRef.current;
+        if (anterior) anterior.resolve(anterior.seSubstituida);
+        const ultima = next.opcoes.at(-1);
+        pendenteRef.current = ultima ? { resolve, seSubstituida: ultima.value } : null;
+        if (!ultima) throw new RangeError('useEscolhaDialog: a question needs at least one option');
+        setOpts(next);
+      }),
+    [],
+  );
+
+  function settle(answer: T) {
+    const pendente = pendenteRef.current;
+    pendenteRef.current = null;
+    setOpts(null);
+    pendente?.resolve(answer);
+  }
+
+  const element = (
+    <Modal
+      opened={opts !== null}
+      onClose={() => undefined}
+      title={opts?.title}
+      centered
+      withCloseButton={false}
+      closeOnClickOutside={false}
+      closeOnEscape={false}
+    >
+      <Stack>
+        {typeof opts?.message === 'string' ? <Text>{opts.message}</Text> : opts?.message}
+        <Stack gap="xs">
+          {opts?.opcoes.map((o) => (
+            <Button key={o.value} variant={o.variant ?? 'filled'} onClick={() => settle(o.value)}>
+              {o.label}
+            </Button>
+          ))}
+        </Stack>
+      </Stack>
+    </Modal>
+  );
+
+  return { escolher, element };
+}

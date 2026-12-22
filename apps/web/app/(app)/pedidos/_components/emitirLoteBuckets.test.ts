@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { NFeEmitError, NFeEmitResult } from '@delfrance/integrations-nfe/http-provider';
 import { ESTADO_NFE, type EstadoNFe } from '@delfrance/schemas';
 
-import { classifyEmitResult } from './emitirLoteBuckets';
+import { aplicarEstadoAoVivo, classifyEmitResult, type NfeAoVivo } from './emitirLoteBuckets';
 
 function result(over: Partial<NFeEmitResult> & { estado: EstadoNFe }): NFeEmitResult {
   return {
@@ -82,5 +82,68 @@ describe('classifyEmitResult', () => {
 
   it('buckets a per-pedido EmitError as "naoEmitidas"', () => {
     expect(classifyEmitResult(emitError())).toBe('naoEmitidas');
+  });
+});
+
+describe('aplicarEstadoAoVivo', () => {
+  const emVoo = result({
+    estado: ESTADO_NFE.aguardandoResposta,
+    cStat: '103',
+    xMotivo: 'Lote recebido com sucesso',
+  });
+  const vivo = (over: Partial<NfeAoVivo> & { estado: EstadoNFe }): NfeAoVivo => ({
+    cStat: '100',
+    xMotivo: 'Autorizado o uso da NF-e',
+    ...over,
+  });
+
+  it('an in-flight note authorized later moves to "sucesso" with SEFAZ\'s cStat/xMotivo', () => {
+    const r = aplicarEstadoAoVivo(emVoo, vivo({ estado: ESTADO_NFE.aprovada }));
+    expect(classifyEmitResult(r)).toBe('sucesso');
+    expect(r).toMatchObject({ cStat: '100', xMotivo: 'Autorizado o uso da NF-e' });
+  });
+
+  it('an in-flight note rejected later moves to "falhas"', () => {
+    const r = aplicarEstadoAoVivo(
+      emVoo,
+      vivo({ estado: ESTADO_NFE.rejeitada, cStat: '539', xMotivo: 'Duplicidade' }),
+    );
+    expect(classifyEmitResult(r)).toBe('falhas');
+  });
+
+  it('a REUSED in-flight note that lands counts as "sucesso", not "naoEmitidas"', () => {
+    const r = aplicarEstadoAoVivo(
+      { ...emVoo, reused: true },
+      vivo({ estado: ESTADO_NFE.aprovada }),
+    );
+    expect(classifyEmitResult(r)).toBe('sucesso');
+  });
+
+  it('near-miss: a doc still aguardandoResposta stays "processando", with the newer cStat', () => {
+    const r = aplicarEstadoAoVivo(
+      emVoo,
+      vivo({ estado: ESTADO_NFE.aguardandoResposta, cStat: '105', xMotivo: 'Em processamento' }),
+    );
+    expect(classifyEmitResult(r)).toBe('processando');
+    expect(r).toMatchObject({ cStat: '105', xMotivo: 'Em processamento' });
+  });
+
+  it("a null cStat/xMotivo on the doc keeps the response's own", () => {
+    const r = aplicarEstadoAoVivo(
+      emVoo,
+      vivo({ estado: ESTADO_NFE.aguardandoResposta, cStat: null, xMotivo: null }),
+    );
+    expect(r).toMatchObject({ cStat: '103', xMotivo: 'Lote recebido com sucesso' });
+  });
+
+  it('no live doc keeps the result as it came', () => {
+    expect(aplicarEstadoAoVivo(emVoo, undefined)).toBe(emVoo);
+  });
+
+  it('never overlays a result that was NOT in flight (a later run reuses the nfeId)', () => {
+    const rejeitada = result({ estado: ESTADO_NFE.rejeitada, cStat: '539' });
+    expect(aplicarEstadoAoVivo(rejeitada, vivo({ estado: ESTADO_NFE.aprovada }))).toBe(rejeitada);
+    const erro = emitError();
+    expect(aplicarEstadoAoVivo(erro, vivo({ estado: ESTADO_NFE.aprovada }))).toBe(erro);
   });
 });

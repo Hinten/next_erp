@@ -134,8 +134,17 @@ describe('decidirRastreio', () => {
     });
   });
 
-  it('skips a released, pending or unknown status', () => {
-    for (const status of ['released', 'pending', 'generated', null, '']) {
+  it('skips a label not posted yet (released, pending) as nao-postada', () => {
+    for (const status of ['released', 'pending']) {
+      expect(decidirRastreio(candidato(), { status })).toEqual({
+        acao: 'ignorar',
+        motivo: 'nao-postada',
+      });
+    }
+  });
+
+  it('keeps sem-status-mapeado for a status it does not know, near-misses included', () => {
+    for (const status of ['generated', 'Released', 'pending ', 'expired', null, '']) {
       expect(decidirRastreio(candidato(), { status })).toEqual({
         acao: 'ignorar',
         motivo: 'sem-status-mapeado',
@@ -209,7 +218,7 @@ describe('rastrearEtiquetasPendentes', () => {
     expect(result.contagem).toEqual({
       'applied:estado-atualizado': 1,
       'sem-alteracao': 1,
-      'sem-status-mapeado': 1,
+      'nao-postada': 1,
     });
   });
 

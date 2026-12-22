@@ -631,6 +631,16 @@ describe('salvarFreteShopee — a corrida com a transação do PEDIDO', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('salvarFreteShopee — o operador e a sentinela', () => {
+  it('indexes both packages when the display summary cannot fit the second code', async () => {
+    const db = pedidoComFrete(blocoDeFrete());
+    const first = 'A'.repeat(150);
+    const second = 'B'.repeat(150);
+    await salvar(db, [obs({ packageNumber: PKG_A, trackingNumber: first })]);
+    await salvar(db, [obs({ packageNumber: PKG_B, trackingNumber: second, updateTimeS: T2_S })]);
+    expect(freteGravado(db).rastreiosPacotes).toEqual([first, second]);
+    expect(freteGravado(db).codRastreio).not.toContain(second);
+  });
+
   it('30 — `hasUserInteraction: true` NÃO silencia o passo 7', async () => {
     // Step 5's freeze reason is MONEY (`valorCobrado` feeds
     // `derivePedidoFreteTotals`) and step 7 writes no money field. Honouring the

@@ -1,6 +1,93 @@
 import { describe, expect, it } from 'vitest';
-import { buscaNumeroPedido } from './buscaNumero';
+import { alternativasBuscaPedido, buscaInteligentePedido, buscaNumeroPedido } from './buscaNumero';
 import { formatPedidoNumero } from './numeroErp';
+
+describe('buscaInteligentePedido', () => {
+  it('keeps the live number lookup and accelerates only full shipping identifiers', () => {
+    expect(buscaInteligentePedido('ven-42')).toEqual({ op: 'eq', value: 'VEN-000042' });
+    expect(alternativasBuscaPedido('VEN-000042')).toEqual([]);
+    expect(buscaInteligentePedido(' 41602594503 ')).toMatchObject({
+      op: 'eq',
+      predicate: {
+        and: [
+          { field: 'freteInicial.externalId', op: 'eq', value: '41602594503' },
+          { field: 'freteInicial.externalOptionIntegracao', op: 'eq', value: 'mercadoLivre' },
+        ],
+      },
+    });
+    expect(buscaInteligentePedido('ab123456789br')).toMatchObject({
+      op: 'eq',
+      predicate: { field: 'freteInicial.codRastreio', op: 'eq', value: 'AB123456789BR' },
+    });
+  });
+
+  it.each(['4160259450', 'AB123456789B', '00042', 'ven', 'Other-123'])(
+    'searches %s as a numero prefix first, then each shipping code exactly',
+    (value) => {
+      const result = buscaInteligentePedido(value);
+      const prefixo = buscaNumeroPedido(value).value;
+      expect(result).toEqual({
+        op: 'between',
+        value,
+        valueTo: prefixo + '\uf8ff',
+        predicate: {
+          and: [
+            { field: 'numero', op: 'gte', value: prefixo },
+            { field: 'numero', op: 'lte', value: prefixo + '\uf8ff' },
+          ],
+        },
+        smartLabel: 'Número começa com',
+      });
+      expect(buscaInteligentePedido(result.value)).toEqual(result);
+      expect(alternativasBuscaPedido(result.value)).toEqual([
+        {
+          op: 'eq',
+          value,
+          predicate: {
+            and: [
+              { field: 'freteInicial.externalId', op: 'eq', value },
+              { field: 'freteInicial.externalOptionIntegracao', op: 'eq', value: 'mercadoLivre' },
+            ],
+          },
+          smartLabel: 'Envio ML',
+        },
+        {
+          op: 'eq',
+          value,
+          predicate: { field: 'freteInicial.codRastreio', op: 'eq', value },
+          smartLabel: 'Rastreio',
+        },
+      ]);
+    },
+  );
+
+  it('falls back from a missed full shipping code to the numero prefix', () => {
+    expect(alternativasBuscaPedido('41602594503')).toMatchObject([
+      { op: 'between', predicate: { and: [{ field: 'numero', value: '41602594503' }, {}] } },
+      { op: 'eq', predicate: { field: 'freteInicial.codRastreio', value: '41602594503' } },
+    ]);
+    expect(alternativasBuscaPedido('AB123456789BR')).toMatchObject([
+      { op: 'between', predicate: { and: [{ field: 'numero', value: 'AB123456789BR' }, {}] } },
+    ]);
+  });
+
+  // The regression guard (#2479 follow-up): an `or` here is a full scan of the
+  // ehSaida slice on Enterprise — 163,244 documents per search in production
+  // (week of 2026-12-14) for 0 results. Every stage must be one index seek.
+  it('never ORs branches in any stage', () => {
+    const inputs = ['4160259450', '41602594503', 'AB123456789BR', 'ven', 'VEN-42', 'x', '2000'];
+    const temOr = (p: unknown): boolean =>
+      typeof p === 'object' &&
+      p !== null &&
+      ('or' in p || ('and' in p && (p as { and: unknown[] }).and.some(temOr)));
+    for (const input of inputs) {
+      const first = buscaInteligentePedido(input);
+      for (const stage of [first, ...alternativasBuscaPedido(first.value)]) {
+        expect(temOr('predicate' in stage ? stage.predicate : undefined), input).toBe(false);
+      }
+    }
+  });
+});
 
 const prefixo = (value: string) => ({ op: 'between', value, valueTo: value + '\uf8ff' });
 

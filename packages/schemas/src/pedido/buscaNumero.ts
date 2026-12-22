@@ -1,4 +1,6 @@
 import { PEDIDO_AMAZON_REGEX } from '../notificacaoAmazon';
+import { INTEGRACAO_FRETE } from '../shared/frete';
+import type { QueryPredicate } from '../shared/inicio';
 import { ehNumeroPedidoTikTok } from '../tiktokCsv';
 import { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './numeroErp';
 
@@ -66,4 +68,96 @@ export function buscaNumeroPedido(input: string): BuscaNumeroPedido {
   }
   const prefixo = PARCIAL_MAIUSCULO.test(value) ? value.toUpperCase() : value;
   return { op: 'between', value: prefixo, valueTo: prefixo + FIM_DO_PREFIXO };
+}
+
+// Only accelerate the observed 4xxxxxxxxxx shipment family and Correios BR
+// codes. Other carriers and shipment formats still participate in the OR.
+const ENVIO_ML = /^4[0-9]{10}$/;
+const CORREIOS = /^[a-z]{2}[0-9]{9}BR$/i;
+
+export function rastreioCorreios(value: string): string | null {
+  return CORREIOS.test(value) ? value.toUpperCase() : null;
+}
+
+function envioML(value: string): QueryPredicate {
+  return {
+    and: [
+      { field: 'freteInicial.externalId', op: 'eq', value },
+      {
+        field: 'freteInicial.externalOptionIntegracao',
+        op: 'eq',
+        value: INTEGRACAO_FRETE.mercadoLivre,
+      },
+    ],
+  };
+}
+
+function rastreio(value: string): QueryPredicate {
+  return { field: 'freteInicial.codRastreio', op: 'eq', value };
+}
+
+/**
+ * The numero PREFIX range alone — never ORed with the shipping branches.
+ *
+ * ⚠️ An `or` of (numero range, envio ML, rastreio) is NOT index-seekable, even
+ * though every branch has its own composite index (`buscaNumero.indexes.test.ts`).
+ * The planner walks `pedidos(ehSaida, numero DESC)` and filters each row against
+ * the whole OR, so a term matching nothing read the entire `ehSaida` slice: in
+ * production, week of 2026-12-14, 163,244 documents per search for 0 results.
+ * The shipping branches therefore run as separate exact stages in
+ * `alternativasBuscaPedido`, only when this range returns no rows.
+ *
+ * The range travels as a `predicate` so `value` keeps the input as typed: the
+ * fallbacks receive it, and a carrier code must not be uppercased. A predicate
+ * also keeps TableView's `numero desc` default for this search.
+ */
+function prefixoNumero(value: string, prefixo: string) {
+  const valueTo = prefixo + FIM_DO_PREFIXO;
+  const predicate: QueryPredicate = {
+    and: [
+      { field: 'numero', op: 'gte', value: prefixo },
+      { field: 'numero', op: 'lte', value: valueTo },
+    ],
+  };
+  return {
+    op: 'between' as const,
+    value,
+    valueTo,
+    predicate,
+    smartLabel: 'Número começa com',
+  };
+}
+
+function estagioEnvioML(value: string) {
+  return { op: 'eq' as const, value, predicate: envioML(value), smartLabel: 'Envio ML' };
+}
+
+function estagioRastreio(value: string) {
+  return { op: 'eq' as const, value, predicate: rastreio(value), smartLabel: 'Rastreio' };
+}
+
+export function buscaInteligentePedido(input: string) {
+  const numero = buscaNumeroPedido(input);
+  if (numero.op === 'eq') return numero;
+  const value = input.trim();
+  if (ENVIO_ML.test(value)) return estagioEnvioML(value);
+  const codigo = rastreioCorreios(value);
+  if (codigo) return estagioRastreio(codigo);
+  return prefixoNumero(value, numero.value);
+}
+
+/**
+ * The stages TableView tries, in order, only while the previous one returned no
+ * rows. Each is ONE index seek (see `prefixoNumero` for why they are never ORed).
+ *
+ * A fallback, not a union: when the term is a numero prefix AND another pedido's
+ * shipping code, only the numero matches show. A full ERP/marketplace number has
+ * no fallback at all.
+ */
+export function alternativasBuscaPedido(input: string) {
+  const value = input.trim();
+  if (ENVIO_ML.test(value)) return [prefixoNumero(value, value), estagioRastreio(value)];
+  if (CORREIOS.test(value)) return [prefixoNumero(value, value)];
+  if (buscaNumeroPedido(value).op === 'eq') return [];
+  return [estagioEnvioML(value), estagioRastreio(value)];
 }

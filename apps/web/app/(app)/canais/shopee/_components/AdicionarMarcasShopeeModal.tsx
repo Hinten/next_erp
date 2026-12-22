@@ -498,6 +498,7 @@ function EtapaMarcas({
           if (e.key === 'Enter') e.preventDefault();
         }}
         onChange={(e) => setFiltro(e.currentTarget.value)}
+        onBlur={() => setFiltro((draft) => draft.trim())}
         data-testid="shopee-marcas-filtro"
       />
       <Text size="xs" c="dimmed">

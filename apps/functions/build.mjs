@@ -67,6 +67,10 @@ export async function bundle(outfile) {
     define: {
       'process.env.FUNCTIONS_REGION': JSON.stringify(region),
       'process.env.TASKS_INVOKER_SA': JSON.stringify(tasksInvoker),
+      // Dedicated identity for ML preflight. Absence keeps both MCP surfaces closed.
+      'process.env.ERP_MCP_ML_SERVICE_ACCOUNT': JSON.stringify(
+        process.env.ERP_MCP_ML_SERVICE_ACCOUNT || '',
+      ),
     },
     // ESM output has no `require`, but the CommonJS deps bundled with the product
     // assistant's `@delfrance/ai` (`@google/genai` → google-auth-library, gaxios,

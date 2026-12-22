@@ -63,7 +63,7 @@ against a read taken *outside* the transaction; and cross-unit timestamp compari
 `ultimaModificacao` is µs on pedido/pagamento but **ms** on produto and the ML links, and
 `historicoFtIni.data` is ms while `historicoEstadoPedido.data` is µs. See ADR 0011.
 
-**Version pins.** `firebase-admin` (`14.5.1`) and `firebase-functions` (`7.4.0`) are pinned
+**Version pins.** `firebase-admin` (`14.7.0`) and `firebase-functions` (`7.4.1`) are pinned
 **exact** in the pnpm catalog *and* in all nine deploy-artifact manifests — deploy artifacts
 ship no lockfile, so a `^` range installs an untested version in production. `next` must be
 an exact literal (never `catalog:`, never a range) in the 9 `apps/*/package.json` that have

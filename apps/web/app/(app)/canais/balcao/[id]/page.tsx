@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Anchor, Group, Stack, Title } from '@mantine/core';
@@ -10,7 +11,6 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
-import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { balcaoExcludedFields, balcaoFields } from '../_components/balcaoFieldOverrides';
 
 export default function BalcaoPage() {
@@ -18,10 +18,11 @@ export default function BalcaoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
-  const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
 
   async function handleDelete(id: string) {
+    if (!canDeleteNow()) return;
     await deleteDoc(integracaoCollection.docRef(db, {}, id));
     router.replace('/canais/balcao');
   }
@@ -30,12 +31,9 @@ export default function BalcaoPage() {
     <Stack>
       <Group justify="space-between" align="center">
         <Title order={2}>Balcão</Title>
-        <Group gap="sm">
-          <RecalcularPrecosCanalAction integracaoId={params.id} />
-          <Anchor component={Link} href="/canais/balcao" size="sm">
-            ← Voltar à lista
-          </Anchor>
-        </Group>
+        <Anchor component={Link} href="/canais/balcao" size="sm">
+          ← Voltar à lista
+        </Anchor>
       </Group>
 
       <IntegracaoObjectView

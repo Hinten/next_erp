@@ -237,8 +237,9 @@ interface Corpus {
  * ⚠️ A `.select()` projection, not a convenience. Enterprise bills DATA SCANNED,
  * and this is a full-collection walk: an unprojected `doc.data()` pulls the whole
  * produto — including large media and integration arrays — and `raizes` then
- * RETAINS all of it for the entire duration of pass 2. That is the exact shape
- * `kitRollup.ts:246-255` calls out by name for rule 1.
+ * RETAINS all of it for the entire duration of pass 2. That is the shape root
+ * CLAUDE.md rule 1 warns about: every row of a full walk billed and held whole
+ * when a handful of fields would do.
  *
  * ⚠️ The mirrored fields are NOT here any more, deliberately. The new parent
  * copies the existing document WHOLE (media, prices, anchor, catalogue fields —

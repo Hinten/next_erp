@@ -31,6 +31,7 @@ import type {
   ResolucaoComponenteKit,
 } from '@delfrance/schemas';
 
+import type { DimensoesCalculadasShopee } from '../anuncios/dimensoesAnuncio';
 import type { PublicarAnuncioDeps } from '../anuncios/publicarAnuncio';
 import type { LimitesKitLidos } from '../taxonomia/cache';
 import type { localizarKitsPorSku } from './localizarKitPorSku';
@@ -221,6 +222,16 @@ export interface ContextoKit {
   };
   /** Ordered by `ordem`; a família de um = `[member]`. */
   readonly filhos: readonly FilhoDoKit[];
+  /**
+   * #2358 — K's parcel COMPUTED from its members' components
+   * (`carregarDimensoesDoAnuncio`, read by `prepararKit` BEFORE phase A), the
+   * heaviest/largest member for a multi-model kit. Every weight and box the
+   * plan reads — phase A's `sem-peso`/`sem-dimensoes`, the logistics fit, the
+   * create body and the republish's `conteudo` — comes from here, never from
+   * K's stored copy. `null` = nothing to compute (K's stored values stand);
+   * absent = a hand-built context, read as `null`.
+   */
+  readonly dimensoes?: DimensoesCalculadasShopee | null;
   readonly familiaDeUm: boolean;
   /**
    * The ONE variation axis (n ≥ 2). `nome` is the grupo's stored name, raw —

@@ -1,5 +1,6 @@
+import { FirebaseError } from 'firebase/app';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import type { Cliente } from '@delfrance/schemas';
 import { WhatsappClientHttpError } from '@/lib/whatsapp/client';
@@ -10,7 +11,15 @@ vi.mock('@delfrance/ui', async (load) => ({
   ...(await load<typeof import('@delfrance/ui')>()),
   saveRecord: (...args: unknown[]) => save(...args),
 }));
+const { find, resolve, notify } = vi.hoisted(() => ({
+  find: vi.fn(),
+  resolve: vi.fn(),
+  notify: vi.fn(),
+}));
+vi.mock('@mantine/notifications', () => ({ notifications: { show: notify } }));
+vi.mock('@/lib/clientes/resolveCnpj', () => ({ resolveCnpj: resolve }));
 vi.mock('@/lib/clientes/dedup', () => ({
+  findClientesByDocumento: find,
   checkClienteDuplicates: (...args: unknown[]) => duplicates(...args),
 }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
@@ -90,5 +99,79 @@ describe('atomic cliente quick create', () => {
     expect(screen.getByLabelText('Telefone principal')).toHaveProperty('value', '+14155552671');
     expect(save).not.toHaveBeenCalled();
     expect(resolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('customer document lookup', () => {
+  function search(value: string) {
+    const resolved = show(vi.fn());
+    fireEvent.change(screen.getByLabelText('CPF / CNPJ'), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Buscar por CPF ou CNPJ' }));
+    return resolved;
+  }
+
+  it.each(['52998224725', '11222333000181'])(
+    'offers existing %s without a public request',
+    async (value) => {
+      find.mockResolvedValueOnce([{ id: 'old', nome: 'Ana', cpf_cnpj: value }]);
+      const resolved = search(value);
+      fireEvent.click(await screen.findByRole('button', { name: 'Usar cliente existente' }));
+      expect(resolved).toHaveBeenCalledWith({ id: 'old', nome: 'Ana', endereco: null });
+      expect(resolve).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows manual registration of a new CPF', async () => {
+    find.mockResolvedValueOnce([]);
+    search('529.982.247-25');
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('CPF não encontrado') }),
+      ),
+    );
+    expect(find).toHaveBeenCalledWith(expect.anything(), '52998224725');
+    expect(resolve).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/^Nome/)).toHaveProperty('value', 'Maria');
+  });
+
+  it('enriches an unmatched company', async () => {
+    find.mockResolvedValueOnce([]);
+    resolve.mockResolvedValueOnce({
+      ok: true,
+      data: { nome: 'Empresa', ie: '123', endereco: {}, sefazNote: null },
+    });
+    search('11222333000181');
+    await screen.findByText('Endereço encontrado');
+    expect(screen.getByLabelText(/^Nome/)).toHaveProperty('value', 'Empresa');
+    expect(screen.getByLabelText('Inscrição estadual')).toHaveProperty('value', '123');
+  });
+
+  it('does not send invalid documents or treat failures as misses', async () => {
+    search('52998224726');
+    expect(find).not.toHaveBeenCalled();
+    find.mockRejectedValueOnce(new FirebaseError('unavailable', 'offline'));
+    fireEvent.change(screen.getByLabelText('CPF / CNPJ'), { target: { value: '11222333000181' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Buscar por CPF ou CNPJ' }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('Não foi possível') }),
+      ),
+    );
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('discards a pending lookup on edit', async () => {
+    let finish!: (value: unknown[]) => void;
+    const pending = new Promise<unknown[]>((done) => {
+      finish = done;
+    });
+    find.mockReturnValueOnce(pending);
+    search('11222333000181');
+    fireEvent.change(screen.getByLabelText('CPF / CNPJ'), { target: { value: '52998224725' } });
+    await act(async () => {
+      finish([]);
+      await pending;
+    });
+    expect(resolve).not.toHaveBeenCalled();
   });
 });

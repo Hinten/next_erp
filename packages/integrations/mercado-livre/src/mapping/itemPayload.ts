@@ -22,6 +22,9 @@
  *    = the Firestore link-doc id (the back-reference the import/notification
  *    flows use).
  *  - Update: `status: 'active'` (reactivates a paused listing on edit).
+ *  - ⚠️ **A User-Products UPDATE sends no grouping attribute** (PARENT_PK,
+ *    CHILD_PK, custom, `ITEM_CONDITION`, the member's own axes): from 21/12/2026
+ *    ML refuses them on `PUT /items/{id}` — `userProductGrouping.ts`.
  *  - Legacy variations move `available_quantity`/`price` down to each
  *    variation, carry `seller_custom_field` = the variation produto doc id,
  *    inherit the parent pictures when they have none, and any attribute id
@@ -62,6 +65,7 @@ import {
 } from '@delfrance/schemas';
 
 import { type MlAttribute, attributeToMercadoLivre, attributesWithValue } from './attributes';
+import { type UserProductGrouping, isGroupingAttribute } from './userProductGrouping';
 
 /** An already-uploaded ML picture reference (`pictures: [{ id }]`). */
 export interface ItemPictureRef {
@@ -329,6 +333,21 @@ export interface BuildUserProductItemPayloadInput {
    */
   shippingMode?: MlShippingMode | null;
   /**
+   * The família's grouping attributes (PARENT_PK / CHILD_PK ids, from
+   * `GET /user-products-families/{id}`) — **required on an update**, ignored on a
+   * create. From 21/12/2026 ML answers `PUT /items/{id}` with an error when it
+   * edits one of them on a User-Products listing, so an update sends none of them
+   * — nor any id-less custom characteristic, `ITEM_CONDITION` or the member's own
+   * variation axes, which are grouping whatever the record says. See
+   * `userProductGrouping.ts`. Pass `USER_PRODUCT_GROUPING_FLOOR` only when ML
+   * gave the member no `family_id` to read.
+   *
+   * ⚠️ Stripping is not the whole guard: a republish whose INTENDED value differs
+   * from ML's is refused upstream (`apps/mercado-livre` `agrupamentoUp.ts`) before
+   * this builder runs, so what is dropped here is always a value ML already holds.
+   */
+  grouping?: UserProductGrouping | null;
+  /**
    * True when this family has exactly ONE member (#1087) — the User-Products
    * shape of what used to be a plain simple item.
    *
@@ -384,21 +403,31 @@ export function buildUserProductItemPayload(
   data.currency_id = 'BRL';
   data.seller_custom_field = input.member.produtoId;
 
-  // The member's identity attributes (SIZE/COLOR, or an id-less custom
-  // characteristic) ride the ordinary `attributes` array: `attribute_combinations`
-  // is a legacy-model field on the way IN, and appears only at the item ROOT on
-  // the way out. Family-level attributes lose to the member's own by id — the
-  // legacy `removeWhere`-then-add, which is what makes the member SELLER_SKU
-  // beat the parent's (`models.dart:1886-1898`).
-  const memberAttributes = attributesWithValue([
-    ...(input.member.attributes ?? []),
-    ...input.member.attributeCombinations,
-  ]);
-  const memberIds = new Set(memberAttributes.flatMap((a) => (a.id != null ? [a.id] : [])));
-  const familyAttributes = attributesWithValue(input.attributes ?? []).filter(
-    (a) => !(a.id != null && memberIds.has(a.id)),
-  );
-  data.attributes = [...familyAttributes, ...memberAttributes].map(attributeToMercadoLivre);
+  const attributes = userProductMemberAttributes(input);
+  if (input.isUpdate) {
+    // ⚠️ 21/12/2026: `PUT /items/{id}` refuses an edit to a grouping attribute
+    // on a User-Products listing — see `userProductGrouping.ts`. A missing
+    // classification is a CALLER bug, never "send everything": that is the
+    // request ML rejects, so it throws here rather than fail at ML per member.
+    if (input.grouping == null) {
+      throw new Error(
+        'buildUserProductItemPayload: an UPDATE needs the família grouping (UserProductGrouping)',
+      );
+    }
+    const grouping = input.grouping;
+    const axisIds = new Set(
+      input.member.attributeCombinations.flatMap((a) => (a.id != null ? [a.id] : [])),
+    );
+    const kept = attributes.filter(
+      (a) => !isGroupingAttribute(a, grouping) && !(a.id != null && axisIds.has(a.id)),
+    );
+    // NO key rather than `[]` when nothing is left: an absent `attributes` is
+    // certainly "change none", while what ML makes of an explicit empty array on
+    // a PUT is nothing this port has measured.
+    if (kept.length > 0) data.attributes = kept.map(attributeToMercadoLivre);
+  } else {
+    data.attributes = attributes.map(attributeToMercadoLivre);
+  }
 
   const pictureIds =
     input.member.pictureIds && input.member.pictureIds.length > 0
@@ -414,6 +443,33 @@ export function buildUserProductItemPayload(
   applyShipping(data, input.shippingMode);
 
   return data;
+}
+
+/**
+ * One member's full attribute list — what a CREATE sends, before the update path
+ * drops the grouping ones. Exported because the publish pre-flight compares
+ * exactly this list against ML's live values: a second copy of the merge would
+ * be two answers to "what did the ERP mean to send".
+ *
+ * The member's identity attributes (SIZE/COLOR, or an id-less custom
+ * characteristic) ride the ordinary `attributes` array: `attribute_combinations`
+ * is a legacy-model field on the way IN, and appears only at the item ROOT on
+ * the way out. Family-level attributes lose to the member's own by id — the
+ * legacy `removeWhere`-then-add, which is what makes the member SELLER_SKU beat
+ * the parent's (`models.dart:1886-1898`).
+ */
+export function userProductMemberAttributes(
+  input: Pick<BuildUserProductItemPayloadInput, 'attributes' | 'member'>,
+): MlAttribute[] {
+  const memberAttributes = attributesWithValue([
+    ...(input.member.attributes ?? []),
+    ...input.member.attributeCombinations,
+  ]);
+  const memberIds = new Set(memberAttributes.flatMap((a) => (a.id != null ? [a.id] : [])));
+  const familyAttributes = attributesWithValue(input.attributes ?? []).filter(
+    (a) => !(a.id != null && memberIds.has(a.id)),
+  );
+  return [...familyAttributes, ...memberAttributes];
 }
 
 /**

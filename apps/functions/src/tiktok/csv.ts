@@ -188,6 +188,11 @@ function formaPagamento(metodo: string): { forma: FormaPagamento; descricao: str
     // 04 would both be a guess: "outros", named by its description (owner call).
     case 'Cartão de crédito/débito':
       return { forma: FORMA_PAGAMENTO.outros, descricao: 'TikTok Cartão' };
+    // Card plus TikTok Shop balance. The export gives no split between the
+    // two, so one "outros" payment for the full amount, whose description
+    // (the NF-e xPag) names both parts (owner call).
+    case 'Cartão de crédito/débito + Saldo do TikTok Shop':
+      return { forma: FORMA_PAGAMENTO.outros, descricao: 'TikTok Cartão + Saldo' };
     case 'Apple Pay':
     case 'Google Pay':
       return {

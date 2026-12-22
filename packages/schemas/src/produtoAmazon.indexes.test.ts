@@ -78,11 +78,16 @@ describe('the Amazon link-doc index (Amazon step 5)', () => {
     ]);
   });
 
-  it('the prodAmazon group holds exactly four entries: the order import’s, the stock reconcile walk’s, the migration key walk’s, and the permanent COLLECTION key index of per-produto reads', () => {
+  it('the prodAmazon group holds exactly five entries: the order import’s, the stock reconcile walk’s, the /produtos ASIN search’s, the migration key walk’s, and the permanent COLLECTION key index of per-produto reads', () => {
     const escopoECampos = (i: (typeof doProdAmazon)[number]) => `${i.queryScope} ${camposDe(i)}`;
     expect(doProdAmazon.map(escopoECampos).sort()).toEqual(
       [
         `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON])}`,
+        // apps/web `consultarVinculos`: `asin ==` as a one-shot pipeline
+        // (pinned to its call site by `lookupByValue.indexes.test.ts`), and
+        // the ERP MCP `buscar_produtos` (apps/functions `catalogSearch.ts`
+        // `byLink`), the same equality as an Admin transaction read.
+        `COLLECTION_GROUP ${JSON.stringify(['asin'])}`,
         `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__'])}`,
         `COLLECTION_GROUP ${JSON.stringify(['__name__'])}`,
         `COLLECTION ${JSON.stringify(['__name__'])}`,

@@ -47,13 +47,17 @@ afterEach(() => {
 // while a top-level `await import` is module evaluation and carries no such
 // budget. This mirrors `apps/whatsapp/functions/src/sendOutbound.test.ts` and
 // the sibling `on*Changed` tests here, which all import at the top level.
+const modulo = await import('./index');
 const {
+  reconferirAuditoriasDevolucaoMercadoLivre,
   reprocessMercadoLivreNotifications,
+  sendMercadoLivreStock,
   sweepMercadoLivreAnunciosNaoEnumerados,
   sweepMercadoLivreMissedFeeds,
   sweepMercadoLivrePedidosTravados,
   sweepMercadoLivreStockReconciliacao,
-} = await import('./index');
+} = modulo;
+const { sendStockMaxInstances } = await import('./sendStock');
 
 afterAll(() => {
   process.env.FUNCTIONS_REGION = originalFunctionsRegion;
@@ -75,6 +79,15 @@ describe('reprocessMercadoLivreNotifications (#778)', () => {
     expect(serialized).toContain('MERCADO_LIVRE_CLIENT_ID');
     expect(serialized).toContain('MERCADO_LIVRE_CLIENT_SECRET');
     expect(endpoint.timeoutSeconds).toBe(540);
+  });
+
+  it('runs every ten minutes — a warm instance, and an interval longer than the timeout so ticks never overlap', () => {
+    const endpoint = endpointOf(reprocessMercadoLivreNotifications);
+    expect(endpoint.scheduleTrigger).toMatchObject({
+      schedule: 'every 10 minutes',
+      timeZone: 'America/Sao_Paulo',
+    });
+    expect(10 * 60).toBeGreaterThan(Number(endpoint.timeoutSeconds));
   });
 });
 
@@ -292,5 +305,80 @@ describe('sweepMercadoLivreAnunciosNaoEnumerados — its handler names no reconc
     expect(trechoDoExport('sweepMercadoLivreStockReconciliacao')).toMatch(
       /\bSTOCK_RECONCILIACAO_FLAG_ENV\b/,
     );
+  });
+});
+
+/**
+ * Fractional CPU (`functions/DEPLOY.md`, "Fractional CPU"). Below one vCPU an
+ * instance serves ONE request, so the stock queue's concurrent dispatches need
+ * as many instances, or Cloud Run may answer the extra ones 429 and Cloud Tasks
+ * spends an attempt on each.
+ */
+describe('sendMercadoLivreStock — fractional CPU', () => {
+  const endpoint = endpointOf(sendMercadoLivreStock);
+  const fila = endpoint.taskQueueTrigger as {
+    rateLimits: { maxConcurrentDispatches: number };
+  };
+
+  it('runs on gcf_gen1 at concurrency 1 — a task waits on ML and on its own verify delay', () => {
+    expect(endpoint.cpu).toBe('gcf_gen1');
+    expect(endpoint.concurrency).toBe(1);
+  });
+
+  it('has an instance for every concurrent dispatch the queue allows', () => {
+    expect(endpoint.maxInstances as number).toBeGreaterThanOrEqual(
+      fila.rateLimits.maxConcurrentDispatches,
+    );
+  });
+
+  it('keeps the codebase’s 10 instances, and follows a dispatch knob set above them', () => {
+    expect(sendStockMaxInstances(1)).toBe(10);
+    expect(sendStockMaxInstances(10)).toBe(10);
+    // NEAR-MISS: one past the codebase cap must raise the cap, never stay at 10.
+    expect(sendStockMaxInstances(11)).toBe(11);
+    expect(sendStockMaxInstances(25)).toBe(25);
+  });
+
+  it('is the ONLY function of the codebase on fractional CPU', () => {
+    const comCpu = Object.entries(modulo)
+      .filter(([, fn]) => {
+        const ep = (fn as unknown as { __endpoint?: Record<string, unknown> }).__endpoint;
+        return ep !== undefined && ep.cpu !== undefined;
+      })
+      .map(([nome]) => nome);
+    expect(comCpu).toEqual(['sendMercadoLivreStock']);
+  });
+});
+
+describe('reconferirAuditoriasDevolucaoMercadoLivre ("Auditar devolução no marketplace")', () => {
+  it('runs DAILY at 06:00 America/Sao_Paulo — after every other ML schedule of the night', () => {
+    // Parsed trigger fields, not a JSON substring (every schedule here is
+    // America/Sao_Paulo). 06:00 sits after the 05:00 missed-feeds backstop, the
+    // latest of the others, so no two ML-API-bound sweeps share the rate limit.
+    const trigger = gatilhoDe(reconferirAuditoriasDevolucaoMercadoLivre);
+    expect(trigger.schedule).toBe('0 6 * * *');
+    expect(trigger.timeZone).toBe('America/Sao_Paulo');
+    const missed = cronFixo(gatilhoDe(sweepMercadoLivreMissedFeeds).schedule);
+    const timeoutMissed = endpointOf(sweepMercadoLivreMissedFeeds).timeoutSeconds as number;
+    expect(missed.inicioSeg + timeoutMissed).toBeLessThan(cronFixo(trigger.schedule).inicioSeg);
+  });
+
+  it('binds both ML app secrets and declares an explicit timeoutSeconds of 540', () => {
+    // Each check resolves the conta's channel context (token refresh), so the
+    // secrets are required; the gen2 60s default cannot absorb 50 sequential checks.
+    const endpoint = endpointOf(reconferirAuditoriasDevolucaoMercadoLivre);
+    const json = JSON.stringify(endpoint);
+    expect(json).toContain('MERCADO_LIVRE_CLIENT_ID');
+    expect(json).toContain('MERCADO_LIVRE_CLIENT_SECRET');
+    expect(endpoint.timeoutSeconds).toBe(540);
+  });
+
+  it('is pinned to the Cloud Scheduler region, never the codebase region', () => {
+    // `onSchedule` in us-east5 fails the deploy (options.ts). The test stubs both
+    // region variables to the same value, so the endpoint cannot tell them apart —
+    // the source can.
+    const fonte = readFileSync(join(__dirname, 'reconferirAuditoriasDevolucao.ts'), 'utf8');
+    expect(fonte).toMatch(/region:\s*TASKS_SCHEDULER_REGION\b/);
+    expect(fonte).not.toMatch(/region:\s*FUNCTIONS_REGION\b/);
   });
 });

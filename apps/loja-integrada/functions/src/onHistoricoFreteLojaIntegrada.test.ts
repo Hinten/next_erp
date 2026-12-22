@@ -490,7 +490,11 @@ describe('onHistoricoFreteLojaIntegrada — the declared options', () => {
   });
 
   it('declares no secret and no region of its own', () => {
-    expect(endpointOf(onHistoricoFreteLojaIntegrada).secretEnvironmentVariables ?? []).toEqual([]);
+    // Read off the SERIALISED manifest, what the CLI receives: since firebase-functions 7.4.1
+    // an omitted `secrets` is the `RESET_VALUE` sentinel (JSON `null`), and the deploy CLEARS
+    // any binding the function still had.
+    const manifesto = JSON.parse(JSON.stringify(endpointOf(onHistoricoFreteLojaIntegrada)));
+    expect(manifesto.secretEnvironmentVariables ?? []).toEqual([]);
   });
 });
 

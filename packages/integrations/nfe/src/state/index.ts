@@ -462,6 +462,40 @@ export function isBloqueada(cStat: string | null | undefined): boolean {
   return cStat != null && STATUS_BLOQUEADORES.has(cStat);
 }
 
+/**
+ * `true` when a pedido's nfev4 slot (`pedidos/{id}/nfev4/s{tpEmis}`) is CLOSED:
+ * SEFAZ has consumed its número/série/cNF for good, so an emit must report the
+ * doc as it is and never regenerate over it. Both emit claims (the single
+ * path's allocation transaction and the batch chunk's) skip on it.
+ *
+ * A blocking cStat ({@link isBloqueada}) is not enough on its own. A
+ * cancelamento done by this app leaves the doc at `cancelada` with the EVENT's
+ * cStat — 135, 155, or 573 when the event was already registered — and none of
+ * those is in {@link STATUS_BLOQUEADORES}: they describe an event, not the
+ * NF-e (135/136 also mark a registered EPEC on an `epecAprovado` doc). Judged
+ * by cStat alone that doc took the reuse branch: the single emit regenerated
+ * and re-sent the número SEFAZ had already authorized and cancelled, its full
+ * overwrite wiping the `xml_nfe_proc`; the batch stamped its idLote onto the
+ * doc and generated over that número before 4b's final-estado re-check
+ * dropped it. The same holds for `numeracaoInutilizada`, whatever cStat it
+ * carries. So the estado decides for those two, and the cStat for the rest. A
+ * legacy cancelada carrying 101/151 was already caught by the cStat.
+ *
+ * ⚠️ `rejeitada` and `error` are deliberately NOT closed: their número is free
+ * (or held by this very doc), and the fix-and-resend path regenerates them
+ * with the SAME número. Pure.
+ */
+export function slotEncerrado(doc: {
+  readonly estado?: EstadoNFe | null;
+  readonly cStat?: string | null;
+}): boolean {
+  return (
+    isBloqueada(doc.cStat) ||
+    doc.estado === ESTADO_NFE.cancelada ||
+    doc.estado === ESTADO_NFE.numeracaoInutilizada
+  );
+}
+
 /** Contingência mode for SEFAZ `tpEmis` resolution. */
 export type ContingenciaMode = 'none' | 'svc' | 'epec';
 

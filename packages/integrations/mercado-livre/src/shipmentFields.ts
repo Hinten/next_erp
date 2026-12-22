@@ -47,6 +47,8 @@
  * plain property reads. That is one small PR — it is deliberately NOT tracked on
  * #957, which closed once the migration itself was verified.
  */
+import { parseIsoToMillis } from '@delfrance/core/datetime';
+
 import type { MlShipment, MlShipmentLeadTime } from './types';
 
 /** The legacy (pre-`x-format-new`) field names, none of which the schema types any more. */
@@ -136,6 +138,38 @@ export function shipmentAddress(shipment: MlShipment): unknown {
  */
 export function shipmentOrderIdLegado(shipment: MlShipment): number | string | null {
   return legacy(shipment).order_id ?? null;
+}
+
+/** A shipment ML is holding for a later day, and when it lets go of it. */
+export interface LiberacaoDoEnvio {
+  /** `status: 'pending'` + `substatus: 'buffered'` — and nothing else. */
+  readonly retido: boolean;
+  /** `lead_time.buffering.date` as epoch ms, or null when absent/unparseable. */
+  readonly liberacaoMs: number | null;
+}
+
+/**
+ * Is ML holding this shipment for a later day, and until when?
+ *
+ * ML's *Mercado Envios 2* page: a shipment sold for a later dispatch sits at
+ * `pending` / `buffered`, and `lead_time.buffering.date` is the day ML makes the
+ * label available. Until then `GET /shipment_labels` refuses, and
+ * `POST /shipments/{id}/invoice_data` answers `invalid_shipment` — the NF-e is
+ * accepted only at `ready_to_ship` + `invoice_pending` (*Importar Nota Fiscal*).
+ *
+ * ⚠️ `retido` is the `buffered` substatus ONLY. `pending` has nine other
+ * substatuses (`manufacturing`, `creating_route`, `under_review`, …) and none of
+ * them publishes a release date, so treating them as "held until X" would
+ * schedule against a date that does not describe them.
+ *
+ * `buffering.date` is ISO-8601 with an offset (ML's example:
+ * `2020-10-21T20:18:26.000Z`), read through `parseIsoToMillis`; garbage becomes
+ * `null` and the caller falls back to an hourly re-check.
+ */
+export function liberacaoDoEnvio(shipment: MlShipment): LiberacaoDoEnvio {
+  const retido = shipment.status === 'pending' && shipment.substatus === 'buffered';
+  const bruto = shipment.lead_time?.buffering?.date ?? null;
+  return { retido, liberacaoMs: bruto == null ? null : parseIsoToMillis(bruto) };
 }
 
 /**

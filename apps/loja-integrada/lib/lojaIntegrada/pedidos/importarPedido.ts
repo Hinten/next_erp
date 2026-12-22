@@ -172,6 +172,7 @@ import {
   findOrCreateCliente,
 } from '@delfrance/data/admin/clientes';
 import { ensureEndereco } from '@delfrance/data/admin/enderecos';
+import { lerMedidasDoPedidoAdmin } from '@delfrance/data/admin/produtos';
 import {
   LiSchemaError,
   buscarPedidoLi,
@@ -180,12 +181,17 @@ import {
 } from '@delfrance/integrations-loja-integrada';
 import {
   STATUS_PAGAMENTO,
+  estimarDimensoes,
   idFromRef,
+  pesoPedido,
   recoverEnderecoFromCep,
   toOuterRef,
   toOuterRefOrNull,
+  volumePadrao,
   type ModalidadeFrete,
   type OuterRef,
+  type PesoPedidoItem,
+  type Volume,
 } from '@delfrance/schemas';
 
 import { relogioDoDocumentoUs } from '../avisos/avisos';
@@ -252,7 +258,9 @@ import {
   idsDasLinhasLi,
   itensGuardadosLi,
   linhasJaVinculadasLi,
+  linhasParaVolumeLi,
   mapearPedidoLi,
+  montarEscritaPedidoLi,
   watermarkArmazenadoMaisNovoLi,
   type PedidoMapeadoLi,
 } from './pedidoMapeamento';
@@ -510,6 +518,72 @@ function entregaArmazenada(armazenado: PedidoArmazenadoLi | null): unknown {
   return typeof frete === 'object' && frete !== null && !Array.isArray(frete)
     ? (frete as Readonly<Record<string, unknown>>).enderecoFreteOuterReference
     : null;
+}
+
+/** The freight block's stored `volumes`, raw (absent when the block is not a map). */
+function volumesArmazenadosLi(armazenado: PedidoArmazenadoLi | null): unknown {
+  const frete = armazenado?.freteInicial;
+  return typeof frete === 'object' && frete !== null && !Array.isArray(frete)
+    ? (frete as Readonly<Record<string, unknown>>).volumes
+    : undefined;
+}
+
+/**
+ * The pedido's default freight Volume, built exactly as the Frete tab builds it (`pesoPedido` +
+ * `estimarDimensoes` + `volumePadrao`, `@delfrance/schemas`) from the ERP's own measures of the
+ * lines' produtos (`lerMedidasDoPedidoAdmin`: reads by id, masked, one wave per level). A KIT line
+ * weighs and boxes as its components (#2358), never as the kit's stored copy. The lines are the
+ * ones the pedido KEEPS (`linhasParaVolumeLi`), never the order's alone. A line with no produto
+ * weighs 1 kg per unit and adds no box, as on the Frete tab. A read failure propagates (the task
+ * retries): a produto that could not be read must never become the 1 kg fallback in a stored
+ * Volume.
+ *
+ * `null`: NO default Volume, as the Frete tab's seed writes none — a line's weight cannot be
+ * computed (a kit in a cycle, nested too deep, or leaning on such a parent). A Volume over it would
+ * persist a fabricated weight into the label and the NF-e `<vol>`; the operator adds one on the
+ * Frete tab once the kit is fixed.
+ *
+ * ⚠️ `null` too for a kit whose weight computed but whose components carry NO box (#2358 owner
+ * decision 1: freight uses the standard package WITH a warning naming the kit). Here nobody would
+ * read a warning — this is an unattended task, and a log line is not one — while a STORED Volume
+ * is bought as it is: the label modal takes `freteInicial.volumes` verbatim, so a standard-package
+ * Volume written now becomes a silent standard-package label later. Withholding it hands the
+ * pedido to the Frete tab, which proposes that package beside the warning naming the kit, and to
+ * the label buy, which refuses naming it.
+ */
+async function volumePadraoDoPedidoLi(
+  db: Firestore,
+  itens: readonly PesoPedidoItem[],
+  deps: DepsImportadorLi,
+  log: Readonly<Record<string, unknown>>,
+): Promise<readonly Volume[] | null> {
+  const { medidas, recusas, kitsSemCaixa } = await lerMedidasDoPedidoAdmin(
+    db,
+    itens.map((item) => item.produtoUid),
+  );
+  const recusados = Object.entries(recusas);
+  if (recusados.length > 0) {
+    deps.logger?.warn(`${ROTULO_LOG} peso de kit não calculável; sem volume padrão`, {
+      ...log,
+      kits: recusados.map(([produtoId, r]) => ({ produtoId, motivo: r.motivo, ids: r.ids })),
+    });
+    return null;
+  }
+  if (kitsSemCaixa.length > 0) {
+    deps.logger?.warn(`${ROTULO_LOG} kit sem dimensões calculáveis; sem volume padrão`, {
+      ...log,
+      kits: kitsSemCaixa,
+    });
+    return null;
+  }
+  const estimativa = estimarDimensoes(itens, medidas);
+  if (estimativa.aviso !== null) {
+    deps.logger?.warn(`${ROTULO_LOG} volume padrão com medidas limitadas`, {
+      ...log,
+      aviso: estimativa.aviso,
+    });
+  }
+  return [volumePadrao(pesoPedido(itens, medidas), estimativa)];
 }
 
 /**
@@ -871,9 +945,13 @@ export async function importarPedidoLi(
   /**
    * The order's fields against one snapshot: the refs it already holds win
    * (fill-once), and the cliente and the endereço are paired against THAT
-   * snapshot (`parClienteEnderecoLi`) — never against `S` alone.
+   * snapshot (`parClienteEnderecoLi`) — never against `S` alone. `volumes` is the
+   * default freight Volume `mapearPedidoNaTentativa` built for that snapshot, or `null`.
    */
-  const mapearPedido = (arm: PedidoArmazenadoLi | null): PedidoMapeadoLi => {
+  const mapearPedido = (
+    arm: PedidoArmazenadoLi | null,
+    volumes: readonly Volume[] | null,
+  ): PedidoMapeadoLi => {
     // 6b against THIS snapshot: an endereço another writer cleared since S refuses the
     // paid update (the batch aborts with no write) — unless the snapshot is newer than
     // the order, which the batch answers `obsoleto` for.
@@ -890,6 +968,7 @@ export async function importarPedidoLi(
             horarioDeCorteConta: frete.horarioDeCorte,
             dataAprovacaoUs,
             enderecoFiscalOuterRef: par.enderecoDaRota,
+            volumes,
           });
     return mapearPedidoLi({
       contaId: integracaoId,
@@ -903,6 +982,32 @@ export async function importarPedidoLi(
       clientePedidoOuterRef: par.clientePedidoOuterRef,
       enderecoFiscalOuterRef: par.enderecoFiscalOuterRef,
     });
+  };
+  /**
+   * The default freight Volume (`freteMapeamento.ts`, "The block"), decided PER BATCH ATTEMPT on
+   * that attempt's snapshot: only for an order that ships (`frete !== null`) whose stored block
+   * holds no volume yet — else ZERO reads. It weighs the lines the pedido KEEPS once that
+   * attempt's write lands (`itensGuardadosLi` over the write decided without it): a frozen
+   * pedido's own lines, or the stored lines with the order's new ones appended, each stored line
+   * keeping its stored quantity — never the order's lines alone. Re-derived on every attempt, so
+   * a line another writer changed before the batch is weighed as the retry finds it, and the
+   * merge fills it only while that snapshot still holds none (fill-once, root rule 7): a volume
+   * another writer stored meanwhile wins.
+   */
+  const mapearPedidoNaTentativa = async (
+    arm: PedidoArmazenadoLi | null,
+  ): Promise<PedidoMapeadoLi> => {
+    const semVolume = mapearPedido(arm, null);
+    if (frete === null || !vazioArmazenadoLi(volumesArmazenadosLi(arm))) return semVolume;
+    const escrita = montarEscritaPedidoLi(arm, semVolume, nowUs);
+    if (escrita.tipo === 'obsoleto') return semVolume;
+    const linhas = linhasParaVolumeLi(itensGuardadosLi(arm, escrita));
+    if (linhas === null) {
+      deps.logger?.warn(`${ROTULO_LOG} itens do pedido ilegíveis; sem volume padrão`, log);
+      return semVolume;
+    }
+    const volumes = await volumePadraoDoPedidoLi(db, linhas, deps, log);
+    return volumes === null ? semVolume : mapearPedido(arm, volumes);
   };
   const mapearPagamentos = (
     decisao: Parameters<typeof mapearPagamentosLi>[0]['statusPagamento'],
@@ -925,13 +1030,13 @@ export async function importarPedidoLi(
   const gravacao = await gravarPedidoEPagamentosLi(db, {
     pedidoId,
     primeiraLeitura,
-    mapearPedido,
+    mapearPedido: mapearPedidoNaTentativa,
     mapearPagamentos: (decisao) => mapearPagamentos(decisao.statusPagamento),
     nowUs,
   });
   if (gravacao.tipo === 'obsoleto') return { kind: 'obsoleto' };
   const { decisao } = gravacao.escrita;
-  const mapeadoFinal = mapearPedido(gravacao.armazenado);
+  const mapeadoFinal = gravacao.mapeado;
   // The pairing the WINNING attempt decided from (its snapshot), for the incidente.
   const parFinal = parClienteEnderecoLi(gravacao.armazenado, partes);
   const naoPareado = parFinal.enderecoNaoPareado;

@@ -15,6 +15,7 @@ import { mapearFreteLi } from './freteMapeamento';
 import { mapearItensLi, type ResolucaoLinhaLi } from './itensMapeamento';
 import { idPedidoLi } from './orderIdsLi';
 import {
+  linhasParaVolumeLi,
   mapearPedidoLi,
   mesclarItensLi,
   montarEscritaPedidoLi,
@@ -526,5 +527,37 @@ describe('mesclarItensLi: a Flutter-era pedido re-imported', () => {
       '2',
       '1',
     ]);
+  });
+});
+
+describe('linhasParaVolumeLi: the lines the default Volume weighs', () => {
+  it('one line per stored line: its own produtoUid, else its bucket; its quantidade', () => {
+    expect(
+      linhasParaVolumeLi({
+        'p-a': [{ produtoUid: 'p-a', quantidade: 4 }, { quantidade: 1 }],
+        NONE: [{ quantidade: 2 }],
+        'p-balde': [{ produtoUid: 'p-proprio', quantidade: 3 }],
+      }),
+    ).toEqual([
+      { produtoUid: 'p-a', quantidade: 4 },
+      { produtoUid: 'p-a', quantidade: 1 },
+      { produtoUid: null, quantidade: 2 },
+      { produtoUid: 'p-proprio', quantidade: 3 },
+    ]);
+  });
+
+  it('a quantidade that is not a number is null (the helper’s one unit), never parsed', () => {
+    expect(linhasParaVolumeLi({ 'p-a': [{ quantidade: '4' }, {}] })).toEqual([
+      { produtoUid: 'p-a', quantidade: null },
+      { produtoUid: 'p-a', quantidade: null },
+    ]);
+  });
+
+  it('absent `itens` ⇒ no line; a value that is not a map of lists ⇒ null (no Volume)', () => {
+    expect(linhasParaVolumeLi(undefined)).toEqual([]);
+    expect(linhasParaVolumeLi(null)).toEqual([]);
+    expect(linhasParaVolumeLi([])).toBeNull();
+    expect(linhasParaVolumeLi({ 'p-a': { quantidade: 1 } })).toBeNull();
+    expect(linhasParaVolumeLi({ 'p-a': ['texto'] })).toBeNull();
   });
 });

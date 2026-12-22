@@ -80,7 +80,7 @@ export function depsDoTickEstoqueAmazon(): DepsTickEstoqueAmazon {
  * - `3,8,…,58`: every five minutes (`INTERVALO_TICK_ESTOQUE_AMAZON_MS`), as a
  *   minute LIST — the interval pin reads only that shape — and never in the
  *   same minute as another schedule of this codebase (`7,22,37,52` poll,
- *   `10,40` reprocess, `15 7` expiry);
+ *   `1,11,…,51` reprocess, `15 7` expiry);
  * - `timeoutSeconds` `TEMPO_LIMITE_TICK_ESTOQUE_AMAZON_S` (240): above the
  *   tick's 200-s budget (`ORCAMENTO_TICK_ESTOQUE_AMAZON_MS`, which leaves the
  *   last conta room for its final write), and below the 270-s lease

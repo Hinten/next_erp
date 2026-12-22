@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import {
   CODIGO_ERRO_AMAZON,
@@ -13,7 +14,12 @@ import {
   seedAmazonFixtures,
   seedShopeeFixtures,
 } from './_helpers/seed-data';
-import { applyTextFilter, expectRowHidden, expectRowVisible } from './helpers/table-view';
+import {
+  applyTextFilter,
+  expectRowHidden,
+  expectRowVisible,
+  selectRowByText,
+} from './helpers/table-view';
 import {
   clickSave,
   confirmDelete,
@@ -319,7 +325,8 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
   let stubPrecos: StubPrecosAmazon = { status: [], inesperadas: [] };
 
   // Every case, not only the panel ones: each conta page mounts the live
-  // panel and the price section, whose buttons a future CRUD case could click.
+  // panel, and the list's rail mounts the price-run card of a selected conta,
+  // whose buttons a future CRUD case could click.
   test.beforeEach(async ({ page }) => {
     requisicoesAmazon = await instalarCintoAmazon(page);
     stubPrecos = await instalarStubPrecosAmazon(page);
@@ -365,14 +372,16 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
     await expectRowHidden(page, `${outroPrefix}-001`);
   });
 
-  test('says that nothing syncs automatically and points to the conta page for the price update', async ({
+  test('says that nothing syncs automatically and that the selected conta updates its prices here', async ({
     page,
   }) => {
     await page.goto('/canais/amazon');
     await expect(page.getByText('O que esta tela faz hoje')).toBeVisible();
     await expect(page.getByText('nada é sincronizado', { exact: false })).toBeVisible();
     await expect(
-      page.getByText('a atualização de preços da conta', { exact: false }),
+      page.getByText('Pela conta selecionada na lista, é possível atualizar os preços da conta', {
+        exact: false,
+      }),
     ).toBeVisible();
   });
 
@@ -418,18 +427,41 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
     await expect(page.getByLabel('Nome', { exact: true })).toHaveValue(row(2));
   });
 
-  test('the conta page reads its price run on its own and shows the empty state the stub answered', async ({
+  test("a selected conta's price-run card reads its run and shows the empty state the stub answered", async ({
+    page,
+  }) => {
+    await page.goto('/canais/amazon');
+    await applyTextFilter(page, 'Nome', prefix);
+    await expectRowVisible(page, row(1));
+    // Nothing is read before a conta is selected.
+    expect(stubPrecos.status).toEqual([]);
+
+    await selectRowByText(page, row(1));
+    const cartao = page.getByRole('region', {
+      name: `Atualização de preços na Amazon — ${row(1)}`,
+    });
+    await expect(
+      cartao.getByText('Nenhuma atualização de preços registrada para esta conta.'),
+    ).toBeVisible({ timeout: 15_000 });
+    // The stub, not some backend, answered the card's own (authenticated) read.
+    expect(stubPrecos.status.length).toBeGreaterThan(0);
+    expect(stubPrecos.status[0]?.authorization).toMatch(/^Bearer /);
+    // The start is the rail's button now, not the card's.
+    await expect(cartao.getByRole('button', { name: 'Atualizar preços' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Atualizar preços', exact: true })).toBeEnabled();
+  });
+
+  test('the conta page points to the list for the price update and reads no run', async ({
     page,
   }) => {
     await page.goto(`/canais/amazon/${contaComVendedorId}`);
-    const secao = page.getByRole('region', { name: 'Atualização de preços na Amazon' });
-    await expect(
-      secao.getByText('Nenhuma atualização de preços registrada para esta conta.'),
-    ).toBeVisible({ timeout: 15_000 });
-    // The stub, not some backend, answered the section's own (authenticated) read.
-    expect(stubPrecos.status.length).toBeGreaterThan(0);
-    expect(stubPrecos.status[0]?.authorization).toMatch(/^Bearer /);
-    await expect(secao.getByRole('button', { name: 'Atualizar preços' })).toBeEnabled();
+    await expect(page.getByRole('link', { name: 'Ir para a lista de contas' })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByRole('region', { name: /Atualização de preços na Amazon/ })).toHaveCount(
+      0,
+    );
+    expect(stubPrecos.status).toEqual([]);
   });
 
   test('shows selling_partner_id read-only, with the seller the conta is bound to', async ({
@@ -493,7 +525,7 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
     );
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/amazon/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/amazon$/, { timeout: 15_000 });

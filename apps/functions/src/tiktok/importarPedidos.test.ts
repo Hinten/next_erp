@@ -242,6 +242,11 @@ describe('TikTok Shop CSV', () => {
       ['Cartão de crédito', FORMA_PAGAMENTO.cartao_credito, 'TikTok Shop'],
       ['Parcelamento de cartão de crédito', FORMA_PAGAMENTO.cartao_credito, 'TikTok Shop'],
       ['Cartão de crédito/débito', FORMA_PAGAMENTO.outros, 'TikTok Cartão'],
+      [
+        'Cartão de crédito/débito + Saldo do TikTok Shop',
+        FORMA_PAGAMENTO.outros,
+        'TikTok Cartão + Saldo',
+      ],
       ['Apple Pay', carteira, 'TikTok Shop'],
       ['Google Pay', carteira, 'TikTok Shop'],
     ];
@@ -250,13 +255,17 @@ describe('TikTok Shop CSV', () => {
     }
 
     // Near-misses stay unrecognised: the match is exact, with no case or
-    // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels), and
-    // a debit-only label is not folded into the combined label's answer.
+    // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels), a
+    // debit-only label is not folded into the combined label's answer, and the
+    // balance is mapped only in the one combination seen in an export.
     for (const metodo of [
       'PIX',
       'Cartao de credito',
       'Cartão de crédito'.normalize('NFD'),
       'Cartão de débito',
+      'Saldo do TikTok Shop',
+      'Pix + Saldo do TikTok Shop',
+      'Cartão de crédito/débito + Saldo',
     ]) {
       expect(() => ler(metodo), metodo).toThrow(
         new PedidoTikTokInvalido(
@@ -364,12 +373,12 @@ describe('TikTok Shop CSV', () => {
     expect([...docs.keys()].filter((path) => path.startsWith('pedidos/'))).toHaveLength(2);
   });
 
-  it('saves a credit-or-debit card order as an "outros" payment named TikTok Cartão', async () => {
+  it.each([
+    ['Cartão de crédito/débito', 'TikTok Cartão'],
+    ['Cartão de crédito/débito + Saldo do TikTok Shop', 'TikTok Cartão + Saldo'],
+  ])('saves a %j order as one "outros" payment named %j', async (metodo, descricaoPagamento) => {
     const { db, docs } = firestore();
-    const arquivo = csv({
-      'Payment Method': 'Cartão de crédito/débito',
-      'Order Amount': 'BRL 61,33',
-    });
+    const arquivo = csv({ 'Payment Method': metodo, 'Order Amount': 'BRL 61,33' });
     expect(await importarCsvTikTok(db, 'conta', arquivo, NOW)).toMatchObject({
       pedidos: [{ status: 'importado', diferencaExcluidaCentavos: 0 }],
     });
@@ -378,7 +387,7 @@ describe('TikTok Shop CSV', () => {
       valor: 61.33,
       forma_de_pagamento: FORMA_PAGAMENTO.outros,
       status_pagamento: STATUS_PAGAMENTO.aprovado,
-      descricaoPagamento: 'TikTok Cartão',
+      descricaoPagamento,
     });
   });
 

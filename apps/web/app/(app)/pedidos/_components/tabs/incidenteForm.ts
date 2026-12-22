@@ -1,5 +1,5 @@
 import {
-  ESTADO_FRETE,
+  freteIncidenteBloqueado,
   TIPO_INCIDENTE,
   type Incidente,
   type OrigemIncidente,
@@ -67,8 +67,7 @@ export function formFromIncidente(inc: Incidente): IncidenteFormState {
  * A resolução is locked once its return shipping (frete) has moved past the
  * initial state — porting the legacy `bloquear` guard
  * (`pedidoCadastro.dart:1437`): the whole resolution becomes read-only so an
- * in-progress return isn't accidentally rewritten. The frete sub-editor itself
- * is deferred, but we honour the lock and preserve the frete verbatim.
+ * in-progress return isn't accidentally rewritten. An anchored, unpaid cart also locks the direction.
  *
  * ⚠️ `doc` is whichever version the caller is DECIDING AGAINST, and which one
  * that is decides whether the lock works at all. The editor asks the LIVE
@@ -77,8 +76,7 @@ export function formFromIncidente(inc: Incidente): IncidenteFormState {
  * asking the copy captured when the editor opened is #1250.
  */
 export function isResolucaoLocked(doc: Incidente | null): boolean {
-  const frete = doc?.resolucao?.frete ?? null;
-  return frete != null && frete.estado !== ESTADO_FRETE.iniciado;
+  return freteIncidenteBloqueado(doc);
 }
 
 /** Trim, then map an empty (or whitespace-only) string to null. */
@@ -250,9 +248,13 @@ export function buildIncidentePatch(
   const importado = ehIncidenteImportado(doc);
   const patch: IncidentePatch = {};
   for (const campo of CAMPOS_AUTORAIS_INCIDENTE) {
-    // The frete sub-editor is deferred, so a locked resolução has no editable
-    // half left — drop the key rather than write the server's own value back.
-    if (campo === 'resolucao' && isResolucaoLocked(doc)) continue;
+    // Preserve the direction and server-managed shipment even during checkout.
+    if (
+      (campo === 'resolucao' ||
+        (doc.resolucao?.frete?.printLabelId && (campo === 'tipo' || campo === 'origem'))) &&
+      isResolucaoLocked(doc)
+    )
+      continue;
     // ⚠️ The editor never authors these on an imported row. The Shopee importer
     // re-asserts both on its next write; the ML one does not, so for ML this
     // skip is the ONLY thing between a retype and a lifted block.

@@ -51,6 +51,7 @@
  * the page title by role. Labels avoid `Nome`, `Ativo`, `Filial` and `Depósito`,
  * which the ObjectView below owns.
  */
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useRef, useState } from 'react';
 import {
   Alert,
@@ -226,6 +227,7 @@ function erroDaData(
 }
 
 export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string }) {
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const { client, indisponivel } = useBackendLojaIntegrada();
   const queryClient = useQueryClient();
   // Every route is `PERM.integracao.write`-gated (the status is `.read`): gate
@@ -344,6 +346,7 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
     gcTime: 0,
     mutationFn: async (): Promise<boolean> => {
       if (client === null) return false;
+      if (!canDeleteNow()) return false;
       await client.removerCredencial(integracaoId);
       return true;
     },
@@ -468,15 +471,17 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
             >
               Só atualizar a validade (renovei no painel)
             </Button>
-            <Button
-              type="button"
-              color="red"
-              variant="light"
-              onClick={modalRemocao.open}
-              disabled={!podeRemover}
-            >
-              Remover token
-            </Button>
+            {canDelete && (
+              <Button
+                type="button"
+                color="red"
+                variant="light"
+                onClick={modalRemocao.open}
+                disabled={!podeRemover}
+              >
+                Remover token
+              </Button>
+            )}
           </Group>
           {!podeEscrever && (
             <Text size="xs" c="dimmed">
@@ -498,7 +503,7 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
       </Stack>
 
       <Modal
-        opened={confirmarRemocao}
+        opened={canDelete && confirmarRemocao}
         onClose={modalRemocao.close}
         title="Remover o token da Loja Integrada"
         centered
@@ -516,7 +521,7 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
             <Button
               type="button"
               color="red"
-              onClick={() => iniciar(() => remover.mutate())}
+              onClick={() => canDeleteNow() && iniciar(() => remover.mutate())}
               loading={remover.isPending}
             >
               Remover

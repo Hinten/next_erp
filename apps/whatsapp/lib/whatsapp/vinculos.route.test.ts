@@ -20,6 +20,8 @@ const { GET: list } = await import('@/app/api/whatsapp/vinculos/route');
 const { GET: detail, POST: confirm } = await import('@/app/api/whatsapp/vinculos/[id]/route');
 const { GET: preview } = await import('@/app/api/whatsapp/vinculos/[id]/previsao/route');
 const { GET: alias } = await import('@/app/api/whatsapp/conversas/[id]/alias/route');
+const { POST: trocar } = await import('@/app/api/whatsapp/conversas/[id]/cliente/route');
+const TROCA = { clienteAtualId: 'cliente-1', novoClienteId: 'cliente-2' };
 
 type Data = Record<string, unknown>;
 type Snapshot = { id: string; exists: boolean; data: () => Data | undefined };
@@ -193,6 +195,11 @@ describe('WhatsApp identity endpoints — server permissions', () => {
       () => preview(request('/pending-1/previsao?clienteId=cliente-1'), context()),
     ],
     ['alias', PERM.chat.read, () => alias(request('/old/alias'), context('old'))],
+    [
+      'trocar cliente',
+      PERM.chat.read | PERM.chat.write | PERM.cliente.read,
+      () => trocar(request('/conversa-1/cliente', TROCA), context('conversa-1')),
+    ],
   ] as const;
   it.each(endpoints)(
     '%s denies a token missing a required permission before reading data',
@@ -209,6 +216,14 @@ describe('WhatsApp identity endpoints — server permissions', () => {
       }
     },
   );
+  it('trocar cliente rejects a malformed body before reading data', async () => {
+    h.verifyToken.mockResolvedValue({ uid: 'operator-1', permissions: ALL.toString() });
+    for (const body of [{ clienteAtualId: 'cliente-1' }, { ...TROCA, novoClienteId: 'a/b' }])
+      expect(
+        (await trocar(request('/conversa-1/cliente', body), context('conversa-1'))).status,
+      ).toBe(400);
+    expect(db.reads).toBe(0);
+  });
   it('denies an unauthenticated reader', async () => {
     expect((await list(request('', undefined, false))).status).toBe(401);
     expect(h.verifyToken).not.toHaveBeenCalled();

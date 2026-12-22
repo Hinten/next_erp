@@ -16,7 +16,8 @@ import { CAMPOS_INDICE_FILHOS_FAMILIA_AMAZON } from './familia';
  *
  *  - The children read, `produtos where paiId == <root> orderBy nome limit LIMITE + 2`, is built from
  *    `CAMPOS_INDICE_FILHOS_FAMILIA_AMAZON` (the reader's spy test pins that), so this pins the
- *    tuple against `produtos (paiId ASC, nome ASC)`.
+ *    tuple against `produtos (paiId ASC, nome ASC)`. It states its order, so it is not one of the
+ *    unordered lookups `lib/data/listenLookups.indexes.test.ts` pins to a `__name__` index.
  *  - Each partition read, `produtos/<id>/prodAmazon` with no filter, rides the subcollection's
  *    key index at COLLECTION scope. Without it, the same read is served by the group's key index
  *    and scans every produto's links.
@@ -45,11 +46,40 @@ describe('the Amazon family page — index coverage (Firestore Enterprise)', () 
     expect(servida(required), `missing index:\n${formatIndexJson(required)}`).toBe(true);
   });
 
-  it('NEAR-MISS: the same fields without the order, or ordered by another field, are reported unserved', () => {
-    const [campoPai] = CAMPOS_INDICE_FILHOS_FAMILIA_AMAZON;
+  it("NEAR-MISS: the produto editor's unordered index on the parent does not serve the ordered read", () => {
+    const [campoPai, campoOrdem] = CAMPOS_INDICE_FILHOS_FAMILIA_AMAZON;
+    const soIgualdade = indexes.filter((idx) => {
+      const i = idx as { collectionGroup?: string; fields?: unknown[] };
+      return (
+        i.collectionGroup === 'produtos' &&
+        JSON.stringify(i.fields) ===
+          JSON.stringify([
+            { fieldPath: campoPai, order: 'ASCENDING' },
+            { fieldPath: '__name__', order: 'ASCENDING' },
+          ])
+      );
+    });
+    // ÂNCORA: the index is declared, and it does answer the unordered lookup.
+    expect(soIgualdade).toHaveLength(1);
     expect(
-      servida(deriveRequiredIndex('produtos', { where: [{ field: campoPai }], orderBy: [] })),
+      indexSatisfies(
+        soIgualdade[0],
+        deriveRequiredIndex('produtos', { where: [{ field: campoPai }], orderBy: [] }),
+      ),
+    ).toBe(true);
+    expect(
+      indexSatisfies(
+        soIgualdade[0],
+        deriveRequiredIndex('produtos', {
+          where: [{ field: campoPai }],
+          orderBy: [{ field: campoOrdem, direction: 'asc' }],
+        }),
+      ),
     ).toBe(false);
+  });
+
+  it('NEAR-MISS: the same parent ordered by another field, or by name descending, is reported unserved', () => {
+    const [campoPai] = CAMPOS_INDICE_FILHOS_FAMILIA_AMAZON;
     expect(
       servida(
         deriveRequiredIndex('produtos', {

@@ -2,8 +2,9 @@
  * The box/bag estimator — moved here from
  * `apps/web/app/(app)/pedidos/_components/tabs/frete/dimensoesPedido.ts` (#371 /
  * PR #1153) so BOTH consumers can reach it: the pedido Frete tab in `apps/web`,
- * and the kit rollup task in `apps/functions` (#1152). It was pure from the
- * start and imports nothing browser-shaped, so the move is a relocation.
+ * and the kit weight/box computation (`dimensoesDoKit`, #1152), which every
+ * send/quote path now runs on demand (#2358). It was pure from the start and
+ * imports nothing browser-shaped, so the move is a relocation.
  *
  * Two additions on the way: the {@link EstimarDimensoesOptions.fatorOcupacao}
  * knob (see {@link FATOR_OCUPACAO}), and {@link itensDeComponentesKit}, which is
@@ -36,8 +37,13 @@ export const DIMENSOES_PADRAO: DimensoesCm = { altura: 10, largura: 10, comprime
  * The produto fields the freight estimators need — weight for `pesoPedido`,
  * the three dimensions for {@link estimarDimensoes}, and `paiId` for the
  * variation→parent fallback both use. Callers batch-fetch these keyed by
- * produto id, including any parent a variation needs (`loadProdutoPesoMap` in
- * `apps/web`, `carregarDimensoes` in `apps/functions`).
+ * produto id, including any parent a variation needs (`loadMedidasDoPedido` in
+ * `apps/web`, `CarregadorDimensoes`/`lerMedidasDoPedidoAdmin` in
+ * `@delfrance/data/admin/produtos`).
+ *
+ * ⚠️ For a KIT, these are its values COMPUTED from its components on demand
+ * (`dimensoesEfetivas`/`medidasEfetivasParaMapa` in `dimensoesKit.ts`, #2358),
+ * never the five fields stored on the kit.
  */
 export interface ProdutoMedidas {
   pesoBrutoKg: number | null;
@@ -81,9 +87,10 @@ export function normalizeProdutoId(raw: string | null | undefined): string | nul
  * the parcel is ACCEPTED, not what it costs.
  *
  * ⚠️ It must be applied EXACTLY ONCE per parcel, which is why it is a parameter
- * and not a constant folded into the arithmetic. A kit's stored dimensions are
- * themselves produced by this estimator and are then fed BACK into it as a
- * pedido line, so the kit-level call passes `fatorOcupacao: 1` — a kit's
+ * and not a constant folded into the arithmetic. A kit's box is itself produced
+ * by this estimator (computed on demand from its components, #2358) and is then
+ * fed BACK into it as a pedido line, so the kit-level call passes
+ * `fatorOcupacao: 1` — a kit's
  * components are packed together deliberately, not loosely, and the pedido level
  * still applies the allowance. Applying it at both levels declares ~2x the
  * volume actually needed and can push a single-kit order into a larger bag or
@@ -142,7 +149,7 @@ export interface EstimativaDimensoes {
 }
 
 export interface EstimarDimensoesOptions {
-  /** Defaults to {@link FATOR_OCUPACAO}; a kit rollup passes `1`. */
+  /** Defaults to {@link FATOR_OCUPACAO}; the kit-level computation passes `1`. */
   fatorOcupacao?: number;
 }
 
@@ -319,8 +326,11 @@ function escolherSaco(
  * #371, replacing `Volume.padrao`'s hardcoded 10x10x10cm.
  *
  * `itens` must already exclude staged-for-deletion rows. `produtoMedidasById`
- * is the batched map from `loadProdutoPesoMap`, keyed by NORMALIZED produto id
- * and carrying any parent a dimensionless variation needs.
+ * is the batched map from `loadMedidasDoPedido` (`apps/web`), keyed by
+ * NORMALIZED produto id and carrying any parent a dimensionless variation
+ * needs. ⚠️ A kit's entry must already be its box COMPUTED from its components
+ * (`medidasEfetivasParaMapa`, `paiId: null`), never its stored copy (#2358): a
+ * kit line is one item, and the packing allowance applies once, here.
  *
  * A row contributes only when its produto resolves all three dimensions `> 0`;
  * rows with `quantidade <= 0` are skipped entirely (legacy parity — and note

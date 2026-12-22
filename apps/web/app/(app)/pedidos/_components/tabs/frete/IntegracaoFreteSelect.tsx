@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Select } from '@mantine/core';
+import { Loader, Select } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { getDocs, type Firestore } from 'firebase/firestore';
 import { buildQuery, limit, orderByField, whereOp } from '@delfrance/data';
@@ -25,6 +25,7 @@ export interface IntegracaoFreteSelectProps {
   onChange: (id: string | null) => void;
   disabled?: boolean;
   error?: string;
+  tipo?: string;
 }
 
 /**
@@ -42,6 +43,7 @@ export function IntegracaoFreteSelect({
   db,
   value,
   currentFallback,
+  tipo,
   onChange,
   disabled,
   error,
@@ -62,7 +64,7 @@ export function IntegracaoFreteSelect({
 
   const data = useMemo(() => {
     const rows = (list.data ?? [])
-      .filter((r) => isFreteSelecionavelManualmente(r.data.tipo))
+      .filter((r) => (!tipo || tipo === r.data.tipo) && isFreteSelecionavelManualmente(r.data.tipo))
       .map((r) => ({
         value: r.id,
         label: `${r.data.nome} (${tipoLabel(r.data.tipo)})`,
@@ -74,16 +76,19 @@ export function IntegracaoFreteSelect({
       });
     }
     return rows;
-  }, [list.data, value, currentFallback]);
+  }, [list.data, value, currentFallback, tipo]);
 
+  // Until the list arrives, say so — not "no active integration".
+  const carregando = list.isLoading;
   return (
     <Select
       label="Integração de frete"
       data={data}
       value={value}
       onChange={onChange}
-      placeholder="Selecione uma integração de frete"
-      nothingFoundMessage="Nenhuma integração de frete ativa."
+      placeholder={carregando ? 'Carregando integrações…' : 'Selecione uma integração de frete'}
+      nothingFoundMessage={carregando ? 'Carregando…' : 'Nenhuma integração de frete ativa.'}
+      rightSection={carregando ? <Loader size="xs" /> : undefined}
       clearable
       searchable
       disabled={disabled}

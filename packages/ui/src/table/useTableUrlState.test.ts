@@ -360,6 +360,17 @@ describe('resolveInitialTableState', () => {
     expect(resolve('sort=nome%3Aasc&nome=contains%3Aana').restored).toEqual({ scroll: 640 });
   });
 
+  it('trims terms from old links and memory while restoring offsets for the same search', () => {
+    writeListViewMemory(MEMORY_KEY, { qs: 'sort=nome%3Aasc&q=+blue++shirt+', scroll: 640 });
+    expect(resolve('').search).toBe('blue  shirt');
+    expect(resolve('q=++blue++shirt++')).toMatchObject({
+      search: 'blue  shirt',
+      restored: { scroll: 640 },
+    });
+    expect(resolve('q=blue+shirt').restored).toBeNull();
+    expect(resolve('q=+++')).toMatchObject({ search: '', restored: null });
+  });
+
   it('gives NO offset to a link that describes a different view', () => {
     // The near miss for the case above. A colleague's link, or a hand-edited
     // one, must not drop the reader 840px into a result set they never saw.

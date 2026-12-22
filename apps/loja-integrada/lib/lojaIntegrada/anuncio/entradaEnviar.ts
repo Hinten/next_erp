@@ -4,6 +4,10 @@
  * chart, and what the price, stock and listing valves allow. At each member's `corpo` task: what that
  * member's edit takes. Firestore only and never cached: every read here decides a run. No store call,
  * no credential. A fact that cannot be read is thrown, never read as absent.
+ *
+ * A KIT member's weight and box are computed from its components here, at the task that uses them
+ * (#2358, `dimensoesKitLi.ts`), never read from the kit; a kit takes nothing from the family root's
+ * values either, and a member that is no kit takes the root's COMPUTED values when the root is a kit.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import {
@@ -21,6 +25,7 @@ import {
   PRODUTO_EXTRA_DATA_DOC_ID,
   type TabelaDaDescricaoLi,
   comporDescricaoLi,
+  ehKitLi,
   lerRefTabelaDeMedidas,
   medidasDoMembroLi,
   opcoesDoMembroErpLi,
@@ -34,12 +39,14 @@ import {
   type AmbienteLi,
   FLUXO_LI,
   MODO_LI,
+  type ModoLi,
   decidirFamiliaLi,
   lerValvula,
   valvulaLigadaParaContaLi,
 } from '../core/valvulas';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import type { ErpDoFilhoLi, ErpDoPaiLi } from './corpoEdicao';
+import { calcularDimensoesDosKitsLi, lerDimensoesDosKitsLi } from './dimensoesKitLi';
 import type { EntradaDoPassoLi, InicioDaAcaoLi } from './despachoAnuncio';
 import {
   lerContaDoPreflightLi,
@@ -71,17 +78,21 @@ export async function lerEntradaEnviarLi(
   const { contaId, produtoId } = o;
   const conta = await lerContaDoPreflightLi(db, contaId);
   const dados = await lerProdutoBrutoLi(db, produtoId);
-  const raiz =
+  const lida =
     dados === null
       ? null
       : await membroDoStatusLi(db, contaId, { id: produtoId, dados }, o.vinculosDaRaiz);
-  const filhos = dados === null ? [] : await lerFilhosLi(db, contaId, produtoId);
+  const lidos = dados === null ? [] : await lerFilhosLi(db, contaId, produtoId);
+  // Every kit of the family in ONE loader: a component shared by two members is read once.
+  const kits = await lerDimensoesDosKitsLi(db, lida === null ? lidos : [lida, ...lidos]);
+  const comKit = (m: MembroDoPreflightLi): MembroDoPreflightLi => ({
+    ...m,
+    dimensoesKit: kits.get(m.id) ?? null,
+  });
+  const raiz = lida === null ? null : comKit(lida);
+  const filhos = lidos.map(comKit);
   const precoAberto = valvulaLigadaParaContaLi(lerValvula(FLUXO_LI.preco, o.ambiente), contaId);
   const estoqueAberto = valvulaLigadaParaContaLi(lerValvula(FLUXO_LI.estoque, o.ambiente), contaId);
-  const familia = decidirFamiliaLi(lerValvula(FLUXO_LI.anuncio, o.ambiente), {
-    contaId,
-    familia: produtoId,
-  });
   return {
     conta,
     credencial: 'nao-lida',
@@ -92,8 +103,14 @@ export async function lerEntradaEnviarLi(
     descricaoErp: await lerDescricaoErpLi(db, produtoId),
     tabela: dados === null ? { tipo: 'sem-tabela' } : await lerTabelaDaDescricaoLi(db, dados),
     fluxosAbertos: { preco: precoAberto, estoque: estoqueAberto },
-    simulacao: familia.modo !== MODO_LI.on,
+    simulacao: modoDoEnviarLi(o.ambiente, contaId, produtoId) !== MODO_LI.on,
   };
+}
+
+/** What the listing valve allows this family: anything but `on` is a dry run of the Enviar. */
+export function modoDoEnviarLi(ambiente: AmbienteLi, contaId: string, raizId: string): ModoLi {
+  return decidirFamiliaLi(lerValvula(FLUXO_LI.anuncio, ambiente), { contaId, familia: raizId })
+    .modo;
 }
 
 /** The produtos naming the root as parent, in `ordem` (a missing one last), then by id. */
@@ -115,7 +132,14 @@ async function lerFilhosLi(
   for (const d of docs) {
     const links = await lerVinculosDoProdutoLi(db, d.id);
     const outroDono = await outroDonoLi(db, contaId, d.id, links);
-    membros.push({ id: d.id, dados: d.dados, links, estoquesAmbiguos: [], outroDono });
+    membros.push({
+      id: d.id,
+      dados: d.dados,
+      links,
+      estoquesAmbiguos: [],
+      outroDono,
+      dimensoesKit: null,
+    });
   }
   return membros;
 }
@@ -239,6 +263,7 @@ export async function lerErpDoPaiLi(
 ): Promise<ErpDoPaiNoCorpoLi | null> {
   const dados = await lerProdutoBrutoLi(db, o.produtoId);
   if (dados === null) return null;
+  const kit = await calcularDimensoesDosKitsLi(db, [{ id: o.produtoId, dados }]);
   const descricao = comporDescricaoLi(
     {
       propria: o.ficha.descricao,
@@ -252,7 +277,10 @@ export async function lerErpDoPaiLi(
     sku: textoLi(dados, 'sku'),
     erp: {
       nome: textoLi(dados, 'nome'),
-      medidas: medidasDoMembroLi(dados, null),
+      medidas: medidasDoMembroLi(dados, null, {
+        proprias: kit.get(o.produtoId) ?? null,
+        doPai: null,
+      }),
       marcaId: o.ficha.marca,
       ficha: o.ficha,
       descricao,
@@ -295,13 +323,21 @@ export async function lerErpDoFilhoLi(
   const dados = await lerProdutoBrutoLi(db, o.produtoId);
   if (dados === null) return null;
   const doPai = await lerProdutoBrutoLi(db, o.raizId);
+  // A kit takes nothing from the root, so the root's are computed only for a member that is none.
+  const kits = await calcularDimensoesDosKitsLi(db, [
+    { id: o.produtoId, dados },
+    ...(doPai === null || ehKitLi(dados) ? [] : [{ id: o.raizId, dados: doPai }]),
+  ]);
   const grupos = await lerGruposPorIdLi(db, gruposDoMembroLi(dados));
   return {
     rotulo: rotuloDoProdutoErpLi({ id: o.produtoId, dados }),
     sku: textoLi(dados, 'sku'),
     erp: {
       nome: textoLi(dados, 'nome'),
-      medidas: medidasDoMembroLi(dados, doPai),
+      medidas: medidasDoMembroLi(dados, doPai, {
+        proprias: kits.get(o.produtoId) ?? null,
+        doPai: kits.get(o.raizId) ?? null,
+      }),
       marcaId: o.ficha.marca,
       opcoes: opcoesResolvidasLi(opcoesDoMembroErpLi(o.contaId, { dados }, grupos)),
     },

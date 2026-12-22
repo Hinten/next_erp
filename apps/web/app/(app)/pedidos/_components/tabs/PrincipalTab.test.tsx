@@ -143,6 +143,15 @@ const precoInput = () => screen.getByLabelText('Preço item 1') as HTMLInputElem
 const descontoInput = () => screen.getByLabelText('Desconto item 1') as HTMLInputElement;
 const obsField = () => screen.getByLabelText(/Observações internas/) as HTMLTextAreaElement;
 
+it('places the customer between the pricing row and items', () => {
+  render(<Host />);
+  const lista = screen.getByTestId('lista-picker');
+  const cliente = screen.getByTestId('cliente-picker');
+  const itens = screen.getByRole('heading', { name: 'Itens' });
+  expect(lista.compareDocumentPosition(cliente) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(cliente.compareDocumentPosition(itens) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 describe('PrincipalTab — state survives a tab switch (#470)', () => {
   it('keeps item qty/price/discount and notes after unmount/remount', () => {
     render(<Host />);

@@ -1,3 +1,4 @@
+export { parseSoftRead } from './zodParse';
 export {
   defineCollection,
   type CollectionHandle,

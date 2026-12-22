@@ -670,12 +670,14 @@ conta), `monitorShopeePushConfig` (daily) and step 8's
 fires none); it has its own section below. Each module's header carries its
 full contract, and `functions/DEPLOY.md` has the schedule table.
 
-⚠️ **Twelve `onSchedule` triggers in all** — nine in `functions/src/index.ts`
+⚠️ **Thirteen `onSchedule` triggers in all** — ten in `functions/src/index.ts`
 plus step 12's three in `functions/src/sweepStock.ts`. `index.test.ts` pins
-twelve, and `ci-shopee.yml`, this file and `DEPLOY.md` each say it in prose;
+thirteen, and `ci-shopee.yml`, this file and `DEPLOY.md` each say it in prose;
 they must never disagree. Only the four above are backstops: the expiry sweep
 watches a clock, step 6's escrow settlement reads money no push announces, and
-step 15b's / step 17's sweeps are the primary signal for what they cover.
+step 15b's / step 17's sweeps are the primary signal for what they cover, and
+the return audit's `reconferirAuditoriasDevolucaoShopee` re-checks
+"Auditar devolução no marketplace" verdicts (`lib/shopee/devolucoes/auditoria.ts`).
 
 - **Lost pushes.** The queue pages by ACKNOWLEDGEMENT, so **every entry is
   enqueued, persisted `failed` or parked FIRST, then one confirm per page**, and
@@ -1239,6 +1241,10 @@ The first SENDER of a price. Reasoning: `precos/README.md`.
   retry (probe B-3).
 - Manual only (`enviar-precos`; the `atualizar-precos` job, TTL 180 days,
   report shards 187). Push 22 stays `ack`: Seller Centre edits fire it too.
+- The SENDER obeys `SHOPEE_MODO_PRECO` (unset = off ⇒ 503 / job fails;
+  `dry-run` writes nothing) + `SHOPEE_CANARIO_PRECO`, logs one
+  `evento: decisao` line per item, and refuses a change past
+  `SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT` (`variacao-suspeita`). Both homes: §19.
 - ONE conta ladder for both routes, `exigirContaParaPreco`. In the job a
   cancel lets only the listing in flight finish; the report counters are
   tier-0 `increment`/`maximum`, the plan checkpoint tier-1 `lastUpdateTime`;
@@ -1542,7 +1548,7 @@ Firebase App Hosting, own backend, root `apps/shopee`. Env + secrets via the
 Firebase console / Secret Manager. The nested Cloud Functions codebase
 (`functions/`) deploys separately — see **`functions/DEPLOY.md`**, including the
 three IAM roles the receiver needs before it can enqueue. Since step 20 it
-holds **twenty** functions: twelve `onSchedule`s, five queues and three
+holds **twenty-one** functions: thirteen `onSchedule`s, five queues and three
 Firestore triggers. `firebase.shopee.deploy.json` is **inert**; running it is a
 manual coordinated human step, and the production rollout is a migration-window
 step (root CLAUDE.md rule 8, #1998).

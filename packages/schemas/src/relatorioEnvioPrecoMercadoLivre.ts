@@ -107,7 +107,7 @@ export const linhaRelatorioEnvioPrecoSchema = z
     motivo: z.string().nullable().default(null),
     /**
      * ⚠️ Capped. `UPDATE_PRECO_ERROR` carries `err.message` verbatim and ML error
-     * bodies are long; 500 uncapped rows is how a shard reaches 1 MiB and wedges
+     * bodies are long; a shard of uncapped rows is how one reaches 1 MiB and wedges
      * the job on every retry — the same reasoning as `MAX_DRAFTS_PER_FAMILY`.
      */
     erro: z.string().max(RELATORIO_ENVIO_PRECO_ERRO_MAX).nullable().default(null),
@@ -150,12 +150,31 @@ export const relatorioEnvioPrecoSchema = z
 export type RelatorioEnvioPreco = z.infer<typeof relatorioEnvioPrecoSchema>;
 
 /**
- * Rows per shard. A row is ~220 B typical and ~520 B worst case with `erro` at
- * its cap, so 500 lands at ~110 KB / ~260 KB — 4-9x headroom under Firestore's
- * 1 MiB document limit. `relatorioBalanco` halved legacy's 1000 for the same
- * reason; these rows carry more fields, so it stays at 500.
+ * Rows per shard — a WRITE-COST number, not a document-limit one. Both price jobs
+ * append to the open shard at every checkpoint, and Firestore Enterprise bills an
+ * update at the size of the WHOLE document, so each checkpoint pays for every row
+ * already in the shard: on average half a full one.
+ *
+ * Measured in production (2026-12-21): a stored row is ~480 B on Mercado Livre
+ * and ~570 B on Shopee, so the 500 rows this used to be made a 240–280 KB
+ * document rewritten once per listing. 100 rows is ~50 KB. Going lower buys
+ * little: the job document written beside it is ~40 KB by itself.
+ *
+ * ⚠️ Changing it is safe for stored runs, and must stay so: readers page by
+ * document id and read `linhas`, never `index × size`. A run in flight across the
+ * change skips some ids (`floor(rows / 500)` then `floor(rows / 100)`), and a
+ * reader that assumed contiguous ids or a fixed row count would lose rows there.
  */
-export const RELATORIO_ENVIO_PRECO_SHARD_SIZE = 500;
+export const RELATORIO_ENVIO_PRECO_SHARD_SIZE = 100;
+
+/**
+ * Rows after which a download page stops reading shards. A page is measured in
+ * ROWS because the shard size is not one number: runs recorded before it dropped
+ * hold 500 to a shard. A page counted in shards would be five times shorter for
+ * the new runs, and the web's page cap would then truncate a long report at a
+ * fifth of the rows.
+ */
+export const RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA = 2000;
 
 /** Zero-padded so LEXICAL order is shard order — which is what lets the download page by `__name__` with no index. */
 export function relatorioEnvioPrecoShardId(index: number): string {

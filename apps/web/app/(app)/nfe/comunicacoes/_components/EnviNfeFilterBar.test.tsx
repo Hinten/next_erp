@@ -48,10 +48,11 @@ describe('EnviNfeFilterBar', () => {
       ),
     ).toBeDefined();
 
-    fireEvent.change(input, { target: { value: VALID_CHAVE } });
+    fireEvent.change(input, { target: { value: ` ${VALID_CHAVE} ` } });
     expect(aplicar).toHaveProperty('disabled', false);
 
     fireEvent.click(aplicar);
+    expect(input).toHaveProperty('value', VALID_CHAVE);
     expect(onApply).toHaveBeenCalledWith({ mode: 'chave', term: VALID_CHAVE });
   });
 

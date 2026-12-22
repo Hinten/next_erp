@@ -203,19 +203,32 @@ describe('notificationForNFeResult', () => {
     expect(n.message).not.toMatch(/nenhum novo envio|emita novamente/i);
   });
 
+  it.each([
+    [ESTADO_NFE.cancelada, 'NF-e cancelada'],
+    [ESTADO_NFE.numeracaoInutilizada, 'NF-e numeração inutilizada'],
+  ])('a reused closed note (%s) points at "Desvincular NF-e"', (estado, titulo) => {
+    const n = notificationForNFeResult(
+      emitResult({ estado, reused: true, cStat: '101', xMotivo: 'Cancelamento homologado' }),
+    );
+    expect(n.title).toBe(titulo);
+    expect(n.message).toContain('Desvincular NF-e');
+    expect(n.message).toContain('cStat=101: Cancelamento homologado');
+    expect(n.message).not.toMatch(/já emitida|pulada/i);
+  });
+
   it('uses the recorded estado label for other reused results', () => {
     const n = notificationForNFeResult(
       emitResult({
-        estado: ESTADO_NFE.cancelada,
+        estado: ESTADO_NFE.rejeitada,
         reused: true,
-        cStat: '101',
-        xMotivo: 'Cancelamento homologado',
+        cStat: '204',
+        xMotivo: 'Duplicidade de NF-e',
       }),
     );
     expect(n.title).toBe('Situação da NF-e');
-    expect(n.message).toContain('Cancelada');
-    expect(n.message).toContain('cStat=101: Cancelamento homologado');
-    expect(n.message).not.toMatch(/já emitida|pulada/i);
+    expect(n.message).toContain('Rejeitada');
+    expect(n.message).toContain('cStat=204: Duplicidade de NF-e');
+    expect(n.message).not.toMatch(/Desvincular/);
   });
 });
 

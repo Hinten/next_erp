@@ -188,3 +188,69 @@ describe('e2e fixture helpers', () => {
     ).toEqual([]);
   });
 });
+
+/**
+ * No `recursiveDelete` on a path that reaches the staging project (#728/#729).
+ *
+ * `db.recursiveDelete(ref)` issues one kindless all-descendants query per call —
+ * `COLLECTION_GROUP * SELECT __name__ LIMIT 5000` — which Firestore Enterprise
+ * cannot index, so it full-scans the WHOLE database and bills every document it
+ * scanned. `stale-sweep.test.ts` guards the sweep, but nothing guarded the specs:
+ * `inicio-dashboard.vendas.e2e.spec.ts` called it in an `afterAll` from #1499
+ * until 2026-12, and in the week of 2026-12-14 that one line ran 263 times, scanned
+ * ~430k documents per call and billed 72.7M read units — 58% of staging's reads.
+ * The cost also grows on its own, because the staging database does.
+ *
+ * Use `deleteDocumentSubtree` (`@delfrance/data/admin`) instead. Emulator specs
+ * (`*.emulator.e2e.spec.ts`, a free offline backend) and Vitest files (`*.test.ts`,
+ * which never reach Firestore) are out of scope.
+ */
+const RECURSIVE_DELETE_CALL = /\.recursiveDelete\s*\(/;
+
+/** Comments are prose: a docblock may NAME the banned call, only code may make it. */
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+function callsRecursiveDelete(source: string): boolean {
+  return RECURSIVE_DELETE_CALL.test(stripComments(source));
+}
+
+describe('e2e cleanup cost', () => {
+  const stagingFiles = tsFiles(E2E_DIR).filter(
+    (file) => !file.endsWith('.emulator.e2e.spec.ts') && !file.endsWith('.test.ts'),
+  );
+
+  it('finds the staging-facing e2e files it is supposed to police', () => {
+    expect(stagingFiles.length).toBeGreaterThan(30);
+  });
+
+  it('flags a real call and ignores the name in a comment', () => {
+    expect(callsRecursiveDelete('await db().recursiveDelete(db().doc(id));')).toBe(true);
+    expect(callsRecursiveDelete('await db()\n  .recursiveDelete (ref);')).toBe(true);
+    // Near-misses: the shapes `stale-sweep.ts` legitimately carries in prose.
+    expect(callsRecursiveDelete('// never db.recursiveDelete(ref) here')).toBe(false);
+    expect(callsRecursiveDelete('/** went through `database.recursiveDelete(ref)` */')).toBe(false);
+    expect(callsRecursiveDelete('await deleteDocumentSubtree(db(), ref);')).toBe(false);
+  });
+
+  it('never calls recursiveDelete against staging (#728/#729)', () => {
+    const offenders = stagingFiles
+      .filter((file) => callsRecursiveDelete(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(E2E_DIR, file));
+
+    expect(
+      offenders,
+      [
+        'These staging-facing e2e files call `recursiveDelete`, whose kindless',
+        '`COLLECTION_GROUP *` query full-scans the whole Enterprise database on',
+        'every call (#728/#729):',
+        '',
+        ...offenders.map((file) => `  - ${file}`),
+        '',
+        "Use `deleteDocumentSubtree` from '@delfrance/data/admin' instead, and",
+        'assert its `failedDeletes === 0` and `truncated === false`.',
+      ].join('\n'),
+    ).toEqual([]);
+  });
+});

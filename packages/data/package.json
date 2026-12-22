@@ -18,6 +18,7 @@
     "./admin/cli": "./src/admin/cli/index.ts",
     "./admin/cache": "./src/admin/cache/index.ts",
     "./admin/avisos": "./src/admin/avisos/index.ts",
+    "./admin/auditoria-devolucao": "./src/admin/auditoriaDevolucao/index.ts",
     "./admin/clientes": "./src/admin/clientes/index.ts",
     "./admin/collections": "./src/admin/collections/index.ts",
     "./admin/estoque": "./src/admin/estoque/index.ts",

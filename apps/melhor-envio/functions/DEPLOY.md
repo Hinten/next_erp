@@ -1,7 +1,13 @@
 # Melhor Envio notification Functions
 
+> **Production** deploys of this codebase run from CI once it is switched on: a
+> push to `production` runs `.github/workflows/deploy-functions-production.yml`
+> (`tools/deploy-env/CI-DEPLOY.md`). The steps below stay for staging and for
+> anything CI refuses (it never passes `--force`). Never run them against
+> production while a CI deploy is in progress.
+
 This codebase receives notification tasks dispatched by the Melhor Envio App
-Hosting backend and retries persisted failures on a 30-minute schedule.
+Hosting backend and retries persisted failures on a ten-minute schedule.
 
 ## Exports
 

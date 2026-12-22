@@ -34,7 +34,11 @@
  *  3. the task may not lower (`baixar` false) and the send would lower ANY buyer price — the full
  *     price, a positive promotion, or the effective price (a NEW promotion where the store shows
  *     none included) ⇒ `nao-baixado`, naming the leaves that went down. A clear never lowers;
- *  4. otherwise `enviar`, with the builder inputs taken FROM THE DECIDING READ: the target, the
+ *  4. the send would move the full price or the price the buyer pays by MORE than the configured
+ *     bound, up or down (the change guard, `variacaoPrecoLi.ts`; an unreadable store price included,
+ *     while an empty or 0 one bounds nothing: the first price) ⇒ `variacao-suspeita`, naming the leaves and the move — WHATEVER `baixar`
+ *     says: ticking "permitir baixar preços" lets a lowering through (3), never a large one;
+ *  5. otherwise `enviar`, with the builder inputs taken FROM THE DECIDING READ: the target, the
  *     configured clear, the store's own `preco_custo` RAW (never folded, never the ERP's) and the
  *     guard's `sob_consulta`. The builder's verdict on that custo rides along, so the run can log
  *     the one WARNING when it had to omit it.
@@ -59,6 +63,7 @@ import {
 } from '@delfrance/schemas';
 
 import type { TipoEscritaPrecoLi } from '../core/escrita';
+import { type FolhaVariacaoPrecoLi, variacaoPrecoLi } from './variacaoPrecoLi';
 
 /* -------------------------------------------------------------------------- */
 /*                                The write kind                               */
@@ -139,6 +144,12 @@ export type DecisaoEnvioPrecoLi =
   | { readonly tipo: 'refletido' }
   | { readonly tipo: 'nao-baixado'; readonly folhas: readonly FolhaBaixaPrecoLi[] }
   | {
+      readonly tipo: 'variacao-suspeita';
+      readonly folhas: readonly FolhaVariacaoPrecoLi[];
+      /** The largest move in whole percent; `null` when the store showed no price to compare. */
+      readonly pct: number | null;
+    }
+  | {
       readonly tipo: 'enviar';
       /** The package builder's inputs: the engine refuses any custo or `sob_consulta` but the read's. */
       readonly entrada: EntradaPrecoProdutoLi;
@@ -154,6 +165,8 @@ export function decidirEnvioPrecoLi(a: {
   readonly sobConsulta: boolean;
   readonly baixar: boolean;
   readonly forma: FormaPromoLimpaLi;
+  /** The change guard's bound, in whole percent (`lerVariacaoMaxPrecoLi`). */
+  readonly variacaoMaxPct: number;
 }): DecisaoEnvioPrecoLi {
   // Only the two leaves a send SETS and a buyer sees: never the custo.
   const atual = { cheio: a.detalhe.preco_cheio, promocional: a.detalhe.preco_promocional };
@@ -168,6 +181,10 @@ export function decidirEnvioPrecoLi(a: {
     if (baixa.promocional) folhas.push('promocional');
     if (baixa.efetivo) folhas.push('efetivo');
     return { tipo: 'nao-baixado', folhas };
+  }
+  const variacao = variacaoPrecoLi({ alvo, atual, limitePct: a.variacaoMaxPct });
+  if (variacao.tipo === 'suspeita') {
+    return { tipo: 'variacao-suspeita', folhas: variacao.folhas, pct: variacao.pct };
   }
   const entrada: EntradaPrecoProdutoLi = {
     alvo,
@@ -196,6 +213,8 @@ export function planoPrecoLi(a: {
   readonly idLi: number;
   readonly baixar: boolean;
   readonly forma: FormaPromoLimpaLi;
+  /** The change guard's bound, in whole percent (`lerVariacaoMaxPrecoLi`). */
+  readonly variacaoMaxPct: number;
 }): PlanoPrecoLi {
   const guarda = guardaDoDetalhePrecoLi(a.detalhe, a.idLi);
   if (guarda.tipo !== 'ok') return guarda;
@@ -205,5 +224,6 @@ export function planoPrecoLi(a: {
     sobConsulta: guarda.sobConsulta,
     baixar: a.baixar,
     forma: a.forma,
+    variacaoMaxPct: a.variacaoMaxPct,
   });
 }

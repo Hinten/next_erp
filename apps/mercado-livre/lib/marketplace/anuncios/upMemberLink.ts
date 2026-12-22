@@ -129,6 +129,12 @@ export function familyMemberQuery(db: Firestore, pmlOuterRef: string): Query {
 export interface MembroDaFamilia {
   updateTime?: Timestamp;
   itemId: string;
+  /**
+   * The member's own last-known ML status, or null when never observed. Read by
+   * `link-anuncio` only, to prefer a live member; the fold re-reads members
+   * inside its own transaction and never trusts this copy.
+   */
+  status: string | null;
   memberDocId: string;
   memberProdutoId: string;
   pmlOuterRef: string;
@@ -174,6 +180,7 @@ export async function membrosDaFamilia(
     membros.push({
       updateTime: d.updateTime,
       itemId: raw.itemId,
+      status: typeof raw.status === 'string' && raw.status !== '' ? raw.status : null,
       memberDocId: d.id,
       memberProdutoId: d.ref.parent?.parent?.id ?? '',
       pmlOuterRef,

@@ -257,6 +257,31 @@ test.describe('Theme readability — populated component states', () => {
 
         await test.step('populated sales-report total, bucket legend and state detail', async () => {
           await page.goto('/relatorios/vendas');
+          const annual = page.getByRole('tab', { name: 'Comparativo anual' });
+          await expect(annual).toHaveAttribute('aria-selected', 'true');
+          await page.getByLabel('Data inicial', { exact: true }).fill(reportFixtures.day);
+          await page.getByLabel('Data final', { exact: true }).fill(reportFixtures.day);
+          await page.getByRole('button', { name: 'Consultar', exact: true }).click();
+          const stores = page.getByRole('combobox', { name: 'Loja', exact: true });
+          await expect(stores).toBeVisible({ timeout: 20000 });
+          await stores.click();
+          await page.getByRole('option', { name: reportFixtures.store, exact: true }).click();
+          const net = page.getByRole('region', { name: 'Vendas líquidas', exact: true });
+          // 4 × R$50 charged, less a R$25 return. The R$107 purchase is unrelated.
+          await expect(net.getByText(/^R\$\s*175,00$/)).toBeVisible();
+          await expect(net.getByText(/Ano anterior · R\$\s*100,00/)).toBeVisible();
+          await expect(net.getByText(/\+75%/)).toBeVisible();
+          await expect(page.locator('.recharts-bar-rectangle path').first()).toBeVisible();
+          const details = page.getByRole('button', { name: 'Detalhamento diário' });
+          await details.click();
+          await expect(page.getByRole('table', { name: 'Detalhamento diário' })).toContainText(
+            '12/06/2025',
+          );
+          await audit(
+            [annual, net.getByText('Vendas líquidas'), net.getByText(/^R\$\s*175,00$/), details],
+            [],
+          );
+          await page.getByRole('tab', { name: 'Por estado' }).click();
           const heading = page.getByRole('heading', { name: 'Vendas por estado', exact: true });
           const start = page.getByLabel('Data inicial', { exact: true });
           const end = page.getByLabel('Data final', { exact: true });
