@@ -230,6 +230,72 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByRole('cell', { name: 'c1' })).toBeTruthy();
   });
 
+  describe('the components of a new kit', () => {
+    const child = (id: string, sku: string, componentes: unknown[]) => ({
+      produtoId: id,
+      versao: null,
+      antes: null,
+      depois: {
+        ...product,
+        nome: 'Kit ' + id,
+        sku,
+        filhoUnicoId: null,
+        ordem: 0,
+        ehKit: true,
+        componentes,
+      },
+    });
+    const kit = (variacoes: unknown[], filhoUnicoId: string | null = null): Proposal => ({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Kit', componentes: [{ produtoId: 'pai', quantidade: 1 }] },
+      preview: {
+        produtoId: 'k1',
+        antes: null,
+        depois: {
+          ...product,
+          nome: 'Kit',
+          sku: 'KIT',
+          filhoUnicoId,
+          ehKit: true,
+          componentes: [{ produtoId: 'pai', quantidade: 1 }],
+        },
+        variacoes,
+        componentes: [
+          { produtoId: 'pai', nome: 'Camisa', sku: 'CAM', custo: 10 },
+          { produtoId: 'cp', nome: 'Camisa P', sku: 'CAM-P', custo: 10 },
+          { produtoId: 'cm', nome: 'Camisa M', sku: 'CAM-M', custo: 10 },
+        ],
+      },
+    });
+
+    it('shows each variation with its own components by name, and marks an empty one', () => {
+      mount(
+        kit([
+          child('kp', 'KIT-P', [{ produtoId: 'cp', quantidade: 2 }]),
+          child('km', 'KIT-M', [{ produtoId: 'cm', quantidade: 3 }]),
+          child('kg', 'KIT-G', []),
+        ]),
+      );
+      fireEvent.click(tab(/^Kit/));
+      const p = screen.getByRole('table', { name: 'Componentes: KIT-P – Kit kp' });
+      expect(within(p).getByRole('cell', { name: 'Camisa P' })).toBeTruthy();
+      expect(within(p).getByRole('cell', { name: '2' })).toBeTruthy();
+      expect(within(p).queryByRole('cell', { name: 'Camisa M' })).toBeNull();
+      const m = screen.getByRole('table', { name: 'Componentes: KIT-M – Kit km' });
+      expect(within(m).getByRole('cell', { name: 'Camisa M' })).toBeTruthy();
+      expect(screen.getAllByText('Sem componentes')).toHaveLength(1);
+      expect(screen.getByText('KIT-G – Kit kg')).toBeTruthy();
+    });
+
+    it('does not list the hidden member of a kit without variations', () => {
+      const member = child('un', 'KIT', [{ produtoId: 'pai', quantidade: 1 }]);
+      mount(kit([{ ...member, depois: { ...member.depois, nome: 'Kit' } }], 'un'));
+      fireEvent.click(tab(/^Kit/));
+      expect(screen.getAllByRole('table', { name: /^Componentes: / })).toHaveLength(1);
+    });
+  });
+
   it('lists the input keys the editor does not show, for a new produto', () => {
     mount({
       ...edit,

@@ -23,6 +23,7 @@ import {
   produtoFieldOverridesEditar,
   produtoObjectViewSchema,
 } from '../_components/produtoFields';
+import { KitRecipes } from './KitRecipes';
 import { object, price, shown } from './presentation';
 import { useGrupos } from './variationNames';
 import {
@@ -161,9 +162,7 @@ export function ProductProposalEditor({
       label: 'Componentes do kit',
       section: SECTION_KIT,
       editable: false,
-      renderInput: () => (
-        <ProposalKit recipe={view.after.componentes} info={p.preview.componentes} />
-      ),
+      renderInput: () => <KitRecipes preview={p.preview} />,
     };
     return out;
   }, [view, db, m, listas, listasSnap.error?.message, p.preview]);
@@ -286,46 +285,6 @@ function ProposalVariations({ rows }: { rows: unknown }) {
                     </Text>
                   )}
                 </Table.Td>
-              </Table.Tr>
-            );
-          })}
-        </Table.Tbody>
-      </Table>
-    </Table.ScrollContainer>
-  );
-}
-
-function ProposalKit({ recipe, info }: { recipe: unknown; info: unknown }) {
-  const rows = Array.isArray(recipe) ? recipe.filter(object) : [];
-  const details = new Map(
-    (Array.isArray(info) ? info.filter(object) : []).map((c) => [c.produtoId, c]),
-  );
-  if (!rows.length)
-    return (
-      <Text size="sm" c="dimmed">
-        Este produto não é um kit.
-      </Text>
-    );
-  return (
-    <Table.ScrollContainer minWidth={420}>
-      <Table withTableBorder striped verticalSpacing="xs">
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Componente</Table.Th>
-            <Table.Th>SKU</Table.Th>
-            <Table.Th>Quantidade</Table.Th>
-            <Table.Th>Custo</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {rows.map((row, i) => {
-            const d = details.get(row.produtoId);
-            return (
-              <Table.Tr key={i}>
-                <Table.Td>{shown(d?.nome ?? row.produtoId)}</Table.Td>
-                <Table.Td>{shown(d?.sku)}</Table.Td>
-                <Table.Td>{shown(row.quantidade)}</Table.Td>
-                <Table.Td>{price(d?.custo)}</Table.Td>
               </Table.Tr>
             );
           })}
