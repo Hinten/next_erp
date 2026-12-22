@@ -98,6 +98,8 @@ function mergeDeep(base: DocData, patch: DocData): DocData {
 
 class FakeDb {
   readonly cols = new Map<string, Map<string, DocData>>();
+  /** `batch.commit()` calls so far, failed ones included — what a checkpoint costs. */
+  commits = 0;
   private autoN = 0;
 
   private col(path: string): Map<string, DocData> {
@@ -189,7 +191,8 @@ class FakeDb {
         ops.push(() => ref.set(data, opts));
         return b;
       },
-      async commit() {
+      commit: async () => {
+        this.commits += 1;
         for (const op of ops) await op();
       },
     };
@@ -1867,6 +1870,159 @@ describe('processPriceSyncJob — the durable per-item report', () => {
       preco: 50, // intended
       precoAnterior: 90, // still what the listing carries
     });
+  });
+});
+
+/* ------------------------- gate (9): when it checkpoints ------------------------- */
+
+// Every checkpoint rewrites two documents that grow with the run, and Firestore
+// bills each at its full size — so the COUNT of commits is the cost under test.
+describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed send never waits', () => {
+  /** Already at the target price ⇒ gate 2 skips it. */
+  const igual = (id: string) => mlItem(id, { price: 50, base_price: 50 });
+  const linhas = (db: FakeDb, jobId: string): DocData[] =>
+    [...db.docs(`${JOBS_PATH}/${jobId}/relatorios`).values()].flatMap((shard) =>
+      Object.values((shard as { linhas: Record<string, DocData> }).linhas),
+    );
+  const motivos = (db: FakeDb, jobId: string): unknown[] =>
+    linhas(db, jobId).map((l) => l.motivo ?? l.resultado);
+  const rodar = (db: FakeDb, api: ReturnType<typeof makeApi>, jobId: string, tentativa = 0) =>
+    processPriceSyncJob(runDeps(db, api), { jobId, integracaoId: CONTA }, tentativa);
+
+  it('⭐ a dispatch of ten skips commits ONCE, with all ten recorded', async () => {
+    const db = new FakeDb();
+    const ids = Array.from({ length: 10 }, (_, i) => `MLB${String(i)}`);
+    seedJob(db, 'g9a', { fila: ids.map((id) => draft(id)), planejamentoConcluido: true });
+    const api = makeApi(Object.fromEntries(ids.map((id) => [id, igual(id)])));
+
+    expect(await rodar(db, api, 'g9a')).toBe('done');
+
+    expect(db.commits).toBe(1);
+    expect(db.docs(JOBS_PATH).get('g9a')).toMatchObject({
+      pulados: 10,
+      fila: [],
+      filaRestante: 0,
+      relatorioLinhas: 10,
+    });
+    expect(linhas(db, 'g9a').map((l) => l.anuncioId)).toEqual(ids);
+  });
+
+  it('⭐ a DRY RUN of would-be sends commits once too — it sends nothing', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9b', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+    const api = makeApi({ A: mlItem('A'), B: mlItem('B'), C: mlItem('C') });
+
+    await processPriceSyncJob(
+      runDeps(db, api, { valvula: () => ({ ...VALVULA_ABERTA, modo: MODO_PRECO.dryRun }) }),
+      { jobId: 'g9b', integracaoId: CONTA },
+      0,
+    );
+
+    expect(motivos(db, 'g9b')).toEqual(['SIMULADO', 'SIMULADO', 'SIMULADO']);
+    expect(db.commits).toBe(1);
+  });
+
+  it('NEAR MISS: three landed sends commit three times — a crash may replay only one', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9c', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+    const api = makeApi({ A: mlItem('A'), B: mlItem('B'), C: mlItem('C') });
+
+    await rodar(db, api, 'g9c');
+
+    expect(db.docs(JOBS_PATH).get('g9c')).toMatchObject({ enviados: 3 });
+    expect(db.commits).toBe(3);
+  });
+
+  it('NEAR MISS: a FAILURE commits at once too — it stamped the listing', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9d', { fila: [draft('SUMIU'), draft('B')], planejamentoConcluido: true });
+    // `SUMIU` answers 404 ⇒ `falha`; `B` is a skip.
+    await rodar(db, makeApi({ B: igual('B') }), 'g9d');
+
+    expect(db.docs(JOBS_PATH).get('g9d')).toMatchObject({ falhas: 1, pulados: 1 });
+    expect(db.commits).toBe(2);
+  });
+
+  it('a send carries the skips before it, in order; the skip after it lands at the end', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9e', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+
+    await rodar(db, makeApi({ A: igual('A'), B: mlItem('B'), C: igual('C') }), 'g9e');
+
+    expect(db.commits).toBe(2);
+    expect(motivos(db, 'g9e')).toEqual(['PRECO_ANTIGO_IGUAL', 'enviado', 'PRECO_ANTIGO_IGUAL']);
+  });
+
+  it('⚠️ a rethrown 5xx records the skips before it — the retry starts at the item that threw', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9f', { fila: [draft('A'), draft('CRASH')], planejamentoConcluido: true });
+    const api = makeApi({ A: igual('A') });
+    api.getItem.mockImplementation(async (id: string) => {
+      if (id === 'A') return igual('A');
+      throw new MercadoLivreHttpError('quinhentos', 500, null);
+    });
+
+    await expect(rodar(db, api, 'g9f')).rejects.toThrow('quinhentos');
+
+    const job = db.docs(JOBS_PATH).get('g9f')!;
+    expect(job).toMatchObject({ status: 'running', pulados: 1, filaRestante: 1 });
+    expect(job.fila).toMatchObject([{ itemId: 'CRASH' }]);
+    expect(motivos(db, 'g9f')).toEqual(['PRECO_ANTIGO_IGUAL']);
+  });
+
+  it('⚠️ and on the FINAL attempt the failed run counts only what was not attempted', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9g', { fila: [draft('A'), draft('CRASH')], planejamentoConcluido: true });
+    const api = makeApi();
+    api.getItem.mockImplementation(async (id: string) => {
+      if (id === 'A') return igual('A');
+      throw new MercadoLivreHttpError('quinhentos', 500, null);
+    });
+
+    expect(await rodar(db, api, 'g9g', PRICE_SYNC_MAX_ATTEMPTS - 1)).toBe('failed');
+
+    expect(db.docs(JOBS_PATH).get('g9g')).toMatchObject({ filaRestante: 1, erro: 'quinhentos' });
+    expect(motivos(db, 'g9g')).toEqual(['PRECO_ANTIGO_IGUAL', 'JOB_INTERROMPIDO']);
+  });
+
+  it('a 429 after a skip records both in ONE commit, the limited draft still queued', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9h', { fila: [draft('A'), draft('B')], planejamentoConcluido: true });
+    const api = makeApi();
+    api.getItem.mockImplementation(async (id: string) => {
+      if (id === 'A') return igual('A');
+      throw new MercadoLivreHttpError('rate limited', 429, null, 7);
+    });
+
+    expect(await rodar(db, api, 'g9h')).toBe('continued');
+
+    const job = db.docs(JOBS_PATH).get('g9h')!;
+    expect(job).toMatchObject({ pulados: 1, pausas: 1 });
+    expect(job.fila).toMatchObject([{ itemId: 'B' }]);
+    expect(db.commits).toBe(1);
+  });
+
+  it('a checkpoint that FAILED is not tried again on the way out', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9i', { fila: [draft('A'), draft('B')], planejamentoConcluido: true });
+    let tentativas = 0;
+    db.batch = () =>
+      ({
+        set() {
+          return this;
+        },
+        commit: async () => {
+          tentativas += 1;
+          throw new Error('commit falhou');
+        },
+      }) as unknown as ReturnType<FakeDb['batch']>;
+
+    // A skip, then the send whose own checkpoint is the one that fails.
+    await expect(rodar(db, makeApi({ A: igual('A'), B: mlItem('B') }), 'g9i')).rejects.toThrow(
+      'commit falhou',
+    );
+
+    expect(tentativas).toBe(1);
   });
 });
 

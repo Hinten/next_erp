@@ -83,7 +83,7 @@ The families are the seam, not a filing convention.
   `scripts/enviar-precos.ts`.
 - **The job (second PR)** — `atualizarPrecos.ts` (the account-wide job: the
   start with its one-active guard, one dispatch that plans a page or drains a
-  slice, the per-item batch checkpoint, the pause and the park, the cancel, and
+  slice, the batch checkpoint, the pause and the park, the cancel, and
   the folder's ONE transaction, the class-B finalize) and
   `shopeePriceSyncTasks.ts` (the scheduler: the region-qualified
   `processShopeePriceSync` queue path, and the `SHOPEE_TASKS_DISABLED` valve
@@ -683,7 +683,7 @@ table lowered freely. The split is kept on purpose — a bulk run over every
 listing of a conta must not quietly lower prices an operator never looked at,
 and a push the operator aimed at named produtos is exactly that look.
 
-## 13. The job: identities at plan, prices at drain, one checkpoint per item
+## 13. The job: identities at plan, prices at drain, one checkpoint per sent item
 
 `POST /api/marketplace/shopee/atualizar-precos` (`PERM.integracao.write`)
 takes `{ integracaoId, baixarPreco? }` and answers **202 `{ jobId }`** once the
@@ -736,7 +736,8 @@ once:
    READ, then the conta verdict runs — the only place a Shopee client is built
    and the shop read spent — then ONE batched base reader serves the whole
    lote. Per listing: re-read the `status`, read its `precos` NOW, price it,
-   send it through the manual push's own per-item sender, checkpoint.
+   send it through the manual push's own per-item sender; checkpoint as
+   described below.
 5. Re-enqueue itself (after one more `status` read), or finish: `completed`
    with `relatorioCompleto: true`, through the one transaction below.
 
@@ -756,15 +757,20 @@ identities only, and each listing's `precos` are read through
 `precificarItem` and the sender run — the manual push's send-time read (§1). A
 produto deleted between plan and drain reads `preco-nao-encontrado`.
 
-⚠️ **The checkpoint is PER ITEM, and it is ONE batch** (reconcile C-p). After
-every drained listing the job patch — the consumed head of `fila`, the
-counters, the capped samples, the cursor — and that listing's report rows
-commit in ONE `db.batch()`. Written apart there are two windows and both lose:
+⚠️ **The checkpoint is ONE batch, and a SENT listing never waits for it**
+(reconcile C-p). The job patch — the consumed head of `fila`, the counters, the
+capped samples, the cursor — and the drained listings' report rows commit in
+ONE `db.batch()`. Written apart there are two windows and both lose:
 row-then-consume duplicates the listing on a retry, consume-then-row drops its
-rows. Per item rather than per dispatch, because a crash then replays AT MOST
-ONE landed send, which the sender's skip-if-equal reads back as `pulado
-preco-igual`: the price is right and the report under-reports one row set per
-crash (register 147). It is a batch and not a transaction, and it never writes
+rows. A listing with any row that is not `pulado` commits at once, because a
+crash then replays AT MOST ONE landed send, which the sender's skip-if-equal
+reads back as `pulado preco-igual`: the price is right and the report
+under-reports one row set per crash (register 147). Listings skipped WHOLE share
+one checkpoint, at the latest when the lote ends — its end, a cancel, a pause or
+a throw: Firestore bills an update at the size of the whole document, and this
+batch rewrites two that grow, so one per skip made a run that sent nothing cost
+as much as one that sent everything (~230 write units per listing, measured
+2026-12-21). A crash replays those skips onto the same row keys. It is a batch and not a transaction, and it never writes
 `status`, so it cannot clobber a terminal stamp. Its two report counters are
 TIER 0 (root `CLAUDE.md` rule 7): `relatorioLinhas` is
 `FieldValue.increment(<rows it adds>)` and `relatorioShards` is
