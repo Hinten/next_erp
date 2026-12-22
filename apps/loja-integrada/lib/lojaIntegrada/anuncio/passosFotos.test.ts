@@ -1248,6 +1248,7 @@ describe('the main product at a photo step', () => {
   const RECUSAS = [
     ['in the trash', { removido: true }, C.produtoRemovido],
     ['blocked', { bloqueado: true }, C.produtoBloqueado],
+    ['blocked and in the trash', { bloqueado: true, removido: true }, C.produtoRemovido],
     ['gone', null, C.produtoNaoEncontrado],
   ] as const;
 
