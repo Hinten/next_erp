@@ -12,6 +12,7 @@ import {
 } from '@delfrance/schemas';
 import { mlStrictChart, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { z } from 'zod';
+import { PERM } from '@delfrance/auth';
 import { getDb } from '../lib/admin';
 import { authorize, consumeBudget, controlRef, digest, scopes, type Principal } from './auth';
 import { provider, consent } from './oauth';
@@ -198,6 +199,138 @@ it('creates a product with its size chart in one approval and refuses a chart ch
   } finally {
     preflight.mockRestore();
   }
+});
+
+it('chooses and links a size chart with no account, no integration permission and no Mercado Livre call', async () => {
+  const [conta, outra, grupoId, tabMediId] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  const chart = (sizes: string[]) =>
+    editedGuide(
+      mlStrictChart.parse({
+        domain_id: 'MLB-T_SHIRTS',
+        nome: 'Guia adulto',
+        tipo: 'BODY_MEASURE',
+        main_attribute_id: 'SIZE',
+        attributes: [],
+        rows: sizes.map((varianteId) => ({
+          varianteId,
+          attributes: [{ id: 'SIZE', value_name: varianteId.toUpperCase() }],
+        })),
+      }),
+      grupoId,
+      null,
+      false,
+    );
+  // Neither account document exists, as in a project not connected to Mercado Livre.
+  await tabelaDeMedidasCollection.docRef(db, {}, tabMediId).set({
+    nome: 'Camisetas ' + tabMediId,
+    codigo: null,
+    descricao: null,
+    ultimaModificacao: Date.now(),
+    tabelasDeMedidasMercadoLivre: {
+      [conta]: { tabelas: [chart(['p', 'm'])] },
+      [outra]: { tabelas: [chart(['p'])] },
+    },
+  });
+  const mask = PERM.produto.read | PERM.produto.write;
+  const agent = { ...delegated, mask };
+  const reviewer = { ...operator, mask };
+  const confirm = (id: string) => ({
+    ...approve(id),
+    confirmations: ['A tabela vale para todo o produto, inclusive nas outras contas e canais.'],
+  });
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote');
+  try {
+    expect(
+      await runTool(db, agent, 'buscar_tabelas_medidas', { nome: 'Camisetas ' + tabMediId }),
+    ).toMatchObject({
+      preview: { tabelas: [{ tabMediId, guias: [{ chartIndex: 0 }, { chartIndex: 0 }] }] },
+    });
+    expect(await runTool(db, agent, 'obter_tabela_medidas', { tabMediId })).toMatchObject({
+      preview: { tabMediId, integracaoId: null },
+    });
+    const id = randomUUID();
+    expect(
+      await runTool(db, agent, 'propor_produto', {
+        requestId: id,
+        sku: 'SC' + id.slice(0, 8),
+        nome: 'Camiseta',
+        variacoes: ['p', 'm'].map((varianteId) => ({ grupoId, varianteId })),
+        tabelaMedidas: { tabMediId },
+      }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, reviewer, confirm(id))).toMatchObject({ status: 'applied' });
+    const product = produtoCollection.docRef(db, {}, id);
+    expect((await product.get()).get('tabelaDeMedidasModaUid')).toBe(
+      'documents/tabMedi/' + tabMediId,
+    );
+
+    await product.update({ tabelaDeMedidasModaUid: null });
+    const target = { produtoId: id, tabMediId };
+    const linkId = randomUUID();
+    expect(
+      await runTool(db, agent, 'propor_vinculo_tabela', { ...target, requestId: linkId }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, reviewer, confirm(linkId))).toMatchObject({ status: 'applied' });
+
+    // A listing in any account blocks the account-free link.
+    await product.update({ tabelaDeMedidasModaUid: null });
+    await produtoMercadoLivreLinkCollection
+      .docRef(db, { produtoId: id }, 'listing')
+      .set({ contaOuterRef: 'documents/integracao/' + conta });
+    const blockedId = randomUUID();
+    expect(
+      await runTool(db, agent, 'propor_vinculo_tabela', { ...target, requestId: blockedId }),
+    ).toMatchObject({ status: 'draft', blocked: [expect.stringContaining(conta)] });
+    // No call above got further than the check that finds nothing to ask.
+    for (const { value } of preflight.mock.settledResults) expect(value).toBeUndefined();
+    preflight.mockClear();
+
+    // Naming an account still needs the integration permission, before anything is asked.
+    for (const name of [
+      'buscar_tabelas_medidas',
+      'obter_tabela_medidas',
+      'avaliar_compatibilidade_tabela',
+    ])
+      await expect(
+        runTool(db, agent, name, {
+          ...(name === 'buscar_tabelas_medidas' ? {} : { tabMediId }),
+          ...(name === 'avaliar_compatibilidade_tabela' ? { produtoId: id } : {}),
+          integracaoId: conta,
+        }),
+      ).rejects.toThrow(/leitura a integrações/);
+    expect(preflight).not.toHaveBeenCalled();
+  } finally {
+    preflight.mockRestore();
+  }
+
+  // A stored proposal that names an account stays hidden without that permission.
+  await integracaoCollection.docRef(db, {}, conta).set({
+    user_id: 7,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.mercadoLivre,
+  });
+  const other = randomUUID();
+  await produtoCollection.docRef(db, {}, other).set({ nome: 'Sem anúncio' });
+  const named = randomUUID();
+  await runTool(db, delegated, 'propor_vinculo_tabela', {
+    requestId: named,
+    integracaoId: conta,
+    produtoId: other,
+    tabMediId,
+  });
+  await expect(review(db, reviewer, { action: 'get', id: named })).rejects.toThrow();
+  expect(await review(db, operator, { action: 'get', id: named })).toMatchObject({ id: named });
 });
 
 it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {

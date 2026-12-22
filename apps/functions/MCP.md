@@ -254,8 +254,12 @@ existing migration queue and preserve the receipts.
 - Toggle `publicado` and `propagatePriceToChildren` through
   `propor_alteracao_produto`. Each requires its own confirmation. Edit one
   Google Merchant field and check the others are kept.
-- Search ERP charts first, then request seller charts or domain specifications
-  with `buscar_tabelas_medidas`. Use explicit row-to-variation identities
+- Search ERP charts first. Searching and reading them needs no account: omit
+  `integracaoId` and `buscar_tabelas_medidas` and `obter_tabela_medidas` return
+  the stored guides of every account, each with its own `integracaoId`. These
+  calls need only the product read permission. Naming an account also requires
+  the integration read permission. Seller charts (`origem: ml`, `chartId`) and
+  domain specifications query Mercado Livre and require `integracaoId`. Use explicit row-to-variation identities
   when importing. Review source measurements beside the photo. Leave unclear
   cells pending. Never infer a value to resolve a duplicate. Use the existing
   `/medidas` editor for assisted extraction and manual corrections.
@@ -268,16 +272,25 @@ existing migration queue and preserve the receipts.
   Reconcile an already successful upload by its ID if a later link fails.
   Publication remains a separate operator decision.
 - Propose a new product with size variations and `tabelaMedidas`
-  (`integracaoId`, `tabMediId`, optional `chartIndex`). The review shows the
-  row of each variation; a size without exactly one row blocks the proposal,
-  and a guide not yet sent to Mercado Livre only warns. Approval writes
+  (`tabMediId`, optional `integracaoId` and `chartIndex`). The review shows the
+  row of each variation. Without `integracaoId`, the guides of every account
+  are checked and shown under their account, and a warning says that Mercado
+  Livre was not consulted. The proposal is blocked when no guide has exactly one
+  row for each variation. A table with no guides is accepted with a warning,
+  because it has no rows to check. With `integracaoId`, only that account's
+  guides count, `chartIndex` may name one of them, and a guide not yet sent to
+  Mercado Livre only warns. Approval writes
   `tabelaDeMedidasModaUid` with the product, in the same transaction. No
   Mercado Livre call is made, so this works without `ERP_MCP_ML_URL`. A chart
   edited before approval turns the review into a conflict.
-- `propor_vinculo_tabela` links an existing product. With listings in the
-  account it checks every listing; with none, it runs the same row check as
-  `propor_produto` and skips the Mercado Livre preflight, so it also works
-  without `ERP_MCP_ML_URL`.
+- `propor_vinculo_tabela` links an existing product. Without `integracaoId` it
+  runs the same row check as `propor_produto` and never contacts Mercado Livre.
+  It blocks a product with a Mercado Livre listing in any account, because the
+  guide each listing gets depends on its category and on the guide as sent,
+  which only the account can confirm. Name the account, or choose the chart on
+  the product screen. With `integracaoId` it checks every listing in that
+  account; with none there, it runs the row check and skips the Mercado Livre
+  preflight, so it also works without `ERP_MCP_ML_URL`.
 - Simulate increases, check propagation and confirm individual increases
   above 20%. Families with Loja Integrada links are held pending
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes
