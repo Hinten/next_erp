@@ -366,7 +366,11 @@ export type DecisaoFotosLi =
         | 'tabela-nao-encontrada'
         | 'muitas-fotos';
     }
-  /** Our set is right; delete only these other photos. */
+  /**
+   * Our set is right; delete only these other photos (phase `apagando-antigas`). The record goes on
+   * with the counts line 5 took: today's `lista` and `totalFotos` for a `mantida` one, its own for a
+   * `completa` one.
+   */
   | { readonly acao: 'apagar-extras'; readonly ids: readonly number[] }
   /**
    * Store today's `lista` and `totalFotos` in the record (the same files: only a chart flag or the
@@ -402,8 +406,8 @@ export type DecisaoFotosLi =
  *  5. our set is whole: the same list, each of its files posted or refused, every photo we posted
  *     stands (the refused ones aside), a product photo among them, and the ones of our last look are in
  *     their place. Then only what may be deleted and is not of this set goes: other people's photos and
- *     our older ones. With none, nothing. The phase is `completa`, or `mantida` and more than half stand
- *     by now, because some showed up late;
+ *     our older ones. With none, nothing. The phase is `completa`, or `mantida` and more than half of
+ *     TODAY's photos stand by now: some showed up late, or photos with no file left the ERP;
  *  6. `mantida` less than 24 hours ago, the same list, a photo in the store that is not our chart's,
  *     and too many refused for this list ({@link contagemFotosLi}): wait. An undo for another reason
  *     refused nothing, so it does not wait;

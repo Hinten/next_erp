@@ -161,15 +161,33 @@ const montarNova = (fotos: readonly string[], over: OpcoesRigEnviarLi = {}): Rig
     familia: { semVinculos: true, raiz: PRECO_DA_RAIZ_ENVIAR_LI, fotos: { raiz: fotos } },
   });
 
-/** The ERP's photo list of the main product, changed by a person. */
-function trocarFotosDoErp(rig: RigEnviarLi, ids: readonly string[]): void {
-  for (const id of ids) {
+/**
+ * The ERP's photo list of the main product, changed by a person: `semArquivos` are the ones with no
+ * file, `tabela` the size chart's photo (`null`: no chart any more; absent: as it was).
+ */
+function trocarFotosDoErp(
+  rig: RigEnviarLi,
+  ids: readonly string[],
+  {
+    semArquivos = [],
+    tabela,
+  }: { readonly semArquivos?: readonly string[]; readonly tabela?: string | null } = {},
+): void {
+  const todas = [...ids, ...(tabela == null ? [] : [tabela])];
+  for (const id of todas.filter((x) => !semArquivos.includes(x))) {
     const arquivoId = jpeg(id);
     const dados = { url: enderecoDaFotoLi(arquivoId), contentType: 'image/jpeg' };
     rig.db.seed(`arquivos/${arquivoId}`, dados);
   }
   const caminho = `produtos/${RAIZ_ENVIAR_LI}`;
-  rig.db.seed(caminho, { ...rig.db.ler(caminho), fotos: ids.map((id) => fotoErpLi(id)) });
+  const produto: DocData = { ...rig.db.ler(caminho), fotos: ids.map((id) => fotoErpLi(id)) };
+  if (tabela !== undefined) {
+    produto.tabelaDeMedidasModaUid = tabela === null ? null : 'tabMedi/tab-1';
+  }
+  if (tabela != null) {
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: null, fotos: [fotoErpLi(tabela)] });
+  }
+  rig.db.seed(caminho, produto);
 }
 
 /** Photos added to the store's list of `idLi`, after the ones it shows. */
@@ -739,6 +757,68 @@ describe('foto — what an earlier run left', () => {
     expect(fotosNaLojaLi(rig, N1)).toEqual([PAINEL_1, N4]);
     expect(registro(rig)).toMatchObject({ idLi: N1, fase: F.completa });
   });
+
+  it.each([
+    [
+      'kept over a photo with no file, gone from the ERP since',
+      { fotos: ['arq-1', 'arq-2'], familia: { arquivos: semArquivo('arq-2') } },
+      null,
+      F.mantida,
+      [['arq-1'], {}],
+    ],
+    [
+      'kept with its 2nd photo refused, the chart’s a product photo since',
+      { fotos: ['arq-1', 'arq-2'], tabela: ['arq-t'] },
+      1,
+      F.mantida,
+      [['arq-1', 'arq-2', 'arq-t'], { tabela: null }],
+    ],
+    [
+      'NEAR-MISS finished with its 1st photo refused, two photos with no file added since',
+      { fotos: ['arq-1', 'arq-2', 'arq-3', 'arq-4'] },
+      0,
+      F.completa,
+      [['arq-1', 'arq-2', 'arq-3', 'arq-4', 'arq-5', 'arq-6'], { semArquivos: ['arq-5', 'arq-6'] }],
+    ],
+    [
+      'NEAR-MISS finished with its 1st photo refused, its last one the chart’s since',
+      { fotos: ['arq-1', 'arq-2', 'arq-3'] },
+      0,
+      F.completa,
+      [['arq-1', 'arq-2'], { tabela: 'arq-3' }],
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    Montagem,
+    number | null,
+    RegistroFotosLi['fase'],
+    readonly [readonly string[], Parameters<typeof trocarFotosDoErp>[2]],
+  ])[])(
+    '⚠️ a set %s, and a photo added in the panel ⇒ ONE DELETE of it; the next Enviar makes no photo call',
+    async (_caso, o, recusado, fase, [hoje, troca]) => {
+      const rig = montar(o);
+      await enviarAte(rig, ETAPA.foto);
+      if (recusado !== null) {
+        for (let i = 0; i < recusado; i++) await rig.rodarProxima();
+        recusarPost(rig, 400);
+      }
+      await rig.rodarTudo();
+      expect(registro(rig).fase).toBe(fase);
+      const nossas = fotosNaLojaLi(rig, ID);
+      trocarFotosDoErp(rig, hoje, troca);
+      acrescentarNaLoja(rig, ID, [PAINEL_1]);
+      expect(await chamadasDe(rig, () => enviar(rig))).toEqual([
+        GET_PAI,
+        GET_FILHO,
+        GET_PAI,
+        ...[GET_PAI, DELETE_FOTO(PAINEL_1)],
+        GET_PAI,
+      ]);
+      expect(fotosNaLojaLi(rig, ID)).toEqual(nossas);
+      expect(registro(rig).fase).toBe(F.completa);
+      expect(await chamadasDe(rig, () => enviar(rig))).toEqual([GET_PAI, GET_FILHO]);
+    },
+  );
 
   it('a record of another store product ⇒ ignored, its open POST too: every photo posted again, no look', async () => {
     const rig = await comUmEnvio({ fotos: ['arq-1'] });

@@ -436,7 +436,9 @@ export async function executarFotoLi(e: EntradaComMotorLi): Promise<DesfechoDoPa
     }
     if (x.acao === 'apagar-extras') {
       const fase = FASE_FOTOS_LI.apagandoAntigas;
-      const novo: RegistroFotosLi = { ...r, fase, antigas: [...x.ids], em: agoraMs };
+      // The delete step counts over the record: a kept set was judged over today's list.
+      const contada = r.fase === FASE_FOTOS_LI.mantida ? { lista, totalFotos } : {};
+      const novo: RegistroFotosLi = { ...r, ...contada, fase, antigas: [...x.ids], em: agoraMs };
       const membros = semEtapasLi(e, [ETAPA_ANUNCIO_LI.conferirFotos]);
       return feito(fatosLi(e, loja, novo), notas, { membros });
     }
