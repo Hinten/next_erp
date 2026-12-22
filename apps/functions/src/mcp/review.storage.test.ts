@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
   productAnexoPath,
@@ -14,7 +15,15 @@ import { mlStrictChart, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-li
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { getDb } from '../lib/admin';
-import { authorize, consumeBudget, controlRef, digest, scopes, type Principal } from './auth';
+import {
+  authorize,
+  consumeBudget,
+  controlRef,
+  denied,
+  digest,
+  scopes,
+  type Principal,
+} from './auth';
 import { provider, consent } from './oauth';
 import { review, runTool } from './review';
 import * as marketplace from './marketplace';
@@ -98,6 +107,43 @@ it('isolates revisions, deals with concurrent approvals and catches changes to l
   await product.update({ nome: 'Mudança simultânea' });
   expect(await review(db, operator, approve(edit))).toMatchObject({ status: 'conflict' });
   expect((await product.get()).get('nome')).toBe('Mudança simultânea');
+});
+
+it('approves from an old login, but never for an agent, and still wants a recent login for the switch', async () => {
+  vi.stubEnv('ERP_MCP_ML_SERVICE_ACCOUNT', 'mcp@demo-erp.iam.gserviceaccount.com');
+  const { erpMcpConsole } = await import('./http');
+  const verify = vi.spyOn(getAuth(app), 'verifyIdToken').mockResolvedValue({
+    uid,
+    auth_time: 1,
+    permissions: String(operator.mask),
+  } as unknown as DecodedIdToken);
+  const call = (data: unknown) =>
+    erpMcpConsole.run({
+      data,
+      auth: { uid, rawToken: 'id-token' },
+      rawRequest: { rawBody: Buffer.from('{}') },
+    } as unknown as Parameters<typeof erpMcpConsole.run>[0]);
+  try {
+    const id = randomUUID();
+    const product = produtoCollection.docRef(db, {}, id);
+    await runTool(db, delegated, 'propor_produto', {
+      requestId: id,
+      sku: 'QA' + id.slice(0, 8),
+      nome: 'Camisa',
+    });
+    await expect(review(db, delegated, approve(id))).rejects.toThrow(denied().message);
+    expect((await product.get()).exists).toBe(false);
+    expect(await call(approve(id))).toMatchObject({ status: 'applied', revision: 2 });
+    expect((await product.get()).get('nome')).toBe('Camisa');
+    const audit = await mcpRecords.audit.docRef(db, {}, id + '-approved-1').get();
+    expect(audit.data()).toMatchObject({ action: 'approved', uid });
+    // Revocation is still checked on every console call.
+    expect(verify).toHaveBeenCalledWith('id-token', true);
+    await expect(call({ action: 'switch', enabled: false })).rejects.toThrow('Entre novamente');
+    expect((await controlRef(db).get()).data()).toMatchObject({ enabled: true, generation: 1 });
+  } finally {
+    verify.mockRestore();
+  }
 });
 
 it('creates a product with its size chart in one approval and refuses a chart changed meanwhile', async () => {
@@ -566,8 +612,7 @@ it('rechecks UPtin proposals and verifies the actual receipt even when the origi
     expect(proposal).toMatchObject({ id, status: 'review' });
     expect(proposal).not.toHaveProperty('send');
     await expect(review(db, operator, approve(id))).rejects.toThrow();
-    await expect(review(db, { ...operator, authTime: 0 }, confirm(id))).rejects.toThrow();
-    await expect(review(db, delegated, confirm(id))).rejects.toThrow();
+    await expect(review(db, delegated, confirm(id))).rejects.toThrow(denied().message);
     const results = await Promise.allSettled([
       review(db, operator, confirm(id)),
       review(db, operator, confirm(id)),
@@ -661,6 +706,9 @@ it('binds a single use authorization code to client, challenge, exact redirect, 
   ).rejects.toThrow();
   await p.authorize(client, params, request);
   const id = new URL(redirect.mock.calls[0]![1]).searchParams.get('requestId')!;
+  await expect(consent(db, { ...operator, authTime: 1 }, id, config, true)).rejects.toThrow(
+    'Entre novamente',
+  );
   const accepted = z
     .object({ redirect: z.string() })
     .parse(await consent(db, operator, id, config, true));

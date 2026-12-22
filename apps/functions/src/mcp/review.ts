@@ -10,7 +10,7 @@ import {
 } from '@delfrance/data/admin/collections';
 import { docIdSchema, type MlSizeChart } from '@delfrance/schemas';
 import { findChartRow, mlUptinPreview } from '@delfrance/schemas/mercado-livre';
-import { authorize, denied, digest, expiry, recent, requireBits, type Principal } from './auth';
+import { authorize, denied, digest, expiry, requireBits, type Principal } from './auth';
 import { marketplaceRemote, marketplaceTools } from './marketplace';
 import { see } from './mlCommon';
 import { localChartLink } from './mlCharts';
@@ -708,10 +708,8 @@ export async function review(
   }
   if (previous.revision !== command.revision) throw new McpError('Revisão desatualizada.');
   const approve = command.action === 'review' && command.decision === 'approve';
-  if (approve) {
-    recent(actor);
-    assertApproval(previous, command.confirmations);
-  }
+  // Any valid ERP session may approve, however old its login is.
+  if (approve) assertApproval(previous, command.confirmations);
   const external = approve ? await remote(db, actor, name, previous.input) : undefined;
   const promoter = approve ? promoters[name] : undefined;
   const owned = promoter?.owner(previous.input, key) ?? null;

@@ -155,7 +155,7 @@ describe('MCP protocol', () => {
     expect(() => boundedJson(JSON.parse('{"ok":{"__proto__":true}}'))).toThrow();
     expect(() => boundedJson({ preco: Infinity })).toThrow();
   });
-  it('requires a configured, freshly signed-in operator and rejects unsafe redirects', () => {
+  it('requires a configured operator, can require a recent login and rejects unsafe redirects', () => {
     vi.stubEnv('ERP_MCP_UID', user.uid);
     vi.stubEnv('ERP_MCP_ENABLED', '1');
     expect(() => owner('unknown')).toThrow();

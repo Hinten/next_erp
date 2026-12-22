@@ -187,8 +187,10 @@ existing migration queue and preserve the receipts.
   20 prior versions in the editor.
 - Retry `propor_produto` with the same UUID `requestId`. Check the isolated
   proposal at `/produtos/revisoes`. Reject it and verify no live product
-  exists. For another proposal, approve once after signing in recently and
-  verify the parent and members. A conflicting edit needs a fresh review.
+  exists. For another proposal, approve once from an ERP session older than
+  ten minutes and verify the parent and members: approval never asks for the
+  password. Authorizing an agent, switching the MCP on or off and confirming
+  a send to Mercado Livre still do. A conflicting edit needs a fresh review.
   Validate costs and sellable components for kits, and that the new kit stores
   no weight or box: its preview shows the values computed from the components.
 - File a `propor_produto` with something missing, then the corrected one with
