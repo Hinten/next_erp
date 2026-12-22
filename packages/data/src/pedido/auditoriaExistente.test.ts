@@ -44,6 +44,7 @@ const ALVO_1 = {
   integracaoId: 'conta-ml',
   pedidoOrigemId: 'venda-1',
   entradaId: 'dev-1',
+  devolucoesDaVenda: 1,
 };
 
 describe('localizarAuditoriasDevolucao', () => {
@@ -57,7 +58,6 @@ describe('localizarAuditoriasDevolucao', () => {
           entradaNumero: 'DEV-1',
           origemNumero: 'VENDA-1',
           itens: [],
-          devolucoesDaVenda: 1,
           alvo: ALVO_1,
         },
       ],
@@ -73,14 +73,14 @@ describe('localizarAuditoriasDevolucao', () => {
       'pedidos/dev-2': devolucao({ numero: 'DEV-2' }),
     });
     expect(r.candidatas.map((c) => c.alvo.entradaId)).toEqual(['dev-1', 'dev-2']);
-    expect(r.candidatas.map((c) => c.devolucoesDaVenda)).toEqual([2, 2]);
+    expect(r.candidatas.map((c) => c.alvo.devolucoesDaVenda)).toEqual([2, 2]);
   });
 
   it('opened from ONE of them, still knows the sale has two', async () => {
     const r = await localizar('dev-1', {
       'pedidos/venda-1': venda({ entradasRelacionadas: ['dev-1', 'dev-2'] }),
     });
-    expect(r.candidatas.map((c) => c.devolucoesDaVenda)).toEqual([2]);
+    expect(r.candidatas.map((c) => c.alvo.devolucoesDaVenda)).toEqual([2]);
   });
 
   it('names the items each devolução returns, and survives malformed ones', async () => {

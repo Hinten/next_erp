@@ -284,6 +284,11 @@ export type AuditoriaDaDevolucao =
       integracaoId: string;
       pedidoOrigemId: string;
       entradaId: string;
+      /**
+       * How many devoluções the origin sale lists, this one included. Above one, an
+       * audit that answers for the whole sale repeats its amounts on each of them.
+       */
+      devolucoesDaVenda: number;
     }
   | { situacao: 'amazonIndisponivel' }
   | null;
@@ -344,6 +349,7 @@ function planejarAuditoria(
       integracaoId,
       pedidoOrigemId: args.pedidoOrigemId,
       entradaId: args.entradaId,
+      devolucoesDaVenda: unionIds(args.origem.entradasRelacionadas, args.entradaId).length,
     },
     op: {
       type: 'set',

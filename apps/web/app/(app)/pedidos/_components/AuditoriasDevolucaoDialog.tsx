@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Card, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
 import type { AuditoriaDevolucao } from '@delfrance/schemas';
 import type { AuditoriasLocalizadas, ParAuditoria, RecusaAuditoria } from '@delfrance/data/pedido';
 import {
@@ -86,10 +87,12 @@ function Secao({
 
 function ResultadoDaConferencia({
   conferencia,
-  vendaTemVariasDevolucoes,
+  devolucoesDaVenda,
+  auditoriasDaVenda,
 }: {
   conferencia: Conferencia;
-  vendaTemVariasDevolucoes: boolean;
+  devolucoesDaVenda: number;
+  auditoriasDaVenda: readonly AuditoriaDevolucao[];
 }) {
   switch (conferencia.fase) {
     case 'naFila':
@@ -109,7 +112,8 @@ function ResultadoDaConferencia({
       return (
         <AuditoriaDevolucaoResumo
           auditoria={conferencia.auditoria}
-          vendaTemVariasDevolucoes={vendaTemVariasDevolucoes}
+          devolucoesDaVenda={devolucoesDaVenda}
+          auditoriasDaVenda={auditoriasDaVenda}
         />
       );
     case 'falhou':
@@ -152,7 +156,12 @@ export function AuditoriasDevolucaoDialog({
           <Secao key={chaveDoPar(par)} par={par} mostrarVenda={mostrarVenda}>
             <ResultadoDaConferencia
               conferencia={estados[i]!}
-              vendaTemVariasDevolucoes={par.devolucoesDaVenda > 1}
+              devolucoesDaVenda={par.alvo.devolucoesDaVenda}
+              auditoriasDaVenda={estados.flatMap((e, j) =>
+                e.fase === 'pronta' && candidatas[j]!.pedidoOrigemId === par.pedidoOrigemId
+                  ? [e.auditoria]
+                  : [],
+              )}
             />
           </Secao>
         ))}
@@ -182,7 +191,8 @@ export interface UseAuditoriasDevolucaoPromptResult {
    * Open the window on every pair and check the candidatas ONE AT A TIME — the
    * marketplaces rate-limit bursts, and one check is already several reads. Resolves
    * when the operator closes it, which also stops the checks that have not started.
-   * An expected channel failure is shown in its own section; anything else closes the
+   * An expected channel failure is shown in its own section (a notification once the
+   * window is closed); anything else closes the
    * window and rejects.
    */
   mostrarAuditorias: (localizadas: AuditoriasLocalizadas) => Promise<void>;
@@ -244,7 +254,18 @@ export function useAuditoriasDevolucaoPrompt(): UseAuditoriasDevolucaoPromptResu
           (err: unknown) => {
             const mensagem = mensagemDeFalhaDaAuditoria(err);
             if (mensagem === null) throw err;
-            marcar(chave, { fase: 'falhou', mensagem });
+            if (aberta()) {
+              marcar(chave, { fase: 'falhou', mensagem });
+              return;
+            }
+            // Closed while this one was running: it may have left no audit behind, so
+            // the operator must still hear that it was not done.
+            notifications.show({
+              color: 'yellow',
+              title: AVISO_AUDITORIA_NAO_FEITA,
+              message: `Devolução ${par.entradaNumero ?? par.entradaId}: ${mensagem}`,
+              autoClose: 10000,
+            });
           },
         );
       }

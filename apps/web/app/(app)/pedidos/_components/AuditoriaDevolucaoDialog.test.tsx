@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
@@ -71,7 +72,13 @@ function concluida(over: Partial<AuditoriaDevolucao> = {}): AuditoriaDevolucao {
 function renderDialog(auditoria: AuditoriaDevolucao) {
   return render(
     <MantineTestProvider>
-      <AuditoriaDevolucaoDialog opened carregando={false} auditoria={auditoria} onClose={vi.fn()} />
+      <AuditoriaDevolucaoDialog
+        opened
+        carregando={false}
+        auditoria={auditoria}
+        devolucoesDaVenda={1}
+        onClose={vi.fn()}
+      />
     </MantineTestProvider>,
   );
 }
@@ -336,6 +343,7 @@ describe('useAuditoriaDevolucaoPrompt', () => {
     integracaoId: 'conta-1',
     pedidoOrigemId: 'pedido-origem-1',
     entradaId: 'entrada-1',
+    devolucoesDaVenda: 1,
   };
 
   let pendente: Promise<void> | null = null;
@@ -373,6 +381,22 @@ describe('useAuditoriaDevolucaoPrompt', () => {
     expect(resolvido).toBe(true);
     expect(h.notify).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])(
+    'the devolução just saved is number %s of the sale: %s whole-sale notice(s)',
+    async (devolucoesDaVenda, avisos) => {
+      h.conferir.mockResolvedValue(
+        bloco({ conferidoEmUs: AGORA, escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda }),
+      );
+      render(<Harness alvo={{ ...AGENDADA, devolucoesDaVenda }} />);
+      fireEvent.click(screen.getByText('iniciar'));
+      await screen.findByRole('button', { name: 'Fechar' });
+      expect(screen.queryAllByText('Valores da venda inteira')).toHaveLength(avisos);
+    },
+  );
 
   it('a channel failure closes the dialog and says the audit is scheduled', async () => {
     h.conferir.mockRejectedValue(new MercadoLivreClientHttpError('backend fora', 503, null));

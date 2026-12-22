@@ -79,7 +79,8 @@ import {
 import {
   type EscopoDaDevolucao,
   type PedidoMlEspelhado,
-  claimDeOutroPedido,
+  DONO_DA_CLAIM,
+  donoDaClaim,
   escopoDaDevolucao,
 } from './escopoAuditoria';
 
@@ -292,12 +293,15 @@ export async function lerClaimIdsDosIncidentes(
 }
 
 /**
- * The candidate claims: a search per order id, then a GET for each incidente claim the
- * search missed. `achadasNaBusca` are the ones ML itself returned for an audited order.
+ * The candidate claims, ours first: a search per order of the SALE, then a GET for each
+ * incidente claim the search missed. The sibling orders are searched too because a
+ * claim filed on one of them may have a return that also covers ours.
+ * `achadasNaBusca` are the ones ML itself returned for an audited order.
  */
 async function lerClaims(
   api: MercadoLivreApi,
   orderIds: readonly string[],
+  outrosDaVenda: readonly string[],
   idsDosIncidentes: readonly number[],
   sessao: SessaoLeitura,
 ): Promise<{
@@ -306,9 +310,10 @@ async function lerClaims(
   completas: LeituraMl<true>;
 }> {
   const porId = new Map<number, MlClaim>();
+  const achadasNaBusca = new Set<number>();
   let falha: string | null = null;
 
-  for (const orderId of orderIds) {
+  for (const [i, orderId] of [...orderIds, ...outrosDaVenda].entries()) {
     const id = idNumerico(orderId);
     if (id === null) continue;
     const busca = await tentar(
@@ -320,9 +325,11 @@ async function lerClaims(
       falha ??= busca.motivo;
       continue;
     }
-    for (const claim of busca.valor.data) porId.set(claim.id, claim);
+    for (const claim of busca.valor.data) {
+      porId.set(claim.id, claim);
+      if (i < orderIds.length) achadasNaBusca.add(claim.id);
+    }
   }
-  const achadasNaBusca = new Set(porId.keys());
   for (const claimId of idsDosIncidentes) {
     if (porId.has(claimId)) continue;
     const lida = await tentar(() => api.getClaim(claimId), 'outro', sessao);
@@ -334,7 +341,9 @@ async function lerClaims(
   }
 
   return {
-    claims: [...porId.values()].sort((a, b) => a.id - b.id),
+    claims: [...porId.values()].sort(
+      (a, b) => Number(achadasNaBusca.has(b.id)) - Number(achadasNaBusca.has(a.id)) || a.id - b.id,
+    ),
     achadasNaBusca,
     completas: falha === null ? { ok: true, valor: true } : { ok: false, motivo: falha },
   };
@@ -343,31 +352,35 @@ async function lerClaims(
 /**
  * The per-claim reads, for the claims that are ours. The return is read FIRST, because
  * it is what tells whose the claim is; a dropped claim costs that one read. The caps
- * count after the drop, and `completas: false` says one of them cut.
+ * count after the drop. `falha` says the set is incomplete: a cap cut it, or a claim was
+ * left out while its return could not say which orders it covers.
  */
 async function auditarClaims(
   api: MercadoLivreApi,
   lidas: { claims: readonly MlClaim[]; achadasNaBusca: ReadonlySet<number> },
   pedidos: PedidosDaAuditoria,
   sessao: SessaoLeitura,
-): Promise<{ auditadas: ClaimAuditada[]; completas: boolean }> {
+): Promise<{ auditadas: ClaimAuditada[]; falha: string | null }> {
   const noEscopo = new Set(pedidos.orderIds);
   const auditadas: ClaimAuditada[] = [];
+  let falha: string | null = null;
   for (const [i, claim] of lidas.claims.entries()) {
     if (i >= MAX_CLAIMS_EXAMINADAS || auditadas.length >= MAX_CLAIMS) {
-      return { auditadas, completas: false };
+      return { auditadas, falha: falha ?? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal };
     }
     const devolucao = await tentar(() => api.getClaimReturns(claim.id), 'outro', sessao);
-    if (
-      pedidos.escopo === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos &&
-      claimDeOutroPedido(claim, devolucao, {
-        noEscopo,
-        daVenda: pedidos.daVenda,
-        achadaNoEscopo: lidas.achadasNaBusca.has(claim.id),
-      })
-    ) {
-      continue;
+    const dono =
+      pedidos.escopo === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos
+        ? donoDaClaim(claim, devolucao, {
+            noEscopo,
+            daVenda: pedidos.daVenda,
+            achadaNoEscopo: lidas.achadasNaBusca.has(claim.id),
+          })
+        : DONO_DA_CLAIM.nossa;
+    if (dono === DONO_DA_CLAIM.outroPedidoSemProva) {
+      falha ??= devolucao.ok ? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal : devolucao.motivo;
     }
+    if (dono !== DONO_DA_CLAIM.nossa) continue;
     auditadas.push({
       claim,
       devolucao,
@@ -375,7 +388,7 @@ async function auditarClaims(
       custoDevolucao: await tentar(() => api.getClaimReturnCost(claim.id), 'outro', sessao),
     });
   }
-  return { auditadas, completas: true };
+  return { auditadas, falha };
 }
 
 /** Billing in chunks of ≤ 60 ids; any failing chunk fails the whole read (a partial list would understate). */
@@ -411,12 +424,16 @@ export async function lerEntradaAuditoriaMl(
   // cap must not let the audit conclude `naoAfetada` / `nenhuma`. Same rule as
   // the claim caps in `auditarClaims` — the cap stays, the verdict stays honest.
   const orderIds = pedidos.orderIds.slice(0, MAX_PEDIDOS);
-  const lidas = await lerClaims(api, orderIds, idsDosIncidentes, sessao);
-  const { auditadas, completas: todasAsClaims } = await auditarClaims(api, lidas, pedidos, sessao);
-  const truncado = pedidos.orderIds.length > orderIds.length || !todasAsClaims;
+  const outrosDaVenda = [...pedidos.daVenda]
+    .filter((id) => !pedidos.orderIds.includes(id))
+    .slice(0, MAX_PEDIDOS - orderIds.length);
+  const lidas = await lerClaims(api, orderIds, outrosDaVenda, idsDosIncidentes, sessao);
+  const { auditadas, falha } = await auditarClaims(api, lidas, pedidos, sessao);
+  const motivoIncompleta =
+    pedidos.daVenda.size > MAX_PEDIDOS ? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal : falha;
   const completas: LeituraMl<true> =
-    truncado && lidas.completas.ok
-      ? { ok: false, motivo: MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal }
+    motivoIncompleta !== null && lidas.completas.ok
+      ? { ok: false, motivo: motivoIncompleta }
       : lidas.completas;
   return {
     orderIds,

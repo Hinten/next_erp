@@ -98,9 +98,16 @@ function localizar(
     }
   }
   const porProduto = new Map<string, Set<string>>();
-  for (const { produtoUid, ensureUniqueId } of vendidas) {
-    if (produtoUid === null || ensureUniqueId === null) continue;
-    somar(porProduto, produtoUid, porUid.get(ensureUniqueId)?.orderId ?? PEDIDO_DESCONHECIDO);
+  const unicoPedido = (mktplaceId: string): string | undefined => {
+    const ids = porAnuncio.get(mktplaceId);
+    return ids?.size === 1 ? [...ids][0] : undefined;
+  };
+  for (const { produtoUid, ensureUniqueId, mktplaceId } of vendidas) {
+    // A line added by hand has neither: it is in no ML order.
+    if (produtoUid === null || (ensureUniqueId === null && mktplaceId === null)) continue;
+    const pedido =
+      ensureUniqueId !== null ? porUid.get(ensureUniqueId)?.orderId : unicoPedido(mktplaceId ?? '');
+    somar(porProduto, produtoUid, pedido ?? PEDIDO_DESCONHECIDO);
   }
 
   const achados = new Set<string>();
@@ -112,10 +119,15 @@ function localizar(
         ? linha.mktplaceId
         : (porUid.get(linha.ensureUniqueId)?.mktplaceId ?? null);
     if (mktplaceId === null) return null;
-    const doAnuncio = porAnuncio.get(mktplaceId);
-    if (doAnuncio?.size !== 1) return null;
-    if (linha.produtoUid !== null && (porProduto.get(linha.produtoUid)?.size ?? 1) > 1) return null;
-    for (const orderId of doAnuncio) achados.add(orderId);
+    const pedido = unicoPedido(mktplaceId);
+    if (pedido === undefined) return null;
+    // The produto must agree: "Trocar produto" keeps the line's old identity, so one
+    // the sale does not hold in this order (or at all) is a mismatch.
+    if (linha.produtoUid !== null) {
+      const doProduto = porProduto.get(linha.produtoUid);
+      if (doProduto?.size !== 1 || !doProduto.has(pedido)) return null;
+    }
+    achados.add(pedido);
   }
   return achados;
 }
@@ -145,14 +157,29 @@ export function escopoDaDevolucao(
   };
 }
 
+/** Whose a claim is, seen from the orders being audited. */
+export const DONO_DA_CLAIM = {
+  /** Ours, or impossible to tell: audited. */
+  nossa: 'nossa',
+  /** Proven to be about other orders of the sale: left out. */
+  outroPedido: 'outroPedido',
+  /** Filed on another order, but its return may cover ours: left out, the set is incomplete. */
+  outroPedidoSemProva: 'outroPedidoSemProva',
+} as const;
+export type DonoDaClaim = (typeof DONO_DA_CLAIM)[keyof typeof DONO_DA_CLAIM];
+
 /**
- * Is this claim PROVABLY about another order of the sale? Its return answers first —
- * it lists the orders it covers. Without one that can be read in full, the claim's own
- * `resource` answers, unless ML returned the claim for one of OUR orders
- * (`achadaNoEscopo`). Anything else — a pack claim, an id the sale does not know — is
- * kept: an extra claim keeps the audit waiting, a missing one would reassure.
+ * Whose is this claim? Its return answers first — it lists the orders it covers.
+ * Without one that says so in full, the claim's own `resource` answers, unless ML
+ * returned the claim for one of OUR orders (`achadaNoEscopo`). Anything else — a pack
+ * claim, an id the sale does not know — is ours: an extra claim keeps the audit
+ * waiting, a missing one would reassure.
+ *
+ * ⚠️ A return that EXISTS but does not name every order it covers — the read failed,
+ * its list is empty, or a row has no id — is no proof. Only a 404 (no return) or a full
+ * list lets `resource` leave the claim out for good.
  */
-export function claimDeOutroPedido(
+export function donoDaClaim(
   claim: Pick<MlClaim, 'resource' | 'resource_id'>,
   devolucao: LeituraMl<MlClaimReturn | null>,
   args: {
@@ -160,12 +187,25 @@ export function claimDeOutroPedido(
     daVenda: ReadonlySet<string>;
     achadaNoEscopo: boolean;
   },
-): boolean {
+): DonoDaClaim {
   const cobertos = devolucao.ok ? (devolucao.valor?.orders ?? []) : [];
   const ids = cobertos.map((o) => (o.order_id === null ? null : String(o.order_id)));
-  if (ids.some((id) => id !== null && args.noEscopo.has(id))) return false;
-  if (ids.length > 0 && ids.every((id) => id !== null && args.daVenda.has(id))) return true;
-  if (args.achadaNoEscopo || claim.resource !== 'order') return false;
+  if (ids.some((id) => id !== null && args.noEscopo.has(id))) return DONO_DA_CLAIM.nossa;
+  if (ids.length > 0 && ids.every((id) => id !== null && args.daVenda.has(id))) {
+    return DONO_DA_CLAIM.outroPedido;
+  }
   const doClaim = String(claim.resource_id);
-  return args.daVenda.has(doClaim) && !args.noEscopo.has(doClaim);
+  if (
+    args.achadaNoEscopo ||
+    claim.resource !== 'order' ||
+    !args.daVenda.has(doClaim) ||
+    args.noEscopo.has(doClaim)
+  ) {
+    return DONO_DA_CLAIM.nossa;
+  }
+  const semDevolucao = devolucao.ok && devolucao.valor === null;
+  const listaCompleta = ids.length > 0 && !ids.includes(null);
+  return semDevolucao || listaCompleta
+    ? DONO_DA_CLAIM.outroPedido
+    : DONO_DA_CLAIM.outroPedidoSemProva;
 }

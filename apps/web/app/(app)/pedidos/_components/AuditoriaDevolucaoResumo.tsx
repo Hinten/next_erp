@@ -24,6 +24,7 @@ import {
   type ValorAuditoriaDevolucao,
   type VereditoReputacaoDevolucao,
   type VereditoTarifasDevolucao,
+  repeticaoDosValores,
 } from '@delfrance/schemas';
 import { rotuloMotivoAuditoria } from '@/lib/devolucao/auditoriaMarketplace';
 import { rotuloStatusDevolucaoShopee } from '@/lib/shopee/reclamacaoLabels';
@@ -318,17 +319,19 @@ function CartaoReputacao({ auditoria }: { auditoria: AuditoriaDevolucao }) {
 
 export function AuditoriaDevolucaoResumo({
   auditoria,
-  vendaTemVariasDevolucoes = false,
+  devolucoesDaVenda,
+  auditoriasDaVenda = [],
 }: {
   auditoria: AuditoriaDevolucao;
-  /** Then an answer about the whole sale is repeated on each devolução, and must say so. */
-  vendaTemVariasDevolucoes?: boolean;
+  /** How many devoluções the origin sale has — amounts of the whole sale repeat on each. */
+  devolucoesDaVenda: number;
+  /** The sale's audits the screen holds (this one may be among them), to spot repeats. */
+  auditoriasDaVenda?: readonly AuditoriaDevolucao[];
 }) {
-  const daVendaInteira =
-    vendaTemVariasDevolucoes &&
-    auditoria.conferidoEmUs !== null &&
-    auditoria.status !== STATUS_AUDITORIA_DEVOLUCAO.indisponivel &&
-    auditoria.escopo !== ESCOPO_AUDITORIA_DEVOLUCAO.pedidos;
+  const repeticao = repeticaoDosValores(auditoria, {
+    devolucoes: devolucoesDaVenda,
+    auditorias: auditoriasDaVenda,
+  });
   // On a first check that failed there is no earlier answer to point at.
   const temResultadoAnterior =
     auditoria.tarifas.veredito !== VEREDITO_TARIFAS_DEVOLUCAO.desconhecido ||
@@ -350,7 +353,13 @@ export function AuditoriaDevolucaoResumo({
             : rotuloMotivoAuditoria(auditoria.motivoIndisponivel)}
         </Alert>
       )}
-      {daVendaInteira && (
+      {repeticao === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos && (
+        <Alert color="blue" variant="light" p="xs" title="Valores repetidos">
+          Outra devolução desta venda inclui o mesmo pedido do marketplace. Os valores e a reputação
+          abaixo se repetem nela, então não some.
+        </Alert>
+      )}
+      {repeticao === ESCOPO_AUDITORIA_DEVOLUCAO.venda && (
         <Alert color="blue" variant="light" p="xs" title="Valores da venda inteira">
           Esta venda tem mais de uma devolução. Os valores e a reputação abaixo são da venda toda,
           então não some com os das outras devoluções.

@@ -71,7 +71,12 @@ function incidente(over: Partial<AuditoriaDevolucao> = {}): Record<string, unkno
 function renderPanel(inc: Record<string, unknown>) {
   return render(
     <MantineTestProvider>
-      <AuditoriaDevolucaoPanel pedidoId={ORIGEM} incidente={inc} />
+      <AuditoriaDevolucaoPanel
+        pedidoId={ORIGEM}
+        incidente={inc}
+        devolucoesDaVenda={1}
+        auditoriasDaVenda={[]}
+      />
     </MantineTestProvider>,
   );
 }

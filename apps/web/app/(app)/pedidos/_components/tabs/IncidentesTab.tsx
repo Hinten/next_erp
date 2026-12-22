@@ -24,9 +24,11 @@ import {
   operacoesFreteIncidente,
   ORIGEM_INCIDENTE,
   ORIGEM_INCIDENTE_LABELS,
+  CHAVE_AUDITORIA_DEVOLUCAO,
   SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
   TIPO_INCIDENTE_LABELS,
   TIPO_RESOLUCAO_LABELS,
+  lerAuditoriaDevolucao,
   orderItemIdDoIncidenteLinhaAmazon,
   type Incidente,
 } from '@delfrance/schemas';
@@ -95,8 +97,8 @@ export interface IncidentesTabProps {
    * than always shown.
    */
   integracaoId?: string | null;
-  /** The STORED pedido lists a devolução — offers "Auditar devolução" for it. */
-  temDevolucaoVinculada?: boolean;
+  /** How many devoluções the STORED pedido lists — any offers "Auditar devolução". */
+  quantasDevolucoes?: number;
   /** The STORED pedido's lines with no produto that carry an `mktplaceId` and a SKU. */
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   /** Publishes pending add/edit/delete work to PedidoForm's shared leave guard. */
@@ -136,7 +138,7 @@ export function IncidentesTab({
   disabled,
   pedidoId,
   integracaoId,
-  temDevolucaoVinculada = false,
+  quantasDevolucoes = 0,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -154,7 +156,7 @@ export function IncidentesTab({
       pedidoId={pedidoId}
       disabled={disabled}
       integracaoId={integracaoId}
-      temDevolucaoVinculada={temDevolucaoVinculada}
+      quantasDevolucoes={quantasDevolucoes}
       linhasSemProdutoAmazon={linhasSemProdutoAmazon}
       onDirtyChange={onDirtyChange}
       flushRef={flushRef}
@@ -167,7 +169,7 @@ function IncidentesManager({
   pedidoId,
   disabled,
   integracaoId,
-  temDevolucaoVinculada,
+  quantasDevolucoes,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -176,7 +178,7 @@ function IncidentesManager({
   pedidoId: string;
   disabled?: boolean;
   integracaoId?: string | null;
-  temDevolucaoVinculada: boolean;
+  quantasDevolucoes: number;
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   onDirtyChange?: (dirty: boolean) => void;
   flushRef?: MutableRefObject<IncidenteFlush | null>;
@@ -186,9 +188,17 @@ function IncidentesManager({
     return buildQuery(base, [orderByField('timestamp', 'desc')]);
   }, [pedidoId]);
   const { data, loading, error, fromCache } = useSnapshot<Incidente>(q);
-  const quantasAuditorias = (data ?? []).filter(
-    (row) => row.data.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
-  ).length;
+  const auditoriasDaVenda = useMemo(
+    () =>
+      (data ?? []).flatMap((row) => {
+        const lida =
+          row.data.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO
+            ? lerAuditoriaDevolucao(row.data[CHAVE_AUDITORIA_DEVOLUCAO])
+            : null;
+        return lida === null ? [] : [lida];
+      }),
+    [data],
+  );
 
   // null = form closed; { id: null } = adding; { id, base } = editing an existing doc.
   // `base` is the CONCURRENCY BASELINE — the version the operator has actually
@@ -502,7 +512,7 @@ function IncidentesManager({
           </Text>
         </Stack>
         <Group gap="xs">
-          {temDevolucaoVinculada && <AuditarDevolucaoButton pedidoId={pedidoId} />}
+          {quantasDevolucoes > 0 && <AuditarDevolucaoButton pedidoId={pedidoId} />}
           <Button
             type="button"
             leftSection={<IconPlus size={16} />}
@@ -823,7 +833,8 @@ function IncidentesManager({
                 <AuditoriaDevolucaoPanel
                   pedidoId={pedidoId}
                   incidente={inc}
-                  vendaTemVariasDevolucoes={quantasAuditorias > 1}
+                  devolucoesDaVenda={quantasDevolucoes}
+                  auditoriasDaVenda={auditoriasDaVenda}
                 />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}

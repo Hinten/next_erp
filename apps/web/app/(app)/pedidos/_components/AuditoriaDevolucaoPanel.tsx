@@ -11,6 +11,7 @@ import {
   CHAVE_AUDITORIA_DEVOLUCAO,
   lerAuditoriaDevolucao,
   linhasDevolvidas,
+  type AuditoriaDevolucao,
 } from '@delfrance/schemas';
 import { usePermission } from '@/lib/auth';
 import { pedidoCollection } from '@/lib/data/pedidoCollection';
@@ -29,8 +30,9 @@ export interface AuditoriaDevolucaoPanelProps {
   pedidoId: string;
   /** The audit incidente as stored (`subtipo: 'auditoria-devolucao'`). */
   incidente: Readonly<Record<string, unknown>>;
-  /** The tab holds more than one audit of this sale. */
-  vendaTemVariasDevolucoes?: boolean;
+  /** How many devoluções the sale lists, and the audits of it the tab holds. */
+  devolucoesDaVenda: number;
+  auditoriasDaVenda: readonly AuditoriaDevolucao[];
 }
 
 /**
@@ -63,7 +65,8 @@ function ItensDaEntrada({ entradaId }: { entradaId: string }) {
 export function AuditoriaDevolucaoPanel({
   pedidoId,
   incidente,
-  vendaTemVariasDevolucoes = false,
+  devolucoesDaVenda,
+  auditoriasDaVenda,
 }: AuditoriaDevolucaoPanelProps) {
   const auditoria = lerAuditoriaDevolucao(incidente[CHAVE_AUDITORIA_DEVOLUCAO]);
   const { conferir, ciente } = useAuditoriaMarketplace();
@@ -111,7 +114,8 @@ export function AuditoriaDevolucaoPanel({
       <ItensDaEntrada entradaId={auditoria.entradaId} />
       <AuditoriaDevolucaoResumo
         auditoria={auditoria}
-        vendaTemVariasDevolucoes={vendaTemVariasDevolucoes}
+        devolucoesDaVenda={devolucoesDaVenda}
+        auditoriasDaVenda={auditoriasDaVenda}
       />
       <Group gap="lg" wrap="wrap">
         <Text size="xs" c="dimmed">

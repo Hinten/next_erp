@@ -50,16 +50,16 @@ const TODAS = PERM.pedido.read | PERM.pedido.write | PERM.integracao.read | PERM
 function item(nome: string | null, sku: string | null, quantidade = 1): LinhaDevolvida {
   return { ensureUniqueId: null, mktplaceId: null, produtoUid: null, nome, sku, quantidade };
 }
-function candidata(n: number, over: Partial<ParAuditoria> = {}) {
+function candidata(n: number, over: Partial<ParAuditoria> = {}, devolucoesDaVenda = 1) {
   return {
     entradaId: `dev-${n}`,
     pedidoOrigemId: 'venda-1',
     entradaNumero: `DEV-${n}`,
     origemNumero: 'VENDA-1',
     itens: [item(`Produto ${String(n)}`, null)],
-    devolucoesDaVenda: 1,
     ...over,
     alvo: {
+      devolucoesDaVenda,
       situacao: 'agendada' as const,
       canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
       integracaoId: 'conta-1',
@@ -235,6 +235,46 @@ describe('useAuditarDevolucaoAction', () => {
     ).toEqual(['dev-1', 'dev-1', 'dev-2']);
   });
 
+  it('a check that fails after the window was closed still says so', async () => {
+    let falhar!: (err: Error) => void;
+    h.conferir.mockReturnValueOnce(new Promise((_, reject) => (falhar = reject)));
+    h.localizar.mockResolvedValue(localizadas({ candidatas: [candidata(1)] }));
+    render(<Harness />);
+    await clicar();
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    await act(async () => falhar(new MercadoLivreClientHttpError('backend fora', 503, null)));
+    expect(h.notify.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          title: 'Não foi possível auditar a devolução',
+          message: 'Devolução DEV-1: backend fora',
+        }),
+      ],
+    ]);
+  });
+
+  it('two devoluções of the same marketplace order: both say the amounts repeat', async () => {
+    const pedidos = (entradaId: string, orderId: string) => ({
+      ...cobrada(1000),
+      entradaId,
+      escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
+      referencias: { claimIds: [], returnSns: [], orderIds: [orderId] },
+    });
+    h.conferir
+      .mockResolvedValueOnce(pedidos('dev-1', '101'))
+      .mockResolvedValueOnce(pedidos('dev-2', '101'))
+      .mockResolvedValueOnce(pedidos('dev-3', '102'));
+    h.localizar.mockResolvedValue(
+      localizadas({ candidatas: [1, 2, 3].map((n) => candidata(n, {}, 3)) }),
+    );
+    render(<Harness />);
+    await clicar();
+    expect(within(secao(1)).getByText('Valores repetidos')).toBeTruthy();
+    expect(within(secao(2)).getByText('Valores repetidos')).toBeTruthy();
+    expect(screen.getAllByText('Valores repetidos')).toHaveLength(2);
+    expect(screen.queryByText('Valores da venda inteira')).toBeNull();
+  });
+
   it.each(['while checking', 'while still looking them up'])(
     'leaving the page %s starts no further check',
     async (quando) => {
@@ -315,7 +355,7 @@ describe('useAuditarDevolucaoAction', () => {
     async (devolucoesDaVenda, escopo, avisos) => {
       h.conferir.mockResolvedValue({ ...cobrada(1000), escopo });
       h.localizar.mockResolvedValue(
-        localizadas({ candidatas: [candidata(1, { devolucoesDaVenda })] }),
+        localizadas({ candidatas: [candidata(1, {}, devolucoesDaVenda)] }),
       );
       render(<Harness />);
       await clicar();

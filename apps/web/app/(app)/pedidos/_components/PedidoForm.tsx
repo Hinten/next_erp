@@ -922,7 +922,7 @@ export function PedidoForm({
                       : null
                   }
                   // Only a sale lists its devoluções here.
-                  temDevolucaoVinculada={(defaultValues?.entradasRelacionadas ?? []).length > 0}
+                  quantasDevolucoes={defaultValues?.entradasRelacionadas?.length ?? 0}
                   linhasSemProdutoAmazon={linhasAmazon}
                 />
               )}

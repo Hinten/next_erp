@@ -77,13 +77,15 @@ vi.mock('../AuditoriaDevolucaoPanel', () => ({
   AuditoriaDevolucaoPanel: (p: {
     pedidoId: string;
     incidente: Record<string, unknown>;
-    vendaTemVariasDevolucoes: boolean;
+    devolucoesDaVenda: number;
+    auditoriasDaVenda: readonly { entradaId: string }[];
   }) => (
     <div data-testid="painel-auditoria">
       {JSON.stringify({
         pedidoId: p.pedidoId,
         subtipo: p.incidente.subtipo,
-        varias: p.vendaTemVariasDevolucoes,
+        devolucoes: p.devolucoesDaVenda,
+        auditadas: p.auditoriasDaVenda.map((a) => a.entradaId),
       })}
     </div>
   ),
@@ -443,7 +445,9 @@ const linhaMl = (over: Partial<Incidente> = {}) =>
 
 function renderRows(
   rows: Incidente[],
-  props: { integracaoId?: string | null; disabled?: boolean } = { integracaoId: 'int-1' },
+  props: { integracaoId?: string | null; disabled?: boolean; quantasDevolucoes?: number } = {
+    integracaoId: 'int-1',
+  },
 ) {
   snapState.current = {
     data: rows.map((data, i) => ({ id: `inc-${String(i + 1)}`, data })),
@@ -684,10 +688,10 @@ describe("IncidentesTab — an unbound Amazon line's link button", () => {
 });
 
 describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () => {
-  const linhaAuditoria = () =>
+  const linhaAuditoria = (entradaId = 'entrada-1') =>
     incidenteAuditoriaDevolucaoInicial({
       canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
-      entradaId: 'entrada-1',
+      entradaId,
       integracaoId: 'int-1',
       agoraUs: 1_800_000_000_000_000,
     }) as unknown as Incidente;
@@ -696,20 +700,27 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
   it('mounts on the audit incidente, with THIS pedido as the origin', () => {
     renderRows([linhaAuditoria()]);
     expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toEqual([
-      { pedidoId: 'ped-1', subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO, varias: false },
+      {
+        pedidoId: 'ped-1',
+        subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
+        devolucoes: 0,
+        auditadas: ['entrada-1'],
+      },
     ]);
     // An origem-99 row is never read as a channel claim or return.
     expect(paineisMl()).toHaveLength(0);
     expect(paineisShopee()).toEqual([]);
   });
 
-  it('tells each panel when the sale has more than one audited devolução', () => {
-    renderRows([linhaAuditoria(), linhaMl(), linhaAuditoria()]);
+  it('hands each panel the count of devoluções and every readable audit of the sale', () => {
+    renderRows([linhaAuditoria(), linhaMl(), linhaAuditoria('entrada-2')], {
+      quantasDevolucoes: 3,
+    });
     expect(
       paineisAuditoria().map(
-        (el) => (JSON.parse(el.textContent ?? '') as { varias: boolean }).varias,
+        (el) => JSON.parse(el.textContent ?? '') as { devolucoes: number; auditadas: string[] },
       ),
-    ).toEqual([true, true]);
+    ).toMatchObject(Array(2).fill({ devolucoes: 3, auditadas: ['entrada-1', 'entrada-2'] }));
   });
 
   it('stays off every other incidente, including an outros row with another subtipo', () => {
@@ -734,14 +745,15 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
 
 describe('IncidentesTab — "Auditar devolução"', () => {
   it.each([
-    [true, 1],
-    [false, 0],
+    [2, 1],
+    [1, 1],
+    [0, 0],
     [undefined, 0],
-  ])('temDevolucaoVinculada=%s: %s button', (temDevolucaoVinculada, quantos) => {
+  ])('quantasDevolucoes=%s: %s button', (quantasDevolucoes, quantos) => {
     snapState.current = { data: [], loading: false, error: undefined };
     render(
       <MantineTestProvider>
-        <IncidentesTab pedidoId="ped-1" temDevolucaoVinculada={temDevolucaoVinculada} />
+        <IncidentesTab pedidoId="ped-1" quantasDevolucoes={quantasDevolucoes} />
       </MantineTestProvider>,
     );
     expect(screen.queryAllByTestId('auditar-devolucao').map((e) => e.textContent)).toEqual(

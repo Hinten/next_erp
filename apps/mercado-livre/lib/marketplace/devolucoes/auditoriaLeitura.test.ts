@@ -22,6 +22,10 @@ import {
   ORIGEM_INCIDENTE,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
+  aplicarConferenciaAuditoria,
+  auditoriaDevolucaoInicial,
+  auditoriaTemImpacto,
+  type AuditoriaDevolucao,
 } from '@delfrance/schemas';
 
 import { MercadoLivreContaNotConfiguredError } from '../core/mercadoLivre';
@@ -371,9 +375,17 @@ describe('criarLeitorAuditoriaMl — only the orders of the returned items', () 
   const doPedido = (id: string) => ({ order_items: [{ item: { id, variation_id: null } }] });
   const devolve = (order: string, anuncio: string): AlvoAuditoria => ({
     ...alvo,
+    origem: {
+      itens: {
+        p1: [{ ensureUniqueId: uid(ORDER_A, 'MLB1'), quantidade: 1 }],
+        p2: [{ ensureUniqueId: uid(ORDER_B, 'MLB2'), quantidade: 1 }],
+      },
+    },
     entrada: {
       saidasRelacionadas: [PEDIDO],
-      itens: { p: [{ ensureUniqueId: uid(order, anuncio), quantidade: 1 }] },
+      itens: {
+        [order === ORDER_A ? 'p1' : 'p2']: [{ ensureUniqueId: uid(order, anuncio), quantidade: 1 }],
+      },
     },
   });
   const reembolso = (order: string) =>
@@ -449,7 +461,129 @@ describe('criarLeitorAuditoriaMl — only the orders of the returned items', () 
     await criarLeitorAuditoriaMl({ db, criarApi: async () => cliente })(devolve(ORDER_A, 'MLB1'));
     expect(cliente.getClaimAffectsReputation).toHaveBeenCalledTimes(1);
     expect(cliente.getClaimAffectsReputation).toHaveBeenCalledWith(11);
-    expect(cliente.searchClaims).toHaveBeenCalledTimes(1);
+    // Both orders are searched: a claim on the sibling may cover ours too.
+    expect(cliente.searchClaims).toHaveBeenCalledTimes(2);
+    expect(cliente.getBillingOrderDetails).toHaveBeenCalledWith([ORDER_A]);
+  });
+
+  /** Claim 11 is ours, old and harmless; 22 is filed on B, but its return covers A and B. */
+  const sobreposta = (getClaimReturns: MercadoLivreApi['getClaimReturns']) =>
+    api({
+      searchClaims: vi.fn(async ({ order_id }: { order_id?: number }) => ({
+        paging: {},
+        data: [
+          { ...claim(11), resource_id: Number(ORDER_A) },
+          { ...claim(22), resource_id: Number(ORDER_B) },
+        ].filter((c) => c.resource_id === order_id),
+      })) as unknown as MercadoLivreApi['searchClaims'],
+      getClaimReturns,
+    });
+  const semIncidentes = fakeDb({
+    [`pedidos/${PEDIDO}/orderML`]: { [ORDER_A]: doPedido('MLB1'), [ORDER_B]: doPedido('MLB2') },
+    [`pedidos/${PEDIDO}/incidentes`]: {},
+  });
+
+  it('finds a claim on the other order whose return also covers ours, not imported yet', async () => {
+    const dosDois = {
+      ...reembolso(ORDER_B),
+      orders: [...reembolso(ORDER_A).orders, ...reembolso(ORDER_B).orders],
+    };
+    const r = await criarLeitorAuditoriaMl({
+      db: semIncidentes,
+      criarApi: async () =>
+        sobreposta(vi.fn(async (id: number) => (id === 22 ? dosDois : reembolso(ORDER_A)))),
+    })(devolve(ORDER_A, 'MLB1'));
+    expect(r.referencias.claimIds).toEqual(['11', '22']);
+    expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.afetada);
+  });
+
+  it('a claim left out while its return could not be read forbids a clean answer', async () => {
+    const r = await criarLeitorAuditoriaMl({
+      db: semIncidentes,
+      criarApi: async () =>
+        sobreposta(
+          vi.fn(async (id: number) => {
+            if (id === 22) throw http(500);
+            return reembolso(ORDER_A);
+          }),
+        ),
+    })(devolve(ORDER_A, 'MLB1'));
+    expect(r.referencias.claimIds).toEqual(['11']);
+    expect(r.reputacao).toMatchObject({
+      veredito: VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido,
+      motivo: MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+    });
+  });
+
+  it('a return that does not name every order it covers is no proof either', async () => {
+    const semId = mlClaimReturnSchema.parse({ ...reembolso(ORDER_B), orders: [] });
+    const r = await criarLeitorAuditoriaMl({
+      db: semIncidentes,
+      criarApi: async () =>
+        sobreposta(vi.fn(async (id: number) => (id === 22 ? semId : reembolso(ORDER_A)))),
+    })(devolve(ORDER_A, 'MLB1'));
+    expect(r.referencias.claimIds).toEqual(['11']);
+    expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido);
+  });
+
+  /** The two checks of one audit, folded as the server stores them. */
+  async function duasConferencias(primeira: MercadoLivreApi, segunda: MercadoLivreApi) {
+    let bloco = auditoriaDevolucaoInicial({
+      canal: alvo.canal,
+      entradaId: alvo.entradaId,
+      integracaoId: alvo.integracaoId,
+      criadaEmUs: 1_765_000_000_000_000,
+    });
+    const blocos: AuditoriaDevolucao[] = [];
+    for (const cliente of [primeira, segunda]) {
+      const lido = await criarLeitorAuditoriaMl({
+        db: semIncidentes,
+        criarApi: async () => cliente,
+      })(devolve(ORDER_A, 'MLB1'));
+      bloco = aplicarConferenciaAuditoria(bloco, lido, bloco.criadaEmUs + blocos.length + 1);
+      blocos.push(bloco);
+    }
+    return blocos as [AuditoriaDevolucao, AuditoriaDevolucao];
+  }
+  const semLerA22 = (daA: () => ReturnType<typeof reembolso>) =>
+    vi.fn(async (id: number) => {
+      if (id === 22) throw http(500);
+      return daA();
+    });
+
+  it('a failed read on the other order never erases a charge already found', async () => {
+    const [antes, depois] = await duasConferencias(
+      sobreposta(vi.fn(async (id: number) => reembolso(pedidoDaClaim[id]!))),
+      sobreposta(semLerA22(() => reembolso(ORDER_A))),
+    );
+    expect(antes.tarifas).toMatchObject({ veredito: 'cobradas', totalCentavos: 1000 });
+    expect(depois.tarifas).toEqual(antes.tarifas);
+    expect(depois.status).toBe('pendente');
+    expect(auditoriaTemImpacto(depois)).toBe(true);
+  });
+
+  it('… nor an affected reputation, while a claim of ours is still open', async () => {
+    const dosDois = {
+      ...reembolso(ORDER_B),
+      orders: [...reembolso(ORDER_A).orders, ...reembolso(ORDER_B).orders],
+    };
+    const comAberta = (devolucoes: MercadoLivreApi['getClaimReturns']) => ({
+      ...sobreposta(devolucoes),
+      searchClaims: vi.fn(async ({ order_id }: { order_id?: number }) => ({
+        paging: {},
+        data: [
+          { ...claim(11, 'opened'), resource_id: Number(ORDER_A) },
+          { ...claim(22), resource_id: Number(ORDER_B) },
+        ].filter((c) => c.resource_id === order_id),
+      })) as unknown as MercadoLivreApi['searchClaims'],
+    });
+    const [antes, depois] = await duasConferencias(
+      comAberta(vi.fn(async (id: number) => (id === 22 ? dosDois : reembolso(ORDER_A)))),
+      comAberta(semLerA22(() => reembolso(ORDER_A))),
+    );
+    expect(antes.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.afetada);
+    expect(depois.reputacao).toEqual(antes.reputacao);
+    expect(depois.status).toBe('pendente');
   });
 
   it('NEAR MISS: an item it cannot place reads the whole sale, and says so', async () => {

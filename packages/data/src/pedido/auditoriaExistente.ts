@@ -51,11 +51,6 @@ export interface ParAuditoria {
   origemNumero: string | null;
   /** What this devolução returns — how the operator tells one from another. */
   itens: LinhaDevolvida[];
-  /**
-   * How many devoluções the ORIGIN sale lists. Above one, an audit that answers for
-   * the whole sale repeats its amounts on each of them, and the screen says so.
-   */
-  devolucoesDaVenda: number;
 }
 
 export interface AuditoriasLocalizadas {
@@ -129,8 +124,6 @@ export async function localizarAuditoriasDevolucao(
       entradaNumero: texto(entrada.doc.numero),
       origemNumero: texto(origem.doc.numero),
       itens: linhasDevolvidas(entrada.doc.itens),
-      devolucoesDaVenda: new Set([...idsVinculados(origem.doc.entradasRelacionadas), entrada.id])
-        .size,
     };
     const lido = await decidirPar(port, entrada, origem);
     if ('motivo' in lido) recusadas.push({ ...par, recusa: lido });
@@ -177,5 +170,7 @@ async function decidirPar(
     integracaoId,
     pedidoOrigemId: origem.id,
     entradaId: entrada.id,
+    devolucoesDaVenda: new Set([...idsVinculados(origem.doc.entradasRelacionadas), entrada.id])
+      .size,
   };
 }
