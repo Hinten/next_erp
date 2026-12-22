@@ -172,9 +172,6 @@ vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/app/(app)/canais/shopee/_components/ContaShopeePanel', () => ({
   ContaShopeePanel: () => null,
 }));
-vi.mock('@/app/(app)/canais/_components/RecalcularPrecosCanalAction', () => ({
-  RecalcularPrecosCanalAction: () => null,
-}));
 vi.mock('@/app/(app)/canais/shopee/_components/AdicionarMarcasShopeeModal', () => ({
   AdicionarMarcasShopeeModal: (props: AdicionarMarcasShopeeModalProps) => {
     h.modal = props;

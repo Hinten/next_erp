@@ -934,6 +934,7 @@ export {
   relatorioEnvioPrecoShardId,
   relatorioEnvioPrecoRowKey,
   RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
   RELATORIO_ENVIO_PRECO_ERRO_MAX,
   type EnvioPrecoResultado,
   type EnvioPrecoFase,
@@ -1939,6 +1940,12 @@ export {
 // parser, the reclamação routes and the web mount all read it. Not a collection,
 // so no `registry.ts` entry; outside `pedido/`, so no NF-e live run.
 export { RETURN_SN_SHOPEE_MAX, ehReturnSnShopee } from './devolucaoShopee';
+
+// "Auditar devolução no marketplace": the verdict block the ML/Shopee backends
+// write on the origin pedido's audit incidente and the web reads, its deterministic
+// id and the stub the devolução's creation transaction writes (#1369 — one copy).
+// Not a collection, so no `registry.ts` entry; outside `pedido/`, so no NF-e live run.
+export * from './auditoriaDevolucao';
 
 // The ONE Shopee native-kit recipe module (step 19, #1527): ERP componentesKit ⇄
 // Shopee component_list, THE recipe fold, the bounds and the L4 aviso decision —

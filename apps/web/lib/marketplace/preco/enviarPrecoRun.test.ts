@@ -148,7 +148,7 @@ describe('enviarPrecoParaMarketplaces', () => {
         new Map([
           ...contas(),
           ['shopee-1', { nome: 'Shopee BR', tipo: INTEGRACAO_TIPO.shopee, ativo: true }],
-          ['li', { nome: 'Loja Integrada', tipo: INTEGRACAO_TIPO.lojaIntegrada, ativo: true }],
+          ['amz', { nome: 'Amazon BR', tipo: INTEGRACAO_TIPO.amazon, ativo: true }],
         ]),
       );
     const ml = vi
@@ -181,7 +181,7 @@ describe('enviarPrecoParaMarketplaces', () => {
       const res = await run(
         [
           alvo({ produtoId: 'p1' }),
-          alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'shopee-1', 'li'] }),
+          alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'shopee-1', 'amz'] }),
         ],
         { baixarPreco: false },
         lerIntegracoes,
@@ -190,13 +190,14 @@ describe('enviarPrecoParaMarketplaces', () => {
       const shopeeRows = res.rows.filter((r) => r.integracaoId === 'shopee-1');
       expect(shopeeRows.map((r) => r.produtoId)).toEqual(['p1', 'p2']);
 
-      // Loja Integrada flips `implementado` at ITS step 22
-      // (`.master_plans/loja-integrada/loja-integrada-marketplace-integration.md:68`);
-      // whichever channel flips second re-points this example. The arm itself is
-      // pinned table-free in `../caps/suporteCanal.test.ts:16-25`.
-      const li = res.rows.filter((r) => r.integracaoId === 'li');
-      expect(li.map((r) => r.produtoId)).toEqual(['p2']);
-      expect(li[0]!.motivo).toBe('canal-nao-implementado');
+      // Amazon flips `implementado` at ITS step 22
+      // (`.master_plans/amazon/amazon-marketplace-integration.md`), and that flip
+      // re-points this example (Loja Integrada left it through its price-only
+      // release, `registry.ts`). The arm itself is pinned table-free in
+      // `../caps/suporteCanal.test.ts:16-25`.
+      const amazon = res.rows.filter((r) => r.integracaoId === 'amz');
+      expect(amazon.map((r) => r.produtoId)).toEqual(['p2']);
+      expect(amazon[0]!.motivo).toBe('canal-nao-implementado');
     } finally {
       ml.mockRestore();
       shopee.mockRestore();

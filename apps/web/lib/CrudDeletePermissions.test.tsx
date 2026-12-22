@@ -80,18 +80,10 @@ vi.mock('@/lib/categorias/cascadeNomeCompleto', async (importActual) => ({
 vi.mock('@/app/(app)/clientes/[id]/_components/EnderecosSection', () => ({
   EnderecosSection: () => null,
 }));
-vi.mock('@/app/(app)/canais/_components/RecalcularPrecosCanalAction', () => ({
-  RecalcularPrecosCanalAction: () => null,
-}));
 // The conta's connect panel reads its status through `useQuery`, which this
 // suite has no provider for.
 vi.mock('@/app/(app)/canais/amazon/_components/ContaAmazonPanel', () => ({
   ContaAmazonPanel: () => null,
-}));
-// The conta's price-run section (step 13) reads its status through `useQuery`
-// too; it has its own test.
-vi.mock('@/app/(app)/canais/amazon/_components/AtualizacaoPrecosAmazon', () => ({
-  AtualizacaoPrecosAmazon: () => null,
 }));
 vi.mock('@/app/(app)/canais/loja-integrada/_components/ContaLojaIntegradaPanel', () => ({
   ContaLojaIntegradaPanel: () => null,

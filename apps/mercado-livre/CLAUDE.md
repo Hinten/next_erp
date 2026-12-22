@@ -22,6 +22,7 @@ all and records the cross-theme edges. There is deliberately **no barrel
 | `notificacoes/` | webhook ingestion, Cloud Tasks queue, backstop sweeps |
 | `pedidos/` | the order → pedido import pipeline |
 | `claims/` | claims & mediations |
+| `devolucoes/` | "Auditar devolução no marketplace" — the ML verdict builder, reader and daily re-check |
 | `chat/` | perguntas, post-sale mensagens, outbound send |
 | `importacao/` | product import, ML → ERP |
 | `mass-import/` | the resumable "importar todos os anúncios" job |
@@ -43,6 +44,12 @@ disk), and the two path-keyed inventories
 The per-surface notes below stay the authority on behaviour.
 
 - `app/api/health` — uptime check (no auth).
+- `app/api/marketplace/mercado-livre/devolucao/auditoria` (+ `/ciente`) — `PERM.pedido.write`-gated
+  "Auditar devolução no marketplace": one check of a devolução's origin sale (fees from the
+  billing report, reputation from `affects-reputation`) through the shared core
+  `@delfrance/data/admin/auditoria-devolucao`; `200 { auditoria }`, `422 { error: <motivo> }` for a
+  target that is not auditable. `/ciente` stamps `cienteEm` and resolves the aviso (404 when there is
+  no audit). Logic in `lib/marketplace/devolucoes/` — read its README for the honesty rules.
 - `app/api/marketplace/mercado-livre/rastreio` — **#759**: `PERM.frete.read`-gated
   carrier tracking link for a persisted pedido. Resolves the current ML shipment
   and account, then calls `GET /shipments/{id}/carrier`; no freight writes.
@@ -424,8 +431,8 @@ own suffix, and `vitest.config.ts` excludes the other three):
   functions' region MUST match — a mismatch is the silent drop `mlTasks.ts` warns about,
   and it is what this test detects. Both are `MERCADO_LIVRE_TASKS_REGION` (inlined into
   the bundle), which is deliberately NOT `FUNCTIONS_REGION`: Cloud Tasks and Cloud
-  Scheduler do not exist in every region, so where they are absent the thirteen queue/schedule
-  functions (5 `onTaskDispatched` + 8 `onSchedule`, counted from `functions/src/index.ts`)
+  Scheduler do not exist in every region, so where they are absent the fourteen queue/schedule
+  functions (5 `onTaskDispatched` + 9 `onSchedule`, counted from `functions/src/index.ts`)
   live one region away from the six Firestore triggers. See `functions/DEPLOY.md`. It uses a seller with no integração so the path needs no ML API call, no
   token and no real secret, and executes only classic queries (the Pipelines API does not
   run in the emulator; `bulkEstoquePlan.ts` is bundled but never executed on this path).
@@ -746,14 +753,16 @@ and this module's 404 branch records `closed`: on a family that is `estado 'c'`,
 the conta dropped from `integracoesComProduto`, and the produto out of BOTH
 sweeps, from an operator pressing a button to diagnose ONE listing. So
 `reverificarAnuncio` asks the member links FIRST (one indexed group query on
-`produtoMercadoLivreOuterRef`, no ML call), multigets every member
-(`getItemsByIds`, ⌈N/20⌉ requests — ⚠️ ML TRUNCATES an over-long multiget rather
-than refusing it), and folds once. Two refusals hold it together: a family id
-with **no member links on disk** throws `ReverificacaoFamiliaSemMembrosError`
-(409) rather than falling back to the item endpoint, and a member ML could not
-read (`code !== 200`, which is how a 403/5xx arrives inside a 200) is left
-**unobserved** rather than assumed closed. Only a per-entry **404** records
-`closed`, and even then only for that member. This is also the ONLY thing that
+`produtoMercadoLivreOuterRef`, no ML call), reads every member
+(`getItemsByIds` — ⚠️ since #2646 that is ONE `GET /items/{id}` per member, at most
+4 in flight, because ML retired the `/items?ids=` multiget for this application
+with 403 `ResourceDeprecated` / 429; `chamadasMl` counts those requests), and folds
+once. Two refusals hold it together: a family id with **no member links on disk**
+throws `ReverificacaoFamiliaSemMembrosError` (409) rather than falling back to the
+item endpoint, and a member ML **could not read** is never assumed closed — a
+403/429/5xx on ANY member now fails the whole re-verification (nothing is
+recorded, the operator retries), where the multiget used to leave just that member
+unobserved. Only a **404** records `closed`, and even then only for that member. This is also the ONLY thing that
 clears the un-concludable backlog `upFamilyStatus.ts` documents — a family
 concludes only once every member is observed, and a listing that never changes
 never fires the `items` notification that would observe it.
@@ -1296,6 +1305,21 @@ Logic: `lib/marketplace/anuncios/categoriaAnuncio.ts`; producer:
   converge without a transaction. Enrichment (names, the new category's chain
   created in `categorias`, the fee preview) is best-effort: an ML failure degrades
   to ids, never loses the aviso.
+
+### ML paused a listing the seller can fix: the `anuncioComViolacao` aviso
+
+Producer and rules: `lib/marketplace/anuncios/avisoModeracao.ts`, called by the two
+link triggers (`functions/src/on{Produto,Variacao}MercadoLivreLinkChanged.ts`).
+
+- **Raised only for `moderacaoAguardaCorrecao`** (`under_review` + `waiting_for_patch` /
+  `pending_documentation`): states that wait on ML, `forbidden`, and a penalised live
+  listing raise nothing.
+- ⚠️ **One row per ML ITEM, not per produto.** A family parent's folded status hides one
+  paused member, so members speak for themselves and the parent only for an item no
+  member link holds.
+- **Closes itself** when the listing leaves that state or its link goes away. It decides
+  again after every write, so replayed and concurrent events converge.
+- Listings already paused at the first deploy raise nothing until ML's verdict changes.
 
 ## Env
 

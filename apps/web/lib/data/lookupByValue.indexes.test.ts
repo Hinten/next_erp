@@ -84,21 +84,21 @@ const LOOKUPS: Array<{ file: string; needle: string; index: RequiredIndex }> = [
     needle: "{ field: 'cpf_cnpj', op: '==', value: cpf_cnpj }",
     index: clientes('cpf_cnpj'),
   },
-  // The ClientePicker: a valid CPF/CNPJ alone, else the phone search — one
-  // lookup per field, never an OR.
+  // The cliente pickers' typed search: one lookup per field, never an OR.
+  // Its pipeline steps are pinned in `components/pickers/pesquisaCliente.test.ts`.
   {
-    file: 'components/pickers/ClientePicker.tsx',
-    needle: "where: { field: 'cpf_cnpj', op: '==', value: cpf_cnpj }",
+    file: 'components/pickers/pesquisaCliente.ts',
+    needle: "where: { field: 'cpf_cnpj', op: 'in', value: formasDocumento(documento) }",
     index: clientes('cpf_cnpj'),
   },
   {
-    file: 'components/pickers/clientePhoneSearch.ts',
-    needle: "where: { field: 'telefone', op: 'in', value: shapes }",
+    file: 'components/pickers/pesquisaCliente.ts',
+    needle: "where: { field: 'telefone', op: 'in', value: formas }",
     index: clientes('telefone'),
   },
   {
-    file: 'components/pickers/clientePhoneSearch.ts',
-    needle: "where: { field: 'telefonesAdicionais', op: 'array-contains-any', value: shapes }",
+    file: 'components/pickers/pesquisaCliente.ts',
+    needle: "where: { field: 'telefonesAdicionais', op: 'array-contains-any', value: formas }",
     index: clientes('telefonesAdicionais', true),
   },
   // The chat header's cliente link and the inbox cliente filter.

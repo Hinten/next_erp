@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { isValidElement, type ReactNode } from 'react';
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import {
   ACAO_ITEM_IMPORTACAO_LI,
   INTEGRACAO_TIPO,
@@ -32,12 +32,22 @@ import type { AlvoResultadoImportacaoLi } from './_components/CartaoImportacaoLi
  */
 const h = vi.hoisted(() => ({
   podeImportarPedidos: false,
+  // `produto.write` gates the shared "Recalcular preços" action.
+  podeRecalcularPrecos: false,
   permissoes: { read: true, write: true, delete: true },
   tableViewProps: null as null | Record<string, unknown>,
   client: null as LojaIntegradaClient | null,
+  /** The price registry's verdict for the channel, real unless a test closes it. */
+  precoLiberado: true,
 }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', async () => {
   const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } = await import('@delfrance/auth');
   return {
@@ -45,11 +55,13 @@ vi.mock('@/lib/auth', async () => {
       allowed:
         bit === PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE
           ? h.podeImportarPedidos
-          : bit === PERM.integracao.read
-            ? h.permissoes.read
-            : bit === PERM.integracao.write
-              ? h.permissoes.write
-              : h.permissoes.delete,
+          : bit === PERM.produto.write
+            ? h.podeRecalcularPrecos
+            : bit === PERM.integracao.read
+              ? h.permissoes.read
+              : bit === PERM.integracao.write
+                ? h.permissoes.write
+                : h.permissoes.delete,
       loading: false,
     }),
   };
@@ -62,6 +74,16 @@ vi.mock('@/lib/loja-integrada/client', async (importOriginal) => {
       client: h.client ?? lojaIntegradaClientFalso(),
       indisponivel: null,
     }),
+  };
+});
+vi.mock('@/lib/marketplace/preco/registry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/marketplace/preco/registry')>();
+  return {
+    ...actual,
+    suportePrecoDoCanal: (tipo: Parameters<typeof actual.suportePrecoDoCanal>[0]) =>
+      h.precoLiberado
+        ? actual.suportePrecoDoCanal(tipo)
+        : ({ suportado: false, motivo: 'canal-nao-implementado' } as const),
   };
 });
 vi.mock('@delfrance/ui', async (importOriginal) => {
@@ -116,9 +138,11 @@ function renderPage(superUser = false) {
 
 beforeEach(() => {
   h.podeImportarPedidos = false;
+  h.podeRecalcularPrecos = false;
   h.permissoes = { read: true, write: true, delete: true };
   h.tableViewProps = null;
   h.client = null;
+  h.precoLiberado = true;
 });
 
 /** A finished Simular of one selectable row, as a card hands it to the page. */
@@ -136,13 +160,45 @@ const RESULTADO: AlvoResultadoImportacaoLi = {
  * page hands the imports panel (the panel's element, read off the probe).
  */
 function abrirResultado(painel: ((ctx: { collapsed: boolean }) => ReactNode) | undefined) {
-  const elemento = painel?.({ collapsed: false });
-  if (!isValidElement<{ onAbrirResultado?: (alvo: AlvoResultadoImportacaoLi) => void }>(elemento)) {
-    throw new Error('o painel não é um elemento');
-  }
-  const abrir = elemento.props.onAbrirResultado;
+  const elemento = elementoDoPainel(painel, 'onAbrirResultado');
+  const abrir = (elemento.props as { onAbrirResultado?: (alvo: AlvoResultadoImportacaoLi) => void })
+    .onAbrirResultado;
   expect(abrir).toBeTypeOf('function');
   act(() => abrir?.(RESULTADO));
+}
+
+/**
+ * The rail's element that takes `prop`: the rail stacks the imports panel and
+ * the price receipts, so the probe walks the returned tree (one level of
+ * children is enough here).
+ */
+function elementoDoPainel(
+  painel: ((ctx: { collapsed: boolean }) => ReactNode) | undefined,
+  prop: string,
+  collapsed = false,
+): ReactElement<Record<string, unknown>> {
+  const raiz = painel?.({ collapsed });
+  if (!isValidElement<{ children?: ReactNode }>(raiz))
+    throw new Error('o painel não é um elemento');
+  const candidatos = [raiz, ...Children.toArray(raiz.props.children)];
+  const achado = candidatos.find(
+    (c): c is ReactElement<Record<string, unknown>> =>
+      isValidElement<Record<string, unknown>>(c) && prop in c.props,
+  );
+  if (achado === undefined) throw new Error(`nenhum elemento do painel recebe ${prop}`);
+  return achado;
+}
+
+/** Whether the rail mounts an element that takes `prop`. */
+function painelTem(
+  painel: ((ctx: { collapsed: boolean }) => ReactNode) | undefined,
+  prop: string,
+): boolean {
+  const raiz = painel?.({ collapsed: false });
+  if (!isValidElement<{ children?: ReactNode }>(raiz)) return false;
+  return [raiz, ...Children.toArray(raiz.props.children)].some(
+    (c) => isValidElement<Record<string, unknown>>(c) && prop in c.props,
+  );
 }
 
 function clientComUmItem() {
@@ -252,18 +308,59 @@ describe('/canais/loja-integrada', () => {
     expect(importar.mock.calls[1]).toEqual(importar.mock.calls[0]);
   });
 
-  it('a writer gets the import action in the rail, with the imports panel under it', () => {
+  it('a writer gets the import and price actions in the rail, with the imports panel and the price receipts under them', () => {
     const { actionIds, painel, actionsPanel } = renderPage();
-    expect(actionIds).toEqual(['loja-integrada-importar-produtos']);
+    expect(actionIds).toEqual(['loja-integrada-importar-produtos', 'li-atualizar-precos']);
     expect(actionsPanel).toEqual({ width: 300 });
-    expect(painel).toBeTypeOf('function');
+    expect(painelTem(painel, 'onAbrirResultado')).toBe(true);
+    expect(painelTem(painel, 'recibos')).toBe(true);
   });
 
-  it('⭐ a viewer without integracao.write gets NO import action — but still the panel, whose reads are .read routes', () => {
+  it('⭐ a viewer without integracao.write gets NO import or price action — but still the imports panel, whose reads are .read routes', () => {
     h.permissoes = { read: true, write: false, delete: false };
     const { actionIds, painel } = renderPage();
     expect(actionIds).toEqual([]);
-    expect(painel).toBeTypeOf('function');
+    expect(painelTem(painel, 'onAbrirResultado')).toBe(true);
+    expect(painelTem(painel, 'recibos')).toBe(false);
+  });
+
+  it('⭐ NEAR MISS — while the price registry does not clear the channel, a writer gets no price action and no receipts', () => {
+    h.precoLiberado = false;
+    const { actionIds, painel } = renderPage();
+    expect(actionIds).toEqual(['loja-integrada-importar-produtos']);
+    expect(painelTem(painel, 'recibos')).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Atualizar preços na loja' })).toBeNull();
+  });
+
+  it('⭐ the price action opens its dialog for the ticked conta, and a 202 leaves a receipt in the rail', async () => {
+    const atualizarPrecos = vi.fn(async () => ({
+      execucaoId: 'estoque-reconcile-preco-falsa',
+      modo: 'dry-run',
+      permitirBaixar: false,
+      chamadas: true,
+      mensagem: 'Frase do backend.',
+    }));
+    h.client = lojaIntegradaClientFalso({ atualizarPrecos });
+    renderPage();
+    const actions = h.tableViewProps?.actions as ActionConfig<Integracao>[];
+    const precos = actions.find((a) => a.id === 'li-atualizar-precos');
+    await act(async () => precos?.run?.([CONTA_MANUAL]));
+    const dialogo = screen.getByRole('dialog', { name: 'Atualizar preços na loja' });
+    expect(dialogo.textContent).toMatch(/Loja selecionada/);
+    expect(
+      screen.getByRole<HTMLInputElement>('checkbox', { name: 'Permitir baixar preços' }).checked,
+    ).toBe(false);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Atualizar preços' }));
+      await Promise.resolve();
+    });
+    expect(atualizarPrecos.mock.calls).toEqual([['conta-loja', { permitirBaixar: false }]]);
+    expect(screen.queryByRole('dialog', { name: 'Atualizar preços na loja' })).toBeNull();
+    const painel = h.tableViewProps?.renderActionsPanelExtra as (ctx: {
+      collapsed: boolean;
+    }) => ReactNode;
+    const recibos = elementoDoPainel(painel, 'recibos').props.recibos as readonly unknown[];
+    expect(recibos).toHaveLength(1);
   });
 
   it('NEAR MISS — with neither bit there is no panel either', () => {
@@ -297,9 +394,18 @@ describe('/canais/loja-integrada', () => {
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
   });
 
+  it('offers "Recalcular preços" to whoever may write produtos', () => {
+    h.podeRecalcularPrecos = true;
+    h.permissoes = { read: true, write: false, delete: false };
+    expect(renderPage().actionIds).toEqual(['recalcular-precos']);
+  });
+
   it('the delete stays gated on its own bit', () => {
     h.permissoes = { read: true, write: true, delete: false };
-    expect(renderPage().actionIds).toEqual(['loja-integrada-importar-produtos']);
+    expect(renderPage().actionIds).toEqual([
+      'loja-integrada-importar-produtos',
+      'li-atualizar-precos',
+    ]);
   });
 
   it('says what the screen does today: the token, the freight settings, and the import', () => {
@@ -320,7 +426,7 @@ describe('/canais/loja-integrada', () => {
     );
   });
 
-  it('⭐ says the order import and the freight status run on their own after the migration, and stock and price do not exist', () => {
+  it('⭐ says the order import and the freight status run on their own after the migration, and price goes only on a click', () => {
     renderPage();
     const pedidos = screen.getByText(/A importação de pedidos \(a cada 5 minutos\)/);
     expect(pedidos.textContent).toMatch(
@@ -329,7 +435,13 @@ describe('/canais/loja-integrada', () => {
     expect(pedidos.textContent).toMatch(
       /também só funcionam depois da migração; a partir dela, rodam sozinhos/,
     );
-    expect(pedidos.textContent).toMatch(/Enviar estoque e enviar preço não existem neste canal/);
+    expect(pedidos.textContent).toMatch(/Preço só vai para a Loja Integrada quando alguém pede/);
+    expect(pedidos.textContent).toMatch(/“Atualizar preços na loja”, para a conta selecionada/);
+    // The click's answer is a queued run, never an outcome: the copy must not
+    // promise one.
+    expect(pedidos.textContent).toMatch(/a resposta do botão não diz o que mudou na loja/);
+    // NEAR MISS — the old sentence, false since price and stock have code here.
+    expect(screen.queryByText(/não existem neste canal/)).toBeNull();
     // NEAR MISS — never again "not running" or "nothing syncs": both turn false
     // the day the migration turns the calls on, with no change here.
     expect(screen.queryByText(/não estão rodando neste canal/)).toBeNull();

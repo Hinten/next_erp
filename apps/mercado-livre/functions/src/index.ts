@@ -481,3 +481,11 @@ export const sweepMercadoLivrePedidosTravados = onSchedule(
     }
   },
 );
+
+/**
+ * "Auditar devolução no marketplace" — the DAILY (06:00) re-check of Mercado
+ * Livre devolução audits still `pendente`; see `./reconferirAuditoriasDevolucao`.
+ * Plain `onSchedule` — nothing enqueues against its name, so no rename-safety
+ * assertion. Binds both ML app secrets (each check refreshes the conta's token).
+ */
+export { reconferirAuditoriasDevolucaoMercadoLivre } from './reconferirAuditoriasDevolucao';

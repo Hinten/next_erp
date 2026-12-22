@@ -32,7 +32,8 @@
  *    The rest is lazy: the stock sync's quota pause is READ first (never written), then
  *    the conta verdict — the only place a Shopee client is built and the shop
  *    read spent — then ONE batched base reader for the whole lote. Per listing:
- *    re-read the status, read its `precos` NOW, price it, send it, checkpoint.
+ *    re-read the status, read its `precos` NOW, price it, send it; checkpoint
+ *    as "The checkpoint is ONE batch" below says.
  * 5. Continue (re-enqueue) or finish (the `completed` flip, through the ONE
  *    transaction).
  *
@@ -43,7 +44,8 @@
  * pause or a park is stamped, and before the continuation is enqueued. Anything
  * but `running` answers `'noop'`: the listing being sent when the cancel landed
  * finishes (its checkpoint writes no `status`, so it records the row without
- * burying the stamp), and nothing after it is sent. The rest stays in `fila`,
+ * burying the stamp), any skips still owed are recorded the same way, and
+ * nothing after it is sent. The rest stays in `fila`,
  * counted by `filaRestante`; the `job-cancelado` row is the cancel's own.
  *
  * The PLAN checkpoint goes further, because nothing was sent before it: it
@@ -62,16 +64,24 @@
  * manual push's own send-time read, over exactly `produtosQuePrecificam` — the
  * moment before `precificarItem` and the sender run.
  *
- * ## ⚠️ The checkpoint is PER ITEM, and it is ONE batch (reconcile C-p)
+ * ## ⚠️ The checkpoint is ONE batch, and a SENT listing never waits for it (reconcile C-p)
  *
- * After every drained listing the job patch (the consumed `fila`, the counters,
- * the samples, the cursor) and that listing's report rows commit in ONE
- * `db.batch()`. Written apart there are two windows and both lose: row-then-
- * consume duplicates the listing on a retry, consume-then-row drops its rows.
- * Per item rather than per dispatch, because a crash then replays AT MOST ONE
- * landed send — and the sender's skip-if-equal turns that replay into
- * `pulado preco-igual` (contract S4), so the price is right and the report
- * under-reports by one row set per crash (register 147).
+ * The job patch (the consumed `fila`, the counters, the samples, the cursor)
+ * and the drained listings' report rows commit in ONE `db.batch()`. Written
+ * apart there are two windows and both lose: row-then-consume duplicates the
+ * listing on a retry, consume-then-row drops its rows.
+ *
+ * A listing with ANY row that is not `pulado` commits at once, because a crash
+ * then replays AT MOST ONE landed send — and the sender's skip-if-equal turns
+ * that replay into `pulado preco-igual` (contract S4), so the price is right and
+ * the report under-reports by one row set per crash (register 147).
+ *
+ * Listings skipped WHOLE share one checkpoint, at the latest when the lote ends.
+ * Firestore bills an update at the size of the WHOLE document, and a checkpoint
+ * rewrites two that grow (this job, with its samples, and the open report
+ * shard), so one per skip made a run that sent nothing cost as much as one that
+ * sent everything (~230 write units per listing, 2026-12-21). A crash replays
+ * those skips: a fresh read, the same verdict, the same row keys.
  *
  * The batch is not a transaction, deliberately, and it writes no `status`, so it
  * cannot clobber a terminal stamp. Its two report counters are TIER 0 (root
@@ -79,16 +89,16 @@
  * checkpoint adds>)` and `relatorioShards` is `FieldValue.maximum(<shards they
  * reach>)`, never an absolute value computed from this dispatch's copy. A
  * terminal stamp that lands while a listing is in flight writes its synthetic
- * row and its own `+1` in the transaction; the in-flight listing's checkpoint
- * then ADDS its rows instead of writing back a count that predates that row. The
+ * row and its own `+1` in the transaction; the checkpoint that lands after it —
+ * the listing in flight AND every skip still owed, so up to a whole lote — then
+ * ADDS its rows instead of writing back a count that predates that row. The
  * shard a row lands in still derives from the dispatch's local cursor (a retry
  * recomputes the same one); after such a race it can trail the stored count by
- * the one synthetic row, so a shard may hold one row past
- * {@link RELATORIO_ENVIO_PRECO_SHARD_SIZE} — never a row outside the declared
+ * the one synthetic row, however many rows land late, so a shard may hold one
+ * row past {@link RELATORIO_ENVIO_PRECO_SHARD_SIZE} — never a row outside the declared
  * shard count, since `maximum` only ever raises it. `updatedAt` is
- * `FieldValue.maximum(nowMs)` for the same race: the in-flight listing's
- * checkpoint carries a clock older than the cancel's, and must not move the
- * stamp behind `finishedAt`.
+ * `FieldValue.maximum(nowMs)` for the same race: that late checkpoint carries a
+ * clock older than the cancel's, and must not move the stamp behind `finishedAt`.
  *
  * ## ⚠️ The report row SET is a function of the queue entry, never of the outcome
  *
@@ -441,18 +451,21 @@ async function lerJob(db: Firestore, jobId: string): Promise<JobLido | null> {
 /** The one field the status re-read asks for. */
 const CAMPOS_DO_STATUS = ['status'] as const;
 
+/** What a status re-read found: `apagado` is a document that no longer exists. */
+type SituacaoDoJob = 'rodando' | 'parado' | 'apagado';
+
 /**
  * Is the job STILL `running`? ONE masked read — `status` and nothing else, so a
  * job document carrying a full `fila` and both samples costs a few bytes to
- * ask. A missing document answers `false`.
+ * ask.
  */
-async function aindaRodando(db: Firestore, jobId: string): Promise<boolean> {
+async function lerSituacao(db: Firestore, jobId: string): Promise<SituacaoDoJob> {
   const [snap] = await db.getAll(envioPrecoShopeeCollection.docRef(db, {}, jobId), {
     fieldMask: [...CAMPOS_DO_STATUS],
   });
-  if (snap === undefined || !snap.exists) return false;
+  if (snap === undefined || !snap.exists) return 'apagado';
   const status: unknown = snap.get('status');
-  return status === ENVIO_PRECO_SHOPEE_STATUS.running;
+  return status === ENVIO_PRECO_SHOPEE_STATUS.running ? 'rodando' : 'parado';
 }
 
 /** A stored field that is a finite number, else `null` — a junk stamp proves nothing. */
@@ -926,6 +939,13 @@ export async function processarEnvioPrecoShopee(
   let relatorioLinhas = job.relatorioLinhas;
   /** Rows produced since the last COMMITTED checkpoint — cleared only after a commit. */
   let pendentes: LinhaRelatorioEnvioPreco[] = [];
+  /**
+   * Listings consumed in memory whose checkpoint is still owed — whole skips
+   * only (module docblock). Zeroed when a checkpoint STARTS, not when it
+   * commits: a commit that throws ends the dispatch, and must not be tried again
+   * on the way out.
+   */
+  let pulosPorGravar = 0;
 
   /**
    * ONE `db.batch()`: the job patch (never `status`) and every pending row, in
@@ -934,10 +954,11 @@ export async function processarEnvioPrecoShopee(
    * `precondicao` — the PLAN checkpoint's alone: the job read's `updateTime`,
    * making the job write an `update` that fails whole (`FAILED_PRECONDITION`,
    * the rows included) when anything wrote the job since that read. Every other
-   * checkpoint is a plain merge, because the listing it records WAS sent and its
-   * row must land even after a cancel.
+   * checkpoint is a plain merge, because what it records already happened — a
+   * price sent, a listing decided — and its rows must land even after a cancel.
    */
   const checkpoint = async (precondicao?: Timestamp): Promise<void> => {
+    pulosPorGravar = 0;
     const porShard = new Map<number, Record<string, LinhaRelatorioEnvioPreco>>();
     let total = relatorioLinhas;
     for (const linha of pendentes) {
@@ -959,8 +980,8 @@ export async function processarEnvioPrecoShopee(
     // refuse a sentinel. A checkpoint with NO rows moves neither.
     //
     // `updatedAt` is the same tier for the same race: a cancel stamps
-    // `updatedAt = finishedAt = <its instant>`, and the in-flight listing's
-    // checkpoint lands AFTER it carrying this dispatch's older clock. A plain
+    // `updatedAt = finishedAt = <its instant>`, and the checkpoint still owed
+    // then lands AFTER it carrying this dispatch's older clock. A plain
     // value would move the stamp backwards (`updatedAt < finishedAt` on the
     // status and history routes); `maximum` only ever raises it.
     const transformacoes = {
@@ -1021,6 +1042,17 @@ export async function processarEnvioPrecoShopee(
     await batch.commit();
     relatorioLinhas = total;
     pendentes = [];
+  };
+
+  /**
+   * The status re-read. A DELETED job drops the skips still owed: it has nothing
+   * left to record them in, and the checkpoint's merge would bring it back as a
+   * husk.
+   */
+  const aindaRodando = async (): Promise<boolean> => {
+    const situacao = await lerSituacao(db, jobId);
+    if (situacao === 'apagado') pulosPorGravar = 0;
+    return situacao === 'rodando';
   };
 
   /** A skip's sample entry — ONE per listing, capped; the counters stay exact. */
@@ -1137,7 +1169,7 @@ export async function processarEnvioPrecoShopee(
    * takes no pause: nothing is written, nothing enqueued.
    */
   const pausarPorRajada = async (atrasoS: number): Promise<DespachoEnvioPreco> => {
-    if (!(await aindaRodando(db, jobId))) return 'noop';
+    if (!(await aindaRodando())) return 'noop';
     pausas += 1;
     if (pausas > ENVIO_PRECO_MAX_PAUSAS) return falharJob(MSG_PAUSAS_EXCEDIDAS);
     await checkpoint();
@@ -1154,7 +1186,7 @@ export async function processarEnvioPrecoShopee(
    * cancel would put a `retomarEm` back on a stopped job.
    */
   const estacionar = async (ate: number): Promise<DespachoEnvioPreco> => {
-    if (!(await aindaRodando(db, jobId))) return 'noop';
+    if (!(await aindaRodando())) return 'noop';
     parques += 1;
     if (parques > ENVIO_PRECO_MAX_PARQUES) return falharJob(MSG_PARQUES_EXCEDIDOS);
     retomarEm = ate;
@@ -1259,7 +1291,7 @@ export async function processarEnvioPrecoShopee(
       }
       // A cancel that landed during the plan checkpoint, or since this
       // dispatch read the job, stops it before any Shopee call.
-      if (!(await aindaRodando(db, jobId))) return 'noop';
+      if (!(await aindaRodando())) return 'noop';
 
       // The price valve, THIS codebase's copy: `off` ends the run before the
       // verdict and any Shopee call. What it does not let write, the sender
@@ -1315,52 +1347,63 @@ export async function processarEnvioPrecoShopee(
         lote.map((i) => i.itemId),
       );
 
-      for (const planejado of lote) {
-        // ⚠️ A cancel stops the lote HERE: the listing in flight when it landed
-        // has finished and checkpointed; nothing after it is sent. Before the
-        // FIRST listing too — a cancel during the verdict sends nothing.
-        if (!(await aindaRodando(db, jobId))) return 'noop';
-        // ⚠️ The price NOW, not the plan's (reconcile C-d).
-        const precos = await lerPrecos(db, produtosQuePrecificam(planejado));
-        const item = precificarItem(planejado, precos, conta.tabelaNormalId);
-        const r = await enviar(item, {
-          db,
-          conta,
-          nowMs,
-          baixarPreco: job.baixarPreco,
-          lerBase,
-          valvula,
-          limites,
-        });
-
-        if (r.tipo === 'pausa') {
-          return r.pausa === MOTIVOS_DE_PAUSA.cotaDiaria
-            ? await estacionar(r.ate ?? proximaViradaDaCotaMs(nowMs))
-            : await pausarPorRajada(r.retryAfterSeconds ?? ratePauseMin() * SEGUNDOS_POR_MINUTO);
-        }
-        if (r.tipo === 'fatal') {
-          console.warn(`${TAG_LOG}: a conta encerrou o envio (${r.motivo})`, {
-            jobId,
-            integracaoId,
-            itemId: item.itemId,
-            erro: r.erro,
+      try {
+        for (const planejado of lote) {
+          // ⚠️ A cancel stops the lote HERE: the listing in flight when it landed
+          // has finished; nothing after it is sent. Before the FIRST listing too —
+          // a cancel during the verdict sends nothing.
+          if (!(await aindaRodando())) return 'noop';
+          // ⚠️ The price NOW, not the plan's (reconcile C-d).
+          const precos = await lerPrecos(db, produtosQuePrecificam(planejado));
+          const item = precificarItem(planejado, precos, conta.tabelaNormalId);
+          const r = await enviar(item, {
+            db,
+            conta,
+            nowMs,
+            baixarPreco: job.baixarPreco,
+            lerBase,
+            valvula,
+            limites,
           });
-          return await falharJob(`${r.motivo}: ${mensagemDoMotivoDePreco(r.motivo)}`);
-        }
 
-        // S1 at the surface, BEFORE anything is written: a row set that lost a
-        // model is a defect, never a report.
-        conferirCompletudeDoItemDePreco(item, r.modelos);
-        registrarEnvio(item, r);
-        fila = fila.slice(1);
-        await checkpoint();
+          if (r.tipo === 'pausa') {
+            return r.pausa === MOTIVOS_DE_PAUSA.cotaDiaria
+              ? await estacionar(r.ate ?? proximaViradaDaCotaMs(nowMs))
+              : await pausarPorRajada(r.retryAfterSeconds ?? ratePauseMin() * SEGUNDOS_POR_MINUTO);
+          }
+          if (r.tipo === 'fatal') {
+            console.warn(`${TAG_LOG}: a conta encerrou o envio (${r.motivo})`, {
+              jobId,
+              integracaoId,
+              itemId: item.itemId,
+              erro: r.erro,
+            });
+            return await falharJob(`${r.motivo}: ${mensagemDoMotivoDePreco(r.motivo)}`);
+          }
+
+          // S1 at the surface, BEFORE anything is written: a row set that lost a
+          // model is a defect, never a report.
+          conferirCompletudeDoItemDePreco(item, r.modelos);
+          registrarEnvio(item, r);
+          fila = fila.slice(1);
+          if (r.modelos.every((l) => l.resultado === ENVIO_PRECO_RESULTADO.pulado)) {
+            pulosPorGravar += 1;
+          } else {
+            await checkpoint();
+          }
+        }
+      } finally {
+        // Every way out of the lote — its end, a cancel, a throw — records the
+        // skips it still owes, so neither a retry nor a terminal stamp (which
+        // reads the stored document) sees them un-attempted.
+        if (pulosPorGravar > 0) await checkpoint();
       }
     }
 
     /* ------------------------ (c) continue or complete -------------------- */
     if (fila.length > 0 || !planejamentoConcluido) {
       // A cancel that landed while this dispatch ran must not buy one more.
-      if (!(await aindaRodando(db, jobId))) return 'noop';
+      if (!(await aindaRodando())) return 'noop';
       await deps.scheduler.enqueue(continuacao);
       return 'continued';
     }

@@ -2,13 +2,18 @@ import { roundReais } from '@delfrance/core/money';
 import {
   ESTADO_PEDIDO,
   FIN_NFE_OPERACAO,
+  INTEGRACAO_TIPO,
   MODALIDADE_FRETE,
   ORIGEM_INCIDENTE,
   TIPO_NFE,
   TIPO_INCIDENTE,
   derivePedidoTotals,
   estadoPedidoSchema,
+  canalAuditoriaDaIntegracao,
+  contaIdFromRef,
   idFromRef,
+  idIncidenteAuditoriaDevolucao,
+  incidenteAuditoriaDevolucaoInicial,
   itemSubtotal,
   mesmoPrecoEmReais,
   pedidoMeta,
@@ -18,6 +23,7 @@ import {
   seedFreteInicial,
   toOuterRef,
   toOuterRefOrNull,
+  type CanalAuditoriaDevolucao,
   type DfeReferenciadoItem,
   type ItemDoPedido,
   type Pedido,
@@ -28,7 +34,7 @@ import {
   enderecoCopyReadPaths,
   type PedidoEnderecoCopyPlan,
 } from './enderecoCopy';
-import type { PedidoDataPort, PedidoDevolucaoDataPort } from './port';
+import type { PedidoDataPort, PedidoDevolucaoDataPort, PedidoDocData, PedidoWriteOp } from './port';
 import {
   lerNotasDeOrigem,
   referenciarItensDaDevolucao,
@@ -85,6 +91,12 @@ export interface DevolucaoOperacaoInfo {
   nome: string | null;
   /** Whether the operação can emit a devolução NF-e (`ehFiscal` + `finNFe === 4`). */
   fiscalCapable: boolean;
+  /**
+   * The operação's "Auditar devolução no marketplace" switch
+   * (`auditarDevolucaoMarketplace`). Only `true` counts: a legacy operação that
+   * never stored the field reads `false`.
+   */
+  auditarMarketplace: boolean;
 }
 
 function toOperacaoInfo(id: string, operacao: Record<string, unknown>): DevolucaoOperacaoInfo {
@@ -93,6 +105,7 @@ function toOperacaoInfo(id: string, operacao: Record<string, unknown>): Devoluca
     id,
     nome: typeof operacao.nome === 'string' ? operacao.nome : null,
     fiscalCapable: operacao.ehFiscal !== false && operacao.finNFe === FIN_NFE_OPERACAO.devolucao,
+    auditarMarketplace: operacao.auditarDevolucaoMarketplace === true,
   };
 }
 
@@ -139,7 +152,7 @@ async function prepararOperacao(port: PedidoDevolucaoDataPort, integracaoOuterRe
     configuradaId,
     operacao: padrao
       ? toOperacaoInfo(padrao.id, padrao.data)
-      : { outerRef: null, id: null, nome: null, fiscalCapable: false },
+      : { outerRef: null, id: null, nome: null, fiscalCapable: false, auditarMarketplace: false },
   };
 }
 
@@ -245,6 +258,107 @@ function dadosDaOrigem(origin: Partial<Pedido>) {
 }
 
 // ---------------------------------------------------------------------------
+// "Auditar devolução no marketplace" — the pending stub on the origin
+// ---------------------------------------------------------------------------
+
+/**
+ * What a devolução's creation decided about the marketplace audit of ONE
+ * entrada, for the screen that just saved it:
+ *
+ * - `agendada` — the operação has `auditarDevolucaoMarketplace` on, the entrada
+ *   is linked to an origin imported by a Mercado Livre or Shopee conta, and the
+ *   `pendente` stub incidente was written in the SAME transaction as the entrada.
+ *   The ids are the body of the channel route (`pedidoAuditoriaDevolucaoSchema`);
+ *   the stub is due right away, so the daily sweep runs the check even when the
+ *   browser never calls the route;
+ * - `amazonIndisponivel` — the switch is on and the entrada is linked, but the
+ *   origin came through Amazon, whose audit is phase 2. Nothing is written; the
+ *   screen says so;
+ * - `null` — nothing to audit: the switch is off, the entrada has no origin
+ *   (avulso items), or the origin's conta is not an audited marketplace.
+ */
+export type AuditoriaDaDevolucao =
+  | {
+      situacao: 'agendada';
+      canal: CanalAuditoriaDevolucao;
+      integracaoId: string;
+      pedidoOrigemId: string;
+      entradaId: string;
+    }
+  | { situacao: 'amazonIndisponivel' }
+  | null;
+
+const INCIDENTE_AUDITORIA_PATH = (pedidoId: string, incidenteId: string): string =>
+  `pedidos/${pedidoId}/incidentes/${incidenteId}`;
+
+/** The read the stub decision needs: the ORIGIN's conta, whose `tipo` names the channel. */
+function contaDaOrigemPath(origem: Record<string, unknown> | null | undefined): string[] {
+  const conta = contaIdFromRef(origem?.integracaoPedidoOuterRef);
+  return conta === null ? [] : [`integracao/${conta}`];
+}
+
+/**
+ * Decide the audit of one entrada inside the creation transaction, from that
+ * attempt's own reads (`docs`) — never from a closure, so an OCC retry re-decides.
+ *
+ * The conta is the ORIGIN's (`integracaoPedidoOuterRef` of the origin pedido),
+ * because that is what the channel backend re-validates against; the entrada's own
+ * integração is an operator field and may differ.
+ *
+ * The write is a `set` of {@link incidenteAuditoriaDevolucaoInicial} — the ONE
+ * builder the server core uses too. It is a create in effect (rule 7, tier 0): the
+ * client SDK's `Transaction` has no `create()`, but the id is derived from an
+ * `entradaId` minted by this very call, and the only other writer (the channel
+ * backend) creates it only for an entrada that exists — i.e. after this commit.
+ */
+function planejarAuditoria(
+  port: PedidoDataPort,
+  args: {
+    operacao: DevolucaoOperacaoInfo;
+    pedidoOrigemId: string;
+    origem: Record<string, unknown>;
+    docs: ReadonlyMap<string, PedidoDocData>;
+    entradaId: string;
+  },
+): { auditoria: AuditoriaDaDevolucao; op: PedidoWriteOp | null } {
+  const nada = { auditoria: null, op: null };
+  if (!args.operacao.auditarMarketplace) return nada;
+  const integracaoId = contaIdFromRef(args.origem.integracaoPedidoOuterRef);
+  if (integracaoId === null) return nada;
+  const conta = args.docs.get(`integracao/${integracaoId}`);
+  // Not read or gone: the channel is unknown, and a guessed one would mint an
+  // audit the backend refuses (`pedido-nao-importado`).
+  if (!conta) return nada;
+  const canal = canalAuditoriaDaIntegracao(conta.tipo);
+  if (canal === null) {
+    return conta.tipo === INTEGRACAO_TIPO.amazon
+      ? { auditoria: { situacao: 'amazonIndisponivel' }, op: null }
+      : nada;
+  }
+  const incidenteId = idIncidenteAuditoriaDevolucao(args.entradaId);
+  if (incidenteId === null) return nada;
+  return {
+    auditoria: {
+      situacao: 'agendada',
+      canal,
+      integracaoId,
+      pedidoOrigemId: args.pedidoOrigemId,
+      entradaId: args.entradaId,
+    },
+    op: {
+      type: 'set',
+      path: INCIDENTE_AUDITORIA_PATH(args.pedidoOrigemId, incidenteId),
+      data: incidenteAuditoriaDevolucaoInicial({
+        canal,
+        entradaId: args.entradaId,
+        integracaoId,
+        agoraUs: port.now(),
+      }),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Devolução pedido doc (the entrada created alongside a troca saída — #488)
 // ---------------------------------------------------------------------------
 
@@ -338,12 +452,15 @@ export interface DevolucaoSavePrepared {
 
 export class DevolucaoInvalidaError extends Error {}
 
-function entradasVinculadas(origin: Record<string, unknown>): string[] {
-  return Array.isArray(origin.entradasRelacionadas)
-    ? origin.entradasRelacionadas.filter(
-        (id): id is string => typeof id === 'string' && !!id && !id.includes('/'),
-      )
+/** The usable pedido ids of a stored `entradasRelacionadas` / `saidasRelacionadas`. */
+export function idsVinculados(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((id): id is string => typeof id === 'string' && !!id && !id.includes('/'))
     : [];
+}
+
+function entradasVinculadas(origin: Record<string, unknown>): string[] {
+  return idsVinculados(origin.entradasRelacionadas);
 }
 
 export async function prepareDevolucaoSave(
@@ -613,10 +730,15 @@ export async function criarSaidaComDevolucao(
     ...entradas.map((e) => operacaoNumeroPrefix(e.operacao.nome)),
   ];
   let numeros: string[] = [];
+  // Set by the FINAL (committed) `apply` attempt, one per entrada.
+  let auditorias: AuditoriaDaDevolucao[] = [];
   await port.transact({
     reads: [
       PEDIDO_COUNTER_PATH,
       ...prepared.originIds.map(PEDIDO_PATH),
+      // Each origin's conta is already read through `integracaoOuterRef` (the
+      // adapter dedupes); this keeps the audit decision independent of that.
+      ...prepared.originIds.flatMap((id) => contaDaOrigemPath(prepared.originBaselines.get(id))),
       ...entradas.flatMap((e) => [
         ...configuracaoPaths(e.integracaoOuterRef, e.operacao.outerRef),
         ...(e.configuradaId && e.configuradaId !== e.operacao.id
@@ -633,6 +755,7 @@ export async function criarSaidaComDevolucao(
         mint.counterOp,
         ...buildEnderecoCopyOps(args.enderecoCopyPlan, docs, port.now()),
       ];
+      auditorias = [];
       for (const [index, preparada] of entradas.entries()) {
         const { id, bucket, originId, operacao } = preparada;
         const origem = originId ? docs.get(PEDIDO_PATH(originId)) : null;
@@ -659,13 +782,26 @@ export async function criarSaidaComDevolucao(
             },
           });
         }
-        conferirConfiguracao(
+        const operacaoAtual = conferirConfiguracao(
           docs,
           origem ? origem.integracaoPedidoOuterRef : values.integracaoPedidoOuterRef,
           operacao.outerRef,
           preparada,
           !origem || estadoDeRecebimento(origem) === ESTADO_PEDIDO.pago,
         );
+        // Only a linked entrada is audited; an avulso bucket has no origin sale.
+        const plano =
+          originId && origem
+            ? planejarAuditoria(port, {
+                operacao: operacaoAtual,
+                pedidoOrigemId: originId,
+                origem,
+                docs,
+                entradaId: id,
+              })
+            : { auditoria: null, op: null };
+        auditorias.push(plano.auditoria);
+        if (plano.op) ops.push(plano.op);
         const entrada = buildDevolucaoPedido(port, {
           saida: values,
           origem: origem ?? undefined,
@@ -697,7 +833,11 @@ export async function criarSaidaComDevolucao(
   return {
     saidaId,
     saidaNumero: numeros[0]!,
-    devolucoes: entradas.map(({ id }, i) => ({ id, numero: numeros[i + 1]! })),
+    devolucoes: entradas.map(({ id }, i) => ({
+      id,
+      numero: numeros[i + 1]!,
+      auditoria: auditorias[i] ?? null,
+    })),
   };
 }
 
@@ -949,11 +1089,17 @@ export async function criarEntradaDevolucaoIntegral(
 
   // Set by the FINAL (committed) `apply` attempt; reset per attempt.
   let numero = '';
+  let auditoria: AuditoriaDaDevolucao = null;
   await port.transact({
     reads: [
       PEDIDO_COUNTER_PATH,
       PEDIDO_PATH(args.originId),
       ...configuracaoPaths(values.integracaoPedidoOuterRef, values.operacaoPedidoOuterRef),
+      // The ORIGIN's conta names the audited channel. Usually the path above
+      // (the seed copies it, and the adapter dedupes); the operator may have
+      // picked another integração for the entrada. The origin's ref itself
+      // cannot move under us: `remotelyChangedFields` below aborts on it.
+      ...contaDaOrigemPath(args.originBaseline),
       ...historico.paths,
       ...enderecoCopyReadPaths(args.enderecoCopyPlan),
     ],
@@ -992,6 +1138,14 @@ export async function criarEntradaDevolucaoIntegral(
       }
       const { numeros, counterOp } = mintNumeros(docs.get(PEDIDO_COUNTER_PATH) ?? null, [prefix]);
       numero = numeros[0] ?? '';
+      const plano = planejarAuditoria(port, {
+        operacao,
+        pedidoOrigemId: args.originId,
+        origem: txOrigin,
+        docs,
+        entradaId,
+      });
+      auditoria = plano.auditoria;
       return [
         counterOp,
         ...buildEnderecoCopyOps(args.enderecoCopyPlan, docs, port.now()),
@@ -1018,10 +1172,11 @@ export async function criarEntradaDevolucaoIntegral(
             ultimaModificacao: port.now(),
           },
         },
+        ...(plano.op ? [plano.op] : []),
       ];
     },
   });
-  return { entradaId, numero, operacao };
+  return { entradaId, numero, operacao, auditoria };
 }
 
 /**

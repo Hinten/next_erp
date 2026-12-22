@@ -136,9 +136,6 @@ vi.mock('@/app/(app)/canais/loja-integrada/_components/ContaLojaIntegradaPanel',
 vi.mock('@/app/(app)/canais/loja-integrada/_components/ImportacoesDaContaLi', () => ({
   ImportacoesDaContaLi: () => null,
 }));
-vi.mock('@/app/(app)/canais/_components/RecalcularPrecosCanalAction', () => ({
-  RecalcularPrecosCanalAction: () => null,
-}));
 vi.mock('@/components/pickers/FilialPicker', () => ({ filialRefRenderInput: () => () => null }));
 vi.mock('@/components/collection-select/refRenderInput', () => ({
   refRenderInput: () => () => null,

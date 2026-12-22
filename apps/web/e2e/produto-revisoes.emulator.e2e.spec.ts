@@ -370,7 +370,7 @@ test.describe('Revisões do Mercado Livre', () => {
       });
     });
     await page.goto('/produtos/revisoes?upload=1');
-    const modal = page.getByRole('dialog', { name: 'Enviar foto privada' });
+    const modal = page.getByRole('dialog', { name: 'Enviar fotos privadas' });
     await expect(modal).toBeVisible({ timeout: 25_000 });
     const jpeg = await page.evaluate(() => {
       const canvas = document.createElement('canvas');

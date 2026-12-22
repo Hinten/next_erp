@@ -129,7 +129,7 @@ function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: bo
               variant="light"
               leftSection={<IconPhotoPlus size={18} />}
             >
-              Enviar foto
+              Enviar fotos
             </Button>
           )}
         </Group>

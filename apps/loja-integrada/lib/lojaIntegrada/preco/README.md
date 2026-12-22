@@ -721,9 +721,9 @@ The detail:
   mind before a bulk change of prices in the window;
 - the legacy app is off before the valve reaches `on`; the first real writes are the canary above,
   through the operator's manual push (section 21);
-- the web build that shows the price buttons (the channel's price capability, flipped in step 22)
-  must be live before the price valve reaches `on`: "Atualizar preços" is the bootstrap's only way
-  past the mass gate;
+- the web build that shows the price buttons (the web price registry's release,
+  `PRECO_LIBERADO_ANTES_DO_FLIP`, ahead of the step-22 caps flip) must be live before the price
+  valve reaches `on`: "Atualizar preços" is the bootstrap's only way past the mass gate;
 - `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` stays unset (`nulo`) unless the canary shows the store refusing
   it — then `zero`, and `igual-cheio` only as the last resort, set by a person.
 

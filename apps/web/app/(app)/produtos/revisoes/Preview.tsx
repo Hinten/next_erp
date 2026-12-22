@@ -17,6 +17,7 @@ import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { hasOptions, namedValue, useGrupos } from './variationNames';
 
 const fields: Record<string, string> = {
   nome: 'Nome',
@@ -112,6 +113,7 @@ function value(v: unknown) {
 }
 
 function Diff({ before, after }: { before: unknown; after: unknown }) {
+  const { grupos } = useGrupos(hasOptions(before, after));
   const a = object(before) ? before : before == null ? {} : { valor: before };
   const b = object(after) ? after : after == null ? {} : { valor: after };
   const keys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).filter(
@@ -137,8 +139,10 @@ function Diff({ before, after }: { before: unknown; after: unknown }) {
           {keys.map((k) => (
             <Table.Tr key={k}>
               <Table.Td fw={500}>{Object.hasOwn(fields, k) ? fields[k] : k}</Table.Td>
-              <Table.Td c="dimmed">{value(a[k])}</Table.Td>
-              <Table.Td bg="var(--mantine-color-teal-light)">{value(b[k])}</Table.Td>
+              <Table.Td c="dimmed">{value(namedValue(grupos, k, a[k]))}</Table.Td>
+              <Table.Td bg="var(--mantine-color-teal-light)">
+                {value(namedValue(grupos, k, b[k]))}
+              </Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>

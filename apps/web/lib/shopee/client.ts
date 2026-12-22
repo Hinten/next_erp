@@ -47,6 +47,8 @@
 import { useMemo } from 'react';
 import type { z } from 'zod';
 import {
+  ROTAS_AUDITORIA_DEVOLUCAO,
+  respostaAuditoriaDevolucaoSchema,
   respostaBuscaAnunciosShopeeSchema,
   respostaImportarAnuncioShopeeSchema,
   respostaImportarPedidoShopeeSchema,
@@ -63,6 +65,8 @@ import {
   type ImportarPedidoShopeeInput,
   type MarcaRascunhoShopee,
   type ModoBuscaAnuncioShopee,
+  type PedidoAuditoriaDevolucao,
+  type RespostaAuditoriaDevolucao,
   type RespostaBuscaAnunciosShopee,
   type RespostaImportarAnuncioShopee,
   type RespostaImportarPedidoShopee,
@@ -599,6 +603,15 @@ export interface ShopeeClient {
    * network error with no CORS headers. Never retry it automatically.
    */
   reclamacaoAcao(input: ReclamacaoAcaoShopeeInput): Promise<ShopeeReclamacaoAcaoResposta>;
+  /**
+   * "Auditar devolução no marketplace": run ONE check of a devolução's origin
+   * order now and answer the block as stored after it. The backend re-reads the
+   * entrada, its link, the operação switch and the conta, and trusts none of the
+   * ids from here. A failure leaves the stub to the daily sweep.
+   */
+  auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
+  cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /**
    * The conta's category tree, one level at a time (`PERM.integracao.read`):
    * the ROOTS when `categoryId` is `null` (the query key is then OMITTED,
@@ -1595,6 +1608,21 @@ export function createShopeeClient(config: {
       ),
     reclamacaoAcao: (input) =>
       call(RECLAMACAO_ACAO_PATH, shopeeReclamacaoAcaoRespostaSchema, corpoDaReclamacao(input)),
+    // The two audit routes (POST): the body is exactly the shared contract's
+    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // the backend's strict schema.
+    auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.auditoria, respostaAuditoriaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
+        entradaId,
+      }),
+    cienteAuditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.ciente, respostaAuditoriaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
+        entradaId,
+      }),
     // The four step-18 reads: GETs, no body (W18 — only a call WITH a body is a
     // POST), every parameter percent-encoded, each body parsed against its
     // schema by the shared `call()`.

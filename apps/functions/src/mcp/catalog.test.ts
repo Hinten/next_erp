@@ -734,11 +734,147 @@ describe('variações', () => {
         ['a', 'b'].map((id) => ['grupoDeVariacoes/' + id, { nome: id, variacoes: options }]),
       ),
     );
-    for (const selected of [input, [input[0], input[0]], [{ grupoId: 'a', varianteId: 'sem' }]]) {
+    for (const [selected, error] of [
+      [input, /50 combinações/],
+      [[input[0], input[0]], /50 combinações/],
+      // A wrong id is named, for the option and for the whole group.
+      [[{ grupoId: 'a', varianteId: 'sem' }], /inexistente: a\/sem/],
+      [[{ grupoId: 'z', varianteId: 'o1' }], /Grupo de variação inexistente: z/],
+    ] as const) {
       await expect(run('propor_produto', { ...identity, variacoes: selected })).rejects.toThrow(
-        /50 combinações/,
+        error,
       );
     }
+  });
+
+  describe('detalhesVariacoes', () => {
+    const colours = {
+      ...group,
+      'grupoDeVariacoes/c': {
+        nome: 'Cor',
+        variacoes: [
+          { id: 'azul', nome: 'Azul', codigo: '-AZ' },
+          { id: 'rosa', nome: 'Rosa', codigo: '-RS' },
+        ],
+      },
+    };
+    const opt = (grupoId: string, varianteId: string) => ({ grupoId, varianteId });
+    const both = [...variacoes, opt('c', 'azul'), opt('c', 'rosa')];
+    const gtin = '7891234567895';
+
+    it('grava os dados só na combinação citada, em qualquer ordem de opções', async () => {
+      const { run, writes } = setup(colours);
+      const result = await run('propor_produto', {
+        ...identity,
+        variacoes: both,
+        detalhesVariacoes: [
+          {
+            opcoes: [opt('c', 'azul'), opt('g', 'm')],
+            nome: 'Camisa azul média',
+            sku: 'FORN-77',
+            gtin,
+            codFornecedor: '77',
+          },
+        ],
+      });
+      result.apply!();
+      const children = Object.values(writes).filter((w) => w.paiId === 'draft');
+      expect(children).toHaveLength(4);
+      const edited = children.filter((w) => w.gtin);
+      expect(edited).toMatchObject([
+        { nome: 'Camisa azul média', sku: 'FORN-77', gtin, codFornecedor: '77' },
+      ]);
+      expect([...(edited[0]!.variacoesUid as string[])].sort()).toEqual([
+        'documents/grupoDeVariacoes/c/variacoes/azul',
+        'documents/grupoDeVariacoes/g/variacoes/m',
+      ]);
+      // The parent keeps the full selection the product screen shows.
+      expect(writes['produtos/draft']!.variacoesUid).toHaveLength(4);
+      expect([...(writes['produtos/draft']!.grupoDeVariacoesUid as string[])].sort()).toEqual([
+        'c',
+        'g',
+      ]);
+    });
+
+    it('recusa combinação incompleta, com grupo repetido, de fora ou citada duas vezes', async () => {
+      const row = (...opcoes: ReturnType<typeof opt>[]) => ({ opcoes, gtin });
+      const full = row(opt('g', 'p'), opt('c', 'azul'));
+      for (const [detalhesVariacoes, error] of [
+        [[row(opt('g', 'p'))], /\[0\]: opcoes precisa/],
+        // Near-miss: same length as a real combination, and every option belongs to one.
+        [[row(opt('g', 'p'), opt('g', 'p'))], /\[0\]: opcoes precisa/],
+        [[row(opt('g', 'p'), opt('g', 'm'))], /\[0\]: opcoes precisa/],
+        [[row(opt('g', 'p'), opt('c', 'verde'))], /\[0\]: opcoes precisa/],
+        [[full, row(opt('c', 'azul'), opt('g', 'p'))], /\[1\]: combinação repetida/],
+      ] as const)
+        await expect(
+          setup(colours).run('propor_produto', { ...identity, variacoes: both, detalhesVariacoes }),
+        ).rejects.toThrow(error);
+      await expect(
+        setup(colours).run('propor_produto', { ...identity, detalhesVariacoes: [full] }),
+      ).rejects.toThrow(/exige variacoes/);
+    });
+
+    it('confere o SKU informado contra a família e o catálogo', async () => {
+      const seed = { ...group, 'produtos/x': { nome: 'X', sku: 'USADO' } };
+      const run = (sku: string) =>
+        setup(seed).run('propor_produto', {
+          ...identity,
+          variacoes,
+          detalhesVariacoes: [{ opcoes: [variacoes[0]], sku }],
+        });
+      await expect(run('USADO')).rejects.toThrow(/SKU USADO/);
+      await expect(run('C01-M')).rejects.toThrow(/repete/);
+    });
+
+    it('não muda a prévia de uma proposta sem detalhes', async () => {
+      const { preview } = await setup(group).run('propor_produto', { ...identity, variacoes });
+      expect(JSON.stringify(preview)).not.toContain('detalhes');
+    });
+  });
+
+  it('lista todos os problemas independentes numa única recusa', async () => {
+    const { run, ctx } = setup({ ...group, 'produtos/x': { nome: 'X', sku: 'C01' } });
+    Object.assign(ctx, { uid: 'agente', applying: false });
+    const missing = '4f1e7a8c-9b0d-4e5f-8a6b-7c8d9e0f1a2b';
+    const failure = await run('propor_produto', {
+      ...identity,
+      categoriaId: 'nenhuma',
+      listasDePrecoIds: ['varejo'],
+      variacoes,
+      detalhesVariacoes: [{ opcoes: [{ grupoId: 'g', varianteId: 'x' }] }],
+      tabelaMedidas: { integracaoId: 'acc', tabMediId: 't1' },
+      fotos: [
+        { uploadId: missing },
+        { uploadId: missing, variacao: { grupoId: 'g', varianteId: 'x' } },
+      ],
+      anexos: [{ uploadId: missing }],
+    }).then(
+      () => '',
+      (err: unknown) => (err instanceof Error ? err.message : ''),
+    );
+    const lines = failure.split('\n');
+    expect(lines[0]).toBe('Corrija os ' + String(lines.length - 1) + ' problemas de uma vez:');
+    for (const expected of [
+      /Categoria não encontrada/,
+      /Informe o custo/,
+      /detalhesVariacoes\[0\]/,
+      /SKU C01\b/,
+      /fotos\[0\]: .*expirada/,
+      /fotos\[1\]: .*variacoes desta proposta/,
+      /anexos\[0\]: .*expirado/,
+    ])
+      expect(lines.filter((line) => expected.test(line))).toHaveLength(1);
+    expect(lines).toHaveLength(9); // Those seven, the size chart account and the heading.
+  });
+
+  it('não coleta uma falha que não é do operador', async () => {
+    const { run, ctx } = setup(group);
+    const tx = ctx.tx as unknown as { getAll: () => never };
+    tx.getAll = () => {
+      throw new RangeError('aborted');
+    };
+    await expect(run('propor_produto', { ...identity, variacoes })).rejects.toThrow(RangeError);
   });
 });
 

@@ -75,9 +75,17 @@ export {
   registrarIncidenteDeDevolucaoIntegral,
   registrarIncidentesDeTroca,
   resolveDevolucaoOperacao,
+  type AuditoriaDaDevolucao,
   type DevolucaoOperacaoInfo,
   type DevolucaoSavePrepared,
 } from './devolucao';
+export {
+  localizarAuditoriasDevolucao,
+  type AlvoAuditoriaExistente,
+  type AuditoriasLocalizadas,
+  type ParAuditoria,
+  type RecusaAuditoria,
+} from './auditoriaExistente';
 export {
   lerNotasDeOrigem,
   notasDeOrigemDe,

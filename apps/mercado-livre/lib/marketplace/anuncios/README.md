@@ -82,6 +82,9 @@ its status and moderation state current. The inverse direction (ML → ERP) is
     transaction and adds only while a live one survives. A plain `arrayUnion`
     landing after a close would be a PERMANENT false positive — the close's
     event already ran, and nothing revisits a closed link.
+- `avisoModeracao.ts` — raises and closes the `anuncioComViolacao` aviso when ML
+  pauses a listing the seller can fix. Called by both link triggers, one row per
+  ML item; its gate is `moderacaoAguardaCorrecao` in `@delfrance/schemas`.
 - `linksNaoEnumerados.ts` — **#1200**, the **link-side walk** shared by the
   price job's reconciliation (`preco/precoReconciliacao.ts`) and the monthly
   stock audit (`estoque/auditoriaNaoEnumerados.ts`). It asks the LINKS "which

@@ -1042,8 +1042,8 @@ engine's. What must never break:
   900 000 bytes as stored.
 - ⚠️ **The operator's routes only enqueue**: a push takes at most 30 children, refused whole above it;
   "Atualizar preços" starts ONE full run, and a request beaten to the lease is dropped with ONE
-  WARNING, never retried. The web build with the step-22 caps flip must be live BEFORE the price
-  valve goes `on`: its buttons are the ONLY way a price reaches the store.
+  WARNING, never retried. The web build showing the price buttons (`PRECO_LIBERADO_ANTES_DO_FLIP`) must
+  be live BEFORE the price valve goes `on`: they are the ONLY way a price reaches the store.
 
 ## Notification pipeline (step 3)
 
