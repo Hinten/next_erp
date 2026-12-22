@@ -730,7 +730,8 @@ showed, and what changed:
   `venda-nao-estornada`, which stays full-return only). Its baseline is
   `escrow_amount_after_adjustment` (net of the adjustments that are not the
   return's; the buyer's refund explains nothing, it cancels the price); when only `escrow_amount` came, which excludes every adjustment,
-  the adjustment rows are left out of both sides.
+  the adjustment rows are left out of both sides, but a refund debited as one still
+  comes off the balance.
 - **`ACCEPTED` concludes only after a settling window**
   (`JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS`, 14 days after its `update_time`). The
   module's own warning still holds — a return's charges can post as

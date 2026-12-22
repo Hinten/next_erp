@@ -307,6 +307,32 @@ describe('tarifas — o escrow do pedido de origem', () => {
     expect(t.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.desconhecido);
   });
 
+  it('uma devolução CANCELADA de valor reduzido não esconde as taxas da que está viva', () => {
+    const cancelada = devolucaoReal({
+      status: STATUS_DEVOLUCAO_SHOPEE.cancelled,
+      is_refund_amount_adjusted: true,
+    });
+    const t = montarResultadoAuditoriaShopee({
+      ...entradaReal(incomeLiquidadoReal()),
+      devolucoes: [
+        { returnSn: '2611010000000003', detalhe: ok(cancelada) },
+        { returnSn: RETURN_SN, detalhe: ok(devolucaoReal()) },
+      ],
+    }).tarifas;
+    expect(t.itens.map((i) => [i.fonte, i.valorCentavos])).toEqual([
+      [FONTE_TARIFA_SHOPEE.vendaNaoEstornada, 130],
+      [FONTE_TARIFA_SHOPEE.vendaNaoEstornada, 45],
+    ]);
+  });
+
+  it.each([
+    ['maior que a venda', ajustes(-43), [130, 45, 300]],
+    ['QUASE-FALHA: igual à venda', ajustes(-40), [130, 45]],
+  ])('sem after_adjustment, um reembolso por ajuste %s', (_nome, income, valores) => {
+    const t = reembolsoPorAjuste(undefined, { ...income, escrow_amount_after_adjustment: null });
+    expect(t.itens.map((i) => i.valorCentavos)).toEqual(valores);
+  });
+
   it('o reembolso por ajuste não explica um repasse mais negativo que as taxas', () => {
     const t = reembolsoPorAjuste(undefined, { escrow_amount_after_adjustment: -4.75 });
     expect(t.itens.map((i) => [i.codigo, i.valorCentavos])).toContainEqual([
