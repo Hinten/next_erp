@@ -1,11 +1,9 @@
 # tools/migrations/
 
-One-time, re-runnable scripts that reshape data that already exists. This is the
-repo's answer to a schema change on live data — **not** a dual-shape read, a
-compat branch, a lazy backfill-on-read, or a derived field kept in sync by a
-trigger. Those all buy "survive indefinitely without a cutover", and there **is**
-a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
-bought and leave permanent compat code nobody deletes.
+One-time, re-runnable scripts that reshape data that already exists. Next ERP is
+in production. Treat the original project cutover as historical. Rehearse
+changes in staging, preserve compatible reads during rollout and guard every
+write against concurrent changes. See root `CLAUDE.md` rule 8.
 
 Forty-nine dated subfolders live under `src/` today — thirty-seven that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
@@ -52,10 +50,7 @@ the target would still pass it.
 
 ## The contract
 
-1. **Idempotent and re-runnable.** Not optional: the legacy app keeps writing
-   the source project until the window switches it off, so a run before the
-   migration window is superseded and the authoritative run is the one
-   _inside_ it.
+1. **Idempotent and re-runnable.** Confirm that a second pass makes no changes.
 2. **`--project <id>` is required and is matched against the service account.**
    The runner never infers the target from the environment, and `migrationDb`
    refuses when the credentials name a different project (`src/admin.ts`) — so a
@@ -106,7 +101,7 @@ pnpm --filter @delfrance/migrations migrate:<name> --project <staging-id> --appl
 
 ### Concurrency
 
-These scripts run inside the cutover freeze, where every minute is downtime, so
+These scripts were designed for the original cutover freeze, so
 a strictly sequential loop of one round trip per document is a cost, not a
 style. And the round trip is long: from a laptop, `pedido-itens-chaves`
 measured ≈0.2–0.3 s per guarded write on the production copy (2026-12-03), not
@@ -211,9 +206,7 @@ plus a round trip.
 - `pedido-pagamento-micros`, `historico-estoque-v2`, `deposito-outer-ref` —
   blind (tier 0) 400-op `WriteBatch`es committed inline in the walk: one RPC per
   400 writes, so the width does not apply; only read-ahead would.
-- `kit-dimensoes` pools its whole write phase in one go after the walk, and its
-  write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
-  write per-unit transactions or atomic batches, not one guarded
+- `ml-lastmarketplaceupdate` and `produto-sem-variacoes` write per-unit transactions or atomic batches, not one guarded
   update per document; `claims-remint` writes Auth claims, not Firestore;
   `whatsapp-contato-cliente` has its own walk (`walk.ts`) and commits atomic
   100-op batches with a native precondition on every operation, paced by a ramp
@@ -300,8 +293,7 @@ there, not by `PERMANENTES`.
 ⚠️ **Agents never run these against production.** Staging is a rehearsal —
 dry-run counts, then a clean second pass as the idempotence check — and staging
 data is disposable and re-seedable from `tools/test-fixtures`, so a script only
-has to be correct against _production_ shapes. The production run belongs to the
-migration window; surface it, ask, and open a `needs-migration-window` issue.
+has to be correct against _production_ shapes. Document production steps, verification and rollback for a human operator.
 
 ⚠️ **A merged script nobody runs is a no-op** — the script is not done until its
 issue exists.

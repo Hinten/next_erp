@@ -20,6 +20,9 @@
  *    (`freteInicial.printLabelId`). A cut may leave an UNPAID cart item whose id
  *    we never learn; the anchor is not written, so the next buy starts fresh, and
  *    our `checkout` always names explicit ids, so we never pay the orphan.
+ *  - **`removeFromCart` (10 s)** — drops an UNPAID item a buy inserted and then
+ *    refused to pay. A cut leaves that unpaid item where it was — the same state
+ *    as not trying — and a repeat of a delete that did land is a harmless 4xx.
  *  - **`checkout` (60 s)** — deliberately generous: this one spends wallet
  *    balance, and a cut here leaves the MONEY outcome unknown. The anchor is
  *    already persisted, so a sequential re-buy resumes (`getOrder` → `paid_at`).
@@ -41,6 +44,8 @@ import type { MelhorEnvioApi } from './api';
  * what a cut on it leaves behind.
  */
 export const PRAZO_ME_MS = {
+  addReverse: 30_000,
+  dace: 15_000,
   getMe: 10_000,
   getBalance: 10_000,
   listServices: 10_000,
@@ -50,6 +55,7 @@ export const PRAZO_ME_MS = {
   calculate: 20_000,
   print: 15_000,
   addToCart: 30_000,
+  removeFromCart: 10_000,
   checkout: 60_000,
   generate: 45_000,
 } as const satisfies Record<keyof MelhorEnvioApi, number>;
@@ -91,10 +97,16 @@ export function mensagemDeTempoEsgotadoMe(
 ): string {
   const segundos = String(Math.round(timeoutMs / 1000));
   switch (operacao) {
+    case 'addReverse':
     case 'addToCart':
       return (
         `O Melhor Envio não respondeu em ${segundos} s ao incluir a etiqueta no carrinho. ` +
         'Nada foi pago nesta tentativa — tente novamente.'
+      );
+    case 'removeFromCart':
+      return (
+        `O Melhor Envio não respondeu em ${segundos} s ao remover a etiqueta do carrinho. ` +
+        'Confira o carrinho no Melhor Envio.'
       );
     case 'checkout':
       return (
@@ -113,6 +125,7 @@ export function mensagemDeTempoEsgotadoMe(
       );
     // Every read, listed rather than defaulted: a NEW operation is a compile
     // error here until someone decides what its timeout may honestly say.
+    case 'dace':
     case 'getMe':
     case 'getBalance':
     case 'listServices':

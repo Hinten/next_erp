@@ -251,7 +251,7 @@ function fullBundle(opts: {
     pedido: opts.pedido ?? {},
     operacao: { ...OP, ehExterior: false, indIntermed: '0', infCpl: null },
     filial: { sede: { estado: 'SP' } },
-    cliente: {},
+    cliente: CLIENTE_PF,
     enderecoDest: { estado: 'SP' },
     entrega: { tipo: 'enderecoFiscal' },
     integracaoPath: 'integracao/I-1',
@@ -386,6 +386,246 @@ describe('buildGeneratorInput — Σ vPag ↔ vNF guard', () => {
     const out = build(bundle);
     expect(out.pagXml).toContain('<vPag>100.00</vPag>');
     expect(out.pagXml).not.toContain('<tPag>90</tPag>');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Troca — the returned items pay part of the nota (`coberturaDoPedido`). The
+// NF-e states that credit IN FULL as a tPag 05 crédito-loja line, capped only
+// at vNF (NUL-000027, 2026-12-18: Σ vPag 119.33 vs vNF 239.60 → 865 until an
+// operator registered a crédito loja by hand).
+//
+// ⚠️ Each "adds the credit" case is paired with one that must NOT: a crédito
+// loja already registered (no double count), an entrada, a credit larger than
+// the nota (no 866), a sem-pagamento nota with a partial credit (unchanged),
+// and payments that do not reconcile with the credit (not absorbed, #2600).
+// ---------------------------------------------------------------------------
+
+/** A troca saída taking back `valor` worth of goods (one returned unit). */
+function troca(valor: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    valorCobrado: 100,
+    ehSaida: true,
+    itensDevolvidos: {
+      'PED-ORIGEM': {
+        'prod-devolvido': [{ precoDeVenda: valor, descontoUnitario: 0, quantidade: 1 }],
+      },
+    },
+    ...extra,
+  };
+}
+
+const pagoPix = (valor: number) => ({ valor, forma_de_pagamento: FORMA_PAGAMENTO.pix });
+const creditoLoja = (valor: number) => ({
+  valor,
+  forma_de_pagamento: FORMA_PAGAMENTO.credito_loja,
+});
+
+/** The `<detPag>` lines as `tPag:vPag`, in wire order. */
+function detPags(pagXml: string): string[] {
+  return [...pagXml.matchAll(/<tPag>(\d+)<\/tPag><vPag>([\d.]+)<\/vPag>/g)].map(
+    (m) => `${m[1]}:${m[2]}`,
+  );
+}
+
+describe('buildGeneratorInput — troca credit in <pag>', () => {
+  it('PIX for the difference + returned goods → PIX line + tPag 05 for the credit', () => {
+    // vNF 100; returned 45.67; the customer paid the 54.33 difference.
+    const out = build(fullBundle({ pedido: troca(45.67), pagamentos: [pagoPix(54.33)] }));
+    expect(detPags(out.pagXml)).toEqual(['17:54.33', '05:45.67']);
+    expect(out.pagXml).not.toContain('<vTroco>');
+  });
+
+  it('a crédito loja already registered for the return → NO second 05 line', () => {
+    // Near-miss of the case above: the same return, already paid in crédito
+    // loja. Counting the credit again would make Σ = 145.67 → an 866.
+    const out = build(
+      fullBundle({ pedido: troca(45.67), pagamentos: [pagoPix(54.33), creditoLoja(45.67)] }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:54.33', '05:45.67']);
+  });
+
+  it('a partial crédito loja → only the rest of the credit is added', () => {
+    const out = build(
+      fullBundle({ pedido: troca(45.67), pagamentos: [pagoPix(54.33), creditoLoja(40)] }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:54.33', '05:40.00', '05:5.67']);
+  });
+
+  it('return already in crédito loja, difference UNPAID → 865, the goods are not counted twice', () => {
+    // The crédito loja IS the return. Counting the returned value again would
+    // fill the unpaid R$ 24.33 with the same goods and emit an unpaid nota.
+    const bundle = fullBundle({
+      pedido: troca(45.67),
+      pagamentos: [pagoPix(30), creditoLoja(45.67)],
+    });
+    expect(() => build(bundle)).toThrow(/75\.67.*100\.00.*865/s);
+    expect(() => build(bundle)).not.toThrow(/troca/);
+  });
+
+  it('returned goods worth MORE than the nota, no pagamento → one 05 line of vNF', () => {
+    // The rest (R$ 50) stays store credit: never a tPag 05 above vNF, never troco.
+    const out = build(fullBundle({ pedido: troca(150), pagamentos: [] }));
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+    expect(out.pagXml).not.toContain('<vTroco>');
+  });
+
+  it('even swap, no pagamento → the 90 placeholder is replaced, not joined', () => {
+    const out = build(fullBundle({ pedido: troca(100), pagamentos: [] }));
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('partial credit and NO pagamento → still the sem-pagamento nota it emits today', () => {
+    const out = build(fullBundle({ pedido: troca(30), pagamentos: [] }));
+    expect(detPags(out.pagXml)).toEqual(['90:0.00']);
+  });
+
+  it('shortfall beyond the credit → still 865, and the message names the troca credit', () => {
+    const bundle = fullBundle({ pedido: troca(30), pagamentos: [pagoPix(50)] });
+    expect(() => build(bundle)).toThrow(/80\.00.*100\.00.*865/s);
+    expect(() => build(bundle)).toThrow(/troca: R\$ 30\.00 .*ainda faltam R\$ 20\.00/);
+  });
+
+  it('an ENTRADA carrying itensDevolvidos gets no credit', () => {
+    const bundle = fullBundle({
+      pedido: troca(45.67, { ehSaida: false }),
+      pagamentos: [pagoPix(54.33)],
+    });
+    expect(() => build(bundle)).toThrow(/54\.33.*100\.00.*865/s);
+    expect(() => build(bundle)).not.toThrow(/troca/);
+  });
+
+  it('no itensDevolvidos → payments exactly as before', () => {
+    const out = build(fullBundle({ pedido: { valorCobrado: 100 }, pagamentos: [pagoPix(100)] }));
+    expect(detPags(out.pagXml)).toEqual(['17:100.00']);
+  });
+
+  it('CIF freight + one pagamento + troca → no vPag := vNF override; the credit shows', () => {
+    // vNF = 100 + 20 frete = 120; returned 45.67, PIX 74.33. Without the switch
+    // the override would raise the PIX to 120 and hide the crédito loja.
+    const out = build(
+      fullBundle({
+        pedido: troca(45.67, { valorCobrado: 120 }),
+        pagamentos: [pagoPix(74.33)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 20 } as FreteDoPedido,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:74.33', '05:45.67']);
+  });
+
+  it('CIF freight + one duplicata + troca → <cobr> keeps the duplicata value too', () => {
+    const out = build(
+      fullBundle({
+        pedido: troca(45.67, { valorCobrado: 120 }),
+        pagamentos: [
+          {
+            valor: 74.33,
+            forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario,
+            duplicata: true,
+          },
+        ],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 20 } as FreteDoPedido,
+      }),
+    );
+    expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['74.33']);
+    expect(detPags(out.pagXml)).toEqual(['15:74.33', '05:45.67']);
+  });
+
+  // ---- FOB freight outside the nota + troca (Codex, PR #2600) ----
+  // vNF 100; returned 40; FOB freight of 20 charged to the buyer. The buyer owes
+  // 60 for the goods + 20 freight = 80. The freight must leave <pag> BEFORE the
+  // credit is stated, or the credit shrinks to hide it.
+  const FRETE_FOB_20 = { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 20 } as FreteDoPedido;
+
+  it('FOB freight folded into a lone PIX → PIX 60 + crédito loja 40, not PIX 80 + 20', () => {
+    const out = build(
+      fullBundle({ pedido: troca(40), pagamentos: [pagoPix(80)], frete: FRETE_FOB_20 }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:60.00', '05:40.00']);
+  });
+
+  it('FOB freight as its own pagamento → that pagamento leaves <pag>', () => {
+    const out = build(
+      fullBundle({
+        pedido: troca(40),
+        pagamentos: [pagoPix(60), pagoPix(20)],
+        frete: FRETE_FOB_20,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['17:60.00', '05:40.00']);
+  });
+
+  it('FOB freight folded into a lone duplicata → <cobr> leaves the freight out too', () => {
+    const out = build(
+      fullBundle({
+        pedido: troca(40),
+        pagamentos: [
+          { valor: 80, forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario, duplicata: true },
+        ],
+        frete: FRETE_FOB_20,
+      }),
+    );
+    expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['60.00']);
+    expect(detPags(out.pagXml)).toEqual(['15:60.00', '05:40.00']);
+  });
+
+  it('return worth MORE than the nota + a PIX for the freight only → crédito loja of vNF', () => {
+    // Only vNF of the 150 pays this nota (the rest is store credit), so the
+    // freight check must count 100, not 150, to recognise the PIX as freight.
+    const out = build(
+      fullBundle({ pedido: troca(150), pagamentos: [pagoPix(20)], frete: FRETE_FOB_20 }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('return worth MORE than the nota, part already in crédito loja → no line above vNF', () => {
+    // vNF 100, returned 150, crédito loja 100 registered: the nota is already
+    // paid in store credit; the other 50 stays store credit (Codex, PR #2600).
+    const out = build(fullBundle({ pedido: troca(150), pagamentos: [creditoLoja(100)] }));
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('… and a partial crédito loja is topped up only to vNF', () => {
+    const out = build(fullBundle({ pedido: troca(150), pagamentos: [creditoLoja(70)] }));
+    expect(detPags(out.pagXml)).toEqual(['05:70.00', '05:30.00']);
+  });
+
+  it('… the FOB check uses that same cap: registered crédito loja + freight PIX', () => {
+    // 100 in crédito loja already pays the nota, so the PIX 20 is the freight.
+    const out = build(
+      fullBundle({
+        pedido: troca(150),
+        pagamentos: [creditoLoja(100), pagoPix(20)],
+        frete: FRETE_FOB_20,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['05:100.00']);
+  });
+
+  it('payments that do not reconcile with the credit are NOT absorbed by it', () => {
+    // Near-miss of the FOB cases: 85 is neither 60 nor 60 + the freight. Before
+    // #2600 a credit capped at the shortfall shrank to 15 and the nota passed
+    // as PIX 85 + crédito loja 15. Stated in full, Σ = 125 → the guard refuses.
+    const bundle = fullBundle({
+      pedido: troca(40),
+      pagamentos: [pagoPix(85)],
+      frete: FRETE_FOB_20,
+    });
+    expect(() => build(bundle)).toThrow(/125\.00.*100\.00.*866/s);
+  });
+
+  it('cash over-payment on a troca at the balcão → troco, as the pedido footer shows', () => {
+    // 40 returned + 65 cash on a 100 nota: the footer's Troco is 5, and so is
+    // the nota's — the credit is stated in full, never trimmed to fit.
+    const out = build(
+      fullBundle({
+        pedido: troca(40),
+        pagamentos: [{ valor: 65, forma_de_pagamento: FORMA_PAGAMENTO.dinheiro }],
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(detPags(out.pagXml)).toEqual(['01:65.00', '05:40.00']);
+    expect(out.pagXml).toContain('<vTroco>5.00</vTroco>');
   });
 });
 
@@ -1506,6 +1746,60 @@ describe('isInterstateFor — delivery UF over fiscal UF (#422)', () => {
     );
     // Near-miss: the same bundle as a domestic sale does follow the delivery UF.
     expect(isInterstateFor(bundleWith(OP, {}, { dest: 'EX' }, outroEndereco('SP')))).toBe(false);
+  });
+});
+
+/**
+ * The destinatário's identity is judged before a número exists (2026-12-17):
+ * a cadastro with no kind and no document reached generation inside the
+ * allocation transaction, and `POST /emitir` answered a bare 500 that apps/web
+ * reads as "may have been sent". Synthetic documents.
+ */
+describe('assertNotaBuildable — the destinatário identity', () => {
+  const items = [item({})];
+  const comCliente = (cliente: Record<string, unknown>) =>
+    ({ ...bundleWith(OP), clienteId: 'C-1', cliente }) as unknown as PedidoBundle;
+
+  it('refuses a cliente with no tipo and no document, naming pedido and cliente', () => {
+    const msg = orchestratorMessage(() =>
+      assertNotaBuildable(comCliente({ tipo: null, cpf_cnpj: null, nome: 'X' }), items, false),
+    );
+    expect(msg).toMatch(/^pedido 'PED-TEST': destinatário \(cliente 'C-1'\) — /);
+    expect(msg).toContain('missing cpf_cnpj / idEstrangeiro');
+  });
+
+  it('a cliente with no tipo but a valid CPF is buildable (legacy parity)', () => {
+    expect(
+      assertNotaBuildable(
+        comCliente({ tipo: null, cpf_cnpj: '11144477735', nome: 'Cliente Legado' }),
+        items,
+        false,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('⚠️ NEAR-MISS: the same cliente with a wrong check digit is refused before allocation', () => {
+    expect(
+      orchestratorMessage(() =>
+        assertNotaBuildable(
+          comCliente({ tipo: null, cpf_cnpj: '11144477734', nome: 'Cliente Legado' }),
+          items,
+          false,
+        ),
+      ),
+    ).toMatch(/not a valid CPF or CNPJ/);
+  });
+
+  it('a PJ IE that is not one is refused before allocation too', () => {
+    expect(
+      orchestratorMessage(() =>
+        assertNotaBuildable(
+          comCliente({ tipo: '1', cpf_cnpj: '11222333000181', ie: 'abc', nome: 'Empresa' }),
+          items,
+          false,
+        ),
+      ),
+    ).toMatch(/is not a valid inscrição estadual/);
   });
 });
 

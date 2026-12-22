@@ -5,6 +5,7 @@ import {
   contaDoLinkLi,
   estadoPublicacaoLiSchema,
   produtoLojaIntegradaLinkSchema,
+  rascunhoLiDaConta,
   vinculoLiConta,
   vinculoLiDaContaEId,
   vinculoNomeiaLi,
@@ -464,5 +465,39 @@ describe('vinculoPublicadoLi: may a publish create this produto?', () => {
     expect(vinculoNomeiaLi(ler(link(1001)), 1002)).toBe(false);
     expect(vinculoNomeiaLi(ler(link(1001), link(1002)), 1001)).toBe(false);
     expect(vinculoNomeiaLi(ler(), 1001)).toBe(false);
+  });
+});
+
+describe('rascunhoLiDaConta: a draft of this conta', () => {
+  const conta = 'documents/integracao/conta-1';
+  it.each([
+    ['a null id', { contaLojaIntegrada: conta, id: null }],
+    ['no id at all', { contaLojaIntegrada: conta }],
+    ['the bare ref form', { contaLojaIntegrada: 'integracao/conta-1', id: null }],
+  ])('a draft: %s', (_r, link) => {
+    expect(rascunhoLiDaConta(link, 'conta-1')).toBe(true);
+  });
+
+  it.each([
+    ['a numeric id', { contaLojaIntegrada: conta, id: 1001 }],
+    ['an unreadable id', { contaLojaIntegrada: conta, id: '1001' }],
+    ['a zero id', { contaLojaIntegrada: conta, id: 0 }],
+    ['another conta’s draft', { contaLojaIntegrada: 'documents/integracao/conta-2', id: null }],
+    [
+      'a conta whose id merely ends with ours',
+      { contaLojaIntegrada: 'documents/integracao/outra-conta-1', id: null },
+    ],
+    ['a conta ref that does not read', { contaLojaIntegrada: 7, id: null }],
+    ['no conta', { id: null }],
+    ['not a document', null],
+    ['an array', [{ contaLojaIntegrada: conta, id: null }]],
+  ])('NEAR-MISS, not a draft of this conta: %s', (_r, link) => {
+    expect(rascunhoLiDaConta(link, 'conta-1')).toBe(false);
+  });
+
+  it('agrees with the publish reader: every draft it names leaves that reader at `novo`', () => {
+    const rascunho = { contaLojaIntegrada: conta, id: null };
+    expect(rascunhoLiDaConta(rascunho, 'conta-1')).toBe(true);
+    expect(vinculoPublicadoLi('conta-1', [rascunho])).toEqual({ tipo: 'novo' });
   });
 });

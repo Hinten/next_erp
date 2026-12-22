@@ -40,6 +40,7 @@ import type { PedidoFormState } from '../types';
 import { makeRowId } from '../flattenItens';
 import { lerProdutoUmaVez, precoFromProduto } from '../precoLookup';
 import { VendedorField } from '../VendedorField';
+import { useConfirmDialog } from '../ConfirmDialog';
 import { VincularItemAmazon } from '../VincularItemAmazon';
 import {
   ProdutoDoPedido,
@@ -54,6 +55,7 @@ function brl(value: number): string {
 }
 
 export interface PrincipalTabProps {
+  sugerirListaDaIntegracao?: boolean;
   form: UseFormReturn<PedidoFormState, unknown, Pedido>;
   db: Firestore;
   disabled?: boolean;
@@ -70,6 +72,7 @@ export interface PrincipalTabProps {
 }
 
 export function PrincipalTab({
+  sugerirListaDaIntegracao,
   form,
   db,
   disabled,
@@ -78,6 +81,7 @@ export function PrincipalTab({
   pedidoId,
 }: PrincipalTabProps) {
   const ehSaida = form.watch('ehSaida') ?? true;
+  const { confirm, element: confirmLista } = useConfirmDialog();
   // ⚠️ Read from the FORM, not from `useAuth`. This line used to render the
   // logged-in user unconditionally, so a colleague's pedido was attributed to
   // whoever opened it. `PedidoForm` seeds the field on create, so the value
@@ -173,6 +177,7 @@ export function PrincipalTab({
     // A locked pedido's prices are history. The picker itself is already
     // `disabled`, so this is defence in depth for any programmatic caller.
     if (disabled) return;
+    const token = ++repriceToken.current;
     const novaListaId = dereferenceOuterRef(db, outerRef)?.id ?? null;
     if (!novaListaId) return;
     const rows = form.getValues('_itensFlat') ?? [];
@@ -183,7 +188,6 @@ export function PrincipalTab({
 
     // Two picks in quick succession: only the LAST may write. Without this the
     // first lookup can land second and restore the prices it read.
-    const token = ++repriceToken.current;
     const priceById = new Map<string, number | null>();
     // Every variation line reads its parent (only the parent's flag says whose
     // price counts), so share one reader across the batch: sizes of one family
@@ -202,7 +206,8 @@ export function PrincipalTab({
         }
       }),
     );
-    if (token !== repriceToken.current) return;
+    if (token !== repriceToken.current || form.getValues('listaDePrecosOuterRef') !== outerRef)
+      return;
     const current = form.getValues('_itensFlat') ?? [];
     current.forEach((row, i) => {
       if (!row.produtoUid || row._delete) return;
@@ -217,24 +222,29 @@ export function PrincipalTab({
     notifications.show({ message: 'Preços atualizados pela nova tabela' });
   }
 
+  async function sugerirLista(ref: string | null, tabela: string | null) {
+    if (!sugerirListaDaIntegracao || disabled || !ref || !tabela) return;
+    const atual = form.getValues('listaDePrecosOuterRef');
+    if (atual === tabela) return;
+    const alterar = await confirm({
+      title: 'Alterar lista de preços?',
+      message: 'Deseja utilizar a lista de preços normal da integração selecionada?',
+      cancelLabel: 'Manter atual',
+      confirmLabel: 'Alterar lista',
+    });
+    if (
+      !alterar ||
+      form.getValues('integracaoPedidoOuterRef') !== ref ||
+      form.getValues('listaDePrecosOuterRef') !== atual
+    )
+      return;
+    form.setValue('listaDePrecosOuterRef', tabela, { shouldDirty: true, shouldValidate: true });
+    await reprecificarPelaLista(tabela);
+  }
+
   return (
     <Stack>
-      <Controller
-        control={form.control}
-        name="clientePedidoOuterRef"
-        render={({ field, fieldState }) => (
-          <ClientePicker
-            fieldName={field.name}
-            value={field.value}
-            onChange={field.onChange}
-            onBlur={field.onBlur}
-            disabled={disabled}
-            error={fieldState.error?.message}
-            showCustomerLink
-          />
-        )}
-      />
-
+      {confirmLista}
       <Group grow align="flex-start">
         <VendedorField db={db} outerRef={vendedorOuterRef} />
         <Controller
@@ -258,7 +268,10 @@ export function PrincipalTab({
             <IntegracaoPicker
               db={db}
               value={field.value}
-              onChange={(ref) => field.onChange(ref)}
+              onChange={(ref, tabela) => {
+                field.onChange(ref);
+                void sugerirLista(ref, tabela);
+              }}
               required
               disabled={disabled}
               error={fieldState.error?.message}
@@ -282,6 +295,22 @@ export function PrincipalTab({
           )}
         />
       </Group>
+
+      <Controller
+        control={form.control}
+        name="clientePedidoOuterRef"
+        render={({ field, fieldState }) => (
+          <ClientePicker
+            fieldName={field.name}
+            value={field.value}
+            onChange={field.onChange}
+            onBlur={field.onBlur}
+            disabled={disabled}
+            error={fieldState.error?.message}
+            showCustomerLink
+          />
+        )}
+      />
 
       <Stack gap="xs">
         <Title order={4}>Itens</Title>

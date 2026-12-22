@@ -63,9 +63,16 @@ export { sendOutbound } from './sendOutbound';
  * connected). Runs each inline, per-doc isolated, deduped by `messageId`,
  * bounded — success deletes the doc, a persistent failure parks it at the cap.
  * Mirrors apps/mercado-pago's `reprocessMercadoPagoNotifications`.
+ *
+ * Every ten minutes is a COST choice: a 30-minute tick finds no warm instance and
+ * pays a whole cold start (~16 vCPU-s each, measured on production 2026-12-18),
+ * while a 10-minute one mostly lands on a warm one. The per-row cadence does not
+ * change — a `failed` row is re-driven only once its `processedAt` is an hour
+ * old — and ten minutes is above the timeout, so two ticks never overlap (the
+ * shared sweep has no claim step).
  */
 export const reprocessWhatsappNotifications = onSchedule(
-  { schedule: 'every 30 minutes', timeZone: 'America/Sao_Paulo' },
+  { schedule: 'every 10 minutes', timeZone: 'America/Sao_Paulo' },
   async () => {
     const cacheMark = readCacheMark();
     const result = await reprocessNotifications(getDb());

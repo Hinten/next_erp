@@ -5,9 +5,12 @@ import {
   ESTADO_NFE_LABELS,
   envioSemResposta,
   estadoNFeSchema,
+  motivoNaoDesvincularNfe,
   nfeImprimivel,
   nfeMeta,
   nfeSchema,
+  pedidoCopiaDesvinculoId,
+  type EstadoNFe,
 } from './nfe';
 import { pedidoMeta } from './pedido';
 
@@ -223,5 +226,56 @@ describe('envioSemResposta — a send SEFAZ never answered', () => {
       typeof envioSemResposta
     >[0];
     expect(envioSemResposta(cru)).toBe(false);
+  });
+});
+
+describe('motivoNaoDesvincularNfe — which NF-e "Desvincular NF-e" may move', () => {
+  const CHAVE = '35260514200166000187550010000000071000000018';
+
+  it.each([
+    ESTADO_NFE.aprovada,
+    ESTADO_NFE.cancelada,
+    ESTADO_NFE.numeracaoInutilizada,
+    ESTADO_NFE.rejeitada,
+    ESTADO_NFE.error,
+  ])('a settled estado %s can be unlinked', (estado) => {
+    expect(motivoNaoDesvincularNfe({ estado, chave: CHAVE })).toBeNull();
+  });
+
+  it.each([
+    ESTADO_NFE.gerado,
+    ESTADO_NFE.enviando,
+    ESTADO_NFE.aguardandoResposta,
+    ESTADO_NFE.processamentoCompleto,
+    ESTADO_NFE.processamentoCancelado,
+  ])('an in-flight estado %s is refused: SEFAZ may still answer it', (estado) => {
+    expect(motivoNaoDesvincularNfe({ estado, chave: CHAVE })).toMatch(/processamento/);
+  });
+
+  it('an EPEC not yet transmitted is refused with its own reason', () => {
+    expect(motivoNaoDesvincularNfe({ estado: ESTADO_NFE.epecAprovado, chave: CHAVE })).toMatch(
+      /EPEC/,
+    );
+  });
+
+  it('covers every estado: none falls through unclassified', () => {
+    const permitidos = new Set<EstadoNFe>(
+      estadoNFeSchema.options.filter(
+        (e) => motivoNaoDesvincularNfe({ estado: e, chave: CHAVE }) === null,
+      ),
+    );
+    expect([...permitidos].sort()).toEqual(['a', 'c', 'e', 'i', 'n']);
+  });
+
+  it('a doc without a chave is refused even when settled (near-miss)', () => {
+    expect(motivoNaoDesvincularNfe({ estado: ESTADO_NFE.cancelada, chave: null })).toMatch(/chave/);
+    expect(motivoNaoDesvincularNfe({ estado: ESTADO_NFE.cancelada, chave: '' })).toMatch(/chave/);
+  });
+
+  it('the copy pedido id is deterministic per chave', () => {
+    expect(pedidoCopiaDesvinculoId(CHAVE)).toBe(`desvinc-${CHAVE}`);
+    expect(pedidoCopiaDesvinculoId(CHAVE)).not.toBe(
+      pedidoCopiaDesvinculoId(`${CHAVE.slice(0, 43)}9`),
+    );
   });
 });

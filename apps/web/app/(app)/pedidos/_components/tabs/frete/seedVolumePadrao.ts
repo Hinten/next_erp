@@ -10,12 +10,60 @@ import {
 } from '@delfrance/schemas';
 import type { VolumeFormState } from '../../types';
 import { fretePath, type PedidoFormHandle } from './fields';
-import { pesoPedido, shouldSeedVolume, volumePadrao, type PesoPedidoItem } from './pesoPedido';
-import { loadProdutoPesoMap } from './produtoPeso';
+import {
+  pesoPedido,
+  rotuloDaLinha,
+  shouldSeedVolume,
+  volumePadrao,
+  type PesoPedidoItem,
+} from './pesoPedido';
+import { loadMedidasDoPedido, type MedidasDoPedido } from './produtoPeso';
+import type { LinhaRecusada } from './notificarAviso';
 
 /** A `FlatItem` subset — the fields the seed reads. */
 export interface SeedVolumeItem extends PesoPedidoItem {
   _delete?: boolean;
+  /** Only to NAME a kit line in a warning ({@link rotuloDaLinha}). */
+  nomeDeVenda?: string | null;
+  sku?: string | null;
+}
+
+/**
+ * What {@link seedVolumePadrao} did.
+ *
+ * - `naoSemeado` — declined (marketplace-owned, or volumes already exist).
+ * - `semeado` — one Volume written; `aviso` is the estimator's, and
+ *   `kitsSemCaixa` labels the kit lines whose box could not be computed from
+ *   their components (they contributed no box — #2358 owner decision 1).
+ * - `recusado` — NOTHING written: a kit line's weight could not be computed
+ *   (cycle, nesting too deep, …), and a Volume over it would carry a
+ *   fabricated number.
+ */
+export type ResultadoSeedVolume =
+  | { tipo: 'naoSemeado' }
+  | { tipo: 'semeado'; aviso: AvisoDimensoes | null; kitsSemCaixa: string[] }
+  | { tipo: 'recusado'; linhas: LinhaRecusada[] };
+
+/**
+ * The refused lines of a {@link MedidasDoPedido}, labelled for the operator —
+ * shared with `VolumesEditor`'s "+ Novo volume".
+ */
+export function linhasRecusadas(
+  itens: readonly SeedVolumeItem[],
+  medidas: MedidasDoPedido,
+): LinhaRecusada[] {
+  return Object.entries(medidas.recusas).map(([id, r]) => ({
+    rotulo: rotuloDaLinha(itens, id),
+    motivo: r.motivo,
+  }));
+}
+
+/** The kit lines without a computable box, labelled — see {@link linhasRecusadas}. */
+export function rotulosKitsSemCaixa(
+  itens: readonly SeedVolumeItem[],
+  medidas: MedidasDoPedido,
+): string[] {
+  return medidas.kitsSemCaixa.map((id) => rotuloDaLinha(itens, id));
 }
 
 export interface SeedVolumePadraoArgs {
@@ -43,23 +91,26 @@ export interface SeedVolumePadraoArgs {
  * 20×20×20cm / **1kg** package, so seeding is what makes a quote use the
  * pedido's real weight.
  *
- * Returns the estimator's `aviso` when a Volume was written (`null` = seeded
- * cleanly), or `'naoSemeado'` when it declined. A produto read failure REJECTS
- * (`FirebaseError`) rather than seeding a wrong weight — the caller decides
- * how to surface both.
+ * A kit line weighs and boxes as its components do — computed on demand from
+ * the components, never the kit's stored copy (#2358) — and stays ONE line, so
+ * the 0.7 packing allowance is applied once, at pedido level, exactly as the
+ * stored rollup's quote did.
+ *
+ * Returns a {@link ResultadoSeedVolume}. A produto read failure REJECTS
+ * (`FirebaseError`) rather than seeding a wrong weight, and a kit whose weight
+ * cannot be computed declines with `recusado` — the caller decides how to
+ * surface each.
  */
-export async function seedVolumePadrao(
-  args: SeedVolumePadraoArgs,
-): Promise<AvisoDimensoes | 'naoSemeado' | null> {
+export async function seedVolumePadrao(args: SeedVolumePadraoArgs): Promise<ResultadoSeedVolume> {
   const readVolumes = () =>
     (args.form.getValues(fretePath('volumes')) as VolumeFormState[] | null) ?? null;
 
   if (!shouldSeedVolume({ marketplaceOwned: args.marketplaceOwned, volumes: readVolumes() })) {
-    return 'naoSemeado';
+    return { tipo: 'naoSemeado' };
   }
 
   const itens = args.itens.filter((i) => !i._delete);
-  const pesoById = await loadProdutoPesoMap(
+  const doPedido = await loadMedidasDoPedido(
     args.queryClient,
     args.db,
     itens.map((i) => i.produtoUid),
@@ -70,18 +121,28 @@ export async function seedVolumePadrao(
   // clobbered it would silently discard their entry (root CLAUDE.md rule 7 —
   // decide what happens when your write is the loser).
   if (!shouldSeedVolume({ marketplaceOwned: args.marketplaceOwned, volumes: readVolumes() })) {
-    return 'naoSemeado';
+    return { tipo: 'naoSemeado' };
   }
+
+  // A refused kit would read as all-null → `pesoPedido`'s 1 kg-per-unit guess.
+  // Write nothing rather than persist that in the Volume and the NF-e.
+  const linhas = linhasRecusadas(itens, doPedido);
+  if (linhas.length > 0) return { tipo: 'recusado', linhas };
 
   // One batched map feeds both estimators — the weight and the box come from
   // the same produto reads (#371).
+  const pesoById = doPedido.medidas;
   const estimativa = estimarDimensoes(itens, pesoById);
   args.form.setValue(
     fretePath('volumes'),
     [volumePadrao(pesoPedido(itens, pesoById), estimativa)] as unknown as VolumeFormState[],
     { shouldDirty: true, shouldValidate: true },
   );
-  return estimativa.aviso;
+  return {
+    tipo: 'semeado',
+    aviso: estimativa.aviso,
+    kitsSemCaixa: rotulosKitsSemCaixa(itens, doPedido),
+  };
 }
 
 /**

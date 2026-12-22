@@ -11,8 +11,8 @@ export interface SearchBarProps {
    */
   value: string;
   /**
-   * Fires the debounced term. The component owns a private draft so the input
-   * stays snappy regardless of upstream query latency.
+   * Fires the debounced, trimmed term. The component owns a private draft so
+   * the input preserves spaces while typing and stays snappy during queries.
    */
   onChange: (term: string) => void;
   /** Debounce window in ms. Default 300ms. */
@@ -46,6 +46,7 @@ export function SearchBar({
 }: SearchBarProps) {
   const [draft, setDraft] = useState(value);
   const emitted = useRef(value);
+  const term = draft.trim();
 
   // Downward: the caller changed the committed term under us (sticky restore,
   // "Limpar filtros", a shared link). Adopt it into the draft.
@@ -55,26 +56,25 @@ export function SearchBar({
     setDraft(value);
   }, [value]);
 
-  // Upward: the operator typed. `draft === emitted.current` means there is
-  // nothing new to say — which covers the mount, and covers typing then
-  // deleting back to the committed term before the debounce lands.
+  // Upward: only a change to the effective term starts a new debounce.
   useEffect(() => {
-    if (draft === emitted.current) return;
+    if (term === emitted.current) return;
     const handle = setTimeout(() => {
-      emitted.current = draft;
-      onChange(draft);
+      emitted.current = term;
+      onChange(term);
     }, debounceMs);
     return () => clearTimeout(handle);
     // onChange is intentionally outside deps — callers typically pass an
     // inline arrow which would re-fire the timeout on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onChange is read, never a trigger; an inline caller arrow would re-arm the debounce every render (see above)
-  }, [draft, debounceMs]);
+  }, [term, debounceMs]);
 
   return (
     <TextInput
       placeholder={placeholder}
       value={draft}
       onChange={(e) => setDraft(e.currentTarget.value)}
+      onBlur={() => setDraft(term)}
       aria-label="Buscar"
     />
   );

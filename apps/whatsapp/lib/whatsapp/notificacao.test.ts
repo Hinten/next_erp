@@ -27,7 +27,13 @@ const {
 const { conversaWhatsappKey, identidadeWhatsappId } = await import('./contatos');
 const { confirmarVinculoWhatsapp, confirmarVinculoSchema } = await import('./vinculos');
 const { replayVinculoWhatsapp } = await import('./vinculoReplay');
-const { processMessagesField, WhatsappMediaAnchorMissingError } = await import('./processMessages');
+const {
+  processMessagesField,
+  WhatsappMediaAnchorMissingError,
+  mensagemDoOperador,
+  OPERADOR_ATIVO_MS,
+  OPERADOR_ATIVO_LIMITE,
+} = await import('./processMessages');
 const { WhatsappVinculoConflitoError } = await import('./contatos');
 const { conversaDocId, mensagemDocId, senderId } = await import('./ids');
 
@@ -42,6 +48,7 @@ function matches(data: DocData, clauses: Clause[]): boolean {
     if (c.op === '==') return v === c.value;
     if (c.op === 'in') return Array.isArray(c.value) && c.value.includes(v);
     if (c.op === '<') return typeof v === 'number' && v < (c.value as number);
+    if (c.op === '>=') return typeof v === 'number' && v >= (c.value as number);
     return false;
   });
 }
@@ -77,16 +84,23 @@ class FakeDb {
   collection(path: string) {
     const col = this.col(path);
     const self = this;
-    const query = (clauses: Clause[], orderField: string | null, lim: number | null) => ({
+    const query = (
+      clauses: Clause[],
+      orderField: string | null,
+      lim: number | null,
+      desc = false,
+    ) => ({
       where: (field: string, op: string, value: unknown) =>
-        query([...clauses, { field, op, value }], orderField, lim),
-      orderBy: (field: string) => query(clauses, field, lim),
-      limit: (n: number) => query(clauses, orderField, n),
+        query([...clauses, { field, op, value }], orderField, lim, desc),
+      orderBy: (field: string, dir?: 'asc' | 'desc') => query(clauses, field, lim, dir === 'desc'),
+      limit: (n: number) => query(clauses, orderField, n, desc),
       get: async () => {
         let rows = [...col.entries()].filter(([, d]) => matches(d, clauses));
         if (orderField) {
           rows.sort(
-            (a, b) => ((a[1][orderField] as number) ?? 0) - ((b[1][orderField] as number) ?? 0),
+            (a, b) =>
+              (((a[1][orderField] as number) ?? 0) - ((b[1][orderField] as number) ?? 0)) *
+              (desc ? -1 : 1),
           );
         }
         if (lim != null) rows = rows.slice(0, lim);
@@ -1172,6 +1186,182 @@ describe('auto-reply in/out of hours + daily dedupe', () => {
       deps,
     );
     expect([...db.docs(CONV_PATH).keys()].some((k) => k.startsWith('autoreply_'))).toBe(false);
+  });
+
+  describe('an operator already talking keeps the auto-reply quiet', () => {
+    const REPLY_ID = `autoreply_dentro_${dayKey}_${identidadeWhatsappId(CONTA, 'telefone', FROM)}`;
+
+    function seedConversa(db: FakeDb): void {
+      db.seed('chat', CONV_ID, {
+        estadoConversa: 2,
+        sender_id: SENDER,
+        nome: 'Fulano',
+        ultimaModificacaoIntegracao: '2020-01-01T00:00:00.000Z',
+      });
+    }
+
+    async function receberTexto(db: FakeDb, wamid: string): Promise<void> {
+      await handleNotificationTask(
+        asDb(db),
+        messagesPayload(
+          inboundValue({
+            messages: [
+              {
+                from: FROM,
+                id: wamid,
+                timestamp: String(Math.floor(Date.now() / 1000)),
+                type: 'text',
+                text: { body: 'oi' },
+              },
+            ],
+          }),
+        ),
+        0,
+        deps,
+      );
+    }
+
+    it('skips the greeting after an operator template the customer already READ, and uses up the day', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      // A read outbound message is stamped `recebido` (legacy wire), the inbound
+      // state — only `user_id` tells that an operator wrote it.
+      db.seed(CONV_PATH, 'operador-template', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.recebido,
+        user_id: 'operador-1',
+        timestamp: NOW.getTime() - 5 * 60 * 1000,
+      });
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).has(REPLY_ID)).toBe(false);
+      expect(db.docs('chat').get(CONV_ID)!.recebido_durante_atendimento).toBe(NOW.getTime());
+
+      // Two hours later the operator's message is out of the window, yet the same
+      // running conversation must not get a greeting either: the skip used up the day.
+      vi.setSystemTime(new Date(NOW.getTime() + 2 * 60 * 60 * 1000));
+      await receberTexto(db, 'wamid.B');
+      expect([...db.docs(CONV_PATH).keys()].some((k) => k.startsWith('autoreply_'))).toBe(false);
+    });
+
+    it('still greets when nothing recent was written by an operator (near misses)', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      const recente = NOW.getTime() - 5 * 60 * 1000;
+      // An earlier auto-reply: our side, but no operator wrote it.
+      db.seed(CONV_PATH, 'autoreply-antigo', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.enviado,
+        user_id: null,
+        timestamp: recente,
+      });
+      // An event stamped with the operator who triggered it is not conversation.
+      db.seed(CONV_PATH, 'evento', {
+        tipo: 'e',
+        estadoEnvio: ESTADO_ENVIO.salva,
+        user_id: 'operador-1',
+        timestamp: recente,
+      });
+      // A failed send reached nobody.
+      db.seed(CONV_PATH, 'falhou', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.erro,
+        user_id: 'operador-1',
+        timestamp: recente,
+      });
+      // An operator message just outside the window.
+      db.seed(CONV_PATH, 'operador-antigo', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.enviado,
+        user_id: 'operador-1',
+        timestamp: NOW.getTime() - OPERADOR_ATIVO_MS - 1,
+      });
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).get(REPLY_ID)!.conteudo).toBe('Olá! (dentro)');
+    });
+
+    it('an operator message right at the edge of the window still counts', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      db.seed(CONV_PATH, 'operador-borda', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.enviado,
+        user_id: 'operador-1',
+        timestamp: NOW.getTime() - OPERADOR_ATIVO_MS,
+      });
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).has(REPLY_ID)).toBe(false);
+    });
+
+    /** `n` customer messages inside the window, newest one minute ago. */
+    function seedClienteRecentes(db: FakeDb, n: number): void {
+      for (let i = 0; i < n; i++)
+        db.seed(CONV_PATH, `cliente-${i}`, {
+          tipo: 'c',
+          estadoEnvio: ESTADO_ENVIO.recebido,
+          user_id: null,
+          timestamp: NOW.getTime() - 60 * 1000 - i,
+        });
+    }
+
+    it('an operator message pushed past a full page by newer ones still keeps it quiet', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      db.seed(CONV_PATH, 'operador-escondido', {
+        tipo: 'c',
+        estadoEnvio: ESTADO_ENVIO.enviado,
+        user_id: 'operador-1',
+        timestamp: NOW.getTime() - 50 * 60 * 1000,
+      });
+      // Processing writes the inbound AND a reopening event inside the window:
+      // with them, these fill the page exactly and hide the operator.
+      seedClienteRecentes(db, OPERADOR_ATIVO_LIMITE - 2);
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).has(REPLY_ID)).toBe(false);
+      expect(db.docs('chat').get(CONV_ID)!.recebido_durante_atendimento).toBe(NOW.getTime());
+    });
+
+    it('one message short of a full page with no operator still greets', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta());
+      seedConversa(db);
+      // + the inbound + its reopening event = one short of a full page.
+      seedClienteRecentes(db, OPERADOR_ATIVO_LIMITE - 3);
+
+      await receberTexto(db, 'wamid.A');
+
+      expect(db.docs(CONV_PATH).get(REPLY_ID)!.conteudo).toBe('Olá! (dentro)');
+    });
+  });
+
+  it('mensagemDoOperador: operator authorship, not the delivery state', () => {
+    const operador = { tipo: 'c', user_id: 'operador-1' };
+    for (const estadoEnvio of [
+      ESTADO_ENVIO.salva,
+      ESTADO_ENVIO.enviando,
+      ESTADO_ENVIO.enviado,
+      ESTADO_ENVIO.recebido, // read
+    ])
+      expect(mensagemDoOperador({ ...operador, estadoEnvio })).toBe(true);
+    expect(mensagemDoOperador({ ...operador, tipo: 'f', estadoEnvio: 3 })).toBe(true); // media
+    // Near misses.
+    expect(mensagemDoOperador({ ...operador, estadoEnvio: ESTADO_ENVIO.erro })).toBe(false);
+    expect(mensagemDoOperador({ ...operador, tipo: 'e' })).toBe(false);
+    expect(mensagemDoOperador({ ...operador, tipo: '!' })).toBe(false);
+    expect(mensagemDoOperador({ tipo: 'c', user_id: null, estadoEnvio: 7 })).toBe(false);
+    expect(mensagemDoOperador({ tipo: 'c', user_id: '', estadoEnvio: 3 })).toBe(false);
+    expect(mensagemDoOperador({ tipo: 'c', estadoEnvio: 3 })).toBe(false);
   });
 });
 

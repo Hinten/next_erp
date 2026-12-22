@@ -1,5 +1,6 @@
 'use client';
 
+import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo } from 'react';
 import { Modal } from '@mantine/core';
 import { deleteDoc } from 'firebase/firestore';
@@ -75,7 +76,7 @@ export function EnderecoFormModal({
   const db = getFirebaseFirestore();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.endereco.write);
-  const { allowed: canDelete } = usePermission(PERM.endereco.delete);
+  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
 
   // The data layer identity-tracks pathContext — keep the object stable.
   const pathContext = useMemo(() => ({ clienteId }), [clienteId]);
@@ -113,6 +114,7 @@ export function EnderecoFormModal({
             onDelete={
               allowDelete
                 ? async (id) => {
+                    if (!canDeleteNow()) return;
                     await deleteDoc(enderecoCollection.docRef(db, pathContext, id));
                     onDeleted?.();
                   }

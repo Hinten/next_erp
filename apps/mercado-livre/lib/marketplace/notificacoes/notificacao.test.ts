@@ -750,8 +750,30 @@ describe('handleNotificationTask', () => {
       123,
       1_700_000_000_000,
     );
-    expect(r.outcome).toBe('done');
+    // `detail` is what tells an imported question from a skipped one in the
+    // task log — both resolve to `done` and persist nothing.
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'imported' });
     // A processed question persists NOTHING — the whole point of the failures-only store.
+    expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  it("reports a skipped question's reason as its detail, still acked done", async () => {
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const questionImportRunner = vi.fn(async () => ({
+      conversaId: null,
+      clienteId: null,
+      skipped: 'nao-respondivel' as const,
+    }));
+
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({ topic: 'questions', resource: '/questions/123' }),
+      0,
+      { questionImportRunner },
+    );
+
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'nao-respondivel' });
     expect(db.docs(NOTIF).size).toBe(0);
   });
 
@@ -808,8 +830,63 @@ describe('handleNotificationTask', () => {
       'fd1d2e37ad004ede9e0bf25d1215002d',
       1_700_000_000_000,
     );
-    expect(r.outcome).toBe('done');
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'imported' });
     expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  it("reports a skipped message's reason as its detail, still acked done", async () => {
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const orderMessageImportRunner = vi.fn(async () => ({
+      conversaId: null,
+      pedidoId: null,
+      skipped: 'sem-pack' as const,
+    }));
+
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({
+        topic: 'messages',
+        resource: 'fd1d2e37ad004ede9e0bf25d1215002d',
+        actions: ['created'],
+      }),
+      0,
+      { orderMessageImportRunner },
+    );
+
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'sem-pack' });
+    expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  it('keeps the three messages outcomes apart in the log: imported, read receipt, skip', async () => {
+    // All three resolve to `done` and persist nothing, so `detail` is the ONLY
+    // field that separates them. Distinctness is the property, not presence.
+    const run = async (actions: string[], skipped: 'sem-mensagens' | null) => {
+      const db = new FakeDb();
+      seedConta(db, 'conta-A', 55);
+      const r = await handleNotificationTask(
+        asDb(db),
+        payloadOf({ topic: 'messages', resource: 'fd1d2e37ad004ede9e0bf25d1215002d', actions }),
+        0,
+        {
+          orderMessageImportRunner: vi.fn(async () => ({
+            conversaId: null,
+            pedidoId: null,
+            skipped,
+          })),
+        },
+      );
+      expect(r.outcome).toBe('done');
+      return r.detail;
+    };
+
+    const detalhes = [
+      await run(['created'], null),
+      await run(['read'], null),
+      await run(['created'], 'sem-mensagens'),
+    ];
+    expect(detalhes).toEqual(['imported', 'acao-ignorada', 'sem-mensagens']);
+    expect(new Set(detalhes).size).toBe(3);
   });
 
   it('does NOT import on a read receipt — it carries no content', async () => {
@@ -831,7 +908,7 @@ describe('handleNotificationTask', () => {
     );
 
     expect(orderMessageImportRunner).not.toHaveBeenCalled();
-    expect(r.outcome).toBe('done');
+    expect(r).toMatchObject({ outcome: 'done', kind: 'done', detail: 'acao-ignorada' });
     expect(db.docs(NOTIF).size).toBe(0);
   });
 

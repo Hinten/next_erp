@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -186,7 +187,7 @@ test.describe.serial('Bandeiras de cartão e2e — TableView / ObjectView', () =
     await expect(page).toHaveURL(/\/bandeiras-cartao\/[^/]+$/);
   });
 
-  test('deletes a bandeira through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a bandeira through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/bandeiras-cartao/${row(7)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/bandeiras-cartao$/, { timeout: 15_000 });

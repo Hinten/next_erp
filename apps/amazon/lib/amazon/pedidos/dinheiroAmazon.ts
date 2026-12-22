@@ -29,9 +29,22 @@
  * - any unreadable member, or an inconsistent difference (below 0) ⇒ that
  *   member absent.
  *
- * `proceeds.grandTotal` is NEVER read: the model calls it what the SELLER
- * receives, and it is not what the NF-e states. (Capture C1: on all seven real
- * reads it equals Σ `paymentExecutions` — what the buyer paid, no fee deducted.)
+ * `proceeds.grandTotal` is never part of the group: the model calls it what the
+ * SELLER receives, and it is not what the NF-e states.
+ *
+ * ## What the seller receives (`recebidoPeloVendedorAmazon`)
+ *
+ * The ONE reader of `proceeds.grandTotal`, and its one use is the payment
+ * check's (`pagamentoAmazon.ts`): telling money AMAZON paid or kept from a
+ * payment that does not match. Capture C1 saw it equal to Σ `paymentExecutions`
+ * on all seven reads, but production (2026-12) shows the two apart whenever
+ * Amazon funds a discount — a Pix discount, a card promotion: the buyer pays
+ * less, the grand total stays at the full price (fees not deducted), and Seller
+ * Central's payout credits the seller that full price with no promotional
+ * discount — and, the other way round, when the buyer pays Amazon an extra it
+ * keeps (likely card instalment interest): the buyer pays more, the grand total
+ * stays at the lines. It never becomes an amount any document states (the
+ * excess Amazon keeps is measured from Σ and the note's total, not from it).
  *
  * ## What the group cannot state (`ressalvasDoDinheiroAmazon`, PR 5-f)
  *
@@ -120,6 +133,16 @@ export function somaReais(valores: readonly (number | null)[]): number | null {
     soma += valor;
   }
   return roundReais(soma);
+}
+
+/**
+ * `proceeds.grandTotal` in reais, or `null` (module header, "What the seller
+ * receives"): the payment check's evidence only, never an amount written anywhere.
+ */
+export function recebidoPeloVendedorAmazon(
+  order: Pick<PedidoWireAmazon, 'proceeds'>,
+): number | null {
+  return reaisDeMoneyAmazon(order.proceeds?.grandTotal);
 }
 
 /** The order-money group as Amazon states it (module header). */

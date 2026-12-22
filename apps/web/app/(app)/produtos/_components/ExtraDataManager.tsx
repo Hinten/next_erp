@@ -15,6 +15,7 @@ import {
   Textarea,
   TextInput,
   Text,
+  Tooltip,
 } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
 import {
@@ -72,6 +73,8 @@ export interface ExtraDataManagerProps {
   errorTree?: unknown;
   disabled?: boolean;
   aiMarks?: ReadonlySet<string>;
+  /** Tooltip per marked `extraData.<path>`, e.g. the value before the change. */
+  aiHints?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -93,6 +96,7 @@ export function ExtraDataManager({
   errorTree,
   disabled,
   aiMarks,
+  aiHints,
 }: ExtraDataManagerProps) {
   const docRef = useMemo(
     () =>
@@ -162,17 +166,40 @@ export function ExtraDataManager({
   const setField = (patch: Partial<ProdutoExtraData>) => onChange({ ...v, ...patch });
   const setGmd = (patch: Partial<GoogleMerchantData>) =>
     onChange({ ...v, googleMerchantData: { ...gmd, ...patch } });
-  const label = (path: string, text: string) =>
-    aiMarks?.has(`extraData.${path}`) ? (
+  const label = (path: string, text: string) => {
+    if (!aiMarks?.has(`extraData.${path}`)) return text;
+    const hint = aiHints?.get(`extraData.${path}`);
+    const badge = (
+      <Badge
+        component="span"
+        size="xs"
+        color="violet"
+        variant="light"
+        tabIndex={hint ? 0 : undefined}
+        style={hint ? { cursor: 'help' } : undefined}
+      >
+        Alterado pela IA
+      </Badge>
+    );
+    return (
       <Group component="span" gap={6}>
         {text}
-        <Badge component="span" size="xs" color="violet" variant="light">
-          Alterado pela IA
-        </Badge>
+        {hint ? (
+          <Tooltip
+            label={hint}
+            multiline
+            maw={360}
+            events={{ hover: true, focus: true, touch: true }}
+            style={{ whiteSpace: 'pre-wrap' }}
+          >
+            {badge}
+          </Tooltip>
+        ) : (
+          badge
+        )}
       </Group>
-    ) : (
-      text
     );
+  };
 
   return (
     <Stack>

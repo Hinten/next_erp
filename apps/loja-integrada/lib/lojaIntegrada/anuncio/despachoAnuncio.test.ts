@@ -18,6 +18,7 @@ import {
   ETAPA_ANUNCIO_LI,
   type EtapaAnuncioLi,
   MAX_VARIACOES_LI,
+  TIPO_AVISO,
   TIPO_TAREFA_ANUNCIO_LI,
   anuncioLojaIntegradaSchema,
   mensagemNotaAnuncioLi,
@@ -54,7 +55,7 @@ import {
 } from '../testing/lojaAnuncioLi';
 import { criarPlataformaEscritaLi, naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import { type OpcoesEnfileiramentoAnuncioLi, criarAgendadorAnuncioLi } from './agendadorAnuncio';
-import { chaveDoAvisoAnuncioLi } from './avisosAnuncio';
+import { chaveDoAvisoAnuncioLi, chaveDoAvisoStatusAnuncioLi } from './avisosAnuncio';
 import {
   type AcaoConstruidaLi,
   type DepsAnuncioLi,
@@ -72,7 +73,9 @@ const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
 const EXEC = 'exec-1';
 const DOC = `anunciosLojaIntegrada/${CONTA}:${RAIZ}`;
-const AVISO = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
+/** The status row: this file's jobs are Pausar and Reativar, but for the one Enviar below. */
+const AVISO = caminhoAviso(chaveDoAvisoStatusAnuncioLi(CONTA, RAIZ));
+const AVISO_ENVIAR = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
 const PAI: AlvoLi = { contaId: CONTA, recurso: ID_PAI_ANUNCIO_LI };
 const DETALHE = '/v1/produto/500/';
 const PUT = '/v1/produto/500';
@@ -315,6 +318,10 @@ function montar(o: OpcoesMontagem = {}) {
     increment,
     tentativa,
     agendador,
+    agendadorPreco: { enfileirar: () => Promise.reject(new Error('fila de preço não esperada')) },
+    agendadorEstoque: {
+      enfileirar: () => Promise.reject(new Error('fila de estoque não esperada')),
+    },
     novoId: () => `despacho-${String(++despachos)}`,
     passos,
   });
@@ -411,6 +418,32 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
+  it('a Pausar error raises the status row and leaves an open Enviar row as it is', async () => {
+    const m = montar({ valvula: MODO_LI.off, passos: pausar() });
+    const enviar = {
+      tipo: TIPO_AVISO.lojaIntegradaAnuncio,
+      conta: CONTA,
+      entidade: RAIZ,
+      severidade: 'atencao',
+      params: { acao: 'enviar', codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu },
+      motivo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+      relogioEvento: 1,
+      criadoEm: 1,
+      atualizadoEm: 1,
+      ocorrencias: 1,
+      resolvidoEm: null,
+      resolucaoMotivo: null,
+    };
+    m.db.seed(AVISO_ENVIAR, enviar);
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.db.ler(AVISO)).toMatchObject({
+      tipo: TIPO_AVISO.lojaIntegradaAnuncioStatus,
+      motivo: CODIGO_ANUNCIO_LI.valvula,
+    });
+    expect(m.db.escritasEm(AVISO_ENVIAR)).toEqual([]);
+    expect(m.db.ler(AVISO_ENVIAR)).toEqual(enviar);
+  });
+
   it('the read switch off ⇒ `erro valvula`, zero calls', async () => {
     const m = montar({ chamadas: MODO_LI.off, passos: pausar() });
     expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
@@ -431,7 +464,8 @@ describe('ownership and plumbing', () => {
       '[loja-integrada/anuncio] passo-nao-construido',
       expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 1, etapa: P.foto }),
     );
-    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.db.ler(AVISO_ENVIAR)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.db.ler(AVISO)).toBeUndefined();
     expect(m.lido().mensagem).toContain('Clique em Enviar para continuar.');
     expect(m.leuCredencial()).toBe(false);
     expect(m.metodos()).toEqual([]);
@@ -1298,6 +1332,101 @@ describe('the queue’s last attempt', () => {
       despacho: 'despacho-outro',
     });
     expect(recusada.db.ler(AVISO)).toBeUndefined();
+  });
+
+  describe('an Enviar standing at a create whose intent is open', () => {
+    const NOVO = [{ produtoId: RAIZ, idLi: null, feito: false, pular: [] }];
+    const intencaoDe = (produtoId: string, despacho = 'despacho-anterior') => ({
+      produtoId,
+      sku: 'SKU-A',
+      execucao: EXEC,
+      despacho,
+      em: AGORA_MS - 120_000,
+    });
+    const criando = (o: { etapa?: EtapaAnuncioLi; intencao?: DocData | null } = {}) =>
+      montar({
+        doc: {
+          acao: 'enviar',
+          seq: 1,
+          membros: NOVO,
+          passo: { produtoId: RAIZ, etapa: o.etapa ?? P.criar, pausas: 0 },
+          intencao: o.intencao === undefined ? intencaoDe(RAIZ) : o.intencao,
+        },
+      });
+    const enviarCom = (executor: ExecutorDePassoLi): TabelaDePassosLi => ({
+      [ACAO_ANUNCIO_LI.enviar]: acao({ [P.criar]: executor, [P.corpo]: executor }),
+    });
+
+    it('any error on the last attempt ⇒ `criacao-incerta` naming its SKU, the intent kept', async () => {
+      const bug = new TypeError('defeito');
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: intencaoDe(RAIZ),
+      });
+      expect(m.lido().mensagem).toContain('SKU-A');
+      expect(m.db.ler(AVISO_ENVIAR)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.criacaoIncerta });
+    });
+
+    it('a credential refusal counts too ⇒ `criacao-incerta` before `credencial`, the intent kept', async () => {
+      const recusa = new LiAuthError({ ...CONTEXTO_HTTP, metodo: 'POST', status: 401 });
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(recusa)))).rejects.toBe(recusa);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: intencaoDe(RAIZ),
+      });
+    });
+
+    it('an intent an EARLIER run left at this step counts too ⇒ `criacao-incerta`, the intent kept', async () => {
+      const bug = new TypeError('defeito');
+      const antiga = { ...intencaoDe(RAIZ), execucao: 'exec-anterior' };
+      const m = criando({ intencao: antiga });
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: antiga,
+      });
+    });
+
+    it.each<[string, { etapa?: EtapaAnuncioLi; intencao?: DocData | null }]>([
+      ['no intent', { intencao: null }],
+      ['an intent naming another produto', { intencao: intencaoDe('prod-filho-1') }],
+      ['the intent standing at another step', { etapa: P.corpo }],
+    ])('NEAR-MISS: %s ⇒ the usual `falha-interna`', async (_caso, o) => {
+      const bug = new TypeError('defeito');
+      const m = criando(o);
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    });
+
+    it('NEAR-MISS: an intent this very dispatch reserved, nothing sent ⇒ taken back, the usual `falha-interna`', async () => {
+      const bug = new TypeError('defeito');
+      const m = criando({ intencao: null });
+      const reservaELanca: ExecutorDePassoLi = {
+        async executar(e) {
+          await e.reservar([{ campo: 'intencao', por: intencaoDe(RAIZ, e.posse.despacho) }]);
+          throw bug;
+        },
+      };
+      await expect(m.rodar(1, ULTIMA, enviarCom(reservaELanca))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+        intencao: null,
+      });
+    });
+
+    it('NEAR-MISS: before the last attempt ⇒ rethrown, the job left running', async () => {
+      const bug = new TypeError('defeito');
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA - 1, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({ estado: E.executando, intencao: intencaoDe(RAIZ) });
+    });
   });
 
   it('the first read finds seq + 1 and the queue refuses ⇒ `erro falha-interna` on it; before: rethrown', async () => {

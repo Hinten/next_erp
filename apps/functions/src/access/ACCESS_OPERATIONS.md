@@ -95,6 +95,16 @@ provisioning has returned, with claims still pending. Async rejections appear in
 operation status. The original actor can still read their operation after
 self-demotion.
 
+The permission check comes first. A caller whose verified mask lacks the
+`configuracoes` bit a callable needs (`read` for `lerAcesso`, `write` for every
+command) is refused before any coordinator state is read, with the code the
+coordinator's own check would give (`READ_PERMISSION`, `ACTOR_PERMISSION`), whether
+the named operation is active, missing, conflicting or finished. The one exception
+reads only the named operation's `actorId`: its own actor may read, resume and resend
+it whatever its current bits. `recalcularClaims` takes no exception, because
+`actorCeiling` already runs before its target read. This check only refuses earlier;
+`actorCeiling` inside the transaction stays authoritative.
+
 Failures are `HttpsError`s whose `details` is `{ status, code, operationId }`,
 keeping the HTTP status the API used to answer: 401 `unauthenticated` and 403
 `permission-denied` distinguish invalid authentication from denied authorization;

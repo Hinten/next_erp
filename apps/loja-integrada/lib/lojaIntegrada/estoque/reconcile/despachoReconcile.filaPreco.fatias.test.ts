@@ -4,8 +4,10 @@
  * with its `memoria` clause (a conta whose memory holds a row, though it holds no list), the RUN's
  * window naming every send, the progress a failing slice stores before it rethrows, and the time
  * budget ending a slice at a batch. Through the real dispatch against `testing/fakeDb.ts`, a
- * price-only run seeded at `fila-preco` (`testing/filaPrecoReconcileLi.ts`). Invented ids and keys
- * only; the global `fetch` throws.
+ * price-only run seeded at `fila-preco` (`testing/filaPrecoReconcileLi.ts`). Only a request sends
+ * (`filaPrecoReconcile.ts`, "Only a request sends"): every run that enqueues here stores an
+ * "Atualizar preços" request for `conta-1` (`PEDIDO_CONTA_1`). Invented ids and keys only; the
+ * global `fetch` throws.
  */
 import type { DocumentReference } from 'firebase-admin/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +57,11 @@ const ON: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '
 const DRY: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'dry-run' };
 const H = '1111:0:2222:0';
 const MAXIMO = 12_000;
+
+/** The run document's stored "Atualizar preços" request for `conta-1`, made by this run. */
+const PEDIDO_CONTA_1 = {
+  precoSolicitado: { execucaoId: RUN_A, contaId: 'conta-1', permitirBaixar: false },
+} as const;
 
 const ehDePreco = (caminho: string): boolean => caminho.startsWith('sincPrecoLojaIntegrada/');
 
@@ -233,6 +240,7 @@ describe("the RUN's window names every send (the slice binds the run's start)", 
     async () => {
       const fake = new FakeDb();
       semearNaFilaPrecoLi(fake, {
+        run: PEDIDO_CONTA_1,
         contas: [
           {
             contaId: 'conta-1',
@@ -247,9 +255,9 @@ describe("the RUN's window names every send (the slice binds the run's start)", 
       const { fatias, preco } = await cadeia(fake, ON);
       expect(fatias.at(-1)?.resultado).toEqual({ kind: 'encerrado' });
       expect(janelaPrecoLi(INICIO_RUN_RECONCILE_MS)).not.toBe(janelaPrecoLi(AGORA_RECONCILE_MS));
-      expect(preco.enviadas.map((e) => e.tarefa.janela)).toEqual([
-        janelaPrecoLi(INICIO_RUN_RECONCILE_MS),
-        janelaPrecoLi(INICIO_RUN_RECONCILE_MS),
+      expect(preco.enviadas.map((e) => [e.tarefa.janela, e.tarefa.origem])).toEqual([
+        [janelaPrecoLi(INICIO_RUN_RECONCILE_MS), 'atualizacao'],
+        [janelaPrecoLi(INICIO_RUN_RECONCILE_MS), 'atualizacao'],
       ]);
     },
   );
@@ -262,6 +270,7 @@ describe('a transient failure inside the queue phase', () => {
     async () => {
       const fake = new FakeDb();
       semearNaFilaPrecoLi(fake, {
+        run: PEDIDO_CONTA_1,
         contas: [
           {
             contaId: 'conta-1',
@@ -328,7 +337,10 @@ describe('the time budget ends a slice at a batch', () => {
       const fake = new FakeDb();
       semearNaFilaPrecoLi(fake, {
         // The run start already stored (its own hand-off is pinned elsewhere).
-        run: { contadores: { precoNoRun: 1, estoqueForaDoRun: 1, filaPrecoIniciada: 1 } },
+        run: {
+          ...PEDIDO_CONTA_1,
+          contadores: { precoNoRun: 1, estoqueForaDoRun: 1, filaPrecoIniciada: 1 },
+        },
         contas: [
           {
             contaId: 'conta-1',

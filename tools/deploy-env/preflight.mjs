@@ -108,7 +108,7 @@ const CODEBASES = {
     // same "silent default" shape, and equally invisible after the fact.
     // ⚠️ Source of truth: `envInt(...)` in bulkEstoquePlan.ts, drift-checked.
     deployShell: {
-      MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES: '2',
+      MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES: '1',
       MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND: '2',
     },
     deployShellSource: 'apps/mercado-livre/lib/marketplace/estoque/bulkEstoquePlan.ts',
@@ -302,16 +302,17 @@ const CODEBASES = {
     deployConfig: 'firebase.functions.deploy.json',
     buildScript: 'apps/functions/build.mjs',
     deployDoc: 'apps/functions/DEPLOY.md',
-    inlined: { FUNCTIONS_REGION: null },
+    // A blank service account leaves the MCP endpoints disabled.
+    inlined: { FUNCTIONS_REGION: null, ERP_MCP_ML_SERVICE_ACCOUNT: '' },
     tasksRegionVar: 'FUNCTIONS_REGION',
     // No App Hosting backend enqueues this one — `processarBalanco` is enqueued
     // by the `finalizarBalanco` callable and by itself, both inside the codebase.
     backendVar: null,
     backendManifest: null,
     deployShell: {},
-    // ⚠️ Neither queue has a sweep behind it, and both regions have a runtime
+    // ⚠️ The queue has no sweep behind it, and its region has a runtime
     // override the inlined value does not cover.
-    runtimeOverrides: ['BALANCO_TASKS_REGION', 'KIT_ROLLUP_TASKS_REGION'],
+    runtimeOverrides: ['BALANCO_TASKS_REGION'],
   },
 };
 

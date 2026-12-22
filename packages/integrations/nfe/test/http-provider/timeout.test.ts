@@ -98,6 +98,8 @@ const INVOCAR = {
       nNFFin: 12,
       xJust: 'faixa pulada no teste',
     }),
+  desvincular: (c: NFeHttpClient) =>
+    c.desvincular('PED-1', 's1', '35260514200166000187550010000000071000000018'),
   cartaCorrecao: (c: NFeHttpClient) => c.cartaCorrecao('PED-1', 'nfe-1', 'correção do endereço'),
   danfe: (c: NFeHttpClient) => c.danfe('PED-1', 'nfe-1', 'simplificado'),
   cartaCorrecaoDanfe: (c: NFeHttpClient) => c.cartaCorrecaoDanfe('PED-1', 'nfe-1', 'cce-1'),
@@ -116,6 +118,8 @@ const NIVEL_ESPERADO = {
   processarPendentes: 'longo',
   cancelar: 'longo',
   inutilizar: 'longo',
+  // No SEFAZ call; a repeat finds the deterministic copy and answers `reused`.
+  desvincular: 'curto',
   cartaCorrecao: 'longo',
   danfe: 'curto',
   cartaCorrecaoDanfe: 'curto',

@@ -1,3 +1,4 @@
+import { buildClienteBuscaPatch } from '@delfrance/schemas';
 import { db } from './admin';
 import { deleteSubtreesOrThrow } from './subtree-cleanup';
 import { DEV_INTEGRACAO_ID } from './seed-filiais-dev';
@@ -314,30 +315,35 @@ export function devPedidoIds(): string[] {
 
 async function writeCliente(): Promise<void> {
   const now = Date.now();
-  await db().collection('clientes').doc(CLIENTE_ID).set({
-    tipo: '0', // Pessoa Física
-    nome: 'Cliente Dev Pessoa Fisica',
-    // Known-valid test CPF (passes check digits). PF avoids
-    // cStat=234 ("IE do destinatário não vinculada ao CNPJ") — the
-    // previous PJ pair (CNPJ 11222333000181 + IE 110042490114) was
-    // not recognised by SEFAZ-SP HOM. A pessoa física always gets
-    // `indIEDest='9'` (Não Contribuinte) and never an `<IE>`, and the
-    // paired `operacao.ehConsumidorFinal=true` keeps `indFinal='1'` so
-    // SEFAZ doesn't reject with cStat=696.
-    cpf_cnpj: '12345678909',
-    idEstrangeiro: null,
-    ie: null,
-    imun: null,
-    isUF: null,
-    email: 'dev-pedidos@example.com',
-    telefone: '11999990000',
-    observacoesInternas: null,
-    timestamp: now,
-    // Stamped so the dev cliente shows in `/clientes` (default sort is
-    // `ultimaModificacao desc`; Firestore skips docs missing the field).
-    ultimaModificacao: now,
-    userCliente: null,
-  });
+  await db()
+    .collection('clientes')
+    .doc(CLIENTE_ID)
+    .set({
+      tipo: '0', // Pessoa Física
+      nome: 'Cliente Dev Pessoa Fisica',
+      // Known-valid test CPF (passes check digits). PF avoids
+      // cStat=234 ("IE do destinatário não vinculada ao CNPJ") — the
+      // previous PJ pair (CNPJ 11222333000181 + IE 110042490114) was
+      // not recognised by SEFAZ-SP HOM. A pessoa física always gets
+      // `indIEDest='9'` (Não Contribuinte) and never an `<IE>`, and the
+      // paired `operacao.ehConsumidorFinal=true` keeps `indFinal='1'` so
+      // SEFAZ doesn't reject with cStat=696.
+      cpf_cnpj: '12345678909',
+      idEstrangeiro: null,
+      ie: null,
+      imun: null,
+      isUF: null,
+      email: 'dev-pedidos@example.com',
+      telefone: '11999990000',
+      observacoesInternas: null,
+      timestamp: now,
+      // Stamped so the dev cliente shows in `/clientes` (default sort is
+      // `ultimaModificacao desc`; Firestore skips docs missing the field).
+      ultimaModificacao: now,
+      userCliente: null,
+      // Every real writer stamps these; the cliente picker searches by them.
+      ...buildClienteBuscaPatch({ nome: 'Cliente Dev Pessoa Fisica', telefone: '11999990000' }),
+    });
 }
 
 /**

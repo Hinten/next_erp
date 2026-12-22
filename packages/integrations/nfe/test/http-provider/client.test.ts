@@ -15,6 +15,7 @@ import {
   NFeCartaCorrecaoSequenciaOcupadaError,
   NFeCertificateError,
   NFeDanfeUnavailableError,
+  NFeDesvinculoRecusadoError,
   NFeInutilizacaoAbortedError,
   NFeInutilizacaoNaoSeAplicaError,
   NFeNetworkError,
@@ -439,6 +440,65 @@ describe('createNFeHttpClient — cancelar', () => {
     await expect(
       makeClient(fetch).cancelar('PED-001', 'nfev4-001', 'curto'),
     ).rejects.toBeInstanceOf(NFeBadRequestError);
+  });
+});
+
+describe('createNFeHttpClient — desvincular', () => {
+  const CHAVE = '35260514200166000187550010000000071000000018';
+  const moved = {
+    pedidoCopiaId: `desvinc-${CHAVE}`,
+    numeroCopia: 'VEN-000042',
+    chave: CHAVE,
+    reused: false,
+  };
+
+  it('POSTs { pedidoId, nfeId, chave } to /api/nfe/desvincular and returns the copy', async () => {
+    const fetch = mockFetch({ status: 200, body: moved });
+    const got = await makeClient(fetch).desvincular('PED-001', 's1', CHAVE);
+
+    expect(got).toEqual(moved);
+    const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://localhost:3004/api/nfe/desvincular');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({
+      pedidoId: 'PED-001',
+      nfeId: 's1',
+      chave: CHAVE,
+    });
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it('maps a 409 → NFeDesvinculoRecusadoError with the reason, never the emit block', async () => {
+    const fetch = mockFetch({
+      status: 409,
+      body: { error: 'Há uma carta de correção em andamento.', code: 'CCE_PENDENTE' },
+    });
+    const err = await makeClient(fetch)
+      .desvincular('PED-001', 's1', CHAVE)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NFeDesvinculoRecusadoError);
+    expect(err).not.toBeInstanceOf(NFeBlockedError);
+    expect((err as NFeDesvinculoRecusadoError).code).toBe('CCE_PENDENTE');
+    expect((err as NFeDesvinculoRecusadoError).message).toBe(
+      'Há uma carta de correção em andamento.',
+    );
+    expect(isRetryableNFeHttpError(err)).toBe(false);
+  });
+
+  it('keeps the generic mapping for the other statuses (404 → NFePedidoNotFoundError)', async () => {
+    const fetch = mockFetch({ status: 404, body: { error: 'Pedido not found.' } });
+    const err = await makeClient(fetch)
+      .desvincular('PED-MISSING', 's1', CHAVE)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NFePedidoNotFoundError);
+    expect((err as NFePedidoNotFoundError).pedidoId).toBe('PED-MISSING');
+  });
+
+  it('refuses a 200 body that is not a desvinculo result', async () => {
+    const fetch = mockFetch({ status: 200, body: { ok: true } });
+    await expect(makeClient(fetch).desvincular('PED-001', 's1', CHAVE)).rejects.toBeInstanceOf(
+      NFeSchemaError,
+    );
   });
 });
 

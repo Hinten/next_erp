@@ -89,7 +89,7 @@ export interface NFeRuntime {
    * cached exactly like `svc` — chain at `ca/sefaz-an-<ambiente>.pem`.
    */
   readonly an: () => { readonly endpoints: AnServiceUrls; readonly agent: https.Agent };
-  /** Subject CN of the loaded cert, plus its notAfter — surfaced by /api/health. */
+  /** Subject CN of the loaded cert, plus its notAfter — printed by the dev scripts. */
   readonly diagnostics: {
     readonly subjectCommonName: string;
     readonly notAfter: string;
@@ -102,7 +102,7 @@ export interface NFeRuntime {
  * with NO signing cert: every SEFAZ call derives a per-filial `NFeRuntime` via
  * `deriveRuntimeForCert` (see `lib/nfe/filial-cert.ts`). The env cert
  * (`NFE_CERT_*`) is **optional** — `envRuntime()` builds it lazily as the
- * `NFE_CERT_ENV_FALLBACK` signing cert + the `/api/health` diagnostics; it is
+ * `NFE_CERT_ENV_FALLBACK` signing cert (and the dev scripts' diagnostics); it is
  * `null` when no env cert is configured.
  */
 export interface NFeBaseRuntime {
@@ -255,8 +255,8 @@ function buildRuntime(cert: NFeCertificate, ambiente: Ambiente, uf: string): NFe
  * Build (or return the cached) BASE NF-e runtime. **Boots without a signing
  * cert** — per-filial emission derives its own runtime via `deriveRuntimeForCert`
  * (see `lib/nfe/filial-cert.ts`). The env cert (`NFE_CERT_*`) is OPTIONAL: it's
- * loaded lazily by `envRuntime()` as the `NFE_CERT_ENV_FALLBACK` signing cert +
- * the `/api/health` diagnostics. Throws on a bad `NFE_AMBIENTE` or a missing TLS
+ * loaded lazily by `envRuntime()` as the `NFE_CERT_ENV_FALLBACK` signing cert
+ * (and the dev scripts' diagnostics). Throws on a bad `NFE_AMBIENTE` or a missing TLS
  * chain (validated eagerly, cert-free), but NOT on a missing/expired env cert.
  */
 export function getNFeRuntime(env: NodeJS.ProcessEnv = process.env): NFeBaseRuntime {

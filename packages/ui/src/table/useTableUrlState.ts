@@ -315,6 +315,9 @@ export function encodeTableState(
 export function sameTableState(a: string, b: string): boolean {
   const canonical = (qs: string) => {
     const params = new URLSearchParams(qs);
+    const search = params.get(SEARCH_PARAM)?.trim();
+    if (search) params.set(SEARCH_PARAM, search);
+    else params.delete(SEARCH_PARAM);
     params.sort();
     return params.toString();
   };
@@ -390,7 +393,7 @@ export function resolveInitialTableState(params: {
   if (!memoryKey || urlCarriesTableState(searchParams, fields, ownsSearch)) {
     const filters = parseFiltersFromParams(searchParams, fields);
     const sort = parseSortFromParams(searchParams) ?? fallbackSort;
-    const search = ownsSearch ? (searchParams.get(SEARCH_PARAM) ?? '') : '';
+    const search = ownsSearch ? (searchParams.get(SEARCH_PARAM)?.trim() ?? '') : '';
     const pages = parsePagesFromParams(searchParams, MAX_PAGES);
     // The URL owns WHAT is being looked at, always. The offset is still the
     // memory's to give back, but only when the URL describes the very view it
@@ -423,7 +426,7 @@ export function resolveInitialTableState(params: {
   return {
     filters: parseFiltersFromParams(remembered, fields),
     sort: parseSortFromParams(remembered) ?? fallbackSort,
-    search: ownsSearch ? (remembered.get(SEARCH_PARAM) ?? '') : '',
+    search: ownsSearch ? (remembered.get(SEARCH_PARAM)?.trim() ?? '') : '',
     // The implicit tier, so the lower ceiling applies.
     pages: parsePagesFromParams(remembered, MAX_RESTORED_PAGES),
     restored: { scroll: memory.scroll },
@@ -660,8 +663,7 @@ export function useTableUrlState(
   // an embedded TableView (the endereços table on `/clientes/<id>`) did on
   // mount, to a param the page it lives in was still going to read.
   //
-  // The first run rewrites what was just restored, which is a no-op by
-  // construction — the state it serialises IS the state it read.
+  // The first run writes the canonical form of the restored state.
   useEffect(() => {
     const ownQs = encodeTableState(filters, sort, search, pages);
     const own = new URLSearchParams(ownQs);

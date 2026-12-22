@@ -593,6 +593,15 @@ describe('incidentes', () => {
     expect(committed()[0]?.type).toBe('set');
   });
 
+  it('refuses a staged delete after a cart anchor appears even before checkout', async () => {
+    const { port, committed } = fakePort({
+      resolucao: { frete: { estado: 'iniciado', printLabelId: 'paid' } },
+    });
+    await expect(deleteIncidente(port, { pedidoId: 'ped1', incidenteId: 'inc1' })).rejects.toThrow(
+      /frete/,
+    );
+    expect(committed()).toEqual([]);
+  });
   it('deleteIncidente commits one delete op at the doc path', async () => {
     const { port, committed } = fakePort(null);
     await deleteIncidente(port, { pedidoId: 'ped1', incidenteId: 'inc1' });

@@ -78,7 +78,7 @@ function ReportForm({ userId, defaults }: { userId: string; defaults: PrintOptio
   );
   const options = useQuery({
     queryKey: ['print-sales-options', userId, term],
-    queryFn: () => searchPrintOptions(db, term),
+    queryFn: ({ signal }) => searchPrintOptions(db, term, signal),
     enabled: term.length > 0 && search.trim() === term,
     staleTime: 60_000,
     refetchOnWindowFocus: false,

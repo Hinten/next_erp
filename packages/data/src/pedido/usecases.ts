@@ -1,4 +1,6 @@
 import {
+  freteIncidenteBloqueado,
+  type Incidente,
   ESTADO_FRETE,
   ESTADO_PEDIDO,
   MODALIDADE_FRETE,
@@ -161,6 +163,11 @@ const CONCURRENCY_IGNORE = new Set<string>([
   'disputaAbertaEm',
   'devolucaoAbertaEm',
   'bloqueiosLiberados',
+  // The Desvincular NF-e links — server-owned, written only by apps/nfe's move.
+  // An operator with the pedido open while a colleague unlinks its NF-e must
+  // not get a conflict modal naming a field no editor can author.
+  'nfeDesvinculadaDe',
+  'nfesDesvinculadas',
   // The marketplace lifecycle flag + the buyer-capture diary (#1513, step 5) —
   // the same failure as the three above, one importer later. `marketplace`
   // mirrors the provider's own `order_status` and `capturaComprador` records
@@ -465,12 +472,23 @@ export async function saveIncidente(
   ]);
 }
 
-/** Delete an incidente. */
+export class FreteIncidenteProtegidoError extends Error {}
+/** Refuse a deletion staged before another operator anchored a purchase. */
 export async function deleteIncidente(
   port: PedidoDataPort,
   args: { pedidoId: string; incidenteId: string },
 ): Promise<void> {
-  await port.commit([{ type: 'delete', path: INCIDENTE_PATH(args.pedidoId, args.incidenteId) }]);
+  const path = INCIDENTE_PATH(args.pedidoId, args.incidenteId);
+  await port.transact({
+    reads: [path],
+    apply(docs) {
+      if (freteIncidenteBloqueado(docs.get(path) as Incidente | null))
+        throw new FreteIncidenteProtegidoError(
+          'O incidente possui um frete em andamento ou emitido.',
+        );
+      return [{ type: 'delete', path }];
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------

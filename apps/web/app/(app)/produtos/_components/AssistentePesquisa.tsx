@@ -9,6 +9,7 @@ import {
 } from '@delfrance/schemas';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { useAuth } from '@/lib/auth';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
 import { pesquisarProdutoPublico } from '@/lib/produtos/assistente/client';
@@ -37,6 +38,7 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
     if (!user || emCurso.current) return;
     const body = produtoAssistentePesquisaRequestSchema.safeParse({ consulta });
     if (!body.success) return;
+    setConsulta(body.data.consulta);
     emCurso.current = true;
     setBusy(true);
     setResultado(null);
@@ -73,7 +75,7 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
           <CollectionSelect
             collection={produtoCollection}
             labelField="nome"
-            searchFields={['nome', 'sku']}
+            searchOptions={pesquisarProdutos}
             fieldName="assistente.referencia"
             label="Buscar produto por nome ou SKU"
             value={referencia?.ref}
@@ -104,6 +106,7 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
             value={consulta}
             maxLength={250}
             onChange={(e) => setConsulta(e.currentTarget.value)}
+            onBlur={() => setConsulta((draft) => draft.trim())}
           />
           <Button
             type="button"

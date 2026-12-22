@@ -28,6 +28,7 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    - `PERM.fiscal.write` → `emitir`, `emitir-lote`, `cancelar`, `inutilizar`,
      `carta-correcao`, `verificar`, `processar-pendentes`
    - `PERM.configuracoes.write` → `certificado` (POST/DELETE)
+   - `PERM.fiscal.write | PERM.pedido.write` (both) → `desvincular`
 
    There is **no OIDC service-caller path** — no `verifyServiceCaller`, no SA
    allow-list, no `/api/nfe/reconciliar` route. The async reconciler runs
@@ -43,7 +44,8 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    `pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca`) but **never the
    cert** — the process boots with NO env cert. The env cert (`NFE_CERT_*`) is
    OPTIONAL, built lazily by `base.envRuntime()` only as the
-   `NFE_CERT_ENV_FALLBACK` cert + the `/api/health` diagnostics.
+   `NFE_CERT_ENV_FALLBACK` cert and the dev scripts' diagnostics. The public
+   `/api/health` reports only status + `ambiente`/`uf`, never the cert or chain.
    ⚠️ **One chain per TRANSPORT, and the contingency ones are LAZY.** The home
    SEFAZ chain is read at build time; `rt.svc('svc-an'|'svc-rs')` and `rt.an()`
    (the EPEC Ambiente Nacional drop-box) read
@@ -190,7 +192,7 @@ app/
   layout.tsx                       Minimal HTML shell
   page.tsx                         Placeholder landing
   api/
-    health/route.ts                GET — uptime + ambiente (cert null w/o env cert)
+    health/route.ts                GET — public liveness: status + ambiente + uf only
     nfe/
       emitir/route.ts              POST — generate + sign + persist + send (async → hand off)
       emitir-lote/route.ts         POST — batch emit (async chunks hand off)
@@ -206,6 +208,8 @@ app/
       status-servico/route.ts      GET  — SEFAZ availability (?target=normal|svc)
       processar-pendentes/route.ts POST — manual/ops run of the backstop poller
       verificar/route.ts           POST — re-verify enviNfe audit msgs against SEFAZ
+      desvincular/route.ts         POST — move an NF-e (+ CC-e) onto a `cancelado` copy pedido
+                                   `desvinc-<chave>`, ONE transaction, no SEFAZ; 409 + code on refusal
       certificado/route.ts         POST/DELETE — per-filial A1 upload/remove
 lib/
   firebase/admin.ts                Admin SDK singletons (same as the channel backends)
@@ -451,7 +455,9 @@ app's own pre-send 503, recognised by its body `error: 'NF-e runtime not
 ready'` (`isRuntimeNotReadyBeforeSend`, `apps/web/lib/nfe/withNFeRetry.ts`),
 never by `NFeRuntimeNotReadyError` alone: the client maps every 503 to that
 class, Cloud Run's own mid-request one included. An emit re-POST is a no-op
-only for a bloqueada, `nRec`-in-flight or still-being-sent pedido (#1675), and
+only for a closed slot (`slotEncerrado`: a bloqueada cStat, or a cancelada /
+inutilizada doc whatever its cStat), an `nRec`-in-flight or a still-being-sent
+pedido (#1675), and
 `runChunkAllocateTx` / `runAllocateGenerateSignTx` REGENERATE and RE-SEND every
 `rejeitada`/`error` one, so a retried lote re-sent whatever the lost attempt had
 just seen refused. A transient 5xx on emit now reaches the operator, who
@@ -567,8 +573,9 @@ every route that reaches SEFAZ is wrapped in `comPrazoSefazDaRequisicao`
 waits only for what is left, and a call with nothing left throws
 `NFeTransportError` before anything is sent (`comPrazoSefaz` /
 `timeoutDaChamadaSefaz` in the transport). A new SEFAZ route must be wrapped
-the same way. The `functions:nfe` reconciler and sweep run outside any deadline
-and keep the per-call timeout.
+the same way. The `functions:nfe` reconciler and sweep are wrapped the same way,
+with `timeoutSeconds: 300` (`functions/src/timeoutSefaz.ts`): at gen2's 60 s
+default a SEFAZ stall ended as a platform 504 with nothing recorded (2026-12-18).
 
 **CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,
 nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.

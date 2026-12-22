@@ -21,8 +21,10 @@ import { DateTimePicker } from '@mantine/dates';
 import { IconArrowBackUp, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
 import {
+  operacoesFreteIncidente,
   ORIGEM_INCIDENTE,
   ORIGEM_INCIDENTE_LABELS,
+  SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
   TIPO_INCIDENTE_LABELS,
   TIPO_RESOLUCAO_LABELS,
   orderItemIdDoIncidenteLinhaAmazon,
@@ -31,7 +33,11 @@ import {
 import { epochToPickerString, pickerStringToEpoch, useServerTruthSeed } from '@delfrance/ui';
 import { buildQuery, orderByField } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
-import { deleteIncidente, saveIncidente } from '@delfrance/data/pedido';
+import {
+  FreteIncidenteProtegidoError,
+  deleteIncidente,
+  saveIncidente,
+} from '@delfrance/data/pedido';
 import { nowMicros } from '@delfrance/core/datetime';
 import { valuesEqual } from '@delfrance/core/equality';
 import { incidenteCollection } from '@/lib/data/incidenteCollection';
@@ -55,7 +61,10 @@ import {
   type IncidenteFormState,
 } from './incidenteForm';
 import { ehIncidenteImportado, opcoesDeOrigem, returnSnDoIncidente } from './incidenteCanal';
+import { FreteIncidente } from './frete/FreteIncidente';
 import { IncidenteConflictModal } from './IncidenteConflictModal';
+import { AuditarDevolucaoButton } from '../AuditarDevolucaoButton';
+import { AuditoriaDevolucaoPanel } from '../AuditoriaDevolucaoPanel';
 import { ReclamacaoMlPanel } from '../ReclamacaoMlPanel';
 import { ReclamacaoShopeePanel } from '../ReclamacaoShopeePanel';
 import { VincularItemAmazon } from '../VincularItemAmazon';
@@ -73,6 +82,7 @@ function formatMicros(micros: number | null | undefined): string {
 }
 
 export interface IncidentesTabProps {
+  pedidoDirty?: boolean;
   disabled?: boolean;
   /** Absent in create mode — there is no subcollection yet. */
   pedidoId?: string;
@@ -85,6 +95,8 @@ export interface IncidentesTabProps {
    * than always shown.
    */
   integracaoId?: string | null;
+  /** The STORED pedido lists a devolução — offers "Auditar devolução" for it. */
+  temDevolucaoVinculada?: boolean;
   /** The STORED pedido's lines with no produto that carry an `mktplaceId` and a SKU. */
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   /** Publishes pending add/edit/delete work to PedidoForm's shared leave guard. */
@@ -120,9 +132,11 @@ function claimIdDoIncidente(inc: {
 }
 
 export function IncidentesTab({
+  pedidoDirty,
   disabled,
   pedidoId,
   integracaoId,
+  temDevolucaoVinculada = false,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -136,9 +150,11 @@ export function IncidentesTab({
   }
   return (
     <IncidentesManager
+      pedidoDirty={pedidoDirty}
       pedidoId={pedidoId}
       disabled={disabled}
       integracaoId={integracaoId}
+      temDevolucaoVinculada={temDevolucaoVinculada}
       linhasSemProdutoAmazon={linhasSemProdutoAmazon}
       onDirtyChange={onDirtyChange}
       flushRef={flushRef}
@@ -147,16 +163,20 @@ export function IncidentesTab({
 }
 
 function IncidentesManager({
+  pedidoDirty,
   pedidoId,
   disabled,
   integracaoId,
+  temDevolucaoVinculada,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
 }: {
+  pedidoDirty?: boolean;
   pedidoId: string;
   disabled?: boolean;
   integracaoId?: string | null;
+  temDevolucaoVinculada: boolean;
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   onDirtyChange?: (dirty: boolean) => void;
   flushRef?: MutableRefObject<IncidenteFlush | null>;
@@ -213,7 +233,7 @@ function IncidentesManager({
   const rowDeleted = editingId !== null && !loading && live === null;
 
   // The resolução is read-only once its return shipping is in progress (legacy
-  // `bloquear`); the frete sub-editor itself is deferred (see incidenteForm.ts).
+  // `bloquear`); the freight purchase is a separate action on the saved card.
   // Derived from `live`, so the lock ARMS while the form is open — the fields go
   // read-only under the operator with their typed text intact, and the guarded
   // save refuses rather than dropping their resolução edits silently.
@@ -433,6 +453,10 @@ function IncidentesManager({
       // Successfully deleted rows leave the staged set even if a later delete
       // fails, so retrying cannot present already-committed work as pending.
       setPendingDeleteIds(new Set(remaining));
+      if (err instanceof FreteIncidenteProtegidoError) {
+        setSaveError(err.message);
+        return false;
+      }
       if (err instanceof FirebaseError) {
         setSaveError(`Não foi possível excluir um incidente: ${err.message}`);
         return false;
@@ -474,14 +498,17 @@ function IncidentesManager({
             Inclusões, edições e exclusões marcadas serão salvas junto com o pedido.
           </Text>
         </Stack>
-        <Button
-          type="button"
-          leftSection={<IconPlus size={16} />}
-          onClick={openAdd}
-          disabled={disabled || editing !== null || saving}
-        >
-          Novo incidente
-        </Button>
+        <Group gap="xs">
+          {temDevolucaoVinculada && <AuditarDevolucaoButton pedidoId={pedidoId} />}
+          <Button
+            type="button"
+            leftSection={<IconPlus size={16} />}
+            onClick={openAdd}
+            disabled={disabled || editing !== null || saving}
+          >
+            Novo incidente
+          </Button>
+        </Group>
       </Group>
 
       {editing && (
@@ -515,7 +542,7 @@ function IncidentesManager({
                 data={origemOptions}
                 value={form.origem}
                 onChange={(v) => setForm((f) => ({ ...f, origem: v ?? '' }))}
-                disabled={disabled || importado}
+                disabled={disabled || importado || !!live?.resolucao?.frete?.printLabelId}
                 description={importado ? 'Definida pela importação do canal' : undefined}
               />
             </SimpleGrid>
@@ -609,8 +636,7 @@ function IncidentesManager({
                 />
                 {hasFrete && (
                   <Text size="xs" c="dimmed">
-                    Esta resolução possui um frete de devolução. A edição do frete da resolução
-                    ainda não foi portada; o registro existente é preservado.
+                    Consulte o frete no cartão do incidente.
                   </Text>
                 )}
               </Stack>
@@ -755,7 +781,7 @@ function IncidentesManager({
                         color="red"
                         leftSection={<IconTrash size={14} />}
                         onClick={() => togglePendingDelete(id)}
-                        disabled={disabled || editing !== null || saving}
+                        disabled={disabled || editing !== null || saving || isResolucaoLocked(inc)}
                       >
                         Excluir
                       </Button>
@@ -763,6 +789,16 @@ function IncidentesManager({
                   )}
                 </Group>
               </Group>
+              {!markedForDeletion &&
+                (operacoesFreteIncidente(inc).length > 0 || inc.resolucao?.frete?.printLabelId) && (
+                  <FreteIncidente
+                    key={id}
+                    pedidoId={pedidoId}
+                    incidenteId={id}
+                    incidente={inc}
+                    disabled={disabled || saving || hasPendingChanges || pedidoDirty || fromCache}
+                  />
+                )}
               {!markedForDeletion && claimId != null && integracaoId ? (
                 <ReclamacaoMlPanel claimId={claimId} integracaoId={integracaoId} />
               ) : null}
@@ -776,6 +812,12 @@ function IncidentesManager({
                   pedidoId={pedidoId}
                   returnSn={returnSn}
                 />
+              ) : null}
+              {/* "Auditar devolução no marketplace" (on the ORIGIN pedido): not
+                  gated on `disabled` either — it acts on the audit, never on
+                  this pedido document. */}
+              {!markedForDeletion && inc.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO ? (
+                <AuditoriaDevolucaoPanel pedidoId={pedidoId} incidente={inc} />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}
               {!markedForDeletion && linhaAmazon ? (

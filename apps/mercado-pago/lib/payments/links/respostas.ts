@@ -1,7 +1,7 @@
 /**
  * The answer shape of the payment-link orchestrations (#367): a status and a
  * body, decided by the orchestration and merely serialised by the route
- * (`NextResponse.json(r.corpo, { status: r.status })`).
+ * (`Response.json(r.corpo, { status: r.status })`).
  *
  * Why the orchestrations RETURN their refusals instead of throwing: a refusal
  * (409 `LINK_NAO_ELEGIVEL`, 404, 429) is a deterministic answer about the

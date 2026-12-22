@@ -24,6 +24,8 @@ export function shopeeClientFalso(metodos: Partial<ShopeeClient> = {}): ShopeeCl
     etiqueta: naoEsperado('etiqueta'),
     reclamacaoEstado: naoEsperado('reclamacaoEstado'),
     reclamacaoAcao: naoEsperado('reclamacaoAcao'),
+    auditoriaDevolucao: naoEsperado('auditoriaDevolucao'),
+    cienteAuditoriaDevolucao: naoEsperado('cienteAuditoriaDevolucao'),
     categorias: naoEsperado('categorias'),
     buscarCategorias: naoEsperado('buscarCategorias'),
     limites: naoEsperado('limites'),

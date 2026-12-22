@@ -8,6 +8,7 @@ import { Controller } from 'react-hook-form';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
+import { dateToMicros } from '@delfrance/core/datetime';
 import {
   MODALIDADE_FRETE,
   INTEGRACAO_FRETE,
@@ -16,6 +17,7 @@ import {
   MODALIDADE_FRETE_LABELS,
   ehFreteRoteado,
   estadoFreteSchema,
+  formaEnvioLiDoFrete,
   isFreteMarketplaceOwned,
   modalidadeFreteSchema,
   type ModalidadeFrete,
@@ -35,8 +37,14 @@ import {
   type PedidoFormHandle,
 } from './frete/fields';
 
+import { etiquetaPendente } from './frete/enderecoAteEtiqueta';
 import { isAtivacaoDeFrete, seedVolumePadrao } from './frete/seedVolumePadrao';
-import { notificarAvisoDimensoes } from './frete/notificarAviso';
+import { prazoDespachoManual } from './frete/prazoDespacho';
+import {
+  notificarAvisoDimensoes,
+  notificarKitsRecusados,
+  notificarKitsSemCaixa,
+} from './frete/notificarAviso';
 import { IntegracaoFreteSelect } from './frete/IntegracaoFreteSelect';
 import { GenericFreteFields } from './frete/GenericFreteFields';
 import { RetiradaFields } from './frete/RetiradaFields';
@@ -51,6 +59,13 @@ export interface FreteTabProps {
   disabled?: boolean;
   /** Present in edit mode; absent on /pedidos/novo. */
   pedidoId?: string;
+  /**
+   * The caller may write the pedido, so the delivery address may stay editable
+   * past the estado lock (`disabled`) while no label has been bought yet — the
+   * fix for a label refused over a bad CEP. The frete half of the decision
+   * (`etiquetaPendente`, not marketplace-owned) is taken here.
+   */
+  liberarEnderecoAteEtiqueta?: boolean;
 }
 
 /**
@@ -63,7 +78,13 @@ export interface FreteTabProps {
  * default — Flutter's, except `modalidade` (supplied by the caller here) and
  * `ehReverso`, both of which deliberately diverge (#1090).
  */
-export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
+export function FreteTab({
+  form,
+  db,
+  disabled,
+  pedidoId,
+  liberarEnderecoAteEtiqueta,
+}: FreteTabProps) {
   const freteInicial = form.watch('freteInicial');
   // The `??` covers the NO-BLOCK case only — a pedido whose `freteInicial` is
   // null, which the NF-e generator also reads as '9'
@@ -118,17 +139,27 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   async function seedVolumeOnActivation() {
     if (importadorDono || (integracaoRef != null && loadingIntegracao)) return;
     try {
-      const aviso = await seedVolumePadrao({
+      const resultado = await seedVolumePadrao({
         form,
         db,
         queryClient,
         itens: itensFlat,
         marketplaceOwned: importadorDono,
       });
-      // The box the estimator produced may not be shippable as-is (#371).
-      // Surface that here rather than letting the operator discover it when the
-      // carrier rejects the quote.
-      notificarAvisoDimensoes(aviso === 'naoSemeado' ? null : aviso);
+      if (resultado.tipo === 'recusado') {
+        // A kit whose weight cannot be computed (#2358): no Volume was written,
+        // so the operator must know why before quoting.
+        notificarKitsRecusados(
+          resultado.linhas,
+          'O volume não foi criado — corrija a composição do kit ou adicione o volume manualmente.',
+        );
+      } else if (resultado.tipo === 'semeado') {
+        // The box the estimator produced may not be shippable as-is (#371).
+        // Surface that here rather than letting the operator discover it when
+        // the carrier rejects the quote.
+        notificarAvisoDimensoes(resultado.aviso);
+        notificarKitsSemCaixa(resultado.kitsSemCaixa);
+      }
     } catch (err) {
       if (!(err instanceof FirebaseError)) throw err;
       notifications.show({
@@ -168,7 +199,14 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
         shouldValidate: true,
       });
     }
-    if (isAtivacaoDeFrete(wasAtivo, next.data)) void seedVolumeOnActivation();
+    if (isAtivacaoDeFrete(wasAtivo, next.data)) {
+      if (!prazoBloqueado && freteInicial?.prazoDespacho == null) {
+        form.setValue(fretePath('prazoDespacho'), dateToMicros(prazoDespachoManual(new Date())), {
+          shouldDirty: true,
+        });
+      }
+      void seedVolumeOnActivation();
+    }
   }
 
   function onIntegracaoChange(id: string | null) {
@@ -285,8 +323,25 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   const importadorDono = marketplaceOwned || roteado;
   const headerDisabled =
     disabled || marketplaceOwned || (integracaoRef != null && loadingIntegracao);
-  const prazoDespachoDisabled =
-    !temFrete || headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
+  // The shipping method the customer picked in the Loja Integrada store, which the order
+  // importer keeps in `externalOptionData` whichever target the conta's Mapeamento do Frete
+  // routed it to. Shown read-only beside the integração, so the operator sees BOTH what the
+  // customer chose and (below, per tipo) what it was linked to — the two can differ ("Frete
+  // Grátis" rows map to several services). `null` for every other block, a quote included.
+  const formaEnvioLi = formaEnvioLiDoFrete(freteInicial?.externalOptionData);
+  const prazoBloqueado = headerDisabled || roteado || (integracaoRef != null && !integracaoDoc);
+  // The delivery address alone outlives the estado lock until a label exists: a
+  // carrier refusing the label over the address (e.g. Melhor Envio's
+  // "to.postal_code inválido") must be fixable on a pago pedido. Never for a
+  // marketplace-owned block (the importer owns that address), nor while
+  // ownership is still resolving.
+  const enderecoLiberado =
+    headerDisabled &&
+    liberarEnderecoAteEtiqueta === true &&
+    !marketplaceOwned &&
+    !(integracaoRef != null && loadingIntegracao) &&
+    etiquetaPendente(freteInicial);
+  const enderecoDisabled = headerDisabled && !enderecoLiberado;
 
   function renderTipoFields() {
     // BEFORE the `!integracaoRef` branch: ownership does not depend on the
@@ -315,15 +370,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
     }
     switch (tipo) {
       case INTEGRACAO_FRETE.retiradaNaLoja:
-        return (
-          <RetiradaFields
-            form={form}
-            db={db}
-            disabled={disabled}
-            integracao={integracaoDoc.data}
-            isCreate={!pedidoId}
-          />
-        );
+        return <RetiradaFields form={form} db={db} disabled={disabled} />;
       case INTEGRACAO_FRETE.motoboy:
         return (
           <MotoboyFields
@@ -409,7 +456,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
           form={form}
           name="prazoDespacho"
           label="Data máxima para despacho"
-          disabled={prazoDespachoDisabled}
+          disabled={!temFrete || prazoBloqueado}
         />
       )}
 
@@ -440,6 +487,15 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
             </>
           )}
 
+          {formaEnvioLi && (
+            <TextInput
+              label="Forma de envio escolhida pelo cliente (Loja Integrada)"
+              description={formaEnvioLi.chave ? `Identificador: ${formaEnvioLi.chave}` : undefined}
+              value={formaEnvioLi.rotulo}
+              readOnly
+            />
+          )}
+
           <Divider label="Entrega" labelPosition="left" />
 
           <EnderecoPicker
@@ -452,8 +508,13 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
                 shouldValidate: true,
               })
             }
-            disabled={headerDisabled}
+            disabled={enderecoDisabled}
           />
+          {enderecoLiberado && (
+            <Text size="xs" c="dimmed">
+              Endereço de entrega liberado até a compra da etiqueta.
+            </Text>
+          )}
 
           <Controller
             control={form.control}

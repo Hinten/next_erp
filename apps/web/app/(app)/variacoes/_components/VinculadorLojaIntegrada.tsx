@@ -1,5 +1,7 @@
 'use client';
 
+import { useEditorDeletion } from '@/lib/auth/savedDeletion';
+
 import { useEffect, useRef, useState } from 'react';
 import { FirebaseError } from 'firebase/app';
 import { useFormContext, useWatch } from 'react-hook-form';
@@ -230,12 +232,14 @@ function BlocoContaLi({
     .map((g) => ({ value: String(g.id), label: `${g.nome} (${String(g.id)})` }));
   const falha = grades.erro === null ? null : descreverFalhaCatalogoLi(grades.erro);
 
+  const { newRow } = useEditorDeletion();
+
   function adicionar(): void {
     // A stored value that is not a list is replaced only by its own explicit button.
     if (contexto.formatoInvalido) return;
     const grade = escolhida === null ? undefined : porValor.get(escolhida);
     if (grade === undefined) return;
-    contexto.onChange([...contexto.lista, novoVinculoLi(contaId, grade)]);
+    contexto.onChange([...contexto.lista, newRow(novoVinculoLi(contaId, grade))]);
     setEscolhida(null);
   }
 
@@ -440,7 +444,7 @@ function CartaoVinculoLi({
           </Group>
           {!contexto.disabled && (
             <BotaoRemocaoLi
-              removida={item.removida}
+              item={item}
               onClick={() => contexto.onChange(alternarRemocaoLi(contexto.lista, item.indice))}
             />
           )}
@@ -553,16 +557,22 @@ function AchadoLi({
   );
 }
 
-function BotaoRemocaoLi({ removida, onClick }: { removida: boolean; onClick: () => void }) {
+function BotaoRemocaoLi({ item, onClick }: { item: ItemVinculoLi; onClick: () => void }) {
+  const { canRemove, mayRemove } = useEditorDeletion();
+  const { removida, bruto } = item;
+  if (!removida && !canRemove(bruto)) return null;
+  const toggle = () => {
+    if (removida || mayRemove(bruto)) onClick();
+  };
   return removida ? (
     <Tooltip label="Desfazer remoção">
-      <ActionIcon variant="subtle" color="blue" onClick={onClick} aria-label="Desfazer remoção">
+      <ActionIcon variant="subtle" color="blue" onClick={toggle} aria-label="Desfazer remoção">
         <IconArrowBackUp size={16} />
       </ActionIcon>
     </Tooltip>
   ) : (
     <Tooltip label="Remover vínculo">
-      <ActionIcon variant="subtle" color="red" onClick={onClick} aria-label="Remover vínculo">
+      <ActionIcon variant="subtle" color="red" onClick={toggle} aria-label="Remover vínculo">
         <IconTrash size={16} />
       </ActionIcon>
     </Tooltip>
@@ -656,7 +666,7 @@ function OutrosVinculosLi({
                 )}
                 {!contexto.disabled && (
                   <BotaoRemocaoLi
-                    removida={item.removida}
+                    item={item}
                     onClick={() =>
                       contexto.onChange(alternarRemocaoLi(contexto.lista, item.indice))
                     }

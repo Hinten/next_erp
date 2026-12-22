@@ -81,6 +81,39 @@ export class NFeEnvioSemRespostaError extends Error {
   }
 }
 /**
+ * Why "Desvincular NF-e" refused to move a note (`desvincular.ts`). Every code
+ * is a conflict with the CURRENT state — the route answers 409 with the code
+ * and this message, which is pt-BR because apps/web shows it as is.
+ *
+ *  - `NFE_EM_PROCESSAMENTO` — SEFAZ may still be working on the note (an
+ *    in-flight estado, a blocking cStat on a rejeitada/error, an EPEC awaiting
+ *    conciliation): a running process is keyed to its current path.
+ *  - `NFE_ALTERADA` — the slot no longer holds the chave the operator confirmed.
+ *  - `CCE_PENDENTE` — a carta de correção is reserved or awaiting its vínculo.
+ *  - `PEDIDO_E_COPIA` — the pedido is itself a copy holding a moved note.
+ *  - `NFE_SUBCOLECAO_DESCONHECIDA` — the NF-e doc has a subcollection the move
+ *    does not know how to carry; moving it would orphan those docs.
+ *  - `COPIA_INCONSISTENTE` — the copy's deterministic id is taken by a pedido
+ *    that does not hold this note.
+ */
+export type NFeDesvinculoCodigo =
+  | 'NFE_EM_PROCESSAMENTO'
+  | 'NFE_ALTERADA'
+  | 'CCE_PENDENTE'
+  | 'PEDIDO_E_COPIA'
+  | 'NFE_SUBCOLECAO_DESCONHECIDA'
+  | 'COPIA_INCONSISTENTE';
+
+export class NFeDesvinculoError extends Error {
+  constructor(
+    message: string,
+    readonly code: NFeDesvinculoCodigo,
+  ) {
+    super(message);
+    this.name = 'NFeDesvinculoError';
+  }
+}
+/**
  * Pre-check abort: a número in the requested inutilização range belongs to an
  * already-authorized NF-e (aprovada / EPEC aprovado / cancelada). Inutilizing
  * it would be consumo indevido, so the event is never sent. The route maps

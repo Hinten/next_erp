@@ -156,6 +156,27 @@ describe('createMelhorEnvioApi.listAgencies', () => {
   });
 });
 
+describe('createMelhorEnvioApi.removeFromCart', () => {
+  it('DELETEs the cart item by id and accepts the empty 204', async () => {
+    const fetchMock = mockFetch(() => new Response(null, { status: 204 }));
+    await expect(api(fetchMock).removeFromCart('a/b c')).resolves.toBeNull();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(new URL(String(url)).pathname).toBe('/api/v2/me/cart/a%2Fb%20c');
+    expect(init?.method).toBe('DELETE');
+    expect(init?.body).toBeUndefined();
+  });
+
+  it('surfaces a refusal as a MelhorEnvioError', async () => {
+    const fetchMock = mockFetch(
+      () =>
+        new Response(JSON.stringify({ error: 'No query results for model [App\\Order].' }), {
+          status: 400,
+        }),
+    );
+    await expect(api(fetchMock).removeFromCart('x')).rejects.toBeInstanceOf(MelhorEnvioError);
+  });
+});
+
 /**
  * Two readings of one endpoint. The default is TOLERANT: a 2xx that is neither
  * a bare array nor `{ data: [...] }` reads as `[]`, and `ensureCartAgency` relies

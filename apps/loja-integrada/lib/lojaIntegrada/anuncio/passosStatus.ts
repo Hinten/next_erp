@@ -28,7 +28,6 @@ import { produtoCollection } from '@delfrance/data/admin/collections';
 import {
   type ProdutoCompletoDetalheLi,
   type ResultadoIdPrecoLi,
-  lerIdsDaListaLi,
   lerPrecosPorIdLi,
 } from '@delfrance/integrations-loja-integrada';
 import {
@@ -42,11 +41,9 @@ import {
   ETAPA_ANUNCIO_LI,
   MAX_IDS_SET_PRECO_LI,
   type ParamsNotaAnuncioLi,
-  RECURSO_URI_LI,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
   preflightStatusLi,
-  rotuloDoProdutoErpLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
 
@@ -67,7 +64,12 @@ import type {
   EntradaDoPassoLi,
 } from './despachoAnuncio';
 import { ecoDoPaiLi } from './ecoAnuncio';
-import { lerContaDoPreflightLi, lerProdutoBrutoLi, membroDoStatusLi } from './entradaStatus';
+import {
+  lerContaDoPreflightLi,
+  lerProdutoBrutoLi,
+  membroDoStatusLi,
+  rotuloDaRaizLi,
+} from './entradaStatus';
 import type {
   ErroDoFimLi,
   FatoAnuncioLi,
@@ -82,7 +84,13 @@ import {
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, impressaoDoStatusLi, precoAcimaDeZeroLi } from './freio';
-import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi, olharLi } from './membroLido';
+import {
+  type LeituraDoMembroLi,
+  type MembroLidoLi,
+  idsDosFilhosLi,
+  lerMembroLi,
+  olharLi,
+} from './membroLido';
 
 /**
  * The slowest one step of either action, every store call at its whole deadline: the deciding GET
@@ -129,11 +137,9 @@ function erro(
   return { estado: ESTADO_ANUNCIO_LI.erro, fatos, notas: [], problemas, ...e };
 }
 
-/** The root's ERP label for a sentence: one Firestore read, only on an ending that names it. */
-async function rotuloDaRaiz(e: EntradaDoPassoLi): Promise<string> {
-  const raiz = e.doc.produtoId;
-  return rotuloDoProdutoErpLi({ id: raiz, dados: (await lerProdutoBrutoLi(e.db, raiz)) ?? {} });
-}
+/** The root's ERP label for a sentence (`rotuloDaRaizLi`). */
+const rotuloDaRaiz = (e: EntradaDoPassoLi): Promise<string> =>
+  rotuloDaRaizLi(e.db, e.doc.produtoId);
 
 /** The root member's store id, as the run's first task found it (`null`: not in the store). */
 function idLiDaRaiz(e: EntradaDoPassoLi): number | null {
@@ -180,14 +186,6 @@ function conferirNoInicioStatus(acao: AcaoDeStatusLi): AcaoConstruidaLi['conferi
       ],
     };
   };
-}
-
-/** The store's variation ids under the main product, sorted and once each; `null` when unreadable. */
-function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
-  const lista = lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto);
-  if (lista.leitura === 'nulo') return [];
-  if (lista.leitura !== 'ok') return null;
-  return [...new Set(lista.itens)].sort((a, b) => a - b);
 }
 
 const mesmosIdsLi = (a: readonly number[], b: readonly number[]) =>

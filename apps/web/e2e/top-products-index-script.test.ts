@@ -17,6 +17,26 @@ const args = [
 ];
 
 describe('top-products staging Explain diagnostic', () => {
+  it.each([false, true])('keeps the catalog sales index with account filter = %s', (filtered) => {
+    const account = filtered ? ['integracaoPedidoOuterRef'] : [];
+    const manifest = JSON.parse(
+      readFileSync(new URL('../../../firestore.indexes.json', import.meta.url), 'utf8'),
+    );
+    expect(manifest.indexes).toContainEqual(
+      expect.objectContaining({
+        collectionGroup: 'pedidos',
+        queryScope: 'COLLECTION',
+        fields: [
+          ...['ehSaida', ...account, 'estado'].map((fieldPath) => ({
+            fieldPath,
+            order: 'ASCENDING',
+          })),
+          { fieldPath: 'timestamp', order: 'DESCENDING' },
+        ],
+      }),
+    );
+  });
+
   it('requires an explicit real project and ordered integer microsecond bounds', () => {
     expect(parseTopProductsProbeArgs(args)).toMatchObject({
       projectId: 'example-staging',

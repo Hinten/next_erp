@@ -20,7 +20,8 @@ import {
   inicioDespachoCondicao,
   vendasInicioRespostaSchema,
   toOuterRefOrNull,
-  type InicioDespacho,
+  despachoPorMetrica,
+  type JanelaDespacho,
   type InicioCheckoutJanela,
   type DespachoMetrica,
 } from '@delfrance/schemas';
@@ -38,6 +39,7 @@ export const despachoContagensSchema = z.strictObject({
   atrasados: dispatchCount,
   despachados: dispatchCount,
   faltaImprimir: dispatchCount,
+  paraAmanha: dispatchCount,
   proximosDias: dispatchCount,
   proximosDiasSemImpressao: dispatchCount,
   total: dispatchCount,
@@ -60,10 +62,7 @@ export async function loadCanaisInicio(db: Firestore) {
     .sort((a, b) => a.data.nome.localeCompare(b.data.nome, 'pt-BR'));
 }
 
-export function buildDespachoInicioPipeline(
-  db: Firestore,
-  window: Omit<InicioDespacho, 'metrica'>,
-) {
+export function buildDespachoInicioPipeline(db: Firestore, window: JanelaDespacho) {
   // Prepared-only orders before the window cannot contribute to any counter.
   const source = inicioDespachoFonte(window);
   return db
@@ -74,7 +73,7 @@ export function buildDespachoInicioPipeline(
       accumulators: DESPACHO_KEYS.map((metrica) =>
         sum(
           conditional(
-            pipelinePredicate(inicioDespachoCondicao({ ...window, metrica })),
+            pipelinePredicate(inicioDespachoCondicao(despachoPorMetrica(window, metrica))),
             constant(1),
             constant(0),
           ),
@@ -82,7 +81,7 @@ export function buildDespachoInicioPipeline(
       ),
     });
 }
-export async function loadDespachoInicio(db: Firestore, window: Omit<InicioDespacho, 'metrica'>) {
+export async function loadDespachoInicio(db: Firestore, window: JanelaDespacho) {
   const snapshot = await execute(buildDespachoInicioPipeline(db, window));
   const data =
     snapshot.results[0]?.data() ?? Object.fromEntries(DESPACHO_KEYS.map((key) => [key, 0]));

@@ -1494,10 +1494,10 @@ function seedWhatsappFixtureBindings(
       portfolioId: ids.portfolioId,
     }),
   );
-  batch.set(
-    db().collection('clientes').doc(ids.clienteId),
-    clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
-  );
+  batch.set(db().collection('clientes').doc(ids.clienteId), {
+    ...clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
+    ...buildClienteBuscaPatch({ nome: ids.clienteId, telefone: null }),
+  });
   batch.set(
     db().collection('whatsappIdentidades').doc(ids.identidadeId),
     whatsappIdentidadeSchema.parse({
@@ -1996,7 +1996,10 @@ export async function intFreteFaixaCount(nome: string): Promise<number> {
  * Returns the seeded paths so the spec can build outer refs without
  * hitting the UI search.
  */
-export async function seedPedidoFixtures(prefix: string): Promise<{
+export async function seedPedidoFixtures(
+  prefix: string,
+  { vincularTabela = false } = {},
+): Promise<{
   clientePath: string;
   operacaoPath: string;
   integracaoPath: string;
@@ -2047,6 +2050,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     // `ultimaModificacao desc`; Firestore skips docs missing the field).
     ultimaModificacao: clienteNow,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteNome, telefone: null }),
   });
   batch.set(db().collection('operacao').doc(operacaoId), {
     nome: operacaoNome,
@@ -2088,7 +2092,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     cor: null,
     modalidadeFreteImportacao: null,
     filialIntegracaoPedidoOuterRef: null,
-    tabelaNormalOuterRef: null,
+    tabelaNormalOuterRef: vincularTabela ? `documents/listaDePrecos/${listaId}` : null,
     tabelaPromocionalOuterRef: null,
     operacaoOuterRef: null,
     operacaoDevolucaoOuterRef: null,
@@ -2449,6 +2453,7 @@ export async function seedPedidoImpressaoFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7, // balcao
@@ -2541,6 +2546,8 @@ export async function cleanupPedidoImpressaoFixtures(prefix: string): Promise<vo
  *   | `-002` | B     | set     |
  *   | `-003` | A     | **null**|
  *
+ * One entrada with the same cliente exercises the customer link to Entradas.
+ *
  * `-003` is the point: `clientePedidoOuterRef: null` is what a marketplace
  * import writes when the buyer was redacted, and it is the only state the
  * Anônimo filter can find.
@@ -2562,6 +2569,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   comClienteCanalA: string;
   comClienteCanalB: string;
   anonimoCanalA: string;
+  entradaComCliente: string;
 }> {
   const clienteId = `${prefix}-cli-001`;
   const canalAId = `${prefix}-int-a`;
@@ -2569,6 +2577,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   const comClienteCanalA = `${prefix}-001`;
   const comClienteCanalB = `${prefix}-002`;
   const anonimoCanalA = `${prefix}-003`;
+  const entradaComCliente = `${prefix}-entrada-001`;
   const now = Date.now();
   const nowMicros = millisToMicros(now);
 
@@ -2660,6 +2669,13 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
     // invisible to the very filter under test.
     clientePedidoOuterRef: null,
   });
+  batch.set(db().collection('pedidos').doc(entradaComCliente), {
+    ...pedidoBase,
+    ehSaida: false,
+    numero: entradaComCliente,
+    integracaoPedidoOuterRef: `documents/integracao/${canalAId}`,
+    clientePedidoOuterRef: `documents/clientes/${clienteId}`,
+  });
   await batch.commit();
 
   return {
@@ -2671,6 +2687,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
     comClienteCanalA,
     comClienteCanalB,
     anonimoCanalA,
+    entradaComCliente,
   };
 }
 
@@ -5344,6 +5361,7 @@ export async function seedCheckoutFixtures(prefix: string): Promise<CheckoutFixt
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
 
   batch.set(db().collection('integracao').doc(integracaoId), {
@@ -5698,6 +5716,7 @@ export async function seedPedidoAnexosFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7,

@@ -74,7 +74,11 @@ import { ENVIO_PRECO_RESULTADO } from '@delfrance/schemas';
 
 import { naoDocId } from '../anuncios/corpoPublicacao';
 import { ArgumentoInvalidoError, descreverErro } from '../pedidos/importarPedidoCli';
-import { SHOPEE_ENVIO_PRECO_MAX_PRODUTOS } from './constantesPreco';
+import {
+  SHOPEE_ENVIO_PRECO_MAX_PRODUTOS,
+  limitesDeVariacaoPreco,
+  type LimitesDeVariacaoPreco,
+} from './constantesPreco';
 import { decidirEnvioDePreco, type LinhaModeloPreco } from './decisaoPreco';
 import type {
   EnvioPrecoListing,
@@ -501,7 +505,9 @@ function todasAsLinhas(
  *
  * G0 and G1 are the sender's own rungs (see the module header for why they are
  * re-stated here and what holds them to the sender); G2–G8 are
- * `decidirEnvioDePreco`, called, never re-derived.
+ * `decidirEnvioDePreco`, called, never re-derived — the change cap (G6b)
+ * included, when `limites` is passed (the rehearsal passes the env's, so it
+ * answers what the live push would).
  */
 export function decidirItemDoEnsaio(
   item: ItemDePreco,
@@ -509,6 +515,7 @@ export function decidirItemDoEnsaio(
   conta: Pick<ContaDoEnsaio, 'moeda' | 'multiplo'>,
   produtoNome: string | null,
   baixarPreco: boolean,
+  limites?: LimitesDeVariacaoPreco,
 ): AnuncioDoEnsaio {
   const base = {
     produtoId: item.produtoId,
@@ -549,7 +556,7 @@ export function decidirItemDoEnsaio(
     item,
     leitura.leitura,
     { moeda: conta.moeda, multiplo: conta.multiplo },
-    { baixarPreco },
+    limites === undefined ? { baixarPreco } : { baixarPreco, limites },
   );
   const modelos = decisao.linhas.map((linha) => modeloDaLinha(item, linha));
   if (decisao.tipo === 'enviar') {
@@ -594,6 +601,8 @@ export async function ensaiarEnvioDePreco(
 ): Promise<EnsaioDePreco> {
   const solicitados = [...new Set(args.produtoIds)];
   const semEnvioPorId = new Map<string, SemEnvioDoEnsaio>();
+  // The live push's change cap, read once — the rehearsal answers what it would.
+  const limites = limitesDeVariacaoPreco();
 
   const pedidos =
     solicitados.length === 0
@@ -687,7 +696,9 @@ export async function ensaiarEnvioDePreco(
       lerItem === null || !item.alvos.some((alvo) => alvo.precoAlvo !== null)
         ? null
         : await lerItem(item.itemId);
-    anuncios.push(decidirItemDoEnsaio(item, leitura, conta, produtoNome, args.baixarPreco));
+    anuncios.push(
+      decidirItemDoEnsaio(item, leitura, conta, produtoNome, args.baixarPreco, limites),
+    );
   }
 
   const contar = (d: DecisaoDoEnsaio): number =>

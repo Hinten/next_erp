@@ -338,6 +338,7 @@ function expectedDraft(
     integracaoId,
     produtoId: 'PROD-1',
     variacaoProdutoId: null,
+    variationId: null,
     userProductId: null,
     varLinkDocId: null,
     kind: 'item',

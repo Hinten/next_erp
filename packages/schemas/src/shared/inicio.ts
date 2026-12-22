@@ -46,7 +46,8 @@ export const DESPACHO_METRICAS = {
   atrasados: 'Atrasados',
   despachados: 'Despachados',
   faltaImprimir: 'Falta Imprimir',
-  proximosDias: 'Próximos Dias',
+  paraAmanha: 'Para amanhã',
+  proximosDias: 'Próximos dias',
   proximosDiasSemImpressao: 'Próx. Dias Sem Impressão',
   total: 'Total',
 } as const;
@@ -55,6 +56,7 @@ export const despachoMetricaSchema = z.enum([
   'atrasados',
   'despachados',
   'faltaImprimir',
+  'paraAmanha',
   'proximosDias',
   'proximosDiasSemImpressao',
   'total',
@@ -96,6 +98,34 @@ export function inicioDespachoJanela(now: Date): Pick<InicioDespacho, 'inicioUs'
   const end = new Date(start);
   end.setDate(end.getDate() + (weekend ? 3 : 1));
   return { inicioUs: start.getTime() * 1000, fimUs: (end.getTime() - 1) * 1000 };
+}
+
+type PeriodoDespacho = Pick<InicioDespacho, 'inicioUs' | 'fimUs'>;
+export type JanelaDespacho = Omit<InicioDespacho, 'metrica'> & { amanha: PeriodoDespacho };
+
+// Only Friday previews the entire Saturday–Monday dispatch period.
+export function proximoDespacho(now: Date): PeriodoDespacho {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (now.getDay() === 5) {
+    const monday = inicioDespachoJanela(start);
+    return { ...monday, fimUs: monday.fimUs + 999 };
+  }
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  return { inicioUs: start.getTime() * 1000, fimUs: end.getTime() * 1000 - 1 };
+}
+
+export function despachoPorMetrica(
+  { canalId, inicioUs, fimUs, amanha }: JanelaDespacho,
+  metrica: DespachoMetrica,
+): InicioDespacho {
+  return { canalId, metrica, ...(metrica === 'paraAmanha' ? amanha : { inicioUs, fimUs }) };
+}
+
+export function rotuloDespacho({ metrica, inicioUs, fimUs }: InicioDespacho) {
+  // Friday's preview spans three calendar days, even across a clock change.
+  if (metrica === 'paraAmanha' && fimUs - inicioUs > 48 * 3600 * 1_000_000) return 'Para segunda';
+  return DESPACHO_METRICAS[metrica];
 }
 
 export function inicioCheckoutJanela(now: Date) {
@@ -151,6 +181,8 @@ export function inicioDespachoCondicao({
       return {
         and: [outstanding, { field: 'foiImpresso', op: 'eq', value: false }],
       };
+    case 'paraAmanha':
+      return { and: [pending, prazo('gte', inicioUs), prazo('lte', fimUs)] };
     case 'proximosDias':
       return { and: [pending, prazo('gt', fimUs)] };
     case 'proximosDiasSemImpressao':
@@ -194,6 +226,23 @@ export function inicioDespachoFonte(value: Omit<InicioDespacho, 'metrica'>): Que
 export function inicioDespachoHref(value: InicioDespacho): string {
   return `/pedidos?${new URLSearchParams({ inicioDespacho: `eq:${JSON.stringify(inicioDespachoSchema.parse(value))}` })}`;
 }
+export const vendedorUidSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^(?!invalid:)[^/\s]+$/);
+export const vendedoresPedidoSchema = z.array(
+  z.strictObject({ uid: vendedorUidSchema, nome: z.string().trim().min(1) }),
+);
+
+export function vendedorPedidoPredicado(uid: string): QueryPredicate {
+  return {
+    field: 'vendedorPedidoOuterRef',
+    op: 'in',
+    value: [`documents/usuarios/${uid}`, `usuarios/${uid}`],
+  };
+}
+
 export function inicioVendasPredicado(
   uid: string,
   inicioUs: number,
@@ -201,11 +250,7 @@ export function inicioVendasPredicado(
 ): QueryPredicate {
   return {
     and: [
-      {
-        field: 'vendedorPedidoOuterRef',
-        op: 'in',
-        value: [`documents/usuarios/${uid}`, `usuarios/${uid}`],
-      },
+      vendedorPedidoPredicado(uid),
       { field: 'ehSaida', op: 'eq', value: true },
       { field: 'estado', op: 'in', value: [ESTADO_PEDIDO.pago, ESTADO_PEDIDO.finalizado] },
       { field: 'timestamp', op: 'gte', value: inicioUs },

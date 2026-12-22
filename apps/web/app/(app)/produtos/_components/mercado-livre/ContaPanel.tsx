@@ -2,11 +2,7 @@
 
 import { Badge, Button, Card, Group, Stack, Text } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
-import type {
-  AcaoStatusAnuncio,
-  MedidasDoPacote,
-  ProdutoMercadoLivreLink,
-} from '@delfrance/schemas';
+import type { AcaoStatusAnuncio, ProdutoMercadoLivreLink } from '@delfrance/schemas';
 
 import type { StockPushIntegracao, StockPushRow } from '@/lib/marketplace/estoque/types';
 import { mergeServerErrors, splitCausas } from '@/lib/mercado-livre/listingCausas';
@@ -16,7 +12,7 @@ import { mapPublishIssues } from '@/lib/mercado-livre/publishIssues';
 import { publishDisabledReason } from '@/lib/mercado-livre/publishDisabled';
 import { AnuncioBlock } from './AnuncioBlock';
 import type { MotivoReverificacao } from './ListingStatusStrip';
-import type { ListingSaveFn } from './ListingForm';
+import type { ListingSaveFn, MedidasDoAnuncioPorModelo } from './ListingForm';
 
 /**
  * One row of the `integracao` snapshot, narrowed to what this panel reads.
@@ -54,7 +50,8 @@ export interface ContaPanelProps {
   produtoNome: string;
   produtoEhUsado: boolean;
   produtoCondicao: number | null;
-  produtoMedidas: MedidasDoPacote | null;
+  /** Passed through to `AnuncioBlock`, which picks the listing model's (#2358). */
+  produtoMedidas: MedidasDoAnuncioPorModelo | null;
   /** `extraData.marca` — same tier as `produtoCondicao`; null while it loads. */
   produtoMarca: string | null;
   /** The produto's tabela de medidas; null when it names none, or while it loads. */

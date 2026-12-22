@@ -1,3 +1,4 @@
+import { superUserTest } from './_helpers/super-user-test';
 import { expect, test } from '@playwright/test';
 import {
   cleanupWhatsappFixtures,
@@ -152,7 +153,7 @@ test.describe.serial('Canais WhatsApp e2e — TableView / ObjectView', () => {
     await expectFieldAfterReload(page, 'Segunda-feira — Fechamento', '18:30');
   });
 
-  test('deletes a conta through the typed-confirm modal', async ({ page }) => {
+  superUserTest('deletes a conta through the typed-confirm modal', async ({ page }) => {
     await page.goto(`/canais/whatsapp/${row(5)}`);
     await confirmDelete(page);
     await page.waitForURL(/\/canais\/whatsapp$/, { timeout: 15_000 });

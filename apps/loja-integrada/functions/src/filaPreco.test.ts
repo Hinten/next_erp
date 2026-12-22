@@ -260,6 +260,16 @@ describe('a `preco` task', () => {
     expect(linhaUnica()).toMatchObject({ kind: 'forma-invalida', detail: null });
   });
 
+  it('an unreadable change-guard bound refuses the run before any read (`variacao-invalida`)', async () => {
+    vi.stubEnv('LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT', '30%');
+    seedProduto();
+
+    await rodar({ data: tarefa(), retryCount: 0, id: 't' });
+
+    expect(fake.leituras).toEqual([]);
+    expect(linhaUnica()).toMatchObject({ kind: 'variacao-invalida', detail: null });
+  });
+
   it('binds the run: the RAW data, the LIVE environment, the attempt as `tentativa` AND in the registro, the task id, the PRICE producer', async () => {
     seedProduto();
     const t = tarefa();
@@ -325,6 +335,17 @@ describe('a `preco` task', () => {
     ['nao-baixado', { kind: 'nao-baixado', folhas: ['cheio', 'efetivo'] }, 'cheio,efetivo'],
     ['recusado', { kind: 'recusado', status: 400 }, 400],
     ['forma-invalida', { kind: 'forma-invalida' }, null],
+    [
+      'variacao-suspeita',
+      { kind: 'variacao-suspeita', folhas: ['cheio', 'efetivo'], pct: 45 },
+      'cheio,efetivo:45',
+    ],
+    [
+      'variacao-suspeita with no store base',
+      { kind: 'variacao-suspeita', folhas: ['efetivo'], pct: null },
+      'efetivo:sem-base',
+    ],
+    ['variacao-invalida', { kind: 'variacao-invalida' }, null],
   ])('the line carries the outcome: %s', async (_rotulo, resultado, detail) => {
     vi.mocked(preco.processarTarefaPrecoLi).mockResolvedValueOnce(resultado);
 

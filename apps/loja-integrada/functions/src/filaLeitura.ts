@@ -161,6 +161,20 @@ async function despachar(
  *   The stock reconcile is ONE co-tenant whatever the number of contas (one
  *   chain, its slices held to the same 100 s): alone it is K = 1, beside one
  *   import K = 2.
+ * - `memory: '512MiB'`: the 256-MiB default is too small for the nightly
+ *   reconcile at the production catalogue. With the price arm alone its first
+ *   slice already peaked at 271-272 MiB, and Cloud Run killed the instance
+ *   right after the slice answered, on 2026-12-15 and 2026-12-16. The stock arm adds the store's whole stock list, the snapshot
+ *   and the kits map to the same slices; a kill BEFORE the answer fails the
+ *   attempt, and three of them release the run with rows unpushed
+ *   (`tentativas-esgotadas`). The order intake and the import slices share
+ *   this function, so they get the same room.
+ * - NO fractional `cpu`, unlike the stock, price and writes queues: the
+ *   nightly reconcile's slices parse the store's whole stock list, the snapshot
+ *   and the kits map (the reason for the 512 MiB above), and this function's
+ *   p99 reached 37 % of one vCPU on 2026-12-14/17. At 1/3 vCPU that CPU-bound
+ *   work runs 3× slower and puts the slices' 100 s budget at risk, to save a
+ *   few hundred vCPU-seconds a day. `index.test.ts` pins the absence.
  * - NO `secrets:`. The Loja Integrada token lives per conta in Firestore, and a
  *   declared secret missing from Secret Manager fails the whole deploy.
  * - `...tasksInvokerOptions()`: `roles/run.invoker` on this service and
@@ -183,6 +197,7 @@ export const filaLeituraLojaIntegrada = onTaskDispatched(
   {
     ...tasksInvokerOptions(),
     timeoutSeconds: 300,
+    memory: '512MiB',
     retryConfig: {
       maxAttempts: TASK_MAX_ATTEMPTS,
       minBackoffSeconds: 60,

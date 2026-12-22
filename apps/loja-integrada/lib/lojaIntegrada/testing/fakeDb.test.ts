@@ -61,6 +61,34 @@ describe('FakeDb', () => {
     expect(db.ler('integracao/a')).toEqual({ x: 4 });
   });
 
+  it('delete under lastUpdateTime: the current stamp removes it; a stale one, or a doc already gone, is 9 and removes nothing', async () => {
+    const db = new FakeDb();
+    const ref = refDe(db, 'a');
+    await ref.create({ x: 1 });
+    const antes = await ref.get();
+    await ref.update({ x: 2 });
+    await expect(ref.delete({ lastUpdateTime: antes.updateTime })).rejects.toSatisfy(
+      isFailedPrecondition,
+    );
+    expect(db.ler('integracao/a')).toEqual({ x: 2 });
+    const agora = await ref.get();
+    await ref.delete({ lastUpdateTime: agora.updateTime });
+    expect(db.ler('integracao/a')).toBeUndefined();
+    const err: unknown = await ref
+      .delete({ lastUpdateTime: agora.updateTime })
+      .catch((e: unknown) => e);
+    expect(isFailedPrecondition(err)).toBe(true);
+    expect(isNotFound(err)).toBe(false);
+  });
+
+  it('delete with any other precondition is not modelled: it throws and removes nothing', async () => {
+    const db = new FakeDb();
+    const ref = refDe(db, 'a');
+    await ref.create({ x: 1 });
+    await expect(ref.delete({ exists: true })).rejects.toThrow('não é modelado');
+    expect(db.ler('integracao/a')).toEqual({ x: 1 });
+  });
+
   it('stamps rise strictly by ONE microsecond, so two commits share a millisecond', async () => {
     const db = new FakeDb();
     const ref = refDe(db, 'a');

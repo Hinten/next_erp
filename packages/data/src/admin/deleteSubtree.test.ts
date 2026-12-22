@@ -103,6 +103,41 @@ describe('deleteDocumentSubtree', () => {
     expect(recorded.deletes).toEqual(['produtos/p1', 'produtos/p1/imposto/i1']);
   });
 
+  it('keepRoot: deletes every descendant but never the root itself', async () => {
+    // A delete cascade runs AFTER its root is gone. Re-deleting the root would
+    // delete whatever was written at that path since — a re-emitted NF-e in the
+    // slot "Desvincular NF-e" just emptied (#2511).
+    const recorded = noneRecorded();
+    const { db, doc } = fakeDb(
+      {
+        'pedidos/p1/nfev4/s1': { cartacorrecao: ['c1'] },
+        'pedidos/p1/nfev4/s1/cartacorrecao/c1': { anexos: ['a1'] },
+      },
+      recorded,
+    );
+
+    const report = await deleteDocumentSubtree(db as never, doc('pedidos/p1/nfev4/s1') as never, {
+      keepRoot: true,
+    });
+
+    expect(recorded.deletes).toEqual([
+      'pedidos/p1/nfev4/s1/cartacorrecao/c1',
+      'pedidos/p1/nfev4/s1/cartacorrecao/c1/anexos/a1',
+    ]);
+    expect(report.documentsDeleted).toBe(2);
+  });
+
+  it('keepRoot: false (the default) still deletes the root', async () => {
+    const recorded = noneRecorded();
+    const { db, doc } = fakeDb({}, recorded);
+
+    await deleteDocumentSubtree(db as never, doc('pedidos/p1/nfev4/s1') as never, {
+      keepRoot: false,
+    });
+
+    expect(recorded.deletes).toEqual(['pedidos/p1/nfev4/s1']);
+  });
+
   it('reclaims a subcollection the schema registry does not declare', async () => {
     // `variacoesml` is a legacy Flutter spelling deliberately absent from
     // ALL_DOMAINS. A registry-driven walk orphans it; listCollections() cannot.

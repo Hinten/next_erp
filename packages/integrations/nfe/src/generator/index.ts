@@ -217,7 +217,7 @@ export { NFeChaveError, NFeIdeError };
 export { NFeDetError } from './det';
 export { NFePartiesError } from './parties';
 export { cUFFromUF } from './ide';
-export { buildEnderecoEntrega, buildEntrega } from './parties';
+export { buildEnderecoEntrega, buildEntrega, buildIdentidadeDest } from './parties';
 export { ufDestinoOperacao } from './destino';
 export { extractCNFFromChave } from './chave';
 export { datePartsInOffset, NFeTzError, offsetForCUF, offsetForUF } from './tz';

@@ -29,8 +29,9 @@ The families are the seam, not a filing convention.
   it is the folder's ONE `process.env` reader family and it is **PATH-BOUND** to
   `tools/deploy-env/preflight.mjs`) and `errosEstoque.ts` (the 47-member
   `MotivoEstoqueShopee` union with its TOTAL pt-BR table, `ehRecusa`, the
-  per-model row shape, and the two error classes
-  `ShopeeStockTasksDisabledError` and `ShopeeEnvioEstoqueGuardError`).
+  per-model row shape, and the three error classes
+  `ShopeeStockTasksDisabledError`, `ShopeeEnvioEstoqueGuardError` and
+  `ShopeeEstoqueNadaAceitoError`).
 - **Pure quantity and policy** — `quantidadeEstoque.ts` (the ONE quantity
   function, moved here from `anuncios/montagemAnuncio.ts` and bound by BOTH
   publish and the sweep), `podeEnviarEstoque.ts` (the six-motivo send gate, and
@@ -309,7 +310,7 @@ over:
 | **C**  | models where there are none, or none where there are models                                                | terminal per listing                                                                              |
 | **D**  | identity — whose listing is it, does it exist                                                              | terminal per listing                                                                              |
 | **H**  | the listing is locked against edits                                                                        | terminal per listing                                                                              |
-| **J**  | Shopee's own hiccup                                                                                        | THROW; the queue owns the retry                                                                   |
+| **J**  | Shopee's own hiccup — e.g. `error_inner`, `error_system_busy`, `error_internal`                            | THROW; the queue owns the retry                                                                   |
 | **K**  | a code nobody taught us                                                                                    | recorded with the raw code, never retried                                                         |
 
 ⚠️ **The first row is NOT part of the A → K walk, and that is why it is spelled
@@ -677,11 +678,12 @@ git grep -c "\.collection(" -- 'apps/shopee/lib/shopee/estoque/descobertaEstoque
 Every document addressed **by id** still goes through `produtoCollection.docRef`
 or the typed link handles, including in the tests: that grep carries no
 `:(exclude)*.test.ts`, so writing a diagnostic the obvious way would make the
-verification the first violation. The two `collectionGroup` sources — one of
+verification the first violation. The three `collectionGroup` sources — one of
 them the correlated subquery — carry their own one-line exemptions in
-`descobertaEstoque.ts`, one in `construtoresDeJuncao`'s `compEstoques` and one
-in `buscarMovimentosDaJanela`. **Two exemptions, two anchors**: there is no
-third source.
+`descobertaEstoque.ts`: one in `construtoresDeJuncao`'s `compEstoques`, one in
+`ancorasDaJanela` (the window read, 2026-12-16) and one in
+`buscarMovimentosDaJanela`. **Three exemptions, three anchors**: there is no
+fourth source.
 
 Two more rules the folder holds by construction:
 
@@ -765,7 +767,11 @@ gate. In short:
   `functions/DEPLOY.md` § Cutover.
 - **Design bets and recorded residuals, all visible in code**: 117 (the accepted
   split-listing race), 118 (the diário window's missing overlap), 119 (the aviso
-  resolver's cost), 120 (`deps.retryCount` is logged with no consumer), 121 (the
+  resolver's cost), 120 (`deps.retryCount` is logged, and since 2026-12-19 has
+  ONE consumer: a 200 that landed nothing because every model was refused for a
+  transient reason — Shopee's own "rate limiter" text, measured on BR — throws
+  `ShopeeEstoqueNadaAceitoError` for a retry on every attempt but the last,
+  which records the partial as before), 121 (the
   tasks emulator ignores `scheduleDelaySeconds`), 122 (a model in neither list
   routes to the partial writer).
 - **The manual push's deadline is per LISTING, not per request**: the budget is
@@ -787,6 +793,17 @@ gate. In short:
   sweep enqueuing onto `sendShopeeStock` through a real queue — not yet run on
   staging; it needs the valve ON and a redeploy). 98 is closed at all three
   `promotion_id` sites.
+- **Raised by the production switch-on of 2026-12-16**: the scheduled path's
+  first real run. ONE discovery pipeline — every S1 anchor, two correlated MAX
+  aggregates each, then the window, then the projection — hit Firestore's 60 s
+  pipeline deadline (`14 UNAVAILABLE`) on the 1,701 anchors of the production
+  conta, so every tick was contained and nothing was sent. 111 is now answered
+  on production: the aggregates cost ~1.1 s per 20 anchors. The discovery now
+  asks the window of the `estoques` collection group (one indexed range) and
+  projects only the families that moved, five per pipeline, ten pipelines at a
+  time; the module docblock and `constantesEstoque.ts` carry the measurements.
+  Mercado Livre's `bulkEstoquePlan.ts` has the same single-pipeline shape over a
+  larger catalogue.
 
 One member still has no producer, and it is a FINDING rather than an open
 question:

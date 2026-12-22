@@ -37,6 +37,24 @@ const parsed = JSON.parse(readFileSync(resolve(repoRoot, 'firestore.indexes.json
 const indexes = Array.isArray(parsed.indexes) ? parsed.indexes : [];
 
 describe('/pedidos number search index', () => {
+  for (const fields of [
+    ['freteInicial.codRastreio'],
+    ['freteInicial.externalId', 'freteInicial.externalOptionIntegracao'],
+  ]) {
+    it.each(['timestamp', 'numero'])('serves ' + fields.join(' + ') + ' sorted by %s', (field) => {
+      const required = deriveRequiredIndex('pedidos', {
+        where: [
+          ...(pedidoMeta.defaultQuery?.where ?? []),
+          ...fields.map((field) => ({ field, value: 'test' })),
+        ],
+        orderBy: [{ field, direction: 'desc' }],
+      });
+      expect(
+        indexes.some((index) => indexSatisfies(index, required)),
+        formatIndexJson(required),
+      ).toBe(true);
+    });
+  }
   it('is served by a declared index for every answer the search gives', () => {
     // `defaultQuery.where` is equality-only by type, so `numero` can lead.
     const where = pedidoMeta.defaultQuery?.where ?? [];
@@ -52,5 +70,33 @@ describe('/pedidos number search index', () => {
     expect(ok, `missing index — add to firestore.indexes.json:\n${formatIndexJson(required)}`).toBe(
       true,
     );
+  });
+});
+
+it.each([
+  ['pedidos', 'freteInicial.codRastreio'],
+  ['pedidos', 'numero'],
+  ['clientes', 'cpf_cnpj'],
+  ['clientes', 'email'],
+  ['incidentes', 'resolucao.frete.codRastreio'],
+  ['incidentes', 'resolucao.frete.codigoDevolucao'],
+])(
+  'supports customer lookup by %s.%s without an ehSaida constraint',
+  (collectionGroup, fieldPath) => {
+    expect(indexes).toContainEqual(
+      expect.objectContaining({
+        collectionGroup,
+        queryScope: collectionGroup === 'incidentes' ? 'COLLECTION_GROUP' : 'COLLECTION',
+        fields: [expect.objectContaining({ fieldPath })],
+      }),
+    );
+  },
+);
+
+it('indexes individual package codes independently of the display summary', () => {
+  expect(indexes).toContainEqual({
+    collectionGroup: 'pedidos',
+    queryScope: 'COLLECTION',
+    fields: [{ fieldPath: 'freteInicial.rastreiosPacotes', arrayConfig: 'CONTAINS' }],
   });
 });

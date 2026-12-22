@@ -228,6 +228,23 @@ describe('buildPipeline', () => {
     );
   });
 
+  it('allows document punctuation only for opted-in substring queries', () => {
+    for (const ignoreDocumentPunctuation of [true, false]) {
+      const { db, stage } = makeDb(true);
+      buildPipeline(db, {
+        collection: 'clientes',
+        filters: [
+          { field: 'cpf_cnpj', op: 'contains', value: '529982', ignoreDocumentPunctuation },
+        ],
+      });
+      expect(stage.where).toHaveBeenCalledWith({
+        kind: 'regexContains',
+        f: 'cpf_cnpj',
+        p: ignoreDocumentPunctuation ? '(?i)5[./-]?2[./-]?9[./-]?9[./-]?8[./-]?2' : '(?i)529982',
+      });
+    }
+  });
+
   it('array-contains filter builds arrayContains(field, value)', () => {
     const { db, stage } = makeDb(true);
     buildPipeline(db, {

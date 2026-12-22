@@ -82,7 +82,7 @@ export function MensagemThread({
 
   const [searchMode, setSearchMode] = useState(false);
   const [term, setTerm] = useState('');
-  const search = useThreadSearch(searchMode ? term : '', messages);
+  const search = useThreadSearch(searchMode ? term.trim() : '', messages);
 
   // Clear the deep-link target from the URL → the hook restores the live window.
   const voltarAoPresente = useCallback(() => {

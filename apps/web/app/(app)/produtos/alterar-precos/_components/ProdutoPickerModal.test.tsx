@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import type { Produto } from '@delfrance/schemas';
 
@@ -13,6 +14,7 @@ const { useSnapshotMock, notifShow } = vi.hoisted(() => ({
   notifShow: vi.fn(),
 }));
 
+vi.mock('@/lib/produtos/pesquisaProduto', () => ({ pesquisarProdutos: vi.fn() }));
 vi.mock('@delfrance/data/hooks', () => ({ useSnapshot: useSnapshotMock }));
 // The query builders record what they were given, so a test can read the
 // window (`limit`) and the search term (`where`) off the query each render
@@ -30,6 +32,7 @@ vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/data/produtoCollection', () => ({ produtoCollection: { ref: () => ({}) } }));
 
 // Import AFTER the mocks are registered.
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { ProdutoPickerModal } from './ProdutoPickerModal';
 
 function produto(over: Partial<Produto> = {}): Produto {
@@ -58,9 +61,11 @@ function row(id: string, over: Partial<Produto> = {}) {
 
 function renderModal(onInclude = vi.fn(), onClose = vi.fn()) {
   render(
-    <MantineTestProvider>
-      <ProdutoPickerModal opened onClose={onClose} onInclude={onInclude} />
-    </MantineTestProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MantineTestProvider>
+        <ProdutoPickerModal opened onClose={onClose} onInclude={onInclude} />
+      </MantineTestProvider>
+    </QueryClientProvider>,
   );
   return { onInclude, onClose };
 }
@@ -96,6 +101,30 @@ function searchesFor(q: RecordedQuery, term: string): boolean {
 }
 
 describe('ProdutoPickerModal', () => {
+  it('debounces intelligent search and reuses the winning stage for include-all', async () => {
+    useSnapshotMock.mockReturnValue({ data: [row('unrelated')], loading: false });
+    vi.mocked(pesquisarProdutos).mockResolvedValue({ stage: 'codigo', rows: [row('parent')] });
+    const { onInclude } = renderModal();
+    const input = screen.getByRole('textbox', { name: 'Buscar' });
+    fireEvent.change(input, { target: { value: '  00012345  ' } });
+    expect(screen.queryByText('Produto unrelated')).toBeNull();
+    expect(pesquisarProdutos).not.toHaveBeenCalled();
+    await screen.findByText('Produto parent');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Produto parent' }));
+    fireEvent.blur(input);
+    expect(input).toHaveProperty('value', '00012345');
+    expect(screen.getByText('1 selecionado(s)')).toBeTruthy();
+    expect(pesquisarProdutos).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Incluir todos os filtrados' }));
+    await waitFor(() =>
+      expect(onInclude).toHaveBeenCalledWith([expect.objectContaining({ id: 'parent' })]),
+    );
+    expect(pesquisarProdutos).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '00012345',
+      expect.objectContaining({ parents: true, stage: 'codigo', limit: 10000 }),
+    );
+  });
   it('a new search never opens its listener at the previous search’s widened window', () => {
     // The window reset used to run in an effect AFTER the render that built the
     // new query, so the first listener for a new term opened at the OLD widened
@@ -106,6 +135,7 @@ describe('ProdutoPickerModal', () => {
       error: undefined,
     });
     renderModal();
+    fireEvent.click(screen.getByRole('radio', { name: 'Nome' }));
     fireEvent.click(screen.getByRole('button', { name: 'Carregar mais' }));
     // Anti-vacuity: the window really did widen before the search changed.
     expect(limitOf(snapshotQueries().at(-1) ?? null)).toBe(100);
@@ -129,7 +159,7 @@ describe('ProdutoPickerModal', () => {
       error: undefined,
     });
     renderModal();
-
+    fireEvent.click(screen.getByRole('radio', { name: 'Nome' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Produto a' }));
     expect(screen.getByText('1 selecionado(s)')).toBeTruthy();
     fireEvent.change(screen.getByRole('textbox', { name: 'Buscar' }), {

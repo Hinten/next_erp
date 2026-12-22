@@ -6,13 +6,15 @@
  * the payload is persisted for the scheduled sweep before the same 200 ACK.
  *
  * Signature: `X-ME-Signature` = HMAC-SHA256 of the raw request body, keyed with
- * the app's own client secret (https://docs.melhorenvio.com.br/docs/webhooks).
- * The doc never names the ENCODING. Base64 is inferred from its example header
- * value (44 characters, `=`-padded, containing `/`), so it is tried first and
- * hex stays as the fallback. Both need the real HMAC, so accepting either one
- * weakens nothing. Per the same doc, a delivery that gets no success response
+ * the app's own client secret (https://docs.melhorenvio.com.br/docs/webhooks),
+ * BASE64-encoded. The doc never names the encoding (its example value is 44
+ * characters and `=`-padded), so #2443 accepted base64 or hex and logged which
+ * one matched. Production settled it: every delivery from 2026-12-14 to
+ * 2026-12-18 (75 of 75) matched base64 and none matched hex, so hex is no
+ * longer accepted. Per the same doc, a delivery that gets no success response
  * within 6 s fails, it is attempted 5 times 15 minutes apart, and then it is
- * dropped. So a wrong encoding here would silently lose every update.
+ * dropped; the tracking poll (`lib/freight/rastreioPeriodico.ts`) catches up
+ * whatever a refused delivery would have carried.
  */
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
@@ -27,31 +29,17 @@ export const runtime = 'nodejs';
 
 const ACK = { ok: true, received: true } as const;
 
-/** Tried in this order: base64 (the doc's example shape) first, hex as the fallback. */
-const SIGNATURE_ENCODINGS = ['base64', 'hex'] as const;
-type SignatureEncoding = (typeof SIGNATURE_ENCODINGS)[number];
-
 /**
- * The encoding whose decoded signature equals the body's HMAC, or `null`.
+ * Whether `signature` is the base64 HMAC-SHA256 of the raw body.
  *
- * `verifyHmac` decodes the signature with the given encoding and compares
- * constant-time only after checking that the decoded length equals the 32-byte
- * digest, so a value in the other encoding fails the length check. A hex digest
- * read as base64 is 48 bytes, and a base64 digest read as hex is at most 21
- * bytes (Node's hex decoder stops at the first non-hex character). Either way
- * it returns `false` and never throws, and a wrong digest can never match.
+ * `verifyHmac` decodes the signature as base64 and compares constant-time only
+ * after checking that the decoded length equals the 32-byte digest. A hex
+ * digest read as base64 is 48 bytes, so it fails that check, as does any other
+ * malformed value: the answer is `false`, never a throw, and a wrong digest can
+ * never match.
  */
-function matchSignatureEncoding(
-  raw: string,
-  signature: string,
-  secret: string,
-): SignatureEncoding | null {
-  for (const encoding of SIGNATURE_ENCODINGS) {
-    if (verifyHmac({ payload: raw, signature, secret, algorithm: 'sha256', encoding })) {
-      return encoding;
-    }
-  }
-  return null;
+function assinaturaValida(raw: string, signature: string, secret: string): boolean {
+  return verifyHmac({ payload: raw, signature, secret, algorithm: 'sha256', encoding: 'base64' });
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
@@ -66,14 +54,9 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
 
   const raw = await req.text();
-  const encoding = matchSignatureEncoding(raw, signature, secret);
-  if (!encoding) {
+  if (!assinaturaValida(raw, signature, secret)) {
     return NextResponse.json({ error: 'Assinatura inválida.' }, { status: 401 });
   }
-  // Temporary: ME's doc never names the encoding, so the first real delivery
-  // settles it here. Drop this line (and the losing encoding) once it has.
-  // eslint-disable-next-line no-console -- one diagnostic line, no secret, body or ids
-  console.info('[melhor-envio/webhook] signature verified', { encoding });
 
   let body: unknown;
   try {

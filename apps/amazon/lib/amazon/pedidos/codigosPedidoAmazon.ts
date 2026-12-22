@@ -37,7 +37,11 @@ export const INCIDENTE_PEDIDO_AMAZON = {
    * order's pagamento could not be created because the stored lines do not
    * state a total, OR (PR 5-f) a pedido Amazon approved ends `pago` with no
    * pagamento because the read is a possible reversal, which never creates one
-   * (`pagamentoAmazon.ts`). One id for every arm.
+   * (`pagamentoAmazon.ts`). One id for every arm. A SHORT payment whose gap
+   * Amazon paid (the seller's proceeds cover the note's total exactly) is NOT
+   * this code: it is the event `desconto-coberto-pela-amazon`. Nor is a payment
+   * ABOVE the total whose excess Amazon kept (the proceeds are the note's total
+   * exactly): the event `acrescimo-retido-pela-amazon`.
    */
   pagamentoDivergente: 'pagamento-divergente',
   /** (PR 6) Amazon's `paymentMethod` is absent or not in the table: the pagamento is a 99. */
@@ -63,8 +67,9 @@ export type IncidentePedidoAmazon =
   (typeof INCIDENTE_PEDIDO_AMAZON)[keyof typeof INCIDENTE_PEDIDO_AMAZON];
 
 /**
- * A LOG event (one WARNING count line per occurrence, ids and counts only,
- * PR 5-d). Never a stored record: these are what make a rare case countable.
+ * A LOG event (one count line per occurrence, ids and counts only, PR 5-d):
+ * WARNING, except the routine ones in {@link EVENTOS_INFO_AMAZON}. Never a
+ * stored record: these are what make a case countable.
  */
 export const EVENTO_PEDIDO_AMAZON = {
   /**
@@ -99,9 +104,10 @@ export const EVENTO_PEDIDO_AMAZON = {
    * (`packages/schemas/src/bandeiraCartao.ts`, reached through
    * `cartaoMarketplace`) does not know: `bandeira` is stored as 99 (outros).
    * The fold's contract leaves the count to its caller, and Amazon writes
-   * brands in CamelCase (`MasterCard`, capture C1), so a compound one
-   * (`AmericanExpress`) lands here rather than on its code. Never the brand
-   * itself.
+   * brands in CamelCase (`MasterCard`, capture C1), so a compound one lands
+   * here rather than on its code until the fold gains its observed spelling
+   * (`AmericanExpress` has one; `DinersClub` would still land here). Never the
+   * brand itself.
    */
   bandeiraDesconhecida: 'bandeira-desconhecida',
   /**
@@ -132,7 +138,31 @@ export const EVENTO_PEDIDO_AMAZON = {
    * incidente (which is created once): the TAX rows, never an amount.
    */
   impostoDestacado: 'imposto-destacado',
+  /**
+   * (2026-12) The payment executions sum to less than the note's total, and the
+   * seller's proceeds cover it exactly: a discount Amazon paid (a Pix discount,
+   * a card promotion), so no `pagamento-divergente` (`pagamentoAmazon.ts`).
+   * Routine on Pix orders, hence INFO. Never an amount.
+   */
+  descontoCobertoPelaAmazon: 'desconto-coberto-pela-amazon',
+  /**
+   * (2026-12-17) The mirror case: the payment executions sum to MORE than the
+   * note's total, and the seller's proceeds are exactly that total. The buyer
+   * paid Amazon an extra the seller never receives (likely card instalment
+   * interest), so the `valor` is the total, the excess goes to `juros`, and no
+   * `pagamento-divergente` is filed (`pagamentoAmazon.ts`). INFO. Never an amount.
+   */
+  acrescimoRetidoPelaAmazon: 'acrescimo-retido-pela-amazon',
 } as const satisfies Record<string, string>;
+
+/**
+ * The events logged at INFO rather than WARNING: routine cases nobody acts on,
+ * counted so a change in how often they happen stays visible.
+ */
+export const EVENTOS_INFO_AMAZON: ReadonlySet<EventoPedidoAmazon> = new Set<EventoPedidoAmazon>([
+  EVENTO_PEDIDO_AMAZON.descontoCobertoPelaAmazon,
+  EVENTO_PEDIDO_AMAZON.acrescimoRetidoPelaAmazon,
+]);
 
 /** The freight events (PR 7): their log lines carry the package counts. */
 export const EVENTOS_FRETE_AMAZON: ReadonlySet<EventoPedidoAmazon> = new Set<EventoPedidoAmazon>([

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import type { FieldConfig } from '@delfrance/ui';
 import { type Produto, produtoPageBaseSchema } from '@delfrance/schemas';
 import { refRenderInput } from '@/components/collection-select/refRenderInput';
@@ -57,6 +58,7 @@ export const PRODUTO_SECTIONS: string[] = [
  * `modificacoes` field override.
  */
 export const SECTION_HISTORICO = 'Histórico';
+export const SECTION_CONTEXT = 'Contexto MCP';
 
 /**
  * The edit-only Amazon tab (step 9: the produto's linked SKUs and the unlink),
@@ -81,6 +83,7 @@ export const PRODUTO_SECTIONS_EDITAR: string[] = [
   SECTION_AMAZON,
   SECTION_SHOPEE,
   SECTION_MERCADO_LIVRE,
+  ...(ERP_MCP_ENABLED ? [SECTION_CONTEXT] : []),
   SECTION_HISTORICO,
 ];
 
@@ -186,7 +189,10 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
   },
   publicado: { label: 'Publicado', section: 'Dados gerais' },
 
-  // For kits, peso is computed from the components (read-only) — mirrors `custo`.
+  // On a kit with components the five weight/box fields render no input: the
+  // renderInput shows the values computed from the components instead (#2358 —
+  // every send and freight quote computes them on demand, never reading the
+  // kit's stored copy). They stay in the form so a Histórico revert lands.
   pesoLiquidoKg: {
     label: 'Peso líquido (kg)',
     section: 'Dimensões e peso',
@@ -197,7 +203,7 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
     section: 'Dimensões e peso',
     renderInput: pesoRenderInput,
   },
-  // ...and so are the three box axes, since #1152 rolls them up too.
+  // ...and the three box axes, under the same rule.
   alturaCm: {
     label: 'Altura (cm)',
     section: 'Dimensões e peso',
@@ -259,6 +265,22 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
   // the normal save. Its renderInput (KitManager) is wired per page (needs `db`);
   // `componentesKitKeys` is the denorm derived in `deriveOnSave`, never rendered.
   componentesKit: { label: 'Componentes do kit', section: 'Kit' },
+};
+
+/**
+ * The edit screen's overrides: the edit tabset has no «Configurações» tab
+ * (`PRODUTO_SECTIONS_EDITAR`), so its three flags move to «Dados gerais».
+ * Shared by `[id]/editar` and the catalog review (`revisoes/`), which shows a
+ * proposed produto with the edit screen's layout.
+ */
+export const produtoFieldOverridesEditar: Record<string, FieldConfig> = {
+  ...produtoFieldOverrides,
+  ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
+  permiteVendaSemEstoque: {
+    ...produtoFieldOverrides.permiteVendaSemEstoque,
+    section: 'Dados gerais',
+  },
+  ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
 };
 
 /**

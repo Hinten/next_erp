@@ -2082,7 +2082,10 @@ built from. `lerCanaisDoRascunhoShopee` (`canaisDoRascunho.ts`) reads the
 produto by id FIRST (absent ⇒ 404 `Produto {id} não encontrado.`, zero Shopee
 calls), takes its parcel through the publisher's own readers
 (`produtoParaPublicar`, `pesoParaPublicar`, `dimensaoParaPublicar`), so the fit
-is the STORED produto's and an unsaved weight edit is not reflected — then ONE
+is the SAVED produto's and an unsaved weight edit is not reflected. ⚠️ A kit's
+parcel is COMPUTED from its components (#2358, `dimensoesAnuncio.ts`), with the
+very overlay a publish applies (`carregarDimensoesDoAnuncio` +
+`aplicarDimensoesShopee`) — never the kit's stored copy. Then ONE
 uncached `get_channel_list`, and maps `avaliarCanaisDaLojaShopee` (the full
 pass's own per-channel decision, with no stored value) onto
 `respostaCanaisShopeeSchema` (`@delfrance/schemas`, `logisticaShopeeDto.ts`,

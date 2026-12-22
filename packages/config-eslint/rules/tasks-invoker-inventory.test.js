@@ -48,6 +48,8 @@ const INVENTORY = {
   // ---- codebase `mercado-pago` --------------------------------------------
   'apps/mercado-pago/functions/src/processNotification.ts':
     'The Mercado Pago IPN handler. Enqueued by the receiver route only.',
+  'apps/mercado-pago/functions/src/verificarLinkExpirado.ts':
+    'The expired payment-link check (2026-12-17). Enqueued by the links/criar route under the App Hosting runtime SA and re-enqueued by ITSELF (unnamed) when it fires before its check instant (the 30-day schedule clamp), so two identities dispatch it.',
 
   // ---- codebase `melhor-envio` -------------------------------------------
   'apps/melhor-envio/functions/src/processNotification.ts':
@@ -77,7 +79,7 @@ const INVENTORY = {
   'apps/loja-integrada/functions/src/filaEstoque.ts':
     'The Loja Integrada stock queue (filaEstoqueLojaIntegrada, master-plan step 12, PR 12-e): one stock send run per task, ids only in the payload, options identical to the writes queue. Enqueued by the send run ITSELF — its one named deriva follow-up after a read-back saw a drift, through functions/src/agendadorEstoque.ts with a scheduleTime —, by the stock trigger and its kit fan-out (PR 12-f), and by the daily reconcile queue phase (PR 12-g: one named send per candidate at its reserved slot instant, inside the reads queue’s reconcile slice), all through the same root under the functions runtime SA; and, since PR 12-h, the manual push POST …/enviar-estoque under the App Hosting runtime SA (one named send task per linked child, origem manual, through lib/firebase/filasLi.ts) — two identities, so TASKS_INVOKER_SA must name BOTH before that backend is deployed (apps/loja-integrada/functions/DEPLOY.md). The one codebase-wide list also grants that SA enqueue on the writes queue, which no App Hosting code binds (estrutura.test.ts pins each root’s queue set).',
   'apps/loja-integrada/functions/src/filaPreco.ts':
-    'The Loja Integrada price queue (filaPrecoLojaIntegrada, master-plan step 13, PR 13-d): one price send run per task, ids only in the payload, options identical to the stock queue. Enqueued by the onPrecoLojaIntegrada Firestore trigger (PR 13-e: one named evento send per linked produto whose price can have moved), by the send run ITSELF — its one named deriva follow-up after a read-back saw a drift, with a scheduleTime — and, since PR 13-f3, by the daily reconcile’s price queue phase (one named reconcile or atualizacao send per candidate at its reserved slot-preco instant, inside the reads queue’s reconcile slice; "Atualizar preços" only starts one full reconcile run), all through functions/src/agendadorPreco.ts under the functions runtime SA. Since PR 13-g the manual price push POST …/enviar-precos enqueues here too, under the App Hosting runtime SA (one named send task per linked child, origem manual, through lib/firebase/filasLi.ts) — two identities, so TASKS_INVOKER_SA must name BOTH before that backend is deployed (apps/loja-integrada/functions/DEPLOY.md).',
+    'The Loja Integrada price queue (filaPrecoLojaIntegrada, master-plan step 13, PR 13-d): one price send run per task, ids only in the payload, options identical to the stock queue. A price reaches it ONLY through an operator’s click (the automatic onPrecoLojaIntegrada trigger and the nightly’s own reconcile sends were removed): enqueued by the send run ITSELF — its one named deriva follow-up after a read-back saw a drift, with a scheduleTime — and by the reconcile’s price queue phase for the conta an "Atualizar preços" request names (one named atualizacao send per candidate at its reserved slot-preco instant, inside the reads queue’s reconcile slice; the route only starts one full reconcile run), all through functions/src/agendadorPreco.ts under the functions runtime SA. Since PR 13-g the manual price push POST …/enviar-precos enqueues here too, under the App Hosting runtime SA (one named send task per linked child, origem manual, through lib/firebase/filasLi.ts) — two identities, so TASKS_INVOKER_SA must name BOTH before that backend is deployed (apps/loja-integrada/functions/DEPLOY.md).',
 
   // ---- codebase `amazon` --------------------------------------------------
   'apps/amazon/functions/src/filaLeitura.ts':
@@ -98,8 +100,6 @@ const INVENTORY = {
   // ---- codebase `storage` (apps/functions) --------------------------------
   'apps/functions/src/estoques/aplicarBalanco.ts':
     'processarBalanco. Enqueued by the `finalizarBalanco` callable and re-enqueued by itself at the time-budget boundary.',
-  'apps/functions/src/produtos/kitRollup.ts':
-    'recalcularDimensoesKit. Enqueued by the `onProdutoChanged` Firestore trigger (functions runtime SA) and re-enqueued by ITSELF for every continuation page and for the nested-kit cascade.',
 };
 
 /**
