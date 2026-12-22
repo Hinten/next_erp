@@ -704,10 +704,12 @@ showed, and what changed:
 - **The audit is always about the WHOLE order** (`escopo: 'venda'`): the escrow and
   the metrics answer per `order_sn`, so two returns of one order show the same amounts
   and the web says so.
-- **A negative "Return Refund deduction" adjustment is the buyer's refund, not a
-  charge** — in the preview, in a waiting half and in the final verdict alike. It
-  counts as `seller_return_refund` does, and is never in `itens`. Unverified on a BR
-  wire: no capture carried an adjustment.
+- **"Return Refund deduction" adjustments are the buyer's refund, not a charge** — in
+  the preview, in a waiting half and in the final verdict alike. Their NET counts as
+  `seller_return_refund` does and is never in `itens`, so a corrected or reversed
+  refund invents nothing. Unverified on a BR wire: no capture carried an adjustment.
+- **After a REDUCED refund (`is_refund_amount_adjusted`) the sale's fees are not the
+  return's**, in the preview and in the final verdict: the seller kept part of the sale.
 - `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
   response; the audit reads only `order_income`, stores only enums, codes and
   centavos, and a test pins that neither reaches the result.
@@ -716,7 +718,8 @@ showed, and what changed:
 
 - **`nenhuma` is never a claim on missing money evidence.** An `ACCEPTED`
   return that promises a refund (`refund_amount` > 0, or absent) while the
-  escrow does not carry one yet (`seller_return_refund` absent or `0`) keeps
+  escrow does not carry one yet (neither `seller_return_refund` nor a refund
+  adjustment) keeps
   the fee half `pendente` — the refund is late, not absent. `CLOSED` /
   `CANCELLED` with no refund in the escrow still conclude (`nenhuma` when
   nothing else is found): the sale stands.
