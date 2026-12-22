@@ -482,7 +482,7 @@ function planejarFotosLi(
   };
   const envio = guardado && resolverEmEnvioLi({ registro: guardado, imagens, agoraMs, prazoMs: 0 });
   let r = envio?.kind === 'resolvido' ? envio.registro : guardado;
-  // Twice at most, as `foto`'s own.
+  // Twice at most: a phase it closes is never open for the second decision.
   for (;;) {
     const d = decidirLi(e, erp, { registro: r, idLi, imagens, agoraMs });
     const notas = notasDaDecisaoLi(e, erp, { registro: r, imagens }, d);
@@ -494,9 +494,8 @@ function planejarFotosLi(
         if (foto === null) break;
         const { arquivoId, tabela, mime, principal, posicao } = foto;
         fotos.push({ tipo: 'imagem-criar', depois: { arquivoId, mime, principal, posicao } });
-        // An id no photo of the store has.
-        const postada = { arquivoId, idLi: -fotos.length, tabela };
-        aberta = { ...aberta, novas: [...aberta.novas, postada] };
+        // Zero: no photo of the store has that id, so it is never one to delete.
+        aberta = { ...aberta, novas: [...aberta.novas, { arquivoId, idLi: 0, tabela }] };
       }
       const vistas = [...imagens, ...aberta.novas.map((f) => ({ id: f.idLi }))];
       const c = conferenciaDasFotosLi({
@@ -509,9 +508,8 @@ function planejarFotosLi(
       return { fotos, notas };
     }
     const apagadas = apagar(aberta);
-    if (d.acao === 'apagar-extras') return { fotos, notas };
     imagens = imagens.filter((i) => !apagadas.includes(i.id));
-    r = fecharFaseLi(apagadas.reduce(semFotoApagadaLi, aberta), imagens, agoraMs);
+    r = fecharFaseLi(aberta, imagens, agoraMs);
   }
 }
 

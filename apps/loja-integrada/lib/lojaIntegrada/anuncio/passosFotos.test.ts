@@ -214,6 +214,8 @@ function conferir(rig: RigEnviarLi): void {
     rig.p.requisicoes.filter((r) => r.caminho !== '/v1/produto_imagem'),
   ];
   expect(JSON.stringify(fora)).not.toContain(TOKEN_DA_FOTO_LI);
+  // Nor the rest of its address, in a line.
+  expect(JSON.stringify(rig.gravador.linhas)).not.toContain('fotos.invalid');
   for (const f of rig.registroDasFotos.filter((x) => x.metodo === 'POST')) {
     expect(JSON.stringify(f.corpo)).toContain(TOKEN_DA_FOTO_LI);
   }
