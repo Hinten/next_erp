@@ -245,6 +245,7 @@ The storage lifecycle functions (codebase `storage`, region `FUNCTIONS_REGION`,
 | `onArquivoDeleted` | `onDocumentDeleted('arquivos/{id}')` | free the object + cascade derivatives (with a dedup-resurrection guard) |
 | `onProdutoMediaChanged` / `onTabMediMediaChanged` | owner updates | eagerly mark removed owner media (clear on re-add) |
 | `onMensagemDeleted` | mensagem delete | mark governed `whatsapp/` / `chat/` media; never delete shared media directly |
+| `onFotoReferenciaDeleted` | `fotosReferencia` delete | mark the file of a deleted reference photo |
 | `reconcileArquivoOrphans` | `onSchedule` 48h | `sweepMarkedForDeletion` → `sweepPhantomDocs` → `sweepUnreferencedArquivos` |
 
 The common case — a photo edited out of a produto — is handled **eagerly**:
@@ -257,6 +258,12 @@ ref fields and marks only exact mensagem-media roots. The 48h
 use direct owner reads; mensagem candidates use an indexed collection-group OR query
 plus the pending-contact arquivo-id query with bounded concurrency, and repeat both
 checks inside an Admin transaction.
+
+**Reference photos.** To take a photo out of a produto's gallery but KEEP it, write
+`produtos/<id>/fotosReferencia/<arquivoId>` (`fotoReferenciaSchema`; the doc id must be the
+arquivo id) in the same commit that drops it from `fotos`. The sweeps delete owner media
+only through `reconcileOwnerArquivoCandidate`, which reads the gallery and that doc in one
+transaction. Produto photos only, not size charts, videos or anexos.
 
 Grace windows (env, read per-call): `ARQUIVO_ORPHAN_GRACE_HOURS` (48),
 `ARQUIVO_MARKED_GRACE_HOURS` (1); all sweeps bounded at `BATCH_LIMIT=100`.

@@ -13,6 +13,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import {
   arquivoCollection,
   arquivoOrphanSweepStateCollection,
+  fotoReferenciaCollection,
   mensagemCollection,
   produtoCollection,
   tabelaDeMedidasCollection,
@@ -33,6 +34,7 @@ import {
 
 import { getAdminApp, getDb } from '../lib/admin';
 import { isGrpcLikeError } from '../lib/grpcErrors';
+import { collectMediaArquivoIds } from './mediaMarks';
 
 type Bucket = ReturnType<Storage['bucket']>;
 
@@ -254,7 +256,53 @@ export async function resolveMensagemArquivoReferences(
   return referenced;
 }
 
-export type MensagemArquivoReconcileOutcome = 'deleted' | 'referenced' | 'missing' | 'out-of-scope';
+/** The final verdict of one candidate's transactional recheck. */
+export type ArquivoReconcileOutcome = 'deleted' | 'referenced' | 'missing' | 'out-of-scope';
+
+/**
+ * Final, race-safe deletion decision for one owner-media arquivo (`produtos/` or
+ * `tabMedi/`): it is wanted while the owner's gallery names it, or while the
+ * produto keeps it in `fotosReferencia` (doc id = arquivo id).
+ *
+ * Class A transaction: the candidate, its owner and the reference doc are all
+ * read inside the callback. Archiving moves a ref from the gallery to
+ * `fotosReferencia` and a restore puts it back, so two separate reads could each
+ * look on the side the ref had just left; one snapshot cannot. The callers'
+ * batched gallery lookup is only a cheap pre-filter: a photo that is only a
+ * reference always reaches this recheck, which keeps it.
+ */
+export function reconcileOwnerArquivoCandidate(
+  db: Firestore,
+  ref: DocumentReference,
+): Promise<ArquivoReconcileOutcome> {
+  return db.runTransaction(async (tx) => {
+    const arquivo = await tx.get(ref);
+    if (!arquivo.exists) return 'missing';
+    const data = arquivo.data() ?? {};
+    const dir = parseOwnedMediaDir(data.filepath as string | null | undefined);
+    if (!dir) {
+      if (data.markedForDeletionAt != null) tx.update(ref, { markedForDeletionAt: null });
+      return 'out-of-scope';
+    }
+    const [owner] = await tx.getAll(
+      OWNER_HANDLES[dir.ownerCollection].docRef(db, {}, dir.ownerId),
+      {
+        fieldMask: ['fotos', 'videos', 'anexos'],
+      },
+    );
+    const wanted =
+      collectMediaArquivoIds(owner?.data()).has(ref.id) ||
+      (dir.ownerCollection === 'produtos' &&
+        (await tx.get(fotoReferenciaCollection.docRef(db, { produtoId: dir.ownerId }, ref.id)))
+          .exists);
+    if (wanted) {
+      if (data.markedForDeletionAt != null) tx.update(ref, { markedForDeletionAt: null });
+      return 'referenced';
+    }
+    tx.delete(ref);
+    return 'deleted';
+  });
+}
 
 /**
  * Final, race-safe deletion decision for one mensagem-owned arquivo.
@@ -268,7 +316,7 @@ export type MensagemArquivoReconcileOutcome = 'deleted' | 'referenced' | 'missin
 export function reconcileMensagemArquivoCandidate(
   db: Firestore,
   ref: DocumentReference,
-): Promise<MensagemArquivoReconcileOutcome> {
+): Promise<ArquivoReconcileOutcome> {
   return db.runTransaction(async (tx) => {
     const arquivo = await tx.get(ref);
     if (!arquivo.exists) return 'missing';
@@ -440,10 +488,12 @@ export async function sweepUnreferencedArquivos(
         ownerReferenced += 1;
         continue;
       }
-      // Unreferenced + past grace → delete the doc; onArquivoDeleted frees the
+      // Not in the gallery + past grace. The transaction also looks in
+      // `fotosReferencia` and gives the verdict; onArquivoDeleted then frees the
       // object and cascades derivatives.
-      await ref.delete();
-      ownerDeleted += 1;
+      const outcome = await reconcileOwnerArquivoCandidate(db, ref);
+      if (outcome === 'deleted') ownerDeleted += 1;
+      else if (outcome !== 'missing') ownerReferenced += 1;
     } catch (err) {
       if (!isGrpcLikeError(err)) throw err;
       ownerFailed += 1;
@@ -584,8 +634,9 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
         ownerCleared += 1;
         continue;
       }
-      await ref.delete();
-      ownerDeleted += 1;
+      const outcome = await reconcileOwnerArquivoCandidate(db, ref);
+      if (outcome === 'deleted' || outcome === 'missing') ownerDeleted += 1;
+      else ownerCleared += 1;
     } catch (err) {
       if (!isGrpcLikeError(err)) throw err;
       failed += 1;
