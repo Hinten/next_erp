@@ -3,10 +3,10 @@
  * just ended. Pure: no clock, no I/O, no Firestore, no input mutated.
  *
  * Status actions (Pausar, Reativar) name the ROOT in every step. Enviar walks the members in their
- * stored order, parent first, then the photos (those the root does not skip), then — only when the root is believed hidden AND
- * this click marked "Mostrar" — the same gate rows as Reativar. This module fixes only the ORDER
- * the steps run in: a member not done is never passed over, a step that did
- * not finish its stage is named again, and the parent is shown only on that click's "Mostrar".
+ * stored order, parent first, then the photos (those the root does not skip), then — only when the
+ * root is believed hidden AND this click marked "Mostrar" — the same gate rows as Reativar. This
+ * module fixes only the ORDER the steps run in: a member not done is never passed over, a step that
+ * did not finish its stage is named again, and the parent is shown only on that click's "Mostrar".
  */
 import {
   ACAO_ANUNCIO_LI,

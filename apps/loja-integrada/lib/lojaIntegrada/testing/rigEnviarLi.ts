@@ -768,8 +768,9 @@ export async function ateOPassoLi(
     const d = rig.lido();
     return d.passo?.produtoId === produtoId && d.passo.etapa === etapa && d.seq > 0;
   };
-  while (!esperando()) {
+  for (let n = 0; !esperando(); n++) {
     if (rig.pendentes() === 0) throw new Error(`a fila acabou antes de ${etapa} de ${produtoId}`);
+    if (n >= 60) throw new Error(`despachos demais antes de ${etapa} de ${produtoId}`);
     await rig.rodarProxima();
   }
 }
