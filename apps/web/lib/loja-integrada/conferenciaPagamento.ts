@@ -296,6 +296,13 @@ export const ACAO_HARD_DO_CODIGO_LI = {
   [E.precoDesligado]: 'confirmar-transitorio',
   [E.contaSemTabelaNormal]: 'confirmar-transitorio',
   [E.precoDrenando]: 'confirmar-transitorio',
+  [E.anuncioDesligado]: 'confirmar-transitorio',
+  [E.anuncioEmAndamento]: 'confirmar-transitorio',
+  [E.fichaDesatualizada]: 'confirmar-transitorio',
+  [E.anuncioRecusado]: 'confirmar-transitorio',
+  [E.anuncioNaoIniciado]: 'confirmar-transitorio',
+  [E.anuncioEmConflito]: 'confirmar-transitorio',
+  [E.anuncioIlegivel]: 'confirmar-transitorio',
 } as const satisfies Record<CodigoErroLi, AcaoHardDoCodigoLi>;
 
 /**
@@ -343,6 +350,13 @@ export const ACAO_IMPRESSAO_DO_CODIGO_LI = {
   [E.precoDesligado]: 'confirmar-transitorio',
   [E.contaSemTabelaNormal]: 'confirmar-transitorio',
   [E.precoDrenando]: 'confirmar-transitorio',
+  [E.anuncioDesligado]: 'confirmar-transitorio',
+  [E.anuncioEmAndamento]: 'confirmar-transitorio',
+  [E.fichaDesatualizada]: 'confirmar-transitorio',
+  [E.anuncioRecusado]: 'confirmar-transitorio',
+  [E.anuncioNaoIniciado]: 'confirmar-transitorio',
+  [E.anuncioEmConflito]: 'confirmar-transitorio',
+  [E.anuncioIlegivel]: 'confirmar-transitorio',
 } as const satisfies Record<CodigoErroLi, AcaoImpressaoDoCodigoLi>;
 
 /**
@@ -390,6 +404,13 @@ const LINHA_DO_CODIGO_LI: Readonly<Record<CodigoErroLi, string>> = {
   [E.precoDesligado]: 'resposta inesperada do backend',
   [E.contaSemTabelaNormal]: 'resposta inesperada do backend',
   [E.precoDrenando]: 'resposta inesperada do backend',
+  [E.anuncioDesligado]: 'resposta inesperada do backend',
+  [E.anuncioEmAndamento]: 'resposta inesperada do backend',
+  [E.fichaDesatualizada]: 'resposta inesperada do backend',
+  [E.anuncioRecusado]: 'resposta inesperada do backend',
+  [E.anuncioNaoIniciado]: 'resposta inesperada do backend',
+  [E.anuncioEmConflito]: 'resposta inesperada do backend',
+  [E.anuncioIlegivel]: 'resposta inesperada do backend',
 };
 
 /** The `<causa>` of every non-code failure, by its class. */

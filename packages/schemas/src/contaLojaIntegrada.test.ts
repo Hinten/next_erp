@@ -433,6 +433,39 @@ describe('CODIGO_ERRO_LI', () => {
     expect(CODIGO_ERRO_LI.precoDrenando).not.toBe(CODIGO_ERRO_LI.reconcileEmAndamento);
   });
 
+  it('the listing route’s codes are pinned to their wire strings (step 11), each its own cause', () => {
+    expect({
+      anuncioDesligado: CODIGO_ERRO_LI.anuncioDesligado,
+      anuncioEmAndamento: CODIGO_ERRO_LI.anuncioEmAndamento,
+      fichaDesatualizada: CODIGO_ERRO_LI.fichaDesatualizada,
+      anuncioRecusado: CODIGO_ERRO_LI.anuncioRecusado,
+      anuncioNaoIniciado: CODIGO_ERRO_LI.anuncioNaoIniciado,
+      anuncioEmConflito: CODIGO_ERRO_LI.anuncioEmConflito,
+      anuncioIlegivel: CODIGO_ERRO_LI.anuncioIlegivel,
+    }).toEqual({
+      anuncioDesligado: 'LI_ANUNCIO_DESLIGADO',
+      anuncioEmAndamento: 'LI_ANUNCIO_EM_ANDAMENTO',
+      fichaDesatualizada: 'LI_FICHA_DESATUALIZADA',
+      anuncioRecusado: 'LI_ANUNCIO_RECUSADO',
+      anuncioNaoIniciado: 'LI_ANUNCIO_NAO_INICIADO',
+      anuncioEmConflito: 'LI_ANUNCIO_EM_CONFLITO',
+      anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
+    });
+    // ⚠️ NEAR-MISS: wait for the running job, reload a stale card, repeat a lost write — three
+    // advices, so three codes.
+    const tres = [
+      CODIGO_ERRO_LI.anuncioEmAndamento,
+      CODIGO_ERRO_LI.fichaDesatualizada,
+      CODIGO_ERRO_LI.anuncioEmConflito,
+    ];
+    expect(new Set(tres).size).toBe(3);
+  });
+
+  it('every code of the table is one wire string of its own', () => {
+    const codigos = Object.values(CODIGO_ERRO_LI);
+    expect(new Set(codigos).size).toBe(codigos.length);
+  });
+
   it('the envelope carries the running execucaoId and the push’s limit, and parses without them', () => {
     expect(
       erroContaLojaIntegradaSchema.parse({

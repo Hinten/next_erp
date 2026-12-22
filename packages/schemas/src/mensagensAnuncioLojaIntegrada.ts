@@ -5,7 +5,8 @@ import { PROFUNDIDADE_MAX_KIT, type MotivoRecusaDimensoes } from './produto/pure
 
 /**
  * Every sentence a Loja Integrada listing says to a person (master plan step 11), in pt-BR: what is
- * wrong and what to do next. Three lists, each with one total map the compiler checks:
+ * wrong and what to do next. The answers of a click that began no job
+ * ({@link MENSAGEM_INICIO_ANUNCIO_LI}), and three lists, each with one total map the compiler checks:
  *
  *  - refusals: what the ERP sees by itself, with no call to the store;
  *  - job codes: how a job ended, or what is wrong with one of its products;
@@ -682,6 +683,18 @@ export function avisoAnuncioDeStatusLi(params: unknown): boolean {
     codigo !== CODIGO_ANUNCIO_LI.dadoPerdido
   );
 }
+
+/**
+ * What a listing route says of a click that began no job, whatever the click: a running job, a card
+ * changed since the page was opened, a write that kept losing, and a document that does not read.
+ */
+export const MENSAGEM_INICIO_ANUNCIO_LI = {
+  emAndamento: 'Já existe um envio em andamento para este produto nesta loja.',
+  fichaDesatualizada: 'O cadastro deste cartão mudou. Recarregue a página.',
+  emConflito: 'O anúncio foi alterado por outra ação ao mesmo tempo. Tente de novo.',
+  documentoIlegivel:
+    'O registro deste anúncio não pode ser lido, e nada pode ser feito com ele. Avise o suporte.',
+} as const;
 
 /** The codes whose own sentence already says how a stopped job leaves the store. */
 const DIZEM_COMO_FICOU: ReadonlySet<CodigoAnuncioLi> = new Set<CodigoAnuncioLi>([
