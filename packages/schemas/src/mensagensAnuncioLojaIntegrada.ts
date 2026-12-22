@@ -526,7 +526,12 @@ export interface ParamsAnuncioLi {
   'filho-sem-preco': { readonly rotulo: string };
   'filho-sem-estoque-gerenciado': { readonly rotulo: string };
   'sem-fotos': SemParams;
-  'recusado-pela-loja': { readonly rotulo: string; readonly status: number };
+  /** `foto`: the refused write was the delete of a photo, of the old set or of the new one. */
+  'recusado-pela-loja': {
+    readonly rotulo: string;
+    readonly status: number;
+    readonly foto?: 'antiga' | 'nova';
+  };
   'dado-perdido': { readonly rotulo: string; readonly campo: CampoProdutoLi };
   'loja-nao-respondeu': { readonly acao: AcaoAnuncioLi };
   'falha-interna': { readonly acao: AcaoAnuncioLi };
@@ -624,10 +629,13 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
     'Nenhuma foto do produto foi aceita pela loja. O produto continua oculto. ' +
     'Clique em Enviar para tentar de novo. Se continuar, troque as fotos no ERP.',
   'recusado-pela-loja': (p) =>
-    `A loja recusou ${p.rotulo} (erro ${String(p.status)}). ` +
-    'Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. ' +
-    'Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, ' +
-    'e tente de novo.',
+    p.foto === undefined
+      ? `A loja recusou ${p.rotulo} (erro ${String(p.status)}). ` +
+        'Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. ' +
+        'Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, ' +
+        'e tente de novo.'
+      : `A loja não apagou uma foto ${p.foto} de ${p.rotulo} (erro ${String(p.status)}). ` +
+        'Apague essa foto no painel da loja e envie de novo.',
   'dado-perdido': (p) =>
     `O campo ${ROTULO_CAMPO_PRODUTO_LI[p.campo]} de ${p.rotulo} mudou na loja durante o envio. ` +
     'Pode ter sido o nosso envio ou alguém no painel. ' +
@@ -878,11 +886,35 @@ type MotivoFluxoNaoEnviadoLi = 'desligado' | 'sem-tabela' | 'sem-deposito';
  * What stands after the store refused photos. Fewer than half refused: `outras-na-loja`. Half or
  * more: the old set stays (`antigas-mantidas`), or there was none (`so-as-outras`, `sem-foto`).
  */
-type ResultadoFotosRecusadasLi =
+export type ResultadoFotosRecusadasLi =
   | 'outras-na-loja'
   | 'antigas-mantidas'
   | 'so-as-outras'
   | 'sem-foto';
+
+/**
+ * How a note names one photo, by where the ERP keeps it: a variation's own (`de SKU-A`), the main
+ * product's k-th (`nº 3`, counted from 1), the size chart's, or the i-th of the list a send offered
+ * when the ERP no longer has it.
+ */
+export function nomeDaFotoLi(
+  o:
+    | { readonly de: 'filho'; readonly rotulo: string }
+    | { readonly de: 'pai'; readonly indice: number }
+    | { readonly de: 'tabela' }
+    | { readonly de: 'enviada'; readonly indice: number },
+): string {
+  switch (o.de) {
+    case 'filho':
+      return `de ${o.rotulo}`;
+    case 'pai':
+      return `nº ${String(o.indice + 1)}`;
+    case 'tabela':
+      return 'da tabela de medidas';
+    case 'enviada':
+      return `nº ${String(o.indice + 1)} da lista enviada`;
+  }
+}
 
 export interface ParamsNotaAnuncioLi {
   /** One note per flow. `baixar`: the click's "Permitir baixar preços". */
@@ -919,7 +951,7 @@ export interface ParamsNotaAnuncioLi {
     readonly motivo: 'sem-arquivo' | 'nao-e-imagem';
   };
   'poucos-arquivos': SemParams;
-  /** `novo`: the product is not in the store yet. */
+  /** `novo`: the product was never shown in the store and has no photo there. */
   'sem-fotos-no-erp': { readonly novo: boolean };
   'loja-nao-guardou': { readonly campos: readonly CampoProdutoLi[] };
   'ja-fora-da-loja': SemParams;
@@ -987,11 +1019,11 @@ const TEXTOS_NOTA: {
       p.motivo === 'sem-arquivo'
         ? `${uma ? 'o arquivo não está' : 'os arquivos não estão'} no ERP. Coloque ${fotos} de novo`
         : `${uma ? 'o arquivo não é uma imagem' : 'os arquivos não são imagens'}. Troque ${fotos}`;
-    return `${uma ? 'Foto' : 'Fotos'} ${lista(p.nomes)}: ${resto} na aba Fotos do produto.`;
+    return `${uma ? 'Foto' : 'Fotos'} ${lista(p.nomes)}: ${resto}.`;
   },
   'poucos-arquivos': () =>
-    'Faltam arquivos de muitas fotos no ERP, então as fotos da loja não foram trocadas. ' +
-    'Coloque essas fotos de novo na aba Fotos do produto.',
+    'Faltam arquivos de muitas fotos no ERP, então nenhuma foto foi enviada à loja. ' +
+    'Coloque essas fotos de novo no ERP.',
   'sem-fotos-no-erp': (p) =>
     'Este produto não tem fotos no ERP. ' +
     (p.novo ? 'Ele vai sem foto.' : 'A loja mantém as que tem.'),
@@ -999,7 +1031,9 @@ const TEXTOS_NOTA: {
     `A loja não guardou como enviamos: ${listaDeCampos(p.campos)}. Confira no painel da loja.`,
   'ja-fora-da-loja': () => 'O produto já está fora da loja.',
   'kit-amanha': () => 'O estoque deste kit passa a acompanhar os componentes a partir de amanhã.',
-  simulacao: (p) => `Simulação: ${contar(p.n, 'alteração', 'alterações')}. Nada foi enviado.`,
+  // True also of a run that sent something before the valve turned to dry run.
+  simulacao: (p) =>
+    `Simulação: ${contar(p.n, 'alteração não foi enviada', 'alterações não foram enviadas')}.`,
   'sobras-na-loja': (p) =>
     `A loja tem ${contar(p.ids.length, 'variação', 'variações')} sem vínculo com o ERP: ` +
     `${lista(p.ids)}. Confira no painel da loja.`,

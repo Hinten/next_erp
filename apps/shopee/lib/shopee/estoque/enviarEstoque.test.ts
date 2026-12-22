@@ -29,6 +29,7 @@ import { chaveEstoqueAcimaDoDisponivel } from './avisoEstoque';
 import {
   MAX_MODELOS_POR_TASK,
   PAUSE_REENQUEUE_JITTER_MAX_S,
+  RECUSA_DESCONHECIDA_ESPERA_MIN,
   STOCK_SEND_MAX_ATTEMPTS,
   pausaFeriasH,
   pausaLojaH,
@@ -882,7 +883,77 @@ describe('rung 6 — as escritas de volta', () => {
     );
   });
 
-  it('31 — ⚠️ PAR: só o braço B carrega `ate`; os outros terminais deixam null', async () => {
+  /** O veredito do portão REAL sobre o vínculo MESCLADO, no instante dado. */
+  function vereditoEm(c: Cenario, nowMs: number): unknown {
+    const armazenado = c.db.store[CAMINHO_LINK]?.data as Record<string, unknown>;
+    return podeEnviarEstoqueShopee(armazenado, {}, { nowMs });
+  }
+
+  /** O corpo que o transporte tipou como parcial e que não reanalisa. */
+  const parcialIlegivel = (): Error =>
+    new ShopeeApiPartialError('corpo ilegível', {
+      code: 'product.error_busi_update_stock_failed',
+      kind: SHOPEE_ERROR_KIND.other,
+      httpStatus: 200,
+      path: CAMINHO,
+      parsed: 'isto não é um corpo de update_stock',
+    });
+
+  it.each([
+    [
+      'K · um código desconhecido',
+      () => apiError('product.error_brand_new_thing', 'nobody documented this'),
+      MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida,
+      RECUSA_DESCONHECIDA_ESPERA_MIN,
+    ],
+    [
+      'um parcial ilegível',
+      parcialIlegivel,
+      MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida,
+      RECUSA_DESCONHECIDA_ESPERA_MIN,
+    ],
+    [
+      'B · uma promoção',
+      () => apiError('error_cannt_edit_stock_in_promotion', 'locked by promotion'),
+      MOTIVO_ESTOQUE_SHOPEE.bloqueadoPorPromocao,
+      promocaoRetryMin(),
+    ],
+  ])(
+    '29b — %s: o pulo ACABA no prazo, com o anúncio no MESMO estado',
+    async (_nome, falha, motivo, esperaMin) => {
+      // BR, 2026-12-21: um único `product.error_internal` gravou a impressão
+      // digital de um anúncio NORMAL. Nenhuma leitura de um anúncio saudável tem
+      // para onde se mexer, então ele saiu de TODA varredura, para sempre.
+      const c = cenario({ updateStock: [falha()] });
+
+      const r = await correr(c);
+
+      expect(r.motivo).toBe(motivo);
+      const prazo = AGORA_MS + esperaMin * 60 * 1000;
+      expect(unicoPatch(c.db, CAMINHO_LINK)).toMatchObject({
+        estoqueRecusaEstado: null,
+        estoqueRecusaItemStatus: null,
+        estoqueRecusaAte: prazo,
+      });
+      expect(vereditoEm(c, prazo - 1)).toMatchObject({ enviar: false, motivo: 'recusa-anterior' });
+      expect(vereditoEm(c, prazo)).toEqual({ enviar: true });
+    },
+  );
+
+  it('29c — ⚠️ QUASE-IGUAL: uma recusa que o ESTADO causa continua pulada depois do prazo', async () => {
+    const c = cenario({
+      updateStock: [apiError('product.error_item_uneditable', 'item is not editable')],
+    });
+
+    await correr(c);
+
+    expect(vereditoEm(c, AGORA_MS + 365 * 24 * 60 * 60 * 1000)).toMatchObject({
+      enviar: false,
+      motivo: 'recusa-anterior',
+    });
+  });
+
+  it('31 — ⚠️ PAR: o braço B carrega `ate`; uma recusa de identidade deixa null', async () => {
     const promocao = cenario({
       updateStock: [apiError('error_cannt_edit_stock_in_promotion', 'locked by promotion')],
     });

@@ -169,7 +169,7 @@ export interface PutRegistrado {
   readonly membro: unknown;
 }
 
-/** A POST as the store received it, with the job document's run, state and intent at that moment. */
+/** A product's POST as the store received it, with the job's run, state and intent at that moment. */
 export interface PostRegistrado {
   readonly caminho: string;
   readonly corpo: DocData;
@@ -178,6 +178,17 @@ export interface PostRegistrado {
   readonly estado: unknown;
   readonly intencao: DocData | null;
 }
+
+/** A photo's POST, or any DELETE, as the store received it, with the job document at that moment. */
+export interface EscritaDeFotoRegistrada {
+  readonly metodo: 'POST' | 'DELETE';
+  readonly caminho: string;
+  readonly corpo: DocData | null;
+  readonly despacho: string | null;
+  readonly doc: DocData;
+}
+
+const CAMINHO_FOTO_NOVA = '/v1/produto_imagem';
 
 export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const raiz = o.raiz ?? 'prod-pai';
@@ -255,6 +266,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   let despachoAtual: string | null = null;
   const registroDosPuts: PutRegistrado[] = [];
   const registroDosPosts: PostRegistrado[] = [];
+  const registroDasFotos: EscritaDeFotoRegistrada[] = [];
   /** The variations the store lists under the main product, visible, with no price above zero. */
   const visiveisSemPreco = (): number[] => {
     const filhos = p.estado.produtos.get(ID_PAI_ANUNCIO_LI)?.filhos;
@@ -272,11 +284,21 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     if (o.cronometrado === true) {
       relogio.agoraMs += metodo === 'GET' ? PRAZO_LI_MS.leitura : PRAZO_LI_MS.escrita;
     }
-    if (metodo === 'POST') {
+    const destino = new URL(String(input)).pathname;
+    if (metodo === 'DELETE' || (metodo === 'POST' && destino === CAMINHO_FOTO_NOVA)) {
+      const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      registroDasFotos.push({
+        metodo,
+        caminho: destino,
+        corpo: corpo as DocData | null,
+        despacho: despachoAtual,
+        doc: db.ler(caminhoDoc) ?? {},
+      });
+    } else if (metodo === 'POST') {
       const doc = db.ler(caminhoDoc);
       const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       registroDosPosts.push({
-        caminho: new URL(String(input)).pathname,
+        caminho: destino,
         corpo: corpo as DocData,
         execucao: doc?.execucao,
         despacho: despachoAtual,
@@ -484,6 +506,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     corpoDosPuts,
     registroDosPuts,
     registroDosPosts,
+    registroDasFotos,
     invariantes,
   };
 }

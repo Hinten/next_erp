@@ -5,7 +5,10 @@ import { UPTIN_CONFIRMATION, type MlUptinPreview } from '@delfrance/schemas/merc
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
-import { MercadoLivreClientNetworkError } from '@/lib/mercado-livre/client';
+import {
+  MercadoLivreClientHttpError,
+  MercadoLivreClientNetworkError,
+} from '@/lib/mercado-livre/client';
 import { Review } from './Review';
 
 const mocks = vi.hoisted(() => ({
@@ -408,6 +411,75 @@ describe('catalog review', () => {
     fireEvent.click(button('Consultar recibo sem reenviar'));
     await waitFor(() => expect(ack).toHaveBeenCalledWith(proposal, 'unconfirmed', undefined));
     expect(mocks.sync).not.toHaveBeenCalled();
+  });
+  describe('size-chart send refused by the backend', () => {
+    const proposal: Proposal = {
+      ...base,
+      tool: 'preparar_envio_tabela_ml',
+      status: 'sending',
+      preview: { tabMediId: 't1' },
+      send: {
+        operationId: id,
+        integracaoId: 'conta',
+        tabMediId: 't1',
+        chartIndex: 0,
+        chart: { nome: 'Guia de calças', domain_id: 'MLB-PANTS', rows: [] },
+        reviewedSellerId: 7,
+        reviewedBaseline: null,
+      },
+    };
+    const open = 'Enviar guia ao Mercado Livre';
+    const receipt = 'Consultar recibo sem reenviar';
+    const refusal = 'Envio recusado: entre novamente no ERP. Nada foi enviado.';
+    const refuse = (code: string | null) =>
+      mocks.sync.mockRejectedValueOnce(new MercadoLivreClientHttpError(refusal, 403, code));
+
+    it('keeps the approval ready to send when the login was not recent enough', async () => {
+      refuse('ML_LOGIN_RECENTE_NECESSARIO');
+      const applied: Proposal = { ...proposal, status: 'applied' };
+      const ack = vi.spyOn(consoleApi, 'sent').mockResolvedValue(applied);
+      mount(proposal);
+      fireEvent.click(button(open));
+      fireEvent.click(button('Enviar agora'));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Enviar agora' })).toBeNull(),
+      );
+      expect(ack).not.toHaveBeenCalled();
+      expect(onResult).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: receipt })).toBeNull();
+
+      mocks.sync.mockResolvedValueOnce({
+        status: 'completed',
+        operationId: id,
+        chartIndex: 0,
+        validationErrors: [],
+      });
+      fireEvent.click(button(open));
+      fireEvent.click(button('Enviar agora'));
+      await waitFor(() => expect(onResult).toHaveBeenCalledWith(applied));
+      expect(ack).toHaveBeenCalledExactlyOnceWith(proposal, 'applied', undefined);
+      expect(mocks.sync).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
+
+    it.each([null, 'ML_REAUTH_REQUIRED'])(
+      'records another 403 (code %s) as unconfirmed and does not offer to send again',
+      async (code) => {
+        refuse(code);
+        const ack = vi
+          .spyOn(consoleApi, 'sent')
+          .mockResolvedValue({ ...proposal, status: 'unconfirmed' });
+        mount(proposal);
+        fireEvent.click(button(open));
+        fireEvent.click(button('Enviar agora'));
+        await waitFor(() =>
+          expect(ack).toHaveBeenCalledExactlyOnceWith(proposal, 'unconfirmed', refusal),
+        );
+        expect(screen.queryByRole('button', { name: open })).toBeNull();
+        expect(button(receipt)).toBeTruthy();
+      },
+    );
   });
   it('pairs private thumbnails with the proposed order instead of the upload order', async () => {
     const first = { ...buildFotoRefsFromArquivoId('one'), variantePath: null };

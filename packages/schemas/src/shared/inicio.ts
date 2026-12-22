@@ -8,7 +8,12 @@ import { ESTADO_FRETE, ESTADOS_FRETE_NAO_POSTADO } from './frete';
 export type QueryScalar = string | number | boolean | null;
 export type QueryPredicate =
   | { field: string; op: 'eq' | 'lt' | 'lte' | 'gt' | 'gte'; value: QueryScalar }
-  | { field: string; op: 'in'; value: readonly QueryScalar[] }
+  /**
+   * `fanOut` asks the client pipeline builder for one indexed branch per value
+   * instead of an `in`; see `buildPipeline` in `@delfrance/data`. Every other
+   * translation ignores it, and the rows are the same either way.
+   */
+  | { field: string; op: 'in'; value: readonly QueryScalar[]; fanOut?: true }
   | { and: readonly QueryPredicate[] }
   | { or: readonly QueryPredicate[] };
 
@@ -235,11 +240,13 @@ export const vendedoresPedidoSchema = z.array(
   z.strictObject({ uid: vendedorUidSchema, nome: z.string().trim().min(1) }),
 );
 
+/** The seller's orders under both stored ref forms. Most sellers match few rows, hence `fanOut`. */
 export function vendedorPedidoPredicado(uid: string): QueryPredicate {
   return {
     field: 'vendedorPedidoOuterRef',
     op: 'in',
     value: [`documents/usuarios/${uid}`, `usuarios/${uid}`],
+    fanOut: true,
   };
 }
 

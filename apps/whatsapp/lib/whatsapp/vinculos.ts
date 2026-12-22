@@ -29,6 +29,7 @@ import type {
   valuePayloadSchema,
   IncomingMessage,
 } from '@delfrance/integrations-whatsapp-cloud-api';
+import { conteudoDaMensagem } from './conteudo';
 import { mensagemDocId, sha256Hex } from './ids';
 import {
   identidadesDoContato,
@@ -145,7 +146,7 @@ export async function guardarContatoPendente(
         value: JSON.parse(JSON.stringify({ ...value, messages: [message], statuses: undefined })),
         sourceNotificationId,
         timestamp: contato.timestamp,
-        conteudo: message.text?.body ?? media?.caption ?? message.system?.body ?? null,
+        conteudo: conteudoDaMensagem(message) ?? media?.caption ?? null,
         arquivoId,
         anexoTipo: media ? message.type : null,
         processada: false,

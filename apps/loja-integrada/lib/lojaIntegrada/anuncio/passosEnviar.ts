@@ -1,9 +1,9 @@
 /**
  * The Enviar's steps (master plan step 11): `conferir-cadastro`, the `corpo` of the main product and
  * of each linked variation, and the `mostrar` of a variation this run holds hidden. Its table also
- * names the create (`criacaoAnuncio.ts`) and a hidden variation's `preco` and `estoque`
- * (`publicacaoFilho.ts`). A step the Enviar reaches that has no executor ends the job in the
- * dispatch (`passo-nao-construido`).
+ * names the create (`criacaoAnuncio.ts`), a hidden variation's `preco` and `estoque`
+ * (`publicacaoFilho.ts`) and the main product's photo steps (`passosFotos.ts`). A step the Enviar
+ * reaches that has no executor ends the job in the dispatch (`passo-nao-construido`).
  *
  * `corpo`, at most ONE store write per task: the member's ERP side, read at the task; its deciding
  * GET, identity and the brake (`lerMembroLi`); the trash and the block; the SKU, exactly; for the
@@ -15,7 +15,8 @@
  * documents mirror what the store showed (`produtos/espelhoVinculoLi.ts`), except under a dry run. A
  * variation whose edit settled with no problem then gets its price and stock tasks
  * (`tarefasDoFilho.ts`), before the checkpoint; a variation this run created never does (a
- * `TypeError`).
+ * `TypeError`). The main product's settled detail is judged for its photos too, with no more calls:
+ * with none to send or delete, its photo steps are skipped.
  *
  * `corpo` of a variation an earlier run left hidden (`ocultos`, still naming its store id): the same
  * deciding GET and refusals. Shown in the store since with its stock managed, it is edited as any
@@ -78,6 +79,13 @@ import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../c
 import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
 import { pularNoMembroLi } from './decidirPasso';
+import {
+  type FotosNoCorpoLi,
+  executarApagarFotoLi,
+  executarConferirFotosLi,
+  executarFotoLi,
+  fotosNoCorpoLi,
+} from './passosFotos';
 import { ACAO_REATIVAR_LI } from './passosStatus';
 import {
   executarCriarLi,
@@ -553,8 +561,10 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
   const ed = edicaoErpDoPaiLi(d, idLi, lido.erp);
   if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, m.f0);
   const notas = [...notasDaEdicaoLi(e, quem, ed.notas), ...sobrasNaLojaLi(e, d)];
+  const aoAssentar = (detalhe: ProdutoCompletoDetalheLi) => fotosNoCorpoLi(e, idLi, detalhe);
   if (ed.descricao === null) {
-    return escreverMembro(e, m, quem, { produto: ed.produto, notas, memoria: [], descricao: null });
+    const w = { produto: ed.produto, notas, memoria: [], descricao: null, aoAssentar };
+    return escreverMembro(e, m, quem, w);
   }
   const guardada = e.doc.descricaoNaLoja;
   const naLoja = textoDaLojaLi(d);
@@ -570,6 +580,7 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
       notas,
       memoria: [],
       descricao: ed.descricao,
+      aoAssentar,
     });
   }
   // The store's own form of our text: repeated as it holds it.
@@ -582,7 +593,8 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
     ...m,
     naoGuardou: tirarCampo(m.naoGuardou, CAMPO_PRODUTO_LI.descricao),
   };
-  return escreverMembro(e, lidoSemDescricao, quem, { produto, notas, memoria, descricao: null });
+  const w = { produto, notas, memoria, descricao: null, aoAssentar };
+  return escreverMembro(e, lidoSemDescricao, quem, w);
 }
 
 async function corpoDoFilho(
@@ -672,6 +684,11 @@ interface EscritaDoMembroLi {
   readonly descricao: string | null;
   /** The variation's show (`mostrar`): the body carries `ativo: true`, and no queue task follows. */
   readonly mostrar?: true;
+  /**
+   * Asked once the edit settled, of the detail it settled on: more notes, and the members to store.
+   * Not on a look nor on a refusal.
+   */
+  readonly aoAssentar?: (detalhe: ProdutoCompletoDetalheLi) => Promise<FotosNoCorpoLi | null>;
 }
 
 /**
@@ -688,12 +705,22 @@ async function escreverMembro(
   const { aberto, base, alvo, idLi, f0, naoGuardou } = m;
   const { produtoId } = quem;
   const d = base.detalhe;
+  const assentado = async (
+    detalhe: ProdutoCompletoDetalheLi,
+    fatos: readonly FatoAnuncioLi[],
+    notas: readonly NotaAnuncioLi[],
+  ): Promise<DesfechoDoPassoLi> => {
+    const mais = w.aoAssentar === undefined ? null : await w.aoAssentar(detalhe);
+    if (mais === null) return feito(fatos, notas);
+    return feito(fatos, [...notas, ...mais.notas], { membros: mais.membros });
+  };
   const diferentes = camposDiferentesLi(valoresDoCorpoLi(w.produto), valoresDoProdutoLi(d)).filter(
     (c) => !naoGuardou.includes(c),
   );
   if (diferentes.length === 0) {
     const filas = w.mostrar === true ? [] : await filasDoFilhoLi(e, quem);
-    return feito([...f0, ...w.memoria], [...w.notas, ...naoGuardouLi(e, naoGuardou), ...filas]);
+    const notas = [...w.notas, ...naoGuardouLi(e, naoGuardou), ...filas];
+    return assentado(d, [...f0, ...w.memoria], notas);
   }
 
   const impressao = impressaoDoCorpoLi(d, w.produto, {
@@ -726,7 +753,8 @@ async function escreverMembro(
         return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
       }
       const simulacao = simulacaoLi(e, quem.rotulo);
-      return feito([...f0, ...w.memoria], [...w.notas, ...naoGuardouLi(e, naoGuardou), simulacao]);
+      const notas = [...w.notas, ...naoGuardouLi(e, naoGuardou), simulacao];
+      return assentado(d, [...f0, ...w.memoria], notas);
     }
     case 'sem-restauracao': {
       const params = { rotulo: quem.rotulo, acao };
@@ -778,10 +806,8 @@ async function escreverMembro(
   const filas = await filasDoFilhoLi(e, quem);
   const mudados = diferentes.filter((c) => !naoGuardados.includes(c));
   const trocados = quem.pai ? trocadosNaLojaLi(d, w.produto, mudados) : [];
-  return feito(
-    [tirar, ...memoriaFinal],
-    [...w.notas, ...naoGuardouLi(e, campos), ...trocados, ...filas],
-  );
+  const notas = [...w.notas, ...naoGuardouLi(e, campos), ...trocados, ...filas];
+  return assentado(volta.detalhe, [tirar, ...memoriaFinal], notas);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -853,7 +879,8 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
 
 /**
  * Enviar: the main product's catalogue check, then each member's edit, or its create, price, stock
- * and show, then (with "Mostrar na loja") the gate and the main product's show, then its end.
+ * and show, then the main product's photos, then (with "Mostrar na loja") the gate and the main
+ * product's show, then its end.
  */
 export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
   conferirNoInicio: inicioDaPublicacaoLi,
@@ -864,6 +891,9 @@ export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
     [ETAPA_ANUNCIO_LI.preco]: { executar: executarPrecoDoFilhoLi },
     [ETAPA_ANUNCIO_LI.estoque]: { executar: executarEstoqueDoFilhoLi },
     [ETAPA_ANUNCIO_LI.mostrar]: { executar: executarMostrarLi },
+    [ETAPA_ANUNCIO_LI.foto]: { executar: executarFotoLi },
+    [ETAPA_ANUNCIO_LI.conferirFotos]: { executar: executarConferirFotosLi },
+    [ETAPA_ANUNCIO_LI.apagarFoto]: { executar: executarApagarFotoLi },
     // With "Mostrar na loja": the gate and the main product's show, as a Reativar's.
     ...ACAO_REATIVAR_LI.passos,
   },

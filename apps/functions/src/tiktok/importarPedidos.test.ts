@@ -247,6 +247,7 @@ describe('TikTok Shop CSV', () => {
         FORMA_PAGAMENTO.outros,
         'TikTok Cartão + Saldo',
       ],
+      ['Pix + Saldo do TikTok Shop', FORMA_PAGAMENTO.outros, 'TikTok Pix + Saldo'],
       ['Apple Pay', carteira, 'TikTok Shop'],
       ['Google Pay', carteira, 'TikTok Shop'],
     ];
@@ -257,14 +258,14 @@ describe('TikTok Shop CSV', () => {
     // Near-misses stay unrecognised: the match is exact, with no case or
     // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels), a
     // debit-only label is not folded into the combined label's answer, and the
-    // balance is mapped only in the one combination seen in an export.
+    // balance is mapped only in the two combinations seen in an export.
     for (const metodo of [
       'PIX',
       'Cartao de credito',
       'Cartão de crédito'.normalize('NFD'),
       'Cartão de débito',
       'Saldo do TikTok Shop',
-      'Pix + Saldo do TikTok Shop',
+      'Pix + Saldo',
       'Cartão de crédito/débito + Saldo',
     ]) {
       expect(() => ler(metodo), metodo).toThrow(
@@ -376,6 +377,7 @@ describe('TikTok Shop CSV', () => {
   it.each([
     ['Cartão de crédito/débito', 'TikTok Cartão'],
     ['Cartão de crédito/débito + Saldo do TikTok Shop', 'TikTok Cartão + Saldo'],
+    ['Pix + Saldo do TikTok Shop', 'TikTok Pix + Saldo'],
   ])('saves a %j order as one "outros" payment named %j', async (metodo, descricaoPagamento) => {
     const { db, docs } = firestore();
     const arquivo = csv({ 'Payment Method': metodo, 'Order Amount': 'BRL 61,33' });

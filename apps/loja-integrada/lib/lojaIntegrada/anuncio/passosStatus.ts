@@ -168,9 +168,9 @@ function idLiDaRaiz(e: EntradaDoPassoLi): number | null {
 }
 
 /**
- * The root's store id for a gate step, which never runs for a root with no store id: a Reativar's
- * from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it created included,
- * else as its link names it.
+ * The root's store id for a gate or photo step, which never runs for a root with no store id: a
+ * Reativar's from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it
+ * created included, else as its link names it.
  */
 async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
   const idLi =
@@ -210,7 +210,7 @@ async function mostradoLi(
   }
   await espelharMembroLi(e, { produtoId: raiz, idLi, pai: true }, d);
   await marcarProdutoPublicado(e.db, raiz);
-  const f = fimDoEnviar(e, {});
+  const f = fimDoEnviar(e, {}, notas);
   const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId: raiz, tirar: idLi };
   return fim({ ...f, fatos: [...fatos, mostrado, ...f.fatos], notas: [...notas, ...f.notas] });
 }
@@ -301,6 +301,26 @@ async function erroDoPai(
     return fim(erro({ codigo, params: { rotulo, id, pai: true } }, fatos));
   }
   return fim(erro({ codigo, params: { rotulo, id } }, fatos));
+}
+
+/**
+ * The main product as a gate, show or photo step reads it: {@link lerPaiLi} on the root's store id,
+ * and the step's end when the store has it no more, in the trash or blocked.
+ */
+export async function lerPaiNaLojaLi<L extends LeituraDoDetalheLi>(
+  e: EntradaComMotorLi,
+  leitura: L,
+): Promise<MembroLidoLi<L> | DesfechoDoPassoLi> {
+  const idLi = await idLiDaRaizNaLoja(e);
+  const pai = await lerPaiLi(e, idLi, leitura);
+  if (pai.kind === 'ausente') {
+    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
+  }
+  if (pai.kind === 'desfecho') return pai.desfecho;
+  const { removido, bloqueado } = pai.base.detalhe;
+  if (removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, pai.f0);
+  if (bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, pai.f0);
+  return pai;
 }
 
 /**
@@ -449,16 +469,10 @@ const precoDaLinhaAcimaDeZeroLi = (r: ResultadoIdPrecoLi | undefined) =>
 /** The `gate` step (module header). Writes nothing to the store. */
 async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao, produtoId: raiz } = e.doc;
-  const idLi = await idLiDaRaizNaLoja(e);
-  const pai = await lerPaiLi(e, idLi, 'produto-imagens');
-  if (pai.kind === 'ausente') {
-    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
-  }
-  if (pai.kind === 'desfecho') return pai.desfecho;
+  const pai = await lerPaiNaLojaLi(e, 'produto-imagens');
+  if (pai.kind !== 'lido') return pai;
   const d = pai.base.detalhe;
   const { f0 } = pai;
-  if (d.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
-  if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
   if (d.ativo === true) {
     // An Enviar's end reads the complete detail: `mostrar-pai` takes it from here.
     if (acao !== ACAO_ANUNCIO_LI.enviar) return fim(concluido(acao, f0, []));
@@ -529,7 +543,7 @@ async function fimDoEnviarSimuladoLi(
   fatos: readonly FatoAnuncioLi[],
   notas: readonly NotaAnuncioLi[],
 ): Promise<DesfechoDoPassoLi> {
-  const f = fimDoEnviar(e, {});
+  const f = fimDoEnviar(e, {}, notas);
   if (f.estado === ESTADO_ANUNCIO_LI.erro) {
     return fim({ ...f, fatos: [...fatos, ...f.fatos], notas: [...notas, ...f.notas] });
   }
@@ -540,16 +554,10 @@ async function fimDoEnviarSimuladoLi(
 /** The `mostrar-pai` step (module header). */
 async function executarMostrarPai(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao } = e.doc;
-  const idLi = await idLiDaRaizNaLoja(e);
-  const pai = await lerPaiLi(e, idLi, 'produto-completo');
-  if (pai.kind === 'ausente') {
-    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
-  }
-  if (pai.kind === 'desfecho') return pai.desfecho;
+  const pai = await lerPaiNaLojaLi(e, 'produto-completo');
+  if (pai.kind !== 'lido') return pai;
   const d = pai.base.detalhe;
-  const { f0 } = pai;
-  if (d.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
-  if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
+  const { f0, idLi } = pai;
   // Someone showed it meanwhile.
   if (d.ativo === true) return mostradoLi(e, idLi, d, f0, []);
 
