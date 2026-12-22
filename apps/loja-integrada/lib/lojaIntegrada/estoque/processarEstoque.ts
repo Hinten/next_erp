@@ -31,7 +31,8 @@
  *     whose hint names the record deleted — else the query) — not for a kit its components bound,
  *     whose own record never feeds S — and the bounding components'; then the plan.
  *     `consultar-estoques` ⇒ ONE listing of any record at any depósito, then the plan again (the
- *     never-had-stock hold, read literally: only a produto with no record ANYWHERE is held). Only
+ *     never-had-stock hold, read literally: only a produto with no record ANYWHERE is held;
+ *     `deps.zeroSeNuncaTeveEstoque`, set by a publish's stock step only, skips that hold). Only
  *     an `enviar` pays the duplicate-link probe, and a hit plans again (`vinculo-duplicado`).
  *     `retido`, `estoque-ambiguo` and `vinculo-duplicado` are one WARNING line each; their
  *     per-conta avisos are the daily reconcile's (a send run raising them would overwrite the
@@ -249,6 +250,11 @@ export interface DepsEstoqueLi extends DepsEscritaLi {
   readonly tentativa: number;
   /** The stock queue's producer, for the ONE `deriva` follow-up. */
   readonly agendador: AgendadorEstoqueLi;
+  /**
+   * Set by a publish only, for a variation it holds hidden: the plan skips the never-had-stock hold
+   * (`planoEstoqueLi.ts`). Absent: the hold applies. Never a payload field.
+   */
+  readonly zeroSeNuncaTeveEstoque?: boolean;
 }
 
 /** Why a run stopped BEFORE the write context: zero credential reads, zero store calls. */
@@ -371,6 +377,7 @@ async function planejar(
   depositoId: string,
   produto: ProdutoEstoqueLi,
   links: readonly unknown[],
+  zero: boolean,
 ): Promise<PlanoEstoqueLi> {
   const restrito = kitRestritoLi(produto);
   // A delete's hint names the record that was DELETED: reading it buys nothing (a record
@@ -393,6 +400,7 @@ async function planejar(
     apagado: tarefa.apagado,
     temEstoqueEmQualquerDeposito: null,
     duplicado: false,
+    zeroSeNuncaTeveEstoque: zero,
   };
   let plano = planoEstoqueLi(entrada);
   if (plano.tipo === 'consultar-estoques') {
@@ -474,7 +482,8 @@ export async function processarTarefaEstoqueLi(
   if (vinculos.tipo !== 'vinculado') return pulado(vinculos.tipo);
 
   // 7. The records and the plan.
-  const plano = await planejar(db, tarefa, depositoId, produto, links);
+  const zero = deps.zeroSeNuncaTeveEstoque === true;
+  const plano = await planejar(db, tarefa, depositoId, produto, links, zero);
   switch (plano.tipo) {
     case 'sem-vinculo':
     case 'pai':

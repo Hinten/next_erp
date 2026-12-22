@@ -155,7 +155,7 @@ describe('MCP protocol', () => {
     expect(() => boundedJson(JSON.parse('{"ok":{"__proto__":true}}'))).toThrow();
     expect(() => boundedJson({ preco: Infinity })).toThrow();
   });
-  it('requires a configured, freshly signed-in operator and rejects unsafe redirects', () => {
+  it('requires a configured operator, can require a recent login and rejects unsafe redirects', () => {
     vi.stubEnv('ERP_MCP_UID', user.uid);
     vi.stubEnv('ERP_MCP_ENABLED', '1');
     expect(() => owner('unknown')).toThrow();
@@ -309,6 +309,7 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
     // A new product's size chart travels in its own proposal, not in a second round.
     expect(GUIA_CADASTRO).toMatch(/tabelaMedidas de propor_produto/);
+    expect(GUIA_CADASTRO).toMatch(/não é preciso conta do Mercado Livre nem integracaoId/);
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });

@@ -8,6 +8,7 @@ import type { z } from 'zod';
 import { coerceToMicros, nowMicros } from '@delfrance/core/datetime';
 import { centavosDeReais } from '@delfrance/core/money';
 import { canalDecideOEstado, isAlreadyExists } from '@delfrance/data/admin';
+import { temEfeitoAplicado } from '@delfrance/data/pedido';
 import {
   incidenteCollection,
   linkPgtoMercadoPagoCollection,
@@ -23,6 +24,8 @@ import {
   TIPO_INCIDENTE,
   estadoAoGerarLinkPagamento,
   estadoPedidoSchema,
+  estoqueAplicadoSchema,
+  temMarcadorEstoqueLegado,
   type EstadoPedido,
   type LinkPgtoMercadoPago,
   type MotivoRecusaLink,
@@ -367,11 +370,34 @@ export type ResultadoLiberacao =
   | { kind: 'manter'; motivo: MotivoManterLinkExpirado }
   | { kind: 'pedidoInexistente' };
 
+const FRASE_ESTOQUE_DEVOLVIDO = ' O estoque deste pedido é devolvido automaticamente.';
+const FRASE_ESTOQUE_NAO_DEVOLVIDO =
+  ' ATENÇÃO: o estoque deste pedido NÃO foi devolvido automaticamente, porque o ERP não tem o ' +
+  'registro das quantidades movimentadas. Confira o estoque dos itens.';
+
+/**
+ * What the release does to this pedido's stock, as the incidente's last sentence.
+ * It must match what `onPedidoEstoqueSync` will do with the estado write:
+ *  - a snapshot with an applied effect → the sync reverses it;
+ *  - legacy markers without a snapshot, or an unreadable snapshot → the sync skips
+ *    the pedido, so its stock stays where it is and a human has to look;
+ *  - anything else holds no stock → nothing to say.
+ */
+function fraseDoEstoque(pedido: DocumentData): string {
+  if (temMarcadorEstoqueLegado(pedido)) return FRASE_ESTOQUE_NAO_DEVOLVIDO;
+  if (pedido.estoqueAplicado == null) return '';
+  const aplicado = estoqueAplicadoSchema.safeParse(pedido.estoqueAplicado);
+  if (!aplicado.success) return FRASE_ESTOQUE_NAO_DEVOLVIDO;
+  return temEfeitoAplicado(aplicado.data) ? FRASE_ESTOQUE_DEVOLVIDO : '';
+}
+
 /**
  * Release a pedido whose payment links all lapsed unpaid: `aguardandoConfirmacaoDePagamento`
  * → `pagamentoNaoRealizado`, which drops its stock reservation
- * (`onPedidoEstoqueSync` acts on the estado write alone). Called by the scheduled
- * check each link batch enqueues and by the daily backstop sweep.
+ * (`onPedidoEstoqueSync` acts on the estado write alone) — except on a Flutter-era
+ * pedido, which that sync skips; the incidente says which ({@link fraseDoEstoque}).
+ * Called by the scheduled check each link batch enqueues and by the daily backstop
+ * sweep.
  *
  * Class A: EVERY input is read inside this callback — the pedido, the whole link
  * and pagamento subcollections, the integração (`canalDecideOEstado`, fails CLOSED
@@ -455,7 +481,8 @@ export async function liberarPedidoComLinksExpirados(
         tipo: TIPO_INCIDENTE.outros,
         motivoDoIncidente:
           'Pedido movido automaticamente para "Pagamento não realizado": todos os links de ' +
-          'pagamento do Mercado Pago expiraram sem pagamento. A reserva de estoque foi devolvida.',
+          'pagamento do Mercado Pago expiraram sem pagamento.' +
+          fraseDoEstoque(pedidoSnap.data() ?? {}),
         timestamp: agoraUs,
         ultimaModificacao: agoraUs,
       }) as DocumentData,

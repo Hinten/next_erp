@@ -145,6 +145,9 @@ function fixture() {
   const db = {
     collection: (collection: string) => ({
       doc: (id: string) => ({ path: collection + '/' + id }),
+      orderBy() {
+        return { collection, select: () => ({ collection, limit: () => ({ collection }) }) };
+      },
       where: (field: string, _op: string, values: unknown) => ({
         collection,
         field,
@@ -172,7 +175,7 @@ function fixture() {
     }: {
       path?: string;
       collection: string;
-      field: string;
+      field?: string;
       values: unknown;
     }) => {
       if (path) return snap(path);
@@ -180,7 +183,7 @@ function fixture() {
         .filter(
           (ref) =>
             ref.substring(0, ref.lastIndexOf('/')) === collection &&
-            [values].flat().includes(docs[ref]![field]),
+            (!field || [values].flat().includes(docs[ref]![field])),
         )
         .map(snap);
       return { size: docsInQuery.length, docs: docsInQuery };
@@ -577,6 +580,121 @@ describe('size guides through the ERP proposal boundary', () => {
     expect((await call('propor_vinculo_tabela', target)).blocked).toEqual([
       expect.stringMatching(/variações de tamanho/),
     ]);
+  });
+});
+
+describe('size charts without a Mercado Livre account', () => {
+  const target = { integracaoId: undefined, produtoId: 'p', tabMediId: 'base' };
+  function unlisted() {
+    const f = fixture();
+    delete f.docs['produtos/p/produtoMercadoLivre/a'];
+    // Neither an account nor an answer from Mercado Livre exists here.
+    delete f.docs['integracao/acc'];
+    f.ctx.remote = undefined;
+    return f;
+  }
+  it('lists and reads the ERP charts with the guides of every account', async () => {
+    const { call, docs } = unlisted();
+    docs['tabMedi/base']!.tabelasDeMedidasMercadoLivre = {
+      zeta: { tabelas: [local] },
+      acc: { tabelas: [sent] },
+      broken: { tabelas: 'x' },
+    };
+    const found = await call('buscar_tabelas_medidas', { integracaoId: undefined });
+    expect(found.preview.tabelas).toEqual([
+      {
+        tabMediId: 'base',
+        nome: 'Base',
+        codigo: null,
+        guias: [
+          {
+            integracaoId: 'acc',
+            chartIndex: 0,
+            nome: 'Blusa',
+            id: '501',
+            dominio: 'MLB-T_SHIRTS',
+          },
+          { integracaoId: 'zeta', chartIndex: 0, nome: 'Blusa', id: null, dominio: 'MLB-T_SHIRTS' },
+        ],
+      },
+    ]);
+    const table = await call('obter_tabela_medidas', { integracaoId: null, tabMediId: 'base' });
+    expect(table.preview).toMatchObject({
+      integracaoId: null,
+      fotos: 0,
+      guias: [
+        { integracaoId: 'acc', chartIndex: 0, rows: sent.rows },
+        { integracaoId: 'zeta', chartIndex: 0, rows: local.rows },
+      ],
+    });
+    expect(table.warnings).toEqual([expect.stringContaining('broken')]);
+  });
+  it('asks for the account wherever Mercado Livre is consulted', async () => {
+    const { call } = unlisted();
+    for (const [name, fields] of [
+      ['buscar_tabelas_medidas', { origem: 'ml', dominio: 'MLB-T_SHIRTS' }],
+      ['buscar_tabelas_medidas', { origem: 'especificacoes', dominio: 'MLB-T_SHIRTS' }],
+      ['obter_tabela_medidas', { chartId: '501' }],
+    ] as const) {
+      expect(() => chartRead(name, fields)).toThrow(/Informe integracaoId/);
+      await expect(call(name, { integracaoId: undefined, ...fields })).rejects.toThrow(
+        /Informe integracaoId/,
+      );
+    }
+    expect(chartRead('buscar_tabelas_medidas', {})).toBeUndefined();
+    expect(chartRead('obter_tabela_medidas', { tabMediId: 'base' })).toBeUndefined();
+    // An unusable account says how to go on without it.
+    await expect(call('buscar_tabelas_medidas', {})).rejects.toThrow(/inativa.*omita integracaoId/);
+    for (const name of [
+      'propor_tabela_medidas',
+      'propor_alteracao_tabela',
+      'preparar_envio_tabela_ml',
+    ])
+      expect(marketplaceTools[name]!.schema.shape.integracaoId.safeParse(undefined).success).toBe(
+        false,
+      );
+  });
+  it('links an unlisted product by its size rows and says what was not checked', async () => {
+    const { call, docs, tx } = unlisted();
+    const result = await call('propor_vinculo_tabela', target);
+    expect(result.blocked).toEqual([]);
+    expect(result.warnings).toEqual([
+      'O vínculo não republica anúncios.',
+      expect.stringMatching(/sem consultar o Mercado Livre/),
+    ]);
+    expect(result.preview).toMatchObject({
+      integracaoId: null,
+      guias: [{ integracaoId: 'acc', cobertura: [{ produtoId: 'c', linha: 1, tamanho: 'P' }] }],
+    });
+    result.apply!();
+    expect(tx.update).toHaveBeenCalledWith(
+      { path: 'produtos/p' },
+      { tabelaDeMedidasModaUid: 'documents/tabMedi/base', ultimaModificacao: expect.any(Number) },
+    );
+    await expect(call('propor_vinculo_tabela', { ...target, chartIndex: 0 })).rejects.toThrow(
+      /Informe também integracaoId/,
+    );
+    docs['produtos/p']!.tabelaDeMedidasModaUid = 'documents/tabMedi/base';
+    expect((await call('propor_vinculo_tabela', target)).blocked).toEqual([
+      'O produto já usa esta tabela.',
+    ]);
+    // Near miss: the same option id under another size group is not this size.
+    docs['produtos/p']!.tabelaDeMedidasModaUid = null;
+    docs['produtos/c']!.variacoesUid = [varianteFakePath('OUTRO', 'P')];
+    expect((await call('propor_vinculo_tabela', target)).blocked).toEqual([
+      expect.stringMatching(/Nenhuma guia da tabela/),
+    ]);
+  });
+  it('keeps blocking a product listed in any account', async () => {
+    const { call, docs } = unlisted();
+    docs['produtos/p/produtoMercadoLivre/a'] = { contaOuterRef: 'documents/integracao/outra' };
+    for (const name of ['propor_vinculo_tabela', 'avaliar_compatibilidade_tabela'])
+      expect((await call(name, target)).blocked).toEqual([
+        expect.stringMatching(/tem anúncio no Mercado Livre \(conta outra\)/),
+      ]);
+    // A listing with no account is still a listing.
+    docs['produtos/p/produtoMercadoLivre/a'] = {};
+    expect((await call('propor_vinculo_tabela', target)).blocked).toHaveLength(1);
   });
 });
 

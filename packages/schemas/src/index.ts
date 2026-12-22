@@ -2302,7 +2302,8 @@ export * from './tiktokCsv';
 export {
   alternativasBuscaPedido,
   buscaInteligentePedido,
-  rastreioCorreios,
+  normalizarRastreio,
+  rastreioConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';

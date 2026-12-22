@@ -267,9 +267,10 @@ export interface RecusaDeEstoque {
    * MILLISECONDS. The TIME half of the skip set — omit it for every refusal a
    * future reading can lift.
    *
-   * ⚠️ Only the promotion arm supplies it, and only because a promotion ending
-   * moves no `item_status`: a fingerprint-based skip would latch for ever on a
-   * listing whose reserved stock simply expired.
+   * ⚠️ Two refusals supply it, and both leave the two readings above `null`: a
+   * promotion lock (a promotion ending moves no `item_status`) and a code nobody
+   * taught us (it does not say what caused it). A fingerprint on either would
+   * latch for ever on a listing whose readings have no reason to move.
    */
   readonly ate?: number | null;
 }
@@ -443,8 +444,8 @@ export async function registrarEnvioParcial(
 /**
  * A refusal covering the whole listing.
  *
- * It records the diagnosis AND both fingerprint halves, so the gate can skip
- * this listing until one of the two readings moves. It writes no quantity: a
+ * It records the diagnosis and what lifts the skip: both fingerprint halves, or
+ * `ate` alone. It writes no quantity: a
  * refused send sent nothing, and leaving the previous `estoqueEnviado` in place
  * keeps the honest answer to "what does Shopee currently hold".
  *

@@ -1,7 +1,7 @@
 import { buildSimilarityRegExp } from '@delfrance/data/pipeline-queries';
 import { formasDocumento } from '@/lib/clientes/documento';
 import type { FieldConfig } from '@delfrance/ui';
-import { buscaNumeroPedido, normalizeDocumento, rastreioCorreios } from '@delfrance/schemas';
+import { buscaNumeroPedido, normalizeDocumento, rastreioConhecido } from '@delfrance/schemas';
 
 export type ModoBusca = 'Inteligente' | 'Endereço' | 'Rastreio';
 
@@ -25,8 +25,7 @@ export function identificarBusca(input: string, modo: ModoBusca, canReadOrders: 
   const value = input.trim();
   const endereco = { tipo: 'Endereço', value } as const;
   if (modo === 'Endereço') return endereco;
-  const codigo =
-    rastreioCorreios(value) ?? (/^BR\d{12}[A-Z]$/i.test(value) ? value.toUpperCase() : null);
+  const codigo = rastreioConhecido(value);
   if (modo === 'Rastreio' || codigo) return { tipo: 'Rastreio', value: codigo ?? value } as const;
   const doc = filtroDocumento(value);
   const numero = buscaNumeroPedido(value);

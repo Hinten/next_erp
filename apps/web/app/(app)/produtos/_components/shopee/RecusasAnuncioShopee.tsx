@@ -131,8 +131,9 @@ export function RecusasAnuncioShopee({ link, agoraMs }: RecusasAnuncioShopeeProp
  *   "it comes back when the listing changes" would be false.
  * - STATE only — it lifts when the listing's reading moves. No deadline is
  *   printed: one that is absent or already past is not what holds it.
- * - both — a promotion refusal records the fingerprint beside its deadline, so
- *   after the deadline the STATE half still holds until the reading moves.
+ * - both — only on a refusal stored before 2026-12-22, when a promotion lock
+ *   recorded the fingerprint beside its deadline: after the deadline the STATE
+ *   half still holds until the reading moves.
  */
 function fraseDaSuspensao(
   { tempo, estado }: { readonly tempo: boolean; readonly estado: boolean },

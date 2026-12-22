@@ -122,6 +122,63 @@ describe('arquivoSchema', () => {
     expect(typeof out.criadoEm).toBe('number');
     expect(out.criadoEm).toBeGreaterThanOrEqual(before);
   });
+
+  it('keeps a derivative pixel size, and accepts null', () => {
+    const out = arquivoSchema.parse({
+      filetype: 'image',
+      filename: 'abc_jpeg.jpeg',
+      larguraPx: 1200,
+      alturaPx: 800,
+    });
+    expect(out.larguraPx).toBe(1200);
+    expect(out.alturaPx).toBe(800);
+
+    const nulls = arquivoSchema.parse({
+      filetype: 'image',
+      filename: 'abc_jpeg.jpeg',
+      larguraPx: null,
+      alturaPx: null,
+    });
+    expect(nulls.larguraPx).toBeNull();
+    expect(nulls.alturaPx).toBeNull();
+  });
+
+  // Every other writer (browser upload, marketplace imports) full-parses its doc
+  // without these keys. `.optional()` keeps them ABSENT there; a `.default(null)`
+  // would make each of those writers start storing two null keys.
+  it('leaves the pixel size keys absent when the doc has none', () => {
+    const out = arquivoSchema.parse({ filetype: 'image', filename: 'abc.jpeg' });
+    expect('larguraPx' in out).toBe(false);
+    expect('alturaPx' in out).toBe(false);
+  });
+
+  it.each([
+    ['zero', 0],
+    ['negative', -1],
+    ['fractional', 1200.5],
+    ['a numeric string', '1200'],
+    ['above the safe integer range', 2 ** 53],
+  ])('refuses a pixel size that is %s', (_label, value) => {
+    for (const key of ['larguraPx', 'alturaPx']) {
+      const doc = { filetype: 'image', filename: 'abc_jpeg.jpeg', [key]: value };
+      expect(arquivoSchema.safeParse(doc).success, key).toBe(false);
+    }
+  });
+
+  // Near-misses of the refusals above: the smallest and the largest valid size, on each key.
+  it.each([
+    ['1', 1],
+    ['the largest safe integer', 2 ** 53 - 1],
+  ])('accepts a pixel size of %s on either key', (_label, value) => {
+    for (const key of ['larguraPx', 'alturaPx'] as const) {
+      const out = arquivoSchema.parse({
+        filetype: 'image',
+        filename: 'abc_jpeg.jpeg',
+        [key]: value,
+      });
+      expect(out[key], key).toBe(value);
+    }
+  });
 });
 
 describe('arquivoMeta', () => {

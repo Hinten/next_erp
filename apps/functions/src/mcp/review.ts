@@ -10,7 +10,7 @@ import {
 } from '@delfrance/data/admin/collections';
 import { docIdSchema, type MlSizeChart } from '@delfrance/schemas';
 import { findChartRow, mlUptinPreview } from '@delfrance/schemas/mercado-livre';
-import { authorize, denied, digest, expiry, recent, requireBits, type Principal } from './auth';
+import { authorize, denied, digest, expiry, requireBits, type Principal } from './auth';
 import { marketplaceRemote, marketplaceTools } from './marketplace';
 import { see } from './mlCommon';
 import { localChartLink } from './mlCharts';
@@ -212,6 +212,17 @@ export function canRun(actor: Principal, tool: Tool) {
     (actor.mask & tool.permissions) === tool.permissions
   );
 }
+/** The bits one call needs: naming an account also requires reading integrations. */
+function needed(tool: Tool, input: Record<string, unknown>) {
+  return tool.permissions | (input.integracaoId ? (tool.accountPermissions ?? 0n) : 0n);
+}
+function requireAccount(bits: bigint, tool: Tool, input: Record<string, unknown>) {
+  const required = needed(tool, input);
+  if ((bits & required) !== required)
+    throw new McpError(
+      'É necessário acesso de leitura a integrações para usar integracaoId. Omita-o para usar só os dados do ERP.',
+    );
+}
 export function boundedJson(value: unknown, limit = 400_000): string {
   const raw = JSON.stringify(value, (key, v: unknown) => {
     if (
@@ -238,7 +249,7 @@ function unpack(
   if (!lease && data.leaseUntil > Date.now())
     throw new McpError('Fotos em processamento. Aguarde até três minutos e recarregue a proposta.');
   const row = schema.parse(JSON.parse(z.string().parse(data.json)));
-  requireBits(bits, checkTool(row.tool).permissions);
+  requireBits(bits, needed(checkTool(row.tool), row.input));
   return row;
 }
 function persist(
@@ -302,7 +313,13 @@ async function remote(
   input: Record<string, unknown>,
 ) {
   if (!Object.hasOwn(marketplaceTools, name)) return;
-  await db.runTransaction((tx) => authorize(db, tx, actor, checkTool(name).permissions));
+  const tool = checkTool(name);
+  // Before any read of the account's listings and before Mercado Livre is asked anything.
+  requireAccount(
+    await db.runTransaction((tx) => authorize(db, tx, actor, tool.permissions)),
+    tool,
+    input,
+  );
   if (await localChartLink(db, name, input)) return;
   return marketplaceRemote(name, input, actor.uid);
 }
@@ -339,6 +356,7 @@ async function propose(
   const now = Date.now();
   return db.runTransaction(async (tx) => {
     const bits = await authorize(db, tx, actor, tool.permissions);
+    requireAccount(bits, tool, input);
     let prior: Proposal | undefined;
     if (tool.kind === 'proposal') {
       const snap = await tx.get(ref(db, key));
@@ -506,6 +524,7 @@ async function missing(db: Firestore, row: Proposal) {
   return missingFromProduct(
     row.preview,
     groups.map((g) => g.get('tipo') as unknown),
+    row.input,
   );
 }
 export async function runTool(
@@ -657,7 +676,7 @@ export async function review(
       );
       const items = snap.docs.flatMap((d) => {
         const row = schema.parse(JSON.parse(z.string().parse(d.get('json'))));
-        const perm = checkTool(row.tool).permissions;
+        const perm = needed(checkTool(row.tool), row.input);
         if ((bits & perm) !== perm) return [];
         const { send: _send, ...summary } = row;
         const { id, produtoId, nome } = row.input;
@@ -690,10 +709,8 @@ export async function review(
   }
   if (previous.revision !== command.revision) throw new McpError('Revisão desatualizada.');
   const approve = command.action === 'review' && command.decision === 'approve';
-  if (approve) {
-    recent(actor);
-    assertApproval(previous, command.confirmations);
-  }
+  // Any valid ERP session may approve, however old its login is.
+  if (approve) assertApproval(previous, command.confirmations);
   const external = approve ? await remote(db, actor, name, previous.input) : undefined;
   const promoter = approve ? promoters[name] : undefined;
   const owned = promoter?.owner(previous.input, key) ?? null;

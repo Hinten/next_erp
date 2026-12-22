@@ -2,8 +2,9 @@
  * The ERP reads an Enviar decides on (master plan step 11). At its job's `seq` 0: the conta, the
  * root and its variations as pre-flight members, every grupo, the root's description and size
  * chart, and what the price, stock and listing valves allow. At each member's `corpo` task: what that
- * member's edit takes. Firestore only and never cached: every read here decides a run. No store call,
- * no credential. A fact that cannot be read is thrown, never read as absent.
+ * member's edit takes. For the photos: the family's stored photo lists, and how many product photos
+ * they hold. Firestore only and never cached: every read here decides a run. No store call, no
+ * credential. A fact that cannot be read is thrown, never read as absent.
  *
  * A KIT member's weight and box are computed from its components here, at the task that uses them
  * (#2358, `dimensoesKitLi.ts`), never read from the kit; a kit takes nothing from the family root's
@@ -24,6 +25,7 @@ import {
   type MembroDoPreflightLi,
   PRODUTO_EXTRA_DATA_DOC_ID,
   type TabelaDaDescricaoLi,
+  candidatasDeFotosLi,
   comporDescricaoLi,
   ehKitLi,
   lerRefTabelaDeMedidas,
@@ -114,22 +116,29 @@ export function modoDoEnviarLi(ambiente: AmbienteLi, contaId: string, raizId: st
 }
 
 /** The produtos naming the root as parent, in `ordem` (a missing one last), then by id. */
-async function lerFilhosLi(
+async function lerDocsDosFilhosLi(
   db: Firestore,
-  contaId: string,
   raizId: string,
-): Promise<MembroDoPreflightLi[]> {
+): Promise<{ readonly id: string; readonly dados: DadosLi }[]> {
   const snap = await produtoCollection
     .ref(db, {})
     .where('paiId', '==', raizId)
     .limit(MAX_VARIACOES_LI + 2)
     .get();
-  const docs = snap.docs
+  return snap.docs
     .filter((d) => d.id !== raizId)
     .map((d) => ({ id: d.id, dados: d.data() as DadosLi }))
     .sort((a, b) => ordemDe(a.dados) - ordemDe(b.dados) || (a.id < b.id ? -1 : 1));
+}
+
+/** Those variations as pre-flight members, each with its links and its store id's other owner. */
+async function lerFilhosLi(
+  db: Firestore,
+  contaId: string,
+  raizId: string,
+): Promise<MembroDoPreflightLi[]> {
   const membros: MembroDoPreflightLi[] = [];
-  for (const d of docs) {
+  for (const d of await lerDocsDosFilhosLi(db, raizId)) {
     const links = await lerVinculosDoProdutoLi(db, d.id);
     const outroDono = await outroDonoLi(db, contaId, d.id, links);
     membros.push({
@@ -184,20 +193,63 @@ async function lerDescricaoErpLi(db: Firestore, produtoId: string): Promise<stri
   return textoOuNuloLi(snap.exists ? (snap.data() as DadosLi).descricao : null, 'descricao');
 }
 
-/** The size chart the produto names, as the description composer takes it. */
-async function lerTabelaDaDescricaoLi(db: Firestore, dados: DadosLi): Promise<TabelaDaDescricaoLi> {
+/** The size chart document the produto names, raw. A ref that names none is one not found. */
+export async function lerDocDaTabelaLi(
+  db: Firestore,
+  dados: DadosLi,
+): Promise<
+  | { readonly tipo: 'sem-tabela' }
+  | { readonly tipo: 'nao-encontrada' }
+  | { readonly tipo: 'tabela'; readonly dados: DadosLi }
+> {
   const ref = lerRefTabelaDeMedidas(dados.tabelaDeMedidasModaUid);
   if (ref.tipo === 'sem-tabela') return { tipo: 'sem-tabela' };
   if (ref.tipo === 'ref-invalida') return { tipo: 'nao-encontrada' };
   const snap = await tabelaDeMedidasCollection.docRef(db, {}, ref.id).get();
   if (!snap.exists) return { tipo: 'nao-encontrada' };
-  return { tipo: 'tabela', texto: textoOuNuloLi((snap.data() as DadosLi).descricao, 'tabela') };
+  return { tipo: 'tabela', dados: snap.data() as DadosLi };
+}
+
+/** That size chart, as the description composer takes it. */
+async function lerTabelaDaDescricaoLi(db: Firestore, dados: DadosLi): Promise<TabelaDaDescricaoLi> {
+  const tabela = await lerDocDaTabelaLi(db, dados);
+  if (tabela.tipo !== 'tabela') return tabela;
+  return { tipo: 'tabela', texto: textoOuNuloLi(tabela.dados.descricao, 'tabela') };
 }
 
 function textoOuNuloLi(v: unknown, campo: string): string | null {
   if (v === undefined || v === null) return null;
   if (typeof v !== 'string') throw new TypeError(`${campo}: ilegível`);
   return v;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                  The photos                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The root, its variations and their photo lists as stored, the size chart's apart; `null`: the root
+ * produto is gone.
+ */
+export async function lerFotosDaFamiliaLi(db: Firestore, raizId: string) {
+  const raiz = await lerProdutoBrutoLi(db, raizId);
+  if (raiz === null) return null;
+  const filhos = await lerDocsDosFilhosLi(db, raizId);
+  const fotos = {
+    filhos: filhos.map(({ dados }) => ({ fotos: dados.fotos, variacoesUid: dados.variacoesUid })),
+    fotosDoPai: raiz.fotos,
+  };
+  return { raiz, filhos, fotos };
+}
+
+/**
+ * How many product photos the ERP has for the main product, with a usable file or not: at most 20,
+ * the size chart's never among them. `null`: the root produto is gone.
+ */
+export async function contarFotosDoErpLi(db: Firestore, raizId: string): Promise<number | null> {
+  const familia = await lerFotosDaFamiliaLi(db, raizId);
+  if (familia === null) return null;
+  return candidatasDeFotosLi({ ...familia.fotos, fotosDaTabela: null }).length;
 }
 
 /* -------------------------------------------------------------------------- */

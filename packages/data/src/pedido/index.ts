@@ -80,9 +80,11 @@ export {
   type DevolucaoSavePrepared,
 } from './devolucao';
 export {
+  lerDevolucoesDaVenda,
   localizarAuditoriasDevolucao,
   type AlvoAuditoriaExistente,
   type AuditoriasLocalizadas,
+  type DevolucoesDaVenda,
   type ParAuditoria,
   type RecusaAuditoria,
 } from './auditoriaExistente';

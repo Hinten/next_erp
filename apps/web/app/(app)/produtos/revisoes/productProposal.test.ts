@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { produtoExtraDataSchema } from '@delfrance/schemas';
+import { CAMPOS_DIMENSOES_KIT, produtoExtraDataSchema } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import {
   changes,
@@ -168,9 +168,23 @@ describe('changes and marks', () => {
 
   it('marks what a new produto proposal set, the generated SKU and initial prices included', () => {
     const m = marks(view(create), changes(view(create), create.input));
-    expect([...m.fields].sort()).toEqual(['custo', 'extraData', 'nome', 'precos', 'sku']);
+    expect([...m.fields].sort()).toEqual(
+      ['custo', 'extraData', 'nome', 'precos', 'sku', ...CAMPOS_DIMENSOES_KIT].sort(),
+    );
     expect(m.hints.get('sku')).toBe('Proposto pela IA');
     expect([...m.extraMarks]).toEqual(['extraData.descricao']);
+  });
+
+  it('marks an omitted weight or box as the ERP default, never one that was sent or is empty', () => {
+    const v = view(create);
+    const v2 = { ...v, after: { ...v.after, larguraCm: null } };
+    const m = marks(v2, changes(v2, { ...newInput, pesoBrutoKg: 0.3 }));
+    expect(m.hints.get('alturaCm')).toBe('Valor padrão do ERP: confira com o produto real');
+    expect(m.hints.get('pesoBrutoKg')).toBe('Proposto pela IA');
+    expect(m.fields.has('larguraCm')).toBe(false);
+    // A kit's are computed from its components, and an edit has no defaults.
+    expect(marks(v, changes({ ...v, kit: true }, newInput)).fields.has('alturaCm')).toBe(false);
+    expect(changes(view(edit), edit.input).some((c) => c.padrao)).toBe(false);
   });
 
   it('formats the old value for people: money, empty and a named category', () => {

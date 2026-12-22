@@ -1521,6 +1521,7 @@ describe('"Auditar devolução no marketplace" — the pending stub on the origi
       contas: Record<string, Record<string, unknown>>;
       origemConta?: string | null;
       entradaConta?: string;
+      entradasAnteriores?: Record<string, Record<string, unknown>>;
     }) {
       const origemConta = args.origemConta === undefined ? 'i1' : args.origemConta;
       const fake = createFakeDevolucaoPort({
@@ -1530,11 +1531,20 @@ describe('"Auditar devolução no marketplace" — the pending stub on the origi
           ...Object.fromEntries(
             Object.entries(args.contas).map(([id, conta]) => [`integracao/${id}`, conta]),
           ),
+          ...Object.fromEntries(
+            Object.entries(args.entradasAnteriores ?? {}).map(([id, doc]) => [
+              `pedidos/${id}`,
+              doc,
+            ]),
+          ),
           'pedidos/o1': {
             ehSaida: true,
             estado: 'pago',
             itens: entradaValues().itens,
             numero: 'VEN-000001',
+            entradasRelacionadas: args.entradasAnteriores
+              ? Object.keys(args.entradasAnteriores)
+              : null,
             integracaoPedidoOuterRef:
               origemConta === null ? null : `documents/integracao/${origemConta}`,
           },
@@ -1580,10 +1590,26 @@ describe('"Auditar devolução no marketplace" — the pending stub on the origi
           integracaoId: 'i1',
           pedidoOrigemId: 'o1',
           entradaId: created.entradaId,
+          devolucoesDaVenda: 1,
         });
         expect(created.operacao.auditarMarketplace).toBe(true);
       },
     );
+
+    it.each([
+      ['a live one', { estado: 'pago' }, 2],
+      ['a CANCELLED one, which returned nothing', { estado: 'cancelado' }, 1],
+      ['one that is not of this sale', { saidasRelacionadas: ['outra'] }, 1],
+    ])('counts this devolução plus the ones the sale had: %s', async (_nome, over, total) => {
+      const { created } = await criar({
+        operacao: OPERACAO_AUDITADA,
+        contas: { i1: contaDoTipo(INTEGRACAO_TIPO.mercadoLivre) },
+        entradasAnteriores: {
+          'dev-antiga': { ehSaida: false, saidasRelacionadas: ['o1'], itens: {}, ...over },
+        },
+      });
+      expect(created.auditoria).toMatchObject({ devolucoesDaVenda: total });
+    });
 
     it('switch off ⇒ no stub and nothing to call, even for a Mercado Livre origin', async () => {
       const { docs, created } = await criar({
@@ -1716,6 +1742,7 @@ describe('"Auditar devolução no marketplace" — the pending stub on the origi
         integracaoId: 'iMl',
         pedidoOrigemId: 'o1',
         entradaId: ml.id,
+        devolucoesDaVenda: 1,
       });
       expect(docs.get(stubPath('o1', ml.id))).toEqual(
         incidenteAuditoriaDevolucaoInicial({
