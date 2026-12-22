@@ -24,9 +24,13 @@
  * write in its reservation: the next Enviar goes on from the record.
  *
  * A refused photo (a 4xx) is a note: no photo step ends the job over it. While the main product is
- * hidden by this document (`primeira`), only photos this document posted are ever deleted. A dry run
- * makes no photo call, writes no record and says nothing of the photos. When the valve turns a run
- * into one between two photo steps, the dry-run note stays: the photos are not done.
+ * hidden by this document (`primeira`), only photos this document posted are ever deleted.
+ *
+ * A dry run makes no photo call and writes no record. It logs the photos a run under `on` would post
+ * and delete ({@link planejarFotosLi}): a linked main product's from its `corpo`, a new one's from
+ * `foto`, with the ERP's list alone. With no photo to post or delete it logs none and adds no dry-run
+ * note. When the valve turns a run into a dry run between two photo steps there is no plan, only the
+ * note: the photos are not done.
  *
  * ⚠️ A photo's address carries a token: it goes into the POST and nowhere else.
  */
@@ -60,12 +64,14 @@ import {
 } from '@delfrance/schemas';
 
 import {
+  type FotoDoPlanoLi,
   classificarFalhaDeCriacaoLi,
   escreverImagemApagadaLi,
   escreverImagemNovaLi,
+  registrarPlanoDeFotosLi,
 } from '../core/escrita';
 import { MODO_LI } from '../core/valvulas';
-import { simulacaoLi } from './criacaoAnuncio';
+import { idLiCriadoLi, simulacaoLi } from './criacaoAnuncio';
 import { ETAPAS_FOTOS_LI, pularNoMembroLi } from './decidirPasso';
 import { ausenteNoErp, erro, feito, fim, notaAcumuladaLi } from './desfechoEnviar';
 import type { DesfechoDoPassoLi, EntradaComMotorLi, EntradaDoPassoLi } from './despachoAnuncio';
@@ -79,6 +85,7 @@ import {
 } from './estadoAnuncio';
 import {
   falhaDaEscritaAnuncioLi,
+  linhaDeAvisoAnuncioLi,
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
@@ -186,6 +193,65 @@ const decidirLi = (
     primeira: e.crencas.raizOculta,
     agoraMs: x.agoraMs,
   });
+
+/** The record a decision goes on with: today's list to post, or the phase whose photos go. */
+function registroDaDecisaoLi(
+  x: Exclude<DecisaoFotosLi, { readonly acao: 'nada' }>,
+  { oferta }: FotosDoErpLi,
+  {
+    registro: r,
+    idLi,
+    agoraMs,
+  }: Pick<LojaDasFotosLi, 'registro' | 'agoraMs'> & { readonly idLi: number },
+): RegistroFotosLi {
+  const { totalFotos } = oferta;
+  const lista = oferta.lista.map(({ arquivoId, tabela }) => ({ arquivoId, tabela }));
+  if (x.acao === 'comecar') {
+    return {
+      idLi,
+      fase: FASE_FOTOS_LI.enviando,
+      totalFotos,
+      lista,
+      novas: [],
+      recusadas: [],
+      antigas: [...x.antigas],
+      emEnvio: null,
+      naLoja: [...x.nossas],
+      em: agoraMs,
+    };
+  }
+  if (r === null) throw new TypeError('anuncio: decisão sobre fotos sem registro');
+  switch (x.acao) {
+    case 'continuar':
+      return { ...r, lista, totalFotos };
+    case 'terminar':
+      return r;
+    case 'desfazer':
+      return { ...r, fase: FASE_FOTOS_LI.desfazendo, em: agoraMs };
+    case 'apagar-extras': {
+      const fase = FASE_FOTOS_LI.apagandoAntigas;
+      // The delete step counts over the record: a kept set was judged over today's list.
+      const contada = r.fase === FASE_FOTOS_LI.mantida ? { lista, totalFotos } : {};
+      return { ...r, ...contada, fase, antigas: [...x.ids], em: agoraMs };
+    }
+  }
+}
+
+/** The next photo to post and its file; none left, or no use in posting on ⇒ `null`. */
+function proximaDaOfertaLi(
+  erp: FotosDoErpLi,
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+) {
+  const foto = naoAdiantaPostarLi(r, imagens) ? null : proximaFotoLi(r);
+  if (foto === null) return null;
+  const oferecida = erp.oferta.lista.find((f) => f.arquivoId === foto.arquivoId);
+  const url = erp.enderecos.get(foto.arquivoId);
+  if (oferecida === undefined || url === undefined) {
+    throw new TypeError('anuncio: foto da lista sem endereço');
+  }
+  return { ...foto, mime: oferecida.mime, url };
+}
 
 /* -------------------------------------------------------------------------- */
 /*                                  The notes                                  */
@@ -300,14 +366,9 @@ async function postarProximaLi(
   r: RegistroFotosLi,
   notas: readonly NotaAnuncioLi[],
 ): Promise<DesfechoDoPassoLi> {
-  const foto = naoAdiantaPostarLi(r, loja.imagens) ? null : proximaFotoLi(r);
+  const foto = proximaDaOfertaLi(erp, r, loja.imagens);
   if (foto === null) return feito(fatosLi(e, loja, r), notas);
-  const { arquivoId, tabela, principal, posicao } = foto;
-  const oferecida = erp.oferta.lista.find((f) => f.arquivoId === arquivoId);
-  const url = erp.enderecos.get(arquivoId);
-  if (oferecida === undefined || url === undefined) {
-    throw new TypeError('anuncio: foto da lista sem endereço');
-  }
+  const { arquivoId, tabela, principal, posicao, mime, url } = foto;
   const { aberto, alvo, base, f0 } = loja.pai;
   const aberta: RegistroFotosLi = {
     ...r,
@@ -328,7 +389,7 @@ async function postarProximaLi(
         familia: e.doc.produtoId,
         alvo,
         arquivoId,
-        imagem: { url, mime: oferecida.mime, principal, posicao },
+        imagem: { url, mime, principal, posicao },
       },
       base,
       () => e.reservar([fatoFotos(aberta, e.doc.fotos)]),
@@ -396,21 +457,112 @@ async function apagarFotoLi(
 }
 
 /* -------------------------------------------------------------------------- */
+/*                               The dry run's plan                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The photo writes a run under `on` would make from this read, in its order and by the same rules,
+ * and what the decision tells the card. Every post is taken as accepted and shown; an open one is
+ * settled on this read, whatever its age. Nothing is sent and nothing is stored.
+ */
+function planejarFotosLi(
+  e: EntradaComMotorLi,
+  erp: FotosDoErpLi,
+  x: Pick<LojaDasFotosLi, 'guardado' | 'imagens'> & { readonly idLi: number },
+): { readonly fotos: readonly FotoDoPlanoLi[]; readonly notas: readonly NotaAnuncioLi[] } {
+  const { idLi, guardado } = x;
+  const agoraMs = e.deps.agoraMs();
+  const fotos: FotoDoPlanoLi[] = [];
+  let { imagens } = x;
+  /** The photos of the open phase that the store shows go. */
+  const apagar = (r: RegistroFotosLi): number[] => {
+    const ids = alvosDaFaseLi(r, imagens);
+    for (const imagemId of ids) fotos.push({ tipo: 'imagem-apagar', antes: { imagemId } });
+    return ids;
+  };
+  const envio = guardado && resolverEmEnvioLi({ registro: guardado, imagens, agoraMs, prazoMs: 0 });
+  let r = envio?.kind === 'resolvido' ? envio.registro : guardado;
+  // Twice at most, as `foto`'s own.
+  for (;;) {
+    const d = decidirLi(e, erp, { registro: r, idLi, imagens, agoraMs });
+    const notas = notasDaDecisaoLi(e, erp, { registro: r, imagens }, d);
+    if (d.acao === 'nada') return { fotos, notas };
+    let aberta = registroDaDecisaoLi(d, erp, { registro: r, idLi, agoraMs });
+    if (d.acao === 'comecar' || d.acao === 'continuar') {
+      for (;;) {
+        const foto = proximaDaOfertaLi(erp, aberta, imagens);
+        if (foto === null) break;
+        const { arquivoId, tabela, mime, principal, posicao } = foto;
+        fotos.push({ tipo: 'imagem-criar', depois: { arquivoId, mime, principal, posicao } });
+        // An id no photo of the store has.
+        const postada = { arquivoId, idLi: -fotos.length, tabela };
+        aberta = { ...aberta, novas: [...aberta.novas, postada] };
+      }
+      const vistas = [...imagens, ...aberta.novas.map((f) => ({ id: f.idLi }))];
+      const c = conferenciaDasFotosLi({
+        registro: aberta,
+        imagens: vistas,
+        ultimaOlhada: true,
+        agoraMs,
+      });
+      if (c.kind === 'fechar') apagar(c.registro);
+      return { fotos, notas };
+    }
+    const apagadas = apagar(aberta);
+    if (d.acao === 'apagar-extras') return { fotos, notas };
+    imagens = imagens.filter((i) => !apagadas.includes(i.id));
+    r = fecharFaseLi(apagadas.reduce(semFotoApagadaLi, aberta), imagens, agoraMs);
+  }
+}
+
+/**
+ * The dry run of the photos: the plan's lines, and its notes, with the dry-run note when there is a
+ * line. `recurso`: the main product's store id; `null`: the store does not have it yet.
+ */
+async function simularFotosLi(
+  e: EntradaComMotorLi,
+  erp: FotosDoErpLi,
+  recurso: number | null,
+  loja: Pick<LojaDasFotosLi, 'guardado' | 'imagens'>,
+): Promise<readonly NotaAnuncioLi[]> {
+  const { fotos, notas } = planejarFotosLi(e, erp, { ...loja, idLi: recurso ?? 0 });
+  if (fotos.length === 0) return notas;
+  const { produtoId: raiz } = e.doc;
+  const { motor } = await e.abrirMotor();
+  registrarPlanoDeFotosLi(motor, { familia: raiz, recurso }, fotos);
+  return [...notas, simulacaoLi(e, await rotuloDaRaizLi(e.db, raiz))];
+}
+
+/** The `foto` step of a dry run over a main product the store does not have: from the ERP alone. */
+async function fotoDoNovoSimuladoLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
+  const { produtoId: raiz } = e.doc;
+  const erp = await lerFotosDoErpLi(e.db, raiz);
+  if (erp === null) return ausenteNoErp(e, raiz);
+  // A product a run creates is hidden until its gate.
+  const criado = { ...e, crencas: { ...e.crencas, raizOculta: true } };
+  return semMaisFotosLi(
+    e,
+    [],
+    await simularFotosLi(criado, erp, null, { guardado: null, imagens: [] }),
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*                                  The steps                                  */
 /* -------------------------------------------------------------------------- */
 
 /** The `foto` step (module header). */
 export async function executarFotoLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
-  if (simuladoLi(e)) return fimSimuladoLi(e);
   const { produtoId: raiz } = e.doc;
+  if (simuladoLi(e)) {
+    return (await idLiCriadoLi(e, raiz)) === null ? fotoDoNovoSimuladoLi(e) : fimSimuladoLi(e);
+  }
   const erp = await lerFotosDoErpLi(e.db, raiz);
   if (erp === null) return ausenteNoErp(e, raiz);
   const loja = await lerLojaLi(e);
   if (loja.kind !== 'lida') return loja;
   const { imagens, agoraMs } = loja;
   const { idLi } = loja.pai;
-  const { lista: oferecidas, totalFotos } = erp.oferta;
-  const lista = oferecidas.map(({ arquivoId, tabela }) => ({ arquivoId, tabela }));
 
   let r = loja.registro;
   // Twice at most: a phase it closes is never open for the second decision.
@@ -418,35 +570,14 @@ export async function executarFotoLi(e: EntradaComMotorLi): Promise<DesfechoDoPa
     const x = decidirLi(e, erp, { registro: r, idLi, imagens, agoraMs });
     const notas = notasDaDecisaoLi(e, erp, { registro: r, imagens }, x);
     if (x.acao === 'nada') return semMaisFotosLi(e, fatosLi(e, loja, r), notas);
-    if (x.acao === 'comecar') {
-      const novo: RegistroFotosLi = {
-        idLi,
-        fase: FASE_FOTOS_LI.enviando,
-        totalFotos,
-        lista,
-        novas: [],
-        recusadas: [],
-        antigas: [...x.antigas],
-        emEnvio: null,
-        naLoja: [...x.nossas],
-        em: agoraMs,
-      };
-      return postarProximaLi(e, erp, loja, novo, notas);
-    }
-    if (r === null) throw new TypeError('anuncio: decisão sobre fotos sem registro');
-    if (x.acao === 'continuar') {
-      return postarProximaLi(e, erp, loja, { ...r, lista, totalFotos }, notas);
+    const aberta = registroDaDecisaoLi(x, erp, { registro: r, idLi, agoraMs });
+    if (x.acao === 'comecar' || x.acao === 'continuar') {
+      return postarProximaLi(e, erp, loja, aberta, notas);
     }
     if (x.acao === 'apagar-extras') {
-      const fase = FASE_FOTOS_LI.apagandoAntigas;
-      // The delete step counts over the record: a kept set was judged over today's list.
-      const contada = r.fase === FASE_FOTOS_LI.mantida ? { lista, totalFotos } : {};
-      const novo: RegistroFotosLi = { ...r, ...contada, fase, antigas: [...x.ids], em: agoraMs };
       const membros = semEtapasLi(e, [ETAPA_ANUNCIO_LI.conferirFotos]);
-      return feito(fatosLi(e, loja, novo), notas, { membros });
+      return feito(fatosLi(e, loja, aberta), notas, { membros });
     }
-    const aberta: RegistroFotosLi =
-      x.acao === 'terminar' ? r : { ...r, fase: FASE_FOTOS_LI.desfazendo, em: agoraMs };
     const imagemId = alvosDaFaseLi(aberta, imagens)[0];
     if (imagemId !== undefined) return apagarFotoLi(e, loja, aberta, imagemId);
     r = fecharFaseLi(aberta, imagens, agoraMs);
@@ -509,20 +640,31 @@ export interface FotosNoCorpoLi {
 
 /**
  * The photo decision on the main product's detail as `corpo` leaves it, with no store call. Nothing
- * to send or delete ⇒ the notes, and the photo steps skipped; so does a dry run, with no note.
- * `null`: the photo steps run.
+ * to send or delete ⇒ the notes, and the photo steps skipped. `null`: the photo steps run. A dry run
+ * always skips them and logs what they would do; a photo list or an ERP produto it cannot read is
+ * one WARN line, and no plan.
  */
 export async function fotosNoCorpoLi(
   e: EntradaComMotorLi,
   idLi: number,
   detalhe: ProdutoCompletoDetalheLi,
 ): Promise<FotosNoCorpoLi | null> {
-  if (simuladoLi(e)) return { notas: [], membros: semEtapasLi(e) };
+  const { contaId, produtoId: raiz } = e.doc;
   const lista = lerImagensDaListaLi(detalhe.imagens);
   const registro = registroDaLojaLi(e, idLi);
+  if (simuladoLi(e)) {
+    const membros = semEtapasLi(e);
+    const erp = lista.leitura === 'ok' ? await lerFotosDoErpLi(e.db, raiz) : null;
+    if (lista.leitura !== 'ok' || erp === null) {
+      linhaDeAvisoAnuncioLi(e.deps, 'fotos-sem-plano', { contaId, produtoId: raiz });
+      return { notas: [], membros };
+    }
+    const loja = { guardado: registro, imagens: lista.itens };
+    return { notas: await simularFotosLi(e, erp, idLi, loja), membros };
+  }
   // `foto` looks again at a list that did not read, and settles an open POST.
   if (lista.leitura !== 'ok' || (registro !== null && registro.emEnvio !== null)) return null;
-  const erp = await lerFotosDoErpLi(e.db, e.doc.produtoId);
+  const erp = await lerFotosDoErpLi(e.db, raiz);
   if (erp === null) return null;
   const x = { registro, idLi, imagens: lista.itens, agoraMs: e.deps.agoraMs() };
   const decisao = decidirLi(e, erp, x);
