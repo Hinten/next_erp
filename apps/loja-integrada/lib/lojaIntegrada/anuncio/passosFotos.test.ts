@@ -315,7 +315,11 @@ describe('foto — what is posted', () => {
       [jpeg('arq-1'), true, 0],
       [jpeg('arq-t'), false, 1],
     ]);
-    expect(registro(rig)).toMatchObject({ fase: F.completa, totalFotos: 1 });
+    expect(registro(rig)).toMatchObject({
+      fase: F.completa,
+      totalFotos: 1,
+      novas: [postada('arq-1', N1), postada('arq-t', N2, true)],
+    });
   });
 
   it('every product photo refused ⇒ the chart’s is never posted, the old set stays', async () => {
@@ -347,10 +351,14 @@ describe('foto — what is posted', () => {
     ]);
     expect(registro(rig)).toMatchObject({ fase: F.completa, recusadas: [jpeg('arq-1')] });
     expect(rig.lido().estado).toBe(E.concluido);
-    expect(notasDeFoto(rig)).toEqual([
+    const notas = [
       nota(N.fotosRecusadas, { nomes: ['nº 1'], resultado: 'outras-na-loja' }, ['nº 1']),
-    ]);
+    ];
+    expect(notasDeFoto(rig)).toEqual(notas);
     conferir(rig);
+    // Unchanged: no photo call, and the card still names the photo the store refused.
+    expect(await chamadasDe(rig, () => enviar(rig))).toEqual([GET_PAI, GET_FILHO]);
+    expect(notasDeFoto(rig)).toEqual(notas);
   });
 
   it('a new product with no photo ⇒ ONE read, its note, no photo step after it, no record', async () => {
@@ -437,6 +445,9 @@ describe('foto — a POST with no answer to trust', () => {
       expect(registro(rig)).toMatchObject({ novas: [], antigas: [P1] });
     }
     expect(olhadas).toBe(4);
+    // The first task past the window posts it again.
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    expect(POSTS(rig)).toHaveLength(2);
     await rig.rodarTudo();
     expect(POSTS(rig)).toEqual([jpeg('arq-1'), jpeg('arq-1')]);
     expect(registro(rig)).toMatchObject({ fase: F.completa, novas: [postada('arq-1', N1)] });
@@ -593,12 +604,55 @@ describe('foto — what an earlier run left', () => {
       antigas: [P1],
       novas: [postada('arq-1', N1)],
     });
+    // The deleted photo left the record in the same task that opened the phase.
+    expect(registro(rig)).toMatchObject({ fase: F.desfazendo, antigas: [P1], novas: [] });
     expect(await chamadasDe(rig, () => rig.rodarProxima())).toEqual([GET_PAI, POST_FOTO]);
     expect(registro(rig)).toMatchObject({ lista: naLista(['arq-3']), antigas: [P1] });
     await rig.rodarTudo();
     expect(fotosNaLojaLi(rig, ID)).toEqual([N2]);
     expect(registro(rig).fase).toBe(F.completa);
     conferir(rig);
+  });
+
+  it('⚠️ a run ended after its last photo, the ERP’s photos with no file removed since ⇒ counted over today’s total', async () => {
+    const rig = montar({
+      fotos: ['arq-1', 'arq-2', 'arq-3', 'arq-4'],
+      familia: { arquivos: { ...semArquivo('arq-3'), ...semArquivo('arq-4') } },
+    });
+    await enviarAte(rig, ETAPA.foto);
+    await rig.rodarProxima();
+    await rig.rodarProxima();
+    rig.p.fila.push(naProxima(`/v1/produto/${String(ID)}/`, 'GET', () => respostaJson(401, {})));
+    await rig.rodarTudo();
+    expect(rig.lido().codigo).toBe(C.credencial);
+    // Two of four, exactly half; with the two that have no file gone, two of two.
+    expect(registro(rig)).toMatchObject({ fase: F.enviando, totalFotos: 4 });
+    reabrirCredencial(rig);
+    trocarFotosDoErp(rig, ['arq-1', 'arq-2']);
+    await enviar(rig);
+    expect(fotosPostadasLi(rig)).toHaveLength(2);
+    expect(registro(rig)).toMatchObject({ fase: F.completa, totalFotos: 2 });
+  });
+
+  it('⚠️ a hidden product whose list changed twice, a run ended between ⇒ our first photo is still known as ours and goes; the panel’s stays', async () => {
+    const rig = montarNova(['arq-1']);
+    await enviarAte(rig, ETAPA.foto);
+    porFotosNoPainelLi(rig, N1, [P1]);
+    await rig.rodarTudo();
+    expect(fotosNaLojaLi(rig, N1)).toEqual([P1, N3]);
+    trocarFotosDoErp(rig, ['arq-2', 'arq-3']);
+    await enviarAte(rig, ETAPA.foto);
+    await rig.rodarProxima();
+    recusarPost(rig, 401);
+    rig.p.fila.push(naProxima(`/v1/produto/${String(N1)}/`, 'GET', () => respostaJson(401, {})));
+    await rig.rodarTudo();
+    expect(rig.lido().codigo).toBe(C.credencial);
+    expect(fotosNaLojaLi(rig, N1)).toEqual([P1, N3, N4]);
+    reabrirCredencial(rig);
+    trocarFotosDoErp(rig, ['arq-4']);
+    await enviar(rig);
+    expect(fotosApagadasLi(rig)).toEqual([N4, N3]);
+    expect(fotosNaLojaLi(rig, N1)).toEqual([P1, N4 + 1]);
   });
 
   it('a person added a photo in the panel ⇒ only that one is deleted: no POST, no look', async () => {
@@ -718,11 +772,46 @@ describe('conferir-fotos', () => {
     conferir(rig);
   });
 
+  it('a photo that took the `foto` step’s own looks to be found ⇒ the check still looks twice at the next one', async () => {
+    const rig = montar({ loja: { fotoAceita: 2, postImagem: { uma: ['sem-id'] } } });
+    await enviarAte(rig, ETAPA.conferirFotos);
+    expect(rig.lido().pausas).toBeGreaterThanOrEqual(2);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    await rig.rodarTudo();
+    expect(registro(rig)).toMatchObject({ fase: F.completa, recusadas: [] });
+    expect(notasDeFoto(rig)).toEqual([]);
+    conferir(rig);
+  });
+
+  it('a refused photo the ERP dropped before the check ⇒ named by its place in the list that was sent', async () => {
+    const rig = montar({ fotos: ['arq-1', 'arq-2', 'arq-3'] });
+    await enviarAte(rig, ETAPA.foto);
+    recusarPost(rig, 400);
+    await ateOPassoLi(rig, RAIZ_ENVIAR_LI, ETAPA.conferirFotos);
+    trocarFotosDoErp(rig, ['arq-2', 'arq-3']);
+    await rig.rodarTudo();
+    const nomes = ['nº 1 da lista enviada'];
+    expect(notasDeFoto(rig)).toEqual([
+      nota(N.fotosRecusadas, { nomes, resultado: 'outras-na-loja' }, nomes),
+    ]);
+    conferir(rig);
+  });
+
+  it('the main product gone from the ERP before the check ⇒ `conferencia`, no call', async () => {
+    const rig = montar();
+    await enviarAte(rig, ETAPA.conferirFotos);
+    await produtoCollection.docRef(asDb(rig.db), {}, RAIZ_ENVIAR_LI).delete();
+    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
+  });
+
   it('half accepted, no old set ⇒ what got in stays', async () => {
     const rig = montar();
     await enviarAte(rig, ETAPA.foto);
     recusarPost(rig, 400);
-    await rig.rodarTudo();
+    await ateOPassoLi(rig, RAIZ_ENVIAR_LI, ETAPA.conferirFotos);
+    // The check closes the phase: no delete step follows.
+    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([GET_PAI]);
     expect(fotosApagadasLi(rig)).toEqual([]);
     expect(fotosNaLojaLi(rig, ID)).toEqual([N1]);
     expect(registro(rig)).toMatchObject({ fase: F.mantida, novas: [postada('arq-2', N1)] });
@@ -730,7 +819,20 @@ describe('conferir-fotos', () => {
     conferir(rig);
   });
 
-  it('its checkpoint lost after the phase closed ⇒ the retry reads once and changes nothing; the deletes follow', async () => {
+  it('a record whose phase is closed already ⇒ one read, the record as it was; the deletes follow', async () => {
+    const rig = montar({ painel: [P1] });
+    await enviarAte(rig, ETAPA.conferirFotos);
+    semear(rig, { fase: F.apagandoAntigas });
+    const { fotos } = rig.lido();
+    expect(await chamadasDe(rig, () => rig.rodarProxima())).toEqual([GET_PAI]);
+    expect(rig.lido().fotos).toEqual(fotos);
+    expect(rig.lido().passo?.etapa).toBe(ETAPA.apagarFoto);
+    await rig.rodarTudo();
+    expect(fotosApagadasLi(rig)).toEqual([P1]);
+    conferir(rig);
+  });
+
+  it('its checkpoint landed and the answer lost ⇒ the retry calls nothing and changes nothing; the deletes follow', async () => {
     const rig = montar({ painel: [P1] });
     await enviarAte(rig, ETAPA.conferirFotos);
     // Facts and decision ride one write: it lands, and its answer is lost.
@@ -738,7 +840,7 @@ describe('conferir-fotos', () => {
     await rig.rodarProxima();
     const { fotos } = rig.lido();
     expect(fotos).toMatchObject({ fase: F.apagandoAntigas });
-    await rig.rodarProxima();
+    expect(await chamadasDe(rig, () => rig.rodarProxima())).toEqual([]);
     expect(rig.lido().fotos).toEqual(fotos);
     await rig.rodarTudo();
     expect(fotosApagadasLi(rig)).toEqual([P1]);
@@ -797,6 +899,24 @@ describe('apagar-foto', () => {
     expect(fotosApagadasLi(rig)).toEqual([P1, P1]);
     expect(rig.lido().estado).toBe(E.concluido);
   });
+
+  it.each([
+    ['a 503, the photo still there', { status: 503, chegou: false }, [P1, P1]],
+    ['the connection cut, the photo gone', { perdida: true, chegou: true }, [P1]],
+  ] as const)(
+    'a DELETE with no answer to trust: %s ⇒ the task fails, the photo stays a target; the retry settles it',
+    async (_c, resposta, apagadas) => {
+      const rig = montar({ painel: [P1], loja: { deleteImagem: { uma: [resposta] } } });
+      await enviarAte(rig, ETAPA.apagarFoto);
+      expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+      expect(registro(rig)).toMatchObject({ fase: F.apagandoAntigas, antigas: [P1] });
+      await rig.rodarTudo();
+      expect(fotosApagadasLi(rig)).toEqual(apagadas);
+      expect(fotosNaLojaLi(rig, ID)).toEqual([N1, N2]);
+      expect(rig.lido().estado).toBe(E.concluido);
+      conferir(rig);
+    },
+  );
 
   it('a DELETE refused 400 ⇒ `recusado-pela-loja`, the phase left open; the next Enviar finishes it', async () => {
     const rig = montar({ painel: [P1, P2] });
@@ -870,6 +990,22 @@ describe('the main product at a photo step', () => {
     },
   );
 
+  it.each([ETAPA.foto, ETAPA.apagarFoto] as const)(
+    'photos the restore line cannot carry, at `%s` ⇒ `sem-copia-segura`, no photo write',
+    async (etapa) => {
+      const rig = montar({ painel: [P1] });
+      await enviarAte(rig, etapa);
+      const { imagens } = rig.paiNaLoja();
+      const caminho = 'x'.repeat(210_000);
+      rig.paiNaLoja().imagens = (imagens as DocData[]).map((f) => ({ ...f, caminho }));
+      const escritas = rig.registroDasFotos.length;
+      await rig.rodarTudo();
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.semCopiaSegura });
+      expect(rig.registroDasFotos).toHaveLength(escritas);
+      conferir(rig);
+    },
+  );
+
   it('its photo list does not read ⇒ looked at again, never taken for no photo', async () => {
     const rig = montar({ painel: [P1] });
     await enviarAte(rig, ETAPA.foto);
@@ -898,6 +1034,20 @@ describe('the photos judged at `corpo`', () => {
     expect(rig.lido().estado).toBe(E.concluido);
     expect(rig.lido().fotos).toEqual(fotos);
     expect(notasDeFoto(rig)).toEqual([]);
+  });
+
+  it('unchanged photos beside a description to write, or none in the ERP ⇒ still no photo call', async () => {
+    const rig = montar();
+    await enviar(rig);
+    const texto = `produtos/${RAIZ_ENVIAR_LI}/extraData/singleton`;
+    rig.db.seed(texto, { descricao: '<p>outro texto</p>' });
+    expect(await chamadasDe(rig, () => enviar(rig))).toEqual([
+      ...[GET_PAI, `PUT /v1/produto/${String(ID)}`, GET_PAI],
+      GET_FILHO,
+    ]);
+    rig.db.seed(texto, { descricao: null });
+    expect(await chamadasDe(rig, () => enviar(rig))).toEqual([GET_PAI, GET_FILHO]);
+    expect(fotosPostadasLi(rig)).toHaveLength(2);
   });
 
   it('⚠️ NEAR-MISS: one file changed ⇒ the whole new list posted, the old one deleted', async () => {
@@ -1084,6 +1234,14 @@ describe('a photo with no usable file', () => {
     ]);
     expect(registro(rig)).toMatchObject({ fase: F.completa, totalFotos: 3 });
     expect(rig.lido().estado).toBe(E.concluido);
+    // Said again by an Enviar that sends nothing, and by one that only deletes the panel's photo.
+    const notas = notasDeFoto(rig);
+    expect(await chamadasDe(rig, () => enviar(rig))).toEqual([GET_PAI, GET_FILHO]);
+    expect(notasDeFoto(rig)).toEqual(notas);
+    rig.paiNaLoja().imagens = [...(rig.paiNaLoja().imagens as DocData[]), { id: P1 }];
+    await enviar(rig);
+    expect(fotosApagadasLi(rig)).toEqual([P1]);
+    expect(notasDeFoto(rig)).toEqual(notas);
   });
 
   it('NEAR-MISS: no stored type ⇒ posted as JPEG, no note', async () => {
@@ -1108,6 +1266,20 @@ describe('a listing dry run', () => {
     expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
     expect(rig.lido()).toMatchObject({ estado: E.simulado, fotos: null });
     expect(notasDeFoto(rig)).toEqual([]);
+  });
+
+  it('photos to send and an edit of the main product itself ⇒ no photo task either', async () => {
+    const rig = montar({ ...SECO, painel: [P1], familia: { raiz: { nome: 'Outro nome' } } });
+    expect(await enviar(rig)).toHaveLength(3);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, fotos: null });
+  });
+
+  it('the valve on, the family outside the canary ⇒ a dry run of its photos too', async () => {
+    const rig = montar({ canario: `${CONTA_ENVIAR_LI}:erp:prod-outro`, painel: [P1] });
+    expect(await enviar(rig)).toHaveLength(3);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, fotos: null });
   });
 
   it('only photos to send ⇒ nothing said of them: `concluido`', async () => {

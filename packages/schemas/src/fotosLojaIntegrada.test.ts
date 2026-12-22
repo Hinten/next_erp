@@ -614,6 +614,25 @@ describe('decidirFotosLi', () => {
     expect(caso(2, quatro.slice(2), 2)).toEqual({ acao: 'nada', motivo: 'mantida-recente' });
   });
 
+  it('EQUAL: a kept set that is more than half of TODAY’s photos costs nothing. NEAR-MISS: of the record’s alone', () => {
+    const quatro = DEZ.slice(0, 4);
+    const caso = (doRegistro: number, hoje: number) =>
+      decidir({
+        registro: registro({
+          fase: FASE_FOTOS_LI.mantida,
+          totalFotos: doRegistro,
+          lista: quatro.map((arquivoId) => ({ arquivoId, tabela: false })),
+          novas: numeros(4).map(postada),
+          naLoja: numeros(4).map(naLoja),
+        }),
+        oferta: oferta(quatro, hoje - 4),
+        imagens: numeros(4).map(imagem),
+      });
+    // Four photos had no file when it was sent; they left the ERP since.
+    expect(caso(8, 4)).toEqual(IGUAL);
+    expect(caso(4, 8)).not.toEqual(IGUAL);
+  });
+
   it('NEAR-MISS: one of ours moved, changed or gone starts over', () => {
     const trocar = (troca: Partial<ImagemDoDetalheLi>) =>
       numeros(10).map((i) => (i === 3 ? { ...imagem(i), ...troca } : imagem(i)));
@@ -1069,6 +1088,11 @@ describe('proximaFotoLi', () => {
       posicao: 2,
     });
     expect(proximaFotoLi(comT({ recusadas: ['A', 'B'] }))).toBeNull();
+    // A posted chart is no accepted product photo: B is still the main one.
+    expect(proximaFotoLi(comT({ novas: [posta('T', 1, true)], recusadas: ['A'] }))).toMatchObject({
+      arquivoId: 'B',
+      principal: true,
+    });
   });
 
   it('every photo posted or refused ⇒ null', () => {
@@ -1112,6 +1136,12 @@ describe('conferenciaDasFotosLi', () => {
     expect(x.registro.fase).toBe(FASE_FOTOS_LI.completa);
   });
 
+  it('a photo already refused is not looked at again', () => {
+    const x = conferir(postadas({ recusadas: [arquivoDe(3)] }), todas.slice(0, 3));
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.recusadas).toEqual([arquivoDe(3)]);
+  });
+
   it('a refused photo seen late is accepted: out of `recusadas`', () => {
     const x = conferir(postadas({ recusadas: [arquivoDe(3)] }), todas);
     if (x.kind !== 'fechar') throw new Error(x.kind);
@@ -1153,6 +1183,22 @@ describe('conferenciaDasFotosLi', () => {
     const x = conferir(r, [...todas.slice(0, 2), chart], true);
     if (x.kind !== 'fechar') throw new Error(x.kind);
     expect(x.registro.fase).toBe(FASE_FOTOS_LI.mantida);
+  });
+});
+
+describe('conferenciaDasFotosLi, our old chart beside an accepted set', () => {
+  it('⚠️ NEAR-MISS of “no old set”: more than half accepted ⇒ the old chart goes too', () => {
+    const r = enviando({
+      novas: numeros(4).map(postada),
+      antigas: [CHART.idLi],
+      naLoja: [{ ...CHART, posicao: 9, principal: false }],
+    });
+    const chart = { id: CHART.idLi, posicao: '9', principal: false };
+    const imagens = [...numeros(4).map(imagem), chart];
+    const x = conferenciaDasFotosLi({ registro: r, imagens, ultimaOlhada: false, agoraMs: AGORA });
+    if (x.kind !== 'fechar') throw new Error(x.kind);
+    expect(x.registro.fase).toBe(FASE_FOTOS_LI.apagandoAntigas);
+    expect(alvosDaFaseLi(x.registro, imagens)).toEqual([CHART.idLi]);
   });
 });
 

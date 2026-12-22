@@ -204,6 +204,26 @@ describe('lerFotosDoErpLi', () => {
     });
   });
 
+  it.each([
+    [
+      'two originals that do not read, one copy usable',
+      [fotoErpLi('arq-1', { arquivoOuterRef: 7 }), fotoErpLi('arq-9', { arquivoOuterRef: 7 })],
+      'arq-1_jpeg',
+    ],
+    [
+      'two photos with no copy ref, one original usable',
+      [
+        fotoErpLi('arq-1', { arquivoJpegOuterRef: null }),
+        fotoErpLi('arq-9', { arquivoJpegOuterRef: null }),
+      ],
+      'arq-1',
+    ],
+  ])('⚠️ NEAR-MISS: %s ⇒ only the other one is named', async (_c, fotos, oferecida) => {
+    const { lidas } = await ler({ fotos: { raiz: ['arq-1'] }, raiz: { fotos } });
+    expect(ofertados(lidas)).toEqual([oferecida]);
+    expect(lidas.naoOferecidas).toEqual({ 'sem-arquivo': ['nº 2'], 'nao-e-imagem': [] });
+  });
+
   describe('how a note names a photo', () => {
     const familia: OpcoesFamiliaEnviarLi = {
       segundoFilho: { fotos: [] },

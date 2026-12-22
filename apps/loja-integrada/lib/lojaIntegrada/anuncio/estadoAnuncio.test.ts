@@ -242,6 +242,18 @@ describe('materializarFatosLi, a field fact that names the value it replaces', (
     expect(db.ler(CAMINHO)?.emEscrita).toBeUndefined();
   });
 
+  it('NEAR-MISS: the record asked for is already the stored one ⇒ `reservarLi` lands, not a loss', async () => {
+    const db = montar({ fotos: registro('enviando') });
+    const posse = await posseDe(db);
+    const fato: FatoAnuncioLi = {
+      campo: 'fotos',
+      por: registro('enviando'),
+      antes: registro('completa'),
+    };
+    await reservarLi(asDb(db), posse, [fato], relogio);
+    expect(db.ler(CAMINHO)?.fotos).toEqual(registro('enviando'));
+  });
+
   it('NEAR-MISS: `reservarLi` with the expected record stored lands the record and records it', async () => {
     const db = montar({ fotos: registro('completa') });
     const posse = await posseDe(db);
