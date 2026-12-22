@@ -48,7 +48,7 @@ import type { IntFreteResolvido } from './types';
  * and no document ⇒ `null` ("sem integração"), as before. A manual pedido
  * cannot reach the marketplace arm either — the generic tipo Select offers no
  * marketplace tipo, and a duplicated marketplace pedido loses its block tipo
- * (`FRETE_QUOTE_RESET_KEYS`).
+ * (`FRETE_SERVICO_KEYS`).
  */
 
 /**

@@ -99,6 +99,7 @@ export {
 export {
   DUPLICAR_PEDIDO_STRIP_KEYS,
   FRETE_QUOTE_RESET_KEYS,
+  FRETE_SERVICO_KEYS,
   buildDuplicarPedidoSeed,
 } from './duplicar';
 export {
