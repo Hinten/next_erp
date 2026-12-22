@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe('a superfície do módulo', () => {
-  it('1 — exporta EXATAMENTE estes trinta e seis nomes', () => {
+  it('1 — exporta EXATAMENTE estes trinta e sete nomes', () => {
     // O conjunto é o pino: `constantesEstoque.ts` é lido POR CAMINHO pelo
     // preflight do deploy e importado por doze módulos desta pasta, então um
     // nome que aparece ou some sem que ninguém decida é exatamente o que se
@@ -76,6 +76,7 @@ describe('a superfície do módulo', () => {
       'PAUSA_LOJA_H',
       'PAUSE_REENQUEUE_JITTER_MAX_S',
       'PROJECOES_EM_PARALELO',
+      'RECUSA_DESCONHECIDA_ESPERA_MIN',
       'SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS',
       'SHOPEE_STOCK_SEND_QUEUE',
       'SHOPEE_STOCK_SYNC_FLAG_ENV',
