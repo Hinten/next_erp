@@ -20,6 +20,7 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
 | ------------------------ | -------------------------------------------------------------------------------------------------------- |
 | `auditoria.ts`           | The PURE verdict builder — claims, reputation answers, returns, billing lines → the check's result.      |
 | `auditoriaLeitura.ts`    | The I/O reader (`ler(alvo)`): order ids, claims, per-claim reads, billing; failure → `motivo` codes.     |
+| `escopoAuditoria.ts`     | PURE: which ML orders of the sale this devolução returns, and which claims are another order's.          |
 | `auditoriaSweep.ts`      | The daily re-check core (`reconferirAuditoriasDevolucaoMercadoLivre` in `functions/` is the wrapper).    |
 | `auditoriaDeps.ts`       | `FieldValue.increment` + "now" in µs for the core — built per check (it is also the watermark).          |
 | `rotaAuditoria.ts`       | Body parse + no-store responder shared by the two routes under `app/api/…/devolucao/auditoria`.          |
@@ -33,6 +34,20 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
   per-claim read (return or return-cost): only a 404 reads as "there is none".
 - ⚠️ The origin's `numero` may be a PACK id: order ids come from the
   `pedidos/{id}/orderML` mirror's doc ids.
+- ⚠️ **An audit is about the RETURNED ITEMS, not the sale** (`escopoAuditoria.ts`).
+  A pack holds several ML orders and the buyer may return them one at a time, each
+  as its own devolução; reading every order put the sale's total on each of them.
+  Each returned line is placed on its order by recomputing the import's
+  `makeItemEnsureUniqueId` from the mirror, and only those orders' claims and billing
+  are read. **Narrowing must be proven**: a line that matches nothing, an unreadable
+  mirror, the same listing or produto in two orders, or a devolução of several sales
+  reads the whole sale. The block's `escopo` says which (`pedidos` / `venda`;
+  `null` = checked before it existed) and the web warns about repeated amounts on
+  anything but `pedidos`. A claim is dropped only when its return (or, without one,
+  its own `resource`) names OTHER orders of this sale; an unplaceable one is kept.
+  - Limits: two devoluções that split the units of ONE ML order both get that order's
+    amounts, and it is not confirmed that ML always bills `CDSDB` on the returned
+    item's own order.
 - ⚠️ Mercado Pago `shipping_return` / `reserve_for_bpp_shipping_return` are
   HOLDS, never fees — and never "none" either: a hold with no return charge
   keeps the fee half `pendente`.
@@ -66,9 +81,10 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
   - **Total vs partial lives in the return.** v2 returns carry `orders[]` with
     `total_quantity` / `return_quantity` as decimal STRINGS (`"1.0"`); `subtype`
     was `return_total` or `null`; `shipments[].type` was `return` or
-    `return_from_triage`; `status_money` `refunded`. On a partial return the kept
-    fees are the un-returned part's, so `venda-nao-estornada` is never added —
-    only the return's own charges. A pack sibling no refunded return covers keeps
+    `return_from_triage`; `status_money` `refunded`. On an order returned in part the
+    kept fees are the un-returned part's, so `venda-nao-estornada` is never added for
+    it — only the return's own charges. `subtype: return_partial` speaks for the whole
+    return, so it counts only when `orders[]` does not answer per order. A pack sibling no refunded return covers keeps
     its fees out of the audit too.
   - **Wait for the return to CLOSE, not just the refund.** ML posted the BONUS
     lines minutes after the return charge, on the claim's resolution — but the

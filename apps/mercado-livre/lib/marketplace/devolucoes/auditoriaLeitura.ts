@@ -10,10 +10,12 @@
  * 1. **The order ids** — the origin's `numero` may be a PACK id, so the
  *    individual orders come from the `pedidos/{id}/orderML` mirror (doc id =
  *    `String(order.id)`, `orderPedidoTx.ts`). Only when the mirror is empty does
- *    `numero` itself stand in for an order id.
+ *    `numero` itself stand in for an order id. Of those, only the orders of the
+ *    items THIS devolução returns, when that can be proven (`escopoAuditoria.ts`).
  * 2. **The claims** — the origin's own claim incidentes (origem
  *    `pedidoMercadoLivre`, `externalId` = claim id) ∪ a claim search by each
- *    order id, so a claim the importer has not seen yet still counts.
+ *    order id, so a claim the importer has not seen yet still counts — minus the
+ *    claims provably about another order of the sale.
  * 3. **Per claim** — `affects-reputation`, the v2 return (404 ⇒ none), the
  *    return cost (404 ⇒ not offered).
  * 4. **Billing** — `…/order/details` in chunks of ≤ 60 order ids.
@@ -61,6 +63,7 @@ import {
   resultadoIndisponivel,
 } from '@delfrance/data/admin/auditoria-devolucao';
 import {
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   ORIGEM_INCIDENTE,
   type ResultadoConferenciaAuditoria,
@@ -73,10 +76,21 @@ import {
   type LeituraMl,
   construirResultadoAuditoriaMl,
 } from './auditoria';
+import {
+  type EscopoDaDevolucao,
+  type PedidoMlEspelhado,
+  claimDeOutroPedido,
+  escopoDaDevolucao,
+} from './escopoAuditoria';
 
 /** Bounds on one check's fan-out — a pack is a handful of orders, a claim per order. */
 const MAX_PEDIDOS = 20;
 const MAX_CLAIMS = 10;
+/**
+ * How many claims may have their return read to decide whether they are ours. Above
+ * {@link MAX_CLAIMS}, since the claims of the sale's OTHER orders are dropped after it.
+ */
+const MAX_CLAIMS_EXAMINADAS = 20;
 /** One claim search page per order is plenty: an order carries one or two claims. */
 const LIMITE_BUSCA_CLAIMS = 30;
 
@@ -219,18 +233,35 @@ function idNumerico(raw: string): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+/** Every ML order of the origin, and the ones this devolução is about. */
+interface PedidosDaAuditoria extends EscopoDaDevolucao {
+  readonly daVenda: ReadonlySet<string>;
+}
+
 /**
- * The ML order ids of the origin: the `orderML` mirror's doc ids, else `numero`.
- * ALL of them, sorted — the {@link MAX_PEDIDOS} cap is applied by the caller,
- * which must say the set is incomplete when it cuts (see `lerEntradaAuditoriaMl`).
+ * The ML orders of the origin — the `orderML` mirror's doc ids, else `numero` — and,
+ * of those, the ones to audit ({@link escopoDaDevolucao}). ALL of them, sorted: the
+ * {@link MAX_PEDIDOS} cap is applied by the caller, which must say the set is
+ * incomplete when it cuts (see `lerEntradaAuditoriaMl`).
  */
-export async function lerOrderIds(db: Firestore, alvo: AlvoAuditoria): Promise<string[]> {
+async function lerPedidosDaAuditoria(
+  db: Firestore,
+  alvo: AlvoAuditoria,
+): Promise<PedidosDaAuditoria> {
   const snap = await orderMLCollection.ref(db, { pedidoId: alvo.pedidoOrigemId }).get();
-  const ids = snap.docs.map((d) => d.id).filter((id) => idNumerico(id) !== null);
-  if (ids.length > 0) return [...new Set(ids)].sort();
-  return alvo.numeroPedido !== null && idNumerico(alvo.numeroPedido) !== null
-    ? [alvo.numeroPedido]
-    : [];
+  const pedidos: PedidoMlEspelhado[] = snap.docs
+    .filter((d) => idNumerico(d.id) !== null)
+    .map((d) => ({ orderId: d.id, orderItems: (d.data() as Record<string, unknown>).order_items }))
+    .sort((a, b) => (a.orderId < b.orderId ? -1 : 1));
+  if (pedidos.length > 0) {
+    return {
+      ...escopoDaDevolucao(pedidos, alvo),
+      daVenda: new Set(pedidos.map((p) => p.orderId)),
+    };
+  }
+  const numero = alvo.numeroPedido;
+  const orderIds = numero !== null && idNumerico(numero) !== null ? [numero] : [];
+  return { orderIds, escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda, daVenda: new Set(orderIds) };
 }
 
 /**
@@ -260,13 +291,20 @@ export async function lerClaimIdsDosIncidentes(
   return [...new Set(ids)];
 }
 
-/** The claims: a search per order id, then a GET for each incidente claim the search missed. */
+/**
+ * The candidate claims: a search per order id, then a GET for each incidente claim the
+ * search missed. `achadasNaBusca` are the ones ML itself returned for an audited order.
+ */
 async function lerClaims(
   api: MercadoLivreApi,
   orderIds: readonly string[],
   idsDosIncidentes: readonly number[],
   sessao: SessaoLeitura,
-): Promise<{ claims: MlClaim[]; completas: LeituraMl<true> }> {
+): Promise<{
+  claims: MlClaim[];
+  achadasNaBusca: ReadonlySet<number>;
+  completas: LeituraMl<true>;
+}> {
   const porId = new Map<number, MlClaim>();
   let falha: string | null = null;
 
@@ -284,6 +322,7 @@ async function lerClaims(
     }
     for (const claim of busca.valor.data) porId.set(claim.id, claim);
   }
+  const achadasNaBusca = new Set(porId.keys());
   for (const claimId of idsDosIncidentes) {
     if (porId.has(claimId)) continue;
     const lida = await tentar(() => api.getClaim(claimId), 'outro', sessao);
@@ -294,25 +333,49 @@ async function lerClaims(
     porId.set(lida.valor.id, lida.valor);
   }
 
-  const claims = [...porId.values()].sort((a, b) => a.id - b.id);
-  if (claims.length > MAX_CLAIMS) falha ??= MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
   return {
-    claims: claims.slice(0, MAX_CLAIMS),
+    claims: [...porId.values()].sort((a, b) => a.id - b.id),
+    achadasNaBusca,
     completas: falha === null ? { ok: true, valor: true } : { ok: false, motivo: falha },
   };
 }
 
-async function auditarClaim(
+/**
+ * The per-claim reads, for the claims that are ours. The return is read FIRST, because
+ * it is what tells whose the claim is; a dropped claim costs that one read. The caps
+ * count after the drop, and `completas: false` says one of them cut.
+ */
+async function auditarClaims(
   api: MercadoLivreApi,
-  claim: MlClaim,
+  lidas: { claims: readonly MlClaim[]; achadasNaBusca: ReadonlySet<number> },
+  pedidos: PedidosDaAuditoria,
   sessao: SessaoLeitura,
-): Promise<ClaimAuditada> {
-  return {
-    claim,
-    reputacao: await tentar(() => api.getClaimAffectsReputation(claim.id), 'reputacao', sessao),
-    devolucao: await tentar(() => api.getClaimReturns(claim.id), 'outro', sessao),
-    custoDevolucao: await tentar(() => api.getClaimReturnCost(claim.id), 'outro', sessao),
-  };
+): Promise<{ auditadas: ClaimAuditada[]; completas: boolean }> {
+  const noEscopo = new Set(pedidos.orderIds);
+  const auditadas: ClaimAuditada[] = [];
+  for (const [i, claim] of lidas.claims.entries()) {
+    if (i >= MAX_CLAIMS_EXAMINADAS || auditadas.length >= MAX_CLAIMS) {
+      return { auditadas, completas: false };
+    }
+    const devolucao = await tentar(() => api.getClaimReturns(claim.id), 'outro', sessao);
+    if (
+      pedidos.escopo === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos &&
+      claimDeOutroPedido(claim, devolucao, {
+        noEscopo,
+        daVenda: pedidos.daVenda,
+        achadaNoEscopo: lidas.achadasNaBusca.has(claim.id),
+      })
+    ) {
+      continue;
+    }
+    auditadas.push({
+      claim,
+      devolucao,
+      reputacao: await tentar(() => api.getClaimAffectsReputation(claim.id), 'reputacao', sessao),
+      custoDevolucao: await tentar(() => api.getClaimReturnCost(claim.id), 'outro', sessao),
+    });
+  }
+  return { auditadas, completas: true };
 }
 
 /** Billing in chunks of ≤ 60 ids; any failing chunk fails the whole read (a partial list would understate). */
@@ -340,24 +403,24 @@ export async function lerEntradaAuditoriaMl(
   politica: PoliticaRepeticao = REPETICAO_PADRAO,
 ): Promise<EntradaAuditoriaMl> {
   const sessao = novaSessao(politica);
-  const [todosOsPedidos, idsDosIncidentes] = await Promise.all([
-    lerOrderIds(db, alvo),
+  const [pedidos, idsDosIncidentes] = await Promise.all([
+    lerPedidosDaAuditoria(db, alvo),
     lerClaimIdsDosIncidentes(db, alvo),
   ]);
   // ⚠️ A cut set is an INCOMPLETE set: a claim or a charge on an order past the
   // cap must not let the audit conclude `naoAfetada` / `nenhuma`. Same rule as
-  // the MAX_CLAIMS cut in `lerClaims` — the cap stays, the verdict stays honest.
-  const orderIds = todosOsPedidos.slice(0, MAX_PEDIDOS);
-  const truncado = todosOsPedidos.length > orderIds.length;
+  // the claim caps in `auditarClaims` — the cap stays, the verdict stays honest.
+  const orderIds = pedidos.orderIds.slice(0, MAX_PEDIDOS);
   const lidas = await lerClaims(api, orderIds, idsDosIncidentes, sessao);
+  const { auditadas, completas: todasAsClaims } = await auditarClaims(api, lidas, pedidos, sessao);
+  const truncado = pedidos.orderIds.length > orderIds.length || !todasAsClaims;
   const completas: LeituraMl<true> =
     truncado && lidas.completas.ok
       ? { ok: false, motivo: MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal }
       : lidas.completas;
-  const auditadas: ClaimAuditada[] = [];
-  for (const claim of lidas.claims) auditadas.push(await auditarClaim(api, claim, sessao));
   return {
     orderIds,
+    escopo: pedidos.escopo,
     claims: auditadas,
     claimsCompletas: completas,
     faturamento: await lerFaturamento(api, orderIds, sessao),

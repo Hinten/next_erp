@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CANAL_AUDITORIA_DEVOLUCAO, INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { CANAL_AUDITORIA_DEVOLUCAO, ESTADO_PEDIDO, INTEGRACAO_TIPO } from '@delfrance/schemas';
 import { localizarAuditoriasDevolucao } from './auditoriaExistente';
 import { createFakeDevolucaoPort } from './fakePort';
 
@@ -56,6 +56,8 @@ describe('localizarAuditoriasDevolucao', () => {
           pedidoOrigemId: 'venda-1',
           entradaNumero: 'DEV-1',
           origemNumero: 'VENDA-1',
+          itens: [],
+          devolucoesDaVenda: 1,
           alvo: ALVO_1,
         },
       ],
@@ -71,6 +73,50 @@ describe('localizarAuditoriasDevolucao', () => {
       'pedidos/dev-2': devolucao({ numero: 'DEV-2' }),
     });
     expect(r.candidatas.map((c) => c.alvo.entradaId)).toEqual(['dev-1', 'dev-2']);
+    expect(r.candidatas.map((c) => c.devolucoesDaVenda)).toEqual([2, 2]);
+  });
+
+  it('opened from ONE of them, still knows the sale has two', async () => {
+    const r = await localizar('dev-1', {
+      'pedidos/venda-1': venda({ entradasRelacionadas: ['dev-1', 'dev-2'] }),
+    });
+    expect(r.candidatas.map((c) => c.devolucoesDaVenda)).toEqual([2]);
+  });
+
+  it('names the items each devolução returns, and survives malformed ones', async () => {
+    const r = await localizar('venda-1', {
+      'pedidos/venda-1': venda({ entradasRelacionadas: ['dev-1', 'dev-2'] }),
+      'pedidos/dev-1': devolucao({
+        itens: {
+          p1: [{ nomeDeVenda: 'Camiseta', sku: 'CAM-1', quantidade: 1 }],
+          p2: [{ nomeDeVenda: 'Não devolvida', quantidade: 0 }],
+        },
+      }),
+      'pedidos/dev-2': devolucao({ itens: { p1: 'lixo' } }),
+    });
+    expect(r.candidatas.map((c) => c.itens.map((i) => [i.quantidade, i.nome, i.sku]))).toEqual([
+      [[1, 'Camiseta', 'CAM-1']],
+      [],
+    ]);
+  });
+
+  it('refuses a cancelled devolução of a live sale, before asking about its operação', async () => {
+    const r = await localizar('venda-1', {
+      'pedidos/dev-1': devolucao({
+        estado: ESTADO_PEDIDO.cancelado,
+        operacaoPedidoOuterRef: null,
+      }),
+    });
+    expect(r.candidatas).toEqual([]);
+    expect(r.recusadas.map((x) => x.recusa)).toEqual([{ motivo: 'devolucaoCancelada' }]);
+  });
+
+  it('NEAR MISS: cancelled together with its sale, it is still audited', async () => {
+    const r = await localizar('venda-1', {
+      'pedidos/venda-1': venda({ estado: ESTADO_PEDIDO.cancelado }),
+      'pedidos/dev-1': devolucao({ estado: ESTADO_PEDIDO.cancelado }),
+    });
+    expect(r.candidatas).toHaveLength(1);
   });
 
   it('a devolução of two sales offers both, each on its own channel', async () => {

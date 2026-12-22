@@ -186,6 +186,9 @@ function IncidentesManager({
     return buildQuery(base, [orderByField('timestamp', 'desc')]);
   }, [pedidoId]);
   const { data, loading, error, fromCache } = useSnapshot<Incidente>(q);
+  const quantasAuditorias = (data ?? []).filter(
+    (row) => row.data.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
+  ).length;
 
   // null = form closed; { id: null } = adding; { id, base } = editing an existing doc.
   // `base` is the CONCURRENCY BASELINE — the version the operator has actually
@@ -817,7 +820,11 @@ function IncidentesManager({
                   gated on `disabled` either — it acts on the audit, never on
                   this pedido document. */}
               {!markedForDeletion && inc.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO ? (
-                <AuditoriaDevolucaoPanel pedidoId={pedidoId} incidente={inc} />
+                <AuditoriaDevolucaoPanel
+                  pedidoId={pedidoId}
+                  incidente={inc}
+                  vendaTemVariasDevolucoes={quantasAuditorias > 1}
+                />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}
               {!markedForDeletion && linhaAmazon ? (

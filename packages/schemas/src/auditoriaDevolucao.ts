@@ -225,6 +225,19 @@ export const referenciasAuditoriaDevolucaoSchema = z.object({
 });
 export type ReferenciasAuditoriaDevolucao = z.infer<typeof referenciasAuditoriaDevolucaoSchema>;
 
+/**
+ * How much of the origin sale the amounts and the reputation answer cover:
+ * - `pedidos` — only the marketplace orders of the items THIS devolução returns;
+ * - `venda` — the whole sale. On a sale with several devoluções the same amounts
+ *   then appear on each of them, so a screen must say so and never add them up.
+ */
+export const escopoAuditoriaDevolucaoSchema = z.enum(['pedidos', 'venda']);
+export type EscopoAuditoriaDevolucao = z.infer<typeof escopoAuditoriaDevolucaoSchema>;
+export const ESCOPO_AUDITORIA_DEVOLUCAO = {
+  pedidos: 'pedidos',
+  venda: 'venda',
+} as const satisfies Record<string, EscopoAuditoriaDevolucao>;
+
 /* -------------------------------------------------------------------------- */
 /*   `previa` — what is already visible while a half is still `pendente`      */
 /* -------------------------------------------------------------------------- */
@@ -374,6 +387,8 @@ export const auditoriaDevolucaoSchema = z.object({
     returnSns: [],
     orderIds: [],
   }),
+  /** What the verdicts cover; `null` on an audit checked before this was recorded. */
+  escopo: escopoAuditoriaDevolucaoSchema.nullable().default(null),
   /**
    * A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code: why the audit is `indisponivel`,
    * or — on any other status — why the LAST check failed (whole or in part) and the
@@ -449,6 +464,7 @@ export function auditoriaDevolucaoInicial(args: {
       motivo: null,
     },
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    escopo: null,
     motivoIndisponivel: null,
     criadaEmUs: args.criadaEmUs,
     conferidoEmUs: null,
@@ -478,7 +494,7 @@ export function auditoriaTemImpacto(a: Pick<AuditoriaDevolucao, 'tarifas' | 'rep
  * `desconhecido` (status as `pendente`) instead of failing the whole panel; a block
  * that is not an object, or lacks its identity fields, reads as `null`.
  *
- * An unreadable `previa` reads as `null` on its own. ⚠️ The backends read the stored
+ * An unreadable `previa` or `escopo` reads as `null` on its own. ⚠️ The backends read the stored
  * block through here too: letting a bad prévia fail the parse would make the sweep
  * skip the audit and the next check rebuild it, losing `criadaEmUs` and `cienteEm`.
  */
@@ -492,6 +508,7 @@ const auditoriaDevolucaoToleranteSchema = auditoriaDevolucaoSchema.extend({
     veredito: vereditoReputacaoDevolucaoSchema.catch(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido),
     previa: previaReputacaoAuditoriaSchema.nullable().optional().catch(null),
   }),
+  escopo: escopoAuditoriaDevolucaoSchema.nullable().catch(null).default(null),
 });
 
 export function lerAuditoriaDevolucao(raw: unknown): AuditoriaDevolucao | null {
@@ -512,6 +529,8 @@ export interface ResultadoConferenciaAuditoria {
   tarifas: TarifasAuditoriaDevolucao;
   reputacao: ReputacaoAuditoriaDevolucao;
   referencias: ReferenciasAuditoriaDevolucao;
+  /** `null` only when nothing was read ({@link motivoIndisponivel}). */
+  escopo: EscopoAuditoriaDevolucao | null;
   motivoIndisponivel: string | null;
 }
 
@@ -655,6 +674,7 @@ export function aplicarConferenciaAuditoria(
     },
     reputacao: resultado.reputacao,
     referencias: resultado.referencias,
+    escopo: resultado.escopo,
     motivoIndisponivel: null,
     conferidoEmUs,
     tentativas,
@@ -675,6 +695,7 @@ export function aplicarConferenciaAuditoria(
     base.tarifas = anterior.tarifas;
     base.reputacao = anterior.reputacao;
     base.referencias = anterior.referencias;
+    base.escopo = anterior.escopo;
   }
   base.motivoIndisponivel = motivo;
 
@@ -688,7 +709,11 @@ export function aplicarConferenciaAuditoria(
       base.reputacao = anterior.reputacao;
       metadeMantida = true;
     }
-    if (metadeMantida) base.motivoIndisponivel = MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
+    if (metadeMantida) {
+      base.motivoIndisponivel = MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
+      // The block now mixes two checks: it is about the returned items only when BOTH were.
+      if (anterior.escopo !== ESCOPO_AUDITORIA_DEVOLUCAO.pedidos) base.escopo = anterior.escopo;
+    }
   }
 
   const pendente =
@@ -734,6 +759,55 @@ export function conferenciaEhMaisNova(armazenado: unknown, conferidoEmUs: number
   const lido = lerAuditoriaDevolucao(armazenado);
   if (lido === null || lido.conferidoEmUs === null) return true;
   return conferidoEmUs > lido.conferidoEmUs;
+}
+
+/* -------------------------------------------------------------------------- */
+/*   Which items a devolução returns                                          */
+/* -------------------------------------------------------------------------- */
+
+/** One returned line, reduced to what the audit matches on and the screen names. */
+export interface LinhaDevolvida {
+  /** The channel's own line identity (Mercado Livre), or `null` on a line typed by hand. */
+  ensureUniqueId: string | null;
+  mktplaceId: string | null;
+  produtoUid: string | null;
+  sku: string | null;
+  nome: string | null;
+  quantidade: number;
+}
+
+function textoOuNull(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
+
+/**
+ * The lines of a stored pedido's `itens` (`{ [produtoUid | NONE]: ItemDoPedido[] }`)
+ * that move a quantity. ONE reader for the channel's matching and for the screens
+ * that name the items (#1369). Total over a raw document: a value that is not a map,
+ * a bucket that is not a list and a line with no positive quantity are skipped —
+ * the devolução form keeps the lines it does NOT return, at quantity 0.
+ */
+export function linhasDevolvidas(itens: unknown): LinhaDevolvida[] {
+  if (typeof itens !== 'object' || itens === null || Array.isArray(itens)) return [];
+  const linhas: LinhaDevolvida[] = [];
+  for (const lista of Object.values(itens as Record<string, unknown>)) {
+    if (!Array.isArray(lista)) continue;
+    for (const bruta of lista as unknown[]) {
+      if (typeof bruta !== 'object' || bruta === null) continue;
+      const linha = bruta as Record<string, unknown>;
+      const quantidade = linha.quantidade;
+      if (typeof quantidade !== 'number' || !(quantidade > 0)) continue;
+      linhas.push({
+        ensureUniqueId: textoOuNull(linha.ensureUniqueId),
+        mktplaceId: textoOuNull(linha.mktplaceId),
+        produtoUid: textoOuNull(linha.produtoUid),
+        sku: textoOuNull(linha.sku),
+        nome: textoOuNull(linha.nomeDeVenda),
+        quantidade,
+      });
+    }
+  }
+  return linhas;
 }
 
 /* -------------------------------------------------------------------------- */

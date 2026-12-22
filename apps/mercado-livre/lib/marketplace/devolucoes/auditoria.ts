@@ -52,8 +52,9 @@
  *   (`resolution.applied_coverage`), a (b) label carries
  *   {@link NOTA_COBERTURA_ML_APLICADA} — the re-charge may be ML taking its fees
  *   back from money its coverage paid, not a loss. On a PARTIAL return
- *   (`return_quantity` < `total_quantity`, or `subtype: return_partial`) the
- *   kept fees are the un-returned part's, so (b) is never added — only (a).
+ *   (`return_quantity` < `total_quantity` for that order, or — when the return does
+ *   not say per order — `subtype: return_partial`) the kept fees are the un-returned
+ *   part's, so (b) is never added for it — only (a).
  *
  * Verdict:
  * - billing unreadable ⇒ `desconhecido` (`sem-permissao-faturamento` on 401/403,
@@ -103,6 +104,7 @@ import {
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
   type DetalheReputacaoDevolucao,
+  type EscopoAuditoriaDevolucao,
   type ReputacaoAuditoriaDevolucao,
   type ResultadoConferenciaAuditoria,
   type TarifasAuditoriaDevolucao,
@@ -131,8 +133,10 @@ export interface ClaimAuditada {
 }
 
 export interface EntradaAuditoriaMl {
-  /** The ML order ids of the origin pedido (a pack has several). */
+  /** The ML orders audited: the ones this devolução returns, or all of the sale's. */
   orderIds: readonly string[];
+  /** Which of the two {@link orderIds} is (`escopoAuditoria.ts`). */
+  escopo: EscopoAuditoriaDevolucao;
   claims: readonly ClaimAuditada[];
   /**
    * Whether the claim set is COMPLETE — every claim search and every claim GET
@@ -541,7 +545,9 @@ const STATUS_MONEY_CONHECIDOS: ReadonlySet<string> = new Set(Object.values(ML_RE
 export interface CoberturaDevolucao {
   /** Orders a REFUNDED return covers in full (`return_quantity` ≥ `total_quantity`). */
   readonly totais: ReadonlySet<string>;
-  /** Some return covers only PART of an order — un-refunded sale fees cannot be attributed. */
+  /** Orders a refunded return covers only in PART — their un-refunded fees cannot be attributed. */
+  readonly parciais: ReadonlySet<string>;
+  /** Some return is partial and does not say of which order: true for every order. */
   readonly parcial: boolean;
   /** Some return's coverage could not be read (no `orders`, a missing quantity, an unknown `status_money`). */
   readonly incerta: boolean;
@@ -554,7 +560,9 @@ export interface CoberturaDevolucao {
 }
 
 export function coberturaDevolucao(entrada: EntradaAuditoriaMl): CoberturaDevolucao {
+  const auditados = new Set(entrada.orderIds);
   const totais = new Set<string>();
+  const parciais = new Set<string>();
   let parcial = false;
   let incerta = false;
   let assentada = entrada.claimsCompletas.ok && entrada.claims.length > 0;
@@ -570,7 +578,13 @@ export function coberturaDevolucao(entrada: EntradaAuditoriaMl): CoberturaDevolu
     // The return's own lifecycle is still open: ML may still post (or re-post)
     // fees on it — real MLB re-charged a refunded sale fee at return closure.
     if (devolucao.date_closed === null) assentada = false;
-    if (devolucao.subtype === ML_RETURN_SUBTYPE.returnPartial) parcial = true;
+    // `subtype` speaks for the whole return; `orders[]` per order, so it wins when it answers.
+    const respondePorPedido =
+      devolucao.orders.length > 0 &&
+      devolucao.orders.every(
+        (o) => o.order_id !== null && o.total_quantity !== null && o.return_quantity !== null,
+      );
+    if (devolucao.subtype === ML_RETURN_SUBTYPE.returnPartial && !respondePorPedido) parcial = true;
     const dinheiro = devolucao.status_money;
     if (dinheiro === ML_RETURN_STATUS_MONEY.retained) {
       assentada = false;
@@ -582,18 +596,23 @@ export function coberturaDevolucao(entrada: EntradaAuditoriaMl): CoberturaDevolu
       if (dinheiro === null || !STATUS_MONEY_CONHECIDOS.has(dinheiro)) incerta = true;
       continue;
     }
-    if (devolucao.orders.length === 0) incerta = true;
-    for (const o of devolucao.orders) {
+    // Another order's part of the same return says nothing about the audited ones. A
+    // return that names NONE of them, on a claim that was kept, is one we cannot place.
+    const nossos = devolucao.orders.filter(
+      (o) => o.order_id === null || auditados.has(String(o.order_id)),
+    );
+    if (nossos.length === 0) incerta = true;
+    for (const o of nossos) {
       if (o.order_id === null || o.total_quantity === null || o.return_quantity === null) {
         incerta = true;
       } else if (o.return_quantity < o.total_quantity) {
-        parcial = true;
+        parciais.add(String(o.order_id));
       } else {
         totais.add(String(o.order_id));
       }
     }
   }
-  return { totais, parcial, incerta, assentada };
+  return { totais, parciais, parcial, incerta, assentada };
 }
 
 /** What happens to one un-cancelled sale fee: an item, a reason to wait, or nothing. */
@@ -610,7 +629,10 @@ function destinoTarifaVenda(
 ): DestinoTarifaVenda {
   // A partial return: ML keeps the fees of what was not returned — they are the
   // sale's, not the return's. Only the return's own charges count then.
-  if (cobertura.parcial) return DESTINO_TARIFA_VENDA.ignorar;
+  const parcial =
+    cobertura.parcial ||
+    (orderId === null ? cobertura.parciais.size > 0 : cobertura.parciais.has(orderId));
+  if (parcial) return DESTINO_TARIFA_VENDA.ignorar;
   // Not settled: ML usually cancels the sale fees at refund time — wait for it.
   if (!cobertura.assentada) return DESTINO_TARIFA_VENDA.aguardar;
   if (orderId !== null && cobertura.totais.has(orderId)) return DESTINO_TARIFA_VENDA.item;
@@ -778,6 +800,7 @@ export function construirResultadoAuditoriaMl(
       returnSns: semRepetir(devolucoes),
       orderIds: semRepetir(entrada.orderIds),
     },
+    escopo: entrada.escopo,
     motivoIndisponivel: null,
   };
 }

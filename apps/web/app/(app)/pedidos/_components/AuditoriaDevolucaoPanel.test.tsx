@@ -21,6 +21,15 @@ const h = vi.hoisted(() => ({
   ciente: vi.fn(),
   notify: vi.fn(),
   podeAgir: { value: true },
+  entrada: { value: {} as { data?: unknown; error?: Error } },
+  docRef: vi.fn((_db: unknown, _params: unknown, id: string) => ({ id })),
+}));
+
+vi.mock('@delfrance/data/hooks', () => ({ useDocSnapshot: () => h.entrada.value }));
+vi.mock('@/lib/data/pedidoCollection', () => ({ pedidoCollection: { docRef: h.docRef } }));
+vi.mock('@/lib/firebase/client', async (importActual) => ({
+  ...(await importActual<typeof import('@/lib/firebase/client')>()),
+  getFirebaseFirestore: () => ({}),
 }));
 
 vi.mock('@/lib/devolucao/auditoriaMarketplace', async (importActual) => {
@@ -79,9 +88,32 @@ beforeEach(() => {
   h.ciente.mockReset();
   h.notify.mockReset();
   h.podeAgir.value = true;
+  h.entrada.value = {};
 });
 
 describe('AuditoriaDevolucaoPanel', () => {
+  it('names the items of the audited devolução, read by its id', () => {
+    h.entrada.value = {
+      data: {
+        id: 'entrada-1',
+        data: { itens: { p1: [{ nomeDeVenda: 'Camiseta', sku: 'CAM-1', quantidade: 1 }] } },
+      },
+    };
+    renderPanel(incidente());
+    expect(h.docRef).toHaveBeenCalledWith(expect.anything(), {}, 'entrada-1');
+    expect(screen.getByText('1× Camiseta (SKU CAM-1)')).toBeTruthy();
+  });
+
+  it.each([
+    ['the devolução cannot be read', { error: new Error('permission-denied') }],
+    ['it no longer exists', { data: null }],
+  ])('%s: the verdict still shows', (_nome, estado) => {
+    h.entrada.value = estado;
+    renderPanel(incidente({ conferidoEmUs: AGORA }));
+    expect(screen.getByTestId('auditoria-tarifas')).toBeTruthy();
+    expect(screen.queryByText(/Itens da devolução/)).toBeNull();
+  });
+
   it('shows the stored verdict, the last and the next check, and a link to the entrada', () => {
     renderPanel(incidente({ conferidoEmUs: AGORA, proximaConferenciaEm: AGORA + 86_400_000_000 }));
     expect(screen.getByText(/Última conferência:/).textContent).not.toContain('—');

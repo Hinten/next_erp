@@ -74,9 +74,17 @@ vi.mock('../ReclamacaoShopeePanel', () => ({
   ),
 }));
 vi.mock('../AuditoriaDevolucaoPanel', () => ({
-  AuditoriaDevolucaoPanel: (p: { pedidoId: string; incidente: Record<string, unknown> }) => (
+  AuditoriaDevolucaoPanel: (p: {
+    pedidoId: string;
+    incidente: Record<string, unknown>;
+    vendaTemVariasDevolucoes: boolean;
+  }) => (
     <div data-testid="painel-auditoria">
-      {JSON.stringify({ pedidoId: p.pedidoId, subtipo: p.incidente.subtipo })}
+      {JSON.stringify({
+        pedidoId: p.pedidoId,
+        subtipo: p.incidente.subtipo,
+        varias: p.vendaTemVariasDevolucoes,
+      })}
     </div>
   ),
 }));
@@ -688,11 +696,20 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
   it('mounts on the audit incidente, with THIS pedido as the origin', () => {
     renderRows([linhaAuditoria()]);
     expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toEqual([
-      { pedidoId: 'ped-1', subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO },
+      { pedidoId: 'ped-1', subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO, varias: false },
     ]);
     // An origem-99 row is never read as a channel claim or return.
     expect(paineisMl()).toHaveLength(0);
     expect(paineisShopee()).toEqual([]);
+  });
+
+  it('tells each panel when the sale has more than one audited devolução', () => {
+    renderRows([linhaAuditoria(), linhaMl(), linhaAuditoria()]);
+    expect(
+      paineisAuditoria().map(
+        (el) => (JSON.parse(el.textContent ?? '') as { varias: boolean }).varias,
+      ),
+    ).toEqual([true, true]);
   });
 
   it('stays off every other incidente, including an outros row with another subtipo', () => {

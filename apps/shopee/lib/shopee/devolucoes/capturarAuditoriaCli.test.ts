@@ -770,6 +770,7 @@ describe('§5 executarCapturaAuditoria — o leitor e o construtor DE VERDADE', 
       pedidoOrigemId: MARCADOR_DA_CAPTURA,
       entradaId: MARCADOR_DA_CAPTURA,
       origem: {},
+      entrada: {},
       numeroPedido: ORDER_SN,
     });
   });

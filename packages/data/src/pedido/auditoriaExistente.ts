@@ -1,8 +1,11 @@
 import {
+  ESTADO_PEDIDO,
   INTEGRACAO_TIPO,
   canalAuditoriaDaIntegracao,
   contaIdFromRef,
   idFromRefOrNull,
+  linhasDevolvidas,
+  type LinhaDevolvida,
 } from '@delfrance/schemas';
 import { idsVinculados, type AuditoriaDaDevolucao } from './devolucao';
 import type { PedidoDevolucaoDataPort } from './port';
@@ -31,6 +34,8 @@ export type RecusaAuditoria =
   | { motivo: 'pedidoDeTroca' }
   /** A devolução with no origin sale (manual entrada, avulso items). */
   | { motivo: 'semOrigem' }
+  /** The devolução was cancelled while its sale stands: nothing was returned by it. */
+  | { motivo: 'devolucaoCancelada' }
   /** The origin came through Amazon, whose audit is phase 2. */
   | { motivo: 'amazon' }
   /** The origin has no conta, or its channel is not audited. */
@@ -44,6 +49,13 @@ export interface ParAuditoria {
   pedidoOrigemId: string;
   entradaNumero: string | null;
   origemNumero: string | null;
+  /** What this devolução returns — how the operator tells one from another. */
+  itens: LinhaDevolvida[];
+  /**
+   * How many devoluções the ORIGIN sale lists. Above one, an audit that answers for
+   * the whole sale repeats its amounts on each of them, and the screen says so.
+   */
+  devolucoesDaVenda: number;
 }
 
 export interface AuditoriasLocalizadas {
@@ -116,6 +128,9 @@ export async function localizarAuditoriasDevolucao(
       pedidoOrigemId: origem.id,
       entradaNumero: texto(entrada.doc.numero),
       origemNumero: texto(origem.doc.numero),
+      itens: linhasDevolvidas(entrada.doc.itens),
+      devolucoesDaVenda: new Set([...idsVinculados(origem.doc.entradasRelacionadas), entrada.id])
+        .size,
     };
     const lido = await decidirPar(port, entrada, origem);
     if ('motivo' in lido) recusadas.push({ ...par, recusa: lido });
@@ -133,6 +148,14 @@ async function decidirPar(
   entrada: { id: string; doc: Doc },
   origem: { id: string; doc: Doc },
 ): Promise<AlvoAuditoriaExistente | RecusaAuditoria> {
+  // `conferirSaldo`'s rule (`devolucao.ts`): cancelling releases the units, unless the
+  // sale is itself cancelled and the entrada is its fiscal-only return.
+  if (
+    entrada.doc.estado === ESTADO_PEDIDO.cancelado &&
+    origem.doc.estado !== ESTADO_PEDIDO.cancelado
+  ) {
+    return { motivo: 'devolucaoCancelada' };
+  }
   // The ORIGIN's conta, never the entrada's own (an operator field): it is the
   // one the backend compares against.
   const integracaoId = contaIdFromRef(origem.doc.integracaoPedidoOuterRef);

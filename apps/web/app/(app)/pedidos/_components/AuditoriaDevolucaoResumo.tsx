@@ -6,6 +6,7 @@ import { microsToDate } from '@delfrance/core/datetime';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CANAL_AUDITORIA_DEVOLUCAO_LABELS,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
   SITUACAO_PREVIA_TARIFAS,
@@ -315,7 +316,19 @@ function CartaoReputacao({ auditoria }: { auditoria: AuditoriaDevolucao }) {
   );
 }
 
-export function AuditoriaDevolucaoResumo({ auditoria }: { auditoria: AuditoriaDevolucao }) {
+export function AuditoriaDevolucaoResumo({
+  auditoria,
+  vendaTemVariasDevolucoes = false,
+}: {
+  auditoria: AuditoriaDevolucao;
+  /** Then an answer about the whole sale is repeated on each devolução, and must say so. */
+  vendaTemVariasDevolucoes?: boolean;
+}) {
+  const daVendaInteira =
+    vendaTemVariasDevolucoes &&
+    auditoria.conferidoEmUs !== null &&
+    auditoria.status !== STATUS_AUDITORIA_DEVOLUCAO.indisponivel &&
+    auditoria.escopo !== ESCOPO_AUDITORIA_DEVOLUCAO.pedidos;
   // On a first check that failed there is no earlier answer to point at.
   const temResultadoAnterior =
     auditoria.tarifas.veredito !== VEREDITO_TARIFAS_DEVOLUCAO.desconhecido ||
@@ -335,6 +348,12 @@ export function AuditoriaDevolucaoResumo({ auditoria }: { auditoria: AuditoriaDe
           {auditoria.motivoIndisponivel === null
             ? 'O marketplace não pôde ser consultado.'
             : rotuloMotivoAuditoria(auditoria.motivoIndisponivel)}
+        </Alert>
+      )}
+      {daVendaInteira && (
+        <Alert color="blue" variant="light" p="xs" title="Valores da venda inteira">
+          Esta venda tem mais de uma devolução. Os valores e a reputação abaixo são da venda toda,
+          então não some com os das outras devoluções.
         </Alert>
       )}
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">

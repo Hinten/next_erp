@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CHAVE_AUDITORIA_DEVOLUCAO,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
+  MOTIVO_AUDITORIA_INDISPONIVEL,
+  type EscopoAuditoriaDevolucao,
   ROTAS_AUDITORIA_DEVOLUCAO,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
@@ -19,6 +22,7 @@ import {
   entradaIdDoIncidenteAuditoria,
   idIncidenteAuditoriaDevolucao,
   lerAuditoriaDevolucao,
+  linhasDevolvidas,
   pedidoAuditoriaDevolucaoSchema,
   respostaAuditoriaDevolucaoSchema,
 } from './auditoriaDevolucao';
@@ -170,6 +174,7 @@ describe('aplicarConferenciaAuditoria', () => {
       motivo: null,
     },
     referencias: { claimIds: [], returnSns: ['R1'], orderIds: ['O1'] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
   };
 
@@ -290,6 +295,7 @@ describe('aplicarConferenciaAuditoria — ONE half whose read failed', () => {
     tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas, itens: [item] },
     reputacao: { ...STUB.reputacao, veredito: VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada },
     referencias: { claimIds: [], returnSns: [], orderIds: ['O1'] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
   };
   const tarifasFalhou = (motivo: string | null) => ({
@@ -444,6 +450,7 @@ describe('previa', () => {
       previa: { situacao: SITUACAO_PREVIA_REPUTACAO.naoListada, lidaEmUs: T0 },
     },
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     motivoIndisponivel: null,
   };
 
@@ -524,6 +531,105 @@ describe('wire contract', () => {
     expect(ROTAS_AUDITORIA_DEVOLUCAO.shopee.ciente).toMatch(
       /^\/api\/marketplace\/shopee\/.*\/ciente$/,
     );
+  });
+});
+
+describe('escopo — what the verdicts cover', () => {
+  const { pedidos, venda } = ESCOPO_AUDITORIA_DEVOLUCAO;
+  const T0 = STUB.criadaEmUs;
+  const resultado = (escopo: EscopoAuditoriaDevolucao | null, falhou = false) => ({
+    tarifas: falhou
+      ? {
+          ...STUB.tarifas,
+          veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido,
+          motivo: MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+        }
+      : { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas },
+    reputacao: STUB.reputacao,
+    referencias: STUB.referencias,
+    escopo,
+    motivoIndisponivel: null,
+  });
+
+  it('comes from the check, and an outage keeps the one of the verdicts it keeps', () => {
+    const lida = aplicarConferenciaAuditoria(STUB, resultado(pedidos), T0);
+    expect(lida.escopo).toBe(pedidos);
+    const fora = aplicarConferenciaAuditoria(
+      lida,
+      { ...resultado(null), motivoIndisponivel: MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada },
+      T0 + 1,
+    );
+    expect(fora.escopo).toBe(pedidos);
+  });
+
+  it.each([
+    [pedidos, pedidos, pedidos],
+    [venda, pedidos, venda],
+    [null, pedidos, null],
+    [pedidos, venda, venda],
+  ])('a kept half checked under %s beside a new one under %s: %s', (antes, depois, esperado) => {
+    const anterior = {
+      ...aplicarConferenciaAuditoria(STUB, resultado(pedidos), T0),
+      escopo: antes,
+    };
+    const nova = aplicarConferenciaAuditoria(anterior, resultado(depois, true), T0 + 1);
+    expect(nova.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(nova.escopo).toBe(esperado);
+  });
+
+  it('an audit stored before it, or with a value this build does not know, stays readable', () => {
+    const { escopo: _escopo, ...antiga } = { ...STUB, cienteEm: 7 };
+    expect(lerAuditoriaDevolucao(antiga)).toMatchObject({ escopo: null, cienteEm: 7 });
+    expect(lerAuditoriaDevolucao({ ...antiga, escopo: 'item' })).toMatchObject({
+      escopo: null,
+      cienteEm: 7,
+    });
+  });
+});
+
+describe('linhasDevolvidas', () => {
+  const linha = {
+    produtoUid: 'p1',
+    ensureUniqueId: 'u1',
+    mktplaceId: 'MLB1',
+    sku: 'SKU-1',
+    nomeDeVenda: 'Camiseta',
+    quantidade: 2,
+  };
+
+  it('flattens the buckets and keeps what the matching and the screen need', () => {
+    expect(linhasDevolvidas({ p1: [linha], NONE: [{ quantidade: 1 }] })).toEqual([
+      {
+        produtoUid: 'p1',
+        ensureUniqueId: 'u1',
+        mktplaceId: 'MLB1',
+        sku: 'SKU-1',
+        nome: 'Camiseta',
+        quantidade: 2,
+      },
+      {
+        produtoUid: null,
+        ensureUniqueId: null,
+        mktplaceId: null,
+        sku: null,
+        nome: null,
+        quantidade: 1,
+      },
+    ]);
+  });
+
+  it('drops the lines the form kept at zero, and anything that is not a line', () => {
+    expect(
+      linhasDevolvidas({
+        p1: [{ ...linha, quantidade: 0 }, null, 'x', { ...linha, quantidade: '1' }],
+        p2: 'nada',
+        p3: null,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([null, undefined, [], [linha], 'x', 3])('answers [] for %j', (itens) => {
+    expect(linhasDevolvidas(itens)).toEqual([]);
   });
 });
 

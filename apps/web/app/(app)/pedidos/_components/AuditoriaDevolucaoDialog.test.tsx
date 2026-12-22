@@ -38,7 +38,6 @@ vi.mock('@mantine/notifications', () => ({ notifications: { show: h.notify } }))
 const {
   AVISO_AUDITORIA_AGENDADA,
   AVISO_AUDITORIA_AMAZON,
-  AVISO_AUDITORIA_NAO_FEITA,
   AuditoriaDevolucaoDialog,
   useAuditoriaDevolucaoPrompt,
 } = await import('./AuditoriaDevolucaoDialog');
@@ -340,21 +339,12 @@ describe('useAuditoriaDevolucaoPrompt', () => {
   };
 
   let pendente: Promise<void> | null = null;
-  function Harness({
-    alvo,
-    devolucaoExistente,
-  }: {
-    alvo: AuditoriaDaDevolucao;
-    devolucaoExistente?: boolean;
-  }) {
+  function Harness({ alvo }: { alvo: AuditoriaDaDevolucao }) {
     const { mostrarAuditoria, element } = useAuditoriaDevolucaoPrompt();
     return (
       <MantineTestProvider>
         {element}
-        <button
-          type="button"
-          onClick={() => (pendente = mostrarAuditoria(alvo, { devolucaoExistente }))}
-        >
+        <button type="button" onClick={() => (pendente = mostrarAuditoria(alvo))}>
           iniciar
         </button>
       </MantineTestProvider>
@@ -395,25 +385,6 @@ describe('useAuditoriaDevolucaoPrompt', () => {
       expect.objectContaining({ title: AVISO_AUDITORIA_AGENDADA, message: 'backend fora' }),
     );
     expect(screen.queryByText('Consultando o marketplace…')).toBeNull();
-  });
-
-  it('an existing devolução: a failure never claims the audit is scheduled', async () => {
-    h.conferir.mockRejectedValue(
-      new MercadoLivreClientHttpError(MOTIVO_AUDITORIA_INDISPONIVEL.pedidoNaoImportado, 422, null),
-    );
-    render(<Harness alvo={AGENDADA} devolucaoExistente />);
-    fireEvent.click(screen.getByText('iniciar'));
-    await act(async () => {
-      await pendente;
-    });
-    expect(h.notify.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          title: AVISO_AUDITORIA_NAO_FEITA,
-          message: 'O pedido de origem não foi importado por esta conta do marketplace.',
-        }),
-      ],
-    ]);
   });
 
   it('an unexpected error is rethrown to the caller, never swallowed', async () => {

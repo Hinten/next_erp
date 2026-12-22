@@ -701,6 +701,9 @@ showed, and what changed:
   `previa.retidoCentavos`, never to `itens` (which feeds the total and the aviso).
   ⚠️ Its reputation line ("não aparece nas métricas") rests on the same six lists,
   always empty in the captures: compare it with Seller Centre's "Saúde da Conta".
+- **The audit is always about the WHOLE order** (`escopo: 'venda'`): the escrow and
+  the metrics answer per `order_sn`, so two returns of one order show the same amounts
+  and the web says so.
 - `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
   response; the audit reads only `order_income`, stores only enums, codes and
   centavos, and a test pins that neither reaches the result.
