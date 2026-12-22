@@ -4,9 +4,9 @@
  * Requires `PERM.integracao.write`, like every route of the job. The CSV is
  * step 21's; this route is what it will page over.
  *
- * Pages the run's `relatorios` subcollection by `__name__`,
- * {@link SHARDS_POR_PAGINA} shards at a time, after the shard id `depois`. The
- * shard ids are zero-padded, so lexical order IS shard order and this needs
+ * Pages the run's `relatorios` subcollection by `__name__`, after the shard id
+ * `depois`: a page is about {@link RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA} rows,
+ * read {@link SHARDS_POR_LEITURA} shards at a time. The shard ids are zero-padded, so lexical order IS shard order and this needs
  * **no index**. `proximoDepois` is the id to pass next, `null` on the last
  * page. `depois` is VALIDATED (`/^\d{4,}$/`, else 400): the Admin SDK throws
  * SYNCHRONOUSLY on a `__name__` cursor containing a slash, so an unchecked
@@ -38,7 +38,10 @@ import {
   envioPrecoShopeeCollection,
   relatorioEnvioPrecoShopeeCollection,
 } from '@delfrance/data/admin/collections';
-import type { LinhaRelatorioEnvioPreco } from '@delfrance/schemas';
+import {
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
+  type LinhaRelatorioEnvioPreco,
+} from '@delfrance/schemas';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
@@ -50,10 +53,13 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 /**
- * Shards per page: 4 × 500 rows ≈ 2 000 rows, a few hundred KB of JSON —
- * inside one App Hosting request's heap share with room to spare.
+ * Shards per READ. A page repeats the read until it holds
+ * {@link RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA} rows (~1 MB, inside one App
+ * Hosting request's heap share): one read for an old run's 500-row shards, five
+ * for the current ones. Small reads are also the bound — a page never exceeds
+ * the target by more than one read, whatever mix of shard sizes a run holds.
  */
-export const SHARDS_POR_PAGINA = 4;
+export const SHARDS_POR_LEITURA = 4;
 
 /** A shard id as `relatorioEnvioPrecoShardId` mints them — `String(i).padStart(4, '0')`. */
 const SHARD_ID = /^\d{4,}$/;
@@ -112,20 +118,26 @@ export async function GET(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: MSG_NAO_ENCONTRADO }, { status: 404 });
   }
 
-  let consulta = relatorioEnvioPrecoShopeeCollection
+  const consulta = relatorioEnvioPrecoShopeeCollection
     .ref(db, { envioId: jobId })
     .orderBy(FieldPath.documentId());
-  if (depois !== null) consulta = consulta.startAfter(depois);
-  const snap = await consulta.limit(SHARDS_POR_PAGINA).get();
-
   const linhas: LinhaRelatorioEnvioPreco[] = [];
-  for (const doc of snap.docs) {
-    const shard = relatorioEnvioPrecoShopeeCollection.parseRead(
-      doc.data(),
-      relatorioEnvioPrecoShopeeCollection.docPath({ envioId: jobId }, doc.id),
-    );
-    linhas.push(...Object.values(shard.linhas));
-  }
+  let cursor = depois;
+  let leituraCheia: boolean;
+  do {
+    const snap = await (cursor === null ? consulta : consulta.startAfter(cursor))
+      .limit(SHARDS_POR_LEITURA)
+      .get();
+    for (const doc of snap.docs) {
+      const shard = relatorioEnvioPrecoShopeeCollection.parseRead(
+        doc.data(),
+        relatorioEnvioPrecoShopeeCollection.docPath({ envioId: jobId }, doc.id),
+      );
+      linhas.push(...Object.values(shard.linhas));
+    }
+    cursor = snap.docs.at(-1)?.id ?? cursor;
+    leituraCheia = snap.docs.length === SHARDS_POR_LEITURA;
+  } while (leituraCheia && linhas.length < RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA);
 
   const nomes = await lerNomesDosProdutos(db, linhas.map(chaveDoNome));
 
@@ -151,7 +163,7 @@ export async function GET(req: Request): Promise<NextResponse> {
       };
     }),
     /** `null` = the last page. The caller loops until it sees this. */
-    proximoDepois: snap.docs.length === SHARDS_POR_PAGINA ? (snap.docs.at(-1)?.id ?? null) : null,
+    proximoDepois: leituraCheia ? cursor : null,
     // The job-level facts that tell a complete report from a truncated one.
     status: job.status,
     relatorioCompleto: job.relatorioCompleto,

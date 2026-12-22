@@ -53,6 +53,7 @@ import type { OccReadable, OccTransaction } from '@delfrance/data/testing';
 import {
   ENVIO_PRECO_FASE,
   ENVIO_PRECO_SHOPEE_STATUS,
+  RELATORIO_ENVIO_PRECO_SHARD_SIZE,
   RETENCAO_ENVIO_PRECO_SHOPEE_DIAS,
   envioPrecoShopeeSchema,
   type EnvioPrecoShopee,
@@ -996,10 +997,13 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
 
   it('a linha sintética cai no shard que o `relatorioLinhas` PERSISTIDO escolhe — na fronteira, o shard seguinte', async () => {
     const m = mundo();
-    semearJob(m, { relatorioLinhas: 500, relatorioShards: 1 });
+    semearJob(m, { relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE, relatorioShards: 1 });
     await cancelar(m);
     expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
-    expect(jobNoBanco(m)).toMatchObject({ relatorioLinhas: 501, relatorioShards: 2 });
+    expect(jobNoBanco(m)).toMatchObject({
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
+      relatorioShards: 2,
+    });
   });
 
   it('classe B: um retry de OCC RECALCULA a fila e o shard a partir do VENCEDOR, nunca de um valor capturado', async () => {
@@ -1018,7 +1022,7 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
       // Outro escritor transacional muda o job entre a leitura e o commit.
       await m.db.runTransaction(async (tx) => {
         await tx.get(ref);
-        tx.update(ref, { fila: [], relatorioLinhas: 500 });
+        tx.update(ref, { fila: [], relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE });
       });
     };
     expect(await cancelar(m)).toBe('stamped');
@@ -1026,7 +1030,7 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
     expect(jobNoBanco(m)).toMatchObject({
       status: 'cancelled',
       filaRestante: 0,
-      relatorioLinhas: 501,
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
     });
     expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
   });
@@ -1945,7 +1949,7 @@ describe('J-2 / S-2 / D-3 — os contadores do relatório são de NÍVEL 0', () 
     semearJob(m, {
       fila: [itemComModelos('a1', ITEM)],
       planejamentoConcluido: true,
-      relatorioLinhas: 499,
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE - 1,
       relatorioShards: 1,
     });
     m.flags.set('a1', false); // D-9: a âncora não propaga — cada model pelo SEU filho
@@ -1956,8 +1960,11 @@ describe('J-2 / S-2 / D-3 — os contadores do relatório são de NÍVEL 0', () 
     expect(patch['relatorioLinhas']).toBeInstanceOf(FieldValue);
     expect((patch['relatorioLinhas'] as FieldValue).isEqual(FieldValue.increment(2))).toBe(true);
     expect((patch['relatorioShards'] as FieldValue).isEqual(FieldValue.maximum(2))).toBe(true);
-    // Aplicados: 499 + 2, e a 501ª linha abriu o shard 0001.
-    expect(jobNoBanco(m)).toMatchObject({ relatorioLinhas: 501, relatorioShards: 2 });
+    // Aplicados: tamanho − 1 + 2, e a linha seguinte à última abriu o shard 0001.
+    expect(jobNoBanco(m)).toMatchObject({
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
+      relatorioShards: 2,
+    });
     expect(Object.keys(linhasDoShard(m, '0000'))).toHaveLength(1);
     expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
   });

@@ -775,7 +775,7 @@ back its pre-stamp count would lose that increment. So `relatorioLinhas`
 counts committed row WRITES: an upper bound on distinct rows, exact unless a
 replay re-writes a key. A row's shard still derives from the dispatch's local
 cursor, which a retry recomputes; after that race the cursor can trail the
-stored count by the one synthetic row, so a shard may hold one row past 500 —
+stored count by the one synthetic row, so a shard may hold one row past its size —
 never a row outside the declared shard count, since `maximum` only raises it.
 `updatedAt` is `FieldValue.maximum(<the dispatch's clock>)` for the same race:
 the cancel stamps `updatedAt = finishedAt` at its own instant, and the
@@ -802,8 +802,10 @@ by `relatorioEnvioPrecoRowKey`, which is identity only. The row SET is a
 function of the queue entry and never of the outcome: a listing skipped whole
 still writes one row per model, so a replay overwrites the same keys instead
 of leaving two truths for one listing. The rows reuse Mercado Livre's
-channel-neutral `relatorioEnvioPrecoSchema`, 500 to a shard under
-`enviosPrecoShopee/{id}/relatorios`; the job document keeps EXACT counters
+channel-neutral `relatorioEnvioPrecoSchema`,
+`RELATORIO_ENVIO_PRECO_SHARD_SIZE` (100) to a shard under
+`enviosPrecoShopee/{id}/relatorios` — small because every checkpoint is billed
+for the whole open shard; older runs hold 500 to a shard; the job document keeps EXACT counters
 beside capped samples (`skips` 200, `failures` 100).
 
 **Burst, park, fail.** A BURST — Shopee's, or the stock sync's quota pause with
@@ -883,7 +885,7 @@ resumes at X" on `status` or `historico`.
 `fila`; `GET historico` lists runs newest first (`limite` 1–50, default 20,
 refused rather than clamped) on the `(integracaoId, startedAt DESC)` composite
 and HIDES a run whose `expiraEm` has passed, after the limit, so a page can
-come back short; `GET relatorio` pages four shards at a time by document id
+come back short; `GET relatorio` pages about 2,000 rows at a time by document id
 (`depois`, four or more digits) and joins each row's `nome` and `sku` — the
 variation's on a model row, the anchor's on a no-model one. Every row's
 `mensagem` is `mensagemDoMotivoDePreco`'s sentence, rendered at READ time. ⚠️
