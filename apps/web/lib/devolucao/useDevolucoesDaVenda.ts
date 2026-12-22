@@ -7,17 +7,18 @@ import type { AuditoriaDevolucao } from '@delfrance/schemas';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
 
+/** What one audit's amounts may repeat on. */
 export interface DevolucoesAuditadas {
-  /** How many devoluções of the sale returned something. */
   devolucoes: number;
-  /** The audits, without the ones of a cancelled devolução. */
   auditorias: readonly AuditoriaDevolucao[];
 }
 
 /**
- * What the "do not add these amounts up" notices of a sale's audits compare against. A
- * cancelled devolução stays linked to its sale and its audit stays stored, so both have
- * to be left out, and only the devolução itself says it was cancelled.
+ * What the "do not add these amounts up" notice of each audit of a sale compares
+ * against, by the audit's `entradaId`. A cancelled devolução stays linked to its sale and
+ * its audit stays stored, and only the devolução itself says it was cancelled: a live
+ * one's notice leaves it out. The cancelled one's own panel still shows amounts, so it
+ * compares against every other audit.
  *
  * It reads (by id) only when a notice could show at all. Until it answers, or when it
  * cannot, everything `listadas` counts: a notice too many beats amounts added twice.
@@ -26,7 +27,7 @@ export function useDevolucoesDaVenda(
   pedidoId: string,
   listadas: number,
   auditorias: readonly AuditoriaDevolucao[],
-): DevolucoesAuditadas {
+): (entradaId: string) => DevolucoesAuditadas {
   const auditadas = useMemo(
     () => [...new Set(auditorias.map((a) => a.entradaId))].sort(),
     [auditorias],
@@ -40,14 +41,12 @@ export function useDevolucoesDaVenda(
     queryFn: () =>
       lerDevolucoesDaVenda(createClientPedidoPort(getFirebaseFirestore()), pedidoId, auditadas),
   });
-  return useMemo(
-    () =>
-      data === undefined
-        ? { devolucoes: listadas, auditorias }
-        : {
-            devolucoes: data.quantas,
-            auditorias: auditorias.filter((a) => !data.canceladas.has(a.entradaId)),
-          },
-    [data, listadas, auditorias],
-  );
+  return (entradaId) => {
+    if (data === undefined) return { devolucoes: listadas, auditorias };
+    if (data.canceladas.has(entradaId)) return { devolucoes: data.quantas + 1, auditorias };
+    return {
+      devolucoes: data.quantas,
+      auditorias: auditorias.filter((a) => !data.canceladas.has(a.entradaId)),
+    };
+  };
 }

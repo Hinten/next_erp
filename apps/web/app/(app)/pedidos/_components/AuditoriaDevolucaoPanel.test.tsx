@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   ciente: vi.fn(),
   notify: vi.fn(),
   podeAgir: { value: true },
+  devolucoes: new Map<string, number>(),
   entrada: { value: {} as { data?: unknown; error?: Error } },
   docRef: vi.fn((_db: unknown, _params: unknown, id: string) => ({ id })),
 }));
@@ -74,8 +75,10 @@ function renderPanel(inc: Record<string, unknown>) {
       <AuditoriaDevolucaoPanel
         pedidoId={ORIGEM}
         incidente={inc}
-        devolucoesDaVenda={1}
-        auditoriasDaVenda={[]}
+        compararCom={(entradaId) => ({
+          devolucoes: h.devolucoes.get(entradaId) ?? 1,
+          auditorias: [],
+        })}
       />
     </MantineTestProvider>,
   );
@@ -94,6 +97,7 @@ beforeEach(() => {
   h.notify.mockReset();
   h.podeAgir.value = true;
   h.entrada.value = {};
+  h.devolucoes.clear();
 });
 
 describe('AuditoriaDevolucaoPanel', () => {
@@ -117,6 +121,24 @@ describe('AuditoriaDevolucaoPanel', () => {
     renderPanel(incidente({ conferidoEmUs: AGORA }));
     expect(screen.getByTestId('auditoria-tarifas')).toBeTruthy();
     expect(screen.queryByText(/Itens da devolução/)).toBeNull();
+  });
+
+  it.each([
+    ['its own devolução', 'entrada-1', 1],
+    ['another one', 'entrada-2', 0],
+  ])('warns that amounts repeat only when %s has company', (_nome, entradaId, avisos) => {
+    h.devolucoes.set(entradaId, 2);
+    renderPanel(
+      incidente({
+        conferidoEmUs: AGORA,
+        reputacao: {
+          veredito: VEREDITO_REPUTACAO_DEVOLUCAO.afetada,
+          motivo: null,
+          previa: null,
+        } as unknown as AuditoriaDevolucao['reputacao'],
+      }),
+    );
+    expect(screen.queryAllByText('Valores da venda inteira')).toHaveLength(avisos);
   });
 
   it('shows the stored verdict, the last and the next check, and a link to the entrada', () => {

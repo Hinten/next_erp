@@ -11,7 +11,6 @@ import {
   CHAVE_AUDITORIA_DEVOLUCAO,
   lerAuditoriaDevolucao,
   linhasDevolvidas,
-  type AuditoriaDevolucao,
 } from '@delfrance/schemas';
 import { usePermission } from '@/lib/auth';
 import { pedidoCollection } from '@/lib/data/pedidoCollection';
@@ -20,6 +19,7 @@ import {
   useAuditoriaMarketplace,
   type AlvoAuditoriaDevolucao,
 } from '@/lib/devolucao/auditoriaMarketplace';
+import type { DevolucoesAuditadas } from '@/lib/devolucao/useDevolucoesDaVenda';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { AuditoriaDevolucaoResumo, formatarMicrosAuditoria } from './AuditoriaDevolucaoResumo';
 import { DIRECAO } from './direcao';
@@ -30,9 +30,8 @@ export interface AuditoriaDevolucaoPanelProps {
   pedidoId: string;
   /** The audit incidente as stored (`subtipo: 'auditoria-devolucao'`). */
   incidente: Readonly<Record<string, unknown>>;
-  /** How many devoluções the sale has, and their audits (`useDevolucoesDaVenda`). */
-  devolucoesDaVenda: number;
-  auditoriasDaVenda: readonly AuditoriaDevolucao[];
+  /** What this audit's amounts may repeat on, by its `entradaId`. */
+  compararCom: (entradaId: string) => DevolucoesAuditadas;
 }
 
 /**
@@ -65,8 +64,7 @@ function ItensDaEntrada({ entradaId }: { entradaId: string }) {
 export function AuditoriaDevolucaoPanel({
   pedidoId,
   incidente,
-  devolucoesDaVenda,
-  auditoriasDaVenda,
+  compararCom,
 }: AuditoriaDevolucaoPanelProps) {
   const auditoria = lerAuditoriaDevolucao(incidente[CHAVE_AUDITORIA_DEVOLUCAO]);
   const { conferir, ciente } = useAuditoriaMarketplace();
@@ -81,6 +79,7 @@ export function AuditoriaDevolucaoPanel({
     );
   }
 
+  const daVenda = compararCom(auditoria.entradaId);
   const alvo: AlvoAuditoriaDevolucao = {
     canal: auditoria.canal,
     integracaoId: auditoria.integracaoId,
@@ -114,8 +113,8 @@ export function AuditoriaDevolucaoPanel({
       <ItensDaEntrada entradaId={auditoria.entradaId} />
       <AuditoriaDevolucaoResumo
         auditoria={auditoria}
-        devolucoesDaVenda={devolucoesDaVenda}
-        auditoriasDaVenda={auditoriasDaVenda}
+        devolucoesDaVenda={daVenda.devolucoes}
+        auditoriasDaVenda={daVenda.auditorias}
       />
       <Group gap="lg" wrap="wrap">
         <Text size="xs" c="dimmed">

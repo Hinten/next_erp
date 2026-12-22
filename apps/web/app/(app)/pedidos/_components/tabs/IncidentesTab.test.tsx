@@ -51,13 +51,15 @@ vi.mock('@delfrance/data/pedido', () => ({
 vi.mock('@/lib/data/incidenteCollection', () => ({
   incidenteCollection: { ref: () => ({}) },
 }));
-// Tested on its own; here it only drops the cancelled one it is told about.
-const { canceladas } = vi.hoisted(() => ({ canceladas: new Set<string>() }));
+// Tested on its own; here it echoes what the tab hands it.
 vi.mock('@/lib/devolucao/useDevolucoesDaVenda', () => ({
-  useDevolucoesDaVenda: (_id: string, listadas: number, auditorias: { entradaId: string }[]) => ({
-    devolucoes: listadas - canceladas.size,
-    auditorias: auditorias.filter((a) => !canceladas.has(a.entradaId)),
-  }),
+  useDevolucoesDaVenda:
+    (pedidoId: string, listadas: number, auditorias: { entradaId: string }[]) => (de: string) => ({
+      de,
+      pedidoId,
+      listadas,
+      auditorias: auditorias.map((a) => a.entradaId),
+    }),
 }));
 vi.mock('@/lib/pedidos/clientPort', () => ({ createClientPedidoPort: () => ({}) }));
 vi.mock('@/lib/pedidos/incidentePort', () => ({ createClientIncidentePort: () => ({}) }));
@@ -85,15 +87,13 @@ vi.mock('../AuditoriaDevolucaoPanel', () => ({
   AuditoriaDevolucaoPanel: (p: {
     pedidoId: string;
     incidente: Record<string, unknown>;
-    devolucoesDaVenda: number;
-    auditoriasDaVenda: readonly { entradaId: string }[];
+    compararCom: (entradaId: string) => { devolucoes: number; auditorias: unknown };
   }) => (
     <div data-testid="painel-auditoria">
       {JSON.stringify({
         pedidoId: p.pedidoId,
         subtipo: p.incidente.subtipo,
-        devolucoes: p.devolucoesDaVenda,
-        auditadas: p.auditoriasDaVenda.map((a) => a.entradaId),
+        compara: p.compararCom('entrada-1'),
       })}
     </div>
   ),
@@ -711,8 +711,7 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
       {
         pedidoId: 'ped-1',
         subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
-        devolucoes: 0,
-        auditadas: ['entrada-1'],
+        compara: { de: 'entrada-1', pedidoId: 'ped-1', listadas: 0, auditorias: ['entrada-1'] },
       },
     ]);
     // An origem-99 row is never read as a channel claim or return.
@@ -724,23 +723,9 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
     renderRows([linhaAuditoria(), linhaMl(), linhaAuditoria('entrada-2')], {
       quantasDevolucoes: 3,
     });
-    expect(
-      paineisAuditoria().map(
-        (el) => JSON.parse(el.textContent ?? '') as { devolucoes: number; auditadas: string[] },
-      ),
-    ).toMatchObject(Array(2).fill({ devolucoes: 3, auditadas: ['entrada-1', 'entrada-2'] }));
-  });
-
-  it('leaves a cancelled devolução out of both, and still shows its audit', () => {
-    canceladas.add('entrada-1');
-    try {
-      renderRows([linhaAuditoria(), linhaAuditoria('entrada-2')], { quantasDevolucoes: 2 });
-      expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toMatchObject(
-        Array(2).fill({ devolucoes: 1, auditadas: ['entrada-2'] }),
-      );
-    } finally {
-      canceladas.clear();
-    }
+    expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toMatchObject(
+      Array(2).fill({ compara: { listadas: 3, auditorias: ['entrada-1', 'entrada-2'] } }),
+    );
   });
 
   it('stays off every other incidente, including an outros row with another subtipo', () => {

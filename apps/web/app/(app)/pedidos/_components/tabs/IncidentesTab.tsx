@@ -203,7 +203,7 @@ function IncidentesManager({
       }),
     [data],
   );
-  const daVenda = useDevolucoesDaVenda(pedidoId, quantasDevolucoes, auditoriasGuardadas);
+  const compararCom = useDevolucoesDaVenda(pedidoId, quantasDevolucoes, auditoriasGuardadas);
 
   // null = form closed; { id: null } = adding; { id, base } = editing an existing doc.
   // `base` is the CONCURRENCY BASELINE — the version the operator has actually
@@ -838,8 +838,7 @@ function IncidentesManager({
                 <AuditoriaDevolucaoPanel
                   pedidoId={pedidoId}
                   incidente={inc}
-                  devolucoesDaVenda={daVenda.devolucoes}
-                  auditoriasDaVenda={daVenda.auditorias}
+                  compararCom={compararCom}
                 />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}
