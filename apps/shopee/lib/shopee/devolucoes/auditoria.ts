@@ -37,7 +37,9 @@
  * - every RETURN-RELATED `order_adjustment` row ({@link ajusteEhDaDevolucao}):
  *   a negative amount is a charge (`itens`), a positive one a credit back to the
  *   seller (`estornadas`). "Return Handling Fee deduction" exists since
- *   2026-12-03; "Return Refund deduction" too.
+ *   2026-12-03; "Return Refund deduction" too — but a NEGATIVE one of those is the
+ *   BUYER'S refund, not a charge: it is read like `seller_return_refund` and never
+ *   listed ({@link TarifasDoEscrow.reembolsoPorAjuste}).
  *
  * **(b) sale fees Shopee did NOT give back** — `fonte: 'venda-nao-estornada'`:
  * every SELLER-side fee field of `order_income` ({@link TAXAS_DA_VENDA_SHOPEE})
@@ -45,7 +47,8 @@
  * of these hold, else (b) is simply absent:
  *
  * - the money is final (the ladder below reaches `cobradas` / `nenhuma`);
- * - the refund already hit the escrow (`seller_return_refund` non-zero) — an
+ * - the refund already hit the escrow (`seller_return_refund` non-zero, or debited
+ *   as a "Return Refund deduction" adjustment) — an
  *   `ACCEPTED` return that promises a refund while the escrow does not carry
  *   one yet keeps the whole half `pendente` (see the ladder), so (b) is never
  *   skipped for a refund that is merely late;
@@ -478,16 +481,13 @@ function dobrarMotivoDeAjuste(motivo: string): string {
 }
 
 /**
- * Is this item the BUYER'S refund, debited as an adjustment after the escrow release
+ * Is this debit the BUYER'S refund, posted as an adjustment after the escrow release
  * — money going back, not a fee? The same fold as {@link ajusteEhDaDevolucao}, matched
- * against the ONE label on record: `'Return Handling Fee deduction'` is not one.
+ * against the ONE label on record: `'Return Handling Fee deduction'` is not one, and
+ * neither is a credit (a positive amount gives money back to the seller).
  */
-function ehReembolsoPorAjuste(item: ValorAuditoriaDevolucao): boolean {
-  return (
-    item.codigo === CODIGO_TARIFA_SHOPEE.ajuste &&
-    item.descricao !== null &&
-    dobrarMotivoDeAjuste(item.descricao) === AJUSTE_DE_REEMBOLSO
-  );
+function ehReembolsoPorAjuste(motivo: string, centavos: number): boolean {
+  return centavos < 0 && dobrarMotivoDeAjuste(motivo) === AJUSTE_DE_REEMBOLSO;
 }
 
 /**
@@ -545,6 +545,11 @@ export interface TarifasDoEscrow {
    * return's — what the negative-escrow cross-check must not blame on the return.
    */
   readonly ajustesAlheiosCentavos: number;
+  /**
+   * The buyer's refund was debited as an adjustment. It is in neither list: like
+   * `seller_return_refund`, it cancels the sale's price and is not a cost.
+   */
+  readonly reembolsoPorAjuste: boolean;
 }
 
 /** The (a) half of the escrow, read — the charges the RETURN caused. Pure. */
@@ -575,6 +580,7 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
 
   let ajustesIlegiveis = false;
   let ajustesAlheiosCentavos = 0;
+  let reembolsoPorAjuste = false;
   // ⚠️ On the BR wire a settled return carried NO `order_adjustment` key at all
   // (with `total_adjustment_amount: 0`), which reads `null` here — and a zero
   // total makes that "no adjustment", not "unreadable".
@@ -603,6 +609,10 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
         ajustesAlheiosCentavos += centavos;
         continue;
       }
+      if (ehReembolsoPorAjuste(motivo, centavos)) {
+        reembolsoPorAjuste = true;
+        continue;
+      }
       // `descricao` keeps Shopee's raw label, untrimmed.
       const linha = valor(CODIGO_TARIFA_SHOPEE.ajuste, motivo, Math.abs(centavos));
       if (centavos < 0) itens.push(linha);
@@ -620,7 +630,13 @@ export function tarifasDoEscrow(income: ShopeeOrderIncome): TarifasDoEscrow {
     camposDeDevolucaoPresentes: reverso !== null,
     ajustesIlegiveis,
     ajustesAlheiosCentavos,
+    reembolsoPorAjuste,
   };
+}
+
+/** Was the buyer's refund already debited from this sale, in either form? */
+function reembolsoNoEscrow(income: ShopeeOrderIncome, achadas: TarifasDoEscrow): boolean {
+  return achadas.reembolsoPorAjuste || centavosDeReais(income.seller_return_refund ?? 0) !== 0;
 }
 
 /**
@@ -642,8 +658,9 @@ export function taxasDaVendaNaoEstornadas(income: ShopeeOrderIncome): ValorAudit
 /**
  * The negative-escrow cross-check, in centavos: how much of a NEGATIVE escrow
  * the listed items do not explain, or `0`. On a settled full return the sale
- * nets to zero (`seller_return_refund` = minus the price), so what the seller
- * still OWES is explained by Σ itens − Σ estornadas. A shortfall is real money
+ * nets to zero (`seller_return_refund`, or the refund adjustment, = minus the
+ * price), so what the seller still OWES is explained by Σ itens − Σ estornadas; the
+ * refund itself explains nothing. A shortfall is real money
  * the audit cannot name — listed, never hidden. A surplus (the items exceed the
  * debt) is not a finding: the escrow also carries credits this builder does not
  * itemise.
@@ -783,10 +800,7 @@ export function previaTarifas(
 ): PreviaTarifasAuditoria {
   // A cancelled return charges and refunds nothing: it must not speak for a live one.
   const vivas = detalhes.filter((d) => d.status !== STATUS_DEVOLUCAO_SHOPEE.cancelled);
-  const cobrancas = achadas.itens.filter((item) => !ehReembolsoPorAjuste(item));
-  const reembolsoNoEscrow =
-    cobrancas.length < achadas.itens.length ||
-    centavosDeReais(income.seller_return_refund ?? 0) !== 0;
+  const reembolsado = reembolsoNoEscrow(income, achadas);
   const repasse = income.escrow_amount_after_adjustment ?? income.escrow_amount;
   const repasseCentavos = repasse === null ? null : centavosDeReais(repasse);
   const pagadores = vivas.map(pagadorDoFrete);
@@ -794,7 +808,7 @@ export function previaTarifas(
   // The sale fees are the return's cost only once the ONE return, in full, was
   // refunded; before that (or on what stands of a partial or reduced refund) they are
   // simply the sale's.
-  const taxasMantidas = reembolsoNoEscrow ? taxasDaVendaNaoEstornadas(income) : [];
+  const taxasMantidas = reembolsado ? taxasDaVendaNaoEstornadas(income) : [];
   const [unica, ...outras] = vivas;
   const devolucaoTotal =
     unica !== undefined &&
@@ -810,7 +824,7 @@ export function previaTarifas(
       achadas.estornadas,
       achadas.ajustesAlheiosCentavos,
     );
-  const cobradoCentavos = somaCentavosAuditoria(cobrancas);
+  const cobradoCentavos = somaCentavosAuditoria(achadas.itens);
 
   const legivel =
     detalhes.length > 0 && achadas.camposDeDevolucaoPresentes && !achadas.ajustesIlegiveis;
@@ -847,7 +861,7 @@ export function previaTarifas(
         MAX_STATUS_DEVOLUCAO,
       ) ?? null,
     pagadorFrete: unanime(pagadores),
-    reembolsoDebitado: reembolsoDebitado(income, reembolsoNoEscrow, vivas.length),
+    reembolsoDebitado: reembolsoDebitado(income, reembolsado, vivas.length),
     repasseCentavos,
   };
 }
@@ -885,11 +899,10 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   // order with no return still waits: a return can be opened after completion.
   const semDevolucaoLida =
     detalhes.length === 0 && e.statusPedido.valor !== SHOPEE_ORDER_STATUS.cancelled;
-  const reembolsoNoEscrow =
-    income.seller_return_refund !== null && centavosDeReais(income.seller_return_refund) !== 0;
+  const reembolsado = reembolsoNoEscrow(income, achadas);
   // An accepted refund the escrow does not show yet: (b) cannot be evaluated
   // and `nenhuma` would be a claim on missing evidence — wait for it.
-  const reembolsoAtrasado = !reembolsoNoEscrow && detalhes.some(reembolsoPrometido);
+  const reembolsoAtrasado = !reembolsado && detalhes.some(reembolsoPrometido);
 
   if (
     !escrowFinal ||
@@ -913,7 +926,7 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   // The money is final. (b) only on a FULL return whose refund hit the escrow.
   const parcial = detalhes.some((d) => d.is_partial_quantity_return === true);
   const alcanceIlegivel = detalhes.some((d) => d.is_partial_quantity_return === null);
-  const devolucaoTotal = reembolsoNoEscrow && !parcial && !alcanceIlegivel;
+  const devolucaoTotal = reembolsado && !parcial && !alcanceIlegivel;
 
   const itens = [...achadas.itens];
   if (devolucaoTotal) itens.push(...taxasDaVendaNaoEstornadas(income));
@@ -944,7 +957,7 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   if (itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };
   // A refunded return whose partial flag is unreadable: (b) could not be
   // evaluated, so "none" cannot be claimed.
-  const vendaAvaliavel = !(reembolsoNoEscrow && alcanceIlegivel && !parcial);
+  const vendaAvaliavel = !(reembolsado && alcanceIlegivel && !parcial);
   if (achadas.camposDeDevolucaoPresentes && !achadas.ajustesIlegiveis && vendaAvaliavel) {
     return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.nenhuma };
   }

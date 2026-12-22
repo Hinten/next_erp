@@ -224,6 +224,48 @@ describe('tarifas — o escrow do pedido de origem', () => {
     expect(r.tarifas.estornadas.map((i) => i.valorCentavos)).toEqual([720]);
   });
 
+  /** A settled full return whose refund came ONLY as an adjustment. */
+  const reembolsoPorAjuste = (motivo = 'Return Refund deduction', over = {}) =>
+    montarResultadoAuditoriaShopee(
+      entradaReal(
+        incomeLiquidadoReal({
+          escrow_amount: 38.25,
+          order_adjustment: [{ amount: -40, adjustment_reason: motivo }],
+          total_adjustment_amount: -40,
+          seller_return_refund: 0,
+          ...over,
+        }),
+        devolucaoReal(),
+      ),
+    ).tarifas;
+
+  it('o reembolso lançado como AJUSTE não é cobrança: o veredito lista só as taxas mantidas', () => {
+    const t = reembolsoPorAjuste('  return  REFUND deduction ');
+    expect(t.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    // 1.30 + 0.45, exactly the negative escrow: no residual either.
+    expect(t.itens.map((i) => [i.fonte, i.valorCentavos])).toEqual([
+      [FONTE_TARIFA_SHOPEE.vendaNaoEstornada, 130],
+      [FONTE_TARIFA_SHOPEE.vendaNaoEstornada, 45],
+    ]);
+    expect(t.estornadas).toEqual([]);
+  });
+
+  it('QUASE-FALHA: "Return Handling Fee deduction" segue cobrança', () => {
+    const t = reembolsoPorAjuste('Return Handling Fee deduction', { seller_return_refund: -40 });
+    expect(t.itens.map((i) => [i.codigo, i.valorCentavos])).toContainEqual([
+      CODIGO_TARIFA_SHOPEE.ajuste,
+      4000,
+    ]);
+  });
+
+  it('o reembolso por ajuste não explica um repasse mais negativo que as taxas', () => {
+    const t = reembolsoPorAjuste(undefined, { escrow_amount_after_adjustment: -4.75 });
+    expect(t.itens.map((i) => [i.codigo, i.valorCentavos])).toContainEqual([
+      CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+      300,
+    ]);
+  });
+
   it('escrow não final (pedido ainda não COMPLETED/CANCELLED) → pendente, com o que já achou', () => {
     const r = montarResultadoAuditoriaShopee(
       entrada({
@@ -1448,6 +1490,8 @@ describe('previa — o que a Shopee já mostra enquanto está pendente', () => {
       retidoCentavos: 1275,
       reembolsoDebitado: true,
     });
+    // The card lists `itens` as "Cobranças" right under this preview.
+    expect(t.itens).toEqual([]);
   });
 
   it('QUASE-FALHA: um reembolso REDUZIDO não transforma as taxas da venda em retenção', () => {
