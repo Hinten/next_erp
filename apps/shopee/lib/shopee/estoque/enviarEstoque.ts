@@ -106,6 +106,7 @@ import {
   MAX_MODELOS_POR_TASK,
   MOTIVOS_DE_PAUSA,
   PAUSE_REENQUEUE_JITTER_MAX_S,
+  RECUSA_DESCONHECIDA_ESPERA_MIN,
   STOCK_SEND_MAX_ATTEMPTS,
   isShopeeStockSyncEnabled,
   maxPauseReenqueues,
@@ -868,11 +869,17 @@ function atribuirPorModelo(
 /* -------------------------------------------------------------------------- */
 
 /**
- * A terminal refusal of the whole listing: the diagnosis plus BOTH fingerprint
- * halves, so the gate can skip this listing until one of the two readings moves.
+ * A refusal of the whole listing: the diagnosis plus the ONE thing that lifts it.
  *
- * `ate` is supplied ONLY by the promotion arm — the one refusal no future
- * reading can lift, because a promotion ending moves no `item_status`.
+ * - Without `ate`, BOTH fingerprint halves: the gate skips this listing until
+ *   one of the two readings moves.
+ * - With `ate`, the deadline and NO fingerprint. Two refusals pass one, because
+ *   no reading will ever lift either: a promotion ending moves no
+ *   `item_status`, and a code nobody taught us does not say what caused it.
+ *
+ * ⚠️ Never both. The gate joins the two mechanisms with `||`, so a fingerprint
+ * beside a deadline keeps skipping AFTER the deadline, for ever on a healthy
+ * listing whose readings have no reason to move.
  */
 async function recusarAnuncio(
   ctx: Contexto,
@@ -880,7 +887,10 @@ async function recusarAnuncio(
   codigo: string,
   ate?: number,
 ): Promise<ResultadoEnvioEstoqueShopee> {
-  const impressao = await lerImpressaoDoAnuncio(ctx.db, ctx.payload);
+  const impressao =
+    ate === undefined
+      ? await lerImpressaoDoAnuncio(ctx.db, ctx.payload)
+      : { estadoAnuncio: null, itemStatus: null };
   await registrarRecusaDeEstoque(ctx.db, ctx.alvo, {
     nowMs: ctx.deps.nowMs,
     motivo,
@@ -895,6 +905,23 @@ async function recusarAnuncio(
     codigo,
     chamadasShopee: ctx.chamadas.n,
   });
+}
+
+/**
+ * The refusal nobody can read — arm K, or a partial whose body does not
+ * re-parse: recorded, never retried by the queue, and skipped only until
+ * {@link RECUSA_DESCONHECIDA_ESPERA_MIN} has passed.
+ */
+function recusarSemDiagnostico(
+  ctx: Contexto,
+  codigo: string,
+): Promise<ResultadoEnvioEstoqueShopee> {
+  return recusarAnuncio(
+    ctx,
+    MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida,
+    codigo,
+    ctx.deps.nowMs + RECUSA_DESCONHECIDA_ESPERA_MIN * MS_POR_MINUTO,
+  );
 }
 
 /**
@@ -1562,7 +1589,7 @@ async function tratarErroDoEnvio(
       linkDocId: ctx.payload.linkDocId,
       campos: validationPaths(relido.error.issues),
     });
-    return recusarAnuncio(ctx, MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida, err.code);
+    return recusarSemDiagnostico(ctx, err.code);
   }
 
   // ---- the lettered arms ----
@@ -1625,8 +1652,9 @@ async function tratarErroDoEnvio(
         throw err;
 
       case 'desconhecida':
-        // ⚠️ Recorded and NEVER retried. An unrecognised code that retries is
-        // three identical calls and a dead-letter, with the same non-answer.
+        // ⚠️ Recorded and NEVER retried BY THE QUEUE. An unrecognised code that
+        // retries is three identical calls and a dead-letter, with the same
+        // non-answer. A sweep may ask again once the deadline passes.
         console.error(TAG_LOG, {
           evento: 'recusa-desconhecida',
           integracaoId: ctx.payload.integracaoId,
@@ -1634,7 +1662,7 @@ async function tratarErroDoEnvio(
           itemId: ctx.payload.itemId,
           codigo,
         });
-        return recusarAnuncio(ctx, MOTIVO_ESTOQUE_SHOPEE.recusaDesconhecida, codigo);
+        return recusarSemDiagnostico(ctx, codigo);
     }
   }
 

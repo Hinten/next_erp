@@ -168,6 +168,23 @@ export function promocaoRetryMin(): number {
 }
 
 /**
+ * How long a listing refused with a code nobody taught us (arm K) stays skipped
+ * before a sweep may ask Shopee again, in MINUTES.
+ *
+ * ⚠️ A deadline and never a state fingerprint: an unknown code does not say the
+ * listing's state caused it. BR production, 2026-12-21: one
+ * `product.error_internal` hiccup latched a live `NORMAL` listing out of every
+ * sweep, the monthly reconciliação included, because no reading of a healthy
+ * listing was ever going to move.
+ *
+ * Short on purpose: a movement skipped inside the wait is re-read only by the
+ * next daily sweep, so the wait has to be over by then. A refusal that is really
+ * permanent costs one call per movement, at most one an hour. A listing whose
+ * stock never moves again waits for the monthly reconciliação.
+ */
+export const RECUSA_DESCONHECIDA_ESPERA_MIN = 60;
+
+/**
  * The manual push's budget, in milliseconds — an ELAPSED-clock bound.
  *
  * It sits BELOW the App Hosting request ceiling on purpose, so the thing that
