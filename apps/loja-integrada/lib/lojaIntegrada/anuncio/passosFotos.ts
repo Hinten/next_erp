@@ -80,7 +80,7 @@ import {
 } from './falhaDaEscritaAnuncio';
 import { type FotosDoErpLi, lerFotosDoErpLi } from './fotosErp';
 import { type MembroLidoLi, olharLi } from './membroLido';
-import { erroDoPai, idLiDaRaizNaLoja, lerPaiLi } from './passosStatus';
+import { lerPaiNaLojaLi } from './passosStatus';
 
 /** Looks at a posted photo the store does not show before it counts as refused. */
 const MAX_OLHADAS_FOTOS_LI = 2;
@@ -129,19 +129,10 @@ interface LojaDasFotosLi {
 
 /** The main product's GET with its refusals, its photo list and the record's open POST; or the end. */
 async function lerLojaLi(e: EntradaComMotorLi): Promise<LojaDasFotosLi | DesfechoDoPassoLi> {
-  const idLi = await idLiDaRaizNaLoja(e);
-  const pai = await lerPaiLi(e, idLi, 'produto-imagens');
-  if (pai.kind === 'desfecho') return pai.desfecho;
-  if (pai.kind === 'ausente') {
-    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
-  }
-  const { detalhe } = pai.base;
-  const { f0 } = pai;
-  if (detalhe.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
-  if (detalhe.bloqueado === true) {
-    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
-  }
-  const lista = lerImagensDaListaLi(detalhe.imagens);
+  const pai = await lerPaiNaLojaLi(e, 'produto-imagens');
+  if (pai.kind !== 'lido') return pai;
+  const { f0, idLi } = pai;
+  const lista = lerImagensDaListaLi(pai.base.detalhe.imagens);
   if (lista.leitura !== 'ok') return olharLi(f0);
   const imagens = lista.itens;
   const guardado = registroDaLojaLi(e, idLi);
@@ -271,6 +262,16 @@ async function naoEnviadaLi(
   return semMaisFotosLi(e, f0, []);
 }
 
+/** The credential refused on a photo write: the job's end. */
+function fimDeCredencialLi(
+  e: EntradaDoPassoLi,
+  aberto: Parameters<typeof nomeDaLojaAnuncioLi>[0],
+  fatos: readonly FatoAnuncioLi[],
+): DesfechoDoPassoLi {
+  const params = { conta: nomeDaLojaAnuncioLi(aberto, e.doc.contaId) };
+  return fim(erro({ codigo: CODIGO_ANUNCIO_LI.credencial, params }, fatos));
+}
+
 /**
  * The next photo of the record's list, posted under the record that says so; none left ⇒ the step
  * ends. `r` has no open POST. A photo the store answered 4xx is recorded as refused.
@@ -327,9 +328,7 @@ async function postarProximaLi(
         const f = await falhaDaEscritaAnuncioLi(e, aberto, { alvo }, err);
         if (f === null) throw err;
         if (f.kind === 'recusado') return recusada();
-        const params = { conta: nomeDaLojaAnuncioLi(aberto, e.doc.contaId) };
-        const x401 = { codigo: CODIGO_ANUNCIO_LI.credencial, params };
-        return fim(erro(x401, [...f0, fatoFotos(r, aberta)]));
+        return fimDeCredencialLi(e, aberto, [...f0, fatoFotos(r, aberta)]);
       }
     }
   }
@@ -355,7 +354,7 @@ async function apagarFotoLi(
   r: RegistroFotosLi,
   imagemId: number,
 ): Promise<DesfechoDoPassoLi> {
-  const { contaId, produtoId: raiz } = e.doc;
+  const { produtoId: raiz } = e.doc;
   const { aberto, alvo, base, f0 } = loja.pai;
   try {
     const x = await escreverImagemApagadaLi(
@@ -370,10 +369,7 @@ async function apagarFotoLi(
     if (!(err instanceof LiNotFoundError)) {
       const f = await falhaDaEscritaAnuncioLi(e, aberto, { alvo }, err);
       if (f === null) throw err;
-      if (f.kind === 'credencial') {
-        const params = { conta: nomeDaLojaAnuncioLi(aberto, contaId) };
-        return fim(erro({ codigo: CODIGO_ANUNCIO_LI.credencial, params }, f0));
-      }
+      if (f.kind === 'credencial') return fimDeCredencialLi(e, aberto, f0);
       const params = { rotulo: await rotuloDaRaizLi(e.db, raiz), status: f.status };
       return fim(erro({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, params }, f0));
     }

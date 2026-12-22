@@ -172,7 +172,7 @@ function idLiDaRaiz(e: EntradaDoPassoLi): number | null {
  * Reativar's from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it
  * created included, else as its link names it.
  */
-export async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
+async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
   const idLi =
     e.doc.acao === ACAO_ANUNCIO_LI.enviar
       ? ((await idLiCriadoLi(e, e.doc.produtoId)) ?? idLiDoVinculoDaRaiz(e))
@@ -262,7 +262,7 @@ type LeituraDoPaiLi<L extends LeituraDoDetalheLi> = Exclude<
 >;
 
 /** The main product's deciding GET, then identity, then the brake on the stored fingerprint. */
-export async function lerPaiLi<L extends LeituraDoDetalheLi>(
+async function lerPaiLi<L extends LeituraDoDetalheLi>(
   e: EntradaComMotorLi,
   idLi: number,
   leitura: L,
@@ -287,7 +287,7 @@ export async function lerPaiLi<L extends LeituraDoDetalheLi>(
 }
 
 /** The main product's own refusals, each with its label. */
-export async function erroDoPai(
+async function erroDoPai(
   e: EntradaDoPassoLi,
   codigo:
     | typeof CODIGO_ANUNCIO_LI.produtoNaoEncontrado
@@ -301,6 +301,26 @@ export async function erroDoPai(
     return fim(erro({ codigo, params: { rotulo, id, pai: true } }, fatos));
   }
   return fim(erro({ codigo, params: { rotulo, id } }, fatos));
+}
+
+/**
+ * The main product as a gate, show or photo step reads it: {@link lerPaiLi} on the root's store id,
+ * and the step's end when the store has it no more, in the trash or blocked.
+ */
+export async function lerPaiNaLojaLi<L extends LeituraDoDetalheLi>(
+  e: EntradaComMotorLi,
+  leitura: L,
+): Promise<MembroLidoLi<L> | DesfechoDoPassoLi> {
+  const idLi = await idLiDaRaizNaLoja(e);
+  const pai = await lerPaiLi(e, idLi, leitura);
+  if (pai.kind === 'ausente') {
+    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
+  }
+  if (pai.kind === 'desfecho') return pai.desfecho;
+  const { removido, bloqueado } = pai.base.detalhe;
+  if (removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, pai.f0);
+  if (bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, pai.f0);
+  return pai;
 }
 
 /**
@@ -449,16 +469,10 @@ const precoDaLinhaAcimaDeZeroLi = (r: ResultadoIdPrecoLi | undefined) =>
 /** The `gate` step (module header). Writes nothing to the store. */
 async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao, produtoId: raiz } = e.doc;
-  const idLi = await idLiDaRaizNaLoja(e);
-  const pai = await lerPaiLi(e, idLi, 'produto-imagens');
-  if (pai.kind === 'ausente') {
-    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
-  }
-  if (pai.kind === 'desfecho') return pai.desfecho;
+  const pai = await lerPaiNaLojaLi(e, 'produto-imagens');
+  if (pai.kind !== 'lido') return pai;
   const d = pai.base.detalhe;
   const { f0 } = pai;
-  if (d.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
-  if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
   if (d.ativo === true) {
     // An Enviar's end reads the complete detail: `mostrar-pai` takes it from here.
     if (acao !== ACAO_ANUNCIO_LI.enviar) return fim(concluido(acao, f0, []));
@@ -540,16 +554,10 @@ async function fimDoEnviarSimuladoLi(
 /** The `mostrar-pai` step (module header). */
 async function executarMostrarPai(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao } = e.doc;
-  const idLi = await idLiDaRaizNaLoja(e);
-  const pai = await lerPaiLi(e, idLi, 'produto-completo');
-  if (pai.kind === 'ausente') {
-    return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoNaoEncontrado, idLi, pai.fatos);
-  }
-  if (pai.kind === 'desfecho') return pai.desfecho;
+  const pai = await lerPaiNaLojaLi(e, 'produto-completo');
+  if (pai.kind !== 'lido') return pai;
   const d = pai.base.detalhe;
-  const { f0 } = pai;
-  if (d.removido === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoRemovido, idLi, f0);
-  if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
+  const { f0, idLi } = pai;
   // Someone showed it meanwhile.
   if (d.ativo === true) return mostradoLi(e, idLi, d, f0, []);
 
