@@ -377,6 +377,18 @@ function numeroComUnidade(campos: readonly NoFichaAmazon[]): NoGrupoAmazon['cont
   return { tipo: 'numero-unidade', numero: limites, unidades: unidade.opcoes };
 }
 
+/** One control stands for the `value` and the `unit`, so what Amazon says of a part holds for it. */
+function comOsAvisosDasPartes(base: NoBase, partes: readonly NoFichaAmazon[]): NoBase {
+  const todos = [base, ...partes];
+  return {
+    ...base,
+    ajuda: todos.find(({ ajuda }) => ajuda !== null)?.ajuda ?? null,
+    exemplos: todos.find(({ exemplos }) => exemplos.length > 0)?.exemplos ?? [],
+    oculto: partes.every(({ oculto }) => oculto),
+    travaDepoisDeCriado: partes.some((parte) => parte.travaDepoisDeCriado),
+  };
+}
+
 /* ---------------------------------- the projection --------------------------------- */
 
 class Projetor {
@@ -545,7 +557,9 @@ class Projetor {
       else campos.push(filho);
     }
     if (campos.length === 0) return this.caixa(base, M.semPropriedades);
-    return { ...base, tipo: 'grupo', campos, automaticos, controle: numeroComUnidade(campos) };
+    const controle = numeroComUnidade(campos);
+    const juntos = controle ? comOsAvisosDasPartes(base, campos) : base;
+    return { ...juntos, tipo: 'grupo', campos, automaticos, controle };
   }
 
   /**

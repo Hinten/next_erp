@@ -305,6 +305,33 @@ describe('objects and lists', () => {
     }
   });
 
+  it('what Amazon says of the number or of the unit holds for their one control', () => {
+    const peso = (noNumero: Objeto, naUnidade: Objeto, noTodo: Objeto = {}, tipo = 'number') => {
+      const value = { type: tipo, ...noNumero };
+      const unit = { ...texto, enum: ['g', 'kg'], ...naUnidade };
+      const x = grupo(no({ type: 'object', properties: { value, unit }, ...noTodo }));
+      return [x.travaDepoisDeCriado, x.oculto, x.ajuda, x.exemplos];
+    };
+    const preso = { editable: false };
+    const some = { hidden: true };
+    expect(peso({}, {})).toEqual([false, false, null, []]);
+    // One locked part locks both; one part in sight keeps both in sight.
+    expect(peso(preso, {})).toEqual([true, false, null, []]);
+    expect(peso({}, preso)).toEqual([true, false, null, []]);
+    expect(peso(some, {})).toEqual([false, false, null, []]);
+    expect(peso(some, some)).toEqual([false, true, null, []]);
+    expect(peso({}, {}, { ...preso, ...some })).toEqual([true, true, null, []]);
+    // The nearest text: of the whole, then of the number, then of the unit.
+    const doNumero = { description: 'número', examples: [12] };
+    const daUnidade = { description: 'unidade', examples: ['g'] };
+    expect(peso(doNumero, daUnidade)).toEqual([false, false, 'número', ['12']]);
+    expect(peso({}, daUnidade)).toEqual([false, false, 'unidade', ['g']]);
+    expect(peso(doNumero, {}, { description: 'todo' })).toEqual([false, false, 'todo', ['12']]);
+    // Two controls: each part says its own.
+    const separados = { ...preso, ...some, ...doNumero };
+    expect(peso(separados, separados, {}, 'string')).toEqual([false, false, null, []]);
+  });
+
   it('a nested object is a group; each part keeps its own control', () => {
     const lado = {
       type: 'object',
