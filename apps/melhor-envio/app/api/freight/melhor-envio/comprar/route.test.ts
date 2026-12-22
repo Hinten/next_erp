@@ -974,3 +974,240 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     });
   });
 });
+
+describe('POST …/comprar — a new label over a cancelled or expired one', () => {
+  const T = '2026-12-20 10:00:00';
+  const CONFIRMADO = { ...VALID_BODY, substituirEtiqueta: 'old-label' };
+  const ANTIGA = { id: 'old-label', paid_at: T, generated_at: T, canceled_at: T };
+  const semearAntiga = (extra: Record<string, unknown> = {}, raiz: Record<string, unknown> = {}) =>
+    fake.semear(PEDIDO, {
+      estado: 'pago',
+      ...raiz,
+      freteInicial: {
+        printLabelId: 'old-label',
+        codRastreio: 'OLD1BR',
+        estado: ESTADO_FRETE.cancelado,
+        integracaoFreteOuterRef: 'documents/int_frete/int-1',
+        valorFreteInicial: 25,
+        ...extra,
+      },
+    });
+  /** What Melhor Envio knows, by id: the old label, and the new one after the buy. */
+  let ordens: Record<string, Record<string, unknown>>;
+
+  beforeEach(() => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    semearAntiga();
+    ordens = {
+      'old-label': ANTIGA,
+      'new-label': { id: 'new-label', status: 'released', tracking: 'ME123BR' },
+    };
+    h.getOrder.mockImplementation(async (id: string) => ordens[id]);
+  });
+
+  const nadaFoiPago = () => {
+    expect(h.checkout).not.toHaveBeenCalled();
+    expect(fake.dados(CLAIM)).toBeUndefined();
+  };
+  const nadaMudou = () => {
+    expect(h.addToCart).not.toHaveBeenCalled();
+    nadaFoiPago();
+    expect(frete()).toMatchObject({ printLabelId: 'old-label', codRastreio: 'OLD1BR' });
+  };
+
+  it.each([
+    ['cancelled', ANTIGA],
+    ['expired', { ...ANTIGA, canceled_at: null, status: 'expired' }],
+  ])(
+    '⭐ %s: swaps the label before paying, pays once, and finishes on the new one',
+    async (_r, antiga) => {
+      ordens['old-label'] = antiga;
+      let noCheckout: Record<string, unknown> | undefined;
+      h.checkout.mockImplementation(async () => {
+        noCheckout = frete();
+        return {};
+      });
+      const res = await comprar(CONFIRMADO);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        printLabelId: 'new-label',
+        tracking: 'ME123BR',
+        estado: ESTADO_FRETE.aguardandoPostagem,
+      });
+      // At the moment of paying: the new label, no code of the old one, and a
+      // state that no longer says "cancelled".
+      expect(noCheckout).toMatchObject({
+        printLabelId: 'new-label',
+        codRastreio: null,
+        estado: ESTADO_FRETE.iniciado,
+      });
+      expect(h.checkout.mock.calls).toEqual([[['new-label']]]);
+      expect(frete()).toEqual({
+        printLabelId: 'new-label',
+        codRastreio: 'ME123BR',
+        estado: ESTADO_FRETE.aguardandoPostagem,
+        integracaoFreteOuterRef: 'documents/int_frete/int-1',
+        valorFreteInicial: 25,
+      });
+      expect(fake.dados(CLAIM)).toBeUndefined();
+    },
+  );
+
+  it('logs which label was replaced by which, once', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    await comprar(CONFIRMADO);
+    expect(info.mock.calls.map(([l]) => JSON.parse(String(l)) as unknown)).toEqual([
+      expect.objectContaining({
+        pedidoId: 'ped-1',
+        etiquetaAnterior: 'old-label',
+        situacaoAnterior: 'cancelada',
+        novaEtiqueta: 'new-label',
+      }),
+    ]);
+  });
+
+  it('⚠️ without the confirmation a cancelled label is still refused, as before', async () => {
+    const res = await comprar();
+    expect(res.status).toBe(409);
+    nadaMudou();
+  });
+
+  it.each([
+    ['live', { canceled_at: null, status: 'released' }],
+    ['suspended', { canceled_at: null, suspended_at: T }],
+    ['only expired_at filled', { canceled_at: null, expired_at: T, status: 'released' }],
+    ['posted', { posted_at: T }],
+    ['answered for another id', { id: 'other' }],
+  ])('NEAR-MISS: a %s label is never replaced, whatever the browser confirmed', async (_r, x) => {
+    ordens['old-label'] = { ...ANTIGA, ...x };
+    const res = await comprar(CONFIRMADO);
+    expect(res.status).toBe(412);
+    expect(await res.json()).toMatchObject({ code: 'ME_SUBSTITUICAO_RECUSADA' });
+    nadaMudou();
+  });
+
+  it.each([
+    ['404', () => new MelhorEnvioHttpError('x', 404, null), 502],
+    ['dead token', () => new MelhorEnvioReauthRequiredError('no_token', 'x'), 409],
+    [
+      'timeout',
+      () => new MelhorEnvioTimeoutError('x', { operacao: 'getOrder', timeoutMs: 10_000 }),
+      504,
+    ],
+  ])(
+    'NEAR-MISS: a label that could not be read (%s) is never replaced',
+    async (_r, erro, status) => {
+      h.getOrder.mockRejectedValue(erro());
+      expect((await comprar(CONFIRMADO)).status).toBe(status);
+      nadaMudou();
+    },
+  );
+
+  it.each([
+    ['the confirmation is for an older label', {}, {}, { substituirEtiqueta: 'older-label' }],
+    ['the pedido is cancelled', {}, { estado: 'cancelado' }, {}],
+    ['the goods are out', { estado: ESTADO_FRETE.postado }, {}, {}],
+    [
+      'the freight moved to another account',
+      { integracaoFreteOuterRef: 'documents/int_frete/int-2' },
+      {},
+      {},
+    ],
+  ])('NEAR-MISS: %s ⇒ 412 before any Melhor Envio call', async (_r, f, raiz, corpo) => {
+    semearAntiga(f, raiz);
+    const res = await comprar({ ...CONFIRMADO, ...corpo });
+    expect(res.status).toBe(412);
+    expect(await res.json()).toMatchObject({ code: 'ME_SUBSTITUICAO_RECUSADA' });
+    expect(h.loadCtx).not.toHaveBeenCalled();
+    expect(h.getOrder).not.toHaveBeenCalled();
+    nadaMudou();
+  });
+
+  // The same rule, from the swap's OWN read: the pedido changes while the cart
+  // insert is in flight, after the first check passed.
+  it.each([
+    ['cancelled', () => semearAntiga({}, { estado: 'cancelado' }), 'old-label'],
+    ['posted', () => semearAntiga({ estado: ESTADO_FRETE.postado }), 'old-label'],
+    ['given another label', () => semearAntiga({ printLabelId: 'third' }), 'third'],
+    ['cleared of its label', () => semearAntiga({ printLabelId: null }), null],
+  ])(
+    'a pedido %s during the cart insert keeps what it has and pays nothing',
+    async (_r, mudar, ancora) => {
+      h.addToCart.mockImplementation(async () => {
+        mudar();
+        return { id: 'new-label' };
+      });
+      const res = await comprar(CONFIRMADO);
+      expect(res.status).toBe(412);
+      expect(await res.json()).toMatchObject({ code: 'ME_SUBSTITUICAO_RECUSADA' });
+      nadaFoiPago();
+      expect(frete()?.printLabelId).toBe(ancora);
+      expect(frete()?.codRastreio).toBe('OLD1BR');
+    },
+  );
+
+  it('⭐ two concurrent replacements pay ONCE: the second is refused while the first runs', async () => {
+    const carrinho = carrinhoTravado();
+    const primeira = comprar(CONFIRMADO);
+    await carrinho.chegou;
+    const segunda = await comprar(CONFIRMADO);
+    expect(segunda.status).toBe(423);
+    carrinho.liberar('new-label');
+    expect((await primeira).status).toBe(200);
+    // And after it finished: the same confirmation now names a label the pedido
+    // no longer holds.
+    const terceira = await comprar(CONFIRMADO);
+    expect(terceira.status).toBe(412);
+    expect(h.addToCart).toHaveBeenCalledTimes(1);
+    expect(h.checkout).toHaveBeenCalledTimes(1);
+    expect(frete()?.printLabelId).toBe('new-label');
+  });
+
+  it('⭐ a replacement that lost its claim mid-insert neither swaps nor pays', async () => {
+    const carrinho = carrinhoTravado();
+    const zumbi = comprar(CONFIRMADO);
+    await carrinho.chegou;
+    // Its lease runs out and a second operator's replacement goes through.
+    vi.setSystemTime(T0 + COMPRA_ETIQUETA_LEASE_MS);
+    expect((await comprar(CONFIRMADO)).status).toBe(200);
+    carrinho.liberar('zombie-label');
+    expect((await zumbi).status).toBe(423);
+    expect(h.checkout.mock.calls).toEqual([[['new-label']]]);
+    expect(frete()?.printLabelId).toBe('new-label');
+  });
+
+  it('a refused payment leaves the NEW label anchored, and an ordinary buy resumes it', async () => {
+    h.checkout.mockRejectedValueOnce(new MelhorEnvioValidationError('sem saldo', {}, {}));
+    expect((await comprar(CONFIRMADO)).status).toBe(422);
+    expect(frete()).toMatchObject({
+      printLabelId: 'new-label',
+      codRastreio: null,
+      estado: ESTADO_FRETE.iniciado,
+    });
+    ordens['new-label'] = { id: 'new-label', status: 'pending', tracking: null };
+    expect((await comprar()).status).toBe(200);
+    expect(h.addToCart).toHaveBeenCalledTimes(1);
+    expect(h.checkout.mock.calls).toEqual([[['new-label']], [['new-label']]]);
+  });
+
+  it('a late notification for the OLD label finds no pedido and changes nothing', async () => {
+    await comprar(CONFIRMADO);
+    const antes = fake.dados(PEDIDO);
+    const updatePedido = vi.fn();
+    const saida = await processMelhorEnvioNotification(
+      fake.comoFirestore(),
+      { labelId: 'old-label', event: null, providerStatus: 'canceled', tracking: 'OLD1BR' },
+      {
+        findPedidoByLabel: async (_db, labelId) =>
+          frete()?.printLabelId === labelId
+            ? { id: 'ped-1', data: fake.dados(PEDIDO)!, updateTime: Timestamp.fromMillis(T0) }
+            : null,
+        loadCurrentLabel: async () => ({ id: 'old-label', status: 'canceled' }),
+        updatePedido,
+      },
+    );
+    expect(saida.kind).toBe('dropped');
+    expect(updatePedido).not.toHaveBeenCalled();
+    expect(fake.dados(PEDIDO)).toEqual(antes);
+  });
+});

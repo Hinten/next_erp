@@ -29,6 +29,14 @@
  * and an answer that arrives anyway buys nothing — no label is paid behind a
  * modal the operator closed. The agency and the posted-label acknowledgement
  * are locked while it runs, so the buy goes out exactly as shown.
+ *
+ * **Buying over the label the pedido already holds (`recompra`).** The window
+ * first asks what Melhor Envio says about that label (`EtiquetaAnterior.tsx`):
+ * cancelled or expired → the operator ticks a confirmation naming it, and the
+ * buy carries its id for the server to compare; unfinished → the buy resumes it;
+ * live, suspended, posted or UNREADABLE → there is no buy button. A buy that
+ * fails here is followed by a fresh question, because it may have already put a
+ * new, unpaid label on the pedido.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Group, Modal, Stack, Text } from '@mantine/core';
@@ -39,6 +47,8 @@ import {
   FreightCompraEmAndamentoError,
   FreightEtiquetaDesvinculadaError,
   FreightHttpError,
+  FreightLabelTerminalError,
+  FreightSubstituicaoRecusadaError,
   FreightTimeoutError,
   withCartAgency,
 } from '@delfrance/integrations-freight-br/http-client';
@@ -56,6 +66,7 @@ import {
   showCopyableNotification,
   showErrorNotification,
 } from '@/lib/notifications/showErrorNotification';
+import { decidirEtiquetaAnterior, EtiquetaAnteriorAviso } from './EtiquetaAnterior';
 import { resolveEtiquetaCartInput } from './etiquetaActions';
 
 const SEM_LOCAL = { estado: null, cidade: null } as const;
@@ -80,6 +91,7 @@ export function EtiquetaComprarModal({
   pedidoId,
   intFreteId,
   needsPostedConfirm,
+  recompra = false,
   conferenciaLi,
   gateConferenciaLi = 'comprar',
 }: {
@@ -89,6 +101,8 @@ export function EtiquetaComprarModal({
   pedidoId: string;
   intFreteId: string | null;
   needsPostedConfirm: boolean;
+  /** Opened to buy over the label the pedido already holds: ask about it first. */
+  recompra?: boolean;
   /**
    * A Loja Integrada paid verdict carried from the checkout's own gate (the
    * checkout bridge); a `pago` under 120 s old spares this buy's check.
@@ -125,6 +139,14 @@ export function EtiquetaComprarModal({
    * the picker no longer says where the package goes.
    */
   const jaTentouRef = useRef(false);
+  /**
+   * The label already on the pedido must be asked about before buying: from the
+   * start on a re-buy, or once an ordinary buy found a dead label the list did
+   * not know about.
+   */
+  const [verificar, setVerificar] = useState(recompra);
+  /** The old label the operator ticked — by ID, so a tick never carries to another one. */
+  const [confirmada, setConfirmada] = useState<string | null>(null);
 
   // A modal that goes away mid-check without being closed (unmounted) gives
   // the click up too: a label is never bought behind a screen that is gone.
@@ -146,6 +168,30 @@ export function EtiquetaComprarModal({
     retry: freightQueryRetry,
     queryFn: () => client!.conta(intFreteId!),
   });
+  // Fresh on every opening, and a cached answer never counts: while a read is in
+  // flight, or after one failed, there is no situation (so no buy).
+  const situacao = useQuery({
+    queryKey: ['etiquetaSituacao', pedidoId],
+    enabled: opened && client != null && verificar,
+    staleTime: 0,
+    gcTime: 0,
+    retry: freightQueryRetry,
+    queryFn: () => client!.situacaoEtiqueta(pedidoId),
+  });
+  const situacaoLida = situacao.isFetching || situacao.isError ? null : (situacao.data ?? null);
+  const decisao = situacaoLida === null ? null : decidirEtiquetaAnterior(situacaoLida);
+  const substituindo = verificar && decisao?.tipo === 'substituir' ? decisao.printLabelId : null;
+  const retomando = verificar && decisao?.tipo === 'retomar';
+  /** The old label's situation lets this window buy; always true when it was not asked. */
+  const etiquetaAnteriorLibera =
+    !verificar ||
+    decisao?.tipo === 'livre' ||
+    retomando ||
+    (substituindo !== null && confirmada === substituindo);
+  /** There is nothing to buy here, so no button either. */
+  const semCompra = verificar && (decisao === null || decisao.tipo === 'bloquear');
+  // The replacement has its own confirmation, which names the label at stake.
+  const pedirCienciaPostado = needsPostedConfirm && substituindo === null && !retomando;
   const saldo = conta.data?.balance?.balance ?? null;
   const saldoLabel = conta.isLoading
     ? 'Carregando…'
@@ -182,14 +228,15 @@ export function EtiquetaComprarModal({
 
   /**
    * What every buy needs, whichever button starts it — Comprar or "Continuar
-   * mesmo assim": a client and a resolved cart, the posted-label
-   * acknowledgement when the frete is already posted, and no cart or agency
-   * lookup in flight.
+   * mesmo assim": a client and a resolved cart, the label already on the pedido
+   * out of the way, the posted-label acknowledgement when the frete is already
+   * posted, and no cart or agency lookup in flight.
    */
   const podeComprar =
     client != null &&
     resolved != null &&
-    !(needsPostedConfirm && !ack) &&
+    etiquetaAnteriorLibera &&
+    !(pedirCienciaPostado && !ack) &&
     !cartInput.isFetching &&
     !agencias.assentando;
 
@@ -205,6 +252,8 @@ export function EtiquetaComprarModal({
     setAgencyChoice(null);
     setConferencia(null);
     setConferindo(false);
+    setVerificar(recompra);
+    setConfirmada(null);
     onClose();
   }
 
@@ -272,14 +321,17 @@ export function EtiquetaComprarModal({
   async function comprar() {
     if (!podeComprar) return;
     setBuying(true);
-    const retomada = jaTentouRef.current || pedido.freteInicial?.printLabelId != null;
+    const retomada =
+      substituindo === null && (jaTentouRef.current || pedido.freteInicial?.printLabelId != null);
     jaTentouRef.current = true;
     try {
       const r = await client.comprar(
         resolved.intFreteId,
         pedidoId,
-        withCartAgency(resolved.payload, agencyId),
+        // A resumed label keeps the agency it was created with, so none is sent.
+        retomando ? resolved.payload : withCartAgency(resolved.payload, agencyId),
         pedido.freteInicial?.printLabelId ?? null,
+        ...(substituindo === null ? [] : [{ substituirEtiqueta: substituindo }]),
       );
       setResult({
         printUrl: r.printUrl,
@@ -325,6 +377,17 @@ export function EtiquetaComprarModal({
         handleClose();
         return;
       }
+      // The confirmed replacement was refused and nothing was paid: what this
+      // window showed is out of date, so it closes like the other 412s.
+      if (err instanceof FreightSubstituicaoRecusadaError) {
+        showCopyableNotification({
+          title: 'Etiqueta não substituída',
+          message: err.message,
+          color: 'yellow',
+        });
+        handleClose();
+        return;
+      }
       if (err instanceof FreightHttpError && err.status === 412) {
         showCopyableNotification({
           title: 'O frete do pedido mudou',
@@ -336,6 +399,13 @@ export function EtiquetaComprarModal({
       }
       const msg = freightErrorMessage(err);
       if (msg === null) throw err;
+      // The label the pedido holds may not be what this window started from: a
+      // refused payment leaves the NEW label there, unpaid. Ask again.
+      const etiquetaMorta = err instanceof FreightLabelTerminalError;
+      if (verificar) void situacao.refetch();
+      else if (etiquetaMorta) setVerificar(true);
+      // The question that follows says it better than "estado terminal".
+      if (etiquetaMorta) return;
       showErrorNotification({ title: 'Falha ao comprar etiqueta', message: msg });
     } finally {
       setBuying(false);
@@ -343,7 +413,12 @@ export function EtiquetaComprarModal({
   }
 
   return (
-    <Modal opened={opened} onClose={handleClose} title="Comprar etiqueta" centered>
+    <Modal
+      opened={opened}
+      onClose={handleClose}
+      title={recompra ? 'Comprar nova etiqueta' : 'Comprar etiqueta'}
+      centered
+    >
       {result ? (
         <Stack>
           <Alert color="green" variant="light">
@@ -379,15 +454,33 @@ export function EtiquetaComprarModal({
               {saldoLabel}
             </Text>
           </Group>
-          <AgenciaPostagemField
-            agencias={agencias}
-            escolha={agencyChoice}
-            onChange={setAgencyChoice}
-            reverso={resolved?.reverso}
-            // Locked while the paid re-check runs too: the buy that follows
-            // it goes out with the agency shown when Comprar was clicked.
-            disabled={buying || conferindo}
-          />
+          {verificar && (
+            <EtiquetaAnteriorAviso
+              consultando={situacao.isFetching}
+              erro={
+                situacao.isError
+                  ? (freightErrorMessage(situacao.error) ?? 'Erro inesperado na consulta.')
+                  : null
+              }
+              decisao={decisao}
+              tracking={situacaoLida?.tracking ?? null}
+              confirmada={substituindo !== null && confirmada === substituindo}
+              onConfirmar={(sim) => setConfirmada(sim ? substituindo : null)}
+              onTentarDeNovo={() => void situacao.refetch()}
+              disabled={buying || conferindo}
+            />
+          )}
+          {!semCompra && !retomando && (
+            <AgenciaPostagemField
+              agencias={agencias}
+              escolha={agencyChoice}
+              onChange={setAgencyChoice}
+              reverso={resolved?.reverso}
+              // Locked while the paid re-check runs too: the buy that follows
+              // it goes out with the agency shown when Comprar was clicked.
+              disabled={buying || conferindo}
+            />
+          )}
           {resolveError && (
             <Alert color="red" variant="light">
               {resolveError}
@@ -405,7 +498,7 @@ export function EtiquetaComprarModal({
               recusada pelo Melhor Envio.
             </Alert>
           )}
-          {needsPostedConfirm && (
+          {pedirCienciaPostado && !semCompra && (
             <Alert color="orange" title="Atenção" variant="light">
               Este frete já tem uma etiqueta emitida — reemitir pode gerar etiquetas duplicadas e
               problemas operacionais.
@@ -445,18 +538,32 @@ export function EtiquetaComprarModal({
             <Button variant="default" onClick={handleClose} disabled={buying}>
               Cancelar
             </Button>
-            <Button
-              onClick={handleBuy}
-              // `isFetching` (not `isLoading`) also spins through a cached
-              // reopen's refetch — the resolved payload must be fresh at buy.
-              loading={buying || cartInput.isFetching || agencias.assentando}
-              // NOT `loading` while the paid re-check runs: a loader hides the
-              // label, and the label is what says why the buy is waiting.
-              disabled={!client || !resolved || (needsPostedConfirm && !ack) || conferindo}
-              color={needsPostedConfirm ? 'orange' : undefined}
-            >
-              {conferindo ? 'Conferindo pagamento…' : 'Comprar etiqueta'}
-            </Button>
+            {!semCompra && (
+              <Button
+                onClick={handleBuy}
+                // `isFetching` (not `isLoading`) also spins through a cached
+                // reopen's refetch — the resolved payload must be fresh at buy.
+                loading={buying || cartInput.isFetching || agencias.assentando}
+                // NOT `loading` while the paid re-check runs: a loader hides the
+                // label, and the label is what says why the buy is waiting.
+                disabled={
+                  !client ||
+                  !resolved ||
+                  !etiquetaAnteriorLibera ||
+                  (pedirCienciaPostado && !ack) ||
+                  conferindo
+                }
+                color={pedirCienciaPostado || substituindo !== null ? 'orange' : undefined}
+              >
+                {conferindo
+                  ? 'Conferindo pagamento…'
+                  : retomando
+                    ? 'Continuar compra'
+                    : substituindo !== null
+                      ? 'Comprar nova etiqueta'
+                      : 'Comprar etiqueta'}
+              </Button>
+            )}
           </Group>
         </Stack>
       )}

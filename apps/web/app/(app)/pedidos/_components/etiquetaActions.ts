@@ -19,6 +19,8 @@ import {
   ESTADO_NFE,
   type Endereco,
   type EstadoFrete,
+  ESTADO_PEDIDO,
+  ESTADOS_FRETE_MERCADORIA_FORA,
   type Filial,
   type IntFrete,
   type IntegracaoFrete,
@@ -127,6 +129,28 @@ export function etiquetaRowState(input: EtiquetaRowStateInput): EtiquetaRowState
   if (caps.canQuote) return { action: 'quote-first', needsPostedConfirm };
   if (caps.labelMode === 'roteado') return { action: 'rotear', needsPostedConfirm };
   return { action: 'unsupported', needsPostedConfirm };
+}
+
+/**
+ * Whether the row of a pedido that already HOLDS a bought label also offers
+ * buying another one ("Comprar nova etiqueta…"). It is offered whenever the
+ * goods are still here, not only on a `cancelado` freight: Melhor Envio sends no
+ * event for an expired label, and a label whose payment failed leaves the
+ * freight untouched. The window then asks Melhor Envio what the label really is.
+ */
+export function podeComprarNovaEtiqueta(
+  tipo: IntegracaoFrete | null,
+  pedido: Pick<Pedido, 'estado' | 'freteInicial'>,
+): boolean {
+  const frete = pedido.freteInicial;
+  return (
+    tipo != null &&
+    freightCapsFor(tipo).canBuy &&
+    frete?.printLabelId != null &&
+    frete.externalOptionId != null &&
+    pedido.estado !== ESTADO_PEDIDO.cancelado &&
+    !ESTADOS_FRETE_MERCADORIA_FORA.has(frete.estado)
+  );
 }
 
 /**
