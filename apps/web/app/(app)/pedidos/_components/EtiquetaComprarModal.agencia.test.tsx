@@ -167,12 +167,50 @@ describe('EtiquetaComprarModal — the drop-off agency', () => {
     expect(enviada()).not.toHaveProperty('agency');
   });
 
-  it('a resumed label does not claim where to post: it keeps the agency it was created with', async () => {
+  const MANTEM = /vale a escolhida quando foi criada/;
+
+  it('a pedido that already holds a label offers no agency and sends none', async () => {
     h.resolved.agenciasPadrao = [PADRAO];
-    abrir({ printLabelId: 'L' });
+    abrir({ printLabelId: 'L', externalOptionData: { agency: 11 } });
+    expect(await screen.findByText(MANTEM)).toBeDefined();
     await comprar();
     await screen.findByText(/Etiqueta comprada com sucesso/);
+    expect(enviada()).not.toHaveProperty('agency');
+    expect(h.agencias).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Agência de postagem')).toBeNull();
+    expect(screen.getByText(MANTEM)).toBeDefined();
     expect(screen.queryByText(/Poste em:/)).toBeNull();
+  });
+
+  it('believes the server when it resumed a label this screen did not know of', async () => {
+    h.resolved.agenciasPadrao = [PADRAO];
+    h.comprar.mockResolvedValue({
+      printLabelId: 'L',
+      printUrl: 'https://x',
+      tracking: null,
+      retomada: true,
+    });
+    abrir();
+    await waitFor(async () => expect((await campo()).value).toBe('Agência B'));
+    await comprar();
+    expect(await screen.findByText(MANTEM)).toBeDefined();
+    expect(screen.queryByText(/Poste em:/)).toBeNull();
+  });
+
+  it('near-miss: a retry the server bought FRESH does say where to post', async () => {
+    h.resolved.agenciasPadrao = [PADRAO];
+    h.comprar.mockRejectedValueOnce(new FreightServerError('recusou', 502, null));
+    h.comprar.mockResolvedValue({
+      printLabelId: 'L',
+      printUrl: 'https://x',
+      tracking: null,
+      retomada: false,
+    });
+    abrir();
+    await waitFor(async () => expect((await campo()).value).toBe('Agência B'));
+    await comprar();
+    await comprar();
+    expect((await screen.findByText(/Poste em:/)).textContent).toContain('Agência B');
   });
 
   it('asks for the service list only when there is a default to match', async () => {

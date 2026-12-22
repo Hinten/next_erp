@@ -197,6 +197,7 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
       printUrl: 'https://sandbox.melhorenvio.com.br/imprimir/abc',
       tracking: 'ME123BR',
       estado: 'aguardandoPostagem',
+      retomada: false,
     });
     // The anchor was committed before checkout spent balance.
     expect(ancoraNoCheckout).toBe('new-label');
@@ -213,6 +214,23 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     expect(res.status).toBe(200);
     expect(frete()).toMatchObject({ externalOptionData: { agency: 195 } });
   });
+
+  it.each([
+    ['the agency stored by an earlier buy', { externalOptionData: { id: 3, agency: 20 } }],
+    ['no agency at all', { externalOptionData: { id: 3 } }],
+  ])(
+    'NEAR-MISS: a RESUMED label keeps %s — the agency of the request is not its own',
+    async (_caso, gravado) => {
+      fake.semear(PEDIDO, { freteInicial: { printLabelId: 'existing-label', ...gravado } });
+      h.getOrder.mockResolvedValue({ id: 'existing-label', tracking: 'ME123BR' });
+      const res = await comprar({ ...VALID_BODY, cartPayload: { service: 3, agency: 30 } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ retomada: true });
+      expect(h.addToCart).not.toHaveBeenCalled();
+      expect(frete()).toMatchObject(gravado);
+      expect(frete()?.externalOptionData).toEqual(gravado.externalOptionData);
+    },
+  );
 
   it('resumes from the doc printLabelId (ignoring a stale null in the body) — no double-buy', async () => {
     // The pedido already has a bought + paid label persisted on its doc...
