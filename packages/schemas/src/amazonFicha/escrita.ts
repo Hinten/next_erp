@@ -93,7 +93,8 @@ function comOsSeletores(grupo: NoGrupoAmazon, objeto: ObjetoJson): ObjetoJson {
 
 /**
  * The same at every depth, in what is ours, and without the empty fields. A blank row stays, as an
- * object with its selectors: the rows after it keep their number, and the check says what it lacks.
+ * object with its selectors, so the rows after it keep their number. Only a schema that asks for
+ * something in a row makes the check complain about it.
  */
 function completar(no: NoFichaAmazon, valor: unknown): unknown {
   if (no.tipo === 'lista' && Array.isArray(valor)) {
@@ -113,11 +114,14 @@ function completar(no: NoFichaAmazon, valor: unknown): unknown {
 }
 
 /**
- * What the validator and the send get: the draft without the empty attributes and fields, without what
- * this product type does not have, with the computed values and with every selector filled in. Only a
- * blank row beside a filled one stays. The stored draft is not touched.
+ * What the validator and the send get: the draft without the empty attributes and fields, without the
+ * attributes this product type does not have, with the computed values and with every selector filled
+ * in. Two things stay: a blank row beside a filled one, and an unknown key INSIDE an attribute. The
+ * stored draft is not touched.
  *
- * A typed value under a computed name is dropped: the computed one is the only one ever sent.
+ * A typed value under a computed name is dropped: the computed one is the only one ever sent. A
+ * computed value the product type does not have is left out too, with no error: the caller that needs
+ * it there (a child needs its parent) must look.
  */
 export function valoresConferidosAmazon(
   projecao: ProjecaoFichaAmazon,
@@ -125,15 +129,18 @@ export function valoresConferidosAmazon(
   calculados: CalculadosFichaAmazon,
 ): Readonly<Record<string, unknown>> {
   const conferidos: [string, unknown][] = [];
-  for (const [atributo, valor] of Object.entries(valores)) {
+  const noDoTipo = (atributo: string): NoFichaAmazon | null => {
     const no = projecao.atributos.get(atributo);
-    if (!no || (no.tipo === 'folha' && no.semSaida)) continue;
-    if (calculoDoAtributoAmazon(atributo) !== null || vazioFichaAmazon(no, valor)) continue;
+    return !no || (no.tipo === 'folha' && no.semSaida) ? null : no;
+  };
+  for (const [atributo, valor] of Object.entries(valores)) {
+    const no = noDoTipo(atributo);
+    if (!no || calculoDoAtributoAmazon(atributo) !== null || vazioFichaAmazon(no, valor)) continue;
     conferidos.push([atributo, completar(no, valor)]);
   }
   for (const atributo of Object.keys(calculados)) {
     const valor = valorCalculadoAmazon(calculados, atributo);
-    if (valor !== undefined) conferidos.push([atributo, valor]);
+    if (valor !== undefined && noDoTipo(atributo)) conferidos.push([atributo, valor]);
   }
   return Object.fromEntries(conferidos);
 }
@@ -236,6 +243,8 @@ export function comValorDoCampoAmazon(
   novo: unknown,
 ): unknown {
   const [atributo, ...passos] = caminho;
+  // The path of an error about the whole draft.
+  if (atributo === undefined) return valorDoAtributo;
   const raiz = projecao.atributos.get(String(atributo));
   const lugar = seguir(valorDoAtributo, passos);
   if (!raiz && passos.length === 0 && novo === undefined) return undefined;

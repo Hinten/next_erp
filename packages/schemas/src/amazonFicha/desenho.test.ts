@@ -165,6 +165,7 @@ describe('one field', () => {
       { tipo: 'grupo', titulo: 'Outro', pecas: [{ titulo: 'Largura' }] },
       { tipo: 'grupo', titulo: 'Caixa', pecas: [{ titulo: 'a' }, { titulo: 'b' }] },
     ]);
+    expect(pecas[2]).toMatchObject({ caminho: ['x', 0, 'caixote'], obrigatorio: false });
   });
 });
 
@@ -365,6 +366,28 @@ describe('what is required', () => {
   it('the only field of a required object is required, also when Amazon does not say so', () => {
     expect(unico(x(frase(), undefined, { required: ['x'] })).obrigatorio).toBe(true);
     expect(unico(x(frase())).obrigatorio).toBe(false);
+    // A name only a condition asks for is not a second way to fill it in.
+    const seValue = { if: { required: ['value'] }, then: { required: ['extra'] } };
+    const comExtra = lista({ value: texto }, {}, seValue);
+    expect(marcados(x(comExtra, undefined, exigeX))).toEqual(['/x/0/value']);
+    expect(marcados(x(comExtra))).toEqual([]);
+  });
+
+  it('an object or a list with only optional fields has the mark itself', () => {
+    const medidas = { type: 'object', properties: { a: texto, b: texto } };
+    const item = { tom: texto, medidas, telas: lista({ a: texto, b: texto }) };
+    const marcas = (exigidos: string[], valor?: unknown) => {
+      const dele = x(lista(item, {}, { required: exigidos }), valor);
+      const [linha] = aLista(dele).linhas;
+      expect(marcados(dele)).toEqual([]);
+      return linha?.pecas.map((peca) => peca.obrigatorio);
+    };
+    const comTom = [{ tom: 'v' }];
+    expect(marcas(['medidas', 'telas'], comTom)).toEqual([false, true, true]);
+    expect(marcas(['medidas'], comTom)).toEqual([false, true, false]);
+    // Filled in, it is still required; in an optional and empty row, nothing is.
+    expect(marcas(['medidas'], [{ medidas: { a: 'v' } }])).toEqual([false, true, false]);
+    expect(marcas(['medidas', 'telas'])).toEqual([false, false, false]);
   });
 
   it('a condition inside the item, and one at the root that reaches inside', () => {
@@ -570,6 +593,18 @@ describe('what is drawn', () => {
     expect(Object.keys(atributos(seB, { comProblema: ['nada'] }))).toEqual(['b']);
   });
 
+  it('a JSON box for any other reason is always there, and can be the only field', () => {
+    for (const [torto, motivo] of [
+      [{}, M.semTipo],
+      [{ type: ['string', 'number'] }, M.variosTipos],
+      [{ $ref: '#/$defs/nada' }, M.referencia],
+    ] as const) {
+      expect(unico(x(torto))).toMatchObject({ controle: caixa(motivo), situacao: S.editavel });
+      const soEle = x(lista({ value: torto }), undefined, { required: ['x'] });
+      expect(unico(soEle)).toMatchObject({ controle: caixa(motivo), obrigatorio: true });
+    }
+  });
+
   it('a name that only a rule reads: nothing to fill in, and nothing to discard', () => {
     const umDos = {
       anyOf: [{ properties: { y: { const: 1 } }, required: ['x'] }, { required: ['z'] }],
@@ -622,6 +657,16 @@ describe('what the ERP computes', () => {
     expect(x(texto, 'a').sobra).toBe(false);
   });
 
+  it('is open while something is stored under a hidden name, so it can be discarded', () => {
+    const escondido = { properties: { item_package_weight: { ...frase(), hidden: true } } };
+    const dele = (valores: Objeto) => atributos(escondido, { valores }).item_package_weight;
+    expect(dele({})).toMatchObject({ sobra: false, recolhido: true });
+    expect(dele({ item_package_weight: [{ value: 'a' }] })).toMatchObject({
+      ...{ sobra: true, recolhido: false },
+    });
+    expect(unico(dele({ item_package_weight: [{ value: 'a' }] })).recolhido).toBe(false);
+  });
+
   it('is asked of nobody on the page, and is missing on the server', () => {
     const esquema = { properties, required: ['item_package_weight', 'purchasable_offer'] };
     const naPagina = atributos(esquema);
@@ -663,6 +708,10 @@ describe('what Amazon does not let change', () => {
       unico(x(peso, [valor], {}, { aoVivo: { x: [{ value: 1, unit: 'g' }] } })).situacao;
     expect(situacao({ unit: 'g', value: 1 })).toBe(S.travado);
     expect(situacao({ value: 1, unit: 'kg' })).toBe(S.editavel);
+    // Also when Amazon says it of the number alone.
+    const soNumero = lista({ value: { type: 'number', editable: false }, unit });
+    const igual = [{ value: 1, unit: 'g' }];
+    expect(unico(x(soNumero, igual, {}, { aoVivo: { x: igual } })).situacao).toBe(S.travado);
   });
 
   it('a computed value stays computed', () => {

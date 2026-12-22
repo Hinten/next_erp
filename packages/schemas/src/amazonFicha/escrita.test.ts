@@ -278,6 +278,14 @@ describe('clearing', () => {
     expect(escrever(atual, caminho, undefined)).toStrictEqual(esperado);
   });
 
+  it('the empty path, of an error about the whole draft, clears nothing', () => {
+    const guardado = congelar([{ value: 'a' }]);
+    expect(comValorDoCampoAmazon(projecao, guardado, [], undefined)).toBe(guardado);
+    expect(semItemAmazon(projecao, guardado, [])).toBe(guardado);
+    // The near-miss: an attribute the product type does not have is discarded by its name.
+    expect(comValorDoCampoAmazon(projecao, guardado, ['sumido'], undefined)).toBeUndefined();
+  });
+
   it('a text turned blank is a clear too', () => {
     expect(escrever([{ value: 'a', ...PT }], ['frase', 0, 'value'], '  ')).toBeUndefined();
   });
@@ -392,6 +400,34 @@ describe('what is checked and sent', () => {
     expect(valoresConferidosAmazon(daqui, valores, estranhos)).toEqual({
       purchasable_offer: 'calculado',
       list_price: 'digitado',
+    });
+  });
+
+  it('a computed value the product type does not have is not sent, and is not an error', () => {
+    const calculados = { purchasable_offer: 1, other_product_image_locator_8: 'foto' };
+    for (const additionalProperties of [true, false]) {
+      const daqui = { properties: { purchasable_offer: {} }, additionalProperties };
+      const conferidos = valoresConferidosAmazon(
+        projetarFichaAmazon(daqui, [], BR),
+        {},
+        calculados,
+      );
+      expect(conferidos).toEqual({ purchasable_offer: 1 });
+      expect(avaliarFichaAmazon(daqui, conferidos).erros).toEqual([]);
+    }
+    // Asked for by name and described nowhere: sent where the listing is open.
+    const pede = { required: ['other_product_image_locator_8'] };
+    const aberto = projetarFichaAmazon(pede, [], BR);
+    expect(valoresConferidosAmazon(aberto, {}, calculados)).toEqual({
+      other_product_image_locator_8: 'foto',
+    });
+    const fechado = projetarFichaAmazon({ ...pede, additionalProperties: false }, [], BR);
+    expect(valoresConferidosAmazon(fechado, {}, calculados)).toEqual({});
+  });
+
+  it('an unknown key inside an attribute goes along', () => {
+    expect(conferir({ nota: [{ value: 'a', velha: 1 }] })).toEqual({
+      nota: [{ value: 'a', velha: 1 }],
     });
   });
 

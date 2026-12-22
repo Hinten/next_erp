@@ -50,9 +50,11 @@ import {
  * without them, they are not: they decided nothing.
  *
  * A value that is not known YET is one more thing that could not be checked. The browser names the
- * attributes only the send computes; while one is absent, a `required` that asks for it and a
- * `properties` that describes it are unsure. So a condition on the price gives no verdict, and what
- * another condition requires stays required. The row follows the same rule: only where it decided.
+ * attributes only the send computes; while one is absent, whatever would read it is unsure: a
+ * `required` that asks for it, a `properties` that describes it, an `additionalProperties` that would
+ * judge it, a `const` or an `enum` of the whole draft. So a condition on the price gives no verdict,
+ * and what another condition requires stays required. The row follows the same rule: only where it
+ * decided. No error and no cause names such an attribute.
  *
  * ## What the person sees
  *
@@ -197,6 +199,9 @@ class Avaliacao {
     argumento: unknown,
     esquema: ObjetoJson,
   ): void {
+    if ((palavra === 'const' || palavra === 'enum') && this.faltaSaber()) {
+      return this.esperar(palavra);
+    }
     const falha = linha.conferir(argumento, this.valor, esquema);
     if (falha === undefined) this.naoVerificar(palavra, palavra);
     if (!falha) return;
@@ -316,6 +321,7 @@ class Avaliacao {
         this.aplicarNoFilho(argumento, campo, nome, palavra);
       }
     }
+    if (argumento !== true && this.faltaSaber(conhecidas)) this.esperar(palavra);
   }
 
   private procurarItem(esquema: unknown): void {
@@ -407,6 +413,13 @@ class Avaliacao {
     return ehAtributo && chamada.desconhecidos.has(nome) && lerPropria(valor, nome) === undefined;
   }
 
+  /** Is some attribute not known yet? `menos`: an object whose names do not count. */
+  private faltaSaber(menos: unknown = {}): boolean {
+    return [...this.chamada.desconhecidos].some(
+      (nome) => this.desconhecido(nome) && lerPropria(menos, nome) === undefined,
+    );
+  }
+
   private esperar(palavra: string): void {
     const { caminho, esquema } = this.lugar;
     const caminhoEsquema = descerNoEsquema(esquema, palavra);
@@ -466,7 +479,8 @@ class Avaliacao {
 
   private lidosPor(esquema: unknown): readonly string[] {
     const { caminho } = this.lugar;
-    return caminho.length > 0 ? [String(caminho[0])] : atributosLidos(this.chamada.raiz, esquema);
+    if (caminho.length > 0) return [String(caminho[0])];
+    return atributosLidos(this.chamada.raiz, esquema).filter((nome) => !this.desconhecido(nome));
   }
 }
 

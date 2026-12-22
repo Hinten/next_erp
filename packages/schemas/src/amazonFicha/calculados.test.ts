@@ -151,6 +151,55 @@ describe('what depends on a value only the send knows', () => {
     expect(daqui.semVeredito).toHaveLength(nomes.length === 0 ? 1 : 0);
   });
 
+  /** `x` is required if the rule holds for the whole draft. */
+  const seVale = (regra: object, valores: Record<string, unknown>) => {
+    const { nomes, semVeredito } = avaliar({ if: regra, then: { required: ['x'] } }, valores);
+    return [nomes, semVeredito.map((linha) => linha.regra)];
+  };
+
+  it('a rule about "every other attribute" waits for the ones not known yet', () => {
+    const fechado = { properties: { y: true }, additionalProperties: false };
+    expect(seVale(fechado, { y: 1 })).toEqual([[], ['additionalProperties']]);
+    const soTexto = { properties: { y: true }, additionalProperties: texto };
+    expect(seVale(soTexto, { y: 1 })).toEqual([[], ['additionalProperties']]);
+    // Surely false already, or surely true whatever comes.
+    expect(seVale(fechado, { y: 1, z: 1 })).toEqual([[], []]);
+    expect(seVale({ additionalProperties: true }, { y: 1 })).toEqual([['x'], []]);
+    // Every computed name is known, or described on its own.
+    const nomes = Object.keys(ATRIBUTOS_CALCULADOS_AMAZON);
+    const semNenhum = Object.fromEntries(nomes.map((nome) => [nome, undefined]));
+    const esquemaDele = { if: fechado, then: { required: ['x'] } };
+    expect(avaliar(esquemaDele, { y: 1 }, semNenhum).nomes).toEqual(['x']);
+    const descritos = Object.fromEntries(nomes.map((nome) => [nome, true]));
+    const { semVeredito } = avaliar(
+      { not: { ...fechado, properties: { y: true, ...descritos } } },
+      { y: 1 },
+    );
+    expect(semVeredito.map(({ regra }) => regra)).not.toContain('additionalProperties');
+    // Closed itself, the form complains about what is there and not about what will come.
+    expect(avaliar(fechado, { y: 1 })).toEqual({ nomes: [], obrigatorios: [], semVeredito: [] });
+  });
+
+  it('and so does a fixed value for the whole draft, not one for an attribute', () => {
+    expect(seVale({ const: { y: 1 } }, { y: 1 })).toEqual([[], ['const']]);
+    expect(seVale({ enum: [{ y: 1 }] }, { y: 1 })).toEqual([[], ['enum']]);
+    expect(seVale({ properties: { y: { const: 1 } } }, { y: 1 })).toEqual([['x'], []]);
+    expect(seVale({ properties: { y: { enum: [1] } } }, { y: 1 })).toEqual([['x'], []]);
+  });
+
+  it('no error and no cause names what nobody can fill in', () => {
+    const y = (valor: string) => ({ properties: { y: { const: valor } } });
+    const ouUm = { anyOf: [{ required: ['purchasable_offer'], ...y('a') }, y('b')] };
+    expect(avaliar(ouUm, { y: 'c' }).nomes).toEqual(['y']);
+    expect(avaliar(ouUm, { y: 'c' }, { purchasable_offer: 1 }).nomes).toEqual([
+      'purchasable_offer',
+      'y',
+    ]);
+    const seAmbos = { if: { required: ['y', 'purchasable_offer'] }, else: { required: ['x'] } };
+    const { obrigatorios } = avaliarFichaAmazon(seAmbos, {}, pendentesDoEnvioAmazon({}));
+    expect(obrigatorios.get('x')).toEqual({ motivo: 'condicao', porCausaDe: ['y'] });
+  });
+
   it('a rule nobody could check before is still in the list', () => {
     const comPadrao = { properties: { frase: { ...texto, pattern: '(' } } };
     expect(avaliar(comPadrao, { frase: 'Oi' }).semVeredito).toMatchObject([{ regra: 'pattern' }]);

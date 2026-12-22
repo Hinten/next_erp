@@ -102,6 +102,9 @@ export interface CampoFichaAmazon {
 export interface GrupoDesenhadoAmazon {
   readonly tipo: 'grupo';
   readonly titulo: string;
+  readonly caminho: CaminhoFichaAmazon;
+  /** Required now. The only mark there is when every field in it is optional. */
+  readonly obrigatorio: boolean;
   readonly pecas: readonly PecaFichaAmazon[];
 }
 
@@ -116,6 +119,8 @@ export interface ListaDesenhadaAmazon {
   readonly tipo: 'lista';
   readonly titulo: string;
   readonly caminho: CaminhoFichaAmazon;
+  /** As in {@link GrupoDesenhadoAmazon}. */
+  readonly obrigatorio: boolean;
   /** `false`: one row of ours at most, so it needs no list around it. `mantidas` may have more. */
   readonly repetida: boolean;
   /** How many rows of ours fit; `null` = no limit. */
@@ -293,6 +298,12 @@ function semDescricao(chave: string, motivo: MotivoJsonFichaAmazon): NoFolhaAmaz
   };
 }
 
+/** Only some `required` knows this name. */
+function ehSemEsquema(no: NoFichaAmazon | undefined): boolean {
+  const controle = no?.tipo === 'folha' ? no.controle : null;
+  return controle?.tipo === 'json' && controle.motivo === M.semEsquema;
+}
+
 /* ---------------------------------- objects and lists -------------------------------- */
 
 function todosRecolhidos(pecas: readonly PecaFichaAmazon[]): boolean {
@@ -321,11 +332,12 @@ function desenharComo(traco: Traco, no: NoFichaAmazon, onde: Onde): readonly Pec
 function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly PecaFichaAmazon[] {
   const { valor, caminho } = onde;
   const temValor = !vazioFichaAmazon(no, valor);
+  const descritos = no.campos.filter((filho) => !ehSemEsquema(filho));
   const exigido = (filho: NoFichaAmazon): boolean => {
     if (traco.apontados.faltando.has(idDoCampoAmazon([...caminho, filho.chave ?? '']))) return true;
     if (filho.exigidoPeloPai) return temValor || onde.exigido;
     // The one field of a required object is the only way to fill it in.
-    return onde.exigido && no.campos.length === 1;
+    return onde.exigido && descritos.length === 1 && descritos[0] === filho;
   };
 
   const pecas: PecaFichaAmazon[] = [];
@@ -336,13 +348,17 @@ function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly Pe
   } else {
     for (const filho of no.campos) {
       const chave = filho.chave ?? '';
+      const obrigatorio = exigido(filho);
       const aqui = { valor: lerPropria(valor, chave), caminho: [...caminho, chave] };
-      const dele = desenhar(traco, filho, { ...aqui, exigido: exigido(filho) });
+      const dele = desenhar(traco, filho, { ...aqui, exigido: obrigatorio });
       const [so] = dele;
       // One field with the object's own title needs no frame around it.
       const semMoldura = dele.length === 1 && so?.tipo === 'campo' && so.titulo === filho.titulo;
       if (filho.tipo !== 'grupo' || semMoldura) pecas.push(...dele);
-      else pecas.push({ tipo: 'grupo', titulo: filho.titulo, pecas: dele });
+      else {
+        const { titulo } = filho;
+        pecas.push({ tipo: 'grupo', titulo, caminho: aqui.caminho, obrigatorio, pecas: dele });
+      }
     }
   }
   const objeto = ehObjetoJson(valor) ? valor : {};
@@ -402,7 +418,9 @@ function desenharLista(traco: Traco, no: NoListaAmazon, onde: Onde): ListaDesenh
     linha(itens.length, undefined, true);
   }
   const repetida = menorLimite(maxNossos, maxItens) !== 1 || linhas.length > 1;
-  return { tipo: 'lista', titulo: no.titulo, caminho, repetida, limite, linhas, mantidas };
+  const { exigido: obrigatorio } = onde;
+  const daLista = { titulo: no.titulo, caminho, obrigatorio, repetida, limite };
+  return { tipo: 'lista', ...daLista, linhas, mantidas };
 }
 
 function menorLimite(a: number | null, b: number | null): number | null {
@@ -473,6 +491,7 @@ export function desenharFichaAmazon(
         ? lerPropria(ficha.valores, atributo)
         : valorCalculadoAmazon(calculados, atributo);
     const guardado = guardados.has(atributo);
+    const sobra = calculo !== null && guardado;
     const semProblema = !apontados.atributos.has(atributo) && !comProblema.has(atributo);
     const semNo = guardado ? S.removido : S.indisponivel;
 
@@ -493,19 +512,17 @@ export function desenharFichaAmazon(
       semProblema &&
       obrigatorio === null &&
       ilegivel === null &&
+      !sobra &&
       vazioFichaAmazon(no, valor);
     // Open, with every field folded, it would be a title with nothing under it.
     if (!recolhido && fechado) pecas = pecasDele(false);
     const { titulo, ajuda } = no;
-    const sobra = calculo !== null && guardado;
     return { atributo, titulo, ajuda, calculo, obrigatorio, ilegivel, sobra, recolhido, pecas };
   };
 
   /** A name only some `required` knows says nothing while nobody asks for it. */
   const aparece = (atributo: string): boolean => {
-    const no = projecao.atributos.get(atributo);
-    const semEsquema =
-      no?.tipo === 'folha' && no.controle.tipo === 'json' && no.controle.motivo === M.semEsquema;
+    const semEsquema = ehSemEsquema(projecao.atributos.get(atributo));
     return !semEsquema || citados.has(atributo) || comProblema.has(atributo);
   };
 
