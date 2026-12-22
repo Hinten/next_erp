@@ -410,7 +410,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               confirmarEntregaAction,
               // Present only with fiscal + pedido write (the route needs both).
               ...(desvincularNfeAction ? [desvincularNfeAction] : []),
-              // Present only with pedido write (the channel route needs it).
+              // Present only with pedido write plus the reads the flow makes.
               ...(auditarDevolucaoAction ? [auditarDevolucaoAction] : []),
               ...extraActions,
             ]}

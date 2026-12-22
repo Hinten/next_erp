@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { FirebaseError } from 'firebase/app';
+import { PERM } from '@delfrance/auth';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   auditoriaDevolucaoInicial,
@@ -10,7 +11,7 @@ import type { AuditoriasLocalizadas, RecusaAuditoria } from '@delfrance/data/ped
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
-  permitido: { value: true },
+  concedidas: { value: 0n },
   localizar: vi.fn(),
   conferir: vi.fn(),
   erro: vi.fn(),
@@ -19,7 +20,10 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@delfrance/data/pedido', () => ({ localizarAuditoriasDevolucao: h.localizar }));
 vi.mock('@/lib/auth/usePermission', () => ({
-  usePermission: () => ({ allowed: h.permitido.value, loading: false }),
+  usePermission: (exigidas: bigint) => ({
+    allowed: (h.concedidas.value & exigidas) === exigidas,
+    loading: false,
+  }),
 }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/pedidos/clientPort', () => ({ createClientPedidoPort: () => ({}) }));
@@ -32,6 +36,8 @@ vi.mock('@/lib/devolucao/auditoriaMarketplace', async (importActual) => ({
 
 const { mensagemDaRecusa, useAuditarDevolucaoAction } = await import('./useAuditarDevolucaoAction');
 const { AuditarDevolucaoButton } = await import('./AuditarDevolucaoButton');
+
+const TODAS = PERM.pedido.read | PERM.pedido.write | PERM.integracao.read | PERM.fiscal.read;
 
 /** Mock ids only — no real store data. */
 function candidata(n: number) {
@@ -83,7 +89,7 @@ async function clicar() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.permitido.value = true;
+  h.concedidas.value = TODAS;
   pendente = undefined;
   h.conferir.mockResolvedValue(
     auditoriaDevolucaoInicial({
@@ -177,8 +183,14 @@ describe('useAuditarDevolucaoAction', () => {
     expect(h.erro).not.toHaveBeenCalled();
   });
 
-  it('is absent without pedido write, in the list and in the tab', () => {
-    h.permitido.value = false;
+  // The route needs only pedido write, but the browser also reads the origin's
+  // integração and the devolução's operação: without them it could only fail.
+  it.each([
+    ['pedido write', PERM.pedido.write],
+    ['integração read', PERM.integracao.read],
+    ['fiscal read', PERM.fiscal.read],
+  ])('is absent without %s, in the list and in the tab', (_nome, falta) => {
+    h.concedidas.value = TODAS & ~falta;
     render(<Harness />);
     render(
       <MantineTestProvider>

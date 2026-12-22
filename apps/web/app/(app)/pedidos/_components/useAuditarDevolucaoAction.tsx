@@ -37,6 +37,14 @@ import { useEscolhaDialog } from './ConfirmDialog';
 
 export const ROTULO_AUDITAR_DEVOLUCAO = 'Auditar devolução';
 
+/**
+ * Everything the flow needs: the channel route requires pedido write, and the
+ * browser reads the pedidos, the origin's `integracao` and the devolução's
+ * `operacao` (fiscal) under the caller's own Firestore rules. Missing any of
+ * them, the button could only ever fail.
+ */
+const PERMISSOES = PERM.pedido.read | PERM.pedido.write | PERM.integracao.read | PERM.fiscal.read;
+
 /** The "do nothing" answer of the question — not a valid pair index. */
 const VOLTAR = 'voltar';
 
@@ -68,7 +76,7 @@ function rotuloDoPar(par: ParAuditoria): string {
 }
 
 export interface UseAuditarDevolucaoResult {
-  /** Pedido write — the channel route requires it. */
+  /** Pedido write plus the reads the flow makes — see `PERMISSOES`. */
   readonly permitido: boolean;
   /** Resolves when the operator closes the result (or there was nothing to audit). */
   readonly auditar: (pedidoId: string) => Promise<void>;
@@ -77,7 +85,7 @@ export interface UseAuditarDevolucaoResult {
 }
 
 export function useAuditarDevolucao(): UseAuditarDevolucaoResult {
-  const { allowed: permitido } = usePermission(PERM.pedido.write);
+  const { allowed: permitido } = usePermission(PERMISSOES);
   const { mostrarAuditoria, element: resultado } = useAuditoriaDevolucaoPrompt();
   const { escolher, element: pergunta } = useEscolhaDialog<string>();
   // A second click while the first is still reading would open two checks.
@@ -164,7 +172,7 @@ export function useAuditarDevolucao(): UseAuditarDevolucaoResult {
   };
 }
 
-/** The row action; absent (not disabled) without the permission the route requires. */
+/** The row action; absent (not disabled) without the permissions the flow needs. */
 export function useAuditarDevolucaoAction(): {
   readonly action: ActionConfig<Pedido> | null;
   readonly element: ReactNode;
