@@ -552,11 +552,16 @@ it('keeps a generated SKU from proposal to approval and re-reviews when it was t
   const proposed = await runTool(db, delegated, 'propor_produto', args);
   const sku = skuOf(proposed);
   expect(sku).toMatch(/^\d{1,9}$/u);
-  expect(proposed).toMatchObject({ status: 'review', warnings: [expect.stringContaining(sku)] });
-  // A retry with the same key is the same proposal: the stored input carries no SKU.
+  // The omitted weight and box took the ERP defaults, which approval must reproduce too.
+  expect(proposed).toMatchObject({
+    status: 'review',
+    warnings: [expect.stringContaining(sku), expect.stringContaining('Valores padrão do ERP')],
+  });
+  // A retry with the same key is the same proposal: the stored input carries no SKU nor defaults.
   expect(skuOf(await runTool(db, delegated, 'propor_produto', args))).toBe(sku);
   expect(await review(db, operator, approve(id))).toMatchObject({ status: 'applied' });
   expect((await produtoCollection.docRef(db, {}, id).get()).get('sku')).toBe(sku);
+  expect((await produtoCollection.docRef(db, {}, id).get()).get('pesoBrutoKg')).toBe(1);
 
   const other = randomUUID();
   const taken = skuOf(
