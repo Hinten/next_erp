@@ -791,7 +791,7 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
     'estoque-sem-controle': 'a loja ficou sem controle do estoque da variação',
     'nao-confirmado': 'a loja não confirmou o preço enviado',
     'variacao-suspeita':
-      'o preço do ERP está longe demais do preço que a loja tem; confira o preço e, se ele estiver certo, coloque-o no painel da loja',
+      'o preço ou a promoção do ERP está longe demais do que a loja tem; confira os dois e, se estiverem certos, deixe-os iguais no painel da loja',
   };
   /** The stock's: the price's, but for the one that names the flow. */
   const DO_ESTOQUE: { readonly [M in MotivoNaoChegouLi]: string } = {

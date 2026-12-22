@@ -777,8 +777,8 @@ const CLAUSULA_NAO_CHEGOU: {
   'estoque-sem-controle': () => 'a loja ficou sem controle do estoque da variação',
   'nao-confirmado': (fluxo) => `a loja não confirmou ${ENVIADO_DO_FLUXO[fluxo]}`,
   'variacao-suspeita': () =>
-    'o preço do ERP está longe demais do preço que a loja tem; ' +
-    'confira o preço e, se ele estiver certo, coloque-o no painel da loja',
+    'o preço ou a promoção do ERP está longe demais do que a loja tem; ' +
+    'confira os dois e, se estiverem certos, deixe-os iguais no painel da loja',
 };
 
 /** The `motivo` clause of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`. */
