@@ -797,12 +797,40 @@ describe('conferir-fotos', () => {
   it('half accepted, an old set ⇒ only our new photo goes; the note says the old ones stay', async () => {
     const rig = montar({ painel: [P1, P2] });
     await enviarAte(rig, ETAPA.foto);
+    await rig.rodarProxima();
     recusarPost(rig, 400);
     await rig.rodarTudo();
     expect(fotosApagadasLi(rig)).toEqual([N1]);
     expect(fotosNaLojaLi(rig, ID)).toEqual([P1, P2]);
     expect(registro(rig)).toMatchObject({ fase: F.mantida, novas: [], naLoja: [] });
-    expect(notasDeFoto(rig)).toEqual([recusadas('antigas-mantidas')]);
+    const nomes = ['nº 2'];
+    expect(notasDeFoto(rig)).toEqual([
+      nota(N.fotosRecusadas, { nomes, resultado: 'antigas-mantidas' }, nomes),
+    ]);
+    conferir(rig);
+  });
+
+  const SEIS = ['arq-1', 'arq-2', 'arq-3', 'arq-4', 'arq-5', 'arq-6'];
+  it.each([
+    ['3 of 6 refused, an old set ⇒ no other is posted, the old set whole', 3, [P1], 3, [], [P1]],
+    [
+      'NEAR-MISS 2 of 6 refused ⇒ all posted, the old set goes',
+      ...([2, [P1], 6, [P1], [N1, N2, N3, N4]] as const),
+    ],
+    [
+      'NEAR-MISS 3 of 6 refused, no old set ⇒ all posted, what got in stays',
+      ...([3, [], 6, [], [N1, N2, N3]] as const),
+    ],
+  ] as const)('%s', async (_caso, recusados, painel, postadas, apagadas, ficam) => {
+    const rig = montar({ fotos: SEIS, painel });
+    await enviarAte(rig, ETAPA.foto);
+    for (let i = 0; i < recusados; i++) recusarPost(rig, 400);
+    await rig.rodarTudo();
+    expect(fotosPostadasLi(rig).map((f) => f.arquivo)).toEqual(SEIS.slice(0, postadas).map(jpeg));
+    expect(fotosApagadasLi(rig)).toEqual(apagadas);
+    expect(fotosNaLojaLi(rig, ID)).toEqual(ficam);
+    expect(registro(rig).recusadas).toEqual(SEIS.slice(0, recusados).map(jpeg));
+    expect(rig.lido().estado).toBe(E.concluido);
     conferir(rig);
   });
 
@@ -1143,12 +1171,49 @@ describe('apagar-foto', () => {
     const rig = montar({ painel: [P1] });
     await enviarAte(rig, ETAPA.apagarFoto);
     porFotosNoPainelLi(rig, ID, [P1]);
-    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([GET_PAI]);
+    // Looked at twice more: one read may come up short.
+    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([GET_PAI, GET_PAI, GET_PAI]);
     expect(fotosNaLojaLi(rig, ID)).toEqual([P1]);
     expect(rig.lido().estado).toBe(E.concluido);
     // The next Enviar decides again, on what stands.
     await enviar(rig);
     expect(fotosNaLojaLi(rig, ID)).toEqual([N3, N4]);
+  });
+});
+
+describe('apagar-foto, a read that lacks photos', () => {
+  it.each([
+    ['the new set, the old one to delete', false, [P1], [N1, N2], F.completa],
+    ['the old set, the new ones to undo', true, [N1], [P1], F.mantida],
+  ] as const)(
+    '⚠️ one read lacks %s ⇒ looked at again; back on the next one, the phase goes on',
+    async (_caso, desfazer, apagadas, ficam, fase) => {
+      const rig = montar({ painel: [P1] });
+      await enviarAte(rig, ETAPA.foto);
+      if (desfazer) {
+        await rig.rodarProxima();
+        recusarPost(rig, 400);
+      }
+      await ateOPassoLi(rig, RAIZ_ENVIAR_LI, ETAPA.apagarFoto);
+      const { imagens } = rig.paiNaLoja();
+      rig.paiNaLoja().imagens = [];
+      expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+      rig.paiNaLoja().imagens = imagens;
+      await rig.rodarTudo();
+      expect(fotosApagadasLi(rig)).toEqual(apagadas);
+      expect(fotosNaLojaLi(rig, ID)).toEqual(ficam);
+      expect(registro(rig).fase).toBe(fase);
+      conferir(rig);
+    },
+  );
+
+  it('NEAR-MISS: a phase closed already ⇒ ONE read, no look', async () => {
+    const rig = montar({ painel: [P1] });
+    await enviarAte(rig, ETAPA.apagarFoto);
+    semear(rig, { fase: F.completa, antigas: [] });
+    expect(await chamadasDe(rig, () => rig.rodarTudo())).toEqual([GET_PAI]);
+    expect(fotosApagadasLi(rig)).toEqual([]);
+    expect(rig.lido().estado).toBe(E.concluido);
   });
 });
 
@@ -1491,7 +1556,7 @@ describe('a listing dry run', () => {
   });
 
   it.each([ETAPA.foto, ETAPA.conferirFotos, ETAPA.apagarFoto] as const)(
-    'the valve set to dry run right before `%s` ⇒ no call, no photo step after it, the record as it was',
+    'the valve set to dry run right before `%s` ⇒ no call, no photo step after it, the record as it was; `simulado`',
     async (etapa) => {
       const rig = montar({ painel: [P1] });
       await enviarAte(rig, etapa);
@@ -1501,7 +1566,8 @@ describe('a listing dry run', () => {
       expect(await chamadasDe(rig, () => rig.rodarProxima())).toEqual([]);
       expect(rig.pendentes()).toBe(0);
       expect(rig.registroDasFotos).toHaveLength(escritas);
-      expect(rig.lido().estado).toBe(E.concluido);
+      expect(rig.lido().estado).toBe(E.simulado);
+      expect(rig.lido().avisos).toContainEqual(nota(N.simulacao, { n: 1 }, ['SKU-A']));
       expect(rig.lido().fotos).toEqual(fotos);
       conferir(rig);
     },

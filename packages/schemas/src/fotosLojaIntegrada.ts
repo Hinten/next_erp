@@ -592,6 +592,15 @@ export function resolverEmEnvioLi(e: {
 }
 
 /**
+ * Is posting on of no use? More than half can no longer get in and an old photo stands, so the new
+ * ones would be undone. With no old set, every photo that gets in stays: post on.
+ */
+export const naoAdiantaPostarLi = (
+  r: RegistroFotosLi,
+  imagens: readonly ImagemDoDetalheLi[],
+): boolean => contagemFotosLi(r) === 'perdida' && velhaDePeLi(r, imagens);
+
+/**
  * The next photo of the list to post: the first neither posted nor refused. The chart waits until a
  * product photo was accepted (posted, not refused). The first product photo posted while none is
  * accepted is the main one, at 0; every other one takes its place in the list.

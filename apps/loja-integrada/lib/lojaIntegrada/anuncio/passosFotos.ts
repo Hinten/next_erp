@@ -5,7 +5,7 @@
  * GET of the main product (identity, brake, trash, block) and does at most ONE photo write.
  *
  * - `foto`: settle a POST whose answer was lost, decide, then one POST per task until every listed
- *   photo was posted or refused. A delete phase a dead run left open is finished first, one DELETE
+ *   photo was posted or refused, or until so many were refused that the old set stays. A delete phase a dead run left open is finished first, one DELETE
  *   per task, and the decision is taken again on the read that found nothing left to delete.
  * - `conferir-fotos`: the look at what the store shows. A posted photo it does not show is looked at
  *   twice more, then counts as refused. More than half accepted: the old set goes. Otherwise the new
@@ -24,7 +24,8 @@
  *
  * A refused photo (a 4xx) is a note, never the job's end. While the main product is hidden by this
  * document (`primeira`), only photos this document posted are ever deleted. A dry run makes no photo
- * call, writes no record and says nothing.
+ * call, writes no record and says nothing of the photos. When the valve turns a run into one between
+ * two photo steps, the dry-run note stays: the photos are not done.
  *
  * ⚠️ A photo's address carries a token: it goes into the POST and nowhere else.
  */
@@ -49,6 +50,7 @@ import {
   decidirFotosLi,
   faseDeApagarSegueLi,
   fecharFaseLi,
+  naoAdiantaPostarLi,
   proximaFotoLi,
   recusadasDaListaLi,
   resolverEmEnvioLi,
@@ -62,6 +64,7 @@ import {
   escreverImagemNovaLi,
 } from '../core/escrita';
 import { MODO_LI } from '../core/valvulas';
+import { simulacaoLi } from './criacaoAnuncio';
 import { ETAPAS_FOTOS_LI, pularNoMembroLi } from './decidirPasso';
 import { ausenteNoErp, erro, feito, fim, notaAcumuladaLi } from './desfechoEnviar';
 import type { DesfechoDoPassoLi, EntradaComMotorLi, EntradaDoPassoLi } from './despachoAnuncio';
@@ -82,7 +85,10 @@ import { type FotosDoErpLi, lerFotosDoErpLi } from './fotosErp';
 import { type MembroLidoLi, olharLi } from './membroLido';
 import { lerPaiNaLojaLi } from './passosStatus';
 
-/** Looks at a posted photo the store does not show before it counts as refused. */
+/**
+ * More looks at a store list that lacks our photos: before a posted one counts as refused, and before
+ * an open delete phase is left as it is.
+ */
 const MAX_OLHADAS_FOTOS_LI = 2;
 
 /** The record's change. It lands only while the stored record is still `antes`. */
@@ -107,6 +113,13 @@ const semMaisFotosLi = (
   fatos: readonly FatoAnuncioLi[],
   notas: readonly NotaAnuncioLi[],
 ): DesfechoDoPassoLi => feito(fatos, notas, { membros: semEtapasLi(e) });
+
+/** The end of a photo step the valve turned into a dry run: the photos are not done, and it shows. */
+const fimSimuladoLi = async (
+  e: EntradaDoPassoLi,
+  fatos: readonly FatoAnuncioLi[] = [],
+): Promise<DesfechoDoPassoLi> =>
+  semMaisFotosLi(e, fatos, [simulacaoLi(e, await rotuloDaRaizLi(e.db, e.doc.produtoId))]);
 
 /** The stored record, when it is about this store product. */
 const registroDaLojaLi = (e: EntradaDoPassoLi, idLi: number): RegistroFotosLi | null =>
@@ -259,7 +272,7 @@ async function naoEnviadaLi(
     linhaDeErroAnuncioLi(e.deps, 'alvo-invalido', { contaId, produtoId: raiz });
     return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
   }
-  return semMaisFotosLi(e, f0, []);
+  return fimSimuladoLi(e, f0);
 }
 
 /** The credential refused on a photo write: the job's end. */
@@ -273,8 +286,8 @@ function fimDeCredencialLi(
 }
 
 /**
- * The next photo of the record's list, posted under the record that says so; none left ⇒ the step
- * ends. `r` has no open POST. A photo the store answered 4xx is recorded as refused.
+ * The next photo of the record's list, posted under the record that says so; none left, or no use in
+ * posting on ⇒ the step ends. `r` has no open POST. A photo the store answered 4xx is recorded as refused.
  */
 async function postarProximaLi(
   e: EntradaComMotorLi,
@@ -283,7 +296,7 @@ async function postarProximaLi(
   r: RegistroFotosLi,
   notas: readonly NotaAnuncioLi[],
 ): Promise<DesfechoDoPassoLi> {
-  const foto = proximaFotoLi(r);
+  const foto = naoAdiantaPostarLi(r, loja.imagens) ? null : proximaFotoLi(r);
   if (foto === null) return feito(fatosLi(e, loja, r), notas);
   const { arquivoId, tabela, principal, posicao } = foto;
   const oferecida = erp.oferta.lista.find((f) => f.arquivoId === arquivoId);
@@ -384,7 +397,7 @@ async function apagarFotoLi(
 
 /** The `foto` step (module header). */
 export async function executarFotoLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
-  if (simuladoLi(e)) return semMaisFotosLi(e, [], []);
+  if (simuladoLi(e)) return fimSimuladoLi(e);
   const { produtoId: raiz } = e.doc;
   const erp = await lerFotosDoErpLi(e.db, raiz);
   if (erp === null) return ausenteNoErp(e, raiz);
@@ -436,7 +449,7 @@ export async function executarFotoLi(e: EntradaComMotorLi): Promise<DesfechoDoPa
 
 /** The `conferir-fotos` step (module header). */
 export async function executarConferirFotosLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
-  if (simuladoLi(e)) return semMaisFotosLi(e, [], []);
+  if (simuladoLi(e)) return fimSimuladoLi(e);
   const { produtoId: raiz } = e.doc;
   const erp = await lerFotosDoErpLi(e.db, raiz);
   if (erp === null) return ausenteNoErp(e, raiz);
@@ -459,15 +472,19 @@ export async function executarConferirFotosLi(e: EntradaComMotorLi): Promise<Des
 
 /**
  * The `apagar-foto` step (module header). A phase a person emptied meanwhile is not followed: the
- * next Enviar decides it again.
+ * next Enviar decides it again. One read may only come up short, so it is looked at again first.
  */
 export async function executarApagarFotoLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
-  if (simuladoLi(e)) return semMaisFotosLi(e, [], []);
+  if (simuladoLi(e)) return fimSimuladoLi(e);
   const loja = await lerLojaLi(e);
   if (loja.kind !== 'lida') return loja;
   const { imagens, agoraMs, registro } = loja;
   if (registro === null || !faseDeApagarSegueLi(registro, imagens)) {
-    return feito(fatosLi(e, loja, registro), []);
+    const fatos = fatosLi(e, loja, registro);
+    const aberta =
+      registro?.fase === FASE_FOTOS_LI.apagandoAntigas ||
+      registro?.fase === FASE_FOTOS_LI.desfazendo;
+    return aberta && e.passo.pausas < MAX_OLHADAS_FOTOS_LI ? olharLi(fatos) : feito(fatos, []);
   }
   const imagemId = alvosDaFaseLi(registro, imagens)[0];
   if (imagemId !== undefined) return apagarFotoLi(e, loja, registro, imagemId);

@@ -9,6 +9,7 @@ import {
   faseDeApagarSegueLi,
   faseFotosLiSchema,
   fecharFaseLi,
+  naoAdiantaPostarLi,
   nossasNaLojaLi,
   ofertaDeFotosLi,
   origemDasCandidatasLi,
@@ -1142,6 +1143,36 @@ describe('proximaFotoLi', () => {
   it('every photo posted or refused ⇒ null', () => {
     const novas = [posta('A', 1), posta('B', 2), posta('T', 3, true)];
     expect(proximaFotoLi(comT({ novas }))).toBeNull();
+  });
+});
+
+describe('naoAdiantaPostarLi', () => {
+  /** Six photos and the old set 901; the first `n` refused. */
+  const caso = (n: number, imagens: ImagemDoDetalheLi[], over: Partial<RegistroFotosLi> = {}) =>
+    naoAdiantaPostarLi(
+      enviando({
+        totalFotos: 6,
+        lista: DEZ.slice(0, 6).map((arquivoId) => ({ arquivoId, tabela: false })),
+        recusadas: DEZ.slice(0, n),
+        antigas: [901],
+        ...over,
+      }),
+      imagens,
+    );
+
+  it('half refused and an old photo stands ⇒ yes; NEAR-MISS one fewer refused ⇒ no', () => {
+    expect(caso(3, [imagemVelha(901)])).toBe(true);
+    expect(caso(2, [imagemVelha(901)])).toBe(false);
+  });
+
+  it('NEAR-MISS: no old photo stands, or only our old chart ⇒ no', () => {
+    expect(caso(3, [])).toBe(false);
+    expect(caso(3, [imagem(3)], { novas: [postada(3)] })).toBe(false);
+    const soTabela = {
+      antigas: [CHART.idLi],
+      naLoja: [{ ...CHART, posicao: 0, principal: false }],
+    };
+    expect(caso(3, [imagemVelha(CHART.idLi)], soTabela)).toBe(false);
   });
 });
 
