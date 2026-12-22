@@ -23,10 +23,10 @@
  * `PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS`, and a Pausar that takes the job over stops the next photo
  * write in its reservation: the next Enviar goes on from the record.
  *
- * A refused photo (a 4xx) is a note, never the job's end. While the main product is hidden by this
- * document (`primeira`), only photos this document posted are ever deleted. A dry run makes no photo
- * call, writes no record and says nothing of the photos. When the valve turns a run into one between
- * two photo steps, the dry-run note stays: the photos are not done.
+ * A refused photo (a 4xx) is a note: no photo step ends the job over it. While the main product is
+ * hidden by this document (`primeira`), only photos this document posted are ever deleted. A dry run
+ * makes no photo call, writes no record and says nothing of the photos. When the valve turns a run
+ * into one between two photo steps, the dry-run note stays: the photos are not done.
  *
  * ⚠️ A photo's address carries a token: it goes into the POST and nowhere else.
  */
