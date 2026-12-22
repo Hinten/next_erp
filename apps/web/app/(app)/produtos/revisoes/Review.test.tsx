@@ -274,9 +274,13 @@ describe('catalog review', () => {
       .mockResolvedValue({ ...base, status: 'applied', revision: 9 });
     mount(base);
     expect(screen.getByText('Antiga')).toBeTruthy();
-    expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
-      '/produtos/abc/editar',
-    ]);
+    // The unsafe link is dropped; the produto opens from the header and from the bottom row.
+    expect(screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual(
+      [
+        ['Abrir produto', '/produtos/abc/editar'],
+        ['Abrir produto', '/produtos/abc/editar'],
+      ],
+    );
     expect(button('Aprovar versão 8').disabled).toBe(true);
     fireEvent.click(screen.getByLabelText('Conferi a composição do kit.'));
     fireEvent.click(button('Aprovar versão 8'));
@@ -380,6 +384,49 @@ describe('catalog review', () => {
     );
     expect(mocks.sync).toHaveBeenCalledWith(send);
     expect(mocks.sync).toHaveBeenCalledTimes(1);
+  });
+  it.each(['applied', 'rejected', 'changes'] as const)(
+    'still opens the produto of an edit once it is %s',
+    (status) => {
+      mount({ ...base, status, confirmations: [] });
+      const links = screen.getAllByRole('link', { name: 'Abrir produto' });
+      expect(links[0]!.getAttribute('href')).toBe('/produtos/abc/editar');
+    },
+  );
+  it('opens a new produto only once the approval created it', () => {
+    const created: Proposal = {
+      ...base,
+      tool: 'propor_produto',
+      preview: { produtoId: 'novo', antes: null, depois: {} },
+      links: ['/produtos/novo/editar'],
+    };
+    const { unmount } = mount({ ...created, status: 'rejected' });
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    unmount();
+    mount({ ...created, status: 'applied' });
+    expect(screen.getAllByRole('link', { name: 'Abrir produto' })[0]!.getAttribute('href')).toBe(
+      '/produtos/novo/editar',
+    );
+  });
+  it('opens each produto of a price proposal from its row', () => {
+    mount({
+      ...base,
+      tool: 'propor_precos',
+      links: [],
+      input: {},
+      preview: {
+        alteracoes: [
+          { nome: 'Camisa', produtoId: 'p1', precoAtual: 10, precoNovo: 12 },
+          { nome: 'Calça', produtoId: 'p2', precoAtual: 20, precoNovo: 22 },
+        ],
+      },
+    });
+    expect(screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual(
+      [
+        ['Camisa', '/produtos/p1/editar'],
+        ['Calça', '/produtos/p2/editar'],
+      ],
+    );
   });
   it('shows a proposal the agent withdrew as final, with its reason and no decision or edit', () => {
     mount({

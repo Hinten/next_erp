@@ -3,6 +3,7 @@
 import {
   Accordion,
   Alert,
+  Anchor,
   Badge,
   Group,
   Paper,
@@ -14,7 +15,7 @@ import {
 } from '@mantine/core';
 import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
-import { object, price, shown } from './presentation';
+import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
@@ -205,6 +206,20 @@ function Grid({ chart }: { chart: MlSizeChart }) {
   );
 }
 
+/** One price proposal covers many produtos, so each name opens its own edit page. */
+function ProductName({ row }: { row: Record<string, unknown> }) {
+  const href = productEditHref(row.produtoId);
+  return href ? (
+    <Anchor href={href} target="_blank" rel="noopener noreferrer" size="sm" fw={500}>
+      {shown(row.nome)}
+    </Anchor>
+  ) : (
+    <Text size="sm" fw={500}>
+      {shown(row.nome)}
+    </Text>
+  );
+}
+
 function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   return (
     <Table.ScrollContainer minWidth={575}>
@@ -220,9 +235,7 @@ function Prices({ rows }: { rows: Record<string, unknown>[] }) {
           {rows.map((r, i) => (
             <Table.Tr key={i}>
               <Table.Td>
-                <Text size="sm" fw={500}>
-                  {shown(r.nome)}
-                </Text>
+                <ProductName row={r} />
                 <Text size="xs" c="dimmed">
                   {shown(r.sku)} · {shown(r.produtoId)}
                 </Text>
