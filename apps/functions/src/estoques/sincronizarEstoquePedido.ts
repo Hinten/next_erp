@@ -41,6 +41,7 @@ import {
   estoqueAplicadoSchema,
   makeEstoqueUid,
   pedidoMeta,
+  temMarcadorEstoqueLegado,
   type EstadoFrete,
   type EstadoPedido,
   type EstoqueAplicado,
@@ -167,19 +168,6 @@ function numeroOuNull(valor: unknown): number | null {
   return typeof valor === 'number' && Number.isFinite(valor) ? valor : null;
 }
 
-/**
- * The Flutter-era shape: the legacy markers say stock WAS moved, but no
- * `estoqueAplicado` snapshot records how much (the Flutter app does not know
- * the field). The sync refuses to guess quantities for such a pedido — see the
- * skip in {@link sincronizarEstoquePedido} and `estoqueAplicadoSchema`'s doc.
- */
-function ehMarcadorLegado(raw: DocumentData): boolean {
-  return (
-    raw.estoqueAplicado == null &&
-    (raw.dataIndisponivelEstoque != null || raw.dataRemocaoEstoque != null)
-  );
-}
-
 /** Per-`produtoUid` quantity totals, PRE kit-expansion (no produtos read). */
 function totaisPorProduto(itens: Record<string, ItemParaEstoque[]>): Record<string, number> {
   const totais: Record<string, number> = {};
@@ -236,7 +224,7 @@ export function detectarCrescimentoLegado(
   // A create has no prior revision to anchor on; both revisions must still be
   // the marker-only shape (a snapshot on either side means the normal path owns
   // the pedido and no reconstruction is warranted).
-  if (!before || !ehMarcadorLegado(before) || !ehMarcadorLegado(after)) return null;
+  if (!before || !temMarcadorEstoqueLegado(before) || !temMarcadorEstoqueLegado(after)) return null;
 
   const itensAntes = extrairItens(before.itens);
   const antes = totaisPorProduto(itensAntes);
@@ -324,7 +312,7 @@ function extrairPedido(raw: DocumentData): { pedido: PedidoParaSync } | { erro: 
       integracaoId: idFromRefOrNull(raw.integracaoPedidoOuterRef),
       operacaoId: idFromRefOrNull(raw.operacaoPedidoOuterRef),
       aplicado,
-      temMarcadorLegado: ehMarcadorLegado(raw),
+      temMarcadorLegado: temMarcadorEstoqueLegado(raw),
       dataIndisponivelEstoque: numeroOuNull(raw.dataIndisponivelEstoque),
       dataRemocaoEstoque: numeroOuNull(raw.dataRemocaoEstoque),
     },
