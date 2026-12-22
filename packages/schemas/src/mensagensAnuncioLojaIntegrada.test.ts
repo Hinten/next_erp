@@ -626,8 +626,8 @@ const NOTAS = [
     {},
     'O estoque deste kit passa a acompanhar os componentes a partir de amanhã.',
   ),
-  nota(N.simulacao, { n: 1 }, 'Simulação: 1 alteração. Nada foi enviado.'),
-  nota(N.simulacao, { n: 0 }, 'Simulação: 0 alterações. Nada foi enviado.'),
+  nota(N.simulacao, { n: 1 }, 'Simulação: 1 alteração não foi enviada.'),
+  nota(N.simulacao, { n: 0 }, 'Simulação: 0 alterações não foram enviadas.'),
   nota(
     N.sobrasNaLoja,
     { ids: [1005, 1006] },

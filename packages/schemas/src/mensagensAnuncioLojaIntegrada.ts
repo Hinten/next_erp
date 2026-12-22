@@ -1031,7 +1031,9 @@ const TEXTOS_NOTA: {
     `A loja não guardou como enviamos: ${listaDeCampos(p.campos)}. Confira no painel da loja.`,
   'ja-fora-da-loja': () => 'O produto já está fora da loja.',
   'kit-amanha': () => 'O estoque deste kit passa a acompanhar os componentes a partir de amanhã.',
-  simulacao: (p) => `Simulação: ${contar(p.n, 'alteração', 'alterações')}. Nada foi enviado.`,
+  // True also of a run that sent something before the valve turned to dry run.
+  simulacao: (p) =>
+    `Simulação: ${contar(p.n, 'alteração não foi enviada', 'alterações não foram enviadas')}.`,
   'sobras-na-loja': (p) =>
     `A loja tem ${contar(p.ids.length, 'variação', 'variações')} sem vínculo com o ERP: ` +
     `${lista(p.ids)}. Confira no painel da loja.`,
