@@ -167,9 +167,25 @@ const perTool: Record<string, string> = {
   'propor_kit:variacoes[].componentes[].produtoId': 'ID do produto componente (variação exata).',
   'propor_kit:variacoes[].componentes[].quantidade': 'Unidades deste componente no kit.',
   'ver_foto_produto:id': 'ID do produto pai ou da tabela de medidas.',
+  'ver_foto_produto:referencia':
+    'arquivoId de uma foto de referência do produto, de listar_fotos_referencia. Use no lugar de indice.',
+  'baixar_foto_original:id': 'ID do produto pai ou da tabela de medidas.',
+  'baixar_foto_original:referencia':
+    'arquivoId de uma foto de referência do produto, de listar_fotos_referencia. Use no lugar de indice.',
+  'listar_fotos_referencia:id': 'ID do produto pai.',
+  'listar_fotos_referencia:antesDe':
+    'Para a próxima página: o valor de proxima da resposta anterior. Omita na primeira.',
   'organizar_fotos:id': 'ID do produto pai ou da tabela de medidas.',
+  'organizar_fotos:remover':
+    'Índices (desde 0) das fotos atuais a tirar da galeria, como listados em obter_produto. Num produto elas vão para as fotos de referência; numa tabela de medidas são excluídas.',
+  'organizar_fotos:restaurar':
+    'Fotos de referência do produto a devolver à galeria. Elas continuam guardadas nas referências.',
+  'organizar_fotos:restaurar[].arquivoId':
+    'arquivoId da foto de referência, de listar_fotos_referencia.',
+  'organizar_fotos:restaurar[].variacao':
+    'O variantePath da opção, ou null para todas as variações. Omita para voltar à variação de origem, se ela ainda existir.',
   'organizar_fotos:order':
-    'Nova ordem como permutação desde 0 da lista resultante: fotos mantidas na ordem atual, depois as novas na ordem de uploadIds. Omita para manter.',
+    'Nova ordem como permutação desde 0 da lista resultante: fotos mantidas na ordem atual, depois as novas na ordem de uploadIds, depois as restauradas. Omita para manter.',
   'organizar_midia:id': 'ID do produto pai.',
   'organizar_midia:tipo': 'video para a aba Vídeos, anexo para a aba Anexos.',
   'organizar_midia:order':
@@ -328,6 +344,9 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Produto novo: envie primeiro todas as fotos, vídeos e anexos. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
 - Em propor_produto, a ordem de fotos é a ordem de exibição. Para uma foto de uma opção, informe em variacao uma das opções enviadas em variacoes.
 - Produto existente: organizar_fotos adiciona, remove e ordena fotos; cada foto vale para todas as variações ou para uma opção (variantePath). organizar_midia faz o mesmo com vídeos e anexos.
+- Fotos de referência: toda foto que organizar_fotos tira da galeria de um produto fica guardada nas referências do produto, com o arquivo original. Consulte com listar_fotos_referencia e ver_foto_produto (referencia).
+- Para editar uma foto: baixe o original com baixar_foto_original, edite no seu computador, envie o resultado com preparar_envios (até 5 MiB; o ERP grava em JPEG com fundo branco) e faça um único organizar_fotos que remove a antiga, inclui a nova e define a ordem em order. Parta sempre do original, que pode estar nas referências, e não de uma versão já editada.
+- A foto editada precisa mostrar o mesmo produto: não mude cor, estampa, modelagem nem itens incluídos.
 - Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.
 - Os arquivos ficam privados até a aprovação. Os envios expiram em 7 dias: a proposta precisa ser aprovada antes disso.
 

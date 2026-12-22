@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { buildFotoRefsFromArquivoId } from '@delfrance/schemas';
+import { buildFotoRefsFromArquivoId, type Foto } from '@delfrance/schemas';
 import { UPTIN_CONFIRMATION, type MlUptinPreview } from '@delfrance/schemas/mercado-livre';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -526,6 +526,35 @@ describe('catalog review', () => {
     expect(screen.getByText('Removida da posição 1')).toBeTruthy();
     expect(screen.getByText('1 · Antes na posição 2')).toBeTruthy();
     expect(photo).not.toHaveBeenCalled();
+  });
+  it('separates photos kept as references from removed ones, and names a restored photo', () => {
+    const foto = (id: string) => ({ ...buildFotoRefsFromArquivoId(id), variantePath: null });
+    const [kept, archived, removed, restored] = ['kept', 'archived', 'removed', 'restored'].map(
+      foto,
+    ) as [Foto, Foto, Foto, Foto];
+    mount({
+      ...base,
+      tool: 'organizar_fotos',
+      preview: {
+        before: [archived, removed, kept],
+        after: [kept, restored],
+        uploadIds: [],
+        fotosNovas: [],
+        removidas: [0, 1],
+        arquivadas: [0],
+        restauradas: [
+          { arquivoId: 'restored', arquivoOuterRef: restored.arquivoOuterRef, variantePath: null },
+        ],
+      },
+    });
+    expect(screen.getByText('Vão para as referências')).toBeTruthy();
+    expect(screen.getByText('Sai da posição 1')).toBeTruthy();
+    expect(screen.getByText('Fotos removidas')).toBeTruthy();
+    expect(screen.getByText('Removida da posição 2')).toBeTruthy();
+    expect(screen.queryByText('Removida da posição 1')).toBeNull();
+    expect(screen.getByText('1 · Antes na posição 3')).toBeTruthy();
+    expect(screen.getByText('2 · Restaurada das referências')).toBeTruthy();
+    expect(screen.queryByText('arquivadas')).toBeNull();
   });
   it('lists videos and attachments by name and never asks for a private photo', () => {
     const photo = vi.spyOn(consoleApi, 'photo');

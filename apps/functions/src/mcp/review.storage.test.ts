@@ -5,6 +5,7 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
+  buildFotoRefsFromArquivoId,
   productAnexoPath,
   productOriginalPath,
   productVideoPath,
@@ -33,6 +34,8 @@ import {
   mcpRecords,
   produtoCollection,
   usuarioCollection,
+  arquivoCollection,
+  fotoReferenciaCollection,
   integracaoCollection,
   migracaoUptinMercadoLivreCollection,
   produtoMercadoLivreLinkCollection,
@@ -826,6 +829,126 @@ it('only copies a staged image into Storage on ERP approval and links the approv
   expect((await product.get()).get('fotos')).toHaveLength(1);
   expect(await review(db, operator, approve(removal))).toMatchObject({ status: 'applied' });
   expect((await product.get()).get('fotos')).toEqual([]);
+  // The removed photo is kept, readable in full size and restorable.
+  const arquivoId = id + '_' + hash;
+  const archive = fotoReferenciaCollection.docRef(db, { produtoId: id }, arquivoId);
+  expect((await archive.get()).data()).toMatchObject({ origem: 'mcp', propostaId: removal });
+  expect(await runTool(db, reader, 'listar_fotos_referencia', { id })).toMatchObject({
+    preview: { fotos: [{ arquivoId, propostaId: removal }], proxima: null },
+  });
+  const original = z
+    .object({
+      preview: z.object({ url: z.url(), tamanhoBytes: z.number(), contentType: z.string() }),
+    })
+    .parse(
+      await runTool(db, reader, 'baixar_foto_original', { id, referencia: arquivoId }),
+    ).preview;
+  expect(original.contentType).toBe('image/jpeg');
+  expect(original.tamanhoBytes).toBe((await file.download())[0].length);
+  await runTool(db, reader, 'ver_foto_produto', { id, referencia: arquivoId });
+  const restore = randomUUID();
+  await runTool(db, delegated, 'organizar_fotos', {
+    requestId: restore,
+    id,
+    owner: 'product',
+    uploadIds: [],
+    restaurar: [{ arquivoId }],
+  });
+  expect(await review(db, operator, approve(restore))).toMatchObject({ status: 'applied' });
+  expect((await product.get()).get('fotos')).toMatchObject([
+    { arquivoOuterRef: 'documents/arquivos/' + arquivoId, variantePath: null },
+  ]);
+  expect((await archive.get()).exists).toBe(true);
+});
+it('archives only photos that leave every gallery, on approval, and serves only its own references', async () => {
+  const id = randomUUID();
+  const other = randomUUID();
+  const product = produtoCollection.docRef(db, {}, id);
+  const foto = (arquivoId: string, variantePath: string | null = null) => ({
+    ...buildFotoRefsFromArquivoId(arquivoId),
+    variantePath,
+  });
+  // Another photo whose id differs only in case stays in the gallery: it is a different file.
+  const [shared, plain, kept] = ['shared', 'plain', 'PLAIN'].map((n) => id + '_' + n) as [
+    string,
+    string,
+    string,
+  ];
+  const references = fotoReferenciaCollection.ref(db, { produtoId: id });
+  const fotos = [
+    foto(shared),
+    foto(shared, 'grupoDeVariacoes/g/variacoes/a'),
+    foto(plain),
+    foto(kept),
+  ];
+  await product.set({ nome: 'Fixture', sku: 'REF' + id.slice(0, 6), fotos });
+  await produtoCollection
+    .docRef(db, {}, other)
+    .set({ nome: 'Outro', sku: 'REF' + other.slice(0, 6) });
+  const organize = (input: object, requestId: string = randomUUID()) =>
+    runTool(db, delegated, 'organizar_fotos', {
+      requestId,
+      id,
+      owner: 'product',
+      uploadIds: [],
+      ...input,
+    });
+  // Neither proposing nor rejecting moves anything.
+  const refused = randomUUID();
+  await organize({ remover: [0, 2] }, refused);
+  await review(db, operator, { ...approve(refused), decision: 'reject', comment: 'Não' });
+  expect((await references.get()).size).toBe(0);
+  expect((await product.get()).get('fotos')).toHaveLength(4);
+  const requestId = randomUUID();
+  expect(await organize({ remover: [0, 2] }, requestId)).toMatchObject({
+    preview: { removidas: [0, 2], arquivadas: [2] },
+  });
+  expect(await review(db, operator, approve(requestId))).toMatchObject({ status: 'applied' });
+  expect((await references.get()).docs.map((d) => d.id)).toEqual([plain]);
+  // A photo of another product, a missing one, and an ambiguous request are refused.
+  await expect(
+    runTool(db, delegated, 'baixar_foto_original', { id: other, referencia: plain }),
+  ).rejects.toThrow(/referência inexistente/);
+  await expect(organize({ id: other, restaurar: [{ arquivoId: plain }] })).rejects.toThrow(
+    /referência inexistente/,
+  );
+  await expect(
+    runTool(db, delegated, 'ver_foto_produto', { id, indice: 0, referencia: plain }),
+  ).rejects.toThrow(/só um/);
+  await expect(runTool(db, delegated, 'ver_foto_produto', { id })).rejects.toThrow(/só um/);
+  // The file must still exist, and a gallery never holds the same photo twice.
+  await expect(organize({ restaurar: [{ arquivoId: plain }] })).rejects.toThrow(/não tem mais/);
+  await arquivoCollection.docRef(db, {}, plain).set({ url: 'https://example.com/plain.jpg' });
+  await expect(
+    organize({ restaurar: [{ arquivoId: plain }, { arquivoId: plain }] }),
+  ).rejects.toThrow(/já está/);
+  await expect(
+    organize({ restaurar: [{ arquivoId: plain, variacao: 'grupoDeVariacoes/g/variacoes/z' }] }),
+  ).rejects.toThrow(/fora deste produto/);
+});
+it('still deletes a size chart photo: charts have no references', async () => {
+  const id = randomUUID();
+  const chart = tabelaDeMedidasCollection.docRef(db, {}, id);
+  await chart.set({ nome: 'Tabela', fotos: [buildFotoRefsFromArquivoId(id + '_x')] });
+  const requestId = randomUUID();
+  const base = { id, owner: 'chart', uploadIds: [] };
+  const proposal = z
+    .object({ confirmations: z.array(z.string()), preview: z.looseObject({}) })
+    .parse(await runTool(db, delegated, 'organizar_fotos', { ...base, requestId, remover: [0] }));
+  expect(proposal.preview).toMatchObject({ removidas: [0], arquivadas: [] });
+  const { confirmations } = proposal;
+  expect(await review(db, operator, { ...approve(requestId), confirmations })).toMatchObject({
+    status: 'applied',
+  });
+  expect((await chart.get()).get('fotos')).toEqual([]);
+  expect((await fotoReferenciaCollection.ref(db, { produtoId: id }).get()).size).toBe(0);
+  await expect(
+    runTool(db, delegated, 'organizar_fotos', {
+      ...base,
+      requestId: randomUUID(),
+      restaurar: [{ arquivoId: id + '_x' }],
+    }),
+  ).rejects.toThrow(/Só produtos/);
 });
 it('stages videos and attachments privately and attaches them only on approval', async () => {
   if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');

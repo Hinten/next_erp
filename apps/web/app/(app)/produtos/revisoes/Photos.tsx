@@ -80,6 +80,11 @@ export const photoOrderSchema = z.object({
     }),
   ),
   removidas: z.array(z.number().int().nonnegative()).default([]),
+  /** The removed positions whose photo is kept in the product's reference photos. */
+  arquivadas: z.array(z.number().int().nonnegative()).default([]),
+  restauradas: z
+    .array(z.object({ arquivoOuterRef: z.string(), variantePath: z.string().nullable() }))
+    .default([]),
 });
 
 function ExistingPhoto({ foto }: { foto: Foto }) {
@@ -99,6 +104,39 @@ function ExistingPhoto({ foto }: { foto: Foto }) {
   );
 }
 
+function LeavingPhotos({
+  title,
+  label,
+  color,
+  photos,
+}: {
+  title: string;
+  label: string;
+  color: 'red' | 'gray';
+  photos: { i: number; foto: Foto }[];
+}) {
+  if (!photos.length) return null;
+  return (
+    <>
+      <Text fw={600} c={color === 'red' ? 'red' : undefined}>
+        {title}
+      </Text>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
+        {photos.map(({ i, foto }) => (
+          <Paper key={i} p="sm" withBorder bg={`var(--mantine-color-${color}-light)`}>
+            <Stack gap="xs">
+              <Text size="sm" fw={600}>
+                {label} {i + 1}
+              </Text>
+              <ExistingPhoto foto={foto} />
+            </Stack>
+          </Paper>
+        ))}
+      </SimpleGrid>
+    </>
+  );
+}
+
 export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> }) {
   const { grupos } = useGrupos(order.after.some((foto) => foto.variantePath));
   const removed = order.removidas.flatMap((i) => {
@@ -107,25 +145,18 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
   });
   return (
     <Stack gap="sm">
-      {removed.length > 0 && (
-        <>
-          <Text fw={600} c="red">
-            Fotos removidas
-          </Text>
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
-            {removed.map(({ i, foto }) => (
-              <Paper key={i} p="sm" withBorder bg="var(--mantine-color-red-light)">
-                <Stack gap="xs">
-                  <Text size="sm" fw={600}>
-                    Removida da posição {i + 1}
-                  </Text>
-                  <ExistingPhoto foto={foto} />
-                </Stack>
-              </Paper>
-            ))}
-          </SimpleGrid>
-        </>
-      )}
+      <LeavingPhotos
+        title="Vão para as referências"
+        label="Sai da posição"
+        color="gray"
+        photos={removed.filter(({ i }) => order.arquivadas.includes(i))}
+      />
+      <LeavingPhotos
+        title="Fotos removidas"
+        label="Removida da posição"
+        color="red"
+        photos={removed.filter(({ i }) => !order.arquivadas.includes(i))}
+      />
       <Text fw={600}>Ordem proposta das fotos</Text>
       {order.after.length === 0 && (
         <Text size="sm" c="dimmed">
@@ -142,11 +173,16 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
             item.variantePath === foto.variantePath;
           const index = order.before.findIndex(matches);
           const upload = order.fotosNovas.find(matches);
+          const origin = order.restauradas.some(matches)
+            ? 'Restaurada das referências'
+            : index < 0
+              ? 'Foto nova'
+              : 'Antes na posição ' + (index + 1);
           return (
             <Paper key={i} p="sm" withBorder>
               <Stack gap="xs">
                 <Text size="sm" fw={600}>
-                  {i + 1} · {index < 0 ? 'Foto nova' : 'Antes na posição ' + (index + 1)}
+                  {i + 1} · {origin}
                 </Text>
                 {upload ? <Thumbnail id={upload.uploadId} /> : <ExistingPhoto foto={foto} />}
                 <Text size="xs" c="dimmed">
