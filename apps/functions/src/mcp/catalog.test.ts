@@ -1514,6 +1514,85 @@ describe('tabela de medidas no cadastro', () => {
     expect(result.blocked).toBeUndefined();
     expect(result.warnings).toContainEqual(expect.stringMatching(/não cobre todas/));
   });
+  it('escolhe a tabela sem conta e sem permissão de integrações', async () => {
+    const data: Record<string, Row> = seed([guide(['p', 'm'])]);
+    delete data['integracao/acc'];
+    const { run, writes, ctx } = setup(data);
+    ctx.bits = PERM.produto.read | PERM.produto.write;
+    const semConta = { ...input, tabelaMedidas: { tabMediId: 't1' } };
+    const result = await run('propor_produto', semConta);
+    expect(result.blocked).toBeUndefined();
+    expect(result.warnings).toContainEqual(expect.stringMatching(/sem consultar o Mercado Livre/));
+    expect(result.preview.tabelaMedidas).toMatchObject({
+      tabMediId: 't1',
+      integracaoId: null,
+      guias: [{ integracaoId: 'acc', completa: true, cobertura: [{ linha: 1 }, { linha: 2 }] }],
+    });
+    // Approval compares a second run with the first.
+    const again = await run('propor_produto', semConta);
+    expect([again.preview, again.warnings]).toEqual([result.preview, result.warnings]);
+    result.apply!();
+    expect(writes['produtos/draft']!.tabelaDeMedidasModaUid).toBe('documents/tabMedi/t1');
+    await expect(
+      run('propor_produto', { ...input, tabelaMedidas: { tabMediId: 't1', chartIndex: 0 } }),
+    ).rejects.toThrow(/chartIndex/);
+  });
+  it('sem conta, confere as guias de todas as contas sem escolher uma', async () => {
+    const semConta = { ...input, tabelaMedidas: { tabMediId: 't1' } };
+    const propose = (contas: unknown, extra: Record<string, Row> = {}) => {
+      const data: Record<string, Row> = { ...seed([]), ...extra };
+      data['tabMedi/t1'] = { ...data['tabMedi/t1'], tabelasDeMedidasMercadoLivre: contas };
+      return setup(data).run('propor_produto', semConta);
+    };
+    const full = { tabelas: [guide(['p', 'm'])] };
+    const partial = { tabelas: [guide(['p'])] };
+    const mixed = await propose({ zeta: partial, alfa: full, quebrada: { tabelas: 'x' } });
+    expect(mixed.blocked).toBeUndefined();
+    expect(mixed.preview.tabelaMedidas).toMatchObject({
+      guias: [
+        { integracaoId: 'alfa', completa: true },
+        { integracaoId: 'zeta', completa: false },
+      ],
+    });
+    expect(mixed.warnings).toContain('Na conta zeta, nenhuma guia cobre todas as variações.');
+    expect(mixed.warnings).toContainEqual(expect.stringMatching(/conta quebrada .*manual/));
+    // The order Firestore returns the map's keys in must not turn an approval into a conflict.
+    const reordered = await propose({ quebrada: { tabelas: 'x' }, alfa: full, zeta: partial });
+    expect([reordered.preview, reordered.warnings]).toEqual([mixed.preview, mixed.warnings]);
+
+    // Near miss: each size has a row somewhere, but no single guide has them all.
+    const split = await propose({ alfa: partial, zeta: { tabelas: [guide(['m'])] } });
+    expect(split.blocked).toEqual([expect.stringMatching(/Nenhuma guia da tabela/)]);
+
+    for (const none of [null, {}, { alfa: { tabelas: [] } }]) {
+      const empty = await propose(none);
+      expect(empty.blocked).toBeUndefined();
+      expect(empty.preview.tabelaMedidas).toMatchObject({ guias: [] });
+      expect(empty.warnings).toContainEqual(expect.stringMatching(/Não conferi os tamanhos/));
+    }
+    const sending = await propose(
+      { alfa: full },
+      { 'tabMedi/t1/mlChartSync/alfa': { activeId: 'op', lastId: 'op' } },
+    );
+    expect(sending.blocked).toBeUndefined();
+    expect(sending.warnings).toContain('Há um envio de guia pendente na conta alfa.');
+  });
+  it('mantém a prévia de uma proposta com conta já gravada', async () => {
+    const result = await setup(seed([guide(['p', 'm'])])).run('propor_produto', input);
+    // A stored proposal is compared key by key on approval: a new key would make it a conflict.
+    const table = result.preview.tabelaMedidas as { guias: object[] };
+    expect(Object.keys(table)).toEqual(['tabMediId', 'integracaoId', 'nome', 'codigo', 'guias']);
+    expect(Object.keys(table.guias[0]!)).toEqual([
+      'chartIndex',
+      'nome',
+      'guia',
+      'dominio',
+      'enviada',
+      'cobertura',
+      'completa',
+      'versaoERP',
+    ]);
+  });
   it('exige leitura de integrações e uma conta ativa do Mercado Livre', async () => {
     const denied = setup(seed([guide(['p', 'm'])]));
     denied.ctx.bits = PERM.produto.read | PERM.produto.write;

@@ -39,6 +39,8 @@ export type Tool = {
   description: string;
   schema: z.ZodObject;
   permissions: bigint;
+  /** Extra bits required when the input names a channel account in `integracaoId`. */
+  accountPermissions?: bigint;
   /** `withdraw` is the agent's own retirar_proposta: a write, but never a proposal. */
   kind: 'read' | 'proposal' | 'context' | 'upload' | 'withdraw';
   run: (ctx: ToolContext, input: Record<string, unknown>) => Promise<ToolResult>;

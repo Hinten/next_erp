@@ -231,7 +231,7 @@ const CONFIRM_PUBLICADO =
 const CONFIRM_PROPAGACAO =
   'Confirmo a mudança: com propagação, as variações usam os preços do pai; sem ela, os preços próprios de cada variação.';
 const proporProduto = catalogTool(
-  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas. Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
+  'Proponha um produto novo: produto simples (o ERP cria o membro único) ou até 50 combinações de variacoes, com nome, SKU, GTIN e código no fornecedor de cada uma em detalhesVariacoes. Sem SKU, o ERP gera um SKU único e o mostra na prévia. Para kits, envie componentes e confira a receita gerada por variação. Preços iniciais só por fórmula de lista ativa com custo revisado. Com tamanhos, inclua a tabela de medidas em tabelaMedidas (basta o tabMediId, sem conta do Mercado Livre). Nasce com publicado=false, salvo se informado. Inclua as fotos, vídeos e anexos já enviados (preparar_envios) em fotos, videos e anexos: são aplicados junto com o produto. Uma recusa lista todos os problemas: corrija todos antes de repetir. Consulte antes guia_cadastro e opcoes_catalogo.',
   newInput,
   'proposal',
   async (
@@ -314,9 +314,9 @@ const proporProduto = catalogTool(
     // The same field the product screen and propor_vinculo_tabela write, created with the product.
     const chart = tabelaMedidas
       ? await problems.run(() => {
-          if (!(ctx.bits & PERM.integracao.read))
+          if (tabelaMedidas.integracaoId && !(ctx.bits & PERM.integracao.read))
             throw new McpError(
-              'É necessário acesso de leitura a integrações para conferir a tabela.',
+              'É necessário acesso de leitura a integrações para usar tabelaMedidas.integracaoId. Omita-o para escolher a tabela só pelos dados do ERP.',
             );
           return chartForNewProduct(
             ctx,
