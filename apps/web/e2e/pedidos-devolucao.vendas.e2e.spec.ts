@@ -420,6 +420,18 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       ]);
   });
 
+  test('"Auditar devolução" on a sale with no devolução says so', async ({ page }) => {
+    await page.goto('/pedidos');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
+    await applyTextFilter(page, 'Número', pedidoId);
+    await expectRowVisible(page, pedidoId);
+    await selectRowByText(page, pedidoId);
+    await page.getByRole('button', { name: 'Auditar devolução', exact: true }).click();
+    await expect(page.getByText('Este pedido não tem devolução vinculada.')).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+
   test('#551 — "Devolução integral" pre-seeds the entrada create from the origin (no save)', async ({
     page,
   }) => {
@@ -715,6 +727,9 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
 
     // The shared bulk actions stay; the saída-only action is not wired in.
     await expect(page.getByRole('button', { name: 'Emitir NF-e', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Auditar devolução', exact: true }),
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Nova troca', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Devolução integral', exact: true })).toHaveCount(
       0,

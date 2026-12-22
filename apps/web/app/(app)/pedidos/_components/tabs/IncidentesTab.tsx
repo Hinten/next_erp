@@ -63,6 +63,7 @@ import {
 import { ehIncidenteImportado, opcoesDeOrigem, returnSnDoIncidente } from './incidenteCanal';
 import { FreteIncidente } from './frete/FreteIncidente';
 import { IncidenteConflictModal } from './IncidenteConflictModal';
+import { AuditarDevolucaoButton } from '../AuditarDevolucaoButton';
 import { AuditoriaDevolucaoPanel } from '../AuditoriaDevolucaoPanel';
 import { ReclamacaoMlPanel } from '../ReclamacaoMlPanel';
 import { ReclamacaoShopeePanel } from '../ReclamacaoShopeePanel';
@@ -94,6 +95,8 @@ export interface IncidentesTabProps {
    * than always shown.
    */
   integracaoId?: string | null;
+  /** The STORED pedido lists a devolução — offers "Auditar devolução" for it. */
+  temDevolucaoVinculada?: boolean;
   /** The STORED pedido's lines with no produto that carry an `mktplaceId` and a SKU. */
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   /** Publishes pending add/edit/delete work to PedidoForm's shared leave guard. */
@@ -133,6 +136,7 @@ export function IncidentesTab({
   disabled,
   pedidoId,
   integracaoId,
+  temDevolucaoVinculada = false,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -150,6 +154,7 @@ export function IncidentesTab({
       pedidoId={pedidoId}
       disabled={disabled}
       integracaoId={integracaoId}
+      temDevolucaoVinculada={temDevolucaoVinculada}
       linhasSemProdutoAmazon={linhasSemProdutoAmazon}
       onDirtyChange={onDirtyChange}
       flushRef={flushRef}
@@ -162,6 +167,7 @@ function IncidentesManager({
   pedidoId,
   disabled,
   integracaoId,
+  temDevolucaoVinculada,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -170,6 +176,7 @@ function IncidentesManager({
   pedidoId: string;
   disabled?: boolean;
   integracaoId?: string | null;
+  temDevolucaoVinculada: boolean;
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   onDirtyChange?: (dirty: boolean) => void;
   flushRef?: MutableRefObject<IncidenteFlush | null>;
@@ -491,14 +498,17 @@ function IncidentesManager({
             Inclusões, edições e exclusões marcadas serão salvas junto com o pedido.
           </Text>
         </Stack>
-        <Button
-          type="button"
-          leftSection={<IconPlus size={16} />}
-          onClick={openAdd}
-          disabled={disabled || editing !== null || saving}
-        >
-          Novo incidente
-        </Button>
+        <Group gap="xs">
+          {temDevolucaoVinculada && <AuditarDevolucaoButton pedidoId={pedidoId} />}
+          <Button
+            type="button"
+            leftSection={<IconPlus size={16} />}
+            onClick={openAdd}
+            disabled={disabled || editing !== null || saving}
+          >
+            Novo incidente
+          </Button>
+        </Group>
       </Group>
 
       {editing && (

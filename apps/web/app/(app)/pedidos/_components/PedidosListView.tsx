@@ -45,6 +45,7 @@ import { PedidoRowReadsContext, usePedidoRowReadPrefetch } from './rowReadPrefet
 import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
 import { PrintComumDialog } from './print/PrintComumDialog';
 import { usePrintComumAction } from './print/usePrintComumAction';
+import { useAuditarDevolucaoAction } from './useAuditarDevolucaoAction';
 import { useConfirmarEntregaAction } from './useConfirmarEntregaAction';
 import { useDownloadAnexosAction } from './useDownloadAnexosAction';
 import { useDesvincularNfeAction } from './useDesvincularNfeAction';
@@ -280,6 +281,8 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
   const { action: duplicarAction } = useDuplicarPedidoAction(direcao);
   const { action: confirmarEntregaAction } = useConfirmarEntregaAction();
   const { action: desvincularNfeAction, element: desvincularNfeDialog } = useDesvincularNfeAction();
+  const { action: auditarDevolucaoAction, element: auditarDevolucaoDialog } =
+    useAuditarDevolucaoAction();
   // One batched read per collection for the whole page, instead of one `getDoc`
   // per row from `ClienteCell` and `FreteCell` (#1216). The provider only ever
   // makes those cells' reads cheaper — see `rowReadPrefetch` for why it can
@@ -392,11 +395,12 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               </Button>
             )}
             selectable
-            // 9 actions on saída (emit + print + print/emit + download anexos + duplicar +
-            // confirmar entrega + desvincular NF-e + nova troca + devolução integral).
+            // 10 actions on saída (emit + print + print/emit + download anexos + duplicar +
+            // confirmar entrega + desvincular NF-e + auditar devolução + nova troca +
+            // devolução integral).
             // Default ActionBar threshold is 3 → overflow menu, which hid labeled
             // buttons and broke every pedidos bulk-action e2e.
-            overflowThreshold={9}
+            overflowThreshold={10}
             actions={[
               emitNFeAction,
               printAction,
@@ -406,10 +410,13 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               confirmarEntregaAction,
               // Present only with fiscal + pedido write (the route needs both).
               ...(desvincularNfeAction ? [desvincularNfeAction] : []),
+              // Present only with pedido write (the channel route needs it).
+              ...(auditarDevolucaoAction ? [auditarDevolucaoAction] : []),
               ...extraActions,
             ]}
           />
           {desvincularNfeDialog}
+          {auditarDevolucaoDialog}
           <EmitirLoteDialog
             opened={loteModal.opened}
             pedidoIds={loteModal.pedidoIds}

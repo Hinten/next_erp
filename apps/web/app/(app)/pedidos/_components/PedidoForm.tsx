@@ -921,6 +921,8 @@ export function PedidoForm({
                       ? idFromRef(defaultValues.integracaoPedidoOuterRef)
                       : null
                   }
+                  // Only a sale lists its devoluções here.
+                  temDevolucaoVinculada={(defaultValues?.entradasRelacionadas ?? []).length > 0}
                   linhasSemProdutoAmazon={linhasAmazon}
                 />
               )}
