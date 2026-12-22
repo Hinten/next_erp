@@ -1,19 +1,23 @@
 /**
- * The App Hosting composition root of the operator routes' producers (master plan steps 12 and 13):
- * the stock queue, the price queue and the reads queue, the region and the sweep-only valve read on THIS surface.
+ * The App Hosting composition root of the operator routes' producers (master plan steps 11 to 13):
+ * the stock, price, reads and writes queues, the region and the sweep-only valve read on THIS surface.
  * The Admin SDK's `getFunctions` is mocked (a recording queue): nothing reaches Cloud Tasks.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { MissingRegionError } from '@delfrance/core/region';
 import {
   ORIGEM_TAREFA_ESTOQUE_LI,
   ORIGEM_TAREFA_PRECO_LI,
+  TIPO_TAREFA_ANUNCIO_LI,
+  TIPO_TAREFA_ESCRITA_LI,
   TIPO_TAREFA_ESTOQUE_LI,
   TIPO_TAREFA_PRECO_LI,
   TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
+  type TarefaAnuncioLi,
 } from '@delfrance/schemas';
 
 import {
@@ -36,6 +40,7 @@ vi.mock('firebase-admin/functions', async (importOriginal) => {
 vi.mock('./admin', () => ({ getAdminApp: () => ({ name: 'app-de-teste' }) }));
 
 const {
+  agendadorAnuncioLiDoAppHosting,
   agendadorEstoqueLiDoAppHosting,
   agendadorPrecoLiDoAppHosting,
   agendadorReconcileLiDoAppHosting,
@@ -50,6 +55,13 @@ const RECONCILE = {
   execucaoId: 'estoque-reconcile-manual-1800000000000',
   seq: 0,
 } as const;
+const ANUNCIO: TarefaAnuncioLi = {
+  tipo: TIPO_TAREFA_ANUNCIO_LI,
+  contaId: 'conta-1',
+  produtoId: 'prod-pai',
+  execucao: 'exec-1',
+  seq: 0,
+};
 
 function ambiente(o: { regiao?: string; functions?: string; desligado?: string }): void {
   vi.stubEnv('LOJA_INTEGRADA_TASKS_REGION', o.regiao ?? '');
@@ -77,6 +89,9 @@ const enviarPreco = () =>
     baixar: false,
   });
 
+const enviarAnuncio = (tarefa: TarefaAnuncioLi = ANUNCIO) =>
+  agendadorAnuncioLiDoAppHosting().enfileirar(tarefa, { atrasoS: 0 });
+
 beforeEach(() => {
   h.caminhos.length = 0;
   h.chamadas.length = 0;
@@ -101,7 +116,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('the three queues', () => {
+describe('the four queues', () => {
   it('the manual push enqueues onto filaEstoqueLojaIntegrada in the region, with its id and schedule', async () => {
     ambiente({ regiao: REGIAO });
     await enviarEstoque();
@@ -128,6 +143,21 @@ describe('the three queues', () => {
     expect(Object.keys(opcoes as object).sort()).toEqual(['id', 'scheduleTime']);
   });
 
+  it('a listing job’s first task goes onto filaEscritaLojaIntegrada in the region: its own payload, its id, no schedule', async () => {
+    ambiente({ regiao: REGIAO });
+    await enviarAnuncio();
+    expect(h.caminhos).toEqual([`locations/${REGIAO}/functions/filaEscritaLojaIntegrada`]);
+    expect(h.chamadas).toEqual([[ANUNCIO, { id: 'li-anuncio-exec-1-0' }]]);
+  });
+
+  it('the listing producer refuses any other payload of the writes queue, even through a cast', async () => {
+    ambiente({ regiao: REGIAO });
+    const rastreio = { tipo: TIPO_TAREFA_ESCRITA_LI.rastreio } as unknown as TarefaAnuncioLi;
+    await expect(enviarAnuncio(rastreio)).rejects.toBeInstanceOf(ZodError);
+    expect(h.caminhos).toEqual([]);
+    expect(h.chamadas).toEqual([]);
+  });
+
   it('FUNCTIONS_REGION is the fallback, LOJA_INTEGRADA_TASKS_REGION wins over it', async () => {
     ambiente({ functions: 'us-x1' });
     expect(regiaoDasFilasLiAppHosting()).toBe('us-x1');
@@ -151,11 +181,13 @@ describe('the region guard: no default, ever (#1108)', () => {
       const reconcile = agendadorReconcileLiDoAppHosting();
       expect(estoque).toBeDefined();
       expect(agendadorPrecoLiDoAppHosting()).toBeDefined();
+      expect(agendadorAnuncioLiDoAppHosting()).toBeDefined();
       await expect(enviarEstoque()).rejects.toBeInstanceOf(MissingRegionError);
       await expect(enviarPreco()).rejects.toBeInstanceOf(MissingRegionError);
       await expect(reconcile.enfileirar(RECONCILE, { atrasoS: 0 })).rejects.toBeInstanceOf(
         MissingRegionError,
       );
+      await expect(enviarAnuncio()).rejects.toBeInstanceOf(MissingRegionError);
       expect(h.caminhos).toEqual([]);
       expect(() => regiaoDasFilasLiAppHosting()).toThrow(MissingRegionError);
     },
@@ -171,6 +203,7 @@ describe('the sweep-only valve', () => {
     await expect(
       agendadorReconcileLiDoAppHosting().enfileirar(RECONCILE, { atrasoS: 0 }),
     ).rejects.toBeInstanceOf(LiTarefasDesligadasError);
+    await expect(enviarAnuncio()).rejects.toBeInstanceOf(LiTarefasDesligadasError);
     expect(h.getFunctions).not.toHaveBeenCalled();
   });
 

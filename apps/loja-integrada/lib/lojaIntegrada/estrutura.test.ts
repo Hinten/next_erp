@@ -72,9 +72,10 @@
  *    `POST …/enviar-precos` and "Atualizar preços" `POST …/conta/[id]/preco/atualizar`, step 13, PR
  *    13-g) only enqueue too: the SAME walk, the price send run banned on top;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
- *    its own queues: the App Hosting root the stock, price and reads queues, never the writes one
- *    (the one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
- *    keeps it off), and the price root (step 13) the price queue alone;
+ *    its own queues: the App Hosting root the stock, price and reads queues, and the writes queue
+ *    for the listing payload alone (step 11; the one codebase-wide `TASKS_INVOKER_SA` list grants it
+ *    enqueue on the whole queue, so this pin is what keeps the write-back's tasks off it), and the
+ *    price root (step 13) the price queue alone;
  *  - the write chokepoint (the write engine's requirement 9, step 7), matched by FULL path in
  *    non-test source: only `core/contextoEscrita.ts` builds a write client; only
  *    `core/escrita.ts` names a package write operation or a write-client method; the write
@@ -685,6 +686,39 @@ const ROTA_ATUALIZAR_PRECO = `${PASTA_DA_CONTA}/preco/atualizar/route.ts`;
 
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
+
+/**
+ * Why the App Hosting root (source `fonte`) binds the WRITES queue, whose name is `nomeDaFila`, to
+ * more than a listing job's first task; empty when it does not. The queue also carries the status
+ * write-back and its sweep, which only the functions codebase may enqueue.
+ */
+function violacoesDaFilaDeEscritaNaRaiz(fonte: string, nomeDaFila: string): string[] {
+  const codigo = semComentarios(fonte);
+  const violacoes: string[] = [];
+  const usos = codigo.match(/\bFILA_ESCRITA_LI\b/g)?.length ?? 0;
+  if (usos !== 2) {
+    violacoes.push(`names the constant ${String(usos)} times, not its import and one use`);
+  }
+  if (
+    !/criarAgendadorAnuncioLi\(\{\s*fila: \(\) => filaDoAppHosting<TarefaAnuncioLi>\(FILA_ESCRITA_LI\)/.test(
+      codigo,
+    )
+  ) {
+    violacoes.push('does not bind it as the listing producer’s queue');
+  }
+  if (
+    !/import \{ FILA_ESCRITA_LI \} from ['"]\.\.\/lojaIntegrada\/rastreio\/agendadorEscrita['"]/.test(
+      codigo,
+    )
+  ) {
+    violacoes.push('takes more than the name from its module');
+  }
+  if (codigo.includes(nomeDaFila)) violacoes.push('names the queue by its literal');
+  if (/AgendadorEscrita|FilaEscrita(?!_)|TarefaEscrita|VarreduraEscrita/.test(codigo)) {
+    violacoes.push('names the write-back’s producer or payload');
+  }
+  return violacoes;
+}
 
 /**
  * The operator's stock routes (step 12, PR 12-h), with the core each delegates to: each only
@@ -1681,6 +1715,8 @@ describe('lib/lojaIntegrada layout', () => {
         contaGate,
         RAIZ_DO_APP_HOSTING,
         'lib/lojaIntegrada/core/valvulas.ts',
+        'lib/lojaIntegrada/anuncio/agendadorAnuncio.ts',
+        'lib/lojaIntegrada/rastreio/agendadorEscrita.ts',
         'lib/lojaIntegrada/estoque/agendadorEstoque.ts',
         'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
         'lib/lojaIntegrada/preco/agendadorPreco.ts',
@@ -1807,7 +1843,7 @@ describe('lib/lojaIntegrada layout', () => {
   });
 
   it(
-    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock, price and reads queues, never the writes queue',
+    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock, price and reads queues, and the writes queue for the listing payload alone',
     { timeout: 30_000 },
     () => {
       const chamaGetFunctions = (texto: string) =>
@@ -1867,14 +1903,58 @@ describe('lib/lojaIntegrada layout', () => {
         'functions/src/agendadorEscrita.ts': ['FILA_ESCRITA_LI'],
         'functions/src/agendadorEstoque.ts': ['FILA_ESTOQUE_LI'],
         'functions/src/agendadorPreco.ts': ['FILA_PRECO_LI'],
-        [RAIZ_DO_APP_HOSTING]: ['FILA_ESTOQUE_LI', 'FILA_LEITURA_LI', 'FILA_PRECO_LI'],
+        [RAIZ_DO_APP_HOSTING]: [
+          'FILA_ESCRITA_LI',
+          'FILA_ESTOQUE_LI',
+          'FILA_LEITURA_LI',
+          'FILA_PRECO_LI',
+        ],
       });
-      // ⚠️ The App Hosting SA holds enqueue rights on the WRITES queue anyway (`TASKS_INVOKER_SA`
-      // is one list): its root names neither that queue nor the writes producer, in any form.
-      const raizAppHosting = semComentarios(lerDoApp(RAIZ_DO_APP_HOSTING) ?? '');
-      expect(raizAppHosting).not.toMatch(/\bFILA_ESCRITA_LI\b/);
-      expect(raizAppHosting).not.toContain(FILAS.FILA_ESCRITA_LI ?? '');
-      expect(raizAppHosting).not.toMatch(/filaEscrita|agendadorEscrita|AgendadorEscrita/i);
+      // ⚠️ The App Hosting SA holds enqueue rights on the whole WRITES queue (`TASKS_INVOKER_SA` is
+      // one list): what its root may put there is the listing payload, and nothing else.
+      const raiz = lerDoApp(RAIZ_DO_APP_HOSTING) ?? '';
+      const naRaiz = (fonte: string) =>
+        violacoesDaFilaDeEscritaNaRaiz(fonte, FILAS.FILA_ESCRITA_LI ?? '');
+      expect(naRaiz(raiz)).toEqual([]);
+      const trocada = (de: string, por: string): string => {
+        expect(raiz).toContain(de);
+        return raiz.replace(de, por);
+      };
+      const nomeada3 = 'names the constant 3 times, not its import and one use';
+      expect(
+        naRaiz(`${raiz}\nexport const f = () => filaDoAppHosting<unknown>(FILA_ESCRITA_LI);\n`),
+      ).toEqual([nomeada3]);
+      expect(naRaiz(`${raiz}\nconst f = FILA_ESCRITA_LI;\n`)).toEqual([nomeada3]);
+      expect(
+        naRaiz(
+          trocada('<TarefaAnuncioLi>(FILA_ESCRITA_LI)', '<TarefaFilaEscritaLi>(FILA_ESCRITA_LI)'),
+        ),
+      ).toEqual([
+        'does not bind it as the listing producer’s queue',
+        'names the write-back’s producer or payload',
+      ]);
+      expect(
+        naRaiz(
+          trocada(
+            'import { FILA_ESCRITA_LI }',
+            'import { FILA_ESCRITA_LI, criarAgendadorEscritaLi }',
+          ),
+        ),
+      ).toEqual([
+        'takes more than the name from its module',
+        'names the write-back’s producer or payload',
+      ]);
+      expect(
+        naRaiz(
+          `${raiz}\nexport const f = () => filaDoAppHosting<unknown>('${FILAS.FILA_ESCRITA_LI ?? ''}');\n`,
+        ),
+      ).toEqual(['names the queue by its literal']);
+      // ⚠️ NEAR-MISS: the same names in a comment bind nothing.
+      expect(
+        naRaiz(
+          `${raiz}\n// FILA_ESCRITA_LI, '${FILAS.FILA_ESCRITA_LI ?? ''}', criarAgendadorEscritaLi\n`,
+        ),
+      ).toEqual([]);
       // ⚠️ NEAR-MISS (synthetic): a literal-bound writes producer IS seen, a comment naming it is not.
       expect(
         filasDe(
