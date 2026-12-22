@@ -15,7 +15,9 @@ import {
   candidatosForaDaListaAmazon,
   destinoDoProdutoAmazon,
   enderecoFamiliaAmazon,
+  lerImportadosDoDocAmazon,
   linhasDaFamiliaAmazon,
+  membroProvadoAmazon,
   membroUnicoDaRaizAmazon,
   type FonteEnvioAmazon,
   type LinhaFamiliaAmazon,
@@ -329,6 +331,39 @@ describe('candidatosForaDaListaAmazon', () => {
   it('ids are taken exactly: a listed `f1` does not cover an opened `F1` or `f1 `', () => {
     expect(candidatosForaDaListaAmazon(RAIZ, ['f1'], 'F1')).toEqual(['F1']);
     expect(candidatosForaDaListaAmazon(RAIZ, ['f1'], 'f1 ')).toEqual(['f1 ']);
+  });
+});
+
+describe('membroProvadoAmazon', () => {
+  it('a produto whose stored paiId is exactly the root ⇒ proven', () => {
+    expect(membroProvadoAmazon('raiz', produto('fora', { paiId: 'raiz' }))).toBe(true);
+    // Its own pointer, or a missing nome, does not matter: only `paiId` is read.
+    expect(
+      membroProvadoAmazon('raiz', { id: 'fora', raw: { paiId: 'raiz', filhoUnicoId: 'x' } }),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["another root's id", 'outra'],
+    ['absent', undefined],
+    ['null', null],
+    ["''", ''],
+    ['the root with a space', 'raiz '],
+    ['the root in upper case', 'RAIZ'],
+    ['a number', 7],
+    ['a list holding the root', ['raiz']],
+    ['an object naming the root', { id: 'raiz' }],
+  ])('NEAR-MISS: a paiId that is %s ⇒ not proven', (_c, paiId) => {
+    expect(membroProvadoAmazon('raiz', { id: 'fora', raw: { nome: 'Fora', paiId } })).toBe(false);
+  });
+
+  it('NEAR-MISS: no doc ⇒ not proven', () => {
+    expect(membroProvadoAmazon('raiz', null)).toBe(false);
+  });
+
+  it('NEAR-MISS: a root whose id reads as a number is proven by that text only, never by the number', () => {
+    expect(membroProvadoAmazon('7', { id: 'fora', raw: { paiId: '7' } })).toBe(true);
+    expect(membroProvadoAmazon('7', { id: 'fora', raw: { paiId: 7 } })).toBe(false);
   });
 });
 
@@ -948,6 +983,205 @@ describe('linhasDaFamiliaAmazon — the imported fields, apart from the count', 
       'invalid',
     ]) {
       expect(unica([link('raiz', 'l1', { submitStatus })]).importadoInvalido).toBe(false);
+    }
+  });
+});
+
+describe('lerImportadosDoDocAmazon', () => {
+  const ISSUE = {
+    code: 'TESTE-1',
+    message: 'Mensagem de teste 1',
+    severity: 'ERROR',
+    attributeNames: ['item_name'],
+  };
+
+  it('a readable entry keeps its code, message, severity and attribute names', () => {
+    const lido = lerImportadosDoDocAmazon({ issues: [ISSUE] });
+    expect(lido.issues).toEqual([{ legivel: true, issue: { ...ISSUE, categories: null } }]);
+  });
+
+  it('NEAR-MISS: an entry the issue schema refuses stays an entry, marked unreadable', () => {
+    const entradas = ['texto', null, { ...ISSUE, code: 7 }, { ...ISSUE, attributeNames: 'x' }];
+    const lido = lerImportadosDoDocAmazon({ issues: [ISSUE, ...entradas] });
+    expect(lido.issues).toHaveLength(5);
+    expect(lido.issues.slice(1)).toEqual(entradas.map((valor) => ({ legivel: false, valor })));
+  });
+
+  it('an object the schema parses but that holds no issue field is unreadable, kept as stored', () => {
+    const entradas = [
+      {},
+      { codigo: 'TESTE-1', mensagem: 'texto do problema' },
+      { code: null, message: null, severity: null, attributeNames: [], categories: ['x'] },
+    ];
+    const lido = lerImportadosDoDocAmazon({ issues: entradas });
+    expect(lido.issues).toEqual(entradas.map((valor) => ({ legivel: false, valor })));
+  });
+
+  it('NEAR-MISS: any one of code, message, severity or an attribute name makes it readable', () => {
+    for (const campo of [
+      { code: 'TESTE-1' },
+      { message: 'texto' },
+      { severity: 'ERROR' },
+      { attributeNames: ['item_name'] },
+    ]) {
+      expect(lerImportadosDoDocAmazon({ issues: [campo] }).issues[0]?.legivel).toBe(true);
+    }
+  });
+
+  it('a stored value that is not a list is one entry, read the same way', () => {
+    expect(lerImportadosDoDocAmazon({ issues: 'texto' }).issues).toEqual([
+      { legivel: false, valor: 'texto' },
+    ]);
+    expect(lerImportadosDoDocAmazon({ issues: { code: 'TESTE-1' } }).issues).toEqual([
+      {
+        legivel: true,
+        issue: {
+          code: 'TESTE-1',
+          message: null,
+          severity: null,
+          attributeNames: null,
+          categories: null,
+        },
+      },
+    ]);
+  });
+
+  it('NEAR-MISS: issues absent, null or [] ⇒ no entry', () => {
+    for (const campos of [{}, { issues: null }, { issues: [] }]) {
+      expect(lerImportadosDoDocAmazon(campos).issues).toEqual([]);
+    }
+  });
+
+  it('submitStatus and listingStatus come back as stored, whatever their shape', () => {
+    for (const [submitStatus, listingStatus] of [
+      [AMAZON_SUBMIT_STATUS.accepted, ['BUYABLE']],
+      ['invalid', []],
+      [5, 'BUYABLE'],
+      [{ status: AMAZON_SUBMIT_STATUS.invalid }, { 0: 'BUYABLE' }],
+    ] as const) {
+      expect(lerImportadosDoDocAmazon({ submitStatus, listingStatus })).toMatchObject({
+        submitStatus,
+        listingStatus,
+        invalido: false,
+        presente: true,
+      });
+    }
+  });
+
+  it('INVALID exactly ⇒ invalido', () => {
+    expect(lerImportadosDoDocAmazon({ submitStatus: AMAZON_SUBMIT_STATUS.invalid })).toMatchObject({
+      invalido: true,
+      presente: true,
+      issues: [],
+    });
+  });
+
+  it('a doc that stores any of the three fields carries them, even an empty list', () => {
+    for (const campos of [{ issues: [] }, { listingStatus: [] }, { submitStatus: '' }]) {
+      expect(lerImportadosDoDocAmazon(campos).presente).toBe(true);
+    }
+  });
+
+  it('NEAR-MISS: all three absent or null ⇒ carries none', () => {
+    for (const campos of [
+      {},
+      { issues: null, submitStatus: null, listingStatus: null },
+      { sku: 'SKU-1', name: 'Anúncio teste' },
+    ]) {
+      expect(lerImportadosDoDocAmazon(campos)).toMatchObject({ presente: false, issues: [] });
+    }
+  });
+
+  it('contract, not a rule: no stored value in the three fields makes it throw', () => {
+    const valores: unknown[] = [undefined, null, 0, '', 'x', [], [null], {}, [{}], true, [[ISSUE]]];
+    for (const issues of valores) {
+      for (const submitStatus of valores) {
+        expect(() =>
+          lerImportadosDoDocAmazon({ issues, submitStatus, listingStatus: submitStatus }),
+        ).not.toThrow();
+      }
+    }
+  });
+});
+
+describe("linhasDaFamiliaAmazon — the row's imported docs", () => {
+  /** The counter the row shows, recounted from the list it shows. */
+  const doBloco = (linha: LinhaFamiliaAmazon) => ({
+    importados: linha.docsImportados.reduce((soma, doc) => soma + doc.issues.length, 0),
+    importadoInvalido: linha.docsImportados.some((doc) => doc.invalido),
+  });
+
+  it('the docs of this conta that store an imported field are listed in row order, with their SKU', () => {
+    const raiz = produto('raiz', { paiId: null, filhoUnicoId: 'f1' });
+    const r = linhas(
+      [
+        link('f1', 'l1', { issues: [problema(1)] }),
+        link('raiz', 'l9', { sku: 'SKU-2', listingStatus: [] }),
+        link('raiz', 'l2', { submitStatus: AMAZON_SUBMIT_STATUS.accepted, issues: [] }),
+      ],
+      [filho('f1')],
+      raiz,
+    );
+    expect(r.linhas).toHaveLength(1);
+    expect(r.linhas[0]!.docsImportados.map((d) => [d.produtoId, d.linkId, d.sku])).toEqual([
+      ['raiz', 'l2', 'SKU-1'],
+      ['raiz', 'l9', 'SKU-2'],
+      ['f1', 'l1', 'SKU-1'],
+    ]);
+  });
+
+  it('NEAR-MISS: a doc with no imported field, and a doc of another conta, are not listed', () => {
+    const linha = unica([
+      link('raiz', 'l1'),
+      link('raiz', 'l2', { issues: null, submitStatus: null, listingStatus: null }),
+      link('raiz', 'l3', { contaAmazonOuterRef: REF_CONTA_2, issues: [problema(1)] }),
+    ]);
+    expect(linha.docsImportados).toEqual([]);
+    expect(linha).toMatchObject({ importados: 0, importadoInvalido: false });
+  });
+
+  it('the counter is the entries of the listed docs, unreadable ones included', () => {
+    const linha = unica([
+      link('raiz', 'l1', { issues: [problema(1), 'texto'] }),
+      link('raiz', 'l2', { issues: 'texto' }),
+      link('raiz', 'l3', {
+        sku: 'SKU-2',
+        issues: [null],
+        submitStatus: AMAZON_SUBMIT_STATUS.invalid,
+      }),
+    ]);
+    expect(linha.importados).toBe(4);
+    expect(linha.docsImportados.map((d) => d.issues.map((i) => i.legivel))).toEqual([
+      [true, false],
+      [false],
+      [false],
+    ]);
+    expect(doBloco(linha)).toEqual({ importados: 4, importadoInvalido: true });
+  });
+
+  it('the counter and the list agree on every stored shape, and with the per-SKU counts', () => {
+    const formas: Bruto[] = [
+      {},
+      { issues: null },
+      { issues: [] },
+      { issues: [problema(1)] },
+      { issues: [problema(1), 7, null] },
+      { issues: 'texto' },
+      { issues: { code: 'TESTE-1' } },
+      { submitStatus: AMAZON_SUBMIT_STATUS.invalid },
+      { submitStatus: 'invalid', listingStatus: [] },
+      { listingStatus: 'BUYABLE' },
+    ];
+    for (const a of formas) {
+      for (const b of formas) {
+        const linha = unica([link('raiz', 'l1', a), link('raiz', 'l2', { ...b, sku: 'SKU-2' })]);
+        expect(doBloco(linha)).toEqual({
+          importados: linha.importados,
+          importadoInvalido: linha.importadoInvalido,
+        });
+        expect(linha.skus.reduce((soma, s) => soma + s.importados, 0)).toBe(linha.importados);
+        expect(linha.skus.some((s) => s.importadoInvalido)).toBe(linha.importadoInvalido);
+      }
     }
   });
 });

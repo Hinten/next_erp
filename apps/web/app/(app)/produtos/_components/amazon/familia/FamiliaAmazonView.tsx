@@ -12,10 +12,10 @@ import { LinhaFamiliaAmazon } from './LinhaFamiliaAmazon';
 import { useFamiliaAmazon, type FamiliaAmazonPronta } from './useFamiliaAmazon';
 
 /**
- * The read-only Amazon family page (master plan step 11, PR 11-c2): the root, every child it
- * lists and, per row, the Amazon docs of one conta with their stored outcomes and an issue count.
- * It makes no Amazon call and writes nothing. It reads `useSearchParams`, so its page wraps it in
- * a Suspense boundary.
+ * The read-only Amazon family page (master plan step 11, PRs 11-c2 and 11-c3): the root, every
+ * child it lists or proves and, per row, the Amazon docs of one conta with their stored outcomes
+ * and an issue count. It makes no Amazon call and writes nothing. It reads `useSearchParams`, so
+ * its page wraps it in a Suspense boundary.
  */
 export function FamiliaAmazonView({ id, contaId }: { id: string; contaId: string }) {
   const busca = useSearchParams();
@@ -116,6 +116,19 @@ function Familia({ familia, acao }: { familia: FamiliaAmazonPronta; acao: ReactN
           Cada produto aparece em sua própria linha.
         </Aviso>
       )}
+      {familia.ponteiroRefutado !== null && (
+        <Aviso cor="yellow">
+          {`Forma ilegível: filhoUnicoId aponta para outro produto. (produto ${familia.ponteiroRefutado})`}
+        </Aviso>
+      )}
+      {/* A child stored with no nome is missed by the read by nome; the banner above already
+          says the list is cut. */}
+      {familia.recuperados.length > 0 && !excedeLimite && (
+        <Aviso cor="yellow">
+          A família pode estar incompleta: um filho não veio na leitura por nome.
+        </Aviso>
+      )}
+      {/* Only a produto whose read the server did not confirm: its docs are not here. */}
       {familia.foraDaLista.map((candidato) => (
         <Aviso key={candidato.id} cor="yellow">
           {candidato.membroUnico
@@ -126,8 +139,10 @@ function Familia({ familia, acao }: { familia: FamiliaAmazonPronta; acao: ReactN
       ))}
       {familia.vazia && !familia.doCache && (
         <Aviso cor="blue">
-          {/* A produto the page did not read may hold this conta's docs. */}
-          {excedeLimite || familia.foraDaLista.length > 0
+          {/* A produto the page did not read may hold this conta's docs: a child past the
+              limit, a candidate only the cache answered, with no doc, or another child stored
+              with no nome, which a proven child shows the read by nome can miss. */}
+          {excedeLimite || familia.foraDaLista.length > 0 || familia.recuperados.length > 0
             ? 'Nenhum anúncio desta conta nesta família entre os produtos lidos.'
             : 'Nenhum anúncio desta conta nesta família.'}
         </Aviso>

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import {
   AMAZON_SUBMIT_STATUS,
   FONTE_VALOR_FICHA_AMAZON,
@@ -16,9 +16,9 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 import { LinhaFamiliaAmazon } from './LinhaFamiliaAmazon';
 
 /**
- * One row of the family page (PR 11-c2): what it prints of the rows `linhasDaFamiliaAmazon`
- * builds. The rules themselves are pinned in `lib/amazon/familia.test.ts`. Every fixture is
- * invented.
+ * One row of the family page (PRs 11-c2 and 11-c3): what it prints of the rows
+ * `linhasDaFamiliaAmazon` builds. The rules themselves are pinned in `lib/amazon/familia.test.ts`.
+ * Every fixture is invented.
  */
 
 const EM_MS = 1_800_000_000_000;
@@ -231,5 +231,102 @@ describe('LinhaFamiliaAmazon', () => {
   it('NEAR-MISS: a kit flag that is not exactly true is no kit', () => {
     mostrar([], { id: 'raiz', raw: { nome: 'Raiz', ehKit: 'true' } });
     expect(screen.queryByText('Kit')).toBeNull();
+  });
+});
+
+describe('LinhaFamiliaAmazon — problem lists and imported fields (PR 11-c3)', () => {
+  const preco = (n: number) => ({
+    via: VIA_ENVIO_ESTOQUE_AMAZON.patch,
+    emMs: EM_MS,
+    oferta: { base: 10, minimo: 9, maximo: 11 },
+    resultado: RESULTADO_ENVIO_ESTOQUE_AMAZON.aceitoComAvisos,
+    submissionId: 'sub-2',
+    problemas: problemas(n),
+  });
+  /** The lines of one SKU entry, in screen order. */
+  const linhasDoSku = (sku: HTMLElement) => [...sku.children].map((filho) => filho.textContent);
+  const problemasAbertos = () =>
+    screen.queryAllByTestId('problema-amazon').map((p) => p.textContent);
+
+  it('the stock list sits under Estoque and the price list under Preço, both closed', () => {
+    mostrar([link('l1', { envioEstoqueAmazon: recusado(2), envioPrecoAmazon: preco(1) })]);
+    const [sku] = screen.getAllByTestId('sku-amazon');
+    expect(linhasDoSku(sku!)).toEqual([
+      'SKU SKU-1',
+      `Estoque: Recusado · Envio de ${formatarInstanteJob(EM_MS, { comAno: true })} · problemas: 2`,
+      'Ver problemas do estoque (2)',
+      `Preço: Aceito com avisos · Envio de ${formatarInstanteJob(EM_MS, { comAno: true })} · problemas: 1`,
+      'Ver problemas do preço (1)',
+    ]);
+    expect(problemasAbertos()).toEqual([]);
+  });
+
+  it('opening the stock list shows its entries and leaves the price list closed', () => {
+    mostrar([link('l1', { envioEstoqueAmazon: recusado(2), envioPrecoAmazon: preco(1) })]);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Ver problemas do estoque (2) · SKU SKU-1' }),
+    );
+    expect(problemasAbertos()).toEqual([
+      'Código: TESTE-1 · Gravidade: ERRORMensagem de teste 1',
+      'Código: TESTE-2 · Gravidade: ERRORMensagem de teste 2',
+    ]);
+    expect(
+      screen
+        .getByRole('button', { name: 'Ver problemas do preço (1) · SKU SKU-1' })
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
+  });
+
+  it('NEAR-MISS: a send that stored no problem has no list; the other send keeps its own', () => {
+    mostrar([link('l1', { envioEstoqueAmazon: estoque(), envioPrecoAmazon: preco(1) })]);
+    expect(screen.queryByRole('button', { name: /problemas do estoque/ })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Ver problemas do preço (1) · SKU SKU-1' }),
+    ).toBeTruthy();
+  });
+
+  it('each SKU entry has its own lists, each toggle named by its SKU', () => {
+    mostrar([
+      link('l1', { envioEstoqueAmazon: recusado(1) }),
+      link('l2', { sku: 'SKU-2', envioEstoqueAmazon: recusado(3) }),
+    ]);
+    const [sku1, sku2] = screen.getAllByTestId('sku-amazon');
+    expect(within(sku1!).getByRole('button').textContent).toBe('Ver problemas do estoque (1)');
+    expect(within(sku2!).getByRole('button').textContent).toBe('Ver problemas do estoque (3)');
+    expect(
+      screen
+        .getAllByRole('button', { name: /^Ver problemas/ })
+        .map((b) => b.getAttribute('aria-label')),
+    ).toEqual([
+      'Ver problemas do estoque (1) · SKU SKU-1',
+      'Ver problemas do estoque (3) · SKU SKU-2',
+    ]);
+  });
+
+  it('the imported counter equals the entries its block lists, an unreadable entry included', () => {
+    mostrar([
+      link('l1', { issues: [{ code: 'TESTE-1', severity: 'ERROR' }, 'texto'] }),
+      link('l2', { sku: 'SKU-2', issues: { code: 'TESTE-2' } }),
+      link('l3', { submitStatus: AMAZON_SUBMIT_STATUS.invalid }),
+      link('l4', { issues: ['texto'], contaAmazonOuterRef: 'documents/integracao/conta-2' }),
+    ]);
+    expect(screen.getByTestId('importados-da-linha').textContent).toBe(
+      'Importados (sem data): 3 · status importado: inválido',
+    );
+    expect(screen.getAllByTestId('importado-entrada')).toHaveLength(3);
+    expect(screen.getAllByTestId('importado-doc')).toHaveLength(3);
+    expect(screen.getByText('Entrada ilegível: "texto"')).toBeTruthy();
+    expect(total()).toBe('Problemas: 0');
+  });
+
+  it('NEAR-MISS: imported fields with no issue and ACCEPTED ⇒ the block is there but closed, with no counter', () => {
+    mostrar([link('l1', { submitStatus: AMAZON_SUBMIT_STATUS.accepted, issues: [] })]);
+    expect(screen.queryByTestId('importados-da-linha')).toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: 'Ver dados importados · Raiz' })
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(screen.queryAllByTestId('importado-doc')).toHaveLength(0);
   });
 });
