@@ -1,5 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import {
+  ANTECEDENCIA_RECONFERENCIA_US,
   CHAVE_AUDITORIA_DEVOLUCAO,
   INTEGRACAO_TIPO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
@@ -439,7 +440,9 @@ export interface AuditoriaDevida {
 }
 
 /**
- * The audits of `canal` due for a check, oldest due first — the ONE query the
+ * The audits of `canal` due for a check — already, or within the next
+ * {@link ANTECEDENCIA_RECONFERENCIA_US}, because the sweeps run once a day and would
+ * otherwise take it a day late — oldest due first. The ONE query the
  * sweeps run, served by the collection-group index pinned in
  * `auditoriaDevolucao.indexes.test.ts` (rule 1: unindexed, it would full-scan every
  * incidente). A row whose block does not read is skipped, never thrown on.
@@ -453,7 +456,7 @@ export async function listarAuditoriasDevidas(
     .groupQuery(db)
     .where(campo('canal'), '==', args.canal)
     .where(campo('status'), '==', STATUS_AUDITORIA_DEVOLUCAO.pendente)
-    .where(campo('proximaConferenciaEm'), '<=', args.agoraUs)
+    .where(campo('proximaConferenciaEm'), '<=', args.agoraUs + ANTECEDENCIA_RECONFERENCIA_US)
     .orderBy(campo('proximaConferenciaEm'))
     .limit(args.limite)
     .get();

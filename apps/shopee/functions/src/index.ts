@@ -1353,7 +1353,8 @@ export const sweepShopeeReturns = onSchedule(
 /**
  * The RETURN-AUDIT RE-CHECK ("Auditar devolução no marketplace", PR 3) — once a
  * day, the Shopee audits the shared core lists as due (`proximaConferenciaEm`
- * reached, status `pendente`, oldest first, ≤ 50), each re-checked through the
+ * within the next 16 h, so a check made during the day repeats the next morning;
+ * status `pendente`, oldest first, ≤ 50), each re-checked through the
  * SAME core + reader as the "Conferir agora" route
  * (`lib/shopee/devolucoes/auditoriaSweep.ts`). ONE metric cache for the tick:
  * each shop's `account_health` metric pages are read once, never stored.

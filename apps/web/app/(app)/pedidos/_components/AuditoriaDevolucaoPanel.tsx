@@ -25,7 +25,7 @@ export interface AuditoriaDevolucaoPanelProps {
 
 /**
  * "Auditar devolução no marketplace" on the origin pedido's audit incidente: the
- * stored verdict, when it was last checked and when the sweep looks again, plus
+ * stored verdict (with the day the sweep looks again), when it was last checked, plus
  * "Reconferir" (one check now, on the channel backend) and "Ciente" (the
  * operator saw it; resolves the aviso).
  *
@@ -84,9 +84,6 @@ export function AuditoriaDevolucaoPanel({ pedidoId, incidente }: AuditoriaDevolu
       <Group gap="lg" wrap="wrap">
         <Text size="xs" c="dimmed">
           Última conferência: {formatarMicrosAuditoria(auditoria.conferidoEmUs)}
-        </Text>
-        <Text size="xs" c="dimmed">
-          Próxima conferência: {formatarMicrosAuditoria(auditoria.proximaConferenciaEm)}
         </Text>
         <Anchor component={Link} href={DIRECAO.entrada.editarPath(auditoria.entradaId)} size="xs">
           Abrir devolução

@@ -108,7 +108,9 @@ describe('useAuditarDevolucaoAction', () => {
     await clicar();
     expect(h.localizar).toHaveBeenCalledWith(expect.anything(), 'venda-1');
     expect(h.conferir).toHaveBeenCalledWith(candidata(1).alvo);
-    expect(await screen.findByText('O sistema vai reconferir automaticamente.')).toBeTruthy();
+    expect(
+      await screen.findByText(/^Próxima conferência automática: a partir de \d{2}\/\d{2}$/),
+    ).toBeTruthy();
   });
 
   it('several: asks first, then checks only the chosen one', async () => {

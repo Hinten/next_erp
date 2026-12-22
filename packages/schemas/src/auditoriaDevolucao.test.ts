@@ -3,6 +3,9 @@ import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CHAVE_AUDITORIA_DEVOLUCAO,
   ROTAS_AUDITORIA_DEVOLUCAO,
+  PAGADOR_FRETE_DEVOLUCAO,
+  SITUACAO_PREVIA_REPUTACAO,
+  SITUACAO_PREVIA_TARIFAS,
   STATUS_AUDITORIA_DEVOLUCAO,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
@@ -276,6 +279,212 @@ describe('aplicarConferenciaAuditoria', () => {
     const volta = aplicarConferenciaAuditoria(fora, final, T0 + 2 * DIA);
     expect(volta.motivoIndisponivel).toBeNull();
     expect(volta.status).toBe('concluida');
+  });
+});
+
+describe('aplicarConferenciaAuditoria — ONE half whose read failed', () => {
+  const DIA = 24 * 60 * 60 * 1_000_000;
+  const T0 = STUB.criadaEmUs;
+  const item = { codigo: 'CXD', descricao: null, valorCentavos: 4095, fonte: 'billing' };
+  const lido = {
+    tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas, itens: [item] },
+    reputacao: { ...STUB.reputacao, veredito: VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada },
+    referencias: { claimIds: [], returnSns: [], orderIds: ['O1'] },
+    motivoIndisponivel: null,
+  };
+  const tarifasFalhou = (motivo: string | null) => ({
+    ...lido,
+    tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido, motivo },
+  });
+
+  it('keeps the charge already found, records the failure and tries again', () => {
+    const antes = aplicarConferenciaAuditoria(STUB, lido, T0);
+    const out = aplicarConferenciaAuditoria(antes, tarifasFalhou('erro-do-canal'), T0 + DIA);
+    expect(out.tarifas).toEqual(antes.tarifas);
+    expect(out.tarifas.totalCentavos).toBe(4095);
+    expect(out.status).toBe('pendente');
+    expect(out.motivoIndisponivel).toBe('erro-do-canal');
+    expect(auditoriaTemImpacto(out)).toBe(true);
+    // Recovery clears the code and concludes again.
+    const volta = aplicarConferenciaAuditoria(out, lido, T0 + 2 * DIA);
+    expect(volta.status).toBe('concluida');
+    expect(volta.motivoIndisponivel).toBeNull();
+  });
+
+  it('keeps an emRisco half and its deadline', () => {
+    const prazoUs = T0 + 2 * DIA;
+    const antes = aplicarConferenciaAuditoria(
+      STUB,
+      { ...lido, reputacao: { ...lido.reputacao, veredito: 'emRisco' as const, prazoUs } },
+      T0,
+    );
+    const out = aplicarConferenciaAuditoria(
+      antes,
+      {
+        ...lido,
+        reputacao: {
+          ...STUB.reputacao,
+          veredito: 'desconhecido' as const,
+          motivo: 'erro-do-canal',
+        },
+      },
+      T0 + DIA,
+    );
+    expect(out.reputacao.veredito).toBe('emRisco');
+    expect(out.proximaConferenciaEm).toBe(prazoUs + 60 * 60 * 1_000_000);
+  });
+
+  it('NEAR MISS: a reassurance is never kept over a failed read', () => {
+    const antes = aplicarConferenciaAuditoria(
+      STUB,
+      { ...lido, tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.nenhuma } },
+      T0,
+    );
+    const falhou = {
+      ...STUB.reputacao,
+      veredito: VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido,
+      motivo: 'erro-do-canal',
+    };
+    const out = aplicarConferenciaAuditoria(
+      antes,
+      { ...tarifasFalhou('erro-do-canal'), reputacao: falhou },
+      T0 + DIA,
+    );
+    expect(out.tarifas.veredito).toBe('desconhecido');
+    expect(out.reputacao.veredito).toBe('desconhecido');
+    expect(out.status).toBe('pendente');
+  });
+
+  it('a waiting half is kept, unless the failed check itself found a charge', () => {
+    const antes = aplicarConferenciaAuditoria(STUB, { ...lido, tarifas: STUB.tarifas }, T0);
+    const semItens = aplicarConferenciaAuditoria(antes, tarifasFalhou('erro-do-canal'), T0 + DIA);
+    expect(semItens.tarifas.veredito).toBe('pendente');
+    const falha = tarifasFalhou('erro-do-canal');
+    const comItens = aplicarConferenciaAuditoria(
+      antes,
+      { ...falha, tarifas: { ...falha.tarifas, itens: [item] } },
+      T0 + DIA,
+    );
+    expect(comItens.tarifas.veredito).toBe('desconhecido');
+    expect(comItens.tarifas.itens).toEqual([item]);
+  });
+
+  it('an emRisco whose deadline passed is not kept', () => {
+    const antes = aplicarConferenciaAuditoria(
+      STUB,
+      {
+        ...lido,
+        reputacao: { ...lido.reputacao, veredito: 'emRisco' as const, prazoUs: T0 + DIA },
+      },
+      T0,
+    );
+    const out = aplicarConferenciaAuditoria(
+      antes,
+      {
+        ...lido,
+        reputacao: {
+          ...STUB.reputacao,
+          veredito: 'desconhecido' as const,
+          motivo: 'erro-do-canal',
+        },
+      },
+      T0 + DIA,
+    );
+    expect(out.reputacao.veredito).toBe('desconhecido');
+  });
+
+  it('a check inside the hour after an emRisco deadline still looks again right after it', () => {
+    const MIN = 60 * 1_000_000;
+    const r = {
+      ...lido,
+      reputacao: { ...lido.reputacao, veredito: 'emRisco' as const, prazoUs: T0 - 30 * MIN },
+    };
+    expect(aplicarConferenciaAuditoria(STUB, r, T0).proximaConferenciaEm).toBe(T0 + 30 * MIN);
+    // Past that hour it is an ordinary backoff again.
+    expect(aplicarConferenciaAuditoria(STUB, r, T0 + 31 * MIN).proximaConferenciaEm).toBe(
+      T0 + 31 * MIN + DIA,
+    );
+  });
+
+  it('NEAR MISS: a permission refusal or a plain "did not say" DOES replace the verdict', () => {
+    const antes = aplicarConferenciaAuditoria(STUB, lido, T0);
+    for (const motivo of ['sem-permissao-faturamento', null]) {
+      const out = aplicarConferenciaAuditoria(antes, tarifasFalhou(motivo), T0 + DIA);
+      expect(out.tarifas.veredito).toBe('desconhecido');
+      expect(out.motivoIndisponivel).toBeNull();
+    }
+  });
+
+  it('NEAR MISS: a never-checked stub has no verdict to keep', () => {
+    const out = aplicarConferenciaAuditoria(STUB, tarifasFalhou('erro-do-canal'), T0);
+    expect(out.tarifas.veredito).toBe('desconhecido');
+    expect(out.motivoIndisponivel).toBeNull();
+  });
+});
+
+describe('previa', () => {
+  const DIA = 24 * 60 * 60 * 1_000_000;
+  const T0 = STUB.criadaEmUs;
+  const comPrevia = {
+    tarifas: {
+      ...STUB.tarifas,
+      previa: {
+        situacao: SITUACAO_PREVIA_TARIFAS.retendo,
+        lidaEmUs: T0,
+        cobradoCentavos: 0,
+        retidoCentavos: 175,
+        statusDevolucao: 'ACCEPTED',
+        pagadorFrete: PAGADOR_FRETE_DEVOLUCAO.marketplace,
+        reembolsoDebitado: true,
+        repasseCentavos: -175,
+      },
+    },
+    reputacao: {
+      ...STUB.reputacao,
+      previa: { situacao: SITUACAO_PREVIA_REPUTACAO.naoListada, lidaEmUs: T0 },
+    },
+    referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    motivoIndisponivel: null,
+  };
+
+  it('is stored with its half, and is no impact and no part of the total', () => {
+    const out = aplicarConferenciaAuditoria(STUB, comPrevia, T0);
+    expect(auditoriaDevolucaoSchema.parse(out)).toEqual(out);
+    expect(out.tarifas.previa?.retidoCentavos).toBe(175);
+    expect(out.tarifas.totalCentavos).toBe(0);
+    expect(auditoriaTemImpacto(out)).toBe(false);
+  });
+
+  it('keeps its own reading time through an outage, and goes away with the final verdict', () => {
+    const antes = aplicarConferenciaAuditoria(STUB, comPrevia, T0);
+    const fora = aplicarConferenciaAuditoria(
+      antes,
+      { ...comPrevia, tarifas: STUB.tarifas, motivoIndisponivel: 'erro-do-canal' },
+      T0 + DIA,
+    );
+    expect(fora.conferidoEmUs).toBe(T0 + DIA);
+    expect(fora.tarifas.previa?.lidaEmUs).toBe(T0);
+    const final = aplicarConferenciaAuditoria(
+      fora,
+      { ...comPrevia, tarifas: { ...STUB.tarifas, veredito: 'nenhuma' as const } },
+      T0 + 2 * DIA,
+    );
+    expect(final.tarifas.previa ?? null).toBeNull();
+  });
+
+  it.each([
+    ['garbage', 'x'],
+    ['a situacao from a newer backend', { ...comPrevia.tarifas.previa, situacao: 'nova' }],
+    ['a fractional amount', { ...comPrevia.tarifas.previa, retidoCentavos: 1.5 }],
+  ])('%s reads as null and never costs the rest of the audit', (_nome, previa) => {
+    const lido = lerAuditoriaDevolucao({
+      ...STUB,
+      cienteEm: 7,
+      tarifas: { ...STUB.tarifas, veredito: 'cobradas', previa },
+    });
+    expect(lido?.tarifas.previa).toBeNull();
+    expect(lido?.tarifas.veredito).toBe('cobradas');
+    expect(lido?.cienteEm).toBe(7);
   });
 });
 

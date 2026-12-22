@@ -205,6 +205,8 @@ export async function paginarMetrica(
 ): Promise<MetricaLida> {
   const pedidos: PedidoDeMetrica[] = [];
   let lidas = 0;
+  let linhasIlegiveis = 0;
+  let totalConhecido = true;
   for (let pageNo = 1; pageNo <= MAX_PAGINAS_POR_METRICA; pageNo += 1) {
     const pagina = lerPaginaDeMetrica(
       await client.getMetricSourceDetail({
@@ -215,6 +217,9 @@ export async function paginarMetrica(
     );
     pedidos.push(...pagina.pedidos);
     lidas += pagina.linhasNaPagina;
+    linhasIlegiveis += pagina.linhasIlegiveis;
+    // A total BELOW the rows already read contradicts itself (a zero-fill): unknown.
+    if (pagina.totalCount === null || pagina.totalCount < lidas) totalConhecido = false;
     // Terminators: a short page (the last one), or every row total_count
     // promised. An unreadable total_count leaves the short page alone to decide.
     // ⚠️ The real BR answer for an empty metric (2026-12 captures) is
@@ -231,13 +236,13 @@ export async function paginarMetrica(
     // check parses the same page with the same schema.
     if (pagina.linhasNaPagina < SHOPEE_METRIC_SOURCE_DETAIL_MAX_PAGE_SIZE) {
       const faltam = pagina.totalCount !== null && lidas < pagina.totalCount;
-      return { pedidos, completa: !faltam };
+      return { pedidos, completa: !faltam, linhasIlegiveis, totalConhecido };
     }
     if (pagina.totalCount !== null && lidas >= pagina.totalCount) {
-      return { pedidos, completa: true };
+      return { pedidos, completa: true, linhasIlegiveis, totalConhecido };
     }
   }
-  return { pedidos, completa: false };
+  return { pedidos, completa: false, linhasIlegiveis, totalConhecido };
 }
 
 /** One run's metric pages, per (conta, metric). See the module header. */
