@@ -12,7 +12,7 @@ import {
   ESTADO_ANUNCIO_LI,
 } from '@delfrance/schemas';
 
-import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
+import { type DocData, FakeDb, asDb, grpc } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
 import {
   type BrutoAnuncioLi,
@@ -30,6 +30,7 @@ import {
   decisoesDoFimLi,
   emAndamentoAnuncioLi,
   encerrarLi,
+  gravarFichaLi,
   gravarInicioAnuncioLi,
   lerAnuncioLi,
   marcaDoBrutoLi,
@@ -955,5 +956,132 @@ describe('gravarInicioAnuncioLi, the start of an Enviar', () => {
       ausenciaConfirmada: 'SKU-A',
     });
     expect(confirmada.ler(CAMINHO)?.ausenciaConfirmada).toBe('SKU-A');
+  });
+});
+
+describe('gravarFichaLi, saving the card alone', () => {
+  const ALVO = { contaId: CONTA, produtoId: RAIZ };
+  const VELHA = { categorias: [1], marca: 1, destaque: false, usado: false, descricao: null };
+  const CARTAO = {
+    ficha: { categorias: [2, 3], marca: null, destaque: true, usado: false, descricao: 'Texto' },
+    fichaEm: AGORA_MS,
+  };
+  /** An Enviar that ended with an error, its card and facts stored. */
+  const TERMINADO = {
+    acao: 'enviar',
+    estado: 'erro',
+    codigo: 'sku-ja-existe',
+    codigoDe: 'enviar',
+    mensagem: 'frase do envio',
+    problemas: [{ produtoId: RAIZ, codigo: 'sku-ja-existe', mensagem: 'frase' }],
+    opcoes: { mostrar: true, baixarPreco: true },
+    ausenciaConfirmada: 'SKU-A',
+    ocultos: { 'prod-filho-1': 501 },
+    emEscrita: { [RAIZ]: entrada('despacho-anterior') },
+    ficha: VELHA,
+    fichaEm: AGORA_MS - 60_000,
+  };
+  const ler = (db: FakeDb) => lerAnuncioLi(asDb(db), CONTA, RAIZ);
+  const salvar = async (db: FakeDb) => gravarFichaLi(asDb(db), ALVO, await ler(db), CARTAO);
+
+  it('absent ⇒ ONE create of a document that never ran, holding the card and its stamp', async () => {
+    const db = new FakeDb();
+    const r = await salvar(db);
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['create']);
+    expect(r).toEqual({
+      kind: 'gravado',
+      versao: db.carimboDe(CAMINHO),
+      bruto: db.ler(CAMINHO),
+    });
+    const lido = await ler(db);
+    if (lido.kind !== 'lido') throw new TypeError('esperava um documento lido');
+    expect(lido.doc).toMatchObject({
+      ...ALVO,
+      ...CARTAO,
+      acao: ACAO_ANUNCIO_LI.enviar,
+      estado: ESTADO_ANUNCIO_LI.rascunho,
+      execucao: null,
+      seq: 0,
+      passo: null,
+      despacho: null,
+      atualizadoEm: null,
+      codigo: null,
+    });
+    expect(emAndamentoAnuncioLi(lido.doc, AGORA_MS)).toBe(false);
+  });
+
+  it('stored ⇒ ONE update of the two fields; every other one, the decision stamp included, as stored', async () => {
+    const db = montar(TERMINADO);
+    const antes = db.ler(CAMINHO);
+    const r = await salvar(db);
+    expect(db.escritas).toMatchObject([{ verbo: 'update' }]);
+    expect(db.escritas[0]?.dados).toEqual(CARTAO);
+    expect(db.ler(CAMINHO)).toEqual({ ...antes, ...CARTAO });
+    expect(r).toEqual({
+      kind: 'gravado',
+      versao: db.carimboDe(CAMINHO),
+      bruto: { ...antes, ...CARTAO },
+    });
+  });
+
+  it('a stored field that does not read ⇒ the card lands, that field as stored', async () => {
+    const db = montar({ ...TERMINADO, pausas: 'nao-e-um-numero' });
+    const antes = db.ler(CAMINHO);
+    expect((await salvar(db)).kind).toBe('gravado');
+    expect(db.ler(CAMINHO)).toEqual({ ...antes, ...CARTAO });
+  });
+
+  it.each([
+    ['a fact merge', { ocultos: {} }],
+    ['another click’s card', { ficha: null, fichaEm: AGORA_MS - 1 }],
+    ['the same card saved at another time', { ...CARTAO, fichaEm: AGORA_MS - 1 }],
+  ])('%s landing after the read ⇒ `perdido` with it, nothing of ours written', async (_c, over) => {
+    const db = montar(TERMINADO);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, over);
+    });
+    const r = await salvar(db);
+    expect(r).toEqual({ kind: 'perdido', leitura: await ler(db) });
+    expect(db.escritas).toEqual([]);
+    expect(db.ler(CAMINHO)).toMatchObject(over);
+  });
+
+  it('a create that meets a document ⇒ `perdido` with it, that document untouched', async () => {
+    const db = new FakeDb();
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      db.seed(CAMINHO, docAnuncio());
+    });
+    const r = await salvar(db);
+    expect(r).toEqual({ kind: 'perdido', leitura: await ler(db) });
+    expect(db.ler(CAMINHO)).toEqual(docAnuncio());
+  });
+
+  it('a lost reply of the create, and of the update ⇒ `gravado` on the read’s version', async () => {
+    const nossa = new FakeDb();
+    await gravarFichaLi(asDb(nossa), ALVO, { kind: 'ausente' }, CARTAO);
+    const criado = new FakeDb();
+    criado.antesDaProximaEscrita(CAMINHO, () => {
+      criado.seed(CAMINHO, nossa.ler(CAMINHO) ?? {});
+    });
+    const guardado = montar(TERMINADO);
+    guardado.respostaPerdidaNaProximaEscrita(CAMINHO, grpc(14, 'UNAVAILABLE'));
+    for (const db of [criado, guardado]) {
+      expect(await salvar(db)).toEqual({
+        kind: 'gravado',
+        versao: db.carimboDe(CAMINHO),
+        bruto: db.ler(CAMINHO),
+      });
+      expect(db.ler(CAMINHO)).toMatchObject(CARTAO);
+    }
+  });
+
+  it('⚠️ NEAR-MISS: a transient failure that wrote nothing ⇒ rethrown, over a document and over none', async () => {
+    for (const db of [new FakeDb(), montar(TERMINADO)]) {
+      const antes = db.ler(CAMINHO);
+      const falha = grpc(14, 'UNAVAILABLE');
+      db.falharEscrita(CAMINHO, falha);
+      await expect(salvar(db)).rejects.toBe(falha);
+      expect(db.ler(CAMINHO)).toEqual(antes);
+    }
   });
 });
