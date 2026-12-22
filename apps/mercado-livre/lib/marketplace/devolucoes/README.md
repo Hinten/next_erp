@@ -45,8 +45,7 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
   `null` = checked before it existed) and the web warns about repeated amounts on
   anything but `pedidos`. A claim is dropped only when its return (or, without one,
   its own `resource`) names OTHER orders of this sale; an unplaceable one is kept, and
-  one left out while its return could not say which orders it covers (unread, or a list
-  with gaps) marks the claim set incomplete. All
+  one left out while its return could not be read marks the claim set incomplete. All
   the sale's orders are searched for claims, since a sibling's return may cover ours.
   - Limits: two devoluções that split the units of ONE ML order both get that order's
     amounts (the web says so when it has both audits), and it is not confirmed that ML always bills `CDSDB` on the returned

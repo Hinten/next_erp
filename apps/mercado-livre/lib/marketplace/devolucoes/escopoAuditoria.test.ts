@@ -4,12 +4,7 @@ import { mlClaimReturnSchema } from '@delfrance/integrations-mercado-livre';
 import { ESCOPO_AUDITORIA_DEVOLUCAO, MOTIVO_AUDITORIA_INDISPONIVEL } from '@delfrance/schemas';
 
 import { makeItemEnsureUniqueId } from '../pedidos/orderIds';
-import {
-  DONO_DA_CLAIM,
-  donoDaClaim,
-  escopoDaDevolucao,
-  type PedidoMlEspelhado,
-} from './escopoAuditoria';
+import { claimDeOutroPedido, escopoDaDevolucao, type PedidoMlEspelhado } from './escopoAuditoria';
 
 const A = '2000000000000101';
 const B = '2000000000000102';
@@ -88,6 +83,25 @@ describe('escopoDaDevolucao', () => {
     const semUid = linha(B, '77', { ensureUniqueId: null });
     expect(escopo([semUid]).orderIds).toEqual([B]);
     expect(escopo([semUid], { vendidas: [semUid] }).orderIds).toEqual([B]);
+  });
+
+  it('a line sold without a produto, linked only on the devolução, keeps its order', () => {
+    // Under NONE: the map key would stand in for the missing produto.
+    const semProduto = [
+      linha(A, 'MLB1', { produtoUid: null }),
+      linha(B, '77', { produtoUid: null }),
+    ];
+    const devolver = (produtoUid: string, extra: unknown[] = []) =>
+      escopoDaDevolucao(TRES, {
+        entrada: {
+          saidasRelacionadas: ['venda-1'],
+          itens: { x: [linha(A, 'MLB1', { produtoUid })] },
+        },
+        origem: { itens: { NONE: semProduto, y: extra } },
+      });
+    expect(devolver('novo')).toEqual({ orderIds: [A], escopo: PEDIDOS });
+    // … but not when the sale holds that produto in another order.
+    expect(devolver('prod-MLB3', [linha(C, 'MLB3')]).escopo).toBe(VENDA);
   });
 
   it('a line added to the sale by hand does not unsettle an imported one', () => {
@@ -174,7 +188,7 @@ describe('escopoDaDevolucao', () => {
   });
 });
 
-describe('donoDaClaim', () => {
+describe('claimDeOutroPedido', () => {
   const claim = (resource: string, id: string) => ({ resource, resource_id: Number(id) });
   const cobre = (...ids: Array<string | null>) => ({
     ok: true as const,
@@ -191,39 +205,31 @@ describe('donoDaClaim', () => {
     achadaNoEscopo,
   });
 
-  const { nossa, outroPedido, outroPedidoSemProva } = DONO_DA_CLAIM;
-
   it.each([
     ['its return covers only other orders of the sale', claim('order', B), cobre(B, C)],
     ['… even when the claim itself is on the pack', claim('pack', '500'), cobre(B)],
     ['it has no return and names another order', claim('order', B), semDevolucao],
+    ['its return cannot be read and it names another order', claim('order', B), falhou],
     ['its full return names an unknown order, never ours', claim('order', B), cobre(B, '999')],
-  ])('is another order when %s', (_nome, c, devolucao) => {
-    expect(donoDaClaim(c, devolucao, args())).toBe(outroPedido);
-  });
-
-  it.each([
-    ['cannot be read', falhou],
-    ['names no order', cobre()],
-    ['has a row without an order id', cobre(B, null)],
-  ])('is another order WITHOUT proof when it names one and its return %s', (_nome, devolucao) => {
-    expect(donoDaClaim(claim('order', B), devolucao, args())).toBe(outroPedidoSemProva);
+  ])('drops it when %s', (_nome, c, devolucao) => {
+    expect(claimDeOutroPedido(c, devolucao, args())).toBe(true);
   });
 
   it.each([
     ['its return also covers ours', claim('order', B), cobre(B, A)],
+    ['its return names no order, though it names another one', claim('order', B), cobre()],
+    ['one order of its return has no id', claim('order', B), cobre(B, null)],
     ['it is on our order', claim('order', A), semDevolucao],
     ['it is a pack claim with no return', claim('pack', '500'), semDevolucao],
     ['it is a shipment claim whose return cannot be read', claim('shipment', '9'), falhou],
     ['it names an order the sale does not know', claim('order', '999'), semDevolucao],
     ['its return names an order the sale does not know', claim('pack', '500'), cobre(B, '999')],
-    ['one order of its return is unreadable', claim('pack', '500'), cobre(B, null)],
-  ])('is ours when %s', (_nome, c, devolucao) => {
-    expect(donoDaClaim(c, devolucao, args())).toBe(nossa);
+  ])('keeps it when %s', (_nome, c, devolucao) => {
+    expect(claimDeOutroPedido(c, devolucao, args())).toBe(false);
   });
 
-  it('is ours when ML itself returned it for our order, unless its return says otherwise', () => {
-    expect(donoDaClaim(claim('order', B), semDevolucao, args(true))).toBe(nossa);
-    expect(donoDaClaim(claim('order', B), cobre(B), args(true))).toBe(outroPedido);
+  it('keeps a claim ML itself returned for our order, unless its return says otherwise', () => {
+    expect(claimDeOutroPedido(claim('order', B), semDevolucao, args(true))).toBe(false);
+    expect(claimDeOutroPedido(claim('order', B), cobre(B), args(true))).toBe(true);
   });
 });

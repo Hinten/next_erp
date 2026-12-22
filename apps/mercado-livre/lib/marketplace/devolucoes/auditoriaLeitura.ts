@@ -79,8 +79,7 @@ import {
 import {
   type EscopoDaDevolucao,
   type PedidoMlEspelhado,
-  DONO_DA_CLAIM,
-  donoDaClaim,
+  claimDeOutroPedido,
   escopoDaDevolucao,
 } from './escopoAuditoria';
 
@@ -353,7 +352,7 @@ async function lerClaims(
  * The per-claim reads, for the claims that are ours. The return is read FIRST, because
  * it is what tells whose the claim is; a dropped claim costs that one read. The caps
  * count after the drop. `falha` says the set is incomplete: a cap cut it, or a claim was
- * left out while its return could not say which orders it covers.
+ * left out while its return could not be read.
  */
 async function auditarClaims(
   api: MercadoLivreApi,
@@ -369,18 +368,17 @@ async function auditarClaims(
       return { auditadas, falha: falha ?? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal };
     }
     const devolucao = await tentar(() => api.getClaimReturns(claim.id), 'outro', sessao);
-    const dono =
-      pedidos.escopo === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos
-        ? donoDaClaim(claim, devolucao, {
-            noEscopo,
-            daVenda: pedidos.daVenda,
-            achadaNoEscopo: lidas.achadasNaBusca.has(claim.id),
-          })
-        : DONO_DA_CLAIM.nossa;
-    if (dono === DONO_DA_CLAIM.outroPedidoSemProva) {
-      falha ??= devolucao.ok ? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal : devolucao.motivo;
+    if (
+      pedidos.escopo === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos &&
+      claimDeOutroPedido(claim, devolucao, {
+        noEscopo,
+        daVenda: pedidos.daVenda,
+        achadaNoEscopo: lidas.achadasNaBusca.has(claim.id),
+      })
+    ) {
+      if (!devolucao.ok) falha ??= devolucao.motivo;
+      continue;
     }
-    if (dono !== DONO_DA_CLAIM.nossa) continue;
     auditadas.push({
       claim,
       devolucao,
@@ -424,13 +422,13 @@ export async function lerEntradaAuditoriaMl(
   // cap must not let the audit conclude `naoAfetada` / `nenhuma`. Same rule as
   // the claim caps in `auditarClaims` — the cap stays, the verdict stays honest.
   const orderIds = pedidos.orderIds.slice(0, MAX_PEDIDOS);
-  const outrosDaVenda = [...pedidos.daVenda]
-    .filter((id) => !pedidos.orderIds.includes(id))
-    .slice(0, MAX_PEDIDOS - orderIds.length);
+  // Not capped: one light search each, and a cut would leave a narrowed audit incomplete
+  // on every check.
+  const outrosDaVenda = [...pedidos.daVenda].filter((id) => !pedidos.orderIds.includes(id));
   const lidas = await lerClaims(api, orderIds, outrosDaVenda, idsDosIncidentes, sessao);
   const { auditadas, falha } = await auditarClaims(api, lidas, pedidos, sessao);
   const motivoIncompleta =
-    pedidos.daVenda.size > MAX_PEDIDOS ? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal : falha;
+    pedidos.orderIds.length > MAX_PEDIDOS ? MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal : falha;
   const completas: LeituraMl<true> =
     motivoIncompleta !== null && lidas.completas.ok
       ? { ok: false, motivo: motivoIncompleta }

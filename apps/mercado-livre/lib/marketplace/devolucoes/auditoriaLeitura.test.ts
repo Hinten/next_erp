@@ -515,15 +515,36 @@ describe('criarLeitorAuditoriaMl — only the orders of the returned items', () 
     });
   });
 
-  it('a return that does not name every order it covers is no proof either', async () => {
+  it('audits a claim whose return does not name the orders it covers', async () => {
     const semId = mlClaimReturnSchema.parse({ ...reembolso(ORDER_B), orders: [] });
     const r = await criarLeitorAuditoriaMl({
       db: semIncidentes,
       criarApi: async () =>
         sobreposta(vi.fn(async (id: number) => (id === 22 ? semId : reembolso(ORDER_A)))),
     })(devolve(ORDER_A, 'MLB1'));
-    expect(r.referencias.claimIds).toEqual(['11']);
-    expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido);
+    expect(r.referencias.claimIds).toEqual(['11', '22']);
+    // Every read answered: no failure code, so the shared fold can take this answer.
+    expect(r.reputacao).toMatchObject({
+      veredito: VEREDITO_REPUTACAO_DEVOLUCAO.afetada,
+      motivo: null,
+    });
+    expect(r.tarifas.motivo).toBeNull();
+  });
+
+  it('a sale of many orders does not leave a narrowed audit incomplete', async () => {
+    const outros = Array.from({ length: 25 }, (_, i) => String(3_000_000_000_000_000 + i));
+    const r = await criarLeitorAuditoriaMl({
+      db: fakeDb({
+        [`pedidos/${PEDIDO}/orderML`]: {
+          [ORDER_A]: doPedido('MLB1'),
+          ...Object.fromEntries(outros.map((id, i) => [id, doPedido(`MLB9${String(i)}`)])),
+        },
+        [`pedidos/${PEDIDO}/incidentes`]: {},
+      }),
+      criarApi: async () => sobreposta(vi.fn(async () => reembolso(ORDER_A))),
+    })(devolve(ORDER_A, 'MLB1'));
+    expect(r.referencias.orderIds).toEqual([ORDER_A]);
+    expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada);
   });
 
   /** The two checks of one audit, folded as the server stores them. */
