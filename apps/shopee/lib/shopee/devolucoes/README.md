@@ -704,6 +704,10 @@ showed, and what changed:
 - **The audit is always about the WHOLE order** (`escopo: 'venda'`): the escrow and
   the metrics answer per `order_sn`, so two returns of one order show the same amounts
   and the web says so.
+- **A negative "Return Refund deduction" adjustment is the buyer's refund, not a
+  charge** — in the preview, in a waiting half and in the final verdict alike. It
+  counts as `seller_return_refund` does, and is never in `itens`. Unverified on a BR
+  wire: no capture carried an adjustment.
 - `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
   response; the audit reads only `order_income`, stores only enums, codes and
   centavos, and a test pins that neither reaches the result.
@@ -722,7 +726,7 @@ showed, and what changed:
   still listed as `escrow-negativo-nao-explicado` (never as
   `venda-nao-estornada`, which stays full-return only). Its baseline is
   `escrow_amount_after_adjustment` (net of the adjustments that are not the
-  return's); when only `escrow_amount` came, which excludes every adjustment,
+  return's; the buyer's refund explains nothing, it cancels the price); when only `escrow_amount` came, which excludes every adjustment,
   the adjustment rows are left out of both sides.
 - **`ACCEPTED` concludes only after a settling window**
   (`JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS`, 14 days after its `update_time`). The
