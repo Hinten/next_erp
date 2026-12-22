@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
@@ -38,7 +39,6 @@ vi.mock('@mantine/notifications', () => ({ notifications: { show: h.notify } }))
 const {
   AVISO_AUDITORIA_AGENDADA,
   AVISO_AUDITORIA_AMAZON,
-  AVISO_AUDITORIA_NAO_FEITA,
   AuditoriaDevolucaoDialog,
   useAuditoriaDevolucaoPrompt,
 } = await import('./AuditoriaDevolucaoDialog');
@@ -72,7 +72,13 @@ function concluida(over: Partial<AuditoriaDevolucao> = {}): AuditoriaDevolucao {
 function renderDialog(auditoria: AuditoriaDevolucao) {
   return render(
     <MantineTestProvider>
-      <AuditoriaDevolucaoDialog opened carregando={false} auditoria={auditoria} onClose={vi.fn()} />
+      <AuditoriaDevolucaoDialog
+        opened
+        carregando={false}
+        auditoria={auditoria}
+        devolucoesDaVenda={1}
+        onClose={vi.fn()}
+      />
     </MantineTestProvider>,
   );
 }
@@ -337,24 +343,16 @@ describe('useAuditoriaDevolucaoPrompt', () => {
     integracaoId: 'conta-1',
     pedidoOrigemId: 'pedido-origem-1',
     entradaId: 'entrada-1',
+    devolucoesDaVenda: 1,
   };
 
   let pendente: Promise<void> | null = null;
-  function Harness({
-    alvo,
-    devolucaoExistente,
-  }: {
-    alvo: AuditoriaDaDevolucao;
-    devolucaoExistente?: boolean;
-  }) {
+  function Harness({ alvo }: { alvo: AuditoriaDaDevolucao }) {
     const { mostrarAuditoria, element } = useAuditoriaDevolucaoPrompt();
     return (
       <MantineTestProvider>
         {element}
-        <button
-          type="button"
-          onClick={() => (pendente = mostrarAuditoria(alvo, { devolucaoExistente }))}
-        >
+        <button type="button" onClick={() => (pendente = mostrarAuditoria(alvo))}>
           iniciar
         </button>
       </MantineTestProvider>
@@ -384,6 +382,22 @@ describe('useAuditoriaDevolucaoPrompt', () => {
     expect(h.notify).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])(
+    'the devolução just saved is number %s of the sale: %s whole-sale notice(s)',
+    async (devolucoesDaVenda, avisos) => {
+      h.conferir.mockResolvedValue(
+        bloco({ conferidoEmUs: AGORA, escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda }),
+      );
+      render(<Harness alvo={{ ...AGENDADA, devolucoesDaVenda }} />);
+      fireEvent.click(screen.getByText('iniciar'));
+      await screen.findByRole('button', { name: 'Fechar' });
+      expect(screen.queryAllByText('Valores da venda inteira')).toHaveLength(avisos);
+    },
+  );
+
   it('a channel failure closes the dialog and says the audit is scheduled', async () => {
     h.conferir.mockRejectedValue(new MercadoLivreClientHttpError('backend fora', 503, null));
     render(<Harness alvo={AGENDADA} />);
@@ -395,25 +409,6 @@ describe('useAuditoriaDevolucaoPrompt', () => {
       expect.objectContaining({ title: AVISO_AUDITORIA_AGENDADA, message: 'backend fora' }),
     );
     expect(screen.queryByText('Consultando o marketplace…')).toBeNull();
-  });
-
-  it('an existing devolução: a failure never claims the audit is scheduled', async () => {
-    h.conferir.mockRejectedValue(
-      new MercadoLivreClientHttpError(MOTIVO_AUDITORIA_INDISPONIVEL.pedidoNaoImportado, 422, null),
-    );
-    render(<Harness alvo={AGENDADA} devolucaoExistente />);
-    fireEvent.click(screen.getByText('iniciar'));
-    await act(async () => {
-      await pendente;
-    });
-    expect(h.notify.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          title: AVISO_AUDITORIA_NAO_FEITA,
-          message: 'O pedido de origem não foi importado por esta conta do marketplace.',
-        }),
-      ],
-    ]);
   });
 
   it('an unexpected error is rethrown to the caller, never swallowed', async () => {

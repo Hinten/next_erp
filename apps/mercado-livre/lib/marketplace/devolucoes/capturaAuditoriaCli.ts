@@ -989,6 +989,8 @@ export async function carregarAlvoDaCaptura(
     pedidoOrigemId: pedidoId,
     entradaId: ENTRADA_DA_CAPTURA,
     origem,
+    // No devolução ⇒ the reader audits the whole sale, which is what a capture wants.
+    entrada: {},
     numeroPedido: typeof numero === 'string' && numero !== '' ? numero : null,
   };
 }

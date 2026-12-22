@@ -188,6 +188,7 @@ import {
 import { centavosDeReais } from '@delfrance/core/money';
 import { resultadoIndisponivel } from '@delfrance/data/admin/auditoria-devolucao';
 import {
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
@@ -1122,6 +1123,8 @@ export function montarResultadoAuditoriaShopee(
       returnSns: e.devolucoes.map((d) => d.returnSn).slice(0, MAX_REFERENCIAS),
       orderIds: [e.orderSn],
     },
+    // The escrow and the metrics answer per ORDER, never per returned item.
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     motivoIndisponivel: null,
   };
 }

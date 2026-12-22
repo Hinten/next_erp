@@ -61,6 +61,8 @@ export interface AlvoAuditoria {
   entradaId: string;
   /** The origin pedido as stored, raw — the reader picks what it needs (`numero`, …). */
   origem: Record<string, unknown>;
+  /** The devolução as stored, raw — which items it returns, and of which sales. */
+  entrada: Record<string, unknown>;
   /** The origin's `numero` (the provider's order or pack id, as displayed), or `null`. */
   numeroPedido: string | null;
 }
@@ -132,6 +134,7 @@ export async function carregarAlvoAuditoria(
       pedidoOrigemId: pedido.pedidoOrigemId,
       entradaId: pedido.entradaId,
       origem,
+      entrada,
       numeroPedido: typeof numero === 'string' && numero !== '' ? numero : null,
     },
   };
@@ -326,6 +329,7 @@ export function resultadoIndisponivel(motivo: string): ResultadoConferenciaAudit
       motivo,
     },
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    escopo: null,
     motivoIndisponivel: motivo,
   };
 }

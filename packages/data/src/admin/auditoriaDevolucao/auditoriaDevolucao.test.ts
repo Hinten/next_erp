@@ -3,6 +3,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CHAVE_AUDITORIA_DEVOLUCAO,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   auditoriaDevolucaoInicial,
   INTEGRACAO_TIPO,
   VEREDITO_TARIFAS_DEVOLUCAO,
@@ -162,6 +163,7 @@ function resultado(
     },
     reputacao: { veredito: reputacao, prazoUs: null, detalhes: [], motivo: null },
     referencias: { claimIds: ['5001'], returnSns: [], orderIds: ['2000012345678'] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
   };
 }

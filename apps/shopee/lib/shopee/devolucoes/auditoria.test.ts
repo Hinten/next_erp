@@ -25,6 +25,7 @@ import {
 import type { AlvoAuditoria } from '@delfrance/data/admin/auditoria-devolucao';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
@@ -153,6 +154,8 @@ describe('tarifas — o escrow do pedido de origem', () => {
     expect(r.tarifas.motivo).toBeNull();
     expect(r.motivoIndisponivel).toBeNull();
     expect(r.referencias).toEqual({ claimIds: [], returnSns: [RETURN_SN], orderIds: [ORDER_SN] });
+    // Shopee answers per order: never "only the returned items".
+    expect(r.escopo).toBe(ESCOPO_AUDITORIA_DEVOLUCAO.venda);
   });
 
   it('`Seller` NÃO decide sozinho: a proteção cobriu o frete inteiro → nenhuma', () => {
@@ -1836,6 +1839,7 @@ function alvo(over: Partial<AlvoAuditoria> = {}): AlvoAuditoria {
     pedidoOrigemId: PEDIDO_ID,
     entradaId: 'entrada-teste',
     origem: { numero: ORDER_SN },
+    entrada: {},
     numeroPedido: ORDER_SN,
     ...over,
   };

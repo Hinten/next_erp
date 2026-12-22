@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CHAVE_AUDITORIA_DEVOLUCAO,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
+  MOTIVO_AUDITORIA_INDISPONIVEL,
+  type AuditoriaDevolucao,
+  type EscopoAuditoriaDevolucao,
   ROTAS_AUDITORIA_DEVOLUCAO,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
@@ -19,7 +23,9 @@ import {
   entradaIdDoIncidenteAuditoria,
   idIncidenteAuditoriaDevolucao,
   lerAuditoriaDevolucao,
+  linhasDevolvidas,
   pedidoAuditoriaDevolucaoSchema,
+  repeticaoDosValores,
   respostaAuditoriaDevolucaoSchema,
 } from './auditoriaDevolucao';
 import { ORIGEM_INCIDENTE, incidenteSchema } from './pedido/collection/incidente';
@@ -170,6 +176,7 @@ describe('aplicarConferenciaAuditoria', () => {
       motivo: null,
     },
     referencias: { claimIds: [], returnSns: ['R1'], orderIds: ['O1'] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
   };
 
@@ -290,6 +297,7 @@ describe('aplicarConferenciaAuditoria — ONE half whose read failed', () => {
     tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas, itens: [item] },
     reputacao: { ...STUB.reputacao, veredito: VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada },
     referencias: { claimIds: [], returnSns: [], orderIds: ['O1'] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
   };
   const tarifasFalhou = (motivo: string | null) => ({
@@ -309,6 +317,57 @@ describe('aplicarConferenciaAuditoria — ONE half whose read failed', () => {
     const volta = aplicarConferenciaAuditoria(out, lido, T0 + 2 * DIA);
     expect(volta.status).toBe('concluida');
     expect(volta.motivoIndisponivel).toBeNull();
+  });
+
+  const comReputacao = (veredito: AuditoriaDevolucao['reputacao']['veredito'], over = {}) => ({
+    ...lido,
+    reputacao: { ...STUB.reputacao, veredito, ...over },
+  });
+
+  it('a WAITING half with a failed read keeps the impact too; without one it replaces it', () => {
+    const antes = aplicarConferenciaAuditoria(STUB, comReputacao('afetada'), T0);
+    const nova = (motivo: string | null) => ({
+      ...comReputacao('pendente', { motivo }),
+      tarifas: { ...STUB.tarifas, motivo },
+    });
+    const falhou = aplicarConferenciaAuditoria(antes, nova('erro-do-canal'), T0 + DIA);
+    expect(falhou.tarifas).toEqual(antes.tarifas);
+    expect(falhou.reputacao).toEqual(antes.reputacao);
+    expect(falhou.motivoIndisponivel).toBe('erro-do-canal');
+    const leu = aplicarConferenciaAuditoria(antes, nova(null), T0 + DIA);
+    expect(leu.tarifas.veredito).toBe('pendente');
+    expect(leu.reputacao.veredito).toBe('pendente');
+    expect(leu.motivoIndisponivel).toBeNull();
+  });
+
+  it.each([
+    ['afetada', 'emRisco', 'afetada'],
+    ['emRisco', 'pendente', 'emRisco'],
+    ['emRisco', 'afetada', 'afetada'],
+    ['naoAfetada', 'pendente', 'pendente'],
+  ] as const)('with a failed read, %s then %s stores %s', (de, para, fica) => {
+    const prazoUs = T0 + 5 * DIA;
+    const antes = aplicarConferenciaAuditoria(STUB, comReputacao(de, { prazoUs }), T0);
+    const out = aplicarConferenciaAuditoria(
+      antes,
+      comReputacao(para, { prazoUs: prazoUs + 1, motivo: 'erro-do-canal' }),
+      T0 + DIA,
+    );
+    expect(out.reputacao.veredito).toBe(fica);
+  });
+
+  it('a waiting fee half is kept over another waiting one only for the charges it holds', () => {
+    const espera = (itens: (typeof item)[], motivo: string | null = null) => ({
+      ...lido,
+      tarifas: { ...STUB.tarifas, itens, motivo },
+    });
+    const comItem = aplicarConferenciaAuditoria(STUB, espera([item]), T0);
+    const depois = aplicarConferenciaAuditoria(comItem, espera([], 'erro-do-canal'), T0 + DIA);
+    expect(depois.tarifas.itens).toEqual([item]);
+    const vazia = aplicarConferenciaAuditoria(STUB, espera([]), T0);
+    expect(
+      aplicarConferenciaAuditoria(vazia, espera([], 'erro-do-canal'), T0 + DIA).motivoIndisponivel,
+    ).toBeNull();
   });
 
   it('keeps an emRisco half and its deadline', () => {
@@ -444,6 +503,7 @@ describe('previa', () => {
       previa: { situacao: SITUACAO_PREVIA_REPUTACAO.naoListada, lidaEmUs: T0 },
     },
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     motivoIndisponivel: null,
   };
 
@@ -524,6 +584,182 @@ describe('wire contract', () => {
     expect(ROTAS_AUDITORIA_DEVOLUCAO.shopee.ciente).toMatch(
       /^\/api\/marketplace\/shopee\/.*\/ciente$/,
     );
+  });
+});
+
+describe('escopo — what the verdicts cover', () => {
+  const { pedidos, venda } = ESCOPO_AUDITORIA_DEVOLUCAO;
+  const T0 = STUB.criadaEmUs;
+  const resultado = (escopo: EscopoAuditoriaDevolucao | null, falhou = false) => ({
+    tarifas: falhou
+      ? {
+          ...STUB.tarifas,
+          veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido,
+          motivo: MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+        }
+      : { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas },
+    reputacao: STUB.reputacao,
+    referencias: STUB.referencias,
+    escopo,
+    motivoIndisponivel: null,
+  });
+
+  it('comes from the check, and an outage keeps the one of the verdicts it keeps', () => {
+    const lida = aplicarConferenciaAuditoria(STUB, resultado(pedidos), T0);
+    expect(lida.escopo).toBe(pedidos);
+    const fora = aplicarConferenciaAuditoria(
+      lida,
+      { ...resultado(null), motivoIndisponivel: MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada },
+      T0 + 1,
+    );
+    expect(fora.escopo).toBe(pedidos);
+  });
+
+  it.each([
+    [pedidos, pedidos, pedidos],
+    [venda, pedidos, venda],
+    [null, pedidos, null],
+    [pedidos, venda, venda],
+  ])('a kept half checked under %s beside a new one under %s: %s', (antes, depois, esperado) => {
+    const anterior = {
+      ...aplicarConferenciaAuditoria(STUB, resultado(pedidos), T0),
+      escopo: antes,
+    };
+    const nova = aplicarConferenciaAuditoria(anterior, resultado(depois, true), T0 + 1);
+    expect(nova.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.cobradas);
+    expect(nova.escopo).toBe(esperado);
+  });
+
+  it('an audit stored before it, or with a value this build does not know, stays readable', () => {
+    const { escopo: _escopo, ...antiga } = { ...STUB, cienteEm: 7 };
+    expect(lerAuditoriaDevolucao(antiga)).toMatchObject({ escopo: null, cienteEm: 7 });
+    expect(lerAuditoriaDevolucao({ ...antiga, escopo: 'item' })).toMatchObject({
+      escopo: null,
+      cienteEm: 7,
+    });
+  });
+});
+
+describe('linhasDevolvidas', () => {
+  const linha = {
+    produtoUid: 'p1',
+    ensureUniqueId: 'u1',
+    mktplaceId: 'MLB1',
+    sku: 'SKU-1',
+    nomeDeVenda: 'Camiseta',
+    quantidade: 2,
+  };
+
+  it('flattens the buckets and keeps what the matching and the screen need', () => {
+    expect(linhasDevolvidas({ p1: [linha], NONE: [{ quantidade: 1 }] })).toEqual([
+      {
+        produtoUid: 'p1',
+        ensureUniqueId: 'u1',
+        mktplaceId: 'MLB1',
+        sku: 'SKU-1',
+        nome: 'Camiseta',
+        quantidade: 2,
+      },
+      {
+        produtoUid: null,
+        ensureUniqueId: null,
+        mktplaceId: null,
+        sku: null,
+        nome: null,
+        quantidade: 1,
+      },
+    ]);
+  });
+
+  it('takes a missing produtoUid from the map key, never over a stored one', () => {
+    const semUid = { ...linha, produtoUid: undefined };
+    expect(
+      linhasDevolvidas({ p7: [semUid, { ...linha, produtoUid: 'p1' }], NONE: [semUid] }).map(
+        (l) => l.produtoUid,
+      ),
+    ).toEqual(['p7', 'p1', null]);
+  });
+
+  it('drops the lines the form kept at zero, and anything that is not a line', () => {
+    expect(
+      linhasDevolvidas({
+        p1: [{ ...linha, quantidade: 0 }, null, 'x', { ...linha, quantidade: '1' }],
+        p2: 'nada',
+        p3: null,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([null, undefined, [], [linha], 'x', 3])('answers [] for %j', (itens) => {
+    expect(linhasDevolvidas(itens)).toEqual([]);
+  });
+});
+
+describe('repeticaoDosValores', () => {
+  const lida = (entradaId: string, over: Partial<AuditoriaDevolucao> = {}): AuditoriaDevolucao => ({
+    ...STUB,
+    entradaId,
+    conferidoEmUs: 1_765_000_000_000_000,
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
+    referencias: { claimIds: [], returnSns: [], orderIds: ['101'] },
+    ...over,
+  });
+  const noPedido = (id: string) => ({
+    referencias: { claimIds: [], returnSns: [], orderIds: ['100', id] },
+  });
+  const venda = { escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda };
+
+  it('two audits that read one same order repeat its amounts', () => {
+    const a = lida('a');
+    const b = lida('b', noPedido('101'));
+    expect(repeticaoDosValores(a, { devolucoes: 2, auditorias: [a, b] })).toBe('pedidos');
+    expect(repeticaoDosValores(b, { devolucoes: 2, auditorias: [a, b] })).toBe('pedidos');
+  });
+
+  it('NEAR MISS: disjoint orders, or only itself in the list, repeat nothing', () => {
+    const a = lida('a');
+    const b = lida('b', noPedido('102'));
+    expect(repeticaoDosValores(a, { devolucoes: 2, auditorias: [a, b] })).toBeNull();
+    expect(repeticaoDosValores(a, { devolucoes: 2, auditorias: [a] })).toBeNull();
+  });
+
+  it('a sibling that answered for the whole sale repeats ours, whatever orders it lists', () => {
+    const a = lida('a');
+    const daVenda = lida('b', { ...venda, ...noPedido('102') });
+    expect(repeticaoDosValores(a, { devolucoes: 2, auditorias: [a, daVenda] })).toBe('pedidos');
+    const semLer = { ...daVenda, conferidoEmUs: null };
+    expect(repeticaoDosValores(a, { devolucoes: 2, auditorias: [a, semLer] })).toBeNull();
+  });
+
+  it.each([
+    ['two devoluções', 2, [], 'venda'],
+    ['another audit, though the count is behind', 1, [lida('b')], 'venda'],
+    ['a single devolução', 1, [], null],
+  ])('an answer for the whole sale, with %s', (_, devolucoes, auditorias, esperado) => {
+    expect(repeticaoDosValores(lida('a', venda), { devolucoes, auditorias })).toBe(esperado);
+  });
+
+  it('an older audit without `escopo` answered for the whole sale', () => {
+    const antiga = lida('a', {
+      escopo: null,
+      tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas },
+    });
+    expect(repeticaoDosValores(antiga, { devolucoes: 2, auditorias: [] })).toBe('venda');
+  });
+
+  it.each([
+    ['never checked', { conferidoEmUs: null }],
+    ['unavailable', { status: STATUS_AUDITORIA_DEVOLUCAO.indisponivel }],
+    [
+      'only a first check that failed',
+      {
+        tarifas: { ...STUB.tarifas, veredito: VEREDITO_TARIFAS_DEVOLUCAO.desconhecido },
+        reputacao: { ...STUB.reputacao, veredito: VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido },
+      },
+    ],
+  ])('says nothing when there are no amounts: %s', (_, over) => {
+    const a = lida('a', { ...venda, ...over });
+    expect(repeticaoDosValores(a, { devolucoes: 3, auditorias: [a, lida('b')] })).toBeNull();
   });
 });
 

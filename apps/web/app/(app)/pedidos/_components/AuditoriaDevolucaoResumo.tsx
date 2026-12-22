@@ -6,6 +6,7 @@ import { microsToDate } from '@delfrance/core/datetime';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CANAL_AUDITORIA_DEVOLUCAO_LABELS,
+  ESCOPO_AUDITORIA_DEVOLUCAO,
   PAGADOR_FRETE_DEVOLUCAO,
   SITUACAO_PREVIA_REPUTACAO,
   SITUACAO_PREVIA_TARIFAS,
@@ -23,6 +24,7 @@ import {
   type ValorAuditoriaDevolucao,
   type VereditoReputacaoDevolucao,
   type VereditoTarifasDevolucao,
+  repeticaoDosValores,
 } from '@delfrance/schemas';
 import { rotuloMotivoAuditoria } from '@/lib/devolucao/auditoriaMarketplace';
 import { rotuloStatusDevolucaoShopee } from '@/lib/shopee/reclamacaoLabels';
@@ -315,7 +317,21 @@ function CartaoReputacao({ auditoria }: { auditoria: AuditoriaDevolucao }) {
   );
 }
 
-export function AuditoriaDevolucaoResumo({ auditoria }: { auditoria: AuditoriaDevolucao }) {
+export function AuditoriaDevolucaoResumo({
+  auditoria,
+  devolucoesDaVenda,
+  auditoriasDaVenda = [],
+}: {
+  auditoria: AuditoriaDevolucao;
+  /** How many devoluções the origin sale has — amounts of the whole sale repeat on each. */
+  devolucoesDaVenda: number;
+  /** The sale's audits the screen holds (this one may be among them), to spot repeats. */
+  auditoriasDaVenda?: readonly AuditoriaDevolucao[];
+}) {
+  const repeticao = repeticaoDosValores(auditoria, {
+    devolucoes: devolucoesDaVenda,
+    auditorias: auditoriasDaVenda,
+  });
   // On a first check that failed there is no earlier answer to point at.
   const temResultadoAnterior =
     auditoria.tarifas.veredito !== VEREDITO_TARIFAS_DEVOLUCAO.desconhecido ||
@@ -335,6 +351,18 @@ export function AuditoriaDevolucaoResumo({ auditoria }: { auditoria: AuditoriaDe
           {auditoria.motivoIndisponivel === null
             ? 'O marketplace não pôde ser consultado.'
             : rotuloMotivoAuditoria(auditoria.motivoIndisponivel)}
+        </Alert>
+      )}
+      {repeticao === ESCOPO_AUDITORIA_DEVOLUCAO.pedidos && (
+        <Alert color="blue" variant="light" p="xs" title="Valores repetidos">
+          Outra devolução desta venda inclui o mesmo pedido do marketplace. Os valores e a reputação
+          abaixo se repetem nela, então não some.
+        </Alert>
+      )}
+      {repeticao === ESCOPO_AUDITORIA_DEVOLUCAO.venda && (
+        <Alert color="blue" variant="light" p="xs" title="Valores da venda inteira">
+          Esta venda tem mais de uma devolução. Os valores e a reputação abaixo são da venda toda,
+          então não some com os das outras devoluções.
         </Alert>
       )}
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">

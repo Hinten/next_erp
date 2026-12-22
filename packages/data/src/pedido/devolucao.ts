@@ -284,6 +284,12 @@ export type AuditoriaDaDevolucao =
       integracaoId: string;
       pedidoOrigemId: string;
       entradaId: string;
+      /**
+       * How many devoluções the origin sale has, this one included and cancelled ones
+       * left out ({@link devolucaoVale}). Above one, an
+       * audit that answers for the whole sale repeats its amounts on each of them.
+       */
+      devolucoesDaVenda: number;
     }
   | { situacao: 'amazonIndisponivel' }
   | null;
@@ -344,6 +350,13 @@ function planejarAuditoria(
       integracaoId,
       pedidoOrigemId: args.pedidoOrigemId,
       entradaId: args.entradaId,
+      // The linked entradas are in `docs`: `conferirSaldo` just read their units.
+      devolucoesDaVenda: new Set([
+        ...entradasVinculadas(args.origem).filter((id) =>
+          devolucaoVale(args.docs.get(PEDIDO_PATH(id)), args.pedidoOrigemId, args.origem),
+        ),
+        args.entradaId,
+      ]).size,
     },
     op: {
       type: 'set',
@@ -461,6 +474,35 @@ export function idsVinculados(value: unknown): string[] {
 
 function entradasVinculadas(origin: Record<string, unknown>): string[] {
   return idsVinculados(origin.entradasRelacionadas);
+}
+
+/**
+ * Was this devolução cancelled while its sale stands? Cancelling does not unlink it, so
+ * every reader of `entradasRelacionadas` has to ask. A sale that is itself cancelled
+ * keeps its cancelled entrada: that one is the fiscal-only return.
+ */
+export function devolucaoFoiCancelada(
+  entrada: Record<string, unknown>,
+  origem: Record<string, unknown>,
+): boolean {
+  return entrada.estado === ESTADO_PEDIDO.cancelado && origem.estado !== ESTADO_PEDIDO.cancelado;
+}
+
+/**
+ * Does this linked pedido return units of the sale? Not when it was cancelled, and not
+ * when only the sale points at it — a replacement sale lists its paired return too.
+ */
+export function devolucaoVale(
+  entrada: Record<string, unknown> | null | undefined,
+  origemId: string,
+  origem: Record<string, unknown>,
+): boolean {
+  return (
+    !!entrada &&
+    entrada.ehSaida === false &&
+    !devolucaoFoiCancelada(entrada, origem) &&
+    idsVinculados(entrada.saidasRelacionadas).includes(origemId)
+  );
 }
 
 export async function prepareDevolucaoSave(
@@ -646,13 +688,7 @@ function conferirSaldo(
   const anteriores = { freteDevolvido: false, subtotal: 0, desconto: 0 };
   for (const id of new Set(entradasVinculadas(origin))) {
     const entrada = docs.get(PEDIDO_PATH(id)) as Pedido | null;
-    if (
-      !entrada ||
-      entrada.ehSaida !== false ||
-      (entrada.estado === ESTADO_PEDIDO.cancelado && origin.estado !== ESTADO_PEDIDO.cancelado) ||
-      !entrada.saidasRelacionadas?.includes(originId)
-    )
-      continue;
+    if (!entrada || !devolucaoVale(entrada, originId, origin)) continue;
     const parcela = parcelaDaOrigem(id, entrada, originId, historico, docs);
     acumular(parcela.itens, -1);
     if (entrada.freteInicial?.valorCobrado) anteriores.freteDevolvido = true;

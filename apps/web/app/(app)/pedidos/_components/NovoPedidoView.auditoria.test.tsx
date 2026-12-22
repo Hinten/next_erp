@@ -145,6 +145,7 @@ const AGENDADA_ML: AuditoriaDaDevolucao = {
   integracaoId: 'conta-1',
   pedidoOrigemId: ORIGEM,
   entradaId: ENTRADA,
+  devolucoesDaVenda: 1,
 };
 const IDS = { integracaoId: 'conta-1', pedidoOrigemId: ORIGEM, entradaId: ENTRADA };
 
@@ -293,6 +294,7 @@ describe('NovoPedidoView — troca with returned items', () => {
             integracaoId: 'conta-2',
             pedidoOrigemId: 'pedido-origem-2',
             entradaId: 'entrada-nova-2',
+            devolucoesDaVenda: 1,
           },
         },
         { id: 'entrada-avulsa', numero: 'DEV-000013', auditoria: null },

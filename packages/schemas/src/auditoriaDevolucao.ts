@@ -225,6 +225,20 @@ export const referenciasAuditoriaDevolucaoSchema = z.object({
 });
 export type ReferenciasAuditoriaDevolucao = z.infer<typeof referenciasAuditoriaDevolucaoSchema>;
 
+/**
+ * How much of the origin sale the amounts and the reputation answer cover:
+ * - `pedidos` — only the marketplace orders of the items THIS devolução returns. Two
+ *   devoluções of one order still share its amounts ({@link repeticaoDosValores});
+ * - `venda` — the whole sale. On a sale with several devoluções the same amounts
+ *   then appear on each of them, so a screen must say so and never add them up.
+ */
+export const escopoAuditoriaDevolucaoSchema = z.enum(['pedidos', 'venda']);
+export type EscopoAuditoriaDevolucao = z.infer<typeof escopoAuditoriaDevolucaoSchema>;
+export const ESCOPO_AUDITORIA_DEVOLUCAO = {
+  pedidos: 'pedidos',
+  venda: 'venda',
+} as const satisfies Record<string, EscopoAuditoriaDevolucao>;
+
 /* -------------------------------------------------------------------------- */
 /*   `previa` — what is already visible while a half is still `pendente`      */
 /* -------------------------------------------------------------------------- */
@@ -319,7 +333,10 @@ export const tarifasAuditoriaDevolucaoSchema = z.object({
   itens: z.array(valorAuditoriaDevolucaoSchema).max(MAX_ITENS).default([]),
   /** Sale fees the marketplace gave back because of the return. */
   estornadas: z.array(valorAuditoriaDevolucaoSchema).max(MAX_ITENS).default([]),
-  /** A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code when `veredito` is `desconhecido`. */
+  /**
+   * A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code when a read this half needed failed:
+   * why it is `desconhecido`, or that a waiting half was decided without that read.
+   */
   motivo: z.string().max(100).nullable().default(null),
   /**
    * What is already visible, for a `pendente` half only. Inside the half on
@@ -336,7 +353,10 @@ export const reputacaoAuditoriaDevolucaoSchema = z.object({
   /** `emRisco` only: the provider's deadline to act (µs), copied, never computed. */
   prazoUs: z.number().int().nullable().default(null),
   detalhes: z.array(detalheReputacaoDevolucaoSchema).max(MAX_ITENS).default([]),
-  /** A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code when `veredito` is `desconhecido`. */
+  /**
+   * A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code when a read this half needed failed:
+   * why it is `desconhecido`, or that a waiting half was decided without that read.
+   */
   motivo: z.string().max(100).nullable().default(null),
   /** What is already visible, for a `pendente` half only — see the fee half's. */
   previa: previaReputacaoAuditoriaSchema.nullable().optional(),
@@ -374,6 +394,8 @@ export const auditoriaDevolucaoSchema = z.object({
     returnSns: [],
     orderIds: [],
   }),
+  /** What the verdicts cover; `null` on an audit checked before this was recorded. */
+  escopo: escopoAuditoriaDevolucaoSchema.nullable().default(null),
   /**
    * A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code: why the audit is `indisponivel`,
    * or — on any other status — why the LAST check failed (whole or in part) and the
@@ -449,6 +471,7 @@ export function auditoriaDevolucaoInicial(args: {
       motivo: null,
     },
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    escopo: null,
     motivoIndisponivel: null,
     criadaEmUs: args.criadaEmUs,
     conferidoEmUs: null,
@@ -478,7 +501,7 @@ export function auditoriaTemImpacto(a: Pick<AuditoriaDevolucao, 'tarifas' | 'rep
  * `desconhecido` (status as `pendente`) instead of failing the whole panel; a block
  * that is not an object, or lacks its identity fields, reads as `null`.
  *
- * An unreadable `previa` reads as `null` on its own. ⚠️ The backends read the stored
+ * An unreadable `previa` or `escopo` reads as `null` on its own. ⚠️ The backends read the stored
  * block through here too: letting a bad prévia fail the parse would make the sweep
  * skip the audit and the next check rebuild it, losing `criadaEmUs` and `cienteEm`.
  */
@@ -492,6 +515,7 @@ const auditoriaDevolucaoToleranteSchema = auditoriaDevolucaoSchema.extend({
     veredito: vereditoReputacaoDevolucaoSchema.catch(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido),
     previa: previaReputacaoAuditoriaSchema.nullable().optional().catch(null),
   }),
+  escopo: escopoAuditoriaDevolucaoSchema.nullable().catch(null).default(null),
 });
 
 export function lerAuditoriaDevolucao(raw: unknown): AuditoriaDevolucao | null {
@@ -512,6 +536,8 @@ export interface ResultadoConferenciaAuditoria {
   tarifas: TarifasAuditoriaDevolucao;
   reputacao: ReputacaoAuditoriaDevolucao;
   referencias: ReferenciasAuditoriaDevolucao;
+  /** `null` only when nothing was read ({@link motivoIndisponivel}). */
+  escopo: EscopoAuditoriaDevolucao | null;
   motivoIndisponivel: string | null;
 }
 
@@ -542,12 +568,13 @@ export function intervaloReconferenciaUs(tentativas: number): number {
  */
 export const ANTECEDENCIA_RECONFERENCIA_US = 16 * UMA_HORA_US;
 
-/** Did this half's read fail for a reason a retry can fix? */
-function leituraFalhou(half: { veredito: string; motivo: string | null }): boolean {
-  return (
-    half.veredito === VEREDITO_TARIFAS_DEVOLUCAO.desconhecido &&
-    half.motivo === MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal
-  );
+/**
+ * Did a read this half needed fail for a reason a retry can fix? A half still waiting
+ * may carry the code too: one failed read next to an open claim is `pendente`, and it
+ * can no more contradict an earlier finding than a `desconhecido` can.
+ */
+function leituraFalhou(half: { motivo: string | null }): boolean {
+  return half.motivo === MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
 }
 
 /**
@@ -562,7 +589,7 @@ function precisaReconferir(veredito: string, motivo: string | null): boolean {
   ) {
     return true;
   }
-  return leituraFalhou({ veredito, motivo });
+  return veredito === VEREDITO_TARIFAS_DEVOLUCAO.desconhecido && leituraFalhou({ motivo });
 }
 
 /**
@@ -578,8 +605,11 @@ function mantemTarifas(
 ): boolean {
   if (!leituraFalhou(novas)) return false;
   return (
+    // Found and settled: a check that missed a read cannot un-settle it.
     anterior.veredito === VEREDITO_TARIFAS_DEVOLUCAO.cobradas ||
-    (anterior.veredito === VEREDITO_TARIFAS_DEVOLUCAO.pendente && novas.itens.length === 0)
+    (anterior.veredito === VEREDITO_TARIFAS_DEVOLUCAO.pendente &&
+      novas.itens.length === 0 &&
+      (novas.veredito === VEREDITO_TARIFAS_DEVOLUCAO.desconhecido || anterior.itens.length > 0))
   );
 }
 
@@ -593,13 +623,22 @@ function mantemReputacao(
   conferidoEmUs: number,
 ): boolean {
   if (!leituraFalhou(nova)) return false;
-  return (
-    anterior.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada ||
-    anterior.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.pendente ||
-    (anterior.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.emRisco &&
-      anterior.prazoUs !== null &&
-      anterior.prazoUs > conferidoEmUs)
-  );
+  switch (anterior.veredito) {
+    case VEREDITO_REPUTACAO_DEVOLUCAO.afetada:
+      return nova.veredito !== VEREDITO_REPUTACAO_DEVOLUCAO.afetada;
+    case VEREDITO_REPUTACAO_DEVOLUCAO.emRisco:
+      return (
+        nova.veredito !== VEREDITO_REPUTACAO_DEVOLUCAO.afetada &&
+        nova.veredito !== VEREDITO_REPUTACAO_DEVOLUCAO.emRisco &&
+        anterior.prazoUs !== null &&
+        anterior.prazoUs > conferidoEmUs
+      );
+    case VEREDITO_REPUTACAO_DEVOLUCAO.pendente:
+      return nova.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido;
+    case VEREDITO_REPUTACAO_DEVOLUCAO.naoAfetada:
+    case VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido:
+      return false;
+  }
 }
 
 /**
@@ -632,8 +671,8 @@ export function somaCentavosAuditoria(itens: ReadonlyArray<ValorAuditoriaDevoluc
  *   recorded, and the last verdict READ is kept — an outage must neither close the
  *   audit for good nor erase what an earlier check found;
  * - any other `motivoIndisponivel` ⇒ `indisponivel`, no next check;
- * - ONE half whose read failed (`desconhecido` + `erro-do-canal`) over an impact or
- *   a still-waiting half ⇒ that half is kept, the code recorded and the audit stays
+ * - ONE half with a failed read (`erro-do-canal`, whether it answered `desconhecido`
+ *   or is waiting) over an impact or a still-waiting half ⇒ that half is kept, the code recorded and the audit stays
  *   `pendente`: a rate limit must not erase a charge already found (nor close its
  *   aviso). A reassurance is NOT kept ({@link mantemTarifas}, {@link mantemReputacao});
  * - a half that still needs a look ⇒ `pendente`, next check after the backoff —
@@ -655,6 +694,7 @@ export function aplicarConferenciaAuditoria(
     },
     reputacao: resultado.reputacao,
     referencias: resultado.referencias,
+    escopo: resultado.escopo,
     motivoIndisponivel: null,
     conferidoEmUs,
     tentativas,
@@ -675,6 +715,7 @@ export function aplicarConferenciaAuditoria(
     base.tarifas = anterior.tarifas;
     base.reputacao = anterior.reputacao;
     base.referencias = anterior.referencias;
+    base.escopo = anterior.escopo;
   }
   base.motivoIndisponivel = motivo;
 
@@ -688,7 +729,11 @@ export function aplicarConferenciaAuditoria(
       base.reputacao = anterior.reputacao;
       metadeMantida = true;
     }
-    if (metadeMantida) base.motivoIndisponivel = MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
+    if (metadeMantida) {
+      base.motivoIndisponivel = MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
+      // The block now mixes two checks: it is about the returned items only when BOTH were.
+      if (anterior.escopo !== ESCOPO_AUDITORIA_DEVOLUCAO.pedidos) base.escopo = anterior.escopo;
+    }
   }
 
   const pendente =
@@ -734,6 +779,97 @@ export function conferenciaEhMaisNova(armazenado: unknown, conferidoEmUs: number
   const lido = lerAuditoriaDevolucao(armazenado);
   if (lido === null || lido.conferidoEmUs === null) return true;
   return conferidoEmUs > lido.conferidoEmUs;
+}
+
+/* -------------------------------------------------------------------------- */
+/*   Which items a devolução returns                                          */
+/* -------------------------------------------------------------------------- */
+
+/** Does it hold any answer? Not before the first check, nor after one that read nothing. */
+function temResposta(a: AuditoriaDevolucao): boolean {
+  return (
+    a.conferidoEmUs !== null &&
+    a.status !== STATUS_AUDITORIA_DEVOLUCAO.indisponivel &&
+    (a.tarifas.veredito !== VEREDITO_TARIFAS_DEVOLUCAO.desconhecido ||
+      a.reputacao.veredito !== VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido ||
+      a.tarifas.itens.length > 0 ||
+      a.tarifas.estornadas.length > 0)
+  );
+}
+
+/**
+ * Why this audit's amounts ALSO appear on another devolução of the same sale, so a
+ * screen can say "do not add them up" — or `null` when nothing repeats, as far as the
+ * audits at hand tell:
+ * - `venda` — it answers for the whole sale, and the sale has other devoluções;
+ * - `pedidos` — another audit read one of the same marketplace orders.
+ */
+export function repeticaoDosValores(
+  auditoria: AuditoriaDevolucao,
+  venda: { devolucoes: number; auditorias: readonly AuditoriaDevolucao[] },
+): EscopoAuditoriaDevolucao | null {
+  if (!temResposta(auditoria)) return null;
+  const outras = venda.auditorias.filter((a) => a.entradaId !== auditoria.entradaId);
+  if (auditoria.escopo !== ESCOPO_AUDITORIA_DEVOLUCAO.pedidos) {
+    return venda.devolucoes > 1 || outras.length > 0 ? ESCOPO_AUDITORIA_DEVOLUCAO.venda : null;
+  }
+  // A whole-sale audit covers our orders whatever ids it lists: a kept half may be older
+  // than its `referencias`.
+  const meus = new Set(auditoria.referencias.orderIds);
+  return outras.some(
+    (a) =>
+      temResposta(a) &&
+      (a.escopo !== ESCOPO_AUDITORIA_DEVOLUCAO.pedidos ||
+        a.referencias.orderIds.some((id) => meus.has(id))),
+  )
+    ? ESCOPO_AUDITORIA_DEVOLUCAO.pedidos
+    : null;
+}
+
+/** One returned line, reduced to what the audit matches on and the screen names. */
+export interface LinhaDevolvida {
+  /** The channel's own line identity (Mercado Livre), or `null` on a line typed by hand. */
+  ensureUniqueId: string | null;
+  mktplaceId: string | null;
+  produtoUid: string | null;
+  sku: string | null;
+  nome: string | null;
+  quantidade: number;
+}
+
+function textoOuNull(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
+
+/**
+ * The lines of a stored pedido's `itens` (`{ [produtoUid | NONE]: ItemDoPedido[] }`)
+ * that move a quantity. ONE reader for the channel's matching and for the screens
+ * that name the items (#1369). Total over a raw document: a value that is not a map,
+ * a bucket that is not a list and a line with no positive quantity are skipped —
+ * the devolução form keeps the lines it does NOT return, at quantity 0. The map key
+ * stands in for a missing `produtoUid`, as in `conferirSaldo`.
+ */
+export function linhasDevolvidas(itens: unknown): LinhaDevolvida[] {
+  if (typeof itens !== 'object' || itens === null || Array.isArray(itens)) return [];
+  const linhas: LinhaDevolvida[] = [];
+  for (const [chave, lista] of Object.entries(itens as Record<string, unknown>)) {
+    if (!Array.isArray(lista)) continue;
+    for (const bruta of lista as unknown[]) {
+      if (typeof bruta !== 'object' || bruta === null) continue;
+      const linha = bruta as Record<string, unknown>;
+      const quantidade = linha.quantidade;
+      if (typeof quantidade !== 'number' || !(quantidade > 0)) continue;
+      linhas.push({
+        ensureUniqueId: textoOuNull(linha.ensureUniqueId),
+        mktplaceId: textoOuNull(linha.mktplaceId),
+        produtoUid: textoOuNull(linha.produtoUid) ?? (chave === 'NONE' ? null : textoOuNull(chave)),
+        sku: textoOuNull(linha.sku),
+        nome: textoOuNull(linha.nomeDeVenda),
+        quantidade,
+      });
+    }
+  }
+  return linhas;
 }
 
 /* -------------------------------------------------------------------------- */
