@@ -5,9 +5,11 @@ import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import { TIPO_TAREFA_ANUNCIO_LI, TIPO_TAREFA_ESCRITA_LI } from '@delfrance/schemas';
 
 import { despacharAnuncioLi } from '../../lib/lojaIntegrada/anuncio/despachoAnuncio';
-import { TIPO_TAREFA_VARREDURA_ESCRITA_LI } from '../../lib/lojaIntegrada/rastreio/agendadorEscrita';
 import {
   FILA_ESCRITA_LI,
+  TIPO_TAREFA_VARREDURA_ESCRITA_LI,
+} from '../../lib/lojaIntegrada/rastreio/agendadorEscrita';
+import {
   tratarTarefaEscritaLi,
   varrerEscritasLi,
 } from '../../lib/lojaIntegrada/rastreio/notificacaoEscrita';

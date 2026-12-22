@@ -27,7 +27,7 @@ import {
   reprocessarNotificacoesLi,
 } from '../../lib/lojaIntegrada/notificacoes/notificacao';
 import { FILA_PRECO_LI } from '../../lib/lojaIntegrada/preco/agendadorPreco';
-import { FILA_ESCRITA_LI } from '../../lib/lojaIntegrada/rastreio/notificacaoEscrita';
+import { FILA_ESCRITA_LI } from '../../lib/lojaIntegrada/rastreio/agendadorEscrita';
 import { depsDeLeituraLi } from './depsLeitura';
 import * as filaEscrita from './filaEscrita';
 import * as filaEstoque from './filaEstoque';

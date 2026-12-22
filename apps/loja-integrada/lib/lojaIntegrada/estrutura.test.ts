@@ -1835,7 +1835,7 @@ describe('lib/lojaIntegrada layout', () => {
       };
       const FILAS: Readonly<Record<string, string>> = {
         FILA_ESCRITA_LI: valorDaFila(
-          'lib/lojaIntegrada/rastreio/notificacaoEscrita.ts',
+          'lib/lojaIntegrada/rastreio/agendadorEscrita.ts',
           'FILA_ESCRITA_LI',
         ),
         FILA_ESTOQUE_LI: valorDaFila(

@@ -53,7 +53,6 @@ import {
 import { eventoDoHistoricoLi } from './agendadorEscrita';
 import { chaveDoAvisoRastreioLi } from './avisosRastreio';
 import {
-  FILA_ESCRITA_LI,
   type PayloadEscritaRastreioLi,
   type PayloadTarefaEscritaLi,
   camposDoDocumentoEscritaLi,
@@ -165,10 +164,6 @@ const avisoDe = (db: FakeDb) => db.ler(caminhoAviso(chaveDoAvisoRastreioLi(ID, P
 /* -------------------------------------------------------------------------- */
 
 describe('the binding', () => {
-  it('the queue name is the function name, fixed', () => {
-    expect(FILA_ESCRITA_LI).toBe('filaEscritaLojaIntegrada');
-  });
-
   it('doc id and dedup key = evento; the document carries the wire fields, named one by one', () => {
     const p = payload();
     expect(docIdEscritaLi(p)).toBe(p.evento);

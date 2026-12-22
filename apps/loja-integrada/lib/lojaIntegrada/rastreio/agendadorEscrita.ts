@@ -65,6 +65,14 @@ import type { PayloadTarefaEscritaLi } from './notificacaoEscrita';
 
 export { LiTarefasDesligadasError, LiTarefasTransitoriasError };
 
+/**
+ * The writes queue: the deployed `onTaskDispatched` function name, which is ALSO
+ * its auto-provisioned Cloud Tasks queue name — the producer's root builds the
+ * region-qualified queue path from it, and the functions codebase's export must
+ * be named exactly this. Fixed at the first deploy.
+ */
+export const FILA_ESCRITA_LI = 'filaEscritaLojaIntegrada';
+
 /** The event id of a freight history row (module header). */
 export function eventoDoHistoricoLi(pedidoId: string, historicoId: string): string {
   return sha256Hex(`historico:${pedidoId}/${historicoId}`);
