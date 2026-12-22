@@ -258,6 +258,52 @@ describe('tarifas — o escrow do pedido de origem', () => {
     ]);
   });
 
+  const ajustes = (...valores: number[]) => ({
+    order_adjustment: valores.map((amount) => ({
+      amount,
+      adjustment_reason: 'Return Refund deduction',
+    })),
+    total_adjustment_amount: valores.reduce((a, b) => a + b, 0),
+  });
+
+  it.each([[[-50, 10]], [[-40, 40, -40]]])(
+    'reembolso CORRIGIDO %j: vale o saldo, sem cobrança nem estorno inventados',
+    (valores) => {
+      const t = reembolsoPorAjuste(undefined, ajustes(...valores));
+      expect(t.itens.map((i) => i.valorCentavos)).toEqual([130, 45]);
+      expect(t.estornadas).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['ajuste', { ...ajustes(-40, 40), seller_return_refund: 0 }, []],
+    ['campo próprio', { ...ajustes(40), seller_return_refund: -40 }, [4000]],
+  ])('reembolso DESFEITO (%s): a venda vale, as taxas são dela', (_nome, income, estornadas) => {
+    const t = montarResultadoAuditoriaShopee(
+      entradaReal(
+        { ...incomeEmAndamentoReal(), ...income },
+        devolucaoReal({ status: STATUS_DEVOLUCAO_SHOPEE.closed }),
+      ),
+    ).tarifas;
+    expect(t.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    expect(t.itens).toEqual([]);
+    expect(t.estornadas.map((i) => i.valorCentavos)).toEqual(estornadas);
+  });
+
+  it.each([
+    ['ajuste', { ...ajustes(-5), escrow_amount_after_adjustment: 22.25 }],
+    ['campo próprio', { seller_return_refund: -5, escrow_amount_after_adjustment: 22.25 }],
+  ])('reembolso REDUZIDO (%s): as taxas seguem da venda, e não afirma `nenhuma`', (_n, income) => {
+    const t = montarResultadoAuditoriaShopee(
+      entradaReal(
+        { ...incomeEmAndamentoReal(), ...income },
+        devolucaoReal({ is_refund_amount_adjusted: true, refund_amount: 5 }),
+      ),
+    ).tarifas;
+    expect(t.itens).toEqual([]);
+    expect(t.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.desconhecido);
+  });
+
   it('o reembolso por ajuste não explica um repasse mais negativo que as taxas', () => {
     const t = reembolsoPorAjuste(undefined, { escrow_amount_after_adjustment: -4.75 });
     expect(t.itens.map((i) => [i.codigo, i.valorCentavos])).toContainEqual([
