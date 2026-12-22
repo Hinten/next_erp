@@ -43,6 +43,7 @@ import {
 import { nowMicros } from '@delfrance/core/datetime';
 import { valuesEqual } from '@delfrance/core/equality';
 import { incidenteCollection } from '@/lib/data/incidenteCollection';
+import { useDevolucoesDaVenda } from '@/lib/devolucao/useDevolucoesDaVenda';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
 import { createClientIncidentePort } from '@/lib/pedidos/incidentePort';
 import {
@@ -97,7 +98,10 @@ export interface IncidentesTabProps {
    * than always shown.
    */
   integracaoId?: string | null;
-  /** How many devoluções the STORED pedido lists — any offers "Auditar devolução". */
+  /**
+   * How many devoluções the STORED pedido lists, cancelled ones included — any offers
+   * "Auditar devolução", which says why a cancelled one is not audited.
+   */
   quantasDevolucoes?: number;
   /** The STORED pedido's lines with no produto that carry an `mktplaceId` and a SKU. */
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
@@ -188,7 +192,7 @@ function IncidentesManager({
     return buildQuery(base, [orderByField('timestamp', 'desc')]);
   }, [pedidoId]);
   const { data, loading, error, fromCache } = useSnapshot<Incidente>(q);
-  const auditoriasDaVenda = useMemo(
+  const auditoriasGuardadas = useMemo(
     () =>
       (data ?? []).flatMap((row) => {
         const lida =
@@ -199,6 +203,7 @@ function IncidentesManager({
       }),
     [data],
   );
+  const daVenda = useDevolucoesDaVenda(pedidoId, quantasDevolucoes, auditoriasGuardadas);
 
   // null = form closed; { id: null } = adding; { id, base } = editing an existing doc.
   // `base` is the CONCURRENCY BASELINE — the version the operator has actually
@@ -833,8 +838,8 @@ function IncidentesManager({
                 <AuditoriaDevolucaoPanel
                   pedidoId={pedidoId}
                   incidente={inc}
-                  devolucoesDaVenda={quantasDevolucoes}
-                  auditoriasDaVenda={auditoriasDaVenda}
+                  devolucoesDaVenda={daVenda.devolucoes}
+                  auditoriasDaVenda={daVenda.auditorias}
                 />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}

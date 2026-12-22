@@ -30,7 +30,7 @@ export interface AuditoriaDevolucaoPanelProps {
   pedidoId: string;
   /** The audit incidente as stored (`subtipo: 'auditoria-devolucao'`). */
   incidente: Readonly<Record<string, unknown>>;
-  /** How many devoluções the sale lists, and the audits of it the tab holds. */
+  /** How many devoluções the sale has, and their audits (`useDevolucoesDaVenda`). */
   devolucoesDaVenda: number;
   auditoriasDaVenda: readonly AuditoriaDevolucao[];
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CANAL_AUDITORIA_DEVOLUCAO, ESTADO_PEDIDO, INTEGRACAO_TIPO } from '@delfrance/schemas';
-import { localizarAuditoriasDevolucao } from './auditoriaExistente';
+import { lerDevolucoesDaVenda, localizarAuditoriasDevolucao } from './auditoriaExistente';
 import { createFakeDevolucaoPort } from './fakePort';
 
 /** Mock ids only — no real store data. */
@@ -21,8 +21,8 @@ const devolucao = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function localizar(pedidoId: string, docs: Docs = {}) {
-  const { port } = createFakeDevolucaoPort({
+function portCom(docs: Docs) {
+  return createFakeDevolucaoPort({
     docs: {
       'integracao/conta-ml': { tipo: INTEGRACAO_TIPO.mercadoLivre },
       'integracao/conta-sp': { tipo: INTEGRACAO_TIPO.shopee },
@@ -34,9 +34,10 @@ function localizar(pedidoId: string, docs: Docs = {}) {
       'pedidos/dev-1': devolucao(),
       ...docs,
     },
-  });
-  return localizarAuditoriasDevolucao(port, pedidoId);
+  }).port;
 }
+const localizar = (pedidoId: string, docs: Docs = {}) =>
+  localizarAuditoriasDevolucao(portCom(docs), pedidoId);
 
 const ALVO_1 = {
   situacao: 'agendada',
@@ -79,8 +80,29 @@ describe('localizarAuditoriasDevolucao', () => {
   it('opened from ONE of them, still knows the sale has two', async () => {
     const r = await localizar('dev-1', {
       'pedidos/venda-1': venda({ entradasRelacionadas: ['dev-1', 'dev-2'] }),
+      'pedidos/dev-2': devolucao({ numero: 'DEV-2' }),
     });
     expect(r.candidatas.map((c) => c.alvo.devolucoesDaVenda)).toEqual([2]);
+  });
+
+  it.each(['venda-1', 'dev-1'])(
+    'opened from %s, a cancelled devolução beside a live one does not count',
+    async (aberto) => {
+      const r = await localizar(aberto, {
+        'pedidos/venda-1': venda({ entradasRelacionadas: ['dev-1', 'dev-2'] }),
+        'pedidos/dev-2': devolucao({ estado: ESTADO_PEDIDO.cancelado }),
+      });
+      expect(r.candidatas.map((c) => [c.entradaId, c.alvo.devolucoesDaVenda])).toEqual([
+        ['dev-1', 1],
+      ]);
+    },
+  );
+
+  it('counts the devolução it was opened from even when the sale does not list it', async () => {
+    const r = await localizar('dev-1', {
+      'pedidos/venda-1': venda({ entradasRelacionadas: null }),
+    });
+    expect(r.candidatas.map((c) => c.alvo.devolucoesDaVenda)).toEqual([1]);
   });
 
   it('names the items each devolução returns, and survives malformed ones', async () => {
@@ -205,5 +227,45 @@ describe('localizarAuditoriasDevolucao', () => {
     });
     expect(r.candidatas.map((c) => c.entradaNumero)).toEqual(['DEV-1']);
     expect(r.recusadas.map((c) => c.entradaNumero)).toEqual(['DEV-2']);
+  });
+});
+
+describe('lerDevolucoesDaVenda', () => {
+  const CANCELADA = devolucao({ estado: ESTADO_PEDIDO.cancelado });
+  const ler = (docs: Docs, outras?: string[]) =>
+    lerDevolucoesDaVenda(portCom(docs), 'venda-1', outras);
+
+  it('counts the live ones and names the cancelled ones', async () => {
+    expect(
+      await ler({
+        'pedidos/venda-1': venda({ entradasRelacionadas: ['dev-1', 'dev-1', 'dev-2', 'sumiu'] }),
+        'pedidos/dev-2': CANCELADA,
+      }),
+    ).toEqual({ quantas: 1, canceladas: new Set(['dev-2']) });
+  });
+
+  it('NEAR MISS: cancelled together with the sale, it still counts', async () => {
+    expect(
+      await ler({
+        'pedidos/venda-1': venda({ estado: ESTADO_PEDIDO.cancelado }),
+        'pedidos/dev-1': CANCELADA,
+      }),
+    ).toEqual({ quantas: 1, canceladas: new Set() });
+  });
+
+  it('a replacement sale lists a return that is not its own', async () => {
+    const docs = { 'pedidos/dev-1': devolucao({ saidasRelacionadas: ['outra-venda'] }) };
+    expect(await ler(docs)).toEqual({ quantas: 0, canceladas: new Set() });
+  });
+
+  it('also looks at the ones the caller knows, listed or not', async () => {
+    expect(await ler({ 'pedidos/dev-9': CANCELADA }, ['dev-1', 'dev-9'])).toEqual({
+      quantas: 1,
+      canceladas: new Set(['dev-9']),
+    });
+  });
+
+  it('a sale that is gone has none', async () => {
+    expect(await ler({ 'pedidos/venda-1': null })).toEqual({ quantas: 0, canceladas: new Set() });
   });
 });

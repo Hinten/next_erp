@@ -1,5 +1,4 @@
 import {
-  ESTADO_PEDIDO,
   INTEGRACAO_TIPO,
   canalAuditoriaDaIntegracao,
   contaIdFromRef,
@@ -7,7 +6,12 @@ import {
   linhasDevolvidas,
   type LinhaDevolvida,
 } from '@delfrance/schemas';
-import { idsVinculados, type AuditoriaDaDevolucao } from './devolucao';
+import {
+  devolucaoFoiCancelada,
+  devolucaoVale,
+  idsVinculados,
+  type AuditoriaDaDevolucao,
+} from './devolucao';
 import type { PedidoDevolucaoDataPort } from './port';
 
 /**
@@ -68,6 +72,57 @@ function texto(v: unknown): string | null {
   return typeof v === 'string' && v !== '' ? v : null;
 }
 
+type LerPedido = (id: string) => Promise<Doc | null>;
+
+/** `getPedido`, reading each document once. */
+function lerUmaVez(port: Pick<PedidoDevolucaoDataPort, 'getPedido'>): LerPedido {
+  const lidos = new Map<string, Promise<Doc | null>>();
+  return (id) => {
+    const lido = lidos.get(id) ?? port.getPedido(id);
+    lidos.set(id, lido);
+    return lido;
+  };
+}
+
+/** What the sale's devoluções are, for a screen that tells whether amounts repeat. */
+export interface DevolucoesDaVenda {
+  /** How many return units of it — a cancelled one returns nothing. */
+  quantas: number;
+  /** The cancelled ones: their audits stay stored, but must not count as a repeat. */
+  canceladas: ReadonlySet<string>;
+}
+
+/**
+ * Read the devoluções of a sale: the ones it lists, plus `outras` — the ones the caller
+ * knows by another route (a stored audit). By id only, never a query.
+ */
+export async function lerDevolucoesDaVenda(
+  port: Pick<PedidoDevolucaoDataPort, 'getPedido'>,
+  pedidoOrigemId: string,
+  outras: readonly string[] = [],
+): Promise<DevolucoesDaVenda> {
+  return devolucoesDe(lerUmaVez(port), pedidoOrigemId, outras);
+}
+
+async function devolucoesDe(
+  ler: LerPedido,
+  pedidoOrigemId: string,
+  outras: readonly string[],
+): Promise<DevolucoesDaVenda> {
+  const origem = await ler(pedidoOrigemId);
+  if (origem === null) return { quantas: 0, canceladas: new Set() };
+  const ids = [...new Set([...idsVinculados(origem.entradasRelacionadas), ...outras])];
+  const docs = await Promise.all(ids.map(async (id) => ({ id, doc: await ler(id) })));
+  return {
+    quantas: docs.filter(({ doc }) => devolucaoVale(doc, pedidoOrigemId, origem)).length,
+    canceladas: new Set(
+      docs.flatMap(({ id, doc }) =>
+        doc !== null && devolucaoFoiCancelada(doc, origem) ? [id] : [],
+      ),
+    ),
+  };
+}
+
 const semPar = (recusa: RecusaAuditoria): AuditoriasLocalizadas => ({
   candidatas: [],
   recusadas: [],
@@ -88,13 +143,14 @@ export async function localizarAuditoriasDevolucao(
   port: Pick<PedidoDevolucaoDataPort, 'getPedido' | 'getIntegracao' | 'getOperacao'>,
   pedidoId: string,
 ): Promise<AuditoriasLocalizadas> {
-  const pedido = await port.getPedido(pedidoId);
+  const ler = lerUmaVez(port);
+  const pedido = await ler(pedidoId);
   if (pedido === null) return semPar({ motivo: 'pedidoNaoEncontrado' });
 
   const ehEntrada = pedido.ehSaida === false;
   const ids = idsVinculados(ehEntrada ? pedido.saidasRelacionadas : pedido.entradasRelacionadas);
   const vinculados = (
-    await Promise.all(ids.map(async (id) => ({ id, doc: await port.getPedido(id) })))
+    await Promise.all(ids.map(async (id) => ({ id, doc: await ler(id) })))
   ).filter((v): v is { id: string; doc: Doc } => v.doc !== null);
   if (vinculados.length === 0) {
     return semPar({ motivo: ehEntrada ? 'semOrigem' : 'semDevolucao' });
@@ -125,7 +181,7 @@ export async function localizarAuditoriasDevolucao(
       origemNumero: texto(origem.doc.numero),
       itens: linhasDevolvidas(entrada.doc.itens),
     };
-    const lido = await decidirPar(port, entrada, origem);
+    const lido = await decidirPar(port, ler, entrada, origem);
     if ('motivo' in lido) recusadas.push({ ...par, recusa: lido });
     else candidatas.push({ ...par, alvo: lido });
   }
@@ -138,17 +194,11 @@ export async function localizarAuditoriasDevolucao(
  */
 async function decidirPar(
   port: Pick<PedidoDevolucaoDataPort, 'getIntegracao' | 'getOperacao'>,
+  ler: LerPedido,
   entrada: { id: string; doc: Doc },
   origem: { id: string; doc: Doc },
 ): Promise<AlvoAuditoriaExistente | RecusaAuditoria> {
-  // `conferirSaldo`'s rule (`devolucao.ts`): cancelling releases the units, unless the
-  // sale is itself cancelled and the entrada is its fiscal-only return.
-  if (
-    entrada.doc.estado === ESTADO_PEDIDO.cancelado &&
-    origem.doc.estado !== ESTADO_PEDIDO.cancelado
-  ) {
-    return { motivo: 'devolucaoCancelada' };
-  }
+  if (devolucaoFoiCancelada(entrada.doc, origem.doc)) return { motivo: 'devolucaoCancelada' };
   // The ORIGIN's conta, never the entrada's own (an operator field): it is the
   // one the backend compares against.
   const integracaoId = contaIdFromRef(origem.doc.integracaoPedidoOuterRef);
@@ -170,7 +220,6 @@ async function decidirPar(
     integracaoId,
     pedidoOrigemId: origem.id,
     entradaId: entrada.id,
-    devolucoesDaVenda: new Set([...idsVinculados(origem.doc.entradasRelacionadas), entrada.id])
-      .size,
+    devolucoesDaVenda: (await devolucoesDe(ler, origem.id, [entrada.id])).quantas,
   };
 }

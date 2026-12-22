@@ -51,6 +51,14 @@ vi.mock('@delfrance/data/pedido', () => ({
 vi.mock('@/lib/data/incidenteCollection', () => ({
   incidenteCollection: { ref: () => ({}) },
 }));
+// Tested on its own; here it only drops the cancelled one it is told about.
+const { canceladas } = vi.hoisted(() => ({ canceladas: new Set<string>() }));
+vi.mock('@/lib/devolucao/useDevolucoesDaVenda', () => ({
+  useDevolucoesDaVenda: (_id: string, listadas: number, auditorias: { entradaId: string }[]) => ({
+    devolucoes: listadas - canceladas.size,
+    auditorias: auditorias.filter((a) => !canceladas.has(a.entradaId)),
+  }),
+}));
 vi.mock('@/lib/pedidos/clientPort', () => ({ createClientPedidoPort: () => ({}) }));
 vi.mock('@/lib/pedidos/incidentePort', () => ({ createClientIncidentePort: () => ({}) }));
 // Partial: the component narrows on the real error CLASSES with `instanceof`,
@@ -721,6 +729,18 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
         (el) => JSON.parse(el.textContent ?? '') as { devolucoes: number; auditadas: string[] },
       ),
     ).toMatchObject(Array(2).fill({ devolucoes: 3, auditadas: ['entrada-1', 'entrada-2'] }));
+  });
+
+  it('leaves a cancelled devolução out of both, and still shows its audit', () => {
+    canceladas.add('entrada-1');
+    try {
+      renderRows([linhaAuditoria(), linhaAuditoria('entrada-2')], { quantasDevolucoes: 2 });
+      expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toMatchObject(
+        Array(2).fill({ devolucoes: 1, auditadas: ['entrada-2'] }),
+      );
+    } finally {
+      canceladas.clear();
+    }
   });
 
   it('stays off every other incidente, including an outros row with another subtipo', () => {
