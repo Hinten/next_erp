@@ -182,6 +182,17 @@ import { defineConfig } from 'vitest/config';
 // The lane's `dry-run` price valve makes every DISPATCHED reconcile run's queue phase enqueue
 // nothing and touch no slot.
 //
+// ⚠️ Since step 11 (PR 11-h1) `lib/lojaIntegrada/anuncio/inicioAnuncio.tasks.test.ts` runs the
+// listing start and the whole job IN PROCESS (its valve, its canary and the read switch on as
+// PARAMETERS only), its tasks in an in-memory queue: the lane sets no listing valve, so a DISPATCHED
+// listing task would end its job in error before any store call. A suite that seeds a listing:
+//   - uses a conta, produtos and a grupo no other suite seeds, the conta by a CREATE (incomplete, no
+//     depósito), and no stock record;
+//   - keeps the THIRD trigger's rules above for its links;
+//   - deletes its `anunciosLojaIntegrada/{conta}:{produto}` document around every case;
+//   - queues for real only a task that names no listing document: its dispatch reads that absence and
+//     writes nothing, so it cannot spill into another file.
+//
 // Each file's `beforeEach` deletes what it reads, because the files
 // share one emulator and run one at a time (`fileParallelism: false`).
 export default defineConfig({
