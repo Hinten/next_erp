@@ -10,7 +10,9 @@ store's own custo and `sob_consulta` echoed back from the deciding read.
 > decision, 2026-12-17): the trigger on every ERP produto write (`onPrecoLojaIntegrada`, PR 13-e),
 > the conta trigger's tabela arm (PR 13-f4), and the reconcile's own `reconcile` sends for contas no
 > request names (PR 13-f3). What sends now: "Enviar preços" and the listing Enviar's step (`manual`),
-> "Atualizar preços" (`atualizacao`, for its conta only), and one `deriva` follow-up of such a send.
+> "Atualizar preços" (`atualizacao`, for its conta only), the listing Enviar of a variation it holds
+> hidden (`publicacao`: the send run inside the listing task, on the writes queue, not the price
+> queue), and one `deriva` follow-up of such a send.
 > The nightly still compares every conta and raises its avisos, but sends nothing. Sections 7 and 20
 > are now removal notes; any other line below that still describes the trigger, the tabela arm, an
 > `evento` task or a nightly send is HISTORY of the removed code, not current behaviour.
@@ -67,7 +69,7 @@ it from the ERP when it runs.
 | `manual`      | the operator's "Enviar preços" (section 21), at most 30 children a request; the listing Enviar's step of an existing variation (step 11) | App Hosting; functions | the enqueue's minute   | only if the operator ticks the box |
 | `reconcile`   | REMOVED: the reconcile no longer sends for a conta no request names (section 19). Kept in the schema only to parse old tasks             | —                      | the run's start minute | never                              |
 | `atualizacao` | the same phase, for the conta an "Atualizar preços" run names                                                                            | functions              | the run's start minute | only if the operator ticks the box |
-| `publicacao`  | a publish (master plan step 11): no producer yet                                                                                         | —                      | the enqueue's minute   | yes                                |
+| `publicacao`  | no task: the listing Enviar runs the send itself for a variation it holds hidden (`../anuncio/publicacaoFilho.ts`)                       | functions              | —                      | yes                                |
 
 The task name is a hash of the origin, the conta, the produto, "may lower" and that minute, so a
 repeat inside the minute is the same task (section 6).
@@ -211,13 +213,12 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
   with ONE WARNING `custo-omitido`; one the restore line cannot carry verbatim (non-decimal text, a
   boolean, an object) ⇒ the engine answers `sem-restauracao`, no PUT, ONE ERROR naming the produto —
   that produto's price is blocked until its store custo changes.
-- **A publish (master plan step 11, not built) binds `precoAlvoLi` and `planoPrecoLi`**, never a
-  copy. It never leaves a child ACTIVE in the store before that child's price has landed and been
-  read back: it prices the child inside the publish, or creates it inactive and activates it after
-  the read-back. Otherwise the store shows a product with no price while the price queue is busy. A
-  `publicacao` task only re-prices a child that already has its price. The whole contract is in the
-  master plan, step 11. ⚠️ A child with NO store price meets the change guard's fail-closed branch,
-  so the publish must decide how a first price passes it (its own bound, or the store panel).
+- **A publish (master plan step 11) runs this same send run**, never a copy
+  (`../anuncio/publicacaoFilho.ts`). It creates a child hidden, prices it inside the listing task and
+  shows it only after its price and its stock landed and were read back: otherwise the store would
+  show a product with no price while the price queue is busy. The change guard judges it too: a child
+  with NO store price takes its first one, and one whose store price or promotion is too far from the
+  ERP's stays hidden, the job ending `preco-nao-chegou` with the reason `variacao-suspeita`.
 
 ## 5. The send run (`processarPreco.ts`)
 

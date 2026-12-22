@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, type DocumentReference } from 'firebase/firestore';
@@ -386,5 +386,32 @@ describe('product proposal in the product editor', () => {
     // The chart input is shown, not dumped as raw data; nome + the chart field are marked.
     expect(screen.queryByText('Outros dados da proposta')).toBeNull();
     expect(within(tab(/Dados gerais/)).getByRole('img', { name: '2 campos alterados pela IA' }));
+  });
+
+  it('names the account of each guide when the chart was chosen without one, or says there is none', () => {
+    const proposal = (guias: unknown[]) => ({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Camiseta', tabelaMedidas: { tabMediId: 't1' } },
+      preview: {
+        produtoId: 'p5',
+        antes: null,
+        depois: { nome: 'Camiseta', tabelaDeMedidasModaUid: 'documents/tabMedi/t1' },
+        tabelaMedidas: { tabMediId: 't1', integracaoId: null, nome: 'Adulto', guias },
+      },
+    });
+    const guia = { chartIndex: 0, nome: 'Básica', enviada: false, cobertura: [] };
+    mount(
+      proposal([
+        { ...guia, integracaoId: 'loja-a' },
+        { ...guia, integracaoId: 'loja-b' },
+      ]),
+    );
+    expect(screen.getByText('Conta loja-a')).toBeTruthy();
+    expect(screen.getByText('Conta loja-b')).toBeTruthy();
+    cleanup();
+    mount(proposal([]));
+    expect(screen.getByText('Tabela de medidas · Adulto')).toBeTruthy();
+    expect(screen.getByText(/não tem guias de tamanhos no ERP/)).toBeTruthy();
   });
 });

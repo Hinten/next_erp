@@ -695,6 +695,21 @@ showed, and what changed:
   in the lists this build reads); if Shopee counts something else, every
   populated metric ends its audits `desconhecido` + `metrica-truncada`.
   **Re-check it on the first non-empty capture.**
+- **A `pendente` half also carries a `previa`** (`previaTarifas`,
+  `previaReputacao`): what Shopee shows SO FAR, for the "Até agora" box. Never a
+  verdict, and it fails toward `desconhecido`. Fees Shopee keeps after a refund go to
+  `previa.retidoCentavos`, never to `itens` (which feeds the total and the aviso).
+  ⚠️ Its reputation line ("não aparece nas métricas") rests on the same six lists,
+  always empty in the captures: compare it with Seller Centre's "Saúde da Conta".
+- **The audit is always about the WHOLE order** (`escopo: 'venda'`): the escrow and
+  the metrics answer per `order_sn`, so two returns of one order show the same amounts
+  and the web says so.
+- **"Return Refund deduction" adjustments are the buyer's refund, not a charge** — in
+  the preview, in a waiting half and in the final verdict alike. Their NET counts as
+  `seller_return_refund` does and is never in `itens`, so a corrected or reversed
+  refund invents nothing. Unverified on a BR wire: no capture carried an adjustment.
+- **After a REDUCED refund (`is_refund_amount_adjusted`) the sale's fees are not the
+  return's**, in the preview and in the final verdict: the seller kept part of the sale.
 - `buyer_user_name` and `buyer_payment_info` sit at the top of the escrow
   response; the audit reads only `order_income`, stores only enums, codes and
   centavos, and a test pins that neither reaches the result.
@@ -703,7 +718,8 @@ showed, and what changed:
 
 - **`nenhuma` is never a claim on missing money evidence.** An `ACCEPTED`
   return that promises a refund (`refund_amount` > 0, or absent) while the
-  escrow does not carry one yet (`seller_return_refund` absent or `0`) keeps
+  escrow does not carry one yet (neither `seller_return_refund` nor a refund
+  adjustment) keeps
   the fee half `pendente` — the refund is late, not absent. `CLOSED` /
   `CANCELLED` with no refund in the escrow still conclude (`nenhuma` when
   nothing else is found): the sale stands.
@@ -713,8 +729,9 @@ showed, and what changed:
   still listed as `escrow-negativo-nao-explicado` (never as
   `venda-nao-estornada`, which stays full-return only). Its baseline is
   `escrow_amount_after_adjustment` (net of the adjustments that are not the
-  return's); when only `escrow_amount` came, which excludes every adjustment,
-  the adjustment rows are left out of both sides.
+  return's; the buyer's refund explains nothing, it cancels the price); when only `escrow_amount` came, which excludes every adjustment,
+  the adjustment rows are left out of both sides, but a refund debited as one still
+  comes off the balance.
 - **`ACCEPTED` concludes only after a settling window**
   (`JANELA_ASSENTAMENTO_DEVOLUCAO_DIAS`, 14 days after its `update_time`). The
   module's own warning still holds — a return's charges can post as

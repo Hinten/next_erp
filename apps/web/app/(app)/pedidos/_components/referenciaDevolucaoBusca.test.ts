@@ -1,7 +1,7 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase/firestore';
 import type { PipelineSpec } from '@delfrance/data';
-import { buscarDevolucoes } from './referenciaDevolucaoBusca';
+import { buscarDevolucoes, buscarSaidasPorRastreio } from './referenciaDevolucaoBusca';
 
 const { executar, grupo } = vi.hoisted(() => ({ executar: vi.fn(), grupo: vi.fn() }));
 vi.mock('@/lib/data/pedidoCollection', () => ({
@@ -9,6 +9,7 @@ vi.mock('@/lib/data/pedidoCollection', () => ({
   orderMLCollection: {},
 }));
 vi.mock('@/lib/data/nfeCollection', () => ({ nfeCollection: {}, NFEV4_COLLECTION_GROUP: 'nfev4' }));
+vi.mock('@/lib/data/incidenteCollection', () => ({ incidenteCollection: {} }));
 vi.mock('@delfrance/data', () => ({
   groupQuery: (_db: unknown, name: string) => ({ withConverter: () => name }),
   buildPipeline: (_db: unknown, spec: PipelineSpec) => spec,
@@ -22,7 +23,10 @@ vi.mock('firebase/firestore', () => ({
 }));
 
 const db = {} as Firestore;
-const pai = (id: string) => ({ ref: { parent: { parent: { id, parent: { path: 'pedidos' } } } } });
+const pai = (id: string) => ({
+  ref: { parent: { parent: { id, parent: { path: 'pedidos' } } } },
+  get: () => null,
+});
 const linha = (rowId: string, ehSaida: boolean) => ({ data: () => ({ rowId, ehSaida }) });
 beforeEach(() => {
   vi.resetAllMocks();
@@ -48,6 +52,7 @@ it.each([
   ['pedido:240905abcdefgh', 'numero', '240905ABCDEFGH'],
   ['transporte:40000000001', 'freteInicial.externalId', '40000000001'],
   ['transporte:ab123456789br', 'freteInicial.codRastreio', 'AB123456789BR'],
+  ['transporte:\u200bbr123456789012x', 'freteInicial.codRastreio', 'BR123456789012X'],
 ])('looks up an exact sale for %s', async (term, field, value) => {
   expect(await buscarDevolucoes(db, term)).toEqual({ ids: ['parcial', 'outra'] });
   expect(executar).toHaveBeenCalledWith(
@@ -94,4 +99,89 @@ it('rejects invalid links and propagates lookup failures', async () => {
   expect(grupo).not.toHaveBeenCalled();
   grupo.mockRejectedValue(new Error('offline'));
   await expect(buscarDevolucoes(db, 'nfe:42')).rejects.toThrow('offline');
+});
+
+describe('tracking lookups', () => {
+  type Linhas = Record<string, ReturnType<typeof linha>[]>;
+  /** Rows per filtered field. Direction-filtered lookups answer as `field:ehSaida`. */
+  function responder(linhas: Linhas) {
+    grupo.mockResolvedValue({ docs: [] });
+    executar.mockImplementation(async ({ filters = [] }: PipelineSpec) => {
+      const direcao = filters.find((f) => f.field === 'ehSaida');
+      const campo = filters.find((f) => f.field !== 'ehSaida')!.field;
+      return { results: linhas[direcao ? campo + ':' + String(direcao.value) : campo] ?? [] };
+    });
+  }
+  const incidente = (id: string, operacaoIncidente: string | null) => ({
+    ...pai(id),
+    get: (campo: string) =>
+      campo === 'resolucao.frete.operacaoIncidente' ? operacaoIncidente : undefined,
+  });
+  const comIncidentes = (campo: string, docs: ReturnType<typeof incidente>[]) =>
+    grupo.mockImplementation(async (consulta: { name: string; field: string }) => ({
+      docs: consulta.name === 'incidentes' && consulta.field === campo ? docs : [],
+    }));
+
+  it('finds sales by summary code, shipment id or package code, once each', async () => {
+    responder({
+      'freteInicial.codRastreio:true': [linha('v1', true)],
+      'freteInicial.externalId:true': [linha('v2', true)],
+      // The package lookup carries no direction, so a return comes back too.
+      'freteInicial.rastreiosPacotes': [linha('v1', true), linha('v3', true), linha('e1', false)],
+    });
+    const { ids } = await buscarSaidasPorRastreio(db, ' ab123456789br ');
+    expect([...ids].sort()).toEqual(['v1', 'v2', 'v3']);
+    expect(executar).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: [
+          { field: 'freteInicial.rastreiosPacotes', op: 'array-contains', value: 'AB123456789BR' },
+        ],
+      }),
+    );
+    expect(grupo).not.toHaveBeenCalled();
+  });
+
+  it('answers a missed or blank code with no ids', async () => {
+    responder({});
+    expect(await buscarSaidasPorRastreio(db, 'XYZ')).toEqual({ ids: [] });
+    executar.mockClear();
+    expect(await buscarSaidasPorRastreio(db, '\u200b')).toEqual({ ids: [] });
+    expect(executar).not.toHaveBeenCalled();
+  });
+
+  it('joins the returns of a matching sale with returns carrying the code', async () => {
+    responder({
+      'freteInicial.codRastreio:true': [linha('v1', true)],
+      'freteInicial.codRastreio:false': [linha('propria', false), linha('ambas', false)],
+      saidasRelacionadas: [linha('ligada', false), linha('ambas', false)],
+    });
+    const { ids } = await buscarDevolucoes(db, 'transporte:XYZ');
+    expect([...ids].sort()).toEqual(['ambas', 'ligada', 'propria']);
+  });
+
+  it.each(['resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'])(
+    'finds the return of a sale whose incidente has the code in %s',
+    async (campo) => {
+      responder({ saidasRelacionadas: [linha('devolucao', false)] });
+      comIncidentes(campo, [incidente('v9', 'devolucao')]);
+      expect(await buscarDevolucoes(db, 'transporte:RET1')).toEqual({ ids: ['devolucao'] });
+      expect(executar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filters: [{ field: 'saidasRelacionadas', op: 'array-contains-any', value: ['v9'] }],
+        }),
+      );
+    },
+  );
+
+  it('ignores the code of a new shipment to the customer', async () => {
+    responder({ saidasRelacionadas: [linha('devolucao', false)] });
+    comIncidentes('resolucao.frete.codRastreio', [incidente('v9', 'reenvio')]);
+    expect(await buscarDevolucoes(db, 'transporte:ENV1')).toEqual({ ids: [] });
+  });
+
+  it('propagates a failed lookup instead of answering "none"', async () => {
+    responder({});
+    executar.mockRejectedValue(new Error('offline'));
+    await expect(buscarSaidasPorRastreio(db, 'XYZ')).rejects.toThrow('offline');
+  });
 });

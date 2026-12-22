@@ -85,6 +85,26 @@ export const EFEITO_ESTOQUE_NENHUM: EfeitoEstoquePedido = {
 };
 
 /**
+ * The Flutter-era shape: the legacy markers say stock WAS moved, but no
+ * `estoqueAplicado` snapshot records how much (the Flutter app does not know
+ * the field). The estoque sync refuses to guess quantities for such a pedido, so
+ * an estado change alone never returns its stock. See `estoqueAplicadoSchema`.
+ *
+ * Takes the RAW stored doc: the answer must not depend on the rest of a legacy
+ * document parsing.
+ */
+export function temMarcadorEstoqueLegado(raw: {
+  readonly estoqueAplicado?: unknown;
+  readonly dataIndisponivelEstoque?: unknown;
+  readonly dataRemocaoEstoque?: unknown;
+}): boolean {
+  return (
+    raw.estoqueAplicado == null &&
+    (raw.dataIndisponivelEstoque != null || raw.dataRemocaoEstoque != null)
+  );
+}
+
+/**
  * Compute the stock effect a pedido SHOULD currently have — the convergence
  * target the estoque sync diffs against its applied snapshot. Pure port of the
  * legacy decision spread across `managerEstoquePedido2` /

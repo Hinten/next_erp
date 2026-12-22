@@ -293,6 +293,12 @@ The order of one run, every skip BEFORE the write context:
    again (the
    hold). Only an `enviar` pays the duplicate-link probe; a hit plans again (`vinculo-duplicado`).
    `retido`, `estoque-ambiguo` and `vinculo-duplicado` are one WARNING line each.
+   **The publish's zero option.** A listing publish runs this send directly for a variation it
+   holds hidden, with `deps.zeroSeNuncaTeveEstoque` set: the plan skips the hold, so a NEW variation
+   the ERP never stocked goes to the store with zero (the owner's rule for new variations; an
+   existing one keeps the store's number). It is a dependency, never a payload field: no queue task
+   carries it, so a `deriva` follow-up of such a send holds as usual. `estrutura.test.ts` pins its
+   callers.
 8. `decidirAlvo` on `<conta>:<store id>` (`on`, or why not; only an exact `*` widens the canary).
 9. Only NOW the write context (the read switch first, then the conta, one credential read): its
    refusals DROP, with the class — there is no failure store; the reconcile re-covers.

@@ -52,6 +52,7 @@ import {
   type BaseProdutoAnuncioLi,
   ESCRITA_ANUNCIO_LI,
   type FalhaDeCriacaoLi,
+  type FotoDoPlanoLi,
   PRAZO_ULTIMA_ESCRITA_MS,
   PrazoDeEscritaEsgotadoLiError,
   type ResultadoAnuncioLi,
@@ -68,6 +69,7 @@ import {
   lerBaseCriacaoLi,
   lerCorpoDeVoltaLi,
   lerHistoricoSituacaoParaConferenciaLi,
+  registrarPlanoDeFotosLi,
 } from './escrita';
 import { LiCredencialTrocadaError } from './erros';
 import { RITMO_ESCRITA_LI_MS } from './ritmo';
@@ -1129,6 +1131,56 @@ describe('the dry run', () => {
     expect(await diff(m, () => lerEEscrever(m, 'imagem-apagar'))).toMatchObject({
       antes: { imagemId: FOTO_ID },
       depois: null,
+    });
+  });
+
+  describe('the plan of the photos', () => {
+    /** The photos {@link ESCRITAS} writes. */
+    const NOVA: FotoDoPlanoLi = {
+      tipo: 'imagem-criar',
+      depois: { arquivoId: 'arq-1', mime: 'image/jpeg', principal: false, posicao: 1 },
+    };
+    const APAGADA: FotoDoPlanoLi = { tipo: 'imagem-apagar', antes: { imagemId: FOTO_ID } };
+    const DO_PAI = { familia: FAMILIA, recurso: PAI.recurso };
+    const diffs = (m: Montagem) => m.linhas.filter((l) => l.campos.evento === 'diff');
+
+    it.each([
+      ['imagem-criar', NOVA],
+      ['imagem-apagar', APAGADA],
+    ] as const)('%s ⇒ the write’s own dry-run line, byte for byte', async (tipo, foto) => {
+      const m = await montar({ modo: MODO_LI.dryRun });
+      await lerEEscrever(m, tipo);
+      registrarPlanoDeFotosLi(m.motor, DO_PAI, [foto]);
+      const [daEscrita, doPlano, ...mais] = diffs(m).map((l) => JSON.stringify(l));
+      expect(doPlano).toBe(daEscrita);
+      expect(doPlano).toContain(tipo);
+      expect(mais).toEqual([]);
+    });
+
+    it('one line per photo, in order, with no read, no wait and no request; the product may not exist yet', async () => {
+      const m = await montar({ modo: MODO_LI.dryRun });
+      registrarPlanoDeFotosLi(m.motor, { familia: FAMILIA, recurso: null }, [NOVA, APAGADA, NOVA]);
+      expect(diffs(m).map((l) => [l.campos.recurso, l.campos.tipo, l.campos.mudou])).toEqual([
+        [null, 'imagem-criar', true],
+        [null, 'imagem-apagar', true],
+        [null, 'imagem-criar', true],
+      ]);
+      expect(m.tempo).toEqual(['log diff', 'log diff', 'log diff']);
+      expect(m.p.requisicoes).toEqual([]);
+    });
+
+    it('a family that may write ⇒ a TypeError and no line; NEAR-MISS: one outside the canary ⇒ its line, saying so', async () => {
+      const m = await montar({ canario: `${ID}:erp:${FAMILIA}` });
+      expect(() => registrarPlanoDeFotosLi(m.motor, DO_PAI, [NOVA])).toThrow(TypeError);
+      expect(diffs(m)).toEqual([]);
+      registrarPlanoDeFotosLi(m.motor, { ...DO_PAI, familia: 'prod-outro' }, [NOVA]);
+      expect(diffs(m).map((l) => l.campos.motivo)).toEqual(['fora-do-canario']);
+    });
+
+    it('a motor of another flow ⇒ a TypeError and no line', async () => {
+      const m = await montar({ fluxo: 'preco', modo: MODO_LI.dryRun });
+      expect(() => registrarPlanoDeFotosLi(m.motor, DO_PAI, [NOVA])).toThrow(TypeError);
+      expect(diffs(m)).toEqual([]);
     });
   });
 

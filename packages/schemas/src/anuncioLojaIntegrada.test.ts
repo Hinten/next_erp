@@ -240,7 +240,7 @@ describe('anuncioLojaIntegradaSchema', () => {
         novas: fotos.map((arquivoId, i) => ({ arquivoId, idLi: 1 + i, tabela: false })),
         recusadas: fotos,
         antigas: idsLi.slice(0, 50),
-        emEnvio: { arquivoId: 'arquivo-1', vistas: idsLi.slice(0, 50) },
+        emEnvio: { arquivoId: 'arquivo-1', vistas: idsLi.slice(0, 50), em: AGORA },
         naLoja: fotos.map((arquivoId, i) => ({
           arquivoId,
           idLi: 1 + i,

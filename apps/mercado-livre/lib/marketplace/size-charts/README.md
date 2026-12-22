@@ -8,6 +8,17 @@ seller's charts in sync.
 - `sizeChartSync.ts` — chart CRUD sync to ML, per integração.
 - `sizeChartDelete.ts` — the `DELETE /catalog/charts/{id}` half of the CRUD.
 
+## Sending a chart approved in the ERP review
+
+A request with `reviewedSellerId` is the second step of an MCP proposal. The
+route verifies the bearer token again with revocation and requires the MCP
+operator's login to be at most 10 minutes old, before it resolves the account.
+A refusal is 403 `ML_LOGIN_RECENTE_NECESSARIO` and nothing reaches ML.
+
+The check covers that path only. The ordinary `/medidas` editor sends the same
+body without `reviewedSellerId` and needs `PERM.integracao.write` alone, so the
+login age is not a limit on who can send a chart.
+
 ## Sending a locally saved chart (#1799)
 
 The editor persists the draft immediately with its existing full-chart guard.

@@ -81,9 +81,11 @@ import {
 } from '../core/escrita';
 import { FLUXO_LI } from '../core/valvulas';
 import type { AgendadorEstoqueLi } from '../estoque/agendadorEstoque';
+import type { DepsEstoqueLi } from '../estoque/processarEstoque';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { guardaOPatchLi } from '../importacao/job';
 import type { AgendadorPrecoLi } from '../preco/agendadorPreco';
+import type { DepsPrecoLi } from '../preco/processarPreco';
 import type { DepsEscritaLi } from '../rastreio/processarRastreio';
 import {
   ATRASO_PAUSA_ANUNCIO_LI_S,
@@ -139,6 +141,11 @@ export interface DepsAnuncioLi extends DepsEscritaLi {
   readonly agendadorPreco: AgendadorPrecoLi;
   /** The stock queue's producer, for an edited variation's stock task. */
   readonly agendadorEstoque: AgendadorEstoqueLi;
+  /**
+   * The deps of the price and the stock send run, bound by their own binders: what a publish hands
+   * them when it runs them for a variation it holds hidden.
+   */
+  readonly publicacao: { readonly preco: DepsPrecoLi; readonly estoque: DepsEstoqueLi };
   /** One id per dispatch (`randomUUID` in production). */
   readonly novoId: () => string;
   /** Test seam; production = {@link PASSOS_ANUNCIO_LI}. */
@@ -181,7 +188,10 @@ export interface EntradaComMotorLi extends EntradaDoPassoLi {
 
 /** The decision fields a finished step may set. */
 export type DecisoesDoPassoLi = Partial<
-  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas'>
+  Pick<
+    AnuncioLojaIntegrada,
+    'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas' | 'membros'
+  >
 >;
 
 export type DesfechoDoPassoLi =
@@ -219,9 +229,13 @@ export interface AcaoConstruidaLi {
   readonly passos: Partial<Record<EtapaAnuncioLi, ExecutorDePassoLi>>;
   /**
    * How the job ends when no step is left (default `concluido`), given the last step's decisions
-   * (`{}` when no step ran): `e.doc` is the document as this dispatch read it, before them.
+   * and notes (none when no step ran): `e.doc` is the document as this dispatch read it, before them.
    */
-  readonly fim?: (e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi) => FimAnuncioLi;
+  readonly fim?: (
+    e: EntradaDoPassoLi,
+    decisoes: DecisoesDoPassoLi,
+    notas: readonly NotaAnuncioLi[],
+  ) => FimAnuncioLi;
 }
 
 export type TabelaDePassosLi = Partial<Record<AcaoAnuncioLi, AcaoConstruidaLi>>;
@@ -303,13 +317,17 @@ function nadaEmVoo(x: DespachoLi, err: unknown): boolean {
   return metodo === undefined || metodo === 'GET';
 }
 
-/** The `tirar` of every fact our reservations landed, when nothing of ours is in flight. */
+/**
+ * The undoing of every fact our reservations landed, when nothing of ours is in flight: a `tirar`,
+ * or for a compare-and-set field the value it replaced, put back only while ours still stands.
+ */
 function tirarReservado(x: DespachoLi): FatoAnuncioLi[] {
   if (x.posse === null || (x.aberto !== null && !nadaEnviadoLi(x.aberto.motor))) return [];
   return x.posse.reservado.map((f): FatoAnuncioLi => {
     if (!('por' in f)) return f;
-    return 'mapa' in f
-      ? { mapa: f.mapa, produtoId: f.produtoId, tirar: f.por }
+    if ('mapa' in f) return { mapa: f.mapa, produtoId: f.produtoId, tirar: f.por };
+    return Object.hasOwn(f, 'antes')
+      ? { campo: f.campo, por: f.antes, antes: f.por }
       : { campo: f.campo, tirar: f.por };
   });
 }
@@ -417,7 +435,7 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     const primeiro = decidirPassoLi(atual, null, crencas);
     const marcados = marcarFeitos(atual.membros, primeiro.concluidos);
     if (primeiro.kind === 'fim') {
-      return terminar(x, construida.fim?.(base, {}) ?? concluido(), { membros: marcados });
+      return terminar(x, construida.fim?.(base, {}, []) ?? concluido(), { membros: marcados });
     }
     passo = primeiro.passo;
     membros = marcados;
@@ -599,6 +617,9 @@ async function seguir(
 ): Promise<ResultadoDespachoAnuncioLi> {
   const posse = x.posse;
   if (posse === null) throw new TypeError('anuncio: posse ausente');
+  if (membros !== null && d.decisoes.membros !== undefined) {
+    throw new TypeError('anuncio: membros decididos duas vezes');
+  }
   const terminado = {
     etapa: passo.etapa,
     produtoId: passo.produtoId,
@@ -618,7 +639,7 @@ async function seguir(
   const agora = decidir(posse.bruto);
   const fatos = [...d.fatos, ...tirarReservado(x)];
   if (agora.proximo.kind === 'fim') {
-    const fimDaAcao = construida.fim?.(base, d.decisoes) ?? concluido();
+    const fimDaAcao = construida.fim?.(base, d.decisoes, d.notas) ?? concluido();
     const fim = {
       ...fimDaAcao,
       fatos: [...fatos, ...fimDaAcao.fatos],

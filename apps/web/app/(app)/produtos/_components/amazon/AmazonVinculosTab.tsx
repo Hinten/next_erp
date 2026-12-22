@@ -7,8 +7,8 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import { deleteDoc, getDocs, getDocsFromServer, type Firestore } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
-import { ehFamiliaDeUm } from '@delfrance/schemas';
 
+import { membroUnicoDaRaizAmazon } from '@/lib/amazon/familia';
 import {
   LIMITE_FILHOS_DESVINCULO_AMAZON,
   lerVinculoAmazonDoProduto,
@@ -40,8 +40,12 @@ export interface FilhosDoProduto {
 interface VinculosAmazonProps {
   db: Firestore;
   produtoId: string;
-  /** The produto's family fields; `null` until its doc has loaded, and nothing is read before that. */
-  produto: { readonly paiId?: string | null; readonly filhoUnicoId?: string | null } | null;
+  /**
+   * The produto's family fields; `null` until its doc has loaded, and nothing is read before that.
+   * Typed as stored: a doc that fails its schema reaches the page raw, so either field may hold
+   * any value.
+   */
+  produto: { readonly paiId?: unknown; readonly filhoUnicoId?: unknown } | null;
   filhos: FilhosDoProduto;
 }
 
@@ -93,11 +97,9 @@ async function lerVinculosDoServidor(
 
 function VinculosAmazon({ db, produtoId, produto, filhos }: VinculosAmazonProps) {
   // A family of one is ONE produto to the operator, and its links sit on the sole
-  // member (whose own page redirects here), so both partitions make one list.
-  const membroId =
-    produto !== null && ehFamiliaDeUm({ ...produto, id: produtoId })
-      ? (produto.filhoUnicoId ?? null)
-      : null;
+  // member (whose own page redirects here), so both partitions make one list. A
+  // pointer that cannot name another document names no member.
+  const membroId = produto === null ? null : membroUnicoDaRaizAmazon(produtoId, produto);
   const donos = membroId === null ? [produtoId] : [produtoId, membroId];
 
   const consulta = useQuery({

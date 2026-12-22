@@ -57,7 +57,8 @@ test('keeps a blocked catalog change unapplied and returns the exact revision fo
 });
 
 test.describe('Revisões do Mercado Livre', () => {
-  // Approval requires a recent login. The run-wide session may already be several minutes old.
+  // Sending to Mercado Livre requires a recent login (approving does not). The run-wide
+  // session may already be several minutes old.
   test.use({
     storageState: async ({ browser, baseURL }, provide) => {
       readEmulatorAccessConfig();

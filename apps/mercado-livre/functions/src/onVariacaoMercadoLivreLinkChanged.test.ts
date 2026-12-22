@@ -38,6 +38,17 @@ vi.mock('../../lib/marketplace/anuncios/integracoesComProduto', async () => {
   return { ...real, ...core, lerLinkPai: () => paiReader.fn };
 });
 
+// Wrapped, not replaced: by default the REAL second arm runs, so the zero-read
+// assertions below cover both arms' gates.
+const moderacao = vi.hoisted(() => ({ tratar: vi.fn() }));
+vi.mock('../../lib/marketplace/anuncios/avisoModeracao', async () => {
+  const real = await vi.importActual<
+    typeof import('../../lib/marketplace/anuncios/avisoModeracao')
+  >('../../lib/marketplace/anuncios/avisoModeracao');
+  moderacao.tratar.mockImplementation(real.tratarModeracaoDoLink);
+  return { ...real, tratarModeracaoDoLink: moderacao.tratar };
+});
+
 const admin = vi.hoisted(() => ({ db: { __fake: 'db' }, getDb: vi.fn() }));
 admin.getDb.mockImplementation(() => admin.db);
 vi.mock('./lib/admin', () => ({ getDb: admin.getDb }));
@@ -185,6 +196,21 @@ describe('onVariacaoMercadoLivreLinkChanged wiring', () => {
       CHILD,
       CONTA,
       expect.any(Function),
+    );
+  });
+
+  it('hands a listing ML paused to the aviso arm, even when membership did not move', async () => {
+    moderacao.tratar.mockResolvedValueOnce(undefined);
+    const antes = link({ itemId: 'MLB777', status: 'active' });
+    const depois = { ...antes, status: 'under_review', sub_status: ['waiting_for_patch'] };
+    await run(antes, depois);
+    expect(core.adicionarConta).not.toHaveBeenCalled();
+    expect(moderacao.tratar).toHaveBeenCalledWith(
+      admin.getDb,
+      { origem: 'membro', produtoId: CHILD, linkDocId: DOC },
+      antes,
+      depois,
+      expect.objectContaining({ increment: expect.any(Function), nowMs: expect.any(Number) }),
     );
   });
 });
