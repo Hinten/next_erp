@@ -216,7 +216,7 @@ describe('materializarFatosLi, a field fact that names the value it replaces', (
     expect(saida).toEqual({ fotos: registro('completa') });
   });
 
-  it('a `por` without `antes` lands over any stored value, as before', () => {
+  it('a `por` without `antes` lands over any stored value', () => {
     const saida = materializarFatosLi({ fotos: registro('mantida') }, [
       { campo: 'fotos', por: registro('enviando') },
     ]);

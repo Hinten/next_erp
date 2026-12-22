@@ -54,8 +54,8 @@ const RAIZ = RAIZ_ENVIAR_LI;
 /** The `n`th id the store gives what a run creates (from 1). */
 const novo = (n: number) => ID_NOVO_ENVIAR_LI + n - 1;
 /** Two photos a person put in the store's panel. */
-const P1 = 901;
-const P2 = 902;
+const PAINEL_1 = 901;
+const PAINEL_2 = 902;
 
 const get = (id: number) => `GET /v1/produto/${String(id)}/`;
 const put = (id: number) => `PUT /v1/produto/${String(id)}`;
@@ -109,7 +109,7 @@ function familiaComPainel(o: OpcoesRigEnviarLi = {}): RigEnviarLi {
     ...o,
     familia: { fotos: { raiz: ['arq-1', 'arq-2', 'arq-3'] } },
   });
-  porFotosNoPainelLi(rig, ID_PAI_ANUNCIO_LI, [P1, P2]);
+  porFotosNoPainelLi(rig, ID_PAI_ANUNCIO_LI, [PAINEL_1, PAINEL_2]);
   return rig;
 }
 const TRES = [novo(1), novo(2), novo(3)];
@@ -177,8 +177,8 @@ describe('whole runs', () => {
       ...[GET_PAI, POST_FOTO],
       GET_PAI,
       GET_PAI,
-      ...[GET_PAI, apagar(P1)],
-      ...[GET_PAI, apagar(P2)],
+      ...[GET_PAI, apagar(PAINEL_1)],
+      ...[GET_PAI, apagar(PAINEL_2)],
       GET_PAI,
     ]);
     expect(rig.lido().estado).toBe(E.concluido);
@@ -224,7 +224,7 @@ describe('a Pausar takes over a running Enviar at each photo step', () => {
       'arq-2_jpeg',
       'arq-3_jpeg',
     ]);
-    expect(fotosApagadasLi(rig)).toEqual([P1, P2]);
+    expect(fotosApagadasLi(rig)).toEqual([PAINEL_1, PAINEL_2]);
     expect(fotosNaLojaLi(rig, ID_PAI_ANUNCIO_LI)).toEqual(TRES);
   }
 
@@ -309,7 +309,7 @@ describe('a photo task delivered twice', () => {
     expect(rig.lido()).toMatchObject({ estado: E.concluido, problemas: [] });
     expect(rig.lido().fotos).toMatchObject({ fase: F.completa, antigas: [], emEnvio: null });
     expect(fotosPostadasLi(rig)).toHaveLength(3);
-    expect(fotosApagadasLi(rig)).toEqual([P1, P2]);
+    expect(fotosApagadasLi(rig)).toEqual([PAINEL_1, PAINEL_2]);
     expect(fotosNaLojaLi(rig, ID_PAI_ANUNCIO_LI)).toEqual(TRES);
   }
 

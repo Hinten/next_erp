@@ -143,7 +143,7 @@ function naLoja(rig: RigEnviarLi, id: number): DocData {
 /** A photo the store does not have: with it, the photo steps follow the members'. */
 const COM_FOTO = { fotos: { raiz: ['arq-1'] } } satisfies OpcoesRigEnviarLi['familia'];
 
-/** The rig with the photo steps stubbed, so the job reaches its end. */
+/** The rig with the three photo steps stubbed: a family with photos ends too, and none is posted. */
 const ate0Fim = (o: OpcoesRigEnviarLi = {}) =>
   montarEnviarLi({ passos: PASSOS_COM_FOTOS_LI, ...o });
 

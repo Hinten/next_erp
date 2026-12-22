@@ -1,7 +1,7 @@
 /**
- * What an Enviar step returns (master plan step 11), shared by the edit (`passosEnviar.ts`) and the
- * create (`criacaoAnuncio.ts`): a finished stage, an error end with its own problems, a note that
- * gathers its items over the run, the end of a member gone from the ERP, and the Enviar's own end.
+ * What an Enviar step returns (master plan step 11), shared by the modules of its steps: a finished
+ * stage, an error end with its own problems, a note that gathers its items over the run, the end of
+ * a member gone from the ERP, and the Enviar's own end.
  */
 import {
   CODIGO_ANUNCIO_LI,
