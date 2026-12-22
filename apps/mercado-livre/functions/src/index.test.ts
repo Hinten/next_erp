@@ -320,8 +320,10 @@ describe('sendMercadoLivreStock — fractional CPU', () => {
     rateLimits: { maxConcurrentDispatches: number };
   };
 
-  it('runs on gcf_gen1 at concurrency 1 — a task waits on ML and on its own verify delay', () => {
-    expect(endpoint.cpu).toBe('gcf_gen1');
+  it('runs on 1/6 vCPU at concurrency 1 — a task waits on ML and on its own verify delay', () => {
+    // A number, never `'gcf_gen1'`: that one follows the memory, and at the
+    // codebase's 512 MiB it would deploy 1/3 vCPU.
+    expect(endpoint.cpu).toBe(0.1666);
     expect(endpoint.concurrency).toBe(1);
   });
 

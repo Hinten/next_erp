@@ -18,6 +18,14 @@ import { tasksInvokerOptions } from './tasksInvoker';
 const CODEBASE_MAX_INSTANCES = 10;
 
 /**
+ * The stock sender's vCPU: 1/6, the value `cpu: 'gcf_gen1'` gives at 256 MiB.
+ * ⚠️ A number, not `'gcf_gen1'`: that keyword derives the CPU from the MEMORY, so
+ * at the codebase's 512 MiB (`options.ts`) it would deploy 1/3 vCPU and double the
+ * CPU bill of the codebase's busiest function.
+ */
+const STOCK_SEND_CPU = 0.1666;
+
+/**
  * `maxInstances` for the stock sender: the codebase's 10, or the queue's
  * concurrent dispatches when those are more. At `concurrency: 1` (the
  * fractional CPU below) an instance serves one dispatch at a time, so a queue
@@ -79,10 +87,10 @@ const DISPATCHES = concurrentDispatches();
  * via `mercadoLivreOAuthConfig()` (reads both env vars) whenever it's near
  * expiry.
  *
- * CPU: `cpu: 'gcf_gen1'` — 1/6 vCPU at the 256-MiB default instead of the gen2
- * default of one. A task is I/O-bound: ML round trips, Firestore point reads,
- * and above all the in-process `stockVerifyDelayMs()` wait after every real
- * write, which Cloud Run bills as CPU time. Through the 12-16/17 full resend
+ * CPU: {@link STOCK_SEND_CPU} — 1/6 vCPU instead of the gen2 default of one.
+ * A task is I/O-bound: ML round trips, Firestore point reads, and above all the
+ * in-process `stockVerifyDelayMs()` wait after every real write, which Cloud Run
+ * bills as CPU time. Through the 12-16/17 full resend
  * this function billed ~49k vCPU-seconds while using 3–4 % of one vCPU at p95;
  * at 1/6 the same work bills ~6× less. A cold start still runs on the
  * platform's 2-vCPU startup boost. Fractional CPU requires `concurrency: 1`, so
@@ -97,7 +105,7 @@ export const sendMercadoLivreStock = onTaskDispatched(
     // roles/run.invoker on this service + roles/cloudtasks.enqueuer on its
     // queue, applied at deploy time from TASKS_INVOKER_SA. Absent when unset.
     ...tasksInvokerOptions(),
-    cpu: 'gcf_gen1',
+    cpu: STOCK_SEND_CPU,
     concurrency: 1,
     maxInstances: sendStockMaxInstances(DISPATCHES),
     retryConfig: {

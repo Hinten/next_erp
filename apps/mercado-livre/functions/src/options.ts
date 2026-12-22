@@ -59,9 +59,19 @@ export const TASKS_SCHEDULER_REGION = tasksSchedulerRegion;
  */
 export const FUNCTIONS_REGION = region;
 
+// ⚠️ `memory: '512MiB'` is a STOP-GAP, as in the Shopee and Amazon codebases. The
+// codebase is ONE bundle, so every function pays the whole startup footprint: in
+// production a function that has done no work already sits at 72 % of the 256-MiB
+// default, `processMercadoLivreNotification` works at 88–93 %, and
+// `processMercadoLivrePriceSync` reached 98 % on 2026-12-21, the day of the price
+// runs. #2194 brings the footprint down; a per-function `memory` still overrides
+// this one. ⚠️ `cpu: 'gcf_gen1'` derives the CPU FROM the memory, so raising this
+// also raises the vCPU of any function that uses it — see
+// `STOCK_SEND_CPU` in sendStock.ts.
 setGlobalOptions({
   region,
   maxInstances: 10,
+  memory: '512MiB',
   // The Mercado Livre app secrets are bound PER-FUNCTION (not globally here) on
   // every function whose default deps refresh an ML access token — set with
   // `firebase functions:secrets:set MERCADO_LIVRE_CLIENT_ID/_SECRET`:

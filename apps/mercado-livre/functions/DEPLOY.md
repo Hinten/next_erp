@@ -109,12 +109,31 @@ loudly during Firebase's deploy codebase-analysis instead of silently enqueuing 
 queue that does not exist. The eight schedules and the six Firestore triggers get no such
 assertion — Eventarc binds a document path, and nothing enqueues against a schedule's name.
 
-### Fractional CPU on the stock sender (`cpu: 'gcf_gen1'`)
+### Memory: 512 MiB for the whole codebase
 
-`sendMercadoLivreStock` runs on 1/6 vCPU (`gcf_gen1` at the codebase's 256-MiB
-default) instead of the gen2 default of one, at `concurrency: 1`, which fractional
-CPU requires. It is the codebase's only function on fractional CPU;
-`src/index.test.ts` pins that.
+`src/options.ts` sets `memory: '512MiB'` for every function, a stop-gap shared with
+the Shopee and Amazon codebases until #2194 reduces the footprint. The codebase is
+one bundle, so each function pays for loading all of it. Measured in production on
+the 256-MiB default (Cloud Monitoring, `container/memory/utilizations`, 2026-12-15 to
+12-22): 72 % for a function that has done no work, 88–93 % for
+`processMercadoLivreNotification`, 82–90 % for `sendMercadoLivreStock`, and 98 % for
+`processMercadoLivrePriceSync` on 12-21, the day of the price runs. No function ran
+out of memory.
+
+**Verify after the deploy.** This prints `512Mi`, and the utilization of an idle
+function should drop to about 36 %:
+
+```powershell
+gcloud run services describe processmercadolivrepricesync --region us-central1 --format="value(spec.template.spec.containers[0].resources.limits.memory)"
+```
+
+### Fractional CPU on the stock sender (`STOCK_SEND_CPU`)
+
+`sendMercadoLivreStock` runs on 1/6 vCPU instead of the gen2 default of one, at
+`concurrency: 1`, which fractional CPU requires. ⚠️ The value is the number `0.1666`
+and not `'gcf_gen1'`: firebase-tools turns that keyword into a CPU that follows the
+memory (0.1666 at 256 MiB, 0.3333 at 512 MiB). It is the codebase's only function on
+fractional CPU; `src/index.test.ts` pins both.
 
 **Why.** Cloud Run bills a request-based function for the CPU it ALLOCATES while
 a request runs (`run.googleapis.com/container/cpu/allocation_time`), not for the
@@ -126,7 +145,8 @@ env (stock sync, Step 10)"), which is billed as CPU time. Measured in production
 vCPU-seconds on those two days (~49k instance-seconds over 2026-12-13/17, the
 largest single line of the project's functions), while the function used 3–4 %
 of one vCPU at p95. At 1/6 vCPU the
-same wall time bills 1/6 of the vCPU-seconds; memory (GiB-s) is unchanged.
+same wall time bills 1/6 of the vCPU-seconds; the CPU setting does not change memory
+(GiB-s).
 
 **What it does not change.** A cold start runs on Cloud Run's startup CPU boost
 (2 vCPU for the whole start plus 10 s, whatever the configured CPU) and is billed
