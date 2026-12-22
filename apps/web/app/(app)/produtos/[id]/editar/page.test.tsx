@@ -11,6 +11,7 @@ import { initializeApp } from 'firebase/app';
 import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
+import { CAMPO_MUDANCAS_REFERENCIAS, CAMPO_REFERENCIAS } from '@/lib/produtos/fotosReferencia';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopeePendente';
@@ -314,7 +315,14 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     const daTela = Object.keys(schema?.shape ?? {}).filter(
       (chave) => !(chave in produtoObjectViewSchema.shape),
     );
-    expect(daTela).toEqual(['modificacoes', 'amazon', ...(ERP_MCP_ENABLED ? ['contextoMcp'] : [])]);
+    expect(daTela).toEqual([
+      'modificacoes',
+      'amazon',
+      CAMPO_REFERENCIAS,
+      ...(ERP_MCP_ENABLED ? ['contextoMcp'] : []),
+    ]);
+    // The save-only key is not in the schema, so the list above cannot see it.
+    expect(transientFields).toContain(CAMPO_MUDANCAS_REFERENCIAS);
     if (ERP_MCP_ENABLED) expect(fields?.contextoMcp?.section).toBe('Contexto MCP');
     expect(transientFields).toEqual(expect.arrayContaining(daTela));
     expect(fields?.amazon?.section).toBe(SECTION_AMAZON);
@@ -872,7 +880,8 @@ it('keeps the converted variation’s reused ID through a failed recipe flush an
   const flushRecipes = vi.fn(async () => {});
   flushRecipes.mockRejectedValueOnce(new AfterSaveBlockedError('Receita pendente'));
   kitVariacoesManager().flushRef.current = flushRecipes;
-  const values = { ehKit: true };
+  // `deriveOnSave` always runs before `transactionWrites` in a real save, and adds this key.
+  const values = { ehKit: true, [CAMPO_MUDANCAS_REFERENCIAS]: { arquivar: [], excluir: [] } };
   capturado().transactionWrites!('p1', values);
   await expect(
     capturado().onAfterSave!('p1', values, { before: values, patch: {} }),

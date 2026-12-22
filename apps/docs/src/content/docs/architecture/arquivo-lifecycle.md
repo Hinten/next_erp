@@ -198,6 +198,11 @@ A photo can leave the gallery without being deleted: its refs move to the produt
 the arquivo id**. No Storage object is copied or moved. The gallery edit still marks the
 arquivo, and the sweep then finds the reference and clears the mark.
 
+An AI agent archives through the MCP's `organizar_fotos`, applied when an operator approves
+it; an operator archives, restores and deletes on the produto's Fotos tab, applied when the
+produto is saved. Both commit the gallery and the reference in one transaction. Restoring
+keeps the reference, so the file stays protected until a person deletes the reference.
+
 Every owner-media delete is decided by `reconcileOwnerArquivoCandidate`, which reads the
 arquivo, the owner's gallery and the reference document in **one transaction**. Archiving
 and restoring move a ref between those two places, so separate reads could miss it on both

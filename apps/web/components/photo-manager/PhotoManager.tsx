@@ -27,6 +27,7 @@ import {
 } from '@mantine/dropzone';
 import { notifications } from '@mantine/notifications';
 import {
+  IconArchive,
   IconArrowBackUp,
   IconFolderUp,
   IconGripVertical,
@@ -64,13 +65,11 @@ import {
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { DELETE_MARK } from '@delfrance/ui';
+import { ARCHIVE_MARK, type FotoEditavel, semMarca } from '@/lib/produtos/fotosReferencia';
 import { chaveDeMidia, idFromRef } from './arquivoRef';
 import { FotoViewerModal } from './FotoViewerModal';
 import { ConversaoHeicError, prepararFotoParaEnvio } from './heic';
 import classes from './PhotoManager.module.css';
-
-/** A `Foto` plus the transient staged-deletion marker (keyed by `DELETE_MARK`). */
-type EditableFoto = Foto & { [DELETE_MARK]?: boolean };
 
 /** The identity-bearing fields of a foto's sortable id (no editor-only markers). */
 type FotoIdParts = Pick<Foto, 'arquivoOuterRef' | 'variantePath'>;
@@ -196,6 +195,12 @@ export interface PhotoManagerProps {
   /** Push a new `fotos` array back into the form (RHF tracks it as dirty). */
   onChange: (next: Foto[]) => void;
   disabled?: boolean;
+  /**
+   * Offer "Mover para referências" on each photo (stages `ARCHIVE_MARK`). Only
+   * for an owner whose save turns the mark into a `fotosReferencia` doc
+   * (`separarFotosArquivadas`): anywhere else the photo would just be saved.
+   */
+  canArchive?: boolean;
 }
 
 /**
@@ -227,9 +232,10 @@ export function PhotoManager({
   value,
   onChange,
   disabled,
+  canArchive = false,
 }: PhotoManagerProps) {
   const { canRemove, mayRemove, newRow } = useEditorDeletion();
-  const fotos = useMemo<EditableFoto[]>(() => value ?? [], [value]);
+  const fotos = useMemo<FotoEditavel[]>(() => value ?? [], [value]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The fullscreen viewer, held as {which gallery, position within it} rather
@@ -358,13 +364,31 @@ export function PhotoManager({
     onChange(fotos.map((f, i) => (i === index ? { ...f, [DELETE_MARK]: !f[DELETE_MARK] } : f)));
   }
 
-  /** Flutter's per-section deleteAll: any marked → unmark all, else mark all. */
+  /** Staged archive: the photo leaves the gallery on save and is kept as a reference. */
+  function toggleArchive(index: number) {
+    onChange(
+      fotos.map((f, i) =>
+        i !== index
+          ? f
+          : f[ARCHIVE_MARK]
+            ? semMarca(f, ARCHIVE_MARK)
+            : { ...semMarca(f, DELETE_MARK), [ARCHIVE_MARK]: true },
+      ),
+    );
+  }
+
+  /**
+   * Flutter's per-section deleteAll: any marked → unmark all, else mark all. A
+   * photo going to the references is left alone here and in the bulk delete below.
+   */
   function toggleDeleteSection(indexes: number[]) {
     const set = new Set(indexes);
     const anyMarked = indexes.some((i) => fotos[i]?.[DELETE_MARK]);
     onChange(
       fotos.map((f, i) =>
-        set.has(i) && (anyMarked || mayRemove(f)) ? { ...f, [DELETE_MARK]: !anyMarked } : f,
+        set.has(i) && !f[ARCHIVE_MARK] && (anyMarked || mayRemove(f))
+          ? { ...f, [DELETE_MARK]: !anyMarked }
+          : f,
       ),
     );
   }
@@ -411,7 +435,11 @@ export function PhotoManager({
       return;
     }
     const set = new Set(taggedIndexes);
-    onChange(fotos.map((f, i) => (set.has(i) && mayRemove(f) ? { ...f, [DELETE_MARK]: true } : f)));
+    onChange(
+      fotos.map((f, i) =>
+        set.has(i) && !f[ARCHIVE_MARK] && mayRemove(f) ? { ...f, [DELETE_MARK]: true } : f,
+      ),
+    );
     notifications.show({
       color: 'yellow',
       message: 'Fotos das variações marcadas para exclusão — salve para aplicar.',
@@ -497,6 +525,7 @@ export function PhotoManager({
         disabled={disabled}
         onCover={makeCover}
         onToggleDelete={toggleDelete}
+        onToggleArchive={canArchive ? toggleArchive : undefined}
         onOpen={(pos) => setViewer({ sectionKey, pos })}
       />
     );
@@ -643,7 +672,7 @@ interface SectionGridProps {
   sectionKey: string;
   /** Global indexes of this gallery's fotos, in display order. */
   indexes: number[];
-  fotos: EditableFoto[];
+  fotos: FotoEditavel[];
   /** dnd/React ids by global array index — see `buildSortableIds`. */
   sortableIds: string[];
   db: Firestore;
@@ -656,6 +685,7 @@ interface SectionGridProps {
   disabled?: boolean;
   onCover: (index: number) => void;
   onToggleDelete: (index: number) => void;
+  onToggleArchive?: (index: number) => void;
   /** Open the fullscreen viewer at `pos` — the position WITHIN this gallery. */
   onOpen: (pos: number) => void;
 }
@@ -676,6 +706,7 @@ function SectionGrid({
   disabled,
   onCover,
   onToggleDelete,
+  onToggleArchive,
   onOpen,
 }: SectionGridProps) {
   const { active, over, isOver, setNodeRef } = useDroppable({
@@ -741,7 +772,9 @@ function SectionGrid({
                   marked={!!foto[DELETE_MARK]}
                   disabled={disabled}
                   onCover={() => onCover(index)}
+                  archived={!!foto[ARCHIVE_MARK]}
                   onToggleDelete={() => onToggleDelete(index)}
+                  onToggleArchive={onToggleArchive && (() => onToggleArchive(index))}
                   onOpen={() => onOpen(pos)}
                 />
               );
@@ -768,9 +801,12 @@ interface SortableFotoProps {
   showCover: boolean;
   /** Marked for deletion — rendered dimmed with an undo button. */
   marked: boolean;
+  /** Marked to move to the reference photos — dimmed, with an undo button. */
+  archived: boolean;
   disabled?: boolean;
   onCover: () => void;
   onToggleDelete: () => void;
+  onToggleArchive?: () => void;
   /** Open this foto in the fullscreen viewer. */
   onOpen: () => void;
 }
@@ -785,9 +821,11 @@ function SortableFoto({
   isCover,
   showCover,
   marked,
+  archived,
   disabled,
   onCover,
   onToggleDelete,
+  onToggleArchive,
   onOpen,
 }: SortableFotoProps) {
   const { canRemove } = useEditorDeletion();
@@ -799,7 +837,7 @@ function SortableFoto({
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : marked ? 0.55 : 1,
+    opacity: isDragging ? 0.5 : marked || archived ? 0.55 : 1,
     borderColor: marked ? 'var(--mantine-color-red-6)' : undefined,
   };
 
@@ -865,7 +903,7 @@ function SortableFoto({
             <Loader size="sm" />
           </Group>
         )}
-        {isCover && !marked && (
+        {isCover && !marked && !archived && (
           <Badge color="blue" size="xs" pos="absolute" top={4} left={4}>
             Capa
           </Badge>
@@ -873,6 +911,11 @@ function SortableFoto({
         {marked && (
           <Badge color="red" size="xs" pos="absolute" top={4} left={4}>
             Será excluída
+          </Badge>
+        )}
+        {archived && (
+          <Badge color="gray" size="xs" pos="absolute" top={4} left={4}>
+            Vai para referências
           </Badge>
         )}
         {!disabled && (
@@ -898,7 +941,7 @@ function SortableFoto({
               variant="subtle"
               size="sm"
               onClick={onCover}
-              disabled={isCover || marked}
+              disabled={isCover || marked || archived}
               aria-label="Definir como capa"
             >
               {isCover ? <IconStarFilled size={14} /> : <IconStar size={14} />}
@@ -916,17 +959,43 @@ function SortableFoto({
             >
               <IconArrowBackUp size={14} />
             </ActionIcon>
-          ) : canRemove(foto) ? (
+          ) : archived ? (
             <ActionIcon
               variant="subtle"
-              color="red"
+              color="blue"
               size="sm"
-              onClick={onToggleDelete}
-              aria-label="Remover foto"
+              onClick={onToggleArchive}
+              aria-label="Desfazer envio para referências"
             >
-              <IconTrash size={14} />
+              <IconArrowBackUp size={14} />
             </ActionIcon>
-          ) : null}
+          ) : (
+            <Group gap={4}>
+              {onToggleArchive && (
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="sm"
+                  onClick={onToggleArchive}
+                  aria-label="Mover para referências"
+                  title="Mover para referências"
+                >
+                  <IconArchive size={14} />
+                </ActionIcon>
+              )}
+              {canRemove(foto) && (
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  size="sm"
+                  onClick={onToggleDelete}
+                  aria-label="Remover foto"
+                >
+                  <IconTrash size={14} />
+                </ActionIcon>
+              )}
+            </Group>
+          )}
         </Group>
       )}
     </Paper>

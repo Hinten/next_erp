@@ -263,7 +263,12 @@ checks inside an Admin transaction.
 `produtos/<id>/fotosReferencia/<arquivoId>` (`fotoReferenciaSchema`; the doc id must be the
 arquivo id) in the same commit that drops it from `fotos`. The sweeps delete owner media
 only through `reconcileOwnerArquivoCandidate`, which reads the gallery and that doc in one
-transaction. Produto photos only, not size charts, videos or anexos.
+transaction. Produto photos only, not size charts, videos or anexos. In the produto editor
+the operator marks the photo with `ARCHIVE_MARK` (`PhotoManager`'s `canArchive`; no delete
+permission, nothing is deleted); on save `separarFotosArquivadas` takes it out of `fotos` and
+`escritasDeReferencias` writes the reference in the same transaction
+(`apps/web/lib/produtos/fotosReferencia.ts`). `FotosReferenciaPanel` lists, restores and
+deletes them, and reads nothing until it is opened.
 
 Grace windows (env, read per-call): `ARQUIVO_ORPHAN_GRACE_HOURS` (48),
 `ARQUIVO_MARKED_GRACE_HOURS` (1); all sweeps bounded at `BATCH_LIMIT=100`.
