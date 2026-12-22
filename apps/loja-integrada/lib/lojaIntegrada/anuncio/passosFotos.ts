@@ -5,8 +5,9 @@
  * GET of the main product (identity, brake, trash, block) and does at most ONE photo write.
  *
  * - `foto`: settle a POST whose answer was lost, decide, then one POST per task until every listed
- *   photo was posted or refused, or until so many were refused that the old set stays. A delete phase a dead run left open is finished first, one DELETE
- *   per task, and the decision is taken again on the read that found nothing left to delete.
+ *   photo was posted or refused, or until so many were refused that the old set stays. A delete phase
+ *   a dead run left open is finished first, one DELETE per task, and the decision is taken again on
+ *   the read that found nothing left to delete.
  * - `conferir-fotos`: the look at what the store shows. A posted photo it does not show is looked at
  *   twice more, then counts as refused. More than half accepted: the old set goes. Otherwise the new
  *   photos go and the old set stays; with no old set, what got in stays.
