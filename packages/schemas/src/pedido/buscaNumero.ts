@@ -79,6 +79,26 @@ export function rastreioCorreios(value: string): string | null {
   return CORREIOS.test(value) ? value.toUpperCase() : null;
 }
 
+const SHOPEE_XPRESS = /^BR[0-9]{12}[A-Z]$/i;
+
+/** A complete Correios or Shopee Xpress code, uppercased. `null` for any other shape. */
+export function rastreioConhecido(value: string): string | null {
+  return rastreioCorreios(value) ?? (SHOPEE_XPRESS.test(value) ? value.toUpperCase() : null);
+}
+
+/**
+ * A typed, pasted or scanned tracking code, as it is stored.
+ *
+ * Invisible format characters come along when a code is copied from a
+ * marketplace page, and an exact lookup misses with them. Only the known
+ * shapes are uppercased: the lookup is case-sensitive, and another carrier's
+ * code may be stored in lower case.
+ */
+export function normalizarRastreio(input: string): string {
+  const value = input.replace(/\p{Cf}/gu, '').trim();
+  return rastreioConhecido(value) ?? value;
+}
+
 function envioML(value: string): QueryPredicate {
   return {
     and: [
