@@ -87,6 +87,12 @@ const PREFIX_MAX = String.fromCharCode(0xffff);
  * that hazard, but they run strictly sequentially, so their hooks cannot
  * interleave.
  *
+ * ⚠️ Their delete TRIGGERS still can: `onProdutoDeleted` and
+ * `cascadeCaroGenerico` delete the document itself, sometimes many seconds after
+ * the cleanup, so a second spec with the same tag loses the document it has just
+ * seeded. Every tag must therefore be unique within its Playwright project
+ * (enforced by `spec-conventions.test.ts`).
+ *
  * Still `e2e-<runId>-`-prefixed, so the run-level sweeps in `stale-sweep.ts`
  * (`sweepCurrentRunFixtures`, `reclaimPredecessorRun`) keep matching and a
  * worker that dies before `afterAll` is still reclaimed at end of run.

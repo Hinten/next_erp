@@ -127,6 +127,86 @@ describe('specs that run on the paid staging project', () => {
 });
 
 /**
+ * Every `e2ePrefix` tag is unique within its Playwright project.
+ *
+ * The prefix is run + worker + tag, so two specs with the same tag seed the SAME
+ * document ids whenever one worker runs both. They run one after the other, but
+ * the delete triggers of the first arrive late and delete the document itself:
+ * `pedidos-confirmar-entrega` and `pedidos-devolucao` shared `pedent`, and the
+ * second lost its freshly seeded integração (3 of 11 staging runs) or produto (the
+ * first emulator run) on 2026-12-23. The retry passed: a new worker, a new prefix.
+ *
+ * The filename suffix decides the project. The same tag in two projects is fine:
+ * each project has its own backend or its own run id.
+ */
+const E2E_PREFIX_CALL = /\be2ePrefix\(([^)]*)\)/g;
+
+/** Every tag a source passes to `e2ePrefix`, including both arms of a ternary. */
+function prefixTags(source: string): string[] {
+  return [...stripComments(source).matchAll(E2E_PREFIX_CALL)].flatMap((call) =>
+    [...(call[1] ?? '').matchAll(/(['"`])([^'"`]+)\1/g)].map((literal) => literal[2] ?? ''),
+  );
+}
+
+function duplicateTags(specs: { name: string; source: string }[]): string[] {
+  const owners = new Map<string, string[]>();
+  for (const { name, source } of specs) {
+    const project = /\.(\w+)\.(?:e2e\.)?spec\.ts$/.exec(name)?.[1] ?? name;
+    for (const tag of prefixTags(source)) {
+      const key = `${project}: '${tag}'`;
+      owners.set(key, [...(owners.get(key) ?? []), name]);
+    }
+  }
+  return [...owners]
+    .filter(([, names]) => names.length > 1)
+    .map(([key, names]) => `${key} → ${names.join(', ')}`);
+}
+
+describe('e2ePrefix tags', () => {
+  const specs = specFiles(E2E_DIR).map((file) => ({
+    name: path.basename(file),
+    source: readFileSync(file, 'utf8'),
+  }));
+
+  it('finds the tags it is supposed to police', () => {
+    expect(specs.flatMap(({ source }) => prefixTags(source)).length).toBeGreaterThan(50);
+  });
+
+  it('flags a shared tag in one project, and only that', () => {
+    const spec = (name: string, source: string) => ({ name, source });
+    expect(
+      duplicateTags([
+        spec('a.vendas.e2e.spec.ts', "e2ePrefix('x')"),
+        spec('b.vendas.e2e.spec.ts', "e2ePrefix(saida ? 'x' : 'y')"),
+      ]),
+    ).toEqual(["vendas: 'x' → a.vendas.e2e.spec.ts, b.vendas.e2e.spec.ts"]);
+    // Near-misses: another project, a longer tag, and a tag named in a comment.
+    expect(
+      duplicateTags([
+        spec('a.vendas.e2e.spec.ts', "e2ePrefix('x')"),
+        spec('b.cadastros.e2e.spec.ts', "e2ePrefix('x')"),
+        spec('c.vendas.e2e.spec.ts', "e2ePrefix('x-lista') // not e2ePrefix('x')"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('are unique within each Playwright project', () => {
+    const duplicates = duplicateTags(specs);
+    expect(
+      duplicates,
+      [
+        'These specs seed the same document ids when one worker runs both, and the',
+        'late delete triggers of the first then delete the documents of the second:',
+        '',
+        ...duplicates.map((line) => `  - ${line}`),
+        '',
+        'Give each spec its own `e2ePrefix` tag.',
+      ].join('\n'),
+    ).toEqual([]);
+  });
+});
+
+/**
  * A seed/cleanup helper with no consumer is a spec that never got committed.
  *
  * `seedShopeeFixtures` / `cleanupShopeeFixtures` were committed while their sole
