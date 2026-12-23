@@ -194,4 +194,25 @@ describe('resolveEtiquetaCartInput — a kit whose weight cannot be computed (#2
     h.fetch.mockRejectedValue(falha);
     await expect(resolveEtiquetaCartInput(db, pedido, 'ped-1')).rejects.toBe(falha);
   });
+
+  it('hands over the integration default agencies — but not on a reverse shipment', async () => {
+    const agenciasPadrao = [{ companyId: 2, agenciaId: 12 }];
+    Object.assign(h.docs['intFrete/me'] as object, { agenciasPadrao });
+    const ler = (ehReverso: boolean) =>
+      resolveEtiquetaCartInput(
+        db,
+        {
+          ...pedido,
+          freteInicial: {
+            ...pedido.freteInicial,
+            externalOptionId: '3',
+            volumes: [VOLUME_GRAVADO],
+            ehReverso,
+          },
+        } as Pedido,
+        'ped-1',
+      );
+    expect(await ler(false)).toMatchObject({ ok: true, reverso: false, agenciasPadrao });
+    expect(await ler(true)).toMatchObject({ ok: true, reverso: true, agenciasPadrao: [] });
+  });
 });
