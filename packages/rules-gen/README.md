@@ -53,11 +53,16 @@ its Admin-SDK backend does — the latter lose nothing.
 a worktree and not CI. The staleness check in `src/legacyCoverage.test.ts` skips
 itself when `.old/` is absent; the parser tests always run.
 
-Four Mercado Livre collections (`token6h`, `tokenDuravel`,
-`notificacoesMercadoLivre`, `questionsML`) are currently registered **only** to
-keep the legacy client's grant alive — #829 removes them. ⚠️ Two of the four are
-OAuth token stores, and the grant was priced against a dual run that does not
-exist (root `CLAUDE.md` rule 8): no client of _this_ app needs it.
+Five collections the legacy ruleset granted are deliberately **not** registered
+here, so the generated ruleset has no match block for them — document or
+collection group — and every client is default-denied: `integracao/*/token6h`,
+`integracao/*/tokenDuravel`, `int_frete/*/tokenMelEnv`,
+`notificacoesMercadoLivre` and `questionsML`. They are server-only: the token
+stores and the two Mercado Livre queues are reached through the Admin SDK, which
+bypasses rules, and no browser code reads or writes them. The report lists them
+as legacy grants this ruleset does not reproduce — that is the intended state,
+not a gap to close. The same holds for `credenciais`, `credenciaisWhatsapp`,
+`credenciaisLojaIntegrada` and `certificadoSecreto`.
 
 Each `gen:` invocation writes **one** file, so a schema change needs **both**.
 

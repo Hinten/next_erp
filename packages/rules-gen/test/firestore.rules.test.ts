@@ -128,12 +128,6 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
       await assertFails(deleteDoc(doc(db({ su: true }), 'cargos/cg2')));
     });
 
-    it('tokenMelEnv reads require the frete WRITE bit', async () => {
-      await seed('int_frete/i1/tokenMelEnv/t1', { token: 's3cret' });
-      await assertFails(getDoc(doc(db({ d_frete: 1 }), 'int_frete/i1/tokenMelEnv/t1')));
-      await assertSucceeds(getDoc(doc(db({ d_frete: 2 }), 'int_frete/i1/tokenMelEnv/t1')));
-    });
-
     it('filiais stay client-editable but deny delete even to superuser', async () => {
       const path = 'filiais/f-no-delete';
       const writer = db({ d_configuracoes: 2 });
@@ -675,8 +669,8 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
     // callback's wrong-seller guard runs. The only legitimate writer is that
     // callback, through the rules-bypassing Admin SDK.
     //
-    // ⚠️ Both owned fields share ONE sorted update list, so the untouched case
-    // also seeds `user_id`: an `updateDoc` that leaves both alone must pass.
+    // ⚠️ The owned fields share ONE sorted update list, so the untouched case
+    // also seeds `user_id`: an `updateDoc` that leaves them alone must pass.
     const writer = () => db({ d_integracao: 2 });
     const SPID = 'AXXXXXXXXXXXXX';
 
@@ -748,6 +742,73 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
       await assertFails(
         updateDoc(doc(su, 'integracao/spid-su'), { selling_partner_id: 'AYYYYYYYYYYYYY' }),
       );
+    });
+  });
+
+  describe('server-owned integracao.shop_id (meta.serverOwnedFields)', () => {
+    // The Shopee sibling of the two cases above: `shop_id` names the shop a
+    // conta is bound to, and its only legitimate writer is the Shopee OAuth
+    // callback, through the rules-bypassing Admin SDK. The Shopee form shows it
+    // read-only and an update sends only the dirty patch, so no screen writes it.
+    //
+    // ⚠️ All three owned fields share ONE sorted update list, so the untouched
+    // case also seeds the other two: an `updateDoc` that leaves all alone must
+    // pass.
+    const writer = () => db({ d_integracao: 2 });
+    const SHOP = 987654;
+
+    it('allows a create carrying the field only as null, or absent', async () => {
+      await assertSucceeds(
+        setDoc(doc(writer(), 'integracao/shop-null'), { nome: 'Shopee', tipo: 5, shop_id: null }),
+      );
+      await assertSucceeds(
+        setDoc(doc(writer(), 'integracao/shop-absent'), { nome: 'Shopee', tipo: 5 }),
+      );
+    });
+
+    it('denies a create carrying a shop id', async () => {
+      await assertFails(
+        setDoc(doc(writer(), 'integracao/shop-forge'), { nome: 'Shopee', tipo: 5, shop_id: SHOP }),
+      );
+    });
+
+    it('denies any update touching the field — set, change, clear, or delete', async () => {
+      await seed('integracao/shop-set', { nome: 'Shopee', tipo: 5, shop_id: null });
+      await assertFails(updateDoc(doc(writer(), 'integracao/shop-set'), { shop_id: SHOP }));
+      // A conta stored without the key at all: adding it is a touch too.
+      await seed('integracao/shop-add', { nome: 'Shopee', tipo: 5 });
+      await assertFails(updateDoc(doc(writer(), 'integracao/shop-add'), { shop_id: SHOP }));
+      await seed('integracao/shop-upd', { nome: 'Shopee', tipo: 5, shop_id: SHOP });
+      await assertFails(updateDoc(doc(writer(), 'integracao/shop-upd'), { shop_id: 123 }));
+      await assertFails(updateDoc(doc(writer(), 'integracao/shop-upd'), { shop_id: null }));
+      await assertFails(
+        updateDoc(doc(writer(), 'integracao/shop-upd'), { shop_id: deleteField() }),
+      );
+    });
+
+    it('allows updates that leave the field untouched', async () => {
+      await seed('integracao/shop-other', {
+        nome: 'Shopee',
+        tipo: 5,
+        shop_id: SHOP,
+        user_id: null,
+        selling_partner_id: null,
+      });
+      await assertSucceeds(updateDoc(doc(writer(), 'integracao/shop-other'), { nome: 'Shopee 2' }));
+      // The near-miss: its neighbour `main_account_id` is NOT server-owned.
+      await assertSucceeds(
+        updateDoc(doc(writer(), 'integracao/shop-other'), { main_account_id: 42 }),
+      );
+    });
+
+    it('does not yield to the super-user claim (server-owned beats su)', async () => {
+      const su = db(rulesClaimsFromBits((1n << 128n) - 1n));
+      await assertFails(
+        setDoc(doc(su, 'integracao/shop-su-forge'), { nome: 'Shopee', tipo: 5, shop_id: SHOP }),
+      );
+      await seed('integracao/shop-su', { nome: 'Shopee', tipo: 5, shop_id: SHOP });
+      await assertFails(updateDoc(doc(su, 'integracao/shop-su'), { shop_id: 123 }));
+      await assertFails(updateDoc(doc(db({ su: true }), 'integracao/shop-su'), { shop_id: 123 }));
     });
   });
 
@@ -1051,85 +1112,95 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
     });
   });
 
-  // ⚠️ LEGACY-GRANT ONLY — delete this whole block with the Flutter decommission
-  // (#829). These four Mercado Livre collections are reached by the NEW app only
-  // through the Admin SDK (or not at all); they carry client match blocks purely
-  // so the generated ruleset reproduces the grants the deployed legacy ruleset
-  // already gives the Flutter client (perm codes m1/m2/m4/mb,
-  // `.old/firestore.rules:168-191,219-224`). See #783. ⚠️ That parity buys this
-  // app nothing — there is no dual run (root `CLAUDE.md` rule 8) — so #829 is
-  // removing surface rather than waiting on a decommission.
-  describe('Mercado Livre legacy client grants (#829)', () => {
-    it('{d_integracao: 1} reads the ML token stores the Flutter app depends on', async () => {
-      // The Flutter OAuth connect screen writes both docs and every ML action
-      // screen reads tokenDuravel through MercadoLivreApi — without these blocks
-      // the whole Flutter ML UI dies the moment this ruleset deploys.
-      await seed('integracao/i-ml/token6h/t1', { token: 'TG-code', expires_in: 1 });
-      await seed('integracao/i-ml/tokenDuravel/t1', {
-        access_token: 'a',
-        refresh_token: 'r',
-        expires_in: 1,
-      });
-      const reader = db({ d_integracao: 1 });
-      await assertSucceeds(getDoc(doc(reader, 'integracao/i-ml/token6h/t1')));
-      await assertSucceeds(getDoc(doc(reader, 'integracao/i-ml/tokenDuravel/t1')));
+  // These stores are reached only through the Admin SDK, which bypasses rules.
+  // None of them is registered in ALL_DOMAINS, so the generated ruleset has no
+  // match block for them — document or collection group — and every client is
+  // default-denied, whatever claims it holds.
+  describe('server-only integration stores are default-denied', () => {
+    /** Every permission bit set — the widest ordinary claim set there is. */
+    const todasAsPermissoes = () => db(rulesClaimsFromBits((1n << 128n) - 1n));
+    /** The super-user claim, which short-circuits every ordinary `p(...)` check. */
+    const superUsuario = () => db({ su: true });
+
+    const STORES = [
+      ['integracao/i-ml/token6h/t1', 'token6h', { token: 'TG-code', expires_in: 1 }],
+      [
+        'integracao/i-ml/tokenDuravel/current',
+        'tokenDuravel',
+        { access_token: 'a', refresh_token: 'r', expires_in: 1 },
+      ],
+      [
+        'int_frete/i-me/tokenMelEnv/t1',
+        'tokenMelEnv',
+        { access_token: 'a', refresh_token: 'r', expirationDate: 1 },
+      ],
+    ] as const;
+
+    const FILAS = [
+      ['notificacoesMercadoLivre/n1', { resource: '/orders/1', topic: 'orders_v2' }],
+      ['questionsML/q1', { id: 1, seller_id: 2, item_id: 'MLB1', text: 'oi' }],
+    ] as const;
+
+    it.each(STORES)('denies a document get on %s', async (path, _grupo, data) => {
+      await seed(path, data);
+      await assertFails(getDoc(doc(todasAsPermissoes(), path)));
+      await assertFails(getDoc(doc(superUsuario(), path)));
+      // The claims that used to carry these paths, bit by bit.
+      await assertFails(getDoc(doc(db({ d_integracao: 7 }), path)));
+      await assertFails(getDoc(doc(db({ d_frete: 7 }), path)));
     });
 
-    it('{d_integracao: 2} creates and refreshes tokenDuravel, {4} deletes it', async () => {
-      const writer = db({ d_integracao: 2 });
+    it.each(STORES)('denies listing the parent-scoped collection of %s', async (path) => {
+      const parent = path.slice(0, path.lastIndexOf('/'));
+      await assertFails(getDocs(collection(todasAsPermissoes(), parent)));
+      await assertFails(getDocs(collection(superUsuario(), parent)));
+    });
+
+    it.each(STORES)('denies the %s collection group (%s)', async (_path, grupo) => {
+      await assertFails(getDocs(collectionGroup(todasAsPermissoes(), grupo)));
+      await assertFails(getDocs(collectionGroup(superUsuario(), grupo)));
+      await assertFails(getDocs(collectionGroup(db({ d_integracao: 7 }), grupo)));
+      await assertFails(getDocs(collectionGroup(db({ d_frete: 7 }), grupo)));
+    });
+
+    it.each(STORES)('denies create, update and delete on %s', async (path, _grupo, data) => {
+      await seed(path, data);
+      const parent = path.slice(0, path.lastIndexOf('/'));
+      for (const cliente of [todasAsPermissoes, superUsuario]) {
+        await assertFails(setDoc(doc(cliente(), `${parent}/novo`), data));
+        await assertFails(setDoc(doc(cliente(), path), data));
+        await assertFails(updateDoc(doc(cliente(), path), { expires_in: 2 }));
+        await assertFails(deleteDoc(doc(cliente(), path)));
+      }
+    });
+
+    it.each(FILAS)('denies every client operation on %s', async (path, data) => {
+      await seed(path, data);
+      const colecao = path.slice(0, path.indexOf('/'));
+      for (const cliente of [todasAsPermissoes, superUsuario, () => db({ d_integracao: 7 })]) {
+        await assertFails(getDoc(doc(cliente(), path)));
+        await assertFails(getDocs(collection(cliente(), colecao)));
+        await assertFails(setDoc(doc(cliente(), `${colecao}/novo`), data));
+        await assertFails(updateDoc(doc(cliente(), path), { topic: 'x' }));
+        await assertFails(deleteDoc(doc(cliente(), path)));
+      }
+    });
+
+    it('leaves the parent documents on their ordinary permission bits', async () => {
+      // The near-miss: only the stores are closed. The account documents a
+      // channel screen lists and edits keep working on the same claims.
+      await seed('integracao/i-ml', { nome: 'ML', tipo: 'mercadoLivre' });
+      await seed('int_frete/i-me', { nome: 'ME', tipo: 'melhorEnvios' });
+      await assertSucceeds(getDoc(doc(db({ d_integracao: 1 }), 'integracao/i-ml')));
+      await assertSucceeds(getDoc(doc(db({ d_frete: 1 }), 'int_frete/i-me')));
       await assertSucceeds(
-        setDoc(doc(writer, 'integracao/i-ml/tokenDuravel/t-new'), {
-          access_token: 'a',
-          refresh_token: 'r',
-          expires_in: 1,
-        }),
-      );
-      // The Flutter refresh path rewrites the doc in place.
-      await assertSucceeds(
-        updateDoc(doc(writer, 'integracao/i-ml/tokenDuravel/t-new'), { access_token: 'a2' }),
-      );
-      // The conta deleteCascade removes both token docs client-side.
-      await assertSucceeds(
-        deleteDoc(doc(db({ d_integracao: 4 }), 'integracao/i-ml/tokenDuravel/t-new')),
+        updateDoc(doc(db({ d_integracao: 2 }), 'integracao/i-ml'), { nome: 'ML 2' }),
       );
     });
 
-    it('is bit-exact: a read claim cannot write, and another domain cannot read', async () => {
-      await seed('integracao/i-ml/tokenDuravel/t-bits', {
-        access_token: 'a',
-        refresh_token: 'r',
-        expires_in: 1,
-      });
-      await assertFails(
-        updateDoc(doc(db({ d_integracao: 1 }), 'integracao/i-ml/tokenDuravel/t-bits'), {
-          access_token: 'x',
-        }),
-      );
-      await assertFails(getDoc(doc(db({ d_produto: 7 }), 'integracao/i-ml/tokenDuravel/t-bits')));
-      await assertFails(getDoc(doc(db({}), 'integracao/i-ml/tokenDuravel/t-bits')));
-    });
-
-    it('exposes the token collection groups, mirroring the legacy {parent=**} blocks', async () => {
-      await assertSucceeds(getDocs(collectionGroup(db({ d_integracao: 1 }), 'tokenDuravel')));
-      await assertSucceeds(getDocs(collectionGroup(db({ d_integracao: 1 }), 'token6h')));
-      await assertFails(getDocs(collectionGroup(db({ d_frete: 7 }), 'tokenDuravel')));
-    });
-
-    it('grants the two top-level ML collections on the same claim', async () => {
-      await seed('notificacoesMercadoLivre/n1', { resource: '/orders/1', topic: 'orders_v2' });
-      await seed('questionsML/q1', { id: 1, seller_id: 2, item_id: 'MLB1', text: 'oi' });
-      const reader = db({ d_integracao: 1 });
-      await assertSucceeds(getDoc(doc(reader, 'notificacoesMercadoLivre/n1')));
-      await assertSucceeds(getDoc(doc(reader, 'questionsML/q1')));
-      await assertFails(getDoc(doc(db({ d_pedido: 7 }), 'notificacoesMercadoLivre/n1')));
-      await assertFails(getDoc(doc(db({ d_chat: 7 }), 'questionsML/q1')));
-    });
-
-    it('does NOT relax the sibling credential stores, even for a superuser', async () => {
-      // The legacy-grant exception is ML-token-only: `credenciais`,
-      // `credenciaisWhatsapp` and `credenciaisLojaIntegrada` hold live tokens
-      // with no legacy client grant to preserve, so they must stay unregistered
-      // and default-denied.
+    it('keeps the sibling credential stores denied too, even for a superuser', async () => {
+      // `credenciais`, `credenciaisWhatsapp` and `credenciaisLojaIntegrada` hold
+      // live tokens and are unregistered for the same reason.
       await seed('integracao/i-ml/credenciais/c1', { access_token: 'a', refresh_token: 'r' });
       await seed('integracao/i-wa/credenciaisWhatsapp/c1', { permanent_token: 'p' });
       await seed('integracao/i-li/credenciaisLojaIntegrada/current', { personalToken: 't' });

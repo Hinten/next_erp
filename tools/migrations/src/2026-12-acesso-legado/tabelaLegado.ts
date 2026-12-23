@@ -215,19 +215,19 @@ export const LEGACY_PERM_CODES: readonly LegacyPermCode[] = [
     code: 'm1',
     legacyPath: 'integracao/*/token6h',
     domain: 'integracao',
-    registeredPath: 'integracao/{integracaoId}/token6h',
+    nota: 'a server-only token store; not registered here (no client access), so the code follows its parent `integracao`',
   },
   {
     code: 'm2',
     legacyPath: 'integracao/*/tokenDuravel',
     domain: 'integracao',
-    registeredPath: 'integracao/{integracaoId}/tokenDuravel',
+    nota: 'a server-only token store; not registered here (no client access), so the code follows its parent `integracao`',
   },
   {
     code: 'm4',
     legacyPath: 'notificacoesMercadoLivre',
     domain: 'integracao',
-    registeredPath: 'notificacoesMercadoLivre',
+    nota: 'a server-only webhook log; not registered here (no client access), so the code folds into `integracao`, the domain of the accounts it belongs to',
   },
   {
     code: 'm6',
@@ -247,7 +247,12 @@ export const LEGACY_PERM_CODES: readonly LegacyPermCode[] = [
     domain: 'pedido',
     registeredPath: 'pedidos/{pedidoId}/orderML',
   },
-  { code: 'mb', legacyPath: 'questionsML', domain: 'integracao', registeredPath: 'questionsML' },
+  {
+    code: 'mb',
+    legacyPath: 'questionsML',
+    domain: 'integracao',
+    nota: 'a server-only legacy queue; not registered here (no client access), so the code folds into `integracao`, like `notificacoesMercadoLivre`',
+  },
   {
     code: 'mp',
     legacyPath: 'notificacoesMercadoPago',

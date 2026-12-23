@@ -3,14 +3,8 @@ import { millisSinceEpoch } from './shared/datetime';
 import { outerRefSchema } from './shared/outerRef';
 import type { CollectionMetadata } from './types';
 
-// Mirror `PERM.integracao` from @delfrance/auth (duplicated locally to avoid a
-// circular dep — same approach as cargo.ts / deposito.ts).
-const PERM_INTEGRACAO_READ = 1n << 56n;
-const PERM_INTEGRACAO_WRITE = 1n << 57n;
-const PERM_INTEGRACAO_DELETE = 1n << 58n;
-
 /**
- * ⚠️ **LEGACY-PARITY ONLY — delete with the Flutter decommission (#829).**
+ * **Admin-only / default-deny — a legacy shape with no client consumer.**
  *
  * `questionsML` (TOP-LEVEL) — pre-sale buyer questions on a listing, written by
  * the legacy Mercado Livre backend's `questions` notification handler
@@ -22,12 +16,11 @@ const PERM_INTEGRACAO_DELETE = 1n << 58n;
  * `toEstadoConversa()` and `_AnswerML.toMensagem()` helpers. Today the port's
  * `questions` topic is a recognised no-op (#813).
  *
- * It exists here for one reason: literal parity with the legacy ruleset
- * (`match /questionsML`, perm code `mb`, `.old/firestore.rules:219-224`), so
- * that deploying the generated ruleset cannot deny the legacy app anything it
- * has today. Every reference to it in `.old/` is backend-side (Admin SDK, rules
- * exempt) — the Flutter client never reads or writes it — so the practical blast
- * radius of NOT having this block is nil; it is registered defensively. See #783.
+ * The schema stays so the imported corpus has a described shape. It is not
+ * exported as a `{ schema, meta }` DomainSchema and not in `ALL_DOMAINS`, so
+ * rules-gen emits no match block and Firestore default-denies every client read
+ * and write. Every reference to it in `.old/` is backend-side (Admin SDK, rules
+ * exempt) — the Flutter client never read or wrote it either.
  *
  * Schema is `.passthrough()` and permissive: nothing in this repo validates
  * these docs on write, and reads must tolerate whatever the legacy backend
@@ -143,17 +136,11 @@ export type QuestionMercadoLivre = z.infer<typeof questionMercadoLivreSchema>;
 
 export const questionMercadoLivreMeta: CollectionMetadata = {
   collectionPath: 'questionsML',
-  // LEGACY-CLIENT grant (#829) — see the docstring above. Legacy perm `mb`;
-  // reusing the `integracao` bits keeps existing claim-holders working, exactly
-  // as `brandShopee` does.
+  // No client domain grants these bits — placeholder values, as on
+  // `credenciaisIntegracaoMeta`. Not registered in `ALL_DOMAINS`: default-deny.
   permissions: {
-    read: PERM_INTEGRACAO_READ,
-    write: PERM_INTEGRACAO_WRITE,
-    delete: PERM_INTEGRACAO_DELETE,
+    read: 0n,
+    write: 0n,
+    delete: 0n,
   },
-};
-
-export const questionMercadoLivre = {
-  schema: questionMercadoLivreSchema,
-  meta: questionMercadoLivreMeta,
 };
