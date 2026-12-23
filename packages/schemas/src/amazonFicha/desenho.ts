@@ -294,7 +294,7 @@ function semDescricao(chave: string, motivo: MotivoJsonFichaAmazon): NoFolhaAmaz
 }
 
 /** Only some `required` knows this name. */
-function ehSemEsquema(no: NoFichaAmazon | undefined): boolean {
+export function ehSemEsquemaAmazon(no: NoFichaAmazon | undefined): boolean {
   const controle = no?.tipo === 'folha' ? no.controle : null;
   return controle?.tipo === 'json' && controle.motivo === M.semEsquema;
 }
@@ -336,7 +336,7 @@ function desenharComo(traco: Traco, no: NoFichaAmazon, onde: Onde): readonly Pec
 function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly PecaFichaAmazon[] {
   const { valor, caminho } = onde;
   const temValor = !vazioFichaAmazon(no, valor);
-  const descritos = no.campos.filter((filho) => !ehSemEsquema(filho));
+  const descritos = no.campos.filter((filho) => !ehSemEsquemaAmazon(filho));
   const exigido = (filho: NoFichaAmazon): boolean => {
     if (traco.apontados.faltando.has(idDoCampoAmazon([...caminho, filho.chave ?? '']))) return true;
     if (filho.exigidoPeloPai) return temValor || onde.exigido;
@@ -529,7 +529,7 @@ export function desenharFichaAmazon(
 
   /** A name only some `required` knows says nothing while nobody asks for it. */
   const aparece = (atributo: string): boolean => {
-    const semEsquema = ehSemEsquema(projecao.atributos.get(atributo));
+    const semEsquema = ehSemEsquemaAmazon(projecao.atributos.get(atributo));
     return !semEsquema || citados.has(atributo) || comProblema.has(atributo);
   };
 
