@@ -98,7 +98,7 @@ export async function desvincularAnuncioLi(
 
   const daFamilia = new Set(await variacoesDoProdutoLi(db, produtoId));
   const inteira = alvo === 'familia';
-  const variacoes = [...new Set(inteira ? daFamilia : alvo)];
+  const variacoes = inteira ? [...daFamilia] : alvo;
   if (!variacoes.every((id) => daFamilia.has(id))) return { kind: 'alvo-invalido' };
 
   const lerLinks = async (id: string) => {

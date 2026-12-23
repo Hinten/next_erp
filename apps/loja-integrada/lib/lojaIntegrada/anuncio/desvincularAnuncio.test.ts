@@ -363,7 +363,7 @@ describe('some of its variations', () => {
     expect(db.consultas.map((c) => c.colecao)).not.toContain(linksDe(RAIZ));
   });
 
-  it('the same one twice ⇒ one delete', async () => {
+  it('the same one twice ⇒ its link counted once', async () => {
     const db = familia();
     expect(await desvincular(db, [F1, F1])).toEqual(desvinculado(1));
   });
@@ -466,10 +466,14 @@ describe('who else writes meanwhile', () => {
     expect(db.ler(L1)).toMatchObject({ ...deOutra, id: 501 });
   });
 
-  it('a link someone else deleted ⇒ not counted, and never an error', async () => {
+  it.each([
+    ['a refused precondition', null],
+    ['NOT_FOUND', grpc(5, 'NOT_FOUND')],
+  ])('a link someone else deleted, answered as %s ⇒ not counted, never an error', async (_c, e) => {
     const db = familia();
     db.antesDaProximaEscrita(L1, async () => {
       await apagarPorFora(db, F1, '501');
+      db.falharEscrita(L1, e);
     });
     expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 2, mantidos: 0 });
   });
