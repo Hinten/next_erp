@@ -92,9 +92,10 @@ fan-out is per LISTING and the attribution is per MODEL. The planner emits one
 cut is the wire's own ceiling, `MAX_MODELOS_POR_TASK` — **imported from the
 package, never a typed 50**, because the bound belongs to Shopee.
 
-A listing cannot legally exceed it (guide 219 caps an item at 50 models), so the
-chunker exists for DRIFTED link data: `variashopee` documents this app wrote
-against a listing that has since changed shape. When it fires it splits into
+A listing CAN exceed it: Shopee's guide 219 still says 50 models per item, but
+production has live listings of 75 to 100. The chunker also covers DRIFTED link
+data, `variashopee` documents this app wrote against a listing that has since
+changed shape. When it fires it splits into
 `parte P / totalDePartes T`, 1-BASED, and emits a `task-excede-limite` row
 carrying `modelosAfetados`. Probe **P8** is what makes splitting safe — a
 partial `stock_list` leaves the omitted models UNTOUCHED — so one item's models

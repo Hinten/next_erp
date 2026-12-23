@@ -43,7 +43,7 @@
  * | 4 | stored lifecycle says DELETED | `anuncio-removido` |
  * | 5 | a child carries > 1 usable model of THIS listing | `forma-de-modelo-divergente` |
  * | 6 | model links name this listing, none usable | `sem-modelos` |
- * | 7 | more usable models than one `update_price` takes | `modelos-excedem-limite` |
+ * | 7 | more usable models than a Shopee listing can have (`MODELOS_POR_ANUNCIO_MAXIMO`) | `modelos-excedem-limite` |
  * | 8 | otherwise | ONE planned item (a native kit with NO model link ⇒ `sem-modelos`) |
  *
  * Rungs 1–4 cost nothing and happen BEFORE the models are folded, so their
@@ -51,6 +51,13 @@
  * Everything that needs a FRESH reading of the listing — banned, in review,
  * gone since the last sync, a changed variation structure — is the sender's,
  * never guessed here from a stored field.
+ *
+ * ⚠️ **Rung 7 is the LISTING's ceiling, not one call's.** A listing with more
+ * models than one `update_price` takes (50) is planned like any other, as ONE
+ * item: the decision judges all its models together and splits only the BODY
+ * (`repartirCorpoDePreco`). Until 2026-12 this rung refused everything above 50
+ * on the belief that no listing could hold more, and live listings of 75 to 100
+ * models never received a price from the ERP.
  *
  * ⚠️ **Rung 3 no longer skips anything (step 19, L5).** A NATIVE Shopee kit is
  * priced like any has-model listing: rung 4 and the model binding apply to it
@@ -109,7 +116,6 @@
  * `model_id: 0` is a has-model listing with nothing usable (`sem-modelos`), and
  * never a no-model listing that would send the ANCHOR's price at model `0`.
  */
-import { SHOPEE_UPDATE_PRICE_MAX_MODELS } from '@delfrance/integrations-shopee';
 import {
   ESTADO_ANUNCIO_SHOPEE,
   SHOPEE_ITEM_STATUS,
@@ -125,7 +131,7 @@ import {
   modelosUtilizaveis,
   varLinksDoAnuncio,
 } from '../core/vinculosShopee';
-import { SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
+import { MODELOS_POR_ANUNCIO_MAXIMO, SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
 import { type MotivoPrecoShopee, MOTIVO_PRECO_SHOPEE } from './errosPreco';
 
 /* -------------------------------------------------------------------------- */
@@ -453,10 +459,10 @@ export function montarItensDePreco(f: FamiliaDePreco, integracaoId: string): Pla
       pular(MOTIVO_PRECO_SHOPEE.semModelos, { linkDocId, itemId });
       continue;
     }
-    if (modelos.length > SHOPEE_UPDATE_PRICE_MAX_MODELS) {
-      // ⚠️ Refused, never split: the item is the unit of the ratio check, and
-      // two calls would let Shopee judge each half against a sibling the other
-      // half is about to move.
+    if (modelos.length > MODELOS_POR_ANUNCIO_MAXIMO) {
+      // More models than a listing can have ⇒ drifted link data. A listing that
+      // only needs more than one CALL is not refused and not split here: the
+      // item stays the unit of the ratio check, so the decision sees it whole.
       pular(MOTIVO_PRECO_SHOPEE.modelosExcedemLimite, { linkDocId, itemId, modelos });
       continue;
     }

@@ -356,7 +356,8 @@ knobs follow the rule above, but:
 - **`SHOPEE_PRICE_PAGE_LIMIT`** — anchors the price job PLANS per dispatch,
   default 25, clamped to [1, 50].
 - **`SHOPEE_PRICE_ITEMS_PER_DISPATCH`** — listings it SENDS per dispatch,
-  default 10, clamped to [1, 10]. ⚠️ The default IS the ceiling, and the
+  default 10, clamped to [1, 10]. A listing of more than 50 models is sent in
+  two calls and counts as two. ⚠️ The default IS the ceiling, and the
   ceiling is the timeout budget: ≈ 20 s per listing at worst is ≈ 200 s of the
   queue's 300 s, so no value the knob accepts can outrun it. The knob only goes
   DOWN; raising the ceiling is a code change on a MEASURED per-listing time,
@@ -613,9 +614,10 @@ the wipe. Create `apps/shopee/functions/.env.deploy` (gitignored):
 # SHOPEE_PRECO_MAX_ALTA_PCT=0
 # Anchors the job PLANS per dispatch, clamped to [1, 50].
 # SHOPEE_PRICE_PAGE_LIMIT=25
-# Listings the job SENDS per dispatch, clamped to [1, 10]. ⚠️ The default IS
-# the ceiling (≈ 20 s per listing at worst, ≈ 200 s of the queue's 300 s): the
-# knob only goes DOWN, and raising the ceiling is a code change, never an env one.
+# Listings the job SENDS per dispatch, clamped to [1, 10]; one of more than 50
+# models counts as two. ⚠️ The default IS the ceiling (≈ 20 s each at worst,
+# ≈ 200 s of the queue's 300 s): the knob only goes DOWN, and raising the
+# ceiling is a code change, never an env one.
 # SHOPEE_PRICE_ITEMS_PER_DISPATCH=10
 # ⚠️ AND THESE TWO BELONG TO APP HOSTING (the manual price push runs in Next).
 # Listed for the pointer only.
