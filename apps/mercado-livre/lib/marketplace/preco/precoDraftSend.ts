@@ -39,10 +39,10 @@
  *  (4) decrease guard (`PRECO_ANTIGO_MAIOR`) unless the caller allows it: no
  *      price the write would replace — the item's, or any fresh legacy
  *      variation's — may go down;
- *  (4b) max-change guard: a move larger than the valve's
- *      `variacaoMaxPct` against ANY current price the write would replace is
- *      refused `VARIACAO_SUSPEITA`, and a listing with no readable current price
- *      `PRECO_ATUAL_DESCONHECIDO` — the bound cannot be measured without one;
+ *  (4b) max-decrease guard: a DROP larger than the valve's `variacaoMaxPct` on
+ *      ANY current price the write would replace is refused `VARIACAO_SUSPEITA`
+ *      (a rise has no limit), and a listing with no readable current price
+ *      `PRECO_ATUAL_DESCONHECIDO` — without one a rise cannot be told from a drop;
  *      then, in `dry-run`, the decision ends here as `SIMULADO` (would send);
  *  (5) build the PRICE-ONLY body (per-variation for legacy `variations[]`);
  *  (6) `PUT /items/{id}` — `PRECO_NAO_MODIFICAVEL` is a terminal skip with NO
@@ -130,7 +130,7 @@ export type PrecoDraftOutcome =
   | { kind: 'enviado'; preco: number; precoAtual: number | null; variacoes: number | null }
   /**
    * `preco` rides only the skips whose point IS the price that was not sent —
-   * `SIMULADO` (the dry run's "would send") and the max-change guard's two
+   * `SIMULADO` (the dry run's "would send") and the max-decrease guard's two
    * codes — so a report row can say "de X para Y" for them.
    */
   | { kind: 'pulado'; code: string; precoAtual: number | null; preco?: number }
@@ -188,7 +188,7 @@ function isPriceNotModifiable(body: unknown): boolean {
   );
 }
 
-/** The codes the valve, the promotion gate and the max-change guard add. */
+/** The codes the valve, the promotion gate and the max-decrease guard add. */
 export const CODIGO_PRECO_VALVULA = {
   desligado: 'PRECO_DESLIGADO',
   foraDoCanario: 'FORA_DO_CANARIO',
@@ -245,7 +245,7 @@ export async function enviarPrecoDraft(
  * The decision log line. One per outcome, structured (`jsonPayload`), so a run
  * reads back with one Cloud Logging filter: `jsonPayload.message="[mercado-livre]
  * preco: decisao"`. WARNING for what needs a human — a refusal by the
- * max-change guard, a failure, a pause, a dead credential; INFO otherwise.
+ * max-decrease guard, a failure, a pause, a dead credential; INFO otherwise.
  */
 function registrarDecisao(
   draft: EnvioPrecoFilaItem,
@@ -396,7 +396,8 @@ async function decidirEEnviar(
     return { kind: 'pulado', code: 'PRECO_ANTIGO_MAIOR', precoAtual: current };
   }
 
-  // ---- (4b) Max-change guard.
+  // ---- (4b) Max-decrease guard: even with the opt-in, no price may fall by more
+  // than the bound. A rise of any size passes.
   const variacao = avaliarVariacao(referencias, draft.preco, valvula.variacaoMaxPct);
   if (!variacao.ok) {
     return { kind: 'pulado', code: variacao.code, precoAtual: current, preco: draft.preco };

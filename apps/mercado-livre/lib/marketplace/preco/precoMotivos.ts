@@ -66,12 +66,12 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
     'Simulação: este preço SERIA enviado ao Mercado Livre. Nada foi alterado no anúncio ' +
     '(MERCADO_LIVRE_MODO_PRECO=dry-run).',
   VARIACAO_SUSPEITA:
-    'Não enviado: o preço novo muda o anúncio mais do que o limite permitido ' +
-    '(MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT). Confira o preço na tabela; se estiver certo, ' +
-    'envie com o limite aumentado.',
+    'Não enviado: o preço novo REDUZ o preço do anúncio (ou de uma das variações dele) mais do ' +
+    'que o limite permitido (MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT). Aumentos não têm limite. ' +
+    'Confira o preço na tabela; se estiver certo, envie com o limite aumentado.',
   PRECO_ATUAL_DESCONHECIDO:
     'Não enviado: o Mercado Livre não informou o preço atual do anúncio, então não dá para ' +
-    'conferir o tamanho da mudança. Confira o anúncio no Mercado Livre.',
+    'saber se o preço novo é um aumento ou uma redução. Confira o anúncio no Mercado Livre.',
   EM_PROMOCAO:
     'Não enviado: o anúncio está com uma promoção ativa no Mercado Livre, e mudar o preço ' +
     'tiraria o anúncio da promoção. Encerre a promoção no Mercado Livre ou envie depois que ela ' +

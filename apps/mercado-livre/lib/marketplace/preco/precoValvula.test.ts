@@ -158,27 +158,58 @@ describe('variacaoPct', () => {
   });
 });
 
-describe('avaliarVariacao', () => {
-  it('passes exactly at the bound, in both directions', () => {
-    expect(avaliarVariacao([100], 130, 30)).toEqual({ ok: true, pior: 30 });
+describe('avaliarVariacao — limits DECREASES only', () => {
+  it('a rise of any size passes', () => {
+    expect(avaliarVariacao([100], 130.04, 30)).toEqual({ ok: true, pior: 30 });
+    expect(avaliarVariacao([40], 90, 30)).toEqual({ ok: true, pior: 125 });
+    expect(avaliarVariacao([49.9], 4990, 30)).toEqual({ ok: true, pior: 9900 });
+  });
+
+  it('a decrease exactly at the bound passes', () => {
     expect(avaliarVariacao([100], 70, 30)).toEqual({ ok: true, pior: -30 });
+    expect(avaliarVariacao([100], 50, 50)).toEqual({ ok: true, pior: -50 });
+    // In floats this drop is 30.000000000000004 % — compared in centavos it is 30 %.
+    expect(avaliarVariacao([1], 0.7, 30)).toEqual({ ok: true, pior: -30 });
   });
 
-  it('refuses just past it on the UNROUNDED move, though the reported figure rounds to the bound', () => {
-    expect(avaliarVariacao([100], 130.04, 30)).toEqual({
+  it('refuses a decrease just past it, though the reported figure rounds to the bound', () => {
+    expect(avaliarVariacao([100], 69.96, 30)).toEqual({
       ok: false,
       code: 'VARIACAO_SUSPEITA',
-      pior: 30,
+      pior: -30,
     });
-    expect(avaliarVariacao([100], 69.96, 30)).toMatchObject({ ok: false });
+    // One centavo past.
+    expect(avaliarVariacao([100], 69.99, 30)).toMatchObject({ ok: false });
   });
 
-  it('judges the WORST reference, and reports that one', () => {
-    expect(avaliarVariacao([48, 20], 50, 30)).toEqual({
-      ok: false,
-      code: 'VARIACAO_SUSPEITA',
-      pior: 150,
-    });
+  // Target 50: the 20 rises 150 %, the 80 falls 37.5 %. By absolute size the rise
+  // is the bigger move, so a guard that kept "the largest move" would pass this.
+  it.each([[[20, 80]], [[80, 20]], [[48, 80, 20]]])(
+    'MIXED %j: a big rise on one price never hides a too-large drop on another',
+    (referencias) => {
+      expect(avaliarVariacao(referencias, 50, 30)).toEqual({
+        ok: false,
+        code: 'VARIACAO_SUSPEITA',
+        pior: -37.5,
+      });
+    },
+  );
+
+  it('MIXED, near-miss: with the drop inside the bound, the big rise is no reason to refuse', () => {
+    expect(avaliarVariacao([20, 60], 50, 30)).toEqual({ ok: true, pior: -16.7 });
+  });
+
+  it('refuses a target that is not a positive, finite price, whatever the bound', () => {
+    for (const alvo of [0, 0.004, -10, Number.NaN, Infinity, -Infinity]) {
+      expect(avaliarVariacao([100], alvo, 30)).toEqual({
+        ok: false,
+        code: 'VARIACAO_SUSPEITA',
+        pior: null,
+      });
+      // A bound of 100 % or more allows any drop, but never a price of zero.
+      expect(avaliarVariacao([100], alvo, 1000)).toMatchObject({ ok: false });
+    }
+    expect(avaliarVariacao([100], 0.01, 1000)).toMatchObject({ ok: true });
   });
 
   it('ignores a zero, negative or non-finite reference, but refuses when none is left', () => {
