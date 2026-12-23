@@ -42,11 +42,11 @@ import {
 } from './entradaEnviar';
 import {
   type LeituraAnuncioLi,
+  cabecalhoDoInicioLi,
   emAndamentoAnuncioLi,
   fichaGuardadaLi,
   lerAnuncioLi,
 } from './estadoAnuncio';
-import { cabecalhoDoInicioLi } from './inicioAnuncio';
 import type { RespostaInicioStatusLi } from './inicioStatus';
 
 /** How many variations' links are read at once. */

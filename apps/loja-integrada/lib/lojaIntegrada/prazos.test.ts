@@ -13,6 +13,7 @@ import {
   PROFUNDIDADE_MAX_KIT,
 } from '@delfrance/schemas';
 
+import { CONCORRENCIA_VINCULOS_CARTAO_LI } from './anuncio/cartaoAnuncio';
 import { MAX_TENTATIVAS_INICIO_LI } from './anuncio/inicioAnuncio';
 import { CONCORRENCIA_ANUNCIO_STATUS_LI } from './anuncio/statusManualAnuncio';
 import { RITMO_LEITURA_LI_MS } from './core/ritmo';
@@ -170,8 +171,8 @@ const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
 ];
 
 /**
- * The routes that start listing jobs (step 11), their cores and those cores' reads: no context load,
- * one enqueue per job.
+ * The listing routes (step 11), their cores and those cores' reads: no context load. Two start jobs,
+ * one enqueue each; the card's only reads.
  */
 const ROTAS_DO_ANUNCIO: readonly (readonly [string, number])[] = [
   ['app/api/marketplace/loja-integrada/publicar/route.ts', 0],
@@ -182,12 +183,16 @@ const ROTAS_DO_ANUNCIO: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/anuncio/statusManualAnuncio.ts', 0],
   ['lib/lojaIntegrada/anuncio/inicioStatus.ts', 0],
   ['lib/lojaIntegrada/anuncio/entradaStatus.ts', 0],
+  ['app/api/marketplace/loja-integrada/conta/[id]/anuncio/[produtoId]/route.ts', 0],
+  ['lib/lojaIntegrada/anuncio/cartaoAnuncio.ts', 0],
 ];
 
 /** The call each of those routes delegates to. */
 const NUCLEO_DA_ROTA_DE_ANUNCIO: Readonly<Record<string, string>> = {
   'app/api/marketplace/loja-integrada/publicar/route.ts': 'iniciarEnviarAnuncioLi(',
   'app/api/marketplace/loja-integrada/anuncio-status/route.ts': 'statusManualAnuncioLi(',
+  'app/api/marketplace/loja-integrada/conta/[id]/anuncio/[produtoId]/route.ts':
+    'lerCartaoAnuncioLi(',
 };
 
 /** The three conta routes, and how many validating calls and re-drives each may make. */
@@ -357,7 +362,7 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
       ...ROTAS_DO_ANUNCIO.map(([a]) => a),
     ].filter((a) => a.startsWith('app/'));
     expect(naPasta.sort()).toEqual(inventariadas.sort());
-    expect(naPasta).toHaveLength(22);
+    expect(naPasta).toHaveLength(23);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {
       const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
@@ -552,11 +557,13 @@ describe('the price routes: they call nothing, and fit the ceiling with their ro
 });
 
 /**
- * The routes that start listing jobs (step 11): they call nothing outside the ERP. The Enviar's worst
+ * The listing routes (step 11): they call nothing outside the ERP. The Enviar's worst
  * case is the largest family it takes, whose variations are read one after another: the links of
  * each, its store id's other owner, and that owner's name (`publicar/route.test.ts` measures those
  * three). A pause's or a resume's is the most products one request takes, each a variation of a main
  * product whose store id another product names (`statusManualAnuncio.test.ts` measures its reads).
+ * The card's is the largest family too, its variations' links read a few at a time
+ * (`cartaoAnuncio.test.ts` measures its reads).
  */
 describe('the listing routes: they call nothing, and fit the ceiling with their rounds', () => {
   const tetoMs = () => {
@@ -605,5 +612,16 @@ describe('the listing routes: they call nothing, and fit the ceiling with their 
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
     // Today's numbers: (3 + 5 × (7 + 16)) rounds × 250 ms + 30 s = 59.5 s.
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(59_500);
+  });
+
+  it('the card’s worst case — the family, then each wave of links — plus margin ≤ the smallest ceiling', () => {
+    // The conta, the document and the main product together; then the variations.
+    const daFamilia = 2;
+    // Beside the waves: the main product's own links, the description, the size chart.
+    const dosVinculos = Math.ceil((MAX_VARIACOES_LI + 2) / CONCORRENCIA_VINCULOS_CARTAO_LI);
+    const rodadas = daFamilia + dosVinculos;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: (2 + 6) rounds × 250 ms + 30 s = 32 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(32_000);
   });
 });

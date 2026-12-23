@@ -28,8 +28,9 @@
  *    normal tabela, a running reconcile, and bulk price sends still queued;
  *  - the listing routes' own (step 11): the listing valve off, a running job, a
  *    stale card (with the stored one's `fichaEm`), a refused produto (with its
- *    `recusas`), a job that could not be queued, a write that kept losing, and a
- *    listing document that does not read.
+ *    `recusas`), a job that could not be queued, a write that kept losing, a
+ *    listing document that does not read, a malformed produto id, and a produto
+ *    that does not exist.
  *
  * ⚠️ The ONE module under `lib/lojaIntegrada/` that imports `next/server`, and
  * therefore the one module step 3's functions bundle must never reach. Nothing
@@ -50,6 +51,7 @@ import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
   CODIGO_ERRO_LI,
+  CODIGO_RECUSA_ANUNCIO_LI,
   type CodigoErroLi,
   type CodigoErroPedidoManualLi,
   type ErroContaLojaIntegrada,
@@ -57,6 +59,7 @@ import {
   MENSAGEM_INICIO_ANUNCIO_LI,
   type RecusaAnuncioLi,
   mensagemDoFimAnuncioLi,
+  mensagemRecusaAnuncioLi,
 } from '@delfrance/schemas';
 
 import type { ValidadeRecusada } from '../conta/validade';
@@ -621,9 +624,10 @@ export function respostaFichaDesatualizada(fichaEm: number | null): NextResponse
 }
 
 /**
- * 422 `LI_ANUNCIO_RECUSADO` — the pre-flight refused the produto: `recusas` says why, without the
- * params its sentences were made from. `fichaEm` is the saved card's stamp; `null` ⇒ nothing was
- * saved, and the field is left out, because a `null` there would read as a stamp.
+ * 422 `LI_ANUNCIO_RECUSADO` — the produto is refused, by the pre-flight or as a variation asked for
+ * its card: `recusas` says why, without the params its sentences were made from. `fichaEm` is the
+ * saved card's stamp; `null` ⇒ nothing was saved, and the field is left out, because a `null` there
+ * would read as a stamp.
  */
 export function respostaAnuncioRecusado(
   recusas: readonly RecusaAnuncioLi[],
@@ -667,6 +671,23 @@ export function respostaAnuncioIlegivel(): NextResponse {
     500,
     CODIGO_ERRO_LI.anuncioIlegivel,
     MENSAGEM_INICIO_ANUNCIO_LI.documentoIlegivel,
+  );
+}
+
+/**
+ * 400 — the `[produtoId]` segment cannot be a produto's document id (`idDocumentoEstoqueLiSchema`).
+ * Answered before anything is read.
+ */
+export function respostaIdDeProdutoInvalido(): NextResponse {
+  return respostaLi(400, CODIGO_ERRO_LI.idInvalido, 'Id de produto inválido.');
+}
+
+/** 404 `LI_PRODUTO_NAO_ENCONTRADO` — no such produto in the ERP. */
+export function respostaProdutoNaoEncontrado(): NextResponse {
+  return respostaLi(
+    404,
+    CODIGO_ERRO_LI.produtoNaoEncontrado,
+    mensagemRecusaAnuncioLi(CODIGO_RECUSA_ANUNCIO_LI.produtoAusente, {}),
   );
 }
 

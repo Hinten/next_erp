@@ -227,6 +227,12 @@ export async function lerAnuncioLi(
   };
 }
 
+/** What a start decides on: `null` with no document, `'ilegivel'` when not even its header reads. */
+export function cabecalhoDoInicioLi(l: LeituraAnuncioLi) {
+  if (l.kind === 'ausente') return null;
+  return (l.kind === 'lido' ? l.doc : l.cabecalho) ?? 'ilegivel';
+}
+
 /** The stored card and its stamp as the listing read shows them; `null` when absent or unreadable. */
 export function fichaGuardadaLi(l: LeituraAnuncioLi): {
   readonly guardada: FichaAnuncioLi | null;

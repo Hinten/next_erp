@@ -134,8 +134,8 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
  * 12), the price routes (`POST …/enviar-precos` and
  * `POST …/conta/[id]/preco/atualizar`, step 13) and the listing routes
- * (`POST …/publicar` and `POST …/anuncio-status`, step 11). The web keys its copy and its
- * decisions on `code`, never on the status alone: a 422 can mean
+ * (`POST …/publicar`, `POST …/anuncio-status` and `GET …/conta/[id]/anuncio/[produtoId]`, step 11).
+ * The web keys its copy and its decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.
  */
@@ -288,9 +288,9 @@ export const CODIGO_ERRO_LI = {
    */
   precoDrenando: 'LI_PRECO_DRENANDO',
   /**
-   * 503 — the listing valve (`LOJA_INTEGRADA_MODO_ANUNCIO`) is `off` on this backend: the listing
-   * route (step 11) reads, saves and enqueues nothing. The state of every environment until the
-   * cutover; retrying does not help.
+   * 503 — the listing valve (`LOJA_INTEGRADA_MODO_ANUNCIO`) is `off` on this backend: a route that
+   * starts a listing job (step 11) reads, saves and enqueues nothing. The state of every environment
+   * until the cutover; retrying does not help.
    */
   anuncioDesligado: 'LI_ANUNCIO_DESLIGADO',
   /** 409 — a listing job of this produto is running. Nothing was saved or enqueued. */
@@ -320,6 +320,8 @@ export const CODIGO_ERRO_LI = {
    * saved or enqueued; retrying does not help.
    */
   anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
+  /** 404 — the produto whose listing card was asked for is not in the ERP. */
+  produtoNaoEncontrado: 'LI_PRODUTO_NAO_ENCONTRADO',
 } as const;
 export type CodigoErroLi = (typeof CODIGO_ERRO_LI)[keyof typeof CODIGO_ERRO_LI];
 

@@ -37,6 +37,7 @@ import { lerEntradaEnviarLi } from './entradaEnviar';
 import {
   type InicioDeAnuncioLi,
   type LeituraAnuncioLi,
+  cabecalhoDoInicioLi,
   emAndamentoAnuncioLi,
   fichaGuardadaLi,
   gravarFichaLi,
@@ -46,7 +47,6 @@ import {
 import {
   type DepsInicioAnuncioLi,
   MAX_TENTATIVAS_INICIO_LI,
-  cabecalhoDoInicioLi,
   enfileirarInicioLi,
 } from './inicioAnuncio';
 

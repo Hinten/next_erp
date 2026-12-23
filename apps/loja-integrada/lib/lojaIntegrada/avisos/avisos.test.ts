@@ -911,8 +911,9 @@ describe('⚠️ the µs boundary: two converting modules, every conversion coun
     expect(arquivos).toContain(avisos);
     expect(arquivos).toContain(dataLi);
     // The three credential routes, the four catalogue reads (step 10), the product import's
-    // five route files, the stock reconcile, the price update and the two manual order routes.
-    expect(rotas.filter((r) => r.includes('conta'))).toHaveLength(16);
+    // five route files, the stock reconcile, the price update, the two manual order routes and the
+    // listing card (step 11).
+    expect(rotas.filter((r) => r.includes('conta'))).toHaveLength(17);
   });
 
   it('this module calls the ms → µs converter exactly twice (agoraUsDe, prazoUsDe)', () => {

@@ -74,6 +74,8 @@
  *  - the two routes that start listing jobs (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`
  *    and `POST …/anuncio-status`, step 11) only enqueue too: the SAME walk, the job itself and the
  *    send runs banned on top;
+ *  - the listing card's route (`ROTA_CARTAO`, `GET …/conta/[id]/anuncio/[produtoId]`, step 11) only
+ *    reads the ERP: that walk again, and it reaches no queue producer either;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock, price and reads queues, and the writes queue
  *    for the listing payload alone (step 11; the one codebase-wide `TASKS_INVOKER_SA` list grants it
@@ -695,6 +697,9 @@ const ROTA_PUBLICAR = `${PASTA_DAS_ROTAS}/publicar/route.ts`;
 
 /** A Pausar or a Reativar of many products (step 11): the same, once per main product. */
 const ROTA_ANUNCIO_STATUS = `${PASTA_DAS_ROTAS}/anuncio-status/route.ts`;
+
+/** What the listing card shows of one product (step 11): Firestore reads alone. */
+const ROTA_CARTAO = `${PASTA_DA_CONTA}/anuncio/[produtoId]/route.ts`;
 
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
@@ -1805,6 +1810,38 @@ describe('lib/lojaIntegrada layout', () => {
   );
 
   it(
+    'the listing card’s route (step 11) only READS the ERP: the stock routes’ rules, not the listing job, and no queue producer',
+    // An import walk of the whole route closure: seconds on a loaded runner.
+    { timeout: 30_000 },
+    () => {
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          [ROTA_CARTAO],
+          lerDoApp,
+          [],
+          [...MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE, ...MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO],
+        ),
+      ).toEqual([]);
+      const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
+      const fecho = fechoDeImportacoes([ROTA_CARTAO], ler, resolverAliasDoApp(ler));
+      // Anti-vacuity: the walk entered the core, the reads, the valves, the auth and the answers.
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          ROTA_CARTAO,
+          'lib/lojaIntegrada/anuncio/cartaoAnuncio.ts',
+          'lib/lojaIntegrada/anuncio/entradaEnviar.ts',
+          'lib/lojaIntegrada/core/leituraDaConta.ts',
+          'lib/lojaIntegrada/core/valvulas.ts',
+          'lib/lojaIntegrada/core/respond.ts',
+          'lib/auth/verifyCaller.ts',
+        ]),
+      );
+      expect(fecho.arquivos).not.toContain(RAIZ_DO_APP_HOSTING);
+      expect(fecho.externos).not.toContain('firebase-admin/functions');
+    },
+  );
+
+  it(
     'the manual order route enqueues without reaching the store client or credential',
     { timeout: 30_000 },
     () => {
@@ -2075,9 +2112,10 @@ describe('lib/lojaIntegrada layout', () => {
       ].map(([rota]) => rota),
       ...daCredencial,
       ROTA_PEDIDO_MANUAL,
+      ROTA_CARTAO,
     ];
     expect(naPasta.sort()).toEqual(listadas.sort());
-    expect(naPasta).toHaveLength(22);
+    expect(naPasta).toHaveLength(23);
   });
 
   it('every route that uses an App Hosting queue producer is covered by the enqueue checks', () => {

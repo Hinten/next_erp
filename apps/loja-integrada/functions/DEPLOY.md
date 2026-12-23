@@ -869,8 +869,8 @@ None of these is a secret and none belongs in Secret Manager. They are read at
 runtime by this nested codebase from the file below. A FEW are also read by the
 `apps/loja-integrada` App Hosting backend, from its own console copy: the read
 switch `LOJA_INTEGRADA_CHAMADAS` (the credential, catalogue, paid re-check and
-import-start routes, the manual stock and price pushes, PRs 12-h and 13-g, and
-the listing routes, step 11), `LOJA_INTEGRADA_MODO_ESTOQUE` (both stock routes,
+import-start routes, the manual stock and price pushes, PRs 12-h and 13-g, and the
+two listing routes that start a job, step 11), `LOJA_INTEGRADA_MODO_ESTOQUE` (both stock routes,
 since PR 12-h, and the listing send), `LOJA_INTEGRADA_MODO_PRECO` (both price
 routes, since PR 13-g, and the listing send), `LOJA_INTEGRADA_MODO_ANUNCIO` and
 the anúncio canary list (the listing routes), the price and stock canary lists
@@ -907,9 +907,9 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # OFF, and it must be set ALIKE here and in the App Hosting console of
 # apps/loja-integrada, whose credential routes read it too (and, since PR
 # 12-h, the manual stock push, since PR 13-g the manual price push and, since
-# step 11, the listing routes, which refuse with it off). Since PR 13-f2 it
-# also starts the nightly reconcile's by-id price reads whenever the price valve
-# is set (no store write under `dry-run`; a 401/403 still parks the conta).
+# step 11, the two listing routes that start a job, which refuse with it off).
+# Since PR 13-f2 it also starts the nightly reconcile's by-id price reads whenever
+# the price valve is set (no store write under `dry-run`; a 401/403 still parks the conta).
 # LOJA_INTEGRADA_CHAMADAS=on
 
 # The region of the four queues (reads, writes, stock and price: one region,
@@ -1030,7 +1030,8 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # `dry-run`, or a family off the canary list, reads the store and sends nothing;
 # `on` with a canary entry writes. The App Hosting backend reads both too (`POST
 # …/publicar` and `POST …/anuncio-status`: 503 with the valve `off`; the list only
-# says whether the click is a simulation).
+# says whether the click is a simulation; `GET …/conta/[id]/anuncio/[produtoId]`, the
+# listing card, shows what both say and never refuses for them).
 # LOJA_INTEGRADA_MODO_WEBHOOK_REGISTRO has no reader yet.
 # ⚠️ STAGING HAZARD. Loja Integrada has no sandbox and the origin is fixed, so a
 # conta holding a token — real or invented — makes our code read LIVE (the
@@ -1189,8 +1190,8 @@ enqueues.
 **The writes queue (master-plan step 7) needs the same three, for its own
 queue.** `filaEscritaLojaIntegrada` is enqueued by the history trigger, the
 varredura timer and a listing job's own steps (step 11), all running as the
-functions runtime SA, and by the listing routes, whose first tasks are enqueued as
-the App Hosting runtime SA. Grants 1 and 3 are per QUEUE and per SERVICE: run
+functions runtime SA, and by the two listing routes that start a job, whose first
+tasks are enqueued as the App Hosting runtime SA. Grants 1 and 3 are per QUEUE and per SERVICE: run
 grant 1 a second time with the queue `filaEscritaLojaIntegrada` in place of
 `filaLeituraLojaIntegrada`, and grant 3 with the service
 `filaescritalojaintegrada` in place of `filaleituralojaintegrada` (or let
@@ -1305,7 +1306,7 @@ them is used on a project, the App Hosting runtime SA needs:
 1. **Grants 1 and 3 on the reads, stock, price and writes queues** — name it in
    `TASKS_INVOKER_SA` beside the functions runtime SA (below), and the deploy
    applies both. Without it the enqueue is refused (a push answers 500 or a
-   `falha` row; the listing routes answer 500 and the card says the job did not
+   `falha` row; a listing job's start answers 500 and the card says it did not
    start) or the task is created and its dispatch 403s with no failure document
    anywhere (a listing's card then stays running).
 2. **Grant 2 on ITSELF** — the Admin SDK stamps the task's OIDC token with the
@@ -1354,8 +1355,10 @@ window, the canary included, is `lib/lojaIntegrada/preco/README.md`, section 15.
 switch unset on both, as the rules above require). ⚠️ **Only the stock reconcile
 route can be exercised end to end before the window**: the two pushes refuse with
 the read switch off, both price routes with the price valve unset on App Hosting
-(503 `LI_PRECO_DESLIGADO`) and the listing routes with the listing valve unset there
-(503 `LI_ANUNCIO_DESLIGADO`), by design.
+(503 `LI_PRECO_DESLIGADO`) and the two listing routes that start a job with the
+listing valve unset there (503 `LI_ANUNCIO_DESLIGADO`), by design. The listing card's
+route (`GET …/conta/[id]/anuncio/[produtoId]`) enqueues nothing, needs no region and
+answers whatever the valves and the switch say.
 
 - **The reconcile route** (the reads queue): POST it for one conta and expect a
   202 with `chamadas: false`; within minutes `reconcileEstoqueLojaIntegrada/atual`
@@ -1383,7 +1386,7 @@ the read switch off, both price routes with the price valve unset on App Hosting
   `roles/cloudtasks.enqueuer`, each service under `roles/run.invoker`. A missing
   `run.invoker` there is the SILENT case: the task is created, its dispatch
   403s, and the push had answered `enfileirado`. Check the writes queue the same
-  way for the listing routes (`filaEscritaLojaIntegrada`, service
+  way for the listing jobs (`filaEscritaLojaIntegrada`, service
   `filaescritalojaintegrada`).
 
 - **In the window, once the read switch is `on` on both surfaces** (a runbook
@@ -1488,7 +1491,7 @@ both bindings, so an identity left out **loses** the role. Since PR 12-h that is
 the functions runtime SA AND the App Hosting runtime SA of `apps/loja-integrada`
 (its operator routes enqueue), and a later deploy that forgets the second
 removes its role: the two manual pushes, the stock reconcile route, "Atualizar
-preços", the manual order import and the listing routes then fail to enqueue, or
+preços", the manual order import and every listing job's start then fail to enqueue, or
 their tasks 403 on dispatch. Name both from the first deploy into a project.
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and
