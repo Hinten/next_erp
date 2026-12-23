@@ -177,9 +177,12 @@ export function KitVariacoesManager({
   // Declared after the ref's effect: the re-check reads that ref.
   const erroNoKit = form?.formState.errors.componentesKit !== undefined;
   const completo = composicao.estado === 'pronto' && composicao.faltando.size === 0;
+  // ⚠️ Depend on `trigger`, never on `form`: `form` changes with every `formState`,
+  // which `trigger` publishes, so an error with another cause would loop for ever.
+  const trigger = form?.trigger;
   useEffect(() => {
-    if (completo && erroNoKit) void form?.trigger('componentesKit');
-  }, [completo, erroNoKit, form]);
+    if (completo && erroNoKit) void trigger?.('componentesKit');
+  }, [completo, erroNoKit, trigger]);
 
   // Report the staged state to the page (`onDirtyChange`). Above the early
   // `return null` below, so a grid hidden by «É kit» off still reports. No
