@@ -25,7 +25,7 @@
  * token, but it is still never logged (it carries the fingerprint). A log line
  * carries its VERSION only (`versaoDaRef`).
  *
- * The FORMAT (`montarRef`, `REF_CONSENTIMENTO`, `versaoDaRef`) lives in the
+ * The FORMAT (`montarRef`, `REF_CONSENTIMENTO`, `REF_SEM_CONCESSAO`, `versaoDaRef`) lives in the
  * import-free `formatoDaRef.ts`, so the logger never reaches this file's
  * `@delfrance/data/admin` import; both are re-exported here, and the import
  * sites stay as they are.
@@ -35,7 +35,7 @@ import type { CredenciaisAmazon } from '@delfrance/schemas';
 
 import { montarRef } from './formatoDaRef';
 
-export { REF_CONSENTIMENTO, montarRef } from './formatoDaRef';
+export { REF_CONSENTIMENTO, REF_SEM_CONCESSAO, montarRef } from './formatoDaRef';
 
 /**
  * The domain prefix. It makes our fingerprint uncorrelatable with a plain

@@ -31,7 +31,8 @@
  *  - (step 2b) the observer seam: outside `core/log.ts`, every observer handed to
  *    the package is exactly `criarObservadorAmazon(…)` as imported from the
  *    logger — the whole value, under its own name, never shadowed — at exactly
- *    four sites (the fourth, step 14's write engine `core/escrita.ts`), and no
+ *    five sites (step 14's write engine `core/escrita.ts` one of them, and since
+ *    W5 the grantless exchange in `core/contexto.ts`), and no
  *    file names the raw event type: it carries the raw query, the credential
  *    ref and the full response text, and only the logger redacts them;
  *  - (step 14, PR 14-b) the package's write-client constructor is named by ONE
@@ -96,8 +97,8 @@
  *    the Easy Ship bulk are named in production code by ONE module,
  *    `agendamento/easyShipAmazon.ts`, across `lib/`, `app/`, `functions/src` and
  *    `scripts/` (the redactor, the logger's local literal and the sanitizer's
- *    bulk-path rows aside); and the observer seam stays at FOUR sites, the
- *    engine's one inside its one client builder;
+ *    bulk-path rows aside); and the observer seam's engine site stays ONE,
+ *    inside its one client builder;
  *  - (step 15, PR 15-c) the scheduling queue has its OWN composition root
  *    (`functions/src/agendadorAgendamento.ts`, the fourth `getFunctions(`
  *    caller); no production file under `agendamento/` makes a Firestore WRITE
@@ -119,7 +120,7 @@
  *    batch entry `executarLoteEscritaAmazon`, has its OWN caller roster, kept
  *    apart from the first entry's; both entries reach the write client through
  *    the engine's one private write helper, so the write-client builder keeps
- *    its three places and the observer seam its four sites;
+ *    its three places and the observer seam its engine site;
  *  - (step 12a, PR 12-c) the batch entry's roster is the send handler alone
  *    (`feeds/enviarFeed.ts`); the jobs queue has its OWN composition root
  *    (`functions/src/agendadorEstoque.ts`, the fifth `getFunctions(` caller),
@@ -1658,8 +1659,66 @@ const NOMEIAM_O_LOTE_DE_ESCRITA = [MOTOR_DE_ESCRITA, ...CHAMADORES_DO_LOTE_DE_ES
 const nomeiaOLoteDeEscrita = (texto: string) =>
   /\bexecutarLoteEscritaAmazon\b/.test(semComentarios(texto));
 
-/** The engine's one private write helper: both entries reach the write client through it. */
+/** The engine's one private write helper: every entry reaches the write client through it. */
 const ESCRITA_UNICA_DO_MOTOR = 'escreverUmaVez';
+
+/* ------------------- W5: the manual entry and the notifications setup ------------------- */
+
+/**
+ * The ONLY production caller of the write engine's THIRD entry, the manual one
+ * (`executarEscritaManualAmazon`, no valve: a person's `--apply` is the gate):
+ * the W5 notifications setup. A roster of its own, apart from the other two —
+ * a flow that called it would write past its valve.
+ */
+const CHAMADORES_DA_ESCRITA_MANUAL: readonly string[] = [
+  'lib/amazon/notificacoes/assinaturaNotificacoes.ts',
+];
+
+/** A CALL of the manual entry, in comment-free code; its own declaration is not one. */
+const CHAMADA_DA_ESCRITA_MANUAL =
+  /(?<!\bfunction\s+)\bexecutarEscritaManualAmazon\s*(?:<[^()]*>\s*)?\(/;
+
+const chamaAEscritaManual = (texto: string) =>
+  CHAMADA_DA_ESCRITA_MANUAL.test(semComentarios(texto));
+
+const nomeiaAEscritaManual = (texto: string) =>
+  /\bexecutarEscritaManualAmazon\b/.test(semComentarios(texto));
+
+/** The W5 module, and its ONE production importer: the person-run script. */
+const MODULO_DA_ASSINATURA = 'lib/amazon/notificacoes/assinaturaNotificacoes.ts';
+const IMPORTADORES_DA_ASSINATURA = ['scripts/notificacoes-assinar.ts'];
+
+/**
+ * Files that NAME a notifications path without calling it, each with why: the
+ * log and fixture redactor keys its allow-list tables by the operation and its
+ * path (its import closure is pinned to `zod` and `@delfrance/core/*` above, so
+ * it cannot reach a client).
+ */
+const NOMEIAM_AS_NOTIFICACOES_SEM_CHAMAR = ['lib/amazon/core/redacao.ts'];
+
+/**
+ * The package's notifications helpers and their grantless exchange. The
+ * helpers are named by the W5 module alone; the exchange by the context
+ * module alone (its third observer site), whose wrapper the W5 module calls.
+ */
+const AJUDANTES_DAS_NOTIFICACOES = [
+  'listarDestinosAmazon',
+  'destinosDaFilaAmazon',
+  'criarDestinoSqsAmazon',
+  'lerAssinaturaAmazon',
+  'criarAssinaturaAmazon',
+] as const;
+const CHAMADA_DAS_NOTIFICACOES = new RegExp(
+  `\\b(?:${[
+    ...AJUDANTES_DAS_NOTIFICACOES,
+    'OPERACAO_LER_DESTINOS',
+    'OPERACAO_CRIAR_DESTINO',
+    'OPERACAO_LER_ASSINATURA',
+    'OPERACAO_CRIAR_ASSINATURA',
+    'CAMINHO_DESTINOS',
+    'CAMINHO_ASSINATURAS',
+  ].join('|')})\\b|\\/notifications\\/v1\\/`,
+);
 
 /* --------------------- step 12a (PR 12-c): the feed wiring --------------------- */
 
@@ -2290,13 +2349,13 @@ describe('the step-2b logger guards', () => {
     );
   });
 
-  it('the observer seam: only criarObservadorAmazon(…) is handed to the package, at exactly 4 sites, and only log.ts names the raw event', () => {
+  it('the observer seam: only criarObservadorAmazon(…) is handed to the package, at exactly 5 sites, and only log.ts names the raw event', () => {
     const fontes = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
     const violacoes = fontes.flatMap((p) => violacoesDoSeam(relApp(p), readFileSync(p, 'utf8')));
     expect(violacoes).toEqual([]);
-    // Anti-vacuity: the four wired sites — the LWA refresh, the SP-API client,
-    // the code exchange, and (step 14, PR 14-b) the write engine's write client
-    // — and the logger itself is exempt.
+    // Anti-vacuity: the five wired sites — the LWA refresh, the SP-API client,
+    // the code exchange, (step 14, PR 14-b) the write engine's write client and
+    // (W5) the grantless exchange — and the logger itself is exempt.
     const sites = fontes.flatMap((p) =>
       [...readFileSync(p, 'utf8').matchAll(new RegExp(SEAM_OK.replace('(', '\\('), 'g'))].map(() =>
         relApp(p),
@@ -2304,6 +2363,7 @@ describe('the step-2b logger guards', () => {
     );
     expect(sites.sort()).toEqual([
       'lib/amazon/conta/conectar.ts',
+      'lib/amazon/core/contexto.ts',
       'lib/amazon/core/contexto.ts',
       'lib/amazon/core/contexto.ts',
       'lib/amazon/core/escrita.ts',
@@ -3631,7 +3691,7 @@ describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
     },
   );
 
-  it('★ (4) the observer seam stays at FOUR sites, and the engine’s ONE site — and its one write-client constructor call — sit inside its one client builder', () => {
+  it('★ (4) the engine keeps ONE observer site — and it, with its one write-client constructor call, sits inside its one client builder', () => {
     const motor = lerDoApp(CONSTRUTOR_DO_CLIENTE_DE_ESCRITA) ?? '';
     expect(motor.split(SEAM_OK)).toHaveLength(2);
     const construtor = textoDaFuncao(motor, CONSTRUTOR_LOCAL_DO_MOTOR) ?? '';
@@ -3644,8 +3704,8 @@ describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
     expect(codigo.match(new RegExp(`\\b${CONSTRUTOR_LOCAL_DO_MOTOR}\\(`, 'g')) ?? []).toHaveLength(
       3,
     );
-    // The seam pin itself (`the observer seam: … at exactly 4 sites`, above) is
-    // unchanged: four sites, the engine's once.
+    // The seam pin itself (`the observer seam: … at exactly 5 sites`, above)
+    // counts the engine's once.
   });
 
   it('the scans flag what they exist for, and nothing alike (near-misses)', () => {
@@ -4146,7 +4206,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     },
   );
 
-  it('★ (3) both entries reach the write client through the ONE private write helper, which holds both builder calls', () => {
+  it('★ (3) every entry (single, batch, W5 manual) reaches the write client through the ONE private write helper, which holds both builder calls', () => {
     const motor = lerDoApp(MOTOR_DE_ESCRITA) ?? '';
     const ajudante = semComentarios(textoDaFuncao(motor, ESCRITA_UNICA_DO_MOTOR) ?? '');
     // The helper holds the LWA client's builder call and the restricted
@@ -4157,7 +4217,11 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     expect(ajudante).toMatch(/\bexecutarComRenovacaoUnica\(/);
     // Each entry calls the helper exactly once and never names the builder or
     // the refresh rule itself.
-    for (const entrada of ['executarEscritaAmazon', 'executarLoteEscritaAmazon']) {
+    for (const entrada of [
+      'executarEscritaAmazon',
+      'executarLoteEscritaAmazon',
+      'executarEscritaManualAmazon',
+    ]) {
       const corpo = semComentarios(textoDaFuncao(motor, entrada) ?? '');
       expect(corpo, entrada).not.toBe('');
       expect(
@@ -8860,5 +8924,118 @@ describe('the step-10 definition routes guards (10-c2)', () => {
       ]);
       expect(semComentarios(texto), rota).not.toMatch(/createReadCache|autorizarPeloEditor/);
     }
+  });
+});
+
+describe('W5: the manual write entry and the notifications setup', () => {
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    `★ the manual entry is CALLED by exactly one production file, the W5 module, and NAMED by no other but the engine: ${CHAMADORES_DA_ESCRITA_MANUAL.join(', ')}`,
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDoChamadorDeSearchOrders();
+      const chamam = fontes
+        .filter((p) => chamaAEscritaManual(readFileSync(p, 'utf8')))
+        .map(relApp)
+        .sort();
+      expect(chamam).toEqual(CHAMADORES_DA_ESCRITA_MANUAL);
+      const nomeiam = fontes
+        .filter((p) => nomeiaAEscritaManual(readFileSync(p, 'utf8')))
+        .map(relApp)
+        .sort();
+      expect(nomeiam).toEqual([MOTOR_DE_ESCRITA, ...CHAMADORES_DA_ESCRITA_MANUAL].sort());
+      // The flows' rosters are untouched: no write flow calls the valve-free entry.
+      for (const chamador of [
+        ...CHAMADORES_DO_MOTOR_DE_ESCRITA,
+        ...CHAMADORES_DO_LOTE_DE_ESCRITA,
+      ]) {
+        expect(nomeiaAEscritaManual(lerDoApp(chamador) ?? ''), chamador).toBe(false);
+      }
+      // Anti-vacuity: the engine declares the entry and does not call it; the
+      // scan read the functions codebase and the scripts.
+      const motor = semComentarios(lerDoApp(MOTOR_DE_ESCRITA) ?? '');
+      expect(motor).toMatch(/\bfunction\s+executarEscritaManualAmazon\s*</);
+      expect(chamaAEscritaManual(motor)).toBe(false);
+      expect(fontes.map(relApp)).toEqual(
+        expect.arrayContaining(['functions/src/index.ts', 'scripts/sanitizar.ts']),
+      );
+    },
+  );
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    `★ the W5 module is imported by ONE production file, the script, and is the ONE caller of the package's notifications helpers: ${MODULO_DA_ASSINATURA}`,
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDoChamadorDeSearchOrders();
+      const importam = fontes
+        .filter((p) =>
+          especificadores(readFileSync(p, 'utf8')).some((e) =>
+            /(?:^|\/)notificacoes\/assinaturaNotificacoes$/.test(e),
+          ),
+        )
+        .map(relApp)
+        .sort();
+      expect(importam).toEqual(IMPORTADORES_DA_ASSINATURA);
+      const nomeiam = fontes
+        .filter((p) => CHAMADA_DAS_NOTIFICACOES.test(semComentarios(readFileSync(p, 'utf8'))))
+        .map(relApp)
+        .sort();
+      expect(nomeiam.filter((p) => !NOMEIAM_AS_NOTIFICACOES_SEM_CHAMAR.includes(p))).toEqual([
+        MODULO_DA_ASSINATURA,
+      ]);
+      // The exemption is real: the redactor names the paths (its table rows)
+      // and none of the helpers.
+      expect(nomeiam).toEqual(expect.arrayContaining(NOMEIAM_AS_NOTIFICACOES_SEM_CHAMAR));
+      for (const isento of NOMEIAM_AS_NOTIFICACOES_SEM_CHAMAR) {
+        const texto = semComentarios(lerDoApp(isento) ?? '');
+        for (const ajudante of AJUDANTES_DAS_NOTIFICACOES) {
+          expect(texto, `${isento}: ${ajudante}`).not.toMatch(new RegExp(`\\b${ajudante}\\b`));
+        }
+      }
+      // The grantless exchange: the package's by the context module alone, its
+      // wrapper by the context module (declaration) and the W5 module alone.
+      const nomeiamATroca = (re: RegExp) =>
+        fontes
+          .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+          .map(relApp)
+          .sort();
+      expect(nomeiamATroca(/\btrocarCredenciaisCliente\b/)).toEqual([
+        'lib/amazon/core/contexto.ts',
+      ]);
+      expect(nomeiamATroca(/\btrocarCredenciaisClienteAmazon\b/)).toEqual([
+        'lib/amazon/core/contexto.ts',
+        MODULO_DA_ASSINATURA,
+      ]);
+      // Anti-vacuity: the one caller calls every helper.
+      const modulo = semComentarios(lerDoApp(MODULO_DA_ASSINATURA) ?? '');
+      for (const ajudante of AJUDANTES_DAS_NOTIFICACOES) {
+        expect(modulo, ajudante).toMatch(new RegExp(`\\b${ajudante}\\s*\\(`));
+      }
+    },
+  );
+
+  it('the manual-entry and notifications scans flag what they exist for, and nothing alike (near-misses)', () => {
+    for (const fonte of [
+      'const r = await executarEscritaManualAmazon({ contexto });',
+      'executarEscritaManualAmazon<R>({ contexto });',
+    ]) {
+      expect(chamaAEscritaManual(fonte), fonte).toBe(true);
+      expect(chamaOMotorDeEscrita(fonte), fonte).toBe(false);
+      expect(chamaOLoteDeEscrita(fonte), fonte).toBe(false);
+    }
+    for (const fonte of [
+      'export async function executarEscritaManualAmazon<R>(e: E) {}',
+      '// executarEscritaManualAmazon(e)',
+      'const r = await executarEscritaAmazon({ valvula });',
+      'const x = executarEscritaManualAmazonDepois(e);',
+    ]) {
+      expect(chamaAEscritaManual(fonte), fonte).toBe(false);
+    }
+    expect(nomeiaAEscritaManual('const m = executarEscritaManualAmazon;')).toBe(true);
+    expect(CHAMADA_DAS_NOTIFICACOES.test("fetch('/notifications/v1/destinations')")).toBe(true);
+    expect(CHAMADA_DAS_NOTIFICACOES.test('criarAssinaturaAmazon(escritor, e)')).toBe(true);
+    expect(CHAMADA_DAS_NOTIFICACOES.test('const notificacoesV1 = 1;')).toBe(false);
+    expect(CHAMADA_DAS_NOTIFICACOES.test('lerAssinaturaAmazonDepois(x)')).toBe(false);
   });
 });

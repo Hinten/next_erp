@@ -253,6 +253,7 @@ describe('the class hierarchy', () => {
       'tipo-produto',
       'feed',
       'definicao',
+      'notificacao',
     ];
     const mensagens = new Set<string>();
     for (const motivo of motivos) {

@@ -23,6 +23,14 @@
 export const REF_CONSENTIMENTO = 'consentimento';
 
 /**
+ * The label a GRANTLESS exchange runs under (`grant_type=client_credentials`,
+ * the person-run W5 script's notifications setup). It names no seller and no
+ * stored credential, so nothing is ever stored or parked under it, and it can
+ * never equal a versioned ref (no hex, no dot) or {@link REF_CONSENTIMENTO}.
+ */
+export const REF_SEM_CONCESSAO = 'sem-concessao';
+
+/**
  * `<16 lowercase hex>.<autorizadoEmMs>`: the fingerprint, a dot, and the
  * consent's millisecond start without a leading zero (an epoch in ms is never
  * `0`, and a leading zero would give one version two spellings).
@@ -43,7 +51,7 @@ export function montarRef(fingerprint: string, autorizadoEmMs: number): string {
 
 /**
  * The version of a ref — its millisecond suffix, as a number — or `null` for
- * {@link REF_CONSENTIMENTO}, anything outside {@link FORMATO_REF}, a suffix past
+ * {@link REF_CONSENTIMENTO}, {@link REF_SEM_CONCESSAO}, anything outside {@link FORMATO_REF}, a suffix past
  * `Number.MAX_SAFE_INTEGER`, or a value longer than the package's limit. Pure
  * and total: any input, never a throw.
  */

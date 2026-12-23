@@ -124,6 +124,11 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   imports them, never the reverse), and the CEP lookup is the STRUCTURAL port
   `BuscadorCepAmazon`. Never import the importer, `destinos.ts` or
   `@delfrance/core/cep` into `notificacao.ts`, not even by type.
+- W5 (the SQS destination + the `ORDER_CHANGE` subscription) is the person-run
+  `notificacoes:assinar` (`scripts/notificacoes-assinar.README.md`; decisions in
+  `notificacoes/assinaturaNotificacoes.ts`): dry run by default, the relay's SOURCE queue only
+  (`NOME_FILA_RELAY_AMAZON`), never moves a subscription. `AMAZON_APPLICATION_ID` must be the
+  app that subscribed (the private one), or every delivery drops as `aplicacao-estrangeira`.
 
 ## Functions codebase (step 3)
 
@@ -460,8 +465,10 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   `escrever`. The single-target entry has exactly four callers, one per write flow
   (`nfe/processarNfe.ts`, `agendamento/executarAgendamento.ts`, `estoque/processarEstoque.ts`,
   `preco/processarPreco.ts`); the batch entry `executarLoteEscritaAmazon` exactly one, the feed
-  send `feeds/enviarFeed.ts` (`CHAMADORES_DO_LOTE_DE_ESCRITA`). The label route adds no caller:
-  it runs through `executarAgendamento.ts`.
+  send `feeds/enviarFeed.ts` (`CHAMADORES_DO_LOTE_DE_ESCRITA`); the VALVE-FREE manual entry
+  `executarEscritaManualAmazon` exactly one, the W5 module `notificacoes/assinaturaNotificacoes.ts`
+  (`CHAMADORES_DA_ESCRITA_MANUAL`), imported only by `scripts/notificacoes-assinar.ts`: never
+  call it from a flow. The label route adds no caller: it runs through `executarAgendamento.ts`.
 - `nfe/tarefaNfe.ts`, `nfe/motivosNfe.ts` and `nfe/pedidoNfe.ts` stay LIGHT: they sit in the NF-e
   trigger's EXACT D11 closure (`ENTRADAS_DO_GATILHO_NFE`, checked against
   `PROIBIDOS_NO_GATILHO_NFE` by `violacoesD11`, type edges walked) — no SP-API value import,
@@ -535,16 +542,18 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   Never `console.*`, never a second logger. A shared module that logs untyped campos
   (`escreverAviso`) gets the app's `warn` through `warnNaoTipado`.
 - ONE line per Amazon call, built by `criarObservadorAmazon` and handed to the package's
-  hook at EXACTLY four sites: the LWA refresh and the SP-API client (`core/contexto.ts`;
+  hook at EXACTLY five sites: the LWA refresh, the grantless exchange (W5, the
+  `notificacoes:assinar` script's only) and the SP-API client (`core/contexto.ts`;
   callers pass `registro` — flow, attempt, task/notification ids — and the loader writes
   `logger` and `conta` LAST), the code exchange (`conta/conectar.ts`), and the write
   engine's one client builder (`core/escrita.ts`, step 14; labelled the loader's way; since
   step 15 it builds the LWA write client AND every restricted client, each with its OWN
-  observer, so the count stays four). Only `core/log.ts` names the raw event type;
+  observer, so the engine keeps one site). Only `core/log.ts` names the raw event type;
   `estrutura.test.ts` refuses any other observer (inline, forwarded, shorthand, combined,
   shadowed, renamed).
 - The line is a projection (`CHAVES_DA_LINHA`, 27 keys): envelope by grammar, the redacted
-  path + query, `credencial` (`lwa-acesso` / `rdt` / `lwa-refresh` / `lwa-codigo`), the ref's
+  path + query, `credencial` (`lwa-acesso` / `rdt` / `lwa-refresh` / `lwa-codigo` /
+  `lwa-sem-concessao`), the ref's
   VERSION only, codes through the closed `CODIGOS_ERRO_AMAZON` (`<outro>` otherwise). `rdt`
   (step 15) is an SP-API call sent with a Restricted Data Token — the Easy Ship bulk, listed
   in `OPERACOES_COM_TOKEN_RESTRITO_AMAZON`, a LOCAL literal (the logger may import the
@@ -567,7 +576,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
 - ⚠️ **The observer must never throw.** The package rethrows an observer's error in place
   of the outcome, and at the code exchange the state is already consumed: a throwing
   logger loses the seller's grant. `log.ts` and `redacao.ts` have no `catch` — they are
-  total by construction; the totality matrix covers every outcome the four call sites can
+  total by construction; the totality matrix covers every outcome the five call sites can
   emit. A write client's observer matters most: a throw there would hide whether a write landed.
 - Never log `err.message` of an `AmazonError` (it embeds the path, which can carry a seller
   id): log `err.name`, the status and the codes. `estrutura.test.ts` refuses a `.message`
