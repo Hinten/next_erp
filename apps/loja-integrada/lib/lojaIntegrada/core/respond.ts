@@ -25,7 +25,11 @@
  *    no depósito, and a push over its children bound (with `limite` and
  *    `encontrados`);
  *  - the price routes' own (step 13, PR 13-g): the price valve off, a conta with no
- *    normal tabela, a running reconcile, and bulk price sends still queued.
+ *    normal tabela, a running reconcile, and bulk price sends still queued;
+ *  - the listing route's own (step 11): the listing valve off, a running job, a
+ *    stale card (with the stored one's `fichaEm`), a refused produto (with its
+ *    `recusas`), a job that could not be queued, a write that kept losing, and a
+ *    listing document that does not read.
  *
  * ⚠️ The ONE module under `lib/lojaIntegrada/` that imports `next/server`, and
  * therefore the one module step 3's functions bundle must never reach. Nothing
@@ -33,9 +37,9 @@
  *
  * ⚠️ `issues` carries field PATHS only. No envelope built here carries a token,
  * a fingerprint, a ref, a body or a pedido's data: every sentence is a literal here, comes from
- * `erros.ts` (built from the conta id and paths) or `conta/validade.ts` (an
- * already-validated civil date at most), or is a validation verdict's `motivo`,
- * which the package builds without the token or any body text.
+ * the listing messages module of `@delfrance/schemas`, from `erros.ts` (built from the conta id
+ * and paths) or `conta/validade.ts` (an already-validated civil date at most), or is a validation
+ * verdict's `motivo`, which the package builds without the token or any body text.
  */
 import { NextResponse } from 'next/server';
 import type { z } from 'zod';
@@ -43,10 +47,16 @@ import { formatIsoNoFuso } from '@delfrance/core/datetime';
 import { camposInvalidos, resumirCampos } from '@delfrance/core/wire';
 import type { ValidacaoTokenLi } from '@delfrance/integrations-loja-integrada';
 import {
+  ACAO_ANUNCIO_LI,
+  CODIGO_ANUNCIO_LI,
   CODIGO_ERRO_LI,
   type CodigoErroLi,
   type CodigoErroPedidoManualLi,
+  type ErroContaLojaIntegrada,
   FUSO_FISCAL,
+  MENSAGEM_INICIO_ANUNCIO_LI,
+  type RecusaAnuncioLi,
+  mensagemDoFimAnuncioLi,
 } from '@delfrance/schemas';
 
 import type { ValidadeRecusada } from '../conta/validade';
@@ -148,6 +158,10 @@ export interface ExtrasDoEnvelopeLi {
    */
   readonly limite?: number;
   readonly encontrados?: number;
+  /** Why a listing cannot be sent, on `LI_ANUNCIO_RECUSADO` only. */
+  readonly recusas?: NonNullable<ErroContaLojaIntegrada['recusas']>;
+  /** The stored listing card's stamp; a `null` (it has none) is sent. */
+  readonly fichaEm?: number | null;
 }
 
 /** One envelope. Every refusal below goes through here. */
@@ -168,6 +182,8 @@ export function respostaLi(
       ...(extras.execucaoId === undefined ? {} : { execucaoId: extras.execucaoId }),
       ...(extras.limite === undefined ? {} : { limite: extras.limite }),
       ...(extras.encontrados === undefined ? {} : { encontrados: extras.encontrados }),
+      ...(extras.recusas === undefined ? {} : { recusas: extras.recusas }),
+      ...(extras.fichaEm === undefined ? {} : { fichaEm: extras.fichaEm }),
     },
     { status: httpStatus },
   );
@@ -569,6 +585,88 @@ export function respostaPrecoDrenando(ateMs: number): NextResponse {
     `Ainda há envios de preço da Loja Integrada na fila, até por volta de ${quando} (horário de ` +
       'Brasília). Nada foi enfileirado: peça de novo depois disso, ou envie produtos específicos ' +
       'pela tela de produtos.',
+  );
+}
+
+/**
+ * 503 `LI_ANUNCIO_DESLIGADO` — the listing valve (`LOJA_INTEGRADA_MODO_ANUNCIO`) is `off` on this
+ * backend (unset, blank or any value but the exact `dry-run`/`on`): answered before any read, with
+ * nothing saved or enqueued (step 11).
+ */
+export function respostaAnuncioDesligado(): NextResponse {
+  return respostaLi(
+    503,
+    CODIGO_ERRO_LI.anuncioDesligado,
+    'O envio de anúncios da Loja Integrada está desligado neste backend (até a migração, ou por ' +
+      'configuração). Nada foi enviado nem salvo.',
+  );
+}
+
+/** 409 `LI_ANUNCIO_EM_ANDAMENTO` — a listing job of this produto is running. Nothing was saved. */
+export function respostaAnuncioEmAndamento(): NextResponse {
+  return respostaLi(409, CODIGO_ERRO_LI.anuncioEmAndamento, MENSAGEM_INICIO_ANUNCIO_LI.emAndamento);
+}
+
+/**
+ * 409 `LI_FICHA_DESATUALIZADA` — the page was opened on an older card. `fichaEm` is the stored
+ * card's stamp, `null` when it has none. Nothing was saved.
+ */
+export function respostaFichaDesatualizada(fichaEm: number | null): NextResponse {
+  return respostaLi(
+    409,
+    CODIGO_ERRO_LI.fichaDesatualizada,
+    MENSAGEM_INICIO_ANUNCIO_LI.fichaDesatualizada,
+    { fichaEm },
+  );
+}
+
+/**
+ * 422 `LI_ANUNCIO_RECUSADO` — the pre-flight refused the produto: `recusas` says why, without the
+ * params its sentences were made from. `fichaEm` is the saved card's stamp; `null` ⇒ nothing was
+ * saved, and the field is left out, because a `null` there would read as a stamp.
+ */
+export function respostaAnuncioRecusado(
+  recusas: readonly RecusaAnuncioLi[],
+  fichaEm: number | null,
+): NextResponse {
+  const [unica] = recusas;
+  return respostaLi(
+    422,
+    CODIGO_ERRO_LI.anuncioRecusado,
+    recusas.length === 1 && unica !== undefined
+      ? unica.mensagem
+      : 'O produto não foi enviado. Corrija os itens da lista e envie de novo.',
+    {
+      recusas: recusas.map(({ codigo, produtoId, mensagem }) => ({ codigo, produtoId, mensagem })),
+      ...(fichaEm === null ? {} : { fichaEm }),
+    },
+  );
+}
+
+/**
+ * 503 `LI_ANUNCIO_NAO_INICIADO` — the job's first task could not be queued, in the sentence the
+ * listing document stores for it. The card was saved, stamped `fichaEm`.
+ */
+export function respostaAnuncioNaoIniciado(fichaEm: number): NextResponse {
+  return respostaLi(
+    503,
+    CODIGO_ERRO_LI.anuncioNaoIniciado,
+    mensagemDoFimAnuncioLi(ACAO_ANUNCIO_LI.enviar, CODIGO_ANUNCIO_LI.fila, {}),
+    { fichaEm },
+  );
+}
+
+/** 503 `LI_ANUNCIO_EM_CONFLITO` — the write kept losing to another writer. Nothing was enqueued. */
+export function respostaAnuncioEmConflito(): NextResponse {
+  return respostaLi(503, CODIGO_ERRO_LI.anuncioEmConflito, MENSAGEM_INICIO_ANUNCIO_LI.emConflito);
+}
+
+/** 500 `LI_ANUNCIO_ILEGIVEL` — the listing document does not read. Nothing was written. */
+export function respostaAnuncioIlegivel(): NextResponse {
+  return respostaLi(
+    500,
+    CODIGO_ERRO_LI.anuncioIlegivel,
+    MENSAGEM_INICIO_ANUNCIO_LI.documentoIlegivel,
   );
 }
 

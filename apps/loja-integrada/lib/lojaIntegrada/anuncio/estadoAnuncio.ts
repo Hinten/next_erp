@@ -1,10 +1,12 @@
 /**
- * Every write to a listing document `anunciosLojaIntegrada/{contaId}:{produtoId}` made by a listing
- * dispatch (master plan step 11): the reservation before a store write, the checkpoint, the end
- * stamp, the fact merge and the stamp of an error on a step another dispatch named.
+ * Every write to a listing document `anunciosLojaIntegrada/{contaId}:{produtoId}` (master plan step
+ * 11). A listing dispatch's: the reservation before a store write, the checkpoint, the end stamp,
+ * the fact merge and the stamp of an error on a step another dispatch named. A click's: the start of
+ * a job, and the typed card alone.
  *
- * Root rule 7, tier 1 only: every write is `update(patch, { lastUpdateTime })` on the version the
- * writer last read or wrote. No multi-document atomic read-and-write here, so no inventory row.
+ * Root rule 7: tier 1, `update(patch, { lastUpdateTime })` on the version the writer last read or
+ * wrote; tier 0, `create`, for a click's first document. No multi-document atomic read-and-write
+ * here, so no inventory row.
  * The Admin SDK retries a commit with the same precondition, so a write that LANDED and lost only
  * its reply comes back as a 9: every write re-reads and counts it as written when the stored
  * document holds its patch (`guardaOPatchLi`). The checkpoint and the end stamp are judged on
@@ -15,10 +17,11 @@
  * **Facts and decisions.** A FACT (`emEscrita`, `ocultos`, `intencao`, `descricaoNaLoja`, `fotos`)
  * says what the store holds or may hold, and lands for whoever holds the job: a dispatch that lost
  * the job still merges its facts. A DECISION (`seq`, `passo`, `estado`, the card) lands only for the
- * owner, and carries `despacho` and `atualizadoEm`; a pure fact merge carries neither. A map is
- * written WHOLE (an ERP id may hold a dot, which a field path would split), rebuilt from the stored
- * raw map, and a `tirar` removes an entry only while it still holds the value the step judged — an
- * entry another dispatch rewrote meanwhile survives.
+ * owner, and carries `despacho` and `atualizadoEm`; a pure fact merge carries neither, and nor does a
+ * save of the typed card (`ficha`, `fichaEm`), which belongs to no run. A map is written WHOLE (an ERP
+ * id may hold a dot, which a field path would split), rebuilt from the stored raw map, and a `tirar`
+ * removes an entry only while it still holds the value the step judged — an entry another dispatch
+ * rewrote meanwhile survives.
  *
  * Every stamp is in milliseconds.
  */
@@ -687,18 +690,18 @@ export type InicioGravadoLi =
   | { readonly kind: 'perdido'; readonly leitura: LeituraAnuncioLi };
 
 /**
- * The start of a job. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
- * tier 1 on the read's version, an unreadable document included (its decisions are reset, its facts
- * stay). Lost ⇒ ours only when the fresh document holds our decisions (a lost reply; a fact merge
- * landing meanwhile does not count against it), otherwise `perdido` with that read. A transient
- * gRPC failure of the write may hide one that landed: judged by the same read, and rethrown when
- * the document does not hold ours.
+ * What a click writes: `montar` gives the fields, over the stored document or over none. Absent ⇒
+ * tier 0 `create` of the whole document; stored ⇒ tier 1 on the read's version, an unreadable
+ * document included (what `montar` leaves out stays). Lost ⇒ ours only when the fresh document holds
+ * our fields (a lost reply; a fact merge landing meanwhile does not count against it), otherwise
+ * `perdido` with that read. A transient gRPC failure of the write may hide one that landed: judged
+ * by the same read, and rethrown when the document does not hold ours.
  */
-export async function gravarInicioAnuncioLi(
+async function gravarCliqueLi(
   db: Firestore,
   alvo: { readonly contaId: string; readonly produtoId: string },
   leitura: LeituraAnuncioLi,
-  inicio: InicioDeAnuncioLi,
+  montar: (bruto: BrutoAnuncioLi | null) => Record<string, unknown>,
 ): Promise<InicioGravadoLi> {
   let decisoes: Record<string, unknown>;
   let passageira: { readonly err: unknown } | null = null;
@@ -706,7 +709,7 @@ export async function gravarInicioAnuncioLi(
     const doc = anuncioLojaIntegradaSchema.parse({
       contaId: alvo.contaId,
       produtoId: alvo.produtoId,
-      ...decisoesDoInicioLi(null, inicio),
+      ...montar(null),
     });
     try {
       const { writeTime } = await refAnuncioLi(db, alvo.contaId, alvo.produtoId).create(doc);
@@ -717,7 +720,7 @@ export async function gravarInicioAnuncioLi(
     }
     decisoes = decisaoSemFatosLi(doc);
   } else {
-    const patch = parsePatch(decisoesDoInicioLi(leitura.bruto, inicio));
+    const patch = parsePatch(montar(leitura.bruto));
     let r: DesfechoAtualizacaoLi;
     try {
       r = await atualizarGuardadoLi(db, alvo, leitura.versao, patch);
@@ -737,4 +740,31 @@ export async function gravarInicioAnuncioLi(
   }
   if (passageira !== null) throw passageira.err;
   return { kind: 'perdido', leitura: fresca };
+}
+
+/** The start of a job: its decisions are reset, the facts stay as stored. */
+export async function gravarInicioAnuncioLi(
+  db: Firestore,
+  alvo: { readonly contaId: string; readonly produtoId: string },
+  leitura: LeituraAnuncioLi,
+  inicio: InicioDeAnuncioLi,
+): Promise<InicioGravadoLi> {
+  return gravarCliqueLi(db, alvo, leitura, (bruto) => decisoesDoInicioLi(bruto, inicio));
+}
+
+/**
+ * Saves the typed card alone, for a click that starts nothing: neither a job field nor the decision
+ * stamp moves. With no document yet, a new one that never ran.
+ */
+export async function gravarFichaLi(
+  db: Firestore,
+  alvo: { readonly contaId: string; readonly produtoId: string },
+  leitura: LeituraAnuncioLi,
+  cartao: { readonly ficha: FichaAnuncioLi; readonly fichaEm: number },
+): Promise<InicioGravadoLi> {
+  return gravarCliqueLi(db, alvo, leitura, (bruto) =>
+    bruto === null
+      ? { acao: ACAO_ANUNCIO_LI.enviar, estado: ESTADO_ANUNCIO_LI.rascunho, ...cartao }
+      : { ...cartao },
+  );
 }

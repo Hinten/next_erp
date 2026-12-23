@@ -399,8 +399,10 @@ that sends nothing.
 
 Since PR 13-g the App Hosting backend reads its OWN copy of `LOJA_INTEGRADA_MODO_PRECO`, in the
 operator's two routes: not exactly `dry-run` or `on` ⇒ 503 before any read. It stays UNSET there
-before the window (the decision below is functions only), and both surfaces are then set alike. It
-parses the canary list with the valve and never applies it, and reads no other price variable.
+before the window (the decision below is functions only), and both surfaces are then set alike.
+Those routes parse the canary list with the valve and never apply it; the listing send (step 11)
+reads both, to refuse a new variation whose price could not follow. That backend reads no other
+price variable.
 
 **Before the window — decided by the owner (2026-11-27).**
 `LOJA_INTEGRADA_MODO_PRECO=dry-run`, functions only, is the ONE price value allowed before the

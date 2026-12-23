@@ -1,7 +1,7 @@
 /**
- * The start of an Enviar (master plan step 11), through the Enviar rig: the pre-flight, a running
- * job, a stale card, an unreadable listing document, two clicks at once, lost writes and a failed
- * enqueue. Every value is invented; nothing here may reach a store.
+ * The start of an Enviar (master plan step 11), through the Enviar rig: the pre-flight and the card
+ * a refused click keeps, a running job, a stale card, an unreadable listing document, two clicks at
+ * once, lost writes and a failed enqueue. Every value is invented; nothing here may reach a store.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
@@ -48,6 +48,21 @@ const montar = () => montarEnviarLi({ passos: PASSOS_COM_FOTOS_LI });
 function escreverPorFora(rig: RigEnviarLi, over: DocData): void {
   rig.db.seed(rig.caminhos.doc, { ...rig.db.ler(rig.caminhos.doc), ...over });
 }
+
+/** The ERP's variation loses its name, which the pre-flight refuses. Returns the correction. */
+function tirarNomeDoFilho(rig: RigEnviarLi): () => void {
+  const caminho = `produtos/${FILHO_ENVIAR_LI}`;
+  const { nome, ...resto } = rig.db.ler(caminho) ?? {};
+  rig.db.seed(caminho, { ...resto, nome: '' });
+  return () => {
+    rig.db.seed(caminho, { ...resto, nome });
+  };
+}
+
+type RespostaDoClique = Awaited<ReturnType<RigEnviarLi['clicarEnviar']>>;
+
+const codigos = (r: RespostaDoClique) =>
+  r.kind === 'recusado' ? r.recusas.map((x) => x.codigo) : r.kind;
 
 /**
  * A finished Enviar of `ficha`, started at the clock: its card stored with that stamp. The clock
@@ -98,6 +113,15 @@ describe('a click on an idle product', () => {
     ]);
   });
 
+  it.each([
+    { mostrar: true, baixarPreco: false },
+    { mostrar: false, baixarPreco: true },
+  ])('one choice never stands for the other: %j', async (opcoes) => {
+    const rig = montar();
+    await rig.clicarEnviar({ opcoes });
+    expect(rig.lido()).toMatchObject({ opcoes });
+  });
+
   it('⚠️ NEAR-MISS: the default choices ⇒ stored as given, no absence', async () => {
     const rig = montar();
     await rig.clicarEnviar();
@@ -120,33 +144,25 @@ describe('the pre-flight refuses', () => {
       CODIGO_RECUSA_ANUNCIO_LI.contaInativa,
     ],
     ['a variation as the product', () => FILHO_ENVIAR_LI, CODIGO_RECUSA_ANUNCIO_LI.naoERaiz],
-  ] as const)('%s ⇒ recusado, nothing written, nothing queued', async (_c, preparar, codigo) => {
-    const rig = montar();
-    const produtoId = preparar(rig);
-    const r = await rig.clicarEnviar({ produtoId });
-    expect(r.kind === 'recusado' ? r.recusas.map((x) => x.codigo) : r).toEqual([codigo]);
-    expect(rig.db.escritas).toEqual([]);
-    expect(rig.fila.chamadas).toEqual([]);
-  });
-
-  it('an Enviar running AND an inactive conta ⇒ recusado: the pre-flight is answered first', async () => {
-    const rig = montar();
-    expect((await rig.clicarEnviar()).kind).toBe('iniciado');
-    const conta = caminhoConta(CONTA_ENVIAR_LI);
-    rig.db.seed(conta, { ...rig.db.ler(conta), ativo: false });
-    const r = await rig.clicarEnviar();
-    expect(r.kind === 'recusado' ? r.recusas.map((x) => x.codigo) : r).toEqual([
-      CODIGO_RECUSA_ANUNCIO_LI.contaInativa,
-    ]);
-    expect(rig.fila.chamadas).toHaveLength(1);
-  });
+    ['no such produto', () => 'prod-ausente', CODIGO_RECUSA_ANUNCIO_LI.produtoAusente],
+  ] as const)(
+    '%s ⇒ recusado with no card stamp, nothing written, nothing queued',
+    async (_c, preparar, codigo) => {
+      const rig = montar();
+      const r = await rig.clicarEnviar({ produtoId: preparar(rig) });
+      expect(codigos(r)).toEqual([codigo]);
+      expect(r).toMatchObject({ fichaEm: null });
+      expect(rig.db.escritas).toEqual([]);
+      expect(rig.fila.chamadas).toEqual([]);
+    },
+  );
 
   it.each([
     ['closed (the rig’s default)', undefined, [CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado]],
     ['open', 'abertas' as const, []],
   ])(
-    'a variation not yet in the store, the price and stock flows %s ⇒ `fluxo-fechado` as they say',
-    async (_c, filas, codigos) => {
+    'a variation not yet in the store, the price and stock flows %s ⇒ `fluxo-fechado` as they say, the card stored',
+    async (_c, filas, esperadas) => {
       const rig = montarEnviarLi({
         passos: PASSOS_COM_FOTOS_LI,
         familia: { segundoFilho: {} },
@@ -157,9 +173,138 @@ describe('the pre-flight refuses', () => {
         .delete();
       const r = await rig.clicarEnviar();
       const recusas = r.kind === 'recusado' ? r.recusas.map((x) => x.codigo) : [];
-      expect(recusas.filter((c) => c === CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado)).toEqual(codigos);
+      expect(recusas.filter((c) => c === CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado)).toEqual(esperadas);
+      expect(r).toMatchObject({ kind: 'recusado', fichaEm: AGORA_MS });
+      expect(rig.lido()).toMatchObject({ ficha: FICHA_ENVIAR_LI, fichaEm: AGORA_MS });
     },
   );
+});
+
+describe('a refused click keeps the typed card', () => {
+  const SEM_NOME = [CODIGO_RECUSA_ANUNCIO_LI.nomeVazio];
+  const ESCOLHAS = {
+    opcoes: { mostrar: true, baixarPreco: true },
+    ausenciaConfirmada: 'ausencia-1',
+  };
+
+  it('no document yet ⇒ one that never ran, with the card and its stamp; the click’s choices are not stored, nothing queued', async () => {
+    const rig = montar();
+    tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, ...ESCOLHAS });
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm: AGORA_MS });
+    expect(rig.lido()).toMatchObject({
+      acao: ACAO_ANUNCIO_LI.enviar,
+      estado: E.rascunho,
+      execucao: null,
+      ficha: OUTRA_FICHA,
+      fichaEm: AGORA_MS,
+      opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: null,
+    });
+    expect(rig.fila.chamadas).toEqual([]);
+  });
+
+  it('over a job that ended ⇒ the card and its stamp move, everything else byte for byte as it was', async () => {
+    const rig = montar();
+    const guardadaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    escreverPorFora(rig, {
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.skuJaExiste,
+      codigoDe: ACAO_ANUNCIO_LI.enviar,
+      mensagem: 'frase do envio',
+      ocultos: { [FILHO_ENVIAR_LI]: 501 },
+    });
+    const antes = rig.bruto();
+    tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({
+      ficha: OUTRA_FICHA,
+      fichaVistaEm: guardadaEm,
+      ...ESCOLHAS,
+    });
+    const fichaEm = guardadaEm + MINUTO_MS;
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm });
+    expect(rig.bruto()).toEqual({ ...antes, ficha: OUTRA_FICHA, fichaEm });
+  });
+
+  it('the corrected click, from a page holding the returned stamp ⇒ iniciado', async () => {
+    const rig = montar();
+    const corrigir = tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA });
+    if (r.kind !== 'recusado') throw new TypeError('esperava uma recusa');
+    corrigir();
+    rig.relogio.agoraMs += MINUTO_MS;
+    expect((await rig.clicarEnviar({ fichaVistaEm: r.fichaEm })).kind).toBe('iniciado');
+    expect(rig.lido()).toMatchObject({
+      estado: E.executando,
+      ficha: FICHA_ENVIAR_LI,
+      fichaEm: AGORA_MS + MINUTO_MS,
+    });
+  });
+
+  it('the same refused click twice from one page ⇒ saved twice; ⚠️ NEAR-MISS: another card from that page ⇒ ficha-desatualizada, the stored card kept', async () => {
+    const rig = montar();
+    tirarNomeDoFilho(rig);
+    await rig.clicarEnviar({ ficha: OUTRA_FICHA });
+    rig.relogio.agoraMs += MINUTO_MS;
+    const fichaEm = AGORA_MS + MINUTO_MS;
+    const segunda = await rig.clicarEnviar({ ficha: OUTRA_FICHA });
+    expect(codigos(segunda)).toEqual(SEM_NOME);
+    expect(segunda).toMatchObject({ fichaEm });
+    const antes = rig.bruto();
+    expect(antes).toMatchObject({ ficha: OUTRA_FICHA, fichaEm });
+    expect(await rig.clicarEnviar({ ficha: FICHA_ENVIAR_LI })).toEqual({
+      kind: 'ficha-desatualizada',
+      produtoId: RAIZ_ENVIAR_LI,
+      fichaEm,
+    });
+    expect(rig.bruto()).toEqual(antes);
+  });
+
+  it('over a running job ⇒ em-andamento, the document byte for byte as it was', async () => {
+    const rig = montar();
+    await rig.clicarEnviar();
+    const antes = rig.bruto();
+    tirarNomeDoFilho(rig);
+    expect((await rig.clicarEnviar({ ficha: OUTRA_FICHA })).kind).toBe('em-andamento');
+    expect(rig.bruto()).toEqual(antes);
+  });
+
+  it('the typed card is the one judged: the stored one passes, a typed text the store does not take ⇒ recusado; the stored text now too long, a typed one that fits ⇒ iniciado', async () => {
+    const rig = montar();
+    const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    const grande = { ...FICHA_ENVIAR_LI, descricao: 'é'.repeat(51_201) };
+    const r = await rig.clicarEnviar({ ficha: grande, fichaVistaEm: vistaEm });
+    expect(codigos(r)).toEqual([CODIGO_RECUSA_ANUNCIO_LI.descricaoGrande]);
+    if (r.kind !== 'recusado') throw new TypeError('esperava uma recusa');
+    expect(rig.lido()).toMatchObject({ ficha: grande });
+    rig.relogio.agoraMs += MINUTO_MS;
+    expect((await rig.clicarEnviar({ fichaVistaEm: r.fichaEm })).kind).toBe('iniciado');
+  });
+
+  it('over a job with no decision for the whole window ⇒ the card moves, that job as it was', async () => {
+    const rig = montar();
+    await rig.clicarEnviar();
+    const antes = rig.bruto();
+    rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: AGORA_MS });
+    const fichaEm = AGORA_MS + PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm });
+    expect(rig.bruto()).toEqual({ ...antes, ficha: OUTRA_FICHA, fichaEm });
+  });
+
+  it('a stored card that does not read ⇒ replaced by the typed one', async () => {
+    const rig = montar();
+    const guardadaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    escreverPorFora(rig, { ficha: 'nao-e-uma-ficha' });
+    tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: guardadaEm });
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ficha: OUTRA_FICHA });
+  });
 });
 
 describe('over a running job', () => {
@@ -170,6 +315,23 @@ describe('over a running job', () => {
     rig.relogio.agoraMs += MINUTO_MS;
     expect(await rig.clicarEnviar()).toEqual({ kind: 'em-andamento', produtoId: RAIZ_ENVIAR_LI });
     expect(rig.bruto()).toEqual(antes);
+    expect(rig.fila.chamadas).toHaveLength(1);
+  });
+
+  it('an Enviar running AND an inactive conta ⇒ em-andamento, nothing written, only the listing document read', async () => {
+    const rig = montar();
+    expect((await rig.clicarEnviar()).kind).toBe('iniciado');
+    const conta = caminhoConta(CONTA_ENVIAR_LI);
+    rig.db.seed(conta, { ...rig.db.ler(conta), ativo: false });
+    const antes = {
+      escritas: rig.db.escritas.length,
+      leituras: rig.db.leituras.length,
+      consultas: rig.db.consultas.length,
+    };
+    expect((await rig.clicarEnviar()).kind).toBe('em-andamento');
+    expect(rig.db.escritas).toHaveLength(antes.escritas);
+    expect(rig.db.leituras.slice(antes.leituras)).toEqual([rig.caminhos.doc]);
+    expect(rig.db.consultas).toHaveLength(antes.consultas);
     expect(rig.fila.chamadas).toHaveLength(1);
   });
 
@@ -234,6 +396,21 @@ describe('a stale card', () => {
 });
 
 describe('an unreadable listing document', () => {
+  it('not even its header reads ⇒ documento-ilegivel, nothing written, nothing queued, the family not read', async () => {
+    const rig = montar();
+    await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    escreverPorFora(rig, { estado: 'estado-futuro' });
+    const antes = rig.bruto();
+    const leituras = rig.db.leituras.length;
+    expect(await rig.clicarEnviar({ ficha: OUTRA_FICHA })).toEqual({
+      kind: 'documento-ilegivel',
+      produtoId: RAIZ_ENVIAR_LI,
+    });
+    expect(rig.db.leituras.slice(leituras)).toEqual([rig.caminhos.doc]);
+    expect(rig.bruto()).toEqual(antes);
+    expect(rig.fila.chamadas).toHaveLength(1);
+  });
+
   it('its stamp does not read, the page shows none ⇒ iniciado, and the click repairs it', async () => {
     const rig = montar();
     await enviadoAntes(rig, FICHA_ENVIAR_LI);
@@ -287,7 +464,7 @@ describe('an unreadable listing document', () => {
 describe('races', () => {
   it('two clicks at once: the first lands between the second’s read and write ⇒ the second em-andamento, ONE job, ONE task', async () => {
     const rig = montar();
-    let primeira: Awaited<ReturnType<RigEnviarLi['clicarEnviar']>> | null = null;
+    let primeira: RespostaDoClique | null = null;
     rig.db.antesDaProximaEscrita(rig.caminhos.doc, async () => {
       primeira = await rig.clicarEnviar();
     });
@@ -296,6 +473,157 @@ describe('races', () => {
     expect(primeira).toMatchObject({ kind: 'iniciado', execucao: 'exec-clique-2' });
     expect(rig.lido().execucao).toBe('exec-clique-2');
     expect(rig.fila.chamadas).toMatchObject([{ payload: { execucao: 'exec-clique-2', seq: 0 } }]);
+  });
+
+  it('two clicks in the same millisecond over a finished job ⇒ the second em-andamento, the first’s run kept, ONE task', async () => {
+    const rig = montar();
+    const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, async () => {
+      expect((await rig.clicarEnviar({ fichaVistaEm: vistaEm })).kind).toBe('iniciado');
+    });
+    expect((await rig.clicarEnviar({ fichaVistaEm: vistaEm })).kind).toBe('em-andamento');
+    expect(rig.lido()).toMatchObject({ execucao: 'exec-clique-3' });
+    expect(rig.fila.chamadas).toHaveLength(2);
+  });
+
+  it.each([
+    ['refused', 'recusado', true],
+    ['accepted', 'iniciado', false],
+  ] as const)(
+    'a click %s, the clock moving during its write ⇒ %s with the stamp the document holds',
+    async (_c, esperado, recusar) => {
+      const rig = montar();
+      if (recusar) tirarNomeDoFilho(rig);
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        rig.relogio.agoraMs += 5;
+      });
+      expect(await rig.clicarEnviar()).toMatchObject({ kind: esperado, fichaEm: AGORA_MS });
+      expect(rig.lido()).toMatchObject({ fichaEm: AGORA_MS });
+    },
+  );
+
+  it.each([
+    ['refused', true],
+    ['accepted', false],
+  ])(
+    'a click %s, the document no longer readable between its read and its write ⇒ documento-ilegivel, nothing written over it',
+    async (_c, recusar) => {
+      const rig = montar();
+      const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      if (recusar) tirarNomeDoFilho(rig);
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        escreverPorFora(rig, { estado: 'estado-futuro' });
+      });
+      const antes = rig.bruto();
+      const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: vistaEm });
+      expect(r).toEqual({ kind: 'documento-ilegivel', produtoId: RAIZ_ENVIAR_LI });
+      expect(rig.bruto()).toEqual({ ...antes, estado: 'estado-futuro' });
+      expect(rig.fila.chamadas).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['another Enviar', (rig: RigEnviarLi) => rig.clicarEnviar()],
+    ['a Pausar', (rig: RigEnviarLi) => rig.iniciar(ACAO_ANUNCIO_LI.pausar)],
+  ])(
+    'a refused click, %s starting between its read and its save ⇒ em-andamento, that job untouched',
+    async (_c, comecar) => {
+      const rig = montar();
+      const corrigir = tirarNomeDoFilho(rig);
+      let doOutro: DocData | undefined;
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, async () => {
+        corrigir();
+        expect((await comecar(rig)).kind).toBe('iniciado');
+        doOutro = rig.bruto();
+      });
+      expect((await rig.clicarEnviar({ ficha: OUTRA_FICHA })).kind).toBe('em-andamento');
+      expect(doOutro).toMatchObject({ estado: E.executando });
+      expect(rig.bruto()).toEqual(doOutro);
+      expect(rig.fila.chamadas).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['refused', true],
+    ['accepted', false],
+  ])(
+    'a click %s, another card saved between its read and its write ⇒ ficha-desatualizada, that card kept, nothing queued',
+    async (_c, recusar) => {
+      const rig = montar();
+      const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      if (recusar) tirarNomeDoFilho(rig);
+      const deOutro = { ficha: { ...FICHA_ENVIAR_LI, marca: 2 }, fichaEm: vistaEm + 1 };
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        escreverPorFora(rig, deOutro);
+      });
+      expect(await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: vistaEm })).toEqual({
+        kind: 'ficha-desatualizada',
+        produtoId: RAIZ_ENVIAR_LI,
+        fichaEm: deOutro.fichaEm,
+      });
+      expect(rig.bruto()).toMatchObject({ ...deOutro, estado: E.concluido });
+      expect(rig.fila.chamadas).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['refused', 'recusado', true],
+    ['accepted', 'iniciado', false],
+  ] as const)(
+    'a click %s, a fact landing between its read and its write ⇒ %s on the second turn, the fact kept, the stamp answered is the stored one',
+    async (_c, esperado, recusar) => {
+      const rig = montar();
+      const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      if (recusar) tirarNomeDoFilho(rig);
+      const fato = { ocultos: { [FILHO_ENVIAR_LI]: 501 } };
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        escreverPorFora(rig, fato);
+        rig.relogio.agoraMs += 1;
+      });
+      const fichaEm = rig.relogio.agoraMs + 1;
+      const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: vistaEm });
+      expect(r).toMatchObject({ kind: esperado, fichaEm });
+      expect(rig.bruto()).toMatchObject({ ...fato, ficha: OUTRA_FICHA, fichaEm });
+    },
+  );
+
+  it('a lost write ⇒ the ERP is not read again', async () => {
+    const leiturasDoErp = async (perdas: number) => {
+      const rig = montar();
+      await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      for (let i = 0; i < perdas; i++) {
+        rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+          escreverPorFora(rig, { execucao: `exec-outro-${String(i)}` });
+        });
+      }
+      const antes = { leituras: rig.db.leituras.length, consultas: rig.db.consultas.length };
+      expect((await rig.clicarEnviar()).kind).toBe('iniciado');
+      return {
+        leituras: rig.db.leituras.slice(antes.leituras).filter((c) => c !== rig.caminhos.doc),
+        consultas: rig.db.consultas.length - antes.consultas,
+      };
+    };
+    const semPerda = await leiturasDoErp(0);
+    expect(semPerda.leituras).toContain(`produtos/${RAIZ_ENVIAR_LI}`);
+    expect(await leiturasDoErp(1)).toEqual(semPerda);
+  });
+
+  it('a refused click beaten three times ⇒ em-conflito, the typed card not stored; ⚠️ NEAR-MISS: twice ⇒ saved', async () => {
+    for (const [vezes, esperado, ficha] of [
+      [3, 'em-conflito', FICHA_ENVIAR_LI],
+      [2, 'recusado', OUTRA_FICHA],
+    ] as const) {
+      const rig = montar();
+      const fichaVistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      tirarNomeDoFilho(rig);
+      for (let i = 0; i < vezes; i++) {
+        rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+          escreverPorFora(rig, { execucao: `exec-outro-${String(i)}` });
+        });
+      }
+      expect((await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm })).kind).toBe(esperado);
+      expect(rig.lido()).toMatchObject({ ficha });
+    }
   });
 
   it('beaten three times ⇒ em-conflito, nothing queued; ⚠️ NEAR-MISS: twice ⇒ iniciado, ONE task', async () => {
@@ -326,8 +654,14 @@ describe('the enqueue fails', () => {
       const rig = montar();
       if (caso === 'desligado') rig.fila.desligado = true;
       else rig.fila.falha = falhaDoFunctions('unknown-error', 503);
-      expect(await rig.clicarEnviar()).toEqual({ kind: 'fila', produtoId: RAIZ_ENVIAR_LI });
+      expect(await rig.clicarEnviar()).toEqual({
+        kind: 'fila',
+        produtoId: RAIZ_ENVIAR_LI,
+        fichaEm: AGORA_MS,
+      });
       expect(rig.lido()).toMatchObject({
+        ficha: FICHA_ENVIAR_LI,
+        fichaEm: AGORA_MS,
         estado: E.erro,
         codigo: CODIGO_ANUNCIO_LI.fila,
         codigoDe: ACAO_ANUNCIO_LI.enviar,

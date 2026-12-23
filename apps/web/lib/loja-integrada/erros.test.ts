@@ -289,6 +289,20 @@ describe('descreverFalhaCredencialLi — every code the credential routes answer
     CODIGO_ERRO_LI.precoDrenando,
   ]);
 
+  /**
+   * The codes only the listing route answers (step 11: publish). The credential
+   * panel never calls it; its refusals always carry the backend's own sentence.
+   */
+  const SO_DAS_ROTAS_DO_ANUNCIO = new Set<string>([
+    CODIGO_ERRO_LI.anuncioDesligado,
+    CODIGO_ERRO_LI.anuncioEmAndamento,
+    CODIGO_ERRO_LI.fichaDesatualizada,
+    CODIGO_ERRO_LI.anuncioRecusado,
+    CODIGO_ERRO_LI.anuncioNaoIniciado,
+    CODIGO_ERRO_LI.anuncioEmConflito,
+    CODIGO_ERRO_LI.anuncioIlegivel,
+  ]);
+
   it.each(
     Object.values(CODIGO_ERRO_LI).filter(
       (c) =>
@@ -297,7 +311,8 @@ describe('descreverFalhaCredencialLi — every code the credential routes answer
         !SO_DAS_ROTAS_DO_CATALOGO.has(c) &&
         !SO_DAS_ROTAS_DA_IMPORTACAO.has(c) &&
         !SO_DAS_ROTAS_DE_ESTOQUE.has(c) &&
-        !SO_DAS_ROTAS_DE_PRECO.has(c),
+        !SO_DAS_ROTAS_DE_PRECO.has(c) &&
+        !SO_DAS_ROTAS_DO_ANUNCIO.has(c),
     ),
   )('%s is described by its code, never by the backend sentence', (code) => {
     // The status is one no branch keys on, so only the code can pick the copy.

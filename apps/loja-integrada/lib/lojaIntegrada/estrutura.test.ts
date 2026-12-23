@@ -71,10 +71,13 @@
  *  - the two operator PRICE routes (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`: the manual push
  *    `POST …/enviar-precos` and "Atualizar preços" `POST …/conta/[id]/preco/atualizar`, step 13, PR
  *    13-g) only enqueue too: the SAME walk, the price send run banned on top;
+ *  - the route that starts a listing job (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`,
+ *    step 11) only enqueues too: the SAME walk, the job itself and the send runs banned on top;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
- *    its own queues: the App Hosting root the stock, price and reads queues, never the writes one
- *    (the one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
- *    keeps it off), and the price root (step 13) the price queue alone;
+ *    its own queues: the App Hosting root the stock, price and reads queues, and the writes queue
+ *    for the listing payload alone (step 11; the one codebase-wide `TASKS_INVOKER_SA` list grants it
+ *    enqueue on the whole queue, so this pin is what keeps the write-back's tasks off it), and the
+ *    price root (step 13) the price queue alone;
  *  - the write chokepoint (the write engine's requirement 9, step 7), matched by FULL path in
  *    non-test source: only `core/contextoEscrita.ts` builds a write client; only
  *    `core/escrita.ts` names a package write operation or a write-client method; the write
@@ -428,8 +431,11 @@ function violacoesDaRotaSemChamada(entradas: readonly string[], lerBruto: Leitor
 /** The paid re-check route (step 15): ERP reads, then ONE read through the context loader. */
 const ROTA_PAGAMENTO = 'app/api/marketplace/loja-integrada/pedidos/[pedidoId]/pagamento/route.ts';
 
+/** The folder of every operator route. */
+const PASTA_DAS_ROTAS = 'app/api/marketplace/loja-integrada';
+
 /** The conta route family's folder: the credential routes and the catalogue reads (step 10). */
-const PASTA_DA_CONTA = 'app/api/marketplace/loja-integrada/conta/[id]';
+const PASTA_DA_CONTA = `${PASTA_DAS_ROTAS}/conta/[id]`;
 
 /** The catalogue core every catalogue route delegates to. */
 const NUCLEO_DO_CATALOGO = 'lib/lojaIntegrada/catalogo/catalogo.ts';
@@ -683,8 +689,44 @@ const ROTA_ENVIO_PRECO = 'app/api/marketplace/loja-integrada/enviar-precos/route
 /** "Atualizar preços" (step 13, PR 13-g): ONE named first slice, with its request, on the reads queue. */
 const ROTA_ATUALIZAR_PRECO = `${PASTA_DA_CONTA}/preco/atualizar/route.ts`;
 
+/** An Enviar (step 11): the listing document, then the job's first task on the writes queue. */
+const ROTA_PUBLICAR = `${PASTA_DAS_ROTAS}/publicar/route.ts`;
+
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
+
+/**
+ * Why the App Hosting root (source `fonte`) binds the WRITES queue, whose name is `nomeDaFila`, to
+ * more than a listing job's first task; empty when it does not. The queue also carries the status
+ * write-back and its sweep, which only the functions codebase may enqueue.
+ */
+function violacoesDaFilaDeEscritaNaRaiz(fonte: string, nomeDaFila: string): string[] {
+  const codigo = semComentarios(fonte);
+  const violacoes: string[] = [];
+  const usos = codigo.match(/\bFILA_ESCRITA_LI\b/g)?.length ?? 0;
+  if (usos !== 2) {
+    violacoes.push(`names the constant ${String(usos)} times, not its import and one use`);
+  }
+  if (
+    !/criarAgendadorAnuncioLi\(\{\s*fila: \(\) => filaDoAppHosting<TarefaAnuncioLi>\(FILA_ESCRITA_LI\)/.test(
+      codigo,
+    )
+  ) {
+    violacoes.push('does not bind it as the listing producer’s queue');
+  }
+  if (
+    !/import \{ FILA_ESCRITA_LI \} from ['"]\.\.\/lojaIntegrada\/rastreio\/agendadorEscrita['"]/.test(
+      codigo,
+    )
+  ) {
+    violacoes.push('takes more than the name from its module');
+  }
+  if (codigo.includes(nomeDaFila)) violacoes.push('names the queue by its literal');
+  if (/AgendadorEscrita|FilaEscrita(?!_)|TarefaEscrita|VarreduraEscrita/.test(codigo)) {
+    violacoes.push('names the write-back’s producer or payload');
+  }
+  return violacoes;
+}
 
 /**
  * The operator's stock routes (step 12, PR 12-h), with the core each delegates to: each only
@@ -708,6 +750,19 @@ const ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI: readonly (readonly [string, string])[]
 const ROTAS_DE_ENFILEIRAMENTO_PRECO_LI: readonly (readonly [string, string])[] = [
   [ROTA_ENVIO_PRECO, 'lib/lojaIntegrada/preco/envioManualPrecoLi.ts'],
   [ROTA_ATUALIZAR_PRECO, 'lib/lojaIntegrada/preco/atualizacaoPrecoLi.ts'],
+];
+
+/** The route that starts a listing job (step 11), with its core: walked exactly as the stock ones. */
+const ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI: readonly (readonly [string, string])[] = [
+  [ROTA_PUBLICAR, 'lib/lojaIntegrada/anuncio/inicioEnviar.ts'],
+];
+
+/** What that route may additionally never reach: the job itself, and the send runs beside it. */
+const MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO = [
+  'lib/lojaIntegrada/anuncio/despachoAnuncio.ts',
+  'lib/lojaIntegrada/anuncio/criacaoAnuncio.ts',
+  'lib/lojaIntegrada/rastreio/notificacaoEscrita.ts',
+  'lib/lojaIntegrada/preco/processarPreco.ts',
 ];
 
 /**
@@ -1681,6 +1736,8 @@ describe('lib/lojaIntegrada layout', () => {
         contaGate,
         RAIZ_DO_APP_HOSTING,
         'lib/lojaIntegrada/core/valvulas.ts',
+        'lib/lojaIntegrada/anuncio/agendadorAnuncio.ts',
+        'lib/lojaIntegrada/rastreio/agendadorEscrita.ts',
         'lib/lojaIntegrada/estoque/agendadorEstoque.ts',
         'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
         'lib/lojaIntegrada/preco/agendadorPreco.ts',
@@ -1721,6 +1778,24 @@ describe('lib/lojaIntegrada layout', () => {
         'lib/lojaIntegrada/preco/contaDoPrecoLi.ts',
         MODULOS_FORA_DO_GATILHO_DE_PRECO,
       );
+    },
+  );
+
+  it.each(ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI)(
+    'the listing route %s (step 11) only ENQUEUES: the stock routes’ rules, and neither the listing job nor a send run',
+    // An import walk of the whole route closure: seconds on a loaded runner.
+    { timeout: 30_000 },
+    (rota, nucleo) => {
+      conferirRotaDeEnfileiramento(
+        rota,
+        nucleo,
+        'lib/lojaIntegrada/core/leituraDaConta.ts',
+        MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO,
+      );
+      // Anti-vacuity: each banned module is a file of this app.
+      for (const proibido of MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO) {
+        expect(lerDoApp(proibido), proibido).not.toBeNull();
+      }
     },
   );
 
@@ -1807,7 +1882,7 @@ describe('lib/lojaIntegrada layout', () => {
   });
 
   it(
-    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock, price and reads queues, never the writes queue',
+    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock, price and reads queues, and the writes queue for the listing payload alone',
     { timeout: 30_000 },
     () => {
       const chamaGetFunctions = (texto: string) =>
@@ -1835,7 +1910,7 @@ describe('lib/lojaIntegrada layout', () => {
       };
       const FILAS: Readonly<Record<string, string>> = {
         FILA_ESCRITA_LI: valorDaFila(
-          'lib/lojaIntegrada/rastreio/notificacaoEscrita.ts',
+          'lib/lojaIntegrada/rastreio/agendadorEscrita.ts',
           'FILA_ESCRITA_LI',
         ),
         FILA_ESTOQUE_LI: valorDaFila(
@@ -1867,14 +1942,70 @@ describe('lib/lojaIntegrada layout', () => {
         'functions/src/agendadorEscrita.ts': ['FILA_ESCRITA_LI'],
         'functions/src/agendadorEstoque.ts': ['FILA_ESTOQUE_LI'],
         'functions/src/agendadorPreco.ts': ['FILA_PRECO_LI'],
-        [RAIZ_DO_APP_HOSTING]: ['FILA_ESTOQUE_LI', 'FILA_LEITURA_LI', 'FILA_PRECO_LI'],
+        [RAIZ_DO_APP_HOSTING]: [
+          'FILA_ESCRITA_LI',
+          'FILA_ESTOQUE_LI',
+          'FILA_LEITURA_LI',
+          'FILA_PRECO_LI',
+        ],
       });
-      // ⚠️ The App Hosting SA holds enqueue rights on the WRITES queue anyway (`TASKS_INVOKER_SA`
-      // is one list): its root names neither that queue nor the writes producer, in any form.
-      const raizAppHosting = semComentarios(lerDoApp(RAIZ_DO_APP_HOSTING) ?? '');
-      expect(raizAppHosting).not.toMatch(/\bFILA_ESCRITA_LI\b/);
-      expect(raizAppHosting).not.toContain(FILAS.FILA_ESCRITA_LI ?? '');
-      expect(raizAppHosting).not.toMatch(/filaEscrita|agendadorEscrita|AgendadorEscrita/i);
+      // ⚠️ The App Hosting SA holds enqueue rights on the whole WRITES queue (`TASKS_INVOKER_SA` is
+      // one list): what its root may put there is the listing payload, and nothing else.
+      const raiz = lerDoApp(RAIZ_DO_APP_HOSTING) ?? '';
+      const naRaiz = (fonte: string) =>
+        violacoesDaFilaDeEscritaNaRaiz(fonte, FILAS.FILA_ESCRITA_LI ?? '');
+      expect(naRaiz(raiz)).toEqual([]);
+      // No other file of the app may name that queue, so none binds it past the root's one use.
+      expect(
+        fontesDoApp
+          .filter((p) => filasDe(semComentarios(lerDoApp(p) ?? '')).includes('FILA_ESCRITA_LI'))
+          .sort(),
+      ).toEqual([
+        'functions/src/agendadorEscrita.ts',
+        'functions/src/filaEscrita.ts',
+        'functions/src/index.ts',
+        RAIZ_DO_APP_HOSTING,
+        'lib/lojaIntegrada/rastreio/agendadorEscrita.ts',
+      ]);
+      const trocada = (de: string, por: string): string => {
+        expect(raiz).toContain(de);
+        return raiz.replace(de, por);
+      };
+      const nomeada3 = 'names the constant 3 times, not its import and one use';
+      expect(
+        naRaiz(`${raiz}\nexport const f = () => filaDoAppHosting<unknown>(FILA_ESCRITA_LI);\n`),
+      ).toEqual([nomeada3]);
+      expect(naRaiz(`${raiz}\nconst f = FILA_ESCRITA_LI;\n`)).toEqual([nomeada3]);
+      expect(
+        naRaiz(
+          trocada('<TarefaAnuncioLi>(FILA_ESCRITA_LI)', '<TarefaFilaEscritaLi>(FILA_ESCRITA_LI)'),
+        ),
+      ).toEqual([
+        'does not bind it as the listing producer’s queue',
+        'names the write-back’s producer or payload',
+      ]);
+      expect(
+        naRaiz(
+          trocada(
+            'import { FILA_ESCRITA_LI }',
+            'import { FILA_ESCRITA_LI, criarAgendadorEscritaLi }',
+          ),
+        ),
+      ).toEqual([
+        'takes more than the name from its module',
+        'names the write-back’s producer or payload',
+      ]);
+      expect(
+        naRaiz(
+          `${raiz}\nexport const f = () => filaDoAppHosting<unknown>('${FILAS.FILA_ESCRITA_LI ?? ''}');\n`,
+        ),
+      ).toEqual(['names the queue by its literal']);
+      // ⚠️ NEAR-MISS: the same names in a comment bind nothing.
+      expect(
+        naRaiz(
+          `${raiz}\n// FILA_ESCRITA_LI, '${FILAS.FILA_ESCRITA_LI ?? ''}', criarAgendadorEscritaLi\n`,
+        ),
+      ).toEqual([]);
       // ⚠️ NEAR-MISS (synthetic): a literal-bound writes producer IS seen, a comment naming it is not.
       expect(
         filasDe(
@@ -1917,42 +2048,31 @@ describe('lib/lojaIntegrada layout', () => {
     expect(de(CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE[0] ?? '')).toEqual([]);
   });
 
-  it('every route under the conta folder is covered by the read, enqueue, call-free or credential checks', () => {
+  it('every operator route is covered by exactly one of the read, enqueue, call-free or credential checks', () => {
     const naPasta = arquivosTs(RAIZ_APP)
       .map(relApp)
-      .filter((p) => p.startsWith(`${PASTA_DA_CONTA}/`) && p.endsWith('/route.ts'));
-    const listadas = new Set(ROTAS_DE_LEITURA_LI.map(([rota]) => rota));
-    const semChamada = new Set(ROTAS_SEM_CHAMADA_LI.map(([rota]) => rota));
-    const deEnfileiramento = new Set(ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI.map(([rota]) => rota));
-    const dePreco = new Set(ROTAS_DE_ENFILEIRAMENTO_PRECO_LI.map(([rota]) => rota));
+      .filter((p) => p.startsWith(`${PASTA_DAS_ROTAS}/`) && p.endsWith('/route.ts'));
     // The status route calls nothing, and the credential routes read the conta uncached and
     // validate a candidate token: each has its own guard (`prazos.test.ts`), and none goes
     // through the context loader.
-    const daCredencial = new Set([
+    const daCredencial = [
       `${PASTA_DA_CONTA}/route.ts`,
       `${PASTA_DA_CONTA}/credencial/route.ts`,
       `${PASTA_DA_CONTA}/credencial/validade/route.ts`,
-    ]);
-    expect(
-      naPasta.filter(
-        (p) =>
-          !listadas.has(p) &&
-          !semChamada.has(p) &&
-          !daCredencial.has(p) &&
-          !deEnfileiramento.has(p) &&
-          !dePreco.has(p) &&
-          p !== ROTA_PEDIDO_MANUAL,
-      ),
-    ).toEqual([]);
-    // Anti-vacuity: the scan found the four catalogue routes and the import's start, the import's
-    // four job routes (status, cancel, report, tax-review list), and the three credential ones.
-    expect(naPasta.filter((p) => listadas.has(p))).toHaveLength(5);
-    expect(naPasta.filter((p) => semChamada.has(p))).toHaveLength(5);
-    expect(naPasta.filter((p) => daCredencial.has(p))).toHaveLength(3);
-    // The operator's stock reconcile (step 12, PR 12-h) and "Atualizar preços" (step 13, PR 13-g);
-    // the two pushes live outside the conta folder.
-    expect(naPasta.filter((p) => deEnfileiramento.has(p))).toEqual([ROTA_RECONCILIAR_ESTOQUE]);
-    expect(naPasta.filter((p) => dePreco.has(p))).toEqual([ROTA_ATUALIZAR_PRECO]);
+    ];
+    const listadas = [
+      ...[
+        ...ROTAS_DE_LEITURA_LI,
+        ...ROTAS_SEM_CHAMADA_LI,
+        ...ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI,
+        ...ROTAS_DE_ENFILEIRAMENTO_PRECO_LI,
+        ...ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI,
+      ].map(([rota]) => rota),
+      ...daCredencial,
+      ROTA_PEDIDO_MANUAL,
+    ];
+    expect(naPasta.sort()).toEqual(listadas.sort());
+    expect(naPasta).toHaveLength(21);
   });
 
   it('every route that uses an App Hosting queue producer is covered by the enqueue checks', () => {
@@ -1962,13 +2082,15 @@ describe('lib/lojaIntegrada layout', () => {
       .filter((p) => /lib\/firebase\/filasLi['"]/.test(semComentarios(lerDoApp(p) ?? '')));
     expect(produtoras.sort()).toEqual(
       [
-        ...[...ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI, ...ROTAS_DE_ENFILEIRAMENTO_PRECO_LI].map(
-          ([rota]) => rota,
-        ),
+        ...[
+          ...ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI,
+          ...ROTAS_DE_ENFILEIRAMENTO_PRECO_LI,
+          ...ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI,
+        ].map(([rota]) => rota),
         ROTA_PEDIDO_MANUAL,
       ].sort(),
     );
-    expect(produtoras).toHaveLength(5);
+    expect(produtoras).toHaveLength(6);
   });
 
   it('the write chokepoint: only core/contextoEscrita.ts builds a write client, only core/escrita.ts calls a write operation or method, no source imports a package subpath', () => {
