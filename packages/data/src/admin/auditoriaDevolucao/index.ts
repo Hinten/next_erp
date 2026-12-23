@@ -1,5 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import {
+  ANTECEDENCIA_RECONFERENCIA_US,
   CHAVE_AUDITORIA_DEVOLUCAO,
   INTEGRACAO_TIPO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
@@ -60,6 +61,8 @@ export interface AlvoAuditoria {
   entradaId: string;
   /** The origin pedido as stored, raw — the reader picks what it needs (`numero`, …). */
   origem: Record<string, unknown>;
+  /** The devolução as stored, raw — which items it returns, and of which sales. */
+  entrada: Record<string, unknown>;
   /** The origin's `numero` (the provider's order or pack id, as displayed), or `null`. */
   numeroPedido: string | null;
 }
@@ -131,6 +134,7 @@ export async function carregarAlvoAuditoria(
       pedidoOrigemId: pedido.pedidoOrigemId,
       entradaId: pedido.entradaId,
       origem,
+      entrada,
       numeroPedido: typeof numero === 'string' && numero !== '' ? numero : null,
     },
   };
@@ -325,6 +329,7 @@ export function resultadoIndisponivel(motivo: string): ResultadoConferenciaAudit
       motivo,
     },
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
+    escopo: null,
     motivoIndisponivel: motivo,
   };
 }
@@ -439,7 +444,9 @@ export interface AuditoriaDevida {
 }
 
 /**
- * The audits of `canal` due for a check, oldest due first — the ONE query the
+ * The audits of `canal` due for a check — already, or within the next
+ * {@link ANTECEDENCIA_RECONFERENCIA_US}, because the sweeps run once a day and would
+ * otherwise take it a day late — oldest due first. The ONE query the
  * sweeps run, served by the collection-group index pinned in
  * `auditoriaDevolucao.indexes.test.ts` (rule 1: unindexed, it would full-scan every
  * incidente). A row whose block does not read is skipped, never thrown on.
@@ -453,7 +460,7 @@ export async function listarAuditoriasDevidas(
     .groupQuery(db)
     .where(campo('canal'), '==', args.canal)
     .where(campo('status'), '==', STATUS_AUDITORIA_DEVOLUCAO.pendente)
-    .where(campo('proximaConferenciaEm'), '<=', args.agoraUs)
+    .where(campo('proximaConferenciaEm'), '<=', args.agoraUs + ANTECEDENCIA_RECONFERENCIA_US)
     .orderBy(campo('proximaConferenciaEm'))
     .limit(args.limite)
     .get();

@@ -293,6 +293,8 @@ export {
   tokenMelEnv,
   tokenMelEnvMeta,
   tokenMelEnvSchema,
+  agenciaPadraoSchema,
+  type AgenciaPadrao,
   type CampoBackRefIntFrete,
   type CandidatoIntFrete,
   type DiaDaSemana,
@@ -2302,7 +2304,8 @@ export * from './tiktokCsv';
 export {
   alternativasBuscaPedido,
   buscaInteligentePedido,
-  rastreioCorreios,
+  normalizarRastreio,
+  rastreioConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';

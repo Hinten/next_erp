@@ -5,6 +5,7 @@ import { PedidoConflictError } from './usecases';
 import {
   DUPLICAR_PEDIDO_STRIP_KEYS,
   FRETE_QUOTE_RESET_KEYS,
+  FRETE_SERVICO_KEYS,
   buildDuplicarPedidoSeed,
 } from './duplicar';
 
@@ -74,9 +75,18 @@ describe('buildDuplicarPedidoSeed', () => {
       // Quote / label / carrier progress — all of it belongs to the origin.
       externalId: 'ext-1',
       printLabelId: 'label-1',
-      externalOptionId: 'PAC',
+      externalOptionId: '7',
       externalOptionIntegracao: 'melhorEnvios',
-      externalOptionData: { agency: '42' },
+      externalOptionData: {
+        id: 7,
+        name: 'Servico Sete',
+        company: { id: 9, name: 'Transportadora Teste' },
+        price: '21.00',
+        custom_price: '21.00',
+        delivery_time: 5,
+        packages: [{ price: '21.00' }],
+        agency: 42,
+      },
       externalOptionSelectionDate: 1_000,
       codRastreio: 'BR123',
       pacotes: [{ numero: 'P1', codRastreio: 'BR123' }],
@@ -214,7 +224,7 @@ describe('buildDuplicarPedidoSeed', () => {
     expect(line?.mktplaceId).toBe('MLB123');
   });
 
-  it('resets the whole freteInicial quote/label/carrier surface', async () => {
+  it('resets the whole freteInicial shipment/label/cost/date surface', async () => {
     const { values } = await seed();
     const frete = values.freteInicial as Record<string, unknown>;
     expect(frete.estado).toBe('iniciado');
@@ -228,11 +238,7 @@ describe('buildDuplicarPedidoSeed', () => {
     expect(frete.rastreiosPacotes).toBeUndefined();
     expect(frete.externalId).toBeNull();
     expect(frete.printLabelId).toBeNull();
-    expect(frete.externalOptionId).toBeNull();
-    expect(frete.externalOptionData).toBeNull();
-    expect(frete.externalOptionIntegracao).toBeNull();
     expect(frete.externalOptionSelectionDate).toBeNull();
-    expect(frete.valorCobrado).toBeNull();
     expect(frete.custoCalculado).toBeNull();
     expect(frete.custoFinal).toBeNull();
     expect(frete.prazoDespacho).toBeNull();
@@ -246,6 +252,74 @@ describe('buildDuplicarPedidoSeed', () => {
     for (const key of FRETE_QUOTE_RESET_KEYS) {
       expect(frete[key], `expected freteInicial.${key} to be reset`).toBeNull();
     }
+  });
+
+  it('keeps the chosen Melhor Envio service, by identity only — never the origin’s price, deadline or agency', async () => {
+    const { values } = await seed();
+    const frete = values.freteInicial as Record<string, unknown>;
+    // Without the id the label cannot be bought.
+    expect(frete.externalOptionId).toBe('7');
+    expect(frete.externalOptionIntegracao).toBe('melhorEnvios');
+    // `toEqual` on the whole map: a quote key that survived would fail it.
+    expect(frete.externalOptionData).toEqual({
+      id: 7,
+      name: 'Servico Sete',
+      company: { id: 9, name: 'Transportadora Teste' },
+    });
+  });
+
+  it('keeps the freight charged to the customer, and drops what the origin’s freight cost', async () => {
+    // `derivePedidoTotals` adds it to the pedido total: cleared, the copy came
+    // out cheaper than the order it repeats.
+    const { values } = await seed();
+    const frete = values.freteInicial as Record<string, unknown>;
+    expect(frete.valorCobrado).toBe(30);
+    expect(frete.custoCalculado).toBeNull();
+    expect(frete.custoFinal).toBeNull();
+  });
+
+  it('⭐ a Loja Integrada pedido routed to Melhor Envio keeps the service and the method the customer chose', async () => {
+    // The shape the import writes: a null block tipo, the mapa row's service in
+    // `externalOptionId`, the store's `forma_envio` in `externalOptionData`.
+    const forma = { id: 1001, code: 'Servico-7', nome: 'Gateway Teste', tipo: 'Servico Teste' };
+    const { values } = await seed({
+      freteInicial: {
+        ...origin.freteInicial,
+        externalOptionIntegracao: null,
+        externalOptionData: { ...forma, agency: 42 },
+        integracaoTargetOuterRef: null,
+      },
+    });
+    const frete = values.freteInicial as Record<string, unknown>;
+    expect(frete.integracaoFreteOuterRef).toBe('documents/int_frete/if-me');
+    expect(frete.externalOptionId).toBe('7');
+    expect(frete.externalOptionIntegracao).toBeNull();
+    // `agency` is where the origin's label was posted, not part of the method.
+    expect(frete.externalOptionData).toEqual(forma);
+    expect(frete.printLabelId).toBeNull();
+    expect(frete.estado).toBe('iniciado');
+  });
+
+  it('keeps an option with no data beside it (motoboy), and nulls data that names no service', async () => {
+    const semDados = await seed({
+      freteInicial: {
+        ...origin.freteInicial,
+        externalOptionId: 'faixa-teste',
+        externalOptionIntegracao: 'motoboy',
+        externalOptionData: null,
+      },
+    });
+    const a = semDados.values.freteInicial as Record<string, unknown>;
+    expect(a.externalOptionId).toBe('faixa-teste');
+    expect(a.externalOptionIntegracao).toBe('motoboy');
+    expect(a.externalOptionData).toBeNull();
+
+    const soAgencia = await seed({
+      freteInicial: { ...origin.freteInicial, externalOptionData: { agency: 42 } },
+    });
+    const b = soAgencia.values.freteInicial as Record<string, unknown>;
+    expect(b.externalOptionId).toBe('7');
+    expect(b.externalOptionData).toBeNull();
   });
 
   it('keeps the shipping intent inside freteInicial', async () => {
@@ -274,6 +348,15 @@ describe('buildDuplicarPedidoSeed', () => {
     const frete = values.freteInicial as Record<string, unknown>;
     expect(frete.integracaoFreteOuterRef).toBeNull();
     expect(frete.integracaoTargetOuterRef).toBeNull();
+    // The service is the marketplace's: none of it may reach a manual pedido.
+    expect(frete.externalOptionId).toBeNull();
+    expect(frete.externalOptionIntegracao).toBeNull();
+    expect(frete.externalOptionData).toBeNull();
+    for (const key of FRETE_SERVICO_KEYS) {
+      expect(frete[key], `expected freteInicial.${key} to be reset`).toBeNull();
+    }
+    // What the customer paid for freight is not: the totals must match.
+    expect(frete.valorCobrado).toBe(30);
     // The rest of the shipping intent still carries.
     expect(frete.enderecoFreteOuterReference).toBe('documents/enderecos/e1');
     expect(frete.volumes).toHaveLength(1);
@@ -297,17 +380,20 @@ describe('buildDuplicarPedidoSeed', () => {
     const frete = values.freteInicial as Record<string, unknown>;
     expect(frete.integracaoFreteOuterRef).toBeNull();
     expect(frete.integracaoTargetOuterRef).toBeNull();
+    expect(frete.externalOptionId).toBeNull();
     expect(frete.externalOptionIntegracao).toBeNull();
+    expect(frete.externalOptionData).toBeNull();
+    expect(frete.valorCobrado).toBe(30);
     expect(frete.estado).toBe('iniciado');
     expect(frete.enderecoFreteOuterReference).toBe('documents/clientes/cli-1/enderecos/end-1');
   });
 
-  it('a Loja Integrada pedido still on its conta’s freight doc keeps that ref, and loses the mapa key', async () => {
+  it('a Loja Integrada pedido still on its conta’s freight doc keeps that ref and the mapa key', async () => {
     // The block tipo is null for a Loja Integrada pedido, so nothing here reads
     // it as marketplace-owned — before the router flip or after. The duplicate
     // keeps pointing at the conta's doc, whose Frete tab is the router panel
-    // with an ENABLED picker in the cart estados: the operator re-points it
-    // there. The shipping-method key goes with every quote field.
+    // with an ENABLED picker in the cart estados. The shipping method stays, so
+    // once paid the copy is routed by the conta's mapa like its origin.
     const { values } = await seed({
       freteInicial: {
         ...origin.freteInicial,
@@ -319,14 +405,14 @@ describe('buildDuplicarPedidoSeed', () => {
     });
     const frete = values.freteInicial as Record<string, unknown>;
     expect(frete.integracaoFreteOuterRef).toBe('documents/int_frete/lojaIntegrada-i1');
-    expect(frete.externalOptionData).toBeNull();
+    expect(frete.externalOptionData).toEqual({ id: 1001, code: 'A' });
     expect(frete.estado).toBe('iniciado');
   });
 
   it('⚠️ a block whose tipo names the Loja Integrada ROUTER is not an owner any more — its refs are kept like an app-managed block’s', async () => {
     // The import never writes this block tipo; a migrated block that carries it
     // (a legacy hand pick) used to read as marketplace-owned, and its refs were
-    // dropped. A router owns nothing: only the quote fields go.
+    // dropped. A router owns nothing, so the refs and the service stay.
     const { values } = await seed({
       freteInicial: {
         ...origin.freteInicial,
@@ -339,7 +425,7 @@ describe('buildDuplicarPedidoSeed', () => {
     const frete = values.freteInicial as Record<string, unknown>;
     expect(frete.integracaoFreteOuterRef).toBe('documents/int_frete/mot-1');
     expect(frete.integracaoTargetOuterRef).toBe('documents/int_frete/mot-1');
-    expect(frete.externalOptionData).toBeNull();
+    expect(frete.externalOptionData).toEqual({ id: 1001, code: 'A' });
     expect(frete.estado).toBe('iniciado');
   });
 

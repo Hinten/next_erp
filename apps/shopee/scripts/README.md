@@ -1967,9 +1967,9 @@ route reads them. ⚠️ So is the PRICE VALVE (`lib/shopee/precos/README.md` §
 because the sender reads it: `--live` writes only with `SHOPEE_MODO_PRECO=on`
 and a `SHOPEE_CANARIO_PRECO` naming the listing (or `*`) in the local env —
 anything else makes the live run read, decide and log, and write NOTHING (rows
-`pulado simulacao`). The change cap (`SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT`)
-applies to both branches. The preamble prints, on stderr and BEFORE anything is
-read:
+`pulado simulacao`). The change cap (`SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT`; by
+default only drops have one) applies to both branches. The preamble prints, on
+stderr and BEFORE anything is read:
 
 | line              | what it tells you                                                                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |

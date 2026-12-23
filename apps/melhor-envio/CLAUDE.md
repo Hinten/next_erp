@@ -6,7 +6,7 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
 
 ## What lives here
 
-- `app/api/freight/melhor-envio/{oauth/start,calculate,conta,agencias,servicos,comprar,imprimir,rastrear}/route.ts`
+- `app/api/freight/melhor-envio/{oauth/start,calculate,conta,agencias,servicos,situacao-etiqueta,comprar,imprimir,rastrear}/route.ts`
   — authenticated (Bearer ID token → `PERM.frete`) routes the apps/web browser calls.
   `servicos` lists the account's carrier services for the service picker of a
   sales channel's freight mapping; it refuses an `intFreteId` that is not one
@@ -57,6 +57,17 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
   ignored — the anchor comes from the pedido only. ADR 0011's 2026-10 addendum
   is why a lease is allowed here at all; the tests run the REAL claim and handles
   on `lib/freight/testing/fakeFirestore.ts` (the shared OCC engine).
+- **Buying over a cancelled or expired label** (`substituirEtiqueta` on `comprar`,
+  `lib/freight/substituicaoEtiqueta.ts`). ⚠️ The body's id is what the operator
+  CONFIRMED: it is compared with the pedido's own anchor and never used to look
+  anything up. Inside the same claim: compare → fresh `getOrder` of the old label
+  (`situacaoDaEtiqueta` in freight-br; anything but `cancelada`/`expirada`, or a
+  failed read, stops) → cart insert → ONE commit swaps the anchor and clears the
+  old `codRastreio` (and the old agency, unless the new cart names one) → the usual fences → pay. Refusals are a coded `412
+  ME_SUBSTITUICAO_RECUSADA`. `expired_at` alone is NOT expired: Melhor Envio
+  documents neither the field nor an event for it. `situacao-etiqueta` is the
+  read-only question the window asks first; it decides nothing. Incident labels
+  (`compraIncidente.ts`) have their own claim and are not covered.
 - `lib/freight/{state,oauthState}.ts` — **#1034**, thin bindings to the SHARED OAuth
   primitives in `@delfrance/data/admin/oauth-state`. `state.ts` re-exports the signed
   state (`FreightStateError` is an alias of the shared `OauthStateError`);

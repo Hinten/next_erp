@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
   productAnexoPath,
@@ -12,8 +13,17 @@ import {
 } from '@delfrance/schemas';
 import { mlStrictChart, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { z } from 'zod';
+import { PERM } from '@delfrance/auth';
 import { getDb } from '../lib/admin';
-import { authorize, consumeBudget, controlRef, digest, scopes, type Principal } from './auth';
+import {
+  authorize,
+  consumeBudget,
+  controlRef,
+  denied,
+  digest,
+  scopes,
+  type Principal,
+} from './auth';
 import { provider, consent } from './oauth';
 import { review, runTool } from './review';
 import * as marketplace from './marketplace';
@@ -97,6 +107,43 @@ it('isolates revisions, deals with concurrent approvals and catches changes to l
   await product.update({ nome: 'Mudança simultânea' });
   expect(await review(db, operator, approve(edit))).toMatchObject({ status: 'conflict' });
   expect((await product.get()).get('nome')).toBe('Mudança simultânea');
+});
+
+it('approves from an old login, but never for an agent, and still wants a recent login for the switch', async () => {
+  vi.stubEnv('ERP_MCP_ML_SERVICE_ACCOUNT', 'mcp@demo-erp.iam.gserviceaccount.com');
+  const { erpMcpConsole } = await import('./http');
+  const verify = vi.spyOn(getAuth(app), 'verifyIdToken').mockResolvedValue({
+    uid,
+    auth_time: 1,
+    permissions: String(operator.mask),
+  } as unknown as DecodedIdToken);
+  const call = (data: unknown) =>
+    erpMcpConsole.run({
+      data,
+      auth: { uid, rawToken: 'id-token' },
+      rawRequest: { rawBody: Buffer.from('{}') },
+    } as unknown as Parameters<typeof erpMcpConsole.run>[0]);
+  try {
+    const id = randomUUID();
+    const product = produtoCollection.docRef(db, {}, id);
+    await runTool(db, delegated, 'propor_produto', {
+      requestId: id,
+      sku: 'QA' + id.slice(0, 8),
+      nome: 'Camisa',
+    });
+    await expect(review(db, delegated, approve(id))).rejects.toThrow(denied().message);
+    expect((await product.get()).exists).toBe(false);
+    expect(await call(approve(id))).toMatchObject({ status: 'applied', revision: 2 });
+    expect((await product.get()).get('nome')).toBe('Camisa');
+    const audit = await mcpRecords.audit.docRef(db, {}, id + '-approved-1').get();
+    expect(audit.data()).toMatchObject({ action: 'approved', uid });
+    // Revocation is still checked on every console call.
+    expect(verify).toHaveBeenCalledWith('id-token', true);
+    await expect(call({ action: 'switch', enabled: false })).rejects.toThrow('Entre novamente');
+    expect((await controlRef(db).get()).data()).toMatchObject({ enabled: true, generation: 1 });
+  } finally {
+    verify.mockRestore();
+  }
 });
 
 it('creates a product with its size chart in one approval and refuses a chart changed meanwhile', async () => {
@@ -198,6 +245,138 @@ it('creates a product with its size chart in one approval and refuses a chart ch
   } finally {
     preflight.mockRestore();
   }
+});
+
+it('chooses and links a size chart with no account, no integration permission and no Mercado Livre call', async () => {
+  const [conta, outra, grupoId, tabMediId] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  const chart = (sizes: string[]) =>
+    editedGuide(
+      mlStrictChart.parse({
+        domain_id: 'MLB-T_SHIRTS',
+        nome: 'Guia adulto',
+        tipo: 'BODY_MEASURE',
+        main_attribute_id: 'SIZE',
+        attributes: [],
+        rows: sizes.map((varianteId) => ({
+          varianteId,
+          attributes: [{ id: 'SIZE', value_name: varianteId.toUpperCase() }],
+        })),
+      }),
+      grupoId,
+      null,
+      false,
+    );
+  // Neither account document exists, as in a project not connected to Mercado Livre.
+  await tabelaDeMedidasCollection.docRef(db, {}, tabMediId).set({
+    nome: 'Camisetas ' + tabMediId,
+    codigo: null,
+    descricao: null,
+    ultimaModificacao: Date.now(),
+    tabelasDeMedidasMercadoLivre: {
+      [conta]: { tabelas: [chart(['p', 'm'])] },
+      [outra]: { tabelas: [chart(['p'])] },
+    },
+  });
+  const mask = PERM.produto.read | PERM.produto.write;
+  const agent = { ...delegated, mask };
+  const reviewer = { ...operator, mask };
+  const confirm = (id: string) => ({
+    ...approve(id),
+    confirmations: ['A tabela vale para todo o produto, inclusive nas outras contas e canais.'],
+  });
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote');
+  try {
+    expect(
+      await runTool(db, agent, 'buscar_tabelas_medidas', { nome: 'Camisetas ' + tabMediId }),
+    ).toMatchObject({
+      preview: { tabelas: [{ tabMediId, guias: [{ chartIndex: 0 }, { chartIndex: 0 }] }] },
+    });
+    expect(await runTool(db, agent, 'obter_tabela_medidas', { tabMediId })).toMatchObject({
+      preview: { tabMediId, integracaoId: null },
+    });
+    const id = randomUUID();
+    expect(
+      await runTool(db, agent, 'propor_produto', {
+        requestId: id,
+        sku: 'SC' + id.slice(0, 8),
+        nome: 'Camiseta',
+        variacoes: ['p', 'm'].map((varianteId) => ({ grupoId, varianteId })),
+        tabelaMedidas: { tabMediId },
+      }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, reviewer, confirm(id))).toMatchObject({ status: 'applied' });
+    const product = produtoCollection.docRef(db, {}, id);
+    expect((await product.get()).get('tabelaDeMedidasModaUid')).toBe(
+      'documents/tabMedi/' + tabMediId,
+    );
+
+    await product.update({ tabelaDeMedidasModaUid: null });
+    const target = { produtoId: id, tabMediId };
+    const linkId = randomUUID();
+    expect(
+      await runTool(db, agent, 'propor_vinculo_tabela', { ...target, requestId: linkId }),
+    ).toMatchObject({ status: 'review', blocked: [] });
+    expect(await review(db, reviewer, confirm(linkId))).toMatchObject({ status: 'applied' });
+
+    // A listing in any account blocks the account-free link.
+    await product.update({ tabelaDeMedidasModaUid: null });
+    await produtoMercadoLivreLinkCollection
+      .docRef(db, { produtoId: id }, 'listing')
+      .set({ contaOuterRef: 'documents/integracao/' + conta });
+    const blockedId = randomUUID();
+    expect(
+      await runTool(db, agent, 'propor_vinculo_tabela', { ...target, requestId: blockedId }),
+    ).toMatchObject({ status: 'draft', blocked: [expect.stringContaining(conta)] });
+    // No call above got further than the check that finds nothing to ask.
+    for (const { value } of preflight.mock.settledResults) expect(value).toBeUndefined();
+    preflight.mockClear();
+
+    // Naming an account still needs the integration permission, before anything is asked.
+    for (const name of [
+      'buscar_tabelas_medidas',
+      'obter_tabela_medidas',
+      'avaliar_compatibilidade_tabela',
+    ])
+      await expect(
+        runTool(db, agent, name, {
+          ...(name === 'buscar_tabelas_medidas' ? {} : { tabMediId }),
+          ...(name === 'avaliar_compatibilidade_tabela' ? { produtoId: id } : {}),
+          integracaoId: conta,
+        }),
+      ).rejects.toThrow(/leitura a integrações/);
+    expect(preflight).not.toHaveBeenCalled();
+  } finally {
+    preflight.mockRestore();
+  }
+
+  // A stored proposal that names an account stays hidden without that permission.
+  await integracaoCollection.docRef(db, {}, conta).set({
+    user_id: 7,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.mercadoLivre,
+  });
+  const other = randomUUID();
+  await produtoCollection.docRef(db, {}, other).set({ nome: 'Sem anúncio' });
+  const named = randomUUID();
+  await runTool(db, delegated, 'propor_vinculo_tabela', {
+    requestId: named,
+    integracaoId: conta,
+    produtoId: other,
+    tabMediId,
+  });
+  await expect(review(db, reviewer, { action: 'get', id: named })).rejects.toThrow();
+  expect(await review(db, operator, { action: 'get', id: named })).toMatchObject({ id: named });
 });
 
 it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {
@@ -373,11 +552,16 @@ it('keeps a generated SKU from proposal to approval and re-reviews when it was t
   const proposed = await runTool(db, delegated, 'propor_produto', args);
   const sku = skuOf(proposed);
   expect(sku).toMatch(/^\d{1,9}$/u);
-  expect(proposed).toMatchObject({ status: 'review', warnings: [expect.stringContaining(sku)] });
-  // A retry with the same key is the same proposal: the stored input carries no SKU.
+  // The omitted weight and box took the ERP defaults, which approval must reproduce too.
+  expect(proposed).toMatchObject({
+    status: 'review',
+    warnings: [expect.stringContaining(sku), expect.stringContaining('Valores padrão do ERP')],
+  });
+  // A retry with the same key is the same proposal: the stored input carries no SKU nor defaults.
   expect(skuOf(await runTool(db, delegated, 'propor_produto', args))).toBe(sku);
   expect(await review(db, operator, approve(id))).toMatchObject({ status: 'applied' });
   expect((await produtoCollection.docRef(db, {}, id).get()).get('sku')).toBe(sku);
+  expect((await produtoCollection.docRef(db, {}, id).get()).get('pesoBrutoKg')).toBe(1);
 
   const other = randomUUID();
   const taken = skuOf(
@@ -433,8 +617,7 @@ it('rechecks UPtin proposals and verifies the actual receipt even when the origi
     expect(proposal).toMatchObject({ id, status: 'review' });
     expect(proposal).not.toHaveProperty('send');
     await expect(review(db, operator, approve(id))).rejects.toThrow();
-    await expect(review(db, { ...operator, authTime: 0 }, confirm(id))).rejects.toThrow();
-    await expect(review(db, delegated, confirm(id))).rejects.toThrow();
+    await expect(review(db, delegated, confirm(id))).rejects.toThrow(denied().message);
     const results = await Promise.allSettled([
       review(db, operator, confirm(id)),
       review(db, operator, confirm(id)),
@@ -528,6 +711,9 @@ it('binds a single use authorization code to client, challenge, exact redirect, 
   ).rejects.toThrow();
   await p.authorize(client, params, request);
   const id = new URL(redirect.mock.calls[0]![1]).searchParams.get('requestId')!;
+  await expect(consent(db, { ...operator, authTime: 1 }, id, config, true)).rejects.toThrow(
+    'Entre novamente',
+  );
   const accepted = z
     .object({ redirect: z.string() })
     .parse(await consent(db, operator, id, config, true));

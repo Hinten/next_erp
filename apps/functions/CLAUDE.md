@@ -14,7 +14,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   authoritative "the bytes arrived" signal, for images, videos AND generic media.
   (2) **Resize**: for a fresh product-image original (`src/product-images/guards.ts`:
   `produtos/<produtoId>/originals/<hash>.<ext>`, `image/*`, no `resized=true`
-  loop-guard marker) generates the **200px / 400px / full-JPEG** derivatives + docs.
+  loop-guard marker) generates the **200px / 400px / full-JPEG** derivatives + docs, flattened on white; each derivative doc records `larguraPx`/`alturaPx` (derivatives rendered before that have neither and are not re-rendered).
 - **`reconcileProductImages`** (`onSchedule`, every 48h) — backfills derivatives for
   originals the trigger never finished (issue #189). Uploads are content-addressed
   and deduped, so a re-upload won't re-fire the trigger; instead, the client stamps

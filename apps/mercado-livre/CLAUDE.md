@@ -1306,6 +1306,21 @@ Logic: `lib/marketplace/anuncios/categoriaAnuncio.ts`; producer:
   created in `categorias`, the fee preview) is best-effort: an ML failure degrades
   to ids, never loses the aviso.
 
+### ML paused a listing the seller can fix: the `anuncioComViolacao` aviso
+
+Producer and rules: `lib/marketplace/anuncios/avisoModeracao.ts`, called by the two
+link triggers (`functions/src/on{Produto,Variacao}MercadoLivreLinkChanged.ts`).
+
+- **Raised only for `moderacaoAguardaCorrecao`** (`under_review` + `waiting_for_patch` /
+  `pending_documentation`): states that wait on ML, `forbidden`, and a penalised live
+  listing raise nothing.
+- ⚠️ **One row per ML ITEM, not per produto.** A family parent's folded status hides one
+  paused member, so members speak for themselves and the parent only for an item no
+  member link holds.
+- **Closes itself** when the listing leaves that state or its link goes away. It decides
+  again after every write, so replayed and concurrent events converge.
+- Listings already paused at the first deploy raise nothing until ML's verdict changes.
+
 ## Env
 
 See the repo-root `.env.example` (Mercado Livre section; the OAuth client SECRET and

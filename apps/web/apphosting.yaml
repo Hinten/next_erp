@@ -12,6 +12,10 @@ runConfig:
 # NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
 # NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID, NEXT_PUBLIC_FIREBASE_APP_ID.
 #
+# NEXT_PUBLIC_DEBUG_MODE=false hides the header's "Testes" badge. Set it ONLY on the
+# production backend, in the console, available at BUILD (Next inlines it), then roll
+# web out. Never as an `env:` row here: staging shares this file.
+#
 # Env for the public legal pages — the `(legal)` route group: /governanca,
 # /termos-de-uso, /politica-privacidade (set per-environment in the Firebase
 # console → App Hosting → Environment variables, as plain values — public

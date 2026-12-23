@@ -91,7 +91,8 @@ setGlobalOptions({
   //   - `onIntegracaoMercadoLivreChanged` (#782) — pure Firestore: mirrors the ML
   //     conta onto its Mercado Envios `int_frete` doc, never calls the ML API.
   //   - `onProdutoMercadoLivreLinkChanged` / `onVariacaoMercadoLivreLinkChanged`
-  //     (#920) — pure Firestore: derive `integracoesComProduto` from the links.
+  //     (#920) — pure Firestore: derive `integracoesComProduto` from the links and
+  //     raise/close the `anuncioComViolacao` aviso.
   //   - `onProdutoCategoriaAlterada` (#847) — pure Firestore.
   //   - `sweepMercadoLivreAnunciosNaoEnumerados` (#1200) — the monthly link audit,
   //     sweepStock.ts. ⚠️ The one SCHEDULE here, and the one that sits beside

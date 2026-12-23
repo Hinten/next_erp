@@ -13,10 +13,14 @@ export const groupIds = (preview: Record<string, unknown>) =>
  * What a new product's proposal still lacks to be complete, so the agent can send
  * a corrected one before the operator spends a review on it. Advice only: it is
  * never stored, because approval compares the stored preview and warnings.
+ *
+ * Weight and box are judged on the `input`, not the preview: an omitted one shows
+ * there as the ERP default, which the agent should still replace with a real measure.
  */
 export function missingFromProduct(
   preview: Record<string, unknown>,
   groupTypes: readonly unknown[],
+  input: Record<string, unknown>,
 ): string[] {
   const product = bag(preview.depois);
   const extra = bag(product.extraData);
@@ -30,9 +34,9 @@ export function missingFromProduct(
   if (!product.ehKit) {
     if (empty(product.custo)) out.push('custo: sem custo, não há preço inicial.');
     const box = ['pesoBrutoKg', 'pesoLiquidoKg', 'alturaCm', 'larguraCm', 'profundidadeCm'].filter(
-      (key) => empty(product[key]),
+      (key) => empty(input[key]),
     );
-    if (box.length) out.push('peso e embalagem: falta ' + box.join(', ') + '.');
+    if (box.length) out.push('peso e embalagem: sem medida real em ' + box.join(', ') + '.');
   }
   if (groupIds(preview).length) {
     const without = children.filter((c) => empty(bag(c.depois).gtin));

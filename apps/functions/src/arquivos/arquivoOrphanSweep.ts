@@ -599,14 +599,19 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
 }
 
 /**
- * Scheduled (every 48h) arquivo orphan reconciliation. Three bounded passes, each
+ * Scheduled (every second night) arquivo orphan reconciliation. Three bounded passes, each
  * isolating per-item failures: the **marked** sweep first (cheapest — an indexed
  * query over what `onProdutoMediaChanged` already flagged), then the phantom-doc
  * sweep, then the unreferenced-arquivo backstop (owner lookups plus indexed,
  * globally shared mensagem refcounts).
+ *
+ * ⚠️ A cron time, never `every 48 hours`: Cloud Scheduler counts an interval from
+ * the job's last update, and firebase-tools rewrites a schedule that declares no
+ * `timeoutSeconds` on every deploy. Deploys less than 48 h apart kept pushing the
+ * next run away, so production ran this twice in nine days (2026-12).
  */
 export const reconcileArquivoOrphans = onSchedule(
-  { schedule: 'every 48 hours', memory: '512MiB' },
+  { schedule: '40 3 */2 * *', timeZone: 'America/Sao_Paulo', memory: '512MiB' },
   async () => {
     const db = getDb();
     const bucket = getStorage(getAdminApp()).bucket();

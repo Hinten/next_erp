@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
+import { medidasPadraoOmitidas } from '@delfrance/schemas';
 import type { Tool } from './types';
 
 /**
@@ -34,15 +35,15 @@ const shared: Record<string, string> = {
   propagatePriceToChildren:
     'Com true (padrão) as variações usam os preços do pai. Com false cada variação mantém seus próprios preços. Exige confirmação.',
   alturaCm:
-    'Altura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada.',
+    'Altura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   larguraCm:
-    'Largura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada.',
+    'Largura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   profundidadeCm:
-    'Profundidade (comprimento) da embalagem em centímetros. Num kit com componentes é calculada pelos componentes.',
+    'Profundidade (comprimento) da embalagem em centímetros. Num kit com componentes é calculada pelos componentes. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   pesoLiquidoKg:
-    'Peso do produto sem embalagem, em quilos. Num kit com componentes é calculado pelos componentes.',
+    'Peso do produto sem embalagem, em quilos. Num kit com componentes é calculado pelos componentes. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   pesoBrutoKg:
-    'Peso com embalagem, em quilos. É o peso usado no frete. Num kit com componentes é calculado pelos componentes.',
+    'Peso com embalagem, em quilos. É o peso usado no frete. Num kit com componentes é calculado pelos componentes. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   // Complementary data (extraData)
   extraData:
     'Dados complementares (aba Descrição). Envie só os campos que mudam; os demais são mantidos.',
@@ -124,11 +125,29 @@ const perTool: Record<string, string> = {
   'propor_produto:tabelaMedidas':
     'Tabela de medidas do produto, gravada junto com ele na aprovação. Para produtos com variações de tamanho; cada tamanho precisa de uma linha na guia. Omita se não houver tabela adequada.',
   'propor_produto:tabelaMedidas.integracaoId':
-    'ID da conta do Mercado Livre cujas guias são conferidas, a mesma usada em buscar_tabelas_medidas.',
+    'Opcional. ID da conta do Mercado Livre, para conferir só as guias dessa conta. Omita quando não tiver o ID: a tabela é escolhida pelas guias salvas no ERP, de todas as contas.',
   'propor_produto:tabelaMedidas.tabMediId':
     'ID da tabela de medidas no ERP (tabMediId), de buscar_tabelas_medidas ou obter_tabela_medidas.',
   'propor_produto:tabelaMedidas.chartIndex':
-    'Índice da guia dentro da tabela, como listado em buscar_tabelas_medidas. Omita para conferir todas as guias da conta.',
+    'Índice da guia dentro das guias de uma conta, como listado em buscar_tabelas_medidas. Exige integracaoId. Omita para conferir todas as guias.',
+  'buscar_tabelas_medidas:integracaoId':
+    'Opcional para tabelas do ERP: omita para ver as guias de todas as contas. Obrigatório nas origens ml e especificacoes, que consultam o Mercado Livre.',
+  'buscar_tabelas_medidas:nome': 'Início do nome da tabela no ERP.',
+  'buscar_tabelas_medidas:codigo': 'Código interno exato da tabela no ERP.',
+  'obter_tabela_medidas:integracaoId':
+    'Opcional com tabMediId: omita para ler as guias de todas as contas. Obrigatório com chartId.',
+  'obter_tabela_medidas:tabMediId': 'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
+  'avaliar_compatibilidade_tabela:integracaoId':
+    'ID da conta do Mercado Livre. Omita para um produto sem anúncio no Mercado Livre.',
+  'avaliar_compatibilidade_tabela:tabMediId':
+    'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
+  'avaliar_compatibilidade_tabela:chartIndex':
+    'Índice da guia dentro das guias da conta. Exige integracaoId. Omita para conferir todas as guias.',
+  'propor_vinculo_tabela:integracaoId':
+    'ID da conta do Mercado Livre em que o produto tem anúncio. Omita para um produto sem anúncio no Mercado Livre.',
+  'propor_vinculo_tabela:tabMediId': 'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
+  'propor_vinculo_tabela:chartIndex':
+    'Índice da guia dentro das guias da conta. Exige integracaoId. Omita para conferir todas as guias.',
   'propor_alteracao_produto:alteracoes':
     'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
   'propor_alteracao_variacoes:variacoes':
@@ -230,6 +249,12 @@ export function annotate(tool: string, node: unknown, path = '') {
   return node;
 }
 
+const padrao = Object.fromEntries(
+  Object.entries(medidasPadraoOmitidas({})).map(([k, v]) => [
+    k,
+    new Intl.NumberFormat('pt-BR').format(v),
+  ]),
+);
 /** Generic catalog guide. Store conventions belong in the context notes. */
 export const GUIA_CADASTRO = `# Guia de cadastro de produtos do ERP
 
@@ -242,7 +267,7 @@ export const GUIA_CADASTRO = `# Guia de cadastro de produtos do ERP
 Use somente as ferramentas deste MCP. Nunca use navegador nem as telas do ERP para criar, editar, aprovar ou retirar propostas: a revisão é do operador.
 Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 Trabalhe em uma rodada só: reúna tudo, tire as dúvidas de uma vez, envie os arquivos e faça uma única proposta completa. Cada proposta a mais é outra revisão para o operador.
-Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir. Se a resposta trouxer faltando, veja o que consta nas fontes, complete tudo e substitua a proposta uma única vez; o que não consta nas fontes fica vazio e você avisa o operador.
+Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir. Se a resposta trouxer faltando, veja o que consta nas fontes, complete tudo e substitua a proposta uma única vez; o que não consta nas fontes fica de fora e você avisa o operador.
 
 ## Propostas
 - Uma proposta é uma foto fixa do que você enviou. Ela não pode ser editada pelo MCP.
@@ -257,6 +282,7 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 
 ## Produto novo
 - Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), categoria, medidas, custo, listas de preço, variações, nome, SKU, GTIN e código no fornecedor de cada variação (detalhesVariacoes), a tabela de medidas (tabelaMedidas), e as fotos, vídeos e anexos (fotos, videos, anexos).
+- Peso e medidas da embalagem que você não enviar recebem os valores padrão do ERP (peso bruto ${padrao.pesoBrutoKg} kg, líquido ${padrao.pesoLiquidoKg} kg, altura ${padrao.alturaCm} cm, largura ${padrao.larguraCm} cm, profundidade ${padrao.profundidadeCm} cm), com um aviso na revisão. São valores de partida, não medidas do produto: se as fontes trazem as medidas reais, envie-as; senão, omita os campos e avise o operador. Nunca envie os valores padrão como se fossem medidas.
 - O produto só existe depois que o operador aprovar a proposta. O ID do novo produto é o ID da proposta (produtoId em consultar_proposta).
 - Até lá, nenhuma ferramenta age sobre ele: propor_alteracao_produto, propor_alteracao_variacoes, organizar_fotos, organizar_midia, propor_vinculo_tabela e as ferramentas de anúncio falham porque o produto ainda não existe. Não tente contornar.
 - propor_vinculo_tabela vincula uma tabela de medidas a um produto que já existe. Use-a depois da aprovação quando a tabela não foi informada no próprio propor_produto.
@@ -271,10 +297,12 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 
 ## Tabela de medidas
 - Um produto com variações de tamanho (roupas, calçados) usa uma tabela de medidas. A tabela vale para o produto inteiro, em todas as contas e canais.
+- A tabela é um cadastro do ERP. Para pesquisar, ler e escolher uma tabela basta o tabMediId: não é preciso conta do Mercado Livre nem integracaoId. Não peça o ID da conta ao operador para isso.
+- Sem integracaoId, o ERP confere as linhas das guias salvas de todas as contas e a proposta avisa o que não foi conferido. Basta uma guia com uma linha para cada variação. Uma tabela sem guias é aceita com um aviso: confira os tamanhos com o operador.
 - Antes de propor um produto novo com tamanhos, procure a tabela com buscar_tabelas_medidas e confira com obter_tabela_medidas que cada tamanho escolhido em variacoes tem uma linha na guia.
 - Envie a tabela em tabelaMedidas de propor_produto: ela é gravada junto com o produto, na mesma aprovação. Não espere a aprovação do produto para vinculá-la.
-- Para um produto já cadastrado, use propor_vinculo_tabela.
-- Não existe tabela adequada? Proponha uma com propor_tabela_medidas a partir de uma fonte, sem inventar medidas.
+- Para um produto já cadastrado, use propor_vinculo_tabela. Só um produto que já tem anúncio no Mercado Livre exige integracaoId, para conferir a guia de cada anúncio. Sem acesso à conta, peça ao operador para escolher a tabela na tela do produto.
+- Não existe tabela adequada? Proponha uma com propor_tabela_medidas a partir de uma fonte, sem inventar medidas. Criar, alterar ou enviar uma guia do Mercado Livre exige integracaoId. Sem conta, peça ao operador para criar a tabela na tela Medidas.
 
 ## Kits
 - Um kit é um produto cuja composição lista outros produtos e quantidades.

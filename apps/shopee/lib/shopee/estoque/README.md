@@ -258,8 +258,13 @@ second** (`pularPorRecusaAnterior`, in `@delfrance/schemas`'s
 `podeEnviarEstoque.ts`):
 
 - **TIME** — `estoqueRecusaAte`, strict `<`, for a refusal no reading will ever
-  lift. Today that is the promotion arm alone: a promotion ending moves no
-  `item_status`, so there is no state change to clear it.
+  lift, stamped WITHOUT a fingerprint. Two refusals use it: a promotion lock (a
+  promotion ending moves no `item_status`) and a code nobody taught us
+  (`RECUSA_DESCONHECIDA_ESPERA_MIN`), which does not say the listing's state
+  caused it. ⚠️ A fingerprint beside the deadline would keep skipping after it:
+  on BR production one `error_internal` hiccup froze a live `NORMAL` listing out
+  of every tier, the reconciliação included (2026-12-21). A listing stamped
+  before that fix stays skipped until `reenviarComErro` sends it.
 - **STATE** — a two-half fingerprint, `estoqueRecusaEstado` against the current
   `estadoAnuncio` **and** `estoqueRecusaItemStatus` against the raw
   `item_status`, both as RECORDED READINGS compared for identity. `undefined` is
@@ -280,7 +285,7 @@ second** (`pularPorRecusaAnterior`, in `@delfrance/schemas`'s
   all re-sends once per tick, one call, counted per motivo — against a listing
   that silently stops syncing for ever.
 
-⚠️ Stamp **both** halves on a refusal, exactly as read, `null` included.
+⚠️ Stamp **both** halves on a refusal the STATE lifts, exactly as read, `null` included.
 Inventing a value arms a skip against a reading nobody took; omitting one leaves
 the previous half standing. And `reenviarComErro` / `ignorarRecusa` bypasses
 rung 4 and **nothing else** — a removed, banned, in-review, native-kit or
@@ -311,7 +316,7 @@ over:
 | **D**  | identity — whose listing is it, does it exist                                                              | terminal per listing                                                                              |
 | **H**  | the listing is locked against edits                                                                        | terminal per listing                                                                              |
 | **J**  | Shopee's own hiccup — e.g. `error_inner`, `error_system_busy`, `error_internal`                            | THROW; the queue owns the retry                                                                   |
-| **K**  | a code nobody taught us                                                                                    | recorded with the raw code, never retried                                                         |
+| **K**  | a code nobody taught us                                                                                    | recorded with the raw code, never retried by the queue; a TIME skip, no fingerprint               |
 
 ⚠️ **The first row is NOT part of the A → K walk, and that is why it is spelled
 out here.** `ShopeeContaNotConfiguredError` extends `Error` and not the package's

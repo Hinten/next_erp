@@ -330,16 +330,22 @@ export interface LimitesDeVariacaoPreco {
 
 /**
  * The change cap — `SHOPEE_PRECO_MAX_ALTA_PCT` and `SHOPEE_PRECO_MAX_QUEDA_PCT`,
- * whole percentages, default 50 each (a proposal the first dry run tests), and
- * an explicit `0` turns that direction OFF. ⚠️ Blank, non-integer and negative read as the
- * DEFAULT (`envInt`'s rule), never as off: a typo must not remove a guard.
+ * whole percentages, and only DROPS are capped by default (Lucas's decision,
+ * 2026-12-23):
+ *
+ * - **Drops: 50 %**, and an explicit `0` turns the cap off. ⚠️ Blank,
+ *   non-integer and negative read as the DEFAULT (`envInt`'s rule), never as
+ *   off: a typo must not remove a guard.
+ * - **Increases: NO cap** (the default is `0`, off). The variable is an opt-in:
+ *   a positive value caps rises too. ⚠️ By the same `envInt` rule a typo in it
+ *   reads as the default, which on this side means no cap.
  *
  * ⚠️ A drop cap of 100 or more can never trip (a price is always above zero),
  * and the decrease guard still refuses every drop the operator did not
  * authorise — this cap is the second line behind it, for the runs that do.
  */
 export function limitesDeVariacaoPreco(): LimitesDeVariacaoPreco {
-  const alta = envInt('SHOPEE_PRECO_MAX_ALTA_PCT', 50);
+  const alta = envInt('SHOPEE_PRECO_MAX_ALTA_PCT', 0);
   const queda = envInt('SHOPEE_PRECO_MAX_QUEDA_PCT', 50);
   return {
     maxAltaPct: alta > 0 ? alta : null,

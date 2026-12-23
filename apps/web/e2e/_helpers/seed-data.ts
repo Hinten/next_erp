@@ -1952,6 +1952,30 @@ export async function seedIntFreteFixtures(
     client_id: null,
     client_secret: null,
   });
+  // No token: every Melhor Envio read of the spec is stubbed in the browser.
+  batch.set(col.doc(`${prefix}-me-001`), {
+    tipo: 'melhorEnvios',
+    nome: `${prefix}-me-001`,
+    ativo: true,
+    filialIntegracaoFreteOuterRef: `documents/filiais/${filialId}`,
+    enderecoDeOrigem: {
+      logradouro: 'Av. Teste',
+      numero: '1',
+      bairro: 'Centro',
+      cep: '01310100',
+      cidade: 'São Paulo',
+      estado: 'SP',
+      cPais: '1058',
+      pais: 'Brasil',
+    },
+    dataCadastro: Date.now(),
+    mapa: null,
+    faixaCep: null,
+    horarioDeCorte: null,
+    prazoExtra: 0,
+    client_id: null,
+    client_secret: null,
+  });
   await batch.commit();
 
   return { filialId };

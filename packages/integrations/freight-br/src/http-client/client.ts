@@ -31,12 +31,14 @@ import {
   meSchema,
   shipmentServiceSchema,
 } from '../melhor-envio/types';
+import { SITUACOES_ETIQUETA } from '../melhor-envio/situacaoEtiqueta';
 import type { CalculateRequest, CalculateResponse, CartInsertRequest } from '../melhor-envio/types';
 
 import {
   FREIGHT_CODIGO_COMPRA_EM_ANDAMENTO,
   FREIGHT_CODIGO_ETIQUETA_DESVINCULADA,
   FREIGHT_CODIGO_ME_TIMEOUT,
+  FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA,
   FreightAuthError,
   FreightCompraEmAndamentoError,
   FreightEtiquetaDesvinculadaError,
@@ -49,6 +51,7 @@ import {
   FreightPrecoCarrinhoError,
   FreightReauthRequiredError,
   FreightServerError,
+  FreightSubstituicaoRecusadaError,
   FreightTimeoutError,
   FreightValidationError,
 } from './errors';
@@ -110,8 +113,32 @@ export const freightComprarResultSchema = z.object({
   printUrl: z.string(),
   tracking: z.string().nullable(),
   estado: z.string(),
+  /**
+   * The buy finished a label that already existed, which keeps the agency it was
+   * created with. Absent from a backend older than the field.
+   */
+  retomada: z.boolean().nullable().optional(),
 });
 export type FreightComprarResult = z.infer<typeof freightComprarResultSchema>;
+
+/**
+ * `situacao-etiqueta` result — the pedido's label as Melhor Envio reports it now.
+ *
+ * ⚠️ A situation this tab does not know (a newer backend) reads as `indefinida`,
+ * which allows no purchase. The keys stay REQUIRED: a 2xx without them did not
+ * come from this route.
+ */
+export const freightSituacaoEtiquetaResultSchema = z.object({
+  /** `null` when the pedido holds no label (the others are then `null` too). */
+  printLabelId: z.string().nullable(),
+  situacao: z
+    .union([z.enum(SITUACOES_ETIQUETA), z.string().transform(() => 'indefinida' as const)])
+    .nullable(),
+  tracking: z.string().nullable(),
+  /** Operator copy: why this pedido may not get another label, or `null`. */
+  impedimento: z.string().nullable(),
+});
+export type FreightSituacaoEtiquetaResult = z.infer<typeof freightSituacaoEtiquetaResultSchema>;
 
 /** `imprimir` result — the printable label URL. */
 export const freightImprimirResultSchema = z.object({ url: z.string() });
@@ -159,12 +186,25 @@ export interface FreightHttpClient {
    * (`FreightNotFoundError`), which a caller may read as "not available yet".
    */
   servicos(intFreteId: string): Promise<FreightServicosResult>;
-  /** Buy + generate + print a label for `pedidoId` (idempotent on resume). */
+  /**
+   * What Melhor Envio says now about the label `pedidoId` holds. The server takes
+   * the label and the account from the pedido. For display: `comprar` checks
+   * again before it replaces anything.
+   */
+  situacaoEtiqueta(pedidoId: string): Promise<FreightSituacaoEtiquetaResult>;
+  /**
+   * Buy + generate + print a label for `pedidoId` (idempotent on resume).
+   *
+   * `substituirEtiqueta` is the id of the cancelled or expired label the operator
+   * CONFIRMED replacing. The server only compares it with the pedido's own label
+   * and asks Melhor Envio about that one; without it a buy never replaces.
+   */
   comprar(
     intFreteId: string,
     pedidoId: string,
     cartPayload: CartInsertRequest,
     printLabelId?: string | null,
+    opcoes?: { readonly substituirEtiqueta?: string | null },
   ): Promise<FreightComprarResult>;
   /** Get the printable URL of an already-bought label. */
   imprimir(intFreteId: string, printLabelId: string): Promise<FreightImprimirResult>;
@@ -210,6 +250,7 @@ export const FREIGHT_NIVEL_POR_OPERACAO = {
   conta: 'curto',
   agencias: 'curto',
   servicos: 'curto',
+  situacaoEtiqueta: 'curto',
   comprar: 'longo',
   imprimir: 'curto',
   rastrear: 'curto',
@@ -307,6 +348,9 @@ function errorFromResponse(status: number, body: unknown): FreightHttpError {
       { printLabelId: textoDe(body, 'printLabelId'), printUrl: textoDe(body, 'printUrl') },
       body,
     );
+  }
+  if (status === 412 && code === FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA) {
+    return new FreightSubstituicaoRecusadaError(message, body);
   }
   if (status === 400) return new FreightBadRequestError(message, body);
   if (status === 401 || status === 403) return new FreightAuthError(message, status, body);
@@ -519,12 +563,22 @@ export function createFreightHttpClient(config: FreightHttpClientConfig): Freigh
         resultadoFreteIncidenteSchema,
         req,
       ),
-    comprar: (intFreteId, pedidoId, cartPayload, printLabelId) =>
+    situacaoEtiqueta: (pedidoId) =>
+      call(
+        'situacaoEtiqueta',
+        'GET',
+        `/api/freight/melhor-envio/situacao-etiqueta?pedidoId=${encodeURIComponent(pedidoId)}`,
+        freightSituacaoEtiquetaResultSchema,
+      ),
+    comprar: (intFreteId, pedidoId, cartPayload, printLabelId, opcoes) =>
       call('comprar', 'POST', '/api/freight/melhor-envio/comprar', freightComprarResultSchema, {
         intFreteId,
         pedidoId,
         cartPayload,
         printLabelId: printLabelId ?? null,
+        ...(opcoes?.substituirEtiqueta != null
+          ? { substituirEtiqueta: opcoes.substituirEtiqueta }
+          : {}),
       }),
     imprimir: (intFreteId, printLabelId) =>
       call('imprimir', 'POST', '/api/freight/melhor-envio/imprimir', freightImprimirResultSchema, {

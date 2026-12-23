@@ -57,7 +57,8 @@ test('keeps a blocked catalog change unapplied and returns the exact revision fo
 });
 
 test.describe('Revisões do Mercado Livre', () => {
-  // Approval requires a recent login. The run-wide session may already be several minutes old.
+  // Sending to Mercado Livre requires a recent login (approving does not). The run-wide
+  // session may already be several minutes old.
   test.use({
     storageState: async ({ browser, baseURL }, provide) => {
       readEmulatorAccessConfig();
@@ -427,7 +428,11 @@ test.describe('Revisões do Mercado Livre', () => {
     await open('propor_produto', produtoId, { produtoId, antes: null, depois: product });
     // A product proposal opens in the product editor, so the SKU is an input's value.
     await expect(page.getByRole('textbox', { name: /^SKU/ })).toHaveValue('CAM-01');
+    // The produto exists only after the approval, so its page is offered only then.
+    const openProduct = page.getByRole('link', { name: 'Abrir produto' });
+    await expect(openProduct).toHaveCount(0);
     await approve();
+    await expect(openProduct.first()).toHaveAttribute('href', `/produtos/${produtoId}/editar`);
     await open('propor_tabela_medidas', tabMediId, chartPreview, [
       'Verifiquei cada medida com a fonte fornecida.',
     ]);
@@ -435,6 +440,14 @@ test.describe('Revisões do Mercado Livre', () => {
       'src',
       'data:image/jpeg;base64,' + jpeg,
     );
+    await page.getByRole('button', { name: 'Ampliar foto 1' }).click();
+    const viewer = page.getByTestId('foto-viewer');
+    await expect(viewer.getByRole('img', { name: 'Foto 1' })).toHaveAttribute(
+      'src',
+      'data:image/jpeg;base64,' + jpeg,
+    );
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
     await expect(page.getByText('58 cm', { exact: true })).toBeVisible();
     await expect(
       page.getByText('Comprimento P confirmado na ficha do fornecedor', { exact: true }),

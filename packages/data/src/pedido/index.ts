@@ -80,9 +80,11 @@ export {
   type DevolucaoSavePrepared,
 } from './devolucao';
 export {
+  lerDevolucoesDaVenda,
   localizarAuditoriasDevolucao,
   type AlvoAuditoriaExistente,
   type AuditoriasLocalizadas,
+  type DevolucoesDaVenda,
   type ParAuditoria,
   type RecusaAuditoria,
 } from './auditoriaExistente';
@@ -99,6 +101,7 @@ export {
 export {
   DUPLICAR_PEDIDO_STRIP_KEYS,
   FRETE_QUOTE_RESET_KEYS,
+  FRETE_SERVICO_KEYS,
   buildDuplicarPedidoSeed,
 } from './duplicar';
 export {

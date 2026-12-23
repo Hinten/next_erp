@@ -4,7 +4,7 @@ import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import Link from 'next/link';
 import type { Route } from 'next';
 import { useParams, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { deleteDoc } from 'firebase/firestore';
 import { Anchor, Badge, Button, Group, Stack, Title } from '@mantine/core';
 import { PERM } from '@delfrance/auth';
@@ -13,7 +13,7 @@ import { ObjectView, TableView } from '@delfrance/ui';
 import { intFreteCollection } from '@/lib/data/intFreteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
-import { intFreteFields } from './intFreteFields';
+import { criarIntFreteFields, intFreteFields } from './intFreteFields';
 import { SHARED_EXCLUDED, type LogisticaSlice } from './slices';
 
 /**
@@ -152,6 +152,7 @@ export function IntFreteEditPage({ slice }: { slice: LogisticaSlice }) {
   const { allowed: canWrite } = usePermission(PERM.frete.write);
   const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
+  const fields = useMemo(() => criarIntFreteFields(params.id), [params.id]);
 
   async function handleDelete(id: string) {
     if (!canDeleteNow()) return;
@@ -175,7 +176,7 @@ export function IntFreteEditPage({ slice }: { slice: LogisticaSlice }) {
         currentUserUid={user?.uid ?? ''}
         recordId={params.id}
         excludedFields={excludedFor(slice)}
-        fields={intFreteFields}
+        fields={fields}
         sections={[...slice.sections]}
         saveLabel="Salvar alterações"
         canEdit={canWrite}

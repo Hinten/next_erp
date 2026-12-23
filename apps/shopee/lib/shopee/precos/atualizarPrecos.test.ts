@@ -1643,6 +1643,16 @@ describe('o despacho — PAUSA, PARQUE e FALHA', () => {
     expect(m.enviar.mock.calls[0]?.[1]).toMatchObject({ valvula, limites });
   });
 
+  it('sem `limites` injetados e com o ambiente ausente, o job entrega ao remetente os limites PADRÃO: a alta sem teto, a queda em 50 %', async () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    const m = mundo();
+    semearJob(m, { fila: [itemSemModelo('a1', ITEM)], planejamentoConcluido: true });
+    await rodar(m, 0, T0, { limites: undefined });
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    expect(m.enviar.mock.calls[0]?.[1].limites).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
+  });
+
   it('M74: o veredito da conta RECUSA no dreno ⇒ `failed` + uma linha `job-interrompido`, remetente nunca chamado', async () => {
     const m = mundo();
     semearJob(m, { fila: [itemSemModelo('a1', ITEM)], planejamentoConcluido: true });

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { alternativasBuscaPedido, buscaInteligentePedido, buscaNumeroPedido } from './buscaNumero';
+import {
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
+  buscaNumeroPedido,
+  normalizarRastreio,
+  rastreioConhecido,
+} from './buscaNumero';
 import { formatPedidoNumero } from './numeroErp';
 
 describe('buscaInteligentePedido', () => {
@@ -198,4 +204,23 @@ describe('buscaNumeroPedido', () => {
       expect(buscaNumeroPedido(first.value)).toEqual(first);
     }
   });
+});
+
+describe('normalizarRastreio', () => {
+  it.each([
+    [' ab123456789br ', 'AB123456789BR'],
+    ['br123456789012x', 'BR123456789012X'],
+    ['\u200bAB123456789BR\u200e', 'AB123456789BR'],
+  ])('reads %j as the stored code %s', (input, expected) => {
+    expect(normalizarRastreio(input)).toBe(expected);
+  });
+
+  // Near misses: folding any of these would look up a different code.
+  it.each(['br12345678901x', 'br1234567890123x', 'ab123456789us', 'tba123abc', 'AB 123456789 BR'])(
+    'keeps %s exactly as typed',
+    (input) => {
+      expect(rastreioConhecido(input)).toBeNull();
+      expect(normalizarRastreio(input)).toBe(input);
+    },
+  );
 });
