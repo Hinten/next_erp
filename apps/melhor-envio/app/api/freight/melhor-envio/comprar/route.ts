@@ -167,9 +167,9 @@ export async function POST(req: Request): Promise<NextResponse> {
   let etapaMe: ComprarEtiquetaStep | null = null;
   // The old label as Melhor Envio reported it, for the replacement log.
   let anterior: Order | null = null;
-  // This run created the label — a first buy or a replacement, whose agency is the
-  // request's. False on a resume, whose label keeps the agency it was created
-  // with, whatever `cartPayload` says.
+  // This run created the label — a first buy or a replacement. False on a resume,
+  // whose label keeps the agency it was created with, whatever `cartPayload`
+  // says: the browser is told so.
   let etiquetaCriada = false;
 
   try {
@@ -197,14 +197,24 @@ export async function POST(req: Request): Promise<NextResponse> {
       generate: pago('generate', (ids) => ctx.api.generate(ids)),
     };
 
+    // The drop-off agency the operator picked (#377). Auto-resolved agencies
+    // (payload without one) are not recorded, only an explicit client-set value.
+    const agency = (cartPayload as { agency?: unknown }).agency;
     const result = await comprarEtiqueta({
       api,
       printLabelId: aquisicao.printLabelIdAncorado,
       buildCartPayload: () => cartPayload,
-      // Anti-loss anchor, now a compare-and-set against the claim (#1677).
+      // Anti-loss anchor, now a compare-and-set against the claim (#1677). It runs
+      // only for a NEW label, so a resume can never overwrite the agency stored.
       persistPrintLabelId: async (id) => {
         etiquetaCriada = true;
-        await ancorarEtiqueta(db, posse, id, substituicao);
+        await ancorarEtiqueta(
+          db,
+          posse,
+          id,
+          typeof agency === 'number' ? agency : null,
+          substituicao,
+        );
         if (anterior !== null) registrarSubstituicao(pedidoId, auth.caller.uid, anterior, id);
       },
       substituir: substituicao !== null,
@@ -216,18 +226,10 @@ export async function POST(req: Request): Promise<NextResponse> {
       },
     });
 
-    // Persist the drop-off agency the buy carried (#377) so the operator's
-    // picker choice survives onto the doc (`externalOptionData.agency`) and a
-    // later re-buy/reprint sees it. Auto-resolved agencies (payload without
-    // one) don't reach here — only an explicit client-set value is recorded.
-    // ⚠️ Never on a resume: that label was not bought for this agency, and the
-    // pedido would send the package to one that refuses it.
-    const agency = (cartPayload as { agency?: unknown }).agency;
     const finalizacao = await finalizarCompraEtiqueta(db, posse, {
       printLabelId: result.printLabelId,
       tracking: result.tracking,
       providerStatus: result.order.status ?? null,
-      agency: etiquetaCriada && typeof agency === 'number' ? agency : null,
     });
     finalizado = true;
 

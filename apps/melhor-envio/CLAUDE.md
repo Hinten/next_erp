@@ -63,7 +63,7 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
   anything up. Inside the same claim: compare → fresh `getOrder` of the old label
   (`situacaoDaEtiqueta` in freight-br; anything but `cancelada`/`expirada`, or a
   failed read, stops) → cart insert → ONE commit swaps the anchor and clears the
-  old `codRastreio` → the usual fences → pay. Refusals are a coded `412
+  old `codRastreio` (and the old agency, unless the new cart names one) → the usual fences → pay. Refusals are a coded `412
   ME_SUBSTITUICAO_RECUSADA`. `expired_at` alone is NOT expired: Melhor Envio
   documents neither the field nor an event for it. `situacao-etiqueta` is the
   read-only question the window asks first; it decides nothing. Incident labels

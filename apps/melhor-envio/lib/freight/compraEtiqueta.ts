@@ -239,6 +239,14 @@ function estadoDe(data: unknown): unknown {
   return (frete as { estado?: unknown }).estado;
 }
 
+/** The pedido stores the drop-off agency of the label it holds. */
+function temAgenciaGravada(data: unknown): boolean {
+  const frete = (data as { freteInicial?: { externalOptionData?: unknown } | null } | undefined)
+    ?.freteInicial;
+  const opcao = frete?.externalOptionData as { agency?: unknown } | null | undefined;
+  return opcao?.agency != null;
+}
+
 function refs(
   db: Firestore,
   pedidoId: string,
@@ -336,6 +344,12 @@ export async function adquirirCompraEtiqueta(
  * `aguardandoPostagem`. Each reset keeps the previous stock effect.
  * The reset survives a checkout failure; rolling it back could lose a webhook.
  * An idempotent same-label anchor above returns without reopening that label.
+ *
+ * `agency` is the drop-off agency the cart was inserted with. It is written HERE,
+ * with the label id, because the label is bound to it from now on: a run that
+ * fails at `checkout` never finalizes, and the one that resumes the label cannot
+ * know it. `null` (no agency in the cart payload) leaves the stored value alone,
+ * except on a replacement (below).
  * Dotted updates preserve all other siblings under `freteInicial`.
  *
  * With `substituicao`, the compare is against the OLD label instead of null, and
@@ -343,11 +357,16 @@ export async function adquirirCompraEtiqueta(
  * this callback's own read — Melhor Envio's side was read moments ago, outside.
  * The old label's tracking code is cleared in the same commit: until the new
  * label has one, the pedido must not show a code that belongs to the old label.
+ * Its agency goes the same way when the new cart named none: the old label may
+ * have been refused there. ⚠️ Only an agency that IS stored is cleared — writing
+ * the key otherwise would turn an empty `externalOptionData` into an object, and
+ * the Loja Integrada importer refills only an empty one.
  */
 export async function ancorarEtiqueta(
   db: Firestore,
   posse: PosseCompraEtiqueta,
   printLabelId: string,
+  agency: number | null = null,
   substituicao: SubstituicaoEtiqueta | null = null,
 ): Promise<void> {
   const { claim, pedido } = refs(db, posse.pedidoId);
@@ -371,10 +390,13 @@ export async function ancorarEtiqueta(
       throw new CompraEtiquetaAncoraMudouError(posse.pedidoId, printLabelId, atual);
     }
     const estado = estadoAoAncorarNovaEtiqueta(estadoDe(pedidoSnap.data()));
+    const gravarAgencia =
+      agency !== null || (substituicao !== null && temAgenciaGravada(pedidoSnap.data()));
     tx.update(pedido, {
       'freteInicial.printLabelId': printLabelId,
       ...(substituicao !== null ? { 'freteInicial.codRastreio': null } : {}),
       ...(estado !== null ? { 'freteInicial.estado': estado } : {}),
+      ...(gravarAgencia ? { 'freteInicial.externalOptionData.agency': agency } : {}),
     });
   });
 }
@@ -440,7 +462,6 @@ export async function finalizarCompraEtiqueta(
   resultado: {
     readonly printLabelId: string;
     readonly tracking: string | null;
-    readonly agency: number | null;
     readonly providerStatus: string | null;
   },
 ): Promise<ResultadoFinalizarCompraEtiqueta> {
@@ -455,9 +476,6 @@ export async function finalizarCompraEtiqueta(
       tx.update(pedido, {
         ...(estadoAtual !== estado ? { 'freteInicial.estado': estado } : {}),
         'freteInicial.codRastreio': resultado.tracking,
-        ...(resultado.agency !== null
-          ? { 'freteInicial.externalOptionData.agency': resultado.agency }
-          : {}),
       });
       finalizacao = { kind: 'vinculada', estado };
     }
