@@ -772,6 +772,29 @@ describe('a name some `required` asks for, with no schema of its own', () => {
     expect(x && controles(x)).toMatchObject({ sumido: caixa(M.semEsquema) });
   });
 
+  const contains = { type: 'object', properties: { a: { const: 'b' }, outro: texto }, ...pede };
+  it.each<[string, Objeto]>([
+    ['the list', { contains }],
+    ['a part of the list', { allOf: [{ contains }] }],
+    ['a condition', { if: {}, then: { contains } }],
+    ['a condition of an item', { contains: { if: {}, then: pede } }],
+  ])('asked of ONE item (`contains`) by %s: only its name is taken', (_caso, regra) => {
+    const deItens = atributo({ a: texto });
+    const sem = grupo(no(deItens));
+    const com = grupo(no({ ...deItens, ...regra }));
+    expect(com.campos.map(({ chave }) => chave)).toEqual(['a', 'sumido']);
+    expect(com.campos[0]).toEqual(sem.campos[0]);
+    expect(com.campos[1]).toMatchObject({ controle: caixa(M.semEsquema), exigidoPeloPai: false });
+  });
+
+  it('a `contains` never says what the items are', () => {
+    expect(no({ type: 'array', contains })).toMatchObject({ controle: caixa(M.itens) });
+    const deItens = atributo({ a: texto });
+    for (const estranho of [true, false, 3, null, [contains]]) {
+      expect(no({ ...deItens, contains: estranho })).toEqual(no(deItens));
+    }
+  });
+
   it('two names in one place are two nodes, hidden and locked like what holds them', () => {
     const items = { type: 'object', properties: { a: texto }, required: ['b', 'c'] };
     const x = grupo(no({ type: 'array', items, hidden: true, editable: false }));
