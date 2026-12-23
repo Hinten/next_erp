@@ -1955,6 +1955,18 @@ describe('lib/lojaIntegrada layout', () => {
       const naRaiz = (fonte: string) =>
         violacoesDaFilaDeEscritaNaRaiz(fonte, FILAS.FILA_ESCRITA_LI ?? '');
       expect(naRaiz(raiz)).toEqual([]);
+      // No other file of the app may name that queue, so none binds it past the root's one use.
+      expect(
+        fontesDoApp
+          .filter((p) => filasDe(semComentarios(lerDoApp(p) ?? '')).includes('FILA_ESCRITA_LI'))
+          .sort(),
+      ).toEqual([
+        'functions/src/agendadorEscrita.ts',
+        'functions/src/filaEscrita.ts',
+        'functions/src/index.ts',
+        RAIZ_DO_APP_HOSTING,
+        'lib/lojaIntegrada/rastreio/agendadorEscrita.ts',
+      ]);
       const trocada = (de: string, por: string): string => {
         expect(raiz).toContain(de);
         return raiz.replace(de, por);
