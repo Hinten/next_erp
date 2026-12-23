@@ -11,7 +11,6 @@ import {
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MENSAGEM_INICIO_ANUNCIO_LI,
   RESULTADO_ENVIO_PRECO_LI as R,
-  mensagemDoFimAnuncioLi,
   mensagemRecusaAnuncioLi,
   respostaAnuncioStatusLiSchema,
 } from '@delfrance/schemas';
@@ -188,6 +187,8 @@ describe('one job and one row per main product', () => {
       ['prod-b', 'enfileirado', null],
     ]);
     expect(r.resposta.listings[0]?.produtoNome).toBeNull();
+    // Clicked and absent: read already, never asked for again.
+    expect(m.getAll).toHaveBeenCalledTimes(1);
     expect(r.contagens).toEqual({
       solicitados: 2,
       familias: 2,
@@ -196,6 +197,27 @@ describe('one job and one row per main product', () => {
       falhas: 0,
     });
   });
+
+  it('a `paiId` that names no document ⇒ its own row, refused, and no parent read', async () => {
+    const m = montar();
+    m.db.seed('produtos/prod-solto', { sku: 'SKU-S', nome: 'Produto S', paiId: 'a/b' });
+    const { resposta } = await m.clicar(['prod-solto']);
+    expect(resumo(resposta.listings)).toEqual([['prod-solto', 'pulado', 'nao-e-raiz']]);
+    expect(m.getAll).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [' ', null],
+    [' Produto A ', ' Produto A '],
+  ])(
+    'a main product named %j, clicked through its variation ⇒ the name %j, never the variation’s',
+    async (nome, produtoNome) => {
+      const m = montar();
+      m.db.seed('produtos/prod-pai', { ...m.db.ler('produtos/prod-pai'), nome });
+      const { resposta } = await m.clicar(['prod-filho-1']);
+      expect(resposta.listings).toEqual([linha({ solicitadoId: 'prod-filho-1', produtoNome })]);
+    },
+  );
 
   it('every main product clicked ⇒ one read of them all; a variation alone ⇒ a second, of its main product', async () => {
     const caminhos = (m: RigDoClique) =>
@@ -273,28 +295,30 @@ describe('each answer of a start, as its row', () => {
     seedConta(m.db, CONTA, { ativo: false });
     const { resposta } = await m.clicar(['prod-sumido']);
     expect(resumo(resposta.listings)).toEqual([['prod-sumido', 'pulado', 'conta-inativa']]);
+    // That refusal’s own sentence, whole: nothing of the second one's.
+    expect(resposta.listings[0]?.mensagem).toBe(mensagemRecusaAnuncioLi('conta-inativa', {}));
   });
 
-  it('a first task that could not be queued ⇒ failed, the job’s own sentence', async () => {
-    const m = montar();
-    m.fila.desligado = true;
-    const { resposta, contagens } = await m.clicar(['prod-pai']);
-    expect(resposta.listings).toEqual([
-      linha({
-        resultado: R.falha,
-        motivo: 'fila',
-        mensagem: mensagemDoFimAnuncioLi(pausar, 'fila', {}),
-      }),
-    ]);
-    expect(contagens).toEqual({
-      solicitados: 1,
-      familias: 1,
-      enfileirados: 0,
-      pulados: 0,
-      falhas: 1,
-    });
-    expect(m.db.ler(docDe('prod-pai'))).toMatchObject({ estado: 'erro', codigo: 'fila' });
-  });
+  it.each([
+    [pausar, true, 'Não foi possível começar. Tente de novo. O produto ainda pode estar à venda.'],
+    [reativar, false, 'Não foi possível começar. Tente de novo.'],
+  ])(
+    '%s: a first task that could not be queued ⇒ failed, its own sentence',
+    async (acao, ativo, mensagem) => {
+      const m = montar({ pai: { ativo } });
+      m.fila.desligado = true;
+      const { resposta, contagens } = await m.clicar(['prod-pai'], acao);
+      expect(resposta.listings).toEqual([linha({ resultado: R.falha, motivo: 'fila', mensagem })]);
+      expect(contagens).toEqual({
+        solicitados: 1,
+        familias: 1,
+        enfileirados: 0,
+        pulados: 0,
+        falhas: 1,
+      });
+      expect(m.db.ler(docDe('prod-pai'))).toMatchObject({ estado: 'erro', codigo: 'fila' });
+    },
+  );
 
   it('a start write beaten every time ⇒ failed, em-conflito', async () => {
     const m = montar();
@@ -413,6 +437,14 @@ describe('the starts together', () => {
 
     portao.abrir();
     await expect(clique).rejects.toBe(erro);
+    expect(m.naFila()).toEqual(['prod-b']);
+  });
+
+  it('⚠️ NEAR-MISS: a Firestore refusal that repeats is no transient failure ⇒ thrown, the other one queued', async () => {
+    const m = montar();
+    const erro = grpc(7, 'PERMISSION_DENIED');
+    m.db.falharLeitura(docDe('prod-pai'), erro);
+    await expect(m.clicar(['prod-pai', 'prod-b'])).rejects.toBe(erro);
     expect(m.naFila()).toEqual(['prod-b']);
   });
 

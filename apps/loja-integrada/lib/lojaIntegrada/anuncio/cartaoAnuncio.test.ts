@@ -225,6 +225,30 @@ describe('the whole card', () => {
     expect(rig.p.requisicoes).toEqual([]);
   });
 
+  it('the conta, the document and the main product are read together; then the links, the description and the chart', async () => {
+    const rig = montar({ fotos: { tabela: [] } });
+    const emVoo = [0, 0];
+    const pico = [0, 0];
+    const contar = (onda: 0 | 1) => async () => {
+      emVoo[onda]! += 1;
+      pico[onda] = Math.max(pico[onda]!, emVoo[onda]!);
+      await new Promise((r) => setTimeout(r, 1));
+      emVoo[onda]! -= 1;
+    };
+    const raiz = `produtos/${RAIZ_ENVIAR_LI}`;
+    for (const caminho of [caminhoConta(CONTA_ENVIAR_LI), rig.caminhos.doc, raiz]) {
+      rig.db.antesDaProximaLeitura(caminho, contar(0));
+    }
+    for (const colecao of [LINKS_DA_RAIZ, `produtos/${FILHO_ENVIAR_LI}/produtolojaintegrada`]) {
+      rig.db.antesDaProximaConsulta(colecao, contar(1));
+    }
+    for (const caminho of [`${raiz}/extraData/singleton`, 'tabMedi/tab-1']) {
+      rig.db.antesDaProximaLeitura(caminho, contar(1));
+    }
+    await cartao(rig);
+    expect(pico).toEqual([3, 4]);
+  });
+
   it('a large family’s links are read a few at a time, never all at once', async () => {
     const rig = montar();
     let emVoo = 0;
@@ -252,6 +276,9 @@ describe('what is not a card', () => {
     expect((await ler(rig)).kind).toBe('cartao');
     rig.db.seed(conta, { ...rig.db.ler(conta), tipo: 1 });
     expect(await ler(rig)).toEqual({ kind: 'conta-ausente' });
+    // The conta is judged first, whatever the produto is.
+    expect(await ler(rig, 'prod-ausente')).toEqual({ kind: 'conta-ausente' });
+    expect(await ler(rig, FILHO_ENVIAR_LI)).toEqual({ kind: 'conta-ausente' });
   });
 
   it('the produto absent ⇒ produto-ausente; a variation ⇒ nao-e-raiz, no link read', async () => {
@@ -259,6 +286,10 @@ describe('what is not a card', () => {
     expect(await ler(rig, 'prod-ausente')).toEqual({ kind: 'produto-ausente' });
     expect(await ler(rig, FILHO_ENVIAR_LI)).toEqual({ kind: 'nao-e-raiz' });
     expect(rig.db.consultas.filter((c) => c.colecao !== 'produtos')).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: an empty `paiId` names no parent ⇒ the card', async () => {
+    expect((await ler(montar({ raiz: { paiId: '' } }))).kind).toBe('cartao');
   });
 
   it.each([
@@ -306,6 +337,11 @@ describe('a document that does not read whole', () => {
     ['progresso', { progresso: null }],
     ['fichaEm', { fichaEm: null }],
     ['url', { url: null }],
+    ['codigo', { codigo: null }],
+    ['codigoDe', { codigoDe: null }],
+    ['mensagem', { mensagem: null }],
+    ['problemas', { problemas: [] }],
+    ['intencao', { skuIncerto: null }],
     // A start reads these too: the document's own sentence takes the place of the stored one.
     ['ocultos', { ...ILEGIVEL, primeiraTerminada: false }],
     ['pausado', { ...ILEGIVEL, pausado: false }],
@@ -320,7 +356,13 @@ describe('a document that does not read whole', () => {
     expect(r).toMatchObject(muda);
   });
 
-  it.each([{ produtoId: 'prod-outro' }, { contaId: 'conta-2' }])(
+  it.each([
+    { produtoId: 'prod-outro' },
+    { contaId: 'conta-2' },
+    // A key that does not read is no key of this product.
+    { produtoId: null },
+    { contaId: null },
+  ])(
     '⚠️ stored under another key (%j) ⇒ nothing of its own, and the sentence every button would get',
     async (chave) => {
       const ocultos = { [RAIZ_ENVIAR_LI]: ID_PAI_ANUNCIO_LI };
@@ -388,6 +430,32 @@ describe('the first send, the lost create, the address and the pause', () => {
       url: null,
       primeiraTerminada: false,
     });
+  });
+
+  it('skuIncerto: asked once a job stopped answering, and of a product with two store ids; not of a linked main product', async () => {
+    const parada = { estado: E.executando, atualizadoEm: AGORA_MS - 31 * MINUTO_MS };
+    const semLink = { semVinculos: true } as const;
+    expect(await cartaoDe({ ...intencao(FILHO_ENVIAR_LI), ...parada }, semLink)).toMatchObject({
+      emAndamento: false,
+      skuIncerto: 'SKU-A-1',
+    });
+    const rig = montar();
+    guardar(rig, intencao(FILHO_ENVIAR_LI));
+    seedLinkFilho(rig.db, FILHO_ENVIAR_LI, 'link-502', CONTA_ENVIAR_LI, 599);
+    expect(await cartao(rig)).toMatchObject({ skuIncerto: 'SKU-A-1' });
+    expect(await cartaoDe(intencao(RAIZ_ENVIAR_LI))).toMatchObject({ skuIncerto: null });
+  });
+
+  it('the main product in the store’s trash is still linked ⇒ its address, finished; NEAR-MISS two store ids ⇒ neither', async () => {
+    const url = 'https://loja.invalid/produto-500';
+    const rig = montar();
+    guardar(rig, { url });
+    linkDaRaiz(rig, { removido: true });
+    expect(await cartao(rig)).toMatchObject({ url, primeiraTerminada: true });
+    const dois = montar();
+    guardar(dois, { url });
+    seedLinkFilho(dois.db, RAIZ_ENVIAR_LI, 'link-599', CONTA_ENVIAR_LI, 599);
+    expect(await cartao(dois)).toMatchObject({ url: null, primeiraTerminada: false });
   });
 
   it('skuIncerto: not while a job runs, nor once its product is linked; NEAR-MISS linked to another conta', async () => {
@@ -484,6 +552,10 @@ describe('the family', () => {
     expect(await cartao(rig)).toMatchObject({
       descricaoErp: null,
       tabela: { tipo: 'tabela', texto: 'P M G' },
+    });
+    // A chart with no text of its own is one with no text, never an empty text.
+    expect(await cartao(montar({ fotos: { tabela: [] } }))).toMatchObject({
+      tabela: { tipo: 'tabela', texto: null },
     });
     const sumiu = montar({ raiz: { tabelaDeMedidasModaUid: 'tabMedi/tab-9' } });
     expect(await cartao(sumiu)).toMatchObject({ tabela: { tipo: 'nao-encontrada', texto: null } });

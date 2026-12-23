@@ -28,7 +28,7 @@ vi.mock('@/lib/firebase/admin', () => ({
   getAdminFirestore: () => h.db,
 }));
 
-const { GET } = await import('./route');
+const { GET, dynamic } = await import('./route');
 
 let db: FakeDb;
 let fetchFalso: Mock<typeof globalThis.fetch>;
@@ -89,23 +89,38 @@ describe('GET …/anuncio/[produtoId]', () => {
     expect(db.leituras).toEqual([]);
   });
 
-  it('⚠️ a reader, the valve and the switch unset and the conta inactive ⇒ 200, never cached, no line', async () => {
-    const conta = caminhoConta(CONTA_ENVIAR_LI);
-    db.seed(conta, { ...db.ler(conta), ativo: false });
-    const linhas = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    const noConsole = espiarConsole();
-    const res = await get();
-    const escritas = linhas.mock.calls.length;
-    linhas.mockRestore();
-    expect(noConsole.argumentos()).toEqual([]);
-    noConsole.restaurar();
-    expect(escritas).toBe(0);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    const { status, corpo } = await lida(res);
-    expect(status).toBe(200);
-    expect(respostaAnuncioLiSchema.parse(corpo)).toEqual(corpo);
-    expect(corpo).toMatchObject({ modo: 'off', chaveCanario: null, descricaoErp: '<p>texto</p>' });
+  it('is never built ahead of the request', () => {
+    expect(dynamic).toBe('force-dynamic');
   });
+
+  it.each([
+    ['unset', undefined],
+    ['not recognised', 'ON'],
+  ])(
+    '⚠️ a reader, the valve %s, the switch unset and the conta inactive ⇒ 200, never cached, no line',
+    async (_caso, valvula) => {
+      vi.stubEnv(VALVULA_ENV_LI.anuncio, valvula);
+      const conta = caminhoConta(CONTA_ENVIAR_LI);
+      db.seed(conta, { ...db.ler(conta), ativo: false });
+      const linhas = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const noConsole = espiarConsole();
+      const res = await get();
+      const escritas = linhas.mock.calls.length;
+      linhas.mockRestore();
+      expect(noConsole.argumentos()).toEqual([]);
+      noConsole.restaurar();
+      expect(escritas).toBe(0);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      const { status, corpo } = await lida(res);
+      expect(status).toBe(200);
+      expect(respostaAnuncioLiSchema.parse(corpo)).toEqual(corpo);
+      expect(corpo).toMatchObject({
+        modo: 'off',
+        chaveCanario: null,
+        descricaoErp: '<p>texto</p>',
+      });
+    },
+  );
 
   it.each([
     ['of now is running', 0, true],

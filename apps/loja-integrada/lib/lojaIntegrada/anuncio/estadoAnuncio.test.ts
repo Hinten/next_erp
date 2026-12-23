@@ -563,6 +563,20 @@ describe('the end stamp and what the card keeps', () => {
     );
   });
 
+  it('a Pausar that ended well over an open Enviar error keeps the card’s error and still says paused', () => {
+    const ok = {
+      estado: ESTADO_ANUNCIO_LI.concluido,
+      fatos: [],
+      notas: [],
+      pausado: true,
+    } as const;
+    expect(decisoesDoFimLi(erroEnviar, ACAO_ANUNCIO_LI.pausar, ok)).toEqual({
+      estado: 'concluido',
+      progresso: null,
+      pausado: true,
+    });
+  });
+
   it.each([
     ['concluido', { estado: ESTADO_ANUNCIO_LI.concluido, fatos: [], notas: [] }],
     ['simulado', { estado: ESTADO_ANUNCIO_LI.simulado, fatos: [], notas: [] }],

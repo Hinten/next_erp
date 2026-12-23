@@ -432,6 +432,12 @@ describe('POST …/anuncio-status — the starts', () => {
     ]);
   });
 
+  it('an unreadable document reached through a variation ⇒ the error line names the document’s product', async () => {
+    db.seed(docDe(RAIZ), { contaId: CONTA, produtoId: RAIZ, estado: 'estado-futuro' });
+    const { saida } = await comSaida(() => post(corpo({ produtoIds: [FILHO] })));
+    expect(saida[1]).toMatchObject({ severity: 'ERROR', produtoId: RAIZ });
+  });
+
   it('the queue does not answer ⇒ 200 with failed rows; the same request again ⇒ queued', async () => {
     h.falha = falhaDoFunctions('unknown-error', 503);
     const { saida } = await comSaida(() => post(corpo()));
