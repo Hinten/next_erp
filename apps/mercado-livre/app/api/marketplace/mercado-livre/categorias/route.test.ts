@@ -131,6 +131,50 @@ describe('GET /api/marketplace/mercado-livre/categorias', () => {
 
   it('maps an ML failure to the shared error response', async () => {
     h.getCategory.mockRejectedValue(new MercadoLivreHttpError('category not found', 404, {}));
-    expect((await GET(req('?integracaoId=int-1&categoryId=NOPE'))).status).toBe(502);
+    expect((await GET(req('?integracaoId=int-1&categoryId=MLB999999'))).status).toBe(502);
+  });
+
+  it.each([
+    ['sem prefixo do site', 'NOPE'],
+    ['pontos e fragmento', '..%2Fusers%2Fme%23'],
+    ['query', 'MLB31447%3Fx%3D'],
+    ['barra', 'MLB31447%2Fattributes'],
+    ['pontos codificados', '%252e%252e'],
+    ['barra invertida', '..%5Cx'],
+    ['minúsculas', 'mlb31447'],
+    ['outro site', 'MLA31447'],
+    ['espaço', 'MLB31447%20'],
+    ['longo demais', `MLB${'1'.repeat(19)}`],
+  ])(
+    '400s on a categoryId that is not an ML category id (%s), before the account is loaded',
+    async (_rotulo, categoryId) => {
+      const res = await GET(req(`?integracaoId=int-1&categoryId=${categoryId}`));
+      expect(res.status).toBe(400);
+      expect(h.loadCtx).not.toHaveBeenCalled();
+      expect(h.getCategory).not.toHaveBeenCalled();
+    },
+  );
+
+  // The near-miss half.
+  it.each(['MLB1', 'MLB31447', `MLB${'1'.repeat(18)}`])(
+    'accepts the category id %s and asks ML for exactly it',
+    async (categoryId) => {
+      const res = await GET(req(`?integracaoId=int-1&categoryId=${categoryId}`));
+      expect(res.status).toBe(200);
+      expect(h.getCategory).toHaveBeenCalledWith(categoryId);
+    },
+  );
+
+  it('an EMPTY categoryId still means the roots, as before', async () => {
+    const res = await GET(req('?integracaoId=int-1&categoryId='));
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { node: unknown }).node).toBeNull();
+    expect(h.getCategory).not.toHaveBeenCalled();
+  });
+
+  it('400s on an integracaoId that is not a document id', async () => {
+    expect((await GET(req('?integracaoId=a%2Fb'))).status).toBe(400);
+    expect((await GET(req('?integracaoId='))).status).toBe(400);
+    expect(h.loadCtx).not.toHaveBeenCalled();
   });
 });

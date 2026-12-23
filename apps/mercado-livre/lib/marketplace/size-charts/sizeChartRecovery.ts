@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { valuesEqual } from '@delfrance/core';
 import { wireInt } from '@delfrance/core/wire';
 import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
+import { mlChartId } from '@delfrance/schemas/mercado-livre';
 import {
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
@@ -29,7 +30,8 @@ import {
 export const chartRecoveryRequestSchema = z.object({
   operationId: z.uuid(),
   expectedChart: mlSizeChartSchema.nullable().default(null),
-  recoveryChartId: z.string().min(1).nullable().default(null),
+  // ML's own chart id: it becomes a path segment of the read-back below.
+  recoveryChartId: mlChartId.nullable().default(null),
   confirmNoCreation: z.boolean().default(false),
 });
 

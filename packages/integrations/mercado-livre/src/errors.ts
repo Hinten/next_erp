@@ -207,6 +207,30 @@ export class MercadoLivreClaimSearchParamsError extends MercadoLivreError {
   }
 }
 
+/**
+ * An identifier that cannot be ONE path segment of a Mercado Livre URL, refused
+ * before any request is built — see `segmento` in `api.ts` for the accepted
+ * shape.
+ *
+ * ⚠️ Distinct from `MercadoLivreHttpError` for the reason
+ * {@link MercadoLivreClaimSearchParamsError} is: the failure is **ours**, the
+ * request never left this process, and re-sending the same value can never
+ * succeed.
+ *
+ * ⚠️ Carries the parameter's NAME and never its VALUE. The message is logged and
+ * returned to the caller, and a value refused for its characters is exactly the
+ * value not to echo into either.
+ */
+export class MercadoLivrePathParamError extends MercadoLivreError {
+  constructor(
+    /** Which parameter was refused (`'chartId'`, `'itemId'`, …). */
+    readonly param: string,
+  ) {
+    super(`Identificador inválido para o Mercado Livre: ${param}.`);
+    this.name = 'MercadoLivrePathParamError';
+  }
+}
+
 /** A network-level failure reaching Mercado Livre (fetch threw). */
 export class MercadoLivreNetworkError extends MercadoLivreError {
   constructor(
