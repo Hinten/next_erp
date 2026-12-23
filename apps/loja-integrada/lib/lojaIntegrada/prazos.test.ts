@@ -8,12 +8,14 @@ import {
   MAX_PAGINAS_CATALOGO_LI,
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MAX_PRODUTOS_ENVIO_PRECO_LI,
+  MAX_VARIACOES_DESVINCULAR_LI,
   MAX_VARIACOES_LI,
   ORCAMENTO_DESPACHO_IMPORTACAO_LI_MS,
   PROFUNDIDADE_MAX_KIT,
 } from '@delfrance/schemas';
 
 import { CONCORRENCIA_VINCULOS_CARTAO_LI } from './anuncio/cartaoAnuncio';
+import { CONCORRENCIA_DESVINCULAR_LI } from './anuncio/desvincularAnuncio';
 import { MAX_TENTATIVAS_INICIO_LI } from './anuncio/estadoAnuncio';
 import { CONCORRENCIA_ANUNCIO_STATUS_LI } from './anuncio/statusManualAnuncio';
 import { RITMO_LEITURA_LI_MS } from './core/ritmo';
@@ -172,7 +174,7 @@ const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
 
 /**
  * The listing routes (step 11), their cores and those cores' reads: no context load. Two start jobs,
- * one enqueue each; the card's only reads.
+ * one enqueue each; the card's only reads; the unlink deletes the ERP's own documents.
  */
 const ROTAS_DO_ANUNCIO: readonly (readonly [string, number])[] = [
   ['app/api/marketplace/loja-integrada/publicar/route.ts', 0],
@@ -185,6 +187,8 @@ const ROTAS_DO_ANUNCIO: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/anuncio/entradaStatus.ts', 0],
   ['app/api/marketplace/loja-integrada/conta/[id]/anuncio/[produtoId]/route.ts', 0],
   ['lib/lojaIntegrada/anuncio/cartaoAnuncio.ts', 0],
+  ['app/api/marketplace/loja-integrada/desvincular/route.ts', 0],
+  ['lib/lojaIntegrada/anuncio/desvincularAnuncio.ts', 0],
 ];
 
 /** The call each of those routes delegates to. */
@@ -193,6 +197,7 @@ const NUCLEO_DA_ROTA_DE_ANUNCIO: Readonly<Record<string, string>> = {
   'app/api/marketplace/loja-integrada/anuncio-status/route.ts': 'statusManualAnuncioLi(',
   'app/api/marketplace/loja-integrada/conta/[id]/anuncio/[produtoId]/route.ts':
     'lerCartaoAnuncioLi(',
+  'app/api/marketplace/loja-integrada/desvincular/route.ts': 'desvincularAnuncioLi(',
 };
 
 /** The three conta routes, and how many validating calls and re-drives each may make. */
@@ -362,7 +367,7 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
       ...ROTAS_DO_ANUNCIO.map(([a]) => a),
     ].filter((a) => a.startsWith('app/'));
     expect(naPasta.sort()).toEqual(inventariadas.sort());
-    expect(naPasta).toHaveLength(23);
+    expect(naPasta).toHaveLength(24);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {
       const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
@@ -563,7 +568,9 @@ describe('the price routes: they call nothing, and fit the ceiling with their ro
  * three). A pause's or a resume's is the most products one request takes, each a variation of a main
  * product whose store id another product names (`statusManualAnuncio.test.ts` measures its reads).
  * The card's is the largest family too, its variations' links read a few at a time
- * (`cartaoAnuncio.test.ts` measures its reads).
+ * (`cartaoAnuncio.test.ts` measures its reads). An unlink's is a family as large as the most
+ * variations one request names, with one link each (`desvincular/route.test.ts` measures its reads
+ * and writes); a whole family has no limit, and one cut halfway is finished by the same request.
  */
 describe('the listing routes: they call nothing, and fit the ceiling with their rounds', () => {
   const tetoMs = () => {
@@ -623,5 +630,21 @@ describe('the listing routes: they call nothing, and fit the ceiling with their 
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
     // Today's numbers: (2 + 6) rounds × 250 ms + 30 s = 32 s.
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(32_000);
+  });
+
+  it('an unlink’s worst case — the family, every write losing until its last attempt, the alerts — plus margin ≤ the smallest ceiling', () => {
+    const ondas = Math.ceil(MAX_VARIACOES_DESVINCULAR_LI / CONCORRENCIA_DESVINCULAR_LI);
+    // A write that loses is followed by the read that decides it again.
+    const daEscritaPerdida = MAX_TENTATIVAS_INICIO_LI * 2;
+    // The conta, the main product, its variations; then every produto's links, the main one's last.
+    const daFamilia = 3 + ondas + 1;
+    const daFicha = 1 + daEscritaPerdida;
+    const dosVinculos = (ondas + 1) * daEscritaPerdida;
+    // Each of the two alerts: is it open, then up to 3 tries of a read and a write.
+    const dosAvisos = 2 * (1 + 3 * 2);
+    const rodadas = daFamilia + daFicha + dosVinculos + dosAvisos;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: (24 + 7 + 126 + 14) rounds × 250 ms + 30 s = 72.75 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(72_750);
   });
 });

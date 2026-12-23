@@ -873,7 +873,7 @@ import-start routes, the manual stock and price pushes, PRs 12-h and 13-g, and t
 two listing routes that start a job, step 11), `LOJA_INTEGRADA_MODO_ESTOQUE` (both stock routes,
 since PR 12-h, and the listing send), `LOJA_INTEGRADA_MODO_PRECO` (both price
 routes, since PR 13-g, and the listing send), `LOJA_INTEGRADA_MODO_ANUNCIO` and
-the anúncio canary list (the listing routes), the price and stock canary lists
+the anúncio canary list (the listing routes but the unlink), the price and stock canary lists
 (the listing send) and
 `LOJA_INTEGRADA_TASKS_REGION` / `LOJA_INTEGRADA_TASKS_DISABLED` (that backend's
 own Cloud Tasks producers, PR 12-h). Set the switch, each valve and those lists
@@ -1031,7 +1031,8 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # `on` with a canary entry writes. The App Hosting backend reads both too (`POST
 # …/publicar` and `POST …/anuncio-status`: 503 with the valve `off`; the list only
 # says whether the click is a simulation; `GET …/conta/[id]/anuncio/[produtoId]`, the
-# listing card, shows what both say and never refuses for them).
+# listing card, shows what both say and never refuses for them; `POST …/desvincular`,
+# the unlink, reads neither: it writes nothing outside the ERP).
 # LOJA_INTEGRADA_MODO_WEBHOOK_REGISTRO has no reader yet.
 # ⚠️ STAGING HAZARD. Loja Integrada has no sandbox and the origin is fixed, so a
 # conta holding a token — real or invented — makes our code read LIVE (the
@@ -1358,7 +1359,12 @@ the read switch off, both price routes with the price valve unset on App Hosting
 (503 `LI_PRECO_DESLIGADO`) and the two listing routes that start a job with the
 listing valve unset there (503 `LI_ANUNCIO_DESLIGADO`), by design. The listing card's
 route (`GET …/conta/[id]/anuncio/[produtoId]`) enqueues nothing, needs no region and
-answers whatever the valves and the switch say.
+answers whatever the valves and the switch say. So does the unlink (`POST
+…/desvincular`), and ⚠️ it is LIVE from this backend's first rollout: with every valve and
+the switch off it deletes the ERP's link documents of the family it is given, for a caller
+holding the permission to delete a product. The store is told nothing. What links its
+products again is the product import, which the read switch keeps closed until the window:
+an unlink made on real data before then stays.
 
 - **The reconcile route** (the reads queue): POST it for one conta and expect a
   202 with `chamadas: false`; within minutes `reconcileEstoqueLojaIntegrada/atual`

@@ -74,8 +74,9 @@
  *  - the two routes that start listing jobs (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`
  *    and `POST …/anuncio-status`, step 11) only enqueue too: the SAME walk, the job itself and the
  *    send runs banned on top;
- *  - the listing card's route (`ROTA_CARTAO`, `GET …/conta/[id]/anuncio/[produtoId]`, step 11) only
- *    reads the ERP: that walk again, and it reaches no queue producer either;
+ *  - the two listing routes that queue nothing (`ROTAS_SEM_TAREFA_ANUNCIO_LI`, step 11: the listing
+ *    card, `GET …/conta/[id]/anuncio/[produtoId]`, and `POST …/desvincular`) stay inside the ERP:
+ *    that walk again, and they reach no queue producer either, nor does the unlink reach a valve;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock, price and reads queues, and the writes queue
  *    for the listing payload alone (step 11; the one codebase-wide `TASKS_INVOKER_SA` list grants it
@@ -701,6 +702,9 @@ const ROTA_ANUNCIO_STATUS = `${PASTA_DAS_ROTAS}/anuncio-status/route.ts`;
 /** What the listing card shows of one product (step 11): Firestore reads alone. */
 const ROTA_CARTAO = `${PASTA_DA_CONTA}/anuncio/[produtoId]/route.ts`;
 
+/** An unlink (step 11): Firestore reads, and deletes of the ERP's own link documents. */
+const ROTA_DESVINCULAR = `${PASTA_DAS_ROTAS}/desvincular/route.ts`;
+
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
 
@@ -767,7 +771,25 @@ const ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI: readonly (readonly [string, string])[]
   [ROTA_ANUNCIO_STATUS, 'lib/lojaIntegrada/anuncio/statusManualAnuncio.ts'],
 ];
 
-/** What those routes may additionally never reach: the job itself, and the send runs beside it. */
+/**
+ * The listing routes that queue nothing (step 11), each with what its walk must enter: walked as
+ * those are.
+ */
+const ROTAS_SEM_TAREFA_ANUNCIO_LI: readonly (readonly [string, readonly string[]])[] = [
+  [
+    ROTA_CARTAO,
+    ['lib/lojaIntegrada/anuncio/cartaoAnuncio.ts', 'lib/lojaIntegrada/anuncio/entradaEnviar.ts'],
+  ],
+  [
+    ROTA_DESVINCULAR,
+    [
+      'lib/lojaIntegrada/anuncio/desvincularAnuncio.ts',
+      'lib/lojaIntegrada/anuncio/avisosAnuncio.ts',
+    ],
+  ],
+];
+
+/** What the listing routes may additionally never reach: the job, and the send runs beside it. */
 const MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO = [
   'lib/lojaIntegrada/anuncio/despachoAnuncio.ts',
   'lib/lojaIntegrada/anuncio/criacaoAnuncio.ts',
@@ -1809,35 +1831,37 @@ describe('lib/lojaIntegrada layout', () => {
     },
   );
 
-  it(
-    'the listing card’s route (step 11) only READS the ERP: the stock routes’ rules, not the listing job, and no queue producer',
+  it.each(ROTAS_SEM_TAREFA_ANUNCIO_LI)(
+    'the listing route %s (step 11) stays inside the ERP: the stock routes’ rules, not the listing job, and no queue producer',
     // An import walk of the whole route closure: seconds on a loaded runner.
     { timeout: 30_000 },
-    () => {
+    (rota, entra) => {
       expect(
         violacoesDoGatilhoDeEstoque(
-          [ROTA_CARTAO],
+          [rota],
           lerDoApp,
           [],
           [...MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE, ...MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO],
         ),
       ).toEqual([]);
       const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
-      const fecho = fechoDeImportacoes([ROTA_CARTAO], ler, resolverAliasDoApp(ler));
-      // Anti-vacuity: the walk entered the core, the reads, the valves, the auth and the answers.
+      const fecho = fechoDeImportacoes([rota], ler, resolverAliasDoApp(ler));
+      // Anti-vacuity: the walk entered the core, what it reads, the auth and the answers.
       expect(fecho.arquivos).toEqual(
         expect.arrayContaining([
-          ROTA_CARTAO,
-          'lib/lojaIntegrada/anuncio/cartaoAnuncio.ts',
-          'lib/lojaIntegrada/anuncio/entradaEnviar.ts',
+          rota,
+          ...entra,
           'lib/lojaIntegrada/core/leituraDaConta.ts',
-          'lib/lojaIntegrada/core/valvulas.ts',
           'lib/lojaIntegrada/core/respond.ts',
           'lib/auth/verifyCaller.ts',
         ]),
       );
       expect(fecho.arquivos).not.toContain(RAIZ_DO_APP_HOSTING);
       expect(fecho.externos).not.toContain('firebase-admin/functions');
+      // The card shows what the valve says; an unlink does not know one.
+      expect(fecho.arquivos.includes('lib/lojaIntegrada/core/valvulas.ts')).toBe(
+        rota === ROTA_CARTAO,
+      );
     },
   );
 
@@ -2109,13 +2133,13 @@ describe('lib/lojaIntegrada layout', () => {
         ...ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI,
         ...ROTAS_DE_ENFILEIRAMENTO_PRECO_LI,
         ...ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI,
+        ...ROTAS_SEM_TAREFA_ANUNCIO_LI,
       ].map(([rota]) => rota),
       ...daCredencial,
       ROTA_PEDIDO_MANUAL,
-      ROTA_CARTAO,
     ];
     expect(naPasta.sort()).toEqual(listadas.sort());
-    expect(naPasta).toHaveLength(23);
+    expect(naPasta).toHaveLength(24);
   });
 
   it('every route that uses an App Hosting queue producer is covered by the enqueue checks', () => {

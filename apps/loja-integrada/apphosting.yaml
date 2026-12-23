@@ -7,9 +7,10 @@
 # re-check (step 15), the two operator stock routes (step 12, PR 12-h), the two
 # operator price routes (step 13, PR 13-g) and the listing routes (step 11: one
 # product's send, `POST …/publicar`, the pause and resume of many, `POST
-# …/anuncio-status`, and what one product's listing card shows, `GET
-# …/conta/[id]/anuncio/[produtoId]`). The order poller and the queues run in the
-# nested functions codebase, not here; the inbound webhook (step 4) is still to come.
+# …/anuncio-status`, what one product's listing card shows, `GET
+# …/conta/[id]/anuncio/[produtoId]`, and the unlink, `POST …/desvincular`). The
+# order poller and the queues run in the nested functions codebase, not here; the
+# inbound webhook (step 4) is still to come.
 runConfig:
   cpu: 1
   memoryMiB: 512
@@ -86,8 +87,8 @@ runConfig:
 #                                          job (POST …/publicar and POST …/anuncio-status,
 #                                          step 11): their jobs read the store before they
 #                                          decide. The label routing route, the listing
-#                                          card's (GET …/conta/[id]/anuncio/[produtoId])
-#                                          and the import's
+#                                          card's (GET …/conta/[id]/anuncio/[produtoId]),
+#                                          the unlink (POST …/desvincular) and the import's
 #                                          status, cancel and report routes
 #                                          (…/importacoes/[jobId], …/cancelar, …/itens)
 #                                          read no switch: they call nothing; the stock
@@ -113,7 +114,10 @@ runConfig:
 #                                          answer 503
 #                                          LI_ANUNCIO_DESLIGADO with it `off` or unset,
 #                                          before any read; the listing card's GET shows
-#                                          it and never refuses for it. Unset before the
+#                                          it and never refuses for it, and POST
+#                                          …/desvincular does not read it: an unlink
+#                                          writes nothing outside the ERP, so it works from
+#                                          this backend's first rollout. Unset before the
 #                                          window, then set ALIKE on both surfaces: `on`
 #                                          here with the functions' copy `off` queues jobs
 #                                          that end in error.
@@ -163,7 +167,7 @@ runConfig:
 # This backend's Cloud Tasks producers, through `lib/firebase/filasLi.ts`: the two
 # stock routes (step 12, PR 12-h), the two price routes (step 13, PR 13-g), the
 # manual order import and the two listing routes that start a job (step 11), onto
-# four queues; the listing card's GET queues nothing. Console
+# four queues; the listing card's GET and the unlink queue nothing. Console
 # values of THIS backend only, never an `env:` row — a value here would reach EVERY
 # project's backend, and unset is the safe state (every enqueue throws
 # MissingRegionError and these routes answer 500 before any read). The functions
