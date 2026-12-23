@@ -15,7 +15,12 @@
  * Platform-neutral: the cart payload (a pedido → ME mapping) and the
  * persistence are injected, so this file has no Firestore / domain deps.
  */
-import { MelhorEnvioLabelTerminalError } from './errors';
+import { MelhorEnvioEtiquetaNaoSubstituivelError, MelhorEnvioLabelTerminalError } from './errors';
+import {
+  ehEtiquetaCancelada,
+  situacaoDaEtiqueta,
+  SITUACOES_SUBSTITUIVEIS,
+} from './situacaoEtiqueta';
 import type { CartInsertRequest, Order, PrintResponse } from './types';
 
 /** The subset of the ME API the pipeline drives (see `createMelhorEnvioApi`). */
@@ -40,13 +45,23 @@ export interface ComprarEtiquetaDeps {
   /** The label id already persisted on the pedido frete, if any (resume). */
   readonly printLabelId: string | null;
   /**
+   * The operator confirmed buying a NEW label in place of `printLabelId`. The
+   * old one is still read from Melhor Envio first, and anything but cancelled or
+   * expired throws `MelhorEnvioEtiquetaNaoSubstituivelError` before the cart. A
+   * read that fails throws its own error: an unread label is never replaced.
+   */
+  readonly substituir?: boolean;
+  /** The old label, once Melhor Envio confirmed it may be replaced (for the log). */
+  onSubstituicao?(anterior: Order): void;
+  /**
    * Build the ME cart payload (pedido + frete → cart item). Called only on a
    * fresh buy, so an expensive lookup is skipped when resuming.
    */
   buildCartPayload(): CartInsertRequest | Promise<CartInsertRequest>;
   /**
    * Persist the freshly created label id BEFORE checkout (anti-loss anchor).
-   * Only called on a fresh buy — on resume the id is already persisted.
+   * Called on a fresh buy and on a replacement (where it SWAPS the anchor) —
+   * on resume the id is already persisted.
    */
   persistPrintLabelId(id: string): Promise<void>;
   /** Optional progress hook (the UI streams these as status lines). */
@@ -63,8 +78,8 @@ export interface ComprarEtiquetaResult {
 /**
  * Run the buy pipeline to completion and return the printable label URL +
  * tracking. Throws `MelhorEnvioLabelTerminalError` if the existing label is
- * canceled/suspended, and bubbles ME API errors (validation / reauth / http)
- * for the route layer to map.
+ * canceled/expired/suspended (unless `substituir` replaces it), and bubbles ME
+ * API errors (validation / reauth / http) for the route layer to map.
  */
 export async function comprarEtiqueta(deps: ComprarEtiquetaDeps): Promise<ComprarEtiquetaResult> {
   const { api, buildCartPayload, persistPrintLabelId, onProgress } = deps;
@@ -76,13 +91,27 @@ export async function comprarEtiqueta(deps: ComprarEtiquetaDeps): Promise<Compra
   if (labelId) {
     progress('fetch-existing');
     order = await api.getOrder(labelId);
-    if (order.canceled_at) {
+    if (deps.substituir) {
+      const situacao = situacaoDaEtiqueta(order, labelId);
+      if (!SITUACOES_SUBSTITUIVEIS.has(situacao)) {
+        throw new MelhorEnvioEtiquetaNaoSubstituivelError(labelId, situacao);
+      }
+      deps.onSubstituicao?.(order);
+      // From here on it is a fresh buy; `persistPrintLabelId` swaps the anchor.
+      order = null;
+    } else if (ehEtiquetaCancelada(order)) {
       throw new MelhorEnvioLabelTerminalError(
         'canceled',
-        'A etiqueta foi cancelada no Melhor Envio. Gere uma nova.',
+        'A etiqueta foi cancelada no Melhor Envio. Compre uma nova.',
       );
-    }
-    if (order.suspended_at) {
+    } else if (order.status === 'expired') {
+      // Never checked out or generated again: whether Melhor Envio would charge
+      // for a label it already expired is not documented.
+      throw new MelhorEnvioLabelTerminalError(
+        'expired',
+        'A etiqueta expirou no Melhor Envio. Compre uma nova.',
+      );
+    } else if (order.suspended_at) {
       throw new MelhorEnvioLabelTerminalError(
         'suspended',
         'A etiqueta está suspensa no Melhor Envio.',

@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { PRICE_LIST_SO_A_DIFERENCA, SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
+import {
+  PRICE_LIST_SO_A_DIFERENCA,
+  SHOPEE_PRECO_MODEL_ID_SEM_MODELO,
+  limitesDeVariacaoPreco,
+} from './constantesPreco';
 import {
   codigoDoErpDePreco,
   decidirEnvioDePreco,
@@ -613,6 +617,70 @@ describe('G6b — o teto de variação contra o preço ATUAL da Shopee', () => {
       COM_TETO,
     );
     expect(d).toMatchObject({ tipo: 'falhar', motivo: M.variacaoSuspeita });
+  });
+
+  describe('os limites PADRÃO — só a QUEDA tem teto (`limitesDeVariacaoPreco()`, o ambiente ausente)', () => {
+    beforeEach(() => {
+      vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+      vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    /** Um item simples, de `atual` para `alvo`, sob os limites que o ambiente dá. */
+    const decidir = (alvo: number, atual: number, baixarPreco: boolean): DecisaoDePreco =>
+      decidirEnvioDePreco(itemSemModelos(alvo), leituraSemModelos(atual), BR, {
+        baixarPreco,
+        limites: limitesDeVariacaoPreco(),
+      });
+
+    it('uma ALTA de qualquer tamanho é enviada — um centavo acima de +50 %, mais que o dobro, 100× —, com e sem `baixarPreco`', () => {
+      for (const alvo of [15.01, 25, 1000]) {
+        for (const baixarPreco of [false, true]) {
+          expect(decidir(alvo, 10, baixarPreco), `${String(alvo)}/${String(baixarPreco)}`).toEqual(
+            expect.objectContaining({
+              tipo: 'enviar',
+              priceList: [{ model_id: SHOPEE_PRECO_MODEL_ID_SEM_MODELO, original_price: alvo }],
+            }),
+          );
+        }
+      }
+    });
+
+    it('⚠️ PAR — a QUEDA continua com o teto de 50 %: exatamente −50 % passa, um centavo abaixo é `variacao-suspeita`', () => {
+      expect(decidir(5, 10, true).tipo).toBe('enviar');
+      expect(decidir(4.99, 10, true)).toMatchObject({
+        tipo: 'falhar',
+        motivo: M.variacaoSuspeita,
+      });
+    });
+
+    it('QUASE-IGUAL — sem `baixarPreco` a mesma queda continua `preco-menor-bloqueado`: a guarda de redução fala antes do teto', () => {
+      expect(decidir(4.99, 10, false)).toMatchObject({
+        tipo: 'pular',
+        motivo: M.precoMenorBloqueado,
+      });
+    });
+
+    it('⚠️ PAR — `SHOPEE_PRECO_MAX_ALTA_PCT=50` traz o teto da alta de volta: +50 % passa, um centavo acima é recusado', () => {
+      vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '50');
+      expect(decidir(15, 10, false).tipo).toBe('enviar');
+      expect(decidir(15.01, 10, false)).toMatchObject({
+        tipo: 'falhar',
+        motivo: M.variacaoSuspeita,
+      });
+    });
+
+    it('sem teto de alta a RAZÃO continua julgando: um modelo que subiria além de 4× o irmão lê `razao-de-precos-excedida`', () => {
+      const d = decidirEnvioDePreco(
+        itemComModelos([[MODELO_A, 50]]),
+        leituraComModelos([lido(MODELO_A, 10), lido(MODELO_B, 10)]),
+        BR,
+        { baixarPreco: false, limites: limitesDeVariacaoPreco() },
+      );
+      expect(d).toMatchObject({ tipo: 'falhar', motivo: M.razaoDePrecosExcedida });
+    });
   });
 });
 

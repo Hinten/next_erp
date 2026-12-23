@@ -182,8 +182,7 @@ function tarefa(over: Partial<TarefaPrecoLi> = {}): TarefaPrecoLi {
 /**
  * The run's deps: everything ON as a PARAMETER (header), the scripted store, the REAL producer root.
  * The change guard's bound is the widest it reads (`'999'`) unless a case asks for another
- * (`null`: unset, the 30 % default): the invented prices below move far more than 30 % (33.33 →
- * 55.56), and these cases are about the reads, the PUT and the producer.
+ * (`null`: unset, the 30 % default): these cases are about the reads, the PUT and the producer.
  */
 function deps(p: PlataformaEscritaLi, variacao: string | null = '999'): DepsPrecoLi {
   return {
@@ -277,20 +276,31 @@ describe.skipIf(!EMULATED || !TASKS)(
       });
     });
 
-    it('the change guard at its default (unset ⇒ 30 %): the same +67 % move ⇒ variacao-suspeita after the ONE GET, no PUT, the store untouched', async () => {
+    it('the change guard at its default (unset ⇒ 30 %): a −44 % drop under baixar ⇒ variacao-suspeita after the ONE GET, no PUT, the store untouched', async () => {
+      await semearProduto(PAI, pai(55.56));
+      await semearProduto(PRODUTO, filho(PAI), { l1: LINK });
+      const p = loja(99.99, 88.88);
+
+      const r = await processarTarefaPrecoLi(db(), tarefa({ baixar: true }), deps(p, null));
+
+      expect(r).toEqual({ kind: 'variacao-suspeita', folhas: ['cheio', 'efetivo'], pct: 44 });
+      expect(p.chamadas()).toEqual([GET]);
+      expect(p.textosDosPuts).toEqual([]);
+      expect(p.estado.produtos.get(ID)).toMatchObject({
+        preco_cheio: 99.99,
+        preco_promocional: 88.88,
+      });
+    });
+
+    it('NEAR-MISS: the same default never holds a rise — +67 % on the full price, +150 % for the buyer ⇒ escrito', async () => {
       await semearProduto(PAI, pai(55.56));
       await semearProduto(PRODUTO, filho(PAI), { l1: LINK });
       const p = loja(33.33, 22.22);
 
       const r = await processarTarefaPrecoLi(db(), tarefa(), deps(p, null));
 
-      expect(r).toEqual({ kind: 'variacao-suspeita', folhas: ['cheio', 'efetivo'], pct: 150 });
-      expect(p.chamadas()).toEqual([GET]);
-      expect(p.textosDosPuts).toEqual([]);
-      expect(p.estado.produtos.get(ID)).toMatchObject({
-        preco_cheio: 33.33,
-        preco_promocional: 22.22,
-      });
+      expect(r).toEqual({ kind: 'escrito', seguimento: 'nenhum' });
+      expect(p.textosDosPuts).toEqual(['{"cheio":55.56,"promocional":null,"sob_consulta":false}']);
     });
 
     it('a parent id that names NO document ⇒ the real parent read misses ⇒ held (`retido`), no store call', async () => {

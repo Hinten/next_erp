@@ -7,7 +7,7 @@ import {
 } from '@delfrance/integrations-mercado-livre';
 
 import type { PrecoFamilyRow } from './precoPlan';
-import type { PrecoDraftOutcome, PriceSyncApi } from './precoDraftSend';
+import { type PrecoDraftOutcome, type PriceSyncApi, enviarPrecoDraft } from './precoDraftSend';
 import { MODO_PRECO, type ValvulaPreco } from './precoValvula';
 import {
   MANUAL_PRECO_MAX_PRODUTOS,
@@ -95,6 +95,7 @@ function run(
     sendDraft?: NonNullable<Parameters<typeof enviarPrecoManual>[2]['sendDraft']>;
     /** `null` = do not inject; the module reads the env itself. */
     valvula?: ValvulaPreco | null;
+    api?: PriceSyncApi;
   } = {},
 ) {
   const docs = over.docs ?? { PROD: { paiId: null, nome: 'Camiseta' } };
@@ -112,7 +113,7 @@ function run(
       nowMs: 1_700_000_000_000,
       conta: over.conta ?? CONTA_DOC,
       contaNome: 'Loja ML',
-      api,
+      api: over.api ?? api,
       fetchFamilias: vi.fn(async () => over.rows ?? [familyRow()]),
       sendDraft: over.sendDraft ?? fakeSend(ENVIADO),
       ...(over.valvula === null ? {} : { valvula: over.valvula ?? VALVULA_ABERTA }),
@@ -407,15 +408,41 @@ describe('the price valve (precoValvula)', () => {
 
   it('a VARIACAO_SUSPEITA row carries the refused price and the table`s wording', async () => {
     const res = await run({
-      sendDraft: fakeSend({ kind: 'pulado', code: 'VARIACAO_SUSPEITA', precoAtual: 40, preco: 90 }),
+      sendDraft: fakeSend({ kind: 'pulado', code: 'VARIACAO_SUSPEITA', precoAtual: 90, preco: 40 }),
     });
 
     expect(res.listings[0]).toMatchObject({
       motivo: 'VARIACAO_SUSPEITA',
-      preco: 90,
-      precoAnterior: 40,
+      preco: 40,
+      precoAnterior: 90,
     });
     expect(res.listings[0]!.mensagem).toContain('MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT');
+    // The bound is about lowering a price; the text must not blame a rise.
+    expect(res.listings[0]!.mensagem).toContain('REDUZ');
+  });
+
+  // The REAL sender, not a fake: the manual push must follow the same rule as the
+  // job. A dry run judges every gate and touches neither ML nor Firestore.
+  it.each([
+    ['a rise past the bound would be sent', 20, 'SIMULADO'], // 20 → 50: +150 %
+    ['a drop past the bound is refused', 80, 'VARIACAO_SUSPEITA'], // 80 → 50: -37.5 %
+  ])('with the real sender, %s', async (_nome, precoNoMl, motivo) => {
+    const getItem = vi.fn(async (id: string) => ({
+      id,
+      status: 'active',
+      price: precoNoMl,
+      base_price: precoNoMl,
+    }));
+    const updateItem = vi.fn();
+    const res = await run({
+      sendDraft: enviarPrecoDraft,
+      api: { getItem, updateItem } as unknown as PriceSyncApi,
+      baixarPreco: true,
+      valvula: { ...VALVULA_ABERTA, modo: MODO_PRECO.dryRun },
+    });
+
+    expect(res.listings[0]).toMatchObject({ motivo, preco: 50, precoAnterior: precoNoMl });
+    expect(updateItem).not.toHaveBeenCalled();
   });
 
   it('an ordinary skip still carries no price (near-miss: only the guard skips do)', async () => {

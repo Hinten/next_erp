@@ -13,6 +13,7 @@ import {
 import { TableView } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { acoesDoCanal } from '../_components/acoesDoCanal';
 import {
   RecalcularPrecosDialog,
   useRecalcularPrecosAction,
@@ -74,30 +75,28 @@ export default function CanalBalcaoPage() {
         // refuses the write — this stops the button promising what the rules
         // reject. `usePermission` reports false while claims resolve, so it
         // appears a beat after mount.
-        actions={[
-          ...(recalcular.action ? [recalcular.action] : []),
-          ...(canDelete
-            ? [
-                {
-                  id: 'delete',
-                  label: 'Excluir',
-                  color: 'red' as const,
-                  requiresSelection: true,
-                  refreshOnComplete: true,
-                  confirm: {
-                    title: 'Excluir canais de balcão',
-                    message: 'Canais excluídos não podem ser restaurados. Confirmar exclusão?',
-                  },
-                  run: async (rows: Array<{ id: string; data: Integracao }>) => {
-                    if (!canDeleteNow()) return;
-                    await Promise.all(
-                      rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
-                    );
-                  },
+        actions={acoesDoCanal({
+          recalcularPrecos: recalcular.action,
+          excluir: canDelete
+            ? {
+                id: 'delete',
+                label: 'Excluir',
+                color: 'red' as const,
+                requiresSelection: true,
+                refreshOnComplete: true,
+                confirm: {
+                  title: 'Excluir canais de balcão',
+                  message: 'Canais excluídos não podem ser restaurados. Confirmar exclusão?',
                 },
-              ]
-            : []),
-        ]}
+                run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                  if (!canDeleteNow()) return;
+                  await Promise.all(
+                    rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
+                  );
+                },
+              }
+            : null,
+        })}
       />
       <RecalcularPrecosDialog state={recalcular.state} />
     </>

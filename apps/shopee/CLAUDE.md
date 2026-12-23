@@ -1243,8 +1243,9 @@ The first SENDER of a price. Reasoning: `precos/README.md`.
   report shards 187). Push 22 stays `ack`: Seller Centre edits fire it too.
 - The SENDER obeys `SHOPEE_MODO_PRECO` (unset = off ⇒ 503 / job fails;
   `dry-run` writes nothing) + `SHOPEE_CANARIO_PRECO`, logs one
-  `evento: decisao` line per item, and refuses a change past
-  `SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT` (`variacao-suspeita`). Both homes: §19.
+  `evento: decisao` line per item, and refuses a DROP past
+  `SHOPEE_PRECO_MAX_QUEDA_PCT` (50; `variacao-suspeita`); a rise has no cap
+  unless `…_ALTA_PCT` sets one. Both homes: §19.
 - ONE conta ladder for both routes, `exigirContaParaPreco`. In the job a
   cancel lets only the listing in flight finish; the report counters are
   tier-0 `increment`/`maximum`, the plan checkpoint tier-1 `lastUpdateTime`;

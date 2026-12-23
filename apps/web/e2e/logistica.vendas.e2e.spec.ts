@@ -41,6 +41,7 @@ test.describe.serial('Logística e2e — int_frete TableView / ObjectView', () =
         '/logistica/motoboy/novo',
         '/logistica/motoboy/__aquecimento__',
         '/logistica/retirada',
+        '/logistica/melhor-envios/__aquecimento__',
       ]),
     ]);
   });
@@ -254,6 +255,52 @@ test.describe.serial('Logística e2e — int_frete TableView / ObjectView', () =
     // Brazil seeded on toggle-on (hidden NFe country fields).
     expect(data?.cPais).toBe('1058');
     expect(data?.pais).toBe('Brasil');
+  });
+
+  test('saves the default drop-off agency of a carrier on a Melhor Envio account', async ({
+    page,
+  }) => {
+    await page.route('**/api/freight/melhor-envio/**', async (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname.endsWith('/servicos')) {
+        return route.fulfill({
+          json: { servicos: [{ id: 3, name: '.Package', company: { id: 2, name: 'Jadlog' } }] },
+        });
+      }
+      if (pathname.endsWith('/agencias')) {
+        return route.fulfill({
+          json: {
+            agencies: [
+              { id: 11, name: 'Agência A' },
+              { id: 12, name: 'Agência B', address: { address: 'Rua B', number: '2' } },
+            ],
+          },
+        });
+      }
+      return route.fulfill({ json: { connected: false, me: null, balance: null } });
+    });
+    const nome = `${prefix}-me-001`;
+    await page.goto(`/logistica/melhor-envios/${nome}`);
+    await page.getByRole('tab', { name: 'Agências de postagem' }).click();
+    await page.getByRole('button', { name: 'Adicionar agência' }).click();
+    await expect(page.getByRole('textbox', { name: 'Cidade 1' })).toHaveValue('São Paulo');
+    await selectField(page, 'Transportadora 1', 'Jadlog');
+    await selectField(page, 'Agência 1', 'Agência B — Rua B, 2');
+    await clickSave(page, 'Salvar alterações');
+    await page.waitForURL(/\/logistica\/melhor-envios$/, { timeout: 15_000 });
+
+    await expect
+      .poll(async () => (await getIntFreteByName(nome))?.agenciasPadrao, { timeout: 15_000 })
+      .toEqual([
+        {
+          companyId: 2,
+          companyNome: 'Jadlog',
+          agenciaId: 12,
+          agenciaNome: 'Agência B — Rua B, 2',
+          uf: 'SP',
+          cidade: 'São Paulo',
+        },
+      ]);
   });
 
   superUserTest('deletes a motoboy through the typed-confirm modal', async ({ page }) => {

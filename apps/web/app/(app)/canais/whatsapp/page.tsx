@@ -13,6 +13,7 @@ import {
 import { TableView } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { acoesDoCanal } from '../_components/acoesDoCanal';
 import {
   RecalcularPrecosDialog,
   useRecalcularPrecosAction,
@@ -68,30 +69,28 @@ export default function CanalWhatsappPage() {
           // same lesson as the Mercado Pago badge review.
         }}
         selectable
-        actions={[
-          ...(recalcular.action ? [recalcular.action] : []),
-          ...(canDelete
-            ? [
-                {
-                  id: 'delete',
-                  label: 'Excluir',
-                  color: 'red' as const,
-                  requiresSelection: true,
-                  refreshOnComplete: true,
-                  confirm: {
-                    title: 'Excluir contas WhatsApp',
-                    message: 'Contas excluídas não podem ser restauradas. Confirmar exclusão?',
-                  },
-                  run: async (rows: Array<{ id: string; data: Integracao }>) => {
-                    if (!canDeleteNow()) return;
-                    await Promise.all(
-                      rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
-                    );
-                  },
+        actions={acoesDoCanal({
+          recalcularPrecos: recalcular.action,
+          excluir: canDelete
+            ? {
+                id: 'delete',
+                label: 'Excluir',
+                color: 'red' as const,
+                requiresSelection: true,
+                refreshOnComplete: true,
+                confirm: {
+                  title: 'Excluir contas WhatsApp',
+                  message: 'Contas excluídas não podem ser restauradas. Confirmar exclusão?',
                 },
-              ]
-            : []),
-        ]}
+                run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                  if (!canDeleteNow()) return;
+                  await Promise.all(
+                    rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
+                  );
+                },
+              }
+            : null,
+        })}
       />
       <RecalcularPrecosDialog state={recalcular.state} />
     </>
