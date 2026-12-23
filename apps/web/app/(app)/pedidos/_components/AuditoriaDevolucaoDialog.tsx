@@ -22,6 +22,8 @@ export interface AuditoriaDevolucaoDialogProps {
   /** The check is still running on the channel backend. */
   carregando: boolean;
   auditoria: AuditoriaDevolucao | null;
+  /** How many devoluções the origin sale has, the new one included. */
+  devolucoesDaVenda: number;
   onClose: () => void;
 }
 
@@ -30,6 +32,7 @@ export function AuditoriaDevolucaoDialog({
   opened,
   carregando,
   auditoria,
+  devolucoesDaVenda,
   onClose,
 }: AuditoriaDevolucaoDialogProps) {
   return (
@@ -47,7 +50,7 @@ export function AuditoriaDevolucaoDialog({
             <Text size="sm">Consultando o marketplace…</Text>
           </Group>
         ) : (
-          <AuditoriaDevolucaoResumo auditoria={auditoria} />
+          <AuditoriaDevolucaoResumo auditoria={auditoria} devolucoesDaVenda={devolucoesDaVenda} />
         )}
         <Group justify="flex-end">
           <Button type="button" onClick={onClose}>
@@ -69,6 +72,7 @@ export interface UseAuditoriaDevolucaoPromptResult {
    * Best-effort: a failed check closes the dialog and says the audit is
    * scheduled — the stub the creation transaction wrote is due right away, so
    * the daily sweep answers it. Never throws for an expected channel failure.
+   * (Devoluções that already exist are audited in `AuditoriasDevolucaoDialog`.)
    */
   mostrarAuditoria: (auditoria: AuditoriaDaDevolucao) => Promise<void>;
   /** Render once in the view that owns the hook. */
@@ -80,6 +84,7 @@ export function useAuditoriaDevolucaoPrompt(): UseAuditoriaDevolucaoPromptResult
   const [estado, setEstado] = useState<{
     carregando: boolean;
     auditoria: AuditoriaDevolucao | null;
+    devolucoesDaVenda: number;
   } | null>(null);
   // The pending promise's resolver — a ref: settled from the close handler.
   const resolveRef = useRef<(() => void) | null>(null);
@@ -112,7 +117,8 @@ export function useAuditoriaDevolucaoPrompt(): UseAuditoriaDevolucaoPromptResult
       const fechada = new Promise<void>((resolve) => {
         resolveRef.current = resolve;
       });
-      setEstado({ carregando: true, auditoria: null });
+      const { devolucoesDaVenda } = auditoria;
+      setEstado({ carregando: true, auditoria: null, devolucoesDaVenda });
 
       // The caller waits for the DIALOG, not for the check: "Continuar sem
       // esperar" closes it while the backend is still reading the marketplace,
@@ -120,7 +126,8 @@ export function useAuditoriaDevolucaoPrompt(): UseAuditoriaDevolucaoPromptResult
       const inesperados: unknown[] = [];
       void conferir(auditoria).then(
         (lida) => {
-          if (aberturaRef.current === abertura) setEstado({ carregando: false, auditoria: lida });
+          if (aberturaRef.current !== abertura) return;
+          setEstado({ carregando: false, auditoria: lida, devolucoesDaVenda });
         },
         (err: unknown) => {
           const mensagem = mensagemDeFalhaDaAuditoria(err);
@@ -154,6 +161,7 @@ export function useAuditoriaDevolucaoPrompt(): UseAuditoriaDevolucaoPromptResult
       opened={estado !== null}
       carregando={estado?.carregando ?? false}
       auditoria={estado?.auditoria ?? null}
+      devolucoesDaVenda={estado?.devolucoesDaVenda ?? 1}
       onClose={fechar}
     />
   );

@@ -3,6 +3,7 @@
 import {
   Accordion,
   Alert,
+  Anchor,
   Badge,
   Group,
   Paper,
@@ -14,9 +15,11 @@ import {
 } from '@mantine/core';
 import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
-import { object, price, shown } from './presentation';
+import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { KitRecipes } from './KitRecipes';
+import { hasOptions, namedValue, useGrupos } from './variationNames';
 
 const fields: Record<string, string> = {
   nome: 'Nome',
@@ -112,6 +115,7 @@ function value(v: unknown) {
 }
 
 function Diff({ before, after }: { before: unknown; after: unknown }) {
+  const { grupos } = useGrupos(hasOptions(before, after));
   const a = object(before) ? before : before == null ? {} : { valor: before };
   const b = object(after) ? after : after == null ? {} : { valor: after };
   const keys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).filter(
@@ -137,8 +141,10 @@ function Diff({ before, after }: { before: unknown; after: unknown }) {
           {keys.map((k) => (
             <Table.Tr key={k}>
               <Table.Td fw={500}>{Object.hasOwn(fields, k) ? fields[k] : k}</Table.Td>
-              <Table.Td c="dimmed">{value(a[k])}</Table.Td>
-              <Table.Td bg="var(--mantine-color-teal-light)">{value(b[k])}</Table.Td>
+              <Table.Td c="dimmed">{value(namedValue(grupos, k, a[k]))}</Table.Td>
+              <Table.Td bg="var(--mantine-color-teal-light)">
+                {value(namedValue(grupos, k, b[k]))}
+              </Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -201,6 +207,20 @@ function Grid({ chart }: { chart: MlSizeChart }) {
   );
 }
 
+/** One price proposal covers many produtos, so each name opens its own edit page. */
+function ProductName({ row }: { row: Record<string, unknown> }) {
+  const href = productEditHref(row.produtoId);
+  return href ? (
+    <Anchor href={href} target="_blank" rel="noopener noreferrer" size="sm" fw={500}>
+      {shown(row.nome)}
+    </Anchor>
+  ) : (
+    <Text size="sm" fw={500}>
+      {shown(row.nome)}
+    </Text>
+  );
+}
+
 function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   return (
     <Table.ScrollContainer minWidth={575}>
@@ -216,9 +236,7 @@ function Prices({ rows }: { rows: Record<string, unknown>[] }) {
           {rows.map((r, i) => (
             <Table.Tr key={i}>
               <Table.Td>
-                <Text size="sm" fw={500}>
-                  {shown(r.nome)}
-                </Text>
+                <ProductName row={r} />
                 <Text size="xs" c="dimmed">
                   {shown(r.sku)} · {shown(r.produtoId)}
                 </Text>
@@ -263,12 +281,21 @@ export function photoIds(p: Proposal) {
   return [...ids];
 }
 
+/** A previewed produto without its recipe, which `KitRecipes` shows with names. */
+function withoutRecipe(side: unknown) {
+  if (!object(side)) return side;
+  const { componentes: _componentes, ...rest } = side;
+  return rest;
+}
+
 export function Preview({ proposal: p }: { proposal: Proposal }) {
   const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
     object(depois) && Array.isArray(depois.rows) ? mlSizeChartSchema.safeParse(depois).data : null;
   const previous = chart && antes ? mlSizeChartSchema.safeParse(antes).data : null;
   const media = p.tool === 'organizar_midia';
+  const kit = p.tool === 'propor_kit';
+  const plain = kit ? withoutRecipe : (side: unknown) => side;
   const ids = media ? [] : photoIds(p);
   const hasDiff = antes != null || depois != null;
   const prices = p.tool === 'propor_precos' && Array.isArray(alteracoes);
@@ -299,8 +326,11 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           'uploadId',
           'versao',
           'versaoExtra',
+          ...(kit ? ['componentes'] : []),
           ...(prices ? ['alteracoes'] : []),
-          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas', 'fotos'] : []),
+          ...(photos
+            ? ['before', 'after', 'fotosNovas', 'removidas', 'arquivadas', 'restauradas', 'fotos']
+            : []),
           ...(pending ? ['pendencias'] : []),
           ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
@@ -347,8 +377,14 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : media ? (
         <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
       ) : hasDiff ? (
-        <Diff before={antes} after={depois} />
+        <Diff before={plain(antes)} after={plain(depois)} />
       ) : null}
+      {kit && (
+        <>
+          <Title order={5}>Componentes do kit</Title>
+          <KitRecipes preview={p.preview} />
+        </>
+      )}
       {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
       {pending && (
@@ -378,7 +414,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                       <Text fw={600} size="sm">
                         {shown(row.produtoId)}
                       </Text>
-                      <Diff before={row.antes} after={row.depois} />
+                      <Diff before={plain(row.antes)} after={plain(row.depois)} />
                     </Stack>
                   ) : (
                     <div key={i}>{value(row)}</div>

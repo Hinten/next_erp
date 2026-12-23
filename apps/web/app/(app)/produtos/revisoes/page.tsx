@@ -19,12 +19,14 @@ import {
   Title,
   UnstyledButton,
 } from '@mantine/core';
+import { useLocalStorage } from '@mantine/hooks';
 import {
   IconArrowLeft,
   IconChecklist,
   IconPhotoPlus,
   IconRefresh,
   IconSearch,
+  IconSortDescending,
 } from '@tabler/icons-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PERM } from '@delfrance/auth';
@@ -64,12 +66,36 @@ const filters = [
   ...Object.entries(status).map(([value, s]) => ({ value, label: s.label })),
 ];
 
+type Order = 'updatedAt' | 'createdAt';
+const orders: { value: Order; label: string }[] = [
+  { value: 'updatedAt', label: 'Última modificação' },
+  { value: 'createdAt', label: 'Data de criação' },
+];
+const parseOrder = (value: string | null | undefined): Order =>
+  value === 'createdAt' ? 'createdAt' : 'updatedAt';
+
+/** Newest first. Equal dates fall back to the other date, then to the id, so ties never move. */
+function newestFirst(order: Order) {
+  const other = order === 'createdAt' ? 'updatedAt' : 'createdAt';
+  return (a: Proposal, b: Proposal) =>
+    b[order] - a[order] || b[other] - a[other] || (a.id < b.id ? -1 : 1);
+}
+
+/** `review()` in apps/functions lists at most this many, picked by last modification. */
+const LIST_LIMIT = 50;
+
 function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: boolean }) {
   const router = useRouter();
   const { allowed: photos } = usePermission(PERM.arquivo.read | PERM.arquivo.write);
   const client = useQueryClient();
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [order, setOrder] = useLocalStorage<Order>({
+    key: 'delfrance:revisoes:ordem',
+    defaultValue: 'updatedAt',
+    serialize: (value) => value,
+    deserialize: parseOrder,
+  });
   const listKey = ['erpMcp', uid, 'list'];
   const detailKey = ['erpMcp', uid, 'get', id];
   const list = useQuery({ queryKey: listKey, queryFn: consoleApi.list, retry: false, gcTime: 0 });
@@ -81,14 +107,17 @@ function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: bo
     gcTime: 0,
   });
   const items = list.data?.items ?? [];
-  const rows = items.filter(
-    (p) =>
-      (filter === 'all' || p.status === filter) &&
-      [summary(p), label(p.tool), p.id]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(search.trim().toLocaleLowerCase()),
-  );
+  // `filter` returns a new array, so sorting it leaves the query cache untouched.
+  const rows = items
+    .filter(
+      (p) =>
+        (filter === 'all' || p.status === filter) &&
+        [summary(p), label(p.tool), p.id]
+          .join(' ')
+          .toLocaleLowerCase()
+          .includes(search.trim().toLocaleLowerCase()),
+    )
+    .sort(newestFirst(order));
   const active = detail.data;
   const path = id
     ? (`/produtos/revisoes?id=${encodeURIComponent(id)}` as const)
@@ -129,7 +158,7 @@ function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: bo
               variant="light"
               leftSection={<IconPhotoPlus size={18} />}
             >
-              Enviar foto
+              Enviar fotos
             </Button>
           )}
         </Group>
@@ -153,6 +182,14 @@ function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: bo
                 data={filters}
                 onChange={(v) => setFilter(v ?? 'all')}
               />
+              <Select
+                aria-label="Ordenar propostas"
+                leftSection={<IconSortDescending size={16} />}
+                value={order}
+                allowDeselect={false}
+                data={orders}
+                onChange={(v) => setOrder(parseOrder(v))}
+              />
               {list.isError ? (
                 <Alert color="red">{errorMessage(list.error)}</Alert>
               ) : list.isPending ? (
@@ -162,6 +199,12 @@ function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: bo
                   <Text size="xs" c="dimmed">
                     {rows.length} de {items.length} propostas
                   </Text>
+                  {items.length >= LIST_LIMIT && (
+                    <Text size="xs" c="dimmed">
+                      A lista contém as {items.length} propostas modificadas por último. Outras
+                      podem não aparecer aqui.
+                    </Text>
+                  )}
                   {!rows.length && (
                     <Text size="sm" c="dimmed" p="md">
                       Nenhuma proposta encontrada.
@@ -207,7 +250,8 @@ function Queue({ uid, id, upload }: { uid: string; id: string | null; upload: bo
                         {label(p.tool)}
                       </Text>
                       <Text size="xs" c="dimmed">
-                        {formatTime(p.updatedAt)}
+                        {order === 'createdAt' ? 'Criada em ' : 'Modificada em '}
+                        {formatTime(p[order])}
                       </Text>
                     </UnstyledButton>
                   ))}

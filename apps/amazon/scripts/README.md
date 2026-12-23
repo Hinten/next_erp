@@ -6,8 +6,10 @@
 > PRIVATE app), [`conta-autorizacao-manual.README.md`](conta-autorizacao-manual.README.md);
 > `notificacoes:assinar` (W5: the SQS destination and the order-notification subscription
 > of a conta), [`notificacoes-assinar.README.md`](notificacoes-assinar.README.md);
-> and `vinculos:reparar-asin` (re-points link docs whose stored ASIN Amazon no longer shows),
-> [`vinculos-reparar-asin.README.md`](vinculos-reparar-asin.README.md).
+> `vinculos:reparar-asin` (re-points link docs whose stored ASIN Amazon no longer shows),
+> [`vinculos-reparar-asin.README.md`](vinculos-reparar-asin.README.md);
+> and `vinculos:apagar-sem-listing` (deletes link docs whose listing no longer exists on Amazon),
+> [`vinculos-apagar-sem-listing.README.md`](vinculos-apagar-sem-listing.README.md).
 
 No code in this repository calls Amazon before the cutover (master plan D11, "mock only").
 When a step needs a real response, the owner captures it by hand, keeps it **outside every

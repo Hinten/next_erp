@@ -33,7 +33,7 @@ import { warmRoutes } from './helpers/warmup';
  * Mercado Pago e gera um link (ou uma vaquinha, um link por pessoa), copia as
  * mensagens para o WhatsApp e acompanha quem já pagou.
  *
- * Emulator lane, not the staging `vendas` one, for two reasons:
+ * Emulators, not the staging project, for two reasons:
  *
  *  1. The tab reads `pedidos/{id}/linkPgtoMercadoPago`, a server-owned collection
  *     whose rules only exist in the repo's generated `firestore.e2e.rules`. The

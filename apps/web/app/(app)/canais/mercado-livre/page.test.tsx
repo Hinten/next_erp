@@ -12,17 +12,25 @@ import CanalMercadoLivrePage from './page';
 const h = vi.hoisted(() => ({
   permissions: 0n,
   selected: [] as SnapshotRow<Integracao>[],
+  actionIds: [] as string[],
   importarPedido: vi.fn(),
 }));
 
 vi.mock('@delfrance/ui', async (original) => {
   const { ActionBar } = await original<typeof import('@delfrance/ui')>();
   return {
-    TableView: ({ actions }: { actions: ActionConfig<Integracao>[] }) => (
-      <ActionBar actions={actions} selectedRows={h.selected} />
-    ),
+    TableView: ({ actions }: { actions: ActionConfig<Integracao>[] }) => {
+      h.actionIds = actions.map((a) => a.id);
+      return <ActionBar actions={actions} selectedRows={h.selected} />;
+    },
   };
 });
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', () => ({
   usePermission: (bit: bigint) => ({ allowed: (h.permissions & bit) === bit, loading: false }),
 }));
@@ -61,7 +69,26 @@ function submit() {
 beforeEach(() => {
   h.permissions = PERMISSOES_IMPORTAR_TIKTOK | PERM.pedido.read;
   h.selected = [ativa];
+  h.actionIds = [];
   h.importarPedido.mockReset();
+});
+
+describe('the action rail', () => {
+  it('⭐ shows every action in the order shared by all channels', () => {
+    h.permissions |= PERM.integracao.write | PERM.produto.write;
+    render(
+      <MantineTestProvider allowSavedDeletion>
+        <CanalMercadoLivrePage />
+      </MantineTestProvider>,
+    );
+    expect(h.actionIds).toEqual([
+      'ml-importar-todos',
+      'ml-importar-pedido',
+      'recalcular-precos',
+      'ml-atualizar-precos',
+      'delete',
+    ]);
+  });
 });
 
 describe('manual order import on the Mercado Livre channel page', () => {

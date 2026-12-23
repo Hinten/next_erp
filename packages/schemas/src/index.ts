@@ -293,6 +293,8 @@ export {
   tokenMelEnv,
   tokenMelEnvMeta,
   tokenMelEnvSchema,
+  agenciaPadraoSchema,
+  type AgenciaPadrao,
   type CampoBackRefIntFrete,
   type CandidatoIntFrete,
   type DiaDaSemana,
@@ -936,6 +938,7 @@ export {
   relatorioEnvioPrecoShardId,
   relatorioEnvioPrecoRowKey,
   RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
   RELATORIO_ENVIO_PRECO_ERRO_MAX,
   type EnvioPrecoResultado,
   type EnvioPrecoFase,
@@ -2303,8 +2306,12 @@ export * from './tiktokCsv';
 export {
   alternativasBuscaPedido,
   buscaInteligentePedido,
-  rastreioCorreios,
+  normalizarRastreio,
+  rastreioConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';
 export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';
+export * from './relatorios/filtros';
+export * from './relatorios/consulta';
+export * from './relatorios/maisVendidos';

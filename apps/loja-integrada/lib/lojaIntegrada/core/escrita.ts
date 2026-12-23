@@ -175,6 +175,8 @@
  *  - **The canary key is not the target.** Nothing here ties `alvo`, or a new
  *    variation's `paiId`, to `familia`: that is the caller's.
  *  - **A photo's URL carries a token.** No line and no message holds it.
+ *  - **A dry run's photo plan.** {@link registrarPlanoDeFotosLi} logs the `diff` line of each photo
+ *    write a run would make, with no deciding read and no request.
  *
  * ⚠️ This module must never name the Admin SDK's multi-document read-and-write
  * call — not even in a comment (`estrutura.test.ts`) — and never builds a client:
@@ -1927,6 +1929,39 @@ interface PreparoAnuncioLi<R> {
 }
 
 /**
+ * The canary, by FAMILY. A listing write it keeps from going out: one `diff` line, and why. `null`:
+ * the write goes out, and nothing is logged.
+ */
+function linhaDoPlanoLi(
+  e: EstadoMotorLi,
+  familia: string,
+  d: Pick<PreparoAnuncioLi<unknown>, 'antes' | 'depois' | 'mudou'> & {
+    readonly recurso: number | null;
+    readonly tipo: TipoAnuncioLi;
+  },
+): MotivoDryRunLi | null {
+  const decisao = decidirFamiliaLi(e.valvula, { contaId: e.integracaoId, familia });
+  if (decisao.modo === MODO_LI.off) {
+    throw new TypeError('escrita: um motor nunca roda com a válvula desligada');
+  }
+  if (decisao.modo !== MODO_LI.dryRun) return null;
+  registrarDiffLi(
+    {
+      recurso: d.recurso,
+      tipo: d.tipo,
+      campo: ESCRITA_ANUNCIO_LI[d.tipo].campo,
+      politica: 'valor',
+      antes: valorParaLinhaLi(d.antes),
+      depois: valorParaLinhaLi(d.depois),
+      mudou: d.mudou,
+      motivo: decisao.motivo,
+    },
+    e.registro,
+  );
+  return decisao.motivo;
+}
+
+/**
  * Every listing write, in this order. A `TypeError` is a programming error: nothing sent, nothing
  * logged, the run as it was and the base unspent, in a dry run too.
  *
@@ -1971,26 +2006,8 @@ async function escreverAnuncioLi<R extends { status: number; aplicada: string }>
   const { antes, depois, mudou, mandar, desfecho } = o.preparar(e);
 
   const recurso = alvo?.recurso ?? null;
-  const decisao = decidirFamiliaLi(e.valvula, { contaId: e.integracaoId, familia: o.familia });
-  if (decisao.modo === MODO_LI.off) {
-    throw new TypeError('escrita: um motor nunca roda com a válvula desligada');
-  }
-  if (decisao.modo === MODO_LI.dryRun) {
-    registrarDiffLi(
-      {
-        recurso,
-        tipo,
-        campo,
-        politica: 'valor',
-        antes: valorParaLinhaLi(antes),
-        depois: valorParaLinhaLi(depois),
-        mudou,
-        motivo: decisao.motivo,
-      },
-      e.registro,
-    );
-    return { kind: 'nao-enviado', motivo: decisao.motivo };
-  }
+  const motivo = linhaDoPlanoLi(e, o.familia, { recurso, tipo, antes, depois, mudou });
+  if (motivo !== null) return { kind: 'nao-enviado', motivo };
   if (mandar === null) {
     throw new TypeError('escrita: a variação ainda não tem o produto principal na loja');
   }
@@ -2209,6 +2226,36 @@ export function escreverImagemApagadaLi(
       };
     },
   });
+}
+
+/** A photo as the lines show it: never its URL. */
+interface FotoNaLinhaLi extends Omit<ImagemNovaLi, 'produtoId' | 'url'> {
+  /** The ERP's file. */
+  readonly arquivoId: string;
+}
+
+/** One photo write of a dry run's plan. */
+export type FotoDoPlanoLi =
+  | { readonly tipo: 'imagem-criar'; readonly depois: FotoNaLinhaLi }
+  | { readonly tipo: 'imagem-apagar'; readonly antes: { readonly imagemId: number } };
+
+/**
+ * The photo writes a dry run would make, in order: one `diff` line each, the one the write itself
+ * would log. The caller decided them; nothing is read here and nothing is sent. `recurso` null: the
+ * store does not have the product yet. A family that may write is a `TypeError`.
+ */
+export function registrarPlanoDeFotosLi(
+  motor: MotorEscritaLi,
+  o: { readonly familia: string; readonly recurso: number | null },
+  fotos: readonly FotoDoPlanoLi[],
+): void {
+  const e = estadoDe(motor);
+  for (const foto of fotos) {
+    const d = { recurso: o.recurso, antes: null, depois: null, mudou: true, ...foto };
+    if (linhaDoPlanoLi(e, o.familia, d) === null) {
+      throw new TypeError('escrita: um plano de fotos só existe em simulação');
+    }
+  }
 }
 
 /** The read-back of a product edit: the detail as read, or a contained failure. */

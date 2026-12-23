@@ -8,15 +8,18 @@
 import { NextResponse } from 'next/server';
 import {
   MelhorEnvioError,
+  MelhorEnvioEtiquetaNaoSubstituivelError,
   MelhorEnvioHttpError,
   MelhorEnvioLabelTerminalError,
   MelhorEnvioReauthRequiredError,
   MelhorEnvioTimeoutError,
   MelhorEnvioValidationError,
+  type SituacaoEtiqueta,
 } from '@delfrance/integrations-freight-br';
 import {
   FREIGHT_CODIGO_COMPRA_EM_ANDAMENTO,
   FREIGHT_CODIGO_ME_TIMEOUT,
+  FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA,
 } from '@delfrance/integrations-freight-br/http-client';
 
 import {
@@ -25,6 +28,10 @@ import {
   CompraEtiquetaPossePerdidaError,
 } from './compraEtiqueta';
 import { MelhorEnvioConfigError, MelhorEnvioContaNotConfiguredError } from './melhorEnvio';
+import {
+  MENSAGEM_RECUSA_SUBSTITUICAO,
+  type MotivoRecusaSubstituicao,
+} from './substituicaoEtiqueta';
 
 type KnownError = MelhorEnvioError | MelhorEnvioContaNotConfiguredError | MelhorEnvioConfigError;
 
@@ -99,11 +106,15 @@ export function melhorEnvioErrorResponse(
     );
   }
   if (err instanceof MelhorEnvioLabelTerminalError) {
-    // The label is canceled/suspended at ME — re-buying needs a fresh label.
+    // The label is canceled/expired/suspended at ME — this buy cannot resume it,
+    // and only a confirmed replacement (`substituirEtiqueta`) may buy over it.
     return NextResponse.json(
       { error: err.message, code: 'ME_LABEL_TERMINAL', reason: err.reason },
       { status: 409 },
     );
+  }
+  if (err instanceof MelhorEnvioEtiquetaNaoSubstituivelError) {
+    return substituicaoRecusadaResponse(mensagemNaoSubstituivel(err.situacao), err.situacao);
   }
   if (err instanceof MelhorEnvioValidationError) {
     // Logged: the browser shows ME's message to the operator, and before this
@@ -251,6 +262,42 @@ export function desfechoPagoIncertoResponse(etapa: 'checkout' | 'generate'): Nex
     { error, code: FREIGHT_CODIGO_ME_TIMEOUT, operacao: etapa, timeoutMs: null },
     { status: 504 },
   );
+}
+
+/**
+ * The operator confirmed replacing the old label and it may not be replaced:
+ * nothing was paid. 412, not 409: the browser client maps any 409 it does not
+ * know to "reconecte a conta".
+ */
+function substituicaoRecusadaResponse(error: string, motivo: string): NextResponse {
+  return NextResponse.json(
+    { error, code: FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA, motivo },
+    { status: 412 },
+  );
+}
+
+/** The pedido's side refused it (`motivoRecusaSubstituicao`). */
+export function pedidoRecusouSubstituicaoResponse(motivo: MotivoRecusaSubstituicao): NextResponse {
+  return substituicaoRecusadaResponse(MENSAGEM_RECUSA_SUBSTITUICAO[motivo], motivo);
+}
+
+function mensagemNaoSubstituivel(situacao: SituacaoEtiqueta): string {
+  switch (situacao) {
+    case 'postada':
+      return 'O Melhor Envio informa que a etiqueta atual já foi postada. Nenhuma etiqueta nova foi comprada.';
+    case 'suspensa':
+      return 'A etiqueta atual está suspensa no Melhor Envio. Cancele-a no Melhor Envio antes de comprar outra. Nada foi pago.';
+    case 'nao-paga':
+    case 'nao-gerada':
+      return 'A compra da etiqueta atual ainda não foi concluída. Compre de novo para retomar a mesma etiqueta. Nada foi pago nesta tentativa.';
+    case 'ativa':
+      return 'A etiqueta atual continua válida no Melhor Envio. Cancele-a no Melhor Envio antes de comprar outra. Nada foi pago.';
+    // `cancelada` / `expirada` may be replaced and never reach here.
+    case 'cancelada':
+    case 'expirada':
+    case 'indefinida':
+      return 'O Melhor Envio não confirmou que a etiqueta atual está cancelada. Nenhuma etiqueta nova foi comprada.';
+  }
 }
 
 export const ME_CODIGO_COMPRA_SEM_PERMISSAO = 'ME_COMPRA_SEM_PERMISSAO';

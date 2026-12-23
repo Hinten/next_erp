@@ -72,10 +72,10 @@ The families are the seam, not a filing convention.
   matcher from an echo row back to a model). No clock, no network, no
   Firestore in any of the three.
 - **The sender, its write-backs and the surfaces** — `enviarPreco.ts` (the IO
-  ladder around the decision: at most ONE `update_price` per listing — or, for
-  a native kit, ONE `update_kit_item`, §18), `enviarPrecoKit.ts` (step 19: that
-  kit transport, and nothing else — the verdict on its errors stays in the
-  sender), `linkPreco.ts` (the four write-backs and the ONE clearer),
+  ladder around the decision: ONE `update_price` per 50 changed models of a
+  listing (§2) — or, for a native kit, ONE `update_kit_item`, §18),
+  `enviarPrecoKit.ts` (step 19: that kit transport, and nothing else — the
+  verdict on its errors stays in the sender), `linkPreco.ts` (the four write-backs and the ONE clearer),
   `enviarPrecoManual.ts` (the in-process manual run and its envelope) and
   `enviarPrecoCli.ts` (the pure half of the `enviar:precos` rehearsal). Their
   I/O halves live outside this folder:
@@ -83,7 +83,7 @@ The families are the seam, not a filing convention.
   `scripts/enviar-precos.ts`.
 - **The job (second PR)** — `atualizarPrecos.ts` (the account-wide job: the
   start with its one-active guard, one dispatch that plans a page or drains a
-  slice, the per-item batch checkpoint, the pause and the park, the cancel, and
+  slice, the batch checkpoint, the pause and the park, the cancel, and
   the folder's ONE transaction, the class-B finalize) and
   `shopeePriceSyncTasks.ts` (the scheduler: the region-qualified
   `processShopeePriceSync` queue path, and the `SHOPEE_TASKS_DISABLED` valve
@@ -182,12 +182,12 @@ price (§8 says why it is the only place the operator learns the reason).
 
 Two plan-time consequences of the listing being the unit:
 
-- **More models than one call takes** (`SHOPEE_UPDATE_PRICE_MAX_MODELS`, the
-  package's 50) is refused at plan time as `modelos-excedem-limite`, one row
-  per refused model. Unlike step 12's stock chunker the price plan never
-  splits a listing: the item is the unit of the ratio (above), and since a
-  listing cannot legally hold more than 50 models, only drifted link data
-  reaches this rung.
+- **More models than a LISTING can have** (`MODELOS_POR_ANUNCIO_MAXIMO`, 100)
+  is refused as `modelos-excedem-limite`, one row per refused model: only
+  drifted link data reaches this rung. ⚠️ This is not the size of one call
+  (`SHOPEE_UPDATE_PRICE_MAX_MODELS`, 50). Until 2026-12 the two were taken for
+  one number, and every listing of 51 to 100 models was skipped whole, on every
+  run. Where the 100 comes from, and what is not confirmed about it: §17.
 - **A child carrying more than one usable model of one listing** is refused as
   `forma-de-modelo-divergente` (remedy: re-import). The shared report row is
   keyed by the CHILD produto, so two models under one child would share a key
@@ -197,6 +197,41 @@ Two plan-time consequences of the listing being the unit:
 ⚠️ `modelId: 0` IS the no-model listing (`SHOPEE_PRECO_MODEL_ID_SEM_MODELO`;
 probes **P4/P6** accepted both `0` and an omitted key). Never a truthiness test
 on a model id anywhere between the plan and the wire.
+
+### A listing of more than 50 models goes out in parts
+
+The PLAN and the DECISION still see one item; only the body is divided
+(`repartirCorpoDePreco`, `decisaoPreco.ts`), and only when more than 50 models
+CHANGE. Every gate — equality, the decrease guard, the change cap, the final
+ratio, the valve and the canary — answers for the whole listing before the first
+call, so a listing that any of them refuses sends nothing.
+
+⚠️ **The parts have an ORDER, and it is computed.** Between two calls the
+listing holds old and new prices at once, and P11b says Shopee judges that
+mixture. Take 50 models at 30 and 50 at 10, all rising by half: the dear ones
+first leaves 45 beside 10, 4.5×, and Shopee refuses; the cheap ones first never
+passes 3×. The search is exact for two parts (a test checks it against brute
+force). When NO order works — every price jumping by more than the multiple at
+once — the item is refused before the first call as `razao-de-precos-excedida`;
+the operator's way out is two smaller changes. This cannot happen to a
+one-call listing, which has no "between".
+
+What a part's outcome does to the next one:
+
+| the part                                     | the next part                                                                                               |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| landed whole                                 | goes                                                                                                        |
+| some models refused BY NAME, or not answered | goes only if the ratio still holds with those models where they really are; else `razao-de-precos-excedida` |
+| the CALL refused (a top-level code)          | does not go: the code speaks for the listing. Same motivo, no `codigo`, no child stamp                      |
+| a pause, a fatal, a rethrow                  | does not go; no rows and no write-back, as for any interrupted send (§11)                                   |
+
+⚠️ **An interruption between two parts leaves Shopee with half the listing at
+the new price until the next attempt.** That state respects the ratio, one
+`interrompido-entre-partes` warning counts the models that had landed, and the
+retry heals it: those models read back `preco-igual` — so the report never
+counts them as sent (register 147) — and what is left fits one call.
+
+The echo check (§9) and the write-backs (§10) run once, after the last part.
 
 ## 3. The ONE tabela reader, and the ONE equality fold
 
@@ -683,7 +718,7 @@ table lowered freely. The split is kept on purpose — a bulk run over every
 listing of a conta must not quietly lower prices an operator never looked at,
 and a push the operator aimed at named produtos is exactly that look.
 
-## 13. The job: identities at plan, prices at drain, one checkpoint per item
+## 13. The job: identities at plan, prices at drain, one checkpoint per sent item
 
 `POST /api/marketplace/shopee/atualizar-precos` (`PERM.integracao.write`)
 takes `{ integracaoId, baixarPreco? }` and answers **202 `{ jobId }`** once the
@@ -729,14 +764,16 @@ once:
    in ONE batch — GUARDED by the job read's `updateTime` (the cancel, below).
    A walk whose anchor count is an exact multiple of the page costs one more,
    EMPTY, page before the cursor reads `null`.
-4. DRAIN at most `itensPorDespachoPreco()` listings (default 10, which is also
-   the ceiling), only while `fila` holds any. A job PARKED until a later
+4. DRAIN at most `itensPorDespachoPreco()` units (default 10, which is also
+   the ceiling), only while `fila` holds any: a listing of up to 50 models is
+   one unit, a larger one two (`loteDoDespacho`). A job PARKED until a later
    instant waits out the rest first (the park, below). Then the job's
    `status` is re-read and, lazily, in this order: the stock quota pause is
    READ, then the conta verdict runs — the only place a Shopee client is built
    and the shop read spent — then ONE batched base reader serves the whole
    lote. Per listing: re-read the `status`, read its `precos` NOW, price it,
-   send it through the manual push's own per-item sender, checkpoint.
+   send it through the manual push's own per-item sender; checkpoint as
+   described below.
 5. Re-enqueue itself (after one more `status` read), or finish: `completed`
    with `relatorioCompleto: true`, through the one transaction below.
 
@@ -756,15 +793,20 @@ identities only, and each listing's `precos` are read through
 `precificarItem` and the sender run — the manual push's send-time read (§1). A
 produto deleted between plan and drain reads `preco-nao-encontrado`.
 
-⚠️ **The checkpoint is PER ITEM, and it is ONE batch** (reconcile C-p). After
-every drained listing the job patch — the consumed head of `fila`, the
-counters, the capped samples, the cursor — and that listing's report rows
-commit in ONE `db.batch()`. Written apart there are two windows and both lose:
+⚠️ **The checkpoint is ONE batch, and a SENT listing never waits for it**
+(reconcile C-p). The job patch — the consumed head of `fila`, the counters, the
+capped samples, the cursor — and the drained listings' report rows commit in
+ONE `db.batch()`. Written apart there are two windows and both lose:
 row-then-consume duplicates the listing on a retry, consume-then-row drops its
-rows. Per item rather than per dispatch, because a crash then replays AT MOST
-ONE landed send, which the sender's skip-if-equal reads back as `pulado
-preco-igual`: the price is right and the report under-reports one row set per
-crash (register 147). It is a batch and not a transaction, and it never writes
+rows. A listing with any row that is not `pulado` commits at once, because a
+crash then replays AT MOST ONE landed send, which the sender's skip-if-equal
+reads back as `pulado preco-igual`: the price is right and the report
+under-reports one row set per crash (register 147). Listings skipped WHOLE share
+one checkpoint, at the latest when the lote ends — its end, a cancel, a pause or
+a throw: Firestore bills an update at the size of the whole document, and this
+batch rewrites two that grow, so one per skip made a run that sent nothing cost
+as much as one that sent everything (~230 write units per listing, measured
+2026-12-21). A crash replays those skips onto the same row keys. It is a batch and not a transaction, and it never writes
 `status`, so it cannot clobber a terminal stamp. Its two report counters are
 TIER 0 (root `CLAUDE.md` rule 7): `relatorioLinhas` is
 `FieldValue.increment(<rows it adds>)` and `relatorioShards` is
@@ -775,20 +817,22 @@ back its pre-stamp count would lose that increment. So `relatorioLinhas`
 counts committed row WRITES: an upper bound on distinct rows, exact unless a
 replay re-writes a key. A row's shard still derives from the dispatch's local
 cursor, which a retry recomputes; after that race the cursor can trail the
-stored count by the one synthetic row, so a shard may hold one row past 500 —
+stored count by the one synthetic row, so a shard may hold one row past its size —
 never a row outside the declared shard count, since `maximum` only raises it.
 `updatedAt` is `FieldValue.maximum(<the dispatch's clock>)` for the same race:
 the cancel stamps `updatedAt = finishedAt` at its own instant, and the
-in-flight listing's checkpoint, landing after it with an older clock, must not
+checkpoint still owed, landing after it with an older clock, must not
 move the stamp back behind `finishedAt`.
 
 ⚠️ **A cancel stops the lote after the listing in flight.** The job's
 `status` is re-read — ONE masked read of that one field — before the drain,
 before EACH listing of the lote, before a pause or a park is stamped, and
 before the continuation is enqueued; anything but `running` answers `noop`.
-The listing being sent when the cancel lands finishes and checkpoints (its
-checkpoint ADDS its rows and writes no `status`), and nothing after it is
-sent: the rest stays in `fila`, counted by the cancel's `filaRestante`. The
+The listing being sent when the cancel lands finishes and checkpoints, together
+with any skips still owed — so up to a whole lote can be recorded after the
+cancel. That checkpoint ADDS its rows, shortens `fila` and `filaRestante` as
+one, and writes no `status`. Nothing after that listing is sent: the rest stays
+in `fila`, counted by `filaRestante`. The
 re-read is a check, not a guard, and the one listing it cannot stop is the
 designed exception. The PLAN checkpoint is guarded for real, because nothing
 was sent before it: it writes the job with the job read's `updateTime` as a
@@ -802,8 +846,10 @@ by `relatorioEnvioPrecoRowKey`, which is identity only. The row SET is a
 function of the queue entry and never of the outcome: a listing skipped whole
 still writes one row per model, so a replay overwrites the same keys instead
 of leaving two truths for one listing. The rows reuse Mercado Livre's
-channel-neutral `relatorioEnvioPrecoSchema`, 500 to a shard under
-`enviosPrecoShopee/{id}/relatorios`; the job document keeps EXACT counters
+channel-neutral `relatorioEnvioPrecoSchema`,
+`RELATORIO_ENVIO_PRECO_SHARD_SIZE` (100) to a shard under
+`enviosPrecoShopee/{id}/relatorios` — small because every checkpoint is billed
+for the whole open shard; older runs hold 500 to a shard; the job document keeps EXACT counters
 beside capped samples (`skips` 200, `failures` 100).
 
 **Burst, park, fail.** A BURST — Shopee's, or the stock sync's quota pause with
@@ -883,7 +929,7 @@ resumes at X" on `status` or `historico`.
 `fila`; `GET historico` lists runs newest first (`limite` 1–50, default 20,
 refused rather than clamped) on the `(integracaoId, startedAt DESC)` composite
 and HIDES a run whose `expiraEm` has passed, after the limit, so a page can
-come back short; `GET relatorio` pages four shards at a time by document id
+come back short; `GET relatorio` pages about 2,000 rows at a time by document id
 (`depois`, four or more digits) and joins each row's `nome` and `sku` — the
 variation's on a model row, the anchor's on a no-model one. Every row's
 `mensagem` is `mensagemDoMotivoDePreco`'s sentence, rendered at READ time. ⚠️
@@ -901,8 +947,9 @@ composites, it deploys in the migration window (#1532), never by an agent.
 
 **Env, and what deliberately has none.** `SHOPEE_PRICE_PAGE_LIMIT` (25, [1, 50])
 and `SHOPEE_PRICE_ITEMS_PER_DISPATCH` (10, [1, 10]), read only by the
-functions codebase. ⚠️ The second's ceiling IS the budget: ≈ 20 s per listing
-at worst makes ≈ 200 s of the queue's 300 s, so no accepted value can outrun
+functions codebase. ⚠️ The second counts listings of up to 50 models — a larger
+one is sent in two calls and spends two — and its ceiling IS the budget: ≈ 20 s
+each at worst makes ≈ 200 s of the queue's 300 s, so no accepted value can outrun
 the timeout, and raising the ceiling is a decision on a MEASURED per-item time
 (register 157), never an env change. No queue valve of its own — every job is
 an operator's start, and the queue already rides `SHOPEE_TASKS_DISABLED`; the
@@ -1083,6 +1130,14 @@ gate. In short:
   is never enumerated by the job; the manual push is the exit), 177 (the
   refusal-reader rule — settled in step 21: `shopeeLinkLeitura.ts`, `>=`, a
   model also anchors on the item).
+- **Needs the first live run on a listing of 51 to 100 models** (none existed on
+  the sandbox): two consecutive `update_price` on ONE item — whether the second
+  is judged on the first's prices at once, or on a stale copy, in which case a
+  reordered pair (§2) would come back `preco-recusado` and a second run would
+  finish it — and the ceiling of 100 itself. Shopee's API pages still say 50
+  models per item; the 100 rests on production, where listings of 75 to 100
+  models are live and take the stock sender's groups, and on an integrator's
+  help page that has 100 combinations accepted and 110 refused.
 - **Questions and follow-ups with no owner yet**: 178 (step 11's tier mapper
   refusing an UPDATE for a price it does not send — a question for Lucas), 179
   (a throttle whose body is `response: {}` loses `Retry-After` in the
@@ -1223,15 +1278,22 @@ and the job's START) and `functions/.env.deploy` + the CI secret
 `FUNCTIONS_ENV_SHOPEE` (the job's DRAIN). A job started under `dry-run` and
 drained under `off` fails at its first drain dispatch; the reverse sends.
 
-**The change cap (G6b).** `SHOPEE_PRECO_MAX_ALTA_PCT` /
-`SHOPEE_PRECO_MAX_QUEDA_PCT` (default 50 each; an explicit `0` turns that side
-off; blank, non-integer or negative read as the default, so a typo never
-removes the guard). After G6 and before the ratio, any model the decision
-WOULD send whose target is more than the cap above or below its CURRENT
-Shopee price (`original_price`) refuses the whole item, `falha` /
-`variacao-suspeita` with `erp:variacao-suspeita`, the way G7 does: a family
-with one wrong row is a family whose prices nobody vouches for. The compare is
-in integer centavos and strict (exactly +50 % passes). An unreadable current
+**The change cap (G6b): drops only, by default** (Lucas's decision,
+2026-12-23; until then both directions defaulted to 50).
+
+| direction | variable                     | default  | blank / non-integer / negative                 | explicit `0` | a positive value |
+| --------- | ---------------------------- | -------- | ---------------------------------------------- | ------------ | ---------------- |
+| drop      | `SHOPEE_PRECO_MAX_QUEDA_PCT` | 50       | the default, 50 — a typo never removes the cap | no cap       | that cap, in %   |
+| increase  | `SHOPEE_PRECO_MAX_ALTA_PCT`  | 0 = none | the default, no cap                            | no cap       | that cap, in %   |
+
+After G6 and before the ratio, any model the decision WOULD send whose target
+moves past the cap of its direction from its CURRENT Shopee price
+(`original_price`) refuses the whole item, `falha` / `variacao-suspeita` with
+`erp:variacao-suspeita`, the way G7 does: a family with one wrong row is a
+family whose prices nobody vouches for. Under the defaults an increase of any
+size passes this gate (the ratio still judges the listing), and a drop meets it
+only with `baixarPreco`, because G6 holds every other one. The compare is
+in integer centavos and strict (exactly −50 % passes). An unreadable current
 price is not judged (nothing to compare; it reaches G6b only with
 `baixarPreco`). `variacao-suspeita` is NOT in `MOTIVOS_QUE_CARIMBAM`: the
 operator fixes the tabela, and the next run decides afresh.
@@ -1248,6 +1310,6 @@ that it splits into one `textPayload` entry per line. Filter on
 `chamadasShopee`, and then either the pause/fatal reason or `motivo`,
 `codigo`, the row counts and `mudancas` — `{ modelId, de, para, resultado,
 motivo }` for each model whose target differs from its current price, capped
-at 50 with `mudancasOmitidas`. Prices are the shop's own, already visible in
-Seller Centre; no name, no SKU, no Shopee message text. The switch-on's dry run
-is read from these lines.
+at 100 — every model a listing can have — with `mudancasOmitidas`. Prices are
+the shop's own, already visible in Seller Centre; no name, no SKU, no Shopee
+message text. The switch-on's dry run is read from these lines.

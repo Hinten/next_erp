@@ -95,6 +95,127 @@ describe('e2e spec conventions', () => {
 });
 
 /**
+ * The specs that run on the real staging project, each with the reason the
+ * emulator cannot stand in. Every run of one is billed (reads, writes and the
+ * trigger fan-out its fixtures cause), on every PR that touches the web app: the
+ * vendas lane cost ~R$ 9.60 on 2026-12-22 while all of it ran there. Adding an
+ * entry means "I checked that the emulator cannot answer this assertion".
+ */
+export const STAGING_ONLY_SPECS: Record<string, string> = {
+  'pedidos-estado.staging.e2e.spec.ts':
+    'asserts the real signed-in uid in the event auth context; the emulator ' +
+    'hardcodes authId to fake-auth-id@gmail.com (firebase-tools#7609)',
+};
+
+describe('specs that run on the paid staging project', () => {
+  it('are exactly the ones listed with a reason in STAGING_ONLY_SPECS', () => {
+    const found = specFiles(E2E_DIR)
+      .map((file) => path.basename(file))
+      .filter((name) => name.endsWith('.staging.e2e.spec.ts'))
+      .sort();
+
+    expect(
+      found,
+      [
+        'A `*.staging.e2e.spec.ts` file runs on the real staging project, and every',
+        'run is billed. Prefer `.vendas.` or `.cadastros.`, which run on emulators.',
+        'If the emulator really cannot answer the assertion, add the file to',
+        'STAGING_ONLY_SPECS with the reason; remove the entry when the file goes.',
+      ].join('\n'),
+    ).toEqual(Object.keys(STAGING_ONLY_SPECS).sort());
+  });
+});
+
+/**
+ * Every `e2ePrefix` tag is unique within its Playwright project.
+ *
+ * The prefix is run + worker + tag, so two specs with the same tag seed the SAME
+ * document ids whenever one worker runs both. They run one after the other, but
+ * the delete triggers of the first arrive late and delete the document itself:
+ * `pedidos-confirmar-entrega` and `pedidos-devolucao` shared `pedent`, and the
+ * second lost its freshly seeded integração (3 of 11 staging runs) or produto (the
+ * first emulator run) on 2026-12-23. The retry passed: a new worker, a new prefix.
+ *
+ * The filename suffix decides the project. The same tag in two projects is fine:
+ * each project has its own backend or its own run id.
+ */
+const E2E_PREFIX_CALL = /\be2ePrefix\(([^)]*)\)/g;
+
+/** Every tag a source passes to `e2ePrefix`, including both arms of a ternary. */
+function prefixTags(source: string): string[] {
+  return [...stripComments(source).matchAll(E2E_PREFIX_CALL)].flatMap((call) =>
+    [...(call[1] ?? '').matchAll(/(['"`])([^'"`]+)\1/g)].map((literal) => literal[2] ?? ''),
+  );
+}
+
+function duplicateTags(specs: { name: string; source: string }[]): string[] {
+  const owners = new Map<string, string[]>();
+  for (const { name, source } of specs) {
+    const project = /\.(\w+)\.(?:e2e\.)?spec\.ts$/.exec(name)?.[1] ?? name;
+    for (const tag of prefixTags(source)) {
+      const key = `${project}: '${tag}'`;
+      owners.set(key, [...(owners.get(key) ?? []), name]);
+    }
+  }
+  return [...owners]
+    .filter(([, names]) => names.length > 1)
+    .map(([key, names]) => `${key} → ${names.join(', ')}`);
+}
+
+describe('e2ePrefix tags', () => {
+  const specs = specFiles(E2E_DIR).map((file) => ({
+    name: path.basename(file),
+    source: readFileSync(file, 'utf8'),
+  }));
+
+  it('finds the tags it is supposed to police', () => {
+    expect(specs.flatMap(({ source }) => prefixTags(source)).length).toBeGreaterThan(50);
+  });
+
+  it('reads a tag that follows a route glob, and none from a docblock', () => {
+    const source = [
+      "await page.route('http://localhost:8888/**', stub);",
+      "const prefix = e2ePrefix('x');",
+      "/** not e2ePrefix('y') */",
+    ].join('\n');
+    expect(prefixTags(source)).toEqual(['x']);
+  });
+
+  it('flags a shared tag in one project, and only that', () => {
+    const spec = (name: string, source: string) => ({ name, source });
+    expect(
+      duplicateTags([
+        spec('a.vendas.e2e.spec.ts', "e2ePrefix('x')"),
+        spec('b.vendas.e2e.spec.ts', "e2ePrefix(saida ? 'x' : 'y')"),
+      ]),
+    ).toEqual(["vendas: 'x' → a.vendas.e2e.spec.ts, b.vendas.e2e.spec.ts"]);
+    // Near-misses: another project, a longer tag, and a tag named in a comment.
+    expect(
+      duplicateTags([
+        spec('a.vendas.e2e.spec.ts', "e2ePrefix('x')"),
+        spec('b.cadastros.e2e.spec.ts', "e2ePrefix('x')"),
+        spec('c.vendas.e2e.spec.ts', "e2ePrefix('x-lista') // not e2ePrefix('x')"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('are unique within each Playwright project', () => {
+    const duplicates = duplicateTags(specs);
+    expect(
+      duplicates,
+      [
+        'These specs seed the same document ids when one worker runs both, and the',
+        'late delete triggers of the first then delete the documents of the second:',
+        '',
+        ...duplicates.map((line) => `  - ${line}`),
+        '',
+        'Give each spec its own `e2ePrefix` tag.',
+      ].join('\n'),
+    ).toEqual([]);
+  });
+});
+
+/**
  * A seed/cleanup helper with no consumer is a spec that never got committed.
  *
  * `seedShopeeFixtures` / `cleanupShopeeFixtures` were committed while their sole
@@ -184,6 +305,77 @@ describe('e2e fixture helpers', () => {
         'Commit the spec that uses them, or delete the helpers if the spec is',
         'deliberately deferred. Until then the E2E lane its filename suffix',
         'selects runs one spec fewer and still reports green.',
+      ].join('\n'),
+    ).toEqual([]);
+  });
+});
+
+/**
+ * No `recursiveDelete` on a path that reaches the staging project (#728/#729).
+ *
+ * `db.recursiveDelete(ref)` issues one kindless all-descendants query per call —
+ * `COLLECTION_GROUP * SELECT __name__ LIMIT 5000` — which Firestore Enterprise
+ * cannot index, so it full-scans the WHOLE database and bills every document it
+ * scanned. `stale-sweep.test.ts` guards the sweep, but nothing guarded the specs:
+ * `inicio-dashboard.vendas.e2e.spec.ts` called it in an `afterAll` from #1499
+ * until 2026-12, and in the week of 2026-12-14 that one line ran 263 times, scanned
+ * ~430k documents per call and billed 72.7M read units — 58% of staging's reads.
+ * The cost also grows on its own, because the staging database does.
+ *
+ * Use `deleteDocumentSubtree` (`@delfrance/data/admin`) instead. Emulator specs
+ * (`*.emulator.e2e.spec.ts`, a free offline backend) and Vitest files (`*.test.ts`,
+ * which never reach Firestore) are out of scope.
+ */
+const RECURSIVE_DELETE_CALL = /\.recursiveDelete\s*\(/;
+
+/**
+ * Comments are prose: a docblock may NAME the banned call, only code may make it.
+ * A block comment counts only when it starts a line: a route glob such as
+ * `'http://localhost:8888/**'` contains the same opening characters, and reading
+ * it as a comment hides all the code up to the next docblock.
+ */
+function stripComments(source: string): string {
+  return source.replace(/^\s*\/\*[\s\S]*?\*\//gm, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+function callsRecursiveDelete(source: string): boolean {
+  return RECURSIVE_DELETE_CALL.test(stripComments(source));
+}
+
+describe('e2e cleanup cost', () => {
+  const stagingFiles = tsFiles(E2E_DIR).filter(
+    (file) => !file.endsWith('.emulator.e2e.spec.ts') && !file.endsWith('.test.ts'),
+  );
+
+  it('finds the staging-facing e2e files it is supposed to police', () => {
+    expect(stagingFiles.length).toBeGreaterThan(30);
+  });
+
+  it('flags a real call and ignores the name in a comment', () => {
+    expect(callsRecursiveDelete('await db().recursiveDelete(db().doc(id));')).toBe(true);
+    expect(callsRecursiveDelete('await db()\n  .recursiveDelete (ref);')).toBe(true);
+    // Near-misses: the shapes `stale-sweep.ts` legitimately carries in prose.
+    expect(callsRecursiveDelete('// never db.recursiveDelete(ref) here')).toBe(false);
+    expect(callsRecursiveDelete('/** went through `database.recursiveDelete(ref)` */')).toBe(false);
+    expect(callsRecursiveDelete('await deleteDocumentSubtree(db(), ref);')).toBe(false);
+  });
+
+  it('never calls recursiveDelete against staging (#728/#729)', () => {
+    const offenders = stagingFiles
+      .filter((file) => callsRecursiveDelete(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(E2E_DIR, file));
+
+    expect(
+      offenders,
+      [
+        'These staging-facing e2e files call `recursiveDelete`, whose kindless',
+        '`COLLECTION_GROUP *` query full-scans the whole Enterprise database on',
+        'every call (#728/#729):',
+        '',
+        ...offenders.map((file) => `  - ${file}`),
+        '',
+        "Use `deleteDocumentSubtree` from '@delfrance/data/admin' instead, and",
+        'assert its `failedDeletes === 0` and `truncated === false`.',
       ].join('\n'),
     ).toEqual([]);
   });

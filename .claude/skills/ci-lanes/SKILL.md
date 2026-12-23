@@ -51,7 +51,7 @@ Everything here exists because of these. None is obvious, all three bite.
 | lane | gate | roots |
 | --- | --- | --- |
 | e2e-cadastros | `E2E gate (cadastros)` | `web`, `functions` |
-| e2e-vendas | `E2E gate (vendas)` | `web` |
+| e2e-vendas | `E2E gate (vendas)` | `web`, `functions` |
 | e2e-emulator | `E2E gate (emulator)` | `web`, `functions` |
 | ci-nfe | `CI gate (nfe)` | `nfe-app`, `integrations-nfe` |
 | ci-freight | `CI gate (freight)` | `melhor-envio-app`, `integrations-freight-br` |
@@ -338,8 +338,9 @@ Prettier-formatted and its indentation is not machine-guaranteed.
   `workflow_dispatch` and pushes to main/master force live; the Codex push runs
   offline, and its PR applies the narrow live scope.
 - The three E2E lanes have an unfiltered `push:` only for `codex/**`. This is
-  intentionally expensive: every published Codex branch runs the full staging
-  and emulator suites before a PR exists.
+  intentionally expensive: every published Codex branch runs the full suites
+  before a PR exists. Only the `vendas-staging` job of `e2e-vendas.yml`
+  (`*.staging.e2e.spec.ts`) uses the billed staging project; the rest are emulators.
 - Every lane groups concurrency by workflow + event + source repository + source
   branch, using the PR head repository/ref on `pull_request` and the current
   repository/`ref_name` otherwise. Including the event is load-bearing: push and

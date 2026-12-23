@@ -51,6 +51,16 @@ vi.mock('@delfrance/data/pedido', () => ({
 vi.mock('@/lib/data/incidenteCollection', () => ({
   incidenteCollection: { ref: () => ({}) },
 }));
+// Tested on its own; here it echoes what the tab hands it.
+vi.mock('@/lib/devolucao/useDevolucoesDaVenda', () => ({
+  useDevolucoesDaVenda:
+    (pedidoId: string, listadas: number, auditorias: { entradaId: string }[]) => (de: string) => ({
+      de,
+      pedidoId,
+      listadas,
+      auditorias: auditorias.map((a) => a.entradaId),
+    }),
+}));
 vi.mock('@/lib/pedidos/clientPort', () => ({ createClientPedidoPort: () => ({}) }));
 vi.mock('@/lib/pedidos/incidentePort', () => ({ createClientIncidentePort: () => ({}) }));
 // Partial: the component narrows on the real error CLASSES with `instanceof`,
@@ -74,10 +84,23 @@ vi.mock('../ReclamacaoShopeePanel', () => ({
   ),
 }));
 vi.mock('../AuditoriaDevolucaoPanel', () => ({
-  AuditoriaDevolucaoPanel: (p: { pedidoId: string; incidente: Record<string, unknown> }) => (
+  AuditoriaDevolucaoPanel: (p: {
+    pedidoId: string;
+    incidente: Record<string, unknown>;
+    compararCom: (entradaId: string) => { devolucoes: number; auditorias: unknown };
+  }) => (
     <div data-testid="painel-auditoria">
-      {JSON.stringify({ pedidoId: p.pedidoId, subtipo: p.incidente.subtipo })}
+      {JSON.stringify({
+        pedidoId: p.pedidoId,
+        subtipo: p.incidente.subtipo,
+        compara: p.compararCom('entrada-1'),
+      })}
     </div>
+  ),
+}));
+vi.mock('../AuditarDevolucaoButton', () => ({
+  AuditarDevolucaoButton: (p: { pedidoId: string }) => (
+    <div data-testid="auditar-devolucao">{p.pedidoId}</div>
   ),
 }));
 vi.mock('../VincularItemAmazon', () => ({
@@ -430,7 +453,9 @@ const linhaMl = (over: Partial<Incidente> = {}) =>
 
 function renderRows(
   rows: Incidente[],
-  props: { integracaoId?: string | null; disabled?: boolean } = { integracaoId: 'int-1' },
+  props: { integracaoId?: string | null; disabled?: boolean; quantasDevolucoes?: number } = {
+    integracaoId: 'int-1',
+  },
 ) {
   snapState.current = {
     data: rows.map((data, i) => ({ id: `inc-${String(i + 1)}`, data })),
@@ -671,10 +696,10 @@ describe("IncidentesTab — an unbound Amazon line's link button", () => {
 });
 
 describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () => {
-  const linhaAuditoria = () =>
+  const linhaAuditoria = (entradaId = 'entrada-1') =>
     incidenteAuditoriaDevolucaoInicial({
       canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
-      entradaId: 'entrada-1',
+      entradaId,
       integracaoId: 'int-1',
       agoraUs: 1_800_000_000_000_000,
     }) as unknown as Incidente;
@@ -683,11 +708,24 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
   it('mounts on the audit incidente, with THIS pedido as the origin', () => {
     renderRows([linhaAuditoria()]);
     expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toEqual([
-      { pedidoId: 'ped-1', subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO },
+      {
+        pedidoId: 'ped-1',
+        subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
+        compara: { de: 'entrada-1', pedidoId: 'ped-1', listadas: 0, auditorias: ['entrada-1'] },
+      },
     ]);
     // An origem-99 row is never read as a channel claim or return.
     expect(paineisMl()).toHaveLength(0);
     expect(paineisShopee()).toEqual([]);
+  });
+
+  it('hands each panel the count of devoluções and every readable audit of the sale', () => {
+    renderRows([linhaAuditoria(), linhaMl(), linhaAuditoria('entrada-2')], {
+      quantasDevolucoes: 3,
+    });
+    expect(paineisAuditoria().map((el) => JSON.parse(el.textContent ?? ''))).toMatchObject(
+      Array(2).fill({ compara: { listadas: 3, auditorias: ['entrada-1', 'entrada-2'] } }),
+    );
   });
 
   it('stays off every other incidente, including an outros row with another subtipo', () => {
@@ -707,5 +745,24 @@ describe('IncidentesTab — the "Auditar devolução no marketplace" panel', () 
     renderRows([linhaAuditoria()]);
     fireEvent.click(screen.getByRole('button', { name: 'Excluir' }));
     expect(paineisAuditoria()).toHaveLength(0);
+  });
+});
+
+describe('IncidentesTab — "Auditar devolução"', () => {
+  it.each([
+    [2, 1],
+    [1, 1],
+    [0, 0],
+    [undefined, 0],
+  ])('quantasDevolucoes=%s: %s button', (quantasDevolucoes, quantos) => {
+    snapState.current = { data: [], loading: false, error: undefined };
+    render(
+      <MantineTestProvider>
+        <IncidentesTab pedidoId="ped-1" quantasDevolucoes={quantasDevolucoes} />
+      </MantineTestProvider>,
+    );
+    expect(screen.queryAllByTestId('auditar-devolucao').map((e) => e.textContent)).toEqual(
+      Array(quantos).fill('ped-1'),
+    );
   });
 });

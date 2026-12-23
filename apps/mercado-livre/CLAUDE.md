@@ -753,14 +753,16 @@ and this module's 404 branch records `closed`: on a family that is `estado 'c'`,
 the conta dropped from `integracoesComProduto`, and the produto out of BOTH
 sweeps, from an operator pressing a button to diagnose ONE listing. So
 `reverificarAnuncio` asks the member links FIRST (one indexed group query on
-`produtoMercadoLivreOuterRef`, no ML call), multigets every member
-(`getItemsByIds`, ⌈N/20⌉ requests — ⚠️ ML TRUNCATES an over-long multiget rather
-than refusing it), and folds once. Two refusals hold it together: a family id
-with **no member links on disk** throws `ReverificacaoFamiliaSemMembrosError`
-(409) rather than falling back to the item endpoint, and a member ML could not
-read (`code !== 200`, which is how a 403/5xx arrives inside a 200) is left
-**unobserved** rather than assumed closed. Only a per-entry **404** records
-`closed`, and even then only for that member. This is also the ONLY thing that
+`produtoMercadoLivreOuterRef`, no ML call), reads every member
+(`getItemsByIds` — ⚠️ since #2646 that is ONE `GET /items/{id}` per member, at most
+4 in flight, because ML retired the `/items?ids=` multiget for this application
+with 403 `ResourceDeprecated` / 429; `chamadasMl` counts those requests), and folds
+once. Two refusals hold it together: a family id with **no member links on disk**
+throws `ReverificacaoFamiliaSemMembrosError` (409) rather than falling back to the
+item endpoint, and a member ML **could not read** is never assumed closed — a
+403/429/5xx on ANY member now fails the whole re-verification (nothing is
+recorded, the operator retries), where the multiget used to leave just that member
+unobserved. Only a **404** records `closed`, and even then only for that member. This is also the ONLY thing that
 clears the un-concludable backlog `upFamilyStatus.ts` documents — a family
 concludes only once every member is observed, and a listing that never changes
 never fires the `items` notification that would observe it.
@@ -1303,6 +1305,21 @@ Logic: `lib/marketplace/anuncios/categoriaAnuncio.ts`; producer:
   converge without a transaction. Enrichment (names, the new category's chain
   created in `categorias`, the fee preview) is best-effort: an ML failure degrades
   to ids, never loses the aviso.
+
+### ML paused a listing the seller can fix: the `anuncioComViolacao` aviso
+
+Producer and rules: `lib/marketplace/anuncios/avisoModeracao.ts`, called by the two
+link triggers (`functions/src/on{Produto,Variacao}MercadoLivreLinkChanged.ts`).
+
+- **Raised only for `moderacaoAguardaCorrecao`** (`under_review` + `waiting_for_patch` /
+  `pending_documentation`): states that wait on ML, `forbidden`, and a penalised live
+  listing raise nothing.
+- ⚠️ **One row per ML ITEM, not per produto.** A family parent's folded status hides one
+  paused member, so members speak for themselves and the parent only for an item no
+  member link holds.
+- **Closes itself** when the listing leaves that state or its link goes away. It decides
+  again after every write, so replayed and concurrent events converge.
+- Listings already paused at the first deploy raise nothing until ML's verdict changes.
 
 ## Env
 

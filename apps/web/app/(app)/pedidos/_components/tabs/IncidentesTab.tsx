@@ -24,9 +24,11 @@ import {
   operacoesFreteIncidente,
   ORIGEM_INCIDENTE,
   ORIGEM_INCIDENTE_LABELS,
+  CHAVE_AUDITORIA_DEVOLUCAO,
   SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
   TIPO_INCIDENTE_LABELS,
   TIPO_RESOLUCAO_LABELS,
+  lerAuditoriaDevolucao,
   orderItemIdDoIncidenteLinhaAmazon,
   type Incidente,
 } from '@delfrance/schemas';
@@ -41,6 +43,7 @@ import {
 import { nowMicros } from '@delfrance/core/datetime';
 import { valuesEqual } from '@delfrance/core/equality';
 import { incidenteCollection } from '@/lib/data/incidenteCollection';
+import { useDevolucoesDaVenda } from '@/lib/devolucao/useDevolucoesDaVenda';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
 import { createClientIncidentePort } from '@/lib/pedidos/incidentePort';
 import {
@@ -63,6 +66,7 @@ import {
 import { ehIncidenteImportado, opcoesDeOrigem, returnSnDoIncidente } from './incidenteCanal';
 import { FreteIncidente } from './frete/FreteIncidente';
 import { IncidenteConflictModal } from './IncidenteConflictModal';
+import { AuditarDevolucaoButton } from '../AuditarDevolucaoButton';
 import { AuditoriaDevolucaoPanel } from '../AuditoriaDevolucaoPanel';
 import { ReclamacaoMlPanel } from '../ReclamacaoMlPanel';
 import { ReclamacaoShopeePanel } from '../ReclamacaoShopeePanel';
@@ -94,6 +98,11 @@ export interface IncidentesTabProps {
    * than always shown.
    */
   integracaoId?: string | null;
+  /**
+   * How many devoluções the STORED pedido lists, cancelled ones included — any offers
+   * "Auditar devolução", which says why a cancelled one is not audited.
+   */
+  quantasDevolucoes?: number;
   /** The STORED pedido's lines with no produto that carry an `mktplaceId` and a SKU. */
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   /** Publishes pending add/edit/delete work to PedidoForm's shared leave guard. */
@@ -133,6 +142,7 @@ export function IncidentesTab({
   disabled,
   pedidoId,
   integracaoId,
+  quantasDevolucoes = 0,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -150,6 +160,7 @@ export function IncidentesTab({
       pedidoId={pedidoId}
       disabled={disabled}
       integracaoId={integracaoId}
+      quantasDevolucoes={quantasDevolucoes}
       linhasSemProdutoAmazon={linhasSemProdutoAmazon}
       onDirtyChange={onDirtyChange}
       flushRef={flushRef}
@@ -162,6 +173,7 @@ function IncidentesManager({
   pedidoId,
   disabled,
   integracaoId,
+  quantasDevolucoes,
   linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
@@ -170,6 +182,7 @@ function IncidentesManager({
   pedidoId: string;
   disabled?: boolean;
   integracaoId?: string | null;
+  quantasDevolucoes: number;
   linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   onDirtyChange?: (dirty: boolean) => void;
   flushRef?: MutableRefObject<IncidenteFlush | null>;
@@ -179,6 +192,18 @@ function IncidentesManager({
     return buildQuery(base, [orderByField('timestamp', 'desc')]);
   }, [pedidoId]);
   const { data, loading, error, fromCache } = useSnapshot<Incidente>(q);
+  const auditoriasGuardadas = useMemo(
+    () =>
+      (data ?? []).flatMap((row) => {
+        const lida =
+          row.data.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO
+            ? lerAuditoriaDevolucao(row.data[CHAVE_AUDITORIA_DEVOLUCAO])
+            : null;
+        return lida === null ? [] : [lida];
+      }),
+    [data],
+  );
+  const compararCom = useDevolucoesDaVenda(pedidoId, quantasDevolucoes, auditoriasGuardadas);
 
   // null = form closed; { id: null } = adding; { id, base } = editing an existing doc.
   // `base` is the CONCURRENCY BASELINE — the version the operator has actually
@@ -491,14 +516,17 @@ function IncidentesManager({
             Inclusões, edições e exclusões marcadas serão salvas junto com o pedido.
           </Text>
         </Stack>
-        <Button
-          type="button"
-          leftSection={<IconPlus size={16} />}
-          onClick={openAdd}
-          disabled={disabled || editing !== null || saving}
-        >
-          Novo incidente
-        </Button>
+        <Group gap="xs">
+          {quantasDevolucoes > 0 && <AuditarDevolucaoButton pedidoId={pedidoId} />}
+          <Button
+            type="button"
+            leftSection={<IconPlus size={16} />}
+            onClick={openAdd}
+            disabled={disabled || editing !== null || saving}
+          >
+            Novo incidente
+          </Button>
+        </Group>
       </Group>
 
       {editing && (
@@ -807,7 +835,11 @@ function IncidentesManager({
                   gated on `disabled` either — it acts on the audit, never on
                   this pedido document. */}
               {!markedForDeletion && inc.subtipo === SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO ? (
-                <AuditoriaDevolucaoPanel pedidoId={pedidoId} incidente={inc} />
+                <AuditoriaDevolucaoPanel
+                  pedidoId={pedidoId}
+                  incidente={inc}
+                  compararCom={compararCom}
+                />
               ) : null}
               {/* Not gated on `disabled` either: it acts on the channel's link. */}
               {!markedForDeletion && linhaAmazon ? (

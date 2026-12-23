@@ -16,6 +16,11 @@ import { TableView, type ActionConfig } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { acoesDoCanal } from '../_components/acoesDoCanal';
+import {
+  RecalcularPrecosDialog,
+  useRecalcularPrecosAction,
+} from '../_components/useRecalcularPrecosAction';
 import { ImportarPedidoDialog } from './_components/ImportarPedidoDialog';
 import { MassImportDialog } from './_components/MassImportDialog';
 import { MercadoLivreCallbackToast } from './_components/MercadoLivreCallbackToast';
@@ -37,6 +42,7 @@ export default function CanalMercadoLivrePage() {
   const { allowed: canImportOrder } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const massImport = useMassImportAction();
   const priceSync = usePriceSyncAction();
+  const recalcular = useRecalcularPrecosAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
   const [contaImportacao, setContaImportacao] = useState<ContaRef | null>(null);
   const importOrderAction: ActionConfig<Integracao> = {
@@ -120,43 +126,44 @@ export default function CanalMercadoLivrePage() {
             priceSync={priceSync.state}
           />
         )}
-        actions={[
-          ...(canImportOrder ? [importOrderAction] : []),
-          ...(canWrite ? [massImport.action, priceSync.action] : []),
-          ...(canDelete
-            ? [
-                {
-                  id: 'delete',
-                  label: 'Excluir',
-                  color: 'red' as const,
-                  requiresSelection: true,
-                  // One conta at a time, like the two job actions above:
-                  // deleting a conta drops its channel credential, and a
-                  // multi-row confirm names none of the accounts it is about
-                  // to take down.
-                  maxSelection: 1,
-                  refreshOnComplete: true,
-                  confirm: {
-                    title: 'Excluir conta Mercado Livre',
-                    message:
-                      'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
-                  },
-                  run: async (rows: Array<{ id: string; data: Integracao }>) => {
-                    if (!canDeleteNow()) return;
-                    await Promise.all(
-                      rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
-                    );
-                  },
+        actions={acoesDoCanal({
+          importarAnuncios: canWrite ? massImport.action : null,
+          importarPedido: canImportOrder ? importOrderAction : null,
+          recalcularPrecos: recalcular.action,
+          atualizarPrecos: canWrite ? priceSync.action : null,
+          excluir: canDelete
+            ? {
+                id: 'delete',
+                label: 'Excluir',
+                color: 'red' as const,
+                requiresSelection: true,
+                // One conta at a time, like the two job actions above:
+                // deleting a conta drops its channel credential, and a
+                // multi-row confirm names none of the accounts it is about
+                // to take down.
+                maxSelection: 1,
+                refreshOnComplete: true,
+                confirm: {
+                  title: 'Excluir conta Mercado Livre',
+                  message:
+                    'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
                 },
-              ]
-            : []),
-        ]}
+                run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                  if (!canDeleteNow()) return;
+                  await Promise.all(
+                    rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
+                  );
+                },
+              }
+            : null,
+        })}
       />
 
       {/* Portalled — their position in the tree is irrelevant, but they must
           stay mounted unconditionally: the action opens them. */}
       <MassImportDialog state={massImport.state} />
       <PriceSyncDialog state={priceSync.state} />
+      <RecalcularPrecosDialog state={recalcular.state} />
       {contaImportacao && canImportOrder && (
         <ImportarPedidoDialog conta={contaImportacao} onClose={() => setContaImportacao(null)} />
       )}

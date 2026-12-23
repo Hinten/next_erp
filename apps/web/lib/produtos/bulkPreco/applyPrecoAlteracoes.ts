@@ -1,7 +1,7 @@
 import { FirebaseError } from 'firebase/app';
 import { updateDoc, type Firestore } from 'firebase/firestore';
 import { ZodError } from 'zod';
-import type { PrecosMap } from '@delfrance/schemas';
+import { precoComPiso, type PrecosMap } from '@delfrance/schemas';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import type { ApplyOutcome, ApplyProgress } from './types';
@@ -13,6 +13,19 @@ import type { ApplyOutcome, ApplyProgress } from './types';
  */
 export const APPLY_CONCURRENCY = 5;
 
+/** The outcome of a row whose floor price moved after the preview. */
+export const ERRO_PISO_MUDOU =
+  'O preço na tabela de piso mudou depois do cálculo. Recalcule este produto.';
+
+/** One row to write. */
+export interface PrecoParaAplicar {
+  produtoId: string;
+  novoValor: number;
+  /** The price before the floor table — re-floored against the fresh read when
+   * `pisoListaId` is set. Absent = `novoValor` was never floored. */
+  precoCalculado?: number;
+}
+
 /** The slice of a fresh produto read that `applyPrecoAlteracoes` needs. */
 export interface ProdutoPrecosSnapshot {
   precos: PrecosMap;
@@ -21,7 +34,15 @@ export interface ProdutoPrecosSnapshot {
 export interface ApplyPrecoAlteracoesArgs {
   /** The lista de preços id whose `precos[targetListaId]` entry is being written. */
   targetListaId: string;
-  rows: ReadonlyArray<{ produtoId: string; novoValor: number }>;
+  rows: ReadonlyArray<PrecoParaAplicar>;
+  /**
+   * The floor table the rows were computed with, if any. The floor is
+   * re-derived from the FRESH read of each produto; when that gives a price
+   * other than the one the operator confirmed, the row is refused
+   * ({@link ERRO_PISO_MUDOU}) instead of writing a price below the floor, or
+   * one nobody saw.
+   */
+  pisoListaId?: string | null;
   /**
    * Optional last-mile gate re-checked against the FRESH price right before
    * writing (e.g. re-apply the chosen `AplicarMode` against a price that may
@@ -72,7 +93,8 @@ async function defaultWrite(db: Firestore, produtoId: string, precos: PrecosMap)
 async function processRow(
   db: Firestore,
   targetListaId: string,
-  row: { produtoId: string; novoValor: number },
+  pisoListaId: string | null,
+  row: PrecoParaAplicar,
   fresh: Map<string, ProdutoPrecosSnapshot>,
   gate: ((precoAtualFresco: number | null, novo: number) => boolean) | undefined,
   write: (db: Firestore, produtoId: string, precos: PrecosMap) => Promise<void>,
@@ -80,6 +102,19 @@ async function processRow(
   const produto = fresh.get(row.produtoId);
   if (!produto) {
     return { produtoId: row.produtoId, status: 'erro', erro: 'Produto não encontrado' };
+  }
+
+  // Before the no-op check and the gate: a price already in place, or one the
+  // mode would skip, still has to be reported when it no longer meets the floor.
+  if (pisoListaId !== null) {
+    const { valor } = precoComPiso(
+      row.precoCalculado ?? row.novoValor,
+      produto.precos,
+      pisoListaId,
+    );
+    if (valor !== row.novoValor) {
+      return { produtoId: row.produtoId, status: 'erro', erro: ERRO_PISO_MUDOU };
+    }
   }
 
   const freshAtual = produto.precos?.[targetListaId]?.valor ?? null;
@@ -116,7 +151,7 @@ async function processRow(
 }
 
 /**
- * Apply a set of precomputed `{ produtoId, novoValor }` rows to the target
+ * Apply a set of precomputed {@link PrecoParaAplicar} rows to the target
  * lista de preços, in chunks of `chunkSize` (default {@link APPLY_CONCURRENCY}).
  * Each chunk does a FRESH `getDocsByIds` re-read before writing — the results
  * table may be stale by the time the user hits "Aplicar" — and writes within
@@ -130,6 +165,7 @@ export async function applyPrecoAlteracoes(
 ): Promise<ApplyOutcome[]> {
   const {
     targetListaId,
+    pisoListaId = null,
     rows,
     gate,
     onProgress,
@@ -153,7 +189,7 @@ export async function applyPrecoAlteracoes(
       chunk.map((r) => r.produtoId),
     );
     const chunkOutcomes = await Promise.all(
-      chunk.map((row) => processRow(db, targetListaId, row, fresh, gate, write)),
+      chunk.map((row) => processRow(db, targetListaId, pisoListaId, row, fresh, gate, write)),
     );
 
     for (const outcome of chunkOutcomes) {

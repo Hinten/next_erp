@@ -308,7 +308,13 @@ function vereditoEsperado() {
           shopeeMetricSourceDetailPayloadSchema.parse(paginaDeMetrica(metricId, p)),
         ).pedidos,
     );
-    return { metricId, leitura: { ok: true as const, valor: { pedidos, completa: true } } };
+    return {
+      metricId,
+      leitura: {
+        ok: true as const,
+        valor: { pedidos, completa: true, linhasIlegiveis: 0, totalConhecido: true },
+      },
+    };
   });
   return montarResultadoAuditoriaShopee({
     orderSn: ORDER_SN,
@@ -764,6 +770,7 @@ describe('§5 executarCapturaAuditoria — o leitor e o construtor DE VERDADE', 
       pedidoOrigemId: MARCADOR_DA_CAPTURA,
       entradaId: MARCADOR_DA_CAPTURA,
       origem: {},
+      entrada: {},
       numeroPedido: ORDER_SN,
     });
   });

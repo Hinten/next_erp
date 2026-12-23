@@ -14,7 +14,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   authoritative "the bytes arrived" signal, for images, videos AND generic media.
   (2) **Resize**: for a fresh product-image original (`src/product-images/guards.ts`:
   `produtos/<produtoId>/originals/<hash>.<ext>`, `image/*`, no `resized=true`
-  loop-guard marker) generates the **200px / 400px / full-JPEG** derivatives + docs.
+  loop-guard marker) generates the **200px / 400px / full-JPEG** derivatives + docs, flattened on white; each derivative doc records `larguraPx`/`alturaPx` (derivatives rendered before that have neither and are not re-rendered).
 - **`reconcileProductImages`** (`onSchedule`, every 48h) — backfills derivatives for
   originals the trigger never finished (issue #189). Uploads are content-addressed
   and deduped, so a re-upload won't re-fire the trigger; instead, the client stamps
@@ -68,6 +68,10 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   deletes directly because one arquivo may be shared across messages or conversations;
   the scheduled sweep performs the global recheck. This also makes the conversa cascade
   naturally mark every referenced attachment as it removes the mensagem subtree.
+- **`onFotoReferenciaDeleted`** (`produtos/{id}/fotosReferencia/{arquivoId}`) — marks the
+  file of a deleted reference photo. ⚠️ That doc's id IS the arquivo id: both sweeps delete
+  owner media only through `reconcileOwnerArquivoCandidate`, which reads the gallery and
+  the reference in one transaction. Never delete an owner arquivo around it.
 - **`reconcileArquivoOrphans`** (`onSchedule`, every 48h) — orphan cleanup, **three**
   bounded passes (ADR 0010 Phase 2), all **oldest-first** and excluding the grace
   window **in the query**. **Marked sweep** (`sweepMarkedForDeletion`, runs first —

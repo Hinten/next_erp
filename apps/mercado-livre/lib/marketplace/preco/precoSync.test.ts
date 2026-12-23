@@ -98,6 +98,8 @@ function mergeDeep(base: DocData, patch: DocData): DocData {
 
 class FakeDb {
   readonly cols = new Map<string, Map<string, DocData>>();
+  /** `batch.commit()` calls so far, failed ones included — what a checkpoint costs. */
+  commits = 0;
   private autoN = 0;
 
   private col(path: string): Map<string, DocData> {
@@ -189,7 +191,8 @@ class FakeDb {
         ops.push(() => ref.set(data, opts));
         return b;
       },
-      async commit() {
+      commit: async () => {
+        this.commits += 1;
         for (const op of ops) await op();
       },
     };
@@ -726,6 +729,63 @@ describe('processPriceSyncJob — per-item gates', () => {
     expect(api.updateItem).toHaveBeenCalledWith('DOWN', { price: 50 });
     expect(db.docs(JOBS_PATH).get('job5')).toMatchObject({ enviados: 1, pulados: 0 });
     expect(db.docs(linkPath('prod-DOWN')).get('lnk-DOWN')).toMatchObject({ precoPublicado: 50 });
+  });
+
+  // The uniform `variations[]` body lowers EVERY variation above the target, so
+  // the item-level price alone cannot answer "would this lower a price?".
+  it('gate 4 judges every variation: one above the target blocks the send unless baixarPreco', async () => {
+    const itens = {
+      // Item level 45 → 50 is a rise; variation 2 would fall 60 → 50.
+      MIX: mlItem('MIX', {
+        base_price: 45,
+        price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 60 },
+        ],
+      }),
+      // ML reports no item-level price at all: the variation still falls.
+      NOITEM: mlItem('NOITEM', {
+        base_price: null,
+        price: null,
+        variations: [{ id: 1, price: 60 }],
+      }),
+      // Near-miss: a variation already AT the target is not a decrease.
+      UP: mlItem('UP', {
+        base_price: 45,
+        price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 50 },
+        ],
+      }),
+    };
+    const fila = [draft('MIX'), draft('NOITEM'), draft('UP')];
+
+    const semBaixar = new FakeDb();
+    seedJob(semBaixar, 'jobMix', { planejamentoConcluido: true, fila });
+    const apiSem = makeApi(itens);
+    await processPriceSyncJob(
+      runDeps(semBaixar, apiSem),
+      { jobId: 'jobMix', integracaoId: CONTA },
+      0,
+    );
+
+    expect(apiSem.updateItem.mock.calls.map((c) => c[0])).toEqual(['UP']);
+    const skips = semBaixar.docs(JOBS_PATH).get('jobMix')!.skips as Array<{ code: string }>;
+    expect(skips.map((s) => s.code)).toEqual(['PRECO_ANTIGO_MAIOR', 'PRECO_ANTIGO_MAIOR']);
+
+    // The opt-in is what blocked them: with it, all three are written.
+    const comBaixar = new FakeDb();
+    seedJob(comBaixar, 'jobMix', { planejamentoConcluido: true, baixarPreco: true, fila });
+    const apiCom = makeApi(itens);
+    await processPriceSyncJob(
+      runDeps(comBaixar, apiCom),
+      { jobId: 'jobMix', integracaoId: CONTA },
+      0,
+    );
+
+    expect(apiCom.updateItem.mock.calls.map((c) => c[0])).toEqual(['MIX', 'NOITEM', 'UP']);
   });
 
   it('gate 2 is variations-aware: ONE drifted variation price defeats the skip and gets the variations-body PUT', async () => {
@@ -1870,6 +1930,159 @@ describe('processPriceSyncJob — the durable per-item report', () => {
   });
 });
 
+/* ------------------------- gate (9): when it checkpoints ------------------------- */
+
+// Every checkpoint rewrites two documents that grow with the run, and Firestore
+// bills each at its full size — so the COUNT of commits is the cost under test.
+describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed send never waits', () => {
+  /** Already at the target price ⇒ gate 2 skips it. */
+  const igual = (id: string) => mlItem(id, { price: 50, base_price: 50 });
+  const linhas = (db: FakeDb, jobId: string): DocData[] =>
+    [...db.docs(`${JOBS_PATH}/${jobId}/relatorios`).values()].flatMap((shard) =>
+      Object.values((shard as { linhas: Record<string, DocData> }).linhas),
+    );
+  const motivos = (db: FakeDb, jobId: string): unknown[] =>
+    linhas(db, jobId).map((l) => l.motivo ?? l.resultado);
+  const rodar = (db: FakeDb, api: ReturnType<typeof makeApi>, jobId: string, tentativa = 0) =>
+    processPriceSyncJob(runDeps(db, api), { jobId, integracaoId: CONTA }, tentativa);
+
+  it('⭐ a dispatch of ten skips commits ONCE, with all ten recorded', async () => {
+    const db = new FakeDb();
+    const ids = Array.from({ length: 10 }, (_, i) => `MLB${String(i)}`);
+    seedJob(db, 'g9a', { fila: ids.map((id) => draft(id)), planejamentoConcluido: true });
+    const api = makeApi(Object.fromEntries(ids.map((id) => [id, igual(id)])));
+
+    expect(await rodar(db, api, 'g9a')).toBe('done');
+
+    expect(db.commits).toBe(1);
+    expect(db.docs(JOBS_PATH).get('g9a')).toMatchObject({
+      pulados: 10,
+      fila: [],
+      filaRestante: 0,
+      relatorioLinhas: 10,
+    });
+    expect(linhas(db, 'g9a').map((l) => l.anuncioId)).toEqual(ids);
+  });
+
+  it('⭐ a DRY RUN of would-be sends commits once too — it sends nothing', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9b', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+    const api = makeApi({ A: mlItem('A'), B: mlItem('B'), C: mlItem('C') });
+
+    await processPriceSyncJob(
+      runDeps(db, api, { valvula: () => ({ ...VALVULA_ABERTA, modo: MODO_PRECO.dryRun }) }),
+      { jobId: 'g9b', integracaoId: CONTA },
+      0,
+    );
+
+    expect(motivos(db, 'g9b')).toEqual(['SIMULADO', 'SIMULADO', 'SIMULADO']);
+    expect(db.commits).toBe(1);
+  });
+
+  it('NEAR MISS: three landed sends commit three times — a crash may replay only one', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9c', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+    const api = makeApi({ A: mlItem('A'), B: mlItem('B'), C: mlItem('C') });
+
+    await rodar(db, api, 'g9c');
+
+    expect(db.docs(JOBS_PATH).get('g9c')).toMatchObject({ enviados: 3 });
+    expect(db.commits).toBe(3);
+  });
+
+  it('NEAR MISS: a FAILURE commits at once too — it stamped the listing', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9d', { fila: [draft('SUMIU'), draft('B')], planejamentoConcluido: true });
+    // `SUMIU` answers 404 ⇒ `falha`; `B` is a skip.
+    await rodar(db, makeApi({ B: igual('B') }), 'g9d');
+
+    expect(db.docs(JOBS_PATH).get('g9d')).toMatchObject({ falhas: 1, pulados: 1 });
+    expect(db.commits).toBe(2);
+  });
+
+  it('a send carries the skips before it, in order; the skip after it lands at the end', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9e', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+
+    await rodar(db, makeApi({ A: igual('A'), B: mlItem('B'), C: igual('C') }), 'g9e');
+
+    expect(db.commits).toBe(2);
+    expect(motivos(db, 'g9e')).toEqual(['PRECO_ANTIGO_IGUAL', 'enviado', 'PRECO_ANTIGO_IGUAL']);
+  });
+
+  it('⚠️ a rethrown 5xx records the skips before it — the retry starts at the item that threw', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9f', { fila: [draft('A'), draft('CRASH')], planejamentoConcluido: true });
+    const api = makeApi({ A: igual('A') });
+    api.getItem.mockImplementation(async (id: string) => {
+      if (id === 'A') return igual('A');
+      throw new MercadoLivreHttpError('quinhentos', 500, null);
+    });
+
+    await expect(rodar(db, api, 'g9f')).rejects.toThrow('quinhentos');
+
+    const job = db.docs(JOBS_PATH).get('g9f')!;
+    expect(job).toMatchObject({ status: 'running', pulados: 1, filaRestante: 1 });
+    expect(job.fila).toMatchObject([{ itemId: 'CRASH' }]);
+    expect(motivos(db, 'g9f')).toEqual(['PRECO_ANTIGO_IGUAL']);
+  });
+
+  it('⚠️ and on the FINAL attempt the failed run counts only what was not attempted', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9g', { fila: [draft('A'), draft('CRASH')], planejamentoConcluido: true });
+    const api = makeApi();
+    api.getItem.mockImplementation(async (id: string) => {
+      if (id === 'A') return igual('A');
+      throw new MercadoLivreHttpError('quinhentos', 500, null);
+    });
+
+    expect(await rodar(db, api, 'g9g', PRICE_SYNC_MAX_ATTEMPTS - 1)).toBe('failed');
+
+    expect(db.docs(JOBS_PATH).get('g9g')).toMatchObject({ filaRestante: 1, erro: 'quinhentos' });
+    expect(motivos(db, 'g9g')).toEqual(['PRECO_ANTIGO_IGUAL', 'JOB_INTERROMPIDO']);
+  });
+
+  it('a 429 after a skip records both in ONE commit, the limited draft still queued', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9h', { fila: [draft('A'), draft('B')], planejamentoConcluido: true });
+    const api = makeApi();
+    api.getItem.mockImplementation(async (id: string) => {
+      if (id === 'A') return igual('A');
+      throw new MercadoLivreHttpError('rate limited', 429, null, 7);
+    });
+
+    expect(await rodar(db, api, 'g9h')).toBe('continued');
+
+    const job = db.docs(JOBS_PATH).get('g9h')!;
+    expect(job).toMatchObject({ pulados: 1, pausas: 1 });
+    expect(job.fila).toMatchObject([{ itemId: 'B' }]);
+    expect(db.commits).toBe(1);
+  });
+
+  it('a checkpoint that FAILED is not tried again on the way out', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9i', { fila: [draft('A'), draft('B')], planejamentoConcluido: true });
+    let tentativas = 0;
+    db.batch = () =>
+      ({
+        set() {
+          return this;
+        },
+        commit: async () => {
+          tentativas += 1;
+          throw new Error('commit falhou');
+        },
+      }) as unknown as ReturnType<FakeDb['batch']>;
+
+    // A skip, then the send whose own checkpoint is the one that fails.
+    await expect(rodar(db, makeApi({ A: igual('A'), B: mlItem('B') }), 'g9i')).rejects.toThrow(
+      'commit falhou',
+    );
+
+    expect(tentativas).toBe(1);
+  });
+});
+
 /* ------------------------------ cancelPriceSyncJob ------------------------------ */
 
 describe('cancelPriceSyncJob', () => {
@@ -2346,16 +2559,39 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
     expect(api.updateItem).toHaveBeenCalledWith('MEMBER', { price: 50 });
   });
 
-  it('the max-change bound: exactly the limit passes, just past it is REFUSED (near-miss)', async () => {
+  it('a RISE has no limit: far past the bound it is still sent', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vMaxUp', {
+      planejamentoConcluido: true,
+      fila: [draft('PAST', { preco: 130.04 }), draft('HUGE', { preco: 500 })],
+    });
+    seedLink(db, 'PAST');
+    seedLink(db, 'HUGE');
+    const api = makeApi({
+      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // +30.04 %
+      HUGE: mlItem('HUGE', { price: 100, base_price: 100 }), // +400 %
+    });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxUp', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem.mock.calls).toEqual([
+      ['PAST', { price: 130.04 }],
+      ['HUGE', { price: 500 }],
+    ]);
+    expect(db.docs(JOBS_PATH).get('vMaxUp')).toMatchObject({ enviados: 2, pulados: 0, falhas: 0 });
+  });
+
+  it('the max-decrease bound: exactly the limit passes, just past it is REFUSED (near-miss)', async () => {
     const db = new FakeDb();
     seedJob(db, 'vMax', {
       planejamentoConcluido: true,
-      fila: [draft('AT', { preco: 130 }), draft('PAST', { preco: 130.04 })],
+      baixarPreco: true, // the bound holds even when the run allows decreases
+      fila: [draft('AT', { preco: 70 }), draft('PAST', { preco: 69.96 })],
     });
     seedLink(db, 'AT');
     const api = makeApi({
-      AT: mlItem('AT', { price: 100, base_price: 100 }), // +30.00 %
-      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // +30.04 % — rounds to 30.0
+      AT: mlItem('AT', { price: 100, base_price: 100 }), // -30.00 %
+      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // -30.04 % — rounds to -30.0
     });
 
     await processPriceSyncJob(runDeps(db, api), { jobId: 'vMax', integracaoId: CONTA }, 0);
@@ -2363,44 +2599,42 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
     expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['AT']);
     expect(codigos(db, 'vMax')).toEqual(['VARIACAO_SUSPEITA']);
     expect(linhasDe(db, 'vMax')).toContainEqual(
-      expect.objectContaining({ motivo: 'VARIACAO_SUSPEITA', preco: 130.04, precoAnterior: 100 }),
+      expect.objectContaining({ motivo: 'VARIACAO_SUSPEITA', preco: 69.96, precoAnterior: 100 }),
     );
   });
 
-  it('the bound holds for a DECREASE even when the run allows decreases', async () => {
+  it('MIXED variations: a big rise on one never hides a too-large drop on another', async () => {
+    const comVariacoes = (id: string, precos: number[]) =>
+      mlItem(id, {
+        price: precos[0],
+        base_price: precos[0],
+        variations: precos.map((price, i) => ({ id: i + 1, price })),
+      });
+    const itens = {
+      // Target 50. Variation 1 rises 150 % (the item-level price too).
+      DROP: comVariacoes('DROP', [20, 80]), // variation 2 falls 37.5 % > 30 %
+      NEAR: comVariacoes('NEAR', [20, 60]), // near-miss: variation 2 falls 16.7 %
+      RISE: comVariacoes('RISE', [20, 45]), // both rise
+    };
+    const fila = [draft('DROP'), draft('NEAR'), draft('RISE')];
+
+    // Decreases allowed: only the drop past the bound is refused.
     const db = new FakeDb();
-    seedJob(db, 'vMaxDown', {
-      planejamentoConcluido: true,
-      baixarPreco: true,
-      fila: [draft('HALF', { preco: 50 })],
-    });
-    const api = makeApi({ HALF: mlItem('HALF', { price: 100, base_price: 100 }) });
+    seedJob(db, 'vMix', { planejamentoConcluido: true, baixarPreco: true, fila });
+    const api = makeApi(itens);
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMix', integracaoId: CONTA }, 0);
 
-    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxDown', integracaoId: CONTA }, 0);
+    expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['NEAR', 'RISE']);
+    expect(codigos(db, 'vMix')).toEqual(['VARIACAO_SUSPEITA']);
 
-    expect(api.updateItem).not.toHaveBeenCalled();
-    expect(codigos(db, 'vMaxDown')).toEqual(['VARIACAO_SUSPEITA']);
-  });
+    // Decreases not allowed: gate (4) refuses both listings where a price falls.
+    const dbSem = new FakeDb();
+    seedJob(dbSem, 'vMix', { planejamentoConcluido: true, fila });
+    const apiSem = makeApi(itens);
+    await processPriceSyncJob(runDeps(dbSem, apiSem), { jobId: 'vMix', integracaoId: CONTA }, 0);
 
-  it('a legacy variation far from the target trips the bound even when the item price is close', async () => {
-    const db = new FakeDb();
-    seedJob(db, 'vMaxVar', { planejamentoConcluido: true, fila: [draft('VARS')] });
-    seedLink(db, 'VARS');
-    const api = makeApi({
-      VARS: mlItem('VARS', {
-        price: 45,
-        base_price: 45,
-        variations: [
-          { id: 1, price: 45 },
-          { id: 2, price: 20 }, // the uniform body would move this one +150 %
-        ],
-      }),
-    });
-
-    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxVar', integracaoId: CONTA }, 0);
-
-    expect(api.updateItem).not.toHaveBeenCalled();
-    expect(codigos(db, 'vMaxVar')).toEqual(['VARIACAO_SUSPEITA']);
+    expect(apiSem.updateItem.mock.calls.map((c) => c[0])).toEqual(['RISE']);
+    expect(codigos(dbSem, 'vMix')).toEqual(['PRECO_ANTIGO_MAIOR', 'PRECO_ANTIGO_MAIOR']);
   });
 
   it('no current price on ML → PRECO_ATUAL_DESCONHECIDO, never an unchecked write', async () => {
@@ -2450,7 +2684,8 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
     const db = new FakeDb();
     seedJob(db, 'vLog', {
       planejamentoConcluido: true,
-      fila: [draft('SEND'), draft('BIG', { preco: 90 })],
+      baixarPreco: true,
+      fila: [draft('SEND', { preco: 90 }), draft('BIG', { preco: 10 })],
     });
     const api = makeApi({ SEND: mlItem('SEND'), BIG: mlItem('BIG') });
 
@@ -2473,15 +2708,16 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
         resultado: 'pulado',
         codigo: 'SIMULADO',
         itemId: 'SEND',
-        preco: 50,
+        preco: 90,
         precoAtual: 40,
-        variacaoPct: 25,
+        variacaoPct: 125, // a rise past the bound is an ordinary INFO line
+        variacaoMaxPct: 30,
       }),
     );
     // A refusal by a guard is a WARN, so a log filter on severity finds it.
     expect(logSpy.warn).toHaveBeenCalledWith(
       '[mercado-livre] preco: decisao',
-      expect.objectContaining({ codigo: 'VARIACAO_SUSPEITA', itemId: 'BIG', variacaoPct: 125 }),
+      expect.objectContaining({ codigo: 'VARIACAO_SUSPEITA', itemId: 'BIG', variacaoPct: -75 }),
     );
   });
 });

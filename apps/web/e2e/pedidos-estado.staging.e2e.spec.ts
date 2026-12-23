@@ -22,6 +22,11 @@ import { warmRoutes } from './helpers/warmup';
  * event's `authId` to 'fake-auth-id@gmail.com' (firebase-tools#7609, closed as
  * not-planned), so every offline test can only ever assert `null`. Here a real
  * signed-in user saves through the browser, so the row must name them.
+ *
+ * That is why this file is `.staging.`: it runs on the real project, in the
+ * `vendas-staging` job, and is listed in `STAGING_ONLY_SPECS`
+ * (`spec-conventions.test.ts`). Every run is billed, so do not add tests here that
+ * the emulator can answer — those belong in a `.vendas.` spec.
  */
 test.describe.serial('Pedidos e2e — Estado / Histórico', () => {
   const prefix = e2ePrefix('pedest');

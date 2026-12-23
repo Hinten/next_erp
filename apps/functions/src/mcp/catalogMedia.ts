@@ -5,6 +5,7 @@ import type { Principal } from './auth';
 import { catalogId } from './catalogBase';
 import { promoteMedia, stagedMedia } from './media';
 import { PHOTOS_PER_CALL, photoBits, promote, stagedPhoto } from './photos';
+import type { Problems } from './problems';
 import { McpError, type ToolContext } from './types';
 
 const staged = z.strictObject({ uploadId: z.uuid() });
@@ -44,13 +45,15 @@ export function newProductUploads(input: Record<string, unknown>) {
  * `anexos`, with the same checks `organizar_fotos` and `organizar_midia` run
  * (`stagedPhoto`, `stagedMedia`). A photo's `variacao` must be one of the
  * options this proposal selects (`parent.variacoesUid`, from `planVariants`).
- * Returns null without media, so a plain product proposal is unchanged.
+ * Returns null without media, so a plain product proposal is unchanged. Every
+ * file is checked: refusals go to `problems`, and the caller must stop on them.
  */
 export async function planNewProductMedia(
   ctx: ToolContext,
   id: string,
   parent: Pick<Produto, 'variacoesUid'>,
   input: Input,
+  problems: Problems,
 ) {
   const fotosIn = input.fotos ?? [],
     videosIn = input.videos ?? [],
@@ -59,31 +62,46 @@ export async function planNewProductMedia(
   if ((ctx.bits & photoBits) !== photoBits)
     throw new McpError('É necessário acesso de escrita a arquivos para incluir fotos e mídia.');
   const options = new Set(parent.variacoesUid ?? []);
-  const fotos = [];
-  const fotosNovas = [];
+  type Staged = Awaited<ReturnType<typeof stagedPhoto>>;
+  const fotos: Staged['photo'][] = [];
+  const fotosNovas: Staged['novo'][] = [];
   const seen = new Set<string>();
-  for (const row of fotosIn) {
+  for (const [i, row] of fotosIn.entries()) {
     const path = row.variacao
       ? varianteFakePath(row.variacao.grupoId, row.variacao.varianteId)
       : null;
-    if (path !== null && !options.has(path))
-      throw new McpError('A variação da foto precisa estar entre as variacoes desta proposta.');
-    if (seen.has(row.uploadId + '|' + path))
-      throw new McpError('Foto repetida para a mesma variação.');
-    seen.add(row.uploadId + '|' + path);
-    const { photo, novo } = await stagedPhoto(ctx, { owner: 'product', id }, row.uploadId, path);
-    fotos.push(photo);
-    fotosNovas.push(novo);
+    await problems.run(
+      async () => {
+        if (path !== null && !options.has(path))
+          throw new McpError('A variação da foto precisa estar entre as variacoes desta proposta.');
+        if (seen.has(row.uploadId + '|' + path))
+          throw new McpError('Foto repetida para a mesma variação.');
+        seen.add(row.uploadId + '|' + path);
+        const { photo, novo } = await stagedPhoto(
+          ctx,
+          { owner: 'product', id },
+          row.uploadId,
+          path,
+        );
+        fotos.push(photo);
+        fotosNovas.push(novo);
+      },
+      'fotos[' + String(i) + ']: ',
+    );
   }
   const media = async (rows: { uploadId: string }[], tipo: 'video' | 'anexo') => {
     if (new Set(rows.map((r) => r.uploadId)).size !== rows.length)
-      throw new McpError('Arquivo repetido em ' + (tipo === 'video' ? 'videos.' : 'anexos.'));
+      problems.add('Arquivo repetido em ' + (tipo === 'video' ? 'videos.' : 'anexos.'));
     const entries = [];
     const novos = [];
-    for (const row of rows) {
-      const { entry, novo } = await stagedMedia(ctx, { id, tipo }, row.uploadId);
-      entries.push(entry);
-      novos.push(novo);
+    for (const [i, row] of rows.entries()) {
+      const found = await problems.run(
+        () => stagedMedia(ctx, { id, tipo }, row.uploadId),
+        tipo + 's[' + String(i) + ']: ',
+      );
+      if (!found) continue;
+      entries.push(found.entry);
+      novos.push(found.novo);
     }
     return { entries, novos };
   };

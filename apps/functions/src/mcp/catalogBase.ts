@@ -11,6 +11,9 @@ import {
   idFromRefOrNull,
   formaDaRaizErp,
   ehMembroUnicoImplicito,
+  mensagemVariacoesSemComposicao,
+  variacoesComComposicao,
+  variacoesSemComposicao,
   PRODUTO_EXTRA_DATA_DOC_ID,
   produtoSchema,
   produtoExtraDataSchema,
@@ -125,6 +128,36 @@ export function guardFamily(family: Family) {
     throw new McpError(
       'A família está incompleta ou o vínculo da variação única está incorreto. Revise no ERP.',
     );
+}
+
+/**
+ * The products screen's rule, on the stored family: every real variation of a kit
+ * has its own components. A name or price edit must not pass over a kit that sells
+ * without moving stock, on either surface. `null` when nothing is missing.
+ */
+export function composicaoFaltandoNaFamilia({
+  parent,
+  children,
+}: Pick<Family, 'parent' | 'children'>): string | null {
+  const raiz = { ...parent.data, id: parent.id };
+  if (!raiz.ehKit) return null;
+  const faltando = variacoesSemComposicao(
+    variacoesComComposicao(
+      children.map(({ id, data }) => ({
+        ...data,
+        membroImplicito: ehMembroUnicoImplicito(raiz, { ...data, id }, children.length),
+      })),
+    ),
+  );
+  return faltando.length
+    ? mensagemVariacoesSemComposicao(faltando) +
+        ' Use propor_kit com uma composição por variação antes de outras alterações.'
+    : null;
+}
+/** {@link composicaoFaltandoNaFamilia} as a refusal, for a call about ONE family. */
+export function exigirComposicaoDaFamilia(family: Pick<Family, 'parent' | 'children'>) {
+  const faltando = composicaoFaltandoNaFamilia(family);
+  if (faltando) throw new McpError(faltando);
 }
 
 export async function readExtra(ctx: ToolContext, id: string) {

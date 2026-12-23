@@ -71,8 +71,8 @@ export default defineConfig({
     storageState: STORAGE_STATE,
   },
   projects: [
-    // CI serves production builds. Cadastros and the emulator lane use local
-    // Firebase services, while Vendas uses staging.
+    // CI serves production builds. Every project uses local Firebase services
+    // except `staging`, which runs on the real staging project.
     //
     // Smoke specs (cheap; login.smoke / auth-guard.smoke opt out of the
     // authenticated session per-spec via `test.use`). → e2e-cadastros.yml
@@ -117,6 +117,14 @@ export default defineConfig({
       // Sales / fiscal / config domain → e2e-vendas.yml
       name: 'crud-vendas',
       testMatch: /\.vendas\.e2e\.spec\.ts$/,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      // Assertions the emulator cannot answer → the `vendas-staging` job of
+      // e2e-vendas.yml. Every run is billed, so a new file must be added to
+      // STAGING_ONLY_SPECS in `e2e/spec-conventions.test.ts` with its reason.
+      name: 'staging',
+      testMatch: /\.staging\.e2e\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
     },
     {

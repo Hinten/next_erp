@@ -82,9 +82,14 @@ export function MelhorEnvioFields({
   // a Melhor Envio service — seeded as a quote it became one option nobody could match to the
   // stored `externalOptionId`, so the select showed nothing. That pedido's service is shown below
   // as the LINKED service instead (`servicoVinculado`).
+  //
+  // ⚠️ Nor when the stored option carries no price at all: a duplicated pedido keeps only the
+  // service's identity (`FRETE_SERVICO_KEYS`), not the origin's quote. Seeded, it would read
+  // "R$ ?" and picking it would write R$ 0 over the freight charge the copy kept.
   const [quotes, setQuotes] = useState<CalculateOption[] | null>(() => {
     const saved = form.getValues(fretePath('externalOptionData')) as CalculateOption | null;
-    return saved && formaEnvioLiDoFrete(saved) === null ? [saved] : null;
+    if (!saved || formaEnvioLiDoFrete(saved) !== null) return null;
+    return saved.price == null && saved.custom_price == null ? null : [saved];
   });
   const formaEnvioLi = formaEnvioLiDoFrete(form.watch(fretePath('externalOptionData')));
   const [loading, setLoading] = useState(false);
@@ -140,7 +145,8 @@ export function MelhorEnvioFields({
 
   // A stored service no quote on screen names — a Loja Integrada pedido routed by its conta's
   // Mapeamento do Frete (or by "Definir transportadora"), whose `externalOptionId` is the
-  // Melhor Envio service id and whose `externalOptionData` is the customer's LI method. Named
+  // Melhor Envio service id and whose `externalOptionData` is the customer's LI method, or a
+  // duplicate, which keeps the service without its quote. Named
   // through the account's service list (the cache entry the conta screen's select shares),
   // read only in that case; while it loads, or when it cannot be read, the bare id shows.
   const servicoVinculado =

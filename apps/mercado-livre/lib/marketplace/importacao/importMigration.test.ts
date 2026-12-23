@@ -260,7 +260,9 @@ describe('MCP UPtin', () => {
     const h = chartHarness();
     h.intercept = async (_method, path) => {
       if (path === '/users/me') return Response.json({ id: 42 });
-      if (path === '/items') return Response.json([{ code: 200, body: active }]);
+      // Both the preflight's trimmed read (`attributes=`) and the full read
+      // (`include_attributes=all`) land on the item path since ML retired the
+      // `/items?ids=` Multiget.
       if (path === '/items/' + itemId) return Response.json(active);
       if (path === '/items/' + itemId + '/user_product_listings/validate')
         return Response.json({ is_valid: true });
@@ -281,7 +283,15 @@ describe('MCP UPtin', () => {
       consulta: { tipo: 'uptin', ...target },
     });
     expect(direct.uptin).toEqual(uptin);
-    expect(h.calls.filter((c) => c.path === '/items/' + itemId)).toHaveLength(1);
+    // The FULL read happens once and is reused; the trimmed preflight reads
+    // share the path, so tell them apart by their query.
+    const leiturasCompletas = h.fetch.mock.calls
+      .map(([u]) => new URL(String(u)))
+      .filter(
+        (u) =>
+          u.pathname === '/items/' + itemId && u.searchParams.get('include_attributes') === 'all',
+      );
+    expect(leiturasCompletas).toHaveLength(1);
     expect(h.calls.filter((c) => c.path.endsWith('/validate'))).toHaveLength(2);
     expect(h.calls.every((c) => c.method === 'GET')).toBe(true);
     expect(store.docs).toEqual(before);

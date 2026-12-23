@@ -21,7 +21,6 @@ import {
   problemasDoFreteDaContaLi,
 } from '@/lib/loja-integrada/freteDaConta';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
-import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { AtualizarPrecosLi, NotaRecalculoPrecosLi } from '../_components/AtualizarPrecosLi';
 import { ContaLojaIntegradaPanel } from '../_components/ContaLojaIntegradaPanel';
 import { HorarioCorteManager } from '../_components/HorarioCorteManager';
@@ -126,10 +125,7 @@ export default function ContaLojaIntegradaPage() {
       <Group justify="space-between" align="center">
         <Title order={2}>Conta Loja Integrada</Title>
         <Group gap="sm">
-          {/* Channel-agnostic: it recalculates produto prices for whichever
-              integração this page is showing. */}
-          <RecalcularPrecosCanalAction integracaoId={params.id} />
-          {/* This channel's own: it asks for the prices to be sent to the store. key:
+          {/* It asks for the prices to be sent to the store. key:
               per conta, like the panels below (an open dialog, a request in flight
               whose answer must not show on another conta). */}
           <AtualizarPrecosLi key={`precos-${params.id}`} integracaoId={params.id} />

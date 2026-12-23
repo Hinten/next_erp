@@ -1175,7 +1175,8 @@ The first WRITER of a listing. Reasoning: `anuncios/README.md`.
 - `preparar` (write-free) → `planejar` (pure) → `aplicar`; each write-back
   lands the instant Shopee confirms, so a half-failed publish RESUMES.
 - Create with children: `add_item` UNLIST → esperar → `init_tier_variation` →
-  `get_model_list` → re-list. `model_list` is built from a FRESH
+  `get_model_list` → re-list. A call takes 50 models, an item 100: the rest go in
+  `add_model`, each part bound first. `model_list` is built from a FRESH
   `get_model_list`; a model with no ERP child is KEPT; no link doc is deleted.
 - `tax_info` is whole or absent; the three seller constants are NOT sent, and
   one all-or-nothing refusal retries the same call once without the block.
@@ -1243,8 +1244,9 @@ The first SENDER of a price. Reasoning: `precos/README.md`.
   report shards 187). Push 22 stays `ack`: Seller Centre edits fire it too.
 - The SENDER obeys `SHOPEE_MODO_PRECO` (unset = off ⇒ 503 / job fails;
   `dry-run` writes nothing) + `SHOPEE_CANARIO_PRECO`, logs one
-  `evento: decisao` line per item, and refuses a change past
-  `SHOPEE_PRECO_MAX_{ALTA,QUEDA}_PCT` (`variacao-suspeita`). Both homes: §19.
+  `evento: decisao` line per item, and refuses a DROP past
+  `SHOPEE_PRECO_MAX_QUEDA_PCT` (50; `variacao-suspeita`); a rise has no cap
+  unless `…_ALTA_PCT` sets one. Both homes: §19.
 - ONE conta ladder for both routes, `exigirContaParaPreco`. In the job a
   cancel lets only the listing in flight finish; the report counters are
   tier-0 `increment`/`maximum`, the plan checkpoint tier-1 `lastUpdateTime`;

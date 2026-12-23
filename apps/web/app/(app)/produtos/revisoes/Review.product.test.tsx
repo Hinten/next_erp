@@ -1,13 +1,14 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, type DocumentReference } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildFotoRefsFromArquivoId } from '@delfrance/schemas';
+import { buildFotoRefsFromArquivoId, grupoDeVariacoesSchema } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError } from '@/lib/firebase/callable';
 import { Review } from './Review';
+import { useGrupos } from './variationNames';
 
 const db = getFirestore(
   initializeApp({ projectId: 'demo-revisao-produto' }, 'revisao-produto'),
@@ -28,8 +29,41 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   useDocSnapshot: (ref: DocumentReference | null) =>
     ref?.path === 'categorias/cat-a'
       ? { data: { id: 'cat-a', data: { nome: 'Camisetas' } }, loading: false, fromCache: false }
-      : { data: null, loading: false, error: undefined, fromCache: false },
+      : ref?.path.startsWith('arquivos/')
+        ? {
+            data: { id: ref.id, data: { url: 'https://original.example.test/' + ref.id } },
+            loading: false,
+            fromCache: false,
+          }
+        : { data: null, loading: false, error: undefined, fromCache: false },
 }));
+// The thumbnail's url differs from the original's on purpose: were they equal, a viewer
+// that only enlarged the thumbnail would pass.
+vi.mock('@/lib/produtos/fotoCapa', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/produtos/fotoCapa')>()),
+  useProdutoFotoUrl: (_db: unknown, ids: string[]) => ({
+    resolved: true,
+    photo: { id: ids[0], url: 'https://miniatura.example.test/' + ids[0] },
+  }),
+}));
+// The groups the review names options from. Everything else in the module is real.
+vi.mock('./variationNames', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./variationNames')>()),
+  useGrupos: vi.fn(),
+}));
+const option = (grupo: string, id: string) =>
+  'documents/grupoDeVariacoes/' + grupo + '/variacoes/' + id;
+const tamanho = {
+  id: 'tam',
+  data: grupoDeVariacoesSchema.parse({
+    nome: 'Tamanho',
+    variacoes: [
+      { id: 'p', nome: 'Pequena', codigo: '-P' },
+      { id: 'm', nome: 'Média', codigo: '-M' },
+      { id: 'g', nome: 'Grande', codigo: '-G' },
+    ],
+  }),
+};
 
 const product = {
   nome: 'Camiseta básica',
@@ -117,6 +151,7 @@ const tab = (name: RegExp) => screen.getByRole('tab', { name });
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(useGrupos).mockReturnValue({ grupos: [] });
   onResult.mockReset();
 });
 
@@ -210,6 +245,72 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByRole('cell', { name: 'c1' })).toBeTruthy();
   });
 
+  describe('the components of a new kit', () => {
+    const child = (id: string, sku: string, componentes: unknown[]) => ({
+      produtoId: id,
+      versao: null,
+      antes: null,
+      depois: {
+        ...product,
+        nome: 'Kit ' + id,
+        sku,
+        filhoUnicoId: null,
+        ordem: 0,
+        ehKit: true,
+        componentes,
+      },
+    });
+    const kit = (variacoes: unknown[], filhoUnicoId: string | null = null): Proposal => ({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Kit', componentes: [{ produtoId: 'pai', quantidade: 1 }] },
+      preview: {
+        produtoId: 'k1',
+        antes: null,
+        depois: {
+          ...product,
+          nome: 'Kit',
+          sku: 'KIT',
+          filhoUnicoId,
+          ehKit: true,
+          componentes: [{ produtoId: 'pai', quantidade: 1 }],
+        },
+        variacoes,
+        componentes: [
+          { produtoId: 'pai', nome: 'Camisa', sku: 'CAM', custo: 10 },
+          { produtoId: 'cp', nome: 'Camisa P', sku: 'CAM-P', custo: 10 },
+          { produtoId: 'cm', nome: 'Camisa M', sku: 'CAM-M', custo: 10 },
+        ],
+      },
+    });
+
+    it('shows each variation with its own components by name, and marks an empty one', () => {
+      mount(
+        kit([
+          child('kp', 'KIT-P', [{ produtoId: 'cp', quantidade: 2 }]),
+          child('km', 'KIT-M', [{ produtoId: 'cm', quantidade: 3 }]),
+          child('kg', 'KIT-G', []),
+        ]),
+      );
+      fireEvent.click(tab(/^Kit/));
+      const p = screen.getByRole('table', { name: 'Componentes: KIT-P – Kit kp' });
+      expect(within(p).getByRole('cell', { name: 'Camisa P' })).toBeTruthy();
+      expect(within(p).getByRole('cell', { name: '2' })).toBeTruthy();
+      expect(within(p).queryByRole('cell', { name: 'Camisa M' })).toBeNull();
+      const m = screen.getByRole('table', { name: 'Componentes: KIT-M – Kit km' });
+      expect(within(m).getByRole('cell', { name: 'Camisa M' })).toBeTruthy();
+      expect(screen.getAllByText('Sem componentes')).toHaveLength(1);
+      expect(screen.getByText('KIT-G – Kit kg')).toBeTruthy();
+    });
+
+    it('does not list the hidden member of a kit without variations', () => {
+      const member = child('un', 'KIT', [{ produtoId: 'pai', quantidade: 1 }]);
+      mount(kit([{ ...member, depois: { ...member.depois, nome: 'Kit' } }], 'un'));
+      fireEvent.click(tab(/^Kit/));
+      expect(screen.getAllByRole('table', { name: /^Componentes: / })).toHaveLength(1);
+    });
+  });
+
   it('lists the input keys the editor does not show, for a new produto', () => {
     mount({
       ...edit,
@@ -278,6 +379,143 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
   });
 
+  describe('photo zoom', () => {
+    const foto = (id: string) => ({ ...buildFotoRefsFromArquivoId(id), variantePath: null });
+    const viewer = () => screen.getByRole('dialog');
+    const zoomed = () => within(viewer()).getByRole('img').getAttribute('src');
+
+    it('pages from a private photo to one already in the catalog without fetching twice', async () => {
+      const photo = vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'CCCC' });
+      const nova = foto('nova');
+      const atual = foto('atual');
+      mount({
+        ...edit,
+        tool: 'organizar_fotos',
+        input: {},
+        preview: {
+          owner: 'product',
+          id: 'p1',
+          before: [foto('fora'), atual],
+          after: [nova, atual],
+          removidas: [0],
+          fotosNovas: [{ ...nova, uploadId: 'envio' }],
+        },
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Ampliar foto 1' }));
+      expect(within(viewer()).getByText('Foto 1 de 2')).toBeTruthy();
+      expect(zoomed()).toBe('data:image/jpeg;base64,CCCC');
+      fireEvent.click(button('Próxima foto'));
+      expect(zoomed()).toBe('https://original.example.test/atual');
+      expect(button('Próxima foto').disabled).toBe(true);
+      fireEvent.keyDown(document.body, { key: 'ArrowLeft' });
+      expect(zoomed()).toBe('data:image/jpeg;base64,CCCC');
+      await act(async () => {});
+      expect(photo).toHaveBeenCalledExactlyOnceWith('envio');
+
+      // The removed photo is a gallery of its own: the arrows cannot reach it from the others.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      fireEvent.click(button('Ampliar foto removida 1'));
+      expect(within(viewer()).getByText('Foto 1 de 1')).toBeTruthy();
+      expect(zoomed()).toBe('https://original.example.test/fora');
+      // Photos carry no server link: the produto comes from the proposal itself.
+      expect(
+        screen
+          .getAllByRole('link', { name: 'Abrir produto', hidden: true })[0]!
+          .getAttribute('href'),
+      ).toBe('/produtos/p1/editar');
+    });
+
+    it('keeps archived and removed photos in separate viewers', () => {
+      mount({
+        ...edit,
+        tool: 'organizar_fotos',
+        input: {},
+        preview: {
+          owner: 'product',
+          id: 'p1',
+          before: [foto('some'), foto('guardada')],
+          after: [],
+          removidas: [0, 1],
+          arquivadas: [1],
+          fotosNovas: [],
+        },
+      });
+      for (const [name, id] of [
+        ['Ampliar foto arquivada 1', 'guardada'],
+        ['Ampliar foto removida 1', 'some'],
+      ] as const) {
+        fireEvent.click(button(name));
+        expect(within(viewer()).getByText('Foto 1 de 1')).toBeTruthy();
+        expect(zoomed()).toBe('https://original.example.test/' + id);
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        expect(screen.queryByRole('dialog')).toBeNull();
+      }
+    });
+
+    it('zooms the evidence photos, and offers none for a photo that expired', async () => {
+      vi.spyOn(consoleApi, 'photo').mockImplementation(async (id) => {
+        if (id === 'velha') throw new AdminClientHttpError('Foto ausente.', 409, null);
+        return { base64: 'DDDD' };
+      });
+      mount({
+        ...edit,
+        preview: { ...edit.preview, evidencias: [{ uploadId: 'velha' }, { uploadId: 'boa' }] },
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Ampliar foto 2' }));
+      expect(zoomed()).toBe('data:image/jpeg;base64,DDDD');
+      expect(await screen.findByText('Foto indisponível ou expirada.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Ampliar foto 1', hidden: true })).toBeNull();
+    });
+  });
+
+  it('shows the options selected on the parent beside the variations they generate', () => {
+    vi.mocked(useGrupos).mockReturnValue({ grupos: [tamanho] });
+    const foto = { ...buildFotoRefsFromArquivoId('x'), variantePath: option('tam', 'm') };
+    vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'CCCC' });
+    mount({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Camisa', detalhesVariacoes: [{ gtin: '7891234567895' }] },
+      preview: {
+        produtoId: 'p6',
+        antes: null,
+        depois: {
+          nome: 'Camisa',
+          grupoDeVariacoesUid: ['tam', 'sumiu'],
+          variacoesUid: [option('tam', 'p'), option('tam', 'm'), option('sumiu', 'x9')],
+        },
+        fotos: {
+          before: [],
+          after: [foto],
+          removidas: [],
+          fotosNovas: [{ ...foto, uploadId: 'x' }],
+        },
+        variacoes: [
+          {
+            produtoId: 'p6-v1',
+            antes: null,
+            depois: { nome: 'Camisa Pequena', sku: 'C-P', gtin: '7891234567895' },
+          },
+        ],
+      },
+    });
+    fireEvent.click(tab(/Variações/));
+    expect(screen.getByText('Opções selecionadas no produto pai')).toBeTruthy();
+    const pills = [...document.querySelectorAll('.mantine-Pill-label')].map((e) => e.textContent);
+    // The unselected «Grande» is absent; what cannot be resolved is named, never dropped.
+    expect(pills).toEqual([
+      'Tamanho',
+      'sumiu (grupo não carregado)',
+      'Pequena (-P)',
+      'Média (-M)',
+      'x9 (opção não encontrada)',
+    ]);
+    expect(screen.getByRole('cell', { name: '7891234567895' })).toBeTruthy();
+    expect(screen.getByText('Tamanho: Média')).toBeTruthy();
+    expect(screen.queryByText('Outros dados da proposta')).toBeNull();
+  });
+
   it('shows the size chart a new product is created with, and marks the field it links', () => {
     const tabelaMedidas = {
       tabMediId: 't1',
@@ -319,5 +557,32 @@ describe('product proposal in the product editor', () => {
     // The chart input is shown, not dumped as raw data; nome + the chart field are marked.
     expect(screen.queryByText('Outros dados da proposta')).toBeNull();
     expect(within(tab(/Dados gerais/)).getByRole('img', { name: '2 campos alterados pela IA' }));
+  });
+
+  it('names the account of each guide when the chart was chosen without one, or says there is none', () => {
+    const proposal = (guias: unknown[]) => ({
+      ...edit,
+      tool: 'propor_produto',
+      input: { nome: 'Camiseta', tabelaMedidas: { tabMediId: 't1' } },
+      preview: {
+        produtoId: 'p5',
+        antes: null,
+        depois: { nome: 'Camiseta', tabelaDeMedidasModaUid: 'documents/tabMedi/t1' },
+        tabelaMedidas: { tabMediId: 't1', integracaoId: null, nome: 'Adulto', guias },
+      },
+    });
+    const guia = { chartIndex: 0, nome: 'Básica', enviada: false, cobertura: [] };
+    mount(
+      proposal([
+        { ...guia, integracaoId: 'loja-a' },
+        { ...guia, integracaoId: 'loja-b' },
+      ]),
+    );
+    expect(screen.getByText('Conta loja-a')).toBeTruthy();
+    expect(screen.getByText('Conta loja-b')).toBeTruthy();
+    cleanup();
+    mount(proposal([]));
+    expect(screen.getByText('Tabela de medidas · Adulto')).toBeTruthy();
+    expect(screen.getByText(/não tem guias de tamanhos no ERP/)).toBeTruthy();
   });
 });

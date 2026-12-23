@@ -19,6 +19,12 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
+// The list mounts the shared "Recalcular preços" action, which navigates with
+// the router; the App Router context does not exist here.
+vi.mock('next/navigation', async (importActual) => ({
+  ...(await importActual<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/lib/auth', async () => {
   const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } = await import('@delfrance/auth');
   const permissoes = new Map([
@@ -85,8 +91,8 @@ describe('/canais/shopee', () => {
     const { actionIds, painel, actionsPanel } = renderPage();
     expect(actionIds).toEqual([
       'shopee-importar-todos',
-      'shopee-atualizar-precos',
       'shopee-importar-pedido',
+      'shopee-atualizar-precos',
     ]);
     expect(actionsPanel).toEqual({ width: 300 });
     expect(painel).toBeTypeOf('function');

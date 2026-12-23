@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Badge, Stack, Table, Text } from '@mantine/core';
+import { Alert, Badge, Stack, Table, Text } from '@mantine/core';
 import { type FieldConfig, ObjectView } from '@delfrance/ui';
 import { type PrecosMap, type ProdutoExtraData, idFromRefOrNull } from '@delfrance/schemas';
 import { buildQuery, limit, orderByField } from '@delfrance/data';
@@ -14,6 +14,7 @@ import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { ExtraDataManager } from '../_components/ExtraDataManager';
 import { PrecoCustoManager } from '../_components/PrecoCustoManager';
+import { impliedGroupIds, VariationSelectors } from '../_components/VariationSelectors';
 import {
   PRODUTO_EXCLUDED_FIELDS,
   PRODUTO_TRANSIENT_FIELDS,
@@ -22,7 +23,9 @@ import {
   produtoFieldOverridesEditar,
   produtoObjectViewSchema,
 } from '../_components/produtoFields';
+import { KitRecipes } from './KitRecipes';
 import { object, price, shown } from './presentation';
+import { useGrupos } from './variationNames';
 import {
   changes,
   editableField,
@@ -148,15 +151,18 @@ export function ProductProposalEditor({
       label: 'Variações',
       section: SECTION_VARIACOES,
       editable: false,
-      renderInput: () => <ProposalVariations rows={p.preview.variacoes} />,
+      renderInput: () => (
+        <Stack gap="md">
+          <ParentSelection after={view.after} />
+          <ProposalVariations rows={p.preview.variacoes} />
+        </Stack>
+      ),
     };
     out.componentesKit = {
       label: 'Componentes do kit',
       section: SECTION_KIT,
       editable: false,
-      renderInput: () => (
-        <ProposalKit recipe={view.after.componentes} info={p.preview.componentes} />
-      ),
+      renderInput: () => <KitRecipes preview={p.preview} />,
     };
     return out;
   }, [view, db, m, listas, listasSnap.error?.message, p.preview]);
@@ -211,6 +217,26 @@ function InitialPrices({ rows }: { rows: unknown }) {
   );
 }
 
+const strings = (value: unknown) =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
+/** The groups and options approval leaves selected on the PARENT, as its editor shows them. */
+function ParentSelection({ after }: { after: Record<string, unknown> }) {
+  const uids = strings(after.variacoesUid);
+  const groups = impliedGroupIds(strings(after.grupoDeVariacoesUid), uids);
+  const { grupos, error } = useGrupos(groups.length > 0);
+  if (!groups.length) return null;
+  return (
+    <Stack gap="sm">
+      <Text size="sm" fw={600}>
+        Opções selecionadas no produto pai
+      </Text>
+      {error && <Alert color="red">Falha ao carregar os grupos de variação: {error}</Alert>}
+      <VariationSelectors grupos={grupos} groupsSelected={groups} uids={uids} readOnly />
+    </Stack>
+  );
+}
+
 function ProposalVariations({ rows }: { rows: unknown }) {
   const list = Array.isArray(rows) ? rows.filter(object) : [];
   if (!list.length)
@@ -226,6 +252,8 @@ function ProposalVariations({ rows }: { rows: unknown }) {
           <Table.Tr>
             <Table.Th>Variação</Table.Th>
             <Table.Th>SKU</Table.Th>
+            <Table.Th>GTIN</Table.Th>
+            <Table.Th>Código no fornecedor</Table.Th>
             <Table.Th>Situação</Table.Th>
           </Table.Tr>
         </Table.Thead>
@@ -240,6 +268,8 @@ function ProposalVariations({ rows }: { rows: unknown }) {
               <Table.Tr key={i}>
                 <Table.Td>{shown(after.nome)}</Table.Td>
                 <Table.Td>{shown(after.sku)}</Table.Td>
+                <Table.Td>{shown(after.gtin)}</Table.Td>
+                <Table.Td>{shown(after.codFornecedor)}</Table.Td>
                 <Table.Td>
                   {!prior ? (
                     <Badge size="sm" color="violet" variant="light">
@@ -255,46 +285,6 @@ function ProposalVariations({ rows }: { rows: unknown }) {
                     </Text>
                   )}
                 </Table.Td>
-              </Table.Tr>
-            );
-          })}
-        </Table.Tbody>
-      </Table>
-    </Table.ScrollContainer>
-  );
-}
-
-function ProposalKit({ recipe, info }: { recipe: unknown; info: unknown }) {
-  const rows = Array.isArray(recipe) ? recipe.filter(object) : [];
-  const details = new Map(
-    (Array.isArray(info) ? info.filter(object) : []).map((c) => [c.produtoId, c]),
-  );
-  if (!rows.length)
-    return (
-      <Text size="sm" c="dimmed">
-        Este produto não é um kit.
-      </Text>
-    );
-  return (
-    <Table.ScrollContainer minWidth={420}>
-      <Table withTableBorder striped verticalSpacing="xs">
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Componente</Table.Th>
-            <Table.Th>SKU</Table.Th>
-            <Table.Th>Quantidade</Table.Th>
-            <Table.Th>Custo</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {rows.map((row, i) => {
-            const d = details.get(row.produtoId);
-            return (
-              <Table.Tr key={i}>
-                <Table.Td>{shown(d?.nome ?? row.produtoId)}</Table.Td>
-                <Table.Td>{shown(d?.sku)}</Table.Td>
-                <Table.Td>{shown(row.quantidade)}</Table.Td>
-                <Table.Td>{price(d?.custo)}</Table.Td>
               </Table.Tr>
             );
           })}

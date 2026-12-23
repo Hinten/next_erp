@@ -7,8 +7,9 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import { deleteDoc, getDocs, getDocsFromServer, type Firestore } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
-import { ehFamiliaDeUm } from '@delfrance/schemas';
 
+import { membroUnicoDaRaizAmazon } from '@/lib/amazon/familia';
+import { lerParticaoAmazon } from '@/lib/amazon/leituraFamilia';
 import {
   LIMITE_FILHOS_DESVINCULO_AMAZON,
   lerVinculoAmazonDoProduto,
@@ -40,8 +41,12 @@ export interface FilhosDoProduto {
 interface VinculosAmazonProps {
   db: Firestore;
   produtoId: string;
-  /** The produto's family fields; `null` until its doc has loaded, and nothing is read before that. */
-  produto: { readonly paiId?: string | null; readonly filhoUnicoId?: string | null } | null;
+  /**
+   * The produto's family fields; `null` until its doc has loaded, and nothing is read before that.
+   * Typed as stored: a doc that fails its schema reaches the page raw, so either field may hold
+   * any value.
+   */
+  produto: { readonly paiId?: unknown; readonly filhoUnicoId?: unknown } | null;
   filhos: FilhosDoProduto;
 }
 
@@ -63,19 +68,6 @@ export function AmazonVinculosTab({ produtoId, ...resto }: VinculosAmazonProps) 
   );
 }
 
-/** One produto's whole `prodAmazon` subcollection: a handful of docs, so no filter. */
-async function lerParticao(
-  db: Firestore,
-  produtoId: string,
-  ler: typeof getDocs,
-): Promise<{ docs: DocVinculoAmazon[]; doCache: boolean }> {
-  const snap = await ler(prodAmazonCollection.ref(db, { produtoId }));
-  return {
-    docs: snap.docs.map((d) => ({ produtoId, linkId: d.id, dados: d.data() })),
-    doCache: snap.metadata.fromCache,
-  };
-}
-
 /** The links of every produto in `ids`, from the SERVER: offline it rejects. */
 async function lerVinculosDoServidor(
   db: Firestore,
@@ -84,7 +76,9 @@ async function lerVinculosDoServidor(
   const docs: DocVinculoAmazon[] = [];
   for (let i = 0; i < ids.length; i += LEITURAS_SIMULTANEAS) {
     const lote = await Promise.all(
-      ids.slice(i, i + LEITURAS_SIMULTANEAS).map((id) => lerParticao(db, id, getDocsFromServer)),
+      ids
+        .slice(i, i + LEITURAS_SIMULTANEAS)
+        .map((id) => lerParticaoAmazon(db, id, getDocsFromServer)),
     );
     docs.push(...lote.flatMap((particao) => particao.docs));
   }
@@ -93,11 +87,9 @@ async function lerVinculosDoServidor(
 
 function VinculosAmazon({ db, produtoId, produto, filhos }: VinculosAmazonProps) {
   // A family of one is ONE produto to the operator, and its links sit on the sole
-  // member (whose own page redirects here), so both partitions make one list.
-  const membroId =
-    produto !== null && ehFamiliaDeUm({ ...produto, id: produtoId })
-      ? (produto.filhoUnicoId ?? null)
-      : null;
+  // member (whose own page redirects here), so both partitions make one list. A
+  // pointer that cannot name another document names no member.
+  const membroId = produto === null ? null : membroUnicoDaRaizAmazon(produtoId, produto);
   const donos = membroId === null ? [produtoId] : [produtoId, membroId];
 
   const consulta = useQuery({
@@ -108,7 +100,9 @@ function VinculosAmazon({ db, produtoId, produto, filhos }: VinculosAmazonProps)
       produto === null
         ? skipToken
         : async () => {
-            const particoes = await Promise.all(donos.map((id) => lerParticao(db, id, getDocs)));
+            const particoes = await Promise.all(
+              donos.map((id) => lerParticaoAmazon(db, id, getDocs)),
+            );
             return {
               docs: particoes.flatMap((particao) => particao.docs),
               doCache: particoes.some((particao) => particao.doCache),

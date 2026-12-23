@@ -9,7 +9,6 @@ import {
   Button,
   Group,
   Loader,
-  MultiSelect,
   Paper,
   Stack,
   Text,
@@ -56,7 +55,6 @@ import {
   ehKitVirtualEfetivo,
   ehMembroUnicoImplicito,
   findDuplicateSkus,
-  idFromRefOrNull,
   normalizeVariacoesUid,
   espelhoDoMembroUnico,
   montarMembroUnico,
@@ -91,6 +89,7 @@ import {
   resolveAssistantVariationOptions,
   type StageAssistantVariations,
 } from './productAssistantFormBridge';
+import { impliedGroupIds, VariationSelectors } from './VariationSelectors';
 
 /**
  * One row of the children list: a persisted child `Produto` (with its doc id)
@@ -301,17 +300,6 @@ function parseVariationDoc(row: ChildRow, data: Record<string, unknown>): Produt
   }
 }
 
-/** Bare group ids referenced by a parent doc + its current variant selection. */
-function impliedGroupIds(parent: Produto | undefined, uids: string[]): string[] {
-  const fromDoc = (parent?.grupoDeVariacoesUid ?? [])
-    .map(idFromRefOrNull)
-    .filter((id): id is string => id !== null);
-  const fromUids = uids
-    .map((u) => parseFakePath(u)?.grupoId)
-    .filter((g): g is string => g !== undefined);
-  return [...new Set([...fromDoc, ...fromUids])];
-}
-
 /**
  * Variations tab of the product editor — port of the Flutter
  * `CadastroVariacoes` (`produtoCadastro.dart:2216`). Select variation groups,
@@ -435,7 +423,8 @@ export function VariationManager({
   const [checking, setChecking] = useState<Set<string>>(new Set());
   const undoAssistantStageRef = useRef<((stage: AssistantVariationsUndo) => boolean) | null>(null);
 
-  const groupsSelected = groupsTouched ?? impliedGroupIds(parent, uids);
+  const groupsSelected =
+    groupsTouched ?? impliedGroupIds(parent?.grupoDeVariacoesUid ?? null, uids);
   const onlyChild = childrenSnap.data?.length === 1 ? childrenSnap.data[0] : undefined;
   const implicitMember =
     parent &&
@@ -823,8 +812,8 @@ export function VariationManager({
     // not leave two different documents.
     //
     // ⛔ The gap that made this concrete: a variation created by this flush's own
-    // create branch carries the schema defaults `ehKit: false`, `componentesKit:
-    // null`, `publicado: false`. Promote it on a KIT parent and the produto's
+    // create branch carries the kit flags but `componentesKit: null` and the schema
+    // default `publicado: false`. Promote it on a KIT parent and the produto's
     // sellable unit is a non-kit with no composition — which
     // `calcularAlteracoesEstoque` reads as a line that moves NOTHING.
     //
@@ -983,6 +972,15 @@ export function VariationManager({
           // edited independent map wins only when propagation is off.
           precos: precosIndependentes !== undefined ? precosIndependentes : parentPrecos,
           codPai: liveParent('codPai'),
+          // A variation of a kit is a kit from its first write. The status sync in
+          // `onAfterSave` runs only when the parent's switch FLIPS, so a variation
+          // added to an existing kit would otherwise stay `ehKit: false` and move
+          // its own stock when sold.
+          ehKit: liveParent('ehKit') === true,
+          ehKitVirtual: ehKitVirtualEfetivo({
+            ehKit: liveParent('ehKit'),
+            ehKitVirtual: liveParent('ehKitVirtual'),
+          }),
           pesoLiquidoKg: liveParent('pesoLiquidoKg'),
           pesoBrutoKg: liveParent('pesoBrutoKg'),
           alturaCm: liveParent('alturaCm'),
@@ -1601,55 +1599,19 @@ export function VariationManager({
     setLocalOrder(arrayMove(keys, from, to));
   }
 
-  // Known groups plus a placeholder option for every selected id the snapshot
-  // doesn't carry (still loading / query limit / permissions) — Mantine only
-  // renders chips for values present in `data`, so without placeholders those
-  // selections would be invisible and silently dropped on the next edit.
-  const groupOptions = [
-    ...grupos.map((g) => ({ value: g.id, label: g.data.nome })),
-    ...groupsSelected
-      .filter((id) => !grupos.some((g) => g.id === id))
-      .map((id) => ({ value: id, label: `${id} (grupo não carregado)` })),
-  ];
-
   return (
     <Stack>
       {gruposError && (
         <Alert color="red">Falha ao carregar os grupos de variação: {gruposError}</Alert>
       )}
-      <MultiSelect
-        label="Grupos de variação"
-        description="Selecione os grupos (Tamanho, Cor, …) aplicados a este produto"
-        data={groupOptions}
-        value={groupsSelected}
-        onChange={changeGroups}
+      <VariationSelectors
+        grupos={grupos}
+        groupsSelected={groupsSelected}
+        uids={uids}
+        onGroupsChange={changeGroups}
+        onVariantesChange={changeVariantes}
         disabled={editingDisabled || !familyReady}
-        searchable
       />
-
-      {groupsSelected.map((grupoId) => {
-        const grupo = grupos.find((g) => g.id === grupoId);
-        if (!grupo) return null;
-        const variantes = grupo.data.variacoes ?? [];
-        const selectedIds = uids
-          .map((u) => parseFakePath(u))
-          .filter((p) => p?.grupoId === grupoId)
-          .map((p) => p!.varianteId);
-        return (
-          <MultiSelect
-            key={grupoId}
-            label={grupo.data.nome}
-            data={variantes.map((v) => ({
-              value: v.id,
-              label: v.codigo ? `${v.nome} (${v.codigo})` : v.nome,
-            }))}
-            value={selectedIds.filter((id) => variantes.some((v) => v.id === id))}
-            onChange={(ids) => changeVariantes(grupoId, ids)}
-            disabled={editingDisabled || !familyReady}
-            searchable
-          />
-        );
-      })}
 
       {!disabled && (
         <Group justify="flex-end">

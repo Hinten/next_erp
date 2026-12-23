@@ -183,7 +183,10 @@ there so the local analysis step can run.
 1. Upload one product photo in the produto editor (`/produtos/<id>/editar`,
    Imagens/Fotos tab).
 2. In Storage, confirm the **200px / 400px / jpeg** derivatives appear under the
-   product's path.
+   product's path. Then upload a PNG with a transparent area: its three derivatives
+   are white there, and each derivative doc has `larguraPx`/`alturaPx` matching its
+   image. Derivatives rendered before the deploy have neither field, and keep black
+   where a non-JPEG original was transparent.
 3. Confirm the derivative `Arquivo` docs exist — the `arquivo200pxOuterRef`
    (and 400px/jpeg) refs built by `buildFotoRefs` resolve to real docs.
 4. The thumbnail **auto-upgrades** to the 200px derivative (no code change — PR #103

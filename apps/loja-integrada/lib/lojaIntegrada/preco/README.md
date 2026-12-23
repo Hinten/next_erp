@@ -10,7 +10,9 @@ store's own custo and `sob_consulta` echoed back from the deciding read.
 > decision, 2026-12-17): the trigger on every ERP produto write (`onPrecoLojaIntegrada`, PR 13-e),
 > the conta trigger's tabela arm (PR 13-f4), and the reconcile's own `reconcile` sends for contas no
 > request names (PR 13-f3). What sends now: "Enviar preços" and the listing Enviar's step (`manual`),
-> "Atualizar preços" (`atualizacao`, for its conta only), and one `deriva` follow-up of such a send.
+> "Atualizar preços" (`atualizacao`, for its conta only), the listing Enviar of a variation it holds
+> hidden (`publicacao`: the send run inside the listing task, on the writes queue, not the price
+> queue), and one `deriva` follow-up of such a send.
 > The nightly still compares every conta and raises its avisos, but sends nothing. Sections 7 and 20
 > are now removal notes; any other line below that still describes the trigger, the tabela arm, an
 > `evento` task or a nightly send is HISTORY of the removed code, not current behaviour.
@@ -67,7 +69,7 @@ it from the ERP when it runs.
 | `manual`      | the operator's "Enviar preços" (section 21), at most 30 children a request; the listing Enviar's step of an existing variation (step 11) | App Hosting; functions | the enqueue's minute   | only if the operator ticks the box |
 | `reconcile`   | REMOVED: the reconcile no longer sends for a conta no request names (section 19). Kept in the schema only to parse old tasks             | —                      | the run's start minute | never                              |
 | `atualizacao` | the same phase, for the conta an "Atualizar preços" run names                                                                            | functions              | the run's start minute | only if the operator ticks the box |
-| `publicacao`  | a publish (master plan step 11): no producer yet                                                                                         | —                      | the enqueue's minute   | yes                                |
+| `publicacao`  | no task: the listing Enviar runs the send itself for a variation it holds hidden (`../anuncio/publicacaoFilho.ts`)                       | functions              | —                      | yes                                |
 
 The task name is a hash of the origin, the conta, the produto, "may lower" and that minute, so a
 repeat inside the minute is the same task (section 6).
@@ -131,7 +133,7 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
 | `leituraPrecoErp.ts`                       | the ERP reads: the masked produto and parent, and the stock flow's link listing and duplicate probe     |
 | `tabelasLi.ts`                             | pure: the tabela refs folded to bare ids, the bulk send's check, the run's folded pair (PR 13-f4)       |
 | `configPrecoLi.ts`                         | the clear's forma and the change guard's bound, read from the environment the entry point passes        |
-| `variacaoPrecoLi.ts`                       | pure: the CHANGE GUARD, a send that moves the full or the buyer's price past the bound (section 4)      |
+| `variacaoPrecoLi.ts`                       | pure: the CHANGE GUARD, a send that LOWERS the full or the buyer's price past the bound (section 4)     |
 | `avisosPreco.ts`                           | the run's ONE aviso tipo, `lojaIntegradaPrecoRecusado`                                                  |
 | `agendadorPreco.ts`                        | the price-queue PRODUCER (pure; the transport handed in): window, name, schedule, strict payload        |
 | `slotPrecoLi.ts`                           | the bulk price sends' slot `slot-preco` (8 s apart): the stock slot's writer, and the drain's read      |
@@ -196,28 +198,30 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
   OWN `preco_custo` and `sob_consulta`, echoed. Both verdicts are the shared `precoRefletidoLi` and
   `decidirBaixaPrecoLi`: no price code in this app does money arithmetic of its own.
 - **The change guard** (`variacaoPrecoLi.ts`, added 2026-12-18 before the valve first goes `on`),
-  right after `nao-baixado` and whatever `baixar` says: a send that would move the store's full
-  price, or what the buyer pays (the effective price — so a new or deeper promotion, and a cleared
-  one, are judged too), by MORE than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` percent (default 30)
-  ⇒ `variacao-suspeita`, ONE WARNING (`folhas`, `pct`, `limitePct`: leaves and whole percentages,
-  never a price), no PUT. Exactly the bound passes. A store leaf that is empty or 0 bounds nothing:
-  a product the store shows with no price takes its first one (the owner, 2026-12-21: it is a rise);
-  a store price of 0.01 is a price, and an unreadable one is refused (`pct: null`, fail closed). A
-  store with no full price but a promotion still bounds what the buyer pays. No value turns it off: a legitimate large
-  change is set in the store panel, or sent once with the bound raised. Exact integer arithmetic on
-  the shared fold's centavos; it rounds nothing.
+  right after `nao-baixado` and whatever `baixar` says: a send that would LOWER the store's full
+  price, or what the buyer pays (the effective price — so a new or deeper promotion is judged too),
+  by MORE than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` percent (default 30) ⇒ `variacao-suspeita`,
+  ONE WARNING (`folhas`, `pct`, `limitePct`: leaves and whole percentages, never a price), no PUT.
+  Exactly the bound passes. **A RISE of any size passes** (the owner, 2026-12-23; until then the
+  bound held both directions), a cleared promotion included — so a price typed too HIGH in the ERP is
+  not caught here. Each leaf is judged alone: a higher full price never hides a new deep promotion.
+  A store leaf that is empty or 0 bounds nothing: a product the store shows with no price takes its
+  first one (the owner, 2026-12-21); a store price of 0.02 is a price, and an unreadable one is
+  refused (`pct: null`, fail closed). A store with no full price but a promotion still bounds what
+  the buyer pays. A legitimate large drop is set in the store panel, or sent once with the bound
+  raised; no price can fall by 100 %, so ⚠️ a bound of 100 or more refuses no drop. Exact integer
+  arithmetic on the shared fold's centavos; it rounds nothing.
 - **The custo is never the ERP's.** The store's own custo is echoed: `null` ⇒ the key is omitted
   (the common case); one the package's builder cannot echo (a negative number, or decimal text) ⇒ omitted, still sent,
   with ONE WARNING `custo-omitido`; one the restore line cannot carry verbatim (non-decimal text, a
   boolean, an object) ⇒ the engine answers `sem-restauracao`, no PUT, ONE ERROR naming the produto —
   that produto's price is blocked until its store custo changes.
-- **A publish (master plan step 11, not built) binds `precoAlvoLi` and `planoPrecoLi`**, never a
-  copy. It never leaves a child ACTIVE in the store before that child's price has landed and been
-  read back: it prices the child inside the publish, or creates it inactive and activates it after
-  the read-back. Otherwise the store shows a product with no price while the price queue is busy. A
-  `publicacao` task only re-prices a child that already has its price. The whole contract is in the
-  master plan, step 11. ⚠️ A child with NO store price meets the change guard's fail-closed branch,
-  so the publish must decide how a first price passes it (its own bound, or the store panel).
+- **A publish (master plan step 11) runs this same send run**, never a copy
+  (`../anuncio/publicacaoFilho.ts`). It creates a child hidden, prices it inside the listing task and
+  shows it only after its price and its stock landed and were read back: otherwise the store would
+  show a product with no price while the price queue is busy. The change guard judges it too: a child
+  with NO store price takes its first one, and one whose store price the send would lower too far
+  stays hidden, the job ending `preco-nao-chegou` with the reason `variacao-suspeita`.
 
 ## 5. The send run (`processarPreco.ts`)
 
@@ -387,7 +391,7 @@ Each entry point passes its environment in (`deps.ambiente`; the functions codeb
 | `LOJA_INTEGRADA_CANARIO_PRECO`          | the targets an `on` valve writes to: unset = none, `*` = every target, else `<contaId>:<store id>,…`; the nightly's queue phase enqueues only the targets in it (section 19)                                                                                                                             |
 | `LOJA_INTEGRADA_CHAMADAS`               | the read switch: only the exact `on` lets the write context build a client                                                                                                                                                                                                                               |
 | `LOJA_INTEGRADA_PRECO_PROMO_LIMPO`      | the clear's forma (section 3): unset = `nulo`. Unreadable, it also keeps the price arm out of every nightly run (ONE ERROR, section 17)                                                                                                                                                                  |
-| `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` | the change guard's bound (section 4): unset or blank = 30; a whole number 1–999 without a leading zero; anything else refuses every run past the valve (ONE ERROR `variacao-max-invalida`, zero reads). No value turns the guard off                                                                     |
+| `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` | the change guard's bound (section 4): unset or blank = 30; a whole number 1–999 without a leading zero; anything else refuses every run past the valve (ONE ERROR `variacao-max-invalida`, zero reads). It bounds drops only: a rise has no limit                                                        |
 | `LOJA_INTEGRADA_TASKS_DISABLED`         | exactly `1` closes the producer: the trigger logs one WARNING and skips the event's enqueues; a drift follow-up is one WARNING, the write stands; the nightly's queue phase drops the rest of a conta's list with one WARNING                                                                            |
 
 Since PR 13-f4 the conta trigger's tabela arm decides on the price valve and the clear's forma
@@ -502,7 +506,7 @@ dedup, or the declared indexes (the emulator auto-creates every one; `gatilhoPre
 | the trigger's options: database `default`, `retry`, its path, no secret, the inherited region and instance cap                                 | `functions/src/index.test.ts`, `functions/src/onPrecoLojaIntegrada.test.ts`           |
 | the trigger calls nothing outside the ERP: no context, park, pacer, engine or send run                                                         | `estrutura.test.ts`                                                                   |
 | the no-lower and reflected decisions against an independent oracle                                                                             | `planoPrecoLi.test.ts`, `planoPrecoLi.propriedade.test.ts`                            |
-| the change guard: exactly the bound passes, one centavo over refuses, up and down, `baixar` or not, no store base, an oracle over drawn bounds | `variacaoPrecoLi.test.ts`, `planoPrecoLi.test.ts`, `planoPrecoLi.propriedade.test.ts` |
+| the change guard: a drop of the bound passes, one centavo past it refuses, `baixar` or not; any rise passes; mixed leaves, no base; the oracle | `variacaoPrecoLi.test.ts`, `planoPrecoLi.test.ts`, `planoPrecoLi.propriedade.test.ts` |
 | the change guard end to end: its line, no PUT, its cost, the default, an unreadable bound                                                      | `processarPreco.test.ts`                                                              |
 | the mask is sufficient for `precoAlvoLi`                                                                                                       | `leituraPrecoErp.test.ts`                                                             |
 | the queue's options, their equality with the stock queue's, the export name                                                                    | `functions/src/index.test.ts`                                                         |
@@ -721,9 +725,9 @@ The detail:
   mind before a bulk change of prices in the window;
 - the legacy app is off before the valve reaches `on`; the first real writes are the canary above,
   through the operator's manual push (section 21);
-- the web build that shows the price buttons (the channel's price capability, flipped in step 22)
-  must be live before the price valve reaches `on`: "Atualizar preços" is the bootstrap's only way
-  past the mass gate;
+- the web build that shows the price buttons (the web price registry's release,
+  `PRECO_LIBERADO_ANTES_DO_FLIP`, ahead of the step-22 caps flip) must be live before the price
+  valve reaches `on`: "Atualizar preços" is the bootstrap's only way past the mass gate;
 - `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` stays unset (`nulo`) unless the canary shows the store refusing
   it — then `zero`, and `igual-cheio` only as the last resort, set by a person.
 

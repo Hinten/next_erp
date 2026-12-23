@@ -12,9 +12,9 @@
  *  (c) `refletido` ⇔ the oracle's "same centavos, or the clear under the forma";
  *  (d) `atual-ilegivel` ⇔ an unreadable store leaf;
  *  (e) every `enviar` echoes the detail's custo and `sob_consulta` by identity;
- *  (f) `variacao-suspeita` ⇔ (past (b)–(d)) the full price or the effective price moves by MORE
- *      than the drawn bound against the store's, or the store shows no positive one to compare
- *      with — with exactly the oracle's leaves; an `enviar` therefore never moves either past it.
+ *  (f) `variacao-suspeita` ⇔ (past (b)–(d)) the full price or the effective price FALLS by MORE
+ *      than the drawn bound against the store's — with exactly the oracle's leaves; an `enviar`
+ *      therefore never lowers either past it, and a rise of any size is sent.
  *
  * Deterministic: a 32-bit seeded generator (mulberry32), no new dependency. Invented values only.
  */
@@ -95,10 +95,11 @@ interface Oraculo {
 
 /**
  * (f), per leaf, in plain integers (the drawn amounts are far below 2^53 / 1 000). A store leaf
- * with no positive price bounds nothing: the first price passes (the owner, 2026-12-21).
+ * with no positive price bounds nothing: the first price passes (the owner, 2026-12-21). Stated as
+ * what must be LEFT of the store's price, so a rise of any size passes (the owner, 2026-12-23).
  */
 function passa(novo: number, loja: number | null, limite: number): boolean {
-  return loja === null || Math.abs(novo - loja) * 100 <= loja * limite;
+  return loja === null || novo * 100 >= loja * (100 - limite);
 }
 
 /** The oracle, in integer centavos, from the MEANINGS alone. */
@@ -158,6 +159,8 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
       variacao: 0,
       // A send over a store full price that is empty or 0 (the first price).
       primeiroPreco: 0,
+      // A send that RAISES the full price by more than the drawn bound.
+      altaAlemDoLimite: 0,
     };
     for (let i = 0; i < SORTEIOS; i++) {
       const alvoCheio = escolher(r, CENTAVOS);
@@ -228,7 +231,9 @@ describe('PROPERTY: the plan against an independent integer-centavos oracle', ()
       expect(p.tipo, rotulo).toBe('enviar');
       if (p.tipo !== 'enviar') continue;
       vistos.enviar += 1;
-      if (positivo(cheio.sentido) === null) vistos.primeiroPreco += 1;
+      const cheioLoja = positivo(cheio.sentido);
+      if (cheioLoja === null) vistos.primeiroPreco += 1;
+      else if ((alvoCheio - cheioLoja) * 100 > cheioLoja * limite) vistos.altaAlemDoLimite += 1;
       // (a)
       if (!baixar) expect(o.folhas, rotulo).toEqual([]);
       // (e)

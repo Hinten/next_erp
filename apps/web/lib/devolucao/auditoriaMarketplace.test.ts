@@ -185,6 +185,16 @@ describe('mensagemDeFalhaDaAuditoria', () => {
     expect(mensagemDeFalhaDaAuditoria(err)).toBe(err.message);
   });
 
+  it('words the reason code of a refusal (422) instead of showing it raw', () => {
+    const codigo = MOTIVO_AUDITORIA_INDISPONIVEL.auditoriaNaoAplicavel;
+    for (const err of [
+      new MercadoLivreClientHttpError(codigo, 422, null),
+      new ShopeeClientHttpError(codigo, 422, null),
+    ]) {
+      expect(mensagemDeFalhaDaAuditoria(err)).toBe(rotuloMotivoAuditoria(codigo));
+    }
+  });
+
   it('answers a session message for a token failure', () => {
     expect(
       mensagemDeFalhaDaAuditoria(new FirebaseError('auth/network-request-failed', 'x')),

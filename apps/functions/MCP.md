@@ -94,6 +94,13 @@ codex mcp add next-erp --url https://mcp.example.com/mcp --oauth-client-id next-
 codex mcp login next-erp --scopes catalog.read
 ```
 
+To register products, log in with the writing scopes instead. A session keeps the
+scopes it was granted: log in again after adding one.
+
+```sh
+codex mcp login next-erp --scopes catalog.read,catalog.propose,photos.stage,context.write,offline_access
+```
+
 For other clients, use authorization code with PKCE S256, a new random
 state and the exact resource URL. Submit the same redirect URI and resource
 at token exchange. Configure public client authentication (`none`). Browser
@@ -109,8 +116,65 @@ client and permissions on the ERP consent page. Code lifetime is one minute,
 access lifetime is at most ten minutes, and offline grants last up to seven
 days. Refresh replay revokes the grant. Send a single JSON-RPC message per
 HTTP POST. The server limits usage to 120 units
-per UID per minute, with larger requests costing ten. Keep access tokens
+per UID per minute, with larger requests costing ten. `listar_mais_vendidos`
+costs one unit plus five for each started 90 days it has to scan. Keep access tokens
 and download URLs out of logs.
+
+## Sending files from the agent
+
+Codex and Claude cannot hand a local file to an MCP tool, and base64 through
+the model only fits tiny images. `preparar_envios` (scope `photos.stage`)
+returns one ticket per file, up to 30, and a `curl` command for
+`POST /upload` on the `erpMcp` origin:
+
+```sh
+curl --fail-with-body -sS -X POST "https://mcp.example.com/upload" -H "Authorization: Bearer TICKET" -H "Content-Type: application/octet-stream" --data-binary "@foto.jpg"
+```
+
+- A ticket lives ten minutes and takes one file. Only its digest is stored, in
+  `mcpCredentials` with `expiraEm`, so there is no new collection, index or rule.
+- Each upload re-reads the ticket, its session, the MCP switch and the operator's
+  permissions in the transaction that stages the file. Revoking the session or
+  flipping the switch kills its open tickets.
+- Repeating the command with the same file returns the same `uploadId`. The same
+  ticket with another file is refused.
+- The content checks, limits and private staging are the ones of `enviar_foto`
+  and `enviar_arquivo`. A photo costs three units, a video or attachment ten.
+- Codex must be logged in with `photos.stage`, and its sandbox must allow
+  network access to the issuer. Without network, the operator sends the photos
+  at `/produtos/revisoes?upload=1` (up to 20 at a time) and pastes the codes.
+
+## Best sellers
+
+`listar_mais_vendidos` ranks products by units sold in a period of at most 731
+days. It is read-only and creates no proposal. The query, the fiscal calendar
+and the kit rules are the shared ones of `packages/schemas/src/relatorios`, so
+the totals match the ERP's `/relatorios/mais-vendidos` for outgoing `pago` and
+`finalizado` orders. It returns no revenue, order or customer data.
+
+- The operator needs read access to the sales report, orders, products and
+  integrations. Without it the tool answers with what to ask for. A session keeps
+  the permissions of the moment it was authorized: after adding one in the ERP,
+  log the agent in again.
+- `opcoes_catalogo` lists the account IDs (`contas`, needs integration read
+  access) and category IDs (`categorias`, needs category read access).
+- The scan runs outside any transaction, between two authorization checks. Each
+  instance keeps a ranking (IDs and quantities only) for 15 minutes. After 100
+  seconds the tool answers with a request for a shorter period; the function
+  itself stops at 120.
+- The period cannot end after today (São Paulo date): days still to come would
+  be compared with complete days of last year.
+- It needs no new index. Both shapes are declared in `firestore.indexes.json`.
+  Before the first deploy, prove on staging that they are used and note the time
+  and read units, for 30 and for 731 days, with and without `--account`:
+
+  ```sh
+  pnpm exec tsx apps/web/scripts/check-top-products-indexes.mjs --project <STAGING_PROJECT> --start-us <START> --end-exclusive-us <END> --account <INTEGRATION_ID>
+  ```
+
+  Expect `"status": "pass"`. If two years take more than about 60 seconds, lower
+  `MAX_DIAS` in `src/mcp/salesRanking.ts` before enabling: the function stops at
+  120 seconds.
 
 ## Migrating a legacy Mercado Livre listing
 
@@ -156,20 +220,45 @@ existing migration queue and preserve the receipts.
   20 prior versions in the editor.
 - Retry `propor_produto` with the same UUID `requestId`. Check the isolated
   proposal at `/produtos/revisoes`. Reject it and verify no live product
-  exists. For another proposal, approve once after signing in recently and
-  verify the parent and members. A conflicting edit needs a fresh review.
+  exists. For another proposal, approve once from an ERP session older than
+  ten minutes and verify the parent and members: approval never asks for the
+  password. Authorizing an agent, switching the MCP on or off and confirming
+  a send to Mercado Livre still do. A conflicting edit needs a fresh review.
   Validate costs and sellable components for kits, and that the new kit stores
   no weight or box: its preview shows the values computed from the components.
 - File a `propor_produto` with something missing, then the corrected one with
   the same SKU and a new `requestId`. The second response lists the first under
   `propostasPendentesMesmoSku`. `consultar_proposta` returns the original
-  `input`. Withdraw the first with `retirar_proposta` at its current revision:
+  `input`. File the correction once more with `substitui` (`id` and `revision` of
+  the pending one): the old proposal is withdrawn in the same transaction, and a
+  stale revision or an approved proposal creates nothing. To give up without a
+  new proposal, use `retirar_proposta` at the current revision:
   `/produtos/revisoes` shows it as **Retirada pelo agente** with the reason and
   no actions. A stale revision, an approved or applied proposal, and a
   `catalog.read`-only session are refused. Before approval, any follow-up on
   the new product (`propor_alteracao_produto`, `organizar_fotos`,
   `propor_vinculo_tabela`) says the product exists only after approval. The
   agent must never use a browser on the ERP screens.
+- Send one `propor_produto` with several mistakes (a wrong category, a wrong
+  option, an expired photo): the refusal lists all of them. A valid but thin one
+  answers with `faltando`, which is advice for the agent and is not stored.
+- Ask for a kit sold in P, M and G from components that have those sizes. The
+  agent must send `variacoes`, and the Kit tab of the review must show the parent
+  plus one recipe per variation. Send one variation's own recipe in
+  `detalhesVariacoes[].componentes`: it is kept, and when it differs from the
+  ERP's suggestion the review shows a notice, never a refusal. Approve it and
+  check that each variation holds its recipe. With an initial price list, a
+  variation that costs more than the parent is named in a warning with both
+  costs, because the family starts at one price.
+- Propose a kit without `variacoes` from one size of a component: it is refused.
+  With `kitTamanhoFixo: true` it is accepted, with a warning for the operator.
+  With `variacoes` but one exact size in every variation's recipe, suggested or sent
+  by the agent, the review warns that the kit repeats that size (`propor_kit` too).
+- Propose a product without weight and package measures. The preview must show
+  the ERP defaults (1 kg gross, 0.9 kg net, 5 × 10 × 10 cm), the warning
+  `Valores padrão do ERP, não medidos` and the mark on each field, and
+  `faltando` must still ask for the real ones. Clear one in the editor and
+  regenerate: it stays empty.
 - Propose a product without `sku`. The preview must show the generated SKU
   (at most 9 digits) and the warning `SKU gerado pelo ERP`. Approve it and
   check that the product holds exactly that SKU.
@@ -178,23 +267,40 @@ existing migration queue and preserve the receipts.
   `anexos` by index. With only `catalog.read`, `ver_foto_produto` must show
   each catalog photo (derivative first, then the original) and refuse an
   index the product does not have.
-- Upload a supplier image at `/produtos/revisoes?upload=1` or via
+- Ask the agent to upload several local photos with `preparar_envios` and
+  `curl`. Check that a used ticket refuses another file and that revoking the
+  session refuses the remaining tickets.
+- Upload supplier images at `/produtos/revisoes?upload=1` or via
   `enviar_foto`. Share the returned upload ID with the assistant.
   `obter_foto` returns an owner-checked JPEG preview. Original inputs are
   limited to 5 MiB and 32 MP. Private normalized images expire after seven
   days, including every chunk. Store only reviewed catalog photos through
-  `organizar_fotos`, which also removes photos (`remover`). The review shows
-  removed photos in red. Existing file cleanup handles unreferenced anchors.
+  `organizar_fotos`. Existing file cleanup handles unreferenced anchors.
+- Replace a product photo: get the full-size file with `baixar_foto_original`,
+  upload the edited one with `preparar_envios`, then file one `organizar_fotos`
+  with `remover`, `uploadIds` and `order`. The review shows the old photo under
+  "Vão para as referências". After approval it is in
+  `produtos/<id>/fotosReferencia` and `listar_fotos_referencia` lists it.
+  `restaurar` puts it back and keeps the reference. The agent has no way to
+  delete a product photo; a photo still in another gallery of the product is
+  not archived. Size-chart photos have no references: removing one deletes it
+  and shows in red. ⚠️ The link of `baixar_foto_original` is the file's
+  permanent download URL and does not expire. ⚠️ Deploy `reconcileArquivoOrphans`
+  with the reference check before or together with these tools: an older sweep
+  deletes archived files.
 - Send an MP4 or MOV (up to 30 MiB) and a PDF (up to 25 MiB) with
   `enviar_arquivo`, then attach them with `organizar_midia`. A wrong type is
   refused by content, not by its declared MIME. Nothing reaches
   `produtos/<id>/videos|anexos` before approval. After approval, tick the
   channels for each video on the Vídeos tab: the MCP cannot measure format or
   duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
-  request, so larger files must come through the ChatGPT `file` parameter.
+  request, so larger files must come through `preparar_envios` or the ChatGPT
+  `file` parameter.
 - For a new product, stage two photos, a PDF and an MP4 first, then file ONE
-  `propor_produto` with `variacoes`, `fotos` (one tied to an option through
-  `variacao`), `videos` and `anexos`. The review shows the private thumbnails
+  `propor_produto` with `variacoes`, `detalhesVariacoes` (SKU, GTIN, name and
+  supplier code of each combination), `fotos` (one tied to an option through
+  `variacao`), `videos` and `anexos`. The Variações tab of the review shows the
+  groups and options selected on the parent and each variation's data. The review shows the private thumbnails
   in the proposed order and lists the video and attachment by name. Nothing
   reaches `produtos/<id>/…` before approval. Approve once: the product is
   created with the gallery on the parent, the option's photo carries its
@@ -211,8 +317,12 @@ existing migration queue and preserve the receipts.
 - Toggle `publicado` and `propagatePriceToChildren` through
   `propor_alteracao_produto`. Each requires its own confirmation. Edit one
   Google Merchant field and check the others are kept.
-- Search ERP charts first, then request seller charts or domain specifications
-  with `buscar_tabelas_medidas`. Use explicit row-to-variation identities
+- Search ERP charts first. Searching and reading them needs no account: omit
+  `integracaoId` and `buscar_tabelas_medidas` and `obter_tabela_medidas` return
+  the stored guides of every account, each with its own `integracaoId`. These
+  calls need only the product read permission. Naming an account also requires
+  the integration read permission. Seller charts (`origem: ml`, `chartId`) and
+  domain specifications query Mercado Livre and require `integracaoId`. Use explicit row-to-variation identities
   when importing. Review source measurements beside the photo. Leave unclear
   cells pending. Never infer a value to resolve a duplicate. Use the existing
   `/medidas` editor for assisted extraction and manual corrections.
@@ -225,16 +335,25 @@ existing migration queue and preserve the receipts.
   Reconcile an already successful upload by its ID if a later link fails.
   Publication remains a separate operator decision.
 - Propose a new product with size variations and `tabelaMedidas`
-  (`integracaoId`, `tabMediId`, optional `chartIndex`). The review shows the
-  row of each variation; a size without exactly one row blocks the proposal,
-  and a guide not yet sent to Mercado Livre only warns. Approval writes
+  (`tabMediId`, optional `integracaoId` and `chartIndex`). The review shows the
+  row of each variation. Without `integracaoId`, the guides of every account
+  are checked and shown under their account, and a warning says that Mercado
+  Livre was not consulted. The proposal is blocked when no guide has exactly one
+  row for each variation. A table with no guides is accepted with a warning,
+  because it has no rows to check. With `integracaoId`, only that account's
+  guides count, `chartIndex` may name one of them, and a guide not yet sent to
+  Mercado Livre only warns. Approval writes
   `tabelaDeMedidasModaUid` with the product, in the same transaction. No
   Mercado Livre call is made, so this works without `ERP_MCP_ML_URL`. A chart
   edited before approval turns the review into a conflict.
-- `propor_vinculo_tabela` links an existing product. With listings in the
-  account it checks every listing; with none, it runs the same row check as
-  `propor_produto` and skips the Mercado Livre preflight, so it also works
-  without `ERP_MCP_ML_URL`.
+- `propor_vinculo_tabela` links an existing product. Without `integracaoId` it
+  runs the same row check as `propor_produto` and never contacts Mercado Livre.
+  It blocks a product with a Mercado Livre listing in any account, because the
+  guide each listing gets depends on its category and on the guide as sent,
+  which only the account can confirm. Name the account, or choose the chart on
+  the product screen. With `integracaoId` it checks every listing in that
+  account; with none there, it runs the row check and skips the Mercado Livre
+  preflight, so it also works without `ERP_MCP_ML_URL`.
 - Simulate increases, check propagation and confirm individual increases
   above 20%. Families with Loja Integrada links are held pending
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes
@@ -243,6 +362,11 @@ existing migration queue and preserve the receipts.
 - Use a simulated seller for UPtin. Change the SKU or seller after review
   and verify that dispatch is blocked. Simulate a lost response and delayed
   completion. Verify a single start request and check the new IDs by variation.
+- Ask for the best sellers of the last 30 days and compare units with
+  `/relatorios/mais-vendidos` for the same dates, after **Atualizar dados** (the
+  screen keeps a report for six hours). Repeat with one account, a name, a
+  category and the comparison with last year. Then try an operator without
+  sales-report access and check the refusal message.
 - Revoke an active client under Configurações → Inteligência artificial,
   remove a permission and verify denial. Inspect the append-only
   `mcpAudit` records alongside proposal revisions and the ML operation journal.

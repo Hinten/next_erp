@@ -937,6 +937,7 @@ function ensaioCom(
         motivo: null,
         mensagem: null,
         modelosNoCorpo: 1,
+        chamadasDeEnvio: 1,
         modelos,
       },
     ],
@@ -993,6 +994,56 @@ describe('formatarPreco', () => {
     expect(formatarPreco(0.01)).toBe('0,01');
     expect(formatarPreco(null)).toBe('—');
     expect(formatarPreco(10)).not.toMatch(/R\$|BRL/);
+  });
+});
+
+describe('mais de 50 modelos — o ensaio diz em quantas chamadas o envio iria', () => {
+  /** Um anúncio de `n` modelos, todos de 10 para 12. */
+  function ensaiado(n: number) {
+    const ids = Array.from({ length: n }, (_, i) => MODELO_A + i);
+    return decidirItemDoEnsaio(
+      {
+        ...itemSimples(12),
+        semModelos: false,
+        alvos: ids.map((modelId) => ({
+          modelId,
+          produtoId: `filho-${String(modelId)}`,
+          varLinkDocId: `var-${String(modelId)}`,
+          precoAlvo: 12,
+        })),
+      },
+      {
+        ausente: false,
+        leitura: {
+          itemStatus: 'NORMAL',
+          temModelos: true,
+          modelos: ids.map((modelId) => ({
+            modelId,
+            precoAnterior: 10,
+            moeda: 'BRL',
+            status: 'MODEL_NORMAL',
+          })),
+        },
+      },
+      CONTA,
+      null,
+      false,
+    );
+  }
+  const impresso = (n: number): string =>
+    linhaQueComeca(renderizarEnsaio(ensaioCom([], { anuncios: [ensaiado(n)] })), 'decisão');
+
+  it('⚠️ PAR — 51 modelos ⇒ 2 chamadas, dito na linha; QUASE-IGUAL — 50 ⇒ uma, com o texto de sempre', () => {
+    expect(ensaiado(51)).toMatchObject({ modelosNoCorpo: 51, chamadasDeEnvio: 2 });
+    expect(impresso(51)).toContain('51 modelo(s) em 2 chamadas de update_price');
+    expect(ensaiado(50)).toMatchObject({ modelosNoCorpo: 50, chamadasDeEnvio: 1 });
+    expect(impresso(50)).toContain('50 modelo(s) no update_price');
+  });
+
+  it('nada a enviar ⇒ ZERO chamadas', () => {
+    expect(
+      decidirItemDoEnsaio(itemSimples(10), leituraSimples(10), CONTA, null, false),
+    ).toMatchObject({ modelosNoCorpo: 0, chamadasDeEnvio: 0 });
   });
 });
 
@@ -1186,6 +1237,7 @@ describe('os resumos --json são ALLOW-LISTS, com ordem de chaves estável', () 
       'motivo',
       'mensagem',
       'modelosNoCorpo',
+      'chamadasDeEnvio',
       'modelos',
     ]);
     // Estável: o mesmo ensaio dá o MESMO documento, byte a byte.

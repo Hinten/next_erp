@@ -44,6 +44,7 @@ import {
 } from '@/lib/produtos/bulkPreco/regraSchema';
 import { buildPreviewRows } from '@/lib/produtos/bulkPreco/strategies';
 
+import { pisoIndisponivel, TabelaPisoSelect } from '../_components/TabelaPisoSelect';
 import { AplicarDialog } from './_components/AplicarDialog';
 import { alterarPrecoCsvFilename, buildAlterarPrecoCsv } from './_components/alterarPrecoCsv';
 import { PreviewList } from './_components/PreviewList';
@@ -79,6 +80,7 @@ function AlterarPrecosContent() {
   // `handleInclude` skips ids already present rather than replacing them.
   const [selecionados, setSelecionados] = useState<Map<string, ProdutoPrecoRow>>(new Map());
   const [targetListaId, setTargetListaId] = useState<string | null>(null);
+  const [pisoListaId, setPisoListaId] = useState<string | null>(null);
   const [pickerOpened, setPickerOpened] = useState(false);
   const [aplicarOpened, setAplicarOpened] = useState(false);
   // Legacy defaults: aumentar=true, baixar=false (`alterarPrecoMassa.dart:149-150`).
@@ -132,9 +134,9 @@ function AlterarPrecosContent() {
 
   const previewRows = useMemo(() => {
     if (!targetListaId || !regra) return [];
-    return buildPreviewRows(produtosArray, targetListaId, regra);
+    return buildPreviewRows(produtosArray, targetListaId, regra, pisoListaId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [produtosArray, targetListaId, regraSerial]);
+  }, [produtosArray, targetListaId, pisoListaId, regraSerial]);
 
   const handleInclude = useCallback((rows: ProdutoPrecoRow[]) => {
     setSelecionados((prev) => {
@@ -155,6 +157,7 @@ function AlterarPrecosContent() {
     });
   }, []);
 
+  const pisoNome = listasAtivas.find((r) => r.id === pisoListaId)?.data.nome ?? null;
   const selectedLista = listasAtivas.find((r) => r.id === targetListaId)?.data ?? null;
 
   const handleBaixarRelatorio = useCallback(() => {
@@ -168,7 +171,11 @@ function AlterarPrecosContent() {
     setSelecionados(new Map());
   }, []);
 
-  const podeAplicar = selecionados.size > 0 && targetListaId !== null && isValid;
+  const podeAplicar =
+    selecionados.size > 0 &&
+    targetListaId !== null &&
+    isValid &&
+    !pisoIndisponivel(pisoListaId, listaOptions);
 
   return (
     <Stack>
@@ -185,7 +192,11 @@ function AlterarPrecosContent() {
               placeholder={listasSnap.loading ? 'Carregando…' : 'Selecione uma lista de preços'}
               data={listaOptions}
               value={targetListaId}
-              onChange={setTargetListaId}
+              onChange={(value) => {
+                setTargetListaId(value);
+                // A table can never be its own floor.
+                if (value === pisoListaId) setPisoListaId(null);
+              }}
               searchable
               clearable
               style={{ minWidth: 260 }}
@@ -199,6 +210,14 @@ function AlterarPrecosContent() {
               </Button>
             </Group>
           </Group>
+
+          <TabelaPisoSelect
+            listaOptions={listaOptions}
+            targetListaId={targetListaId}
+            value={pisoListaId}
+            onChange={setPisoListaId}
+            disabled={listasSnap.loading}
+          />
 
           {listasSnap.error && (
             <Text size="sm" c="red">
@@ -268,6 +287,8 @@ function AlterarPrecosContent() {
           db={db}
           targetListaId={targetListaId}
           listaNome={selectedLista?.nome ?? 'lista'}
+          pisoListaId={pisoListaId}
+          pisoNome={pisoNome}
           rows={previewRows}
           aumentar={aumentar}
           baixar={baixar}

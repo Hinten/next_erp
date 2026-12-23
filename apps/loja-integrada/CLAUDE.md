@@ -1011,9 +1011,9 @@ engine's. What must never break:
   effective price (what the buyer pays). A clear (removing the store's promotion) is never a lowering.
   An unreadable store price is skipped. A `reconcile` send (none is produced now) may never lower. Compare in integer
   centavos, through `decidirBaixaPrecoLi` and `precoRefletidoLi` only: no money arithmetic here.
-- ⚠️ **The change guard** (`variacaoPrecoLi.ts`): a send moving the full or the buyer's price by more
-  than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (default 30) %, up or down, `baixar` or not, is
-  `variacao-suspeita` (no PUT). An empty/0 store price takes its first. No value turns it off.
+- ⚠️ **The change guard** (`variacaoPrecoLi.ts`): a send LOWERING the full or the buyer's price by
+  more than `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (default 30) %, `baixar` or not, is
+  `variacao-suspeita` (no PUT). A rise, or a first price over an empty/0 one, has no limit.
 - ⚠️ **No loop.** A drift enqueues ONE `deriva` (generation 1), which never enqueues another. Never
   resolve the refusal aviso and raise it in one run: the aviso clock drops the raise.
 - ⚠️ **The clear's forma is an env value** (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`): unset = `nulo`; a
@@ -1042,8 +1042,8 @@ engine's. What must never break:
   900 000 bytes as stored.
 - ⚠️ **The operator's routes only enqueue**: a push takes at most 30 children, refused whole above it;
   "Atualizar preços" starts ONE full run, and a request beaten to the lease is dropped with ONE
-  WARNING, never retried. The web build with the step-22 caps flip must be live BEFORE the price
-  valve goes `on`: its buttons are the ONLY way a price reaches the store.
+  WARNING, never retried. The web build showing the price buttons (`PRECO_LIBERADO_ANTES_DO_FLIP`) must
+  be live BEFORE the price valve goes `on`: they are the ONLY way a price reaches the store.
 
 ## Notification pipeline (step 3)
 

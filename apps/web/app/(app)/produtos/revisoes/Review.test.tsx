@@ -1,11 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { buildFotoRefsFromArquivoId } from '@delfrance/schemas';
+import { buildFotoRefsFromArquivoId, type Foto } from '@delfrance/schemas';
 import { UPTIN_CONFIRMATION, type MlUptinPreview } from '@delfrance/schemas/mercado-livre';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
-import { MercadoLivreClientNetworkError } from '@/lib/mercado-livre/client';
+import {
+  MercadoLivreClientHttpError,
+  MercadoLivreClientNetworkError,
+} from '@/lib/mercado-livre/client';
 import { Review } from './Review';
 
 const mocks = vi.hoisted(() => ({
@@ -116,6 +119,7 @@ describe('UPtin review', () => {
   const check = 'Consultar recibo da migração';
 
   it('shows the seller and variations and approves a version without starting the migration', async () => {
+    mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
     const review = vi.spyOn(consoleApi, 'review').mockResolvedValue(approved);
     mount(proposal);
     expect(screen.getByText('Anúncio MLB4321')).toBeTruthy();
@@ -130,6 +134,7 @@ describe('UPtin review', () => {
     fireEvent.click(button('Confirmar aprovação'));
     await waitFor(() => expect(onResult).toHaveBeenCalledWith(approved));
     expect(review).toHaveBeenCalledWith(proposal, 'approve', [UPTIN_CONFIRMATION], undefined);
+    expect(screen.queryByLabelText('Senha do ERP')).toBeNull();
     expect(mocks.migrate).not.toHaveBeenCalled();
   });
 
@@ -145,7 +150,7 @@ describe('UPtin review', () => {
     expect(mocks.migrate).not.toHaveBeenCalled();
   });
 
-  it('requires a second recent sign-in and checks the ERP receipt even for a provider success', async () => {
+  it('requires a recent sign-in to start and checks the ERP receipt even for a provider success', async () => {
     mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
     mocks.migrate.mockResolvedValue({ estado: 'concluida' });
     const ack = vi
@@ -160,7 +165,11 @@ describe('UPtin review', () => {
     fireEvent.change(password, { target: { value: 'example-test-password' } });
     fireEvent.click(button('Confirmar migração'));
     await waitFor(() => expect(ack).toHaveBeenCalledWith(approved, 'unconfirmed', undefined));
+    expect(mocks.credential).toHaveBeenCalledWith('review@example.test', 'example-test-password');
     expect(mocks.refresh).toHaveBeenCalledWith(true);
+    expect(JSON.stringify([mocks.migrate.mock.calls, ack.mock.calls])).not.toContain(
+      'example-test-password',
+    );
     expect(mocks.migrate).toHaveBeenCalledExactlyOnceWith({
       ...target,
       acao: 'iniciar',
@@ -265,9 +274,13 @@ describe('catalog review', () => {
       .mockResolvedValue({ ...base, status: 'applied', revision: 9 });
     mount(base);
     expect(screen.getByText('Antiga')).toBeTruthy();
-    expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
-      '/produtos/abc/editar',
-    ]);
+    // The unsafe link is dropped; the produto opens from the header and from the bottom row.
+    expect(screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual(
+      [
+        ['Abrir produto', '/produtos/abc/editar'],
+        ['Abrir produto', '/produtos/abc/editar'],
+      ],
+    );
     expect(button('Aprovar versão 8').disabled).toBe(true);
     fireEvent.click(screen.getByLabelText('Conferi a composição do kit.'));
     fireEvent.click(button('Aprovar versão 8'));
@@ -279,20 +292,19 @@ describe('catalog review', () => {
     expect(call).toHaveBeenCalledWith(base, 'approve', base.confirmations, undefined);
     expect(mocks.reauth).not.toHaveBeenCalled();
   });
-  it('requires recent authentication and never sends the password to the callable', async () => {
+  it('approves from an old login without asking for the password', async () => {
     mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
-    const call = vi.spyOn(consoleApi, 'review').mockResolvedValue({ ...base, status: 'applied' });
-    mount({ ...base, confirmations: [] });
+    const applied: Proposal = { ...base, status: 'applied', revision: 9 };
+    const call = vi.spyOn(consoleApi, 'review').mockResolvedValue(applied);
+    const proposal = { ...base, confirmations: [] };
+    mount(proposal);
     fireEvent.click(button('Aprovar versão 8'));
-    fireEvent.click(button('Confirmar aprovação'));
-    const password = await screen.findByLabelText('Senha do ERP');
     expect(call).not.toHaveBeenCalled();
-    fireEvent.change(password, { target: { value: 'example-test-password' } });
     fireEvent.click(button('Confirmar aprovação'));
-    await waitFor(() => expect(call).toHaveBeenCalledTimes(1));
-    expect(mocks.credential).toHaveBeenCalledWith('review@example.test', 'example-test-password');
-    expect(mocks.refresh).toHaveBeenCalledWith(true);
-    expect(JSON.stringify(call.mock.calls)).not.toContain('example-test-password');
+    await waitFor(() => expect(onResult).toHaveBeenCalledWith(applied));
+    expect(call).toHaveBeenCalledExactlyOnceWith(proposal, 'approve', [], undefined);
+    expect(screen.queryByLabelText('Senha do ERP')).toBeNull();
+    expect(mocks.reauth).not.toHaveBeenCalled();
   });
   it('allows a corrected preview without applying the blocked version', async () => {
     const edit = vi.spyOn(consoleApi, 'edit').mockResolvedValue({ ...base, revision: 9 });
@@ -323,7 +335,8 @@ describe('catalog review', () => {
     );
     expect(review).not.toHaveBeenCalled();
   });
-  it('shows the source image and grid, sends only after the second confirmation and identifies a rejected cell', async () => {
+  it('shows the source image and grid, sends only after a recent sign-in and identifies a rejected cell', async () => {
+    mocks.token.mockResolvedValue({ claims: { auth_time: 0 } });
     const uploadId = '59be6a0b-6cd5-400a-a4de-542f072034e8';
     vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: '/9j/' });
     const chart = {
@@ -362,11 +375,58 @@ describe('catalog review', () => {
     fireEvent.click(button('Enviar guia ao Mercado Livre'));
     expect(mocks.sync).not.toHaveBeenCalled();
     fireEvent.click(button('Enviar agora'));
+    const password = await screen.findByLabelText('Senha do ERP');
+    expect(mocks.sync).not.toHaveBeenCalled();
+    fireEvent.change(password, { target: { value: 'example-test-password' } });
+    fireEvent.click(button('Enviar agora'));
     await waitFor(() =>
       expect(ack).toHaveBeenCalledWith(proposal, 'validation', 'Linha 1 · LARGO · Medida inválida'),
     );
     expect(mocks.sync).toHaveBeenCalledWith(send);
     expect(mocks.sync).toHaveBeenCalledTimes(1);
+  });
+  it.each(['applied', 'rejected', 'changes'] as const)(
+    'still opens the produto of an edit once it is %s',
+    (status) => {
+      mount({ ...base, status, confirmations: [] });
+      const links = screen.getAllByRole('link', { name: 'Abrir produto' });
+      expect(links[0]!.getAttribute('href')).toBe('/produtos/abc/editar');
+    },
+  );
+  it('opens a new produto only once the approval created it', () => {
+    const created: Proposal = {
+      ...base,
+      tool: 'propor_produto',
+      preview: { produtoId: 'novo', antes: null, depois: {} },
+      links: ['/produtos/novo/editar'],
+    };
+    const { unmount } = mount({ ...created, status: 'rejected' });
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    unmount();
+    mount({ ...created, status: 'applied' });
+    expect(screen.getAllByRole('link', { name: 'Abrir produto' })[0]!.getAttribute('href')).toBe(
+      '/produtos/novo/editar',
+    );
+  });
+  it('opens each produto of a price proposal from its row', () => {
+    mount({
+      ...base,
+      tool: 'propor_precos',
+      links: [],
+      input: {},
+      preview: {
+        alteracoes: [
+          { nome: 'Camisa', produtoId: 'p1', precoAtual: 10, precoNovo: 12 },
+          { nome: 'Calça', produtoId: 'p2', precoAtual: 20, precoNovo: 22 },
+        ],
+      },
+    });
+    expect(screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual(
+      [
+        ['Camisa', '/produtos/p1/editar'],
+        ['Calça', '/produtos/p2/editar'],
+      ],
+    );
   });
   it('shows a proposal the agent withdrew as final, with its reason and no decision or edit', () => {
     mount({
@@ -398,6 +458,75 @@ describe('catalog review', () => {
     fireEvent.click(button('Consultar recibo sem reenviar'));
     await waitFor(() => expect(ack).toHaveBeenCalledWith(proposal, 'unconfirmed', undefined));
     expect(mocks.sync).not.toHaveBeenCalled();
+  });
+  describe('size-chart send refused by the backend', () => {
+    const proposal: Proposal = {
+      ...base,
+      tool: 'preparar_envio_tabela_ml',
+      status: 'sending',
+      preview: { tabMediId: 't1' },
+      send: {
+        operationId: id,
+        integracaoId: 'conta',
+        tabMediId: 't1',
+        chartIndex: 0,
+        chart: { nome: 'Guia de calças', domain_id: 'MLB-PANTS', rows: [] },
+        reviewedSellerId: 7,
+        reviewedBaseline: null,
+      },
+    };
+    const open = 'Enviar guia ao Mercado Livre';
+    const receipt = 'Consultar recibo sem reenviar';
+    const refusal = 'Envio recusado: entre novamente no ERP. Nada foi enviado.';
+    const refuse = (code: string | null) =>
+      mocks.sync.mockRejectedValueOnce(new MercadoLivreClientHttpError(refusal, 403, code));
+
+    it('keeps the approval ready to send when the login was not recent enough', async () => {
+      refuse('ML_LOGIN_RECENTE_NECESSARIO');
+      const applied: Proposal = { ...proposal, status: 'applied' };
+      const ack = vi.spyOn(consoleApi, 'sent').mockResolvedValue(applied);
+      mount(proposal);
+      fireEvent.click(button(open));
+      fireEvent.click(button('Enviar agora'));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Enviar agora' })).toBeNull(),
+      );
+      expect(ack).not.toHaveBeenCalled();
+      expect(onResult).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: receipt })).toBeNull();
+
+      mocks.sync.mockResolvedValueOnce({
+        status: 'completed',
+        operationId: id,
+        chartIndex: 0,
+        validationErrors: [],
+      });
+      fireEvent.click(button(open));
+      fireEvent.click(button('Enviar agora'));
+      await waitFor(() => expect(onResult).toHaveBeenCalledWith(applied));
+      expect(ack).toHaveBeenCalledExactlyOnceWith(proposal, 'applied', undefined);
+      expect(mocks.sync).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
+
+    it.each([null, 'ML_REAUTH_REQUIRED'])(
+      'records another 403 (code %s) as unconfirmed and does not offer to send again',
+      async (code) => {
+        refuse(code);
+        const ack = vi
+          .spyOn(consoleApi, 'sent')
+          .mockResolvedValue({ ...proposal, status: 'unconfirmed' });
+        mount(proposal);
+        fireEvent.click(button(open));
+        fireEvent.click(button('Enviar agora'));
+        await waitFor(() =>
+          expect(ack).toHaveBeenCalledExactlyOnceWith(proposal, 'unconfirmed', refusal),
+        );
+        expect(screen.queryByRole('button', { name: open })).toBeNull();
+        expect(button(receipt)).toBeTruthy();
+      },
+    );
   });
   it('pairs private thumbnails with the proposed order instead of the upload order', async () => {
     const first = { ...buildFotoRefsFromArquivoId('one'), variantePath: null };
@@ -444,6 +573,63 @@ describe('catalog review', () => {
     expect(screen.getByText('Removida da posição 1')).toBeTruthy();
     expect(screen.getByText('1 · Antes na posição 2')).toBeTruthy();
     expect(photo).not.toHaveBeenCalled();
+  });
+  it('separates photos kept as references from removed ones, and names a restored photo', () => {
+    const foto = (id: string) => ({ ...buildFotoRefsFromArquivoId(id), variantePath: null });
+    const [kept, archived, removed, restored] = ['kept', 'archived', 'removed', 'restored'].map(
+      foto,
+    ) as [Foto, Foto, Foto, Foto];
+    mount({
+      ...base,
+      tool: 'organizar_fotos',
+      preview: {
+        before: [archived, removed, kept],
+        after: [kept, restored],
+        uploadIds: [],
+        fotosNovas: [],
+        removidas: [0, 1],
+        arquivadas: [0],
+        restauradas: [
+          { arquivoId: 'restored', arquivoOuterRef: restored.arquivoOuterRef, variantePath: null },
+        ],
+      },
+    });
+    expect(screen.getByText('Vão para as referências')).toBeTruthy();
+    expect(screen.getByText('Sai da posição 1')).toBeTruthy();
+    expect(screen.getByText('Fotos removidas')).toBeTruthy();
+    expect(screen.getByText('Removida da posição 2')).toBeTruthy();
+    expect(screen.queryByText('Removida da posição 1')).toBeNull();
+    expect(screen.getByText('1 · Antes na posição 3')).toBeTruthy();
+    expect(screen.getByText('2 · Restaurada das referências')).toBeTruthy();
+    expect(screen.queryByText('arquivadas')).toBeNull();
+  });
+  it('shows the recipe of each variation of propor_kit by name, without opening anything', () => {
+    const side = (nome: string, componentes: unknown[]) => ({ nome, sku: nome, componentes });
+    mount({
+      ...base,
+      tool: 'propor_kit',
+      preview: {
+        produtoId: 'k',
+        antes: side('KIT', []),
+        depois: side('KIT', [{ produtoId: 'c', quantidade: 1 }]),
+        variacoes: [
+          {
+            produtoId: 'kp',
+            // Same name and quantity, another product: still a change.
+            antes: side('KIT-P', [{ produtoId: 'velho', quantidade: 2 }]),
+            depois: side('KIT-P', [{ produtoId: 'cp', quantidade: 2 }]),
+          },
+        ],
+        componentes: [
+          { produtoId: 'c', nome: 'Camisa', sku: 'CAM', custo: 10 },
+          { produtoId: 'cp', nome: 'Camisa P', sku: 'CAM-P', custo: 10 },
+          { produtoId: 'velho', nome: 'Camisa P', sku: 'OLD-P', custo: 9 },
+        ],
+      },
+    });
+    const table = screen.getByRole('table', { name: 'Componentes: KIT-P – KIT-P' });
+    expect(within(table).getByRole('cell', { name: 'CAM-P' })).toBeTruthy();
+    expect(screen.getByText('Composição atual: 2 × Camisa P')).toBeTruthy();
   });
   it('lists videos and attachments by name and never asks for a private photo', () => {
     const photo = vi.spyOn(consoleApi, 'photo');
