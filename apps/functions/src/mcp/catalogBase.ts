@@ -133,14 +133,14 @@ export function guardFamily(family: Family) {
 /**
  * The products screen's rule, on the stored family: every real variation of a kit
  * has its own components. A name or price edit must not pass over a kit that sells
- * without moving stock, on either surface.
+ * without moving stock, on either surface. `null` when nothing is missing.
  */
-export function exigirComposicaoDaFamilia({
+export function composicaoFaltandoNaFamilia({
   parent,
   children,
-}: Pick<Family, 'parent' | 'children'>) {
+}: Pick<Family, 'parent' | 'children'>): string | null {
   const raiz = { ...parent.data, id: parent.id };
-  if (!raiz.ehKit) return;
+  if (!raiz.ehKit) return null;
   const faltando = variacoesSemComposicao(
     variacoesComComposicao(
       children.map(({ id, data }) => ({
@@ -149,11 +149,15 @@ export function exigirComposicaoDaFamilia({
       })),
     ),
   );
-  if (faltando.length)
-    throw new McpError(
-      mensagemVariacoesSemComposicao(faltando) +
-        ' Use propor_kit com uma composição por variação antes de outras alterações.',
-    );
+  return faltando.length
+    ? mensagemVariacoesSemComposicao(faltando) +
+        ' Use propor_kit com uma composição por variação antes de outras alterações.'
+    : null;
+}
+/** {@link composicaoFaltandoNaFamilia} as a refusal, for a call about ONE family. */
+export function exigirComposicaoDaFamilia(family: Pick<Family, 'parent' | 'children'>) {
+  const faltando = composicaoFaltandoNaFamilia(family);
+  if (faltando) throw new McpError(faltando);
 }
 
 export async function readExtra(ctx: ToolContext, id: string) {

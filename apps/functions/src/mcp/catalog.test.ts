@@ -1529,6 +1529,35 @@ describe('preços', () => {
       expect(result.blocked?.[0]).toMatch(/Loja Integrada/);
     }
   });
+  it('um kit com variações sem composição bloqueia só a própria linha do lote', async () => {
+    const kit = {
+      ehKit: true,
+      componentesKit: { b: { quantidade: 1 } },
+      componentesKitKeys: ['b'],
+    };
+    const { run } = setup({
+      ...family,
+      ...list,
+      'produtos/a': { nome: 'A', sku: 'A', custo: 5, filhoUnicoId: 'b' },
+      'produtos/b': { nome: 'B', sku: 'A-UN', paiId: 'a' },
+      'produtos/k': { nome: 'Kit', sku: 'K', precos: prices, custo: 5, ...kit },
+      // Both stored shapes: a complete variation, and a legacy one not even marked as a kit.
+      'produtos/kp': { nome: 'Kit P', sku: 'K-P', paiId: 'k', precos: prices, ...kit },
+      'produtos/km': { nome: 'Kit M', sku: 'K-M', paiId: 'k', precos: prices, ehKit: false },
+    });
+    const lote = { ...input, produtoIds: ['p', 'k'] };
+    for (const tool of ['simular_precos', 'propor_precos']) {
+      const { preview, blocked, apply } = await run(tool, lote);
+      expect(blocked).toEqual([expect.stringMatching(/^k — .*Sem componentes: K-M – Kit M\./)]);
+      expect(apply).toBeUndefined();
+      expect((preview as { alteracoes: Row[] }).alteracoes).toMatchObject([
+        { produtoId: 'p', precoNovo: 120, erro: null },
+        { produtoId: 'k', erro: expect.stringMatching(/Use propor_kit/) },
+      ]);
+    }
+    // The healthy product alone is still approvable.
+    expect((await run('propor_precos', input)).apply).toBeDefined();
+  });
   it('recusa listas inativas e lotes sem seleção explícita de até 50 pais', async () => {
     const { run } = setup({ ...family, 'listaDePrecos/varejo': { nome: 'Inativa', ativo: false } });
     await expect(run('propor_precos', input)).rejects.toThrow(/inativa/);
