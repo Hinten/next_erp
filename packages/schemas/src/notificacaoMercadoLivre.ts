@@ -6,12 +6,6 @@ import {
   notificationResilienceFields,
 } from './shared/notificationResilience';
 
-// Mirror `PERM.integracao` from @delfrance/auth (duplicated locally to avoid a
-// circular dep — same approach as cargo.ts / deposito.ts).
-const PERM_INTEGRACAO_READ = 1n << 56n;
-const PERM_INTEGRACAO_WRITE = 1n << 57n;
-const PERM_INTEGRACAO_DELETE = 1n << 58n;
-
 /**
  * `notificacoesMercadoLivre` (TOP-LEVEL) — the **failures-only** inbound webhook
  * log. Mercado Livre POSTs a tiny pointer `{_id, resource, user_id, topic,
@@ -34,19 +28,13 @@ const PERM_INTEGRACAO_DELETE = 1n << 58n;
  * retry counter `tentativas` (distinct from ML's own delivery `attempts`),
  * `erro`, and `processedAt` (the last-attempt time — the sweep's window gate).
  *
- * ⚠️ **LEGACY-PARITY registration — remove with the Flutter decommission (#829).**
- * The new app reaches this collection only through the Admin SDK (the receiver
- * route and the nested functions), which bypasses rules, so on its own merits it
- * would stay unregistered and default-denied like its Mercado Pago and WhatsApp
- * siblings. It is registered in `ALL_DOMAINS` purely for literal parity with the
- * legacy ruleset (`match /notificacoesMercadoLivre`, perm code `m4`,
- * `.old/firestore.rules:186-191`), so that deploying the generated ruleset
- * cannot deny the legacy Flutter app anything it has today. ⚠️ That parity buys
- * this app nothing — there is no dual run (root `CLAUDE.md` rule 8), so the
- * registration is surface #829 removes. Registration also
- * required a carve-out in `shared/notificationResilience.test.ts`, whose blanket
- * guard otherwise forbids any `notificac*` path in `ALL_DOMAINS` — that guard
- * still bites for Mercado Pago and WhatsApp. See #783.
+ * **Admin-only / default-deny**, like its Mercado Pago and WhatsApp siblings.
+ * The app reaches this collection only through the Admin SDK (the receiver
+ * route and the nested functions), which bypasses rules. It is not exported as
+ * a `{ schema, meta }` DomainSchema and not in `ALL_DOMAINS`, so rules-gen emits
+ * no match block and Firestore default-denies every client read and write.
+ * `shared/notificationResilience.test.ts` forbids any `notificac*` path in
+ * `ALL_DOMAINS`.
  */
 
 /**
@@ -99,19 +87,13 @@ export type NotificacaoMercadoLivre = z.infer<typeof notificacaoMercadoLivreSche
 
 export const notificacaoMercadoLivreMeta: CollectionMetadata = {
   collectionPath: 'notificacoesMercadoLivre',
-  // LEGACY-CLIENT grant (#829) — see the docstring above. Legacy perm `m4`;
-  // reusing the `integracao` bits keeps existing claim-holders working, exactly
-  // as `brandShopee` does.
+  // No client domain grants these bits — placeholder values, as on
+  // `credenciaisIntegracaoMeta`. Not registered in `ALL_DOMAINS`: default-deny.
   permissions: {
-    read: PERM_INTEGRACAO_READ,
-    write: PERM_INTEGRACAO_WRITE,
-    delete: PERM_INTEGRACAO_DELETE,
+    read: 0n,
+    write: 0n,
+    delete: 0n,
   },
-};
-
-export const notificacaoMercadoLivre = {
-  schema: notificacaoMercadoLivreSchema,
-  meta: notificacaoMercadoLivreMeta,
 };
 
 /** The `resource_id` — last path segment of `resource` (old computed getter). */

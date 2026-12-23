@@ -13,6 +13,8 @@ import {
   type DiaDaSemana,
   type HorarioDeCorte,
 } from './intFrete';
+import * as barrel from './index';
+import { ALL_DOMAINS } from './registry';
 
 /* -------------------------------------------------------------------------- */
 /*      Golden-doc round-trips — fixtures shaped exactly as Flutter writes    */
@@ -734,13 +736,19 @@ describe('metas', () => {
       write: 1n << 89n,
       delete: 1n << 90n,
     });
-    // Token reads deliberately require frete.write (credentials), delete uses
-    // the dedicated delete bit.
-    expect(tokenMelEnvMeta.permissions).toEqual({
-      read: 1n << 89n,
-      write: 1n << 89n,
-      delete: 1n << 90n,
-    });
+  });
+
+  it('tokenMelEnv is admin-only / default-deny: zero perms, unregistered', () => {
+    // The token doc holds live credentials. No client domain grants these
+    // bits; the domain is left out of ALL_DOMAINS so rules-gen emits no block
+    // and Firestore default-denies every client. Only the Admin SDK reaches it.
+    expect(tokenMelEnvMeta.permissions).toEqual({ read: 0n, write: 0n, delete: 0n });
+    expect(ALL_DOMAINS.map((d) => d.meta.collectionPath)).not.toContain(
+      'int_frete/{intFreteId}/tokenMelEnv',
+    );
+    // No `{ schema, meta }` pair in the barrel either: `registry.test.ts`
+    // would otherwise demand the registration back.
+    expect(barrel).not.toHaveProperty('tokenMelEnv');
   });
 });
 

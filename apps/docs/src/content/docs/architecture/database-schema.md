@@ -396,7 +396,7 @@ Melhor Envios, owns an OAuth-token subcollection whose reads require the freight
 ```mermaid
 erDiagram
   int_frete }o--|| filiais : "filialIntegracaoFreteOuterRef"
-  int_frete ||--o{ tokenMelEnv : "sub: tokenMelEnv (cascade)"
+  int_frete ||--o{ tokenMelEnv : "sub: tokenMelEnv (cascade; admin-only, default-deny)"
 
   int_frete {
     string tipo "INTEGRACOES_FRETE slug"
@@ -424,10 +424,11 @@ no match block and Firestore default-denies them — they are Admin-SDK-only. It
 `integracao` permissions. Each `produtos` doc also carries the seven
 marketplace-link subcollections (loose pass-through, written by Flutter).
 
-Two `integracao` fields are **server-owned** (`integracaoMeta.serverOwnedFields`):
-`user_id` (Mercado Livre) and `selling_partner_id` (Amazon). Both are a webhook
-routing key, so the generated rules let a client create them only as `null` (or
-omit them) and never update them — superuser included. `selling_partner_id` is
+Three `integracao` fields are **server-owned** (`integracaoMeta.serverOwnedFields`):
+`user_id` (Mercado Livre), `selling_partner_id` (Amazon) and `shop_id` (Shopee).
+Each binds a conta to one provider account and is written only by that channel's
+OAuth callback, so the generated rules let a client create them only as `null`
+(or omit them) and never update them — superuser included. `selling_partner_id` is
 written only by the Amazon OAuth callback (`apps/amazon`) through the Admin SDK,
 and step 3's routing finds a conta by `tipo == amazon && selling_partner_id == X &&
 ativo == true` (index `integracao (tipo, selling_partner_id, ativo)`).
@@ -443,17 +444,12 @@ refresh token minted the stored access token) and `reconexaoPendente` (the park:
 `desdeMs`, `status`, `codigoLwa`, `refCredencial`), and it is **strict** — a
 hand-added key makes the document read as corrupt.
 
-⚠️ The legacy Mercado Livre token stores `token6h` and `tokenDuravel` are the one
-exception to that deny-all posture. They **are** registered, on the `integracao`
-permission bits, because the legacy Flutter client writes them from its OAuth
-connect screen and reads `tokenDuravel` on every ML action screen — leaving them
-out would retire the Flutter ML UI the day the generated ruleset deploys (#783).
-The grant makes a live ML `refresh_token` **client-readable**, matching what the
-deployed legacy ruleset already does, and is reverted by #829. ⚠️ That trade was
-priced against a dual run that does not exist: no client of *this* app needs the
-grant, so #829 is removing surface that never had a reason to be here. The same
-issue covers the two other such registrations, `notificacoesMercadoLivre` and
-top-level `questionsML`.
+The Mercado Livre token stores `token6h` and `tokenDuravel` follow the same
+deny-all posture: neither is registered, so no client reads or writes them. They
+keep the legacy Flutter wire shape because the migrated corpus is stored in it,
+and `apps/mercado-livre` reads and writes `tokenDuravel` through the Admin SDK.
+The same holds for `int_frete/{}/tokenMelEnv` (Melhor Envio) and for the two
+top-level Mercado Livre queues, `notificacoesMercadoLivre` and `questionsML`.
 
 ```mermaid
 erDiagram
@@ -469,8 +465,8 @@ erDiagram
   integracao }o--o| operacao : "operacao/operacaoDevolucaoOuterRef"
   integracao }o--o| depositos : "depositoOuterRef"
   integracao ||--o{ credenciais : "sub: credenciais (admin-only, default-deny)"
-  integracao ||--o{ token6h : "sub: token6h (legacy ML, legacy-grant only)"
-  integracao ||--o{ tokenDuravel : "sub: tokenDuravel (legacy ML, legacy-grant only)"
+  integracao ||--o{ token6h : "sub: token6h (legacy ML shape; admin-only, default-deny)"
+  integracao ||--o{ tokenDuravel : "sub: tokenDuravel (legacy ML shape; admin-only, default-deny)"
   integracao ||--o{ brandshopee : "sub: brandshopee (Shopee brand cache)"
 
   produtos ||--o{ marketplace_links : "7 subs: produtoMercadoLivre, prodshopee, …"
@@ -491,6 +487,7 @@ erDiagram
     bool ativo
     int user_id "server-owned (Mercado Livre)"
     string selling_partner_id "server-owned (Amazon)"
+    int shop_id "server-owned (Shopee)"
   }
 ```
 
@@ -562,20 +559,15 @@ subcollection, and its key outgoing references. Subcollection paths use
 | enviNfeMsg | `filiais/{filialId}/enviNfe` | sub | — |
 | inutNumeracao | `filiais/{filialId}/inutilizacao` | sub | — |
 | intFrete | `int_frete` | top | `filialIntegracaoFreteOuterRef` → filiais |
-| tokenMelEnv | `int_frete/{intFreteId}/tokenMelEnv` | sub | — |
 | arquivo | `arquivos` | top | — |
-| token6h ⚠️ | `integracao/{integracaoId}/token6h` | sub | — |
-| tokenDuravel ⚠️ | `integracao/{integracaoId}/tokenDuravel` | sub | — |
-| notificacaoMercadoLivre ⚠️ | `notificacoesMercadoLivre` | top | — |
-| questionMercadoLivre ⚠️ | `questionsML` | top | `contaMercadoLivreQuestionOuterRef` → integracao |
-
-⚠️ = **legacy-grant only**, removed by #829. See the Mercado Livre note above.
 
 Collections intentionally **absent** from `ALL_DOMAINS` so the rules generator
 default-denies them (Admin-SDK-only): `integracao/{}/credenciais`,
 `integracao/{}/credenciaisWhatsapp`, `integracao/{}/credenciaisLojaIntegrada`,
-`metodo_pgto/{}/credenciais`, `filiais/{}/certificadoSecreto`, and the Mercado
-Pago / WhatsApp notification logs. The full picture of what the generated
+`integracao/{}/token6h`, `integracao/{}/tokenDuravel`,
+`int_frete/{}/tokenMelEnv`, `metodo_pgto/{}/credenciais`,
+`filiais/{}/certificadoSecreto`, the Mercado Livre / Mercado Pago / WhatsApp
+notification logs, and `questionsML`. The full picture of what the generated
 ruleset does and does not grant, measured against the legacy Flutter ruleset, is in
 [Legacy ruleset coverage](/architecture/legacy-rules-coverage/).
 
