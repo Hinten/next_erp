@@ -3,8 +3,8 @@
  * of one main product in one Loja Integrada conta (master plan step 11). Requires
  * `PERM.integracao.read`. The answer is built by `lib/lojaIntegrada/anuncio/cartaoAnuncio.ts`.
  *
- * - 200 `respostaAnuncioLiSchema`, never cached: the web asks again while a job runs, so the route
- *   writes no line. An inactive conta, a closed valve and a closed read switch answer it too: the
+ * - 200 `respostaAnuncioLiSchema`, never cached and with no log line: it is meant to be asked again
+ *   while a job runs. An inactive conta, a closed valve and a closed read switch answer it too: the
  *   card still shows what is stored.
  * - 401/403 (the caller) and 400 `LI_ID_INVALIDO` (either id outside its grammar), before any read.
  * - 404 `LI_CONTA_NAO_ENCONTRADA`, 404 `LI_PRODUTO_NAO_ENCONTRADO`, and 422 `LI_ANUNCIO_RECUSADO`

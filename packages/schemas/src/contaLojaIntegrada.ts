@@ -155,7 +155,7 @@ export const CODIGO_ERRO_LI = {
   validadeDistante: 'LI_VALIDADE_DISTANTE',
   /** 404 — no conta with this id, or it is not a Loja Integrada conta. */
   contaNaoEncontrada: 'LI_CONTA_NAO_ENCONTRADA',
-  /** 409 — the conta is inactive (only the flows refuse it; the routes do not). */
+  /** 409 — the conta is inactive. */
   contaInativa: 'LI_CONTA_INATIVA',
   /** 409 — the conta holds no token. */
   credencialAusente: 'LI_CREDENCIAL_AUSENTE',
@@ -251,8 +251,8 @@ export const CODIGO_ERRO_LI = {
    */
   estoqueDesligado: 'LI_ESTOQUE_DESLIGADO',
   /**
-   * 503 — the backend's Cloud Tasks valve (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: the stock
-   * routes and the price routes enqueue nothing. A deployment decision; retrying does not help.
+   * 503 — the backend's Cloud Tasks valve (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: a route
+   * that enqueues does nothing. A deployment decision; retrying does not help.
    */
   tarefasDesligadas: 'LI_TAREFAS_DESLIGADAS',
   /**
@@ -301,8 +301,9 @@ export const CODIGO_ERRO_LI = {
    */
   fichaDesatualizada: 'LI_FICHA_DESATUALIZADA',
   /**
-   * 422 — the produto cannot be sent as it is; the envelope's `recusas` says why. Nothing was
-   * enqueued. The typed card was saved exactly when `fichaEm` is there.
+   * 422 — the produto cannot be sent as it is, or is a variation asked for its card; the envelope's
+   * `recusas` says why. Nothing was enqueued. The typed card was saved exactly when `fichaEm` is
+   * there.
    */
   anuncioRecusado: 'LI_ANUNCIO_RECUSADO',
   /**
@@ -460,8 +461,8 @@ export type RespostaRemocaoCredencialLi = z.infer<typeof respostaRemocaoCredenci
  * - `limite` and `encontrados` — the manual stock or price push's cap and the
  *   children it found before it stopped looking (a LOWER bound), on
  *   `LI_SELECAO_EXCEDE_LIMITE` only (step 12);
- * - `recusas` — why a listing cannot be sent, one entry per problem, on the 422 of
- *   `publicar` (step 11);
+ * - `recusas` — why a listing is refused, one entry per problem, on
+ *   `LI_ANUNCIO_RECUSADO` (step 11);
  * - `fichaEm` — when that click's card was saved, on every envelope of a click
  *   that saved it (a 500 without this envelope may have saved it too); on
  *   `LI_FICHA_DESATUALIZADA`, the stored card's own stamp (step 11).

@@ -88,7 +88,10 @@ export type RespostaDesvincularLi = z.infer<typeof respostaDesvincularLiSchema>;
  */
 export const respostaAnuncioLiSchema = z.object({
   modo: z.string(),
-  /** This family's key in the test list, while the sends are in test. */
+  /**
+   * This family's entry for the test list, whether it is listed or not; `null` while the valve is
+   * `off`, or `on` for every product. Whether its sends are in test is `modo`.
+   */
   chaveCanario: z.string().nullable(),
   emAndamento: z.boolean(),
   estado: z.string().nullable(),

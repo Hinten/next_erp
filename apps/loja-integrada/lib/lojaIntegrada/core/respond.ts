@@ -431,8 +431,7 @@ export function respostaEstoqueDesligado(): NextResponse {
 
 /**
  * 503 `LI_TAREFAS_DESLIGADAS` — this backend's Cloud Tasks valve
- * (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: the stock and price routes answer it before any
- * read, with nothing enqueued (steps 12 and 13).
+ * (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: a route that enqueues does nothing.
  */
 export function respostaTarefasDesligadas(): NextResponse {
   return respostaLi(
