@@ -81,6 +81,7 @@ describe('@delfrance/schemas: the root entry stays apart from amazon-ficha', () 
   it('positive control: the same walk from the subpath does reach them', () => {
     const arquivos = alcancados('./amazon-ficha').filter(daFicha);
     expect(arquivos).toContain('amazonFicha/index.ts');
+    expect(arquivos).toContain('amazonFicha/projecao.ts');
     expect(arquivos).toContain('amazonFicha/validar.ts');
     expect(arquivos).toContain('amazonFicha/jsonCanonico.ts');
     expect(arquivos).toContain('amazonFicha/textoJson.ts');
