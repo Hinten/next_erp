@@ -11,6 +11,7 @@ import {
   MercadoLivreHttpError,
   type MlRequestEndpoint,
   MercadoLivreNetworkError,
+  MercadoLivrePathParamError,
   MercadoLivreReauthRequiredError,
   MercadoLivreValidationError,
 } from '@delfrance/integrations-mercado-livre';
@@ -175,6 +176,12 @@ function toResponse(err: KnownError): NextResponse {
   if (err instanceof MercadoLivreReauthRequiredError) {
     // The stored grant is dead — the account must reconnect via OAuth.
     return NextResponse.json({ error: err.message, code: 'ML_REAUTH_REQUIRED' }, { status: 409 });
+  }
+  if (err instanceof MercadoLivrePathParamError) {
+    // An identifier that cannot be one path segment — refused by the client
+    // before any request left, so it is the caller's input, not an upstream
+    // failure. The message names the parameter and never the value.
+    return NextResponse.json({ error: err.message, code: 'ML_INVALID_ID' }, { status: 400 });
   }
   if (err instanceof MercadoLivreValidationError) {
     // ML returned an unexpected shape (a field changed) — upstream problem.

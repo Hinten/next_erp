@@ -47,6 +47,7 @@ vi.mock('@delfrance/data/admin/collections', () => {
 });
 
 const { buildWhatsappHealth } = await import('./health');
+const { WhatsappContaNotConfiguredError } = await import('./whatsapp');
 
 const NOW = 1_700_000_000_000;
 
@@ -82,7 +83,12 @@ beforeEach(() => {
     integracaoId: 'i1',
     // `wa_id` carries the same value as phoneNumberId (the documented norm) —
     // the notificacoes_failed check keys on IT, not on phoneNumberId.
-    conta: { phoneNumberId: 'PID', wa_id: 'PID', waba_id: 'WABA', verificado: false },
+    conta: {
+      phoneNumberId: '106540352242922',
+      wa_id: '106540352242922',
+      waba_id: '102290129340398',
+      verificado: false,
+    },
     store: { load: h.load },
   });
   h.conversaGet.mockResolvedValue({
@@ -132,7 +138,7 @@ describe('buildWhatsappHealth — all green', () => {
   it('does not self-heal when the account is already verified', async () => {
     h.loadCtx.mockResolvedValue({
       integracaoId: 'i1',
-      conta: { phoneNumberId: 'PID', waba_id: 'WABA', verificado: true },
+      conta: { phoneNumberId: '106540352242922', waba_id: '102290129340398', verificado: true },
       store: { load: h.load },
     });
     await buildWhatsappHealth({} as never, 'i1', {
@@ -208,7 +214,7 @@ describe('buildWhatsappHealth — token / status matrix', () => {
   it('phone probe skipped when phoneNumberId is null; notificacoes skipped without wa_id', async () => {
     h.loadCtx.mockResolvedValue({
       integracaoId: 'i1',
-      conta: { phoneNumberId: null, wa_id: null, waba_id: 'WABA', verificado: false },
+      conta: { phoneNumberId: null, wa_id: null, waba_id: '102290129340398', verificado: false },
       store: { load: h.load },
     });
     const health = await buildWhatsappHealth({} as never, 'i1', {
@@ -223,7 +229,12 @@ describe('buildWhatsappHealth — token / status matrix', () => {
   it('notificacoes_failed keys on wa_id — a receive-only conta (phoneNumberId null) is still counted', async () => {
     h.loadCtx.mockResolvedValue({
       integracaoId: 'i1',
-      conta: { phoneNumberId: null, wa_id: 'WEBHOOK_PID', waba_id: 'WABA', verificado: false },
+      conta: {
+        phoneNumberId: null,
+        wa_id: 'WEBHOOK_PID',
+        waba_id: '102290129340398',
+        verificado: false,
+      },
       store: { load: h.load },
     });
     h.countGet.mockResolvedValue({ data: () => ({ count: 2 }) });
@@ -239,11 +250,80 @@ describe('buildWhatsappHealth — token / status matrix', () => {
   });
 });
 
+describe('buildWhatsappHealth — ids that are not Graph node ids', () => {
+  const RECUSADOS: ReadonlyArray<[string, string]> = [
+    ['pontos e fragmento', '../me#'],
+    ['query', '106540352242922?fields=x'],
+    ['barra', '106540352242922/messages'],
+    ['pontos codificados', '%2e%2e'],
+    ['barra invertida', '..\\x'],
+    ['letras', 'PID'],
+    ['espaço', '106540352242922 '],
+    ['sinal', '+106540352242922'],
+    ['longo demais', '1'.repeat(33)],
+  ];
+
+  const contaCom = (conta: Record<string, unknown>) =>
+    h.loadCtx.mockResolvedValue({ integracaoId: 'i1', conta, store: { load: h.load } });
+
+  it.each(RECUSADOS)('refuses a phoneNumberId with %s before any Graph call', async (_r, id) => {
+    contaCom({ phoneNumberId: id, waba_id: '102290129340398', verificado: false });
+    const fetchFn = fakeFetch({});
+    await expect(
+      buildWhatsappHealth({} as never, 'i1', { fetch: fetchFn, env: FULL_ENV, now: () => NOW }),
+    ).rejects.toBeInstanceOf(WhatsappContaNotConfiguredError);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(h.load).not.toHaveBeenCalled();
+  });
+
+  it.each(RECUSADOS)('refuses a waba_id with %s before any Graph call', async (_r, id) => {
+    contaCom({ phoneNumberId: '106540352242922', waba_id: id, verificado: false });
+    const fetchFn = fakeFetch({});
+    await expect(
+      buildWhatsappHealth({} as never, 'i1', { fetch: fetchFn, env: FULL_ENV, now: () => NOW }),
+    ).rejects.toBeInstanceOf(WhatsappContaNotConfiguredError);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(h.load).not.toHaveBeenCalled();
+  });
+
+  // The near-miss half: all-digit ids at both ends of the accepted length are
+  // probed, and each Graph call names exactly the stored id.
+  it.each([
+    ['1', '2'],
+    ['106540352242922', '102290129340398'],
+    ['1'.repeat(32), '2'.repeat(32)],
+  ])('probes phone %s and WABA %s unchanged', async (phoneNumberId, wabaId) => {
+    contaCom({ phoneNumberId, wa_id: phoneNumberId, waba_id: wabaId, verificado: true });
+    const fetchFn = fakeFetch({
+      phone: { status: 200, body: { status: 'CONNECTED' } },
+      subs: { status: 200, body: { data: [{ whatsapp_business_api_data: { id: 'app' } }] } },
+    });
+    await buildWhatsappHealth({} as never, 'i1', { fetch: fetchFn, env: FULL_ENV, now: () => NOW });
+
+    const caminhos = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
+      ([input]) => new URL(String(input)).pathname,
+    );
+    expect(caminhos.some((p) => p.endsWith(`/${phoneNumberId}`))).toBe(true);
+    expect(caminhos.some((p) => p.endsWith(`/${wabaId}/subscribed_apps`))).toBe(true);
+  });
+
+  it('an ABSENT id is still "not configured" — a skip, never a refusal', async () => {
+    contaCom({ phoneNumberId: null, wa_id: null, waba_id: null, verificado: false });
+    const health = await buildWhatsappHealth({} as never, 'i1', {
+      fetch: fakeFetch({}),
+      env: FULL_ENV,
+      now: () => NOW,
+    });
+    expect(check(health, 'phone_status').status).toBe('skip');
+    expect(check(health, 'webhook_subscription').status).toBe('skip');
+  });
+});
+
 describe('buildWhatsappHealth — webhook + verdicts', () => {
   it('subscription skip when waba_id is null → canReceive null', async () => {
     h.loadCtx.mockResolvedValue({
       integracaoId: 'i1',
-      conta: { phoneNumberId: 'PID', waba_id: null, verificado: false },
+      conta: { phoneNumberId: '106540352242922', waba_id: null, verificado: false },
       store: { load: h.load },
     });
     const health = await buildWhatsappHealth({} as never, 'i1', {

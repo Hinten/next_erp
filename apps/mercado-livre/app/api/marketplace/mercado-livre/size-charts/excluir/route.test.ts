@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MercadoLivreReauthRequiredError } from '@delfrance/integrations-mercado-livre';
 
-import { SizeChartNotFoundError } from '@/lib/marketplace/size-charts/sizeChartDelete';
+import {
+  SizeChartIdInvalidError,
+  SizeChartNotFoundError,
+} from '@/lib/marketplace/size-charts/sizeChartDelete';
 import { TabelaDeMedidasNotFoundError } from '@/lib/marketplace/size-charts/sizeChartSync';
 
 // verifyCaller / context loader / the delete op are mocked; the route's own
@@ -81,6 +84,55 @@ describe('POST /api/marketplace/mercado-livre/size-charts/excluir', () => {
     expect(deps).toMatchObject({ integracaoId: 'int-1' });
     expect(tabMediId).toBe('tm-1');
     expect(chartId).toBe('1594439');
+  });
+
+  it.each([
+    ['pontos e fragmento', '../users/me#'],
+    ['query', '1594439?x='],
+    ['barra', '1594439/rows'],
+    ['pontos codificados', '%2e%2e'],
+    ['barra invertida', '..\\x'],
+    ['id de linha', '1594439:1'],
+    ['letras', 'MLB1594439'],
+    ['espaço', '1594439 '],
+    ['longo demais', '1'.repeat(25)],
+    ['número', 1594439],
+  ])(
+    '400s on a chartId that is not an ML chart id (%s), before anything is read',
+    async (_rotulo, chartId) => {
+      const res = await POST(req({ ...VALID, chartId }));
+      expect(res.status).toBe(400);
+      expect(h.loadCtx).not.toHaveBeenCalled();
+      expect(h.requestSizeChartDeletion).not.toHaveBeenCalled();
+    },
+  );
+
+  it('400s on a tabMediId or integracaoId that is not a document id', async () => {
+    expect((await POST(req({ ...VALID, tabMediId: 'tm/1' }))).status).toBe(400);
+    expect((await POST(req({ ...VALID, integracaoId: 'int/1' }))).status).toBe(400);
+    expect(h.loadCtx).not.toHaveBeenCalled();
+    expect(h.requestSizeChartDeletion).not.toHaveBeenCalled();
+  });
+
+  // The near-miss half: the shapes that really occur still reach the operation.
+  it.each([
+    ['um dígito', { chartId: '1' }],
+    ['24 dígitos', { chartId: '1'.repeat(24) }],
+    ['auto-id legado', { tabMediId: 'aB3dE5fG7hI9jK1lM3nO', integracaoId: 'Zx9yW8vU7tS6rQ5pO4nM' }],
+  ])('accepts %s', async (_rotulo, over) => {
+    const body = { ...VALID, ...over };
+    expect((await POST(req(body))).status).toBe(200);
+    const [deps, tabMediId, chartId] = h.requestSizeChartDeletion.mock.calls[0]!;
+    expect(deps).toMatchObject({ integracaoId: body.integracaoId });
+    expect(tabMediId).toBe(body.tabMediId);
+    expect(chartId).toBe(body.chartId);
+  });
+
+  it('400s when the operation itself refuses the id', async () => {
+    h.requestSizeChartDeletion.mockRejectedValue(new SizeChartIdInvalidError());
+    const res = await POST(req(VALID));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Identificador da guia de tamanho inválido.' });
   });
 
   it('400s on missing fields, invalid JSON and non-object bodies', async () => {

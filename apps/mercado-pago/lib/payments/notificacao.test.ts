@@ -18,6 +18,7 @@ import {
   TASK_MAX_ATTEMPTS,
   defaultProcessDeps,
   handleNotificationTask,
+  processNotificationPayload,
   isPaymentTopic,
   parseNotificationBody,
   reprocessDeferredNotifications,
@@ -585,6 +586,73 @@ describe('handleNotificationTask', () => {
     expect(r.outcome).toBe('dropped');
     expect(deps.fetchPayment).not.toHaveBeenCalled();
     expect(db.docs(NOTIF).size).toBe(0);
+  });
+
+  describe('a paymentId that is not a Mercado Pago payment id', () => {
+    it.each([
+      ['pontos e fragmento', '../users/me#'],
+      ['query', '987?x='],
+      ['barra', '987/refunds'],
+      ['pontos codificados', '%2e%2e'],
+      ['barra invertida', '..\\x'],
+      ['letras', 'pay_987'],
+      ['espaço', '987 '],
+      ['sinal', '-987'],
+      ['decimal', '987.0'],
+      ['longo demais', '9'.repeat(21)],
+    ])('%s → dropped: no account lookup, no refetch, no persist', async (_rotulo, paymentId) => {
+      const db = new FakeDb();
+      seedMetodo(db, 'metodo-A', 55);
+      const deps = fakeDeps();
+      const r = await handleNotificationTask(asDb(db), payloadOf({ paymentId }), 0, deps);
+      expect(r).toMatchObject({
+        outcome: 'dropped',
+        kind: 'dropped',
+        detail: 'pagamento-id-invalido',
+      });
+      expect(deps.fetchPayment).not.toHaveBeenCalled();
+      expect(deps.reconcile).not.toHaveBeenCalled();
+      expect(db.docs(NOTIF).size).toBe(0);
+    });
+
+    it('is the same on the FINAL attempt — a drop is never persisted as a failure', async () => {
+      const db = new FakeDb();
+      seedMetodo(db, 'metodo-A', 55);
+      const deps = fakeDeps();
+      const r = await handleNotificationTask(
+        asDb(db),
+        payloadOf({ paymentId: '987/refunds' }),
+        TASK_MAX_ATTEMPTS - 1,
+        deps,
+      );
+      expect(r.outcome).toBe('dropped');
+      expect(db.docs(NOTIF).size).toBe(0);
+    });
+
+    it('never echoes the refused value', async () => {
+      const outcome = await processNotificationPayload(
+        asDb(new FakeDb()),
+        payloadOf({ paymentId: '../users/me#' }) as never,
+        fakeDeps(),
+      );
+      expect(outcome).toMatchObject({ kind: 'dropped', detail: 'pagamento-id-invalido' });
+      expect(JSON.stringify(outcome)).not.toContain('users');
+    });
+
+    // The near-miss half: every numeric id, at both ends of the accepted
+    // length, is still refetched with exactly that id and reconciled.
+    it.each(['1', '987', '174034247387', '9'.repeat(20)])(
+      'the numeric id %s still processes',
+      async (paymentId) => {
+        const db = new FakeDb();
+        seedMetodo(db, 'metodo-A', 55);
+        const deps = fakeDeps();
+        const r = await handleNotificationTask(asDb(db), payloadOf({ paymentId }), 0, deps);
+        expect(r).toMatchObject({ outcome: 'done', kind: 'reconciled' });
+        expect(deps.fetchPayment).toHaveBeenCalledWith(expect.anything(), 'metodo-A', paymentId);
+        expect(db.docs(NOTIF).size).toBe(0);
+      },
+    );
   });
 
   it('merchant_order topic → dropped, no persist', async () => {
@@ -1165,6 +1233,26 @@ describe('reprocessNotifications', () => {
     const n2 = db.docs(NOTIF).get('N2')!;
     expect(n2.status).toBe('parked');
     expect(n2.tentativas).toBe(MAX_TENTATIVAS);
+  });
+
+  it('deletes a STORED doc whose paymentId is not a payment id — and still reads it', async () => {
+    // The stored-notification schema is deliberately not tightened: a row
+    // written before the check must parse, be dropped, and leave the sweep.
+    const db = new FakeDb();
+    seedMetodo(db, 'metodo-A', 55);
+    seedFailed(db, 'N1', { processedAt: 1_000, paymentId: '987/refunds' });
+    seedFailed(db, 'N2', { processedAt: 1_000, paymentId: '222' }); // near-miss: a real id
+    const deps = fakeDeps();
+
+    const res = await reprocessNotifications(asDb(db), { now: 10_000, olderThanMs: 100 }, deps);
+
+    expect(res.errors).toEqual([]);
+    expect(res.outcomes.dropped).toBe(1);
+    expect(res.outcomes.reconciled).toBe(1);
+    expect(db.docs(NOTIF).has('N1')).toBe(false);
+    expect(db.docs(NOTIF).has('N2')).toBe(false);
+    expect(deps.fetchPayment).toHaveBeenCalledTimes(1);
+    expect(deps.fetchPayment).toHaveBeenCalledWith(expect.anything(), 'metodo-A', '222');
   });
 
   it('deletes a doc that now resolves to dropped (sandbox on refetch)', async () => {

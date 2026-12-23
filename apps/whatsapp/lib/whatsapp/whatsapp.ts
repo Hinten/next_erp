@@ -152,6 +152,22 @@ export interface WhatsappContext {
   buildClient(): Promise<WhatsAppClient>;
 }
 
+/**
+ * A Graph API node id as Meta issues it for a phone number or a WhatsApp
+ * Business Account: digits only.
+ *
+ * Both stored ids (`phoneNumberId`, `waba_id`) are typed by an operator and
+ * both become a path segment of a Graph call, so each is held to this shape at
+ * the point it is about to be used — see `phoneNumberId()` below and
+ * `health.ts`.
+ */
+const GRAPH_NODE_ID = /^\d{1,32}$/;
+
+/** Whether `value` is a {@link GRAPH_NODE_ID}. */
+export function isGraphNodeId(value: unknown): value is string {
+  return typeof value === 'string' && GRAPH_NODE_ID.test(value);
+}
+
 export async function loadWhatsappContext(
   db: Firestore,
   integracaoId: string,
@@ -181,6 +197,14 @@ export async function loadWhatsappContext(
     if (!id) {
       throw new WhatsappContaNotConfiguredError(
         `Integração ${integracaoId} sem phoneNumberId — número não configurado.`,
+      );
+    }
+    // It is the first path segment of every Graph call for this account, so it
+    // must be what Meta issues — a number. Anything else is a misconfigured
+    // conta, never an id to send.
+    if (!isGraphNodeId(id)) {
+      throw new WhatsappContaNotConfiguredError(
+        `Integração ${integracaoId} com phoneNumberId inválido — deve conter apenas dígitos.`,
       );
     }
     return id;

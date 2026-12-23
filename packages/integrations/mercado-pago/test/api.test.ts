@@ -86,6 +86,36 @@ describe('createMercadoPagoApi — happy paths', () => {
     expect(url).toBe('https://api.mercadopago.com/v1/payments/987654321');
   });
 
+  it('getPayment encodes the id — it stays ONE segment under /v1/payments/', async () => {
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse(PAYMENT),
+    );
+    const api = createMercadoPagoApi(cfg(fetchMock));
+    await api.getPayment('987/refunds?x=1#y');
+
+    const url = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(url.origin).toBe('https://api.mercadopago.com');
+    expect(url.pathname).toBe('/v1/payments/987%2Frefunds%3Fx%3D1%23y');
+    expect(url.search).toBe('');
+    expect(url.hash).toBe('');
+  });
+
+  // The near-miss half: a numeric id, as a number or as the text MP sometimes
+  // quotes it as, is requested byte-for-byte as before.
+  it.each([987654321, '174034247387'])(
+    'getPayment leaves the numeric id %s untouched',
+    async (id) => {
+      const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+        jsonResponse(PAYMENT),
+      );
+      const api = createMercadoPagoApi(cfg(fetchMock));
+      await api.getPayment(id);
+      expect(fetchMock.mock.calls[0]![0]).toBe(
+        `https://api.mercadopago.com/v1/payments/${String(id)}`,
+      );
+    },
+  );
+
   it('tolerates unknown extra fields (MP adds fields without notice)', async () => {
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
       jsonResponse({ ...USER, brand_new_mp_field: 42 }),
