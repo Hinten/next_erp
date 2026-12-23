@@ -243,6 +243,10 @@ export const PERM = {
 
 export const PERMISSOES_RELATORIOS_VENDAS = PERM.relatoriosVendas.read | PERM.pedido.read;
 
+/** The ranking page, the catalog's sales filter and the MCP tool ask for the same access. */
+export const PERMISSOES_RELATORIO_MAIS_VENDIDOS =
+  PERMISSOES_RELATORIOS_VENDAS | PERM.produto.read | PERM.integracao.read;
+
 export const PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE =
   PERM.integracao.read |
   PERM.produto.read |
