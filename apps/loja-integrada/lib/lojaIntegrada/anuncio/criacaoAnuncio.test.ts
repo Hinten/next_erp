@@ -308,6 +308,24 @@ describe('Enviar — what the POSTs of a new family carry, and what its links re
     }).toEqual(medidas);
   });
 
+  it.each([
+    ['only a size chart', null, '<p>P: 50</p>', '<p>P: 50</p>'],
+    [
+      'NEIGHBOUR: the ERP’s text and a size chart',
+      '<p>texto</p>',
+      '<p>P: 50</p>',
+      '<p>texto</p><br/><br/><p>P: 50</p>',
+    ],
+    ['NEAR-MISS: only a size chart that shows nothing', null, '<p>&nbsp;</p>', ''],
+  ])('the main product’s description, %s', async (_caso, descricao, tabela, enviada) => {
+    const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
+    const rig = novaFamilia({ familia: { descricao, raiz } });
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: tabela });
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.registroDosPosts[0]?.corpo.descricao_completa).toBe(enviada);
+  });
+
   it('a variation: its own name and slug, the brand, the main product’s measures', async () => {
     const rig = await publicar();
     const filho = rig.registroDosPosts[1]?.corpo ?? {};
