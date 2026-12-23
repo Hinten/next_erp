@@ -37,6 +37,7 @@ import {
 } from './catalogBase';
 import {
   auditarKit,
+  avisoComponenteFixo,
   avisoDivergencia,
   componentInfo,
   conferirTamanhoFixo,
@@ -240,6 +241,12 @@ async function newMembers(
     const automaticas = plans.filter((c) => !c.componentes);
     const generated = await sugerir(automaticas);
     warnings.push(...generated.warnings);
+    const fixo = await avisoComponenteFixo(
+      dependencies,
+      recipe.map,
+      automaticas.map((c) => ({ id: c.id, data: c.after })),
+    );
+    if (fixo) warnings.push(fixo);
     const nome = (c: ChildPlan) => c.after.sku || c.after.nome;
     const semSugestao = automaticas.filter(
       (c) => Object.keys(generated.porFilho[c.id] ?? {}).length !== Object.keys(recipe.map).length,
@@ -360,7 +367,7 @@ const proporProduto = catalogTool(
               dependencies,
               componentes,
               fixo,
-              'Envie variacoes para criar uma variação do kit para cada tamanho.',
+              'Envie variacoes para criar uma variação do kit para cada tamanho e use em componentes o produto pai de cada componente, não uma variação dele.',
             ),
           )
         : null;

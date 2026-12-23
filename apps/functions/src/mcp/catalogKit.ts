@@ -271,6 +271,39 @@ export function avisoDivergencia(
 
 export const kitTamanhoFixo = z.literal(true).optional();
 
+/** The ones, by name, that belong to a family with several variations to choose from. */
+async function comVariasOpcoes(components: Components, ids: string[]) {
+  const nomes: string[] = [];
+  for (const id of new Set(ids)) {
+    const item = components.products.get(id);
+    if (item && (await components.members(item.data.paiId ?? id)).length > 1)
+      nomes.push(rotulo(item));
+  }
+  return nomes;
+}
+
+/**
+ * The notice for suggestions made from ONE variation of a component, or `null`. The
+ * matcher keeps an exact variation as it is, so size M of a shirt goes into every size
+ * of the kit. A fixed-size accessory is legitimate, hence a notice and not a refusal.
+ */
+export async function avisoComponenteFixo(
+  components: Components,
+  recipe: ComponentesKit,
+  geradas: Pick<Item, 'id' | 'data'>[],
+) {
+  if (!geradas.length) return null;
+  const exatas = Object.keys(recipe).filter((id) => components.products.get(id)?.data.paiId);
+  const nomes = await comVariasOpcoes(components, exatas);
+  return nomes.length
+    ? 'A composição sugerida repete a mesma variação do componente (' +
+        nomes.join(', ') +
+        ') em: ' +
+        geradas.map(rotulo).join(', ') +
+        '. Se o componente deve acompanhar o tamanho ou a cor do kit, use em componentes o produto pai dele.'
+    : null;
+}
+
 /**
  * A kit without variations whose components come in several: either the kit is
  * missing its variations (an agent once picked size M for the whole kit), or its
@@ -283,13 +316,10 @@ export async function conferirTamanhoFixo(
   fixo: true | undefined,
   comoCriarVariacoes: string,
 ) {
-  const comEscolha: string[] = [];
-  for (const id of new Set(recipe.map((row) => row.produtoId))) {
-    const item = components.products.get(id);
-    if (!item) continue;
-    const familia = item.data.paiId ?? id;
-    if ((await components.members(familia)).length > 1) comEscolha.push(rotulo(item));
-  }
+  const comEscolha = await comVariasOpcoes(
+    components,
+    recipe.map((row) => row.produtoId),
+  );
   if (!comEscolha.length) return null;
   const nomes = comEscolha.join(', ');
   if (!fixo)

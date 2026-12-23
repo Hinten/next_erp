@@ -1125,13 +1125,38 @@ describe('kit', () => {
       for (const produtoId of ['a', 'c'])
         await expect(
           run('propor_produto', { ...identity, componentes: [{ produtoId, quantidade: 1 }] }),
-        ).rejects.toThrow(/têm variações: A.*Envie variacoes.*kitTamanhoFixo: true/);
+        ).rejects.toThrow(
+          /têm variações: A.*Envie variacoes.*o produto pai de cada componente.*kitTamanhoFixo: true/,
+        );
       const fixo = { componentes: [{ produtoId: 'c', quantidade: 1 }], kitTamanhoFixo: true };
       const { warnings } = await run('propor_produto', { ...identity, ...fixo });
       expect(warnings?.join(' ')).toMatch(/tamanhos fixos informados pelo agente: A-M/);
       await expect(run('propor_produto', { ...identity, ...fixo, variacoes })).rejects.toThrow(
         /kitTamanhoFixo vale só/,
       );
+    });
+
+    it('avisa quando a sugestão repete uma variação exata do componente em todo o kit', async () => {
+      const exata = { ...semMedidas, componentes: [{ produtoId: 'c', quantidade: 2 }] };
+      const { run, writes } = setup(comTamanhos);
+      const result = await run('propor_produto', exata);
+      result.apply!();
+      expect(chaves(writes, 'draft-v1')).toEqual(['c']);
+      expect(result.warnings).toContainEqual(
+        expect.stringMatching(/repete a mesma variação .*\(A-M\) em: C01-P, C01-M\..*produto pai/),
+      );
+      const avisos = async (input: Row, seed: Record<string, Row> = comTamanhos) =>
+        (await setup(seed).run('propor_produto', input)).warnings?.join(' ') ?? '';
+      // Only the variations that rely on the suggestion are named.
+      expect(await avisos({ ...exata, detalhesVariacoes: [detalhe('p', 'b')] })).toMatch(
+        /\(A-M\) em: C01-M\./,
+      );
+      // Silent when every recipe was sent, for the component's parent, and for a component
+      // with nothing to choose.
+      const proprias = [detalhe('p', 'b'), detalhe('m', 'c')];
+      expect(await avisos({ ...exata, detalhesVariacoes: proprias })).not.toMatch(/repete/);
+      expect(await avisos(semMedidas)).not.toMatch(/repete/);
+      expect(await avisos(semMedidas, { ...group, ...component })).not.toMatch(/repete/);
     });
 
     it('propor_kit num produto sem variações segue a mesma regra', async () => {
