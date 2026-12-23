@@ -17,9 +17,14 @@ const TABLE_HEIGHT = 440;
 // Shared by the header and every body row so columns stay aligned without a
 // real <table> (a real table can't have absolutely-positioned virtual rows).
 const COLUMN_TEMPLATE = '120px minmax(160px, 1fr) 110px 110px 110px 110px minmax(180px, 1.6fr)';
-/** With a floor table: a "Preço Piso" column, and room for the "piso" badge. */
+/**
+ * With a floor table: a "Preço Piso" column, and room for the "piso" badge.
+ * Narrower minimums than above so the extra column still fits a 1280px screen
+ * (960px with gaps and padding): the header sits outside the `ScrollArea`, so
+ * a sideways scroll would put the prices under the wrong titles.
+ */
 const COLUMN_TEMPLATE_PISO =
-  '120px minmax(160px, 1fr) 110px 110px 110px 160px 110px minmax(180px, 1.6fr)';
+  '100px minmax(120px, 1fr) 95px 95px 95px 140px 95px minmax(140px, 1.6fr)';
 
 function money(value: number | null): string {
   return value === null ? '—' : formatReais(value);
