@@ -271,12 +271,16 @@ async function lerNovoLi(
   return { produtoId, rotulo, sku, pai: false, paiIdLi, novo, gradeIds: [], opcoes: erp.opcoes };
 }
 
-/** The store ids this run already explains: its members', the ones it created, its orphans. */
-function idsConhecidosLi(e: EntradaDoPassoLi): Set<number> {
+/**
+ * The store ids this run already explains: its members', the ones it created, its orphans. The
+ * member being created has no link, so the id `ocultos` still holds for it is a product it was
+ * unlinked from: a stranger, to be read and judged like any other.
+ */
+function idsConhecidosLi(e: EntradaComMotorLi): Set<number> {
   const { membros, ocultos, orfaos } = e.doc;
   return new Set([
     ...membros.flatMap((m) => (m.idLi === null ? [] : [m.idLi])),
-    ...Object.values(ocultos),
+    ...Object.entries(ocultos).flatMap(([p, id]) => (p === e.passo.produtoId ? [] : [id])),
     ...Object.keys(orfaos ?? {}).map(Number),
   ]);
 }
