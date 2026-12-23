@@ -1,10 +1,8 @@
 'use client';
 
-import { signOut } from 'firebase/auth';
-import { useRouter } from 'next/navigation';
 import { Avatar, Group, Menu, Text, UnstyledButton } from '@mantine/core';
 import { useAuth } from '@/lib/auth';
-import { getFirebaseAuth } from '@/lib/firebase/client';
+import { signOutAndClearLocalData } from '@/lib/auth/signOut';
 
 function initials(email: string | null | undefined): string {
   if (!email) return '?';
@@ -14,13 +12,12 @@ function initials(email: string | null | undefined): string {
 
 export function UserMenu() {
   const { user } = useAuth();
-  const router = useRouter();
 
   if (!user) return null;
 
+  // Ends in a full page load, not a client navigation — see the helper.
   async function handleSignOut() {
-    await signOut(getFirebaseAuth());
-    router.replace('/login');
+    await signOutAndClearLocalData();
   }
 
   return (

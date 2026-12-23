@@ -800,6 +800,31 @@ describe('"ver no Mercado Livre" for a User-Products listing', () => {
     expect(h.notify).toHaveBeenCalledWith({ color: 'red', message: 'O anúncio não existe mais.' });
   });
 
+  it.each([
+    ['a script scheme', 'javascript:alert(1)'],
+    ['a data scheme', 'data:text/html,<b>x</b>'],
+    ['a path on this origin', '/produtos'],
+  ])('closes the tab and offers no anchor when the answer is %s', async (_caso, url) => {
+    h.links = [link('link-1', FAMILIA)];
+    h.client = { linkAnuncio: vi.fn(async () => ({ url })) };
+    const { aba } = stubWindowOpen();
+    renderEditor();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'ver no Mercado Livre' }));
+    });
+
+    expect(aba.location.replace).not.toHaveBeenCalled();
+    expect(aba.close).toHaveBeenCalledOnce();
+    expect(h.notify).toHaveBeenCalledWith({
+      color: 'red',
+      message: 'O Mercado Livre respondeu com um endereço inválido para este anúncio.',
+    });
+    // Not cached either: the control stays a button, never an anchor.
+    expect(screen.queryByRole('link', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'ver no Mercado Livre' })).toBeDefined();
+  });
+
   it('still resolves when the browser refused the tab, leaving an anchor to click', async () => {
     h.links = [link('link-1', FAMILIA)];
     h.client = {

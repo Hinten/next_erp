@@ -668,6 +668,29 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     [descriptors, virtualFilterFields, presetFilters, fieldOverrides, rankedFilter],
   );
 
+  // Every field a sort may name — what a `?sort=` arriving in the URL (or the
+  // remembered one) is checked against before it reaches the query's
+  // `orderBy`. It must list every way this component can itself produce a
+  // sort, or a link it wrote would stop reopening:
+  //  - a schema column's header (`toggleSort(d.key)`), for EVERY descriptor —
+  //    the column picker can show any of them, whatever is visible now;
+  //  - a virtual column's `sortField` (often a nested path the schema
+  //    descriptors do not list, e.g. `freteInicial.estado`);
+  //  - the `orderBy` prop, which seeds the sort state and so is written to the
+  //    URL from the first render;
+  //  - `meta.defaultQuery.orderBy`, the declared (and indexed) order.
+  // Adding a new source of sort fields means adding it here.
+  const sortFields = useMemo<ReadonlySet<string>>(
+    () =>
+      new Set<string>([
+        ...descriptors.map((d) => d.key),
+        ...virtualColumns.flatMap((v) => (v.sortField ? [v.sortField] : [])),
+        ...(orderBy ? [orderBy.field] : []),
+        ...(defaultQuery?.orderBy ?? []).map((o) => o.field),
+      ]),
+    [descriptors, virtualColumns, orderBy, defaultQuery],
+  );
+
   // URL-synced per-column filters + sort + search term (hydrated from the query
   // string, mirrored back via history.replaceState), plus the per-screen
   // sessionStorage memory that reopens this list where it was last left.
@@ -692,6 +715,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // Only claim `?q=` when this component actually renders the search box;
     // otherwise the param belongs to the page and must survive our URL sync.
     ownsSearch: !!searchConfig,
+    sortFields,
   });
 
   // "Carregar mais": grows the query limit by `resolvedPageSize` per click.

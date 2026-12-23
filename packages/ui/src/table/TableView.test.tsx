@@ -1118,6 +1118,65 @@ describe('TableView', () => {
     searchParamsRef.current = new URLSearchParams();
   });
 
+  it('ignores a ?sort= naming a field the table cannot sort by', () => {
+    searchParamsRef.current = new URLSearchParams('sort=campoQualquer:desc');
+    buildPipelineSpy.mockClear();
+    wrap(<TableView schema={testSchema} collection={fakeCollection()} db={{} as never} />);
+    // The query still ran — just never ordered by the field from the URL.
+    expect(buildPipelineSpy).toHaveBeenCalled();
+    for (const [, spec] of buildPipelineSpy.mock.calls) {
+      const fields = ((spec as { orderBy?: { field: string }[] }).orderBy ?? []).map(
+        (o) => o.field,
+      );
+      expect(fields).not.toContain('campoQualquer');
+    }
+    searchParamsRef.current = new URLSearchParams();
+  });
+
+  it('accepts a ?sort= on a virtual column sort field the schema does not list', () => {
+    searchParamsRef.current = new URLSearchParams('sort=frete.estado:desc');
+    buildPipelineSpy.mockClear();
+    wrap(
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        virtualColumns={[
+          { key: 'frete', label: 'Frete', renderCell: () => null, sortField: 'frete.estado' },
+        ]}
+      />,
+    );
+    expect(buildPipelineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        orderBy: [{ field: 'frete.estado', direction: 'desc' }],
+      }),
+    );
+    searchParamsRef.current = new URLSearchParams();
+  });
+
+  it('accepts a ?sort= on the field of the orderBy prop, even off-schema', () => {
+    // The prop seeds the sort state, so this table writes that field to the
+    // URL itself; the link it wrote must reopen.
+    searchParamsRef.current = new URLSearchParams('sort=meta.criadoEm:asc');
+    buildPipelineSpy.mockClear();
+    wrap(
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        orderBy={{ field: 'meta.criadoEm', direction: 'desc' }}
+      />,
+    );
+    expect(buildPipelineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        orderBy: [{ field: 'meta.criadoEm', direction: 'asc' }],
+      }),
+    );
+    searchParamsRef.current = new URLSearchParams();
+  });
+
   it('writes the sort to the URL via history.replaceState when a header is clicked', () => {
     searchParamsRef.current = new URLSearchParams();
     // The view mirrors filters/sort into the URL with window.history.replaceState

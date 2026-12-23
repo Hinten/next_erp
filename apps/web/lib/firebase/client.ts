@@ -1,4 +1,4 @@
-import { type FirebaseApp, getApps, initializeApp } from 'firebase/app';
+import { type FirebaseApp, FirebaseError, getApps, initializeApp } from 'firebase/app';
 import {
   type Auth,
   browserLocalPersistence,
@@ -8,10 +8,12 @@ import {
 } from 'firebase/auth';
 import {
   type Firestore,
+  clearIndexedDbPersistence,
   connectFirestoreEmulator,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
 } from 'firebase/firestore';
 import { type Functions, connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 import { type FirebaseStorage, getStorage } from 'firebase/storage';
@@ -89,7 +91,93 @@ export function getFirebaseFirestore(): Firestore {
   if (USE_FIREBASE_EMULATOR) {
     connectFirestoreEmulator(db, EMULATOR_HOST, 8080);
   }
+  // From here on this tab holds the shared cache, so it must hear when another
+  // tab removes it — see {@link clearFirestoreLocalCache}.
+  cacheChannel();
   return db;
+}
+
+/** Name of the cross-tab channel announcing that the local cache was removed. */
+export const FIRESTORE_CACHE_CHANNEL = 'erp:firestore-cache';
+
+/**
+ * How long {@link clearFirestoreLocalCache} waits for the browser to delete the
+ * cache database before moving on. The delete stays pending for as long as any
+ * tab still holds the database open, and the SDK gives it no deadline; without
+ * one, a single unresponsive tab would keep sign-out from ever finishing.
+ */
+export const FIRESTORE_CACHE_CLEAR_TIMEOUT_MS = 3_000;
+
+let channel: BroadcastChannel | undefined;
+
+/**
+ * The cross-tab channel, opened once per page — or `null` where the browser has
+ * none (and on the server pass).
+ *
+ * A message means ANOTHER tab removed the shared cache. The SDK reacts to that
+ * by shutting this tab's Firestore client down for good (it has to, or the
+ * delete could not proceed), and every later read or listener on it fails. A
+ * full reload is the only thing that gives the tab a working client again, so
+ * that is what the message does. A channel never delivers to the object that
+ * posted, so the tab doing the clearing does not reload itself.
+ */
+function cacheChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  if (!channel) {
+    channel = new BroadcastChannel(FIRESTORE_CACHE_CHANNEL);
+    channel.onmessage = () => window.location.reload();
+  }
+  return channel;
+}
+
+/**
+ * Remove what Firestore keeps on this machine — the IndexedDB persistent cache
+ * {@link getFirebaseFirestore} enables — and drop the singleton, so the next
+ * caller gets a fresh instance. Used at sign-out: the cache holds whatever the
+ * signed-in user read, and it would otherwise outlive the session.
+ *
+ * Never throws for a Firestore refusal and never waits past
+ * {@link FIRESTORE_CACHE_CLEAR_TIMEOUT_MS}: sign-out must complete either way.
+ * Answers whether the cache was confirmed removed.
+ *
+ * ⚠️ The order is the SDK's contract, not a preference: the cache can only be
+ * cleared on an instance that is terminated (or was never started).
+ *
+ * ⚠️ Every OTHER open tab loses its Firestore client when this runs — see
+ * {@link cacheChannel}, which is how those tabs recover.
+ */
+export async function clearFirestoreLocalCache(): Promise<boolean> {
+  const current = getFirebaseFirestore();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      terminateAndClear(current),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), FIRESTORE_CACHE_CLEAR_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    // Reset whatever happened: a terminated instance answers every call with an
+    // error, so it must never be handed out again.
+    if (db === current) db = undefined;
+    cacheChannel()?.postMessage('cleared');
+  }
+}
+
+/** Terminate, then clear. `false` when Firestore refuses either step. */
+async function terminateAndClear(firestore: Firestore): Promise<boolean> {
+  try {
+    await terminate(firestore);
+    await clearIndexedDbPersistence(firestore);
+    return true;
+  } catch (err) {
+    // Every Firestore failure is a `FirestoreError`, a `FirebaseError` subclass
+    // (the precondition one included). Anything else is a bug: let it surface.
+    if (!(err instanceof FirebaseError)) throw err;
+    console.warn('[firebase] local cache not cleared', err.code);
+    return false;
+  }
 }
 
 export function getFirebaseFunctions(): Functions {

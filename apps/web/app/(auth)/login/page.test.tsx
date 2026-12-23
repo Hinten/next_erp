@@ -101,13 +101,13 @@ describe('Login redirect', () => {
 
   it('keeps the destination when sign-in fails and the user retries', async () => {
     signIn.mockRejectedValueOnce(
-      new FirebaseError('auth/invalid-credential', 'Credenciais inválidas'),
+      new FirebaseError('auth/invalid-credential', 'Firebase: Error (auth/invalid-credential).'),
     );
     const updateAuth = renderLogin(destination);
     fillLogin();
     submitLogin();
 
-    expect(await screen.findByText('Credenciais inválidas')).toBeDefined();
+    expect(await screen.findByText('E-mail ou senha inválidos.')).toBeDefined();
     expect(replace).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -118,5 +118,37 @@ describe('Login redirect', () => {
 
     updateAuth(signedIn);
     expect(replace).toHaveBeenCalledExactlyOnceWith(destination);
+  });
+});
+
+describe('Login error text', () => {
+  async function failWith(code: string) {
+    signIn.mockRejectedValueOnce(new FirebaseError(code, `Firebase: Error (${code}).`));
+    renderLogin();
+    fillLogin();
+    submitLogin();
+    return (await screen.findByRole('alert')).textContent;
+  }
+
+  it.each(['auth/user-not-found', 'auth/wrong-password', 'auth/invalid-credential'])(
+    'shows the same fixed message for %s, never the raw one',
+    async (code) => {
+      const text = await failWith(code);
+      expect(text).toBe('E-mail ou senha inválidos.');
+      expect(text).not.toContain('auth/');
+      expect(text).not.toContain('Firebase');
+    },
+  );
+
+  it('says so when the failure is a rate limit, not the credentials', async () => {
+    expect(await failWith('auth/too-many-requests')).toBe(
+      'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
+    );
+  });
+
+  it('says so when the failure is the connection, not the credentials', async () => {
+    expect(await failWith('auth/network-request-failed')).toBe(
+      'Não foi possível conectar. Verifique sua internet e tente de novo.',
+    );
   });
 });

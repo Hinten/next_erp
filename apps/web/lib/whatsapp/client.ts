@@ -37,6 +37,7 @@ import {
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 
 const DEFAULT_WHATSAPP_URL = 'http://localhost:3008';
 
@@ -448,7 +449,14 @@ export function useWhatsappClient(): WhatsappClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_WHATSAPP_URL ?? DEFAULT_WHATSAPP_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_WHATSAPP_URL',
+      process.env.NEXT_PUBLIC_WHATSAPP_URL,
+      DEFAULT_WHATSAPP_URL,
+    );
+    if (baseUrl === null) return null;
     return createWhatsappClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),
