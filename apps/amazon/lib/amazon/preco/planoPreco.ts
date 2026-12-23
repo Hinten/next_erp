@@ -53,6 +53,12 @@
  *    from the live read, which may still be the price before the feed; and a
  *    read already equal to the faixa is re-sent (`feed-recente`) unmeasured.
  *    Refusing there would block a person's quick fix of a bad run.
+ *    ⚠️ A mistyped RISE (1000 for 100) is sent, and the push that corrects it
+ *    is refused. The ways out: Seller Central, a confirmed account-wide run, or
+ *    lowering the ERP's price in steps of at most half, each pushed once Amazon
+ *    shows the one before. It also holds, for the lag, after a rise Amazon
+ *    REFUSED: a `recusado` patch still raises the reference, because the check
+ *    writes `recusado` on a patch Amazon had accepted too, which may be live.
  *
  * {@link consentimentoValidoPrecoAmazon}: a task's consent lasts
  * {@link JANELA_CONSENTIMENTO_PRECO_AMAZON_MS} from the request.

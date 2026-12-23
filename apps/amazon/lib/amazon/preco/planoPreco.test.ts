@@ -564,6 +564,20 @@ describe('★ planejarPrecoAmazon — the plan of one send (fold site 3)', () =>
       });
     });
 
+    it('a mistyped rise is not undone by one push: 1000 live, 1000 still landing, or 1000 refused inside the lag ⇒ reducao-acima-do-limite; half of it, or the refused one after the lag ⇒ escrever', () => {
+      const mil = (minutos: number, resultado?: ResultadoEnvioEstoqueAmazon) =>
+        limitado({
+          envioRecente: envio({ emMs: AGORA - minutos * MIN, oferta: faixa(1000), resultado }),
+        });
+      const { recusado } = RESULTADO_ENVIO_ESTOQUE_AMAZON;
+      const { escrever, reducaoAcimaDoLimite } = DECISAO_PLANO_PRECO_AMAZON;
+      expect(plano(faixa(100), lida(1000), mil(60))).toBe(reducaoAcimaDoLimite);
+      expect(plano(faixa(500), lida(1000), mil(60))).toBe(escrever);
+      expect(plano(faixa(100), lida(100), mil(2))).toBe(reducaoAcimaDoLimite);
+      expect(plano(faixa(99), lida(100), mil(2, recusado))).toBe(reducaoAcimaDoLimite);
+      expect(plano(faixa(99), lida(100), mil(16, recusado))).toBe(escrever);
+    });
+
     it('is measured from the HIGHER of the live price and our own patch still landing: live 60, a recent patch of 100, faixa 45 ⇒ reducao-acima-do-limite; NEAR-MISS: no recent patch ⇒ escrever', () => {
       const recente = envio({ emMs: AGORA - MIN, oferta: faixa(100) });
       expect(plano(faixa(45), lida(60), limitado({ envioRecente: recente }))).toBe(
