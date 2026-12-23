@@ -6,6 +6,7 @@ import {
   estadoPublicacaoLiSchema,
   produtoLojaIntegradaLinkSchema,
   rascunhoLiDaConta,
+  vinculoADesvincularLi,
   vinculoLiConta,
   vinculoLiDaContaEId,
   vinculoNomeiaLi,
@@ -499,5 +500,66 @@ describe('rascunhoLiDaConta: a draft of this conta', () => {
     const rascunho = { contaLojaIntegrada: conta, id: null };
     expect(rascunhoLiDaConta(rascunho, 'conta-1')).toBe(true);
     expect(vinculoPublicadoLi('conta-1', [rascunho])).toEqual({ tipo: 'novo' });
+  });
+});
+
+describe('vinculoADesvincularLi: which documents an unlink of this conta deletes', () => {
+  const CONTA = 'conta-1';
+  const nossa = 'documents/integracao/conta-1';
+  const outra = 'documents/integracao/conta-2';
+
+  it.each([
+    ['a link of this conta', { contaLojaIntegrada: nossa, id: 1001 }],
+    ['the bare ref form', { contaLojaIntegrada: 'integracao/conta-1', id: 1001 }],
+    ['one in the store’s trash', { contaLojaIntegrada: nossa, id: 1001, removido: true }],
+    ['a text id', { contaLojaIntegrada: nossa, id: '1001' }],
+    ['a draft with a null id', { contaLojaIntegrada: nossa, id: null }],
+    ['a draft without an id', { contaLojaIntegrada: nossa }],
+    ['a store id under a conta ref that does not read', { contaLojaIntegrada: 7, id: 1001 }],
+    ['a text id under one', { contaLojaIntegrada: 'documents/integracao', id: '1001' }],
+    ['a store id with no conta', { id: 1001 }],
+  ])('deleted: %s', (_r, link) => {
+    expect(vinculoADesvincularLi(link, CONTA)).toBe(true);
+  });
+
+  it.each([
+    ['another conta’s link', { contaLojaIntegrada: outra, id: 1001 }],
+    ['another conta’s draft', { contaLojaIntegrada: outra, id: null }],
+    ['a conta whose id only starts with ours', { contaLojaIntegrada: `${nossa}1`, id: 1001 }],
+    ['another case of our id', { contaLojaIntegrada: 'documents/integracao/Conta-1', id: 1001 }],
+    ['no id under a conta ref that does not read', { contaLojaIntegrada: 7, id: null }],
+    ['neither conta nor id', { sku: 'SKU-A' }],
+    ['not a document', null],
+    ['an array', [{ contaLojaIntegrada: nossa, id: 1001 }]],
+  ])('NEAR-MISS, kept: %s', (_r, link) => {
+    expect(vinculoADesvincularLi(link, CONTA)).toBe(false);
+  });
+
+  it.each([
+    [
+      'a link and a draft',
+      [{ contaLojaIntegrada: nossa, id: 1001 }, { contaLojaIntegrada: nossa }],
+    ],
+    [
+      'two store ids',
+      [
+        { contaLojaIntegrada: nossa, id: 1001 },
+        { contaLojaIntegrada: 'integracao/conta-1', id: 1002 },
+      ],
+    ],
+    ['a text id', [{ contaLojaIntegrada: nossa, id: '1001' }]],
+    ['a store id under a conta ref that does not read', [{ contaLojaIntegrada: 7, id: 1001 }]],
+    ['a draft under one', [{ contaLojaIntegrada: 7, id: null }]],
+    [
+      'another conta’s link beside ours',
+      [
+        { contaLojaIntegrada: outra, id: 1001 },
+        { contaLojaIntegrada: nossa, id: 1001 },
+      ],
+    ],
+  ])('what stays is a produto with no link and no draft of this conta: %s', (_r, links) => {
+    const ficam = links.filter((l) => !vinculoADesvincularLi(l, CONTA));
+    expect(vinculoPublicadoLi(CONTA, ficam)).toEqual({ tipo: 'novo' });
+    expect(ficam.filter((l) => rascunhoLiDaConta(l, CONTA))).toEqual([]);
   });
 });

@@ -294,3 +294,18 @@ export function rascunhoLiDaConta(link: unknown, contaId: string): boolean {
     contaIdFromRef(proprio(link, 'contaLojaIntegrada')) === contaId
   );
 }
+
+/**
+ * Does an unlink of this conta delete this link document? Every document of this conta, in the
+ * store's trash or not, its drafts included: one left behind is `id-ilegivel` to
+ * {@link vinculoLiDaContaEId}, so the produto could not be linked again. And one that names a store
+ * id under a conta that does not read: beside no link of this conta it is `id-ilegivel` to
+ * {@link vinculoPublicadoLi}, and no conta would ever remove it. Never another conta's.
+ */
+export function vinculoADesvincularLi(link: unknown, contaId: string): boolean {
+  if (!ehObjeto(link)) return false;
+  const conta = contaIdFromRef(proprio(link, 'contaLojaIntegrada'));
+  if (conta !== null) return conta === contaId;
+  const id = proprio(link, 'id');
+  return id !== null && id !== undefined;
+}
