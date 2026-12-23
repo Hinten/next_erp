@@ -35,7 +35,7 @@ import { ShopeeCredencialInvalidaError } from '../core/credentialStore';
 import { ShopeeRefreshEmAndamentoError, ShopeeSemCredencialError } from '../core/tokenStore';
 import { FIXTURE_ADD_KIT_ITEM_SG_TOO_MANY_CONNECTIONS, lerFixture } from '../fixtures/wireCorpus';
 import { FakeDb, asDb } from '../testing/fakeDb';
-import { SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
+import { SHOPEE_PRECO_MODEL_ID_SEM_MODELO, limitesDeVariacaoPreco } from './constantesPreco';
 import { MOTIVO_PRECO_SHOPEE } from './errosPreco';
 import type { ItemDePreco } from './planoPreco';
 import type { ContextoContaPreco } from './regiaoPreco';
@@ -2467,6 +2467,58 @@ describe('enviarPrecoDoItem — a válvula de preço (ativação em produção)'
     });
     expect(c.updatePrice).not.toHaveBeenCalled();
     expect(c.db.writes).toEqual([]);
+  });
+
+  describe('os limites PADRÃO, com o ambiente ausente — só a QUEDA tem teto', () => {
+    beforeEach(() => {
+      vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+      vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('uma alta de mais que o DOBRO (10 → 25) chega ao `update_price`', async () => {
+      const c = cenario({ updatePrice: [envelope({ sucesso: [[null, 25]] })] });
+
+      const r = await enviarPrecoDoItem(
+        itemSemModelo(25),
+        sob(c, 'on', '*', limitesDeVariacaoPreco()),
+      );
+
+      expect(r.tipo).toBe('enviado');
+      expect(c.updatePrice).toHaveBeenCalledTimes(1);
+      expect(c.corpos[0]).toMatchObject({
+        price_list: [{ model_id: SHOPEE_PRECO_MODEL_ID_SEM_MODELO, original_price: 25 }],
+      });
+    });
+
+    it('⚠️ PAR — com `baixarPreco`, −50 % exatos são enviados e um centavo abaixo é `falha variacao-suspeita`, sem `update_price` e sem escrita', async () => {
+      const dentro = cenario({
+        baixarPreco: true,
+        updatePrice: [envelope({ sucesso: [[null, 5]] })],
+      });
+      const enviado = await enviarPrecoDoItem(
+        itemSemModelo(5),
+        sob(dentro, 'on', '*', limitesDeVariacaoPreco()),
+      );
+      expect(enviado.tipo).toBe('enviado');
+      expect(dentro.updatePrice).toHaveBeenCalledTimes(1);
+
+      const fora = cenario({ baixarPreco: true });
+      const recusado = await enviarPrecoDoItem(
+        itemSemModelo(4.99),
+        sob(fora, 'on', '*', limitesDeVariacaoPreco()),
+      );
+      expect(recusado).toMatchObject({
+        tipo: 'falha',
+        motivo: 'variacao-suspeita',
+        carimbado: false,
+      });
+      expect(fora.updatePrice).not.toHaveBeenCalled();
+      expect(fora.db.writes).toEqual([]);
+    });
   });
 
   it('a linha de DECISÃO: UMA por item, com o modo, `simulado`, os ids e as mudanças `de → para` — nunca a linha igual', async () => {
