@@ -12,15 +12,14 @@ import {
   Text,
   Textarea,
   Title,
-  Anchor,
   Divider,
 } from '@mantine/core';
-import { IconCheck, IconPencil, IconX } from '@tabler/icons-react';
+import { IconCheck, IconExternalLink, IconPencil, IconX } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
 import { usePermission } from '@/lib/auth';
 import { consoleApi, formatTime, type Decision, type Proposal } from '@/lib/erp-mcp/console';
 import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
-import { internalLink, label, object, shown, status, summary } from './presentation';
+import { label, object, openLinks, productHref, shown, status, summary } from './presentation';
 import { SendChart } from './SendChart';
 import { eligible, StartUptin, UptinDetails, uptinPlan } from './Uptin';
 import { photoOrderSchema } from './Photos';
@@ -35,6 +34,23 @@ const decisions = {
   changes: { title: 'Solicitar ajustes?', label: 'Enviar comentário' },
   reject: { title: 'Rejeitar proposta?', label: 'Confirmar rejeição' },
 };
+
+/** A new tab, so the review queue and any unsaved edit stay where they are. */
+function OpenButton({ href, label }: { href: string; label: string }) {
+  return (
+    <Button
+      component="a"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      size="xs"
+      variant="light"
+      leftSection={<IconExternalLink size={14} />}
+    >
+      {label}
+    </Button>
+  );
+}
 
 export function Review({
   proposal: p,
@@ -75,7 +91,8 @@ export function Review({
     : chartSend
       ? 'Depois da aprovação, confirme o envio ao Mercado Livre separadamente.'
       : 'A aprovação aplica a versão revisada no ERP.';
-  const links = p.links.filter(internalLink);
+  const links = openLinks(p);
+  const productPage = productHref(p);
   // Same states the server's `edit` accepts (`pending(…, edit = true)`).
   const editable = canReview || (!consumed && p.status === 'conflict');
   const others = product ? otherInputKeys(product, p.input) : [];
@@ -87,9 +104,12 @@ export function Review({
           <Badge variant="light" color={status[p.status].color}>
             {status[p.status].label}
           </Badge>
-          <Text size="xs" c="dimmed">
-            Versão {p.revision} · {formatTime(p.updatedAt)}
-          </Text>
+          <Group gap="sm">
+            <Text size="xs" c="dimmed">
+              Versão {p.revision} · {formatTime(p.updatedAt)}
+            </Text>
+            {productPage && <OpenButton href={productPage} label="Abrir produto" />}
+          </Group>
         </Group>
         <div>
           <Text size="xs" c="dimmed" fw={600} tt="uppercase">
@@ -177,11 +197,9 @@ export function Review({
           <Preview proposal={p} />
         )}
         {links.length > 0 && (
-          <Group>
-            {links.map((path) => (
-              <Anchor key={path} href={path} target="_blank" rel="noopener noreferrer" size="sm">
-                {path}
-              </Anchor>
+          <Group gap="xs">
+            {links.map((link) => (
+              <OpenButton key={link.href} {...link} />
             ))}
           </Group>
         )}

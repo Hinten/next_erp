@@ -29,7 +29,22 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   useDocSnapshot: (ref: DocumentReference | null) =>
     ref?.path === 'categorias/cat-a'
       ? { data: { id: 'cat-a', data: { nome: 'Camisetas' } }, loading: false, fromCache: false }
-      : { data: null, loading: false, error: undefined, fromCache: false },
+      : ref?.path.startsWith('arquivos/')
+        ? {
+            data: { id: ref.id, data: { url: 'https://original.example.test/' + ref.id } },
+            loading: false,
+            fromCache: false,
+          }
+        : { data: null, loading: false, error: undefined, fromCache: false },
+}));
+// The thumbnail's url differs from the original's on purpose: were they equal, a viewer
+// that only enlarged the thumbnail would pass.
+vi.mock('@/lib/produtos/fotoCapa', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/produtos/fotoCapa')>()),
+  useProdutoFotoUrl: (_db: unknown, ids: string[]) => ({
+    resolved: true,
+    photo: { id: ids[0], url: 'https://miniatura.example.test/' + ids[0] },
+  }),
 }));
 // The groups the review names options from. Everything else in the module is real.
 vi.mock('./variationNames', async (importOriginal) => ({
@@ -296,6 +311,96 @@ describe('product proposal in the product editor', () => {
     expect(screen.getByText(blue.variantePath)).toBeTruthy();
     expect(screen.getByText('1. giro.mp4')).toBeTruthy();
     expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
+  });
+
+  describe('photo zoom', () => {
+    const foto = (id: string) => ({ ...buildFotoRefsFromArquivoId(id), variantePath: null });
+    const viewer = () => screen.getByRole('dialog');
+    const zoomed = () => within(viewer()).getByRole('img').getAttribute('src');
+
+    it('pages from a private photo to one already in the catalog without fetching twice', async () => {
+      const photo = vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'CCCC' });
+      const nova = foto('nova');
+      const atual = foto('atual');
+      mount({
+        ...edit,
+        tool: 'organizar_fotos',
+        input: {},
+        preview: {
+          owner: 'product',
+          id: 'p1',
+          before: [foto('fora'), atual],
+          after: [nova, atual],
+          removidas: [0],
+          fotosNovas: [{ ...nova, uploadId: 'envio' }],
+        },
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Ampliar foto 1' }));
+      expect(within(viewer()).getByText('Foto 1 de 2')).toBeTruthy();
+      expect(zoomed()).toBe('data:image/jpeg;base64,CCCC');
+      fireEvent.click(button('Próxima foto'));
+      expect(zoomed()).toBe('https://original.example.test/atual');
+      expect(button('Próxima foto').disabled).toBe(true);
+      fireEvent.keyDown(document.body, { key: 'ArrowLeft' });
+      expect(zoomed()).toBe('data:image/jpeg;base64,CCCC');
+      await act(async () => {});
+      expect(photo).toHaveBeenCalledExactlyOnceWith('envio');
+
+      // The removed photo is a gallery of its own: the arrows cannot reach it from the others.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      fireEvent.click(button('Ampliar foto removida 1'));
+      expect(within(viewer()).getByText('Foto 1 de 1')).toBeTruthy();
+      expect(zoomed()).toBe('https://original.example.test/fora');
+      // Photos carry no server link: the produto comes from the proposal itself.
+      expect(
+        screen
+          .getAllByRole('link', { name: 'Abrir produto', hidden: true })[0]!
+          .getAttribute('href'),
+      ).toBe('/produtos/p1/editar');
+    });
+
+    it('keeps archived and removed photos in separate viewers', () => {
+      mount({
+        ...edit,
+        tool: 'organizar_fotos',
+        input: {},
+        preview: {
+          owner: 'product',
+          id: 'p1',
+          before: [foto('some'), foto('guardada')],
+          after: [],
+          removidas: [0, 1],
+          arquivadas: [1],
+          fotosNovas: [],
+        },
+      });
+      for (const [name, id] of [
+        ['Ampliar foto arquivada 1', 'guardada'],
+        ['Ampliar foto removida 1', 'some'],
+      ] as const) {
+        fireEvent.click(button(name));
+        expect(within(viewer()).getByText('Foto 1 de 1')).toBeTruthy();
+        expect(zoomed()).toBe('https://original.example.test/' + id);
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        expect(screen.queryByRole('dialog')).toBeNull();
+      }
+    });
+
+    it('zooms the evidence photos, and offers none for a photo that expired', async () => {
+      vi.spyOn(consoleApi, 'photo').mockImplementation(async (id) => {
+        if (id === 'velha') throw new AdminClientHttpError('Foto ausente.', 409, null);
+        return { base64: 'DDDD' };
+      });
+      mount({
+        ...edit,
+        preview: { ...edit.preview, evidencias: [{ uploadId: 'velha' }, { uploadId: 'boa' }] },
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Ampliar foto 2' }));
+      expect(zoomed()).toBe('data:image/jpeg;base64,DDDD');
+      expect(await screen.findByText('Foto indisponível ou expirada.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Ampliar foto 1', hidden: true })).toBeNull();
+    });
   });
 
   it('shows the options selected on the parent beside the variations they generate', () => {
