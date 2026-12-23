@@ -193,7 +193,7 @@ export function problemasLocaisAmazon({
       const semPai = regra === R.required && doPai;
       const comoCorrigir = semPai ? 'Informe o SKU do anúncio pai.' : texto;
       return linha(
-        { tipo: 'cabecalho', campo: doPai ? 'sku' : 'tema' },
+        { tipo: 'cabecalho', campo: doPai ? 'sku-pai' : 'tema' },
         {
           daFamilia: true,
           titulo: doPai ? 'SKU do anúncio pai' : 'Tema da variação',

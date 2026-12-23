@@ -44,6 +44,17 @@ const ESQUEMA = {
   },
 };
 const projecao = projetarFichaAmazon(ESQUEMA, [], BR);
+/** Two fields a rule asks for and nothing describes: `selo` and `lacre`. */
+const SEM_DESCRICAO = {
+  projecao: projetarFichaAmazon(
+    {
+      ...{ properties: { cor: texto }, additionalProperties: false },
+      allOf: [{ if: { required: ['cor'] }, then: { required: ['selo', 'lacre'] } }],
+    },
+    [],
+    BR,
+  ),
+};
 const de = (value: string) => [{ value }];
 
 const ler = (
@@ -294,7 +305,8 @@ describe('with no name, the category', () => {
   it('what ties the family together leads to its field above the form', () => {
     const da = (...nomes: readonly string[]) => linhas([issue(nomes, ['INVALID_ATTRIBUTE'])]);
     const TEMA = 'Tema da variação | Confira o tema da variação. | cabecalho tema';
-    const PAI = 'SKU do anúncio pai | Confira o SKU do anúncio pai. | cabecalho sku';
+    // Not `sku`, which is the listing's own.
+    const PAI = 'SKU do anúncio pai | Confira o SKU do anúncio pai. | cabecalho sku-pai';
     expect(da('variation_theme')).toEqual([TEMA]);
     expect(da('parentage_level', 'variation_theme')).toEqual([TEMA]);
     expect(da('child_parent_sku_relationship')).toEqual([PAI]);
@@ -393,9 +405,12 @@ describe('something is missing', () => {
 
   it('then to what the ERP computes, then to the filled ones, which are wrong and not empty', () => {
     const valores = { cor: de('x') };
-    expect(linhas(falta('cor', 'purchasable_offer'), { valores })).toEqual([
-      'Oferta | Corrija o preço no produto. | produto preco',
-    ]);
+    // Nothing is empty, so the title says the filled one too, and the row stays by itself.
+    const [doPreco] = ler(falta('cor', 'purchasable_offer'), { valores });
+    expect(doPreco).toMatchObject({
+      ...{ tipo: 'amazon', titulo: 'Oferta, Cor', atributos: ['purchasable_offer'] },
+      comoCorrigir: 'Corrija o preço no produto.',
+    });
     const [preenchida] = ler(falta('cor'), { valores });
     expect(preenchida).toMatchObject({
       ...{ falta: false, destino: { tipo: 'campo', preencher: false } },
@@ -404,11 +419,7 @@ describe('something is missing', () => {
   });
 
   it('what Amazon does not describe has nowhere to type', () => {
-    const fechado = {
-      ...{ properties: { cor: texto }, additionalProperties: false },
-      allOf: [{ if: { required: ['cor'] }, then: { required: ['selo', 'lacre'] } }],
-    };
-    const dele = { projecao: projetarFichaAmazon(fechado, [], BR) };
+    const dele = SEM_DESCRICAO;
     const [um] = ler(falta('selo'), dele);
     expect(um).toMatchObject({
       ...{ falta: false, superado: false, destino: { tipo: 'campo', preencher: false } },
@@ -452,13 +463,15 @@ describe('something is missing', () => {
       ...{ chave: 's1', produtoId: 'p1', principalId: null, projecao, aoVivo: false },
       ...{ preco: null, pacote: null, fotos: { produtoId: 'p1', lista: [] } },
     });
-    for (const nomes of [[], ['sumido']]) {
-      const daFoto = ler([issue(nomes, ['MISSING_IMAGE'])]);
-      expect(juntarProblemasAmazon(semFoto, daFoto)).toMatchObject([
-        { tipo: 'sem-foto', amazon: [{ codigo: '1' }] },
-      ]);
-    }
-    expect(juntarProblemasAmazon(semFoto, ler([issue([], ['INVALID_IMAGE'])]))).toHaveLength(2);
+    const comA = (...issues: readonly Objeto[]) => juntarProblemasAmazon(semFoto, ler(issues));
+    expect(comA(issue([], ['MISSING_IMAGE']))).toMatchObject([
+      { tipo: 'sem-foto', amazon: [{ codigo: '1' }] },
+    ]);
+    expect(comA(issue([], ['INVALID_IMAGE']))).toHaveLength(2);
+    // A name nobody knows would be lost in it.
+    expect(comA(issue(['sumido'], ['MISSING_IMAGE'])).map(({ titulo }) => titulo)).toEqual([
+      ...['sumido', 'Fotos'],
+    ]);
   });
 
   it('of a value nobody can read: into that row, unless it names something else too', () => {
@@ -471,17 +484,73 @@ describe('something is missing', () => {
     expect(tipos('cor', 'fio')).toEqual(['ilegivel', 'amazon']);
   });
 
-  it('of the weight, in a type that does not have it: into the row of the produto', () => {
-    const semPeso = problemasDoErpAmazon({
-      ...{ chave: 's1', produtoId: 'p1', principalId: null, projecao, aoVivo: false },
-      ...{ preco: null, fotos: null },
-      pacote: { faltas: { semPeso: ['p1'], semMedidas: [], semCalculo: null }, nomes: {} },
-    });
-    const doPeso = ler(falta('item_package_weight'));
-    expect(doPeso[0]?.atributos).toEqual([]);
-    expect(juntarProblemasAmazon(semPeso, doPeso)).toMatchObject([
-      { tipo: 'sem-peso', amazon: [{ codigo: '1' }] },
+  it('of what the ERP computes: into the row of the produto, when that one says all of it', () => {
+    const { properties } = ESQUEMA;
+    const comPeso = projetarFichaAmazon(
+      { properties: { ...properties, item_package_weight: lista('Peso', { value: texto }) } },
+      ...([[], BR] as const),
+    );
+    const juntar = (tipo: typeof projecao, ...nomes: readonly string[]) => {
+      const daqui = problemasDoErpAmazon({
+        ...{ chave: 's1', produtoId: 'p1', principalId: null, projecao: tipo, aoVivo: false },
+        ...{ preco: { resultado: { tipo: 'sem-preco' }, produtoId: 'p1' }, fotos: null },
+        pacote: { faltas: { semPeso: ['p1'], semMedidas: [], semCalculo: null }, nomes: {} },
+      });
+      return juntarProblemasAmazon(daqui, ler(falta(...nomes), { projecao: tipo })).map(
+        ({ amazon, tipo }) => `${tipo} ${amazon.length}`,
+      );
+    };
+    expect(juntar(comPeso, 'item_package_weight')).toEqual(['sem-preco 0', 'sem-peso 1']);
+    expect(juntar(comPeso, 'item_package_weight', 'our_price')).toEqual([
+      ...['sem-preco 1', 'sem-peso 1'],
     ]);
+    // The type does not have it: no mark says which of the two rows is meant.
+    expect(juntar(projecao, 'item_package_weight')).toContain('amazon 1');
+    expect(juntar(projecao, 'item_package_dimensions')).toContain('amazon 1');
+    expect(juntar(projecao, 'our_price', 'item_package_weight')).toContain('amazon 1');
+    expect(juntar(projecao, 'our_price')).toEqual(['sem-peso 0', 'sem-preco 1']);
+  });
+
+  it('goes into the row that asks for the least, and into the same one when joined again', () => {
+    const escolha = {
+      ...ESQUEMA,
+      allOf: [
+        { required: ['cor'] },
+        { anyOf: [{ required: ['tecido'] }, { required: ['cor'] }] },
+        { anyOf: [{ required: ['forro'] }, { required: ['cor'] }] },
+      ],
+    };
+    const grupos = ['tecido', 'cor', 'forro'].map((id) => ({
+      ...{ id, titulo: id, descricao: null, atributos: [id] },
+    }));
+    const dela = projetarFichaAmazon(escolha, grupos, BR);
+    const ficha = { valores: {}, ilegiveis: [] };
+    const avaliacao = avaliarFichaAmazon(escolha, {});
+    const daqui = problemasLocaisAmazon({ chave: 's1', projecao: dela, ficha, avaliacao });
+    const daAmazon = ler(falta('cor'), { projecao: dela });
+    const juntos = juntarProblemasAmazon(daqui, daAmazon);
+    expect(juntos.map(({ amazon, titulo }) => `${titulo}: ${amazon.length}`)).toEqual([
+      ...['Tecido, Cor: 0', 'Cor: 1', 'Cor, Forro: 0'],
+    ]);
+    expect(juntarProblemasAmazon(juntos, daAmazon)).toEqual(juntos);
+    // The other way round, only rows of one attribute change places.
+    const aoContrario = juntarProblemasAmazon([...daqui].reverse(), daAmazon);
+    expect(new Set(aoContrario)).toEqual(new Set(juntos));
+  });
+
+  it('with an approval to ask for: a row of its own, which is not something to fill in', () => {
+    const obrigatoria = { ...ESQUEMA, required: ['cor'] };
+    const ficha = { valores: {}, ilegiveis: [] };
+    const avaliacao = avaliarFichaAmazon(obrigatoria, {});
+    const daqui = problemasLocaisAmazon({ chave: 's1', projecao, ficha, avaliacao });
+    const ambas = ['MISSING_ATTRIBUTE', 'QUALIFICATION_REQUIRED'];
+    const juntos = juntarProblemasAmazon(daqui, ler([issue(['cor'], ambas)]));
+    expect(juntos.map(({ comoCorrigir }) => comoCorrigir)).toEqual([
+      ...['Preencha «Cor».', 'Peça a aprovação no Seller Central.'],
+    ]);
+    expect(contarProblemasAmazon(juntos, 's1')).toEqual({ faltando: 1, erros: 1, avisos: 0 });
+    // The price is not in Seller Central, so nothing is lost in the row of the produto.
+    expect(ler([issue(['our_price'], ambas)])[0]?.tipo).toBe('amazon-falta');
   });
 
   it('a field Amazon asks for and does not describe: its answer goes into that row', () => {
@@ -501,7 +570,8 @@ describe('an answer that may be old', () => {
 
   it('is superseded when all its fields changed, and then it is in no number', () => {
     const uma = ler(errada, { mudados: new Set(['cor']) });
-    expect(uma[0]?.superado).toBe(false);
+    // Nobody knows which of the two was wrong, so it still speaks of both.
+    expect(uma[0]).toMatchObject({ superado: false, atributos: ['cor', 'tecido'] });
     const ambas = ler(errada, { mudados: new Set(['tecido', 'cor', 'manga']) });
     expect(ambas).toMatchObject([
       { superado: true, comoCorrigir: VALIDE, atributos: ['cor', 'tecido'], nivel: 'erro' },
@@ -524,12 +594,106 @@ describe('an answer that may be old', () => {
     // A wrong value of two is one of them: nobody knows which.
     const errada = [issue(['cor', 'tecido'], ['INVALID_ATTRIBUTE'])];
     expect(ler(errada, so('tecido'))[0]?.superado).toBe(false);
+  });
 
-    // Of one a person fills in and the price: nothing says that the price is wrong.
-    const mista = [issue(['cor', 'purchasable_offer'], ['MISSING_ATTRIBUTE'])];
-    expect(ler(mista, so('cor'))[0]).toMatchObject({ superado: true, comoCorrigir: VALIDE });
-    expect(ler(mista, { ...so(), respostaAntiga: true })[0]?.superado).toBe(true);
-    expect(ler(mista, so())[0]?.superado).toBe(false);
+  it('"missing" of a field and the price: with the field filled in, the price still is', () => {
+    const PRECO = 'Oferta | Corrija o preço no produto. | produto preco';
+    const cheia = { valores: { cor: de('Azul') } };
+    const mudou = (...nomes: readonly string[]) => ({ ...cheia, mudados: new Set(nomes) });
+    for (const categoria of ['MISSING_ATTRIBUTE', 'MISSING_PRICE']) {
+      const mista = [issue(['cor', 'purchasable_offer'], [categoria])];
+      expect(linhas(mista)).toEqual(['Cor, Oferta | Preencha «Cor». | campo cor']);
+      expect(linhas(mista, mudou('cor'))).toEqual([PRECO]);
+      expect(linhas(mista, { ...mudou('manga'), respostaAntiga: true })).toEqual([PRECO]);
+      expect(contarProblemasAmazon(ler(mista, mudou('cor')), 's1').erros).toBe(1);
+      // Another price, and the field still empty: the field is what is left.
+      const outroPreco = { mudados: new Set(['purchasable_offer']) };
+      expect(linhas(mista, outroPreco)).toEqual(['Cor | Preencha «Cor». | campo cor']);
+      expect(ler(mista, mudou('cor', 'purchasable_offer'))[0]).toMatchObject({
+        ...{ superado: true, comoCorrigir: VALIDE },
+      });
+    }
+    // Two computed ones, and one of them changed.
+    const doPacote = [issue(['cor', 'our_price', 'item_package_weight'], ['MISSING_ATTRIBUTE'])];
+    expect(linhas(doPacote, mudou('purchasable_offer', 'cor'))).toEqual([
+      'item_package_weight | Corrija o peso e as medidas no produto. | produto pacote',
+    ]);
+  });
+
+  it('"missing" of a field INSIDE one that has a value: that one stays until it changes', () => {
+    const falta = [issue(['cor', 'trama'], ['MISSING_ATTRIBUTE'])];
+    const valores = { tecido: de('Lã') };
+    const [antes] = ler(falta, { valores });
+    // Its title says both, so it does not go into the row that asks for one.
+    expect(antes).toMatchObject({ titulo: 'Cor, Tecido', tipo: 'amazon', falta: true });
+    const cheia = { valores: { ...valores, cor: de('Azul') }, respostaAntiga: true };
+    const MAIS = 'Tecido | A Amazon pede mais em «Tecido». Confira cada parte. | campo tecido';
+    expect(linhas(falta, { ...cheia, mudados: new Set(['cor']) })).toEqual([MAIS]);
+    expect(ler(falta, { ...cheia, mudados: new Set(['cor', 'tecido']) })[0]?.superado).toBe(true);
+    // Named both ways too. By the attribute alone, a value is what was missing.
+    const velha = (...nomes: readonly string[]) =>
+      ler([issue(nomes, ['MISSING_ATTRIBUTE'])], cheia)[0]?.superado;
+    expect(velha('trama')).toBe(false);
+    expect(velha('tecido', 'trama')).toBe(false);
+    expect(velha('tecido')).toBe(true);
+    expect(velha('tecido', 'cor')).toBe(true);
+    // With no value at all, the whole field is missing, also when a person cleared it.
+    const vazia = { valores: { cor: de('Azul') }, mudados: new Set(['cor', 'tecido']) };
+    expect(linhas(falta, vazia)).toEqual(['Tecido | Preencha «Tecido». | campo tecido']);
+    expect(linhas(falta, { valores: vazia.valores })).toEqual(linhas(falta, vazia));
+  });
+
+  it('"missing" of a field Amazon does not describe: the others filled in say nothing of it', () => {
+    const falta = [issue(['cor', 'selo'], ['MISSING_ATTRIBUTE'])];
+    const cheia = { ...SEM_DESCRICAO, valores: { cor: 'x' } };
+    const SELO = 'A Amazon fala de um campo que ela não descreve: «selo». Veja a resposta dela.';
+    expect(linhas(falta, { ...cheia, respostaAntiga: true })).toEqual([
+      `selo | ${SELO} | campo selo`,
+    ]);
+    expect(ler(falta, cheia)[0]?.atributos).toEqual(['cor', 'selo']);
+    // One nobody knows does not hold the row: there is nothing to do about it here.
+    const comOutro = [issue(['cor', 'sumido'], ['MISSING_ATTRIBUTE'])];
+    const mudados = new Set(['cor']);
+    expect(ler(comOutro, { valores: { cor: de('Azul') }, mudados })[0]?.superado).toBe(true);
+  });
+
+  it('of the family: the level is old when the theme or the parent is another one', () => {
+    const velha = (nomes: readonly string[], ...mudados: readonly string[]) =>
+      ler([issue(nomes, ['INVALID_ATTRIBUTE'])], { mudados: new Set(mudados) })[0]?.superado;
+    const [NIVEL, TEMA, PAI] = [
+      ...['parentage_level', 'variation_theme', 'child_parent_sku_relationship'],
+    ] as const;
+    expect(velha([NIVEL], TEMA)).toBe(true);
+    expect(velha([NIVEL, TEMA], TEMA)).toBe(true);
+    expect(velha([NIVEL, PAI], PAI)).toBe(true);
+    expect(velha([NIVEL], 'cor', 'purchasable_offer')).toBe(false);
+    // Another theme is not another parent.
+    expect(velha([PAI], TEMA)).toBe(false);
+    expect(velha([TEMA], PAI)).toBe(false);
+  });
+
+  it('a duplicate with no name speaks of the bar code, when the type has that field', () => {
+    const CODIGO = 'externally_assigned_product_identifier';
+    const { properties } = ESQUEMA;
+    const comCodigo = projetarFichaAmazon(
+      { properties: { ...properties, [CODIGO]: lista('Código', { value: texto }) } },
+      ...([[], BR] as const),
+    );
+    const dele = (...categorias: readonly string[]) =>
+      ler([issue([], categorias)], { projecao: comCodigo, mudados: new Set([CODIGO]) })[0];
+    const doCodigo = { titulo: 'Código', atributos: [CODIGO], superado: true };
+    expect(dele('DUPLICATE')).toMatchObject({
+      ...{ ...doCodigo, falta: false },
+      destino: { tipo: 'campo', lugares: [[CODIGO]], preencher: false },
+    });
+    expect(dele('LISTING', 'DUPLICATE')).toMatchObject(doCodigo);
+    const deOutro = [issue(['cor'], ['DUPLICATE'])];
+    expect(ler(deOutro, { projecao: comCodigo })[0]?.atributos).toEqual(['cor']);
+    // With another reason, nobody knows that it is the code.
+    expect(dele('DUPLICATE', 'INVALID_PRICE')?.destino.tipo).toBe('produto');
+    for (const categorias of [['LISTING'], ['DUPLICATE', 'MISSING_ATTRIBUTE']]) {
+      expect(dele(...categorias)).toMatchObject({ titulo: 'Anúncio', superado: false });
+    }
   });
 
   it('about the price: when the produto has another one, also with no name in the answer', () => {
@@ -569,11 +733,70 @@ describe('an answer that may be old', () => {
     expect(ler([issue(['purchasable_offer'], ['MISSING_PRICE'])], cheia)[0]?.superado).toBe(false);
   });
 
-  it('a field that changed and is empty again: the answer is old, and the rule still asks', () => {
-    const falta = [issue(['cor'], ['MISSING_ATTRIBUTE'])];
-    expect(ler(falta, { mudados: new Set(['cor']) })).toMatchObject([
-      { superado: true, falta: false, destino: { preencher: true } },
+  it('a field that changed and is empty again is still missing; about a wrong value of it, the answer is old', () => {
+    const vazia = { mudados: new Set(['cor']) };
+    const falta = (...nomes: readonly string[]) => [issue(nomes, ['MISSING_ATTRIBUTE'])];
+    expect(ler(falta('cor'), vazia)).toMatchObject([
+      { superado: false, falta: true, destino: { preencher: true } },
     ]);
+    expect(linhas(falta('cor', 'tecido'), vazia)).toEqual([
+      'Cor, Tecido | Preencha «Cor» e «Tecido». | campo cor tecido',
+    ]);
+    const comTecido = { valores: { tecido: de('Lã') }, mudados: new Set(['cor', 'tecido']) };
+    expect(linhas(falta('cor', 'tecido'), comTecido)).toEqual([
+      'Cor | Preencha «Cor». | campo cor',
+    ]);
+    expect(ler([issue(['cor'], ['INVALID_ATTRIBUTE'])], vazia)[0]?.superado).toBe(true);
+  });
+
+  it('a wrong value of a field and the price: old when both changed', () => {
+    const errada = [issue(['cor', 'our_price'], ['INVALID_PRICE'])];
+    const mudou = (...nomes: readonly string[]) => ({
+      ...{ valores: { cor: de('Azul') }, mudados: new Set(nomes) },
+    });
+    const DUAS = 'Cor, Oferta | Confira «Cor». | campo cor';
+    expect(linhas(errada, mudou('cor'))).toEqual([DUAS]);
+    expect(linhas(errada, mudou('purchasable_offer'))).toEqual([DUAS]);
+    expect(ler(errada, mudou('cor', 'purchasable_offer'))[0]).toMatchObject({
+      ...{ superado: true, comoCorrigir: VALIDE },
+    });
+  });
+});
+
+describe('the words', () => {
+  const como = (...parametros: Parameters<typeof ler>) => ler(...parametros)[0]?.comoCorrigir;
+  const falta = (...nomes: readonly string[]) => [issue(nomes, ['MISSING_ATTRIBUTE'])];
+
+  it('of three, of what is stored with no place in the type, of what is not described', () => {
+    expect(como([issue(['cor', 'tecido', 'forro'], [])])).toBe(
+      'Confira «Cor», «Tecido» e «Forro».',
+    );
+    const antigo = { valores: { cor: de('x'), antigo: 1 } };
+    expect(como([issue(['cor', 'antigo'], ['INVALID_ATTRIBUTE'])], antigo)).toBe(
+      'Confira o valor de «Cor» e «antigo».',
+    );
+    const guardado = { ...SEM_DESCRICAO, valores: { antigo: 1 } };
+    expect(como([issue(['selo', 'antigo'], [])], guardado)).toBe(
+      'O valor guardado não será enviado. Descarte-o.',
+    );
+    expect(como(falta('selo', 'nunca'), SEM_DESCRICAO)).toBe(
+      'A Amazon fala de um campo que ela não descreve: «selo». Veja a resposta dela.',
+    );
+  });
+
+  it('of something missing in a listing that may exist already', () => {
+    const ambas = [issue(['cor'], ['MISSING_ATTRIBUTE', 'DUPLICATE'])];
+    expect(como(ambas)).toBe('Preencha «Cor».');
+    expect(como(ambas, { valores: { cor: de('x') } })).toBe(
+      'A Amazon pede mais em «Cor». Confira cada parte.',
+    );
+  });
+
+  it('of an old answer, also about an approval or known by its category alone', () => {
+    const [mudados, doPreco] = [new Set(['cor']), new Set(['purchasable_offer'])];
+    const VALIDE = 'Esta resposta da Amazon é anterior à última mudança. Valide de novo.';
+    expect(como([issue(['cor'], ['QUALIFICATION_REQUIRED'])], { mudados })).toBe(VALIDE);
+    expect(como([issue(['nunca'], ['INVALID_PRICE'])], { mudados: doPreco })).toBe(VALIDE);
   });
 });
 
@@ -594,6 +817,17 @@ describe('what is an answer', () => {
       { comoCorrigir: null, amazon: [{ codigo: ' 9 ', mensagem: ' Text ', nivel: 'aviso' }] },
     ]);
     expect(ler([{ message: 'Text' }])[0]?.comoCorrigir).toBeNull();
+    expect(ler([{}])[0]?.amazon).toEqual([{ mensagem: null, codigo: null, nivel: 'erro' }]);
+  });
+
+  it('its names: every one that is a text, once, and never a blank one', () => {
+    const titulo = (partes: Objeto) => ler([partes])[0]?.titulo;
+    expect(titulo({ attributeNames: ['cor'], attributeName: 'tecido' })).toBe('Cor, Tecido');
+    expect(titulo({ attributeNames: [7, 'cor'] })).toBe('Cor');
+    expect(titulo({ attributeNames: ['', 'cor', ' '] })).toBe('Cor');
+    expect(titulo({ attributeNames: [' '] })).toBe('Não localizado');
+    const iguais = [issue(['cor', 'cor'], []), issue(['cor'], [])];
+    expect(juntarProblemasAmazon(ler(iguais))).toHaveLength(1);
   });
 
   it('of another store: none', () => {

@@ -37,6 +37,13 @@ const ESQUEMA = {
         },
       },
     },
+    medida: {
+      ...{ title: 'Medida', type: 'array' },
+      items: {
+        ...{ title: 'Modelo', type: 'object' },
+        properties: { a1: { title: 'Valor', ...texto }, b2: { title: 'Valor', ...texto } },
+      },
+    },
     lavagem: {
       title: 'Lavagem',
       anyOf: [texto, { type: 'string', enum: ['mao'], enumNames: ['À mão'] }],
@@ -74,6 +81,11 @@ describe('EQUAL: case, accents, word order and a part of a word', () => {
     ['gola fio', ['gola']],
     // As the page writes them.
     ['Gola (gola) › «Fio»', ['gola']],
+    ['Gola›Fio', ['gola']],
+    ['Gola, fio', ['gola']],
+    ['Medida › item 2 › Valor (b2)', ['medida']],
+    ['Medida › outra linha 1', ['medida']],
+    ['modelo', ['medida']],
     // Not in the type any more: only its key is known.
     ['antigo', ['Antigo_nome']],
     ['go', ['gola', 'Antigo_nome']],
@@ -89,6 +101,8 @@ describe('NEAR-MISS: another letter, a hyphen inside a word, or a word of anothe
     ['the help text', 'pescoço'],
     ['the value', 'secreto'],
     ['the key of a field inside, which no title shows', 'detalhe'],
+    ['a row, typed and not pasted from a title', 'medida item 2'],
+    ['a row with no number', 'Medida › item'],
     ['the code of an option that has a label', 'kg'],
     ['two words of two attributes', 'gola lavagem'],
     ['the end of one text and the start of the next', 'golagola'],

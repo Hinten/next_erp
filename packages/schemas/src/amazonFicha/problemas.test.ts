@@ -178,7 +178,35 @@ describe('the "missing" of Amazon', () => {
     expect(resumo(brando, [eixo('aviso')])).toEqual(['f1 eixo-sem-valor aviso 1']);
   });
 
-  it('goes into its own row before a shared one', () => {
+  it('goes into its own row before a shared one, also when that one asks for less', () => {
+    const [deUm, deVarios] = [
+      linha(T.regra, { falta: true, atributos: ['cor', 'peso'] }),
+      linha(T.temaAusente, { chave: null }),
+    ];
+    for (const listas of [
+      [deUm, deVarios],
+      [deVarios, deUm],
+    ]) {
+      expect(resumo(listas, [daAmazon('erro')])).toEqual([
+        ...['null tema-ausente erro 0', 'f1 regra erro 1'],
+      ]);
+    }
+  });
+
+  it('goes into the row that asks for the least; of two alike, always the same one', () => {
+    const [so, comPeso, comFoto] = [['cor'], ['cor', 'peso'], ['cor', 'item_package_weight']].map(
+      (atributos) => linha(T.regra, { falta: true, atributos, titulo: atributos.join(' ') }),
+    ) as [ProblemaFichaAmazon, ProblemaFichaAmazon, ProblemaFichaAmazon];
+    const quem = (...deles: readonly ProblemaFichaAmazon[]) =>
+      juntarProblemasAmazon(deles, [daAmazon('erro')])
+        .filter(({ amazon }) => amazon.length > 0)
+        .map(({ titulo }) => titulo);
+    expect(quem(comPeso, so, comFoto)).toEqual(['cor']);
+    expect(quem(comPeso, comFoto)).toHaveLength(1);
+    expect(quem(comPeso, comFoto)).toEqual(quem(comFoto, comPeso));
+  });
+
+  it('goes into its own row, and not into the shared one of the same field', () => {
     const comum = linha(T.semPeso, { chave: null, falta: true });
     expect(resumo([comum, falta], [daAmazon('erro')])).toEqual([
       'null sem-peso erro 0',

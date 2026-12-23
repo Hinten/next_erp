@@ -291,6 +291,7 @@ describe('the list of problems', LIMITE, () => {
       // One about two fields can be in the row of each.
       const ditas = new Set(lista.flatMap(({ amazon }) => amazon.map((dela) => dela.mensagem)));
       expect(ditas, nome).toEqual(new Set(issues.map(({ message }) => message)));
+      expect(juntarProblemasAmazon(lista, daAmazon), nome).toEqual(lista);
 
       const contam = daAmazon.filter(({ superado }) => !superado);
       const comProblema = new Set(contam.flatMap(({ atributos }) => atributos));

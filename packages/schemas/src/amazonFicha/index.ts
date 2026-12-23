@@ -13,10 +13,11 @@
  * - `cobertura.ts`: how much of a product type is a form, and how much is only JSON;
  * - `textoJson.ts`: the values as they are stored; `skuProposto.ts`: the SKU of a new listing.
  *
- * The page, on every change: `valoresConferidosAmazon`, `avaliarFichaAmazon` with
- * `pendentesDoEnvioAmazon`, `problemasDaAmazon`, `desenharFichaAmazon` with what those rows mark, and
- * `problemasLocaisAmazon`; the rows of `conferirFamiliaAmazon` and `problemasDoErpAmazon` beside them,
- * `juntarProblemasAmazon`, and then the numbers. The server: the first two, with every computed value
+ * The page, on every change: `parentescoAmazon`, for the computed values it knows;
+ * `valoresConferidosAmazon` with them; `avaliarFichaAmazon` with `pendentesDoEnvioAmazon`;
+ * `problemasDaAmazon`; `desenharFichaAmazon` with what those rows mark; `problemasLocaisAmazon`; the
+ * rows of `conferirFamiliaAmazon` and `problemasDoErpAmazon` beside them; `juntarProblemasAmazon`;
+ * `buscarNaFichaAmazon`; and then the numbers. The server: the first three, with every computed value
  * and nothing pending, and the same rows.
  *
  * A subpath, and never re-exported by the package root: every app imports the root, and only the

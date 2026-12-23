@@ -30,9 +30,9 @@ export const tipoProblemaFichaAmazonSchema = z.enum([
   'sem-campo',
   /** Stored, also a text nobody can read, and never sent: the type does not have it, or it is computed. */
   'nao-enviado',
-  /** Amazon's answer: something is missing, and the row speaks of all it names. */
+  /** Amazon's answer: something is missing, and the row says all of it. */
   'amazon-falta',
-  /** Any other answer of Amazon, also a "missing" that names more than the row can speak of. */
+  /** Any other answer of Amazon, also a "missing" that asks for more than the row marks. */
   'amazon',
   'sku-recusado',
   'sku-repetido',
@@ -95,8 +95,8 @@ export type DestinoProblemaFichaAmazon =
       readonly calculo: CalculoAmazon;
       readonly produtoIds: readonly string[];
     }
-  /** Above the form. */
-  | { readonly tipo: 'cabecalho'; readonly campo: 'sku' | 'tema' | 'tipo' }
+  /** Above the form. `sku` = the listing's own; `sku-pai` = the one its variations point to. */
+  | { readonly tipo: 'cabecalho'; readonly campo: 'sku' | 'sku-pai' | 'tema' | 'tipo' }
   /** The settings of this Amazon account. */
   | { readonly tipo: 'conta' }
   | { readonly tipo: 'seller-central' }
@@ -327,12 +327,19 @@ function comFaltasDaAmazon(
   };
   /** Each thing some row says is missing, and the id of that row. */
   const dizem = new Map<string, string>();
-  const deUm = problemas.filter(({ chave }) => chave !== null);
-  const deVarios = problemas.filter(({ chave }) => chave === null);
-  // Its own row before a shared one, and a shared one only for the listings it speaks of.
-  for (const problema of [...deUm, ...deVarios]) {
-    const { falta, id, tipo } = problema;
-    if (DA_AMAZON.has(tipo) || !(falta || DIZEM_QUE_FALTA.has(tipo))) continue;
+  const quemDiz = problemas
+    .filter(({ falta, tipo }) => !DA_AMAZON.has(tipo) && (falta || DIZEM_QUE_FALTA.has(tipo)))
+    // Its own row before a shared one, then the one that asks for the least. Never the order of the
+    // lists: joined again, an answer must find the same row.
+    .sort(
+      (a, b) =>
+        Number(a.chave === null) - Number(b.chave === null) ||
+        a.atributos.length - b.atributos.length ||
+        (a.id < b.id ? -1 : 1),
+    );
+  // A shared one only for the listings it speaks of.
+  for (const problema of quemDiz) {
+    const { id } = problema;
     for (const texto of [...marcadosPor(problema), ...doCalculo(problema)]) {
       if (!dizem.has(texto)) dizem.set(texto, id);
     }
@@ -360,9 +367,11 @@ function comFaltasDaAmazon(
  * 5. Amazon's "missing" goes into the row that already says it, if there is one for all it names.
  *
  * Errors first, then warnings. In each, what the family shares, then the listings in the order the
- * caller gave them, each in page order. So give each listing's rows together. The answer can be joined
- * again, alone or with the lists that were not there yet. Amazon's rows are of one listing each, never
- * shared: a shared one would go into another row for all its listings or for none.
+ * caller gave them, each in page order. So give each listing's rows together. Amazon's rows are of one
+ * listing each, never shared: a shared one would go into another row for all its listings or for none.
+ *
+ * The result can be joined again, and nothing changes. With a list that was not there before nothing
+ * is lost, but an answer of Amazon can be in two rows: better join all the original lists.
  */
 export function juntarProblemasAmazon(
   ...listas: readonly (readonly ProblemaFichaAmazon[])[]

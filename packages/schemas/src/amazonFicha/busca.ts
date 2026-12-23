@@ -2,6 +2,7 @@ import { dobrarTextoBuscaShopee, termosDaBuscaShopee } from '../buscaTextoShopee
 import type { SecaoDesenhadaAmazon } from './desenho';
 import { opcoesDaFichaAmazon } from './opcoes';
 import { type ProjecaoFichaAmazon, nosSobAmazon } from './projecao';
+import { tituloDoCampoAmazon } from './trilha';
 
 /**
  * The search box of the form: an attribute by its key, by any title in it, or by the label of any
@@ -19,6 +20,9 @@ export function indexarBuscaAmazon({ atributos }: ProjecaoFichaAmazon): IndiceBu
       const textos = new Set([atributo]);
       for (const no of nosSobAmazon(raiz)) {
         textos.add(no.titulo);
+        // As the page writes it: with its key, when another field beside it has the same title.
+        const campos = no.tipo === 'grupo' ? no.campos : [];
+        for (const { chave } of campos) textos.add(tituloDoCampoAmazon(no, chave ?? '') ?? '');
         if (no.tipo === 'folha' && 'opcoes' in no.controle) {
           const todas = { ...no.controle.opcoes, antigos: [] };
           for (const { rotulo } of opcoesDaFichaAmazon(todas, undefined)) textos.add(rotulo);
@@ -29,8 +33,8 @@ export function indexarBuscaAmazon({ atributos }: ProjecaoFichaAmazon): IndiceBu
   );
 }
 
-/** What the titles of the page put between words: a person can paste one in the search box. */
-const SINAIS_DOS_TITULOS = /[›«»(),]/g;
+/** What the page adds to a title: a person can paste the one of a field the type describes. */
+const SINAIS_DOS_TITULOS = /› (?:item|outra linha) \d+|[›«»(),]/g;
 
 /** The attributes on the page that have every word. `null` = a blank query: nothing is filtered. */
 export function buscarNaFichaAmazon(

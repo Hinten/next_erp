@@ -24,10 +24,22 @@ import type { ValoresFichaAmazon } from './valoresDaFicha';
  * Amazon names ATTRIBUTES, not places, and sometimes only a field inside one (`our_price`). So a name
  * leads to its attribute and never deeper, which would be a guess. Without a name, the category
  * decides. The code and the message are shown and never decide: Amazon can change both.
+ *
+ * ## When an answer is old
+ *
+ * A wrong value of two names is old when both changed, also when one is the price: nobody knows
+ * which one Amazon means. A "missing" speaks of each:
+ * - the fields it names are one fault. It is old when none is empty and one of them changed, or the
+ *   whole answer is about an older draft;
+ * - the price, a field INSIDE an attribute that has a value, and a field Amazon does not describe
+ *   stay until they change themselves: that the others were filled in says nothing of them.
  */
 
 const DAS_FOTOS: readonly string[] = ['INVALID_IMAGE', 'MISSING_IMAGE'];
 const DO_ANUNCIO: readonly string[] = ['DUPLICATE', 'LISTING'];
+const CODIGO_DE_BARRAS = 'externally_assigned_product_identifier';
+const DUPLICADO =
+  'A Amazon acha que este produto pode já existir no catálogo. Confira o código de barras (GTIN/EAN).';
 
 const O_QUE: Readonly<Record<Exclude<CalculoAmazon, 'parentesco'>, string>> = {
   preco: 'o preço',
@@ -51,7 +63,8 @@ function textoEm(issue: unknown, chave: string): string | null {
 
 function textosEm(issue: unknown, chave: string): readonly string[] {
   const valor = lerPropria(issue, chave);
-  return Array.isArray(valor) ? valor.filter((v): v is string => typeof v === 'string') : [];
+  const ehTexto = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+  return Array.isArray(valor) ? valor.filter(ehTexto) : [];
 }
 
 /**
@@ -74,10 +87,10 @@ function donosDosCampos({ atributos }: ProjecaoFichaAmazon): ReadonlyMap<string,
 }
 
 /** What ties the family together is on the page under other names. */
-function doParentesco(atributo: string): { campo: 'sku' | 'tema'; titulo: string } | null {
+function doParentesco(atributo: string): { campo: 'sku-pai' | 'tema'; titulo: string } | null {
   if (calculoDoAtributoAmazon(atributo) !== C.parentesco) return null;
   return atributo === 'child_parent_sku_relationship'
-    ? { campo: 'sku', titulo: 'SKU do anúncio pai' }
+    ? { campo: 'sku-pai', titulo: 'SKU do anúncio pai' }
     : { campo: 'tema', titulo: 'Tema da variação' };
 }
 
@@ -112,7 +125,7 @@ export function problemasDaAmazon({
   readonly issues: readonly unknown[];
   /**
    * The attributes changed since that answer, as far as the page knows. A computed one too, when the
-   * produto has another price or another photo now.
+   * produto has another price or another photo now, or the family another theme or another parent SKU.
    */
   readonly mudados: ReadonlySet<string>;
   /** The answer is about an older draft. */
@@ -138,7 +151,11 @@ export function problemasDaAmazon({
     const valor = lerPropria(valores, atributo);
     return no ? vazioFichaAmazon(no, valor) : (valor ?? null) === null;
   };
-  const mudou = (nome: string): boolean => mudados.has(nome);
+  const doMesmoCalculo = (calculo: CalculoAmazon): boolean =>
+    [...mudados].some((nome) => calculoDoAtributoAmazon(nome) === calculo);
+  // Nobody changes the level by itself: a child stays one, with another theme or another parent.
+  const mudou = (nome: string): boolean =>
+    mudados.has(nome) || (nome === 'parentage_level' && doMesmoCalculo(C.parentesco));
   const donoDe = (calculo: CalculoAmazon): string =>
     (calculo === C.preco || calculo === C.foto ? donos[calculo] : null) ?? produtoId;
 
@@ -147,7 +164,7 @@ export function problemasDaAmazon({
   const textoDoCalculo = (calculo: CalculoAmazon, atributo: string): string => {
     if (calculo === C.parentesco) {
       const { campo } = doParentesco(atributo) ?? {};
-      return `Confira o ${campo === 'sku' ? 'SKU do anúncio pai' : 'tema da variação'}.`;
+      return `Confira o ${campo === 'sku-pai' ? 'SKU do anúncio pai' : 'tema da variação'}.`;
     }
     const doPrincipal = calculo !== C.estoque && donoDe(calculo) === principalId;
     // Its own weight, or the one of the main produto: nobody told which.
@@ -167,22 +184,46 @@ export function problemasDaAmazon({
 
     // A feed report has one name, and not a list.
     const umNome = textoEm(issue, 'attributeName');
-    const nomes = [...new Set([...textosEm(issue, 'attributeNames'), ...(umNome ? [umNome] : [])])];
+    const ditos = [...new Set([...textosEm(issue, 'attributeNames'), ...(umNome ? [umNome] : [])])];
+    const soDuplicado = tem('DUPLICATE') && categorias.every((dela) => DO_ANUNCIO.includes(dela));
+    // With no name, the text of a duplicate still speaks of one field.
+    const nomes =
+      ditos.length === 0 && soDuplicado && atributos.has(CODIGO_DE_BARRAS)
+        ? [CODIGO_DE_BARRAS]
+        : ditos;
     const semDono = nomes.filter((nome) => atributoDe(nome) === null);
-    const nomeados = [...new Set(nomes.flatMap((nome) => atributoDe(nome) ?? []))];
-    const digitados = nomeados.filter((nome) => calculoDoAtributoAmazon(nome) === null);
-    const calculados = nomeados.filter((nome) => calculoDoAtributoAmazon(nome) !== null);
-    const comCampo = digitados.filter(temCampo);
-    const vazios = pede ? comCampo.filter(vazio) : [];
+    const nomeados = nomes.flatMap((nome) => atributoDe(nome) ?? []);
+
+    /** By the attribute itself, and by nothing inside it. */
+    const soPeloNome = (nome: string): boolean =>
+      nomes.includes(nome) && nomeados.filter((dele) => dele === nome).length === 1;
+    /** The fields whose value tells whether they are still missing. */
+    const diretos = nomeados.filter(
+      (nome) =>
+        calculoDoAtributoAmazon(nome) === null &&
+        temCampo(nome) &&
+        (vazio(nome) || soPeloNome(nome)),
+    );
+    const preenchidos = !diretos.some(vazio) && (respostaAntiga || diretos.some(mudou));
+    const restam = nomeados.filter((nome) =>
+      diretos.includes(nome) ? !preenchidos : !mudou(nome),
+    );
+    // What a "missing" still speaks of. Of any other answer, all of it or nothing.
+    const falados = pede && restam.length > 0 ? restam : nomeados;
+    const digitados = falados.filter((nome) => calculoDoAtributoAmazon(nome) === null);
+    const calculados = falados.filter((nome) => calculoDoAtributoAmazon(nome) !== null);
+    const vazios = pede ? digitados.filter((nome) => temCampo(nome) && vazio(nome)) : [];
     const [quaisDeles = []] = [
       vazios,
       ...(pede ? [calculados, digitados] : [digitados, calculados]),
     ].filter((lista) => lista.length > 0);
     // In page order, so the section, the title and the click all start at the same one.
     const alvos = marcar(quaisDeles).atributos;
-    // What the row says nothing of is in its title. Not what has a value, of a "missing".
+    // With an empty field beside it, one that has a value is not what is missing.
+    const calar = (nome: string): boolean => vazios.length > 0 && diretos.includes(nome);
+    // What the row says nothing of is in its title.
     const outros = [
-      ...nomeados.filter((n) => !alvos.includes(n) && !comCampo.includes(n)).map(tituloDe),
+      ...falados.filter((nome) => !alvos.includes(nome) && !calar(nome)).map(tituloDe),
       ...semDono,
     ];
 
@@ -212,15 +253,12 @@ export function problemasDaAmazon({
       return [{ tipo: 'nao-localizado' }, 'Não localizado'];
     };
 
-    // Something was empty when Amazon answered, and nothing is now.
-    const preenchido = pede && comCampo.length > 0 && vazios.length === 0;
-    const outroValor =
-      primeiro === undefined
-        ? // A field that is gone, or what only the category says.
-          (nomes.length > 0 && nomes.every(mudou)) ||
-          (calculo !== null && [...mudados].some((n) => calculoDoAtributoAmazon(n) === calculo))
-        : alvos.every(mudou) || (preenchido && comCampo.some(mudou));
-    const superado = outroValor || (respostaAntiga && preenchido);
+    const semAlvo =
+      // A field that is gone, or what only the category says.
+      (nomes.length > 0 && nomes.every(mudou)) || (calculo !== null && doMesmoCalculo(calculo));
+    const comAlvo = pede ? restam.length === 0 : nomeados.every(mudou);
+    const superado = primeiro === undefined ? semAlvo : comAlvo;
+    const soAprovar = aprovar && calculo === null;
 
     const quais = emLista(alvos.map(tituloDe));
     const comoCorrigir = (): string | null => {
@@ -231,7 +269,7 @@ export function problemasDaAmazon({
         );
         return [...new Set(textos)].join(' ');
       }
-      if (aprovar) return 'Peça a aprovação no Seller Central.';
+      if (soAprovar) return 'Peça a aprovação no Seller Central.';
       if (vazios.length > 0) return `Preencha ${quais}.`;
       if (alvos.length > 0 && !alvos.some(temCampo)) {
         const oQue =
@@ -240,27 +278,25 @@ export function problemasDaAmazon({
           ? 'O valor guardado não será enviado. Descarte-o.'
           : `A Amazon fala de ${oQue}: ${quais}. Veja a resposta dela.`;
       }
-      if (preenchido) return `A Amazon pede mais em ${quais}. Confira cada parte.`;
+      if (quais !== '' && pede) return `A Amazon pede mais em ${quais}. Confira cada parte.`;
       if (quais !== '' && tem('INVALID_ATTRIBUTE')) return `Confira o valor de ${quais}.`;
-      if (tem('DUPLICATE')) {
-        const oQue = 'A Amazon acha que este produto pode já existir no catálogo.';
-        return `${oQue} Confira o código de barras (GTIN/EAN).`;
-      }
+      if (tem('DUPLICATE')) return DUPLICADO;
       if (quais !== '') return `Confira ${quais}.`;
       const calada = mensagem === null && codigo === null;
       return calada ? 'A Amazon apontou um problema sem dizer qual. Valide de novo.' : null;
     };
 
     const [destino, titulo] = onde();
-    // A computed one the type does not have is drawn nowhere.
+    // A computed one the type does not have has no place of its own on the page.
     const naPagina = (nome: string): boolean =>
       projecao === null || atributos.has(nome) || calculoDoAtributoAmazon(nome) === null;
+    // Only a row whose marks say all of it can go into another one.
+    const dizTudo = outros.length === 0 && alvos.every(naPagina) && !soAprovar;
     return novoProblemaAmazon({
       chaves: [chave],
-      // Only a row that says all of it can go into another one.
-      tipo: pede && (alvos.length === 0 || outros.length === 0) ? T.amazonFalta : T.amazon,
+      tipo: pede && dizTudo ? T.amazonFalta : T.amazon,
       nivel,
-      falta: vazios.length > 0 && !superado,
+      falta: vazios.length > 0 && !soAprovar,
       superado,
       titulo: [...new Set([...alvos.map(tituloDe), ...outros])].join(', ') || titulo,
       comoCorrigir: comoCorrigir(),
