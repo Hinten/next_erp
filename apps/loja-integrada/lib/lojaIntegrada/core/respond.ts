@@ -29,8 +29,9 @@
  *  - the listing routes' own (step 11): the listing valve off, a running job, a
  *    stale card (with the stored one's `fichaEm`), a refused produto (with its
  *    `recusas`), a job that could not be queued, a write that kept losing, a
- *    listing document that does not read, a malformed produto id, and a produto
- *    that does not exist.
+ *    listing document that does not read, a malformed produto id, a produto
+ *    that does not exist, a variation asked for as a main product, and an unlink
+ *    that names a variation of no such family or deleted only some links.
  *
  * ⚠️ The ONE module under `lib/lojaIntegrada/` that imports `next/server`, and
  * therefore the one module step 3's functions bundle must never reach. Nothing
@@ -604,7 +605,7 @@ export function respostaAnuncioDesligado(): NextResponse {
   );
 }
 
-/** 409 `LI_ANUNCIO_EM_ANDAMENTO` — a listing job of this produto is running. Nothing was saved. */
+/** 409 `LI_ANUNCIO_EM_ANDAMENTO` — a listing job of this produto is running. Nothing was written. */
 export function respostaAnuncioEmAndamento(): NextResponse {
   return respostaLi(409, CODIGO_ERRO_LI.anuncioEmAndamento, MENSAGEM_INICIO_ANUNCIO_LI.emAndamento);
 }
@@ -623,10 +624,9 @@ export function respostaFichaDesatualizada(fichaEm: number | null): NextResponse
 }
 
 /**
- * 422 `LI_ANUNCIO_RECUSADO` — the produto is refused, by the pre-flight or as a variation asked for
- * its card: `recusas` says why, without the params its sentences were made from. `fichaEm` is the
- * saved card's stamp; `null` ⇒ nothing was saved, and the field is left out, because a `null` there
- * would read as a stamp.
+ * 422 `LI_ANUNCIO_RECUSADO` — the produto is refused: `recusas` says why, without the params its
+ * sentences were made from. `fichaEm` is the saved card's stamp; `null` ⇒ nothing was saved, and the
+ * field is left out, because a `null` there would read as a stamp.
  */
 export function respostaAnuncioRecusado(
   recusas: readonly RecusaAnuncioLi[],
@@ -646,6 +646,13 @@ export function respostaAnuncioRecusado(
   );
 }
 
+/** That 422 for a variation asked for where its main product was meant. Nothing was written. */
+export function respostaAnuncioDeVariacao(produtoId: string): NextResponse {
+  const codigo = CODIGO_RECUSA_ANUNCIO_LI.naoERaiz;
+  const mensagem = mensagemRecusaAnuncioLi(codigo, {});
+  return respostaAnuncioRecusado([{ codigo, produtoId, params: {}, mensagem }], null);
+}
+
 /**
  * 503 `LI_ANUNCIO_NAO_INICIADO` — the job's first task could not be queued, in the sentence the
  * listing document stores for it. The card was saved, stamped `fichaEm`.
@@ -662,6 +669,29 @@ export function respostaAnuncioNaoIniciado(fichaEm: number): NextResponse {
 /** 503 `LI_ANUNCIO_EM_CONFLITO` — the write kept losing to another writer. Nothing was enqueued. */
 export function respostaAnuncioEmConflito(): NextResponse {
   return respostaLi(503, CODIGO_ERRO_LI.anuncioEmConflito, MENSAGEM_INICIO_ANUNCIO_LI.emConflito);
+}
+
+/**
+ * The same 503 for an unlink that had already deleted some links when another writer kept changing
+ * one of the others. The same request again deletes the rest.
+ */
+export function respostaDesvinculoParcial(): NextResponse {
+  return respostaLi(
+    503,
+    CODIGO_ERRO_LI.anuncioEmConflito,
+    MENSAGEM_INICIO_ANUNCIO_LI.desvinculoParcial,
+  );
+}
+
+/** 400 `LI_CORPO_INVALIDO` — an unlink's `alvo` names a variation its produto does not have. */
+export function respostaAlvoInvalido(): NextResponse {
+  return respostaLi(
+    400,
+    CODIGO_ERRO_LI.corpoInvalido,
+    'Uma das variações escolhidas não é deste produto. Nada foi desvinculado: recarregue a página ' +
+      'e escolha de novo.',
+    { issues: ['alvo'] },
+  );
 }
 
 /** 500 `LI_ANUNCIO_ILEGIVEL` — the listing document does not read. Nothing was written. */

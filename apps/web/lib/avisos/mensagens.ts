@@ -1334,7 +1334,7 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
   // não a remonta a partir do código. Vale para os dois avisos do anúncio.
   [TIPO_AVISO.lojaIntegradaAnuncio]: {
     titulo: 'Anúncio na Loja Integrada',
-    // Só um Enviar levanta ou encerra este aviso.
+    // Só um Enviar levanta este aviso; um Pausar ou um Reativar nunca o encerra.
     corpo: (params) => corpoDoAnuncioLi(params, FECHA_COM_ENVIAR_LI),
   },
   [TIPO_AVISO.lojaIntegradaAnuncioStatus]: {

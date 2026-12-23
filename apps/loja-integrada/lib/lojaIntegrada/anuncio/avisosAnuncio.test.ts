@@ -4,6 +4,7 @@
  * REAL `escreverAviso` and `resolverAviso` run against the fake Firestore. Invented ids only.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { avisoCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   type AcaoAnuncioLi,
@@ -26,6 +27,7 @@ import {
   avisarFimDoAnuncioLi,
   chaveDoAvisoAnuncioLi,
   chaveDoAvisoStatusAnuncioLi,
+  fecharAvisosDoAnuncioLi,
 } from './avisosAnuncio';
 import { type FimAnuncioLi, mensagemDoErroLi } from './estadoAnuncio';
 
@@ -357,6 +359,30 @@ describe('the Enviar row', () => {
 });
 
 describe('the status row', () => {
+  it('a Pausar that ends well closes it with the job’s reason', async () => {
+    const db = new FakeDb();
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    expect(await fim(db, A.pausar, concluido)).toBe('resolvido');
+    expect(db.ler(CAMINHO_STATUS)).toMatchObject({ resolucaoMotivo: MOTIVO_RESOLUCAO_ANUNCIO_LI });
+  });
+
+  it('swept while a Reativar closed it ⇒ stored closed, with the action that closed it', async () => {
+    const db = new FakeDb();
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    // The sweep lands between "is it open" and the read the close decides on.
+    db.antesDaProximaLeitura(CAMINHO_STATUS, () => undefined);
+    db.antesDaProximaLeitura(CAMINHO_STATUS, async () => {
+      await avisoCollection.docRef(asDb(db), {}, chaveDoAvisoStatusAnuncioLi(CONTA, RAIZ)).delete();
+    });
+    await fim(db, A.reativar, concluido);
+    expect(aberto(db, CAMINHO_STATUS)).toBe(false);
+    expect(db.ler(CAMINHO_STATUS)?.params).toEqual({
+      loja: 'Loja 1',
+      produto: RAIZ,
+      acao: A.reativar,
+    });
+  });
+
   it('a status error overwrites a status row that lost nothing', async () => {
     const db = new FakeDb();
     await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 2);
@@ -517,6 +543,68 @@ describe('the status row', () => {
     expect(db.escritas).toHaveLength(0);
     expect(db.ler(CAMINHO_STATUS)).toBeUndefined();
     expect(db.ler(CAMINHO)).toBeUndefined();
+  });
+});
+
+describe('the unlink of the family', () => {
+  const desvincular = (db: FakeDb, over: Partial<{ contaId: string; agoraMs: number }> = {}) =>
+    fecharAvisosDoAnuncioLi(asDb(db), {
+      contaId: CONTA,
+      loja: 'Loja 1',
+      produtoId: RAIZ,
+      agoraMs: AGORA_MS,
+      ...over,
+    });
+
+  it('closes both rows, a loss included, with a reason of its own and what they say kept', async () => {
+    const db = new FakeDb();
+    await fim(db, A.enviar, naoRespondeu(A.enviar), AGORA_MS - 2);
+    await fim(db, A.pausar, perdido, AGORA_MS - 1);
+    expect(await desvincular(db)).toBe(2);
+    for (const caminho of [CAMINHO, CAMINHO_STATUS]) {
+      expect(aberto(db, caminho), caminho).toBe(false);
+      expect(db.ler(caminho), caminho).toMatchObject({
+        resolucaoMotivo: 'anuncio-desvinculado',
+        relogioEvento: relogioDoAnuncioUs(AGORA_MS),
+      });
+    }
+    expect(db.ler(CAMINHO)?.params).toEqual(paramsDe(A.enviar, naoRespondeu(A.enviar)));
+    expect(db.ler(CAMINHO_STATUS)?.params).toEqual(paramsDe(A.pausar, perdido));
+  });
+
+  it('closes a status row whose params do not read', async () => {
+    const db = new FakeDb();
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    db.seed(CAMINHO_STATUS, { ...db.ler(CAMINHO_STATUS), params: null });
+    expect(await desvincular(db)).toBe(1);
+    expect(aberto(db, CAMINHO_STATUS)).toBe(false);
+  });
+
+  it('NEAR-MISS: no open row ⇒ none created, and one already closed keeps its reason', async () => {
+    const db = new FakeDb();
+    await fim(db, A.enviar, naoRespondeu(A.enviar), AGORA_MS - 3);
+    await fim(db, A.enviar, concluido, AGORA_MS - 2);
+    const antes = db.escritas.length;
+    expect(await desvincular(db)).toBe(0);
+    expect(db.escritas).toHaveLength(antes);
+    expect(db.ler(CAMINHO)).toMatchObject({ resolucaoMotivo: MOTIVO_RESOLUCAO_ANUNCIO_LI });
+    expect(db.ler(CAMINHO_STATUS)).toBeUndefined();
+  });
+
+  it('NEAR-MISS: another conta’s rows of the same produto stay open', async () => {
+    const db = new FakeDb();
+    await fim(db, A.enviar, naoRespondeu(A.enviar), AGORA_MS - 1);
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    expect(await desvincular(db, { contaId: 'conta-2' })).toBe(0);
+    expect([aberto(db, CAMINHO), aberto(db, CAMINHO_STATUS)]).toEqual([true, true]);
+  });
+
+  it('NEAR-MISS: a row raised after the clock given stays open and is not counted; an older one closes', async () => {
+    const db = new FakeDb();
+    await fim(db, A.enviar, naoRespondeu(A.enviar), AGORA_MS + 1);
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    expect(await desvincular(db)).toBe(1);
+    expect([aberto(db, CAMINHO), aberto(db, CAMINHO_STATUS)]).toEqual([true, false]);
   });
 });
 

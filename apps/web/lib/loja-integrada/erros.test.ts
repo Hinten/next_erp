@@ -291,7 +291,7 @@ describe('descreverFalhaCredencialLi — every code the credential routes answer
 
   /**
    * The codes only the listing routes answer (step 11: publish, pause and resume,
-   * and the card's read). The credential panel never calls them; their refusals
+   * the card's read and the unlink). The credential panel never calls them; their refusals
    * always carry the backend's own sentence.
    */
   const SO_DAS_ROTAS_DO_ANUNCIO = new Set<string>([

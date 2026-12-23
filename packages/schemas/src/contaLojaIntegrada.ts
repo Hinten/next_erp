@@ -134,7 +134,8 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
  * 12), the price routes (`POST …/enviar-precos` and
  * `POST …/conta/[id]/preco/atualizar`, step 13) and the listing routes
- * (`POST …/publicar`, `POST …/anuncio-status` and `GET …/conta/[id]/anuncio/[produtoId]`, step 11).
+ * (`POST …/publicar`, `POST …/anuncio-status`, `GET …/conta/[id]/anuncio/[produtoId]` and
+ * `POST …/desvincular`, step 11).
  * The web keys its copy and its decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.
@@ -145,7 +146,10 @@ export const CODIGO_ERRO_LI = {
    * or `..` (`naoDocId`); a conta id additionally refuses any `.`.
    */
   idInvalido: 'LI_ID_INVALIDO',
-  /** 400 — the body is not JSON, or not the expected shape (paths only). */
+  /**
+   * 400 — the body is not JSON, or not the expected shape, or names a variation its produto does
+   * not have (paths only).
+   */
   corpoInvalido: 'LI_CORPO_INVALIDO',
   /** 422 — the expiry date is not a real `YYYY-MM-DD` date. */
   validadeInvalida: 'LI_VALIDADE_INVALIDA',
@@ -293,7 +297,7 @@ export const CODIGO_ERRO_LI = {
    * until the cutover; retrying does not help.
    */
   anuncioDesligado: 'LI_ANUNCIO_DESLIGADO',
-  /** 409 — a listing job of this produto is running. Nothing was saved or enqueued. */
+  /** 409 — a listing job of this produto is running. Nothing was saved, enqueued or unlinked. */
   anuncioEmAndamento: 'LI_ANUNCIO_EM_ANDAMENTO',
   /**
    * 409 — another save changed the listing card after the page was opened. Nothing was saved; the
@@ -301,9 +305,9 @@ export const CODIGO_ERRO_LI = {
    */
   fichaDesatualizada: 'LI_FICHA_DESATUALIZADA',
   /**
-   * 422 — the produto cannot be sent as it is, or is a variation asked for its card; the envelope's
-   * `recusas` says why. Nothing was enqueued. The typed card was saved exactly when `fichaEm` is
-   * there.
+   * 422 — the produto cannot be sent as it is, or is a variation where its main product was meant
+   * (the card's read, the unlink); the envelope's `recusas` says why. Nothing was enqueued. The
+   * typed card was saved exactly when `fichaEm` is there.
    */
   anuncioRecusado: 'LI_ANUNCIO_RECUSADO',
   /**
@@ -312,16 +316,17 @@ export const CODIGO_ERRO_LI = {
    */
   anuncioNaoIniciado: 'LI_ANUNCIO_NAO_INICIADO',
   /**
-   * 503 — the write on the listing document lost to another writer on every attempt. Nothing was
-   * saved or enqueued; a retry decides from a fresh read.
+   * 503 — a write on the listing document, or an unlink's delete, lost to another writer on every
+   * attempt. Nothing was enqueued; a retry decides from a fresh read. An unlink may have deleted
+   * some links by then: its sentence says when it did.
    */
   anuncioEmConflito: 'LI_ANUNCIO_EM_CONFLITO',
   /**
    * 500 — the stored listing document does not read, so nothing can be decided on it. Nothing was
-   * saved or enqueued; retrying does not help.
+   * saved, enqueued or unlinked; retrying does not help.
    */
   anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
-  /** 404 — the produto whose listing card was asked for is not in the ERP. */
+  /** 404 — the produto whose listing card or unlink was asked for is not in the ERP. */
   produtoNaoEncontrado: 'LI_PRODUTO_NAO_ENCONTRADO',
 } as const;
 export type CodigoErroLi = (typeof CODIGO_ERRO_LI)[keyof typeof CODIGO_ERRO_LI];

@@ -16,6 +16,8 @@ import { PRAZO_LI_MS } from '@delfrance/integrations-loja-integrada';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import {
   ACAO_ANUNCIO_LI,
+  CODIGO_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
   type TarefaFilaEstoqueLi,
   type TarefaPrecoLi,
   anuncioLojaIntegradaSchema,
@@ -25,7 +27,7 @@ import {
   type OpcoesEnfileiramentoAnuncioLi,
   criarAgendadorAnuncioLi,
 } from '../anuncio/agendadorAnuncio';
-import { chaveDoAvisoStatusAnuncioLi } from '../anuncio/avisosAnuncio';
+import { avisarFimDoAnuncioLi, chaveDoAvisoStatusAnuncioLi } from '../anuncio/avisosAnuncio';
 import {
   type DepsAnuncioLi,
   type ResultadoDespachoAnuncioLi,
@@ -512,6 +514,32 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
 }
 
 export type RigStatusLi = ReturnType<typeof montarStatusLi>;
+
+/** Both alerts of a family of the conta `Loja 1`, as an Enviar and a Pausar that failed raise them. */
+export async function levantarAvisosDoAnuncioLi(
+  db: FakeDb,
+  e: { readonly contaId: string; readonly produtoId: string; readonly agoraMs: number },
+): Promise<void> {
+  for (const acao of [ACAO_ANUNCIO_LI.enviar, ACAO_ANUNCIO_LI.pausar]) {
+    await avisarFimDoAnuncioLi(
+      asDb(db),
+      {
+        ...e,
+        loja: 'Loja 1',
+        acao,
+        fim: {
+          estado: ESTADO_ANUNCIO_LI.erro,
+          fatos: [],
+          notas: [],
+          problemas: [],
+          codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+          params: { acao },
+        },
+      },
+      { increment },
+    );
+  }
+}
 
 /** The rig with the main product hidden in the store. */
 export const ocultoStatusLi = (o: OpcoesRigStatusLi = {}): RigStatusLi =>

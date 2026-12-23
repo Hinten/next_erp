@@ -58,6 +58,9 @@ export const MAX_PAUSAS_ANUNCIO_LI = 10;
 /** Attempts of one fact merge before it gives up and throws. */
 const MAX_TENTATIVAS_FATOS_ANUNCIO_LI = 3;
 
+/** Attempts of each write a click makes: the start, the `fila` stamp, an unlink's card and deletes. */
+export const MAX_TENTATIVAS_INICIO_LI = 3;
+
 /**
  * How long an `emEscrita` entry of another dispatch holds a step off: a write it reserved may still
  * be on its way to the store. At least the engine's last-write deadline plus one write deadline
@@ -764,14 +767,15 @@ export async function gravarInicioAnuncioLi(
 }
 
 /**
- * Saves the typed card alone, for a click that starts nothing: neither a job field nor the decision
- * stamp moves. With no document yet, a new one that never ran.
+ * Saves the card alone, for a click that starts nothing: neither a job field nor the decision stamp
+ * moves. With no document yet, a new one that never ran. `fichaEm` `null`: a card nobody saved, kept
+ * by an unlink from the links it deletes.
  */
 export async function gravarFichaLi(
   db: Firestore,
   alvo: { readonly contaId: string; readonly produtoId: string },
   leitura: LeituraAnuncioLi,
-  cartao: { readonly ficha: FichaAnuncioLi; readonly fichaEm: number },
+  cartao: { readonly ficha: FichaAnuncioLi; readonly fichaEm: number | null },
 ): Promise<InicioGravadoLi> {
   return gravarCliqueLi(db, alvo, leitura, (bruto) =>
     bruto === null

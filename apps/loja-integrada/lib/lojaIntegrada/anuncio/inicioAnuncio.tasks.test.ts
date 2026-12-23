@@ -1,12 +1,13 @@
 /**
- * An Enviar (master plan step 11), IN PROCESS against the real emulators
+ * An Enviar and an unlink (master plan step 11), IN PROCESS against the real emulators
  * (`ci-loja-integrada.yml`): the real start core and the real dispatch, step by step, over a real
  * Firestore and a SCRIPTED store (`deps.fetch`, `testing/plataformaEscritaLi.ts`).
  *
  * What this proves that the offline suites cannot: the server takes every write of a start and of a
  * whole job as the fake models them (the create, the `lastUpdateTime` preconditions, the maps' field
- * paths, the link's mirror), it lets ONE of two clicks at once win, and the App Hosting root's
- * producer reaches a queue the deployed artifact registers.
+ * paths, the link's mirror), it lets ONE of two clicks at once win, the App Hosting root's producer
+ * reaches a queue the deployed artifact registers, an unlink takes the conta off both produtos (the
+ * anchor trigger's own work), and the server refuses a delete judged on an older version.
  *
  * ⚠️ The listing valve, its canary and the read switch are ON as a PARAMETER (`ambiente`) only: the
  * setup refuses them in `process.env`, which the functions emulator inherits. That is why the job is
@@ -16,7 +17,12 @@
  * Isolation: `vitest.tasks.config.ts`, "step 11". Every value is invented.
  */
 import { randomUUID } from 'node:crypto';
-import { FieldValue, type Firestore } from 'firebase-admin/firestore';
+import {
+  DocumentReference,
+  FieldValue,
+  type Firestore,
+  type Precondition,
+} from 'firebase-admin/firestore';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { URL_BASE_LI } from '@delfrance/integrations-loja-integrada';
@@ -55,6 +61,7 @@ import {
 } from '../testing/rigEnviarLi';
 import { criarAgendadorAnuncioLi } from './agendadorAnuncio';
 import { type DepsAnuncioLi, despacharAnuncioLi } from './despachoAnuncio';
+import { type EntradaDesvincularLi, desvincularAnuncioLi } from './desvincularAnuncio';
 import { iniciarEnviarAnuncioLi } from './inicioEnviar';
 
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -211,6 +218,13 @@ async function rodarTudo(p: PlataformaEscritaLi, fila: FilaEmMemoria): Promise<v
   }
 }
 
+const desvincular = (alvo: EntradaDesvincularLi['alvo']) =>
+  desvincularAnuncioLi(
+    db(),
+    { contaId: CONTA, loja: 'Loja 1', produtoId: RAIZ, alvo },
+    { agoraMs: () => AGORA_MS },
+  );
+
 const link = async (produtoId: string) => {
   const links = await db()
     .collection('produtos')
@@ -220,7 +234,7 @@ const link = async (produtoId: string) => {
   return links.docs.map((d) => d.data());
 };
 
-describe.skipIf(!EMULATED || !TASKS)('an Enviar over the real Firestore', () => {
+describe.skipIf(!EMULATED || !TASKS)('an Enviar and an unlink over the real Firestore', () => {
   /** Every request that reached the GLOBAL fetch: the scripted store is `deps.fetch`. */
   const redeGlobal: string[] = [];
 
@@ -242,6 +256,7 @@ describe.skipIf(!EMULATED || !TASKS)('an Enviar over the real Firestore', () => 
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     __resetAllReadCaches();
     const daLoja = redeGlobal.filter((u) => new URL(u).hostname === new URL(URL_BASE_LI).hostname);
@@ -323,6 +338,44 @@ describe.skipIf(!EMULATED || !TASKS)('an Enviar over the real Firestore', () => 
     });
     expect((await doc().get()).data()).toEqual({ ...antes, ficha: OUTRA_FICHA, fichaEm: AGORA_MS });
     expect(fila.tarefas).toHaveLength(1);
+  });
+
+  it('a whole unlink ⇒ no link left, what the main product’s held kept as the card, and the conta leaves both produtos', async () => {
+    const daRaiz = db().collection('produtos').doc(RAIZ).collection('produtolojaintegrada');
+    await daRaiz.doc('link-500').update({ destaque: true });
+    expect(await desvincular('familia')).toEqual({
+      kind: 'desvinculado',
+      apagados: 2,
+      mantidos: 0,
+      fichaSalva: true,
+      avisosFechados: 0,
+    });
+    expect([await link(RAIZ), await link(FILHO)]).toEqual([[], []]);
+    expect((await doc().get()).data()).toMatchObject({
+      estado: ESTADO_ANUNCIO_LI.rascunho,
+      ficha: { categorias: null, marca: null, destaque: true, usado: null, descricao: null },
+      fichaEm: null,
+    });
+    for (const produtoId of [RAIZ, FILHO]) {
+      await aguardarAncoraLi(db(), produtoId, semConta(CONTA), `sem a conta (${produtoId})`);
+    }
+  });
+
+  it('a link changed after it was read ⇒ the server refuses the first delete, the second deletes', async () => {
+    const original = DocumentReference.prototype.delete;
+    const apagar = vi.spyOn(DocumentReference.prototype, 'delete');
+    apagar.mockImplementationOnce(async function (this: DocumentReference, lida?: Precondition) {
+      await this.update({ nome: 'Outro nome' });
+      return original.call(this, lida);
+    });
+    expect(await desvincular([FILHO])).toMatchObject({ kind: 'desvinculado', apagados: 1 });
+    expect(apagar.mock.settledResults).toMatchObject([
+      { type: 'rejected', value: { code: 9 } },
+      { type: 'fulfilled' },
+    ]);
+    expect(await link(FILHO)).toEqual([]);
+    expect(await link(RAIZ)).toHaveLength(1);
+    await aguardarAncoraLi(db(), FILHO, semConta(CONTA), `sem a conta (${FILHO})`);
   });
 
   it('the App Hosting root’s producer reaches a queue the deployed artifact registers', async () => {

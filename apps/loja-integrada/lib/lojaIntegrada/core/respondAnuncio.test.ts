@@ -13,12 +13,15 @@ import {
 } from '@delfrance/schemas';
 
 import {
+  respostaAlvoInvalido,
+  respostaAnuncioDeVariacao,
   respostaAnuncioDesligado,
   respostaAnuncioEmAndamento,
   respostaAnuncioEmConflito,
   respostaAnuncioIlegivel,
   respostaAnuncioNaoIniciado,
   respostaAnuncioRecusado,
+  respostaDesvinculoParcial,
   respostaFichaDesatualizada,
   respostaIdDeProdutoInvalido,
   respostaProdutoNaoEncontrado,
@@ -70,6 +73,13 @@ describe('the listing routes’ answers', () => {
       MENSAGEM_INICIO_ANUNCIO_LI.emConflito,
     ],
     [
+      'an unlink that stopped halfway: the same code, its own sentence',
+      respostaDesvinculoParcial(),
+      503,
+      CODIGO_ERRO_LI.anuncioEmConflito,
+      MENSAGEM_INICIO_ANUNCIO_LI.desvinculoParcial,
+    ],
+    [
       'a document that does not read',
       respostaAnuncioIlegivel(),
       500,
@@ -96,6 +106,18 @@ describe('the listing routes’ answers', () => {
       expect(await lida(res)).toEqual({ status, corpo: { error, code } });
     },
   );
+
+  it('an unlink that names a variation of another produto: told in words, and the field by its path', async () => {
+    expect(await lida(respostaAlvoInvalido())).toEqual({
+      status: 400,
+      corpo: {
+        error:
+          'Uma das variações escolhidas não é deste produto. Nada foi desvinculado: recarregue a página e escolha de novo.',
+        code: CODIGO_ERRO_LI.corpoInvalido,
+        issues: ['alvo'],
+      },
+    });
+  });
 
   it('a job that could not be queued: the sentence the document stores, with the saved card’s stamp', async () => {
     expect(await lida(respostaAnuncioNaoIniciado(FICHA_EM))).toEqual({
@@ -161,6 +183,20 @@ describe('a refused produto', () => {
           },
         ],
         fichaEm: FICHA_EM,
+      },
+    });
+  });
+
+  it('a variation where the main product was meant: the refusal names it, and no stamp', async () => {
+    const mensagem = 'Esta é uma variação. Abra o produto principal e faça isso por lá.';
+    expect(await lida(respostaAnuncioDeVariacao('prod-filho-1'))).toEqual({
+      status: 422,
+      corpo: {
+        error: mensagem,
+        code: CODIGO_ERRO_LI.anuncioRecusado,
+        recusas: [
+          { codigo: CODIGO_RECUSA_ANUNCIO_LI.naoERaiz, produtoId: 'prod-filho-1', mensagem },
+        ],
       },
     });
   });

@@ -183,8 +183,8 @@ import { defineConfig } from 'vitest/config';
 // nothing and touch no slot.
 //
 // ⚠️ Since step 11 (PR 11-h1) `lib/lojaIntegrada/anuncio/inicioAnuncio.tasks.test.ts` runs the
-// listing start and the whole job IN PROCESS (its valve, its canary and the read switch on as
-// PARAMETERS only), its tasks in an in-memory queue: the lane sets no listing valve, so a DISPATCHED
+// listing start, the whole job and the unlink IN PROCESS (the valve, its canary and the read switch on
+// as PARAMETERS only), its tasks in an in-memory queue: the lane sets no listing valve, so a DISPATCHED
 // listing task would end its job in error before any store call. A suite that seeds a listing:
 //   - uses a conta, produtos and a grupo no other suite seeds, the conta by a CREATE (incomplete, no
 //     depósito), and no stock record;

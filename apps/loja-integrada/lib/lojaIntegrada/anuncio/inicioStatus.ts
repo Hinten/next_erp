@@ -25,16 +25,13 @@ import { crencasDoAnuncioLi } from './decidirPasso';
 import { lerContaDoPreflightLi, lerRaizDoStatusLi, membroDoStatusLi } from './entradaStatus';
 import {
   type InicioDeStatusLi,
+  MAX_TENTATIVAS_INICIO_LI,
   cabecalhoDoInicioLi,
   emAndamentoAnuncioLi,
   gravarInicioAnuncioLi,
   lerAnuncioLi,
 } from './estadoAnuncio';
-import {
-  type DepsInicioAnuncioLi,
-  MAX_TENTATIVAS_INICIO_LI,
-  enfileirarInicioLi,
-} from './inicioAnuncio';
+import { type DepsInicioAnuncioLi, enfileirarInicioLi } from './inicioAnuncio';
 
 /** `produtoId`, in every answer that has one, is the ROOT the start hopped to. */
 export type RespostaInicioStatusLi =

@@ -686,8 +686,8 @@ export function avisoAnuncioDeStatusLi(params: unknown): boolean {
 
 /**
  * What a listing route says of a click. No job began: a running one, a card changed since the page
- * was opened, a write that kept losing, a document that does not read. And, for each product of a
- * click on many: its job is queued, or may be.
+ * was opened, a write that kept losing, a document that does not read. For each product of a click
+ * on many: its job is queued, or may be. And an unlink that deleted only some of the links.
  */
 export const MENSAGEM_INICIO_ANUNCIO_LI = {
   emAndamento:
@@ -700,6 +700,8 @@ export const MENSAGEM_INICIO_ANUNCIO_LI = {
   reativacaoNaFila: 'Pedido para voltar à loja na fila. O cartão do produto mostra o resultado.',
   simulacaoNaFila: 'Na fila em modo de teste: nada será gravado na loja.',
   semConfirmacao: 'Não foi possível confirmar: a ação pode ter entrado na fila. Repetir é seguro.',
+  desvinculoParcial:
+    'Só parte dos vínculos foi removida: outra ação alterou um deles ao mesmo tempo. Desvincule de novo para terminar.',
 } as const;
 
 /** The codes whose own sentence already says how a stopped job leaves the store. */

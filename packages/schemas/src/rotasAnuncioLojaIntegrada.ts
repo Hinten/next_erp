@@ -70,14 +70,25 @@ export const respostaAnuncioStatusLiSchema = z.object({
 });
 export type RespostaAnuncioStatusLi = z.infer<typeof respostaAnuncioStatusLiSchema>;
 
-/** `POST …/desvincular`: forget the store ids of the whole family, or of some of its members. */
+/** The most variations one `…/desvincular` request names; a whole family has no limit. */
+export const MAX_VARIACOES_DESVINCULAR_LI = 200;
+
+/**
+ * `POST …/desvincular`: delete the ERP's links of a whole family, or of some of its variations. The
+ * main product is never unlinked alone.
+ */
 export const corpoDesvincularLiSchema = z.strictObject({
   contaId: contaIdLiSchema,
+  /** The ROOT produto. */
   produtoId: idDocumentoEstoqueLiSchema,
-  alvo: z.union([z.literal('familia'), z.array(idDocumentoEstoqueLiSchema).min(1).max(200)]),
+  alvo: z.union([
+    z.literal('familia'),
+    z.array(idDocumentoEstoqueLiSchema).min(1).max(MAX_VARIACOES_DESVINCULAR_LI),
+  ]),
 });
 export type CorpoDesvincularLi = z.infer<typeof corpoDesvincularLiSchema>;
 
+/** Its answer: how many link documents this request deleted, 0 when none was left. */
 export const respostaDesvincularLiSchema = z.object({ apagados: z.number().int().nonnegative() });
 export type RespostaDesvincularLi = z.infer<typeof respostaDesvincularLiSchema>;
 
