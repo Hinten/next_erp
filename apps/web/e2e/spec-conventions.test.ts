@@ -95,6 +95,38 @@ describe('e2e spec conventions', () => {
 });
 
 /**
+ * The specs that run on the real staging project, each with the reason the
+ * emulator cannot stand in. Every run of one is billed (reads, writes and the
+ * trigger fan-out its fixtures cause), on every PR that touches the web app: the
+ * vendas lane cost ~R$ 9.60 on 2026-12-22 while all of it ran there. Adding an
+ * entry means "I checked that the emulator cannot answer this assertion".
+ */
+export const STAGING_ONLY_SPECS: Record<string, string> = {
+  'pedidos-estado.staging.e2e.spec.ts':
+    'asserts the real signed-in uid in the event auth context; the emulator ' +
+    'hardcodes authId to fake-auth-id@gmail.com (firebase-tools#7609)',
+};
+
+describe('specs that run on the paid staging project', () => {
+  it('are exactly the ones listed with a reason in STAGING_ONLY_SPECS', () => {
+    const found = specFiles(E2E_DIR)
+      .map((file) => path.basename(file))
+      .filter((name) => name.endsWith('.staging.e2e.spec.ts'))
+      .sort();
+
+    expect(
+      found,
+      [
+        'A `*.staging.e2e.spec.ts` file runs on the real staging project, and every',
+        'run is billed. Prefer `.vendas.` or `.cadastros.`, which run on emulators.',
+        'If the emulator really cannot answer the assertion, add the file to',
+        'STAGING_ONLY_SPECS with the reason; remove the entry when the file goes.',
+      ].join('\n'),
+    ).toEqual(Object.keys(STAGING_ONLY_SPECS).sort());
+  });
+});
+
+/**
  * A seed/cleanup helper with no consumer is a spec that never got committed.
  *
  * `seedShopeeFixtures` / `cleanupShopeeFixtures` were committed while their sole

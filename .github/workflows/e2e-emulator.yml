@@ -10,7 +10,7 @@ name: E2E — Emulator (callables + triggers)
 # origin for any non-empty list (see configuracoes.emulator.e2e.spec.ts).
 #
 # This credential-free lane also runs on fork PRs. Cadastros runs the same
-# emulators in a separate job, and Vendas runs against staging.
+# emulators in separate jobs; only the `vendas-staging` job uses staging.
 #
 # Machinery mirrors ci-storage.yml (JDK + firebase-tools + emulators:exec) and
 # e2e-reusable.yml (Playwright container + production build + Playwright
