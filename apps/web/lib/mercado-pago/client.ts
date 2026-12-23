@@ -34,6 +34,7 @@ import {
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 
 const DEFAULT_MERCADO_PAGO_URL = 'http://localhost:3007';
 
@@ -328,7 +329,14 @@ export function useMercadoPagoClient(): MercadoPagoClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_PAGO_URL ?? DEFAULT_MERCADO_PAGO_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_MERCADO_PAGO_URL',
+      process.env.NEXT_PUBLIC_MERCADO_PAGO_URL,
+      DEFAULT_MERCADO_PAGO_URL,
+    );
+    if (baseUrl === null) return null;
     return createMercadoPagoClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

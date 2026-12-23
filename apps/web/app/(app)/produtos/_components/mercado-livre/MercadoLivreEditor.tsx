@@ -40,6 +40,7 @@ import {
   type MercadoLivreReverificarMembro,
   useMercadoLivreClient,
 } from '@/lib/mercado-livre/client';
+import { isHttpUrl } from '@/lib/http/httpUrl';
 import { flushListings } from '@/lib/mercado-livre/flushListings';
 import {
   createListingDraft,
@@ -1097,6 +1098,16 @@ export function MercadoLivreEditor({
     setAbrindoAnuncio(linkDocId);
     try {
       const { url } = await client.linkAnuncio({ integracaoId, produtoId, linkDocId });
+      // The client already validates this; checked again here because the value
+      // becomes both a tab's destination and the strip's anchor `href`.
+      if (!isHttpUrl(url)) {
+        aba?.close();
+        notifications.show({
+          color: 'red',
+          message: 'O Mercado Livre respondeu com um endereço inválido para este anúncio.',
+        });
+        return;
+      }
       setUrlPorLink((prev) => ({ ...prev, [linkDocId]: url }));
       abrir(aba, url);
     } catch (err) {
@@ -1618,9 +1629,17 @@ export function MercadoLivreEditor({
  * null, and the handle is exactly what is needed to navigate the tab once the
  * URL arrives. The opener link is therefore severed by hand, before the
  * destination loads.
+ *
+ * Only an absolute http(s) address is a destination. Anything else closes the
+ * tab instead: a blank tab navigated to another scheme would run in a document
+ * this app opened.
  */
 function abrir(aba: Window | null, url: string): void {
   if (!aba) return;
+  if (!isHttpUrl(url)) {
+    aba.close();
+    return;
+  }
   aba.opener = null;
   aba.location.replace(url);
 }

@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { preserveAliasedDraft, clearDraft, draftKey, getDraft, hasDraft, setDraft } from './draft';
+import {
+  clearAllDrafts,
+  clearDraft,
+  draftKey,
+  getDraft,
+  hasDraft,
+  preserveAliasedDraft,
+  setDraft,
+} from './draft';
 
 afterEach(() => {
   window.localStorage.clear();
@@ -40,6 +48,43 @@ describe('draft store', () => {
     setDraft('c2', 'dois');
     expect(getDraft('c1')).toBe('um');
     expect(getDraft('c2')).toBe('dois');
+  });
+});
+
+describe('clearAllDrafts', () => {
+  it('removes every draft, whatever conversa it belongs to', () => {
+    setDraft('c1', 'um');
+    setDraft('c2', 'dois');
+    setDraft('c3', 'três');
+
+    clearAllDrafts();
+
+    expect(getDraft('c1')).toBe('');
+    expect(getDraft('c2')).toBe('');
+    expect(getDraft('c3')).toBe('');
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  // The near-miss: the same storage holds preferences that are not session
+  // data, including keys that merely START like the draft prefix.
+  it('leaves every other key in the same storage alone', () => {
+    setDraft('c1', 'um');
+    window.localStorage.setItem('mantine-color-scheme-value', 'dark');
+    window.localStorage.setItem('chat:filtros', 'abertas');
+    window.localStorage.setItem('chat:draft', 'sem dois-pontos final');
+    window.localStorage.setItem('outro:chat:draft:c1', 'prefixo no meio');
+
+    clearAllDrafts();
+
+    expect(getDraft('c1')).toBe('');
+    expect(window.localStorage.getItem('mantine-color-scheme-value')).toBe('dark');
+    expect(window.localStorage.getItem('chat:filtros')).toBe('abertas');
+    expect(window.localStorage.getItem('chat:draft')).toBe('sem dois-pontos final');
+    expect(window.localStorage.getItem('outro:chat:draft:c1')).toBe('prefixo no meio');
+  });
+
+  it('is a no-op on an empty storage', () => {
+    expect(() => clearAllDrafts()).not.toThrow();
   });
 });
 

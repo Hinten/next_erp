@@ -75,6 +75,7 @@ import {
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 import { filenameFromDisposition } from '@/lib/http/filenameFromDisposition';
 
 import {
@@ -1860,7 +1861,14 @@ export function useShopeeClient(): ShopeeClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_SHOPEE_URL ?? DEFAULT_SHOPEE_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_SHOPEE_URL',
+      process.env.NEXT_PUBLIC_SHOPEE_URL,
+      DEFAULT_SHOPEE_URL,
+    );
+    if (baseUrl === null) return null;
     return createShopeeClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

@@ -286,8 +286,9 @@ describe('useLatestNfe', () => {
   });
 
   it('never replays one operator’s badge to the next signed-in user', () => {
-    // Logout is `signOut()` + `router.replace('/login')` — a CLIENT navigation
-    // with no reload — so this module-level memo survives it. Without an owner
+    // A session that ends without the menu's "Sair" leaves through
+    // `router.replace('/login')` — a CLIENT navigation with no reload — so
+    // this module-level memo survives it. Without an owner
     // it would paint user B's rows with user A's NF-e.
     intersecting.current = true;
     const a = renderHook(() => useLatestNfe('p1'));

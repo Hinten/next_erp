@@ -30,6 +30,7 @@ import {
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 import { filenameFromDisposition } from '@/lib/http/filenameFromDisposition';
 
 import * as wire from './wire';
@@ -1386,7 +1387,14 @@ export function useMercadoLivreClient(): MercadoLivreClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_LIVRE_URL ?? DEFAULT_MERCADO_LIVRE_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_MERCADO_LIVRE_URL',
+      process.env.NEXT_PUBLIC_MERCADO_LIVRE_URL,
+      DEFAULT_MERCADO_LIVRE_URL,
+    );
+    if (baseUrl === null) return null;
     return createMercadoLivreClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),
