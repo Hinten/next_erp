@@ -99,6 +99,8 @@ const h = vi.hoisted(() => ({
   storage: {},
   parentChildren: [] as { id: string; data: Record<string, unknown> }[],
   replace: vi.fn(),
+  /** The server re-read of a kit's variations, after every write. */
+  exigirComposicao: vi.fn(async (_db: unknown, _id: string) => {}),
 }));
 
 vi.mock('@delfrance/ui', async (importOriginal) => ({
@@ -161,6 +163,10 @@ vi.mock('@delfrance/data/produto', async (importOriginal) => ({
     }
     return [];
   },
+}));
+vi.mock('@/lib/produtos/kitChildren', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/produtos/kitChildren')>()),
+  exigirComposicaoDasVariacoes: h.exigirComposicao,
 }));
 vi.mock('../../_components/shopee/ShopeeTab', () => ({
   ShopeeTab: (props: Record<string, unknown>) => {
@@ -792,6 +798,30 @@ describe('produtos/[id]/editar — the Shopee drafts leave-guard (#1911 P10, DC 
     reportarShopee(false);
     await expect(capturado().onAfterSave!('p1', {})).resolves.toBeUndefined();
     expect(flushMl).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the variations of a kit only after the Mercado Livre write, and blocks', async () => {
+    const ordem: string[] = [];
+    registrarFlushMl(async () => {
+      await Promise.resolve();
+      ordem.push('ml');
+    });
+    h.exigirComposicao.mockImplementationOnce(async () => {
+      ordem.push('kit');
+      throw new AfterSaveBlockedError('Sem componentes: G');
+    });
+    await expect(capturado().onAfterSave!('p1', { ehKit: true })).rejects.toThrow(
+      'Sem componentes: G',
+    );
+    expect(ordem).toEqual(['ml', 'kit']);
+
+    // A complete kit goes on, and a produto that is not a kit is not re-read.
+    h.exigirComposicao.mockClear();
+    await capturado().onAfterSave!('p1', { ehKit: true });
+    expect(h.exigirComposicao).toHaveBeenCalledTimes(1);
+    expect(h.exigirComposicao.mock.calls[0]![1]).toBe('p1');
+    await capturado().onAfterSave!('p1', { ehKit: false });
+    expect(h.exigirComposicao).toHaveBeenCalledTimes(1);
   });
 
   it('a Mercado Livre block keeps its OWN message — the Shopee check sits after it', async () => {
