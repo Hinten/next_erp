@@ -18,6 +18,7 @@ import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { KitRecipes } from './KitRecipes';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
 
 const fields: Record<string, string> = {
@@ -280,12 +281,21 @@ export function photoIds(p: Proposal) {
   return [...ids];
 }
 
+/** A previewed produto without its recipe, which `KitRecipes` shows with names. */
+function withoutRecipe(side: unknown) {
+  if (!object(side)) return side;
+  const { componentes: _componentes, ...rest } = side;
+  return rest;
+}
+
 export function Preview({ proposal: p }: { proposal: Proposal }) {
   const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
     object(depois) && Array.isArray(depois.rows) ? mlSizeChartSchema.safeParse(depois).data : null;
   const previous = chart && antes ? mlSizeChartSchema.safeParse(antes).data : null;
   const media = p.tool === 'organizar_midia';
+  const kit = p.tool === 'propor_kit';
+  const plain = kit ? withoutRecipe : (side: unknown) => side;
   const ids = media ? [] : photoIds(p);
   const hasDiff = antes != null || depois != null;
   const prices = p.tool === 'propor_precos' && Array.isArray(alteracoes);
@@ -316,6 +326,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           'uploadId',
           'versao',
           'versaoExtra',
+          ...(kit ? ['componentes'] : []),
           ...(prices ? ['alteracoes'] : []),
           ...(photos
             ? ['before', 'after', 'fotosNovas', 'removidas', 'arquivadas', 'restauradas', 'fotos']
@@ -366,8 +377,14 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : media ? (
         <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
       ) : hasDiff ? (
-        <Diff before={antes} after={depois} />
+        <Diff before={plain(antes)} after={plain(depois)} />
       ) : null}
+      {kit && (
+        <>
+          <Title order={5}>Componentes do kit</Title>
+          <KitRecipes preview={p.preview} />
+        </>
+      )}
       {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
       {pending && (
@@ -397,7 +414,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                       <Text fw={600} size="sm">
                         {shown(row.produtoId)}
                       </Text>
-                      <Diff before={row.antes} after={row.depois} />
+                      <Diff before={plain(row.antes)} after={plain(row.depois)} />
                     </Stack>
                   ) : (
                     <div key={i}>{value(row)}</div>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { buildFotoRefsFromArquivoId, type Foto } from '@delfrance/schemas';
 import { UPTIN_CONFIRMATION, type MlUptinPreview } from '@delfrance/schemas/mercado-livre';
@@ -602,6 +602,34 @@ describe('catalog review', () => {
     expect(screen.getByText('1 · Antes na posição 3')).toBeTruthy();
     expect(screen.getByText('2 · Restaurada das referências')).toBeTruthy();
     expect(screen.queryByText('arquivadas')).toBeNull();
+  });
+  it('shows the recipe of each variation of propor_kit by name, without opening anything', () => {
+    const side = (nome: string, componentes: unknown[]) => ({ nome, sku: nome, componentes });
+    mount({
+      ...base,
+      tool: 'propor_kit',
+      preview: {
+        produtoId: 'k',
+        antes: side('KIT', []),
+        depois: side('KIT', [{ produtoId: 'c', quantidade: 1 }]),
+        variacoes: [
+          {
+            produtoId: 'kp',
+            // Same name and quantity, another product: still a change.
+            antes: side('KIT-P', [{ produtoId: 'velho', quantidade: 2 }]),
+            depois: side('KIT-P', [{ produtoId: 'cp', quantidade: 2 }]),
+          },
+        ],
+        componentes: [
+          { produtoId: 'c', nome: 'Camisa', sku: 'CAM', custo: 10 },
+          { produtoId: 'cp', nome: 'Camisa P', sku: 'CAM-P', custo: 10 },
+          { produtoId: 'velho', nome: 'Camisa P', sku: 'OLD-P', custo: 9 },
+        ],
+      },
+    });
+    const table = screen.getByRole('table', { name: 'Componentes: KIT-P – KIT-P' });
+    expect(within(table).getByRole('cell', { name: 'CAM-P' })).toBeTruthy();
+    expect(screen.getByText('Composição atual: 2 × Camisa P')).toBeTruthy();
   });
   it('lists videos and attachments by name and never asks for a private photo', () => {
     const photo = vi.spyOn(consoleApi, 'photo');

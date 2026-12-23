@@ -16,12 +16,14 @@ export {
   type FreightOAuthStartResult,
   type FreightRastrearResult,
   type FreightServicosResult,
+  type FreightSituacaoEtiquetaResult,
 } from './client';
 
 export {
   FREIGHT_CODIGO_COMPRA_EM_ANDAMENTO,
   FREIGHT_CODIGO_ETIQUETA_DESVINCULADA,
   FREIGHT_CODIGO_ME_TIMEOUT,
+  FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA,
   FreightAuthError,
   FreightBadRequestError,
   FreightCompraEmAndamentoError,
@@ -34,6 +36,7 @@ export {
   FreightReauthRequiredError,
   FreightSchemaError,
   FreightServerError,
+  FreightSubstituicaoRecusadaError,
   FreightTimeoutError,
   FreightValidationError,
 } from './errors';
@@ -51,6 +54,13 @@ export type {
   Me,
   ShipmentService,
 } from '../melhor-envio/types';
+// What Melhor Envio says about a label, and which of those may be bought over —
+// pure, shared with the server so the window and the buy cannot disagree.
+export {
+  SITUACOES_RETOMAVEIS,
+  SITUACOES_SUBSTITUIVEIS,
+  type SituacaoEtiqueta,
+} from '../melhor-envio/situacaoEtiqueta';
 export { isErroredOption, meOptionPrice, parseMePrice } from '../melhor-envio/types';
 
 // Pure request builder (package-vs-volumes) — apps/web composes the
