@@ -28,7 +28,7 @@ import { warmRoutes } from './helpers/warmup';
  * the fixture pedido is seeded at `estado: 'iniciado'` with ZERO pagamentos (a
  * no-effect estado, which doubles as the trigger warm-up), and `beforeEach`
  * resets the estado BEFORE deleting the pagamento/history docs — the order the
- * staging sibling `pedidos-pagamento.vendas.e2e.spec.ts` already uses — so
+ * sibling `pedidos-pagamento.vendas.e2e.spec.ts` already uses — so
  * nothing settles mid-arrange.
  */
 test.describe.serial('Pedidos e2e — reconcile de estado no servidor', () => {

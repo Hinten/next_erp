@@ -43,8 +43,9 @@ pnpm turbo run lint typecheck build
 Playwright drives `apps/web`. The steps below run it against a **real Firebase
 project**: point local runs at the staging project. The `emulator` project is the
 exception: it runs only against the Firebase Emulator Suite (see
-[Emulator specs](#emulator-specs)). In CI, `e2e-cadastros.yml` also serves its
-projects from emulators; only `e2e-vendas.yml` uses staging.
+[Emulator specs](#emulator-specs)). In CI, `e2e-cadastros.yml` and
+`e2e-vendas.yml` also serve their projects from emulators; only the `staging`
+project (`*.staging.e2e.spec.ts`) uses the staging project.
 
 ### 1. Environment variables
 
@@ -116,6 +117,9 @@ serving a production build:
 - **`crud-vendas`** — sales/fiscal/config CRUD specs (`*.vendas.e2e.spec.ts`):
   pedidos, pedidos-nfe-snapshot, canais-balcao, bandeiras-cartao,
   motivos-incidente. _(e2e-vendas)_
+- **`staging`** — the few specs whose assertion the emulator cannot answer
+  (`*.staging.e2e.spec.ts`). Each run is billed, so the list is closed in
+  `apps/web/e2e/spec-conventions.test.ts`. _(e2e-vendas, `vendas-staging` job)_
 - **`emulator`** — flows through the `storage` Functions codebase's callables
   and triggers (`*.emulator.e2e.spec.ts`), among them User + Cargo CRUD
   (`configuracoes.emulator.e2e.spec.ts`), which drives the access callables
