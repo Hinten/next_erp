@@ -24,8 +24,8 @@
  * ⚠️ **Three different 50s now exist in this channel** and they are three
  * constants on purpose: how many models one `update_stock` call may carry (the
  * WIRE's, {@link MAX_MODELOS_POR_TASK}, imported from the package and never
- * copied), how many models an item may hold at all (the package's create-side
- * bound), and how many produtos ONE manual request may ask for
+ * copied), how many models one CREATE call may carry (the package's; the item
+ * itself may hold 100), and how many produtos ONE manual request may ask for
  * ({@link SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS}, ours). A fourth — the package's
  * batch cap for the DELIST operation — is a fourth thing again, belongs to step
  * 11's surface, and nothing under this folder may read it; a test asserts this
@@ -292,8 +292,8 @@ export const SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS = 50;
  * ⚠️ Re-exported from the package, never re-typed. It is a bound the WIRE
  * states, and a local copy is how two numbers drift: the copy compiles, passes
  * every test, and only diverges the day the page changes. It is deliberately a
- * DIFFERENT constant from the package's create-side "models per item" cap even
- * though both read 50 today.
+ * DIFFERENT constant from the package's "models per item" cap, which is 100: a
+ * listing past 50 is sent in more than one task.
  */
 export const MAX_MODELOS_POR_TASK = SHOPEE_UPDATE_STOCK_MAX_MODELS;
 
