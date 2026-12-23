@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import { MissingRegionError } from '@delfrance/core/region';
+import { reconcileEstoqueLojaIntegradaCollection } from '@delfrance/data/admin/collections';
 import {
+  ID_RECONCILE_ESTOQUE_LI,
   MOTIVO_ENVIO_ESTOQUE_LI,
   MODO_ESTOQUE_LI,
   ORIGEM_TAREFA_ESTOQUE_LI,
@@ -21,7 +23,7 @@ import {
   respostaEnvioEstoqueLiSchema,
 } from '@delfrance/schemas';
 
-import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
+import { type DocData, FakeDb, asDb, grpc } from '../testing/fakeDb';
 import { falhaDoFunctions } from '../testing/falhaDeEnfileiramento';
 import { filaEstoqueGravadora, seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import { LiTarefasDesligadasError, idDaTarefaEstoqueLi, janelaEstoqueLi } from './agendadorEstoque';
@@ -31,10 +33,19 @@ import {
   CAMPOS_PRODUTO_ENVIO_MANUAL_LI,
   CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI,
   MAX_ALVOS_ENVIO_ESTOQUE_LI,
+  MAX_ENVIOS_SEM_RITMO_ESTOQUE_LI,
   MENSAGEM_ENFILEIRADO_LI,
   type ResultadoEnvioManualEstoqueLi,
   enviarEstoqueManualLi,
+  mensagemEnfileiradoComRitmoLi,
 } from './envioManualEstoqueLi';
+import {
+  HORIZONTE_MAX_SLOT_ESTOQUE_LI_MS,
+  INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS,
+  LIMITE_AGENDAMENTO_SLOT_ESTOQUE_LI_MS,
+  MAX_TENTATIVAS_SLOT_ESTOQUE_LI,
+  pisoDoSlotEstoqueLi,
+} from './slotEstoqueLi';
 
 let fetchFalso: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -587,12 +598,12 @@ describe('the tasks: named per minute, rejections as the producer’s contract',
   });
 });
 
-describe('the bound', () => {
-  function familia(db: FakeDb, pai: string, filhos: number): void {
-    seedPai(db, pai);
-    for (let i = 0; i < filhos; i += 1) seedFilho(db, `${pai}-f${String(i)}`, pai, 1000 + i);
-  }
+function familia(db: FakeDb, pai: string, filhos: number): void {
+  seedPai(db, pai);
+  for (let i = 0; i < filhos; i += 1) seedFilho(db, `${pai}-f${String(i)}`, pai, 1000 + i);
+}
 
+describe('the bound', () => {
   it(`exactly ${String(MAX_ALVOS_ENVIO_ESTOQUE_LI)} targets are queued`, async () => {
     const db = new FakeDb();
     familia(db, 'pai', MAX_ALVOS_ENVIO_ESTOQUE_LI);
@@ -646,13 +657,13 @@ describe('the bound', () => {
     expect(fila.tentativas).toEqual([]);
   });
 
-  it('MIXED: an anchor with 15 children plus 16 selected children of another family (31 targets) is refused whole', async () => {
+  it('MIXED: an anchor with 50 children plus 51 selected children of another family (101 targets) is refused whole', async () => {
     const db = new FakeDb();
-    familia(db, 'pai-m', 15);
+    familia(db, 'pai-m', 50);
     seedPai(db, 'pai-o');
-    const diretos = Array.from({ length: 16 }, (_, i) => `o${String(i)}`);
+    const diretos = Array.from({ length: 51 }, (_, i) => `o${String(i)}`);
     diretos.forEach((id, i) => seedFilho(db, id, 'pai-o', 3000 + i));
-    expect(15 + diretos.length).toBe(MAX_ALVOS_ENVIO_ESTOQUE_LI + 1);
+    expect(50 + diretos.length).toBe(MAX_ALVOS_ENVIO_ESTOQUE_LI + 1);
     const { r, fila } = await enviar(db, ['pai-m', ...diretos]);
     expect(r).toMatchObject({ tipo: 'excede-limite', alvos: MAX_ALVOS_ENVIO_ESTOQUE_LI + 1 });
     expect(listagens(db)).toEqual([]);
@@ -660,21 +671,15 @@ describe('the bound', () => {
   });
 
   it('CHILDLESS roots (simple produtos) count ONE target each toward the early stop: the expansion stops at the round that passes the bound', async () => {
-    // Two full rounds pass the bound, one round does not: the third round is never queried.
-    expect(CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI).toBeLessThanOrEqual(MAX_ALVOS_ENVIO_ESTOQUE_LI);
-    expect(2 * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI).toBeGreaterThan(MAX_ALVOS_ENVIO_ESTOQUE_LI);
+    // Six full rounds pass the bound, five reach it exactly: the seventh round is never queried.
+    const consultadas = 6 * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI;
+    expect(5 * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI).toBe(MAX_ALVOS_ENVIO_ESTOQUE_LI);
     const db = new FakeDb();
-    const simples = Array.from(
-      { length: 2 * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI + 1 },
-      (_, i) => `s${String(i)}`,
-    );
+    const simples = Array.from({ length: consultadas + 1 }, (_, i) => `s${String(i)}`);
     simples.forEach((id, i) => seedFilho(db, id, null, 4000 + i));
     const { r, fila } = await enviar(db, simples);
-    expect(r).toMatchObject({
-      tipo: 'excede-limite',
-      alvos: 2 * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI,
-    });
-    expect(expansoes(db)).toHaveLength(2 * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI);
+    expect(r).toMatchObject({ tipo: 'excede-limite', alvos: consultadas });
+    expect(expansoes(db)).toHaveLength(consultadas);
     expect(listagens(db)).toEqual([]);
     expect(fila.tentativas).toEqual([]);
   });
@@ -685,11 +690,272 @@ describe('the bound', () => {
       { length: CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI + 1 },
       (_, i) => `p${String(i)}`,
     );
-    for (const p of pais) familia(db, p, 2);
+    // One round of families alone passes the bound: the last family is never queried.
+    for (const p of pais) familia(db, p, 6);
     const { r, fila } = await enviar(db, pais);
     expect(r.tipo).toBe('excede-limite');
     expect(expansoes(db)).toHaveLength(CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI);
     expect(listagens(db)).toEqual([]);
     expect(fila.tentativas).toEqual([]);
+  });
+});
+
+describe('the pacing of a large push: one instant per send on the global slot', () => {
+  const SLOT = 'reconcileEstoqueLojaIntegrada/atual';
+  const slotRef = (db: FakeDb) =>
+    reconcileEstoqueLojaIntegradaCollection.docRef(asDb(db), {}, ID_RECONCILE_ESTOQUE_LI);
+  const I = INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS;
+  const PISO = pisoDoSlotEstoqueLi(AGORA);
+  /** The first size that is paced. */
+  const GRANDE = MAX_ENVIOS_SEM_RITMO_ESTOQUE_LI + 1;
+  type Fila = ReturnType<typeof filaEstoqueGravadora>;
+  type Respondido = Extract<ResultadoEnvioManualEstoqueLi, { tipo: 'respondido' }>;
+
+  const instantes = (fila: Fila) => fila.enviadas.map((e) => e.scheduleTime?.getTime());
+  const idDoFilho = (f: Fila['enviadas'][number]) => (f.tarefa as { produtoId: string }).produtoId;
+  const agendaDe = (r: ResultadoEnvioManualEstoqueLi) => (r as Respondido).agenda;
+  /** What a push that could not reserve answers: every send row `falha`, nothing queued. */
+  function nadaEnfileirado(r: ResultadoEnvioManualEstoqueLi, fila: Fila): void {
+    const linhas = respondido(r).listings;
+    expect(linhas).toHaveLength(GRANDE);
+    expect(new Set(linhas.map((l) => `${l.resultado}/${String(l.motivo)}`))).toEqual(
+      new Set([`falha/${MOTIVO_ENVIO_ESTOQUE_LI.agendaIndisponivel}`]),
+    );
+    expect(linhas[0]?.mensagem).toContain('Não enfileirado');
+    expect(respondido(r).produtosSemEnvio).toEqual([]);
+    expect(r.contagens).toMatchObject({ enfileirados: 0, falhas: GRANDE });
+    expect(fila.tentativas).toEqual([]);
+  }
+
+  it('exactly 30 sends: no pacing — the slot is neither read nor written, whatever backlog it holds', async () => {
+    expect(MAX_ENVIOS_SEM_RITMO_ESTOQUE_LI).toBe(30);
+    const db = new FakeDb();
+    const atras = AGORA + 60 * 60_000;
+    db.seed(SLOT, { proximoSlotMs: atras });
+    familia(db, 'pai', MAX_ENVIOS_SEM_RITMO_ESTOQUE_LI);
+
+    const { r, fila } = await enviar(db, ['pai']);
+
+    expect(fila.enviadas).toHaveLength(30);
+    expect(db.leituras).toEqual(['produtos/pai']);
+    expect(db.escritas).toEqual([]);
+    for (const t of instantes(fila)) expect(t).toBeLessThan(atras);
+    expect(new Set(respondido(r).listings.map((l) => l.mensagem))).toEqual(
+      new Set([MENSAGEM_ENFILEIRADO_LI.on]),
+    );
+    expect(agendaDe(r)).toEqual({ estado: 'sem-ritmo', horizonteMs: null });
+  });
+
+  it('⚠️ NEAR-MISS: 31 sends ⇒ ONE write of proximoSlotMs alone, and each task at its own instant, 22 s apart, in row order', async () => {
+    const db = new FakeDb();
+    familia(db, 'pai', GRANDE);
+
+    const { r, fila } = await enviar(db, ['pai']);
+
+    expect(db.escritas.map((e) => [e.verbo, e.caminho, e.dados])).toEqual([
+      ['create', SLOT, { proximoSlotMs: PISO + GRANDE * I }],
+    ]);
+    const { listings } = respondido(r);
+    expect(listings).toHaveLength(GRANDE);
+    const quando = new Map(fila.enviadas.map((e) => [idDoFilho(e), e.scheduleTime?.getTime()]));
+    expect(listings.map((l) => quando.get(l.produtoId))).toEqual(
+      listings.map((_, i) => PISO + i * I),
+    );
+    // The task is still the clock's minute's, and still a manual (read-back) one.
+    expect(fila.enviadas[0]).toMatchObject({
+      tarefa: {
+        origem: ORIGEM_TAREFA_ESTOQUE_LI.manual,
+        janela: janelaEstoqueLi(AGORA),
+        geracao: 0,
+      },
+    });
+    expect(agendaDe(r)).toEqual({
+      estado: 'reservada',
+      horizonteMs: PISO + GRANDE * I - AGORA,
+    });
+    expect(r.contagens).toMatchObject({ alvos: GRANDE, enfileirados: GRANDE, falhas: 0 });
+  });
+
+  it('100 sends start BEHIND the backlog the slot already holds, and the run document keeps its other fields', async () => {
+    const db = new FakeDb();
+    const atras = AGORA + 60 * 60_000;
+    db.seed(SLOT, { execucaoId: 'estoque-reconcile-20270115', seq: 4, proximoSlotMs: atras });
+    familia(db, 'pai', MAX_ALVOS_ENVIO_ESTOQUE_LI);
+
+    const { r, fila } = await enviar(db, ['pai']);
+
+    const ordenados = instantes(fila).sort((a, b) => (a ?? 0) - (b ?? 0));
+    expect(ordenados).toEqual(
+      Array.from({ length: MAX_ALVOS_ENVIO_ESTOQUE_LI }, (_, i) => atras + i * I),
+    );
+    expect(db.ler(SLOT)).toEqual({
+      execucaoId: 'estoque-reconcile-20270115',
+      seq: 4,
+      proximoSlotMs: atras + MAX_ALVOS_ENVIO_ESTOQUE_LI * I,
+    });
+    expect(respondido(r).listings).toHaveLength(MAX_ALVOS_ENVIO_ESTOQUE_LI);
+  });
+
+  it('only what is SENT counts: 40 targets of which 10 are skipped ⇒ 30 sends, no pacing', async () => {
+    const db = new FakeDb();
+    seedPai(db, 'pai');
+    for (let i = 0; i < 40; i += 1) {
+      seedFilho(
+        db,
+        `f${String(i)}`,
+        'pai',
+        1000 + i,
+        i % 4 === 0
+          ? {
+              statusProdutosMarketplace: {
+                [`${CONTA}_${String(1000 + i)}`]: { enviarEstoque: false },
+              },
+            }
+          : {},
+      );
+    }
+    const { r, fila } = await enviar(db, ['pai']);
+    expect(r.contagens).toMatchObject({ alvos: 40, enfileirados: 30, pulados: 10 });
+    expect(fila.enviadas).toHaveLength(30);
+    expect(db.escritas).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: 41 sends among skipped rows ⇒ paced, and a skipped row takes NO instant (no gap)', async () => {
+    const db = new FakeDb();
+    seedPai(db, 'pai');
+    for (let i = 0; i < 50; i += 1) {
+      seedFilho(
+        db,
+        `f${String(i)}`,
+        'pai',
+        1000 + i,
+        i < 9
+          ? {
+              statusProdutosMarketplace: {
+                [`${CONTA}_${String(1000 + i)}`]: { enviarEstoque: false },
+              },
+            }
+          : {},
+      );
+    }
+    const { r, fila } = await enviar(db, ['pai']);
+    expect(r.contagens).toMatchObject({ alvos: 50, enfileirados: 41, pulados: 9 });
+    expect(instantes(fila).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual(
+      Array.from({ length: 41 }, (_, i) => PISO + i * I),
+    );
+    expect(db.ler(SLOT)).toEqual({ proximoSlotMs: PISO + 41 * I });
+  });
+
+  it('each paced row says ITS OWN wait, and still never says sent', async () => {
+    const db = new FakeDb();
+    familia(db, 'pai', GRANDE);
+    const { r } = await enviar(db, ['pai'], { modo: MODO_ESTOQUE_LI.dryRun });
+    const { listings } = respondido(r);
+    // PISO is 3 min 20 s after AGORA: 4 min for the first, 3 min 20 s + 30 × 22 s = 14 min 20 s
+    // (15) for the last.
+    expect(PISO - AGORA).toBe(200_000);
+    expect(listings[0]?.mensagem).toContain('em cerca de 4 min ');
+    expect(listings.at(-1)?.mensagem).toContain('em cerca de 15 min ');
+    expect(listings[0]?.mensagem).toContain('modo de teste');
+    expect(JSON.stringify(listings)).not.toContain('enviado');
+  });
+
+  it.each([
+    [1, '1 min'],
+    [60_000, '1 min'],
+    [60_001, '2 min'],
+    [59 * 60_000, '59 min'],
+    [60 * 60_000, '1 h'],
+    [65 * 60_000, '1 h 5 min'],
+    [13 * 60 * 60_000, '13 h'],
+  ])('a wait of %i ms reads "%s"', (ms, texto) => {
+    expect(mensagemEnfileiradoComRitmoLi(MODO_ESTOQUE_LI.on, ms)).toBe(
+      `Na fila, com intervalo entre os envios: em cerca de ${texto} a fila de estoque relê o ERP e a loja e decide se envia.`,
+    );
+  });
+
+  it('a slot past its horizon (saturada) still takes the push, behind it', async () => {
+    const db = new FakeDb();
+    const atras = AGORA + HORIZONTE_MAX_SLOT_ESTOQUE_LI_MS + 60_000;
+    db.seed(SLOT, { proximoSlotMs: atras });
+    familia(db, 'pai', GRANDE);
+    const { r, fila } = await enviar(db, ['pai']);
+    expect(fila.enviadas).toHaveLength(GRANDE);
+    expect(Math.min(...instantes(fila).map((t) => t ?? 0))).toBe(atras);
+    expect(agendaDe(r)).toEqual({ estado: 'saturada', horizonteMs: atras + GRANDE * I - AGORA });
+  });
+
+  it('a schedule past the limit ⇒ nothing written, nothing queued, every send row falha', async () => {
+    const db = new FakeDb();
+    const longe = AGORA + LIMITE_AGENDAMENTO_SLOT_ESTOQUE_LI_MS;
+    db.seed(SLOT, { proximoSlotMs: longe });
+    familia(db, 'pai', GRANDE);
+    const { r, fila } = await enviar(db, ['pai']);
+    nadaEnfileirado(r, fila);
+    expect(agendaDe(r).estado).toBe('limite');
+    expect(db.escritas).toEqual([]);
+    expect(db.ler(SLOT)).toEqual({ proximoSlotMs: longe });
+  });
+
+  it('the slot lost at every attempt ⇒ nothing queued, every send row falha; ⚠️ NEAR-MISS: one loss is retried behind the winner', async () => {
+    const db = new FakeDb();
+    db.seed(SLOT, { proximoSlotMs: AGORA });
+    // Each writer arms the next only after its own write: a queued hook would meet that write.
+    const outroEscritor = (k: number): void => {
+      db.antesDaProximaEscrita(SLOT, async () => {
+        await slotRef(db).update({ proximoSlotMs: AGORA + k * 60 * 60_000 });
+        if (k < MAX_TENTATIVAS_SLOT_ESTOQUE_LI) outroEscritor(k + 1);
+      });
+    };
+    outroEscritor(1);
+    familia(db, 'pai', GRANDE);
+    const perdida = await enviar(db, ['pai']);
+    nadaEnfileirado(perdida.r, perdida.fila);
+    expect(agendaDe(perdida.r)).toEqual({ estado: 'conflito', horizonteMs: null });
+
+    const db2 = new FakeDb();
+    db2.seed(SLOT, { proximoSlotMs: AGORA });
+    const vencedor = AGORA + 60 * 60_000;
+    db2.antesDaProximaEscrita(SLOT, async () => {
+      await slotRef(db2).update({ proximoSlotMs: vencedor });
+    });
+    familia(db2, 'pai', GRANDE);
+    const ganha = await enviar(db2, ['pai']);
+    expect(ganha.fila.enviadas).toHaveLength(GRANDE);
+    expect(Math.min(...instantes(ganha.fila).map((t) => t ?? 0))).toBe(vencedor);
+  });
+
+  it('⚠️ any other failure of the reservation REJECTS the call with nothing queued, never a row', async () => {
+    const db = new FakeDb();
+    familia(db, 'pai', GRANDE);
+    db.falharEscrita(SLOT, grpc(7, 'PERMISSION_DENIED'));
+    const fila = filaEstoqueGravadora();
+    await expect(enviar(db, ['pai'], { fila })).rejects.toMatchObject({ code: 7 });
+    expect(fila.tentativas).toEqual([]);
+  });
+
+  it('a listing that fails leaves nothing reserved and nothing queued: every target is classified first', async () => {
+    const db = new FakeDb();
+    familia(db, 'pai', GRANDE);
+    db.falharConsulta(
+      `produtos/pai-f${String(GRANDE - 1)}/produtolojaintegrada`,
+      grpc(14, 'UNAVAILABLE'),
+    );
+    const fila = filaEstoqueGravadora();
+    await expect(enviar(db, ['pai'], { fila })).rejects.toMatchObject({ code: 14 });
+    expect(fila.tentativas).toEqual([]);
+    expect(db.escritas).toEqual([]);
+  });
+
+  it('a double click in one minute: the first tasks stand, the second reservation is only a gap (module header)', async () => {
+    const db = new FakeDb();
+    familia(db, 'pai', GRANDE);
+    const fila = filaEstoqueGravadora();
+    await enviar(db, ['pai'], { fila });
+    const { r } = await enviar(db, ['pai'], { fila });
+    expect(fila.enviadas).toHaveLength(GRANDE);
+    expect(Math.max(...instantes(fila).map((t) => t ?? 0))).toBe(PISO + (GRANDE - 1) * I);
+    expect(db.ler(SLOT)).toEqual({ proximoSlotMs: PISO + 2 * GRANDE * I });
+    expect(r.contagens).toMatchObject({ enfileirados: GRANDE, falhas: 0 });
   });
 });

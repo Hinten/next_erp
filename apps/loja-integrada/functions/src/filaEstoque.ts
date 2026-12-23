@@ -171,7 +171,8 @@ async function despachar(
  *    through `./agendadorEstoque`: the stock trigger (`./onEstoqueLojaIntegrada`: a linked child's
  *    move, an eager kit), the `estoque-kits` fan-out below (one per kit at 0), and the run's own
  *    `deriva` follow-up, the daily reconcile's queue phase (PR 12-g) and — from App Hosting, PR
- *    12-h — the manual push `POST …/enviar-estoque` (`origem: manual`).
+ *    12-h — the manual push `POST …/enviar-estoque` (`origem: manual`; above 30 sends, paced on
+ *    the global slot).
  *  - `estoque-kits`: the fan-out of ONE component with more store kits than the eager ceiling
  *    (`lib/lojaIntegrada/estoque/processarKitsEstoque.ts`), enqueued by the stock trigger: it
  *    reads the component's stock, its kits map, and enqueues an `estoque` task per kit the

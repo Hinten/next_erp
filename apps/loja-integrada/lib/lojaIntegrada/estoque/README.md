@@ -64,7 +64,7 @@ short list in [`apps/loja-integrada/CLAUDE.md`](../../../CLAUDE.md), "Stock sync
 | The kit fan-out (`estoque-kits`)                                 | functions runtime SA   | stock | `estoque` (`kit`)                                | the FAN-OUT's own window, at slot instants |
 | A send run's read-back                                           | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
 | The reconcile's queue phase                                      | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
-| The manual push (`POST …/enviar-estoque`)                        | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
+| The manual push (`POST …/enviar-estoque`)                        | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute (31+: at slot instants) |
 | The listing Enviar's step of an existing variation (step 11)     | functions runtime SA   | stock | `estoque` (`publicacao`)                         | the clock's minute window                  |
 | The nightly start, either conta arm, a release                   | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 | A slice's hand-off                                               | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
@@ -197,10 +197,11 @@ is section 8 below. ⚠️ Never delete the document: it holds the slot.
   `execucaoId`.
 - A component's header and ALL its shards go in ONE batch: the header is the map's commit point,
   so no reader sees a header of one run beside shards of another.
-- The **kit fan-out** writes ONLY `proximoSlotMs` (section 8): `create` when the document is absent,
-  else `update` on its own read, advance-only. **A slice never writes `proximoSlotMs`**; a lost
-  precondition that moved only the slot re-applies the slice's same batch.
-- The **send runs, the trigger and the operator routes** only READ these documents.
+- The **kit fan-out** and a **large manual push** (section 10) write ONLY `proximoSlotMs` (section
+  8): `create` when the document is absent, else `update` on their own read, advance-only. **A slice
+  never writes `proximoSlotMs`**; a lost precondition that moved only the slot re-applies the slice's
+  same batch.
+- The **send runs, the trigger and "Reconcile now"** only READ these documents.
 - No transaction anywhere in the stock code, so no transaction-inventory row. The new collections
   are bare: both rulesets regenerate with a zero diff.
 
@@ -500,14 +501,16 @@ interval. A pre-filter would need the event's before-available in the payload, a
 strict ids-only schema: the owner's decision, from the ERP kit counts.
 
 **The global slot** (`slotEstoqueLi.ts`): `reconcileEstoqueLojaIntegrada/atual.proximoSlotMs`, the
-next free instant for a bulk send, taken by the fan-out and the reconcile's queue phase.
+next free instant for a bulk send, taken by the fan-out, the reconcile's queue phase and a manual
+push of more than 30 sends (section 10).
 
 - **The interval** `INTERVALO_SLOT_ESTOQUE_LOTE_LI_MS` = 17 s: one bulk run (two pacer intervals, the
   GET, the PUT) PLUS one event run (two intervals, the GET, the PUT, two more intervals, the
   read-back) — 6 × `RITMO_ESCRITA_LI_MS` of sleeps and 5 calls at 1 s each, pinned against the pacer
   by `slotEstoqueLi.test.ts`. One event run fits between two bulk sends, so a fan-out keeps the
   queue about two-thirds busy; a 2,000-kit fan-out spans about 9.4 h. ⚠️ The per-call second is an
-  ESTIMATE, not a bound (section 17 measures it).
+  ESTIMATE, not a bound (section 17 measures it). A manual send is read back, so a manual push
+  reserves at `INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS` = 22 s, two event runs, pinned the same way.
 - **The floor** `(⌊now / 60 s⌋ + 3) · 60 s + 30 s`: one whole window past the latest instant any task
   of the current window can be scheduled at, so every task is scheduled at EXACTLY its reserved
   instant.
@@ -553,7 +556,8 @@ failures and the last attempt — is [`reconcile/README.md`](reconcile/README.md
 ## 10. The operator routes and the web provider (PR 12-h)
 
 Both routes require `PERM.integracao.write`, ENQUEUE only — no Loja Integrada call, no credential
-read, no Firestore write — and answer the `erroContaLojaIntegradaSchema` envelope on a refusal.
+read, no Firestore write but a large push's slot reservation (below) — and answer the
+`erroContaLojaIntegradaSchema` envelope on a refusal.
 
 | Order | `POST …/enviar-estoque` (the manual push)                                                              | `POST …/conta/[id]/estoque/reconciliar` (reconcile now)             |
 | ----- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
@@ -572,7 +576,7 @@ document ⇒ `produto-ausente`; one whose `integracoesComProduto` does not name 
 passed is expanded by ONE query `paiId == <root>` + `integracoesComProduto array-contains <conta>`,
 projected to two fields, `limit` 31, on the declared COLLECTION index
 `produtos (paiId, integracoesComProduto, __name__)` (pinned against `firestore.indexes.json`);
-children found are the targets, none ⇒ the root itself. More than 30 targets ⇒ refused WHOLE before
+children found are the targets, none ⇒ the root itself. More than 100 targets ⇒ refused WHOLE before
 any listing or enqueue. Per target ONE where-less listing of its own links, classified by the send
 run's own `planoDosVinculosEstoqueLi`: `vinculado` ⇒ one `estoque` task (`origem: manual`, named by
 the clock's minute, so a double click in one minute meets its own task); `paridade`, `pai`,
@@ -584,13 +588,24 @@ rethrows once the round settles (a 500 after which some tasks MAY exist). A queu
 the send run's (the hold, a duplicate link, an ambiguous record, `refletido`, a 404, the park, the
 depósito, the canary, the cap). Per request:
 one conta read, one masked `getAll`, one projected query per root that names the conta, one listing
-per target, one enqueue per linked child; no full produto document, no stock record, no write.
+per target, one enqueue per linked child, and above 30 sends the slot's masked read and one write
+(more on contention); no full produto document, no stock record.
 
-- **Why 30**: the stock queue is single-file and a manual run is a read-back run (about 11 s), so 30
-  unpaced tasks hold it about five and a half minutes, the burst the trigger already makes for one
-  component's eager kits; a larger batch would delay every sale-driven send behind it. ⚠️ The bound
-  is PER REQUEST: the web provider sends at most ONE request per conta and run that can enqueue
-  anything. The number is the owner's to change; a larger one should reserve its sends on the slot.
+- **Up to 30 sends: no pacing.** The stock queue is single-file and a manual run is a read-back run
+  (about 11 s), so 30 unpaced tasks hold it about five and a half minutes, the burst the trigger
+  already makes for one component's eager kits. A larger UNPACED batch would delay every sale-driven
+  send behind it.
+- **31 to 100: paced on the global slot** (section 8), one send per 22 s behind every bulk send
+  already reserved, so a sale-driven send still fits between two of them. 35 sends take about 13
+  min, 100 about 37 min, plus the slot's backlog; each row's sentence says its own wait. Only the
+  targets that will be SENT count, never the skipped ones. The reservation is ONE write, after the
+  last listing and before the first enqueue; when the slot is lost at every attempt, or the
+  schedule would end past its limit, nothing is enqueued and every send row is `falha`
+  (`agenda-indisponivel`). The route's one line carries `agenda` and `horizonteMs`: INFO, ERROR past
+  the 12-h horizon or the limit, WARNING on the lost slot. ⚠️ A double click in one minute reserves
+  twice: its tasks keep the first instants, and the second reservation is an unused gap.
+- ⚠️ Both bounds are PER REQUEST: the web provider sends at most ONE request per conta and run that
+  can enqueue anything.
 - ⚠️ **A deviation from the approved design, flagged in PR 12-h and merged with it**: a family is reached
   only through a ROOT whose own array names the conta. The anchor keeps each produto's array from its
   OWN links, so a family whose root link is trashed or removed while its children's links still count

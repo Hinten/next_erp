@@ -67,6 +67,10 @@
  * a retried slice re-meeting its own send — and nothing is lost or doubled; whether that earlier
  * task already ran does not matter, since it ran after the same diff.
  *
+ * **A large manual push** (`envioManualEstoqueLi.ts`) passes `naoAntesDeMs` alone, an instant it
+ * reserved on the slot: the clock still names the task, and a later schedule only keeps the margin
+ * of "Schedule" above. A repeat of the push in the same minute meets its own tasks.
+ *
  * Every other producer (the trigger, the `deriva` follow-up) passes neither: the clock names the
  * task, as above.
  *

@@ -431,10 +431,24 @@ export function idDivergenciaEstoqueAmazon(execucaoId: string, pagina: number): 
  * dialog's bound. A request above it is refused whole, never truncated.
  *
  * ⚠️ NOT the listing bound: the route also refuses a selection whose produtos
- * map to more than {@link LIMIAR_FEED_ESTOQUE_AMAZON} SKUs, because it only
- * enqueues per-SKU patch tasks. The two bounds count different things.
+ * map to more than {@link MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON} SKUs. The
+ * two bounds count different things.
  */
 export const MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON = 50;
+
+/**
+ * The most DISTINCT SKUs of the conta one manual push may map to: room for one
+ * family of up to 100 variations, or several smaller ones. A request above it is
+ * refused whole.
+ *
+ * ⚠️ Deliberately APART from {@link LIMIAR_FEED_ESTOQUE_AMAZON}: that one picks
+ * the FORM of an automatic batch, and a feed cannot carry a hand-picked
+ * selection, so this push always goes as one patch task per SKU. What bounds it
+ * is the stock queue, single-file and shared with the automatic patches: in
+ * production (2026-12-23, 397 patch tasks) a task took 0.3 s at the median and
+ * 0.8 s at p90, so 100 of them hold the queue one to two minutes.
+ */
+export const MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON = 100;
 
 /**
  * The `code` of every error envelope `POST /api/marketplace/amazon/enviar-estoque`
@@ -460,7 +474,7 @@ export const CODIGO_ERRO_ESTOQUE_AMAZON = {
    * 400 — the selection is too big, said by `detalhes`: more than
    * {@link MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON} distinct produtos
    * (`unidade: 'produtos'`), or produtos whose families hold more than
-   * {@link LIMIAR_FEED_ESTOQUE_AMAZON} distinct SKUs of the conta
+   * {@link MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON} distinct SKUs of the conta
    * (`unidade: 'anuncios'`). All or nothing: no part of the selection was sent.
    */
   SELECAO_EXCEDE_LIMITE: 'AMAZON_ESTOQUE_SELECAO_EXCEDE_LIMITE',

@@ -64,12 +64,14 @@
  *    forms (`skusDaConta`), deduplicated; an anchor with none answers every
  *    produto that resolved to it under `produtosSemEnvio`. Steps 5 and 6 keep
  *    at most {@link LARGURA_LEITURAS_ENVIO_MANUAL_ESTOQUE} reads in flight;
- * 7. THE SWITCH: more than `LIMIAR_FEED_ESTOQUE_AMAZON` (30) DISTINCT SKUs
- *    across the selection ⇒ 400 `AMAZON_ESTOQUE_SELECAO_EXCEDE_LIMITE`,
- *    `detalhes: { limite: 30, unidade: 'anuncios', encontrados }`, NOTHING
- *    enqueued: all or nothing, because a partial send would look complete, and
- *    the route only enqueues per-SKU patches. Such a family still reaches
- *    Amazon through the tick and the daily reconcile;
+ * 7. THE LISTING BOUND: more than `MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON`
+ *    (100) DISTINCT SKUs across the selection ⇒ 400
+ *    `AMAZON_ESTOQUE_SELECAO_EXCEDE_LIMITE`, `detalhes: { limite: 100, unidade:
+ *    'anuncios', encontrados }`, NOTHING enqueued: all or nothing, because a
+ *    partial send would look complete. Such a selection still reaches Amazon
+ *    through the tick and the daily reconcile. ⚠️ Never the automatic batches'
+ *    30-SKU switch (`LIMIAR_FEED_ESTOQUE_AMAZON`): 31 to 100 SKUs go as per-SKU
+ *    patches here too (the constant's doc says why);
  * 8. per SKU: no listings path (`skuTemCaminhoAmazon`) ⇒ `pulado`; a SKU no
  *    payload can carry ⇒ `pulado`; else its task. The queue valve closed ⇒
  *    every such row `nao-tentado`, the producer never built; else ONE batch
@@ -124,7 +126,7 @@ import {
   type ErroEnvioEstoqueManualAmazon,
   ID_LOTE_FEED_AMAZON_REGEX,
   INTEGRACAO_TIPO,
-  LIMIAR_FEED_ESTOQUE_AMAZON,
+  MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   RESULTADO_ENVIO_ESTOQUE_MANUAL_AMAZON,
   type ResultadoEnvioEstoqueManualAmazon,
@@ -643,13 +645,13 @@ export async function enviarEstoqueManualAmazon(
     semEnvio: semEnvio.length,
   };
 
-  // ---- 7. THE SWITCH: all or nothing. ----
-  if (skus.length > LIMIAR_FEED_ESTOQUE_AMAZON) {
+  // ---- 7. THE LISTING BOUND: all or nothing. ----
+  if (skus.length > MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON) {
     return excedeLimite(
       deps,
       contaId,
       UNIDADE_LIMITE_ENVIO_ESTOQUE_MANUAL_AMAZON.anuncios,
-      LIMIAR_FEED_ESTOQUE_AMAZON,
+      MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
       skus.length,
       lidos,
     );

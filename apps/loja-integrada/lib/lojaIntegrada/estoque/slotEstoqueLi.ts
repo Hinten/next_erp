@@ -1,9 +1,10 @@
 /**
  * The ONE global stagger slot of the stock queue's BULK producers (master plan step 12, PR 12-f):
  * `reconcileEstoqueLojaIntegrada/atual.proximoSlotMs`, the next free instant at which a bulk send
- * may be scheduled. Two bulk producers take it: the `estoque-kits` fan-out
- * (`processarKitsEstoque.ts`) and the nightly reconcile's queue phase (PR 12-g,
- * `reconcile/filaReconcile.ts`); both enqueue with `naoAntesDeMs` at the instants reserved here
+ * may be scheduled. Three bulk producers take it: the `estoque-kits` fan-out
+ * (`processarKitsEstoque.ts`), the nightly reconcile's queue phase (PR 12-g,
+ * `reconcile/filaReconcile.ts`) and a LARGE manual push (`envioManualEstoqueLi.ts`, more than its
+ * unpaced bound); all enqueue with `naoAntesDeMs` at the instants reserved here
  * (`agendadorEstoque.ts`, "A bulk enqueue"), so a burst of sends is spread over time instead of
  * landing on the single-file stock queue at once.
  *
@@ -18,6 +19,10 @@
  * (`slotEstoqueLi.test.ts` pins the arithmetic against the pacer, so a pacer change moves it).
  * One event run fits between two bulk sends, so a fan-out keeps the queue about two-thirds busy.
  * A 2 000-kit fan-out spans about 9.4 h.
+ *
+ * A manual send IS read back, so it holds the queue as long as an event run does: a manual push
+ * passes {@link INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS} = two of those = 22 s, and one event run still
+ * fits between two of its sends. 100 of them span about 37 min.
  *
  * ⚠️ The per-call budget is an ESTIMATE, not a bound: a call may take up to its 20 s deadline,
  * and the ERP reads, the credential re-reads and the dispatch itself add to every run. When a
@@ -68,7 +73,7 @@
  *    re-finds it, and an over-advertising send (or a zero-crossing kit) never queues behind more
  *    than that horizon of them. The fan-out passes no cut.
  *  - A stored value that is not a non-negative safe integer reads as none: a malformed run
- *    document never blocks the fan-out (fail open).
+ *    document never blocks a producer (fail open).
  *
  * ## The write ({@link reservarSlotGlobalEstoqueLi}; root `CLAUDE.md` rule 7, tier 1)
  *
@@ -111,6 +116,9 @@ export const ORCAMENTO_POR_CHAMADA_SLOT_ESTOQUE_LI_MS = 1_000;
 
 /** The spacing of two bulk sends on the slot, in ms (module header, "The interval"). */
 export const INTERVALO_SLOT_ESTOQUE_LOTE_LI_MS = 17_000;
+
+/** The spacing of two sends of a large MANUAL push on the slot, in ms (module header, "The interval"). */
+export const INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS = 22_000;
 
 /**
  * How far ahead of now the stored slot may be before a fan-out logs ONE ERROR line, in ms (module
