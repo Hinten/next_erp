@@ -83,9 +83,8 @@ export type RespostaDesvincularLi = z.infer<typeof respostaDesvincularLiSchema>;
 
 /**
  * `GET …/conta/[id]/anuncio/[produtoId]`: what the card shows. A projection of the state document:
- * hashes and reservations stay in the backend. The route parses only the fields it shows (a
- * `.pick`), never the whole document, for the reason in `cabecalhoAnuncioLiSchema`: the Pausar
- * button lives on this card.
+ * hashes and reservations stay in the backend. Each stored field is read on its own, so one that does
+ * not read never hides the others: the Pausar button lives on this card.
  */
 export const respostaAnuncioLiSchema = z.object({
   modo: z.string(),

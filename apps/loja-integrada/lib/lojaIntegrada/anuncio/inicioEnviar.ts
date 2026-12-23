@@ -38,6 +38,7 @@ import {
   type InicioDeAnuncioLi,
   type LeituraAnuncioLi,
   emAndamentoAnuncioLi,
+  fichaGuardadaLi,
   gravarFichaLi,
   gravarInicioAnuncioLi,
   lerAnuncioLi,
@@ -166,14 +167,4 @@ function impedimentoDoDocumentoLi(
     enviada: e.ficha,
   });
   return desatualizada ? { kind: 'ficha-desatualizada', produtoId, fichaEm: guardadaEm } : null;
-}
-
-/** The stored card and its stamp as the listing read shows them; `null` when absent or unreadable. */
-function fichaGuardadaLi(l: LeituraAnuncioLi): {
-  readonly guardada: FichaAnuncioLi | null;
-  readonly guardadaEm: number | null;
-} {
-  if (l.kind === 'lido') return { guardada: l.doc.ficha, guardadaEm: l.doc.fichaEm };
-  if (l.kind === 'ilegivel') return { guardada: l.ficha, guardadaEm: l.fichaEm };
-  return { guardada: null, guardadaEm: null };
 }

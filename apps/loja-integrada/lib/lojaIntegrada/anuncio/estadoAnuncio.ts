@@ -227,6 +227,16 @@ export async function lerAnuncioLi(
   };
 }
 
+/** The stored card and its stamp as the listing read shows them; `null` when absent or unreadable. */
+export function fichaGuardadaLi(l: LeituraAnuncioLi): {
+  readonly guardada: FichaAnuncioLi | null;
+  readonly guardadaEm: number | null;
+} {
+  if (l.kind === 'lido') return { guardada: l.doc.ficha, guardadaEm: l.doc.fichaEm };
+  if (l.kind === 'ilegivel') return { guardada: l.ficha, guardadaEm: l.fichaEm };
+  return { guardada: null, guardadaEm: null };
+}
+
 /** The stored decision stamp. */
 export function marcaDoBrutoLi(bruto: BrutoAnuncioLi): MarcaAnuncioLi {
   return { despacho: proprio(bruto, 'despacho'), atualizadoEm: proprio(bruto, 'atualizadoEm') };
