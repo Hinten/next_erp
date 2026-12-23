@@ -1,6 +1,10 @@
-import { INTEGRACAO_TIPO_LABELS, type IntegracaoTipo } from '@delfrance/schemas';
+import { INTEGRACAO_TIPO, INTEGRACAO_TIPO_LABELS, type IntegracaoTipo } from '@delfrance/schemas';
 
-import { type VereditoCanal, vereditoCanal } from '@/lib/marketplace/caps/suporteCanal';
+import {
+  type VereditoCanal,
+  vereditoCanal,
+  vereditoComLiberacao,
+} from '@/lib/marketplace/caps/suporteCanal';
 
 import { buildProviderMap } from '../push/types';
 import { amazonStockProvider } from './providers/amazon';
@@ -22,10 +26,13 @@ import type { StockPushChannelResult, StockPushInput, StockPushProvider } from '
  *
  * ⚠️ The Loja Integrada and Amazon rows are registered AHEAD of their caps
  * flips (master plan step 12 → step 22, the Shopee rows-first precedent):
- * `resolveStockPushProvider` asks the caps first, so each row stays unreachable
- * — every conta of that channel still gets the `canal-nao-implementado`
- * placeholder — until its own step 22 flips `implementado`.
- * `caps/registriesAlinhadas.test.ts` pins that middle state, one pair per row.
+ * `resolveStockPushProvider` asks the caps first, so a rows-first row is
+ * unreachable by itself. Amazon's still is: every Amazon conta gets the
+ * `canal-nao-implementado` placeholder until its step 22 flips `implementado`.
+ * Loja Integrada's is reachable ahead of its flip through ONE named stock-only
+ * release (`ESTOQUE_LIBERADO_ANTES_DO_FLIP`, below).
+ * `caps/registriesAlinhadas.test.ts` pins the caps-level middle state of both,
+ * one pair per row.
  */
 export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, StockPushProvider>>> =
   buildProviderMap(
@@ -39,12 +46,39 @@ export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, StockPushProvide
   );
 
 /**
+ * ⚠️ THE STOCK-ONLY RELEASES AHEAD OF A CAPS FLIP — the channels whose manual
+ * stock push opens while their caps row still says `implementado: false`. The
+ * twin of `PRECO_LIBERADO_ANTES_DO_FLIP` (`../preco/registry.ts`).
+ *
+ * Loja Integrada, the owner's decision (2026-12-23): its automatic stock sync has
+ * been live since 2026-12-16, and a manual push only queues the same send run,
+ * which reads the ERP and the store again and writes only a difference. So the
+ * Loja Integrada rows of `/produtos` "Enviar estoque" open now, while the
+ * channel's step 22, gated on publish and pause being built, still keeps
+ * `implementado` false.
+ *
+ * Amazon's stock row, in the same middle state, is NOT released.
+ *
+ * Delete a channel's entry with its step-22 flip (the release is then a no-op
+ * for it, and `registry.test.ts` goes red to say so).
+ */
+export const ESTOQUE_LIBERADO_ANTES_DO_FLIP: ReadonlySet<IntegracaoTipo> = new Set<IntegracaoTipo>([
+  INTEGRACAO_TIPO.lojaIntegrada,
+]);
+
+/**
  * What `MARKETPLACE_TIPO_CAPS` says about sending stock to this channel, and --
- * when it says no — which reason applies. The run and the pre-run warning both
- * read this, so they cannot disagree with the row the operator ends up seeing.
+ * when it says no — which reason applies, after the stock-only releases above.
+ * The run and the pre-run warning both read this, so they cannot disagree with
+ * the row the operator ends up seeing.
  */
 export function suporteEstoqueDoCanal(tipo: IntegracaoTipo): VereditoCanal {
-  return vereditoCanal('estoque', tipo, PROVIDERS);
+  return vereditoComLiberacao(
+    vereditoCanal('estoque', tipo, PROVIDERS),
+    tipo,
+    ESTOQUE_LIBERADO_ANTES_DO_FLIP,
+    PROVIDERS,
+  );
 }
 
 /**

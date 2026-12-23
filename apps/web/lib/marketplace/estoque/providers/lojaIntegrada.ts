@@ -12,11 +12,10 @@ import type { StockPushChannelResult, StockPushInput, StockPushProvider } from '
  * Loja Integrada stock push — `POST /api/marketplace/loja-integrada/enviar-estoque`
  * on the apps/loja-integrada backend (master plan step 12).
  *
- * ⚠️ UNREACHABLE until the step-22 caps flip: the caps row still says
- * `implementado: false`, and `resolveStockPushProvider` asks the caps BEFORE the
- * provider map, so every Loja Integrada conta gets the placeholder's
- * `canal-nao-implementado` row today (`caps/registriesAlinhadas.test.ts` pins
- * that middle state, the Shopee rows-first precedent).
+ * ⚠️ Reachable AHEAD of the step-22 caps flip: the caps row still says
+ * `implementado: false`, and `ESTOQUE_LIBERADO_ANTES_DO_FLIP` (`../registry.ts`, the
+ * owner's decision of 2026-12-23) opens this one flow. What is written stays with
+ * the backend: its own valve refuses the request when it is `off`.
  *
  * ⚠️ The backend QUEUES, it does not send. Each row it answers is one CHILD
  * (every Loja Integrada child is its own listing): `enfileirado` means its send

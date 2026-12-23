@@ -112,10 +112,14 @@ delete the assertion.
 ## Loja Integrada (master plan step 12)
 
 `providers/lojaIntegrada.ts` has its `PROVIDERS` row ahead of the channel's caps
-flip (step 22), so it is **unreachable** until then: the caps answer
-`canal-nao-implementado` first, and `registriesAlinhadas.test.ts` pins that one
-(action, tipo) pair as one of its named exceptions. Three things differ from
-Mercado Livre and Shopee:
+flip (step 22): the caps still answer `canal-nao-implementado`, and
+`registriesAlinhadas.test.ts` pins that one (action, tipo) pair as one of its
+named exceptions. It is nonetheless **reachable**:
+`ESTOQUE_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the owner's decision,
+2026-12-23) opens this registry's verdict (`suporteEstoqueDoCanal`) for Loja
+Integrada alone, and the channel's step-22 flip deletes the entry. The backend's
+own valve (`LOJA_INTEGRADA_MODO_ESTOQUE` on App Hosting) still refuses the request
+when it is `off`. Three things differ from Mercado Livre and Shopee:
 
 - **It queues, it does not send.** A queued child is `enfileirado`, never
   `enviado`; the channel's send run decides later.

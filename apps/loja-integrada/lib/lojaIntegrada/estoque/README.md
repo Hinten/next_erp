@@ -616,8 +616,9 @@ console values of that backend only, never an `apphosting.yaml` `env:` row. The 
 section 16.
 
 **The web provider** (`apps/web/lib/marketplace/estoque/providers/lojaIntegrada.ts`) has its
-`PROVIDERS` row ahead of the caps flip and stays UNREACHABLE until step 22 (the caps row still says
-`implementado: false`). It renders `enfileirado` with its own label, slices the selection into
+`PROVIDERS` row ahead of the caps flip (the caps row still says `implementado: false`) and is
+reachable through one named stock-only release, `ESTOQUE_LIBERADO_ANTES_DO_FLIP`, since 2026-12-23.
+It renders `enfileirado` with its own label, slices the selection into
 requests of at most 200 ids, and lets at most ONE slice per conta and run enqueue anything. No web
 screen calls the reconcile route yet.
 

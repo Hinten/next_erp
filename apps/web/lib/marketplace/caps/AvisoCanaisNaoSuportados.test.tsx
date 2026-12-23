@@ -40,19 +40,19 @@ function renderAviso(
 describe('AvisoCanaisNaoSuportados', () => {
   it('names each unsupported conta and the reason', () => {
     renderAviso(
-      [alvo(['li-1'])],
-      [['li-1', integracao({ nome: 'Loja Integrada BR', tipo: INTEGRACAO_TIPO.lojaIntegrada })]],
+      [alvo(['amz-1'])],
+      [['amz-1', integracao({ nome: 'Amazon BR', tipo: INTEGRACAO_TIPO.amazon })]],
     );
     // The title the absence assertions below key off — asserted here so they
     // cannot pass vacuously against a phrase this component never renders.
     expect(screen.getByText(/serão pulados/)).toBeTruthy();
-    expect(screen.getByText(/Loja Integrada BR/)).toBeTruthy();
-    // Loja Integrada's Phase 0 survey says it CAN push stock; what is missing is
-    // our backend. The warning must say that, not "nobody checked". Loja
-    // Integrada flips `implementado` at ITS step 22
-    // (`.master_plans/loja-integrada/loja-integrada-marketplace-integration.md:68`);
-    // whichever channel flips second re-points this example. The arm itself is
-    // pinned table-free in `suporteCanal.test.ts:16-25`.
+    expect(screen.getByText(/Amazon BR/)).toBeTruthy();
+    // Amazon's Phase 0 survey says it CAN push stock; the warning must say the
+    // channel is not built here, not "nobody checked". Amazon flips
+    // `implementado` at ITS step 22
+    // (`.master_plans/amazon/amazon-marketplace-integration.md`), and that flip
+    // re-points this example. The arm itself is pinned table-free in
+    // `suporteCanal.test.ts:16-25`.
     expect(screen.getByText(/ainda não foi implementado/)).toBeTruthy();
   });
 
@@ -70,34 +70,38 @@ describe('AvisoCanaisNaoSuportados', () => {
   });
 
   it('says nothing when every conta in the selection is supported', () => {
+    // Loja Integrada through its stock-only release (`../estoque/registry.ts`).
     renderAviso(
-      [alvo(['ml-1'])],
-      [['ml-1', integracao({ nome: 'Loja ML', tipo: INTEGRACAO_TIPO.mercadoLivre })]],
+      [alvo(['ml-1', 'li-1'])],
+      [
+        ['ml-1', integracao({ nome: 'Loja ML', tipo: INTEGRACAO_TIPO.mercadoLivre })],
+        ['li-1', integracao({ nome: 'Loja LI', tipo: INTEGRACAO_TIPO.lojaIntegrada })],
+      ],
     );
     expect(screen.queryByText(/serão pulados/)).toBeNull();
   });
 
   it('lists one line per conta, not one per tipo', () => {
-    // Two Loja Integrada accounts are two things the operator has to act on, and
+    // Two Amazon accounts are two things the operator has to act on, and
     // the conta name is the only handle they have on either. (An unbuilt channel
-    // — see the first test for why it is Loja Integrada.)
+    // — see the first test for why it is Amazon.)
     renderAviso(
       [alvo(['s1', 's2'])],
       [
-        ['s1', integracao({ nome: 'Loja Integrada BR', tipo: INTEGRACAO_TIPO.lojaIntegrada })],
-        ['s2', integracao({ nome: 'Loja Integrada SP', tipo: INTEGRACAO_TIPO.lojaIntegrada })],
+        ['s1', integracao({ nome: 'Amazon BR', tipo: INTEGRACAO_TIPO.amazon })],
+        ['s2', integracao({ nome: 'Amazon SP', tipo: INTEGRACAO_TIPO.amazon })],
       ],
     );
-    expect(screen.getByText(/Loja Integrada BR/)).toBeTruthy();
-    expect(screen.getByText(/Loja Integrada SP/)).toBeTruthy();
+    expect(screen.getByText(/Amazon BR/)).toBeTruthy();
+    expect(screen.getByText(/Amazon SP/)).toBeTruthy();
   });
 
   it('dedupes a conta named by several selected produtos', () => {
     renderAviso(
       [alvo(['s1']), { ...alvo(['s1']), produtoId: 'p2' }],
-      [['s1', integracao({ nome: 'Loja Integrada BR', tipo: INTEGRACAO_TIPO.lojaIntegrada })]],
+      [['s1', integracao({ nome: 'Amazon BR', tipo: INTEGRACAO_TIPO.amazon })]],
     );
-    expect(screen.getAllByText(/Loja Integrada BR/)).toHaveLength(1);
+    expect(screen.getAllByText(/Amazon BR/)).toHaveLength(1);
   });
 
   /**

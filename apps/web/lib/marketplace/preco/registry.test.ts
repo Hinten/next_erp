@@ -5,6 +5,7 @@ import {
   type MotivoNaoSuportado,
   type VereditoCanal,
   vereditoCanal,
+  vereditoComLiberacao,
 } from '@/lib/marketplace/caps/suporteCanal';
 import {
   PRECO_LIBERADO_ANTES_DO_FLIP,
@@ -12,7 +13,6 @@ import {
   enviarPrecoParaIntegracao,
   resolvePricePushProvider,
   suportePrecoDoCanal,
-  vereditoComLiberacao,
 } from './registry';
 import { suporteEstoqueDoCanal } from '../estoque/registry';
 import { amazonPriceProvider } from './providers/amazon';
@@ -178,13 +178,13 @@ describe('the price-only release ahead of a caps flip (PRECO_LIBERADO_ANTES_DO_F
     ]);
   });
 
-  it('is PRICE only: the same two channels stay closed in the stock registry', () => {
-    for (const tipo of [INTEGRACAO_TIPO.lojaIntegrada, INTEGRACAO_TIPO.amazon]) {
-      expect(suporteEstoqueDoCanal(tipo), String(tipo)).toEqual({
-        suportado: false,
-        motivo: 'canal-nao-implementado',
-      });
-    }
+  it('is PRICE only: Amazon, released here, stays closed in the stock registry', () => {
+    // Loja Integrada's stock is open through the STOCK list, never through this one
+    // (`../estoque/registry.test.ts`), so Amazon is the channel that tells them apart.
+    expect(suporteEstoqueDoCanal(INTEGRACAO_TIPO.amazon)).toEqual({
+      suportado: false,
+      motivo: 'canal-nao-implementado',
+    });
   });
 
   const LIBERADOS: ReadonlySet<IntegracaoTipo> = new Set([INTEGRACAO_TIPO.lojaIntegrada]);
