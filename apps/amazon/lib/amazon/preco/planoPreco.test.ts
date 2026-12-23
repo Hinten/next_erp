@@ -66,6 +66,7 @@ const opcoes = (o: Partial<OpcoesPlanoPrecoAmazon> = {}): OpcoesPlanoPrecoAmazon
   baixarPreco: false,
   consentimentoValido: false,
   pisoConsentimento: null,
+  limitarQueda: false,
   envioRecente: null,
   feedRecenteEmMs: null,
   agoraMs: AGORA,
@@ -462,6 +463,40 @@ describe('★ planejarPrecoAmazon — the plan of one send (fold site 3)', () =>
     expect(plano(faixa(44.99), lida(50), opcoes({ pisoConsentimento: 45 }))).toBe(
       DECISAO_PLANO_PRECO_AMAZON.reducaoSemConsentimento,
     );
+  });
+
+  it('★ the depth limit of a manual push: with consent, live 100 ⇒ faixa 49.99 queda-excessiva; NEAR-MISSES: exactly half (50, and 49.996, the same centavo) is sent, and without `limitarQueda` (a run, a check) so is 49.99', () => {
+    const manual = opcoes({ ...COM_CONSENTIMENTO, limitarQueda: true });
+    expect(plano(faixa(49.99), lida(100), manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.quedaExcessiva);
+    expect(plano(faixa(19.99), lida(199.9), manual)).toBe(
+      DECISAO_PLANO_PRECO_AMAZON.quedaExcessiva,
+    );
+    expect(plano(faixa(50), lida(100), manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    expect(plano(faixa(49.996), lida(100), manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    expect(plano(faixa(49.99), lida(100), opcoes(COM_CONSENTIMENTO))).toBe(
+      DECISAO_PLANO_PRECO_AMAZON.escrever,
+    );
+  });
+
+  it('★ the depth limit bounds decreases ONLY: a rise of any size is sent without consent, a refused consent keeps its own reason, and a price nobody can read has no measure', () => {
+    const limitado = opcoes({ limitarQueda: true });
+    expect(plano(faixa(1_000), lida(10), limitado)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    expect(plano(faixa(10), lida(100), limitado)).toBe(
+      DECISAO_PLANO_PRECO_AMAZON.reducaoSemConsentimento,
+    );
+    const manual = opcoes({ ...COM_CONSENTIMENTO, limitarQueda: true });
+    expect(plano(faixa(1), ILEGIVEL, manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    expect(plano(faixa(1), AUSENTE, manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+  });
+
+  it('★ the depth is measured from our own recent patch when it is the HIGHER price: live 60, our patch of 120 four minutes ago, faixa 55 ⇒ queda-excessiva (NEAR-MISS: faixa 60 is exactly half)', () => {
+    const manual = opcoes({
+      ...COM_CONSENTIMENTO,
+      limitarQueda: true,
+      envioRecente: envio({ emMs: AGORA - 4 * 60_000, oferta: faixa(120) }),
+    });
+    expect(plano(faixa(55), lida(60), manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.quedaExcessiva);
+    expect(plano(faixa(60), lida(60), manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
   });
 
   it('★ the floor `desconhecido` (the part is gone) refuses EVERY decrease, every unknown move and every send onto a listing with no offer, even with consent; an increase is sent. `null` (a manual push) is no floor', () => {

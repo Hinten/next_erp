@@ -1141,6 +1141,46 @@ describe('★ P7 — the gate, the body, the consent', () => {
     expect(c.patches.map((p) => p.oferta.base)).toEqual([40]);
   });
 
+  it('★ a MANUAL push never lowers our_price by more than half, consent or not: live 50, ERP 24.99 ⇒ ONE GET, no PATCH, queda-excessiva in WARNING; NEAR-MISS: 25 (exactly half) ⇒ PATCH', async () => {
+    const funda = cenario();
+    precosErp(funda, 24.99);
+    const r = await funda.rodar(tarefa({ baixarPreco: true }));
+    expect(r).toMatchObject({ acao: 'encerrado', motivo: 'queda-excessiva', direcao: 'desce' });
+    expect(severidadeDoDespachoPrecoAmazon(r)).toBe('WARNING');
+    expect(funda.chamadas).toEqual(['GET']);
+    expect(funda.patches).toEqual([]);
+
+    const metade = cenario();
+    precosErp(metade, 25);
+    await metade.rodar(tarefa({ baixarPreco: true }));
+    expect(metade.patches.map((p) => p.oferta.base)).toEqual([25]);
+  });
+
+  it('★ a manual RISE has no limit: live 50, ERP 500, no consent ⇒ PATCH', async () => {
+    const c = cenario();
+    precosErp(c, 500);
+    await c.rodar();
+    expect(c.patches.map((p) => p.oferta.base)).toEqual([500]);
+  });
+
+  it('★ the depth limit is the manual push’s alone: a run’s task (its Decide stopped, a person confirmed) and a check’s re-send both send 50 → 20', async () => {
+    const run = cenario();
+    execucao(run, 'concluida');
+    parte(run, 20);
+    precosErp(run, 20);
+    await run.rodar(daExecucao());
+    expect(run.patches.map((p) => p.oferta.base)).toEqual([20]);
+
+    const check = cenario();
+    envioArmazenado(
+      check,
+      envioPatch({ base: 20, minimo: 20, maximo: 20 }, AGORA_MS - 15 * MINUTO_MS),
+    );
+    precosErp(check, 20);
+    await check.rodar(verificacao({ baixarPreco: true }));
+    expect(check.patches.map((p) => p.oferta.base)).toEqual([20]);
+  });
+
   it('★ (mutation 14) consent 61 min after the request has LAPSED ⇒ no PATCH; NEAR-MISS: 59 min ⇒ PATCH', async () => {
     const tarde = cenario();
     precosErp(tarde, 40);

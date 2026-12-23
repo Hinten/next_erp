@@ -294,6 +294,8 @@ export function classificarSkuPrecoAmazon(
     baixarPreco: ctx.baixarPreco,
     consentimentoValido: true,
     pisoConsentimento: null,
+    // Counted below, never refused here: Decide stops the run on one deep drop.
+    limitarQueda: false,
     envioRecente: v.envioRecente,
     feedRecenteEmMs: null,
     agoraMs: ctx.lidoEmMs,

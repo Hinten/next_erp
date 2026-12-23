@@ -393,6 +393,9 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   `AMAZON_PRECO_SO_VALIDACAO=1` the PATCH is a `VALIDATION_PREVIEW`: no record, no write-back, no
   check. Decide stores the plan BEFORE any enqueue (a retry reuses it), and its mass-decrease stop
   comes before any send.
+- A deep drop (`our_price` falling by more than half) needs a person: a run stops at Decide until
+  it is confirmed, and a manual push refuses it, consent or not (`queda-excessiva`; `limitarQueda`
+  in `planoPreco.ts`). A rise is never bounded.
 - The routes are enqueue-only and VALVE-BLIND: none of them, the body, the claim module or the
   selection read names a valve, a canary or the preview flag, comments included
   (`estrutura.test.ts`).
