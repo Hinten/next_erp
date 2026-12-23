@@ -71,8 +71,11 @@
  *  - the two operator PRICE routes (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`: the manual push
  *    `POST …/enviar-precos` and "Atualizar preços" `POST …/conta/[id]/preco/atualizar`, step 13, PR
  *    13-g) only enqueue too: the SAME walk, the price send run banned on top;
- *  - the route that starts a listing job (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`,
- *    step 11) only enqueues too: the SAME walk, the job itself and the send runs banned on top;
+ *  - the two routes that start listing jobs (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`
+ *    and `POST …/anuncio-status`, step 11) only enqueue too: the SAME walk, the job itself and the
+ *    send runs banned on top;
+ *  - the listing card's route (`ROTA_CARTAO`, `GET …/conta/[id]/anuncio/[produtoId]`, step 11) only
+ *    reads the ERP: that walk again, and it reaches no queue producer either;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock, price and reads queues, and the writes queue
  *    for the listing payload alone (step 11; the one codebase-wide `TASKS_INVOKER_SA` list grants it
@@ -692,6 +695,12 @@ const ROTA_ATUALIZAR_PRECO = `${PASTA_DA_CONTA}/preco/atualizar/route.ts`;
 /** An Enviar (step 11): the listing document, then the job's first task on the writes queue. */
 const ROTA_PUBLICAR = `${PASTA_DAS_ROTAS}/publicar/route.ts`;
 
+/** A Pausar or a Reativar of many products (step 11): the same, once per main product. */
+const ROTA_ANUNCIO_STATUS = `${PASTA_DAS_ROTAS}/anuncio-status/route.ts`;
+
+/** What the listing card shows of one product (step 11): Firestore reads alone. */
+const ROTA_CARTAO = `${PASTA_DA_CONTA}/anuncio/[produtoId]/route.ts`;
+
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
 
@@ -752,12 +761,13 @@ const ROTAS_DE_ENFILEIRAMENTO_PRECO_LI: readonly (readonly [string, string])[] =
   [ROTA_ATUALIZAR_PRECO, 'lib/lojaIntegrada/preco/atualizacaoPrecoLi.ts'],
 ];
 
-/** The route that starts a listing job (step 11), with its core: walked exactly as the stock ones. */
+/** The routes that start listing jobs (step 11), with their cores: walked exactly as the stock ones. */
 const ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI: readonly (readonly [string, string])[] = [
   [ROTA_PUBLICAR, 'lib/lojaIntegrada/anuncio/inicioEnviar.ts'],
+  [ROTA_ANUNCIO_STATUS, 'lib/lojaIntegrada/anuncio/statusManualAnuncio.ts'],
 ];
 
-/** What that route may additionally never reach: the job itself, and the send runs beside it. */
+/** What those routes may additionally never reach: the job itself, and the send runs beside it. */
 const MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO = [
   'lib/lojaIntegrada/anuncio/despachoAnuncio.ts',
   'lib/lojaIntegrada/anuncio/criacaoAnuncio.ts',
@@ -1800,6 +1810,38 @@ describe('lib/lojaIntegrada layout', () => {
   );
 
   it(
+    'the listing card’s route (step 11) only READS the ERP: the stock routes’ rules, not the listing job, and no queue producer',
+    // An import walk of the whole route closure: seconds on a loaded runner.
+    { timeout: 30_000 },
+    () => {
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          [ROTA_CARTAO],
+          lerDoApp,
+          [],
+          [...MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE, ...MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO],
+        ),
+      ).toEqual([]);
+      const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
+      const fecho = fechoDeImportacoes([ROTA_CARTAO], ler, resolverAliasDoApp(ler));
+      // Anti-vacuity: the walk entered the core, the reads, the valves, the auth and the answers.
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          ROTA_CARTAO,
+          'lib/lojaIntegrada/anuncio/cartaoAnuncio.ts',
+          'lib/lojaIntegrada/anuncio/entradaEnviar.ts',
+          'lib/lojaIntegrada/core/leituraDaConta.ts',
+          'lib/lojaIntegrada/core/valvulas.ts',
+          'lib/lojaIntegrada/core/respond.ts',
+          'lib/auth/verifyCaller.ts',
+        ]),
+      );
+      expect(fecho.arquivos).not.toContain(RAIZ_DO_APP_HOSTING);
+      expect(fecho.externos).not.toContain('firebase-admin/functions');
+    },
+  );
+
+  it(
     'the manual order route enqueues without reaching the store client or credential',
     { timeout: 30_000 },
     () => {
@@ -2070,9 +2112,10 @@ describe('lib/lojaIntegrada layout', () => {
       ].map(([rota]) => rota),
       ...daCredencial,
       ROTA_PEDIDO_MANUAL,
+      ROTA_CARTAO,
     ];
     expect(naPasta.sort()).toEqual(listadas.sort());
-    expect(naPasta).toHaveLength(21);
+    expect(naPasta).toHaveLength(23);
   });
 
   it('every route that uses an App Hosting queue producer is covered by the enqueue checks', () => {
@@ -2090,7 +2133,7 @@ describe('lib/lojaIntegrada layout', () => {
         ROTA_PEDIDO_MANUAL,
       ].sort(),
     );
-    expect(produtoras).toHaveLength(6);
+    expect(produtoras).toHaveLength(7);
   });
 
   it('the write chokepoint: only core/contextoEscrita.ts builds a write client, only core/escrita.ts calls a write operation or method, no source imports a package subpath', () => {

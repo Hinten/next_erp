@@ -1,11 +1,10 @@
 /**
- * What every start of a listing job shares (master plan step 11): the header a start decides on,
- * and the job's first task after the start write. A start whose enqueue fails stamps its document
- * `erro fila`, whatever the failure, so nothing stays `executando` with no task; a stamp beaten by a
- * decision of another writer (the job's own first dispatch, another start) answers `iniciado`. A
- * failure other than the closed valve or a transient one is rethrown after the stamp. Should the
- * stamp's own write fail, its error is the one thrown and the document stays `executando` until its
- * running window ends or a Pausar takes it over.
+ * What every start of a listing job shares (master plan step 11): the job's first task after the
+ * start write. A start whose enqueue fails stamps its document `erro fila`, whatever the failure, so
+ * nothing stays `executando` with no task; a stamp beaten by a decision of another writer (the job's
+ * own first dispatch, another start) answers `iniciado`. A failure other than the closed valve or a
+ * transient one is rethrown after the stamp. Should the stamp's own write fail, its error is the one
+ * thrown and the document stays `executando` until its running window ends or a Pausar takes it over.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { CODIGO_ANUNCIO_LI, ESTADO_ANUNCIO_LI } from '@delfrance/schemas';
@@ -20,7 +19,6 @@ import {
   type FimAnuncioLi,
   type InicioDeAnuncioLi,
   type InicioGravadoLi,
-  type LeituraAnuncioLi,
   carimbarLi,
   decisoesDoFimLi,
   lerAnuncioLi,
@@ -50,12 +48,6 @@ const FIM_FILA: FimAnuncioLi = {
   problemas: [],
   notas: [],
 };
-
-/** What a start decides on: `null` with no document, `'ilegivel'` when not even its header reads. */
-export function cabecalhoDoInicioLi(l: LeituraAnuncioLi) {
-  if (l.kind === 'ausente') return null;
-  return (l.kind === 'lido' ? l.doc : l.cabecalho) ?? 'ilegivel';
-}
 
 /** The job's first task, right after its start write landed. */
 export async function enfileirarInicioLi(

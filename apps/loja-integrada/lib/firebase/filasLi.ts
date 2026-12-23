@@ -5,11 +5,11 @@
  * …/enviar-precos`), the READS queue (`filaLeituraLojaIntegrada`, a reconcile run's first slice:
  * the operator's `POST …/conta/[id]/estoque/reconciliar` and "Atualizar preços", `POST
  * …/conta/[id]/preco/atualizar`, and manual order import) and the WRITES queue
- * (`filaEscritaLojaIntegrada`, a listing job's first task: `POST …/publicar`). All four are bound to
- * Cloud Tasks through this file's ONE `getFunctions(` call ({@link filaDoAppHosting}); the WRITES
- * queue is bound for the listing payload alone (`estrutura.test.ts` pins it, and the queue set of
- * every root). Outside `lib/lojaIntegrada` on purpose: it reads `process.env`, which nothing under
- * that folder may.
+ * (`filaEscritaLojaIntegrada`, a listing job's first task: `POST …/publicar` and `POST
+ * …/anuncio-status`). All four are bound to Cloud Tasks through this file's ONE `getFunctions(` call
+ * ({@link filaDoAppHosting}); the WRITES queue is bound for the listing payload alone
+ * (`estrutura.test.ts` pins it, and the queue set of every root). Outside `lib/lojaIntegrada` on
+ * purpose: it reads `process.env`, which nothing under that folder may.
  *
  * - The region of the four queues: `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, NO default
  *   (`requireRegion` throws `MissingRegionError`; #1108), resolved PER ENQUEUE — and once more by

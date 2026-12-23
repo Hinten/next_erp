@@ -303,6 +303,7 @@ export const ACAO_HARD_DO_CODIGO_LI = {
   [E.anuncioNaoIniciado]: 'confirmar-transitorio',
   [E.anuncioEmConflito]: 'confirmar-transitorio',
   [E.anuncioIlegivel]: 'confirmar-transitorio',
+  [E.produtoNaoEncontrado]: 'confirmar-transitorio',
 } as const satisfies Record<CodigoErroLi, AcaoHardDoCodigoLi>;
 
 /**
@@ -357,6 +358,7 @@ export const ACAO_IMPRESSAO_DO_CODIGO_LI = {
   [E.anuncioNaoIniciado]: 'confirmar-transitorio',
   [E.anuncioEmConflito]: 'confirmar-transitorio',
   [E.anuncioIlegivel]: 'confirmar-transitorio',
+  [E.produtoNaoEncontrado]: 'confirmar-transitorio',
 } as const satisfies Record<CodigoErroLi, AcaoImpressaoDoCodigoLi>;
 
 /**
@@ -411,6 +413,7 @@ const LINHA_DO_CODIGO_LI: Readonly<Record<CodigoErroLi, string>> = {
   [E.anuncioNaoIniciado]: 'resposta inesperada do backend',
   [E.anuncioEmConflito]: 'resposta inesperada do backend',
   [E.anuncioIlegivel]: 'resposta inesperada do backend',
+  [E.produtoNaoEncontrado]: 'resposta inesperada do backend',
 };
 
 /** The `<causa>` of every non-code failure, by its class. */

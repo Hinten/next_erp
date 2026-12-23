@@ -1,5 +1,5 @@
 /**
- * The listing route's own answers in `respond.ts` (master plan step 11): status, code, sentence and
+ * The listing routes' own answers in `respond.ts` (master plan step 11): status, code, sentence and
  * keys, whole, read as the web reads them (the shared envelope drops an unknown key, so the raw keys
  * are asserted too).
  */
@@ -20,6 +20,8 @@ import {
   respostaAnuncioNaoIniciado,
   respostaAnuncioRecusado,
   respostaFichaDesatualizada,
+  respostaIdDeProdutoInvalido,
+  respostaProdutoNaoEncontrado,
 } from './respond';
 
 const FICHA_EM = 1_800_025_200_000;
@@ -44,7 +46,7 @@ const SEM_SKU: RecusaAnuncioLi = {
   mensagem: 'Variação A está sem SKU.',
 };
 
-describe('the listing route’s answers', () => {
+describe('the listing routes’ answers', () => {
   it.each([
     [
       'the listing valve off',
@@ -73,6 +75,20 @@ describe('the listing route’s answers', () => {
       500,
       CODIGO_ERRO_LI.anuncioIlegivel,
       MENSAGEM_INICIO_ANUNCIO_LI.documentoIlegivel,
+    ],
+    [
+      'a malformed produto id',
+      respostaIdDeProdutoInvalido(),
+      400,
+      CODIGO_ERRO_LI.idInvalido,
+      'Id de produto inválido.',
+    ],
+    [
+      'a produto that is not there',
+      respostaProdutoNaoEncontrado(),
+      404,
+      CODIGO_ERRO_LI.produtoNaoEncontrado,
+      'Produto não encontrado. Ele pode ter sido excluído: atualize a página.',
     ],
   ])(
     '%s: its status, its code, its sentence and nothing else',
