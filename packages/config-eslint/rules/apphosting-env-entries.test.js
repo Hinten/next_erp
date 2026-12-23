@@ -365,6 +365,23 @@ describe('every App Hosting manifest has well-formed env entries', () => {
     );
   });
 
+  it('gives the web build the heap its type check needs, at BUILD only', () => {
+    // `next build` type-checks apps/web in one process that needs more than the
+    // ~2 GB default heap of App Hosting's build machine. CI runners have a larger
+    // default, so without this row every check here stays green and only the
+    // rollout dies ("JavaScript heap out of memory").
+    const source = read('apps/web/apphosting.yaml').replace(/\r\n/g, '\n');
+    const row = scanEnv(source).entries.find((e) => e.fields.variable === 'NODE_OPTIONS');
+    const heap = /^--max-old-space-size=(\d+)$/.exec(row?.fields.value ?? '');
+    expect(Number(heap?.[1] ?? 0)).toBeGreaterThanOrEqual(3072);
+    // RUNTIME would give a 512 MiB instance a 4 GB heap ceiling. The scanner does
+    // not read `availability`, so take the row's own lines.
+    const lines = source.split('\n').slice(row.line - 1);
+    const next = lines.findIndex((l, i) => i > 0 && /^\s*- variable:/.test(l));
+    const body = lines.slice(0, next === -1 ? undefined : next).join('\n');
+    expect(body).toMatch(/availability:\s*\n\s*- BUILD\s*$/);
+  });
+
   it('gives every entry a variable and a non-empty value or secret', () => {
     const offenders = manifests.flatMap((p) => envViolations(p, read(p)));
     expect(offenders, [...offenders.map((o) => `  - ${o}`), '', FIX].join('\n')).toEqual([]);
