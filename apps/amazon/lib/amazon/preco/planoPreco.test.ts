@@ -66,6 +66,7 @@ const opcoes = (o: Partial<OpcoesPlanoPrecoAmazon> = {}): OpcoesPlanoPrecoAmazon
   baixarPreco: false,
   consentimentoValido: false,
   pisoConsentimento: null,
+  limitarQueda: false,
   envioRecente: null,
   feedRecenteEmMs: null,
   agoraMs: AGORA,
@@ -495,6 +496,63 @@ describe('★ planejarPrecoAmazon — the plan of one send (fold site 3)', () =>
       DECISAO_PLANO_PRECO_AMAZON.escrever,
     );
     expect(plano(faixa(1), AUSENTE, opcoes())).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+  });
+
+  describe('★ the manual push’s drop LIMIT (limitarQueda)', () => {
+    const limitado = (o: Partial<OpcoesPlanoPrecoAmazon> = {}) =>
+      opcoes({ ...COM_CONSENTIMENTO, limitarQueda: true, ...o });
+
+    it('live 100, consent ⇒ 50 and 49.996 (the same centavo) escrever, 49.99 reducao-acima-do-limite; without the limit 49.99 ⇒ escrever', () => {
+      for (const base of [50, 49.996]) {
+        expect(plano(faixa(base), lida(100), limitado()), String(base)).toBe(
+          DECISAO_PLANO_PRECO_AMAZON.escrever,
+        );
+      }
+      expect(plano(faixa(49.99), lida(100), limitado())).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.reducaoAcimaDoLimite,
+      );
+      expect(plano(faixa(49.99), lida(100), limitado({ limitarQueda: false }))).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.escrever,
+      );
+    });
+
+    it('a rise is never limited: live 100 ⇒ 300 escrever, consent or not', () => {
+      expect(plano(faixa(300), lida(100), limitado())).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+      expect(plano(faixa(300), lida(100), opcoes({ limitarQueda: true }))).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.escrever,
+      );
+    });
+
+    it('without consent every decrease is still reducao-sem-consentimento, however deep', () => {
+      for (const base of [99, 10]) {
+        expect(plano(faixa(base), lida(100), opcoes({ limitarQueda: true })), String(base)).toBe(
+          DECISAO_PLANO_PRECO_AMAZON.reducaoSemConsentimento,
+        );
+      }
+    });
+
+    it('an unknown move cannot be measured ⇒ preco-atual-ilegivel WITH consent; NEAR-MISS: no offer on a listing that is not buyable ⇒ escrever', () => {
+      expect(plano(faixa(10), ILEGIVEL, limitado())).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.precoAtualIlegivel,
+      );
+      expect(plano(faixa(10), AMBIGUA, limitado())).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.precoAtualIlegivel,
+      );
+      expect(plano(faixa(10), AUSENTE, limitado({ buyable: true }))).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.precoAtualIlegivel,
+      );
+      expect(plano(faixa(10), AUSENTE, limitado({ buyable: false }))).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.escrever,
+      );
+    });
+
+    it('is measured from the HIGHER of the live price and our own patch still landing: live 60, a recent patch of 100, faixa 45 ⇒ reducao-acima-do-limite; NEAR-MISS: no recent patch ⇒ escrever', () => {
+      const recente = envio({ emMs: AGORA - MIN, oferta: faixa(100) });
+      expect(plano(faixa(45), lida(60), limitado({ envioRecente: recente }))).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.reducaoAcimaDoLimite,
+      );
+      expect(plano(faixa(45), lida(60), limitado())).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    });
   });
 
   it('an ambiguous offer keeps its kind in the plan (it is stored so); an unreadable one, and an absent one on a BUYABLE listing, are `ilegivel`', () => {

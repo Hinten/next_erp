@@ -41,7 +41,13 @@
  *    unknown move or a send onto a listing with no offer: below it ⇒
  *    `reducao-apos-pagina`; a floor that is `desconhecido` (the part is gone)
  *    refuses each of those. A manual push has no floor (`null`). An increase
- *    from a known price is never bounded.
+ *    from a known price is never bounded;
+ *  - a manual push has a LIMIT instead (`limitarQueda`; the owner's decision,
+ *    2026-12-23), even with consent: a fall of MORE than
+ *    `QUEDA_MAXIMA_PRECO_AMAZON` ⇒ `reducao-acima-do-limite`, and an unknown
+ *    move, which cannot be measured ⇒ `preco-atual-ilegivel`. A run has its own
+ *    mass-decrease stop and the operator's confirmation, and a check re-sends
+ *    an offer already judged, so neither carries the limit.
  *
  * {@link consentimentoValidoPrecoAmazon}: a task's consent lasts
  * {@link JANELA_CONSENTIMENTO_PRECO_AMAZON_MS} from the request.
@@ -152,6 +158,7 @@ export type DecisaoPlanoPrecoAmazon =
   | 'igual'
   | 'reducao-sem-consentimento'
   | 'reducao-apos-pagina'
+  | 'reducao-acima-do-limite'
   | 'preco-atual-ilegivel'
   | 'escrever';
 
@@ -159,6 +166,7 @@ export const DECISAO_PLANO_PRECO_AMAZON = {
   igual: 'igual',
   reducaoSemConsentimento: 'reducao-sem-consentimento',
   reducaoAposPagina: 'reducao-apos-pagina',
+  reducaoAcimaDoLimite: 'reducao-acima-do-limite',
   precoAtualIlegivel: 'preco-atual-ilegivel',
   escrever: 'escrever',
 } as const satisfies Record<string, DecisaoPlanoPrecoAmazon>;
@@ -332,16 +340,21 @@ function guardaDaReducao(
   novo: number,
   consentido: boolean,
   piso: PisoConsentimentoPrecoAmazon,
+  limitarQueda: boolean,
 ): RecusaReducaoPrecoAmazon | null {
   if (referencia.tipo === 'sem-oferta') {
     return abaixoDoPiso(novo, piso) ? DECISAO_PLANO_PRECO_AMAZON.reducaoAposPagina : null;
   }
   if (referencia.tipo === 'desconhecida') {
-    if (!consentido) return DECISAO_PLANO_PRECO_AMAZON.precoAtualIlegivel;
+    // Under the limit an unknown move is refused, consent or not: its depth cannot be measured.
+    if (!consentido || limitarQueda) return DECISAO_PLANO_PRECO_AMAZON.precoAtualIlegivel;
     return abaixoDoPiso(novo, piso) ? DECISAO_PLANO_PRECO_AMAZON.reducaoAposPagina : null;
   }
   if (direcaoPrecoAmazon(novo, referencia.base) !== DIRECAO_PRECO_AMAZON.desce) return null;
   if (!consentido) return DECISAO_PLANO_PRECO_AMAZON.reducaoSemConsentimento;
+  if (limitarQueda && quedaExcessivaPrecoAmazon(novo, referencia.base)) {
+    return DECISAO_PLANO_PRECO_AMAZON.reducaoAcimaDoLimite;
+  }
   return abaixoDoPiso(novo, piso) ? DECISAO_PLANO_PRECO_AMAZON.reducaoAposPagina : null;
 }
 
@@ -387,6 +400,8 @@ export interface OpcoesPlanoPrecoAmazon {
   readonly consentimentoValido: boolean;
   /** The floor (module header, "The decrease guard"). */
   readonly pisoConsentimento: PisoConsentimentoPrecoAmazon;
+  /** The manual push's drop limit (module header, "The decrease guard"). */
+  readonly limitarQueda: boolean;
   /** The link's latest stored price outcome, or `null`. */
   readonly envioRecente: EnvioPrecoAmazon | null;
   /** ms — the conta's last price feed end; `null` turns the feed-recent rule off. */
@@ -485,7 +500,7 @@ export function planejarPrecoAmazon(
   const consentido = opcoes.baixarPreco && opcoes.consentimentoValido;
   /** A send the decrease guard judges: `escrever` under `regra`, or the guard's refusal. */
   const julgado = (regra: RegraEscritaPrecoAmazon) => {
-    const recusa = guardaDaReducao(referencia, faixa.base, consentido, piso);
+    const recusa = guardaDaReducao(referencia, faixa.base, consentido, piso, opcoes.limitarQueda);
     return recusa === null
       ? plano(DECISAO_PLANO_PRECO_AMAZON.escrever, regra)
       : plano(recusa, null);
@@ -628,7 +643,13 @@ export function decidirMembroLotePrecoAmazon(
   const referencia = referenciaDoMembro(membro, envioGuardado);
   const base = referencia.tipo === 'preco' ? referencia.base : null;
   const direcao = direcaoPrecoAmazon(faixaAgora.base, base);
-  const recusa = guardaDaReducao(referencia, faixaAgora.base, baixarPreco, membro.faixa.base);
+  const recusa = guardaDaReducao(
+    referencia,
+    faixaAgora.base,
+    baixarPreco,
+    membro.faixa.base,
+    false, // a run's member: the run's mass-decrease stop bounds it
+  );
   if (recusa !== null) return { enviar: false, motivo: recusa, direcao, referencia: base };
   return {
     enviar: true,
