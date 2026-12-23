@@ -251,7 +251,10 @@ refuse the package. So the buy screens send the integração's default for the
 carrier (`int_frete.agenciasPadrao`, edited on `/logistica/melhor-envios/[id]`),
 chosen by `escolherAgencia` (`apps/web/lib/freight/agenciaPostagem.ts`), and warn
 when they fall back to the first. A REVERSE shipment never uses the default: the
-customer posts it. **Correios** (services 1/2) is NOT agency-based — it instead needs a real NF-e key or a
+customer posts it. ⚠️ A RESUMED label keeps the agency it was created with, whatever
+the request carries: `comprar` persists the agency only when it created the label
+and answers `retomada`, and the window offers no picker over an existing label it resumes (a
+replacement buys a NEW label, so it does). **Correios** (services 1/2) is NOT agency-based — it instead needs a real NF-e key or a
 **DC-e** (declaração de conteúdo eletrônica, a 2026-04 ME change) for
 `non_commercial` shipments (DC-e generation is a deferred follow-up). When
 debugging a cart 500, reach for `tools/test-fixtures/src/debug-me-cart.ts`

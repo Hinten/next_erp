@@ -16,6 +16,12 @@
  * no picker shows; when the lookup fails and there is no default, the
  * server-side `ensureCartAgency` fallback applies, and the modal says so.
  *
+ * ⚠️ A pedido that already holds a label only RESUMES it, unless the operator
+ * replaces a dead one (below), and a resumed label keeps the agency it was
+ * created with: no picker, and no agency is sent. The list this
+ * opens from may not know of the label yet, so the server has the last word
+ * (`retomada`).
+ *
  * **The Loja Integrada paid re-check (master plan step 15, a hard gate).** For
  * an order imported from Loja Integrada, every Comprar click first asks the
  * `apps/loja-integrada` backend for the order's CURRENT payment
@@ -71,11 +77,15 @@ import { resolveEtiquetaCartInput } from './etiquetaActions';
 
 const SEM_LOCAL = { estado: null, cidade: null } as const;
 const SEM_PADRAO: readonly AgenciaPadrao[] = [];
+const AGENCIA_DA_ETIQUETA_EXISTENTE =
+  'Este pedido já tinha uma etiqueta criada no Melhor Envio. Se ela usa agência de postagem, vale a escolhida quando foi criada: confira no painel do Melhor Envio antes de postar.';
 
 interface BuyResult {
   readonly printUrl: string;
   readonly tracking: string | null;
-  /** Where to take the package; `null` when this buy cannot vouch for it. */
+  /** The label already existed, so it was not bought for the agency shown here. */
+  readonly retomada: boolean;
+  /** Where to take the package; `null` for a carrier without agencies. */
   readonly agencia: string | null;
 }
 
@@ -212,6 +222,13 @@ export function EtiquetaComprarModal({
   const resolved = cartInput.data?.ok ? cartInput.data : null;
   const resolveError = cartInput.data && !cartInput.data.ok ? cartInput.data.error : null;
 
+  /**
+   * This buy only FINISHES a label that already exists, so its agency is settled.
+   * Once Melhor Envio was asked about the label, its answer decides: a
+   * replacement buys a NEW label, and that one does need an agency.
+   */
+  const etiquetaExistente = verificar ? retomando : pedido.freteInicial?.printLabelId != null;
+
   // The drop-off agencies of the selected service's carrier, and the one to open
   // with. Comprar waits for the lookup (`assentando`): buying mid-flight could
   // send the payload without an `agency`, and the cart insert of a drop-off
@@ -222,9 +239,13 @@ export function EtiquetaComprarModal({
     remetente: resolved?.remetente ?? SEM_LOCAL,
     padroes: resolved?.agenciasPadrao ?? SEM_PADRAO,
     persistida: pedido.freteInicial?.externalOptionData?.agency,
-    habilitado: opened && resolved != null,
+    habilitado: opened && resolved != null && !etiquetaExistente && !semCompra,
   });
-  const agencyId = agencyChoice !== null ? Number(agencyChoice) : agencias.sugestao.id;
+  const agencyId = etiquetaExistente
+    ? null
+    : agencyChoice !== null
+      ? Number(agencyChoice)
+      : agencias.sugestao.id;
 
   /**
    * What every buy needs, whichever button starts it — Comprar or "Continuar
@@ -321,22 +342,26 @@ export function EtiquetaComprarModal({
   async function comprar() {
     if (!podeComprar) return;
     setBuying(true);
-    const retomada =
-      substituindo === null && (jaTentouRef.current || pedido.freteInicial?.printLabelId != null);
+    const talvezRetomada = etiquetaExistente || (jaTentouRef.current && substituindo === null);
     jaTentouRef.current = true;
     try {
       const r = await client.comprar(
         resolved.intFreteId,
         pedidoId,
-        // A resumed label keeps the agency it was created with, so none is sent.
-        retomando ? resolved.payload : withCartAgency(resolved.payload, agencyId),
+        // The payload starts with the agency stored on the pedido. On a replacement
+        // that is the OLD label's, so only what this window shows is sent.
+        withCartAgency(
+          substituindo === null ? resolved.payload : { ...resolved.payload, agency: undefined },
+          agencyId,
+        ),
         pedido.freteInicial?.printLabelId ?? null,
         ...(substituindo === null ? [] : [{ substituirEtiqueta: substituindo }]),
       );
       setResult({
         printUrl: r.printUrl,
         tracking: r.tracking,
-        agencia: retomada ? null : (agencias.opcoes.find((o) => o.id === agencyId)?.label ?? null),
+        retomada: r.retomada ?? talvezRetomada,
+        agencia: agencias.opcoes.find((o) => o.id === agencyId)?.label ?? null,
       });
     } catch (err) {
       // ⚠️ These outcomes are NOT a red "Falha" with Comprar re-armed — the
@@ -425,10 +450,14 @@ export function EtiquetaComprarModal({
             Etiqueta comprada com sucesso.
             {result.tracking ? ` Rastreio: ${result.tracking}` : ''}
           </Alert>
-          {result.agencia && (
-            <Text size="sm">
-              Poste em: <strong>{result.agencia}</strong>
-            </Text>
+          {result.retomada ? (
+            <Text size="sm">{AGENCIA_DA_ETIQUETA_EXISTENTE}</Text>
+          ) : (
+            result.agencia && (
+              <Text size="sm">
+                Poste em: <strong>{result.agencia}</strong>
+              </Text>
+            )
           )}
           <Group justify="flex-end">
             <Button
@@ -470,7 +499,11 @@ export function EtiquetaComprarModal({
               disabled={buying || conferindo}
             />
           )}
-          {!semCompra && !retomando && (
+          {semCompra ? null : etiquetaExistente ? (
+            <Alert color="blue" variant="light">
+              {AGENCIA_DA_ETIQUETA_EXISTENTE}
+            </Alert>
+          ) : (
             <AgenciaPostagemField
               agencias={agencias}
               escolha={agencyChoice}

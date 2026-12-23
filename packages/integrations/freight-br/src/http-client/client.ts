@@ -113,6 +113,11 @@ export const freightComprarResultSchema = z.object({
   printUrl: z.string(),
   tracking: z.string().nullable(),
   estado: z.string(),
+  /**
+   * The buy finished a label that already existed, which keeps the agency it was
+   * created with. Absent from a backend older than the field.
+   */
+  retomada: z.boolean().nullable().optional(),
 });
 export type FreightComprarResult = z.infer<typeof freightComprarResultSchema>;
 

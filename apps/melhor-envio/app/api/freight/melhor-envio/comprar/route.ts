@@ -167,6 +167,10 @@ export async function POST(req: Request): Promise<NextResponse> {
   let etapaMe: ComprarEtiquetaStep | null = null;
   // The old label as Melhor Envio reported it, for the replacement log.
   let anterior: Order | null = null;
+  // This run created the label — a first buy or a replacement, whose agency is the
+  // request's. False on a resume, whose label keeps the agency it was created
+  // with, whatever `cartPayload` says.
+  let etiquetaCriada = false;
 
   try {
     const ctx = await loadMelhorEnvioContext(db, intFreteId);
@@ -199,6 +203,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       buildCartPayload: () => cartPayload,
       // Anti-loss anchor, now a compare-and-set against the claim (#1677).
       persistPrintLabelId: async (id) => {
+        etiquetaCriada = true;
         await ancorarEtiqueta(db, posse, id, substituicao);
         if (anterior !== null) registrarSubstituicao(pedidoId, auth.caller.uid, anterior, id);
       },
@@ -215,12 +220,14 @@ export async function POST(req: Request): Promise<NextResponse> {
     // picker choice survives onto the doc (`externalOptionData.agency`) and a
     // later re-buy/reprint sees it. Auto-resolved agencies (payload without
     // one) don't reach here — only an explicit client-set value is recorded.
+    // ⚠️ Never on a resume: that label was not bought for this agency, and the
+    // pedido would send the package to one that refuses it.
     const agency = (cartPayload as { agency?: unknown }).agency;
     const finalizacao = await finalizarCompraEtiqueta(db, posse, {
       printLabelId: result.printLabelId,
       tracking: result.tracking,
       providerStatus: result.order.status ?? null,
-      agency: typeof agency === 'number' ? agency : null,
+      agency: etiquetaCriada && typeof agency === 'number' ? agency : null,
     });
     finalizado = true;
 
@@ -239,6 +246,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       printUrl: result.printUrl,
       tracking: result.tracking,
       estado: finalizacao.estado,
+      retomada: !etiquetaCriada,
     });
   } catch (err) {
     if (

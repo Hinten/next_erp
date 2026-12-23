@@ -107,7 +107,7 @@ export function EtiquetaAnteriorAviso({
       <Alert color="blue" variant="light" title="Compra não concluída">
         {decisao.paga
           ? 'A etiqueta deste pedido já foi paga, mas ainda não foi gerada. Continuar gera a mesma etiqueta, sem pagar de novo.'
-          : 'A etiqueta deste pedido foi criada, mas não foi paga. Continuar paga essa mesma etiqueta, com o serviço e a agência escolhidos quando ela foi criada.'}
+          : 'A etiqueta deste pedido foi criada, mas não foi paga. Continuar paga essa mesma etiqueta, com o serviço escolhido quando ela foi criada.'}
       </Alert>
     );
   }
