@@ -48,7 +48,10 @@
  *    `false`: its Decide stops on ONE such drop until a person confirms it, so
  *    the run is the way to send a deep drop that is meant. A check's re-send
  *    passes `false` too: its offer met the guard at its own send. An unknown
- *    current price has no measure, so consent alone decides it.
+ *    current price has no measure, so consent alone decides it. While our last
+ *    patch is one Amazon REFUSED, the fall is measured from the live read alone:
+ *    a refused price never applied, so correcting it is no fall. It still raises
+ *    the reference consent is judged from.
  *
  * {@link consentimentoValidoPrecoAmazon}: a task's consent lasts
  * {@link JANELA_CONSENTIMENTO_PRECO_AMAZON_MS} from the request.
@@ -335,13 +338,16 @@ function abaixoDoPiso(novo: number, piso: PisoConsentimentoPrecoAmazon): boolean
   return centavosDeReais(novo) < centavosDeReais(piso);
 }
 
-/** The decrease guard (module header): a refusal, or `null` to send. */
+/**
+ * The decrease guard (module header): a refusal, or `null` to send. `quedaDe` is
+ * the price the depth limit measures the fall from; `null` ⇒ no limit.
+ */
 function guardaDaReducao(
   referencia: ReferenciaPreco,
   novo: number,
   consentido: boolean,
   piso: PisoConsentimentoPrecoAmazon,
-  limitarQueda: boolean,
+  quedaDe: number | null,
 ): RecusaReducaoPrecoAmazon | null {
   if (referencia.tipo === 'sem-oferta') {
     return abaixoDoPiso(novo, piso) ? DECISAO_PLANO_PRECO_AMAZON.reducaoAposPagina : null;
@@ -352,7 +358,7 @@ function guardaDaReducao(
   }
   if (direcaoPrecoAmazon(novo, referencia.base) !== DIRECAO_PRECO_AMAZON.desce) return null;
   if (!consentido) return DECISAO_PLANO_PRECO_AMAZON.reducaoSemConsentimento;
-  if (limitarQueda && quedaExcessivaPrecoAmazon(novo, referencia.base)) {
+  if (quedaExcessivaPrecoAmazon(novo, quedaDe)) {
     return DECISAO_PLANO_PRECO_AMAZON.quedaExcessiva;
   }
   return abaixoDoPiso(novo, piso) ? DECISAO_PLANO_PRECO_AMAZON.reducaoAposPagina : null;
@@ -463,6 +469,21 @@ function referenciaDaTarefa(
 }
 
 /**
+ * The price a manual push's fall is measured from (module header, "The decrease
+ * guard"): the reference, or the live read alone while our last patch is one
+ * Amazon refused; `null` when that price is unknown or there is none.
+ */
+function baseDaQueda(
+  leitura: ReferenciaPreco,
+  referencia: ReferenciaPreco,
+  envio: EnvioPrecoAmazon | null,
+): number | null {
+  const recusado = envio?.resultado === RESULTADO_ENVIO_ESTOQUE_AMAZON.recusado;
+  const medida = recusado ? leitura : referencia;
+  return medida.tipo === 'preco' ? medida.base : null;
+}
+
+/**
  * The plan of ONE send (module header): whether the faixa is written, judged
  * against Amazon's live offer.
  *
@@ -498,9 +519,12 @@ export function planejarPrecoAmazon(
     oferta: tipo,
   });
   const consentido = opcoes.baixarPreco && opcoes.consentimentoValido;
+  const quedaDe = opcoes.limitarQueda
+    ? baseDaQueda(leitura, referencia, opcoes.envioRecente)
+    : null;
   /** A send the decrease guard judges: `escrever` under `regra`, or the guard's refusal. */
   const julgado = (regra: RegraEscritaPrecoAmazon) => {
-    const recusa = guardaDaReducao(referencia, faixa.base, consentido, piso, opcoes.limitarQueda);
+    const recusa = guardaDaReducao(referencia, faixa.base, consentido, piso, quedaDe);
     return recusa === null
       ? plano(DECISAO_PLANO_PRECO_AMAZON.escrever, regra)
       : plano(recusa, null);
@@ -644,13 +668,7 @@ export function decidirMembroLotePrecoAmazon(
   const base = referencia.tipo === 'preco' ? referencia.base : null;
   const direcao = direcaoPrecoAmazon(faixaAgora.base, base);
   // A feed is a run's: its Decide already stopped on a deep drop nobody confirmed.
-  const recusa = guardaDaReducao(
-    referencia,
-    faixaAgora.base,
-    baixarPreco,
-    membro.faixa.base,
-    false,
-  );
+  const recusa = guardaDaReducao(referencia, faixaAgora.base, baixarPreco, membro.faixa.base, null);
   if (recusa !== null) return { enviar: false, motivo: recusa, direcao, referencia: base };
   return {
     enviar: true,

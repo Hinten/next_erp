@@ -499,6 +499,34 @@ describe('★ planejarPrecoAmazon — the plan of one send (fold site 3)', () =>
     expect(plano(faixa(60), lida(60), manual)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
   });
 
+  it('★ a patch Amazon REFUSED never applied, so the fall is measured from the live price: live 199.90, our refused 1999, faixa 209.90 ⇒ sent with consent; NEAR-MISSES: the same patch `incerto` or `aceito` may have landed, a fall of more than half of the LIVE price, and no consent are each refused', () => {
+    const manual = (resultado: ResultadoEnvioEstoqueAmazon, baixarPreco = true) =>
+      opcoes({
+        ...COM_CONSENTIMENTO,
+        baixarPreco,
+        limitarQueda: true,
+        envioRecente: envio({ emMs: AGORA - 4 * 60_000, oferta: faixa(1_999), resultado }),
+      });
+    const recusado = manual(RESULTADO_ENVIO_ESTOQUE_AMAZON.recusado);
+    expect(plano(faixa(209.9), lida(199.9), recusado)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    expect(plano(faixa(209.9), AUSENTE, recusado)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    for (const resultado of [
+      RESULTADO_ENVIO_ESTOQUE_AMAZON.incerto,
+      RESULTADO_ENVIO_ESTOQUE_AMAZON.aceito,
+    ]) {
+      expect(plano(faixa(209.9), lida(199.9), manual(resultado)), resultado).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.quedaExcessiva,
+      );
+    }
+    expect(plano(faixa(99.94), lida(199.9), recusado)).toBe(
+      DECISAO_PLANO_PRECO_AMAZON.quedaExcessiva,
+    );
+    expect(plano(faixa(99.95), lida(199.9), recusado)).toBe(DECISAO_PLANO_PRECO_AMAZON.escrever);
+    expect(
+      plano(faixa(209.9), lida(199.9), manual(RESULTADO_ENVIO_ESTOQUE_AMAZON.recusado, false)),
+    ).toBe(DECISAO_PLANO_PRECO_AMAZON.reducaoSemConsentimento);
+  });
+
   it('★ the floor `desconhecido` (the part is gone) refuses EVERY decrease, every unknown move and every send onto a listing with no offer, even with consent; an increase is sent. `null` (a manual push) is no floor', () => {
     const desconhecido = opcoes({
       ...COM_CONSENTIMENTO,
