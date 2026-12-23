@@ -2998,6 +2998,11 @@ export const SHOPEE_TIER_MAX_OPTIONS = 100;
  *
  * `update_tier_variation.model_list` is held to THIS bound: its table states no
  * length, and it is a full-list replace, so it can never be split.
+ *
+ * ⚠️ The bound of a listing that EXISTS: republish and the price sync refuse a
+ * listing past it, and live ones already hold 100. So a refusal to CREATE more
+ * than 50 does not lower this value — it gives the create path a tighter bound of
+ * its own.
  */
 export const SHOPEE_MODEL_MAX_PER_ITEM = 100;
 

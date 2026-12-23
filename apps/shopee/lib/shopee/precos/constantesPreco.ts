@@ -34,6 +34,7 @@
  * name, its bounds and its two knobs in this same file.
  */
 import { envInt } from '@delfrance/data/admin/estoque';
+import { SHOPEE_MODEL_MAX_PER_ITEM } from '@delfrance/integrations-shopee';
 
 import { concurrentDispatches } from '../estoque/constantesEstoque';
 import { lerValvulaPreco, type ValvulaPreco } from './valvulaPreco';
@@ -48,15 +49,13 @@ import { lerValvulaPreco, type ValvulaPreco } from './valvulaPreco';
  * package's) bounds one `price_list`, and a listing with more changes than that
  * is sent in PARTS (`repartirCorpoDePreco`). This one bounds the LISTING.
  *
- * ⚠️ **Where 100 comes from, because Shopee's API docs still say 50** (guide 219
- * and `init_tier_variation`). Live BR listings with 75 to 100 models refute that
- * page, and an ERP integrator's help page puts the ceiling of a two-tier
- * listing at 100 combinations, 110 being refused. No Shopee API page states the
- * new number, so this is the best evidence there is, not a documented bound:
- * should a listing with more models turn up, raising this literal is the whole
+ * ⚠️ **The package's number, never a copy** (100). Publish reads the same
+ * constant, and its docblock says where the 100 comes from: Shopee's API docs
+ * still say 50, so it is the best evidence there is and not a documented bound.
+ * Should a listing with more models turn up, raising it THERE is the whole
  * change — nothing downstream assumes two parts.
  */
-export const MODELOS_POR_ANUNCIO_MAXIMO = 100;
+export const MODELOS_POR_ANUNCIO_MAXIMO = SHOPEE_MODEL_MAX_PER_ITEM;
 
 /* ------------------------- the three wire decisions ------------------------ */
 
