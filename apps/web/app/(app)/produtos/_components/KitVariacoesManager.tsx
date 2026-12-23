@@ -21,11 +21,7 @@ import { useSnapshot } from '@delfrance/data/hooks';
 import { AfterSaveBlockedError } from '@delfrance/ui';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getVariationChildrenByParent } from '@/lib/produtos/clientPort';
-import {
-  commitChildKitEdits,
-  exigirComposicaoDasVariacoes,
-  type ChildKitEdit,
-} from '@/lib/produtos/kitChildren';
+import { commitChildKitEdits, type ChildKitEdit } from '@/lib/produtos/kitChildren';
 import { KitManager, stripKitForSave } from './KitManager';
 import type { VariationRow } from './VariationManager';
 
@@ -218,10 +214,7 @@ export function KitVariacoesManager({
       if (gerando) {
         throw new AfterSaveBlockedError('Aguarde a geração dos componentes e salve novamente.');
       }
-      if (!pendente) {
-        if (ehKit) await exigirComposicaoDasVariacoes(db, parentId);
-        return;
-      }
+      if (!pendente) return;
       // Children now exist (created in the variation flush) — re-read to learn
       // which ids are live; `reusedByKey` covers the rows written under another id.
       const byParent = await getVariationChildrenByParent(db, [parentId]);
@@ -279,12 +272,11 @@ export function KitVariacoesManager({
             'confira a aba Variações e salve de novo.',
         });
       }
-      await exigirComposicaoDasVariacoes(db, parentId);
     };
     return () => {
       flushRef.current = null;
     };
-  }, [db, ehKit, staged, resetBaseline, rows, gerando, pendente, flushRef, resetRevisionRef]);
+  }, [db, staged, resetBaseline, rows, gerando, pendente, flushRef, resetRevisionRef]);
 
   const recomecar = () => {
     resetRevisionRef.current += 1;

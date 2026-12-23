@@ -20,8 +20,6 @@ const h = vi.hoisted(() => ({
     data: (): { ehKit: boolean } | undefined => ({ ehKit: false }),
   })),
   toasts: [] as string[],
-  /** The server re-read after the writes (`exigirComposicaoDasVariacoes`). */
-  exigir: vi.fn(async (_db: unknown, _id: string) => {}),
   snap: {} as { loading?: boolean; error?: Error; fromCache?: boolean },
   rows: [] as unknown[],
   /** Every value the grid reported through `onDirtyChange`, in order (KNOWN #9 round 3). */
@@ -43,7 +41,6 @@ vi.mock('firebase/firestore', async (importOriginal) => ({
 }));
 
 vi.mock('@/lib/produtos/kitChildren', () => ({
-  exigirComposicaoDasVariacoes: h.exigir,
   commitChildKitEdits: async (
     _db: unknown,
     _id: string,
@@ -188,7 +185,6 @@ beforeEach(() => {
   h.generation = undefined;
   h.resetRevisionRef.current = 0;
   h.readParent.mockReset();
-  h.exigir.mockReset();
   h.snap = {};
   h.toasts.length = 0;
   h.children = [{ id: 'c1', data: { componentesKit: null } }];
@@ -624,21 +620,5 @@ describe('KitVariacoesManager — every variation needs components', () => {
     const { composicaoRef } = renderManager();
     expect(composicaoRef.current?.estado).toBe(estado);
     expect(screen.queryByText('Variações sem componentes')).toBeNull();
-  });
-
-  it('re-reads the family after a save, staged or not, but not when discarding', async () => {
-    const { flushRef } = renderManager();
-    await act(() => flushRef.current!('p1', {}));
-    expect(h.exigir).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId('stage-kit'));
-    h.exigir.mockRejectedValueOnce(new AfterSaveBlockedError('Sem componentes: G'));
-    await act(async () => {
-      await expect(flushRef.current!('p1', {})).rejects.toThrow('Sem componentes: G');
-    });
-    // The recipe was written before the check, so the draft is released.
-    expect(h.saves).toHaveLength(1);
-    expect(ultimoRelato()).toBe(false);
-    await act(() => flushRef.current!('p1', {}, 'discard'));
-    expect(h.exigir).toHaveBeenCalledTimes(2);
   });
 });

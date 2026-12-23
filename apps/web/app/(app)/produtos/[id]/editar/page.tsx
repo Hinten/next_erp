@@ -42,6 +42,7 @@ import { produtoCollection } from '@/lib/data/produtoCollection';
 import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { buildProdutoTransactionWrites, createClientProdutoPort } from '@/lib/produtos/clientPort';
+import { exigirComposicaoDasVariacoes } from '@/lib/produtos/kitChildren';
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
@@ -1076,6 +1077,11 @@ export default function EditarProdutoPage() {
         // Running it after the child flushes means that pause never costs the
         // produto its own sibling writes — they are already committed.
         await flushMercadoLivreRef.current?.();
+
+        // Another operator may have added a variation without components since
+        // this form loaded. Only a read, so it goes after every write: blocking
+        // earlier would skip the Mercado Livre one.
+        if (values.ehKit === true) await exigirComposicaoDasVariacoes(db, id);
 
         // Then the Shopee drafts (#1911, DC §2.8) — never flushed, only checked,
         // so after every write: the produto and each sibling above are
