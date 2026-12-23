@@ -983,17 +983,322 @@ describe('kit', () => {
       custo: 10,
       componentesKitKeys: ['c'],
     });
-    const review = setup({ ...seed, ...writes });
-    await expect(
-      review.run('propor_kit', {
+    // The generated recipe is a suggestion: another one is noted, never refused.
+    const { warnings } = await setup({ ...seed, ...writes }).run('propor_kit', {
+      produtoId: 'draft',
+      componentes,
+      variacoes: ['draft-v1', 'draft-v2'].map((produtoId) => ({
+        produtoId,
+        componentes: [{ produtoId: 'b', quantidade: 2 }],
+      })),
+    });
+    expect(warnings).toContain(
+      'Composição diferente da sugestão automática em: C01-M. Confira se é intencional.',
+    );
+  });
+
+  describe('uma composição por variação', () => {
+    const opcao = (id: string) => 'documents/grupoDeVariacoes/g/variacoes/' + id;
+    const unidade = (nome: string, variante: string) => ({
+      nome,
+      sku: 'A-' + variante.toUpperCase(),
+      paiId: 'a',
+      variacoesUid: [opcao(variante)],
+    });
+    const comTamanhos = {
+      ...group,
+      'produtos/a': { nome: 'A', sku: 'A', custo: 5 },
+      'produtos/b': unidade('Pequena', 'p'),
+      'produtos/c': unidade('Média', 'm'),
+    };
+    /** The matcher finds nothing for size M here: no component has it. */
+    const semMedia = { ...comTamanhos, 'produtos/c': unidade('Grande', 'g') };
+    const detalhe = (varianteId: string, produtoId: string, quantidade = 2) => ({
+      opcoes: [{ grupoId: 'g', varianteId }],
+      componentes: [{ produtoId, quantidade }],
+    });
+    const novoKit = { ...identity, ...medidas, variacoes, componentes };
+    const semMedidas = { ...identity, variacoes, componentes };
+    const chaves = (writes: Record<string, Row>, id: string) =>
+      writes['produtos/' + id]!.componentesKitKeys;
+
+    it('grava a composição enviada e sugere só as que faltam', async () => {
+      const { run, writes } = setup(comTamanhos);
+      const result = await run('propor_produto', {
+        ...semMedidas,
+        detalhesVariacoes: [detalhe('m', 'c', 3)],
+      });
+      result.apply!();
+      expect(chaves(writes, 'draft-v1')).toEqual(['b']);
+      expect(writes['produtos/draft-v2']).toMatchObject({
+        ehKit: true,
+        custo: 15,
+        componentesKit: { c: { quantidade: 3 } },
+        componentesKitKeys: ['c'],
+      });
+      // Not a stored field: the recipe lives in `componentesKit` only.
+      expect(writes['produtos/draft-v2']).not.toHaveProperty('componentes');
+      expect(result.warnings).toContain(
+        'Composição diferente da sugestão automática em: C01-M. Confira se é intencional.',
+      );
+    });
+
+    it('não avisa quando a composição enviada é igual à sugestão', async () => {
+      const { run } = setup(comTamanhos);
+      const { warnings } = await run('propor_produto', {
+        ...semMedidas,
+        detalhesVariacoes: [detalhe('p', 'b'), detalhe('m', 'c')],
+      });
+      expect(warnings?.join(' ')).not.toMatch(/sugestão automática/);
+    });
+
+    it('avisa, com os dois custos, quando uma variação custa mais que o pai', async () => {
+      const avisos = async (quantidade: number, extra: Row = { listasDePrecoIds: ['varejo'] }) => {
+        const { run, writes } = setup({ ...comTamanhos, ...list });
+        const result = await run('propor_produto', {
+          ...semMedidas,
+          detalhesVariacoes: [detalhe('m', 'c', quantidade)],
+          ...extra,
+        });
+        result.apply!();
+        return { writes, texto: result.warnings?.join(' ') ?? '' };
+      };
+      // Size M costs 25 and starts at the family's price, 20.
+      const { writes, texto } = await avisos(5);
+      expect(writes['produtos/draft-v2']).toMatchObject({
+        custo: 25,
+        precos: { varejo: { valor: 20 } },
+      });
+      expect(texto).toContain(
+        'custo do produto pai (R$ 10,00) e é igual em todas as variações, mas estas custam mais: C01-M (R$ 25,00). ',
+      );
+      // Same cost, a lower cost, or no initial price: nothing to check.
+      expect((await avisos(2)).texto).not.toMatch(/custam mais/);
+      expect((await avisos(1)).texto).not.toMatch(/custam mais/);
+      expect((await avisos(5, {})).texto).not.toMatch(/custam mais/);
+    });
+
+    it('sem sugestão, nomeia a variação e o campo; com a composição enviada, aceita', async () => {
+      await expect(setup(semMedia).run('propor_produto', semMedidas)).rejects.toThrow(
+        /gerar a composição de: C01-M\. .*detalhesVariacoes\[\]\.componentes/,
+      );
+      const { run, writes } = setup(semMedia);
+      const result = await run('propor_produto', {
+        ...semMedidas,
+        detalhesVariacoes: [detalhe('m', 'c')],
+      });
+      result.apply!();
+      expect(chaves(writes, 'draft-v1')).toEqual(['b']);
+      expect(chaves(writes, 'draft-v2')).toEqual(['c']);
+    });
+
+    it('recusa a composição por variação sem a do pai, ou sem a variação exata', async () => {
+      const { run } = setup(comTamanhos);
+      await expect(
+        run('propor_produto', {
+          ...identity,
+          ...medidas,
+          variacoes,
+          detalhesVariacoes: [detalhe('p', 'b')],
+        }),
+      ).rejects.toThrow(/exige também componentes/);
+      await expect(
+        run('propor_produto', { ...semMedidas, detalhesVariacoes: [detalhe('p', 'a')] }),
+      ).rejects.toThrow(/Composição de C01-P: Selecione a variação vendável/);
+      // A kit's own weight and box stay refused, with or without explicit recipes.
+      await expect(run('propor_produto', novoKit)).rejects.toThrow(/determina o custo/);
+    });
+
+    it('propor_kit nomeia as variações sem composição e as de outro produto', async () => {
+      const criado = setup(comTamanhos);
+      (await criado.run('propor_produto', semMedidas)).apply!();
+      const { run } = setup({ ...comTamanhos, ...criado.writes });
+      await expect(
+        run('propor_kit', {
+          produtoId: 'draft',
+          componentes,
+          variacoes: [
+            { produtoId: 'draft-v1', componentes: [{ produtoId: 'b', quantidade: 2 }] },
+            { produtoId: 'b', componentes: [{ produtoId: 'b', quantidade: 2 }] },
+          ],
+        }),
+      ).rejects.toThrow(/Faltam: C01-M \(draft-v2\)\. Estas variações não são deste produto: b\./);
+    });
+
+    it('outras alterações num kit incompleto nomeiam a variação e indicam propor_kit', async () => {
+      const criado = setup(comTamanhos);
+      (await criado.run('propor_produto', semMedidas)).apply!();
+      const media = criado.writes['produtos/draft-v2'];
+      const { run } = setup({
+        ...comTamanhos,
+        ...criado.writes,
+        'produtos/draft-v2': { ...media, componentesKit: null, componentesKitKeys: [] },
+      });
+      const esperado = /Sem componentes: C01-M – Camisa Média\. Use propor_kit/;
+      await expect(
+        run('propor_alteracao_produto', { produtoId: 'draft', alteracoes: { nome: 'Outro' } }),
+      ).rejects.toThrow(esperado);
+      await expect(
+        run('propor_alteracao_variacoes', {
+          produtoId: 'draft',
+          variacoes: [{ produtoId: 'draft-v1', nome: 'Outra' }],
+        }),
+      ).rejects.toThrow(esperado);
+    });
+
+    it('kit sem variações feito de um tamanho só: recusa, e aceita quando é de propósito', async () => {
+      const { run } = setup(comTamanhos);
+      for (const produtoId of ['a', 'c'])
+        await expect(
+          run('propor_produto', { ...identity, componentes: [{ produtoId, quantidade: 1 }] }),
+        ).rejects.toThrow(
+          /têm variações: A.*Envie variacoes.*o produto pai de cada componente.*kitTamanhoFixo: true/,
+        );
+      const fixo = { componentes: [{ produtoId: 'c', quantidade: 1 }], kitTamanhoFixo: true };
+      const { warnings } = await run('propor_produto', { ...identity, ...fixo });
+      expect(warnings?.join(' ')).toMatch(/tamanhos fixos informados pelo agente: A-M/);
+      await expect(run('propor_produto', { ...identity, ...fixo, variacoes })).rejects.toThrow(
+        /kitTamanhoFixo vale só/,
+      );
+    });
+
+    it('avisa quando a sugestão repete uma variação exata do componente em todo o kit', async () => {
+      const exata = { ...semMedidas, componentes: [{ produtoId: 'c', quantidade: 2 }] };
+      const { run, writes } = setup(comTamanhos);
+      const result = await run('propor_produto', exata);
+      result.apply!();
+      expect(chaves(writes, 'draft-v1')).toEqual(['c']);
+      expect(result.warnings).toContainEqual(
+        expect.stringMatching(/repete a mesma variação .*\(A-M\) em: C01-P, C01-M\..*produto pai/),
+      );
+      const avisos = async (input: Row, seed: Record<string, Row> = comTamanhos) =>
+        (await setup(seed).run('propor_produto', input)).warnings?.join(' ') ?? '';
+      // Only the variations that rely on the suggestion are named.
+      expect(await avisos({ ...exata, detalhesVariacoes: [detalhe('p', 'b')] })).toMatch(
+        /\(A-M\) em: C01-M\./,
+      );
+      // Silent when the recipes sent differ, for the component's parent, and for a
+      // component with nothing to choose.
+      const proprias = [detalhe('p', 'b'), detalhe('m', 'c')];
+      expect(await avisos({ ...exata, detalhesVariacoes: proprias })).not.toMatch(/repete/);
+      expect(await avisos(semMedidas)).not.toMatch(/repete/);
+      expect(await avisos(semMedidas, { ...group, ...component })).not.toMatch(/repete/);
+    });
+
+    it('avisa também quando o agente envia a mesma variação em todas as composições', async () => {
+      const repetido = /repete a mesma variação .*\(A-M\) em: C01-P, C01-M\./;
+      const exata = [{ produtoId: 'c', quantidade: 2 }];
+      const criado = setup(comTamanhos);
+      const novo = await criado.run('propor_produto', {
+        ...semMedidas,
+        componentes: exata,
+        detalhesVariacoes: [detalhe('p', 'c'), detalhe('m', 'c')],
+      });
+      expect(novo.warnings).toContainEqual(expect.stringMatching(repetido));
+      novo.apply!();
+      const avisos = async (pequena: string, componentes = exata) =>
+        (
+          await setup({ ...comTamanhos, ...criado.writes }).run('propor_kit', {
+            produtoId: 'draft',
+            componentes,
+            variacoes: [
+              { produtoId: 'draft-v1', componentes: [{ produtoId: pequena, quantidade: 2 }] },
+              { produtoId: 'draft-v2', componentes: exata },
+            ],
+          })
+        ).warnings?.join(' ') ?? '';
+      expect(await avisos('c')).toMatch(repetido);
+      expect(await avisos('c', componentes)).toMatch(repetido);
+      // The right size in each one is not a repetition, whatever the parent holds.
+      expect(await avisos('b')).not.toMatch(/repete/);
+      expect(await avisos('b', componentes)).not.toMatch(/repete/);
+    });
+
+    it('aceita uma variação exata de um componente com mais de 50 variações', async () => {
+      const grande = {
+        ...comTamanhos,
+        ...Object.fromEntries(
+          Array.from({ length: 49 }, (_, i) => [
+            'produtos/x' + String(i),
+            { nome: 'X', sku: 'X' + String(i), paiId: 'a' },
+          ]),
+        ),
+      };
+      expect(Object.values(grande).filter((row) => (row as Row).paiId === 'a')).toHaveLength(51);
+      const exata = [{ produtoId: 'c', quantidade: 2 }];
+      const fixo = { componentes: exata, kitTamanhoFixo: true };
+      const avisos = async (nome: string, input: Row, seed: Record<string, Row> = grande) =>
+        (await setup(seed).run(nome, input)).warnings?.join(' ') ?? '';
+
+      expect(await avisos('propor_produto', { ...identity, ...fixo })).toMatch(
+        /tamanhos fixos informados pelo agente: A-M/,
+      );
+      expect(
+        await avisos('propor_kit', { produtoId: 'p', ...fixo }, { ...grande, ...family }),
+      ).toMatch(/tamanhos fixos informados pelo agente: A-M/);
+
+      const criado = setup(grande);
+      const novo = await criado.run('propor_produto', { ...semMedidas, componentes: exata });
+      expect(novo.warnings?.join(' ')).toMatch(/repete a mesma variação .*\(A-M\)/);
+      novo.apply!();
+      const kit = {
+        produtoId: 'draft',
+        componentes: exata,
+        variacoes: ['draft-v1', 'draft-v2'].map((id) => ({ produtoId: id, componentes: exata })),
+      };
+      expect(await avisos('propor_kit', kit, { ...grande, ...criado.writes })).toMatch(
+        /repete a mesma variação .*\(A-M\)/,
+      );
+    });
+
+    it('não avisa em propor_kit quando o componente tem uma variação só', async () => {
+      const seed = { ...group, ...component };
+      const criado = setup(seed);
+      (await criado.run('propor_produto', semMedidas)).apply!();
+      const { warnings } = await setup({ ...seed, ...criado.writes }).run('propor_kit', {
         produtoId: 'draft',
         componentes,
-        variacoes: ['draft-v1', 'draft-v2'].map((produtoId) => ({
-          produtoId,
-          componentes: [{ produtoId: 'b', quantidade: 2 }],
-        })),
-      }),
-    ).rejects.toThrow(/receita/);
+        variacoes: ['draft-v1', 'draft-v2'].map((produtoId) => ({ produtoId, componentes })),
+      });
+      expect(warnings?.join(' ')).not.toMatch(/repete/);
+    });
+
+    it('propor_kit num produto sem variações segue a mesma regra', async () => {
+      const { run } = setup({ ...comTamanhos, ...family });
+      const input = { produtoId: 'p', componentes: [{ produtoId: 'c', quantidade: 1 }] };
+      await expect(run('propor_kit', input)).rejects.toThrow(/propor_variacoes/);
+      const { warnings } = await run('propor_kit', { ...input, kitTamanhoFixo: true });
+      expect(warnings?.join(' ')).toMatch(/tamanhos fixos/);
+    });
+
+    it('um componente de variação única não pede tamanho fixo', async () => {
+      const { run } = setup(component);
+      const { warnings } = await run('propor_produto', { ...identity, componentes });
+      expect(warnings?.join(' ') ?? '').not.toMatch(/tamanhos fixos/);
+    });
+
+    it('auditar_kit mostra a diferença como observação, não como problema', async () => {
+      const criado = setup(comTamanhos);
+      (
+        await criado.run('propor_produto', {
+          ...semMedidas,
+          detalhesVariacoes: [detalhe('m', 'b')],
+        })
+      ).apply!();
+      const { run } = setup({
+        ...comTamanhos,
+        ...criado.writes,
+        'depositos/d': { nome: 'Principal' },
+      });
+      const { preview } = await run('auditar_kit', { produtoId: 'draft', depositoId: 'd' });
+      const kits = (
+        preview as { kits: { produtoId: string; problemas: string[]; observacoes: string[] }[] }
+      ).kits;
+      const media = kits.find((k) => k.produtoId === 'draft-v2')!;
+      expect(media.observacoes).toEqual([expect.stringMatching(/diferente da sugestão/)]);
+      expect(media.problemas.join(' ')).not.toMatch(/diverge|sugestão/);
+      expect(kits.find((k) => k.produtoId === 'draft-v1')!.observacoes).toEqual([]);
+    });
   });
   it('resolve a unidade física e calcula custo pelo pai, com espelho no membro implícito', async () => {
     const { run, writes } = setup({ ...family, ...component });
@@ -1352,6 +1657,35 @@ describe('preços', () => {
       expect(result.apply).toBeUndefined();
       expect(result.blocked?.[0]).toMatch(/Loja Integrada/);
     }
+  });
+  it('um kit com variações sem composição bloqueia só a própria linha do lote', async () => {
+    const kit = {
+      ehKit: true,
+      componentesKit: { b: { quantidade: 1 } },
+      componentesKitKeys: ['b'],
+    };
+    const { run } = setup({
+      ...family,
+      ...list,
+      'produtos/a': { nome: 'A', sku: 'A', custo: 5, filhoUnicoId: 'b' },
+      'produtos/b': { nome: 'B', sku: 'A-UN', paiId: 'a' },
+      'produtos/k': { nome: 'Kit', sku: 'K', precos: prices, custo: 5, ...kit },
+      // Both stored shapes: a complete variation, and a legacy one not even marked as a kit.
+      'produtos/kp': { nome: 'Kit P', sku: 'K-P', paiId: 'k', precos: prices, ...kit },
+      'produtos/km': { nome: 'Kit M', sku: 'K-M', paiId: 'k', precos: prices, ehKit: false },
+    });
+    const lote = { ...input, produtoIds: ['p', 'k'] };
+    for (const tool of ['simular_precos', 'propor_precos']) {
+      const { preview, blocked, apply } = await run(tool, lote);
+      expect(blocked).toEqual([expect.stringMatching(/^k — .*Sem componentes: K-M – Kit M\./)]);
+      expect(apply).toBeUndefined();
+      expect((preview as { alteracoes: Row[] }).alteracoes).toMatchObject([
+        { produtoId: 'p', precoNovo: 120, erro: null },
+        { produtoId: 'k', erro: expect.stringMatching(/Use propor_kit/) },
+      ]);
+    }
+    // The healthy product alone is still approvable.
+    expect((await run('propor_precos', input)).apply).toBeDefined();
   });
   it('recusa listas inativas e lotes sem seleção explícita de até 50 pais', async () => {
     const { run } = setup({ ...family, 'listaDePrecos/varejo': { nome: 'Inativa', ativo: false } });
