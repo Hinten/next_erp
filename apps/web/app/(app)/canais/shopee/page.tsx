@@ -12,11 +12,12 @@ import {
   integracaoMeta,
   integracaoSchema,
 } from '@delfrance/schemas';
-import { TableView, type ActionConfig } from '@delfrance/ui';
+import { TableView } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { type ContaRef, contaRefFromRow } from '@/lib/marketplace/contaJobs/types';
+import { acoesDoCanal } from '../_components/acoesDoCanal';
 import {
   RecalcularPrecosDialog,
   useRecalcularPrecosAction,
@@ -152,52 +153,49 @@ export default function CanalShopeePage() {
               )
             : undefined
         }
-        actions={[
-          ...(canWrite ? [importacao.action, precos.action] : []),
-          ...(canImportarPedido
-            ? [
-                {
-                  id: 'shopee-importar-pedido',
-                  label: 'Importar pedido manualmente',
-                  requiresSelection: true,
-                  maxSelection: 1,
-                  run: (rows) => {
-                    const [row] = rows;
-                    if (rows.length === 1 && row !== undefined) {
-                      setContaParaImportarPedido(contaRefFromRow(row));
-                    }
-                  },
-                } satisfies ActionConfig<Integracao>,
-              ]
-            : []),
-          ...(recalcular.action ? [recalcular.action] : []),
-          ...(canDelete
-            ? [
-                {
-                  id: 'delete',
-                  label: 'Excluir',
-                  color: 'red' as const,
-                  requiresSelection: true,
-                  // One conta at a time: deleting a conta drops its channel
-                  // credential, and a multi-row confirm names none of the
-                  // accounts it is about to take down.
-                  maxSelection: 1,
-                  refreshOnComplete: true,
-                  confirm: {
-                    title: 'Excluir conta Shopee',
-                    message:
-                      'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
-                  },
-                  run: async (rows: Array<{ id: string; data: Integracao }>) => {
-                    if (!canDeleteNow()) return;
-                    await Promise.all(
-                      rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
-                    );
-                  },
+        actions={acoesDoCanal({
+          importarAnuncios: canWrite ? importacao.action : null,
+          importarPedido: canImportarPedido
+            ? {
+                id: 'shopee-importar-pedido',
+                label: 'Importar pedido manualmente',
+                requiresSelection: true,
+                maxSelection: 1,
+                run: (rows) => {
+                  const [row] = rows;
+                  if (rows.length === 1 && row !== undefined) {
+                    setContaParaImportarPedido(contaRefFromRow(row));
+                  }
                 },
-              ]
-            : []),
-        ]}
+              }
+            : null,
+          recalcularPrecos: recalcular.action,
+          atualizarPrecos: canWrite ? precos.action : null,
+          excluir: canDelete
+            ? {
+                id: 'delete',
+                label: 'Excluir',
+                color: 'red' as const,
+                requiresSelection: true,
+                // One conta at a time: deleting a conta drops its channel
+                // credential, and a multi-row confirm names none of the
+                // accounts it is about to take down.
+                maxSelection: 1,
+                refreshOnComplete: true,
+                confirm: {
+                  title: 'Excluir conta Shopee',
+                  message:
+                    'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
+                },
+                run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                  if (!canDeleteNow()) return;
+                  await Promise.all(
+                    rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
+                  );
+                },
+              }
+            : null,
+        })}
       />
 
       {/* Portalled — their position in the tree is irrelevant, but they must

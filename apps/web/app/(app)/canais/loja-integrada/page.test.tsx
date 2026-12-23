@@ -400,6 +400,18 @@ describe('/canais/loja-integrada', () => {
     expect(renderPage().actionIds).toEqual(['recalcular-precos']);
   });
 
+  it('⭐ shows every action in the order shared by all channels', () => {
+    h.podeImportarPedidos = true;
+    h.podeRecalcularPrecos = true;
+    expect(renderPage(true).actionIds).toEqual([
+      'loja-integrada-importar-produtos',
+      'loja-integrada-importar-pedido-manual',
+      'recalcular-precos',
+      'li-atualizar-precos',
+      'delete',
+    ]);
+  });
+
   it('the delete stays gated on its own bit', () => {
     h.permissoes = { read: true, write: true, delete: false };
     expect(renderPage().actionIds).toEqual([

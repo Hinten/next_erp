@@ -91,8 +91,8 @@ describe('/canais/shopee', () => {
     const { actionIds, painel, actionsPanel } = renderPage();
     expect(actionIds).toEqual([
       'shopee-importar-todos',
-      'shopee-atualizar-precos',
       'shopee-importar-pedido',
+      'shopee-atualizar-precos',
     ]);
     expect(actionsPanel).toEqual({ width: 300 });
     expect(painel).toBeTypeOf('function');
