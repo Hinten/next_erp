@@ -986,12 +986,10 @@ Read it before touching stock code. What must never break:
 
 ## Price sync (step 13)
 
-The whole pipeline (the send run and its queue, the nightly's price arm, the operator's two
-routes), with costs, failures, env, the emulator lane, deploy and window
-items, is `lib/lojaIntegrada/preco/README.md`; the nightly in depth is `estoque/reconcile/README.md`,
-sections 14-17. Read them before touching price code. The price function, the fold and the aviso
-tipos are `@delfrance/schemas`'; the wire and the body builder the package's; the two write kinds the
-engine's. What must never break:
+The whole pipeline, with costs, env, deploy and window items, is `lib/lojaIntegrada/preco/README.md`;
+the nightly in depth is `estoque/reconcile/README.md`, sections 14-17. Read them before touching
+price code. The price function, the fold and the aviso tipos are `@delfrance/schemas`'; the wire and
+the body builder the package's; the two write kinds the engine's. What must never break:
 
 - ⚠️ **A price goes out ONLY on an operator's click** — "Enviar preços" (and the listing Enviar's
   step), or "Atualizar preços" for its conta (+ a send's one `deriva`). There is NO produto trigger,
@@ -1006,7 +1004,8 @@ engine's. What must never break:
   own custo and `sob_consulta`.
 - ⚠️ **One send run = at most ONE PUT, and no Firestore write on success** (but to resolve an open
   refusal aviso). Every ERP-side skip comes before the write context (0 credential reads, 0 store
-  calls).
+  calls). The QUEUE then saves a `manual` send's result (`resultadosPrecoLojaIntegrada`: the first
+  final one wins; a failed save never rethrows) for `POST …/enviar-precos/resultados`.
 - ⚠️ **No lowering unless the task says `baixar`**: not the full price, not a promotion, not the
   effective price (what the buyer pays). A clear (removing the store's promotion) is never a lowering.
   An unreadable store price is skipped. A `reconcile` send (none is produced now) may never lower. Compare in integer

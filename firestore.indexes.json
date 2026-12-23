@@ -4279,6 +4279,12 @@
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []
+    },
+    {
+      "collectionGroup": "resultadosPrecoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
     }
   ]
 }

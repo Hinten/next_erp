@@ -203,7 +203,9 @@ import {
 import {
   type FolhaBaixaPrecoLi,
   type PlanoPrecoLi,
+  type PrecosComparadosLi,
   planoPrecoLi,
+  precosComparadosLi,
   tipoEscritaDaOrigemPrecoLi,
 } from './planoPrecoLi';
 import { mesmasTabelasDoEnvioLi, tabelasDaContaLi } from './tabelasLi';
@@ -234,6 +236,12 @@ export interface DepsPrecoLi extends DepsEscritaLi {
   readonly tentativa: number;
   /** The price queue's producer, for the ONE `deriva` follow-up. */
   readonly agendador: AgendadorPrecoLi;
+  /**
+   * Told the prices the run compared, once, right after its plan and before any write — so it was
+   * told even when the write then throws. Never when the deciding read could not be priced. For the
+   * saved result (`resultadosPrecoLi.ts`); it decides nothing and must not throw.
+   */
+  readonly aoCompararPrecos?: (precos: PrecosComparadosLi) => void;
 }
 
 /** Why a run stopped BEFORE the write context: zero credential reads, zero store calls. */
@@ -676,6 +684,8 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
     forma: e.forma,
     variacaoMaxPct: e.variacaoMaxPct,
   });
+  const comparou = () =>
+    e.deps.aoCompararPrecos?.(precosComparadosLi(e.envio, base.produtoDetalhe));
   switch (plano.tipo) {
     case 'linha-divergente':
       e.linhas.erro(plano.tipo, { idLi: e.idLi });
@@ -690,13 +700,16 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
     case 'bloqueado':
       return descartado(plano.tipo);
     case 'refletido':
+      comparou();
       await resolverRecusa(e);
       return { kind: 'refletido' };
     case 'nao-baixado':
       // Neither landed nor proved anything: the refusal aviso is not read, let alone closed.
+      comparou();
       return { kind: 'nao-baixado', folhas: plano.folhas };
     case 'variacao-suspeita':
       // A person must look first (variacaoPrecoLi.ts): no aviso read, nothing sent.
+      comparou();
       e.linhas.aviso('variacao-suspeita', {
         idLi: e.idLi,
         folhas: plano.folhas.join(','),
@@ -705,6 +718,7 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
       });
       return { kind: 'variacao-suspeita', folhas: plano.folhas, pct: plano.pct };
     case 'enviar':
+      comparou();
       return escrever(e, base, plano);
   }
 }
