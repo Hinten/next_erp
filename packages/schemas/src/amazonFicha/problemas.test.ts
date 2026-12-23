@@ -1,0 +1,280 @@
+/** One list from every source: each fault once, and two faults never as one. */
+import { describe, expect, it } from 'vitest';
+import {
+  CALCULO_AMAZON,
+  CONTEXTO_FICHA_AMAZON_BR as BR,
+  type CaminhoFichaAmazon,
+  type CalculoAmazon,
+  type ProblemaFichaAmazon,
+  type RespostaAmazon,
+  TIPO_PROBLEMA_FICHA_AMAZON as T,
+  juntarProblemasAmazon,
+  projetarFichaAmazon,
+} from './index';
+import { marcadorAmazon, novoProblemaAmazon, tipoProblemaFichaAmazonSchema } from './problemas';
+
+const projecao = projetarFichaAmazon(
+  {
+    properties: { cor: {}, peso: {}, item_package_weight: {}, main_product_image_locator: {} },
+  },
+  [{ id: 'detalhes', titulo: 'Detalhes', descricao: null, atributos: ['peso', 'cor'] }],
+  BR,
+);
+const marcar = marcadorAmazon(projecao);
+
+type Mudancas = Partial<Omit<ProblemaFichaAmazon, 'atributos' | 'chaves'>> & {
+  readonly atributos?: readonly string[];
+  readonly lugares?: readonly CaminhoFichaAmazon[];
+  /** Whose it is, when `chave` is `null`. */
+  readonly de?: readonly string[];
+};
+
+/** A row by hand: about `cor` of the listing `f1`, unless told otherwise. */
+function linha(tipo: ProblemaFichaAmazon['tipo'], mudancas: Mudancas = {}): ProblemaFichaAmazon {
+  const { atributos = ['cor'], lugares = atributos.map((nome) => [nome]), ...outras } = mudancas;
+  const { chave = 'f1', de = [chave ?? 'f1'], ...resto } = outras;
+  const partes = {
+    ...{ chaves: de, daFamilia: chave === null, tipo, nivel: 'erro' as const },
+    ...{ titulo: 'Cor', comoCorrigir: null },
+    ...{ destino: { tipo: 'campo' as const, lugares, preencher: true }, ...resto },
+  };
+  const { destino } = partes;
+  const mesma = [JSON.stringify(lugares), destino.tipo === 'produto' ? destino.calculo : ''];
+  return novoProblemaAmazon({ ...partes, marca: marcar(atributos), mesma });
+}
+const resposta = (
+  nivel: 'erro' | 'aviso',
+  mensagem = 'invented',
+  codigo = '1',
+): RespostaAmazon => ({ mensagem, codigo, nivel });
+const daAmazon = (nivel: 'erro' | 'aviso', mudancas: Mudancas = {}, mensagem?: string) =>
+  linha(T.amazonFalta, { nivel, falta: true, amazon: [resposta(nivel, mensagem)], ...mudancas });
+const produto = (calculo: CalculoAmazon) => ({
+  ...{ tipo: 'produto' as const, calculo, produtoIds: [] },
+});
+
+const falta = linha(T.regra, { falta: true });
+const eixo = (nivel: 'erro' | 'aviso') => linha(T.eixoSemValor, { falta: true, nivel });
+
+/** What is left, in short: kind, level, and how many answers of Amazon. */
+const resumo = (...listas: (readonly ProblemaFichaAmazon[])[]) =>
+  juntarProblemasAmazon(...listas).map(
+    ({ amazon, chave, nivel, tipo }) => `${chave} ${tipo} ${nivel} ${amazon.length}`,
+  );
+
+describe('rows with one id', () => {
+  const doTema = (nivel: 'erro' | 'aviso', mensagem?: string) =>
+    linha(T.regra, {
+      ...{ chave: null, nivel, titulo: 'Tema' },
+      amazon: mensagem ? [resposta(nivel, mensagem)] : [],
+    });
+
+  it('are one row, with the highest level and every different answer', () => {
+    const [uma, ...outras] = juntarProblemasAmazon(
+      [doTema('aviso', 'a')],
+      [doTema('erro', 'b')],
+      [doTema('aviso', 'a')],
+    );
+    expect(outras).toEqual([]);
+    expect(uma).toMatchObject({ nivel: 'erro' });
+    expect(uma?.amazon.map(({ mensagem, nivel }) => [mensagem, nivel])).toEqual([
+      ['a', 'aviso'],
+      ['b', 'erro'],
+    ]);
+  });
+
+  it('are old only when every one of them is', () => {
+    const velho = linha(T.amazon, { superado: true });
+    const novo = linha(T.amazon, { comoCorrigir: 'Do this.' });
+    const lido = (...listas: ProblemaFichaAmazon[]) =>
+      juntarProblemasAmazon(listas).map((dela) => [dela.superado, dela.comoCorrigir]);
+    expect(lido(velho, velho)).toEqual([[true, null]]);
+    // The text of the old one would say that it is old.
+    expect(lido(velho, novo)).toEqual([[false, 'Do this.']]);
+    expect(lido(novo, velho)).toEqual([[false, 'Do this.']]);
+  });
+
+  it('say every listing that has it, each once', () => {
+    const doisTemas = ['f2', 'f1', 'f2'].map((dela) => ({ ...doTema('erro'), chaves: [dela] }));
+    expect(juntarProblemasAmazon(doisTemas)).toMatchObject([{ chave: null, chaves: ['f2', 'f1'] }]);
+    expect(falta).toMatchObject({ chave: 'f1', chaves: ['f1'] });
+  });
+
+  it('two listings, two places or two kinds are two rows', () => {
+    const outra = linha(T.regra, { falta: true, chave: 'f2' });
+    const outroLugar = linha(T.regra, { falta: true, lugares: [['cor', 1]] });
+    const outroTipo = linha(T.semCampo);
+    expect(juntarProblemasAmazon([falta, outroLugar, outroTipo], [outra])).toHaveLength(4);
+  });
+});
+
+describe('a value nobody can read', () => {
+  const ilegivel = linha(T.ilegivel);
+
+  it('replaces every "fill in" about that field, in that listing', () => {
+    expect(resumo([falta, ilegivel], [eixo('erro')])).toEqual(['f1 ilegivel erro 0']);
+    const dentro = linha(T.regra, { falta: true, lugares: [['cor', 0, 'tipo']] });
+    expect(resumo([dentro, ilegivel])).toEqual(['f1 ilegivel erro 0']);
+  });
+
+  it('replaces nothing else', () => {
+    const errado = linha(T.regra);
+    const outra = linha(T.regra, { falta: true, chave: 'f2' });
+    const outroCampo = linha(T.regra, { falta: true, atributos: ['peso'] });
+    // A choice between a field nobody can read and an empty one is still open.
+    const escolha = linha(T.regra, { falta: true, atributos: ['cor', 'peso'] });
+    for (const dela of [errado, outra, outroCampo, escolha]) {
+      expect(juntarProblemasAmazon([ilegivel, dela])).toHaveLength(2);
+    }
+  });
+});
+
+describe('a missing value of the theme', () => {
+  it('replaces the "fill in" of the validator, and keeps its own level', () => {
+    expect(resumo([falta], [eixo('aviso')])).toEqual(['f1 eixo-sem-valor aviso 0']);
+    expect(resumo([falta], [eixo('erro')])).toEqual(['f1 eixo-sem-valor erro 0']);
+  });
+
+  it('one that marks no attribute stays: no other row can say it better', () => {
+    const semMarca = linha(T.eixoSemValor, { falta: true, atributos: [], titulo: 'name' });
+    expect(juntarProblemasAmazon([semMarca, linha(T.ilegivel)])).toHaveLength(2);
+    expect(juntarProblemasAmazon([semMarca])).toHaveLength(1);
+  });
+
+  it('not the one about a part of that field, nor a wrong value, nor another listing', () => {
+    const dentro = linha(T.regra, { falta: true, lugares: [['cor', 0, 'tipo']] });
+    const outra = linha(T.regra, { falta: true, chave: 'f2' });
+    for (const dela of [dentro, linha(T.regra), outra]) {
+      expect(juntarProblemasAmazon([dela], [eixo('erro')])).toHaveLength(2);
+    }
+  });
+});
+
+describe('the "missing" of Amazon', () => {
+  it('goes into the row that says it, with the highest level and its own', () => {
+    expect(resumo([falta], [daAmazon('erro')])).toEqual(['f1 regra erro 1']);
+    expect(resumo([falta], [eixo('aviso')], [daAmazon('erro')])).toEqual([
+      'f1 eixo-sem-valor erro 1',
+    ]);
+    expect(resumo([falta], [eixo('aviso')], [daAmazon('aviso')])).toEqual([
+      'f1 eixo-sem-valor aviso 1',
+    ]);
+    expect(resumo([linha(T.ilegivel), falta], [daAmazon('aviso')])).toEqual(['f1 ilegivel erro 1']);
+    const [uma] = juntarProblemasAmazon([falta], [daAmazon('aviso')]);
+    expect(uma).toMatchObject({ nivel: 'erro', amazon: [{ nivel: 'aviso' }] });
+  });
+
+  it('is not lost when the family comes later, and the row it went into is replaced', () => {
+    for (const mudancas of [{}, { lugares: [['cor', 0]] }]) {
+      const antes = juntarProblemasAmazon([falta], [daAmazon('erro', mudancas)]);
+      expect(resumo(antes, [eixo('aviso')])).toEqual(['f1 eixo-sem-valor erro 1']);
+      expect(resumo(antes, [linha(T.ilegivel, { nivel: 'aviso' })])).toEqual([
+        'f1 ilegivel erro 1',
+      ]);
+    }
+    // Its own level, and not the level of the row it was in.
+    const brando = juntarProblemasAmazon([falta], [daAmazon('aviso')]);
+    expect(resumo(brando, [eixo('aviso')])).toEqual(['f1 eixo-sem-valor aviso 1']);
+  });
+
+  it('goes into its own row before a shared one', () => {
+    const comum = linha(T.temaAusente, { chave: null });
+    expect(resumo([comum, falta], [daAmazon('erro')])).toEqual([
+      'null tema-ausente erro 0',
+      'f1 regra erro 1',
+    ]);
+  });
+
+  it.each([T.semCampo, T.temaAusente])('goes into the row that asks for it: %s', (tipo) => {
+    expect(resumo([linha(tipo)], [daAmazon('erro')])).toEqual([`f1 ${tipo} erro 1`]);
+  });
+
+  it('does not go into the row of a value that is only to be discarded', () => {
+    expect(resumo([linha(T.naoEnviado, { nivel: 'aviso' })], [daAmazon('erro')])).toHaveLength(2);
+  });
+
+  it('two answers about one field are in one row', () => {
+    const respostas = [daAmazon('erro', {}, 'a'), daAmazon('erro', { lugares: [['cor', 0]] }, 'b')];
+    expect(resumo([falta], respostas)).toEqual(['f1 regra erro 2']);
+    // Its names are enough, wherever it leads.
+    const doPreco = daAmazon('erro', { destino: produto(CALCULO_AMAZON.preco) });
+    expect(resumo([falta], [doPreco])).toEqual(['f1 regra erro 1']);
+    // One text with another code, or another level, is another answer.
+    const amazon = [resposta('erro'), resposta('erro', 'invented', '2'), resposta('aviso')];
+    expect(resumo([falta], [daAmazon('erro', { amazon })])).toEqual(['f1 regra erro 3']);
+  });
+
+  it('that says nothing of what is missing stays', () => {
+    const destino = { tipo: 'nao-localizado' as const };
+    const perdida = daAmazon('erro', { atributos: [], destino });
+    expect(resumo([perdida])).toEqual(['f1 amazon-falta erro 1']);
+  });
+
+  it('stays a row of its own when some name of it is not covered', () => {
+    const dois = daAmazon('erro', { atributos: ['cor', 'peso'] });
+    expect(resumo([falta], [dois])).toEqual(['f1 amazon-falta erro 1', 'f1 regra erro 0']);
+    const peso = linha(T.regra, { falta: true, atributos: ['peso'] });
+    expect(resumo([falta, peso], [dois])).toEqual(['f1 regra erro 1', 'f1 regra erro 1']);
+  });
+
+  it('is not the same fault as a wrong value, an old answer or another answer', () => {
+    const pares: readonly (readonly [ProblemaFichaAmazon, ProblemaFichaAmazon])[] = [
+      [linha(T.regra), daAmazon('erro')],
+      [falta, daAmazon('erro', { superado: true })],
+      [falta, daAmazon('erro', { chave: 'f2' })],
+      [linha(T.amazon), daAmazon('erro')],
+    ];
+    for (const par of pares) expect(juntarProblemasAmazon(par)).toHaveLength(2);
+  });
+});
+
+describe('the order', () => {
+  it('errors first, then what is shared, the listings as given, and the page', () => {
+    const l = (chave: string | null, atributos: string[], nivel: 'erro' | 'aviso' = 'erro') =>
+      // Another kind for a warning: the level alone does not make another fault.
+      linha(nivel === 'erro' ? T.regra : T.naoEnviado, { chave, atributos, nivel });
+    const f2 = [l('f2', ['cor'], 'aviso'), l('f2', ['cor']), l('f2', ['peso']), l('f2', [])];
+    const f1 = [l('f1', ['velho'], 'aviso'), l('f1', ['cor'], 'aviso'), l(null, ['cor'])];
+    const lista = juntarProblemasAmazon(f2, f1);
+    expect(lista.map(({ atributos, chave, nivel }) => [nivel, chave, ...atributos])).toEqual([
+      ['erro', null, 'cor'],
+      ['erro', 'f2'],
+      ['erro', 'f2', 'peso'],
+      ['erro', 'f2', 'cor'],
+      ['aviso', 'f2', 'cor'],
+      ['aviso', 'f1', 'cor'],
+      ['aviso', 'f1', 'velho'],
+    ]);
+    // Also for a listing whose first row is only a warning.
+    expect(juntarProblemasAmazon(lista)).toEqual(lista);
+    expect(juntarProblemasAmazon(lista, lista)).toEqual(lista);
+  });
+
+  it('keeps the order of the source inside one attribute', () => {
+    const delas = [
+      ['cor', 2],
+      ['cor', 0],
+      ['cor', 1],
+    ].map((lugar) => linha(T.regra, { lugares: [lugar] }));
+    expect(juntarProblemasAmazon(delas)).toEqual(delas);
+  });
+});
+
+describe('what a row marks', () => {
+  it('attributes in page order, with the section of the first', () => {
+    expect(marcar(['cor', 'peso', 'cor'])).toEqual({
+      ...{ atributos: ['peso', 'cor'], ordem: 0 },
+      secao: { id: 'detalhes', titulo: 'Detalhes' },
+    });
+    expect(marcar([])).toEqual({ atributos: [], ordem: -1, secao: null });
+    // Not in the type: after everything, in the last section.
+    expect(marcar(['velho'])).toEqual({
+      ...{ atributos: ['velho'], ordem: 4, secao: { id: 'outros', titulo: 'Outros' } },
+    });
+    expect(marcar(['velho', 'cor']).atributos).toEqual(['cor', 'velho']);
+  });
+
+  it('every kind has a name', () => {
+    expect(Object.values(T).sort()).toEqual([...tipoProblemaFichaAmazonSchema.options].sort());
+  });
+});

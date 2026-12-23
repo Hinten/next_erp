@@ -366,6 +366,11 @@ describe('what is required', () => {
   it('the only field of a required object is required, also when Amazon does not say so', () => {
     expect(unico(x(frase(), undefined, { required: ['x'] })).obrigatorio).toBe(true);
     expect(unico(x(frase())).obrigatorio).toBe(false);
+    // Only wrong, or one of several answers: not required.
+    const comErrado = { type: 'object', properties: { a: { ...texto, maxLength: 1 }, b: texto } };
+    expect(marcados(x(comErrado, { a: 'ab' }))).toEqual([]);
+    const escolha = { ...comErrado, anyOf: [{ required: ['a'] }, { required: ['b'] }] };
+    expect(marcados(x(escolha, {}))).toEqual([]);
     // A name only a condition asks for is not a second way to fill it in.
     const seValue = { if: { required: ['value'] }, then: { required: ['extra'] } };
     const comExtra = lista({ value: texto }, {}, seValue);
@@ -474,6 +479,95 @@ describe('what Amazon hides is folded, never left out', () => {
     expect(atributos(esquema).x?.recolhido).toBe(true);
   });
 
+  it('a list that needs one more item has an open blank row, also when Amazon hides it', () => {
+    const itens = { type: 'object', properties: { value: texto } };
+    const lista = { type: 'array', hidden: true, items: itens };
+    const linhas = (resto: Objeto, valor: readonly unknown[]) =>
+      aLista(x({ ...lista, ...resto }, valor)).linhas.map(({ nova, pecas }) => [
+        nova,
+        ...camposDoDesenhoAmazon(pecas).map(({ recolhido }) => recolhido),
+      ]);
+    const um = [{ value: 'a' }];
+    expect(linhas({ minItems: 2 }, um)).toEqual([
+      [false, false],
+      [true, false],
+    ]);
+    // A blank row that is in the draft already.
+    expect(linhas({ contains: { required: ['value'], const: 1 } }, [...um, {}])).toEqual([
+      [false, false],
+      [false, false],
+    ]);
+    // Nothing asks for more: folded.
+    expect(linhas({}, um)).toEqual([
+      [false, false],
+      [true, true],
+    ]);
+  });
+
+  it('a locked field, or one nobody describes, is no place to type: the hidden ones open', () => {
+    const a = { ...texto, hidden: true };
+    const recolhidos = (dele: AtributoDesenhadoAmazon) =>
+      campos(dele).flatMap(({ id, recolhido }) => (recolhido ? [id] : []));
+    const fechado = { type: 'object', properties: { a, b: a }, additionalProperties: false };
+    const g = { ...fechado, required: ['sumido'] };
+    const pede = { type: 'object', required: ['g'], properties: { g, c: texto } };
+    expect(recolhidos(x(pede, { c: 'b' }))).toEqual([]);
+    expect(recolhidos(x(pede))).toEqual(['/x/g/a', '/x/g/b']);
+    // One row too many, and both are on Amazon already: their values cannot change.
+    const travado = { ...texto, editable: false };
+    const linha = { type: 'object', properties: { value: travado, a } };
+    const valor = [{ value: 'b' }, { value: 'c' }];
+    const naAmazon = { aoVivo: { x: valor } };
+    const daLista = { type: 'array', items: linha };
+    expect(recolhidos(x(daLista, valor, {}, naAmazon))).toContain('/x/0/a');
+    const aMais = x({ ...daLista, maxItems: 1 }, valor, {}, naAmazon);
+    expect(recolhidos(aMais)).toEqual([]);
+    // Still locked, after it was drawn again.
+    const situacoes = campos(aMais).map(({ id, situacao }) => [id, situacao]);
+    expect(situacoes.filter(([id]) => id?.endsWith('/value'))).toEqual([
+      ['/x/0/value', 'travado'],
+      ['/x/1/value', 'travado'],
+    ]);
+  });
+
+  it('a required value that is locked stays locked', () => {
+    const travado = { ...texto, editable: false };
+    const situacoes = (no: Objeto, valor: unknown) =>
+      campos(x(no, valor, { required: ['x'] }, { aoVivo: { x: valor } })).map(
+        ({ situacao }) => situacao,
+      );
+    expect(situacoes(travado, 'a')).toEqual(['travado']);
+    expect(situacoes(lista({ value: travado }), [{ value: 'a' }])).toEqual(['travado']);
+    // Nothing is missing, so what Amazon hides beside it stays folded.
+    const comOculto = lista({ value: travado, b: { ...texto, hidden: true } });
+    const valor = [{ value: 'a' }];
+    const dele = x(comOculto, valor, { required: ['x'] }, { aoVivo: { x: valor } });
+    expect(estado(dele)).toEqual([false, [false, true]]);
+  });
+
+  it('in the blank row of a list that needs one more item, one open field is enough', () => {
+    const itens = { type: 'object', properties: { a: texto, b: { ...texto, hidden: true } } };
+    const { linhas } = aLista(x({ type: 'array', minItems: 2, items: itens }, [{ a: 'v' }]));
+    const [, nova] = linhas.map(({ pecas }) =>
+      camposDoDesenhoAmazon(pecas).map(({ recolhido }) => recolhido),
+    );
+    expect(nova).toEqual([false, true]);
+    // One nobody describes is no place to type: the hidden one opens.
+    const g = {
+      type: 'object',
+      properties: { b: itens.properties.b },
+      additionalProperties: false,
+    };
+    const pede = { ...g, if: { required: ['z'] }, then: { required: ['sumido'] } };
+    const [, outra] = aLista(x({ type: 'array', minItems: 2, items: pede }, [{ b: 'v' }])).linhas;
+    expect(camposDoDesenhoAmazon(outra?.pecas ?? []).map((c) => [c.situacao, c.recolhido])).toEqual(
+      [
+        ['editavel', false],
+        ['indisponivel', false],
+      ],
+    );
+  });
+
   it('inside an open attribute, only the hidden and empty fields are folded', () => {
     const item = lista({ a: texto, b: oculto, c: oculto });
     expect(estado(x(item, [{ c: 'x' }]))).toEqual([false, [false, true, false]]);
@@ -514,6 +608,19 @@ describe('what Amazon hides is folded, never left out', () => {
   it('an open attribute is never a title with everything under it folded', () => {
     const item = lista({ a: oculto, b: oculto }, { minItems: 1 });
     expect(estado(x(item, undefined, { required: ['x'] }))).toEqual([false, [false, false]]);
+  });
+
+  it('an error with no value to point at opens every attribute it names', () => {
+    const escondido = { ...texto, hidden: true };
+    const properties = { a: escondido, b: escondido, c: escondido };
+    const semB = { properties, if: { not: { required: ['b'] } }, then: { not: {} } };
+    const recolhidos = (esquema: Objeto) =>
+      Object.values(atributos(esquema, { valores: { a: '1' } }))
+        .filter(({ recolhido }) => recolhido)
+        .map(({ atributo }) => atributo);
+    // `b` is empty and only its condition speaks of it: it is where the person can act.
+    expect(recolhidos(semB)).toEqual(['c']);
+    expect(recolhidos({ properties })).toEqual(['b', 'c']);
   });
 
   it('one way of two, inside an item: every key of both is open', () => {

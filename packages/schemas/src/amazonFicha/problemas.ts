@@ -1,0 +1,308 @@
+import { z } from 'zod';
+import type { CalculoAmazon } from './calculados';
+import { type ProjecaoFichaAmazon, SECAO_OUTROS } from './projecao';
+import { type CaminhoFichaAmazon, NIVEL_FICHA_AMAZON, type NivelFichaAmazon } from './regras';
+
+/**
+ * What is wrong with a listing, as one list a person can act on: which SKU, which section and field,
+ * what to do, and where a click leads.
+ *
+ * ## One row for every source
+ *
+ * The validator, Amazon's stored answers and the ERP's own checks all give {@link ProblemaFichaAmazon},
+ * and {@link juntarProblemasAmazon} makes one list of them. The banner, the counters and the filters
+ * read that list, so they cannot disagree.
+ *
+ * ## Marks and places
+ *
+ * A row MARKS attributes, which is what a section counts, and LEADS to places, which is where a click
+ * goes. It comes from the draft and never from the drawing, so a listing nobody opened has its rows
+ * too, and `ondeCorrigirAmazon` finds the place at the click. `ordem` is only the order of the
+ * attributes in the product type.
+ */
+
+export const tipoProblemaFichaAmazonSchema = z.enum([
+  /** A rule of the product type's schema. */
+  'regra',
+  /** A stored value nobody can read: it must be filled in again. */
+  'ilegivel',
+  /** Amazon requires a field it does not describe. */
+  'sem-campo',
+  /** Stored, also a text nobody can read, and never sent: the type does not have it, or it is computed. */
+  'nao-enviado',
+  /** Amazon's answer: something is missing. */
+  'amazon-falta',
+  /** Any other answer of Amazon. */
+  'amazon',
+  'tema-ausente',
+  /** A value the family's theme asks for. */
+  'eixo-sem-valor',
+]);
+export type TipoProblemaFichaAmazon = z.infer<typeof tipoProblemaFichaAmazonSchema>;
+
+/** Named members of {@link tipoProblemaFichaAmazonSchema} — see `delfrance/prefer-schema-enum`. */
+export const TIPO_PROBLEMA_FICHA_AMAZON = {
+  regra: 'regra',
+  ilegivel: 'ilegivel',
+  semCampo: 'sem-campo',
+  naoEnviado: 'nao-enviado',
+  amazonFalta: 'amazon-falta',
+  amazon: 'amazon',
+  temaAusente: 'tema-ausente',
+  eixoSemValor: 'eixo-sem-valor',
+} as const satisfies Record<string, TipoProblemaFichaAmazon>;
+
+const T = TIPO_PROBLEMA_FICHA_AMAZON;
+const N = NIVEL_FICHA_AMAZON;
+
+/** Where a click leads. */
+export type DestinoProblemaFichaAmazon =
+  | {
+      readonly tipo: 'campo';
+      /** Never empty, the attribute first in each. For `ondeCorrigirAmazon`, with `preencher`. */
+      readonly lugares: readonly CaminhoFichaAmazon[];
+      /** `true`: go to what is empty. `false`: go to what is there. */
+      readonly preencher: boolean;
+    }
+  /** `produtoIds` `[]` = the listing's own produto. */
+  | {
+      readonly tipo: 'produto';
+      readonly calculo: CalculoAmazon;
+      readonly produtoIds: readonly string[];
+    }
+  /** Above the form. */
+  | { readonly tipo: 'cabecalho'; readonly campo: 'sku' | 'tema' | 'tipo' }
+  /** The settings of this Amazon account. */
+  | { readonly tipo: 'conta' }
+  | { readonly tipo: 'seller-central' }
+  /** The listing as a whole. */
+  | { readonly tipo: 'anuncio' }
+  | { readonly tipo: 'nao-localizado' };
+
+/** One answer of Amazon, as received. */
+export interface RespostaAmazon {
+  readonly mensagem: string | null;
+  readonly codigo: string | null;
+  readonly nivel: NivelFichaAmazon;
+}
+
+export interface ProblemaFichaAmazon {
+  /** Unique in a joined list. */
+  readonly id: string;
+  /** The caller's key of the listing; `null` = several can share this problem. */
+  readonly chave: string | null;
+  /**
+   * Every listing it speaks of, never empty. For a shared one, only the listings that have it: the
+   * component of one kit says nothing about the others.
+   */
+  readonly chaves: readonly string[];
+  readonly tipo: TipoProblemaFichaAmazon;
+  readonly nivel: NivelFichaAmazon;
+  /** Only not filled in yet, by a person, in this form. */
+  readonly falta: boolean;
+  /** What it marks; `[]` = nothing in the form. */
+  readonly atributos: readonly string[];
+  /** The order of its first attribute among all of the type; `-1`, before them, when it marks none. */
+  readonly ordem: number;
+  readonly secao: { readonly id: string; readonly titulo: string } | null;
+  /** `Manga › Tipo`, or what else it speaks of: `Tema da variação`. */
+  readonly titulo: string;
+  readonly destino: DestinoProblemaFichaAmazon;
+  /** In Portuguese; `null` = only Amazon's own text is known. */
+  readonly comoCorrigir: string | null;
+  readonly amazon: readonly RespostaAmazon[];
+  /** Amazon's, and the person changed its field since. Shown, and not counted. */
+  readonly superado: boolean;
+}
+
+/* ------------------------------------ building rows ----------------------------------- */
+
+/** What a row marks, and where the first of it is on the page. */
+type Marca = Pick<ProblemaFichaAmazon, 'atributos' | 'ordem' | 'secao'>;
+
+/** Marks attributes, in page order. One the type does not have is in the last section, as drawn. */
+export function marcadorAmazon(
+  projecao: ProjecaoFichaAmazon,
+): (atributos: readonly string[]) => Marca {
+  const naPagina = new Map<string, { readonly ordem: number; readonly secao: Marca['secao'] }>();
+  for (const { id, titulo, atributos } of projecao.secoes) {
+    for (const atributo of atributos) {
+      naPagina.set(atributo, { ordem: naPagina.size, secao: { id, titulo } });
+    }
+  }
+  const { id, titulo } = SECAO_OUTROS;
+  const depoisDeTodos = { ordem: naPagina.size, secao: { id, titulo } };
+  const ondeFica = (atributo: string) => naPagina.get(atributo) ?? depoisDeTodos;
+  return (nomes) => {
+    const atributos = [...new Set(nomes)].sort((a, b) => ondeFica(a).ordem - ondeFica(b).ordem);
+    const [primeiro] = atributos;
+    if (primeiro === undefined) return { atributos, ordem: -1, secao: null };
+    return { atributos, ...ondeFica(primeiro) };
+  };
+}
+
+/** What makes a row. `id`, `chave` and the marks are read from it. */
+export type PartesDoProblemaAmazon = Pick<
+  ProblemaFichaAmazon,
+  'chaves' | 'tipo' | 'nivel' | 'titulo' | 'destino' | 'comoCorrigir'
+> &
+  Partial<Pick<ProblemaFichaAmazon, 'falta' | 'amazon' | 'superado'>> & {
+    /** The same fault in another listing is this very row. */
+    readonly daFamilia?: boolean;
+    readonly marca: Marca;
+    /**
+     * What makes another row the SAME fault, beside its listing and its kind. Never the level: the
+     * same fault only warns on a live listing.
+     */
+    readonly mesma: readonly string[];
+  };
+
+export function novoProblemaAmazon({
+  daFamilia = false,
+  marca,
+  mesma,
+  ...partes
+}: PartesDoProblemaAmazon): ProblemaFichaAmazon {
+  const chave = daFamilia ? null : (partes.chaves[0] ?? null);
+  const id = JSON.stringify([chave, partes.tipo, ...mesma]);
+  return { falta: false, amazon: [], superado: false, ...marca, ...partes, chave, id };
+}
+
+function nivelMaisGraveAmazon(a: NivelFichaAmazon, b: NivelFichaAmazon): NivelFichaAmazon {
+  return a === N.erro ? a : b;
+}
+
+/* ---------------------------------------- joining --------------------------------------- */
+
+/** Rows of the ERP that say a value is missing, so that Amazon's "missing" is the same fault. */
+const DIZEM_QUE_FALTA: ReadonlySet<TipoProblemaFichaAmazon> = new Set([
+  T.ilegivel,
+  // It sends the person to ask Amazon, and this is the answer.
+  T.semCampo,
+  T.temaAusente,
+]);
+
+function comRespostas(
+  problema: ProblemaFichaAmazon,
+  outros: readonly ProblemaFichaAmazon[],
+): ProblemaFichaAmazon {
+  const respostas = [problema, ...outros].flatMap(({ amazon }) => amazon);
+  const textoDe = ({ mensagem, codigo, nivel }: RespostaAmazon): string =>
+    JSON.stringify([mensagem, codigo, nivel]);
+  return {
+    ...problema,
+    nivel: outros.reduce(
+      (nivel, outro) => nivelMaisGraveAmazon(nivel, outro.nivel),
+      problema.nivel,
+    ),
+    amazon: [...new Map(respostas.map((resposta) => [textoDe(resposta), resposta])).values()],
+  };
+}
+
+/** One row per `id`: the family's theme refused on 50 children is one fault. */
+function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFichaAmazon[] {
+  const porId = new Map<string, ProblemaFichaAmazon>();
+  for (const problema of problemas) {
+    const igual = porId.get(problema.id);
+    if (!igual) {
+      porId.set(problema.id, problema);
+      continue;
+    }
+    const chaves = [...new Set([...igual.chaves, ...problema.chaves])];
+    // The text of an old answer says it is old: with one that still counts, that text is wrong.
+    const { comoCorrigir, falta, superado } = igual.superado ? problema : igual;
+    const atual = { ...comRespostas(igual, [problema]), comoCorrigir, falta, superado };
+    porId.set(problema.id, { ...atual, chaves });
+  }
+  return [...porId.values()];
+}
+
+/** Does the row say that this very attribute is empty, and not a field inside it? */
+function doAtributoInteiro({ destino }: ProblemaFichaAmazon): boolean {
+  return destino.tipo === 'campo' && destino.lugares.every((lugar) => lugar.length === 1);
+}
+
+/** Without the "fill in" rows that another row explains better. */
+function semEco(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFichaAmazon[] {
+  const textoDe = (tipo: string, chave: string | null, atributo: string): string =>
+    JSON.stringify([tipo, chave, atributo]);
+  const ditos = new Set(
+    problemas.flatMap(({ tipo, chave, atributos }) =>
+      atributos.map((atributo) => textoDe(tipo, chave, atributo)),
+    ),
+  );
+  return problemas.flatMap((problema) => {
+    const { amazon, atributos, chave, falta, tipo } = problema;
+    if (!falta || tipo === T.amazonFalta || atributos.length === 0) return [problema];
+    const todosTem = (outro: TipoProblemaFichaAmazon): boolean =>
+      atributos.every((atributo) => ditos.has(textoDe(outro, chave, atributo)));
+    const explicada =
+      // A value nobody can read is empty for the validator and for the family alike.
+      todosTem(T.ilegivel) ||
+      // The theme asks for it: that row says why, and only warns on a live listing.
+      (tipo === T.regra && doAtributoInteiro(problema) && todosTem(T.eixoSemValor));
+    if (!explicada) return [problema];
+    // The answers of Amazon an earlier join put in it go on, to the row that replaces it.
+    const nivel = amazon.reduce<NivelFichaAmazon>(
+      (n, r) => nivelMaisGraveAmazon(n, r.nivel),
+      N.aviso,
+    );
+    return amazon.length > 0 ? [{ ...problema, tipo: T.amazonFalta, nivel }] : [];
+  });
+}
+
+/** Puts Amazon's "missing" INTO the rows that already say it, when they cover all it names. */
+function comFaltasDaAmazon(
+  problemas: readonly ProblemaFichaAmazon[],
+): readonly ProblemaFichaAmazon[] {
+  const dosAtributos = ({ atributos, chaves }: ProblemaFichaAmazon): readonly string[] =>
+    chaves.flatMap((chave) => atributos.map((nome) => JSON.stringify([chave, nome])));
+  /** Each thing some row says is missing, and the id of that row. */
+  const dizem = new Map<string, string>();
+  const deUm = problemas.filter(({ chave }) => chave !== null);
+  const deVarios = problemas.filter(({ chave }) => chave === null);
+  // Its own row before a shared one, and a shared one only for the listings it speaks of.
+  for (const problema of [...deUm, ...deVarios]) {
+    const { falta, id, tipo } = problema;
+    if (tipo === T.amazonFalta || !(falta || DIZEM_QUE_FALTA.has(tipo))) continue;
+    for (const texto of dosAtributos(problema)) {
+      if (!dizem.has(texto)) dizem.set(texto, id);
+    }
+  }
+  const recebidos = new Map<string, ProblemaFichaAmazon[]>();
+  const ficam = problemas.filter((problema) => {
+    if (problema.tipo !== T.amazonFalta || problema.superado) return true;
+    const donos = dosAtributos(problema).map((pedido) => dizem.get(pedido));
+    if (donos.length === 0 || !donos.every((dono) => dono !== undefined)) return true;
+    for (const dono of donos) recebidos.set(dono, [...(recebidos.get(dono) ?? []), problema]);
+    return false;
+  });
+  return ficam.map((problema) => comRespostas(problema, recebidos.get(problema.id) ?? []));
+}
+
+/**
+ * One list from every source, with each fault once:
+ *
+ * 1. rows with one `id` are one row, with the highest level and every answer of Amazon;
+ * 2. an unreadable value replaces the "fill in" rows of that field;
+ * 3. a missing value of the theme replaces the validator's "fill in" of that attribute;
+ * 4. Amazon's "missing" goes into the row that already says it, if there is one for all it names.
+ *
+ * Errors first, then warnings. In each, what the family shares, then the listings in the order the
+ * caller gave them, each in page order. So give each listing's rows together. The answer can be joined
+ * again, alone or with the lists that were not there yet. Amazon's rows are of one listing each, never
+ * shared: a shared one would go into another row for all its listings or for none.
+ */
+export function juntarProblemasAmazon(
+  ...listas: readonly (readonly ProblemaFichaAmazon[])[]
+): readonly ProblemaFichaAmazon[] {
+  const juntos = comFaltasDaAmazon(semEco(umaPorId(listas.flat())));
+  return [N.erro, N.aviso].flatMap((nivel) => {
+    const deles = juntos.filter((problema) => problema.nivel === nivel);
+    const chaves = [...new Set([null, ...deles.map(({ chave }) => chave)])];
+    // `sort` is stable: rows of one attribute stay in the order of their source.
+    return chaves.flatMap((chave) =>
+      deles.filter((problema) => problema.chave === chave).sort((a, b) => a.ordem - b.ordem),
+    );
+  });
+}
