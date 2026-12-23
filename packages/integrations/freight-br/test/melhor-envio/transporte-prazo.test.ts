@@ -161,7 +161,7 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
   });
 
   it('pins the bound on a whole buy', () => {
-    expect(DURACAO_MAXIMA_COMPRAR_MS).toBe(200_000);
+    expect(DURACAO_MAXIMA_COMPRAR_MS).toBe(210_000);
   });
 
   /**
@@ -188,7 +188,7 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
       throw new Error(`chamada inesperada ao Melhor Envio: ${method} ${caminho}`);
     }
 
-    function gravador(pedidoJaPago: boolean) {
+    function gravador(pedidoJaPago: boolean, canceladaEm: string | null = null) {
       const ops: OperacaoMelhorEnvio[] = [];
       const fetchImpl = vi.fn(async (...[input, init]: FetchArgs) => {
         const op = operacaoDe(init?.method ?? 'GET', String(input));
@@ -205,7 +205,7 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
           print: { url: 'https://sandbox.melhorenvio.com.br/imprimir/x' },
           getOrder: pedidoJaPago
             ? { id: 'lbl-1', paid_at: '2026-10-06 10:00:00', generated_at: null }
-            : { id: 'lbl-1', tracking: 'ME1BR' },
+            : { id: 'lbl-1', tracking: 'ME1BR', canceled_at: canceladaEm },
           getMe: {},
           getBalance: {},
           tracking: {},
@@ -238,6 +238,28 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
         'getOrder',
       ]);
       expect(somar(ops)).toBeLessThanOrEqual(DURACAO_MAXIMA_COMPRAR_MS);
+    });
+
+    it('the REPLACEMENT of a cancelled label is the longest run', async () => {
+      const { ops, fetchImpl } = gravador(false, '2026-12-20 10:00:00');
+      await comprarEtiqueta({
+        api: api(fetchImpl),
+        printLabelId: 'lbl-1',
+        substituir: true,
+        buildCartPayload: () => ({ service: 3, from: { state_abbr: 'RS', city: 'Canoas' } }),
+        persistPrintLabelId: async () => undefined,
+      });
+      expect(ops).toEqual([
+        'getOrder',
+        'listServices',
+        'listAgencies',
+        'addToCart',
+        'checkout',
+        'generate',
+        'print',
+        'getOrder',
+      ]);
+      expect(somar(ops)).toBe(DURACAO_MAXIMA_COMPRAR_MS);
     });
 
     it('the RESUME of an unpaid anchored label', async () => {

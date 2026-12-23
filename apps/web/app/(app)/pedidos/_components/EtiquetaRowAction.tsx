@@ -40,6 +40,11 @@
  * answer with the host — and stop there: the label is a separate, deliberate
  * click on the next hover (a Melhor Envio buy shows its saldo first). They
  * print nothing, so no paid re-check runs on them.
+ *
+ * A bought Melhor Envio label also gets "Comprar nova etiqueta…" while the goods
+ * are here (`podeComprarNovaEtiqueta`): the main button once the freight is
+ * `cancelado`, a discreet one otherwise. It opens the buy window in `recompra`
+ * mode, which asks Melhor Envio about the old label before offering anything.
  */
 import { useMemo } from 'react';
 import Link from 'next/link';
@@ -55,6 +60,7 @@ import { FirebaseError } from 'firebase/app';
 import { type DocumentReference, getDoc } from 'firebase/firestore';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ESTADO_FRETE,
   INTEGRACAO_FRETE,
   freightCapsFor,
   isFreteMarketplaceOwned,
@@ -82,7 +88,7 @@ import { emitirOuImprimirEtiqueta } from '@/lib/checkout/etiqueta/registry';
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
 import { printJob } from '@/lib/print-agent/printJob';
 import { useShopeeClient } from '@/lib/shopee/client';
-import { etiquetaMismatch, etiquetaRowState } from './etiquetaActions';
+import { etiquetaMismatch, etiquetaRowState, podeComprarNovaEtiqueta } from './etiquetaActions';
 import { MercadoLivreRastrearAction } from './MercadoLivreRastrearAction';
 import {
   freteComRotaConhecida,
@@ -586,10 +592,29 @@ export function EtiquetaRowAction({
     await run('imprimir');
   }
 
+  const freteCancelado = frete?.estado === ESTADO_FRETE.cancelado;
+  const botaoNovaEtiqueta = podeComprarNovaEtiqueta(tipo, pedido) ? (
+    <Button
+      size="xs"
+      variant={freteCancelado ? 'filled' : 'subtle'}
+      leftSection={<IconShoppingCart size={14} />}
+      onClick={() =>
+        iniciar('comprar-nova', () =>
+          acao.abrirCompra({ pedido, pedidoId, intFreteId, needsPostedConfirm, recompra: true }),
+        )
+      }
+      loading={emAndamento === 'comprar-nova'}
+      disabled={!client || emAndamento !== null}
+    >
+      Comprar nova etiqueta…
+    </Button>
+  ) : null;
+
   // action === 'imprimir' && !isGenericLabel — a bought Melhor Envio label:
-  // reprint + track.
+  // reprint + track, and buying another one while the goods are here.
   return (
     <Stack gap="xs">
+      {freteCancelado && botaoNovaEtiqueta}
       {needsPostedConfirm && (
         <Text size="xs" c="orange">
           Etiqueta já emitida — reimprimir pode duplicar a etiqueta.
@@ -616,6 +641,7 @@ export function EtiquetaRowAction({
       >
         Rastrear
       </Button>
+      {!freteCancelado && botaoNovaEtiqueta}
     </Stack>
   );
 }

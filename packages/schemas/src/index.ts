@@ -293,6 +293,8 @@ export {
   tokenMelEnv,
   tokenMelEnvMeta,
   tokenMelEnvSchema,
+  agenciaPadraoSchema,
+  type AgenciaPadrao,
   type CampoBackRefIntFrete,
   type CandidatoIntFrete,
   type DiaDaSemana,

@@ -4,6 +4,7 @@
  * layer maps these to HTTP status codes (e.g. ReauthRequired → 409).
  */
 import type { OperacaoMelhorEnvio } from './prazos';
+import type { SituacaoEtiqueta } from './situacaoEtiqueta';
 
 /** Base — every ME-originated failure is at least this. */
 export class MelhorEnvioError extends Error {
@@ -178,17 +179,34 @@ export class MelhorEnvioTimeoutError extends MelhorEnvioNetworkError {
   }
 }
 
+export type MotivoEtiquetaTerminal = 'canceled' | 'expired' | 'suspended';
+
 /**
  * The label can't continue through the buy pipeline because Melhor Envio has
- * it in a terminal state — `canceled` or `suspended`. Re-buying requires a
- * fresh label (a new `printLabelId`); the route layer maps this to HTTP 409
- * so the UI can prompt the user to start over.
+ * it in a terminal state — `canceled`, `expired` or `suspended`. Buying again
+ * needs a fresh label, and only an explicitly confirmed replacement may create
+ * one (`ComprarEtiquetaDeps.substituir`); the route layer maps this to HTTP 409.
  */
 export class MelhorEnvioLabelTerminalError extends MelhorEnvioError {
-  public readonly reason: 'canceled' | 'suspended';
-  constructor(reason: 'canceled' | 'suspended', message: string) {
+  public readonly reason: MotivoEtiquetaTerminal;
+  constructor(reason: MotivoEtiquetaTerminal, message: string) {
     super(message);
     this.name = 'MelhorEnvioLabelTerminalError';
     this.reason = reason;
+  }
+}
+
+/**
+ * The operator confirmed replacing the pedido's label, and Melhor Envio does not
+ * report it as cancelled or expired. Raised BEFORE the cart insert: nothing was
+ * bought, and the old label is untouched.
+ */
+export class MelhorEnvioEtiquetaNaoSubstituivelError extends MelhorEnvioError {
+  constructor(
+    public readonly labelId: string,
+    public readonly situacao: SituacaoEtiqueta,
+  ) {
+    super('A etiqueta do pedido não está cancelada nem expirada no Melhor Envio.');
+    this.name = 'MelhorEnvioEtiquetaNaoSubstituivelError';
   }
 }
