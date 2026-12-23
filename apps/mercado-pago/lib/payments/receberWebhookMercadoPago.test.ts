@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { createHmac } from 'node:crypto';
 
-// The receiver enqueues via the task scheduler and (only on enqueue failure)
-// persists via the admin handle. Mock the scheduler + admin + collections so the
-// route's own logic (signature, parse, enqueue, fallback, ack) runs real.
+// `receberWebhookMercadoPago`, end to end with the dependencies the receiver's
+// hosts bind (the admin handle, the task scheduler, `console`). It was the App
+// Hosting route's suite, kept when that route was retired: the public function
+// `receiveMercadoPagoWebhook` (functions/src/receiveWebhook.test.ts) covers the
+// Express bridge, this covers the receiver. The receiver enqueues via the task
+// scheduler and (only on enqueue failure) persists via the admin handle. Mock the
+// scheduler + admin + collections so its own logic (signature, parse, enqueue,
+// fallback, ack) runs real.
 const h = vi.hoisted(() => ({
   enqueue: vi.fn(async (_payload: unknown) => {}),
   create: vi.fn(async () => {}),
@@ -31,7 +36,18 @@ vi.mock('@delfrance/data/admin/collections', () => ({
   credenciaisMetodoPgtoCollection: {},
 }));
 
-const { POST } = await import('./route');
+const { getAdminFirestore } = await import('@/lib/firebase/admin');
+const { createMpTaskScheduler } = await import('@/lib/payments/mpTasks');
+const { receberWebhookMercadoPago } = await import('./receptorWebhook');
+
+async function POST(request: Request): Promise<Response> {
+  const resposta = await receberWebhookMercadoPago(request, {
+    db: getAdminFirestore,
+    criarScheduler: createMpTaskScheduler,
+    log: console,
+  });
+  return Response.json(resposta.body, { status: resposta.status });
+}
 
 const WEBHOOK_SECRET = 'mp-webhook-secret';
 const TS = '1700000000';
@@ -77,7 +93,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('POST /api/webhooks/mercado-pago', () => {
+describe('receberWebhookMercadoPago', () => {
   it('enqueues a well-formed payment notification and acks 200 without a Firestore write', async () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', ''); // signature skipped
     const res = await POST(req(paymentBody()));

@@ -4,8 +4,9 @@ API-only Firebase **App Hosting** backend for the WhatsApp Business Cloud API
 channel — one deployable backend per channel (deploy/scale/failure isolation,
 mirroring the legacy per-channel Cloud Run services). It **imports** the
 WhatsApp client from `packages/integrations/whatsapp-cloud-api` (the library)
-and hosts the channel's HTTP routes. Modeled on `apps/mercado-pago` (App Hosting
-backend), adapted payments → whatsapp and **dropping the OAuth flow** — the
+and hosts the channel's HTTP routes. Modeled on `apps/mercado-pago`'s former App
+Hosting backend (since retired: its routes now run as Cloud Functions in that
+app's `functions/`), adapted payments → whatsapp and **dropping the OAuth flow** — the
 WhatsApp Cloud API token is a long-lived Meta Graph token, so there is no
 consent URL / code exchange / refresh here (no `oauth` routes, no `state.ts`).
 

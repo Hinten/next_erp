@@ -26,12 +26,14 @@ afterAll(() => {
 
 vi.mock('./lib/admin', () => ({ getDb: () => ({ __fake: 'db' }) }));
 
+const modulo = await import('./index');
 const {
   processMercadoPagoNotification,
   reprocessMercadoPagoNotifications,
   sweepMercadoPagoLinksExpirados,
   verificarLinkPagamentoExpirado,
-} = await import('./index');
+} = modulo;
+const { SEGREDOS_DO_CODEBASE } = await import('./secrets');
 const { MERCADO_PAGO_LINK_EXPIRADO_QUEUE } = await import('../../lib/payments/linkExpiradoTasks');
 
 /**
@@ -46,10 +48,13 @@ function endpointDe(fn: unknown): Record<string, unknown> {
   return (fn as { __endpoint: Record<string, unknown> }).__endpoint;
 }
 
-/** The `{ key, secret }` bindings an endpoint declares (`[]` when none). */
+/**
+ * The `{ key, secret }` bindings an endpoint declares (`[]` when none — an
+ * undeclared binding is the SDK's `ResetValue`, never an array; see `semSegredos`).
+ */
 function segredosDe(fn: unknown): unknown[] {
-  const endpoint = (fn as { __endpoint: { secretEnvironmentVariables?: unknown[] } }).__endpoint;
-  return endpoint.secretEnvironmentVariables ?? [];
+  const vinculos = endpointDe(fn).secretEnvironmentVariables;
+  return Array.isArray(vinculos) ? (vinculos as unknown[]) : [];
 }
 
 describe('reprocessMercadoPagoNotifications declared options', () => {
@@ -81,7 +86,7 @@ describe('reprocessMercadoPagoNotifications declared options', () => {
 });
 
 describe('the expired-link check (2026-12-17)', () => {
-  it('pins the queue name the App Hosting enqueue targets to the export', () => {
+  it('pins the queue name the `links/criar` enqueue targets to the export', () => {
     // `__endpoint.id` comes from the EXPORT name only during codebase analysis, so
     // pin the literal: a rename on one side enqueues onto a queue that does not exist.
     expect(MERCADO_PAGO_LINK_EXPIRADO_QUEUE).toBe('verificarLinkPagamentoExpirado');
@@ -104,5 +109,34 @@ describe('the expired-link check (2026-12-17)', () => {
       timeZone: 'America/Sao_Paulo',
     });
     expect(endpoint.timeoutSeconds).toBe(540);
+  });
+});
+
+describe('every deployed function binds only pairs from SEGREDOS_DO_CODEBASE', () => {
+  // `secrets.test.ts` checks the named arrays; this reads what each EXPORT really
+  // declares, so a new function binding a pair inline (or through the SDK's
+  // `secrets:` option, which writes `{ key }` with no `secret`) cannot slip by.
+  const funcoes = Object.entries(modulo).filter(
+    ([, valor]) => typeof valor === 'function' && '__endpoint' in valor,
+  );
+
+  it('finds the six functions the codebase deploys', () => {
+    expect(funcoes.map(([nome]) => nome).sort()).toEqual([
+      'mercadoPagoApi',
+      'processMercadoPagoNotification',
+      'receiveMercadoPagoWebhook',
+      'reprocessMercadoPagoNotifications',
+      'sweepMercadoPagoLinksExpirados',
+      'verificarLinkPagamentoExpirado',
+    ]);
+  });
+
+  it.each(funcoes)('%s binds rows of the table, nothing else', (_nome, fn) => {
+    for (const vinculo of segredosDe(fn)) expect(SEGREDOS_DO_CODEBASE).toContainEqual(vinculo);
+  });
+
+  it('together they bind every row of the table', () => {
+    const ligados = funcoes.flatMap(([, fn]) => segredosDe(fn));
+    for (const linha of SEGREDOS_DO_CODEBASE) expect(ligados).toContainEqual(linha);
   });
 });

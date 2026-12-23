@@ -28,10 +28,10 @@ import { SEGREDOS_API, vincularSegredos } from './secrets';
  *   PERM mask (`verifyCaller`) on `/api/payments/*`, the signed single-use
  *   `state` on the callback. Hence `invoker: 'public'`: a browser presents no
  *   Google identity token, and MP's redirect certainly does not.
- * - **CORS** is `proxy.ts`'s answer (`aplicarCors`) fed the SHARED allow-list
- *   (`@delfrance/core/origins`): exact `ALLOWED_ADMIN_ORIGINS` entries, the web
- *   dev origin only under the functions emulator — never `proxy.ts`'s
- *   `NODE_ENV` key. Hand-rolled, not the SDK's `cors` option, because that one
+ * - **CORS** is the answer the deleted Next `proxy.ts` gave, re-implemented in
+ *   `aplicarCors` and fed the SHARED allow-list (`@delfrance/core/origins`):
+ *   exact `ALLOWED_ADMIN_ORIGINS` entries, the web dev origin only under the
+ *   functions emulator — never the old proxy's `NODE_ENV` key. Hand-rolled, not the SDK's `cors` option, because that one
  *   cannot set `Access-Control-Max-Age`: every Bearer call would pay a fresh
  *   preflight. The allow-origin header is set BEFORE dispatch, so even the
  *   runtime's 500 for an unclassified throw reaches the browser as an HTTP error.
@@ -59,7 +59,7 @@ interface Rota {
 /** The OAuth callback URL path — `mercadoPagoRedirectUri()` appends exactly this. */
 export const CAMINHO_CALLBACK_OAUTH = '/api/oauth/mercado-pago/callback';
 
-/** Every route the App Hosting backend served (bar its health check and the webhook). */
+/** Every route the retired App Hosting backend served (bar its health check and the webhook). */
 export const ROTAS_API: Readonly<Record<string, Rota>> = {
   '/api/payments/mercado-pago/conta': { metodo: 'GET', handler: getConta },
   '/api/payments/mercado-pago/oauth/start': { metodo: 'GET', handler: getOauthStart },
@@ -97,7 +97,7 @@ export async function rotearMercadoPagoApi(req: Request): Promise<Response> {
   return new Response(resposta.body, { status: resposta.status, headers });
 }
 
-/** The preflight answer `proxy.ts` gave: our two methods, our two headers, cached a day. */
+/** The deleted `proxy.ts`'s preflight answer: our two methods, our two headers, cached a day. */
 export const CABECALHOS_PREFLIGHT: Readonly<Record<string, string>> = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'authorization, content-type',

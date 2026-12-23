@@ -76,8 +76,9 @@ guide for the full walkthrough.
 In short: a marketplace is one App Hosting backend (`apps/<channel>`) declared by a
 row in `MARKETPLACE_TIPO_CAPS` — see ADR 0015 and the `marketplace-integration`
 skill; a freight provider is a `FREIGHT_TIPO_CAPS` row plus a provider module — see
-the `freight-integrations` skill; a payment provider mirrors `apps/mercado-pago`,
-following the procedure on `tipoIntegracaoPgtoSchema`; fiscal behaviour lives in
+the `freight-integrations` skill; a payment provider mirrors `apps/mercado-pago` (a
+functions codebase, not an App Hosting backend), following the procedure on
+`tipoIntegracaoPgtoSchema`; fiscal behaviour lives in
 `packages/integrations/nfe` paired with `apps/nfe`.
 
 Five plugin contracts were declared here over time and all five were deleted —

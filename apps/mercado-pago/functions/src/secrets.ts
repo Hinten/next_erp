@@ -5,16 +5,19 @@ import type { CloudEvent, CloudFunction } from 'firebase-functions/v2';
  * read before a deploy, since a declared secret that does not exist fails the
  * whole codebase's deploy.
  *
- * ⭐ They are the App Hosting backend's OWN secrets, not copies: one value, one
- * secret, one place to rotate. The SDK's `secrets: ['X']` option can only bind a
+ * ⭐ They are the secrets the retired `mercado-pago` App Hosting backend read —
+ * the same ones, never copies: one value, one secret, one place to rotate. They
+ * outlived the backend as ordinary Secret Manager secrets, and
+ * `SEGREDOS_DO_CODEBASE` is now their one committed list. The SDK's `secrets: ['X']` option can only bind a
  * secret NAMED like the env var (`X` ← `X`), and Firebase wants an env var name
  * shaped like `MERCADO_PAGO_CLIENT_ID`, while these secrets are kebab-case
- * (`mercado-pago-client-id`, wired in `apphosting.yaml`). So each binding names
+ * (`mercado-pago-client-id`). So each binding names
  * both sides and `vincularSegredos` writes them into the function's manifest
  * entry — `{ key, secret }`, a pair the SDK's manifest type declares and
  * firebase-tools reads as `secret || key`, granting the runtime service account
- * access to `secret`. `secrets.test.ts` pins every pair against `apphosting.yaml`,
- * so the two surfaces cannot drift onto different secrets.
+ * access to `secret`. `secrets.test.ts` pins every pair against
+ * `SEGREDOS_DO_CODEBASE`, so no two functions can drift onto different secrets
+ * for the same variable.
  *
  * `SEGREDOS_MERCADO_PAGO` — the task and the sweep. Both reach Mercado Pago with a
  * connected account's token, and `loadMercadoPagoContext` reads the app-wide OAuth
@@ -23,8 +26,23 @@ import type { CloudEvent, CloudFunction } from 'firebase-functions/v2';
  * payment. That is exactly what happened on the first real payment in production
  * (2026-12-16): the receiver acked 200, the task crashed three times and was
  * persisted `failed`, and the pedido never moved. Nothing before that had bound
- * them; App Hosting has them, the functions did not, and no test asked.
+ * them; App Hosting had them, the functions did not, and no test asked.
  */
+
+/**
+ * Every secret this codebase may bind, `key` ← `secret` — the four the App
+ * Hosting backend's `apphosting.yaml` wired, frozen here when that backend was
+ * retired. A new binding must use a pair from this table (or add one, after the
+ * secret exists in every project): `secrets.test.ts` fails on a pair that is not
+ * here, and on a row here that no function binds — a secret nothing binds loses
+ * its last consumer and, at the next deploy, its access grant.
+ */
+export const SEGREDOS_DO_CODEBASE: readonly VinculoSegredo[] = [
+  { key: 'MERCADO_PAGO_CLIENT_ID', secret: 'mercado-pago-client-id' },
+  { key: 'MERCADO_PAGO_CLIENT_SECRET', secret: 'mercado-pago-client-secret' },
+  { key: 'MERCADO_PAGO_STATE_SECRET', secret: 'mercado-pago-state-secret' },
+  { key: 'MERCADO_PAGO_WEBHOOK_SECRET', secret: 'mercado-pago-webhook-secret' },
+];
 
 /** One binding: the env var the code reads ← the Secret Manager secret that fills it. */
 export interface VinculoSegredo {
@@ -49,7 +67,7 @@ export const SEGREDOS_WEBHOOK: readonly VinculoSegredo[] = [
 
 /**
  * `mercadoPagoApi` — the HTTP API + OAuth callback that replaced the App Hosting
- * routes. It reaches Mercado Pago with a connected account's token (conta, links,
+ * backend's routes. It reaches Mercado Pago with a connected account's token (conta, links,
  * the OAuth exchange), so it needs the client pair, and it signs and verifies the
  * OAuth `state` (oauth/start + callback), so it needs the state HMAC key.
  */

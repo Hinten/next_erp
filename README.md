@@ -53,7 +53,7 @@ variables.
 
 ## Domain integrations
 
-Brazilian features (NF-e, Mercado Pago, marketplaces, freight) live in `packages/integrations/<channel>`, each paired with one App Hosting backend in `apps/<channel>`. `packages/core` stays locale-agnostic.
+Brazilian features (NF-e, Mercado Pago, marketplaces, freight) live in `packages/integrations/<channel>`, each paired with one App Hosting backend in `apps/<channel>` (Mercado Pago: the `mercado-pago` Cloud Functions codebase in `apps/mercado-pago/functions`). `packages/core` stays locale-agnostic.
 
 ⚠️ **There is no plugin system.** Five contracts were declared in `packages/core` over time and all five were deleted — `FreightProvider` (#262), `MarketplaceChannel` (#815, ADR 0015), `PaymentGateway` (#1429), and `TaxProvider` + `InvoiceProvider` (#1444) — because a registry interface there cannot express work that needs Firestore, Storage and a token refresher. An account is resolved **per request** from its Firestore document; see the integration authoring guide in `apps/docs`.
 

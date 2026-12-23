@@ -8,7 +8,7 @@ The monorepo splits Next.js apps **by persona/runtime**, not by ERP domain. The 
 ## Apps split
 
 - `apps/web` — internal ERP UI. Client-first; the server runtime exists but does almost nothing. It also serves the public Terms of Use and Privacy Policy (`/termos-de-uso`, `/politica-privacidade`, `/governanca`) from the static `app/(legal)/` route group.
-- `apps/<channel>` — API-only, one App Hosting backend per external system (webhooks, OAuth, NF-e SEFAZ), each paired with `packages/integrations/<channel>`.
+- `apps/<channel>` — API-only, one App Hosting backend per external system (webhooks, OAuth, NF-e SEFAZ), each paired with `packages/integrations/<channel>`. Mercado Pago is the exception: its routes are the `mercadoPagoApi` Cloud Function.
 - `apps/functions` — Cloud Functions, including the access-administration callables.
 - `apps/docs` — this site.
 
@@ -22,7 +22,7 @@ The one public, crawlable surface is the `app/(legal)/` route group — the Term
 
 ⚠️ **`packages/core` declares no plugin contract, and nothing composes into a registry at app boot.** Five contracts existed here over time and all five were deleted — `FreightProvider` (#262), `MarketplaceChannel` ([ADR 0015](/adr/0015-no-marketplace-mega-contract/)), `PaymentGateway` (#1429), and `TaxProvider` + `InvoiceProvider` with `PluginRegistry` and `@delfrance/plugin-sdk` (#1444) — each once a real implementation proved a registry interface cannot express work that needs Firestore, Storage and a token refresher.
 
-Every integration resolves its account **per request** from a Firestore document (`integracao` / `int_frete` / `metodo_pgto`), which is what makes **one App Hosting backend per channel** possible. What a provider supports is declared by a capability table — `MARKETPLACE_TIPO_CAPS`, `FREIGHT_TIPO_CAPS` in `@delfrance/schemas` — not by an interface it implements. See the [integration authoring guide](/guides/integration-authoring/).
+Every integration resolves its account **per request** from a Firestore document (`integracao` / `int_frete` / `metodo_pgto`), which is what makes **one App Hosting backend per channel** possible (Mercado Pago: one Cloud Functions codebase). What a provider supports is declared by a capability table — `MARKETPLACE_TIPO_CAPS`, `FREIGHT_TIPO_CAPS` in `@delfrance/schemas` — not by an interface it implements. See the [integration authoring guide](/guides/integration-authoring/).
 
 Brazilian fiscal features stay **opt-in** by packaging, not by contract: `packages/integrations/nfe` is imported by `apps/nfe`, and `packages/core` stays locale-agnostic.
 
