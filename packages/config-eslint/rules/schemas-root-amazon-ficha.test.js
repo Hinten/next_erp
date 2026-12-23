@@ -83,6 +83,8 @@ describe('@delfrance/schemas: the root entry stays apart from amazon-ficha', () 
     expect(arquivos).toContain('amazonFicha/index.ts');
     expect(arquivos).toContain('amazonFicha/projecao.ts');
     expect(arquivos).toContain('amazonFicha/problemas.ts');
+    expect(arquivos).toContain('amazonFicha/familia.ts');
+    expect(arquivos).toContain('amazonFicha/problemasErp.ts');
     expect(arquivos).toContain('amazonFicha/validar.ts');
     expect(arquivos).toContain('amazonFicha/jsonCanonico.ts');
     expect(arquivos).toContain('amazonFicha/textoJson.ts');

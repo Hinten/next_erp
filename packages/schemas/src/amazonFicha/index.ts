@@ -6,11 +6,15 @@
  *   changed; `calculados.ts`: what the ERP fills in by itself;
  * - `problemasLocais.ts`: what is wrong, as rows a person can act on; `problemas.ts`: the row, and one
  *   list from every source; `lugares.ts`: where a row leads on the page;
+ * - `familia.ts`: what only the whole family can tell; `problemasErp.ts`: what the produto lacks;
+ *   `parentesco.ts`: the three attributes that tie a family together;
+ * - `cobertura.ts`: how much of a product type is a form, and how much is only JSON;
  * - `textoJson.ts`: the values as they are stored; `skuProposto.ts`: the SKU of a new listing.
  *
  * The page, on every change: `valoresConferidosAmazon`, `avaliarFichaAmazon` with
  * `pendentesDoEnvioAmazon`, `desenharFichaAmazon`, `problemasLocaisAmazon` with
- * `juntarProblemasAmazon`. The server: the first two, with every computed value and nothing pending.
+ * `juntarProblemasAmazon`, and the rows of `conferirFamiliaAmazon` and `problemasDoErpAmazon` beside
+ * them. The server: the first two, with every computed value and nothing pending, and the same rows.
  *
  * A subpath, and never re-exported by the package root: every app imports the root, and only the
  * listing editor and its server need this. `schemas-root-amazon-ficha.test.js` in
@@ -24,6 +28,7 @@ export {
   calculoDoAtributoAmazon,
   pendentesDoEnvioAmazon,
 } from './calculados';
+export { type CaixaJsonAmazon, coberturaDaFichaAmazon } from './cobertura';
 export {
   CONTEXTO_FICHA_AMAZON_BR,
   type ContextoFichaAmazon,
@@ -50,6 +55,7 @@ export {
   vazioFichaAmazon,
 } from './escrita';
 export { regrasNaoSuportadasAmazon } from './esquema';
+export { type MembroFamiliaAmazon, conferirFamiliaAmazon } from './familia';
 export { type LugarNaTelaAmazon, ondeCorrigirAmazon } from './lugares';
 export { type NomesNaFraseAmazon, textoComoCorrigirAmazon } from './mensagens';
 export {
@@ -60,6 +66,7 @@ export {
   avaliarFichaAmazon,
 } from './obrigatorios';
 export { type OpcaoFichaAmazon, opcoesDaFichaAmazon, valorDoRotuloAmazon } from './opcoes';
+export { parentescoAmazon } from './parentesco';
 export {
   type ControleFichaAmazon,
   MOTIVO_JSON_FICHA_AMAZON,
@@ -84,6 +91,11 @@ export {
   type TipoProblemaFichaAmazon,
   juntarProblemasAmazon,
 } from './problemas';
+export {
+  SITUACAO_FOTO_FICHA_AMAZON,
+  type SituacaoFotoFichaAmazon,
+  problemasDoErpAmazon,
+} from './problemasErp';
 export { problemasLocaisAmazon } from './problemasLocais';
 export {
   type CaminhoFichaAmazon,

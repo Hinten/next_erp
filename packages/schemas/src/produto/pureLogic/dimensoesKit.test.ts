@@ -9,6 +9,7 @@ import {
   componentesValidosDoKit,
   dimensoesDoKit,
   dimensoesEfetivas,
+  faltasDoPacote,
   idsFaltandoParaDimensoes,
   idsPaisParaResolver,
   maisPesadoDaFamilia,
@@ -895,5 +896,160 @@ describe('produtoParaDimensoesArmazenado', () => {
     expect(Object.keys(p).sort()).toEqual([...CAMPOS_PRODUTO_PARA_DIMENSOES].sort());
     expect(produtoParaDimensoesArmazenado({ componentesKit: [] }).componentesKit).toBeNull();
     expect(produtoParaDimensoesArmazenado(undefined).ehKit).toBe(false);
+  });
+});
+
+describe('faltasDoPacote', () => {
+  const caixa = { alturaCm: 10, larguraCm: 10, profundidadeCm: 10 };
+  const cheio = { pesoBrutoKg: 1, pesoLiquidoKg: 1, ...caixa };
+  const nada = { semPeso: [], semMedidas: [], semCalculo: null };
+  const p = (over: Partial<ProdutoParaDimensoes> = {}): ProdutoParaDimensoes => ({
+    ...medidas(over),
+    ehKit: false,
+    componentesKit: null,
+    ...over,
+  });
+  const k = (ids: readonly string[], over: Partial<ProdutoParaDimensoes> = {}) =>
+    p({ ehKit: true, componentesKit: kit(Object.fromEntries(ids.map((id) => [id, 1]))), ...over });
+
+  it('an ordinary produto: its own weight and its whole box', () => {
+    expect(faltasDoPacote('a', { a: p(cheio) })).toEqual(nada);
+    expect(faltasDoPacote('a', { a: p() })).toEqual({
+      ...{ semPeso: ['a'], semMedidas: ['a'], semCalculo: null },
+    });
+    // A net weight is a weight; a zero is none, and neither is a box without one side.
+    expect(faltasDoPacote('a', { a: p({ pesoLiquidoKg: 1, ...caixa }) })).toEqual(nada);
+    const zero = { ...cheio, pesoBrutoKg: 0, pesoLiquidoKg: 0, larguraCm: null };
+    expect(faltasDoPacote('a', { a: p(zero) })).toMatchObject({
+      ...{ semPeso: ['a'], semMedidas: ['a'] },
+    });
+  });
+
+  it('a variation takes what it lacks from its parent, and only that', () => {
+    const raiz = p(cheio);
+    expect(faltasDoPacote('a', { a: p({ paiId: 'raiz' }), raiz })).toEqual(nada);
+    const semCaixa = p({ paiId: 'raiz', pesoBrutoKg: 2 });
+    expect(faltasDoPacote('a', { a: semCaixa, raiz })).toEqual(nada);
+    expect(faltasDoPacote('a', { a: semCaixa, raiz: p() })).toMatchObject({
+      ...{ semPeso: [], semMedidas: ['a'] },
+    });
+    // Two halves of a box are not a box.
+    const meia = p({ paiId: 'raiz', pesoBrutoKg: 2, alturaCm: 1 });
+    const outraMeia = p({ larguraCm: 1, profundidadeCm: 1 });
+    expect(faltasDoPacote('a', { a: meia, raiz: outraMeia })?.semMedidas).toEqual(['a']);
+    // Neither has one: the variation is named, and not its parent.
+    expect(faltasDoPacote('a', { a: p({ paiId: 'raiz' }), raiz: p() })).toMatchObject({
+      ...{ semPeso: ['a'], semMedidas: ['a'] },
+    });
+    // Its parent was read, and is not there.
+    expect(faltasDoPacote('a', { a: semCaixa, raiz: null })?.semMedidas).toEqual(['a']);
+  });
+
+  it('a variation of a kit with no recipe of its own: what the kit lacks', () => {
+    const v = p({ paiId: 'k' });
+    const semPeso = { v, k: k(['a', 'b']), a: p(caixa), b: p(cheio) };
+    // The weight it would take from the parent has 0.3 kg nobody typed.
+    expect(dimensoesEfetivas('k', semPeso)).toMatchObject({ dimensoes: { pesoBrutoKg: 1.3 } });
+    expect(faltasDoPacote('v', semPeso)).toEqual({ ...nada, semPeso: ['a'] });
+    expect(faltasDoPacote('x', { ...semPeso, x: k(['v']) })).toEqual({ ...nada, semPeso: ['a'] });
+    const semCaixa = { v, k: k(['a']), a: p({ pesoBrutoKg: 1 }) };
+    expect(faltasDoPacote('v', semCaixa)).toEqual({ ...nada, semMedidas: ['a'] });
+    expect(faltasDoPacote('x', { ...semCaixa, x: k(['v']) })).toEqual({
+      ...{ ...nada, semMedidas: ['a'] },
+    });
+    // The parent has all of it, or the variation does.
+    expect(faltasDoPacote('v', { ...semPeso, a: p(cheio) })).toEqual(nada);
+    expect(faltasDoPacote('v', { ...semPeso, v: p({ ...cheio, paiId: 'k' }) })).toEqual(nada);
+    // What is stored in a kit is an old copy.
+    const velha = { v, k: k(['a'], cheio), a: p() };
+    expect(faltasDoPacote('v', velha)).toEqual({ ...nada, semPeso: ['a'], semMedidas: ['a'] });
+  });
+
+  it('a variation of a kit nobody can compute: that kit, and why', () => {
+    const v = p({ paiId: 'k' });
+    const doKit = (motivo: string) => ({ ...nada, semCalculo: { kitId: 'k', motivo } });
+    expect(faltasDoPacote('v', { v, k: k(['k']) })).toEqual(doKit('ciclo'));
+    expect(faltasDoPacote('v', { v, k: k(['v']) })).toEqual(doKit('ciclo'));
+    const semUm = { k: k(['a']), a: null };
+    expect(faltasDoPacote('v', { v, ...semUm })).toEqual(doKit('inexistente'));
+    // It needs the kit while it lacks one of the two, and not when it has both.
+    const soPeso = p({ paiId: 'k', pesoBrutoKg: 1 });
+    expect(faltasDoPacote('v', { v: soPeso, ...semUm })).toEqual(doKit('inexistente'));
+    const soCaixa = p({ paiId: 'k', ...caixa });
+    expect(faltasDoPacote('v', { v: soCaixa, ...semUm })).toEqual(doKit('inexistente'));
+    expect(faltasDoPacote('v', { v: p({ ...cheio, paiId: 'k' }), ...semUm })).toEqual(nada);
+    // As the component of another kit, its own gross weight is enough: it is the one to fix.
+    expect(faltasDoPacote('x', { x: k(['v']), v: soCaixa, ...semUm })).toEqual({
+      ...{ ...nada, semPeso: ['v'] },
+    });
+    // The sum reads the stored zeros and never looks at the parent, so there is no loop to find.
+    const zero = p({ ...cheio, pesoBrutoKg: 0, pesoLiquidoKg: 0, paiId: 'k' });
+    expect(faltasDoPacote('v', { v: zero, k: k(['v']) })).toEqual({ ...nada, semPeso: ['v'] });
+    expect(faltasDoPacote('k', { v: zero, k: k(['v']) })).toEqual({ ...nada, semPeso: ['v'] });
+  });
+
+  it('a kit names the components with no weight, which its own sum hides', () => {
+    const mapa = {
+      k: k(['a', 'b', 'c']),
+      a: p(cheio),
+      b: p(caixa),
+      // The sum reads the zero, and not the parent.
+      c: p({ ...cheio, pesoBrutoKg: 0, paiId: 'raiz' }),
+      raiz: p(cheio),
+    };
+    expect(faltasDoPacote('k', mapa)).toEqual({ ...nada, semPeso: ['b', 'c'] });
+    expect(dimensoesEfetivas('k', mapa)).toMatchObject({ origem: 'kit' });
+    // The parent of a component counts, and a net weight does not: the sum never reads it.
+    const daVariacao = { k: k(['a']), a: p({ paiId: 'raiz', ...caixa }), raiz: p(cheio) };
+    expect(faltasDoPacote('k', daVariacao)).toEqual(nada);
+    const soLiquido = { k: k(['a']), a: p({ pesoLiquidoKg: 1, ...caixa }) };
+    expect(faltasDoPacote('k', soLiquido)?.semPeso).toEqual(['a']);
+    const doPaiLiquido = { ...daVariacao, raiz: p({ pesoLiquidoKg: 1 }) };
+    expect(faltasDoPacote('k', doPaiLiquido)?.semPeso).toEqual(['a']);
+  });
+
+  it('a kit whose sum rounds to nothing has no weight', () => {
+    const pena = p({ pesoBrutoKg: 0.004, pesoLiquidoKg: 0.004, ...caixa });
+    expect(faltasDoPacote('k', { k: k(['a']), a: pena })).toEqual({ ...nada, semPeso: ['a'] });
+    expect(faltasDoPacote('k', { k: k(['a', 'b']), a: pena, b: p(cheio) })).toEqual(nada);
+  });
+
+  it('a kit lacks a box only when no component has one; its own stored values say nothing', () => {
+    const leve = p({ pesoBrutoKg: 1, pesoLiquidoKg: 1 });
+    expect(faltasDoPacote('k', { k: k(['a', 'b']), a: p(cheio), b: leve })).toEqual(nada);
+    expect(faltasDoPacote('k', { k: k(['a', 'b'], cheio), a: leve, b: leve })).toEqual({
+      ...{ ...nada, semMedidas: ['a', 'b'] },
+    });
+  });
+
+  it('a kit inside a kit: the components at the bottom', () => {
+    const mapa = { k: k(['sub', 'a']), sub: k(['b', 'c']), a: p(cheio), b: p(cheio), c: p() };
+    expect(faltasDoPacote('k', mapa)).toEqual({ ...nada, semPeso: ['c'] });
+    const semNada = { ...mapa, a: p(), b: p() };
+    expect(faltasDoPacote('k', semNada)).toEqual({
+      ...{ ...nada, semPeso: ['b', 'c', 'a'], semMedidas: ['b', 'c', 'a'] },
+    });
+  });
+
+  it('a kit nobody can compute says why, and nothing else', () => {
+    const dele = (kitId: string, motivo: string) => ({ ...nada, semCalculo: { kitId, motivo } });
+    expect(faltasDoPacote('k', { k: k(['k']) })).toEqual(dele('k', 'ciclo'));
+    const fundo: Record<string, ProdutoParaDimensoes> = { fim: p() };
+    for (let i = 0; i <= PROFUNDIDADE_MAX_KIT + 1; i += 1) {
+      fundo[`k${i}`] = k([i > PROFUNDIDADE_MAX_KIT ? 'fim' : `k${i + 1}`]);
+    }
+    expect(faltasDoPacote('k0', fundo)).toEqual(dele('k0', 'profundidade'));
+    // A component that was read, and is not there, also at the bottom: it must leave the kit.
+    const semUm = { k: k(['a', 'sub']), a: p(), sub: k(['b']), b: null };
+    expect(faltasDoPacote('k', semUm)).toEqual(dele('k', 'inexistente'));
+  });
+
+  it('is not known while something is not loaded', () => {
+    expect(faltasDoPacote('a', {})).toBeNull();
+    expect(faltasDoPacote('a', { a: null })).toBeNull();
+    expect(faltasDoPacote('a', { a: p({ paiId: 'raiz' }) })).toBeNull();
+    expect(faltasDoPacote('k', { k: k(['a']) })).toBeNull();
+    // The parent of a variation with everything is not needed.
+    expect(faltasDoPacote('a', { a: p({ paiId: 'raiz', ...cheio }) })).toEqual(nada);
   });
 });
