@@ -22,7 +22,8 @@ import { checkedCallback, consoleApi, errorMessage } from '@/lib/erp-mcp/console
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 
 const permissions: Record<string, string> = {
-  'catalog.read': 'Consultar produtos, preços, anúncios, guias de tamanhos e notas do catálogo.',
+  'catalog.read':
+    'Consultar produtos, preços, anúncios, guias de tamanhos, notas do catálogo, contas de venda, categorias e unidades vendidas por período.',
   'catalog.propose': 'Preparar alterações para sua aprovação no ERP.',
   'context.write': 'Atualizar as notas do assistente onde as atualizações estiverem ativas.',
   'photos.stage': 'Enviar e consultar fotos privadas para revisão.',

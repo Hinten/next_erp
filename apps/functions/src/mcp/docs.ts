@@ -100,7 +100,7 @@ const shared: Record<string, string> = {
   ultimosDias:
     'Últimos dias corridos, contando hoje, de 1 a 731. Padrão: 30. Não use junto com inicio e fim.',
   inicio: 'Primeiro dia do período, AAAA-MM-DD, incluído. Informe junto com fim.',
-  fim: 'Último dia do período, AAAA-MM-DD, incluído. O período máximo é de 731 dias.',
+  fim: 'Último dia do período, AAAA-MM-DD, incluído. No máximo hoje. O período máximo é de 731 dias.',
   integracaoIds:
     'IDs das contas de venda, de opcoes_catalogo com tipo contas. Vazio considera todas as contas.',
   compararAnoAnterior:
@@ -316,6 +316,7 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - São unidades, nunca faturamento: não calcule receita a partir delas. Kits aparecem como seus componentes, pela composição atual.
 - posicao é o lugar no ranking completo do período, mesmo com filtro de nome ou categoria. totalUnidades e totalProdutos também são do período inteiro, sem esses filtros.
 - Com compararAnoAnterior, a lista continua sendo a dos mais vendidos do período pedido. variacaoPercentual null significa que não houve venda no ano anterior.
+- O período termina no máximo hoje. Para o mês atual, use hoje em fim, não o último dia do mês.
 - Períodos longos gastam mais do limite de chamadas por minuto. Prefira o menor período que responde à pergunta.
 
 ## Tabela de medidas

@@ -159,7 +159,11 @@ the totals match the ERP's `/relatorios/mais-vendidos` for outgoing `pago` and
 - `opcoes_catalogo` lists the account IDs (`contas`, needs integration read
   access) and category IDs (`categorias`, needs category read access).
 - The scan runs outside any transaction, between two authorization checks. Each
-  instance keeps a ranking (IDs and quantities only) for 15 minutes.
+  instance keeps a ranking (IDs and quantities only) for 15 minutes. After 100
+  seconds the tool answers with a request for a shorter period; the function
+  itself stops at 120.
+- The period cannot end after today (São Paulo date): days still to come would
+  be compared with complete days of last year.
 - It needs no new index. Both shapes are declared in `firestore.indexes.json`.
   Before the first deploy, prove on staging that they are used and note the time
   and read units, for 30 and for 731 days, with and without `--account`:

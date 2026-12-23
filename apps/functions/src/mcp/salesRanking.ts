@@ -27,7 +27,10 @@ import { McpError, type Tool } from './types';
 /** Two years, one of them a leap year, both ends included. */
 export const MAX_DIAS = 731;
 const MAX_VARIACOES = 20;
-const NAME_BATCH = 100;
+/** Four of the parallel reads of `readProdutoFields`. */
+const NAME_BATCH = 400;
+/** Answers before the 120 s limit of `erpMcp`, which would cut the connection instead. */
+export const SCAN_DEADLINE_MS = 100_000;
 const DAY_US = 86_400_000_000;
 
 const REGRA =
@@ -60,6 +63,10 @@ export function periodoPedido({ ultimosDias, inicio, fim }: Input, now: number):
     );
   if (fim > limite)
     throw new McpError('O período máximo é de ' + String(MAX_DIAS) + ' dias (dois anos).');
+  // A period still to come would be compared with complete days of last year.
+  const hoje = dataCivilNoFuso(now, FUSO_FISCAL);
+  if (fim > hoje)
+    throw new McpError('O período não pode passar de hoje (' + hoje + '). Use essa data em fim.');
   return { start: inicio, end: fim };
 }
 
@@ -85,28 +92,47 @@ const rankings = createReadCache<readonly (string | number)[], Ranking>({
 const scanCost = ({ startUs, endExclusiveUs }: OrderReportFilters) =>
   5 * Math.ceil((endExclusiveUs - startUs) / DAY_US / 90);
 
-function ranking(db: Firestore, actor: Principal, filters: OrderReportFilters) {
-  return rankings.get(
-    [filters.startUs, filters.endExclusiveUs, ...filters.accountIds],
-    async () => {
-      // Only a scan is charged, so a cached answer costs the call alone.
-      await consumeBudget(db, actor, scanCost(filters));
-      try {
-        return {
-          report: await loadTopProductsReport(db, pipelines, filters),
-          geradoEm: Date.now(),
-        };
-      } catch (err) {
-        // DEADLINE_EXCEEDED or RESOURCE_EXHAUSTED: the period holds too many orders.
-        if (isGrpcStatusError(err) && (err.code === 4 || err.code === 8))
-          throw new McpError(
-            'A consulta ficou grande demais. Use um período menor ou menos contas.',
-            { cause: err },
-          );
-        throw err;
-      }
-    },
+const consultaGrande = (cause?: unknown) =>
+  new McpError('A consulta ficou grande demais. Use um período menor ou menos contas.', { cause });
+
+/**
+ * The rankings of all `periods`, scanned in parallel. Only a scan is charged, so a
+ * cached answer costs the call alone, and all of them are charged at once before
+ * the first one starts: a refused comparison must not leave half of it running.
+ */
+async function loadRankings(db: Firestore, actor: Principal, periods: OrderReportFilters[]) {
+  let cost = 0;
+  // The cache starts a missing loader synchronously, so by the time this runs every
+  // uncached period has added its cost.
+  const charge = Promise.resolve().then(() => (cost ? consumeBudget(db, actor, cost) : undefined));
+  const loads = Promise.all(
+    periods.map((filters) =>
+      rankings.get([filters.startUs, filters.endExclusiveUs, ...filters.accountIds], async () => {
+        cost += scanCost(filters);
+        await charge;
+        try {
+          return {
+            report: await loadTopProductsReport(db, pipelines, filters),
+            geradoEm: Date.now(),
+          };
+        } catch (err) {
+          // DEADLINE_EXCEEDED or RESOURCE_EXHAUSTED: the period holds too many orders.
+          if (isGrpcStatusError(err) && (err.code === 4 || err.code === 8))
+            throw consultaGrande(err);
+          throw err;
+        }
+      }),
+    ),
   );
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(consultaGrande()), SCAN_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([loads, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function contas(db: Firestore, ids: readonly string[]) {
@@ -211,11 +237,11 @@ async function rank(db: Firestore, actor: Principal, input: Input, now: number) 
     throw new McpError(
       'Categoria não encontrada. Consulte os IDs em opcoes_catalogo com tipo categorias.',
     );
-  const [current, previous] = await Promise.all([
-    ranking(db, actor, periods.primary),
-    periods.comparison && ranking(db, actor, periods.comparison),
+  const [current, previous] = await loadRankings(db, actor, [
+    periods.primary,
+    ...(periods.comparison ? [periods.comparison] : []),
   ]);
-  const { report } = current;
+  const { report } = current!;
   const { chosen, truncado } = await select(db, report.rows, input);
   const labels = await readProdutoFields(
     db,
@@ -239,7 +265,7 @@ async function rank(db: Firestore, actor: Principal, input: Input, now: number) 
     unidadesAnoAnterior: unidades(then),
     variacaoPercentual: then === 0 ? null : Number((((now - then) / then) * 100).toFixed(1)),
   });
-  const parcial = periods.primaryDates.end >= dataCivilNoFuso(now, FUSO_FISCAL);
+  const parcial = periods.primaryDates.end === dataCivilNoFuso(now, FUSO_FISCAL);
   return {
     preview: {
       periodo: {
@@ -258,7 +284,7 @@ async function rank(db: Firestore, actor: Principal, input: Input, now: number) 
         : {}),
       todasAsContas: accounts.length === 0,
       contas: selected,
-      geradoEm: new Date(current.geradoEm).toISOString(),
+      geradoEm: new Date(current!.geradoEm).toISOString(),
       totalUnidades: unidades(report.totalQuantidade),
       totalProdutos: report.rows.length,
       ...(previous ? { totalAnoAnterior: unidades(previous.report.totalQuantidade) } : {}),

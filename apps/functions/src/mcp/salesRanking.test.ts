@@ -4,7 +4,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { PERM, PERMISSOES_RELATORIO_MAIS_VENDIDOS } from '@delfrance/auth';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { boundedJson, runTool } from './review';
-import { MAX_DIAS } from './salesRanking';
+import { MAX_DIAS, SCAN_DEADLINE_MS } from './salesRanking';
 import { McpError } from './types';
 
 /**
@@ -148,10 +148,20 @@ describe('best sellers: period', () => {
     [{ inicio: '2026-11-02', fim: '2026-11-01' }, 'inválido'],
     [{ inicio: '2026-02-30', fim: '2026-03-01' }, 'inválido'],
     [{ inicio: '2026-02-01', fim: '2026-02-30' }, 'inválido'],
+    [{ inicio: '2026-11-01', fim: '2026-11-16' }, 'hoje (2026-11-15)'],
+    [{ inicio: '2027-01-01', fim: '2027-01-31' }, 'hoje (2026-11-15)'],
   ])('refuses %j before reading orders', async (input, message) => {
     const { call, execute } = setup(catalog, []);
     await expect(call(input)).rejects.toThrow(message);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('accepts a period ending today, by the fiscal calendar', async () => {
+    // Already the 16th in UTC, still the 15th in São Paulo.
+    vi.setSystemTime(Date.UTC(2026, 10, 16, 2, 59));
+    const month = { inicio: '2026-11-01', fim: '2026-11-15' };
+    expect(await periodo(month)).toMatchObject({ ...month, parcial: true });
+    await expect(periodo({ ...month, fim: '2026-11-16' })).rejects.toThrow('2026-11-15');
   });
 });
 
@@ -220,7 +230,41 @@ describe('best sellers: cache and budget', () => {
   it('fits two compared years in the limit of one minute', async () => {
     const { call } = setup(catalog, []);
     await call({ ultimosDias: 731, compararAnoAnterior: true });
-    expect(auth.consumeBudget.mock.calls.map(([, , cost]) => cost)).toEqual([45, 45]);
+    expect(auth.consumeBudget.mock.calls.map(([, , cost]) => cost)).toEqual([90]);
+  });
+
+  it('charges only the uncached half of a comparison', async () => {
+    const { call, execute } = setup(catalog, []);
+    await call();
+    await call({ compararAnoAnterior: true });
+    await call({ compararAnoAnterior: true });
+    expect(auth.consumeBudget.mock.calls.map(([, , cost]) => cost)).toEqual([5, 5]);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('scans neither period of a comparison over the limit', async () => {
+    const { call, execute } = setup(catalog, []);
+    // The minute still has room for one of the two periods.
+    auth.consumeBudget.mockImplementation(async (_db, _actor, cost: number) => {
+      if (cost > 45) throw new McpError('Limite de chamadas');
+    });
+    await expect(call({ ultimosDias: 731, compararAnoAnterior: true })).rejects.toThrow('Limite');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('answers before the function is cut off, and keeps the late result', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const { call, execute } = setup(catalog, []);
+    let finish!: (value: { results: { data: () => Sale }[] }) => void;
+    execute.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const refused = expect(call()).rejects.toThrow('período menor');
+    await vi.advanceTimersByTimeAsync(SCAN_DEADLINE_MS);
+    await refused;
+    finish({ results: [{ data: () => sale('bone', 2) }] });
+    expect((await call()).preview.totalUnidades).toBe(2);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(auth.consumeBudget).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('never scans past the limit and never caches a failure', async () => {
@@ -307,6 +351,26 @@ describe('best sellers: answer', () => {
     expect(two.preview.truncado).toBe(false);
     expect((await call({ nome: 'meia', limite: 1 })).preview.truncado).toBe(true);
     expect((await call({ limite: 50 })).preview).toMatchObject({ truncado: true });
+  });
+
+  it('reads the names of a long ranking in parallel', async () => {
+    const sales = Array.from({ length: 1000 }, (_, i) => sale('p' + i, 1000 - i));
+    const docs = Object.fromEntries(sales.map((s) => ['produtos/' + s.produtoId, { nome: 'X' }]));
+    const { call, getAll } = setup(docs, [sales]);
+    await call();
+    const read = getAll.getMockImplementation()!;
+    getAll.mockClear();
+    let active = 0;
+    let peak = 0;
+    getAll.mockImplementation(async (...args) => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active -= 1;
+      return read(...args);
+    });
+    expect((await call({ nome: 'nenhum' })).preview.produtos).toEqual([]);
+    expect(getAll).toHaveBeenCalledTimes(10);
+    expect(peak).toBe(4);
   });
 
   it('compares with the same days of last year', async () => {
