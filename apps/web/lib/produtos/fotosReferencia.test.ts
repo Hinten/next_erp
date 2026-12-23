@@ -162,4 +162,17 @@ describe('escritasDeReferencias', () => {
     // No version read: `saveRecord` refuses it instead of deleting blind.
     expect(writes[2]!.guard!.baseline).toBeUndefined();
   });
+
+  it('a reload after a conflict on one photo unstages that photo only', () => {
+    const [, b] = escritasDeReferencias(
+      db,
+      'p1',
+      { arquivar: [], excluir: ['a', 'b', 'B'] },
+      context,
+    );
+    const recarregar = (valor: unknown) => b!.guard!.toFormValue(lida, valor);
+    expect(recarregar(['a', 'b', 'B'])).toEqual(['a', 'B']);
+    expect(recarregar(['b'])).toBeNull();
+    expect(recarregar(null)).toBeNull();
+  });
 });

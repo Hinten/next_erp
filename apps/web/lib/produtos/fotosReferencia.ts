@@ -145,11 +145,16 @@ export function escritasDeReferencias(
       TransactionWrite,
       { type: 'delete' }
     >['ref'];
-  const guard = {
+  const guard = (arquivoId: string) => ({
     label: 'Foto de referência',
     formField: CAMPO_REFERENCIAS,
-    toFormValue: () => null,
-  };
+    // The field lists EVERY staged deletion: reloading after a conflict on this
+    // photo must not unstage the others.
+    toFormValue: (_atual: unknown, valor: unknown) => {
+      const resto = ((valor as string[] | null) ?? []).filter((id) => id !== arquivoId);
+      return resto.length > 0 ? resto : null;
+    },
+  });
   const agora = nowMicros();
   const arquivadas = new Set(arquivar.map((a) => a.arquivoId));
   return [
@@ -164,7 +169,7 @@ export function escritasDeReferencias(
           origem: ORIGEM_FOTO_REFERENCIA.operador,
           propostaId: null,
         }),
-        guard: { ...guard, baseline: undefined, overwrite: true },
+        guard: { ...guard(arquivoId), baseline: undefined, overwrite: true },
       }),
     ),
     ...excluir
@@ -174,7 +179,7 @@ export function escritasDeReferencias(
         return {
           type: 'delete',
           ref: alvo,
-          guard: { ...guard, baseline: context.getBaseline(alvo.path) },
+          guard: { ...guard(id), baseline: context.getBaseline(alvo.path) },
         };
       }),
   ];
