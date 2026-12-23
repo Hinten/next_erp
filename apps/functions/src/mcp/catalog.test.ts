@@ -1214,6 +1214,43 @@ describe('kit', () => {
       expect(await avisos('b', componentes)).not.toMatch(/repete/);
     });
 
+    it('aceita uma variação exata de um componente com mais de 50 variações', async () => {
+      const grande = {
+        ...comTamanhos,
+        ...Object.fromEntries(
+          Array.from({ length: 49 }, (_, i) => [
+            'produtos/x' + String(i),
+            { nome: 'X', sku: 'X' + String(i), paiId: 'a' },
+          ]),
+        ),
+      };
+      expect(Object.values(grande).filter((row) => (row as Row).paiId === 'a')).toHaveLength(51);
+      const exata = [{ produtoId: 'c', quantidade: 2 }];
+      const fixo = { componentes: exata, kitTamanhoFixo: true };
+      const avisos = async (nome: string, input: Row, seed: Record<string, Row> = grande) =>
+        (await setup(seed).run(nome, input)).warnings?.join(' ') ?? '';
+
+      expect(await avisos('propor_produto', { ...identity, ...fixo })).toMatch(
+        /tamanhos fixos informados pelo agente: A-M/,
+      );
+      expect(
+        await avisos('propor_kit', { produtoId: 'p', ...fixo }, { ...grande, ...family }),
+      ).toMatch(/tamanhos fixos informados pelo agente: A-M/);
+
+      const criado = setup(grande);
+      const novo = await criado.run('propor_produto', { ...semMedidas, componentes: exata });
+      expect(novo.warnings?.join(' ')).toMatch(/repete a mesma variação .*\(A-M\)/);
+      novo.apply!();
+      const kit = {
+        produtoId: 'draft',
+        componentes: exata,
+        variacoes: ['draft-v1', 'draft-v2'].map((id) => ({ produtoId: id, componentes: exata })),
+      };
+      expect(await avisos('propor_kit', kit, { ...grande, ...criado.writes })).toMatch(
+        /repete a mesma variação .*\(A-M\)/,
+      );
+    });
+
     it('não avisa em propor_kit quando o componente tem uma variação só', async () => {
       const seed = { ...group, ...component };
       const criado = setup(seed);

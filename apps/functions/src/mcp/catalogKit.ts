@@ -102,11 +102,28 @@ export async function loadComponents(ctx: ToolContext, ids: string[]) {
       );
     return rows;
   }
+  // Whether a family has a choice to make. Two keys answer it: `members` reads every
+  // sibling and refuses a family above `MAX_VARIANTS`, whose exact variations are fine.
+  const escolhas = new Map<string, boolean>();
+  async function temVarias(id: string) {
+    const lida = cache.get(id);
+    if (lida) return lida.length > 1;
+    let varias = escolhas.get(id);
+    if (varias === undefined) {
+      const found = await ctx.tx.get(
+        produtoCollection.ref(ctx.db, {}).where('paiId', '==', id).select().limit(2),
+      );
+      varias = found.size > 1;
+      escolhas.set(id, varias);
+    }
+    return varias;
+  }
   return {
     products,
     resolved,
     measurements,
     members,
+    temVarias,
     port: createAdminProdutoPort(ctx, null, products),
   };
 }
@@ -276,8 +293,7 @@ async function comVariasOpcoes(components: Components, ids: string[]) {
   const nomes: string[] = [];
   for (const id of new Set(ids)) {
     const item = components.products.get(id);
-    if (item && (await components.members(item.data.paiId ?? id)).length > 1)
-      nomes.push(rotulo(item));
+    if (item && (await components.temVarias(item.data.paiId ?? id))) nomes.push(rotulo(item));
   }
   return nomes;
 }
