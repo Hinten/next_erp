@@ -230,6 +230,53 @@ describe('intFreteSchema — golden Flutter docs', () => {
     ).toBe(true);
     expect(intFreteSchema.safeParse({ ...base, horarioDeCorte: null }).success).toBe(true);
   });
+
+  it('keeps one default agency per carrier, pointing at the duplicate row', () => {
+    const base = {
+      tipo: 'melhorEnvios',
+      nome: 'X',
+      ativo: true,
+      filialIntegracaoFreteOuterRef: 'documents/filiais/f',
+      dataCadastro: 1718000000000,
+    };
+    const agencia = (companyId: number, agenciaId: number) => ({
+      companyId,
+      companyNome: `Transportadora ${companyId}`,
+      agenciaId,
+      agenciaNome: `Agência ${agenciaId}`,
+      uf: 'SP',
+      cidade: 'São Paulo',
+    });
+
+    const dup = intFreteSchema.safeParse({
+      ...base,
+      agenciasPadrao: [agencia(2, 195), agencia(9, 300), agencia(2, 196)],
+    });
+    expect(dup.success).toBe(false);
+    if (!dup.success) {
+      const issue = dup.error.issues.find((i) => i.message === 'Transportadora duplicada');
+      expect(issue?.path).toEqual(['agenciasPadrao', 2, 'companyId']);
+    }
+
+    // An unfinished row names what is missing, in the operator's words.
+    const vazia = intFreteSchema.safeParse({
+      ...base,
+      agenciasPadrao: [{ ...agencia(2, 195), agenciaId: null, agenciaNome: null, cidade: '' }],
+    });
+    expect(vazia.error?.issues.map((i) => i.message)).toEqual([
+      'Selecione a agência',
+      'Selecione a agência',
+      'Informe a cidade',
+    ]);
+
+    // Near-miss: two carriers may share an agency id — the ids are not one namespace here.
+    expect(
+      intFreteSchema.safeParse({ ...base, agenciasPadrao: [agencia(2, 195), agencia(9, 195)] })
+        .success,
+    ).toBe(true);
+    // A doc written before the field existed reads as "no default".
+    expect(intFreteSchema.parse(base).agenciasPadrao).toBeNull();
+  });
 });
 
 /* -------------------------------------------------------------------------- */

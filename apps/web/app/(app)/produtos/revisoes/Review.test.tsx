@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { buildFotoRefsFromArquivoId } from '@delfrance/schemas';
 import { UPTIN_CONFIRMATION, type MlUptinPreview } from '@delfrance/schemas/mercado-livre';
@@ -274,9 +274,13 @@ describe('catalog review', () => {
       .mockResolvedValue({ ...base, status: 'applied', revision: 9 });
     mount(base);
     expect(screen.getByText('Antiga')).toBeTruthy();
-    expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
-      '/produtos/abc/editar',
-    ]);
+    // The unsafe link is dropped; the produto opens from the header and from the bottom row.
+    expect(screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual(
+      [
+        ['Abrir produto', '/produtos/abc/editar'],
+        ['Abrir produto', '/produtos/abc/editar'],
+      ],
+    );
     expect(button('Aprovar versão 8').disabled).toBe(true);
     fireEvent.click(screen.getByLabelText('Conferi a composição do kit.'));
     fireEvent.click(button('Aprovar versão 8'));
@@ -380,6 +384,49 @@ describe('catalog review', () => {
     );
     expect(mocks.sync).toHaveBeenCalledWith(send);
     expect(mocks.sync).toHaveBeenCalledTimes(1);
+  });
+  it.each(['applied', 'rejected', 'changes'] as const)(
+    'still opens the produto of an edit once it is %s',
+    (status) => {
+      mount({ ...base, status, confirmations: [] });
+      const links = screen.getAllByRole('link', { name: 'Abrir produto' });
+      expect(links[0]!.getAttribute('href')).toBe('/produtos/abc/editar');
+    },
+  );
+  it('opens a new produto only once the approval created it', () => {
+    const created: Proposal = {
+      ...base,
+      tool: 'propor_produto',
+      preview: { produtoId: 'novo', antes: null, depois: {} },
+      links: ['/produtos/novo/editar'],
+    };
+    const { unmount } = mount({ ...created, status: 'rejected' });
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    unmount();
+    mount({ ...created, status: 'applied' });
+    expect(screen.getAllByRole('link', { name: 'Abrir produto' })[0]!.getAttribute('href')).toBe(
+      '/produtos/novo/editar',
+    );
+  });
+  it('opens each produto of a price proposal from its row', () => {
+    mount({
+      ...base,
+      tool: 'propor_precos',
+      links: [],
+      input: {},
+      preview: {
+        alteracoes: [
+          { nome: 'Camisa', produtoId: 'p1', precoAtual: 10, precoNovo: 12 },
+          { nome: 'Calça', produtoId: 'p2', precoAtual: 20, precoNovo: 22 },
+        ],
+      },
+    });
+    expect(screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual(
+      [
+        ['Camisa', '/produtos/p1/editar'],
+        ['Calça', '/produtos/p2/editar'],
+      ],
+    );
   });
   it('shows a proposal the agent withdrew as final, with its reason and no decision or edit', () => {
     mount({
@@ -526,6 +573,34 @@ describe('catalog review', () => {
     expect(screen.getByText('Removida da posição 1')).toBeTruthy();
     expect(screen.getByText('1 · Antes na posição 2')).toBeTruthy();
     expect(photo).not.toHaveBeenCalled();
+  });
+  it('shows the recipe of each variation of propor_kit by name, without opening anything', () => {
+    const side = (nome: string, componentes: unknown[]) => ({ nome, sku: nome, componentes });
+    mount({
+      ...base,
+      tool: 'propor_kit',
+      preview: {
+        produtoId: 'k',
+        antes: side('KIT', []),
+        depois: side('KIT', [{ produtoId: 'c', quantidade: 1 }]),
+        variacoes: [
+          {
+            produtoId: 'kp',
+            // Same name and quantity, another product: still a change.
+            antes: side('KIT-P', [{ produtoId: 'velho', quantidade: 2 }]),
+            depois: side('KIT-P', [{ produtoId: 'cp', quantidade: 2 }]),
+          },
+        ],
+        componentes: [
+          { produtoId: 'c', nome: 'Camisa', sku: 'CAM', custo: 10 },
+          { produtoId: 'cp', nome: 'Camisa P', sku: 'CAM-P', custo: 10 },
+          { produtoId: 'velho', nome: 'Camisa P', sku: 'OLD-P', custo: 9 },
+        ],
+      },
+    });
+    const table = screen.getByRole('table', { name: 'Componentes: KIT-P – KIT-P' });
+    expect(within(table).getByRole('cell', { name: 'CAM-P' })).toBeTruthy();
+    expect(screen.getByText('Composição atual: 2 × Camisa P')).toBeTruthy();
   });
   it('lists videos and attachments by name and never asks for a private photo', () => {
     const photo = vi.spyOn(consoleApi, 'photo');

@@ -17,7 +17,7 @@ discovery cannot reach.
   `[mercado-livre] preco: decisao` line per listing. **No direct test sibling** —
   exercised through `precoSync.test.ts` (its last describe covers the valve).
 - `precoValvula.ts` — the price VALVE (2026-12-18): the mode, the canary list and
-  the max-change bound, read from env. See "The valve" below.
+  the max-decrease bound, read from env. See "The valve" below.
 - `precoSync.ts` — the "Atualizar preços" bulk job core. Manual-only by design.
 - `precoReconciliacao.ts` — the links-side phase, reporting what the plan could
   not enumerate. ⚠️ **Since #1200 the walk and the classifier are not here**:
@@ -67,7 +67,7 @@ click on either button wrote live prices with no dry run and no bound on the mov
 |                                        | `dry-run`                                                                                                  | every gate runs on a fresh `GET /items`, nothing is written; a would-be write is a `SIMULADO` skip carrying both prices (the job's CSV is the census)                                    |
 |                                        | `on`                                                                                                       | writes, but only to listings the canary admits                                                                                                                                           |
 | `MERCADO_LIVRE_CANARIO_PRECO`          | unset (admits none) · `*` · a comma list of ML item ids and/or ERP produto ids (anchor or variation child) | which listings `on` may write; ignored in `dry-run`. A miss is `FORA_DO_CANARIO`, decided before the GET                                                                                 |
-| `MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT` | integer ≥ 1, default 30                                                                                    | the largest move, either direction, against EVERY price the write replaces (the item's and each legacy variation's); past it the listing is `VARIACAO_SUSPEITA`. There is no "off" value |
+| `MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT` | integer ≥ 1, default 30                                                                                    | the largest DECREASE, on ANY price the write replaces (the item's and each legacy variation's); past it the listing is `VARIACAO_SUSPEITA`. A rise has no limit. There is no "off" value |
 
 Anything other than the exact strings `on` / `dry-run` is `off`, with a warning
 in the log. ⚠️ **Set all three on BOTH surfaces** — the App Hosting backend (the
@@ -80,4 +80,21 @@ already holds: `EM_PROMOCAO` (`base_price` or `original_price` above `price` —
 price write silently removes the listing from most ML promotion types) and
 `DESCONTO_NO_FRETE` (the `shipping_discount_item` tag, which any price change
 forfeits). `PRECO_ATUAL_DESCONHECIDO` refuses a listing ML reports no price for,
-since the bound cannot be checked.
+since a rise cannot be told from a drop.
+
+⚠️ **The bound limits DECREASES only (Lucas, 2026-12-23).** A price may rise by any
+amount; until that date a rise past the bound was refused too. The env name, the
+`VARIACAO_SUSPEITA` code and the `variacaoMaxPct` log field are unchanged because
+they are deployed and stored. Two guards work together, and both judge
+EVERY current price the write would replace, never the item-level price alone:
+
+- without "Permitir baixar preços", no price may go down at all
+  (`PRECO_ANTIGO_MAIOR`);
+- with it, no price may go down by more than the bound (`VARIACAO_SUSPEITA`).
+
+On a legacy `variations[]` listing the row and the log line still show the
+ITEM-level price (`precoAnterior`, `precoAtual`, `variacaoPct`), so a refusal
+caused by one variation can sit beside a positive percentage: open the listing
+and look at the variations. The price to send is always positive: `precoDaTabela`
+drops a zero, negative or non-finite one while planning (`PRECO_NAO_ENCONTRADO`),
+and the bound refuses one again at send time.

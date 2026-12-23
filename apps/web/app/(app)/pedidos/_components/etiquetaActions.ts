@@ -15,9 +15,12 @@
  */
 import { type DocumentReference, type Firestore, getDoc, getDocs } from 'firebase/firestore';
 import {
+  type AgenciaPadrao,
   ESTADO_NFE,
   type Endereco,
   type EstadoFrete,
+  ESTADO_PEDIDO,
+  ESTADOS_FRETE_MERCADORIA_FORA,
   type Filial,
   type IntFrete,
   type IntegracaoFrete,
@@ -129,6 +132,28 @@ export function etiquetaRowState(input: EtiquetaRowStateInput): EtiquetaRowState
 }
 
 /**
+ * Whether the row of a pedido that already HOLDS a bought label also offers
+ * buying another one ("Comprar nova etiqueta…"). It is offered whenever the
+ * goods are still here, not only on a `cancelado` freight: Melhor Envio sends no
+ * event for an expired label, and a label whose payment failed leaves the
+ * freight untouched. The window then asks Melhor Envio what the label really is.
+ */
+export function podeComprarNovaEtiqueta(
+  tipo: IntegracaoFrete | null,
+  pedido: Pick<Pedido, 'estado' | 'freteInicial'>,
+): boolean {
+  const frete = pedido.freteInicial;
+  return (
+    tipo != null &&
+    freightCapsFor(tipo).canBuy &&
+    frete?.printLabelId != null &&
+    frete.externalOptionId != null &&
+    pedido.estado !== ESTADO_PEDIDO.cancelado &&
+    !ESTADOS_FRETE_MERCADORIA_FORA.has(frete.estado)
+  );
+}
+
+/**
  * Direction mismatch between the pedido and its frete — legacy port of the
  * `emitirOuImprimirFrete` pre-print confirm: printing a reverse label on a
  * saída (or a non-reverse one on an entrada) is usually a mistake, so the row
@@ -163,6 +188,13 @@ export type ResolveEtiquetaCartResult =
        * agency picker query. Empty address parts come through as null.
        */
       readonly remetente: { readonly estado: string | null; readonly cidade: string | null };
+      /** The customer posts this package, not the store. */
+      readonly reverso: boolean;
+      /**
+       * The integração's default agency per carrier. Always empty on a reverse
+       * shipment: the store's agency says nothing about where the CUSTOMER posts.
+       */
+      readonly agenciasPadrao: readonly AgenciaPadrao[];
     }
   | { readonly ok: false; readonly error: string };
 
@@ -345,5 +377,13 @@ export async function resolveEtiquetaCartInput(
     cidade: from?.city?.trim() || null,
   };
 
-  return { ok: true, payload, intFreteId: integracaoRef.id, remetente };
+  const reverso = frete.ehReverso ?? false;
+  return {
+    ok: true,
+    payload,
+    intFreteId: integracaoRef.id,
+    remetente,
+    reverso,
+    agenciasPadrao: reverso ? [] : (integracao.agenciasPadrao ?? []),
+  };
 }

@@ -366,7 +366,7 @@ const CODIGOS = [
   codigo(
     C.semFotos,
     {},
-    'Nenhuma foto do produto foi aceita pela loja. O produto continua oculto. Clique em Enviar para tentar de novo. Se continuar, troque as fotos no ERP.',
+    'Nenhuma foto do produto enviada pelo ERP está na loja. O produto continua oculto. Se houver um aviso sobre as fotos neste envio, siga o que ele pede. Depois, clique em Enviar de novo.',
   ),
   codigo(
     C.recusadoPelaLoja,

@@ -731,6 +731,63 @@ describe('processPriceSyncJob — per-item gates', () => {
     expect(db.docs(linkPath('prod-DOWN')).get('lnk-DOWN')).toMatchObject({ precoPublicado: 50 });
   });
 
+  // The uniform `variations[]` body lowers EVERY variation above the target, so
+  // the item-level price alone cannot answer "would this lower a price?".
+  it('gate 4 judges every variation: one above the target blocks the send unless baixarPreco', async () => {
+    const itens = {
+      // Item level 45 → 50 is a rise; variation 2 would fall 60 → 50.
+      MIX: mlItem('MIX', {
+        base_price: 45,
+        price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 60 },
+        ],
+      }),
+      // ML reports no item-level price at all: the variation still falls.
+      NOITEM: mlItem('NOITEM', {
+        base_price: null,
+        price: null,
+        variations: [{ id: 1, price: 60 }],
+      }),
+      // Near-miss: a variation already AT the target is not a decrease.
+      UP: mlItem('UP', {
+        base_price: 45,
+        price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 50 },
+        ],
+      }),
+    };
+    const fila = [draft('MIX'), draft('NOITEM'), draft('UP')];
+
+    const semBaixar = new FakeDb();
+    seedJob(semBaixar, 'jobMix', { planejamentoConcluido: true, fila });
+    const apiSem = makeApi(itens);
+    await processPriceSyncJob(
+      runDeps(semBaixar, apiSem),
+      { jobId: 'jobMix', integracaoId: CONTA },
+      0,
+    );
+
+    expect(apiSem.updateItem.mock.calls.map((c) => c[0])).toEqual(['UP']);
+    const skips = semBaixar.docs(JOBS_PATH).get('jobMix')!.skips as Array<{ code: string }>;
+    expect(skips.map((s) => s.code)).toEqual(['PRECO_ANTIGO_MAIOR', 'PRECO_ANTIGO_MAIOR']);
+
+    // The opt-in is what blocked them: with it, all three are written.
+    const comBaixar = new FakeDb();
+    seedJob(comBaixar, 'jobMix', { planejamentoConcluido: true, baixarPreco: true, fila });
+    const apiCom = makeApi(itens);
+    await processPriceSyncJob(
+      runDeps(comBaixar, apiCom),
+      { jobId: 'jobMix', integracaoId: CONTA },
+      0,
+    );
+
+    expect(apiCom.updateItem.mock.calls.map((c) => c[0])).toEqual(['MIX', 'NOITEM', 'UP']);
+  });
+
   it('gate 2 is variations-aware: ONE drifted variation price defeats the skip and gets the variations-body PUT', async () => {
     const db = new FakeDb();
     seedJob(db, 'jobDrift', { planejamentoConcluido: true, fila: [draft('DRIFT')] });
@@ -2502,16 +2559,39 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
     expect(api.updateItem).toHaveBeenCalledWith('MEMBER', { price: 50 });
   });
 
-  it('the max-change bound: exactly the limit passes, just past it is REFUSED (near-miss)', async () => {
+  it('a RISE has no limit: far past the bound it is still sent', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'vMaxUp', {
+      planejamentoConcluido: true,
+      fila: [draft('PAST', { preco: 130.04 }), draft('HUGE', { preco: 500 })],
+    });
+    seedLink(db, 'PAST');
+    seedLink(db, 'HUGE');
+    const api = makeApi({
+      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // +30.04 %
+      HUGE: mlItem('HUGE', { price: 100, base_price: 100 }), // +400 %
+    });
+
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxUp', integracaoId: CONTA }, 0);
+
+    expect(api.updateItem.mock.calls).toEqual([
+      ['PAST', { price: 130.04 }],
+      ['HUGE', { price: 500 }],
+    ]);
+    expect(db.docs(JOBS_PATH).get('vMaxUp')).toMatchObject({ enviados: 2, pulados: 0, falhas: 0 });
+  });
+
+  it('the max-decrease bound: exactly the limit passes, just past it is REFUSED (near-miss)', async () => {
     const db = new FakeDb();
     seedJob(db, 'vMax', {
       planejamentoConcluido: true,
-      fila: [draft('AT', { preco: 130 }), draft('PAST', { preco: 130.04 })],
+      baixarPreco: true, // the bound holds even when the run allows decreases
+      fila: [draft('AT', { preco: 70 }), draft('PAST', { preco: 69.96 })],
     });
     seedLink(db, 'AT');
     const api = makeApi({
-      AT: mlItem('AT', { price: 100, base_price: 100 }), // +30.00 %
-      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // +30.04 % — rounds to 30.0
+      AT: mlItem('AT', { price: 100, base_price: 100 }), // -30.00 %
+      PAST: mlItem('PAST', { price: 100, base_price: 100 }), // -30.04 % — rounds to -30.0
     });
 
     await processPriceSyncJob(runDeps(db, api), { jobId: 'vMax', integracaoId: CONTA }, 0);
@@ -2519,44 +2599,42 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
     expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['AT']);
     expect(codigos(db, 'vMax')).toEqual(['VARIACAO_SUSPEITA']);
     expect(linhasDe(db, 'vMax')).toContainEqual(
-      expect.objectContaining({ motivo: 'VARIACAO_SUSPEITA', preco: 130.04, precoAnterior: 100 }),
+      expect.objectContaining({ motivo: 'VARIACAO_SUSPEITA', preco: 69.96, precoAnterior: 100 }),
     );
   });
 
-  it('the bound holds for a DECREASE even when the run allows decreases', async () => {
+  it('MIXED variations: a big rise on one never hides a too-large drop on another', async () => {
+    const comVariacoes = (id: string, precos: number[]) =>
+      mlItem(id, {
+        price: precos[0],
+        base_price: precos[0],
+        variations: precos.map((price, i) => ({ id: i + 1, price })),
+      });
+    const itens = {
+      // Target 50. Variation 1 rises 150 % (the item-level price too).
+      DROP: comVariacoes('DROP', [20, 80]), // variation 2 falls 37.5 % > 30 %
+      NEAR: comVariacoes('NEAR', [20, 60]), // near-miss: variation 2 falls 16.7 %
+      RISE: comVariacoes('RISE', [20, 45]), // both rise
+    };
+    const fila = [draft('DROP'), draft('NEAR'), draft('RISE')];
+
+    // Decreases allowed: only the drop past the bound is refused.
     const db = new FakeDb();
-    seedJob(db, 'vMaxDown', {
-      planejamentoConcluido: true,
-      baixarPreco: true,
-      fila: [draft('HALF', { preco: 50 })],
-    });
-    const api = makeApi({ HALF: mlItem('HALF', { price: 100, base_price: 100 }) });
+    seedJob(db, 'vMix', { planejamentoConcluido: true, baixarPreco: true, fila });
+    const api = makeApi(itens);
+    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMix', integracaoId: CONTA }, 0);
 
-    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxDown', integracaoId: CONTA }, 0);
+    expect(api.updateItem.mock.calls.map((c) => c[0])).toEqual(['NEAR', 'RISE']);
+    expect(codigos(db, 'vMix')).toEqual(['VARIACAO_SUSPEITA']);
 
-    expect(api.updateItem).not.toHaveBeenCalled();
-    expect(codigos(db, 'vMaxDown')).toEqual(['VARIACAO_SUSPEITA']);
-  });
+    // Decreases not allowed: gate (4) refuses both listings where a price falls.
+    const dbSem = new FakeDb();
+    seedJob(dbSem, 'vMix', { planejamentoConcluido: true, fila });
+    const apiSem = makeApi(itens);
+    await processPriceSyncJob(runDeps(dbSem, apiSem), { jobId: 'vMix', integracaoId: CONTA }, 0);
 
-  it('a legacy variation far from the target trips the bound even when the item price is close', async () => {
-    const db = new FakeDb();
-    seedJob(db, 'vMaxVar', { planejamentoConcluido: true, fila: [draft('VARS')] });
-    seedLink(db, 'VARS');
-    const api = makeApi({
-      VARS: mlItem('VARS', {
-        price: 45,
-        base_price: 45,
-        variations: [
-          { id: 1, price: 45 },
-          { id: 2, price: 20 }, // the uniform body would move this one +150 %
-        ],
-      }),
-    });
-
-    await processPriceSyncJob(runDeps(db, api), { jobId: 'vMaxVar', integracaoId: CONTA }, 0);
-
-    expect(api.updateItem).not.toHaveBeenCalled();
-    expect(codigos(db, 'vMaxVar')).toEqual(['VARIACAO_SUSPEITA']);
+    expect(apiSem.updateItem.mock.calls.map((c) => c[0])).toEqual(['RISE']);
+    expect(codigos(dbSem, 'vMix')).toEqual(['PRECO_ANTIGO_MAIOR', 'PRECO_ANTIGO_MAIOR']);
   });
 
   it('no current price on ML → PRECO_ATUAL_DESCONHECIDO, never an unchecked write', async () => {
@@ -2606,7 +2684,8 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
     const db = new FakeDb();
     seedJob(db, 'vLog', {
       planejamentoConcluido: true,
-      fila: [draft('SEND'), draft('BIG', { preco: 90 })],
+      baixarPreco: true,
+      fila: [draft('SEND', { preco: 90 }), draft('BIG', { preco: 10 })],
     });
     const api = makeApi({ SEND: mlItem('SEND'), BIG: mlItem('BIG') });
 
@@ -2629,15 +2708,16 @@ describe('processPriceSyncJob — the price valve and its guards (precoValvula)'
         resultado: 'pulado',
         codigo: 'SIMULADO',
         itemId: 'SEND',
-        preco: 50,
+        preco: 90,
         precoAtual: 40,
-        variacaoPct: 25,
+        variacaoPct: 125, // a rise past the bound is an ordinary INFO line
+        variacaoMaxPct: 30,
       }),
     );
     // A refusal by a guard is a WARN, so a log filter on severity finds it.
     expect(logSpy.warn).toHaveBeenCalledWith(
       '[mercado-livre] preco: decisao',
-      expect.objectContaining({ codigo: 'VARIACAO_SUSPEITA', itemId: 'BIG', variacaoPct: 125 }),
+      expect.objectContaining({ codigo: 'VARIACAO_SUSPEITA', itemId: 'BIG', variacaoPct: -75 }),
     );
   });
 });

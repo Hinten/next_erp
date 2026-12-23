@@ -1233,15 +1233,22 @@ and the job's START) and `functions/.env.deploy` + the CI secret
 `FUNCTIONS_ENV_SHOPEE` (the job's DRAIN). A job started under `dry-run` and
 drained under `off` fails at its first drain dispatch; the reverse sends.
 
-**The change cap (G6b).** `SHOPEE_PRECO_MAX_ALTA_PCT` /
-`SHOPEE_PRECO_MAX_QUEDA_PCT` (default 50 each; an explicit `0` turns that side
-off; blank, non-integer or negative read as the default, so a typo never
-removes the guard). After G6 and before the ratio, any model the decision
-WOULD send whose target is more than the cap above or below its CURRENT
-Shopee price (`original_price`) refuses the whole item, `falha` /
-`variacao-suspeita` with `erp:variacao-suspeita`, the way G7 does: a family
-with one wrong row is a family whose prices nobody vouches for. The compare is
-in integer centavos and strict (exactly +50 % passes). An unreadable current
+**The change cap (G6b): drops only, by default** (Lucas's decision,
+2026-12-23; until then both directions defaulted to 50).
+
+| direction | variable                     | default  | blank / non-integer / negative                 | explicit `0` | a positive value |
+| --------- | ---------------------------- | -------- | ---------------------------------------------- | ------------ | ---------------- |
+| drop      | `SHOPEE_PRECO_MAX_QUEDA_PCT` | 50       | the default, 50 — a typo never removes the cap | no cap       | that cap, in %   |
+| increase  | `SHOPEE_PRECO_MAX_ALTA_PCT`  | 0 = none | the default, no cap                            | no cap       | that cap, in %   |
+
+After G6 and before the ratio, any model the decision WOULD send whose target
+moves past the cap of its direction from its CURRENT Shopee price
+(`original_price`) refuses the whole item, `falha` / `variacao-suspeita` with
+`erp:variacao-suspeita`, the way G7 does: a family with one wrong row is a
+family whose prices nobody vouches for. Under the defaults an increase of any
+size passes this gate (the ratio still judges the listing), and a drop meets it
+only with `baixarPreco`, because G6 holds every other one. The compare is
+in integer centavos and strict (exactly −50 % passes). An unreadable current
 price is not judged (nothing to compare; it reaches G6b only with
 `baixarPreco`). `variacao-suspeita` is NOT in `MOTIVOS_QUE_CARIMBAM`: the
 operator fixes the tabela, and the next run decides afresh.

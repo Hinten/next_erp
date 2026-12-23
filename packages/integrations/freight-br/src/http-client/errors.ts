@@ -119,7 +119,7 @@ export class FreightValidationError extends FreightHttpError {
 }
 
 /**
- * 409 `{ code: 'ME_LABEL_TERMINAL' }` — the label is canceled/suspended at
+ * 409 `{ code: 'ME_LABEL_TERMINAL' }` — the label is canceled/expired/suspended at
  * Melhor Envio, so the buy pipeline can't continue. Distinct from
  * `FreightReauthRequiredError` (also 409): the UI prompts the user to generate
  * a fresh label rather than to reconnect the account.
@@ -177,6 +177,22 @@ export class FreightEtiquetaDesvinculadaError extends FreightHttpError {
     this.name = 'FreightEtiquetaDesvinculadaError';
     this.printLabelId = etiqueta.printLabelId;
     this.printUrl = etiqueta.printUrl;
+  }
+}
+
+/** `412` — the confirmed replacement of the pedido's label was refused. */
+export const FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA = 'ME_SUBSTITUICAO_RECUSADA';
+
+/**
+ * `412 { code: 'ME_SUBSTITUICAO_RECUSADA', motivo }` — the operator confirmed
+ * buying a new label over the old one and the server found it may not: the old
+ * label is still good, the pedido holds another label by now, or the pedido
+ * itself no longer allows it. NOTHING was paid. The message says which.
+ */
+export class FreightSubstituicaoRecusadaError extends FreightHttpError {
+  constructor(message: string, body: unknown) {
+    super(message, 412, body);
+    this.name = 'FreightSubstituicaoRecusadaError';
   }
 }
 
