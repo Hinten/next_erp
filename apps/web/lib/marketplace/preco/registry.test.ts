@@ -14,6 +14,7 @@ import {
   suportePrecoDoCanal,
   vereditoComLiberacao,
 } from './registry';
+import { suporteEstoqueDoCanal } from '../estoque/registry';
 import { amazonPriceProvider } from './providers/amazon';
 import { lojaIntegradaPriceProvider } from './providers/lojaIntegrada';
 import { mercadoLivrePriceProvider } from './providers/mercadoLivre';
@@ -33,11 +34,10 @@ function input(over: Partial<PricePushInput> = {}): PricePushInput {
 }
 
 /**
- * Every tipo the caps table does not clear, with the reason it gives. Amazon sits
- * here although it HAS a provider row (its step 13, ahead of its step-22 caps
- * flip): the caps answer first, so it still falls back. Loja Integrada left this
- * table through the price-only release (`PRECO_LIBERADO_ANTES_DO_FLIP`, pinned in
- * its own block below), not through a caps flip.
+ * Every tipo this registry does not serve, with the reason the caps give. Loja
+ * Integrada and Amazon left this table through the price-only release
+ * (`PRECO_LIBERADO_ANTES_DO_FLIP`, pinned in its own block below), not through a
+ * caps flip.
  *
  * Written out rather than derived: a test that loops the constant it validates
  * passes for any content. The coverage assertion below is what keeps it
@@ -54,17 +54,9 @@ const NAO_SUPORTADOS: ReadonlyArray<readonly [IntegracaoTipo, MotivoNaoSuportado
   [INTEGRACAO_TIPO.facebook, 'canal-nao-pesquisado'],
   [INTEGRACAO_TIPO.magalu, 'canal-nao-pesquisado'],
   [INTEGRACAO_TIPO.tiktok, 'canal-nao-pesquisado'],
-  // ⚠️ Amazon is the near-miss of the lines above, and the only tipo on the
-  // other side of them: its Phase 0 survey answered this capability `'sim'`, so
-  // the honest reason is that WE have not built the channel — not that nobody
-  // has looked. Shopee left this table in step 21 (#1529) and flipped at step 22
-  // (#1530); Loja Integrada left it through its price-only release (2026-12-21).
-  // Amazon already has its row too (rows-first, pinned below); the caps answer
-  // first. It flips `implementado` at its own step 22
-  // (`.master_plans/amazon/amazon-marketplace-integration.md` step 22), and that
-  // flip re-points this example. The arm itself is pinned table-free in
-  // `suporteCanal.test.ts:16-25`.
-  [INTEGRACAO_TIPO.amazon, 'canal-nao-implementado'],
+  // No tipo answers `'canal-nao-implementado'` here any more: the two channels
+  // still in that state at the caps level are the released ones. The arm itself is
+  // pinned table-free in `suporteCanal.test.ts`.
 ];
 
 describe('resolvePricePushProvider', () => {
@@ -83,7 +75,8 @@ describe('resolvePricePushProvider', () => {
           (t) =>
             t !== INTEGRACAO_TIPO.mercadoLivre &&
             t !== INTEGRACAO_TIPO.shopee &&
-            t !== INTEGRACAO_TIPO.lojaIntegrada,
+            t !== INTEGRACAO_TIPO.lojaIntegrada &&
+            t !== INTEGRACAO_TIPO.amazon,
         ),
       ),
     );
@@ -112,20 +105,14 @@ describe('resolvePricePushProvider', () => {
     );
   });
 
-  it('Amazon has its row, and STILL resolves to the placeholder until the step-22 flip', async () => {
-    // The rows-first middle state: the row exists, the caps say "not built", and
-    // the caps answer first. Red the day Amazon's `implementado` flips — then
-    // this test becomes "routes Amazon to its provider", like Shopee's above.
-    expect(PROVIDERS[INTEGRACAO_TIPO.amazon]).toBe(amazonPriceProvider);
-    const provider = resolvePricePushProvider(INTEGRACAO_TIPO.amazon);
-    expect(provider).not.toBe(amazonPriceProvider);
-    expect(provider.tipos).toEqual([]);
-    const res = await provider.enviarPreco(
-      input({
-        integracao: { id: 'c9', nome: 'Conta', tipo: INTEGRACAO_TIPO.amazon, ativo: true },
-      }),
-    );
-    expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo: 'canal-nao-implementado' });
+  it('routes Amazon to its provider, released ahead of its step-22 caps flip', () => {
+    // As Loja Integrada below: the CAPS still say "not built", the release opens it.
+    expect(vereditoCanal('preco', INTEGRACAO_TIPO.amazon, PROVIDERS)).toEqual({
+      suportado: false,
+      motivo: 'canal-nao-implementado',
+    });
+    expect(suportePrecoDoCanal(INTEGRACAO_TIPO.amazon)).toEqual({ suportado: true });
+    expect(resolvePricePushProvider(INTEGRACAO_TIPO.amazon)).toBe(amazonPriceProvider);
   });
 
   it('routes Loja Integrada to its provider, released ahead of its step-22 caps flip', () => {
@@ -161,38 +148,43 @@ describe('enviarPrecoParaIntegracao — the shared gates', () => {
       input({
         integracao: {
           id: 'c9',
-          nome: 'Amazon BR',
-          tipo: INTEGRACAO_TIPO.amazon,
+          nome: 'Magalu BR',
+          tipo: INTEGRACAO_TIPO.magalu,
           ativo: true,
         },
       }),
     );
     expect(res.rows).toHaveLength(1);
-    expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo: 'canal-nao-implementado' });
+    expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo: 'canal-nao-pesquisado' });
     // It must name the channel — "not supported" alone is not actionable.
-    expect(res.rows[0]!.mensagem).toContain('Amazon BR');
-    // ⚠️ The near-miss: "we have not built it" must not read as "the provider
-    // cannot", and must not read as "nobody checked" either — Amazon's Phase 0
-    // survey answered `enviarPreco` `'sim'`. Amazon flips `implementado` at ITS
-    // step 22 (`.master_plans/amazon/amazon-marketplace-integration.md`), and that
-    // flip re-points this example (Loja Integrada left it through its price-only
-    // release). The arm itself is pinned table-free in `suporteCanal.test.ts:16-25`.
-    expect(res.rows[0]!.mensagem).toContain('ainda não foi implementado');
-    expect(res.rows[0]!.mensagem).not.toContain('não oferece');
-    expect(res.rows[0]!.mensagem).not.toContain('ainda não foi verificado');
+    expect(res.rows[0]!.mensagem).toContain('Magalu BR');
+    // ⚠️ The near-miss: "nobody checked" must not read as "the provider cannot",
+    // and must not read as "we have not built it" either (Magalu has had no Phase 0
+    // survey). Each arm is pinned table-free in `suporteCanal.test.ts`.
+    expect(res.rows[0]!.mensagem).toContain('ainda não foi verificado');
+    expect(res.rows[0]!.mensagem).not.toContain('o Magalu não oferece');
+    expect(res.rows[0]!.mensagem).not.toContain('ainda não foi implementado');
     // And it names the OPERATION, so the stock twin's sentence is distinguishable.
     expect(res.rows[0]!.mensagem).toContain('envio de preços');
   });
 });
 
 describe('the price-only release ahead of a caps flip (PRECO_LIBERADO_ANTES_DO_FLIP)', () => {
-  it('releases exactly Loja Integrada — Amazon, the same middle state, is NOT released', () => {
+  it('releases exactly Loja Integrada and Amazon', () => {
     // Written out, never derived from the set it checks.
-    expect([...PRECO_LIBERADO_ANTES_DO_FLIP]).toEqual([INTEGRACAO_TIPO.lojaIntegrada]);
-    expect(suportePrecoDoCanal(INTEGRACAO_TIPO.amazon)).toEqual({
-      suportado: false,
-      motivo: 'canal-nao-implementado',
-    });
+    expect([...PRECO_LIBERADO_ANTES_DO_FLIP]).toEqual([
+      INTEGRACAO_TIPO.lojaIntegrada,
+      INTEGRACAO_TIPO.amazon,
+    ]);
+  });
+
+  it('is PRICE only: the same two channels stay closed in the stock registry', () => {
+    for (const tipo of [INTEGRACAO_TIPO.lojaIntegrada, INTEGRACAO_TIPO.amazon]) {
+      expect(suporteEstoqueDoCanal(tipo), String(tipo)).toEqual({
+        suportado: false,
+        motivo: 'canal-nao-implementado',
+      });
+    }
   });
 
   const LIBERADOS: ReadonlySet<IntegracaoTipo> = new Set([INTEGRACAO_TIPO.lojaIntegrada]);

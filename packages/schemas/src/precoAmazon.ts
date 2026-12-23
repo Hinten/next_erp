@@ -155,7 +155,8 @@ export const FRACAO_REDUCAO_EM_MASSA_PRECO_AMAZON = 0.5;
 /**
  * The mass-decrease stop's per-SKU drop: one `our_price` falling by MORE than
  * this fraction of its live value stops the run (a decimal slip such as
- * 199.90 → 19.99). Falling by exactly half does not.
+ * 199.90 → 19.99). Falling by exactly half does not. ⚠️ It is ALSO the drop
+ * limit of a MANUAL push, where it refuses that one SKU: changing it moves both.
  */
 export const QUEDA_MAXIMA_PRECO_AMAZON = 0.5;
 

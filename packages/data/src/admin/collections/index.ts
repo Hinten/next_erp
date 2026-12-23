@@ -38,6 +38,7 @@ export {
   relatorioBalancoCollection,
 } from './balancoCollection';
 export { historicoEstoqueCollection } from './historicoEstoqueCollection';
+export { fotoReferenciaCollection } from './fotoReferenciaCollection';
 export { historicoModificacaoCollection } from './historicoModificacaoCollection';
 export { historicoModificacaoPedidoCollection } from './historicoModificacaoPedidoCollection';
 export { tabelaDeMedidasCollection } from './tabelaDeMedidasCollection';

@@ -22,11 +22,9 @@ import type { PricePushChannelResult, PricePushInput, PricePushProvider } from '
  *
  * ⚠️ The Amazon and Loja Integrada rows are registered AHEAD of their caps flips
  * (each channel's master plan step 13 → step 22, the Shopee rows-first
- * precedent): `resolvePricePushProvider` asks the caps first, so Amazon's row
- * stays unreachable — every Amazon conta still gets the `canal-nao-implementado`
- * placeholder — until its step 22 flips `implementado`. Loja Integrada's row is
- * reachable ahead of its flip through ONE named price-only release
- * (`PRECO_LIBERADO_ANTES_DO_FLIP`, below). `caps/registriesAlinhadas.test.ts`
+ * precedent). `resolvePricePushProvider` asks the caps first, so a rows-first row
+ * is unreachable by itself; both are reachable ahead of their flips through ONE
+ * named price-only release (`PRECO_LIBERADO_ANTES_DO_FLIP`, below). `caps/registriesAlinhadas.test.ts`
  * pins the caps-level middle state of both, one pair per row.
  */
 export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, PricePushProvider>>> =
@@ -52,17 +50,24 @@ export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, PricePushProvide
  * of `/produtos` "Enviar preços" — while the channel's step 22, gated on publish
  * and pause being built, still keeps `implementado` false.
  *
- * Nothing else of the channel opens: the stock push, the pause, the `/canais`
+ * Amazon, the owner's decision (2026-12-23): the same shape. Its backend valve and
+ * canary list decide what is written, an operator's click is the only way a price
+ * reaches it, and a manual push there refuses a drop of more than half. The
+ * release opens the Amazon rows of `/produtos` "Enviar preços"; the conta page's
+ * "Atualizar preços" never asked this registry.
+ *
+ * Nothing else of either channel opens: the stock push, the pause, the `/canais`
  * badge and the caps panel read the caps or their own registry's verdict, never
  * this set. `caps/registriesAlinhadas.test.ts` keeps pinning (preco, Loja
- * Integrada) as `canal-nao-implementado` at the CAPS level (`vereditoCanal`),
- * which this release does not change.
+ * Integrada) and (preco, Amazon) as `canal-nao-implementado` at the CAPS level
+ * (`vereditoCanal`), which this release does not change.
  *
  * Delete a channel's entry with its step-22 flip (the release is then a no-op
  * for it, and `registry.test.ts` goes red to say so).
  */
 export const PRECO_LIBERADO_ANTES_DO_FLIP: ReadonlySet<IntegracaoTipo> = new Set<IntegracaoTipo>([
   INTEGRACAO_TIPO.lojaIntegrada,
+  INTEGRACAO_TIPO.amazon,
 ]);
 
 /**

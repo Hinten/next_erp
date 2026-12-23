@@ -392,7 +392,8 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   answer's `emMs` is past it, so a lost answer still reads as a recent send. Under
   `AMAZON_PRECO_SO_VALIDACAO=1` the PATCH is a `VALIDATION_PREVIEW`: no record, no write-back, no
   check. Decide stores the plan BEFORE any enqueue (a retry reuses it), and its mass-decrease stop
-  comes before any send.
+  comes before any send. A MANUAL push alone has a per-SKU drop limit (over 50 %, or an unreadable
+  live price: refused, even with consent).
 - The routes are enqueue-only and VALVE-BLIND: none of them, the body, the claim module or the
   selection read names a valve, a canary or the preview flag, comments included
   (`estrutura.test.ts`).
