@@ -96,6 +96,15 @@ const shared: Record<string, string> = {
   limite: 'Quantidade máxima de resultados.',
   modo: 'automatico tenta todos os tipos; nome, codigo (SKU ou GTIN), documento (ID) e anuncio restringem a busca.',
   prefixo: 'Início do nome para filtrar. Vazio lista tudo.',
+  // Best sellers
+  ultimosDias:
+    'Últimos dias corridos, contando hoje, de 1 a 731. Padrão: 30. Não use junto com inicio e fim.',
+  inicio: 'Primeiro dia do período, AAAA-MM-DD, incluído. Informe junto com fim.',
+  fim: 'Último dia do período, AAAA-MM-DD, incluído. O período máximo é de 731 dias.',
+  integracaoIds:
+    'IDs das contas de venda, de opcoes_catalogo com tipo contas. Vazio considera todas as contas.',
+  compararAnoAnterior:
+    'true mostra também as unidades do mesmo período do ano anterior e a variação percentual.',
   depositoId: 'ID do depósito onde conferir a disponibilidade dos componentes.',
   // Files
   base64: 'Conteúdo do arquivo em base64. Use só em arquivos pequenos; prefira file.',
@@ -121,7 +130,12 @@ const perTool: Record<string, string> = {
   'simular_variacoes:nome': 'Nome base de um produto ainda não cadastrado.',
   'simular_variacoes:sku': 'SKU base de um produto ainda não cadastrado.',
   'opcoes_catalogo:tipo':
-    'variacoes lista grupos e opções de variação; precos lista as listas de preço ativas.',
+    'variacoes lista grupos e opções de variação; precos lista as listas de preço ativas; contas lista as contas de venda (integracaoId); categorias lista as categorias de produto (categoriaId).',
+  'listar_mais_vendidos:nome':
+    'Só produtos cujo nome tem todas estas palavras, sem diferenciar maiúsculas nem acentos. Filtra o produto pai.',
+  'listar_mais_vendidos:categoriaId':
+    'Só produtos desta categoria exata, de opcoes_catalogo com tipo categorias. Não inclui subcategorias.',
+  'listar_mais_vendidos:limite': 'Quantos produtos mostrar, de 1 a 50. Padrão: 10.',
   'propor_produto:tabelaMedidas':
     'Tabela de medidas do produto, gravada junto com ele na aprovação. Para produtos com variações de tamanho; cada tamanho precisa de uma linha na guia. Omita se não houver tabela adequada.',
   'propor_produto:tabelaMedidas.integracaoId':
@@ -294,6 +308,15 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Um produto sem variações tem um único filho implícito, mantido pelo ERP. Edite sempre o pai.
 - Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; num produto novo, informe nome, SKU, GTIN e código no fornecedor de cada variação em detalhesVariacoes; num produto existente, use propor_alteracao_variacoes.
 - As variações vêm de grupos (ex.: Cor, Tamanho) e suas opções. O ERP gera uma variação por combinação. Para incluir combinações use propor_variacoes, sempre listando também as opções já existentes. O MCP não remove variações.
+
+## Mais vendidos
+- listar_mais_vendidos mostra o ranking de um período em unidades. Só consulta: não cria proposta nem altera produto.
+- Para uma conta, um canal ou uma categoria, consulte antes os IDs em opcoes_catalogo (tipo contas ou categorias). Se o operador citar um canal com mais de uma conta, use todas as contas dele ou pergunte.
+- Diga ao operador o período usado e as contas consideradas, e repasse todos os warnings.
+- São unidades, nunca faturamento: não calcule receita a partir delas. Kits aparecem como seus componentes, pela composição atual.
+- posicao é o lugar no ranking completo do período, mesmo com filtro de nome ou categoria. totalUnidades e totalProdutos também são do período inteiro, sem esses filtros.
+- Com compararAnoAnterior, a lista continua sendo a dos mais vendidos do período pedido. variacaoPercentual null significa que não houve venda no ano anterior.
+- Períodos longos gastam mais do limite de chamadas por minuto. Prefira o menor período que responde à pergunta.
 
 ## Tabela de medidas
 - Um produto com variações de tamanho (roupas, calçados) usa uma tabela de medidas. A tabela vale para o produto inteiro, em todas as contas e canais.
