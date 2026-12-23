@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EntradaFichaAmazon } from '../produto/collection/amazonLinkDocs';
 import { FONTE_VALOR_FICHA_AMAZON } from '../produto/collection/amazonLinkFicha';
-import { MOTIVO_TEXTO_JSON_AMAZON as M, valoresDaFichaAmazon } from './index';
+import { MOTIVO_TEXTO_JSON_AMAZON as M, lerTextoJsonAmazon, valoresDaFichaAmazon } from './index';
 
 type Entrada = EntradaFichaAmazon<{ readonly valor: string | null; readonly base: null }>;
 
@@ -36,6 +36,18 @@ describe('the values of a stored draft', () => {
     expect(ilegiveis).toEqual([{ atributo: 'frase', motivo: M.naoCanonico, bruto: ruim.bruto }]);
     // The same object: a writer that carries it back changes nothing.
     expect(ilegiveis[0]?.bruto).toBe(ruim.bruto);
+  });
+
+  it('a bad `base` is not listed, and hides nothing: the value itself can be read', () => {
+    const comBase = (atributo: string, valor: string | null, base: string) => {
+      const guardado = { valor, base: { valor: base } };
+      return { atributo, tipo: 'valida', valor: guardado, bruto: guardado } as const;
+    };
+    const entradas = [comBase('loja', '1', '{ "x":1}'), comBase('frase', null, 'null')];
+    expect(valoresDaFichaAmazon(entradas)).toEqual({ valores: { loja: 1 }, ilegiveis: [] });
+    // Whoever compares it reads it, and sees that it is bad.
+    const lidas = entradas.map(({ valor }) => lerTextoJsonAmazon(valor.base.valor).tipo);
+    expect(lidas).toEqual(['malformado', 'malformado']);
   });
 
   it('a bad entry is listed with no reason of a text', () => {

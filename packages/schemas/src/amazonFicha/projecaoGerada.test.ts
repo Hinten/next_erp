@@ -43,6 +43,7 @@ function esquemaGerado(nivel: number): Objeto {
     ...(tipo && { type: tipo }),
     ...(tipo !== 'string' && { properties: { [um(NOMES)]: dentro(), [um(NOMES)]: dentro() } }),
     ...(tipo === 'array' && { items: chance(0.05) ? [dentro()] : dentro() }),
+    ...(tipo === 'array' && chance(0.3) && { contains: chance(0.05) ? 3 : dentro() }),
     ...(chance(0.4) && { required: chance(0.05) ? 'a' : nomes() }),
     ...(chance(0.15) && referencia()),
     ...(chance(0.2) && { allOf: chance(0.05) ? {} : [dentro(), dentro()] }),
