@@ -160,7 +160,7 @@ export interface ExtrasDoEnvelopeLi {
   readonly encontrados?: number;
   /** Why a listing cannot be sent, on `LI_ANUNCIO_RECUSADO` only. */
   readonly recusas?: NonNullable<ErroContaLojaIntegrada['recusas']>;
-  /** The stored listing card's stamp; a `null` is sent (a stored card nobody confirmed). */
+  /** The stored listing card's stamp; a `null` (it has none) is sent. */
   readonly fichaEm?: number | null;
 }
 

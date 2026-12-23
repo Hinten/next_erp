@@ -869,13 +869,15 @@ None of these is a secret and none belongs in Secret Manager. They are read at
 runtime by this nested codebase from the file below. A FEW are also read by the
 `apps/loja-integrada` App Hosting backend, from its own console copy: the read
 switch `LOJA_INTEGRADA_CHAMADAS` (the credential, catalogue, paid re-check and
-import-start routes, and the manual stock and price pushes, PRs 12-h and 13-g),
-`LOJA_INTEGRADA_MODO_ESTOQUE` (both stock routes, since PR 12-h),
-`LOJA_INTEGRADA_MODO_PRECO` (both price routes, since PR 13-g) and
+import-start routes, the manual stock and price pushes, PRs 12-h and 13-g, and
+the listing send, step 11), `LOJA_INTEGRADA_MODO_ESTOQUE` (both stock routes,
+since PR 12-h, and the listing send), `LOJA_INTEGRADA_MODO_PRECO` (both price
+routes, since PR 13-g, and the listing send), `LOJA_INTEGRADA_MODO_ANUNCIO` and
+the anúncio, price and stock canary lists (the listing send) and
 `LOJA_INTEGRADA_TASKS_REGION` / `LOJA_INTEGRADA_TASKS_DISABLED` (that backend's
-own Cloud Tasks producers, PR 12-h). Set the switch and each valve ALIKE on both
-surfaces (the comments below say when); the tasks pair is per surface. Every
-other variable here is read by this codebase ONLY, so a value set in
+own Cloud Tasks producers, PR 12-h). Set the switch, each valve and those lists
+ALIKE on both surfaces (the comments below say when); the tasks pair is per
+surface. Every other variable here is read by this codebase ONLY, so a value set in
 `apphosting.yaml` or the console would be read by nothing and fail silently
 (`apps/loja-integrada/apphosting.yaml`'s comment rows list what that backend
 reads). The root `.env.example` lists the valves, the canary lists and the
@@ -903,8 +905,8 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # plan §5 item 1, root CLAUDE.md rule 8) made by a person after the legacy app is
 # OFF, and it must be set ALIKE here and in the App Hosting console of
 # apps/loja-integrada, whose credential routes read it too (and, since PR
-# 12-h, the manual stock push and, since PR 13-g, the manual price push, which
-# refuse with it off). Since PR 13-f2 it
+# 12-h, the manual stock push, since PR 13-g the manual price push and, since
+# step 11, the listing send, which refuse with it off). Since PR 13-f2 it
 # also starts the nightly reconcile's by-id price reads whenever the price valve
 # is set (no store write under `dry-run`; a 401/403 still parks the conta).
 # LOJA_INTEGRADA_CHAMADAS=on
@@ -916,7 +918,7 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # nowhere else, so any other value names a queue that does not exist: every
 # enqueue is dropped while it reports success (#1108). If you set it at all, set
 # it to exactly the FUNCTIONS_REGION the deploying shell exported. App Hosting's
-# own copy (a CONSOLE value of that backend since PR 12-h, whose stock and price
+# own copy (a CONSOLE value of that backend since PR 12-h, whose operator
 # routes enqueue: "App Hosting enqueues since PR 12-h" below) must equal the
 # same region.
 # LOJA_INTEGRADA_TASKS_REGION=
@@ -977,8 +979,9 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # trigger's depósito arm (PR 12-g); it reads LOJA_INTEGRADA_CANARIO_ESTOQUE in
 # the send run and the daily reconcile only (below). Since PR 12-h the App
 # Hosting backend reads LOJA_INTEGRADA_MODO_ESTOQUE too (its two stock routes
-# answer 503 with it `off`; the canary list is parsed there with the valve but
-# never applied): `off` (or
+# answer 503 with it `off`, and parse the canary list with it but never apply
+# it; since step 11 its listing send reads both, to refuse a new variation whose
+# stock could not follow): `off` (or
 # unset) makes every stock run, every trigger event, every fan-out and every
 # reconcile slice return before any read, and the nightly start and the
 # depósito arm enqueue nothing;
@@ -1481,9 +1484,10 @@ firebase deploy --only functions:loja-integrada \
 duplicate when two are the same identity. A deploy **replaces** the members of
 both bindings, so an identity left out **loses** the role. Since PR 12-h that is
 the functions runtime SA AND the App Hosting runtime SA of `apps/loja-integrada`
-(its stock and, since PR 13-g, price routes enqueue), and a later deploy that
-forgets the second removes its role: the two manual pushes, the stock reconcile
-route and "Atualizar preços" then fail to enqueue, or their tasks 403 on dispatch. Name both from the first deploy into a project.
+(its operator routes enqueue), and a later deploy that forgets the second
+removes its role: the two manual pushes, the stock reconcile route, "Atualizar
+preços", the manual order import and the listing send then fail to enqueue, or
+their tasks 403 on dispatch. Name both from the first deploy into a project.
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and
 grants 1 and 3 above become manual too. It never guesses a value: a wrong one

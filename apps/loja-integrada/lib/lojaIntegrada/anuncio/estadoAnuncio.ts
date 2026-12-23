@@ -4,8 +4,9 @@
  * the fact merge and the stamp of an error on a step another dispatch named. A click's: the start of
  * a job, and the typed card alone.
  *
- * Root rule 7, tier 1 only: every write is `update(patch, { lastUpdateTime })` on the version the
- * writer last read or wrote. No multi-document atomic read-and-write here, so no inventory row.
+ * Root rule 7: tier 1, `update(patch, { lastUpdateTime })` on the version the writer last read or
+ * wrote; tier 0, `create`, for a click's first document. No multi-document atomic read-and-write
+ * here, so no inventory row.
  * The Admin SDK retries a commit with the same precondition, so a write that LANDED and lost only
  * its reply comes back as a 9: every write re-reads and counts it as written when the stored
  * document holds its patch (`guardaOPatchLi`). The checkpoint and the end stamp are judged on

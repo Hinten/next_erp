@@ -134,8 +134,8 @@ if (!(FILA_LEITURA_LI in filaLeitura)) {
   );
 }
 
-// The same assertion for the WRITES queue: the trigger and the varredura timer
-// enqueue against `FILA_ESCRITA_LI`.
+// The same assertion for the WRITES queue: its producers enqueue against
+// `FILA_ESCRITA_LI`.
 if (!(FILA_ESCRITA_LI in filaEscrita)) {
   throw new Error(
     '[loja-integrada] function-name drift: functions/src/filaEscrita.ts must export a ' +

@@ -3,7 +3,7 @@
  * onto `filaEscritaLojaIntegrada` means, with the transport handed in, and how a
  * write event is NAMED.
  *
- * The queue itself is bound by a composition root in the functions codebase,
+ * This producer's queue is bound by a composition root in the functions codebase,
  * never here (master plan step 7, PR 7-e): it resolves the region-qualified
  * queue path and reads the sweep-only valve, and passes both in as
  * {@link OpcoesAgendadorEscritaLi}. Nothing in this module reads the process

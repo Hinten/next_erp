@@ -3,7 +3,9 @@
  * and the job's first task after the start write. A start whose enqueue fails stamps its document
  * `erro fila`, whatever the failure, so nothing stays `executando` with no task; a stamp beaten by a
  * decision of another writer (the job's own first dispatch, another start) answers `iniciado`. A
- * failure other than the closed valve or a transient one is rethrown after the stamp.
+ * failure other than the closed valve or a transient one is rethrown after the stamp. Should the
+ * stamp's own write fail, its error is the one thrown and the document stays `executando` until its
+ * running window ends or a Pausar takes it over.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { CODIGO_ANUNCIO_LI, ESTADO_ANUNCIO_LI } from '@delfrance/schemas';

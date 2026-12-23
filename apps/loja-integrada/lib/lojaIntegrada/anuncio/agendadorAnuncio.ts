@@ -1,6 +1,6 @@
 /**
  * The producer of a listing job's steps (master plan step 11) on the writes queue: pure (the queue
- * is a parameter, bound by the functions root), the product import's shape.
+ * is a parameter, bound by a composition root), the product import's shape.
  *
  * Every task is NAMED `idTarefaAnuncioLi(execucao, seq)`, so one step is never queued twice; an
  * answered already-exists is success. Two delays only: 0 (the next step) and 60 s (a soft pause, or

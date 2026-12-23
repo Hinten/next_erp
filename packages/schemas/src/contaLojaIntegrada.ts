@@ -460,8 +460,9 @@ export type RespostaRemocaoCredencialLi = z.infer<typeof respostaRemocaoCredenci
  *   `LI_SELECAO_EXCEDE_LIMITE` only (step 12);
  * - `recusas` — why a listing cannot be sent, one entry per problem, on the 422 of
  *   `publicar` (step 11);
- * - `fichaEm` — when that click's card was saved, on every error that saved it;
- *   on `LI_FICHA_DESATUALIZADA`, the stored card's own stamp (step 11).
+ * - `fichaEm` — when that click's card was saved, on every envelope of a click
+ *   that saved it (a 500 without this envelope may have saved it too); on
+ *   `LI_FICHA_DESATUALIZADA`, the stored card's own stamp (step 11).
  *
  * `code` is a plain string rather than {@link CODIGO_ERRO_LI}'s union: a code a
  * newer backend adds must still parse in an older browser.

@@ -1,8 +1,8 @@
 /**
  * The start of an Enviar (master plan step 11): the listing document, the ERP reads and the Enviar
  * pre-flight, ONE write on that document, then the job's first task. No store call and no credential
- * read; the caller answers the listing valve, the credential and the conta's own errors before it
- * calls.
+ * read: the job's first task judges the credential. The caller answers the listing valve and the
+ * conta's own errors before it calls.
  *
  * In order:
  *  1. The stored document. A header that does not read, a running job (an Enviar never takes one

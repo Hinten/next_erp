@@ -144,10 +144,11 @@ runConfig:
 #                                          LOJA_INTEGRADA_MODO_ESTOQUE as well — both
 #                                          stock routes answer 503 LI_ESTOQUE_DESLIGADO
 #                                          with it `off` — so set it ALIKE on both
-#                                          surfaces; LOJA_INTEGRADA_CANARIO_ESTOQUE is
-#                                          parsed here with the valve but never applied
-#                                          (the send run and the daily reconcile apply
-#                                          the functions codebase's own copy).
+#                                          surfaces; those routes parse
+#                                          LOJA_INTEGRADA_CANARIO_ESTOQUE with the valve
+#                                          and never apply it (the send run and the daily
+#                                          reconcile apply the functions codebase's own
+#                                          copy; the listing send reads it, above).
 #
 # This backend's Cloud Tasks producers, through `lib/firebase/filasLi.ts`: the two
 # stock routes (step 12, PR 12-h), the two price routes (step 13, PR 13-g), the
