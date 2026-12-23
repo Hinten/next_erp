@@ -111,10 +111,13 @@ delete the assertion.
 
 ## Amazon (master plan step 13)
 
-`providers/amazon.ts` is registered rows-first, so it is **unreachable** until
-the channel's own step-22 caps flip: the caps answer `canal-nao-implementado`
-first, and `registriesAlinhadas.test.ts` pins (preco, Amazon) as one of its
-named exceptions. Once reachable:
+`providers/amazon.ts` is registered rows-first, and its caps row still says
+`implementado: false` (`registriesAlinhadas.test.ts` pins (preco, Amazon) as one
+of its named exceptions, at the caps level). It is nonetheless **reachable**:
+`PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the owner's decision,
+2026-12-23) opens THIS registry's verdict for it, as it does for Loja Integrada
+below. Its stock push and its other caps stay closed, and its step-22 flip deletes
+the entry.
 
 - **It queues, it does not send.** The route enqueues one price task per SKU of
   the conta, and each task computes the price when it runs, reads Amazon's live
@@ -140,6 +143,10 @@ named exceptions. Once reachable:
   client's 60-s deadline, the network) is `falha` with a suffix that says so and
   points to the conta's own price update for a full correction. Unlike stock,
   there is no automatic price sync to lean on, so the suffix never claims one.
+- **`enfileirado` is not a promise.** The route never reads the price valve or its
+  canary list, so a SKU they hold back is queued too and its task then writes
+  nothing. The task also refuses a manual drop of more than half. Both outcomes
+  are in the backend's logs, never in these rows.
 - The read switch's 503 is `nao-tentado` with the ROUTE's sentence, not the
   conta panel's. The failure ladder and the row mapping are the stock push's
   (`lib/amazon/envioManual.ts`), parameterised by this flow's code table and
@@ -155,7 +162,7 @@ still says `implementado: false` (`registriesAlinhadas.test.ts` pins
 (preco, Loja Integrada) as another named exception, at the caps level). It is
 nonetheless **reachable**: `PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the
 owner's decision, 2026-12-21) opens THIS registry's verdict
-(`suportePrecoDoCanal`) for Loja Integrada alone, so the price buttons show
+(`suportePrecoDoCanal`) for Loja Integrada, so the price buttons show
 while nothing else of the channel does — not its stock push, not its other
 caps. The release opens only a `canal-nao-implementado` verdict of a listed tipo
 that HAS a provider; the channel's step-22 flip deletes the entry.
