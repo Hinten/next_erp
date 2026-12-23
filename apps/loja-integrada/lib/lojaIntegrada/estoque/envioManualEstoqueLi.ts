@@ -194,11 +194,11 @@ export type ContagensEnvioManualEstoqueLi = ContagensEnvioManualLi;
 /** What became of a push's reservation on the global slot, for its one log line (module header). */
 export interface AgendaEnvioManualEstoqueLi {
   /**
-   * `sem-ritmo`: few enough sends, no reservation; `reservada`; `saturada`: reserved behind a
+   * `sem-ritmo`: few enough sends, no reservation; `agendada`; `saturada`: reserved behind a
    * backlog past the slot's horizon; `limite`: past the schedule limit, and `conflito`: every
    * write lost — nothing reserved and nothing enqueued under either.
    */
-  readonly estado: 'sem-ritmo' | 'reservada' | 'saturada' | 'limite' | 'conflito';
+  readonly estado: 'sem-ritmo' | 'agendada' | 'saturada' | 'limite' | 'conflito';
   /**
    * How far ahead of now the slot stands after this push, in ms (`limite`: where it would have
    * stood); `null` with no reservation to speak of (`sem-ritmo`, `conflito`).
@@ -275,7 +275,7 @@ async function reservarEnvioManualLi(
   if (reserva.excedeLimite) return { reserva: null, agenda: { estado: 'limite', horizonteMs } };
   return {
     reserva,
-    agenda: { estado: reserva.saturado ? 'saturada' : 'reservada', horizonteMs },
+    agenda: { estado: reserva.saturado ? 'saturada' : 'agendada', horizonteMs },
   };
 }
 

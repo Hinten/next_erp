@@ -81,7 +81,7 @@ const LINHA_DA_AGENDA: Readonly<
   Record<AgendaEnvioManualEstoqueLi['estado'], readonly [SeveridadeLi, string]>
 > = {
   'sem-ritmo': ['INFO', ''],
-  reservada: ['INFO', ''],
+  agendada: ['INFO', ''],
   saturada: ['ERROR', ' — slot global além do horizonte: este envio entra atrás dele'],
   limite: ['ERROR', ' — slot global além do limite de agendamento: nada enfileirado'],
   conflito: ['WARNING', ' — slot global em conflito: nada enfileirado'],

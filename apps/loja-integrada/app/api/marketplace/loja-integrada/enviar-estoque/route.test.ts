@@ -457,7 +457,7 @@ describe('POST …/enviar-estoque — the push', () => {
     expect(linhas[0]).toMatchObject({
       severity: 'INFO',
       enfileirados: 35,
-      agenda: 'reservada',
+      agenda: 'agendada',
       horizonteMs: (instantes[34] ?? 0) + 22_000 - AGORA,
     });
   });

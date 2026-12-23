@@ -770,7 +770,7 @@ describe('the pacing of a large push: one instant per send on the global slot', 
       },
     });
     expect(agendaDe(r)).toEqual({
-      estado: 'reservada',
+      estado: 'agendada',
       horizonteMs: PISO + GRANDE * I - AGORA,
     });
     expect(r.contagens).toMatchObject({ alvos: GRANDE, enfileirados: GRANDE, falhas: 0 });
