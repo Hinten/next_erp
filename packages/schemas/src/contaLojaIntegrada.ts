@@ -133,8 +133,8 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * routes (`…/conta/[id]/importacoes…`, step 9), the stock routes
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
  * 12), the price routes (`POST …/enviar-precos` and
- * `POST …/conta/[id]/preco/atualizar`, step 13) and the listing route
- * (`POST …/publicar`, step 11). The web keys its copy and its
+ * `POST …/conta/[id]/preco/atualizar`, step 13) and the listing routes
+ * (`POST …/publicar` and `POST …/anuncio-status`, step 11). The web keys its copy and its
  * decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.

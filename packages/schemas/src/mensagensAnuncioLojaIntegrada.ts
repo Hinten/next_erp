@@ -5,8 +5,8 @@ import { PROFUNDIDADE_MAX_KIT, type MotivoRecusaDimensoes } from './produto/pure
 
 /**
  * Every sentence a Loja Integrada listing says to a person (master plan step 11), in pt-BR: what is
- * wrong and what to do next. The answers of a click that began no job
- * ({@link MENSAGEM_INICIO_ANUNCIO_LI}), and three lists, each with one total map the compiler checks:
+ * wrong and what to do next. The answers of a click ({@link MENSAGEM_INICIO_ANUNCIO_LI}), and three
+ * lists, each with one total map the compiler checks:
  *
  *  - refusals: what the ERP sees by itself, with no call to the store;
  *  - job codes: how a job ended, or what is wrong with one of its products;
@@ -685,8 +685,9 @@ export function avisoAnuncioDeStatusLi(params: unknown): boolean {
 }
 
 /**
- * What a listing route says of a click that began no job, whatever the click: a running job, a card
- * changed since the page was opened, a write that kept losing, and a document that does not read.
+ * What a listing route says of a click. No job began: a running one, a card changed since the page
+ * was opened, a write that kept losing, a document that does not read. And, for each product of a
+ * click on many: its job is queued, or may be.
  */
 export const MENSAGEM_INICIO_ANUNCIO_LI = {
   emAndamento: 'Já existe um envio em andamento para este produto nesta loja.',
@@ -694,6 +695,10 @@ export const MENSAGEM_INICIO_ANUNCIO_LI = {
   emConflito: 'O anúncio foi alterado por outra ação ao mesmo tempo. Tente de novo.',
   documentoIlegivel:
     'O registro deste anúncio não pode ser lido, e nada pode ser feito com ele. Avise o suporte.',
+  pausaNaFila: 'Pedido de pausa na fila. O cartão do produto mostra o resultado.',
+  reativacaoNaFila: 'Pedido para voltar à loja na fila. O cartão do produto mostra o resultado.',
+  simulacaoNaFila: 'Na fila em modo de teste: nada será gravado na loja.',
+  semConfirmacao: 'Não foi possível confirmar o pedido. Repetir é seguro.',
 } as const;
 
 /** The codes whose own sentence already says how a stopped job leaves the store. */

@@ -56,7 +56,11 @@ export const corpoAnuncioStatusLiSchema = z.strictObject({
 });
 export type CorpoAnuncioStatusLi = z.infer<typeof corpoAnuncioStatusLiSchema>;
 
-/** Its answer: the same rows as the manual price push. */
+/**
+ * Its answer: one row per MAIN product, in the manual price push's shape. `produtoId` and
+ * `produtoNome` are the main product's, `solicitadoId` the first selected produto that led to it;
+ * `idLi` is `null`.
+ */
 export const respostaAnuncioStatusLiSchema = z.object({
   contaId: z.string(),
   acao: z.string(),

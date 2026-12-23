@@ -71,8 +71,9 @@
  *  - the two operator PRICE routes (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`: the manual push
  *    `POST …/enviar-precos` and "Atualizar preços" `POST …/conta/[id]/preco/atualizar`, step 13, PR
  *    13-g) only enqueue too: the SAME walk, the price send run banned on top;
- *  - the route that starts a listing job (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`,
- *    step 11) only enqueues too: the SAME walk, the job itself and the send runs banned on top;
+ *  - the two routes that start listing jobs (`ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI`: `POST …/publicar`
+ *    and `POST …/anuncio-status`, step 11) only enqueue too: the SAME walk, the job itself and the
+ *    send runs banned on top;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock, price and reads queues, and the writes queue
  *    for the listing payload alone (step 11; the one codebase-wide `TASKS_INVOKER_SA` list grants it
@@ -692,6 +693,9 @@ const ROTA_ATUALIZAR_PRECO = `${PASTA_DA_CONTA}/preco/atualizar/route.ts`;
 /** An Enviar (step 11): the listing document, then the job's first task on the writes queue. */
 const ROTA_PUBLICAR = `${PASTA_DAS_ROTAS}/publicar/route.ts`;
 
+/** A Pausar or a Reativar of many products (step 11): the same, once per main product. */
+const ROTA_ANUNCIO_STATUS = `${PASTA_DAS_ROTAS}/anuncio-status/route.ts`;
+
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
 
@@ -752,12 +756,13 @@ const ROTAS_DE_ENFILEIRAMENTO_PRECO_LI: readonly (readonly [string, string])[] =
   [ROTA_ATUALIZAR_PRECO, 'lib/lojaIntegrada/preco/atualizacaoPrecoLi.ts'],
 ];
 
-/** The route that starts a listing job (step 11), with its core: walked exactly as the stock ones. */
+/** The routes that start listing jobs (step 11), with their cores: walked exactly as the stock ones. */
 const ROTAS_DE_ENFILEIRAMENTO_ANUNCIO_LI: readonly (readonly [string, string])[] = [
   [ROTA_PUBLICAR, 'lib/lojaIntegrada/anuncio/inicioEnviar.ts'],
+  [ROTA_ANUNCIO_STATUS, 'lib/lojaIntegrada/anuncio/statusManualAnuncio.ts'],
 ];
 
-/** What that route may additionally never reach: the job itself, and the send runs beside it. */
+/** What those routes may additionally never reach: the job itself, and the send runs beside it. */
 const MODULOS_FORA_DAS_ROTAS_DE_ANUNCIO = [
   'lib/lojaIntegrada/anuncio/despachoAnuncio.ts',
   'lib/lojaIntegrada/anuncio/criacaoAnuncio.ts',
@@ -2072,7 +2077,7 @@ describe('lib/lojaIntegrada layout', () => {
       ROTA_PEDIDO_MANUAL,
     ];
     expect(naPasta.sort()).toEqual(listadas.sort());
-    expect(naPasta).toHaveLength(21);
+    expect(naPasta).toHaveLength(22);
   });
 
   it('every route that uses an App Hosting queue producer is covered by the enqueue checks', () => {
@@ -2090,7 +2095,7 @@ describe('lib/lojaIntegrada layout', () => {
         ROTA_PEDIDO_MANUAL,
       ].sort(),
     );
-    expect(produtoras).toHaveLength(6);
+    expect(produtoras).toHaveLength(7);
   });
 
   it('the write chokepoint: only core/contextoEscrita.ts builds a write client, only core/escrita.ts calls a write operation or method, no source imports a package subpath', () => {

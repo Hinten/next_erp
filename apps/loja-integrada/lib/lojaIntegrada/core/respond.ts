@@ -26,7 +26,7 @@
  *    `encontrados`);
  *  - the price routes' own (step 13, PR 13-g): the price valve off, a conta with no
  *    normal tabela, a running reconcile, and bulk price sends still queued;
- *  - the listing route's own (step 11): the listing valve off, a running job, a
+ *  - the listing routes' own (step 11): the listing valve off, a running job, a
  *    stale card (with the stored one's `fichaEm`), a refused produto (with its
  *    `recusas`), a job that could not be queued, a write that kept losing, and a
  *    listing document that does not read.
