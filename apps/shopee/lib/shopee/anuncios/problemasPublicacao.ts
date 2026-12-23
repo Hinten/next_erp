@@ -505,6 +505,15 @@ const FAMILIAS: readonly FamiliaProblema[] = [
     motivo: MOTIVO_PROBLEMA_PUBLICACAO.opcoesDemais,
   },
   {
+    // The ITEM's model ceiling, on both tier pages. Our own check stops at 100 and
+    // these rows say 20 and 50, so a shop that answers one is the measurement.
+    rotulo: 'modelos-demais',
+    codigos: ['error_model_count_over_limit'],
+    frases: ['Count of 2-level variations combinations should be under'],
+    campo: 'model_list',
+    motivo: MOTIVO_PROBLEMA_PUBLICACAO.opcoesDemais,
+  },
+  {
     rotulo: 'bloqueio-por-promocao',
     codigos: [
       'error_cannt_edit_name_in_promotion',

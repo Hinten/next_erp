@@ -12,6 +12,7 @@ import {
   SHOPEE_ITEM_VIOLATION_MAX_IDS,
   SHOPEE_LOGISTICS_FEE_TYPE,
   SHOPEE_LOGISTICS_STATUS,
+  SHOPEE_MODEL_MAX_PER_CALL,
   SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_MODEL_SKU_MAX_LENGTH,
   SHOPEE_NESTING_AMBIGUOUS_KEYS,
@@ -3452,8 +3453,9 @@ describe('as escritas de anúncio (passo 11)', () => {
     // declara cópia local de nenhum deles: uma segunda cópia de um limite
     // documentado é como as duas divergem no dia em que a sondagem vira uma.
     expect(SHOPEE_TIER_MAX_LEVELS).toBe(2);
-    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(50);
-    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBe(50);
+    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(100);
+    expect(SHOPEE_MODEL_MAX_PER_CALL).toBe(50);
+    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBe(100);
     expect(SHOPEE_MODEL_SKU_MAX_LENGTH).toBe(100);
     expect(SHOPEE_ITEM_IMAGE_MAX).toBe(9);
     expect(SHOPEE_UNLIST_MAX_ITEMS).toBe(50);
@@ -3479,12 +3481,11 @@ describe('as escritas de anúncio (passo 11)', () => {
     expect(Object.values(SHOPEE_ITEM_STATUS_WRITABLE)).not.toContain('BANNED');
     expect(Object.values(SHOPEE_ITEM_STATUS_WRITABLE)).not.toContain('SELLER_DELETE');
 
-    // ⚠️ O 50 não é mais uma ESCOLHA entre as duas frases contraditórias das
-    // MESMAS duas páginas de tier (20 em `error_tier_opt_too_many`, 50 em
-    // `error_param`): ele foi MEDIDO no sandbox em 2026-09-17, com 21 opções num
-    // tier aceitas. O docblock tem de registrar a MEDIÇÃO — quem for flipar o
-    // literal de novo precisa ler que o valor atual é uma observação, e que
-    // trocá-lo pede outra.
+    // ⚠️ As páginas de tier trazem DUAS frases contraditórias (20 em
+    // `error_tier_opt_too_many`, 50 em `error_param`) e uma página de VENDEDOR da
+    // Shopee traz 100. O sandbox só MEDIU 21, em 2026-09-17. O docblock tem de
+    // separar as três coisas: o que foi medido, de onde vem o 100, e que nenhuma
+    // loja BR o confirmou — quem for trocar o literal precisa ler isso.
     const docTier = SECAO_PASSO_11.slice(
       SECAO_PASSO_11.indexOf('Options per tier'),
       SECAO_PASSO_11.indexOf('export const SHOPEE_TIER_MAX_OPTIONS'),
@@ -3493,6 +3494,8 @@ describe('as escritas de anúncio (passo 11)', () => {
     expect(docTier).toContain('MEASURED');
     expect(docTier).toContain('2026-09-17');
     expect(docTier).toContain('21');
+    expect(docTier).toContain('seller.shopee.com.my/edu/article/695');
+    expect(docTier).toContain('Not\n * confirmed on a BR shop');
     // ⛔ QUASE-IGUAL: a antiga afirmação de que era uma escolha saiu do arquivo.
     // Sem esta linha, um docblock que dissesse as DUAS coisas passaria.
     expect(docTier).not.toContain('A CHOICE, not a doc fact');
@@ -3972,22 +3975,33 @@ describe('a sincronização de estoque (passo 12)', () => {
     expect(SECAO_LIMITES_12).toContain('ongoing/upcoming');
   });
 
-  it('19 — `SHOPEE_UPDATE_STOCK_MAX_MODELS` e `SHOPEE_MODEL_MAX_PER_ITEM` são declarados SEPARADAMENTE', () => {
-    // ⚠️ Os dois valem 50 HOJE e vêm de páginas DIFERENTES: um limita quantos
-    // modelos cabem numa escrita de estoque, o outro quantos modelos um item
-    // pode TER. Uma constante só — ou uma definida em termos da outra — faria a
-    // próxima medição mexer nas duas de uma vez, e uma delas ficaria errada sem
-    // que nada falhasse.
-    expect(SHOPEE_UPDATE_STOCK_MAX_MODELS).toBe(SHOPEE_MODEL_MAX_PER_ITEM);
+  it('19 — os três limites de modelos são declarados SEPARADAMENTE, e só o do ITEM é 100', () => {
+    // ⚠️ Vêm de páginas DIFERENTES: quantos modelos cabem numa escrita de
+    // estoque, quantos cabem numa escrita de MODELOS, e quantos um item pode TER.
+    // Os dois primeiros valem 50 HOJE; uma constante só — ou uma definida em
+    // termos da outra — faria a próxima medição mexer nas duas de uma vez, e uma
+    // delas ficaria errada sem que nada falhasse. Foi o que aconteceu com os dois
+    // últimos: um 50 só, e todo anúncio de 51 a 100 variações era recusado.
+    expect(SHOPEE_UPDATE_STOCK_MAX_MODELS).toBe(SHOPEE_MODEL_MAX_PER_CALL);
+    expect(SHOPEE_MODEL_MAX_PER_ITEM).not.toBe(SHOPEE_MODEL_MAX_PER_CALL);
     const codigo = semComentarios(FONTE_TYPES);
     expect(codigo).toContain('export const SHOPEE_UPDATE_STOCK_MAX_MODELS = 50;');
-    expect(codigo).toContain('export const SHOPEE_MODEL_MAX_PER_ITEM = 50;');
-    // ⛔ QUASE-IGUAL: nenhuma das duas é definida em termos da outra.
-    expect(codigo).not.toContain('SHOPEE_UPDATE_STOCK_MAX_MODELS = SHOPEE_MODEL_MAX_PER_ITEM');
-    expect(codigo).not.toContain('SHOPEE_MODEL_MAX_PER_ITEM = SHOPEE_UPDATE_STOCK_MAX_MODELS');
-    // E os DOIS docblocks dizem que a igualdade de hoje é coincidência.
+    expect(codigo).toContain('export const SHOPEE_MODEL_MAX_PER_CALL = 50;');
+    expect(codigo).toContain('export const SHOPEE_MODEL_MAX_PER_ITEM = 100;');
+    // ⛔ QUASE-IGUAL: nenhuma é definida em termos de outra (a declaração é um
+    // literal, já conferida acima; aqui, que o nome aparece UMA vez no código).
+    for (const nome of [
+      'SHOPEE_UPDATE_STOCK_MAX_MODELS',
+      'SHOPEE_MODEL_MAX_PER_CALL',
+      'SHOPEE_MODEL_MAX_PER_ITEM',
+    ]) {
+      expect(codigo.split(nome)).toHaveLength(2);
+    }
+    // E os docblocks dizem de onde cada número vem, e que a igualdade é coincidência.
     expect(SECAO_LIMITES_12).toContain('SHOPEE_MODEL_MAX_PER_ITEM');
+    expect(SECAO_LIMITES_12).toContain('SHOPEE_MODEL_MAX_PER_CALL');
     expect(SECAO_PASSO_11).toContain('SHOPEE_UPDATE_STOCK_MAX_MODELS');
+    expect(SECAO_PASSO_11).toContain('this\n * is evidence and not a documented bound');
   });
 
   it('20 — nenhum schema do passo 12 declara um `z.number()` CRU', () => {

@@ -25,6 +25,19 @@
  * arrives as a `null` in place. So the pairing is compared by COUNT and a
  * mismatch is ONE `console.warn` — never a value that reaches a document.
  *
+ * ## ⚠️ More than 50 models go out in parts, and each part is bound first
+ *
+ * One `init_tier_variation`, `add_model` or `update_model` takes 50 models and a
+ * listing holds 100. So the new models are cut by `emPartesDeModelos`, and between
+ * two parts the leg reads `get_model_list` and writes the child links of the part
+ * Shopee just confirmed ({@link vincularParte}). A failure between two calls then
+ * leaves the first part bound, and the next publish — an update by then — finds
+ * those models live and sends only the missing ones.
+ *
+ * ⚠️ Between parts it re-points and mints, and never SYNCS: that reading is half a
+ * listing, and the sync would mark as absent every link whose model is in a part
+ * not sent yet. The sync runs once, on the closing reading.
+ *
  * ## The child links, in three passes and one order
  *
  *  1. **Re-point** — `init_tier_variation` invalidates every `model_id`, so an
@@ -79,7 +92,9 @@ import {
   type ArvoreVivaDoItem,
   type ModeloMontado,
   type TierMontado,
+  emPartesDeModelos,
   montarTiers,
+  problemaDoTetoDeModelos,
   reconciliarModelos,
   requisicaoDeModelo,
 } from './tiersPublicacao';
@@ -212,6 +227,11 @@ function mesmaPosicao(a: readonly number[], b: readonly number[]): boolean {
   return a.every((n, i) => n === b[i]);
 }
 
+/** This model's child already holds a link document for this listing. */
+function temVinculo(montado: ModeloMontado): boolean {
+  return montado.linkDocId !== null;
+}
+
 /** Our model occupying a live model's position, or `null`. */
 function montadoNaPosicao(
   montados: readonly ModeloMontado[],
@@ -257,9 +277,10 @@ function cruzarPareamento(
  *
  * ⚠️ It CAN throw `ShopeePublishBlockedError`: the FRESH tree can make the tier
  * authoring unsendable (a live option position that cannot be read back, an
- * option union past the wire cap) where the plan's `viva: null` pass saw
- * nothing. The item already exists at that point, so the next publish resumes as
- * an update and runs this leg again — the resumability invariant, not a loss.
+ * option union past the wire cap, live models plus new ones past the item's
+ * ceiling) where the plan's `viva: null` pass saw nothing. The item already
+ * exists at that point, so the next publish resumes as an update and runs this
+ * leg again — the resumability invariant, not a loss.
  *
  * @param itemId   the listing id, already confirmed by `add_item`/`update_item`
  * @param linkPaiId the PARENT link document id every child link points at
@@ -296,18 +317,77 @@ export async function aplicarModelos(
     profundidadeNossa: montagem.tiers.length,
     tiers: montagem.tiers,
   });
+  const teto = problemaDoTetoDeModelos(planoModelos);
+  if (teto !== null) {
+    throw new ShopeePublishBlockedError({
+      produtoId: entrada.produtoPaiId,
+      itemId,
+      problemas: [teto],
+    });
+  }
 
   const padronizadas = padronizadasDeTiers(montagem.tiers);
+  const partes = emPartesDeModelos(planoModelos.novos);
+  // An `init` re-creates every model, so EVERY stored link owes a re-point; the
+  // ones a part already settled leave this list.
+  let aRepontar = planoModelos.acao === 'init' ? montagem.modelos.filter(temVinculo) : [];
+  let repontados = 0;
+  let criados = 0;
+
+  /** Bind the part Shopee just confirmed, before the next call can fail. */
+  const vincularParte = async (parte: readonly ModeloMontado[]): Promise<void> => {
+    const { model } = await deps.client.getModelList({ itemId });
+    const feitos = await repontarVinculosDeModelo(
+      deps,
+      entrada,
+      linkPaiId,
+      aRepontar.filter((m) => parte.includes(m)),
+      model,
+    );
+    aRepontar = aRepontar.filter((m) => !feitos.includes(m));
+    repontados += feitos.length;
+
+    // After an `init` a stored link is re-pointed, never doubled by a mint.
+    const semVinculo = planoModelos.acao === 'init' ? parte.filter((m) => !temVinculo(m)) : parte;
+    const mintagem = await criarVinculosDeModelo(
+      deps,
+      entrada,
+      linkPaiId,
+      semVinculo,
+      model,
+      model
+        .filter((m) => m.model_id > 0 && montadoNaPosicao(semVinculo, m.tier_index) !== null)
+        .map((m) => m.model_id),
+    );
+    criados += mintagem.criados;
+  };
+
+  const adicionarParte = async (parte: readonly ModeloMontado[]): Promise<void> => {
+    const resposta = await deps.client.addModel({
+      item_id: itemId,
+      model_list: parte.map(requisicaoDeModelo),
+    });
+    coletarAviso(avisos, resposta.warning);
+    cruzarPareamento(resposta, parte.length, ETAPA_PUBLICACAO.addModel);
+  };
 
   /* 3 — the writes, in the ONE order Shopee accepts. ------------------------ */
   if (planoModelos.acao === 'init') {
+    // ALL the tiers and options, and the first part of the models: a position may
+    // stay empty until `add_model` fills it.
+    const primeira = partes[0] ?? [];
     const resposta = await deps.client.initTierVariation({
       item_id: itemId,
-      model: planoModelos.novos.map(requisicaoDeModelo),
+      model: primeira.map(requisicaoDeModelo),
       standardise_tier_variation: padronizadas,
     });
     coletarAviso(avisos, resposta.warning);
-    cruzarPareamento(resposta, planoModelos.novos.length, ETAPA_PUBLICACAO.initTierVariation);
+    cruzarPareamento(resposta, primeira.length, ETAPA_PUBLICACAO.initTierVariation);
+
+    for (const [i, parte] of partes.slice(1).entries()) {
+      await vincularParte(partes[i]!);
+      await adicionarParte(parte);
+    }
   } else if (planoModelos.acao === 'update') {
     // The FULL list, re-listing every live model — including the ones no child
     // binds. Omission DELETES a mapping, so a delta here is a silent data loss.
@@ -318,23 +398,15 @@ export async function aplicarModelos(
     });
     coletarAviso(avisos, ack.warning);
 
-    if (planoModelos.novos.length > 0) {
-      // ⚠️ AFTER `update_tier_variation`: a new combination's position has to
-      // exist before a model can be placed on it (`error_param: Model
-      // tier_index error`).
-      const resposta = await deps.client.addModel({
-        item_id: itemId,
-        model_list: planoModelos.novos.map(requisicaoDeModelo),
-      });
-      coletarAviso(avisos, resposta.warning);
-      cruzarPareamento(resposta, planoModelos.novos.length, ETAPA_PUBLICACAO.addModel);
+    // ⚠️ AFTER `update_tier_variation`: a new combination's position has to exist
+    // before a model can be placed on it (`error_param: Model tier_index error`).
+    for (const [i, parte] of partes.entries()) {
+      if (i > 0) await vincularParte(partes[i - 1]!);
+      await adicionarParte(parte);
     }
 
-    if (planoModelos.atualizarSku.length > 0) {
-      const ackSku = await deps.client.updateModel({
-        item_id: itemId,
-        model: planoModelos.atualizarSku,
-      });
+    for (const parte of emPartesDeModelos(planoModelos.atualizarSku)) {
+      const ackSku = await deps.client.updateModel({ item_id: itemId, model: parte });
       coletarAviso(avisos, ackSku.warning);
     }
   }
@@ -364,10 +436,8 @@ export async function aplicarModelos(
 
   /* 5 — the child links: re-point, sync, mint. ------------------------------ */
   const modelos = leitura.model;
-  const repontados =
-    planoModelos.acao === 'init'
-      ? await repontarVinculosDeModelo(deps, entrada, linkPaiId, montagem.modelos, modelos)
-      : 0;
+  repontados += (await repontarVinculosDeModelo(deps, entrada, linkPaiId, aRepontar, modelos))
+    .length;
 
   // ⚠️ PER LISTING: the reading is THIS listing's model list, so only the rows
   // that point at `linkPaiId` are reconciled against it. A child may also carry
@@ -390,11 +460,12 @@ export async function aplicarModelos(
     modelos,
     sincronia.modelosSemFilho.map((m) => m.modelId),
   );
+  criados += mintagem.criados;
 
   return {
     acao: planoModelos.acao,
     total: modelos.filter((m) => m.model_id > 0).length,
-    criados: mintagem.criados,
+    criados,
     repontados,
     atualizados: sincronia.atualizados,
     marcados: sincronia.marcados,
@@ -418,6 +489,9 @@ export async function aplicarModelos(
  * in place. `modeloAusenteEm: null` rides along: a link that a previous run had
  * marked unavailable is bound again, not left claiming a model that is back.
  *
+ * Answers the models it re-pointed: one whose position this reading does not show
+ * yet (a part not sent, a lagging read) is left for the next reading.
+ *
  * ⚠️ A merge through `aplicarLinkDaVariacao`, never `mergeIfExists`: the patch
  * carries an outerRef object and `mergeIfExists` is `update()` plus a NOT_FOUND
  * narrow, which THROWS on a nested plain object (C15).
@@ -428,8 +502,8 @@ async function repontarVinculosDeModelo(
   linkPaiId: string,
   montados: readonly ModeloMontado[],
   modelos: readonly ShopeeModel[],
-): Promise<number> {
-  let repontados = 0;
+): Promise<readonly ModeloMontado[]> {
+  const repontados: ModeloMontado[] = [];
   for (const montado of montados) {
     if (montado.linkDocId === null) continue;
     const vivo = modelos.find(
@@ -445,7 +519,7 @@ async function repontarVinculosDeModelo(
       entrada.produtoPaiId,
       linkPaiId,
     );
-    repontados += 1;
+    repontados.push(montado);
   }
   return repontados;
 }

@@ -2046,6 +2046,72 @@ describe('aplicarPublicacao — o carimbo de falha', () => {
     ).toHaveLength(1);
   });
 
+  it('51 variações: a recusa do add_model carimba a etapa DELE, com o item e as 50 primeiras já vinculadas', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db);
+    const n = 51;
+    const filhoDe = (i: number) => `prod-filho-${String(i)}`;
+    for (let i = 0; i < n; i += 1) {
+      db.seed(`produtos/${filhoDe(i)}`, {
+        nome: `Camiseta ${String(i)}`,
+        sku: `CAM-${String(i)}`,
+        paiId: PAI,
+        ordem: i,
+        variacoesUid: [varianteFakePath(GRUPO, `v-${String(i)}`)],
+        precos: { [TABELA_NORMAL]: { valor: 49.9 } },
+        fotos: [],
+      });
+      db.seed(`produtos/${filhoDe(i)}/estoques/est`, {
+        depositoOuterRef: DEPOSITO,
+        quantidade: 7,
+        quantidadeReservada: 0,
+      });
+    }
+    semearGrupo(db, {
+      variacoes: Array.from({ length: n }, (_, i) => ({
+        id: `v-${String(i)}`,
+        nome: `Cor ${String(i)}`,
+      })),
+      linksVariacoesShopee: null,
+    });
+    const fake = clienteFake({
+      addItem: () => ecoDeItem(),
+      getModelList: () =>
+        modelList(
+          Array.from({ length: 50 }, (_, i) =>
+            modelo({ model_id: 9000 + i, tier_index: [i], model_sku: `CAM-${String(i)}` }),
+          ),
+        ),
+      addModel: () => {
+        throw erroApi(
+          'product.error_model_count_over_limit',
+          'The count of model is too large. Should be under 20 (50 for TW)',
+          '/api/v2/product/add_model',
+        );
+      },
+    });
+
+    const { plano } = await planejar(db, fake);
+    expect(plano.problemas).toEqual([]);
+    await expect(aplicarPublicacao(deps(db, fake), plano)).rejects.toMatchObject({
+      name: 'ShopeePublishRejectedError',
+      etapa: 'add_model',
+      itemId: ITEM_ID,
+      problemas: [expect.objectContaining({ campo: 'model_list', motivo: 'opcoes-demais' })],
+    });
+
+    expect(fake.ops.slice(-3)).toEqual(['init_tier_variation', 'get_model_list', 'add_model']);
+    // ⚠️ Nada foi relistado: o anúncio fica UNLIST, e a próxima publicação completa.
+    expect(fake.ops).not.toContain('unlist_item');
+    const patches = patchesDoLink(db);
+    expect(patches[0]).toMatchObject({ item_id: ITEM_ID });
+    expect(patches.at(-1)).toMatchObject({
+      falhaPublicacao: expect.objectContaining({ etapa: 'add_model' }),
+    });
+    expect(db.idsEm(`produtos/${filhoDe(49)}/variashopee`)).toHaveLength(1);
+    expect(db.idsEm(`produtos/${filhoDe(50)}/variashopee`)).toEqual([]);
+  });
+
   it('uma falha em add_item sem vínculo pré-existente não carimba nada e relança', async () => {
     const db = new FakeDb();
     semearCatalogo(db);

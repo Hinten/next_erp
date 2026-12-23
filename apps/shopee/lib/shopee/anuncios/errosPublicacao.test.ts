@@ -682,9 +682,9 @@ describe('constantesAnuncio', () => {
   it('22 — ⛔ NENHUMA constante `SHOPEE_*`: todo limite do FIO mora no pacote', () => {
     // A propriedade medida no TEXTO, porque o que se quer pegar é uma cópia
     // local de um limite documentado — e uma cópia compila, passa nos testes e
-    // só diverge meses depois. A sonda mediu `SHOPEE_TIER_MAX_OPTIONS` em 50
-    // (as páginas trazem 20 E 50) e virou UM literal no pacote; uma cópia aqui
-    // teria mantido o 20 vivo com um comentário dizendo que os dois concordam.
+    // só diverge meses depois. `SHOPEE_TIER_MAX_OPTIONS` já foi 20, 50 e 100, e
+    // cada troca foi UM literal no pacote; uma cópia aqui teria mantido o 20 vivo
+    // com um comentário dizendo que os dois concordam.
     const fonte = readFileSync(
       fileURLToPath(new URL('./constantesAnuncio.ts', import.meta.url)),
       'utf8',

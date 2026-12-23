@@ -1175,7 +1175,8 @@ The first WRITER of a listing. Reasoning: `anuncios/README.md`.
 - `preparar` (write-free) → `planejar` (pure) → `aplicar`; each write-back
   lands the instant Shopee confirms, so a half-failed publish RESUMES.
 - Create with children: `add_item` UNLIST → esperar → `init_tier_variation` →
-  `get_model_list` → re-list. `model_list` is built from a FRESH
+  `get_model_list` → re-list. A call takes 50 models, an item 100: the rest go in
+  `add_model`, each part bound first. `model_list` is built from a FRESH
   `get_model_list`; a model with no ERP child is KEPT; no link doc is deleted.
 - `tax_info` is whole or absent; the three seller constants are NOT sent, and
   one all-or-nothing refusal retries the same call once without the block.

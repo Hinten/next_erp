@@ -2955,34 +2955,62 @@ export type ShopeeLogisticsFeeType =
 export const SHOPEE_TIER_MAX_LEVELS = 2;
 
 /**
- * Options per tier — **MEASURED on 2026-09-17**, no longer a judgement call.
+ * Options per tier. ⚠️ Three Shopee sources give three numbers, and only 21 of
+ * these 100 were ever MEASURED.
  *
- * ⚠️ The pages contradict themselves: both `init_tier_variation` and
- * `update_tier_variation` carry BOTH `error_tier_opt_too_many: Count of
- * tier_variation option is larger than 20.` and `error_param: Count of
- * tier_variation options should be under 50.` — read 2026-09-17 on both pages.
- * The sandbox write probe settled it the same day: a raw `update_tier_variation`
- * carrying **21** options in ONE tier was ACCEPTED (`error: ''`) by the SG
- * sandbox shop. So the live bound is the `error_param` one, 50, and the
- * `error_tier_opt_too_many` string is stale or belongs to a scope this shop is
- * not in. What shipped before was the conservative arm of the contradiction (20)
- * and it refused bodies Shopee accepts; this value is now an OBSERVATION, and
- * changing it again takes another measurement.
+ * - The API pages contradict themselves: both `init_tier_variation` and
+ *   `update_tier_variation` carry BOTH `error_tier_opt_too_many: Count of
+ *   tier_variation option is larger than 20.` and `error_param: Count of
+ *   tier_variation options should be under 50.` (read 2026-09-17, the same on
+ *   2026-12-23).
+ * - The sandbox write probe of 2026-09-17: a raw `update_tier_variation` with
+ *   **21** options in ONE tier was ACCEPTED (`error: ''`) by the SG sandbox shop,
+ *   so the 20 is stale or belongs to a scope that shop is not in.
+ * - Shopee's Malaysian SELLER page (`seller.shopee.com.my/edu/article/695`, dated
+ *   2026-02-04) allows up to 100 options when a listing has one variation.
+ *
+ * The last one wins because this bound must not be tighter than
+ * {@link SHOPEE_MODEL_MAX_PER_ITEM}'s: at 50, every ONE-axis listing of 51 to 100
+ * variations was refused by its options whatever the model bound said. ⚠️ Not
+ * confirmed on a BR shop. If BR refuses, the `error_param` sentence above is the
+ * answer to expect — publish maps it to `opcoes-demais` — and that answer is the
+ * measurement that lowers this value.
  */
-export const SHOPEE_TIER_MAX_OPTIONS = 50;
+export const SHOPEE_TIER_MAX_OPTIONS = 100;
 
 /**
- * `add_model.model_list` limits [1,50]; `update_model.model` "between 1 to 50";
- * `init_tier_variation.model` "model number at most 50".
+ * How many models ONE ITEM may have, across every call that built it.
  *
- * ⚠️ The CREATE-side bound, and it is NOT
- * {@link SHOPEE_UPDATE_STOCK_MAX_MODELS} even though both read 50 today. This
- * one bounds how many models an item may be GIVEN; that one bounds how many
- * fit in ONE stock write. They are stated by different pages, and a probe that
- * moves one must not move the other — so they are two constants, and a test
- * pins that they are separately declared.
+ * ⚠️ Not a CALL bound: one create or edit call takes
+ * {@link SHOPEE_MODEL_MAX_PER_CALL}, so an item past that is built in several
+ * calls. Taking one number for both is what refused every listing of 51 to 100
+ * variations until 2026-12-23.
+ *
+ * ⚠️ **Where 100 comes from (all read 2026-12-23), because the API pages do not
+ * say it.** Guide 219 (last edited 2024-05) caps an item at 50, and the error
+ * lists of both tier pages give 50 in one row and "20 (50 for TW)" in another.
+ * Against them: Shopee's own SELLER pages cap the combinations at 100 — Malaysia
+ * (`seller.shopee.com.my/edu/article/695`, dated 2026-02-04) and Singapore
+ * (`seller.shopee.sg/edu/article/14234`, dated 2024-02-11, with a footnote that
+ * names the Fashion category) — and live BR listings hold 75 to 100. No BR page
+ * with the number was found and no write of ours has tested it, so for BR this
+ * is evidence and not a documented bound.
+ *
+ * `update_tier_variation.model_list` is held to THIS bound: its table states no
+ * length, and it is a full-list replace, so it can never be split.
  */
-export const SHOPEE_MODEL_MAX_PER_ITEM = 50;
+export const SHOPEE_MODEL_MAX_PER_ITEM = 100;
+
+/**
+ * How many models ONE `init_tier_variation.model`, `add_model.model_list` or
+ * `update_model.model` may carry. DOCUMENTED on the three tables: "at most 50",
+ * limits [1,50], and "between 1 to 50" (re-read 2026-12-23).
+ *
+ * ⚠️ Its own constant, NOT {@link SHOPEE_UPDATE_STOCK_MAX_MODELS} even though
+ * both read 50 today: different pages state them, and a probe that moves one
+ * must not move the other. A test pins that they are separately declared.
+ */
+export const SHOPEE_MODEL_MAX_PER_CALL = 50;
 
 /** "model_sku length information needs to be no more than 100 characters" (every model page). */
 export const SHOPEE_MODEL_SKU_MAX_LENGTH = 100;
@@ -3066,8 +3094,9 @@ export const SHOPEE_UPLOAD_IMAGE_SCENE_PADRAO: ShopeeUploadImageScene =
  *
  * ⚠️ The batch bound of ONE stock write, and deliberately a different constant
  * from {@link SHOPEE_MODEL_MAX_PER_ITEM}, which bounds how many models an item
- * may HAVE. An item at the model ceiling still takes exactly one call today;
- * the day either page moves, only the one that moved changes here.
+ * may HAVE (an item at that ceiling takes TWO calls), and from
+ * {@link SHOPEE_MODEL_MAX_PER_CALL}, which bounds one create/edit call. The day
+ * a page moves, only the one that moved changes here.
  */
 export const SHOPEE_UPDATE_STOCK_MAX_MODELS = 50;
 
@@ -3956,7 +3985,7 @@ export type ShopeeUpdateStockResponse = z.infer<typeof shopeeUpdateStockSchema>;
  * `update_price.price_list`: "Length should be between 1 to 50."
  *
  * ⚠️ Its OWN constant, and deliberately NOT {@link SHOPEE_UPDATE_STOCK_MAX_MODELS}
- * even though both read 50 today — the rule {@link SHOPEE_MODEL_MAX_PER_ITEM}'s
+ * even though both read 50 today — the rule {@link SHOPEE_MODEL_MAX_PER_CALL}'s
  * docblock states. This one bounds how many models fit in ONE price write; that
  * one bounds ONE stock write. Two pages state them, and a probe that moves one
  * must not move the other.
