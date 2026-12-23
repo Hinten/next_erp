@@ -14,7 +14,7 @@ import {
 } from '@delfrance/schemas';
 
 import { CONCORRENCIA_VINCULOS_CARTAO_LI } from './anuncio/cartaoAnuncio';
-import { MAX_TENTATIVAS_INICIO_LI } from './anuncio/inicioAnuncio';
+import { MAX_TENTATIVAS_INICIO_LI } from './anuncio/estadoAnuncio';
 import { CONCORRENCIA_ANUNCIO_STATUS_LI } from './anuncio/statusManualAnuncio';
 import { RITMO_LEITURA_LI_MS } from './core/ritmo';
 import {

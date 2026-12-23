@@ -1047,6 +1047,18 @@ describe('gravarFichaLi, saving the card alone', () => {
     });
   });
 
+  it('a card with no stamp ⇒ stored with `null`, over a document and over none, its reply lost or not', async () => {
+    const semCarimbo = { ...CARTAO, fichaEm: null };
+    for (const db of [new FakeDb(), montar(TERMINADO)]) {
+      const r = await gravarFichaLi(asDb(db), ALVO, await ler(db), semCarimbo);
+      expect(r.kind).toBe('gravado');
+      expect(db.ler(CAMINHO)).toMatchObject(semCarimbo);
+    }
+    const db = montar(TERMINADO);
+    db.respostaPerdidaNaProximaEscrita(CAMINHO, grpc(14, 'UNAVAILABLE'));
+    expect((await gravarFichaLi(asDb(db), ALVO, await ler(db), semCarimbo)).kind).toBe('gravado');
+  });
+
   it('a stored field that does not read ⇒ the card lands, that field as stored', async () => {
     const db = montar({ ...TERMINADO, pausas: 'nao-e-um-numero' });
     const antes = db.ler(CAMINHO);

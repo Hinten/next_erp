@@ -1,0 +1,638 @@
+/**
+ * `desvincularAnuncio.ts` (master plan step 11): which link documents an unlink deletes and in which
+ * order, the card it keeps, what refuses it, and who may write at the same time. Over the fake
+ * Firestore; the last case publishes the family again through the Enviar rig. Every value is
+ * invented; the global `fetch` throws.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
+import {
+  ACAO_ANUNCIO_LI,
+  CAMPO_PRODUTO_LI,
+  CODIGO_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+  type FichaAnuncioLi,
+} from '@delfrance/schemas';
+
+import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import {
+  SITUACAO_DO_VINCULO_NO_PRODUTO_LI,
+  escanearVinculosDoProdutoLi,
+} from '../importacao/resolucao';
+import { type DocData, FakeDb, asDb, grpc, increment } from '../testing/fakeDb';
+import { AGORA_MS, caminhoAviso, seedConta } from '../testing/fixtures';
+import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi';
+import { seedLinkFilho, seedProduto } from '../testing/reconcileEstoqueLi';
+import {
+  CONTA_ENVIAR_LI,
+  FICHA_ENVIAR_LI,
+  FILHO_2_ENVIAR_LI,
+  FILHO_ENVIAR_LI,
+  PRECO_DA_RAIZ_ENVIAR_LI,
+  RAIZ_ENVIAR_LI,
+  type RigEnviarLi,
+  fotosPostadasLi,
+  montarEnviarLi,
+} from '../testing/rigEnviarLi';
+import {
+  avisarFimDoAnuncioLi,
+  chaveDoAvisoAnuncioLi,
+  chaveDoAvisoStatusAnuncioLi,
+} from './avisosAnuncio';
+import { lerCartaoAnuncioLi } from './cartaoAnuncio';
+import {
+  CONCORRENCIA_DESVINCULAR_LI,
+  type EntradaDesvincularLi,
+  desvincularAnuncioLi,
+} from './desvincularAnuncio';
+import { MAX_TENTATIVAS_INICIO_LI, PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS } from './estadoAnuncio';
+
+beforeEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes(() => AGORA_MS);
+  vi.stubGlobal('fetch', () => {
+    throw new Error('desvincularAnuncio.test: o fetch global não pode ser chamado');
+  });
+});
+afterEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes();
+  vi.unstubAllGlobals();
+});
+
+const CONTA = CONTA_ENVIAR_LI;
+const RAIZ = RAIZ_ENVIAR_LI;
+const F1 = FILHO_ENVIAR_LI;
+const F2 = FILHO_2_ENVIAR_LI;
+const E = ESTADO_ANUNCIO_LI;
+const DOC = `anunciosLojaIntegrada/${CONTA}:${RAIZ}`;
+const AVISO = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
+const AVISO_STATUS = caminhoAviso(chaveDoAvisoStatusAnuncioLi(CONTA, RAIZ));
+const FICHA_GUARDADA: FichaAnuncioLi = { ...FICHA_ENVIAR_LI, descricao: 'minha' };
+
+const linksDe = (produtoId: string) => `produtos/${produtoId}/produtolojaintegrada`;
+const link = (produtoId: string, docId: string) => `${linksDe(produtoId)}/${docId}`;
+const apagados = (db: FakeDb) =>
+  db.escritas.filter((w) => w.verbo === 'delete').map((w) => w.caminho);
+
+/** A family linked to this conta: the main product (500), two variations (501, 502). */
+function familia(raiz: DocData = {}): FakeDb {
+  const db = new FakeDb();
+  seedConta(db, CONTA);
+  seedProduto(db, RAIZ, { paiId: null, ...raiz });
+  seedProduto(db, F1, { paiId: RAIZ, ordem: 1 });
+  seedProduto(db, F2, { paiId: RAIZ, ordem: 2 });
+  seedLinkFilho(db, RAIZ, '500', CONTA, 500, { paiProdutoIntegradaId: null });
+  seedLinkFilho(db, F1, '501', CONTA, 501, { paiProdutoIntegradaId: 500 });
+  seedLinkFilho(db, F2, '502', CONTA, 502, { paiProdutoIntegradaId: 500 });
+  return db;
+}
+
+/** Another writer deletes a link. */
+const apagarPorFora = (db: FakeDb, produtoId: string, docId: string) =>
+  produtoLojaIntegradaLinkCollection.docRef(asDb(db), { produtoId }, docId).delete();
+
+/** Over a stored document, as another writer would. */
+const mexer = (db: FakeDb, caminho: string, over: DocData) => {
+  db.seed(caminho, { ...db.ler(caminho), ...over });
+};
+
+/** The family's listing document, a finished Enviar unless said otherwise. */
+function guardar(db: FakeDb, over: DocData = {}): void {
+  db.seed(DOC, {
+    contaId: CONTA,
+    produtoId: RAIZ,
+    acao: ACAO_ANUNCIO_LI.enviar,
+    estado: E.concluido,
+    execucao: 'exec-1',
+    seq: 4,
+    atualizadoEm: AGORA_MS - 1,
+    ...over,
+  });
+}
+
+/** Both alerts of the family, raised at `agoraMs`. */
+async function avisar(db: FakeDb, agoraMs = AGORA_MS - 1): Promise<void> {
+  for (const acao of [ACAO_ANUNCIO_LI.enviar, ACAO_ANUNCIO_LI.pausar]) {
+    await avisarFimDoAnuncioLi(
+      asDb(db),
+      {
+        contaId: CONTA,
+        loja: 'Loja 1',
+        produtoId: RAIZ,
+        acao,
+        fim: {
+          estado: E.erro,
+          fatos: [],
+          notas: [],
+          problemas: [],
+          codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+          params: { acao },
+        },
+        agoraMs,
+      },
+      { increment },
+    );
+  }
+}
+
+const abertos = (db: FakeDb) =>
+  [AVISO, AVISO_STATUS].map((c) => {
+    const row = db.ler(c);
+    return row !== undefined && row.resolvidoEm == null;
+  });
+
+const desvincular = (
+  db: FakeDb,
+  alvo: EntradaDesvincularLi['alvo'] = 'familia',
+  agoraMs: () => number = () => AGORA_MS,
+  produtoId = RAIZ,
+) =>
+  desvincularAnuncioLi(asDb(db), { contaId: CONTA, loja: 'Loja 1', produtoId, alvo }, { agoraMs });
+
+/** The whole answer of an unlink that ended, `over` over nothing kept, saved or closed. */
+const desvinculado = (n: number, over: DocData = {}) => ({
+  kind: 'desvinculado',
+  apagados: n,
+  mantidos: 0,
+  fichaSalva: false,
+  avisosFechados: 0,
+  ...over,
+});
+
+const livre = (db: FakeDb, produtoId: string, liId: number) =>
+  escanearVinculosDoProdutoLi({ db: asDb(db), contaId: CONTA }, produtoId, liId);
+
+describe('the whole family', () => {
+  it('every document of this conta gone, its drafts too, the variations’ before the main product’s; another conta’s stay', async () => {
+    const db = familia();
+    seedLinkFilho(db, F1, 'rascunho', CONTA, 0, { id: null });
+    seedLinkFilho(db, F1, 'lixeira', CONTA, 501, { removido: true });
+    seedLinkFilho(db, F2, 'texto', CONTA, '502');
+    seedLinkFilho(db, F2, 'sem-conta', CONTA, 502, { contaLojaIntegrada: 7 });
+    seedLinkFilho(db, RAIZ, 'rascunho', CONTA, 0, { id: null });
+    const ficam = [link(RAIZ, 'outra'), link(F1, 'outra'), link(F1, 'outra-r'), link(F2, 'nada')];
+    seedLinkFilho(db, RAIZ, 'outra', 'conta-2', 900);
+    seedLinkFilho(db, F1, 'outra', 'conta-2', 901);
+    seedLinkFilho(db, F1, 'outra-r', 'conta-2', 0, { id: null });
+    seedLinkFilho(db, F2, 'nada', CONTA, 0, { contaLojaIntegrada: 7, id: null });
+    const antes = ficam.map((c) => db.ler(c));
+
+    expect(await desvincular(db)).toEqual(desvinculado(8, { fichaSalva: true }));
+
+    const ordem = apagados(db);
+    expect([...ordem].sort()).toEqual(
+      [
+        link(F1, '501'),
+        link(F1, 'rascunho'),
+        link(F1, 'lixeira'),
+        link(F2, '502'),
+        link(F2, 'texto'),
+        link(F2, 'sem-conta'),
+        link(RAIZ, '500'),
+        link(RAIZ, 'rascunho'),
+      ].sort(),
+    );
+    expect(ordem.slice(-2).every((c) => c.startsWith(linksDe(RAIZ)))).toBe(true);
+    expect(ficam.map((c) => db.ler(c))).toEqual(antes);
+    // Nothing left behind makes the import refuse to link them again.
+    for (const [produtoId, liId] of [
+      [RAIZ, 500],
+      [F1, 501],
+      [F2, 502],
+    ] as const) {
+      expect((await livre(db, produtoId, liId)).situacao).toBe(
+        SITUACAO_DO_VINCULO_NO_PRODUTO_LI.livre,
+      );
+    }
+  });
+
+  it('60 variations ⇒ every one unlinked, a few at a time, the main product last', async () => {
+    const db = familia();
+    let emVoo = 0;
+    let pico = 0;
+    for (let i = 3; i <= 60; i += 1) {
+      const id = `prod-extra-${String(i)}`;
+      seedProduto(db, id, { paiId: RAIZ, ordem: i });
+      seedLinkFilho(db, id, String(500 + i), CONTA, 500 + i);
+      db.antesDaProximaEscrita(link(id, String(500 + i)), async () => {
+        emVoo += 1;
+        pico = Math.max(pico, emVoo);
+        await new Promise((r) => setTimeout(r, 1));
+        emVoo -= 1;
+      });
+    }
+    expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 61 });
+    expect(apagados(db).at(-1)).toBe(link(RAIZ, '500'));
+    expect(pico).toBeGreaterThan(1);
+    expect(pico).toBeLessThanOrEqual(CONCORRENCIA_DESVINCULAR_LI);
+  });
+
+  it('both alerts closed; NEAR-MISS: another conta’s listing document and links are never read', async () => {
+    const db = familia();
+    await avisar(db);
+    expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true, avisosFechados: 2 }));
+    expect(abertos(db)).toEqual([false, false]);
+    expect(db.leituras.filter((c) => c.startsWith('anunciosLojaIntegrada/'))).toEqual([DOC]);
+  });
+
+  it('nothing to delete ⇒ no card, the alerts still closed; a second time, not one write', async () => {
+    const db = familia();
+    await avisar(db);
+    db.falharEscrita(AVISO, grpc(14, 'UNAVAILABLE'));
+    await expect(desvincular(db)).rejects.toMatchObject({ code: 14 });
+    db.falharEscrita(AVISO, null);
+    db.seed(DOC, { ...db.ler(DOC), ficha: null });
+    expect(await desvincular(db)).toEqual(desvinculado(0, { avisosFechados: 2 }));
+    expect(db.ler(DOC)?.ficha).toBeNull();
+    const n = db.escritas.length;
+    expect(await desvincular(db)).toEqual(desvinculado(0));
+    expect(db.escritas).toHaveLength(n);
+  });
+});
+
+describe('the card a whole unlink keeps', () => {
+  const TEXTO = { descricao_html: '<p>minha</p>', destaque: true, marca: '/api/v1/marca/7' };
+  /** The card as the produto's tab shows it now. */
+  const naAba = async (db: FakeDb) => {
+    const r = await lerCartaoAnuncioLi(
+      asDb(db),
+      { contaId: CONTA, produtoId: RAIZ },
+      { agoraMs: () => AGORA_MS, ambiente: {} },
+    );
+    if (r.kind !== 'cartao') throw new Error(`a aba respondeu ${r.kind}`);
+    return r.resposta.ficha;
+  };
+
+  it('none stored ⇒ the one the tab showed, saved with no stamp BEFORE the first delete, in a document that never ran', async () => {
+    const db = familia({ ehUsado: true });
+    mexer(db, link(RAIZ, '500'), TEXTO);
+    const ficha = await naAba(db);
+    expect(ficha).toEqual({
+      categorias: null,
+      marca: 7,
+      destaque: true,
+      usado: null,
+      descricao: '<p>minha</p>',
+    });
+    expect(await desvincular(db)).toMatchObject({ fichaSalva: true });
+    expect(db.escritas[0]).toMatchObject({ verbo: 'create', caminho: DOC });
+    expect(db.ler(DOC)).toMatchObject({ estado: E.rascunho, execucao: null, ficha, fichaEm: null });
+    // What the tab shows after it is the same card.
+    expect(await naAba(db)).toEqual(ficha);
+  });
+
+  it('only drafts ⇒ deleted, what they hold in the card, `usado` the produto’s', async () => {
+    const db = familia({ ehUsado: true });
+    mexer(db, link(RAIZ, '500'), { ...TEXTO, id: null });
+    const ficha = await naAba(db);
+    expect(ficha).toMatchObject({ descricao: '<p>minha</p>', usado: true });
+    expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true }));
+    expect(db.ler(DOC)).toMatchObject({ ficha, fichaEm: null });
+  });
+
+  it('⚠️ a text held only by a link whose conta does not read ⇒ kept', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), { ...TEXTO, contaLojaIntegrada: 7 });
+    expect(await naAba(db)).toMatchObject({ descricao: null });
+    await desvincular(db);
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>minha</p>', marca: 7 });
+  });
+
+  it('NEAR-MISS: beside a draft of this conta ⇒ the draft’s, as the tab showed it', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), { ...TEXTO, contaLojaIntegrada: 7 });
+    const nosso = { id: null, descricao_html: '<p>rascunho</p>' };
+    seedLinkFilho(db, RAIZ, 'rascunho', CONTA, 0, nosso);
+    const ficha = await naAba(db);
+    await desvincular(db);
+    expect(db.ler(DOC)?.ficha).toEqual(ficha);
+    expect(ficha).toMatchObject({ descricao: '<p>rascunho</p>', marca: null });
+  });
+
+  it('NEAR-MISS: another conta’s text is never this one’s', async () => {
+    const db = familia();
+    seedLinkFilho(db, RAIZ, 'outra', 'conta-2', 900, TEXTO);
+    await desvincular(db);
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: null, marca: null });
+  });
+
+  it('a stored card stays as it is, its stamp too: the document is not written', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), TEXTO);
+    guardar(db, { ficha: FICHA_GUARDADA, fichaEm: AGORA_MS - 9 });
+    const antes = db.ler(DOC);
+    expect(await desvincular(db)).toEqual(desvinculado(3));
+    expect(db.ler(DOC)).toEqual(antes);
+    expect(db.escritasEm(DOC)).toEqual([]);
+  });
+
+  it('a stored card that does not read ⇒ replaced', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), TEXTO);
+    guardar(db, { ficha: 'nao-e-uma-ficha', fichaEm: AGORA_MS - 9 });
+    expect(await desvincular(db)).toMatchObject({ fichaSalva: true });
+    expect(db.ler(DOC)).toMatchObject({
+      ficha: { descricao: '<p>minha</p>' },
+      fichaEm: null,
+      estado: E.concluido,
+      execucao: 'exec-1',
+    });
+  });
+
+  it('NEAR-MISS: a main product with no link of its own ⇒ nothing to keep, no card', async () => {
+    const db = familia();
+    await apagarPorFora(db, RAIZ, '500');
+    expect(await desvincular(db)).toEqual(desvinculado(2));
+    expect(db.ler(DOC)).toBeUndefined();
+  });
+});
+
+describe('some of its variations', () => {
+  it('one ⇒ its links only: no card, no alert closed, the main product’s links not even read', async () => {
+    const db = familia();
+    await avisar(db);
+    const nossas = db.escritas.length;
+    expect(await desvincular(db, [F1])).toEqual(desvinculado(1));
+    expect(db.escritas.slice(nossas).map((w) => [w.verbo, w.caminho])).toEqual([
+      ['delete', link(F1, '501')],
+    ]);
+    expect(abertos(db)).toEqual([true, true]);
+    expect(db.ler(DOC)).toBeUndefined();
+    expect(db.consultas.map((c) => c.colecao)).not.toContain(linksDe(RAIZ));
+  });
+
+  it('the same one twice ⇒ one delete', async () => {
+    const db = familia();
+    expect(await desvincular(db, [F1, F1])).toEqual(desvinculado(1));
+  });
+
+  it.each([
+    ['the main product', [RAIZ]],
+    ['the main product beside a variation', [F1, RAIZ]],
+    ['a produto of another family', ['prod-outro']],
+    ['a produto that does not exist', [F1, 'prod-nenhum']],
+  ])('%s ⇒ `alvo-invalido`, nothing deleted', async (_c, alvo) => {
+    const db = familia();
+    seedProduto(db, 'prod-outro', { paiId: 'prod-pai-2' });
+    seedLinkFilho(db, 'prod-outro', '700', CONTA, 700);
+    expect(await desvincular(db, alvo)).toEqual({ kind: 'alvo-invalido' });
+    expect(db.escritas).toEqual([]);
+  });
+});
+
+describe('what refuses it', () => {
+  it('no such produto, and a variation asked as the main product', async () => {
+    const db = familia();
+    expect(await desvincular(db, 'familia', undefined, 'prod-nenhum')).toEqual({
+      kind: 'produto-ausente',
+    });
+    expect(await desvincular(db, 'familia', undefined, F1)).toEqual({ kind: 'nao-e-raiz' });
+    expect(db.escritas).toEqual([]);
+  });
+
+  it('NEAR-MISS: a root that names itself its own father ⇒ unlinked, once', async () => {
+    const db = familia({ paiId: RAIZ });
+    expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 3 });
+    expect(await desvincular(db, [RAIZ])).toEqual({ kind: 'alvo-invalido' });
+  });
+
+  it.each([['familia' as const], [[F1]]])(
+    'a running job ⇒ `em-andamento`, nothing written (%j)',
+    async (alvo) => {
+      const db = familia();
+      await avisar(db);
+      guardar(db, { estado: E.executando });
+      const n = db.escritas.length;
+      expect(await desvincular(db, alvo)).toEqual({ kind: 'em-andamento' });
+      expect(db.escritas).toHaveLength(n);
+      expect(abertos(db)).toEqual([true, true]);
+    },
+  );
+
+  it.each([
+    ['a header that does not read', { estado: 7 }],
+    ['the key of another produto', { produtoId: 'prod-outro' }],
+  ])('%s ⇒ `documento-ilegivel`, nothing written', async (_c, over) => {
+    const db = familia();
+    guardar(db, over);
+    expect(await desvincular(db)).toEqual({ kind: 'documento-ilegivel' });
+    expect(db.escritas).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a job that stopped long ago',
+      { estado: E.executando, atualizadoEm: AGORA_MS - PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS },
+    ],
+    ['a job that ended', {}],
+    ['a field outside the header that does not read', { pausas: 'x' }],
+  ])('NEAR-MISS: %s ⇒ unlinked, the job’s own fields as they were', async (_c, over) => {
+    const db = familia();
+    const fatos = {
+      ocultos: { [F1]: 501 },
+      intencao: { produtoId: F2, sku: 'SKU-A-2', execucao: 'exec-1', despacho: 'd-1', em: 1 },
+      pausado: true,
+    };
+    guardar(db, { ...fatos, ...over });
+    const antes = db.ler(DOC);
+    expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 3 });
+    const { ficha, fichaEm, ...resto } = db.ler(DOC) ?? {};
+    expect(resto).toEqual(antes);
+    expect([typeof ficha, fichaEm]).toEqual(['object', null]);
+  });
+});
+
+describe('who else writes meanwhile', () => {
+  /** `fn` right before each of the next `n` writes of `caminho`. */
+  const antesDas = (db: FakeDb, caminho: string, n: number, fn: (i: number) => void) => {
+    for (let i = 0; i < n; i += 1) db.antesDaProximaEscrita(caminho, () => fn(i));
+  };
+  const L1 = link(F1, '501');
+
+  it('the import refreshes a link ⇒ judged again, still ours: deleted', async () => {
+    const db = familia();
+    antesDas(db, L1, 1, () => mexer(db, L1, { ativo: false }));
+    expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true }));
+    expect(db.ler(L1)).toBeUndefined();
+  });
+
+  it('⚠️ a link re-pointed to another conta ⇒ kept, as it is now', async () => {
+    const db = familia();
+    const deOutra = { contaLojaIntegrada: 'documents/integracao/conta-2' };
+    antesDas(db, L1, 1, () => mexer(db, L1, deOutra));
+    expect(await desvincular(db)).toEqual(desvinculado(2, { mantidos: 1, fichaSalva: true }));
+    expect(db.ler(L1)).toMatchObject({ ...deOutra, id: 501 });
+  });
+
+  it('a link someone else deleted ⇒ not counted, and never an error', async () => {
+    const db = familia();
+    db.antesDaProximaEscrita(L1, async () => {
+      await apagarPorFora(db, F1, '501');
+    });
+    expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 2, mantidos: 0 });
+  });
+
+  it('a variation’s link rewritten before every attempt ⇒ `em-conflito`, the main product still linked, the alerts open; the same unlink finishes', async () => {
+    const db = familia();
+    await avisar(db);
+    antesDas(db, L1, MAX_TENTATIVAS_INICIO_LI, (i) => mexer(db, L1, { ativo: i % 2 === 0 }));
+    expect(await desvincular(db)).toEqual({ kind: 'em-conflito', apagados: 1 });
+    expect(db.ler(L1)).toBeDefined();
+    expect(db.ler(link(RAIZ, '500'))).toBeDefined();
+    expect(abertos(db)).toEqual([true, true]);
+    expect(await desvincular(db)).toEqual(desvinculado(2, { avisosFechados: 2 }));
+  });
+
+  it('NEAR-MISS: rewritten before every attempt but the last ⇒ deleted', async () => {
+    const db = familia();
+    antesDas(db, L1, MAX_TENTATIVAS_INICIO_LI - 1, (i) => mexer(db, L1, { ativo: i % 2 === 0 }));
+    expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 3 });
+  });
+
+  it('the main product’s link rewritten before every attempt ⇒ `em-conflito`, the alerts open', async () => {
+    const db = familia();
+    await avisar(db);
+    const caminho = link(RAIZ, '500');
+    antesDas(db, caminho, MAX_TENTATIVAS_INICIO_LI, (i) =>
+      mexer(db, caminho, { ativo: i % 2 === 0 }),
+    );
+    expect(await desvincular(db)).toEqual({ kind: 'em-conflito', apagados: 2 });
+    expect(abertos(db)).toEqual([true, true]);
+  });
+
+  it('a job started right before the card is saved ⇒ `em-andamento`, nothing deleted, the job’s card untouched', async () => {
+    const db = familia();
+    guardar(db);
+    const inicio = { estado: E.executando, ficha: FICHA_GUARDADA, fichaEm: AGORA_MS };
+    antesDas(db, DOC, 1, () => mexer(db, DOC, inicio));
+    expect(await desvincular(db)).toEqual({ kind: 'em-andamento' });
+    expect(db.ler(DOC)).toMatchObject(inicio);
+    expect(apagados(db)).toEqual([]);
+  });
+
+  it('a card another click saved first ⇒ that one stays; the unlink goes on', async () => {
+    const db = familia();
+    antesDas(db, DOC, 1, () => {
+      guardar(db, { ficha: FICHA_GUARDADA, fichaEm: AGORA_MS });
+    });
+    expect(await desvincular(db)).toEqual(desvinculado(3));
+    expect(db.ler(DOC)).toMatchObject({ ficha: FICHA_GUARDADA, fichaEm: AGORA_MS });
+  });
+
+  it('a fact written before every save ⇒ `em-conflito`, nothing deleted; NEAR-MISS: before all but the last ⇒ saved', async () => {
+    for (const [n, esperado] of [
+      [MAX_TENTATIVAS_INICIO_LI, { kind: 'em-conflito', apagados: 0 }],
+      [MAX_TENTATIVAS_INICIO_LI - 1, desvinculado(3, { fichaSalva: true })],
+    ] as const) {
+      const db = familia();
+      guardar(db);
+      antesDas(db, DOC, n, (i) => mexer(db, DOC, { ocultos: { [F1]: 501 + i } }));
+      expect(await desvincular(db)).toEqual(esperado);
+      expect(apagados(db)).toHaveLength(esperado.apagados);
+    }
+  });
+
+  it('a Pausar started between the check and the deletes ⇒ unlinked, its document as it left it', async () => {
+    const db = familia();
+    guardar(db, { ficha: FICHA_GUARDADA });
+    const pausar = { acao: ACAO_ANUNCIO_LI.pausar, estado: E.executando, execucao: 'exec-2' };
+    antesDas(db, L1, 1, () => mexer(db, DOC, pausar));
+    expect(await desvincular(db)).toEqual(desvinculado(3));
+    expect(db.ler(DOC)).toMatchObject(pausar);
+  });
+
+  it('⚠️ alerts raised while the links went ⇒ closed: the clock is read after the deletes', async () => {
+    const db = familia();
+    let agora = AGORA_MS;
+    db.antesDaProximaEscrita(link(RAIZ, '500'), async () => {
+      agora += 5_000;
+      await avisar(db, agora - 1);
+    });
+    expect(await desvincular(db, 'familia', () => agora)).toMatchObject({ avisosFechados: 2 });
+    expect(abertos(db)).toEqual([false, false]);
+  });
+
+  it('⚠️ a delete that fails ⇒ its error once no delete still runs, the ones not yet tried left; the same unlink finishes', async () => {
+    const db = familia();
+    const primeira = 510;
+    const outras = Array.from({ length: 39 }, (_, i) => 511 + i);
+    for (const id of [primeira, ...outras]) {
+      seedProduto(db, `prod-extra-${String(id)}`, { paiId: RAIZ, ordem: id });
+      seedLinkFilho(db, `prod-extra-${String(id)}`, String(id), CONTA, id);
+    }
+    for (const id of outras) {
+      // Slower than the failure: still on their way when it lands.
+      db.antesDaProximaEscrita(link(`prod-extra-${String(id)}`, String(id)), async () => {
+        await new Promise((r) => setTimeout(r, 5));
+      });
+    }
+    const falha = grpc(14, 'UNAVAILABLE');
+    const daFalha = link(`prod-extra-${String(primeira)}`, String(primeira));
+    db.falharEscrita(daFalha, falha);
+    await expect(desvincular(db)).rejects.toBe(falha);
+    const foram = apagados(db).length;
+    expect(foram).toBeGreaterThan(0);
+    expect(foram).toBeLessThan(CONCORRENCIA_DESVINCULAR_LI);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(apagados(db)).toHaveLength(foram);
+    expect(db.ler(link(RAIZ, '500'))).toBeDefined();
+
+    db.falharEscrita(daFalha, null);
+    expect(await desvincular(db)).toEqual(desvinculado(43 - foram));
+  });
+});
+
+describe('published again as another store product', () => {
+  /** The family sent once with its photo, then an open write of the old product, a field it held lost. */
+  async function comEscritaAberta() {
+    const rig = montarEnviarLi({
+      filas: 'abertas',
+      familia: { raiz: PRECO_DA_RAIZ_ENVIAR_LI, fotos: { raiz: ['arq-1'] } },
+    });
+    await enviar(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, fotos: { idLi: ID_PAI_ANUNCIO_LI } });
+    expect(fotosPostadasLi(rig)).toHaveLength(1);
+    const resumo = {
+      ecoados: { [CAMPO_PRODUTO_LI.mpn]: 'x' },
+      enviados: {},
+      tinhaPreco: false,
+      estoqueGerenciado: false,
+    };
+    const emEscrita = {
+      [RAIZ]: { idLi: ID_PAI_ANUNCIO_LI, resumo, vezes: 1, despacho: 'd-velho', em: 0 },
+    };
+    mexer(rig.db, rig.caminhos.doc, { emEscrita });
+    return { rig, emEscrita };
+  }
+  async function enviar(rig: RigEnviarLi): Promise<void> {
+    await rig.iniciarEnviar({ mostrar: true });
+    await rig.rodarTudo();
+    expect(rig.invariantesPublicacao()).toEqual([]);
+  }
+
+  it('the photos posted again and nothing judged lost: the photo record and the open write of the old product count for nothing', async () => {
+    const { rig, emEscrita } = await comEscritaAberta();
+    expect(await desvincular(rig.db, 'familia', () => rig.relogio.agoraMs)).toMatchObject({
+      kind: 'desvinculado',
+      apagados: 2,
+    });
+    expect(rig.lido()).toMatchObject({ emEscrita, fotos: { idLi: ID_PAI_ANUNCIO_LI } });
+    rig.p.estado.produtos.delete(ID_PAI_ANUNCIO_LI);
+    rig.p.estado.produtos.delete(ID_FILHO_ANUNCIO_LI);
+
+    await enviar(rig);
+    expect(rig.registroDosPosts.map((p) => p.corpo.sku)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, codigo: null });
+    const [antes, depois] = fotosPostadasLi(rig);
+    expect(depois).toEqual(antes);
+    expect(fotosPostadasLi(rig)).toHaveLength(2);
+  });
+
+  it('NEAR-MISS: still linked ⇒ that open write counts: `dado-perdido`', async () => {
+    const { rig } = await comEscritaAberta();
+    await enviar(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.dadoPerdido });
+  });
+});
