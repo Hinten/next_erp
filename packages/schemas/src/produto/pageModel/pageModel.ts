@@ -60,8 +60,74 @@ export interface ProdutoPageValidationInput {
    * it's populated by the agent/MCP save path, which has no picker.
    */
   componentKitIds?: string[] | null;
+  /**
+   * The kit's REAL variations with the recipe each one will have after the save
+   * ({@link variacoesComComposicao} builds it). Absent/null = the caller did not
+   * supply the family, so nothing is checked. Not a stored field: named apart from
+   * one, because `produtoPageSchema` passes unknown document keys through.
+   */
+  variacoesDoKit?: readonly VariacaoComComposicao[] | null;
   estoques?: Array<{ quantidade?: number | null; quantidadeReservada?: number | null }> | null;
   impostos?: Array<{ NCM?: string | null; CEST?: string | null }> | null;
+}
+
+/** One real variation of a kit, as the "every variation has a recipe" rule reads it. */
+export interface VariacaoComComposicao {
+  /** How the message names it (SKU and name). */
+  rotulo: string;
+  componentesKit?: Record<string, unknown> | null;
+}
+
+/** A family member as a caller holds it, before the exceptions are applied. */
+export interface MembroParaComposicao {
+  sku?: string | null;
+  nome?: string | null;
+  /** The hidden member of a produto without variations (`ehMembroUnicoImplicito`). */
+  membroImplicito?: boolean;
+  /** Staged for deletion: it will not exist after the save. */
+  excluida?: boolean;
+  componentesKit?: Record<string, unknown> | null;
+}
+
+/**
+ * The members the recipe rule applies to. The hidden sole member mirrors the
+ * parent's recipe, and a member staged for deletion is going away: neither needs
+ * one of its own. A variation staged but not saved yet DOES.
+ */
+export function variacoesComComposicao(
+  membros: readonly MembroParaComposicao[],
+): VariacaoComComposicao[] {
+  return membros
+    .filter((m) => !m.membroImplicito && !m.excluida)
+    .map((m) => ({
+      rotulo: [m.sku, m.nome].filter(Boolean).join(' – ') || 'Variação sem nome',
+      componentesKit: m.componentesKit ?? null,
+    }));
+}
+
+/** The variations with no component at all. An empty map is the same as none. */
+export function variacoesSemComposicao(
+  variacoes: readonly VariacaoComComposicao[],
+): VariacaoComComposicao[] {
+  return variacoes.filter((v) => Object.keys(v.componentesKit ?? {}).length === 0);
+}
+
+const MAX_VARIACOES_NOMEADAS = 10;
+
+/** The operator's message for kit variations without components. */
+export function mensagemVariacoesSemComposicao(
+  faltando: readonly Pick<VariacaoComComposicao, 'rotulo'>[],
+): string {
+  const resto = faltando.length - MAX_VARIACOES_NOMEADAS;
+  return (
+    'Preencha os componentes de todas as variações do kit. Sem componentes: ' +
+    faltando
+      .slice(0, MAX_VARIACOES_NOMEADAS)
+      .map((v) => v.rotulo)
+      .join(', ') +
+    (resto > 0 ? ` e mais ${resto}` : '') +
+    '.'
+  );
 }
 
 /** One cross-document validation problem, keyed by a dotted field path. */
@@ -90,6 +156,18 @@ export function produtoPageIssues(data: ProdutoPageValidationInput): ProdutoPage
       path: 'componentesKit',
       message: 'Um kit precisa de ao menos um componente.',
     });
+  }
+
+  // Every real variation of a kit needs a recipe of its own: the variation is what
+  // sells, and a kit with no components moves NO stock. "Has one" is all this
+  // checks — the generated recipe («Gerar Variações») is a suggestion, so a recipe
+  // that differs from it is not an error. An empty parent already has its own
+  // message above, and filling it is the first step anyway.
+  if (data.ehKit && componentKeys.length > 0 && data.variacoesDoKit) {
+    const faltando = variacoesSemComposicao(data.variacoesDoKit);
+    if (faltando.length > 0) {
+      issues.push({ path: 'componentesKit', message: mensagemVariacoesSemComposicao(faltando) });
+    }
   }
 
   // A produto cannot be a component of itself (would loop the kit cost).
