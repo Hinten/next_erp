@@ -48,6 +48,11 @@
  *    move, which cannot be measured ⇒ `preco-atual-ilegivel`. A run has its own
  *    mass-decrease stop and the operator's confirmation, and a check re-sends
  *    an offer already judged, so neither carries the limit.
+ *    ⚠️ ACCEPTED exception: within the lag of a price FEED, the price it set is
+ *    not known per SKU (its outcome stores no offer), so the limit is measured
+ *    from the live read, which may still be the price before the feed; and a
+ *    read already equal to the faixa is re-sent (`feed-recente`) unmeasured.
+ *    Refusing there would block a person's quick fix of a bad run.
  *
  * {@link consentimentoValidoPrecoAmazon}: a task's consent lasts
  * {@link JANELA_CONSENTIMENTO_PRECO_AMAZON_MS} from the request.
@@ -97,7 +102,8 @@
  * ## The mass-decrease measure and the sample
  *
  * {@link quedaExcessivaPrecoAmazon}: `our_price` falling by MORE than
- * `QUEDA_MAXIMA_PRECO_AMAZON` of its live value. {@link amostraReducoesPrecoAmazon}:
+ * `QUEDA_MAXIMA_PRECO_AMAZON` of its live value (a run counts it for its stop,
+ * and a manual push is refused on it). {@link amostraReducoesPrecoAmazon}:
  * the largest decreases, in centavos, as `sku:antes>depois`.
  *
  * Every instant is MILLISECONDS since epoch; a price or an instant a caller

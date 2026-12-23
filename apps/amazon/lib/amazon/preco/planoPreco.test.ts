@@ -546,6 +546,24 @@ describe('★ planejarPrecoAmazon — the plan of one send (fold site 3)', () =>
       );
     });
 
+    it('ACCEPTED exception: after a price feed 3 min ago the limit is measured from the live read alone (60 ⇒ 50 escrever, 60 ⇒ 29.99 still refused), and a read equal to the faixa is re-sent by feed-recente', () => {
+      const depoisDoFeed = limitado({
+        feedRecenteEmMs: AGORA - 3 * MIN,
+        envioRecente: envio({ emMs: AGORA - 3 * MIN, feed: true }),
+      });
+      expect(planejarPrecoAmazon(faixa(50), lida(60), depoisDoFeed)).toMatchObject({
+        decisao: DECISAO_PLANO_PRECO_AMAZON.escrever,
+        referencia: 60,
+      });
+      expect(plano(faixa(29.99), lida(60), depoisDoFeed)).toBe(
+        DECISAO_PLANO_PRECO_AMAZON.reducaoAcimaDoLimite,
+      );
+      expect(planejarPrecoAmazon(faixa(50), lida(50), depoisDoFeed)).toMatchObject({
+        decisao: DECISAO_PLANO_PRECO_AMAZON.escrever,
+        regra: 'feed-recente',
+      });
+    });
+
     it('is measured from the HIGHER of the live price and our own patch still landing: live 60, a recent patch of 100, faixa 45 ⇒ reducao-acima-do-limite; NEAR-MISS: no recent patch ⇒ escrever', () => {
       const recente = envio({ emMs: AGORA - MIN, oferta: faixa(100) });
       expect(plano(faixa(45), lida(60), limitado({ envioRecente: recente }))).toBe(
