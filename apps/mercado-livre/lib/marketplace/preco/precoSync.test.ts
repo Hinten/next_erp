@@ -731,6 +731,63 @@ describe('processPriceSyncJob — per-item gates', () => {
     expect(db.docs(linkPath('prod-DOWN')).get('lnk-DOWN')).toMatchObject({ precoPublicado: 50 });
   });
 
+  // The uniform `variations[]` body lowers EVERY variation above the target, so
+  // the item-level price alone cannot answer "would this lower a price?".
+  it('gate 4 judges every variation: one above the target blocks the send unless baixarPreco', async () => {
+    const itens = {
+      // Item level 45 → 50 is a rise; variation 2 would fall 60 → 50.
+      MIX: mlItem('MIX', {
+        base_price: 45,
+        price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 60 },
+        ],
+      }),
+      // ML reports no item-level price at all: the variation still falls.
+      NOITEM: mlItem('NOITEM', {
+        base_price: null,
+        price: null,
+        variations: [{ id: 1, price: 60 }],
+      }),
+      // Near-miss: a variation already AT the target is not a decrease.
+      UP: mlItem('UP', {
+        base_price: 45,
+        price: 45,
+        variations: [
+          { id: 1, price: 45 },
+          { id: 2, price: 50 },
+        ],
+      }),
+    };
+    const fila = [draft('MIX'), draft('NOITEM'), draft('UP')];
+
+    const semBaixar = new FakeDb();
+    seedJob(semBaixar, 'jobMix', { planejamentoConcluido: true, fila });
+    const apiSem = makeApi(itens);
+    await processPriceSyncJob(
+      runDeps(semBaixar, apiSem),
+      { jobId: 'jobMix', integracaoId: CONTA },
+      0,
+    );
+
+    expect(apiSem.updateItem.mock.calls.map((c) => c[0])).toEqual(['UP']);
+    const skips = semBaixar.docs(JOBS_PATH).get('jobMix')!.skips as Array<{ code: string }>;
+    expect(skips.map((s) => s.code)).toEqual(['PRECO_ANTIGO_MAIOR', 'PRECO_ANTIGO_MAIOR']);
+
+    // The opt-in is what blocked them: with it, all three are written.
+    const comBaixar = new FakeDb();
+    seedJob(comBaixar, 'jobMix', { planejamentoConcluido: true, baixarPreco: true, fila });
+    const apiCom = makeApi(itens);
+    await processPriceSyncJob(
+      runDeps(comBaixar, apiCom),
+      { jobId: 'jobMix', integracaoId: CONTA },
+      0,
+    );
+
+    expect(apiCom.updateItem.mock.calls.map((c) => c[0])).toEqual(['MIX', 'NOITEM', 'UP']);
+  });
+
   it('gate 2 is variations-aware: ONE drifted variation price defeats the skip and gets the variations-body PUT', async () => {
     const db = new FakeDb();
     seedJob(db, 'jobDrift', { planejamentoConcluido: true, fila: [draft('DRIFT')] });

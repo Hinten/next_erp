@@ -38,8 +38,8 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
   // Send-time (`enviarPrecoDraft`)
   PRECO_ANTIGO_IGUAL: 'O anúncio já está com este preço.',
   PRECO_ANTIGO_MAIOR:
-    'Pulado: o preço do ERP é MENOR que o do anúncio. Marque "Permitir baixar preços" para ' +
-    'reduzir o preço no Mercado Livre.',
+    'Pulado: o preço do ERP é MENOR que o do anúncio (ou de uma das variações dele). Marque ' +
+    '"Permitir baixar preços" para reduzir o preço no Mercado Livre.',
   PRECO_NAO_MODIFICAVEL:
     'O vendedor ativou a automação de preços do Mercado Livre para este anúncio, então o ML ' +
     'recusa preços vindos daqui. Desative a automação no anúncio para voltar a enviar.',

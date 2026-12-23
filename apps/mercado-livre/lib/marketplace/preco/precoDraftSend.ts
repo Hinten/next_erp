@@ -36,7 +36,9 @@
  *      `emPromocaoAtiva`) or ML's free-shipping price discount tag
  *      (`DESCONTO_NO_FRETE`) is never written — ML ends either one on a price
  *      change, silently, behind a 200;
- *  (4) decrease guard (`PRECO_ANTIGO_MAIOR`) unless the caller allows it;
+ *  (4) decrease guard (`PRECO_ANTIGO_MAIOR`) unless the caller allows it: no
+ *      price the write would replace — the item's, or any fresh legacy
+ *      variation's — may go down;
  *  (4b) max-change guard: a move larger than the valve's
  *      `variacaoMaxPct` against ANY current price the write would replace is
  *      refused `VARIACAO_SUSPEITA`, and a listing with no readable current price
@@ -376,16 +378,10 @@ async function decidirEEnviar(
     return { kind: 'pulado', code: CODIGO_PRECO_VALVULA.descontoNoFrete, precoAtual: current };
   }
 
-  // ---- (4) Decrease guard: never lower a listing's price unless the run
-  // explicitly allowed it.
-  if (current != null && draft.preco < current && !baixarPreco) {
-    return { kind: 'pulado', code: 'PRECO_ANTIGO_MAIOR', precoAtual: current };
-  }
-
-  // ---- (4b) Max-change guard. Measured against EVERY price this write would
-  // replace: the item's own, plus each fresh legacy variation's — a uniform
-  // `variations[]` body moves them all, so one variation sitting far from the
-  // target is a suspicious move even when the item-level price is close.
+  // EVERY price this write would replace: the item's own, plus each fresh legacy
+  // variation's — a uniform `variations[]` body moves them all. Gates (4) and
+  // (4b) both judge this list, never the item-level price alone: that one can sit
+  // at or below the target while a variation above it is about to be lowered.
   const referencias = [
     ...(current != null ? [current] : []),
     ...freshVariations
@@ -393,6 +389,14 @@ async function decidirEEnviar(
       .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0)
       .map((p) => roundReais(p)),
   ];
+
+  // ---- (4) Decrease guard: never lower ANY of those prices unless the run
+  // explicitly allowed it.
+  if (!baixarPreco && referencias.some((atual) => draft.preco < atual)) {
+    return { kind: 'pulado', code: 'PRECO_ANTIGO_MAIOR', precoAtual: current };
+  }
+
+  // ---- (4b) Max-change guard.
   const variacao = avaliarVariacao(referencias, draft.preco, valvula.variacaoMaxPct);
   if (!variacao.ok) {
     return { kind: 'pulado', code: variacao.code, precoAtual: current, preco: draft.preco };
