@@ -23,7 +23,7 @@
  * | G6 | per row, only without `baixarPreco` | unreadable current ⇒ `preco-atual-ilegivel`; a decrease ⇒ `preco-menor-bloqueado` |
  * | G6b | every would-be-sent row with a readable current price | a change past the cap of its direction (`opts.limites`; by default only a DROP has one) ⇒ `falhar variacao-suspeita` on the would-be-sent rows |
  * | G7 | EVERY fresh model | the max/min ratio after the write exceeds the multiple ⇒ `falhar razao-de-precos-excedida` on the would-be-sent rows |
- * | G8 | the surviving rows | the body |
+ * | G8 | the surviving rows | the body, split into the PARTS of ≤ 50 models it is sent in; no safe order for them ⇒ `falhar razao-de-precos-excedida` like G7 |
  *
  * **A row is settled by the FIRST gate that speaks about it, and never
  * repainted.** So an absent model keeps `modelo-ausente` under a currency
@@ -91,6 +91,25 @@
  * `SHOPEE_PRECO_MODEL_ID_SEM_MODELO`, so the one place the no-model spelling
  * could ever flip is that constant and that branch.
  *
+ * ## The parts — a body of more than 50 models
+ *
+ * One `update_price` takes at most `SHOPEE_UPDATE_PRICE_MAX_MODELS` entries, and
+ * a listing may have more models than that. Every gate above still judges the
+ * WHOLE listing, exactly as for a small one; only the body is divided, by
+ * {@link repartirCorpoDePreco}, before anything leaves.
+ *
+ * ⚠️ **The order of the parts is a decision, not a slice.** Shopee judges each
+ * call against the siblings it does not carry at their CURRENT prices (P11b),
+ * so between two calls the listing really does hold half the old prices and
+ * half the new ones, and THAT mixture has to respect the multiple too. Raising
+ * a 1×–3× family by half, expensive models first, passes 4× on the way to a
+ * final state that never leaves 3×. So the first part is chosen such that the
+ * listing is within the multiple after it lands, and the search is exact: with
+ * two parts it finds an order whenever one exists. When none does (every price
+ * jumping by more than the multiple at once), the item is refused BEFORE the
+ * first call — half a listing repriced and the other half refused is the
+ * outcome this gate exists to avoid.
+ *
  * ## The rows
  *
  * EXACTLY one per `item.alvos` entry, in the same order, whatever the outcome
@@ -101,7 +120,10 @@
  * the sender re-attributes each from Shopee's answer. Nothing else in a
  * decision is provisional.
  */
-import type { ShopeeUpdatePriceEntry } from '@delfrance/integrations-shopee';
+import {
+  SHOPEE_UPDATE_PRICE_MAX_MODELS,
+  type ShopeeUpdatePriceEntry,
+} from '@delfrance/integrations-shopee';
 import { centavosDeReais } from '@delfrance/core/money';
 import { ENVIO_PRECO_RESULTADO, SHOPEE_ITEM_STATUS, mesmoPrecoEmReais } from '@delfrance/schemas';
 
@@ -145,11 +167,21 @@ export interface LinhaModeloPreco {
   readonly codigo: string | null;
 }
 
+/** The entries of ONE `update_price` — never more than one call takes. */
+export type ParteDoCorpo = readonly ShopeeUpdatePriceEntry[];
+
 /** The verdict on one item. */
 export type DecisaoDePreco =
   | {
       readonly tipo: 'enviar';
+      /** The WHOLE body — every model whose price changes. */
       readonly priceList: readonly ShopeeUpdatePriceEntry[];
+      /**
+       * {@link priceList} as it goes out: one `update_price` per part, in THIS
+       * order. ONE part whenever the body fits one call (and always for a native
+       * kit, which `update_kit_item` carries whole).
+       */
+      readonly partes: readonly ParteDoCorpo[];
       readonly linhas: readonly LinhaModeloPreco[];
     }
   | {
@@ -365,6 +397,14 @@ function motivoDominante(avaliacoes: readonly Avaliacao[]): MotivoPrecoShopee {
 }
 
 /**
+ * "Cannot exceed" ⇒ exactly `multiplo`× passes. INTEGER centavos. The ONE
+ * comparison behind G7 and both ratio checks of a listing sent in parts.
+ */
+function dentroDoMultiplo(centavos: readonly number[], multiplo: number): boolean {
+  return Math.max(...centavos) <= multiplo * Math.min(...centavos);
+}
+
+/**
  * G7 — does the listing, AFTER this write, keep its max/min price within
  * `multiplo`? Every fresh model counts: the ones about to be sent at their
  * target, every other one at its current price; an unreadable one is left out
@@ -376,9 +416,7 @@ function razaoDentroDoLimite(
   enviados: ReadonlyMap<number, number>,
   multiplo: number,
 ): boolean {
-  let minC = Number.POSITIVE_INFINITY;
-  let maxC = 0;
-  let considerados = 0;
+  const centavos: number[] = [];
   let ilegiveis = 0;
   for (const lido of leitura.modelos) {
     const depois = enviados.get(lido.modelId) ?? lido.precoAnterior;
@@ -386,20 +424,16 @@ function razaoDentroDoLimite(
       ilegiveis += 1;
       continue;
     }
-    const centavos = centavosDeReais(depois);
-    considerados += 1;
-    if (centavos < minC) minC = centavos;
-    if (centavos > maxC) maxC = centavos;
+    centavos.push(centavosDeReais(depois));
   }
   if (ilegiveis > 0) {
     console.warn(
       '[shopee/precos] razão entre preços conferida sem as variações de preço ilegível',
-      { itemId, considerados, ilegiveis },
+      { itemId, considerados: centavos.length, ilegiveis },
     );
   }
   // Never an empty set: every model about to be sent is placed at its target.
-  // "Cannot exceed" ⇒ exactly multiplo× passes.
-  return maxC <= multiplo * minC;
+  return dentroDoMultiplo(centavos, multiplo);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -458,6 +492,130 @@ export function montarCorpoDePreco(
     }
   }
   return corpo;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                 THE PARTS                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The next part: between `minimo` and `maximo` of `pendentes`, such that the
+ * listing respects `multiplo` once it lands — or `null` when no choice does.
+ *
+ * `agora` is every fresh model's price as it stands (centavos; `null` when
+ * unreadable, and then it is not judged, as in G7).
+ *
+ * EXACT, not a heuristic. A mixture is within the multiple when all of it fits
+ * one window `[menor, menor × multiplo]`, and `menor` can only be a price some
+ * model has or is about to have, so every candidate window is tried. Inside one,
+ * each pending model either must go now (only its target fits), must wait (only
+ * its current price fits), may do either, or fits neither way and rules the
+ * window out. What is left to choose is taken in row order, so an unconstrained
+ * body is cut exactly where a plain slice would cut it.
+ */
+function escolherParte(
+  pendentes: readonly ShopeeUpdatePriceEntry[],
+  agora: ReadonlyMap<number, number | null>,
+  tamanho: { readonly minimo: number; readonly maximo: number },
+  multiplo: number,
+): ParteDoCorpo | null {
+  const idsPendentes = new Set(pendentes.map((e) => e.model_id));
+  const parados = [...agora].filter(([id]) => !idsPendentes.has(id)).map(([, preco]) => preco);
+  const candidatos = new Set<number>(pendentes.map((e) => centavosDeReais(e.original_price)));
+  for (const preco of agora.values()) if (preco !== null) candidatos.add(preco);
+
+  for (const menor of [...candidatos].sort((a, b) => a - b)) {
+    const cabe = (preco: number | null): boolean =>
+      preco === null || (preco >= menor && preco <= menor * multiplo);
+    if (!parados.every(cabe)) continue;
+
+    const agoraOuNunca: ShopeeUpdatePriceEntry[] = [];
+    const tantoFaz: ShopeeUpdatePriceEntry[] = [];
+    let janelaServe = true;
+    for (const entrada of pendentes) {
+      const cabeDepois = cabe(centavosDeReais(entrada.original_price));
+      const cabeAntes = cabe(agora.get(entrada.model_id) ?? null);
+      if (cabeDepois) (cabeAntes ? tantoFaz : agoraOuNunca).push(entrada);
+      else if (!cabeAntes) janelaServe = false;
+    }
+    if (
+      !janelaServe ||
+      agoraOuNunca.length > tamanho.maximo ||
+      agoraOuNunca.length + tantoFaz.length < tamanho.minimo
+    ) {
+      continue;
+    }
+    const escolhidas = new Set([
+      ...agoraOuNunca,
+      ...tantoFaz.slice(0, tamanho.maximo - agoraOuNunca.length),
+    ]);
+    return pendentes.filter((entrada) => escolhidas.has(entrada));
+  }
+  return null;
+}
+
+/**
+ * The body, divided into the `update_price` calls it takes — as FEW as the wire
+ * allows, in an order that keeps the listing's max/min price within `multiplo`
+ * after every one of them (see the module docblock). `null` ⇔ no order does.
+ *
+ * A body that fits one call is ONE part, unjudged: G7 already judged that state.
+ * With two parts — every listing the plan admits — the answer is exact; a third
+ * part would make the search greedy, one step at a time, which can only refuse
+ * more, never send an unsafe order.
+ */
+export function repartirCorpoDePreco(
+  priceList: readonly ShopeeUpdatePriceEntry[],
+  leitura: LeituraDePreco,
+  multiplo: number,
+): readonly ParteDoCorpo[] | null {
+  const maximo = SHOPEE_UPDATE_PRICE_MAX_MODELS;
+  const agora = new Map<number, number | null>();
+  for (const [modelId, { precoAnterior }] of indexarLeitura(leitura)) {
+    agora.set(modelId, precoAnterior === null ? null : centavosDeReais(precoAnterior));
+  }
+
+  const partes: ParteDoCorpo[] = [];
+  let pendentes = priceList;
+  while (pendentes.length > maximo) {
+    // What does not go now must still fit the calls that are left.
+    const chamadasDepois = Math.ceil(pendentes.length / maximo) - 1;
+    const minimo = pendentes.length - chamadasDepois * maximo;
+    const parte = escolherParte(pendentes, agora, { minimo, maximo }, multiplo);
+    if (parte === null) return null;
+    partes.push(parte);
+    for (const e of parte) agora.set(e.model_id, centavosDeReais(e.original_price));
+    const enviadas = new Set(parte);
+    pendentes = pendentes.filter((e) => !enviadas.has(e));
+  }
+  partes.push(pendentes);
+  return partes;
+}
+
+/**
+ * Would the listing respect `multiplo` if `parte` landed NOW? — asked by the
+ * sender before every part after the first, because {@link repartirCorpoDePreco}
+ * assumed each earlier part would land whole and Shopee may have refused some of
+ * its models.
+ *
+ * `jaEnviados` holds, for each model an earlier part carried, every price it may
+ * show: its target when accepted, its old price when refused, BOTH when Shopee
+ * said nothing about it. Every other model stands at its fresh price.
+ */
+export function parteCabeNaRazao(
+  leitura: LeituraDePreco,
+  parte: ParteDoCorpo,
+  jaEnviados: ReadonlyMap<number, readonly (number | null)[]>,
+  multiplo: number,
+): boolean {
+  const alvos = new Map(parte.map((e) => [e.model_id, e.original_price]));
+  const centavos: number[] = [];
+  for (const [modelId, { precoAnterior }] of indexarLeitura(leitura)) {
+    const alvo = alvos.get(modelId);
+    const possiveis = alvo === undefined ? (jaEnviados.get(modelId) ?? [precoAnterior]) : [alvo];
+    for (const preco of possiveis) if (preco !== null) centavos.push(centavosDeReais(preco));
+  }
+  return dentroDoMultiplo(centavos, multiplo);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -549,8 +707,7 @@ export function decidirEnvioDePreco(
     );
   }
 
-  // G7 — the ratio over the listing as it will look after the write.
-  if (!razaoDentroDoLimite(item.itemId, leitura, aEnviar, ctx.multiplo)) {
+  const razaoExcedida = (): DecisaoDePreco => {
     const motivo = MOTIVO_PRECO_SHOPEE.razaoDePrecosExcedida;
     return falhar(
       motivo,
@@ -560,17 +717,21 @@ export function decidirEnvioDePreco(
           : linha(a.alvo, a.lido, ENVIO_PRECO_RESULTADO.pulado, a.motivo),
       ),
     );
-  }
+  };
 
-  // G8 — the body.
+  // G7 — the ratio over the listing as it will look after the write.
+  if (!razaoDentroDoLimite(item.itemId, leitura, aEnviar, ctx.multiplo)) return razaoExcedida();
+
+  // G8 — the body, and the parts it goes out in.
   const linhas = avaliacoes.map((a) =>
     a.envia
       ? linha(a.alvo, a.lido, ENVIO_PRECO_RESULTADO.enviado, null)
       : linha(a.alvo, a.lido, ENVIO_PRECO_RESULTADO.pulado, a.motivo),
   );
-  return {
-    tipo: 'enviar',
-    priceList: montarCorpoDePreco(item, linhas, PRICE_LIST_SO_A_DIFERENCA),
-    linhas,
-  };
+  const priceList = montarCorpoDePreco(item, linhas, PRICE_LIST_SO_A_DIFERENCA);
+  // A native kit goes whole through `update_kit_item`: one call, never parts.
+  const partes =
+    leitura.kit === true ? [priceList] : repartirCorpoDePreco(priceList, leitura, ctx.multiplo);
+  if (partes === null) return razaoExcedida();
+  return { tipo: 'enviar', priceList, partes, linhas };
 }

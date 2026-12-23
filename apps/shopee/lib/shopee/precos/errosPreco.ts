@@ -217,7 +217,7 @@ export const MENSAGEM_POR_MOTIVO_PRECO: Record<MotivoPrecoShopee, string> = {
   'sem-modelos':
     'O anúncio tem variações, mas nenhuma variação vinculada utilizável; reimporte o anúncio.',
   'modelos-excedem-limite':
-    'O anúncio tem mais variações do que a Shopee aceita numa atualização de preço (50).',
+    'O anúncio tem mais variações vinculadas do que a Shopee permite num anúncio (100); reimporte o anúncio.',
   // ---- the manual request ----
   'produto-nao-encontrado': 'Produto não encontrado.',
   'tempo-esgotado': 'O tempo do envio manual acabou antes deste item; envie-o novamente.',
@@ -232,7 +232,7 @@ export const MENSAGEM_POR_MOTIVO_PRECO: Record<MotivoPrecoShopee, string> = {
   'variacao-suspeita':
     'A diferença entre o novo preço e o preço atual na Shopee passa do limite de variação configurado; o ERP não enviou. Confira o preço na tabela.',
   'razao-de-precos-excedida':
-    'A diferença entre o maior e o menor preço das variações excede o limite da Shopee para a região.',
+    'A diferença entre o maior e o menor preço das variações excede o limite da Shopee para a região. Num anúncio com mais de 50 variações o preço vai em partes, e o limite vale também entre uma parte e outra: se os preços finais estão corretos, faça a mudança em duas etapas menores.',
   'moeda-divergente':
     'A moeda do anúncio na Shopee não é a moeda da loja; o ERP não envia o preço.',
   'modelo-ausente': 'Esta variação não existe mais no anúncio da Shopee; reimporte o anúncio.',
