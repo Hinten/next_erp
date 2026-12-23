@@ -284,7 +284,8 @@ Two independent scheduled functions:
     is entirely in the query, backed by the composite index
     `arquivos(uploadState, criadoEm)`.
   - **`sweepUnreferencedArquivos`** — round-robin pages `arquivos` by document id,
-    applies age/scope in code, then checks only the relevant owner documents or performs
+    applies age/scope in code, then checks only the relevant owner documents (plus the
+    `fotosReferencia` docs of the photos those galleries no longer list) or performs
     bounded-concurrency collection-group queries per mensagem-media candidate. The
     canonical lookup is an OR over all six fields and both ref encodings; the second
     lookup covers pending-contact `mensagens.arquivoId`. Both are limited to one result.

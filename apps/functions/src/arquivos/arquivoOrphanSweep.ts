@@ -256,6 +256,24 @@ export async function resolveMensagemArquivoReferences(
   return referenced;
 }
 
+/**
+ * Which of these produto photos are kept in `fotosReferencia`: one batched read
+ * of the reference docs (doc id = arquivo id). A cheap pre-filter only: a stale
+ * answer can delay a delete by one cycle, never cause one.
+ */
+async function resolveFotosReferencia(
+  db: Firestore,
+  fotos: { id: string; produtoId: string }[],
+): Promise<Set<string>> {
+  if (fotos.length === 0) return new Set();
+  const refs = fotos.map(({ id, produtoId }) =>
+    fotoReferenciaCollection.docRef(db, { produtoId }, id),
+  );
+  // Only existence matters; the mask keeps the transfer small.
+  const snaps = await db.getAll(...refs, { fieldMask: ['arquivadaEm'] });
+  return new Set(snaps.filter((snap) => snap.exists).map((snap) => snap.id));
+}
+
 /** The final verdict of one candidate's transactional recheck. */
 export type ArquivoReconcileOutcome = 'deleted' | 'referenced' | 'missing' | 'out-of-scope';
 
@@ -268,8 +286,8 @@ export type ArquivoReconcileOutcome = 'deleted' | 'referenced' | 'missing' | 'ou
  * read inside the callback. Archiving moves a ref from the gallery to
  * `fotosReferencia` and a restore puts it back, so two separate reads could each
  * look on the side the ref had just left; one snapshot cannot. The callers'
- * batched gallery lookup is only a cheap pre-filter: a photo that is only a
- * reference always reaches this recheck, which keeps it.
+ * batched lookups are only cheap pre-filters: they can skip a candidate, never
+ * delete one.
  */
 export function reconcileOwnerArquivoCandidate(
   db: Firestore,
@@ -447,7 +465,7 @@ export async function sweepUnreferencedArquivos(
 
   // Derive each candidate's owner from its filepath; group distinct ids per
   // owner collection for one batched lookup each.
-  const ownerItems: { ref: DocumentReference; id: string }[] = [];
+  const ownerItems: { ref: DocumentReference; id: string; produtoId: string | null }[] = [];
   const mensagemItems: { ref: DocumentReference; id: string }[] = [];
   const idsByOwner = new Map<MediaOwnerCollection, Set<string>>();
   for (const row of page) {
@@ -457,7 +475,11 @@ export async function sweepUnreferencedArquivos(
       if (parseMensagemMediaDir(row.filepath)) mensagemItems.push({ ref: row.ref, id: row.id });
       continue; // derivative, generic media/, or unknown root
     }
-    ownerItems.push({ ref: row.ref, id: row.id });
+    ownerItems.push({
+      ref: row.ref,
+      id: row.id,
+      produtoId: parsed.ownerCollection === 'produtos' ? parsed.ownerId : null,
+    });
     let set = idsByOwner.get(parsed.ownerCollection);
     if (!set) {
       set = new Set();
@@ -472,6 +494,12 @@ export async function sweepUnreferencedArquivos(
   for (const [coll, ids] of idsByOwner) {
     for (const r of await resolveReferenced(coll, [...ids])) referencedIds.add(r);
   }
+  // A photo kept only as a reference stays out of the gallery for good, so
+  // without this it would cost its own transaction on every cycle.
+  const foraDaGaleria = ownerItems.flatMap(({ id, produtoId }) =>
+    produtoId !== null && !referencedIds.has(id) ? [{ id, produtoId }] : [],
+  );
+  for (const id of await resolveFotosReferencia(db, foraDaGaleria)) referencedIds.add(id);
   const referencedMensagemIds = await resolveMensagemReferenced(mensagemItems.map((i) => i.id));
 
   let ownerDeleted = 0;
@@ -488,9 +516,9 @@ export async function sweepUnreferencedArquivos(
         ownerReferenced += 1;
         continue;
       }
-      // Not in the gallery + past grace. The transaction also looks in
-      // `fotosReferencia` and gives the verdict; onArquivoDeleted then frees the
-      // object and cascades derivatives.
+      // Not in the gallery nor in `fotosReferencia`, and past grace. The
+      // transaction reads both again and gives the verdict; onArquivoDeleted
+      // then frees the object and cascades derivatives.
       const outcome = await reconcileOwnerArquivoCandidate(db, ref);
       if (outcome === 'deleted') ownerDeleted += 1;
       else if (outcome !== 'missing') ownerReferenced += 1;

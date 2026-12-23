@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   buildFotoRefsFromArquivoId,
   nowMicros,
@@ -94,7 +94,14 @@ describe.skipIf(!EMULATED)('fotosReferencia keeps archived photos (emulator)', (
 
     const orphan = await seedFoto(produtoId);
     const rows = await page(kept, orphan);
-    await sweepUnreferencedArquivos(db, getBucket(), async () => rows);
+    const transaction = vi.spyOn(db, 'runTransaction');
+    try {
+      await sweepUnreferencedArquivos(db, getBucket(), async () => rows);
+      // The orphan's recheck only: a reference must not cost one on every cycle.
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+    }
     expect((await kept.get()).exists).toBe(true);
     expect((await orphan.get()).exists).toBe(false);
   });
@@ -118,25 +125,25 @@ describe.skipIf(!EMULATED)('fotosReferencia keeps archived photos (emulator)', (
     expect(await reconcileOwnerArquivoCandidate(db, foto)).toBe('deleted');
   });
 
-  it('keeps a photo archived, or restored, after the cheap gallery lookup', async () => {
+  it('keeps a photo archived, or restored, after the cheap lookups', async () => {
     const db = getDb();
     const produtoId = `p${uid()}`;
     const produto = db.collection('produtos').doc(produtoId);
     await produto.set({ fotos: [] });
     const archived = await seedFoto(produtoId);
     const restored = await seedFoto(produtoId);
-    await archive(produtoId, restored.id);
     const rows = await page(archived, restored);
 
     await sweepUnreferencedArquivos(
       db,
       getBucket(),
       async () => rows,
+      undefined,
       async () => {
-        // The window between the batched lookup and the delete.
+        // The mensagem lookup runs after the gallery and reference ones: this is
+        // the window between them and the delete.
         await archive(produtoId, archived.id);
         await produto.update({ fotos: [buildFotoRefsFromArquivoId(restored.id)] });
-        await referencia(produtoId, restored.id).delete();
         return new Set();
       },
     );
