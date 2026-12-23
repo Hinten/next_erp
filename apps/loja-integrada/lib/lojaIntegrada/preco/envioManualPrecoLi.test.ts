@@ -480,7 +480,7 @@ describe('the bound', () => {
 
 describe('the copy', () => {
   const NA_FILA =
-    'Na fila: a fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há muitos envios de preço na fila.';
+    'Na fila: o resultado costuma sair em cerca de 2 minutos, e cada variação a mais leva alguns segundos. A fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há muitos envios de preço na fila.';
   const NAO_BAIXA = ' Este envio não baixa preço: um preço menor no ERP não é enviado por ele.';
   const TESTE = ' Este backend está com o preço em modo de teste.';
 
