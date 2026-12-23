@@ -1,8 +1,8 @@
 /**
  * The listing job's two avisos (master plan step 11), one row each per conta and ROOT produto,
- * clocked by the ms the ending dispatch read: an Enviar's failures on `lojaIntegradaAnuncio`, a
- * Pausar's or a Reativar's on `lojaIntegradaAnuncioStatus`. A Pausar or a Reativar never reads or
- * writes the Enviar's row.
+ * clocked by the ms the ending dispatch, or the unlink, read: an Enviar's failures on
+ * `lojaIntegradaAnuncio`, a Pausar's or a Reativar's on `lojaIntegradaAnuncioStatus`. A Pausar or a
+ * Reativar never reads or writes the Enviar's row.
  *
  * | Job end | Enviar row | Status row |
  * |---|---|---|
@@ -11,6 +11,7 @@
  * | `erro`, Pausar/Reativar | — | raise; an open row holding a lost value, or whose params do not read, is raised again as it stands, `critico` (the newer failure is on the card only) |
  * | `concluido`, Pausar/Reativar | — | resolve, if open and it lost nothing |
  * | `simulado` | — | — |
+ * | none: the family unlinked | resolve, if open | then resolve, if open |
  *
  * ⚠️ Residuals. An Enviar's close that fails on the Enviar row leaves the status row open until a
  * later end closes it (the table says which). Each write decides on the read just before it, so
@@ -44,7 +45,9 @@ import { type AvisoDepsLi, agoraUsDe, relogioDoAnuncioUs } from '../avisos/aviso
 import { avisoAbertoLi } from '../preco/avisosDoPedidoPrecoLi';
 import { type ErroDoFimLi, type FimAnuncioLi, mensagemDoErroLi } from './estadoAnuncio';
 
+/** Why a row closed: a job ended well, or the family was unlinked from the store. */
 export const MOTIVO_RESOLUCAO_ANUNCIO_LI = 'anuncio-concluido';
+export const MOTIVO_DESVINCULADO_ANUNCIO_LI = 'anuncio-desvinculado';
 
 /** The codes whose row is `critico`: something may exist in the store, or was lost. */
 const CRITICOS: ReadonlySet<CodigoAnuncioLi> = new Set([
@@ -52,7 +55,7 @@ const CRITICOS: ReadonlySet<CodigoAnuncioLi> = new Set([
   CODIGO_ANUNCIO_LI.dadoPerdido,
 ]);
 
-/** The two rows, in the order an Enviar that ends well closes them. */
+/** The two rows, in the order they are closed together. */
 const LINHAS_DO_ANUNCIO_LI = [
   TIPO_AVISO.lojaIntegradaAnuncio,
   TIPO_AVISO.lojaIntegradaAnuncioStatus,
@@ -60,15 +63,19 @@ const LINHAS_DO_ANUNCIO_LI = [
 
 type LinhaDoAnuncioLi = (typeof LINHAS_DO_ANUNCIO_LI)[number];
 
-export interface FimParaAvisoLi {
+/** Whose rows they are, and the event's clock. */
+interface DonoDasLinhasLi {
   readonly contaId: string;
-  /** The conta's name when its context opened, else its id. */
+  /** The conta's name when it is known, else its id. */
   readonly loja: string;
   readonly produtoId: string;
+  /** When the ending dispatch, or the unlink, read the clock, in ms: the aviso's event clock. */
+  readonly agoraMs: number;
+}
+
+export interface FimParaAvisoLi extends DonoDasLinhasLi {
   readonly acao: AcaoAnuncioLi;
   readonly fim: FimAnuncioLi;
-  /** When the ending dispatch read the clock, in ms: the aviso's event clock. */
-  readonly agoraMs: number;
 }
 
 /** `mantido`: the status row raised again as it stands. */
@@ -88,7 +95,7 @@ export function chaveDoAvisoStatusAnuncioLi(contaId: string, produtoId: string):
   return chaveDaLinha(TIPO_AVISO.lojaIntegradaAnuncioStatus, contaId, produtoId);
 }
 
-function base(e: FimParaAvisoLi, tipo: LinhaDoAnuncioLi) {
+function base(e: DonoDasLinhasLi, tipo: LinhaDoAnuncioLi) {
   return {
     tipo,
     conta: e.contaId,
@@ -109,7 +116,7 @@ function escrita(e: FimParaAvisoLi, deps: Omit<AvisoDepsLi, 'nowMs'>): EscreverA
 /** The row when it is open, else `undefined`. */
 async function linhaAberta(
   db: Firestore,
-  e: FimParaAvisoLi,
+  e: DonoDasLinhasLi,
   tipo: LinhaDoAnuncioLi,
 ): Promise<Readonly<Record<string, unknown>> | undefined> {
   const snap = await avisoCollection
@@ -152,19 +159,46 @@ async function levantar(
   );
 }
 
-async function fechar(db: Firestore, e: FimParaAvisoLi, tipo: LinhaDoAnuncioLi): Promise<boolean> {
+async function fechar(
+  db: Firestore,
+  e: DonoDasLinhasLi,
+  tipo: LinhaDoAnuncioLi,
+  acao: AcaoAnuncioLi,
+  motivo: string,
+): Promise<boolean> {
   return resolverAviso(
     db,
     chaveDaLinha(tipo, e.contaId, e.produtoId),
-    MOTIVO_RESOLUCAO_ANUNCIO_LI,
+    motivo,
     { agoraUs: agoraUsDe({ nowMs: e.agoraMs }) },
     {
       ...base(e, tipo),
       severidade: SEVERIDADE_AVISO.atencao,
-      params: { loja: e.loja, produto: e.produtoId, acao: e.acao },
+      params: { loja: e.loja, produto: e.produtoId, acao },
       relogioEvento: relogioDoAnuncioUs(e.agoraMs),
     },
   );
+}
+
+/**
+ * Closes the rows that are open, a loss and params that do not read included, and answers how many.
+ * One after the other: a failure closing the first row is thrown before the second is tried.
+ */
+async function fecharAsAbertas(db: Firestore, e: DonoDasLinhasLi, motivo: string): Promise<number> {
+  let fechadas = 0;
+  for (const tipo of LINHAS_DO_ANUNCIO_LI) {
+    if ((await linhaAberta(db, e, tipo)) === undefined) continue;
+    if (await fechar(db, e, tipo, ACAO_ANUNCIO_LI.enviar, motivo)) fechadas += 1;
+  }
+  return fechadas;
+}
+
+/**
+ * The family was unlinked: what either row says is about a listing the ERP no longer names. How many
+ * rows closed; a row raised at the clock given or later stays.
+ */
+export async function fecharAvisosDoAnuncioLi(db: Firestore, e: DonoDasLinhasLi): Promise<number> {
+  return fecharAsAbertas(db, e, MOTIVO_DESVINCULADO_ANUNCIO_LI);
 }
 
 /** Syncs the rows with how a job ended (the module header's table). */
@@ -180,14 +214,7 @@ export async function avisarFimDoAnuncioLi(
       await levantar(db, e, TIPO_AVISO.lojaIntegradaAnuncio, e.fim, deps);
       return 'levantado';
     }
-    let resolvido = false;
-    // One after the other: a failure closing the first row is thrown before the second is tried.
-    for (const tipo of LINHAS_DO_ANUNCIO_LI) {
-      if ((await linhaAberta(db, e, tipo)) !== undefined && (await fechar(db, e, tipo))) {
-        resolvido = true;
-      }
-    }
-    return resolvido ? 'resolvido' : 'nada';
+    return (await fecharAsAbertas(db, e, MOTIVO_RESOLUCAO_ANUNCIO_LI)) > 0 ? 'resolvido' : 'nada';
   }
 
   const tipo = TIPO_AVISO.lojaIntegradaAnuncioStatus;
@@ -211,5 +238,6 @@ export async function avisarFimDoAnuncioLi(
     return 'levantado';
   }
   if (aberta === undefined || guardada) return 'nada';
-  return (await fechar(db, e, tipo)) ? 'resolvido' : 'nada';
+  const fechou = await fechar(db, e, tipo, e.acao, MOTIVO_RESOLUCAO_ANUNCIO_LI);
+  return fechou ? 'resolvido' : 'nada';
 }

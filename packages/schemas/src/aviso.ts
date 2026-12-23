@@ -1609,7 +1609,7 @@ export const TIPO_AVISO_LABELS = {
  *    the `motivo`) and `mensagem` (the job's own sentence).
  *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
  *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`;
- *    and the orphan pass once the conta is gone.
+ *    an unlink of the whole family; and the orphan pass once the conta is gone.
  *
  * **`lojaIntegradaAnuncioStatus`** — a Pausar or a Reativar of one ROOT produto
  *    in one Loja Integrada conta (master plan step 11) ended in `erro`. `critico`
@@ -1624,8 +1624,9 @@ export const TIPO_AVISO_LABELS = {
  *    `reativar`.
  *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
  *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
- *    (any open row); a Pausar or Reativar that ends `concluido` (only a row whose
- *    params read and lost nothing); and the orphan pass once the conta is gone.
+ *    or an unlink of the whole family (any open row); a Pausar or Reativar that
+ *    ends `concluido` (only a row whose params read and lost nothing); and the
+ *    orphan pass once the conta is gone.
  *
  * ---
  *
