@@ -473,7 +473,7 @@ describe('who else writes meanwhile', () => {
     const db = familia();
     db.antesDaProximaEscrita(L1, async () => {
       await apagarPorFora(db, F1, '501');
-      db.falharEscrita(L1, e);
+      if (e !== null) throw e;
     });
     expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 2, mantidos: 0 });
   });
