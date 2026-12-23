@@ -4,6 +4,7 @@
  * REAL `escreverAviso` and `resolverAviso` run against the fake Firestore. Invented ids only.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { avisoCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   type AcaoAnuncioLi,
@@ -22,7 +23,6 @@ import { sweepLojaIntegradaTokenExpiry } from '../conta/expiracaoSweep';
 import { FakeDb, asDb, grpc, increment } from '../testing/fakeDb';
 import { AGORA_MS, caminhoAviso, seedConta, seedCredencial } from '../testing/fixtures';
 import {
-  MOTIVO_DESVINCULADO_ANUNCIO_LI,
   MOTIVO_RESOLUCAO_ANUNCIO_LI,
   avisarFimDoAnuncioLi,
   chaveDoAvisoAnuncioLi,
@@ -359,6 +359,30 @@ describe('the Enviar row', () => {
 });
 
 describe('the status row', () => {
+  it('a Pausar that ends well closes it with the job’s reason', async () => {
+    const db = new FakeDb();
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    expect(await fim(db, A.pausar, concluido)).toBe('resolvido');
+    expect(db.ler(CAMINHO_STATUS)).toMatchObject({ resolucaoMotivo: MOTIVO_RESOLUCAO_ANUNCIO_LI });
+  });
+
+  it('swept while a Reativar closed it ⇒ stored closed, with the action that closed it', async () => {
+    const db = new FakeDb();
+    await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1);
+    // The sweep lands between "is it open" and the read the close decides on.
+    db.antesDaProximaLeitura(CAMINHO_STATUS, () => undefined);
+    db.antesDaProximaLeitura(CAMINHO_STATUS, async () => {
+      await avisoCollection.docRef(asDb(db), {}, chaveDoAvisoStatusAnuncioLi(CONTA, RAIZ)).delete();
+    });
+    await fim(db, A.reativar, concluido);
+    expect(aberto(db, CAMINHO_STATUS)).toBe(false);
+    expect(db.ler(CAMINHO_STATUS)?.params).toEqual({
+      loja: 'Loja 1',
+      produto: RAIZ,
+      acao: A.reativar,
+    });
+  });
+
   it('a status error overwrites a status row that lost nothing', async () => {
     const db = new FakeDb();
     await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 2);
@@ -537,7 +561,6 @@ describe('the unlink of the family', () => {
     await fim(db, A.enviar, naoRespondeu(A.enviar), AGORA_MS - 2);
     await fim(db, A.pausar, perdido, AGORA_MS - 1);
     expect(await desvincular(db)).toBe(2);
-    expect(MOTIVO_DESVINCULADO_ANUNCIO_LI).not.toBe(MOTIVO_RESOLUCAO_ANUNCIO_LI);
     for (const caminho of [CAMINHO, CAMINHO_STATUS]) {
       expect(aberto(db, caminho), caminho).toBe(false);
       expect(db.ler(caminho), caminho).toMatchObject({

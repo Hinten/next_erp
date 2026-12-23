@@ -53,7 +53,7 @@ import {
 /** How many variations' links are read, or deleted, at once. */
 export const CONCORRENCIA_DESVINCULAR_LI = 10;
 
-export type RespostaDesvincularCoreLi =
+type RespostaDesvincularCoreLi =
   | {
       readonly kind: 'desvinculado';
       readonly apagados: number;

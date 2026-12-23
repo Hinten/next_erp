@@ -47,7 +47,7 @@ import { type ErroDoFimLi, type FimAnuncioLi, mensagemDoErroLi } from './estadoA
 
 /** Why a row closed: a job ended well, or the family was unlinked from the store. */
 export const MOTIVO_RESOLUCAO_ANUNCIO_LI = 'anuncio-concluido';
-export const MOTIVO_DESVINCULADO_ANUNCIO_LI = 'anuncio-desvinculado';
+const MOTIVO_DESVINCULADO_ANUNCIO_LI = 'anuncio-desvinculado';
 
 /** The codes whose row is `critico`: something may exist in the store, or was lost. */
 const CRITICOS: ReadonlySet<CodigoAnuncioLi> = new Set([

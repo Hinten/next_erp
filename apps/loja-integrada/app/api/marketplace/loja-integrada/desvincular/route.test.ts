@@ -7,7 +7,6 @@ import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vite
 import { avisoCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
-  CODIGO_ANUNCIO_LI,
   CODIGO_ERRO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
@@ -19,15 +18,15 @@ import {
 
 import { PERM } from '@/lib/auth/verifyCaller';
 import {
-  avisarFimDoAnuncioLi,
   chaveDoAvisoAnuncioLi,
   chaveDoAvisoStatusAnuncioLi,
 } from '@/lib/lojaIntegrada/anuncio/avisosAnuncio';
 import { MAX_TENTATIVAS_INICIO_LI } from '@/lib/lojaIntegrada/anuncio/estadoAnuncio';
 import { CHAMADAS_ENV_LI, VALVULA_ENV_LI } from '@/lib/lojaIntegrada/core/valvulas';
-import { type DocData, FakeDb, asDb, grpc, increment } from '@/lib/lojaIntegrada/testing/fakeDb';
+import { type DocData, FakeDb, asDb, grpc } from '@/lib/lojaIntegrada/testing/fakeDb';
 import { caminhoAviso, caminhoConta, seedConta } from '@/lib/lojaIntegrada/testing/fixtures';
 import { seedLinkFilho, seedProduto } from '@/lib/lojaIntegrada/testing/reconcileEstoqueLi';
+import { levantarAvisosDoAnuncioLi } from '@/lib/lojaIntegrada/testing/rigStatusLi';
 import { espiarConsole } from '@/lib/lojaIntegrada/testing/rotas';
 
 const h = vi.hoisted(() => ({ verifyIdToken: vi.fn(), db: undefined as unknown }));
@@ -37,7 +36,7 @@ vi.mock('@/lib/firebase/admin', () => ({
   getAdminFirestore: () => h.db,
 }));
 
-const { POST, dynamic } = await import('./route');
+const { POST, dynamic, runtime } = await import('./route');
 
 const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
@@ -133,30 +132,13 @@ const disputar = (caminho: string, n: number) => {
   }
 };
 
-/** Both alerts of the family, open. */
-async function avisar(): Promise<void> {
-  for (const acao of [ACAO_ANUNCIO_LI.enviar, ACAO_ANUNCIO_LI.pausar]) {
-    await avisarFimDoAnuncioLi(
-      asDb(db),
-      {
-        contaId: CONTA,
-        loja: 'Loja 1',
-        produtoId: RAIZ,
-        acao,
-        fim: {
-          estado: ESTADO_ANUNCIO_LI.erro,
-          fatos: [],
-          notas: [],
-          problemas: [],
-          codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
-          params: { acao },
-        },
-        agoraMs: Date.now() - 60_000,
-      },
-      { increment },
-    );
-  }
-}
+/** Both alerts of the family, open since a minute ago. */
+const avisar = () =>
+  levantarAvisosDoAnuncioLi(db, {
+    contaId: CONTA,
+    produtoId: RAIZ,
+    agoraMs: Date.now() - 60_000,
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -191,6 +173,7 @@ afterEach(() => {
   expect(fetchFalso).not.toHaveBeenCalled();
   expect(console_.argumentos()).toEqual([]);
   console_.restaurar();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -235,8 +218,8 @@ describe('POST …/desvincular — before the core', () => {
     expect([db.consultas, db.escritas, r.linhas]).toEqual([[], [], []]);
   });
 
-  it('is never built ahead of the request', () => {
-    expect(dynamic).toBe('force-dynamic');
+  it('is never built ahead of the request, and runs on Node', () => {
+    expect([dynamic, runtime]).toEqual(['force-dynamic', 'nodejs']);
   });
 });
 
@@ -315,6 +298,19 @@ describe('POST …/desvincular — the unlink', () => {
     ]);
   });
 
+  it('⚠️ alerts raised while the links went ⇒ closed: the process’s clock is read again for them', async () => {
+    const inicio = Date.now();
+    vi.setSystemTime(inicio);
+    db.antesDaProximaEscrita(LINK_DA_RAIZ, async () => {
+      vi.setSystemTime(inicio + 120_000);
+      await avisar();
+    });
+    const r = await pedir(corpo());
+    expect(r.linhas).toEqual([
+      linha('desvinculado', { apagados: 3, mantidos: 0, fichaSalva: true, avisosFechados: 2 }),
+    ]);
+  });
+
   it.each([
     ['its name of now', 'Loja 2', 'Loja 2'],
     ['its id when the name is blank', ' ', CONTA],
@@ -330,7 +326,7 @@ describe('POST …/desvincular — the unlink', () => {
       });
       expect((await pedir(corpo())).status).toBe(200);
       expect(db.ler(AVISO)).toMatchObject({
-        params: { loja, produto: RAIZ },
+        params: { loja, produto: RAIZ, acao: ACAO_ANUNCIO_LI.enviar },
         resolvidoEm: expect.any(Number) as number,
       });
     },

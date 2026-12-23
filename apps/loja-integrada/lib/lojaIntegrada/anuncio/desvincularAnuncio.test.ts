@@ -20,7 +20,7 @@ import {
   SITUACAO_DO_VINCULO_NO_PRODUTO_LI,
   escanearVinculosDoProdutoLi,
 } from '../importacao/resolucao';
-import { type DocData, FakeDb, asDb, grpc, increment } from '../testing/fakeDb';
+import { type DocData, FakeDb, asDb, grpc } from '../testing/fakeDb';
 import { AGORA_MS, caminhoAviso, seedConta } from '../testing/fixtures';
 import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi';
 import { seedLinkFilho, seedProduto } from '../testing/reconcileEstoqueLi';
@@ -35,11 +35,8 @@ import {
   fotosPostadasLi,
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
-import {
-  avisarFimDoAnuncioLi,
-  chaveDoAvisoAnuncioLi,
-  chaveDoAvisoStatusAnuncioLi,
-} from './avisosAnuncio';
+import { levantarAvisosDoAnuncioLi } from '../testing/rigStatusLi';
+import { chaveDoAvisoAnuncioLi, chaveDoAvisoStatusAnuncioLi } from './avisosAnuncio';
 import { lerCartaoAnuncioLi } from './cartaoAnuncio';
 import {
   CONCORRENCIA_DESVINCULAR_LI,
@@ -113,29 +110,8 @@ function guardar(db: FakeDb, over: DocData = {}): void {
 }
 
 /** Both alerts of the family, raised at `agoraMs`. */
-async function avisar(db: FakeDb, agoraMs = AGORA_MS - 1): Promise<void> {
-  for (const acao of [ACAO_ANUNCIO_LI.enviar, ACAO_ANUNCIO_LI.pausar]) {
-    await avisarFimDoAnuncioLi(
-      asDb(db),
-      {
-        contaId: CONTA,
-        loja: 'Loja 1',
-        produtoId: RAIZ,
-        acao,
-        fim: {
-          estado: E.erro,
-          fatos: [],
-          notas: [],
-          problemas: [],
-          codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
-          params: { acao },
-        },
-        agoraMs,
-      },
-      { increment },
-    );
-  }
-}
+const avisar = (db: FakeDb, agoraMs = AGORA_MS - 1) =>
+  levantarAvisosDoAnuncioLi(db, { contaId: CONTA, produtoId: RAIZ, agoraMs });
 
 const abertos = (db: FakeDb) =>
   [AVISO, AVISO_STATUS].map((c) => {
@@ -213,25 +189,37 @@ describe('the whole family', () => {
     }
   });
 
-  it('60 variations ⇒ every one unlinked, a few at a time, the main product last', async () => {
+  it('60 variations, one inactive ⇒ every one unlinked, a few read and deleted at a time, the main product last', async () => {
     const db = familia();
-    let emVoo = 0;
-    let pico = 0;
+    const emVoo = { leitura: 0, delete: 0 };
+    const pico = { leitura: 0, delete: 0 };
+    const durante = (o: keyof typeof pico) => async () => {
+      emVoo[o] += 1;
+      pico[o] = Math.max(pico[o], emVoo[o]);
+      await new Promise((r) => setTimeout(r, 1));
+      emVoo[o] -= 1;
+    };
     for (let i = 3; i <= 60; i += 1) {
       const id = `prod-extra-${String(i)}`;
-      seedProduto(db, id, { paiId: RAIZ, ordem: i });
+      seedProduto(db, id, { paiId: RAIZ, ordem: i, ativo: i !== 3 });
       seedLinkFilho(db, id, String(500 + i), CONTA, 500 + i);
-      db.antesDaProximaEscrita(link(id, String(500 + i)), async () => {
-        emVoo += 1;
-        pico = Math.max(pico, emVoo);
-        await new Promise((r) => setTimeout(r, 1));
-        emVoo -= 1;
-      });
+      db.antesDaProximaConsulta(linksDe(id), durante('leitura'));
+      db.antesDaProximaEscrita(link(id, String(500 + i)), durante('delete'));
     }
     expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 61 });
     expect(apagados(db).at(-1)).toBe(link(RAIZ, '500'));
-    expect(pico).toBeGreaterThan(1);
-    expect(pico).toBeLessThanOrEqual(CONCORRENCIA_DESVINCULAR_LI);
+    for (const n of Object.values(pico)) {
+      expect(n).toBeGreaterThan(1);
+      expect(n).toBeLessThanOrEqual(CONCORRENCIA_DESVINCULAR_LI);
+    }
+    expect(db.consultas.filter((c) => c.limite !== null)).toEqual([]);
+  });
+
+  it('a produto with no variations ⇒ its own links go', async () => {
+    const db = new FakeDb();
+    seedProduto(db, RAIZ, { paiId: null });
+    seedLinkFilho(db, RAIZ, '500', CONTA, 500, { paiProdutoIntegradaId: null });
+    expect(await desvincular(db)).toEqual(desvinculado(1, { fichaSalva: true }));
   });
 
   it('both alerts closed; NEAR-MISS: another conta’s listing document and links are never read', async () => {
@@ -259,21 +247,21 @@ describe('the whole family', () => {
 
 describe('the card a whole unlink keeps', () => {
   const TEXTO = { descricao_html: '<p>minha</p>', destaque: true, marca: '/api/v1/marca/7' };
-  /** The card as the produto's tab shows it now. */
-  const naAba = async (db: FakeDb) => {
+  /** The card the listing card's read answers now. */
+  const noCartao = async (db: FakeDb) => {
     const r = await lerCartaoAnuncioLi(
       asDb(db),
       { contaId: CONTA, produtoId: RAIZ },
       { agoraMs: () => AGORA_MS, ambiente: {} },
     );
-    if (r.kind !== 'cartao') throw new Error(`a aba respondeu ${r.kind}`);
+    if (r.kind !== 'cartao') throw new Error(`o cartão respondeu ${r.kind}`);
     return r.resposta.ficha;
   };
 
-  it('none stored ⇒ the one the tab showed, saved with no stamp BEFORE the first delete, in a document that never ran', async () => {
+  it('none stored ⇒ the one the card’s read answered, saved with no stamp BEFORE the first delete, in a document that never ran', async () => {
     const db = familia({ ehUsado: true });
     mexer(db, link(RAIZ, '500'), TEXTO);
-    const ficha = await naAba(db);
+    const ficha = await noCartao(db);
     expect(ficha).toEqual({
       categorias: null,
       marca: 7,
@@ -284,33 +272,48 @@ describe('the card a whole unlink keeps', () => {
     expect(await desvincular(db)).toMatchObject({ fichaSalva: true });
     expect(db.escritas[0]).toMatchObject({ verbo: 'create', caminho: DOC });
     expect(db.ler(DOC)).toMatchObject({ estado: E.rascunho, execucao: null, ficha, fichaEm: null });
-    // What the tab shows after it is the same card.
-    expect(await naAba(db)).toEqual(ficha);
+    // What the card's read answers after it is the same card.
+    expect(await noCartao(db)).toEqual(ficha);
   });
 
   it('only drafts ⇒ deleted, what they hold in the card, `usado` the produto’s', async () => {
     const db = familia({ ehUsado: true });
     mexer(db, link(RAIZ, '500'), { ...TEXTO, id: null });
-    const ficha = await naAba(db);
+    const ficha = await noCartao(db);
     expect(ficha).toMatchObject({ descricao: '<p>minha</p>', usado: true });
     expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true }));
     expect(db.ler(DOC)).toMatchObject({ ficha, fichaEm: null });
   });
 
+  it.each([
+    [false, false],
+    ['sim', null],
+  ])(
+    'only drafts, the produto’s `ehUsado` %j ⇒ `usado` %j, the one the card’s read answered',
+    async (ehUsado, usado) => {
+      const db = familia({ ehUsado });
+      mexer(db, link(RAIZ, '500'), { id: null });
+      const ficha = await noCartao(db);
+      expect(ficha?.usado).toBe(usado);
+      await desvincular(db);
+      expect(db.ler(DOC)?.ficha).toEqual(ficha);
+    },
+  );
+
   it('⚠️ a text held only by a link whose conta does not read ⇒ kept', async () => {
     const db = familia();
     mexer(db, link(RAIZ, '500'), { ...TEXTO, contaLojaIntegrada: 7 });
-    expect(await naAba(db)).toMatchObject({ descricao: null });
+    expect(await noCartao(db)).toMatchObject({ descricao: null });
     await desvincular(db);
     expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>minha</p>', marca: 7 });
   });
 
-  it('NEAR-MISS: beside a draft of this conta ⇒ the draft’s, as the tab showed it', async () => {
+  it('NEAR-MISS: beside a draft of this conta ⇒ the draft’s, the one the card’s read answered', async () => {
     const db = familia();
     mexer(db, link(RAIZ, '500'), { ...TEXTO, contaLojaIntegrada: 7 });
     const nosso = { id: null, descricao_html: '<p>rascunho</p>' };
     seedLinkFilho(db, RAIZ, 'rascunho', CONTA, 0, nosso);
-    const ficha = await naAba(db);
+    const ficha = await noCartao(db);
     await desvincular(db);
     expect(db.ler(DOC)?.ficha).toEqual(ficha);
     expect(ficha).toMatchObject({ descricao: '<p>rascunho</p>', marca: null });
@@ -333,6 +336,14 @@ describe('the card a whole unlink keeps', () => {
     expect(db.escritasEm(DOC)).toEqual([]);
   });
 
+  it('NEAR-MISS: a stored card beside a field that does not read ⇒ stays too', async () => {
+    const db = familia();
+    guardar(db, { ficha: FICHA_GUARDADA, fichaEm: AGORA_MS - 9, pausas: 'x' });
+    const antes = db.ler(DOC);
+    expect(await desvincular(db)).toEqual(desvinculado(3));
+    expect(db.ler(DOC)).toEqual(antes);
+  });
+
   it('a stored card that does not read ⇒ replaced', async () => {
     const db = familia();
     mexer(db, link(RAIZ, '500'), TEXTO);
@@ -344,6 +355,14 @@ describe('the card a whole unlink keeps', () => {
       estado: E.concluido,
       execucao: 'exec-1',
     });
+  });
+
+  it('⚠️ a card that cannot be saved ⇒ its error, nothing deleted', async () => {
+    const db = familia();
+    const falha = grpc(14, 'UNAVAILABLE');
+    db.falharEscrita(DOC, falha);
+    await expect(desvincular(db)).rejects.toBe(falha);
+    expect(apagados(db)).toEqual([]);
   });
 
   it('NEAR-MISS: a main product with no link of its own ⇒ nothing to keep, no card', async () => {
@@ -366,6 +385,14 @@ describe('some of its variations', () => {
     expect(abertos(db)).toEqual([true, true]);
     expect(db.ler(DOC)).toBeUndefined();
     expect(db.consultas.map((c) => c.colecao)).not.toContain(linksDe(RAIZ));
+  });
+
+  it('every one of them named ⇒ still theirs only: the main product linked, no card, the alerts open', async () => {
+    const db = familia();
+    await avisar(db);
+    expect(await desvincular(db, [FILHO_A, FILHO_B])).toEqual(desvinculado(2));
+    expect(db.ler(link(RAIZ, '500'))).toBeDefined();
+    expect(abertos(db)).toEqual([true, true]);
   });
 
   it('the same one twice ⇒ its link counted once', async () => {
@@ -393,7 +420,9 @@ describe('what refuses it', () => {
     expect(await desvincular(db, 'familia', undefined, 'prod-nenhum')).toEqual({
       kind: 'produto-ausente',
     });
-    expect(await desvincular(db, 'familia', undefined, FILHO_A)).toEqual({ kind: 'nao-e-raiz' });
+    for (const alvo of ['familia' as const, [FILHO_B]]) {
+      expect(await desvincular(db, alvo, undefined, FILHO_A)).toEqual({ kind: 'nao-e-raiz' });
+    }
     expect(db.escritas).toEqual([]);
   });
 
@@ -416,13 +445,22 @@ describe('what refuses it', () => {
     },
   );
 
+  it('⚠️ a running Pausar, the family’s card already stored ⇒ `em-andamento` too', async () => {
+    const db = familia();
+    guardar(db, { acao: ACAO_ANUNCIO_LI.pausar, estado: E.executando, ficha: FICHA_GUARDADA });
+    expect(await desvincular(db)).toEqual({ kind: 'em-andamento' });
+    expect(db.escritas).toEqual([]);
+  });
+
   it.each([
     ['a header that does not read', { estado: 7 }],
     ['the key of another produto', { produtoId: 'prod-outro' }],
   ])('%s ⇒ `documento-ilegivel`, nothing written', async (_c, over) => {
     const db = familia();
     guardar(db, over);
-    expect(await desvincular(db)).toEqual({ kind: 'documento-ilegivel' });
+    for (const alvo of ['familia' as const, [FILHO_A]]) {
+      expect(await desvincular(db, alvo)).toEqual({ kind: 'documento-ilegivel' });
+    }
     expect(db.escritas).toEqual([]);
   });
 
@@ -471,6 +509,22 @@ describe('who else writes meanwhile', () => {
     expect(db.ler(LINK_A)).toMatchObject({ ...deOutra, id: 501 });
   });
 
+  it('NEAR-MISS: a link whose conta stopped reading, its store id still there ⇒ deleted', async () => {
+    const db = familia();
+    antesDas(db, LINK_A, 1, () => mexer(db, LINK_A, { contaLojaIntegrada: 7 }));
+    expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true }));
+  });
+
+  it('the main product’s link re-pointed to another conta ⇒ kept and counted', async () => {
+    const db = familia();
+    const caminho = link(RAIZ, '500');
+    antesDas(db, caminho, 1, () =>
+      mexer(db, caminho, { contaLojaIntegrada: 'documents/integracao/conta-2' }),
+    );
+    expect(await desvincular(db)).toEqual(desvinculado(2, { mantidos: 1, fichaSalva: true }));
+    expect(db.ler(caminho)).toBeDefined();
+  });
+
   it.each([
     ['a refused precondition', null],
     ['NOT_FOUND', grpc(5, 'NOT_FOUND')],
@@ -496,6 +550,17 @@ describe('who else writes meanwhile', () => {
     expect(await desvincular(db)).toEqual(desvinculado(2, { avisosFechados: 2 }));
   });
 
+  it('⚠️ one link of a variation disputed, its next one deleted ⇒ still `em-conflito`: the main product stays linked', async () => {
+    const db = familia();
+    seedLinkFilho(db, FILHO_A, 'rascunho', CONTA, 0, { id: null });
+    antesDas(db, LINK_A, MAX_TENTATIVAS_INICIO_LI, (i) =>
+      mexer(db, LINK_A, { ativo: i % 2 === 0 }),
+    );
+    expect(await desvincular(db)).toEqual({ kind: 'em-conflito', apagados: 2 });
+    expect(db.ler(link(FILHO_A, 'rascunho'))).toBeUndefined();
+    expect(db.ler(link(RAIZ, '500'))).toBeDefined();
+  });
+
   it('NEAR-MISS: rewritten before every attempt but the last ⇒ deleted', async () => {
     const db = familia();
     antesDas(db, LINK_A, MAX_TENTATIVAS_INICIO_LI - 1, (i) =>
@@ -513,6 +578,14 @@ describe('who else writes meanwhile', () => {
     );
     expect(await desvincular(db)).toEqual({ kind: 'em-conflito', apagados: 2 });
     expect(abertos(db)).toEqual([true, true]);
+  });
+
+  it('⚠️ a job started while the links were read, the card already stored ⇒ `em-andamento`, nothing deleted', async () => {
+    const db = familia();
+    guardar(db, { ficha: FICHA_GUARDADA });
+    db.antesDaProximaConsulta(linksDe(RAIZ), () => mexer(db, DOC, { estado: E.executando }));
+    expect(await desvincular(db)).toEqual({ kind: 'em-andamento' });
+    expect(apagados(db)).toEqual([]);
   });
 
   it('a job started right before the card is saved ⇒ `em-andamento`, nothing deleted, the job’s card untouched', async () => {

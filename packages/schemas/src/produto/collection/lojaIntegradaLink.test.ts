@@ -549,6 +549,7 @@ describe('vinculoADesvincularLi: which documents an unlink of this conta deletes
     ],
     ['a text id', [{ contaLojaIntegrada: nossa, id: '1001' }]],
     ['a store id under a conta ref that does not read', [{ contaLojaIntegrada: 7, id: 1001 }]],
+    ['an id 0 under one', [{ contaLojaIntegrada: 7, id: 0 }]],
     ['a draft under one', [{ contaLojaIntegrada: 7, id: null }]],
     [
       'another conta’s link beside ours',
