@@ -130,13 +130,13 @@ runConfig:
 #                                          the root `.env.example`). This backend's
 #                                          stock and price routes parse their lists with
 #                                          the valves and never apply them (below). The
-#                                          listing routes read the listing's, to say whether
-#                                          a click is a simulation (the card's GET also shows
-#                                          the family's entry for it), and the listing send the
-#                                          other two as well, to refuse a new variation
-#                                          whose price or stock could not follow; what a job
-#                                          really writes, the functions codebase's own
-#                                          copies decide.
+#                                          listing routes but the unlink read the listing's,
+#                                          to say whether a click is a simulation (the card's
+#                                          GET also shows the family's entry for it), and the
+#                                          listing send the other two as well, to refuse a new
+#                                          variation whose price or stock could not follow;
+#                                          what a job really writes, the functions codebase's
+#                                          own copies decide.
 #
 #   LOJA_INTEGRADA_MODO_RASTREIO           ⚠️ The RASTREIO pair (the status write-back,
 #   LOJA_INTEGRADA_CANARIO_RASTREIO        step 7) is the exception to "set alike": it

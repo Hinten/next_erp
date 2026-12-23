@@ -15,13 +15,15 @@
  *
  * Root rule 7: tier 1 per document, on the version of the read that judged it. A link rewritten
  * meanwhile is judged again on what it holds now, so one re-pointed to another conta survives. The
- * job's facts (`ocultos`, `emEscrita`, `fotos`, `intencao`) stay: each counts only beside a link
- * naming the same store id.
+ * job's facts stay. For a later job `ocultos`, `emEscrita` and `fotos` count only beside a link naming
+ * the same store id; an open `intencao` names a SKU, and is still a create nobody confirmed.
  *
  * ⚠️ Residuals. A job started between the check and the deletes loses its links under way: it ends in
- * an error, or finishes its edits on the old product, and never creates a second one (a create looks
- * the SKU and the main product's unknown variations up first). An alert it raises after ours closed
- * is closed by the same unlink again. A link the import creates after ours were listed survives.
+ * an error, or finishes its edits on the old product. A create looks the SKU and the main product's
+ * unknown variations up first, so it publishes a second product only when the main product's SKU also
+ * changed in the ERP. An alert that job raises after ours closed is closed by the same unlink again. A
+ * link that job (for a variation it creates) or the import writes after ours were listed survives:
+ * the same unlink again deletes it.
  */
 import type { Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import {
@@ -140,8 +142,8 @@ async function variacoesDoProdutoLi(db: Firestore, produtoId: string): Promise<s
 }
 
 /**
- * The card the produto's tab shows for these links. With none of this conta's own among them, they
- * are the ones whose conta does not read: read as this conta's, so their text is kept too.
+ * The card the listing card's read answers for these links. With none of this conta's own among
+ * them, they are the ones whose conta does not read: read as this conta's, so their text is kept too.
  */
 function fichaDosLinksLi(
   contaId: string,

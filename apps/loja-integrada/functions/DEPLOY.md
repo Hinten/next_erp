@@ -1043,7 +1043,7 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # ALIKE here and in the App Hosting console where that backend reads one (since
 # PR 12-h: LOJA_INTEGRADA_MODO_ESTOQUE; since PR 13-g: LOJA_INTEGRADA_MODO_PRECO;
 # since step 11: LOJA_INTEGRADA_MODO_ANUNCIO and the anúncio, price and stock canary
-# lists, which its listing routes read), and only in the window — with TWO
+# lists, which its listing routes but the unlink read), and only in the window — with TWO
 # exceptions before it: LOJA_INTEGRADA_MODO_ESTOQUE=dry-run, alike on both
 # surfaces (the daily reconcile's staging measurement path, above), and
 # LOJA_INTEGRADA_MODO_PRECO=dry-run, functions only (the App Hosting copy stays
