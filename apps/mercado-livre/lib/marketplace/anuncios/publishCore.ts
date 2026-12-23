@@ -30,6 +30,7 @@ import {
   type BuildItemPayloadInput,
   type ItemVariationInput,
   type MlAttribute,
+  type MlItem,
   type MlShippingMode,
   attrBrand,
   attrPackageDimensions,
@@ -39,6 +40,7 @@ import {
   attrSkuPai,
   attrWeightKg,
 } from '@delfrance/integrations-mercado-livre';
+import { roundReais } from '@delfrance/core/money';
 import {
   ESTADO_PUBLICACAO_ML,
   MARCA_ATTRIBUTE_ID,
@@ -524,6 +526,23 @@ export function resolvePrice(
     return null;
   }
   return valor;
+}
+
+/**
+ * The price a live legacy listing carries on ML right now, for a variation being
+ * ADDED to it on a republish. The siblings' own price first, because ML wants the
+ * same one on every variation; the HIGHEST when they disagree, so the addition
+ * never undercuts the listing. The item root answers for a listing that has no
+ * variation yet. Null when ML reports no usable price: the caller refuses then,
+ * and never falls back to the ERP price, which only the price flow may send.
+ */
+export function precoVivoDoAnuncio(item: MlItem): number | null {
+  const usavel = (p: unknown): p is number =>
+    typeof p === 'number' && Number.isFinite(p) && roundReais(p) > 0;
+  const dasVariacoes = (item.variations ?? []).map((v) => v.price).filter(usavel);
+  if (dasVariacoes.length > 0) return roundReais(Math.max(...dasVariacoes));
+  const daRaiz = item.base_price ?? item.price;
+  return usavel(daRaiz) ? roundReais(daRaiz) : null;
 }
 
 /**

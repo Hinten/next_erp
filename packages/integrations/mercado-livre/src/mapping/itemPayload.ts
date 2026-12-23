@@ -41,6 +41,11 @@
  *    WITH variations, and both publish call sites strip it again on every real
  *    update (`exportarProdutos.dart:586` legacy, `:466` User-Products). A price
  *    *change* is a dedicated `PUT /items/{id}` (precoSync), never a publish.
+ *    ⚠️ The same holds one level down: on an UPDATE, a legacy variation ML
+ *    already has carries NO `price`, and one being ADDED carries the listing's
+ *    LIVE price (`precoDoAnuncio`), never the ERP's. The legacy app stripped
+ *    only the item root, so its `variations[]` kept repricing the listing on
+ *    every republish, past every guard of the price flow.
  *  - **`_order` never reaches ML.** It is an internal sort key: the legacy
  *    builds it, sorts the variation list by it, then deletes it
  *    (`models.dart:1392-1395`). So we sort and omit — previously we leaked the
@@ -158,7 +163,8 @@ export interface ItemVariationInput {
    * own ML item and may be priced independently
    * (`propagatePriceToChildren: false`). **Ignored by the legacy branch**, whose
    * variations must all carry the SAME price or ML rejects the PUT; that branch
-   * copies the item-root price down instead.
+   * copies the item-root price down on a create, and on an update sends
+   * {@link BuildItemPayloadInput.precoDoAnuncio} for an added variation only.
    */
   price?: number | null;
   /** ML picture ids; when empty the parent's pictures are inherited. */
@@ -184,6 +190,12 @@ export interface BuildItemPayloadInput {
   categoryId?: string | null;
   listingTypeId?: string | null;
   price?: number | null;
+  /**
+   * The price the listing carries on ML right NOW. Read only on an UPDATE that
+   * adds a legacy variation: ML needs a price there and wants it uniform across
+   * the listing. Null/absent sends none, and ML then refuses the new variation.
+   */
+  precoDoAnuncio?: number | null;
   availableQuantity?: number | null;
   pictures?: ReadonlyArray<ItemPictureRef>;
   videoId?: string | null;
@@ -267,6 +279,7 @@ export function buildItemPayload(input: BuildItemPayloadInput): Record<string, u
       buildVariationPayload(v, {
         isUpdate: input.isUpdate,
         price: input.price ?? null,
+        precoDoAnuncio: input.precoDoAnuncio ?? null,
         parentPictureIds,
       }),
     );
@@ -277,10 +290,16 @@ export function buildItemPayload(input: BuildItemPayloadInput): Record<string, u
 
 function buildVariationPayload(
   v: ItemVariationInput,
-  ctx: { isUpdate: boolean; price: number | null; parentPictureIds: ReadonlyArray<string> },
+  ctx: {
+    isUpdate: boolean;
+    price: number | null;
+    precoDoAnuncio: number | null;
+    parentPictureIds: ReadonlyArray<string>;
+  },
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  if (ctx.isUpdate && v.mlVariationId != null) out.id = v.mlVariationId;
+  const jaPublicada = ctx.isUpdate && v.mlVariationId != null;
+  if (jaPublicada) out.id = v.mlVariationId;
   out.seller_custom_field = v.produtoId;
   // `order` deliberately not emitted — it only sorted the caller's array.
   out.attributes = attributesWithValue(v.attributes ?? []).map(attributeToMercadoLivre);
@@ -288,7 +307,9 @@ function buildVariationPayload(
   out.picture_ids = [...pictureIds];
   out.attribute_combinations = v.attributeCombinations.map(attributeToMercadoLivre);
   out.available_quantity = v.availableQuantity;
-  if (ctx.price != null) out.price = ctx.price;
+  // An update never reprices: see the module docblock.
+  const price = ctx.isUpdate ? (jaPublicada ? null : ctx.precoDoAnuncio) : ctx.price;
+  if (price != null) out.price = price;
   return out;
 }
 
