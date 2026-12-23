@@ -1,18 +1,24 @@
 /**
  * The CHANGE GUARD of one price send (added 2026-12-18, before the price valve first goes `on`):
- * a send that would move what the store shows by MORE than a set percentage is refused, whatever
- * the task's `baixar` says. A wrong price costs money on every sale until someone notices, so a
- * large move — up or down — needs a person to look first: they set it in the store's panel, or
- * raise the bound (`LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT`, `configPrecoLi.ts`) for the send.
+ * a send that would LOWER what the store shows by MORE than a set percentage is refused, whatever
+ * the task's `baixar` says. A price that is too low costs money on every sale until someone notices,
+ * so a large drop needs a person to look first: they set it in the store's panel, or raise the bound
+ * (`LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT`, `configPrecoLi.ts`) for the send.
+ *
+ * A RISE of any size passes (decided by the owner, 2026-12-23; until then the bound held both
+ * directions). So a target typed too HIGH is not caught here.
  *
  * Two leaves, each against the deciding read:
  *
  *  - `cheio`: the full price the send sets, against the store's full price;
  *  - `efetivo`: what the buyer pays after the send (the lower positive of the full price and the
  *    promotion, the shared `efetivoPrecoLi`), against what the buyer pays now. So a new or deeper
- *    promotion, and a promotion cleared (the buyer price rises), are judged too.
+ *    promotion is judged too.
  *
- * A leaf is suspicious when `|novo − atual| × 100 > atual × limite`: exactly the bound passes.
+ * A leaf is suspicious when `(atual − novo) × 100 > atual × limite`: exactly the bound passes. Each
+ * leaf is judged alone, so a rise on one never hides a large drop on the other (a higher full price
+ * beside a new deep promotion is refused on `efetivo`). No price can fall by 100 %, so a bound of
+ * 100 or more refuses no drop.
  *
  * A store leaf with NO price (empty, or 0) gives nothing to compare with, and the leaf PASSES: a
  * product the store shows without a price takes its first one (decided by the owner, 2026-12-21:
@@ -24,7 +30,7 @@
  * Every value is integer centavos read through the shared fold (`valorPrecoLi`,
  * `efetivoPrecoLi`, `@delfrance/schemas`); the comparison is exact integer arithmetic (BigInt,
  * so no product can lose precision), and nothing is rounded. `pct`, for the log line only, is the
- * largest move in whole percent, cut toward zero.
+ * largest drop in whole percent, cut toward zero.
  *
  * PURE and TOTAL: no clock, no network, no Firestore, no environment; never throws.
  */
@@ -47,7 +53,7 @@ export type VariacaoPrecoLi =
       /** The leaves past the bound, in the order `cheio`, `efetivo`. */
       readonly folhas: readonly FolhaVariacaoPrecoLi[];
       /**
-       * The largest move among those leaves, in whole percent cut toward zero; `null` when a
+       * The largest drop among those leaves, in whole percent cut toward zero; `null` when a
        * leaf could not be compared at all (an unreadable store value, a target with no price).
        */
       readonly pct: number | null;
@@ -71,19 +77,19 @@ function baseDaLoja(v: ValorPrecoLi): BaseDaLoja {
 }
 
 /**
- * One leaf: `null` = within the bound, or no store price to bound it; else the move in whole
- * percent, `null` when the leaf cannot be compared at all.
+ * One leaf: `null` = no drop, a drop within the bound, or no store price to bound it; else the drop
+ * in whole percent, `null` when the leaf cannot be compared at all.
  */
-function moverDemais(
+function cairDemais(
   novo: number | null,
   atual: BaseDaLoja,
   limitePct: number,
 ): { readonly pct: number | null } | null {
   if (novo === null || atual === 'ilegivel') return { pct: null };
-  if (atual === 'sem-preco') return null;
-  const distancia = BigInt(Math.abs(novo - atual)) * 100n;
-  if (distancia <= BigInt(atual) * BigInt(limitePct)) return null;
-  return { pct: Number(distancia / BigInt(atual)) };
+  if (atual === 'sem-preco' || novo >= atual) return null;
+  const queda = BigInt(atual - novo) * 100n;
+  if (queda <= BigInt(atual) * BigInt(limitePct)) return null;
+  return { pct: Number(queda / BigInt(atual)) };
 }
 
 /**
@@ -115,10 +121,10 @@ export function variacaoPrecoLi(a: {
   const folhas: FolhaVariacaoPrecoLi[] = [];
   let pct: number | null = 0;
   for (const [folha, novo, velho] of pares) {
-    const movido = moverDemais(novo, velho, limitePct);
-    if (movido === null) continue;
+    const queda = cairDemais(novo, velho, limitePct);
+    if (queda === null) continue;
     folhas.push(folha);
-    pct = pct === null || movido.pct === null ? null : Math.max(pct, movido.pct);
+    pct = pct === null || queda.pct === null ? null : Math.max(pct, queda.pct);
   }
   return folhas.length === 0 ? { tipo: 'dentro' } : { tipo: 'suspeita', folhas, pct };
 }
