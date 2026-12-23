@@ -21,14 +21,27 @@ concurrency:
 jobs:
   claude:
     # No exclusion rule is needed for the review lane: it triggers on
-    # `@reviewbot`, which does not contain `@claude`, so the two `if:` conditions
+    # `!reviewbot`, which does not contain `@claude`, so the two `if:` conditions
     # are disjoint by construction rather than by a guard someone has to
     # maintain. That was the point of giving the review lane its own phrase.
+    #
+    # ⚠️ The last conjunct is who may ask. All four events fire for anyone who
+    # can comment or open an issue. `issue_comment` and `issues` run this file
+    # from the default branch with `contents: write` and the Claude token; the
+    # two review events run the pull request's copy, and get no secrets when
+    # it comes from a fork. So only the owner, a member or a collaborator
+    # starts the job. The association read is that of the AUTHOR of the text
+    # carrying `@claude` — the comment, else the review, else the issue — and
+    # the order matters: an `issue_comment` payload also carries the author of
+    # the issue it sits on. Pinned by `comment-triggered-lanes.test.js`.
     if: |
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
-      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+        (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+        (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      ) &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association || github.event.review.author_association || github.event.issue.author_association)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -74,22 +87,22 @@ jobs:
 
       # Shares ci.yml's `pnpm-store-` key namespace so this lane starts warm off
       # the cache every merge to the default branch refreshes.
-      - name: Cache pnpm store
-        uses: actions/cache@v5
+      #
+      # ⚠️ `cache/restore`, never `actions/cache`: this lane reads the shared
+      # store and must never write it. GitHub already refuses a save from a
+      # comment-triggered run into the default branch's scope; a `cache-mode:
+      # write` would lift that, and the backstop test rejects one. ci.yml
+      # refreshes the store on each merge.
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v5
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             pnpm-store-${{ runner.os }}-
 
-      - name: Cache turbo task outputs
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-claude-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.run_id }}
-          restore-keys: |
-            turbo-claude-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
-            turbo-claude-${{ runner.os }}-
+      # No `.turbo` cache step: for the same reason it never saved, and nothing
+      # else writes its prefix, so every restore missed.
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
