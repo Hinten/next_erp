@@ -283,4 +283,60 @@ describe('buildPreviewRows', () => {
       precos,
     });
   });
+
+  describe('floor table', () => {
+    const comPiso = (valor: number) => produto({ precos: { piso: { valor } } });
+
+    it('raises a price below the floor and keeps one above it', () => {
+      const rows = buildPreviewRows(
+        [comPiso(30), comPiso(20), produto()],
+        'lista1',
+        valorFixo({ novoPreco: 25 }),
+        'piso',
+      );
+      expect(rows.map((r) => r.precoNovo)).toEqual([30, 25, 25]);
+      expect(rows.map((r) => r.precoPiso)).toEqual([30, 20, null]);
+      expect(rows.map((r) => r.precoCalculado)).toEqual([25, 25, 25]);
+    });
+
+    it('accepts a floor equal to valorMaximo and refuses one a centavo above it', () => {
+      const rows = buildPreviewRows(
+        [comPiso(40), comPiso(40.01)],
+        'lista1',
+        valorFixo({ novoPreco: 25, valorMaximo: 40 }),
+        'piso',
+      );
+      expect(rows[0]).toMatchObject({ precoNovo: 40, foraDosLimites: false });
+      expect(rows[1]).toMatchObject({
+        precoNovo: null,
+        foraDosLimites: true,
+        precoCalculado: 25,
+        precoPiso: 40.01,
+      });
+    });
+
+    it('never revives a row the strategy skipped or could not compute', () => {
+      const [abaixoDoMinimo] = buildPreviewRows(
+        [comPiso(50)],
+        'lista1',
+        valorFixo({ novoPreco: 5, valorMinimo: 10 }),
+        'piso',
+      );
+      expect(abaixoDoMinimo).toMatchObject({ precoNovo: null, foraDosLimites: true });
+      const [semCusto] = buildPreviewRows(
+        [{ ...comPiso(50), custo: null }],
+        'lista1',
+        detalhado(),
+        'piso',
+      );
+      expect(semCusto).toMatchObject({ precoNovo: null, foraDosLimites: false });
+      expect(semCusto!.erro).not.toBeNull();
+    });
+
+    it('is ignored when no floor table is passed', () => {
+      const [row] = buildPreviewRows([comPiso(99)], 'lista1', valorFixo({ novoPreco: 25 }));
+      expect(row!.precoNovo).toBe(25);
+      expect(row).not.toHaveProperty('precoPiso');
+    });
+  });
 });
