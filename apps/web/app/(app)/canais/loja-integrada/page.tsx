@@ -18,6 +18,7 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { ROTULO_ATUALIZAR_PRECOS_LI } from '@/lib/loja-integrada/atualizacaoPreco';
 import { type ContaRef, contaRefFromRow } from '@/lib/marketplace/contaJobs/types';
+import { acoesDoCanal } from '../_components/acoesDoCanal';
 import {
   RecalcularPrecosDialog,
   useRecalcularPrecosAction,
@@ -200,38 +201,36 @@ export default function CanalLojaIntegradaPage() {
               )
             : undefined
         }
-        actions={[
-          ...(canWrite ? [importacao.action] : []),
-          ...(podeAtualizarPrecos ? [precos.action] : []),
-          ...(canImportOrders ? [pedidoManual.action] : []),
-          ...(recalcular.action ? [recalcular.action] : []),
-          ...(canDelete
-            ? [
-                {
-                  id: 'delete',
-                  label: 'Excluir',
-                  color: 'red' as const,
-                  requiresSelection: true,
-                  // One conta at a time: deleting a conta drops its channel
-                  // credential, and a multi-row confirm names none of the
-                  // accounts it is about to take down.
-                  maxSelection: 1,
-                  refreshOnComplete: true,
-                  confirm: {
-                    title: 'Excluir conta Loja Integrada',
-                    message:
-                      'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
-                  },
-                  run: async (rows: Array<{ id: string; data: Integracao }>) => {
-                    if (!canDeleteNow()) return;
-                    await Promise.all(
-                      rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
-                    );
-                  },
+        actions={acoesDoCanal({
+          importarAnuncios: canWrite ? importacao.action : null,
+          importarPedido: canImportOrders ? pedidoManual.action : null,
+          recalcularPrecos: recalcular.action,
+          atualizarPrecos: podeAtualizarPrecos ? precos.action : null,
+          excluir: canDelete
+            ? {
+                id: 'delete',
+                label: 'Excluir',
+                color: 'red' as const,
+                requiresSelection: true,
+                // One conta at a time: deleting a conta drops its channel
+                // credential, and a multi-row confirm names none of the
+                // accounts it is about to take down.
+                maxSelection: 1,
+                refreshOnComplete: true,
+                confirm: {
+                  title: 'Excluir conta Loja Integrada',
+                  message:
+                    'Excluir a conta remove a configuração e a credencial do canal. Confirmar exclusão?',
                 },
-              ]
-            : []),
-        ]}
+                run: async (rows: Array<{ id: string; data: Integracao }>) => {
+                  if (!canDeleteNow()) return;
+                  await Promise.all(
+                    rows.map((r) => deleteDoc(integracaoCollection.docRef(db, {}, r.id))),
+                  );
+                },
+              }
+            : null,
+        })}
       />
 
       {/* Portalled — its position in the tree is irrelevant, but it must stay
