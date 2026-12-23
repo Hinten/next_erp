@@ -3,7 +3,11 @@ import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 import type { PrecosMap } from '@delfrance/schemas';
 
-import { applyPrecoAlteracoes, type ProdutoPrecosSnapshot } from './applyPrecoAlteracoes';
+import {
+  applyPrecoAlteracoes,
+  ERRO_PISO_MUDOU,
+  type ProdutoPrecosSnapshot,
+} from './applyPrecoAlteracoes';
 import type { ApplyProgress } from './types';
 
 const db = {} as unknown as Firestore;
@@ -229,5 +233,58 @@ describe('applyPrecoAlteracoes', () => {
     }
     const last = progressCalls[progressCalls.length - 1]!;
     expect(last).toEqual({ done: 7, total: 7, sucesso: 6, erro: 1 });
+  });
+});
+
+describe('applyPrecoAlteracoes — floor table', () => {
+  /** Previewed as 25 calculated, floor 30 → 30; `precos` is what the fresh read finds. */
+  async function aplicar(
+    precos: PrecosMap,
+    over: { novoValor?: number; pisoListaId?: string | null } = {},
+  ) {
+    const write = vi.fn(async () => {});
+    const gate = vi.fn(() => true);
+    const outcomes = await applyPrecoAlteracoes(db, {
+      targetListaId: 'alvo',
+      pisoListaId: over.pisoListaId === undefined ? 'piso' : over.pisoListaId,
+      rows: [{ produtoId: 'p1', novoValor: over.novoValor ?? 30, precoCalculado: 25 }],
+      fetchFresh: async () => new Map([['p1', snap(precos)]]),
+      write,
+      gate,
+    });
+    return { outcome: outcomes[0]!, write, gate };
+  }
+
+  it('writes the floored price when the floor did not move', async () => {
+    const { outcome, write } = await aplicar({ piso: { valor: 30 } });
+    expect(outcome.status).toBe('aplicado');
+    expect(write).toHaveBeenCalledWith(db, 'p1', { piso: { valor: 30 }, alvo: { valor: 30 } });
+  });
+
+  it.each([
+    ['raised', { piso: { valor: 35 } }],
+    ['lowered', { piso: { valor: 28 } }],
+    ['removed', {}],
+  ])('refuses the row when the floor was %s since the preview', async (_caso, precos) => {
+    const { outcome, write, gate } = await aplicar(precos);
+    expect(outcome).toEqual({ produtoId: 'p1', status: 'erro', erro: ERRO_PISO_MUDOU });
+    expect(write).not.toHaveBeenCalled();
+    expect(gate).not.toHaveBeenCalled();
+  });
+
+  it('refuses it even when the stored price already equals the previewed one', async () => {
+    const { outcome } = await aplicar({ alvo: { valor: 30 }, piso: { valor: 35 } });
+    expect(outcome.status).toBe('erro');
+  });
+
+  it('writes when the floor moved but the final price is the same', async () => {
+    // Previewed at 25 with a floor of 20; the floor is now 22, still below 25.
+    const { outcome } = await aplicar({ piso: { valor: 22 } }, { novoValor: 25 });
+    expect(outcome.status).toBe('aplicado');
+  });
+
+  it('ignores every other table when no floor was chosen', async () => {
+    const { outcome } = await aplicar({ piso: { valor: 99 } }, { pisoListaId: null });
+    expect(outcome.status).toBe('aplicado');
   });
 });
