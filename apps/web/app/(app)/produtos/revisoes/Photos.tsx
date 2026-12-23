@@ -155,6 +155,11 @@ export const photoOrderSchema = z.object({
     }),
   ),
   removidas: z.array(z.number().int().nonnegative()).default([]),
+  /** The removed positions whose photo is kept in the product's reference photos. */
+  arquivadas: z.array(z.number().int().nonnegative()).default([]),
+  restauradas: z
+    .array(z.object({ arquivoOuterRef: z.string(), variantePath: z.string().nullable() }))
+    .default([]),
 });
 
 function ExistingPhoto({ foto, zoom }: { foto: Foto; zoom: Zoom }) {
@@ -176,6 +181,47 @@ function ExistingPhoto({ foto, zoom }: { foto: Foto; zoom: Zoom }) {
   );
 }
 
+/** One group of photos that leave the gallery. It has its own viewer: the arrows never cross groups. */
+function LeavingPhotos({
+  title,
+  label,
+  zoomLabel,
+  color,
+  photos,
+}: {
+  title: string;
+  label: string;
+  zoomLabel: string;
+  color: 'red' | 'gray';
+  photos: { i: number; foto: Foto }[];
+}) {
+  const [pos, setPos] = useState<number | null>(null);
+  if (!photos.length) return null;
+  return (
+    <>
+      <Text fw={600} c={color === 'red' ? 'red' : undefined}>
+        {title}
+      </Text>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
+        {photos.map(({ i, foto }, at) => (
+          <Paper key={i} p="sm" withBorder bg={`var(--mantine-color-${color}-light)`}>
+            <Stack gap="xs">
+              <Text size="sm" fw={600}>
+                {label} {i + 1}
+              </Text>
+              <ExistingPhoto
+                foto={foto}
+                zoom={{ label: `${zoomLabel} ${at + 1}`, open: () => setPos(at) }}
+              />
+            </Stack>
+          </Paper>
+        ))}
+      </SimpleGrid>
+      <Viewer photos={photos} pos={pos} onChange={setPos} />
+    </>
+  );
+}
+
 export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> }) {
   const { grupos } = useGrupos(order.after.some((foto) => foto.variantePath));
   const removed = order.removidas.flatMap((i) => {
@@ -185,42 +231,34 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
   const proposed = order.after.map((foto) => {
     const matches = (item: { arquivoOuterRef?: string | null; variantePath?: string | null }) =>
       item.arquivoOuterRef === foto.arquivoOuterRef && item.variantePath === foto.variantePath;
+    const index = order.before.findIndex(matches);
     return {
       foto,
-      index: order.before.findIndex(matches),
       upload: order.fotosNovas.find(matches),
+      origin: order.restauradas.some(matches)
+        ? 'Restaurada das referências'
+        : index < 0
+          ? 'Foto nova'
+          : 'Antes na posição ' + (index + 1),
     };
   });
-  // Two galleries, two viewers: the arrows never cross from a kept photo to a removed one.
-  const [removedPos, setRemovedPos] = useState<number | null>(null);
   const [pos, setPos] = useState<number | null>(null);
   return (
     <Stack gap="sm">
-      {removed.length > 0 && (
-        <>
-          <Text fw={600} c="red">
-            Fotos removidas
-          </Text>
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
-            {removed.map(({ i, foto }, at) => (
-              <Paper key={i} p="sm" withBorder bg="var(--mantine-color-red-light)">
-                <Stack gap="xs">
-                  <Text size="sm" fw={600}>
-                    Removida da posição {i + 1}
-                  </Text>
-                  <ExistingPhoto
-                    foto={foto}
-                    zoom={{
-                      label: `Ampliar foto removida ${at + 1}`,
-                      open: () => setRemovedPos(at),
-                    }}
-                  />
-                </Stack>
-              </Paper>
-            ))}
-          </SimpleGrid>
-        </>
-      )}
+      <LeavingPhotos
+        title="Vão para as referências"
+        label="Sai da posição"
+        zoomLabel="Ampliar foto arquivada"
+        color="gray"
+        photos={removed.filter(({ i }) => order.arquivadas.includes(i))}
+      />
+      <LeavingPhotos
+        title="Fotos removidas"
+        label="Removida da posição"
+        zoomLabel="Ampliar foto removida"
+        color="red"
+        photos={removed.filter(({ i }) => !order.arquivadas.includes(i))}
+      />
       <Text fw={600}>Ordem proposta das fotos</Text>
       {order.after.length === 0 && (
         <Text size="sm" c="dimmed">
@@ -228,13 +266,13 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
         </Text>
       )}
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
-        {proposed.map(({ foto, index, upload }, i) => {
+        {proposed.map(({ foto, origin, upload }, i) => {
           const zoom = { label: `Ampliar foto ${i + 1}`, open: () => setPos(i) };
           return (
             <Paper key={i} p="sm" withBorder>
               <Stack gap="xs">
                 <Text size="sm" fw={600}>
-                  {i + 1} · {index < 0 ? 'Foto nova' : 'Antes na posição ' + (index + 1)}
+                  {i + 1} · {origin}
                 </Text>
                 {upload ? (
                   <Thumbnail id={upload.uploadId} zoom={zoom} />
@@ -249,7 +287,6 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
           );
         })}
       </SimpleGrid>
-      <Viewer photos={removed} pos={removedPos} onChange={setRemovedPos} />
       <Viewer
         photos={proposed.map(({ foto, upload }) => upload ?? { foto })}
         pos={pos}

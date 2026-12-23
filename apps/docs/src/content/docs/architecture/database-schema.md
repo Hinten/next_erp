@@ -530,6 +530,7 @@ subcollection, and its key outgoing references. Subcollection paths use
 | estoqueProduto | `produtos/{produtoId}/estoques` | sub | `depositoOuterRef` → depositos |
 | historicoEstoque | `produtos/{produtoId}/estoques/{estoqueId}/historicoEstoque` | sub | `pedidoOuterRef`, `usuarioOuterRef` |
 | produtoExtraData | `produtos/{produtoId}/extraData` | sub | — |
+| fotoReferencia | `produtos/{produtoId}/fotosReferencia` | sub | doc id = arquivo id; `arquivoOuterRef` → arquivos |
 | impostoProduto | `produtos/{produtoId}/imposto` | sub | `impostoOpercaoOuterRef` → operacao |
 | categoria | `categorias` | top | `categoriaPaiOuterRef` → categorias (self) |
 | impostoCategoria | `categorias/{categoriaId}/imposto` | sub | `impostoCategoriaOperacaoOuterRef` → operacao |

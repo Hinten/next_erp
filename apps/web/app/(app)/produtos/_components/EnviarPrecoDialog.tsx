@@ -50,6 +50,7 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
       rotuloAcao="Enviar preços"
       testIdPrefix="envio-preco-row-"
       totalAlvos={alvos.length}
+      integracoesPorId={byId}
       avisos={
         <AvisoCanaisNaoSuportados
           acao="preco"
@@ -97,8 +98,8 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
             description={
               'Deixe marcado para enviar o preço mesmo quando o produto estiver oculto ' +
               '(não publicado) no ERP, desde que o anúncio esteja ativo. Desmarcar só vale ' +
-              'para o Mercado Livre: a Shopee envia o preço de todo anúncio ativo, oculto ou ' +
-              'não no ERP.'
+              'para o Mercado Livre: os outros canais enviam o preço esteja o produto oculto ' +
+              'ou não no ERP.'
             }
             checked={opcoes.incluirNaoPublicados}
             onChange={(e) => definir({ ...opcoes, incluirNaoPublicados: e.currentTarget.checked })}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SHOPEE_UPDATE_PRICE_MAX_MODELS } from '@delfrance/integrations-shopee';
 
 import type { VarLinkShopeeCru } from '../core/vinculosShopee';
-import { SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
+import { MODELOS_POR_ANUNCIO_MAXIMO, SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
 import { MOTIVO_PRECO_SHOPEE } from './errosPreco';
 import {
   type FamiliaDePreco,
@@ -644,17 +644,22 @@ describe('montarItensDePreco — os modelos DESTE anúncio', () => {
     ]);
   });
 
-  it(`PAR — ${String(SHOPEE_UPDATE_PRICE_MAX_MODELS)} modelos cabem numa chamada e são planejados`, () => {
-    const plano = montarItensDePreco(
-      familia({ children: filhosComUmModeloCada(SHOPEE_UPDATE_PRICE_MAX_MODELS) }),
-      INTEGRACAO,
-    );
-    expect(plano.pulos).toEqual([]);
-    expect(plano.itens[0]?.modelos).toHaveLength(SHOPEE_UPDATE_PRICE_MAX_MODELS);
+  it('⚠️ PAR — um anúncio com mais modelos do que UMA chamada leva (51) até o teto do anúncio (100) é planejado, como UM item só', () => {
+    for (const n of [
+      SHOPEE_UPDATE_PRICE_MAX_MODELS,
+      SHOPEE_UPDATE_PRICE_MAX_MODELS + 1,
+      MODELOS_POR_ANUNCIO_MAXIMO,
+    ]) {
+      const plano = montarItensDePreco(familia({ children: filhosComUmModeloCada(n) }), INTEGRACAO);
+      expect(plano.pulos, String(n)).toEqual([]);
+      // UM item: a decisão olha o anúncio inteiro, e quem divide é o remetente.
+      expect(plano.itens, String(n)).toHaveLength(1);
+      expect(plano.itens[0]?.modelos, String(n)).toHaveLength(n);
+    }
   });
 
-  it(`⚠️ QUASE-IGUAL — ${String(SHOPEE_UPDATE_PRICE_MAX_MODELS + 1)} modelos ⇒ \`modelos-excedem-limite\`, recusado INTEIRO (nunca dividido) e com os modelos na linha`, () => {
-    const n = SHOPEE_UPDATE_PRICE_MAX_MODELS + 1;
+  it(`⚠️ QUASE-IGUAL — ${String(MODELOS_POR_ANUNCIO_MAXIMO + 1)} modelos ⇒ \`modelos-excedem-limite\`, recusado INTEIRO e com os modelos na linha`, () => {
+    const n = MODELOS_POR_ANUNCIO_MAXIMO + 1;
     const plano = montarItensDePreco(familia({ children: filhosComUmModeloCada(n) }), INTEGRACAO);
     expect(plano.itens).toEqual([]);
     expect(plano.pulos).toHaveLength(1);

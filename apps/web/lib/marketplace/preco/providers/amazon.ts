@@ -24,11 +24,10 @@ import type {
  * Amazon price push — `POST /api/marketplace/amazon/enviar-precos` on the
  * apps/amazon backend (master plan step 13).
  *
- * ⚠️ UNREACHABLE until the step-22 caps flip: the caps row still says
- * `implementado: false`, and `resolvePricePushProvider` asks the caps BEFORE the
- * provider map, so every Amazon conta gets the placeholder's
- * `canal-nao-implementado` row today (`caps/registriesAlinhadas.test.ts` pins
- * that middle state, the rows-first precedent).
+ * ⚠️ Reachable AHEAD of the step-22 caps flip: the caps row still says
+ * `implementado: false` (`caps/registriesAlinhadas.test.ts` pins that at the caps
+ * level), and `PRECO_LIBERADO_ANTES_DO_FLIP` (`../registry.ts`, the owner's
+ * decision, 2026-12-23) opens the PRICE push alone.
  *
  * ⚠️ The backend QUEUES, it does not send: one price task per SKU of the conta,
  * and the task computes the price when it RUNS, reads Amazon's live offer first

@@ -36,6 +36,7 @@ describe('the outcomes', () => {
         'previa',
         'reducao-sem-consentimento',
         'reducao-apos-pagina',
+        'reducao-acima-do-limite',
         'preco-atual-ilegivel',
         'conta-sem-tabela-normal',
         'sem-preco',

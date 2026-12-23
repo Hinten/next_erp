@@ -328,7 +328,9 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           'versaoExtra',
           ...(kit ? ['componentes'] : []),
           ...(prices ? ['alteracoes'] : []),
-          ...(photos ? ['before', 'after', 'fotosNovas', 'removidas', 'fotos'] : []),
+          ...(photos
+            ? ['before', 'after', 'fotosNovas', 'removidas', 'arquivadas', 'restauradas', 'fotos']
+            : []),
           ...(pending ? ['pendencias'] : []),
           ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),

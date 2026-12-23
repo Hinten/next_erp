@@ -1,7 +1,8 @@
 /**
  * **The per-item price sender** (#1521, step 13) — one priced item, one conta
- * that passed its verdict, one instant ⇒ at most ONE `update_price`, and one
- * report row per model the planner addressed.
+ * that passed its verdict, one instant ⇒ ONE `update_price` (one per 50 changed
+ * models on a larger listing), and one report row per model the planner
+ * addressed.
  *
  * {@link enviarPrecoDoItem} is the IO ladder around the pure decision
  * (`./decisaoPreco`): it reads the listing fresh, asks the decision, sends the
@@ -17,10 +18,36 @@
  * | G0 | no alvo has a target price | 0 | `pulado preco-nao-encontrado`, nothing read |
  * | G1 | the fresh read (batched base row; `get_model_list` only for a has-model listing) | 0–1 | absent from the batch ⇒ `falha anuncio-inexistente`, stamped with our `erp:` code |
  * | G2–G8 | {@link decidirEnvioDePreco} | 0 | `pular` ⇒ no write; `falhar` ⇒ stamped with the decision's `erp:` code |
- * | G9 | ONE `update_price` — or, for a native kit, `get_kit_item_info` + ONE `update_kit_item` | 1 (kit: 1–2) | the error ladder below (kit: {@link veredictoDoErroDeKit} first) |
+ * | G9 | ONE `update_price` per PART of the body (one part up to 50 changed models) — or, for a native kit, `get_kit_item_info` + ONE `update_kit_item` | 1 per part (kit: 1–2) | the error ladder below (kit: {@link veredictoDoErroDeKit} first) |
  * | G10 | attribution by `model_id` | 0 | per model: accepted, refused (the code table), or unanswered |
  * | G11 | verification of what was accepted | 0 (echo; kit: 1–2, the re-read) | a mismatch ⇒ `falha preco-nao-atualizado`, NEVER stamped |
  * | G12 | the write-backs (`./linkPreco`) | 0 | sequential, BEFORE this function returns |
+ *
+ * ## A listing sent in parts
+ *
+ * One `update_price` takes at most 50 models and a listing may have more, so
+ * G9–G10 walk the PARTS the decision built (`DecisaoDePreco.partes`), one call
+ * each, back to back. G0–G8 ran once, over the whole listing, before the first
+ * of them: a listing any gate refuses sends nothing at all. Between two calls:
+ *
+ * - **the part landed whole** ⇒ the next goes. The decision already chose an
+ *   order in which every mixture of old and new prices respects the ratio;
+ * - **Shopee refused some of its models by name** (or said nothing about one) ⇒
+ *   the others landed, as in a small listing, and the next part goes only if the
+ *   ratio still holds with those models where they really are
+ *   (`parteCabeNaRazao`). If not, its rows are `falha razao-de-precos-excedida`
+ *   under our `erp:` code: Shopee would refuse the call and name no reason;
+ * - **Shopee refused the CALL** (a top-level code) ⇒ no other part goes. The
+ *   code speaks for the LISTING, so every row still waiting reads the same
+ *   motivo — what it would read had the listing fitted one call — but carries no
+ *   `codigo` and stamps no child, because no call ever named it;
+ * - **a pause, a fatal or a rethrow** ⇒ S2 and S3, unchanged: no rows and no
+ *   write-back, also for the parts that landed. The next attempt reads those
+ *   prices back as already equal and sends only what is left, which by then fits
+ *   one call. The report under-reports them (register 147), so ONE warning
+ *   counts what had landed ({@link avisarInterrupcao}).
+ *
+ * G11 and G12 run ONCE, after the last part, over the whole listing.
  *
  * ## The native-kit transport (step 19, L5 — reconcile §2.8)
  *
@@ -125,9 +152,10 @@
  * `pulado`, with the first sent model's skip motivo (a promotion lock on every
  * sent model). Otherwise ⇒ `enviado`.
  *
- * ⚠️ When Shopee refused the WRITE itself, "first" counts only the rows the
- * call carried: a kit model set aside before the write is not Shopee's answer,
- * and speaks for the item only when no carried row failed. So an
+ * ⚠️ When Shopee refused the WRITE itself, or the listing went out in parts,
+ * "first" counts only the rows a call carried: a kit model set aside before the
+ * write, or a part never sent, is not Shopee's answer, and speaks for the item
+ * only when no carried row failed. So an
  * `update_kit_item` refused as a FAILURE of the models it carried gives the
  * item Shopee's motivo, code and sentence whatever the alvo order — the
  * set-aside model's own row stays `erp:`. Refused by a promotion LOCK (every
@@ -238,10 +266,16 @@ import { validationPaths } from '../core/validationIssues';
 import { MOTIVOS_DE_PAUSA } from '../estoque/constantesEstoque';
 import { classificarRecusaKit } from '../kits/recusaKit';
 import { classificarCodigoDePreco, type ClassePreco } from './classificarPreco';
-import { FONTE_DE_VERIFICACAO_PRECO, type LimitesDeVariacaoPreco } from './constantesPreco';
+import {
+  FONTE_DE_VERIFICACAO_PRECO,
+  MODELOS_POR_ANUNCIO_MAXIMO,
+  type LimitesDeVariacaoPreco,
+} from './constantesPreco';
 import {
   codigoDoErpDePreco,
   decidirEnvioDePreco,
+  parteCabeNaRazao,
+  type DecisaoDePreco,
   type LinhaModeloPreco,
   type ResultadoModeloPreco,
 } from './decisaoPreco';
@@ -945,6 +979,202 @@ function atribuir(
 }
 
 /* -------------------------------------------------------------------------- */
+/*                             THE WRITE, IN PARTS                             */
+/* -------------------------------------------------------------------------- */
+
+/** G9 + G10 of one listing: who answered what, or the interruption that ends it. */
+type EnvioDoItem =
+  | { readonly interrompido: ResultadoEnvioPreco }
+  | {
+      readonly interrompido: null;
+      /** Every call's two lists, joined — what G11's echo reads. */
+      readonly resposta: ShopeeUpdatePrice;
+      /** One per row of the decision, in its order. */
+      readonly atribuidas: LinhaAtribuida[];
+      /** Whether a row the calls did NOT carry must yield to one they did ({@link desfechoDoEnvio}). */
+      readonly falamAsEnviadas: boolean;
+    };
+
+/** Every price a model may show after the part that carried it was answered. */
+function precosPossiveis(linha: LinhaModeloPreco): readonly (number | null)[] {
+  if (linha.resultado === ENVIO_PRECO_RESULTADO.enviado) return [linha.precoAlvo];
+  // Shopee said nothing about it: it may have landed, or not.
+  if (linha.motivo === MOTIVO_PRECO_SHOPEE.modeloSemResposta) {
+    return [linha.precoAlvo, linha.precoAnterior];
+  }
+  return [linha.precoAnterior];
+}
+
+/**
+ * A row whose part never went out because an EARLIER part's call was refused:
+ * the listing's own refusal, without the code (no call named this model) and
+ * without a child stamp.
+ */
+function daParteNaoEnviada(linha: LinhaModeloPreco, topo: Topo): LinhaAtribuida {
+  return {
+    linha: reescrever(
+      linha,
+      topo.classe.classe === 'pular' ? ENVIO_PRECO_RESULTADO.pulado : ENVIO_PRECO_RESULTADO.falha,
+      topo.classe.motivo,
+      null,
+    ),
+    enviada: false,
+    carimbo: null,
+  };
+}
+
+/**
+ * A row whose part would break the ratio now that an earlier one did not land
+ * whole — G7's refusal, met between two calls.
+ */
+function daParteForaDaRazao(linha: LinhaModeloPreco): LinhaAtribuida {
+  const motivo = MOTIVO_PRECO_SHOPEE.razaoDePrecosExcedida;
+  return {
+    linha: reescrever(linha, ENVIO_PRECO_RESULTADO.falha, motivo, null),
+    enviada: false,
+    carimbo: carimboSe(motivo, { codigo: codigoDoErpDePreco(motivo), mensagem: null }),
+  };
+}
+
+/**
+ * ONE warning when a listing stops between two parts with prices already landed.
+ * The outcome that follows (a pause, a fatal, a rethrow) carries no rows, so
+ * this is the only record that Shopee shows a half-changed listing until the
+ * next attempt finishes it. Counts and ids only.
+ */
+function avisarInterrupcao(
+  itemId: number,
+  partesEnviadas: number,
+  partes: number,
+  decididas: ReadonlyMap<number, LinhaAtribuida>,
+): void {
+  const modelosAceitos = [...decididas.values()].filter(
+    (a) => a.linha.resultado === ENVIO_PRECO_RESULTADO.enviado,
+  ).length;
+  if (modelosAceitos === 0) return;
+  console.warn(TAG_LOG, {
+    evento: 'interrompido-entre-partes',
+    itemId,
+    partesEnviadas,
+    partes,
+    modelosAceitos,
+  });
+}
+
+/**
+ * G9 + G10 for every listing but a native kit: one `update_price` per part, in
+ * the decision's order (see "A listing sent in parts" in the module docblock).
+ *
+ * @throws the SAME instance for what the ladder does not name (S2) — also after
+ *   a part landed.
+ */
+async function enviarEmPartes(
+  ctx: Contexto,
+  leitura: LeituraDePreco,
+  decisao: Extract<DecisaoDePreco, { readonly tipo: 'enviar' }>,
+): Promise<EnvioDoItem> {
+  const { item, deps, contador } = ctx;
+  const { partes } = decisao;
+  const decididas = new Map<number, LinhaAtribuida>();
+  const jaEnviados = new Map<number, readonly (number | null)[]>();
+  const sucesso: ShopeeUpdatePrice['success_list'] = [];
+  const falhas: ShopeeUpdatePrice['failure_list'] = [];
+  let topo: Topo | null = null;
+
+  for (const [indice, parte] of partes.entries()) {
+    const ids = new Set(parte.map((entrada) => entrada.model_id));
+    const linhas = decisao.linhas.filter(
+      (l) => l.resultado === ENVIO_PRECO_RESULTADO.enviado && ids.has(l.modelId),
+    );
+    if (topo !== null) {
+      for (const l of linhas) decididas.set(l.modelId, daParteNaoEnviada(l, topo));
+      continue;
+    }
+    if (indice > 0 && !parteCabeNaRazao(leitura, parte, jaEnviados, deps.conta.multiplo)) {
+      for (const l of linhas) decididas.set(l.modelId, daParteForaDaRazao(l));
+      continue;
+    }
+
+    let resposta: ShopeeUpdatePrice;
+    try {
+      contador.n += 1;
+      const envelope = await deps.conta.client.updatePrice({
+        item_id: item.itemId,
+        price_list: parte,
+      });
+      resposta = envelope.response;
+    } catch (err) {
+      const v = veredictoDoErro(err, deps.nowMs, true);
+      if (v === null || v.tipo !== 'recusa') {
+        avisarInterrupcao(item.itemId, indice, partes.length, decididas);
+        if (v === null) throw err;
+        return { interrompido: interromper(ctx, v) };
+      }
+      resposta = v.resposta ?? SEM_LISTAS;
+      topo = v;
+    }
+    sucesso.push(...resposta.success_list);
+    falhas.push(...resposta.failure_list);
+    for (const a of atribuir(item, linhas, resposta, topo)) {
+      decididas.set(a.linha.modelId, a);
+      jaEnviados.set(a.linha.modelId, precosPossiveis(a.linha));
+    }
+  }
+
+  return {
+    interrompido: null,
+    resposta: { success_list: sucesso, failure_list: falhas },
+    // Every row the decision settled is FINAL.
+    atribuidas: decisao.linhas.map(
+      (linha) => decididas.get(linha.modelId) ?? { linha, enviada: false, carimbo: null },
+    ),
+    falamAsEnviadas: topo !== null || partes.length > 1,
+  };
+}
+
+/** G9 + G10 for a NATIVE KIT (`./enviarPrecoKit`): one call, the whole body. */
+async function enviarKit(
+  ctx: Contexto,
+  decisao: Extract<DecisaoDePreco, { readonly tipo: 'enviar' }>,
+): Promise<EnvioDoItem> {
+  const { item, deps, contador } = ctx;
+  let resposta: ShopeeUpdatePrice;
+  let topo: Topo | null = null;
+  // The set-aside models arrive BEFORE the write, so a REFUSED write still
+  // leaves them `forma-de-modelo-divergente` — never the refusal of a call
+  // they were not in.
+  let semModeloVivo: ReadonlySet<number> = new Set<number>();
+  try {
+    const doKit = await enviarPrecoDeKit(
+      deps.conta.client,
+      item.itemId,
+      decisao.priceList,
+      () => {
+        contador.n += 1;
+      },
+      (separados) => {
+        semModeloVivo = new Set(separados);
+      },
+    );
+    resposta = doKit.resposta;
+  } catch (err) {
+    const v = veredictoDoErroDeKit(err, deps.nowMs);
+    if (v === null) throw err;
+    if (v.tipo !== 'recusa') return { interrompido: interromper(ctx, v) };
+    resposta = v.resposta ?? SEM_LISTAS;
+    topo = v;
+  }
+  return {
+    interrompido: null,
+    resposta,
+    atribuidas: atribuir(item, decisao.linhas, resposta, topo).map((a) =>
+      semModeloNoKitVivo(a, semModeloVivo),
+    ),
+    falamAsEnviadas: topo !== null,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /*                               THE WRITE-BACKS                               */
 /* -------------------------------------------------------------------------- */
 
@@ -1035,23 +1265,24 @@ async function concluir(ctx: Contexto, d: Desfecho): Promise<ResultadoEnvioPreco
 /**
  * The item's outcome from its attributed rows (see the module docblock).
  *
- * `chamadaRecusada` ⇔ Shopee refused the write itself (G9 produced a `Topo`).
- * Then the refusal that speaks for the item is the first among the rows the
- * call CARRIED (`enviada`): after an `enviar` decision the only `falha` row it
- * did not carry is a kit model set aside before the write, which is not
- * Shopee's answer, and it speaks only when no carried row failed (a call-level
- * lock leaves the carried rows `pulado`). So where a set-aside model sits in
- * the alvo order never changes what the item reads; among the carried rows the
- * first still speaks, as on a partial send.
+ * `falamAsEnviadas` ⇔ Shopee refused the write itself (G9 produced a `Topo`),
+ * or the listing went out in more than one part. Then the refusal that speaks
+ * for the item is the first among the rows a call CARRIED (`enviada`): after an
+ * `enviar` decision the only `falha` rows none carried are a kit model set aside
+ * before the write and the rows of a part never sent, which are not Shopee's
+ * answer, and they speak only when no carried row failed (a call-level lock
+ * leaves the carried rows `pulado`). So where such a row sits in the alvo order
+ * never changes what the item reads; among the carried rows the first still
+ * speaks, as on a partial send.
  */
 function desfechoDoEnvio(
   item: ItemDePreco,
   atribuidas: readonly LinhaAtribuida[],
-  chamadaRecusada: boolean,
+  falamAsEnviadas: boolean,
 ): Desfecho {
   const todasAsFalhas = atribuidas.filter((a) => a.linha.resultado === ENVIO_PRECO_RESULTADO.falha);
   const aceitas = atribuidas.filter((a) => a.linha.resultado === ENVIO_PRECO_RESULTADO.enviado);
-  const falhasDaChamada = chamadaRecusada ? todasAsFalhas.filter((a) => a.enviada) : [];
+  const falhasDaChamada = falamAsEnviadas ? todasAsFalhas.filter((a) => a.enviada) : [];
   const falhas = falhasDaChamada.length > 0 ? falhasDaChamada : todasAsFalhas;
 
   const [primeiraFalha] = falhas;
@@ -1104,8 +1335,12 @@ function desfechoDoEnvio(
 /*                                 THE SENDER                                  */
 /* -------------------------------------------------------------------------- */
 
-/** The cap on `mudancas` in the decision log line — one item never floods a log entry. */
-const MAX_MUDANCAS_NO_LOG = 50;
+/**
+ * The cap on `mudancas` in the decision log line — one item never floods a log
+ * entry. The listing ceiling itself, so every change of every listing the plan
+ * admits is readable (about 100 bytes each, far below a log entry's limit).
+ */
+const MAX_MUDANCAS_NO_LOG = MODELOS_POR_ANUNCIO_MAXIMO;
 
 /** One `mudancas` entry of the decision log line. */
 interface MudancaNoLog {
@@ -1323,53 +1558,17 @@ async function enviarOuSimular(
     });
   }
 
-  // ---- G9: the ONE write, on the transport G1's fresh read names. ----
+  // ---- G9 + G10: the write, on the transport G1's fresh read names, and who
+  // answered what. ----
   // A native kit (`tag.kit === true`) ⇒ `update_kit_item` (step 19, L5); every
-  // other listing ⇒ `update_price`. Nothing persisted chose this.
+  // other listing ⇒ `update_price`, one per part. Nothing persisted chose this.
   const ehKit = lida.leitura.kit === true;
-  let resposta: ShopeeUpdatePrice;
-  let topo: Topo | null = null;
-  // A kit's set-aside models arrive BEFORE its write, so a REFUSED write still
-  // leaves them `forma-de-modelo-divergente` — never the refusal of a call
-  // they were not in.
-  let semModeloVivo: ReadonlySet<number> = new Set<number>();
-  try {
-    if (ehKit) {
-      const doKit = await enviarPrecoDeKit(
-        client,
-        item.itemId,
-        decisao.priceList,
-        () => {
-          ctx.contador.n += 1;
-        },
-        (separados) => {
-          semModeloVivo = new Set(separados);
-        },
-      );
-      resposta = doKit.resposta;
-    } else {
-      ctx.contador.n += 1;
-      const envelope = await client.updatePrice({
-        item_id: item.itemId,
-        price_list: decisao.priceList,
-      });
-      resposta = envelope.response;
-    }
-  } catch (err) {
-    const v = ehKit
-      ? veredictoDoErroDeKit(err, deps.nowMs)
-      : veredictoDoErro(err, deps.nowMs, true);
-    if (v === null) throw err;
-    if (v.tipo !== 'recusa') return interromper(ctx, v);
-    resposta = v.resposta ?? SEM_LISTAS;
-    topo = v;
-  }
-
-  // ---- G10: who answered what. ----
-  let atribuidas = atribuir(item, decisao.linhas, resposta, topo);
-  if (semModeloVivo.size > 0) {
-    atribuidas = atribuidas.map((a) => semModeloNoKitVivo(a, semModeloVivo));
-  }
+  const envio = ehKit
+    ? await enviarKit(ctx, decisao)
+    : await enviarEmPartes(ctx, lida.leitura, decisao);
+  if (envio.interrompido !== null) return envio.interrompido;
+  const { resposta, falamAsEnviadas } = envio;
+  let { atribuidas } = envio;
 
   // ---- G11: does Shopee show what it accepted? ----
   const enviados = atribuidas
@@ -1440,5 +1639,5 @@ async function enviarOuSimular(
   }
 
   // ---- the item's outcome, then G12. ----
-  return concluir(ctx, desfechoDoEnvio(item, atribuidas, topo !== null));
+  return concluir(ctx, desfechoDoEnvio(item, atribuidas, falamAsEnviadas));
 }

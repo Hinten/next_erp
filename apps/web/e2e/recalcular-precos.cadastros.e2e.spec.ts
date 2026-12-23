@@ -77,6 +77,8 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
   let semCustoNome = '';
   let aumentoId = '';
   let aumentoNome = '';
+  let pisoId = '';
+  let pisoNome = '';
 
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(240_000);
@@ -96,10 +98,11 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
     parentId = produtoComFilho.parentId;
     parentNome = produtoComFilho.parentNome;
 
-    const [kit, semCusto, aumento] = await Promise.all([
+    const [kit, semCusto, aumento, piso] = await Promise.all([
       seedKitReferencing(prefix, kitComp.id),
       seedComponenteKit(prefix, 0, 'semcusto'),
       seedComponenteKit(prefix, 10, 'aumento'),
+      seedComponenteKit(prefix, 10, 'piso'),
     ]);
     kitId = kit.kitId;
     kitNome = kit.kitNome;
@@ -107,6 +110,8 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
     semCustoNome = semCusto.nome;
     aumentoId = aumento.id;
     aumentoNome = aumento.nome;
+    pisoId = piso.id;
+    pisoNome = piso.nome;
 
     await Promise.all([
       // The parent produto from `seedProdutoComFilho` has no custo by default.
@@ -117,6 +122,9 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
       // Already priced ABOVE what the varejo formula will compute (25) — the
       // "Aumentar preços" gate must leave this one alone.
       setProdutoFields(aumentoId, { precos: { [varejoId]: { valor: 30 } } }),
+      // Priced in the atacado table, used as the FLOOR below, above the 25 the
+      // varejo formula computes — the only fixture the floor raises.
+      setProdutoFields(pisoId, { precos: { [atacadoId]: { valor: 40 } } }),
       warmRoutes(browser, ['/produtos/recalcular-precos']),
     ]);
   });
@@ -154,7 +162,7 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
     );
   });
 
-  test('recalculates the catalog, verifies the CSV rows, and applies with "Aumentar preços"', async ({
+  test('recalculates the catalog with a floor table, verifies the CSV rows, and applies with "Aumentar preços"', async ({
     page,
   }) => {
     // Two full-catalog round trips (Calcular's scan + Aplicar's chunked
@@ -164,6 +172,7 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
 
     await page.goto('/produtos/recalcular-precos');
     await selectFieldWithSearch(page, 'Lista de preços', varejoNome);
+    await selectFieldWithSearch(page, 'Tabela de piso (opcional)', atacadoNome);
     await page.getByRole('button', { name: 'Calcular', exact: true }).click();
 
     const baixarCsv = page.getByRole('button', { name: 'Baixar CSV', exact: true });
@@ -174,7 +183,7 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
     // exact total.
     const ok = await badgeNumber(page, /^\d+ produto\(s\)$/);
     const comErro = await badgeNumber(page, /^\d+ com erro$/);
-    expect(ok).toBeGreaterThanOrEqual(4); // simples + parent + kit + aumento
+    expect(ok).toBeGreaterThanOrEqual(5); // simples + parent + kit + aumento + piso
     expect(comErro).toBeGreaterThanOrEqual(1); // semCusto
 
     const downloadPromise = page.waitForEvent('download', { timeout: 30_000 });
@@ -194,6 +203,9 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
       novoPreco: '25,00',
       erro: '',
     });
+    // Calculated 25, but its price in the floor table is 40. The others have no
+    // price there, so they keep the calculated one.
+    expect(rowsByNome.get(pisoNome)).toEqual({ precoAtual: '', novoPreco: '40,00', erro: '' });
     expect(rowsByNome.get(semCustoNome)?.novoPreco).toBe('');
     expect(rowsByNome.get(semCustoNome)?.erro).toContain('sem custo');
 
@@ -226,6 +238,10 @@ test.describe.serial('Recalcular preços e2e (#544)', () => {
     await expect
       .poll(async () => (await getProdutoData(kitId))?.precos, { timeout: 15_000 })
       .toMatchObject({ [varejoId]: { valor: 25 } });
+    // The floored price is what gets written, and the floor table is untouched.
+    await expect
+      .poll(async () => (await getProdutoData(pisoId))?.precos, { timeout: 15_000 })
+      .toMatchObject({ [varejoId]: { valor: 40 }, [atacadoId]: { valor: 40 } });
     // Gated out: already priced ABOVE the computed value — "Aumentar" leaves
     // it untouched.
     expect((await getProdutoData(aumentoId))?.precos).toMatchObject({

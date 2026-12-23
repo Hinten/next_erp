@@ -1141,6 +1141,37 @@ describe('★ P7 — the gate, the body, the consent', () => {
     expect(c.patches.map((p) => p.oferta.base)).toEqual([40]);
   });
 
+  it('★ a MANUAL push never lowers our_price by more than half, consent or not: live 50, ERP 24.99 ⇒ no PATCH, no write-ahead, reducao-acima-do-limite (WARNING); NEAR-MISS: 25 ⇒ PATCH', async () => {
+    const fundo = cenario();
+    fundo.get = [listing({ oferta: { base: 50, minimo: 50, maximo: 50 } })];
+    precosErp(fundo, 24.99);
+    const r = await fundo.rodar(tarefa({ baixarPreco: true }));
+    expect(r).toMatchObject({
+      acao: 'encerrado',
+      motivo: 'reducao-acima-do-limite',
+      direcao: 'desce',
+    });
+    expect(severidadeDoDespachoPrecoAmazon(r)).toBe('WARNING');
+    expect(fundo.chamadas).toEqual(['GET']);
+    expect(fundo.patches).toEqual([]);
+    expect(envioDoLink(fundo) ?? null).toBeNull();
+
+    const noLimite = cenario();
+    noLimite.get = [listing({ oferta: { base: 50, minimo: 50, maximo: 50 } })];
+    precosErp(noLimite, 25);
+    await noLimite.rodar(tarefa({ baixarPreco: true }));
+    expect(noLimite.patches.map((p) => p.oferta.base)).toEqual([25]);
+  });
+
+  it('★ a MANUAL push onto an offer nobody can read is refused even WITH consent (preco-atual-ilegivel, no PATCH): the drop cannot be measured', async () => {
+    const c = cenario();
+    c.get = [listing({ oferta: null, status: ['BUYABLE'] })];
+    expect(await c.rodar(tarefa({ baixarPreco: true }))).toMatchObject({
+      motivo: 'preco-atual-ilegivel',
+    });
+    expect(c.patches).toEqual([]);
+  });
+
   it('★ (mutation 14) consent 61 min after the request has LAPSED ⇒ no PATCH; NEAR-MISS: 59 min ⇒ PATCH', async () => {
     const tarde = cenario();
     precosErp(tarde, 40);
@@ -1805,6 +1836,16 @@ describe('★ the check after a send (origem verificacao)', () => {
     expect(sem.patches).toEqual([]);
   });
 
+  it('★ the manual push’s drop limit is not the check’s: a stored offer 80 % below the live one is still re-sent (a confirmed run may have sent it)', async () => {
+    const baixa: FaixaPrecoAmazon = { base: 10, minimo: 10, maximo: 10 };
+    const c = cenario();
+    enviado(c, baixa);
+    precosErp(c, 10);
+    c.get = [listing({ oferta: { base: 50, minimo: 50, maximo: 50 } })];
+    await c.rodar(verificacao({ baixarPreco: true }));
+    expect(c.patches.map((p) => p.oferta)).toEqual([baixa]);
+  });
+
   it('★ NEAR-MISS: the same re-send with the ORIGINAL consent lapsed (requested 61 min ago) ⇒ no PATCH, reducao-sem-consentimento', async () => {
     const baixa: FaixaPrecoAmazon = { base: 40, minimo: 40, maximo: 40 };
     const c = cenario();
@@ -1958,6 +1999,16 @@ describe('★ a run’s task: the consent floor of its page', () => {
     precosErp(no, 45);
     await no.rodar(daExecucao());
     expect(no.patches.map((p) => p.oferta.base)).toEqual([45]);
+  });
+
+  it('★ the manual push’s drop limit is not a run’s: page base 10, ERP 10, live 50 ⇒ PATCH (the run’s mass-decrease stop and its confirmation bound it)', async () => {
+    const c = cenario();
+    execucao(c, 'concluida');
+    parte(c, 10);
+    precosErp(c, 10);
+    c.get = [listing({ oferta: { base: 50, minimo: 50, maximo: 50 } })];
+    await c.rodar(daExecucao());
+    expect(c.patches.map((p) => p.oferta.base)).toEqual([10]);
   });
 
   it('★ the ERP lowered again after a DAY-old page, under a FRESH consent clock (a Decide re-kicked now), is refused the same way: the floor is the page’s, whatever solicitadoEmMs says', async () => {

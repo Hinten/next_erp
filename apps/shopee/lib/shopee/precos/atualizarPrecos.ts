@@ -22,8 +22,9 @@
  *    each family goes through the pure planner, the listings join `fila` as
  *    IDENTITIES and the planner's skips become report rows. The plan checkpoint
  *    is GUARDED (see "a cancel" below).
- * 4. DRAIN at most {@link itensPorDespachoPreco} listings, only while `fila`
- *    holds any. A job PARKED until a later instant re-enqueues itself for the
+ * 4. DRAIN at most {@link itensPorDespachoPreco} units of listings
+ *    ({@link loteDoDespacho}: one with more than 50 models weighs two), only
+ *    while `fila` holds any. A job PARKED until a later instant re-enqueues itself for the
  *    rest of the wait and stops there. Then the status is re-read, then the
  *    PRICE VALVE (this codebase's own `SHOPEE_MODO_PRECO`, read per dispatch):
  *    `off` fails the job before any Shopee call, `dry-run` and an `on` whose
@@ -180,6 +181,7 @@ import {
 import { z } from 'zod';
 import {
   SHOPEE_ERROR_KIND,
+  SHOPEE_UPDATE_PRICE_MAX_MODELS,
   ShopeeApiError,
   ShopeeConfigError,
   ShopeeError,
@@ -889,6 +891,34 @@ type ResultadoComLinhas = Extract<
 >;
 
 /**
+ * The head of `fila` one dispatch drains: listings while their weight fits
+ * `unidades`, and always at least the first one.
+ *
+ * ⚠️ A listing weighs one unit per `update_price` it MAY need — 1 up to 50
+ * models (a no-model listing included), 2 up to 100 — because the per-unit time
+ * the queue's timeout is budgeted on covers ONE call and up to 50 link
+ * write-backs. The weight reads the planned models, not the changed ones: how
+ * many differ is known only after the read. The first listing goes whatever it
+ * weighs, or a budget of one unit would never drain a large one.
+ *
+ * Stops at the first listing that does not fit, never skips over it: the
+ * checkpoint consumes `fila` from its HEAD.
+ */
+export function loteDoDespacho(
+  fila: readonly ItemPlanejadoPreco[],
+  unidades: number,
+): readonly ItemPlanejadoPreco[] {
+  let gastas = 0;
+  let quantos = 0;
+  for (const { modelos } of fila) {
+    gastas += Math.max(1, Math.ceil(modelos.length / SHOPEE_UPDATE_PRICE_MAX_MODELS));
+    if (quantos > 0 && gastas > unidades) break;
+    quantos += 1;
+  }
+  return fila.slice(0, quantos);
+}
+
+/**
  * Process ONE `processShopeePriceSync` dispatch — see the module docblock for
  * the shape. `retryCount` is the Cloud Tasks attempt index (0-based): on the
  * LAST attempt an otherwise-retryable failure stamps the job `failed` instead of
@@ -1339,7 +1369,7 @@ export async function processarEnvioPrecoShopee(
       }
       const conta = veredito.contexto;
 
-      const lote = fila.slice(0, itensPorDespachoPreco());
+      const lote = loteDoDespacho(fila, itensPorDespachoPreco());
       // ONE batched base reader per dispatch, over the whole lote (lazy — the
       // first send pays one `get_item_base_info` per 50 ids).
       const lerBase = criarLeitorDeBase(

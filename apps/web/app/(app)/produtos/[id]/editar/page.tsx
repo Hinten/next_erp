@@ -42,6 +42,15 @@ import { produtoCollection } from '@/lib/data/produtoCollection';
 import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { buildProdutoTransactionWrites, createClientProdutoPort } from '@/lib/produtos/clientPort';
+import {
+  CAMPO_MUDANCAS_REFERENCIAS,
+  CAMPO_REFERENCIAS,
+  escritasDeReferencias,
+  type FotoEditavel,
+  type MudancasReferencias,
+  separarFotosArquivadas,
+} from '@/lib/produtos/fotosReferencia';
+import { exigirComposicaoDasVariacoes } from '@/lib/produtos/kitChildren';
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
@@ -58,9 +67,14 @@ import { ShopeeTab } from '../../_components/shopee/ShopeeTab';
 import { EhKitField } from '../../_components/EhKitField';
 import { EstoqueManager } from '../../_components/EstoqueManager';
 import { ExtraDataManager } from '../../_components/ExtraDataManager';
+import { FotosReferenciaPanel } from '../../_components/FotosReferenciaPanel';
 import { ImpostoManager } from '../../_components/ImpostoManager';
 import { KitManager, stripKitForSave } from '../../_components/KitManager';
-import { KitVariacoesManager, type KitVariacoesFlush } from '../../_components/KitVariacoesManager';
+import {
+  KitVariacoesManager,
+  type ComposicaoDasVariacoes,
+  type KitVariacoesFlush,
+} from '../../_components/KitVariacoesManager';
 import { ModificacoesManager } from '../../_components/ModificacoesManager';
 import { PrecoCustoManager, stripPrecosForSave } from '../../_components/PrecoCustoManager';
 import { ProductAssistantFormHost } from '../../_components/ProductAssistantFormHost';
@@ -111,6 +125,8 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
   amazon: z.null().default(null),
+  // The reference photos staged for deletion (ids): `FotosReferenciaPanel`.
+  [CAMPO_REFERENCIAS]: z.array(z.string()).nullable().default(null),
   ...(ERP_MCP_ENABLED ? { contextoMcp: z.null().default(null) } : {}),
 });
 
@@ -120,6 +136,8 @@ const PRODUTO_TRANSIENT_FIELDS_EDITAR = [
   'modificacoes',
   'amazon',
   'contextoMcp',
+  CAMPO_REFERENCIAS,
+  CAMPO_MUDANCAS_REFERENCIAS,
 ];
 
 /**
@@ -192,6 +210,9 @@ export default function EditarProdutoPage() {
   // Staged per-variation kit maps (the "Gerar Variações" grid), flushed AFTER
   // the variation-children flush so the child docs exist.
   const flushKitVariacoesRef = useRef<KitVariacoesFlush | null>(null);
+  // The recipe each variation would have after the save, for `validate` below. The
+  // Kit tab is a persistent section, so it is published from the page load on.
+  const composicaoVariacoesRef = useRef<ComposicaoDasVariacoes | null>(null);
   const kitResetRevision = useRef(0);
   const assistantKitStageRef = useRef<StageAssistantKit | null>(null);
   const assistantVariationStageRef = useRef<StageAssistantVariations | null>(null);
@@ -515,6 +536,22 @@ export default function EditarProdutoPage() {
             value={(p.value as Foto[] | null) ?? null}
             onChange={p.onChange}
             disabled={p.disabled}
+            canArchive
+          />
+        ),
+      },
+      [CAMPO_REFERENCIAS]: {
+        label: 'Fotos de referência',
+        section: 'Fotos',
+        renderInput: (p) => (
+          <FotosReferenciaPanel
+            key={params.id}
+            db={db}
+            produtoId={params.id}
+            grupos={grupos}
+            value={(p.value as string[] | null) ?? null}
+            onChange={p.onChange}
+            disabled={p.disabled}
           />
         ),
       },
@@ -749,6 +786,7 @@ export default function EditarProdutoPage() {
               disabled={p.disabled}
               resetRevisionRef={kitResetRevision}
               flushRef={flushKitVariacoesRef}
+              composicaoRef={composicaoVariacoesRef}
               onDirtyChange={setKitVariacoesDirty}
             />
           </Stack>
@@ -880,7 +918,15 @@ export default function EditarProdutoPage() {
       }
       transactionWrites={(id, values, context) => {
         preparedConversionRef.current = null;
-        const writes = buildProdutoTransactionWrites(db, id, values, 'editar', context);
+        const writes = [
+          ...buildProdutoTransactionWrites(db, id, values, 'editar', context),
+          ...escritasDeReferencias(
+            db,
+            id,
+            values[CAMPO_MUDANCAS_REFERENCIAS] as MudancasReferencias,
+            context,
+          ),
+        ];
         const conversion = conversionRef.current?.prepare(values);
         preparedConversionRef.current = conversion ?? null;
         return conversion ? [...writes, ...conversion.writes] : writes;
@@ -921,7 +967,12 @@ export default function EditarProdutoPage() {
         // dropping it is a real decision, not a drive-by edit. `null`
         // (the schema default) when there are no fotos, so an untouched produto
         // isn't churned from `null` to `[]` on an unrelated save.
-        const fotoIds = deriveFotosArquivosIds(values.fotos as Foto[] | null);
+        const { fotos, arquivar } = separarFotosArquivadas(values.fotos as FotoEditavel[] | null);
+        const mudancas: MudancasReferencias = {
+          arquivar,
+          excluir: (values[CAMPO_REFERENCIAS] as string[] | null) ?? [],
+        };
+        const fotoIds = deriveFotosArquivosIds(fotos);
         const gruposDerived = sortGrupoUids(groupsRef.current ?? implied, grupos);
         const variacoesDerived = normalizeVariacoesUid(uids, grupos);
         return {
@@ -943,10 +994,16 @@ export default function EditarProdutoPage() {
             ehKit: values.ehKit,
             ehKitVirtual: values.ehKitVirtual,
           }),
+          fotos,
           fotosArquivosIds: fotoIds.length > 0 ? fotoIds : null,
+          // Transient: `transactionWrites` commits these with the gallery, and the
+          // form comes back from the save with nothing staged.
+          [CAMPO_MUDANCAS_REFERENCIAS]: mudancas,
+          [CAMPO_REFERENCIAS]: null,
         };
       }}
       validate={(values) => {
+        const composicao = composicaoVariacoesRef.current;
         // Cross-document rules, concentrated in the page model
         // (`produtoPageIssues`). Estoque is edited directly in its tab (not on
         // this save), so it's not part of the form value here.
@@ -958,8 +1015,21 @@ export default function EditarProdutoPage() {
             parentIsKit,
             componentesKit: values.componentesKit as Record<string, { quantidade: number }> | null,
             impostos: (values.impostos as ImpostoProduto[] | null) ?? null,
+            // Every variation of a kit needs its own components, on every save.
+            variacoesDoKit: composicao?.estado === 'pronto' ? composicao.variacoes : null,
           }),
         ];
+        // Not read yet is not the same as complete: a save now could leave a
+        // variation without components, so it waits.
+        if (values.ehKit === true && composicao?.estado !== 'pronto') {
+          issues.push({
+            path: 'componentesKit',
+            message:
+              composicao?.estado === 'falhou'
+                ? 'Não foi possível ler os componentes das variações. Recarregue a página.'
+                : 'Aguarde o carregamento dos componentes das variações.',
+          });
+        }
         // Guard the #298 race: a child whose parent doc hasn't loaded yet would
         // see `parentIsKit = false` and slip past the child-edit guard. Block
         // the save until the parent snapshot resolves.
@@ -1054,6 +1124,11 @@ export default function EditarProdutoPage() {
         // Running it after the child flushes means that pause never costs the
         // produto its own sibling writes — they are already committed.
         await flushMercadoLivreRef.current?.();
+
+        // Another operator may have added a variation without components since
+        // this form loaded. Only a read, so it goes after every write: blocking
+        // earlier would skip the Mercado Livre one.
+        if (values.ehKit === true) await exigirComposicaoDasVariacoes(db, id);
 
         // Then the Shopee drafts (#1911, DC §2.8) — never flushed, only checked,
         // so after every write: the produto and each sibling above are

@@ -1,9 +1,19 @@
-import { runTransaction, type Firestore } from 'firebase/firestore';
+import {
+  getDocFromServer,
+  getDocsFromServer,
+  runTransaction,
+  type Firestore,
+} from 'firebase/firestore';
 import { valuesEqual } from '@delfrance/core/equality';
+import { buildQuery, whereEqual } from '@delfrance/data';
 import { buildChildrenComponentesKitOps, type ChildComponentesKit } from '@delfrance/data/produto';
 import {
   camposDeKitDoMembroUnico,
+  ehKitVirtualEfetivo,
   ehMembroUnicoImplicito,
+  mensagemVariacoesSemComposicao,
+  variacoesComComposicao,
+  variacoesSemComposicao,
   type ComponentesKit,
 } from '@delfrance/schemas';
 import { AfterSaveBlockedError } from '@delfrance/ui';
@@ -72,8 +82,47 @@ export async function commitChildKitEdits(
       if (op.path === soleMember?.ref.path) {
         tx.update(refs.get(op.path)!, camposDeKitDoMembroUnico(parent));
       } else {
-        tx.update(refs.get(op.path)!, op.data);
+        // The flags travel with the recipe: a variation stored with `ehKit: false`
+        // (older saves created them that way) moves its OWN stock, whatever its
+        // composition says. The parent was just read as a kit in this transaction.
+        tx.update(refs.get(op.path)!, {
+          ...op.data,
+          ehKit: true,
+          ehKitVirtual: ehKitVirtualEfetivo(parent),
+        });
       }
     }
   });
+}
+
+/**
+ * ADR 0011 tier 3. The form was validated against the variations it had loaded,
+ * and the client SDK cannot query the children inside the parent's transaction,
+ * so another operator can add a variation in between. Once the writes are done,
+ * read the family again and stop the navigation if a real variation of a kit has
+ * no components.
+ */
+export async function exigirComposicaoDasVariacoes(db: Firestore, parentId: string): Promise<void> {
+  const children = (
+    await getDocsFromServer(
+      buildQuery(produtoCollection.ref(db, {}), [whereEqual('paiId', parentId)]),
+    )
+  ).docs.map((snap) => ({ ...snap.data(), id: snap.id }));
+  if (variacoesSemComposicao(variacoesComComposicao(children)).length === 0) return;
+  const parent = (await getDocFromServer(produtoCollection.docRef(db, {}, parentId))).data();
+  if (parent?.ehKit !== true) return;
+  const faltando = variacoesSemComposicao(
+    variacoesComComposicao(
+      children.map((child) => ({
+        ...child,
+        membroImplicito: ehMembroUnicoImplicito(
+          { ...parent, id: parentId },
+          child,
+          children.length,
+        ),
+      })),
+    ),
+  );
+  if (faltando.length > 0)
+    throw new AfterSaveBlockedError(mensagemVariacoesSemComposicao(faltando));
 }

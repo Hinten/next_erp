@@ -76,6 +76,7 @@ import {
   expiraEmDoRelatorioShopee,
   finalizarEnvioPrecoShopee,
   iniciarEnvioPrecoShopee,
+  loteDoDespacho,
   processarEnvioPrecoShopee,
   type AgendadorPrecoShopee,
   type DepsDespachoPreco,
@@ -445,6 +446,20 @@ function itemComModelos(anchorId: string, itemId: number): EnvioPrecoShopeeFilaI
       { modelId: MODELO_A, produtoId: FILHO_A, varLinkDocId: 'var-a' },
       { modelId: MODELO_B, produtoId: FILHO_B, varLinkDocId: 'var-b' },
     ],
+  };
+}
+
+/** Um item da fila com `n` modelos, cada um do seu filho. */
+function itemDeNModelos(anchorId: string, itemId: number, n: number): EnvioPrecoShopeeFilaItem {
+  return {
+    produtoId: anchorId,
+    linkDocId: `link-${anchorId}`,
+    itemId,
+    modelos: Array.from({ length: n }, (_, i) => ({
+      modelId: MODELO_A + i,
+      produtoId: `${anchorId}-filho-${String(i).padStart(3, '0')}`,
+      varLinkDocId: `var-${String(i)}`,
+    })),
   };
 }
 
@@ -1054,6 +1069,36 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
 /*                                 o plano                                     */
 /* -------------------------------------------------------------------------- */
 
+describe('loteDoDespacho — quantos anúncios um despacho leva', () => {
+  /** Uma fila de anúncios com estes números de modelos (0 = sem modelos). */
+  const filaDe = (...tamanhos: readonly number[]) =>
+    tamanhos.map((n, i) => itemDeNModelos(`a${String(i)}`, ITEM + i, n));
+  const quantos = (unidades: number, ...tamanhos: readonly number[]) =>
+    loteDoDespacho(filaDe(...tamanhos), unidades).length;
+
+  it('⚠️ PAR: até 50 modelos (ou nenhum) vale 1; QUASE-IGUAL: 51 já vale 2, e 100 também', () => {
+    expect(quantos(3, 0, 1, 50, 1)).toBe(3);
+    expect(quantos(3, 51, 1, 1)).toBe(2);
+    expect(quantos(3, 100, 1, 1)).toBe(2);
+    expect(quantos(4, 100, 51, 1)).toBe(2);
+  });
+
+  it('para no PRIMEIRO que não cabe, sem pular por cima dele: o checkpoint consome a fila pela CABEÇA', () => {
+    const fila = filaDe(1, 100, 1);
+    expect(loteDoDespacho(fila, 2)).toEqual([fila[0]]);
+  });
+
+  it('⚠️ o primeiro anúncio vai SEMPRE, mesmo pesando mais que o orçamento — senão a fila nunca andaria', () => {
+    expect(quantos(1, 100, 1)).toBe(1);
+    expect(quantos(1, 1, 1)).toBe(1);
+  });
+
+  it('uma fila vazia dá um lote vazio, e uma que cabe inteira vai inteira', () => {
+    expect(quantos(10)).toBe(0);
+    expect(quantos(10, 0, 50, 100)).toBe(3);
+  });
+});
+
 describe('o despacho — o PLANO', () => {
   it('um job ausente ou não `running` ⇒ `noop`, sem ler a conta', async () => {
     const m = mundo();
@@ -1135,22 +1180,24 @@ describe('o despacho — o PLANO', () => {
   it('`modelos-excedem-limite`: o pulo com modelos conhecidos escreve UMA linha POR MODELO (e uma amostra por anúncio)', async () => {
     const m = mundo();
     semearJob(m);
-    const filhos = Array.from({ length: 51 }, (_, i) => ({
-      produtoId: `filho-${String(i).padStart(2, '0')}`,
+    const filhos = Array.from({ length: 101 }, (_, i) => ({
+      produtoId: `filho-${String(i).padStart(3, '0')}`,
       precos: precos(10),
       varLinks: [varLink('a1', MODELO_A + i, `var-${String(i)}`)],
     }));
     m.familias = [{ ...familiaComModelos('a1', ITEM), children: filhos }];
     await rodar(m);
-    const linhas = Object.values(linhasDoShard(m));
-    expect(linhas).toHaveLength(51);
-    expect(new Set(linhas.map((l) => l.variacaoProdutoId)).size).toBe(51);
+    // 101 linhas passam da centena de um shard: a última abre o seguinte.
+    expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
+    const linhas = [...Object.values(linhasDoShard(m)), ...Object.values(linhasDoShard(m, '0001'))];
+    expect(linhas).toHaveLength(101);
+    expect(new Set(linhas.map((l) => l.variacaoProdutoId)).size).toBe(101);
     expect(
       linhas.every(
         (l) => l.motivo === 'modelos-excedem-limite' && l.fase === ENVIO_PRECO_FASE.plano,
       ),
     ).toBe(true);
-    expect(jobNoBanco(m)).toMatchObject({ pulados: 51 });
+    expect(jobNoBanco(m)).toMatchObject({ pulados: 101 });
     expect(jobNoBanco(m).skips).toHaveLength(1);
   });
 
@@ -1245,6 +1292,25 @@ describe('o despacho — o DRENO', () => {
       nowMs: T0,
       baixarPreco: false,
     });
+  });
+
+  it('⚠️ um anúncio de MAIS de 50 modelos vale DOIS do orçamento do despacho: com 2 por despacho ele vai SOZINHO, e o seguinte fica para o próximo', async () => {
+    const m = mundo();
+    vi.stubEnv('SHOPEE_PRICE_ITEMS_PER_DISPATCH', '2');
+    semearJob(m, {
+      fila: [itemDeNModelos('a1', ITEM, 51), itemSemModelo('a2', ITEM + 1)],
+      planejamentoConcluido: true,
+    });
+    for (const id of ['a1', 'a2']) m.banco.set(id, precos(20));
+
+    expect(await rodar(m)).toBe('continued');
+
+    expect(m.criarLeitorDeBase.mock.calls[0]?.[1]).toEqual([ITEM]);
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    // UM item, com os 51 modelos: a divisão em chamadas é do remetente.
+    expect(alvosRecebidos(m)[0]).toHaveLength(51);
+    expect(jobNoBanco(m).fila.map((i) => i.produtoId)).toEqual(['a2']);
+    expect(Object.keys(linhasDoShard(m))).toHaveLength(51);
   });
 
   it('M32: o checkpoint é UM lote com o patch do job E o shard — um por item ENVIADO', async () => {

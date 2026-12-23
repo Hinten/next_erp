@@ -116,7 +116,8 @@ client and permissions on the ERP consent page. Code lifetime is one minute,
 access lifetime is at most ten minutes, and offline grants last up to seven
 days. Refresh replay revokes the grant. Send a single JSON-RPC message per
 HTTP POST. The server limits usage to 120 units
-per UID per minute, with larger requests costing ten. Keep access tokens
+per UID per minute, with larger requests costing ten. `listar_mais_vendidos`
+costs one unit plus five for each started 90 days it has to scan. Keep access tokens
 and download URLs out of logs.
 
 ## Sending files from the agent
@@ -142,6 +143,38 @@ curl --fail-with-body -sS -X POST "https://mcp.example.com/upload" -H "Authoriza
 - Codex must be logged in with `photos.stage`, and its sandbox must allow
   network access to the issuer. Without network, the operator sends the photos
   at `/produtos/revisoes?upload=1` (up to 20 at a time) and pastes the codes.
+
+## Best sellers
+
+`listar_mais_vendidos` ranks products by units sold in a period of at most 731
+days. It is read-only and creates no proposal. The query, the fiscal calendar
+and the kit rules are the shared ones of `packages/schemas/src/relatorios`, so
+the totals match the ERP's `/relatorios/mais-vendidos` for outgoing `pago` and
+`finalizado` orders. It returns no revenue, order or customer data.
+
+- The operator needs read access to the sales report, orders, products and
+  integrations. Without it the tool answers with what to ask for. A session keeps
+  the permissions of the moment it was authorized: after adding one in the ERP,
+  log the agent in again.
+- `opcoes_catalogo` lists the account IDs (`contas`, needs integration read
+  access) and category IDs (`categorias`, needs category read access).
+- The scan runs outside any transaction, between two authorization checks. Each
+  instance keeps a ranking (IDs and quantities only) for 15 minutes. After 100
+  seconds the tool answers with a request for a shorter period; the function
+  itself stops at 120.
+- The period cannot end after today (São Paulo date): days still to come would
+  be compared with complete days of last year.
+- It needs no new index. Both shapes are declared in `firestore.indexes.json`.
+  Before the first deploy, prove on staging that they are used and note the time
+  and read units, for 30 and for 731 days, with and without `--account`:
+
+  ```sh
+  pnpm exec tsx apps/web/scripts/check-top-products-indexes.mjs --project <STAGING_PROJECT> --start-us <START> --end-exclusive-us <END> --account <INTEGRATION_ID>
+  ```
+
+  Expect `"status": "pass"`. If two years take more than about 60 seconds, lower
+  `MAX_DIAS` in `src/mcp/salesRanking.ts` before enabling: the function stops at
+  120 seconds.
 
 ## Migrating a legacy Mercado Livre listing
 
@@ -209,6 +242,18 @@ existing migration queue and preserve the receipts.
 - Send one `propor_produto` with several mistakes (a wrong category, a wrong
   option, an expired photo): the refusal lists all of them. A valid but thin one
   answers with `faltando`, which is advice for the agent and is not stored.
+- Ask for a kit sold in P, M and G from components that have those sizes. The
+  agent must send `variacoes`, and the Kit tab of the review must show the parent
+  plus one recipe per variation. Send one variation's own recipe in
+  `detalhesVariacoes[].componentes`: it is kept, and when it differs from the
+  ERP's suggestion the review shows a notice, never a refusal. Approve it and
+  check that each variation holds its recipe. With an initial price list, a
+  variation that costs more than the parent is named in a warning with both
+  costs, because the family starts at one price.
+- Propose a kit without `variacoes` from one size of a component: it is refused.
+  With `kitTamanhoFixo: true` it is accepted, with a warning for the operator.
+  With `variacoes` but one exact size in every variation's recipe, suggested or sent
+  by the agent, the review warns that the kit repeats that size (`propor_kit` too).
 - Propose a product without weight and package measures. The preview must show
   the ERP defaults (1 kg gross, 0.9 kg net, 5 × 10 × 10 cm), the warning
   `Valores padrão do ERP, não medidos` and the mark on each field, and
@@ -230,8 +275,19 @@ existing migration queue and preserve the receipts.
   `obter_foto` returns an owner-checked JPEG preview. Original inputs are
   limited to 5 MiB and 32 MP. Private normalized images expire after seven
   days, including every chunk. Store only reviewed catalog photos through
-  `organizar_fotos`, which also removes photos (`remover`). The review shows
-  removed photos in red. Existing file cleanup handles unreferenced anchors.
+  `organizar_fotos`. Existing file cleanup handles unreferenced anchors.
+- Replace a product photo: get the full-size file with `baixar_foto_original`,
+  upload the edited one with `preparar_envios`, then file one `organizar_fotos`
+  with `remover`, `uploadIds` and `order`. The review shows the old photo under
+  "Vão para as referências". After approval it is in
+  `produtos/<id>/fotosReferencia` and `listar_fotos_referencia` lists it.
+  `restaurar` puts it back and keeps the reference. The agent has no way to
+  delete a product photo; a photo still in another gallery of the product is
+  not archived. Size-chart photos have no references: removing one deletes it
+  and shows in red. ⚠️ The link of `baixar_foto_original` is the file's
+  permanent download URL and does not expire. ⚠️ Deploy `reconcileArquivoOrphans`
+  with the reference check before or together with these tools: an older sweep
+  deletes archived files.
 - Send an MP4 or MOV (up to 30 MiB) and a PDF (up to 25 MiB) with
   `enviar_arquivo`, then attach them with `organizar_midia`. A wrong type is
   refused by content, not by its declared MIME. Nothing reaches
@@ -306,6 +362,11 @@ existing migration queue and preserve the receipts.
 - Use a simulated seller for UPtin. Change the SKU or seller after review
   and verify that dispatch is blocked. Simulate a lost response and delayed
   completion. Verify a single start request and check the new IDs by variation.
+- Ask for the best sellers of the last 30 days and compare units with
+  `/relatorios/mais-vendidos` for the same dates, after **Atualizar dados** (the
+  screen keeps a report for six hours). Repeat with one account, a name, a
+  category and the comparison with last year. Then try an operator without
+  sales-report access and check the refusal message.
 - Revoke an active client under Configurações → Inteligência artificial,
   remove a permission and verify denial. Inspect the append-only
   `mcpAudit` records alongside proposal revisions and the ML operation journal.

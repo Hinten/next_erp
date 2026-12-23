@@ -22,6 +22,7 @@ import { docsTools } from './docs';
 import { mediaTools, promoteMedia, stageMedia } from './media';
 import {
   catalogPhoto,
+  originalPhoto,
   photoTools,
   photoMeta,
   stage,
@@ -312,14 +313,13 @@ async function remote(
   name: string,
   input: Record<string, unknown>,
 ) {
-  if (!Object.hasOwn(marketplaceTools, name)) return;
   const tool = checkTool(name);
-  // Before any read of the account's listings and before Mercado Livre is asked anything.
-  requireAccount(
-    await db.runTransaction((tx) => authorize(db, tx, actor, tool.permissions)),
-    tool,
-    input,
-  );
+  if (!tool.prepare && !Object.hasOwn(marketplaceTools, name)) return;
+  // Before any read of the account's listings or of orders, and before Mercado Livre is asked
+  // anything.
+  const bits = await db.runTransaction((tx) => authorize(db, tx, actor, tool.permissions));
+  requireAccount(bits, tool, input);
+  if (tool.prepare) return tool.prepare({ db, actor, bits }, input);
   if (await localChartLink(db, name, input)) return;
   return marketplaceRemote(name, input, actor.uid);
 }
@@ -352,6 +352,7 @@ async function propose(
   boundedJson(input);
   if (name === 'obter_foto') return thumbnail(db, actor, id.parse(input.uploadId));
   if (name === 'ver_foto_produto') return catalogPhoto(db, actor, input);
+  if (name === 'baixar_foto_original') return originalPhoto(db, actor, input);
   const external = await remote(db, actor, name, input);
   const now = Date.now();
   return db.runTransaction(async (tx) => {

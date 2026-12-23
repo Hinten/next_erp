@@ -1,4 +1,6 @@
+import { temTabelaDePiso } from '@delfrance/schemas';
 import { CSV_BOM, csvRow } from '@/lib/nfe/export/csv';
+import { PISO_CSV_HEADER } from '@/lib/produtos/bulkPreco/precoCsv';
 import type { ApplyOutcome, PrecoAlteracao } from '@/lib/produtos/bulkPreco/types';
 
 /**
@@ -58,8 +60,12 @@ export function buildAlterarPrecoCsv(
   rows: readonly PrecoAlteracao[],
   outcomes?: ReadonlyMap<string, ApplyOutcome>,
 ): string {
+  const comPiso = temTabelaDePiso(rows);
+  // Trailing floor cells, blank where there is no value.
+  const piso = (valor: number | null | undefined) => (valor == null ? '' : BR_MONEY.format(valor));
+
   const lines = [
-    csvRow(ALTERAR_PRECO_CSV_HEADER),
+    csvRow(comPiso ? [...ALTERAR_PRECO_CSV_HEADER, ...PISO_CSV_HEADER] : ALTERAR_PRECO_CSV_HEADER),
     ...rows.map((row) => {
       const outcome = outcomes?.get(row.produtoId);
       return csvRow([
@@ -70,6 +76,7 @@ export function buildAlterarPrecoCsv(
         // Legacy typo 'Não foi possível calular' is FIXED here — 'calcular'.
         row.precoNovo === null ? 'Não foi possível calcular' : BR_MONEY.format(row.precoNovo),
         erroCell(row, outcome),
+        ...(comPiso ? [piso(row.precoCalculado), piso(row.precoPiso)] : []),
       ]);
     }),
   ];

@@ -11,10 +11,10 @@
  * ordering choice between two documented paths, a fiscal placeholder, a paging
  * budget, a message cap, and one phrase we match on.
  *
- * A second copy of a documented bound is how two numbers drift: the sandbox
- * probe measured the max options per tier at 50 (the pages carry both 20 and 50)
- * and flipped ONE literal in the package. A local copy here would have kept the
- * old 20 alive with a comment claiming the two agree.
+ * A second copy of a documented bound is how two numbers drift: the max options
+ * per tier went from 20 to 50 (the sandbox accepted 21) and then to 100, each time
+ * by ONE literal in the package. A local copy here would have kept the old 20
+ * alive with a comment claiming the two agree.
  *
  * So the rule is mechanised rather than remembered: **no constant declared in
  * this module may carry the package's `SHOPEE_`-prefixed naming** — that prefix

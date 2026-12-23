@@ -19,6 +19,7 @@ import { IconDownload } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 
+import { ajustadoPeloPiso } from '@delfrance/schemas';
 import { saveBlob } from '@/lib/nfe/saveBlob';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
 import { applyPrecoAlteracoes } from '@/lib/produtos/bulkPreco/applyPrecoAlteracoes';
@@ -32,6 +33,9 @@ export interface AplicarDialogProps {
   db: Firestore;
   targetListaId: string;
   listaNome: string;
+  /** The floor table the preview used, or `null` — re-checked at write time. */
+  pisoListaId: string | null;
+  pisoNome: string | null;
   /** Full preview rows — including calc-erro/foraDosLimites ones, so the
    * post-apply CSV can still report on every selected produto. */
   rows: PrecoAlteracao[];
@@ -59,6 +63,8 @@ export function AplicarDialog({
   db,
   targetListaId,
   listaNome,
+  pisoListaId,
+  pisoNome,
   rows,
   aumentar,
   baixar,
@@ -117,7 +123,12 @@ export function AplicarDialog({
     try {
       const outcomes = await applyPrecoAlteracoes(db, {
         targetListaId,
-        rows: candidateRows.map((r) => ({ produtoId: r.produtoId, novoValor: r.precoNovo })),
+        pisoListaId,
+        rows: candidateRows.map((r) => ({
+          produtoId: r.produtoId,
+          novoValor: r.precoNovo,
+          precoCalculado: r.precoCalculado,
+        })),
         gate: (fresh, novo) => passaDirecao(fresh, novo, { aumentar, baixar }),
         onProgress: (progress) => setFase({ fase: 'aplicando', progress }),
         signal: controller.signal,
@@ -140,7 +151,18 @@ export function AplicarDialog({
       }
       throw err;
     }
-  }, [db, targetListaId, candidateRows, rows, errorRows, foraRows, aumentar, baixar, onApplied]);
+  }, [
+    db,
+    targetListaId,
+    pisoListaId,
+    candidateRows,
+    rows,
+    errorRows,
+    foraRows,
+    aumentar,
+    baixar,
+    onApplied,
+  ]);
 
   const handleBaixarRelatorio = useCallback(
     (opts?: { outcomes?: ApplyOutcome[]; rowsOverride?: PrecoAlteracao[] }) => {
@@ -176,6 +198,12 @@ export function AplicarDialog({
       {fase.fase === 'confirmar' && (
         <Stack>
           <Text>Aplicar alteração de preços em {candidateRows.length} produtos?</Text>
+          {pisoListaId !== null && (
+            <Text size="sm">
+              Com piso na tabela <strong>{pisoNome ?? 'selecionada'}</strong>:{' '}
+              {candidateRows.filter((r) => ajustadoPeloPiso(r)).length} produto(s) ajustado(s).
+            </Text>
+          )}
           <Text size="sm" c="dimmed">
             {passaCount} produto(s) serão efetivamente alterados pela direção escolhida (checagem
             final feita com o preço atualizado no momento da gravação).

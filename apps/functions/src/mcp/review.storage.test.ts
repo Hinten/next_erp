@@ -5,6 +5,7 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
+  buildFotoRefsFromArquivoId,
   productAnexoPath,
   productOriginalPath,
   productVideoPath,
@@ -33,6 +34,8 @@ import {
   mcpRecords,
   produtoCollection,
   usuarioCollection,
+  arquivoCollection,
+  fotoReferenciaCollection,
   integracaoCollection,
   migracaoUptinMercadoLivreCollection,
   produtoMercadoLivreLinkCollection,
@@ -245,6 +248,70 @@ it('creates a product with its size chart in one approval and refuses a chart ch
   } finally {
     preflight.mockRestore();
   }
+});
+
+it('keeps the recipe of each kit variation through an operator edit and the approval', async () => {
+  const [grupoId, pecaId] = [randomUUID(), randomUUID()];
+  const uid = (variante: string) => `documents/grupoDeVariacoes/${grupoId}/variacoes/${variante}`;
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  const save = (id: string, data: object) =>
+    produtoCollection.docRef(db, {}, id).set(produtoCollection.parse(data));
+  // The component has no size M, so the matcher cannot suggest one: only the
+  // recipe sent for that variation can fill it.
+  await save(pecaId, { nome: 'Peça', sku: 'PC' + pecaId.slice(0, 8), custo: 5 });
+  for (const variante of ['p', 'g'])
+    await save(pecaId + '-' + variante, {
+      nome: 'Peça ' + variante,
+      sku: 'PC' + pecaId.slice(0, 8) + variante,
+      paiId: pecaId,
+      variacoesUid: [uid(variante)],
+    });
+  const id = randomUUID();
+  const detalhesVariacoes = [
+    {
+      opcoes: [{ grupoId, varianteId: 'm' }],
+      componentes: [{ produtoId: pecaId + '-g', quantidade: 3 }],
+    },
+  ];
+  const input = {
+    sku: 'KT' + id.slice(0, 8),
+    nome: 'Kit',
+    componentes: [{ produtoId: pecaId, quantidade: 2 }],
+    variacoes: ['p', 'm'].map((varianteId) => ({ grupoId, varianteId })),
+    detalhesVariacoes,
+  };
+  await runTool(db, delegated, 'propor_produto', { requestId: id, ...input });
+  const stored = (await runTool(db, delegated, 'consultar_proposta', { id })) as {
+    input: Record<string, unknown>;
+  };
+  expect(stored.input).toMatchObject({ detalhesVariacoes });
+  await review(db, operator, {
+    action: 'edit',
+    id,
+    revision: 1,
+    input: { ...stored.input, nome: 'Kit revisado' },
+  });
+  const { confirmations } = (await runTool(db, delegated, 'consultar_proposta', { id })) as {
+    confirmations: string[];
+  };
+  expect(await review(db, operator, { ...approve(id), revision: 2, confirmations })).toMatchObject({
+    status: 'applied',
+  });
+  const filhos = await produtoCollection.ref(db, {}).where('paiId', '==', id).get();
+  const receitas = Object.fromEntries(
+    filhos.docs.map((d) => [
+      (d.get('variacoesUid') as string[])[0],
+      { ehKit: d.get('ehKit'), chaves: d.get('componentesKitKeys'), custo: d.get('custo') },
+    ]),
+  );
+  expect(receitas).toEqual({
+    [uid('p')]: { ehKit: true, chaves: [pecaId + '-p'], custo: 10 },
+    [uid('m')]: { ehKit: true, chaves: [pecaId + '-g'], custo: 15 },
+  });
 });
 
 it('chooses and links a size chart with no account, no integration permission and no Mercado Livre call', async () => {
@@ -826,6 +893,126 @@ it('only copies a staged image into Storage on ERP approval and links the approv
   expect((await product.get()).get('fotos')).toHaveLength(1);
   expect(await review(db, operator, approve(removal))).toMatchObject({ status: 'applied' });
   expect((await product.get()).get('fotos')).toEqual([]);
+  // The removed photo is kept, readable in full size and restorable.
+  const arquivoId = id + '_' + hash;
+  const archive = fotoReferenciaCollection.docRef(db, { produtoId: id }, arquivoId);
+  expect((await archive.get()).data()).toMatchObject({ origem: 'mcp', propostaId: removal });
+  expect(await runTool(db, reader, 'listar_fotos_referencia', { id })).toMatchObject({
+    preview: { fotos: [{ arquivoId, propostaId: removal }], proxima: null },
+  });
+  const original = z
+    .object({
+      preview: z.object({ url: z.url(), tamanhoBytes: z.number(), contentType: z.string() }),
+    })
+    .parse(
+      await runTool(db, reader, 'baixar_foto_original', { id, referencia: arquivoId }),
+    ).preview;
+  expect(original.contentType).toBe('image/jpeg');
+  expect(original.tamanhoBytes).toBe((await file.download())[0].length);
+  await runTool(db, reader, 'ver_foto_produto', { id, referencia: arquivoId });
+  const restore = randomUUID();
+  await runTool(db, delegated, 'organizar_fotos', {
+    requestId: restore,
+    id,
+    owner: 'product',
+    uploadIds: [],
+    restaurar: [{ arquivoId }],
+  });
+  expect(await review(db, operator, approve(restore))).toMatchObject({ status: 'applied' });
+  expect((await product.get()).get('fotos')).toMatchObject([
+    { arquivoOuterRef: 'documents/arquivos/' + arquivoId, variantePath: null },
+  ]);
+  expect((await archive.get()).exists).toBe(true);
+});
+it('archives only photos that leave every gallery, on approval, and serves only its own references', async () => {
+  const id = randomUUID();
+  const other = randomUUID();
+  const product = produtoCollection.docRef(db, {}, id);
+  const foto = (arquivoId: string, variantePath: string | null = null) => ({
+    ...buildFotoRefsFromArquivoId(arquivoId),
+    variantePath,
+  });
+  // Another photo whose id differs only in case stays in the gallery: it is a different file.
+  const [shared, plain, kept] = ['shared', 'plain', 'PLAIN'].map((n) => id + '_' + n) as [
+    string,
+    string,
+    string,
+  ];
+  const references = fotoReferenciaCollection.ref(db, { produtoId: id });
+  const fotos = [
+    foto(shared),
+    foto(shared, 'grupoDeVariacoes/g/variacoes/a'),
+    foto(plain),
+    foto(kept),
+  ];
+  await product.set({ nome: 'Fixture', sku: 'REF' + id.slice(0, 6), fotos });
+  await produtoCollection
+    .docRef(db, {}, other)
+    .set({ nome: 'Outro', sku: 'REF' + other.slice(0, 6) });
+  const organize = (input: object, requestId: string = randomUUID()) =>
+    runTool(db, delegated, 'organizar_fotos', {
+      requestId,
+      id,
+      owner: 'product',
+      uploadIds: [],
+      ...input,
+    });
+  // Neither proposing nor rejecting moves anything.
+  const refused = randomUUID();
+  await organize({ remover: [0, 2] }, refused);
+  await review(db, operator, { ...approve(refused), decision: 'reject', comment: 'Não' });
+  expect((await references.get()).size).toBe(0);
+  expect((await product.get()).get('fotos')).toHaveLength(4);
+  const requestId = randomUUID();
+  expect(await organize({ remover: [0, 2] }, requestId)).toMatchObject({
+    preview: { removidas: [0, 2], arquivadas: [2] },
+  });
+  expect(await review(db, operator, approve(requestId))).toMatchObject({ status: 'applied' });
+  expect((await references.get()).docs.map((d) => d.id)).toEqual([plain]);
+  // A photo of another product, a missing one, and an ambiguous request are refused.
+  await expect(
+    runTool(db, delegated, 'baixar_foto_original', { id: other, referencia: plain }),
+  ).rejects.toThrow(/referência inexistente/);
+  await expect(organize({ id: other, restaurar: [{ arquivoId: plain }] })).rejects.toThrow(
+    /referência inexistente/,
+  );
+  await expect(
+    runTool(db, delegated, 'ver_foto_produto', { id, indice: 0, referencia: plain }),
+  ).rejects.toThrow(/só um/);
+  await expect(runTool(db, delegated, 'ver_foto_produto', { id })).rejects.toThrow(/só um/);
+  // The file must still exist, and a gallery never holds the same photo twice.
+  await expect(organize({ restaurar: [{ arquivoId: plain }] })).rejects.toThrow(/não tem mais/);
+  await arquivoCollection.docRef(db, {}, plain).set({ url: 'https://example.com/plain.jpg' });
+  await expect(
+    organize({ restaurar: [{ arquivoId: plain }, { arquivoId: plain }] }),
+  ).rejects.toThrow(/já está/);
+  await expect(
+    organize({ restaurar: [{ arquivoId: plain, variacao: 'grupoDeVariacoes/g/variacoes/z' }] }),
+  ).rejects.toThrow(/fora deste produto/);
+});
+it('still deletes a size chart photo: charts have no references', async () => {
+  const id = randomUUID();
+  const chart = tabelaDeMedidasCollection.docRef(db, {}, id);
+  await chart.set({ nome: 'Tabela', fotos: [buildFotoRefsFromArquivoId(id + '_x')] });
+  const requestId = randomUUID();
+  const base = { id, owner: 'chart', uploadIds: [] };
+  const proposal = z
+    .object({ confirmations: z.array(z.string()), preview: z.looseObject({}) })
+    .parse(await runTool(db, delegated, 'organizar_fotos', { ...base, requestId, remover: [0] }));
+  expect(proposal.preview).toMatchObject({ removidas: [0], arquivadas: [] });
+  const { confirmations } = proposal;
+  expect(await review(db, operator, { ...approve(requestId), confirmations })).toMatchObject({
+    status: 'applied',
+  });
+  expect((await chart.get()).get('fotos')).toEqual([]);
+  expect((await fotoReferenciaCollection.ref(db, { produtoId: id }).get()).size).toBe(0);
+  await expect(
+    runTool(db, delegated, 'organizar_fotos', {
+      ...base,
+      requestId: randomUUID(),
+      restaurar: [{ arquivoId: id + '_x' }],
+    }),
+  ).rejects.toThrow(/Só produtos/);
 });
 it('stages videos and attachments privately and attaches them only on approval', async () => {
   if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');
