@@ -105,6 +105,7 @@ import {
   type ModeloArmazenado,
   type PlanoDeModelos,
   type TierMontado,
+  emPartesDeModelos,
   montarTiers,
   reconciliarModelos,
 } from './tiersPublicacao';
@@ -494,6 +495,10 @@ export function legDeModelosNecessario(entrada: EntradaDeModelos): boolean {
  * `leraFresco` is the update path's opening `get_model_list`; the closing
  * reconciliation read is emitted exactly when something was SENT, because a leg
  * that sent nothing already holds a current reading.
+ *
+ * ⚠️ More models than one call takes ⇒ one step per part ({@link
+ * emPartesDeModelos}), with a `get_model_list` BETWEEN two parts: that reading is
+ * what binds the part Shopee just confirmed before the next one can fail.
  */
 export function passosDoLegDeModelos(
   plano: PlanoDeModelos,
@@ -503,13 +508,20 @@ export function passosDoLegDeModelos(
   const passos: PassoPublicacao[] = [];
   if (leraFresco) passos.push({ tipo: 'get_model_list' });
 
+  const partes = emPartesDeModelos(plano.novos);
   if (plano.acao === 'init') {
-    passos.push({ tipo: 'init_tier_variation', tiers, modelos: plano.novos.length });
+    passos.push({ tipo: 'init_tier_variation', tiers, modelos: partes[0]?.length ?? 0 });
+    for (const parte of partes.slice(1)) {
+      passos.push({ tipo: 'get_model_list' }, { tipo: 'add_model', modelos: parte.length });
+    }
   } else if (plano.acao === 'update') {
     passos.push({ tipo: 'update_tier_variation', modelos: plano.modelList.length });
-    if (plano.novos.length > 0) passos.push({ tipo: 'add_model', modelos: plano.novos.length });
-    if (plano.atualizarSku.length > 0) {
-      passos.push({ tipo: 'update_model', modelos: plano.atualizarSku.length });
+    for (const [i, parte] of partes.entries()) {
+      if (i > 0) passos.push({ tipo: 'get_model_list' });
+      passos.push({ tipo: 'add_model', modelos: parte.length });
+    }
+    for (const parte of emPartesDeModelos(plano.atualizarSku)) {
+      passos.push({ tipo: 'update_model', modelos: parte.length });
     }
   }
 

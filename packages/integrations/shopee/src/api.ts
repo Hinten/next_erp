@@ -158,7 +158,7 @@
  * {@link SHOPEE_UPLOAD_IMAGE_SIGNING} (a `type=Public` page whose error list
  * names `access_token`), {@link SHOPEE_UPLOAD_IMAGE_FIELD} (`image` in three
  * samples, `file` in the Java one) and {@link SHOPEE_TIER_MAX_OPTIONS} (20 and 50
- * on the same two pages — MEASURED at 50 on the sandbox, 2026-09-17).
+ * on the same two pages, 100 on a seller page; 21 measured on the sandbox).
  *
  * ## The stock sync (step 12)
  *
@@ -424,6 +424,7 @@ import {
   SHOPEE_ITEM_PROMOTION_MAX_IDS,
   SHOPEE_ITEM_STATUS_WRITABLE,
   SHOPEE_ITEM_VIOLATION_MAX_IDS,
+  SHOPEE_MODEL_MAX_PER_CALL,
   SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_MODEL_SKU_MAX_LENGTH,
   SHOPEE_TIER_MAX_LEVELS,
@@ -1561,7 +1562,12 @@ export interface ShopeeUpdateItemRequest {
   readonly logistic_info?: readonly ShopeeLogisticInfoRequest[];
 }
 
-/** `init_tier_variation` — ⚠️ the container is `model`. */
+/**
+ * `init_tier_variation` — ⚠️ the container is `model`, 1…{@link
+ * SHOPEE_MODEL_MAX_PER_CALL} of them. An item with more gets the rest through
+ * `add_model`: the page needs at least ONE model, not one per combination
+ * (faq 164), so the tiers here may declare positions no model fills yet.
+ */
 export interface ShopeeInitTierVariationRequest {
   readonly item_id: number;
   readonly model: readonly ShopeeModelRequest[];
@@ -1575,6 +1581,9 @@ export interface ShopeeInitTierVariationRequest {
  * mapping. There is deliberately NO completeness guard in this package (it cannot
  * know which models are live); the SENDER builds the list from a fresh
  * `get_model_list` and skips rather than sends a body it cannot prove complete.
+ *
+ * ⚠️ So it is bounded by {@link SHOPEE_MODEL_MAX_PER_ITEM}, never by the per-call
+ * bound: splitting the list would DROP the models of the other half.
  */
 export interface ShopeeUpdateTierVariationRequest {
   readonly item_id: number;
@@ -1585,15 +1594,16 @@ export interface ShopeeUpdateTierVariationRequest {
   readonly standardise_tier_variation?: readonly ShopeeStandardiseTierRequest[];
 }
 
-/** `add_model` — ⚠️ the container is `model_list`. */
+/** `add_model` — ⚠️ the container is `model_list`, 1…{@link SHOPEE_MODEL_MAX_PER_CALL}. */
 export interface ShopeeAddModelRequest {
   readonly item_id: number;
   readonly model_list: readonly ShopeeModelRequest[];
 }
 
 /**
- * `update_model` — ⚠️ the container is `model`, and the page carries a field this
- * interface deliberately cannot express.
+ * `update_model` — ⚠️ the container is `model`, 1…{@link
+ * SHOPEE_MODEL_MAX_PER_CALL}, and the page carries a field this interface
+ * deliberately cannot express.
  *
  * ⚠️ The model-status field of this page is **NOT DECLARED**: the page says
  * "Only CNSC and KRSC sellers can set the model_status", and a BR shop is
@@ -3222,7 +3232,8 @@ function assertUpdateItemParams(req: ShopeeUpdateItemRequest): void {
 
 /**
  * `init_tier_variation.model[]` and `add_model.model_list[]` — one guard, two
- * containers.
+ * containers, and the PER-CALL bound: the item's own is the caller's to check,
+ * because one body cannot see what the item already holds.
  *
  * ⚠️ The duplicate-`tier_index` refusal is the load-bearing one: two models at
  * the same combination is one silently overwriting the other, and Shopee's own
@@ -3233,9 +3244,9 @@ function assertModelListParams(
   models: readonly ShopeeModelRequest[],
   opcoes: { readonly tiers?: readonly ShopeeStandardiseTierRequest[] } = {},
 ): void {
-  if (models.length < 1 || models.length > SHOPEE_MODEL_MAX_PER_ITEM) {
+  if (models.length < 1 || models.length > SHOPEE_MODEL_MAX_PER_CALL) {
     throw new ShopeeConfigError(
-      `${nome} deve conter de 1 a ${String(SHOPEE_MODEL_MAX_PER_ITEM)} modelos (recebido: ${String(models.length)}).`,
+      `${nome} deve conter de 1 a ${String(SHOPEE_MODEL_MAX_PER_CALL)} modelos (recebido: ${String(models.length)}).`,
     );
   }
   const combinacoes = new Set<string>();
@@ -3370,6 +3381,8 @@ function assertUpdateTierVariationParams(req: ShopeeUpdateTierVariationRequest):
     );
   }
   if (req.model_list !== undefined) {
+    // ⚠️ The ITEM's bound, not the call's: this list is the item's WHOLE model
+    // set, and the page states no length of its own for it.
     if (req.model_list.length > SHOPEE_MODEL_MAX_PER_ITEM) {
       throw new ShopeeConfigError(
         `model_list deve ter no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} modelos (recebido: ${String(req.model_list.length)}).`,
@@ -3405,9 +3418,9 @@ function assertUpdateTierVariationParams(req: ShopeeUpdateTierVariationRequest):
 /** Every `update_model` bound. ⚠️ `model_sku: ''` is LEGAL — it DELETES the SKU. */
 function assertUpdateModelParams(req: ShopeeUpdateModelRequest): void {
   assertIdPositivo('item_id', req.item_id);
-  if (req.model.length < 1 || req.model.length > SHOPEE_MODEL_MAX_PER_ITEM) {
+  if (req.model.length < 1 || req.model.length > SHOPEE_MODEL_MAX_PER_CALL) {
     throw new ShopeeConfigError(
-      `model deve conter de 1 a ${String(SHOPEE_MODEL_MAX_PER_ITEM)} modelos (recebido: ${String(req.model.length)}).`,
+      `model deve conter de 1 a ${String(SHOPEE_MODEL_MAX_PER_CALL)} modelos (recebido: ${String(req.model.length)}).`,
     );
   }
   req.model.forEach((model, posicao) => {

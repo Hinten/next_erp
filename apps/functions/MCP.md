@@ -242,6 +242,18 @@ existing migration queue and preserve the receipts.
 - Send one `propor_produto` with several mistakes (a wrong category, a wrong
   option, an expired photo): the refusal lists all of them. A valid but thin one
   answers with `faltando`, which is advice for the agent and is not stored.
+- Ask for a kit sold in P, M and G from components that have those sizes. The
+  agent must send `variacoes`, and the Kit tab of the review must show the parent
+  plus one recipe per variation. Send one variation's own recipe in
+  `detalhesVariacoes[].componentes`: it is kept, and when it differs from the
+  ERP's suggestion the review shows a notice, never a refusal. Approve it and
+  check that each variation holds its recipe. With an initial price list, a
+  variation that costs more than the parent is named in a warning with both
+  costs, because the family starts at one price.
+- Propose a kit without `variacoes` from one size of a component: it is refused.
+  With `kitTamanhoFixo: true` it is accepted, with a warning for the operator.
+  With `variacoes` but one exact size in every variation's recipe, suggested or sent
+  by the agent, the review warns that the kit repeats that size (`propor_kit` too).
 - Propose a product without weight and package measures. The preview must show
   the ERP defaults (1 kg gross, 0.9 kg net, 5 × 10 × 10 cm), the warning
   `Valores padrão do ERP, não medidos` and the mark on each field, and
@@ -263,8 +275,19 @@ existing migration queue and preserve the receipts.
   `obter_foto` returns an owner-checked JPEG preview. Original inputs are
   limited to 5 MiB and 32 MP. Private normalized images expire after seven
   days, including every chunk. Store only reviewed catalog photos through
-  `organizar_fotos`, which also removes photos (`remover`). The review shows
-  removed photos in red. Existing file cleanup handles unreferenced anchors.
+  `organizar_fotos`. Existing file cleanup handles unreferenced anchors.
+- Replace a product photo: get the full-size file with `baixar_foto_original`,
+  upload the edited one with `preparar_envios`, then file one `organizar_fotos`
+  with `remover`, `uploadIds` and `order`. The review shows the old photo under
+  "Vão para as referências". After approval it is in
+  `produtos/<id>/fotosReferencia` and `listar_fotos_referencia` lists it.
+  `restaurar` puts it back and keeps the reference. The agent has no way to
+  delete a product photo; a photo still in another gallery of the product is
+  not archived. Size-chart photos have no references: removing one deletes it
+  and shows in red. ⚠️ The link of `baixar_foto_original` is the file's
+  permanent download URL and does not expire. ⚠️ Deploy `reconcileArquivoOrphans`
+  with the reference check before or together with these tools: an older sweep
+  deletes archived files.
 - Send an MP4 or MOV (up to 30 MiB) and a PDF (up to 25 MiB) with
   `enviar_arquivo`, then attach them with `organizar_midia`. A wrong type is
   refused by content, not by its declared MIME. Nothing reaches

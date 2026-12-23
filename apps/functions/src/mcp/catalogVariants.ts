@@ -20,6 +20,7 @@ import {
   catalogId,
   catalogTool,
   dimensoesNaTransacao,
+  exigirComposicaoDaFamilia,
   guardFamily,
   novoMapaDimensoes,
   productRef,
@@ -32,6 +33,7 @@ import {
   type Item,
   type MapaDimensoes,
 } from './catalogBase';
+import { recipeInput } from './catalogKit';
 import { Problems } from './problems';
 import { McpError, type ToolContext, type ToolResult } from './types';
 import { createAdminProdutoPort } from './catalogPort';
@@ -59,7 +61,14 @@ const childIdentity = {
  * each row names its combination by the options that form it.
  */
 export const variantDetails = z
-  .array(z.strictObject({ opcoes: variantSelection.max(8), ...childIdentity }))
+  .array(
+    z.strictObject({
+      opcoes: variantSelection.max(8),
+      ...childIdentity,
+      // A new kit only: this variation's own recipe, instead of the generated one.
+      componentes: recipeInput.optional(),
+    }),
+  )
   .min(1)
   .max(50);
 
@@ -95,6 +104,8 @@ export type ChildPlan = {
   before: Item | null;
   after: Produto;
   patch: Record<string, unknown> | null;
+  /** The recipe the proposal gave this new variation of a kit, if any. */
+  componentes?: z.infer<typeof recipeInput>;
 };
 /**
  * A family's computed kit weight and box (#2358), per id, for each side of a
@@ -172,7 +183,7 @@ async function applyDetails(
   problems: Problems,
 ) {
   const seen = new Set<string>();
-  for (const [i, { opcoes, ...values }] of details.entries())
+  for (const [i, { opcoes, componentes, ...values }] of details.entries())
     await problems.run(
       () => {
         const uids = opcoes.map((o) => varianteFakePath(o.grupoId, o.varianteId));
@@ -191,6 +202,7 @@ async function applyDetails(
         const after = produtoCollection.parse({ ...plan.after, ...values });
         validateProduct(plan.id, after);
         plan.after = after;
+        if (componentes) plan.componentes = componentes;
       },
       'detalhesVariacoes[' + String(i) + ']: ',
     );
@@ -451,6 +463,7 @@ export const proporAlteracaoVariacoes = catalogTool(
         'Este produto não tem variações. Edite o produto pai com propor_alteracao_produto.',
       );
     if (!variacoes.length && !ordem) throw new McpError('Nenhuma alteração nas variações.');
+    exigirComposicaoDaFamilia(family);
     const byId = new Map(children.map((c) => [c.id, c]));
     const edits = new Map<string, z.infer<typeof childEdit>>();
     for (const row of variacoes) {

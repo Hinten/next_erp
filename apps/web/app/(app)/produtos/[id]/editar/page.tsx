@@ -42,6 +42,14 @@ import { produtoCollection } from '@/lib/data/produtoCollection';
 import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { buildProdutoTransactionWrites, createClientProdutoPort } from '@/lib/produtos/clientPort';
+import {
+  CAMPO_MUDANCAS_REFERENCIAS,
+  CAMPO_REFERENCIAS,
+  escritasDeReferencias,
+  type FotoEditavel,
+  type MudancasReferencias,
+  separarFotosArquivadas,
+} from '@/lib/produtos/fotosReferencia';
 import { exigirComposicaoDasVariacoes } from '@/lib/produtos/kitChildren';
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
@@ -59,6 +67,7 @@ import { ShopeeTab } from '../../_components/shopee/ShopeeTab';
 import { EhKitField } from '../../_components/EhKitField';
 import { EstoqueManager } from '../../_components/EstoqueManager';
 import { ExtraDataManager } from '../../_components/ExtraDataManager';
+import { FotosReferenciaPanel } from '../../_components/FotosReferenciaPanel';
 import { ImpostoManager } from '../../_components/ImpostoManager';
 import { KitManager, stripKitForSave } from '../../_components/KitManager';
 import {
@@ -116,6 +125,8 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
   amazon: z.null().default(null),
+  // The reference photos staged for deletion (ids): `FotosReferenciaPanel`.
+  [CAMPO_REFERENCIAS]: z.array(z.string()).nullable().default(null),
   ...(ERP_MCP_ENABLED ? { contextoMcp: z.null().default(null) } : {}),
 });
 
@@ -125,6 +136,8 @@ const PRODUTO_TRANSIENT_FIELDS_EDITAR = [
   'modificacoes',
   'amazon',
   'contextoMcp',
+  CAMPO_REFERENCIAS,
+  CAMPO_MUDANCAS_REFERENCIAS,
 ];
 
 /**
@@ -523,6 +536,22 @@ export default function EditarProdutoPage() {
             value={(p.value as Foto[] | null) ?? null}
             onChange={p.onChange}
             disabled={p.disabled}
+            canArchive
+          />
+        ),
+      },
+      [CAMPO_REFERENCIAS]: {
+        label: 'Fotos de referência',
+        section: 'Fotos',
+        renderInput: (p) => (
+          <FotosReferenciaPanel
+            key={params.id}
+            db={db}
+            produtoId={params.id}
+            grupos={grupos}
+            value={(p.value as string[] | null) ?? null}
+            onChange={p.onChange}
+            disabled={p.disabled}
           />
         ),
       },
@@ -889,7 +918,15 @@ export default function EditarProdutoPage() {
       }
       transactionWrites={(id, values, context) => {
         preparedConversionRef.current = null;
-        const writes = buildProdutoTransactionWrites(db, id, values, 'editar', context);
+        const writes = [
+          ...buildProdutoTransactionWrites(db, id, values, 'editar', context),
+          ...escritasDeReferencias(
+            db,
+            id,
+            values[CAMPO_MUDANCAS_REFERENCIAS] as MudancasReferencias,
+            context,
+          ),
+        ];
         const conversion = conversionRef.current?.prepare(values);
         preparedConversionRef.current = conversion ?? null;
         return conversion ? [...writes, ...conversion.writes] : writes;
@@ -930,7 +967,12 @@ export default function EditarProdutoPage() {
         // dropping it is a real decision, not a drive-by edit. `null`
         // (the schema default) when there are no fotos, so an untouched produto
         // isn't churned from `null` to `[]` on an unrelated save.
-        const fotoIds = deriveFotosArquivosIds(values.fotos as Foto[] | null);
+        const { fotos, arquivar } = separarFotosArquivadas(values.fotos as FotoEditavel[] | null);
+        const mudancas: MudancasReferencias = {
+          arquivar,
+          excluir: (values[CAMPO_REFERENCIAS] as string[] | null) ?? [],
+        };
+        const fotoIds = deriveFotosArquivosIds(fotos);
         const gruposDerived = sortGrupoUids(groupsRef.current ?? implied, grupos);
         const variacoesDerived = normalizeVariacoesUid(uids, grupos);
         return {
@@ -952,7 +994,12 @@ export default function EditarProdutoPage() {
             ehKit: values.ehKit,
             ehKitVirtual: values.ehKitVirtual,
           }),
+          fotos,
           fotosArquivosIds: fotoIds.length > 0 ? fotoIds : null,
+          // Transient: `transactionWrites` commits these with the gallery, and the
+          // form comes back from the save with nothing staged.
+          [CAMPO_MUDANCAS_REFERENCIAS]: mudancas,
+          [CAMPO_REFERENCIAS]: null,
         };
       }}
       validate={(values) => {

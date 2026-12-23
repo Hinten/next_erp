@@ -410,6 +410,8 @@ export const COLECOES_NAO_CAMINHADAS: Readonly<Record<string, string>> = {
     'writer here, emits the canonical form',
   'pedidos/{pedidoId}/historicoDeModificacoes':
     'written only by this app (canonical); not in the legacy model',
+  'produtos/{produtoId}/fotosReferencia':
+    'written only by this app, through `fotoReferenciaSchema` (canonical); not in the legacy model',
   'produtos/{produtoId}/historicoDeModificacoes':
     'written only by this app (canonical); not in the legacy model',
   'balanco/{balancoId}/movimentos':

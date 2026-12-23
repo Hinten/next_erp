@@ -125,9 +125,8 @@ test.describe.serial('Pedidos e2e — Pagamento', () => {
 
   // `cleanupPedidoFixtures` deletes the pedido doc with a plain batch delete, which
   // does NOT cascade subcollections — so all three must be swept here. The estado
-  // auto-transition test now runs LAST (it is the deploy gate), so this is the only
-  // thing standing between a failed staging run and orphaned audit rows under a
-  // parent that no longer exists. `historicoFtIni` is the frete-estado trail the
+  // auto-transition test runs LAST, so this is the only thing standing between a
+  // failed run and orphaned audit rows under a parent that no longer exists. `historicoFtIni` is the frete-estado trail the
   // same trigger owns: this fixture has no `freteInicial` block, so it produces no
   // rows today — the sweep is here so it stays true if the seed ever gains one.
   test.afterAll(async () => {
@@ -423,25 +422,21 @@ test.describe.serial('Pedidos e2e — Pagamento', () => {
     await expect.poll(async () => (await pagamentoRef.get()).exists).toBe(true);
   });
 
-  // DEPLOY GATE — keep this LAST in the serial describe. Since #308 the estado
-  // reconcile is server-owned (the `reconciliarPagamentoPedido` callable), and
-  // this is the ONLY check here that catches "the callable was never deployed":
-  // the other tests above also pay the pedido in full, but assert nothing beyond
-  // the pagamento doc, which the client writes on its own. The server path
-  // itself is covered offline by `pedidos-pagamento-reconcile.emulator.e2e.spec.ts`;
-  // against staging this stays red until the deploy lands, and running last
-  // means one red test instead of aborting the ones that would follow it.
+  // Keep this LAST in the serial describe. Since #308 the estado reconcile is
+  // server-owned (the `reconciliarPagamentoPedido` callable), and this is the only
+  // test here that depends on it: the ones above also pay the pedido in full, but
+  // assert nothing beyond the pagamento doc, which the client writes on its own.
+  // Running last means a broken server path gives one red test instead of aborting
+  // the ones that would follow it.
   test('fully paying a pedido auto-transitions it to "pago" and logs the history', async ({
     page,
   }) => {
     // The 240s in `beforeAll` extends THAT HOOK, not this test — Playwright's
     // `test.setTimeout` inside a beforeAll sets the hook's own budget. Without
     // this line the body runs on `playwright.config.ts`'s 60s, which the history
-    // poll below cannot fit behind the three earlier waits plus the staging
+    // poll below cannot fit behind the three earlier waits plus the
     // `beforeEach`. The symptom would be `Test timeout of 60000ms exceeded`
-    // rather than the assertion failing — which would defeat the whole point of
-    // the deploy gate, since a slow trigger and an undeployed one would report
-    // identically.
+    // rather than the assertion failing.
     test.setTimeout(180_000);
 
     await page.goto(`/pedidos/${pedidoId}/editar`);
@@ -468,10 +463,8 @@ test.describe.serial('Pedidos e2e — Pagamento', () => {
 
     // …and a historicoEstadoPedido row records it. That row is written by the
     // `onPedidoChanged` Cloud Function (apps/functions) reacting to the
-    // pedido write — no longer by the client — so this assertion requires the
-    // function to be DEPLOYED to the staging project. The timeout covers a cold
-    // start on top of the trigger's own delivery latency, and matches the budget
-    // the emulator suite gives the same trigger; staging is strictly slower.
+    // pedido write — no longer by the client. The timeout covers a cold start on
+    // top of the trigger's own delivery latency.
     //
     // Scoped to this attempt's watermark deliberately. Two stale-row leaks would
     // otherwise satisfy a bare `.toContain('pago')`: the preceding test's

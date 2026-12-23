@@ -426,6 +426,33 @@ describe('product proposal in the product editor', () => {
       ).toBe('/produtos/p1/editar');
     });
 
+    it('keeps archived and removed photos in separate viewers', () => {
+      mount({
+        ...edit,
+        tool: 'organizar_fotos',
+        input: {},
+        preview: {
+          owner: 'product',
+          id: 'p1',
+          before: [foto('some'), foto('guardada')],
+          after: [],
+          removidas: [0, 1],
+          arquivadas: [1],
+          fotosNovas: [],
+        },
+      });
+      for (const [name, id] of [
+        ['Ampliar foto arquivada 1', 'guardada'],
+        ['Ampliar foto removida 1', 'some'],
+      ] as const) {
+        fireEvent.click(button(name));
+        expect(within(viewer()).getByText('Foto 1 de 1')).toBeTruthy();
+        expect(zoomed()).toBe('https://original.example.test/' + id);
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        expect(screen.queryByRole('dialog')).toBeNull();
+      }
+    });
+
     it('zooms the evidence photos, and offers none for a photo that expired', async () => {
       vi.spyOn(consoleApi, 'photo').mockImplementation(async (id) => {
         if (id === 'velha') throw new AdminClientHttpError('Foto ausente.', 409, null);

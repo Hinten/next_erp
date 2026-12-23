@@ -25,6 +25,7 @@ import {
 import {
   catalogId,
   catalogTool,
+  composicaoFaltandoNaFamilia,
   dimensoesNaTransacao,
   novoMapaDimensoes,
   readFamily,
@@ -221,7 +222,9 @@ function prices(proposal: boolean) {
       const warnings: string[] = [];
       const writes: { id: string; precos: Produto['precos'] }[] = [];
       const alteracoes = families.map(({ parent, children }) => {
-        validateStoredRecipes([parent, ...children], inputs);
+        // An incomplete kit blocks its own row, never the other products of the batch.
+        const incompleto = composicaoFaltandoNaFamilia({ parent, children });
+        if (!incompleto) validateStoredRecipes([parent, ...children], inputs);
         const { id, data } = parent;
         const p = priceRow(id, data);
         const current = data.precos?.[listaId]?.valor ?? null;
@@ -263,7 +266,7 @@ function prices(proposal: boolean) {
           next = result.novo;
           error = result.erro;
         }
-        error ??= priceGuard(current, next);
+        error = incompleto ?? error ?? priceGuard(current, next);
         const propagates = data.propagatePriceToChildren;
         if (propagates && children.some((c) => !samePrecos(c.data.precos, data.precos)))
           error ??=

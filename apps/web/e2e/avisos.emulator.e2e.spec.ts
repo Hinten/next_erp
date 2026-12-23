@@ -38,7 +38,7 @@ test.describe.serial('Avisos — a caixa de avisos do operador', () => {
     // The signed-in identity here is the EPHEMERAL test user minted per run by
     // `global-setup.ts`. The first run of this spec looked up a superuser email
     // that this lane never set, and died on the empty uid; there is no superuser
-    // login any more. Same idiom as `pedidos-estado.vendas.e2e.spec.ts`.
+    // login any more. Same idiom as `pedidos-estado.staging.e2e.spec.ts`.
     const user = await getAuth(getApp()).getUserByEmail(e2eUserEmail());
     e2eUid = user.uid;
     // A previous run left this operator's watermark behind; without the reset
