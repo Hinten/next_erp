@@ -1134,6 +1134,8 @@ function temDevolucaoNaShopee(
   const { order_income: income, return_order_sn_list: lista } = e.escrow.valor;
   if (income !== null && reembolsoNoEscrow(income, tarifasDoEscrow(income))) return true;
   if (income === null || lista === null) return null;
+  // Money kept with no return to explain it: shown to the operator, never dropped by a "no".
+  if ((achados.tarifas.previa?.retidoCentavos ?? 0) > 0) return null;
   return status === null || status === SHOPEE_ORDER_STATUS.cancelled ? null : false;
 }
 

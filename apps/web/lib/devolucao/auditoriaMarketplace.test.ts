@@ -56,7 +56,15 @@ function bloco(over: Partial<AuditoriaDevolucao> = {}): AuditoriaDevolucao {
 
 function consulta(canal: ConsultaDevolucao['canal']): ConsultaDevolucao {
   const { tarifas, reputacao, referencias } = bloco();
-  return { canal, tarifas, reputacao, referencias, motivoIndisponivel: null, conferidoEmUs: 1 };
+  return {
+    canal,
+    tarifas,
+    reputacao,
+    referencias,
+    motivoIndisponivel: null,
+    temDevolucao: true,
+    conferidoEmUs: 1,
+  };
 }
 
 type ClienteFalso = Record<

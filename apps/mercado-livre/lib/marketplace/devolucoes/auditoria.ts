@@ -706,14 +706,19 @@ function retornoAindaEmAberto(entrada: EntradaAuditoriaMl, custoJaFaturado = fal
   });
 }
 
+/** The billing rows of OUR orders: the request named them, so another one is not ours to count. */
+function faturamentoDosPedidos(
+  entrada: EntradaAuditoriaMl,
+  linhas: readonly MlBillingOrderDetail[],
+): MlBillingOrderDetail[] {
+  const pedidos = new Set(entrada.orderIds);
+  return linhas.filter((p) => p.order_id === null || pedidos.has(String(p.order_id)));
+}
+
 export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaDevolucao {
   if (!entrada.faturamento.ok) return semFaturamento(entrada.faturamento.motivo);
 
-  const pedidos = new Set(entrada.orderIds);
-  // The request named our orders; a row for another one is not ours to count.
-  const nossas = entrada.faturamento.valor.filter(
-    (p) => p.order_id === null || pedidos.has(String(p.order_id)),
-  );
+  const nossas = faturamentoDosPedidos(entrada, entrada.faturamento.valor);
   const contexto = indexarFaturamento(
     nossas.flatMap((p) =>
       p.details.map((d) => d.charge_info).filter((i): i is MlBillingChargeInfo => i !== null),
@@ -815,6 +820,18 @@ function semRepetir(valores: Iterable<string>): string[] {
   return [...new Set(valores)].slice(0, MAX_REFERENCIAS);
 }
 
+/** Is Mercado Pago holding return money of these orders? Never an item, so read apart. */
+function temRetencaoDeDevolucao(entrada: EntradaAuditoriaMl): boolean {
+  if (!entrada.faturamento.ok) return false;
+  return faturamentoDosPedidos(entrada, entrada.faturamento.valor).some((p) =>
+    p.details.some(
+      ({ charge_info: info }) =>
+        info !== null &&
+        classificarLinhaFaturamento(info) === CLASSE_LINHA_FATURAMENTO.retencaoMercadoPago,
+    ),
+  );
+}
+
 /**
  * Does Mercado Livre show a return or a claim for this sale? See `temDevolucao` in the
  * shared contract. An impact already found is proof on its own. An empty claim list
@@ -828,6 +845,7 @@ function temDevolucaoNoMl(
   if (
     entrada.claims.length > 0 ||
     achados.tarifas.itens.length > 0 ||
+    temRetencaoDeDevolucao(entrada) ||
     achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
   ) {
     return true;

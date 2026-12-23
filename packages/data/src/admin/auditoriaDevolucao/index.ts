@@ -457,7 +457,8 @@ export async function consultarDevolucaoNoCanal(
   if (!validada.ok) return validada;
 
   const resultado = await ler(validada.alvo);
-  // Only a proven "no": `null` (a failed read) is shown as "could not verify".
+  // Only a proven "no" refuses. `null` goes out as such: the window must say a return
+  // was not confirmed, not that the marketplace is still deciding about one.
   if (resultado.temDevolucao === false) {
     return { ok: false, motivo: MOTIVO_AUDITORIA_INDISPONIVEL.semDevolucaoNoCanal };
   }
@@ -472,6 +473,7 @@ export async function consultarDevolucaoNoCanal(
       reputacao: resultado.reputacao,
       referencias: resultado.referencias,
       motivoIndisponivel: resultado.motivoIndisponivel,
+      temDevolucao: resultado.temDevolucao,
       conferidoEmUs: deps.agoraUs,
     },
   };

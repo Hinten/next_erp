@@ -195,3 +195,4 @@ The stored audit still starts with the devolução, so one return never has two.
 `sem-devolucao-no-canal`). `false` needs a complete claim search over order ids the
 `orderML` mirror confirms. An incomplete search is `null`, and so is one by `numero`
 (no mirror): on a pack sale that is the PACK id, so no real order was asked about.
+The window then says a return was not confirmed, and hides a half that is only waiting.

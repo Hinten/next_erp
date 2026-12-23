@@ -1290,6 +1290,7 @@ describe('temDevolucao — a Shopee mostra devolução para o pedido?', () => {
   it.each<[string, Partial<EntradaAuditoriaShopee>]>([
     ['escrow sem `return_order_sn_list`', comEscrow({ reverse_shipping_fee: 0 })],
     ['escrow sem `order_income`', comLista(null)],
+    ['escrow negativo que nada explica', comLista({ escrow_amount: -5 })],
     ['escrow que falhou', { escrow: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
     ['status que falhou', { statusPedido: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
     ['pedido que sumiu do get_order_detail', status(null)],

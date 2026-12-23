@@ -759,5 +759,6 @@ return" (422 `sem-devolucao-no-canal`). `false` needs the order status and an es
 that answers: `order_income` present and `return_order_sn_list` (the only list of an
 order's returns) EMPTY, not absent. A buyer refund debited in the escrow is a yes.
 ⚠️ Unverified on a BR wire: the page's sample and the SG sandbox send `[]` on an order
-with no return. If BR omits the key, such an order reads "could not tell". ⚠️ A CANCELLED order is `null`, never `false`: a failed
+with no return. If BR omits the key, such an order reads "could not tell":
+the window says a return was not confirmed, and hides a half that is only waiting. ⚠️ A CANCELLED order is `null`, never `false`: a failed
 delivery coming back opens no `return_sn` and can still cost money.

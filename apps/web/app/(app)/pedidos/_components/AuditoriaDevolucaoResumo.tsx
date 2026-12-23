@@ -97,11 +97,16 @@ function rotuloPagadorFrete(
   return CANAL_AUDITORIA_DEVOLUCAO_LABELS[canal];
 }
 
+/** Money of the SALE the marketplace keeps — true with or without a known return. */
+export function fraseRetencao(canal: CanalAuditoriaDevolucao, retidoCentavos: number): string {
+  return `${CANAL_COM_ARTIGO[canal]} está retendo ${formatarCentavos(retidoCentavos)} desta venda.`;
+}
+
 function frasesPreviaTarifas(
   previa: PreviaTarifasAuditoria,
   canal: CanalAuditoriaDevolucao,
 ): string[] {
-  const retendo = `${CANAL_COM_ARTIGO[canal]} está retendo ${formatarCentavos(previa.retidoCentavos)} desta venda.`;
+  const retendo = fraseRetencao(canal, previa.retidoCentavos);
   switch (previa.situacao) {
     case SITUACAO_PREVIA_TARIFAS.cobrando: {
       const cobrou = `Já cobrou ${formatarCentavos(previa.cobradoCentavos)} pela devolução.`;
@@ -324,12 +329,25 @@ function CartaoReputacao({ reputacao, encerrada, rotuloMotivo }: RespostaDoCanal
   );
 }
 
-/** The Tarifas and Reputação cards, side by side. */
-export function CartoesDaAuditoria(resposta: RespostaDoCanal) {
+/**
+ * The Tarifas and Reputação cards, side by side. `ocultarPendentes` drops a half that
+ * is only waiting: its sentences are about "this return", so they are false while no
+ * return was confirmed.
+ */
+export function CartoesDaAuditoria({
+  ocultarPendentes = false,
+  ...resposta
+}: RespostaDoCanal & { ocultarPendentes?: boolean }) {
+  const { tarifas, reputacao } = resposta;
+  const mostraTarifas =
+    !ocultarPendentes || tarifas.veredito !== VEREDITO_TARIFAS_DEVOLUCAO.pendente;
+  const mostraReputacao =
+    !ocultarPendentes || reputacao.veredito !== VEREDITO_REPUTACAO_DEVOLUCAO.pendente;
+  if (!mostraTarifas && !mostraReputacao) return null;
   return (
     <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-      <CartaoTarifas {...resposta} />
-      <CartaoReputacao {...resposta} />
+      {mostraTarifas && <CartaoTarifas {...resposta} />}
+      {mostraReputacao && <CartaoReputacao {...resposta} />}
     </SimpleGrid>
   );
 }

@@ -1115,6 +1115,8 @@ describe('temDevolucao — does ML show a return for the sale at all?', () => {
   it('any claim, or a return charge with no claim left, is a yes', () => {
     expect(tem({})).toBe(true);
     expect(tem({ ...semClaim, faturamento: faturamento(CVVML, CDSDB) })).toBe(true);
+    const retencao = linha({ detail_sub_type: 'shipping_return', detail_amount: 23.4 });
+    expect(tem({ ...semClaim, faturamento: faturamento(CVVML, BVVML, retencao) })).toBe(true);
   });
 
   it('a complete search that found nothing is the only "no"', () => {

@@ -605,6 +605,8 @@ describe('wire contract', () => {
     const r = respostaConsultaDevolucaoSchema.parse({ consulta });
     expect(r.consulta.tarifas.veredito).toBe('desconhecido');
     expect(r.consulta.reputacao.veredito).toBe('desconhecido');
+    // Absent is "could not tell", never a yes.
+    expect(r.consulta.temDevolucao).toBeNull();
     expect(respostaConsultaDevolucaoSchema.safeParse({ consulta: null }).success).toBe(false);
   });
 

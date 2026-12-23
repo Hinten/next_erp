@@ -374,12 +374,18 @@ describe('consultarDevolucaoNoCanal — a sale with no devolução in the ERP', 
 
   it.each([
     [false, { ok: false, motivo: 'sem-devolucao-no-canal' }],
-    [null, { ok: true }],
-  ])('temDevolucao %s: only a proven "no" refuses', async (temDevolucao, esperado) => {
-    const { db } = semEntrada();
-    const r = await consultar(db, () => Promise.resolve({ ...resultado('nenhuma'), temDevolucao }));
-    expect(r).toMatchObject(esperado);
-  });
+    [null, { ok: true, consulta: { temDevolucao: null } }],
+    [true, { ok: true, consulta: { temDevolucao: true } }],
+  ])(
+    'temDevolucao %s: only a proven "no" refuses, the rest reaches the caller',
+    async (temDevolucao, esperado) => {
+      const { db } = semEntrada();
+      const r = await consultar(db, () =>
+        Promise.resolve({ ...resultado('nenhuma'), temDevolucao }),
+      );
+      expect(r).toMatchObject(esperado);
+    },
+  );
 
   it.each([
     ['another conta', {}, { pedido: { ...VENDA, integracaoId: 'outra' } }],

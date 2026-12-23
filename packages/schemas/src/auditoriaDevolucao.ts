@@ -964,6 +964,12 @@ export const consultaDevolucaoSchema = z.object({
   referencias: referenciasAuditoriaDevolucaoSchema,
   /** A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code when the marketplace could not be asked. */
   motivoIndisponivel: z.string().max(100).nullable().default(null),
+  /**
+   * `null` = the marketplace could not be shown to have a return for this sale, so no
+   * screen may speak of "this return". A proven "no" is never a 200: it is the refusal
+   * {@link MOTIVO_AUDITORIA_INDISPONIVEL}`.semDevolucaoNoCanal`.
+   */
+  temDevolucao: z.boolean().nullable().default(null),
   /** When the look started (µs). */
   conferidoEmUs: z.number().int(),
 });

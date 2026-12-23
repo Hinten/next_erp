@@ -447,6 +447,7 @@ describe('a sale with no devolução in the ERP', () => {
       reputacao,
       referencias,
       motivoIndisponivel: null,
+      temDevolucao: true,
       conferidoEmUs: 1_800_000_000_000_000,
       ...over,
     };
@@ -489,9 +490,63 @@ describe('a sale with no devolução in the ERP', () => {
     expect(venda.queryByRole('link', LINK)).toBeNull();
   });
 
+  describe('a return the marketplace could not be shown to have', () => {
+    const tarifas = { ...cobrada(0).tarifas, veredito: 'pendente' as const, itens: [] };
+    const reputacao = { ...cobrada(0).reputacao, veredito: 'pendente' as const };
+    const naoConfirmada = { temDevolucao: null, tarifas, reputacao };
+
+    it('says so, and never that the marketplace is still deciding about it', async () => {
+      h.consultar.mockResolvedValue(consulta(naoConfirmada));
+      const venda = await abrir();
+      expect(venda.getByText('Devolução não confirmada')).toBeTruthy();
+      expect(venda.getByText('Resultado não salvo')).toBeTruthy();
+      expect(venda.queryByText(/desta devolução|esta devolução/)).toBeNull();
+      expect(venda.queryByTestId('auditoria-tarifas')).toBeNull();
+      expect(venda.queryByTestId('auditoria-reputacao')).toBeNull();
+      expect(venda.queryByRole('link', LINK)).toBeNull();
+    });
+
+    it('still shows money the marketplace keeps, and a half that failed', async () => {
+      const previa = {
+        situacao: 'retendo' as const,
+        lidaEmUs: 1,
+        cobradoCentavos: 0,
+        retidoCentavos: 500,
+        statusDevolucao: null,
+        pagadorFrete: null,
+        reembolsoDebitado: null,
+        repasseCentavos: null,
+      };
+      h.consultar.mockResolvedValue(
+        consulta({
+          ...naoConfirmada,
+          tarifas: { ...tarifas, previa },
+          reputacao: { ...reputacao, veredito: 'desconhecido', motivo: 'sem-permissao-metricas' },
+        }),
+      );
+      const venda = await abrir();
+      expect(venda.getByText(/A Shopee está retendo/).textContent).toContain('5,00');
+      expect(venda.getByTestId('auditoria-reputacao')).toBeTruthy();
+      expect(venda.queryByTestId('auditoria-tarifas')).toBeNull();
+    });
+
+    it('NEAR MISS: with a confirmed return the same waiting halves are shown', async () => {
+      h.consultar.mockResolvedValue(consulta({ ...naoConfirmada, temDevolucao: true }));
+      const venda = await abrir();
+      expect(venda.queryByText('Devolução não confirmada')).toBeNull();
+      expect(venda.getByTestId('auditoria-tarifas')).toBeTruthy();
+      expect(venda.getByTestId('auditoria-reputacao')).toBeTruthy();
+      expect(venda.getByRole('link', LINK)).toBeTruthy();
+    });
+  });
+
   it('a conta that could not be asked gives the reason, never an empty result', async () => {
-    h.consultar.mockResolvedValue(consulta({ motivoIndisponivel: 'conta-desconectada' }));
+    h.consultar.mockResolvedValue(
+      consulta({ motivoIndisponivel: 'conta-desconectada', temDevolucao: null }),
+    );
     const venda = await abrir();
+    // One reason is enough: the conta, not a second notice about the return.
+    expect(venda.queryByText('Devolução não confirmada')).toBeNull();
     expect(venda.getByText(/A conta do marketplace está desconectada/)).toBeTruthy();
     expect(venda.queryByTestId('auditoria-tarifas')).toBeNull();
   });
