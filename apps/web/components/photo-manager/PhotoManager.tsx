@@ -398,18 +398,23 @@ export function PhotoManager({
    * Merging, not duplicating: a tagged copy whose image already exists in the
    * parent gallery (or in an earlier-stripped copy) is dropped — compared by
    * arquivo, so a copy whose ref is the other stored spelling merges too.
+   * A photo already leaving on save (deleted or archived) stays where it is and
+   * never counts as the copy to merge into: that would lose the one being moved.
    */
   function moveAllToParent() {
-    if (taggedIndexes.length === 0) {
+    const saindo = (f: FotoEditavel) => f[ARCHIVE_MARK] || f[DELETE_MARK];
+    if (!fotos.some((f) => f.variantePath && !saindo(f))) {
       notifications.show({ color: 'gray', message: 'As variações não possuem fotos para mover.' });
       return;
     }
     const inParent = new Set(
-      fotos.filter((f) => !f.variantePath).map((f) => chaveDeMidia(f.arquivoOuterRef)),
+      fotos
+        .filter((f) => !f.variantePath && !saindo(f))
+        .map((f) => chaveDeMidia(f.arquivoOuterRef)),
     );
     const next: Foto[] = [];
     for (const f of fotos) {
-      if (!f.variantePath) {
+      if (!f.variantePath || saindo(f)) {
         next.push(f);
         continue;
       }
