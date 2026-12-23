@@ -21,9 +21,12 @@ import {
   idIncidenteAuditoriaDevolucao,
   incidenteAuditoriaDevolucaoInicial,
   lerAuditoriaDevolucao,
+  somaCentavosAuditoria,
   type AuditoriaDevolucao,
   type CanalAuditoriaDevolucao,
+  type ConsultaDevolucao,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
   type ResultadoConferenciaAuditoria,
 } from '@delfrance/schemas';
 import { escreverAviso, resolverAviso, type EscreverAvisoDeps } from '../avisos/escreverAviso';
@@ -58,11 +61,13 @@ export interface AlvoAuditoria {
   canal: CanalAuditoriaDevolucao;
   integracaoId: string;
   pedidoOrigemId: string;
-  entradaId: string;
   /** The origin pedido as stored, raw — the reader picks what it needs (`numero`, …). */
   origem: Record<string, unknown>;
-  /** The devolução as stored, raw — which items it returns, and of which sales. */
-  entrada: Record<string, unknown>;
+  /**
+   * The devolução as stored, raw — which items it returns, and of which sales. `null`
+   * in a consulta ({@link consultarDevolucaoNoCanal}): the whole sale is asked about.
+   */
+  entrada: Record<string, unknown> | null;
   /** The origin's `numero` (the provider's order or pack id, as displayed), or `null`. */
   numeroPedido: string | null;
 }
@@ -75,6 +80,44 @@ function comoRegistro(v: unknown): Record<string, unknown> | null {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : null;
+}
+
+const ALVO_NAO_IMPORTADO = {
+  ok: false,
+  motivo: MOTIVO_AUDITORIA_INDISPONIVEL.pedidoNaoImportado,
+} as const;
+
+/**
+ * The ORIGIN half of the validation, shared by the audit and the consulta: the sale
+ * exists, belongs to `integracaoId`, and that conta's tipo is `canal`.
+ */
+async function validarOrigem(
+  db: Firestore,
+  pedido: PedidoConsultaDevolucao,
+  canal: CanalAuditoriaDevolucao,
+  origem: Record<string, unknown> | null,
+): Promise<{ ok: true; alvo: AlvoAuditoria & { entrada: null } } | typeof ALVO_NAO_IMPORTADO> {
+  if (origem === null) return ALVO_NAO_IMPORTADO;
+  if (contaIdFromRef(origem.integracaoPedidoOuterRef) !== pedido.integracaoId) {
+    return ALVO_NAO_IMPORTADO;
+  }
+  const integracao = comoRegistro(
+    (await integracaoCollection.docRef(db, {}, pedido.integracaoId).get()).data(),
+  );
+  if (canalAuditoriaDaIntegracao(integracao?.tipo) !== canal) return ALVO_NAO_IMPORTADO;
+
+  const numero = origem.numero;
+  return {
+    ok: true,
+    alvo: {
+      canal,
+      integracaoId: pedido.integracaoId,
+      pedidoOrigemId: pedido.pedidoOrigemId,
+      origem,
+      entrada: null,
+      numeroPedido: typeof numero === 'string' && numero !== '' ? numero : null,
+    },
+  };
 }
 
 /**
@@ -98,10 +141,6 @@ export async function carregarAlvoAuditoria(
     ok: false,
     motivo: MOTIVO_AUDITORIA_INDISPONIVEL.auditoriaNaoAplicavel,
   };
-  const naoImportado: ResultadoAlvo = {
-    ok: false,
-    motivo: MOTIVO_AUDITORIA_INDISPONIVEL.pedidoNaoImportado,
-  };
 
   const [entradaSnap, origemSnap] = await Promise.all([
     pedidoCollection.docRef(db, {}, pedido.entradaId).get(),
@@ -117,27 +156,8 @@ export async function carregarAlvoAuditoria(
   const operacao = comoRegistro((await operacaoCollection.docRef(db, {}, operacaoId).get()).data());
   if (operacao?.auditarDevolucaoMarketplace !== true) return naoAplicavel;
 
-  const origem = comoRegistro(origemSnap.data());
-  if (!origemSnap.exists || origem === null) return naoImportado;
-  if (contaIdFromRef(origem.integracaoPedidoOuterRef) !== pedido.integracaoId) return naoImportado;
-  const integracao = comoRegistro(
-    (await integracaoCollection.docRef(db, {}, pedido.integracaoId).get()).data(),
-  );
-  if (canalAuditoriaDaIntegracao(integracao?.tipo) !== canal) return naoImportado;
-
-  const numero = origem.numero;
-  return {
-    ok: true,
-    alvo: {
-      canal,
-      integracaoId: pedido.integracaoId,
-      pedidoOrigemId: pedido.pedidoOrigemId,
-      entradaId: pedido.entradaId,
-      origem,
-      entrada,
-      numeroPedido: typeof numero === 'string' && numero !== '' ? numero : null,
-    },
-  };
+  const validada = await validarOrigem(db, pedido, canal, comoRegistro(origemSnap.data()));
+  return validada.ok ? { ok: true, alvo: { ...validada.alvo, entrada } } : validada;
 }
 
 /** What {@link gravarConferenciaAuditoria} did. */
@@ -331,6 +351,7 @@ export function resultadoIndisponivel(motivo: string): ResultadoConferenciaAudit
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
     escopo: null,
     motivoIndisponivel: motivo,
+    temDevolucao: null,
   };
 }
 
@@ -398,6 +419,61 @@ export async function conferirAuditoriaDevolucao(
     auditoria: gravacao.auditoria,
     gravado: gravacao.gravado,
     motivoAlvoInvalido: carregado.ok ? null : carregado.motivo,
+  };
+}
+
+/** Why a consulta has nothing to show. */
+export type MotivoConsultaRecusada =
+  | typeof MOTIVO_AUDITORIA_INDISPONIVEL.pedidoNaoImportado
+  | typeof MOTIVO_AUDITORIA_INDISPONIVEL.semDevolucaoNoCanal;
+
+export type ResultadoConsulta =
+  | { ok: true; consulta: ConsultaDevolucao }
+  | { ok: false; motivo: MotivoConsultaRecusada };
+
+/**
+ * Ask the marketplace about a sale that has NO devolução in the ERP, through the
+ * SAME channel reader the audit uses.
+ *
+ * ⚠️ It WRITES NOTHING: no incidente, no aviso, no re-check. A stored audit is keyed
+ * on its entrada, and the devolução created later opens its own — storing one here
+ * too would give one return two audits and two avisos.
+ *
+ * The sale's operação switch does not apply either: it belongs to a devolução's
+ * operação, and there is none.
+ */
+export async function consultarDevolucaoNoCanal(
+  db: Firestore,
+  pedido: PedidoConsultaDevolucao,
+  canal: CanalAuditoriaDevolucao,
+  ler: LeitorConferenciaAuditoria,
+  deps: { agoraUs: number },
+): Promise<ResultadoConsulta> {
+  const snap = await pedidoCollection.docRef(db, {}, pedido.pedidoOrigemId).get();
+  const origem = comoRegistro(snap.data());
+  // An entrada is not a sale the marketplace knows, whatever conta it names.
+  if (origem?.ehSaida === false) return ALVO_NAO_IMPORTADO;
+  const validada = await validarOrigem(db, pedido, canal, origem);
+  if (!validada.ok) return validada;
+
+  const resultado = await ler(validada.alvo);
+  // Only a proven "no": `null` (a failed read) is shown as "could not verify".
+  if (resultado.temDevolucao === false) {
+    return { ok: false, motivo: MOTIVO_AUDITORIA_INDISPONIVEL.semDevolucaoNoCanal };
+  }
+  return {
+    ok: true,
+    consulta: {
+      canal,
+      tarifas: {
+        ...resultado.tarifas,
+        totalCentavos: somaCentavosAuditoria(resultado.tarifas.itens),
+      },
+      reputacao: resultado.reputacao,
+      referencias: resultado.referencias,
+      motivoIndisponivel: resultado.motivoIndisponivel,
+      conferidoEmUs: deps.agoraUs,
+    },
   };
 }
 

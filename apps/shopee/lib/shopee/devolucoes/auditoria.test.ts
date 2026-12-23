@@ -1252,6 +1252,40 @@ describe('reputação — a presença do pedido nas métricas', () => {
   });
 });
 
+describe('temDevolucao — a Shopee mostra devolução para o pedido?', () => {
+  const tem = (over: Partial<EntradaAuditoriaShopee>) =>
+    montarResultadoAuditoriaShopee(entrada({ devolucoes: [], ...over })).temDevolucao;
+  const status = (valor: string | null) => ({ statusPedido: ok(valor) });
+
+  it('um return_sn, ou TO_RETURN antes de haver um, é sim', () => {
+    expect(montarResultadoAuditoriaShopee(entrada()).temDevolucao).toBe(true);
+    expect(tem(status(SHOPEE_ORDER_STATUS.toReturn))).toBe(true);
+  });
+
+  it('uma métrica que já lista o pedido é sim, mesmo sem return_sn', () => {
+    const lista = metrica([linha(ORDER_SN, 'devolucaoReembolso')]);
+    expect(tem({ metricas: comMetrica(SHOPEE_METRICA_CONTA.devolucaoReembolso, lista) })).toBe(
+      true,
+    );
+  });
+
+  it('tudo lido e nada encontrado é o ÚNICO não', () => {
+    expect(tem({})).toBe(false);
+  });
+
+  it.each<[string, Partial<EntradaAuditoriaShopee>]>([
+    ['escrow que falhou', { escrow: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
+    ['status que falhou', { statusPedido: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
+    ['pedido que sumiu do get_order_detail', status(null)],
+    [
+      'pedido CANCELADO (a entrega falha não abre return_sn)',
+      status(SHOPEE_ORDER_STATUS.cancelled),
+    ],
+  ])('QUASE-FALHA: %s → não dá para saber, nunca "não"', (_nome, over) => {
+    expect(tem(over)).toBeNull();
+  });
+});
+
 describe('entrega FALHA — o pedido volta ao vendedor SEM devolução (sem return_sn)', () => {
   const freteDeVolta = {
     reverse_shipping_fee: 0,
@@ -1837,7 +1871,6 @@ function alvo(over: Partial<AlvoAuditoria> = {}): AlvoAuditoria {
     canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
     integracaoId: INTEGRACAO_ID,
     pedidoOrigemId: PEDIDO_ID,
-    entradaId: 'entrada-teste',
     origem: { numero: ORDER_SN },
     entrada: {},
     numeroPedido: ORDER_SN,

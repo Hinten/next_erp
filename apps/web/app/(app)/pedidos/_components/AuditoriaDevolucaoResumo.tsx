@@ -20,7 +20,9 @@ import {
   type CanalAuditoriaDevolucao,
   type PagadorFreteDevolucao,
   type PreviaTarifasAuditoria,
+  type ReputacaoAuditoriaDevolucao,
   type StatusAuditoriaDevolucao,
+  type TarifasAuditoriaDevolucao,
   type ValorAuditoriaDevolucao,
   type VereditoReputacaoDevolucao,
   type VereditoTarifasDevolucao,
@@ -217,8 +219,18 @@ function ListaDeValores({
   );
 }
 
-function CartaoTarifas({ auditoria }: { auditoria: AuditoriaDevolucao }) {
-  const { tarifas } = auditoria;
+/** What both cards need, whether the answer is a stored audit or a one-off consulta. */
+interface RespostaDoCanal {
+  canal: CanalAuditoriaDevolucao;
+  tarifas: TarifasAuditoriaDevolucao;
+  reputacao: ReputacaoAuditoriaDevolucao;
+  /** The re-checks are over: a prévia is the last reading, not "so far". */
+  encerrada: boolean;
+  /** Words a reason code — a consulta must not promise the audit's automatic retry. */
+  rotuloMotivo: (codigo: string) => string;
+}
+
+function CartaoTarifas({ canal, tarifas, encerrada, rotuloMotivo }: RespostaDoCanal) {
   return (
     <Card withBorder padding="sm" data-testid="auditoria-tarifas">
       <Stack gap="xs">
@@ -236,11 +248,7 @@ function CartaoTarifas({ auditoria }: { auditoria: AuditoriaDevolucao }) {
           </Text>
         )}
         {tarifas.veredito === VEREDITO_TARIFAS_DEVOLUCAO.pendente && tarifas.previa && (
-          <PreviaTarifas
-            previa={tarifas.previa}
-            canal={auditoria.canal}
-            encerrada={auditoria.status === STATUS_AUDITORIA_DEVOLUCAO.expirada}
-          />
+          <PreviaTarifas previa={tarifas.previa} canal={canal} encerrada={encerrada} />
         )}
         <ListaDeValores titulo="Cobranças" itens={tarifas.itens} />
         <ListaDeValores titulo="Tarifas estornadas" itens={tarifas.estornadas} />
@@ -251,7 +259,7 @@ function CartaoTarifas({ auditoria }: { auditoria: AuditoriaDevolucao }) {
         )}
         {tarifas.veredito === VEREDITO_TARIFAS_DEVOLUCAO.desconhecido && tarifas.motivo && (
           <Text size="xs" c="dimmed">
-            {rotuloMotivoAuditoria(tarifas.motivo)}
+            {rotuloMotivo(tarifas.motivo)}
           </Text>
         )}
       </Stack>
@@ -259,8 +267,7 @@ function CartaoTarifas({ auditoria }: { auditoria: AuditoriaDevolucao }) {
   );
 }
 
-function CartaoReputacao({ auditoria }: { auditoria: AuditoriaDevolucao }) {
-  const { reputacao } = auditoria;
+function CartaoReputacao({ reputacao, encerrada, rotuloMotivo }: RespostaDoCanal) {
   const previa =
     reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.pendente ? reputacao.previa : null;
   return (
@@ -284,7 +291,7 @@ function CartaoReputacao({ auditoria }: { auditoria: AuditoriaDevolucao }) {
         {previa && (
           <QuadroPrevia
             lidaEmUs={previa.lidaEmUs}
-            encerrada={auditoria.status === STATUS_AUDITORIA_DEVOLUCAO.expirada}
+            encerrada={encerrada}
             frases={[
               previa.situacao === SITUACAO_PREVIA_REPUTACAO.naoListada
                 ? 'Este pedido não aparece nas métricas da loja no período atual. Ele ainda pode entrar.'
@@ -309,11 +316,21 @@ function CartaoReputacao({ auditoria }: { auditoria: AuditoriaDevolucao }) {
         )}
         {reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido && reputacao.motivo && (
           <Text size="xs" c="dimmed">
-            {rotuloMotivoAuditoria(reputacao.motivo)}
+            {rotuloMotivo(reputacao.motivo)}
           </Text>
         )}
       </Stack>
     </Card>
+  );
+}
+
+/** The Tarifas and Reputação cards, side by side. */
+export function CartoesDaAuditoria(resposta: RespostaDoCanal) {
+  return (
+    <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+      <CartaoTarifas {...resposta} />
+      <CartaoReputacao {...resposta} />
+    </SimpleGrid>
   );
 }
 
@@ -365,10 +382,13 @@ export function AuditoriaDevolucaoResumo({
           então não some com os das outras devoluções.
         </Alert>
       )}
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-        <CartaoTarifas auditoria={auditoria} />
-        <CartaoReputacao auditoria={auditoria} />
-      </SimpleGrid>
+      <CartoesDaAuditoria
+        canal={auditoria.canal}
+        tarifas={auditoria.tarifas}
+        reputacao={auditoria.reputacao}
+        encerrada={auditoria.status === STATUS_AUDITORIA_DEVOLUCAO.expirada}
+        rotuloMotivo={rotuloMotivoAuditoria}
+      />
       {auditoria.status !== STATUS_AUDITORIA_DEVOLUCAO.indisponivel &&
         auditoria.motivoIndisponivel !== null && (
           <Alert color="yellow" title="Última consulta falhou">

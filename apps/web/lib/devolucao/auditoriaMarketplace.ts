@@ -14,7 +14,8 @@
  *
  * Every call is best-effort for the caller: the creation transaction already
  * wrote the `pendente` stub, due right away, so a failed call only delays the
- * answer until the daily sweep.
+ * answer until the daily sweep. ⚠️ Not so for a CONSULTA (a sale with no devolução in
+ * the ERP): nothing is stored, so nothing asks again unless the operator does.
  */
 import { useMemo } from 'react';
 import { FirebaseError } from 'firebase/app';
@@ -23,7 +24,9 @@ import {
   MOTIVO_AUDITORIA_INDISPONIVEL,
   type AuditoriaDevolucao,
   type CanalAuditoriaDevolucao,
+  type ConsultaDevolucao,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
 } from '@delfrance/schemas';
 import {
   MercadoLivreClientHttpError,
@@ -43,10 +46,17 @@ export interface AlvoAuditoriaDevolucao extends PedidoAuditoriaDevolucao {
   canal: CanalAuditoriaDevolucao;
 }
 
+/** One sale to ask about; the canal picks the backend, the rest is the route body. */
+export interface AlvoConsulta extends PedidoConsultaDevolucao {
+  canal: CanalAuditoriaDevolucao;
+}
+
+type OperacoesDoCanal = 'auditoriaDevolucao' | 'cienteAuditoriaDevolucao' | 'consultaDevolucao';
+
 /** The two channel clients; `null` while signed out. */
 export interface ClientesAuditoria {
-  mercadoLivre: Pick<MercadoLivreClient, 'auditoriaDevolucao' | 'cienteAuditoriaDevolucao'> | null;
-  shopee: Pick<ShopeeClient, 'auditoriaDevolucao' | 'cienteAuditoriaDevolucao'> | null;
+  mercadoLivre: Pick<MercadoLivreClient, OperacoesDoCanal> | null;
+  shopee: Pick<ShopeeClient, OperacoesDoCanal> | null;
 }
 
 /** No client for the canal — the session is gone (signed out mid-flow). */
@@ -89,6 +99,32 @@ export async function registrarCienteAuditoriaDevolucao(
 ): Promise<AuditoriaDevolucao> {
   const { auditoria } = await clienteDo(clientes, alvo.canal).cienteAuditoriaDevolucao(corpo(alvo));
   return auditoria;
+}
+
+/**
+ * Ask the marketplace about a sale with no devolução in the ERP; nothing is stored.
+ * `null` = the marketplace answered, and shows no return nor claim for it.
+ */
+export async function consultarDevolucao(
+  clientes: ClientesAuditoria,
+  alvo: AlvoConsulta,
+): Promise<ConsultaDevolucao | null> {
+  const { canal, integracaoId, pedidoOrigemId } = alvo;
+  try {
+    const { consulta } = await clienteDo(clientes, canal).consultaDevolucao({
+      integracaoId,
+      pedidoOrigemId,
+    });
+    return consulta;
+  } catch (err) {
+    if (
+      (err instanceof MercadoLivreClientHttpError || err instanceof ShopeeClientHttpError) &&
+      err.message === MOTIVO_AUDITORIA_INDISPONIVEL.semDevolucaoNoCanal
+    ) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -141,16 +177,28 @@ const ROTULO_MOTIVO: ReadonlyMap<string, string> = new Map([
     MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
     'O marketplace respondeu com erro. O sistema vai tentar de novo.',
   ],
+  [
+    MOTIVO_AUDITORIA_INDISPONIVEL.semDevolucaoNoCanal,
+    'O marketplace não mostra devolução nem reclamação nesta venda.',
+  ],
 ]);
 
 export function rotuloMotivoAuditoria(codigo: string): string {
   return ROTULO_MOTIVO.get(codigo) ?? `Motivo informado pelo sistema: ${codigo}`;
 }
 
-/** The two operations bound to the signed-in user's clients. */
+/** {@link rotuloMotivoAuditoria} for a consulta, which nothing re-checks by itself. */
+export function rotuloMotivoConsulta(codigo: string): string {
+  return codigo === MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal
+    ? 'O marketplace respondeu com erro. Tente de novo em alguns minutos.'
+    : rotuloMotivoAuditoria(codigo);
+}
+
+/** The operations bound to the signed-in user's clients. */
 export interface AuditoriaMarketplace {
   conferir(alvo: AlvoAuditoriaDevolucao): Promise<AuditoriaDevolucao>;
   ciente(alvo: AlvoAuditoriaDevolucao): Promise<AuditoriaDevolucao>;
+  consultar(alvo: AlvoConsulta): Promise<ConsultaDevolucao | null>;
 }
 
 export function useAuditoriaMarketplace(): AuditoriaMarketplace {
@@ -161,6 +209,7 @@ export function useAuditoriaMarketplace(): AuditoriaMarketplace {
     return {
       conferir: (alvo) => conferirAuditoriaDevolucao(clientes, alvo),
       ciente: (alvo) => registrarCienteAuditoriaDevolucao(clientes, alvo),
+      consultar: (alvo) => consultarDevolucao(clientes, alvo),
     };
   }, [mercadoLivre, shopee]);
 }

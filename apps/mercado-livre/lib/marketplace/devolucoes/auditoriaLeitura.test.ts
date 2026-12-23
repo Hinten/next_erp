@@ -58,7 +58,6 @@ const alvo: AlvoAuditoria = {
   canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
   integracaoId: 'int-ml-1',
   pedidoOrigemId: PEDIDO,
-  entradaId: 'ent-1',
   origem: {},
   entrada: {},
   numeroPedido: PACK,
@@ -551,7 +550,7 @@ describe('criarLeitorAuditoriaMl — only the orders of the returned items', () 
   async function duasConferencias(primeira: MercadoLivreApi, segunda: MercadoLivreApi) {
     let bloco = auditoriaDevolucaoInicial({
       canal: alvo.canal,
-      entradaId: alvo.entradaId,
+      entradaId: 'ent-1',
       integracaoId: alvo.integracaoId,
       criadaEmUs: 1_765_000_000_000_000,
     });

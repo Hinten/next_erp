@@ -741,3 +741,21 @@ showed, and what changed:
   days. `CLOSED` / `CANCELLED` conclude at once, as before. No usable clock ⇒
   inside the window (fail closed). If a late "Return Handling Fee deduction"
   is ever seen past 14 days, widen the window.
+
+### 19.2 The consulta — a sale with no devolução in the ERP
+
+Shopee's return reaches the ERP by itself (code 29 writes an incidente on the
+sale), while the devolução pedido is a person's step that may come days later. A
+stored audit belongs to that devolução, so before it exists there was nothing to
+audit and the button only answered "no devolução linked".
+
+`devolucao/auditoria/consulta` answers it: the same reader and the same verdicts,
+from the sale alone, and it **stores nothing** — no incidente, no aviso, no
+re-check. Storing one would leave the same return with two audits once the
+devolução is created.
+
+`temDevolucao` decides between "here is what Shopee shows" and "Shopee shows no
+return" (422 `sem-devolucao-no-canal`). `false` needs both the escrow (its
+`return_order_sn_list` is the only list of an order's returns) and the order status
+read, with nothing found. ⚠️ A CANCELLED order is `null`, never `false`: a failed
+delivery coming back opens no `return_sn` and can still cost money.

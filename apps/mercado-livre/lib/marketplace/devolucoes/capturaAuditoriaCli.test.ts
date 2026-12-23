@@ -35,7 +35,6 @@ import {
   AlvoDaCapturaRecusadoError,
   CAUSA_FALHA_DE_REDE,
   CAUSA_REDIRECIONAMENTO,
-  ENTRADA_DA_CAPTURA,
   FS_DA_GRAVACAO,
   HOST_DA_CAPTURA,
   MODELOS_DA_CAPTURA,
@@ -636,7 +635,7 @@ describe('carregarAlvoDaCaptura', () => {
       canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
       integracaoId: INTEGRACAO,
       pedidoOrigemId: PEDIDO,
-      entradaId: ENTRADA_DA_CAPTURA,
+      entrada: null,
       numeroPedido: PACK,
     });
   });

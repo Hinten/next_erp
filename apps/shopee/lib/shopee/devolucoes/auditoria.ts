@@ -1106,6 +1106,31 @@ function leituras(e: EntradaAuditoriaShopee): Leitura<unknown>[] {
 }
 
 /**
+ * Does Shopee show a return for this order? See `temDevolucao` in the shared
+ * contract. An impact already found is proof on its own, whatever lists no return.
+ *
+ * ⚠️ A CANCELLED order answers `null`, never `false`: a failed delivery coming back
+ * to the seller opens no `return_sn`, and it can still cost money.
+ */
+function temDevolucaoNaShopee(
+  e: EntradaAuditoriaShopee,
+  achados: Pick<ResultadoConferenciaAuditoria, 'tarifas' | 'reputacao'>,
+): boolean | null {
+  if (
+    e.devolucoes.length > 0 ||
+    achados.tarifas.itens.length > 0 ||
+    achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
+  ) {
+    return true;
+  }
+  const status = e.statusPedido.ok ? e.statusPedido.valor : null;
+  if (status === SHOPEE_ORDER_STATUS.toReturn) return true;
+  // The escrow's `return_order_sn_list` is the only list of an order's returns.
+  if (!e.escrow.ok || status === null || status === SHOPEE_ORDER_STATUS.cancelled) return null;
+  return false;
+}
+
+/**
  * One check's verdict. A dead conta on ANY read ⇒ the whole audit is
  * `indisponivel` (`conta-desconectada`) — the halves would only repeat it.
  */
@@ -1115,9 +1140,11 @@ export function montarResultadoAuditoriaShopee(
   if (leituras(e).some((l) => !l.ok && l.falha === FALHA_LEITURA_AUDITORIA.desconectada)) {
     return resultadoIndisponivel(MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada);
   }
+  const tarifas = montarTarifas(e);
+  const reputacao = montarReputacao(e);
   return {
-    tarifas: montarTarifas(e),
-    reputacao: montarReputacao(e),
+    tarifas,
+    reputacao,
     referencias: {
       claimIds: [],
       returnSns: e.devolucoes.map((d) => d.returnSn).slice(0, MAX_REFERENCIAS),
@@ -1126,5 +1153,6 @@ export function montarResultadoAuditoriaShopee(
     // The escrow and the metrics answer per ORDER, never per returned item.
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     motivoIndisponivel: null,
+    temDevolucao: temDevolucaoNaShopee(e, { tarifas, reputacao }),
   };
 }

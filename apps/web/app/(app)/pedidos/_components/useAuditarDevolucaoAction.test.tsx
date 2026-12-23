@@ -9,16 +9,23 @@ import {
   VEREDITO_TARIFAS_DEVOLUCAO,
   auditoriaDevolucaoInicial,
   type AuditoriaDevolucao,
+  type ConsultaDevolucao,
   type LinhaDevolvida,
   type Pedido,
 } from '@delfrance/schemas';
-import type { AuditoriasLocalizadas, ParAuditoria, RecusaAuditoria } from '@delfrance/data/pedido';
+import type {
+  AlvoConsultaDevolucao,
+  AuditoriasLocalizadas,
+  ParAuditoria,
+  RecusaAuditoria,
+} from '@delfrance/data/pedido';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
   concedidas: { value: 0n },
   localizar: vi.fn(),
   conferir: vi.fn(),
+  consultar: vi.fn(),
   erro: vi.fn(),
   notify: vi.fn(),
 }));
@@ -36,7 +43,11 @@ vi.mock('@/lib/notifications/showErrorNotification', () => ({ showErrorNotificat
 vi.mock('@mantine/notifications', () => ({ notifications: { show: h.notify } }));
 vi.mock('@/lib/devolucao/auditoriaMarketplace', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/devolucao/auditoriaMarketplace')>()),
-  useAuditoriaMarketplace: () => ({ conferir: h.conferir, ciente: vi.fn() }),
+  useAuditoriaMarketplace: () => ({
+    conferir: h.conferir,
+    ciente: vi.fn(),
+    consultar: h.consultar,
+  }),
 }));
 
 const { useAuditarDevolucaoAction } = await import('./useAuditarDevolucaoAction');
@@ -73,7 +84,7 @@ function recusada(n: number, recusa: RecusaAuditoria) {
   return { ...par, recusa };
 }
 function localizadas(over: Partial<AuditoriasLocalizadas>): AuditoriasLocalizadas {
-  return { candidatas: [], recusadas: [], recusa: null, ...over };
+  return { candidatas: [], recusadas: [], consulta: null, recusa: null, ...over };
 }
 
 /** A concluded audit that charged `centavos`. */
@@ -130,6 +141,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   // A `…Once` answer a test did not use would otherwise reach the next one.
   h.conferir.mockReset();
+  h.consultar.mockReset();
   h.concedidas.value = TODAS;
   pendente = undefined;
   h.conferir.mockResolvedValue(
@@ -416,6 +428,88 @@ describe('useAuditarDevolucaoAction', () => {
       </MantineTestProvider>,
     );
     expect(screen.queryByText('Auditar devolução')).toBeNull();
+  });
+});
+
+describe('a sale with no devolução in the ERP', () => {
+  const ALVO: AlvoConsultaDevolucao = {
+    canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
+    integracaoId: 'conta-1',
+    pedidoOrigemId: 'venda-1',
+    origemNumero: 'VENDA-1',
+    podeCriarDevolucao: true,
+  };
+  const consulta = (over: Partial<ConsultaDevolucao> = {}): ConsultaDevolucao => {
+    const { tarifas, reputacao, referencias } = cobrada(1500);
+    return {
+      canal: ALVO.canal,
+      tarifas,
+      reputacao,
+      referencias,
+      motivoIndisponivel: null,
+      conferidoEmUs: 1_800_000_000_000_000,
+      ...over,
+    };
+  };
+  async function abrir(over: Partial<AlvoConsultaDevolucao> = {}) {
+    h.localizar.mockResolvedValue(localizadas({ consulta: { ...ALVO, ...over } }));
+    render(<Harness />);
+    await clicar();
+    return within(screen.getByRole('region', { name: 'Venda VENDA-1' }));
+  }
+  const LINK = { name: 'Criar devolução integral' };
+
+  it('asks the marketplace straight away, shows the answer, and says it is not saved', async () => {
+    h.consultar.mockResolvedValue(consulta());
+    const venda = await abrir();
+    expect(h.consultar.mock.calls).toEqual([[ALVO]]);
+    expect(h.conferir).not.toHaveBeenCalled();
+    expect(h.erro).not.toHaveBeenCalled();
+    expect(venda.getByText(/Total cobrado/).textContent).toContain('15,00');
+    expect(venda.getByText('Resultado não salvo')).toBeTruthy();
+    expect(venda.queryByText(/Próxima conferência automática/)).toBeNull();
+    expect(venda.getByRole('link', LINK).getAttribute('href')).toBe(
+      '/pedidos/entradas/novo?devolucaoDe=venda-1',
+    );
+  });
+
+  it('offers no devolução for a sale that cannot have one yet', async () => {
+    h.consultar.mockResolvedValue(consulta());
+    const venda = await abrir({ podeCriarDevolucao: false });
+    expect(venda.queryByRole('link', LINK)).toBeNull();
+  });
+
+  it('a marketplace that shows no return says so, with no verdict cards', async () => {
+    h.consultar.mockResolvedValue(null);
+    const venda = await abrir();
+    expect(
+      venda.getByText('Shopee não mostra devolução nem reclamação para esta venda.'),
+    ).toBeTruthy();
+    expect(venda.queryByTestId('auditoria-tarifas')).toBeNull();
+    expect(venda.queryByRole('link', LINK)).toBeNull();
+  });
+
+  it('a conta that could not be asked gives the reason, never an empty result', async () => {
+    h.consultar.mockResolvedValue(consulta({ motivoIndisponivel: 'conta-desconectada' }));
+    const venda = await abrir();
+    expect(venda.getByText(/A conta do marketplace está desconectada/)).toBeTruthy();
+    expect(venda.queryByTestId('auditoria-tarifas')).toBeNull();
+  });
+
+  it('an expected failure is shown in the window; anything else is rethrown', async () => {
+    h.consultar.mockRejectedValueOnce(new MercadoLivreClientHttpError('backend fora', 503, null));
+    const venda = await abrir();
+    expect(venda.getByText('backend fora')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    await act(async () => {
+      await pendente;
+    });
+
+    h.consultar.mockRejectedValueOnce(new TypeError('bug'));
+    fireEvent.click(screen.getByText('Auditar devolução'));
+    await act(async () => {
+      await expect(pendente).rejects.toBeInstanceOf(TypeError);
+    });
   });
 });
 

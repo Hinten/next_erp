@@ -810,6 +810,25 @@ function semRepetir(valores: Iterable<string>): string[] {
 }
 
 /**
+ * Does Mercado Livre show a return or a claim for this sale? See `temDevolucao` in the
+ * shared contract. An impact already found is proof on its own. With no order id
+ * nothing was searched, so an empty claim list proves nothing.
+ */
+function temDevolucaoNoMl(
+  entrada: EntradaAuditoriaMl,
+  achados: Pick<ResultadoConferenciaAuditoria, 'tarifas' | 'reputacao'>,
+): boolean | null {
+  if (
+    entrada.claims.length > 0 ||
+    achados.tarifas.itens.length > 0 ||
+    achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
+  ) {
+    return true;
+  }
+  return entrada.orderIds.length === 0 || !entrada.claimsCompletas.ok ? null : false;
+}
+
+/**
  * The check's result. `totalCentavos` is left at 0 — the shared fold
  * (`aplicarConferenciaAuditoria`) sums `itens` itself, so there is one sum.
  */
@@ -820,9 +839,11 @@ export function construirResultadoAuditoriaMl(
     .map((c) => (c.devolucao.ok ? c.devolucao.valor?.id : null))
     .filter((id): id is number => id !== null && id !== undefined)
     .map(String);
+  const tarifas = construirTarifas(entrada);
+  const reputacao = construirReputacao(entrada);
   return {
-    tarifas: construirTarifas(entrada),
-    reputacao: construirReputacao(entrada),
+    tarifas,
+    reputacao,
     referencias: {
       claimIds: semRepetir(entrada.claims.map((c) => String(c.claim.id))),
       returnSns: semRepetir(devolucoes),
@@ -830,5 +851,6 @@ export function construirResultadoAuditoriaMl(
     },
     escopo: entrada.escopo,
     motivoIndisponivel: null,
+    temDevolucao: temDevolucaoNoMl(entrada, { tarifas, reputacao }),
   };
 }

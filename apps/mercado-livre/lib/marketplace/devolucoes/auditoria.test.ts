@@ -1106,6 +1106,27 @@ describe('classificarLinhaFaturamento — near misses', () => {
   });
 });
 
+describe('temDevolucao — does ML show a return for the sale at all?', () => {
+  const semClaim = { claims: [] };
+  const tem = (over: Partial<EntradaAuditoriaMl>) =>
+    construirResultadoAuditoriaMl(entrada(over)).temDevolucao;
+
+  it('any claim, or a return charge with no claim left, is a yes', () => {
+    expect(tem({})).toBe(true);
+    expect(tem({ ...semClaim, faturamento: faturamento(CVVML, CDSDB) })).toBe(true);
+  });
+
+  it('a complete search that found nothing is the only "no"', () => {
+    expect(tem(semClaim)).toBe(false);
+  });
+
+  it('NEAR MISS: an incomplete search, or no order to search, cannot tell', () => {
+    const incompleta = falha(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal);
+    expect(tem({ ...semClaim, claimsCompletas: incompleta })).toBeNull();
+    expect(tem({ ...semClaim, orderIds: [] })).toBeNull();
+  });
+});
+
 describe('referências and caps', () => {
   it('lists the claim, return and order ids', () => {
     const r = construirResultadoAuditoriaMl(entrada());

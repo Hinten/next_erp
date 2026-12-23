@@ -25,8 +25,10 @@ import {
   lerAuditoriaDevolucao,
   linhasDevolvidas,
   pedidoAuditoriaDevolucaoSchema,
+  pedidoConsultaDevolucaoSchema,
   repeticaoDosValores,
   respostaAuditoriaDevolucaoSchema,
+  respostaConsultaDevolucaoSchema,
 } from './auditoriaDevolucao';
 import { ORIGEM_INCIDENTE, incidenteSchema } from './pedido/collection/incidente';
 import { INTEGRACAO_TIPO } from './integracao';
@@ -178,6 +180,7 @@ describe('aplicarConferenciaAuditoria', () => {
     referencias: { claimIds: [], returnSns: ['R1'], orderIds: ['O1'] },
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
+    temDevolucao: true,
   };
 
   const semDados = {
@@ -299,6 +302,7 @@ describe('aplicarConferenciaAuditoria — ONE half whose read failed', () => {
     referencias: { claimIds: [], returnSns: [], orderIds: ['O1'] },
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
+    temDevolucao: true,
   };
   const tarifasFalhou = (motivo: string | null) => ({
     ...lido,
@@ -505,6 +509,7 @@ describe('previa', () => {
     referencias: { claimIds: [], returnSns: [], orderIds: [] },
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     motivoIndisponivel: null,
+    temDevolucao: true,
   };
 
   it('is stored with its half, and is no impact and no part of the total', () => {
@@ -577,7 +582,46 @@ describe('wire contract', () => {
     expect(respostaAuditoriaDevolucaoSchema.safeParse({ auditoria: null }).success).toBe(false);
   });
 
-  it('names one route pair per audited channel, on that channel', () => {
+  it('the consulta names a sale only — an entradaId is refused, not ignored', () => {
+    const ok = { integracaoId: 'conta1', pedidoOrigemId: 'abc' };
+    expect(pedidoConsultaDevolucaoSchema.safeParse(ok).success).toBe(true);
+    expect(pedidoConsultaDevolucaoSchema.safeParse({ ...ok, entradaId: 'def' }).success).toBe(
+      false,
+    );
+    expect(pedidoConsultaDevolucaoSchema.safeParse({ ...ok, pedidoOrigemId: 'a/b' }).success).toBe(
+      false,
+    );
+  });
+
+  it('reads a consulta tolerantly too', () => {
+    const consulta = {
+      canal: STUB.canal,
+      tarifas: { ...STUB.tarifas, veredito: 'novo' },
+      reputacao: { ...STUB.reputacao, veredito: 'novo' },
+      referencias: STUB.referencias,
+      motivoIndisponivel: null,
+      conferidoEmUs: 1,
+    };
+    const r = respostaConsultaDevolucaoSchema.parse({ consulta });
+    expect(r.consulta.tarifas.veredito).toBe('desconhecido');
+    expect(r.consulta.reputacao.veredito).toBe('desconhecido');
+    expect(respostaConsultaDevolucaoSchema.safeParse({ consulta: null }).success).toBe(false);
+  });
+
+  it('never stores `temDevolucao`', () => {
+    const r = { ...STUB, temDevolucao: true, escopo: null };
+    expect(aplicarConferenciaAuditoria(STUB, r, STUB.criadaEmUs)).not.toHaveProperty(
+      'temDevolucao',
+    );
+  });
+
+  it('names the routes of each audited channel, on that channel', () => {
+    expect(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.consulta).toMatch(
+      /^\/api\/marketplace\/mercado-livre\/.*\/consulta$/,
+    );
+    expect(ROTAS_AUDITORIA_DEVOLUCAO.shopee.consulta).toMatch(
+      /^\/api\/marketplace\/shopee\/.*\/consulta$/,
+    );
     expect(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.auditoria).toMatch(
       /^\/api\/marketplace\/mercado-livre\//,
     );
@@ -602,6 +646,7 @@ describe('escopo — what the verdicts cover', () => {
     referencias: STUB.referencias,
     escopo,
     motivoIndisponivel: null,
+    temDevolucao: true,
   });
 
   it('comes from the check, and an outage keeps the one of the verdicts it keeps', () => {

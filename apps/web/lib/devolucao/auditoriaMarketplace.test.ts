@@ -8,6 +8,7 @@ import {
   VEREDITO_TARIFAS_DEVOLUCAO,
   auditoriaDevolucaoInicial,
   type AuditoriaDevolucao,
+  type ConsultaDevolucao,
 } from '@delfrance/schemas';
 import {
   MercadoLivreClientHttpError,
@@ -23,9 +24,11 @@ import {
 import {
   AuditoriaSemSessaoError,
   conferirAuditoriaDevolucao,
+  consultarDevolucao,
   mensagemDeFalhaDaAuditoria,
   registrarCienteAuditoriaDevolucao,
   rotuloMotivoAuditoria,
+  rotuloMotivoConsulta,
   type AlvoAuditoriaDevolucao,
   type ClientesAuditoria,
 } from './auditoriaMarketplace';
@@ -51,19 +54,23 @@ function bloco(over: Partial<AuditoriaDevolucao> = {}): AuditoriaDevolucao {
   };
 }
 
-function clientes(): ClientesAuditoria & {
-  ml: {
-    auditoriaDevolucao: ReturnType<typeof vi.fn>;
-    cienteAuditoriaDevolucao: ReturnType<typeof vi.fn>;
-  };
-  sp: {
-    auditoriaDevolucao: ReturnType<typeof vi.fn>;
-    cienteAuditoriaDevolucao: ReturnType<typeof vi.fn>;
-  };
-} {
+function consulta(canal: ConsultaDevolucao['canal']): ConsultaDevolucao {
+  const { tarifas, reputacao, referencias } = bloco();
+  return { canal, tarifas, reputacao, referencias, motivoIndisponivel: null, conferidoEmUs: 1 };
+}
+
+type ClienteFalso = Record<
+  'auditoriaDevolucao' | 'cienteAuditoriaDevolucao' | 'consultaDevolucao',
+  ReturnType<typeof vi.fn>
+>;
+
+function clientes(): ClientesAuditoria & { ml: ClienteFalso; sp: ClienteFalso } {
   const ml = {
     auditoriaDevolucao: vi.fn().mockResolvedValue({ auditoria: bloco() }),
     cienteAuditoriaDevolucao: vi.fn().mockResolvedValue({ auditoria: bloco({ cienteEm: 1 }) }),
+    consultaDevolucao: vi
+      .fn()
+      .mockResolvedValue({ consulta: consulta(CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre) }),
   };
   const sp = {
     auditoriaDevolucao: vi.fn().mockResolvedValue({
@@ -72,6 +79,9 @@ function clientes(): ClientesAuditoria & {
     cienteAuditoriaDevolucao: vi.fn().mockResolvedValue({
       auditoria: bloco({ canal: CANAL_AUDITORIA_DEVOLUCAO.shopee, cienteEm: 1 }),
     }),
+    consultaDevolucao: vi
+      .fn()
+      .mockResolvedValue({ consulta: consulta(CANAL_AUDITORIA_DEVOLUCAO.shopee) }),
   };
   return { mercadoLivre: ml, shopee: sp, ml, sp };
 }
@@ -104,6 +114,41 @@ describe('conferirAuditoriaDevolucao / registrarCienteAuditoriaDevolucao', () =>
     await expect(conferirAuditoriaDevolucao(c, ALVO_ML)).rejects.toBeInstanceOf(
       AuditoriaSemSessaoError,
     );
+  });
+});
+
+describe('consultarDevolucao — a sale with no devolução in the ERP', () => {
+  const VENDA = { integracaoId: IDS.integracaoId, pedidoOrigemId: IDS.pedidoOrigemId };
+  const alvo = { ...VENDA, canal: CANAL_AUDITORIA_DEVOLUCAO.shopee };
+
+  it('asks the client of its canal with exactly the two ids, and never the audit route', async () => {
+    const c = clientes();
+    // The window hands the whole target over; its extra fields must not reach the wire.
+    const comExtras = { ...alvo, origemNumero: 'VENDA-1', podeCriarDevolucao: true };
+    expect((await consultarDevolucao(c, comExtras))?.canal).toBe(CANAL_AUDITORIA_DEVOLUCAO.shopee);
+    expect(c.sp.consultaDevolucao.mock.calls).toEqual([[VENDA]]);
+    expect(c.ml.consultaDevolucao).not.toHaveBeenCalled();
+    expect(c.sp.auditoriaDevolucao).not.toHaveBeenCalled();
+  });
+
+  it('"the marketplace shows none" is an answer (null), any other refusal is not', async () => {
+    const c = clientes();
+    c.sp.consultaDevolucao.mockRejectedValueOnce(
+      new ShopeeClientHttpError(MOTIVO_AUDITORIA_INDISPONIVEL.semDevolucaoNoCanal, 422, null),
+    );
+    expect(await consultarDevolucao(c, alvo)).toBeNull();
+    c.sp.consultaDevolucao.mockRejectedValueOnce(
+      new ShopeeClientHttpError(MOTIVO_AUDITORIA_INDISPONIVEL.pedidoNaoImportado, 422, null),
+    );
+    await expect(consultarDevolucao(c, alvo)).rejects.toBeInstanceOf(ShopeeClientHttpError);
+  });
+
+  it('never promises the automatic retry only a stored audit gets', () => {
+    const erro = MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal;
+    expect(rotuloMotivoAuditoria(erro)).toContain('O sistema vai tentar de novo');
+    expect(rotuloMotivoConsulta(erro)).not.toContain('O sistema vai');
+    const outro = MOTIVO_AUDITORIA_INDISPONIVEL.semPermissaoMetricas;
+    expect(rotuloMotivoConsulta(outro)).toBe(rotuloMotivoAuditoria(outro));
   });
 });
 
@@ -142,6 +187,30 @@ describe('the channel clients speak the shared wire contract', () => {
     expect(url2).toBe(`${base}${ROTAS_AUDITORIA_DEVOLUCAO[canal].ciente}`);
     expect(init1.method).toBe('POST');
     expect(JSON.parse(init1.body as string)).toEqual(IDS);
+  });
+
+  it.each([
+    [
+      'mercadoLivre',
+      (f: typeof globalThis.fetch) =>
+        createMercadoLivreClient({ baseUrl: 'http://b', getAuthToken: async () => 't', fetch: f }),
+    ],
+    [
+      'shopee',
+      (f: typeof globalThis.fetch) =>
+        createShopeeClient({ baseUrl: 'http://b', getAuthToken: async () => 't', fetch: f }),
+    ],
+  ] as const)('%s: POSTs the consulta with the two ids and parses it', async (canal, criar) => {
+    const f = fetchQueResponde({ consulta: consulta(CANAL_AUDITORIA_DEVOLUCAO[canal]) });
+    const r = await criar(f).consultaDevolucao(IDS);
+    expect(r.consulta.canal).toBe(CANAL_AUDITORIA_DEVOLUCAO[canal]);
+    const [url, init] = (f.mock.calls as unknown as [string, RequestInit][])[0]!;
+    expect(url).toBe(`http://b${ROTAS_AUDITORIA_DEVOLUCAO[canal].consulta}`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({
+      integracaoId: IDS.integracaoId,
+      pedidoOrigemId: IDS.pedidoOrigemId,
+    });
   });
 
   it('reads a verdict a newer backend added as "desconhecido", never as a failure', async () => {
