@@ -172,6 +172,27 @@ function avisoMedidasPadrao(padrao: ReturnType<typeof medidasPadraoOmitidas>) {
   );
 }
 
+/**
+ * The notice for variations that cost more than the parent, or `null`. A family has one
+ * price, made here from the parent's cost and copied to every variation, so one whose own
+ * recipe costs more can start below its cost.
+ */
+function avisoCustoAcimaDoPai(parent: Produto, children: ChildPlan[]) {
+  const custoPai = parent.custo ?? 0;
+  const reais = (valor: number) =>
+    'R$ ' + valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const acima = children.filter(({ after }) => (after.custo ?? 0) > custoPai);
+  return acima.length
+    ? 'O preço inicial usa o custo do produto pai (' +
+        reais(custoPai) +
+        ') e é igual em todas as variações, mas estas custam mais: ' +
+        acima
+          .map(({ after }) => (after.sku || after.nome) + ' (' + reais(after.custo ?? 0) + ')')
+          .join(', ') +
+        '. Confira se o preço cobre o custo delas.'
+    : null;
+}
+
 const newInput = fields.required({ nome: true }).extend({
   componentes: recipeInput.optional(),
   variacoes: variantSelection.optional(),
@@ -450,6 +471,8 @@ const proporProduto = catalogTool(
     const { parent, children, grupos } = members;
     warnings.push(...members.warnings);
     if (tamanhoFixo) warnings.push(tamanhoFixo);
+    const custoAcima = listasDePrecoIds.length ? avisoCustoAcimaDoPai(parent, children) : null;
+    if (custoAcima) warnings.push(custoAcima);
     if (chart) {
       parent.tabelaDeMedidasModaUid = chart.ref;
       warnings.push(...chart.warnings);

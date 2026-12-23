@@ -214,7 +214,9 @@ existing migration queue and preserve the receipts.
   plus one recipe per variation. Send one variation's own recipe in
   `detalhesVariacoes[].componentes`: it is kept, and when it differs from the
   ERP's suggestion the review shows a notice, never a refusal. Approve it and
-  check that each variation holds its recipe.
+  check that each variation holds its recipe. With an initial price list, a
+  variation that costs more than the parent is named in a warning with both
+  costs, because the family starts at one price.
 - Propose a kit without `variacoes` from one size of a component: it is refused.
   With `kitTamanhoFixo: true` it is accepted, with a warning for the operator.
   With `variacoes` but still one exact size in `componentes`, the review warns that

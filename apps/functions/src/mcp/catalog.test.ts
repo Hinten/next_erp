@@ -1052,6 +1052,32 @@ describe('kit', () => {
       expect(warnings?.join(' ')).not.toMatch(/sugestão automática/);
     });
 
+    it('avisa, com os dois custos, quando uma variação custa mais que o pai', async () => {
+      const avisos = async (quantidade: number, extra: Row = { listasDePrecoIds: ['varejo'] }) => {
+        const { run, writes } = setup({ ...comTamanhos, ...list });
+        const result = await run('propor_produto', {
+          ...semMedidas,
+          detalhesVariacoes: [detalhe('m', 'c', quantidade)],
+          ...extra,
+        });
+        result.apply!();
+        return { writes, texto: result.warnings?.join(' ') ?? '' };
+      };
+      // Size M costs 25 and starts at the family's price, 20.
+      const { writes, texto } = await avisos(5);
+      expect(writes['produtos/draft-v2']).toMatchObject({
+        custo: 25,
+        precos: { varejo: { valor: 20 } },
+      });
+      expect(texto).toContain(
+        'custo do produto pai (R$ 10,00) e é igual em todas as variações, mas estas custam mais: C01-M (R$ 25,00). ',
+      );
+      // Same cost, a lower cost, or no initial price: nothing to check.
+      expect((await avisos(2)).texto).not.toMatch(/custam mais/);
+      expect((await avisos(1)).texto).not.toMatch(/custam mais/);
+      expect((await avisos(5, {})).texto).not.toMatch(/custam mais/);
+    });
+
     it('sem sugestão, nomeia a variação e o campo; com a composição enviada, aceita', async () => {
       await expect(setup(semMedia).run('propor_produto', semMedidas)).rejects.toThrow(
         /gerar a composição de: C01-M\. .*detalhesVariacoes\[\]\.componentes/,
