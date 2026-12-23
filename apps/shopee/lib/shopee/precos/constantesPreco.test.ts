@@ -1,7 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHOPEE_UPDATE_PRICE_MAX_MODELS } from '@delfrance/integrations-shopee';
+import {
+  SHOPEE_MODEL_MAX_PER_ITEM,
+  SHOPEE_UPDATE_PRICE_MAX_MODELS,
+} from '@delfrance/integrations-shopee';
 
 import {
   SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS,
@@ -85,6 +88,12 @@ describe('o teto de modelos do ANÚNCIO', () => {
   it('⚠️ é 100 — e não o tamanho de UMA chamada (50), que continua no pacote', () => {
     expect(constantes.MODELOS_POR_ANUNCIO_MAXIMO).toBe(100);
     expect(SHOPEE_UPDATE_PRICE_MAX_MODELS).toBe(50);
+  });
+
+  it('⚠️ é o MESMO número que a publicação usa, lido do pacote e nunca copiado', () => {
+    // Igualdade de VALOR não distingue uma cópia de uma referência: o texto sim.
+    expect(constantes.MODELOS_POR_ANUNCIO_MAXIMO).toBe(SHOPEE_MODEL_MAX_PER_ITEM);
+    expect(FONTE).toContain('export const MODELOS_POR_ANUNCIO_MAXIMO = SHOPEE_MODEL_MAX_PER_ITEM;');
   });
 });
 

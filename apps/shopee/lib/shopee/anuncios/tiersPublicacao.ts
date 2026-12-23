@@ -320,13 +320,22 @@
  * ## ⚠️ No local copy of a wire bound
  *
  * `SHOPEE_TIER_MAX_LEVELS` / `SHOPEE_TIER_MAX_OPTIONS` / `SHOPEE_MODEL_MAX_PER_ITEM`
- * are imported from `@delfrance/integrations-shopee`. The options cap in
- * particular was the conservative arm of a contradiction in Shopee's own pages
- * (20 and 50 on the same page) until the sandbox probe of 2026-09-17 accepted 21
- * options in one tier; a local copy here would have kept the refusing 20 alive
- * beside a comment claiming the two agreed.
+ * are imported from `@delfrance/integrations-shopee`, and so is
+ * `SHOPEE_MODEL_MAX_PER_CALL`. The options cap in particular was the conservative
+ * arm of a contradiction in Shopee's own pages (20 and 50 on the same page) until
+ * the sandbox probe of 2026-09-17 accepted 21 options in one tier; a local copy
+ * here would have kept the refusing 20 alive beside a comment claiming the two
+ * agreed.
+ *
+ * ## ⚠️ Two model bounds, never one
+ *
+ * An ITEM holds up to 100 models and a CALL carries up to 50. {@link montarTiers}
+ * and {@link problemaDoTetoDeModelos} check the item's; {@link emPartesDeModelos}
+ * cuts by the call's, and it is the ONE cut: the plan's step list and the leg that
+ * sends both go through it.
  */
 import {
+  SHOPEE_MODEL_MAX_PER_CALL,
   SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_TIER_MAX_LEVELS,
   SHOPEE_TIER_MAX_OPTIONS,
@@ -573,12 +582,17 @@ export interface ArgsReconciliar {
 /**
  * The tier/model leg as DATA — what `modelosPublicacao.ts` (wave 5) executes.
  *
- * ⚠️ On `acao: 'init'`, {@link PlanoDeModelos.novos} is the COMPLETE `model[]`
- * of `init_tier_variation` and {@link PlanoDeModelos.modelList} is empty; on
- * `acao: 'update'`, `novos` is the delta for `add_model` and `modelList` is the
- * FULL `update_tier_variation.model_list`. `add_model` runs AFTER
+ * ⚠️ On `acao: 'init'`, {@link PlanoDeModelos.novos} is the listing's COMPLETE
+ * model set and {@link PlanoDeModelos.modelList} is empty; on `acao: 'update'`,
+ * `novos` is the delta for `add_model` and `modelList` is the FULL
+ * `update_tier_variation.model_list`. `add_model` runs AFTER
  * `update_tier_variation`, because a new combination's position has to exist
  * before a model can be placed on it (`error_param: Model tier_index error`).
+ *
+ * ⚠️ `novos` and `atualizarSku` may be longer than ONE call takes: they are sent
+ * through {@link emPartesDeModelos}. On `init` the first part goes in
+ * `init_tier_variation` and every other one in its own `add_model`. `modelList` is
+ * never cut — it is a full-list replace.
  */
 export interface PlanoDeModelos {
   readonly acao: 'init' | 'update' | 'nenhuma';
@@ -1460,7 +1474,7 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
       problema(
         'model',
         MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais,
-        `${String(modelos.length)} modelos; a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por item.`,
+        `${String(modelos.length)} variações; a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por anúncio.`,
       ),
     );
   }
@@ -1507,6 +1521,50 @@ export function requisicaoDeModelo(modelo: ModeloMontado): ShopeeModelRequest {
     ...(modelo.model_sku === undefined ? {} : { model_sku: modelo.model_sku }),
     ...(modelo.gtin_code === undefined ? {} : { gtin_code: modelo.gtin_code }),
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  The two model bounds                                                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Cut a model list into the parts ONE Shopee call takes
+ * (`SHOPEE_MODEL_MAX_PER_CALL`), order kept. An empty list has no part.
+ *
+ * ⚠️ Two readers, one cut: `passosDoLegDeModelos` counts the calls with it and
+ * `aplicarModelos` sends them with it, so a dry run cannot announce another number
+ * of calls than the publish makes. Never for `update_tier_variation.model_list`: a
+ * part of a full-list replace DROPS the models of the others.
+ */
+export function emPartesDeModelos<T>(modelos: readonly T[]): readonly (readonly T[])[] {
+  const partes: (readonly T[])[] = [];
+  for (let i = 0; i < modelos.length; i += SHOPEE_MODEL_MAX_PER_CALL) {
+    partes.push(modelos.slice(i, i + SHOPEE_MODEL_MAX_PER_CALL));
+  }
+  return partes;
+}
+
+/**
+ * Would this leg leave the listing with more models than an item may have?
+ *
+ * {@link montarTiers} counts OUR children alone. On an update the listing also
+ * keeps every live model no child binds, so 60 children beside 50 of the seller's
+ * own are 110 — a total only the FRESH reading can show. Asked before the first
+ * write: the new models go out in parts, and a listing past the ceiling would
+ * otherwise take the first part and be refused on the second.
+ */
+export function problemaDoTetoDeModelos(plano: PlanoDeModelos): ProblemaDeBloqueio | null {
+  if (plano.acao !== 'update') return null;
+  const vivos = plano.modelList.length;
+  const novos = plano.novos.length;
+  if (vivos + novos <= SHOPEE_MODEL_MAX_PER_ITEM) return null;
+  return problema(
+    'model',
+    MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais,
+    `O anúncio ficaria com ${String(vivos + novos)} variações: ${String(vivos)} já na Shopee ` +
+      `(${String(plano.modelosSemFilho.length)} sem produto no ERP) e ${String(novos)} a criar; ` +
+      `a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por anúncio.`,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
