@@ -138,6 +138,8 @@ describe('top-products query', () => {
         ],
       },
     ]);
+    // An infinite quantity counts as one invalid line instead of breaking the total.
+    expect(JSON.stringify(stages[6]!.args)).toContain(String(Number.MAX_VALUE));
   });
 
   it.each([
