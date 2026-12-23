@@ -137,6 +137,12 @@ export interface ClaimAuditada {
 export interface EntradaAuditoriaMl {
   /** The ML orders audited: the ones this devolução returns, or all of the sale's. */
   orderIds: readonly string[];
+  /**
+   * Do {@link orderIds} come from the `orderML` mirror? `false` when the pedido's
+   * `numero` stood in for it: on a pack sale that is the PACK id, so a claim search by
+   * it may have asked about no real order.
+   */
+  pedidosConfirmados: boolean;
   /** Which of the two {@link orderIds} is (`escopoAuditoria.ts`). */
   escopo: EscopoAuditoriaDevolucao;
   claims: readonly ClaimAuditada[];
@@ -811,8 +817,9 @@ function semRepetir(valores: Iterable<string>): string[] {
 
 /**
  * Does Mercado Livre show a return or a claim for this sale? See `temDevolucao` in the
- * shared contract. An impact already found is proof on its own. With no order id
- * nothing was searched, so an empty claim list proves nothing.
+ * shared contract. An impact already found is proof on its own. An empty claim list
+ * proves something only when real orders were searched: not with no order id, nor with
+ * ids the mirror does not confirm.
  */
 function temDevolucaoNoMl(
   entrada: EntradaAuditoriaMl,
@@ -825,7 +832,8 @@ function temDevolucaoNoMl(
   ) {
     return true;
   }
-  return entrada.orderIds.length === 0 || !entrada.claimsCompletas.ok ? null : false;
+  const buscou = entrada.orderIds.length > 0 && entrada.pedidosConfirmados;
+  return buscou && entrada.claimsCompletas.ok ? false : null;
 }
 
 /**

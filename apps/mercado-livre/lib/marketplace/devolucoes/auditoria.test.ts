@@ -169,6 +169,7 @@ function faturamento(...linhas: Record<string, unknown>[]): LeituraMl<MlBillingO
 function entrada(over: Partial<EntradaAuditoriaMl> = {}): EntradaAuditoriaMl {
   return {
     orderIds: [ORDER],
+    pedidosConfirmados: true,
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     claims: [claimAuditada()],
     claimsCompletas: ok(true as const),
@@ -1124,6 +1125,9 @@ describe('temDevolucao — does ML show a return for the sale at all?', () => {
     const incompleta = falha(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal);
     expect(tem({ ...semClaim, claimsCompletas: incompleta })).toBeNull();
     expect(tem({ ...semClaim, orderIds: [] })).toBeNull();
+    expect(tem({ ...semClaim, pedidosConfirmados: false })).toBeNull();
+    // A claim found by a guessed id is still a claim.
+    expect(tem({ pedidosConfirmados: false })).toBe(true);
   });
 });
 

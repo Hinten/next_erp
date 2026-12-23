@@ -1107,7 +1107,12 @@ function leituras(e: EntradaAuditoriaShopee): Leitura<unknown>[] {
 
 /**
  * Does Shopee show a return for this order? See `temDevolucao` in the shared
- * contract. An impact already found is proof on its own, whatever lists no return.
+ * contract. An impact already found is proof on its own, whatever lists no return, and
+ * so is the buyer's refund debited in the escrow: a waiting half keeps those amounts in
+ * its `previa`, never in `itens`.
+ *
+ * `false` needs the escrow to have SAID so. An absent `return_order_sn_list` (the only
+ * list of an order's returns) or `order_income` is silence, not an empty answer.
  *
  * ⚠️ A CANCELLED order answers `null`, never `false`: a failed delivery coming back
  * to the seller opens no `return_sn`, and it can still cost money.
@@ -1125,9 +1130,11 @@ function temDevolucaoNaShopee(
   }
   const status = e.statusPedido.ok ? e.statusPedido.valor : null;
   if (status === SHOPEE_ORDER_STATUS.toReturn) return true;
-  // The escrow's `return_order_sn_list` is the only list of an order's returns.
-  if (!e.escrow.ok || status === null || status === SHOPEE_ORDER_STATUS.cancelled) return null;
-  return false;
+  if (!e.escrow.ok) return null;
+  const { order_income: income, return_order_sn_list: lista } = e.escrow.valor;
+  if (income !== null && reembolsoNoEscrow(income, tarifasDoEscrow(income))) return true;
+  if (income === null || lista === null) return null;
+  return status === null || status === SHOPEE_ORDER_STATUS.cancelled ? null : false;
 }
 
 /**

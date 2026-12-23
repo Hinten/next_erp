@@ -1254,8 +1254,14 @@ describe('reputação — a presença do pedido nas métricas', () => {
 
 describe('temDevolucao — a Shopee mostra devolução para o pedido?', () => {
   const tem = (over: Partial<EntradaAuditoriaShopee>) =>
-    montarResultadoAuditoriaShopee(entrada({ devolucoes: [], ...over })).temDevolucao;
+    montarResultadoAuditoriaShopee(
+      entrada({ devolucoes: [], ...comLista({ reverse_shipping_fee: 0 }), ...over }),
+    ).temDevolucao;
   const status = (valor: string | null) => ({ statusPedido: ok(valor) });
+  /** An escrow that ANSWERS the question: it lists no return. */
+  function comLista(income: Record<string, unknown> | null): Partial<EntradaAuditoriaShopee> {
+    return { escrow: ok<ShopeeEscrowDetail>(escrow(income, { return_order_sn_list: [] })) };
+  }
 
   it('um return_sn, ou TO_RETURN antes de haver um, é sim', () => {
     expect(montarResultadoAuditoriaShopee(entrada()).temDevolucao).toBe(true);
@@ -1269,11 +1275,21 @@ describe('temDevolucao — a Shopee mostra devolução para o pedido?', () => {
     );
   });
 
+  it('o reembolso do comprador debitado no escrow é sim, com a lista vazia ou ausente', () => {
+    const debitado = { reverse_shipping_fee: 0, seller_return_refund: -40 };
+    expect(tem(comLista(debitado))).toBe(true);
+    expect(tem(comEscrow(debitado))).toBe(true);
+  });
+
   it('tudo lido e nada encontrado é o ÚNICO não', () => {
     expect(tem({})).toBe(false);
+    // A zero-filled refund is no refund.
+    expect(tem(comLista({ seller_return_refund: 0 }))).toBe(false);
   });
 
   it.each<[string, Partial<EntradaAuditoriaShopee>]>([
+    ['escrow sem `return_order_sn_list`', comEscrow({ reverse_shipping_fee: 0 })],
+    ['escrow sem `order_income`', comLista(null)],
     ['escrow que falhou', { escrow: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
     ['status que falhou', { statusPedido: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
     ['pedido que sumiu do get_order_detail', status(null)],

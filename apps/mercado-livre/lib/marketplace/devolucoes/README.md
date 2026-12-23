@@ -192,5 +192,6 @@ narrow a pack by), and it **stores nothing** — no incidente, no aviso, no re-c
 The stored audit still starts with the devolução, so one return never has two.
 
 `temDevolucao` decides between "here is what ML shows" and "ML shows none" (422
-`sem-devolucao-no-canal`). `false` needs a complete claim search over at least one
-order id; an incomplete one is `null`, shown as "could not verify".
+`sem-devolucao-no-canal`). `false` needs a complete claim search over order ids the
+`orderML` mirror confirms. An incomplete search is `null`, and so is one by `numero`
+(no mirror): on a pack sale that is the PACK id, so no real order was asked about.

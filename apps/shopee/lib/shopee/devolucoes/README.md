@@ -755,7 +755,9 @@ re-check. Storing one would leave the same return with two audits once the
 devolução is created.
 
 `temDevolucao` decides between "here is what Shopee shows" and "Shopee shows no
-return" (422 `sem-devolucao-no-canal`). `false` needs both the escrow (its
-`return_order_sn_list` is the only list of an order's returns) and the order status
-read, with nothing found. ⚠️ A CANCELLED order is `null`, never `false`: a failed
+return" (422 `sem-devolucao-no-canal`). `false` needs the order status and an escrow
+that answers: `order_income` present and `return_order_sn_list` (the only list of an
+order's returns) EMPTY, not absent. A buyer refund debited in the escrow is a yes.
+⚠️ Unverified on a BR wire: the page's sample and the SG sandbox send `[]` on an order
+with no return. If BR omits the key, such an order reads "could not tell". ⚠️ A CANCELLED order is `null`, never `false`: a failed
 delivery coming back opens no `return_sn` and can still cost money.

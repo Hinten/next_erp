@@ -205,6 +205,22 @@ describe('criarLeitorAuditoriaMl', () => {
     expect(r.referencias.orderIds).toEqual([PACK]);
   });
 
+  it('an empty claim search is a "no return" only for ids the mirror confirms', async () => {
+    const ler = async (espelho: Parameters<typeof fakeDb>[0]) => {
+      const api = fakeApi();
+      const db = fakeDb(espelho);
+      const r = await criarLeitorAuditoriaMl({ db, criarApi: async () => api })({
+        ...alvo,
+        entrada: null,
+      });
+      expect(api.searchClaims).toHaveBeenCalled();
+      return r.temDevolucao;
+    };
+    expect(await ler({ [`pedidos/${PEDIDO}/orderML`]: { [ORDER_A]: {} } })).toBe(false);
+    // `numero` is the PACK id here: no real order was searched.
+    expect(await ler({})).toBeNull();
+  });
+
   it("adds the claims of the origin's ML claim incidentes the search missed — and only those", async () => {
     const db = fakeDb({
       [`pedidos/${PEDIDO}/orderML`]: { [ORDER_A]: {} },
