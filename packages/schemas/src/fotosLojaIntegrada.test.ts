@@ -19,6 +19,7 @@ import {
   resolverEmEnvioLi,
   resultadoDasRecusadasLi,
   semFotoApagadaLi,
+  temFotoNossaNaLojaLi,
   type CandidataFotoLi,
   type DecisaoFotosLi,
   type FotoNaLojaLi,
@@ -1020,6 +1021,34 @@ describe('nossasNaLojaLi', () => {
   it('NEAR-MISS: an image under an id the record does not hold is not ours, whatever its place', () => {
     expect(nossasNaLojaLi(registro(), [{ id: 999, posicao: '0', principal: true }])).toEqual([]);
     expect(nossasNaLojaLi(null, [imagem(0)])).toEqual([]);
+  });
+});
+
+describe('temFotoNossaNaLojaLi', () => {
+  const comTabela = [{ arquivoId: 'T', idLi: 50, tabela: true }];
+  const TABELA_NA_LOJA: ImagemDoDetalheLi = { id: 50, posicao: '1', principal: false };
+
+  it.each([
+    ['posted by the last send', { novas: [postada(3)], naLoja: [] }],
+    ['known from the last look alone', { novas: [], naLoja: [naLoja(3)] }],
+    ['beside our size chart', { novas: [...comTabela, postada(3)], naLoja: [] }],
+    ['refused at the look, and shown since', { novas: [postada(3)], recusadas: [arquivoDe(3)] }],
+  ])('EQUAL: a product photo of ours that stands, %s ⇒ yes', (_caso, over) => {
+    const imagens = [imagemVelha(901), TABELA_NA_LOJA, imagem(3)];
+    expect(temFotoNossaNaLojaLi(registro(over), ID_LI, imagens)).toBe(true);
+  });
+
+  it.each([
+    ['our size chart alone', { novas: comTabela, naLoja: [] }, [TABELA_NA_LOJA]],
+    ['a photo we posted that the store does not show', { novas: [postada(3)] }, []],
+    ['a photo a person put in the panel', {}, [imagemVelha(901)]],
+    ['the record of another store product', { idLi: ID_LI + 1 }, [imagem(3)]],
+  ])('NEAR-MISS: %s ⇒ no', (_caso, over, imagens) => {
+    expect(temFotoNossaNaLojaLi(registro(over), ID_LI, imagens)).toBe(false);
+  });
+
+  it('no record ⇒ no', () => {
+    expect(temFotoNossaNaLojaLi(null, ID_LI, [imagem(3)])).toBe(false);
   });
 });
 

@@ -260,10 +260,10 @@ describe('a ativação em produção — a válvula e o teto de variação', () 
     expect(valvulaPreco()).toMatchObject({ modo: 'on', canario: { tipo: 'todos' } });
   });
 
-  it('22 — PAR: o teto padrão é 50 % nos dois sentidos; um valor válido é lido como está', () => {
-    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '');
-    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '');
-    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 50, maxQuedaPct: 50 });
+  it('22 — PAR: por padrão só a QUEDA tem teto (50 %), a alta não tem nenhum; um valor válido é lido como está', () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
     vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '20');
     vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '10');
     expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 20, maxQuedaPct: 10 });
@@ -273,13 +273,16 @@ describe('a ativação em produção — a válvula e o teto de variação', () 
     vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '0');
     vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '');
     expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '20');
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '0');
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 20, maxQuedaPct: null });
   });
 
-  it('24 — ⛔ QUASE-IGUAL: vazio, não inteiro e negativo caem no PADRÃO — um erro de digitação nunca remove a guarda', () => {
-    for (const bruto of ['', 'abc', '-5', '1.5']) {
+  it('24 — ⛔ QUASE-IGUAL: vazio, não inteiro e negativo caem no PADRÃO — um erro de digitação nunca remove o teto da QUEDA (nem inventa um para a alta)', () => {
+    for (const bruto of ['', '   ', 'abc', '-5', '1.5']) {
       vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', bruto);
       vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', bruto);
-      expect(limitesDeVariacaoPreco(), bruto).toEqual({ maxAltaPct: 50, maxQuedaPct: 50 });
+      expect(limitesDeVariacaoPreco(), bruto).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
     }
   });
 });

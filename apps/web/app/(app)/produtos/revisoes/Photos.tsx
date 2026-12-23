@@ -14,11 +14,14 @@ import {
   SimpleGrid,
   Stack,
   Text,
+  UnstyledButton,
 } from '@mantine/core';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { IconPhoto } from '@tabler/icons-react';
 import { z } from 'zod';
 import { fotoSchema, type Foto } from '@delfrance/schemas';
+import { useFotoOriginal } from '@/components/photo-manager/FotoViewerModal';
+import { ImageViewerModal } from '@/components/photo-manager/ImageViewerModal';
 import { useAuth } from '@/lib/auth';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { fotoArquivoIdCandidates, useProdutoFotoUrl } from '@/lib/produtos/fotoCapa';
@@ -26,29 +29,57 @@ import { consoleApi, errorMessage } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
 import { optionName, useGrupos } from './variationNames';
 
-function Thumbnail({ id }: { id: string }) {
+/** A staged photo's bytes, shared by its thumbnail and the viewer. `null` reads nothing. */
+function usePrivatePhoto(id: string | null) {
   const { user } = useAuth();
   const { data, isError } = useQuery({
     queryKey: ['erpMcp', user?.uid, 'photo', id],
-    queryFn: () => consoleApi.photo(id),
-    enabled: Boolean(user),
+    queryFn: () => consoleApi.photo(id!),
+    enabled: Boolean(user) && id !== null,
     retry: false,
+    // The bytes behind an uploadId never change: zooming must not fetch them again.
+    staleTime: Infinity,
     gcTime: 0,
   });
+  return { url: data ? 'data:image/jpeg;base64,' + data.base64 : null, isError };
+}
+
+/** Opens the viewer on a photo. `label` names the button, unique on the screen. */
+type Zoom = { label: string; open: () => void };
+
+function Zoomable({ zoom, children }: { zoom: Zoom | undefined; children: React.ReactNode }) {
+  if (!zoom) return children;
+  return (
+    <UnstyledButton
+      type="button"
+      onClick={zoom.open}
+      aria-label={zoom.label}
+      aria-haspopup="dialog"
+      style={{ display: 'block', width: '100%', cursor: 'zoom-in' }}
+    >
+      {children}
+    </UnstyledButton>
+  );
+}
+
+function Thumbnail({ id, zoom }: { id: string; zoom?: Zoom }) {
+  const { url, isError } = usePrivatePhoto(id);
   return (
     <Stack gap={4}>
       {isError ? (
         <Text size="sm" c="red">
           Foto indisponível ou expirada.
         </Text>
-      ) : data ? (
-        <Image
-          src={'data:image/jpeg;base64,' + data.base64}
-          alt="Foto privada para conferência"
-          radius="sm"
-          mah={375}
-          fit="contain"
-        />
+      ) : url ? (
+        <Zoomable zoom={zoom}>
+          <Image
+            src={url}
+            alt="Foto privada para conferência"
+            radius="sm"
+            mah={375}
+            fit="contain"
+          />
+        </Zoomable>
       ) : (
         <Loader size="xs" />
       )}
@@ -59,13 +90,57 @@ function Thumbnail({ id }: { id: string }) {
   );
 }
 
-export function Photos({ ids }: { ids: string[] }) {
+/** A photo in a review gallery: staged by the agent, or already in the catalog. */
+type Shown = { uploadId: string } | { foto: Foto };
+
+/** One gallery's fullscreen viewer. Closed (`pos` null), it reads nothing. */
+function Viewer({
+  photos,
+  pos,
+  onChange,
+}: {
+  photos: Shown[];
+  pos: number | null;
+  onChange: (pos: number | null) => void;
+}) {
+  const shown = pos === null ? null : (photos[pos] ?? null);
+  const staged = usePrivatePhoto(shown && 'uploadId' in shown ? shown.uploadId : null);
+  const original = useFotoOriginal(
+    getFirebaseFirestore(),
+    shown && 'foto' in shown ? shown.foto : null,
+  );
+  const { url, loading } =
+    shown && 'uploadId' in shown
+      ? { url: staged.url, loading: !staged.url && !staged.isError }
+      : original;
   return (
-    <SimpleGrid cols={{ base: 1, sm: Math.min(2, ids.length) }}>
-      {ids.map((id) => (
-        <Thumbnail key={id} id={id} />
-      ))}
-    </SimpleGrid>
+    <ImageViewerModal
+      opened={shown !== null}
+      url={url}
+      loading={loading}
+      pos={pos ?? 0}
+      total={shown ? photos.length : 0}
+      onNavigate={(delta) => pos !== null && onChange(pos + delta)}
+      onClose={() => onChange(null)}
+    />
+  );
+}
+
+export function Photos({ ids }: { ids: string[] }) {
+  const [pos, setPos] = useState<number | null>(null);
+  return (
+    <>
+      <SimpleGrid cols={{ base: 1, sm: Math.min(2, ids.length) }}>
+        {ids.map((id, i) => (
+          <Thumbnail
+            key={id}
+            id={id}
+            zoom={{ label: `Ampliar foto ${i + 1}`, open: () => setPos(i) }}
+          />
+        ))}
+      </SimpleGrid>
+      <Viewer photos={ids.map((uploadId) => ({ uploadId }))} pos={pos} onChange={setPos} />
+    </>
   );
 }
 
@@ -82,7 +157,7 @@ export const photoOrderSchema = z.object({
   removidas: z.array(z.number().int().nonnegative()).default([]),
 });
 
-function ExistingPhoto({ foto }: { foto: Foto }) {
+function ExistingPhoto({ foto, zoom }: { foto: Foto; zoom: Zoom }) {
   const { photo, resolved } = useProdutoFotoUrl(
     getFirebaseFirestore(),
     fotoArquivoIdCandidates(foto),
@@ -95,7 +170,9 @@ function ExistingPhoto({ foto }: { foto: Foto }) {
       </Text>
     );
   return (
-    <Image src={photo.url} alt="Foto atual do cadastro" fit="contain" mah={220} loading="lazy" />
+    <Zoomable zoom={zoom}>
+      <Image src={photo.url} alt="Foto atual do cadastro" fit="contain" mah={220} loading="lazy" />
+    </Zoomable>
   );
 }
 
@@ -105,6 +182,18 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
     const foto = order.before[i];
     return foto ? [{ i, foto }] : [];
   });
+  const proposed = order.after.map((foto) => {
+    const matches = (item: { arquivoOuterRef?: string | null; variantePath?: string | null }) =>
+      item.arquivoOuterRef === foto.arquivoOuterRef && item.variantePath === foto.variantePath;
+    return {
+      foto,
+      index: order.before.findIndex(matches),
+      upload: order.fotosNovas.find(matches),
+    };
+  });
+  // Two galleries, two viewers: the arrows never cross from a kept photo to a removed one.
+  const [removedPos, setRemovedPos] = useState<number | null>(null);
+  const [pos, setPos] = useState<number | null>(null);
   return (
     <Stack gap="sm">
       {removed.length > 0 && (
@@ -113,13 +202,19 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
             Fotos removidas
           </Text>
           <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
-            {removed.map(({ i, foto }) => (
+            {removed.map(({ i, foto }, at) => (
               <Paper key={i} p="sm" withBorder bg="var(--mantine-color-red-light)">
                 <Stack gap="xs">
                   <Text size="sm" fw={600}>
                     Removida da posição {i + 1}
                   </Text>
-                  <ExistingPhoto foto={foto} />
+                  <ExistingPhoto
+                    foto={foto}
+                    zoom={{
+                      label: `Ampliar foto removida ${at + 1}`,
+                      open: () => setRemovedPos(at),
+                    }}
+                  />
                 </Stack>
               </Paper>
             ))}
@@ -133,22 +228,19 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
         </Text>
       )}
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
-        {order.after.map((foto, i) => {
-          const matches = (item: {
-            arquivoOuterRef?: string | null;
-            variantePath?: string | null;
-          }) =>
-            item.arquivoOuterRef === foto.arquivoOuterRef &&
-            item.variantePath === foto.variantePath;
-          const index = order.before.findIndex(matches);
-          const upload = order.fotosNovas.find(matches);
+        {proposed.map(({ foto, index, upload }, i) => {
+          const zoom = { label: `Ampliar foto ${i + 1}`, open: () => setPos(i) };
           return (
             <Paper key={i} p="sm" withBorder>
               <Stack gap="xs">
                 <Text size="sm" fw={600}>
                   {i + 1} · {index < 0 ? 'Foto nova' : 'Antes na posição ' + (index + 1)}
                 </Text>
-                {upload ? <Thumbnail id={upload.uploadId} /> : <ExistingPhoto foto={foto} />}
+                {upload ? (
+                  <Thumbnail id={upload.uploadId} zoom={zoom} />
+                ) : (
+                  <ExistingPhoto foto={foto} zoom={zoom} />
+                )}
                 <Text size="xs" c="dimmed">
                   {foto.variantePath ? optionName(grupos, foto.variantePath) : 'Todas as variações'}
                 </Text>
@@ -157,6 +249,12 @@ export function PhotoOrder({ order }: { order: z.infer<typeof photoOrderSchema> 
           );
         })}
       </SimpleGrid>
+      <Viewer photos={removed} pos={removedPos} onChange={setRemovedPos} />
+      <Viewer
+        photos={proposed.map(({ foto, upload }) => upload ?? { foto })}
+        pos={pos}
+        onChange={setPos}
+      />
     </Stack>
   );
 }

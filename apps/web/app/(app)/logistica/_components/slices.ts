@@ -57,6 +57,7 @@ export const SECTION = {
   enderecoOrigem: 'Endereço de origem',
   faixasCep: 'Faixas de CEP',
   horarios: 'Horários de corte',
+  agencias: 'Agências de postagem',
 } as const;
 
 export const LOGISTICA_SLICES: Record<LogisticaSlice['slug'], LogisticaSlice> = {
@@ -67,7 +68,7 @@ export const LOGISTICA_SLICES: Record<LogisticaSlice['slug'], LogisticaSlice> = 
     tituloNovo: 'Nova retirada na loja',
     descricao: 'Pontos de retirada (balcão) com horários de corte para disponibilidade.',
     novoLabel: 'Nova retirada',
-    extraExcluded: ['faixaCep', 'client_id', 'client_secret'],
+    extraExcluded: ['faixaCep', 'agenciasPadrao', 'client_id', 'client_secret'],
     sections: [SECTION.geral, SECTION.enderecoOrigem, SECTION.horarios],
   },
   motoboy: {
@@ -77,7 +78,7 @@ export const LOGISTICA_SLICES: Record<LogisticaSlice['slug'], LogisticaSlice> = 
     tituloNovo: 'Novo motoboy',
     descricao: 'Entrega local por motoboy — tarifas por faixa de CEP e horários de corte.',
     novoLabel: 'Novo motoboy',
-    extraExcluded: ['client_id', 'client_secret'],
+    extraExcluded: ['agenciasPadrao', 'client_id', 'client_secret'],
     sections: [SECTION.geral, SECTION.faixasCep, SECTION.horarios, SECTION.enderecoOrigem],
   },
   fob: {
@@ -87,7 +88,7 @@ export const LOGISTICA_SLICES: Record<LogisticaSlice['slug'], LogisticaSlice> = 
     tituloNovo: 'Novo frete FOB',
     descricao: 'Entrega organizada e paga pelo destinatário.',
     novoLabel: 'Novo FOB',
-    extraExcluded: ['faixaCep', 'client_id', 'client_secret'],
+    extraExcluded: ['faixaCep', 'agenciasPadrao', 'client_id', 'client_secret'],
     sections: [SECTION.geral, SECTION.enderecoOrigem, SECTION.horarios],
   },
   'melhor-envios': {
@@ -101,6 +102,6 @@ export const LOGISTICA_SLICES: Record<LogisticaSlice['slug'], LogisticaSlice> = 
     // client_id/client_secret are app-wide ME credentials (one registered ME
     // application), read from env on the server — not collected per-integration.
     extraExcluded: ['faixaCep', 'client_id', 'client_secret'],
-    sections: [SECTION.geral, SECTION.enderecoOrigem, SECTION.horarios],
+    sections: [SECTION.geral, SECTION.enderecoOrigem, SECTION.agencias, SECTION.horarios],
   },
 };

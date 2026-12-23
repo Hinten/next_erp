@@ -6,6 +6,8 @@ import type {
   ComprarEtiquetaStep,
 } from '../../src/melhor-envio/comprarEtiqueta';
 import {
+  MelhorEnvioEtiquetaNaoSubstituivelError,
+  MelhorEnvioHttpError,
   MelhorEnvioLabelTerminalError,
   MelhorEnvioTimeoutError,
 } from '../../src/melhor-envio/errors';
@@ -187,5 +189,103 @@ describe('comprarEtiqueta', () => {
     const d = deps(api, 'existing-label');
 
     await expect(comprarEtiqueta(d)).rejects.toMatchObject({ reason: 'suspended' });
+  });
+});
+
+describe('comprarEtiqueta — replacing a dead label', () => {
+  const substituindo = (api: ComprarEtiquetaApi) => ({
+    ...deps(api, 'old-label'),
+    substituir: true,
+    onSubstituicao: vi.fn(),
+  });
+
+  it.each([
+    ['canceled_at', order({ id: 'old-label', canceled_at: '2026-12-20 10:00:00' })],
+    ['status canceled', order({ id: 'old-label', status: 'canceled' })],
+    ['status expired', order({ id: 'old-label', status: 'expired' })],
+  ])('%s: reads the old label, then buys a new one and pays only for it', async (_r, antiga) => {
+    const api = makeApi();
+    vi.mocked(api.getOrder).mockImplementationOnce(async () => {
+      log.push('getOrder');
+      return antiga;
+    });
+    const d = substituindo(api);
+    const result = await comprarEtiqueta(d);
+
+    expect(log).toEqual([
+      'getOrder',
+      'addToCart',
+      'persist',
+      'checkout',
+      'generate',
+      'print',
+      'getOrder',
+    ]);
+    expect(api.getOrder).toHaveBeenNthCalledWith(1, 'old-label');
+    expect(d.onSubstituicao).toHaveBeenCalledWith(antiga);
+    expect(d.persistPrintLabelId).toHaveBeenCalledWith('new-label');
+    expect(api.checkout).toHaveBeenCalledTimes(1);
+    expect(api.checkout).toHaveBeenCalledWith(['new-label']);
+    expect(result.printLabelId).toBe('new-label');
+  });
+
+  // The old label was paid and generated in every real case: those stamps must
+  // not make the NEW label skip its own checkout.
+  it('the old paid_at / generated_at never carry over to the new label', async () => {
+    const api = makeApi();
+    vi.mocked(api.getOrder).mockResolvedValueOnce(
+      order({
+        id: 'old-label',
+        paid_at: '2026-12-01 10:00:00',
+        generated_at: '2026-12-01 10:01:00',
+        canceled_at: '2026-12-20 10:00:00',
+      }),
+    );
+    await comprarEtiqueta(substituindo(api));
+    expect(api.checkout).toHaveBeenCalledWith(['new-label']);
+    expect(api.generate).toHaveBeenCalledWith(['new-label']);
+  });
+
+  it.each([
+    ['a live label', { paid_at: 'x', generated_at: 'x', status: 'released' }, 'ativa'],
+    ['an unpaid label', { status: 'pending' }, 'nao-paga'],
+    ['a suspended label', { suspended_at: 'x' }, 'suspensa'],
+    [
+      'only expired_at filled',
+      { expired_at: 'x', paid_at: 'x', generated_at: 'x', status: 'released' },
+      'ativa',
+    ],
+    ['cancelled but posted', { canceled_at: 'x', posted_at: 'x' }, 'postada'],
+    ['another label', { id: 'other', canceled_at: 'x' }, 'indefinida'],
+  ])('NEAR-MISS: %s is never replaced', async (_r, campos, situacao) => {
+    const api = makeApi({
+      getOrder: vi.fn(async () => order({ id: 'old-label', ...campos })),
+    });
+    const d = substituindo(api);
+    const erro = await comprarEtiqueta(d).catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(MelhorEnvioEtiquetaNaoSubstituivelError);
+    expect(erro).toHaveProperty('situacao', situacao);
+    expect(api.addToCart).not.toHaveBeenCalled();
+    expect(api.checkout).not.toHaveBeenCalled();
+    expect(d.persistPrintLabelId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['timeout', new MelhorEnvioTimeoutError('x', { operacao: 'getOrder', timeoutMs: 10_000 })],
+    ['404', new MelhorEnvioHttpError('x', 404, null)],
+  ])('NEAR-MISS: a label that could not be read (%s) is never replaced', async (_r, falha) => {
+    const api = makeApi({ getOrder: vi.fn(async () => Promise.reject(falha)) });
+    await expect(comprarEtiqueta(substituindo(api))).rejects.toBe(falha);
+    expect(api.addToCart).not.toHaveBeenCalled();
+  });
+
+  it('NEAR-MISS: without the confirmation an expired label is refused, never paid again', async () => {
+    const api = makeApi({ getOrder: vi.fn(async () => order({ status: 'expired' })) });
+    await expect(comprarEtiqueta(deps(api, 'label-1'))).rejects.toMatchObject({
+      name: 'MelhorEnvioLabelTerminalError',
+      reason: 'expired',
+    });
+    expect(api.addToCart).not.toHaveBeenCalled();
+    expect(api.checkout).not.toHaveBeenCalled();
   });
 });

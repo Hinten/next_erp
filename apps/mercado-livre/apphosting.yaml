@@ -90,7 +90,8 @@ runConfig:
 #                                judges every listing and writes nothing; `on` writes
 #                                to the listings MERCADO_LIVRE_CANARIO_PRECO admits
 #                                (`*` = all; unset = none). MERCADO_LIVRE_PRECO_
-#                                VARIACAO_MAX_PCT bounds the move (default 30).
+#                                VARIACAO_MAX_PCT bounds a DECREASE, in percent
+#                                (default 30); a rise has no limit.
 #                                ⚠️ Set the same three in the functions codebase's
 #                                env, or the button and the job disagree. Plain env
 #                                vars in the console, not secrets. See

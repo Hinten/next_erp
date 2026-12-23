@@ -223,9 +223,12 @@ runConfig:
 #                           decides, writes nothing; `on` writes to the canary.
 #   SHOPEE_CANARIO_PRECO    blank = none, `*` = all, else
 #                           `<integracaoId>:<item_id>,…`.
-#   SHOPEE_PRECO_MAX_ALTA_PCT / SHOPEE_PRECO_MAX_QUEDA_PCT
-#                           the change cap vs the current Shopee price, % (default
-#                           50; an explicit 0 turns that side off).
+#   SHOPEE_PRECO_MAX_QUEDA_PCT
+#                           the cap on a price DROP vs the current Shopee price,
+#                           % (default 50; an explicit 0 turns it off).
+#   SHOPEE_PRECO_MAX_ALTA_PCT
+#                           OPTIONAL cap on an INCREASE, % (default 0 = none: an
+#                           increase of any size is sent).
 #                           ⚠️ All four are console variables (no `env:` row — a
 #                           `value: ''` row kills the build) and must ALSO be set,
 #                           to the SAME values, in functions/.env.deploy: the

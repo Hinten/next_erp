@@ -9,6 +9,7 @@ import { deleteDoc, getDocs, getDocsFromServer, type Firestore } from 'firebase/
 import { PERM } from '@delfrance/auth';
 
 import { membroUnicoDaRaizAmazon } from '@/lib/amazon/familia';
+import { lerParticaoAmazon } from '@/lib/amazon/leituraFamilia';
 import {
   LIMITE_FILHOS_DESVINCULO_AMAZON,
   lerVinculoAmazonDoProduto,
@@ -67,19 +68,6 @@ export function AmazonVinculosTab({ produtoId, ...resto }: VinculosAmazonProps) 
   );
 }
 
-/** One produto's whole `prodAmazon` subcollection: a handful of docs, so no filter. */
-async function lerParticao(
-  db: Firestore,
-  produtoId: string,
-  ler: typeof getDocs,
-): Promise<{ docs: DocVinculoAmazon[]; doCache: boolean }> {
-  const snap = await ler(prodAmazonCollection.ref(db, { produtoId }));
-  return {
-    docs: snap.docs.map((d) => ({ produtoId, linkId: d.id, dados: d.data() })),
-    doCache: snap.metadata.fromCache,
-  };
-}
-
 /** The links of every produto in `ids`, from the SERVER: offline it rejects. */
 async function lerVinculosDoServidor(
   db: Firestore,
@@ -88,7 +76,9 @@ async function lerVinculosDoServidor(
   const docs: DocVinculoAmazon[] = [];
   for (let i = 0; i < ids.length; i += LEITURAS_SIMULTANEAS) {
     const lote = await Promise.all(
-      ids.slice(i, i + LEITURAS_SIMULTANEAS).map((id) => lerParticao(db, id, getDocsFromServer)),
+      ids
+        .slice(i, i + LEITURAS_SIMULTANEAS)
+        .map((id) => lerParticaoAmazon(db, id, getDocsFromServer)),
     );
     docs.push(...lote.flatMap((particao) => particao.docs));
   }
@@ -110,7 +100,9 @@ function VinculosAmazon({ db, produtoId, produto, filhos }: VinculosAmazonProps)
       produto === null
         ? skipToken
         : async () => {
-            const particoes = await Promise.all(donos.map((id) => lerParticao(db, id, getDocs)));
+            const particoes = await Promise.all(
+              donos.map((id) => lerParticaoAmazon(db, id, getDocs)),
+            );
             return {
               docs: particoes.flatMap((particao) => particao.docs),
               doCache: particoes.some((particao) => particao.doCache),

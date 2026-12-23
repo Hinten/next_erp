@@ -21,7 +21,10 @@
  *  2. **At most one anchored label per fresh buy** — {@link ancorarEtiqueta}
  *     writes `printLabelId` only while the claim is still OURS and the stored
  *     anchor is still null (or already ours). A loser stops there, before any
- *     money moves; its only residue is an UNPAID cart item.
+ *     money moves; its only residue is an UNPAID cart item. A buy that REPLACES
+ *     a cancelled or expired label compares against that exact old label instead
+ *     of null, and swaps it in one commit: the pedido is never left without an
+ *     anchor, so a late notification for the old label finds no pedido.
  *  3. **No paid step from a stale run** — {@link garantirPosseCompraEtiqueta}
  *     runs before `checkout` and `generate`: the claim must still be ours, the
  *     request must still be inside {@link COMPRA_ETIQUETA_JANELA_PAGA_MS}, and
@@ -75,6 +78,12 @@ import {
 } from '@delfrance/integrations-freight-br';
 
 import { estadoAoAncorarNovaEtiqueta, resolverEstadoFinalCompraEtiqueta } from './estadoEtiqueta';
+import {
+  ancoraDe,
+  type MotivoRecusaSubstituicao,
+  motivoRecusaSubstituicao,
+  type SubstituicaoEtiqueta,
+} from './substituicaoEtiqueta';
 
 /**
  * How long a claim lives: the 300 s App Hosting request ceiling plus 60 s — so a
@@ -150,6 +159,20 @@ export class CompraEtiquetaAncoraMudouError extends Error {
   }
 }
 
+/**
+ * The pedido does not allow (any more) the replacement the operator confirmed.
+ * Raised by the swap, so BEFORE `checkout`: nothing was paid by this run.
+ */
+export class CompraEtiquetaSubstituicaoRecusadaError extends Error {
+  constructor(
+    readonly pedidoId: string,
+    readonly motivo: MotivoRecusaSubstituicao,
+  ) {
+    super(`Substituição de etiqueta recusada: ${motivo}.`);
+    this.name = 'CompraEtiquetaSubstituicaoRecusadaError';
+  }
+}
+
 /** What a request that acquired the claim carries through the buy. */
 export interface PosseCompraEtiqueta {
   readonly pedidoId: string;
@@ -161,6 +184,8 @@ export interface PosseCompraEtiqueta {
 export type ResultadoAdquirirCompraEtiqueta =
   | { readonly kind: 'pedido-ausente' }
   | { readonly kind: 'ocupado'; readonly leaseExpiraEmMs: number }
+  /** The confirmed replacement does not fit this pedido. No claim was taken. */
+  | { readonly kind: 'substituicao-recusada'; readonly motivo: MotivoRecusaSubstituicao }
   | {
       readonly kind: 'adquirido';
       readonly posse: PosseCompraEtiqueta;
@@ -206,21 +231,20 @@ export function leaseDe(raw: unknown, nowMs: number, pedidoId: string): LeaseLid
   return { dono, leaseExpiraEmMs };
 }
 
-/** `freteInicial.printLabelId` of a pedido snapshot's data, or `null`. */
-function ancoraDe(data: unknown): string | null {
-  if (data === null || typeof data !== 'object') return null;
-  const frete = (data as { freteInicial?: unknown }).freteInicial;
-  if (frete === null || typeof frete !== 'object') return null;
-  const id = (frete as { printLabelId?: unknown }).printLabelId;
-  return typeof id === 'string' && id.length > 0 ? id : null;
-}
-
 /** Raw nested state, without full-parsing a possibly legacy pedido. */
 function estadoDe(data: unknown): unknown {
   if (data === null || typeof data !== 'object') return undefined;
   const frete = (data as { freteInicial?: unknown }).freteInicial;
   if (frete === null || typeof frete !== 'object') return undefined;
   return (frete as { estado?: unknown }).estado;
+}
+
+/** The pedido stores the drop-off agency of the label it holds. */
+function temAgenciaGravada(data: unknown): boolean {
+  const frete = (data as { freteInicial?: { externalOptionData?: unknown } | null } | undefined)
+    ?.freteInicial;
+  const opcao = frete?.externalOptionData as { agency?: unknown } | null | undefined;
+  return opcao?.agency != null;
 }
 
 function refs(
@@ -258,6 +282,8 @@ export async function adquirirCompraEtiqueta(
     readonly inicioMs: number;
     readonly uid: string | null;
     readonly intFreteId: string | null;
+    /** Set when the operator confirmed replacing the pedido's label. */
+    readonly substituicao?: SubstituicaoEtiqueta | null;
   },
 ): Promise<ResultadoAdquirirCompraEtiqueta> {
   const { pedidoId } = args;
@@ -275,6 +301,10 @@ export async function adquirirCompraEtiqueta(
     const lease = claimSnap ? leaseDe(dadosDe(claimSnap), nowMs, pedidoId) : null;
     if (lease !== null && lease.dono !== dono && nowMs < lease.leaseExpiraEmMs) {
       return { kind: 'ocupado', leaseExpiraEmMs: lease.leaseExpiraEmMs } as const;
+    }
+    if (args.substituicao) {
+      const motivo = motivoRecusaSubstituicao(pedidoSnap.data(), args.substituicao);
+      if (motivo !== null) return { kind: 'substituicao-recusada', motivo } as const;
     }
 
     tx.set(
@@ -314,12 +344,30 @@ export async function adquirirCompraEtiqueta(
  * `aguardandoPostagem`. Each reset keeps the previous stock effect.
  * The reset survives a checkout failure; rolling it back could lose a webhook.
  * An idempotent same-label anchor above returns without reopening that label.
+ *
+ * `agency` is the drop-off agency the cart was inserted with. It is written HERE,
+ * with the label id, because the label is bound to it from now on: a run that
+ * fails at `checkout` never finalizes, and the one that resumes the label cannot
+ * know it. `null` (no agency in the cart payload) leaves the stored value alone,
+ * except on a replacement (below).
  * Dotted updates preserve all other siblings under `freteInicial`.
+ *
+ * With `substituicao`, the compare is against the OLD label instead of null, and
+ * the pedido's side of the rule (`motivoRecusaSubstituicao`) is re-derived from
+ * this callback's own read — Melhor Envio's side was read moments ago, outside.
+ * The old label's tracking code is cleared in the same commit: until the new
+ * label has one, the pedido must not show a code that belongs to the old label.
+ * Its agency goes the same way when the new cart named none: the old label may
+ * have been refused there. ⚠️ Only an agency that IS stored is cleared — writing
+ * the key otherwise would turn an empty `externalOptionData` into an object, and
+ * the Loja Integrada importer refills only an empty one.
  */
 export async function ancorarEtiqueta(
   db: Firestore,
   posse: PosseCompraEtiqueta,
   printLabelId: string,
+  agency: number | null = null,
+  substituicao: SubstituicaoEtiqueta | null = null,
 ): Promise<void> {
   const { claim, pedido } = refs(db, posse.pedidoId);
   await db.runTransaction(async (tx) => {
@@ -333,13 +381,22 @@ export async function ancorarEtiqueta(
     }
     const atual = ancoraDe(pedidoSnap.data());
     if (atual === printLabelId) return;
-    if (atual !== null) {
+    if (substituicao !== null) {
+      const motivo = motivoRecusaSubstituicao(pedidoSnap.data(), substituicao);
+      if (motivo !== null) {
+        throw new CompraEtiquetaSubstituicaoRecusadaError(posse.pedidoId, motivo);
+      }
+    } else if (atual !== null) {
       throw new CompraEtiquetaAncoraMudouError(posse.pedidoId, printLabelId, atual);
     }
     const estado = estadoAoAncorarNovaEtiqueta(estadoDe(pedidoSnap.data()));
+    const gravarAgencia =
+      agency !== null || (substituicao !== null && temAgenciaGravada(pedidoSnap.data()));
     tx.update(pedido, {
       'freteInicial.printLabelId': printLabelId,
+      ...(substituicao !== null ? { 'freteInicial.codRastreio': null } : {}),
       ...(estado !== null ? { 'freteInicial.estado': estado } : {}),
+      ...(gravarAgencia ? { 'freteInicial.externalOptionData.agency': agency } : {}),
     });
   });
 }
@@ -405,7 +462,6 @@ export async function finalizarCompraEtiqueta(
   resultado: {
     readonly printLabelId: string;
     readonly tracking: string | null;
-    readonly agency: number | null;
     readonly providerStatus: string | null;
   },
 ): Promise<ResultadoFinalizarCompraEtiqueta> {
@@ -420,9 +476,6 @@ export async function finalizarCompraEtiqueta(
       tx.update(pedido, {
         ...(estadoAtual !== estado ? { 'freteInicial.estado': estado } : {}),
         'freteInicial.codRastreio': resultado.tracking,
-        ...(resultado.agency !== null
-          ? { 'freteInicial.externalOptionData.agency': resultado.agency }
-          : {}),
       });
       finalizacao = { kind: 'vinculada', estado };
     }

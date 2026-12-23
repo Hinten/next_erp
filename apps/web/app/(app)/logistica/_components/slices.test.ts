@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { VINCULO_INT_FRETE_CONTA } from '@delfrance/schemas';
-import { SHARED_EXCLUDED } from './slices';
+import { LOGISTICA_SLICES, SECTION, SHARED_EXCLUDED } from './slices';
 
 /**
  * Every channel's conta back-reference on `int_frete` is server-owned — written
@@ -26,5 +26,15 @@ describe('SHARED_EXCLUDED', () => {
       'contaTikTokFreteOuterRef',
     ]);
     for (const k of refs) expect(SHARED_EXCLUDED).toContain(k);
+  });
+});
+
+describe('agenciasPadrao', () => {
+  it('is offered on the Melhor Envio slice only', () => {
+    for (const slice of Object.values(LOGISTICA_SLICES)) {
+      const visivel = !slice.extraExcluded.includes('agenciasPadrao');
+      expect(visivel).toBe(slice.slug === 'melhor-envios');
+      expect(slice.sections.includes(SECTION.agencias)).toBe(visivel);
+    }
   });
 });

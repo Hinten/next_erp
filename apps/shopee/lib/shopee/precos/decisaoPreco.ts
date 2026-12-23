@@ -21,7 +21,7 @@
  * | G4 | every fresh model's currency | a non-null one ≠ the conta's ⇒ `falhar moeda-divergente` |
  * | G5 | per row | no target price ⇒ `preco-nao-encontrado`; the fold says equal ⇒ `preco-igual` |
  * | G6 | per row, only without `baixarPreco` | unreadable current ⇒ `preco-atual-ilegivel`; a decrease ⇒ `preco-menor-bloqueado` |
- * | G6b | every would-be-sent row with a readable current price | a change past the configured cap (`opts.limites`) ⇒ `falhar variacao-suspeita` on the would-be-sent rows |
+ * | G6b | every would-be-sent row with a readable current price | a change past the cap of its direction (`opts.limites`; by default only a DROP has one) ⇒ `falhar variacao-suspeita` on the would-be-sent rows |
  * | G7 | EVERY fresh model | the max/min ratio after the write exceeds the multiple ⇒ `falhar razao-de-precos-excedida` on the would-be-sent rows |
  * | G8 | the surviving rows | the body |
  *
@@ -53,12 +53,17 @@
  *
  * ## The change cap (G6b) — the production switch-on's second line
  *
- * A target that moves a model's price past a configured percentage of what
+ * A target that drops a model's price past a configured percentage of what
  * Shopee shows NOW is far more likely a wrong tabela row than a real repricing,
- * and a wrong price costs money on every sale until someone notices. So the
+ * and too low a price costs money on every sale until someone notices. So the
  * whole item is refused — like the ratio, the item is the unit — and the
- * operator reads `variacao-suspeita` with both prices on the row. "Past" is
- * strict: exactly `+maxAltaPct` % passes. A row whose current price is
+ * operator reads `variacao-suspeita` with both prices on the row.
+ *
+ * Each direction has its own cap and `null` means none. By default only DROPS
+ * are capped (50 %) and an increase of any size is sent; an increase cap exists
+ * only when `SHOPEE_PRECO_MAX_ALTA_PCT` sets one. So under the defaults this
+ * gate speaks only with `baixarPreco` — without it G6 already held every drop.
+ * "Past" is strict: exactly `−maxQuedaPct` % passes. A row whose current price is
  * unreadable is NOT judged (there is nothing to compare; it only reaches here
  * with `baixarPreco`). Absent `opts.limites` (the tests that predate it) there
  * is no cap; every production caller passes the env's.

@@ -376,11 +376,14 @@ must agree:
   Only the exact string `on` writes.
 - **`SHOPEE_CANARIO_PRECO`** — blank = none, `*` = all, else
   `<integracaoId>:<item_id>,…`. A malformed entry names nothing.
-- **`SHOPEE_PRECO_MAX_ALTA_PCT`** / **`SHOPEE_PRECO_MAX_QUEDA_PCT`** — the
-  change cap against the CURRENT Shopee price, default 50 each, strict; a
-  listing with any model past it is refused whole (`falha variacao-suspeita`,
-  no link stamp). Blank, non-integer or negative = the default; an explicit
-  `0` turns that direction off.
+- **`SHOPEE_PRECO_MAX_QUEDA_PCT`** — the cap on a DROP against the CURRENT
+  Shopee price, default 50, strict; a listing with any model past it is refused
+  whole (`falha variacao-suspeita`, no link stamp). Blank, non-integer or
+  negative = the default; an explicit `0` turns it off.
+- **`SHOPEE_PRECO_MAX_ALTA_PCT`** — an OPTIONAL cap on an INCREASE, same
+  refusal. Unset, blank, malformed or `0` = no cap: an increase of any size is
+  sent (the default since 2026-12-23; it was 50). ⚠️ A value already written in
+  a home still wins over the default, so remove a leftover `=50` line there.
 
 Step 13 itself deliberately added no valve (every price job is an
 operator's start through `/atualizar-precos`, and that route already refuses
@@ -604,9 +607,10 @@ the wipe. Create `apps/shopee/functions/.env.deploy` (gitignored):
 # writes to the canary only. Set the SAME values in App Hosting.
 # SHOPEE_MODO_PRECO=dry-run
 # SHOPEE_CANARIO_PRECO=<integracaoId>:<item_id>
-# The change cap vs the CURRENT Shopee price, % (default 50; 0 = that side off).
-# SHOPEE_PRECO_MAX_ALTA_PCT=50
+# The change cap vs the CURRENT Shopee price, %. Only DROPS are capped by default
+# (50; 0 = off). ALTA is an optional cap on INCREASES (0 = none, the default).
 # SHOPEE_PRECO_MAX_QUEDA_PCT=50
+# SHOPEE_PRECO_MAX_ALTA_PCT=0
 # Anchors the job PLANS per dispatch, clamped to [1, 50].
 # SHOPEE_PRICE_PAGE_LIMIT=25
 # Listings the job SENDS per dispatch, clamped to [1, 10]. ⚠️ The default IS

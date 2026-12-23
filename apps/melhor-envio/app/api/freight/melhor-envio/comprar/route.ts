@@ -31,6 +31,15 @@
  * still accepted (older tabs send it) and ignored: a value the pedido does not
  * hold could only resume a label from a frete that was cleared or changed.
  *
+ * **Buying over a cancelled or expired label.** Without `substituirEtiqueta` a
+ * buy only ever RESUMES the pedido's label, and a dead one is a 409. With it —
+ * the id the operator saw and confirmed — the run stays inside the same claim
+ * and, in this order: compares that id with the pedido's own label; asks Melhor
+ * Envio about the pedido's label (a failed read ends the run); inserts the new
+ * cart item; swaps the anchor in one compare-and-set commit; and only then pays.
+ * The id is never used to look anything up. A failure after the swap leaves the
+ * NEW, unpaid label anchored, and an ordinary buy resumes it.
+ *
  * Who may buy: `frete.read` to call the route, plus `pedido.write` or
  * `frete.write` (`podeComprarEtiqueta`) — a 403 `ME_COMPRA_SEM_PERMISSAO` before
  * anything is read otherwise. It used to be `frete.write` alone, which the
@@ -47,6 +56,8 @@ import {
   type ComprarEtiquetaApi,
   type ComprarEtiquetaStep,
   MelhorEnvioTimeoutError,
+  type Order,
+  situacaoDaEtiqueta,
 } from '@delfrance/integrations-freight-br';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
@@ -57,6 +68,7 @@ import {
   CompraEtiquetaAncoraMudouError,
   CompraEtiquetaJanelaEsgotadaError,
   CompraEtiquetaPossePerdidaError,
+  CompraEtiquetaSubstituicaoRecusadaError,
   ehDesfechoPagoIncerto,
   type EtapaPagaCompraEtiqueta,
   finalizarCompraEtiqueta,
@@ -72,7 +84,9 @@ import {
   etiquetaDesvinculadaResponse,
   isMelhorEnvioError,
   melhorEnvioErrorResponse,
+  pedidoRecusouSubstituicaoResponse,
 } from '@/lib/freight/respond';
+import type { SubstituicaoEtiqueta } from '@/lib/freight/substituicaoEtiqueta';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -83,6 +97,8 @@ const bodySchema = z.object({
   cartPayload: cartInsertRequestSchema,
   // Accepted for older tabs, IGNORED — the anchor is read from the pedido (#1677).
   printLabelId: z.string().nullable().optional(),
+  // The label the operator confirmed replacing: compared, never looked up.
+  substituirEtiqueta: z.string().min(1).nullable().optional(),
 });
 
 export async function POST(req: Request): Promise<NextResponse> {
@@ -115,7 +131,9 @@ export async function POST(req: Request): Promise<NextResponse> {
       { status: 400 },
     );
   }
-  const { intFreteId, pedidoId, cartPayload } = parsed.data;
+  const { intFreteId, pedidoId, cartPayload, substituirEtiqueta } = parsed.data;
+  const substituicao: SubstituicaoEtiqueta | null =
+    substituirEtiqueta != null ? { anterior: substituirEtiqueta, intFreteId } : null;
 
   const db = getAdminFirestore();
 
@@ -129,11 +147,15 @@ export async function POST(req: Request): Promise<NextResponse> {
     inicioMs,
     uid: auth.caller.uid,
     intFreteId,
+    substituicao,
   });
   if (aquisicao.kind === 'pedido-ausente') {
     return NextResponse.json({ error: `Pedido ${pedidoId} não encontrado.` }, { status: 404 });
   }
   if (aquisicao.kind === 'ocupado') return compraEmAndamentoResponse(aquisicao.leaseExpiraEmMs);
+  if (aquisicao.kind === 'substituicao-recusada') {
+    return pedidoRecusouSubstituicaoResponse(aquisicao.motivo);
+  }
   const { posse } = aquisicao;
 
   let finalizado = false;
@@ -143,6 +165,12 @@ export async function POST(req: Request): Promise<NextResponse> {
   let etapaIncerta: EtapaPagaCompraEtiqueta | null = null;
   // The buy step running when Melhor Envio answered — only for the refusal log.
   let etapaMe: ComprarEtiquetaStep | null = null;
+  // The old label as Melhor Envio reported it, for the replacement log.
+  let anterior: Order | null = null;
+  // This run created the label — a first buy or a replacement. False on a resume,
+  // whose label keeps the agency it was created with, whatever `cartPayload`
+  // says: the browser is told so.
+  let etiquetaCriada = false;
 
   try {
     const ctx = await loadMelhorEnvioContext(db, intFreteId);
@@ -169,27 +197,39 @@ export async function POST(req: Request): Promise<NextResponse> {
       generate: pago('generate', (ids) => ctx.api.generate(ids)),
     };
 
+    // The drop-off agency the operator picked (#377). Auto-resolved agencies
+    // (payload without one) are not recorded, only an explicit client-set value.
+    const agency = (cartPayload as { agency?: unknown }).agency;
     const result = await comprarEtiqueta({
       api,
       printLabelId: aquisicao.printLabelIdAncorado,
       buildCartPayload: () => cartPayload,
-      // Anti-loss anchor, now a compare-and-set against the claim (#1677).
-      persistPrintLabelId: (id) => ancorarEtiqueta(db, posse, id),
+      // Anti-loss anchor, now a compare-and-set against the claim (#1677). It runs
+      // only for a NEW label, so a resume can never overwrite the agency stored.
+      persistPrintLabelId: async (id) => {
+        etiquetaCriada = true;
+        await ancorarEtiqueta(
+          db,
+          posse,
+          id,
+          typeof agency === 'number' ? agency : null,
+          substituicao,
+        );
+        if (anterior !== null) registrarSubstituicao(pedidoId, auth.caller.uid, anterior, id);
+      },
+      substituir: substituicao !== null,
+      onSubstituicao: (order) => {
+        anterior = order;
+      },
       onProgress: (etapa) => {
         etapaMe = etapa;
       },
     });
 
-    // Persist the drop-off agency the buy carried (#377) so the operator's
-    // picker choice survives onto the doc (`externalOptionData.agency`) and a
-    // later re-buy/reprint sees it. Auto-resolved agencies (payload without
-    // one) don't reach here — only an explicit client-set value is recorded.
-    const agency = (cartPayload as { agency?: unknown }).agency;
     const finalizacao = await finalizarCompraEtiqueta(db, posse, {
       printLabelId: result.printLabelId,
       tracking: result.tracking,
       providerStatus: result.order.status ?? null,
-      agency: typeof agency === 'number' ? agency : null,
     });
     finalizado = true;
 
@@ -208,6 +248,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       printUrl: result.printUrl,
       tracking: result.tracking,
       estado: finalizacao.estado,
+      retomada: !etiquetaCriada,
     });
   } catch (err) {
     if (
@@ -216,6 +257,9 @@ export async function POST(req: Request): Promise<NextResponse> {
       err instanceof CompraEtiquetaAncoraMudouError
     ) {
       return compraEtiquetaErrorResponse(err);
+    }
+    if (err instanceof CompraEtiquetaSubstituicaoRecusadaError) {
+      return pedidoRecusouSubstituicaoResponse(err.motivo);
     }
     // A paid step that failed in transit gets the "outcome unknown" answer —
     // except a timeout of that step, whose own coded 504 already says it.
@@ -230,6 +274,30 @@ export async function POST(req: Request): Promise<NextResponse> {
     // `finalizar` already deleted the claim in its own commit.
     if (!finalizado && etapaIncerta === null) await liberarSemMascarar(db, posse);
   }
+}
+
+/**
+ * One structured line per replacement: the pedido keeps only the new label, so
+ * this (with the pedido's own change history) is how the old one is found again.
+ */
+function registrarSubstituicao(
+  pedidoId: string,
+  uid: string | null,
+  anterior: Order,
+  novaEtiqueta: string,
+): void {
+  // eslint-disable-next-line no-console -- a normal outcome worth finding later, not a warning
+  console.info(
+    JSON.stringify({
+      pedidoId,
+      uid,
+      etiquetaAnterior: anterior.id,
+      situacaoAnterior: situacaoDaEtiqueta(anterior, anterior.id),
+      novaEtiqueta,
+      severity: 'INFO',
+      message: '[melhor-envio/comprar] etiqueta substituída no pedido',
+    }),
+  );
 }
 
 /**
