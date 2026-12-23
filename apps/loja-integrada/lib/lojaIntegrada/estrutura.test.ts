@@ -478,6 +478,11 @@ const ROTAS_SEM_CHAMADA_LI: readonly (readonly [string, string])[] = [
   [`${PASTA_DAS_IMPORTACOES}/[jobId]/itens/route.ts`, NUCLEO_DO_JOB],
   [`${PASTA_DAS_IMPORTACOES}/[jobId]/revisao/route.ts`, NUCLEO_DA_LISTA_REVISAO],
   [`${PASTA_DA_CONTA}/pedidos/importar/[solicitacaoId]/route.ts`, NUCLEO_PEDIDO_MANUAL],
+  // What became of a push's price sends (outside the conta folder): one `getAll` by id.
+  [
+    'app/api/marketplace/loja-integrada/enviar-precos/resultados/route.ts',
+    'lib/lojaIntegrada/preco/resultadosPrecoLi.ts',
+  ],
 ];
 
 /** The product import's dispatch (step 9): one slice of a job, run by the reads queue. */

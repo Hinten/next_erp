@@ -2021,6 +2021,10 @@ export * from './precoErpLojaIntegrada';
 // backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './precoManualLojaIntegrada';
 
+// Admin-only / default-deny (NOT in ALL_DOMAINS): the saved result of one Loja Integrada price send,
+// and the wire contract of the route that reads it. Bare, for the reason above.
+export * from './resultadoPrecoLojaIntegrada';
+
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
 // URL slug; the description with the size chart; the photo list, its record and its decision; and one
 // canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and

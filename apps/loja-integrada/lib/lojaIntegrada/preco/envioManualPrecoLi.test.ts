@@ -173,6 +173,10 @@ describe('the tasks, whole', () => {
         ['f1', 'pai-1', '101'],
         ['f2', 'pai-1', '102'],
       ]);
+      // Each row carries its own task's id: where that send's result will be.
+      expect(resposta.listings.map((l) => l.chaveResultado)).toEqual(
+        fila.enviadas.map((e) => e.id),
+      );
       expect(db.leituras).toEqual(['produtos/pai-1']);
       expect(db.leituras).not.toContain(SLOT);
       expect(db.escritas).toEqual([]);
@@ -199,7 +203,10 @@ describe('the tasks, whole', () => {
     const { r } = await enviar(db, ['f1'], { fila, baixarPreco: true, agoraMs: AGORA + 40_000 });
     expect(fila.enviadas).toHaveLength(2);
     expect(fila.tentativas).toHaveLength(3);
-    expect(respondido(r).listings[0]?.resultado).toBe(RESULTADO_ENVIO_PRECO_LI.enfileirado);
+    expect(respondido(r).listings[0]).toMatchObject({
+      resultado: RESULTADO_ENVIO_PRECO_LI.enfileirado,
+      chaveResultado: fila.enviadas[1]?.id,
+    });
     // The next minute is a new task.
     await enviar(db, ['f1'], { fila, baixarPreco: true, agoraMs: AGORA + 60_000 });
     expect(fila.enviadas).toHaveLength(3);
@@ -473,7 +480,7 @@ describe('the bound', () => {
 
 describe('the copy', () => {
   const NA_FILA =
-    'Na fila: a fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há muitos envios de preço na fila.';
+    'Na fila: o resultado costuma sair em cerca de 2 minutos, e cada variação a mais leva alguns segundos. A fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há muitos envios de preço na fila.';
   const NAO_BAIXA = ' Este envio não baixa preço: um preço menor no ERP não é enviado por ele.';
   const TESTE = ' Este backend está com o preço em modo de teste.';
 

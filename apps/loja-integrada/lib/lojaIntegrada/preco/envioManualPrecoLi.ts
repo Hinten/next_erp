@@ -24,14 +24,16 @@
  *    slot and is NAMED by the minute of a clock read right before it: a double click in one minute
  *    meets its own task (an answered already-exists is success, and still `enfileirado`). `baixar`
  *    is part of the name, so in one minute a push that may lower is never swallowed by one that
- *    may not, nor a manual push by a price event's send.
+ *    may not, nor a manual push by a price event's send. The task's name rides the queued row
+ *    (`chaveResultado`): the send run's result is saved under it (`resultadosPrecoLi.ts`), and
+ *    `POST …/enviar-precos/resultados` answers it. This request itself writes nothing.
  *
  * ## What stays the SEND RUN's alone
  *
  * Everything after the links: the price itself and its cleanup, a child with no ERP price, a
  * lowering the task may not make, `refletido` (the store already shows the price), a price the
  * store refused, a duplicate link of the store id, the conta's park and its credential, and the
- * canary. A row this push queued may still end in any of those; the send run logs it.
+ * canary. A row this push queued may still end in any of those; the send run logs and saves it.
  *
  * ## The bound, and the wait
  *
@@ -81,7 +83,8 @@ export const CAMPOS_FILHO_ENVIO_PRECO_LI = ['nome'] as const;
  */
 export function mensagemEnfileiradoPrecoLi(modo: ModoPrecoLi, baixarPreco: boolean): string {
   return (
-    'Na fila: a fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há ' +
+    'Na fila: o resultado costuma sair em cerca de 2 minutos, e cada variação a mais leva alguns ' +
+    'segundos. A fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há ' +
     'muitos envios de preço na fila.' +
     (baixarPreco
       ? ''
@@ -158,20 +161,24 @@ export async function enviarPrecoManualLi(
   deps: DepsEnvioManualPrecoLi,
 ): Promise<ResultadoEnvioManualPrecoLi> {
   const { contaId, modo, baixarPreco } = pedido;
+  /** Queued produto → its task's id. */
+  const chaves = new Map<string, string>();
   const r = await enviarManualLi<MotivoEnvioPrecoLi>(deps.db, pedido, {
     camposProduto: CAMPOS_PRODUTO_ENVIO_PRECO_LI,
     camposFilho: CAMPOS_FILHO_ENVIO_PRECO_LI,
     limite: MAX_ALVOS_ENVIO_PRECO_LI,
     concorrencia: CONCORRENCIA_ENVIO_MANUAL_PRECO_LI,
     classificar: (_alvo, links) => classificarAlvoPrecoLi(contaId, links),
-    enfileirar: (alvo) =>
-      enfileirarTarefaPrecoLi(deps.agendador, deps.agoraMs, {
+    enfileirar: async (alvo) => {
+      const chave = await enfileirarTarefaPrecoLi(deps.agendador, deps.agoraMs, {
         contaId,
         produtoId: alvo.produtoId,
         origem: ORIGEM_TAREFA_PRECO_LI.manual,
         geracao: 0,
         baixar: baixarPreco,
-      }),
+      });
+      chaves.set(alvo.produtoId, chave);
+    },
   });
   if (r.tipo === 'excede-limite') return r;
   return {
@@ -187,6 +194,7 @@ export async function enviarPrecoManualLi(
           l.motivo === null
             ? mensagemEnfileiradoPrecoLi(modo, baixarPreco)
             : MENSAGEM_MOTIVO_ENVIO_PRECO_LI[l.motivo],
+        chaveResultado: chaves.get(l.produtoId) ?? null,
       })),
       produtosSemEnvio: r.semEnvio.map((p) => ({
         ...p,

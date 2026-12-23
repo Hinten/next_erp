@@ -85,6 +85,7 @@ const RESPOSTA_ENVIO: RespostaEnvioPrecoLi = {
       resultado: RESULTADO_ENVIO_PRECO_LI.enfileirado,
       motivo: null,
       mensagem: 'Na fila: frase do backend.',
+      chaveResultado: null,
     },
   ],
   produtosSemEnvio: [],

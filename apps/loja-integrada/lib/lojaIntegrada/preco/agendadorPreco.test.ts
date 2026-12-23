@@ -363,7 +363,8 @@ describe('enfileirarTarefaPrecoLi: the clock at the enqueue, the strict parse, t
         () => JANELA * 60_000,
         deriva,
       ),
-    ).resolves.toBeUndefined();
+      // The id of the task already there: the same send, so the same saved result.
+    ).resolves.toBe(idDaTarefaPrecoLi({ ...deriva, janela: JANELA }));
     const fechada = fila();
     await expect(
       enfileirarTarefaPrecoLi(

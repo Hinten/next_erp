@@ -44,7 +44,7 @@ export type DesfechoDoFluxoLi =
   | 'sem-estoque-no-erp'
   | 'sumiu';
 
-async function enfileirarLi(enfileirar: () => Promise<void>): Promise<DesfechoDoFluxoLi> {
+async function enfileirarLi(enfileirar: () => Promise<unknown>): Promise<DesfechoDoFluxoLi> {
   try {
     await enfileirar();
     return 'na-fila';

@@ -162,6 +162,8 @@ const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/preco/contaDoPrecoLi.ts', 0],
   ['lib/lojaIntegrada/preco/avisosDoPedidoPrecoLi.ts', 0],
   ['lib/lojaIntegrada/produtos/envioManualLi.ts', 0],
+  ['app/api/marketplace/loja-integrada/enviar-precos/resultados/route.ts', 0],
+  ['lib/lojaIntegrada/preco/resultadosPrecoLi.ts', 0],
 ];
 
 /** The three conta routes, and how many validating calls and re-drives each may make. */

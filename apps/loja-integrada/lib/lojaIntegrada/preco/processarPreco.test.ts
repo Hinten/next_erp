@@ -78,6 +78,7 @@ import {
   processarTarefaPrecoLi,
   tipoEscritaDaOrigemPrecoLi,
 } from './processarPreco';
+import type { PrecosComparadosLi } from './planoPrecoLi';
 
 const CONTA = 'conta-li-preco';
 const PRODUTO = 'p-filho-preco';
@@ -260,6 +261,8 @@ interface Cenario {
   readonly avisos: unknown[][];
   readonly erros: unknown[][];
   readonly enfileiradas: { tarefa: unknown; opcoes: OpcoesEnfileiramentoPrecoLi }[];
+  /** What the run told `aoCompararPrecos`, with how many PUTs the store had seen by then. */
+  readonly comparados: { precos: PrecosComparadosLi; puts: number }[];
   /** The clock at each store call, as it started (the timed scenarios). */
   readonly instantes: number[];
   decorridoMs(): number;
@@ -337,6 +340,7 @@ function cenario(o: OpcoesCenario = {}): Cenario {
   const avisos: unknown[][] = [];
   const erros: unknown[][] = [];
   const enfileiradas: Cenario['enfileiradas'] = [];
+  const comparados: Cenario['comparados'] = [];
   const instantes: number[] = [];
   const relogio = { ms: AGORA_MS };
   const cronometrado = o.cronometrado === true;
@@ -348,6 +352,7 @@ function cenario(o: OpcoesCenario = {}): Cenario {
     avisos,
     erros,
     enfileiradas,
+    comparados,
     instantes,
     decorridoMs: () => relogio.ms - AGORA_MS,
     rodar: (dados = tarefa()) => processarTarefaPrecoLi(asDb(db), dados, deps),
@@ -392,6 +397,7 @@ function cenario(o: OpcoesCenario = {}): Cenario {
         return o.enfileirar === undefined ? Promise.resolve() : o.enfileirar();
       },
     },
+    aoCompararPrecos: (precos) => comparados.push({ precos, puts: p.puts().length }),
   };
   cenariosDoTeste.push(c);
   return c;
@@ -1074,6 +1080,71 @@ describe('no-lower, end to end (the PUT body by its exact text)', () => {
 /* -------------------------------------------------------------------------- */
 /*                              Custo and sob_consulta                         */
 /* -------------------------------------------------------------------------- */
+
+describe('the prices the run compared (`aoCompararPrecos`)', () => {
+  const so = (cheioCentavos: number | null, promocionalCentavos: number | null) => ({
+    cheioCentavos,
+    promocionalCentavos,
+  });
+  const promo2222 = { precos: precos(55.56, 22.22), propagatePriceToChildren: true };
+
+  it.each<[string, OpcoesCenario, string, PrecosComparadosLi]>([
+    ['a send', {}, 'escrito', { antes: so(5555, null), alvo: so(5556, null) }],
+    [
+      'a send over a padded text and a promotion',
+      { detalhe: { preco_cheio: '55.5500', preco_promocional: 11.11 }, pai: promo2222 },
+      'escrito',
+      { antes: so(5555, 1111), alvo: so(5556, 2222) },
+    ],
+    [
+      'an empty store price',
+      { detalhe: { preco_cheio: null, preco_promocional: '0.0000' } },
+      'escrito',
+      { antes: so(null, null), alvo: so(5556, null) },
+    ],
+    [
+      'an equal price',
+      { detalhe: { preco_cheio: 55.56 } },
+      'refletido',
+      { antes: so(5556, null), alvo: so(5556, null) },
+    ],
+    [
+      'a refused lowering',
+      { detalhe: { preco_cheio: 60 } },
+      'nao-baixado',
+      { antes: so(6000, null), alvo: so(5556, null) },
+    ],
+    [
+      'a dry run',
+      { modo: MODO_LI.dryRun },
+      'nao-enviado',
+      { antes: so(5555, null), alvo: so(5556, null) },
+    ],
+  ])('%s tells them once, before any write', async (_caso, o, kind, esperado) => {
+    const c = cenario(o);
+    expect((await c.rodar()).kind).toBe(kind);
+    expect(c.comparados).toEqual([{ precos: esperado, puts: 0 }]);
+  });
+
+  it('⚠️ a write that THROWS was told before it: the result can name the prices', async () => {
+    const c = cenario();
+    c.p.fila.push(naProxima(CAMINHO_PUT, 'PUT', () => respostaJson(503, {})));
+    await expect(c.rodar()).rejects.toThrow();
+    expect(c.comparados).toHaveLength(1);
+  });
+
+  it('NEAR-MISS: a read the run may not price tells nothing', async () => {
+    for (const o of [
+      { detalhe: null },
+      { detalhe: { bloqueado: true } },
+      { detalhe: { preco_cheio: 'abc' } },
+    ] satisfies OpcoesCenario[]) {
+      const c = cenario(o);
+      expect((await c.rodar()).kind).toBe('descartado');
+      expect(c.comparados).toEqual([]);
+    }
+  });
+});
 
 describe('the custo and sob_consulta are the STORE’s, echoed from the deciding read', () => {
   it('a store custo of null ⇒ the PUT text has NO custo key, and no WARNING', async () => {

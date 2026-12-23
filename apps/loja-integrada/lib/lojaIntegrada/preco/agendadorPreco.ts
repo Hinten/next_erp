@@ -155,6 +155,7 @@ export interface OpcoesEnvioPrecoLi {
  * before the caller's own reads) — unless `opcoes.janela` names the window instead — the payload
  * built and PARSED (strict: a price or an extra key throws `ZodError`, and nothing is sent), then
  * named and scheduled (module header; `opcoes.naoAntesDeMs` can only move the schedule later).
+ * Answers the task's id, under which a `manual` send saves its result (`resultadosPrecoLi.ts`).
  * Rejects as the agendador does.
  */
 export async function enfileirarTarefaPrecoLi(
@@ -162,13 +163,15 @@ export async function enfileirarTarefaPrecoLi(
   agoraMs: () => number,
   semJanela: TarefaPrecoSemJanelaLi,
   opcoes: OpcoesEnvioPrecoLi = {},
-): Promise<void> {
+): Promise<string> {
   const janela = opcoes.janela ?? janelaPrecoLi(agoraMs());
   const tarefa = tarefaPrecoLiSchema.parse({ ...semJanela, tipo: TIPO_TAREFA_PRECO_LI, janela });
   const agendamento = agendamentoPrecoLi(tarefa.janela, tarefa.produtoId);
+  const id = idDaTarefaPrecoLi(tarefa);
   await agendador.enfileirar(tarefa, {
-    id: idDaTarefaPrecoLi(tarefa),
+    id,
     agendarParaMs:
       opcoes.naoAntesDeMs === undefined ? agendamento : Math.max(agendamento, opcoes.naoAntesDeMs),
   });
+  return id;
 }

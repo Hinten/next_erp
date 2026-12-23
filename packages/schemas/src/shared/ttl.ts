@@ -233,4 +233,8 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
     collectionGroup: 'importacoesManuaisPedidoLojaIntegrada',
     motivo: 'Loja Integrada manual order import: each request, seven days after submission.',
   },
+  {
+    collectionGroup: 'resultadosPrecoLojaIntegrada',
+    motivo: 'Loja Integrada price queue: the result of each manual price send, 30 days after it.',
+  },
 ];
