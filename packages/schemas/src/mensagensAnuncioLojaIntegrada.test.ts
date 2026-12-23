@@ -762,7 +762,8 @@ describe('how a job’s end is told', () => {
 
 it('what a click is told, whole', () => {
   expect(MENSAGEM_INICIO_ANUNCIO_LI).toEqual({
-    emAndamento: 'Já existe um envio em andamento para este produto nesta loja.',
+    emAndamento:
+      'Já existe uma ação em andamento para este produto nesta loja. Espere ela terminar e tente de novo.',
     fichaDesatualizada: 'O cadastro deste cartão mudou. Recarregue a página.',
     emConflito: 'O anúncio foi alterado por outra ação ao mesmo tempo. Tente de novo.',
     documentoIlegivel:
@@ -770,7 +771,8 @@ it('what a click is told, whole', () => {
     pausaNaFila: 'Pedido de pausa na fila. O cartão do produto mostra o resultado.',
     reativacaoNaFila: 'Pedido para voltar à loja na fila. O cartão do produto mostra o resultado.',
     simulacaoNaFila: 'Na fila em modo de teste: nada será gravado na loja.',
-    semConfirmacao: 'Não foi possível confirmar o pedido. Repetir é seguro.',
+    semConfirmacao:
+      'Não foi possível confirmar: a ação pode ter entrado na fila. Repetir é seguro.',
   });
 });
 
