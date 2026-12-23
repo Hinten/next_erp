@@ -400,6 +400,8 @@ export function PhotoManager({
    * arquivo, so a copy whose ref is the other stored spelling merges too.
    * A photo already leaving on save (deleted or archived) stays where it is and
    * never counts as the copy to merge into: that would lose the one being moved.
+   * The copy moving in replaces a parent copy that was leaving, or undoing the
+   * mark would leave the photo twice in the gallery.
    */
   function moveAllToParent() {
     const saindo = (f: FotoEditavel) => f[ARCHIVE_MARK] || f[DELETE_MARK];
@@ -412,8 +414,12 @@ export function PhotoManager({
         .filter((f) => !f.variantePath && !saindo(f))
         .map((f) => chaveDeMidia(f.arquivoOuterRef)),
     );
+    const movendo = new Set(
+      fotos.filter((f) => f.variantePath && !saindo(f)).map((f) => chaveDeMidia(f.arquivoOuterRef)),
+    );
     const next: Foto[] = [];
     for (const f of fotos) {
+      if (!f.variantePath && saindo(f) && movendo.has(chaveDeMidia(f.arquivoOuterRef))) continue;
       if (!f.variantePath || saindo(f)) {
         next.push(f);
         continue;

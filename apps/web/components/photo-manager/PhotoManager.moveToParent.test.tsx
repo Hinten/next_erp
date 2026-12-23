@@ -77,10 +77,12 @@ describe('PhotoManager — "Mover fotos para o produto pai"', () => {
   });
 
   it.each([ARCHIVE_MARK, DELETE_MARK])(
-    'keeps the variation copy when the main one is leaving on save (%s)',
+    'replaces a main copy that is leaving on save, so no undo can duplicate it (%s)',
     (marca) => {
       const saindo = { ...foto('a'), [marca]: true };
-      expect(moverTudo([saindo, foto('a', azul)])).toEqual([saindo, foto('a')]);
+      const outra = { ...foto('b'), [marca]: true };
+      // `b` has no copy moving in: it stays, still marked.
+      expect(moverTudo([saindo, outra, foto('a', azul)])).toEqual([outra, foto('a')]);
     },
   );
 
