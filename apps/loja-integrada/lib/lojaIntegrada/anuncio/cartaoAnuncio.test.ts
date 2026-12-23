@@ -28,8 +28,12 @@ import {
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
 import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi';
-import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
-import { type LeituraDoCartaoLi, lerCartaoAnuncioLi } from './cartaoAnuncio';
+import { seedLinkFilho, seedProduto } from '../testing/reconcileEstoqueLi';
+import {
+  CONCORRENCIA_VINCULOS_CARTAO_LI,
+  type LeituraDoCartaoLi,
+  lerCartaoAnuncioLi,
+} from './cartaoAnuncio';
 import { PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS } from './estadoAnuncio';
 
 beforeEach(() => {
@@ -219,6 +223,24 @@ describe('the whole card', () => {
     );
     expect(escritas).toEqual([]);
     expect(rig.p.requisicoes).toEqual([]);
+  });
+
+  it('a large family’s links are read a few at a time, never all at once', async () => {
+    const rig = montar();
+    let emVoo = 0;
+    let pico = 0;
+    const total = CONCORRENCIA_VINCULOS_CARTAO_LI + 5;
+    for (let i = 1; i <= total; i += 1) {
+      seedProduto(rig.db, `prod-extra-${i}`, { paiId: RAIZ_ENVIAR_LI, ordem: 10 + i });
+      rig.db.antesDaProximaConsulta(`produtos/prod-extra-${i}/produtolojaintegrada`, async () => {
+        emVoo += 1;
+        pico = Math.max(pico, emVoo);
+        await new Promise((r) => setTimeout(r, 1));
+        emVoo -= 1;
+      });
+    }
+    expect((await cartao(rig)).vinculos).toHaveLength(total + 2);
+    expect(pico).toBe(CONCORRENCIA_VINCULOS_CARTAO_LI);
   });
 });
 

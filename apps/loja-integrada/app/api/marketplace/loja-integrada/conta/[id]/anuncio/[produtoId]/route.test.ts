@@ -107,16 +107,19 @@ describe('GET …/anuncio/[produtoId]', () => {
     expect(corpo).toMatchObject({ modo: 'off', chaveCanario: null, descricaoErp: '<p>texto</p>' });
   });
 
-  it('the mode and the clock are the process’s: a job of now is running', async () => {
+  it.each([
+    ['of now is running', 0, true],
+    ['of a day ago is not', 86_400_000, false],
+  ])('the mode and the clock are the process’s: a job %s', async (_nome, haMs, emAndamento) => {
     vi.stubEnv(VALVULA_ENV_LI.anuncio, 'dry-run');
     db.seed(`anunciosLojaIntegrada/${CONTA_ENVIAR_LI}:${RAIZ_ENVIAR_LI}`, {
       contaId: CONTA_ENVIAR_LI,
       produtoId: RAIZ_ENVIAR_LI,
       acao: 'enviar',
       estado: 'executando',
-      atualizadoEm: Date.now(),
+      atualizadoEm: Date.now() - haMs,
     });
-    expect((await lida(await get())).corpo).toMatchObject({ modo: 'dry-run', emAndamento: true });
+    expect((await lida(await get())).corpo).toMatchObject({ modo: 'dry-run', emAndamento });
   });
 
   it('404 for a conta that is not there; 404 for a produto that is not there', async () => {
