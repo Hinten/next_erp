@@ -63,8 +63,8 @@ afterEach(() => {
 
 const CONTA = CONTA_ENVIAR_LI;
 const RAIZ = RAIZ_ENVIAR_LI;
-const F1 = FILHO_ENVIAR_LI;
-const F2 = FILHO_2_ENVIAR_LI;
+const FILHO_A = FILHO_ENVIAR_LI;
+const FILHO_B = FILHO_2_ENVIAR_LI;
 const E = ESTADO_ANUNCIO_LI;
 const DOC = `anunciosLojaIntegrada/${CONTA}:${RAIZ}`;
 const AVISO = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
@@ -81,11 +81,11 @@ function familia(raiz: DocData = {}): FakeDb {
   const db = new FakeDb();
   seedConta(db, CONTA);
   seedProduto(db, RAIZ, { paiId: null, ...raiz });
-  seedProduto(db, F1, { paiId: RAIZ, ordem: 1 });
-  seedProduto(db, F2, { paiId: RAIZ, ordem: 2 });
+  seedProduto(db, FILHO_A, { paiId: RAIZ, ordem: 1 });
+  seedProduto(db, FILHO_B, { paiId: RAIZ, ordem: 2 });
   seedLinkFilho(db, RAIZ, '500', CONTA, 500, { paiProdutoIntegradaId: null });
-  seedLinkFilho(db, F1, '501', CONTA, 501, { paiProdutoIntegradaId: 500 });
-  seedLinkFilho(db, F2, '502', CONTA, 502, { paiProdutoIntegradaId: 500 });
+  seedLinkFilho(db, FILHO_A, '501', CONTA, 501, { paiProdutoIntegradaId: 500 });
+  seedLinkFilho(db, FILHO_B, '502', CONTA, 502, { paiProdutoIntegradaId: 500 });
   return db;
 }
 
@@ -167,16 +167,21 @@ const livre = (db: FakeDb, produtoId: string, liId: number) =>
 describe('the whole family', () => {
   it('every document of this conta gone, its drafts too, the variations’ before the main product’s; another conta’s stay', async () => {
     const db = familia();
-    seedLinkFilho(db, F1, 'rascunho', CONTA, 0, { id: null });
-    seedLinkFilho(db, F1, 'lixeira', CONTA, 501, { removido: true });
-    seedLinkFilho(db, F2, 'texto', CONTA, '502');
-    seedLinkFilho(db, F2, 'sem-conta', CONTA, 502, { contaLojaIntegrada: 7 });
+    seedLinkFilho(db, FILHO_A, 'rascunho', CONTA, 0, { id: null });
+    seedLinkFilho(db, FILHO_A, 'lixeira', CONTA, 501, { removido: true });
+    seedLinkFilho(db, FILHO_B, 'texto', CONTA, '502');
+    seedLinkFilho(db, FILHO_B, 'sem-conta', CONTA, 502, { contaLojaIntegrada: 7 });
     seedLinkFilho(db, RAIZ, 'rascunho', CONTA, 0, { id: null });
-    const ficam = [link(RAIZ, 'outra'), link(F1, 'outra'), link(F1, 'outra-r'), link(F2, 'nada')];
+    const ficam = [
+      link(RAIZ, 'outra'),
+      link(FILHO_A, 'outra'),
+      link(FILHO_A, 'outra-r'),
+      link(FILHO_B, 'nada'),
+    ];
     seedLinkFilho(db, RAIZ, 'outra', 'conta-2', 900);
-    seedLinkFilho(db, F1, 'outra', 'conta-2', 901);
-    seedLinkFilho(db, F1, 'outra-r', 'conta-2', 0, { id: null });
-    seedLinkFilho(db, F2, 'nada', CONTA, 0, { contaLojaIntegrada: 7, id: null });
+    seedLinkFilho(db, FILHO_A, 'outra', 'conta-2', 901);
+    seedLinkFilho(db, FILHO_A, 'outra-r', 'conta-2', 0, { id: null });
+    seedLinkFilho(db, FILHO_B, 'nada', CONTA, 0, { contaLojaIntegrada: 7, id: null });
     const antes = ficam.map((c) => db.ler(c));
 
     expect(await desvincular(db)).toEqual(desvinculado(8, { fichaSalva: true }));
@@ -184,12 +189,12 @@ describe('the whole family', () => {
     const ordem = apagados(db);
     expect([...ordem].sort()).toEqual(
       [
-        link(F1, '501'),
-        link(F1, 'rascunho'),
-        link(F1, 'lixeira'),
-        link(F2, '502'),
-        link(F2, 'texto'),
-        link(F2, 'sem-conta'),
+        link(FILHO_A, '501'),
+        link(FILHO_A, 'rascunho'),
+        link(FILHO_A, 'lixeira'),
+        link(FILHO_B, '502'),
+        link(FILHO_B, 'texto'),
+        link(FILHO_B, 'sem-conta'),
         link(RAIZ, '500'),
         link(RAIZ, 'rascunho'),
       ].sort(),
@@ -199,8 +204,8 @@ describe('the whole family', () => {
     // Nothing left behind makes the import refuse to link them again.
     for (const [produtoId, liId] of [
       [RAIZ, 500],
-      [F1, 501],
-      [F2, 502],
+      [FILHO_A, 501],
+      [FILHO_B, 502],
     ] as const) {
       expect((await livre(db, produtoId, liId)).situacao).toBe(
         SITUACAO_DO_VINCULO_NO_PRODUTO_LI.livre,
@@ -354,9 +359,9 @@ describe('some of its variations', () => {
     const db = familia();
     await avisar(db);
     const nossas = db.escritas.length;
-    expect(await desvincular(db, [F1])).toEqual(desvinculado(1));
+    expect(await desvincular(db, [FILHO_A])).toEqual(desvinculado(1));
     expect(db.escritas.slice(nossas).map((w) => [w.verbo, w.caminho])).toEqual([
-      ['delete', link(F1, '501')],
+      ['delete', link(FILHO_A, '501')],
     ]);
     expect(abertos(db)).toEqual([true, true]);
     expect(db.ler(DOC)).toBeUndefined();
@@ -365,14 +370,14 @@ describe('some of its variations', () => {
 
   it('the same one twice ⇒ its link counted once', async () => {
     const db = familia();
-    expect(await desvincular(db, [F1, F1])).toEqual(desvinculado(1));
+    expect(await desvincular(db, [FILHO_A, FILHO_A])).toEqual(desvinculado(1));
   });
 
   it.each([
     ['the main product', [RAIZ]],
-    ['the main product beside a variation', [F1, RAIZ]],
+    ['the main product beside a variation', [FILHO_A, RAIZ]],
     ['a produto of another family', ['prod-outro']],
-    ['a produto that does not exist', [F1, 'prod-nenhum']],
+    ['a produto that does not exist', [FILHO_A, 'prod-nenhum']],
   ])('%s ⇒ `alvo-invalido`, nothing deleted', async (_c, alvo) => {
     const db = familia();
     seedProduto(db, 'prod-outro', { paiId: 'prod-pai-2' });
@@ -388,7 +393,7 @@ describe('what refuses it', () => {
     expect(await desvincular(db, 'familia', undefined, 'prod-nenhum')).toEqual({
       kind: 'produto-ausente',
     });
-    expect(await desvincular(db, 'familia', undefined, F1)).toEqual({ kind: 'nao-e-raiz' });
+    expect(await desvincular(db, 'familia', undefined, FILHO_A)).toEqual({ kind: 'nao-e-raiz' });
     expect(db.escritas).toEqual([]);
   });
 
@@ -398,7 +403,7 @@ describe('what refuses it', () => {
     expect(await desvincular(db, [RAIZ])).toEqual({ kind: 'alvo-invalido' });
   });
 
-  it.each([['familia' as const], [[F1]]])(
+  it.each([['familia' as const], [[FILHO_A]]])(
     'a running job ⇒ `em-andamento`, nothing written (%j)',
     async (alvo) => {
       const db = familia();
@@ -431,8 +436,8 @@ describe('what refuses it', () => {
   ])('NEAR-MISS: %s ⇒ unlinked, the job’s own fields as they were', async (_c, over) => {
     const db = familia();
     const fatos = {
-      ocultos: { [F1]: 501 },
-      intencao: { produtoId: F2, sku: 'SKU-A-2', execucao: 'exec-1', despacho: 'd-1', em: 1 },
+      ocultos: { [FILHO_A]: 501 },
+      intencao: { produtoId: FILHO_B, sku: 'SKU-A-2', execucao: 'exec-1', despacho: 'd-1', em: 1 },
       pausado: true,
     };
     guardar(db, { ...fatos, ...over });
@@ -449,21 +454,21 @@ describe('who else writes meanwhile', () => {
   const antesDas = (db: FakeDb, caminho: string, n: number, fn: (i: number) => void) => {
     for (let i = 0; i < n; i += 1) db.antesDaProximaEscrita(caminho, () => fn(i));
   };
-  const L1 = link(F1, '501');
+  const LINK_A = link(FILHO_A, '501');
 
   it('the import refreshes a link ⇒ judged again, still ours: deleted', async () => {
     const db = familia();
-    antesDas(db, L1, 1, () => mexer(db, L1, { ativo: false }));
+    antesDas(db, LINK_A, 1, () => mexer(db, LINK_A, { ativo: false }));
     expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true }));
-    expect(db.ler(L1)).toBeUndefined();
+    expect(db.ler(LINK_A)).toBeUndefined();
   });
 
   it('⚠️ a link re-pointed to another conta ⇒ kept, as it is now', async () => {
     const db = familia();
     const deOutra = { contaLojaIntegrada: 'documents/integracao/conta-2' };
-    antesDas(db, L1, 1, () => mexer(db, L1, deOutra));
+    antesDas(db, LINK_A, 1, () => mexer(db, LINK_A, deOutra));
     expect(await desvincular(db)).toEqual(desvinculado(2, { mantidos: 1, fichaSalva: true }));
-    expect(db.ler(L1)).toMatchObject({ ...deOutra, id: 501 });
+    expect(db.ler(LINK_A)).toMatchObject({ ...deOutra, id: 501 });
   });
 
   it.each([
@@ -471,8 +476,8 @@ describe('who else writes meanwhile', () => {
     ['NOT_FOUND', grpc(5, 'NOT_FOUND')],
   ])('a link someone else deleted, answered as %s ⇒ not counted, never an error', async (_c, e) => {
     const db = familia();
-    db.antesDaProximaEscrita(L1, async () => {
-      await apagarPorFora(db, F1, '501');
+    db.antesDaProximaEscrita(LINK_A, async () => {
+      await apagarPorFora(db, FILHO_A, '501');
       if (e !== null) throw e;
     });
     expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 2, mantidos: 0 });
@@ -481,9 +486,11 @@ describe('who else writes meanwhile', () => {
   it('a variation’s link rewritten before every attempt ⇒ `em-conflito`, the main product still linked, the alerts open; the same unlink finishes', async () => {
     const db = familia();
     await avisar(db);
-    antesDas(db, L1, MAX_TENTATIVAS_INICIO_LI, (i) => mexer(db, L1, { ativo: i % 2 === 0 }));
+    antesDas(db, LINK_A, MAX_TENTATIVAS_INICIO_LI, (i) =>
+      mexer(db, LINK_A, { ativo: i % 2 === 0 }),
+    );
     expect(await desvincular(db)).toEqual({ kind: 'em-conflito', apagados: 1 });
-    expect(db.ler(L1)).toBeDefined();
+    expect(db.ler(LINK_A)).toBeDefined();
     expect(db.ler(link(RAIZ, '500'))).toBeDefined();
     expect(abertos(db)).toEqual([true, true]);
     expect(await desvincular(db)).toEqual(desvinculado(2, { avisosFechados: 2 }));
@@ -491,7 +498,9 @@ describe('who else writes meanwhile', () => {
 
   it('NEAR-MISS: rewritten before every attempt but the last ⇒ deleted', async () => {
     const db = familia();
-    antesDas(db, L1, MAX_TENTATIVAS_INICIO_LI - 1, (i) => mexer(db, L1, { ativo: i % 2 === 0 }));
+    antesDas(db, LINK_A, MAX_TENTATIVAS_INICIO_LI - 1, (i) =>
+      mexer(db, LINK_A, { ativo: i % 2 === 0 }),
+    );
     expect(await desvincular(db)).toMatchObject({ kind: 'desvinculado', apagados: 3 });
   });
 
@@ -532,7 +541,7 @@ describe('who else writes meanwhile', () => {
     ] as const) {
       const db = familia();
       guardar(db);
-      antesDas(db, DOC, n, (i) => mexer(db, DOC, { ocultos: { [F1]: 501 + i } }));
+      antesDas(db, DOC, n, (i) => mexer(db, DOC, { ocultos: { [FILHO_A]: 501 + i } }));
       expect(await desvincular(db)).toEqual(esperado);
       expect(apagados(db)).toHaveLength(esperado.apagados);
     }
@@ -542,7 +551,7 @@ describe('who else writes meanwhile', () => {
     const db = familia();
     guardar(db, { ficha: FICHA_GUARDADA });
     const pausar = { acao: ACAO_ANUNCIO_LI.pausar, estado: E.executando, execucao: 'exec-2' };
-    antesDas(db, L1, 1, () => mexer(db, DOC, pausar));
+    antesDas(db, LINK_A, 1, () => mexer(db, DOC, pausar));
     expect(await desvincular(db)).toEqual(desvinculado(3));
     expect(db.ler(DOC)).toMatchObject(pausar);
   });
