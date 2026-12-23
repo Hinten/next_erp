@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildPrecoAlteracoesCsv, PRECO_CSV_HEADER, precoCsvFilename } from './precoCsv';
+import {
+  buildPrecoAlteracoesCsv,
+  PISO_CSV_HEADER,
+  PRECO_CSV_HEADER,
+  precoCsvFilename,
+} from './precoCsv';
 import type { PrecoAlteracao } from './types';
 
 function row(overrides: Partial<PrecoAlteracao> = {}): PrecoAlteracao {
@@ -86,6 +91,32 @@ describe('buildPrecoAlteracoesCsv', () => {
       .split(';');
     expect(cells[1]).toBe("'=SUM(A1)");
     expect(cells[5]).toBe("'+cmd");
+  });
+});
+
+describe('buildPrecoAlteracoesCsv — floor table', () => {
+  const linhas = (rows: PrecoAlteracao[]) =>
+    buildPrecoAlteracoesCsv(rows)
+      .slice(1)
+      .split('\r\n')
+      .map((l) => l.split(';'));
+
+  it('appends the calculated and floor prices after the existing columns', () => {
+    const [header, raised, semPiso, comErro] = linhas([
+      row({ sku: 'A', precoNovo: 30, precoCalculado: 25, precoPiso: 30 }),
+      row({ sku: 'B', precoNovo: 25, precoCalculado: 25, precoPiso: null }),
+      row({ sku: 'C', precoNovo: null, erro: 'sem custo' }),
+    ]);
+    expect(header).toEqual([...PRECO_CSV_HEADER, ...PISO_CSV_HEADER]);
+    expect(raised!.slice(2)).toEqual(['20,00', '30,00', '10,00', '', '25,00', '30,00']);
+    expect(semPiso!.slice(6)).toEqual(['25,00', '']);
+    expect(comErro!.slice(5)).toEqual(['sem custo', '', '']);
+  });
+
+  it('keeps the exact columns of a run without a floor table', () => {
+    const [header, cells] = linhas([row()]);
+    expect(header).toEqual([...PRECO_CSV_HEADER]);
+    expect(cells).toHaveLength(PRECO_CSV_HEADER.length);
   });
 });
 
