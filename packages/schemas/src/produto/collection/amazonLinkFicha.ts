@@ -41,8 +41,9 @@ import { naoDocId } from '../../shared/outerRef';
  *
  * This file checks only the text's size (at most {@link MAX_BYTES_TEXTO_JSON_FICHA_AMAZON} UTF-8
  * bytes). The package root never reaches the `amazon-ficha` entry, so the JSON and canonical-form
- * checks are in that entry: read a text through `lerTextoJsonAmazon` (a whole draft through
- * `valoresDaFichaAmazon`), and make one only through `textoJsonAmazon`.
+ * checks are in that entry: read a text through `lerTextoJsonAmazon` (every `valor` of a draft
+ * through `valoresDaFichaAmazon`, which does not read `base.valor`), and make one only through
+ * `textoJsonAmazon`.
  *
  * ## Rules for every reader and writer
  *  - Write the whole `ficha` with `update({ ficha })`. Never through the Admin handle's `merge()`,

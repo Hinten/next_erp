@@ -20,6 +20,10 @@ export interface ValoresFichaAmazon {
 /**
  * The values of a draft (or of a family's `modelo`), from its stored entries. An unreadable one is
  * listed apart and never as a missing value: "missing" would let the next save erase it.
+ *
+ * Only `valor` is read. A bad `base.valor` is NOT listed: what the person typed is still good, and
+ * nobody has to fill it in again. Whoever compares a `base` with the live value reads it by itself
+ * with `lerTextoJsonAmazon`, and takes a bad one as an unknown base, never as "Amazon changed it".
  */
 export function valoresDaFichaAmazon(
   entradas: readonly EntradaFichaAmazon<{ readonly valor: string | null }>[],
