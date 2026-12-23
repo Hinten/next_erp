@@ -4,19 +4,12 @@ import { FirebaseError } from 'firebase/app';
 import { ESTADO_PEDIDO } from '@delfrance/schemas';
 import { coerceToMicros, MICROS_LOWER_BOUND, MILLIS_UPPER_BOUND } from '@delfrance/core/datetime';
 import {
-  aggregateTopProducts,
   buildTopProductsPipeline,
   hydrateTopProductsRows,
   isHydratedTopProductsRow,
-  isTopProductsReport,
   loadTopProductsReport,
-  normalizeTopProductsFilters,
   readProjectedDocuments,
-  topProductsDateRange,
-  topProductsGroupFromResult,
   type TopProductsFilters,
-  type TopProductsProduct,
-  type TopProductsSaleGroup,
 } from './topProducts';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -90,12 +83,6 @@ const filters: TopProductsFilters = {
   accountIds: [],
   ehSaida: true,
 };
-const group = (
-  produtoId: string | null,
-  quantidade: number,
-  invalidLines = 0,
-): TopProductsSaleGroup => ({ produtoId, quantidade, invalidLines });
-const products = (data: Record<string, TopProductsProduct>) => new Map(Object.entries(data));
 const snapshot = (data: Record<string, unknown>[]) => ({
   results: data.map((row) => ({ data: () => row })),
 });
@@ -151,6 +138,8 @@ describe('top-products query', () => {
         ],
       },
     ]);
+    // An infinite quantity counts as one invalid line instead of breaking the total.
+    expect(JSON.stringify(stages[6]!.args)).toContain(String(Number.MAX_VALUE));
   });
 
   it.each([
@@ -217,42 +206,7 @@ describe('top-products query', () => {
       'pelo menos um estado',
     );
     buildTopProductsPipeline(db, filters);
-    expect(JSON.stringify(pipelines[0]!.stages[1])).not.toContain('integracaoPedidoOuterRef');
-  });
-
-  it('canonicalizes set order while retaining different selected accounts and states', () => {
-    expect(normalizeTopProductsFilters({ ...filters, accountIds: ['b', 'a', 'a'] })).toEqual({
-      ...filters,
-      estados: [ESTADO_PEDIDO.finalizado, ESTADO_PEDIDO.pago],
-      accountIds: ['a', 'b'],
-    });
-    expect(normalizeTopProductsFilters({ ...filters, accountIds: ['01', '1'] }).accountIds).toEqual(
-      ['01', '1'],
-    );
-    expect(() => normalizeTopProductsFilters({ ...filters, accountIds: ['a/b'] })).toThrow('Conta');
-    expect(() =>
-      normalizeTopProductsFilters({ ...filters, endExclusiveUs: filters.startUs }),
-    ).toThrow('período');
-  });
-
-  it('validates aggregate quantities and invalid-line counts at the wire boundary', () => {
-    expect(
-      topProductsGroupFromResult({ produtoId: 'p', quantidade: 2.5, invalidLines: 1 }),
-    ).toEqual(group('p', 2.5, 1));
-    expect(
-      topProductsGroupFromResult({ produtoId: 'NONE', quantidade: 3, invalidLines: 0 }),
-    ).toEqual(group(null, 3));
-    expect(topProductsGroupFromResult({ produtoId: '', quantidade: 3, invalidLines: 0 })).toEqual(
-      group(null, 3),
-    );
-    for (const quantidade of [-1, NaN, Infinity, '3', null]) {
-      expect(() =>
-        topProductsGroupFromResult({ produtoId: 'p', quantidade, invalidLines: 0 }),
-      ).toThrow('inválida');
-    }
-    expect(() =>
-      topProductsGroupFromResult({ produtoId: 'p', quantidade: 1, invalidLines: 0.5 }),
-    ).toThrow('inválida');
+    expect(JSON.stringify(pipelines.at(-1)!.stages[1])).not.toContain('integracaoPedidoOuterRef');
   });
 
   it('loads only sold products and their components with structural projections', async () => {
@@ -304,146 +258,6 @@ describe('top-products query', () => {
     const error = new FirebaseError('permission-denied', 'Denied');
     mocks.execute.mockRejectedValue(error);
     await expect(loadTopProductsReport(db, filters)).rejects.toBe(error);
-  });
-});
-
-describe('kit expansion and parent ranking', () => {
-  it('combines variations before ranking and uses IDs rather than display names for identity', () => {
-    const report = aggregateTopProducts(
-      [group('a', 4), group('b', 4), group('c', 7)],
-      products({
-        a: { paiId: 'same-parent' },
-        b: { paiId: 'same-parent' },
-        c: { paiId: 'other-parent' },
-      }),
-    );
-    expect(report.rows.map((row) => [row.produtoId, row.quantidade])).toEqual([
-      ['same-parent', 8],
-      ['other-parent', 7],
-    ]);
-    expect(report.rows[0]!.variations).toEqual([
-      { produtoId: 'a', quantidade: 4 },
-      { produtoId: 'b', quantidade: 4 },
-    ]);
-  });
-
-  it('multiplies every kit component, merges direct sales, and treats virtual kits equally', () => {
-    const report = aggregateTopProducts(
-      [group('kit', 2), group('virtual', 1), group('blue', 4)],
-      products({
-        kit: { ehKit: true, componentesKit: { blue: { quantidade: 3, limitarEstoque: false } } },
-        virtual: { ehKit: true, ehKitVirtual: true, componentesKit: { red: { quantidade: 2 } } },
-        blue: { paiId: 'shirt' },
-        red: { paiId: 'shirt' },
-      }),
-    );
-    expect(report.rows).toEqual([
-      {
-        produtoId: 'shirt',
-        quantidade: 12,
-        variations: [
-          { produtoId: 'blue', quantidade: 10 },
-          { produtoId: 'red', quantidade: 2 },
-        ],
-      },
-    ]);
-    expect(report.diagnostics).toEqual([]);
-  });
-
-  it('keeps standalone, family-of-one, missing product and missing-parent quantities', () => {
-    const report = aggregateTopProducts(
-      [group('standalone', 2), group('only-child', 3), group('deleted', 4)],
-      products({
-        standalone: {},
-        'only-child': { paiId: 'missing-parent' },
-      }),
-    );
-    expect(report.rows.map((row) => row.produtoId)).toEqual([
-      'deleted',
-      'missing-parent',
-      'standalone',
-    ]);
-    expect(report.totalQuantidade).toBe(9);
-    expect(report.diagnostics).toContainEqual(
-      expect.objectContaining({ kind: 'missing-product', produtoId: 'deleted', quantidade: 4 }),
-    );
-  });
-
-  it('retains known component quantity when its catalog document was deleted', () => {
-    const report = aggregateTopProducts(
-      [group('kit', 2)],
-      products({
-        kit: { ehKit: true, componentesKit: { deleted: { quantidade: 3 } } },
-      }),
-    );
-    expect(report.rows[0]).toEqual({
-      produtoId: 'deleted',
-      quantidade: 6,
-      variations: [{ produtoId: 'deleted', quantidade: 6 }],
-    });
-    expect(report.diagnostics[0]).toMatchObject({ kind: 'missing-product', produtoId: 'deleted' });
-  });
-
-  it('diagnoses invalid recipes and nested kits without counting the kit itself or recursing', () => {
-    const report = aggregateTopProducts(
-      [group('empty', 2), group('bad', 1), group('outer', 3)],
-      products({
-        empty: { ehKit: true },
-        bad: {
-          ehKit: true,
-          componentesKit: {
-            valid: { quantidade: 2 },
-            invalid: { quantidade: NaN },
-            junk: null,
-          },
-        },
-        outer: { ehKit: true, componentesKit: { inner: { quantidade: 2 } } },
-        valid: {},
-        inner: { ehKit: true, componentesKit: { valid: { quantidade: 100 } } },
-      }),
-    );
-    expect(report.rows.map((row) => [row.produtoId, row.quantidade])).toEqual([['valid', 2]]);
-    expect(report.diagnostics.map((diagnostic) => diagnostic.kind)).toEqual([
-      'invalid-kit',
-      'invalid-kit',
-      'nested-kit',
-    ]);
-  });
-
-  it.each([0.5, 1.5, Number.MAX_SAFE_INTEGER + 1])(
-    'rejects invalid kit recipe quantity %s while retaining fractional sales',
-    (quantity) => {
-      const report = aggregateTopProducts(
-        [group('kit', 1.5)],
-        products({
-          kit: {
-            ehKit: true,
-            componentesKit: { valid: { quantidade: 2 }, invalid: { quantidade: quantity } },
-          },
-          valid: {},
-          invalid: {},
-        }),
-      );
-      expect(report.rows).toEqual([
-        { produtoId: 'valid', quantidade: 3, variations: [{ produtoId: 'valid', quantidade: 3 }] },
-      ]);
-      expect(report.diagnostics).toEqual([
-        expect.objectContaining({ kind: 'invalid-kit', produtoId: 'kit', quantidade: 1.5 }),
-      ]);
-    },
-  );
-
-  it('handles unlinked items, invalid source lines, zero units and deterministic quantity ties', () => {
-    const report = aggregateTopProducts(
-      [group(null, 99), group('b', 1.5), group('a', 1.5, 1), group('zero', 0)],
-      products({ a: {}, b: {} }),
-    );
-    expect(report.rows.map((row) => row.produtoId)).toEqual(['a', 'b']);
-    expect(report.totalQuantidade).toBe(3);
-    expect(report.diagnostics.map((diagnostic) => diagnostic.kind)).toEqual([
-      'unlinked-items',
-      'invalid-quantity',
-    ]);
   });
 });
 
@@ -562,47 +376,11 @@ describe('visible-row decoration', () => {
   });
 });
 
-describe('calendar and persisted result boundaries', () => {
-  it('includes the complete end day in microseconds', () => {
-    expect(topProductsDateRange('2026-09-01', '2026-09-30')).toEqual({
-      startUs: new Date(2026, 8, 1).getTime() * 1000,
-      endExclusiveUs: new Date(2026, 9, 1).getTime() * 1000,
-    });
-    expect(topProductsDateRange('2026-02-30', '2026-03-01')).toBeNull();
-    expect(topProductsDateRange('2026-09-02', '2026-09-01')).toBeNull();
-  });
-
-  it('accepts typed report data and rejects corrupt cache payloads and unsafe photo URLs', () => {
-    const report = aggregateTopProducts([group('p', 2)], products({ p: {} }));
-    expect(isTopProductsReport(report)).toBe(true);
-    const fractional = aggregateTopProducts(
-      [group('a', 0.1), group('b', 0.2), group('c', 0.3)],
-      products({
-        a: { paiId: 'parent' },
-        b: { paiId: 'parent' },
-        c: { paiId: 'parent' },
-      }),
-    );
-    expect(isTopProductsReport(fractional)).toBe(true);
-    expect(
-      isTopProductsReport({
-        ...fractional,
-        rows: [{ ...fractional.rows[0], quantidade: 0.6001 }],
-        totalQuantidade: 0.6001,
-      }),
-    ).toBe(false);
-    expect(isTopProductsReport({ ...report, totalQuantidade: Infinity })).toBe(false);
-    expect(isTopProductsReport({ ...report, totalQuantidade: 3 })).toBe(false);
-    expect(
-      isTopProductsReport({
-        ...report,
-        rows: [...report.rows, ...report.rows],
-        totalQuantidade: 4,
-      }),
-    ).toBe(false);
-    expect(isTopProductsReport({ ...report, diagnostics: [{ kind: 'invented' }] })).toBe(false);
+describe('persisted result boundaries', () => {
+  it('rejects corrupt decorated rows and unsafe photo URLs', () => {
     const row = {
-      ...report.rows[0]!,
+      produtoId: 'p',
+      quantidade: 2,
       nome: 'Product',
       sku: null,
       photoUrl: null,

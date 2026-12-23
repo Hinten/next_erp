@@ -22,7 +22,6 @@ import {
   ESTADO_NFE,
   envioSemResposta,
   type EstadoNFe,
-  INTEGRACAO_TIPO_LABELS,
   type IntegracaoFrete,
   type IntegracaoTipo,
   type Pedido,
@@ -68,7 +67,6 @@ import { latestCheckoutQuery } from '@/lib/checkout/queries';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { resolveClienteDisplay } from '@/lib/clientes/clienteDisplay';
-import { integracaoBadgeStyle } from '@/lib/integracoes/cor';
 import type { IntegracaoLookup } from './integracaoLookup';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { cadastroClienteRejeicao } from '@/lib/nfe/contextoRejeicao';
@@ -77,6 +75,7 @@ import { downloadNfeXml, selectNfeXml } from '@/lib/nfe/downloadXml';
 import { COR_ENVIO_SEM_RESPOSTA, rotuloEstadoNfe } from '@/lib/nfe/envioSemResposta';
 import { orientacaoRejeicaoNFe, rejeicaoPrecisaContexto } from '@/lib/nfe/errors';
 import { DanfeMenu } from '@/components/DanfeMenu';
+import { IntegracaoBadge } from '@/components/IntegracaoBadge';
 import { EtiquetaRowAction } from './EtiquetaRowAction';
 import { useLatestNfe } from './useLatestNfe';
 import {
@@ -557,20 +556,12 @@ export function IntegracaoCell({ pedido, lookup }: { pedido: Pedido; lookup: Int
     );
   }
 
-  // No registered `cor` → a neutral badge rather than an invented colour.
-  const style = integracaoBadgeStyle(integracao.cor);
-  const tipoLabel = INTEGRACAO_TIPO_LABELS[integracao.tipo as IntegracaoTipo];
   return (
-    <Tooltip label={`${integracao.nome} (${tipoLabel})`} withArrow>
-      <Badge
-        size="sm"
-        variant={style ? 'filled' : 'light'}
-        color={style ? undefined : 'gray'}
-        style={style ?? undefined}
-      >
-        {integracao.nome}
-      </Badge>
-    </Tooltip>
+    <IntegracaoBadge
+      nome={integracao.nome}
+      tipo={integracao.tipo as IntegracaoTipo}
+      cor={integracao.cor}
+    />
   );
 }
 

@@ -2310,3 +2310,6 @@ export {
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';
 export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';
+export * from './relatorios/filtros';
+export * from './relatorios/consulta';
+export * from './relatorios/maisVendidos';

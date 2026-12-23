@@ -4,15 +4,10 @@ import { useState } from 'react';
 import { ActionIcon, Badge, Group, Modal, Skeleton, Table, Text, Tooltip } from '@mantine/core';
 import { IconCurrencyReal } from '@tabler/icons-react';
 import { formatReais } from '@delfrance/core';
-import {
-  INTEGRACAO_TIPO_LABELS,
-  type Integracao,
-  type IntegracaoTipo,
-  type Produto,
-} from '@delfrance/schemas';
+import type { Integracao, IntegracaoTipo, Produto } from '@delfrance/schemas';
 import type { ListaDePrecosRow } from '@/lib/data/useListasDePrecos';
 import type { IntegracoesStatus } from '@/lib/data/useIntegracoes';
-import { integracaoBadgeStyle } from '@/lib/integracoes/cor';
+import { IntegracaoBadge } from '@/components/IntegracaoBadge';
 
 /**
  * The produto's price in the default lista de preços, plus a button opening
@@ -206,22 +201,13 @@ export function ProdutoIntegracoesCell({
             </Tooltip>
           );
         }
-        // No registered `cor` → a neutral badge rather than an invented colour.
-        // Every Mercado Livre conta is in that state today: `cor` is excluded
-        // from that channel's form.
-        const style = integracaoBadgeStyle(integracao.cor);
-        const tipoLabel = INTEGRACAO_TIPO_LABELS[integracao.tipo as IntegracaoTipo];
         return (
-          <Tooltip key={id} label={`${integracao.nome} (${tipoLabel})`} withArrow>
-            <Badge
-              size="sm"
-              variant={style ? 'filled' : 'light'}
-              color={style ? undefined : 'gray'}
-              style={style ?? undefined}
-            >
-              {integracao.nome}
-            </Badge>
-          </Tooltip>
+          <IntegracaoBadge
+            key={id}
+            nome={integracao.nome}
+            tipo={integracao.tipo as IntegracaoTipo}
+            cor={integracao.cor}
+          />
         );
       })}
     </Group>
