@@ -15,6 +15,7 @@ import {
   FASE_RECONCILIACAO_ESTOQUE_AMAZON,
   LIMIAR_FEED_ESTOQUE_AMAZON,
   LIMIAR_ZERO_SEM_LINHA_ESTOQUE_AMAZON,
+  MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_ITENS_DIVERGENCIA_ESTOQUE_AMAZON,
   MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_SKUS_FEED_DELTA_ESTOQUE_AMAZON,
@@ -662,9 +663,12 @@ describe('the manual push route (PR 12-g)', () => {
     );
   });
 
-  it('the produto bound is 50, the shared dialog’s — APART from the 30-SKU switch', () => {
+  it('the produto bound is 50, the shared dialog’s, and the listing bound 100 — both APART from the 30-SKU switch', () => {
     expect(MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON).toBe(50);
     expect(MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON).not.toBe(LIMIAR_FEED_ESTOQUE_AMAZON);
+    expect(MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON).toBe(100);
+    // The switch keeps its own value: it still sends an automatic batch of 31 as a feed.
+    expect(LIMIAR_FEED_ESTOQUE_AMAZON).toBe(30);
   });
 
   it('the two closed vocabularies, each with its companion constant', () => {
@@ -760,9 +764,9 @@ describe('the manual push route (PR 12-g)', () => {
       error: 'x',
       code: CODIGO_ERRO_ESTOQUE_AMAZON.SELECAO_EXCEDE_LIMITE,
       detalhes: {
-        limite: LIMIAR_FEED_ESTOQUE_AMAZON,
+        limite: MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
         unidade: UNIDADE_LIMITE_ENVIO_ESTOQUE_MANUAL_AMAZON.anuncios,
-        encontrados: 31,
+        encontrados: 101,
       },
     };
     expect(erroEnvioEstoqueManualAmazonSchema.parse(limite)).toEqual(limite);

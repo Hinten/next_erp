@@ -49,9 +49,10 @@ export type CorpoEnvioEstoqueLi = z.infer<typeof corpoEnvioEstoqueLiSchema>;
  * What became of one child:
  *
  *  - `enfileirado`: its stock send task is on the stock queue (or was already, this minute) — the
- *    send run decides later; NOTHING was sent by the route;
+ *    send run decides later; NOTHING was sent by the route. In a large push the sends are spaced
+ *    out, and each row's `mensagem` says about how long its own waits;
  *  - `pulado`: a link-shaped skip the send run would make too (see {@link MOTIVO_ENVIO_ESTOQUE_LI});
- *  - `falha`: the queue did not confirm the enqueue.
+ *  - `falha`: the queue did not confirm the enqueue, or the push could not schedule its sends.
  */
 export const resultadoEnvioEstoqueLiSchema = z.enum(['enfileirado', 'pulado', 'falha']);
 export type ResultadoEnvioEstoqueLi = z.infer<typeof resultadoEnvioEstoqueLiSchema>;
@@ -74,7 +75,9 @@ export const RESULTADO_ENVIO_ESTOQUE_LI = {
  *  - `vinculo-ambiguo`: two store products of the conta linked to one ERP produto;
  *  - `paridade`: the operator switched stock sending off for this listing;
  *  - `produto-ausente`: no ERP produto with that id;
- *  - `fila-indisponivel`: the queue did not confirm the enqueue (it may still have landed).
+ *  - `fila-indisponivel`: the queue did not confirm the enqueue (it may still have landed);
+ *  - `agenda-indisponivel`: a large push could not reserve its instants on the queue's shared
+ *    schedule, so NONE of its sends was enqueued.
  */
 export const motivoEnvioEstoqueLiSchema = z.enum([
   'sem-vinculo',
@@ -84,6 +87,7 @@ export const motivoEnvioEstoqueLiSchema = z.enum([
   'paridade',
   'produto-ausente',
   'fila-indisponivel',
+  'agenda-indisponivel',
 ]);
 export type MotivoEnvioEstoqueLi = z.infer<typeof motivoEnvioEstoqueLiSchema>;
 
@@ -96,6 +100,7 @@ export const MOTIVO_ENVIO_ESTOQUE_LI = {
   paridade: 'paridade',
   produtoAusente: 'produto-ausente',
   filaIndisponivel: 'fila-indisponivel',
+  agendaIndisponivel: 'agenda-indisponivel',
 } as const satisfies Record<string, MotivoEnvioEstoqueLi>;
 
 /**

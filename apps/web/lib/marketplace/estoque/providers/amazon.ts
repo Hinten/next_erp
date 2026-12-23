@@ -41,7 +41,7 @@ import type {
  *
  * - **ONE request with the whole selection**, never sliced: the `/produtos`
  *   selection cap equals the route's body cap (50 produtos), and the route's
- *   other bound — more than 30 distinct SKUs — refuses the request WHOLE,
+ *   other bound — more than 100 distinct SKUs — refuses the request WHOLE,
  *   queuing nothing, by design (above it the stock belongs to the automatic
  *   sync, never to a pile of per-SKU patches). Slicing here would send those
  *   patches anyway, so the refusal becomes `nao-tentado` rows carrying the

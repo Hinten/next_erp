@@ -231,7 +231,7 @@ const ENVIO_PRECO_PATH = '/api/marketplace/loja-integrada/enviar-precos';
 /**
  * How long the manual stock push may take, in ms. The route calls nothing
  * outside: its worst case is Firestore reads and Cloud Tasks enqueues in
- * bounded rounds, about 34 s at today's bounds
+ * bounded rounds, about 37 s at today's bounds
  * (`apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`), so this covers that
  * plus a cold start and the CORS preflight. A timeout is safe to retry (the
  * header, "The manual stock push") — but its rows cannot say whether the
@@ -241,8 +241,8 @@ export const PRAZO_ENVIO_ESTOQUE_LI_MS = 60_000;
 
 /**
  * How long the manual price push may take, in ms. The stock push's budget for the
- * same reason: the two routes share one engine and the same bounds (about 34 s at
- * worst, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
+ * same reason: the two routes share one engine (about 34 s at this one's smaller
+ * bound, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
  */
 export const PRAZO_ENVIO_PRECO_LI_MS = 60_000;
 

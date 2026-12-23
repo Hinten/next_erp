@@ -6,10 +6,11 @@
  * pushes and this app's conta writes require. Answers 200 `respostaEnvioEstoqueLiSchema`, or the
  * `erroContaLojaIntegradaSchema` envelope.
  *
- * ENQUEUE-ONLY: no Loja Integrada call, no credential read, no Firestore write. One stock send task
- * per linked child (`origem: manual`, ids only); a queued row says `enfileirado`, never "sent" —
- * the send run reads the ERP and the store minutes later and decides. The work, its reads and its
- * bound are `lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts`.
+ * ENQUEUE-ONLY: no Loja Integrada call, no credential read. One stock send task per linked child
+ * (`origem: manual`, ids only); a queued row says `enfileirado`, never "sent" — the send run reads
+ * the ERP and the store minutes later and decides. The ONE Firestore write it can make is a large
+ * push's reservation on the stock queue's global slot, which spaces its sends out. The work, its
+ * reads, its bounds and that pacing are `lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts`.
  *
  * In order, each refusal before any read where it says so:
  *
@@ -26,11 +27,13 @@
  *  6. the conta, read UNCACHED (one read): missing or not `tipo` 3 ⇒ 404 `LI_CONTA_NAO_ENCONTRADA`,
  *     inactive ⇒ 409 `LI_CONTA_INATIVA`, no depósito ⇒ 409 `LI_CONTA_SEM_DEPOSITO`;
  *  7. the core: 400 `LI_SELECAO_EXCEDE_LIMITE` (with `limite` and `encontrados`) when the selection
- *     reaches more children than one push may enqueue, nothing listed or enqueued; else 200.
+ *     reaches more children than one push may take, nothing listed or enqueued; else 200.
  *
  * A 500 from the core (a Firestore failure, a deploy-shaped enqueue refusal) may come after some
- * tasks landed: repeating within the minute collides with them harmlessly. ONE structured INFO line
- * per answer the core gave (`core/log.ts`'s writer), counts and ids only.
+ * tasks landed: repeating within the minute collides with them harmlessly. ONE structured line per
+ * answer the core gave (`core/log.ts`'s writer), counts and ids only: INFO, or what a large push met
+ * on the slot — ERROR behind a backlog past its horizon or past the schedule limit (the kit
+ * fan-out's own two signals, `functions/DEPLOY.md`), WARNING when it lost every write.
  */
 import { NextResponse } from 'next/server';
 import { corpoEnvioEstoqueLiSchema } from '@delfrance/schemas';
@@ -42,7 +45,7 @@ import {
   regiaoDasFilasLiAppHosting,
   tarefasLiDesligadasNoAppHosting,
 } from '@/lib/firebase/filasLi';
-import { escritorPadrao } from '@/lib/lojaIntegrada/core/log';
+import { type SeveridadeLi, escritorPadrao } from '@/lib/lojaIntegrada/core/log';
 import {
   lerCorpoLi,
   respostaChamadasDesligadas,
@@ -60,7 +63,10 @@ import {
   registrarValvulaLi,
 } from '@/lib/lojaIntegrada/core/valvulas';
 import { contaDoEstoqueLi } from '@/lib/lojaIntegrada/estoque/contaDoEstoqueLi';
-import { enviarEstoqueManualLi } from '@/lib/lojaIntegrada/estoque/envioManualEstoqueLi';
+import {
+  type AgendaEnvioManualEstoqueLi,
+  enviarEstoqueManualLi,
+} from '@/lib/lojaIntegrada/estoque/envioManualEstoqueLi';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -69,6 +75,17 @@ const LOG = '[loja-integrada/enviar-estoque]';
 
 /** The operation the read switch's line names. */
 const OPERACAO_ENVIO_ESTOQUE_LI = 'enviarEstoqueManual';
+
+/** The answer line's severity, and what it adds to its message, by what the push met on the slot. */
+const LINHA_DA_AGENDA: Readonly<
+  Record<AgendaEnvioManualEstoqueLi['estado'], readonly [SeveridadeLi, string]>
+> = {
+  'sem-ritmo': ['INFO', ''],
+  agendada: ['INFO', ''],
+  saturada: ['ERROR', ' — slot global além do horizonte: este envio entra atrás dele'],
+  limite: ['ERROR', ' — slot global além do limite de agendamento: nada enfileirado'],
+  conflito: ['WARNING', ' — slot global em conflito: nada enfileirado'],
+};
 
 export async function POST(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.integracao.write);
@@ -101,12 +118,17 @@ export async function POST(req: Request): Promise<NextResponse> {
     { contaId, produtoIds, modo: valvula.modo },
     { db, agendador: agendadorEstoqueLiDoAppHosting(), agoraMs: () => Date.now() },
   );
-  // ONE structured INFO line (Cloud Logging severity), ids and counts only.
-  escritorPadrao('INFO', `${LOG} ${r.tipo}`, {
-    integracaoId: contaId,
-    modo: valvula.modo,
-    ...r.contagens,
+  // ONE structured line (Cloud Logging severity), ids and counts only.
+  const campos = { integracaoId: contaId, modo: valvula.modo, ...r.contagens };
+  if (r.tipo === 'excede-limite') {
+    escritorPadrao('INFO', `${LOG} ${r.tipo}`, campos);
+    return respostaSelecaoExcedeLimite(r.limite, r.alvos);
+  }
+  const [severidade, aviso] = LINHA_DA_AGENDA[r.agenda.estado];
+  escritorPadrao(severidade, `${LOG} ${r.tipo}${aviso}`, {
+    ...campos,
+    agenda: r.agenda.estado,
+    horizonteMs: r.agenda.horizonteMs,
   });
-  if (r.tipo === 'excede-limite') return respostaSelecaoExcedeLimite(r.limite, r.alvos);
   return NextResponse.json(r.resposta, { headers: { 'Cache-Control': 'no-store' } });
 }

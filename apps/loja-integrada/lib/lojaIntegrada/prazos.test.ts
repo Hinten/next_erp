@@ -24,6 +24,7 @@ import {
   MAX_ALVOS_ENVIO_ESTOQUE_LI,
   MAX_PRODUTOS_ENVIO_ESTOQUE_LI,
 } from './estoque/envioManualEstoqueLi';
+import { MAX_TENTATIVAS_SLOT_ESTOQUE_LI } from './estoque/slotEstoqueLi';
 import {
   CONCORRENCIA_ENVIO_MANUAL_PRECO_LI,
   MAX_ALVOS_ENVIO_PRECO_LI,
@@ -146,6 +147,7 @@ const ROTAS_DO_ESTOQUE: readonly (readonly [string, number])[] = [
   ['app/api/marketplace/loja-integrada/enviar-estoque/route.ts', 0],
   ['app/api/marketplace/loja-integrada/conta/[id]/estoque/reconciliar/route.ts', 0],
   ['lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts', 0],
+  ['lib/lojaIntegrada/estoque/slotEstoqueLi.ts', 0],
   ['lib/lojaIntegrada/estoque/reconcile/reconcileManualLi.ts', 0],
   ['lib/lojaIntegrada/estoque/contaDoEstoqueLi.ts', 0],
 ];
@@ -446,8 +448,9 @@ describe('the product import: its routes call nothing, its dispatch fits its bud
  * Firestore reads and Cloud Tasks enqueues in bounded rounds, the reconcile two reads and ONE
  * enqueue. So each fits the ceiling with its rounds and the margin — the push's worst case is the
  * conta read, the selection's ONE getAll, one expansion round per {@link
- * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI} selected roots, then per round of targets a listing and an
- * enqueue.
+ * CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI} selected roots, the listing rounds, the slot's reservation
+ * (at most {@link MAX_TENTATIVAS_SLOT_ESTOQUE_LI} writes, one read before each and one after the
+ * last loss) and the enqueue rounds.
  */
 describe('the stock routes: they call nothing, and fit the ceiling with their rounds', () => {
   it('no context load and no way out to Loja Integrada in any route or core file', () => {
@@ -469,16 +472,19 @@ describe('the stock routes: they call nothing, and fit the ceiling with their ro
     ).toBe(1);
   });
 
-  it('the push’s worst case — conta + getAll + the expansion rounds + 2 × the target rounds — plus margin ≤ the smallest ceiling', () => {
+  it('the push’s worst case — conta + getAll + the expansion rounds + 2 × the target rounds + the slot’s reservation — plus margin ≤ the smallest ceiling, and the web’s 60 s', () => {
     const { pinados } = configDoBackend();
     const tetoS = pinados.length > 0 ? Math.min(...pinados) : TETO_APP_HOSTING_PADRAO_S;
     const rodadas =
       2 +
       Math.ceil(MAX_PRODUTOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI) +
-      2 * Math.ceil(MAX_ALVOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI);
+      2 * Math.ceil(MAX_ALVOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI) +
+      (2 * MAX_TENTATIVAS_SLOT_ESTOQUE_LI + 1);
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
-    // Today's numbers: (2 + 10 + 2 × 2) rounds × 250 ms + 30 s = 34 s.
-    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(34_000);
+    // Today's numbers: (2 + 10 + 2 × 5 + 7) rounds × 250 ms + 30 s = 37.25 s, inside the browser's
+    // own 60 s (`PRAZO_ENVIO_ESTOQUE_LI_MS`, `apps/web/lib/loja-integrada/client.ts`).
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(37_250);
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThan(60_000);
   });
 });
 
