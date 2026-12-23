@@ -1,6 +1,11 @@
 # Project-local command policy for Codex. These rules load only after the
 # repository .codex layer is trusted. The normal PR workflow may push the
-# current branch, but history rewriting, main mutation, and merging stay human.
+# current branch, but history rewriting, main and production mutation, merging,
+# workflow dispatch, and GitHub API writes stay human.
+#
+# These rules match command prefixes, so they cover the plain spellings. The
+# shared hook .claude/hooks/block-destructive-vcs.mjs, registered in
+# .codex/hooks.json, is the order-independent backstop for every other one.
 
 prefix_rule(
     pattern = ["gh", "pr", "merge"],
@@ -64,6 +69,59 @@ prefix_rule(
     justification = "Push only the current claude/* task branch; never push main directly.",
     match = ["git push -u origin main"],
     not_match = ["git push -u origin HEAD", "git push -u origin claude/fix"],
+)
+
+# `production` is the release branch: a push to it starts the production
+# deploy workflows. It is reached only through a pull request.
+prefix_rule(
+    pattern = ["git", "push", "origin", ["production", "production:production", "HEAD:production", "HEAD:refs/heads/production", ":production"]],
+    decision = "forbidden",
+    justification = "Never push to production directly; open a pull request with production as its base.",
+    match = ["git push origin production", "git push origin HEAD:production", "git push origin HEAD:refs/heads/production"],
+    not_match = ["git push origin HEAD", "git push origin codex/production-notes"],
+)
+
+prefix_rule(
+    pattern = ["git", "push", "-u", "origin", "production"],
+    decision = "forbidden",
+    justification = "Never push to production directly; open a pull request with production as its base.",
+    match = ["git push -u origin production"],
+    not_match = ["git push -u origin HEAD", "git push -u origin codex/fix"],
+)
+
+prefix_rule(
+    pattern = ["git", "branch", ["-D", "--delete", "-d"], "production"],
+    decision = "forbidden",
+    justification = "Do not delete the production branch.",
+    match = ["git branch -D production", "git branch --delete production", "git branch -d production"],
+    not_match = ["git branch --list", "git branch -d codex/obsolete"],
+)
+
+prefix_rule(
+    pattern = ["gh", "workflow", "run"],
+    decision = "forbidden",
+    justification = "Do not dispatch workflows; a dispatch on production is a deploy. Ask the repository owner to run it.",
+    match = ["gh workflow run deploy.yml", "gh workflow run deploy.yml --ref production"],
+    not_match = ["gh workflow list", "gh workflow view deploy.yml", "gh run view 1580"],
+)
+
+# GET is the default method, so a read never needs the flag. The hook also
+# refuses the spellings a prefix cannot express: -XPOST, --method=PUT, a method
+# given after the endpoint, and a -f/-F/--input body.
+prefix_rule(
+    pattern = ["gh", "api", ["-X", "--method"]],
+    decision = "forbidden",
+    justification = "Use gh api for GET requests only; GitHub API writes stay with the repository owner.",
+    match = ["gh api -X POST repos/o/r/issues/1/comments", "gh api --method DELETE repos/o/r/git/refs/heads/x"],
+    not_match = ["gh api repos/o/r/pulls/1/comments", "gh api repos/o/r/actions/runs/1/jobs"],
+)
+
+prefix_rule(
+    pattern = ["gh", "api", "graphql"],
+    decision = "prompt",
+    justification = "Confirm that the GraphQL document is a read-only query; mutations are refused.",
+    match = ["gh api graphql -f query=x"],
+    not_match = ["gh api repos/o/r/pulls/1/comments", "gh pr view 1580"],
 )
 
 # This is the only push form Codex may run without a prompt. The unusual
