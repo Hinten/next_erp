@@ -508,6 +508,21 @@ describe('paraListagensDePreco — uma linha do remetente, uma linha do envelope
 /*                        the quota pause the route reads                      */
 /* -------------------------------------------------------------------------- */
 
+describe('enviarPrecoManualShopee — o teto de variação que o remetente recebe', () => {
+  it('sem `limites` injetados e com o ambiente ausente são os PADRÃO: a alta sem teto, a queda em 50 %', async () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    const m = mundo();
+    semearProduto(m, ANCORA, 'Âncora');
+    m.familias.set(ANCORA, familiaSemModelo(ANCORA));
+
+    await rodar(m, [ANCORA], { limites: undefined });
+
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    expect(m.enviar.mock.calls[0]?.[1].limites).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
+  });
+});
+
 describe('pausaDeCotaParaPreco — só as duas pausas de COTA param o preço', () => {
   async function estado(doc: DocData) {
     const db = new FakeDb();
