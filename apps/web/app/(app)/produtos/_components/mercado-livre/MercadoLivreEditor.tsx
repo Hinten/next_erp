@@ -1,8 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useFormContext, useFormState } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
@@ -65,6 +64,7 @@ import type { ListingSaveFn, MedidasDoAnuncio, MedidasDoAnuncioPorModelo } from 
 import { ContaPanel } from './ContaPanel';
 import type { MotivoReverificacao } from './ListingStatusStrip';
 import { ContaTabs } from '../marketplace/ContaTabs';
+import { OuterFormDirty } from '../marketplace/OuterFormDirty';
 import { NovoAnuncioModal } from './NovoAnuncioModal';
 
 /**
@@ -1650,33 +1650,4 @@ function resumoDosMembros(membros: MercadoLivreReverificarMembro[] | undefined):
         ? ' (1 não respondeu e manteve o status anterior)'
         : ` (${String(naoLidos)} não responderam e mantiveram o status anterior)`;
   return `${cabeca}${cauda}. `;
-}
-
-/**
- * `isDirty` of the SURROUNDING produto form, or `false` when this editor is
- * rendered outside one (component tests).
- *
- * Two components because hooks cannot be called conditionally and
- * `useFormState` needs a control: `useFormContext` is TYPED non-null but
- * actually returns `null` outside a provider (its context default), the same
- * caveat `VariationManager` documents. Subscribing through `useFormState` — not
- * reading `form.formState` — is what makes this re-render when the produto form
- * becomes dirty; the proxy only tracks reads in the component that created it.
- */
-function OuterFormDirty({ children }: { children: (dirty: boolean) => ReactNode }) {
-  const form = useFormContext();
-  const control = form?.control;
-  if (!control) return <>{children(false)}</>;
-  return <SubscribedDirty control={control}>{children}</SubscribedDirty>;
-}
-
-function SubscribedDirty({
-  control,
-  children,
-}: {
-  control: NonNullable<ReturnType<typeof useFormContext>>['control'];
-  children: (dirty: boolean) => ReactNode;
-}) {
-  const { isDirty } = useFormState({ control });
-  return <>{children(isDirty)}</>;
 }

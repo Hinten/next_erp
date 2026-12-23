@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { FirebaseError } from 'firebase/app';
 import { getDoc, type Firestore } from 'firebase/firestore';
@@ -12,7 +12,6 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from '@tanstack/react-query';
-import { useFormContext, useFormState } from 'react-hook-form';
 import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { PERM } from '@delfrance/auth';
@@ -146,6 +145,7 @@ import {
 import { useReceitaKitShopee } from '@/lib/shopee/useReceitaKitShopee';
 import type { RespostaAtributosShopee } from '@/lib/shopee/wire';
 import { ContaTabs, type ContaTabItem } from '../marketplace/ContaTabs';
+import { OuterFormDirty } from '../marketplace/OuterFormDirty';
 import {
   chaveDaContaShopee,
   type AcaoDoAnuncioShopee,
@@ -844,16 +844,8 @@ function desfechoDaFalha(
  * (weight, photos, SKU, price, stock, the Descrição tab's text — every one of
  * them a field of that form, `extraData` / `estoques` / `impostos` included as
  * its transient fields), so unsaved produto edits would silently not be
- * published (K2-7). Read through the form context, as `MercadoLivreEditor`'s
- * `OuterFormDirty` does — the page threads nothing — and `false` outside one
- * (component tests).
- *
- * Two components because hooks cannot be called conditionally and
- * `useFormState` needs a control: `useFormContext` is TYPED non-null but
- * returns `null` outside a provider. Subscribing through `useFormState` — not
- * reading `form.formState` — is what re-renders this when the produto form
- * turns dirty or clean. Inside the page the provider is always there, so the
- * tree under it never changes shape (the editor's state is never remounted).
+ * published (K2-7). {@link OuterFormDirty} reads it from the form context: the
+ * page threads nothing.
  *
  * The form's `isDirty` is not every unsaved produto edit: the page threads
  * the ones that live OUTSIDE it (`produtoSujoForaDoFormulario` — staged
@@ -861,27 +853,12 @@ function desfechoDaFalha(
  * compositions, KNOWN #9), ORed in here, never instead.
  */
 export function ShopeeEditor(props: ShopeeEditorProps) {
-  const form = useFormContext();
-  // `useFormContext` answers `null` outside a provider, whatever its type says.
-  const control = form?.control;
   const sujoForaDoFormulario = props.produtoSujoForaDoFormulario === true;
-  if (!control) return <EditorShopee {...props} produtoSujo={sujoForaDoFormulario} />;
   return (
-    <FormularioDoProdutoSujo control={control}>
+    <OuterFormDirty>
       {(sujo) => <EditorShopee {...props} produtoSujo={sujo || sujoForaDoFormulario} />}
-    </FormularioDoProdutoSujo>
+    </OuterFormDirty>
   );
-}
-
-function FormularioDoProdutoSujo({
-  control,
-  children,
-}: {
-  control: NonNullable<ReturnType<typeof useFormContext>>['control'];
-  children: (sujo: boolean) => ReactNode;
-}) {
-  const { isDirty } = useFormState({ control });
-  return <>{children(isDirty)}</>;
 }
 
 function EditorShopee({

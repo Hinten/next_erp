@@ -276,7 +276,7 @@ export default function EditarProdutoPage() {
   // onto the child only by `flushKitVariacoesRef` in `onAfterSave`. Outside
   // this form like the variation price above, so it arms the same two things:
   // the leave-guard (`extraDirty`) and a Shopee draft's «Publicar» gate
-  // (`produtoSujoForaDoFormularioShopee`, KNOWN #9 round 3).
+  // (`produtoSujoForaDoFormulario`, KNOWN #9 round 3).
   const [kitVariacoesDirty, setKitVariacoesDirty] = useState(false);
   const produtoDocRef = useMemo(() => produtoCollection.docRef(db, {}, params.id), [db, params.id]);
   const produtoSnap = useDocSnapshot(produtoDocRef);
@@ -355,7 +355,7 @@ export default function EditarProdutoPage() {
     () => new Map(savedVariationRows.map((r) => [r.id, r])),
     [savedVariationRows],
   );
-  const produtoSujoForaDoFormularioShopee =
+  const produtoSujoForaDoFormulario =
     variationPriceDirty ||
     variationDraftDirty ||
     kitVariacoesDirty ||
@@ -710,7 +710,7 @@ export default function EditarProdutoPage() {
         // through `onDirtyChange` alone (`shopeeDirty` above); the other way,
         // the staged variation edits (the Kit tab's per-variation
         // compositions included) reach a draft's «Publicar» gate
-        // (`produtoSujoForaDoFormularioShopee`, KNOWN #9). Behind
+        // (`produtoSujoForaDoFormulario`, KNOWN #9). Behind
         // `ShopeeTab`, which defers the editor chunk until the tab is opened.
         renderInput: (p) => (
           <ShopeeTab
@@ -718,7 +718,7 @@ export default function EditarProdutoPage() {
             db={db}
             disabled={p.disabled}
             onDirtyChange={handleShopeeDirtyChange}
-            produtoSujoForaDoFormulario={produtoSujoForaDoFormularioShopee}
+            produtoSujoForaDoFormulario={produtoSujoForaDoFormulario}
           />
         ),
       },
@@ -818,7 +818,7 @@ export default function EditarProdutoPage() {
       childrenSnap,
       handleMlDirtyChange,
       handleShopeeDirtyChange,
-      produtoSujoForaDoFormularioShopee,
+      produtoSujoForaDoFormulario,
     ],
   );
 
