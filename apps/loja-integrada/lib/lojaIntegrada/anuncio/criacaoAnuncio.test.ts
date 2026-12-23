@@ -1287,6 +1287,44 @@ describe('Enviar — a new variation beside a main product already in the store'
     expect(rig.lido().ocultos).toEqual({ [FILHO_2_ENVIAR_LI]: 777 });
   });
 
+  it.each([
+    ['a produto that left the family', 'prod-filho-9'],
+    ['a variation linked to another store product since', FILHO_ENVIAR_LI],
+  ])(
+    '⚠️ a hidden id still recorded for %s, with this one’s option ⇒ `opcao-ja-existe` naming it, no POST',
+    async (_caso, dono) => {
+      const rig = await comFilhoNovo({ familia: { segundoFilho: { sku: 'SKU-NOVO' } } });
+      comOrfao(rig, 777, { sku: 'SKU-Z', variacoes: [uriOpcaoLi(8946, 502)], ativo: false });
+      await rig.iniciarEnviar();
+      sobreODoc(rig, { ocultos: { [dono]: 777 } });
+      await rig.rodarTudo();
+      conferir(rig);
+      expect(rig.registroDosPosts).toEqual([]);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.opcaoJaExiste });
+      expect(rig.lido().mensagem).toContain('777');
+    },
+  );
+
+  it('⚠️ two variations unlinked, the options of both swapped ⇒ `opcao-ja-existe` at the first: the hidden id of one still to create is no product of this run', async () => {
+    const rig = await comFilhoNovo({ familia: { filho: { sku: 'SKU-NOVO' } } });
+    await produtoLojaIntegradaLinkCollection
+      .docRef(asDb(rig.db), { produtoId: FILHO_ENVIAR_LI }, 'link-501')
+      .delete();
+    rig.p.estado.produtos.delete(501);
+    rig.paiNaLoja().filhos = [];
+    comOrfao(rig, 777, { sku: 'SKU-Z', variacoes: [uriOpcaoLi(8946, 501)], ativo: false });
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { ocultos: { [FILHO_2_ENVIAR_LI]: 777 } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.opcaoJaExiste,
+      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.criar },
+    });
+  });
+
   it('NEAR-MISS: ANOTHER variation this run created, still recorded hidden ⇒ known, never read as an unknown one: ONE POST each', async () => {
     const rig = novaFamilia({ passos: PASSOS_COM_FOTOS_LI });
     await rig.iniciarEnviar();
