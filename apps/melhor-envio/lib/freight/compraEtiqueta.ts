@@ -314,12 +314,18 @@ export async function adquirirCompraEtiqueta(
  * `aguardandoPostagem`. Each reset keeps the previous stock effect.
  * The reset survives a checkout failure; rolling it back could lose a webhook.
  * An idempotent same-label anchor above returns without reopening that label.
+ *
+ * `agency` is the drop-off agency the cart was inserted with. It is written HERE,
+ * with the label id, because the label is bound to it from now on: a run that
+ * fails at `checkout` never finalizes, and the one that resumes the label cannot
+ * know it. `null` (no agency in the cart payload) leaves the stored value alone.
  * Dotted updates preserve all other siblings under `freteInicial`.
  */
 export async function ancorarEtiqueta(
   db: Firestore,
   posse: PosseCompraEtiqueta,
   printLabelId: string,
+  agency: number | null = null,
 ): Promise<void> {
   const { claim, pedido } = refs(db, posse.pedidoId);
   await db.runTransaction(async (tx) => {
@@ -340,6 +346,7 @@ export async function ancorarEtiqueta(
     tx.update(pedido, {
       'freteInicial.printLabelId': printLabelId,
       ...(estado !== null ? { 'freteInicial.estado': estado } : {}),
+      ...(agency !== null ? { 'freteInicial.externalOptionData.agency': agency } : {}),
     });
   });
 }
@@ -405,7 +412,6 @@ export async function finalizarCompraEtiqueta(
   resultado: {
     readonly printLabelId: string;
     readonly tracking: string | null;
-    readonly agency: number | null;
     readonly providerStatus: string | null;
   },
 ): Promise<ResultadoFinalizarCompraEtiqueta> {
@@ -420,9 +426,6 @@ export async function finalizarCompraEtiqueta(
       tx.update(pedido, {
         ...(estadoAtual !== estado ? { 'freteInicial.estado': estado } : {}),
         'freteInicial.codRastreio': resultado.tracking,
-        ...(resultado.agency !== null
-          ? { 'freteInicial.externalOptionData.agency': resultado.agency }
-          : {}),
       });
       finalizacao = { kind: 'vinculada', estado };
     }

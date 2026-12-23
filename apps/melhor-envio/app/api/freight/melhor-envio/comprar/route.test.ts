@@ -232,6 +232,34 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     },
   );
 
+  it.each([
+    [
+      'times out',
+      () => new MelhorEnvioTimeoutError('x', { operacao: 'checkout', timeoutMs: 1 }),
+      504,
+    ],
+    ['is refused', () => new MelhorEnvioValidationError('x', {}, {}), 422],
+  ])(
+    'a label whose checkout %s is resumed later with the agency it was CREATED with',
+    async (_caso, erro, status) => {
+      fake.semear(PEDIDO, { freteInicial: { externalOptionData: { id: 3, agency: 10 } } });
+      h.checkout.mockRejectedValueOnce(erro());
+      const primeira = await comprar({ ...VALID_BODY, cartPayload: { service: 3, agency: 20 } });
+      expect(primeira.status).toBe(status);
+      expect(frete()).toMatchObject({
+        printLabelId: 'new-label',
+        externalOptionData: { agency: 20 },
+      });
+
+      vi.setSystemTime(Date.now() + COMPRA_ETIQUETA_LEASE_MS + 1);
+      const retomada = await comprar({ ...VALID_BODY, cartPayload: { service: 3, agency: 30 } });
+      expect(retomada.status).toBe(200);
+      expect(await retomada.json()).toMatchObject({ retomada: true });
+      expect(h.addToCart).toHaveBeenCalledTimes(1);
+      expect(frete()?.externalOptionData).toEqual({ id: 3, agency: 20 });
+    },
+  );
+
   it('resumes from the doc printLabelId (ignoring a stale null in the body) — no double-buy', async () => {
     // The pedido already has a bought + paid label persisted on its doc...
     fake.semear(PEDIDO, { freteInicial: { printLabelId: 'existing-label' } });
