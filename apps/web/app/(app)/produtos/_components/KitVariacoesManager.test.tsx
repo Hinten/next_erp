@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { FormProvider, useForm } from 'react-hook-form';
+import {
+  FormProvider,
+  useForm,
+  type FieldValues,
+  type Resolver,
+  type ResolverResult,
+} from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import { varianteFakePath, type ComponentesKit } from '@delfrance/schemas';
 import { AfterSaveBlockedError } from '@delfrance/ui';
@@ -125,11 +131,13 @@ function rows(): VariationRow[] {
       ];
 }
 
-function renderManager() {
+/** `resolver`: the page's save validation, run by the "Salvar" button and by a re-check. */
+function renderManager(resolver?: Resolver) {
   const flushRef: { current: KitVariacoesFlush | null } = { current: null };
   const composicaoRef: { current: ComposicaoDasVariacoes | null } = { current: null };
   function Host() {
-    const form = useForm({
+    const form = useForm<FieldValues>({
+      resolver,
       defaultValues: {
         ehKit: true,
         componentesKit: {
@@ -152,6 +160,12 @@ function renderManager() {
         >
           Use replacement
         </button>
+        <button type="button" onClick={() => void form.handleSubmit(() => {})()}>
+          Salvar
+        </button>
+        <output data-testid="kit-error">
+          {String(form.formState.errors.componentesKit?.message ?? '')}
+        </output>
         <KitVariacoesManager
           produtoId="p1"
           db={db}
@@ -620,5 +634,45 @@ describe('KitVariacoesManager — every variation needs components', () => {
     const { composicaoRef } = renderManager();
     expect(composicaoRef.current?.estado).toBe(estado);
     expect(screen.queryByText('Variações sem componentes')).toBeNull();
+  });
+
+  /** A refused save on the Kit tab, with the message `erro` gives at each validation. */
+  const recusa = (erro: () => string | null) =>
+    vi.fn(async (values: FieldValues): Promise<ResolverResult> => {
+      const message = erro();
+      return message
+        ? { values: {}, errors: { componentesKit: { type: 'custom', message } } }
+        : { values, errors: {} };
+    });
+  const salvar = async () => {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Salvar' })));
+  };
+
+  it('re-checks a refused save once the last variation gets its components', async () => {
+    const saida: { ref?: { current: ComposicaoDasVariacoes | null } } = {};
+    const resolver = recusa(() =>
+      saida.ref?.current?.variacoes.every((v) => v.componentesKit) ? null : 'Sem componentes',
+    );
+    saida.ref = renderManager(resolver).composicaoRef;
+    await salvar();
+    expect(screen.getByTestId('kit-error').textContent).toBe('Sem componentes');
+    await act(async () => fireEvent.click(screen.getByTestId('stage-kit')));
+    expect(screen.getByTestId('kit-error').textContent).toBe('');
+  });
+
+  it('does not re-check for ever when the error has another cause (parent without components)', async () => {
+    h.children = [{ id: 'c1', data: { componentesKit: receita } }];
+    const resolver = recusa(() => 'Um kit precisa de ao menos um componente.');
+    renderManager(resolver);
+    await salvar();
+    const ciclos = async () => {
+      // Real time: each pass of the loop is a promise and a render, not a timer.
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+      return resolver.mock.calls.length;
+    };
+    const antes = await ciclos();
+    expect(antes).toBeLessThanOrEqual(2);
+    expect(await ciclos()).toBe(antes);
+    expect(screen.getByTestId('kit-error').textContent).toMatch(/ao menos um componente/);
   });
 });
