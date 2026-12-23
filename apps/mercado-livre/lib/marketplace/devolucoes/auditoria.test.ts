@@ -169,6 +169,7 @@ function faturamento(...linhas: Record<string, unknown>[]): LeituraMl<MlBillingO
 function entrada(over: Partial<EntradaAuditoriaMl> = {}): EntradaAuditoriaMl {
   return {
     orderIds: [ORDER],
+    pedidosConfirmados: true,
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     claims: [claimAuditada()],
     claimsCompletas: ok(true as const),
@@ -1103,6 +1104,32 @@ describe('classificarLinhaFaturamento — near misses', () => {
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
     expect(r.tarifas.itens).toEqual([]);
+  });
+});
+
+describe('temDevolucao — does ML show a return for the sale at all?', () => {
+  const semClaim = { claims: [] };
+  const tem = (over: Partial<EntradaAuditoriaMl>) =>
+    construirResultadoAuditoriaMl(entrada(over)).temDevolucao;
+
+  it('any claim, or a return charge with no claim left, is a yes', () => {
+    expect(tem({})).toBe(true);
+    expect(tem({ ...semClaim, faturamento: faturamento(CVVML, CDSDB) })).toBe(true);
+    const retencao = linha({ detail_sub_type: 'shipping_return', detail_amount: 23.4 });
+    expect(tem({ ...semClaim, faturamento: faturamento(CVVML, BVVML, retencao) })).toBe(true);
+  });
+
+  it('a complete search that found nothing is the only "no"', () => {
+    expect(tem(semClaim)).toBe(false);
+  });
+
+  it('NEAR MISS: an incomplete search, or no order to search, cannot tell', () => {
+    const incompleta = falha(MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal);
+    expect(tem({ ...semClaim, claimsCompletas: incompleta })).toBeNull();
+    expect(tem({ ...semClaim, orderIds: [] })).toBeNull();
+    expect(tem({ ...semClaim, pedidosConfirmados: false })).toBeNull();
+    // A claim found by a guessed id is still a claim.
+    expect(tem({ pedidosConfirmados: false })).toBe(true);
   });
 });
 

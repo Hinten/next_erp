@@ -137,6 +137,12 @@ export interface ClaimAuditada {
 export interface EntradaAuditoriaMl {
   /** The ML orders audited: the ones this devolução returns, or all of the sale's. */
   orderIds: readonly string[];
+  /**
+   * Do {@link orderIds} come from the `orderML` mirror? `false` when the pedido's
+   * `numero` stood in for it: on a pack sale that is the PACK id, so a claim search by
+   * it may have asked about no real order.
+   */
+  pedidosConfirmados: boolean;
   /** Which of the two {@link orderIds} is (`escopoAuditoria.ts`). */
   escopo: EscopoAuditoriaDevolucao;
   claims: readonly ClaimAuditada[];
@@ -700,14 +706,19 @@ function retornoAindaEmAberto(entrada: EntradaAuditoriaMl, custoJaFaturado = fal
   });
 }
 
+/** The billing rows of OUR orders: the request named them, so another one is not ours to count. */
+function faturamentoDosPedidos(
+  entrada: EntradaAuditoriaMl,
+  linhas: readonly MlBillingOrderDetail[],
+): MlBillingOrderDetail[] {
+  const pedidos = new Set(entrada.orderIds);
+  return linhas.filter((p) => p.order_id === null || pedidos.has(String(p.order_id)));
+}
+
 export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaDevolucao {
   if (!entrada.faturamento.ok) return semFaturamento(entrada.faturamento.motivo);
 
-  const pedidos = new Set(entrada.orderIds);
-  // The request named our orders; a row for another one is not ours to count.
-  const nossas = entrada.faturamento.valor.filter(
-    (p) => p.order_id === null || pedidos.has(String(p.order_id)),
-  );
+  const nossas = faturamentoDosPedidos(entrada, entrada.faturamento.valor);
   const contexto = indexarFaturamento(
     nossas.flatMap((p) =>
       p.details.map((d) => d.charge_info).filter((i): i is MlBillingChargeInfo => i !== null),
@@ -809,6 +820,40 @@ function semRepetir(valores: Iterable<string>): string[] {
   return [...new Set(valores)].slice(0, MAX_REFERENCIAS);
 }
 
+/** Is Mercado Pago holding return money of these orders? Never an item, so read apart. */
+function temRetencaoDeDevolucao(entrada: EntradaAuditoriaMl): boolean {
+  if (!entrada.faturamento.ok) return false;
+  return faturamentoDosPedidos(entrada, entrada.faturamento.valor).some((p) =>
+    p.details.some(
+      ({ charge_info: info }) =>
+        info !== null &&
+        classificarLinhaFaturamento(info) === CLASSE_LINHA_FATURAMENTO.retencaoMercadoPago,
+    ),
+  );
+}
+
+/**
+ * Does Mercado Livre show a return or a claim for this sale? See `temDevolucao` in the
+ * shared contract. An impact already found is proof on its own. An empty claim list
+ * proves something only when real orders were searched: not with no order id, nor with
+ * ids the mirror does not confirm.
+ */
+function temDevolucaoNoMl(
+  entrada: EntradaAuditoriaMl,
+  achados: Pick<ResultadoConferenciaAuditoria, 'tarifas' | 'reputacao'>,
+): boolean | null {
+  if (
+    entrada.claims.length > 0 ||
+    achados.tarifas.itens.length > 0 ||
+    temRetencaoDeDevolucao(entrada) ||
+    achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
+  ) {
+    return true;
+  }
+  const buscou = entrada.orderIds.length > 0 && entrada.pedidosConfirmados;
+  return buscou && entrada.claimsCompletas.ok ? false : null;
+}
+
 /**
  * The check's result. `totalCentavos` is left at 0 — the shared fold
  * (`aplicarConferenciaAuditoria`) sums `itens` itself, so there is one sum.
@@ -820,9 +865,11 @@ export function construirResultadoAuditoriaMl(
     .map((c) => (c.devolucao.ok ? c.devolucao.valor?.id : null))
     .filter((id): id is number => id !== null && id !== undefined)
     .map(String);
+  const tarifas = construirTarifas(entrada);
+  const reputacao = construirReputacao(entrada);
   return {
-    tarifas: construirTarifas(entrada),
-    reputacao: construirReputacao(entrada),
+    tarifas,
+    reputacao,
     referencias: {
       claimIds: semRepetir(entrada.claims.map((c) => String(c.claim.id))),
       returnSns: semRepetir(devolucoes),
@@ -830,5 +877,6 @@ export function construirResultadoAuditoriaMl(
     },
     escopo: entrada.escopo,
     motivoIndisponivel: null,
+    temDevolucao: temDevolucaoNoMl(entrada, { tarifas, reputacao }),
   };
 }

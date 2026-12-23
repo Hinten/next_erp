@@ -7,9 +7,10 @@ import { IconReportSearch } from '@tabler/icons-react';
 import { ROTULO_AUDITAR_DEVOLUCAO, useAuditarDevolucao } from './useAuditarDevolucaoAction';
 
 /**
- * "Auditar devolução" in the Incidentes tab of a sale with linked devoluções.
- * The result card appears in the tab by itself: the tab listens to the
- * incidentes, and the channel backend writes the audit there.
+ * "Auditar devolução" in the Incidentes tab of a sale with linked devoluções, or with
+ * a return or claim its channel imported. A devolução's result card appears in the tab
+ * by itself: the tab listens to the incidentes, and the channel backend writes the
+ * audit there. Without a devolução nothing is stored, so only the window shows it.
  */
 export function AuditarDevolucaoButton({ pedidoId }: { pedidoId: string }) {
   const { permitido, auditar, element } = useAuditarDevolucao();

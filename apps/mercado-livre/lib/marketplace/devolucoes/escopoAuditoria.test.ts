@@ -117,6 +117,14 @@ describe('escopoDaDevolucao', () => {
     });
   });
 
+  it('is the whole sale when no devolução exists in the ERP', () => {
+    const origem = { itens: { x: VENDIDAS } };
+    expect(escopoDaDevolucao(TRES, { entrada: null, origem })).toEqual({
+      orderIds: [A, B, C],
+      escopo: VENDA,
+    });
+  });
+
   const DOIS_IGUAIS = [pedido(A, item('MLB1')), pedido(B, item('MLB1')), pedido(C, item('MLB3'))];
   it.each<[string, unknown[], Parameters<typeof escopo>[1]?]>([
     ['nothing is returned', []],

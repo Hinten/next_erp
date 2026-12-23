@@ -22,11 +22,14 @@ import {
   mercadoLivreImportarPedidoResultSchema,
   mercadoLivreRastreioResultSchema,
   respostaAuditoriaDevolucaoSchema,
+  respostaConsultaDevolucaoSchema,
   type MercadoLivreImportarPedidoInput,
   type MercadoLivreImportarPedidoResult,
   type MercadoLivreRastreioResult,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
   type RespostaAuditoriaDevolucao,
+  type RespostaConsultaDevolucao,
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
@@ -713,6 +716,11 @@ export interface MercadoLivreClient {
   auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
   cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /**
+   * Ask the marketplace about a sale with NO devolução in the ERP. The backend stores
+   * nothing. A 422 `sem-devolucao-no-canal` means the marketplace shows none.
+   */
+  consultaDevolucao(input: PedidoConsultaDevolucao): Promise<RespostaConsultaDevolucao>;
   acaoPergunta(input: {
     integracaoId: string;
     conversaId: string;
@@ -1265,8 +1273,8 @@ export function createMercadoLivreClient(config: {
         wire.reclamacaoAcaoResultSchema,
         input,
       ),
-    // The two audit routes (POST): the body is exactly the shared contract's
-    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // The audit routes (POST): the body is exactly the shared contract's
+    // ids, rebuilt so an extra key on the caller's object never reaches
     // the backend's strict schema.
     auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
       call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.auditoria, respostaAuditoriaDevolucaoSchema, {
@@ -1279,6 +1287,11 @@ export function createMercadoLivreClient(config: {
         integracaoId,
         pedidoOrigemId,
         entradaId,
+      }),
+    consultaDevolucao: ({ integracaoId, pedidoOrigemId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.consulta, respostaConsultaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
       }),
     acaoPergunta: (input) =>
       call(

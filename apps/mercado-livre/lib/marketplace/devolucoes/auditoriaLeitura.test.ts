@@ -58,7 +58,6 @@ const alvo: AlvoAuditoria = {
   canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
   integracaoId: 'int-ml-1',
   pedidoOrigemId: PEDIDO,
-  entradaId: 'ent-1',
   origem: {},
   entrada: {},
   numeroPedido: PACK,
@@ -204,6 +203,22 @@ describe('criarLeitorAuditoriaMl', () => {
     const api = fakeApi();
     const r = await criarLeitorAuditoriaMl({ db, criarApi: async () => api })(alvo);
     expect(r.referencias.orderIds).toEqual([PACK]);
+  });
+
+  it('an empty claim search is a "no return" only for ids the mirror confirms', async () => {
+    const ler = async (espelho: Parameters<typeof fakeDb>[0]) => {
+      const api = fakeApi();
+      const db = fakeDb(espelho);
+      const r = await criarLeitorAuditoriaMl({ db, criarApi: async () => api })({
+        ...alvo,
+        entrada: null,
+      });
+      expect(api.searchClaims).toHaveBeenCalled();
+      return r.temDevolucao;
+    };
+    expect(await ler({ [`pedidos/${PEDIDO}/orderML`]: { [ORDER_A]: {} } })).toBe(false);
+    // `numero` is the PACK id here: no real order was searched.
+    expect(await ler({})).toBeNull();
   });
 
   it("adds the claims of the origin's ML claim incidentes the search missed — and only those", async () => {
@@ -551,7 +566,7 @@ describe('criarLeitorAuditoriaMl — only the orders of the returned items', () 
   async function duasConferencias(primeira: MercadoLivreApi, segunda: MercadoLivreApi) {
     let bloco = auditoriaDevolucaoInicial({
       canal: alvo.canal,
-      entradaId: alvo.entradaId,
+      entradaId: 'ent-1',
       integracaoId: alvo.integracaoId,
       criadaEmUs: 1_765_000_000_000_000,
     });

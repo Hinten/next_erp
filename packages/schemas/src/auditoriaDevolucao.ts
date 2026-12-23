@@ -182,6 +182,8 @@ export const MOTIVO_AUDITORIA_INDISPONIVEL = {
   auditoriaNaoAplicavel: 'auditoria-nao-aplicavel',
   /** The marketplace answered with an error the backend could not classify. */
   erroDoCanal: 'erro-do-canal',
+  /** A consulta of a sale the marketplace shows no return nor claim for. Never stored. */
+  semDevolucaoNoCanal: 'sem-devolucao-no-canal',
 } as const;
 
 /**
@@ -505,8 +507,7 @@ export function auditoriaTemImpacto(a: Pick<AuditoriaDevolucao, 'tarifas' | 'rep
  * block through here too: letting a bad prévia fail the parse would make the sweep
  * skip the audit and the next check rebuild it, losing `criadaEmUs` and `cienteEm`.
  */
-const auditoriaDevolucaoToleranteSchema = auditoriaDevolucaoSchema.extend({
-  status: statusAuditoriaDevolucaoSchema.catch(STATUS_AUDITORIA_DEVOLUCAO.pendente),
+const metadesTolerantes = {
   tarifas: tarifasAuditoriaDevolucaoSchema.extend({
     veredito: vereditoTarifasDevolucaoSchema.catch(VEREDITO_TARIFAS_DEVOLUCAO.desconhecido),
     previa: previaTarifasAuditoriaSchema.nullable().optional().catch(null),
@@ -515,6 +516,11 @@ const auditoriaDevolucaoToleranteSchema = auditoriaDevolucaoSchema.extend({
     veredito: vereditoReputacaoDevolucaoSchema.catch(VEREDITO_REPUTACAO_DEVOLUCAO.desconhecido),
     previa: previaReputacaoAuditoriaSchema.nullable().optional().catch(null),
   }),
+};
+
+const auditoriaDevolucaoToleranteSchema = auditoriaDevolucaoSchema.extend({
+  status: statusAuditoriaDevolucaoSchema.catch(STATUS_AUDITORIA_DEVOLUCAO.pendente),
+  ...metadesTolerantes,
   escopo: escopoAuditoriaDevolucaoSchema.nullable().catch(null).default(null),
 });
 
@@ -539,6 +545,13 @@ export interface ResultadoConferenciaAuditoria {
   /** `null` only when nothing was read ({@link motivoIndisponivel}). */
   escopo: EscopoAuditoriaDevolucao | null;
   motivoIndisponivel: string | null;
+  /**
+   * Does the marketplace show a return (or claim) for this sale at all? `false` only
+   * when everything needed to tell was read and nothing points to one; `null` = could
+   * not tell. NOT stored: only a consulta — a sale with no devolução in the ERP —
+   * needs it, to say "there is none" instead of a "waiting" that would never end.
+   */
+  temDevolucao: boolean | null;
 }
 
 const UM_DIA_US = 24 * 60 * 60 * 1_000_000;
@@ -877,31 +890,35 @@ export function linhasDevolvidas(itens: unknown): LinhaDevolvida[] {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The routes, per channel. `POST` both:
+ * The routes, per channel. All `POST`:
  * - `auditoria` — run a check now and answer the stored block;
- * - `ciente` — the operator acknowledged the result (resolves the aviso).
+ * - `ciente` — the operator acknowledged the result (resolves the aviso);
+ * - `consulta` — ask the marketplace about a sale that has NO devolução in the ERP.
+ *   Answers what it found and stores nothing.
  *
  * The web calls them on the channel's own backend
  * (`NEXT_PUBLIC_<CANAL>_URL`), never on `apps/web`.
  */
 export const ROTAS_AUDITORIA_DEVOLUCAO: Record<
   CanalAuditoriaDevolucao,
-  { auditoria: string; ciente: string }
+  { auditoria: string; ciente: string; consulta: string }
 > = {
   mercadoLivre: {
     auditoria: '/api/marketplace/mercado-livre/devolucao/auditoria',
     ciente: '/api/marketplace/mercado-livre/devolucao/auditoria/ciente',
+    consulta: '/api/marketplace/mercado-livre/devolucao/auditoria/consulta',
   },
   shopee: {
     auditoria: '/api/marketplace/shopee/devolucao/auditoria',
     ciente: '/api/marketplace/shopee/devolucao/auditoria/ciente',
+    consulta: '/api/marketplace/shopee/devolucao/auditoria/consulta',
   },
 };
 
 const idDeDocumento = z.string().regex(SEGMENTO_DOC_ID);
 
 /**
- * The body of both routes. The backend re-reads everything it decides on — the
+ * The body of `auditoria` and `ciente`. The backend re-reads everything it decides on — the
  * entrada, its link to the origin, the operação switch, the origin's conta — and
  * trusts none of it from here.
  */
@@ -913,7 +930,7 @@ export const pedidoAuditoriaDevolucaoSchema = z.strictObject({
 export type PedidoAuditoriaDevolucao = z.infer<typeof pedidoAuditoriaDevolucaoSchema>;
 
 /**
- * The 200 answer of both routes: the block as stored after the request. Read on
+ * The 200 answer of `auditoria` and `ciente`: the block as stored after the request. Read on
  * the web with {@link lerAuditoriaDevolucao} semantics (tolerant verdicts), so a
  * newer backend never turns an answer into a parse failure.
  */
@@ -928,6 +945,39 @@ export const respostaAuditoriaDevolucaoSchema = z.object({
   }),
 });
 export type RespostaAuditoriaDevolucao = z.infer<typeof respostaAuditoriaDevolucaoSchema>;
+
+/**
+ * The body of `consulta`. No `entradaId`: the return exists only on the marketplace
+ * side (its incidente on the sale), and nobody created the devolução pedido yet. That
+ * id is the identity of a stored audit, so without one there is nothing to store.
+ */
+export const pedidoConsultaDevolucaoSchema = z.strictObject({
+  integracaoId: idDeDocumento,
+  pedidoOrigemId: idDeDocumento,
+});
+export type PedidoConsultaDevolucao = z.infer<typeof pedidoConsultaDevolucaoSchema>;
+
+/** What ONE look at the marketplace found, for a sale with no devolução in the ERP. */
+export const consultaDevolucaoSchema = z.object({
+  canal: canalAuditoriaDevolucaoSchema,
+  ...metadesTolerantes,
+  referencias: referenciasAuditoriaDevolucaoSchema,
+  /** A {@link MOTIVO_AUDITORIA_INDISPONIVEL} code when the marketplace could not be asked. */
+  motivoIndisponivel: z.string().max(100).nullable().default(null),
+  /**
+   * `null` = the marketplace could not be shown to have a return for this sale, so no
+   * screen may speak of "this return". A proven "no" is never a 200: it is the refusal
+   * {@link MOTIVO_AUDITORIA_INDISPONIVEL}`.semDevolucaoNoCanal`.
+   */
+  temDevolucao: z.boolean().nullable().default(null),
+  /** When the look started (µs). */
+  conferidoEmUs: z.number().int(),
+});
+export type ConsultaDevolucao = z.infer<typeof consultaDevolucaoSchema>;
+
+/** The 200 answer of `consulta` — verdicts read tolerantly, as in the stored block. */
+export const respostaConsultaDevolucaoSchema = z.object({ consulta: consultaDevolucaoSchema });
+export type RespostaConsultaDevolucao = z.infer<typeof respostaConsultaDevolucaoSchema>;
 
 /**
  * The audit incidente as first written — by the web's devolução transaction

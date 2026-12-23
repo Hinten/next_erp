@@ -1252,6 +1252,92 @@ describe('reputação — a presença do pedido nas métricas', () => {
   });
 });
 
+describe('temDevolucao — a Shopee mostra devolução para o pedido?', () => {
+  const tem = (over: Partial<EntradaAuditoriaShopee>) =>
+    montarResultadoAuditoriaShopee(
+      entrada({ devolucoes: [], ...comLista({ reverse_shipping_fee: 0 }), ...over }),
+    ).temDevolucao;
+  const status = (valor: string | null) => ({ statusPedido: ok(valor) });
+  /** An escrow that ANSWERS the question: it lists no return. */
+  function comLista(income: Record<string, unknown> | null): Partial<EntradaAuditoriaShopee> {
+    return { escrow: ok<ShopeeEscrowDetail>(escrow(income, { return_order_sn_list: [] })) };
+  }
+
+  it('um return_sn, ou TO_RETURN antes de haver um, é sim', () => {
+    expect(montarResultadoAuditoriaShopee(entrada()).temDevolucao).toBe(true);
+    expect(tem(status(SHOPEE_ORDER_STATUS.toReturn))).toBe(true);
+  });
+
+  const { cancelamento, cancelamentoNdd, devolucaoReembolso, devolucaoReembolsoNdd } =
+    SHOPEE_METRICA_CONTA;
+  const { naoCumprimento, naoCumprimentoNdd } = SHOPEE_METRICA_CONTA;
+
+  it.each<[string, number, PedidoDeMetrica]>([
+    ['43', devolucaoReembolso, linha(ORDER_SN, 'devolucaoReembolso')],
+    ['92', devolucaoReembolsoNdd, linha(ORDER_SN, 'devolucaoReembolso')],
+    ['3, tipo 3', naoCumprimento, linha(ORDER_SN, 'naoCumprimento', 3)],
+    ['88, tipo 3', naoCumprimentoNdd, linha(ORDER_SN, 'naoCumprimento', 3)],
+  ])('a métrica %s lista o pedido por DEVOLUÇÃO → sim, mesmo sem return_sn', (_n, id, l) => {
+    expect(tem({ metricas: comMetrica(id, metrica([l])) })).toBe(true);
+    // Another order's row is nobody's evidence.
+    const alheia = { ...l, orderSn: OUTRO_ORDER_SN };
+    expect(tem({ metricas: comMetrica(id, metrica([alheia])) })).toBe(false);
+  });
+
+  it.each<[string, number, PedidoDeMetrica]>([
+    ['42 (cancelamento)', cancelamento, linha(ORDER_SN, 'cancelamento', 2)],
+    ['91 (cancelamento)', cancelamentoNdd, linha(ORDER_SN, 'cancelamento', 2)],
+    ['3 de tipo ilegível', naoCumprimento, linha(ORDER_SN, 'naoCumprimento')],
+  ])('QUASE-FALHA: a métrica %s afeta a reputação, mas não prova devolução', (_n, id, l) => {
+    for (const situacao of [SHOPEE_ORDER_STATUS.cancelled, SHOPEE_ORDER_STATUS.completed]) {
+      const r = montarResultadoAuditoriaShopee(
+        entrada({
+          devolucoes: [],
+          ...comLista({ reverse_shipping_fee: 0 }),
+          ...status(situacao),
+          metricas: comMetrica(id, metrica([l])),
+        }),
+      );
+      expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.afetada);
+      expect(r.temDevolucao).toBeNull();
+    }
+  });
+
+  it('num pedido CANCELADO, o frete de volta prova o retorno; o escrow negativo sem causa, não', () => {
+    const cancelado = status(SHOPEE_ORDER_STATUS.cancelled);
+    const volta = { final_return_to_seller_shipping_fee: 15, escrow_amount: -15 };
+    expect(tem({ ...cancelado, ...comLista(volta) })).toBe(true);
+    expect(tem({ ...cancelado, ...comLista({ escrow_amount: -15 }) })).toBeNull();
+  });
+
+  it('o reembolso do comprador debitado no escrow é sim, com a lista vazia ou ausente', () => {
+    const debitado = { reverse_shipping_fee: 0, seller_return_refund: -40 };
+    expect(tem(comLista(debitado))).toBe(true);
+    expect(tem(comEscrow(debitado))).toBe(true);
+  });
+
+  it('tudo lido e nada encontrado é o ÚNICO não', () => {
+    expect(tem({})).toBe(false);
+    // A zero-filled refund is no refund.
+    expect(tem(comLista({ seller_return_refund: 0 }))).toBe(false);
+  });
+
+  it.each<[string, Partial<EntradaAuditoriaShopee>]>([
+    ['escrow sem `return_order_sn_list`', comEscrow({ reverse_shipping_fee: 0 })],
+    ['escrow sem `order_income`', comLista(null)],
+    ['escrow negativo que nada explica', comLista({ escrow_amount: -5 })],
+    ['escrow que falhou', { escrow: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
+    ['status que falhou', { statusPedido: falhou(FALHA_LEITURA_AUDITORIA.canal) }],
+    ['pedido que sumiu do get_order_detail', status(null)],
+    [
+      'pedido CANCELADO (a entrega falha não abre return_sn)',
+      status(SHOPEE_ORDER_STATUS.cancelled),
+    ],
+  ])('QUASE-FALHA: %s → não dá para saber, nunca "não"', (_nome, over) => {
+    expect(tem(over)).toBeNull();
+  });
+});
+
 describe('entrega FALHA — o pedido volta ao vendedor SEM devolução (sem return_sn)', () => {
   const freteDeVolta = {
     reverse_shipping_fee: 0,
@@ -1837,7 +1923,6 @@ function alvo(over: Partial<AlvoAuditoria> = {}): AlvoAuditoria {
     canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
     integracaoId: INTEGRACAO_ID,
     pedidoOrigemId: PEDIDO_ID,
-    entradaId: 'entrada-teste',
     origem: { numero: ORDER_SN },
     entrada: {},
     numeroPedido: ORDER_SN,

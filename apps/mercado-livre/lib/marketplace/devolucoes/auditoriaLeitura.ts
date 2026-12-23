@@ -236,6 +236,8 @@ function idNumerico(raw: string): number | null {
 /** Every ML order of the origin, and the ones this devolução is about. */
 interface PedidosDaAuditoria extends EscopoDaDevolucao {
   readonly daVenda: ReadonlySet<string>;
+  /** From the mirror, and not guessed from `numero`. */
+  readonly confirmados: boolean;
 }
 
 /**
@@ -257,11 +259,17 @@ async function lerPedidosDaAuditoria(
     return {
       ...escopoDaDevolucao(pedidos, alvo),
       daVenda: new Set(pedidos.map((p) => p.orderId)),
+      confirmados: true,
     };
   }
   const numero = alvo.numeroPedido;
   const orderIds = numero !== null && idNumerico(numero) !== null ? [numero] : [];
-  return { orderIds, escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda, daVenda: new Set(orderIds) };
+  return {
+    orderIds,
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
+    daVenda: new Set(orderIds),
+    confirmados: false,
+  };
 }
 
 /**
@@ -435,6 +443,7 @@ export async function lerEntradaAuditoriaMl(
       : lidas.completas;
   return {
     orderIds,
+    pedidosConfirmados: pedidos.confirmados,
     escopo: pedidos.escopo,
     claims: auditadas,
     claimsCompletas: completas,

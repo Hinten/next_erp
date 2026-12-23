@@ -765,4 +765,13 @@ describe('IncidentesTab — "Auditar devolução"', () => {
       Array(quantos).fill('ped-1'),
     );
   });
+
+  it.each([
+    ['an imported Shopee return', () => linhaShopee(), 1],
+    ['an imported Mercado Livre claim', () => linhaMl(), 1],
+    ['NEAR MISS: a Shopee row with no return_sn', () => linhaShopee({ externalId: null }), 0],
+  ])('no linked devolução, %s: %#', (_nome, linha, quantos) => {
+    renderRows([linha()]);
+    expect(screen.queryAllByTestId('auditar-devolucao')).toHaveLength(quantos);
+  });
 });
