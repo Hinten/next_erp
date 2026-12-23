@@ -172,6 +172,15 @@ describe('e2ePrefix tags', () => {
     expect(specs.flatMap(({ source }) => prefixTags(source)).length).toBeGreaterThan(50);
   });
 
+  it('reads a tag that follows a route glob, and none from a docblock', () => {
+    const source = [
+      "await page.route('http://localhost:8888/**', stub);",
+      "const prefix = e2ePrefix('x');",
+      "/** not e2ePrefix('y') */",
+    ].join('\n');
+    expect(prefixTags(source)).toEqual(['x']);
+  });
+
   it('flags a shared tag in one project, and only that', () => {
     const spec = (name: string, source: string) => ({ name, source });
     expect(
@@ -319,9 +328,14 @@ describe('e2e fixture helpers', () => {
  */
 const RECURSIVE_DELETE_CALL = /\.recursiveDelete\s*\(/;
 
-/** Comments are prose: a docblock may NAME the banned call, only code may make it. */
+/**
+ * Comments are prose: a docblock may NAME the banned call, only code may make it.
+ * A block comment counts only when it starts a line: a route glob such as
+ * `'http://localhost:8888/**'` contains the same opening characters, and reading
+ * it as a comment hides all the code up to the next docblock.
+ */
 function stripComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  return source.replace(/^\s*\/\*[\s\S]*?\*\//gm, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 }
 
 function callsRecursiveDelete(source: string): boolean {
