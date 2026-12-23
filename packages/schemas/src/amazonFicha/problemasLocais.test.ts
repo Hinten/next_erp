@@ -560,7 +560,7 @@ describe('what the ERP computes', () => {
       linha({ properties }, { calculados: { child_parent_sku_relationship: [dela] } });
     expect(destino({ parent_sku: 'ABCD' })).toMatchObject({
       ...{ chave: null, titulo: 'SKU do anúncio pai' },
-      destino: { tipo: 'cabecalho', campo: 'sku' },
+      destino: { tipo: 'cabecalho', campo: 'sku-pai' },
     });
     const tipo = { child_parent_sku_relationship: lista({ tipo: { enum: ['a'] } }) };
     const calculados = { child_parent_sku_relationship: [{ tipo: 'b' }] };
@@ -573,7 +573,7 @@ describe('what the ERP computes', () => {
     const pedir = (nome: string) => linha({ properties, required: [nome] }, { noServidor: true });
     expect(pedir('child_parent_sku_relationship')).toMatchObject({
       ...{ chave: null, titulo: 'SKU do anúncio pai', falta: false },
-      destino: { tipo: 'cabecalho', campo: 'sku' },
+      destino: { tipo: 'cabecalho', campo: 'sku-pai' },
       comoCorrigir: 'Informe o SKU do anúncio pai.',
     });
     for (const nome of ['variation_theme', 'parentage_level']) {

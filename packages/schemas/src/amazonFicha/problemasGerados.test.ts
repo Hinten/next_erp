@@ -2,12 +2,15 @@
  * The promises of the list of problems, on generated drafts: no error is lost, none is there twice, and
  * every row leads to something on the page.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { type Caso, LIMITE, type Objeto, casos } from './fichasGeradas';
 import {
   type AvaliacaoFichaAmazon,
   CONTEXTO_FICHA_AMAZON_BR as BR,
+  type CalculadosFichaAmazon,
   type CampoFichaAmazon,
+  FILTRO_FICHA_AMAZON as F,
+  type FiltroFichaAmazon,
   type PecaFichaAmazon,
   type ProblemaFichaAmazon,
   type ProjecaoFichaAmazon,
@@ -18,13 +21,16 @@ import {
   type ValoresFichaAmazon,
   avaliarFichaAmazon,
   camposDoDesenhoAmazon,
+  contarProblemasAmazon,
   desenharFichaAmazon,
   idDoCampoAmazon,
   juntarProblemasAmazon,
   ondeCorrigirAmazon,
   pendentesDoEnvioAmazon,
+  problemasDaAmazon,
   problemasLocaisAmazon,
   projetarFichaAmazon,
+  resumirSecoesAmazon,
   valoresConferidosAmazon,
 } from './index';
 
@@ -47,6 +53,8 @@ const CAUDA = {
 
 interface Aberta {
   readonly nome: string;
+  readonly vez: number;
+  readonly calculados: CalculadosFichaAmazon;
   readonly projecao: ProjecaoFichaAmazon;
   readonly ficha: ValoresFichaAmazon;
   readonly avaliacao: AvaliacaoFichaAmazon;
@@ -55,7 +63,7 @@ interface Aberta {
 }
 
 /** Each generated draft with one of the rarer cases added, checked and drawn as the page does. */
-function* fichas(): Generator<Aberta> {
+function* gerar(): Generator<Aberta> {
   const projecoes = new Map<Caso['esquema'], readonly [Objeto, ProjecaoFichaAmazon]>();
   let i = 0;
   for (const caso of casos()) {
@@ -98,8 +106,38 @@ function* fichas(): Generator<Aberta> {
       comProblema: new Set<string>(),
     });
     const linhas = problemasLocaisAmazon({ chave: 'f1', projecao, ficha, avaliacao });
-    yield { nome: `${caso.nome} #${i}`, projecao, ficha, avaliacao, linhas, secoes };
+    const nome = `${caso.nome} #${i}`;
+    yield { nome, vez: i, projecao, calculados, ficha, avaliacao, linhas, secoes };
   }
+}
+
+let geradas: readonly Aberta[] = [];
+/** The same drafts for every test, made once: the CI machine is slow, and no test changes one. */
+beforeAll(() => {
+  geradas = [...gerar()];
+}, LIMITE.timeout);
+
+const DELE = {
+  ...{ chave: 'f1', produtoId: 'p1', principalId: null, donos: { preco: null, foto: null } },
+};
+
+/** Up to five invented answers for one draft, each with a text of its own. */
+function respostas(vez: number, { atributos }: ProjecaoFichaAmazon) {
+  const nomes = [...atributos.keys(), 'value', 'g0', 'nunca_visto', 'constructor'];
+  const categorias = [
+    ...['INVALID_ATTRIBUTE', 'MISSING_ATTRIBUTE', 'MISSING_PRICE', 'INVALID_IMAGE', 'DUPLICATE'],
+    ...['LISTING', 'QUALIFICATION_REQUIRED', 'OUTRA'],
+  ];
+  return Array.from({ length: vez % 6 }, (_, i) => {
+    const sorte = vez * 7 + i * 13;
+    return {
+      code: String(sorte % 5),
+      message: `Invented ${i}`,
+      severity: ['ERROR', 'WARNING', 'OUTRA'][sorte % 3],
+      attributeNames: nomes.filter((_nome, n) => (sorte + n * 5) % nomes.length < sorte % 3),
+      categories: [categorias[sorte % categorias.length]],
+    };
+  });
 }
 
 /** Every field, those of the extra blank rows too. */
@@ -120,7 +158,7 @@ const dentroDe = (a: string, b: string): boolean => a === b || a.startsWith(`${b
 describe('the list of problems', LIMITE, () => {
   it('every error is in one row, and only a better one replaces it', () => {
     const vezes = { erros: 0, substituidas: 0, mesmoValor: 0 };
-    for (const { avaliacao, ficha, linhas, nome, projecao } of fichas()) {
+    for (const { avaliacao, ficha, linhas, nome, projecao } of geradas) {
       const lista = juntarProblemasAmazon(linhas);
       const ilegiveis = lista.filter(({ tipo }) => tipo === T.ilegivel);
       const comLista = avaliacao.erros.filter(({ regra }) => regra === R.enum || regra === R.const);
@@ -156,7 +194,7 @@ describe('the list of problems', LIMITE, () => {
   it('every row leads to an open field, or to something with nothing to type', () => {
     const destinos: Record<string, number> = {};
     const vezes: Record<string, number> = {};
-    for (const { nome, linhas, secoes } of fichas()) {
+    for (const { nome, linhas, secoes } of geradas) {
       for (const { destino, titulo } of juntarProblemasAmazon(linhas)) {
         destinos[destino.tipo] = (destinos[destino.tipo] ?? 0) + 1;
         if (destino.tipo !== 'campo') continue;
@@ -198,7 +236,7 @@ describe('the list of problems', LIMITE, () => {
 
   it('a "fill in" leads to what is empty, and a correction to what has a value', () => {
     const vezes = { preencher: 0, corrigir: 0 };
-    for (const { nome, linhas, secoes } of fichas()) {
+    for (const { nome, linhas, secoes } of geradas) {
       const pecas = secoes.flatMap((secao) => secao.atributos).flatMap((dele) => dele.pecas);
       const campos = new Map(camposDoDesenhoAmazon(pecas).map((campo) => [campo.id, campo]));
       for (const { destino, falta, tipo, titulo } of linhas) {
@@ -228,7 +266,7 @@ describe('the list of problems', LIMITE, () => {
 
   it('every row has its own id, and two that read the same lead to the same place', () => {
     let duas = 0;
-    for (const { nome, linhas } of fichas()) {
+    for (const { nome, linhas } of geradas) {
       const lista = juntarProblemasAmazon(linhas);
       expect(new Set(lista.map((dela) => dela.id)).size, nome).toBe(lista.length);
       expect(juntarProblemasAmazon(lista, lista), nome).toEqual(lista);
@@ -243,5 +281,85 @@ describe('the list of problems', LIMITE, () => {
       }
     }
     expect(duas).toBeLessThan(50);
+  });
+
+  it('every answer of Amazon is in the list, and leads to an open field', () => {
+    const vezes: Record<string, number> = {};
+    for (const aberta of geradas) {
+      const { avaliacao, calculados, ficha, linhas, nome, projecao, vez } = aberta;
+      const issues = respostas(vez, projecao);
+      const daAmazon = problemasDaAmazon({
+        ...{ ...DELE, projecao, ficha, issues },
+        ...{ mudados: new Set(['a2', 'a3']), respostaAntiga: vez % 3 === 0 },
+      });
+      expect(daAmazon, nome).toHaveLength(issues.length);
+      const lista = juntarProblemasAmazon(linhas, daAmazon);
+      // One about two fields can be in the row of each.
+      const ditas = new Set(lista.flatMap(({ amazon }) => amazon.map((dela) => dela.mensagem)));
+      expect(ditas, nome).toEqual(new Set(issues.map(({ message }) => message)));
+      expect(juntarProblemasAmazon(lista, daAmazon), nome).toEqual(lista);
+
+      const contam = daAmazon.filter(({ superado }) => !superado);
+      const comProblema = new Set(contam.flatMap(({ atributos }) => atributos));
+      const secoes = desenharFichaAmazon({
+        ...{ projecao, ficha, calculados, avaliacao, comProblema, aoVivo: null },
+      });
+      const campos = secoes.flatMap((s) => s.atributos).flatMap((a) => comExtras(a.pecas));
+      const recolhidos = new Set(campos.filter((c) => c.recolhido).map((c) => c.id));
+      for (const { destino, tipo } of contam) {
+        vezes[destino.tipo] = (vezes[destino.tipo] ?? 0) + 1;
+        if (!lista.some((dela) => dela.tipo === tipo)) vezes.dentro = (vezes.dentro ?? 0) + 1;
+        if (destino.tipo !== 'campo') continue;
+        for (const lugar of destino.lugares) {
+          const achado = ondeCorrigirAmazon(secoes, lugar, destino.preencher);
+          expect(achado, `${nome} ${id(lugar)}`).not.toBeNull();
+          expect(recolhidos.has(achado?.foco ?? ''), `${nome} ${id(lugar)}`).toBe(false);
+        }
+      }
+    }
+    for (const onde of ['campo', 'produto', 'cabecalho', 'nao-localizado', 'anuncio', 'dentro']) {
+      expect(vezes[onde], onde).toBeGreaterThan(20);
+    }
+  });
+
+  it('each number is the length of the list its filter opens', () => {
+    const vezes = { faltando: 0, ambos: 0 };
+    for (const { ficha, linhas, nome, projecao, secoes, vez } of geradas) {
+      const daAmazon = problemasDaAmazon({
+        ...{ ...DELE, projecao, ficha, issues: vez % 2 ? respostas(vez, projecao) : [] },
+        ...{ mudados: new Set(['a2']), respostaAntiga: false },
+      });
+      const lista = juntarProblemasAmazon(linhas, daAmazon);
+      const abrir = (filtro: FiltroFichaAmazon) => {
+        const deles = resumirSecoesAmazon(secoes, lista, { chave: 'f1', filtro, achados: null });
+        return { deles, visiveis: deles.flatMap(({ visiveis }) => visiveis) };
+      };
+      const [faltando, comProblema] = [abrir(F.faltando), abrir(F.comProblema)];
+      const soma = (qual: 'faltando' | 'comProblema') =>
+        faltando.deles.reduce((total, secao) => total + secao[qual], 0);
+      expect(faltando.visiveis, nome).toHaveLength(soma('faltando'));
+      expect(comProblema.visiveis, nome).toHaveLength(soma('comProblema'));
+
+      // The same attributes the rows mark, as far as they are on the page.
+      const naPagina = new Set(abrir(F.todos).visiveis);
+      const marcados = (falta: boolean) =>
+        lista
+          .filter((dela) => !dela.superado && dela.falta === falta)
+          .flatMap(({ atributos }) => atributos.filter((dele) => naPagina.has(dele)));
+      expect(new Set(faltando.visiveis), nome).toEqual(new Set(marcados(true)));
+      expect(new Set(comProblema.visiveis), nome).toEqual(new Set(marcados(false)));
+
+      const obrigatorios = new Set(abrir(F.obrigatorios).visiveis);
+      expect(
+        faltando.visiveis.filter((dele) => !obrigatorios.has(dele)),
+        nome,
+      ).toEqual([]);
+      const total = contarProblemasAmazon(lista, 'f1');
+      const contam = lista.filter(({ superado }) => !superado).length;
+      expect(total.faltando + total.erros + total.avisos, nome).toBe(contam);
+      if (faltando.visiveis.length > 0) vezes.faltando += 1;
+      if (faltando.visiveis.some((dele) => comProblema.visiveis.includes(dele))) vezes.ambos += 1;
+    }
+    expect(Math.min(vezes.faltando, vezes.ambos)).toBeGreaterThan(100);
   });
 });

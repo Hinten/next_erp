@@ -146,6 +146,11 @@ export interface AtributoDesenhadoAmazon {
   readonly ilegivel: AtributoIlegivelAmazon | null;
   /** Something is stored under this computed name. It is not shown nor sent: offer to discard it. */
   readonly sobra: boolean;
+  /**
+   * Nothing in the value drawn here. A value only in another language is not nothing. Of a computed
+   * one: the caller did not give its value, which may still be sent.
+   */
+  readonly vazio: boolean;
   readonly recolhido: boolean;
   /** Never empty. */
   readonly pecas: readonly PecaFichaAmazon[];
@@ -499,6 +504,7 @@ export function desenharFichaAmazon(
         : valorCalculadoAmazon(calculados, atributo);
     const guardado = guardados.has(atributo);
     const sobra = calculo !== null && guardado;
+    const vazio = vazioFichaAmazon(no, valor);
     const semProblema = !apontados.atributos.has(atributo) && !comProblema.has(atributo);
     const semNo = guardado ? S.removido : S.indisponivel;
 
@@ -520,11 +526,14 @@ export function desenharFichaAmazon(
       obrigatorio === null &&
       ilegivel === null &&
       !sobra &&
-      vazioFichaAmazon(no, valor);
+      vazio;
     // Open, with every field folded, it would be a title with nothing under it.
     if (!recolhido && fechado) pecas = pecasDele(false);
     const { titulo, ajuda } = no;
-    return { atributo, titulo, ajuda, calculo, obrigatorio, ilegivel, sobra, recolhido, pecas };
+    return {
+      ...{ atributo, titulo, ajuda, calculo, obrigatorio, ilegivel },
+      ...{ sobra, vazio, recolhido, pecas },
+    };
   };
 
   /** A name only some `required` knows says nothing while nobody asks for it. */

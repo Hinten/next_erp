@@ -131,6 +131,11 @@ export interface RegraNaoSuportadaAmazon {
 
 export interface RegraNaoVerificadaAmazon extends RegraNaoSuportadaAmazon {
   readonly caminho: CaminhoFichaAmazon;
+  /**
+   * It only waits for a value the ERP fills in at the send, and every attribute it could ask for is
+   * one of those: the fields of those values already say so.
+   */
+  readonly esperaEnvio?: true;
 }
 
 export interface ResultadoFichaAmazon {

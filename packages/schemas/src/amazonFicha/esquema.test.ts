@@ -76,4 +76,21 @@ describe('the rules of a schema that are out of reach, without any value', () =>
     expect(erros).toEqual([]);
     expect(regrasNaoVerificadas).toMatchObject([{ regra: 'ciclo' }]);
   });
+
+  it('what is below the last level the validator goes to is never read', () => {
+    let lidas = 0;
+    const fundo = {
+      get required() {
+        lidas += 1;
+        return ['cor'];
+      },
+    };
+    let no: Record<string, unknown> = fundo;
+    for (let i = 0; i < 500; i += 1) no = { not: no };
+    expect(validarFichaAmazon(no, {}).regrasNaoVerificadas).toMatchObject([{ regra: 'ciclo' }]);
+    expect(lidas).toBe(0);
+    // The near-miss: the same count sees it when it is within reach.
+    validarFichaAmazon({ not: { not: fundo } }, {});
+    expect(lidas).toBeGreaterThan(0);
+  });
 });
