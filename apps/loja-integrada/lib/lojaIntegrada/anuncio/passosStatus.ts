@@ -30,9 +30,10 @@
  * gate goes on to `mostrar-pai`; one still hidden is not shown (`sem-fotos`) while the ERP has a
  * product photo and the store shows none of ours, but a listing dry run does not ask; and a shown
  * main product's end mirrors its link documents, marks the produto published, takes it out of
- * `ocultos`, and is the Enviar's own end (`com-problemas` when a variation's problem was recorded).
- * Under a listing dry run that end is `simulado`, or `com-problemas` when a problem was recorded, and
- * a main product found shown is neither mirrored, marked published nor taken out of `ocultos`.
+ * `ocultos`, ends its pause, and is the Enviar's own end (`com-problemas` when a variation's problem
+ * was recorded). Under a listing dry run that end is `simulado`, or `com-problemas` when a problem was
+ * recorded, and a main product found shown is neither mirrored, marked published nor taken out of
+ * `ocultos`, and keeps its pause.
  */
 import { produtoCollection } from '@delfrance/data/admin/collections';
 import { marcarProdutoPublicado } from '@delfrance/data/admin/produtos';
@@ -196,8 +197,9 @@ function idLiDoVinculoDaRaiz(e: EntradaDoPassoLi): number | null {
 /**
  * The end of a step that found the main product shown. A Pausar's and a Reativar's `concluido`; an
  * Enviar's (module header) mirrors the root's link documents, marks the produto published (a lost
- * race to another writer logs and is not retried; a failure throws and the task retries), and takes
- * the root out of `ocultos` — under a listing dry run none of the three, and its dry-run end.
+ * race to another writer logs and is not retried; a failure throws and the task retries), takes the
+ * root out of `ocultos` and ends its pause — under a listing dry run none of these, and its dry-run
+ * end.
  */
 async function mostradoLi(
   e: EntradaComMotorLi,
@@ -215,7 +217,12 @@ async function mostradoLi(
   await marcarProdutoPublicado(e.db, raiz);
   const f = fimDoEnviar(e, {}, notas);
   const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId: raiz, tirar: idLi };
-  return fim({ ...f, fatos: [...fatos, mostrado, ...f.fatos], notas: [...notas, ...f.notas] });
+  return fim({
+    ...f,
+    pausado: false,
+    fatos: [...fatos, mostrado, ...f.fatos],
+    notas: [...notas, ...f.notas],
+  });
 }
 
 /** The seq-0 check of either action: the status pre-flight over the ERP as it is now. */

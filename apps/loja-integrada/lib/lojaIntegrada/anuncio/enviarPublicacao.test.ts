@@ -988,6 +988,67 @@ describe('the gate under an Enviar', () => {
   });
 });
 
+describe('an Enviar over a product paused before its first publish ended', () => {
+  /** A first publish a Pausar took over right before the gate: nothing on sale, `pausado` stored. */
+  async function pausadoNoMeio(): Promise<RigEnviarLi> {
+    const rig = familiaNova();
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.gate);
+    expect((await rig.iniciar(ACAO_ANUNCIO_LI.pausar)).kind).toBe('iniciado');
+    await rig.rodarTudo();
+    lidoComo(rig, { estado: E.concluido, pausado: true, ocultos: { [RAIZ]: ID_RAIZ } });
+    return rig;
+  }
+
+  it('Mostrar marked ⇒ the main product shown, and `pausado: false`', async () => {
+    const rig = await pausadoNoMeio();
+    expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
+    expect(naLoja(rig, ID_RAIZ).ativo).toBe(true);
+    lidoComo(rig, { estado: E.concluido, pausado: false, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('shown, the run ending `com-problemas` ⇒ `pausado: false` too', async () => {
+    const rig = await pausadoNoMeio();
+    naLoja(rig, ID_2).removido = true;
+    await publicar(rig, true);
+    expect(naLoja(rig, ID_RAIZ).ativo).toBe(true);
+    lidoComo(rig, { estado: E.erro, codigo: C.comProblemas, pausado: false, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('shown, the run ending `simulado` for a step before the valve opened ⇒ `pausado: false` too', async () => {
+    const rig = await pausadoNoMeio();
+    rig.db.seed(`produtos/${RAIZ}`, { ...rig.db.ler(`produtos/${RAIZ}`), nome: 'Outro nome' });
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.dryRun;
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.gate);
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.on;
+    await rig.rodarTudo();
+    expect(naLoja(rig, ID_RAIZ).ativo).toBe(true);
+    lidoComo(rig, { estado: E.simulado, pausado: false, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('NEAR-MISS: Mostrar unmarked ⇒ the main product stays hidden and `pausado: true`', async () => {
+    const rig = await pausadoNoMeio();
+    await publicar(rig, false);
+    expect(naLoja(rig, ID_RAIZ).ativo).toBe(false);
+    lidoComo(rig, { acao: ACAO_ANUNCIO_LI.enviar, estado: E.concluido, pausado: true });
+    conferir(rig);
+  });
+
+  it.each([
+    ['still hidden in the store', false],
+    ['shown by someone since', true],
+  ])('NEAR-MISS: a listing dry run, Mostrar marked, %s ⇒ `pausado: true`', async (_, ativo) => {
+    const rig = await pausadoNoMeio();
+    naLoja(rig, ID_RAIZ).ativo = ativo;
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.dryRun;
+    expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
+    lidoComo(rig, { acao: ACAO_ANUNCIO_LI.enviar, estado: E.simulado, pausado: true });
+    conferir(rig);
+  });
+});
+
 describe('a show delivered twice', () => {
   const CREDENCIAL = caminhoCredencial(CONTA_ENVIAR_LI);
 

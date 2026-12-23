@@ -563,6 +563,19 @@ describe('the end stamp and what the card keeps', () => {
     );
   });
 
+  it.each([
+    ['concluido', { estado: ESTADO_ANUNCIO_LI.concluido, fatos: [], notas: [] }],
+    ['simulado', { estado: ESTADO_ANUNCIO_LI.simulado, fatos: [], notas: [] }],
+    ['erro', erroStatus],
+  ] satisfies [string, FimAnuncioLi][])(
+    'an end `%s` that says whether the product is paused writes it; NEAR-MISS: one that does not leaves it out',
+    (_estado, fim) => {
+      const de = (f: FimAnuncioLi) => decisoesDoFimLi({}, ACAO_ANUNCIO_LI.enviar, f);
+      expect(de({ ...fim, pausado: false })).toEqual({ ...de(fim), pausado: false });
+      expect(de(fim)).not.toHaveProperty('pausado');
+    },
+  );
+
   describe('the problems an error end writes', () => {
     const A = { produtoId: 'prod-filho-1', codigo: 'sku-diferente', mensagem: 'frase A' };
     const B = { produtoId: 'prod-filho-2', codigo: 'sku-diferente', mensagem: 'frase B' };
