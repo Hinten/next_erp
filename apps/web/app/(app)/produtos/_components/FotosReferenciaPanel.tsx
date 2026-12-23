@@ -108,7 +108,9 @@ export function FotosReferenciaPanel({
       return;
     }
     // The version the operator is looking at: the save refuses to delete another.
-    documentos?.seedBaseline(linha.path, linha.data);
+    // `rebase`, not `seedBaseline`: the photo may have been staged (or deleted and
+    // archived again) before in this editor, and that older baseline must go.
+    documentos?.rebase(linha.path, linha.data);
     onChange([...excluindo, linha.id]);
   }
 

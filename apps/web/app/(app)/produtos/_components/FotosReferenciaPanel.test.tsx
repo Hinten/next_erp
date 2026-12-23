@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import {
@@ -9,6 +9,10 @@ import {
   FOTOS_REFERENCIA_POR_PAGINA,
   ORIGEM_FOTO_REFERENCIA,
 } from '@delfrance/schemas';
+import {
+  createTransactionDocuments,
+  ObjectViewTransactionDocumentsProvider,
+} from '@delfrance/ui/src/object/ObjectViewTransactionDocuments';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
@@ -16,7 +20,6 @@ const h = vi.hoisted(() => ({
   thumbs: vi.fn(),
   rows: [] as unknown[],
   fromCache: false,
-  seedBaseline: vi.fn(),
   podeExcluir: true,
 }));
 
@@ -58,10 +61,6 @@ vi.mock('@/lib/produtos/fotoCapa', async (actual) => ({
     };
   },
 }));
-vi.mock('@delfrance/ui', async (actual) => ({
-  ...(await actual<typeof import('@delfrance/ui')>()),
-  useObjectViewTransactionDocuments: () => ({ seedBaseline: h.seedBaseline }),
-}));
 
 import { FotosReferenciaPanel } from './FotosReferenciaPanel';
 
@@ -81,6 +80,8 @@ const linha = (id: string) => ({
   } satisfies FotoReferencia,
 });
 
+let documentos = createTransactionDocuments();
+
 function Estado() {
   const values: unknown = useWatch();
   return <output data-testid="form">{JSON.stringify(values)}</output>;
@@ -92,14 +93,16 @@ function Tela({ fotos, disabled }: { fotos: Foto[]; disabled?: boolean }) {
   const refs = useWatch({ control: form.control, name: 'refs' });
   return (
     <FormProvider {...form}>
-      <FotosReferenciaPanel
-        db={{} as Firestore}
-        produtoId="p1"
-        grupos={[]}
-        value={refs}
-        onChange={(next) => form.setValue('refs', next, { shouldDirty: true })}
-        disabled={disabled}
-      />
+      <ObjectViewTransactionDocumentsProvider value={documentos}>
+        <FotosReferenciaPanel
+          db={{} as Firestore}
+          produtoId="p1"
+          grupos={[]}
+          value={refs}
+          onChange={(next) => form.setValue('refs', next, { shouldDirty: true })}
+          disabled={disabled}
+        />
+      </ObjectViewTransactionDocumentsProvider>
       <Estado />
     </FormProvider>
   );
@@ -117,7 +120,7 @@ const form = () =>
 beforeEach(() => {
   h.queries.length = 0;
   h.thumbs.mockClear();
-  h.seedBaseline.mockClear();
+  documentos = createTransactionDocuments();
   h.rows = [linha('a')];
   h.fromCache = false;
   h.podeExcluir = true;
@@ -171,11 +174,46 @@ describe('FotosReferenciaPanel', () => {
     abrir();
     fireEvent.click(screen.getByRole('button', { name: 'Excluir' }));
     expect(form().refs).toEqual(['a']);
-    expect(h.seedBaseline).toHaveBeenCalledWith(linha('a').path, linha('a').data);
+    expect(documentos.getBaseline(linha('a').path)).toEqual(linha('a').data);
     const card = within(screen.getByRole('group', { name: 'Foto de referência 1' }));
     expect(card.getByText('Será excluída')).toBeTruthy();
     fireEvent.click(card.getByRole('button', { name: 'Desfazer exclusão' }));
     expect(form().refs).toBeNull();
+  });
+
+  it('stages a photo archived again against its new version, not the one staged before', () => {
+    const { path, data } = linha('a');
+    const deNovo = (arquivadaEm: number) => ({ ...linha('a'), data: { ...data, arquivadaEm } });
+    const tela = montar();
+    const mostrar = (row: ReturnType<typeof linha>) => {
+      h.rows = [row];
+      tela.rerender(
+        <MantineTestProvider>
+          <Tela fotos={[]} />
+        </MantineTestProvider>,
+      );
+    };
+    const excluir = () => fireEvent.click(screen.getByRole('button', { name: 'Excluir' }));
+    const desfazer = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Desfazer exclusão' }));
+    abrir();
+
+    // Staged, undone, archived again elsewhere: the old version would raise a false conflict.
+    excluir();
+    desfazer();
+    const segunda = deNovo(data.arquivadaEm + 1);
+    mostrar(segunda);
+    excluir();
+    expect(documentos.getBaseline(path)).toEqual(segunda.data);
+    desfazer();
+
+    // Deleted by a save that kept the editor open, then archived again: with the
+    // save's `null` baseline the new deletion would be dropped as "already gone".
+    act(() => documentos.rebase(path, null));
+    const terceira = deNovo(data.arquivadaEm + 2);
+    mostrar(terceira);
+    excluir();
+    expect(documentos.getBaseline(path)).toEqual(terceira.data);
   });
 
   it('stages no deletion from a cache copy, without the permission, or on a read-only screen', () => {
