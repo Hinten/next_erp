@@ -23,8 +23,10 @@ import type { PricePushChannelResult, PricePushInput, PricePushProvider } from '
  * ⚠️ The backend QUEUES, it does not send. Each row is one CHILD (every Loja
  * Integrada child is its own listing), `enfileirado` and never `enviado`: its
  * price send run derives the price when it RUNS, compares it with the store's
- * and writes only a difference. So `preco` / `precoAnterior` are ALWAYS `null`:
- * the route answers no price, and any number here would be a guess.
+ * and writes only a difference. So `preco` / `precoAnterior` are `null` here:
+ * the route answers no price, and any number would be a guess. The queued row
+ * carries `chaveResultado`, and the dialog asks later what its send did
+ * (`lib/loja-integrada/resultadoPreco.ts`).
  *
  * The stock push's twin: the slices, the one slice per run that may queue, the
  * failure ladder and the row mapping are in `lib/loja-integrada/envioManual.ts`,
@@ -83,6 +85,9 @@ export const lojaIntegradaPriceProvider: PricePushProvider = {
     const { integracao, deps, signal, baixarPreco } = input;
     const client = deps.lojaIntegrada;
     const chave = makeRowKeyer();
+    // Queued child → where its send's result will be. Collected beside the shared
+    // slices, whose rows (the stock push's too) know nothing of it.
+    const chavesResultado = new Map<string, string>();
     const rows = await enviarEmFatiasLi({
       produtoIds: input.produtoIds,
       nomePorProdutoId: input.nomePorProdutoId,
@@ -91,21 +96,31 @@ export const lojaIntegradaPriceProvider: PricePushProvider = {
       enviar:
         client === null
           ? null
-          : (produtoIds) =>
-              client.enviarPrecos(
+          : async (produtoIds) => {
+              const res = await client.enviarPrecos(
                 { contaId: integracao.id, produtoIds, baixarPreco },
                 signal === undefined ? {} : { sinal: signal },
-              ),
-      linha: (campos) => ({
-        key: chave(campos.produtoId, integracao.id, campos.anuncioId),
-        integracaoId: integracao.id,
-        integracaoNome: integracao.nome,
-        linkDocId: null,
-        // The route answers no price: each send run derives its own.
-        preco: null,
-        precoAnterior: null,
-        ...campos,
-      }),
+              );
+              for (const l of res.listings) {
+                if (l.chaveResultado !== null) chavesResultado.set(l.produtoId, l.chaveResultado);
+              }
+              return res;
+            },
+      linha: (campos) => {
+        const chaveResultado =
+          campos.outcome === 'enfileirado' ? chavesResultado.get(campos.produtoId) : undefined;
+        return {
+          key: chave(campos.produtoId, integracao.id, campos.anuncioId),
+          integracaoId: integracao.id,
+          integracaoNome: integracao.nome,
+          linkDocId: null,
+          // The route answers no price: each send run derives its own.
+          preco: null,
+          precoAnterior: null,
+          ...campos,
+          ...(chaveResultado === undefined ? {} : { chaveResultado }),
+        };
+      },
     });
     // This channel's backend never pauses a conta for a quota: it queues.
     return { rows, pausadoAte: null };

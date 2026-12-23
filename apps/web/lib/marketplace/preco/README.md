@@ -170,9 +170,15 @@ that HAS a provider; the channel's step-22 flip deletes the entry.
 - **It queues, it does not send.** The route enqueues one price send task per
   linked child; each run derives the price when it runs, reads the store and
   writes only a difference. So a queued child is `enfileirado`, never `enviado`,
-  and **`preco` / `precoAnterior` are always `null`**. It can wait behind other
-  price sends, and the route's sentence says so. The request and the answer live
-  in `@delfrance/schemas` (`precoManualLojaIntegrada.ts`).
+  and **the push's answer has no `preco` / `precoAnterior`**. It can wait behind
+  other price sends, and the route's sentence says so. The request and the answer
+  live in `@delfrance/schemas` (`precoManualLojaIntegrada.ts`).
+- **The dialog then asks what each send did.** A queued row carries
+  `chaveResultado`, under which the backend's price queue saves that send's result;
+  `lib/loja-integrada/resultadoPreco.ts` asks for it every few seconds and the row
+  turns into Enviado (with the prices), Pulado or Erro. A send that failed for now
+  stays "Enfileirado", with a sentence saying so. A backend older than the key, or a
+  dialog closed before the answer, leaves the row as the push answered it.
 - **Its rows are CHILDREN**, not family anchors, keyed by the store product id. A
   selected child is its own target: there is no hop to its parent, and its
   siblings are not touched.

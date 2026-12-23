@@ -7,11 +7,12 @@ import {
   RESULTADO_ENVIO_PRECO_LI,
   type RespostaAtualizacaoPrecoLi,
   type RespostaEnvioPrecoLi,
+  SITUACAO_RESULTADO_PRECO_LI,
 } from '@delfrance/schemas';
 
 /**
- * The two price calls of the browser client (master plan step 13, PR 13-g): the
- * manual push and "Atualizar preços na loja".
+ * The price calls of the browser client (master plan step 13, PR 13-g): the
+ * manual push, the question about its results, and "Atualizar preços na loja".
  *
  * Pinned, each with its near miss:
  *  - the WIRE: path, verb, the ID token as Bearer, and a body rebuilt BY NAME in
@@ -172,6 +173,53 @@ describe('enviarPrecos — the wire', () => {
     expect(
       corpoEnvioPrecoLi({ contaId: 'conta-1', produtoIds, baixarPreco: true }).produtoIds,
     ).toHaveLength(MAX_PRODUTOS_ENVIO_PRECO_LI);
+  });
+});
+
+describe('resultadosPrecos — the wire', () => {
+  const chave = (n: number) => `preco-${n.toString(16).padStart(64, '0')}`;
+  const RESPOSTA = {
+    resultados: [
+      {
+        chave: chave(1),
+        situacao: SITUACAO_RESULTADO_PRECO_LI.enviado,
+        motivo: 'nenhum',
+        mensagem: 'Enviado e conferido na loja.',
+        precoAnterior: 10,
+        preco: 12,
+      },
+    ],
+  };
+
+  it('POST …/enviar-precos/resultados with EXACTLY {chaves}, the ID token as Bearer', async () => {
+    const { c, chamadas } = cliente(() => json(200, RESPOSTA));
+    expect(await c.resultadosPrecos([chave(1), chave(2)])).toEqual(RESPOSTA);
+    expect(chamadas.map((x) => [x.init.method, x.url])).toEqual([
+      ['POST', `${ROTA_ENVIO}/resultados`],
+    ]);
+    expect((chamadas[0]!.init.headers as Record<string, string>).Authorization).toBe(
+      'Bearer id-token-firebase',
+    );
+    expect(corpoDa(chamadas)).toStrictEqual({ chaves: [chave(1), chave(2)] });
+  });
+
+  it.each([
+    ['no key', []],
+    ['31 keys', Array.from({ length: 31 }, (_, n) => chave(n))],
+    ['a key that is not a result’s', ['../integracao/c1']],
+  ])('%s throws ZodError with NO request', async (_nome, chaves) => {
+    const { c, chamadas } = cliente(() => json(200, RESPOSTA));
+    await expect(c.resultadosPrecos(chaves)).rejects.toBeInstanceOf(ZodError);
+    expect(chamadas).toHaveLength(0);
+  });
+
+  it('a situation this build does not know is an unreadable answer, never a guess', async () => {
+    const { c } = cliente(() =>
+      json(200, { resultados: [{ ...RESPOSTA.resultados[0], situacao: 'outra' }] }),
+    );
+    await expect(c.resultadosPrecos([chave(1)])).rejects.toBeInstanceOf(
+      LojaIntegradaClientRespostaInvalidaError,
+    );
   });
 });
 

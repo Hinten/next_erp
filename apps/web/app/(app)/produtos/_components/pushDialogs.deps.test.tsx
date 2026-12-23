@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { INTERVALO_ACOMPANHAMENTO_MS } from '@/lib/marketplace/push/acompanhamento';
 import type { PushAlvo } from '@/lib/marketplace/push/types';
 
 /**
@@ -16,7 +17,7 @@ import type { PushAlvo } from '@/lib/marketplace/push/types';
 const h = vi.hoisted(() => ({
   ml: { canal: 'mercado-livre' },
   shopee: { canal: 'shopee' },
-  li: { canal: 'loja-integrada' },
+  li: { canal: 'loja-integrada', resultadosPrecos: vi.fn() },
   amazon: { canal: 'amazon' },
   db: { firestore: 'falso' },
   byId: new Map<string, unknown>(),
@@ -154,6 +155,87 @@ describe('the /produtos push dialogs paint a row in its conta’s registered col
       '.mantine-Badge-root',
     );
     expect(badge?.style.backgroundColor).toBe('rgb(33, 150, 243)');
+  });
+});
+
+/**
+ * A Loja Integrada row is only QUEUED by the push: "Enviar preços" asks what its send did. The
+ * stock dialog shows the same kind of row, and nobody saves a stock send's result.
+ */
+describe('the results of the queued sends', () => {
+  const CHAVE = `preco-${'a'.repeat(64)}`;
+  const naFila = (key: string, extra: object) => ({
+    key,
+    produtoId: key,
+    produtoNome: 'Camiseta',
+    integracaoId: 'c1',
+    integracaoNome: 'Loja',
+    anuncioId: null,
+    linkDocId: null,
+    outcome: 'enfileirado',
+    motivo: null,
+    mensagem: 'Na fila.',
+    ...extra,
+  });
+
+  const abrirEEnviar = async (
+    botao: string,
+    run: ReturnType<typeof vi.fn>,
+    dialogo: ReactElement,
+  ) => {
+    vi.useFakeTimers();
+    h.li.resultadosPrecos.mockReset();
+    h.li.resultadosPrecos.mockResolvedValue({
+      resultados: [
+        {
+          chave: CHAVE,
+          situacao: 'enviado',
+          motivo: 'nenhum',
+          mensagem: 'Enviado e conferido na loja: preço de R$ 10,00 para R$ 12,00.',
+          precoAnterior: 10,
+          preco: 12,
+        },
+      ],
+    });
+    run.mockReset();
+    run.mockResolvedValue({
+      rows: [naFila('li', { chaveResultado: CHAVE }), naFila('outro-canal', {})],
+      cancelado: false,
+    });
+    render(<MantineTestProvider>{dialogo}</MantineTestProvider>);
+    fireEvent.click(screen.getByRole('button', { name: botao }));
+    // The run ends in a render of its own; only then does the following start.
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(INTERVALO_ACOMPANHAMENTO_MS));
+    await act(() => vi.advanceTimersByTimeAsync(INTERVALO_ACOMPANHAMENTO_MS));
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('⭐ Enviar preços: the row with a key turns into its result; another channel’s stays queued', async () => {
+    await abrirEEnviar(
+      'Enviar preços',
+      h.preco,
+      <EnviarPrecoDialog opened alvos={ALVOS} onClose={() => undefined} />,
+    );
+    // One question answered every row it could ask for: the second interval asks nothing.
+    expect(h.li.resultadosPrecos.mock.calls.map(([chaves]) => chaves as unknown)).toEqual([
+      [CHAVE],
+    ]);
+    expect(screen.getByText('Enviados 1 · Enfileirados 1 · Pulados 0 · Falhas 0')).toBeTruthy();
+    expect(screen.getByTestId('envio-preco-row-li').textContent).toContain('conferido na loja');
+    expect(screen.getByTestId('envio-preco-row-outro-canal').textContent).toContain('Enfileirado');
+  });
+
+  it('NEAR MISS — Enviar estoque asks nothing', async () => {
+    await abrirEEnviar(
+      'Enviar estoque',
+      h.estoque,
+      <EnviarEstoqueDialog opened alvos={ALVOS} onClose={() => undefined} />,
+    );
+    expect(h.li.resultadosPrecos).not.toHaveBeenCalled();
+    expect(screen.getByText('Enviados 0 · Enfileirados 2 · Pulados 0 · Falhas 0')).toBeTruthy();
   });
 });
 
