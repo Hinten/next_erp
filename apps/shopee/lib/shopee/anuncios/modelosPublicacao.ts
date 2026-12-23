@@ -46,7 +46,10 @@
  *     express this: the stored id is simply gone, so a sync would MARK every
  *     child unavailable and the mint pass would then create a SECOND link doc
  *     beside it. P2 §4's own instruction for this arm is "rewrite EVERY child
- *     link in place (new model_id + new tier_index)".
+ *     link in place (new model_id + new tier_index)". ⚠️ The arm that finds
+ *     those dead ids is not always the `init` itself: when a call or a reading
+ *     fails after it, the RESUME is an update (or sends nothing), so a child
+ *     whose own link names a vanished model is re-pointed on every arm.
  *  2. **Sync** — `sincronizarLinksDeVariacao` (C10, `linkAnuncio.ts`): the ONE
  *     implementation, shared with `reverificarAnuncio.ts`. It refreshes what
  *     matches and MARKS what vanished; it never mints and never deletes. Since
@@ -91,6 +94,7 @@ import {
 import {
   type ArvoreVivaDoItem,
   type ModeloMontado,
+  type PlanoDeModelos,
   type TierMontado,
   emPartesDeModelos,
   montarTiers,
@@ -157,13 +161,14 @@ export interface ResultadoModelos {
   readonly total: number;
   /** Child links MINTED here. */
   readonly criados: number;
-  /** Child links re-pointed after an `init_tier_variation` invalidated their id. */
+  /** Child links moved, in place, from a `model_id` that is gone to the live one. */
   readonly repontados: number;
   /** Child links the sync REFRESHED. */
   readonly atualizados: number;
   /** Child links the sync newly MARKED `MODEL_UNAVAILABLE`. */
   readonly marcados: number;
   readonly semFilho: readonly ModeloSemVinculo[];
+  /** The ones this leg could NOT re-point: no live model stands at their position. */
   readonly desaparecidos: readonly VinculoDesaparecido[];
   /**
    * Rows of the authoritative reading whose `model_id` is not usable (`0`,
@@ -227,9 +232,28 @@ function mesmaPosicao(a: readonly number[], b: readonly number[]): boolean {
   return a.every((n, i) => n === b[i]);
 }
 
-/** This model's child already holds a link document for this listing. */
-function temVinculo(montado: ModeloMontado): boolean {
-  return montado.linkDocId !== null;
+/**
+ * Our models whose STORED link owes a re-point.
+ *
+ * An `init` re-creates every model, so every stored link does. On any other arm it
+ * is the links whose model the fresh reading no longer shows — what an `init` that
+ * failed halfway leaves behind, and what a model deleted at Seller Centre and
+ * created again here leaves too: one child keeps ONE link per listing. Without
+ * this the sync marks the old link and the mint adds a second one beside it, which
+ * no later publish heals.
+ */
+function modelosARepontar(
+  montados: readonly ModeloMontado[],
+  plano: PlanoDeModelos,
+): readonly ModeloMontado[] {
+  return montados.filter(
+    (m) =>
+      m.linkDocId !== null &&
+      (plano.acao === 'init' ||
+        plano.desaparecidos.some(
+          (d) => d.produtoId === m.produtoId && d.linkDocId === m.linkDocId,
+        )),
+  );
 }
 
 /** Our model occupying a live model's position, or `null`. */
@@ -328,27 +352,25 @@ export async function aplicarModelos(
 
   const padronizadas = padronizadasDeTiers(montagem.tiers);
   const partes = emPartesDeModelos(planoModelos.novos);
-  // An `init` re-creates every model, so EVERY stored link owes a re-point; the
-  // ones a part already settled leave this list.
-  let aRepontar = planoModelos.acao === 'init' ? montagem.modelos.filter(temVinculo) : [];
-  let repontados = 0;
+  const aRepontar = modelosARepontar(montagem.modelos, planoModelos);
+  const repontados: ModeloMontado[] = [];
   let criados = 0;
 
   /** Bind the part Shopee just confirmed, before the next call can fail. */
   const vincularParte = async (parte: readonly ModeloMontado[]): Promise<void> => {
     const { model } = await deps.client.getModelList({ itemId });
-    const feitos = await repontarVinculosDeModelo(
-      deps,
-      entrada,
-      linkPaiId,
-      aRepontar.filter((m) => parte.includes(m)),
-      model,
+    repontados.push(
+      ...(await repontarVinculosDeModelo(
+        deps,
+        entrada,
+        linkPaiId,
+        aRepontar.filter((m) => parte.includes(m)),
+        model,
+      )),
     );
-    aRepontar = aRepontar.filter((m) => !feitos.includes(m));
-    repontados += feitos.length;
 
-    // After an `init` a stored link is re-pointed, never doubled by a mint.
-    const semVinculo = planoModelos.acao === 'init' ? parte.filter((m) => !temVinculo(m)) : parte;
+    // A link that owes a re-point is re-pointed, never doubled by a mint.
+    const semVinculo = parte.filter((m) => !aRepontar.includes(m));
     const mintagem = await criarVinculosDeModelo(
       deps,
       entrada,
@@ -428,7 +450,7 @@ export async function aplicarModelos(
     return {
       ...legaVazia(),
       acao: planoModelos.acao,
-      desaparecidos: desaparecidosDe(planoModelos),
+      desaparecidos: desaparecidosDe(planoModelos, repontados),
       avisos,
       passos,
     };
@@ -436,8 +458,15 @@ export async function aplicarModelos(
 
   /* 5 — the child links: re-point, sync, mint. ------------------------------ */
   const modelos = leitura.model;
-  repontados += (await repontarVinculosDeModelo(deps, entrada, linkPaiId, aRepontar, modelos))
-    .length;
+  repontados.push(
+    ...(await repontarVinculosDeModelo(
+      deps,
+      entrada,
+      linkPaiId,
+      aRepontar.filter((m) => !repontados.includes(m)),
+      modelos,
+    )),
+  );
 
   // ⚠️ PER LISTING: the reading is THIS listing's model list, so only the rows
   // that point at `linkPaiId` are reconciled against it. A child may also carry
@@ -466,11 +495,11 @@ export async function aplicarModelos(
     acao: planoModelos.acao,
     total: modelos.filter((m) => m.model_id > 0).length,
     criados,
-    repontados,
+    repontados: repontados.length,
     atualizados: sincronia.atualizados,
     marcados: sincronia.marcados,
     semFilho: mintagem.restantes,
-    desaparecidos: desaparecidosDe(planoModelos),
+    desaparecidos: desaparecidosDe(planoModelos, repontados),
     ignorados: modelos.filter((m) => !(m.model_id > 0)).length,
     avisos,
     passos,
@@ -482,15 +511,19 @@ export async function aplicarModelos(
 /* -------------------------------------------------------------------------- */
 
 /**
- * Re-point the EXISTING child links after an `init_tier_variation`.
+ * Re-point the EXISTING child links whose `model_id` is gone from the listing.
  *
- * Every `model_id` the listing had is gone, so a link is matched to its fresh
- * model by `tier_index` — the position the init was asked to create — and merged
- * in place. `modeloAusenteEm: null` rides along: a link that a previous run had
- * marked unavailable is bound again, not left claiming a model that is back.
+ * The stored id names nothing any more, so a link is matched to its fresh model by
+ * `tier_index` — the position this leg asked for — and merged in place.
+ * `modeloAusenteEm: null` rides along: a link that a previous run had marked
+ * unavailable is bound again, not left claiming a model that is back.
  *
  * Answers the models it re-pointed: one whose position this reading does not show
  * yet (a part not sent, a lagging read) is left for the next reading.
+ *
+ * ⚠️ A live model ANOTHER stored link already holds is never taken. A child that
+ * was left with two links by an older publish has its dead one read first, and
+ * re-pointing it would put two live links on one model.
  *
  * ⚠️ A merge through `aplicarLinkDaVariacao`, never `mergeIfExists`: the patch
  * carries an outerRef object and `mergeIfExists` is `update()` plus a NOT_FOUND
@@ -510,6 +543,10 @@ async function repontarVinculosDeModelo(
       (m) => m.model_id > 0 && mesmaPosicao(m.tier_index, montado.tier_index),
     );
     if (vivo === undefined) continue;
+    const jaVinculado = entrada.armazenados.some(
+      (a) => a.modelId === vivo.model_id && a.linkDocId !== montado.linkDocId,
+    );
+    if (jaVinculado) continue;
     const dados = dadosLinkVariacao(vivo, null, null, deps.integracaoId);
     if (dados === null) continue;
     await aplicarLinkDaVariacao(
@@ -591,10 +628,15 @@ function coletarAviso(avisos: string[], warning: string | null | undefined): voi
   if (aviso !== null) avisos.push(aviso);
 }
 
-function desaparecidosDe(plano: {
-  readonly desaparecidos: readonly { readonly produtoId: string; readonly modelId: number }[];
-}): readonly VinculoDesaparecido[] {
-  return plano.desaparecidos.map((d) => ({ produtoId: d.produtoId, modelId: d.modelId }));
+function desaparecidosDe(
+  plano: PlanoDeModelos,
+  repontados: readonly ModeloMontado[],
+): readonly VinculoDesaparecido[] {
+  return plano.desaparecidos
+    .filter(
+      (d) => !repontados.some((m) => m.produtoId === d.produtoId && m.linkDocId === d.linkDocId),
+    )
+    .map((d) => ({ produtoId: d.produtoId, modelId: d.modelId }));
 }
 
 /** No children and no stored links: zero Shopee calls, zero writes, no sync. */

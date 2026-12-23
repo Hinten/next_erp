@@ -1506,6 +1506,130 @@ describe('aplicarModelos — mais de 50 variações', () => {
     conferirVinculos(db, loja, 60);
   });
 
+  /** Um anúncio vivo de DOIS tiers com `n` filhos vinculados; o ERP monta um tier só. */
+  function anuncioDeDoisTiers(n: number): { readonly db: FakeDb; readonly loja: LojaFake } {
+    const db = bancoCom(n);
+    const loja = new LojaFake(
+      indices(n).map(nomeDaOpcao),
+      indices(n).map((i) => ({ model_id: 100 + i, tier_index: [i, 0], model_sku: '' })),
+    );
+    semearVinculos(db, n, (i) => [i, 0]);
+    return { db, loja };
+  }
+
+  function conferirUmVinculoPorFilho(db: FakeDb, n: number): void {
+    for (const i of indices(n)) {
+      expect(db.idsEm(`produtos/${idDoFilho(i)}/variashopee`)).toEqual([`l-${String(i)}`]);
+    }
+  }
+
+  it('⚠️ mudança de profundidade com a SEGUNDA chamada recusada: a retomada re-aponta os vínculos mortos, sem criar um segundo', async () => {
+    const { db, loja } = anuncioDeDoisTiers(60);
+    const recusa = new Error('a Shopee recusou a segunda chamada');
+    loja.falha = { op: 'addModel', n: 1, erro: recusa };
+    await expect(publicar(db, loja, 60, true)).rejects.toBe(recusa);
+
+    loja.falha = null;
+    const r = await publicar(db, loja, 60, true);
+    expect(r).toMatchObject({ acao: 'update', repontados: 10, criados: 0, marcados: 0 });
+    conferirUmVinculoPorFilho(db, 60);
+    conferirVinculos(db, loja, 60);
+
+    // E a publicação seguinte não tem mais nada a curar.
+    const terceira = await publicar(db, loja, 60, true);
+    expect(terceira).toMatchObject({ acao: 'nenhuma', repontados: 0, desaparecidos: [] });
+  });
+
+  it('⚠️ a mesma mudança com a LEITURA do meio caída: os 50 que casam pelo sku também são re-apontados', async () => {
+    const { db, loja } = anuncioDeDoisTiers(60);
+    const queda = new Error('a leitura caiu');
+    // A 1ª leitura é a do anúncio vivo; a 2ª é a que vincularia a primeira parte.
+    loja.falha = { op: 'getModelList', n: 2, erro: queda };
+    await expect(publicar(db, loja, 60, true)).rejects.toBe(queda);
+    expect(loja.modelos).toHaveLength(50);
+
+    loja.falha = null;
+    const r = await publicar(db, loja, 60, true);
+    expect(r).toMatchObject({ acao: 'update', repontados: 60, criados: 0, marcados: 0 });
+    conferirUmVinculoPorFilho(db, 60);
+    conferirVinculos(db, loja, 60);
+  });
+
+  it('⚠️ com até 50, a leitura FINAL caída deixa tudo morto: a retomada não manda nada e mesmo assim re-aponta', async () => {
+    const { db, loja } = anuncioDeDoisTiers(50);
+    const queda = new Error('a leitura caiu');
+    loja.falha = { op: 'getModelList', n: 2, erro: queda };
+    await expect(publicar(db, loja, 50, true)).rejects.toBe(queda);
+
+    loja.falha = null;
+    const r = await publicar(db, loja, 50, true);
+    expect(r).toMatchObject({ acao: 'nenhuma', repontados: 50, criados: 0, marcados: 0 });
+    conferirUmVinculoPorFilho(db, 50);
+    conferirVinculos(db, loja, 50);
+  });
+
+  it('um modelo apagado no Seller Centre e criado de novo: o vínculo antigo vai para o modelo novo', async () => {
+    const db = bancoCom(2);
+    const loja = new LojaFake(indices(2).map(nomeDaOpcao), [
+      { model_id: 100, tier_index: [0], model_sku: 'SKU-v-0' },
+    ]);
+    semearVinculos(db, 2, (i) => [i]);
+    // Uma reverificação já tinha marcado o que sumiu.
+    db.seed(`produtos/${idDoFilho(1)}/variashopee/l-1`, {
+      ...linksGravados(db, 1)[0],
+      model_status: SHOPEE_MODEL_STATUS.unavailable,
+      modeloAusenteEm: AGORA - 1,
+    });
+
+    const r = await publicar(db, loja, 2, true);
+    expect(r).toMatchObject({ acao: 'update', repontados: 1, criados: 0, desaparecidos: [] });
+    conferirUmVinculoPorFilho(db, 2);
+    conferirVinculos(db, loja, 2);
+  });
+
+  it('⚠️ NEAR-MISS: o filho que JÁ tem dois vínculos fica com um só vivo — o morto não rouba o modelo do outro', async () => {
+    const db = bancoCom(1);
+    const loja = new LojaFake(indices(1).map(nomeDaOpcao), [
+      { model_id: 900, tier_index: [0], model_sku: 'SKU-v-0' },
+    ]);
+    // `a-morto` é o que o publicador lê primeiro; `b-vivo` é o que vale.
+    const morto = { model_id: 100, tier_index: [0], modeloAusenteEm: AGORA - 1 };
+    semearVinculo(db, idDoFilho(0), 'a-morto', {
+      ...morto,
+      model_status: SHOPEE_MODEL_STATUS.unavailable,
+    });
+    semearVinculo(db, idDoFilho(0), 'b-vivo', {
+      model_id: 900,
+      tier_index: [0],
+      model_status: SHOPEE_MODEL_STATUS.normal,
+      modeloAusenteEm: null,
+    });
+    const p = plano({
+      grupos: [grupoDe(1)],
+      filhos: [filho(idDoFilho(0), 'v-0', { ordem: 0, linkDocId: 'a-morto' })],
+      ehAtualizacao: true,
+      link: LINK,
+      linkDocId: LINK_PAI,
+      linksDeVariacao: [
+        vinculo(idDoFilho(0), 'a-morto', 100, [0]),
+        vinculo(idDoFilho(0), 'b-vivo', 900, [0]),
+      ],
+    });
+    const r = await aplicarModelos(
+      { db: asDb(db), client: loja.client, integracaoId: INTEGRACAO, nowMs: AGORA },
+      p,
+      ITEM_ID,
+      LINK_PAI,
+    );
+    expect(r).toMatchObject({ repontados: 0, criados: 0 });
+    expect(r.desaparecidos).toEqual([{ produtoId: idDoFilho(0), modelId: 100 }]);
+    expect(db.store[`produtos/${idDoFilho(0)}/variashopee/a-morto`]?.data).toMatchObject(morto);
+    expect(db.store[`produtos/${idDoFilho(0)}/variashopee/b-vivo`]?.data).toMatchObject({
+      model_id: 900,
+      modeloAusenteEm: null,
+    });
+  });
+
   it('o teto do ITEM conta os modelos vivos sem filho: 100 passam, 101 BLOQUEIAM antes de qualquer escrita', async () => {
     // Num eixo só, as opções estouram junto; é com DOIS que só a soma mostra: 60
     // modelos do vendedor (P e M) mais os do ERP (G e GG), sobre 30 cores.

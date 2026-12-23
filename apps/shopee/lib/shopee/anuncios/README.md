@@ -1862,7 +1862,11 @@ in `tiersPublicacao.test.ts` (2d-bis).
 **every `model_id` with it**. Reconciling by `model_id` after that would mark
 every child as missing and then mint a SECOND link document beside it, so
 `aplicarModelos` RE-POINTS each existing child link (merge, in place) on the
-`init` arm **before** the sync runs. That is not a second sync:
+`init` arm **before** the sync runs. ⚠️ And on every OTHER arm it re-points a
+child's link whose model is gone: when a call or a reading fails after the `init`,
+the resume is an update (or sends nothing) and finds the dead ids. A model deleted
+at Seller Centre and created again here takes the same path. A live model another
+stored link already holds is never taken. That is not a second sync:
 `sincronizarLinksDeVariacao` is imported from `linkAnuncio.ts`, called exactly
 once, and a raw-text test asserts no local `sincronizar*` exists in this folder
 (C10 — the function has one home).
