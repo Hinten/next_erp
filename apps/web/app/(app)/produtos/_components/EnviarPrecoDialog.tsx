@@ -50,6 +50,7 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
       rotuloAcao="Enviar preços"
       testIdPrefix="envio-preco-row-"
       totalAlvos={alvos.length}
+      integracoesPorId={byId}
       avisos={
         <AvisoCanaisNaoSuportados
           acao="preco"
