@@ -30,9 +30,9 @@ export const tipoProblemaFichaAmazonSchema = z.enum([
   'sem-campo',
   /** Stored, also a text nobody can read, and never sent: the type does not have it, or it is computed. */
   'nao-enviado',
-  /** Amazon's answer: something is missing. */
+  /** Amazon's answer: something is missing, and the row speaks of all it names. */
   'amazon-falta',
-  /** Any other answer of Amazon. */
+  /** Any other answer of Amazon, also a "missing" that names more than the row can speak of. */
   'amazon',
   'sku-recusado',
   'sku-repetido',
@@ -223,6 +223,8 @@ const DIZEM_QUE_FALTA: ReadonlySet<TipoProblemaFichaAmazon> = new Set([
   T.semFoto,
 ]);
 
+const DA_AMAZON: ReadonlySet<TipoProblemaFichaAmazon> = new Set([T.amazon, T.amazonFalta]);
+
 function comRespostas(
   problema: ProblemaFichaAmazon,
   outros: readonly ProblemaFichaAmazon[],
@@ -295,7 +297,7 @@ function semEco(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFic
     if (tipo === T.regra && destino.tipo === 'produto') {
       return marcadosPor(problema).every((texto) => semValor.has(texto)) ? [] : [problema];
     }
-    if (!falta || tipo === T.amazonFalta || atributos.length === 0) return [problema];
+    if (!falta || DA_AMAZON.has(tipo) || atributos.length === 0) return [problema];
     const todosTem = (outro: TipoProblemaFichaAmazon): boolean =>
       atributos.every((atributo) => ditos.has(textoDe(outro, chave, atributo)));
     const explicada =
@@ -330,7 +332,7 @@ function comFaltasDaAmazon(
   // Its own row before a shared one, and a shared one only for the listings it speaks of.
   for (const problema of [...deUm, ...deVarios]) {
     const { falta, id, tipo } = problema;
-    if (tipo === T.amazonFalta || !(falta || DIZEM_QUE_FALTA.has(tipo))) continue;
+    if (DA_AMAZON.has(tipo) || !(falta || DIZEM_QUE_FALTA.has(tipo))) continue;
     for (const texto of [...marcadosPor(problema), ...doCalculo(problema)]) {
       if (!dizem.has(texto)) dizem.set(texto, id);
     }

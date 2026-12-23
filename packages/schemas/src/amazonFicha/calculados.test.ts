@@ -88,6 +88,51 @@ describe('what depends on a value only the send knows', () => {
     });
   });
 
+  it('a condition that only waits for the send, and only asks for what the send fills in, says so', () => {
+    const se = { if: { required: ['purchasable_offer'] } };
+    const [estoque, peso] = [['fulfillment_availability'], ['item_package_weight']];
+    const esperam = (dele: Record<string, unknown>, valores = {}) =>
+      avaliar(dele, valores).semVeredito.map(({ esperaEnvio = false }) => esperaEnvio);
+    expect(esperam({ ...se, then: { required: estoque } })).toEqual([true]);
+    expect(esperam({ ...se, then: { required: estoque }, else: { required: peso } })).toEqual([
+      true,
+    ]);
+    // A person can fill this one in.
+    expect(esperam({ ...se, then: { required: [...estoque, 'garantia'] } })).toEqual([false]);
+    expect(esperam({ ...se, then: { required: estoque }, else: { required: ['x'] } })).toEqual([
+      false,
+    ]);
+    expect(esperam({ anyOf: [{ required: estoque }, { required: peso }] })).toEqual([true, true]);
+    expect(esperam({ anyOf: [{ required: estoque }, { required: ['x'] }] })).toEqual([false]);
+    // Asks for nothing by name: it may be about anything.
+    expect(esperam({ ...se, then: { minProperties: 3 } })).not.toContain(true);
+    // The question inside only waits for the send, and the answer is still for a person.
+    const qualquer = { anyOf: [{ required: estoque }, { required: peso }] };
+    expect(esperam({ if: qualquer, then: { required: ['x'] } })).toEqual([false, false]);
+    expect(esperam({ if: qualquer, then: { required: peso } })).toEqual([true, true]);
+    // Nobody can check this rule, with or without the send.
+    const semRegra = { properties: { x: { type: 'string', pattern: '(' } } };
+    expect(esperam({ if: semRegra, then: { required: estoque } }, { x: 'a' })).toEqual([false]);
+  });
+
+  it('told for one reason and not for the other: told', () => {
+    const $defs = { espera: { required: ['purchasable_offer'] } };
+    const se = { if: { $ref: '#/$defs/espera' } };
+    const soEnvio = { ...se, then: { required: ['fulfillment_availability'] } };
+    const pessoa = { ...se, then: { required: ['garantia'] } };
+    for (const allOf of [
+      [soEnvio, pessoa],
+      [pessoa, soEnvio],
+    ]) {
+      const [linha, ...outras] = avaliar({ $defs, allOf }, {}).semVeredito;
+      expect(outras).toEqual([]);
+      expect(linha).not.toHaveProperty('esperaEnvio');
+    }
+    expect(avaliar({ $defs, allOf: [soEnvio] }, {}).semVeredito).toMatchObject([
+      { esperaEnvio: true },
+    ]);
+  });
+
   it('what a person can fill in, and a wrong computed value, are still errors', () => {
     expect(avaliar(esquema, { cor: 'Azul' }, filho).nomes).toEqual(['frase']);
     expect(avaliar(esquema, { frase: 'Oi' }, filho).nomes).toEqual(['cor']);

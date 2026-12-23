@@ -756,6 +756,12 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **What several listings share is one row:** the theme, the parent's photo, the price the parent passes on, the weight no variation has, the component of a kit.
   - **The weight of a kit must be real.** The shared kit calculation gives a component with no weight 0.3 kg and says nothing. `faltasDoPacote` names that component instead, also when a variation takes its weight from a parent that is a kit. The send of the package (11-h3) must read the weight by the same rules.
   - **The three parentage attributes** are built in one place, which also says what could not be built. A send stops there, since Amazon accepts a child with no parent and says nothing.
+- **Amendment (2026-12-23, PR 11-d2b: Amazon's answers, the numbers, the filters and the search; pure code, with no screen yet):**
+  - **An answer of Amazon leads by name, then by category,** never by code or message, and never deeper than the attribute. What nobody can place is shown as "não localizado", with Amazon's text.
+  - **An answer stops counting when the person changes what it names,** or, for a "missing", when nothing it names is empty any more. It stays on the page, with "Valide de novo". The page must say what changed since the answer (11-g1), also a price or a photo of the produto.
+  - **Two numbers:** what is only empty ("faltam") and what is wrong ("com problema"). Each is the length of the list its filter shows, and a row that speaks only of other listings is in no number of this one.
+  - **A rule that only waits for what the ERP fills in at the send is not announced.** Any other rule nobody could check gives one line that sends the person to the validation at Amazon.
+  - **How serious an answer is, and for which store, is one rule** for the price push and the editor (`issueAmazon.ts`). The stock push keeps its own, on purpose.
 
 ### Step 12: Stock sync — PRE
 

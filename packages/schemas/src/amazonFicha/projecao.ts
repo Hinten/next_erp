@@ -182,6 +182,12 @@ export interface NoListaAmazon extends NoBase {
 
 export type NoFichaAmazon = NoFolhaAmazon | NoGrupoAmazon | NoListaAmazon;
 
+/** A node, and every node inside it. */
+export function nosSobAmazon(no: NoFichaAmazon): readonly NoFichaAmazon[] {
+  if (no.tipo === 'folha') return [no];
+  return [no, ...(no.tipo === 'lista' ? [no.item] : no.campos).flatMap(nosSobAmazon)];
+}
+
 export interface SecaoProjetadaAmazon {
   readonly id: string;
   readonly titulo: string;

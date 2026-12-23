@@ -225,7 +225,7 @@ class Avaliacao {
         return this.escolher(R.oneOf, argumento as readonly unknown[]);
       case 'not': {
         const ramo = this.aParte(argumento, this.valor, this.noMesmoValor(palavra));
-        if (ramo.veredito === VEREDITO.incerto) this.ficarIncerto([ramo]);
+        if (ramo.veredito === VEREDITO.incerto) this.ficarIncerto([ramo], [argumento]);
         if (ramo.veredito === VEREDITO.passa) {
           const proibidos = soExige(argumento) ? chavesExigidas(argumento, this.valor) : null;
           this.registrar(R.not, palavra, { proibidos }, this.lidosPor(argumento));
@@ -280,7 +280,9 @@ class Avaliacao {
     const ramos = { then: lerPropria(esquema, 'then'), else: lerPropria(esquema, 'else') };
     if (ramos.then === undefined && ramos.else === undefined) return;
     const teste = this.aParte(condicao, this.valor, this.noMesmoValor('if'));
-    if (teste.veredito === VEREDITO.incerto) return this.ficarIncerto([teste]);
+    if (teste.veredito === VEREDITO.incerto) {
+      return this.ficarIncerto([teste], [ramos.then, ramos.else]);
+    }
     const nome = teste.veredito === VEREDITO.passa ? 'then' : 'else';
     // Absent, or malformed: then it already has its own row.
     if (!ehEsquema(ramos[nome])) return;
@@ -350,7 +352,7 @@ class Avaliacao {
     }
     const maisDeUma = soUma && passam.length === 2;
     if (!maisDeUma && incertos.length > 0 && (soUma || passam.length === 0)) {
-      return this.ficarIncerto(incertos);
+      return this.ficarIncerto(incertos, lista);
     }
     if (!maisDeUma && passam.length > 0) {
       // A branch that surely passes can only hold warnings.
@@ -423,7 +425,7 @@ class Avaliacao {
   private esperar(palavra: string): void {
     const { caminho, esquema } = this.lugar;
     const caminhoEsquema = descerNoEsquema(esquema, palavra);
-    this.coleta.esperas.push({ regra: palavra, caminhoEsquema, caminho });
+    this.coleta.esperas.push({ regra: palavra, caminhoEsquema, caminho, esperaEnvio: true });
     this.marcar(VEREDITO.incerto);
   }
 
@@ -458,13 +460,22 @@ class Avaliacao {
     if (nivel === N.erro) this.marcar(VEREDITO.falha);
   }
 
-  /** No verdict: the rows that were missing in the unsure branches go up. */
-  private ficarIncerto(ramos: readonly Ramo[]): void {
+  /**
+   * No verdict: the rows that were missing in the unsure branches go up. `pedidos`: the schemas that
+   * would ask for something of the draft if there were one.
+   */
+  private ficarIncerto(ramos: readonly Ramo[], pedidos: readonly unknown[] = []): void {
     const { naoVerificadas } = this.coleta;
+    const nomes = atributosLidos(this.chamada.raiz, { allOf: pedidos });
+    const soDoEnvio =
+      nomes.length > 0 && nomes.every((nome) => this.chamada.desconhecidos.has(nome));
     for (const { veredito, coleta } of ramos) {
       if (veredito !== VEREDITO.incerto) continue;
-      anexar(naoVerificadas, coleta.naoVerificadas);
-      anexar(naoVerificadas, coleta.esperas);
+      for (const lista of [coleta.naoVerificadas, coleta.esperas]) {
+        for (const { esperaEnvio, ...linha } of lista) {
+          naoVerificadas.push(esperaEnvio && soDoEnvio ? { ...linha, esperaEnvio } : linha);
+        }
+      }
       for (const { regra, caminhoEsquema, caminho } of coleta.erros) {
         if (regra === R.minUniqueItems) naoVerificadas.push({ regra, caminhoEsquema, caminho });
       }
@@ -588,7 +599,8 @@ function semRepetirLinhas(
   const unicas = new Map<string, RegraNaoVerificadaAmazon>();
   for (const linha of linhas) {
     const chave = JSON.stringify([linha.regra, linha.caminhoEsquema, linha.caminho]);
-    if (!unicas.has(chave)) unicas.set(chave, linha);
+    // Told for one reason and not for the other: told.
+    if (!linha.esperaEnvio || !unicas.has(chave)) unicas.set(chave, linha);
   }
   return [...unicas.values()];
 }

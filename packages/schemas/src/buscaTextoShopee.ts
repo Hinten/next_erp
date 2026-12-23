@@ -4,7 +4,8 @@
  * and the brand filter of the conta's brand modal (`apps/web`
  * `AdicionarMarcasShopeeModal`, over the brand pages already loaded). Both
  * surfaces fold the same way, so the module lives here — `apps/web` cannot
- * import `apps/shopee`, and a second copy would drift (#1369).
+ * import `apps/shopee`, and a second copy would drift (#1369). The search box
+ * of the Amazon listing form (`amazonFicha/busca.ts`) folds with it too.
  *
  * ## What it folds, and what it must not
  *

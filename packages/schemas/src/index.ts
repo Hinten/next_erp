@@ -2228,6 +2228,14 @@ export {
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
 
+// How one issue of Amazon reads: its level, and whether it is about our store. The price push and the
+// listing editor (`./amazon-ficha`) decide with the same words. Not a collection.
+export {
+  CATEGORIAS_ISSUE_PRECO_AMAZON,
+  issueDeOutraLojaAmazon,
+  nivelDaIssueAmazon,
+} from './issueAmazon';
+
 // The Amazon listing link's wire contract (step 9): the two link routes' strict bodies, their
 // 200 answer, their own (sixth) closed code set, the motivo slugs and the envelope, and the
 // unbound line's incidente id with its parser. Not a collection: no meta, nothing to register.

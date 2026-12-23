@@ -8,18 +8,22 @@
  *   list from every source; `lugares.ts`: where a row leads on the page;
  * - `familia.ts`: what only the whole family can tell; `problemasErp.ts`: what the produto lacks;
  *   `parentesco.ts`: the three attributes that tie a family together;
+ * - `issues.ts`: Amazon's stored answers, as the same rows; `contagem.ts`: the numbers and the filters
+ *   of the page, all from the joined rows; `busca.ts`: its search box;
  * - `cobertura.ts`: how much of a product type is a form, and how much is only JSON;
  * - `textoJson.ts`: the values as they are stored; `skuProposto.ts`: the SKU of a new listing.
  *
  * The page, on every change: `valoresConferidosAmazon`, `avaliarFichaAmazon` with
- * `pendentesDoEnvioAmazon`, `desenharFichaAmazon`, `problemasLocaisAmazon` with
- * `juntarProblemasAmazon`, and the rows of `conferirFamiliaAmazon` and `problemasDoErpAmazon` beside
- * them. The server: the first two, with every computed value and nothing pending, and the same rows.
+ * `pendentesDoEnvioAmazon`, `problemasDaAmazon`, `desenharFichaAmazon` with what those rows mark, and
+ * `problemasLocaisAmazon`; the rows of `conferirFamiliaAmazon` and `problemasDoErpAmazon` beside them,
+ * `juntarProblemasAmazon`, and then the numbers. The server: the first two, with every computed value
+ * and nothing pending, and the same rows.
  *
  * A subpath, and never re-exported by the package root: every app imports the root, and only the
  * listing editor and its server need this. `schemas-root-amazon-ficha.test.js` in
  * `packages/config-eslint/rules` keeps the two apart.
  */
+export { type IndiceBuscaAmazon, buscarNaFichaAmazon, indexarBuscaAmazon } from './busca';
 export {
   ATRIBUTOS_CALCULADOS_AMAZON,
   CALCULO_AMAZON,
@@ -29,6 +33,14 @@ export {
   pendentesDoEnvioAmazon,
 } from './calculados';
 export { type CaixaJsonAmazon, coberturaDaFichaAmazon } from './cobertura';
+export {
+  FILTRO_FICHA_AMAZON,
+  type FiltroFichaAmazon,
+  type ResumoSecaoAmazon,
+  avisoNaoVerificadasAmazon,
+  contarProblemasAmazon,
+  resumirSecoesAmazon,
+} from './contagem';
 export {
   CONTEXTO_FICHA_AMAZON_BR,
   type ContextoFichaAmazon,
@@ -56,6 +68,7 @@ export {
 } from './escrita';
 export { regrasNaoSuportadasAmazon } from './esquema';
 export { type MembroFamiliaAmazon, conferirFamiliaAmazon } from './familia';
+export { problemasDaAmazon } from './issues';
 export { type LugarNaTelaAmazon, ondeCorrigirAmazon } from './lugares';
 export { type NomesNaFraseAmazon, textoComoCorrigirAmazon } from './mensagens';
 export {
