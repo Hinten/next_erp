@@ -116,7 +116,8 @@ delete the assertion.
 of its named exceptions, at the caps level). It is nonetheless **reachable**:
 `PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the owner's decision,
 2026-12-23) opens THIS registry's verdict for it, as it does for Loja Integrada
-below. Its stock push and its other caps stay closed, and its step-22 flip deletes
+below. Its stock push has its own list (`ESTOQUE_LIBERADO_ANTES_DO_FLIP` in
+`../estoque/registry.ts`), its other caps stay closed, and its step-22 flip deletes
 the entry.
 
 - **It queues, it does not send.** The route enqueues one price task per SKU of
@@ -163,8 +164,8 @@ still says `implementado: false` (`registriesAlinhadas.test.ts` pins
 nonetheless **reachable**: `PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the
 owner's decision, 2026-12-21) opens THIS registry's verdict
 (`suportePrecoDoCanal`) for Loja Integrada, so the price buttons show
-while nothing else of the channel does — not its stock push, not its other
-caps. The release opens only a `canal-nao-implementado` verdict of a listed tipo
+while nothing else of the channel does through this list (its stock push has its
+own, `ESTOQUE_LIBERADO_ANTES_DO_FLIP` in `../estoque/registry.ts`). The release opens only a `canal-nao-implementado` verdict of a listed tipo
 that HAS a provider; the channel's step-22 flip deletes the entry.
 
 - **It queues, it does not send.** The route enqueues one price send task per

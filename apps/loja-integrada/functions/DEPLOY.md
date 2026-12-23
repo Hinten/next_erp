@@ -1322,8 +1322,8 @@ needs:
 
 **Deploy order:** this functions codebase first (the queues' consumers and the
 invoker list naming both SAs), then the `apps/loja-integrada` App Hosting
-backend, then `apps/web` (whose stock and price providers stay unreachable until
-the step-22 caps flip anyway). In the reverse order an "Atualizar preços" slice
+backend, then `apps/web` (whose stock and price providers are reachable ahead of
+the step-22 caps flip, each through its registry's `*_LIBERADO_ANTES_DO_FLIP`). In the reverse order an "Atualizar preços" slice
 still runs — a consumer since PR 13-f3 honours its request — but a lost one
 writes no WARNING and an unfinished one resolves no aviso.
 

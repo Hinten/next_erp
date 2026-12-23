@@ -5,6 +5,7 @@ import {
   type MotivoNaoSuportado,
   type VereditoCanal,
   vereditoCanal,
+  vereditoComLiberacao,
 } from '@/lib/marketplace/caps/suporteCanal';
 import {
   PRECO_LIBERADO_ANTES_DO_FLIP,
@@ -12,9 +13,8 @@ import {
   enviarPrecoParaIntegracao,
   resolvePricePushProvider,
   suportePrecoDoCanal,
-  vereditoComLiberacao,
 } from './registry';
-import { suporteEstoqueDoCanal } from '../estoque/registry';
+import { suporteAnuncioStatusDoCanal } from '../anuncioStatus/registry';
 import { amazonPriceProvider } from './providers/amazon';
 import { lojaIntegradaPriceProvider } from './providers/lojaIntegrada';
 import { mercadoLivrePriceProvider } from './providers/mercadoLivre';
@@ -178,9 +178,10 @@ describe('the price-only release ahead of a caps flip (PRECO_LIBERADO_ANTES_DO_F
     ]);
   });
 
-  it('is PRICE only: the same two channels stay closed in the stock registry', () => {
+  it('is PRICE only: both channels stay closed in the pause registry', () => {
+    // The stock registry is no witness: it opens both through its OWN list.
     for (const tipo of [INTEGRACAO_TIPO.lojaIntegrada, INTEGRACAO_TIPO.amazon]) {
-      expect(suporteEstoqueDoCanal(tipo), String(tipo)).toEqual({
+      expect(suporteAnuncioStatusDoCanal(tipo), String(tipo)).toEqual({
         suportado: false,
         motivo: 'canal-nao-implementado',
       });
