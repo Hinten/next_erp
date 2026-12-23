@@ -43,15 +43,16 @@ export function lerFormaPromoLimpaLi(ambiente: AmbienteLi): FormaPromoLimpaLi | 
 }
 
 /**
- * The variable that bounds how far ONE send may move a price the store shows, in whole percent
+ * The variable that bounds how far ONE send may LOWER a price the store shows, in whole percent
  * (the change guard, `variacaoPrecoLi.ts`). Read by the send run only: the nightly sends nothing,
  * and an "Atualizar preços" send is a send run like any other.
  */
 export const VARIACAO_MAX_PCT_ENV_LI = 'LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT';
 
 /**
- * The bound when the variable is unset or blank: a send that moves the full price or the price
- * the buyer pays by MORE than 30 % of what the store shows is refused. Exactly 30 % passes.
+ * The bound when the variable is unset or blank: a send that lowers the full price or the price
+ * the buyer pays by MORE than 30 % of what the store shows is refused. Exactly 30 % passes, and so
+ * does a rise of any size.
  */
 export const VARIACAO_MAX_PCT_PADRAO_LI = 30;
 
@@ -63,7 +64,7 @@ const VARIACAO_MAX_PCT_REGEX = /^[1-9]\d{0,2}$/;
  * {@link VARIACAO_MAX_PCT_PADRAO_LI}; an integer from 1 to 999 in canonical decimal ⇒ itself;
  * anything else (`'0'`, `'030'`, `' 30'`, `'30%'`, `'30.5'`, `'-30'`, `'1000'`, `'off'`) ⇒
  * `null`, and the run REFUSES, as for the clear's forma: a bound nobody can read is never
- * guessed, and there is no value that turns the guard off.
+ * guessed. ⚠️ No price can fall by 100 %, so from 100 up the guard refuses no drop.
  */
 export function lerVariacaoMaxPrecoLi(ambiente: AmbienteLi): number | null {
   const valor = ambiente[VARIACAO_MAX_PCT_ENV_LI];

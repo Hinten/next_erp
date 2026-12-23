@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
+  categoriaCollection,
   grupoDeVariacoesCollection,
+  integracaoCollection,
   listaDePrecosCollection,
   produtoAmazonLinkCollection,
   produtoCollection,
@@ -12,6 +14,7 @@ import {
 import {
   etapasBuscaProduto,
   gtinFiscal,
+  INTEGRACAO_TIPO_LABELS,
   limparTermoBusca,
   MAX_PRODUTOS_BUSCA,
   parseAsinTerm,
@@ -194,23 +197,51 @@ export const obterProduto = catalogTool(
   },
 );
 
+/** The account fields an agent may see. Everything else on the document stays unread. */
+export const CONTA_FIELDS = ['nome', 'tipo', 'ativo'] as const;
+export function contaView(id: string, raw: unknown) {
+  const { nome, tipo, ativo } = integracaoCollection.parseRead(raw);
+  return { integracaoId: id, nome, tipo: INTEGRACAO_TIPO_LABELS[tipo], ativo };
+}
+
+const OPCOES = {
+  variacoes: { handle: grupoDeVariacoesCollection, permission: 0n, recusa: '' },
+  precos: { handle: listaDePrecosCollection, permission: 0n, recusa: '' },
+  contas: {
+    handle: integracaoCollection,
+    permission: PERM.integracao.read,
+    recusa: 'É necessário acesso de leitura a integrações para listar contas.',
+  },
+  categorias: {
+    handle: categoriaCollection,
+    permission: PERM.categoria.read,
+    recusa: 'É necessário acesso de leitura a categorias para listar categorias.',
+  },
+};
 export const opcoesCatalogo = catalogTool(
-  'Consulte grupos, respectivas opções de variação e listas de preço ativas por prefixo do nome.',
+  'Consulte por prefixo do nome: grupos e respectivas opções de variação, listas de preço ativas, contas de venda ou categorias de produto.',
   z.strictObject({
     prefixo: z.string().max(180).default(''),
-    tipo: z.enum(['variacoes', 'precos']),
+    tipo: z.enum(['variacoes', 'precos', 'contas', 'categorias']),
   }),
   'read',
   async (ctx, { prefixo, tipo }) => {
-    const handle = tipo === 'variacoes' ? grupoDeVariacoesCollection : listaDePrecosCollection;
-    const query = handle.ref(ctx.db, {}).orderBy('nome');
+    const { handle, permission, recusa } = OPCOES[tipo];
+    if ((ctx.bits & permission) !== permission) throw new McpError(recusa);
+    const byName = handle.ref(ctx.db, {}).orderBy('nome');
+    const range = prefixo ? byName.startAt(prefixo).endAt(prefixo + '\uf8ff') : byName;
     const snap = await ctx.tx.get(
-      (prefixo ? query.startAt(prefixo).endAt(prefixo + '\uf8ff') : query).limit(31),
+      (tipo === 'contas' ? range.select(...CONTA_FIELDS) : range).limit(31),
     );
     return {
       preview: {
         truncado: snap.size > 30,
         opcoes: snap.docs.slice(0, 30).flatMap((s): Record<string, unknown>[] => {
+          if (tipo === 'contas') return [contaView(s.id, s.data())];
+          if (tipo === 'categorias') {
+            const { nome, nomeCompleto } = categoriaCollection.parseRead(s.data());
+            return [{ categoriaId: s.id, nome, nomeCompleto }];
+          }
           if (tipo === 'precos') {
             const lista = listaDePrecosCollection.parseRead(s.data());
             return lista.ativo ? [{ listaId: s.id, nome: lista.nome }] : [];

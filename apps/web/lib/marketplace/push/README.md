@@ -72,6 +72,13 @@ children's contas, step 9b).
 
 ⚠️ **Known limit (#1529, Q6(v)):** a selection made ONLY of variation children of a family published by THIS app reaches no Shopee conta — the link trigger stamps the conta on the anchor alone, and `run.ts` dispatches to the contas the selection's `integracoesComProduto` names. The default `/produtos` list shows parents only. A child that DOES reach the backend is resolved to its anchor there.
 
+Each row is painted in its integração's registered `cor` — a solid edge, a faint
+background and the name badge (`integracoesPorId`, the page's shared
+`useIntegracoes` map, so no extra read). That colour says **where** the row went;
+the outcome badge says **how it went** and never changes colour with the conta. A
+conta with no `cor`, or an id the map does not hold, gets a neutral row; the name
+still comes from the run.
+
 The dialog's only per-operation knob is `rotuloSucesso` — the wording of the
 `enviado` outcome ("Enviado" / "Pausado"). The outcome VOCABULARY itself stays
 fixed: every channel backend answers in the same five `PushOutcome` values and

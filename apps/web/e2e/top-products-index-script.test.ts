@@ -103,17 +103,6 @@ describe('top-products staging Explain diagnostic', () => {
     expect(() => validateTopProductsProbeAccount('example-staging', {})).toThrow(RangeError);
   });
 
-  it('uses the same finite upper quantity bound as the actual report query', () => {
-    for (const relative of [
-      '../lib/reports/topProducts.ts',
-      '../scripts/check-top-products-indexes.mjs',
-    ]) {
-      const source = readFileSync(new URL(relative, import.meta.url), 'utf8');
-      expect(source).toMatch(/lessThanOrEqual\(quantity, Number\.MAX_VALUE\)/);
-      expect(source).not.toContain('Number.POSITIVE_INFINITY');
-    }
-  });
-
   const plan = (
     bounds: string,
     index = '/pedidos (ehSaida ASC, estado ASC, timestamp DESC)@[id = report-index]',

@@ -50,6 +50,7 @@ import {
   type MudancasReferencias,
   separarFotosArquivadas,
 } from '@/lib/produtos/fotosReferencia';
+import { exigirComposicaoDasVariacoes } from '@/lib/produtos/kitChildren';
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
@@ -69,7 +70,11 @@ import { ExtraDataManager } from '../../_components/ExtraDataManager';
 import { FotosReferenciaPanel } from '../../_components/FotosReferenciaPanel';
 import { ImpostoManager } from '../../_components/ImpostoManager';
 import { KitManager, stripKitForSave } from '../../_components/KitManager';
-import { KitVariacoesManager, type KitVariacoesFlush } from '../../_components/KitVariacoesManager';
+import {
+  KitVariacoesManager,
+  type ComposicaoDasVariacoes,
+  type KitVariacoesFlush,
+} from '../../_components/KitVariacoesManager';
 import { ModificacoesManager } from '../../_components/ModificacoesManager';
 import { PrecoCustoManager, stripPrecosForSave } from '../../_components/PrecoCustoManager';
 import { ProductAssistantFormHost } from '../../_components/ProductAssistantFormHost';
@@ -205,6 +210,9 @@ export default function EditarProdutoPage() {
   // Staged per-variation kit maps (the "Gerar Variações" grid), flushed AFTER
   // the variation-children flush so the child docs exist.
   const flushKitVariacoesRef = useRef<KitVariacoesFlush | null>(null);
+  // The recipe each variation would have after the save, for `validate` below. The
+  // Kit tab is a persistent section, so it is published from the page load on.
+  const composicaoVariacoesRef = useRef<ComposicaoDasVariacoes | null>(null);
   const kitResetRevision = useRef(0);
   const assistantKitStageRef = useRef<StageAssistantKit | null>(null);
   const assistantVariationStageRef = useRef<StageAssistantVariations | null>(null);
@@ -778,6 +786,7 @@ export default function EditarProdutoPage() {
               disabled={p.disabled}
               resetRevisionRef={kitResetRevision}
               flushRef={flushKitVariacoesRef}
+              composicaoRef={composicaoVariacoesRef}
               onDirtyChange={setKitVariacoesDirty}
             />
           </Stack>
@@ -994,6 +1003,7 @@ export default function EditarProdutoPage() {
         };
       }}
       validate={(values) => {
+        const composicao = composicaoVariacoesRef.current;
         // Cross-document rules, concentrated in the page model
         // (`produtoPageIssues`). Estoque is edited directly in its tab (not on
         // this save), so it's not part of the form value here.
@@ -1005,8 +1015,21 @@ export default function EditarProdutoPage() {
             parentIsKit,
             componentesKit: values.componentesKit as Record<string, { quantidade: number }> | null,
             impostos: (values.impostos as ImpostoProduto[] | null) ?? null,
+            // Every variation of a kit needs its own components, on every save.
+            variacoesDoKit: composicao?.estado === 'pronto' ? composicao.variacoes : null,
           }),
         ];
+        // Not read yet is not the same as complete: a save now could leave a
+        // variation without components, so it waits.
+        if (values.ehKit === true && composicao?.estado !== 'pronto') {
+          issues.push({
+            path: 'componentesKit',
+            message:
+              composicao?.estado === 'falhou'
+                ? 'Não foi possível ler os componentes das variações. Recarregue a página.'
+                : 'Aguarde o carregamento dos componentes das variações.',
+          });
+        }
         // Guard the #298 race: a child whose parent doc hasn't loaded yet would
         // see `parentIsKit = false` and slip past the child-edit guard. Block
         // the save until the parent snapshot resolves.
@@ -1101,6 +1124,11 @@ export default function EditarProdutoPage() {
         // Running it after the child flushes means that pause never costs the
         // produto its own sibling writes — they are already committed.
         await flushMercadoLivreRef.current?.();
+
+        // Another operator may have added a variation without components since
+        // this form loaded. Only a read, so it goes after every write: blocking
+        // earlier would skip the Mercado Livre one.
+        if (values.ehKit === true) await exigirComposicaoDasVariacoes(db, id);
 
         // Then the Shopee drafts (#1911, DC §2.8) — never flushed, only checked,
         // so after every write: the produto and each sibling above are

@@ -48,6 +48,7 @@ export function EnviarEstoqueDialog({ opened, alvos, onClose }: EnviarEstoqueDia
       rotuloAcao="Enviar estoque"
       testIdPrefix="envio-estoque-row-"
       totalAlvos={alvos.length}
+      integracoesPorId={byId}
       avisos={
         <AvisoCanaisNaoSuportados
           acao="estoque"
