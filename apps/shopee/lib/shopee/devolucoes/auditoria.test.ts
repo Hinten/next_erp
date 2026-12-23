@@ -1268,11 +1268,46 @@ describe('temDevolucao — a Shopee mostra devolução para o pedido?', () => {
     expect(tem(status(SHOPEE_ORDER_STATUS.toReturn))).toBe(true);
   });
 
-  it('uma métrica que já lista o pedido é sim, mesmo sem return_sn', () => {
-    const lista = metrica([linha(ORDER_SN, 'devolucaoReembolso')]);
-    expect(tem({ metricas: comMetrica(SHOPEE_METRICA_CONTA.devolucaoReembolso, lista) })).toBe(
-      true,
-    );
+  const { cancelamento, cancelamentoNdd, devolucaoReembolso, devolucaoReembolsoNdd } =
+    SHOPEE_METRICA_CONTA;
+  const { naoCumprimento, naoCumprimentoNdd } = SHOPEE_METRICA_CONTA;
+
+  it.each<[string, number, PedidoDeMetrica]>([
+    ['43', devolucaoReembolso, linha(ORDER_SN, 'devolucaoReembolso')],
+    ['92', devolucaoReembolsoNdd, linha(ORDER_SN, 'devolucaoReembolso')],
+    ['3, tipo 3', naoCumprimento, linha(ORDER_SN, 'naoCumprimento', 3)],
+    ['88, tipo 3', naoCumprimentoNdd, linha(ORDER_SN, 'naoCumprimento', 3)],
+  ])('a métrica %s lista o pedido por DEVOLUÇÃO → sim, mesmo sem return_sn', (_n, id, l) => {
+    expect(tem({ metricas: comMetrica(id, metrica([l])) })).toBe(true);
+    // Another order's row is nobody's evidence.
+    const alheia = { ...l, orderSn: OUTRO_ORDER_SN };
+    expect(tem({ metricas: comMetrica(id, metrica([alheia])) })).toBe(false);
+  });
+
+  it.each<[string, number, PedidoDeMetrica]>([
+    ['42 (cancelamento)', cancelamento, linha(ORDER_SN, 'cancelamento', 2)],
+    ['91 (cancelamento)', cancelamentoNdd, linha(ORDER_SN, 'cancelamento', 2)],
+    ['3 de tipo ilegível', naoCumprimento, linha(ORDER_SN, 'naoCumprimento')],
+  ])('QUASE-FALHA: a métrica %s afeta a reputação, mas não prova devolução', (_n, id, l) => {
+    for (const situacao of [SHOPEE_ORDER_STATUS.cancelled, SHOPEE_ORDER_STATUS.completed]) {
+      const r = montarResultadoAuditoriaShopee(
+        entrada({
+          devolucoes: [],
+          ...comLista({ reverse_shipping_fee: 0 }),
+          ...status(situacao),
+          metricas: comMetrica(id, metrica([l])),
+        }),
+      );
+      expect(r.reputacao.veredito).toBe(VEREDITO_REPUTACAO_DEVOLUCAO.afetada);
+      expect(r.temDevolucao).toBeNull();
+    }
+  });
+
+  it('num pedido CANCELADO, o frete de volta prova o retorno; o escrow negativo sem causa, não', () => {
+    const cancelado = status(SHOPEE_ORDER_STATUS.cancelled);
+    const volta = { final_return_to_seller_shipping_fee: 15, escrow_amount: -15 };
+    expect(tem({ ...cancelado, ...comLista(volta) })).toBe(true);
+    expect(tem({ ...cancelado, ...comLista({ escrow_amount: -15 }) })).toBeNull();
   });
 
   it('o reembolso do comprador debitado no escrow é sim, com a lista vazia ou ausente', () => {

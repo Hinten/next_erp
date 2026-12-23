@@ -297,6 +297,12 @@ export const METRICAS_AUDITADAS: readonly number[] = [
   SHOPEE_METRICA_CONTA.cancelamentoNdd,
 ];
 
+/** The two return-refund metrics: a row in them IS a return. */
+const METRICAS_DEVOLUCAO: ReadonlySet<number> = new Set([
+  SHOPEE_METRICA_CONTA.devolucaoReembolso,
+  SHOPEE_METRICA_CONTA.devolucaoReembolsoNdd,
+]);
+
 /** The two NFR metrics, where only `non_fulfillment_type` 3 is a return. */
 const METRICAS_NAO_CUMPRIMENTO: ReadonlySet<number> = new Set([
   SHOPEE_METRICA_CONTA.naoCumprimento,
@@ -1106,10 +1112,32 @@ function leituras(e: EntradaAuditoriaShopee): Leitura<unknown>[] {
 }
 
 /**
+ * Does a metric list this order BECAUSE of a return? Narrower than {@link linhaConta},
+ * which decides the reputation impact: a cancellation row, or a non-fulfilment row of an
+ * unreadable type, hurts the seller too and proves no return.
+ */
+function metricaProvaDevolucao(e: EntradaAuditoriaShopee): boolean {
+  return e.metricas.some(
+    ({ metricId, leitura }) =>
+      leitura.ok &&
+      leitura.valor.pedidos.some((linha) => {
+        if (linha.orderSn !== e.orderSn) return false;
+        if (METRICAS_NAO_CUMPRIMENTO.has(metricId)) {
+          return linha.tipo === SHOPEE_TIPO_NAO_CUMPRIMENTO_DEVOLUCAO;
+        }
+        return METRICAS_DEVOLUCAO.has(metricId);
+      }),
+  );
+}
+
+/**
  * Does Shopee show a return for this order? See `temDevolucao` in the shared
- * contract. An impact already found is proof on its own, whatever lists no return, and
- * so is the buyer's refund debited in the escrow: a waiting half keeps those amounts in
- * its `previa`, never in `itens`.
+ * contract. A yes needs evidence specific to a return: a `return_sn`, a return charge, a
+ * return metric, `TO_RETURN`, or the buyer's refund debited in the escrow (a waiting half
+ * keeps that in its `previa`, never in `itens`).
+ *
+ * ⚠️ An impact with another possible cause — a cancellation metric, an unexplained
+ * negative escrow — is `null`: shown to the operator, but neither a return nor a "no".
  *
  * `false` needs the escrow to have SAID so. An absent `return_order_sn_list` (the only
  * list of an order's returns) or `order_income` is silence, not an empty answer.
@@ -1121,21 +1149,24 @@ function temDevolucaoNaShopee(
   e: EntradaAuditoriaShopee,
   achados: Pick<ResultadoConferenciaAuditoria, 'tarifas' | 'reputacao'>,
 ): boolean | null {
-  if (
-    e.devolucoes.length > 0 ||
-    achados.tarifas.itens.length > 0 ||
-    achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
-  ) {
-    return true;
-  }
+  const cobrancaDaDevolucao = achados.tarifas.itens.some(
+    (i) => i.codigo !== CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+  );
+  if (e.devolucoes.length > 0 || cobrancaDaDevolucao || metricaProvaDevolucao(e)) return true;
   const status = e.statusPedido.ok ? e.statusPedido.valor : null;
   if (status === SHOPEE_ORDER_STATUS.toReturn) return true;
   if (!e.escrow.ok) return null;
   const { order_income: income, return_order_sn_list: lista } = e.escrow.valor;
   if (income !== null && reembolsoNoEscrow(income, tarifasDoEscrow(income))) return true;
   if (income === null || lista === null) return null;
-  // Money kept with no return to explain it: shown to the operator, never dropped by a "no".
-  if ((achados.tarifas.previa?.retidoCentavos ?? 0) > 0) return null;
+  // An impact no return explains: shown to the operator, never dropped by a "no".
+  if (
+    achados.tarifas.itens.length > 0 ||
+    (achados.tarifas.previa?.retidoCentavos ?? 0) > 0 ||
+    achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
+  ) {
+    return null;
+  }
   return status === null || status === SHOPEE_ORDER_STATUS.cancelled ? null : false;
 }
 

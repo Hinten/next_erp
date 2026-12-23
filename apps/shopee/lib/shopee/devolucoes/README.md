@@ -757,7 +757,10 @@ devolução is created.
 `temDevolucao` decides between "here is what Shopee shows" and "Shopee shows no
 return" (422 `sem-devolucao-no-canal`). `false` needs the order status and an escrow
 that answers: `order_income` present and `return_order_sn_list` (the only list of an
-order's returns) EMPTY, not absent. A buyer refund debited in the escrow is a yes.
+order's returns) EMPTY, not absent. A yes needs evidence of a RETURN: a
+`return_sn`, a return charge, a return metric (43/92, or 3/88 type 3), `TO_RETURN`, or the
+buyer refund debited in the escrow. A cancellation metric (42/91) or an unexplained
+negative escrow is shown but proves none: "could not tell".
 ⚠️ Unverified on a BR wire: the page's sample and the SG sandbox send `[]` on an order
 with no return. If BR omits the key, such an order reads "could not tell":
 the window says a return was not confirmed, and hides a half that is only waiting. ⚠️ A CANCELLED order is `null`, never `false`: a failed
