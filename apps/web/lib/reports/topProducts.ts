@@ -1,86 +1,39 @@
 import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
+import { documentId, execute, field, type Expression } from 'firebase/firestore/pipelines';
 import {
-  and,
-  array,
-  conditional,
-  constant,
-  descending,
-  documentId,
-  execute,
-  field,
-  greaterThanOrEqual,
-  isType,
-  lessThanOrEqual,
-  map,
-  mapEntries,
-  sum,
-} from 'firebase/firestore/pipelines';
-import {
-  componentesKitEntries,
+  buildSalesOrdersPipeline as sharedOrdersPipeline,
+  buildTopProductsPipeline as sharedTopProductsPipeline,
   fotoSchema,
   fotosForVariacao,
+  isTopProductsRow,
+  isTopProductsVariation,
+  loadTopProducts,
   naoDocId,
+  readInBatches,
   ARQUIVOS_COLLECTION,
   arquivoIdDaRefDeMidia,
   toOuterRef,
   toOuterRefOrNull,
-  type ComponentesKit,
   type Foto,
+  type OrderReportFilters,
+  type TopProductsReport,
+  type TopProductsRow,
+  type TopProductsVariation,
 } from '@delfrance/schemas';
 import { coverArquivoIds } from '@/lib/produtos/fotoRefs';
-import { orderReportPredicate, type OrderReportFilters } from './orderReportFilters';
+import { pipelineOps } from './pedidoReportPredicates';
 
 export {
+  isTopProductsReport,
   normalizeOrderReportFilters as normalizeTopProductsFilters,
-  orderReportDateRange as topProductsDateRange,
+  reportDateRange as topProductsDateRange,
+  topProductsGroupFromResult,
   type OrderReportFilters as TopProductsFilters,
-} from './orderReportFilters';
-
-export interface TopProductsSaleGroup {
-  produtoId: string | null;
-  quantidade: number;
-  invalidLines: number;
-}
-
-export interface TopProductsVariation {
-  produtoId: string;
-  quantidade: number;
-}
-
-export interface TopProductsRow extends TopProductsVariation {
-  variations: TopProductsVariation[];
-}
-
-export type TopProductsDiagnosticKind =
-  | 'unlinked-items'
-  | 'invalid-quantity'
-  | 'missing-product'
-  | 'invalid-product'
-  | 'invalid-kit'
-  | 'nested-kit';
-
-export interface TopProductsDiagnostic {
-  kind: TopProductsDiagnosticKind;
-  produtoId: string | null;
-  /** Known sold units affected; not an estimate of unknown component quantities. */
-  quantidade: number;
-  message: string;
-}
-
-export interface TopProductsReport {
-  rows: TopProductsRow[];
-  totalQuantidade: number;
-  diagnostics: TopProductsDiagnostic[];
-}
-
-/** Raw projections remain unknown until their individual fields are inspected. */
-export interface TopProductsProduct {
-  [key: string]: unknown;
-  paiId?: unknown;
-  ehKit?: unknown;
-  componentesKit?: unknown;
-}
+  type TopProductsDiagnostic,
+  type TopProductsReport,
+  type TopProductsRow,
+} from '@delfrance/schemas';
 
 export interface TopProductsDecoration {
   nome: string;
@@ -94,9 +47,7 @@ export interface HydratedTopProductsRow extends TopProductsVariation, TopProduct
   variations: HydratedTopProductsVariation[];
 }
 
-const DOCUMENT_BATCH_SIZE = 30;
-const DOCUMENT_CONCURRENCY = 6;
-const STRUCTURAL_FIELDS = ['paiId', 'ehKit', 'componentesKit'];
+const DOCUMENT_READS = { size: 30, concurrency: 6 };
 const DISPLAY_FIELDS = ['nome', 'sku', 'fotos', 'variacoesUid'];
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -107,312 +58,55 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && !naoDocId(value);
 }
 
-export function buildSalesOrdersPipeline(db: Firestore, input: OrderReportFilters) {
-  const predicate = orderReportPredicate(input);
-  // A malformed legacy bucket is represented by one invalid line, so it is
-  // visible in diagnostics instead of disappearing behind unnest/sum semantics.
-  const items = field('itens').ifAbsent({}).ifNull(false);
-  // Without a sort, the planner may answer the estado filter from an index
-  // whose date is not a key (salesReport.ts saw estado/numero on staging) and
-  // then walk every pago/finalizado order ever made. The timestamp sort lets the
-  // (ehSaida, [integracaoPedidoOuterRef,] estado, timestamp DESC) composite
-  // bound the scan by date. Aggregation ignores the order.
-  return {
-    pipeline: db
-      .pipeline()
-      .collection('pedidos')
-      .where(predicate)
-      .sort(descending(field('timestamp'))),
-    groups: mapEntries(conditional(isType(items, 'map'), items, map({ NONE: [{}] }))),
-  };
+const orders = (db: Firestore) => db.pipeline().collection('pedidos');
+
+export function buildSalesOrdersPipeline(db: Firestore, filters: OrderReportFilters) {
+  const { pipeline, groups } = sharedOrdersPipeline(orders(db), pipelineOps, filters);
+  // Built by `pipelineOps`, so it is this SDK's own expression.
+  return { pipeline, groups: groups as Expression };
 }
 
-function buildSalesItemsPipeline(db: Firestore, input: OrderReportFilters) {
-  const { pipeline: orders, groups } = buildSalesOrdersPipeline(db, input);
-  // isType on absent/null values can itself be absent/error. Give it a
-  // defined, non-null operand, then compare only the numeric projection.
-  const rawQuantity = field('item.quantidade').ifAbsent(false).ifNull(false);
-  const quantity = conditional(isType(rawQuantity, 'number'), rawQuantity, constant(-1));
-  const groupItems = field('itemGroups.v').ifAbsent(false).ifNull(false);
-  const validQuantity = and(
-    greaterThanOrEqual(quantity, 0),
-    lessThanOrEqual(quantity, Number.MAX_VALUE),
-  );
-  const pipeline = orders
-    .select(groups.as('itemGroups'))
-    .unnest(field('itemGroups'))
-    .unnest(conditional(isType(groupItems, 'array'), groupItems, array([{}])).as('item'));
-  return { pipeline, quantity, validQuantity };
-}
-
-/** Return grouped SKU totals after filtering the orders and expanding their items. */
-export function buildTopProductsPipeline(db: Firestore, input: OrderReportFilters) {
-  const { pipeline, quantity, validQuantity } = buildSalesItemsPipeline(db, input);
-  return pipeline.aggregate({
-    groups: [field('itemGroups.k').as('produtoId')],
-    accumulators: [
-      sum(conditional(validQuantity, quantity, constant(0))).as('quantidade'),
-      sum(conditional(validQuantity, constant(0), constant(1))).as('invalidLines'),
-    ],
-  });
-}
-
-/** Aggregate rows are ad-hoc records and bypass collection converters. */
-export function topProductsGroupFromResult(data: Record<string, unknown>): TopProductsSaleGroup {
-  if (
-    typeof data.quantidade !== 'number' ||
-    !Number.isFinite(data.quantidade) ||
-    data.quantidade < 0 ||
-    typeof data.invalidLines !== 'number' ||
-    !Number.isSafeInteger(data.invalidLines) ||
-    data.invalidLines < 0 ||
-    typeof data.produtoId !== 'string'
-  ) {
-    throw new TypeError('Quantidade de produtos vendidos inválida.');
-  }
-  return {
-    produtoId: validId(data.produtoId) && data.produtoId !== 'NONE' ? data.produtoId : null,
-    quantidade: data.quantidade,
-    invalidLines: data.invalidLines,
-  };
-}
-
-/**
- * Expand kits using their CURRENT catalog recipe, once, including every
- * component. limitarEstoque is deprecated and must not change sales counts.
- * Parent ranking happens only AFTER all direct and expanded variation units join.
- */
-export function aggregateTopProducts(
-  groups: readonly TopProductsSaleGroup[],
-  products: ReadonlyMap<string, TopProductsProduct>,
-): TopProductsReport {
-  const diagnostics: TopProductsDiagnostic[] = [];
-  const quantities = new Map<string, number>();
-  const add = (id: string, quantity: number) => {
-    const next = (quantities.get(id) ?? 0) + quantity;
-    if (!Number.isFinite(next)) throw new RangeError('Quantidade de produtos fora do limite.');
-    quantities.set(id, next);
-  };
-  const diagnostic = (
-    kind: TopProductsDiagnosticKind,
-    produtoId: string | null,
-    quantidade: number,
-    message: string,
-  ) => diagnostics.push({ kind, produtoId, quantidade, message });
-
-  for (const group of groups) {
-    const { produtoId, quantidade } = group;
-    if (group.invalidLines > 0) {
-      diagnostic(
-        'invalid-quantity',
-        produtoId,
-        quantidade,
-        group.invalidLines +
-          ' item(ns) com quantidade ou estrutura inválida foram desconsiderados.',
-      );
-    }
-    if (quantidade <= 0) continue;
-    if (produtoId === null) {
-      diagnostic(
-        'unlinked-items',
-        null,
-        quantidade,
-        'Itens sem vínculo com produto foram desconsiderados.',
-      );
-      continue;
-    }
-    const product = products.get(produtoId);
-    if (!product) {
-      add(produtoId, quantidade);
-      diagnostic(
-        'missing-product',
-        produtoId,
-        quantidade,
-        'Produto não encontrado; quantidade mantida pelo identificador.',
-      );
-      continue;
-    }
-    if (product.ehKit != null && typeof product.ehKit !== 'boolean') {
-      diagnostic(
-        'invalid-product',
-        produtoId,
-        quantidade,
-        'Tipo de produto inválido; composição não pôde ser determinada.',
-      );
-      continue;
-    }
-    if (product.ehKit !== true) {
-      add(produtoId, quantidade);
-      continue;
-    }
-    if (!record(product.componentesKit) || Object.keys(product.componentesKit).length === 0) {
-      diagnostic(
-        'invalid-kit',
-        produtoId,
-        quantidade,
-        'Kit sem composição válida; unidades de componentes desconhecidas.',
-      );
-      continue;
-    }
-    // This shared helper deliberately accepts soft-read legacy values. Its
-    // output is checked below before a component participates in arithmetic.
-    const components = componentesKitEntries(product.componentesKit as ComponentesKit);
-    let invalid = components.length !== Object.keys(product.componentesKit).length;
-    for (const [componentId, component] of components) {
-      if (
-        !validId(componentId) ||
-        typeof component.quantidade !== 'number' ||
-        !Number.isSafeInteger(component.quantidade) ||
-        component.quantidade <= 0
-      ) {
-        invalid = true;
-        continue;
-      }
-      const componentProduct = products.get(componentId);
-      if (componentProduct?.ehKit === true) {
-        diagnostic(
-          'nested-kit',
-          produtoId,
-          quantidade,
-          'Kit contendo outro kit; componente não expandido.',
-        );
-        continue;
-      }
-      if (componentProduct?.ehKit != null && typeof componentProduct.ehKit !== 'boolean') {
-        diagnostic(
-          'invalid-product',
-          componentId,
-          quantidade,
-          'Tipo do componente inválido; composição não pôde ser determinada.',
-        );
-        continue;
-      }
-      const expanded = quantidade * component.quantidade;
-      if (!Number.isFinite(expanded))
-        throw new RangeError('Quantidade de componentes fora do limite.');
-      add(componentId, expanded);
-      if (!componentProduct) {
-        diagnostic(
-          'missing-product',
-          componentId,
-          expanded,
-          'Componente não encontrado; quantidade mantida pelo identificador.',
-        );
-      }
-    }
-    if (invalid) {
-      diagnostic(
-        'invalid-kit',
-        produtoId,
-        quantidade,
-        'Composição do kit contém componentes inválidos; relatório parcial.',
-      );
-    }
-  }
-
-  const parents = new Map<string, TopProductsRow>();
-  for (const [produtoId, quantidade] of quantities) {
-    const rawParent = products.get(produtoId)?.paiId;
-    const parentId = validId(rawParent) ? rawParent : produtoId;
-    if (rawParent != null && rawParent !== '' && !validId(rawParent)) {
-      diagnostic(
-        'invalid-product',
-        produtoId,
-        quantidade,
-        'Produto pai inválido; quantidade mantida no produto.',
-      );
-    }
-    const row = parents.get(parentId) ?? { produtoId: parentId, quantidade: 0, variations: [] };
-    row.quantidade += quantidade;
-    if (!Number.isFinite(row.quantidade))
-      throw new RangeError('Quantidade de produtos fora do limite.');
-    row.variations.push({ produtoId, quantidade });
-    parents.set(parentId, row);
-  }
-  const rank = (a: TopProductsVariation, b: TopProductsVariation) =>
-    b.quantidade - a.quantidade ||
-    (a.produtoId < b.produtoId ? -1 : a.produtoId > b.produtoId ? 1 : 0);
-  const rows = [...parents.values()].sort(rank);
-  for (const row of rows) row.variations.sort(rank);
-  const totalQuantidade = rows.reduce((total, row) => total + row.quantidade, 0);
-  if (!Number.isFinite(totalQuantidade))
-    throw new RangeError('Quantidade de produtos fora do limite.');
-  return { rows, totalQuantidade, diagnostics };
+export function buildTopProductsPipeline(db: Firestore, filters: OrderReportFilters) {
+  return sharedTopProductsPipeline(orders(db), pipelineOps, filters);
 }
 
 export async function readProjectedDocuments(
   db: Firestore,
   collection: string,
-  inputIds: readonly string[],
+  ids: readonly string[],
   fields: readonly string[],
 ): Promise<Map<string, Record<string, unknown>>> {
-  const ids = [...new Set(inputIds)].filter(validId);
-  const batches: string[][] = [];
-  for (let start = 0; start < ids.length; start += DOCUMENT_BATCH_SIZE) {
-    batches.push(ids.slice(start, start + DOCUMENT_BATCH_SIZE));
-  }
   const documents = new Map<string, Record<string, unknown>>();
-  // A ranking can name thousands of SKUs. Awaiting one batch at a time made the
-  // report as slow as the sum of every round trip; a few in flight keep it
-  // near the slowest one without flooding the connection.
-  let next = 0;
-  let failed = false;
-  const worker = async () => {
-    while (!failed && next < batches.length) {
-      const batch = batches[next++]!;
-      let read = false;
-      try {
-        const snapshot = await execute(
-          db
-            .pipeline()
-            .documents(batch.map((id) => collection + '/' + id))
-            .select(documentId(field('__name__')).as('rowId'), ...fields),
-        );
-        for (const result of snapshot.results) {
-          const data = result.data();
-          if (!validId(data.rowId) || !batch.includes(data.rowId)) {
-            throw new TypeError('Identificador de documento projetado inválido.');
-          }
-          documents.set(data.rowId, data);
-        }
-        read = true;
-      } finally {
-        // Stop the other workers from billing reads for a result already lost.
-        if (!read) failed = true;
+  await readInBatches(ids, DOCUMENT_READS, async (batch) => {
+    const snapshot = await execute(
+      db
+        .pipeline()
+        .documents(batch.map((id) => collection + '/' + id))
+        .select(documentId(field('__name__')).as('rowId'), ...fields),
+    );
+    for (const result of snapshot.results) {
+      const data = result.data();
+      if (!validId(data.rowId) || !batch.includes(data.rowId)) {
+        throw new TypeError('Identificador de documento projetado inválido.');
       }
+      documents.set(data.rowId, data);
     }
-  };
-  // Promise.all rejects on the first failed batch, so a partial map is never
-  // returned as if it were complete.
-  await Promise.all(Array.from({ length: Math.min(DOCUMENT_CONCURRENCY, batches.length) }, worker));
+  });
   return documents;
 }
 
-export async function loadTopProductsReport(
+export function loadTopProductsReport(
   db: Firestore,
   filters: OrderReportFilters,
 ): Promise<TopProductsReport> {
-  const snapshot = await execute(buildTopProductsPipeline(db, filters));
-  const groups = snapshot.results.map((result) => topProductsGroupFromResult(result.data()));
-  const soldIds = groups.flatMap((group) =>
-    group.produtoId && group.quantidade > 0 ? [group.produtoId] : [],
+  return loadTopProducts(
+    {
+      salesGroups: async (input) =>
+        (await execute(buildTopProductsPipeline(db, input))).results.map((row) => row.data()),
+      readProducts: (ids, fields) => readProjectedDocuments(db, 'produtos', ids, fields),
+    },
+    filters,
   );
-  const products = await readProjectedDocuments(db, 'produtos', soldIds, STRUCTURAL_FIELDS);
-  const componentIds = new Set<string>();
-  for (const product of products.values()) {
-    if (product.ehKit !== true || !record(product.componentesKit)) continue;
-    for (const id of Object.keys(product.componentesKit)) {
-      if (validId(id) && !products.has(id)) componentIds.add(id);
-    }
-  }
-  const components = await readProjectedDocuments(
-    db,
-    'produtos',
-    [...componentIds],
-    STRUCTURAL_FIELDS,
-  );
-  for (const [id, product] of components) products.set(id, product);
-  return aggregateTopProducts(groups, products);
 }
 
 function readFotos(value: unknown): Foto[] {
@@ -512,51 +206,6 @@ export async function hydrateTopProductsRows(
   }));
 }
 
-const DIAGNOSTIC_KINDS: ReadonlySet<string> = new Set([
-  'unlinked-items',
-  'invalid-quantity',
-  'missing-product',
-  'invalid-product',
-  'invalid-kit',
-  'nested-kit',
-]);
-
-function validVariation(value: unknown): value is TopProductsVariation {
-  return (
-    record(value) &&
-    validId(value.produtoId) &&
-    typeof value.quantidade === 'number' &&
-    Number.isFinite(value.quantidade) &&
-    value.quantidade > 0
-  );
-}
-
-function validRow(value: unknown): value is TopProductsRow {
-  if (
-    !record(value) ||
-    !validVariation(value) ||
-    !Array.isArray(value.variations) ||
-    value.variations.length === 0 ||
-    !value.variations.every(validVariation)
-  )
-    return false;
-  const ids = new Set(
-    value.variations.map((variation: TopProductsVariation) => variation.produtoId),
-  );
-  if (ids.size !== value.variations.length) return false;
-  const total = value.variations.reduce(
-    (sum: number, variation: TopProductsVariation) => sum + variation.quantidade,
-    0,
-  );
-  // Ranking changes summation order. Permit only floating-point addition noise,
-  // never a materially different component total in a persisted decoration.
-  const tolerance =
-    Number.EPSILON *
-    Math.max(1, Math.abs(total), Math.abs(value.quantidade)) *
-    value.variations.length;
-  return Number.isFinite(total) && Math.abs(total - value.quantidade) <= tolerance;
-}
-
 function validDecoration(value: unknown): value is TopProductsDecoration {
   return (
     record(value) &&
@@ -568,40 +217,13 @@ function validDecoration(value: unknown): value is TopProductsDecoration {
   );
 }
 
-/** Runtime boundary for browser-persisted report records. */
-export function isTopProductsReport(value: unknown): value is TopProductsReport {
-  return (
-    record(value) &&
-    Array.isArray(value.rows) &&
-    value.rows.every(validRow) &&
-    new Set(value.rows.map((row: TopProductsRow) => row.produtoId)).size === value.rows.length &&
-    value.rows.reduce((total: number, row: TopProductsRow) => total + row.quantidade, 0) ===
-      value.totalQuantidade &&
-    typeof value.totalQuantidade === 'number' &&
-    Number.isFinite(value.totalQuantidade) &&
-    value.totalQuantidade >= 0 &&
-    Array.isArray(value.diagnostics) &&
-    value.diagnostics.every(
-      (diagnostic: unknown) =>
-        record(diagnostic) &&
-        typeof diagnostic.kind === 'string' &&
-        DIAGNOSTIC_KINDS.has(diagnostic.kind) &&
-        (diagnostic.produtoId === null || validId(diagnostic.produtoId)) &&
-        typeof diagnostic.quantidade === 'number' &&
-        Number.isFinite(diagnostic.quantidade) &&
-        diagnostic.quantidade >= 0 &&
-        typeof diagnostic.message === 'string',
-    )
-  );
-}
-
 export function isHydratedTopProductsRow(value: unknown): value is HydratedTopProductsRow {
   return (
     record(value) &&
-    validRow(value) &&
+    isTopProductsRow(value) &&
     validDecoration(value) &&
     value.variations.every(
-      (variation: unknown) => validVariation(variation) && validDecoration(variation),
+      (variation: unknown) => isTopProductsVariation(variation) && validDecoration(variation),
     )
   );
 }
