@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 import type { PushAlvo } from '@/lib/marketplace/push/types';
 
 /**
@@ -18,6 +19,7 @@ const h = vi.hoisted(() => ({
   li: { canal: 'loja-integrada' },
   amazon: { canal: 'amazon' },
   db: { firestore: 'falso' },
+  byId: new Map<string, unknown>(),
   estoque: vi.fn(),
   preco: vi.fn(),
   status: vi.fn(),
@@ -26,7 +28,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/auth/useAuth', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => h.db }));
 vi.mock('@/lib/data/useIntegracoes', () => ({
-  useIntegracoes: () => ({ byId: new Map(), status: 'success' }),
+  useIntegracoes: () => ({ byId: h.byId, status: 'success' }),
 }));
 vi.mock('@/lib/marketplace/caps/AvisoCanaisNaoSuportados', () => ({
   AvisoCanaisNaoSuportados: () => null,
@@ -105,6 +107,54 @@ describe('the /produtos push dialogs hand the run every channel client', () => {
       expect((runDeps as { db: unknown }).db).toBe(h.db);
     },
   );
+});
+
+describe('the /produtos push dialogs paint a row in its conta’s registered colour', () => {
+  it.each([
+    [
+      'Enviar estoque',
+      h.estoque,
+      <EnviarEstoqueDialog key="e" opened alvos={ALVOS} onClose={() => undefined} />,
+    ],
+    [
+      'Enviar preços',
+      h.preco,
+      <EnviarPrecoDialog key="p" opened alvos={ALVOS} onClose={() => undefined} />,
+    ],
+    [
+      'Pausar anúncios',
+      h.status,
+      <PausarAnunciosDialog key="s" opened alvos={ALVOS} onClose={() => undefined} />,
+    ],
+  ] as const)('%s', async (botao, run: ReturnType<typeof vi.fn>, dialogo: ReactElement) => {
+    h.byId.set('c1', { cor: 0x2196f3, tipo: INTEGRACAO_TIPO.shopee });
+    run.mockReset();
+    run.mockResolvedValue({
+      rows: [
+        {
+          key: 'p1:c1:1',
+          produtoId: 'p1',
+          produtoNome: 'Camiseta',
+          integracaoId: 'c1',
+          integracaoNome: 'Loja azul',
+          anuncioId: 'A1',
+          linkDocId: null,
+          outcome: 'enviado',
+          motivo: null,
+          mensagem: 'Feito.',
+        },
+      ],
+      cancelado: false,
+    });
+    render(<MantineTestProvider>{dialogo}</MantineTestProvider>);
+
+    fireEvent.click(screen.getByRole('button', { name: botao }));
+
+    const badge = (await screen.findByText('Loja azul')).closest<HTMLElement>(
+      '.mantine-Badge-root',
+    );
+    expect(badge?.style.backgroundColor).toBe('rgb(33, 150, 243)');
+  });
 });
 
 /**
