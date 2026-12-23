@@ -271,12 +271,14 @@ describe.skipIf(!EMULATED || !TASKS)('an Enviar over the real Firestore', () => 
       expect(r).toMatchObject({ kind: 'iniciado', produtoId: RAIZ, fichaEm: AGORA_MS });
       await rodarTudo(p, fila);
 
-      expect((await doc().get()).data()).toMatchObject({
+      const fim = (await doc().get()).data();
+      expect(fim).toMatchObject({
         estado: ESTADO_ANUNCIO_LI.concluido,
         execucao: r.kind === 'iniciado' ? r.execucao : null,
         problemas: [],
-        emEscrita: {},
       });
+      // On its own: inside `toMatchObject`, `{}` matches any map.
+      expect(fim?.emEscrita).toEqual({});
       const pai = `/v1/produto/${String(ID_PAI_ANUNCIO_LI)}`;
       expect(p.chamadas()).toEqual([
         `GET ${pai}/`,

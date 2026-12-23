@@ -11,6 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MissingRegionError } from '@delfrance/core/region';
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
 import {
   CODIGO_ERRO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
@@ -106,6 +107,7 @@ for (const modulo of ARMADILHAS) vi.doUnmock(modulo);
 const {
   CONTA_ENVIAR_LI: CONTA,
   FICHA_ENVIAR_LI: FICHA,
+  FILHO_2_ENVIAR_LI: FILHO_2,
   FILHO_ENVIAR_LI: FILHO,
   ID_FILHO_2_ENVIAR_LI: ID_FILHO_2,
   RAIZ_ENVIAR_LI: RAIZ,
@@ -268,7 +270,10 @@ describe('POST …/publicar — the refusal ladder (each before any read, nothin
       ambiente({ LOJA_INTEGRADA_MODO_ANUNCIO: valvula, LOJA_INTEGRADA_CHAMADAS: undefined });
       const { res, saida } = await comSaida(() => post(corpo()));
       expect(await recusa(res)).toEqual([503, CODIGO_ERRO_LI.anuncioDesligado]);
-      expect(saida.filter((l) => l.includes('"evento":"valvula"'))).toHaveLength(linhas);
+      const daValvula = saida.map((l) => JSON.parse(l) as unknown);
+      expect(daValvula).toMatchObject(
+        Array.from({ length: linhas }, () => ({ evento: 'valvula', conta: CONTA })),
+      );
       expect(saida).toHaveLength(linhas);
       expect(h.caminhos).toEqual([]);
     },
@@ -376,6 +381,56 @@ describe('POST …/publicar — the start', () => {
   });
 
   it.each([
+    { mostrar: true, baixarPreco: false },
+    { mostrar: false, baixarPreco: true },
+  ])('one choice never stands for the other: %j', async (opcoes) => {
+    expect((await post(corpo({ opcoes }))).status).toBe(202);
+    expect(db.ler(DOC)?.opcoes).toEqual(opcoes);
+  });
+
+  it.each<[string, number, () => unknown]>([
+    ['a start', 202, () => undefined],
+    ['a refused click', 422, tirarNomeDoFilho],
+    [
+      'a click whose job could not be queued',
+      503,
+      () => {
+        h.falha = falhaDoFunctions('unknown-error', 503);
+      },
+    ],
+  ])(
+    '%s, the clock moving during its write ⇒ the stamp answered is the stored one',
+    async (_caso, status, preparar) => {
+      preparar();
+      db.antesDaProximaEscrita(DOC, () => {
+        vi.setSystemTime(AGORA + 5);
+      });
+      const res = await post(corpo());
+      expect(res.status).toBe(status);
+      expect(db.ler(DOC)?.fichaEm).toBe(AGORA);
+      expect(await corpoDe(res)).toMatchObject({ fichaEm: AGORA });
+    },
+  );
+
+  it.each<[string, Record<string, string>, readonly string[]]>([
+    ['on ⇒ `fluxo-fechado`', {}, [CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado]],
+    ['at dry-run ⇒ not refused for them', { LOJA_INTEGRADA_MODO_ANUNCIO: 'dry-run' }, []],
+  ])(
+    'a variation new to the store, the price and stock flows closed, the valve %s',
+    async (_caso, over, esperadas) => {
+      ambiente(over);
+      seedFamiliaEnviarLi(db, { segundoFilho: {} });
+      await produtoLojaIntegradaLinkCollection
+        .docRef(asDb(db), { produtoId: FILHO_2 }, 'link-502')
+        .delete();
+      const { recusas } = erroContaLojaIntegradaSchema.parse(await corpoDe(await post(corpo())));
+      const codigos = (recusas ?? []).map((r) => r.codigo);
+      expect(codigos).not.toEqual([]);
+      expect(codigos.filter((c) => c === CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado)).toEqual(esperadas);
+    },
+  );
+
+  it.each([
     ['a family off the canary list', { LOJA_INTEGRADA_CANARIO_ANUNCIO: `${CONTA}:erp:outro` }],
     ['an unset canary list', { LOJA_INTEGRADA_CANARIO_ANUNCIO: undefined }],
     ['the valve at dry-run', { LOJA_INTEGRADA_MODO_ANUNCIO: 'dry-run' }],
@@ -396,6 +451,9 @@ describe('POST …/publicar — the start', () => {
       return db.leituras.length + db.consultas.length - antes;
     };
     const deUma = await leituras();
+    // Its rounds outside the variations, for a root with no other owner and no size chart, and this
+    // variation’s two.
+    expect(deUma).toBe(9 + 2);
     db = new FakeDb();
     h.db = asDb(db);
     seedFamiliaEnviarLi(db, { segundoFilho: {} });

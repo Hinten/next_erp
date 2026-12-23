@@ -113,6 +113,15 @@ describe('a click on an idle product', () => {
     ]);
   });
 
+  it.each([
+    { mostrar: true, baixarPreco: false },
+    { mostrar: false, baixarPreco: true },
+  ])('one choice never stands for the other: %j', async (opcoes) => {
+    const rig = montar();
+    await rig.clicarEnviar({ opcoes });
+    expect(rig.lido()).toMatchObject({ opcoes });
+  });
+
   it('⚠️ NEAR-MISS: the default choices ⇒ stored as given, no absence', async () => {
     const rig = montar();
     await rig.clicarEnviar();
@@ -260,6 +269,31 @@ describe('a refused click keeps the typed card', () => {
     tirarNomeDoFilho(rig);
     expect((await rig.clicarEnviar({ ficha: OUTRA_FICHA })).kind).toBe('em-andamento');
     expect(rig.bruto()).toEqual(antes);
+  });
+
+  it('the typed card is the one judged: the stored one passes, a typed text the store does not take ⇒ recusado; the stored text now too long, a typed one that fits ⇒ iniciado', async () => {
+    const rig = montar();
+    const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    const grande = { ...FICHA_ENVIAR_LI, descricao: 'é'.repeat(51_201) };
+    const r = await rig.clicarEnviar({ ficha: grande, fichaVistaEm: vistaEm });
+    expect(codigos(r)).toEqual([CODIGO_RECUSA_ANUNCIO_LI.descricaoGrande]);
+    if (r.kind !== 'recusado') throw new TypeError('esperava uma recusa');
+    expect(rig.lido()).toMatchObject({ ficha: grande });
+    rig.relogio.agoraMs += MINUTO_MS;
+    expect((await rig.clicarEnviar({ fichaVistaEm: r.fichaEm })).kind).toBe('iniciado');
+  });
+
+  it('over a job with no decision for the whole window ⇒ the card moves, that job as it was', async () => {
+    const rig = montar();
+    await rig.clicarEnviar();
+    const antes = rig.bruto();
+    rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: AGORA_MS });
+    const fichaEm = AGORA_MS + PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm });
+    expect(rig.bruto()).toEqual({ ...antes, ficha: OUTRA_FICHA, fichaEm });
   });
 
   it('a stored card that does not read ⇒ replaced by the typed one', async () => {
@@ -441,6 +475,53 @@ describe('races', () => {
     expect(rig.fila.chamadas).toMatchObject([{ payload: { execucao: 'exec-clique-2', seq: 0 } }]);
   });
 
+  it('two clicks in the same millisecond over a finished job ⇒ the second em-andamento, the first’s run kept, ONE task', async () => {
+    const rig = montar();
+    const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, async () => {
+      expect((await rig.clicarEnviar({ fichaVistaEm: vistaEm })).kind).toBe('iniciado');
+    });
+    expect((await rig.clicarEnviar({ fichaVistaEm: vistaEm })).kind).toBe('em-andamento');
+    expect(rig.lido()).toMatchObject({ execucao: 'exec-clique-3' });
+    expect(rig.fila.chamadas).toHaveLength(2);
+  });
+
+  it.each([
+    ['refused', 'recusado', true],
+    ['accepted', 'iniciado', false],
+  ] as const)(
+    'a click %s, the clock moving during its write ⇒ %s with the stamp the document holds',
+    async (_c, esperado, recusar) => {
+      const rig = montar();
+      if (recusar) tirarNomeDoFilho(rig);
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        rig.relogio.agoraMs += 5;
+      });
+      expect(await rig.clicarEnviar()).toMatchObject({ kind: esperado, fichaEm: AGORA_MS });
+      expect(rig.lido()).toMatchObject({ fichaEm: AGORA_MS });
+    },
+  );
+
+  it.each([
+    ['refused', true],
+    ['accepted', false],
+  ])(
+    'a click %s, the document no longer readable between its read and its write ⇒ documento-ilegivel, nothing written over it',
+    async (_c, recusar) => {
+      const rig = montar();
+      const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      if (recusar) tirarNomeDoFilho(rig);
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        escreverPorFora(rig, { estado: 'estado-futuro' });
+      });
+      const antes = rig.bruto();
+      const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: vistaEm });
+      expect(r).toEqual({ kind: 'documento-ilegivel', produtoId: RAIZ_ENVIAR_LI });
+      expect(rig.bruto()).toEqual({ ...antes, estado: 'estado-futuro' });
+      expect(rig.fila.chamadas).toHaveLength(1);
+    },
+  );
+
   it.each([
     ['another Enviar', (rig: RigEnviarLi) => rig.clicarEnviar()],
     ['a Pausar', (rig: RigEnviarLi) => rig.iniciar(ACAO_ANUNCIO_LI.pausar)],
@@ -462,21 +543,28 @@ describe('races', () => {
     },
   );
 
-  it('a refused click, another card saved between its read and its save ⇒ ficha-desatualizada, that card kept', async () => {
-    const rig = montar();
-    const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
-    tirarNomeDoFilho(rig);
-    const deOutro = { ficha: { ...FICHA_ENVIAR_LI, marca: 2 }, fichaEm: vistaEm + 1 };
-    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
-      escreverPorFora(rig, deOutro);
-    });
-    expect(await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: vistaEm })).toEqual({
-      kind: 'ficha-desatualizada',
-      produtoId: RAIZ_ENVIAR_LI,
-      fichaEm: deOutro.fichaEm,
-    });
-    expect(rig.bruto()).toMatchObject(deOutro);
-  });
+  it.each([
+    ['refused', true],
+    ['accepted', false],
+  ])(
+    'a click %s, another card saved between its read and its write ⇒ ficha-desatualizada, that card kept, nothing queued',
+    async (_c, recusar) => {
+      const rig = montar();
+      const vistaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+      if (recusar) tirarNomeDoFilho(rig);
+      const deOutro = { ficha: { ...FICHA_ENVIAR_LI, marca: 2 }, fichaEm: vistaEm + 1 };
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+        escreverPorFora(rig, deOutro);
+      });
+      expect(await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: vistaEm })).toEqual({
+        kind: 'ficha-desatualizada',
+        produtoId: RAIZ_ENVIAR_LI,
+        fichaEm: deOutro.fichaEm,
+      });
+      expect(rig.bruto()).toMatchObject({ ...deOutro, estado: E.concluido });
+      expect(rig.fila.chamadas).toHaveLength(1);
+    },
+  );
 
   it.each([
     ['refused', 'recusado', true],

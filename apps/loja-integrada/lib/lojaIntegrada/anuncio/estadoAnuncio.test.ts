@@ -10,6 +10,7 @@ import {
   type AcaoAnuncioLi,
   CODIGO_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
+  anuncioLojaIntegradaSchema,
 } from '@delfrance/schemas';
 
 import { type DocData, FakeDb, asDb, grpc } from '../testing/fakeDb';
@@ -993,21 +994,16 @@ describe('gravarFichaLi, saving the card alone', () => {
       versao: db.carimboDe(CAMINHO),
       bruto: db.ler(CAMINHO),
     });
-    const lido = await ler(db);
-    if (lido.kind !== 'lido') throw new TypeError('esperava um documento lido');
-    expect(lido.doc).toMatchObject({
+    // Whole: every other field is the schema's own default, so no job field says a run began.
+    const doc = anuncioLojaIntegradaSchema.parse({
       ...ALVO,
       ...CARTAO,
       acao: ACAO_ANUNCIO_LI.enviar,
       estado: ESTADO_ANUNCIO_LI.rascunho,
-      execucao: null,
-      seq: 0,
-      passo: null,
-      despacho: null,
-      atualizadoEm: null,
-      codigo: null,
     });
-    expect(emAndamentoAnuncioLi(lido.doc, AGORA_MS)).toBe(false);
+    expect(db.ler(CAMINHO)).toEqual(doc);
+    expect([doc.execucao, doc.iniciadoEm, doc.atualizadoEm]).toEqual([null, null, null]);
+    expect(emAndamentoAnuncioLi(doc, AGORA_MS)).toBe(false);
   });
 
   it('stored ⇒ ONE update of the two fields; every other one, the decision stamp included, as stored', async () => {
@@ -1034,6 +1030,7 @@ describe('gravarFichaLi, saving the card alone', () => {
   it.each([
     ['a fact merge', { ocultos: {} }],
     ['another click’s card', { ficha: null, fichaEm: AGORA_MS - 1 }],
+    ['another click’s card of the same millisecond', { fichaEm: AGORA_MS }],
     ['the same card saved at another time', { ...CARTAO, fichaEm: AGORA_MS - 1 }],
   ])('%s landing after the read ⇒ `perdido` with it, nothing of ours written', async (_c, over) => {
     const db = montar(TERMINADO);
@@ -1075,10 +1072,12 @@ describe('gravarFichaLi, saving the card alone', () => {
     }
   });
 
-  it('⚠️ NEAR-MISS: a transient failure that wrote nothing ⇒ rethrown, over a document and over none', async () => {
+  it.each([
+    ['a transient failure that wrote nothing', grpc(14, 'UNAVAILABLE')],
+    ['a write this service may not make', grpc(7, 'PERMISSION_DENIED')],
+  ])('⚠️ NEAR-MISS: %s ⇒ rethrown, over a document and over none', async (_c, falha) => {
     for (const db of [new FakeDb(), montar(TERMINADO)]) {
       const antes = db.ler(CAMINHO);
-      const falha = grpc(14, 'UNAVAILABLE');
       db.falharEscrita(CAMINHO, falha);
       await expect(salvar(db)).rejects.toBe(falha);
       expect(db.ler(CAMINHO)).toEqual(antes);

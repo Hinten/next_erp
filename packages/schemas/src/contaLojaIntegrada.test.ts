@@ -451,14 +451,6 @@ describe('CODIGO_ERRO_LI', () => {
       anuncioEmConflito: 'LI_ANUNCIO_EM_CONFLITO',
       anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
     });
-    // ⚠️ NEAR-MISS: wait for the running job, reload a stale card, repeat a lost write — three
-    // advices, so three codes.
-    const tres = [
-      CODIGO_ERRO_LI.anuncioEmAndamento,
-      CODIGO_ERRO_LI.fichaDesatualizada,
-      CODIGO_ERRO_LI.anuncioEmConflito,
-    ];
-    expect(new Set(tres).size).toBe(3);
   });
 
   it('every code of the table is one wire string of its own', () => {

@@ -389,7 +389,8 @@ describe('an unreadable listing document', () => {
   ])('%s (no header) ⇒ documento-ilegivel, nothing written, nothing queued', async (_c, doc) => {
     for (const acao of [pausar, reativar]) {
       const m = montar({ doc });
-      expect(await m.iniciar(acao)).toEqual({ kind: 'documento-ilegivel', produtoId: RAIZ });
+      // A click on a variation: the answer names the main product, whose document it is.
+      expect(await m.iniciar(acao, FILHO)).toEqual({ kind: 'documento-ilegivel', produtoId: RAIZ });
       expect(m.db.escritas).toEqual([]);
       expect(m.fila.chamadas).toEqual([]);
     }
