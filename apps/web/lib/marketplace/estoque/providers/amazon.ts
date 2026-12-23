@@ -24,11 +24,10 @@ import type {
  * Amazon stock push — `POST /api/marketplace/amazon/enviar-estoque` on the
  * apps/amazon backend (master plan step 12).
  *
- * ⚠️ UNREACHABLE until the step-22 caps flip: the caps row still says
- * `implementado: false`, and `resolveStockPushProvider` asks the caps BEFORE the
- * provider map, so every Amazon conta gets the placeholder's
- * `canal-nao-implementado` row today (`caps/registriesAlinhadas.test.ts` pins
- * that middle state, the rows-first precedent).
+ * ⚠️ Reachable AHEAD of the step-22 caps flip: the caps row still says
+ * `implementado: false`, and `ESTOQUE_LIBERADO_ANTES_DO_FLIP` (`../registry.ts`, the
+ * owner's decision of 2026-12-23) opens this one flow. What is written stays with
+ * the backend: the queued task reads its own valve and canary list when it runs.
  *
  * ⚠️ The backend QUEUES, it does not send: one task per SKU of the conta, and
  * the task reads Amazon's live quantity first and writes only a difference. So

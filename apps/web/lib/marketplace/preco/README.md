@@ -116,7 +116,8 @@ delete the assertion.
 of its named exceptions, at the caps level). It is nonetheless **reachable**:
 `PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the owner's decision,
 2026-12-23) opens THIS registry's verdict for it, as it does for Loja Integrada
-below. Its stock push and its other caps stay closed, and its step-22 flip deletes
+below. Its stock push has its own list (`ESTOQUE_LIBERADO_ANTES_DO_FLIP` in
+`../estoque/registry.ts`), its other caps stay closed, and its step-22 flip deletes
 the entry.
 
 - **It queues, it does not send.** The route enqueues one price task per SKU of

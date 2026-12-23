@@ -58,9 +58,9 @@ const TODOS_OS_TIPOS = Object.values(INTEGRACAO_TIPO);
  * flow: `PRECO_LIBERADO_ANTES_DO_FLIP` (`preco/registry.ts`, the owner's decisions
  * of 2026-12-21 and 2026-12-23) opens `suportePrecoDoCanal` for (preco, Loja
  * Integrada) and (preco, Amazon), and `ESTOQUE_LIBERADO_ANTES_DO_FLIP`
- * (`estoque/registry.ts`, 2026-12-23) opens `suporteEstoqueDoCanal` for (estoque,
- * Loja Integrada), while their caps rows stay `false`. This test reads the caps
- * through `vereditoCanal` directly, so those pairs stay pinned here all the same.
+ * (`estoque/registry.ts`, 2026-12-23) opens `suporteEstoqueDoCanal` for the same two
+ * channels, while their caps rows stay `false`. This test reads the caps through
+ * `vereditoCanal` directly, so those pairs stay pinned here all the same.
  * The middle state is pinned per pair below, so a flip turns its own pair red.
  *
  * Keyed by the PAIR, never by the tipo: these channels' other action (the pause

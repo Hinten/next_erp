@@ -27,10 +27,8 @@ import type { StockPushChannelResult, StockPushInput, StockPushProvider } from '
  * ⚠️ The Loja Integrada and Amazon rows are registered AHEAD of their caps
  * flips (master plan step 12 → step 22, the Shopee rows-first precedent):
  * `resolveStockPushProvider` asks the caps first, so a rows-first row is
- * unreachable by itself. Amazon's still is: every Amazon conta gets the
- * `canal-nao-implementado` placeholder until its step 22 flips `implementado`.
- * Loja Integrada's is reachable ahead of its flip through ONE named stock-only
- * release (`ESTOQUE_LIBERADO_ANTES_DO_FLIP`, below).
+ * unreachable by itself; both are reachable ahead of their flips through ONE
+ * named stock-only release (`ESTOQUE_LIBERADO_ANTES_DO_FLIP`, below).
  * `caps/registriesAlinhadas.test.ts` pins the caps-level middle state of both,
  * one pair per row.
  */
@@ -57,13 +55,20 @@ export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, StockPushProvide
  * channel's step 22, gated on publish and pause being built, still keeps
  * `implementado` false.
  *
- * Amazon's stock row, in the same middle state, is NOT released.
+ * Amazon, the owner's decision (2026-12-23): the same shape. Its automatic stock
+ * sync is live, and a manual push only queues the same patch task, which reads
+ * Amazon's live quantity and writes only a difference, under its own valve and
+ * canary list. A family with more than 30 SKUs is refused whole, by design.
+ *
+ * Nothing else of either channel opens HERE: the pause, the `/canais` badge and
+ * the caps panel never read this set.
  *
  * Delete a channel's entry with its step-22 flip (the release is then a no-op
  * for it, and `registry.test.ts` goes red to say so).
  */
 export const ESTOQUE_LIBERADO_ANTES_DO_FLIP: ReadonlySet<IntegracaoTipo> = new Set<IntegracaoTipo>([
   INTEGRACAO_TIPO.lojaIntegrada,
+  INTEGRACAO_TIPO.amazon,
 ]);
 
 /**

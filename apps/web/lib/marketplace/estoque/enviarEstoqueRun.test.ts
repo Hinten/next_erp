@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 
 import { type EnviarEstoqueAlvo, enviarEstoqueParaMarketplaces } from './enviarEstoqueRun';
+import { amazonStockProvider } from './providers/amazon';
 import { lojaIntegradaStockProvider } from './providers/lojaIntegrada';
 import { mercadoLivreStockProvider } from './providers/mercadoLivre';
 import { shopeeStockProvider } from './providers/shopee';
@@ -108,7 +109,7 @@ describe('enviarEstoqueParaMarketplaces', () => {
   it('only warns about an unsupported channel for produtos that actually list it', async () => {
     const lerIntegracoes = vi.fn().mockResolvedValue(
       contas({
-        amz: { nome: 'Amazon BR', tipo: INTEGRACAO_TIPO.amazon, ativo: true },
+        magalu: { nome: 'Magalu BR', tipo: INTEGRACAO_TIPO.magalu, ativo: true },
       }),
     );
     const spy = vi
@@ -118,19 +119,16 @@ describe('enviarEstoqueParaMarketplaces', () => {
     const res = await run(
       [
         alvo({ produtoId: 'p1' }),
-        alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'amz'] }),
+        alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'magalu'] }),
       ],
       lerIntegracoes,
     );
 
-    // Scoped by the CONTA, not by the reason — which reason a channel earns is
-    // the caps table's business. Amazon flips `implementado` at ITS step 22
-    // (`.master_plans/amazon/amazon-marketplace-integration.md`), and that flip
-    // re-points this example. The arm itself is pinned table-free in
-    // `../caps/suporteCanal.test.ts:16-25`.
-    const amzRows = res.rows.filter((r) => r.integracaoId === 'amz');
-    expect(amzRows.map((r) => r.produtoId)).toEqual(['p2']);
-    expect(amzRows[0]!.motivo).toBe('canal-nao-implementado');
+    // Scoped by the CONTA, not by the reason: which reason a channel earns is the
+    // caps table's business.
+    const magaluRows = res.rows.filter((r) => r.integracaoId === 'magalu');
+    expect(magaluRows.map((r) => r.produtoId)).toEqual(['p2']);
+    expect(magaluRows[0]!.motivo).toBe('canal-nao-pesquisado');
     spy.mockRestore();
   });
 
@@ -245,7 +243,7 @@ describe('enviarEstoqueParaMarketplaces', () => {
    * The run's OWN `suportado` closure (`enviarEstoqueRun.ts`): Shopee — built,
    * with a provider — is handed the whole selection, including a produto that
    * never named its conta. The unbuilt arm (only the produtos that name the
-   * conta) is the Amazon test above.
+   * conta) is the Magalu test above.
    */
   it('hands the Shopee conta the WHOLE selection, like Mercado Livre', async () => {
     const lerIntegracoes = vi
@@ -295,35 +293,39 @@ describe('enviarEstoqueParaMarketplaces', () => {
     }
   });
 
-  it('hands the Loja Integrada conta the WHOLE selection, through its stock-only release', async () => {
-    // The caps still say "not built": without the release (`registry.ts`) this conta
-    // gets one `canal-nao-implementado` row for p2, and its provider is never called.
-    const lerIntegracoes = vi.fn().mockResolvedValue(
-      contas({
-        li: { nome: 'Loja Integrada', tipo: INTEGRACAO_TIPO.lojaIntegrada, ativo: true },
-      }),
-    );
-    const ml = vi
-      .spyOn(mercadoLivreStockProvider, 'enviarEstoque')
-      .mockResolvedValue({ rows: [], pausadoAte: null });
-    const li = vi
-      .spyOn(lojaIntegradaStockProvider, 'enviarEstoque')
-      .mockResolvedValue({ rows: [], pausadoAte: null });
+  it.each([
+    ['Loja Integrada', INTEGRACAO_TIPO.lojaIntegrada, lojaIntegradaStockProvider],
+    ['Amazon', INTEGRACAO_TIPO.amazon, amazonStockProvider],
+  ])(
+    'hands the %s conta the WHOLE selection, through its stock-only release',
+    async (nome, tipo, provider) => {
+      // The caps still say "not built": without the release (`registry.ts`) this conta
+      // gets one `canal-nao-implementado` row for p2, and its provider is never called.
+      const lerIntegracoes = vi
+        .fn()
+        .mockResolvedValue(contas({ liberada: { nome, tipo, ativo: true } }));
+      const ml = vi
+        .spyOn(mercadoLivreStockProvider, 'enviarEstoque')
+        .mockResolvedValue({ rows: [], pausadoAte: null });
+      const liberada = vi
+        .spyOn(provider, 'enviarEstoque')
+        .mockResolvedValue({ rows: [], pausadoAte: null });
 
-    try {
-      const res = await run(
-        [
-          alvo({ produtoId: 'p1' }),
-          alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'li'] }),
-        ],
-        lerIntegracoes,
-      );
+      try {
+        const res = await run(
+          [
+            alvo({ produtoId: 'p1' }),
+            alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'liberada'] }),
+          ],
+          lerIntegracoes,
+        );
 
-      expect(li.mock.calls.map(([entrada]) => entrada.produtoIds)).toEqual([['p1', 'p2']]);
-      expect(res.rows).toEqual([]);
-    } finally {
-      ml.mockRestore();
-      li.mockRestore();
-    }
-  });
+        expect(liberada.mock.calls.map(([entrada]) => entrada.produtoIds)).toEqual([['p1', 'p2']]);
+        expect(res.rows).toEqual([]);
+      } finally {
+        ml.mockRestore();
+        liberada.mockRestore();
+      }
+    },
+  );
 });
