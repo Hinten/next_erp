@@ -66,6 +66,7 @@ test.describe.serial('Alterar preço em massa e2e (#545)', () => {
   let varejoId = '';
   let varejoNome = '';
   let atacadoId = '';
+  let atacadoNome = '';
   let aId = '';
   let aNome = '';
   let bId = '';
@@ -82,6 +83,7 @@ test.describe.serial('Alterar preço em massa e2e (#545)', () => {
     varejoId = listas.varejoId;
     varejoNome = listas.varejoNome;
     atacadoId = listas.atacadoId;
+    atacadoNome = listas.atacadoNome;
 
     const [produtoComFilho, b, c, d] = await Promise.all([
       // A: parent + variation child (child never selectable — the picker only
@@ -117,8 +119,9 @@ test.describe.serial('Alterar preço em massa e2e (#545)', () => {
    *    lista always passes the direction gate" fixture.
    *  - C — custo 5, an ATACADO price only: proves the apply merges into
    *    `precos` rather than replacing it.
-   *  - D — custo 7, an atacado price only, and never selected except by the
-   *    `precoAtual` "sem preço cadastrado" assertion, which needs a produto
+   *  - D — custo 7, an atacado price only, and selected only by the floor-table test
+   *    (99 is its floor) and by the `precoAtual` "sem preço cadastrado"
+   *    assertion, which needs a produto
    *    that still lacks a varejo price AFTER that test's own apply has given
    *    A and C one.
    *
@@ -217,6 +220,40 @@ test.describe.serial('Alterar preço em massa e2e (#545)', () => {
     await expect
       .poll(() => precosDaSuite(cId), { timeout: 15_000 })
       .toEqual({ [atacadoId]: { valor: 15 }, [varejoId]: { valor: 50 } });
+  });
+
+  test('raises a price below the floor table to the floor price', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.goto('/produtos/alterar-precos');
+    await selectFieldWithSearch(page, 'Lista de preços', varejoNome);
+    await selectFieldWithSearch(page, 'Tabela de piso (opcional)', atacadoNome);
+    await includeProdutos(page, prefix, [bNome, cNome, dNome]);
+
+    await selectField(page, 'Regra', 'Valor Fixo');
+    await page.getByLabel('Novo Preço', { exact: true }).fill('50');
+
+    // The baseline atacado prices: D 99 (above 50), C 15 (below), B none.
+    await expect(previewRowLocator(page, dNome)).toContainText(/R\$\s*99,00/, { timeout: 10_000 });
+    await expect(previewRowLocator(page, cNome)).toContainText(/R\$\s*50,00/, { timeout: 10_000 });
+
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Aplicar alteração de preços' });
+    await expect(dialog.getByText(/1 produto\(s\) ajustado\(s\)/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await expect(dialog.getByText('Alteração de preços concluída', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
+    await dialog.getByRole('button', { name: 'Fechar', exact: true }).click();
+
+    await expect
+      .poll(() => precosDaSuite(dId), { timeout: 15_000 })
+      .toEqual({ [atacadoId]: { valor: 99 }, [varejoId]: { valor: 99 } });
+    await expect
+      .poll(() => precosDaSuite(cId), { timeout: 15_000 })
+      .toEqual({ [atacadoId]: { valor: 15 }, [varejoId]: { valor: 50 } });
+    await expect
+      .poll(() => precosDaSuite(bId), { timeout: 15_000 })
+      .toEqual({ [varejoId]: { valor: 50 } });
   });
 
   test('gates a lower price on "Baixar preços"', async ({ page }) => {
