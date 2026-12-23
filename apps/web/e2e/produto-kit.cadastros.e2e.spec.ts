@@ -120,8 +120,14 @@ test.describe.serial('Produtos kit e2e — Gerar Variações (per-variation grid
       timeout: 15_000,
     });
 
+    // The seeded variations have no components yet, so the save is refused.
+    await expect(page.getByText('Variações sem componentes')).toBeVisible();
+    await page.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
+    await expectToast(page, 'Corrija os campos inválidos na aba "Kit".');
+
     await page.getByRole('button', { name: 'Gerar Variações' }).click();
     await expectToast(page, 'Componentes gerados para as variações.');
+    await expect(page.getByText('Variações sem componentes')).toBeHidden();
 
     await page.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
 
