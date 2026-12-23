@@ -104,6 +104,8 @@ describe('what depends on a value only the send knows', () => {
     ]);
     expect(esperam({ anyOf: [{ required: estoque }, { required: peso }] })).toEqual([true, true]);
     expect(esperam({ anyOf: [{ required: estoque }, { required: ['x'] }] })).toEqual([false]);
+    expect(esperam({ not: { required: estoque } })).toEqual([true]);
+    expect(esperam({ not: { required: [...estoque, 'x'] } }, { x: 'a' })).toEqual([false]);
     // Asks for nothing by name: it may be about anything.
     expect(esperam({ ...se, then: { minProperties: 3 } })).not.toContain(true);
     // The question inside only waits for the send, and the answer is still for a person.

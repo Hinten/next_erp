@@ -2,7 +2,7 @@
  * The promises of the list of problems, on generated drafts: no error is lost, none is there twice, and
  * every row leads to something on the page.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { type Caso, LIMITE, type Objeto, casos } from './fichasGeradas';
 import {
   type AvaliacaoFichaAmazon,
@@ -63,7 +63,7 @@ interface Aberta {
 }
 
 /** Each generated draft with one of the rarer cases added, checked and drawn as the page does. */
-function* fichas(): Generator<Aberta> {
+function* gerar(): Generator<Aberta> {
   const projecoes = new Map<Caso['esquema'], readonly [Objeto, ProjecaoFichaAmazon]>();
   let i = 0;
   for (const caso of casos()) {
@@ -111,6 +111,12 @@ function* fichas(): Generator<Aberta> {
   }
 }
 
+let geradas: readonly Aberta[] = [];
+/** The same drafts for every test, made once: the CI machine is slow, and no test changes one. */
+beforeAll(() => {
+  geradas = [...gerar()];
+}, LIMITE.timeout);
+
 const DELE = {
   ...{ chave: 'f1', produtoId: 'p1', principalId: null, donos: { preco: null, foto: null } },
 };
@@ -152,7 +158,7 @@ const dentroDe = (a: string, b: string): boolean => a === b || a.startsWith(`${b
 describe('the list of problems', LIMITE, () => {
   it('every error is in one row, and only a better one replaces it', () => {
     const vezes = { erros: 0, substituidas: 0, mesmoValor: 0 };
-    for (const { avaliacao, ficha, linhas, nome, projecao } of fichas()) {
+    for (const { avaliacao, ficha, linhas, nome, projecao } of geradas) {
       const lista = juntarProblemasAmazon(linhas);
       const ilegiveis = lista.filter(({ tipo }) => tipo === T.ilegivel);
       const comLista = avaliacao.erros.filter(({ regra }) => regra === R.enum || regra === R.const);
@@ -188,7 +194,7 @@ describe('the list of problems', LIMITE, () => {
   it('every row leads to an open field, or to something with nothing to type', () => {
     const destinos: Record<string, number> = {};
     const vezes: Record<string, number> = {};
-    for (const { nome, linhas, secoes } of fichas()) {
+    for (const { nome, linhas, secoes } of geradas) {
       for (const { destino, titulo } of juntarProblemasAmazon(linhas)) {
         destinos[destino.tipo] = (destinos[destino.tipo] ?? 0) + 1;
         if (destino.tipo !== 'campo') continue;
@@ -230,7 +236,7 @@ describe('the list of problems', LIMITE, () => {
 
   it('a "fill in" leads to what is empty, and a correction to what has a value', () => {
     const vezes = { preencher: 0, corrigir: 0 };
-    for (const { nome, linhas, secoes } of fichas()) {
+    for (const { nome, linhas, secoes } of geradas) {
       const pecas = secoes.flatMap((secao) => secao.atributos).flatMap((dele) => dele.pecas);
       const campos = new Map(camposDoDesenhoAmazon(pecas).map((campo) => [campo.id, campo]));
       for (const { destino, falta, tipo, titulo } of linhas) {
@@ -260,7 +266,7 @@ describe('the list of problems', LIMITE, () => {
 
   it('every row has its own id, and two that read the same lead to the same place', () => {
     let duas = 0;
-    for (const { nome, linhas } of fichas()) {
+    for (const { nome, linhas } of geradas) {
       const lista = juntarProblemasAmazon(linhas);
       expect(new Set(lista.map((dela) => dela.id)).size, nome).toBe(lista.length);
       expect(juntarProblemasAmazon(lista, lista), nome).toEqual(lista);
@@ -279,7 +285,7 @@ describe('the list of problems', LIMITE, () => {
 
   it('every answer of Amazon is in the list, and leads to an open field', () => {
     const vezes: Record<string, number> = {};
-    for (const aberta of fichas()) {
+    for (const aberta of geradas) {
       const { avaliacao, calculados, ficha, linhas, nome, projecao, vez } = aberta;
       const issues = respostas(vez, projecao);
       const daAmazon = problemasDaAmazon({
@@ -318,7 +324,7 @@ describe('the list of problems', LIMITE, () => {
 
   it('each number is the length of the list its filter opens', () => {
     const vezes = { faltando: 0, ambos: 0 };
-    for (const { ficha, linhas, nome, projecao, secoes, vez } of fichas()) {
+    for (const { ficha, linhas, nome, projecao, secoes, vez } of geradas) {
       const daAmazon = problemasDaAmazon({
         ...{ ...DELE, projecao, ficha, issues: vez % 2 ? respostas(vez, projecao) : [] },
         ...{ mudados: new Set(['a2']), respostaAntiga: false },

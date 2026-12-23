@@ -466,14 +466,18 @@ class Avaliacao {
    */
   private ficarIncerto(ramos: readonly Ramo[], pedidos: readonly unknown[] = []): void {
     const { naoVerificadas } = this.coleta;
-    const nomes = atributosLidos(this.chamada.raiz, { allOf: pedidos });
-    const soDoEnvio =
-      nomes.length > 0 && nomes.every((nome) => this.chamada.desconhecidos.has(nome));
+    // It reads all of `pedidos`, at every level of a nested rule: only when a row waits, and once.
+    let soDoEnvio: boolean | null = null;
+    const soPedeDoEnvio = (): boolean => {
+      const nomes = atributosLidos(this.chamada.raiz, { allOf: pedidos });
+      return nomes.length > 0 && nomes.every((nome) => this.chamada.desconhecidos.has(nome));
+    };
     for (const { veredito, coleta } of ramos) {
       if (veredito !== VEREDITO.incerto) continue;
       for (const lista of [coleta.naoVerificadas, coleta.esperas]) {
         for (const { esperaEnvio, ...linha } of lista) {
-          naoVerificadas.push(esperaEnvio && soDoEnvio ? { ...linha, esperaEnvio } : linha);
+          const calar = esperaEnvio && (soDoEnvio ??= soPedeDoEnvio());
+          naoVerificadas.push(calar ? { ...linha, esperaEnvio } : linha);
         }
       }
       for (const { regra, caminhoEsquema, caminho } of coleta.erros) {
