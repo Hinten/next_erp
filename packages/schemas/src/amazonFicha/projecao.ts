@@ -50,9 +50,10 @@ import type { CaminhoFichaAmazon } from './regras';
  * - `editable`: one `false` is enough, for all that is inside it too;
  * - `enum` and `const`: what all of them accept; `properties` and `required`: the union.
  *
- * `then`, `else` and the branches of `anyOf` and `oneOf` may not apply. Only the NAMES they require
- * are taken, and the validator applies them to the real values. The one exception is a choice that
- * has a control of its own: a list with free text, and a date with or without a time.
+ * `then`, `else` and the branches of `anyOf` and `oneOf` may not apply, and `contains` speaks of
+ * one item of a list, never of each. Only the NAMES they require are taken, and the validator
+ * applies them to the real values. The one exception is a choice that has a control of its own: a
+ * list with free text, and a date with or without a time.
  *
  * An information keyword of the wrong type (`title: 3`) counts as absent: nobody validates those.
  */
@@ -208,7 +209,7 @@ const SECAO_OUTROS = { id: 'outros', titulo: 'Outros', descricao: null } as cons
 interface Lugar extends LugarNoEsquema {
   /** The schemas this one was reached through. Meeting one of them again is a loop. */
   readonly ativos: readonly unknown[];
-  /** Under a `then`, an `else` or one branch of several: it may not apply. */
+  /** Under a `then`, an `else`, a `contains` or one branch of several: it may not apply. */
   readonly condicional: boolean;
 }
 
@@ -583,6 +584,11 @@ class Projetor {
     const { certas, condicionais } = camadas;
     const lugares: Lugar[] = [];
     for (const { no, caminho, ativos, condicional } of [...certas, ...condicionais]) {
+      const contem = lerPropria(no, 'contains');
+      if (contem !== undefined) {
+        const aqui = descerNoEsquema(caminho, 'contains');
+        lugares.push({ no: contem, caminho: aqui, ativos: [...ativos, no], condicional: true });
+      }
       const items = lerPropria(no, 'items');
       if (items === undefined) continue;
       if (!condicional && !ehEsquema(items)) return this.caixa(base, M.itens);
