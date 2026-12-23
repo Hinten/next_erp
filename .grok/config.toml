@@ -1,7 +1,13 @@
 # Project permission allowlist for Grok (merged with .claude/settings.json).
 # Narrow scope: PR workflow on claude/* only, read issues, read CI.
-# deny always wins over allow. Force-push, rebase, reset --hard, and main
-# push/delete/switch are denied. Takes effect on the next Grok session.
+# deny always wins over allow. Force-push, rebase, reset --hard, main
+# push/delete/switch and production push/delete are denied. Takes effect on the
+# next Grok session.
+#
+# GitHub is read-only outside the PR workflow. `production` is the release
+# branch: a push to it starts the production deploy workflows, so it is reached
+# only through a pull request (`gh pr create --base production`). `gh api` is
+# for GET requests; `gh api graphql` is not pre-approved, so it asks first.
 
 [permission]
 allow = [
@@ -29,13 +35,13 @@ allow = [
   "Bash(git checkout claude/*)",
   "Bash(git switch claude/*)",
 
-  # Push only HEAD or claude/* remotes (never main — see deny)
+  # Push only HEAD or claude/* remotes (never main or production — see deny)
   "Bash(git push -u origin HEAD)",
   "Bash(git push origin HEAD)",
   "Bash(git push -u origin claude/*)",
   "Bash(git push origin claude/*)",
 
-  # GitHub — create/read PRs, read issues, read CI (no merge)
+  # GitHub — create/read PRs, read issues, read CI (no merge, no API writes)
   "Bash(gh pr create *)",
   "Bash(gh pr view *)",
   "Bash(gh pr list *)",
@@ -51,13 +57,24 @@ allow = [
   "Bash(gh api repos/*/actions/*)",
   "Bash(gh api repos/*/issues/*)",
   "Bash(gh api repos/*/pulls/*)",
-  "Bash(gh api graphql *)",
   "Bash(gh workflow list *)",
   "Bash(gh workflow view *)",
   "Bash(gh status *)",
   "Bash(gh auth status *)",
 
-  "MCPTool(github__*)",
+  # GitHub MCP: the read-only tools, one by one. A wildcard would also allow
+  # that server's write tools.
+  "MCPTool(github__issue_read)",
+  "MCPTool(github__list_issues)",
+  "MCPTool(github__search_issues)",
+  "MCPTool(github__list_issue_fields)",
+  "MCPTool(github__list_issue_types)",
+  "MCPTool(github__actions_get)",
+  "MCPTool(github__actions_list)",
+  "MCPTool(github__get_job_logs)",
+  "MCPTool(github__get_check_run)",
+  "MCPTool(github__pull_request_read)",
+  "MCPTool(github__list_pull_requests)",
   "MCPTool(tasks__*)",
   "MCPTool(playwright__*)",
   "MCPTool(mercadolibre-mcp-server__*)",
@@ -74,6 +91,10 @@ deny = [
   "Bash(git push origin main)",
   "Bash(git push -u origin main *)",
   "Bash(git push -u origin main)",
+  "Bash(git push * production)",
+  "Bash(git push * production:*)",
+  "Bash(git push * *:production)",
+  "Bash(git push * *:refs/heads/production)",
   "Bash(git rebase *)",
   "Bash(git reset --hard *)",
   "Bash(git reset --hard)",
@@ -82,11 +103,21 @@ deny = [
   "Bash(git branch -d main)",
   "Bash(git branch -D main *)",
   "Bash(git branch -D main)",
+  "Bash(git branch -d production *)",
+  "Bash(git branch -d production)",
   "Bash(git checkout main *)",
   "Bash(git checkout main)",
   "Bash(git switch main *)",
   "Bash(git switch main)",
   "Bash(gh pr merge *)",
+  # Explicit methods are denied in every position. GET is the default, so a
+  # read never needs the flag.
+  "Bash(gh api -X *)",
+  "Bash(gh api * -X *)",
+  "Bash(gh api --method *)",
+  "Bash(gh api * --method *)",
+  "Bash(gh workflow run *)",
+  "Bash(gh workflow run)",
   "Read(.env)",
   "Read(.env.local)",
   "Read(secrets/**)",
