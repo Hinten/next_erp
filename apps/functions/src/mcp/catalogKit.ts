@@ -283,25 +283,40 @@ async function comVariasOpcoes(components: Components, ids: string[]) {
 }
 
 /**
- * The notice for suggestions made from ONE variation of a component, or `null`. The
- * matcher keeps an exact variation as it is, so size M of a shirt goes into every size
- * of the kit. A fixed-size accessory is legitimate, hence a notice and not a refusal.
+ * The notices for a kit that repeats ONE variation of a component that has several: size M
+ * of a shirt in every size of the kit. Read from the final recipes, whoever wrote them,
+ * because a suggestion made from an exact variation repeats it too, so it cannot show the
+ * mistake. A row filled in by the suggestion (`sugerida`) is named even when the other rows
+ * differ. A fixed-size accessory is legitimate, hence a notice and not a refusal.
  */
-export async function avisoComponenteFixo(
+export async function avisosComponenteFixo(
   components: Components,
   recipe: ComponentesKit,
-  geradas: Pick<Item, 'id' | 'data'>[],
+  rows: { id: string; data: Produto; map: ComponentesKit; sugerida?: boolean }[],
 ) {
-  if (!geradas.length) return null;
-  const exatas = Object.keys(recipe).filter((id) => components.products.get(id)?.data.paiId);
-  const nomes = await comVariasOpcoes(components, exatas);
-  return nomes.length
-    ? 'A composição sugerida repete a mesma variação do componente (' +
-        nomes.join(', ') +
-        ') em: ' +
-        geradas.map(rotulo).join(', ') +
-        '. Se o componente deve acompanhar o tamanho ou a cor do kit, use em componentes o produto pai dele.'
-    : null;
+  const porVariacoes = new Map<string, string[]>();
+  for (const id of new Set(rows.flatMap((row) => Object.keys(row.map)))) {
+    const donos = rows.filter((row) => row.map[id]);
+    const emTodas = rows.length > 1 && donos.length === rows.length;
+    const exata = !!recipe[id] && !!components.products.get(id)?.data.paiId;
+    const nomear = emTodas ? donos : exata ? donos.filter((row) => row.sugerida) : [];
+    if (!nomear.length) continue;
+    const chave = nomear.map(rotulo).join(', ');
+    porVariacoes.set(chave, [...(porVariacoes.get(chave) ?? []), id]);
+  }
+  const avisos: string[] = [];
+  for (const [variacoes, ids] of porVariacoes) {
+    const nomes = await comVariasOpcoes(components, ids);
+    if (nomes.length)
+      avisos.push(
+        'A composição repete a mesma variação do componente (' +
+          nomes.join(', ') +
+          ') em: ' +
+          variacoes +
+          '. Se o componente deve acompanhar o tamanho ou a cor do kit, use em componentes o produto pai dele e, em cada variação, a variação correspondente.',
+      );
+  }
+  return avisos;
 }
 
 /**
@@ -621,6 +636,13 @@ export const proporKit = catalogTool(
           planned.slice(1).map(({ item, next, map }) => ({ id: item.id, data: next, map })),
           expected.porFilho,
         );
+    const repetidos = f.implicit
+      ? []
+      : await avisosComponenteFixo(
+          components,
+          parentPlan.map,
+          planned.slice(1).map(({ item, next, map }) => ({ id: item.id, data: next, map })),
+        );
     // Weight and box are computed from each version's OWN recipe (#2358), never
     // the kit's stored copy; the component reads above are reused.
     const antes = await dimensoesNaTransacao(
@@ -661,6 +683,7 @@ export const proporKit = catalogTool(
       warnings: [
         ...expected.warnings,
         ...(divergencia ? [divergencia] : []),
+        ...repetidos,
         ...(avisoFixo ? [avisoFixo] : []),
         'Alterações na composição afetam a disponibilidade e os pedidos futuros.',
       ],

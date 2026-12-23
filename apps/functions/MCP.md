@@ -219,8 +219,8 @@ existing migration queue and preserve the receipts.
   costs, because the family starts at one price.
 - Propose a kit without `variacoes` from one size of a component: it is refused.
   With `kitTamanhoFixo: true` it is accepted, with a warning for the operator.
-  With `variacoes` but still one exact size in `componentes`, the review warns that
-  the suggestion repeats that size in every variation.
+  With `variacoes` but one exact size in every variation's recipe, suggested or sent
+  by the agent, the review warns that the kit repeats that size (`propor_kit` too).
 - Propose a product without weight and package measures. The preview must show
   the ERP defaults (1 kg gross, 0.9 kg net, 5 × 10 × 10 cm), the warning
   `Valores padrão do ERP, não medidos` and the mark on each field, and

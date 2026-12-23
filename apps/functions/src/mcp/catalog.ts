@@ -37,7 +37,7 @@ import {
 } from './catalogBase';
 import {
   auditarKit,
-  avisoComponenteFixo,
+  avisosComponenteFixo,
   avisoDivergencia,
   componentInfo,
   conferirTamanhoFixo,
@@ -262,12 +262,6 @@ async function newMembers(
     const automaticas = plans.filter((c) => !c.componentes);
     const generated = await sugerir(automaticas);
     warnings.push(...generated.warnings);
-    const fixo = await avisoComponenteFixo(
-      dependencies,
-      recipe.map,
-      automaticas.map((c) => ({ id: c.id, data: c.after })),
-    );
-    if (fixo) warnings.push(fixo);
     const nome = (c: ChildPlan) => c.after.sku || c.after.nome;
     const semSugestao = automaticas.filter(
       (c) => Object.keys(generated.porFilho[c.id] ?? {}).length !== Object.keys(recipe.map).length,
@@ -282,7 +276,7 @@ async function newMembers(
         ].join('. '),
       );
     const familyIds = [id, ...plans.map((c) => c.id)];
-    const informadas: Parameters<typeof avisoDivergencia>[0] = [];
+    const planejadas: Parameters<typeof avisosComponenteFixo>[2] = [];
     for (const child of plans) {
       if (semSugestao.includes(child)) continue;
       await problems.run(
@@ -297,11 +291,13 @@ async function newMembers(
           );
           child.after = produtoCollection.parse({ ...child.after, ...kitPatch });
           validateProduct(child.id, child.after, true);
-          if (child.componentes) informadas.push({ id: child.id, data: child.after, map });
+          planejadas.push({ id: child.id, data: child.after, map, sugerida: !child.componentes });
         },
         'Composição de ' + nome(child) + ': ',
       );
     }
+    warnings.push(...(await avisosComponenteFixo(dependencies, recipe.map, planejadas)));
+    const informadas = planejadas.filter((row) => !row.sugerida);
     if (informadas.length) {
       const aviso = avisoDivergencia(informadas, (await sugerir(proprias)).porFilho);
       if (aviso) warnings.push(aviso);
