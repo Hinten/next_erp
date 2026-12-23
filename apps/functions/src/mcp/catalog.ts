@@ -63,6 +63,7 @@ import {
   type ChildPlan,
 } from './catalogVariants';
 import { chartForNewProduct, productChart } from './mlCharts';
+import { listarMaisVendidos } from './salesRanking';
 import { skuLivre, sorteioDaProposta } from './catalogSku';
 import { Problems } from './problems';
 import { McpError, type Tool, type ToolContext } from './types';
@@ -546,6 +547,7 @@ export const catalogTools: Record<string, Tool> = {
   buscar_produtos: buscarProdutos,
   obter_produto: obterProduto,
   opcoes_catalogo: opcoesCatalogo,
+  listar_mais_vendidos: listarMaisVendidos,
   propor_produto: proporProduto,
   propor_alteracao_produto: proporAlteracaoProduto,
   simular_variacoes: simularVariacoes,
