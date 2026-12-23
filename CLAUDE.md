@@ -133,9 +133,9 @@ not "deduplicate" them without changing how required checks are published.
    `*.tasks.test.ts` can drive receiver → enqueue → the real `onTaskDispatched`
    → Firestore), `ci-shopee.yml`/`ci-loja-integrada.yml`/`ci-amazon.yml`
    (`firebase.<canal>.tasks.json`, the same round trip). `e2e-emulator.yml`
-   (every `*.emulator.e2e.spec.ts`) and `e2e-cadastros.yml` (smoke, cadastro
-   CRUD, price recalculation) use `firebase.e2e.json` (Auth, Enterprise
-   Firestore, Storage, Functions); vendas uses staging. Do
+   (every `*.emulator.e2e.spec.ts`), `e2e-cadastros.yml` and `e2e-vendas.yml` use
+   `firebase.e2e.json` (Auth, Enterprise Firestore, Storage, Functions); only
+   `*.staging.e2e.spec.ts` uses staging. Do
    **not** add a local-dev emulator mode: `NEXT_PUBLIC_USE_FIREBASE_EMULATOR`
    is scoped to those CI runs and is off by default.
 5. **`apps/web` is client-first.** Default to `'use client'` — the ERP is behind
@@ -434,7 +434,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
 
 - **New e2e test** → the **filename suffix picks the lane**, nothing else to
   wire: `.cadastros.e2e.spec.ts` (master data), `.vendas.e2e.spec.ts`
-  (sales/fiscal/config), `.emulator.e2e.spec.ts` (offline), `.smoke.spec.ts`.
+  (sales/fiscal), `.emulator.e2e.spec.ts`, `.smoke.spec.ts`; `.staging.` is paid.
   **Do not** add an e2e job to `ci.yml`. An e2e spec asserts a **behaviour**,
   never a **deployment state** — a title that explains what is or is not deployed
   rots the moment it is (enforced by `apps/web/e2e/spec-conventions.test.ts`; see

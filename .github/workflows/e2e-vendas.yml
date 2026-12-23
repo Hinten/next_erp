@@ -1,19 +1,20 @@
 name: E2E — Vendas
 
-# Sales / fiscal / config e2e suite against staging: the `crud-vendas` project,
-# i.e. every `*.vendas.e2e.spec.ts`. The configuracoes suite left this lane in
-# #2264 for e2e-emulator.yml, which serves the access callables it drives from
-# the PR's own source. Triggers on the PR (so it self-tests on the PR that
-# introduces it), then delegates to e2e-reusable.yml, which builds apps/web for
-# production, serves it, and runs the suite concurrently with the offline `CI`
-# workflow (not gated on it). Runs concurrently with E2E — Cadastros; its own
-# GITHUB_RUN_ID isolates its Firestore namespace + ephemeral user.
+# Sales / fiscal / config e2e: the `crud-vendas` project, i.e. every
+# `*.vendas.e2e.spec.ts`, in two shards. Each shard has its own demo-erp emulators
+# (Auth, Enterprise Firestore, Storage, Functions), so no shard touches staging or
+# reads a secret. It ran on staging until 2026-12, where every run cost ~R$ 0.19 in
+# trigger CPU and Firestore units.
+#
+# `vendas-staging` is the exception: the `staging` project, i.e. the few
+# `*.staging.e2e.spec.ts` whose assertion the emulator cannot answer. Its own
+# GITHUB_RUN_ID + run_slot isolates its fixtures and ephemeral user there.
 #
 # ⚠️ There is deliberately NO top-level `paths:` filter here — see the same note
 # in e2e-cadastros.yml. The skip decision lives in the `changes` job below, where
 # the lane still reports.
 on:
-  # Codex branches run the complete staging suite before a PR exists.
+  # Codex branches run the complete suite before a PR exists.
   push:
     branches: ['codex/**']
   pull_request:
@@ -108,8 +109,8 @@ jobs:
       - name: Decide whether this lane must run
         id: decide
         if: steps.collect.outputs.decided != 'true'
-        # One root: this lane builds and serves apps/web alone. The functions it
-        # calls are staging's deployed ones, not this PR's source.
+        # Two roots: the emulators serve the `storage` functions codebase from this
+        # PR's source, so a functions-only PR can break these specs too.
         #
         # ⚠️ The `if !` fallback is load-bearing, not defensive noise. This YAML comes
         # from the merge ref while the checkout above is the PR head, so on a branch
@@ -120,7 +121,7 @@ jobs:
         run: |
           if ! node .github/scripts/e2e-affected.mjs \
                  --lane vendas \
-                 --roots @delfrance/web \
+                 --roots @delfrance/web @delfrance/functions \
                  --self .github/workflows/e2e-vendas.yml .github/workflows/e2e-reusable.yml \
                  --files "${{ steps.collect.outputs.files }}"
           then
@@ -133,15 +134,7 @@ jobs:
 
   vendas-1:
     needs: [changes]
-    # Fork PRs can't see repo secrets, so the run would only fail noisily at
-    # the Firebase steps — skip it. The gate below reports that skip as RED:
-    # unverified is not the same as verified. Push and manual dispatch are
-    # trusted in-repo events. ⚠️ A maintainer verifying a fork PR re-runs it from an
-    # in-repo branch: `gh pr checkout <n> && git push origin HEAD:fix/pr-<n>-verify`.
-    if: >-
-      ${{ needs.changes.outputs.run_e2e == 'true' &&
-          (github.event_name != 'pull_request' ||
-           github.event.pull_request.head.repo.fork == false) }}
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
     uses: ./.github/workflows/e2e-reusable.yml
     with:
       projects: crud-vendas
@@ -149,15 +142,34 @@ jobs:
       # two jobs uploading `playwright-report-vendas` would collide.
       slug: vendas-1
       shard: 1/2
-      # ⚠️ The ONLY thing keeping these two jobs from sharing every
-      # fixture-isolation key. They are one workflow run, so GITHUB_RUN_ID,
-      # GITHUB_WORKFLOW and GITHUB_REF are identical across them; without a
-      # distinct slot each would sweep the other's LIVE fixtures and delete the
-      # shared ephemeral auth user mid-suite. Must be digits, and must differ.
+      # ⚠️ Must be digits, and must differ per job. The jobs of one workflow run
+      # share GITHUB_RUN_ID, GITHUB_WORKFLOW and GITHUB_REF, so the slot is what
+      # separates their fixture keys. Separate emulators already isolate the two
+      # shards; `vendas-staging` is on a shared project and depends on it.
       run_slot: '1'
-    secrets: inherit
+      emulator: true
 
   vendas-2:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: crud-vendas
+      # ⚠️ `slug` names the report artifact, so it MUST differ per shard —
+      # two jobs uploading `playwright-report-vendas` would collide.
+      slug: vendas-2
+      shard: 2/2
+      # ⚠️ Must be digits, and must differ per job. The jobs of one workflow run
+      # share GITHUB_RUN_ID, GITHUB_WORKFLOW and GITHUB_REF, so the slot is what
+      # separates their fixture keys. Separate emulators already isolate the two
+      # shards; `vendas-staging` is on a shared project and depends on it.
+      run_slot: '2'
+      emulator: true
+
+  # The specs that can only be proven on the real project (`*.staging.e2e.spec.ts`).
+  # This is the one job of the lane that costs money, so the list is closed: see
+  # STAGING_ONLY_SPECS in apps/web/e2e/spec-conventions.test.ts.
+  vendas-staging:
     needs: [changes]
     # Fork PRs can't see repo secrets, so the run would only fail noisily at
     # the Firebase steps — skip it. The gate below reports that skip as RED:
@@ -170,17 +182,10 @@ jobs:
            github.event.pull_request.head.repo.fork == false) }}
     uses: ./.github/workflows/e2e-reusable.yml
     with:
-      projects: crud-vendas
-      # ⚠️ `slug` names the report artifact, so it MUST differ per shard —
-      # two jobs uploading `playwright-report-vendas` would collide.
-      slug: vendas-2
-      shard: 2/2
-      # ⚠️ The ONLY thing keeping these two jobs from sharing every
-      # fixture-isolation key. They are one workflow run, so GITHUB_RUN_ID,
-      # GITHUB_WORKFLOW and GITHUB_REF are identical across them; without a
-      # distinct slot each would sweep the other's LIVE fixtures and delete the
-      # shared ephemeral auth user mid-suite. Must be digits, and must differ.
-      run_slot: '2'
+      projects: staging
+      slug: vendas-staging
+      # Distinct from the shards' slots: this job shares their workflow run id.
+      run_slot: '3'
     secrets: inherit
 
   # THE pinnable check for this lane. Everything above can legitimately be
@@ -193,7 +198,7 @@ jobs:
   # report on. Do not add one.
   gate:
     name: E2E gate (vendas)
-    needs: [changes, vendas-1, vendas-2]
+    needs: [changes, vendas-1, vendas-2, vendas-staging]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -221,6 +226,7 @@ jobs:
           # --- per-job results -------------------------------------------------
           RESULT_SHARD_1: ${{ needs.vendas-1.result }}
           RESULT_SHARD_2: ${{ needs.vendas-2.result }}
+          RESULT_STAGING: ${{ needs.vendas-staging.result }}
 
           # --- the manifest. One row per certified job:
           #       <result env var>|required|optional:<guard>[+<guard>]|<published check-run name>
@@ -229,14 +235,16 @@ jobs:
           #     reusable-workflow call publishes as "<caller job id> / <called job
           #     id>", hence `vendas-N / e2e`.
           #
-          #     ⚠️ BOTH rows are `required`, and both must stay. The two jobs are a
+          #     ⚠️ ALL rows are `required`, and all must stay. The two shards are a
           #     PARTITION of one suite (`--shard=i/2`): certifying either alone
           #     would report a lane where half the specs never ran, which is the
-          #     exact failure this gate exists to make impossible. A fork skip is
-          #     therefore RED here, deliberately — unverified is not verified.
+          #     exact failure this gate exists to make impossible. A fork skips the
+          #     staging job, and that skip is RED here, deliberately — unverified is
+          #     not verified.
           JOBS: |
             RESULT_SHARD_1|required|vendas-1 / e2e
             RESULT_SHARD_2|required|vendas-2 / e2e
+            RESULT_STAGING|required|vendas-staging / e2e
         run: |
           set -uo pipefail
           ROWS="$RUNNER_TEMP/gate-rows.md";        : > "$ROWS"
