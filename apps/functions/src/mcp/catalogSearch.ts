@@ -168,7 +168,7 @@ export const buscarProdutos = catalogTool(
 );
 
 export const obterProduto = catalogTool(
-  'Consulte o cadastro completo por ID do pai ou de uma variação: campos, descrição (extraData), custo, preços, variações e os índices de fotos, vídeos e anexos usados por ver_foto_produto, organizar_fotos e organizar_midia.',
+  'Consulte o cadastro completo por ID do pai ou de uma variação: campos, descrição (extraData), custo, preços, variações e os índices de fotos, vídeos e anexos usados por ver_foto_produto, organizar_fotos e organizar_midia. As fotos de referência ficam em listar_fotos_referencia.',
   z.strictObject({ produtoId: catalogId }),
   'read',
   async (ctx, { produtoId }) => {

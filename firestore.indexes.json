@@ -129,6 +129,16 @@
       ]
     },
     {
+      "collectionGroup": "fotosReferencia",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "arquivadaEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "tabMedi",
       "queryScope": "COLLECTION",
       "apiScope": "ANY_API",

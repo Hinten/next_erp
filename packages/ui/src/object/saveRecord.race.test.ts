@@ -525,6 +525,33 @@ describe('saveRecord — guarded transaction documents', () => {
     expect(db.read(EXTRA_PATH)).toBeUndefined();
   });
 
+  it('an `overwrite` sibling needs no baseline and replaces whatever is stored', async () => {
+    const write = (over: Record<string, unknown>) => {
+      const base = sibling(null, { descricao: 'mine' });
+      return { ...base, guard: { ...base.guard, baseline: undefined, ...over } };
+    };
+    await expect(save({ siblingWrites: () => [write({})] })).rejects.toMatchObject({
+      name: 'MissingTransactionBaselineError',
+    });
+    db.seed(EXTRA_PATH, { descricao: 'another writer' });
+    await save({ dirtyFields: {}, siblingWrites: () => [write({ overwrite: true })] });
+    expect(db.read(EXTRA_PATH)).toEqual({ descricao: 'mine' });
+  });
+
+  it('an `overwrite` sibling still aborts with a conflict on the record itself', async () => {
+    db.seed(DOC_PATH, { ...BASELINE, precos: { varejo: 1 } });
+    const base = sibling(null, { descricao: 'mine' });
+    await expect(
+      save({
+        baseline: BASELINE,
+        siblingWrites: () => [
+          { ...base, guard: { ...base.guard, baseline: undefined, overwrite: true } },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(RecordConflictError);
+    expect(db.read(EXTRA_PATH)).toBeUndefined();
+  });
+
   it('ignores a no-op deletion of a confirmed absent document', async () => {
     await expect(
       save({ dirtyFields: {}, siblingWrites: () => [sibling(null, {}, 'delete')] }),
