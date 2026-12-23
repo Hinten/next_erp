@@ -1296,10 +1296,10 @@ firebase.loja-integrada.tasks.json --only firestore,functions,tasks` (ports 8085
   a kits header, moves a depósito or asserts on the run document — the run document
   `reconcileEstoqueLojaIntegrada/atual` wiped before and after each case (awaiting the slot write a
   fan-out it caused makes).
-- Since step 13 four price suites share the lane (what each proves: `lib/lojaIntegrada/preco/README.md`,
-  section 11): `preco/processarPreco.tasks.test.ts` and
-  `estoque/reconcile/{reconcilePreco,reconcilePrecoLeitura,reconcilePrecoFila}.tasks.test.ts`, all
-  driving their work IN PROCESS. At the lane's `dry-run` every DISPATCHED reconcile run prices each
+- Since step 13 five price suites share the lane (what each proves: `lib/lojaIntegrada/preco/README.md`,
+  section 11): `preco/resultadosPrecoLi.tasks.test.ts` (dispatched, seeds nothing), and, IN PROCESS,
+  `preco/processarPreco.tasks.test.ts` and
+  `estoque/reconcile/{reconcilePreco,reconcilePrecoLeitura,reconcilePrecoFila}.tasks.test.ts`. At the lane's `dry-run` every DISPATCHED reconcile run prices each
   of its contas that names a normal tabela. So a suite seeds its produtos by a CREATE and never edits
   their price fields. A conta with a normal tabela has ids no other suite uses, is created, never
   re-pointed, and is deleted at the teardown. A price suite that runs a reconcile
@@ -1309,8 +1309,8 @@ firebase.loja-integrada.tasks.json --only firestore,functions,tasks` (ports 8085
   `scheduleDelaySeconds` and `scheduleTime` (firebase-tools#8254), index declarations, rules,
   that the emulator honours `maxConcurrentDispatches` or the instance limits, named-task dedup
   (the emulator accepts a named enqueue; a duplicate's answer is not asserted), Eventarc
-  ordering or redelivery, the stock and price queues' dispatch of a SEND run (above; the
-  fan-out's dispatch is observed), the deployed stock trigger end to end or its gate order and costs (pinned offline,
+  ordering or redelivery, the stock and price queues' dispatch of a SEND run that reaches
+  the store (above; the fan-out's dispatch and a `manual` price send's early end are observed), the deployed stock trigger end to end or its gate order and costs (pinned offline,
   `gatilhoEstoque.test.ts`), or a
   trigger's `database` binding (pinned offline in `functions/src/index.test.ts`).
 

@@ -482,6 +482,11 @@ asked, and the conta's price end of that run with the new tabelas. Its negatives
 (section 20). Since that arm, no other suite re-points a seeded conta's tabela
 (`vitest.tasks.config.ts`).
 
+`resultadosPrecoLi.tasks.test.ts` is the lane's one OBSERVED dispatch of a price send: a `manual`
+task through the real producer root, run by the DEPLOYED queue, whose result it reads back at the id
+the producer answered (section 21). It seeds nothing: the missing conta ends the run at its first
+read (`conta-inexistente`). It also pins, on the server, the writer's two preconditions.
+
 **What fires on every suite's writes.** Since PR 13-e the deployed PRICE trigger fires on every
 suite's `produtos/*` writes (the anchor's own array writes included). Its relevance gate stops a
 create, a delete and an update that moves no price field at zero reads; past it, at the lane's

@@ -83,7 +83,8 @@ export const CAMPOS_FILHO_ENVIO_PRECO_LI = ['nome'] as const;
  */
 export function mensagemEnfileiradoPrecoLi(modo: ModoPrecoLi, baixarPreco: boolean): string {
   return (
-    'Na fila: a fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há ' +
+    'Na fila: o resultado costuma sair em cerca de 2 minutos, e cada variação a mais leva alguns ' +
+    'segundos. A fila de preço relê o ERP e a loja e decide se envia; pode demorar mais quando há ' +
     'muitos envios de preço na fila.' +
     (baixarPreco
       ? ''
