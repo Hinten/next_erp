@@ -607,6 +607,91 @@ describe('publishProduto — legacy wire shape', () => {
     );
   });
 
+  /** A live legacy listing whose children the ERP prices at 79.9 and ML at 59.9. */
+  function seedLegadoComVariacoes(db: FakeDb, publicadas: Record<string, number | null>): void {
+    seedBase(db);
+    db.seed(LINKS_PATH, 'ML-DOC-1', { ...FLUTTER_LINK });
+    db.seed('grupoDeVariacoes', 'g-tam', {
+      nome: 'Tamanho',
+      tipo: 1,
+      variacoes: [
+        { id: 'v-1', nome: 'M' },
+        { id: 'v-2', nome: 'G' },
+      ],
+    });
+    Object.entries(publicadas).forEach(([childId, mlId], i) => {
+      db.seed('produtos', childId, {
+        nome: `Camiseta ${childId}`,
+        sku: `SKU-${childId}`,
+        paiId: PROD,
+        ordem: i,
+        precos: { 'lista-1': { valor: 79.9 } },
+        variacoesUid: [`documents/grupoDeVariacoes/g-tam/variacoes/v-${i + 1}`],
+      });
+      db.seed(`produtos/${childId}/estoques`, `est-${childId}`, {
+        depositoOuterRef: 'documents/depositos/dep-1',
+        quantidade: 4,
+        quantidadeReservada: 0,
+      });
+      if (mlId != null) {
+        db.seed(`produtos/${childId}/variacaoMercadoLivre`, `var-${childId}`, {
+          id: mlId,
+          produtoVariacaoOuterRef: `documents/produtos/${childId}`,
+          produtoMercadoLivreOuterRef: `documents/produtos/${PROD}/produtoMercadoLivre/ML-DOC-1`,
+        });
+      }
+    });
+  }
+  const variacoesEnviadas = (mocks: Record<string, ReturnType<typeof vi.fn>>) =>
+    (mocks.updateItem!.mock.calls[0]![1] as { variations: Array<Record<string, unknown>> })
+      .variations;
+
+  it('re-publish sends no price for the variations ML already has, and reads nothing', async () => {
+    const db = new FakeDb();
+    seedLegadoComVariacoes(db, { 'child-1': 555, 'child-2': 556 });
+    const getItem = vi.fn();
+    const { api, mocks } = makeApi({ getItem });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const enviadas = variacoesEnviadas(mocks);
+    expect(enviadas.map((v) => v.id)).toEqual([555, 556]);
+    expect(enviadas.every((v) => !('price' in v))).toBe(true);
+    expect(mocks.updateItem!.mock.calls[0]![1]).not.toHaveProperty('price');
+    expect(getItem).not.toHaveBeenCalled();
+  });
+
+  it("re-publish adds a variation at the listing's live price, never the ERP's", async () => {
+    const db = new FakeDb();
+    seedLegadoComVariacoes(db, { 'child-1': 555, 'child-2': null });
+    const getItem = vi.fn(async () => ({
+      ...ITEM_RESPONSE,
+      variations: [{ id: 555, price: 59.9 }],
+    }));
+    const { api, mocks } = makeApi({ getItem });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const enviadas = variacoesEnviadas(mocks);
+    expect(enviadas[0]).not.toHaveProperty('price');
+    expect(enviadas[1]).not.toHaveProperty('id');
+    expect(enviadas[1]).toMatchObject({ price: 59.9 });
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(FLUTTER_LINK.id);
+  });
+
+  it('refuses to add a variation when ML reports no live price, sending nothing', async () => {
+    const db = new FakeDb();
+    seedLegadoComVariacoes(db, { 'child-1': 555, 'child-2': null });
+    const { api, mocks } = makeApi({
+      getItem: vi.fn(async () => ({ ...ITEM_RESPONSE, price: null, variations: [{ id: 555 }] })),
+    });
+
+    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toBeInstanceOf(
+      MercadoLivrePublishError,
+    );
+    expect(mocks.updateItem).not.toHaveBeenCalled();
+  });
+
   it('sends and preserves an operator-edited title instead of produto.nome (#799)', async () => {
     const db = new FakeDb();
     seedBase(db);

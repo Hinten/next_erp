@@ -79,6 +79,7 @@ import {
   assemblePublishInput,
   classificarMembroUnico,
   linkAttributesAfterPublish,
+  precoVivoDoAnuncio,
   publishModeIssues,
   resolveCondition,
   resolveListingModel,
@@ -778,7 +779,20 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
       // status in ML to read instead, and legacy simply hardcoded `publicado`.
       item = family.items[0]!;
     } else {
-      const payload = buildItemPayload(input);
+      // A republish never changes a price, but a variation being ADDED to a live
+      // listing needs one: it takes the listing's own, read here. No variation
+      // added, no read.
+      const precisaDoPrecoVivo =
+        input.isUpdate && (input.variations ?? []).some((v) => v.mlVariationId == null);
+      const precoDoAnuncio = precisaDoPrecoVivo
+        ? precoVivoDoAnuncio(await api.getItem(link!.id!))
+        : null;
+      if (precisaDoPrecoVivo && precoDoAnuncio == null) {
+        throw new MercadoLivrePublishError([
+          'O Mercado Livre não informou o preço atual do anúncio, necessário para incluir a nova variação. Tente novamente.',
+        ]);
+      }
+      const payload = buildItemPayload({ ...input, precoDoAnuncio });
       attributesSent = (payload.attributes as MlAttribute[] | undefined) ?? null;
       item = input.isUpdate
         ? await api.updateItem(link!.id!, payload)
