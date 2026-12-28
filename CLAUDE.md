@@ -452,15 +452,15 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   7.3.0 is the first firebase-functions whose peer range admits
   `firebase-admin@^14` — lowering it breaks every deploy artifact's plain cloud
   `npm install` (`ERESOLVE`), which no CI lane exercises. ⚠️ The pins are **exact
-  rather than `^` ranges** because a deploy artifact ships **no lockfile**: every
-  `prepare-deploy.mjs` emits `dependencies` verbatim and every
-  `firebase.*.deploy.json` sets `ignore: ["node_modules"]`, so the gen2 buildpack
-  resolves each spec fresh and a range installs whatever is newest **at deploy
-  time** — a version no CI lane ever tested. That is not theoretical:
+  rather than `^` ranges** because each artifact's committed lockfile
+  (`tools/deploy-env/locks/<codebase>/`; run `pnpm functions:lock` after ANY
+  `dependencies` change, or `prepare-deploy.mjs` refuses the build) is generated
+  from them: a range lets a refresh move an SDK to a version no CI lane tested.
+  Before the lockfiles the cloud resolved each spec at deploy time:
   `firebase-functions@7.3.2` moved `express` from `^4.21.0` to `^5.2.1` (an
-  Express **major**, for CVE remediation) in a **patch** release, so under the old
-  `^7.3.0` every function deployed after 2026-07-28 ran Express 5 in production
-  while CI still tested Express 4, with no signal anywhere. A bump is now ten
+  Express **major**) in a **patch** release, so under the old `^7.3.0` every
+  function deployed after 2026-07-28 ran Express 5 in production while CI still
+  tested Express 4, with no signal anywhere. A bump is now ten
   deliberate edits — the catalog plus the nine manifests — and
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails if they drift
   apart or if either spec regains a range. ⚠️ The `^14` **peerDependencies** in
@@ -596,8 +596,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   `packages/config-eslint/rules/apphosting-next-pinned.test.js` is that missing
   signal. ⚠️ Those nine artifact
   `dependencies` blocks are literal **and**, for `firebase-admin` +
-  `firebase-functions`, **exact** — no lockfile reaches the cloud, so a range
-  there ships an untested version (see the firebase pins above);
+  `firebase-functions`, **exact** — the deploy lockfile is generated from them,
+  so a range there ships an untested version (see the firebase pins above);
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` enforces it.
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
   "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.7.0`)

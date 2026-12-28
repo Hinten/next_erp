@@ -18,6 +18,8 @@
     "test:e2e": "turbo run test:e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "functions:lock": "node tools/deploy-env/deploy-lock-cli.mjs",
+    "functions:lock:check": "node tools/deploy-env/deploy-lock-cli.mjs --check",
     "prepare": "husky",
     "clean": "turbo run clean && rm -rf node_modules .turbo"
   },
