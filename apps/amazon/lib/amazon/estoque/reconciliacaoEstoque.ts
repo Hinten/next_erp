@@ -234,7 +234,7 @@ import {
   type CamposLogAmazon,
   type LoggerAmazon,
   type SeveridadeAmazon,
-  MAX_CAMPO_TEXTO_BYTES,
+  entradasInteirasNoCampoAmazon,
   registrarEventoAmazon,
 } from '../core/log';
 import {
@@ -1630,20 +1630,15 @@ function emDivergencia(
 
 /**
  * The refusals a person must fix, as the page's line names them: `<motivo>:<sku>`
- * joined with `,`, in the evaluator's SKU order. WHOLE entries only, as many as one
- * log field holds (the logger would cut the rest mid-SKU); an entry that does not
- * fit is left out, and the page's `recusasHumanas` still counts it.
+ * joined with `,`, in the evaluator's SKU order, as many WHOLE entries as the sink
+ * writes uncut ({@link entradasInteirasNoCampoAmazon}, measured after its mask); the
+ * page's `recusasHumanas` counts every one of them.
  */
 function vinculosRecusados(avaliados: readonly AvaliacaoSkuEstoqueAmazon[]): string | null {
-  const utf8 = new TextEncoder();
-  let texto: string | null = null;
-  for (const s of avaliados) {
-    if (s.enviavel || !RECUSAS_HUMANAS_ESTOQUE_AMAZON.has(s.motivo)) continue;
-    const entrada = `${s.motivo}:${s.sku}`;
-    const proximo: string = texto === null ? entrada : `${texto},${entrada}`;
-    if (utf8.encode(proximo).length <= MAX_CAMPO_TEXTO_BYTES) texto = proximo;
-  }
-  return texto;
+  const entradas = avaliados.flatMap((s) =>
+    !s.enviavel && RECUSAS_HUMANAS_ESTOQUE_AMAZON.has(s.motivo) ? [`${s.motivo}:${s.sku}`] : [],
+  );
+  return entradasInteirasNoCampoAmazon(entradas).texto;
 }
 
 /** Whether the run still waits for THIS page of its walk (step 6's check, and the 429's stamp). */

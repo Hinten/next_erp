@@ -42,7 +42,7 @@ import {
   sincronizarAvisoContaEstoqueAmazon,
 } from '../avisos/avisos';
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
-import { MAX_CAMPO_TEXTO_BYTES } from '../core/log';
+import { MAX_CAMPO_TEXTO_BYTES, camposSeguros } from '../core/log';
 import { CANARIO_ENV_AMAZON, VALVULA_ENV_AMAZON } from '../core/valvulas';
 import { type FilaLotesAmazon, criarAgendadorLotesAmazon } from '../feeds/agendadorLotes';
 import { MAX_FALHAS_SEGUIDAS_FEED } from '../feeds/provedorLote';
@@ -1649,6 +1649,30 @@ describe('the lines', () => {
     expect(nomeados).toEqual(todos.slice(0, nomeados.length).map((s) => `produto-ausente:${s}`));
     // The next entry would not have fitted.
     expect(`${texto},produto-ausente:SKU-F-00`.length).toBeGreaterThan(MAX_CAMPO_TEXTO_BYTES);
+  });
+
+  it('★ measured AFTER the sink’s mask: nine CEP-shaped SKUs are 233 raw bytes but 278 masked, so the ninth is left out and the sink cuts none', async () => {
+    const m = mundo();
+    // Synthetic, built at run time: five digits, a hyphen, three digits.
+    const skus = Array.from({ length: 9 }, (_v, i) => ['10000', `00${i}`].join('-'));
+    skus.forEach((s, i) => fantasma(m, `c${i}`, s));
+    await rodar(m);
+    const meta = m.linhasPagina()[0]?.meta;
+    expect(meta?.recusasHumanas).toBe(9);
+    const todas = skus.map((s) => `produto-ausente:${s}`);
+    // Anti-vacuity: the raw join fits the field, and the sink alone would cut it mid-entry.
+    expect(todas.join(',')).toHaveLength(233);
+    const mascarada = 'produto-ausente:<redacted:cep>';
+    expect(
+      String(camposSeguros({ v: todas.join(',') }).v)
+        .split(',')
+        .at(-1),
+    ).not.toBe(mascarada);
+
+    expect(meta?.vinculosRecusados).toBe(todas.slice(0, 8).join(','));
+    expect(String(camposSeguros({ v: meta?.vinculosRecusados }).v).split(',')).toEqual(
+      Array.from({ length: 8 }, () => mascarada),
+    );
   });
 
   it('the page names derive from (conta, run, page)', () => {
