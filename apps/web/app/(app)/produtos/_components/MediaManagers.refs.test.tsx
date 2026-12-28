@@ -18,23 +18,51 @@ vi.mock('@delfrance/storage', () => ({
   uploadProductVideo: vi.fn(),
 }));
 
-vi.mock('@delfrance/data/hooks', () => ({
-  useDocSnapshot: (ref: { id: string } | null) => ({
-    data:
-      ref?.id === 'media'
-        ? {
+vi.mock('@delfrance/data/hooks', async () => {
+  const { FirebaseError } = await import('firebase/app');
+  return {
+    useDocSnapshot: (ref: { id: string } | null) => {
+      // A listener that ended in an error: no data, not loading, the error set.
+      if (ref?.id === 'refused') {
+        return {
+          data: undefined,
+          loading: false,
+          error: new FirebaseError('permission-denied', 'Missing or insufficient permissions.'),
+        };
+      }
+      // Created-first: the record exists before its bytes land.
+      if (ref?.id === 'uploading') {
+        return {
+          data: {
             data: {
-              url: 'https://cdn.example/media',
-              originalFilename: 'manual.pdf',
+              url: null,
+              originalFilename: 'novo.pdf',
               contentType: 'application/pdf',
-              uploadState: 'finalized',
+              uploadState: 'pending',
             },
-          }
-        : null,
-    loading: false,
-    error: undefined,
-  }),
-}));
+          },
+          loading: false,
+          error: undefined,
+        };
+      }
+      return {
+        data:
+          ref?.id === 'media'
+            ? {
+                data: {
+                  url: 'https://cdn.example/media',
+                  originalFilename: 'manual.pdf',
+                  contentType: 'application/pdf',
+                  uploadState: 'finalized',
+                },
+              }
+            : null,
+        loading: false,
+        error: undefined,
+      };
+    },
+  };
+});
 
 import { AnexoManager } from './AnexoManager';
 import { VideoManager } from './VideoManager';
@@ -97,6 +125,64 @@ describe('product media document refs', () => {
       );
     },
   );
+});
+
+/**
+ * A listener that ended in an error delivers nothing more, so a card that waits
+ * on it would show its loader for ever. It says the attachment is unavailable
+ * instead — and only then: a record that is still uploading keeps its loader.
+ */
+describe('an attachment whose record cannot be read', () => {
+  function renderAnexo(id: string, disabled: boolean) {
+    return render(
+      <MantineTestProvider>
+        <AnexoManager
+          produtoId="produto"
+          db={db}
+          storage={storage}
+          value={[{ arquivoOuterRef: `arquivos/${id}` }]}
+          onChange={() => {}}
+          disabled={disabled}
+        />
+      </MantineTestProvider>,
+    );
+  }
+  const loader = (container: HTMLElement) => container.querySelector('.mantine-Loader-root');
+
+  it('shows as unavailable instead of loading for ever', () => {
+    const { container } = renderAnexo('refused', true);
+
+    expect(screen.getByText('Anexo indisponível')).toBeTruthy();
+    expect(loader(container)).toBeNull();
+    // Nothing to download: the link has no target and is marked disabled.
+    const download = screen.getByLabelText('Baixar anexo');
+    expect(download.getAttribute('href')).toBeNull();
+    expect(download.getAttribute('data-disabled')).toBe('true');
+  });
+
+  it('can still be removed from the produto', () => {
+    renderAnexo('refused', false);
+
+    expect(screen.getByText('Anexo indisponível')).toBeTruthy();
+    expect(screen.getByLabelText('Remover anexo')).toBeTruthy();
+  });
+
+  // The near-miss: waiting on an upload is not an error, and keeps the loader.
+  it('keeps the loader while the record is still uploading', () => {
+    const { container } = renderAnexo('uploading', true);
+
+    expect(loader(container)).not.toBeNull();
+    expect(screen.queryByText('Anexo indisponível')).toBeNull();
+    expect(screen.getByText('novo.pdf')).toBeTruthy();
+  });
+
+  it('shows a readable record as before, with neither loader nor notice', () => {
+    const { container } = renderAnexo('media', true);
+
+    expect(loader(container)).toBeNull();
+    expect(screen.queryByText('Anexo indisponível')).toBeNull();
+    expect(screen.getByText('application/pdf')).toBeTruthy();
+  });
 });
 
 describe('product media refs compare by ARQUIVO, never by the raw string', () => {

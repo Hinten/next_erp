@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 import { type GrupoComId, varianteFakePath, type Foto } from '@delfrance/schemas';
 import type { SnapshotState } from '@delfrance/data/hooks';
@@ -43,6 +44,12 @@ function loaded(url: string | null): Snap {
   return { data: { id: 'x', data: { url } }, loading: false, error: undefined };
 }
 const MISSING: Snap = { data: null, loading: false, error: undefined };
+/** A listener that ended in an error: no data, not loading, the error set. */
+const REFUSED = {
+  data: undefined,
+  loading: false,
+  error: new FirebaseError('permission-denied', 'Missing or insufficient permissions.'),
+} as unknown as Snap;
 
 const db = {} as Firestore;
 
@@ -258,6 +265,19 @@ describe('PhotoManager fullscreen viewer', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByLabelText('Foto indisponível')).toBeTruthy();
+  });
+
+  it('shows the same placeholder, not a loader, when the original record cannot be read', () => {
+    snapById.current = {
+      derivA: loaded('https://cdn/derivA-200.jpg'),
+      origA: REFUSED,
+    };
+    renderManager([foto('A')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Ampliar foto 1' }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('Foto indisponível')).toBeTruthy();
+    expect(dialog.querySelector('.mantine-Loader-root')).toBeNull();
   });
 
   it('closes the viewer', () => {

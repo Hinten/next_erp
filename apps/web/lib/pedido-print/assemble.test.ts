@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 import type { Produto } from '@delfrance/schemas';
 
@@ -21,9 +22,11 @@ type DocFixture =
   | { quantidade: number; quantidadeReservada: number; localizacao: string }
   | Produto;
 
-const { reads, docs } = vi.hoisted(() => ({
+const { reads, docs, failures } = vi.hoisted(() => ({
   reads: { current: [] as string[] },
   docs: { current: {} as Record<string, DocFixture | undefined> },
+  /** A read of this id REJECTS with the stored error (counted in `reads` first). */
+  failures: { current: {} as Record<string, Error | undefined> },
 }));
 
 vi.mock('firebase/firestore', async () => {
@@ -32,6 +35,8 @@ vi.mock('firebase/firestore', async () => {
     ...actual,
     getDoc: async (ref: { id: string }) => {
       reads.current.push(ref.id);
+      const failure = failures.current[ref.id];
+      if (failure) throw failure;
       const data = docs.current[ref.id];
       return { exists: () => data !== undefined, data: () => data };
     },
@@ -78,6 +83,7 @@ function produto(id: string): Produto {
 afterEach(() => {
   reads.current = [];
   docs.current = {};
+  failures.current = {};
   vi.clearAllMocks();
 });
 
@@ -151,6 +157,73 @@ describe('buildFotoResolver', () => {
     expect(resolve('desconhecido')).toBeNull();
     expect(resolve(null)).toBeNull();
     expect(reads.current).toEqual([]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                    a photo record that may not be read                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Every rung is read inside one `Promise.all`, so a refusal that is not
+ * narrowed rejects the whole print model — every line of the sheet, for one
+ * photo. A refused record is an empty rung instead: that produto falls to its
+ * next candidate and the others are untouched.
+ *
+ * Both halves are pinned. A tolerance wider than `permission-denied` would
+ * print a sheet without photos during an outage and call it a success.
+ */
+describe('buildFotoResolver — a photo record that may not be read', () => {
+  const denied = () =>
+    new FirebaseError('permission-denied', 'Missing or insufficient permissions.');
+
+  it('costs that rung alone: the produto falls to its next one, the others resolve', async () => {
+    failures.current = { p1_200: denied() };
+    docs.current = {
+      p1_400: { url: 'https://cdn/p1_400.jpg' },
+      p2_200: { url: 'https://cdn/p2_200.jpg' },
+    };
+    const resolve = await buildFotoResolver(
+      db,
+      new Map([
+        ['p1', produto('p1')],
+        ['p2', produto('p2')],
+      ]),
+    );
+    expect(resolve('p1')).toBe('https://cdn/p1_400.jpg');
+    expect(resolve('p2')).toBe('https://cdn/p2_200.jpg');
+    // The refused id is asked for once and never again; p2 pays for no second rung.
+    expect(reads.current).toEqual(['p1_200', 'p2_200', 'p1_400']);
+  });
+
+  it('prints no photo for a produto whose every rung is refused, and still resolves', async () => {
+    failures.current = { p1_200: denied(), p1_400: denied(), p1: denied() };
+    docs.current = { p2_200: { url: 'https://cdn/p2_200.jpg' } };
+    const resolve = await buildFotoResolver(
+      db,
+      new Map([
+        ['p1', produto('p1')],
+        ['p2', produto('p2')],
+      ]),
+    );
+    expect(resolve('p1')).toBeNull();
+    expect(resolve('p2')).toBe('https://cdn/p2_200.jpg');
+  });
+
+  // The near-miss: a different code is an outage and must still take the model down.
+  it('rethrows every OTHER FirebaseError', async () => {
+    failures.current = { p1_200: new FirebaseError('unavailable', 'Backend unavailable') };
+    docs.current = { p1_400: { url: 'https://cdn/p1_400.jpg' } };
+    await expect(buildFotoResolver(db, new Map([['p1', produto('p1')]]))).rejects.toThrow(
+      'Backend unavailable',
+    );
+  });
+
+  it('rethrows a non-Firebase error untouched', async () => {
+    failures.current = { p1_200: new TypeError('boom') };
+    await expect(buildFotoResolver(db, new Map([['p1', produto('p1')]]))).rejects.toBeInstanceOf(
+      TypeError,
+    );
   });
 });
 

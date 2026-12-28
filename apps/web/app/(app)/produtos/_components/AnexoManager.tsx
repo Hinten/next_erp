@@ -8,6 +8,7 @@ import {
   IconArrowBackUp,
   IconDownload,
   IconFile,
+  IconFileOff,
   IconFileText,
   IconFileZip,
   IconGripVertical,
@@ -266,9 +267,14 @@ function SortableAnexo({
   const url = arquivo?.url ?? null;
   const nome = arquivo?.originalFilename ?? arquivo?.filename ?? 'Arquivo';
   const contentType = arquivo?.contentType ?? null;
+  // A listener that ended in an error (the record may not be read, or the read
+  // failed) delivers nothing more, so waiting on it would spin for ever: say the
+  // attachment is unavailable instead. The card keeps its reorder and remove
+  // controls, and the download stays disabled for want of a url.
+  const unavailable = snap.error !== undefined;
   // Created-first: the doc exists before the bytes finalize, so a brief window
   // has no url yet — show a loader and disable the download until it lands.
-  const pending = !arquivo || (!url && arquivo.uploadState === 'pending');
+  const pending = !unavailable && (!arquivo || (!url && arquivo.uploadState === 'pending'));
 
   return (
     <Paper ref={setNodeRef} style={style} withBorder p="xs">
@@ -287,15 +293,27 @@ function SortableAnexo({
               <IconGripVertical size={16} />
             </ActionIcon>
           )}
-          {pending ? <Loader size="xs" /> : iconForContentType(contentType)}
+          {pending ? (
+            <Loader size="xs" />
+          ) : unavailable ? (
+            <IconFileOff size={20} />
+          ) : (
+            iconForContentType(contentType)
+          )}
           <div style={{ minWidth: 0 }}>
             <Text size="sm" truncate title={nome}>
               {nome}
             </Text>
-            {contentType && (
+            {unavailable ? (
               <Text size="xs" c="dimmed" truncate>
-                {contentType}
+                Anexo indisponível
               </Text>
+            ) : (
+              contentType && (
+                <Text size="xs" c="dimmed" truncate>
+                  {contentType}
+                </Text>
+              )
             )}
           </div>
           {marked && (

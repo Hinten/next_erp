@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { FirebaseError } from 'firebase/app';
 import { getDoc, onSnapshot, type Firestore } from 'firebase/firestore';
 import { useQuery } from '@tanstack/react-query';
 import { arquivoCollection } from '@delfrance/storage';
@@ -155,6 +156,34 @@ export function useFirstExistingArquivoUrl(
 }
 
 /**
+ * The first of `arquivoIds` whose record carries a download URL, read ONE-SHOT
+ * and best first — a missing derivative degrades to the original instead of to
+ * nothing, and a lower rung is read only after the one above it missed.
+ *
+ * A record this user may not read is an EMPTY RUNG, exactly like a missing one:
+ * the walk goes on to the next candidate, as the live ladder above already
+ * does. Only `permission-denied` degrades — every other failure (`unavailable`,
+ * a non-Firebase error) still rejects, so an outage is never painted as "Sem
+ * foto" by a cached empty answer (root `CLAUDE.md` rule 6).
+ */
+export async function firstArquivoWithUrl(
+  db: Firestore,
+  arquivoIds: readonly string[],
+): Promise<{ id: string; url: string } | null> {
+  for (const id of arquivoIds) {
+    let url: unknown;
+    try {
+      url = (await getDoc(arquivoCollection.docRef(db, {}, id))).data()?.url;
+    } catch (err) {
+      if (err instanceof FirebaseError && err.code === 'permission-denied') continue;
+      throw err;
+    }
+    if (typeof url === 'string' && url.trim() !== '') return { id, url };
+  }
+  return null;
+}
+
+/**
  * Resolve the first candidate with a download URL. Return its id so the caller
  * can resume after that file if the browser cannot load it.
  *
@@ -170,16 +199,7 @@ export function useProdutoFotoUrl(
     enabled: arquivoIds.length > 0,
     // Photos are immutable within a session — cache aggressively.
     staleTime: Infinity,
-    queryFn: async () => {
-      // Best first, stopping at the first candidate that actually resolves — a
-      // missing derivative degrades to the original instead of to nothing.
-      for (const id of arquivoIds) {
-        const snap = await getDoc(arquivoCollection.docRef(db, {}, id));
-        const url = snap.data()?.url;
-        if (typeof url === 'string' && url.trim() !== '') return { id, url };
-      }
-      return null;
-    },
+    queryFn: () => firstArquivoWithUrl(db, arquivoIds),
   });
   // No refs to resolve → already settled. Otherwise wait for success OR error:
   // a failed read is a resolved absence, not a permanent pending state.

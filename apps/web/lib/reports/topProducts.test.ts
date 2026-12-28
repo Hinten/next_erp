@@ -12,7 +12,16 @@ import {
   type TopProductsFilters,
 } from './topProducts';
 
-const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
+const mocks = vi.hoisted(() => ({ execute: vi.fn(), getDoc: vi.fn() }));
+// The photo reader falls back to one point read per arquivo when a batch is
+// refused. Every other test must never reach it — `beforeEach` makes it reject.
+vi.mock('firebase/firestore', async () => {
+  const actual = await vi.importActual<typeof import('firebase/firestore')>('firebase/firestore');
+  return { ...actual, getDoc: mocks.getDoc };
+});
+vi.mock('@delfrance/storage', () => ({
+  arquivoCollection: { docRef: (_db: unknown, _ctx: unknown, id: string) => ({ id }) },
+}));
 vi.mock('firebase/firestore/pipelines', () => {
   const expression = (kind: string, ...args: unknown[]): Record<string, unknown> => ({
     kind,
@@ -89,6 +98,8 @@ const snapshot = (data: Record<string, unknown>[]) => ({
 
 beforeEach(() => {
   mocks.execute.mockReset();
+  mocks.getDoc.mockReset();
+  mocks.getDoc.mockRejectedValue(new Error('unexpected point read of an arquivo'));
 });
 
 describe('top-products query', () => {
@@ -312,6 +323,8 @@ describe('visible-row decoration', () => {
       ['arquivos/medium'],
       ['arquivos/original'],
     ]);
+    // A user who may read every record pays for the batches alone.
+    expect(mocks.getDoc).not.toHaveBeenCalled();
   });
 
   /** The `arquivos` paths read for a produto whose only foto has this original ref. */
@@ -353,11 +366,21 @@ describe('visible-row decoration', () => {
 
   it('degrades denied photo decorations to null while propagating catalog and network errors', async () => {
     const { db } = database();
+    // Every photo read is refused: the batches, then each record on its own.
     installReader(new FirebaseError('permission-denied', 'Photos denied'));
+    mocks.getDoc.mockRejectedValue(new FirebaseError('permission-denied', 'Photo denied'));
     expect((await hydrateTopProductsRows(db, rows))[0]!.photoUrl).toBeNull();
+    expect(mocks.getDoc.mock.calls.map(([ref]) => (ref as { id: string }).id)).toEqual([
+      'small',
+      'medium',
+      'original',
+    ]);
+    mocks.getDoc.mockClear();
     const error = new FirebaseError('unavailable', 'Offline');
     installReader(error);
     await expect(hydrateTopProductsRows(db, rows)).rejects.toBe(error);
+    // Only a refusal reaches the per-record pass; an outage never does.
+    expect(mocks.getDoc).not.toHaveBeenCalled();
     mocks.execute.mockRejectedValue(new FirebaseError('permission-denied', 'Products denied'));
     await expect(hydrateTopProductsRows(db, rows)).rejects.toThrow('Products denied');
   });
@@ -373,6 +396,170 @@ describe('visible-row decoration', () => {
     mocks.execute.mockClear();
     expect(await hydrateTopProductsRows(db, [])).toEqual([]);
     expect(mocks.execute).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A `documents([...])` batch is allowed or refused as a whole. When one is
+ * refused its ids are read again one by one, so a single record the user may
+ * not read costs that photo and the rest of the batch still decorates.
+ */
+describe('photo records that may not be read', () => {
+  const denied = () =>
+    new FirebaseError('permission-denied', 'Missing or insufficient permissions.');
+  const readIds = () => mocks.getDoc.mock.calls.map(([ref]) => (ref as { id: string }).id);
+  const arquivoPaths = (pipelines: FakePipeline[]) =>
+    pipelines
+      .map((pipeline) => pipeline.stages[0]!.args[0] as string[])
+      .filter((paths) => paths[0]!.startsWith('arquivos/'));
+
+  /** `count` produtos, each with ONE photo (`f00`, `f01`, ...) and no derivative. */
+  function catalog(count: number) {
+    const ids = Array.from({ length: count }, (_, i) => String(i).padStart(2, '0'));
+    return {
+      rows: ids.map((n) => ({
+        produtoId: `p${n}`,
+        quantidade: 1,
+        variations: [{ produtoId: `p${n}`, quantidade: 1 }],
+      })),
+      produtos: ids.map((n) => ({
+        rowId: `p${n}`,
+        nome: `Product ${n}`,
+        fotos: [{ arquivoOuterRef: `arquivos/f${n}` }],
+      })),
+    };
+  }
+
+  /** Produtos answer from `produtos`; an arquivos batch for which `refuse` is true is denied. */
+  function installBatches(
+    produtos: Record<string, unknown>[],
+    refuse: (paths: string[]) => boolean,
+  ) {
+    mocks.execute.mockImplementation(async (pipeline: FakePipeline) => {
+      const paths = pipeline.stages[0]!.args[0] as string[];
+      if (paths[0]!.startsWith('produtos/')) {
+        return snapshot(produtos.filter((row) => paths.includes(`produtos/${String(row.rowId)}`)));
+      }
+      if (refuse(paths)) throw denied();
+      return snapshot(
+        paths.map((path) => {
+          const id = path.split('/')[1]!;
+          return { rowId: id, url: `https://example.test/${id}.jpg` };
+        }),
+      );
+    });
+  }
+
+  /** Point reads: `refused` ids are denied, every other id has a photo. */
+  function installPointReads(refused: readonly string[]) {
+    mocks.getDoc.mockImplementation(async (ref: { id: string }) => {
+      if (refused.includes(ref.id)) throw denied();
+      return { data: () => ({ url: `https://example.test/${ref.id}.jpg` }) };
+    });
+  }
+
+  it('reads a refused batch again one record at a time and keeps every readable photo', async () => {
+    const { db, pipelines } = database();
+    const { rows, produtos } = catalog(3);
+    installBatches(produtos, () => true);
+    installPointReads(['f01']);
+
+    const hydrated = await hydrateTopProductsRows(db, rows);
+
+    expect(hydrated.map((row) => row.photoUrl)).toEqual([
+      'https://example.test/f00.jpg',
+      null,
+      'https://example.test/f02.jpg',
+    ]);
+    // One batch was tried, then exactly its three ids, once each.
+    expect(arquivoPaths(pipelines)).toEqual([['arquivos/f00', 'arquivos/f01', 'arquivos/f02']]);
+    expect(readIds().sort()).toEqual(['f00', 'f01', 'f02']);
+  });
+
+  it('lets a produto whose best photo is refused fall to its next candidate', async () => {
+    const { db } = database();
+    const row = {
+      produtoId: 'p00',
+      quantidade: 1,
+      variations: [{ produtoId: 'p00', quantidade: 1 }],
+    };
+    installBatches(
+      [
+        {
+          rowId: 'p00',
+          nome: 'Product',
+          fotos: [{ arquivoOuterRef: 'arquivos/original', arquivo200pxOuterRef: 'arquivos/small' }],
+        },
+      ],
+      () => true,
+    );
+    installPointReads(['small']);
+
+    expect((await hydrateTopProductsRows(db, [row]))[0]!.photoUrl).toBe(
+      'https://example.test/original.jpg',
+    );
+    expect(readIds()).toEqual(['small', 'original']);
+  });
+
+  it('falls back only for the batch that was refused', async () => {
+    const { db, pipelines } = database();
+    // 31 photos: one full batch of 30 and a second batch of one.
+    const { rows, produtos } = catalog(31);
+    installBatches(produtos, (paths) => paths.includes('arquivos/f00'));
+    installPointReads([]);
+
+    const hydrated = await hydrateTopProductsRows(db, rows);
+
+    expect(
+      hydrated.every(
+        (row) => row.photoUrl === `https://example.test/f${row.produtoId.slice(1)}.jpg`,
+      ),
+    ).toBe(true);
+    expect(arquivoPaths(pipelines).map((paths) => paths.length)).toEqual([30, 1]);
+    // The 30 ids of the refused batch, and not the id the other batch answered.
+    expect(readIds()).toHaveLength(30);
+    expect(readIds()).not.toContain('f30');
+  });
+
+  it('does not use a point-read url that is not http(s)', async () => {
+    const { db } = database();
+    const { rows, produtos } = catalog(1);
+    installBatches(produtos, () => true);
+    mocks.getDoc.mockResolvedValue({ data: () => ({ url: 'javascript:alert(1)' }) });
+
+    expect((await hydrateTopProductsRows(db, rows))[0]!.photoUrl).toBeNull();
+  });
+
+  it('treats a record missing from the point read as no photo', async () => {
+    const { db } = database();
+    const { rows, produtos } = catalog(1);
+    installBatches(produtos, () => true);
+    mocks.getDoc.mockResolvedValue({ data: () => undefined });
+
+    expect((await hydrateTopProductsRows(db, rows))[0]!.photoUrl).toBeNull();
+  });
+
+  // The near-miss: in the per-record pass too, only a refusal degrades.
+  it('rejects when a point read fails for any other reason', async () => {
+    const { db } = database();
+    const { rows, produtos } = catalog(2);
+    installBatches(produtos, () => true);
+    const offline = new FirebaseError('unavailable', 'Offline');
+    mocks.getDoc.mockImplementation(async (ref: { id: string }) => {
+      if (ref.id === 'f01') throw offline;
+      return { data: () => ({ url: `https://example.test/${ref.id}.jpg` }) };
+    });
+
+    await expect(hydrateTopProductsRows(db, rows)).rejects.toBe(offline);
+  });
+
+  it('rejects on a non-Firebase error from a point read', async () => {
+    const { db } = database();
+    const { rows, produtos } = catalog(1);
+    installBatches(produtos, () => true);
+    mocks.getDoc.mockRejectedValue(new TypeError('boom'));
+
+    await expect(hydrateTopProductsRows(db, rows)).rejects.toBeInstanceOf(TypeError);
   });
 });
 

@@ -1,5 +1,5 @@
 import { FirebaseError } from 'firebase/app';
-import type { Firestore } from 'firebase/firestore';
+import { getDoc, type Firestore } from 'firebase/firestore';
 import { documentId, execute, field, type Expression } from 'firebase/firestore/pipelines';
 import {
   buildSalesOrdersPipeline as sharedOrdersPipeline,
@@ -21,6 +21,7 @@ import {
   type TopProductsRow,
   type TopProductsVariation,
 } from '@delfrance/schemas';
+import { arquivoCollection } from '@delfrance/storage';
 import { coverArquivoIds } from '@/lib/produtos/fotoRefs';
 import { pipelineOps } from './pedidoReportPredicates';
 
@@ -70,6 +71,30 @@ export function buildTopProductsPipeline(db: Firestore, filters: OrderReportFilt
   return sharedTopProductsPipeline(orders(db), pipelineOps, filters);
 }
 
+/** One `documents([...])` read of up to `DOCUMENT_READS.size` ids, keyed by document id. */
+async function readProjectedBatch(
+  db: Firestore,
+  collection: string,
+  batch: readonly string[],
+  fields: readonly string[],
+): Promise<Map<string, Record<string, unknown>>> {
+  const documents = new Map<string, Record<string, unknown>>();
+  const snapshot = await execute(
+    db
+      .pipeline()
+      .documents(batch.map((id) => collection + '/' + id))
+      .select(documentId(field('__name__')).as('rowId'), ...fields),
+  );
+  for (const result of snapshot.results) {
+    const data = result.data();
+    if (!validId(data.rowId) || !batch.includes(data.rowId)) {
+      throw new TypeError('Identificador de documento projetado inválido.');
+    }
+    documents.set(data.rowId, data);
+  }
+  return documents;
+}
+
 export async function readProjectedDocuments(
   db: Firestore,
   collection: string,
@@ -78,21 +103,55 @@ export async function readProjectedDocuments(
 ): Promise<Map<string, Record<string, unknown>>> {
   const documents = new Map<string, Record<string, unknown>>();
   await readInBatches(ids, DOCUMENT_READS, async (batch) => {
-    const snapshot = await execute(
-      db
-        .pipeline()
-        .documents(batch.map((id) => collection + '/' + id))
-        .select(documentId(field('__name__')).as('rowId'), ...fields),
-    );
-    for (const result of snapshot.results) {
-      const data = result.data();
-      if (!validId(data.rowId) || !batch.includes(data.rowId)) {
-        throw new TypeError('Identificador de documento projetado inválido.');
-      }
-      documents.set(data.rowId, data);
+    for (const [id, data] of await readProjectedBatch(db, collection, batch, fields)) {
+      documents.set(id, data);
     }
   });
   return documents;
+}
+
+const photoUrl = (url: unknown) =>
+  typeof url === 'string' && /^https?:\/\//.test(url) ? url : null;
+
+/**
+ * The photo `url` of each arquivo id; `null` for a record that is missing, has
+ * no usable url, or that this user may not read.
+ *
+ * One `documents([...])` read per batch, as for the produtos. A batch is allowed
+ * or refused as a whole, so when one is refused its ids are read again ONE BY
+ * ONE — a single record the user may not read then costs that photo, not the
+ * other 29. A user who may read every record never reaches the second pass and
+ * pays no extra read.
+ *
+ * Only `permission-denied` degrades, in both passes; every other error rejects
+ * (root `CLAUDE.md` rule 6).
+ */
+async function readPhotoUrls(
+  db: Firestore,
+  ids: readonly string[],
+): Promise<Map<string, string | null>> {
+  const urls = new Map<string, string | null>();
+  await readInBatches(ids, DOCUMENT_READS, async (batch) => {
+    try {
+      const loaded = await readProjectedBatch(db, ARQUIVOS_COLLECTION, batch, ['url']);
+      for (const id of batch) urls.set(id, photoUrl(loaded.get(id)?.url));
+    } catch (error) {
+      if (!(error instanceof FirebaseError && error.code === 'permission-denied')) throw error;
+      const read = await Promise.all(batch.map((id) => readPhotoUrl(db, id)));
+      batch.forEach((id, index) => urls.set(id, read[index] ?? null));
+    }
+  });
+  return urls;
+}
+
+/** The second pass of {@link readPhotoUrls}: one arquivo, judged on its own. */
+async function readPhotoUrl(db: Firestore, id: string): Promise<string | null> {
+  try {
+    return photoUrl((await getDoc(arquivoCollection.docRef(db, {}, id))).data()?.url);
+  } catch (error) {
+    if (!(error instanceof FirebaseError && error.code === 'permission-denied')) throw error;
+    return null;
+  }
 }
 
 export function loadTopProductsReport(
@@ -144,16 +203,8 @@ async function resolvePhotoUrls(db: Firestore, candidates: ReadonlyMap<string, s
       ),
     ];
     if (next.length > 0) {
-      try {
-        const loaded = await readProjectedDocuments(db, 'arquivos', next, ['url']);
-        for (const id of next) {
-          const url = loaded.get(id)?.url;
-          files.set(id, typeof url === 'string' && /^https?:\/\//.test(url) ? url : null);
-        }
-      } catch (error) {
-        if (!(error instanceof FirebaseError && error.code === 'permission-denied')) throw error;
-        for (const id of next) files.set(id, null);
-      }
+      const loaded = await readPhotoUrls(db, next);
+      for (const id of next) files.set(id, loaded.get(id) ?? null);
     }
     for (const [id, ids] of candidates) {
       if (urls.has(id)) continue;
