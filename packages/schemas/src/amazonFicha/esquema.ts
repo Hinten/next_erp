@@ -186,28 +186,65 @@ export function subEsquemas(
 }
 
 /**
- * The attributes a root-level sub-schema names, in `properties` or `required`, at any depth of
- * conditions, lists of schemas and `$ref`. Each name once, sorted.
+ * A schema and every other one that looks at the SAME value through it, at any depth of conditions,
+ * lists of schemas and `$ref`. Each once, the malformed ones too.
  */
-export function atributosLidos(raiz: unknown, esquema: unknown): readonly string[] {
-  const nomes = new Set<string>();
+function* noMesmoValor(raiz: unknown, esquema: unknown): Generator<unknown> {
   const vistos = new Set<unknown>();
   const pilha: unknown[] = [esquema];
   while (pilha.length > 0) {
     const no = pilha.pop();
-    if (!ehObjetoJson(no) || vistos.has(no)) continue;
+    if (vistos.has(no)) continue;
     vistos.add(no);
+    yield no;
+    if (!ehObjetoJson(no)) continue;
     for (const [palavra, argumento] of Object.entries(no)) {
-      if (palavra === 'required' && ehListaDeTextos(argumento)) {
-        for (const nome of argumento) nomes.add(nome);
-      } else if (palavra === 'properties' && ehObjetoJson(argumento)) {
-        for (const nome of Object.keys(argumento)) nomes.add(nome);
-      } else if (NO_MESMO_VALOR.has(palavra)) {
-        for (const filho of subEsquemas(raiz, palavra, argumento, '#')) pilha.push(filho.no);
-      }
+      if (!NO_MESMO_VALOR.has(palavra)) continue;
+      for (const filho of subEsquemas(raiz, palavra, argumento, '#')) pilha.push(filho.no);
     }
   }
+}
+
+/** The attributes a root-level sub-schema names, in `properties` or `required`. Each once, sorted. */
+export function atributosLidos(raiz: unknown, esquema: unknown): readonly string[] {
+  const nomes = new Set<string>();
+  for (const no of noMesmoValor(raiz, esquema)) {
+    const pedidos = lerPropria(no, 'required');
+    const descritos = lerPropria(no, 'properties');
+    if (ehListaDeTextos(pedidos)) for (const nome of pedidos) nomes.add(nome);
+    if (ehObjetoJson(descritos)) for (const nome of Object.keys(descritos)) nomes.add(nome);
+  }
   return [...nomes].sort();
+}
+
+/** What {@link atributosLidos} reads. */
+const COM_NOME: ReadonlySet<string> = new Set(['required', 'properties']);
+
+/**
+ * Can a root-level sub-schema refuse a draft for something {@link atributosLidos} does not name?
+ * `false` can, and so can `additionalProperties`, `minProperties`, a `const` for the whole draft, and
+ * whatever this validator cannot check.
+ */
+export function pedeSemNome(raiz: unknown, esquema: unknown): boolean {
+  for (const no of noMesmoValor(raiz, esquema)) {
+    // `undefined`: a condition with no `else`.
+    if (no === true || no === undefined) continue;
+    if (!ehObjetoJson(no)) return true;
+    for (const [palavra, argumento] of Object.entries(no)) {
+      const linha = palavraDoEsquema(palavra);
+      if (argumento === undefined || linha === null) continue;
+      // A draft is an object: the rules of a text or of a list ask nothing of it.
+      if (linha?.tipo && linha.tipo !== 'object') continue;
+      if (!linha?.aceita(argumento)) return true;
+      if (palavra === '$ref' && resolverRef(raiz, argumento) === null) return true;
+      if (COM_NOME.has(palavra) || NO_MESMO_VALOR.has(palavra)) continue;
+      // `additionalProperties: true`, and a check every object passes: `type: 'object'`.
+      if (argumento === true) continue;
+      if ('conferir' in linha && linha.conferir(argumento, {}, no) === null) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

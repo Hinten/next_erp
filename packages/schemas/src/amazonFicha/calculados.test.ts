@@ -117,6 +117,49 @@ describe('what depends on a value only the send knows', () => {
     expect(esperam({ if: semRegra, then: { required: estoque } }, { x: 'a' })).toEqual([false]);
   });
 
+  it('a rule that also asks for something without a name is told', () => {
+    const [required, peso] = [['fulfillment_availability'], { required: ['item_package_weight'] }];
+    const espera = (then: unknown, senao?: unknown): boolean => {
+      const se = { if: { required: ['purchasable_offer'] }, then };
+      const { semVeredito } = avaliar(
+        { ...se, ...(senao !== undefined && { else: senao }) },
+        {
+          cor: 'x',
+        },
+      );
+      expect(semVeredito).toHaveLength(1);
+      return semVeredito[0]?.esperaEnvio === true;
+    };
+    // Each of these can refuse what the person typed.
+    for (const mais of [
+      { additionalProperties: false },
+      { additionalProperties: { type: 'string', maxLength: 2 } },
+      { minProperties: 3 },
+      { const: { cor: 'y' } },
+      { type: 'array' },
+      { allOf: [{ additionalProperties: false }] },
+      { anyOf: [{ propertyNames: { maxLength: 3 } }, { required }] },
+      { $ref: '#/$defs/sumido' },
+      { palavraNova: 1 },
+      { not: 'x' },
+    ]) {
+      expect(espera({ required, ...mais }), JSON.stringify(mais)).toBe(false);
+    }
+    expect(espera(false, peso)).toBe(false);
+    expect(espera(peso, false)).toBe(false);
+    // And these ask for nothing: information, what every draft is, and rules of another type.
+    for (const mais of [
+      { title: 'Estoque', $comment: 'x', type: 'object' },
+      { additionalProperties: true },
+      { pattern: 'x', items: false, minItems: 2, minimum: 1 },
+      { properties: { purchasable_offer: { additionalProperties: false, minProperties: 3 } } },
+      { allOf: [true, {}] },
+    ]) {
+      expect(espera({ required, ...mais }), JSON.stringify(mais)).toBe(true);
+    }
+    expect(espera(true, peso)).toBe(true);
+  });
+
   it('told for one reason and not for the other: told', () => {
     const $defs = { espera: { required: ['purchasable_offer'] } };
     const se = { if: { $ref: '#/$defs/espera' } };

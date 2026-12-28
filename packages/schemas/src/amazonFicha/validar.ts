@@ -4,6 +4,7 @@ import {
   ehEsquema,
   ehOutroDocumento,
   palavraDoEsquema,
+  pedeSemNome,
   resolverRef,
 } from './esquema';
 import {
@@ -469,8 +470,11 @@ class Avaliacao {
     // It reads all of `pedidos`, at every level of a nested rule: only when a row waits, and once.
     let soDoEnvio: boolean | null = null;
     const soPedeDoEnvio = (): boolean => {
-      const nomes = atributosLidos(this.chamada.raiz, { allOf: pedidos });
-      return nomes.length > 0 && nomes.every((nome) => this.chamada.desconhecidos.has(nome));
+      const { desconhecidos, raiz } = this.chamada;
+      const pedido = { allOf: pedidos };
+      const nomes = atributosLidos(raiz, pedido);
+      const soEles = nomes.length > 0 && nomes.every((nome) => desconhecidos.has(nome));
+      return soEles && !pedeSemNome(raiz, pedido);
     };
     for (const { veredito, coleta } of ramos) {
       if (veredito !== VEREDITO.incerto) continue;
