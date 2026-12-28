@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   MercadoPagoHttpError,
   MercadoPagoNetworkError,
+  MercadoPagoPathParamError,
   MercadoPagoReauthRequiredError,
   MercadoPagoRequestError,
   MercadoPagoValidationError,
@@ -205,18 +206,22 @@ export function createMercadoPagoApi(config: MercadoPagoApiConfig): MercadoPagoA
 
   return {
     getMe: () => request('GET', '/users/me', mpUserSchema),
-    // The id is a path SEGMENT here, so it is encoded — as `updatePreference`
-    // below does — and can only ever name a payment, never another resource.
-    getPayment: (id) =>
-      request('GET', `/v1/payments/${encodeURIComponent(String(id))}`, mpPaymentSchema),
+    // `async` so a refused id REJECTS rather than throwing at the call site.
+    getPayment: async (id) =>
+      request('GET', `/v1/payments/${segmentoCodificado(id, 'paymentId')}`, mpPaymentSchema),
     createPreference: (body) =>
       request('POST', '/checkout/preferences', mpPreferenceSchema, {
         body: { schema: mpPreferenceRequestSchema, value: body },
       }),
-    updatePreference: (id, patch) =>
-      request('PUT', `/checkout/preferences/${encodeURIComponent(id)}`, mpPreferenceSchema, {
-        body: { schema: mpPreferenceExpireRequestSchema, value: patch },
-      }),
+    updatePreference: async (id, patch) =>
+      request(
+        'PUT',
+        `/checkout/preferences/${segmentoCodificado(id, 'preferenceId')}`,
+        mpPreferenceSchema,
+        {
+          body: { schema: mpPreferenceExpireRequestSchema, value: patch },
+        },
+      ),
     searchPayments: ({ externalReference, offset, limit }) =>
       request('GET', '/v1/payments/search', mpPaymentSearchSchema, {
         query: {
@@ -236,6 +241,24 @@ export function createMercadoPagoApi(config: MercadoPagoApiConfig): MercadoPagoA
 type ZodIssue = z.ZodError['issues'][number];
 
 /** Dot-joined field paths of a failed parse — names, never values (#1015). */
+/**
+ * An id as ONE path segment: percent-encoded, or a
+ * {@link MercadoPagoPathParamError} when no encoding can make it one.
+ *
+ * Encoding keeps every character inside the segment, with three exceptions it
+ * leaves exactly as they are: the empty string, `.` and `..`. None of them
+ * names a payment or a preference, and each changes which path the request is
+ * for, so they are refused here rather than sent. A number must be finite.
+ */
+function segmentoCodificado(valor: string | number, nome: string): string {
+  if (typeof valor === 'number' ? !Number.isFinite(valor) : typeof valor !== 'string') {
+    throw new MercadoPagoPathParamError(nome);
+  }
+  const texto = String(valor);
+  if (texto === '' || texto === '.' || texto === '..') throw new MercadoPagoPathParamError(nome);
+  return encodeURIComponent(texto);
+}
+
 function camposInvalidos(issues: readonly ZodIssue[]): string[] {
   const campos = new Set<string>();
   for (const issue of issues) {

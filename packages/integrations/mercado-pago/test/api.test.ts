@@ -3,6 +3,7 @@ import { TIPO_PAGAMENTO_MP } from '@delfrance/schemas';
 import {
   MercadoPagoHttpError,
   MercadoPagoNetworkError,
+  MercadoPagoPathParamError,
   MercadoPagoReauthRequiredError,
   MercadoPagoRequestError,
   MercadoPagoValidationError,
@@ -123,6 +124,78 @@ describe('createMercadoPagoApi — happy paths', () => {
     const api = createMercadoPagoApi(cfg(fetchMock));
     const me = (await api.getMe()) as Record<string, unknown>;
     expect(me.brand_new_mp_field).toBe(42);
+  });
+});
+
+describe('an id that no encoding can make ONE path segment', () => {
+  const SEM_SEGMENTO: ReadonlyArray<[string, unknown]> = [
+    ['vazio', ''],
+    ['um ponto', '.'],
+    ['dois pontos', '..'],
+    ['null', null],
+    ['undefined', undefined],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ];
+
+  const recusa = async (
+    chamar: (api: ReturnType<typeof createMercadoPagoApi>) => Promise<unknown>,
+  ) => {
+    const fetchMock = vi.fn();
+    const getAccessToken = vi.fn(async () => 'live-token');
+    const api = createMercadoPagoApi(cfg(fetchMock, { getAccessToken }));
+
+    let pendente: Promise<unknown> | undefined;
+    // A refusal REJECTS; it never throws at the call site.
+    expect(() => {
+      pendente = chamar(api);
+    }).not.toThrow();
+    const err = await pendente!.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getAccessToken).not.toHaveBeenCalled();
+    return err;
+  };
+
+  it.each(SEM_SEGMENTO)('getPayment refuses %s', async (_rotulo, id) => {
+    const err = await recusa((api) => api.getPayment(id as string));
+    expect(err).toBeInstanceOf(MercadoPagoPathParamError);
+    expect((err as MercadoPagoPathParamError).param).toBe('paymentId');
+  });
+
+  it.each(SEM_SEGMENTO)('updatePreference refuses %s', async (_rotulo, id) => {
+    const err = await recusa((api) =>
+      api.updatePreference(id as string, {
+        expires: true,
+        expiration_date_to: '2026-09-30T23:59:59.000-03:00',
+        date_of_expiration: '2026-09-30T23:59:59.000-03:00',
+      }),
+    );
+    expect(err).toBeInstanceOf(MercadoPagoPathParamError);
+    expect((err as MercadoPagoPathParamError).param).toBe('preferenceId');
+  });
+
+  // The near-miss half: a dot beside anything else is an ordinary name, and a
+  // percent sign is itself encoded. The right column is written out, not computed.
+  it.each([
+    ['...', '...'],
+    ['.a', '.a'],
+    ['%2e%2e', '%252e%252e'],
+    ['../x', '..%2Fx'],
+    [
+      '1234567-0b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e',
+      '1234567-0b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e',
+    ],
+  ])('still sends %s as the single segment %s', async (id, codificado) => {
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse(PAYMENT),
+    );
+    await createMercadoPagoApi(cfg(fetchMock)).getPayment(id);
+    const url = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(url.pathname).toBe(`/v1/payments/${codificado}`);
+    expect(url.search).toBe('');
   });
 });
 

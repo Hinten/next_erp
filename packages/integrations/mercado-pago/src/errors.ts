@@ -90,6 +90,27 @@ export class MercadoPagoReauthRequiredError extends MercadoPagoError {
   }
 }
 
+/**
+ * An identifier that cannot be ONE path segment of a Mercado Pago URL — empty,
+ * `.` or `..` — refused before any request is built or a token is read.
+ *
+ * Like {@link MercadoPagoRequestError} the failure is ours and nothing was
+ * sent, so `respond.ts` answers it with the generic 500 `MP_ERROR`: the ids
+ * that reach a path come from stored documents and Mercado Pago's own
+ * responses, never from something an operator typed.
+ *
+ * ⚠️ Carries the parameter's NAME and never its VALUE.
+ */
+export class MercadoPagoPathParamError extends MercadoPagoError {
+  constructor(
+    /** Which parameter was refused (`'paymentId'`, `'preferenceId'`). */
+    readonly param: string,
+  ) {
+    super(`Identificador inválido para o Mercado Pago: ${param}.`);
+    this.name = 'MercadoPagoPathParamError';
+  }
+}
+
 /** A network-level failure reaching Mercado Pago (fetch threw). */
 export class MercadoPagoNetworkError extends MercadoPagoError {
   constructor(

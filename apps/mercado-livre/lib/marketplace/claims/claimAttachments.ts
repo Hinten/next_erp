@@ -40,6 +40,7 @@ import {
   type MercadoLivreApi,
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
+  MercadoLivrePathParamError,
 } from '@delfrance/integrations-mercado-livre';
 
 import { type Bucket, putArquivoAdmin } from '../core/arquivoUpload';
@@ -61,7 +62,7 @@ export interface ClaimAttachmentArgs {
 
 export type ClaimAttachmentResult =
   | { ok: true; arquivoOuterRef: string }
-  | { ok: false; skipped: 'http-error' | 'empty-body' };
+  | { ok: false; skipped: 'http-error' | 'empty-body' | 'nome-invalido' };
 
 /**
  * The arquivo doc id — the SAME digest as the attachment mensagem doc id
@@ -109,6 +110,14 @@ export async function ensureClaimAttachmentArquivo(
         { claimId: args.claimId, filename: args.filename, status: err.status },
       );
       return { ok: false, skipped: emptyBody ? 'empty-body' : 'http-error' };
+    }
+    if (err instanceof MercadoLivrePathParamError) {
+      // Deterministic too, and decided before any request: the name ML gave is
+      // not one a file can have. Skip the attachment, never the claim.
+      console.warn('[mercado-livre] skipping a claim attachment with an invalid name', {
+        claimId: args.claimId,
+      });
+      return { ok: false, skipped: 'nome-invalido' };
     }
     if (err instanceof MercadoLivreNetworkError) throw err; // transient — task retry re-lands it
     throw err;

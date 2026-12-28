@@ -58,6 +58,7 @@ import {
   type MercadoLivreApi,
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
+  MercadoLivrePathParamError,
 } from '@delfrance/integrations-mercado-livre';
 
 import { type Bucket, putArquivoAdmin } from '../core/arquivoUpload';
@@ -83,7 +84,7 @@ export interface OrderMessageAttachmentArgs {
 
 export type OrderMessageAttachmentResult =
   | { ok: true; arquivoOuterRef: string }
-  | { ok: false; skipped: 'http-error' | 'empty-body' };
+  | { ok: false; skipped: 'http-error' | 'empty-body' | 'nome-invalido' };
 
 /**
  * The arquivo doc id for one post-sale attachment.
@@ -135,6 +136,14 @@ export async function ensureOrderMessageAttachmentArquivo(
         { packId: args.packId, filename: args.filename, status: err.status },
       );
       return { ok: false, skipped: emptyBody ? 'empty-body' : 'http-error' };
+    }
+    if (err instanceof MercadoLivrePathParamError) {
+      // Deterministic too, and decided before any request: the name ML gave is
+      // not one a file can have. Skip the attachment, never the message.
+      console.warn('[mercado-livre] anexo de mensagem pós-venda com nome inválido — ignorado', {
+        packId: args.packId,
+      });
+      return { ok: false, skipped: 'nome-invalido' };
     }
     // Transient — the Cloud Tasks retry re-lands the whole message.
     if (err instanceof MercadoLivreNetworkError) throw err;

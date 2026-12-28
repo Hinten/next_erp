@@ -5,13 +5,15 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * Repo invariant: no value is interpolated into a Mercado Livre request PATH
- * without going through the segment check or `encodeURIComponent`.
+ * without going through one of the two segment helpers.
  *
  * `packages/integrations/mercado-livre/src/api.ts` builds every URL with
  * `new URL(path, baseUrl)`, which RESOLVES the path. An identifier is therefore
  * only a path segment while it holds nothing the parser reads as structure, and
  * `segmento()` in that file is the one place that decides it. Free text (a SKU,
- * a file name, a message id) is encoded instead.
+ * a file name, a message id) goes through `segmentoCodificado()`, which encodes
+ * it and refuses the three values encoding leaves untouched (empty, `.`, `..`).
+ * A bare `encodeURIComponent` is therefore NOT enough in a path template.
  *
  * ## Why this is a test and not a comment
  *
@@ -39,8 +41,8 @@ const API = 'packages/integrations/mercado-livre/src/api.ts';
 const PERMITIDAS = [
   // The segment check — every identifier.
   'segmento(',
-  // Free text: encoded, never refused.
-  'encodeURIComponent(',
+  // Free text: encoded, and refused when empty or dot-only.
+  'segmentoCodificado(',
   // A module constant, not an input.
   'STOCK_LOCATION_TYPE.',
 ];
@@ -81,6 +83,11 @@ describe('Mercado Livre client — path parameters are validated or encoded', ()
       /^function segmento\(valor: string \| number, nome: string\): string \{$/m,
     );
     expect(source).toContain('const SEGMENTO_DE_CAMINHO = /^[A-Za-z0-9_:-]+$/;');
+    expect(source).toMatch(
+      /^function segmentoCodificado\(valor: string, nome: string\): string \{$/m,
+    );
+    // The encoder is called in exactly one place: inside that helper.
+    expect(source.match(/encodeURIComponent\(/g)).toHaveLength(1);
   });
 
   it('sees a bare interpolation — the case it exists to catch', () => {
@@ -92,11 +99,14 @@ describe('Mercado Livre client — path parameters are validated or encoded', ()
     const ok = interpolacoesDeCaminho(
       [
         "`/items/${segmento(id, 'itemId')}`",
-        '`/messages/${encodeURIComponent(messageId)}`',
+        "`/messages/${segmentoCodificado(messageId, 'messageId')}`",
         '`/stock/type/${STOCK_LOCATION_TYPE.sellerWarehouse}`',
       ].join('\n'),
     );
     expect(ok.map((f) => f.allowed)).toEqual([true, true, true]);
+    // A bare encoder is no longer one of them: it lets `.` and `..` through.
+    const [encoded] = interpolacoesDeCaminho('`/messages/${encodeURIComponent(messageId)}`');
+    expect(encoded).toMatchObject({ allowed: false });
     // Near-miss: the helper named somewhere inside the expression is not enough.
     const [wrapped] = interpolacoesDeCaminho("`/items/${id ?? segmento(outro, 'itemId')}`");
     expect(wrapped).toMatchObject({ allowed: false });
