@@ -298,7 +298,8 @@ export function podeDespacharNoMarketplace(grantedClaim: string | undefined): bo
  * legacy code `M2`). The packing and sales cargos held `M2` in full and
  * `int_frete` (`F0`) as read-only: they bought labels but could not edit the
  * freight configs. `frete.write` alone would grant that edit too (plus the
- * account reconnect and the token read), so it is too wide to be the buy bit.
+ * account reconnect), so it is too wide to be the buy bit. The token itself is
+ * server-only here: no permission bit grants a client `tokenMelEnv`.
  * Both routes write the pedido's `freteInicial`, so `pedido.write` qualifies.
  */
 export function podeComprarEtiqueta(grantedClaim: string | undefined): boolean {

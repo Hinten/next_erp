@@ -2,8 +2,10 @@
 
 /**
  * `useMercadoPagoClient()` — a memoized typed client bound to the current
- * Firebase auth state, talking to the mercado-pago payments backend's own
- * App Hosting deployment. Mirrors `useMercadoLivreClient`
+ * Firebase auth state, talking to the Mercado Pago HTTP API — the public
+ * `mercadoPagoApi` Cloud Function of the `mercado-pago` functions codebase
+ * (`apps/mercado-pago/functions/src/api.ts`), at `NEXT_PUBLIC_MERCADO_PAGO_URL`.
+ * Mirrors `useMercadoLivreClient`
  * (lib/mercado-livre/client.ts): returns `null` while logged out so
  * components can disable their buttons, and passes `() => user.getIdToken()`
  * so token refreshes propagate.
@@ -36,7 +38,13 @@ import {
 import { useAuth } from '@/lib/auth/useAuth';
 import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 
-const DEFAULT_MERCADO_PAGO_URL = 'http://localhost:3007';
+/**
+ * `code` of the error every call throws when this build has no
+ * `NEXT_PUBLIC_MERCADO_PAGO_URL`. There is deliberately no default: the API is a
+ * Cloud Function with no local dev server, and the old `localhost:3007` fallback
+ * turned a missing build variable into an opaque "sem conexão" on every click.
+ */
+export const CODIGO_URL_NAO_CONFIGURADA = 'MP_URL_NAO_CONFIGURADA';
 
 /** Non-2xx response from the mercado-pago backend. */
 export class MercadoPagoClientHttpError extends Error {
@@ -202,6 +210,16 @@ export function createMercadoPagoClient(config: {
     schema: S,
     body?: unknown,
   ): Promise<z.infer<S>> {
+    if (baseUrl === '') {
+      // A build without the variable: say so, instead of fetching a path on the
+      // web's own origin and reporting its HTML 404 as version skew.
+      throw new MercadoPagoClientHttpError(
+        'A integração com o Mercado Pago não está configurada nesta versão do ERP ' +
+          '(NEXT_PUBLIC_MERCADO_PAGO_URL vazia). Avise o suporte.',
+        0,
+        CODIGO_URL_NAO_CONFIGURADA,
+      );
+    }
     let token: string;
     try {
       token = await config.getAuthToken();
@@ -296,8 +314,8 @@ export function createMercadoPagoClient(config: {
     throw new MercadoPagoClientRespostaInvalidaError(
       'O backend do Mercado Pago respondeu num formato que este aplicativo não reconhece. ' +
         `Campos inválidos: ${resumirCampos(leitura.campos)}. Normalmente isso significa que o ` +
-        'backend e esta tela estão em versões diferentes — faça o deploy de ' +
-        '`apps/mercado-pago` e recarregue a página.',
+        'backend e esta tela estão em versões diferentes — faça o deploy das functions ' +
+        '`mercado-pago` e recarregue a página.',
       res.status,
       leitura.campos,
     );
@@ -325,17 +343,29 @@ export function createMercadoPagoClient(config: {
   };
 }
 
+/**
+ * The base URL this page may use for the Mercado Pago API, from the build's
+ * `NEXT_PUBLIC_MERCADO_PAGO_URL`.
+ *
+ * - `''` when the variable is unset or blank. There is no default on purpose
+ *   (see {@link CODIGO_URL_NAO_CONFIGURADA}): the client is still created, and
+ *   every call refuses and names the variable.
+ * - `null` when it is set to an address this page may not send the ID token
+ *   to — an https page and a plain-http or unusable one. Same rule as every
+ *   other channel client (`lib/http/backendUrl.ts`); with no default to fall
+ *   back on, the configured address stands as its own fallback there.
+ */
+export function baseUrlMercadoPago(urlConfigurada: string | undefined): string | null {
+  const configurada = (urlConfigurada ?? '').trim();
+  if (configurada === '') return '';
+  return baseUrlDoBackend('NEXT_PUBLIC_MERCADO_PAGO_URL', configurada, configurada);
+}
+
 export function useMercadoPagoClient(): MercadoPagoClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    // `null` when this page may not send the ID token there (an https page and
-    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
-    const baseUrl = baseUrlDoBackend(
-      'NEXT_PUBLIC_MERCADO_PAGO_URL',
-      process.env.NEXT_PUBLIC_MERCADO_PAGO_URL,
-      DEFAULT_MERCADO_PAGO_URL,
-    );
+    const baseUrl = baseUrlMercadoPago(process.env.NEXT_PUBLIC_MERCADO_PAGO_URL);
     if (baseUrl === null) return null;
     return createMercadoPagoClient({
       baseUrl,

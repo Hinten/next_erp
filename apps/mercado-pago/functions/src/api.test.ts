@@ -2,9 +2,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { ROTA_LINK_PAGAMENTO } from '@delfrance/schemas';
 
 /**
- * `mercadoPagoApi` replaces the `mercado-pago` App Hosting backend, so what is
- * asserted here is the part `apps/web` and Mercado Pago would notice: every App
- * Hosting path still reaches its handler with the same request, unknown paths and
+ * `mercadoPagoApi` replaced the `mercado-pago` App Hosting backend, so what is
+ * asserted here is the part `apps/web` and Mercado Pago would notice: every path
+ * that backend served still reaches its handler with the same request, unknown paths and
  * wrong methods answer instead of hanging, the OAuth callback keeps its 307 and
  * gains no-store / no-referrer, the browser preflight is answered for an allowed
  * origin only, and the deployed function is public, full-CPU and bound to the
@@ -57,7 +57,8 @@ vi.mock('./lib/admin', () => ({ getDb: () => ({ __fake: 'db' }) }));
 
 // Through `./index`, so the export under test is the one that DEPLOYS.
 const { mercadoPagoApi } = await import('./index');
-const { CAMINHO_CALLBACK_OAUTH, ROTAS_API, rotearMercadoPagoApi } = await import('./api');
+const { CABECALHOS_PREFLIGHT, CAMINHO_CALLBACK_OAUTH, ROTAS_API, rotearMercadoPagoApi } =
+  await import('./api');
 const { SEGREDOS_API } = await import('./secrets');
 const { mercadoPagoRedirectUri } = await import('../../lib/payments/mercadoPago');
 
@@ -82,6 +83,13 @@ afterEach(() => {
 describe('rotearMercadoPagoApi', () => {
   it('serves exactly the six App Hosting routes', () => {
     expect(Object.keys(ROTAS_API).sort()).toEqual(ROTAS.map((r) => r.caminho).sort());
+  });
+
+  it("the preflight admits every route's method (#1680)", () => {
+    // Read from ROTAS_API itself, not this file's table: a PUT/DELETE route added
+    // there without widening Allow-Methods is refused by the browser at preflight.
+    const permitidos = (CABECALHOS_PREFLIGHT['Access-Control-Allow-Methods'] ?? '').split(', ');
+    for (const { metodo } of Object.values(ROTAS_API)) expect(permitidos).toContain(metodo);
   });
 
   it.each(ROTAS)(
