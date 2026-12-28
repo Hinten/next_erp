@@ -312,6 +312,10 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   emulator suite covers the write/idempotency and the resolver is unit-tested.
   No self-retrigger (the write lands in a subcollection). Targets the named
   `default` database (gotcha #8).
+  It also opens and closes the `entregaComProblema` avisos
+  (`pedidos/avisoEntregaComProblema.ts`): a Melhor Envio freight entering or leaving
+  `falhaNaEntrega` / `suspenso`. Here and not in `apps/melhor-envio` because an
+  operator's own edit has to close the row too.
 - **`onPagamentoChanged`** / **`onIncidenteChanged`**
   (`onDocumentWrittenWithAuthContext`, both built from
   `makeModificationHistoryTrigger`) — the two covered subcollections of the
