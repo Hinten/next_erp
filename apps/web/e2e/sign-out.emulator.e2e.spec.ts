@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { getAuth } from 'firebase-admin/auth';
-import { ensureTestUser, getApp, grantAllPerms } from '@delfrance/test-fixtures';
+import {
+  type AccessTestActor,
+  cleanupAccessTestActor,
+  createAccessTestActor,
+  db,
+} from '@delfrance/test-fixtures';
 import { draftKey } from '../lib/chat/draft';
 import { COLOR_SCHEME_STORAGE_KEY } from '../lib/theme/colorScheme';
+import { getRunId, workerIndex } from './_helpers/run-id';
 import { cleanupByNamePrefix, e2ePrefix, seedDepositos } from './_helpers/seed-data';
 import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
+import { confirmDelete } from './helpers/object-view';
 import { expectRowVisible } from './helpers/table-view';
 
 /**
@@ -14,32 +20,34 @@ import { expectRowVisible } from './helpers/table-view';
  * The unit tests pin the ORDER of the steps against a stubbed SDK. What only a
  * browser can show is what the SDK and IndexedDB actually do: that the cache
  * database is gone afterwards, and that a second open tab — whose Firestore
- * client the SDK shuts down when the cache is removed — comes back usable.
+ * client the SDK shuts down when the cache is removed — comes back usable, and
+ * that a change still queued on the machine is not thrown away without a question.
  *
  * Its own account, signed in through the form: the run-wide session has a
- * password no spec knows, and the second test has to sign in AGAIN.
+ * password no spec knows, and the second test has to sign in AGAIN. It is the
+ * access fixture's account because the last test deletes a saved record.
  */
 test.describe.serial('Sign-out', () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
   const prefix = e2ePrefix('sign-out');
-  const email = `e2e-user-sign-out-${randomUUID()}@example.com`;
-  const password = randomUUID();
-  let uid: string | undefined;
+  // `e2e-user-` is the shape the access fixture and the stale-user sweep require.
+  const email = `e2e-user-${getRunId()}-sign-out-w${workerIndex()}-${randomUUID()}@example.com`;
+  const password = `E2e!${randomUUID()}`;
+  let actor: AccessTestActor | undefined;
   let seeded = false;
 
   test.beforeAll(async () => {
     readEmulatorAccessConfig();
-    ({ uid } = await ensureTestUser(email, password));
-    await grantAllPerms(email, { extraClaims: { grupoEconomico: 'seed' } });
-    await seedDepositos(prefix, 1);
+    actor = await createAccessTestActor(email, password);
+    await seedDepositos(prefix, 2);
     seeded = true;
   });
 
   test.afterAll(async () => {
     // A failed emulator precondition must not let teardown reach staging.
     if (seeded) await cleanupByNamePrefix('depositos', prefix);
-    if (uid) await getAuth(getApp()).deleteUser(uid);
+    if (actor) await cleanupAccessTestActor(actor);
   });
 
   async function signIn(page: Page): Promise<void> {
@@ -69,6 +77,11 @@ test.describe.serial('Sign-out', () => {
   async function expectDepositoListed(page: Page): Promise<void> {
     await page.goto('/depositos');
     await expectRowVisible(page, `${prefix}-001`);
+  }
+
+  /** Whether the SERVER still holds a depósito, read past the browser. */
+  async function storedOnServer(id: string): Promise<boolean> {
+    return (await db().collection('depositos').doc(id).get()).exists;
   }
 
   test('removes the local cache and the unsent drafts, and keeps preferences', async ({ page }) => {
@@ -126,5 +139,38 @@ test.describe.serial('Sign-out', () => {
     await expect(second).not.toHaveURL(/\/login/, { timeout: 15_000 });
     await expectDepositoListed(second);
     await expectDepositoListed(page);
+  });
+
+  test('asks before discarding a change that has not reached the server, and staying keeps it', async ({
+    page,
+    context,
+  }) => {
+    const id = `${prefix}-002`;
+    await signIn(page);
+    await page.goto(`/depositos/${id}`);
+    await expect(page.getByLabel('Nome', { exact: true })).toHaveValue(id);
+
+    // Firestore unreachable from here on: the deletion is queued on this machine only.
+    const firestore = (url: URL) => url.port === '8080';
+    await context.route(firestore, (route) => route.abort());
+    await confirmDelete(page);
+
+    await signOut(page);
+
+    const dialog = page.getByRole('dialog', { name: 'Há alterações que ainda não foram enviadas' });
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+    await expect(page).not.toHaveURL(/\/login/);
+    expect(await storedOnServer(id)).toBe(true);
+
+    await dialog.getByRole('button', { name: 'Continuar conectado' }).click();
+    await expect(dialog).toBeHidden();
+    await context.unroute(firestore);
+
+    // Staying signed in is what lets the queued change arrive.
+    await expect.poll(() => storedOnServer(id), { timeout: 30_000 }).toBe(false);
+
+    // The near-miss: with nothing left to send, the same click asks nothing.
+    await signOut(page);
+    await expect(page).toHaveURL(/\/login$/, { timeout: 15_000 });
   });
 });

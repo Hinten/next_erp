@@ -14,6 +14,7 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   terminate,
+  waitForPendingWrites,
 } from 'firebase/firestore';
 import { type Functions, connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 import { type FirebaseStorage, getStorage } from 'firebase/storage';
@@ -145,6 +146,9 @@ function cacheChannel(): BroadcastChannel | null {
  *
  * ⚠️ Every OTHER open tab loses its Firestore client when this runs — see
  * {@link cacheChannel}, which is how those tabs recover.
+ *
+ * ⚠️ Changes still waiting to be sent are deleted with the cache. Ask
+ * {@link hasUnsentFirestoreWrites} first and let the operator decide.
  */
 export async function clearFirestoreLocalCache(): Promise<boolean> {
   const current = getFirebaseFirestore();
@@ -162,6 +166,45 @@ export async function clearFirestoreLocalCache(): Promise<boolean> {
     // error, so it must never be handed out again.
     if (db === current) db = undefined;
     cacheChannel()?.postMessage('cleared');
+  }
+}
+
+/**
+ * How long {@link hasUnsentFirestoreWrites} gives a change that is on its way
+ * to arrive before calling it unsent. With a working connection a queued write
+ * is acknowledged well inside this; without one it never is, so the wait needs
+ * a bound, and the bound is how long the operator waits for the answer.
+ */
+export const FIRESTORE_UNSENT_WRITES_TIMEOUT_MS = 2_000;
+
+/**
+ * Whether Firestore still holds changes made on this machine that the server
+ * has not acknowledged — in this tab or any other, since the queue is shared.
+ *
+ * Asked BEFORE a sign-out, for two reasons. {@link clearFirestoreLocalCache}
+ * deletes that queue together with the cached documents, so a change still in
+ * it is gone for good; and the SDK abandons this very question the moment the
+ * signed-in user changes.
+ *
+ * ⚠️ "Could not tell" answers `true`. A wrong `true` costs the operator one
+ * question; a wrong `false` discards their work without a word.
+ */
+export async function hasUnsentFirestoreWrites(): Promise<boolean> {
+  const current = getFirebaseFirestore();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      waitForPendingWrites(current).then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), FIRESTORE_UNSENT_WRITES_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
+    if (!(err instanceof FirebaseError)) throw err;
+    console.warn('[firebase] unsent changes could not be checked', err.code);
+    return true;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

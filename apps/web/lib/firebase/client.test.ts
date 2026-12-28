@@ -11,6 +11,7 @@ const sdk = vi.hoisted(() => ({
   initializeFirestore: vi.fn(),
   terminate: vi.fn(),
   clearIndexedDbPersistence: vi.fn(),
+  waitForPendingWrites: vi.fn(),
 }));
 
 vi.mock('firebase/app', async (importOriginal) => ({
@@ -22,6 +23,7 @@ vi.mock('firebase/firestore', () => ({
   initializeFirestore: sdk.initializeFirestore,
   terminate: sdk.terminate,
   clearIndexedDbPersistence: sdk.clearIndexedDbPersistence,
+  waitForPendingWrites: sdk.waitForPendingWrites,
   connectFirestoreEmulator: vi.fn(),
   persistentLocalCache: vi.fn(() => ({})),
   persistentMultipleTabManager: vi.fn(() => ({})),
@@ -58,6 +60,7 @@ beforeEach(() => {
     sdk.calls.push('clear');
     return Promise.resolve();
   });
+  sdk.waitForPendingWrites.mockReset().mockResolvedValue(undefined);
   vi.stubGlobal('BroadcastChannel', FakeChannel);
 });
 
@@ -130,6 +133,67 @@ describe('clearFirestoreLocalCache', () => {
     expect(settled).toBe('pending');
     await vi.advanceTimersByTimeAsync(1);
     expect(settled).toBe(false);
+  });
+});
+
+describe('hasUnsentFirestoreWrites', () => {
+  it('answers false once Firestore confirms nothing is waiting to be sent', async () => {
+    const client = await loadClient();
+    const db = client.getFirebaseFirestore();
+
+    await expect(client.hasUnsentFirestoreWrites()).resolves.toBe(false);
+
+    expect(sdk.waitForPendingWrites).toHaveBeenCalledWith(db);
+  });
+
+  it('answers true when a queued change is still not acknowledged at the deadline', async () => {
+    vi.useFakeTimers();
+    sdk.waitForPendingWrites.mockImplementation(() => new Promise<void>(() => undefined));
+    const client = await loadClient();
+
+    let answer: boolean | 'pending' = 'pending';
+    void client.hasUnsentFirestoreWrites().then((unsent) => {
+      answer = unsent;
+    });
+
+    await vi.advanceTimersByTimeAsync(client.FIRESTORE_UNSENT_WRITES_TIMEOUT_MS - 1);
+    expect(answer).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answer).toBe(true);
+  });
+
+  // The near-miss: a change that is merely on its way is not "unsent".
+  it('answers false for a change acknowledged just inside the deadline', async () => {
+    vi.useFakeTimers();
+    let acknowledge: () => void = () => undefined;
+    sdk.waitForPendingWrites.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          acknowledge = resolve;
+        }),
+    );
+    const client = await loadClient();
+
+    const answer = client.hasUnsentFirestoreWrites();
+    await vi.advanceTimersByTimeAsync(client.FIRESTORE_UNSENT_WRITES_TIMEOUT_MS - 1);
+    acknowledge();
+
+    await expect(answer).resolves.toBe(false);
+  });
+
+  it('answers true when Firestore cannot say', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    sdk.waitForPendingWrites.mockRejectedValue(new FirebaseError('failed-precondition', 'x'));
+    const client = await loadClient();
+
+    await expect(client.hasUnsentFirestoreWrites()).resolves.toBe(true);
+  });
+
+  it('lets a failure that is not a Firestore one surface', async () => {
+    sdk.waitForPendingWrites.mockRejectedValue(new TypeError('not a firestore error'));
+    const client = await loadClient();
+
+    await expect(client.hasUnsentFirestoreWrites()).rejects.toBeInstanceOf(TypeError);
   });
 });
 
