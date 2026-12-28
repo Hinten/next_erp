@@ -1897,10 +1897,13 @@ models:
   minimum, so it goes out AT the minimum: `unlist_item` → re-create → bind the
   links → `update_stock` with the real number → re-list. Any failure in between
   leaves the listing paused, and a Shopee one says so (`anuncio-pausado`); any
-  other error (Firestore) only logs it. A listing that was already paused stays
-  paused. ⚠️ The next republish finds the new variations in place, so it sends no
-  stock: "Enviar estoque" has to run before the listing is reactivated, which is
-  what that message says.
+  other error (Firestore) only logs it. A pause with no answer (network, unreadable
+  body, Shopee's own server error) counts as paused and the message says «PODE ter
+  ficado»: the next republish would read it as the operator's own and never re-list.
+  A listing that was already paused stays paused. ⚠️ Once the variations were
+  re-created, the next republish finds them in place and sends no stock: "Enviar
+  estoque" has to run before the listing is reactivated, which is what that
+  message says.
 
 ⚠️ The stock is the one read at `preparar`: a sale during the publish can leave it
 behind by that sale, so send the stock again after a re-creation. ⚠️ Not probed:

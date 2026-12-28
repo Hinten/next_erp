@@ -21,7 +21,18 @@
 import { createHash } from 'node:crypto';
 
 import { centavosDeReais } from '@delfrance/core/money';
-import type { ShopeeClient, ShopeeModel } from '@delfrance/integrations-shopee';
+import {
+  SHOPEE_ERROR_KIND,
+  ShopeeApiError,
+  ShopeeApiPartialError,
+  ShopeeConfigError,
+  ShopeeError,
+  shopeeUpdateStockSchema,
+  type ShopeeClient,
+  type ShopeeModel,
+  type ShopeeUpdateStockRequest,
+  type ShopeeUpdateStockResponse,
+} from '@delfrance/integrations-shopee';
 import {
   CODIGO_RECRIAR_VARIACOES_SHOPEE,
   MOTIVO_RECRIACAO_SHOPEE,
@@ -32,6 +43,7 @@ import {
   type RespostaRecriarVariacoesShopee,
 } from '@delfrance/schemas';
 
+import { ehParcialDeclarado } from '../estoque/parcialEstoque';
 import type { LimitesDeVariacaoPreco } from '../precos/constantesPreco';
 import { variacaoSuspeitaDePreco } from '../precos/decisaoPreco';
 import { precoAnteriorDe } from '../precos/leituraPreco';
@@ -149,6 +161,8 @@ export interface ControleDeRecriacao {
    * here on, a failure has to tell the operator. {@link tirarDaVenda} sets it.
    */
   pausado: boolean;
+  /** The pause was sent and nobody knows whether it took: `pausado`, said as «pode ter». */
+  pausaIncerta?: boolean;
 }
 
 export type ResumoDaRecriacao = Omit<RespostaRecriarVariacoesShopee, 'code' | 'motivo'>;
@@ -423,8 +437,22 @@ function estaPausado(controle: ControleDeRecriacao): boolean {
 }
 
 /**
+ * Did the pause fail WITHOUT an answer about the listing? A lost or unreadable
+ * reply, or Shopee's own server error: the listing may be off sale all the same.
+ * Any other answer is a refusal, and our own config error never sent anything.
+ */
+function pausaSemResposta(err: unknown): boolean {
+  if (err instanceof ShopeeApiError) return err.kind === SHOPEE_ERROR_KIND.transient;
+  return err instanceof ShopeeError && !(err instanceof ShopeeConfigError);
+}
+
+/**
  * Make sure the listing is off sale before a sold-out variation goes out at the
  * shop's minimum. A refusal stops the publish with the old variations intact.
+ *
+ * ⚠️ An unknown outcome counts as paused. Told nothing, the operator republishes,
+ * and that run reads the pause as their own: it never puts the listing back on
+ * sale, and reports success.
  *
  * @returns how many calls it made: none when the listing already was paused.
  */
@@ -438,7 +466,17 @@ export async function tirarDaVenda(
     return 0;
   }
   const { itemId } = alvo;
-  const { response } = await client.unlistItem({ item_list: [{ item_id: itemId, unlist: true }] });
+  let resposta: Awaited<ReturnType<ShopeeClient['unlistItem']>>;
+  try {
+    resposta = await client.unlistItem({ item_list: [{ item_id: itemId, unlist: true }] });
+  } catch (err) {
+    if (pausaSemResposta(err)) {
+      controle.pausado = true;
+      controle.pausaIncerta = true;
+    }
+    throw err;
+  }
+  const { response } = resposta;
   if (response.success_list.some((l) => l.item_id === itemId)) {
     controle.pausado = true;
     return 1;
@@ -461,6 +499,29 @@ export async function tirarDaVenda(
 }
 
 /**
+ * `update_stock`'s answer per variation, by either door: Shopee documents a
+ * refusal that carries `failure_list` beside an error, and the client THROWS that
+ * one. Any other error, or one whose body does not read, goes on as it came.
+ */
+async function estoquePorVariacao(
+  client: Pick<ShopeeClient, 'updateStock'>,
+  corpo: ShopeeUpdateStockRequest,
+): Promise<{
+  readonly response: ShopeeUpdateStockResponse['response'];
+  readonly erro: ShopeeApiPartialError | null;
+}> {
+  try {
+    const { response } = await client.updateStock(corpo);
+    return { response, erro: null };
+  } catch (err) {
+    if (!(err instanceof ShopeeApiPartialError) || !ehParcialDeclarado(err)) throw err;
+    const relido = shopeeUpdateStockSchema.safeParse(err.parsed);
+    if (!relido.success) throw err;
+    return { response: relido.data.response, erro: err };
+  }
+}
+
+/**
  * Replace the minimum the sold-out variations were created with by what they
  * really have. ⚠️ Every one must come back in `success_list`: silence is not an
  * acceptance, and the listing is about to sell again.
@@ -474,7 +535,7 @@ export async function enviarEstoqueReal(
 ): Promise<number> {
   const partes = emPartesDeModelos(estoques);
   for (const parte of partes) {
-    const { response } = await client.updateStock({
+    const { response, erro } = await estoquePorVariacao(client, {
       item_id: alvo.itemId,
       stock_list: parte.map((m) => ({
         model_id: m.modelId,
@@ -484,11 +545,15 @@ export async function enviarEstoqueReal(
     const aceitos = new Set(response.success_list.map((l) => l.model_id));
     const recusas = new Map(response.failure_list.map((l) => [l.model_id, l.failed_reason]));
     const faltaram = parte.filter((m) => !aceitos.has(m.modelId) || recusas.has(m.modelId));
-    if (faltaram.length === 0) continue;
+    if (faltaram.length === 0) {
+      // An error that names no variation is still an error.
+      if (erro !== null) throw erro;
+      continue;
+    }
     throw new ShopeePublishRejectedError({
       ...alvo,
       etapa: ETAPA_PUBLICACAO.updateStock,
-      shopeeCode: '',
+      shopeeCode: erro?.code ?? '',
       problemas: faltaram.map((m) => ({
         campo: 'seller_stock',
         motivo: MOTIVO_PROBLEMA_PUBLICACAO.desconhecido,
@@ -501,11 +566,25 @@ export async function enviarEstoqueReal(
   return partes.length;
 }
 
-/** Joins the problems of any failure that leaves the listing paused by this publish. */
-export const PROBLEMA_ANUNCIO_PAUSADO: ProblemaPublicacao = {
+const PROBLEMA_ANUNCIO_PAUSADO: ProblemaPublicacao = {
   campo: 'item_status',
   motivo: MOTIVO_PROBLEMA_PUBLICACAO.anuncioPausado,
   mensagem:
     'O anúncio ficou PAUSADO na Shopee, para não vender variações sem estoque. Republique para ' +
     'tentar de novo e, antes de reativá-lo, use "Enviar estoque".',
 };
+
+const PROBLEMA_PAUSA_INCERTA: ProblemaPublicacao = {
+  campo: 'item_status',
+  motivo: MOTIVO_PROBLEMA_PUBLICACAO.anuncioPausado,
+  mensagem:
+    'O anúncio PODE ter ficado pausado na Shopee: ela não confirmou a pausa, e as variações não ' +
+    'foram trocadas. Confira o anúncio lá e republique. Se ele estiver pausado, reative-o depois: ' +
+    'a republicação não faz isso.',
+};
+
+/** Joins the problems of any failure that leaves, or may leave, the listing off sale. */
+export function problemasDaPausa(controle: ControleDeRecriacao): readonly ProblemaPublicacao[] {
+  if (!controle.pausado) return [];
+  return [controle.pausaIncerta === true ? PROBLEMA_PAUSA_INCERTA : PROBLEMA_ANUNCIO_PAUSADO];
+}
