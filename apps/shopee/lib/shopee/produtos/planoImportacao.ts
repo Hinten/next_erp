@@ -110,6 +110,7 @@ import {
   type MotivoPrecoIgnorado,
   type PaiDoFilhoShopee,
 } from './mapeamento';
+import type { MotivoSemPar } from './resolveProduto';
 import {
   planejarTaxonomia,
   tiersDoItem,
@@ -177,6 +178,8 @@ export interface PreparoFilhoShopee {
    * remaining honest move.
    */
   readonly vinculoDeOutraFamilia: boolean;
+  /** ⚠️ Non-null ⇒ the item is refused — see `resolveProduto.ts`'s `MotivoSemPar`. */
+  readonly semPar: MotivoSemPar | null;
   readonly link: DocumentoLido | null;
   readonly estoque: LinhaEstoqueLida | null;
 }
@@ -536,7 +539,30 @@ function recusar(preparo: PreparoImportacaoShopee): void {
       );
     }
   }
+
+  // 4. A variation that matches nothing in a produto that HAS variations. The
+  //    whole item stops: importing the others would leave the family half linked.
+  const semPar = preparo.filhos.filter((filho) => filho.semPar !== null);
+  if (semPar.length > 0) {
+    const causas = (Object.keys(FRASE_SEM_PAR) as MotivoSemPar[])
+      .filter((motivo) => semPar.some((filho) => filho.semPar === motivo))
+      .map((motivo) => FRASE_SEM_PAR[motivo]);
+    throw new ShopeeImportBlockedError(
+      MOTIVO_IMPORT_BLOQUEADO.variacoesNaoCasam,
+      itemId,
+      `${String(semPar.length)} de ${String(preparo.filhos.length)} variações do anúncio não ` +
+        `casam com as do produto no ERP: ${causas.join('; ')}. Nada foi importado`,
+    );
+  }
 }
+
+/** One operator sentence per {@link MotivoSemPar} — the mechanism, never a name or a sku. */
+const FRASE_SEM_PAR = {
+  'tipos-de-opcao-diferentes':
+    'os tipos de opção (tamanho, cor…) da Shopee e do ERP são diferentes, ou falta a opção no ERP',
+  'mais-de-uma-candidata': 'mais de uma variação do ERP serve para a mesma variação da Shopee',
+  'ja-vinculada': 'a variação do ERP já está vinculada a outra variação da Shopee',
+} as const satisfies Record<MotivoSemPar, string>;
 
 /* -------------------------------------------------------------------------- */
 /*  The plan builder                                                           */

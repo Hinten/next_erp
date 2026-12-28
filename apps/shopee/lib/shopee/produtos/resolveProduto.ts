@@ -34,10 +34,11 @@
  * lexically-first document id wins, one log line says so, and the extra rows
  * stay exactly where they are.
  *
- * ## ⚠️ Two link shapes that refuse the item
+ * ## ⚠️ Two link shapes, and a variation with no match, refuse the item
  *
- * A `prodshopee` found under a produto whose `paiId` is not null, and a
- * `variashopee` whose produto belongs to another family, are both reported as
+ * A `prodshopee` found under a produto whose `paiId` is not null, a
+ * `variashopee` whose produto belongs to another family, and a model that fits
+ * no child of a family that HAS variations ({@link MotivoSemPar}) are reported as
  * FLAGS on the preparo rather than thrown here. The single refusal site is
  * `planejarImportacaoShopee`, which raises them before it builds anything — so
  * there is exactly one place that decides an item is blocked, one vocabulary and
@@ -95,6 +96,7 @@ import {
 
 import { idDoRef } from '../core/vinculosShopee';
 import { INDICES_COMPOSTOS_SHOPEE } from '../pedidos/produtoResolve';
+import { compararEixos, mesmaCombinacaoSemEixos } from './eixosDeVariacao';
 import { ehKitDe, type ItemLido } from './itemLido';
 import type { DocumentoLido } from './planoImportacao';
 import { idProdutoFilhoShopee, idProdutoPaiShopee } from './produtoIds';
@@ -121,12 +123,29 @@ export interface ResolucaoPaiShopee {
   readonly link: DocumentoLido | null;
 }
 
+/**
+ * Why a model matched no child although the family HAS variations, so that
+ * creating one would duplicate what is already there:
+ *
+ *  - `ja-vinculada` — its child is taken by another model of the conta;
+ *  - `tipos-de-opcao-diferentes` — listing and family do not vary over the same
+ *    grupos, and no rule can tell which child it is (`eixosDeVariacao.ts`);
+ *  - `mais-de-uma-candidata` — two or more children fit equally.
+ */
+export type MotivoSemPar = 'ja-vinculada' | 'tipos-de-opcao-diferentes' | 'mais-de-uma-candidata';
+
 /** What one model's cascade settled, minus its stock row. */
 export interface ResolucaoFilhoShopee {
   readonly modelo: ShopeeModel;
   readonly existente: DocumentoLido | null;
   /** ⚠️ The `variashopee` that matched points into ANOTHER family — the item is refused. */
   readonly vinculoDeOutraFamilia: boolean;
+  /**
+   * ⚠️ Non-null ⇒ the item is refused, never created. `null` beside a `null`
+   * {@link existente} is a variation the ERP really lacks. Always `null` on the
+   * kit arm, whose claim check is scoped to its own listing.
+   */
+  readonly semPar: MotivoSemPar | null;
   readonly link: DocumentoLido | null;
 }
 
@@ -562,7 +581,13 @@ function daListagem(
  *     parent's existing children — loaded LAZILY, only once, and only when a
  *     model actually has a resolved combination to compare. A sibling whose own
  *     `variashopee` for this conta names a DIFFERENT model is skipped.
- *  4. create — the caller mints {@link idProdutoFilhoShopee}.
+ *  4. the combination WITHOUT an axis only one side has, when it holds a single
+ *     option there (`eixosDeVariacao.ts`) — ordinary listings only, on EXACTLY
+ *     one child, and in a second pass over what rungs 1–3 left: a weaker rung
+ *     must never take the child a later model owns by an exact one.
+ *  5. create — the caller mints {@link idProdutoFilhoShopee}. ⚠️ Never when the
+ *     family has variations and the miss may be a duplicate: that is
+ *     {@link ResolucaoFilhoShopee.semPar}, and the item is refused.
  *
  * `linkDocIdDaListagem` (step 19, S2C-01) scopes BOTH the rung-2/3 claim check
  * and their link reuse to ONE listing's rows — see {@link daListagem}. The kit
@@ -584,6 +609,7 @@ export async function resolverFilhosDaListagem(
 ): Promise<ResolucaoFilhoShopee[]> {
   const conta = contaRefDe(integracaoId);
   const saida: ResolucaoFilhoShopee[] = [];
+  const idsDoAnuncio = new Set(modelos.map((m) => String(m.model_id)));
 
   let irmaos: Irmao[] | null = null;
   const tomados = new Set<string>();
@@ -599,6 +625,8 @@ export async function resolverFilhosDaListagem(
     let link: LinhaDeLink | null = null;
     let existente: DocumentoLido | null = null;
     let deOutraFamilia = false;
+    /** The child this model fits exists, and another model holds it. */
+    let filhoJaVinculado = false;
 
     if (modelId !== 0) {
       const porLink = await variacaoShopeeLinkCollection
@@ -670,6 +698,11 @@ export async function resolverFilhosDaListagem(
               subcolecao: 'variashopee',
             });
           }
+        } else if (!jaTomado) {
+          // A sku repeated by two LIVE models of this listing proves nothing: the
+          // combination decides. A holder this listing no longer has is a stale
+          // link, and a child beside it would repeat the sku.
+          filhoJaVinculado = !vinculos.some((v) => idsDoAnuncio.has(String(v.raw.model_id)));
         }
       }
     }
@@ -678,8 +711,11 @@ export async function resolverFilhosDaListagem(
     const combo = combos[i]?.variacoesUid ?? null;
     if (existente === null && !deOutraFamilia && combo !== null && combo.length > 0) {
       for (const irmao of await lerIrmaosUmaVez()) {
-        if (tomados.has(irmao.id)) continue;
         if (!sameCombo(irmao.variacoesUid, [...combo])) continue;
+        if (tomados.has(irmao.id)) {
+          filhoJaVinculado = true;
+          continue;
+        }
         // ⚠️ A sibling already claimed by ANOTHER model of this listing is not a
         // candidate. An absent `model_id` answers false — see
         // {@link vinculoNomeiaOutroModelo}. Scoped to this listing when the
@@ -688,7 +724,10 @@ export async function resolverFilhosDaListagem(
           await vinculosDoFilho(db, irmao.id, conta),
           linkDocIdDaListagem,
         );
-        if (vinculos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))) continue;
+        if (vinculos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))) {
+          filhoJaVinculado = true;
+          continue;
+        }
         const produto = await lerProduto(db, irmao.id);
         if (produto === null) continue;
         existente = produto;
@@ -714,8 +753,86 @@ export async function resolverFilhosDaListagem(
       modelo,
       existente,
       vinculoDeOutraFamilia: deOutraFamilia,
+      semPar:
+        linkDocIdDaListagem === null && existente === null && !deOutraFamilia && filhoJaVinculado
+          ? 'ja-vinculada'
+          : null,
       link: comoDocumento(link),
     });
+  }
+
+  if (linkDocIdDaListagem !== null) return saida;
+
+  // ---- rung 4 — the combination without a single-option axis ---------------
+  const combosDoAnuncio = combos.flatMap((c) => (c.variacoesUid?.length ? [c.variacoesUid] : []));
+  for (const [i, resolucao] of saida.entries()) {
+    const combo = combos[i]?.variacoesUid ?? [];
+    if (combo.length === 0) continue;
+    if (resolucao.existente !== null || resolucao.vinculoDeOutraFamilia) continue;
+    if (resolucao.semPar !== null) continue;
+
+    // A child with no combination is no evidence of the family's axes. ALONE it is
+    // the sole member of a simple produto, never a variation; two or more are
+    // variations this listing cannot be compared with.
+    const todos = await lerIrmaosUmaVez();
+    const familia = todos.filter((irmao) => irmao.variacoesUid.length > 0);
+    if (familia.length === 0) {
+      if (todos.length < 2) break;
+      saida[i] = { ...resolucao, semPar: 'tipos-de-opcao-diferentes' };
+      continue;
+    }
+    const comparacao = compararEixos(
+      combosDoAnuncio,
+      familia.map((irmao) => irmao.variacoesUid),
+    );
+    // Equal axes and no exact match: a variation the ERP really lacks.
+    if (comparacao.tipo === 'iguais') break;
+
+    const candidatos =
+      comparacao.tipo === 'dispensa'
+        ? familia.filter((irmao) =>
+            mesmaCombinacaoSemEixos(combo, irmao.variacoesUid, comparacao.eixos),
+          )
+        : [];
+    const [unico] = candidatos;
+    if (unico === undefined) {
+      saida[i] = { ...resolucao, semPar: 'tipos-de-opcao-diferentes' };
+      continue;
+    }
+    if (candidatos.length > 1) {
+      saida[i] = { ...resolucao, semPar: 'mais-de-uma-candidata' };
+      continue;
+    }
+
+    // The same two guards as rungs 2 and 3.
+    const modelId = typeof resolucao.modelo.model_id === 'number' ? resolucao.modelo.model_id : 0;
+    const vinculos = tomados.has(unico.id) ? [] : await vinculosDoFilho(db, unico.id, conta);
+    const produto =
+      tomados.has(unico.id) || vinculos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))
+        ? null
+        : await lerProduto(db, unico.id);
+    if (produto === null) {
+      // Taken, or deleted since the siblings were read: either way, never create.
+      saida[i] = { ...resolucao, semPar: 'ja-vinculada' };
+      continue;
+    }
+    tomados.add(produto.id);
+    saida[i] = {
+      ...resolucao,
+      existente: produto,
+      // Never for `model_id: 0`, as on rung 2.
+      link:
+        modelId === 0
+          ? null
+          : comoDocumento(
+              escolherLink(vinculos, {
+                integracaoId,
+                modelId,
+                produtoId: unico.id,
+                subcolecao: 'variashopee',
+              }),
+            ),
+    };
   }
 
   return saida;

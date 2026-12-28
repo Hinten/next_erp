@@ -429,6 +429,7 @@ describe('resolverFilhosDaListagem — os quatro degraus', () => {
       modelo: expect.objectContaining({ model_id: MODEL_ID }),
       existente: null,
       vinculoDeOutraFamilia: false,
+      semPar: null,
       link: null,
     });
     expect(idDoFilhoPlanejado(PAI, MODEL_ID)).toBe(idProdutoFilhoShopee(PAI, MODEL_ID));
@@ -592,6 +593,200 @@ describe('os irmãos são lidos uma única vez, e só quando servem', () => {
 
     expect(rs.map((r) => r.existente?.id)).toEqual(['f-a', 'f-b']);
     expect(consultasDeIrmaos(db)).toHaveLength(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  4b. O degrau dos EIXOS, e a recusa no lugar da duplicata                    */
+/* -------------------------------------------------------------------------- */
+
+describe('resolverFilhosDaListagem — degrau 4: um eixo de UMA opção não separa', () => {
+  const uid = (grupo: string, variante: string) =>
+    `documents/grupoDeVariacoes/${grupo}/variacoes/${variante}`;
+  const P = uid('tam', 'p');
+  const M = uid('tam', 'm');
+  const G = uid('tam', 'g');
+  const VERDE = uid('cor', 'verde');
+  const AZUL = uid('cor', 'azul');
+
+  const semear = (db: FakeDb, filhos: Record<string, string[]>) => {
+    for (const [id, variacoesUid] of Object.entries(filhos)) {
+      semearProduto(db, id, { paiId: PAI, sku: `ERP-${id}`, variacoesUid });
+    }
+  };
+  const resolver = (db: FakeDb, combos: string[][], escopo: string | null = null) =>
+    resolverFilhosDaListagem(
+      asDb(db),
+      INTEGRACAO,
+      PAI,
+      true,
+      combos.map((_, i) => modelo({ model_id: 11 * (i + 1), model_sku: `SHOPEE-${String(i)}` })),
+      combos.map((c) => combo(...c)),
+      escopo,
+    );
+  const ids = (rs: Awaited<ReturnType<typeof resolver>>) => rs.map((r) => r.existente?.id ?? null);
+  const motivos = (rs: Awaited<ReturnType<typeof resolver>>) => rs.map((r) => r.semPar);
+
+  it('a Shopee só tem tamanho, o ERP tem tamanho + UMA cor: todos casam', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE], 'f-m': [M, VERDE], 'f-g': [G, VERDE] });
+
+    const rs = await resolver(db, [[P], [M], [G]]);
+
+    expect(ids(rs)).toEqual(['f-p', 'f-m', 'f-g']);
+    expect(motivos(rs)).toEqual([null, null, null]);
+    expect(rs[0]!.existente?.updateTime).toBe(carimboDe(db, 'f-p'));
+    expect(db.writes).toEqual([]);
+  });
+
+  it('o contrário também: a cor única só existe na Shopee', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P], 'f-m': [M] });
+    expect(
+      ids(
+        await resolver(db, [
+          [P, VERDE],
+          [M, VERDE],
+        ]),
+      ),
+    ).toEqual(['f-p', 'f-m']);
+  });
+
+  it('reaproveita o vínculo do filho que não nomeia outro modelo', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+    db.seed('produtos/f-p/variashopee/var-sem-modelo', { contaVariacaoShopeeOuterRef: REF_CONTA });
+
+    const [r] = await resolver(db, [[P]]);
+    expect(r!.existente?.id).toBe('f-p');
+    expect(r!.link?.id).toBe('var-sem-modelo');
+  });
+
+  it('⛔ NEAR-MISS: DUAS cores no ERP ⇒ nenhum casa, e o motivo sai em todos', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-pv': [P, VERDE], 'f-pa': [P, AZUL] });
+
+    const rs = await resolver(db, [[P], [M]]);
+    expect(ids(rs)).toEqual([null, null]);
+    expect(motivos(rs)).toEqual(['tipos-de-opcao-diferentes', 'tipos-de-opcao-diferentes']);
+  });
+
+  it('⛔ NEAR-MISS: dois filhos servem para o mesmo modelo ⇒ `mais-de-uma-candidata`', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P], 'f-pv': [P, VERDE] });
+
+    const rs = await resolver(db, [[P, AZUL]]);
+    // `cor` está dos dois lados: comparada, e azul ≠ verde — uma combinação nova.
+    expect(motivos(rs)).toEqual([null]);
+
+    const semCor = await resolver(db, [[P]]);
+    // O exato vence antes do degrau fraco.
+    expect(ids(semCor)).toEqual(['f-p']);
+
+    const db2 = new FakeDb();
+    semear(db2, { 'f-1': [M, VERDE], 'f-2': [VERDE, M] });
+    const rs2 = await resolver(db2, [[M]]);
+    expect(ids(rs2)).toEqual([null]);
+    expect(motivos(rs2)).toEqual(['mais-de-uma-candidata']);
+  });
+
+  it('⛔ NEAR-MISS: o filho já vinculado a OUTRO modelo não é tomado nem duplicado', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+    semearLinkDaVariacao(db, { produtoId: 'f-p', modelId: OUTRO_MODEL_ID });
+
+    const rs = await resolver(db, [[P]]);
+    expect(ids(rs)).toEqual([null]);
+    expect(motivos(rs)).toEqual(['ja-vinculada']);
+  });
+
+  it('o mesmo pela combinação EXATA e pelo SKU: recusa em vez de criar ao lado', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+    semearLinkDaVariacao(db, { produtoId: 'f-p', modelId: OUTRO_MODEL_ID });
+    expect(motivos(await resolver(db, [[P, VERDE]]))).toEqual(['ja-vinculada']);
+
+    const [porSku] = await resolverFilhosDaListagem(
+      asDb(db),
+      INTEGRACAO,
+      PAI,
+      true,
+      [modelo({ model_id: 11, model_sku: 'ERP-f-p' })],
+      [combo()],
+      null,
+    );
+    expect(porSku!.semPar).toBe('ja-vinculada');
+  });
+
+  it('⛔ NEAR-MISS: um sku repetido por dois modelos VIVOS do anúncio não é motivo', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P] });
+    semearLinkDaVariacao(db, { produtoId: 'f-p', modelId: 11 });
+
+    const rs = await resolverFilhosDaListagem(
+      asDb(db),
+      INTEGRACAO,
+      PAI,
+      true,
+      [modelo({ model_id: 11 }), modelo({ model_id: 22, model_sku: 'ERP-f-p' })],
+      [combo(P), combo(M)],
+      null,
+    );
+    expect(ids(rs)).toEqual(['f-p', null]);
+    expect(motivos(rs)).toEqual([null, null]);
+  });
+
+  it('⛔ NEAR-MISS: um tamanho NOVO com os mesmos eixos continua sendo criado', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE], 'f-m': [M, VERDE] });
+
+    const rs = await resolver(db, [
+      [P, VERDE],
+      [M, VERDE],
+      [G, VERDE],
+    ]);
+    expect(ids(rs)).toEqual(['f-p', 'f-m', null]);
+    expect(motivos(rs)).toEqual([null, null, null]);
+  });
+
+  it('⛔ um tamanho que falta no ERP, com eixos DIFERENTES, recusa só ele', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+
+    const rs = await resolver(db, [[P], [M]]);
+    expect(ids(rs)).toEqual(['f-p', null]);
+    expect(motivos(rs)).toEqual([null, 'tipos-de-opcao-diferentes']);
+  });
+
+  it('o filho de um modelo POSTERIOR, dele por vínculo, não é tomado pelo degrau fraco', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+    semearLinkDaVariacao(db, { produtoId: 'f-p', modelId: 22 });
+
+    const rs = await resolver(db, [[P], [P]]);
+    expect(ids(rs)).toEqual([null, 'f-p']);
+    expect(motivos(rs)).toEqual(['ja-vinculada', null]);
+  });
+
+  it('um filho ÚNICO sem combinação (produto simples) não bloqueia; DOIS bloqueiam', async () => {
+    const db = new FakeDb();
+    semear(db, { unico: [] });
+    expect(motivos(await resolver(db, [[P], [M]]))).toEqual([null, null]);
+
+    semear(db, { segundo: [] });
+    expect(motivos(await resolver(db, [[P], [M]]))).toEqual([
+      'tipos-de-opcao-diferentes',
+      'tipos-de-opcao-diferentes',
+    ]);
+  });
+
+  it('⛔ o braço dos KITS nativos não ganha o degrau nem o motivo', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+
+    const rs = await resolver(db, [[P]], 'link-do-kit');
+    expect(ids(rs)).toEqual([null]);
+    expect(motivos(rs)).toEqual([null]);
   });
 });
 

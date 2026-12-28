@@ -214,6 +214,7 @@ export async function lerPreparo(
       modelo: resolucao.modelo,
       existente: resolucao.existente,
       vinculoDeOutraFamilia: resolucao.vinculoDeOutraFamilia,
+      semPar: resolucao.semPar,
       link: resolucao.link,
       estoque: await lerLinhaDeEstoque(db, filhoId, deps.depositoOuterRef),
     });
