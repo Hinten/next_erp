@@ -53,7 +53,7 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { arquivoCollection } from '@delfrance/data/admin/collections';
-import { filetypeFromMime, toOuterRef } from '@delfrance/schemas';
+import { filetypeFromMime, MERCADO_LIVRE_STORAGE_ROOT, toOuterRef } from '@delfrance/schemas';
 import {
   type MercadoLivreApi,
   MercadoLivreHttpError,
@@ -146,7 +146,7 @@ export async function ensureOrderMessageAttachmentArquivo(
     db: deps.db,
     bucket: deps.bucket,
     docId,
-    storagePath: `mercado-livre/${args.contaId}/packs/${args.packId}/${args.filename}`,
+    storagePath: `${MERCADO_LIVRE_STORAGE_ROOT}/${args.contaId}/packs/${args.packId}/${args.filename}`,
     bytes: download.bytes,
     contentType,
     filetype: filetypeFromMime(contentType),

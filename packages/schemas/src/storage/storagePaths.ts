@@ -20,6 +20,19 @@ export const STORAGE_ROOT = {
   chat: 'chat',
 } as const;
 
+/**
+ * Root of the attachments downloaded from Mercado Livre: post-sale messages
+ * (`mercado-livre/<contaId>/packs/<packId>/<filename>`) and claims
+ * (`mercado-livre/<contaId>/claims/<claimId>/<filename>`). Named here so the two
+ * writers in `apps/mercado-livre` and the file-record classifier
+ * (`./arquivoAcesso`) build the root from ONE constant: a writer that spelled it
+ * differently would store files the classifier does not recognise.
+ *
+ * Kept out of {@link STORAGE_ROOT} on purpose: that map is indexed by owner
+ * collection, and this root has no path builder or sweep of its own here.
+ */
+export const MERCADO_LIVRE_STORAGE_ROOT = 'mercado-livre';
+
 export const PRODUTO_SUBDIR = {
   originals: 'originals',
   derivatives: 'derivatives',

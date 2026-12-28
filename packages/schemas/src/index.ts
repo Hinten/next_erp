@@ -1779,9 +1779,27 @@ export {
   type ExternalId,
 } from './storage/arquivo';
 export { arquivoIdDaRefDeMidia } from './storage/refDeMidia';
+export {
+  ARQUIVO_ACESSO,
+  ARQUIVO_ACESSO_VALUES,
+  ARQUIVO_ACESSO_FIELD,
+  ARQUIVO_ACESSO_CAMPOS_LIDOS,
+  ARQUIVO_ID_DE_MENSAGEM_PADROES,
+  ARQUIVO_RAIZES_DE_MENSAGEM,
+  ARQUIVO_PASTA_DE_MENSAGEM_PADRAO,
+  ARQUIVO_PASTA_EXATA_QUE_CONFIRMA_ID,
+  ARQUIVO_PASTA_QUE_CONFIRMA_ID_PADRAO,
+  arquivoIdDeMensagem,
+  arquivoPastaDeMensagem,
+  arquivoPastaConfirmaIdDeMensagem,
+  arquivoDeMensagem,
+  type ArquivoAcesso,
+  type ArquivoDadosDeAcesso,
+} from './storage/arquivoAcesso';
 
 export {
   STORAGE_ROOT,
+  MERCADO_LIVRE_STORAGE_ROOT,
   PRODUTO_SUBDIR,
   PRODUCT_IMAGE_VARIANTS,
   DERIVATIVE_EXT,
