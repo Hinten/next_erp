@@ -24,6 +24,8 @@ import { type CaminhoFichaAmazon, NIVEL_FICHA_AMAZON, type NivelFichaAmazon } fr
 export const tipoProblemaFichaAmazonSchema = z.enum([
   /** A rule of the product type's schema. */
   'regra',
+  /** The validator misses a value the ERP computes. Never in the browser, where those rules wait. */
+  'calculo-ausente',
   /** A stored value nobody can read: it must be filled in again. */
   'ilegivel',
   /** Amazon requires a field it does not describe. */
@@ -56,6 +58,7 @@ export type TipoProblemaFichaAmazon = z.infer<typeof tipoProblemaFichaAmazonSche
 /** Named members of {@link tipoProblemaFichaAmazonSchema} — see `delfrance/prefer-schema-enum`. */
 export const TIPO_PROBLEMA_FICHA_AMAZON = {
   regra: 'regra',
+  calculoAusente: 'calculo-ausente',
   ilegivel: 'ilegivel',
   semCampo: 'sem-campo',
   naoEnviado: 'nao-enviado',
@@ -254,7 +257,10 @@ function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaF
     const { comoCorrigir, falta, superado } = igual.superado ? problema : igual;
     // The parent can be of another type, without a field its variations have.
     const maisMarcas = problema.atributos.length > igual.atributos.length ? problema : igual;
-    const { atributos, ordem, secao } = maisMarcas;
+    const { atributos } = maisMarcas;
+    // With its schema not loaded a listing marks all of them, and only another one knows the section.
+    const { ordem, secao } =
+      [maisMarcas, igual, problema].find((dela) => dela.secao !== null) ?? maisMarcas;
     const atual = { ...comRespostas(igual, [problema]), comoCorrigir, falta, superado };
     porId.set(problema.id, { ...atual, atributos, ordem, secao, chaves });
   }
@@ -283,17 +289,20 @@ function semEco(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFic
     ),
   );
   const semValor = new Set(
-    problemas
-      // With no file there is no photo to send. Amazon's own "missing" can still be another photo.
-      .filter(({ tipo }) => DIZEM_QUE_FALTA.has(tipo) || tipo === T.fotoSemArquivo)
-      .flatMap(marcadosPor),
+    problemas.filter(({ tipo }) => DIZEM_QUE_FALTA.has(tipo)).flatMap(marcadosPor),
+  );
+  const semArquivo = new Set(
+    problemas.filter(({ tipo }) => tipo === T.fotoSemArquivo).flatMap(marcadosPor),
   );
   return problemas.flatMap((problema) => {
     const { amazon, atributos, chave, destino, falta, tipo } = problema;
-    // On the server the validator sees that a computed value is not there, and the produto's row
-    // says why.
-    if (tipo === T.regra && destino.tipo === 'produto') {
-      return marcadosPor(problema).every((texto) => semValor.has(texto)) ? [] : [problema];
+    // On the server the validator checks the computed values too, and the produto's row says what
+    // one lacks. A photo with no file only says why there is NO main photo: when there is one, the
+    // photo with no file is another. Amazon's own "missing" can be another photo too.
+    if (destino.tipo === 'produto' && (tipo === T.regra || tipo === T.calculoAusente)) {
+      const explicado = (texto: string): boolean =>
+        semValor.has(texto) || (tipo === T.calculoAusente && semArquivo.has(texto));
+      return marcadosPor(problema).every(explicado) ? [] : [problema];
     }
     if (!falta || tipo === T.amazonFalta || atributos.length === 0) return [problema];
     const todosTem = (outro: TipoProblemaFichaAmazon): boolean =>

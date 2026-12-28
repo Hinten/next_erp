@@ -530,7 +530,8 @@ describe('what the ERP computes', () => {
     const esquema = { properties, required: ['item_package_weight'] };
     expect(linhas(esquema)).toEqual([]);
     expect(linha(esquema, { noServidor: true })).toMatchObject({
-      ...{ falta: false, atributos: ['item_package_weight'], titulo: 'Peso' },
+      ...{ tipo: T.calculoAusente, falta: false },
+      ...{ atributos: ['item_package_weight'], titulo: 'Peso' },
       destino: { tipo: 'produto', calculo: CALCULO_AMAZON.pacote, produtoIds: [] },
       comoCorrigir: 'Este valor vem do produto. Corrija no produto.',
     });

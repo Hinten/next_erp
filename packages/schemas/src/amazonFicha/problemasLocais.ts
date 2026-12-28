@@ -208,9 +208,11 @@ export function problemasLocaisAmazon({
     }
     if (calculo !== null) {
       // Whatever is wrong in it, and whatever the draft still has under its name.
+      const ausente = soFalta(erro) && lugares.every(({ length }) => length === 1);
       return linha(
         { tipo: 'produto', calculo, produtoIds: [] },
         {
+          tipo: ausente ? T.calculoAusente : T.regra,
           titulo: tituloDoAtributo(atributo),
           comoCorrigir: 'Este valor vem do produto. Corrija no produto.',
           mesma: [atributo],
