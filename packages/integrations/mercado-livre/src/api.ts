@@ -6,6 +6,7 @@ import {
   MercadoLivreHttpError,
   MercadoLivreLabelUnavailableError,
   MercadoLivreNetworkError,
+  MercadoLivrePathParamError,
   MercadoLivreReauthRequiredError,
   MercadoLivreValidationError,
 } from './errors';
@@ -135,6 +136,45 @@ import {
   userProductStockSchema,
   userSchema,
 } from './types';
+
+/**
+ * The only characters an identifier may carry into a request PATH: ASCII
+ * letters, digits, `_`, `-` and `:`.
+ *
+ * Every id Mercado Livre issues fits — `MLB1234`, `MLBU123`, `MLB123-ITM`,
+ * `MLB-T_SHIRTS`, a size-chart row's `<chartId>:<n>`, `PDD9939`, and the
+ * all-digit order / shipment / claim / family keys. None of the characters
+ * that mean something to a URL parser does: `/`, `\`, `.`, `?`, `#`, `%`,
+ * whitespace.
+ */
+const SEGMENTO_DE_CAMINHO = /^[A-Za-z0-9_:-]+$/;
+
+/**
+ * `valor` as ONE path segment, or a {@link MercadoLivrePathParamError}.
+ *
+ * `buildUrl` hands the path to `new URL(path, baseUrl)`, which RESOLVES it, so
+ * an identifier is only a segment while it holds nothing the parser reads as
+ * structure. This is the single place that decides it; every path template in
+ * this file interpolates either through here or through `encodeURIComponent`
+ * (free text: a SKU, a file name, a message id) —
+ * `packages/config-eslint/rules/mercado-livre-path-params.test.js` reads this
+ * file and fails on an interpolation that does neither.
+ *
+ * ⚠️ An allow-list, not an encoder. Encoding would turn a malformed id into a
+ * well-formed request for some OTHER resource name; refusing keeps the failure
+ * here, typed, before a token is read or a request is sent.
+ *
+ * ⚠️ A number goes through the same test as text, so `NaN`, `Infinity`, a
+ * fraction and anything `String()` renders in exponent form are refused too.
+ */
+function segmento(valor: string | number, nome: string): string {
+  if (typeof valor === 'number' ? !Number.isFinite(valor) : typeof valor !== 'string') {
+    throw new MercadoLivrePathParamError(nome);
+  }
+  const texto = String(valor);
+  if (!SEGMENTO_DE_CAMINHO.test(texto)) throw new MercadoLivrePathParamError(nome);
+  return texto;
+}
 
 const DEFAULT_USER_AGENT = '@delfrance/erp-next';
 const DEFAULT_MAX_RETRIES = 3;
@@ -1031,8 +1071,11 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     shipmentId: number | string,
     xml: string,
   ): Promise<MlShipmentInvoice> {
+    // The URL first: a refused id must not cost a token read.
+    const url = buildUrl(`/shipments/${segmento(shipmentId, 'shipmentId')}/invoice_data`, {
+      siteId: 'MLB',
+    });
     const token = await config.getAccessToken();
-    const url = buildUrl(`/shipments/${shipmentId}/invoice_data`, { siteId: 'MLB' });
     const res = await fetchWithNetworkRetry(
       url,
       {
@@ -1150,13 +1193,15 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
    * Binary download for claim-message attachments. The token rides the Bearer
    * header — NEVER the legacy `access_token` query param.
    */
-  function downloadClaimAttachment(
+  // `async` so a refused `claimId` REJECTS rather than throwing at the call
+  // site — the same reason every path-taking method below is `async`.
+  async function downloadClaimAttachment(
     claimId: number,
     filename: string,
   ): Promise<MlAttachmentDownload> {
     return downloadAnexo(
       buildUrl(
-        `/post-purchase/v1/claims/${claimId}/attachments/${encodeURIComponent(filename)}/download`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/attachments/${encodeURIComponent(filename)}/download`,
       ),
     );
   }
@@ -1203,14 +1248,20 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       if (!res.ok) throw await responseError(res, { method: 'POST', url }, token);
       return parseTestUser(await res.text());
     },
-    getUser: (id) => request('GET', `/users/${id}`, userSchema),
-    getItem: (id) =>
-      request('GET', `/items/${id}`, itemSchema, { query: { include_attributes: 'all' } }),
+    getUser: async (id) => request('GET', `/users/${segmento(id, 'userId')}`, userSchema),
+    getItem: async (id) =>
+      request('GET', `/items/${segmento(id, 'itemId')}`, itemSchema, {
+        query: { include_attributes: 'all' },
+      }),
     // `-L` in ML's documented curl: this resource REDIRECTS, and `fetch` follows
     // redirects by default, so nothing extra is needed here — noted because the
     // docs make a point of the flag and its absence looks like an omission.
-    getLastModeration: (referenceId) =>
-      request('GET', `/moderations/last_moderation/${referenceId}`, mlModerationsSchema),
+    getLastModeration: async (referenceId) =>
+      request(
+        'GET',
+        `/moderations/last_moderation/${segmento(referenceId, 'referenceId')}`,
+        mlModerationsSchema,
+      ),
     // `async` so the refusal below REJECTS rather than throwing synchronously:
     // the signature promises a `Promise`, and a caller writing
     // `getItemsByIds(x).catch(…)` would otherwise take an uncaught exception at
@@ -1225,6 +1276,10 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
           `multiget aceita no máximo ${String(ML_MULTIGET_MAX_IDS)} ids (recebeu ${String(ids.length)})`,
         );
       }
+      // EVERY id before ANY read. The workers below start in parallel, so a
+      // check made per read would let a valid sibling's request leave before
+      // the refusal of a malformed one is seen.
+      const idsSeguros = ids.map((id) => segmento(id, 'itemId'));
       // ML retired `GET /items?ids=` for this application (2026-12-21: every
       // call answered 403 ResourceDeprecated or 429 local_rate_limited, while
       // `GET /items/{id}` kept answering 200). Read each id on its own and
@@ -1237,7 +1292,12 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
         try {
           return {
             code: 200,
-            body: await request('GET', `/items/${id}`, itemsMultigetBodySchema, opts),
+            body: await request(
+              'GET',
+              `/items/${segmento(id, 'itemId')}`,
+              itemsMultigetBodySchema,
+              opts,
+            ),
           };
         } catch (err) {
           // A missing item was a per-entry 404 inside the Multiget; keep it one.
@@ -1260,7 +1320,7 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
         while (!falhou && proximo < ids.length) {
           const indice = proximo++;
           try {
-            out[indice] = await lerUm(ids[indice]!);
+            out[indice] = await lerUm(idsSeguros[indice]!);
           } catch (err) {
             falhou = true;
             throw err;
@@ -1272,23 +1332,34 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       );
       return out;
     },
-    getPrices: (itemId) => request('GET', `/items/${itemId}/prices`, itemPricesSchema),
-    getOrder: (id) => request('GET', `/orders/${id}`, orderSchema),
+    getPrices: async (itemId) =>
+      request('GET', `/items/${segmento(itemId, 'itemId')}/prices`, itemPricesSchema),
+    getOrder: async (id) => request('GET', `/orders/${segmento(id, 'orderId')}`, orderSchema),
     getOrderResponse: async (id) => {
-      const { data, status } = await requestWithStatus('GET', `/orders/${id}`, orderSchema);
+      const { data, status } = await requestWithStatus(
+        'GET',
+        `/orders/${segmento(id, 'orderId')}`,
+        orderSchema,
+      );
       return { order: data, complete: status === 200 };
     },
-    getPack: (id) => request('GET', `/packs/${id}`, packSchema),
+    getPack: async (id) => request('GET', `/packs/${segmento(id, 'packId')}`, packSchema),
     searchOrders: (params) =>
       request('GET', '/orders/search', orderSearchSchema, { query: params }),
 
-    getPayment: (paymentId) => request('GET', `/collections/${paymentId}`, mlPaymentSchema),
+    getPayment: async (paymentId) =>
+      request('GET', `/collections/${segmento(paymentId, 'paymentId')}`, mlPaymentSchema),
     getShipment: async (shipmentId) => {
-      const shipment = await request('GET', `/shipments/${shipmentId}`, mlShipmentSchema, {
-        // Mandatory on shipments requests as of 2025-10-12, and it selects the
-        // body `mlShipmentSchema` types — see that schema for what moved (#957).
-        headers: { 'x-format-new': 'true' },
-      });
+      const shipment = await request(
+        'GET',
+        `/shipments/${segmento(shipmentId, 'shipmentId')}`,
+        mlShipmentSchema,
+        {
+          // Mandatory on shipments requests as of 2025-10-12, and it selects the
+          // body `mlShipmentSchema` types — see that schema for what moved (#957).
+          headers: { 'x-format-new': 'true' },
+        },
+      );
       // The single choke point every shipment passes through, so this is where
       // the "is ML still serving the legacy body?" observation belongs. It is
       // what lets the compat fallbacks be deleted on evidence rather than on a
@@ -1296,86 +1367,125 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       registrarFormatoDoEnvio(shipment);
       return shipment;
     },
-    getShipmentCarrier: (shipmentId) =>
-      request('GET', `/shipments/${shipmentId}/carrier`, mlShipmentCarrierSchema, {
-        headers: { 'x-format-new': 'true' },
-      }),
-    getShipmentPayments: (shipmentId) =>
-      request('GET', `/shipments/${shipmentId}/payments`, mlShipmentPaymentsSchema, {
-        // Same mandate; this resource's body is unchanged by it (ML's own curl
-        // example for it carries the header).
-        headers: { 'x-format-new': 'true' },
-      }),
-    getShipmentCosts: (shipmentId) =>
-      request('GET', `/shipments/${shipmentId}/costs`, mlShipmentCostsSchema, {
-        // ML's own curl for this resource carries it. NOT `X-Costos-New: true` —
-        // that is legacy's 2018-era header (`api.dart:1649`) and appears nowhere
-        // in the current docs (#957).
-        headers: { 'x-format-new': 'true' },
-      }),
-    getShipmentOrders: (shipmentId) =>
-      request('GET', `/shipments/${shipmentId}/orders`, mlShipmentOrdersSchema, {
-        // Mandatory on this resource per the ML docs — without it the call 404s.
-        headers: { 'X-New-Domain': 'true' },
-      }),
-    getShipmentSla: (shipmentId) =>
-      request('GET', `/shipments/${shipmentId}/sla`, mlShipmentSlaSchema),
-    sendShipmentInvoiceData,
-    getShipmentInvoiceData: (shipmentId) =>
-      request('GET', `/shipments/${shipmentId}/invoice_data`, mlShipmentInvoiceSchema, {
-        query: { siteId: 'MLB' },
-      }),
-    getShipmentLabels,
-    getSellerShippingSchedule: (sellerId, logisticType) =>
+    getShipmentCarrier: async (shipmentId) =>
       request(
         'GET',
-        `/users/${sellerId}/shipping/schedule/${logisticType}`,
+        `/shipments/${segmento(shipmentId, 'shipmentId')}/carrier`,
+        mlShipmentCarrierSchema,
+        {
+          headers: { 'x-format-new': 'true' },
+        },
+      ),
+    getShipmentPayments: async (shipmentId) =>
+      request(
+        'GET',
+        `/shipments/${segmento(shipmentId, 'shipmentId')}/payments`,
+        mlShipmentPaymentsSchema,
+        {
+          // Same mandate; this resource's body is unchanged by it (ML's own curl
+          // example for it carries the header).
+          headers: { 'x-format-new': 'true' },
+        },
+      ),
+    getShipmentCosts: async (shipmentId) =>
+      request(
+        'GET',
+        `/shipments/${segmento(shipmentId, 'shipmentId')}/costs`,
+        mlShipmentCostsSchema,
+        {
+          // ML's own curl for this resource carries it. NOT `X-Costos-New: true` —
+          // that is legacy's 2018-era header (`api.dart:1649`) and appears nowhere
+          // in the current docs (#957).
+          headers: { 'x-format-new': 'true' },
+        },
+      ),
+    getShipmentOrders: async (shipmentId) =>
+      request(
+        'GET',
+        `/shipments/${segmento(shipmentId, 'shipmentId')}/orders`,
+        mlShipmentOrdersSchema,
+        {
+          // Mandatory on this resource per the ML docs — without it the call 404s.
+          headers: { 'X-New-Domain': 'true' },
+        },
+      ),
+    getShipmentSla: async (shipmentId) =>
+      request('GET', `/shipments/${segmento(shipmentId, 'shipmentId')}/sla`, mlShipmentSlaSchema),
+    sendShipmentInvoiceData,
+    getShipmentInvoiceData: async (shipmentId) =>
+      request(
+        'GET',
+        `/shipments/${segmento(shipmentId, 'shipmentId')}/invoice_data`,
+        mlShipmentInvoiceSchema,
+        {
+          query: { siteId: 'MLB' },
+        },
+      ),
+    getShipmentLabels,
+    getSellerShippingSchedule: async (sellerId, logisticType) =>
+      request(
+        'GET',
+        `/users/${segmento(sellerId, 'sellerId')}/shipping/schedule/${segmento(logisticType, 'logisticType')}`,
         mlSellerShippingScheduleSchema,
       ),
-    getFreeShippingOptions: (sellerId, params) =>
-      request('GET', `/users/${sellerId}/shipping_options/free`, mlFreeShippingOptionsSchema, {
-        query: {
-          item_id: params.itemId,
-          // `verbose` is what makes ML report the discount breakdown; it costs
-          // nothing and keeps the body self-describing when a human reads a log.
-          verbose: 'true',
-          // ML's own note says to send this explicitly, because the cost differs
-          // by who pays. It does not move `billable_weight` — the only field the
-          // importer reads — but omitting it makes the COST half meaningless.
-          free_shipping: params.freeShipping === false ? 'false' : 'true',
+    getFreeShippingOptions: async (sellerId, params) =>
+      request(
+        'GET',
+        `/users/${segmento(sellerId, 'sellerId')}/shipping_options/free`,
+        mlFreeShippingOptionsSchema,
+        {
+          query: {
+            item_id: params.itemId,
+            // `verbose` is what makes ML report the discount breakdown; it costs
+            // nothing and keeps the body self-describing when a human reads a log.
+            verbose: 'true',
+            // ML's own note says to send this explicitly, because the cost differs
+            // by who pays. It does not move `billable_weight` — the only field the
+            // importer reads — but omitting it makes the COST half meaningless.
+            free_shipping: params.freeShipping === false ? 'false' : 'true',
+          },
         },
-      }),
-    getOrderBillingInfo: (orderId) =>
-      request('GET', `/orders/${orderId}/billing_info`, mlBillingInfoSchema, {
+      ),
+    getOrderBillingInfo: async (orderId) =>
+      request('GET', `/orders/${segmento(orderId, 'orderId')}/billing_info`, mlBillingInfoSchema, {
         headers: { 'x-version': '2' },
       }),
 
-    getUserProductFamily: (familyId) =>
-      request('GET', `/sites/MLB/user-products-families/${familyId}`, userProductFamilySchema),
+    getUserProductFamily: async (familyId) =>
+      request(
+        'GET',
+        `/sites/MLB/user-products-families/${segmento(familyId, 'familyId')}`,
+        userProductFamilySchema,
+      ),
     getUserProductFamilyDetail: (familyId) =>
       request(
         'GET',
         `/user-products-families/${encodeURIComponent(familyId)}`,
         userProductFamilyDetailSchema,
       ),
-    searchItemsByUserProduct: (sellerId, userProductIds, page) =>
-      request('GET', `/users/${sellerId}/items/search`, userProductItemsSearchSchema, {
-        query: {
-          user_product_id: userProductIds.join(','),
-          // Explicit, so a caller that needs COMPLETENESS can tell a short page
-          // from ML's silent default (`resolveFamilyItemIds`). Omitted entirely
-          // when the caller does not care, keeping the legacy request shape.
-          ...(page?.limit != null ? { limit: String(page.limit) } : {}),
-          ...(page?.offset != null ? { offset: String(page.offset) } : {}),
-          // Same rule: absent unless asked for, so the existing callers'
-          // request shape is byte-identical.
-          ...(page?.status != null ? { status: page.status } : {}),
+    searchItemsByUserProduct: async (sellerId, userProductIds, page) =>
+      request(
+        'GET',
+        `/users/${segmento(sellerId, 'sellerId')}/items/search`,
+        userProductItemsSearchSchema,
+        {
+          query: {
+            user_product_id: userProductIds.join(','),
+            // Explicit, so a caller that needs COMPLETENESS can tell a short page
+            // from ML's silent default (`resolveFamilyItemIds`). Omitted entirely
+            // when the caller does not care, keeping the legacy request shape.
+            ...(page?.limit != null ? { limit: String(page.limit) } : {}),
+            ...(page?.offset != null ? { offset: String(page.offset) } : {}),
+            // Same rule: absent unless asked for, so the existing callers'
+            // request shape is byte-identical.
+            ...(page?.status != null ? { status: page.status } : {}),
+          },
         },
-      }),
+      ),
     getUserProductStock: async (userProductId) => {
       const { data, headers } = await requestWithStatus(
         'GET',
-        `/user-products/${userProductId}/stock`,
+        `/user-products/${segmento(userProductId, 'userProductId')}/stock`,
         userProductStockSchema,
       );
       return { stock: data, version: headers.get('x-version') };
@@ -1383,7 +1493,7 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     putUserProductSellerWarehouseStock: async (userProductId, version, locations) => {
       const { data, headers } = await requestWithStatus(
         'PUT',
-        `/user-products/${userProductId}/stock/type/${STOCK_LOCATION_TYPE.sellerWarehouse}`,
+        `/user-products/${segmento(userProductId, 'userProductId')}/stock/type/${STOCK_LOCATION_TYPE.sellerWarehouse}`,
         // `.nullable()`, NOT the bare object: `parseOk` feeds the schema `null`
         // for an empty body, so a bare-ack answer would raise
         // `MercadoLivreValidationError` for a write that LANDED — see the
@@ -1393,31 +1503,46 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       );
       return { stock: data, version: headers.get('x-version') };
     },
-    getMigrationLiveListing: (itemId) =>
-      request('GET', `/items/${itemId}/migration_live_listing`, migrationLiveListingSchema),
-    validateUptin: (itemId) =>
-      request('GET', `/items/${itemId}/user_product_listings/validate`, uptinEligibilitySchema),
+    getMigrationLiveListing: async (itemId) =>
+      request(
+        'GET',
+        `/items/${segmento(itemId, 'itemId')}/migration_live_listing`,
+        migrationLiveListingSchema,
+      ),
+    validateUptin: async (itemId) =>
+      request(
+        'GET',
+        `/items/${segmento(itemId, 'itemId')}/user_product_listings/validate`,
+        uptinEligibilitySchema,
+      ),
     startUptin: async (itemId) => {
       await request('POST', '/sites/MLB/items/user_product_listings', z.unknown(), {
         body: { item_id: itemId },
         retryNetwork: false,
       });
     },
-    scanSellerItems: (sellerId, scrollId) =>
-      request('GET', `/users/${sellerId}/items/search`, sellerItemsScanSchema, {
-        query: { search_type: 'scan', ...(scrollId ? { scroll_id: scrollId } : {}) },
-      }),
+    scanSellerItems: async (sellerId, scrollId) =>
+      request(
+        'GET',
+        `/users/${segmento(sellerId, 'sellerId')}/items/search`,
+        sellerItemsScanSchema,
+        {
+          query: { search_type: 'scan', ...(scrollId ? { scroll_id: scrollId } : {}) },
+        },
+      ),
 
     createItem: (payload) => request('POST', '/items', itemSchema, { body: payload }),
-    updateItem: (id, payload) => request('PUT', `/items/${id}`, itemSchema, { body: payload }),
-    getItemDescription: (id) => request('GET', `/items/${id}/description`, itemDescriptionSchema),
-    setItemDescription: (id, plainText, opts) =>
+    updateItem: async (id, payload) =>
+      request('PUT', `/items/${segmento(id, 'itemId')}`, itemSchema, { body: payload }),
+    getItemDescription: async (id) =>
+      request('GET', `/items/${segmento(id, 'itemId')}/description`, itemDescriptionSchema),
+    setItemDescription: async (id, plainText, opts) =>
       opts?.replace
-        ? request('PUT', `/items/${id}/description`, itemDescriptionSchema, {
+        ? request('PUT', `/items/${segmento(id, 'itemId')}/description`, itemDescriptionSchema, {
             body: { plain_text: plainText },
             query: { api_version: 2 },
           })
-        : request('POST', `/items/${id}/description`, itemDescriptionSchema, {
+        : request('POST', `/items/${segmento(id, 'itemId')}/description`, itemDescriptionSchema, {
             body: { plain_text: plainText },
           }),
     createFiscalInformation: (body) =>
@@ -1439,24 +1564,33 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
           ...(variationId != null ? { variation_id: variationId } : {}),
         },
       }),
-    getCanInvoice: (itemId, variationId) =>
+    getCanInvoice: async (itemId, variationId) =>
       request(
         'GET',
         variationId != null
-          ? `/can_invoice/items/${itemId}/variations/${variationId}`
-          : `/can_invoice/items/${itemId}`,
+          ? `/can_invoice/items/${segmento(itemId, 'itemId')}/variations/${segmento(variationId, 'variationId')}`
+          : `/can_invoice/items/${segmento(itemId, 'itemId')}`,
         mlCanInvoiceSchema,
       ),
     suggestCategories: (query, limit) =>
       request('GET', '/sites/MLB/domain_discovery/search', domainDiscoverySchema, {
         query: { q: query, limit },
       }),
-    getCategory: (id) => request('GET', `/categories/${id}`, categorySchema),
-    getCategoryAttributes: (id) =>
-      request('GET', `/categories/${id}/attributes`, categoryAttributesSchema),
+    getCategory: async (id) =>
+      request('GET', `/categories/${segmento(id, 'categoryId')}`, categorySchema),
+    getCategoryAttributes: async (id) =>
+      request(
+        'GET',
+        `/categories/${segmento(id, 'categoryId')}/attributes`,
+        categoryAttributesSchema,
+      ),
     listSiteCategories: () => request('GET', '/sites/MLB/categories', siteCategoriesSchema),
-    getCategoryListingTypes: (categoryId) =>
-      request('GET', `/categories/${categoryId}/listing_types`, categoryListingTypesSchema),
+    getCategoryListingTypes: async (categoryId) =>
+      request(
+        'GET',
+        `/categories/${segmento(categoryId, 'categoryId')}/listing_types`,
+        categoryListingTypesSchema,
+      ),
     getListingPrices: (input) =>
       request('GET', '/sites/MLB/listing_prices', listingPricesSchema, {
         query: {
@@ -1467,16 +1601,26 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       }),
     uploadPicture,
 
-    getDomainTechnicalSpecs: (domainId) =>
-      request('GET', `/domains/${domainId}/technical_specs`, technicalSpecsSchema),
-    getGridTechnicalSpecs: (domainId, attributes) =>
-      request('POST', `/domains/${domainId}/technical_specs`, technicalSpecsSchema, {
-        query: { section: 'grids' },
-        body: { attributes },
-      }),
+    getDomainTechnicalSpecs: async (domainId) =>
+      request(
+        'GET',
+        `/domains/${segmento(domainId, 'domainId')}/technical_specs`,
+        technicalSpecsSchema,
+      ),
+    getGridTechnicalSpecs: async (domainId, attributes) =>
+      request(
+        'POST',
+        `/domains/${segmento(domainId, 'domainId')}/technical_specs`,
+        technicalSpecsSchema,
+        {
+          query: { section: 'grids' },
+          body: { attributes },
+        },
+      ),
     createSizeChart: (payload) =>
       request('POST', '/catalog/charts', sizeChartApiSchema, { body: payload }),
-    getSizeChart: (chartId) => request('GET', `/catalog/charts/${chartId}`, sizeChartApiSchema),
+    getSizeChart: async (chartId) =>
+      request('GET', `/catalog/charts/${segmento(chartId, 'chartId')}`, sizeChartApiSchema),
     searchSizeCharts: ({ sellerId, domainId, attributes, offset, limit }) =>
       request(
         'POST',
@@ -1497,20 +1641,33 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
           },
         },
       ),
-    deleteSizeChart: (chartId) =>
-      request('DELETE', `/catalog/charts/${chartId}`, sizeChartDeleteResponseSchema),
-    updateSizeChartName: (chartId, names) =>
-      request('PUT', `/catalog/charts/${chartId}`, sizeChartApiSchema, { body: { names } }),
-    addSizeChartRow: (chartId, row) =>
-      request('POST', `/catalog/charts/${chartId}/rows`, sizeChartApiSchema, { body: row }),
-    updateSizeChartRow: (chartId, rowId, row) =>
-      request('PUT', `/catalog/charts/${chartId}/rows/${rowId}`, sizeChartApiSchema, {
+    deleteSizeChart: async (chartId) =>
+      request(
+        'DELETE',
+        `/catalog/charts/${segmento(chartId, 'chartId')}`,
+        sizeChartDeleteResponseSchema,
+      ),
+    updateSizeChartName: async (chartId, names) =>
+      request('PUT', `/catalog/charts/${segmento(chartId, 'chartId')}`, sizeChartApiSchema, {
+        body: { names },
+      }),
+    addSizeChartRow: async (chartId, row) =>
+      request('POST', `/catalog/charts/${segmento(chartId, 'chartId')}/rows`, sizeChartApiSchema, {
         body: row,
       }),
+    updateSizeChartRow: async (chartId, rowId, row) =>
+      request(
+        'PUT',
+        `/catalog/charts/${segmento(chartId, 'chartId')}/rows/${segmento(rowId, 'rowId')}`,
+        sizeChartApiSchema,
+        {
+          body: row,
+        },
+      ),
     getActiveChartDomains: () =>
       request('GET', '/catalog/charts/MLB/configurations/active_domains', activeChartDomainsSchema),
-    getCatalogDomain: (domainId) =>
-      request('GET', `/catalog_domains/${domainId}`, catalogDomainSchema),
+    getCatalogDomain: async (domainId) =>
+      request('GET', `/catalog_domains/${segmento(domainId, 'domainId')}`, catalogDomainSchema),
 
     getMessage: (messageId) =>
       request(
@@ -1541,10 +1698,10 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
         body: { question_id: questionId, text },
       }),
     deleteQuestion: async (questionId) => {
-      await requestVoid('DELETE', `/questions/${questionId}`);
+      await requestVoid('DELETE', `/questions/${segmento(questionId, 'questionId')}`);
     },
     blockUserFromQuestions: async (sellerId, buyerId) => {
-      await requestVoid('POST', `/users/${sellerId}/questions_blacklist`, {
+      await requestVoid('POST', `/users/${segmento(sellerId, 'sellerId')}/questions_blacklist`, {
         user_id: buyerId,
       });
     },
@@ -1567,67 +1724,89 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
         },
       );
     },
-    getQuestion: (questionId) =>
-      request('GET', `/questions/${questionId}?api_version=4`, mlQuestionSchema),
-    getClaim: (claimId) => request('GET', `/post-purchase/v1/claims/${claimId}`, mlClaimSchema),
-    getClaimMessages: (claimId) =>
-      request('GET', `/post-purchase/v1/claims/${claimId}/messages`, mlClaimMessagesSchema),
+    getQuestion: async (questionId) =>
+      request(
+        'GET',
+        `/questions/${segmento(questionId, 'questionId')}?api_version=4`,
+        mlQuestionSchema,
+      ),
+    getClaim: async (claimId) =>
+      request('GET', `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}`, mlClaimSchema),
+    getClaimMessages: async (claimId) =>
+      request(
+        'GET',
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/messages`,
+        mlClaimMessagesSchema,
+      ),
     sendClaimMessage: async (claimId, body) => {
-      await requestVoid('POST', `/post-purchase/v1/claims/${claimId}/actions/send-message`, {
-        receiver_role: body.receiverRole,
-        message: body.message,
-        // Omitted when empty — ML validates the keys it is handed.
-        ...(body.attachments && body.attachments.length > 0
-          ? { attachments: [...body.attachments] }
-          : {}),
-      });
+      await requestVoid(
+        'POST',
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/actions/send-message`,
+        {
+          receiver_role: body.receiverRole,
+          message: body.message,
+          // Omitted when empty — ML validates the keys it is handed.
+          ...(body.attachments && body.attachments.length > 0
+            ? { attachments: [...body.attachments] }
+            : {}),
+        },
+      );
     },
-    uploadClaimAttachment: (claimId, file) =>
+    uploadClaimAttachment: async (claimId, file) =>
       uploadMultipart(
-        `/post-purchase/v1/claims/${claimId}/attachments`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/attachments`,
         file,
         mlClaimAttachmentUploadSchema,
         'Falha de rede ao enviar anexo da reclamação ao Mercado Livre',
       ),
-    openClaimDispute: (claimId) =>
-      request('POST', `/post-purchase/v1/claims/${claimId}/actions/open-dispute`, mlClaimSchema, {
-        body: {},
-      }),
-    refundClaim: (claimId) =>
+    openClaimDispute: async (claimId) =>
       request(
         'POST',
-        `/post-purchase/v1/claims/${claimId}/expected-resolutions/refund`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/actions/open-dispute`,
+        mlClaimSchema,
+        {
+          body: {},
+        },
+      ),
+    refundClaim: async (claimId) =>
+      request(
+        'POST',
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/expected-resolutions/refund`,
         mlExpectedResolutionsSchema,
         { body: {} },
       ),
-    allowClaimReturn: (claimId) =>
+    allowClaimReturn: async (claimId) =>
       request(
         'POST',
-        `/post-purchase/v1/claims/${claimId}/expected-resolutions/allow-return`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/expected-resolutions/allow-return`,
         mlExpectedResolutionsSchema,
         { body: {} },
       ),
-    getClaimPartialRefundOffers: (claimId) =>
+    getClaimPartialRefundOffers: async (claimId) =>
       request(
         'GET',
-        `/post-purchase/v1/claims/${claimId}/partial-refund/available-offers`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/partial-refund/available-offers`,
         mlPartialRefundOffersSchema,
       ),
-    partialRefundClaim: (claimId, percentage) =>
+    partialRefundClaim: async (claimId, percentage) =>
       request(
         'POST',
-        `/post-purchase/v1/claims/${claimId}/expected-resolutions/partial-refund`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/expected-resolutions/partial-refund`,
         mlExpectedResolutionsSchema,
         { body: { percentage } },
       ),
-    getClaimExpectedResolutions: (claimId) =>
+    getClaimExpectedResolutions: async (claimId) =>
       request(
         'GET',
-        `/post-purchase/v1/claims/${claimId}/expected-resolutions`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/expected-resolutions`,
         mlExpectedResolutionsSchema,
       ),
-    getClaimReason: (reasonId) =>
-      request('GET', `/post-purchase/v1/claims/reasons/${reasonId}`, mlClaimReasonSchema),
+    getClaimReason: async (reasonId) =>
+      request(
+        'GET',
+        `/post-purchase/v1/claims/reasons/${segmento(reasonId, 'reasonId')}`,
+        mlClaimReasonSchema,
+      ),
     searchClaims: (params) => {
       // ⚠️ BEFORE the request. Every rule here is one ML answers 400 to, so a
       // round trip would only confirm what is already knowable — and an HTTP
@@ -1640,19 +1819,25 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     downloadClaimAttachment,
     downloadPostSaleAttachment,
 
-    getClaimAffectsReputation: (claimId) =>
+    getClaimAffectsReputation: async (claimId) =>
       request(
         'GET',
-        `/post-purchase/v1/claims/${claimId}/affects-reputation`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/affects-reputation`,
         mlClaimAffectsReputationSchema,
       ),
-    getClaimReturns: (claimId) =>
-      nullOn404(request('GET', `/post-purchase/v2/claims/${claimId}/returns`, mlClaimReturnSchema)),
-    getClaimReturnCost: (claimId) =>
+    getClaimReturns: async (claimId) =>
       nullOn404(
         request(
           'GET',
-          `/post-purchase/v1/claims/${claimId}/charges/return-cost`,
+          `/post-purchase/v2/claims/${segmento(claimId, 'claimId')}/returns`,
+          mlClaimReturnSchema,
+        ),
+      ),
+    getClaimReturnCost: async (claimId) =>
+      nullOn404(
+        request(
+          'GET',
+          `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/charges/return-cost`,
           mlClaimReturnCostSchema,
         ),
       ),

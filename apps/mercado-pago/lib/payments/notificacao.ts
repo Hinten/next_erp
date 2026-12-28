@@ -403,7 +403,22 @@ export type LinkEncerramento = Awaited<ReturnType<LinkCloser>>;
  * webhook body claimed live and only the authoritative refetch disagreed, so an
  * MP API call was already spent.
  */
-export type DropOutcome = 'sandbox' | 'sandbox-refetch' | 'topico-nao-suportado';
+export type DropOutcome =
+  | 'sandbox'
+  | 'sandbox-refetch'
+  | 'topico-nao-suportado'
+  | 'pagamento-id-invalido';
+
+/**
+ * A Mercado Pago payment id: digits only. Every id MP issues is a number; the
+ * webhook body merely carries it as text.
+ *
+ * ⚠️ Checked on the payload about to be PROCESSED, not in
+ * `mpNotificationTaskSchema`: that schema also reads back the failure docs the
+ * sweep re-drives, and tightening it would turn a stored row into a parse
+ * failure instead of a drop.
+ */
+const PAYMENT_ID = /^\d{1,20}$/;
 
 /** Deterministic result of processing one payload (transient failures THROW). */
 export type ProcessOutcome =
@@ -472,6 +487,19 @@ export async function processNotificationPayload(
       kind: 'dropped',
       reason: `tópico não suportado: ${payload.topic}`,
       detail: 'topico-nao-suportado',
+    };
+  }
+
+  // The id is about to be the path of the refetch. One that is not a payment id
+  // names no payment Mercado Pago could have issued, so no retry and no later
+  // connect can ever make it processable: ack and persist nothing. BEFORE the
+  // account lookup — there is nothing to attribute it to.
+  if (!PAYMENT_ID.test(payload.paymentId)) {
+    return {
+      kind: 'dropped',
+      // The value itself is deliberately left out of the log line.
+      reason: 'paymentId fora do formato numérico do Mercado Pago',
+      detail: 'pagamento-id-invalido',
     };
   }
 
