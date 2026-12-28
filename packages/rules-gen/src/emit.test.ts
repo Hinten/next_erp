@@ -355,7 +355,7 @@ describe('emitRules', () => {
         new Map([['foo', guard]]),
       );
 
-    it('splits read into get and list, each narrowing the permission inside the su bypass', () => {
+    it('splits read into get and list, each narrowing the permission inside the super-user branch', () => {
       const out = comGuarda();
       expect(out).toContain(
         'match /foo/{docId} {\n' +

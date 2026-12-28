@@ -40,7 +40,7 @@ export const WRITE_GUARDS: ReadonlyMap<string, WriteGuard> = new Map([
  * Hand-written read guards, by collectionPath — for a read that needs more than
  * the collection's own read permission. Each one replaces that collection's
  * `allow read` with a narrowed `allow get` and `allow list`, inside the su
- * bypass. See `readGuards.ts`.
+ * branch. See `readGuards.ts`.
  */
 export const READ_GUARDS: ReadonlyMap<string, ReadGuard> = new Map([
   [ARQUIVOS_COLLECTION, ARQUIVO_MENSAGEM_READ_GUARD],

@@ -183,7 +183,7 @@ describe.each([
   it('binds create to the id and freezes filepath/filename on update, outside the su bypass', () => {
     const arquivos = bloco();
     // The server-owned `acesso` guard sits between the permission and the path
-    // guard (see the read-guard block below); all three stay outside the bypass.
+    // guard (see the read-guard block below); all three stay outside the su branch.
     expect(arquivos).toContain(
       "allow create: if (isSuperUser() || p('d_arquivo', 2)) && (!request.resource.data.keys().hasAny(['acesso']) || request.resource.data.get('acesso', null) == null) && arquivoPathOk(docId, request.resource.data);",
     );
@@ -348,7 +348,7 @@ describe.each([
     expect(linha('update')).toContain(
       `!request.resource.data.diff(resource.data).affectedKeys().hasAny(['${ARQUIVO_ACESSO_FIELD}'])`,
     );
-    // Outside the su bypass: a super user cannot write it either.
+    // Outside the su branch: a super user cannot write it either.
     expect(linha('create')).toMatch(
       /^\s*allow create: if \(isSuperUser\(\) \|\| p\('d_arquivo', 2\)\) && /,
     );

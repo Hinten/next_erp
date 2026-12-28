@@ -21,7 +21,7 @@ import { rulesMatches } from './rulesRegex';
  *     allow list: if isSuperUser() || (p(<read>) && <list>);
  *
  * so each condition NARROWS the read permission and sits INSIDE the
- * `isSuperUser()` bypass — the reverse of a write guard, which a super user
+ * `isSuperUser()` branch — the reverse of a write guard, which a super user
  * cannot pass. `get` may use `docId` (the generated document wildcard),
  * `request`, `resource` and `database`.
  *

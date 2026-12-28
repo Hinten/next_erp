@@ -253,7 +253,7 @@ function matchBlock(
   const r = `p('${perms.read.claim}', ${perms.read.k})`;
   lines.push(`    match /${collectionPath}/{docId} {`);
   if (readGuard) {
-    // A read guard NARROWS the read permission, inside the su bypass (a super
+    // A read guard NARROWS the read permission, inside the su branch (a super
     // user reads everything) — see `readGuards.ts`. get and list are split
     // because only get may look at the stored document.
     lines.push(`      allow get: if isSuperUser() || (${r} && ${operand(readGuard.get)});`);
