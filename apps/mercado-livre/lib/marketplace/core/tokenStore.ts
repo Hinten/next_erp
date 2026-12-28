@@ -113,12 +113,14 @@ export interface TokenDuravelStore {
   save(fresh: TokenDuravel): Promise<TokenDuravel>;
   /**
    * ML refused `rejectedToken`: mark it as expired at `now`, so the next call
-   * refreshes instead of serving it again. Returns whether it was discarded.
+   * refreshes instead of serving it again. Older credentials that still look valid
+   * expire with it, just behind it, so they neither get served nor lend their spent
+   * `refresh_token` to that refresh. Returns whether it was discarded.
    *
    * Does nothing when the newest valid token is a different one (a refresh
    * already replaced it), when that token is younger than
-   * `REJECTED_TOKEN_MIN_AGE_MS`, or when another writer changes the document
-   * between the read and the write.
+   * `REJECTED_TOKEN_MIN_AGE_MS`, or when another writer changes one of the
+   * documents between the read and the write.
    */
   discardRejected(rejectedToken: string, now: number): Promise<boolean>;
   /**
@@ -174,19 +176,21 @@ export function createTokenDuravelStore(
       return fresh;
     },
     async discardRejected(rejectedToken: string, now: number): Promise<boolean> {
-      const snap = await coll
-        .where('expires_in', '>', now)
-        .orderBy('expires_in', 'desc')
-        .limit(1)
-        .get();
+      // Every credential still valid by its clock, across both lineages.
+      const snap = await coll.where('expires_in', '>', now).orderBy('expires_in', 'desc').get();
       const doc = snap.docs[0];
       if (doc === undefined || parse(doc).access_token !== rejectedToken) return false;
       if (now - doc.updateTime.toMillis() < REJECTED_TOKEN_MIN_AGE_MS) return false;
+      // `now`, not 0, and one millisecond less for each older document: the refused
+      // one must stay the NEWEST, because `loadLatest` picks the refresh_token to
+      // spend by this same field. One batch, so the order is never half written.
+      // The preconditions keep a refresh or a reconnect that lands in between.
+      const batch = db.batch();
+      snap.docs.forEach((d, i) => {
+        batch.update(d.ref, { expires_in: now - i }, { lastUpdateTime: d.updateTime });
+      });
       try {
-        // `now`, not 0: the document must stay the NEWEST one, because
-        // `loadLatest` picks the refresh_token to spend by this same field.
-        // The precondition keeps a refresh or a reconnect that lands in between.
-        await doc.ref.update({ expires_in: now }, { lastUpdateTime: doc.updateTime });
+        await batch.commit();
       } catch (err) {
         if (isFailedPrecondition(err) || isNotFound(err)) return false;
         throw err;
