@@ -550,8 +550,7 @@ describe('a return mirrors the sale it refers to (NT 2026.005 §2.4)', () => {
 
 /**
  * A crédito 03 may reference only the whole nota, so its items are found in the
- * sale by product code. Without #2744 the document rules refuse it while the
- * Reforma Tributária is off, so these stop at the prepared group.
+ * sale by product code.
  */
 describe('a refused delivery (nota de crédito 03) mirrors the whole sale', () => {
   const credito = (chNFeReferenciadas: string[]) =>
@@ -567,6 +566,33 @@ describe('a refused delivery (nota de crédito 03) mirrors the whole sale', () =
       false,
     );
     expect(r?.tipo === 'espelho' && r.itens.map((i) => i?.gTribSN?.vCBSSN)).toEqual([12.95, 1.3]);
+  });
+
+  it('reaches the XML with the Reforma Tributária off: 03 whole, 06 by item, both valid', async () => {
+    const venda = await vendaAutorizada([item('A', 100, 3), item('B', 1000)]);
+    const { fs } = fakeFs({ config: LIGADO, notas: [venda] });
+    const total = await gerar(
+      bundle({
+        operacao: { ...CREDITO_03, cfop: '1202' },
+        pedido: { chNFeReferenciadas: [venda.chave] },
+      }),
+      [item('A', 100, 3), item('B', 1000)],
+      fs,
+    );
+    expect(tags(total.nfeXml, 'tpNFCredito')).toEqual(['03']);
+    expect(tags(total.nfeXml, 'vCBSSN')).toEqual(['3.89', '12.95', '16.84']);
+    expect(tags(total.nfeXml, 'vNFTot')).toEqual(['1300.00']);
+    expect(total.nfeXml).toContain('<ICMSSN102>');
+    const parcial = await gerar(
+      bundle({
+        operacao: { ...CREDITO_03, tpNFCredito: TP_NF_CREDITO.retornoRecusaParcial, cfop: '1202' },
+      }),
+      [item('A', 100, 1, refDe(venda.chave, 1))],
+      fs,
+    );
+    expect(tags(parcial.nfeXml, 'vCBSSN')).toEqual(['1.30', '1.30']);
+    expect(await errosXsd(total.nfeXml)).toEqual([]);
+    expect(await errosXsd(parcial.nfeXml)).toEqual([]);
   });
 
   it('refuses an item the sale does not have, and a crédito with no nota', async () => {
