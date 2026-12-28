@@ -205,7 +205,6 @@ export function problemasLocaisAmazon({
       return linha(
         { tipo: 'cabecalho', campo: doPai ? 'sku' : 'tema' },
         {
-          tipo: semPai ? T.calculoAusente : T.regra,
           daFamilia: true,
           titulo: doPai ? 'SKU do anúncio pai' : 'Tema da variação',
           comoCorrigir,

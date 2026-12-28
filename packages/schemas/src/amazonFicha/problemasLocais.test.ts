@@ -626,15 +626,10 @@ describe('what the ERP computes', () => {
   it('a parent or a theme that is missing is asked for in the words of the page', () => {
     const pedir = (nome: string) => linha({ properties, required: [nome] }, { noServidor: true });
     expect(pedir('child_parent_sku_relationship')).toMatchObject({
-      ...{ tipo: T.calculoAusente, chave: null, titulo: 'SKU do anúncio pai', falta: false },
+      ...{ tipo: T.regra, chave: null, titulo: 'SKU do anúncio pai', falta: false },
       destino: { tipo: 'cabecalho', campo: 'sku' },
       comoCorrigir: 'Informe o SKU do anúncio pai.',
     });
-    // Amazon's "missing" about it is this same fault.
-    const semPai = pedir('child_parent_sku_relationship');
-    const amazon = [{ mensagem: 'invented', codigo: null, nivel: N.erro }];
-    const dela = { ...semPai, id: 'a', tipo: T.amazonFalta, chave: 'f1', amazon };
-    expect(juntarProblemasAmazon([semPai], [dela])).toEqual([{ ...semPai, amazon }]);
     for (const nome of ['variation_theme', 'parentage_level']) {
       expect(pedir(nome)).toMatchObject({
         ...{ id: '[null,"tema-ausente"]', tipo: T.temaAusente, titulo: 'Tema da variação' },

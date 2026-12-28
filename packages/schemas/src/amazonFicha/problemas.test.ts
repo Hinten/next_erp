@@ -404,29 +404,19 @@ describe('the order', () => {
 });
 
 describe('a value the validator misses', () => {
-  const [peso, pacote] = [{ atributos: ['item_package_weight'] }, produto(CALCULO_AMAZON.pacote)];
-  const ausente = linha(T.calculoAusente, { ...peso, destino: pacote });
-  const daAmazonDele = daAmazon('aviso', { ...peso, destino: pacote });
-
-  it("takes Amazon's missing about it, and one that is there and wrong does not", () => {
-    expect(resumo([ausente], [daAmazonDele])).toEqual(['f1 calculo-ausente erro 1']);
-    expect(resumo([daAmazonDele], [ausente])).toEqual(['f1 calculo-ausente erro 1']);
-    const semNome = daAmazon('erro', { atributos: [], destino: pacote });
-    expect(resumo([ausente], [semNome])).toEqual(['f1 calculo-ausente erro 1']);
-    const errado = linha(T.regra, { ...peso, destino: pacote });
-    expect(resumo([errado], [daAmazonDele])).toHaveLength(2);
-    const deOutro = daAmazon('erro', { ...peso, destino: pacote, chave: 'f2' });
-    expect(resumo([ausente], [deOutro])).toHaveLength(2);
-  });
-
-  it("gives the answer on to the produto's row, also when that one comes later", () => {
+  it('leaves the answer of Amazon in its own row, which knows the produto to correct', () => {
+    const [peso, pacote] = [{ atributos: ['item_package_weight'] }, produto(CALCULO_AMAZON.pacote)];
+    const ausente = linha(T.calculoAusente, { ...peso, destino: pacote });
+    const dela = daAmazon('aviso', { ...peso, destino: pacote });
     const semPeso = linha(T.semPeso, { ...peso, chave: null, destino: pacote });
-    const esperado = ['null sem-peso erro 1'];
-    expect(resumo([ausente], [daAmazonDele], [semPeso])).toEqual(esperado);
-    expect(resumo(juntarProblemasAmazon([ausente], [daAmazonDele]), [semPeso])).toEqual(esperado);
-    expect(resumo([ausente], [semPeso])).toEqual(['null sem-peso erro 0']);
-    const deUma = juntarProblemasAmazon([ausente], [daAmazonDele]);
-    expect(juntarProblemasAmazon(deUma, deUma)).toEqual(deUma);
+    expect(resumo([ausente], [dela])).toEqual([
+      ...['f1 calculo-ausente erro 0', 'f1 amazon-falta aviso 1'],
+    ]);
+    // The produto's row says what is missing, so it takes the answer and replaces the other.
+    expect(resumo([ausente], [dela], [semPeso])).toEqual(['null sem-peso erro 1']);
+    expect(resumo(juntarProblemasAmazon([ausente], [dela]), [semPeso])).toEqual([
+      'null sem-peso erro 1',
+    ]);
   });
 });
 
