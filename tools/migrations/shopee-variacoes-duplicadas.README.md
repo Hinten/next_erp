@@ -24,6 +24,7 @@ One refusal on one variation stops the whole run.
 | Reason                     | Meaning                                                                                    |
 | -------------------------- | ------------------------------------------------------------------------------------------ |
 | `filha-de-outro-produto`   | It is not a child of `pai`                                                                 |
+| `id-inexistente`           | No produto has this id, while another target still exists: check for a typo                |
 | `nao-criada-pelo-import`   | Its id is not the one the importer makes for its Shopee model                              |
 | `sem-variacao-original`    | There is not exactly one variation that stays with the same options plus at least one more |
 | `pai-aponta-para-ela`      | The parent's `filhoUnicoId` is this one, or fewer than two variations would stay           |
@@ -34,13 +35,15 @@ One refusal on one variation stops the whole run.
 | `em-kit`                   | A kit uses it as a component                                                               |
 | `em-pedido`                | An order changed since the import names it                                                 |
 
-`ja-removida` is not a refusal: an earlier run deleted it.
+`ja-removida` is not a refusal. It shows only when **every** target is gone, because
+one run deletes all of them or none. On the very first run it means the ids are wrong.
 
 ## What it reads
 
 The parent and its children (`produtos.paiId`), each target's subcollections, one
 kit lookup per target (`componentesKitKeys`), and the orders changed since the
-import (`pedidos (ultimaModificacao DESC)`). Every query rides a declared index.
+import (`pedidos (ultimaModificacao DESC)`), read again after the delete. Every query
+rides a declared index.
 
 ## Runbook
 
@@ -59,11 +62,16 @@ import (`pedidos (ultimaModificacao DESC)`). Every query rides a declared index.
 If it prints `CHECK BY HAND`, an order arrived during the run: open it and pick the
 right variation.
 
-If it stops with `FAILED_PRECONDITION`, something changed while it ran and nothing
-was deleted. Run it again.
+If it stops with an error, **do not assume that nothing was deleted**: the answer may
+have been lost after the delete went through. Run the dry run again:
+
+- every target says `ok`: nothing was deleted. Go back to step 3.
+- every target says `ja-removida`: it was deleted. Go on to step 5, and look at the
+  product's newest orders by hand, because the check after the delete did not run.
 
 ## Rollback
 
 There is no undo command. The `out/` log keeps the full content of every deleted
-document (`from`), which is enough to write them back by hand. The stock and edit
-history of the duplicates is not in it.
+document (`from`), which is enough to write them back by hand. It is written before
+the delete, so it is there even if the run stops with an error: keep the file. The
+stock and edit history of the duplicates is not in it.

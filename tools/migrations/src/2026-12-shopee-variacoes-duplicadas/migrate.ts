@@ -32,9 +32,16 @@ import {
  * ---- Rule 7: tier 1, in ONE atomic batch. Each produto, Shopee link and stock row
  * is deleted under the `updateTime` it was decided from, so a sale or an edit in
  * between fails the whole batch and nothing goes. An ORDER is another document, so
- * a precondition cannot cover it: the orders are read again after the commit, and
- * one that slipped in is printed by id.
+ * a precondition cannot cover it: the same orders are read again after the commit,
+ * and one that slipped in is printed by id.
  */
+
+/**
+ * An order import stamps `ultimaModificacao` with the clock its task STARTED on, so
+ * one that resolved a duplicate can carry a stamp from before the duplicate existed.
+ * No task runs this long.
+ */
+const FOLGA_DO_CARIMBO_MS = 60 * 60 * 1000;
 
 function log(message: string): void {
   // eslint-disable-next-line no-console
@@ -104,10 +111,7 @@ async function pedidosQueCitam(
   return { lidos: snap.docs.length, pedidos, ids: citados };
 }
 
-export async function migrar(
-  ctx: MigrationContext,
-  agora: () => number = Date.now,
-): Promise<MigrationSummary> {
+export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
   const { db } = ctx;
   const { paiId, duplicadas } = lerAlvos(ctx.args.targets);
 
@@ -116,13 +120,16 @@ export async function migrar(
   const alvos = familia.filter((f) => duplicadas.includes(f.id));
   const ficam = familia.filter((f) => !duplicadas.includes(f.id)).map(filhoDe);
 
-  // Not a child of this parent: removed by an earlier run, or a wrong id.
+  // Not a child of this parent: removed by an earlier run, or a wrong id. One run
+  // deletes all its targets or none, so an id missing beside one still there was
+  // never deleted by this command: it is wrong, and it stops the run.
   const fora = duplicadas.filter((id) => !alvos.some((a) => a.id === id));
   let recusado = false;
   for (const id of fora) {
     const existe = (await db.collection('produtos').doc(id).get()).exists;
-    const motivo = existe ? 'filha-de-outro-produto' : 'ja-removida';
-    recusado ||= existe;
+    const errado = existe || alvos.length > 0;
+    const motivo = existe ? 'filha-de-outro-produto' : errado ? 'id-inexistente' : 'ja-removida';
+    recusado ||= errado;
     ctx.sink.skip(`produtos/${id}`, 'documento', null, motivo);
     log(`[${NOME}] ${id}: ${motivo}`);
   }
@@ -133,8 +140,7 @@ export async function migrar(
     return { docsScanned: familia.length, docsChanged: 0 };
   }
 
-  const desdeMs = Math.min(...alvos.map((a) => a.createTime.toMillis()));
-  const inicioMs = agora();
+  const desdeMs = Math.min(...alvos.map((a) => a.createTime.toMillis())) - FOLGA_DO_CARIMBO_MS;
   const antes = await pedidosQueCitam(db, desdeMs, duplicadas);
   log(`[${NOME}] ${antes.lidos} orders changed since the import, ${antes.pedidos.length} with one`);
 
@@ -164,19 +170,21 @@ export async function migrar(
   }
 
   const docs = lidas.flatMap((l) => l.docs);
+  // The whole document, and BEFORE the commit: it is the only copy left after
+  // `--apply`, and a commit whose answer is lost throws with the documents gone.
+  for (const doc of docs) ctx.sink.change(doc.ref.path, 'documento', doc.data(), null);
   await ctx.writer.commitAtomic((batch) => {
     for (const doc of docs) batch.delete(doc.ref, { lastUpdateTime: doc.updateTime });
     return docs.length;
   });
-  // The whole document goes into the log: it is the only copy left after `--apply`.
-  for (const doc of docs) ctx.sink.change(doc.ref.path, 'documento', doc.data(), null);
   log(
     `[${NOME}] ${ctx.apply ? 'deleted' : 'would delete'} ${alvos.length} variations ` +
       `(${docs.length} documents). ${ficam.length} stay.`,
   );
 
   if (ctx.apply) {
-    const depois = await pedidosQueCitam(db, inicioMs, duplicadas);
+    // The same cutoff: the first read found none, so any order here is a new one.
+    const depois = await pedidosQueCitam(db, desdeMs, duplicadas);
     if (depois.pedidos.length > 0) {
       log(`[${NOME}] ⚠️ CHECK BY HAND, these orders name one: ${depois.pedidos.join(', ')}`);
     }
@@ -185,5 +193,5 @@ export async function migrar(
 }
 
 if (isMainModule(import.meta.url)) {
-  await runMigration(NOME, (ctx) => migrar(ctx));
+  await runMigration(NOME, migrar);
 }

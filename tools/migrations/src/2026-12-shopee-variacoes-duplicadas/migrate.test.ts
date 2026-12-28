@@ -13,7 +13,7 @@ const PAI = 'pai-1';
 const DUP_P = idCriadoPeloImport(PAI, 11);
 const DUP_M = idCriadoPeloImport(PAI, 22);
 const CRIADA_MS = 1_800_000_000_000;
-const AGORA_MS = CRIADA_MS + 60_000;
+const HORA_MS = 60 * 60 * 1000;
 const uid = (grupo: string, v: string) => `documents/grupoDeVariacoes/${grupo}/variacoes/${v}`;
 
 type Doc = Record<string, unknown>;
@@ -21,7 +21,7 @@ type Doc = Record<string, unknown>;
 /** `store` is path → data. A delete is recorded with its precondition. */
 function fakeDb(
   store: Record<string, Doc>,
-  opcoes: { perde?: string; noCommit?: () => void } = {},
+  opcoes: { perde?: string; respostaPerdida?: boolean; noCommit?: () => void } = {},
 ) {
   const apagados: { path: string; lastUpdateTime: unknown }[] = [];
   const consultas: unknown[][] = [];
@@ -96,6 +96,7 @@ function fakeDb(
           for (const f of fila) delete store[f.path];
           apagados.push(...fila);
           opcoes.noCommit?.();
+          if (opcoes.respostaPerdida) throw Object.assign(new Error('deadline'), { code: 4 });
         },
       };
     },
@@ -127,7 +128,10 @@ function loja(): Record<string, Doc> {
     ...orig('orig-m', 'm'),
     ...dup(DUP_P, 11, 'p'),
     ...dup(DUP_M, 22, 'm'),
-    'pedidos/antigo': { ultimaModificacao: (CRIADA_MS - 1) * 1000, itens: { [DUP_P]: [] } },
+    'pedidos/antigo': {
+      ultimaModificacao: (CRIADA_MS - HORA_MS - 1) * 1000,
+      itens: { [DUP_P]: [] },
+    },
     'pedidos/novo': { ultimaModificacao: (CRIADA_MS + 1) * 1000, itens: { 'orig-p': [] } },
   };
 }
@@ -142,8 +146,8 @@ function rodar(
   db: never,
   apply: boolean,
   targets = [`pai=${PAI}`, ...[DUP_P, DUP_M].map((d) => `duplicada=${d}`)],
+  linhas: Doc[] = [],
 ) {
-  const linhas: Doc[] = [];
   const stream = { write: (s: string) => linhas.push(JSON.parse(s) as Doc) };
   const ctx: MigrationContext = {
     db,
@@ -153,7 +157,7 @@ function rodar(
     writer: new BatchWriter(db, apply),
     args: { projectId: 'p', apply, reportOnly: false, targets },
   };
-  return migrar(ctx, () => AGORA_MS).then((resumo) => ({ resumo, linhas, writer: ctx.writer }));
+  return migrar(ctx).then((resumo) => ({ resumo, linhas, writer: ctx.writer }));
 }
 
 let saida: string[];
@@ -234,7 +238,36 @@ describe('shopee-variacoes-duplicadas', () => {
     expect(apagados).toEqual([]);
     expect(linhas.map((l) => l.reason)).toEqual(['em-pedido']);
     // MICROseconds: a millisecond cutoff would read every order ever stored.
-    expect(consultas).toContainEqual(['pedidos', 'ultimaModificacao', '>=', CRIADA_MS * 1000]);
+    const corte = (CRIADA_MS - HORA_MS) * 1000;
+    expect(consultas).toContainEqual(['pedidos', 'ultimaModificacao', '>=', corte]);
+  });
+
+  it('⛔ an order import that STARTED before the duplicate existed, and names it, refuses', async () => {
+    const store = loja();
+    store['pedidos/novo'] = {
+      ultimaModificacao: (CRIADA_MS - 2_000) * 1000,
+      itens: { [DUP_P]: [{ produtoUid: DUP_P }] },
+    };
+    const { db, apagados } = fakeDb(store);
+    const { linhas } = await rodar(db, true);
+
+    expect(apagados).toEqual([]);
+    expect(linhas.map((l) => l.reason)).toEqual(['em-pedido']);
+  });
+
+  it('⛔ a mistyped id beside a right one stops the run, and is not called removed', async () => {
+    const { db, apagados } = fakeDb(loja());
+    const errado = DUP_M.slice(0, -1);
+    const { linhas } = await rodar(db, true, [
+      `pai=${PAI}`,
+      `duplicada=${DUP_P}`,
+      `duplicada=${errado}`,
+    ]);
+
+    expect(apagados).toEqual([]);
+    expect(linhas).toEqual([
+      expect.objectContaining({ path: `produtos/${errado}`, reason: 'id-inexistente' }),
+    ]);
   });
 
   it('⛔ a kit component, another channel and another parent each refuse', async () => {
@@ -264,14 +297,39 @@ describe('shopee-variacoes-duplicadas', () => {
     expect(store[`produtos/${DUP_P}`]).toBeDefined();
   });
 
-  it('an order that slipped in during the run is printed by id', async () => {
+  it('a commit whose answer is lost still leaves every deleted document in the log', async () => {
     const store = loja();
-    const { db } = fakeDb(store, {
-      noCommit: () => {
-        store['pedidos/corrida'] = { ultimaModificacao: AGORA_MS * 1000, itensIds: [DUP_P] };
-      },
-    });
+    const antes = structuredClone(store);
+    const { db, apagados } = fakeDb(store, { respostaPerdida: true });
+    const linhas: Doc[] = [];
+    await expect(rodar(db, true, undefined, linhas)).rejects.toMatchObject({ code: 4 });
+
+    expect(apagados).toHaveLength(6);
+    expect(linhas.map((l) => [l.path, l.from])).toEqual(DOS_DOIS.map((p) => [p, antes[p]]));
+  });
+
+  it('an order that slipped in during the run is printed by id, however early its stamp', async () => {
+    // The importer stamps the clock its task STARTED on, long before it commits.
+    for (const carimboMs of [CRIADA_MS + 60_000, CRIADA_MS + 1, CRIADA_MS - 2_000]) {
+      saida = [];
+      const store = loja();
+      const { db, apagados } = fakeDb(store, {
+        noCommit: () => {
+          store['pedidos/corrida'] = { ultimaModificacao: carimboMs * 1000, itensIds: [DUP_P] };
+        },
+      });
+      await rodar(db, true);
+      expect(apagados).toHaveLength(6);
+      expect(
+        saida.some((l) => l.includes('CHECK BY HAND') && l.includes('corrida')),
+        String(carimboMs),
+      ).toBe(true);
+    }
+  });
+
+  it('NEAR-MISS: with no new order it asks for no check', async () => {
+    const { db } = fakeDb(loja());
     await rodar(db, true);
-    expect(saida.some((l) => l.includes('CHECK BY HAND') && l.includes('corrida'))).toBe(true);
+    expect(saida.some((l) => l.includes('CHECK BY HAND'))).toBe(false);
   });
 });
