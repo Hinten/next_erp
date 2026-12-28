@@ -1917,6 +1917,7 @@ export * from './shared/vendasPeriodo';
 // pins in this package's tests. Pure. Not a collection, so no `registry.ts` entry; a star export
 // for the fold-inventory's raw-text reason above.
 export * from './shared/bytesFirestore';
+export { isHttpUrl } from './shared/httpUrl';
 export {
   mercadoLivreRastreioResultSchema,
   type MercadoLivreRastreioResult,
