@@ -109,6 +109,16 @@ function temConteudoProprio(message: IncomingMessage): boolean {
 }
 
 /**
+ * Several photos sent together. Meta does not support the grouping, so it sends one
+ * `unsupported` / `album` marker AND each photo as its own message. Nothing is
+ * missing: the notice for unreadable kinds would tell the operator to ask for
+ * photos that are already in the conversa.
+ */
+const TIPO_ALBUM = 'album';
+const TEXTO_ALBUM =
+  '[O cliente enviou um álbum. Cada foto ou vídeo chega aqui em uma mensagem separada. Se faltar algum, peça só o que faltou.]';
+
+/**
  * The `conteudo` to store for an inbound message. Null only when the message shows
  * itself another way (media, a reaction) or is a provider event without a text.
  */
@@ -128,6 +138,8 @@ export function conteudoDaMensagem(message: IncomingMessage): string | null {
   // Meta names the real kind in `unsupported.type` (`poll_creation`, `edit`, even
   // `image` for some WhatsApp Web clients); else the message's own type.
   const tipo = texto(campo(message, 'unsupported'), 'type') ?? message.type;
+  if (tipo === TIPO_ALBUM) return TEXTO_ALBUM;
+
   // Meta's type token and error codes, never message content.
   console.warn('[whatsapp] mensagem sem conteúdo legível', {
     mid: message.id,

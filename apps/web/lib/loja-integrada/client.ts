@@ -222,6 +222,7 @@ import {
 import { lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { resolverBackend } from '@/lib/http/backendUrl';
 
 /** The local dev port of `apps/loja-integrada` (root `CLAUDE.md`, Layout). */
 export const DEFAULT_LOJA_INTEGRADA_URL = 'http://localhost:3010';
@@ -244,7 +245,7 @@ const RESULTADOS_PRECO_PATH = `${ENVIO_PRECO_PATH}/resultados`;
 /**
  * How long the manual stock push may take, in ms. The route calls nothing
  * outside: its worst case is Firestore reads and Cloud Tasks enqueues in
- * bounded rounds, about 34 s at today's bounds
+ * bounded rounds, about 37 s at today's bounds
  * (`apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`), so this covers that
  * plus a cold start and the CORS preflight. A timeout is safe to retry (the
  * header, "The manual stock push") — but its rows cannot say whether the
@@ -254,8 +255,8 @@ export const PRAZO_ENVIO_ESTOQUE_LI_MS = 60_000;
 
 /**
  * How long the manual price push may take, in ms. The stock push's budget for the
- * same reason: the two routes share one engine and the same bounds (about 34 s at
- * worst, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
+ * same reason: the two routes share one engine (about 34 s at this one's smaller
+ * bound, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
  */
 export const PRAZO_ENVIO_PRECO_LI_MS = 60_000;
 
@@ -1130,25 +1131,8 @@ export function resolverBackendLojaIntegrada(
   protocoloDaPagina: string,
   urlConfigurada: string | undefined,
 ): BackendLojaIntegrada {
-  const baseUrl =
-    urlConfigurada === undefined || urlConfigurada.trim() === ''
-      ? DEFAULT_LOJA_INTEGRADA_URL
-      : urlConfigurada.trim();
-  let url: URL;
-  try {
-    url = new URL(baseUrl);
-  } catch (err) {
-    // The WHATWG URL parser throws exactly a TypeError on an unparseable input.
-    if (err instanceof TypeError) return { ok: false, motivo: 'url-invalida' };
-    throw err;
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return { ok: false, motivo: 'url-invalida' };
-  }
-  if (protocoloDaPagina === 'https:' && url.protocol === 'http:') {
-    return { ok: false, motivo: 'inseguro' };
-  }
-  return { ok: true, baseUrl };
+  // The rule itself is shared by every channel client: `lib/http/backendUrl.ts`.
+  return resolverBackend(protocoloDaPagina, urlConfigurada, DEFAULT_LOJA_INTEGRADA_URL);
 }
 
 export interface EstadoBackendLojaIntegrada {

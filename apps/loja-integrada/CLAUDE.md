@@ -966,14 +966,14 @@ Read it before touching stock code. What must never break:
   ALL its shards go in ONE batch, written only by the lease holder (`reconcile/mapaKitsReconcile.ts`).
 - ⚠️ **`reconcileEstoqueLojaIntegrada/atual` has two writers, both tier 1.** The lease-holding
   slice writes everything in ONE batch on its own read's `lastUpdateTime` (per-conta documents
-  ride the same batch); the kit fan-out writes ONLY `proximoSlotMs` (create, or update on its own
-  read, advance-only). **A slice never writes `proximoSlotMs`**; a lost precondition that moved
+  ride the same batch); the kit fan-out and a big push write ONLY `proximoSlotMs` (create, or
+  update on their read). **A slice never writes `proximoSlotMs`**; a lost precondition that moved
   only the slot re-applies the same batch. Never delete the document: it holds the slot.
 - ⚠️ **A reconcile dry-run enqueues nothing** and never touches the slot. The 5 % safety gate
   (`zeroPorDeposito × 100 > 5 × avaliados`; exactly 5 % passes) is decided in every valve mode.
-- ⚠️ **The operator routes only enqueue** (no store call, no credential read, no write), and a
-  queued row is `enfileirado`, never `enviado`. The push takes at most 30 children PER REQUEST,
-  refused whole above it; the web sends one enqueuing request per conta and run.
+- ⚠️ **The operator routes only enqueue** (no store call or credential read); a queued row is
+  `enfileirado`, never `enviado`. A push takes at most 100 children, whole or refused; above
+  30 sends the slot paces them; the web sends one enqueuing request per conta and run.
 - ⚠️ **Never write the transaction API's call name** anywhere in this app ("Store and writes"):
   the stock code has no transaction and no inventory row. Nothing under `lib/lojaIntegrada` reads
   the process environment (the entry point passes `deps.ambiente`), and no trigger lives in `lib/`.

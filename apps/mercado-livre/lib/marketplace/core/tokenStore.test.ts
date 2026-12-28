@@ -77,6 +77,10 @@ function fakeStore(opts: {
       persisted.length = 0;
       return 0;
     },
+    // Same: its query, its age limit and its precondition are Firestore behaviour.
+    async discardRejected() {
+      return false;
+    },
   };
 }
 

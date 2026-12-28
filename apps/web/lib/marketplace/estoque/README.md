@@ -152,7 +152,7 @@ another named exception). It is nonetheless **reachable**, through the same
 - **ONE request with the whole selection, never sliced.** The `/produtos` cap
   equals the route's produto cap (`limitesSelecaoAmazon.test.ts`, next to the
   produtos actions, keeps it there). The route's other bound — more than
-  `LIMIAR_FEED_ESTOQUE_AMAZON` (30) SKUs — refuses the request WHOLE with
+  `MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON` (100) SKUs — refuses it WHOLE with
   nothing queued, because above it the stock belongs to the automatic sync.
   That refusal is `nao-tentado` rows carrying the backend's own sentence, which
   names the counts; slicing would send exactly the per-SKU patches the bound

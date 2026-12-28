@@ -25,11 +25,18 @@
  * non-idempotent single-use refresh and cause spurious `invalid_grant`/rate-limit
  * failures. Firestore only ever performs plain reads/writes here.
  *
+ * ## A stored token can be dead before its clock says so
+ * `expires_in` is only what ML promised when it issued the token. ML can refuse
+ * the token earlier, and then the fast path would serve it to every caller until
+ * that clock runs out (almost six hours on 2026-12-25). `discardRejected` is the
+ * way out: a refused token is marked as expired, so the next call refreshes.
+ *
  * Reads always take the newest token by `expires_in`, spanning both the
  * Flutter-written docs and this app's `current` doc, so migrated legacy rows and current credentials resolve through one query.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { tokenDuravelCollection } from '@delfrance/data/admin/collections';
+import { isFailedPrecondition, isNotFound } from '@delfrance/data/admin/grpcErrors';
 import { TOKEN_DURAVEL_DOC_ID_ATUAL, type TokenDuravel } from '@delfrance/schemas';
 import {
   MercadoLivreHttpError,
@@ -67,6 +74,16 @@ const defaultSleep = (ms: number): Promise<void> =>
 /** Small guard subtracted from the computed expiry (mirrors the old app's -5s). */
 const EXPIRY_GUARD_MS = 5_000;
 
+/**
+ * How old a stored token must be before a refusal may discard it.
+ *
+ * It limits the cost when the refusals are ML's own fault: if ML refuses every
+ * token for a while, each fresh one is refused too, and without a limit every
+ * failed call would spend one more single-use `refresh_token`. With it, a conta
+ * asks for at most one early refresh per interval.
+ */
+export const REJECTED_TOKEN_MIN_AGE_MS = 2 * 60_000;
+
 /** Deletes per batch in `deleteAll` — Firestore caps a batch at 500 writes. */
 const DELETE_BATCH_SIZE = 450;
 
@@ -94,6 +111,18 @@ export interface TokenDuravelStore {
   loadLatest(): Promise<TokenDuravel | null>;
   /** Persist a fresh credential (initial connect / after a refresh). */
   save(fresh: TokenDuravel): Promise<TokenDuravel>;
+  /**
+   * ML refused `rejectedToken`: mark it as expired at `now`, so the next call
+   * refreshes instead of serving it again. Older credentials that still look valid
+   * expire with it, just behind it, so they neither get served nor lend their spent
+   * `refresh_token` to that refresh. Returns whether it was discarded.
+   *
+   * Does nothing when the newest valid token is a different one (a refresh
+   * already replaced it), when that token is younger than
+   * `REJECTED_TOKEN_MIN_AGE_MS`, or when another writer changes one of the
+   * documents between the read and the write.
+   */
+  discardRejected(rejectedToken: string, now: number): Promise<boolean>;
   /**
    * Disconnect the account: delete **every** credential doc, returning how many
    * were removed.
@@ -145,6 +174,28 @@ export function createTokenDuravelStore(
         .set(tokenDuravelCollection.parse(fresh));
       opts.onCredentialsChanged?.();
       return fresh;
+    },
+    async discardRejected(rejectedToken: string, now: number): Promise<boolean> {
+      // Every credential still valid by its clock, across both lineages.
+      const snap = await coll.where('expires_in', '>', now).orderBy('expires_in', 'desc').get();
+      const doc = snap.docs[0];
+      if (doc === undefined || parse(doc).access_token !== rejectedToken) return false;
+      if (now - doc.updateTime.toMillis() < REJECTED_TOKEN_MIN_AGE_MS) return false;
+      // `now`, not 0, and one millisecond less for each older document: the refused
+      // one must stay the NEWEST, because `loadLatest` picks the refresh_token to
+      // spend by this same field. One batch, so the order is never half written.
+      // The preconditions keep a refresh or a reconnect that lands in between.
+      const batch = db.batch();
+      snap.docs.forEach((d, i) => {
+        batch.update(d.ref, { expires_in: now - i }, { lastUpdateTime: d.updateTime });
+      });
+      try {
+        await batch.commit();
+      } catch (err) {
+        if (isFailedPrecondition(err) || isNotFound(err)) return false;
+        throw err;
+      }
+      return true;
     },
     async deleteAll(): Promise<number> {
       // Read the ids rather than deleting by known id: `current` is only OUR

@@ -169,6 +169,7 @@ export const CAMPOS_POR_CANAL = {
     'mensagem_automatica',
     'mensagem_inatividade',
     'horario_funcionamento',
+    'recesso',
   ],
 } as const satisfies Record<string, readonly string[]>;
 

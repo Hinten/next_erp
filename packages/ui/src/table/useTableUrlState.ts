@@ -247,8 +247,24 @@ export function parseFiltersFromParams(
   return out;
 }
 
-/** Parse `?sort=<field>:<asc|desc>`. */
-export function parseSortFromParams(params: URLSearchParams): SortState | undefined {
+/**
+ * Parse `?sort=<field>:<asc|desc>`.
+ *
+ * `sortFields`, when given, is the set of fields this table can be sorted by,
+ * and a field outside it is not a sort: the answer is `undefined`, exactly as
+ * for a malformed param, so the table opens in its declared order. The field
+ * name goes straight into the query's `orderBy`, and a hand-edited or stale
+ * link can name anything; only the fields the table declares are known to be
+ * sortable (and indexed). Filters have always been checked this way (a param
+ * with no descriptor is skipped); this gives the sort the same treatment.
+ *
+ * Omitted, every well-formed field is accepted — the parse alone, for callers
+ * that only need to read the param back.
+ */
+export function parseSortFromParams(
+  params: URLSearchParams,
+  sortFields?: ReadonlySet<string>,
+): SortState | undefined {
   const raw = params.get(SORT_PARAM);
   if (!raw) return undefined;
   const sep = raw.indexOf(':');
@@ -256,6 +272,7 @@ export function parseSortFromParams(params: URLSearchParams): SortState | undefi
   const field = raw.slice(0, sep);
   const direction = raw.slice(sep + 1);
   if (!field || (direction !== 'asc' && direction !== 'desc')) return undefined;
+  if (sortFields && !sortFields.has(field)) return undefined;
   return { field, direction };
 }
 
@@ -333,9 +350,14 @@ export function urlCarriesTableState(
   params: URLSearchParams,
   fields: FilterableField[],
   ownsSearch: boolean,
+  sortFields?: ReadonlySet<string>,
 ): boolean {
   if (Object.keys(parseFiltersFromParams(params, fields)).length > 0) return true;
-  if (parseSortFromParams(params) !== undefined) return true;
+  // Parse-gated with the same field set the hydration uses: a `?sort=` naming a
+  // field this table cannot sort by hydrates to nothing, so it must not count
+  // as state either — or it would suppress the memory tier over a param that
+  // changes nothing.
+  if (parseSortFromParams(params, sortFields) !== undefined) return true;
   // Parse-gated like the two above, never a presence check. `?pages=0`,
   // `?pages=abc` and `?pages=1` all hydrate to the default window, so counting
   // them as state would suppress the memory tier over a param that changes
@@ -358,6 +380,12 @@ export interface TableUrlStateOptions {
    * screens run their own async term resolution) and must be left untouched.
    */
   ownsSearch?: boolean;
+  /**
+   * Every field this table can be sorted by. A `?sort=` (or a remembered sort)
+   * naming any other field is ignored — see {@link parseSortFromParams}. Omit
+   * to accept any field.
+   */
+  sortFields?: ReadonlySet<string>;
 }
 
 /** The whole initial state of one table, resolved once during its first render. */
@@ -384,15 +412,17 @@ export function resolveInitialTableState(params: {
   initialSort?: { field: string; direction?: 'asc' | 'desc' };
   ownsSearch: boolean;
   memoryKey: string | null;
+  /** Fields a sort may name; applied to BOTH tiers. Omit to accept any field. */
+  sortFields?: ReadonlySet<string>;
 }): InitialTableState {
-  const { searchParams, fields, initialSort, ownsSearch, memoryKey } = params;
+  const { searchParams, fields, initialSort, ownsSearch, memoryKey, sortFields } = params;
   const fallbackSort = initialSort
     ? { field: initialSort.field, direction: initialSort.direction ?? 'asc' }
     : undefined;
 
-  if (!memoryKey || urlCarriesTableState(searchParams, fields, ownsSearch)) {
+  if (!memoryKey || urlCarriesTableState(searchParams, fields, ownsSearch, sortFields)) {
     const filters = parseFiltersFromParams(searchParams, fields);
-    const sort = parseSortFromParams(searchParams) ?? fallbackSort;
+    const sort = parseSortFromParams(searchParams, sortFields) ?? fallbackSort;
     const search = ownsSearch ? (searchParams.get(SEARCH_PARAM)?.trim() ?? '') : '';
     const pages = parsePagesFromParams(searchParams, MAX_PAGES);
     // The URL owns WHAT is being looked at, always. The offset is still the
@@ -425,7 +455,9 @@ export function resolveInitialTableState(params: {
   const remembered = new URLSearchParams(memory.qs);
   return {
     filters: parseFiltersFromParams(remembered, fields),
-    sort: parseSortFromParams(remembered) ?? fallbackSort,
+    // The memory is this browser's own `sessionStorage`, but it is still
+    // checked: a column removed since the visit must not come back as a sort.
+    sort: parseSortFromParams(remembered, sortFields) ?? fallbackSort,
     search: ownsSearch ? (remembered.get(SEARCH_PARAM)?.trim() ?? '') : '',
     // The implicit tier, so the lower ceiling applies.
     pages: parsePagesFromParams(remembered, MAX_RESTORED_PAGES),
@@ -542,6 +574,7 @@ export function useTableUrlState(
   const pathname = usePathname();
   const ownsSearch = options?.ownsSearch ?? false;
   const collectionPath = options?.collectionPath;
+  const sortFields = options?.sortFields;
 
   const memoryKey = collectionPath ? listViewMemoryKey(pathname, collectionPath) : null;
 
@@ -550,7 +583,14 @@ export function useTableUrlState(
   // only appears later (a virtual column awaiting an async options list) is the
   // same one-shot limitation the URL hydration always had.
   const [initial] = useState<InitialTableState>(() =>
-    resolveInitialTableState({ searchParams, fields, initialSort, ownsSearch, memoryKey }),
+    resolveInitialTableState({
+      searchParams,
+      fields,
+      initialSort,
+      ownsSearch,
+      memoryKey,
+      sortFields,
+    }),
   );
 
   const [filters, setFilters] = useState<Record<string, ColumnFilterValue>>(initial.filters);
