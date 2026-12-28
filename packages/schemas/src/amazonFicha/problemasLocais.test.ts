@@ -553,6 +553,28 @@ describe('what the ERP computes', () => {
     ]);
   });
 
+  it('one missing value is one row, whatever else the type says of it', () => {
+    const nome = 'item_package_weight';
+    const semEle = { if: { not: { required: [nome] } }, then: false };
+    const esquema = { properties, required: [nome], ...semEle };
+    const tipos = (mudancas: Parameters<typeof linhas>[1]) =>
+      linhas(esquema, mudancas).map(({ atributos, tipo }) => [tipo, ...atributos]);
+    expect(tipos({ noServidor: true })).toEqual([[T.calculoAusente, nome]]);
+    // It is there, and a part of it is not.
+    const semNumero = { noServidor: true, calculados: { [nome]: [{ unit: 'kg' }] } };
+    expect(tipos(semNumero)).toEqual([[T.regra, nome]]);
+    // Beside one that is missing, another that is there and wrong keeps its own kind.
+    const comFoto = { ...properties, main_product_image_locator: { type: 'array', maxItems: 0 } };
+    const calculados = { main_product_image_locator: ['x'] };
+    const delas = linhas(
+      { properties: comFoto, required: [nome] },
+      { noServidor: true, calculados },
+    );
+    expect(new Set(delas.map(({ atributos, tipo }) => `${tipo} ${atributos.join()}`))).toEqual(
+      new Set([`${T.calculoAusente} ${nome}`, `${T.regra} main_product_image_locator`]),
+    );
+  });
+
   it('a theme the type refuses is one row for the whole family', () => {
     const calculados = { variation_theme: [{ name: 'B' }] };
     const deles = ['f1', 'f2'].map((chave) => linhas({ properties }, { chave, calculados }));
@@ -591,7 +613,7 @@ describe('what the ERP computes', () => {
     const destino = (dela: Objeto) =>
       linha({ properties }, { calculados: { child_parent_sku_relationship: [dela] } });
     expect(destino({ parent_sku: 'ABCD' })).toMatchObject({
-      ...{ chave: null, titulo: 'SKU do anúncio pai' },
+      ...{ tipo: T.regra, chave: null, titulo: 'SKU do anúncio pai' },
       destino: { tipo: 'cabecalho', campo: 'sku' },
     });
     const tipo = { child_parent_sku_relationship: lista({ tipo: { enum: ['a'] } }) };
@@ -604,10 +626,15 @@ describe('what the ERP computes', () => {
   it('a parent or a theme that is missing is asked for in the words of the page', () => {
     const pedir = (nome: string) => linha({ properties, required: [nome] }, { noServidor: true });
     expect(pedir('child_parent_sku_relationship')).toMatchObject({
-      ...{ chave: null, titulo: 'SKU do anúncio pai', falta: false },
+      ...{ tipo: T.calculoAusente, chave: null, titulo: 'SKU do anúncio pai', falta: false },
       destino: { tipo: 'cabecalho', campo: 'sku' },
       comoCorrigir: 'Informe o SKU do anúncio pai.',
     });
+    // Amazon's "missing" about it is this same fault.
+    const semPai = pedir('child_parent_sku_relationship');
+    const amazon = [{ mensagem: 'invented', codigo: null, nivel: N.erro }];
+    const dela = { ...semPai, id: 'a', tipo: T.amazonFalta, chave: 'f1', amazon };
+    expect(juntarProblemasAmazon([semPai], [dela])).toEqual([{ ...semPai, amazon }]);
     for (const nome of ['variation_theme', 'parentage_level']) {
       expect(pedir(nome)).toMatchObject({
         ...{ id: '[null,"tema-ausente"]', tipo: T.temaAusente, titulo: 'Tema da variação' },

@@ -137,6 +137,14 @@ export function problemasLocaisAmazon({
     return { ...erro, parametros: { ...parametros, alternativas } };
   };
 
+  /** The attributes that are not there at all. Every other error about one of them says the same. */
+  const ausentes = new Set(
+    avaliacao.erros
+      .filter(soFalta)
+      .flatMap(lugaresDoErroAmazon)
+      .flatMap(([nome, ...dentro]) => (dentro.length === 0 ? [String(nome)] : [])),
+  );
+
   const doErro = (original: ErroFichaAmazon): ProblemaFichaAmazon => {
     const erro = soRespondivel(original);
     const { nivel, regra } = erro;
@@ -197,6 +205,7 @@ export function problemasLocaisAmazon({
       return linha(
         { tipo: 'cabecalho', campo: doPai ? 'sku' : 'tema' },
         {
+          tipo: semPai ? T.calculoAusente : T.regra,
           daFamilia: true,
           titulo: doPai ? 'SKU do anúncio pai' : 'Tema da variação',
           comoCorrigir,
@@ -207,11 +216,10 @@ export function problemasLocaisAmazon({
     }
     if (calculo !== null) {
       // Whatever is wrong in it, and whatever the draft still has under its name.
-      const ausente = soFalta(erro) && lugares.every(({ length }) => length === 1);
       return linha(
         { tipo: 'produto', calculo, produtoIds: [] },
         {
-          tipo: ausente ? T.calculoAusente : T.regra,
+          tipo: ausentes.has(atributo) ? T.calculoAusente : T.regra,
           titulo: tituloDoAtributo(atributo),
           comoCorrigir: 'Este valor vem do produto. Corrija no produto.',
           mesma: [atributo],

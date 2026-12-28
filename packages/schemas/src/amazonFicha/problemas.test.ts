@@ -107,6 +107,12 @@ describe('rows with one id', () => {
     };
     expect(emQualquerOrdem(soPeso, soCor)).toEqual(['peso', 1, 'a']);
     expect(emQualquerOrdem(soPeso, soCor, osDois)).toEqual(['peso', 0, 'c']);
+    // With no schema loaded nobody knows the section, and another listing does.
+    const semEsquema = marcadorAmazon(null)(['peso', 'cor']);
+    expect(emQualquerOrdem(semEsquema, soCor)).toEqual(['cor', 2, 'b']);
+    expect(emQualquerOrdem(semEsquema, soCor, osDois)).toEqual(['peso', 0, 'c']);
+    expect(emQualquerOrdem(soCor, semEsquema, osDois)).toEqual(['peso', 0, 'c']);
+    expect(emQualquerOrdem(semEsquema, semEsquema)).toEqual(['peso', -1, undefined]);
     // One that marks nothing is before all of them, and knows no place.
     expect(emQualquerOrdem(marcar([]), soCor, osDois)).toEqual(['peso', 0, 'c']);
   });
@@ -394,6 +400,33 @@ describe('the order', () => {
       ['cor', 1],
     ].map((lugar) => linha(T.regra, { lugares: [lugar] }));
     expect(juntarProblemasAmazon(delas)).toEqual(delas);
+  });
+});
+
+describe('a value the validator misses', () => {
+  const [peso, pacote] = [{ atributos: ['item_package_weight'] }, produto(CALCULO_AMAZON.pacote)];
+  const ausente = linha(T.calculoAusente, { ...peso, destino: pacote });
+  const daAmazonDele = daAmazon('aviso', { ...peso, destino: pacote });
+
+  it("takes Amazon's missing about it, and one that is there and wrong does not", () => {
+    expect(resumo([ausente], [daAmazonDele])).toEqual(['f1 calculo-ausente erro 1']);
+    expect(resumo([daAmazonDele], [ausente])).toEqual(['f1 calculo-ausente erro 1']);
+    const semNome = daAmazon('erro', { atributos: [], destino: pacote });
+    expect(resumo([ausente], [semNome])).toEqual(['f1 calculo-ausente erro 1']);
+    const errado = linha(T.regra, { ...peso, destino: pacote });
+    expect(resumo([errado], [daAmazonDele])).toHaveLength(2);
+    const deOutro = daAmazon('erro', { ...peso, destino: pacote, chave: 'f2' });
+    expect(resumo([ausente], [deOutro])).toHaveLength(2);
+  });
+
+  it("gives the answer on to the produto's row, also when that one comes later", () => {
+    const semPeso = linha(T.semPeso, { ...peso, chave: null, destino: pacote });
+    const esperado = ['null sem-peso erro 1'];
+    expect(resumo([ausente], [daAmazonDele], [semPeso])).toEqual(esperado);
+    expect(resumo(juntarProblemasAmazon([ausente], [daAmazonDele]), [semPeso])).toEqual(esperado);
+    expect(resumo([ausente], [semPeso])).toEqual(['null sem-peso erro 0']);
+    const deUma = juntarProblemasAmazon([ausente], [daAmazonDele]);
+    expect(juntarProblemasAmazon(deUma, deUma)).toEqual(deUma);
   });
 });
 
