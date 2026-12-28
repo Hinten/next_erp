@@ -66,6 +66,9 @@ turned on, the user signs out and in again.
 
 - Each superuser can connect an agent and approve that agent's proposals. Proposals,
   sessions and photos stay private to the user whose agent created them.
+- The "Contexto MCP" notes are shared: there is one set per product, integration or
+  the whole ERP, not one per user. Any superuser can change the manual part. An agent
+  saves the automatic part without an approval, and every superuser's agent reads it.
 - The switch in Configurações → Inteligência artificial stops the MCP for everyone.
 - Removing the option or deactivating the user blocks the next tool, approval or send.
   Each one reads the profile again in its own transaction.
