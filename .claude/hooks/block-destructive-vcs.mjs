@@ -10,36 +10,30 @@
 //
 // It guards against accidents and against the command shapes an agent types
 // by habit. It is not a sandbox: the branch rulesets on GitHub are the control
-// that holds for a command this file cannot read.
+// that holds for a command this file cannot read. So when the hook cannot tell
+// which branch a command is on or which branch it pushes to, it lets the
+// command through and the rulesets decide.
 
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 
-// Shells that take a command line as an argument, by how that line is read.
-const SHELL_DIALECTS = new Map([
-  ['bash', 'posix'],
-  ['sh', 'posix'],
-  ['zsh', 'posix'],
-  ['cmd', 'posix'],
-  ['pwsh', 'powershell'],
-  ['powershell', 'powershell'],
+// Shells that take a command line as an argument: how that line is read, and
+// the flag that introduces it. `-File`, `-Topic` and the like are not it.
+const POSIX_COMMAND_FLAG = /^-[a-z]*c$/;
+const CMD_COMMAND_FLAG = /^\/[ck]$/i;
+const POWERSHELL_COMMAND_FLAG = /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i;
+const NESTED_SHELLS = new Map([
+  ['bash', { dialect: 'posix', flag: POSIX_COMMAND_FLAG }],
+  ['sh', { dialect: 'posix', flag: POSIX_COMMAND_FLAG }],
+  ['zsh', { dialect: 'posix', flag: POSIX_COMMAND_FLAG }],
+  ['cmd', { dialect: 'posix', flag: CMD_COMMAND_FLAG }],
+  ['pwsh', { dialect: 'powershell', flag: POWERSHELL_COMMAND_FLAG }],
+  ['powershell', { dialect: 'powershell', flag: POWERSHELL_COMMAND_FLAG }],
 ]);
-// Words that stand in front of a command without changing which command runs.
-const SKIPPED_WORDS = new Set([
-  'command',
-  'nohup',
-  'time',
-  'if',
-  'then',
-  'else',
-  'elif',
-  'do',
-  'while',
-  'until',
-  '!',
-]);
-const XARGS_VALUE_FLAGS = new Set([
+// Shell keywords that stand in front of a command.
+const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!']);
+const XARGS_VALUE_FLAGS = [
   '-I',
   '-n',
   '-P',
@@ -54,9 +48,29 @@ const XARGS_VALUE_FLAGS = new Set([
   '--max-chars',
   '--delimiter',
   '--arg-file',
+];
+// Programs that run the command given after their own flags: the flags of
+// theirs that take a value, and how many operands come before the command
+// (the duration of `timeout`).
+const WRAPPERS = new Map([
+  ['command', { values: [], operands: 0 }],
+  ['builtin', { values: [], operands: 0 }],
+  ['exec', { values: ['-a'], operands: 0 }],
+  ['nohup', { values: [], operands: 0 }],
+  ['time', { values: [], operands: 0 }],
+  ['nice', { values: ['-n', '--adjustment'], operands: 0 }],
+  ['stdbuf', { values: ['-i', '-o', '-e'], operands: 0 }],
+  ['winpty', { values: [], operands: 0 }],
+  ['timeout', { values: ['-k', '--kill-after', '-s', '--signal'], operands: 1 }],
+  ['env', { values: ['-C', '--chdir', '-S', '--split-string', '-u', '--unset'], operands: 0 }],
+  ['sudo', { values: ['-C', '-g', '-h', '-p', '-R', '-T', '-u'], operands: 0 }],
+  ['xargs', { values: XARGS_VALUE_FLAGS, operands: 0 }],
 ]);
-const DIRECTORY_COMMANDS = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
-const DIRECTORY_RETURNS = new Set(['popd', 'pop-location']);
+// Words that introduce shell assignments (`export B=x`).
+const ASSIGNMENT_WORDS = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
+const DIRECTORY_CHANGES = new Set(['cd', 'chdir', 'set-location', 'sl']);
+const DIRECTORY_PUSHES = new Set(['pushd', 'push-location']);
+const DIRECTORY_POPS = new Set(['popd', 'pop-location']);
 // Branches the task checkout must not switch to.
 const PROTECTED_BRANCHES = new Set(['main', 'master']);
 // Branches an agent must not push to or delete. A push to `production` starts
@@ -78,6 +92,8 @@ const CHECKOUT_CREATE_FLAGS = new Set([
   '--orphan',
 ]);
 const CHECKOUT_VALUE_FLAGS = new Set([...CHECKOUT_CREATE_FLAGS, '--conflict']);
+// `git branch` flags whose value is not a flag: `--sort -refname`.
+const BRANCH_VALUE_FLAGS = new Set(['--sort', '--format', '--color', '--column']);
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
   '-C',
   '-c',
@@ -88,6 +104,11 @@ const GIT_GLOBAL_VALUE_FLAGS = new Set([
   '--super-prefix',
   '--work-tree',
 ]);
+// The commands that print the checked-out branch. A refspec built from one of
+// them, or from a variable set to one, names that branch.
+const CURRENT_BRANCH_COMMAND =
+  /^git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+(?:(?:--quiet|-q)\s+)?--short\s+(?:(?:--quiet|-q)\s+)?HEAD)$/;
+const CURRENT_BRANCH = Symbol('the checked-out branch');
 const GH_GLOBAL_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname']);
 // Value-taking flags of the refused `gh` commands, pooled. `--help` exempts a
 // command only when it is a flag of its own, never when it is one of these
@@ -167,46 +188,128 @@ const GH_API_SHORT_VALUE_FLAGS = new Map([
 // ── Reading a command line ───────────────────────────────────────────────────
 
 /**
- * Drop text that is data, not commands: a commit message or PR body that
- * merely mentions a refused command must not trip the hook.
- *
- * POSIX shells: heredoc bodies. The delimiter may be any word (`EOF`,
- * `END-OF-BODY`), bare or quoted (`'EOF'`, `\EOF`); `<<<` is a here-string on
- * one line and opens nothing.
- * PowerShell: here-strings, from a line ending in `@'` or `@"` to the line
+ * Drop PowerShell here-strings: from a line ending in `@'` or `@"` to the line
  * that starts with the matching `'@` or `"@`. Whatever follows the closing
- * mark on that line is a command again and is kept.
+ * mark on that line is a command again and is kept. The opening mark stands
+ * after a space, `=`, `(` or `,`, so a string that merely ends in `@` is not
+ * one.
  */
-function stripLiteralBodies(command, dialect) {
-  const powershell = dialect === 'powershell';
+function stripHereStrings(command) {
   const kept = [];
   let closing = null;
-  for (let line of String(command).split(/\r?\n/)) {
+  for (let line of command.split('\n')) {
     if (closing !== null) {
-      if (powershell) {
-        if (!line.startsWith(closing)) continue;
-        line = `${kept.pop()}''${line.slice(closing.length)}`;
-        closing = null;
-      } else {
-        if (line.trim() === closing) closing = null;
-        continue;
-      }
+      if (!line.startsWith(closing)) continue;
+      line = `${kept.pop()}''${line.slice(closing.length)}`;
+      closing = null;
     }
-    if (powershell) {
-      const open = line.match(/@(['"])\s*$/);
-      if (open) {
-        kept.push(line.slice(0, open.index));
-        closing = `${open[1]}@`;
-        continue;
-      }
-      kept.push(line);
-      continue;
-    }
-    kept.push(line);
-    const heredoc = line.match(/(?<!<)<<(?!<)-?\s*\\?(['"]?)([A-Za-z_][\w.-]*)\1/);
-    if (heredoc) closing = heredoc[2];
+    const open = line.match(/(^|[\s=(,])@(['"])[ \t]*$/);
+    if (open) {
+      kept.push(line.slice(0, open.index + open[1].length));
+      closing = `${open[2]}@`;
+    } else kept.push(line);
   }
   return kept.join('\n');
+}
+
+// `<<`, an optional `-`, and the delimiter: quoted text or a bare word.
+const HEREDOC_OPENER = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()'"]+))/;
+
+/**
+ * Drop POSIX heredoc bodies, which are data: a commit message or a file that
+ * merely mentions a refused command must not trip the hook.
+ *
+ * `<<` opens a heredoc only where the shell reads it as one: outside quotes
+ * and comments, and outside arithmetic (`$(( 1 << n ))`). It does open one
+ * inside a command substitution, quoted or not (`"$(cat <<'EOF' …)"`). The
+ * delimiter is a bare word or any quoted text (`'END OF BODY'`); the body
+ * ends at a line that is exactly the delimiter (after leading tabs for `<<-`),
+ * and several heredocs opened on one line follow one another. `<<<` is a
+ * here-string on one line and opens nothing. A substitution inside double
+ * quotes is followed for `$( … )` only; one in backticks is read again when
+ * its body is checked as a command line of its own.
+ */
+function stripHeredocs(command) {
+  let output = '';
+  // Open contexts, innermost last: a quote character, `(` for a command
+  // substitution or group, `A` for arithmetic.
+  const open = [];
+  const pending = [];
+  let wordStart = true;
+
+  for (let index = 0; index < command.length; index++) {
+    const character = command[index];
+    const next = command[index + 1];
+    const top = open.at(-1);
+
+    if (character === '\n') {
+      output += character;
+      wordStart = true;
+      while (pending.length > 0 && index < command.length - 1) {
+        const { delimiter, tabs } = pending.shift();
+        for (let closed = false; !closed && index < command.length - 1; ) {
+          const end = command.indexOf('\n', index + 1);
+          const line = command.slice(index + 1, end === -1 ? command.length : end);
+          index = end === -1 ? command.length - 1 : end;
+          closed = (tabs ? line.replace(/^\t+/, '') : line) === delimiter;
+        }
+      }
+      continue;
+    }
+    output += character;
+    if (top === "'") {
+      if (character === "'") open.pop();
+      continue;
+    }
+    if (character === '\\') {
+      if (next !== undefined && next !== '\n') output += command[++index];
+      wordStart = false;
+      continue;
+    }
+    if (top === 'A') {
+      if (character === '(') open.push('A');
+      else if (character === ')') open.pop();
+      continue;
+    }
+    if (character === '$' && next === '(') {
+      const arithmetic = command[index + 2] === '(';
+      open.push(...(arithmetic ? ['A', 'A'] : ['(']));
+      output += arithmetic ? '((' : '(';
+      index += arithmetic ? 2 : 1;
+      wordStart = true;
+      continue;
+    }
+    if (top === '"') {
+      if (character === '"') open.pop();
+      continue;
+    }
+
+    // Command text: the top level, or a substitution or group.
+    if (character === '#' && wordStart) {
+      const end = command.indexOf('\n', index);
+      output += command.slice(index + 1, end === -1 ? command.length : end);
+      index = (end === -1 ? command.length : end) - 1;
+      continue;
+    }
+    // The third `<` of `<<<` is no delimiter, so a here-string matches nothing.
+    const opener =
+      character === '<' && next === '<' && command[index - 1] !== '<'
+        ? command.slice(index).match(HEREDOC_OPENER)
+        : null;
+    const delimiter = opener?.[2] ?? opener?.[3] ?? opener?.[4]?.replaceAll('\\', '');
+    if (delimiter) {
+      pending.push({ delimiter, tabs: opener[1] === '-' });
+      output += opener[0].slice(1);
+      index += opener[0].length - 1;
+      wordStart = false;
+      continue;
+    }
+    if (character === "'" || character === '"') open.push(character);
+    else if (character === '(') open.push(...(next === '(' && wordStart ? ['A'] : ['(']));
+    else if (character === ')' && top === '(') open.pop();
+    wordStart = /[\s;|&()]/.test(character);
+  }
+  return output;
 }
 
 /** Index of the `)` that closes a `$(` opened just before `from`. */
@@ -239,14 +342,17 @@ function closingBacktick(command, from) {
  * Split a command line into entries: a string is one word with its quotes
  * removed, `{ separator }` ends a command, and `{ embedded }` is the body of a
  * `$( … )` or backtick substitution found inside a word, which the shell runs
- * as a command line of its own.
+ * as a command line of its own. The word keeps the substitution's own text.
  *
  * The two dialects differ where it matters for hiding or inventing a command:
  * POSIX escapes with a backslash (inside double quotes only before `"`, `\`,
  * `$` and a backtick) and substitutes with backticks; PowerShell escapes with
- * a backtick. In both, the escape character before a line break continues the
- * line. A doubled quote inside a PowerShell string (`'it''s'`) reads as two
- * strings side by side, which is the same word.
+ * a backtick, has `<# … #>` comments, and opens a script block with `{`
+ * wherever it stands, except in `${name}` and `@{…}`. In both, the escape
+ * character before a line break continues the line, and a `#` that starts a
+ * word starts a comment that runs to the end of the line. A doubled quote
+ * inside a PowerShell string (`'it''s'`) reads as two strings side by side,
+ * which is the same word.
  */
 function tokenize(command, dialect) {
   const powershell = dialect === 'powershell';
@@ -255,6 +361,7 @@ function tokenize(command, dialect) {
   let current = '';
   let started = false;
   let quote = null;
+  let literalBraces = 0;
 
   const add = (text) => {
     current += text;
@@ -280,8 +387,8 @@ function tokenize(command, dialect) {
     const next = command[index + 1];
 
     if (character === escape && quote !== "'") {
-      // Before a line break it continues the line (every line break is `\n`
-      // by now); as the last character it escapes nothing. Neither leaves a trace.
+      // Before a line break it continues the line; as the last character it
+      // escapes nothing. Neither leaves a trace.
       if (next === '\n' || next === undefined) index++;
       else if (!powershell && quote === '"' && !'"\\$`'.includes(next)) add(character);
       else {
@@ -294,15 +401,27 @@ function tokenize(command, dialect) {
       index = substitute(index, index + 1, closingBacktick(command, index + 1));
       continue;
     }
-
-    if (quote !== null) {
-      if (character === quote) quote = null;
-      else if (quote === '"' && character === '$' && next === '(') {
-        index = substitute(index, index + 2, closingParenthesis(command, index + 2));
-      } else add(character);
+    if (character === '$' && next === '(' && quote !== "'") {
+      index = substitute(index, index + 2, closingParenthesis(command, index + 2));
       continue;
     }
 
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      else add(character);
+      continue;
+    }
+
+    if (!started && character === '#') {
+      const end = command.indexOf('\n', index);
+      index = (end === -1 ? command.length : end) - 1;
+      continue;
+    }
+    if (powershell && !started && character === '<' && next === '#') {
+      const end = command.indexOf('#>', index + 2);
+      index = end === -1 ? command.length : end + 1;
+      continue;
+    }
     if (character === '"' || character === "'") {
       quote = character;
       started = true;
@@ -316,9 +435,8 @@ function tokenize(command, dialect) {
       push();
       continue;
     }
-
     if (character === '&') {
-      // `2>&1` and `&>file` are redirections; any other single `&` ends a command.
+      // `2>&1` and `&>file` are redirections; any other `&` ends a command.
       const previous = command[index - 1];
       if (previous === '>' || previous === '<' || next === '>') add(character);
       else separate(character);
@@ -326,6 +444,14 @@ function tokenize(command, dialect) {
     }
     if (';|()'.includes(character)) {
       separate(character);
+      continue;
+    }
+    if (powershell && (character === '{' || character === '}')) {
+      const literal = character === '{' ? '$@'.includes(command[index - 1]) : literalBraces > 0;
+      if (literal) {
+        literalBraces += character === '{' ? 1 : -1;
+        add(character);
+      } else separate(character);
       continue;
     }
     add(character);
@@ -336,11 +462,10 @@ function tokenize(command, dialect) {
 }
 
 /**
- * Group entries into commands. A lone `{` or `}` groups commands and separates
- * them; PowerShell also accepts a script block glued to its first or last
- * word (`{git push}`), which `${name}` and `@{…}` are not. In a POSIX shell
- * `( … )` is a subshell, reported as `{ subshell }` marks so the caller can
- * give back the directory it started in.
+ * Group entries into commands. A lone `{` or `}` groups commands in a POSIX
+ * shell and separates them. There `( … )` is a subshell, reported as
+ * `{ subshell }` marks so the caller can give back the directory it started
+ * in; PowerShell parentheses only group an expression.
  */
 function splitCommands(entries, powershell) {
   const commands = [];
@@ -351,30 +476,15 @@ function splitCommands(entries, powershell) {
   };
 
   for (const entry of entries) {
-    if (typeof entry !== 'string') {
-      if (entry.embedded !== undefined) current.embedded.push(entry.embedded);
-      else {
-        flush();
-        if (!powershell && entry.separator === '(') commands.push({ subshell: 'open' });
-        if (!powershell && entry.separator === ')') commands.push({ subshell: 'close' });
-      }
-      continue;
-    }
-    if (entry === '{' || entry === '}') {
+    if (typeof entry === 'string') {
+      if (entry === '{' || entry === '}') flush();
+      else current.words.push(entry);
+    } else if (entry.embedded !== undefined) current.embedded.push(entry.embedded);
+    else {
       flush();
-      continue;
+      if (!powershell && entry.separator === '(') commands.push({ subshell: 'open' });
+      if (!powershell && entry.separator === ')') commands.push({ subshell: 'close' });
     }
-    let word = entry;
-    if (powershell) {
-      // `{git` opens a script block and `HEAD}` closes one; a word holding
-      // both braces (`{}`, `${name}`, `@{u}`) does neither.
-      if (word.startsWith('{') && !word.includes('}')) {
-        flush();
-        word = word.slice(1);
-      }
-      if (word.endsWith('}') && !word.includes('{')) word = word.slice(0, -1);
-    }
-    if (word) current.words.push(word);
   }
   flush();
   return commands;
@@ -385,10 +495,20 @@ function skipAssignments(tokens, index) {
   return index;
 }
 
+/** `git`, whether it was typed as `git`, `git.exe` or a full path. */
+function executableName(word) {
+  return word
+    .replaceAll('\\', '/')
+    .split('/')
+    .at(-1)
+    .toLowerCase()
+    .replace(/\.(?:exe|cmd|bat)$/, '');
+}
+
 /**
  * The words of a command from its executable on: environment assignments,
  * a PowerShell assignment (`$out = git push …`), shell keywords and wrappers
- * such as `time`, `env`, `sudo` and `xargs` are stepped over.
+ * such as `time`, `timeout 60`, `env`, `sudo` and `xargs` are stepped over.
  */
 function commandWords(tokens) {
   const words = [...tokens];
@@ -409,49 +529,18 @@ function commandWords(tokens) {
       continue;
     }
 
-    const name = word.toLowerCase();
-    if (SKIPPED_WORDS.has(name)) {
-      index++;
-      while (words[index] === '--' || words[index] === '-p') index++;
-      continue;
+    const name = executableName(word);
+    const wrapper = WRAPPERS.get(name);
+    if (!wrapper && !KEYWORDS.has(name)) break;
+    index++;
+    if (!wrapper) continue;
+    while (words[index]?.startsWith('-')) {
+      const option = words[index++];
+      if (wrapper.values.includes(option)) index++;
     }
-    if (name === 'env') {
-      index++;
-      while (words[index]?.startsWith('-')) {
-        const option = words[index++];
-        if (['-C', '--chdir', '-S', '--split-string', '-u', '--unset'].includes(option)) index++;
-      }
-      continue;
-    }
-    if (name === 'sudo') {
-      index++;
-      while (words[index]?.startsWith('-')) {
-        const option = words[index++];
-        if (['-C', '-g', '-h', '-p', '-R', '-T', '-u'].includes(option)) index++;
-      }
-      continue;
-    }
-    if (name === 'xargs') {
-      index++;
-      while (words[index]?.startsWith('-')) {
-        const option = words[index++];
-        if (XARGS_VALUE_FLAGS.has(option)) index++;
-      }
-      continue;
-    }
-    break;
+    index += wrapper.operands;
   }
   return words.slice(index);
-}
-
-/** `git`, whether it was typed as `git`, `git.exe` or a full path. */
-function executableName(word) {
-  return word
-    .replaceAll('\\', '/')
-    .split('/')
-    .at(-1)
-    .toLowerCase()
-    .replace(/\.(?:exe|cmd|bat)$/, '');
 }
 
 function skipOptions(tokens, index, valueFlags) {
@@ -487,27 +576,105 @@ function withoutRedirections(args) {
   return kept;
 }
 
-// ── Where a command runs, and on which branch ────────────────────────────────
+// ── What the command line itself says about variables ────────────────────────
+
+/** The command inside `$( … )` or backticks, when the text is exactly one substitution. */
+function substitutedCommand(text) {
+  const match = text.match(/^\$\(\s*([^]*?)\s*\)$/) ?? text.match(/^`\s*([^]*?)\s*`$/);
+  return match ? match[1].replace(/\s+/g, ' ') : null;
+}
+
+/** True when a word still holds something the shell fills in at run time. */
+function expands(word) {
+  return /[$`]/.test(word);
+}
 
 /**
- * The directory a `cd`, `pushd` or `Set-Location` leaves the command line in,
- * or null when none is named (`cd`, `cd -`). A target the shell still has to
- * expand (`$WT`, `wt-*`) comes back as a path that does not exist, where Git
- * cannot answer; see `git` below for what follows from that.
+ * Remember a variable this command line sets: `B=claude/x`, `export B=…`,
+ * `$b = "claude/x"`. Only two kinds of value are kept, because only they can
+ * be read from the text: a literal, and the checked-out branch
+ * (`B=$(git branch --show-current)`, `$b = git branch --show-current`).
+ * Any other value is kept as the text it was written as, which still expands
+ * or holds several words and so names no branch. Names are folded to lower
+ * case, as PowerShell reads them.
  */
-function changedDirectory(cwd, args) {
-  const named = args.find((arg) => !arg.startsWith('-') && arg.toLowerCase() !== '/d');
-  if (named === undefined) return null;
-  let target = named.replace(
+function recordAssignments(words, variables) {
+  const remember = (name, value) => {
+    const text = value.join(' ');
+    const key = name.toLowerCase();
+    // PowerShell assigns a command's output with no `$( )` around it.
+    const command = substitutedCommand(text) ?? (value.length > 1 ? text : '');
+    variables.set(key, CURRENT_BRANCH_COMMAND.test(command) ? CURRENT_BRANCH : text);
+  };
+
+  const assignments = ASSIGNMENT_WORDS.has(words[0]) ? words.slice(1) : words;
+  if (assignments.length > 0 && skipAssignments(assignments, 0) === assignments.length) {
+    for (const word of assignments) {
+      remember(word.slice(0, word.indexOf('=')), [word.slice(word.indexOf('=') + 1)]);
+    }
+    return;
+  }
+  // PowerShell: `$name = value …` and `$name=value …`
+  const glued = words[0]?.match(/^\$(\w+)=(.+)$/);
+  if (glued) remember(glued[1], [glued[2], ...words.slice(1)]);
+  else if (/^\$\w+$/.test(words[0] ?? '') && words[1] === '=') {
+    remember(words[0].slice(1), words.slice(2));
+  }
+}
+
+/**
+ * Fill in what this command line itself defines: a variable it set to a
+ * literal, and the checked-out branch where the text asks Git for it. What
+ * stays unknown is left as written, and the caller lets it through.
+ */
+function resolveExpansions(word, variables, branchHere) {
+  let branch;
+  const current = (whole) => (branch ??= branchHere() ?? '') || whole;
+  return word
+    .replace(/\$\(\s*([^()]*?)\s*\)|`\s*([^`]*?)\s*`/g, (whole, dollar, backtick) =>
+      CURRENT_BRANCH_COMMAND.test((dollar ?? backtick).replace(/\s+/g, ' ')) ? current(whole) : whole,
+    )
+    .replace(/\$\{(\w+)\}|\$(\w+)/g, (whole, braced, bare) => {
+      const value = variables.get((braced ?? bare).toLowerCase());
+      return value === CURRENT_BRANCH ? current(whole) : (value ?? whole);
+    });
+}
+
+// ── Where a command runs, and on which branch ────────────────────────────────
+
+/** A path as Node and git.exe read it: `~` and `$HOME` expanded, Git Bash's `/c/…` as `c:/…`. */
+function localPath(path) {
+  const expanded = path.replace(
     /^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME)(?=$|[\\/])/i,
     () => homedir(),
   );
-  // Git Bash spells a drive as `/c/…`; Node on Windows needs `c:/…`.
-  if (process.platform === 'win32') {
-    target = target.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive) => `${drive}:`);
+  if (process.platform !== 'win32') return expanded;
+  return expanded.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive) => `${drive}:`);
+}
+
+/**
+ * Follow a `cd`, `pushd`, `popd` or their PowerShell names. `cd -` goes back
+ * to the directory the line was in before, and `popd` to the one `pushd`
+ * left; when this line has no record of either, the directory is unknown
+ * (null). A target the shell still has to expand (`$WT`, `wt-*`) becomes a
+ * path that does not exist. In both cases Git cannot answer there and the
+ * caller lets the command through.
+ */
+function changeDirectory(context, executable, args) {
+  const leaving = context.cwd;
+  const named = args.find((arg) => !arg.startsWith('-') && arg.toLowerCase() !== '/d');
+  if (DIRECTORY_POPS.has(executable)) context.cwd = context.stack.pop() ?? null;
+  else if (args.length === 1 && args[0] === '-') context.cwd = context.previous ?? null;
+  else {
+    if (DIRECTORY_PUSHES.has(executable)) context.stack.push(leaving);
+    const target = named === undefined ? null : localPath(named);
+    if (target === null) context.cwd = null;
+    else if (isAbsolute(target)) context.cwd = resolve(target);
+    else context.cwd = leaving === null ? null : resolve(leaving, target);
   }
-  if (isAbsolute(target)) return resolve(target);
-  return cwd === null ? null : resolve(cwd, target);
+  context.previous = leaving;
+  // A checkout recorded for the directory just left says nothing about this one.
+  context.move = null;
 }
 
 /**
@@ -542,16 +709,21 @@ function currentBranch(cwd, directories) {
  * What a `git checkout` / `git switch` does to the checked-out branch: null
  * when it moves nothing (a path checkout), otherwise a move to record. Words
  * after `--` are paths; a trailing `--` only says the word before it is a
- * branch.
- * A lone word is only a candidate: it may be a branch, a path, a tag or a
- * commit, and `movedBranch` asks Git which.
+ * branch. A lone word is only a candidate: it may be a branch, a path, a tag
+ * or a commit, and `branchAfter` asks Git which. `before` is the move this
+ * line made earlier in the same place, which `git checkout -` undoes.
  */
-function checkoutMove(allArgs, key) {
+function checkoutMove(allArgs, key, before) {
   const separator = allArgs.indexOf('--');
   if (separator !== -1 && separator < allArgs.length - 1) return null;
   const args = separator === -1 ? allArgs : allArgs.slice(0, separator);
-  const create = args.findIndex((arg) => CHECKOUT_CREATE_FLAGS.has(arg));
-  if (create !== -1) return args[create + 1] ? { key, branch: args[create + 1] } : null;
+  for (const [at, arg] of args.entries()) {
+    const glued = arg.match(/^--(?:create|force-create|orphan)=(.+)$/);
+    if (glued) return { key, before, branch: glued[1], created: true };
+    if (CHECKOUT_CREATE_FLAGS.has(arg)) {
+      return args[at + 1] ? { key, before, branch: args[at + 1], created: true } : null;
+    }
+  }
 
   const positionals = withoutFlagValues(args, CHECKOUT_VALUE_FLAGS).filter(
     (arg) => arg === '-' || !arg.startsWith('-'),
@@ -561,39 +733,42 @@ function checkoutMove(allArgs, key) {
   const [word] = positionals;
   // `--track origin/production` creates and checks out `production`.
   if (args.some((arg) => arg === '-t' || /^--track(?:=|$)/.test(arg))) {
-    return { key, branch: word.slice(word.indexOf('/') + 1) };
+    return { key, before, branch: word.slice(word.indexOf('/') + 1) };
   }
   const previous = word === '-' ? 1 : Number(word.match(/^@\{-(\d+)\}$/)?.[1] ?? 0);
-  return previous > 0 ? { key, previous } : { key, candidate: word };
+  return previous > 0 ? { key, before, previous } : { key, before, candidate: word };
 }
 
 /**
- * The branch an earlier checkout in this command line moves to, when that was
- * a real branch move in the same place as the push; otherwise null, and the
- * caller asks Git which branch is checked out now.
+ * The branch checked out after a recorded move, or after none (the branch Git
+ * reports now). A candidate that is no branch moved nothing, so the answer is
+ * whatever held before it.
  */
-function movedBranch(context, directories) {
-  const move = context.move;
-  if (!move || move.key !== directories.join('\n')) return null;
+function branchAfter(move, cwd, directories) {
+  if (!move) return currentBranch(cwd, directories);
   if (move.branch) return move.branch;
+  // `git checkout -` right after a checkout on this line returns to where
+  // that one started; with no such record the reflog knows.
+  if (move.previous === 1 && move.before) return branchAfter(move.before.before, cwd, directories);
   if (move.previous) {
-    return git(context.cwd, directories, ['rev-parse', '--abbrev-ref', `@{-${move.previous}}`]) || null;
+    return git(cwd, directories, ['rev-parse', '--abbrev-ref', `@{-${move.previous}}`]) || null;
   }
   // A local branch, or the one remote-tracking branch Git would create it from.
-  const local = git(context.cwd, directories, [
+  const local = git(cwd, directories, [
     'show-ref',
     '--verify',
     '--quiet',
     `refs/heads/${move.candidate}`,
   ]);
-  if (local !== null) return move.candidate;
-  const remote = git(context.cwd, directories, [
-    'for-each-ref',
-    '--count=1',
-    '--format=%(refname)',
-    `refs/remotes/*/${move.candidate}`,
-  ]);
-  return remote ? move.candidate : null;
+  const known =
+    local !== null ||
+    git(cwd, directories, [
+      'for-each-ref',
+      '--count=1',
+      '--format=%(refname)',
+      `refs/remotes/*/${move.candidate}`,
+    ]);
+  return known ? move.candidate : branchAfter(move.before, cwd, directories);
 }
 
 // ── Git ──────────────────────────────────────────────────────────────────────
@@ -608,6 +783,11 @@ function hasForcePush(args) {
   );
 }
 
+/** A branch name without the `refs/heads/` or `heads/` in front of it. */
+function shortBranch(name) {
+  return name.replace(/^(?:refs\/)?heads\//, '');
+}
+
 /**
  * The protected branch an argument list names as a destination, or null.
  * Reads the part after the last colon, so every refspec spelling resolves the
@@ -616,8 +796,7 @@ function hasForcePush(args) {
  */
 function protectedTarget(args, branches) {
   for (const arg of args) {
-    const destination = arg.split(':').at(-1)?.replace(/^\+/, '');
-    const branch = destination?.replace(/^(?:refs\/)?heads\//, '');
+    const branch = shortBranch(arg.split(':').at(-1).replace(/^\+/, ''));
     if (branches.has(branch)) return branch;
   }
   return null;
@@ -633,23 +812,34 @@ function isDryRun(args) {
   return args.includes('--dry-run') || args.some((arg) => /^-[^-]*n/.test(arg));
 }
 
-/** True when a word still holds something the shell fills in at run time. */
-function expands(word) {
-  return /[$`]|%\w+%/.test(word);
-}
-
 function dangerousPush(args, directories, context) {
-  const pushArgs = withoutRedirections(withoutFlagValues(args, PUSH_VALUE_FLAGS));
+  const pushArgs = withoutFlagValues(args, PUSH_VALUE_FLAGS);
   if (isHelp(pushArgs) || isDryRun(pushArgs)) return null;
   if (hasForcePush(pushArgs))
     return 'Force-pushing is forbidden; push an ordinary follow-up commit instead.';
-  const target = protectedTarget(pushArgs, WRITE_PROTECTED_BRANCHES);
-  if (target) return pushDenial(target);
+
+  // The branch checked out where this push runs: the one an earlier checkout
+  // in this command line moves to, else the one Git reports now.
+  const move = context.move?.key === directories.join('\n') ? context.move : null;
+  const branchHere = () => branchAfter(move, context.cwd, directories);
+  // A branch name written with a variable or a substitution is filled in where
+  // the command line itself says what it is. What stays unknown names no
+  // protected branch below, so it passes.
+  const resolved = pushArgs.map((arg) =>
+    expands(arg) ? resolveExpansions(arg, context.variables, branchHere) : arg,
+  );
+  const target = protectedTarget(resolved, WRITE_PROTECTED_BRANCHES);
+  if (target) {
+    const literal = protectedTarget(pushArgs, WRITE_PROTECTED_BRANCHES) !== null;
+    return literal
+      ? pushDenial(target)
+      : `${pushDenial(target)} (The branch name in this command resolves to \`${target}\` here.)`;
+  }
 
   // Forms that name no destination still have one. `--all`, `--branches`,
   // `--mirror` (Git accepts unambiguous prefixes of each) and a wildcard
   // refspec push every local branch, protected ones included.
-  const positionals = pushArgs.filter((arg) => !arg.startsWith('-'));
+  const positionals = resolved.filter((arg) => !arg.startsWith('-'));
   if (
     pushArgs.some((arg) => /^--(?:al|b|m)/.test(arg)) ||
     positionals.some((arg) => arg.includes('*'))
@@ -657,24 +847,16 @@ function dangerousPush(args, directories, context) {
     return 'Pushing every branch at once is forbidden because it can include `main` or `production`; push the task branch by name.';
   }
 
+  // With no refspec, or with `HEAD`, the destination is the checked-out
+  // branch; `--tags` alone sends tags and no branch. When the branch cannot
+  // be named (an unknown directory, a detached HEAD) the push is allowed.
   const refspecs = positionals.slice(1).map((arg) => arg.replace(/^\+/, ''));
-  if (refspecs.some((refspec) => refspec.includes(':') && expands(refspec.split(':').at(-1)))) {
-    return 'The destination of this push is a shell expansion, so it cannot be checked; name the destination branch literally.';
-  }
-  // With no refspec, with `HEAD`, or with a source the shell fills in (the
-  // usual one is `$(git branch --show-current)`), the destination is the
-  // branch that is checked out: the one an earlier checkout in this command
-  // line moves to, else the one Git reports now. When neither can be named the
-  // push is allowed: refusing would block ordinary pushes from a directory the
-  // hook cannot resolve, and the branch ruleset rejects a direct push anyway.
   const implicit =
-    refspecs.length === 0 ||
-    refspecs.some(
-      (refspec) =>
-        refspec === 'HEAD' || refspec === '@' || (!refspec.includes(':') && expands(refspec)),
-    );
+    refspecs.length === 0
+      ? !pushArgs.includes('--tags')
+      : refspecs.some((refspec) => refspec === 'HEAD' || refspec === '@');
   if (implicit) {
-    const branch = movedBranch(context, directories) ?? currentBranch(context.cwd, directories);
+    const branch = branchHere();
     if (WRITE_PROTECTED_BRANCHES.has(branch)) return pushDenial(branch);
   }
   return null;
@@ -685,11 +867,11 @@ function dangerousGit(words, context) {
   const directories = [];
   while (index < words.length && words[index].startsWith('-')) {
     const option = words[index++];
-    if (option === '-C' && words[index]) directories.push(words[index]);
+    if (option === '-C' && words[index]) directories.push(localPath(words[index]));
     if (GIT_GLOBAL_VALUE_FLAGS.has(option)) index++;
   }
   const subcommand = words[index++];
-  const args = words.slice(index);
+  const args = withoutRedirections(words.slice(index));
 
   if (subcommand === 'push' || subcommand === 'send-pack') {
     return dangerousPush(args, directories, context);
@@ -702,7 +884,7 @@ function dangerousGit(words, context) {
   }
   if (
     subcommand === 'pull' &&
-    args.some((arg) => arg === '-r' || /^--rebase(?:$|=)/.test(arg))
+    args.some((arg) => arg === '-r' || /^--rebase(?:$|=(?!false$))/.test(arg))
   ) {
     return '`git pull --rebase` is forbidden on shared task branches; pull without rebasing.';
   }
@@ -710,8 +892,9 @@ function dangerousGit(words, context) {
     return '`git reset --hard` is forbidden because it can discard workspace changes.';
   }
   if (subcommand === 'branch') {
-    const deletesBranch = args.some((arg) => ['-d', '-D', '--delete'].includes(arg));
-    const forcesBranch = args.some(
+    const flags = withoutFlagValues(args, BRANCH_VALUE_FLAGS);
+    const deletesBranch = flags.some((arg) => ['-d', '-D', '--delete'].includes(arg));
+    const forcesBranch = flags.some(
       (arg) => arg === '--force' || arg === '-f' || /^-[^-]*[Df]/.test(arg),
     );
     if (deletesBranch && forcesBranch) {
@@ -724,14 +907,16 @@ function dangerousGit(words, context) {
     if (deleted) return `Deleting \`${deleted}\` is forbidden.`;
   }
   if (subcommand === 'checkout' || subcommand === 'switch') {
-    const createsBranch = args.some((arg) =>
-      ['-b', '-B', '-c', '-C', '--create', '--force-create'].includes(arg),
-    );
-    if (!createsBranch && protectedTarget(args, PROTECTED_BRANCHES))
+    const key = directories.join('\n');
+    const move = checkoutMove(args, key, context.move?.key === key ? context.move : null);
+    // Only a branch move is refused: `git checkout main -- path` restores
+    // files, and a create flag starts a new branch that merely has the name.
+    const target = move && !move.created ? (move.branch ?? move.candidate) : null;
+    if (target && PROTECTED_BRANCHES.has(shortBranch(target)))
       return 'Switching this task checkout to `main` or `master` is forbidden.';
     // Remember where this command leaves the checkout, so a push later in the
     // same command line is judged against that branch.
-    context.move = checkoutMove(args, directories.join('\n')) ?? context.move;
+    context.move = move ?? context.move;
   }
   return null;
 }
@@ -835,16 +1020,38 @@ function dangerousGh(words) {
 
 // ── One command line ─────────────────────────────────────────────────────────
 
-function dangerousCommand(command, cwd, dialect) {
-  // `cwd` follows `cd` and its relatives through the command line; `move` is
-  // what the last `git checkout` / `git switch` did to the checked-out branch.
-  const context = { cwd, move: null };
-  const entries = tokenize(stripLiteralBodies(command, dialect), dialect);
+/** The command line handed to a nested shell (`bash -lc "…"`, `pwsh -Command "…"`), or null. */
+function nestedCommandLine(words, shell) {
+  for (let index = 1; index < words.length; index++) {
+    // What follows `-File script.ps1` are the script's own arguments.
+    if (shell.dialect === 'powershell' && /^-f(?:i(?:le?)?)?$/i.test(words[index])) return null;
+    if (shell.flag.test(words[index])) return words.slice(index + 1).join(' ');
+  }
+  return null;
+}
+
+/**
+ * `context` is what the command line has established so far: `cwd`, the
+ * directory it is in (with `previous` and `stack` for `cd -` and `popd`);
+ * `move`, what the last `git checkout` / `git switch` did to the checked-out
+ * branch; and `variables`, the ones it set to a value that can be read.
+ */
+function dangerousCommand(command, context, dialect) {
+  const powershell = dialect === 'powershell';
+  const text = command.replaceAll('\r\n', '\n');
+  const entries = tokenize(powershell ? stripHereStrings(text) : stripHeredocs(text), dialect);
+  // A subshell, a substitution and a nested shell start from what holds here
+  // and give nothing back.
+  const inside = () => ({
+    ...context,
+    stack: [...context.stack],
+    variables: new Map(context.variables),
+  });
   const outside = [];
 
-  for (const part of splitCommands(entries, dialect === 'powershell')) {
+  for (const part of splitCommands(entries, powershell)) {
     if (part.subshell === 'open') {
-      outside.push({ cwd: context.cwd, move: context.move });
+      outside.push(inside());
       continue;
     }
     if (part.subshell === 'close') {
@@ -852,31 +1059,25 @@ function dangerousCommand(command, cwd, dialect) {
       continue;
     }
     for (const embedded of part.embedded) {
-      const reason = dangerousCommand(embedded, context.cwd, dialect);
+      const reason = dangerousCommand(embedded, inside(), dialect);
       if (reason) return reason;
     }
+    recordAssignments(part.words, context.variables);
     const words = commandWords(part.words);
     if (words.length === 0) continue;
     const executable = executableName(words[0]);
 
-    const nested = SHELL_DIALECTS.get(executable);
-    if (nested) {
-      const flag = words.findIndex(
-        (word, index) => index > 0 && /^(?:-[a-z]*c|-command|\/c)$/i.test(word),
-      );
-      if (flag !== -1 && words[flag + 1]) {
-        const reason = dangerousCommand(words.slice(flag + 1).join(' '), context.cwd, nested);
-        if (reason) return reason;
-      }
-      continue;
-    }
-
-    if (DIRECTORY_COMMANDS.has(executable)) {
-      context.cwd = changedDirectory(context.cwd, words.slice(1));
-      context.move = null;
-    } else if (DIRECTORY_RETURNS.has(executable)) {
-      context.cwd = null;
-      context.move = null;
+    const shell = NESTED_SHELLS.get(executable);
+    if (shell) {
+      const line = nestedCommandLine(words, shell);
+      const reason = line ? dangerousCommand(line, inside(), shell.dialect) : null;
+      if (reason) return reason;
+    } else if (
+      DIRECTORY_CHANGES.has(executable) ||
+      DIRECTORY_PUSHES.has(executable) ||
+      DIRECTORY_POPS.has(executable)
+    ) {
+      changeDirectory(context, executable, withoutRedirections(words.slice(1)));
     } else if (executable === 'git') {
       const reason = dangerousGit(words, context);
       if (reason) return reason;
@@ -901,6 +1102,13 @@ function deny(reason) {
   process.exit(0);
 }
 
+// A fault in this file must not stand between an agent and its command: say
+// what went wrong and allow. The branch rulesets hold either way.
+process.on('uncaughtException', (err) => {
+  process.stderr.write(`block-destructive-vcs: not checked, ${err?.stack ?? err}\n`);
+  process.exit(0);
+});
+
 let raw = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (raw += chunk));
@@ -919,6 +1127,7 @@ process.stdin.on('end', () => {
   }
   if (!command) process.exit(0);
 
-  const reason = dangerousCommand(String(command), cwd, dialect);
+  const context = { cwd, previous: null, stack: [], move: null, variables: new Map() };
+  const reason = dangerousCommand(String(command), context, dialect);
   if (reason) deny(reason);
 });
