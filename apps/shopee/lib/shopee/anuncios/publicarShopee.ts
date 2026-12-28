@@ -270,7 +270,9 @@ function entradaDoKit(entrada: EntradaDePublicacaoShopee): EntradaDeKit {
  *   route's **404**. Every refusal is a throw: `ShopeePublishBlockedError`
  *   before any Shopee LISTING write (the dispatcher's own included; reads and
  *   photo uploads may precede it) — EXCEPT the item arm's model-leg refusals
- *   on an UPDATE, which follow `update_item` (`modelosPublicacao.ts`),
+ *   on an UPDATE whose listing changed meanwhile, which follow `update_item`
+ *   (`modelosPublicacao.ts`), `RecriacaoNaoConfirmadaError` for a re-creation
+ *   nobody confirmed (a 409),
  *   `ShopeePublishRejectedError` for a wire refusal, and the draft lock's
  *   `ConflitoDeRascunhoShopeeError` (the 409) — the item arm's reservation's,
  *   or, for an attestation's expectation that the dispatcher routed to a KIT

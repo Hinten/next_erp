@@ -74,6 +74,7 @@ function filho(m: ShopeeModel, parcial: Partial<PreparoFilhoShopee> = {}): Prepa
     modelo: m,
     existente: null,
     vinculoDeOutraFamilia: false,
+    semPar: null,
     link: null,
     estoque: null,
     ...parcial,
