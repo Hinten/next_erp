@@ -7,6 +7,7 @@ import { aliquotaEfetiva } from './aliquota';
 import { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema } from './cAtivSN';
 import {
   ALIQUOTA_EFETIVA_ANEXO_I,
+  C_ATIV_SN_DA_FILIAL,
   MODO_IBS_CBS_SIMPLES,
   RECUSA_IBS_CBS_SIMPLES,
   RECUSA_IBS_CBS_SIMPLES_LABELS,
@@ -26,6 +27,7 @@ const LIGADO: ConfigIbsCbsSimples = {
   cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
   anexo: 'I',
   aliquotaDeclarada: 0.0845,
+  rbt12: null,
 };
 const resolver = (over: Partial<ConfigIbsCbsSimples> = {}, ano = 2027, rtc = false) =>
   resolverIbsCbsSimples({
@@ -106,8 +108,29 @@ describe('resolverIbsCbsSimples', () => {
     ['a year without a split', {}, 2029, false, 'anoSemPartilha'],
     ['the regular-regime switch on too', {}, 2027, true, 'reformaTributariaLigada'],
     ['a mistyped rate', { aliquotaDeclarada: 0.845 }, 2027, false, 'aliquotaForaDoAnexoI'],
+    // The rate alone (9,45 %) also exists in band 5: only the revenue tells.
+    [
+      'band 6',
+      { aliquotaDeclarada: 0.0945, rbt12: 4_000_000 },
+      2027,
+      false,
+      'receitaAcimaDaFaixa5',
+    ],
+    ['one cent into band 6', { rbt12: 3_600_000.01 }, 2027, false, 'receitaAcimaDaFaixa5'],
+    ['code 90 as the filial’s own', { cAtivSN: '90' }, 2027, false, 'atividadeDaFilialNaoEhVenda'],
+    ['code 03 as the filial’s own', { cAtivSN: '03' }, 2027, false, 'atividadeDaFilialNaoEhVenda'],
   ] as const)('refuses %s', (_, over, ano, rtc, motivo) => {
     expect(resolver(over, ano, rtc)).toEqual({ tipo: 'recusado', motivos: [motivo] });
+  });
+
+  it('the top of band 5, or no revenue computed yet, is not band 6', () => {
+    expect(resolver({ rbt12: 3_600_000 }).tipo).toBe('ligado');
+    expect(resolver({ rbt12: null }).tipo).toBe('ligado');
+  });
+
+  it('01 and 02 are the codes a filial may have', () => {
+    expect(C_ATIV_SN_DA_FILIAL).toEqual(['01', '02']);
+    expect(resolver({ cAtivSN: C_ATIV_SN.demaisBensSemIcmsAnexoI }).tipo).toBe('ligado');
   });
 
   it('reports every reason at once', () => {

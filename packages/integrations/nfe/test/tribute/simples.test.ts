@@ -4,7 +4,7 @@
  * the rule that decides rates and codes is tested in `@delfrance/schemas`.
  */
 import { describe, expect, it } from 'vitest';
-import { C_ATIV_SN, MODO_GRUPOS_IMPOSTO } from '@delfrance/schemas';
+import { C_ATIV_SN, GRUPO_AJUSTE_RTC, MODO_GRUPOS_IMPOSTO } from '@delfrance/schemas';
 
 import {
   NFeTributeError,
@@ -83,6 +83,23 @@ describe('buildImpostoXml — opts.simples', () => {
     expect(() =>
       aggregateTotals([{ item: ITEM, imposto, simples: TRIBUTADO }], {}, { emitRtc: true }),
     ).toThrow(NFeTributeError);
+  });
+
+  it('nor with an adjustment item: the totals refuse it as the item builder does', () => {
+    const ajuste = {
+      cClassTrib: '811003',
+      grupo: GRUPO_AJUSTE_RTC.estornoCred,
+      vIBS: 1,
+      vCBS: 1,
+      competApur: null,
+    };
+    for (const emitRtc of [true, false]) {
+      const linha = { item: ITEM, imposto: impostoCsosn102(), ajuste, simples: TRIBUTADO };
+      expect(() => aggregateTotals([linha], {}, { emitRtc })).toThrow(/never go together/);
+      expect(() =>
+        buildImpostoXml(linha.imposto, ITEM, { emitRtc, ajuste, simples: TRIBUTADO }),
+      ).toThrow(NFeTributeError);
+    }
   });
 
   it('does not read the item’s regular-regime config', () => {
@@ -173,5 +190,20 @@ describe('aggregateTotals + buildTotalXml — simples', () => {
     expect(() =>
       aggregateTotals([linha(100, { componentes: { vFrete: 29.99 } })], { vFrete: 30 }),
     ).toThrow(/1094/);
+  });
+
+  it('names the item whose IPI has a fraction of a cent, the other cause of 1094', () => {
+    const comIpi = (vIPI: number) =>
+      linha(100, {
+        imposto: { ...impostoCsosn102(), configuracaoIPI: { CST: '50', cEnq: '999', vIPI } },
+      });
+    // Σ of the rounded items is 300,99 or 301,02; the rounded sum is another number.
+    expect(() => aggregateTotals([comIpi(0.335), comIpi(0.335), comIpi(0.335)])).toThrow(
+      /1094\).*item\(s\) 1, 2, 3 has a fraction of a cent/,
+    );
+    // Near-miss: whole cents add up, whatever the item count.
+    expect(aggregateTotals([comIpi(0.34), comIpi(0.33), comIpi(0.34)]).vNF).toBe(301.01);
+    // The other cause does not blame the IPI.
+    expect(() => aggregateTotals([linha(100)], { vFrete: 30 })).not.toThrow(/fraction/);
   });
 });
