@@ -25,6 +25,7 @@ import {
   usuarioTesteMercadoLivreSchema,
   usuarioTesteRoleSchema,
 } from './integracao';
+import * as barrel from './index';
 import { ALL_DOMAINS } from './registry';
 
 describe('refMatchesIntegracao', () => {
@@ -573,9 +574,9 @@ describe('integracao metas', () => {
       { path: 'integracao/{integracaoId}/credenciaisWhatsapp', onDelete: 'cascade' },
       // #821 — holds a live PKCE code_verifier.
       { path: 'integracao/{integracaoId}/oauthState', onDelete: 'cascade' },
-      // Legacy-grant ML pair (#829) — they hold a live refresh_token, and legacy
-      // Flutter `deleteCascade` on a conta already removed both, so leaving them
-      // out would orphan a working credential.
+      // The Mercado Livre token pair — `tokenDuravel` holds the live credential,
+      // so leaving them out would orphan it. The cascade runs server-side and
+      // needs no rules block.
       { path: 'integracao/{integracaoId}/token6h', onDelete: 'cascade' },
       { path: 'integracao/{integracaoId}/tokenDuravel', onDelete: 'cascade' },
       // ML test-user store: unrecoverable passwords, freed for hygiene rather
@@ -584,12 +585,12 @@ describe('integracao metas', () => {
     ]);
   });
 
-  it('makes the webhook routing keys server-owned — user_id (#821/T4) and selling_partner_id (Amazon)', () => {
-    // `resolveIntegracaoByUserId` finds an account by `user_id`, and Amazon's
-    // step-3 routing finds its conta by `selling_partner_id`, so a client able
-    // to write either could repoint another seller's notification stream. Their
-    // only legitimate writers are the OAuth exchanges, via the Admin SDK.
-    expect(integracaoMeta.serverOwnedFields).toEqual(['user_id', 'selling_partner_id']);
+  it('makes the account-binding keys server-owned — user_id (#821/T4), selling_partner_id (Amazon) and shop_id (Shopee)', () => {
+    // `resolveIntegracaoByUserId` finds an account by `user_id`, Amazon's
+    // step-3 routing finds its conta by `selling_partner_id`, and `shop_id`
+    // names the Shopee shop a conta is bound to. Their only legitimate writers
+    // are the OAuth exchanges, via the Admin SDK.
+    expect(integracaoMeta.serverOwnedFields).toEqual(['user_id', 'selling_partner_id', 'shop_id']);
   });
 
   it('credenciaisIntegracaoMeta targets the subcollection', () => {
@@ -622,10 +623,10 @@ describe('integracao metas', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/*      Token6h / TokenDuravel — Mercado Livre legacy-grant parity (#829)     */
+/*        Token6h / TokenDuravel — Mercado Livre, admin-only stores           */
 /* -------------------------------------------------------------------------- */
 
-describe('Mercado Livre legacy-grant token collections', () => {
+describe('Mercado Livre token collections', () => {
   it('token6hSchema parses the legacy Flutter wire shape', () => {
     // Flutter parks the raw OAuth AUTHORIZATION CODE in `token`, not an access
     // token (tokenInicial.dart:29-34), and stores `expires_in` as an absolute
@@ -659,27 +660,21 @@ describe('Mercado Livre legacy-grant token collections', () => {
   it.each([
     ['token6h', token6hMeta, 'integracao/{integracaoId}/token6h'],
     ['tokenDuravel', tokenDuravelMeta, 'integracao/{integracaoId}/tokenDuravel'],
-  ])('%s is a LEGACY client grant on the integracao byte, not deny-all', (_name, meta, path) => {
-    // ⚠️ These are the ONE exception to the deny-all posture for credential
-    // stores: registered so the generated ruleset reproduces the grant the
-    // deployed legacy ruleset already gives the Flutter client (perm codes
-    // m1/m2, .old/firestore.rules:168-185). Reusing the parent `integracao`
-    // bits is required — the rules claim name is derived from the bit, so a
-    // bespoke bit would deny existing integração claim-holders. Revert to
-    // { 0n, 0n, 0n } + unregistered when #829 lands.
+  ])('%s is admin-only / default-deny: zero perms, unregistered', (name, meta, path) => {
+    // Same posture as `credenciais`: no client domain grants these bits, and
+    // the domain is left out of ALL_DOMAINS so rules-gen emits no block and
+    // Firestore default-denies every client. Only the Admin SDK reaches it.
     expect(meta.collectionPath).toBe(path);
-    expect(meta.permissions).toEqual({
-      read: 1n << 56n,
-      write: 1n << 57n,
-      delete: 1n << 58n,
-    });
-    expect(ALL_DOMAINS.map((d) => d.meta.collectionPath)).toContain(path);
+    expect(meta.permissions).toEqual({ read: 0n, write: 0n, delete: 0n });
+    expect(ALL_DOMAINS.map((d) => d.meta.collectionPath)).not.toContain(path);
+    // No `{ schema, meta }` pair in the barrel either: `registry.test.ts`
+    // would otherwise demand the registration back.
+    expect(barrel).not.toHaveProperty(name);
   });
 
-  it('does NOT relax the sibling credential stores', () => {
-    // The legacy-grant exception is ML-only. `credenciais`, `credenciaisWhatsapp`,
-    // `credenciaisLojaIntegrada` and `usuariosTeste` must stay deny-all and
-    // unregistered.
+  it('keeps the sibling credential stores deny-all too', () => {
+    // `credenciais`, `credenciaisWhatsapp`, `credenciaisLojaIntegrada` and
+    // `usuariosTeste` must stay deny-all and unregistered.
     const paths = ALL_DOMAINS.map((d) => d.meta.collectionPath);
     expect(paths).not.toContain('integracao/{integracaoId}/credenciais');
     expect(paths).not.toContain('integracao/{integracaoId}/credenciaisWhatsapp');
