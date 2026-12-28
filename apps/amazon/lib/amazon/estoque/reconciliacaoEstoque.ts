@@ -234,6 +234,7 @@ import {
   type CamposLogAmazon,
   type LoggerAmazon,
   type SeveridadeAmazon,
+  MAX_CAMPO_TEXTO_BYTES,
   registrarEventoAmazon,
 } from '../core/log';
 import {
@@ -300,7 +301,7 @@ import {
   depositoIdGravavelDaContaEstoqueAmazon,
   formasRefDepositoEstoqueAmazon,
 } from './familiaEstoque';
-import { MOTIVO_ESTOQUE_AMAZON } from './motivosEstoque';
+import { MOTIVO_ESTOQUE_AMAZON, RECUSAS_HUMANAS_ESTOQUE_AMAZON } from './motivosEstoque';
 import { CAMINHO_LOTE_ESTOQUE_AMAZON, caminhoDoLote } from './planoEstoque';
 import type { ProdutorEstoqueAmazon } from './produtorEstoque';
 import { CAMPOS_RESOLVER_ESTOQUE_AMAZON } from './resolverEstoque';
@@ -1368,6 +1369,10 @@ export interface ContagemPaginaReconciliacao {
   readonly jaVistos: number;
   readonly enviaveis: number;
   readonly divergencias: number;
+  /** Refusals a person must fix (`RECUSAS_HUMANAS_ESTOQUE_AMAZON`), this page's. */
+  readonly recusasHumanas: number;
+  /** Which ones ({@link vinculosRecusados}); `null` when there is none. */
+  readonly vinculosRecusados: string | null;
 }
 
 function resultadoPagina(
@@ -1399,7 +1404,11 @@ const ACOES_EM_WARNING: ReadonlySet<AcaoPaginaReconciliacaoEstoqueAmazon> = new 
   ACAO_PAGINA_RECONCILIACAO.truncada,
 ]);
 
-/** The ONE line per page dispatch: counts, closed codes and ids — a SKU only in a dry-run's sample. */
+/**
+ * The ONE line per page dispatch: counts, closed codes and ids. A SKU appears only
+ * in a dry-run's sample and in `vinculosRecusados`: the `estoque-vinculos-recusados`
+ * aviso names no SKU, so this line is where a person finds which links to fix.
+ */
 function registrarPagina(
   deps: DepsPaginaReconciliacaoEstoqueAmazon,
   t: TarefaPaginaReconciliacaoAmazon,
@@ -1424,6 +1433,8 @@ function registrarPagina(
       jaVistos: r.pagina?.jaVistos ?? null,
       enviaveis: r.pagina?.enviaveis ?? null,
       divergencias: r.pagina?.divergencias ?? null,
+      recusasHumanas: r.pagina?.recusasHumanas ?? null,
+      vinculosRecusados: r.pagina?.vinculosRecusados ?? null,
       decisao: r.decisao,
       tarefas: r.tarefas,
       jaEnfileiradas: r.jaEnfileiradas,
@@ -1617,6 +1628,24 @@ function emDivergencia(
   return s.enviavel && s.quantidadeAmazon !== s.quantidadeErp;
 }
 
+/**
+ * The refusals a person must fix, as the page's line names them: `<motivo>:<sku>`
+ * joined with `,`, in the evaluator's SKU order. WHOLE entries only, as many as one
+ * log field holds (the logger would cut the rest mid-SKU); an entry that does not
+ * fit is left out, and the page's `recusasHumanas` still counts it.
+ */
+function vinculosRecusados(avaliados: readonly AvaliacaoSkuEstoqueAmazon[]): string | null {
+  const utf8 = new TextEncoder();
+  let texto: string | null = null;
+  for (const s of avaliados) {
+    if (s.enviavel || !RECUSAS_HUMANAS_ESTOQUE_AMAZON.has(s.motivo)) continue;
+    const entrada = `${s.motivo}:${s.sku}`;
+    const proximo: string = texto === null ? entrada : `${texto},${entrada}`;
+    if (utf8.encode(proximo).length <= MAX_CAMPO_TEXTO_BYTES) texto = proximo;
+  }
+  return texto;
+}
+
 /** Whether the run still waits for THIS page of its walk (step 6's check, and the 429's stamp). */
 function donoDaPagina(
   t: TarefaPaginaReconciliacaoAmazon,
@@ -1760,6 +1789,8 @@ async function caminhar(
     jaVistos: porChave[MOTIVO_ESTOQUE_AMAZON.jaVisto] ?? 0,
     enviaveis: contagem.enviaveis,
     divergencias: contagem.divergencias,
+    recusasHumanas: contagem.recusasHumanas,
+    vinculosRecusados: vinculosRecusados(avaliados),
   };
   if (depois === null) {
     return resultadoPagina(ACAO_PAGINA_RECONCILIACAO.vezPerdida, { pagina: contagemPagina });
