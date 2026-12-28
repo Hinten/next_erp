@@ -409,7 +409,9 @@ and bills the scan.
 ⚠️ **The global stagger slot paces every bulk stock send.**
 `reconcileEstoqueLojaIntegrada/atual.proximoSlotMs` spaces the kit fan-out's
 sends one per 17 s, each fan-out behind every reservation already made, so the
-stock queue never carries two bulk sends in one interval. Its two ERROR lines
+stock queue never carries two bulk sends in one interval. A manual push of more
+than 30 sends (App Hosting, `POST …/enviar-estoque`) takes the same slot, one per
+22 s, and logs the same two signals on its own line. Its two ERROR lines
 are the backlog's signal: `slot global além do horizonte` (more than 12 h of
 bulk sends already reserved; the fan-out still queues behind them) and `slot
 global além do limite de agendamento` (the reservation would end past 29 days:
@@ -608,7 +610,8 @@ operator needs:
   `emExecucaoAteMs`) for at most an hour past its last write; the next run takes it
   then (a run started more than 48 h ago is abandoned at once, with ONE WARNING).
   Never delete the document: it also holds the global slot (`proximoSlotMs`) the
-  kit fan-out writes — delete the reconcile fields only if a person must.
+  kit fan-out and a large manual push write — delete the reconcile fields only if
+  a person must.
 - **Rolling this codebase back to a build older than PR 13-f1** (a person's step):
   the first build that stores a non-null `fasePreco` on the run document is PR
   13-f1's, and an older take never writes that field. A run that dies — or is

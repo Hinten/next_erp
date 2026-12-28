@@ -11,7 +11,7 @@
  *
  * THIN: every decision — the strict body, the read switch and the queue's
  * region before any read, the conta and its depósito, the anchor hop, the
- * listings, the 30-SKU bound, the ONE batch of named enqueues and the budget —
+ * listings, the 100-SKU bound, the ONE batch of named enqueues and the budget —
  * lives in `lib/amazon/estoque/envioManualEstoque.ts`. ENQUEUE-ONLY: no Amazon
  * call, no Firestore write, and the stock write valve is never read here (the
  * task decides at run time).
