@@ -275,6 +275,23 @@ describe('Enviar — a family the store does not have', () => {
       },
     ]);
   });
+
+  it('a size chart gone from the ERP after the start ⇒ `conferencia` saying so, nothing sent', async () => {
+    const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
+    const rig = novaFamilia({ familia: { descricao: '<p>texto</p>', raiz } });
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: '<p>P: 50</p>' });
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    sobreOProduto(rig, RAIZ_ENVIAR_LI, { tabelaDeMedidasModaUid: 'tabMedi/tab-9' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    const codigo = CODIGO_RECUSA_ANUNCIO_LI.tabelaMedidasAusente;
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
+    expect(rig.lido().problemas).toEqual([
+      { produtoId: RAIZ_ENVIAR_LI, codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) },
+    ]);
+  });
 });
 
 describe('Enviar — what the POSTs of a new family carry, and what its links record', () => {

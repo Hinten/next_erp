@@ -239,6 +239,10 @@ async function lerNovoLi(
     const medidas = medidasDoNovo(e, raiz, rotulo, erp.medidas);
     if ('kind' in medidas) return medidas;
     const composta = erp.descricao;
+    if (composta.tipo === 'tabela-nao-encontrada') {
+      const codigo = CODIGO_RECUSA_ANUNCIO_LI.tabelaMedidasAusente;
+      return recusaNoErp(e, raiz, { codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) });
+    }
     const novo: ProdutoNovoLi = {
       papel: 'pai',
       produto: {
