@@ -218,6 +218,12 @@ export function aggregateTotals(
   let estCount = 0;
 
   for (const { item, imposto, ajuste, simples } of items) {
+    // First, so no branch below can answer for an item that asks for both.
+    if (simples != null && (opts.emitRtc || ajuste != null)) {
+      throw new NFeTributeError(
+        'the Simples Nacional IBS/CBS (gTribSN) and the Reforma Tributária groups never go together',
+      );
+    }
     // `indTot='0'` (não compõe o total, #398): vProd stays out of the goods
     // total — SEFAZ validates ICMSTot.vProd against Σ vProd of indTot=1 items
     // only. Deliberate deviation from the legacy Flutter engine, which emitted
@@ -241,11 +247,6 @@ export function aggregateTotals(
       }
     } else if (simples != null) {
       // Its amounts are summed by `totaisDoSimples`; nothing here is added to vNF.
-      if (opts.emitRtc) {
-        throw new NFeTributeError(
-          'the Simples Nacional IBS/CBS (gTribSN) and the Reforma Tributária groups never go together',
-        );
-      }
     } else if (somenteIbsCbs && (!opts.emitRtc || imposto.configuracaoIBSCBS == null)) {
       // The same refusal `buildImpostoXml` makes for this item: without IBS/CBS
       // it would emit no tax group at all.
@@ -392,9 +393,12 @@ function stDoItem(imposto: Imposto): { vBCST: number; vST: number; vFCPST: numbe
  * adds, per item. An `indTot='0'` item takes part with neither its goods nor its
  * discount, as in `vNF`.
  *
- * ⚠️ Σ `vItem` is compared with `vNF` and a difference THROWS. It can only mean
- * the caller's `componentes` are not the ones its dets carry, and SEFAZ would
- * answer 1094 after the note was numbered and signed.
+ * ⚠️ Σ `vItem` is compared with `vNF` and a difference THROWS: SEFAZ would answer
+ * 1094 after the note was numbered and signed. Two things cause it: `componentes`
+ * that are not the ones the dets carry, or an item with a fraction of a cent —
+ * `vNF` rounds the sum once, each `vItem` is rounded alone. Of the item's parts
+ * only IPI, ICMS-ST and FCP-ST are stored amounts an operator types, so the
+ * message names the items that have such a fraction there.
  */
 function totaisDoSimples(
   items: ReadonlyArray<PerItem>,
@@ -414,8 +418,17 @@ function totaisDoSimples(
   });
   const soma = roundReais(vItens.reduce((a, b) => a + b, 0));
   if (soma !== vNF) {
+    const comFracao = items.flatMap(({ imposto }, i) => {
+      if (somenteIbsCbs) return []; // none of the three is on the wire
+      const st = stDoItem(imposto);
+      const valores = [vIpiDoItem(imposto), st.vST, st.vFCPST];
+      return valores.some((v) => v !== roundReais(v)) ? [i + 1] : [];
+    });
     throw new NFeTributeError(
-      `the items' vItem add up to ${soma}, but the note's total is ${vNF} (SEFAZ cStat 1094)`,
+      `the items' vItem add up to ${soma}, but the note's total is ${vNF} (SEFAZ cStat 1094)` +
+        (comFracao.length > 0
+          ? `: the IPI, ICMS-ST or FCP-ST value of item(s) ${comFracao.join(', ')} has a fraction of a cent — store it with 2 decimals`
+          : ''),
     );
   }
   const grupos = items.flatMap((i) => (i.simples?.gTribSN != null ? [i.simples.gTribSN] : []));
