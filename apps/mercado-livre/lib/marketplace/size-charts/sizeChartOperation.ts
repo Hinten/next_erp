@@ -2,15 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { readChartImpact } from '@delfrance/data/admin/produtos';
-import { readCargos, usuarioAccessSchema } from '@delfrance/data/admin/cargo-claims';
-import { PERM } from '@delfrance/auth';
-import { effectiveUsuarioPermissoes } from '@delfrance/schemas';
+import { readActiveSuperUser } from '@delfrance/data/admin/cargo-claims';
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { valuesEqual } from '@delfrance/core';
 import { mlSizeChartsForContaSchema, type MlSizeChart } from '@delfrance/schemas';
 import {
   tabelaDeMedidasCollection,
-  usuarioCollection,
   mcpRecords,
   mlChartSyncCollection,
   mlChartOperationCollection,
@@ -113,17 +110,10 @@ export async function acquireOperation(
     if (reviewerUid !== undefined) {
       if (
         process.env.ERP_MCP_ENABLED !== '1' ||
-        reviewerUid !== process.env.ERP_MCP_UID ||
-        !reviewedSellerId
+        !reviewedSellerId ||
+        !(await readActiveSuperUser(ctx.db, reviewerUid, tx))
       )
         throw chartConflict();
-      const actor = usuarioAccessSchema.parse(
-        (await tx.get(usuarioCollection.docRef(ctx.db, {}, reviewerUid))).data(),
-      );
-      const bits = effectiveUsuarioPermissoes(actor, await readCargos(ctx.db, actor.cargos, tx));
-      const needed =
-        PERM.produto.read | PERM.produto.write | PERM.integracao.read | PERM.integracao.write;
-      if ((bits & needed) !== needed) throw chartConflict();
       const proposal = (await tx.get(mcpRecords.proposals.docRef(ctx.db, {}, id))).data();
       if (!proposal || proposal.uid !== reviewerUid || typeof proposal.json !== 'string')
         throw chartConflict();

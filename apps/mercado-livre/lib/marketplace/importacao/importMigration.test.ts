@@ -214,7 +214,6 @@ async function reviewedFixture() {
   const f = fixture();
   const { store, deps } = f;
   vi.stubEnv('ERP_MCP_ENABLED', '1');
-  vi.stubEnv('ERP_MCP_UID', 'owner');
   const approval = {
     id: approvalId,
     revision: 3,
@@ -382,31 +381,43 @@ describe('MCP UPtin', () => {
     expect(api.startUptin).not.toHaveBeenCalled();
     expect(arm).not.toHaveBeenCalled();
   });
-  it.each(['uid', 'disabled', 'control', 'user', 'timeout', 'seller', 'version', 'tags', 'map'])(
-    'refuses changed %s before locking',
-    async (change) => {
-      const { api, arm, deps, store, write, approval } = await reviewedFixture();
-      if (change === 'uid') write({}, 'other');
-      if (change === 'disabled') vi.stubEnv('ERP_MCP_ENABLED', '0');
-      if (change === 'control') store.docs.set('mcpControl/settings', { enabled: false });
-      if (change === 'user') store.docs.set('usuarios/owner', { ativo: true, isSuperUser: false });
-      if (change === 'timeout') approval.authTime -= 610;
-      if (change === 'seller') store.docs.get('integracao/conta')!.user_id = 99;
-      if (change === 'version') api.getItem.mockResolvedValueOnce({ ...active, price: 19 });
-      if (change === 'tags') api.getItem.mockResolvedValueOnce(closed);
-      if (change === 'map') {
-        store.docs.get(left)!.id = 222;
-        store.docs.get(right)!.id = 111;
-      }
-      await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow(
-        UptinApprovalError,
-      );
-      expect(store.docs.get(parent)?.estado).toBe('p');
-      expect(api.getMigrationLiveListing).not.toHaveBeenCalled();
-      expect(arm).not.toHaveBeenCalled();
-      expect(api.startUptin).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'uid',
+    'disabled',
+    'control',
+    'user',
+    'inactive user',
+    'missing user',
+    'timeout',
+    'seller',
+    'version',
+    'tags',
+    'map',
+  ])('refuses changed %s before locking', async (change) => {
+    const { api, arm, deps, store, write, approval } = await reviewedFixture();
+    if (change === 'uid') write({}, 'other');
+    if (change === 'disabled') vi.stubEnv('ERP_MCP_ENABLED', '0');
+    if (change === 'control') store.docs.set('mcpControl/settings', { enabled: false });
+    if (change === 'user') store.docs.set('usuarios/owner', { ativo: true, isSuperUser: false });
+    if (change === 'inactive user')
+      store.docs.set('usuarios/owner', { ativo: false, isSuperUser: true });
+    if (change === 'missing user') store.docs.delete('usuarios/owner');
+    if (change === 'timeout') approval.authTime -= 610;
+    if (change === 'seller') store.docs.get('integracao/conta')!.user_id = 99;
+    if (change === 'version') api.getItem.mockResolvedValueOnce({ ...active, price: 19 });
+    if (change === 'tags') api.getItem.mockResolvedValueOnce(closed);
+    if (change === 'map') {
+      store.docs.get(left)!.id = 222;
+      store.docs.get(right)!.id = 111;
+    }
+    await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow(
+      UptinApprovalError,
+    );
+    expect(store.docs.get(parent)?.estado).toBe('p');
+    expect(api.getMigrationLiveListing).not.toHaveBeenCalled();
+    expect(arm).not.toHaveBeenCalled();
+    expect(api.startUptin).not.toHaveBeenCalled();
+  });
   it.each(['map', 'approval', 'seller', 'sku'])(
     'stops a changed %s between arming and dispatch',
     async (change) => {
