@@ -616,26 +616,45 @@ describe('what the ERP computes', () => {
     }
   });
 
-  it('a missing theme marks all that the theme gives, whichever of it the type asks for', () => {
+  it('one row for the theme and the level, and it marks what is missing', () => {
     const comNivel = { ...properties, parentage_level: texto };
-    const marcadosCom = (required: readonly string[]) =>
-      new Set(linha({ properties: comNivel, required }, { noServidor: true }).atributos);
+    const semTema = (required: readonly string[]) =>
+      linha({ properties: comNivel, required }, { noServidor: true });
     const ambos = ['parentage_level', 'variation_theme'];
-    for (const pedidos of [ambos, ['parentage_level'], ['variation_theme']]) {
-      expect(marcadosCom(pedidos)).toEqual(new Set(ambos));
-    }
-    // Amazon's "missing" about either is this same fault, and one about the parent's SKU is not.
-    const nossa = linha({ properties: comNivel, required: ambos }, { noServidor: true });
     const amazon = [{ mensagem: 'invented', codigo: null, nivel: N.erro }];
-    const daAmazon = (nome: string): ProblemaFichaAmazon => ({
-      ...{ ...nossa, id: nome, tipo: T.amazonFalta, chave: 'f1' },
-      ...{ atributos: [nome], amazon },
-    });
-    for (const nome of ambos) {
-      expect(juntarProblemasAmazon([nossa], [daAmazon(nome)])).toEqual([{ ...nossa, amazon }]);
+    for (const pedidos of [ambos, ['parentage_level'], ['variation_theme']]) {
+      const nossa = semTema(pedidos);
+      expect(new Set(nossa.atributos)).toEqual(new Set(pedidos));
+      // Amazon's "missing" about either is this same fault, and one about the parent's SKU is not.
+      const daAmazon = (...atributos: string[]): ProblemaFichaAmazon => ({
+        ...{ ...nossa, id: atributos.join(), tipo: T.amazonFalta, chave: 'f1' },
+        ...{ atributos, amazon },
+      });
+      for (const nomes of [...ambos.map((nome) => [nome]), ambos]) {
+        const dela = daAmazon(...nomes);
+        expect(juntarProblemasAmazon([nossa], [dela])).toEqual([{ ...nossa, amazon }]);
+      }
+      const doPai = 'child_parent_sku_relationship';
+      expect(juntarProblemasAmazon([nossa], [daAmazon(doPai)])).toHaveLength(2);
+      expect(juntarProblemasAmazon([nossa], [daAmazon('variation_theme', doPai)])).toHaveLength(2);
+      // Another empty field says nothing of the theme.
+      const doCampo = linha({ properties, required: ['x'] });
+      expect(juntarProblemasAmazon([doCampo], [daAmazon('variation_theme')])).toHaveLength(2);
     }
-    const doPai = daAmazon('child_parent_sku_relationship');
-    expect(juntarProblemasAmazon([nossa], [doPai])).toHaveLength(2);
+  });
+
+  it('a second error with the same thing to do adds its marks, and hides none', () => {
+    const [peso, foto] = ['item_package_weight', 'main_product_image_locator'];
+    const juntos = { not: { required: [peso, foto] } };
+    const calculados = { [peso]: 'longo', [foto]: 'x' };
+    const marcados = (maxLength: number) => {
+      const dele = { [peso]: { title: 'Peso', type: 'string', maxLength }, [foto]: texto };
+      return linhas({ properties: dele, ...juntos }, { noServidor: true, calculados }).map(
+        ({ atributos }) => new Set(atributos),
+      );
+    };
+    expect(marcados(9)).toEqual([new Set([peso, foto])]);
+    expect(marcados(2)).toEqual([new Set([peso, foto])]);
   });
 
   it('of a choice, a person answers what is theirs', () => {

@@ -5,6 +5,7 @@ import {
   CONTEXTO_FICHA_AMAZON_BR as BR,
   type CaminhoFichaAmazon,
   type CalculoAmazon,
+  NIVEL_FICHA_AMAZON as N,
   type ProblemaFichaAmazon,
   type RespostaAmazon,
   TIPO_PROBLEMA_FICHA_AMAZON as T,
@@ -63,6 +64,53 @@ const resumo = (...listas: (readonly ProblemaFichaAmazon[])[]) =>
   );
 
 describe('rows with one id', () => {
+  it('mark what each of them does, in the place of the earliest', () => {
+    const doTipo = (secoes: readonly (readonly [string, string[]])[]) =>
+      marcadorAmazon(
+        projetarFichaAmazon(
+          {
+            properties: Object.fromEntries(
+              secoes.flatMap(([, nomes]) => nomes.map((n) => [n, {}])),
+            ),
+          },
+          secoes.map(([id, atributos]) => ({ id, titulo: id, descricao: null, atributos })),
+          BR,
+        ),
+      );
+    const dele = (chave: string, marca: ReturnType<typeof marcar>) =>
+      novoProblemaAmazon({
+        ...{ chaves: [chave], daFamilia: true, tipo: T.regra, nivel: N.erro, titulo: 'Kit' },
+        ...{ comoCorrigir: null, destino: { tipo: 'anuncio' }, mesma: [], marca },
+      });
+    const [soPeso, soCor, osDois] = [
+      doTipo([['a', ['x', 'peso']]])(['peso']),
+      doTipo([['b', ['x', 'y', 'cor']]])(['cor']),
+      doTipo([
+        ['c', ['peso']],
+        ['d', ['cor']],
+      ])(['cor', 'peso']),
+    ];
+    const emQualquerOrdem = (...marcas: (typeof soPeso)[]) => {
+      const rows = marcas.map((marca, i) => dele(`f${i}`, marca));
+      const [ida, volta] = [rows, [...rows].reverse()].map((lista) => juntarProblemasAmazon(lista));
+      for (const lista of [ida, volta]) {
+        expect(lista).toHaveLength(1);
+        expect(new Set(lista?.[0]?.atributos)).toEqual(new Set(['peso', 'cor']));
+      }
+      const onde = [ida, volta].map((l) => [
+        l?.[0]?.atributos[0],
+        l?.[0]?.ordem,
+        l?.[0]?.secao?.id,
+      ]);
+      expect(onde[0]).toEqual(onde[1]);
+      return onde[0];
+    };
+    expect(emQualquerOrdem(soPeso, soCor)).toEqual(['peso', 1, 'a']);
+    expect(emQualquerOrdem(soPeso, soCor, osDois)).toEqual(['peso', 0, 'c']);
+    // One that marks nothing is before all of them, and knows no place.
+    expect(emQualquerOrdem(marcar([]), soCor, osDois)).toEqual(['peso', 0, 'c']);
+  });
+
   const doTema = (nivel: 'erro' | 'aviso', mensagem?: string) =>
     linha(T.regra, {
       ...{ chave: null, nivel, titulo: 'Tema' },
