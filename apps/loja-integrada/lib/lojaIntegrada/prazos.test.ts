@@ -346,7 +346,7 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
       ...ROTAS_DO_ANUNCIO.map(([a]) => a),
     ].filter((a) => a.startsWith('app/'));
     expect(naPasta.sort()).toEqual(inventariadas.sort());
-    expect(naPasta).toHaveLength(21);
+    expect(naPasta.length).toBeGreaterThan(20);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {
       const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');

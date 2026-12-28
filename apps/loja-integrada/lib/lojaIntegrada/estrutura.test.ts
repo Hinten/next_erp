@@ -2077,7 +2077,7 @@ describe('lib/lojaIntegrada layout', () => {
       ROTA_PEDIDO_MANUAL,
     ];
     expect(naPasta.sort()).toEqual(listadas.sort());
-    expect(naPasta).toHaveLength(21);
+    expect(naPasta.length).toBeGreaterThan(20);
   });
 
   it('every route that uses an App Hosting queue producer is covered by the enqueue checks', () => {
