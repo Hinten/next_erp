@@ -103,7 +103,10 @@ const REFRESH_LEASE_CLOCK_SLACK_MS = 5_000;
 /** Pause between two looks at a refresh somebody else is running. */
 export const REFRESH_POLL_INTERVAL_MS = 250;
 
-/** Total wait for somebody else's refresh; ML plus the write takes about 1.5 s. */
+/**
+ * Total wait for somebody else's refresh, time spent in Firestore included; ML plus
+ * the write takes about 1.5 s.
+ */
 export const REFRESH_POLL_BUDGET_MS = 5_000;
 
 /** Real timer. `GetOrRefreshOpts.sleep` replaces it so tests never wait. */
@@ -175,8 +178,12 @@ export interface TokenDuravelStore {
    * through `commitRefresh` instead.
    */
   save(fresh: TokenDuravel): Promise<TokenDuravel>;
-  /** Ask for the turn to refresh. `cutoff` is the expiry a usable token must clear. */
-  acquireRefresh(owner: string, now: number, cutoff: number): Promise<RefreshTurn>;
+  /**
+   * Ask for the turn to refresh. `cutoff` is the expiry a usable token must clear.
+   * `clock` and not a timestamp: the lease is judged and issued at the moment it is
+   * read, however long that read took.
+   */
+  acquireRefresh(owner: string, clock: () => number, cutoff: number): Promise<RefreshTurn>;
   /**
    * Write the pair ML issued for `spentRefreshToken`. While the turn is still
    * `owner`'s, it always writes and ends the turn. After a takeover it writes only
@@ -262,12 +269,16 @@ export function createTokenDuravelStore(
     // Class A: every verdict comes from this transaction's own reads. Two callers
     // reading the same version are settled by the transaction (the loser re-runs and
     // finds the lease); a caller arriving later is stopped by the lease itself.
-    async acquireRefresh(owner, now, cutoff): Promise<RefreshTurn> {
-      const claim = tokenDuravelCollection.parseMerge({
-        refreshLeaseOwner: owner,
-        refreshLeaseExpiraEm: now + REFRESH_LEASE_TTL_MS,
-      });
+    async acquireRefresh(owner, clock, cutoff): Promise<RefreshTurn> {
+      const claimAt = (now: number) =>
+        tokenDuravelCollection.parseMerge({
+          refreshLeaseOwner: owner,
+          refreshLeaseExpiraEm: now + REFRESH_LEASE_TTL_MS,
+        });
       return db.runTransaction(async (tx): Promise<RefreshTurn> => {
+        // The clock is read AFTER each read, and again when the transaction retries.
+        // With an older time, a lease taken meanwhile would seem to end too far ahead,
+        // count as corrupt, and be taken over while its holder is still refreshing.
         const snap = await tx.get(currentRef());
         if (!snap.exists) {
           // Only migrated auto-id documents, or none at all. Every caller must look
@@ -279,14 +290,15 @@ export function createTokenDuravelStore(
           if (migrated === undefined) return { kind: 'acquired' };
           // Copied as stored. `parse` would throw on an odd legacy shape that every
           // read here accepts, and the account could then never refresh.
-          tx.set(currentRef(), { ...migrated.data(), ...claim });
+          tx.set(currentRef(), { ...migrated.data(), ...claimAt(clock()) });
           return { kind: 'acquired' };
         }
         const stored = tokenDuravelCollection.parseRead(snap.data(), currentPath);
         if (stored.expires_in > cutoff) return { kind: 'fresh', token: stored };
+        const now = clock();
         const holder = liveLeaseOwner(stored, now);
         if (holder !== null && holder !== owner) return { kind: 'held' };
-        tx.update(currentRef(), claim);
+        tx.update(currentRef(), claimAt(now));
         return { kind: 'acquired' };
       });
     },
@@ -390,6 +402,7 @@ export function createTokenDuravelStore(
 }
 
 export interface GetOrRefreshOpts {
+  /** The time this call starts at; from there the clock advances with real time. */
   readonly now?: number;
   readonly skewMs?: number;
   /** Injectable for tests; defaults to the real ML refresh. */
@@ -432,7 +445,9 @@ export async function getOrRefreshAccessTokenWithExpiry(
   config: MercadoLivreOAuthConfig,
   opts: GetOrRefreshOpts = {},
 ): Promise<AccessTokenWithExpiry> {
-  const now = opts.now ?? Date.now();
+  const startedAt = Date.now();
+  const now = opts.now ?? startedAt;
+  const clock = () => now + Math.max(0, Date.now() - startedAt);
   const cutoff = now + (opts.skewMs ?? REFRESH_SKEW_MS);
   const refresh = opts.refresh ?? refreshAccessToken;
   const sleep = opts.sleep ?? defaultSleep;
@@ -441,7 +456,7 @@ export async function getOrRefreshAccessTokenWithExpiry(
   if (valid) return accessTokenWithExpiry(valid);
 
   const owner = randomUUID();
-  const winner = await waitForTurn(store, owner, now, cutoff, sleep);
+  const winner = await waitForTurn(store, owner, clock, cutoff, sleep);
   if (winner) return accessTokenWithExpiry(winner);
 
   const latest = await store.loadLatest();
@@ -497,15 +512,16 @@ export async function getOrRefreshAccessTokenWithExpiry(
 async function waitForTurn(
   store: TokenDuravelStore,
   owner: string,
-  now: number,
+  clock: () => number,
   cutoff: number,
   sleep: (ms: number) => Promise<void>,
 ): Promise<TokenDuravel | null> {
-  for (let waited = 0; ; waited += REFRESH_POLL_INTERVAL_MS) {
-    const turn = await store.acquireRefresh(owner, now + waited, cutoff);
+  const deadline = clock() + REFRESH_POLL_BUDGET_MS;
+  for (;;) {
+    const turn = await store.acquireRefresh(owner, clock, cutoff);
     if (turn.kind === 'fresh') return turn.token;
     if (turn.kind === 'acquired') return null;
-    if (waited >= REFRESH_POLL_BUDGET_MS) {
+    if (clock() >= deadline) {
       throw new MercadoLivreNetworkError(
         'O token do Mercado Livre está sendo renovado por outro processo. Tente novamente.',
       );

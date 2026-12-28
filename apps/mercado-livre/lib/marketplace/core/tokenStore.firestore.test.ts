@@ -309,7 +309,7 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
       const { store, current } = await comCredencial();
       const donos = ['a', 'b', 'c', 'd'];
 
-      const turns = await Promise.all(donos.map((o) => store.acquireRefresh(o, NOW, CUTOFF)));
+      const turns = await Promise.all(donos.map((o) => store.acquireRefresh(o, () => NOW, CUTOFF)));
 
       const vencedores = donos.filter((_, i) => turns[i]?.kind === 'acquired');
       expect(vencedores).toHaveLength(1);
@@ -325,8 +325,8 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
         refreshLeaseOwner: 'parado',
         refreshLeaseExpiraEm: NOW + 1_000,
       });
-      expect((await store.acquireRefresh('novo', NOW + 999, CUTOFF)).kind).toBe('held');
-      expect((await store.acquireRefresh('novo', NOW + 1_000, CUTOFF)).kind).toBe('acquired');
+      expect((await store.acquireRefresh('novo', () => NOW + 999, CUTOFF)).kind).toBe('held');
+      expect((await store.acquireRefresh('novo', () => NOW + 1_000, CUTOFF)).kind).toBe('acquired');
     });
 
     it.each([
@@ -338,13 +338,13 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
       ],
     ])('reads a damaged lease (%s) as no lease', async (_nome, lease) => {
       const { store } = await comCredencial(lease);
-      expect((await store.acquireRefresh('novo', NOW, CUTOFF)).kind).toBe('acquired');
+      expect((await store.acquireRefresh('novo', () => NOW, CUTOFF)).kind).toBe('acquired');
     });
 
     it('hands over the token a refresh has just written instead of the turn', async () => {
       const { store } = await comCredencial();
       await store.save(tok({ access_token: 'AT-new' }));
-      expect(await store.acquireRefresh('novo', NOW, CUTOFF)).toMatchObject({
+      expect(await store.acquireRefresh('novo', () => NOW, CUTOFF)).toMatchObject({
         kind: 'fresh',
         token: { access_token: 'AT-new' },
       });
@@ -364,7 +364,9 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
         const { integracaoId, store, current } = await soMigrados(older, stale);
         const donos = ['a', 'b', 'c', 'd'];
 
-        const turns = await Promise.all(donos.map((o) => store.acquireRefresh(o, NOW, CUTOFF)));
+        const turns = await Promise.all(
+          donos.map((o) => store.acquireRefresh(o, () => NOW, CUTOFF)),
+        );
 
         const vencedores = donos.filter((_, i) => turns[i]?.kind === 'acquired');
         expect(vencedores).toHaveLength(1);
@@ -381,21 +383,21 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
 
       it('still gets its turn from a shape the write schema would refuse', async () => {
         const { store, current } = await soMigrados({ ...stale, scope: null });
-        expect((await store.acquireRefresh('a', NOW, CUTOFF)).kind).toBe('acquired');
+        expect((await store.acquireRefresh('a', () => NOW, CUTOFF)).kind).toBe('acquired');
         expect(await current()).toMatchObject({ refresh_token: 'RT-0', scope: null });
       });
 
       it('can try again after a failed refresh', async () => {
         const { store, current } = await soMigrados(stale);
-        await store.acquireRefresh('a', NOW, CUTOFF);
+        await store.acquireRefresh('a', () => NOW, CUTOFF);
         await store.releaseRefresh('a');
         expect(await current()).toMatchObject({ refresh_token: 'RT-0', refreshLeaseOwner: null });
-        expect((await store.acquireRefresh('b', NOW, CUTOFF)).kind).toBe('acquired');
+        expect((await store.acquireRefresh('b', () => NOW, CUTOFF)).kind).toBe('acquired');
       });
 
       it('writes nothing when there is no credential at all', async () => {
         const { store, current } = await soMigrados();
-        expect((await store.acquireRefresh('a', NOW, CUTOFF)).kind).toBe('acquired');
+        expect((await store.acquireRefresh('a', () => NOW, CUTOFF)).kind).toBe('acquired');
         expect(await current()).toBeUndefined();
       });
     });
@@ -410,8 +412,8 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
         async function takenOver() {
           const ctx = await comCredencial({}, docId);
           const later = NOW + REFRESH_LEASE_TTL_MS;
-          expect((await ctx.store.acquireRefresh('A', NOW, CUTOFF)).kind).toBe('acquired');
-          expect((await ctx.store.acquireRefresh('B', later, CUTOFF)).kind).toBe('acquired');
+          expect((await ctx.store.acquireRefresh('A', () => NOW, CUTOFF)).kind).toBe('acquired');
+          expect((await ctx.store.acquireRefresh('B', () => later, CUTOFF)).kind).toBe('acquired');
           return ctx;
         }
 
@@ -449,7 +451,7 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
 
     it('a new consent wins over the refresh that was running', async () => {
       const { store, current } = await comCredencial();
-      await store.acquireRefresh('A', NOW, CUTOFF);
+      await store.acquireRefresh('A', () => NOW, CUTOFF);
       const consent = tok({ access_token: 'AT-consent', refresh_token: 'RT-consent' });
       await store.save(consent);
 
@@ -474,10 +476,10 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
 
     it('is given back by its holder only', async () => {
       const { store, current } = await comCredencial();
-      await store.acquireRefresh('dono', NOW, CUTOFF);
+      await store.acquireRefresh('dono', () => NOW, CUTOFF);
 
       await store.releaseRefresh('outro');
-      expect((await store.acquireRefresh('novo', NOW, CUTOFF)).kind).toBe('held');
+      expect((await store.acquireRefresh('novo', () => NOW, CUTOFF)).kind).toBe('held');
 
       await store.releaseRefresh('dono');
       expect(await current()).toMatchObject({
@@ -485,7 +487,7 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
         refreshLeaseOwner: null,
         refreshLeaseExpiraEm: null,
       });
-      expect((await store.acquireRefresh('novo', NOW, CUTOFF)).kind).toBe('acquired');
+      expect((await store.acquireRefresh('novo', () => NOW, CUTOFF)).kind).toBe('acquired');
     });
   });
 

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import type { Firestore } from 'firebase-admin/firestore';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
@@ -16,6 +17,7 @@ import {
   REFRESH_SKEW_MS,
   type RefreshTurn,
   type TokenDuravelStore,
+  createTokenDuravelStore,
   getOrRefreshAccessToken,
   getOrRefreshAccessTokenWithExpiry,
   tokenDuravelFromResponse,
@@ -79,8 +81,8 @@ function fakeStore(opts: {
     spent,
     askedAt,
     released,
-    async acquireRefresh(_owner, now) {
-      askedAt.push(now);
+    async acquireRefresh(_owner, clock) {
+      askedAt.push(clock());
       return opts.turns?.[turn++] ?? { kind: 'acquired' };
     },
     async commitRefresh(_owner, spentRefreshToken, fresh) {
@@ -273,6 +275,17 @@ describe('getOrRefreshAccessToken — one refresh at a time', () => {
   const EXPIRED = tok({ access_token: 'dead', refresh_token: 'RT0', expires_in: NOW - 1 });
   const held: RefreshTurn = { kind: 'held' };
 
+  // Only the wall clock is fake, and only `pass` moves it.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const pass = (ms: number) => {
+    vi.setSystemTime(Date.now() + ms);
+  };
+
   it('keeps the budget below the lease and the lease below the refresh margin', () => {
     expect(REFRESH_POLL_BUDGET_MS).toBeLessThan(REFRESH_LEASE_TTL_MS);
     expect(REFRESH_LEASE_TTL_MS).toBeLessThan(REFRESH_SKEW_MS);
@@ -280,7 +293,7 @@ describe('getOrRefreshAccessToken — one refresh at a time', () => {
 
   it("waits for somebody else's refresh and uses its token without a POST", async () => {
     const refresh = vi.fn(async () => RESP);
-    const sleep = vi.fn(async () => undefined);
+    const sleep = vi.fn(async (ms: number) => pass(ms));
     const store = fakeStore({
       latest: EXPIRED,
       turns: [held, held, { kind: 'fresh', token: tok({ access_token: 'theirs' }) }],
@@ -316,7 +329,7 @@ describe('getOrRefreshAccessToken — one refresh at a time', () => {
 
   it('gives up as a NETWORK error, never as "reconnect the account"', async () => {
     const refresh = vi.fn(async () => RESP);
-    const sleep = vi.fn(async () => undefined);
+    const sleep = vi.fn(async (ms: number) => pass(ms));
     const store = fakeStore({ latest: EXPIRED, turns: Array.from({ length: 100 }, () => held) });
 
     await expect(
@@ -325,6 +338,81 @@ describe('getOrRefreshAccessToken — one refresh at a time', () => {
 
     expect(refresh).not.toHaveBeenCalled();
     expect(sleep).toHaveBeenCalledTimes(REFRESH_POLL_BUDGET_MS / REFRESH_POLL_INTERVAL_MS);
+  });
+
+  it('counts the time spent in Firestore, not only its own pauses', async () => {
+    const fake = fakeStore({ latest: EXPIRED, turns: Array.from({ length: 100 }, () => held) });
+    const store: TokenDuravelStore = {
+      ...fake,
+      loadValid: async () => {
+        pass(6_000);
+        return null;
+      },
+      acquireRefresh: async (...args) => {
+        pass(1_000);
+        return fake.acquireRefresh(...args);
+      },
+    };
+    const sleep = vi.fn(async (ms: number) => pass(ms));
+
+    await expect(
+      getOrRefreshAccessToken(store, config, { now: NOW, sleep }),
+    ).rejects.toBeInstanceOf(MercadoLivreNetworkError);
+
+    // 1 s per look plus 250 ms per pause: the 5 s budget ends at the fifth look.
+    expect(fake.askedAt.map((t) => t - NOW)).toEqual([7_000, 8_250, 9_500, 10_750, 12_000]);
+  });
+
+  describe('the lease against a slow read', () => {
+    type Tx = {
+      get: () => Promise<{ exists: boolean; data: () => TokenDuravel }>;
+      update: ReturnType<typeof vi.fn>;
+    };
+    /** `attempts` > 1 replays the callback, as Firestore does after a conflict. */
+    function storeOver(stored: () => TokenDuravel, readMs: number, attempts = 1) {
+      const update = vi.fn();
+      const tx: Tx = {
+        get: async () => {
+          pass(readMs);
+          return { exists: true, data: stored };
+        },
+        update,
+      };
+      const db = {
+        collection: () => ({ doc: () => ({}) }),
+        runTransaction: async (run: (t: Tx) => Promise<unknown>) => {
+          for (let i = 1; i < attempts; i += 1) await run(tx);
+          return run(tx);
+        },
+      } as unknown as Firestore;
+      return { store: createTokenDuravelStore(db, 'i1'), update };
+    }
+
+    it('respects a lease somebody took while the read was running', async () => {
+      const { store, update } = storeOver(
+        () => ({
+          ...EXPIRED,
+          refreshLeaseOwner: 'other',
+          refreshLeaseExpiraEm: NOW + 6_000 + REFRESH_LEASE_TTL_MS,
+        }),
+        6_000,
+      );
+
+      expect(await store.acquireRefresh('me', Date.now, NOW + REFRESH_SKEW_MS)).toEqual(held);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('issues its own lease from the attempt that commits', async () => {
+      const { store, update } = storeOver(() => EXPIRED, 10_000, 2);
+
+      const turn = await store.acquireRefresh('me', Date.now, NOW + REFRESH_SKEW_MS);
+
+      expect(turn).toEqual({ kind: 'acquired' });
+      expect(update).toHaveBeenLastCalledWith(expect.anything(), {
+        refreshLeaseOwner: 'me',
+        refreshLeaseExpiraEm: NOW + 20_000 + REFRESH_LEASE_TTL_MS,
+      });
+    });
   });
 
   it('gives the turn back when the refresh fails, before the loser fallback waits', async () => {
