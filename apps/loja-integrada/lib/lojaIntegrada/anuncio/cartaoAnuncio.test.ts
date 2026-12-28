@@ -407,12 +407,30 @@ describe('a running job', () => {
       ],
     };
 
-    it('done with two of its three products ⇒ 2 of 3', async () => {
-      expect((await cartaoDe(CORRENDO)).progresso).toEqual({ feitos: 2, total: 3 });
+    it.each<[string, DocData, OpcoesFamiliaEnviarLi, { feitos: number; total: number }]>([
+      ['done with two of its three products', {}, {}, { feitos: 2, total: 3 }],
+      [
+        'the same, of a product the store does not have yet',
+        {},
+        { semVinculos: true },
+        { feitos: 2, total: 3 },
+      ],
+      [
+        'one product listed',
+        { membros: [membro(RAIZ_ENVIAR_LI, false)] },
+        {},
+        { feitos: 0, total: 1 },
+      ],
+    ])('%s ⇒ the count', async (_caso, muda, familia, esperado) => {
+      expect((await cartaoDe({ ...CORRENDO, ...muda }, familia)).progresso).toEqual(esperado);
     });
 
     it.each<[string, DocData]>([
       ['the same job ended', { estado: E.concluido }],
+      [
+        'the same job ended, over a document that stores a count',
+        { estado: E.concluido, progresso: { feitos: 1, total: 2 } },
+      ],
       ['the same job ended in an error', { estado: E.erro }],
       ['the same job silent for 31 minutes', { atualizadoEm: AGORA_MS - 31 * MINUTO_MS }],
       ['a Pausar', { acao: ACAO_ANUNCIO_LI.pausar }],

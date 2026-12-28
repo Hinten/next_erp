@@ -343,6 +343,16 @@ describe('Enviar — what the POSTs of a new family carry, and what its links re
     expect(rig.registroDosPosts[0]?.corpo.descricao_completa).toBe(enviada);
   });
 
+  it('a blank text typed on the card is no text: the size chart still goes alone', async () => {
+    const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
+    const rig = novaFamilia({ familia: { descricao: null, raiz } });
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: '<p>P: 50</p>' });
+    await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, descricao: ' ' } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts[0]?.corpo.descricao_completa).toBe('<p>P: 50</p>');
+  });
+
   it('a variation: its own name and slug, the brand, the main product’s measures', async () => {
     const rig = await publicar();
     const filho = rig.registroDosPosts[1]?.corpo ?? {};

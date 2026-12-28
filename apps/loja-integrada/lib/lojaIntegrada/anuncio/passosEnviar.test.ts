@@ -520,11 +520,11 @@ describe('Enviar — the main product', () => {
 
   describe('a size chart', () => {
     /** The store shows `<p>texto</p>`, and the ERP’s chart is `<p>P: 50</p>`. */
-    async function comTabela(descricao: string | null): Promise<RigEnviarLi> {
+    async function comTabela(descricao: string | null, c?: Clique): Promise<RigEnviarLi> {
       const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
       const rig = ate0Fim({ familia: { descricao, raiz } });
       rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: '<p>P: 50</p>' });
-      await enviarTudo(rig);
+      await enviarTudo(rig, c);
       expect(rig.lido()).toMatchObject({ estado: E.concluido });
       return rig;
     }
@@ -540,6 +540,23 @@ describe('Enviar — the main product', () => {
       expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
       expect(naLoja(rig, ID_PAI_ANUNCIO_LI).descricao_completa).toBe('<p>texto</p>');
       expect(rig.lido().avisos).toEqual([notaVazio, ...NOTAS_FLUXOS_FECHADOS_LI]);
+    });
+
+    it('and no text in the ERP, over a main product an earlier run left hidden ⇒ no PUT either', async () => {
+      const rig = await comTabela(null);
+      rig.db.seed(rig.caminhos.doc, {
+        ...rig.bruto(),
+        ocultos: { [RAIZ_ENVIAR_LI]: ID_PAI_ANUNCIO_LI },
+      });
+      await enviarTudo(rig);
+      expect(rig.registroDosPuts).toEqual([]);
+      expect(naLoja(rig, ID_PAI_ANUNCIO_LI).descricao_completa).toBe('<p>texto</p>');
+    });
+
+    it('and a blank text typed on the card ⇒ no PUT either', async () => {
+      const rig = await comTabela(null, { ficha: { ...FICHA_ENVIAR_LI, descricao: ' ' } });
+      expect(rig.registroDosPuts).toEqual([]);
+      expect(naLoja(rig, ID_PAI_ANUNCIO_LI).descricao_completa).toBe('<p>texto</p>');
     });
 
     it('NEIGHBOUR: and the ERP’s own text ⇒ ONE PUT with the chart after it, no such note', async () => {
