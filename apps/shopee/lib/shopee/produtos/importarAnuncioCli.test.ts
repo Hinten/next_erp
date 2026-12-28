@@ -117,7 +117,14 @@ function modelos() {
 }
 
 function filho(modelo: PreparoFilhoShopee['modelo']): PreparoFilhoShopee {
-  return { modelo, existente: null, vinculoDeOutraFamilia: false, link: null, estoque: null };
+  return {
+    modelo,
+    existente: null,
+    vinculoDeOutraFamilia: false,
+    semPar: null,
+    link: null,
+    estoque: null,
+  };
 }
 
 function preparo(parcial: Partial<PreparoImportacaoShopee> = {}): PreparoImportacaoShopee {

@@ -164,7 +164,8 @@ drive-relative `C:capturas-ml`, which the path guard refuses.
 - **What it writes** — nothing to Mercado Livre and nothing to Firestore (never
   the core's writers or an aviso). ⚠️ ONE honest exception: an EXPIRED token is
   refreshed and the rotated credential persisted (the shared one-wins path, as in
-  `capture:fixtures`). On disk, in `<pasta>/<nome>/`: one file per request with
+  `capture:fixtures`), and a token ML refuses is marked expired, so the next call
+  refreshes it. On disk, in `<pasta>/<nome>/`: one file per request with
   the bytes ML sent — `NN-<leitura>.json`, `NN-<leitura>.<status>.json` for any
   non-200 (a 403 on billing or affects-reputation is DATA and is saved too) —
   plus `requisicoes.json` (which request produced which file) and

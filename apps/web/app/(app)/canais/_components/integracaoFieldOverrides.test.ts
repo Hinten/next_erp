@@ -64,6 +64,7 @@ const ML_EXCLUDED = [
   'mensagem_automatica',
   'mensagem_inatividade',
   'horario_funcionamento',
+  'recesso',
 ];
 
 const BALCAO_EXCLUDED = [
@@ -87,6 +88,7 @@ const BALCAO_EXCLUDED = [
   'mensagem_automatica',
   'mensagem_inatividade',
   'horario_funcionamento',
+  'recesso',
 ];
 
 const WHATSAPP_EXCLUDED = [

@@ -28,10 +28,10 @@
  *
  * ## The two vocabularies, and why there are two
  *
- * {@link MOTIVO_IMPORT_BLOQUEADO} is what the IMPORTER can refuse with: eight
+ * {@link MOTIVO_IMPORT_BLOQUEADO} is what the IMPORTER can refuse with: nine
  * decisions it reaches by reading the listing, every one of them made BEFORE
  * any write for that item. {@link MOTIVO_FALHA_JOB} is what the mass-import job
- * can record in `importacoesShopee.failures[].motivo`: those same eight, plus
+ * can record in `importacoesShopee.failures[].motivo`: those same nine, plus
  * the two it contributes itself when a per-item wire leg fails
  * (`erro-shopee`, `erro-schema`). A job-level slug is never thrown by this
  * module — no `ShopeeImportBlockedError` carries one — because the errors
@@ -77,6 +77,13 @@ export type MotivoImportBloqueado =
    */
   | 'vinculo-inconsistente'
   /**
+   * The produto already has variations and one of the listing's matches none of
+   * them safely: the option types differ, two fit, or its match is linked to
+   * another Shopee variation. Creating it would DUPLICATE a variation, with its
+   * own stock and the Shopee link, beside the real one.
+   */
+  | 'variacoes-nao-casam'
+  /**
    * The `grupoDeVariacoes` write lost its bounded retries — another writer
    * changed the same grupo twice while this item was being planned. The item is
    * refused rather than re-applied over the winner (root `CLAUDE.md` rule 7,
@@ -108,6 +115,7 @@ export const MOTIVO_IMPORT_BLOQUEADO = {
   itemNaoEncontrado: 'item-nao-encontrado',
   semNome: 'sem-nome',
   vinculoInconsistente: 'vinculo-inconsistente',
+  variacoesNaoCasam: 'variacoes-nao-casam',
   taxonomiaEmConflito: 'taxonomia-em-conflito',
   kitSemDetalhe: 'kit-sem-detalhe',
   kitComponenteNaoVinculado: 'kit-componente-nao-vinculado',

@@ -36,6 +36,7 @@ import {
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 
 /**
  * `code` of the error every call throws when this build has no
@@ -342,11 +343,30 @@ export function createMercadoPagoClient(config: {
   };
 }
 
+/**
+ * The base URL this page may use for the Mercado Pago API, from the build's
+ * `NEXT_PUBLIC_MERCADO_PAGO_URL`.
+ *
+ * - `''` when the variable is unset or blank. There is no default on purpose
+ *   (see {@link CODIGO_URL_NAO_CONFIGURADA}): the client is still created, and
+ *   every call refuses and names the variable.
+ * - `null` when it is set to an address this page may not send the ID token
+ *   to — an https page and a plain-http or unusable one. Same rule as every
+ *   other channel client (`lib/http/backendUrl.ts`); with no default to fall
+ *   back on, the configured address stands as its own fallback there.
+ */
+export function baseUrlMercadoPago(urlConfigurada: string | undefined): string | null {
+  const configurada = (urlConfigurada ?? '').trim();
+  if (configurada === '') return '';
+  return baseUrlDoBackend('NEXT_PUBLIC_MERCADO_PAGO_URL', configurada, configurada);
+}
+
 export function useMercadoPagoClient(): MercadoPagoClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_PAGO_URL ?? '';
+    const baseUrl = baseUrlMercadoPago(process.env.NEXT_PUBLIC_MERCADO_PAGO_URL);
+    if (baseUrl === null) return null;
     return createMercadoPagoClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

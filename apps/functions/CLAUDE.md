@@ -246,6 +246,11 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   `ALL_DOMAINS` does not register (`variacoesml` is the one the emulator suite
   pins), so a registry walk orphans them silently. Verify live with
   `scripts/check-delete-cost.mjs`.
+- **`onProdutoChanged` is `retry: true`** (and 512 MiB): an instance killed for memory
+  drops every event it holds, with no error anywhere, and variations silently kept old
+  prices. So each step must survive a repeated, late (up to `LIMITE_DE_REENTREGA_MS`)
+  or out-of-order delivery: write from the STORED state, never from `event.after`.
+  The price copy reads parent + children in the transaction that writes them.
 - **`onProdutoChanged`'s kit sweep** (`reapontarKitsQueReferenciam`,
   `src/produtos/onProdutoChanged.ts`) — repoints inbound KIT REFERENCES when a produto's `filhoUnicoId` moves (#1398):
   one `componentesKitKeys array-contains` query per moved id, then a rule-7
@@ -312,6 +317,10 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   emulator suite covers the write/idempotency and the resolver is unit-tested.
   No self-retrigger (the write lands in a subcollection). Targets the named
   `default` database (gotcha #8).
+  It also opens and closes the `entregaComProblema` avisos
+  (`pedidos/avisoEntregaComProblema.ts`): a Melhor Envio freight entering or leaving
+  `falhaNaEntrega` / `suspenso`. Here and not in `apps/melhor-envio` because an
+  operator's own edit has to close the row too.
 - **`onPagamentoChanged`** / **`onIncidenteChanged`**
   (`onDocumentWrittenWithAuthContext`, both built from
   `makeModificationHistoryTrigger`) — the two covered subcollections of the

@@ -1284,6 +1284,10 @@ export function dadosLinkListagem(
  * above 2^53 cannot survive `JSON.parse` and `z.number().int()` would accept the
  * already-corrupted result; it is also volatile promotion state. A stored value
  * rides the spread forward; a fresh document takes the schema's `.default(null)`.
+ *
+ * ⚠️ `modeloAusenteEm` is always CLEARED: the model was just read from the
+ * listing, so a stored "gone" mark is stale, and while it stands the stock and
+ * price senders skip the variation.
  */
 export function dadosLinkVariacao(
   modelo: ShopeeModel,
@@ -1299,6 +1303,7 @@ export function dadosLinkVariacao(
     model_id: modelo.model_id,
     tier_index: [...(modelo.tier_index ?? [])],
     model_status: modelStatusDeLink(modelo.model_status),
+    modeloAusenteEm: null,
   };
 }
 

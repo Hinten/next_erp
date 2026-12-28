@@ -566,7 +566,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
     page,
   }) => {
     await page.goto('/pedidos/entradas');
-    const busca = page.getByRole('search', { name: 'Referência da devolução' });
+    const busca = page.getByRole('search', { name: 'Buscar entradas' });
     await busca.getByLabel('Buscar por').selectOption({ label: 'NF-e' });
     const input = busca.getByLabel('NF-e de origem');
     await input.fill(String(nfNumeracao));
@@ -597,7 +597,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
     await page.goto('/pedidos');
     await expect(page.getByRole('heading', { name: 'Pedidos' })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-direcao="entrada"]')).toHaveCount(0);
-    await expect(page.getByRole('search', { name: 'Referência da devolução' })).toHaveCount(0);
+    await expect(page.getByRole('search', { name: 'Buscar entradas' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Novo pedido' })).toBeVisible();
     await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
     await applyTextFilter(page, 'Número', prefix);
