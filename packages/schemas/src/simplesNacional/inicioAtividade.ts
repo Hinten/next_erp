@@ -1,10 +1,9 @@
 /**
  * Início de atividade → qual regra de RBT12 vale numa competência (#1562).
  *
- * Resolução CGSN 140, art. 24: nos 12 primeiros meses de atividade a RBT12 não
- * é a soma dos 12 meses anteriores (a empresa não os tem), e sim uma
- * proporcionalização — ver `rbt12Proporcional` em `aliquota.ts`. Este módulo
- * decide QUANDO ela vale e SOBRE QUAL janela de receita; a conta fica lá.
+ * CGSN 140 art. 22 §§ 2º e 4º: nos primeiros meses de atividade a RBT12 não é a
+ * soma dos 12 meses (a empresa não os tem). Este módulo decide QUANDO outra
+ * regra vale e SOBRE QUAL janela de receita; a conta fica em `aliquota.ts`.
  *
  * **Puro e total**, como o resto de `simplesNacional/`: o runner mensal, o
  * script de migração e qualquer tela que queira explicar uma apuração usam a
@@ -15,15 +14,18 @@ import {
   janelaDaCompetencia,
   janelaRbt12,
   parseCompetencia,
+  valeCgsn190,
   FUSO_FISCAL,
 } from './competencia';
 
-/** As duas regras de RBT12. */
+/** As regras de RBT12. */
 export const REGRA_RBT12 = {
-  /** Soma dos 12 meses anteriores (LC 123 art. 18 §1º). */
+  /** Soma dos 12 meses de `janelaRbt12`. */
   geral: 'geral',
-  /** Empresa nos 12 primeiros meses de atividade (CGSN 140 art. 24). */
+  /** Média × 12 dos meses desde o início (CGSN 140 art. 22 §2º). */
   proporcional: 'proporcional',
+  /** From 2027, months 1 and 2: the 1st band's rate, whatever the revenue (§2º I). */
+  primeiraFaixa: 'primeiraFaixa',
 } as const;
 
 export type RegraRbt12 = (typeof REGRA_RBT12)[keyof typeof REGRA_RBT12];
@@ -39,21 +41,33 @@ export type DecisaoRbt12 =
   | { readonly regra: typeof REGRA_RBT12.geral; readonly janela: JanelaDeReceita }
   | {
       readonly regra: typeof REGRA_RBT12.proporcional;
-      /** 1 a 12 — o 1º mês é o mês de `inicioAtividade`, qualquer que seja o dia. */
+      /** O 1º mês é o mês de `inicioAtividade`, qualquer que seja o dia. */
       readonly mesDeAtividade: number;
+      /** Quantos meses a `janela` tem — o divisor da média. */
+      readonly mesesDaBase: number;
+      readonly janela: JanelaDeReceita;
+    }
+  | {
+      readonly regra: typeof REGRA_RBT12.primeiraFaixa;
+      readonly mesDeAtividade: number;
+      /** The general rule's window, empty unless the start date is wrong. */
       readonly janela: JanelaDeReceita;
     };
 
 /**
  * A regra de RBT12 de uma competência e a janela de receita que ela lê.
  *
- * | mês de atividade | regra | janela-base |
+ * | mês de atividade | até 2026-12 | desde 2027-01 (CGSN 190) |
  * |---|---|---|
- * | sem data | geral | os 12 meses anteriores |
- * | competência antes do início | geral | os 12 meses anteriores |
- * | 1º | proporcional | o PRÓPRIO mês da competência |
- * | 2º ao 12º | proporcional | `[mês de início, competência)` — os `k − 1` anteriores |
- * | 13º em diante | geral | os 12 meses anteriores |
+ * | sem data, ou antes do início | geral | geral |
+ * | 1º | proporcional: o PRÓPRIO mês | 1ª faixa |
+ * | 2º | proporcional: `[início, competência)` | 1ª faixa |
+ * | 3º ao 12º | proporcional: idem, `k − 1` meses | proporcional: `[início, mês anterior)`, `k − 2` meses |
+ * | 13º | geral | proporcional, 11 meses |
+ * | 14º em diante | geral | geral |
+ *
+ * ⚠️ The rule follows the COMPETÊNCIA, never the date it is computed on: a
+ * recalculated 2026 month keeps the rule it was declared under.
  *
  * ⚠️ **O mês de início é o mês CIVIL da data**, lido do texto `YYYY-MM-DD`: uma
  * empresa aberta em 31/03 está no 1º mês em março. Nada de fuso entra na
@@ -91,12 +105,18 @@ export function regraDaRbt12(args: {
   if (inicio === null) return regraGeral;
 
   const mesDeAtividade = atual.ano * 12 + atual.mes - (inicio.ano * 12 + inicio.mes) + 1;
-  if (mesDeAtividade < 1 || mesDeAtividade > 12) return regraGeral;
+  // Os meses entre o início e o fim da janela geral, que desde 2027 fecha um mês antes.
+  const defasagem = valeCgsn190(competencia) ? 1 : 0;
+  const mesesDaBase = mesDeAtividade - 1 - defasagem;
+  if (mesDeAtividade < 1 || mesesDaBase > 11) return regraGeral;
 
-  if (mesDeAtividade === 1) {
+  if (mesesDaBase < 1) {
+    if (defasagem === 1) {
+      return { regra: REGRA_RBT12.primeiraFaixa, mesDeAtividade, janela: regraGeral.janela };
+    }
     const doMes = janelaDaCompetencia(competencia, fuso);
     if (doMes === null) return null;
-    return { regra: REGRA_RBT12.proporcional, mesDeAtividade, janela: doMes };
+    return { regra: REGRA_RBT12.proporcional, mesDeAtividade, mesesDaBase: 1, janela: doMes };
   }
 
   const inicioMs = inicioDaCompetencia(competenciaDeInicio, fuso);
@@ -104,6 +124,7 @@ export function regraDaRbt12(args: {
   return {
     regra: REGRA_RBT12.proporcional,
     mesDeAtividade,
+    mesesDaBase,
     janela: { inicioMs, fimMs: geral.fimMs },
   };
 }

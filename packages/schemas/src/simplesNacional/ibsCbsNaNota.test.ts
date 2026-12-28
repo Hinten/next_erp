@@ -92,7 +92,7 @@ describe('resolverIbsCbsSimples', () => {
   });
 
   it('worked example: RBT12 R$ 1.000.000 → 8,45 % → CBS 1,2954 %, IBS 0,0144 %', () => {
-    const r = aliquotaEfetiva('I', 1_000_000);
+    const r = aliquotaEfetiva('I', 1_000_000, 2027);
     if (!r.ok) throw new Error('expected a rate');
     expect(resolver({ aliquotaDeclarada: r.aliquotaEfetiva })).toEqual({
       tipo: 'ligado',
@@ -134,7 +134,7 @@ describe('aliquotaCabeNoAnexoI — both edges, from both sides', () => {
   it('is band 1 to the top of band 5', () => {
     expect(ALIQUOTA_EFETIVA_ANEXO_I.min).toBe(0.04);
     expect(ALIQUOTA_EFETIVA_ANEXO_I.max).toBeCloseTo(0.11875, 12);
-    const topo = aliquotaEfetiva('I', 3_600_000);
+    const topo = aliquotaEfetiva('I', 3_600_000, 2027);
     expect(topo.ok && aliquotaCabeNoAnexoI(topo.aliquotaEfetiva)).toBe(true);
   });
 

@@ -113,6 +113,19 @@ describe('janelaRbt12 — the twelve months BEFORE, current month excluded', () 
     expect(j.primeira).toBe('2025-01');
     expect(iso(j.fimMs)).toBe('2026-01-01T03:00:00.000Z');
   });
+
+  // CGSN 190: from 2027 the window closes one month earlier.
+  it('2027-03 is Feb/2026 to Jan/2027 — neither March nor February', () => {
+    const j = janelaRbt12('2027-03')!;
+    expect(j.primeira).toBe('2026-02');
+    expect(iso(j.inicioMs)).toBe('2026-02-01T03:00:00.000Z');
+    expect(iso(j.fimMs)).toBe('2027-02-01T03:00:00.000Z');
+  });
+
+  it('⚠️ the turn of the year: 2026-12 and 2027-01 read the SAME twelve months', () => {
+    expect(janelaRbt12('2026-12')).toEqual(janelaRbt12('2027-01'));
+    expect(janelaRbt12('2027-01')!.primeira).toBe('2025-12');
+  });
 });
 
 describe('janelaDaCompetencia', () => {

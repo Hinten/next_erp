@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { NFeTotais } from '../nfe';
 import {
   SEM_ALIQUOTA,
+  aliquotaDaRegra,
   aliquotaEfetiva,
   contribuicaoDaNota,
   faixaDoRbt12,
@@ -13,7 +14,14 @@ import {
   receitaBrutaDeNota,
   sinalDaReceita,
 } from './aliquota';
-import { ANEXO_I, ANEXO_II, TABELAS_SIMPLES, TETO_SIMPLES_NACIONAL } from './tabelas';
+import { REGRA_RBT12, type RegraRbt12 } from './inicioAtividade';
+import {
+  ANEXO_I,
+  ANEXO_II,
+  TABELAS_SIMPLES,
+  TETO_SIMPLES_NACIONAL,
+  tabelaSimples,
+} from './tabelas';
 
 function totais(over: Partial<NFeTotais> = {}): NFeTotais {
   const base: NFeTotais = {
@@ -47,16 +55,16 @@ describe('faixaDoRbt12 — every boundary, from both sides', () => {
     describe(`Anexo ${nome}`, () => {
       for (const f of tabela) {
         it(`R$ ${f.ate.toLocaleString('pt-BR')} exactly is STILL faixa ${f.faixa} (teto inclusivo)`, () => {
-          expect(faixaDoRbt12(nome as 'I' | 'II', f.ate)?.faixa).toBe(f.faixa);
+          expect(faixaDoRbt12(nome as 'I' | 'II', f.ate, 2026)?.faixa).toBe(f.faixa);
         });
 
         if (f.faixa < 6) {
           it(`one centavo above it is faixa ${f.faixa + 1}`, () => {
-            expect(faixaDoRbt12(nome as 'I' | 'II', f.ate + 0.01)?.faixa).toBe(f.faixa + 1);
+            expect(faixaDoRbt12(nome as 'I' | 'II', f.ate + 0.01, 2026)?.faixa).toBe(f.faixa + 1);
           });
         } else {
           it('one centavo above the 6th faixa is outside the table', () => {
-            expect(faixaDoRbt12(nome as 'I' | 'II', f.ate + 0.01)).toBeNull();
+            expect(faixaDoRbt12(nome as 'I' | 'II', f.ate + 0.01, 2026)).toBeNull();
           });
         }
       }
@@ -64,20 +72,20 @@ describe('faixaDoRbt12 — every boundary, from both sides', () => {
   }
 
   it('the smallest possible receita is faixa 1', () => {
-    expect(faixaDoRbt12('I', 0.01)?.faixa).toBe(1);
+    expect(faixaDoRbt12('I', 0.01, 2026)?.faixa).toBe(1);
   });
 });
 
 // ── The formula ───────────────────────────────────────────────────────────
 describe('aliquotaEfetiva', () => {
   it('faixa 1 has no deduction, so effective == nominal', () => {
-    const r = aliquotaEfetiva('I', 100_000);
+    const r = aliquotaEfetiva('I', 100_000, 2026);
     expect(r.ok && r.aliquotaEfetiva).toBeCloseTo(0.04, 10);
   });
 
   it('worked example: Anexo I, RBT12 R$ 500.000', () => {
     // (500000 × 0,095 − 13860) / 500000 = 0,06728 → 6,728%
-    const r = aliquotaEfetiva('I', 500_000);
+    const r = aliquotaEfetiva('I', 500_000, 2026);
     expect(r.ok).toBe(true);
     expect(r.ok && r.faixa.faixa).toBe(3);
     expect(r.ok && r.aliquotaEfetiva).toBeCloseTo(0.06728, 10);
@@ -85,7 +93,7 @@ describe('aliquotaEfetiva', () => {
 
   it('worked example: Anexo II, RBT12 R$ 2.000.000', () => {
     // (2000000 × 0,147 − 85500) / 2000000 = 0,10425 → 10,425%
-    const r = aliquotaEfetiva('II', 2_000_000);
+    const r = aliquotaEfetiva('II', 2_000_000, 2026);
     expect(r.ok && r.aliquotaEfetiva).toBeCloseTo(0.10425, 10);
   });
 
@@ -94,7 +102,7 @@ describe('aliquotaEfetiva', () => {
     // inverted it, every note would be overtaxed and nothing else would fail.
     for (const [nome, tabela] of Object.entries(TABELAS_SIMPLES)) {
       for (const f of tabela.filter((x) => x.deduzir > 0)) {
-        const r = aliquotaEfetiva(nome as 'I' | 'II', f.ate);
+        const r = aliquotaEfetiva(nome as 'I' | 'II', f.ate, 2026);
         expect(r.ok && r.aliquotaEfetiva).toBeLessThan(f.nominal);
       }
     }
@@ -105,8 +113,8 @@ describe('aliquotaEfetiva', () => {
     // less and the effective rate climbs. That is true of every faixa.
     for (const [nome, tabela] of Object.entries(TABELAS_SIMPLES)) {
       for (const f of tabela.filter((x) => x.deduzir > 0)) {
-        const baixo = aliquotaEfetiva(nome as 'I' | 'II', f.ate * 0.8);
-        const alto = aliquotaEfetiva(nome as 'I' | 'II', f.ate);
+        const baixo = aliquotaEfetiva(nome as 'I' | 'II', f.ate * 0.8, 2026);
+        const alto = aliquotaEfetiva(nome as 'I' | 'II', f.ate, 2026);
         expect(alto.ok && baixo.ok && alto.aliquotaEfetiva).toBeGreaterThan(
           baixo.ok ? baixo.aliquotaEfetiva : Number.NaN,
         );
@@ -138,9 +146,9 @@ describe('aliquotaEfetiva', () => {
     ] as const)(
       'Anexo %s: %s at the top of faixa 5, %s just inside faixa 6',
       (anexo, topoF5, entradaF6, topoF6) => {
-        const noTopoDaF5 = aliquotaEfetiva(anexo, 3_600_000);
-        const entrandoNaF6 = aliquotaEfetiva(anexo, 3_600_000.01);
-        const noTopoDaF6 = aliquotaEfetiva(anexo, 4_800_000);
+        const noTopoDaF5 = aliquotaEfetiva(anexo, 3_600_000, 2026);
+        const entrandoNaF6 = aliquotaEfetiva(anexo, 3_600_000.01, 2026);
+        const noTopoDaF6 = aliquotaEfetiva(anexo, 4_800_000, 2026);
 
         expect(noTopoDaF5.ok && noTopoDaF5.aliquotaEfetiva).toBeCloseTo(topoF5, 6);
         expect(entrandoNaF6.ok && entrandoNaF6.aliquotaEfetiva).toBeCloseTo(entradaF6, 6);
@@ -155,27 +163,27 @@ describe('aliquotaEfetiva', () => {
   });
 
   it('is NOT rounded — the rate is not money', () => {
-    const r = aliquotaEfetiva('I', 500_000);
+    const r = aliquotaEfetiva('I', 500_000, 2026);
     // 0.06728 would survive a 2-decimal round as 0.07, a 4% error on every note.
     expect(r.ok && r.aliquotaEfetiva).not.toBe(0.07);
   });
 
   describe('refuses rather than inventing a number', () => {
     it('RBT12 zero — nothing to divide by', () => {
-      const r = aliquotaEfetiva('I', 0);
+      const r = aliquotaEfetiva('I', 0, 2026);
       expect(r).toEqual({ ok: false, motivo: SEM_ALIQUOTA.semReceita });
     });
 
     it('RBT12 negative — devoluções exceeded sales', () => {
-      expect(aliquotaEfetiva('I', -1).ok).toBe(false);
+      expect(aliquotaEfetiva('I', -1, 2026).ok).toBe(false);
     });
 
     it('exactly at the teto is still INSIDE the regime', () => {
-      expect(aliquotaEfetiva('I', TETO_SIMPLES_NACIONAL).ok).toBe(true);
+      expect(aliquotaEfetiva('I', TETO_SIMPLES_NACIONAL, 2026).ok).toBe(true);
     });
 
     it('one centavo above the teto is exclusion, not faixa 6', () => {
-      const r = aliquotaEfetiva('I', TETO_SIMPLES_NACIONAL + 0.01);
+      const r = aliquotaEfetiva('I', TETO_SIMPLES_NACIONAL + 0.01, 2026);
       expect(r).toEqual({ ok: false, motivo: SEM_ALIQUOTA.acimaDoTeto });
     });
   });
@@ -187,49 +195,93 @@ describe('impostoDaReceita', () => {
   });
 });
 
+// ── The tables from 2027 (CGSN 196) ───────────────────────────────────────
+describe('tabelaSimples — only the 6th band moves, and not the same way in both anexos', () => {
+  const sexta = (anexo: 'I' | 'II', ano: number) => tabelaSimples(anexo, ano)[5]!.nominal;
+
+  it.each([
+    [2026, 0.19, 0.3],
+    [2027, 0.189, 0.299],
+    [2028, 0.189, 0.299],
+    [2029, 0.189, 0.3],
+    [2033, 0.189, 0.3],
+  ])('%i: Anexo I %s, Anexo II %s', (ano, um, dois) => {
+    expect([sexta('I', ano), sexta('II', ano)]).toEqual([um, dois]);
+  });
+
+  it('bands 1 to 5, the edges and the deductions are the same in every year', () => {
+    for (const anexo of ['I', 'II'] as const) {
+      const semNominalDa6a = (ano: number) =>
+        tabelaSimples(anexo, ano).map((f) => (f.faixa === 6 ? { ...f, nominal: 0 } : f));
+      expect(semNominalDa6a(2027)).toEqual(semNominalDa6a(2026));
+    }
+  });
+
+  it('the rate uses the table of the competência’s year', () => {
+    // (4.000.000 × 0,189 − 378.000) / 4.000.000 = 9,45 %; with 19 % it is 9,55 %.
+    const em = (ano: number) => {
+      const r = aliquotaEfetiva('I', 4_000_000, ano);
+      return r.ok ? r.aliquotaEfetiva : null;
+    };
+    expect(em(2027)).toBeCloseTo(0.0945, 10);
+    expect(em(2026)).toBeCloseTo(0.0955, 10);
+  });
+});
+
+describe('aliquotaDaRegra', () => {
+  const taxa = (regra: RegraRbt12, rbt12: number) =>
+    aliquotaDaRegra({ regra, anexo: 'I', rbt12, ano: 2027 });
+
+  it('months 1 and 2 of activity: the 1st band, with no revenue behind it', () => {
+    expect(taxa(REGRA_RBT12.primeiraFaixa, 0)).toMatchObject({
+      ok: true,
+      faixa: { faixa: 1 },
+      aliquotaEfetiva: 0.04,
+    });
+  });
+
+  it('⚠️ revenue in that window means the date is wrong: the real rate stands', () => {
+    expect(taxa(REGRA_RBT12.primeiraFaixa, 1_000_000)).toEqual(
+      aliquotaEfetiva('I', 1_000_000, 2027),
+    );
+  });
+
+  it('near-miss: zero revenue under the other rules is still "no rate"', () => {
+    for (const regra of [REGRA_RBT12.geral, REGRA_RBT12.proporcional]) {
+      expect(taxa(regra, 0)).toEqual({ ok: false, motivo: SEM_ALIQUOTA.semReceita });
+    }
+  });
+});
+
 // ── RBT12 proporcional (empresa em início de atividade) ───────────────────
 describe('rbt12Proporcional', () => {
-  it('first month: the base IS the month itself, × 12', () => {
-    expect(rbt12Proporcional({ mesDeAtividade: 1, receitaDaBase: 10_000 })).toBe(120_000);
-  });
-
-  it('months 2..12: the MEAN of the k − 1 prior months × 12', () => {
-    // Month 3 → the base is months 1 and 2 summed (R$ 10k + R$ 20k): mean 15k.
-    expect(rbt12Proporcional({ mesDeAtividade: 3, receitaDaBase: 30_000 })).toBe(180_000);
-    // Month 12 → eleven prior months.
-    expect(rbt12Proporcional({ mesDeAtividade: 12, receitaDaBase: 110_000 })).toBe(120_000);
-  });
-
-  it('month 2 divides by ONE month, not two — the current month is never in the base', () => {
-    // Dividing by `mesDeAtividade` instead of `mesDeAtividade − 1` is the
-    // off-by-one that halves a month-2 RBT12. Pinned as a near-miss.
-    expect(rbt12Proporcional({ mesDeAtividade: 2, receitaDaBase: 10_000 })).toBe(120_000);
-    expect(rbt12Proporcional({ mesDeAtividade: 2, receitaDaBase: 10_000 })).not.toBe(60_000);
-  });
-
-  it('is equal to the arithmetic mean of the months it replaces', () => {
+  it('is the mean of the base’s months × 12', () => {
+    expect(rbt12Proporcional({ mesesDaBase: 1, receitaDaBase: 10_000 })).toBe(120_000);
+    // R$ 10k + R$ 20k in two months: mean 15k.
+    expect(rbt12Proporcional({ mesesDaBase: 2, receitaDaBase: 30_000 })).toBe(180_000);
+    expect(rbt12Proporcional({ mesesDaBase: 11, receitaDaBase: 110_000 })).toBe(120_000);
     const meses = [7_000, 13_000, 11_500, 9_250];
     const media = meses.reduce((a, b) => a + b, 0) / meses.length;
-    expect(rbt12Proporcional({ mesDeAtividade: meses.length + 1, receitaDaBase: 40_750 })).toBe(
+    expect(rbt12Proporcional({ mesesDaBase: meses.length, receitaDaBase: 40_750 })).toBe(
       media * 12,
     );
   });
 
   it('rounds to cents — it is money, like the general RBT12', () => {
     // 100 × 12 / 7 = 171.428571…
-    expect(rbt12Proporcional({ mesDeAtividade: 8, receitaDaBase: 100 })).toBe(171.43);
+    expect(rbt12Proporcional({ mesesDaBase: 7, receitaDaBase: 100 })).toBe(171.43);
   });
 
   it('a proportional RBT12 can push a young company into a higher faixa', () => {
-    // R$ 40k in month one annualises to R$ 480k — faixa 3, not faixa 1.
-    const rbt12 = rbt12Proporcional({ mesDeAtividade: 1, receitaDaBase: 40_000 });
-    expect(faixaDoRbt12('I', rbt12)?.faixa).toBe(3);
+    // R$ 40k in one month annualises to R$ 480k — faixa 3, not faixa 1.
+    const rbt12 = rbt12Proporcional({ mesesDaBase: 1, receitaDaBase: 40_000 });
+    expect(faixaDoRbt12('I', rbt12, 2026)?.faixa).toBe(3);
   });
 
-  it.each([[0], [13], [1.5], [-1], [Number.NaN]])(
-    'refuses mês de atividade %s — outside the proportional rule',
-    (mesDeAtividade) =>
-      expect(() => rbt12Proporcional({ mesDeAtividade, receitaDaBase: 1 })).toThrow(RangeError),
+  it.each([[0], [12], [1.5], [-1], [Number.NaN]])(
+    'refuses a base of %s months — outside the proportional rule',
+    (mesesDaBase) =>
+      expect(() => rbt12Proporcional({ mesesDaBase, receitaDaBase: 1 })).toThrow(RangeError),
   );
 });
 

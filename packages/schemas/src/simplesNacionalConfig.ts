@@ -210,8 +210,9 @@ export const apuracaoSimplesSchema = z.object({
   filiaisConsolidadas: z.array(z.string().min(1)).default([]),
   calculadoEm: millisSinceEpoch().nullable().default(null),
   /**
-   * `true` quando a RBT12 veio da regra PROPORCIONAL (empresa nos 12 primeiros
-   * meses de atividade, CGSN 140 art. 24); `false` quando veio da regra geral.
+   * `true` quando a RBT12 veio da regra PROPORCIONAL (empresa em início de
+   * atividade, CGSN 140 art. 22 §2º); `false` quando veio de outra: a geral ou,
+   * desde 2027, a da 1ª faixa nos dois primeiros meses (rbt12 0, faixa 1).
    *
    * ⚠️ Escrito a partir do que o runner DECIDIU (`regraDaRbt12`), nunca como
    * constante. O #1546 removeu este campo justamente porque o runner gravava

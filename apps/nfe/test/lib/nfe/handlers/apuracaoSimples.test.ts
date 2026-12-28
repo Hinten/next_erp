@@ -336,24 +336,26 @@ describe('notasNaoContabilizadas — the three doors revenue used to leave by', 
 
 // ── #1562: empresa em início de atividade ────────────────────────────────
 //
-// A company opened on 2026-03-10. Its 12th month of activity is 2027-02 and
-// its 13th is 2027-03 — the boundary the rule must hold from both sides.
-const INICIO = '2026-03-10';
+// A company opened on 2025-03-10. Its 12th month of activity is 2026-02 and
+// its 13th is 2026-03 — the boundary the rule in force until 2026 must hold
+// from both sides. The 2027 rule has its own cases at the end.
+const INICIO = '2025-03-10';
 
 describe("decidirRaiz — the rule is the company's, the date is the filial's", () => {
   it('12th month → proportional, reading [start month, competência)', () => {
-    const d = decidirRaiz({ competencia: '2027-02', inicios: [INICIO, INICIO] })!;
+    const d = decidirRaiz({ competencia: '2026-02', inicios: [INICIO, INICIO] })!;
     expect(d.decisao).toEqual({
       regra: REGRA_RBT12.proporcional,
       mesDeAtividade: 12,
-      janela: { inicioMs: inicioDaCompetencia('2026-03'), fimMs: inicioDaCompetencia('2027-02') },
+      mesesDaBase: 11,
+      janela: { inicioMs: inicioDaCompetencia('2025-03'), fimMs: inicioDaCompetencia('2026-02') },
     });
     expect(d).toMatchObject({ inicioAtividade: INICIO, divergente: false });
   });
 
   it('13th month → the general rule and its 12-month window', () => {
-    const d = decidirRaiz({ competencia: '2027-03', inicios: [INICIO] })!;
-    const j = janelaRbt12('2027-03')!;
+    const d = decidirRaiz({ competencia: '2026-03', inicios: [INICIO] })!;
+    const j = janelaRbt12('2026-03')!;
     expect(d.decisao).toEqual({
       regra: REGRA_RBT12.geral,
       janela: { inicioMs: j.inicioMs, fimMs: j.fimMs },
@@ -363,24 +365,24 @@ describe("decidirRaiz — the rule is the company's, the date is the filial's", 
   });
 
   it('a sibling without the date does not switch the rule off', () => {
-    const d = decidirRaiz({ competencia: '2026-04', inicios: [null, INICIO] })!;
+    const d = decidirRaiz({ competencia: '2025-04', inicios: [null, INICIO] })!;
     expect(d.decisao.regra).toBe(REGRA_RBT12.proporcional);
   });
 
   it('siblings that disagree → general rule, flagged divergente, no date recorded', () => {
-    const d = decidirRaiz({ competencia: '2026-04', inicios: ['2015-01-02', INICIO] })!;
+    const d = decidirRaiz({ competencia: '2025-04', inicios: ['2015-01-02', INICIO] })!;
     expect(d.decisao.regra).toBe(REGRA_RBT12.geral);
     expect(d).toMatchObject({ inicioAtividade: null, divergente: true });
   });
 
   it('no date anywhere → the general rule, exactly as before #1562', () => {
-    const d = decidirRaiz({ competencia: '2026-04', inicios: [null] })!;
+    const d = decidirRaiz({ competencia: '2025-04', inicios: [null] })!;
     expect(d).toMatchObject({ inicioAtividade: null, divergente: false });
     expect(d.decisao.regra).toBe(REGRA_RBT12.geral);
   });
 
   it('a malformed competência answers null', () => {
-    expect(decidirRaiz({ competencia: '2026-13', inicios: [INICIO] })).toBeNull();
+    expect(decidirRaiz({ competencia: '2025-13', inicios: [INICIO] })).toBeNull();
   });
 });
 
@@ -391,7 +393,7 @@ describe('apurarRaiz — which RBT12 the stored record gets', () => {
   ];
 
   it('12th month: the base of eleven months, averaged and annualised', () => {
-    const { decisao } = decidirRaiz({ competencia: '2027-02', inicios: [INICIO] })!;
+    const { decisao } = decidirRaiz({ competencia: '2026-02', inicios: [INICIO] })!;
     expect(apurarRaiz({ decisao, grupos: vendas })).toEqual({
       rbt12: 120_000,
       notasContadas: 12,
@@ -401,7 +403,7 @@ describe('apurarRaiz — which RBT12 the stored record gets', () => {
   });
 
   it('13th month: the plain sum — the same groups give a DIFFERENT number', () => {
-    const { decisao } = decidirRaiz({ competencia: '2027-03', inicios: [INICIO] })!;
+    const { decisao } = decidirRaiz({ competencia: '2026-03', inicios: [INICIO] })!;
     expect(apurarRaiz({ decisao, grupos: vendas })).toEqual({
       rbt12: 110_000,
       notasContadas: 12,
@@ -411,13 +413,13 @@ describe('apurarRaiz — which RBT12 the stored record gets', () => {
   });
 
   it('1st month: the month itself × 12', () => {
-    const { decisao } = decidirRaiz({ competencia: '2026-03', inicios: [INICIO] })!;
+    const { decisao } = decidirRaiz({ competencia: '2025-03', inicios: [INICIO] })!;
     const r = apurarRaiz({ decisao, grupos: [grupo({ receita: 15_000, notas: 4 })] });
     expect(r).toMatchObject({ rbt12: 180_000, proporcional: true });
   });
 
   it('the proportional base is the NET revenue — a return still subtracts', () => {
-    const { decisao } = decidirRaiz({ competencia: '2026-05', inicios: [INICIO] })!;
+    const { decisao } = decidirRaiz({ competencia: '2025-05', inicios: [INICIO] })!;
     const r = apurarRaiz({
       decisao,
       grupos: [
@@ -430,6 +432,26 @@ describe('apurarRaiz — which RBT12 the stored record gets', () => {
   });
 });
 
+describe('from 2027 (CGSN 190): months 1–2 are the 1st band, 3–13 the mean', () => {
+  const rbt12 = (competencia: string, receita: number) => {
+    const { decisao } = decidirRaiz({ competencia, inicios: ['2027-03-10'] })!;
+    const grupos = receita === 0 ? [] : [grupo({ receita, notas: 1 })];
+    return { regra: decisao.regra, ...apurarRaiz({ decisao, grupos }) };
+  };
+
+  it('month 1: no revenue is read as revenue — RBT12 0, and not "proporcional"', () => {
+    expect(rbt12('2027-03', 0)).toMatchObject({
+      regra: REGRA_RBT12.primeiraFaixa,
+      rbt12: 0,
+      proporcional: false,
+    });
+  });
+
+  it('month 13 divides by eleven', () => {
+    expect(rbt12('2028-03', 110_000)).toMatchObject({ rbt12: 120_000, proporcional: true });
+  });
+});
+
 describe('chaveDaJanela — one read per distinct window', () => {
   it('two roots on the same window share a key', () => {
     const a = decidirRaiz({ competencia: '2026-09', inicios: [null] })!;
@@ -438,8 +460,8 @@ describe('chaveDaJanela — one read per distinct window', () => {
   });
 
   it('a first-year company reads a window of its own', () => {
-    const velha = decidirRaiz({ competencia: '2026-09', inicios: [null] })!;
-    const nova = decidirRaiz({ competencia: '2026-09', inicios: [INICIO] })!;
+    const velha = decidirRaiz({ competencia: '2026-01', inicios: [null] })!;
+    const nova = decidirRaiz({ competencia: '2026-01', inicios: [INICIO] })!;
     expect(chaveDaJanela(nova.decisao.janela)).not.toBe(chaveDaJanela(velha.decisao.janela));
   });
 });

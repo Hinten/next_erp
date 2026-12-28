@@ -1,7 +1,7 @@
 /**
  * Apuração mensal do Simples Nacional (#1491) — o núcleo, sem trigger.
  *
- * Uma vez por mês: soma a receita bruta dos 12 meses anteriores, deriva a
+ * Uma vez por mês: soma a receita bruta de 12 meses (`janelaRbt12`), deriva a
  * alíquota efetiva, grava o registro da competência e — só se autorizado e só
  * se a janela foi lida por inteiro — publica a alíquota vigente.
  *
@@ -16,13 +16,13 @@
  *
  * ## Empresa em início de atividade: outra janela, outra conta (#1562)
  *
- * Nos 12 primeiros meses de atividade a RBT12 é PROPORCIONAL (CGSN 140 art.
- * 24): o próprio mês × 12 no 1º, a média dos meses anteriores × 12 do 2º ao
- * 12º. Qual regra vale é decidido por raiz, a partir de `filial.inicioAtividade`
- * (`resolverInicioAtividade` + `regraDaRbt12`, em `@delfrance/schemas`), e a
- * regra traz a SUA janela: a proporcional lê o próprio mês, ou
- * `[mês de início, competência)` — nunca os 12 meses, para que receita de antes
- * da data não infle a média. Uma raiz sem data, ou cujas filiais discordam da
+ * Nos primeiros meses de atividade a RBT12 é PROPORCIONAL — a média dos meses
+ * desde o início × 12 (CGSN 140 art. 22 §2º) — e, desde 2027, os dois primeiros
+ * meses levam a alíquota da 1ª faixa. Qual regra vale é decidido por raiz, a
+ * partir de `filial.inicioAtividade` (`resolverInicioAtividade` +
+ * `regraDaRbt12`, em `@delfrance/schemas`), e a regra traz a SUA janela: a
+ * proporcional começa no mês de início — nunca 12 meses antes, para que receita
+ * de antes da data não infle a média. Uma raiz sem data, ou cujas filiais discordam da
  * data, fica na regra geral — o comportamento de antes do #1562.
  *
  * ## Não roda no emulador
@@ -49,10 +49,11 @@ import {
   APURACAO_ESTADO,
   REGRA_RBT12,
   SIMPLES_NACIONAL_CONFIG_DOC_ID,
-  aliquotaEfetiva,
+  aliquotaDaRegra,
   competenciaAnterior,
   competenciaDe,
   janelaRbt12,
+  parseCompetencia,
   rbt12Proporcional,
   regraDaRbt12,
   resolverInicioAtividade,
@@ -62,6 +63,7 @@ import {
   type DecisaoRbt12,
   type FinNFeOperacao,
   type JanelaDeReceita,
+  type RegraRbt12,
 } from '@delfrance/schemas';
 
 /** Uma linha do agregado: um grupo `(filialId, tpNF, finNFe)` já somado. */
@@ -124,7 +126,7 @@ export interface ApuracaoPorFilial {
   readonly aliquotaEfetiva: number | null;
   readonly faixa: number | null;
   readonly promovida: boolean;
-  /** A RBT12 veio da regra proporcional (CGSN 140 art. 24). */
+  /** A RBT12 veio da regra proporcional (CGSN 140 art. 22 §2º). */
   readonly proporcional: boolean;
 }
 
@@ -136,7 +138,7 @@ export interface ResultadoApuracao {
   readonly incompletas: number;
   readonly aguardandoAutorizacao: number;
   readonly foraDoRegime: number;
-  /** Filiais apuradas pela regra proporcional — empresa nos 12 primeiros meses. */
+  /** Filiais apuradas pela regra proporcional — empresa em início de atividade. */
   readonly proporcionais: number;
   /**
    * Raízes de CNPJ cujas filiais informam datas de início de atividade
@@ -284,9 +286,8 @@ export function chaveDaJanela(janela: JanelaDeReceita): string {
  * A RBT12 de uma raiz a partir dos grupos que o agregado devolveu para a
  * janela da SUA regra. Pura.
  *
- * Regra geral: a receita líquida da janela, como sempre foi. Proporcional: a
- * mesma receita líquida é a BASE de `rbt12Proporcional` — o próprio mês no 1º
- * mês de atividade, os `k − 1` anteriores do 2º ao 12º. Os contadores de notas
+ * Regra geral e 1ª faixa: a receita líquida da janela. Proporcional: a mesma
+ * receita líquida é a BASE de `rbt12Proporcional`. Os contadores de notas
  * descrevem a janela que foi lida, qualquer que seja a regra.
  */
 export function apurarRaiz(args: {
@@ -303,7 +304,7 @@ export function apurarRaiz(args: {
   const dobrado = dobrarGrupos(grupos);
   const proporcional = decisao.regra === REGRA_RBT12.proporcional;
   const rbt12 = proporcional
-    ? rbt12Proporcional({ mesDeAtividade: decisao.mesDeAtividade, receitaDaBase: dobrado.receita })
+    ? rbt12Proporcional({ mesesDaBase: decisao.mesesDaBase, receitaDaBase: dobrado.receita })
     : dobrado.receita;
   return {
     rbt12,
@@ -407,13 +408,20 @@ async function gravarApuracao(args: {
   readonly notasNeutras: number;
   readonly notasContadas: number;
   readonly filiaisConsolidadas: readonly string[];
+  readonly regra: RegraRbt12;
   /** O que o runner DECIDIU — nunca uma constante (ver `apuracaoSimplesSchema`). */
   readonly proporcional: boolean;
   readonly inicioAtividade: string | null;
   readonly nowMs: number;
 }): Promise<ApuracaoPorFilial> {
   const { fs, filial, competencia, rbt12, nowMs } = args;
-  const calculo = aliquotaEfetiva(filial.anexo, rbt12);
+  const calculo = aliquotaDaRegra({
+    regra: args.regra,
+    anexo: filial.anexo,
+    rbt12,
+    // Validada por `runApuracaoSimples` antes de qualquer leitura.
+    ano: parseCompetencia(competencia)!.ano,
+  });
   const configRef = simplesNacionalConfigCollection.docRef(
     fs,
     { filialId: filial.id },
@@ -579,6 +587,7 @@ export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoA
             notasNeutras: apurado.notasNeutras,
             notasContadas: apurado.notasContadas,
             filiaisConsolidadas: filialIds,
+            regra: decidida.decisao.regra,
             proporcional: apurado.proporcional,
             inicioAtividade: decidida.inicioAtividade,
             nowMs,

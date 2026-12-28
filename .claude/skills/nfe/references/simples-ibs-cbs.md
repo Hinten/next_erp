@@ -38,12 +38,18 @@ Anexo I, 2027–2028: bands 1–5 CBS **15,33 %**, IBS **0,17 %**. RBT12 R$ 1.00
 8,45 % → `pCBSSN` 1.2954, `pIBSSN` 0.0144; a R$ 100,00 item → 1.30 / 0.01.
 
 - ⚠️ **Band 6** (RBT12 above R$ 3.600.000): CBS 34,02 %, IBS by the 5th band's
-  formula, nominal rate **18,90 %** from 2027 (19 % before). Not built, and the
+  formula, nominal rate **18,90 %** from 2027 (19 % before; Anexo II: 29,90 % in
+  2027–2028 only). The rate is in `tabelaSimples`; the split is not built, and the
   effective rate alone cannot tell band 6 from band 5.
 - ⚠️ **2029 on** the IBS share changes every year and differs by band. Refused.
 - ⚠️ **The RBT12 window moved** on 01/01/2027: the 12 months before the month
   *preceding* the period (CGSN 140 art. 21 II "a"). For March 2027: Feb/2026 to
-  Jan/2027. `janelaRbt12` still has the old window.
+  Jan/2027. `janelaRbt12` follows the competência, so 2026 months keep the old one.
+- **Start of activity**, from 2027 (art. 22 §§ 2 and 4): months 1–2 use the 1st band's
+  rate, months 3–13 the mean of the months before the preceding one × 12
+  (`regraDaRbt12`).
+- The monthly job (`runApuracaoSimples`) stays **off** and does not feed the NF-e: the
+  nota uses `aliquotaDeclarada`, which a person types every month.
 - The NT defines no base. This repo uses the item's gross revenue
   (`receitaBrutaDeComponentes`: price − discount + freight + insurance + other).
 

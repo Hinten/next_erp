@@ -417,7 +417,8 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
             número que está certo. */}
         <Text size="xs" c="dimmed">
           A faixa indica o intervalo de RBT12, não a carga: ao passar de R$ 3.600.000,00 a alíquota
-          efetiva cai (Anexo I: 11,875% → 8,500%) por causa da parcela a deduzir da 6ª faixa.
+          efetiva cai (Anexo I, desde 2027: 11,875% → 8,400%) por causa da parcela a deduzir da 6ª
+          faixa.
         </Text>
 
         {(base?.notasNeutras ?? 0) > 0 && (
