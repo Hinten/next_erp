@@ -290,7 +290,8 @@ export {
   intFreteMeta,
   intFreteSchema,
   mapaDeIntegracoesSchema,
-  tokenMelEnv,
+  // `tokenMelEnv` is admin-only / default-deny: not a DomainSchema, not in
+  // ALL_DOMAINS. Only its schema/meta/type are public.
   tokenMelEnvMeta,
   tokenMelEnvSchema,
   agenciaPadraoSchema,
@@ -428,23 +429,11 @@ export {
   // store (mirrors `certificadoSecreto`). Only its schema/meta/type are public.
   credenciaisIntegracaoSchema,
   credenciaisIntegracaoMeta,
-  // ⚠️ `token6h` / `tokenDuravel` are the ONE exception to the deny-all rule
-  // above: the old Flutter Mercado Livre credential shapes, REGISTERED in
-  // ALL_DOMAINS so the generated ruleset would keep granting the Flutter client
-  // the access its own ruleset gives it.
-  //
-  // ⚠️ That justification is VOID (root `CLAUDE.md` rule 8, #1168). The Flutter
-  // client reads the LEGACY project, governed by the LEGACY ruleset — nothing
-  // it does depends on a grant emitted here, and the two apps never share a
-  // document. So this exception never needed to exist, and what it actually
-  // does is leave two OAuth token stores CLIENT-READABLE, exposing a live
-  // `refresh_token`. #829 removes them; its premise is no longer "after Flutter
-  // is decommissioned" but "this was never load-bearing". Left in place here
-  // deliberately — a rules change is a coordinated deploy, not a comment sweep.
-  token6h,
+  // `token6h` / `tokenDuravel` follow the same rule: the Mercado Livre
+  // credential shapes, admin-only and default-deny — not DomainSchemas, not in
+  // ALL_DOMAINS; only their schema/meta/type are public.
   token6hSchema,
   token6hMeta,
-  tokenDuravel,
   tokenDuravelSchema,
   tokenDuravelMeta,
   TOKEN_DURAVEL_DOC_ID_ATUAL,
@@ -667,11 +656,8 @@ export {
 } from './oauthState';
 
 export {
-  // ⚠️ The inbound webhook log. Unlike its Mercado Pago / WhatsApp siblings this
-  // one IS registered in ALL_DOMAINS — literal parity with the legacy ruleset,
-  // reverted by #829 — ⚠️ that parity buys this app nothing, since there is no
-  // dual run. The new app reaches it only through the Admin SDK.
-  notificacaoMercadoLivre,
+  // Admin-only / default-deny (NOT in ALL_DOMAINS) — the inbound webhook log,
+  // like its Mercado Pago / WhatsApp siblings. Reached only through the Admin SDK.
   notificacaoStatusSchema,
   notificacaoMercadoLivreSchema,
   notificacaoMercadoLivreMeta,
@@ -685,10 +671,9 @@ export {
 } from './migracaoUptinMercadoLivre';
 
 export {
-  // ⚠️ LEGACY-PARITY ONLY (#829) — pre-sale ML questions, written only by the
-  // legacy backend. Registered for literal parity with the legacy ruleset; the
-  // new app routes questions into `chat`/`mensagem` instead (#532, #533).
-  questionMercadoLivre,
+  // Admin-only / default-deny (NOT in ALL_DOMAINS) — pre-sale ML questions,
+  // written only by the legacy backend. This app routes questions into
+  // `chat`/`mensagem` instead (#532, #533).
   questionMercadoLivreSchema,
   questionMercadoLivreMeta,
   statusQuestionMercadoLivreSchema,
