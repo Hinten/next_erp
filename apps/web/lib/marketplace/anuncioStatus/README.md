@@ -12,8 +12,9 @@ the shared `../push/` rail, beside stock (#819) and price (#804).
   entry point `definirStatusParaIntegracao` (which runs the `ativo === false`
   gate).
 - `pausarAnunciosRun.ts` — the thin binding onto `../push/run.ts`.
-- `providers/*` — one file per channel: Mercado Livre and Shopee. The rest fall
-  through to `unsupportedChannel`, which says so per produto.
+- `providers/*` — one file per channel: Mercado Livre, Shopee and Loja Integrada
+  (registered, not yet reachable: its section below). The rest fall through to
+  `unsupportedChannel`, which says so per produto.
 
 ## Why this exists
 
@@ -39,6 +40,8 @@ never the status that was requested: ML refuses to reactivate a zero-stock
 listing and answers `paused` + `out_of_stock` on a **200**, so a row reading
 "Pausado" over that would be a green lie. The whole backend chain keeps this
 property — see `apps/mercado-livre/lib/marketplace/anuncios/anuncioStatus.ts`.
+A channel that only queues the change confirms nothing, and says so with
+`statusFinal: null` (Loja Integrada).
 
 **The bulk action is pause-only.** Reactivating lives in the produto's Mercado
 Livre tab, where the operator sees the listing they are putting back on air. The
@@ -83,9 +86,11 @@ one backend route (`POST /api/marketplace/<canal>/anuncio-status` answering
 `{ listings[], produtosSemAnuncio[], pausadoAte }` — the per-listing extras are
 the channel's own, and its provider maps them: Shopee's rows carry no member
 tally, so its provider writes `membros: null`. Each channel owns its envelope
-schema in `lib/<canal>/wire.ts`), one row in `buildProviderMap`. You never touch
-`../push/run.ts`, the produtos page or the other channels; the dialog only gains
-the new client in its `deps` (`PushDeps` fields are REQUIRED).
+schema, in `lib/<canal>/wire.ts` or, for Loja Integrada, in `@delfrance/schemas`,
+where the produtos with no row are `produtosSemEnvio` and there is no
+`pausadoAte`), one row in `buildProviderMap`. You never touch `../push/run.ts`,
+the produtos page or the other channels; the dialog only gains the new client in
+its `deps` (`PushDeps` fields are REQUIRED).
 
 ⚠️ `pausarAnuncio` is its OWN capability, not an inference off
 `publicarAnuncio`: several marketplaces expose only a terminal close. Deriving
@@ -119,3 +124,20 @@ shipped, this screen not wired yet — say so there with a named exception; do n
 delete the assertion. The produto's channel tabs (Mercado Livre, Shopee) name ONE
 listing by `linkDocId` and call their client directly; this registry is the
 selection-wide bulk path.
+
+## Loja Integrada (master plan step 11)
+
+`providers/lojaIntegrada.ts` has its `PROVIDERS` row ahead of the channel's caps
+flip (step 22), so it is **unreachable** until then: the caps answer
+`canal-nao-implementado` first, and `registriesAlinhadas.test.ts` pins that one
+(action, tipo) pair as one of its named exceptions. Once reachable:
+
+- **It queues, it does not pause.** The route starts one job per product and
+  answers `enfileirado`; how a job ended is not in the answer.
+- **Its rows are MAIN products**: a selected variation leads to its main
+  product, and three variations of one family give one row.
+- The dialog's sentence about that queue shows only when this registry clears
+  the channel AND a selected produto names a Loja Integrada conta.
+
+The failure ladder and the row mapping live in
+`lib/loja-integrada/envioManual.ts`, shared with the stock and price pushes.

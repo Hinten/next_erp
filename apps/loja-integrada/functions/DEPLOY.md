@@ -1342,16 +1342,17 @@ them is used on a project, the App Hosting runtime SA needs:
 
 **Deploy order:** this functions codebase first (the queues' consumers and the
 invoker list naming both SAs), then the `apps/loja-integrada` App Hosting
-backend, then `apps/web` (whose stock and price providers stay unreachable until
-the step-22 caps flip anyway). In the reverse order an "Atualizar preços" slice
-still runs — a consumer since PR 13-f3 honours its request — but a lost one
-writes no WARNING and an unfinished one resolves no aviso.
+backend, then `apps/web` (whose stock and pause providers stay unreachable until
+the step-22 caps flip; its price buttons are reachable at once). In the reverse
+order an "Atualizar preços" slice still runs — a consumer since PR 13-f3 honours
+its request — but a lost one writes no WARNING and an unfinished one resolves no
+aviso.
 
-⚠️ **A person's step, in the window: the `apps/web` build carrying the step-22
-caps flip must be live BEFORE the price valve goes `on`.** "Atualizar preços" is
-the only way out of the first `on` night's `divergencia-em-massa`, and its
-button is invisible without that flip. The whole order of the price valve in the
-window, the canary included, is `lib/lojaIntegrada/preco/README.md`, section 15.
+⚠️ **A person's step, in the window: the `apps/web` build whose price buttons are
+reachable must be live BEFORE the price valve goes `on`.** "Atualizar preços" is
+the only way out of the first `on` night's `divergencia-em-massa`. The whole order
+of the price valve in the window, the canary included, is
+`lib/lojaIntegrada/preco/README.md`, section 15.
 
 **Verify, on staging** (the stock valve at `dry-run` on BOTH surfaces, the read
 switch unset on both, as the rules above require). ⚠️ **Only the stock reconcile
