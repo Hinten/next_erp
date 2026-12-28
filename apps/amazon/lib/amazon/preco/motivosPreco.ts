@@ -11,7 +11,8 @@
  *    `simulado` (dry-run), `desligado` (the valve is off), `fora-do-canario`,
  *    `previa` (sent as a validation preview: nothing persisted);
  *  - the decrease guard: `reducao-sem-consentimento`, `reducao-apos-pagina`
- *    (below the faixa the run's page saw), `preco-atual-ilegivel`;
+ *    (below the faixa the run's page saw), `reducao-acima-do-limite` (a manual
+ *    push's fall of more than half), `preco-atual-ilegivel`;
  *  - the faixa and the listing's type: `conta-sem-tabela-normal`, `sem-preco`,
  *    `faixa-invertida` (a promotional price above the normal one),
  *    `tipo-produto-ilegivel`;
@@ -54,6 +55,7 @@ export type MotivoPrecoAmazon =
   // ---- the decrease guard ----
   | 'reducao-sem-consentimento'
   | 'reducao-apos-pagina'
+  | 'reducao-acima-do-limite'
   | 'preco-atual-ilegivel'
   // ---- the faixa and the listing's type ----
   | 'conta-sem-tabela-normal'
@@ -109,6 +111,7 @@ export const MOTIVO_PRECO_AMAZON = {
   previa: 'previa',
   reducaoSemConsentimento: 'reducao-sem-consentimento',
   reducaoAposPagina: 'reducao-apos-pagina',
+  reducaoAcimaDoLimite: 'reducao-acima-do-limite',
   precoAtualIlegivel: 'preco-atual-ilegivel',
   contaSemTabelaNormal: 'conta-sem-tabela-normal',
   semPreco: 'sem-preco',

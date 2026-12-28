@@ -78,6 +78,7 @@ import {
   processarTarefaPrecoLi,
   tipoEscritaDaOrigemPrecoLi,
 } from './processarPreco';
+import type { PrecosComparadosLi } from './planoPrecoLi';
 
 const CONTA = 'conta-li-preco';
 const PRODUTO = 'p-filho-preco';
@@ -219,7 +220,7 @@ interface OpcoesCenario {
   readonly forma?: string;
   /**
    * `LOJA_INTEGRADA_PRECO_VARIACAO_MAX_PCT` (`null`: unset, the 30 % default). Default `'999'`, the
-   * widest bound: the invented prices of this suite move far more than 30 % (a 22.22 promotion on
+   * widest bound: the invented prices of this suite fall far more than 30 % (a 22.22 promotion on
    * 55.55), and its cases are about the other rules. The guard's own: "the change guard" below.
    */
   readonly variacao?: string | null;
@@ -260,6 +261,8 @@ interface Cenario {
   readonly avisos: unknown[][];
   readonly erros: unknown[][];
   readonly enfileiradas: { tarefa: unknown; opcoes: OpcoesEnfileiramentoPrecoLi }[];
+  /** What the run told `aoCompararPrecos`, with how many PUTs the store had seen by then. */
+  readonly comparados: { precos: PrecosComparadosLi; puts: number }[];
   /** The clock at each store call, as it started (the timed scenarios). */
   readonly instantes: number[];
   decorridoMs(): number;
@@ -337,6 +340,7 @@ function cenario(o: OpcoesCenario = {}): Cenario {
   const avisos: unknown[][] = [];
   const erros: unknown[][] = [];
   const enfileiradas: Cenario['enfileiradas'] = [];
+  const comparados: Cenario['comparados'] = [];
   const instantes: number[] = [];
   const relogio = { ms: AGORA_MS };
   const cronometrado = o.cronometrado === true;
@@ -348,6 +352,7 @@ function cenario(o: OpcoesCenario = {}): Cenario {
     avisos,
     erros,
     enfileiradas,
+    comparados,
     instantes,
     decorridoMs: () => relogio.ms - AGORA_MS,
     rodar: (dados = tarefa()) => processarTarefaPrecoLi(asDb(db), dados, deps),
@@ -392,6 +397,7 @@ function cenario(o: OpcoesCenario = {}): Cenario {
         return o.enfileirar === undefined ? Promise.resolve() : o.enfileirar();
       },
     },
+    aoCompararPrecos: (precos) => comparados.push({ precos, puts: p.puts().length }),
   };
   cenariosDoTeste.push(c);
   return c;
@@ -922,20 +928,35 @@ describe('the guard on the deciding read: 6/2/1, no PUT, no diff line', () => {
 /*                              No-lower, end to end                           */
 /* -------------------------------------------------------------------------- */
 
-describe('the change guard, end to end: a large move waits for a person', () => {
+describe('the change guard, end to end: a large drop waits for a person, a rise never does', () => {
   const comAlvo = (cheio: number, promo?: number): Pick<OpcoesCenario, 'pai'> => ({
     pai: { precos: precos(cheio, promo), propagatePriceToChildren: true },
   });
 
-  it('unset ⇒ the 30 % default: store 55.55, target 72.21 (+29.99 %) is SENT', async () => {
-    const c = cenario({ ...comAlvo(72.21), variacao: null });
-    expect(await c.rodar()).toEqual({ kind: 'escrito', seguimento: 'nenhum' });
-    expect(c.p.textosDosPuts).toEqual(['{"cheio":72.21,"promocional":null,"sob_consulta":false}']);
+  it('a RISE of any size is SENT, unset (the 30 % default) or at the tightest bound', async () => {
+    for (const variacao of [null, '1']) {
+      __resetAllReadCaches();
+      const c = cenario({ ...comAlvo(555.55), variacao });
+      expect(await c.rodar()).toEqual({ kind: 'escrito', seguimento: 'nenhum' });
+      expect(c.p.textosDosPuts).toEqual([
+        '{"cheio":555.55,"promocional":null,"sob_consulta":false}',
+      ]);
+      expect(c.motivosAviso()).toEqual([]);
+    }
   });
 
-  it('⚠️ NEAR-MISS: unset, target 72.22 (+30.01 %) ⇒ variacao-suspeita: ONE WARNING, NO PUT, 6/2/1, no aviso read', async () => {
-    const c = cenario({ ...comAlvo(72.22), variacao: null });
-    expect(await c.rodar()).toEqual({
+  it('unset ⇒ the 30 % default: store 55.55, target 38.89 (−29.99 %) is SENT with baixar', async () => {
+    const c = cenario({ ...comAlvo(38.89), variacao: null });
+    expect(await c.rodar(tarefa({ baixar: true }))).toEqual({
+      kind: 'escrito',
+      seguimento: 'nenhum',
+    });
+    expect(c.p.textosDosPuts).toEqual(['{"cheio":38.89,"promocional":null,"sob_consulta":false}']);
+  });
+
+  it('⚠️ NEAR-MISS: unset, target 38.88 (−30.01 %), baixar true ⇒ variacao-suspeita: ONE WARNING, NO PUT, 6/2/1, no aviso read', async () => {
+    const c = cenario({ ...comAlvo(38.88), variacao: null });
+    expect(await c.rodar(tarefa({ baixar: true }))).toEqual({
       kind: 'variacao-suspeita',
       folhas: ['cheio', 'efetivo'],
       pct: 30,
@@ -952,24 +973,33 @@ describe('the change guard, end to end: a large move waits for a person', () => 
     });
   });
 
-  it('a large DROP is refused even when the operator ticked "permitir baixar" (baixar true)', async () => {
-    const c = cenario({ ...comAlvo(11.11), variacao: null });
-    expect(await c.rodar(tarefa({ baixar: true }))).toMatchObject({ kind: 'variacao-suspeita' });
+  it('⚠️ MIXED: a higher full price beside a new deep promotion is refused on what the buyer pays', async () => {
+    const c = cenario({ ...comAlvo(555.55, 11.11), variacao: null });
+    expect(await c.rodar(tarefa({ baixar: true }))).toEqual({
+      kind: 'variacao-suspeita',
+      folhas: ['efetivo'],
+      pct: 80,
+    });
     expect(c.p.puts()).toEqual([]);
   });
 
-  it('the bound is the setting’s: 10 refuses +11 %, 999 sends it', async () => {
-    const recusa = cenario({ ...comAlvo(61.67), variacao: '10' });
-    expect((await recusa.rodar()).kind).toBe('variacao-suspeita');
+  it('the bound is the setting’s: 10 refuses −11 %, 20 sends it', async () => {
+    const recusa = cenario({ ...comAlvo(49.43), variacao: '10' });
+    expect((await recusa.rodar(tarefa({ baixar: true }))).kind).toBe('variacao-suspeita');
     __resetAllReadCaches();
-    const envio = cenario({ ...comAlvo(61.67), variacao: '999' });
-    expect((await envio.rodar()).kind).toBe('escrito');
+    const envio = cenario({ ...comAlvo(49.43), variacao: '20' });
+    expect((await envio.rodar(tarefa({ baixar: true }))).kind).toBe('escrito');
   });
 
   it('under dry-run the guard decides the same, before the engine’s diff line (no diff, no PUT)', async () => {
-    const c = cenario({ ...comAlvo(72.22), variacao: null, modo: MODO_LI.dryRun });
-    expect((await c.rodar()).kind).toBe('variacao-suspeita');
-    expect(c.p.puts()).toEqual([]);
+    const queda = cenario({ ...comAlvo(38.88), variacao: null, modo: MODO_LI.dryRun });
+    expect((await queda.rodar(tarefa({ baixar: true }))).kind).toBe('variacao-suspeita');
+    expect(queda.p.puts()).toEqual([]);
+    // A rise past the bound reaches the diff, so a dry run shows it as what would be sent.
+    __resetAllReadCaches();
+    const alta = cenario({ ...comAlvo(555.55), variacao: null, modo: MODO_LI.dryRun });
+    expect((await alta.rodar()).kind).toBe('nao-enviado');
+    expect(alta.p.puts()).toEqual([]);
   });
 
   it.each(['0', '030', ' 30', '30 ', '30%', '30.5', '-30', '1000', 'off', 'x'])(
@@ -1050,6 +1080,71 @@ describe('no-lower, end to end (the PUT body by its exact text)', () => {
 /* -------------------------------------------------------------------------- */
 /*                              Custo and sob_consulta                         */
 /* -------------------------------------------------------------------------- */
+
+describe('the prices the run compared (`aoCompararPrecos`)', () => {
+  const so = (cheioCentavos: number | null, promocionalCentavos: number | null) => ({
+    cheioCentavos,
+    promocionalCentavos,
+  });
+  const promo2222 = { precos: precos(55.56, 22.22), propagatePriceToChildren: true };
+
+  it.each<[string, OpcoesCenario, string, PrecosComparadosLi]>([
+    ['a send', {}, 'escrito', { antes: so(5555, null), alvo: so(5556, null) }],
+    [
+      'a send over a padded text and a promotion',
+      { detalhe: { preco_cheio: '55.5500', preco_promocional: 11.11 }, pai: promo2222 },
+      'escrito',
+      { antes: so(5555, 1111), alvo: so(5556, 2222) },
+    ],
+    [
+      'an empty store price',
+      { detalhe: { preco_cheio: null, preco_promocional: '0.0000' } },
+      'escrito',
+      { antes: so(null, null), alvo: so(5556, null) },
+    ],
+    [
+      'an equal price',
+      { detalhe: { preco_cheio: 55.56 } },
+      'refletido',
+      { antes: so(5556, null), alvo: so(5556, null) },
+    ],
+    [
+      'a refused lowering',
+      { detalhe: { preco_cheio: 60 } },
+      'nao-baixado',
+      { antes: so(6000, null), alvo: so(5556, null) },
+    ],
+    [
+      'a dry run',
+      { modo: MODO_LI.dryRun },
+      'nao-enviado',
+      { antes: so(5555, null), alvo: so(5556, null) },
+    ],
+  ])('%s tells them once, before any write', async (_caso, o, kind, esperado) => {
+    const c = cenario(o);
+    expect((await c.rodar()).kind).toBe(kind);
+    expect(c.comparados).toEqual([{ precos: esperado, puts: 0 }]);
+  });
+
+  it('⚠️ a write that THROWS was told before it: the result can name the prices', async () => {
+    const c = cenario();
+    c.p.fila.push(naProxima(CAMINHO_PUT, 'PUT', () => respostaJson(503, {})));
+    await expect(c.rodar()).rejects.toThrow();
+    expect(c.comparados).toHaveLength(1);
+  });
+
+  it('NEAR-MISS: a read the run may not price tells nothing', async () => {
+    for (const o of [
+      { detalhe: null },
+      { detalhe: { bloqueado: true } },
+      { detalhe: { preco_cheio: 'abc' } },
+    ] satisfies OpcoesCenario[]) {
+      const c = cenario(o);
+      expect((await c.rodar()).kind).toBe('descartado');
+      expect(c.comparados).toEqual([]);
+    }
+  });
+});
 
 describe('the custo and sob_consulta are the STORE’s, echoed from the deciding read', () => {
   it('a store custo of null ⇒ the PUT text has NO custo key, and no WARNING', async () => {

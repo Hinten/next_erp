@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
-  SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_TIER_MAX_OPTIONS,
   shopeeModelSchema,
   shopeeStandardiseTierVariationSchema,
@@ -18,6 +17,7 @@ import { planejarTaxonomia, tiersDoItem } from '../produtos/taxonomiaShopeeCore'
 import { MOTIVO_PUBLICACAO_BLOQUEADA } from './errosPublicacao';
 
 import {
+  emPartesDeModelos,
   fotoDaOpcaoDeTier,
   imagensDeOpcaoDivergem,
   mesmoModelo,
@@ -681,7 +681,7 @@ describe('montarTiers — #1911 (D12): sem vínculo para o par, o tier CUSTOM im
     expect(r.tiers).toEqual([TIER_CUSTOM]);
   });
 
-  it('o limite de opções é o MESMO no tier implícito: 50 aceitas, 51 viram opcoes-demais', () => {
+  it('o limite de opções é o MESMO no tier implícito: 100 aceitas, 101 viram opcoes-demais', () => {
     function comN(n: number) {
       const variacoes = Array.from({ length: n }, (_, i) =>
         variante(`v-${String(i)}`, `Cor ${String(i)}`),
@@ -698,18 +698,18 @@ describe('montarTiers — #1911 (D12): sem vínculo para o par, o tier CUSTOM im
         }),
       );
     }
-    const cinquenta = comN(SHOPEE_TIER_MAX_OPTIONS);
-    expect(cinquenta.problemas).toEqual([]);
-    expect(cinquenta.tiers[0]!.opcoes).toHaveLength(50);
-    expect(cinquenta.tiers[0]!.variation_id).toBe(0);
+    const cem = comN(SHOPEE_TIER_MAX_OPTIONS);
+    expect(cem.problemas).toEqual([]);
+    expect(cem.tiers[0]!.opcoes).toHaveLength(100);
+    expect(cem.tiers[0]!.variation_id).toBe(0);
 
     const demais = comN(SHOPEE_TIER_MAX_OPTIONS + 1).problemas.filter(
       (p) => p.motivo === MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais,
     );
-    // 51 children are also 51 models, past the item cap: both bounds speak.
+    // 101 children are also 101 models, past the item cap: both bounds speak.
     expect(demais.map((p) => p.mensagem)).toEqual([
-      `O grupo "Cor" ficaria com 51 opções; a Shopee aceita no máximo ${String(SHOPEE_TIER_MAX_OPTIONS)}.`,
-      `51 modelos; a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por item.`,
+      'O grupo "Cor" ficaria com 101 opções; a Shopee aceita no máximo 100.',
+      '101 variações; a Shopee aceita no máximo 100 por anúncio.',
     ]);
   });
 });
@@ -5575,7 +5575,7 @@ describe('montarTiers — #1911 batch-A: os nomes que a publicação AUTORA são
 });
 
 /* -------------------------------------------------------------------------- */
-/*  (3) the three caps — the measured one included                            */
+/*  (3) the three caps, and the per-call cut                                  */
 /* -------------------------------------------------------------------------- */
 
 describe('montarTiers — os três limites do fio', () => {
@@ -5594,30 +5594,35 @@ describe('montarTiers — os três limites do fio', () => {
     });
   }
 
-  it('50 opções em um tier são ACEITAS — o limite medido na sandbox é 50, nunca 20', () => {
-    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(50);
-    const r = montarTiers(comNOpcoes(SHOPEE_TIER_MAX_OPTIONS));
+  it.each([50, 51, 100])('%i opções em um tier são ACEITAS, com um modelo cada', (n) => {
+    const r = montarTiers(comNOpcoes(n));
     expect(motivos(r.problemas)).not.toContain(MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais);
-    expect(r.tiers[0]!.opcoes).toHaveLength(50);
+    expect(r.tiers[0]!.opcoes).toHaveLength(n);
+    expect(r.modelos).toHaveLength(n);
   });
 
-  it('51 opções viram opcoes-demais com a contagem', () => {
-    const r = montarTiers(comNOpcoes(SHOPEE_TIER_MAX_OPTIONS + 1));
+  it('101 opções viram opcoes-demais com a contagem', () => {
+    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(100);
+    const r = montarTiers(comNOpcoes(101));
     const demais = r.problemas.filter((p) => p.motivo === MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais);
     expect(demais.length).toBeGreaterThan(0);
-    expect(demais.some((p) => p.mensagem.includes('51'))).toBe(true);
+    expect(demais.some((p) => p.mensagem.includes('101'))).toBe(true);
   });
 
-  it('51 modelos viram opcoes-demais com a contagem', () => {
-    // 51 modelos em dois tiers (26 × 2 = 52 combinações; usamos 51 filhos).
-    const cores = Array.from({ length: 26 }, (_, i) =>
+  it.each([
+    { n: 51, recusas: [] },
+    { n: 100, recusas: [] },
+    // ⚠️ SÓ o teto de modelos fala: 51 cores e 2 tamanhos cabem nas opções.
+    { n: 101, recusas: ['101 variações; a Shopee aceita no máximo 100 por anúncio.'] },
+  ])('$n modelos em dois tiers', ({ n, recusas }) => {
+    const cores = Array.from({ length: 51 }, (_, i) =>
       variante(`v-c${String(i)}`, `C${String(i)}`),
     );
     const tams = [variante('v-p', 'P'), variante('v-m', 'M')];
     const filhos: FilhoParaPublicar[] = [];
     for (const cor of cores) {
       for (const tam of tams) {
-        if (filhos.length === SHOPEE_MODEL_MAX_PER_ITEM + 1) break;
+        if (filhos.length === n) break;
         filhos.push(
           filho({
             produtoId: `p-${cor.varianteId}-${tam.varianteId}`,
@@ -5638,9 +5643,19 @@ describe('montarTiers — os três limites do fio', () => {
         filhos,
       }),
     );
-    expect(filhos).toHaveLength(51);
+    expect(filhos).toHaveLength(n);
     const demais = r.problemas.filter((p) => p.motivo === MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais);
-    expect(demais.some((p) => p.mensagem.includes('51'))).toBe(true);
+    expect(demais.map((p) => p.mensagem)).toEqual(recusas);
+  });
+
+  it('emPartesDeModelos corta de 50 em 50, na ordem, e nunca devolve uma parte vazia', () => {
+    const lista = (n: number) => Array.from({ length: n }, (_, i) => i);
+    const tamanhos = (n: number) => emPartesDeModelos(lista(n)).map((p) => p.length);
+    expect(tamanhos(0)).toEqual([]);
+    expect(tamanhos(50)).toEqual([50]);
+    expect(tamanhos(51)).toEqual([50, 1]);
+    expect(tamanhos(100)).toEqual([50, 50]);
+    expect(emPartesDeModelos(lista(100)).flat()).toEqual(lista(100));
   });
 
   it('3 grupos viram opcoes-demais', () => {

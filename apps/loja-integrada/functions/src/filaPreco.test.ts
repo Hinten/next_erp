@@ -9,11 +9,13 @@ import {
   TIPO_TAREFA_ESTOQUE_LI,
   TIPO_TAREFA_PRECO_LI,
   type TarefaPrecoLi,
+  tarefaPrecoLiSchema,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
+import { idDaTarefaPrecoLi } from '../../lib/lojaIntegrada/preco/agendadorPreco';
 import type { ResultadoPrecoLi } from '../../lib/lojaIntegrada/preco/processarPreco';
-import { FakeDb, asDb } from '../../lib/lojaIntegrada/testing/fakeDb';
+import { FakeDb, asDb, grpc } from '../../lib/lojaIntegrada/testing/fakeDb';
 import {
   AGORA_MS,
   caminhoCredencial,
@@ -70,7 +72,12 @@ vi.mock('./agendadorEstoque', async (importOriginal) => {
   };
 });
 
-const { DETALHE_TIPO_DESCONHECIDO_PRECO_LI, filaPrecoLojaIntegrada } = await import('./filaPreco');
+const {
+  CODIGO_TENTATIVA_FALHOU_PRECO_LI,
+  DETALHE_TIPO_DESCONHECIDO_PRECO_LI,
+  LINHA_RESULTADO_NAO_SALVO,
+  filaPrecoLojaIntegrada,
+} = await import('./filaPreco');
 const preco = await import('../../lib/lojaIntegrada/preco/processarPreco');
 const raizPreco = await import('./agendadorPreco');
 const raizEstoque = await import('./agendadorEstoque');
@@ -370,6 +377,102 @@ describe('a `preco` task', () => {
 
     await expect(rodar({ data: tarefa(), retryCount: 0, id: 't' })).rejects.toBe(falha);
     expect(info).not.toHaveBeenCalled();
+  });
+});
+
+describe('an operator’s push saves its result, for the /produtos dialog', () => {
+  const manual = tarefa({ origem: ORIGEM_TAREFA_PRECO_LI.manual });
+  const CAMINHO = `resultadosPrecoLojaIntegrada/${idDaTarefaPrecoLi(manual)}`;
+  const PRECOS = {
+    antes: { cheioCentavos: 1000, promocionalCentavos: null },
+    alvo: { cheioCentavos: 1200, promocionalCentavos: null },
+  };
+  /** The next run compares {@link PRECOS}, then answers or throws. */
+  const proximaExecucao = (fim: ResultadoPrecoLi | Error) =>
+    vi.mocked(preco.processarTarefaPrecoLi).mockImplementationOnce(async (_db, _dados, deps) => {
+      deps.aoCompararPrecos?.(PRECOS);
+      await Promise.resolve();
+      if (fim instanceof Error) throw fim;
+      return fim;
+    });
+
+  it('end to end through the REAL run: one document at the push’s own key, whatever id the request carries', async () => {
+    seedProduto();
+    await rodar({ data: manual, retryCount: 0, id: 'outro-id' });
+    expect(fake.escritas).toHaveLength(1);
+    expect(fake.ler(CAMINHO)).toMatchObject({
+      contaId: CONTA,
+      produtoId: PRODUTO,
+      situacao: 'falha',
+      codigo: 'descartado',
+      motivo: 'chamadas-desligadas',
+      antes: null,
+      alvo: null,
+      tentativa: 0,
+    });
+  });
+
+  it('a landed write: `enviado`, with the prices the run compared', async () => {
+    proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+    await rodar({ data: manual, retryCount: 0, id: 't' });
+    expect(linhaUnica()).toMatchObject({ kind: 'escrito', detail: 'nenhum' });
+    expect(fake.ler(CAMINHO)).toMatchObject({ situacao: 'enviado', codigo: 'escrito', ...PRECOS });
+  });
+
+  it('a thrown attempt is saved as `tentando` and STILL throws the original error; the retry’s answer replaces it', async () => {
+    const erro = new Error('transitória');
+    proximaExecucao(erro);
+    await expect(rodar({ data: manual, retryCount: 0, id: 't' })).rejects.toBe(erro);
+    expect(fake.ler(CAMINHO)).toMatchObject({
+      situacao: 'tentando',
+      codigo: CODIGO_TENTATIVA_FALHOU_PRECO_LI,
+      ...PRECOS,
+    });
+
+    proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+    await rodar({ data: manual, retryCount: 1, id: 't' });
+    expect(fake.ler(CAMINHO)).toMatchObject({ situacao: 'enviado', tentativa: 1 });
+  });
+
+  it('the LAST attempt that throws is a final `falha`: nothing will run it again', async () => {
+    const erro = new Error('transitória');
+    proximaExecucao(erro);
+    await expect(rodar({ data: manual, retryCount: 2, id: 't' })).rejects.toBe(erro);
+    expect(fake.ler(CAMINHO)).toMatchObject({ situacao: 'falha', tentativa: 2 });
+  });
+
+  it('⚠️ a result that cannot be saved is ONE WARNING: it neither runs the send again nor hides its error', async () => {
+    fake.falharEscrita(CAMINHO, grpc(14, 'UNAVAILABLE'));
+    proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+    await expect(rodar({ data: manual, retryCount: 0, id: 't' })).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      LINHA_RESULTADO_NAO_SALVO,
+      expect.objectContaining({ produtoId: PRODUTO, erro: 14 }),
+    );
+
+    const erro = new Error('transitória');
+    proximaExecucao(erro);
+    await expect(rodar({ data: manual, retryCount: 0, id: 't' })).rejects.toBe(erro);
+  });
+
+  it('NEAR-MISS: no other origem is saved, answered or thrown', async () => {
+    for (const data of [
+      tarefa({ origem: ORIGEM_TAREFA_PRECO_LI.deriva, geracao: 1 }),
+      tarefa({ origem: ORIGEM_TAREFA_PRECO_LI.publicacao, baixar: true }),
+      tarefa({
+        origem: ORIGEM_TAREFA_PRECO_LI.atualizacao,
+        tabelaNormalId: TAB_N,
+        tabelaPromocionalId: null,
+      }),
+    ]) {
+      expect(tarefaPrecoLiSchema.safeParse(data).success, data.origem).toBe(true);
+      proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+      await rodar({ data, retryCount: 0, id: 't' });
+      proximaExecucao(new Error('transitória'));
+      await expect(rodar({ data, retryCount: 0, id: 't' })).rejects.toThrow();
+    }
+    expect(fake.escritas).toEqual([]);
   });
 });
 

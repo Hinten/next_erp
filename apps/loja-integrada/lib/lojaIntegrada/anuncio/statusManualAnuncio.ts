@@ -15,7 +15,7 @@ import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
-  type LinhaEnvioPrecoLi,
+  type LinhaAnuncioStatusLi,
   MENSAGEM_INICIO_ANUNCIO_LI,
   RESULTADO_ENVIO_PRECO_LI,
   type RespostaAnuncioStatusLi,
@@ -35,7 +35,7 @@ export const CONCORRENCIA_ANUNCIO_STATUS_LI = 10;
 type AcaoDeStatusLi = InicioDeStatusLi['acao'];
 
 /** What a row says became of its product. */
-type DesfechoDaLinhaLi = Pick<LinhaEnvioPrecoLi, 'resultado' | 'motivo' | 'mensagem'>;
+type DesfechoDaLinhaLi = Pick<LinhaAnuncioStatusLi, 'resultado' | 'motivo' | 'mensagem'>;
 
 export async function statusManualAnuncioLi(
   db: Firestore,
@@ -84,7 +84,7 @@ export async function statusManualAnuncioLi(
     },
   );
 
-  const listings = partidas.map(({ raizId, solicitadoId, partida }): LinhaEnvioPrecoLi => {
+  const listings = partidas.map(({ raizId, solicitadoId, partida }): LinhaAnuncioStatusLi => {
     if (partida.status === 'rejected' && !isTransientGrpcError(partida.reason)) {
       throw partida.reason;
     }
@@ -98,7 +98,7 @@ export async function statusManualAnuncioLi(
         : desfechoLi(partida.value, acao, modoDoEnviarLi(deps.ambiente, contaId, raizId))),
     };
   });
-  const quantos = (resultado: LinhaEnvioPrecoLi['resultado']) =>
+  const quantos = (resultado: LinhaAnuncioStatusLi['resultado']) =>
     listings.filter((linha) => linha.resultado === resultado).length;
   return {
     resposta: { contaId, acao, modo: e.modo, listings, produtosSemEnvio: [] },

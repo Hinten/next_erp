@@ -5,6 +5,7 @@ import { ShopeeApiError, ShopeeError } from '@delfrance/integrations-shopee';
 
 import { erroContidoPorConta } from '../core/containment';
 import { CODIGO_GUARDA_ENVIO, MOTIVO_ESTOQUE_SHOPEE } from '../estoque/errosEstoque';
+import { MODELOS_POR_ANUNCIO_MAXIMO } from './constantesPreco';
 import {
   CODIGO_GUARDA_PRECO,
   MENSAGEM_ENVIO_PRECO_LIMPO,
@@ -253,7 +254,11 @@ describe('MENSAGEM_POR_MOTIVO_PRECO', () => {
   });
 
   it('14 — as frases que o passo fixou chegam VERBATIM (âncoras de §2.8)', () => {
-    expect(MENSAGEM_POR_MOTIVO_PRECO['modelos-excedem-limite']).toContain('(50)');
+    // O número da frase é o teto do ANÚNCIO, o mesmo que o plano compara.
+    expect(MENSAGEM_POR_MOTIVO_PRECO['modelos-excedem-limite']).toContain(
+      `(${String(MODELOS_POR_ANUNCIO_MAXIMO)})`,
+    );
+    expect(MENSAGEM_POR_MOTIVO_PRECO['razao-de-precos-excedida']).toContain('duas etapas');
     expect(MENSAGEM_POR_MOTIVO_PRECO['preco-atual-ilegivel']).toContain(
       'Envie autorizando a redução para forçar.',
     );

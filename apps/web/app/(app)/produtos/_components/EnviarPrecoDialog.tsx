@@ -5,6 +5,7 @@ import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useMercadoLivreClient } from '@/lib/mercado-livre/client';
 import { useLojaIntegradaClient } from '@/lib/loja-integrada/client';
+import { acompanharEnvioPrecoLi } from '@/lib/loja-integrada/resultadoPreco';
 import { useShopeeClient } from '@/lib/shopee/client';
 import { useAmazonClient } from '@/lib/amazon/client';
 import { AvisoCanaisNaoSuportados } from '@/lib/marketplace/caps/AvisoCanaisNaoSuportados';
@@ -50,6 +51,7 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
       rotuloAcao="Enviar preços"
       testIdPrefix="envio-preco-row-"
       totalAlvos={alvos.length}
+      integracoesPorId={byId}
       avisos={
         <AvisoCanaisNaoSuportados
           acao="preco"
@@ -97,8 +99,8 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
             description={
               'Deixe marcado para enviar o preço mesmo quando o produto estiver oculto ' +
               '(não publicado) no ERP, desde que o anúncio esteja ativo. Desmarcar só vale ' +
-              'para o Mercado Livre: a Shopee envia o preço de todo anúncio ativo, oculto ou ' +
-              'não no ERP.'
+              'para o Mercado Livre: os outros canais enviam o preço esteja o produto oculto ' +
+              'ou não no ERP.'
             }
             checked={opcoes.incluirNaoPublicados}
             onChange={(e) => definir({ ...opcoes, incluirNaoPublicados: e.currentTarget.checked })}
@@ -120,6 +122,9 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
       // The model a per-model row is about, and the listing's price on the rows
       // where it did NOT change — see `detalheLinhaPreco`.
       detalheLinha={detalheLinhaPreco}
+      // Loja Integrada's rows are only queued: ask what each send did. Every other
+      // channel's row has no result key, so nothing is asked for it.
+      acompanhar={acompanharEnvioPrecoLi(lojaIntegrada)}
     />
   );
 }

@@ -15,6 +15,7 @@ import {
 import type { MlStockTaskScheduler } from './mlStockTasks';
 import {
   STOCK_MULTIORIGEM_FLAG_ENV,
+  STOCK_RECONCILIACAO_FLAG_ENV,
   STOCK_SYNC_FLAG_ENV,
   type FamilyMember,
   type FetchMovimentosArgs,
@@ -55,6 +56,7 @@ import {
   isSlotDaReconciliacao,
   isSlotDoDaily,
   janelaDoSweep,
+  reconciliacaoMensalPendente,
   runStockSweep,
 } from './estoqueSweep';
 
@@ -368,6 +370,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env[STOCK_SYNC_FLAG_ENV];
   delete process.env[STOCK_MULTIORIGEM_FLAG_ENV];
+  delete process.env[STOCK_RECONCILIACAO_FLAG_ENV];
   delete process.env.MERCADO_LIVRE_STOCK_MAX_TASKS_PER_SWEEP;
   vi.restoreAllMocks();
 });
@@ -1176,6 +1179,128 @@ describe('runStockSweep — monthly reconciliation', () => {
     expect(state).toMatchObject({ lastReconciliacaoAtUs: NOW_US, continuacao: null });
     expect(state).not.toHaveProperty('lastSweepAtUs');
     expect(state?.cursorUs).toBe(cursorUs); // untouched
+  });
+});
+
+describe('reconciliacaoMensalPendente', () => {
+  // 03:00 America/Sao_Paulo on the 1st = 06:00Z.
+  const SLOT = Date.parse('2027-01-01T06:00:00Z');
+  const MES_PASSADO = { lastReconciliacaoAtUs: (SLOT - 15 * 86_400_000) * 1000 };
+
+  beforeEach(() => {
+    process.env[STOCK_RECONCILIACAO_FLAG_ENV] = '1';
+  });
+
+  it('is true from the slot until one day later, and never outside that', () => {
+    const em = (ms: number) => reconciliacaoMensalPendente(ms, MES_PASSADO);
+    expect(em(SLOT - 1)).toBe(false);
+    expect(em(SLOT)).toBe(true);
+    expect(em(SLOT + 27 * 60_000 + 3_105)).toBe(true);
+    expect(em(SLOT + 86_400_000 - 1)).toBe(true); // 02:59:59.999 on the 2nd
+    expect(em(SLOT + 86_400_000)).toBe(false);
+    expect(em(SLOT + 9 * 86_400_000)).toBe(false);
+  });
+
+  it('is false once a pass finished after the slot; one from before it does not count', () => {
+    const em = (ultimaMs: number) =>
+      reconciliacaoMensalPendente(SLOT + 3_600_000, { lastReconciliacaoAtUs: ultimaMs * 1000 });
+    expect(em(SLOT)).toBe(false);
+    expect(em(SLOT + 1)).toBe(false);
+    expect(em(SLOT - 1)).toBe(true);
+  });
+
+  it('counts a conta that never had a full pass', () => {
+    expect(reconciliacaoMensalPendente(SLOT + 1, {})).toBe(true);
+  });
+
+  it('is false while the monthly flag is off', () => {
+    delete process.env[STOCK_RECONCILIACAO_FLAG_ENV];
+    expect(reconciliacaoMensalPendente(SLOT + 1, MES_PASSADO)).toBe(false);
+  });
+});
+
+describe('runStockSweep — a monthly pass that missed its tick', () => {
+  const SLOT = Date.parse('2027-01-01T06:00:00Z');
+  const ULTIMA_US = (SLOT - 15 * 86_400_000) * 1000;
+  const CURSOR_US = (SLOT - 600_000) * 1000;
+
+  function preparar(estado: DocData = {}) {
+    process.env[STOCK_RECONCILIACAO_FLAG_ENV] = '1';
+    const db = new FakeDb();
+    seedConta(db, 'INT-A');
+    db.seed(SYNC_PATH, 'INT-A', {
+      cursorUs: CURSOR_US,
+      lastReconciliacaoAtUs: ULTIMA_US,
+      ...estado,
+    });
+    wireCtx();
+    const { fetchFamilies, calls } = makeFetch([
+      { rows: [familyRow()], nextAfterAnchorId: null },
+      { rows: [familyRow()], nextAfterAnchorId: null },
+      { rows: [familyRow()], nextAfterAnchorId: null },
+    ]);
+    const { scheduler, enqueue } = makeScheduler();
+    const tick = (mode: StockSweepMode, nowMs: number) =>
+      run(db, mode, { scheduler, fetchFamilies, nowMs });
+    return { db, calls, enqueue, tick, estado: () => db.docs(SYNC_PATH).get('INT-A') };
+  }
+
+  it('starts on the next free tick when the daily pass was still draining at 03:00', async () => {
+    const changedSinceMs = SLOT - 25 * 3_600_000;
+    const { calls, enqueue, tick, estado } = preparar({
+      continuacao: {
+        afterAnchorId: 'PROD-0',
+        changedSinceMs,
+        modo: 'daily' as const,
+        movimentosDesdeMs: changedSinceMs,
+        startedAtUs: (SLOT - 3_600_000) * 1000,
+      },
+    });
+
+    // The monthly tick itself: the stored daily continuation goes first.
+    await tick('reconciliacao', SLOT);
+    expect(calls[0]?.changedSinceMs).toBe(changedSinceMs);
+    expect(estado()).toMatchObject({
+      lastDailyAtUs: SLOT * 1000,
+      lastReconciliacaoAtUs: ULTIMA_US,
+    });
+
+    // The next incremental tick runs the pass that was lost.
+    const seguinte = SLOT + 27 * 60_000;
+    await tick('incremental', seguinte);
+    expect(calls[1]?.changedSinceMs).toBe(-1);
+    expect(estado()).toMatchObject({ lastReconciliacaoAtUs: seguinte * 1000, cursorUs: CURSOR_US });
+    expect(enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sweepId: `reconciliacao-INT-A-${seguinte}` }),
+    );
+
+    // And only once: the tick after it is an ordinary incremental one.
+    const depois = seguinte + 15 * 60_000;
+    await tick('incremental', depois);
+    expect(calls[2]?.changedSinceMs).toBeGreaterThan(0);
+    expect(estado()).toMatchObject({ cursorUs: depois * 1000 });
+  });
+
+  it('starts after a failed 03:00 tick, which leaves nothing to resume', async () => {
+    const { calls, tick, estado } = preparar({ lastError: 'invalid access token' });
+    const seguinte = SLOT + 27 * 60_000;
+
+    await tick('incremental', seguinte);
+
+    expect(calls[0]?.changedSinceMs).toBe(-1);
+    expect(estado()).toMatchObject({ lastReconciliacaoAtUs: seguinte * 1000 });
+  });
+
+  it('is not caught up by the daily tick, nor with the flag off', async () => {
+    const diario = preparar();
+    await diario.tick('daily', SLOT + 23 * 3_600_000);
+    expect(diario.calls[0]?.changedSinceMs).toBeGreaterThan(0);
+
+    const desligado = preparar();
+    delete process.env[STOCK_RECONCILIACAO_FLAG_ENV];
+    await desligado.tick('incremental', SLOT + 27 * 60_000);
+    expect(desligado.calls[0]?.changedSinceMs).toBeGreaterThan(0);
+    expect(desligado.estado()).toMatchObject({ lastReconciliacaoAtUs: ULTIMA_US });
   });
 });
 

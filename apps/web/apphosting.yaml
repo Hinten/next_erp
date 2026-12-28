@@ -30,3 +30,15 @@ runConfig:
 # COMMENT ROWS ONLY, on purpose: App Hosting refuses an `env:` row with an empty
 # value (packages/config-eslint/rules/apphosting-env-entries.test.js), and whether
 # the real identity is committed to this public repo is #2261's open decision.
+
+# BUILD only. `next build` type-checks the whole app in one Node process, and on the
+# App Hosting build machine V8's default heap is about 2 GB. The app outgrew that on
+# 2026-12-23: the build died with "JavaScript heap out of memory" in "Running
+# TypeScript", while CI stayed green because its runners get a larger default heap.
+# Never at RUNTIME: the instance has 512 MiB (`memoryMiB` above), and a 4 GB heap
+# ceiling there would let Node grow until the container is killed.
+env:
+  - variable: NODE_OPTIONS
+    value: --max-old-space-size=4096
+    availability:
+      - BUILD

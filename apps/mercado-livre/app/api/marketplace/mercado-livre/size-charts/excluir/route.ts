@@ -11,6 +11,9 @@ import { SizeChartOperationError } from '@/lib/marketplace/size-charts/sizeChart
  * Requires `PERM.integracao.write`.
  */
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { docIdSchema } from '@delfrance/schemas';
+import { mlChartId } from '@delfrance/schemas/mercado-livre';
 import { createChartApi } from '@/lib/marketplace/size-charts/sizeChartApi';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
@@ -18,6 +21,7 @@ import { getAdminFirestore } from '@/lib/firebase/admin';
 import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
 import {
+  SizeChartIdInvalidError,
   SizeChartNotFoundError,
   requestSizeChartDeletion,
 } from '@/lib/marketplace/size-charts/sizeChartDelete';
@@ -25,6 +29,17 @@ import { TabelaDeMedidasNotFoundError } from '@/lib/marketplace/size-charts/size
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+/**
+ * The request body, PARSED — never cast. `chartId` becomes a path segment of
+ * the ML call and `tabMediId` a document id, so both are held to their shape
+ * before anything is read.
+ */
+const bodySchema = z.object({
+  integracaoId: docIdSchema,
+  tabMediId: docIdSchema,
+  chartId: mlChartId,
+});
 
 export async function POST(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.integracao.write);
@@ -43,13 +58,17 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return NextResponse.json({ error: 'Body JSON inválido.' }, { status: 400 });
   }
-  const body = parsed as { integracaoId?: string; tabMediId?: string; chartId?: string };
-  if (!body.integracaoId || !body.tabMediId || !body.chartId) {
+  const result = bodySchema.safeParse(parsed);
+  if (!result.success) {
     return NextResponse.json(
-      { error: 'integracaoId, tabMediId e chartId são obrigatórios.' },
+      {
+        error:
+          'integracaoId, tabMediId e chartId são obrigatórios e devem ser identificadores válidos.',
+      },
       { status: 400 },
     );
   }
+  const body = result.data;
 
   const db = getAdminFirestore();
   try {
@@ -69,6 +88,9 @@ export async function POST(req: Request): Promise<NextResponse> {
   } catch (err) {
     if (err instanceof TabelaDeMedidasNotFoundError || err instanceof SizeChartNotFoundError) {
       return NextResponse.json({ error: err.message }, { status: 404 });
+    }
+    if (err instanceof SizeChartIdInvalidError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
     }
     if (err instanceof SizeChartOperationError)
       return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });

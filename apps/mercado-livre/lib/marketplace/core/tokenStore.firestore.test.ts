@@ -39,6 +39,7 @@ import { getAdminFirestore } from '@/lib/firebase/admin';
 
 import {
   REFRESH_SKEW_MS,
+  REJECTED_TOKEN_MIN_AGE_MS,
   type TokenDuravelStore,
   createTokenDuravelStore,
   getOrRefreshAccessToken,
@@ -294,6 +295,7 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
         loadValid: (cutoff) => real.loadValid(cutoff),
         loadLatest: () => real.loadLatest(),
         deleteAll: () => real.deleteAll(),
+        discardRejected: (rejected, at) => real.discardRejected(rejected, at),
         async save(fresh) {
           const saved = await real.save(fresh);
           markWinnerSaved();
@@ -349,6 +351,107 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
     const snap = await rawColl(integracaoId).get();
     expect(snap.docs.map((d) => d.id)).toEqual(['current']);
     expect(['AT-a', 'AT-b']).toContain(snap.docs[0]?.data().access_token);
+  });
+
+  describe('A10: a token ML refused before its expiry', () => {
+    // Age is measured against the document's REAL server `updateTime`, so these
+    // cases run on the wall clock instead of the fixed NOW.
+    const later = () => Date.now() + REJECTED_TOKEN_MIN_AGE_MS + 5_000;
+    const live = (over: Partial<TokenDuravel> = {}) =>
+      tok({ access_token: 'AT-refused', expires_in: Date.now() + 6 * 3_600_000, ...over });
+
+    it('stops being served, and the next call refreshes with its refresh_token', async () => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      await store.save(live({ refresh_token: 'RT-0' }));
+      const now = later();
+      const refresh = vi.fn(async () => tokenResponse());
+      const opts = { now, refresh };
+      // The outage this fixes: by its own clock the token still looks good.
+      expect(await getOrRefreshAccessToken(store, config, opts)).toBe('AT-refused');
+
+      expect(await store.discardRejected('AT-refused', now)).toBe(true);
+
+      expect(await getOrRefreshAccessToken(store, config, opts)).toBe('AT-fresh');
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(config, 'RT-0');
+      expect((await rawColl(integracaoId).doc('current').get()).data()).toMatchObject({
+        access_token: 'AT-fresh',
+        refresh_token: 'RT-rotated',
+      });
+    });
+
+    it('is left alone when a refresh already replaced it', async () => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      await store.save(live({ access_token: 'AT-replacement' }));
+
+      expect(await store.discardRejected('AT-refused', later())).toBe(false);
+      expect((await store.loadValid(later()))?.access_token).toBe('AT-replacement');
+    });
+
+    it('is left alone while it is younger than the minimum age', async () => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      await store.save(live());
+
+      expect(await store.discardRejected('AT-refused', Date.now())).toBe(false);
+      expect((await store.loadValid(Date.now()))?.access_token).toBe('AT-refused');
+    });
+
+    it('is discarded in the legacy lineage too, where the newest document is not `current`', async () => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      const legacy = await rawColl(integracaoId).add(live({ refresh_token: 'RT-legacy' }));
+      const now = later();
+
+      expect(await store.discardRejected('AT-refused', now)).toBe(true);
+      expect((await legacy.get()).data()?.expires_in).toBe(now);
+      expect((await store.loadLatest())?.refresh_token).toBe('RT-legacy');
+    });
+
+    // The A2 arrangement: an older credential that still looks valid by its clock.
+    it.each([
+      ['`current`', 'a migrated document'],
+      ['a migrated document', '`current`'],
+    ])('stays the newest when it is %s and %s still looks valid', async (recusado) => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      const now = later();
+      const newest = live({ refresh_token: 'RT-newest' });
+      const older = live({
+        access_token: 'AT-older',
+        refresh_token: 'RT-older',
+        expires_in: now + 3_600_000,
+      });
+      const [current, migrated] = recusado === '`current`' ? [newest, older] : [older, newest];
+      await store.save(current);
+      await rawColl(integracaoId).add(migrated);
+
+      expect(await store.discardRejected('AT-refused', now)).toBe(true);
+
+      // The older token is not served, and its spent refresh_token is not used.
+      expect(await store.loadValid(now)).toBeNull();
+      const refresh = vi.fn(async () => tokenResponse());
+      expect(await getOrRefreshAccessToken(store, config, { now, refresh })).toBe('AT-fresh');
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(config, 'RT-newest');
+      expect((await store.loadLatest())?.access_token).toBe('AT-fresh');
+    });
+
+    it('many callers refused at once discard it once', async () => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      await store.save(live());
+      const now = later();
+
+      const results = await Promise.all(
+        Array.from({ length: 4 }, () => store.discardRejected('AT-refused', now)),
+      );
+
+      // One write at most per read of the same version; the others lose the
+      // precondition or already see the discarded document. None of them throws.
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(await store.loadValid(now)).toBeNull();
+    });
   });
 
   it('A9: cached tokens follow committed reconnects and credential deletion', async () => {

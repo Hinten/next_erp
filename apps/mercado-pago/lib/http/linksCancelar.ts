@@ -20,8 +20,8 @@
  * (`preferenciaInacessivel` — a legacy-app preference the new app cannot touch —
  * or `semPreferencia`) · `respond.ts` for a Mercado Pago failure.
  *
- * Framework-free (web `Request` → `Response`): served by the App Hosting route
- * `app/api/payments/mercado-pago/links/cancelar/route.ts`, a one-line adapter.
+ * Framework-free (web `Request` → `Response`): served at
+ * `/api/payments/mercado-pago/links/cancelar` by the `mercadoPagoApi` function (`functions/src/api.ts`).
  */
 import { nowMillis } from '@delfrance/core/datetime';
 import { PERM_LINK_PAGAMENTO, cancelarLinkPagamentoBodySchema } from '@delfrance/schemas';

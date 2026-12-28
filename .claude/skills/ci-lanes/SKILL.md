@@ -51,7 +51,7 @@ Everything here exists because of these. None is obvious, all three bite.
 | lane | gate | roots |
 | --- | --- | --- |
 | e2e-cadastros | `E2E gate (cadastros)` | `web`, `functions` |
-| e2e-vendas | `E2E gate (vendas)` | `web` |
+| e2e-vendas | `E2E gate (vendas)` | `web`, `functions` |
 | e2e-emulator | `E2E gate (emulator)` | `web`, `functions` |
 | ci-nfe | `CI gate (nfe)` | `nfe-app`, `integrations-nfe` |
 | ci-freight | `CI gate (freight)` | `melhor-envio-app`, `integrations-freight-br` |
@@ -90,11 +90,12 @@ carried a `required_status_checks` rule since #1052 (closed 2026-08-24):
 2026-10-19; only `CI gate (loja-integrada)` is pinnable but not required. So
 **renaming a required check needs the RULESET changed BEFORE the renaming PR
 merges, never after**: that PR's own run publishes only the new name, the
-ruleset waits for the old one, and with no bypass the PR can never merge. Swap
-(or drop) the context just before the merge — every other open PR is blocked
-from that moment — then give each of them a NEW event (a push, or **Update
-branch**): a plain re-run reuses the original event's merge SHA, whose workflow
-still publishes the old name. Read the live list rather than this paragraph:
+ruleset waits for the old one, and with no bypass the PR can never merge. The
+repository owner swaps (or drops) the context just before the merge — every
+other open PR is blocked from that moment — then each of them needs a NEW event
+(a push, or **Update branch**): a plain re-run reuses the original event's
+merge SHA, whose workflow still publishes the old name. Read the live list
+rather than this paragraph:
 `gh api repos/Hinten/next_erp/rulesets/16348427 --jq '.rules[].parameters.required_status_checks[]?.context'`.
 
 Names are **pure ASCII** on purpose — they get pasted into a JSON payload from
@@ -338,8 +339,9 @@ Prettier-formatted and its indentation is not machine-guaranteed.
   `workflow_dispatch` and pushes to main/master force live; the Codex push runs
   offline, and its PR applies the narrow live scope.
 - The three E2E lanes have an unfiltered `push:` only for `codex/**`. This is
-  intentionally expensive: every published Codex branch runs the full staging
-  and emulator suites before a PR exists.
+  intentionally expensive: every published Codex branch runs the full suites
+  before a PR exists. Only the `vendas-staging` job of `e2e-vendas.yml`
+  (`*.staging.e2e.spec.ts`) uses the billed staging project; the rest are emulators.
 - Every lane groups concurrency by workflow + event + source repository + source
   branch, using the PR head repository/ref on `pull_request` and the current
   repository/`ref_name` otherwise. Including the event is load-bearing: push and
@@ -392,6 +394,38 @@ What it does **not** cover: `ci.yml` excludes eight workspaces from `turbo run t
 and the seven domain lanes' `push:` triggers are path-filtered, so a merge-skew break
 inside a lane-owned suite still runs nowhere on `main`. Same mechanism as #1167, one
 surface further in.
+
+## Workflows a comment can start (not lanes)
+
+`claude.yml` (`@claude`) and `claude-code-review.yml` (`!reviewbot`) trigger on
+`issue_comment` and its siblings. Those events fire for **anyone** who can write
+a comment or open an issue. `issue_comment` and `issues` run the workflow from
+the default branch with the repository's own token and secrets;
+`pull_request_review` and `pull_request_review_comment` run the pull request's
+copy, without secrets when it comes from a fork. Both files are `UNGATED` — they
+gate no pull request — so `ci-lane-gates.test.js` looks no further, and
+`comment-triggered-lanes.test.js` is what holds them:
+
+- ⚠️ **Every job sits behind an author gate**:
+  `contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), <association>)` as a
+  top-level `&&` operand of its `if:`, or a `needs:` chain to a job that has one.
+  The association is that of the author of the triggering text, read in the order
+  comment → review → issue: an `issue_comment` payload also carries the author of
+  the thread, and reading that one first lets anyone through on a thread a
+  maintainer opened. ⚠️ A downstream job inherits the gate only while a SKIPPED
+  upstream skips it too: `always()`, `!cancelled()` and `!failure()` all start a
+  job after a skip, which is what a refused author looks like.
+- ⚠️ **A pull request is checked out only at the commit the gate resolved**, on a
+  branch of this repository (`same_repo` + `head_sha`), with
+  `persist-credentials: false`. Never `refs/pull/N/head` or `gh pr checkout`: the
+  ref is resolved again at checkout time and may belong to a fork.
+- ⚠️ **They restore caches and never save one** (`actions/cache/restore`). GitHub
+  refuses a save from these runs into the default branch's cache scope — a save
+  step only logs a warning — unless `cache-mode: write` is set, so no workflow
+  may set it. That refusal is also why a cache only such a job writes is dead:
+  the two `.turbo` steps these lanes carried never saved once.
+- A workflow may name only events that test knows. A new anyone-can-fire trigger
+  (`pull_request_target`, `discussion_comment`, …) fails until it gets a rule.
 
 ## The production functions deploy (not a lane)
 
@@ -446,9 +480,17 @@ deletes a live index or TTL policy. Its proof is `deploy-rules-production.test.j
    `name:` **verbatim, em dash included** to `main-red-alert.yml`'s `workflows:`
    list. Assertion 14 fails until you do; skipping it would leave that lane's red
    `main` reported to nobody.
-5. Pin the gate on the ruleset (below) once it has published on one run.
+5. Once it has published on one run, ask the repository owner to pin the gate
+   on the ruleset (below). Changing a ruleset is the owner's step, never an
+   agent's.
 
 ## Pinning on the `protect-main` ruleset (id 16348427)
+
+**The ruleset change is the repository owner's step.** An agent reads the
+ruleset and the check names (the two `gh api` reads in this file), prepares the
+new `required_status_checks` rule and hands it over with the notes below. It
+never sends the write: the VCS guard hook refuses a `gh api` call with a method
+other than GET, on purpose.
 
 Order matters. Merge first, let the gates publish, **then** pin. That is the
 order for a NEW gate; RENAMING a required one is the reverse — the ruleset

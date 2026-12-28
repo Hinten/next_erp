@@ -94,45 +94,41 @@ describe('registry safety', () => {
     expect(isDomainSchema(notificacaoResilienciaStatusSchema)).toBe(false);
   });
 
-  /**
-   * ⚠️ LEGACY-GRANT CARVE-OUT (#829). `notificacoesMercadoLivre` IS registered, for
-   * literal parity with the legacy ruleset (`match /notificacoesMercadoLivre`,
-   * perm code `m4`, `.old/firestore.rules:186-191`) so deploying the generated
-   * ruleset cannot deny the legacy Flutter app anything it has today — see #783.
-   * ⚠️ That parity buys this app nothing (no dual run; root `CLAUDE.md` rule 8). It is the ONLY allowed exception: the guard below must
-   * keep biting for Mercado Pago and WhatsApp, whose notification logs have no
-   * legacy client grant to preserve. Restore the blanket `toEqual([])` form when
-   * #829 lands.
-   */
-  const LEGACY_GRANT_REGISTERED_PATHS = ['notificacoesMercadoLivre'];
-
-  it('no notification schema but the legacy-grant ML one is in ALL_DOMAINS', () => {
-    const registered = new Set<unknown>(ALL_DOMAINS);
-    for (const schema of [notificacaoMercadoPagoSchema, notificacoesWhatsappSchema]) {
+  it('no notification schema is in ALL_DOMAINS', () => {
+    // A blanket guard, with no exception: every inbound notification log is
+    // reached through the Admin SDK only, so none may gain a rules block.
+    const registered = new Set<unknown>(ALL_DOMAINS.map((d) => d.schema));
+    for (const schema of [
+      notificacaoMercadoLivreSchema,
+      notificacaoMercadoPagoSchema,
+      notificacoesWhatsappSchema,
+    ]) {
       expect(registered.has(schema)).toBe(false);
     }
     const registeredPaths = ALL_DOMAINS.map((d) => d.meta.collectionPath);
-    expect(registeredPaths.filter((p) => p.startsWith('notificac')).sort()).toEqual(
-      LEGACY_GRANT_REGISTERED_PATHS,
-    );
+    expect(registeredPaths.filter((p) => p.startsWith('notificac'))).toEqual([]);
   });
 
-  it('the ML legacy registration is a real DomainSchema pair, not an accident', () => {
-    // The carve-out above weakens a safety net, so pin that it was taken
-    // deliberately: the pair exists, is in ALL_DOMAINS, and points at the path
-    // the legacy ruleset grants.
-    const pair = (barrel as Record<string, unknown>).notificacaoMercadoLivre;
-    expect(isDomainSchema(pair), 'notificacaoMercadoLivre must be a DomainSchema pair').toBe(true);
-    expect(new Set<unknown>(ALL_DOMAINS).has(pair)).toBe(true);
-    expect((pair as { meta: { collectionPath: string } }).meta.collectionPath).toBe(
-      'notificacoesMercadoLivre',
-    );
-    // Its bare schema stays exported too — the admin collection handle uses it.
+  it('the Mercado Livre log has no DomainSchema pair in the barrel', () => {
+    // `registry.test.ts` sweeps every pair-shaped barrel export into
+    // ALL_DOMAINS, so the pair itself must not exist. The bare schema and the
+    // meta stay exported — the admin collection handle uses them.
+    expect(barrel).not.toHaveProperty('notificacaoMercadoLivre');
     expect(barrel.notificacaoMercadoLivreSchema).toBe(notificacaoMercadoLivreSchema);
+    expect(barrel.notificacaoMercadoLivreMeta.collectionPath).toBe('notificacoesMercadoLivre');
+    expect(barrel.notificacaoMercadoLivreMeta.permissions).toEqual({
+      read: 0n,
+      write: 0n,
+      delete: 0n,
+    });
   });
 
-  it('the other channels export their schemas as BARE constants, never as a DomainSchema pair', () => {
-    for (const name of ['notificacaoMercadoPagoSchema', 'notificacoesWhatsappSchema']) {
+  it('every channel exports its schema as a BARE constant, never as a DomainSchema pair', () => {
+    for (const name of [
+      'notificacaoMercadoLivreSchema',
+      'notificacaoMercadoPagoSchema',
+      'notificacoesWhatsappSchema',
+    ]) {
       const value = (barrel as Record<string, unknown>)[name];
       expect(value, `${name} must be exported from the barrel`).toBeDefined();
       expect(isDomainSchema(value), `${name} must not be a DomainSchema pair`).toBe(false);

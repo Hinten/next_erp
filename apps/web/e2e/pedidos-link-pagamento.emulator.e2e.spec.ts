@@ -33,7 +33,7 @@ import { warmRoutes } from './helpers/warmup';
  * Mercado Pago e gera um link (ou uma vaquinha, um link por pessoa), copia as
  * mensagens para o WhatsApp e acompanha quem já pagou.
  *
- * Emulator lane, not the staging `vendas` one, for two reasons:
+ * Emulators, not the staging project, for two reasons:
  *
  *  1. The tab reads `pedidos/{id}/linkPgtoMercadoPago`, a server-owned collection
  *     whose rules only exist in the repo's generated `firestore.e2e.rules`. The
@@ -41,11 +41,14 @@ import { warmRoutes } from './helpers/warmup';
  *     against staging it would be red until a human deployed the rules — a fact
  *     about the environment, which is exactly what `apps/web/CLAUDE.md` rule 8
  *     forbids a spec from asserting.
- *  2. Creating a link means a real Mercado Pago preference, which needs
- *     `apps/mercado-pago` running with a connected account and moves real money.
+ *  2. Creating a link means a real Mercado Pago preference, which needs the
+ *     `mercadoPagoApi` function with a connected account and moves real money.
  *
- * So the backend is a FAKE, installed with `page.route` (the CORS handling mirrors
- * `whatsapp-vinculos.emulator.e2e.spec.ts`). It is not a rubber stamp: it parses every
+ * So the backend is a FAKE, installed with `page.route` at whatever origin the build
+ * inlined as `NEXT_PUBLIC_MERCADO_PAGO_URL` (`e2e-emulator.yml` sets an `.invalid`
+ * one, which never resolves; the client has no default, so a build without it
+ * would fail every call before a request). The CORS handling mirrors
+ * `whatsapp-vinculos.emulator.e2e.spec.ts`. It is not a rubber stamp: it parses every
  * request with the SAME strict schemas the real routes use and every response with
  * the SAME schemas the client validates with (`@delfrance/schemas`), and it persists
  * the links it "created" through the Admin SDK, as the real route does — so the list
