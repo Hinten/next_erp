@@ -94,6 +94,7 @@ import {
   swapAnchorForProc,
 } from './audit';
 import { assertNotaBuildable, buildGeneratorInput } from './generator-input';
+import { prepararIbsCbsSimples } from './ibs-cbs-simples';
 import { enviarEpecParaNota, epecPendenteDeConciliacao, transmitirPosEpec } from './epec';
 import { noopTaskScheduler, type TaskScheduler } from '../tasks';
 
@@ -309,12 +310,14 @@ export async function prepareEmission(
     { filialId: bundle.filialId },
     DEFAULT_NFE_CONFIG_DOC_ID,
   );
+  const emitRtc = cfg.emitirReformaTributaria === true;
+  const ibsCbsSimples = await prepararIbsCbsSimples(fs, bundle, items, emitRtc, ctx);
   return {
-    bundle,
+    bundle: ibsCbsSimples == null ? bundle : { ...bundle, ibsCbsSimples },
     items,
     tpEmis,
     contingencia,
-    emitRtc: cfg.emitirReformaTributaria === true,
+    emitRtc,
     nfeRef,
     nfeConfigRef,
   };

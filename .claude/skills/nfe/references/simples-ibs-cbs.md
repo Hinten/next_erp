@@ -57,6 +57,28 @@ refuses; it never guesses a rate.
 Settings, all on `filiais/{id}/simplesnacional/default`: `enviarIbsCbsNaNfe`
 (**off** = today's XML), `cAtivSN` (`01`), `aliquotaDeclarada` and its month
 `competenciaAliquotaDeclarada`.
+`operacao.cAtivSN` overrides the filial's code (`90` on an
+operação that is not taxed).
+
+The emission reads them in `prepararIbsCbsSimples`
+(`apps/nfe/lib/nfe/orchestrator/ibs-cbs-simples.ts`), carried on
+`bundle.ibsCbsSimples`; a refusal is raised in `projetarNota`, before a number is
+used. The XML is `buildIBSCBSSimples` (`tribute/simples.ts`) and `aggregateTotals`,
+which throws when Σ `vItem` ≠ `vNF`.
+
+| Nota | Where its group comes from |
+|---|---|
+| finNFe 1, 2 | calculated with the filial's rate. An **entrada** needs a code on the operação |
+| finNFe 4, crédito 06 | the sale item in `dfeReferenciado`, read from its authorized XML; a partial return takes its share of the values by quantity |
+| crédito 03 | the same, but it may reference only the whole nota (1042): items are matched by product code |
+| finNFe 3 | none |
+| any other crédito/débito | refused |
+
+- A sale that stated nothing gives a return that states nothing. A sale **before
+  2027** is known from the chave's `AAMM`, without a read.
+- ⚠️ A **purchase return** (the origin is another company's nota) is refused: §2.4
+  asks for a mirror, §2.3 forbids this filial the `gIBSCBS` a regular-regime
+  supplier used, and no source read says which wins.
 
 | Item | CST / cClassTrib | `gTribSN` |
 |---|---|---|

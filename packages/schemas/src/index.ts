@@ -1426,7 +1426,12 @@ export {
   type NfeUploadTransition,
 } from './nfeEnvioCanal';
 
-export { lerItensDoProc, type ItemDoProc } from './nfeProc';
+export {
+  lerIbsCbsSimplesDoProc,
+  lerItensDoProc,
+  type IbsCbsSimplesNoDet,
+  type ItemDoProc,
+} from './nfeProc';
 
 export {
   nfeConfig,

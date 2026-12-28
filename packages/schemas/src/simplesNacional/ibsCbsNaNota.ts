@@ -337,3 +337,29 @@ export function ibsCbsSimplesDoItem(args: {
     },
   };
 }
+
+/**
+ * The group of a returned item: a copy of the sale item's (NT 2026.005 §2.4),
+ * with the same codes and rates. The values follow the quantity — a full return
+ * states exactly what the sale stated, freight share included.
+ *
+ * `null` when the quantity is not a part of the sale item's (zero, or more than
+ * was sold): there is no item to be the mirror of.
+ */
+export function espelharIbsCbsSimples(
+  origem: IbsCbsSimplesItem,
+  quantidadeOrigem: number,
+  quantidadeDevolvida: number,
+): IbsCbsSimplesItem | null {
+  if (!(quantidadeDevolvida > 0 && quantidadeDevolvida <= quantidadeOrigem)) return null;
+  if (origem.gTribSN == null || quantidadeDevolvida === quantidadeOrigem) return origem;
+  const parte = (valor: number) => roundReais((valor * quantidadeDevolvida) / quantidadeOrigem);
+  return {
+    ...origem,
+    gTribSN: {
+      ...origem.gTribSN,
+      vIBSSN: parte(origem.gTribSN.vIBSSN),
+      vCBSSN: parte(origem.gTribSN.vCBSSN),
+    },
+  };
+}

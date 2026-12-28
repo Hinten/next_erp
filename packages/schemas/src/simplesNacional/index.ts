@@ -50,6 +50,7 @@ export {
   RECUSA_ITEM_IBS_CBS_SIMPLES,
   RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS,
   aliquotaCabeNoAnexoI,
+  espelharIbsCbsSimples,
   ibsCbsSimplesDoItem,
   modoIbsCbsSimples,
   partilhaIbsCbsAnexoI,
