@@ -253,7 +253,8 @@ export class NfeUploadTransientError extends Error {
  * ML refused only the ACCESS token of this call, and the client has discarded it: the
  * queue's next attempt runs with a new one. Acking it as a dead credential would lose
  * the upload, because nothing else re-drives this queue. Never stamps the frete: ML
- * did not look at the invoice.
+ * did not look at the invoice. Callers check for it BEFORE `classifyInvoiceError`,
+ * which maps every 401 to `reauth`.
  */
 function tokenRecusado(err: MercadoLivreReauthRequiredError): NfeUploadTransientError {
   return new NfeUploadTransientError(
@@ -294,8 +295,7 @@ const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
  *  - 429 (plain rethrow — the queue's min backoff covers it, no pause doc),
  *    any 5xx, `shipment_already_being_processed`/`internal_error`/
  *    `unexpected_error_post_biller`, network → transient;
- *  - 401 / MercadoLivreReauthRequiredError → reauth (a refused ACCESS token is
- *    retried before it gets here — `tokenRecusado`);
+ *  - 401 / MercadoLivreReauthRequiredError → reauth;
  *  - every other 4xx (duplicated_fiscal_key, invalid_nfe_cstat,
  *    wrong_invoice_date, wrong_receiver_*, nfe_order_value_divergence,
  *    invalid_shipment, unknown 400/403/409) → deterministic.
