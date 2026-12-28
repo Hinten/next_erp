@@ -105,6 +105,7 @@ const listing = (over: Partial<LinhaEnvioPrecoLi> = {}): LinhaEnvioPrecoLi => ({
   resultado: RESULTADO_ENVIO_PRECO_LI.enfileirado,
   motivo: null,
   mensagem: 'Na fila: frase do backend.',
+  chaveResultado: null,
   ...over,
 });
 
