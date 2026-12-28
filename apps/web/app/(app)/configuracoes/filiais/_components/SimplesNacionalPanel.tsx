@@ -4,7 +4,7 @@
  * "Simples Nacional" tab for one Filial — the config doc at
  * `filiais/{filialId}/simplesnacional/default` (#1491).
  *
- * Two halves, and the split is the point:
+ * Three parts, and the split of the first two is the point:
  *
  *   1. **What the operator sets** — anexo, the alíquota the accountant
  *      informed, and whether the monthly runner may PUBLISH what it computes.
@@ -12,6 +12,10 @@
  *      competência and the two note counters. Read-only here: the runner is
  *      their single writer, which is what keeps sibling filiais of one CNPJ
  *      from disagreeing on a figure the Receita defines per company.
+ *   3. **What the NF-e states of IBS and CBS** (NT 2026.005) — a switch the
+ *      operator sets, judged here by the SAME rule the emission refuses with
+ *      (`resolverIbsCbsSimples`), so it cannot be saved in a state that would
+ *      stop every nota of the filial.
  *
  * ⚠️ The panel's real job is making `estadoApuracao` legible. `incompleta` is
  * not a neutral badge — it means the RBT12 could not be read in full, so the
@@ -32,6 +36,7 @@ import {
   Stack,
   Switch,
   Text,
+  TextInput,
   Title,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -41,17 +46,28 @@ import { getDoc } from 'firebase/firestore';
 import { z } from 'zod';
 
 import { PERM } from '@delfrance/auth';
+import { nowMillis } from '@delfrance/core/datetime';
 import { formatReais } from '@delfrance/core/money';
 import {
   ANEXO_SIMPLES_LABELS,
   APURACAO_ESTADO,
+  C_ATIV_SN,
+  C_ATIV_SN_CALCULADOS,
+  C_ATIV_SN_LABELS,
+  RECUSA_IBS_CBS_SIMPLES_LABELS,
+  competenciaDe,
+  parseCompetencia,
+  resolverIbsCbsSimples,
   type AnexoSimplesWire,
   type ApuracaoEstado,
+  type CAtivSN,
+  type ConfigIbsCbsSimples,
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
 import { DecimalInput } from '@delfrance/ui';
 
 import { usePermission } from '@/lib/auth';
+import { NFE_CONFIG_DOC_ID, nfeConfigCollection } from '@/lib/data/nfeConfigCollection';
 import {
   SIMPLES_CONFIG_DOC_ID,
   simplesNacionalConfigCollection,
@@ -151,6 +167,58 @@ export function descreverEstado(
   }
 }
 
+/** Bands 1 to 5 of Anexo I: above it the CBS share is another one, not built. */
+const RBT12_MAXIMA_IBS_CBS = 3_600_000;
+
+export interface SituacaoIbsCbs {
+  /** Why the emission would refuse every nota. Non-empty blocks the save. */
+  readonly recusas: readonly string[];
+  /** What the operator must look at; the notas still go out. */
+  readonly avisos: readonly string[];
+  /** The rates the NF-e will state, when it can. */
+  readonly percentuais: { readonly pCBSSN: number; readonly pIBSSN: number } | null;
+}
+
+/** What the current values mean for the NF-e, or `null` with the switch off. */
+export function situacaoIbsCbs(args: {
+  config: ConfigIbsCbsSimples & { competenciaAliquotaDeclarada: string | null };
+  emitirReformaTributaria: boolean;
+  rbt12: number | null;
+  /** `YYYY-MM` of today. */
+  mesAtual: string;
+}): SituacaoIbsCbs | null {
+  const { config, emitirReformaTributaria, rbt12, mesAtual } = args;
+  const r = resolverIbsCbsSimples({
+    config,
+    emitirReformaTributaria,
+    ano: Number(mesAtual.slice(0, 4)),
+  });
+  if (r.tipo === 'desligado') return null;
+
+  const avisos: string[] = [];
+  const mes = config.competenciaAliquotaDeclarada;
+  if (mes == null) {
+    avisos.push('Informe o mês da alíquota: a nota deve levar a alíquota efetiva do mês da venda.');
+  } else if (mes !== mesAtual) {
+    avisos.push(
+      `A alíquota informada é de ${mes} e estamos em ${mesAtual}. As notas continuam saindo com ela até você informar a deste mês.`,
+    );
+  }
+  if (rbt12 != null && rbt12 > RBT12_MAXIMA_IBS_CBS) {
+    avisos.push(
+      'A receita de 12 meses passou de R$ 3.600.000,00 (6ª faixa), onde a parte da CBS é outra e ainda não é calculada aqui. Desligue o envio e fale com a contabilidade.',
+    );
+  }
+  return {
+    recusas: r.tipo === 'recusado' ? r.motivos.map((m) => RECUSA_IBS_CBS_SIMPLES_LABELS[m]) : [],
+    avisos,
+    percentuais: r.tipo === 'ligado' ? r.nota : null,
+  };
+}
+
+const percentual4 = (v: number) =>
+  `${v.toLocaleString('pt-BR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}%`;
+
 export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
   const db = getFirebaseFirestore();
   const queryClient = useQueryClient();
@@ -166,6 +234,17 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
     },
   });
 
+  // Same key as the "Configurações NFe" tab, so its save refreshes this one.
+  // Not read yet, or denied: the switch counts as off, and the emission still
+  // refuses the two together.
+  const nfeCfgQuery = useQuery({
+    queryKey: ['nfeconfig', filialId],
+    queryFn: async () => {
+      const snap = await getDoc(nfeConfigCollection.docRef(db, { filialId }, NFE_CONFIG_DOC_ID));
+      return snap.exists() ? snap.data() : null;
+    },
+  });
+
   const [anexo, setAnexo] = useState<AnexoSimplesWire | null>(null);
   // ⚠️ Three-valued: `undefined` is "untouched", `null` is "the operator
   // cleared the field". `DecimalInput` emits `null` on clear, so collapsing the
@@ -174,6 +253,10 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
   // Save was disabled, so a typed rate could never be withdrawn (#1546 review).
   const [aliquota, setAliquota] = useState<number | null | undefined>(undefined);
   const [recalculo, setRecalculo] = useState<boolean | null>(null);
+  // `undefined` = untouched, as for the alíquota; the month can be cleared too.
+  const [competencia, setCompetencia] = useState<string | null | undefined>(undefined);
+  const [enviarIbsCbs, setEnviarIbsCbs] = useState<boolean | undefined>(undefined);
+  const [cAtivSN, setCAtivSN] = useState<CAtivSN | undefined>(undefined);
   const [conflict, setConflict] = useState<{
     current: SimplesNacionalConfig;
     fields: PainelSimplesKey[];
@@ -191,12 +274,36 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
   const aliquotaValue =
     aliquota !== undefined ? aliquota : aliquotaParaCampo(base?.aliquotaDeclarada ?? null);
   const recalculoValue = recalculo ?? base?.recalculoAutomatico ?? false;
+  const competenciaValue =
+    competencia !== undefined ? competencia : (base?.competenciaAliquotaDeclarada ?? null);
+  const enviarIbsCbsValue = enviarIbsCbs ?? base?.enviarIbsCbsNaNfe ?? false;
+  const cAtivSNValue = cAtivSN ?? base?.cAtivSN ?? C_ATIV_SN.mercadoriaAnexoI;
+
+  const mesAtual = competenciaDe(nowMillis());
+  const mesInvalido = competenciaValue !== null && parseCompetencia(competenciaValue) === null;
+  const situacao = situacaoIbsCbs({
+    config: {
+      enviarIbsCbsNaNfe: enviarIbsCbsValue,
+      cAtivSN: cAtivSNValue,
+      anexo: anexoValue,
+      aliquotaDeclarada: campoParaAliquota(aliquotaValue),
+      competenciaAliquotaDeclarada: competenciaValue,
+    },
+    emitirReformaTributaria: nfeCfgQuery.data?.emitirReformaTributaria ?? false,
+    rbt12: base?.rbt12 ?? null,
+    mesAtual,
+  });
+  const bloqueado = mesInvalido || (situacao?.recusas.length ?? 0) > 0;
 
   const dirty =
     base == null ||
     anexoValue !== base.anexo ||
     recalculoValue !== base.recalculoAutomatico ||
-    (aliquotaValue ?? null) !== aliquotaParaCampo(base.aliquotaDeclarada);
+    (aliquotaValue ?? null) !== aliquotaParaCampo(base.aliquotaDeclarada) ||
+    // `??` on the stored side: a document from before these fields has none.
+    competenciaValue !== (base.competenciaAliquotaDeclarada ?? null) ||
+    enviarIbsCbsValue !== (base.enviarIbsCbsNaNfe ?? false) ||
+    cAtivSNValue !== (base.cAtivSN ?? C_ATIV_SN.mercadoriaAnexoI);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -207,6 +314,9 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
         anexo,
         aliquotaDeclarada: aliquota === undefined ? undefined : campoParaAliquota(aliquota),
         recalculoAutomatico: recalculo,
+        competenciaAliquotaDeclarada: competencia,
+        enviarIbsCbsNaNfe: enviarIbsCbs,
+        cAtivSN,
         baseline: base,
       });
     },
@@ -215,6 +325,9 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
       setAnexo(null);
       setAliquota(undefined);
       setRecalculo(null);
+      setCompetencia(undefined);
+      setEnviarIbsCbs(undefined);
+      setCAtivSN(undefined);
       setConflict(null);
       void queryClient.invalidateQueries({ queryKey: ['simplesnacional', filialId] });
     },
@@ -343,7 +456,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
         */}
         <DecimalInput
           label="Alíquota informada pela contabilidade (%)"
-          description="Usada quando ainda não há 12 meses de histórico apurável, e para conferir o valor calculado."
+          description="Vai na NF-e quando o envio do IBS/CBS está ligado. Também é usada quando ainda não há 12 meses de histórico apurável, e para conferir o valor calculado."
           value={aliquotaValue}
           onChange={setAliquota}
           disabled={!canWrite}
@@ -352,6 +465,17 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
           max={100}
           suffix="%"
         />
+        <TextInput
+          label="Mês da alíquota informada (AAAA-MM)"
+          description="A alíquota efetiva muda todo mês; esta tela avisa quando a informada é de outro mês."
+          placeholder={mesAtual}
+          value={competenciaValue ?? ''}
+          onChange={(e) => setCompetencia(e.currentTarget.value.trim() || null)}
+          error={mesInvalido ? 'Use o formato AAAA-MM.' : undefined}
+          disabled={!canWrite}
+          maxLength={7}
+          maw={320}
+        />
         <Switch
           label="Recalcular automaticamente"
           description="Autoriza a apuração mensal a publicar a alíquota que calcular. Desligado, ela apura e registra, mas não altera a alíquota aplicada."
@@ -359,11 +483,64 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
           onChange={(e) => setRecalculo(e.currentTarget.checked)}
           disabled={!canWrite}
         />
+      </Stack>
+
+      <Stack gap="sm">
+        <Title order={5}>IBS/CBS na NF-e</Title>
+        <Text size="xs" c="dimmed">
+          Obrigatório por lei a partir de 01/03/2027 para uma filial do Simples Nacional que não
+          optou pelo regime regular de IBS/CBS (NT 2026.005). A nota só informa a parte do Simples
+          que é IBS e CBS: nada é somado ao preço. Vale para receita de até R$ 3.600.000,00 em 12
+          meses (faixas 1 a 5 do Anexo I).
+        </Text>
+        <Switch
+          label="Enviar IBS/CBS do Simples na NF-e"
+          description="Ligue só em 2027 e confira a primeira nota. Devoluções copiam os valores da nota de venda."
+          checked={enviarIbsCbsValue}
+          onChange={(e) => setEnviarIbsCbs(e.currentTarget.checked)}
+          disabled={!canWrite}
+        />
+        <Select
+          label="Código de atividade (cAtivSN)"
+          description="Vai em todos os itens. Uma operação não tributável (remessa, brinde, compra) usa o código 90 no cadastro da própria operação."
+          data={C_ATIV_SN_CALCULADOS.map((codigo) => ({
+            value: codigo,
+            label: `${codigo} — ${C_ATIV_SN_LABELS[codigo]}`,
+          }))}
+          value={cAtivSNValue}
+          onChange={(v) => setCAtivSN((v as CAtivSN | null) ?? undefined)}
+          disabled={!canWrite}
+          allowDeselect={false}
+        />
+        {situacao?.percentuais != null && (
+          <Text size="sm">
+            A NF-e vai informar CBS de {percentual4(situacao.percentuais.pCBSSN)} e IBS de{' '}
+            {percentual4(situacao.percentuais.pIBSSN)}.
+          </Text>
+        )}
+        {situacao != null && situacao.recusas.length > 0 && (
+          <Alert color="red" title="Com o envio ligado, nenhuma NF-e desta filial seria emitida">
+            {situacao.recusas.map((recusa) => (
+              <Text key={recusa} size="sm">
+                • {recusa}
+              </Text>
+            ))}
+          </Alert>
+        )}
+        {situacao != null && situacao.avisos.length > 0 && (
+          <Alert color="yellow" title="Confira antes de emitir">
+            {situacao.avisos.map((aviso) => (
+              <Text key={aviso} size="sm">
+                • {aviso}
+              </Text>
+            ))}
+          </Alert>
+        )}
         <Group>
           <Button
             onClick={() => save.mutate()}
             loading={save.isPending}
-            disabled={!canWrite || !dirty}
+            disabled={!canWrite || !dirty || bloqueado}
           >
             {cfg == null ? 'Criar configuração' : 'Salvar'}
           </Button>

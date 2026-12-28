@@ -259,6 +259,13 @@ const CST_TRIBUTADO: Readonly<Record<string, boolean>> = {
   '410': false, // imunidade e não incidência
 };
 
+/** The activity codes calculated here — what the screens offer. 03 and 04 are Anexo II. */
+export const C_ATIV_SN_CALCULADOS = [
+  C_ATIV_SN.mercadoriaAnexoI,
+  C_ATIV_SN.demaisBensSemIcmsAnexoI,
+  C_ATIV_SN.naoTributavel,
+] as const satisfies readonly CAtivSN[];
+
 /** `000001` — full taxation: every ordinary sale. */
 const CLASSIFICACAO_TRIBUTADA = { CST: '000', cClassTrib: '000001' } as const;
 /** `410999` — "operações não onerosas sem previsão de tributação". */
@@ -292,10 +299,7 @@ export function ibsCbsSimplesDoItem(args: {
   const recusa = (motivo: RecusaItemIbsCbsSimples) => ({ ok: false, motivo }) as const;
 
   if (crt !== CRT.simplesNacional) return recusa(RECUSA_ITEM_IBS_CBS_SIMPLES.crtNaoSuportado);
-  if (
-    cAtivSN === C_ATIV_SN.industrializacaoZfmAnexoII ||
-    cAtivSN === C_ATIV_SN.demaisBensZfmSemIcmsAnexoII
-  ) {
+  if (!(C_ATIV_SN_CALCULADOS as readonly CAtivSN[]).includes(cAtivSN)) {
     return recusa(RECUSA_ITEM_IBS_CBS_SIMPLES.atividadeNaoSuportada);
   }
 

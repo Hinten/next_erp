@@ -4,6 +4,8 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { Alert, Button, Group, MultiSelect, Select, Stack, Switch, Text } from '@mantine/core';
 import { z } from 'zod';
 import {
+  C_ATIV_SN_CALCULADOS,
+  C_ATIV_SN_LABELS,
   FIN_NFE_OPERACAO,
   FIN_NFE_OPERACAO_LABELS,
   REGRA_DOCUMENTO,
@@ -399,6 +401,18 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
   NCM: { section: 'Dados gerais', label: 'NCM padrão', hint: '8 dígitos.' },
   CEST: { section: 'Dados gerais', label: 'CEST padrão', hint: '7 dígitos.' },
   unidade: { section: 'Dados gerais', label: 'Unidade padrão' },
+  cAtivSN: {
+    section: 'Dados gerais',
+    label: 'Código de atividade do Simples Nacional',
+    hint:
+      'Só para filial do Simples que envia IBS/CBS na NF-e (NT 2026.005). Vazio usa o código da ' +
+      'filial. Use 90 numa operação não tributável (remessa, brinde). Numa entrada que não é ' +
+      'devolução é obrigatório: normalmente 90.',
+    options: C_ATIV_SN_CALCULADOS.map((codigo) => ({
+      value: codigo,
+      label: `${codigo} — ${C_ATIV_SN_LABELS[codigo]}`,
+    })),
+  },
   estadosDestino: {
     section: 'Dados gerais',
     label: 'Estados de destino',

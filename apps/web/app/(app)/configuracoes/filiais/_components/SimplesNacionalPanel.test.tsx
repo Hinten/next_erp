@@ -1,8 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-import { APURACAO_ESTADO } from '@delfrance/schemas';
+import {
+  APURACAO_ESTADO,
+  C_ATIV_SN,
+  simplesNacionalConfigSchema,
+  type SimplesNacionalConfig,
+} from '@delfrance/schemas';
 
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
@@ -15,9 +20,22 @@ vi.mock('@/lib/data/simplesNacionalConfigCollection', () => ({
   SIMPLES_CONFIG_DOC_ID: 'default',
   simplesNacionalConfigCollection: { docRef: () => ({}) },
 }));
-vi.mock('@/lib/fiscal/simplesConfigPort', () => ({ createSimplesConfigPort: () => ({}) }));
+vi.mock('@/lib/data/nfeConfigCollection', () => ({
+  NFE_CONFIG_DOC_ID: 'default',
+  nfeConfigCollection: { docRef: () => ({ nfe: true }) },
+}));
+const update = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/fiscal/simplesConfigPort', () => ({
+  createSimplesConfigPort: () => ({ now: () => 1, update }),
+}));
 const getDoc = vi.hoisted(() => vi.fn());
-vi.mock('firebase/firestore', () => ({ getDoc }));
+const getNfeConfig = vi.hoisted(() =>
+  vi.fn(async (): Promise<unknown> => ({ exists: () => false })),
+);
+vi.mock('firebase/firestore', () => ({
+  // `getDoc` steers the Simples document; the NF-e settings have their own.
+  getDoc: (ref: { nfe?: boolean }) => (ref.nfe ? getNfeConfig() : getDoc()),
+}));
 
 import {
   aliquotaParaCampo,
@@ -25,6 +43,7 @@ import {
   descreverEstado,
   formatAliquota,
   SimplesNacionalPanel,
+  situacaoIbsCbs,
 } from './SimplesNacionalPanel';
 
 describe('formatAliquota', () => {
@@ -159,6 +178,17 @@ describe('aliquotaParaCampo / campoParaAliquota', () => {
   });
 });
 
+function renderPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MantineTestProvider>
+      <QueryClientProvider client={client}>
+        <SimplesNacionalPanel filialId="f1" />
+      </QueryClientProvider>
+    </MantineTestProvider>,
+  );
+}
+
 /**
  * ⚠️ These three replace an e2e assertion that could not survive: the panel's
  * read needs Firestore rules that this change GENERATES and a human DEPLOYS, so
@@ -168,17 +198,6 @@ describe('aliquotaParaCampo / campoParaAliquota', () => {
  * test's own to decide, so all three states are reachable deterministically.
  */
 describe('SimplesNacionalPanel — the three query states stay distinct', () => {
-  function renderPanel() {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
-      <MantineTestProvider>
-        <QueryClientProvider client={client}>
-          <SimplesNacionalPanel filialId="f1" />
-        </QueryClientProvider>
-      </MantineTestProvider>,
-    );
-  }
-
   it('a MISSING document offers to create one, and shows no apuração badge', () => {
     // Never apurada ⇒ no state alert at all. An invented badge would imply a run
     // that never happened.
@@ -231,5 +250,126 @@ describe('SimplesNacionalPanel — the three query states stay distinct', () => 
     expect(screen.queryByText(/ainda não configurado/i)).toBeNull();
     expect(screen.getByText(/alíquota vigente/i)).toBeTruthy();
     expect(screen.getByText('2026-08')).toBeTruthy();
+  });
+});
+
+describe('situacaoIbsCbs — what the settings mean for the NF-e', () => {
+  const situacao = (
+    over: Partial<Parameters<typeof situacaoIbsCbs>[0]['config']> = {},
+    resto: Partial<Omit<Parameters<typeof situacaoIbsCbs>[0], 'config'>> = {},
+  ) =>
+    situacaoIbsCbs({
+      config: {
+        enviarIbsCbsNaNfe: true,
+        cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+        anexo: 'I',
+        aliquotaDeclarada: 0.0845,
+        competenciaAliquotaDeclarada: '2027-03',
+        ...over,
+      },
+      emitirReformaTributaria: false,
+      rbt12: 1_000_000,
+      mesAtual: '2027-03',
+      ...resto,
+    });
+
+  it('says nothing with the switch off, whatever else is wrong', () => {
+    expect(situacao({ enviarIbsCbsNaNfe: false, aliquotaDeclarada: null })).toBeNull();
+  });
+
+  it('shows the rates the nota will carry', () => {
+    expect(situacao()).toEqual({
+      recusas: [],
+      avisos: [],
+      percentuais: expect.objectContaining({ pCBSSN: 1.2954, pIBSSN: 0.0144 }),
+    });
+  });
+
+  it.each([
+    ['no rate', { aliquotaDeclarada: null }, {}, /informe a alíquota/],
+    ['the Reforma Tributária switch on', {}, { emitirReformaTributaria: true }, /desligue/],
+    ['still 2026', {}, { mesAtual: '2026-12' }, /2027 e 2028/],
+  ])('refuses: %s', (_, over, resto, texto) => {
+    const s = situacao(over, resto);
+    expect(s?.recusas).toEqual([expect.stringMatching(texto)]);
+    expect(s?.percentuais).toBeNull();
+  });
+
+  it('an older month and a missing one warn, and do not refuse', () => {
+    const velha = situacao({}, { mesAtual: '2027-04' });
+    expect(velha).toMatchObject({ recusas: [], avisos: [expect.stringContaining('é de 2027-03')] });
+    expect(situacao({ competenciaAliquotaDeclarada: null })?.avisos).toHaveLength(1);
+  });
+
+  it('warns above R$ 3.600.000, and not exactly at it', () => {
+    expect(situacao({}, { rbt12: 3_600_000 })?.avisos).toEqual([]);
+    expect(situacao({}, { rbt12: 3_600_000.01 })?.avisos).toEqual([
+      expect.stringContaining('6ª faixa'),
+    ]);
+  });
+});
+
+describe('SimplesNacionalPanel — IBS/CBS on the NF-e', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date('2027-03-10T15:00:00Z'), toFake: ['Date'] });
+    update.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const abrir = async (config: Partial<SimplesNacionalConfig>) => {
+    const doc = simplesNacionalConfigSchema.parse(config);
+    getDoc.mockResolvedValue({ exists: () => true, data: () => doc });
+    renderPanel();
+    return { doc, chave: await screen.findByRole('switch', { name: /enviar ibs\/cbs/i }) };
+  };
+  const salvar = () => screen.getByRole<HTMLButtonElement>('button', { name: /^salvar$/i });
+
+  it('turns it on: shows the rates and saves only the switch', async () => {
+    const { doc, chave } = await abrir({
+      aliquotaDeclarada: 0.0845,
+      competenciaAliquotaDeclarada: '2027-03',
+    });
+    expect(salvar().disabled).toBe(true);
+    fireEvent.click(chave);
+    expect(screen.getByText(/CBS de 1,2954% e IBS de 0,0144%/)).toBeTruthy();
+
+    fireEvent.click(salvar());
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    const nextFor = update.mock.calls[0]![0] as (d: unknown) => unknown;
+    expect(nextFor(doc)).toEqual({ ...doc, enviarIbsCbsNaNfe: true, ultimaModificacao: 1 });
+  });
+
+  it('cannot be saved in a state that would stop every nota', async () => {
+    const { chave } = await abrir({ aliquotaDeclarada: null });
+    fireEvent.click(chave);
+    expect(screen.getByText(/nenhuma nf-e desta filial seria emitida/i)).toBeTruthy();
+    expect(salvar().disabled).toBe(true);
+    // Near-miss: turning it back off leaves nothing to save and nothing red.
+    fireEvent.click(chave);
+    expect(screen.queryByText(/nenhuma nf-e desta filial seria emitida/i)).toBeNull();
+  });
+
+  it('reads the Reforma Tributária switch of the other tab', async () => {
+    getNfeConfig.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ emitirReformaTributaria: true }),
+    });
+    const { chave } = await abrir({ aliquotaDeclarada: 0.0845 });
+    fireEvent.click(chave);
+    expect(await screen.findByText(/desligue "Emitir Reforma Tributária/)).toBeTruthy();
+    expect(salvar().disabled).toBe(true);
+    getNfeConfig.mockResolvedValue({ exists: () => false });
+  });
+
+  it('a malformed month blocks the save', async () => {
+    await abrir({ aliquotaDeclarada: 0.0845 });
+    const mes = screen.getByLabelText(/mês da alíquota/i);
+    fireEvent.change(mes, { target: { value: '03/2027' } });
+    expect(screen.getByText('Use o formato AAAA-MM.')).toBeTruthy();
+    expect(salvar().disabled).toBe(true);
+    fireEvent.change(mes, { target: { value: '2027-03' } });
+    expect(salvar().disabled).toBe(false);
   });
 });

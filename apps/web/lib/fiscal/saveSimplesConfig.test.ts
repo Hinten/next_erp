@@ -316,4 +316,75 @@ describe('saveSimplesConfig', () => {
       expect(Object.hasOwn(escrito[0]!, 'aliquotaDeclarada')).toBe(true);
     });
   });
+
+  // ── IBS/CBS na NF-e (NT 2026.005) ────────────────────────────────────────
+  describe('the IBS/CBS settings', () => {
+    const semTocar = {
+      anexo: null,
+      aliquotaDeclarada: undefined,
+      recalculoAutomatico: null,
+    } as const;
+
+    it('writes the switch, the code and the month, and nothing else', async () => {
+      const atual = cfg({ aliquotaDeclarada: 0.0845 });
+      const { port, escrito } = porta(atual);
+      await saveSimplesConfig(port, {
+        ...semTocar,
+        enviarIbsCbsNaNfe: true,
+        cAtivSN: C_ATIV_SN.demaisBensSemIcmsAnexoI,
+        competenciaAliquotaDeclarada: '2027-03',
+        baseline: atual,
+      });
+      expect(escrito[0]).toEqual({
+        ...atual,
+        enviarIbsCbsNaNfe: true,
+        cAtivSN: C_ATIV_SN.demaisBensSemIcmsAnexoI,
+        competenciaAliquotaDeclarada: '2027-03',
+        ultimaModificacao: AGORA,
+      });
+    });
+
+    it('⚠️ saving another field never turns the switch off', async () => {
+      const aberto = cfg({ enviarIbsCbsNaNfe: false });
+      const { port, escrito } = porta(
+        cfg({ enviarIbsCbsNaNfe: true, competenciaAliquotaDeclarada: '2027-03' }),
+      );
+      await saveSimplesConfig(port, { ...semTocar, aliquotaDeclarada: 0.09, baseline: aberto });
+      expect(escrito[0]).toMatchObject({
+        aliquotaDeclarada: 0.09,
+        enviarIbsCbsNaNfe: true,
+        competenciaAliquotaDeclarada: '2027-03',
+      });
+    });
+
+    it('raises when someone else moved the switch this save also writes', async () => {
+      const { port } = porta(cfg({ enviarIbsCbsNaNfe: true }));
+      await expect(
+        saveSimplesConfig(port, {
+          ...semTocar,
+          enviarIbsCbsNaNfe: false,
+          baseline: cfg({ enviarIbsCbsNaNfe: false }),
+        }),
+      ).rejects.toMatchObject({ fields: ['enviarIbsCbsNaNfe'] });
+    });
+
+    it('clears the month, and a create without them is off with code 01', async () => {
+      const atual = cfg({ competenciaAliquotaDeclarada: '2027-03' });
+      const limpa = porta(atual);
+      await saveSimplesConfig(limpa.port, {
+        ...semTocar,
+        competenciaAliquotaDeclarada: null,
+        baseline: atual,
+      });
+      expect(limpa.escrito[0]?.competenciaAliquotaDeclarada).toBeNull();
+
+      const nova = porta(null);
+      await saveSimplesConfig(nova.port, { ...semTocar, baseline: null });
+      expect(nova.escrito[0]).toMatchObject({
+        enviarIbsCbsNaNfe: false,
+        cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+        competenciaAliquotaDeclarada: null,
+      });
+    });
+  });
 });

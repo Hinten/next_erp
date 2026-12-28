@@ -14,6 +14,7 @@ import {
   ANEXO_SIMPLES,
   C_ATIV_SN,
   type AnexoSimplesWire,
+  type CAtivSN,
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
 
@@ -22,7 +23,14 @@ import {
  * monthly runner, and a UI write would clobber a figure the operator cannot see
  * — `rbt12`, `aliquotaEfetiva`, `faixa`, the counters.
  */
-export const PAINEL_SIMPLES_KEYS = ['anexo', 'aliquotaDeclarada', 'recalculoAutomatico'] as const;
+export const PAINEL_SIMPLES_KEYS = [
+  'anexo',
+  'aliquotaDeclarada',
+  'competenciaAliquotaDeclarada',
+  'recalculoAutomatico',
+  'enviarIbsCbsNaNfe',
+  'cAtivSN',
+] as const;
 
 export type PainelSimplesKey = (typeof PAINEL_SIMPLES_KEYS)[number];
 
@@ -84,6 +92,11 @@ export interface SaveSimplesConfigArgs {
    */
   aliquotaDeclarada: number | null | undefined;
   recalculoAutomatico: boolean | null;
+  /** The month of `aliquotaDeclarada`. Clearable too: absent = untouched, `null` = cleared. */
+  competenciaAliquotaDeclarada?: string | null;
+  /** The NT 2026.005 pair. Neither can be cleared; absent = untouched. */
+  enviarIbsCbsNaNfe?: boolean;
+  cAtivSN?: CAtivSN;
   /**
    * The doc the panel rendered from — the concurrency baseline. `null` means
    * the panel rendered the "not configured yet" state and is CREATING.
@@ -110,10 +123,10 @@ function documentoInicial(args: SaveSimplesConfigArgs, agora: number): SimplesNa
   return {
     anexo: args.anexo ?? ANEXO_SIMPLES.comercio,
     aliquotaDeclarada: args.aliquotaDeclarada ?? null,
-    competenciaAliquotaDeclarada: null,
+    competenciaAliquotaDeclarada: args.competenciaAliquotaDeclarada ?? null,
     recalculoAutomatico: args.recalculoAutomatico ?? false,
-    enviarIbsCbsNaNfe: false,
-    cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+    enviarIbsCbsNaNfe: args.enviarIbsCbsNaNfe ?? false,
+    cAtivSN: args.cAtivSN ?? C_ATIV_SN.mercadoriaAnexoI,
     rbt12: null,
     aliquotaEfetiva: null,
     faixa: null,
@@ -139,15 +152,21 @@ export async function saveSimplesConfig(
   port: SimplesConfigSavePort,
   args: SaveSimplesConfigArgs,
 ): Promise<void> {
-  const { anexo, aliquotaDeclarada, recalculoAutomatico, baseline } = args;
+  const { baseline } = args;
 
-  // Which panel fields this save actually writes. An untouched field is not
-  // written, so it cannot lose a race it never entered — nor raise a conflict.
-  const escreve = new Set<PainelSimplesKey>();
-  if (anexo !== null) escreve.add('anexo');
-  // ⚠️ `!== undefined`, not `!== null`: a CLEARED field is an edit to write.
-  if (aliquotaDeclarada !== undefined) escreve.add('aliquotaDeclarada');
-  if (recalculoAutomatico !== null) escreve.add('recalculoAutomatico');
+  // What this save actually writes. An untouched field is not written, so it
+  // cannot lose a race it never entered — nor raise a conflict.
+  const edicoes: Partial<Pick<SimplesNacionalConfig, PainelSimplesKey>> = {
+    ...(args.anexo !== null ? { anexo: args.anexo } : {}),
+    // ⚠️ `!== undefined`, not `!== null`: a CLEARED field is an edit to write.
+    ...(args.aliquotaDeclarada !== undefined ? { aliquotaDeclarada: args.aliquotaDeclarada } : {}),
+    ...(args.competenciaAliquotaDeclarada !== undefined
+      ? { competenciaAliquotaDeclarada: args.competenciaAliquotaDeclarada }
+      : {}),
+    ...(args.recalculoAutomatico !== null ? { recalculoAutomatico: args.recalculoAutomatico } : {}),
+    ...(args.enviarIbsCbsNaNfe !== undefined ? { enviarIbsCbsNaNfe: args.enviarIbsCbsNaNfe } : {}),
+    ...(args.cAtivSN !== undefined ? { cAtivSN: args.cAtivSN } : {}),
+  };
 
   await port.update((current) => {
     const agora = port.now();
@@ -165,7 +184,7 @@ export async function saveSimplesConfig(
       return documentoInicial(args, agora);
     }
 
-    const colidiram = mudouRemotamente(baseline, current).filter((k) => escreve.has(k));
+    const colidiram = mudouRemotamente(baseline, current).filter((k) => k in edicoes);
     if (colidiram.length > 0) throw new SimplesConfigConflictError(current, colidiram);
 
     return {
@@ -173,9 +192,7 @@ export async function saveSimplesConfig(
       // published an apuração while this form was open, and those fields must
       // survive untouched.
       ...current,
-      ...(anexo !== null ? { anexo } : {}),
-      ...(aliquotaDeclarada !== undefined ? { aliquotaDeclarada } : {}),
-      ...(recalculoAutomatico !== null ? { recalculoAutomatico } : {}),
+      ...edicoes,
       ultimaModificacao: agora,
     };
   });

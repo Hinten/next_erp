@@ -324,7 +324,7 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
           <Switch
             mt="sm"
             label="Emitir Reforma Tributária (IBS/CBS/IS)"
-            description="Inclui os grupos IBS/CBS/IS (NT 2025.002) na NF-e. Mantenha DESLIGADO em produção até a SEFAZ publicar as regras do Simples Nacional (obrigatório só em 04/01/2027). Teste primeiro em homologação."
+            description="Inclui na NF-e os grupos IBS/CBS/IS do regime regular (NT 2025.002). Mantenha DESLIGADO numa filial do Simples Nacional: ela não pode enviar esses grupos, e o IBS/CBS dela é ligado na aba Simples Nacional."
             checked={rtcValue}
             onChange={(e) => setRtc(e.currentTarget.checked)}
             disabled={!canWrite}

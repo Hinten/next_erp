@@ -178,3 +178,11 @@ describe('operação "Auditar devolução no marketplace" switch', () => {
     expect((screen.getByRole('switch', { name: NOME }) as HTMLInputElement).checked).toBe(true);
   });
 });
+
+describe('operação código de atividade do Simples Nacional (NT 2026.005)', () => {
+  it('offers the codes the ERP calculates, never the Zona Franca de Manaus ones', () => {
+    const campo = operacaoStaticFields.cAtivSN;
+    expect(campo?.section).toBe('Dados gerais');
+    expect(campo?.options?.map((o) => o.value)).toEqual(['01', '02', '90']);
+  });
+});
