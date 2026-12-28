@@ -27,6 +27,7 @@
     "rastrear:pedido": "dotenv -e ../../.env.local -- tsx scripts/rastrear-pedido.ts",
     "varrer:reservas": "dotenv -e ../../.env.local -- tsx scripts/varrer-reservas.ts",
     "importar:devolucao": "dotenv -e ../../.env.local -- tsx scripts/importar-devolucao.ts",
+    "devolucoes:codigos": "dotenv -e ../../.env.local -- tsx scripts/codigos-devolucao.ts",
     "pedidos:a-despachar": "dotenv -e ../../.env.local -- tsx scripts/pedidos-a-despachar.ts",
     "reparar:linhas-legadas": "dotenv -e ../../.env.local -- tsx scripts/reparar-linhas-legadas.ts",
     "clean": "rm -rf .next .turbo dist coverage"

@@ -5417,6 +5417,8 @@ describe('a busca de pacotes (search_package_list, passo 15b)', () => {
 const DEV_RETURN_SN = '260910ABCDE0001';
 const DEV_RETURN_SN_DIGITOS = '2609100000000001';
 const DEV_ORDER_SN = '260910KJBHUJDM';
+/** O código da etiqueta de devolução — do PACOTE, não do comprador: o app o lê. */
+const DEV_RASTREIO_REVERSO = 'RASTREIO-REVERSO-DE-TESTE';
 /** 2026-09-10T00:00:00Z, em SEGUNDOS. */
 const DEV_T0 = 1_788_998_400;
 const DEV_DIA = 86_400;
@@ -5432,7 +5434,6 @@ const COMPRADOR = {
   miniaturaDoVideo: 'https://exemplo.invalid/miniatura-do-comprador.jpg',
   video: 'https://exemplo.invalid/video-do-comprador.mp4',
   textoLivre: 'texto livre do comprador',
-  rastreioReverso: 'RASTREIO-REVERSO-DE-TESTE',
   textoDaDisputa: 'texto da disputa de teste',
   usuario: 'usuario-comprador-de-teste',
   email: '********te@exemplo.invalid',
@@ -5467,7 +5468,6 @@ const CHAVES_PROIBIDAS = [
   'thumbnail_url',
   'text_reason',
   'dispute_text_reason',
-  'tracking_number',
   'virtual_contact_number',
   'package_query_number',
   'latest_offer_creator',
@@ -5515,6 +5515,7 @@ const CAMPOS_COMUNS_DA_DEVOLUCAO = [
   'return_refund_request_type',
   'validation_type',
   'is_seller_arrange',
+  'tracking_number',
 ];
 
 /** Um corpo de `get_return_detail` com a FORMA da amostra da doc — `extra` entra em `response`. */
@@ -5536,7 +5537,7 @@ function corpoDetalheDevolucao(extra: Record<string, unknown> = {}): Record<stri
       update_time: DEV_T0 + 3_600,
       status: 'REQUESTED',
       due_date: DEV_T0 + 2 * DEV_DIA,
-      tracking_number: COMPRADOR.rastreioReverso,
+      tracking_number: DEV_RASTREIO_REVERSO,
       // ⚠️ O exemplo da doc imprime um NÚMERO nu num campo que a tabela tipa
       // `string[]` — não declarado aqui, então não custa nada.
       dispute_reason: 2,
@@ -5660,6 +5661,7 @@ const DETALHE_DEVOLUCAO_ESPERADO: ShopeeReturnDetail = {
   return_refund_request_type: 0,
   validation_type: 'seller_validation',
   is_seller_arrange: true,
+  tracking_number: DEV_RASTREIO_REVERSO,
   logistics_status: 'LOGISTICS_REQUEST_CREATED',
   reverse_logistics_status: 'LOGISTICS_PICKUP_DONE',
   seller_proof: { seller_proof_status: 'PENDING', seller_evidence_deadline: DEV_T0 + 4 * DEV_DIA },
@@ -5699,7 +5701,7 @@ function linhaDaListaDeDevolucoes(extra: Record<string, unknown> = {}): Record<s
     update_time: DEV_T0 + 600,
     status: 'CANCELLED',
     due_date: DEV_T0 + DEV_DIA,
-    tracking_number: COMPRADOR.rastreioReverso,
+    tracking_number: DEV_RASTREIO_REVERSO,
     dispute_reason: ['UNKNOWN'],
     dispute_text_reason: [COMPRADOR.textoDaDisputa],
     needs_logistics: true,
@@ -5757,6 +5759,7 @@ const LINHA_DEVOLUCAO_ESPERADA: ShopeeReturnListRow = {
   validation_type: 'seller_validation',
   is_seller_arrange: false,
   negotiation_status: 'PENDING_RESPOND',
+  tracking_number: DEV_RASTREIO_REVERSO,
   seller_proof_status: 'PENDING',
   seller_compensation_status: 'PENDING_REQUEST',
 };

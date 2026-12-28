@@ -4903,17 +4903,16 @@ export type ShopeeSearchPackageListResponse = z.infer<typeof shopeeSearchPackage
  * ⚠️ **THE ONE DELIBERATE EXCEPTION to "every object is `.passthrough()`"**
  * (this module's header). `get_return_list` and `get_return_detail` carry the
  * BUYER: `user{username, email, portrait}`, the pickup address, buyer-shot
- * `image[]`/`buyer_videos[]`, the free-text `text_reason`, the reverse
- * `tracking_number`. Their schemas are plain `z.object` — Zod STRIPS every key
- * they do not name — so a buyer datum never exists past `shopeeCall`: not on
+ * `image[]`/`buyer_videos[]`, the free-text `text_reason`. Their schemas are
+ * plain `z.object` — Zod STRIPS every key they do not name — so a buyer datum never exists past `shopeeCall`: not on
  * the returned object, not in a `ShopeeSchemaError` re-parse, not in a future
  * `console.log(detalhe)`. The allow-list is SHRUNK to what the app reads
  * (#1525 R-11) — plus the BR-only fields the return AUDIT reads
  * (`shipping_fee_responsibility` and its reason, the two flags, and
  * `seller_compensation.compensation_amount_list`); `item[]`, `activity[]`,
  * `dispute_reason`,
- * `needs_logistics` and every warehouse /
- * reverse-leg field beyond the two status tokens are NOT declared, and each is
+ * `needs_logistics` and every warehouse / reverse-leg field beyond the two
+ * status tokens and `tracking_number` are NOT declared, and each is
  * a one-line addition the day a reader needs it. The cost is the point: a
  * field Shopee adds tomorrow is dropped too.
  *
@@ -4991,6 +4990,13 @@ const camposComunsDaDevolucao = {
   validation_type: texto(),
   /** "would only be True for TW and BR". */
   is_seller_arrange: flag(),
+  /**
+   * The code on the REVERSE shipment's label, on the list row and the detail
+   * alike. A parcel's code, not buyer data. ⚠️ RAW: `''` and `'-'` both mean "no
+   * code yet" (guide 227 — none before `LOGISTICS_REQUEST_CREATED`), and the APP
+   * folds them.
+   */
+  tracking_number: texto(),
 };
 
 /**
