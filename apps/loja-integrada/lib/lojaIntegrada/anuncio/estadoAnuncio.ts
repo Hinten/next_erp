@@ -18,10 +18,10 @@
  * says what the store holds or may hold, and lands for whoever holds the job: a dispatch that lost
  * the job still merges its facts. A DECISION (`seq`, `passo`, `estado`, the card) lands only for the
  * owner, and carries `despacho` and `atualizadoEm`; a pure fact merge carries neither, and nor does a
- * save of the typed card (`ficha`, `fichaEm`), which belongs to no run. A map is written WHOLE (an ERP
- * id may hold a dot, which a field path would split), rebuilt from the stored raw map, and a `tirar`
- * removes an entry only while it still holds the value the step judged — an entry another dispatch
- * rewrote meanwhile survives.
+ * save of the typed card (`ficha`, `fichaEm`), which a click makes only while the document says no
+ * job runs. A map is written WHOLE (an ERP id may hold a dot, which a field path would split),
+ * rebuilt from the stored raw map, and a `tirar` removes an entry only while it still holds the
+ * value the step judged — an entry another dispatch rewrote meanwhile survives.
  *
  * Every stamp is in milliseconds.
  */
@@ -765,7 +765,8 @@ export async function gravarInicioAnuncioLi(
 
 /**
  * Saves the typed card alone, for a click that starts nothing: neither a job field nor the decision
- * stamp moves. With no document yet, a new one that never ran.
+ * stamp moves. With no document yet, a new one that never ran. Never over an `executando` one, which
+ * the caller judges on this very read: its run may resume, however late, and would send this card.
  */
 export async function gravarFichaLi(
   db: Firestore,

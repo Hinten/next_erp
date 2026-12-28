@@ -113,6 +113,8 @@ const {
   RAIZ_ENVIAR_LI: RAIZ,
   seedFamiliaEnviarLi,
 } = await import('@/lib/lojaIntegrada/testing/rigEnviarLi');
+const { PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS } =
+  await import('@/lib/lojaIntegrada/anuncio/estadoAnuncio');
 
 const URL_ROTA = 'http://localhost:3010/api/marketplace/loja-integrada/publicar';
 const REGIAO = 'southamerica-east1';
@@ -580,6 +582,18 @@ describe('POST …/publicar — each answer of the core, whole, with its one lin
       }),
       // Its own family, which the canary list does not name.
       linha: { produtoId: FILHO, modo: 'dry-run', recusas: 1, codigos: 'nao-e-raiz' },
+    },
+    {
+      kind: 'recusado',
+      caso: 'a job past its running window, not ended: nothing saved, so no stamp at all',
+      preparar: async () => {
+        await post(corpo());
+        seedOver(DOC, { atualizadoEm: AGORA - PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS });
+        tirarNomeDoFilho();
+      },
+      status: 422,
+      resposta: erro(CODIGO_ERRO_LI.anuncioRecusado, expect.any(String), { recusas: [SEM_NOME] }),
+      linha: { recusas: 1, codigos: 'nome-vazio' },
     },
     {
       kind: 'fila',
