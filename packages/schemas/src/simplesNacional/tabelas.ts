@@ -48,7 +48,7 @@ export interface FaixaSimples {
  */
 export const TETO_SIMPLES_NACIONAL = 4_800_000;
 
-/** ANEXO I — Comércio, até 2026. A 6ª faixa depende do ano: {@link tabelaSimples}. */
+/** ANEXO I — Comércio. A 6ª faixa é outra em 2027 e 2028: {@link tabelaSimples}. */
 export const ANEXO_I = [
   { faixa: 1, ate: 180_000, nominal: 0.04, deduzir: 0 },
   { faixa: 2, ate: 360_000, nominal: 0.073, deduzir: 5_940 },
@@ -58,7 +58,7 @@ export const ANEXO_I = [
   { faixa: 6, ate: 4_800_000, nominal: 0.19, deduzir: 378_000 },
 ] as const satisfies readonly FaixaSimples[];
 
-/** ANEXO II — Indústria, até 2026. A 6ª faixa depende do ano: {@link tabelaSimples}. */
+/** ANEXO II — Indústria. A 6ª faixa é outra em 2027 e 2028: {@link tabelaSimples}. */
 export const ANEXO_II = [
   { faixa: 1, ate: 180_000, nominal: 0.045, deduzir: 0 },
   { faixa: 2, ate: 360_000, nominal: 0.078, deduzir: 5_940 },
@@ -79,16 +79,16 @@ export type AnexoSimples = keyof typeof TABELAS_SIMPLES;
 
 /**
  * The 6th band's nominal rate in a year (CGSN 140 Anexos I and II, as changed by
- * CGSN 196/2026). Everything else — edges, deductions and the other five bands —
- * is what it was.
+ * CGSN 196/2026 and 199/2026). Everything else — edges, deductions and the other
+ * five bands — is what it was.
  *
- * ⚠️ The two anexos do not move together: Anexo I stays at 18,90 % from 2027 on,
- * while Anexo II is 29,90 % only in 2027 and 2028 and is 30,00 % again from 2029.
+ * ⚠️ Only 2027 and 2028 differ: 18,90 % and 29,90 %, back to 19 % and 30 % from
+ * 2029. CGSN 196 had left Anexo I at 18,90 % for good; CGSN 199 (DOU 22/12/2026)
+ * replaced its table from 2029 on.
  */
 function nominalDa6aFaixa(anexo: AnexoSimples, ano: number): number {
-  if (ano < 2027) return TABELAS_SIMPLES[anexo][5].nominal;
-  if (anexo === 'I') return 0.189;
-  return ano <= 2028 ? 0.299 : 0.3;
+  if (ano < 2027 || ano > 2028) return TABELAS_SIMPLES[anexo][5].nominal;
+  return anexo === 'I' ? 0.189 : 0.299;
 }
 
 /** The table in force in a year. */

@@ -43,8 +43,8 @@ Anexo I, 2027–2028: bands 1–5 CBS **15,33 %**, IBS **0,17 %**. RBT12 R$ 1.00
 8,45 % → `pCBSSN` 1.2954, `pIBSSN` 0.0144; a R$ 100,00 item → 1.30 / 0.01.
 
 - ⚠️ **Band 6** (RBT12 above R$ 3.600.000): CBS 34,02 %, IBS by the 5th band's
-  formula, nominal rate **18,90 %** from 2027 (19 % before; Anexo II: 29,90 % in
-  2027–2028 only). The rate is in `tabelaSimples`; the split is not built, and the
+  formula, nominal rate **18,90 %** in 2027 and 2028 only: 19 % before, and again from
+  2029 (CGSN 199/2026; Anexo II: 29,90 % and 30 %). The rate is in `tabelaSimples`; the split is not built, and the
   effective rate alone cannot tell band 6 from bands 4 and 5: a stored `rbt12` above
   R$ 3.600.000 refuses the nota (`receitaAcimaDaFaixa5`). While the monthly job is off
   there is none, and only the person who types the rate can know.

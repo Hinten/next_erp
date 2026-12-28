@@ -195,16 +195,16 @@ describe('impostoDaReceita', () => {
   });
 });
 
-// ── The tables from 2027 (CGSN 196) ───────────────────────────────────────
-describe('tabelaSimples — only the 6th band moves, and not the same way in both anexos', () => {
+// ── The tables from 2027 (CGSN 196 and 199) ───────────────────────────────
+describe('tabelaSimples — only the 6th band moves, and only in 2027 and 2028', () => {
   const sexta = (anexo: 'I' | 'II', ano: number) => tabelaSimples(anexo, ano)[5]!.nominal;
 
   it.each([
     [2026, 0.19, 0.3],
     [2027, 0.189, 0.299],
     [2028, 0.189, 0.299],
-    [2029, 0.189, 0.3],
-    [2033, 0.189, 0.3],
+    [2029, 0.19, 0.3],
+    [2033, 0.19, 0.3],
   ])('%i: Anexo I %s, Anexo II %s', (ano, um, dois) => {
     expect([sexta('I', ano), sexta('II', ano)]).toEqual([um, dois]);
   });
@@ -225,6 +225,7 @@ describe('tabelaSimples — only the 6th band moves, and not the same way in bot
     };
     expect(em(2027)).toBeCloseTo(0.0945, 10);
     expect(em(2026)).toBeCloseTo(0.0955, 10);
+    expect(em(2029)).toBeCloseTo(0.0955, 10);
   });
 });
 

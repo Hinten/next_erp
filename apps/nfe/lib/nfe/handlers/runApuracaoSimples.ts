@@ -547,9 +547,10 @@ export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoA
   //
   // ⚠️ O controle de completude é da janela LIDA: uma nota sem dono conta
   // contra toda raiz que leu aquela janela, como antes contava contra todas.
-  // A janela proporcional dos meses 2–12 está contida na dos 12 meses, e a do
-  // 1º mês (o próprio mês) não — por isso cada janela tem o seu controle, e
-  // nenhuma raiz herda o de uma janela que não leu.
+  // A janela proporcional está contida na dos 12 meses, com uma exceção: até
+  // 2026, a do 1º mês é o próprio mês. Por isso cada janela tem o seu controle,
+  // e nenhuma raiz herda o de uma janela que não leu. (Desde 2027 os meses 1 e 2
+  // leem a dos 12 meses, e a proporcional vale do 3º ao 13º.)
   const leituras = new Map<
     string,
     { readonly receita: ReceitaDaJanela; readonly naoContabilizadas: number }

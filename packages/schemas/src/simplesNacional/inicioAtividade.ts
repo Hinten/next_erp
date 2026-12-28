@@ -24,7 +24,10 @@ export const REGRA_RBT12 = {
   geral: 'geral',
   /** Média × 12 dos meses desde o início (CGSN 140 art. 22 §2º). */
   proporcional: 'proporcional',
-  /** From 2027, months 1 and 2: the 1st band's rate, whatever the revenue (§2º I). */
+  /**
+   * From 2027, months 1 and 2: the 1st band's rate, whatever those months bill
+   * (§2º I). Revenue BEFORE them means a wrong start date: see `aliquotaDaRegra`.
+   */
   primeiraFaixa: 'primeiraFaixa',
 } as const;
 
