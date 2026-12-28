@@ -138,6 +138,8 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
 | `agendadorPreco.ts`                        | the price-queue PRODUCER (pure; the transport handed in): window, name, schedule, strict payload        |
 | `slotPrecoLi.ts`                           | the bulk price sends' slot `slot-preco` (8 s apart): the stock slot's writer, and the drain's read      |
 | `envioManualPrecoLi.ts`                    | the operator's push: the price adapter of the shared engine `../produtos/envioManualLi.ts` (section 21) |
+| `textoResultadoPrecoLi.ts`                 | pure: what the operator reads about a send that ran: the situation and one sentence per outcome         |
+| `resultadosPrecoLi.ts`                     | the saved results of the `manual` sends: the queue's writer, the results route's reader (section 21)    |
 | `contaDoPrecoLi.ts`                        | the two routes' conta gate: one uncached read, the normal tabela, the depósito when asked               |
 | `atualizacaoPrecoLi.ts`                    | "Atualizar preços": the lease, the drain, ONE named run carrying its request (section 21)               |
 | `avisosDoPedidoPrecoLi.ts`                 | a leaf: which avisos such a request answers, and what an open one is                                    |
@@ -271,7 +273,8 @@ refused lowering, a drift or a dry-run.
   status write-back for about a day on the writes queue, and every stock send on the stock queue.
 - It dispatches on the RAW `tipo`: `preco` runs one send run, anything else is dropped
   (`tipo-desconhecido`) with one line. Its ONE line per dispatch carries the raw ids one by one,
-  `baixar`, the attempt, the outcome's kind and its detail; a run that throws writes no line.
+  `baixar`, the attempt, the outcome's kind and its detail; a run that throws writes no line. A
+  `manual` send also has its result saved, thrown attempts included (section 21).
 - ⚠️ **The export name IS the queue name** (`FILA_PRECO_LI`, asserted at module load): renaming it
   creates a NEW queue and strands the old one's tasks.
 - **Names are the dedup** (`agendadorPreco.ts`): `preco-` + sha256 of
@@ -323,7 +326,8 @@ read less after the links). Writes and enqueues are 0 unless stated.
 | a bulk PUT (`escrito-lote`, + the refusal row's read)                                                                                                                     | 7/3/2                | 6/3/2                |
 | a PUT refused on the LAST attempt (`recusado`)                                                                                                                            | 6/3/2, 1 aviso write | 5/3/2, 1 aviso write |
 
-An OPEN refusal row adds one write on a resolving outcome. The worst run is
+An OPEN refusal row adds one write on a resolving outcome. A `manual` task adds the QUEUE's own
+write of its result, one per attempt (and one read when an earlier attempt left one). The worst run is
 `PIOR_EXECUCAO_PRECO_LI_MS` = 68 s (the deciding GET 4 s + 20 s, the PUT 20 s, the read-back 4 s +
 20 s), measured by the run's timed grid; the PUT starts at most 24 s after the dispatch began.
 
@@ -478,6 +482,11 @@ asked, and the conta's price end of that run with the new tabelas. Its negatives
 (section 20). Since that arm, no other suite re-points a seeded conta's tabela
 (`vitest.tasks.config.ts`).
 
+`resultadosPrecoLi.tasks.test.ts` is the lane's one OBSERVED dispatch of a price send: a `manual`
+task through the real producer root, run by the DEPLOYED queue, whose result it reads back at the id
+the producer answered (section 21). It seeds nothing: the missing conta ends the run at its first
+read (`conta-inexistente`). It also pins, on the server, the writer's two preconditions.
+
 **What fires on every suite's writes.** Since PR 13-e the deployed PRICE trigger fires on every
 suite's `produtos/*` writes (the anchor's own array writes included). Its relevance gate stops a
 create, a delete and an update that moves no price field at zero reads; past it, at the lane's
@@ -591,7 +600,11 @@ None of this is an agent's to run (root `CLAUDE.md` rule 8):
   queue is deployed, and both grants are verified (`functions/DEPLOY.md`, the App Hosting section):
   without `cloudtasks.enqueuer` the enqueue itself is refused (a push answers 500), and without
   `run.invoker` a push answers `enfileirado` while each of its dispatches is refused. No new
-  function, queue, schedule, secret, index, rule or TTL.
+  function, queue, schedule, secret, index, rule or TTL;
+- the saved results (section 21) add ONE TTL policy, `resultadosPrecoLojaIntegrada.expiraEm`
+  (`firestore.indexes.json`), which CI does not deploy. Without it nothing breaks: the documents
+  only never expire. No new function, queue, secret, environment variable, index or rule. The
+  functions and App Hosting ship before the web that asks for results.
 
 ## 14. Staging measurements to record
 
@@ -1020,9 +1033,9 @@ a run that sees a re-point mid-run still records it, its release still asks ONE
 empty (`../estoque/reconcile/README.md`, section 17); that re-run sends no price (it carries no
 request).
 
-## 21. The operator's two routes (PR 13-g)
+## 21. The operator's routes (PR 13-g)
 
-Both live on the App Hosting backend, need `PERM.integracao.write`, and only ENQUEUE, through
+The two that enqueue live on the App Hosting backend, need `PERM.integracao.write`, and only ENQUEUE, through
 `lib/firebase/filasLi.ts`: no store call, no credential read, no Firestore write. A named enqueue is
 tier 0: an answered already-exists is success. Both refuse at `off` or unset and accept `dry-run`
 and `on` alike. The STOCK valve and the clear's forma are not gates: the functions codebase decides
@@ -1046,6 +1059,26 @@ from the NEW tabela.
 
 Costs: 1 conta read, one masked `getAll` of the selection, one family query per selected root, one
 link listing and one enqueue per target (34 s worst case, `prazos.test.ts`).
+
+### What became of a push: `POST …/enviar-precos/resultados`
+
+A queued row carries `chaveResultado`, its task's own id. The queue recomputes that id from the
+payload and saves the send's result there, `resultadosPrecoLojaIntegrada/{chave}` (admin-only, 30
+days): the situation, the outcome's code and motivo, the pt-BR sentence, and the prices the run
+compared (`deps.aoCompararPrecos`). So the strict task payload carries nothing new.
+
+- **Only `origem: manual`** is saved (the listing Enviar's price step is `manual` too; nobody reads
+  its rows). An "Atualizar preços" run and a `deriva` follow-up save nothing.
+- **The first final result wins.** A thrown attempt saves `tentando`, which the retry replaces; the
+  queue's LAST attempt saves `falha`. A duplicate dispatch, which finds the store already changed,
+  never turns an `enviado` into an "already equal".
+- ⚠️ **Saving never changes the send.** The log line is written first; a Firestore failure is one
+  WARNING, never a rethrow (it would run a finished send again), and a thrown run keeps its own error.
+- The route takes 1 to 30 keys (`{ chaves }`, strict), needs `PERM.integracao.write`, and answers the
+  results found with ONE `getAll`; a key with none is left out. No valve and no switch gates it: a
+  valve closed after a push must not hide what its sends did.
+- Residual: a send whose task never ran, whose payload the run refused, or whose result was not saved
+  has no document, so the dialog stops waiting on its own clock. The log line is the record.
 
 ### "Atualizar preços": `POST …/conta/[id]/preco/atualizar`
 

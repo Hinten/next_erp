@@ -1118,6 +1118,65 @@ describe('TableView', () => {
     searchParamsRef.current = new URLSearchParams();
   });
 
+  it('ignores a ?sort= naming a field the table cannot sort by', () => {
+    searchParamsRef.current = new URLSearchParams('sort=campoQualquer:desc');
+    buildPipelineSpy.mockClear();
+    wrap(<TableView schema={testSchema} collection={fakeCollection()} db={{} as never} />);
+    // The query still ran — just never ordered by the field from the URL.
+    expect(buildPipelineSpy).toHaveBeenCalled();
+    for (const [, spec] of buildPipelineSpy.mock.calls) {
+      const fields = ((spec as { orderBy?: { field: string }[] }).orderBy ?? []).map(
+        (o) => o.field,
+      );
+      expect(fields).not.toContain('campoQualquer');
+    }
+    searchParamsRef.current = new URLSearchParams();
+  });
+
+  it('accepts a ?sort= on a virtual column sort field the schema does not list', () => {
+    searchParamsRef.current = new URLSearchParams('sort=frete.estado:desc');
+    buildPipelineSpy.mockClear();
+    wrap(
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        virtualColumns={[
+          { key: 'frete', label: 'Frete', renderCell: () => null, sortField: 'frete.estado' },
+        ]}
+      />,
+    );
+    expect(buildPipelineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        orderBy: [{ field: 'frete.estado', direction: 'desc' }],
+      }),
+    );
+    searchParamsRef.current = new URLSearchParams();
+  });
+
+  it('accepts a ?sort= on the field of the orderBy prop, even off-schema', () => {
+    // The prop seeds the sort state, so this table writes that field to the
+    // URL itself; the link it wrote must reopen.
+    searchParamsRef.current = new URLSearchParams('sort=meta.criadoEm:asc');
+    buildPipelineSpy.mockClear();
+    wrap(
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        orderBy={{ field: 'meta.criadoEm', direction: 'desc' }}
+      />,
+    );
+    expect(buildPipelineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        orderBy: [{ field: 'meta.criadoEm', direction: 'asc' }],
+      }),
+    );
+    searchParamsRef.current = new URLSearchParams();
+  });
+
   it('writes the sort to the URL via history.replaceState when a header is clicked', () => {
     searchParamsRef.current = new URLSearchParams();
     // The view mirrors filters/sort into the URL with window.history.replaceState
@@ -3261,13 +3320,28 @@ describe('TableView', () => {
       });
 
       it('warns when the resolution hit its cap instead of passing off a prefix as the answer', async () => {
-        renderWithResolver(() => Promise.resolve({ ids: ['a'], truncated: true }));
+        renderWithResolver(() => Promise.resolve({ ids: [], truncated: true }));
         await vi.waitFor(() => expect(screen.getByText(/Refine o termo/)).toBeTruthy());
+        expect(screen.getByText('Nenhum resultado entre os registros carregados.')).toBeTruthy();
+        expect(screen.queryByText('Nenhum resultado.')).toBeNull();
       });
 
-      it('surfaces a resolver failure instead of rendering an empty list', async () => {
-        renderWithResolver(() => Promise.reject(new Error('boom')));
-        await vi.waitFor(() => expect(screen.getByText('boom')).toBeTruthy());
+      it('surfaces a resolver failure and can retry the same term', async () => {
+        const resolveIds = vi
+          .fn()
+          .mockRejectedValueOnce(new Error('boom'))
+          .mockResolvedValueOnce({ ids: ['a'] });
+        renderWithResolver(resolveIds);
+        await screen.findByText('boom');
+        expect(screen.queryByText('Nenhum resultado.')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+        await vi.waitFor(() =>
+          expect(buildPipelineSpy).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.objectContaining({ idIn: ['a'] }),
+          ),
+        );
+        expect(resolveIds.mock.calls).toEqual([['MLB1'], ['MLB1']]);
       });
 
       it('re-resolves the term when the update-monitor refreshes', async () => {

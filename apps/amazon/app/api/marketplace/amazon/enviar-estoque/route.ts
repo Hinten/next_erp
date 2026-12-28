@@ -11,14 +11,15 @@
  *
  * THIN: every decision — the strict body, the read switch and the queue's
  * region before any read, the conta and its depósito, the anchor hop, the
- * listings, the 30-SKU bound, the ONE batch of named enqueues and the budget —
+ * listings, the 100-SKU bound, the ONE batch of named enqueues and the budget —
  * lives in `lib/amazon/estoque/envioManualEstoque.ts`. ENQUEUE-ONLY: no Amazon
  * call, no Firestore write, and the stock write valve is never read here (the
  * task decides at run time).
  *
  * `PERM.integracao.write`, not a pedido bit: the action is conta-scoped (this
- * conta's listings), and its callers are the people who run the channel. The
- * web dialog's Amazon provider comes later; `apps/web` is not touched here.
+ * conta's listings), and its callers are the people who run the channel: the
+ * `/produtos` "Enviar estoque" dialog
+ * (`apps/web/lib/marketplace/estoque/providers/amazon.ts`).
  *
  * What the body module rethrows (a missing or malformed region, a Cloud Tasks
  * transient, a raw SDK failure already sanitized, a Firestore failure) reaches

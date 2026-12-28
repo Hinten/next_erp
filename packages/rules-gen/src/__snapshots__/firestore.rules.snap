@@ -353,32 +353,14 @@ service cloud.firestore {
       allow delete: if isSuperUser() || p('d_frete', 4);
     }
 
-    match /int_frete/{intFreteId}/tokenMelEnv/{docId} {
-      allow read: if isSuperUser() || p('d_frete', 2);
-      allow create, update: if isSuperUser() || p('d_frete', 2);
-      allow delete: if isSuperUser() || p('d_frete', 4);
-    }
-
     match /integracao/{docId} {
       allow read: if isSuperUser() || p('d_integracao', 1);
-      allow create: if (isSuperUser() || p('d_integracao', 2)) && (!request.resource.data.keys().hasAny(['selling_partner_id']) || request.resource.data.get('selling_partner_id', null) == null) && (!request.resource.data.keys().hasAny(['user_id']) || request.resource.data.get('user_id', null) == null);
-      allow update: if (isSuperUser() || p('d_integracao', 2)) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['selling_partner_id', 'user_id']);
+      allow create: if (isSuperUser() || p('d_integracao', 2)) && (!request.resource.data.keys().hasAny(['selling_partner_id']) || request.resource.data.get('selling_partner_id', null) == null) && (!request.resource.data.keys().hasAny(['shop_id']) || request.resource.data.get('shop_id', null) == null) && (!request.resource.data.keys().hasAny(['user_id']) || request.resource.data.get('user_id', null) == null);
+      allow update: if (isSuperUser() || p('d_integracao', 2)) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['selling_partner_id', 'shop_id', 'user_id']);
       allow delete: if isSuperUser() || p('d_integracao', 4);
     }
 
     match /integracao/{integracaoId}/brandshopee/{docId} {
-      allow read: if isSuperUser() || p('d_integracao', 1);
-      allow create, update: if isSuperUser() || p('d_integracao', 2);
-      allow delete: if isSuperUser() || p('d_integracao', 4);
-    }
-
-    match /integracao/{integracaoId}/token6h/{docId} {
-      allow read: if isSuperUser() || p('d_integracao', 1);
-      allow create, update: if isSuperUser() || p('d_integracao', 2);
-      allow delete: if isSuperUser() || p('d_integracao', 4);
-    }
-
-    match /integracao/{integracaoId}/tokenDuravel/{docId} {
       allow read: if isSuperUser() || p('d_integracao', 1);
       allow create, update: if isSuperUser() || p('d_integracao', 2);
       allow delete: if isSuperUser() || p('d_integracao', 4);
@@ -401,12 +383,6 @@ service cloud.firestore {
       allow read: if isSuperUser() || p('d_pedido', 1);
       allow create, update: if isSuperUser() || p('d_pedido', 2);
       allow delete: if isSuperUser() || p('d_pedido', 4);
-    }
-
-    match /notificacoesMercadoLivre/{docId} {
-      allow read: if isSuperUser() || p('d_integracao', 1);
-      allow create, update: if isSuperUser() || p('d_integracao', 2);
-      allow delete: if isSuperUser() || p('d_integracao', 4);
     }
 
     match /operacao/{docId} {
@@ -575,12 +551,6 @@ service cloud.firestore {
       allow delete: if isSuperUser() || p('d_produto', 4);
     }
 
-    match /questionsML/{docId} {
-      allow read: if isSuperUser() || p('d_integracao', 1);
-      allow create, update: if isSuperUser() || p('d_integracao', 2);
-      allow delete: if isSuperUser() || p('d_integracao', 4);
-    }
-
     match /tabMedi/{docId} {
       allow read: if isSuperUser() || p('d_produto', 1);
       allow create, update: if isSuperUser() || p('d_produto', 2);
@@ -691,15 +661,6 @@ service cloud.firestore {
     }
     match /{path=**}/simplesnacional/{docId} {
       allow read: if isSuperUser() || p('d_fiscal', 1);
-    }
-    match /{path=**}/token6h/{docId} {
-      allow read: if isSuperUser() || p('d_integracao', 1);
-    }
-    match /{path=**}/tokenDuravel/{docId} {
-      allow read: if isSuperUser() || p('d_integracao', 1);
-    }
-    match /{path=**}/tokenMelEnv/{docId} {
-      allow read: if isSuperUser() || p('d_frete', 2);
     }
     match /{path=**}/variacaoMercadoLivre/{docId} {
       allow read: if isSuperUser() || p('d_produto', 1);

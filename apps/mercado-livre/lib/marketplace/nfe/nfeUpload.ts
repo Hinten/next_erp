@@ -267,11 +267,21 @@ export type InvoiceErrorClassification =
  * until someone re-sent the note by hand. As a transient the queue retries it
  * (~30 min window); if ML keeps refusing, the final attempt still stamps the
  * frete, because the upload itself was attempted.
+ *
+ * `unexpected_error_get_billing_info` is the same failure one step earlier: ML
+ * could not read its own billing data (`400 "Unexpected error to get billing
+ * info for shipmentId: …"`). Seen live on 2026-12-28 10:02Z on 2 of 14 uploads
+ * sent within 30 s. One label stayed blocked until an operator re-sent the same
+ * note by hand three hours later, and ML accepted it unchanged.
+ *
+ * ⚠️ Whole codes, never the `unexpected_error` prefix: a code nobody has seen yet
+ * must stay a visible rejection until its meaning is known.
  */
 const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
   'shipment_already_being_processed',
   'internal_error',
   'unexpected_error_post_biller',
+  'unexpected_error_get_billing_info',
 ]);
 
 /**
@@ -279,7 +289,8 @@ const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
  *  - `shipment_invoice_already_saved` → ja-enviado (idempotent success);
  *  - 429 (plain rethrow — the queue's min backoff covers it, no pause doc),
  *    any 5xx, `shipment_already_being_processed`/`internal_error`/
- *    `unexpected_error_post_biller`, network → transient;
+ *    `unexpected_error_post_biller`/`unexpected_error_get_billing_info`,
+ *    network → transient;
  *  - 401 / MercadoLivreReauthRequiredError → reauth;
  *  - every other 4xx (duplicated_fiscal_key, invalid_nfe_cstat,
  *    wrong_invoice_date, wrong_receiver_*, nfe_order_value_divergence,

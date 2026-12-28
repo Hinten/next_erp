@@ -27,6 +27,7 @@ import {
 } from '@delfrance/integrations-mercado-livre';
 import type { MlSizeChart } from '@delfrance/schemas';
 import { mlSizeChartsForConta } from '@delfrance/schemas';
+import { mlChartId } from '@delfrance/schemas/mercado-livre';
 import { tabelaDeMedidasCollection } from '@delfrance/data/admin/collections';
 
 import { TabelaDeMedidasNotFoundError } from './sizeChartSync';
@@ -40,6 +41,23 @@ import {
   SizeChartOperationError,
   chartConflict,
 } from './sizeChartOperation';
+
+/**
+ * The chart id handed to a delete/verify call is not an ML chart id at all.
+ *
+ * Raised before any read: the id is about to become a path segment of the ML
+ * call, and a value of another shape names no chart ML could have issued. The
+ * routes already refuse it with a 400; this is the same rule held at the
+ * function, for a caller that is not a route.
+ *
+ * ⚠️ The message deliberately does not repeat the value.
+ */
+export class SizeChartIdInvalidError extends Error {
+  constructor() {
+    super('Identificador da guia de tamanho inválido.');
+    this.name = 'SizeChartIdInvalidError';
+  }
+}
 
 /** The chart id referenced by a delete/verify call is not on this tabMedi. */
 export class SizeChartNotFoundError extends Error {
@@ -97,6 +115,8 @@ async function beginDeletion(
   chartId: string,
   kind: 'delete' | 'verify',
 ) {
+  // BEFORE any read or reservation — both callers reach ML with this id.
+  if (!mlChartId.safeParse(chartId).success) throw new SizeChartIdInvalidError();
   const list = await readStored(deps.db, deps.integracaoId, tabMediId);
   const index = list.findIndex((chart) => chart.id === chartId);
   if (index < 0) throw new SizeChartNotFoundError(chartId);

@@ -13,6 +13,7 @@ import {
 } from '@delfrance/schemas';
 import {
   conferirAuditoriaDevolucao,
+  consultarDevolucaoNoCanal,
   gravarConferenciaAuditoria,
   listarAuditoriasDevidas,
   registrarCienteAuditoria,
@@ -165,6 +166,7 @@ function resultado(
     referencias: { claimIds: ['5001'], returnSns: [], orderIds: ['2000012345678'] },
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.pedidos,
     motivoIndisponivel: null,
+    temDevolucao: true,
   };
 }
 
@@ -328,6 +330,73 @@ describe('conferirAuditoriaDevolucao', () => {
     );
     expect(out.auditoria?.status).toBe('indisponivel');
     expect(out.auditoria?.motivoIndisponivel).toBe('auditoria-nao-aplicavel');
+  });
+});
+
+describe('consultarDevolucaoNoCanal — a sale with no devolução in the ERP', () => {
+  const VENDA = { integracaoId: 'contaMl', pedidoOrigemId: 'origem1' };
+  function semEntrada(overrides: Parameters<typeof seedValido>[0] = {}) {
+    const { 'pedidos/entrada1': _entrada, ...docs } = seedValido(overrides);
+    return makeDb(docs);
+  }
+  const consultar = (
+    db: Firestore,
+    ler: () => Promise<ResultadoConferenciaAuditoria>,
+    over: { pedido?: typeof VENDA; canal?: 'mercadoLivre' | 'shopee' } = {},
+  ) =>
+    consultarDevolucaoNoCanal(
+      db,
+      over.pedido ?? VENDA,
+      CANAL_AUDITORIA_DEVOLUCAO[over.canal ?? 'mercadoLivre'],
+      ler,
+      { agoraUs: AGORA },
+    );
+
+  it('answers the verdicts, sums the charges, and WRITES NOTHING', async () => {
+    const { db, store } = semEntrada();
+    const antes = structuredClone(store);
+    const ler = vi.fn(() => Promise.resolve(resultado('cobradas', 'afetada')));
+    const r = await consultar(db, ler);
+    expect(r).toMatchObject({
+      ok: true,
+      consulta: {
+        canal: 'mercadoLivre',
+        tarifas: { veredito: 'cobradas', totalCentavos: 2390 },
+        reputacao: { veredito: 'afetada' },
+        conferidoEmUs: AGORA,
+      },
+    });
+    expect(ler).toHaveBeenCalledWith(
+      expect.objectContaining({ entrada: null, numeroPedido: '2000012345678' }),
+    );
+    expect(store).toEqual(antes);
+  });
+
+  it.each([
+    [false, { ok: false, motivo: 'sem-devolucao-no-canal' }],
+    [null, { ok: true, consulta: { temDevolucao: null } }],
+    [true, { ok: true, consulta: { temDevolucao: true } }],
+  ])(
+    'temDevolucao %s: only a proven "no" refuses, the rest reaches the caller',
+    async (temDevolucao, esperado) => {
+      const { db } = semEntrada();
+      const r = await consultar(db, () =>
+        Promise.resolve({ ...resultado('nenhuma'), temDevolucao }),
+      );
+      expect(r).toMatchObject(esperado);
+    },
+  );
+
+  it.each([
+    ['another conta', {}, { pedido: { ...VENDA, integracaoId: 'outra' } }],
+    ["another channel's route", {}, { canal: 'shopee' as const }],
+    ['a sale that does not exist', {}, { pedido: { ...VENDA, pedidoOrigemId: 'sumiu' } }],
+    ['an entrada posing as the sale', { origem: { ehSaida: false } }, {}],
+  ])('refuses %s before asking the provider', async (_nome, overrides, over) => {
+    const { db } = semEntrada(overrides);
+    const ler = vi.fn(() => Promise.resolve(resultado('cobradas')));
+    expect(await consultar(db, ler, over)).toEqual({ ok: false, motivo: 'pedido-nao-importado' });
+    expect(ler).not.toHaveBeenCalled();
   });
 });
 

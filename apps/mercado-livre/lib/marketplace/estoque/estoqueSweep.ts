@@ -63,6 +63,14 @@
  * re-processed rather than skipped (re-enqueues are harmless — the send is
  * verbatim and the next sweep converges).
  *
+ * ---- The monthly pass can MISS its one tick, so an incremental tick catches it
+ * up (`reconciliacaoMensalPendente`). The full pass starts from a single cron tick
+ * a month, and two ordinary things consume that tick: a daily pass still draining
+ * (it starts one hour earlier and resumes FIRST — measured in production at up to
+ * 1,157 of the 1,200 tasks that fit in that hour), and a contained failure such as
+ * a refused token. Without the catch-up the pass was lost for a whole month, with
+ * no error anywhere.
+ *
  * ---- 429 pause gate: the send handler stamps `pausedUntilUs` on the conta's
  * state doc when ML rate-limits it. A sweep tick that finds a live pause SKIPS
  * that conta whole — no ML probe, no discovery, no enqueue — and touches
@@ -115,6 +123,7 @@ import {
   fetchMovimentosDaJanela,
   fetchStockFamilies,
   incrementalWindowMin,
+  isStockReconciliacaoEnabled,
   isStockSyncEnabled,
   maxTasksPerSweep,
   quantidadesAnteriores,
@@ -172,6 +181,43 @@ export function isSlotDaReconciliacao(nowMs: number): boolean {
   }).formatToParts(new Date(nowMs));
   const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? Number.NaN);
   return get('day') === 1 && get('hour') % 24 === 3 && get('minute') < 15;
+}
+
+/** How long after its slot a missed monthly pass is still caught up. */
+const RECONCILIACAO_RECUPERAVEL_MS = 24 * 3_600_000;
+
+/**
+ * Did this conta miss the monthly full pass that should have started at the last
+ * 03:00 America/Sao_Paulo slot on the 1st? True only while the pass is enabled and
+ * the slot is less than {@link RECONCILIACAO_RECUPERAVEL_MS} old.
+ *
+ * `lastReconciliacaoAtUs` is stamped when a full pass COMPLETES, so a stamp before
+ * the slot means this month's pass has not finished. The caller checks for a stored
+ * `continuacao` first: a pass that is still draining is resumed, never restarted.
+ *
+ * The one-day bound keeps the flag's documented meaning: turning it on in the
+ * middle of a month waits for the next 1st instead of force-sending at once.
+ */
+export function reconciliacaoMensalPendente(
+  nowMs: number,
+  stateRaw: Record<string, unknown>,
+): boolean {
+  if (!isStockReconciliacaoEnabled()) return false;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo',
+    hour12: false,
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(new Date(nowMs));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? Number.NaN);
+  const horas = (get('day') - 1) * 24 + (get('hour') % 24) - 3;
+  const desdeOSlotMs =
+    ((horas * 60 + get('minute')) * 60 + get('second')) * 1000 + (Math.floor(nowMs) % 1000);
+  if (!(desdeOSlotMs >= 0 && desdeOSlotMs < RECONCILIACAO_RECUPERAVEL_MS)) return false;
+  const ultimaUs = finiteNumber(stateRaw.lastReconciliacaoAtUs);
+  return ultimaUs == null || ultimaUs < millisToMicros(nowMs - desdeOSlotMs);
 }
 
 /**
@@ -529,7 +575,7 @@ async function sweepConta(
   scheduler: MlStockTaskScheduler,
   fetchFamilies: FetchStockFamilies,
   getMovimentos: MovimentosGetter,
-  mode: StockSweepMode,
+  modoDoTick: StockSweepMode,
   integracaoId: string,
   depositoId: string,
   stateRaw: Record<string, unknown>,
@@ -547,6 +593,19 @@ async function sweepConta(
   // OWN window's work waits for the next tick, which is exactly what keeps the
   // caps meaningful (one tick is never two sweeps' worth of pages).
   const continuacao = parseContinuacao(stateRaw.continuacao);
+  // A missed monthly pass is caught up here, never by the daily tick: that one has
+  // its own window to cover and would only push it another day away.
+  const recuperaMensal =
+    continuacao == null &&
+    modoDoTick === 'incremental' &&
+    reconciliacaoMensalPendente(nowMs, stateRaw);
+  const mode: StockSweepMode = recuperaMensal ? 'reconciliacao' : modoDoTick;
+  if (recuperaMensal) {
+    logger.info(
+      '[mercado-livre] stock-sweep: o passe mensal não rodou no horário dele — este tick o inicia',
+      { integracaoId },
+    );
+  }
   const { changedSinceMs, modo, movimentosDesdeMs } =
     continuacao == null
       ? janelaDoSweep(mode, nowMs, stateRaw)

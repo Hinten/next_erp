@@ -399,6 +399,9 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
     }) => ReactNode;
     formatChip?: (term: string) => string;
     emptyMessage?: string;
+    truncatedMessage?: string;
+    /** Render the resolver's match labels beside the value in this column. */
+    matchLabelColumn?: string;
     toFilters: (term: string) => ReadonlyArray<PipelineFieldFilter>;
     toForcedOrderBy?: (term: string) => { field: string; direction?: 'asc' | 'desc' } | undefined;
     resolveIds?: SearchIdResolver;
@@ -668,6 +671,29 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     [descriptors, virtualFilterFields, presetFilters, fieldOverrides, rankedFilter],
   );
 
+  // Every field a sort may name — what a `?sort=` arriving in the URL (or the
+  // remembered one) is checked against before it reaches the query's
+  // `orderBy`. It must list every way this component can itself produce a
+  // sort, or a link it wrote would stop reopening:
+  //  - a schema column's header (`toggleSort(d.key)`), for EVERY descriptor —
+  //    the column picker can show any of them, whatever is visible now;
+  //  - a virtual column's `sortField` (often a nested path the schema
+  //    descriptors do not list, e.g. `freteInicial.estado`);
+  //  - the `orderBy` prop, which seeds the sort state and so is written to the
+  //    URL from the first render;
+  //  - `meta.defaultQuery.orderBy`, the declared (and indexed) order.
+  // Adding a new source of sort fields means adding it here.
+  const sortFields = useMemo<ReadonlySet<string>>(
+    () =>
+      new Set<string>([
+        ...descriptors.map((d) => d.key),
+        ...virtualColumns.flatMap((v) => (v.sortField ? [v.sortField] : [])),
+        ...(orderBy ? [orderBy.field] : []),
+        ...(defaultQuery?.orderBy ?? []).map((o) => o.field),
+      ]),
+    [descriptors, virtualColumns, orderBy, defaultQuery],
+  );
+
   // URL-synced per-column filters + sort + search term (hydrated from the query
   // string, mirrored back via history.replaceState), plus the per-screen
   // sessionStorage memory that reopens this list where it was last left.
@@ -692,6 +718,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // Only claim `?q=` when this component actually renders the search box;
     // otherwise the param belongs to the page and must survive our URL sync.
     ownsSearch: !!searchConfig,
+    sortFields,
   });
 
   // "Carregar mais": grows the query limit by `resolvedPageSize` per click.
@@ -2349,8 +2376,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
 
           {lookupTruncated && (
             <Text c="dimmed" size="sm">
-              Mais resultados do que o limite da busca — apenas os primeiros foram carregados.
-              Refine o termo.
+              {searchResolve.truncated && searchConfig?.truncatedMessage
+                ? searchConfig.truncatedMessage
+                : 'Mais resultados do que o limite da busca — apenas os primeiros foram carregados. Refine o termo.'}
             </Text>
           )}
 
@@ -2389,6 +2417,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
           {(snap.error || subLookup.error || searchResolve.error) && (
             <Alert color="red" title="Erro ao carregar">
               {(snap.error ?? subLookup.error ?? searchResolve.error)?.message}
+              {searchResolve.error && (
+                <Button size="xs" variant="subtle" onClick={() => setRefreshKey((key) => key + 1)}>
+                  Tentar novamente
+                </Button>
+              )}
             </Alert>
           )}
 
@@ -2548,16 +2581,16 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {rows.length === 0 && (
+                  {rows.length === 0 && !searchResolve.error && (
                     <Table.Tr>
                       <Table.Td
                         colSpan={visibleColumns.length + (selectionEnabled ? 1 : 0)}
                         align="center"
                       >
                         <Text c="dimmed">
-                          {searchTerm && searchConfig?.emptyMessage && !searchResolve.error
-                            ? searchConfig.emptyMessage
-                            : 'Nenhum resultado.'}
+                          {searchResolve.truncated
+                            ? 'Nenhum resultado entre os registros carregados.'
+                            : (searchTerm && searchConfig?.emptyMessage) || 'Nenhum resultado.'}
                         </Text>
                       </Table.Td>
                     </Table.Tr>
@@ -2668,6 +2701,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                           const content = override?.renderCell
                             ? override.renderCell(value as never, row.data)
                             : renderCell(value, d);
+                          const matchLabels =
+                            searchConfig?.matchLabelColumn === d.key
+                              ? searchResolve.labelsById?.get(row.id)
+                              : undefined;
                           // Match what the default renderer treats as empty (it
                           // emits `—` for null/undefined/''), plus the empty array
                           // — `targetsChnfe` is `.default([])` and its override
@@ -2681,6 +2718,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                           return (
                             <Table.Td key={d.key}>
                               {wrapRowLink(d.key, content, emptyValue)}
+                              {matchLabels?.length ? (
+                                <Text c="dimmed" size="xs">
+                                  {matchLabels.join(' · ')}
+                                </Text>
+                              ) : null}
                             </Table.Td>
                           );
                         })}
