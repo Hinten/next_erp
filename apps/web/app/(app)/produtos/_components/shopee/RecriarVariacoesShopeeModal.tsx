@@ -38,7 +38,7 @@ export const FRASE_RECRIACAO_CONTEUDO_SHOPEE =
   'Como em toda republicação, o título e a descrição salvos no ERP também são enviados, e as ' +
   'fotos do anúncio são trocadas pelas do ERP.';
 
-/** Why no tick lets this re-creation through. */
+/** Why no tick lets this re-creation through. `null`: no limit to name, as for a rise. */
 export function fraseDoPrecoBloqueadoShopee(maxQuedaPct: number | null): string {
   const limite = maxQuedaPct === null ? '' : ` (queda máxima de ${String(maxQuedaPct)} %)`;
   return (
@@ -95,6 +95,14 @@ function Confirmacao({
   const algum = (preco: PrecoNaRecriacaoShopee) => resumo.variacoes.some((v) => v.preco === preco);
   const precoBloqueado = algum(PRECO_NA_RECRIACAO_SHOPEE.bloqueado);
   const precisaPermitir = algum(PRECO_NA_RECRIACAO_SHOPEE.autorizar);
+  // The summary carries only the limit on drops, so a blocked rise must not name it.
+  const quedaBloqueada = resumo.variacoes.some(
+    ({ preco, antes, depois }) =>
+      preco === PRECO_NA_RECRIACAO_SHOPEE.bloqueado &&
+      antes?.preco != null &&
+      depois?.preco != null &&
+      depois.preco < antes.preco,
+  );
 
   return (
     <Stack gap="md">
@@ -108,7 +116,12 @@ function Confirmacao({
         <b>{listaDeTiers(resumo.tiersDepois)}</b>. Para ficar igual ao ERP, todas as variações do
         anúncio são trocadas:
       </Text>
-      <Table.ScrollContainer minWidth={560} mah={360}>
+      {/* `maxHeight`, not `mah`: `mah` cuts the table without a scroll. `auto` keeps the bar visible. */}
+      <Table.ScrollContainer
+        minWidth={560}
+        maxHeight={360}
+        scrollAreaProps={{ type: 'auto', offsetScrollbars: true }}
+      >
         <Table withTableBorder verticalSpacing={4}>
           <Table.Thead>
             <Table.Tr>
@@ -143,7 +156,7 @@ function Confirmacao({
       </Text>
       {precoBloqueado ? (
         <Alert color="red" variant="light">
-          {fraseDoPrecoBloqueadoShopee(resumo.maxQuedaPct)}
+          {fraseDoPrecoBloqueadoShopee(quedaBloqueada ? resumo.maxQuedaPct : null)}
         </Alert>
       ) : (
         precisaPermitir && (

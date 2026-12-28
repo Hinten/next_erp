@@ -117,12 +117,38 @@ describe('RecriarVariacoesShopeeModal', () => {
     montar({
       variacoes: [
         variacao({ preco: PRECO_NA_RECRIACAO_SHOPEE.autorizar }),
-        variacao({ produtoId: 'f-2', preco: PRECO_NA_RECRIACAO_SHOPEE.bloqueado }),
+        variacao({
+          produtoId: 'f-2',
+          antes: { nome: 'M', preco: 50, estoque: 1 },
+          depois: { nome: 'M / Verde', preco: 20, estoque: 1 },
+          preco: PRECO_NA_RECRIACAO_SHOPEE.bloqueado,
+        }),
       ],
     });
     expect(permitir()).toBeNull();
     expect(confirmar().hasAttribute('disabled')).toBe(true);
     expect(screen.getByText(/queda máxima de 50 %/)).toBeDefined();
+  });
+
+  it('a blocked RISE is not explained with the limit on drops — even beside an allowed drop', () => {
+    montar({
+      variacoes: [
+        variacao({
+          antes: { nome: 'P', preco: 50, estoque: 1 },
+          depois: { nome: 'P / Verde', preco: 200, estoque: 1 },
+          preco: PRECO_NA_RECRIACAO_SHOPEE.bloqueado,
+        }),
+        variacao({
+          produtoId: 'f-2',
+          antes: { nome: 'M', preco: 50, estoque: 1 },
+          depois: { nome: 'M / Verde', preco: 45, estoque: 1 },
+          preco: PRECO_NA_RECRIACAO_SHOPEE.autorizar,
+        }),
+      ],
+    });
+    expect(screen.getByText(/muda mais do que o limite de segurança permite\./)).toBeDefined();
+    expect(screen.queryByText(/queda máxima/)).toBeNull();
+    expect(confirmar().hasAttribute('disabled')).toBe(true);
   });
 
   it('says when the listing is paused meanwhile, and when it is asking AGAIN — NEAR-MISS: neither on a plain first ask', () => {
