@@ -176,6 +176,17 @@ export function marcadorAmazon(
   };
 }
 
+/**
+ * What two rows of one fault mark together. First the one that is earlier on the page, so `ordem` and
+ * `secao` stay those of the first attribute. One that knows no section comes after one that does.
+ */
+export function unirMarcasAmazon(a: Marca, b: Marca): Marca {
+  const lugar = ({ ordem, secao }: Marca): number => (secao === null ? Infinity : ordem);
+  const [antes, depois] = lugar(b) < lugar(a) ? [b, a] : [a, b];
+  const { ordem, secao } = antes;
+  return { atributos: [...new Set([...antes.atributos, ...depois.atributos])], ordem, secao };
+}
+
 /** What makes a row. `id`, `chave` and the marks are read from it. */
 export type PartesDoProblemaAmazon = Pick<
   ProblemaFichaAmazon,
@@ -255,14 +266,9 @@ function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaF
     const chaves = [...new Set([...igual.chaves, ...problema.chaves])];
     // The text of an old answer says it is old: with one that still counts, that text is wrong.
     const { comoCorrigir, falta, superado } = igual.superado ? problema : igual;
-    // The parent can be of another type, without a field its variations have.
-    const maisMarcas = problema.atributos.length > igual.atributos.length ? problema : igual;
-    const { atributos } = maisMarcas;
-    // With its schema not loaded a listing marks all of them, and only another one knows the section.
-    const { ordem, secao } =
-      [maisMarcas, igual, problema].find((dela) => dela.secao !== null) ?? maisMarcas;
     const atual = { ...comRespostas(igual, [problema]), comoCorrigir, falta, superado };
-    porId.set(problema.id, { ...atual, atributos, ordem, secao, chaves });
+    // The listings can be of two types, and each then marks what its own type has.
+    porId.set(problema.id, { ...atual, ...unirMarcasAmazon(igual, problema), chaves });
   }
   return [...porId.values()];
 }
@@ -322,6 +328,12 @@ function semEco(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFic
   });
 }
 
+/**
+ * A row with no theme speaks of both: a missing level is that same row, also when this listing misses
+ * only one of them. It MARKS only what is missing, since a mark counts as a problem.
+ */
+const DO_TEMA: readonly string[] = ['parentage_level', 'variation_theme'];
+
 /** Puts Amazon's "missing" INTO the rows that already say it, when they cover all it names. */
 function comFaltasDaAmazon(
   problemas: readonly ProblemaFichaAmazon[],
@@ -338,9 +350,10 @@ function comFaltasDaAmazon(
   const deVarios = problemas.filter(({ chave }) => chave === null);
   // Its own row before a shared one, and a shared one only for the listings it speaks of.
   for (const problema of [...deUm, ...deVarios]) {
-    const { falta, id, tipo } = problema;
+    const { atributos, falta, id, tipo } = problema;
     if (tipo === T.amazonFalta || !(falta || DIZEM_QUE_FALTA.has(tipo))) continue;
-    for (const texto of [...marcadosPor(problema), ...doCalculo(problema)]) {
+    const diz = tipo === T.temaAusente ? [...atributos, ...DO_TEMA] : atributos;
+    for (const texto of [...marcadosPor({ ...problema, atributos: diz }), ...doCalculo(problema)]) {
       if (!dizem.has(texto)) dizem.set(texto, id);
     }
   }

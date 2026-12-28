@@ -10,6 +10,7 @@ import {
   TIPO_PROBLEMA_FICHA_AMAZON as T,
   marcadorAmazon,
   novoProblemaAmazon,
+  unirMarcasAmazon,
 } from './problemas';
 import { type NoFichaAmazon, type ProjecaoFichaAmazon, idDoCampoAmazon } from './projecao';
 import {
@@ -186,8 +187,6 @@ export function problemasLocaisAmazon({
             daFamilia: true,
             titulo: 'Tema da variação',
             comoCorrigir: 'Escolha o tema da variação.',
-            // The theme gives both, whichever of them is missing here.
-            marca: marcar(['parentage_level', 'variation_theme']),
             mesma: [],
           },
         );
@@ -268,13 +267,17 @@ export function problemasLocaisAmazon({
 
   const linhas = new Map<string, ProblemaFichaAmazon>();
   /**
-   * The same thing to do in the same place is one row; the errors come before the warnings, so the
-   * first has the highest level. With other words, it is a second row.
+   * The same thing to do in the same place is one row, which marks what each of them does; the errors
+   * come before the warnings, so the first has the highest level. With other words, it is a second row.
    */
   const guardar = (nova: ProblemaFichaAmazon): void => {
     let { id } = nova;
     for (let vez = 2; linhas.has(id); vez += 1) {
-      if (linhas.get(id)?.comoCorrigir === nova.comoCorrigir) return;
+      const igual = linhas.get(id);
+      if (igual?.comoCorrigir === nova.comoCorrigir) {
+        linhas.set(id, { ...igual, ...unirMarcasAmazon(igual, nova) });
+        return;
+      }
       id = `${nova.id}#${vez}`;
     }
     linhas.set(id, { ...nova, id });
