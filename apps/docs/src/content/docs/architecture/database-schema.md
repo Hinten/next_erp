@@ -10,16 +10,15 @@ source of truth — the Firestore rules generator walks it, the data layer resol
 collection paths from it, and this page is drawn from it. If a diagram here ever
 disagrees with `packages/schemas`, **the schema wins** — update the diagram.
 
-There are **63 registered collection domains** (56 named + the 7 marketplace-link
+There are **59 registered collection domains** (52 named + the 7 marketplace-link
 produto subcollections spread in via `PRODUTO_SUBCOLLECTION_DOMAINS`). This page
 groups them into seven functional areas, each with its own ER diagram, preceded
 by a high-level map.
 
-Four of those 56 are **legacy-grant only** — legacy Mercado Livre collections the
-new app reaches solely through the Admin SDK, registered so the generated ruleset
-does not strip access the legacy Flutter client holds on its own project. ⚠️ Since
-there is no dual run (root `CLAUDE.md` rule 8), that grant buys nothing here and is
-pure surface: they come back out with the Flutter decommission (#829); see
+Collections the app reaches solely through the Admin SDK — credential stores and
+inbound notification logs — are **not** registered, so the generated ruleset has
+no block for them and every client is default-denied. They are listed at the end
+of the [Collection reference](#collection-reference); see also
 [Legacy ruleset coverage](/architecture/legacy-rules-coverage/).
 
 ## How to read these diagrams
@@ -389,9 +388,10 @@ erDiagram
 
 Freight integrations are configured in `int_frete`, discriminated by `tipo`
 (the `INTEGRACOES_FRETE` slug). Each config belongs to a fiscal branch and, for
-Melhor Envios, owns an OAuth-token subcollection whose reads require the freight
-**write** bit. A pedido's chosen freight is **embedded** as `freteInicial`
-(a `FreteDoPedido`) — not a subcollection reference.
+Melhor Envios, owns an OAuth-token subcollection that is Admin-SDK-only: it is
+not registered, so no permission bit grants a client access to it. A pedido's
+chosen freight is **embedded** as `freteInicial` (a `FreteDoPedido`) — not a
+subcollection reference.
 
 ```mermaid
 erDiagram

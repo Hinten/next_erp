@@ -730,18 +730,24 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
     });
 
     it('does not yield to the super-user claim (server-owned beats su)', async () => {
-      const su = db(rulesClaimsFromBits((1n << 128n) - 1n));
-      await assertFails(
-        setDoc(doc(su, 'integracao/spid-su-forge'), {
-          nome: 'Amazon',
-          tipo: 8,
-          selling_partner_id: SPID,
-        }),
-      );
+      // ⚠️ Two different callers. `rulesClaimsFromBits` emits only `d_*` claims,
+      // so `todas` holds every permission bit but NOT `su`; the claim that
+      // short-circuits `p(...)` is `su: true`, and it needs legs of its own.
+      const todas = db(rulesClaimsFromBits((1n << 128n) - 1n));
+      const su = () => db({ su: true });
+      const forjado = { nome: 'Amazon', tipo: 8, selling_partner_id: SPID };
+      await assertFails(setDoc(doc(todas, 'integracao/spid-su-forge'), forjado));
+      await assertFails(setDoc(doc(su(), 'integracao/spid-su-forge'), forjado));
       await seed('integracao/spid-su', { nome: 'Amazon', tipo: 8, selling_partner_id: SPID });
       await assertFails(
-        updateDoc(doc(su, 'integracao/spid-su'), { selling_partner_id: 'AYYYYYYYYYYYYY' }),
+        updateDoc(doc(todas, 'integracao/spid-su'), { selling_partner_id: 'AYYYYYYYYYYYYY' }),
       );
+      await assertFails(
+        updateDoc(doc(su(), 'integracao/spid-su'), { selling_partner_id: 'AYYYYYYYYYYYYY' }),
+      );
+      // The near-miss: the same super-user create WITHOUT the field passes, so
+      // the denials above come from the field guard and nothing else.
+      await assertSucceeds(setDoc(doc(su(), 'integracao/spid-su-ok'), { nome: 'Amazon', tipo: 8 }));
     });
   });
 
@@ -802,13 +808,20 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
     });
 
     it('does not yield to the super-user claim (server-owned beats su)', async () => {
-      const su = db(rulesClaimsFromBits((1n << 128n) - 1n));
-      await assertFails(
-        setDoc(doc(su, 'integracao/shop-su-forge'), { nome: 'Shopee', tipo: 5, shop_id: SHOP }),
-      );
+      // ⚠️ Two different callers. `rulesClaimsFromBits` emits only `d_*` claims,
+      // so `todas` holds every permission bit but NOT `su`; the claim that
+      // short-circuits `p(...)` is `su: true`, and it needs legs of its own.
+      const todas = db(rulesClaimsFromBits((1n << 128n) - 1n));
+      const su = () => db({ su: true });
+      const forjado = { nome: 'Shopee', tipo: 5, shop_id: SHOP };
+      await assertFails(setDoc(doc(todas, 'integracao/shop-su-forge'), forjado));
+      await assertFails(setDoc(doc(su(), 'integracao/shop-su-forge'), forjado));
       await seed('integracao/shop-su', { nome: 'Shopee', tipo: 5, shop_id: SHOP });
-      await assertFails(updateDoc(doc(su, 'integracao/shop-su'), { shop_id: 123 }));
-      await assertFails(updateDoc(doc(db({ su: true }), 'integracao/shop-su'), { shop_id: 123 }));
+      await assertFails(updateDoc(doc(todas, 'integracao/shop-su'), { shop_id: 123 }));
+      await assertFails(updateDoc(doc(su(), 'integracao/shop-su'), { shop_id: 123 }));
+      // The near-miss: the same super-user create WITHOUT the field passes, so
+      // the denials above come from the field guard and nothing else.
+      await assertSucceeds(setDoc(doc(su(), 'integracao/shop-su-ok'), { nome: 'Shopee', tipo: 5 }));
     });
   });
 
