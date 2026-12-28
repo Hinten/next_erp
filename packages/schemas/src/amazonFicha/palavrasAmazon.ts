@@ -35,12 +35,13 @@ import { REGRA_FICHA_AMAZON as R } from './regras';
  *   leave the list. A warning.
  */
 
-function bytesUtf8(texto: string): number {
+/** A text's size in UTF-8 bytes. */
+export function bytesUtf8(texto: string): number {
   return new TextEncoder().encode(texto).length;
 }
 
 /** The `selectors` beside the keyword: `[]` when there are none, `null` when they are malformed. */
-function seletoresDe(esquema: ObjetoJson): readonly string[] | null {
+export function seletoresDe(esquema: ObjetoJson): readonly string[] | null {
   const { selectors: seletores = [] } = esquema;
   return ehListaDeTextos(seletores) ? seletores.filter((nome) => nome.trim() !== '') : null;
 }
@@ -126,6 +127,14 @@ export const CONFERENCIAS_AMAZON: readonly Conferencia[] = [
     conferir: (antigos, valor) => (jsonNaLista(valor, antigos) ? {} : null),
   }),
 ];
+
+/** Every value a schema marks as old, from both places the checks here read. */
+export function valoresAntigos(esquema: ObjetoJson): readonly unknown[] {
+  const direto = lerPropria(esquema, 'enumDeprecated');
+  const cicloDeVida = lerPropria(esquema, '$lifecycle');
+  const { enumDeprecated = [] } = ehCicloDeVida(cicloDeVida) ? cicloDeVida : {};
+  return ehLista(direto) ? [...direto, ...enumDeprecated] : enumDeprecated;
+}
 
 /** The check behind the keyword `$lifecycle`. */
 export const CONFERENCIA_LIFECYCLE: Conferencia = conferencia({

@@ -656,6 +656,66 @@ describe('processNfeUploadTask — shipment gate', () => {
     error.mockRestore();
   });
 
+  describe('ACCESS token refused by ML', () => {
+    const recusado = () =>
+      new MercadoLivreReauthRequiredError('refresh_failed', 'invalid access token', 401, {
+        message: 'invalid access token',
+        error: 'unauthorized',
+        status: 401,
+      });
+
+    it.each(['getShipment', 'sendShipmentInvoiceData'] as const)(
+      'on %s: THROWS so the queue retries, and exhausts without stamping the frete',
+      async (metodo) => {
+        const db = new FakeDb();
+        seedNfe(db);
+        seedPedido(db);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const deps = makeDeps(
+          db,
+          makeApi({
+            [metodo]: vi.fn(async () => {
+              throw recusado();
+            }),
+          }),
+        );
+
+        for (let tentativa = 0; tentativa < NFE_UPLOAD_MAX_ATTEMPTS - 1; tentativa++) {
+          await expect(processNfeUploadTask(deps, PAYLOAD, tentativa)).rejects.toMatchObject({
+            tag: 'token-recusado',
+            stampFreteOnExhaust: false,
+          });
+        }
+        expect(await processNfeUploadTask(deps, PAYLOAD, NFE_UPLOAD_MAX_ATTEMPTS - 1)).toEqual({
+          outcome: 'erro-final',
+          motivo: 'token-recusado',
+        });
+        expect(allWrites(db)).toEqual([]);
+        error.mockRestore();
+      },
+    );
+
+    it('any other 401 on the POST is still terminal', async () => {
+      const db = new FakeDb();
+      seedNfe(db);
+      seedPedido(db);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const api = makeApi({
+        sendShipmentInvoiceData: vi.fn(async () => {
+          throw new MercadoLivreReauthRequiredError('refresh_failed', 'sem permissão', 401, {
+            message: 'caller is not authorized',
+            error: 'unauthorized',
+          });
+        }),
+      });
+      expect(await processNfeUploadTask(makeDeps(db, api), PAYLOAD, 0)).toEqual({
+        outcome: 'erro-deterministico',
+        motivo: 'reauth',
+      });
+      error.mockRestore();
+    });
+  });
+
   it('THROWS a TAGGED transient on getShipment 429 (zero writes)', async () => {
     const db = new FakeDb();
     seedNfe(db);
