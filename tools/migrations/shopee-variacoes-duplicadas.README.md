@@ -14,7 +14,7 @@ listing, and Shopee links have no unlink button.
 ## What it deletes
 
 For each `duplicada`: the produto, its `variashopee` link and its `estoques` rows,
-all of them in **one** atomic batch. `onProdutoDeleted` then sweeps the rest (stock
+all of them in **one** transaction. `onProdutoDeleted` then sweeps the rest (stock
 and edit history, tax rows), as when the product screen deletes a variation.
 
 ## When it refuses
@@ -32,7 +32,7 @@ One refusal on one variation stops the whole run.
 | `vinculo-de-outro-anuncio` | Its link points to a listing of another produto                                            |
 | `outro-canal`              | It is linked to another channel, or holds a subcollection the script does not know         |
 | `estoque-reservado`        | A stock row has a reservation                                                              |
-| `em-kit`                   | A kit uses it as a component                                                               |
+| `em-kit`                   | A kit uses it as a component. Checked again inside the delete                              |
 | `em-pedido`                | An order changed since the import names it                                                 |
 
 `ja-removida` is not a refusal. It shows only when **every** target is gone, because
@@ -41,9 +41,9 @@ one run deletes all of them or none. On the very first run it means the ids are 
 ## What it reads
 
 The parent and its children (`produtos.paiId`), each target's subcollections, one
-kit lookup per target (`componentesKitKeys`), and the orders changed since the
-import (`pedidos (ultimaModificacao DESC)`), read again after the delete. Every query
-rides a declared index.
+kit lookup per target (`componentesKitKeys`), repeated inside the delete, and the
+orders changed since the import (`pedidos (ultimaModificacao DESC)`), read again
+after the delete. Every query rides a declared index.
 
 ## Runbook
 
@@ -58,6 +58,10 @@ rides a declared index.
 4. The same command again: every target must say `ja-removida`.
 5. **Import the listing again right away.** Until then its Shopee variations are
    linked to nothing, so a new order would arrive without the product.
+
+If it stops with `REFUSED: a kit began to use …`, somebody saved a kit with a
+duplicate during the run. Nothing was deleted, although the log already lists the
+documents. Change that kit to the original variation and go back to step 2.
 
 If it prints `CHECK BY HAND`, an order arrived during the run: open it and pick the
 right variation.

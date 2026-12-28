@@ -1,4 +1,9 @@
-import type { DocumentSnapshot, Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import type {
+  DocumentSnapshot,
+  Firestore,
+  Query,
+  QueryDocumentSnapshot,
+} from 'firebase-admin/firestore';
 
 import {
   isMainModule,
@@ -29,11 +34,12 @@ import {
  * is the ONE cascade that sweeps what a produto leaves behind (stock history, tax
  * rows, edit history), the same way the product screen deletes a variation.
  *
- * ---- Rule 7: tier 1, in ONE atomic batch. Each produto, Shopee link and stock row
+ * ---- Rule 7: tier 1, in ONE transaction. Each produto, Shopee link and stock row
  * is deleted under the `updateTime` it was decided from, so a sale or an edit in
- * between fails the whole batch and nothing goes. An ORDER is another document, so
- * a precondition cannot cover it: the same orders are read again after the commit,
- * and one that slipped in is printed by id.
+ * between fails the whole delete and nothing goes. A KIT is another document, so the
+ * transaction asks for kits again itself. An ORDER is too, but that read is every
+ * recent order, too wide to hold against live sales: it is repeated after the
+ * commit, and one that slipped in is printed by id.
  */
 
 /**
@@ -62,15 +68,16 @@ interface Lida {
   readonly docs: readonly QueryDocumentSnapshot[];
 }
 
+/** The kits that use a variation. One shape for the decision and for the delete. */
+function kitsCom(db: Firestore, id: string): Query {
+  return db.collection('produtos').where('componentesKitKeys', 'array-contains', id).limit(1);
+}
+
 async function lerDuplicada(db: Firestore, filho: QueryDocumentSnapshot): Promise<Lida> {
   const subcolecoes = (await filho.ref.listCollections()).map((c) => c.id);
   const vinculos = await filho.ref.collection('variashopee').get();
   const estoques = await filho.ref.collection('estoques').get();
-  const kits = await db
-    .collection('produtos')
-    .where('componentesKitKeys', 'array-contains', filho.id)
-    .limit(1)
-    .get();
+  const kits = await kitsCom(db, filho.id).get();
   return {
     duplicada: {
       ...filhoDe(filho),
@@ -109,6 +116,30 @@ async function pedidosQueCitam(
     for (const id of nele) citados.add(id);
   }
   return { lidos: snap.docs.length, pedidos, ids: citados };
+}
+
+/**
+ * Deletes every document or none, and returns the targets a kit uses by now.
+ *
+ * Saving a kit writes only the kit, so no `updateTime` below would notice one saved
+ * after the decision, and `onProdutoDeleted` would then take the component out of
+ * its recipe in silence. Read through `tx`, that save conflicts with the delete.
+ */
+async function apagarSeForaDeKits(
+  db: Firestore,
+  ids: readonly string[],
+  docs: readonly QueryDocumentSnapshot[],
+): Promise<string[]> {
+  return db.runTransaction(async (tx) => {
+    const emKit: string[] = [];
+    for (const id of ids) {
+      if (!(await tx.get(kitsCom(db, id))).empty) emKit.push(id);
+    }
+    if (emKit.length === 0) {
+      for (const doc of docs) tx.delete(doc.ref, { lastUpdateTime: doc.updateTime });
+    }
+    return emKit;
+  });
 }
 
 export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
@@ -173,10 +204,19 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
   // The whole document, and BEFORE the commit: it is the only copy left after
   // `--apply`, and a commit whose answer is lost throws with the documents gone.
   for (const doc of docs) ctx.sink.change(doc.ref.path, 'documento', doc.data(), null);
-  await ctx.writer.commitAtomic((batch) => {
-    for (const doc of docs) batch.delete(doc.ref, { lastUpdateTime: doc.updateTime });
-    return docs.length;
-  });
+  if (ctx.apply) {
+    const emKit = await apagarSeForaDeKits(
+      db,
+      alvos.map((a) => a.id),
+      docs,
+    );
+    if (emKit.length > 0) {
+      for (const id of emKit) ctx.sink.skip(`produtos/${id}`, 'documento', null, 'em-kit');
+      log(`[${NOME}] REFUSED: a kit began to use ${emKit.join(', ')}. Nothing was deleted.`);
+      return { docsScanned: familia.length, docsChanged: 0 };
+    }
+    ctx.writer.registrarCommitExterno(docs.length);
+  }
   log(
     `[${NOME}] ${ctx.apply ? 'deleted' : 'would delete'} ${alvos.length} variations ` +
       `(${docs.length} documents). ${ficam.length} stay.`,

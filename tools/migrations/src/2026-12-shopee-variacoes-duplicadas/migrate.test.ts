@@ -17,11 +17,21 @@ const HORA_MS = 60 * 60 * 1000;
 const uid = (grupo: string, v: string) => `documents/grupoDeVariacoes/${grupo}/variacoes/${v}`;
 
 type Doc = Record<string, unknown>;
+type Resultado = { docs: { ref: { path: string } }[] };
+type Consulta = { get: () => Promise<Resultado> };
 
 /** `store` is path → data. A delete is recorded with its precondition. */
 function fakeDb(
   store: Record<string, Doc>,
-  opcoes: { perde?: string; respostaPerdida?: boolean; noCommit?: () => void } = {},
+  opcoes: {
+    perde?: string;
+    respostaPerdida?: boolean;
+    /** Runs right before the transaction opens: after every read that decided. */
+    antesDaTransacao?: () => void;
+    /** Runs after the callback's reads and before its commit, on the first attempt. */
+    antesDoCommit?: () => void;
+    noCommit?: () => void;
+  } = {},
 ) {
   const apagados: { path: string; lastUpdateTime: unknown }[] = [];
   const consultas: unknown[][] = [];
@@ -83,22 +93,36 @@ function fakeDb(
   }
   const db = {
     collection: colRef,
-    batch: () => {
-      const fila: { path: string; lastUpdateTime: unknown }[] = [];
-      return {
-        delete: (ref: { path: string }, pre: { lastUpdateTime: unknown }) => {
-          fila.push({ path: ref.path, lastUpdateTime: pre.lastUpdateTime });
-        },
-        commit: async () => {
-          if (fila.some((f) => f.path === opcoes.perde)) {
-            throw Object.assign(new Error('stale'), { code: 9 });
-          }
-          for (const f of fila) delete store[f.path];
-          apagados.push(...fila);
-          opcoes.noCommit?.();
-          if (opcoes.respostaPerdida) throw Object.assign(new Error('deadline'), { code: 4 });
-        },
-      };
+    /** Optimistic, like the real one: a query READ THROUGH `tx` that answers differently at the commit runs the callback again. */
+    runTransaction: async (corpo: (tx: unknown) => Promise<unknown>) => {
+      opcoes.antesDaTransacao?.();
+      for (let tentativa = 1; tentativa <= 5; tentativa += 1) {
+        const fila: { path: string; lastUpdateTime: unknown }[] = [];
+        const lidas: { q: Consulta; caminhos: string }[] = [];
+        const caminhosDe = (r: Resultado) => r.docs.map((d) => d.ref.path).join();
+        const resultado = await corpo({
+          get: async (q: Consulta) => {
+            const r = await q.get();
+            lidas.push({ q, caminhos: caminhosDe(r) });
+            return r;
+          },
+          delete: (ref: { path: string }, pre: { lastUpdateTime: unknown }) => {
+            fila.push({ path: ref.path, lastUpdateTime: pre.lastUpdateTime });
+          },
+        });
+        if (tentativa === 1) opcoes.antesDoCommit?.();
+        const agora = await Promise.all(lidas.map(async (l) => caminhosDe(await l.q.get())));
+        if (agora.some((caminhos, i) => caminhos !== lidas[i]!.caminhos)) continue;
+        if (fila.some((f) => f.path === opcoes.perde)) {
+          throw Object.assign(new Error('stale'), { code: 9 });
+        }
+        for (const f of fila) delete store[f.path];
+        apagados.push(...fila);
+        opcoes.noCommit?.();
+        if (opcoes.respostaPerdida) throw Object.assign(new Error('deadline'), { code: 4 });
+        return resultado;
+      }
+      throw Object.assign(new Error('contention'), { code: 10 });
     },
   };
   return { db: db as never, apagados, consultas };
@@ -289,7 +313,41 @@ describe('shopee-variacoes-duplicadas', () => {
     }
   });
 
-  it('⛔ a document changed after it was read fails the whole batch', async () => {
+  it('⛔ a kit that begins to use a target AFTER the check stops the delete, and says so', async () => {
+    // Saving a kit touches the kit alone: no document this script deletes changes.
+    for (const quando of ['antesDaTransacao', 'antesDoCommit'] as const) {
+      saida = [];
+      const store = loja();
+      const { db, apagados } = fakeDb(store, {
+        [quando]: () => {
+          store['produtos/kit'] = { ehKit: true, componentesKitKeys: ['orig-p', DUP_M] };
+        },
+      });
+      const { linhas, resumo, writer } = await rodar(db, true);
+
+      expect(apagados, quando).toEqual([]);
+      expect(store[`produtos/${DUP_P}`], quando).toBeDefined();
+      expect(linhas.filter((l) => l.kind === 'skip')).toEqual([
+        expect.objectContaining({ path: `produtos/${DUP_M}`, reason: 'em-kit' }),
+      ]);
+      expect([resumo.docsChanged, writer.committed], quando).toEqual([0, 0]);
+      expect(saida.at(-1), quando).toContain(`REFUSED: a kit began to use ${DUP_M}`);
+    }
+  });
+
+  it('NEAR-MISS: a kit saved in between with the ORIGINAL variation stops nothing', async () => {
+    const store = loja();
+    const { db, apagados } = fakeDb(store, {
+      antesDoCommit: () => {
+        store['produtos/kit'] = { ehKit: true, componentesKitKeys: ['orig-m', 'orig-p'] };
+      },
+    });
+    const { writer } = await rodar(db, true);
+    expect(apagados).toHaveLength(6);
+    expect(writer.committed).toBe(6);
+  });
+
+  it('⛔ a document changed after it was read fails the whole delete', async () => {
     const store = loja();
     const { db, apagados } = fakeDb(store, { perde: `produtos/${DUP_M}/estoques/e` });
     await expect(rodar(db, true)).rejects.toMatchObject({ code: 9 });
