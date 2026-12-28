@@ -1016,22 +1016,26 @@ function relogioDaDevolucao(e: EntradaAuditoriaShopee): number | null {
 }
 
 /**
+ * Was this metric read whole? No failure, no truncation, no unreadable row (it could be
+ * this order) and a known total — only then does "not listed" mean anything.
+ */
+function metricaLidaPorInteiro(e: EntradaAuditoriaShopee, metricId: number): MetricaLida | null {
+  const leitura = e.metricas.find((m) => m.metricId === metricId)?.leitura;
+  if (leitura?.ok !== true) return null;
+  const { completa, totalConhecido, linhasIlegiveis } = leitura.valor;
+  return completa && totalConhecido && linhasIlegiveis === 0 ? leitura.valor : null;
+}
+
+/**
  * What the metrics show so far, for a `pendente` half. Pure. `naoListada` needs every
- * audited metric read whole: no truncation, no unreadable row (it could be this
- * order) and a known total. ⚠️ Matched by `order_sn` ALONE, not by {@link linhaConta}:
+ * audited metric read whole ({@link metricaLidaPorInteiro}). ⚠️ Matched by `order_sn` ALONE, not by {@link linhaConta}:
  * an order listed for another reason (an NFR type 1/2) does not move the verdict, but
  * "it is in no metric" would be false.
  */
 export function previaReputacao(e: EntradaAuditoriaShopee): PreviaReputacaoAuditoria {
   const naoListada = METRICAS_AUDITADAS.every((id) => {
-    const leitura = e.metricas.find((m) => m.metricId === id)?.leitura;
-    return (
-      leitura?.ok === true &&
-      leitura.valor.completa &&
-      leitura.valor.totalConhecido &&
-      leitura.valor.linhasIlegiveis === 0 &&
-      !leitura.valor.pedidos.some((p) => p.orderSn === e.orderSn)
-    );
+    const lida = metricaLidaPorInteiro(e, id);
+    return lida !== null && !lida.pedidos.some((p) => p.orderSn === e.orderSn);
   });
   return {
     situacao: naoListada
@@ -1139,8 +1143,11 @@ function metricaProvaDevolucao(e: EntradaAuditoriaShopee): boolean {
  * ⚠️ An impact with another possible cause — a cancellation metric, an unexplained
  * negative escrow — is `null`: shown to the operator, but neither a return nor a "no".
  *
- * `false` needs the escrow to have SAID so. An absent `return_order_sn_list` (the only
- * list of an order's returns) or `order_income` is silence, not an empty answer.
+ * `false` needs every source that could have said yes to have been read whole:
+ * - the escrow: an absent `return_order_sn_list` (the only list of an order's returns) or
+ *   `order_income` is silence, a listed return whose id the reader dropped is not "none",
+ *   and an adjustment nobody could classify may be a return charge;
+ * - every return metric. The cancellation ones prove no return, so they do not count here.
  *
  * ⚠️ A CANCELLED order answers `null`, never `false`: a failed delivery coming back
  * to the seller opens no `return_sn`, and it can still cost money.
@@ -1157,8 +1164,12 @@ function temDevolucaoNaShopee(
   if (status === SHOPEE_ORDER_STATUS.toReturn) return true;
   if (!e.escrow.ok) return null;
   const { order_income: income, return_order_sn_list: lista } = e.escrow.valor;
-  if (income !== null && reembolsoNoEscrow(income, tarifasDoEscrow(income))) return true;
-  if (income === null || lista === null) return null;
+  if (income === null) return null;
+  const achadas = tarifasDoEscrow(income);
+  if (reembolsoNoEscrow(income, achadas)) return true;
+  if (lista === null || lista.length > 0 || achadas.ajustesIlegiveis) return null;
+  const metricasDeDevolucao = [...METRICAS_DEVOLUCAO, ...METRICAS_NAO_CUMPRIMENTO];
+  if (metricasDeDevolucao.some((id) => metricaLidaPorInteiro(e, id) === null)) return null;
   // An impact no return explains: shown to the operator, never dropped by a "no".
   if (
     achados.tarifas.itens.length > 0 ||

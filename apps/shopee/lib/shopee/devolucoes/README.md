@@ -757,7 +757,9 @@ devolução is created.
 `temDevolucao` decides between "here is what Shopee shows" and "Shopee shows no
 return" (422 `sem-devolucao-no-canal`). `false` needs the order status and an escrow
 that answers: `order_income` present and `return_order_sn_list` (the only list of an
-order's returns) EMPTY, not absent. A yes needs evidence of a RETURN: a
+order's returns) EMPTY, not absent, with no adjustment left unclassified. It also needs the
+four return metrics (43/92, 3/88) read whole: a failed or truncated one may hold the proof.
+A yes needs evidence of a RETURN: a
 `return_sn`, a return charge, a return metric (43/92, or 3/88 type 3), `TO_RETURN`, or the
 buyer refund debited in the escrow. A cancellation metric (42/91) or an unexplained
 negative escrow is shown but proves none: "could not tell".
