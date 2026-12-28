@@ -4,6 +4,7 @@
  * anything else — no generic catch (repo rule). Callers branch on `instanceof`
  * to map to HTTP responses / re-auth prompts.
  */
+import { tokenErrorSchema } from './types';
 
 /** Base class for every error this package raises. */
 export class MercadoLivreError extends Error {
@@ -188,6 +189,36 @@ export class MercadoLivreReauthRequiredError extends MercadoLivreError {
 }
 
 /**
+ * The two texts ML uses for "this access token is not valid", compared exactly.
+ *
+ * `invalid_token` is the documented code. `invalid access token` is what the live
+ * API answered on 2026-12-25, for a token it had issued moments before: it was not
+ * recognised, so nothing discarded that token and every call kept sending it until
+ * the token's own clock ran out, almost six hours later.
+ */
+const TOKEN_REJECTED_TEXTS: ReadonlySet<string> = new Set([
+  'invalid_token',
+  'invalid access token',
+]);
+
+/**
+ * Did ML refuse the ACCESS token of this call? The client has then already told its
+ * owner to discard that token, so a LATER attempt runs with a new one: unlike every
+ * other reauth error, retrying can fix it.
+ *
+ * False for a dead refresh token (`invalid_grant`, from the OAuth endpoint), for a
+ * missing credential, and for a 401 about permissions or identity. None of those is
+ * cured by a new access token.
+ */
+export function isAccessTokenRejected(err: unknown): err is MercadoLivreReauthRequiredError {
+  if (!(err instanceof MercadoLivreReauthRequiredError) || err.status !== 401) return false;
+  const parsed = tokenErrorSchema.safeParse(err.body);
+  if (!parsed.success) return false;
+  const { error, message } = parsed.data;
+  return [error, message].some((text) => text != null && TOKEN_REJECTED_TEXTS.has(text));
+}
+
+/**
  * A `…/claims/search` query ML documents a **400** for, refused before the
  * request is sent — see `claimSearch.ts` for the rules and their sources.
  *
@@ -204,6 +235,30 @@ export class MercadoLivreClaimSearchParamsError extends MercadoLivreError {
   constructor(message: string) {
     super(message);
     this.name = 'MercadoLivreClaimSearchParamsError';
+  }
+}
+
+/**
+ * An identifier that cannot be ONE path segment of a Mercado Livre URL, refused
+ * before any request is built — see `segmento` in `api.ts` for the accepted
+ * shape.
+ *
+ * ⚠️ Distinct from `MercadoLivreHttpError` for the reason
+ * {@link MercadoLivreClaimSearchParamsError} is: the failure is **ours**, the
+ * request never left this process, and re-sending the same value can never
+ * succeed.
+ *
+ * ⚠️ Carries the parameter's NAME and never its VALUE. The message is logged and
+ * returned to the caller, and a value refused for its characters is exactly the
+ * value not to echo into either.
+ */
+export class MercadoLivrePathParamError extends MercadoLivreError {
+  constructor(
+    /** Which parameter was refused (`'chartId'`, `'itemId'`, …). */
+    readonly param: string,
+  ) {
+    super(`Identificador inválido para o Mercado Livre: ${param}.`);
+    this.name = 'MercadoLivrePathParamError';
   }
 }
 

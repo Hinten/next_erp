@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MOTIVO_RESOLUCAO_RECEITA_KIT } from './receitaKitShopee';
+import { ESTADO_FRETE } from './shared/frete';
 import {
   CANAL_AVISO,
   CANAL_AVISO_LABELS,
   MOTIVO_CONTA_AMAZON,
+  MOTIVO_ENTREGA_COM_PROBLEMA,
   MOTIVO_FRETE_NAO_SUPORTADO_LI,
   MOTIVO_IMPORTACAO_PARADA_AMAZON,
   MOTIVO_IMPORTACAO_PARADA_LI,
@@ -27,6 +29,7 @@ import {
   entradaDeLeitura,
   marcarTodosComoLidos,
   motivoContaAmazonSchema,
+  motivoEntregaComProblemaSchema,
   motivoFreteNaoSuportadoLiSchema,
   motivoImportacaoParadaAmazonSchema,
   motivoImportacaoParadaLiSchema,
@@ -832,6 +835,46 @@ describe('lojaIntegradaPedidoPagoSemEndereco: a paid order whose retries ran out
       params: { loja: 'Conta A', pedido: '165' },
       relogioEvento: 1_789_000_000_123_456,
     });
+  });
+});
+
+describe('entregaComProblema: a Melhor Envio parcel that failed or was interrupted', () => {
+  it('is a tipo, named and labelled', () => {
+    expect(TIPO_AVISO.entregaComProblema).toBe('entregaComProblema');
+    expect(TIPO_AVISO_LABELS.entregaComProblema).toBe('Entrega com problema na transportadora');
+  });
+
+  it('its motivos are the freight states themselves, the constant in step with the enum', () => {
+    expect(motivoEntregaComProblemaSchema.options).toEqual([
+      ESTADO_FRETE.falhaNaEntrega,
+      ESTADO_FRETE.suspenso,
+    ]);
+    expect(Object.values(MOTIVO_ENTREGA_COM_PROBLEMA).sort()).toEqual(
+      [...motivoEntregaComProblemaSchema.options].sort(),
+    );
+  });
+
+  it('NEAR-MISS: a state still on its way, a cancellation and an operator-only state are no motivo', () => {
+    for (const quase of [
+      ESTADO_FRETE.tentandoRealizarEntrega,
+      ESTADO_FRETE.cancelado,
+      ESTADO_FRETE.devolvido,
+      ESTADO_FRETE.enderecoNaoEncontrado,
+      ESTADO_FRETE.objetoExtraviado,
+      'undelivered',
+      'paused',
+    ]) {
+      expect(motivoEntregaComProblemaSchema.safeParse(quase).success, quase).toBe(false);
+    }
+  });
+
+  it('one row per (pedido, motivo): a paused delivery that then fails is a new row', () => {
+    const chave = (entidade: string, janela: string) =>
+      chaveDeAviso({ tipo: TIPO_AVISO.entregaComProblema, entidade, janela });
+    const falhou = chave('ped-1', MOTIVO_ENTREGA_COM_PROBLEMA.falhaNaEntrega);
+    expect(falhou).toBe('entregaComProblema::ped-1:falhaNaEntrega');
+    expect(falhou).not.toBe(chave('ped-1', MOTIVO_ENTREGA_COM_PROBLEMA.suspenso));
+    expect(falhou).not.toBe(chave('ped-2', MOTIVO_ENTREGA_COM_PROBLEMA.falhaNaEntrega));
   });
 });
 

@@ -109,15 +109,15 @@ function ehTipo(argumento: unknown): argumento is string | readonly string[] {
   return typeof argumento === 'string' && TIPOS.has(argumento);
 }
 
-function ehListaComItens(argumento: unknown): argumento is readonly unknown[] {
+export function ehListaComItens(argumento: unknown): argumento is readonly unknown[] {
   return Array.isArray(argumento) && argumento.length > 0;
 }
 
-function ehNumero(argumento: unknown): argumento is number {
+export function ehNumero(argumento: unknown): argumento is number {
   return Number.isFinite(argumento);
 }
 
-function ehPositivo(argumento: unknown): argumento is number {
+export function ehPositivo(argumento: unknown): argumento is number {
   return ehNumero(argumento) && argumento > 0;
 }
 
@@ -204,7 +204,7 @@ function ehUri(texto: string): boolean {
   );
 }
 
-function ehData(texto: string): boolean {
+export function ehData(texto: string): boolean {
   const partes = DATA.exec(texto);
   if (!partes) return false;
   const [ano, mes, dia] = partes.slice(1).map(Number) as [number, number, number];

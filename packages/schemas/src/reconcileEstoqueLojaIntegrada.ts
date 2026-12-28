@@ -50,7 +50,8 @@ import {
  *    on the slice's own read, advance-only (a chain that finds no document starts with a
  *    `create`); its writes of the per-conta documents ride the same batch
  *    (`sincEstoqueLojaIntegrada.ts`, "Writers");
- *  - the `estoque-kits` fan-out holds NO lease and writes ONLY `proximoSlotMs`, the one global
+ *  - the `estoque-kits` fan-out and a large manual push (`POST …/enviar-estoque`), through the ONE
+ *    slot writer, hold NO lease and write ONLY `proximoSlotMs`, the one global
  *    stagger slot every bulk STOCK producer takes (price has its own, `slot-preco`, below):
  *    `create({ proximoSlotMs })` when the document is absent (every other field reads its default,
  *    so no run is implied; `ALREADY_EXISTS` re-reads), otherwise

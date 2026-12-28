@@ -158,6 +158,7 @@ import {
 import { lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { resolverBackend } from '@/lib/http/backendUrl';
 import { filenameFromDisposition } from '@/lib/http/filenameFromDisposition';
 import {
   AmazonBackendError,
@@ -1228,25 +1229,8 @@ export function resolverBackendAmazon(
   protocoloDaPagina: string,
   urlConfigurada: string | undefined,
 ): BackendAmazon {
-  const baseUrl =
-    urlConfigurada === undefined || urlConfigurada.trim() === ''
-      ? DEFAULT_AMAZON_URL
-      : urlConfigurada.trim();
-  let url: URL;
-  try {
-    url = new URL(baseUrl);
-  } catch (err) {
-    // The WHATWG URL parser throws exactly a TypeError on an unparseable input.
-    if (err instanceof TypeError) return { ok: false, motivo: 'url-invalida' };
-    throw err;
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return { ok: false, motivo: 'url-invalida' };
-  }
-  if (protocoloDaPagina === 'https:' && url.protocol === 'http:') {
-    return { ok: false, motivo: 'inseguro' };
-  }
-  return { ok: true, baseUrl };
+  // The rule itself is shared by every channel client: `lib/http/backendUrl.ts`.
+  return resolverBackend(protocoloDaPagina, urlConfigurada, DEFAULT_AMAZON_URL);
 }
 
 export interface EstadoBackendAmazon {

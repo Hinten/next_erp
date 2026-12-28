@@ -25,7 +25,7 @@ import {
 } from '@delfrance/data/admin/collections';
 
 import { invalidateWhatsappConta } from './contaCache';
-import { loadWhatsappContext } from './whatsapp';
+import { WhatsappContaNotConfiguredError, isGraphNodeId, loadWhatsappContext } from './whatsapp';
 
 export type HealthStatus = 'ok' | 'warn' | 'fail' | 'skip';
 
@@ -107,6 +107,19 @@ export async function buildWhatsappHealth(
   const conta = ctx.conta;
   const phoneNumberId = conta.phoneNumberId;
   const wabaId = conta.waba_id ?? null;
+  // Both ids become a path segment of a Graph call below. A stored value that is
+  // not a Graph node id is a misconfigured conta — the same 404 as a missing
+  // one — never an id to probe with. Absent stays "not configured" (a skip).
+  if (phoneNumberId && !isGraphNodeId(phoneNumberId)) {
+    throw new WhatsappContaNotConfiguredError(
+      `Integração ${integracaoId} com phoneNumberId inválido — deve conter apenas dígitos.`,
+    );
+  }
+  if (wabaId && !isGraphNodeId(wabaId)) {
+    throw new WhatsappContaNotConfiguredError(
+      `Integração ${integracaoId} com waba_id inválido — deve conter apenas dígitos.`,
+    );
+  }
   // Inbound-resolution key: failure docs carry the webhook's
   // `metadata.phone_number_id`, which the pipeline matches against `wa_id`
   // (the documented quirk) — NOT against `phoneNumberId`.

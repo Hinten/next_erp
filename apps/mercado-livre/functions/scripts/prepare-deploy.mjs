@@ -2,6 +2,7 @@ import { bundle } from '../build.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { mkdirSync, rmSync, readFileSync, writeFileSync, symlinkSync, existsSync } from 'node:fs';
+import { copyDeployLock, deployManifest } from '../../../../tools/deploy-env/deploy-lock.mjs';
 import { copyDeployEnv } from '../../../../tools/deploy-env/env-files.mjs';
 
 // Builds the deploy artifact for the `mercado-livre` Cloud Functions codebase.
@@ -32,15 +33,12 @@ const region = await bundle(join(deployDir, 'index.js'));
 //    (firebase-admin / firebase-functions). No devDependencies, no `workspace:*`,
 //    no build script, so the gen2 buildpack `npm install` resolves cleanly.
 const realPkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
-const deployPkg = {
-  name: realPkg.name,
-  version: realPkg.version,
-  private: true,
-  type: 'module',
-  main: 'index.js',
-  engines: realPkg.engines,
-  dependencies: realPkg.dependencies,
-};
+const deployPkg = deployManifest(realPkg);
+// The committed lockfile goes in FIRST: a missing or stale one throws here, before
+// the artifact has a package.json, so a refused build is not deployable by hand.
+// With it the cloud `npm ci` installs exactly the committed tree instead of
+// resolving one at deploy time — see tools/deploy-env/deploy-lock.mjs.
+const lock = copyDeployLock('mercado-livre', deployPkg, deployDir);
 writeFileSync(join(deployDir, 'package.json'), JSON.stringify(deployPkg, null, 2) + '\n');
 
 // 2b. Copy the optional runtime env file into the artifact — this is what makes a
@@ -71,5 +69,6 @@ if (existsSync(realNodeModules)) {
 console.log(
   `prepared .deploy/mercado-livre-functions — region=${region}, ` +
     `deps=${Object.keys(realPkg.dependencies).join(', ')}, ` +
+    `lock=${lock.packages} packages, ` +
     `env=${copiedEnv.length ? copiedEnv.join(' + ') : 'none'}`,
 );

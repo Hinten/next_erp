@@ -205,7 +205,10 @@ export function createMercadoPagoApi(config: MercadoPagoApiConfig): MercadoPagoA
 
   return {
     getMe: () => request('GET', '/users/me', mpUserSchema),
-    getPayment: (id) => request('GET', `/v1/payments/${id}`, mpPaymentSchema),
+    // The id is a path SEGMENT here, so it is encoded — as `updatePreference`
+    // below does — and can only ever name a payment, never another resource.
+    getPayment: (id) =>
+      request('GET', `/v1/payments/${encodeURIComponent(String(id))}`, mpPaymentSchema),
     createPreference: (body) =>
       request('POST', '/checkout/preferences', mpPreferenceSchema, {
         body: { schema: mpPreferenceRequestSchema, value: body },

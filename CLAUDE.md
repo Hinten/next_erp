@@ -225,10 +225,10 @@ not "deduplicate" them without changing how required checks are published.
   ⚠️ `apps/example` (the OSS demo) was **deleted** in #1444 — it had drifted out of
   sync with the schemas. A replacement is planned.
 - `nfe` (:3004) · `melhor-envio` (:3005) · `mercado-livre` (:3006) ·
-  `mercado-pago` (:3007) · `whatsapp` (:3008) · `shopee` (:3009) ·
-  `loja-integrada` (:3010) · `amazon` (:3011) — API-only App
-  Hosting backends, **one deployable per channel**, each importing its logic
-  from the matching `packages/integrations/<channel>`.
+  `whatsapp` (:3008) · `shopee` (:3009) · `loja-integrada` (:3010) ·
+  `amazon` (:3011) — API-only App Hosting backends, **one deployable per
+  channel**, each importing its logic from `packages/integrations/<channel>`.
+  ⚠️ `mercado-pago` has no backend: its routes are the `mercadoPagoApi` function.
 - `functions` — **not** a Next app: gen2 Cloud Functions, codebase `storage`;
   also the access-admin callables (`src/access/`, #2264).
 
@@ -297,7 +297,7 @@ can push nothing.
 ```bash
 pnpm install                                # per worktree too; apps read ../../.env.local
 pnpm --filter @delfrance/web dev            # ONE app — prefer this
-pnpm dev                                    # WARNING: 10 dev servers, :3000 + :3003-:3011
+pnpm dev                                    # WARNING: 9 dev servers, :3000 + :3003-:3011
 pnpm turbo run lint typecheck               # before commits
 pnpm format:check                           # a CI gate; `pnpm format` fixes
 pnpm turbo run test
@@ -356,7 +356,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   skill. **New page or form in `apps/web`** → `apps/web/CLAUDE.md`.
 - **New channel webhook or OAuth callback** → its **own app**,
   `apps/<channel>/app/api/{webhooks,oauth}/<channel>/…` — one App Hosting
-  backend per channel. Never in `apps/web`. Heavy work dispatches to a Cloud
+  backend per channel (mercado-pago: functions). Never in `apps/web`. Heavy work dispatches to a Cloud
   Function; the route handler responds 200 fast. For an **inbound notification
   receiver**, build on the shared pipeline (`defineNotificationPipeline` in
   `@delfrance/data/admin/notifications`) via the `webhook-notifications` skill —
@@ -452,15 +452,15 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   7.3.0 is the first firebase-functions whose peer range admits
   `firebase-admin@^14` — lowering it breaks every deploy artifact's plain cloud
   `npm install` (`ERESOLVE`), which no CI lane exercises. ⚠️ The pins are **exact
-  rather than `^` ranges** because a deploy artifact ships **no lockfile**: every
-  `prepare-deploy.mjs` emits `dependencies` verbatim and every
-  `firebase.*.deploy.json` sets `ignore: ["node_modules"]`, so the gen2 buildpack
-  resolves each spec fresh and a range installs whatever is newest **at deploy
-  time** — a version no CI lane ever tested. That is not theoretical:
+  rather than `^` ranges** because each artifact's committed lockfile
+  (`tools/deploy-env/locks/<codebase>/`; run `pnpm functions:lock` after ANY
+  `dependencies` change, or `prepare-deploy.mjs` refuses the build) is generated
+  from them: a range lets a refresh move an SDK to a version no CI lane tested.
+  Before the lockfiles the cloud resolved each spec at deploy time:
   `firebase-functions@7.3.2` moved `express` from `^4.21.0` to `^5.2.1` (an
-  Express **major**, for CVE remediation) in a **patch** release, so under the old
-  `^7.3.0` every function deployed after 2026-07-28 ran Express 5 in production
-  while CI still tested Express 4, with no signal anywhere. A bump is now ten
+  Express **major**) in a **patch** release, so under the old `^7.3.0` every
+  function deployed after 2026-07-28 ran Express 5 in production while CI still
+  tested Express 4, with no signal anywhere. A bump is now ten
   deliberate edits — the catalog plus the nine manifests — and
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails if they drift
   apart or if either spec regains a range. ⚠️ The `^14` **peerDependencies** in
@@ -470,7 +470,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   core, `./react` adds the `react-hooks` warns (plugin supplied by
   `eslint-config-next`, or registered locally as in `packages/ui`), and
   `typeAware(...)` layers the async-correctness rules scoped to the workspace's
-  tsconfig `include`. The 9 Next apps spread base + react + `eslint-config-next`
+  tsconfig `include`. The 8 Next apps spread base + react + `eslint-config-next`
   + `typeAware(...)` with `prettier` LAST; libraries spread base + `typeAware(scoped)`
   + `prettier`. Only `apps/docs` (Astro) and `packages/config-tsconfig` (JSON-only)
   are not linted.
@@ -560,8 +560,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   type — never by the member set, which is not an identity: `'1' | '2'` is both
   `IndIncentivo` and the NF-e engine's `TpAmb`, and matching on the set once
   rewrote `tpImp: '1'` (DANFE layout) to `MOD_BCST.listaNegativa`.
-- Firebase App Hosting deploys **every** Next app — 9 `apphosting.yaml` files for
-  9 Next apps; `firebase.json` has no `hosting` key since `webchat` (the one
+- Firebase App Hosting deploys **every** Next app — 8 `apphosting.yaml` files for
+  8 Next apps; `firebase.json` has no `hosting` key since `webchat` (the one
   static export) was dropped on 2026-09-07. Heavy work goes to Cloud Functions.
   Public legal pages live in `apps/web`'s `app/(legal)/`; broader public portal
   pages remain deferred.
@@ -579,7 +579,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   runtime `dependencies` (every `prepare-deploy.mjs` copies `dependencies`
   verbatim into an artifact that plain cloud `npm install` must resolve), all
   `peerDependencies` (libraries keep broad ranges), `workspace:*` specs, and
-  **`next` in the 9 `apps/*/package.json` that have an `apphosting.yaml`** —
+  **`next` in the 8 `apps/*/package.json` that have an `apphosting.yaml`** —
   an exact literal there, never `catalog:` and never a `^` range. The App
   Hosting buildpack `google.nodejs.firebasenextjs` derives `FRAMEWORK_VERSION`
   from a lockfile it cannot read (`pnpm-lock.yaml`), silently falls back to the
@@ -596,19 +596,18 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   `packages/config-eslint/rules/apphosting-next-pinned.test.js` is that missing
   signal. ⚠️ Those nine artifact
   `dependencies` blocks are literal **and**, for `firebase-admin` +
-  `firebase-functions`, **exact** — no lockfile reaches the cloud, so a range
-  there ships an untested version (see the firebase pins above);
+  `firebase-functions`, **exact** — the deploy lockfile is generated from them,
+  so a range there ships an untested version (see the firebase pins above);
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` enforces it.
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
   "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.7.0`)
   and `firebase-functions` (`7.4.1`). ⚠️ `next` propagates by **copy**, not by
-  reference: the catalog is still where a bump *starts*, but it is **10
-  deliberate edits** — the catalog plus the 9 App Hosting app manifests — and
+  reference: the catalog is still where a bump *starts*, but it is **9
+  deliberate edits** — the catalog plus the 8 App Hosting app manifests — and
   the guard above fails on drift. ⚠️ `packages/ui`'s devDependency is now its
-  **SOLE** remaining `catalog:` consumer — `apps/webchat` was the other, deleted
-  with the webchat widget — which makes that one spec load-bearing: literalise it
+  **SOLE** remaining `catalog:` consumer, which makes that one spec load-bearing: literalise it
   and `cleanupUnusedCatalogs: true` deletes `next: 16.5.1` from the catalog on the
-  next install, leaving the 9 app pins agreeing with nothing. There is no margin
+  next install, leaving the 8 app pins agreeing with nothing. There is no margin
   left; a change that must touch it adds a replacement keeper in the same commit. Do not bump it with `pnpm add` — under `catalogMode: strict`
   that rewrites the spec back to `catalog:`, the exact string that blocks the
   deploy. **`packageManager` is the sole authority for pnpm *in CI*** — corepack

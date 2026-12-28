@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { FirebaseError } from 'firebase/app';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { Alert, Anchor, Button, Center, Paper, Stack, TextInput, Title } from '@mantine/core';
+import { mensagemErroRecuperacao } from '@/lib/auth/authErrorMessage';
 import { getFirebaseAuth } from '@/lib/firebase/client';
 
 export default function RecoverPage() {
@@ -21,7 +22,11 @@ export default function RecoverPage() {
       setSent(true);
     } catch (err) {
       if (err instanceof FirebaseError) {
-        setError(err.message);
+        // Fixed copy keyed on the code — never the SDK's own message. `null`
+        // means the failure must read exactly like a link that was sent.
+        const mensagem = mensagemErroRecuperacao(err.code);
+        if (mensagem === null) setSent(true);
+        else setError(mensagem);
       } else {
         throw err;
       }

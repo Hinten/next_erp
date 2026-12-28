@@ -239,6 +239,13 @@ const BILLER_400_BODY = {
   additional_information: null,
 };
 
+/** The 400 body ML sent on 2026-12-28 when it could not read its billing data. */
+const BILLING_INFO_400_BODY = {
+  ...BILLER_400_BODY,
+  message: 'Unexpected error to get billing info for shipmentId: 123.',
+  error: 'unexpected_error_get_billing_info',
+};
+
 /* ------------------------------- extractTpAmb ------------------------------ */
 
 describe('extractTpAmb', () => {
@@ -647,6 +654,66 @@ describe('processNfeUploadTask — shipment gate', () => {
     expect(result).toEqual({ outcome: 'erro-deterministico', motivo: 'reauth' });
     expect(allWrites(db)).toEqual([]);
     error.mockRestore();
+  });
+
+  describe('ACCESS token refused by ML', () => {
+    const recusado = () =>
+      new MercadoLivreReauthRequiredError('refresh_failed', 'invalid access token', 401, {
+        message: 'invalid access token',
+        error: 'unauthorized',
+        status: 401,
+      });
+
+    it.each(['getShipment', 'sendShipmentInvoiceData'] as const)(
+      'on %s: THROWS so the queue retries, and exhausts without stamping the frete',
+      async (metodo) => {
+        const db = new FakeDb();
+        seedNfe(db);
+        seedPedido(db);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const deps = makeDeps(
+          db,
+          makeApi({
+            [metodo]: vi.fn(async () => {
+              throw recusado();
+            }),
+          }),
+        );
+
+        for (let tentativa = 0; tentativa < NFE_UPLOAD_MAX_ATTEMPTS - 1; tentativa++) {
+          await expect(processNfeUploadTask(deps, PAYLOAD, tentativa)).rejects.toMatchObject({
+            tag: 'token-recusado',
+            stampFreteOnExhaust: false,
+          });
+        }
+        expect(await processNfeUploadTask(deps, PAYLOAD, NFE_UPLOAD_MAX_ATTEMPTS - 1)).toEqual({
+          outcome: 'erro-final',
+          motivo: 'token-recusado',
+        });
+        expect(allWrites(db)).toEqual([]);
+        error.mockRestore();
+      },
+    );
+
+    it('any other 401 on the POST is still terminal', async () => {
+      const db = new FakeDb();
+      seedNfe(db);
+      seedPedido(db);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const api = makeApi({
+        sendShipmentInvoiceData: vi.fn(async () => {
+          throw new MercadoLivreReauthRequiredError('refresh_failed', 'sem permissão', 401, {
+            message: 'caller is not authorized',
+            error: 'unauthorized',
+          });
+        }),
+      });
+      expect(await processNfeUploadTask(makeDeps(db, api), PAYLOAD, 0)).toEqual({
+        outcome: 'erro-deterministico',
+        motivo: 'reauth',
+      });
+      error.mockRestore();
+    });
   });
 
   it('THROWS a TAGGED transient on getShipment 429 (zero writes)', async () => {
@@ -1074,6 +1141,10 @@ describe('processNfeUploadTask — invoice POST outcomes', () => {
       'unexpected_error_post_biller (ML billing-side failure sent as a 400)',
       () => httpErr(400, BILLER_400_BODY),
     ],
+    [
+      'unexpected_error_get_billing_info (ML could not read its billing data)',
+      () => httpErr(400, BILLING_INFO_400_BODY),
+    ],
     ['a network failure', () => new MercadoLivreNetworkError('fetch falhou')],
   ];
   for (const [title, make] of POST_TRANSIENTS) {
@@ -1255,6 +1326,20 @@ describe('classifyInvoiceError', () => {
 
   it('treats unexpected_error_post_biller as transient (the live 400 body shape)', () => {
     expect(classifyInvoiceError(httpErr(400, BILLER_400_BODY))).toEqual({ kind: 'transient' });
+  });
+
+  it('treats unexpected_error_get_billing_info as transient (the live 400 body shape)', () => {
+    expect(classifyInvoiceError(httpErr(400, BILLING_INFO_400_BODY))).toEqual({
+      kind: 'transient',
+    });
+  });
+
+  it('does not extend that to an unknown code of the same family (near-miss)', () => {
+    const desconhecido = { ...BILLING_INFO_400_BODY, error: 'unexpected_error_get_billing' };
+    expect(classifyInvoiceError(httpErr(400, desconhecido))).toEqual({
+      kind: 'deterministic',
+      code: 'unexpected_error_get_billing',
+    });
   });
 
   it('keeps the SAME prose without the biller code deterministic (near-miss)', () => {

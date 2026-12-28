@@ -781,6 +781,18 @@ that is most of it.
 it costs more ML quota than the drift it heals is worth — the other two tiers are
 unaffected.
 
+**A missed tick.** The pass has ONE cron tick a month, and the 02:00 daily pass may
+still be draining at 03:00: a stored `continuacao` always goes first, so the tick
+finishes the daily pass instead. The next incremental tick with nothing left to
+resume then starts the monthly pass, for up to 24 h after the slot; the same happens
+when the 03:00 tick fails. The log line is `o passe mensal não rodou no horário dele`.
+
+⚠️ **While the pass drains, ordinary stock changes wait.** Each 15-minute tick only
+continues it, `maxTasksPerSweep()` tasks at a time, and the incremental window
+restarts afterwards from its cursor, at most `cursorMaxLookbackHours()` back. So size
+the two together: a full re-send that needs longer than the look-back drops the
+oldest changes from the incremental tier.
+
 ⚠️ A conta's **first** reconciliation has no baseline (`lastReconciliacaoAtUs` is
 null), so it force-sends that conta's whole catalogue once and reads no ledger at
 all. Expect exactly one expensive run per conta, then the cheap steady state.
@@ -833,9 +845,8 @@ every full pass, so a family that went invisible after the previous one has all 
 invisible movement after the baseline. What it does **not** cover — documented,
 deliberately not fixed:
 
-- a month whose full pass does not run: the reconciliação flag is off, or its tick is
-  pre-empted by a stored `continuacao` of another mode (`runStockSweep` resumes that
-  continuation and does nothing else that tick);
+- a month whose full pass does not run: the reconciliação flag is off, or nothing
+  could start it in the 24 h after its slot (see "A missed tick" above);
 - drift older than one cycle — the family was already invisible at the previous
   baseline, so the movement before it is outside the sum;
 - movement that nets to zero since the baseline while ML still holds an intermediate
