@@ -27,7 +27,12 @@ CRT 2 and CRT 3 have other rows in NT 2026.005 §2.3 and are not built.
 - `vBCIBSCBS` is required by the v1.02 XSD inside `IBSCBSTot`: `0.00`.
 - **Returns mirror the sale** (NT 2026.005 §2.4): finNFe 4 and crédito 03/06 copy the
   `IBSCBS` of the referenced item, whatever month it is from. A nota de ajuste
-  (finNFe 3) must not carry the group (1307).
+  (finNFe 3) must not carry the group (1307). §2.4 also lists débito 09 (partial
+  refusal, sent by the buyer), a tipo this ERP does not emit.
+- ⚠️ **Government purchases are not built** (`gCompraGov`; no app fills it). In 2027
+  and 2028, with `tpEnteGov = 1` (União), `pIBSSN` must be zero and `pCBSSN` the sum
+  of the two rates (NT notes on UB115c/UB115f). `ibsCbsSimplesDoItem` always gives the
+  ordinary split: teach it this rule before anything fills `gCompraGov`.
 
 ## The rate
 
@@ -40,7 +45,9 @@ Anexo I, 2027–2028: bands 1–5 CBS **15,33 %**, IBS **0,17 %**. RBT12 R$ 1.00
 - ⚠️ **Band 6** (RBT12 above R$ 3.600.000): CBS 34,02 %, IBS by the 5th band's
   formula, nominal rate **18,90 %** from 2027 (19 % before; Anexo II: 29,90 % in
   2027–2028 only). The rate is in `tabelaSimples`; the split is not built, and the
-  effective rate alone cannot tell band 6 from band 5.
+  effective rate alone cannot tell band 6 from bands 4 and 5: a stored `rbt12` above
+  R$ 3.600.000 refuses the nota (`receitaAcimaDaFaixa5`). While the monthly job is off
+  there is none, and only the person who types the rate can know.
 - ⚠️ **2029 on** the IBS share changes every year and differs by band. Refused.
 - ⚠️ **The RBT12 window moved** on 01/01/2027: the 12 months before the month
   *preceding* the period (CGSN 140 art. 21 II "a"). For March 2027: Feb/2026 to
@@ -61,7 +68,7 @@ The rule is pure and shared: `packages/schemas/src/simplesNacional/ibsCbsNaNota.
 refuses; it never guesses a rate.
 
 Settings, all on `filiais/{id}/simplesnacional/default`: `enviarIbsCbsNaNfe`
-(**off** = today's XML), `cAtivSN` (`01`), `aliquotaDeclarada` and its month
+(**off** = today's XML), `cAtivSN` (`01` or `02`, never `90`), `aliquotaDeclarada` and its month
 `competenciaAliquotaDeclarada`.
 `operacao.cAtivSN` overrides the filial's code (`90` on an
 operação that is not taxed).
@@ -69,14 +76,17 @@ operação that is not taxed).
 Both screens exist: the filial's **Simples Nacional** tab and the operação's "Dados
 gerais". The tab judges the values with the emission's own rule
 (`situacaoIbsCbs` → `resolverIbsCbsSimples`) and does not save a state that would
-stop every nota; a rate from another month only warns, because the PGDAS-D prevails
-over the nota (art. 38-A §2-A).
+stop every sale; a rate from another month only warns, because the PGDAS-D prevails
+over the nota (art. 38-A §2-A). `saveSimplesConfig` judges the merged document again
+inside its transaction, and `saveNfeConfig` does not turn the Reforma Tributária on
+while this switch is on.
 
 The emission reads them in `prepararIbsCbsSimples`
 (`apps/nfe/lib/nfe/orchestrator/ibs-cbs-simples.ts`), carried on
 `bundle.ibsCbsSimples`; a refusal is raised in `projetarNota`, before a number is
 used. The XML is `buildIBSCBSSimples` (`tribute/simples.ts`) and `aggregateTotals`,
-which throws when Σ `vItem` ≠ `vNF`.
+which throws when Σ `vItem` ≠ `vNF` — also inside `projetarNota` (`somarNota`), so the
+batch refuses it before a number too.
 
 | Nota | Where its group comes from |
 |---|---|
@@ -86,6 +96,10 @@ which throws when Σ `vItem` ≠ `vNF`.
 | finNFe 3 | none |
 | any other crédito/débito | refused |
 
+- ⚠️ Crédito 03/06 also need #2744: without it the document rules ask for the Reforma
+  Tributária, which this switch forbids, so neither can be emitted.
+- A return reads nothing of today's settings but the switches: no rate, or a year
+  without a split, refuses only what is calculated.
 - A sale that stated nothing gives a return that states nothing. A sale **before
   2027** is known from the chave's `AAMM`, without a read.
 - ⚠️ A **purchase return** (the origin is another company's nota) is refused: §2.4

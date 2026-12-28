@@ -13,8 +13,12 @@
 import {
   ANEXO_SIMPLES,
   C_ATIV_SN,
+  RECUSA_IBS_CBS_SIMPLES_LABELS,
+  competenciaDe,
+  resolverIbsCbsSimples,
   type AnexoSimplesWire,
   type CAtivSN,
+  type RecusaIbsCbsSimples,
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
 
@@ -65,13 +69,36 @@ export class SimplesConfigJaExisteError extends Error {
   }
 }
 
+/**
+ * Thrown when the document this save would produce makes the emission refuse
+ * every sale of the filial. The panel blocks that on screen; this is the case it
+ * cannot see, two people editing different fields that are valid only together
+ * (one clears the rate, the other turns the switch on).
+ */
+export class SimplesConfigRecusadaError extends Error {
+  constructor(readonly motivos: readonly RecusaIbsCbsSimples[]) {
+    super(
+      'Não foi salvo: com o envio do IBS/CBS ligado, nenhuma venda desta filial seria emitida — ' +
+        motivos.map((m) => RECUSA_IBS_CBS_SIMPLES_LABELS[m]).join('; ') +
+        '.',
+    );
+    this.name = 'SimplesConfigRecusadaError';
+  }
+}
+
 export interface SimplesConfigSavePort {
   /**
    * Re-read the config doc and apply `nextFor` atomically. `nextFor` receives
-   * the CURRENT doc (null when absent) and returns the full document to store;
-   * throwing aborts the transaction.
+   * the CURRENT doc (null when absent) and `nfeconfig`'s
+   * `emitirReformaTributaria`, read in the same transaction, and returns the full
+   * document to store; throwing aborts the transaction.
    */
-  update(nextFor: (current: SimplesNacionalConfig | null) => SimplesNacionalConfig): Promise<void>;
+  update(
+    nextFor: (
+      current: SimplesNacionalConfig | null,
+      emitirReformaTributaria: boolean,
+    ) => SimplesNacionalConfig,
+  ): Promise<void>;
   /** Millisecond clock — `ultimaModificacao` is ms on this document. */
   now(): number;
 }
@@ -147,6 +174,11 @@ function documentoInicial(args: SaveSimplesConfigArgs, agora: number): SimplesNa
  * through from the transaction-fresh document, never from the baseline the
  * panel rendered — an apuração that landed while the form sat open must survive
  * the save, not be rolled back to what the screen happened to show.
+ *
+ * ⚠️ The NF-e switch, the rate, the anexo and the Reforma Tributária switch are
+ * valid only in combination, so the RESULT is judged here, with the emission's
+ * own rule, on what the transaction read. The panel's check ran on the document
+ * it rendered. Turning the switch off is always possible.
  */
 export async function saveSimplesConfig(
   port: SimplesConfigSavePort,
@@ -168,9 +200,7 @@ export async function saveSimplesConfig(
     ...(args.cAtivSN !== undefined ? { cAtivSN: args.cAtivSN } : {}),
   };
 
-  await port.update((current) => {
-    const agora = port.now();
-
+  const proximo = (current: SimplesNacionalConfig | null, agora: number): SimplesNacionalConfig => {
     if (baseline === null) {
       // The panel rendered "not configured". Someone creating it first is not a
       // merge conflict — it is a different document than the one being made.
@@ -195,5 +225,17 @@ export async function saveSimplesConfig(
       ...edicoes,
       ultimaModificacao: agora,
     };
+  };
+
+  await port.update((current, emitirReformaTributaria) => {
+    const agora = port.now();
+    const next = proximo(current, agora);
+    const r = resolverIbsCbsSimples({
+      config: next,
+      emitirReformaTributaria,
+      ano: Number(competenciaDe(agora).slice(0, 4)),
+    });
+    if (r.tipo === 'recusado') throw new SimplesConfigRecusadaError(r.motivos);
+    return next;
   });
 }

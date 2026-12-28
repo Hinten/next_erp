@@ -321,6 +321,31 @@ describe('a sale', () => {
     );
   });
 
+  it('an IPI with a fraction of a cent (cStat 1094) stops the pre-flight too, naming the items', async () => {
+    const comIpi = (vIPI: number) =>
+      item('A', 100, 1, {
+        imposto: {
+          ...item('X', 1).imposto,
+          configuracaoIPI: { CST: '50', cEnq: '999', vBC: 100, pIPI: vIPI, vIPI },
+        } as unknown as FiscalItem['imposto'],
+      });
+    const { fs } = ligado();
+    const items = [comIpi(0.335), comIpi(0.335), comIpi(0.335)];
+    const ibsCbsSimples = await prepararIbsCbsSimples(fs, bundle({}), items, false);
+    // The batch reads this verdict BEFORE its transaction commits a número.
+    expect(() => assertNotaBuildable(bundle({ ibsCbsSimples }), items, false)).toThrow(
+      NFeOrchestratorError,
+    );
+    expect(await falhaDe(bundle({}), items, fs)).toMatch(/PED-1.*item\(s\) 1, 2, 3/);
+    // Near-misses: whole cents, and the same fractions with the switch off.
+    const inteiros = [comIpi(0.34), comIpi(0.33), comIpi(0.34)];
+    const comInteiros = await prepararIbsCbsSimples(fs, bundle({}), inteiros, false);
+    expect(
+      assertNotaBuildable(bundle({ ibsCbsSimples: comInteiros }), inteiros, false),
+    ).toBeUndefined();
+    expect(assertNotaBuildable(bundle({}), items, false)).toBeUndefined();
+  });
+
   it('refuses it together with the Reforma Tributária switch', async () => {
     const r = await prepararIbsCbsSimples(ligado().fs, bundle({}), [item('A', 100)], true);
     expect(r).toMatchObject({ tipo: 'recusado' });
@@ -432,6 +457,22 @@ describe('a return mirrors the sale it refers to (NT 2026.005 §2.4)', () => {
     expect(tags(nfeXml, 'vNFTot')).toEqual(['1100.00']);
   });
 
+  it('does not depend on today’s settings: no rate, or a year without a split', async () => {
+    const venda = await vendaAutorizada([item('A', 100)]);
+    const items = [item('A', 100, 1, refDe(venda.chave, 1))];
+    vi.setSystemTime(new Date('2029-01-10T15:00:00Z'));
+    const { fs } = fakeFs({ config: { ...LIGADO, aliquotaDeclarada: null }, notas: [venda] });
+    const { nfeXml } = await gerar(devolucao, items, fs);
+    expect(tags(nfeXml, 'vCBSSN')).toEqual(['1.30', '1.30']);
+    // Near-misses: a sale that day is refused, and so is a return with the
+    // regular regime's switch on.
+    expect(await falhaDe(bundle({}), [item('A', 100)], fs)).toContain('2027 e 2028');
+    expect(await prepararIbsCbsSimples(fs, devolucao, items, true)).toMatchObject({
+      tipo: 'recusado',
+      motivo: expect.stringContaining('desligue "Emitir Reforma Tributária'),
+    });
+  });
+
   it('a partial return takes its share of the values', async () => {
     const venda = await vendaAutorizada([item('A', 100, 3)]);
     const { fs } = fakeFs({ config: LIGADO, notas: [venda] });
@@ -509,8 +550,8 @@ describe('a return mirrors the sale it refers to (NT 2026.005 §2.4)', () => {
 
 /**
  * A crédito 03 may reference only the whole nota, so its items are found in the
- * sale by product code. The document rules still refuse it without the Reforma
- * Tributária in this branch, so these stop at the prepared group.
+ * sale by product code. Without #2744 the document rules refuse it while the
+ * Reforma Tributária is off, so these stop at the prepared group.
  */
 describe('a refused delivery (nota de crédito 03) mirrors the whole sale', () => {
   const credito = (chNFeReferenciadas: string[]) =>

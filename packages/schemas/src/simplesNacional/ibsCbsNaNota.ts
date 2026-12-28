@@ -40,9 +40,9 @@ export interface PartilhaIbsCbs {
  * CGSN 196): CBS 15,33 %, IBS 0,17 % — the same in all five bands.
  *
  * ⚠️ **Band 6 is not here, and the effective rate cannot reveal it**: its range
- * (8,4 % to 11,0 %) lies inside band 5's. There CBS is 34,02 % and IBS follows
- * the 5th band's formula. A company above R$ 3.600.000 in 12 months must not use
- * this switch until band 6 is built; the Simples tab says so.
+ * (8,4 % to 11,0 %) overlaps those of bands 4 and 5. There CBS is 34,02 % and IBS
+ * follows the 5th band's formula. What reveals it is the 12-month revenue, when
+ * the monthly runner has stored one: `receitaAcimaDaFaixa5`.
  *
  * ⚠️ From 2029 the IBS share changes every year and stops being the same in
  * every band, so another year is `null` — refused — instead of the last known
@@ -70,6 +70,10 @@ export const RECUSA_IBS_CBS_SIMPLES = {
   aliquotaForaDoAnexoI: 'aliquotaForaDoAnexoI',
   anexoNaoSuportado: 'anexoNaoSuportado',
   anoSemPartilha: 'anoSemPartilha',
+  /** The stored RBT12 is above band 5: band 6's CBS share is more than double. */
+  receitaAcimaDaFaixa5: 'receitaAcimaDaFaixa5',
+  /** The filial's own code must be a sale's: with 90, every sale would state no tax. */
+  atividadeDaFilialNaoEhVenda: 'atividadeDaFilialNaoEhVenda',
 } as const;
 export type RecusaIbsCbsSimples =
   (typeof RECUSA_IBS_CBS_SIMPLES)[keyof typeof RECUSA_IBS_CBS_SIMPLES];
@@ -82,7 +86,20 @@ export const RECUSA_IBS_CBS_SIMPLES_LABELS: Record<RecusaIbsCbsSimples, string> 
     'a alíquota efetiva informada não existe nas faixas 1 a 5 do Anexo I (4% a 11,875%)',
   anexoNaoSuportado: 'só o Anexo I (comércio) é calculado',
   anoSemPartilha: 'a partilha de IBS/CBS do Simples só está cadastrada para 2027 e 2028',
+  receitaAcimaDaFaixa5:
+    'a receita de 12 meses passou de R$ 3.600.000,00 (6ª faixa), onde a parte da CBS é outra e não é calculada: desligue o envio do IBS/CBS do Simples e fale com a contabilidade',
+  atividadeDaFilialNaoEhVenda:
+    'o código de atividade da filial precisa ser 01 ou 02; use o 90 só no cadastro de uma operação não tributável',
 };
+
+/**
+ * The codes a filial may have as its default: the sales ones. 90 belongs to an
+ * operação; as the default it would send every ordinary sale as not taxable.
+ */
+export const C_ATIV_SN_DA_FILIAL = [
+  C_ATIV_SN.mercadoriaAnexoI,
+  C_ATIV_SN.demaisBensSemIcmsAnexoI,
+] as const satisfies readonly CAtivSN[];
 
 /** The filial's settings this rule reads (a subset of `SimplesNacionalConfig`). */
 export interface ConfigIbsCbsSimples {
@@ -90,6 +107,8 @@ export interface ConfigIbsCbsSimples {
   readonly cAtivSN: CAtivSN;
   readonly anexo: 'I' | 'II';
   readonly aliquotaDeclarada: number | null;
+  /** The 12-month revenue the monthly runner stored; `null` = none computed yet. */
+  readonly rbt12: number | null;
 }
 
 /** What every item of the note shares. */
@@ -137,6 +156,12 @@ export function resolverIbsCbsSimples(args: {
   } else if (!aliquotaCabeNoAnexoI(aliquota)) {
     motivos.push(RECUSA_IBS_CBS_SIMPLES.aliquotaForaDoAnexoI);
   }
+  if (config.rbt12 != null && config.rbt12 > ANEXO_I[4].ate) {
+    motivos.push(RECUSA_IBS_CBS_SIMPLES.receitaAcimaDaFaixa5);
+  }
+  if (!(C_ATIV_SN_DA_FILIAL as readonly CAtivSN[]).includes(config.cAtivSN)) {
+    motivos.push(RECUSA_IBS_CBS_SIMPLES.atividadeDaFilialNaoEhVenda);
+  }
 
   if (motivos.length > 0 || partilha == null || aliquota == null) {
     return { tipo: 'recusado', motivos };
@@ -169,7 +194,11 @@ export const MODO_IBS_CBS_SIMPLES = {
   espelho: 'espelho',
   /** Must not be sent: a nota de ajuste (finNFe 3), NT 2025.002 — cStat 1307. */
   ausente: 'ausente',
-  /** Another nota de crédito/débito: an IBS/CBS adjustment CRT 1 does not make here. */
+  /**
+   * Another nota de crédito/débito: an IBS/CBS adjustment CRT 1 does not make
+   * here. Débito 09 (partial refusal, sent by the buyer) is a mirror too in the
+   * NT, but this ERP does not emit that tipo at all.
+   */
   naoSuportado: 'naoSuportado',
 } as const;
 export type ModoIbsCbsSimples = (typeof MODO_IBS_CBS_SIMPLES)[keyof typeof MODO_IBS_CBS_SIMPLES];
@@ -259,7 +288,7 @@ const CST_TRIBUTADO: Readonly<Record<string, boolean>> = {
   '410': false, // imunidade e não incidência
 };
 
-/** The activity codes calculated here — what the screens offer. 03 and 04 are Anexo II. */
+/** The activity codes calculated here — what an operação may choose. 03 and 04 are Anexo II. */
 export const C_ATIV_SN_CALCULADOS = [
   C_ATIV_SN.mercadoriaAnexoI,
   C_ATIV_SN.demaisBensSemIcmsAnexoI,
