@@ -160,6 +160,7 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const eventId = freshId('evt');
 
     const after = { nome: 'Novo Produto', paiId: null, precos: { l1: { valor: 20 } }, custo: 10 };
+    await db.collection('produtos').doc(produtoId).set(after);
     await recordProdutoModificationAndPropagate(
       db,
       produtoId,
@@ -190,7 +191,11 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const childDiff = freshId('childdiff');
     const eventId = freshId('evt');
 
-    await db.collection('produtos').doc(parentId).set({ nome: 'Pai', paiId: null });
+    // Stored as `after`: the copy reads the parent as it is now, not the event.
+    await db
+      .collection('produtos')
+      .doc(parentId)
+      .set({ nome: 'Pai', paiId: null, precos: { l1: { valor: 20 } } });
     await db
       .collection('produtos')
       .doc(childSame)
@@ -314,6 +319,33 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     );
   });
 
+  it('a late price event propagates the current parent map, never its stale snapshot', async () => {
+    const db = getDb();
+    const parentId = freshId('parent-late');
+    const childId = freshId('child-late');
+    const pai = { nome: 'Pai', paiId: null };
+    const atual = { l1: { valor: 30 } };
+    await db
+      .collection('produtos')
+      .doc(parentId)
+      .set({ ...pai, precos: atual });
+    await db
+      .collection('produtos')
+      .doc(childId)
+      .set({ nome: 'Filho', paiId: parentId, precos: { l1: { valor: 10 } } });
+
+    await recordProdutoModificationAndPropagate(
+      db,
+      parentId,
+      { ...pai, precos: { l1: { valor: 10 } } },
+      { ...pai, precos: { l1: { valor: 20 } } },
+      freshId('evt-late'),
+      EVENT_TIME_MICROS,
+    );
+
+    expect((await db.collection('produtos').doc(childId).get()).data()?.precos).toEqual(atual);
+  });
+
   it('an Admin-SDK child write changing ONLY precos records no entry (echo suppressed)', async () => {
     const db = getDb();
     const childId = freshId('echo');
@@ -397,6 +429,7 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const db = getDb();
     const produtoId = freshId('ttl');
     const eventId = freshId('evt');
+    await db.collection('produtos').doc(produtoId).set({ nome: 'Depois', paiId: null });
 
     await recordProdutoModificationAndPropagate(
       db,
@@ -425,6 +458,7 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const db = getDb();
     const produtoId = freshId('ttlkeep');
     const eventId = freshId('evt');
+    await db.collection('produtos').doc(produtoId).set({ nome: 'P', paiId: null, custo: 12 });
 
     await recordProdutoModificationAndPropagate(
       db,

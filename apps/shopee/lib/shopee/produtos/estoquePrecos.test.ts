@@ -188,6 +188,7 @@ describe('os preços — de onde vêm e para onde vão', () => {
           modelo: { model_id: MODEL_ID, price_info: PRECO_BRL } as unknown as ShopeeModel,
           existente: null,
           vinculoDeOutraFamilia: false,
+          semPar: null,
           link: null,
           estoque: null,
         },

@@ -60,10 +60,21 @@ function storeWith(initial: TokenDuravel | null) {
       current = fresh;
       return fresh;
     }),
+    acquireRefresh: vi.fn(async () => ({ kind: 'acquired' as const })),
+    commitRefresh: vi.fn(async (_owner: string, _spent: string, fresh: TokenDuravel) => {
+      current = fresh;
+      return fresh;
+    }),
+    releaseRefresh: vi.fn(async () => undefined),
     deleteAll: vi.fn(async () => {
       const count = current === null ? 0 : 1;
       current = null;
       return count;
+    }),
+    discardRejected: vi.fn(async (rejected: string, at: number) => {
+      if (current === null || current.access_token !== rejected) return false;
+      current = { ...current, expires_in: at };
+      return true;
     }),
   } satisfies TokenDuravelStore;
 }
@@ -107,6 +118,7 @@ describe('Mercado Livre access-token cache', () => {
     await getCachedAccessToken(SCOPE, store, CONFIG);
     expect(store.loadValid).toHaveBeenCalledTimes(2);
     expect(store.save).not.toHaveBeenCalled();
+    expect(store.commitRefresh).not.toHaveBeenCalled();
   });
 
   it('rejects a cached token exactly at the refresh margin and shares one refresh', async () => {
@@ -121,8 +133,9 @@ describe('Mercado Livre access-token cache', () => {
       ]),
     ).toEqual(['renewed', 'renewed']);
     expect(refresh).toHaveBeenCalledExactlyOnceWith(CONFIG, 'refresh-only-in-store');
-    expect(store.save).toHaveBeenCalledTimes(1);
-    expect(store.save.mock.calls[0]?.[0].refresh_token).toBe('rotated-refresh');
+    expect(store.commitRefresh).toHaveBeenCalledTimes(1);
+    expect(store.commitRefresh.mock.calls[0]?.[1]).toBe('refresh-only-in-store');
+    expect(store.commitRefresh.mock.calls[0]?.[2].refresh_token).toBe('rotated-refresh');
   });
 
   it('keeps the namespace stable for the same Firestore handle', () => {
@@ -199,6 +212,19 @@ describe('Mercado Livre access-token cache', () => {
     expect(await getCachedAccessToken(SCOPE, store, CONFIG, { refresh })).toBe('A');
     expect(store.loadValid).toHaveBeenCalledTimes(2);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes once the refused token is discarded from the durable store too', async () => {
+    const store = storeWith(token('A'));
+    const refresh = vi.fn(async () => RESPONSE);
+    await getCachedAccessToken(SCOPE, store, CONFIG, { refresh });
+
+    await store.discardRejected('A', now);
+    invalidateCachedAccessToken(SCOPE, 'A');
+
+    expect(await getCachedAccessToken(SCOPE, store, CONFIG, { refresh })).toBe('renewed');
+    // The discarded document is still the one whose refresh_token is spent.
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(CONFIG, 'refresh-only-in-store');
   });
 
   it('checks expiry after an awaited load and retries using the current clock', async () => {

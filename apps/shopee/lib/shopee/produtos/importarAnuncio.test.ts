@@ -573,6 +573,90 @@ describe('importarAnuncioShopee — cada recusa vem antes da primeira escrita', 
     expect(db.writes).toEqual([]);
   });
 
+  /** Tamanho na Shopee; no ERP, o mesmo tamanho + as cores dadas. */
+  function semearFamiliaComCor(db: FakeDb, cores: readonly string[]): string[] {
+    semearGrupoCor(db);
+    semearGrupoTamanho(db);
+    const uid = (g: string, v: string) => `documents/grupoDeVariacoes/${g}/variacoes/${v}`;
+    semearPaiComVinculo(db, {
+      grupoDeVariacoesUid: [
+        'documents/grupoDeVariacoes/g-tamanho',
+        'documents/grupoDeVariacoes/g-cor',
+      ],
+    });
+    return cores.map((cor) => {
+      const id = `filho-m-${cor}`;
+      db.seed(`produtos/${id}`, {
+        nome: 'Camiseta Básica M',
+        sku: `CAM-001-M-${cor}`,
+        paiId: PAI_EXISTENTE,
+        grupoDeVariacoesUid: [
+          'documents/grupoDeVariacoes/g-tamanho',
+          'documents/grupoDeVariacoes/g-cor',
+        ],
+        variacoesUid: [uid('g-tamanho', 'v-m'), uid('g-cor', cor)],
+      });
+      return id;
+    });
+  }
+  const anuncioSoDeTamanho = () =>
+    item(
+      { has_model: true },
+      modelos(
+        [{ model_id: MODEL_A, tier_index: [0], model_sku: 'CAM-001-M', price_info: PRECO_BRL }],
+        [{ name: 'Tamanho', option_list: [{ option: 'M', image: null }] }],
+      ),
+    );
+
+  it('só tamanho na Shopee, tamanho + UMA cor no ERP: VINCULA o filho e não cria outro', async () => {
+    const db = new FakeDb();
+    const [filho] = semearFamiliaComCor(db, ['v-azul']);
+    const antes = structuredClone(db.store[`produtos/${filho!}`]!.data);
+
+    await importarAnuncioShopee(deps(db), anuncioSoDeTamanho());
+
+    const daFamilia = Object.entries(db.store)
+      .filter(([p, d]) => /^produtos\/[^/]+$/.test(p) && d?.data.paiId === PAI_EXISTENTE)
+      .map(([p]) => p);
+    expect(daFamilia).toEqual([`produtos/${filho!}`]);
+    const vinculos = Object.entries(db.store).filter(([p]) =>
+      p.startsWith(`produtos/${filho!}/variashopee/`),
+    );
+    expect(vinculos.map(([, d]) => d?.data.model_id)).toEqual([MODEL_A]);
+    // O sku e a cor do ERP ficam: os três campos só preenchem o que está vazio.
+    const depois = db.store[`produtos/${filho!}`]!.data;
+    for (const campo of ['sku', 'variacoesUid', 'grupoDeVariacoesUid']) {
+      expect(depois[campo], campo).toEqual(antes[campo]);
+    }
+  });
+
+  it('a variação RECRIADA na Shopee retoma a linha marcada como ausente, sem uma segunda', async () => {
+    const db = new FakeDb();
+    const [filho] = semearFamiliaComCor(db, ['v-azul']);
+    await importarAnuncioShopee(deps(db), anuncioSoDeTamanho());
+    const linhas = () =>
+      Object.entries(db.store).filter(([p]) => p.startsWith(`produtos/${filho!}/variashopee/`));
+    const [caminho, linha] = linhas()[0]!;
+    Object.assign(linha!.data, { model_id: 999, modeloAusenteEm: 1_700_000_000_000 });
+
+    await importarAnuncioShopee(deps(db), anuncioSoDeTamanho());
+
+    expect(linhas().map(([p, d]) => [p, d?.data.model_id, d?.data.modeloAusenteEm])).toEqual([
+      [caminho, MODEL_A, null],
+    ]);
+  });
+
+  it('`variacoes-nao-casam` — com DUAS cores recusa e não escreve NADA', async () => {
+    const db = new FakeDb();
+    semearFamiliaComCor(db, ['v-azul', 'v-verde']);
+
+    await expect(importarAnuncioShopee(deps(db), anuncioSoDeTamanho())).rejects.toMatchObject({
+      motivo: 'variacoes-nao-casam',
+      itemId: ITEM_ID,
+    });
+    expect(db.writes).toEqual([]);
+  });
+
   it('`taxonomia-em-conflito` — a SEGUNDA perda recusa, e nenhum produto foi escrito', async () => {
     const db = new FakeDb();
     semearGrupoCor(db);

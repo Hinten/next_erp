@@ -224,7 +224,9 @@ import {
   type ProdutoParaPublicar,
 } from './montagemAnuncio';
 import {
+  ORDEM_RELISTAGEM,
   fotoDaTabelaRecusadaPelaShopee,
+  legDeModelosNecessario,
   planejarPublicacao,
   type ContextoPublicacao,
   type FotoDaTabelaDeMedidas,
@@ -234,6 +236,14 @@ import {
 } from './planoPublicacao';
 import { problemaDeErroShopee, problemasDeErroShopee } from './problemasPublicacao';
 import { criarRascunhoShopee } from './rascunho';
+import {
+  SEM_AUTORIZACAO_DE_RECRIACAO,
+  conferirDecisao,
+  decidirModelos,
+  problemasDaPausa,
+  type AutorizacaoDeRecriacao,
+  type ControleDeRecriacao,
+} from './recriarVariacoes';
 import {
   buscaNoPrazoDoEnvio,
   ConflitoDeRascunhoShopeeError,
@@ -314,6 +324,11 @@ export interface PublicarAnuncioDeps {
    * gate vacuous). Inside the object, `agora` is REQUIRED.
    */
   readonly aoVivo?: ControlesDaPublicacaoAoVivo;
+  /**
+   * What the operator allowed when the publish would re-create the listing's
+   * variations. Absent ⇒ {@link SEM_AUTORIZACAO_DE_RECRIACAO}: it only asks.
+   */
+  readonly recriacao?: AutorizacaoDeRecriacao;
 }
 
 /**
@@ -331,7 +346,13 @@ export interface PublicarAnuncioDeps {
  */
 export type PrepararPublicacaoDeps = Omit<
   PublicarAnuncioDeps,
-  'partnerClient' | 'fetchImpl' | 'esperar' | 'hostEmulador' | 'resolvedorDeImagens' | 'aoVivo'
+  | 'partnerClient'
+  | 'fetchImpl'
+  | 'esperar'
+  | 'hostEmulador'
+  | 'resolvedorDeImagens'
+  | 'aoVivo'
+  | 'recriacao'
 >;
 
 /** What the route's body (and the CLI's flags) resolve to. */
@@ -1877,22 +1898,25 @@ const ETAPAS_QUE_SAO_OPERACOES: ReadonlySet<string> = new Set<string>(
  * Which call a Shopee failure happened at, from the error's OWN path.
  *
  * ⚠️ Consulted for the tier/model leg ALONE, and that is the point:
- * `aplicarModelos` owns FIVE calls and answers one result, so the applier cannot
+ * `aplicarModelos` owns SEVEN calls and answers one result, so the applier cannot
  * know which of them refused — while `err.path` does, and it is a string this
  * repo builds. Every other step is one call, so the applier's own cursor is
  * already exact; refining those would MIS-attribute the re-list fallback (whose
  * path segment is `update_item`) to the item write.
  *
- * A segment that is not an etapa member (`unlist_item`, `get_item_base_info`)
- * keeps the fallback.
+ * A segment that is not an etapa member (`get_item_base_info`) keeps the
+ * fallback, and so does an error with no path (the network). `unlist_item` is
+ * the leg's PAUSE.
  */
 function etapaDaFalha(err: unknown, fallback: EtapaPublicacao): EtapaPublicacao {
+  if (err instanceof ShopeePublishRejectedError) return err.etapa;
   if (!(err instanceof ShopeeApiError)) return fallback;
   const segmento =
     err.path
       .split('/')
       .filter((s) => s.length > 0)
       .at(-1) ?? '';
+  if (segmento === 'unlist_item') return ETAPA_PUBLICACAO.pausa;
   return ETAPAS_QUE_SAO_OPERACOES.has(segmento) ? (segmento as EtapaPublicacao) : fallback;
 }
 
@@ -1927,12 +1951,14 @@ class ColetorDeAviso {
  *
  *  1. the pictures — already resolved into the plan (`planoPublicacao.ts`'s
  *     header says why the upload precedes the plan);
+ *  1b. on an update with variations, {@link conferirAntesDeEscrever}: the live
+ *     models are read and every refusal they cause is raised with nothing sent;
  *  2. `add_item` | `update_item`, with the C13 one-shot fiscal retry;
  *  3. **parent write-back #1**, the instant Shopee confirms;
  *  4. `esperar(ESPERA_APOS_ADD_ITEM_MS)` — a create WITH children only;
  *  5–8. `aplicarModelos` (the fresh `get_model_list`, the tier/model writes, the
  *     reconciliation read and the child links);
- *  9. the re-list dance;
+ *  9. the re-list dance, also after a pause of this very publish;
  * 10. the read-back through `lerAnuncioShopee`;
  * 11. **parent write-back #2**, from the read-back alone.
  *
@@ -2004,6 +2030,11 @@ export async function aplicarPublicacao(
   let linkDocId = plano.linkDocId;
   let itemId = plano.itemId;
   let chamadasShopee = 0;
+  let controle: ControleDeRecriacao = {
+    autorizacao: deps.recriacao ?? SEM_AUTORIZACAO_DE_RECRIACAO,
+    statusAntes: null,
+    pausado: false,
+  };
 
   // Read BEFORE the first write: the "first publish only" fields and the
   // violation count are decided from the document as it stands right now.
@@ -2064,6 +2095,15 @@ export async function aplicarPublicacao(
   }
 
   try {
+    /* ---- (1b) the live variations, before anything is written. ---------- */
+    if (plano.ehAtualizacao && itemId !== null && legDeModelosNecessario(plano.modelosEntrada)) {
+      etapa = ETAPA_PUBLICACAO.getModelList;
+      const previa = await conferirAntesDeEscrever(deps, plano, itemId, controle);
+      controle = previa.controle;
+      chamadasShopee += previa.chamadas;
+      etapa = ETAPA_PUBLICACAO.updateItem;
+    }
+
     /* ---- (2) the item write. -------------------------------------------- */
     // A DRAFT's create: the lock must still be OURS immediately before the
     // send — and the SKU the body sends is STAMPED on it there, so a look-up
@@ -2120,20 +2160,29 @@ export async function aplicarPublicacao(
 
     /* ---- (5-8) the tier/model leg, in ONE call. ------------------------- */
     etapa = ETAPA_PUBLICACAO.getModelList;
-    const modelos = await aplicarModelos(deps, plano, itemId, linkDocId);
+    const modelos = await aplicarModelos(deps, plano, itemId, linkDocId, controle);
     // Every step of that leg IS one Shopee call — the derivation is the leg's
     // own `passos`, never a second count here.
-    chamadasShopee += modelos.passos.length;
+    chamadasShopee += modelos.passos.length + modelos.chamadasDeEstoque;
     for (const aviso of modelos.avisos) {
       avisos.juntar(aviso, ETAPA_PUBLICACAO.initTierVariation, { produtoId, itemId });
     }
 
     /* ---- (9) the re-list dance. ---------------------------------------- */
     etapa = ETAPA_PUBLICACAO.relistagem;
+    // A listing this publish paused goes back on sale only if it WAS on sale.
+    const ordemDeRelistagem =
+      plano.relistagem ??
+      (controle.pausado && controle.statusAntes === SHOPEE_ITEM_STATUS.normal
+        ? ORDEM_RELISTAGEM
+        : null);
     const relistagem =
-      plano.relistagem === null
+      ordemDeRelistagem === null
         ? null
-        : await relistar(deps, plano.relistagem, { produtoId, itemId }, avisos);
+        : await relistar(deps, ordemDeRelistagem, { produtoId, itemId }, avisos);
+    // The stock is right and the listing is where it was: a later failure (the
+    // read-back) has nothing to warn about.
+    controle.pausado = false;
     if (relistagem !== null) chamadasShopee += relistagem.chamadas;
 
     /* ---- (10) the read-back — the ONLY state source. -------------------- */
@@ -2234,8 +2283,16 @@ export async function aplicarPublicacao(
     // `falhaPublicacao` stamp is worth writing, and a failure Shopee reported is
     // exactly the class an operator's panel has to show. A Firestore error is
     // NOT one — it would most likely fail the stamp too.
+    if (controle.pausado) {
+      console.error('[shopee/anuncios] a publicação falhou com o anúncio pausado por ela', {
+        produtoId,
+        itemId,
+        etapa,
+        pausaIncerta: controle.pausaIncerta === true,
+      });
+    }
     if (err instanceof ShopeeError) {
-      const problemas = problemasDaFalha(err);
+      const problemas = [...problemasDaFalha(err), ...problemasDaPausa(controle)];
       // The model leg is the ONE step whose exact call the applier cannot know;
       // everywhere else the cursor already is the call.
       const etapaReal = etapa === ETAPA_PUBLICACAO.getModelList ? etapaDaFalha(err, etapa) : etapa;
@@ -2301,9 +2358,49 @@ export async function aplicarPublicacao(
           problemas,
         });
       }
+      // The same answer, plus the one thing the operator must know: any other
+      // class (a rate limit, the network) would reach the screen without it.
+      if (controle.pausado) {
+        throw new ShopeePublishRejectedError({
+          etapa: etapaReal,
+          shopeeCode: falha.erro,
+          produtoId,
+          itemId,
+          problemas,
+          recusadaPelaShopee:
+            err instanceof ShopeePublishRejectedError ? err.recusadaPelaShopee : false,
+        });
+      }
     }
     throw err;
   }
+}
+
+/**
+ * Read the live variations BEFORE the first write and raise whatever they make
+ * impossible: a tier that cannot be authored, a re-creation nobody confirmed, a
+ * sold-out variation that would join a listing on sale. The model leg asks again
+ * on its own reading, because Shopee can change in between.
+ *
+ * `item_status` is read only when a variation has less stock than the shop's
+ * minimum: that is the one case that pauses the listing.
+ */
+async function conferirAntesDeEscrever(
+  deps: PublicarAnuncioDeps,
+  plano: PlanoPublicacao,
+  itemId: number,
+  controle: ControleDeRecriacao,
+): Promise<{ readonly controle: ControleDeRecriacao; readonly chamadas: number }> {
+  const viva = await deps.client.getModelList({ itemId });
+  const decisao = decidirModelos(plano.modelosEntrada, viva, itemId);
+  let lido = controle;
+  if (decisao.faltaEstoque) {
+    const { item_list: linhas } = await deps.client.getItemBaseInfo({ itemIds: [itemId] });
+    const linha = linhas.find((l) => l?.item_id === itemId);
+    lido = { ...controle, statusAntes: linha?.item_status ?? null };
+  }
+  conferirDecisao(decisao, lido, itemId);
+  return { controle: lido, chamadas: decisao.faltaEstoque ? 2 : 1 };
 }
 
 /**

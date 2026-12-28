@@ -79,27 +79,30 @@ import { avisoDeShopee } from '../taxonomia/atributos';
 import {
   type EtapaPublicacao,
   ETAPA_PUBLICACAO,
-  ShopeePublishBlockedError,
-  temProblemaDeBloqueio,
+  MOTIVO_PROBLEMA_PUBLICACAO,
+  ShopeePublishRejectedError,
 } from './errosPublicacao';
 import { sincronizarLinksDeVariacao } from './linkAnuncio';
 import {
   type EntradaDeModelos,
   type PassoPublicacao,
   type PlanoPublicacao,
-  entradaParaTiers,
   legDeModelosNecessario,
   passosDoLegDeModelos,
 } from './planoPublicacao';
+import {
+  type ControleDeRecriacao,
+  conferirDecisao,
+  decidirModelos,
+  enviarEstoqueReal,
+  tirarDaVenda,
+} from './recriarVariacoes';
 import {
   type ArvoreVivaDoItem,
   type ModeloMontado,
   type PlanoDeModelos,
   type TierMontado,
   emPartesDeModelos,
-  montarTiers,
-  problemaDoTetoDeModelos,
-  reconciliarModelos,
   requisicaoDeModelo,
 } from './tiersPublicacao';
 
@@ -108,15 +111,22 @@ import {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The five listing calls this leg owns, and NOTHING else of the client.
+ * The five listing calls this leg owns, plus the pause and the stock send of a
+ * listing with sold-out variations, and NOTHING else of the client.
  *
  * A `Pick` rather than the whole `ShopeeClient`: the ownership table becomes a
  * compile error instead of a convention, and the unit test's double implements
- * five methods instead of forty. `PublicarAnuncioDeps` is assignable as-is.
+ * seven methods instead of forty. `PublicarAnuncioDeps` is assignable as-is.
  */
 export type ClienteDeModelos = Pick<
   ShopeeClient,
-  'getModelList' | 'initTierVariation' | 'updateTierVariation' | 'addModel' | 'updateModel'
+  | 'getModelList'
+  | 'initTierVariation'
+  | 'updateTierVariation'
+  | 'addModel'
+  | 'updateModel'
+  | 'unlistItem'
+  | 'updateStock'
 >;
 
 export interface DepsModelos {
@@ -179,6 +189,8 @@ export interface ResultadoModelos {
   readonly avisos: readonly string[];
   /** What actually ran, derived by the SAME function the plan's `passos` uses. */
   readonly passos: readonly PassoPublicacao[];
+  /** Calls beside `passos`: the pause and the stock of the sold-out variations. */
+  readonly chamadasDeEstoque: number;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -299,21 +311,27 @@ function cruzarPareamento(
  * rethrows. Swallowing one would leave a listing whose models disagree with its
  * links and no record of why.
  *
- * ⚠️ It CAN throw `ShopeePublishBlockedError`: the FRESH tree can make the tier
- * authoring unsendable (a live option position that cannot be read back, an
- * option union past the wire cap, live models plus new ones past the item's
- * ceiling) where the plan's `viva: null` pass saw nothing. The item already
- * exists at that point, so the next publish resumes as an update and runs this
- * leg again — the resumability invariant, not a loss.
+ * ⚠️ It CAN throw `ShopeePublishBlockedError` or `RecriacaoNaoConfirmadaError`:
+ * the applier asked the same questions before `update_item`, and this leg asks
+ * them again on its OWN fresh reading, so it only refuses a listing that changed
+ * at Shopee in between. Nothing of the variations was sent then, and the next
+ * publish runs the leg again.
+ *
+ * ⚠️ A model going out with less stock than the shop's minimum carries the
+ * minimum, so the listing is paused before the first write and the real stock is
+ * sent after the links are bound: a failure on the way leaves it paused, never
+ * overselling, and leaves "Enviar estoque" working. The applier re-lists.
  *
  * @param itemId   the listing id, already confirmed by `add_item`/`update_item`
  * @param linkPaiId the PARENT link document id every child link points at
+ * @param controle what the operator allowed, and whether the listing is on sale
  */
 export async function aplicarModelos(
   deps: DepsModelos,
   plano: PlanoPublicacao,
   itemId: number,
   linkPaiId: string,
+  controle: ControleDeRecriacao,
 ): Promise<ResultadoModelos> {
   const entrada = plano.modelosEntrada;
   if (!legDeModelosNecessario(entrada)) return legaVazia();
@@ -326,29 +344,9 @@ export async function aplicarModelos(
     : null;
 
   /* 2 — re-derive both PURE mappers against it. ----------------------------- */
-  const montagem = montarTiers({ ...entradaParaTiers(entrada), viva });
-  if (temProblemaDeBloqueio(montagem.problemas)) {
-    throw new ShopeePublishBlockedError({
-      produtoId: entrada.produtoPaiId,
-      itemId,
-      problemas: montagem.problemas,
-    });
-  }
-  const planoModelos = reconciliarModelos({
-    montados: montagem.modelos,
-    armazenados: entrada.armazenados,
-    viva,
-    profundidadeNossa: montagem.tiers.length,
-    tiers: montagem.tiers,
-  });
-  const teto = problemaDoTetoDeModelos(planoModelos);
-  if (teto !== null) {
-    throw new ShopeePublishBlockedError({
-      produtoId: entrada.produtoPaiId,
-      itemId,
-      problemas: [teto],
-    });
-  }
+  const decisao = decidirModelos(entrada, viva, itemId);
+  conferirDecisao(decisao, controle, itemId);
+  const { montagem, plano: planoModelos } = decisao;
 
   const padronizadas = padronizadasDeTiers(montagem.tiers);
   const partes = emPartesDeModelos(planoModelos.novos);
@@ -392,6 +390,10 @@ export async function aplicarModelos(
     coletarAviso(avisos, resposta.warning);
     cruzarPareamento(resposta, parte.length, ETAPA_PUBLICACAO.addModel);
   };
+
+  let chamadasDeEstoque = decisao.faltaEstoque
+    ? await tirarDaVenda(deps.client, { produtoId: entrada.produtoPaiId, itemId }, controle)
+    : 0;
 
   /* 3 — the writes, in the ONE order Shopee accepts. ------------------------ */
   if (planoModelos.acao === 'init') {
@@ -491,6 +493,15 @@ export async function aplicarModelos(
   );
   criados += mintagem.criados;
 
+  /* 6 — the real stock of what went out at the shop's minimum. --------------- */
+  if (decisao.faltaEstoque) {
+    chamadasDeEstoque += await enviarEstoqueReal(
+      deps.client,
+      { produtoId: entrada.produtoPaiId, itemId },
+      estoquesReais(montagem.modelos, modelos, itemId),
+    );
+  }
+
   return {
     acao: planoModelos.acao,
     total: modelos.filter((m) => m.model_id > 0).length,
@@ -503,7 +514,42 @@ export async function aplicarModelos(
     ignorados: modelos.filter((m) => !(m.model_id > 0)).length,
     avisos,
     passos,
+    chamadasDeEstoque,
   };
+}
+
+/**
+ * Every variation under the shop's minimum, with the live model it became.
+ *
+ * ⚠️ A variation the reading does not show is a THROW: its model may exist at the
+ * minimum it does not have, and the applier would put the listing back on sale.
+ */
+function estoquesReais(
+  montados: readonly ModeloMontado[],
+  modelos: readonly ShopeeModel[],
+  itemId: number,
+): readonly { readonly modelId: number; readonly estoque: number }[] {
+  return montados.flatMap((m) => {
+    if (m.estoqueReal === undefined) return [];
+    const vivo = modelos.find((v) => v.model_id > 0 && mesmaPosicao(v.tier_index, m.tier_index));
+    if (vivo === undefined) {
+      throw new ShopeePublishRejectedError({
+        etapa: ETAPA_PUBLICACAO.updateStock,
+        shopeeCode: '',
+        produtoId: m.produtoId,
+        itemId,
+        recusadaPelaShopee: false,
+        problemas: [
+          {
+            campo: 'seller_stock',
+            motivo: MOTIVO_PROBLEMA_PUBLICACAO.desconhecido,
+            mensagem: `A Shopee ainda não mostra a variação ${m.produtoId}, então o estoque real dela não foi enviado.`,
+          },
+        ],
+      });
+    }
+    return [{ modelId: vivo.model_id, estoque: m.estoqueReal }];
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -653,5 +699,6 @@ function legaVazia(): ResultadoModelos {
     ignorados: 0,
     avisos: [],
     passos: [],
+    chamadasDeEstoque: 0,
   };
 }

@@ -159,7 +159,7 @@ const NO_MESMO_VALOR: ReadonlySet<string> = new Set([
 const EM_OUTRO_VALOR: ReadonlySet<string> = new Set(['additionalProperties', 'items', 'contains']);
 
 /** The sub-schemas under one keyword, with their paths. `caminho` is the schema that holds it. */
-function subEsquemas(
+export function subEsquemas(
   raiz: unknown,
   palavra: string,
   argumento: unknown,
