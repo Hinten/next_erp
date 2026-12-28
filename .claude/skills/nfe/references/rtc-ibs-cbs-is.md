@@ -285,6 +285,10 @@ RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
 - ⚠️ Na recusa parcial o ajuste pede `refNFe`, mas a RV da NT exige
   `DFeReferenciado` por item (1038): o ERP segue a RV.
 - Débito 06 e 07 continuam exigindo a Reforma Tributária ligada.
+- ⚠️ **Falta no ERP**: o crédito 04 (cl. 4ª, V) e o débito 07 (cl. 3ª, VI) pedem a
+  justificativa em `infAdFisco`. `buildInfAdic` só preenche `infCpl`, e nem o
+  pedido nem a operação têm um campo para ela: a nota sai sem a justificativa e
+  sem aviso.
 
 ### Neste repo (#330)
 
@@ -305,7 +309,7 @@ RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
   det e total não divergem.
 - **Recusado antes do número** (`violacoesDoDocumento`): nota 5/6 sem a Reforma
   Tributária ligada, **exceto crédito 03/04/06** (`notaAjusteDispensaRtc` — ver
-  “Ajuste SINIEF 49/2025” abaixo); com ela ligada, item sem `configuracaoIBSCBS` (tipos de `gIBSCBS`
+  “Ajuste SINIEF 49/2025” acima); com ela ligada, item sem `configuracaoIBSCBS` (tipos de `gIBSCBS`
   comum) ou sem os valores do ajuste (tipos de cClassTrib fixo); e os dois
   tipos que o ERP **não emite** (`tipoAindaNaoEmitido`):
   - **crédito 02** (ZFM): proibido antes de 2029 (1145) e exige

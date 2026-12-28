@@ -642,9 +642,12 @@ describe('violacoesDoDocumento — nota de crédito/débito policy', () => {
   });
 
   it('every other tipo still needs the Reforma Tributária on', () => {
+    // Each finalidade has its own rule: only the crédito one names 03/04/06.
     const recusada = (e: Partial<EntradaRegrasDocumento>) =>
       regras({ ...e, emitRtc: false, anoEmissao: 2030, itens: [ITEM_IBSCBS] }).includes(
-        REGRA_DOCUMENTO.notaAjusteSemReformaTributaria,
+        e.finNFe === 5
+          ? REGRA_DOCUMENTO.notaCreditoSemReformaTributaria
+          : REGRA_DOCUMENTO.notaAjusteSemReformaTributaria,
       );
     expect(
       tpNFCreditoSchema.options.filter((tp) => recusada({ ...CREDITO, tpNFCredito: tp })),

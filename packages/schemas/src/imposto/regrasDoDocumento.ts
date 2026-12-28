@@ -166,11 +166,14 @@ export const REGRA_DOCUMENTO = {
   cClassTribIncompativelComCredito: 'cClassTribIncompativelComCredito',
 
   // ── Policy — what this ERP emits of finNFe 5/6 ──────────────────────────
-  /**
-   * A nota de crédito/débito whose tipo is an IBS/CBS document: the filial must
-   * emit the RTC. Crédito 03/04/06 are not — see `notaAjusteDispensaRtc`.
-   */
+  /** A nota de débito is an IBS/CBS document: the filial must emit the RTC. */
   notaAjusteSemReformaTributaria: 'notaAjusteSemReformaTributaria',
+  /**
+   * The same for a nota de crédito, except 03/04/06 (`notaAjusteDispensaRtc`).
+   * Its own rule because its text names those three: the operator may only have
+   * picked the wrong tipo.
+   */
+  notaCreditoSemReformaTributaria: 'notaCreditoSemReformaTributaria',
   /** Crédito 02 (ZFM) and 05 (sucessão): not emitted — see {@link tipoAindaNaoEmitido}. */
   notaAjusteTipoNaoSuportado: 'notaAjusteTipoNaoSuportado',
   /** Every item of a nota de crédito/débito carries IBS/CBS. */
@@ -398,6 +401,12 @@ export const REGRAS_DOCUMENTO = {
     severidade: B,
     texto:
       'Nota de crédito/débito só é emitida com a Reforma Tributária (IBS/CBS) ativa nesta filial.',
+  },
+  notaCreditoSemReformaTributaria: {
+    cStat: null,
+    severidade: B,
+    texto:
+      'Com a Reforma Tributária (IBS/CBS) desligada nesta filial, só são emitidas notas de crédito dos tipos 03, 04 e 06.',
   },
   notaAjusteTipoNaoSuportado: {
     cStat: null,
@@ -656,7 +665,11 @@ function violacoesDaNotaDeAjuste(e: EntradaRegrasDocumento): ViolacaoDocumento[]
   }
   const out: ViolacaoDocumento[] = [];
   if (!e.emitRtc && !notaAjusteDispensaRtc(e)) {
-    out.push(violacao(REGRA_DOCUMENTO.notaAjusteSemReformaTributaria, null));
+    const regra =
+      e.finNFe === FIN_NFE_OPERACAO.credito
+        ? REGRA_DOCUMENTO.notaCreditoSemReformaTributaria
+        : REGRA_DOCUMENTO.notaAjusteSemReformaTributaria;
+    out.push(violacao(regra, null));
   }
   if (tipoAindaNaoEmitido(e)) {
     out.push(violacao(REGRA_DOCUMENTO.notaAjusteTipoNaoSuportado, null));
