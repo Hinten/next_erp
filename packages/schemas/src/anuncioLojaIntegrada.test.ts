@@ -13,6 +13,7 @@ import {
   fichaInicialLi,
   idAnuncioLi,
   mesmaFichaLi,
+  textoDoLinkLi,
   type FichaAnuncioLi,
 } from './anuncioLojaIntegrada';
 import { CAMPO_PRODUTO_LI } from './comparacaoProdutoLojaIntegrada';
@@ -337,6 +338,30 @@ describe('fichaDesatualizadaLi: an old tab, never a repeated click', () => {
     ['the saved card is gone', 6, null, null, CHEIA, true],
   ])('%s', (_r, vistaEm, guardadaEm, guardada, enviada, esperado) => {
     expect(fichaDesatualizadaLi({ vistaEm, guardadaEm, guardada, enviada })).toBe(esperado);
+  });
+});
+
+describe('textoDoLinkLi: the text typed on a link', () => {
+  const NO_LIMITE = 'x'.repeat(MAX_DESCRICAO_FICHA_LI);
+
+  it.each([
+    ['a text', '<p>minha</p>', true],
+    ['a blank one is a text too', ' ', true],
+    ['of the exact limit', NO_LIMITE, true],
+    ['one character over it', `${NO_LIMITE}x`, false],
+  ])('%s: whole, and whether a card holds it', (_r, texto, cabe) => {
+    expect(textoDoLinkLi({ descricao_html: texto })).toEqual({ texto, cabe });
+    expect(fichaAnuncioLiSchema.safeParse({ descricao: texto }).success).toBe(cabe);
+  });
+
+  it.each([
+    ['no field', {}],
+    ['an empty text', { descricao_html: '' }],
+    ['null', { descricao_html: null }],
+    ['not a text', { descricao_html: 7 }],
+    ['an inherited one', Object.create({ descricao_html: 'herdada' }) as Record<string, unknown>],
+  ])('none: %s', (_r, link) => {
+    expect(textoDoLinkLi(link)).toBeNull();
   });
 });
 

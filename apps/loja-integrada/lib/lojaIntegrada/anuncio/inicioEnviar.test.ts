@@ -1,7 +1,8 @@
 /**
  * The start of an Enviar (master plan step 11), through the Enviar rig: the pre-flight and the card
- * a refused click keeps, a running job, a stale card, an unreadable listing document, two clicks at
- * once, lost writes and a failed enqueue. Every value is invented; nothing here may reach a store.
+ * a refused click keeps, a job that may still resume, a running job, a stale card, an unreadable
+ * listing document, two clicks at once, lost writes and a failed enqueue. Every value is invented;
+ * nothing here may reach a store.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
@@ -26,6 +27,7 @@ import {
   type RigEnviarLi,
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
+import { ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi';
 import { PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS } from './estadoAnuncio';
 
 beforeEach(() => {
@@ -283,19 +285,6 @@ describe('a refused click keeps the typed card', () => {
     expect((await rig.clicarEnviar({ fichaVistaEm: r.fichaEm })).kind).toBe('iniciado');
   });
 
-  it('over a job with no decision for the whole window ⇒ the card moves, that job as it was', async () => {
-    const rig = montar();
-    await rig.clicarEnviar();
-    const antes = rig.bruto();
-    rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
-    tirarNomeDoFilho(rig);
-    const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: AGORA_MS });
-    const fichaEm = AGORA_MS + PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
-    expect(codigos(r)).toEqual(SEM_NOME);
-    expect(r).toMatchObject({ fichaEm });
-    expect(rig.bruto()).toEqual({ ...antes, ficha: OUTRA_FICHA, fichaEm });
-  });
-
   it('a stored card that does not read ⇒ replaced by the typed one', async () => {
     const rig = montar();
     const guardadaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
@@ -304,6 +293,156 @@ describe('a refused click keeps the typed card', () => {
     const r = await rig.clicarEnviar({ ficha: OUTRA_FICHA, fichaVistaEm: guardadaEm });
     expect(codigos(r)).toEqual(SEM_NOME);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, ficha: OUTRA_FICHA });
+  });
+});
+
+describe('a refused click over a job with no decision for the whole window, which may still resume', () => {
+  const SEM_NOME = [CODIGO_RECUSA_ANUNCIO_LI.nomeVazio];
+  /** The job's card and the refused click's: each changes one flag of the main product. */
+  const DO_TRABALHO: FichaAnuncioLi = { ...FICHA_ENVIAR_LI, destaque: true };
+  const RECUSADA: FichaAnuncioLi = { ...FICHA_ENVIAR_LI, usado: true };
+
+  /** An Enviar of `DO_TRABALHO` past its first step, its next task late by the whole window. */
+  async function enviarAtrasado(rig: RigEnviarLi): Promise<void> {
+    expect((await rig.clicarEnviar({ ficha: DO_TRABALHO })).kind).toBe('iniciado');
+    await rig.rodarProxima();
+    rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    expect(rig.lido()).toMatchObject({ estado: E.executando, seq: 1 });
+    expect(rig.pendentes()).toBe(1);
+  }
+
+  /** `RECUSADA` clicked while the variation has no name; the name is back after it. */
+  async function clicarRecusada(rig: RigEnviarLi): Promise<RespostaDoClique> {
+    const corrigir = tirarNomeDoFilho(rig);
+    const r = await rig.clicarEnviar({ ficha: RECUSADA, fichaVistaEm: AGORA_MS });
+    corrigir();
+    return r;
+  }
+
+  /** What each PUT of the main product said of the two flags. */
+  const marcasEnviadas = (rig: RigEnviarLi) =>
+    rig
+      .putsPorId()
+      .filter((put) => put.id === ID_PAI_ANUNCIO_LI)
+      .map(({ corpo: { destaque, usado } }) => ({ destaque, usado }));
+
+  it.each([
+    ['the whole window', 0],
+    ['a whole day more', 24 * 60 * MINUTO_MS],
+  ])(
+    'after %s ⇒ recusado with no card stamp, the document byte for byte as it was, nothing queued',
+    async (_c, aMais) => {
+      const rig = montar();
+      await enviarAtrasado(rig);
+      rig.relogio.agoraMs += aMais;
+      const antes = rig.bruto();
+      const r = await clicarRecusada(rig);
+      expect(codigos(r)).toEqual(SEM_NOME);
+      expect(r).toMatchObject({ fichaEm: null });
+      expect(rig.bruto()).toEqual(antes);
+      expect(rig.pendentes()).toBe(1);
+    },
+  );
+
+  it('⇒ the late job then sends the card it started with, never the refused one', async () => {
+    const rig = montar();
+    await enviarAtrasado(rig);
+    await clicarRecusada(rig);
+    await rig.rodarTudo();
+    expect(marcasEnviadas(rig)).toEqual([{ destaque: true, usado: false }]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      execucao: 'exec-clique-1',
+      ficha: DO_TRABALHO,
+      fichaEm: AGORA_MS,
+    });
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
+
+  it('then the corrected click, from the same page ⇒ iniciado; the late job does nothing, only the new card is sent', async () => {
+    const rig = montar();
+    await enviarAtrasado(rig);
+    await clicarRecusada(rig);
+    const corrigido = await rig.clicarEnviar({ ficha: RECUSADA, fichaVistaEm: AGORA_MS });
+    expect(corrigido).toMatchObject({ kind: 'iniciado', execucao: 'exec-clique-3' });
+    const antes = { doc: rig.bruto(), requisicoes: rig.p.requisicoes.length };
+    expect((await rig.rodarProxima()).tarefa).toMatchObject({ execucao: 'exec-clique-1' });
+    expect(rig.p.requisicoes).toHaveLength(antes.requisicoes);
+    expect(rig.bruto()).toEqual(antes.doc);
+    const rodadas = await rig.rodarTudo();
+    expect(rodadas.map((x) => (x.tarefa as { execucao: string }).execucao)).not.toContain(
+      'exec-clique-1',
+    );
+    expect(marcasEnviadas(rig)).toEqual([{ destaque: false, usado: true }]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ficha: RECUSADA });
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
+
+  it('that job a Pausar ⇒ nothing saved either', async () => {
+    const rig = montar();
+    await enviadoAntes(rig, DO_TRABALHO);
+    expect((await rig.iniciar(ACAO_ANUNCIO_LI.pausar)).kind).toBe('iniciado');
+    rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    const antes = rig.bruto();
+    const r = await clicarRecusada(rig);
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm: null });
+    expect(rig.bruto()).toEqual(antes);
+  });
+
+  it.each([
+    ['a field', { pausas: 'nao-e-um-numero' }],
+    ['the card', { ficha: 'nao-e-uma-ficha' }],
+  ])('%s of that job’s document does not read ⇒ nothing saved either', async (_c, ilegivel) => {
+    const rig = montar();
+    await enviarAtrasado(rig);
+    escreverPorFora(rig, ilegivel);
+    const antes = rig.bruto();
+    const r = await clicarRecusada(rig);
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm: null });
+    expect(rig.bruto()).toEqual(antes);
+  });
+
+  it('that job landing between the click’s read and its save ⇒ judged again, nothing saved over it', async () => {
+    const rig = montar();
+    await enviadoAntes(rig, DO_TRABALHO);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      escreverPorFora(rig, { estado: E.executando, execucao: 'exec-outro' });
+      rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    });
+    const antes = rig.bruto();
+    const r = await clicarRecusada(rig);
+    expect(codigos(r)).toEqual(SEM_NOME);
+    expect(r).toMatchObject({ fichaEm: null });
+    expect(rig.bruto()).toEqual({ ...antes, estado: E.executando, execucao: 'exec-outro' });
+  });
+
+  it.each([E.concluido, E.erro, E.simulado])(
+    '⚠️ NEAR-MISS: that job ended `%s` ⇒ the typed card saved',
+    async (estado) => {
+      const rig = montar();
+      await enviarAtrasado(rig);
+      escreverPorFora(rig, { estado });
+      const antes = rig.bruto();
+      const fichaEm = rig.relogio.agoraMs;
+      const r = await clicarRecusada(rig);
+      expect(codigos(r)).toEqual(SEM_NOME);
+      expect(r).toMatchObject({ fichaEm });
+      expect(rig.bruto()).toEqual({ ...antes, ficha: RECUSADA, fichaEm });
+    },
+  );
+
+  it('⚠️ NEAR-MISS: a document that never ran, as old ⇒ the typed card saved', async () => {
+    const rig = montar();
+    const corrigir = tirarNomeDoFilho(rig);
+    await rig.clicarEnviar({ ficha: DO_TRABALHO });
+    corrigir();
+    expect(rig.lido()).toMatchObject({ estado: E.rascunho, execucao: null });
+    rig.relogio.agoraMs += PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    const fichaEm = rig.relogio.agoraMs;
+    expect(await clicarRecusada(rig)).toMatchObject({ kind: 'recusado', fichaEm });
+    expect(rig.lido()).toMatchObject({ estado: E.rascunho, ficha: RECUSADA, fichaEm });
   });
 });
 

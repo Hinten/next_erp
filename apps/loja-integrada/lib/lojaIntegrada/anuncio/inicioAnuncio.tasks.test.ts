@@ -348,6 +348,7 @@ describe.skipIf(!EMULATED || !TASKS)('an Enviar and an unlink over the real Fire
       apagados: 2,
       mantidos: 0,
       fichaSalva: true,
+      textosPerdidos: 0,
       avisosFechados: 0,
     });
     expect([await link(RAIZ), await link(FILHO)]).toEqual([[], []]);

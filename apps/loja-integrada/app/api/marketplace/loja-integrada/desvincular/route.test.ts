@@ -245,7 +245,13 @@ describe('POST …/desvincular — the unlink', () => {
       corpo: { apagados: 3 },
       cache: 'no-store',
       linhas: [
-        linha('desvinculado', { apagados: 3, mantidos: 0, fichaSalva: true, avisosFechados: 0 }),
+        linha('desvinculado', {
+          apagados: 3,
+          mantidos: 0,
+          fichaSalva: true,
+          textosPerdidos: 0,
+          avisosFechados: 0,
+        }),
       ],
     });
     expect(respostaDesvincularLiSchema.parse(r.corpo)).toEqual(r.corpo);
@@ -263,11 +269,37 @@ describe('POST …/desvincular — the unlink', () => {
           apagados: 1,
           mantidos: 0,
           fichaSalva: false,
+          textosPerdidos: 0,
           avisosFechados: 0,
         }),
       ],
     });
     expect(apagados()).toEqual([LINK_A]);
+  });
+
+  it('⚠️ a typed text kept and another lost ⇒ the line counts the lost one; no text in the line or in the answer', async () => {
+    mexer(LINK_DA_RAIZ, { descricao_html: '<p>texto guardado</p>' });
+    seedLinkFilho(db, RAIZ, '600', CONTA, 600, {
+      paiProdutoIntegradaId: null,
+      descricao_html: '<p>texto perdido</p>',
+    });
+    const r = await pedir(corpo());
+    expect(r).toEqual({
+      status: 200,
+      corpo: { apagados: 4 },
+      cache: 'no-store',
+      linhas: [
+        linha('desvinculado', {
+          apagados: 4,
+          mantidos: 0,
+          fichaSalva: true,
+          textosPerdidos: 1,
+          avisosFechados: 0,
+        }),
+      ],
+    });
+    expect(JSON.stringify(r)).not.toMatch(/texto (guardado|perdido)/);
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>texto guardado</p>' });
   });
 
   it('what a whole unlink reads and writes: every produto’s links once, one write per link, the card and each open alert', async () => {
@@ -307,7 +339,13 @@ describe('POST …/desvincular — the unlink', () => {
     });
     const r = await pedir(corpo());
     expect(r.linhas).toEqual([
-      linha('desvinculado', { apagados: 3, mantidos: 0, fichaSalva: true, avisosFechados: 2 }),
+      linha('desvinculado', {
+        apagados: 3,
+        mantidos: 0,
+        fichaSalva: true,
+        textosPerdidos: 0,
+        avisosFechados: 2,
+      }),
     ]);
   });
 
