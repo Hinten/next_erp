@@ -388,7 +388,7 @@ describe('POST …/enviar-estoque — the push', () => {
 
   it('400 LI_SELECAO_EXCEDE_LIMITE (limite, encontrados) for a family over the bound — nothing listed or enqueued', async () => {
     db.seed('produtos/grande', { nome: 'G', paiId: null, integracoesComProduto: [CONTA] });
-    for (let i = 0; i < 40; i += 1) {
+    for (let i = 0; i < 105; i += 1) {
       db.seed(`produtos/g${String(i)}`, {
         nome: 'x',
         paiId: 'grande',
@@ -400,25 +400,86 @@ describe('POST …/enviar-estoque — the push', () => {
     const envelope = erroContaLojaIntegradaSchema.parse(await corpoDe(res));
     expect(envelope).toMatchObject({
       code: CODIGO_ERRO_LI.selecaoExcedeLimite,
-      limite: 30,
-      encontrados: 31,
+      limite: 100,
+      encontrados: 101,
     });
     expect(db.consultas.filter((c) => c.colecao.endsWith('/produtolojaintegrada'))).toEqual([]);
     expect(h.tarefas).toEqual([]);
   });
 
-  it('ONE structured INFO line per answer, ids and counts only — nothing on the console', async () => {
-    seedFamilia(db);
+  /** The route's own lines while `acao` runs. */
+  async function linhasDaRota(acao: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
     const escritas: string[] = [];
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((t) => {
       escritas.push(String(t));
       return true;
     });
-    await post(corpo());
-    stdout.mockRestore();
-    const linhas = escritas
+    try {
+      await acao();
+    } finally {
+      stdout.mockRestore();
+    }
+    return escritas
       .filter((l) => l.includes('[loja-integrada/enviar-estoque]'))
       .map((l) => JSON.parse(l) as Record<string, unknown>);
+  }
+
+  const SLOT = 'reconcileEstoqueLojaIntegrada/atual';
+  function seedFamiliaGrande(filhos: number): void {
+    db.seed('produtos/grande', { nome: 'G', paiId: null, integracoesComProduto: [CONTA] });
+    for (let i = 0; i < filhos; i += 1) {
+      const id = `g${String(i)}`;
+      db.seed(`produtos/${id}`, {
+        nome: `Filho ${id}`,
+        paiId: 'grande',
+        integracoesComProduto: [CONTA],
+      });
+      seedLinkFilho(db, id, `l-${id}`, CONTA, 1000 + i);
+    }
+  }
+
+  it('a family of 35: 200, ONE write (the slot), 35 tasks 22 s apart, and the INFO line says how far the slot went', async () => {
+    seedFamiliaGrande(35);
+    let res: Response | undefined;
+    const linhas = await linhasDaRota(async () => {
+      res = await post(corpo(['grande']));
+    });
+    expect(res?.status).toBe(200);
+    expect(db.escritas.map((e) => e.caminho)).toEqual([SLOT]);
+    const instantes = h.tarefas
+      .map((t) => t.opcoes.scheduleTime?.getTime() ?? 0)
+      .sort((a, b) => a - b);
+    expect(instantes).toHaveLength(35);
+    expect(new Set(instantes.slice(1).map((t, i) => t - (instantes[i] ?? 0)))).toEqual(
+      new Set([22_000]),
+    );
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]).toMatchObject({
+      severity: 'INFO',
+      enfileirados: 35,
+      agenda: 'agendada',
+      horizonteMs: (instantes[34] ?? 0) + 22_000 - AGORA,
+    });
+  });
+
+  it.each([
+    ['a backlog past the horizon', 13 * 3_600_000, 'saturada', 'além do horizonte', 35],
+    ['a backlog past the schedule limit', 30 * 24 * 3_600_000, 'limite', 'nada enfileirado', 0],
+  ] as const)('%s ⇒ still ONE line, at ERROR', async (_caso, atrasMs, agenda, texto, tarefas) => {
+    seedFamiliaGrande(35);
+    db.seed(SLOT, { proximoSlotMs: AGORA + atrasMs });
+    const linhas = await linhasDaRota(async () => {
+      expect((await post(corpo(['grande']))).status).toBe(200);
+    });
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]).toMatchObject({ severity: 'ERROR', agenda, enfileirados: tarefas });
+    expect(String(linhas[0]?.message)).toContain(texto);
+    expect(h.tarefas).toHaveLength(tarefas);
+  });
+
+  it('ONE structured INFO line per answer, ids and counts only — nothing on the console', async () => {
+    seedFamilia(db);
+    const linhas = await linhasDaRota(() => post(corpo()));
     expect(linhas).toHaveLength(1);
     expect(linhas[0]).toMatchObject({
       severity: 'INFO',

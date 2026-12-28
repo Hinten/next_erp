@@ -10,6 +10,10 @@
  * (`AuditoriasDevolucaoDialog`). The channel backend re-validates everything and
  * creates the audit when there is none; one that already exists is checked again.
  *
+ * A Mercado Livre or Shopee sale with NO devolução is asked about directly: a return
+ * exists on the marketplace before anybody creates the devolução here. That answer is
+ * only shown, never stored.
+ *
  * Runs on fresh docs, never the list row: a hidden column strips fields from the
  * Pipeline-projected `row.data` (see `useDevolucaoIntegralAction`).
  */
@@ -66,7 +70,7 @@ export function useAuditarDevolucao(): UseAuditarDevolucaoResult {
       return;
     }
 
-    if (localizadas.candidatas.length === 0) {
+    if (localizadas.candidatas.length === 0 && localizadas.consulta === null) {
       const recusas = localizadas.recusa
         ? [localizadas.recusa]
         : localizadas.recusadas.map((r) => r.recusa);

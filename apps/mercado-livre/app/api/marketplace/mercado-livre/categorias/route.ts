@@ -15,6 +15,8 @@
  */
 import { NextResponse } from 'next/server';
 import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
+import { docIdSchema } from '@delfrance/schemas';
+import { mlCategory } from '@delfrance/schemas/mercado-livre';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
@@ -34,11 +36,19 @@ export async function GET(req: Request): Promise<NextResponse> {
   if ('error' in auth) return auth.error;
 
   const params = new URL(req.url).searchParams;
-  const integracaoId = params.get('integracaoId');
-  if (!integracaoId) {
+  const integracao = docIdSchema.safeParse(params.get('integracaoId'));
+  if (!integracao.success) {
     return NextResponse.json({ error: 'integracaoId é obrigatório.' }, { status: 400 });
   }
-  const categoryId = params.get('categoryId');
+  const integracaoId = integracao.data;
+  // Absent or empty ⇒ the roots. Present ⇒ it becomes a path segment of the ML
+  // call, so it must be an ML category id.
+  const rawCategoryId = params.get('categoryId');
+  const categoria = rawCategoryId ? mlCategory.safeParse(rawCategoryId) : null;
+  if (categoria != null && !categoria.success) {
+    return NextResponse.json({ error: 'categoryId inválido.' }, { status: 400 });
+  }
+  const categoryId = categoria?.data ?? null;
 
   try {
     const ctx = await loadMercadoLivreContext(getAdminFirestore(), integracaoId);

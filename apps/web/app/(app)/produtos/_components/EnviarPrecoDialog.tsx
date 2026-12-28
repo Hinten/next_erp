@@ -5,6 +5,7 @@ import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useMercadoLivreClient } from '@/lib/mercado-livre/client';
 import { useLojaIntegradaClient } from '@/lib/loja-integrada/client';
+import { acompanharEnvioPrecoLi } from '@/lib/loja-integrada/resultadoPreco';
 import { useShopeeClient } from '@/lib/shopee/client';
 import { useAmazonClient } from '@/lib/amazon/client';
 import { AvisoCanaisNaoSuportados } from '@/lib/marketplace/caps/AvisoCanaisNaoSuportados';
@@ -121,6 +122,9 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
       // The model a per-model row is about, and the listing's price on the rows
       // where it did NOT change — see `detalheLinhaPreco`.
       detalheLinha={detalheLinhaPreco}
+      // Loja Integrada's rows are only queued: ask what each send did. Every other
+      // channel's row has no result key, so nothing is asked for it.
+      acompanhar={acompanharEnvioPrecoLi(lojaIntegrada)}
     />
   );
 }

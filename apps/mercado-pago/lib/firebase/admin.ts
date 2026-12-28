@@ -8,7 +8,7 @@ let app: App | undefined;
 
 // Mirrors `tools/test-fixtures/src/admin.ts:resolveCredentialPath`: the path
 // from `.env.local` is conventionally repo-root-relative (e.g.
-// `.ignore/service_account.json`), but each Next app's cwd is its own dir.
+// `.ignore/service_account.json`), but each app's cwd is its own dir.
 // Try cwd first (works for absolute paths and same-dir relatives), then walk
 // two levels up to the repo / worktree root.
 function resolveCredentialPath(inputPath: string): string {

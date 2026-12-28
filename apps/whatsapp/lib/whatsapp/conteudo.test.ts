@@ -131,7 +131,26 @@ describe('conteudoDaMensagem — a customer message is never silent', () => {
     });
   });
 
+  it('an album marker says the photos come separately, never asks for them again', () => {
+    const texto = conteudo({
+      type: 'unsupported',
+      unsupported: { type: 'album' },
+      errors: [{ code: 131051, title: 'Message type unknown' }],
+    });
+    expect(texto).toContain('álbum');
+    expect(texto).toContain('mensagem separada');
+    expect(texto).not.toContain('Peça para enviar de outra forma');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it.each([
+    // A single photo Meta could not deliver IS missing, unlike an album's.
+    ['one photo', { type: 'unsupported', unsupported: { type: 'image' } }, 'image'],
+    [
+      'a kind Meta cannot name',
+      { type: 'unsupported', unsupported: { type: 'unknown' } },
+      'unknown',
+    ],
     ['a kind Meta adds later', { type: 'novidade' }, 'novidade'],
     [
       'an interactive shape we do not know',

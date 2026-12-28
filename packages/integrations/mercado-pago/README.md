@@ -1,8 +1,8 @@
 # `@delfrance/integrations-mercado-pago`
 
 Platform-neutral Mercado Pago library: fetch-only, no Firestore, no Admin SDK.
-Paired with the `apps/mercado-pago` App Hosting backend, which holds every
-stateful flow.
+Paired with `apps/mercado-pago` (its handlers and payment logic, served by the
+`mercado-pago` Cloud Functions codebase), which holds every stateful flow.
 
 ## What ships here
 

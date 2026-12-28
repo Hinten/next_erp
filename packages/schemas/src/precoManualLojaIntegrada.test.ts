@@ -31,6 +31,7 @@ const LINHA = {
   resultado: RESULTADO_ENVIO_PRECO_LI.enfileirado,
   motivo: null,
   mensagem: 'Na fila.',
+  chaveResultado: `preco-${'a'.repeat(64)}`,
 };
 
 const RESPOSTA = {
@@ -134,6 +135,13 @@ describe('respostaEnvioPrecoLiSchema — the push answer (non-strict)', () => {
       campoNovo: 1,
     };
     expect(respostaEnvioPrecoLiSchema.safeParse(novo).success).toBe(true);
+  });
+
+  it('a row of a backend older than the saved results has no key: `null`, never a refused answer', () => {
+    const { chaveResultado: _chave, ...antiga } = LINHA;
+    expect(respostaEnvioPrecoLiSchema.parse({ ...RESPOSTA, listings: [antiga] }).listings).toEqual([
+      { ...LINHA, chaveResultado: null },
+    ]);
   });
 
   it('a row with no name read and no store id (a produto with no link) parses as given', () => {

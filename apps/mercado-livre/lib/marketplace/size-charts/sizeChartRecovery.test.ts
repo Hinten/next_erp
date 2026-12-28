@@ -3,7 +3,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 import { deferred } from '@delfrance/data/testing';
 import { CHART, chartHarness } from './testing/chartHarness';
-import { recoverSizeChart } from './sizeChartRecovery';
+import { chartRecoveryRequestSchema, recoverSizeChart } from './sizeChartRecovery';
 import { requestSizeChartDeletion } from './sizeChartDelete';
 import { currentOperation } from './sizeChartOperation';
 
@@ -210,5 +210,32 @@ describe('recovering an uncertain chart operation', () => {
       '501',
     );
     expect(h.calls.some((call) => call.method === 'DELETE')).toBe(true);
+  });
+});
+
+describe('chartRecoveryRequestSchema — recoveryChartId', () => {
+  const base = { operationId: '5f0c1b9e-7a44-4a0b-9c1d-2e3f4a5b6c7d' };
+
+  it.each(['../users/me#', '501?x=', '501/rows', '%2e%2e', '..\\x', '501:1', 'MLB501', '', ' 501'])(
+    'refuses %j — it is not an ML chart id',
+    (recoveryChartId) => {
+      expect(chartRecoveryRequestSchema.safeParse({ ...base, recoveryChartId }).success).toBe(
+        false,
+      );
+    },
+  );
+
+  // The near-miss half.
+  it.each(['1', '501', '1'.repeat(24)])('accepts %j', (recoveryChartId) => {
+    expect(chartRecoveryRequestSchema.parse({ ...base, recoveryChartId }).recoveryChartId).toBe(
+      recoveryChartId,
+    );
+  });
+
+  it('still defaults an absent or null id to null', () => {
+    expect(chartRecoveryRequestSchema.parse(base).recoveryChartId).toBeNull();
+    expect(
+      chartRecoveryRequestSchema.parse({ ...base, recoveryChartId: null }).recoveryChartId,
+    ).toBeNull();
   });
 });
