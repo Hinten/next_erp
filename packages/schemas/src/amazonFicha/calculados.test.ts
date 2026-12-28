@@ -142,6 +142,13 @@ describe('what depends on a value only the send knows', () => {
       { $ref: '#/$defs/sumido' },
       { palavraNova: 1 },
       { not: 'x' },
+      // What every draft is, turned around: it refuses all of them.
+      ...[{ not: {} }, { not: true }, { not: { type: 'object' } }, { not: { maxLength: 3 } }],
+      ...[{ oneOf: [true, {}] }, { oneOf: [{ required }, { title: 'x' }] }],
+      ...[{ not: { anyOf: [{ required }, true] } }, { not: { required: [] } }],
+      ...[{ const: {} }, { const: true }, { enum: [{}] }],
+      // Another document.
+      ...[{ $id: 'outro' }, { allOf: [{ $id: 'outro', required }] }],
     ]) {
       expect(espera({ required, ...mais }), JSON.stringify(mais)).toBe(false);
     }
@@ -154,6 +161,8 @@ describe('what depends on a value only the send knows', () => {
       { pattern: 'x', items: false, minItems: 2, minimum: 1 },
       { properties: { purchasable_offer: { additionalProperties: false, minProperties: 3 } } },
       { allOf: [true, {}] },
+      { not: peso },
+      { oneOf: [peso, { required }] },
     ]) {
       expect(espera({ required, ...mais }), JSON.stringify(mais)).toBe(true);
     }
