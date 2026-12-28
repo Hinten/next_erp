@@ -28,6 +28,7 @@ export * from './collection/subcollections'; // produtos/{id}/<marketplace link 
 export * from './collection/mercadoLivreLink'; // typed ML link-doc write shapes (not DomainSchemas)
 export * from './collection/shopeeLink'; // typed Shopee link-doc write shapes (not DomainSchemas)
 export * from './collection/shopeeLinkLeitura'; // pure READ rules over a stored Shopee link (refusal legibility, stock skip set, vivo)
+export * from './collection/shopeeRecriacao'; // the 409 of a republish that re-creates a Shopee listing's variations
 export * from './collection/shopeeRascunho'; // pure DRAFT rules (#1911): the publish lock's reading + constants, codes, brand pendency, second-listing set
 export * from './collection/kitCriacaoShopee'; // Admin-only (NOT in ALL_DOMAINS) — the single-flight lease of a native kit create (#1912) + its pure reading
 export * from './collection/vinculosShopee'; // pure link folds: a prodshopee's conta, a variashopee's listing
