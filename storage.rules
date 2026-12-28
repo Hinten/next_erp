@@ -54,6 +54,16 @@ service firebase.storage {
       return isSuperUser() || p('d_arquivo', 1);
     }
 
+    // The same read on the files of conversations (`chat/`, `whatsapp/`,
+    // `mercado-livre/`): it needs the Mensagens read permission as well, like
+    // the `arquivos` records that anchor those objects — the condition is the
+    // one of `allow list` on `arquivos` in the generated firestore.rules, and
+    // `storageRules.claims.test.ts` fails if the two drift or if a conversation
+    // root of the file-record classifier is read through `canGet()` instead.
+    function canGetMensagemMedia() {
+      return isSuperUser() || (p('d_arquivo', 1) && p('d_mensagem', 1));
+    }
+
     // An upload writes the `arquivos` anchor doc AND attaches it to its owner, so
     // it needs write on both domains (owner: d_produto or d_mensagem).
     function canUpload(ownerDomain) {
@@ -146,9 +156,11 @@ service firebase.storage {
     // ── chat/<hash>[.<ext>] (inbox composer attachments) ─────────────────
     // `chat_<hash>` is the current anchor id; the bare `<hash>` is the
     // pre-namespace one `uploadChatFile` still reuses for its own objects.
-    // 100 MiB covers WhatsApp's largest (document) limit.
+    // 100 MiB covers WhatsApp's largest (document) limit. The `get` that follows
+    // the upload (`getDownloadURL`) needs Mensagens read on top of the two write
+    // permissions the upload itself needs.
     match /chat/{fileName} {
-      allow get: if canGet();
+      allow get: if canGetMensagemMedia();
       allow create, update: if canUpload('d_mensagem')
         && isHashName(fileName)
         && atMost(100)
@@ -168,14 +180,15 @@ service firebase.storage {
 
     // ── Server-only media ────────────────────────────────────────────────
     // Inbound WhatsApp media (apps/whatsapp) and ML post-sale/claim
-    // attachments (apps/mercado-livre) — written by the Admin SDK only.
+    // attachments (apps/mercado-livre) — written by the Admin SDK only, and
+    // read with the Mensagens read permission as well.
     match /whatsapp/{contaId}/{mediaId} {
-      allow get: if canGet();
+      allow get: if canGetMensagemMedia();
       allow write, list: if false;
     }
 
     match /mercado-livre/{path=**} {
-      allow get: if canGet();
+      allow get: if canGetMensagemMedia();
       allow write, list: if false;
     }
   }
