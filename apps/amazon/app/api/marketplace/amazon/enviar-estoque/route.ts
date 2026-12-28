@@ -17,8 +17,9 @@
  * task decides at run time).
  *
  * `PERM.integracao.write`, not a pedido bit: the action is conta-scoped (this
- * conta's listings), and its callers are the people who run the channel. The
- * web dialog's Amazon provider comes later; `apps/web` is not touched here.
+ * conta's listings), and its callers are the people who run the channel: the
+ * `/produtos` "Enviar estoque" dialog
+ * (`apps/web/lib/marketplace/estoque/providers/amazon.ts`).
  *
  * What the body module rethrows (a missing or malformed region, a Cloud Tasks
  * transient, a raw SDK failure already sanitized, a Firestore failure) reaches
