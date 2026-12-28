@@ -1356,6 +1356,52 @@ describe('redirections, paths and returns around a checkout', () => {
       match(run(command, PRODUCTION_CHECKOUT), /Direct pushes to `production`/));
   }
 
+  // A checkout changes the repository, so it outlives the subshell, the
+  // substitution or the nested shell that ran it. A directory change does not.
+  for (const command of [
+    '(git switch -c production) && git push origin HEAD',
+    '(git checkout production) && git push',
+    '( git checkout production; git merge main ); git push',
+    'bash -c "git checkout production" && git push',
+    'echo "$(git checkout production)"; git push',
+    'out=`git checkout production`; git push origin HEAD',
+    '(cd . && git checkout production) && git push',
+    '(cd "$UNKNOWN" && cd - && git checkout production) && git push',
+  ]) {
+    it(`blocks ${command} from a task checkout`, () =>
+      match(run(command, TASK_CHECKOUT), /Direct pushes to `production`/));
+  }
+
+  for (const command of [
+    '(git checkout claude/other) && git push',
+    'bash -c "git checkout claude/other" && git push',
+    'echo "$(git checkout claude/other)"; git push',
+    '(git checkout claude/other); (git status); git push',
+  ]) {
+    it(`allows ${command} from a production checkout`, () =>
+      deepStrictEqual(run(command, PRODUCTION_CHECKOUT), null));
+  }
+
+  it('leaves a checkout made in another directory with that directory', () => {
+    deepStrictEqual(run('( cd "$UNKNOWN" && git checkout production ) && git push'), null);
+    // A directory the hook cannot name is not this one.
+    deepStrictEqual(run('( cd && git checkout production ) && git push'), null);
+    deepStrictEqual(run('popd; ( git checkout production ); git push'), null);
+    deepStrictEqual(run(`( cd "${PRODUCTION_CHECKOUT}" && git checkout production ) && git push`), null);
+    deepStrictEqual(
+      run(`bash -c "cd '${PRODUCTION_CHECKOUT}' && git checkout production" && git push`),
+      null,
+    );
+    match(
+      run(`( cd "${TASK_CHECKOUT}" && git checkout claude/other ); git push`, PRODUCTION_CHECKOUT),
+      /Direct pushes to `production`/,
+    );
+    match(
+      run(`echo "$(cd "${TASK_CHECKOUT}" && git checkout claude/other)"; git push`, PRODUCTION_CHECKOUT),
+      /Direct pushes to `production`/,
+    );
+  });
+
   it('returns from a second checkout to the first', () => {
     match(
       run('git checkout production && git checkout claude/other && git checkout - && git push'),

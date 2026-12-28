@@ -1040,13 +1040,19 @@ function dangerousCommand(command, context, dialect) {
   const powershell = dialect === 'powershell';
   const text = command.replaceAll('\r\n', '\n');
   const entries = tokenize(powershell ? stripHereStrings(text) : stripHeredocs(text), dialect);
-  // A subshell, a substitution and a nested shell start from what holds here
-  // and give nothing back.
+  // A subshell, a substitution and a nested shell start from what holds here.
+  // Their directory changes and variables end with them. A branch they check
+  // out does not: the checkout belongs to the repository, so it holds for the
+  // directory they were started in.
   const inside = () => ({
     ...context,
     stack: [...context.stack],
     variables: new Map(context.variables),
   });
+  const moveAfter = (inner, outer) =>
+    inner.cwd !== null && outer.cwd !== null && resolve(inner.cwd) === resolve(outer.cwd)
+      ? inner.move
+      : outer.move;
   const outside = [];
 
   for (const part of splitCommands(entries, powershell)) {
@@ -1055,12 +1061,15 @@ function dangerousCommand(command, context, dialect) {
       continue;
     }
     if (part.subshell === 'close') {
-      Object.assign(context, outside.pop());
+      const outer = outside.pop();
+      if (outer) Object.assign(context, outer, { move: moveAfter(context, outer) });
       continue;
     }
     for (const embedded of part.embedded) {
-      const reason = dangerousCommand(embedded, inside(), dialect);
+      const inner = inside();
+      const reason = dangerousCommand(embedded, inner, dialect);
       if (reason) return reason;
+      context.move = moveAfter(inner, context);
     }
     recordAssignments(part.words, context.variables);
     const words = commandWords(part.words);
@@ -1070,8 +1079,10 @@ function dangerousCommand(command, context, dialect) {
     const shell = NESTED_SHELLS.get(executable);
     if (shell) {
       const line = nestedCommandLine(words, shell);
-      const reason = line ? dangerousCommand(line, inside(), shell.dialect) : null;
+      const inner = inside();
+      const reason = line ? dangerousCommand(line, inner, shell.dialect) : null;
       if (reason) return reason;
+      context.move = moveAfter(inner, context);
     } else if (
       DIRECTORY_CHANGES.has(executable) ||
       DIRECTORY_PUSHES.has(executable) ||
