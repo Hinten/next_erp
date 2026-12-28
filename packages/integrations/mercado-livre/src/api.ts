@@ -152,10 +152,12 @@ export interface MercadoLivreApiConfig {
    */
   readonly getAccessToken: () => Promise<string>;
   /**
-   * Evict this exact access token when ML answers 401 with `invalid_token`.
-   * Permission/identity failures do not trigger it; the request is never replayed.
+   * Discard this exact access token when a 401 says the TOKEN is the problem
+   * (`TOKEN_REJECTED_TEXTS`). Permission/identity failures do not trigger it; the
+   * request is never replayed. Awaited before the error is thrown, so a caller
+   * that retries right away already reads the discarded state.
    */
-  readonly onAccessTokenRejected?: (accessToken: string) => void;
+  readonly onAccessTokenRejected?: (accessToken: string) => void | Promise<void>;
   readonly baseUrl?: string;
   readonly userAgent?: string;
   readonly fetch?: typeof globalThis.fetch;
@@ -1792,9 +1794,36 @@ async function parseOk<T>(res: Response, schema: z.ZodType<T>): Promise<T> {
 async function toHttpError(
   res: Response,
   request: { method: string; url: string },
-  onAccessTokenRejected?: () => void,
+  onAccessTokenRejected?: () => void | Promise<void>,
 ): Promise<Error> {
-  return httpErrorFromBody(res, await res.text(), request, onAccessTokenRejected);
+  const error = httpErrorFromBody(res, await res.text(), request);
+  // A 401 can also mean missing permissions or an identity check. Only a token
+  // error discards a credential; every 401 keeps the same reauth mapping, and
+  // none of them replays the request.
+  if (error instanceof MercadoLivreReauthRequiredError && isTokenRejection(error.body)) {
+    await onAccessTokenRejected?.();
+  }
+  return error;
+}
+
+/**
+ * The two texts ML uses for "this access token is not valid", compared exactly.
+ *
+ * `invalid_token` is the documented code. `invalid access token` is what the live
+ * API answered on 2026-12-25, for a token it had issued moments before: it was not
+ * recognised, so nothing discarded that token and every call kept sending it until
+ * the token's own clock ran out, almost six hours later.
+ */
+const TOKEN_REJECTED_TEXTS: ReadonlySet<string> = new Set([
+  'invalid_token',
+  'invalid access token',
+]);
+
+function isTokenRejection(body: unknown): boolean {
+  const parsed = tokenErrorSchema.safeParse(body);
+  if (!parsed.success) return false;
+  const { error, message } = parsed.data;
+  return [error, message].some((text) => text != null && TOKEN_REJECTED_TEXTS.has(text));
 }
 
 /** `toHttpError` for a body that was already consumed (the label 400 branch). */
@@ -1802,7 +1831,6 @@ function httpErrorFromBody(
   res: Response,
   text: string,
   request: { method: string; url: string },
-  onAccessTokenRejected?: () => void,
 ): Error {
   let body: unknown = text.length > 0 ? text : null;
   if (text.length > 0) {
@@ -1818,16 +1846,7 @@ function httpErrorFromBody(
     ? (parsed.data.message ?? parsed.data.error_description ?? parsed.data.error)
     : undefined;
 
-  // A 401 can also mean missing permissions or an identity check. Only the
-  // documented token error evicts a credential; every 401 retains its existing
-  // reauth mapping, and none of them replays the request.
   if (res.status === 401) {
-    if (
-      parsed.success &&
-      (parsed.data.error === 'invalid_token' || parsed.data.message === 'invalid_token')
-    ) {
-      onAccessTokenRejected?.();
-    }
     return new MercadoLivreReauthRequiredError(
       'refresh_failed',
       message ?? 'Token do Mercado Livre inválido. Reconecte a conta.',

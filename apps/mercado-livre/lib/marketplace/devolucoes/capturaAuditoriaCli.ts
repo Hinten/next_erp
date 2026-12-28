@@ -925,7 +925,7 @@ export function criarSessaoDeCaptura(opcoes: {
 export function criarApiDaCaptura(opcoes: {
   readonly fetch: typeof globalThis.fetch;
   readonly getAccessToken: () => Promise<string>;
-  readonly invalidateAccessToken: (token: string) => void;
+  readonly invalidateAccessToken: (token: string) => void | Promise<void>;
   readonly retryDelayMs?: (attempt: number) => number;
 }): MercadoLivreApi {
   return createMercadoLivreApi({

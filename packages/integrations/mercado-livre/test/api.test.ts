@@ -1757,9 +1757,15 @@ describe('createMercadoLivreApi — rejected access tokens', () => {
     expect(readBody).toHaveBeenCalledTimes(1);
   });
 
-  const tokenErrors = [{ error: 'invalid_token' }, { message: 'invalid_token' }];
+  const tokenErrors = [
+    { error: 'invalid_token' },
+    { message: 'invalid_token' },
+    // What the live API sent on 2026-12-25 for a token it had just issued.
+    { message: 'invalid access token' },
+    { error: 'unauthorized', message: 'invalid access token' },
+  ];
 
-  it.each(tokenErrors)('recognizes exact invalid_token (%j)', async (body) => {
+  it.each(tokenErrors)('recognizes a refused token (%j)', async (body) => {
     const fetchMock = vi.fn(async () => jsonResponse(body, 401));
     const onAccessTokenRejected = vi.fn();
     const api = createMercadoLivreApi(cfg(fetchMock, { onAccessTokenRejected }));
@@ -1776,6 +1782,8 @@ describe('createMercadoLivreApi — rejected access tokens', () => {
     { error: 'INVALID_TOKEN' },
     { error_description: 'invalid_token' },
     { message: 'invalid token' },
+    { message: 'invalid access token for this resource' },
+    { error_description: 'invalid access token' },
   ];
 
   it.each(otherErrors)('keeps other 401 responses unchanged (%j)', async (body) => {
@@ -1823,6 +1831,20 @@ describe('createMercadoLivreApi — rejected access tokens', () => {
 
     expect(onAccessTokenRejected).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the discard to finish before it reports the 401', async () => {
+    const events: string[] = [];
+    const fetchMock = vi.fn(async () => jsonResponse({ message: 'invalid access token' }, 401));
+    const onAccessTokenRejected = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      events.push('discarded');
+    });
+    const api = createMercadoLivreApi(cfg(fetchMock, { onAccessTokenRejected }));
+
+    await api.getMe().catch(() => events.push('reported'));
+
+    expect(events).toEqual(['discarded', 'reported']);
   });
 
   it('gets a new token only for the next operation after eviction', async () => {

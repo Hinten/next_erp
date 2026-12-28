@@ -338,7 +338,7 @@ export interface StockSendContext {
   readonly conta: Readonly<Record<string, unknown>>;
   resolveChannelContext(now?: number): Promise<{
     getAccessToken: () => Promise<string>;
-    invalidateAccessToken: (token: string) => void;
+    invalidateAccessToken: (token: string) => void | Promise<void>;
   }>;
 }
 
@@ -346,7 +346,7 @@ export type StockContextLoader = (db: Firestore, integracaoId: string) => Promis
 
 export type StockApiFactory = (config: {
   getAccessToken: () => Promise<string>;
-  onAccessTokenRejected?: (token: string) => void;
+  onAccessTokenRejected?: (token: string) => void | Promise<void>;
 }) => StockSendApi;
 
 export interface StockSendDeps {
