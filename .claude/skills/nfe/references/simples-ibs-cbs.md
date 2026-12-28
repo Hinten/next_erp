@@ -82,8 +82,6 @@ batch refuses it before a number too.
 | finNFe 3 | none |
 | any other crédito/débito | refused |
 
-- ⚠️ Crédito 03/06 also need #2744: without it the document rules ask for the Reforma
-  Tributária, which this switch forbids, so neither can be emitted.
 - A return reads nothing of today's settings but the switches: no rate, or a year
   without a split, refuses only what is calculated.
 - A sale that stated nothing gives a return that states nothing. A sale **before
