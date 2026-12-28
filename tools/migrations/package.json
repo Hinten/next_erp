@@ -18,6 +18,7 @@
     "audit:ml-pedido-pago": "dotenv -e ../../.env.local -- tsx src/2026-08-ml-pedido-pago-audit/audit.ts",
     "audit:outer-ref": "dotenv -e ../../.env.local -- tsx src/2026-12-outer-ref-auditoria/auditar.ts",
     "audit:produto-sem-variacoes": "dotenv -e ../../.env.local -- tsx src/2026-09-produto-sem-variacoes/audit.ts",
+    "audit:variacoes-preco-divergente": "dotenv -e ../../.env.local -- tsx src/2026-12-variacoes-preco-divergente-audit/audit.ts",
     "clean": "rm -rf dist .turbo out *.tsbuildinfo",
     "cutover": "tsx src/cutover/cli.ts",
     "lint": "eslint .",
