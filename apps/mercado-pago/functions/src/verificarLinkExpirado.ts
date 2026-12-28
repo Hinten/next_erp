@@ -28,9 +28,8 @@ import { tasksInvokerOptions } from './tasksInvoker';
  */
 export const verificarLinkPagamentoExpirado = onTaskDispatched(
   {
-    // `criarLinks` enqueues from `links/criar` — the App Hosting backend, and
-    // `mercadoPagoApi` after the switch — so TASKS_INVOKER_SA must list both
-    // runtime service accounts (functions/DEPLOY.md).
+    // `criarLinks` enqueues from `links/criar`, served by `mercadoPagoApi`, so
+    // TASKS_INVOKER_SA must list this codebase's runtime SA (functions/DEPLOY.md).
     ...tasksInvokerOptions(),
     retryConfig: {
       maxAttempts: 5,

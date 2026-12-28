@@ -159,12 +159,20 @@ generated `package.json` (`scripts/prepare-deploy.mjs`) carries **only the three
 `dependencies` — no devDependencies, no `workspace:*`, no build script** — so the
 cloud install resolves cleanly and runs no build.
 
-⚠️ **No lockfile reaches the cloud**, so that install resolves each spec fresh.
-`firebase-admin` and `firebase-functions` are therefore pinned **exact** in
-`apps/functions/package.json` (not `^` ranges): a range installs whatever is newest
-at deploy time, which is a version no CI lane ever tested — `firebase-functions@7.3.2`
-moved `express` 4→5 in a _patch_ release exactly that way. Bump them together with
-`pnpm-workspace.yaml`'s catalog and the other seven artifact manifests;
+⚠️ **The artifact carries a committed lockfile**
+(`tools/deploy-env/locks/storage/package-lock.json`), which `prepare-deploy.mjs`
+copies in, so the cloud `npm ci` installs that exact tree instead of resolving one
+at deploy time. After any change to `dependencies` in `apps/functions/package.json`,
+run `pnpm functions:lock` and commit the refreshed lockfile: `prepare-deploy.mjs`
+refuses to build the artifact when the two disagree. See
+`tools/deploy-env/CI-DEPLOY.md` → "Locked dependencies".
+
+`firebase-admin` and `firebase-functions` stay pinned **exact** in
+`apps/functions/package.json` (not `^` ranges). The lockfile is generated from those
+specs, so a range would let a refresh move an SDK to a version no CI lane ever
+tested — `firebase-functions@7.3.2` moved `express` 4→5 in a _patch_ release, which
+reached production that way when the artifact had no lockfile. Bump them together
+with `pnpm-workspace.yaml`'s catalog and the other eight artifact manifests;
 `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on any drift.
 
 `prepare-deploy.mjs` also junctions the workspace's `node_modules` into

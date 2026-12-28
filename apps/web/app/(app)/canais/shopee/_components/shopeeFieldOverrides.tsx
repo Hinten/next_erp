@@ -25,10 +25,10 @@ import {
  * writer: `saveRecord` sends only the dirty patch on an update, so a field the
  * form never marks dirty is never written at all.
  *
- * They are deliberately NOT promoted to `integracaoMeta.serverOwnedFields`.
- * That list is a Firestore-rules concern — changing it means regenerating both
- * rulesets, refreshing two snapshots and coordinating a rules deploy — and
- * neither field is a routing key the rules have to defend.
+ * `shop_id` is also in `integracaoMeta.serverOwnedFields`, so the generated
+ * rules back the form up: a client may create it only as `null` and may never
+ * update it. `main_account_id` is not in that list; the form alone keeps it
+ * read-only.
  *
  * ## Why `tabelasAtacado` is hidden
  *

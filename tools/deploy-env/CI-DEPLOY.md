@@ -97,6 +97,121 @@ npm install --package-lock-only --ignore-scripts --prefix .github/firebase-cli
 
 Prove a bump with a dry run of each workflow before the next push deploys it.
 
+## Locked dependencies
+
+Every deploy artifact carries a `package-lock.json`, so the cloud build installs
+one known dependency tree instead of resolving it at deploy time. This applies to
+every deploy of a codebase, by CI or by hand.
+
+The lockfiles are committed at
+`tools/deploy-env/locks/<codebase>/package-lock.json`, one per codebase. Each is
+generated from the `package.json` that the codebase's `prepare-deploy.mjs` emits
+(`deployManifest` in `tools/deploy-env/deploy-lock.mjs`), not from the manifest in
+the package directory. They are not beside each codebase because
+`apps/functions/package.json` is a pnpm workspace manifest: a `package-lock.json`
+next to it would look like a stale lock of the wrong file.
+
+`prepare-deploy.mjs` copies the lockfile into the artifact byte for byte
+(`copyDeployLock`). It **refuses to build the artifact** when the lockfile is
+missing or does not match the emitted manifest, and names the codebase and the
+command below.
+
+### What the cloud build does with it
+
+Read from the Node.js buildpack's source on its `main` branch
+(`GoogleCloudPlatform/buildpacks`), on 2026-12-23:
+
+- `pkg/nodejs/npm.go`, `EnsureLockfile`: when the source has no
+  `package-lock.json` (or `npm-shrinkwrap.json`), the build first runs
+  `npm install --package-lock-only --quiet`. That step resolved the tree at
+  deploy time. With a lockfile in the source it is skipped.
+- `pkg/nodejs/npm.go`, `NPMInstallCommand`: returns `ci` on a current npm. Its
+  comment reads "By default we prefer "npm ci" because it handles transitive
+  dependencies determinstically."
+- `cmd/nodejs/npm/lib/lib.go`, `BuildFn`: runs
+  `npm ci --quiet --no-fund --no-audit`.
+
+So the install command was already `npm ci`. What changes is the lockfile it
+reads: the committed one, not one generated during the build. `npm ci` fails when
+the lockfile and `package.json` disagree, and checks every tarball against its
+recorded `integrity`.
+
+Limits of the lockfile:
+
+- **Install scripts still run.** The buildpack passes no `--ignore-scripts`.
+  Three locked packages have one today (`sharp`, `protobufjs`, `@firebase/util`).
+- **`@google-cloud/functions-framework` is not in these lockfiles.** No artifact
+  declares it, so the buildpack installs it into its own layer, from a
+  `package.json` and `package-lock.json` that ship inside the buildpack
+  (`cmd/nodejs/functions_framework/lib/lib.go`). Its version follows the
+  buildpack, not this repository.
+- **A build that reuses its dependency cache** runs `npm install --quiet` over the
+  restored `node_modules` (same file). The cache key includes the lockfile, so a
+  changed lockfile never takes that path.
+- **The locked tree is npm's resolution, not pnpm's.** The tests run on the
+  workspace install from `pnpm-lock.yaml`; the artifact installs from these
+  lockfiles. The two agree on `firebase-admin` and `firebase-functions`, and not
+  on every package below them: measured on 2026-12-28, 59 of the 206 packages
+  shared by all nine lockfiles were at a newer version here (`express` 5.3.0
+  here, 5.2.1 in the workspace). That gap is older than the lockfiles, which
+  resolved it again at every deploy. Now it moves only when a lockfile is
+  refreshed.
+- This was read from the source, not seen in a build log. The first deploy with a
+  lockfile should confirm it: see "Operating it".
+
+### Refreshing
+
+Refresh after **any** change to `dependencies` in one of the nine artifact
+manifests (`apps/functions/package.json`, `apps/<app>/functions/package.json`),
+and commit the lockfiles with that change:
+
+```powershell
+pnpm functions:lock
+```
+
+One codebase only (`storage` is `apps/functions`):
+
+```powershell
+pnpm functions:lock nfe
+```
+
+A refresh keeps every version that still satisfies the manifest, so the diff shows
+only what the change required. It runs
+`npm install --package-lock-only --ignore-scripts` in a temporary folder outside
+the repository, against the public registry, and refuses to write a lockfile that
+fails the check below.
+
+To move every transitive dependency to the newest version its range allows, which
+is a dependency upgrade of the whole tree and should be reviewed and deployed as
+one:
+
+```powershell
+pnpm functions:lock --fresh
+```
+
+### Checking
+
+```powershell
+pnpm functions:lock:check
+```
+
+It runs offline and exits 1 when a lockfile is missing, does not match its
+emitted manifest, holds an entry without a sha512 `integrity` or resolved from a
+host other than `registry.npmjs.org`, or lacks a package that another locked
+package needs. The same check runs in three places:
+
+- every `prepare-deploy.mjs`, so in each deploy and in the CI lanes that build an
+  artifact for the emulators;
+- `packages/config-eslint/rules/runtime-deps-pinned.test.js`, in `CI test` on
+  every pull request, which also requires the locked `firebase-admin` and
+  `firebase-functions` to equal the catalog pins;
+- `tools/deploy-env/deploy-lock.test.js`.
+
+The lockfiles do not make the transitive versions equal to the ones
+`pnpm-lock.yaml` resolves for local runs and CI. They make the deployed tree
+fixed, reviewed in a diff, and the same on every deploy until someone refreshes
+it.
+
 ## One-time setup
 
 Replace `<project-id>`, `<project-number>` and `<admin>` (the account that
@@ -295,6 +410,11 @@ there too means nothing untested can deploy.
   a CI deploy is in progress: the concurrency group only queues CI runs.
 - **Moving production to another region** is a PR: `FUNCTIONS_REGION` and
   `MERCADO_LIVRE_TASKS_REGION` are literals in the workflow, never secrets.
+- **After a lockfile change** ([Locked dependencies](#locked-dependencies)), open
+  the Cloud Build log of the first deploy of one codebase and confirm two things:
+  the install step is `npm ci` with no `npm install --package-lock-only` before
+  it, and the installed versions are the lockfile's. To undo a lockfile change,
+  revert its commit and deploy again.
 
 ## Rules, indexes and Storage rules
 

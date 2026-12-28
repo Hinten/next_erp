@@ -18,12 +18,12 @@ import { warmRoutes } from './helpers/warmup';
  * {emProcessamento, pago}. The resulting `historicoEstadoPedido` /
  * `historicoFtIni` audit rows are written by the server-side
  * `onPedidoChanged` trigger, already covered end-to-end by
- * `pedidos-estado.vendas.e2e.spec.ts` — asserting them again here would
+ * `pedidos-estado.staging.e2e.spec.ts` — asserting them again here would
  * assert a deployment fact, not this action's behaviour (CLAUDE.md,
  * `apps/web/CLAUDE.md` rule 8).
  */
 test.describe.serial('Pedidos e2e — Confirmar entrega', () => {
-  const prefix = e2ePrefix('pedent');
+  const prefix = e2ePrefix('pedconf');
   const pagoId = `${prefix}-pago`;
   const canceladoId = `${prefix}-canc`;
   const disputaId = `${prefix}-disp`;

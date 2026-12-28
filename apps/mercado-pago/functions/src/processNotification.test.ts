@@ -215,7 +215,7 @@ describe('processMercadoPagoNotification declared options', () => {
     );
 
   it('binds the Mercado Pago app credentials (the first real payment crashed without them)', () => {
-    // App Hosting's own secrets, read under the env var names the code uses.
+    // The secrets the retired App Hosting backend read, under the env var names the code uses.
     expect(endpoint.secretEnvironmentVariables).toEqual([
       { key: 'MERCADO_PAGO_CLIENT_ID', secret: 'mercado-pago-client-id' },
       { key: 'MERCADO_PAGO_CLIENT_SECRET', secret: 'mercado-pago-client-secret' },

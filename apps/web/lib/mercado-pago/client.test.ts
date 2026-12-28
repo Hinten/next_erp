@@ -14,6 +14,7 @@ import {
 } from '@delfrance/schemas';
 
 import {
+  CODIGO_URL_NAO_CONFIGURADA,
   MercadoPagoClientHttpError,
   MercadoPagoClientNetworkError,
   MercadoPagoClientRespostaInvalidaError,
@@ -238,6 +239,41 @@ function chamadaUnica(fetchMock: FetchMock): { url: unknown; init: RequestInit }
   if (!chamada) throw new Error('fetch não foi chamado');
   return { url: chamada[0], init: chamada[1] ?? {} };
 }
+
+describe('a build without NEXT_PUBLIC_MERCADO_PAGO_URL', () => {
+  it('⭐ fails every call with its own code — no request, no token, no localhost guess', async () => {
+    const fetchImpl: FetchMock = vi.fn<typeof globalThis.fetch>();
+    const getAuthToken = vi.fn(async () => 'token');
+    const semUrl = createMercadoPagoClient({
+      baseUrl: '',
+      getAuthToken,
+      fetch: fetchImpl,
+    });
+    for (const chamada of [() => semUrl.conta('m1'), () => semUrl.oauthStart('m1')]) {
+      const err: unknown = await chamada().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MercadoPagoClientHttpError);
+      expect((err as MercadoPagoClientHttpError).code).toBe(CODIGO_URL_NAO_CONFIGURADA);
+      expect((err as MercadoPagoClientHttpError).message).toContain('NEXT_PUBLIC_MERCADO_PAGO_URL');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(getAuthToken).not.toHaveBeenCalled();
+  });
+
+  it('a configured base (with a trailing slash) still reaches the API', async () => {
+    const fetchImpl: FetchMock = vi.fn<typeof globalThis.fetch>(async () =>
+      ok(JSON.stringify({ connected: false, me: null })),
+    );
+    const comUrl = createMercadoPagoClient({
+      baseUrl: 'https://mercadopagoapi-1.us-central1.run.app/',
+      getAuthToken: async () => 'token',
+      fetch: fetchImpl,
+    });
+    await comUrl.conta('m1');
+    expect(chamadaUnica(fetchImpl).url).toBe(
+      'https://mercadopagoapi-1.us-central1.run.app/api/payments/mercado-pago/conta?metodoId=m1',
+    );
+  });
+});
 
 describe('a POST carries its body — and a GET still does not', () => {
   it('the fixture is a body the real route accepts', () => {

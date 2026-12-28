@@ -25,7 +25,7 @@ import { WAIT_LABELS, waitForTrigger, waitForTriggerThenSettle } from '../testin
  * (firebase-tools#7609, closed as not-planned), so every row written here
  * resolves to `usuarioOuterRef: null` no matter who wrote it. The resolver is
  * unit-tested in `../lib/authContext.test.ts`, and the real actor is asserted in
- * a staging `vendas` e2e.
+ * `apps/web/e2e/pedidos-estado.staging.e2e.spec.ts`.
  */
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 const projectId = process.env.GCLOUD_PROJECT ?? 'demo-erp';

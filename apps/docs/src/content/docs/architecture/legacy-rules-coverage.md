@@ -16,7 +16,7 @@ admit. This page is the mechanical diff behind that cutover decision (issue #783
 longer do": there is no dual run, and the legacy app is off once the cutover lands
 (root `CLAUDE.md` rule 8).
 
-**71 of 149** legacy match blocks have no counterpart in the
+**79 of 149** legacy match blocks have no counterpart in the
 generated ruleset.
 
 > The **Flutter client usage** column is a heuristic: it maps each legacy block to the
@@ -43,12 +43,15 @@ generated ruleset.
 | `filiais/*/nfe` | collection | `nf0` | read, create, update, delete | `NFeConfig` — `lib/grupoEconomico/pages/filiaisTableView.dart`, `lib/nfe/models.dart` |
 | `grupoeconomico` | collection | `g0` | read, create, update, delete | `GrupoEconomico` — `lib/grupoEconomico/models.dart`, `lib/user/providers/auth.dart` |
 | `grupoeconomico/*/grupPriv` | collection | `g2` | read, create, update, delete | `GrupoEconomcioPrivateData` — **backend only** |
+| `int_frete/*/tokenMelEnv` | collection | `M2` | read, create, update, delete | `TokenMelhorEnvio` — **backend only** |
 | `integracao/*/actokshopee` | collection | `S2` | read, create, update, delete | `AcessTokenShopee` — `lib/canaisDeVenda/shopee/pages/contaCadastro.dart` |
 | `integracao/*/notification` | collection | `iN` | read, create, update, delete | `NotificationMagalu` — **backend only** |
 | `integracao/*/pagina` | collection | `wa2` | read, create, update, delete | `Conta_Pagina` — `lib/chat/providers/conversaProvider.dart`, `lib/facebook/providers/messager.dart` |
 | `integracao/*/pedManager` | collection | `lm` | read, create, update, delete | `ContaIntegradaPedidoManager` — **backend only** |
 | `integracao/*/pushshopee` | collection | `SP` | read, create, update, delete | `PushShopee` — **backend only** |
 | `integracao/*/token` | collection | `fbt` | read, create, update, delete | `TokenFacebook` — `lib/facebook/providers/messager.dart` |
+| `integracao/*/token6h` | collection | `m1` | read, create, update, delete | `Token6h` — `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
+| `integracao/*/tokenDuravel` | collection | `m2` | read, create, update, delete | `TokenDuravel` — `lib/canaisDeVenda/mercadoLivre/api.dart`, `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
 | `integracao/*/tokenMagalu` | collection | `iT` | read, create, update, delete | `TokenContaMagalu` — `lib/canaisDeVenda/magalu/pages/cadastroConta.dart` |
 | `integracao/*/tokenoaut` | collection | `J3` | read, create, update, delete | `TokenOauthAmazon` — `lib/canaisDeVenda/amazon/pages/cadastroConta.dart` |
 | `integracoes/*/pagina` | collection | — | read, write, update, delete | — |
@@ -56,6 +59,7 @@ generated ruleset.
 | `integracoes/*/whatsapp` | collection | — | read, write, update, delete | — |
 | `metodo_pgto/*/token6hmp` | collection | `pn` | read, create, update, delete | `Token6hMercadoPago` — `lib/pagamento_integracoes/mercadoPago/pages/tokenInicial.dart` |
 | `metodo_pgto/*/tokenDuravelmp` | collection | `po` | read, create, update, delete | `TokenDuravelMercadoPago` — `lib/pagamento_integracoes/mercadoPago/pages/tokenInicial.dart` |
+| `notificacoesMercadoLivre` | collection | `m4` | read, create, update, delete | `NotificationMercadoLivre` — `lib/canaisDeVenda/mercadoLivre/models.dart` |
 | `notificacoesMercadoPago` | collection | `mp` | read, create, update, delete | `NotificacoesMercadoPagoRaw` — **backend only** |
 | `pedidos/*/checkin` | collection | `pi` | read, create, update, delete | `CheckinFretePedido` — `lib/despacho/pages/checkin.dart` |
 | `pedidos/*/nfev4/*/cancelamento` | collection | `can` | read, create, update, delete | `CancelamentoNFeMsg` — `lib/nfe/pages/cancelamentoNFe.dart`, `lib/pedido_nfe/models.dart` |
@@ -67,6 +71,7 @@ generated ruleset.
 | `produtos/*/historicoDePrecos` | collection | `1hp` | read, create, update, delete | `HistoricoPreco` — `lib/produtos/pages/produtoCadastro.dart` |
 | `publicacao` | collection | `wa4` | read, create, update, delete | `Publicacao` — `lib/chat/menu_lateral.dart`, `lib/chat/providers/conversaProvider.dart` |
 | `publicacao/*/comentarios` | collection | `wa5` | read, create, update, delete | `Comentario` — `lib/chat/conversa.dart`, `lib/chat/menu_lateral.dart`, `lib/chat/providers/conversaProvider.dart` +2 more |
+| `questionsML` | collection | `mb` | read, create, update, delete | `QuestionML` — **backend only** |
 | `user` | collection | `u2` | read, create, update, delete | `Usuario` — `lib/chat/basico/conversa_popup_menu.dart`, `lib/chat/conversa.dart`, `lib/chat/menu_lateral.dart` +15 more |
 | `webchat` | collection | `w1` | read, create, update, delete | `Webchat` — `lib/menuLateral/homeMenu.dart`, `lib/webchat/models.dart`, `lib/webchat/pages/conta.dart` +1 more |
 | `actokshopee` | collection group | `S2` | read | `AcessTokenShopee` — `lib/canaisDeVenda/shopee/pages/contaCadastro.dart` |
@@ -96,9 +101,12 @@ generated ruleset.
 | `relatorio` | collection group | `be25` | read | `RelatorioBalanco` — `lib/produtos/pages/balancoEstoque.dart` |
 | `resumo` | collection group | `ar` | read | `ResumoIa` — **backend only** |
 | `token` | collection group | `fbt` | read | `TokenFacebook` — `lib/facebook/providers/messager.dart` |
+| `token6h` | collection group | `m1` | read | `Token6h` — `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
 | `token6hmp` | collection group | `pn` | read | `Token6hMercadoPago` — `lib/pagamento_integracoes/mercadoPago/pages/tokenInicial.dart` |
+| `tokenDuravel` | collection group | `m2` | read | `TokenDuravel` — `lib/canaisDeVenda/mercadoLivre/api.dart`, `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
 | `tokenDuravelmp` | collection group | `po` | read | `TokenDuravelMercadoPago` — `lib/pagamento_integracoes/mercadoPago/pages/tokenInicial.dart` |
 | `tokenMagalu` | collection group | `iT` | read | `TokenContaMagalu` — `lib/canaisDeVenda/magalu/pages/cadastroConta.dart` |
+| `tokenMelEnv` | collection group | `M2` | read | `TokenMelhorEnvio` — **backend only** |
 | `tokenoaut` | collection group | `J3` | read | `TokenOauthAmazon` — `lib/canaisDeVenda/amazon/pages/cadastroConta.dart` |
 | `whatsapp` | collection group | — | read | — |
 
@@ -122,15 +130,11 @@ generated ruleset.
 | `filiais/*/inutilizacao` | collection | `inu` | read, create, update, delete | `InutNumeracao` — `lib/nfe/models.dart`, `lib/nfe/pages/inutNFe.dart` |
 | `grupoDeVariacoes` | collection | `20` | read, create, update, delete | `GrupoDeVariacoes` — `lib/canaisDeVenda/amazon/pages/linkVariacoes.dart`, `lib/canaisDeVenda/amazon/pages/produtoCadastroAmazon.dart`, `lib/canaisDeVenda/lojaIntegrada/pages/linkadorVariacoesLi.dart` +16 more |
 | `int_frete` | collection | `F0` | read, create, update, delete | _model not found_ |
-| `int_frete/*/tokenMelEnv` | collection | `M2` | read, create, update, delete | `TokenMelhorEnvio` — **backend only** |
 | `integracao` | collection | `i0` | read, create, update, delete | _model not found_ |
 | `integracao/*/brandshopee` | collection | `SB` | read, create, update, delete | `BrandShopee` — `lib/canaisDeVenda/shopee/models.dart`, `lib/canaisDeVenda/shopee/pages/contaCadastro.dart`, `lib/canaisDeVenda/shopee/pages/produtoCadastro.dart` +1 more |
-| `integracao/*/token6h` | collection | `m1` | read, create, update, delete | `Token6h` — `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
-| `integracao/*/tokenDuravel` | collection | `m2` | read, create, update, delete | `TokenDuravel` — `lib/canaisDeVenda/mercadoLivre/api.dart`, `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
 | `listaDePrecos` | collection | `10` | read, create, update, delete | `ListaDePrecos` — `lib/canaisDeVenda/pages/recalcularPrecos.dart`, `lib/canaisDeVenda/pages/seletorDeIntegracao.dart`, `lib/pedido/providers/cadastroPedidoProvider.dart` +8 more |
 | `metodo_pgto` | collection | `p0` | read, create, update, delete | _model not found_ |
 | `motivosincidentes` | collection | `p3` | read, create, update, delete | `MotivoIncidente` — `lib/pedido/models.dart`, `lib/pedido/pages/motivoIncidenteTableView.dart`, `lib/pedido/providers/cadastroPedidoProvider.dart` |
-| `notificacoesMercadoLivre` | collection | `m4` | read, create, update, delete | `NotificationMercadoLivre` — `lib/canaisDeVenda/mercadoLivre/models.dart` |
 | `operacao` | collection | `p6` | read, create, update, delete | `Operacao` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/despacho/pages/checkin.dart`, `lib/nfe/pages/importarNfe.dart` +7 more |
 | `operacao/*/regras` | collection | `1pR` | read, create, update, delete | `RegraImposto` — `lib/pedido/models.dart`, `lib/pedido/pages/operacaoCadastro.dart` |
 | `pedidos` | collection | `p8` | read, create, update, delete | `Pedido` — `lib/canaisDeVenda/amazon/dba.dart`, `lib/canaisDeVenda/magalu/utils/gerar_etiqueta_magalu.dart`, `lib/canaisDeVenda/mercadoLivre/models.dart` +29 more |
@@ -154,7 +158,6 @@ generated ruleset.
 | `produtos/*/produtoMercadoLivre` | collection | `m6` | read, create, update, delete | `ProdutoMercadoLivre` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/canaisDeVenda/mercadoLivre/pages/cadastroProdutoMLNew.dart`, `lib/canaisDeVenda/mercadoLivre/pages/table.dart` +5 more |
 | `produtos/*/variacaoMercadoLivre` | collection | `m7` | read, create, update, delete | `VariacoesML` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/canaisDeVenda/mercadoLivre/pages/cadastroProdutoMLNew.dart`, `lib/canaisDeVenda/mercadoLivre/providers/cadastro.dart` +3 more |
 | `produtos/*/variashopee` | collection | `S4` | read, create, update, delete | `VariacaoShopee` — `lib/produtos/providers/produtoTableProvider.dart` |
-| `questionsML` | collection | `mb` | read, create, update, delete | `QuestionML` — **backend only** |
 | `tabMedi` | collection | `21` | read, create, update, delete | `TabelaDeMedidas` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/moda/models.dart`, `lib/moda/pages/medidasCadastro.dart` +3 more |
 | `brandshopee` | collection group | `SB` | read | `BrandShopee` — `lib/canaisDeVenda/shopee/models.dart`, `lib/canaisDeVenda/shopee/pages/contaCadastro.dart`, `lib/canaisDeVenda/shopee/pages/produtoCadastro.dart` +1 more |
 | `checkout` | collection group | `pc` | read | `CheckoutFretePedido` — `lib/despacho/pages/checkout.dart`, `lib/despacho/pages/emitirOuImprimirFrete.dart`, `lib/integracoes_frete/melhor_envios/comprar_gerar_imprimir_etiqueta.dart` +3 more |
@@ -179,8 +182,5 @@ generated ruleset.
 | `produtoMagalu2` | collection group | `i3` | read | `ProdutoMagalu` — `lib/canaisDeVenda/magalu/models.dart`, `lib/canaisDeVenda/magalu/pages/produtoCadastro.dart`, `lib/canaisDeVenda/magalu/pages/seletorProdutoMagalu.dart` +4 more |
 | `produtoMercadoLivre` | collection group | `m6` | read | `ProdutoMercadoLivre` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/canaisDeVenda/mercadoLivre/pages/cadastroProdutoMLNew.dart`, `lib/canaisDeVenda/mercadoLivre/pages/table.dart` +5 more |
 | `regras` | collection group | `1pR` | read | `RegraImposto` — `lib/pedido/models.dart`, `lib/pedido/pages/operacaoCadastro.dart` |
-| `token6h` | collection group | `m1` | read | `Token6h` — `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
-| `tokenDuravel` | collection group | `m2` | read | `TokenDuravel` — `lib/canaisDeVenda/mercadoLivre/api.dart`, `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart` |
-| `tokenMelEnv` | collection group | `M2` | read | `TokenMelhorEnvio` — **backend only** |
 | `variacaoMercadoLivre` | collection group | `m7` | read | `VariacoesML` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/canaisDeVenda/mercadoLivre/pages/cadastroProdutoMLNew.dart`, `lib/canaisDeVenda/mercadoLivre/providers/cadastro.dart` +3 more |
 | `variashopee` | collection group | `S4` | read | `VariacaoShopee` — `lib/produtos/providers/produtoTableProvider.dart` |
