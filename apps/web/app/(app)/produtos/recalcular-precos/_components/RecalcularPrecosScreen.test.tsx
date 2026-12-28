@@ -3,10 +3,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ProdutoPrecoRow } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
-const { useSnapshotMock, pageMock, applyMock, params } = vi.hoisted(() => ({
+const { useSnapshotMock, pageMock, kitMock, applyMock, params } = vi.hoisted(() => ({
   params: { value: '' },
   useSnapshotMock: vi.fn(),
   pageMock: vi.fn(),
+  kitMock: vi.fn(),
   applyMock: vi.fn(),
 }));
 
@@ -26,17 +27,15 @@ vi.mock('@/lib/nfe/saveBlob', () => ({ saveBlob: vi.fn() }));
 vi.mock('@/lib/produtos/bulkPreco/loadCatalogo', () => ({
   countParentProdutos: async () => 2,
   pageParentProdutos: pageMock,
-  loadKitResolucao: async () => ({
-    custoByProdutoId: {},
-    paiByProdutoId: {},
-    dimensoesByProdutoId: {},
-  }),
+  loadKitResolucao: kitMock,
 }));
 vi.mock('@/lib/produtos/bulkPreco/applyPrecoAlteracoes', () => ({
   applyPrecoAlteracoes: applyMock,
 }));
 
 import { RecalcularPrecosScreen } from './RecalcularPrecosScreen';
+
+const SEM_KITS = { custoByProdutoId: {}, paiByProdutoId: {}, dimensoesByProdutoId: {} };
 
 /** `C` × 1: the calculated price is the custo itself. */
 const formula = {
@@ -99,7 +98,72 @@ beforeEach(() => {
   pageMock.mockImplementation(async function* () {
     yield [produto('comPiso', { atacado: { valor: 30 } }), produto('semPiso', null)];
   });
+  kitMock.mockResolvedValue(SEM_KITS);
   applyMock.mockResolvedValue([]);
+});
+
+describe('RecalcularPrecosScreen — progress of the calculation', () => {
+  /** Two products, one of them a kit, and a component read the test finishes. */
+  function comLeituraDeKitPendente() {
+    pageMock.mockImplementation(async function* () {
+      yield [produto('simples', null), { ...produto('kit', null), ehKit: true }];
+    });
+    let terminar!: () => void;
+    kitMock.mockReturnValue(
+      new Promise((resolve) => {
+        terminar = () => resolve(SEM_KITS);
+      }),
+    );
+    return () => terminar();
+  }
+
+  it('says it is reading the kit components once the products are loaded', async () => {
+    const terminar = comLeituraDeKitPendente();
+    render(tela);
+    escolher(ALVO, 'Varejo');
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toMatch(/Lendo os componentes de 1 kit\(s\)/),
+    );
+    expect(screen.queryByText(/produto\(s\) carregado\(s\)/)).toBeNull();
+
+    terminar();
+    await screen.findByRole('button', { name: 'Aplicar' });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('cancels at once while the kit components are being read', async () => {
+    const terminar = comLeituraDeKitPendente();
+    render(tela);
+    escolher(ALVO, 'Varejo');
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular' }));
+    await screen.findByText(/Lendo os componentes/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await screen.findByRole('button', { name: 'Calcular' });
+
+    // The late answer must not bring the results of the cancelled run back.
+    terminar();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('button', { name: 'Aplicar' })).toBeNull();
+  });
+
+  it('does not mention kits when the catalogue has none', async () => {
+    let terminar!: () => void;
+    kitMock.mockReturnValue(
+      new Promise((resolve) => {
+        terminar = () => resolve(SEM_KITS);
+      }),
+    );
+    render(tela);
+    escolher(ALVO, 'Varejo');
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular' }));
+    await waitFor(() => expect(kitMock).toHaveBeenCalled());
+    expect(screen.getByRole('status').textContent).toBe('2 / 2 produto(s) carregado(s)…');
+    terminar();
+    await screen.findByRole('button', { name: 'Aplicar' });
+  });
 });
 
 describe('RecalcularPrecosScreen — floor table', () => {
