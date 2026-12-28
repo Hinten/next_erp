@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
     clienteOuterRef: 'documents/clientes/cli-1',
     carimbouIdMercadoLivre: false,
   })),
+  importarCodigos: vi.fn(async (_deps: unknown, _args: { incidenteId: string }) => {}),
   ensureClaimAttachmentArquivo: vi.fn(
     async (): Promise<
       { ok: true; arquivoOuterRef: string } | { ok: false; skipped: 'http-error' | 'empty-body' }
@@ -42,6 +43,8 @@ vi.mock('./claimCliente', () => ({ vincularClienteMercadoLivre: h.vincularClient
 vi.mock('./claimAttachments', () => ({
   ensureClaimAttachmentArquivo: h.ensureClaimAttachmentArquivo,
 }));
+// Its own test covers what is read and written; here only WHERE it is called.
+vi.mock('./claimDevolucao', () => ({ importarCodigosDevolucao: h.importarCodigos }));
 vi.mock('../pedidos/orderImport', () => ({ importPedidoMercadoLivre: h.importPedidoMercadoLivre }));
 
 import type { Bucket } from '../core/arquivoUpload';
@@ -1126,6 +1129,45 @@ describe('importClaimMercadoLivre — error policy', () => {
 });
 
 const WIRE_LAST_UPDATED = '2022-08-24T16:10:26.000-04:00';
+
+describe('importClaimMercadoLivre — the return codes', () => {
+  it.each([
+    ['with no conversa to write', [] as string[], 'sem-conversa-acionavel'],
+    ['after the chat', ['send_message_to_complainant'], null],
+  ])('are the last step %s', async (_caso, acoes, skipped) => {
+    const db = new FakeDb();
+    seedPedido(db);
+    seedOrderMl(db);
+    const claim = claimComAcoes(acoes);
+    const api = makeApi({ getClaim: vi.fn(async () => claim) });
+    let mensagensAntes = -1;
+    h.importarCodigos.mockImplementationOnce(async () => {
+      expect(db.docs(INCIDENTES_PATH).has(INCIDENTE_ID)).toBe(true);
+      mensagensAntes = db.docs(MENSAGENS_PATH).size;
+    });
+
+    const result = await importClaimMercadoLivre(deps(db, api), CLAIM_ID);
+
+    expect(result.skipped).toBe(skipped);
+    expect(h.importarCodigos).toHaveBeenCalledExactlyOnceWith(
+      { db: asDb(db), api },
+      { claim, pedidoId: PEDIDO_ID, incidenteId: INCIDENTE_ID },
+    );
+    expect(mensagensAntes).toBe(db.docs(MENSAGENS_PATH).size);
+    expect(mensagensAntes > 0).toBe(acoes.length > 0);
+  });
+
+  it('a failure there still fails the delivery, with the incidente saved', async () => {
+    const db = new FakeDb();
+    seedPedido(db);
+    seedOrderMl(db);
+    h.importarCodigos.mockRejectedValueOnce(new MercadoLivreHttpError('limite', 429, {}));
+
+    await expect(importClaimMercadoLivre(deps(db, makeApi()), CLAIM_ID)).rejects.toThrow('limite');
+    expect(db.docs(INCIDENTES_PATH).has(INCIDENTE_ID)).toBe(true);
+    expect(db.docs('chat').has(CONVERSA_ID)).toBe(true);
+  });
+});
 
 describe('importClaimMercadoLivre — the conversa actionability gate (#768)', () => {
   const MENSAGENS = `chat/${makeConversaIdClaim(CONTA_ID, ORDER_ID, CLAIM_ID)}/mensagem`;

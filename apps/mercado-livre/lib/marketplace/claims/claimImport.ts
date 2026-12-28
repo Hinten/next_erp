@@ -52,6 +52,9 @@
  *    parity, idempotent; attachment mensagens are written only when the
  *    Arquivo landed in Storage (`ensureClaimAttachmentArquivo`), and all
  *    attachments are skipped with ONE loud warn when no bucket is available.
+ *  - RETURN CODES: `claimDevolucao.ts` adds the return's shipment codes to the
+ *    incidente (`codigosDevolucao`, `arrayUnion`), as the last step of every
+ *    import that wrote one.
  *
  * THROW-ON-TRANSIENT discipline: only `getClaim` 404 (`claim-404`) and the
  * deterministic skips above return; every other failure (ML API non-404,
@@ -89,6 +92,7 @@ import {
   buildReasonMensagem,
   mapearIncidenteClaim,
 } from './claimMapping';
+import { importarCodigosDevolucao } from './claimDevolucao';
 import { salvarIncidenteClaim, type AcaoIncidenteClaim } from './claimIncidenteTx';
 import { claimActionability, type ClaimActionability } from './claimActionability';
 import { vincularClienteMercadoLivre } from './claimCliente';
@@ -145,6 +149,11 @@ export interface ClaimImportResult {
 const RESOURCE_ORDER = 'order';
 const RESOURCE_PACK = 'pack';
 const RESOURCE_SHIPMENT = 'shipment';
+const RESOURCES_SUPORTADOS: ReadonlySet<string> = new Set([
+  RESOURCE_ORDER,
+  RESOURCE_PACK,
+  RESOURCE_SHIPMENT,
+]);
 
 // `_RolePlayes.complainant` / the `_typePlayer.ehComprador` set
 // (models.dart:3954, :3989 — buyer/payer/receiver are the buyer-side types).
@@ -176,6 +185,37 @@ function isSellerComplaint(claim: MlClaim, sellerUserId: number | null): boolean
   );
 }
 
+/**
+ * The ML order/pack id a claim's pedido resolves by: the claim's own
+ * `resource_id` for order/pack, the shipment's order for shipment
+ * (tasks.dart:1816-1832). `null` when nothing resolves — an unsupported
+ * resource, or a shipment ML no longer has.
+ */
+export async function resolverOrderKeyDaClaim(
+  api: MercadoLivreApi,
+  claim: MlClaim,
+): Promise<number | null> {
+  if (!RESOURCES_SUPORTADOS.has(claim.resource)) return null;
+  if (claim.resource !== RESOURCE_SHIPMENT) return claim.resource_id;
+  try {
+    const shipment = await api.getShipment(claim.resource_id);
+    // `shipment.order_id` was discontinued by ML (#957) — fall back to
+    // `GET /shipments/{id}/orders`.
+    return await resolveShipmentOrderId(api, shipment);
+  } catch (err) {
+    if (err instanceof MercadoLivreHttpError && err.status === 404) {
+      // A purged shipment is permanent — fall through to the
+      // pedido-not-found skip instead of poisoning the retry loop.
+      console.warn('[mercado-livre] claim: shipment não encontrado (404)', {
+        claimId: claim.id,
+        resourceId: claim.resource_id,
+      });
+      return null;
+    }
+    throw err;
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                Orchestrator                                */
 /* -------------------------------------------------------------------------- */
@@ -204,9 +244,7 @@ export async function importClaimMercadoLivre(
   }
 
   /* ------------------- (b) resource routing → pedido resolve ---------------- */
-  const isOrderLike = claim.resource === RESOURCE_ORDER || claim.resource === RESOURCE_PACK;
-  const isShipment = claim.resource === RESOURCE_SHIPMENT;
-  if (!isOrderLike && !isShipment) {
+  if (!RESOURCES_SUPORTADOS.has(claim.resource)) {
     // 'payment' (legacy :1793-1795) and any unknown resource — deterministic ack.
     console.warn('[mercado-livre] claim: resource não suportado', {
       claimId,
@@ -215,29 +253,7 @@ export async function importClaimMercadoLivre(
     return skipResult('resource-nao-suportado');
   }
 
-  // The ML order/pack id the pedido resolves by: the claim's own resource_id
-  // for order/pack, the shipment's order_id for shipment (tasks.dart:1816-1832).
-  let orderKey: number | null = claim.resource_id;
-  if (isShipment) {
-    try {
-      const shipment = await api.getShipment(claim.resource_id);
-      // `shipment.order_id` was discontinued by ML (#957) — fall back to
-      // `GET /shipments/{id}/orders`.
-      orderKey = await resolveShipmentOrderId(api, shipment);
-    } catch (err) {
-      if (err instanceof MercadoLivreHttpError && err.status === 404) {
-        // A purged shipment is permanent — fall through to the
-        // pedido-not-found skip instead of poisoning the retry loop.
-        console.warn('[mercado-livre] claim: shipment não encontrado (404)', {
-          claimId,
-          resourceId: claim.resource_id,
-        });
-        orderKey = null;
-      } else {
-        throw err;
-      }
-    }
-  }
+  const orderKey = await resolverOrderKeyDaClaim(api, claim);
 
   let pedidoId: string | null = null;
   if (orderKey != null) {
@@ -371,6 +387,7 @@ export async function importClaimMercadoLivre(
   if (!acao.podeResponder && !conversaSnap.exists) {
     // Nothing to answer and no history to preserve — the incidente is the
     // import. This is the owner's "import only what we can act on" directive.
+    await importarCodigosDevolucao({ db, api }, { claim, pedidoId, incidenteId });
     return {
       pedidoId,
       incidenteId,
@@ -537,6 +554,11 @@ export async function importClaimMercadoLivre(
     conversaId,
     carimbos.length > 0 ? Math.max(...carimbos) : null,
   );
+
+  /* ----------------------- (k) the return's label codes ---------------------- */
+  // LAST on both exits (the other is the conversa-less one above): ML rate-limits
+  // this read often, and a retry must find the incidente and the chat saved.
+  await importarCodigosDevolucao({ db, api }, { claim, pedidoId, incidenteId });
 
   return { pedidoId, incidenteId, conversaId, skipped: null, acao, incidente: incidente.acao };
 }

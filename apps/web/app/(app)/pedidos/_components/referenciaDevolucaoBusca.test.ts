@@ -21,7 +21,8 @@ vi.mock('@delfrance/data', () => ({
 }));
 vi.mock('firebase/firestore/pipelines', () => ({ execute: executar }));
 vi.mock('firebase/firestore', () => ({
-  where: (field: string, _op: string, value: unknown) => ({ field, value }),
+  where: (field: string, op: string, value: unknown) =>
+    op === '==' ? { field, value } : { field, op, value },
   query: (name: string, condition: object) => ({ name, ...condition }),
   getDocsFromServer: grupo,
 }));
@@ -165,7 +166,7 @@ describe('tracking lookups', () => {
     expect([...ids].sort()).toEqual(['ambas', 'ligada', 'propria']);
   });
 
-  it.each(['resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'])(
+  it.each(['codigosDevolucao', 'resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'])(
     'finds the return of a sale whose incidente has the code in %s',
     async (campo) => {
       responder({ saidasRelacionadas: [linha('devolucao', false)] });
@@ -216,11 +217,62 @@ describe('toolbar search', () => {
         ['envio', ['ID do envio']],
       ]),
     );
-    expect(grupo).not.toHaveBeenCalled();
+    // No incidente answered, so nothing is labelled as a return.
+    expect(grupo.mock.calls.map(([consulta]) => consulta.name)).toEqual(
+      Array(3).fill('incidentes'),
+    );
     for (const [consulta] of executar.mock.calls as [PipelineSpec][]) {
       expect(consulta.limit).toBeUndefined();
       expect(consulta.filters?.some(({ op }) => op === 'gte' || op === 'lte')).toBe(false);
     }
+  });
+
+  describe('by a return code in Saídas', () => {
+    const CODIGO = '40000000001';
+    /** The sale and an entrada both hold the incidente, saved with `operacao`. */
+    const responder = (campo: string, operacao: string | null, vendaPorEnvio = false) => {
+      grupo.mockImplementation(async ({ field }: { field: string }) => ({
+        docs:
+          field === campo ? ['v1', 'e1'].map((id) => ({ ...pai(id), get: () => operacao })) : [],
+      }));
+      executar.mockImplementation(async ({ idIn, filters }: PipelineSpec) => ({
+        results: idIn
+          ? idIn.map((id) => linha(id, id !== 'e1'))
+          : vendaPorEnvio && filters?.some(({ field }) => field === 'freteInicial.externalId')
+            ? [linha('v2', true)]
+            : [],
+      }));
+    };
+
+    it('finds the sale by the marketplace label, and leaves the entrada out', async () => {
+      responder('codigosDevolucao', null);
+      const { ids } = await buscarPedidosPorReferencia(db, true, ` ${CODIGO}\u200b`);
+      expect(ids).toEqual(['v1']);
+      expect(grupo).toHaveBeenCalledWith({
+        name: 'incidentes',
+        field: 'codigosDevolucao',
+        op: 'array-contains',
+        value: CODIGO,
+      });
+    });
+
+    it('labels it apart from a sale whose own shipment has that number', async () => {
+      responder('codigosDevolucao', null, true);
+      const { labelsById } = await buscarPedidosPorReferencia(db, true, CODIGO);
+      expect(labelsById).toEqual(
+        new Map([
+          ['v2', ['ID do envio']],
+          ['v1', ['Código da devolução']],
+        ]),
+      );
+    });
+
+    it('a new shipment to the customer is not a return, but its claim’s label still is', async () => {
+      responder('resolucao.frete.codRastreio', 'reenvio');
+      expect((await buscarPedidosPorReferencia(db, true, CODIGO)).ids).toEqual([]);
+      responder('codigosDevolucao', 'reenvio');
+      expect((await buscarPedidosPorReferencia(db, true, CODIGO)).ids).toEqual(['v1']);
+    });
   });
 
   it('joins both prefix sources and marks a capped result as partial', async () => {

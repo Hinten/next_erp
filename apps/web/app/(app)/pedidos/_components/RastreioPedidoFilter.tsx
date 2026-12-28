@@ -11,7 +11,7 @@ const opcoes: readonly [OpcaoBusca<'busca'>] = [
     value: 'busca',
     label: 'Busca geral',
     campo: 'Buscar pedidos',
-    descricao: 'Número do pedido, código de rastreio ou ID do envio',
+    descricao: 'Número do pedido, código de rastreio, ID do envio ou código da devolução',
   },
 ];
 
