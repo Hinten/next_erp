@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { compararEixos, mesmaCombinacaoSemEixos } from './eixosDeVariacao';
+import {
+  compararEixos,
+  mesmaCombinacaoSemEixos,
+  umaCombinacaoContemAOutra,
+} from './eixosDeVariacao';
 
 const uid = (grupo: string, variante: string) =>
   `documents/grupoDeVariacoes/${grupo}/variacoes/${variante}`;
@@ -90,6 +94,20 @@ describe('compararEixos — ⛔ NEAR-MISSES (o eixo NÃO cai)', () => {
   it('um uid ilegível não prova nada', () => {
     expect(eixos([['p']], [[P]])).toBe('incompativeis');
     expect(eixos([[P]], [['p']])).toBe('incompativeis');
+  });
+});
+
+describe('umaCombinacaoContemAOutra', () => {
+  it('PAR: a mesma combinação com uma opção faltando, nos dois sentidos e nas duas grafias', () => {
+    expect(umaCombinacaoContemAOutra([M], [VERDE, M])).toBe(true);
+    expect(umaCombinacaoContemAOutra([M, VERDE], [M])).toBe(true);
+    expect(umaCombinacaoContemAOutra(['grupoDeVariacoes/tam/variacoes/m'], [M, VERDE])).toBe(true);
+  });
+
+  it('⛔ NEAR-MISSES: outra opção, combinações iguais e uma vazia', () => {
+    expect(umaCombinacaoContemAOutra([P], [M, VERDE])).toBe(false);
+    expect(umaCombinacaoContemAOutra([M, VERDE], [M, VERDE])).toBe(false);
+    expect(umaCombinacaoContemAOutra([], [M, VERDE])).toBe(false);
   });
 });
 
