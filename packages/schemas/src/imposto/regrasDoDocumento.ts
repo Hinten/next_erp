@@ -53,6 +53,7 @@ import {
   cClassTribCompativelComTipo,
   grupoDeAjusteDoTipo,
   grupoExigeCompetencia,
+  notaAjusteDispensaRtc,
   tpNFDebitoBloqueadoPelaSefaz,
   type TipoNotaAjuste,
 } from './notaCreditoDebito';
@@ -165,7 +166,10 @@ export const REGRA_DOCUMENTO = {
   cClassTribIncompativelComCredito: 'cClassTribIncompativelComCredito',
 
   // ── Policy — what this ERP emits of finNFe 5/6 ──────────────────────────
-  /** A nota de crédito/débito is an IBS/CBS document: the filial must emit the RTC. */
+  /**
+   * A nota de crédito/débito whose tipo is an IBS/CBS document: the filial must
+   * emit the RTC. Crédito 03/04/06 are not — see `notaAjusteDispensaRtc`.
+   */
   notaAjusteSemReformaTributaria: 'notaAjusteSemReformaTributaria',
   /** Crédito 02 (ZFM) and 05 (sucessão): not emitted — see {@link tipoAindaNaoEmitido}. */
   notaAjusteTipoNaoSuportado: 'notaAjusteTipoNaoSuportado',
@@ -651,7 +655,9 @@ function violacoesDaNotaDeAjuste(e: EntradaRegrasDocumento): ViolacaoDocumento[]
     return violacoesDeAjusteIndevido(e);
   }
   const out: ViolacaoDocumento[] = [];
-  if (!e.emitRtc) out.push(violacao(REGRA_DOCUMENTO.notaAjusteSemReformaTributaria, null));
+  if (!e.emitRtc && !notaAjusteDispensaRtc(e)) {
+    out.push(violacao(REGRA_DOCUMENTO.notaAjusteSemReformaTributaria, null));
+  }
   if (tipoAindaNaoEmitido(e)) {
     out.push(violacao(REGRA_DOCUMENTO.notaAjusteTipoNaoSuportado, null));
     return out;
@@ -843,9 +849,10 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
 
   // A devolução is exempt: SEFAZ authorizes its item references without the RTC,
   // and this ERP references every devolução per item (see
-  // `violacoesDaReferenciaDaDevolucao`).
+  // `violacoesDaReferenciaDaDevolucao`). So is a crédito that goes out without
+  // the RTC: 06 MUST reference its items (1038), and 03/04 have their own 1042.
   const devolucao = e.finNFe === FIN_NFE_OPERACAO.devolucao;
-  if (!e.emitRtc && !devolucao) {
+  if (!e.emitRtc && !devolucao && !notaAjusteDispensaRtc(e)) {
     out.push(violacao(REGRA_DOCUMENTO.refItemSemReformaTributaria, null));
   }
   if (e.chNFeReferenciadas.length > 0) out.push(violacao(REGRA_DOCUMENTO.refItemComRefNota, null));
