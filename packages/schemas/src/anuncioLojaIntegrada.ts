@@ -208,6 +208,15 @@ function categoriasDoLink(link: Documento): number[] | null {
   return ids.size === 0 || ids.size > MAX_CATEGORIAS_FICHA_LI ? null : [...ids];
 }
 
+/** The text typed on this link, blank or not, and whether a card can hold it. `null`: none. */
+export function textoDoLinkLi(
+  link: Documento,
+): { readonly texto: string; readonly cabe: boolean } | null {
+  const texto = proprio(link, 'descricao_html');
+  if (typeof texto !== 'string' || texto === '') return null;
+  return { texto, cabe: texto.length <= MAX_DESCRICAO_FICHA_LI };
+}
+
 /**
  * The card before its first save, from the produto's raw `produtolojaintegrada` documents: the
  * first value per field, over the documents of ONE source. Two store products are never mixed, and
@@ -215,8 +224,10 @@ function categoriasDoLink(link: Documento): number[] | null {
  *
  *  - linked: the documents of that store id. What they lack stays `null`, "keep the store's";
  *  - not linked: the old drafts. `usado` falls back to the produto's;
- *  - two ids, or one that does not read: the documents of the first stored id. The unlink those ask
- *    for saves this card, and a typed text must not go with the link.
+ *  - two ids, or one that does not read: the documents of the first stored id, for the unlink those
+ *    ask for saves this card.
+ *
+ * An unlink whose card has no text here takes one from the other links it deletes.
  */
 export function fichaInicialLi(e: {
   readonly contaId: string;
@@ -247,10 +258,8 @@ export function fichaInicialLi(e: {
     destaque: booleano('destaque'),
     usado: booleano('usado') ?? (vinculo.tipo === 'novo' ? e.ehUsado : null),
     descricao: primeiro((l) => {
-      const texto = proprio(l, 'descricao_html');
-      return typeof texto === 'string' && texto !== '' && texto.length <= MAX_DESCRICAO_FICHA_LI
-        ? texto
-        : null;
+      const lido = textoDoLinkLi(l);
+      return lido?.cabe === true ? lido.texto : null;
     }),
   };
 }

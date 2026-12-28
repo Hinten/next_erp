@@ -13,6 +13,7 @@ import {
   CODIGO_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
   type FichaAnuncioLi,
+  MAX_DESCRICAO_FICHA_LI,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
@@ -133,6 +134,7 @@ const desvinculado = (n: number, over: DocData = {}) => ({
   apagados: n,
   mantidos: 0,
   fichaSalva: false,
+  textosPerdidos: 0,
   avisosFechados: 0,
   ...over,
 });
@@ -369,6 +371,141 @@ describe('the card a whole unlink keeps', () => {
     const db = familia();
     await apagarPorFora(db, RAIZ, '500');
     expect(await desvincular(db)).toEqual(desvinculado(2));
+    expect(db.ler(DOC)).toBeUndefined();
+  });
+});
+
+describe('the text of a whole unlink’s card, when the listing card shows none', () => {
+  const LONGO = 'x'.repeat(MAX_DESCRICAO_FICHA_LI + 1);
+  const VAZIA: FichaAnuncioLi = {
+    categorias: null,
+    marca: null,
+    destaque: null,
+    usado: null,
+    descricao: null,
+  };
+  /** One more link of the main product; the documents are read in the order of their ids. */
+  const maisUm = (db: FakeDb, docId: string, over: DocData, conta = CONTA) =>
+    seedLinkFilho(db, RAIZ, docId, conta, 600, { paiProdutoIntegradaId: null, ...over });
+  const texto = (descricao_html: unknown): DocData => ({ descricao_html });
+
+  it.each<[string, DocData]>([
+    ['a second store id', {}],
+    ['one in the store’s trash', { removido: true }],
+    ['a link whose conta does not read', { contaLojaIntegrada: 7 }],
+    ['a draft', { id: null }],
+  ])(
+    '⚠️ only on %s ⇒ kept; that link’s categories, brand, highlight and used are not',
+    async (_c, over) => {
+      const db = familia({ ehUsado: true });
+      maisUm(db, '600', {
+        ...texto('<p>minha</p>'),
+        categorias: ['/api/v1/categoria/3'],
+        marca: '/api/v1/marca/7',
+        destaque: true,
+        usado: true,
+        ...over,
+      });
+      expect(await desvincular(db)).toEqual(desvinculado(4, { fichaSalva: true }));
+      expect(db.ler(DOC)).toMatchObject({
+        ficha: { ...VAZIA, descricao: '<p>minha</p>' },
+        fichaEm: null,
+      });
+    },
+  );
+
+  it('the fields of its own source stay beside the text of another link', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), { destaque: false, marca: '/api/v1/marca/5' });
+    maisUm(db, '600', { ...texto('<p>minha</p>'), destaque: true, marca: '/api/v1/marca/7' });
+    await desvincular(db);
+    expect(db.ler(DOC)?.ficha).toEqual({
+      ...VAZIA,
+      marca: 5,
+      destaque: false,
+      descricao: '<p>minha</p>',
+    });
+  });
+
+  it('NEAR-MISS: the source has a text ⇒ that one, wherever its link comes; each other text counted', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), texto('<p>da fonte</p>'));
+    maisUm(db, '100', { ...texto('<p>primeira</p>'), removido: true });
+    maisUm(db, '600', { ...texto('<p>terceira</p>'), removido: true });
+    expect(await desvincular(db)).toEqual(desvinculado(5, { fichaSalva: true, textosPerdidos: 2 }));
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>da fonte</p>' });
+  });
+
+  it('a text one character over the limit ⇒ not kept, counted; NEAR-MISS: of the exact length ⇒ kept', async () => {
+    for (const [html, descricao, textosPerdidos] of [
+      [LONGO, null, 1],
+      [LONGO.slice(1), LONGO.slice(1), 0],
+    ] as const) {
+      const db = familia();
+      maisUm(db, '600', texto(html));
+      expect(await desvincular(db)).toEqual(desvinculado(4, { fichaSalva: true, textosPerdidos }));
+      expect(db.ler(DOC)?.ficha).toEqual({ ...VAZIA, descricao });
+    }
+  });
+
+  it('the first that fits, in the links’ order: one too long is passed over, a later one is left out', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), texto(LONGO));
+    maisUm(db, '600', texto(''));
+    maisUm(db, '700', texto('<p>cabe</p>'));
+    maisUm(db, '800', texto('<p>depois</p>'));
+    expect(await desvincular(db)).toEqual(desvinculado(6, { fichaSalva: true, textosPerdidos: 2 }));
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>cabe</p>' });
+  });
+
+  it('a blank text is a text, as the listing card reads it: the source’s stays, the other counted', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), texto(' '));
+    maisUm(db, '600', texto('<p>minha</p>'));
+    expect(await desvincular(db)).toMatchObject({ fichaSalva: true, textosPerdidos: 1 });
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: ' ' });
+  });
+
+  it.each([
+    ['EQUAL: the kept text on every link', ['<p>a</p>', '<p>a</p>', '<p>a</p>'], 0],
+    ['NEAR-MISS: one space more', ['<p>a</p>', '<p>a</p> ', '<p>a</p>'], 1],
+    ['one lost text on two links ⇒ once', ['<p>a</p>', '<p>b</p>', '<p>b</p>'], 1],
+  ])('what is counted — %s', async (_c, [primeira, segunda, terceira], textosPerdidos) => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), texto(primeira));
+    maisUm(db, '600', texto(segunda));
+    maisUm(db, '700', texto(terceira));
+    expect(await desvincular(db)).toMatchObject({ fichaSalva: true, textosPerdidos });
+  });
+
+  it.each([
+    ['already stored', (db: FakeDb, guardarUma: () => void) => guardarUma()],
+    [
+      'another click saves first',
+      (db: FakeDb, guardarUma: () => void) => db.antesDaProximaEscrita(DOC, guardarUma),
+    ],
+  ])('a card %s ⇒ untouched, no text counted', async (_c, preparar) => {
+    const db = familia();
+    maisUm(db, '600', texto('<p>minha</p>'));
+    maisUm(db, '700', texto(LONGO));
+    const semTexto = { ...FICHA_GUARDADA, descricao: null };
+    preparar(db, () => guardar(db, { ficha: semTexto, fichaEm: AGORA_MS - 9 }));
+    expect(await desvincular(db)).toEqual(desvinculado(5));
+    expect(db.ler(DOC)).toMatchObject({ ficha: semTexto, fichaEm: AGORA_MS - 9 });
+  });
+
+  it('⚠️ another conta’s texts, one that fits and one that does not ⇒ neither read nor counted', async () => {
+    const db = familia();
+    maisUm(db, '600', texto('<p>da outra</p>'), 'conta-2');
+    maisUm(db, '700', texto(LONGO), 'conta-2');
+    expect(await desvincular(db)).toEqual(desvinculado(3, { fichaSalva: true }));
+    expect(db.ler(DOC)?.ficha).toEqual(VAZIA);
+  });
+
+  it('some variations only ⇒ no text of the main product’s kept or counted: its links stay', async () => {
+    const db = familia();
+    maisUm(db, '600', texto(LONGO));
+    expect(await desvincular(db, [FILHO_A])).toEqual(desvinculado(1));
     expect(db.ler(DOC)).toBeUndefined();
   });
 });

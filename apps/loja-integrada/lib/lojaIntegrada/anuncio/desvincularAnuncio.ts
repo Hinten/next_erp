@@ -6,8 +6,10 @@
  *  1. Every variation of the family is reached, however many: no limit on their query.
  *  2. Nothing is deleted while a listing job of the family runs, or when the listing document does
  *     not say whether one does.
- *  3. A whole unlink keeps what the main product's links hold (the typed text lives only there until
- *     a card is saved) as the family's card, with no stamp; a stored card is never touched.
+ *  3. A whole unlink keeps what the main product's links hold as the family's card, with no stamp:
+ *     the values the listing card shows and, when those have no text, the first that fits on any of
+ *     the links (a typed text lives only there until a card is saved). The texts left out are
+ *     counted. A stored card is never touched.
  *  4. The variations' links go first, the main product's last and only once none of theirs is left: a
  *     main product unlinked under linked variations is a broken family. A run that stops halfway
  *     leaves the main product linked, and the same unlink again finishes it.
@@ -36,6 +38,7 @@ import {
   contaDoLinkLi,
   fichaInicialLi,
   paiDoProdutoErp,
+  textoDoLinkLi,
   toOuterRef,
   vinculoADesvincularLi,
 } from '@delfrance/schemas';
@@ -62,6 +65,8 @@ type RespostaDesvincularCoreLi =
       /** Links that stopped being this conta's before their delete. */
       readonly mantidos: number;
       readonly fichaSalva: boolean;
+      /** Texts of the main product's links the saved card lacks, each once; 0 when none was saved. */
+      readonly textosPerdidos: number;
       readonly avisosFechados: number;
     }
   | {
@@ -112,7 +117,8 @@ export async function desvincularAnuncioLi(
 
   // Only the main product's links hold what the card shows.
   const ehUsado = typeof raiz.ehUsado === 'boolean' ? raiz.ehUsado : null;
-  const ficha = daRaiz.length === 0 ? null : fichaDosLinksLi(contaId, daRaiz, ehUsado);
+  const guardar = daRaiz.length === 0 ? null : fichaDosLinksLi(contaId, daRaiz, ehUsado);
+  const ficha = guardar?.ficha ?? null;
   const inicio = await liberarDesvinculoLi(db, { contaId, produtoId, ficha }, deps);
   if (inicio.kind !== 'livre') return inicio;
 
@@ -131,6 +137,7 @@ export async function desvincularAnuncioLi(
     apagados,
     mantidos: filhos.mantidos + pai.mantidos,
     fichaSalva: inicio.fichaSalva,
+    textosPerdidos: inicio.fichaSalva ? (guardar?.textosPerdidos ?? 0) : 0,
     avisosFechados,
   };
 }
@@ -142,19 +149,25 @@ async function variacoesDoProdutoLi(db: Firestore, produtoId: string): Promise<s
 }
 
 /**
- * The card the listing card's read answers for these links. With none of this conta's own among
- * them, they are the ones whose conta does not read: read as this conta's, so their text is kept too.
+ * The card the listing card's read answers for these links; with no text, the first that fits on any
+ * of them. Its other fields stay those of one store product. With none of this conta's own among the
+ * links, they are the ones whose conta does not read: read as this conta's, so what they hold is kept
+ * too. `textosPerdidos`: the distinct texts the card does not hold.
  */
 function fichaDosLinksLi(
   contaId: string,
   docs: readonly QueryDocumentSnapshot[],
   ehUsado: boolean | null,
-): FichaAnuncioLi {
+): { readonly ficha: FichaAnuncioLi; readonly textosPerdidos: number } {
   const dados = docs.map((d) => d.data());
   const links = dados.some((l) => contaDoLinkLi(l) === contaId)
     ? dados
     : dados.map((l) => ({ ...l, contaLojaIntegrada: toOuterRef(`integracao/${contaId}`) }));
-  return fichaInicialLi({ contaId, links, ehUsado });
+  const daLeitura = fichaInicialLi({ contaId, links, ehUsado });
+  const textos = dados.map(textoDoLinkLi).filter((t) => t !== null);
+  const descricao = daLeitura.descricao ?? textos.find((t) => t.cabe)?.texto ?? null;
+  const fora = textos.map((t) => t.texto).filter((texto) => texto !== descricao);
+  return { ficha: { ...daLeitura, descricao }, textosPerdidos: new Set(fora).size };
 }
 
 /**
