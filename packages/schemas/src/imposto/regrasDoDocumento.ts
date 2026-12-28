@@ -69,7 +69,8 @@ export const REGRA_DOCUMENTO = {
   /**
    * Policy: item references ride only with the Reforma Tributária on — except on a
    * devolução, where SEFAZ authorizes them without it (#1683) and this ERP always
-   * uses them (`devolucaoSoReferenciaNoCabecalho`).
+   * uses them (`devolucaoSoReferenciaNoCabecalho`), and on a crédito 06, which
+   * goes out without it (`notaAjusteDispensaRtc`) and must carry them (1038).
    */
   refItemSemReformaTributaria: 'refItemSemReformaTributaria',
   /** The referenced chave is not a 44-character chave with a valid check digit. */
