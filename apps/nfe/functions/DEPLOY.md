@@ -35,11 +35,16 @@ The `predeploy` hook runs `apps/nfe/functions/scripts/prepare-deploy.mjs`, which
 1. esbuild-bundles `src/index.ts` into `.deploy/nfe-functions/index.js`
    (externals: firebase-admin / firebase-functions / **xmllint-wasm**);
 2. writes a minimal workspace-free `package.json` (those 3 runtime deps only).
-   ⚠️ **No lockfile reaches the cloud**, so the buildpack's `npm install` resolves
-   each spec fresh — `firebase-admin` + `firebase-functions` are pinned **exact**
-   here for that reason (a range ships a version CI never tested; 7.3.2 moved
-   `express` 4→5 in a _patch_). Bump them alongside `pnpm-workspace.yaml`'s catalog
-   and the other seven artifact manifests —
+   and copies the committed lockfile
+   `tools/deploy-env/locks/nfe/package-lock.json` beside it, so the buildpack's
+   `npm ci` installs that exact tree. ⚠️ After any change to `dependencies` in
+   `apps/nfe/functions/package.json`, run `pnpm functions:lock` and commit the
+   lockfile, or this step refuses to build the artifact
+   (`tools/deploy-env/CI-DEPLOY.md` → "Locked dependencies"). `firebase-admin` +
+   `firebase-functions` stay pinned **exact**, because the lockfile is generated
+   from these specs (a range would let a refresh ship a version CI never tested;
+   7.3.2 moved `express` 4→5 in a _patch_). Bump them alongside
+   `pnpm-workspace.yaml`'s catalog and the other eight artifact manifests —
    `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on drift;
 3. **copies the SEFAZ `ca/*.pem` chains + MOC XSD schemas** next to the bundle —
    `src/options.ts` sets `NFE_CA_DIR=./ca` + `NFE_SCHEMA_DIR=./schemas`
