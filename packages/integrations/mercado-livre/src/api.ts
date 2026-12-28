@@ -7,6 +7,7 @@ import {
   MercadoLivreLabelUnavailableError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
+  isAccessTokenRejected,
   MercadoLivreValidationError,
 } from './errors';
 import { DEFAULT_API_BASE_URL } from './oauth';
@@ -1800,30 +1801,8 @@ async function toHttpError(
   // A 401 can also mean missing permissions or an identity check. Only a token
   // error discards a credential; every 401 keeps the same reauth mapping, and
   // none of them replays the request.
-  if (error instanceof MercadoLivreReauthRequiredError && isTokenRejection(error.body)) {
-    await onAccessTokenRejected?.();
-  }
+  if (isAccessTokenRejected(error)) await onAccessTokenRejected?.();
   return error;
-}
-
-/**
- * The two texts ML uses for "this access token is not valid", compared exactly.
- *
- * `invalid_token` is the documented code. `invalid access token` is what the live
- * API answered on 2026-12-25, for a token it had issued moments before: it was not
- * recognised, so nothing discarded that token and every call kept sending it until
- * the token's own clock ran out, almost six hours later.
- */
-const TOKEN_REJECTED_TEXTS: ReadonlySet<string> = new Set([
-  'invalid_token',
-  'invalid access token',
-]);
-
-function isTokenRejection(body: unknown): boolean {
-  const parsed = tokenErrorSchema.safeParse(body);
-  if (!parsed.success) return false;
-  const { error, message } = parsed.data;
-  return [error, message].some((text) => text != null && TOKEN_REJECTED_TEXTS.has(text));
 }
 
 /** `toHttpError` for a body that was already consumed (the label 400 branch). */
