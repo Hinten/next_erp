@@ -57,8 +57,9 @@
  *   `nao-listado`), the shared listing gate, the listing's `productType` (a
  *   malformed one ⇒ `tipo-produto-ilegivel`), then the plan:
  *   - a send: `planejarPrecoAmazon` (`planoPreco.ts`) with the consent
- *     (`baixarPreco` inside its window from `solicitadoEmMs`), the floor, the
- *     link's last price outcome and the feed's end;
+ *     (`baixarPreco` inside its window from `solicitadoEmMs`), the floor, a
+ *     manual push's drop limit, the link's last price outcome and the feed's
+ *     end;
  *   - a check: `planejarVerificacaoPrecoAmazon` — a NEW blocking price issue
  *     ⇒ `recusado`, Amazon holding the offer ⇒ `aceito` (or
  *     `aceito-com-avisos` while a blocking one read before the send
@@ -606,6 +607,7 @@ const MOTIVOS_EM_WARNING: ReadonlySet<string> = new Set<string>([
   MOTIVO_PRECO_AMAZON.tipoProdutoIlegivel,
   MOTIVO_PRECO_AMAZON.reducaoSemConsentimento,
   MOTIVO_PRECO_AMAZON.reducaoAposPagina,
+  MOTIVO_PRECO_AMAZON.reducaoAcimaDoLimite,
   MOTIVO_PRECO_AMAZON.precoAtualIlegivel,
   MOTIVO_PRECO_AMAZON.recusado,
   MOTIVO_PRECO_AMAZON.escritaIncerta,
@@ -1532,6 +1534,8 @@ function planejarTarefa(
     baixarPreco: e.t.baixarPreco,
     consentimentoValido: consentimentoValidoPrecoAmazon(e.t.solicitadoEmMs, agoraMs),
     pisoConsentimento: entrada.guardado === null ? entrada.piso : null,
+    // The operator's own push: nothing else bounds how far it lowers a price.
+    limitarQueda: e.t.origem === ORIGEM_TAREFA_PRECO_AMAZON.manual,
     envioRecente: entrada.vinculo.envioRecente,
     feedRecenteEmMs: entrada.feedRecenteEmMs,
     agoraMs,

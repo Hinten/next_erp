@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
+  MercadoLivrePathParamError,
   MercadoLivreReauthRequiredError,
   MercadoLivreValidationError,
 } from '@delfrance/integrations-mercado-livre';
@@ -45,6 +46,23 @@ describe('mercadoLivreErrorResponse — the status mapping', () => {
     );
     expect(mercadoLivreErrorResponse(new MercadoLivreHttpError('nope', 404, {})).status).toBe(502);
     expect(mercadoLivreErrorResponse(new MercadoLivreNetworkError('offline')).status).toBe(503);
+  });
+
+  it('maps a refused path identifier to a 400 — the caller’s input, not an upstream failure', async () => {
+    const res = mercadoLivreErrorResponse(new MercadoLivrePathParamError('chartId'));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'Identificador inválido para o Mercado Livre: chartId.',
+      code: 'ML_INVALID_ID',
+    });
+    // A caller-caused 4xx: a warning, never an error with a stack.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    // Near-miss: the sibling "refused before the request" class keeps the
+    // generic mapping — only the path identifier is a 400.
+    expect(mercadoLivreErrorResponse(new MercadoLivreValidationError('shape', [])).status).toBe(
+      502,
+    );
   });
 
   it('still answers with the reason in the body', async () => {
@@ -204,6 +222,11 @@ describe('isMercadoLivreRequestError', () => {
     expect(isMercadoLivreRequestError(new MercadoLivreNotImplementedError('nao feito'))).toBe(
       false,
     );
+  });
+
+  it('rejects a refused path identifier — it will fail the same way on every retry', () => {
+    expect(isMercadoLivreRequestError(new MercadoLivrePathParamError('itemId'))).toBe(false);
+    expect(isMercadoLivreError(new MercadoLivrePathParamError('itemId'))).toBe(true);
   });
 
   it('rejects an unrelated error, so a bug of ours is never swallowed', () => {

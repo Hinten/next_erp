@@ -7,6 +7,7 @@ import {
   type EnviarPrecoOpcoes,
   enviarPrecoParaMarketplaces,
 } from './enviarPrecoRun';
+import { amazonPriceProvider } from './providers/amazon';
 import { mercadoLivrePriceProvider } from './providers/mercadoLivre';
 import { shopeePriceProvider } from './providers/shopee';
 
@@ -137,11 +138,12 @@ describe('enviarPrecoParaMarketplaces', () => {
 
   /**
    * This binding's OWN `suportado` closure (`enviarPrecoRun.ts`), both arms:
-   * Shopee — built, with a provider — is handed the whole selection, including a
-   * produto that never named its conta; an unbuilt channel only the produtos that
-   * name its conta, each answered `canal-nao-implementado`.
+   * Shopee (built) and Amazon (its price-only release, `registry.ts`) are handed
+   * the whole selection, including a produto that never named their conta; an
+   * unsupported channel only the produtos that name its conta, each answered with
+   * the reason.
    */
-  it('Shopee gets the WHOLE selection; an unbuilt channel only the produtos naming it', async () => {
+  it('Shopee and Amazon get the WHOLE selection; an unsupported channel only the produtos naming it', async () => {
     const lerIntegracoes = vi
       .fn()
       .mockResolvedValue(
@@ -149,10 +151,14 @@ describe('enviarPrecoParaMarketplaces', () => {
           ...contas(),
           ['shopee-1', { nome: 'Shopee BR', tipo: INTEGRACAO_TIPO.shopee, ativo: true }],
           ['amz', { nome: 'Amazon BR', tipo: INTEGRACAO_TIPO.amazon, ativo: true }],
+          ['magalu', { nome: 'Magalu BR', tipo: INTEGRACAO_TIPO.magalu, ativo: true }],
         ]),
       );
     const ml = vi
       .spyOn(mercadoLivrePriceProvider, 'enviarPreco')
+      .mockResolvedValue({ rows: [], pausadoAte: null });
+    const amazon = vi
+      .spyOn(amazonPriceProvider, 'enviarPreco')
       .mockResolvedValue({ rows: [], pausadoAte: null });
     // One row per produto it was handed.
     const shopee = vi
@@ -181,7 +187,7 @@ describe('enviarPrecoParaMarketplaces', () => {
       const res = await run(
         [
           alvo({ produtoId: 'p1' }),
-          alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'shopee-1', 'amz'] }),
+          alvo({ produtoId: 'p2', integracoesComProduto: ['ml-1', 'shopee-1', 'amz', 'magalu'] }),
         ],
         { baixarPreco: false },
         lerIntegracoes,
@@ -190,16 +196,15 @@ describe('enviarPrecoParaMarketplaces', () => {
       const shopeeRows = res.rows.filter((r) => r.integracaoId === 'shopee-1');
       expect(shopeeRows.map((r) => r.produtoId)).toEqual(['p1', 'p2']);
 
-      // Amazon flips `implementado` at ITS step 22
-      // (`.master_plans/amazon/amazon-marketplace-integration.md`), and that flip
-      // re-points this example (Loja Integrada left it through its price-only
-      // release, `registry.ts`). The arm itself is pinned table-free in
-      // `../caps/suporteCanal.test.ts:16-25`.
-      const amazon = res.rows.filter((r) => r.integracaoId === 'amz');
-      expect(amazon.map((r) => r.produtoId)).toEqual(['p2']);
-      expect(amazon[0]!.motivo).toBe('canal-nao-implementado');
+      // ONE call to Amazon, with the whole selection.
+      expect(amazon.mock.calls.map(([entrada]) => entrada.produtoIds)).toEqual([['p1', 'p2']]);
+
+      const magalu = res.rows.filter((r) => r.integracaoId === 'magalu');
+      expect(magalu.map((r) => r.produtoId)).toEqual(['p2']);
+      expect(magalu[0]!.motivo).toBe('canal-nao-pesquisado');
     } finally {
       ml.mockRestore();
+      amazon.mockRestore();
       shopee.mockRestore();
     }
   });

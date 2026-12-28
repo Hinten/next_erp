@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CollectionMetadata } from './types';
 import { microsSinceEpoch } from './shared/datetime';
+import { ESTADO_FRETE, estadoFreteSchema } from './shared/frete';
 
 // Mirrors `PERM.aviso` from @delfrance/auth (kept as local literals like the
 // other schema files, so this package keeps no dependency edge to @delfrance/auth).
@@ -134,6 +135,7 @@ export const TIPO_AVISO_LABELS = {
   amazonPedidoPrecisaAtencao: 'Pedido da Amazon precisa de atenção',
   amazonContaPrecisaAtencao: 'Conta da Amazon precisa de atenção',
   devolucaoComImpacto: 'Devolução com tarifa ou impacto na reputação',
+  entregaComProblema: 'Entrega com problema na transportadora',
 } as const;
 
 /**
@@ -1661,6 +1663,40 @@ export const TIPO_AVISO_LABELS = {
  *    is not an outage, and `critico` escalates out of the app.
  *  - **`relogioEvento`** = the audit's `conferidoEmUs` watermark, so a late,
  *    older check can neither reopen nor close a newer row.
+ *
+ * ---
+ *
+ * **`entregaComProblema`** (producer:
+ * `apps/functions/src/pedidos/avisoEntregaComProblema.ts`, called by the
+ * `onPedidoChanged` trigger) — the freight of a pedido shipped with Melhor Envio
+ * moved to `falhaNaEntrega` or `suspenso`: the parcel is stuck at the carrier,
+ * and before this tipo nobody was told unless they opened the pedido.
+ *
+ *  - **Raised by a TRANSITION** of `freteInicial.estado`, whoever wrote it (the
+ *    status webhook, the tracking poll, an operator). A pedido already in one of
+ *    the two states when this shipped raises nothing, and neither does a pedido
+ *    CREATED in one (an import of an old order).
+ *  - **Melhor Envio only**, read from the `int_frete` doc the freight names. A
+ *    marketplace runs its own delivery, and the other tipos have no carrier
+ *    telling the ERP anything.
+ *  - **Key**: `chaveDeAviso({ tipo, entidade: pedidoId, janela: motivo })` — one
+ *    row per (pedido, motivo), so a paused delivery that then FAILS is a new,
+ *    unread row and not a silent repeat of the old one. No `conta`: the pedido id
+ *    is already unique.
+ *  - **Machine resolver**: the freight leaving that state, whoever wrote it, or
+ *    the pedido being deleted. So an operator can close the row by hand; Melhor Envio
+ *    may never send another event for a parcel that failed. ⚠️ Only a state the
+ *    tracking poll does not follow stays closed (`entregue`, `devolvido`,
+ *    `cancelado`): on one of `ESTADOS_FRETE_RASTREAVEIS` (`aCaminhoDoRemetente`,
+ *    for example) the poll writes the problem state back within 30 minutes, and the
+ *    row reopens as unread. The wording names only states that hold. (A later Melhor
+ *    Envio notification can still move `devolvido`, which is not terminal.)
+ *  - **`params`**: `pedido` (the numero, else the id) and `motivo` (a
+ *    {@link MOTIVO_ENTREGA_COM_PROBLEMA} CODE). `motivo` (the field) carries the
+ *    same code. No customer data.
+ *  - **`urlInterna`** = the pedido (`ROTAS_AVISO.pedido`), where the freight is.
+ *  - **Severity `atencao`**: one parcel, not an outage.
+ *  - **`relogioEvento`** = the commit time of the pedido write, µs.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1710,6 +1746,7 @@ export const tipoAvisoSchema = z
     'amazonPedidoPrecisaAtencao',
     'amazonContaPrecisaAtencao',
     'devolucaoComImpacto',
+    'entregaComProblema',
   ])
   .meta({ labels: TIPO_AVISO_LABELS });
 export type TipoAviso = z.infer<typeof tipoAvisoSchema>;
@@ -1762,7 +1799,36 @@ export const TIPO_AVISO = {
   amazonPedidoPrecisaAtencao: 'amazonPedidoPrecisaAtencao',
   amazonContaPrecisaAtencao: 'amazonContaPrecisaAtencao',
   devolucaoComImpacto: 'devolucaoComImpacto',
+  entregaComProblema: 'entregaComProblema',
 } as const satisfies Record<string, TipoAviso>;
+
+/**
+ * Why an `entregaComProblema` aviso stands — the freight state itself, since each
+ * of the two asks for a different action. A subset of {@link estadoFreteSchema} by
+ * construction (`extract`), so a renamed state fails here at compile time.
+ *
+ *  - `falhaNaEntrega` — the carrier could not deliver the parcel (Melhor Envio
+ *    `undelivered`);
+ *  - `suspenso` — the delivery was interrupted (Melhor Envio `paused` or
+ *    `suspended`, which the ERP stores as one state). Melhor Envio documents
+ *    `paused` as waiting for the RECIPIENT to act, and names nobody for
+ *    `suspended`.
+ *
+ * ⚠️ `enderecoNaoEncontrado` and `objetoExtraviado` are not here: no Melhor Envio
+ * status maps to them, so only an operator sets them, and an operator who does has
+ * already seen the problem.
+ */
+export const motivoEntregaComProblemaSchema = estadoFreteSchema.extract([
+  'falhaNaEntrega',
+  'suspenso',
+]);
+export type MotivoEntregaComProblema = z.infer<typeof motivoEntregaComProblemaSchema>;
+
+/** Named members of {@link motivoEntregaComProblemaSchema} — see `delfrance/prefer-schema-enum`. */
+export const MOTIVO_ENTREGA_COM_PROBLEMA = {
+  falhaNaEntrega: ESTADO_FRETE.falhaNaEntrega,
+  suspenso: ESTADO_FRETE.suspenso,
+} as const satisfies Record<string, MotivoEntregaComProblema>;
 
 /**
  * What a `reclamacaoAguardandoVendedor` return waits for — the aviso's

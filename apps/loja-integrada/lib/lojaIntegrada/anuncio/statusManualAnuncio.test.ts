@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ACAO_ANUNCIO_LI,
-  type LinhaEnvioPrecoLi,
+  type LinhaAnuncioStatusLi,
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MENSAGEM_INICIO_ANUNCIO_LI,
   RESULTADO_ENVIO_PRECO_LI as R,
@@ -92,7 +92,7 @@ function montar(o: OpcoesRigStatusLi = {}) {
 type RigDoClique = ReturnType<typeof montar>;
 
 /** The whole row of a job queued for `prod-pai`, over it. */
-const linha = (over: Partial<LinhaEnvioPrecoLi> = {}): LinhaEnvioPrecoLi => ({
+const linha = (over: Partial<LinhaAnuncioStatusLi> = {}): LinhaAnuncioStatusLi => ({
   produtoId: 'prod-pai',
   solicitadoId: 'prod-pai',
   produtoNome: 'Produto A',
@@ -102,10 +102,10 @@ const linha = (over: Partial<LinhaEnvioPrecoLi> = {}): LinhaEnvioPrecoLi => ({
   mensagem: M.pausaNaFila,
   ...over,
 });
-const linhaDe = (raiz: string, over: Partial<LinhaEnvioPrecoLi> = {}) =>
+const linhaDe = (raiz: string, over: Partial<LinhaAnuncioStatusLi> = {}) =>
   linha({ produtoId: raiz, solicitadoId: raiz, produtoNome: `Nome de ${raiz}`, ...over });
 
-const resumo = (listings: readonly LinhaEnvioPrecoLi[]) =>
+const resumo = (listings: readonly LinhaAnuncioStatusLi[]) =>
   listings.map((l) => [l.produtoId, l.resultado, l.motivo]);
 
 describe('one job and one row per main product', () => {

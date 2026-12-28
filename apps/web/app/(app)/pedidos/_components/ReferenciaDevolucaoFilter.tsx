@@ -10,12 +10,14 @@ import {
   type Modo,
 } from './referenciaDevolucaoBusca';
 
-const opcoes: readonly [OpcaoBusca<Modo>, ...OpcaoBusca<Modo>[]] = [
+type ModoToolbar = Extract<Modo, 'busca' | 'nfe'>;
+
+const opcoes: readonly [OpcaoBusca<ModoToolbar>, ...OpcaoBusca<ModoToolbar>[]] = [
   {
-    value: 'pedido',
-    label: modos.pedido,
-    campo: 'Pedido de origem',
-    placeholder: 'Pedido da venda: VEN-42 ou ID do marketplace',
+    value: 'busca',
+    label: 'Busca geral',
+    campo: 'Buscar entradas',
+    descricao: 'Número da entrada, pedido de origem, código de rastreio ou ID do envio',
   },
   {
     value: 'nfe',
@@ -23,12 +25,6 @@ const opcoes: readonly [OpcaoBusca<Modo>, ...OpcaoBusca<Modo>[]] = [
     campo: 'NF-e de origem',
     placeholder: 'NF-e da venda: número ou chave de 44 dígitos',
     numerico: true,
-  },
-  {
-    value: 'transporte',
-    label: modos.transporte,
-    campo: 'Rastreio da venda ou da devolução',
-    placeholder: 'Rastreio ou ID do envio, da venda ou da devolução',
   },
 ];
 
@@ -39,11 +35,16 @@ interface Props {
 }
 
 function ReferenciaDevolucaoFilter({ value, onChange, loading }: Props) {
+  const referencia = value ? lerReferencia(value) : null;
   return (
     <PedidoBusca
-      nome="Referência da devolução"
+      nome="Buscar entradas"
       opcoes={opcoes}
-      aplicada={value ? lerReferencia(value) : null}
+      aplicada={
+        referencia
+          ? { modo: referencia.modo === 'nfe' ? 'nfe' : 'busca', termo: referencia.termo }
+          : null
+      }
       loading={loading}
       validar={erroReferencia}
       onBuscar={(modo, termo) => onChange(modo + ':' + termo)}
@@ -57,9 +58,12 @@ export const buscaReferenciaDevolucao = {
   formatChip: (value: string) => {
     const { modo, termo } = lerReferencia(value);
     // A tracking code can belong to the sale or to the return itself.
-    return modos[modo] + (modo === 'transporte' ? ' · ' : ' de origem · ') + termo;
+    return modos[modo] + (modo === 'nfe' || modo === 'pedido' ? ' de origem · ' : ' · ') + termo;
   },
   emptyMessage: 'Nenhuma devolução encontrada. Confira a busca e os filtros ativos.',
+  matchLabelColumn: 'numero',
+  truncatedMessage:
+    'Resultados parciais. Digite mais caracteres do número da entrada ou do pedido de origem.',
   resolveIds: (value: string) => buscarDevolucoes(getFirebaseFirestore(), value),
   toFilters: () => [],
 };

@@ -1,8 +1,8 @@
 /**
  * Thin binding to the shared Bearer/permission guard (#1431). The Admin client,
- * log label and error-Response construction stay local to this backend. It returns
- * a web-standard `Response` (no `next/server`), so the App Hosting routes and the
- * functions codebase share it.
+ * log label and error-Response construction stay local to this codebase. It returns
+ * a web-standard `Response` (no `next/server`), so the framework-free `lib/http/`
+ * handlers the `mercadoPagoApi` function serves can use it.
  */
 import { FirebaseAppError } from 'firebase-admin/app';
 import { FirebaseAuthError } from 'firebase-admin/auth';

@@ -37,6 +37,11 @@ export interface PricePushRow extends PushRowBase {
    * Livre never sets it; `detalheLinhaPreco` prints it only when non-empty.
    */
   variacao?: string | null;
+  /**
+   * On a QUEUED row whose send's result can be asked for later: where it will be.
+   * Loja Integrada's alone today (`lib/loja-integrada/resultadoPreco.ts`).
+   */
+  chaveResultado?: string | null;
 }
 
 /** What one channel's push returned, already flattened into display rows. */

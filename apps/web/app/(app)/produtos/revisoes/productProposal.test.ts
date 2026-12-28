@@ -290,6 +290,25 @@ describe('nextInput', () => {
     expect(result).not.toHaveProperty('sku');
   });
 
+  it('new kit: the recipe of each variation and the fixed-size flag survive an edit', () => {
+    const kit = {
+      ...newInput,
+      kitTamanhoFixo: true,
+      componentes: [{ produtoId: 'peca', quantidade: 1 }],
+      detalhesVariacoes: [
+        {
+          opcoes: [{ grupoId: 'g', varianteId: 'm' }],
+          componentes: [{ produtoId: 'peca-m', quantidade: 2 }],
+        },
+      ],
+    };
+    const c = view({ ...create, input: kit });
+    const start = formValues(c);
+    expect(nextInput(c, kit, start, { ...start, nome: 'Kit' })).toEqual({ ...kit, nome: 'Kit' });
+    // No field of its own in the editor, so it is listed under the other data.
+    expect(otherInputKeys(c, kit)).toContain('kitTamanhoFixo');
+  });
+
   it('new produto: a SKU the operator typed is sent', () => {
     const c = view(create);
     const start = formValues(c);

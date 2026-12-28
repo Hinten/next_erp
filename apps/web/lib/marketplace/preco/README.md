@@ -29,7 +29,8 @@ denorm drifted, and a variation child all reach the report as explicit rows.
 governs every channel of the run, so lowering a price is always asked for, and
 without it a decrease comes back as a skip. It is re-armed to OFF on every open —
 a run where the operator ticked it never leaks into the next one. The produto's
-Mercado Livre tab has no dialog, and its button still sends `true`.
+Mercado Livre tab has no tick: "Republicar e atualizar preços" sends `false`
+first, then asks (`BaixarPrecoModal`) and sends `true` only for a yes.
 
 ## Who owns the wording
 
@@ -111,10 +112,14 @@ delete the assertion.
 
 ## Amazon (master plan step 13)
 
-`providers/amazon.ts` is registered rows-first, so it is **unreachable** until
-the channel's own step-22 caps flip: the caps answer `canal-nao-implementado`
-first, and `registriesAlinhadas.test.ts` pins (preco, Amazon) as one of its
-named exceptions. Once reachable:
+`providers/amazon.ts` is registered rows-first, and its caps row still says
+`implementado: false` (`registriesAlinhadas.test.ts` pins (preco, Amazon) as one
+of its named exceptions, at the caps level). It is nonetheless **reachable**:
+`PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the owner's decision,
+2026-12-23) opens THIS registry's verdict for it, as it does for Loja Integrada
+below. Its stock push has its own list (`ESTOQUE_LIBERADO_ANTES_DO_FLIP` in
+`../estoque/registry.ts`), its other caps stay closed, and its step-22 flip deletes
+the entry.
 
 - **It queues, it does not send.** The route enqueues one price task per SKU of
   the conta, and each task computes the price when it runs, reads Amazon's live
@@ -140,6 +145,10 @@ named exceptions. Once reachable:
   client's 60-s deadline, the network) is `falha` with a suffix that says so and
   points to the conta's own price update for a full correction. Unlike stock,
   there is no automatic price sync to lean on, so the suffix never claims one.
+- **`enfileirado` is not a promise.** The route never reads the price valve or its
+  canary list, so a SKU they hold back is queued too and its task then writes
+  nothing. The task also refuses a manual drop of more than half. Both outcomes
+  are in the backend's logs, never in these rows.
 - The read switch's 503 is `nao-tentado` with the ROUTE's sentence, not the
   conta panel's. The failure ladder and the row mapping are the stock push's
   (`lib/amazon/envioManual.ts`), parameterised by this flow's code table and
@@ -155,17 +164,23 @@ still says `implementado: false` (`registriesAlinhadas.test.ts` pins
 (preco, Loja Integrada) as another named exception, at the caps level). It is
 nonetheless **reachable**: `PRECO_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the
 owner's decision, 2026-12-21) opens THIS registry's verdict
-(`suportePrecoDoCanal`) for Loja Integrada alone, so the price buttons show
-while nothing else of the channel does — not its stock push, not its other
-caps. The release opens only a `canal-nao-implementado` verdict of a listed tipo
+(`suportePrecoDoCanal`) for Loja Integrada, so the price buttons show
+while nothing else of the channel does through this list (its stock push has its
+own, `ESTOQUE_LIBERADO_ANTES_DO_FLIP` in `../estoque/registry.ts`). The release opens only a `canal-nao-implementado` verdict of a listed tipo
 that HAS a provider; the channel's step-22 flip deletes the entry.
 
 - **It queues, it does not send.** The route enqueues one price send task per
   linked child; each run derives the price when it runs, reads the store and
   writes only a difference. So a queued child is `enfileirado`, never `enviado`,
-  and **`preco` / `precoAnterior` are always `null`**. It can wait behind other
-  price sends, and the route's sentence says so. The request and the answer live
-  in `@delfrance/schemas` (`precoManualLojaIntegrada.ts`).
+  and **the push's answer has no `preco` / `precoAnterior`**. It can wait behind
+  other price sends, and the route's sentence says so. The request and the answer
+  live in `@delfrance/schemas` (`precoManualLojaIntegrada.ts`).
+- **The dialog then asks what each send did.** A queued row carries
+  `chaveResultado`, under which the backend's price queue saves that send's result;
+  `lib/loja-integrada/resultadoPreco.ts` asks for it every few seconds and the row
+  turns into Enviado (with the prices), Pulado or Erro. A send that failed for now
+  stays "Enfileirado", with a sentence saying so. A backend older than the key, or a
+  dialog closed before the answer, leaves the row as the push answered it.
 - **Its rows are CHILDREN**, not family anchors, keyed by the store product id. A
   selected child is its own target: there is no hop to its parent, and its
   siblings are not touched.

@@ -2081,6 +2081,40 @@ describe('processStockSendTask — error policy', () => {
     expect(h.updateItem).not.toHaveBeenCalled();
     expect(vi.mocked(console.error)).toHaveBeenCalledTimes(1);
   });
+
+  describe('a 401 from ML itself', () => {
+    const RECUSADO = { message: 'invalid access token', error: 'unauthorized', status: 401 };
+    const comErro = (body: unknown, retryCount = 0) => {
+      const err = new MercadoLivreReauthRequiredError('refresh_failed', 'recusado', 401, body);
+      const h = makeHarness({
+        retryCount,
+        updateItem: async (): Promise<MlItem> => {
+          throw err;
+        },
+      });
+      seedLink(h.db);
+      return { h, err };
+    };
+
+    it('refused ACCESS token → RETHROW, so the retry runs with a new token', async () => {
+      for (let retryCount = 0; retryCount < STOCK_SEND_MAX_ATTEMPTS - 1; retryCount++) {
+        const { h, err } = comErro(RECUSADO, retryCount);
+        await expect(run(h)).rejects.toBe(err);
+        expect(h.db.docs(STATE_PATH).has(CONTA)).toBe(false);
+      }
+    });
+
+    it('refused on the LAST attempt → recorded, never an endless retry', async () => {
+      const { h } = comErro(RECUSADO, STOCK_SEND_MAX_ATTEMPTS - 1);
+      expect(await run(h)).toEqual({ outcome: 'erro-registrado', reason: 'reauth' });
+      expect(h.db.docs(STATE_PATH).get(CONTA)).toMatchObject({ lastError: 'recusado' });
+    });
+
+    it('any other 401 (permissions) is still terminal on the first attempt', async () => {
+      const { h } = comErro({ message: 'caller is not authorized', error: 'unauthorized' });
+      expect(await run(h)).toEqual({ outcome: 'erro-registrado', reason: 'reauth' });
+    });
+  });
 });
 
 /**

@@ -63,6 +63,21 @@ describe('AlteracoesTable', () => {
     expect(container.textContent).toContain('Produto sem custo SKU-1 - Produto 1');
   });
 
+  it('shows the floor column and marks only the rows the floor raised', () => {
+    const { container, getAllByText } = renderTable([
+      row({ produtoId: 'a', precoNovo: 30, precoCalculado: 25, precoPiso: 30 }),
+      row({ produtoId: 'b', precoNovo: 25, precoCalculado: 25, precoPiso: 20 }),
+      row({ produtoId: 'c', precoNovo: 25, precoCalculado: 25, precoPiso: null }),
+    ]);
+    expect(container.textContent).toContain('Preço Piso');
+    expect(getAllByText('piso')).toHaveLength(1);
+  });
+
+  it('has no floor column when no floor table was used', () => {
+    const { container } = renderTable([row()]);
+    expect(container.textContent).not.toContain('Preço Piso');
+  });
+
   it('falls back to a dash for a null sku', () => {
     const { container } = renderTable([row({ sku: null })]);
     expect(container.textContent).toContain('—');

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
-import { INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { INTEGRACAO_TIPO, type Integracao } from '@delfrance/schemas';
 import { createMercadoLivreClient } from '@/lib/mercado-livre/client';
 
 import { enviarEstoqueParaMarketplaces } from '../estoque/enviarEstoqueRun';
@@ -40,6 +40,7 @@ function renderDialog(
     onProgress: (rows: PushRowBase[]) => void,
   ) => Promise<{ rows: PushRowBase[]; cancelado: boolean }>,
   rotuloSucesso?: { singular: string; plural: string },
+  integracoesPorId: ReadonlyMap<string, Pick<Integracao, 'cor' | 'tipo'>> = new Map(),
 ) {
   render(
     <MantineTestProvider>
@@ -53,6 +54,7 @@ function renderDialog(
         totalAlvos={1}
         opcaoInicial
         renderOpcao={() => null}
+        integracoesPorId={integracoesPorId}
         executar={executar}
         {...(rotuloSucesso === undefined ? {} : { rotuloSucesso })}
       />
@@ -271,5 +273,75 @@ describe('PushProgressDialog — cancellation', () => {
     expect(screen.queryAllByTestId(/^envio-preco-row-/)).toHaveLength(0);
     expect(screen.queryByText('Não foi possível contatar o serviço do Mercado Livre.')).toBeNull();
     expect(screen.queryByText('O envio foi interrompido')).toBeNull();
+  });
+});
+
+describe('PushProgressDialog — each row wears its integração’s colour', () => {
+  const CONTAS: ReadonlyMap<string, Pick<Integracao, 'cor' | 'tipo'>> = new Map([
+    ['c1', { cor: 0xffe600, tipo: INTEGRACAO_TIPO.mercadoLivre }],
+    // Legacy ARGB, the other stored encoding.
+    ['c2', { cor: 0xffee4d2d, tipo: INTEGRACAO_TIPO.shopee }],
+    ['c3', { cor: null, tipo: INTEGRACAO_TIPO.amazon }],
+  ]);
+
+  async function renderLinhas(rows: PushRowBase[]) {
+    renderDialog(() => Promise.resolve({ rows, cancelado: false }), undefined, CONTAS);
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar preços' }));
+    await screen.findByRole('button', { name: 'Fechar' });
+  }
+
+  const partes = (key: string) => {
+    const item = screen.getByTestId(`envio-preco-row-${key}`);
+    const caixa = item.querySelector<HTMLElement>('[style*="border-inline-start"]');
+    const [status, conta] = [...item.querySelectorAll<HTMLElement>('.mantine-Badge-root')];
+    if (!caixa || !status || !conta) throw new Error(`incomplete row ${key}`);
+    return { item, caixa, status, conta };
+  };
+
+  it('paints edge, background and name badge — a different colour per conta', async () => {
+    await renderLinhas([
+      linha({ key: 'ml' }),
+      linha({ key: 'sh', integracaoId: 'c2', integracaoNome: 'Shopee Oficial' }),
+    ]);
+
+    const ml = partes('ml');
+    expect(ml.caixa.style.borderInlineStartColor).toBe('rgb(255, 230, 0)');
+    expect(ml.caixa.style.backgroundColor).toBe('rgba(255, 230, 0, 0.1)');
+    expect(ml.conta.style.backgroundColor).toBe('rgb(255, 230, 0)');
+    expect(ml.conta.textContent).toBe('Loja ML');
+
+    const sh = partes('sh');
+    expect(sh.caixa.style.borderInlineStartColor).toBe('rgb(238, 77, 45)');
+    expect(sh.caixa.style.backgroundColor).toBe('rgba(238, 77, 45, 0.1)');
+    expect(sh.conta.style.backgroundColor).toBe('rgb(238, 77, 45)');
+    expect(sh.conta.textContent).toBe('Shopee Oficial');
+  });
+
+  it('NEAR MISS — the outcome badge keeps its own colour, whatever the conta’s is', async () => {
+    await renderLinhas([linha({ key: 'x', outcome: 'falha', mensagem: 'Recusado.' })]);
+
+    const { status } = partes('x');
+    expect(status.textContent).toBe('Erro');
+    expect(status.getAttribute('style')).toContain('--mantine-color-red');
+    expect(status.style.backgroundColor).toBe('');
+  });
+
+  it.each([
+    ['a conta with no registered colour', { integracaoId: 'c3' }, 'Loja ML'],
+    ['an id the lookup does not hold', { integracaoId: 'sumiu' }, 'Loja ML'],
+    [
+      'a row with no integração',
+      { integracaoId: null, integracaoNome: null },
+      'Integração desconhecida',
+    ],
+  ])('%s renders neutral and still says its name', async (_caso, over, nome) => {
+    await renderLinhas([linha({ key: 'n', ...over })]);
+
+    const { item, caixa, conta } = partes('n');
+    expect(caixa.style.borderInlineStartColor).toBe('var(--mantine-color-default-border)');
+    expect(caixa.style.backgroundColor).toBe('');
+    expect(conta.style.backgroundColor).toBe('');
+    expect(conta.textContent).toBe(nome);
+    expect(item.textContent).toContain('Camiseta');
   });
 });

@@ -97,6 +97,7 @@ export const WAIT_LABELS = {
   arquivoDoc: 'arquivo-doc',
   derivativeObject: 'derivative-object',
   uploadFinalized: 'upload-finalized',
+  aviso: 'aviso',
 } as const;
 
 export type WaitLabel = (typeof WAIT_LABELS)[keyof typeof WAIT_LABELS];

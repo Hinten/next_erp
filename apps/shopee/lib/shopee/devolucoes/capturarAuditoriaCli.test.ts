@@ -768,9 +768,8 @@ describe('§5 executarCapturaAuditoria — o leitor e o construtor DE VERDADE', 
       canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
       integracaoId: MARCADOR_DA_CAPTURA,
       pedidoOrigemId: MARCADOR_DA_CAPTURA,
-      entradaId: MARCADOR_DA_CAPTURA,
       origem: {},
-      entrada: {},
+      entrada: null,
       numeroPedido: ORDER_SN,
     });
   });

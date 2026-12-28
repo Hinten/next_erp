@@ -26,9 +26,9 @@ import { warmRoutes } from './helpers/warmup';
  * so post-save never reaches real SEFAZ (the A1 cert is expired) and a save's
  * success never depends on a printer.
  *
- * These run against STAGING and stay red until the PR-1 checkout rules + indexes
- * are deployed (collection-group `checkout` reads are otherwise default-denied);
- * that is expected — the specs are written to be correct regardless.
+ * These run on the emulators, which load `firestore.e2e.rules` from the branch
+ * (including the collection-group `checkout` rule), so a red here is a real
+ * failure.
  */
 
 const SCAN_PLACEHOLDER = /^Bipe o código/;

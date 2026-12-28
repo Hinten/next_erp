@@ -1,17 +1,13 @@
 /**
- * The Mercado Pago payment-notification receiver, shared by its TWO surfaces:
+ * The Mercado Pago payment-notification receiver, served by the public Cloud
+ * Function `receiveMercadoPagoWebhook` (`functions/src/receiveWebhook.ts`).
  *
- * - the App Hosting route `POST /api/webhooks/mercado-pago` (#531), and
- * - the public Cloud Function `receiveMercadoPagoWebhook`
- *   (`functions/src/receiveWebhook.ts`).
- *
- * Why two: MP signs `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, and
+ * Why a function: MP signs `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, and
  * Firebase App Hosting's edge removes every inbound header whose name STARTS
- * WITH `x-request-id` before the container sees it. The backend's own Cloud Run
- * URL keeps the header (both proven against production on 2026-12-16), so a
- * signature can verify on plain Cloud Run and never on App Hosting. The function
- * exists so the check can be real; the route stays as the fallback MP can be
- * pointed back at. One implementation, so the two cannot drift.
+ * WITH `x-request-id` before the container sees it. Plain Cloud Run keeps the
+ * header (both proven against production on 2026-12-16), so a signature can
+ * verify there and never on App Hosting. The App Hosting route that used to
+ * share this code was deleted with that backend (#2573–#2578).
  *
  * Security: the real anchor is that the task handler RE-FETCHES the payment from
  * the MP API with the account's own token before mutating anything — the body is

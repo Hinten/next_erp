@@ -6,6 +6,8 @@
  * parent produto, recomputes its price against the target lista de preços'
  * fórmulas (pure `computeRecalculoRow`), shows the results, and applies the
  * change with one of three modes (`aumentar` / `diminuir` / `aplicarTudo`).
+ * An optional floor table raises any computed price that falls below the
+ * produto's price in it (`aplicarPiso`); the mode then runs on the final price.
  *
  * State is a single discriminated union rather than several booleans — only
  * one phase can ever be "active", so this rules out the impossible
@@ -31,6 +33,7 @@ import { IconDownload } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
 import { buildQuery, limit, orderByField, whereEqual } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
+import { ajustadoPeloPiso, aplicarPiso } from '@delfrance/schemas';
 
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
@@ -55,6 +58,7 @@ import {
 import { applyPrecoAlteracoes } from '@/lib/produtos/bulkPreco/applyPrecoAlteracoes';
 import { buildPrecoAlteracoesCsv, precoCsvFilename } from '@/lib/produtos/bulkPreco/precoCsv';
 import type { ApplyOutcome, ApplyProgress, PrecoAlteracao } from '@/lib/produtos/bulkPreco/types';
+import { pisoIndisponivel, TabelaPisoSelect } from '../../_components/TabelaPisoSelect';
 import { AlteracoesTable } from './AlteracoesTable';
 
 /** Rows computed per synchronous slice before yielding back to the event loop
@@ -66,15 +70,59 @@ import { AlteracoesTable } from './AlteracoesTable';
  * only still matters for the apply step's writes. */
 const COMPUTE_SLICE_SIZE = 250;
 
+/** How long the apply step may go without finishing a chunk before the screen
+ * says so. A chunk is five products and normally takes a few seconds. */
+const APLICAR_PARADO_MS = 30_000;
+
+/** What the calculation is doing now. Each step has its own message: reading
+ * the kits' components can take much longer than the product pages, and a full
+ * bar with the old message looked frozen. */
+type Calculando =
+  | { fase: 'calculando'; etapa: 'produtos'; carregados: number; total: number | null }
+  | { fase: 'calculando'; etapa: 'kits'; kits: number }
+  | { fase: 'calculando'; etapa: 'precos'; calculados: number; total: number };
+
 type Fase =
   | { fase: 'selecionar' }
-  | { fase: 'calculando'; carregados: number; total: number | null }
+  | Calculando
   | { fase: 'pronto'; rows: PrecoAlteracao[]; ok: number; comErro: number }
   | { fase: 'aplicando'; progress: ApplyProgress }
   | { fase: 'concluido'; rows: PrecoAlteracao[]; outcomes: ApplyOutcome[]; comErro: number };
 
 function isAbort(err: unknown): err is DOMException {
   return err instanceof DOMException && err.name === 'AbortError';
+}
+
+/** `promise`, or an `AbortError` as soon as `signal` aborts. The read itself is
+ * not cancelled (the client SDK cannot); its late result is ignored. */
+function ouAbortar<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abortar = () => reject(new DOMException('Cálculo cancelado', 'AbortError'));
+    if (signal.aborted) abortar();
+    else signal.addEventListener('abort', abortar, { once: true });
+    promise.then(resolve, reject);
+  });
+}
+
+/** Bar value (0–100) and message of the current calculation step. */
+function progressoDoCalculo(c: Calculando): { pct: number; texto: string } {
+  switch (c.etapa) {
+    case 'produtos':
+      return {
+        pct: c.total ? (c.carregados / c.total) * 100 : 0,
+        texto: `${c.carregados}${c.total != null ? ` / ${c.total}` : ''} produto(s) carregado(s)…`,
+      };
+    case 'kits':
+      return {
+        pct: 100,
+        texto: `Produtos carregados. Lendo os componentes de ${c.kits} kit(s), isso pode demorar um pouco…`,
+      };
+    case 'precos':
+      return {
+        pct: c.total > 0 ? (c.calculados / c.total) * 100 : 0,
+        texto: `Calculando preços: ${c.calculados} / ${c.total}…`,
+      };
+  }
 }
 
 export function RecalcularPrecosScreen() {
@@ -103,6 +151,7 @@ export function RecalcularPrecosScreen() {
   );
 
   const [listaId, setListaId] = useState<string | null>(null);
+  const [pisoListaId, setPisoListaId] = useState<string | null>(null);
   const [paramInvalido, setParamInvalido] = useState(false);
   const [mode, setMode] = useState<AplicarMode>('aplicarTudo');
   // Blast-radius guardrail (owner decision, 2026-07-21): Aplicar sweeps the
@@ -127,9 +176,12 @@ export function RecalcularPrecosScreen() {
     if (appliedParamRef.current || !listaIdParam || listasSnap.fromCache !== false) return;
     appliedParamRef.current = true;
     const match = listasAtivas.find((r) => r.id === listaIdParam);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot preselect, gated on server truth (fromCache === false)
-    if (match) setListaId(listaIdParam);
-    else setParamInvalido(true);
+    if (match) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot preselect, gated on server truth (fromCache === false)
+      setListaId(listaIdParam);
+      // The floor may have been picked first — a table can never be its own.
+      setPisoListaId((piso) => (piso === listaIdParam ? null : piso));
+    } else setParamInvalido(true);
   }, [listaIdParam, listasSnap.fromCache, listasAtivas]);
 
   const selectedLista = useMemo(
@@ -137,25 +189,32 @@ export function RecalcularPrecosScreen() {
     [listasAtivas, listaId],
   );
   const semFormulas = selectedLista !== null && !listaTemAlgumaFormula(selectedLista);
-  const podeCalcular = fase.fase === 'selecionar' && listaId !== null && !semFormulas;
+  const pisoNome = listasAtivas.find((r) => r.id === pisoListaId)?.data.nome ?? null;
+  const podeCalcular =
+    fase.fase === 'selecionar' &&
+    listaId !== null &&
+    !semFormulas &&
+    !pisoIndisponivel(pisoListaId, selectData);
 
   const handleCalcular = useCallback(async () => {
     if (!listaId || !selectedLista) return;
     const controller = new AbortController();
     abortRef.current = controller;
-    setFase({ fase: 'calculando', carregados: 0, total: null });
+    setFase({ fase: 'calculando', etapa: 'produtos', carregados: 0, total: null });
 
     try {
       const total = await countParentProdutos(db);
-      setFase({ fase: 'calculando', carregados: 0, total });
+      setFase({ fase: 'calculando', etapa: 'produtos', carregados: 0, total });
 
       const allRows: ProdutoPrecoRow[] = [];
       for await (const page of pageParentProdutos(db, { signal: controller.signal })) {
         allRows.push(...page);
-        setFase({ fase: 'calculando', carregados: allRows.length, total });
+        setFase({ fase: 'calculando', etapa: 'produtos', carregados: allRows.length, total });
       }
 
-      const kitResolucao = await loadKitResolucao(db, allRows);
+      const kits = allRows.filter((r) => r.ehKit).length;
+      if (kits > 0) setFase({ fase: 'calculando', etapa: 'kits', kits });
+      const kitResolucao = await ouAbortar(loadKitResolucao(db, allRows), controller.signal);
 
       const computed: PrecoAlteracao[] = [];
       for (let i = 0; i < allRows.length; i += COMPUTE_SLICE_SIZE) {
@@ -163,8 +222,19 @@ export function RecalcularPrecosScreen() {
           throw new DOMException('Cálculo cancelado', 'AbortError');
         }
         for (const row of allRows.slice(i, i + COMPUTE_SLICE_SIZE)) {
-          computed.push(computeRecalculoRow(row, kitResolucao, listaId, selectedLista));
+          computed.push(
+            aplicarPiso(
+              computeRecalculoRow(row, kitResolucao, listaId, selectedLista),
+              pisoListaId,
+            ),
+          );
         }
+        setFase({
+          fase: 'calculando',
+          etapa: 'precos',
+          calculados: computed.length,
+          total: allRows.length,
+        });
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
@@ -185,7 +255,7 @@ export function RecalcularPrecosScreen() {
       }
       throw err;
     }
-  }, [db, listaId, selectedLista]);
+  }, [db, listaId, selectedLista, pisoListaId]);
 
   const handleBaixarCsv = useCallback(
     (rows: readonly PrecoAlteracao[]) => {
@@ -212,7 +282,11 @@ export function RecalcularPrecosScreen() {
           (r): r is PrecoAlteracao & { precoNovo: number } =>
             r.erro === null && r.precoNovo !== null,
         )
-        .map((r) => ({ produtoId: r.produtoId, novoValor: r.precoNovo }));
+        .map((r) => ({
+          produtoId: r.produtoId,
+          novoValor: r.precoNovo,
+          precoCalculado: r.precoCalculado,
+        }));
 
       setFase({
         fase: 'aplicando',
@@ -222,6 +296,7 @@ export function RecalcularPrecosScreen() {
       try {
         const outcomes = await applyPrecoAlteracoes(db, {
           targetListaId: listaId,
+          pisoListaId,
           rows: applyRows,
           gate: (precoAtualFresco, novo) => deveAplicar(mode, precoAtualFresco, novo),
           onProgress: (progress) => setFase({ fase: 'aplicando', progress }),
@@ -240,24 +315,18 @@ export function RecalcularPrecosScreen() {
         throw err;
       }
     },
-    [db, listaId, mode, handleBaixarCsv],
+    [db, listaId, pisoListaId, mode, handleBaixarCsv],
   );
 
   const handleReset = useCallback(() => {
     setFase({ fase: 'selecionar' });
     setListaId(null);
+    setPisoListaId(null);
     setParamInvalido(false);
     setMode('aplicarTudo');
   }, []);
 
-  const pctCalculando =
-    fase.fase === 'calculando' && fase.total && fase.total > 0
-      ? (fase.carregados / fase.total) * 100
-      : 0;
-  const pctAplicando =
-    fase.fase === 'aplicando' && fase.progress.total > 0
-      ? (fase.progress.done / fase.progress.total) * 100
-      : 0;
+  const calculo = fase.fase === 'calculando' ? progressoDoCalculo(fase) : null;
 
   const aplicarCount =
     fase.fase === 'pronto'
@@ -266,6 +335,10 @@ export function RecalcularPrecosScreen() {
             r.erro === null && r.precoNovo !== null && deveAplicar(mode, r.precoAtual, r.precoNovo),
         ).length
       : 0;
+  const ajustadosPeloPiso =
+    fase.fase === 'pronto' ? fase.rows.filter((r) => ajustadoPeloPiso(r)).length : 0;
+  const semPrecoNoPiso =
+    fase.fase === 'pronto' ? fase.rows.filter((r) => r.precoPiso === null).length : 0;
 
   return (
     <Stack>
@@ -278,11 +351,21 @@ export function RecalcularPrecosScreen() {
             value={listaId}
             onChange={(value) => {
               setListaId(value);
+              // A table can never be its own floor.
+              if (value === pisoListaId) setPisoListaId(null);
               setParamInvalido(false);
             }}
             disabled={fase.fase !== 'selecionar' || listasSnap.loading}
             searchable
             clearable
+          />
+
+          <TabelaPisoSelect
+            listaOptions={selectData}
+            targetListaId={listaId}
+            value={pisoListaId}
+            onChange={setPisoListaId}
+            disabled={fase.fase !== 'selecionar' || listasSnap.loading}
           />
 
           {listasSnap.error && (
@@ -310,13 +393,12 @@ export function RecalcularPrecosScreen() {
             </Group>
           )}
 
-          {fase.fase === 'calculando' && (
+          {calculo && (
             <Stack gap={4}>
-              <Progress value={pctCalculando} animated />
+              <Progress value={calculo.pct} animated />
               <Group justify="space-between">
-                <Text size="sm" c="dimmed">
-                  {fase.carregados}
-                  {fase.total != null ? ` / ${fase.total}` : ''} produto(s) carregado(s)…
+                <Text size="sm" c="dimmed" role="status">
+                  {calculo.texto}
                 </Text>
                 <Button variant="subtle" color="red" onClick={() => abortRef.current?.abort()}>
                   Cancelar
@@ -338,6 +420,16 @@ export function RecalcularPrecosScreen() {
                 <Badge color="red" variant="light">
                   {fase.comErro} com erro
                 </Badge>
+                {pisoListaId !== null && (
+                  <>
+                    <Badge color="blue" variant="light">
+                      {ajustadosPeloPiso} ajustado(s) pelo piso
+                    </Badge>
+                    <Badge color="gray" variant="light">
+                      {semPrecoNoPiso} sem preço no piso
+                    </Badge>
+                  </>
+                )}
               </Group>
               <Button
                 variant="default"
@@ -382,8 +474,14 @@ export function RecalcularPrecosScreen() {
               <Text size="sm">
                 Aplicar novos preços em <strong>{aplicarCount}</strong> produto(s) na lista{' '}
                 <strong>{selectedLista?.nome ?? ''}</strong> (
-                {APLICAR_MODE_LABELS[mode].toLowerCase()})? Esta ação altera o catálogo inteiro
-                conforme o modo selecionado e não pode ser desfeita em lote.
+                {APLICAR_MODE_LABELS[mode].toLowerCase()})
+                {pisoListaId !== null && (
+                  <>
+                    , com piso na tabela <strong>{pisoNome ?? 'selecionada'}</strong>
+                  </>
+                )}
+                ? Esta ação altera o catálogo inteiro conforme o modo selecionado e não pode ser
+                desfeita em lote.
               </Text>
               <Group justify="flex-end">
                 <Button variant="default" onClick={() => setConfirmandoAplicar(false)}>
@@ -404,26 +502,56 @@ export function RecalcularPrecosScreen() {
       )}
 
       {fase.fase === 'aplicando' && (
-        <Paper withBorder p="md" radius="md">
-          <Stack gap={4}>
-            <Progress value={pctAplicando} animated />
-            <Group justify="space-between">
-              <Text size="sm" c="dimmed">
-                {fase.progress.done} / {fase.progress.total} — {fase.progress.sucesso} aplicado(s),{' '}
-                {fase.progress.erro} erro(s)
-              </Text>
-              <Button variant="subtle" color="red" onClick={() => abortRef.current?.abort()}>
-                Cancelar
-              </Button>
-            </Group>
-          </Stack>
-        </Paper>
+        <AplicandoPanel progress={fase.progress} onCancelar={() => abortRef.current?.abort()} />
       )}
 
       {fase.fase === 'concluido' && (
         <ConcluidoPanel fase={fase} onReset={handleReset} onBaixarCsv={handleBaixarCsv} />
       )}
     </Stack>
+  );
+}
+
+interface AplicandoPanelProps {
+  progress: ApplyProgress;
+  onCancelar: () => void;
+}
+
+/** The apply step's progress, with a warning once it stops moving. The ERP tabs
+ * of one browser share a single Firestore connection, run by one of them; when
+ * that tab is slow, a read can wait with no error and no time limit. */
+function AplicandoPanel({ progress, onCancelar }: AplicandoPanelProps) {
+  const { done, total, sucesso, erro } = progress;
+  // The `done` the timer ran out on, so the next finished chunk clears the
+  // warning by itself.
+  const [paradoEm, setParadoEm] = useState<number | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setParadoEm(done), APLICAR_PARADO_MS);
+    return () => clearTimeout(timer);
+  }, [done]);
+
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Stack gap={4}>
+        <Progress value={total > 0 ? (done / total) * 100 : 0} animated />
+        <Group justify="space-between">
+          <Text size="sm" c="dimmed">
+            {done} / {total} — {sucesso} aplicado(s), {erro} erro(s)
+          </Text>
+          <Button variant="subtle" color="red" onClick={onCancelar}>
+            Cancelar
+          </Button>
+        </Group>
+        {paradoEm === done && (
+          <Alert color="yellow" title="A aplicação parou de avançar">
+            Nenhum produto foi concluído nos últimos {APLICAR_PARADO_MS / 1000} segundos. Feche as
+            outras abas do ERP e mantenha esta visível. Se não voltar a avançar em cerca de um
+            minuto, recarregue a página e calcule de novo: os preços já aplicados continuam salvos.
+          </Alert>
+        )}
+      </Stack>
+    </Paper>
   );
 }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { expect, test, type Page } from '@playwright/test';
 import { deleteApp, initializeApp, type FirebaseApp, type FirebaseError } from 'firebase/app';
 import {
@@ -17,7 +18,8 @@ import {
 import { documentId, execute, field } from 'firebase/firestore/pipelines';
 import { getAuth } from 'firebase-admin/auth';
 import { db, ensureTestUser, getApp, grantAllPerms } from '@delfrance/test-fixtures';
-import { ESTADO_PEDIDO, FILETYPE, INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { loadTopProductsReport as loadOnServer } from '@delfrance/data/admin/relatorios';
+import { ESTADO_PEDIDO, FILETYPE, INTEGRACAO_TIPO, type PipelineOps } from '@delfrance/schemas';
 import {
   buildTopProductsPipeline,
   hydrateTopProductsRows,
@@ -27,6 +29,11 @@ import {
 } from '../lib/reports/topProducts';
 import { e2ePrefix } from './_helpers/seed-data';
 import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
+
+// The Admin SDK's own expression functions, resolved from its manifest: this app
+// declares no server Firestore dependency.
+const requireAdmin = createRequire(createRequire(import.meta.url).resolve('firebase-admin/app'));
+const adminOps = requireAdmin('@google-cloud/firestore/pipelines') as PipelineOps;
 
 // The real client query and the screen consume the same isolated orders. These
 // assertions cover array expansion, aggregation and document-source projections
@@ -246,6 +253,17 @@ test.describe.serial('Best-selling products — complete quantities and persiste
         expect.objectContaining({ kind: 'invalid-kit', produtoId: invalidKitId }),
       ]),
     );
+    // The catalog MCP answers from this server reader: same orders, same report.
+    // The rows come back in the order of the aggregate, so only that order is free.
+    const server = await loadOnServer(db(), adminOps, filters);
+    const byMessage = (
+      a: { kind: string; message: string },
+      b: { kind: string; message: string },
+    ) => (a.kind + a.message).localeCompare(b.kind + b.message);
+    expect({ ...server, diagnostics: [...server.diagnostics].sort(byMessage) }).toEqual({
+      ...report,
+      diagnostics: [...report.diagnostics].sort(byMessage),
+    });
     // Hydration uses the production documents/select builder for display fields
     // and the arquivo URL, independently of the structural kit projections above.
     const hydrated = await hydrateTopProductsRows(clientDb, report.rows);
