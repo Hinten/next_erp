@@ -470,6 +470,34 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
       expect((await store.loadLatest())?.refresh_token).toBe('RT-legacy');
     });
 
+    // The A2 arrangement: an older credential that still looks valid by its clock.
+    it.each([
+      ['`current`', 'a migrated document'],
+      ['a migrated document', '`current`'],
+    ])('stays the newest when it is %s and %s still looks valid', async (recusado) => {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      const now = later();
+      const newest = live({ refresh_token: 'RT-newest' });
+      const older = live({
+        access_token: 'AT-older',
+        refresh_token: 'RT-older',
+        expires_in: now + 3_600_000,
+      });
+      const [current, migrated] = recusado === '`current`' ? [newest, older] : [older, newest];
+      await store.save(current);
+      await rawColl(integracaoId).add(migrated);
+
+      expect(await store.discardRejected('AT-refused', now)).toBe(true);
+
+      // The older token is not served, and its spent refresh_token is not used.
+      expect(await store.loadValid(now)).toBeNull();
+      const refresh = vi.fn(async () => tokenResponse());
+      expect(await getOrRefreshAccessToken(store, config, { now, refresh })).toBe('AT-fresh');
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(config, 'RT-newest');
+      expect((await store.loadLatest())?.access_token).toBe('AT-fresh');
+    });
+
     it('many callers refused at once discard it once', async () => {
       const integracaoId = newIntegracaoId();
       const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
