@@ -7,8 +7,12 @@ import {
   SHOPEE_LOGISTICS_FEE_TYPE,
   SHOPEE_SURFACE,
   ShopeeApiError,
+  ShopeeApiPartialError,
+  ShopeeConfigError,
+  ShopeeHttpError,
   ShopeeNetworkError,
   ShopeeRateLimitError,
+  ShopeeSchemaError,
   shopeeErrorFromEnvelope,
   shopeeItemListPayloadSchema,
   shopeeLogisticsChannelSchema,
@@ -2827,7 +2831,10 @@ describe('publicar — a atualização que RECRIA as variações', () => {
     expect(err).toBeInstanceOf(ShopeePublishRejectedError);
     const recusa = err as ShopeePublishRejectedError;
     expect(recusa.etapa).toBe(falha.etapa);
-    expect(recusa.problemas.at(-1)).toMatchObject({ motivo: 'anuncio-pausado' });
+    expect(recusa.problemas.at(-1)).toMatchObject({
+      motivo: 'anuncio-pausado',
+      mensagem: expect.stringContaining('O anúncio ficou PAUSADO'),
+    });
     // Pausou uma vez e nunca reativou.
     expect(c.fake.ops.filter((o) => o === 'unlist_item')).toHaveLength(1);
     expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.unlist);
@@ -2836,6 +2843,133 @@ describe('publicar — a atualização que RECRIA as variações', () => {
     expect(carimbo.problemas).toEqual(
       expect.arrayContaining([expect.objectContaining({ motivo: 'anuncio-pausado' })]),
     );
+  });
+
+  const CAMINHO_UNLIST = '/api/v2/product/unlist_item';
+  /** A Shopee recebe a pausa, `aplica` ou não, e a resposta é `erro`. */
+  async function pausarCom(erro: Error, aplica: boolean) {
+    const c = cenario({ estoque: 0 });
+    const { assinatura } = (await pedido(c)).resumo;
+    const { unlistItem } = c.fake.client;
+    c.fake.client.unlistItem = async (corpo) => {
+      if (aplica) await unlistItem(corpo);
+      throw erro;
+    };
+    const { err } = await republicar(c, { assinatura });
+    expect(c.fake.ops).not.toContain('init_tier_variation');
+    expect(c.loja.recriada).toBe(false);
+    const carimbo = patchesDoLink(c.db).at(-1)?.falhaPublicacao as
+      | { problemas?: { motivo: string; mensagem: string }[] }
+      | undefined;
+    return { c, err, carimbo: carimbo?.problemas ?? [] };
+  }
+
+  it.each([
+    ['a rede cai', new ShopeeNetworkError('caiu na pausa')],
+    [
+      'a borda responde',
+      new ShopeeHttpError('bad gateway', { httpStatus: 502, path: CAMINHO_UNLIST }),
+    ],
+    [
+      'o corpo não se lê',
+      new ShopeeSchemaError('ilegível', { httpStatus: 200, path: CAMINHO_UNLIST }),
+    ],
+    [
+      'o servidor da Shopee falha',
+      new ShopeeApiError('Something wrong. Please try later.', {
+        code: 'product.error_server',
+        kind: SHOPEE_ERROR_KIND.transient,
+        httpStatus: 200,
+        path: CAMINHO_UNLIST,
+      }),
+    ],
+  ])(
+    'a pausa sem resposta (%s) ⇒ a recusa e o carimbo dizem que PODE ter pausado',
+    async (_, e) => {
+      const { c, err, carimbo } = await pausarCom(e, true);
+      expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.unlist);
+      expect(err).toBeInstanceOf(ShopeePublishRejectedError);
+      const aviso = {
+        motivo: 'anuncio-pausado',
+        mensagem: expect.stringContaining('PODE ter ficado pausado'),
+      };
+      expect((err as ShopeePublishRejectedError).problemas.at(-1)).toMatchObject(aviso);
+      expect(carimbo.at(-1)).toMatchObject(aviso);
+    },
+  );
+
+  it.each([
+    ['uma recusa da Shopee', erroApi('product.error_cannt_unlisted_in_promotion')],
+    [
+      'o limite de chamadas',
+      new ShopeeRateLimitError('Shopee respondeu error_limit', {
+        code: 'error_limit',
+        kind: SHOPEE_ERROR_KIND.daily,
+        httpStatus: 200,
+        path: CAMINHO_UNLIST,
+      }),
+    ],
+    ['a nossa configuração', new ShopeeConfigError('host inválido')],
+  ])('⛔ quase-par: %s não pausou nada, e ninguém diz que pausou', async (_, e) => {
+    const { err, carimbo } = await pausarCom(e, false);
+    expect(err).toBeInstanceOf(Error);
+    const problemas = err instanceof ShopeePublishRejectedError ? err.problemas : [];
+    for (const lista of [problemas, carimbo]) {
+      expect(lista.map((p) => p.motivo)).not.toContain('anuncio-pausado');
+    }
+  });
+
+  describe('a Shopee responde o estoque com erro E a lista por variação', () => {
+    const parcial = (code: string, response: unknown) =>
+      new ShopeeApiPartialError(`Shopee respondeu ${code} — please check failure_list`, {
+        code,
+        kind: SHOPEE_ERROR_KIND.other,
+        httpStatus: 200,
+        path: '/api/v2/product/update_stock',
+        parsed: { request_id: 'r', error: code, message: 'please check failure_list', response },
+      });
+    const TRAVADA = {
+      failure_list: [{ model_id: MODEL_NOVO, failed_reason: 'stock locked by promotion' }],
+      success_list: [],
+    };
+    async function falharCom(erro: Error) {
+      const c = cenario({ estoque: 0 });
+      const { assinatura } = (await pedido(c)).resumo;
+      c.loja.erroDeEstoque = erro;
+      const { err } = await republicar(c, { assinatura });
+      expect(err).toBeInstanceOf(ShopeePublishRejectedError);
+      expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.unlist);
+      const recusa = err as ShopeePublishRejectedError;
+      expect(recusa.problemas.at(-1)).toMatchObject({ motivo: 'anuncio-pausado' });
+      return recusa;
+    }
+
+    it('o operador lê a variação e o motivo', async () => {
+      const code = 'product.error_busi_update_stock_failed';
+      const recusa = await falharCom(parcial(code, TRAVADA));
+      expect(recusa).toMatchObject({ etapa: 'update_stock', shopeeCode: code });
+      expect(recusa.problemas[0]).toMatchObject({ campo: 'seller_stock' });
+      expect(recusa.problemas[0]?.mensagem).toContain(String(MODEL_NOVO));
+      expect(recusa.problemas[0]?.mensagem).toContain('stock locked by promotion');
+    });
+
+    it.each([
+      // O transporte monta a mesma classe para QUALQUER recusa cujo corpo se lê.
+      ['outro código', parcial('product.error_holiday_mode_change_stock', TRAVADA)],
+      ['um corpo ilegível', parcial('error_busi_update_stock_failed', 'nada')],
+      [
+        'nenhuma variação recusada',
+        parcial('error_busi_update_stock_failed', {
+          failure_list: [],
+          success_list: [{ model_id: MODEL_NOVO }],
+        }),
+      ],
+    ])('⛔ quase-par: %s ⇒ a recusa da Shopee segue como veio', async (_, e) => {
+      const recusa = await falharCom(e);
+      expect(recusa.shopeeCode).toBe(e.code);
+      expect(recusa.problemas.map((p) => p.campo)).not.toContain('seller_stock');
+      expect(recusa.problemas[0]?.mensagem).toContain('please check failure_list');
+    });
   });
 
   it('a Shopee não pausa ⇒ as variações antigas ficam, e a recusa não diz que pausou', async () => {

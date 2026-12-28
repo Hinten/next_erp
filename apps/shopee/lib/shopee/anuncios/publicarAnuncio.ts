@@ -237,10 +237,10 @@ import {
 import { problemaDeErroShopee, problemasDeErroShopee } from './problemasPublicacao';
 import { criarRascunhoShopee } from './rascunho';
 import {
-  PROBLEMA_ANUNCIO_PAUSADO,
   SEM_AUTORIZACAO_DE_RECRIACAO,
   conferirDecisao,
   decidirModelos,
+  problemasDaPausa,
   type AutorizacaoDeRecriacao,
   type ControleDeRecriacao,
 } from './recriarVariacoes';
@@ -2288,13 +2288,11 @@ export async function aplicarPublicacao(
         produtoId,
         itemId,
         etapa,
+        pausaIncerta: controle.pausaIncerta === true,
       });
     }
     if (err instanceof ShopeeError) {
-      const problemas = [
-        ...problemasDaFalha(err),
-        ...(controle.pausado ? [PROBLEMA_ANUNCIO_PAUSADO] : []),
-      ];
+      const problemas = [...problemasDaFalha(err), ...problemasDaPausa(controle)];
       // The model leg is the ONE step whose exact call the applier cannot know;
       // everywhere else the cursor already is the call.
       const etapaReal = etapa === ETAPA_PUBLICACAO.getModelList ? etapaDaFalha(err, etapa) : etapa;
