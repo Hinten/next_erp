@@ -446,7 +446,7 @@ test.describe.serial('Canais Loja Integrada e2e — TableView / ObjectView', () 
       }),
     ).toBeVisible();
     await expect(
-      page.getByText('Enviar estoque e enviar preço não existem neste canal', { exact: false }),
+      page.getByText('Preço só vai para a Loja Integrada quando alguém pede', { exact: false }),
     ).toBeVisible();
   });
 

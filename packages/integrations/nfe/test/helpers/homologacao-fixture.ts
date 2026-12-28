@@ -291,6 +291,7 @@ export function buildHomologacaoFixture(opts: HomologacaoFixtureOpts): Generator
       movimentaEstoque: true,
       movimentaIndisponivelEstoque: true,
       ehFiscal: true,
+      auditarDevolucaoMarketplace: false,
       finNFe: 1,
       tpNFDebito: null,
       tpNFCredito: null,

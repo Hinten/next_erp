@@ -29,7 +29,7 @@ type Bucket = ReturnType<Storage['bucket']>;
  * `scripts/check-sweep-indexes.mjs` (section 6).
  */
 // Bound each run so a large backlog (resize down for a while) can't blow the
-// function's time/memory budget — the every-48h schedule drains it over several runs.
+// function's time/memory budget — the every-other-night schedule drains it over several runs.
 export const BATCH_LIMIT = 100;
 
 export interface ReconcileSummary {
@@ -112,8 +112,10 @@ export async function reconcilePendingOriginals(
   return summary;
 }
 
+// ⚠️ A cron time, never `every 48 hours`: each deploy restarts that count (see
+// `reconcileArquivoOrphans`).
 export const reconcileProductImages = onSchedule(
-  { schedule: 'every 48 hours', memory: '512MiB' },
+  { schedule: '20 3 */2 * *', timeZone: 'America/Sao_Paulo', memory: '512MiB' },
   async () => {
     const bucket = getStorage(getAdminApp()).bucket(); // default bucket — the sweep has no event
     const s = await reconcilePendingOriginals(getDb(), bucket);

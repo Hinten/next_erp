@@ -1,3 +1,4 @@
+import { buildClienteBuscaPatch } from '@delfrance/schemas';
 import { db } from './admin';
 import { deleteSubtreesOrThrow } from './subtree-cleanup';
 
@@ -100,23 +101,28 @@ function resolveIntegracao(): { intFreteId: string; created: boolean } {
 
 async function writeCliente(): Promise<void> {
   const now = Date.now();
-  await db().collection('clientes').doc(FRETE_CLIENTE_ID).set({
-    tipo: '0', // Pessoa Física
-    nome: 'Cliente Frete Dev',
-    cpf_cnpj: '52998224725',
-    idEstrangeiro: null,
-    ie: null,
-    imun: null,
-    isUF: null,
-    email: 'frete-dev@example.com',
-    telefone: '21999998888',
-    observacoesInternas: null,
-    timestamp: now,
-    // Stamped so the dev cliente shows in `/clientes` (default sort is
-    // `ultimaModificacao desc`; Firestore skips docs missing the field).
-    ultimaModificacao: now,
-    userCliente: null,
-  });
+  await db()
+    .collection('clientes')
+    .doc(FRETE_CLIENTE_ID)
+    .set({
+      tipo: '0', // Pessoa Física
+      nome: 'Cliente Frete Dev',
+      cpf_cnpj: '52998224725',
+      idEstrangeiro: null,
+      ie: null,
+      imun: null,
+      isUF: null,
+      email: 'frete-dev@example.com',
+      telefone: '21999998888',
+      observacoesInternas: null,
+      timestamp: now,
+      // Stamped so the dev cliente shows in `/clientes` (default sort is
+      // `ultimaModificacao desc`; Firestore skips docs missing the field).
+      ultimaModificacao: now,
+      userCliente: null,
+      // Every real writer stamps these; the cliente picker searches by them.
+      ...buildClienteBuscaPatch({ nome: 'Cliente Frete Dev', telefone: '21999998888' }),
+    });
 
   // Delivery / "Quem recebe" address — a real RJ CEP so a live quote/buy can
   // actually price a route from the origin.

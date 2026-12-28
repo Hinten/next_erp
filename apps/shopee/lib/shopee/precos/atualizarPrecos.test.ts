@@ -4,7 +4,7 @@
  * Tudo roda sobre o `FakeDb` compartilhado, estendido AQUI (e só aqui) com as
  * duas coisas que o job usa e o dublê não modela:
  *
- *  - `db.batch()` — o checkpoint por item é UM lote (reconcile C-p). Cada
+ *  - `db.batch()` — o checkpoint é UM lote (reconcile C-p). Cada
  *    `commit()` fica registrado inteiro em `lotes`, e `commitsQueFalham` injeta
  *    uma falha num commit específico ANTES de qualquer escrita aplicar — é o que
  *    prova que a linha do relatório e o consumo da `fila` caem juntos ou não caem;
@@ -53,6 +53,7 @@ import type { OccReadable, OccTransaction } from '@delfrance/data/testing';
 import {
   ENVIO_PRECO_FASE,
   ENVIO_PRECO_SHOPEE_STATUS,
+  RELATORIO_ENVIO_PRECO_SHARD_SIZE,
   RETENCAO_ENVIO_PRECO_SHOPEE_DIAS,
   envioPrecoShopeeSchema,
   type EnvioPrecoShopee,
@@ -75,6 +76,7 @@ import {
   expiraEmDoRelatorioShopee,
   finalizarEnvioPrecoShopee,
   iniciarEnvioPrecoShopee,
+  loteDoDespacho,
   processarEnvioPrecoShopee,
   type AgendadorPrecoShopee,
   type DepsDespachoPreco,
@@ -444,6 +446,20 @@ function itemComModelos(anchorId: string, itemId: number): EnvioPrecoShopeeFilaI
       { modelId: MODELO_A, produtoId: FILHO_A, varLinkDocId: 'var-a' },
       { modelId: MODELO_B, produtoId: FILHO_B, varLinkDocId: 'var-b' },
     ],
+  };
+}
+
+/** Um item da fila com `n` modelos, cada um do seu filho. */
+function itemDeNModelos(anchorId: string, itemId: number, n: number): EnvioPrecoShopeeFilaItem {
+  return {
+    produtoId: anchorId,
+    linkDocId: `link-${anchorId}`,
+    itemId,
+    modelos: Array.from({ length: n }, (_, i) => ({
+      modelId: MODELO_A + i,
+      produtoId: `${anchorId}-filho-${String(i).padStart(3, '0')}`,
+      varLinkDocId: `var-${String(i)}`,
+    })),
   };
 }
 
@@ -996,10 +1012,13 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
 
   it('a linha sintética cai no shard que o `relatorioLinhas` PERSISTIDO escolhe — na fronteira, o shard seguinte', async () => {
     const m = mundo();
-    semearJob(m, { relatorioLinhas: 500, relatorioShards: 1 });
+    semearJob(m, { relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE, relatorioShards: 1 });
     await cancelar(m);
     expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
-    expect(jobNoBanco(m)).toMatchObject({ relatorioLinhas: 501, relatorioShards: 2 });
+    expect(jobNoBanco(m)).toMatchObject({
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
+      relatorioShards: 2,
+    });
   });
 
   it('classe B: um retry de OCC RECALCULA a fila e o shard a partir do VENCEDOR, nunca de um valor capturado', async () => {
@@ -1018,7 +1037,7 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
       // Outro escritor transacional muda o job entre a leitura e o commit.
       await m.db.runTransaction(async (tx) => {
         await tx.get(ref);
-        tx.update(ref, { fila: [], relatorioLinhas: 500 });
+        tx.update(ref, { fila: [], relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE });
       });
     };
     expect(await cancelar(m)).toBe('stamped');
@@ -1026,7 +1045,7 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
     expect(jobNoBanco(m)).toMatchObject({
       status: 'cancelled',
       filaRestante: 0,
-      relatorioLinhas: 501,
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
     });
     expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
   });
@@ -1049,6 +1068,36 @@ describe('finalizarEnvioPrecoShopee / cancelarEnvioPrecoShopee', () => {
 /* -------------------------------------------------------------------------- */
 /*                                 o plano                                     */
 /* -------------------------------------------------------------------------- */
+
+describe('loteDoDespacho — quantos anúncios um despacho leva', () => {
+  /** Uma fila de anúncios com estes números de modelos (0 = sem modelos). */
+  const filaDe = (...tamanhos: readonly number[]) =>
+    tamanhos.map((n, i) => itemDeNModelos(`a${String(i)}`, ITEM + i, n));
+  const quantos = (unidades: number, ...tamanhos: readonly number[]) =>
+    loteDoDespacho(filaDe(...tamanhos), unidades).length;
+
+  it('⚠️ PAR: até 50 modelos (ou nenhum) vale 1; QUASE-IGUAL: 51 já vale 2, e 100 também', () => {
+    expect(quantos(3, 0, 1, 50, 1)).toBe(3);
+    expect(quantos(3, 51, 1, 1)).toBe(2);
+    expect(quantos(3, 100, 1, 1)).toBe(2);
+    expect(quantos(4, 100, 51, 1)).toBe(2);
+  });
+
+  it('para no PRIMEIRO que não cabe, sem pular por cima dele: o checkpoint consome a fila pela CABEÇA', () => {
+    const fila = filaDe(1, 100, 1);
+    expect(loteDoDespacho(fila, 2)).toEqual([fila[0]]);
+  });
+
+  it('⚠️ o primeiro anúncio vai SEMPRE, mesmo pesando mais que o orçamento — senão a fila nunca andaria', () => {
+    expect(quantos(1, 100, 1)).toBe(1);
+    expect(quantos(1, 1, 1)).toBe(1);
+  });
+
+  it('uma fila vazia dá um lote vazio, e uma que cabe inteira vai inteira', () => {
+    expect(quantos(10)).toBe(0);
+    expect(quantos(10, 0, 50, 100)).toBe(3);
+  });
+});
 
 describe('o despacho — o PLANO', () => {
   it('um job ausente ou não `running` ⇒ `noop`, sem ler a conta', async () => {
@@ -1131,22 +1180,24 @@ describe('o despacho — o PLANO', () => {
   it('`modelos-excedem-limite`: o pulo com modelos conhecidos escreve UMA linha POR MODELO (e uma amostra por anúncio)', async () => {
     const m = mundo();
     semearJob(m);
-    const filhos = Array.from({ length: 51 }, (_, i) => ({
-      produtoId: `filho-${String(i).padStart(2, '0')}`,
+    const filhos = Array.from({ length: 101 }, (_, i) => ({
+      produtoId: `filho-${String(i).padStart(3, '0')}`,
       precos: precos(10),
       varLinks: [varLink('a1', MODELO_A + i, `var-${String(i)}`)],
     }));
     m.familias = [{ ...familiaComModelos('a1', ITEM), children: filhos }];
     await rodar(m);
-    const linhas = Object.values(linhasDoShard(m));
-    expect(linhas).toHaveLength(51);
-    expect(new Set(linhas.map((l) => l.variacaoProdutoId)).size).toBe(51);
+    // 101 linhas passam da centena de um shard: a última abre o seguinte.
+    expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
+    const linhas = [...Object.values(linhasDoShard(m)), ...Object.values(linhasDoShard(m, '0001'))];
+    expect(linhas).toHaveLength(101);
+    expect(new Set(linhas.map((l) => l.variacaoProdutoId)).size).toBe(101);
     expect(
       linhas.every(
         (l) => l.motivo === 'modelos-excedem-limite' && l.fase === ENVIO_PRECO_FASE.plano,
       ),
     ).toBe(true);
-    expect(jobNoBanco(m)).toMatchObject({ pulados: 51 });
+    expect(jobNoBanco(m)).toMatchObject({ pulados: 101 });
     expect(jobNoBanco(m).skips).toHaveLength(1);
   });
 
@@ -1243,7 +1294,26 @@ describe('o despacho — o DRENO', () => {
     });
   });
 
-  it('M32: o checkpoint POR ITEM é UM lote com o patch do job E o shard — um por item drenado', async () => {
+  it('⚠️ um anúncio de MAIS de 50 modelos vale DOIS do orçamento do despacho: com 2 por despacho ele vai SOZINHO, e o seguinte fica para o próximo', async () => {
+    const m = mundo();
+    vi.stubEnv('SHOPEE_PRICE_ITEMS_PER_DISPATCH', '2');
+    semearJob(m, {
+      fila: [itemDeNModelos('a1', ITEM, 51), itemSemModelo('a2', ITEM + 1)],
+      planejamentoConcluido: true,
+    });
+    for (const id of ['a1', 'a2']) m.banco.set(id, precos(20));
+
+    expect(await rodar(m)).toBe('continued');
+
+    expect(m.criarLeitorDeBase.mock.calls[0]?.[1]).toEqual([ITEM]);
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    // UM item, com os 51 modelos: a divisão em chamadas é do remetente.
+    expect(alvosRecebidos(m)[0]).toHaveLength(51);
+    expect(jobNoBanco(m).fila.map((i) => i.produtoId)).toEqual(['a2']);
+    expect(Object.keys(linhasDoShard(m))).toHaveLength(51);
+  });
+
+  it('M32: o checkpoint é UM lote com o patch do job E o shard — um por item ENVIADO', async () => {
     const m = mundo();
     semearJob(m, {
       fila: [itemSemModelo('a1', ITEM), itemSemModelo('a2', ITEM + 1)],
@@ -1639,6 +1709,16 @@ describe('o despacho — PAUSA, PARQUE e FALHA', () => {
     expect(m.enviar.mock.calls[0]?.[1]).toMatchObject({ valvula, limites });
   });
 
+  it('sem `limites` injetados e com o ambiente ausente, o job entrega ao remetente os limites PADRÃO: a alta sem teto, a queda em 50 %', async () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    const m = mundo();
+    semearJob(m, { fila: [itemSemModelo('a1', ITEM)], planejamentoConcluido: true });
+    await rodar(m, 0, T0, { limites: undefined });
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    expect(m.enviar.mock.calls[0]?.[1].limites).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
+  });
+
   it('M74: o veredito da conta RECUSA no dreno ⇒ `failed` + uma linha `job-interrompido`, remetente nunca chamado', async () => {
     const m = mundo();
     semearJob(m, { fila: [itemSemModelo('a1', ITEM)], planejamentoConcluido: true });
@@ -1930,6 +2010,165 @@ describe('J-1 / D-1 — um cancelamento para o lote DEPOIS do item em voo', () =
   );
 });
 
+// Cada checkpoint regrava dois documentos que crescem com o job, e o Firestore
+// cobra cada um pelo tamanho INTEIRO — o número de lotes é o custo sob teste.
+describe('os pulos dividem UM checkpoint; um envio que pousou nunca espera', () => {
+  /** Um job de 3 anúncios; os de `iguais` já estão no preço-alvo na loja. */
+  function tresAnuncios(m: Mundo, iguais: readonly number[]): void {
+    semearJob(m, { fila: tresItens(), planejamentoConcluido: true });
+    for (const id of ['a1', 'a2', 'a3']) m.banco.set(id, precos(20));
+    for (const itemId of iguais) m.loja.precos.set(chaveDaLoja(itemId, 0), 20);
+  }
+
+  it('⚠️ um lote de 3 anúncios pulados inteiros ⇒ UM lote, com as 3 linhas e a `fila` vazia', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM, ITEM + 1, ITEM + 2]);
+    expect(await rodar(m)).toBe('done');
+    expect(m.db.lotes).toHaveLength(1);
+    expect(jobNoBanco(m)).toMatchObject({
+      pulados: 3,
+      fila: [],
+      filaRestante: 0,
+      relatorioLinhas: 3,
+    });
+    expect(motivosDoShard(m)).toEqual(Array.from({ length: 3 }, () => ['preco-igual', 'pulado']));
+  });
+
+  it('QUASE-IGUAL: 3 envios ⇒ 3 lotes — uma queda só pode repetir UM', async () => {
+    const m = mundo();
+    tresAnuncios(m, []);
+    expect(await rodar(m)).toBe('done');
+    expect(m.db.lotes).toHaveLength(3);
+    expect(jobNoBanco(m).enviados).toBe(3);
+  });
+
+  it('QUASE-IGUAL: um anúncio com UM model enviado e o outro igual grava na hora', async () => {
+    const m = mundo();
+    semearJob(m, {
+      fila: [itemComModelos('a1', ITEM), itemSemModelo('a2', ITEM + 1)],
+      planejamentoConcluido: true,
+    });
+    m.banco.set('a1', precos(20));
+    m.banco.set(FILHO_A, precos(20));
+    m.banco.set(FILHO_B, precos(20));
+    m.banco.set('a2', precos(20));
+    m.loja.precos.set(chaveDaLoja(ITEM, MODELO_B), 20);
+    m.loja.precos.set(chaveDaLoja(ITEM + 1, 0), 20);
+    expect(await rodar(m)).toBe('done');
+    expect(jobNoBanco(m)).toMatchObject({ enviados: 1, pulados: 2 });
+    expect(m.db.lotes).toHaveLength(2);
+  });
+
+  it('um envio leva junto o pulo anterior; o pulo seguinte cai no fim do lote', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM, ITEM + 2]);
+    expect(await rodar(m)).toBe('done');
+    expect(m.db.lotes.map((l) => (l[0]?.data['fila'] as unknown[]).length)).toEqual([1, 0]);
+  });
+
+  it('⚠️ um erro no item 2 grava o pulo do item 1 antes de relançar — o retry começa no 2', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM]);
+    const real = remetente(m.loja);
+    m.enviar = vi.fn<Enviar>((item, d) =>
+      item.itemId === ITEM ? real(item, d) : Promise.reject(new Error('socket')),
+    );
+    await expect(rodar(m)).rejects.toThrow('socket');
+    const job = jobNoBanco(m);
+    expect(job).toMatchObject({ status: 'running', pulados: 1, filaRestante: 2 });
+    expect(job.fila.map((i) => i.produtoId)).toEqual(['a2', 'a3']);
+    expect(motivosDoShard(m)).toEqual([['preco-igual', 'pulado']]);
+  });
+
+  it('uma rajada depois de um pulo ⇒ UM lote com o pulo E a pausa', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM]);
+    const real = remetente(m.loja);
+    m.enviar = vi.fn<Enviar>((item, d) =>
+      item.itemId === ITEM
+        ? real(item, d)
+        : Promise.resolve({
+            tipo: 'pausa',
+            pausa: 'burst',
+            ate: null,
+            retryAfterSeconds: 9,
+            codigo: 'error_rate_limit',
+            chamadasShopee: 1,
+          }),
+    );
+    expect(await rodar(m)).toBe('continued');
+    expect(m.db.lotes).toHaveLength(1);
+    expect(jobNoBanco(m)).toMatchObject({ pulados: 1, pausas: 1, filaRestante: 2 });
+  });
+
+  it('⚠️ um cancelamento durante um PULO ⇒ os pulos feitos são gravados e `filaRestante` conta só o resto', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM, ITEM + 1, ITEM + 2]);
+    const real = remetente(m.loja);
+    m.enviar = vi.fn<Enviar>(async (item, d) => {
+      if (item.itemId === ITEM + 1) await cancelarAgora(m);
+      return real(item, d);
+    });
+    expect(await rodar(m)).toBe('noop');
+    expect(m.enviar).toHaveBeenCalledTimes(2);
+    const job = jobNoBanco(m);
+    expect(job).toMatchObject({ status: 'cancelled', pulados: 2, filaRestante: 1 });
+    expect(job.fila.map((i) => i.produtoId)).toEqual(['a3']);
+    // As 2 linhas dos pulos + a do cancelamento, e o contador concorda.
+    expect(linhasEmTodosOsShards(m)).toBe(3);
+    expect(job.relatorioLinhas).toBe(3);
+  });
+
+  it('⚠️ na FRONTEIRA do shard, os pulos gravados depois do cancelamento passam do tamanho por UMA linha, nunca fora do que `relatorioShards` declara', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM, ITEM + 1, ITEM + 2]);
+    semearJob(m, {
+      fila: tresItens(),
+      planejamentoConcluido: true,
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE - 2,
+      relatorioShards: 1,
+    });
+    const real = remetente(m.loja);
+    m.enviar = vi.fn<Enviar>(async (item, d) => {
+      if (item.itemId === ITEM + 1) await cancelarAgora(m);
+      return real(item, d);
+    });
+    expect(await rodar(m)).toBe('noop');
+    // O cancelamento escreveu a linha dele; os 2 pulos devidos pousaram DEPOIS,
+    // com o cursor do despacho, que não a conta.
+    expect(jobNoBanco(m)).toMatchObject({
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
+      relatorioShards: 1,
+    });
+    expect(Object.keys(linhasDoShard(m, '0000'))).toHaveLength(3);
+    expect(linhasEmTodosOsShards(m)).toBe(3);
+  });
+
+  it('⚠️ um job APAGADO depois de um pulo ⇒ `noop`, e o checkpoint devido não o recria', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM, ITEM + 1, ITEM + 2]);
+    const real = remetente(m.loja);
+    m.enviar = vi.fn<Enviar>((item, d) => {
+      delete m.db.store[CAMINHO_DO_JOB];
+      return real(item, d);
+    });
+    expect(await rodar(m)).toBe('noop');
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    expect(m.db.store[CAMINHO_DO_JOB]).toBeUndefined();
+    expect(m.db.lotes).toEqual([]);
+  });
+
+  it('um checkpoint que FALHOU não é tentado de novo na saída', async () => {
+    const m = mundo();
+    tresAnuncios(m, [ITEM]);
+    // O pulo do item 1 espera; o commit 1 é o do envio do item 2.
+    m.db.commitsQueFalham.set(1, Object.assign(new Error('UNAVAILABLE'), { code: 14 }));
+    await expect(rodar(m)).rejects.toThrow('UNAVAILABLE');
+    expect(m.db.lotes).toEqual([]);
+    expect(jobNoBanco(m).fila).toHaveLength(3);
+  });
+});
+
 describe('J-2 / S-2 / D-3 — os contadores do relatório são de NÍVEL 0', () => {
   it('⚠️ um cancelamento que corre o item 1 de 3 ⇒ `relatorioLinhas` = as linhas distintas nos shards (era 3 contra 4)', async () => {
     const m = mundo();
@@ -1945,7 +2184,7 @@ describe('J-2 / S-2 / D-3 — os contadores do relatório são de NÍVEL 0', () 
     semearJob(m, {
       fila: [itemComModelos('a1', ITEM)],
       planejamentoConcluido: true,
-      relatorioLinhas: 499,
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE - 1,
       relatorioShards: 1,
     });
     m.flags.set('a1', false); // D-9: a âncora não propaga — cada model pelo SEU filho
@@ -1956,8 +2195,11 @@ describe('J-2 / S-2 / D-3 — os contadores do relatório são de NÍVEL 0', () 
     expect(patch['relatorioLinhas']).toBeInstanceOf(FieldValue);
     expect((patch['relatorioLinhas'] as FieldValue).isEqual(FieldValue.increment(2))).toBe(true);
     expect((patch['relatorioShards'] as FieldValue).isEqual(FieldValue.maximum(2))).toBe(true);
-    // Aplicados: 499 + 2, e a 501ª linha abriu o shard 0001.
-    expect(jobNoBanco(m)).toMatchObject({ relatorioLinhas: 501, relatorioShards: 2 });
+    // Aplicados: tamanho − 1 + 2, e a linha seguinte à última abriu o shard 0001.
+    expect(jobNoBanco(m)).toMatchObject({
+      relatorioLinhas: RELATORIO_ENVIO_PRECO_SHARD_SIZE + 1,
+      relatorioShards: 2,
+    });
     expect(Object.keys(linhasDoShard(m, '0000'))).toHaveLength(1);
     expect(Object.keys(linhasDoShard(m, '0001'))).toHaveLength(1);
   });

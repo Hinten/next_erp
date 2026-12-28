@@ -51,7 +51,13 @@ describe('useEmitirEntradaPrompt — devolução references (VC02-14, #1683)', (
     const args = {
       ...BASE,
       estado: 'iniciado',
-      operacao: { outerRef: BASE.operacaoOuterRef, id: 'op1', nome: 'Dev', fiscalCapable: true },
+      operacao: {
+        outerRef: BASE.operacaoOuterRef,
+        id: 'op1',
+        nome: 'Dev',
+        fiscalCapable: true,
+        auditarMarketplace: false,
+      },
     };
     const emitir = prompt();
     await emitir(args);
@@ -67,7 +73,13 @@ describe('useEmitirEntradaPrompt — devolução references (VC02-14, #1683)', (
       ...BASE,
       estado: 'cancelado',
       origemCancelada: true,
-      operacao: { outerRef: BASE.operacaoOuterRef, id: 'op1', nome: 'Dev', fiscalCapable: true },
+      operacao: {
+        outerRef: BASE.operacaoOuterRef,
+        id: 'op1',
+        nome: 'Dev',
+        fiscalCapable: true,
+        auditarMarketplace: false,
+      },
     };
     const emitir = prompt();
     await emitir({ ...args, origemCancelada: false });
@@ -116,6 +128,7 @@ describe('useEmitirEntradaPrompt — devolução references (VC02-14, #1683)', (
         id: 'opDev',
         nome: 'Dev',
         fiscalCapable: true,
+        auditarMarketplace: false,
       },
       referenciasPendentes: 1,
     });

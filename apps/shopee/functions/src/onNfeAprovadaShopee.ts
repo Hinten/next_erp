@@ -3,9 +3,15 @@ import { logger } from 'firebase-functions';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 
 import { pedidoCollection } from '@delfrance/data/admin/collections';
-import { decideNfeUploadTransition, nfeMeta } from '@delfrance/schemas';
+import {
+  decideNfeUploadTransition,
+  INTEGRACAO_TIPO,
+  nfeMeta,
+  type Integracao,
+} from '@delfrance/schemas';
 
 import type { AvisoDeps } from '../../lib/shopee/avisos/autorizacao';
+import { readConta } from '../../lib/shopee/core/contaCache';
 import { avisarNfeShopee } from '../../lib/shopee/nfe/avisoNfe';
 import { ATRASO_SERPRO_S, SHOPEE_NFE_UPLOAD_QUEUE } from '../../lib/shopee/nfe/constantesNfe';
 import {
@@ -28,6 +34,15 @@ import { getDb } from './lib/admin';
 export interface DepsGatilhoNfeShopee {
   /** Resolved LAZILY: a write that stops at T1 or T1b never even builds the handle. */
   readonly db: () => Firestore;
+  /**
+   * The conta the T3 proof named — `readConta`, the channel's CACHED reader —
+   * or `null` when that document does not exist. Read only after T3 proved the
+   * id, so a write of another channel's pedido costs nothing here.
+   */
+  readonly lerConta: (
+    db: Firestore,
+    integracaoId: string,
+  ) => Promise<Pick<Integracao, 'tipo'> | null>;
   /** Built only once T3 said "enqueue" — the valve is decided at construction. */
   readonly agendador: () => AgendadorNfeShopee;
   /** Read ONLY on the valve arm, for the aviso's stamps; the enqueue path holds no clock. */
@@ -92,6 +107,18 @@ export async function tratarEscritaNfeShopee(
   const dono = avaliarPedidoParaNfeShopee(pedidoId, pedido);
   if (dono.acao === 'ignorar') {
     registrarDescarte(pedidoId, nfeId, dono.motivo);
+    return;
+  }
+
+  // ---- T3b: the proved conta is a SHOPEE conta. ONE cached read. ----
+  // The T3 digest does not tell the channels apart: Amazon's legacy pedido id
+  // is the SAME `sha256("<conta>-<order>")` preimage, so every Amazon pedido
+  // passes it (16 Amazon NF-e enqueued here on 2026-12-21, each discarded by
+  // the handler as `conta-nao-configurada`). Only the conta's tipo can say. A
+  // MISSING conta is left to the handler, which already answers it.
+  const conta = await deps.lerConta(db, dono.contaId);
+  if (conta !== null && conta.tipo !== INTEGRACAO_TIPO.shopee) {
+    registrarDescarte(pedidoId, nfeId, MOTIVO_NFE_SHOPEE.naoShopee);
     return;
   }
 
@@ -187,6 +214,12 @@ export async function tratarEscritaNfeShopee(
  *    `warn` (reconcile R-o — nothing else will ever say so, since this pedido is
  *    never enqueued), `pedido-nao-encontrado` and `nao-shopee` are `info`.
  *    The frete decides nothing here: Shopee attaches the note to the ORDER.
+ *  - **T3b** the proved conta must be a SHOPEE conta — ONE `readConta` (the
+ *    channel's cached reader), and only for a pedido T3 proved. The digest
+ *    alone cannot tell the channels apart: Amazon's legacy pedido id is the
+ *    SAME `sha256("<conta>-<order>")` preimage, so every Amazon pedido passes
+ *    T3. A conta of another tipo is `nao-shopee` (`info`); a MISSING conta is
+ *    enqueued as before, and the handler answers it `conta-nao-configurada`.
  *  - **T4** enqueue `{ pedidoId, nfeId, fase: envio }` with
  *    `scheduleDelaySeconds: ATRASO_SERPRO_S` — the CONSTANT, not
  *    `atrasoSerproS(...)`: this trigger runs AT the approval, so the whole
@@ -255,6 +288,7 @@ export const onNfeAprovadaShopee = onDocumentWritten(
     await tratarEscritaNfeShopee(
       {
         db: getDb,
+        lerConta: readConta,
         agendador: createShopeeNfeUploadScheduler,
         // The valve arm's ONE clock read — nothing else in this trigger reads one.
         agoraMs: () => Date.now(),

@@ -133,6 +133,7 @@ export const TIPO_AVISO_LABELS = {
   amazonImportacaoParada: 'Importação de pedidos da Amazon parada',
   amazonPedidoPrecisaAtencao: 'Pedido da Amazon precisa de atenção',
   amazonContaPrecisaAtencao: 'Conta da Amazon precisa de atenção',
+  devolucaoComImpacto: 'Devolução com tarifa ou impacto na reputação',
 } as const;
 
 /**
@@ -1625,6 +1626,40 @@ export const TIPO_AVISO_LABELS = {
  *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
  *    (any open row); a Pausar or Reativar that ends `concluido` (only a row whose
  *    params read and lost nothing); and the orphan pass once the conta is gone.
+ *
+ * ---
+ *
+ * **`devolucaoComImpacto`** ("Auditar devolução no marketplace",
+ * `auditoriaDevolucao.ts`) — the marketplace audit of a devolução found that
+ * the ORIGIN sale cost the seller something: a charge caused by the return
+ * (return shipping, a return-handling fee, a deduction), a reputation/metric
+ * hit, or a reputation RISK the seller can still act on before a deadline.
+ *
+ *  - **Name is CHANNEL-NEUTRAL**, for the `estoqueAcimaDoDisponivel` reason
+ *    above; `canal` says which marketplace (Mercado Livre or Shopee in v1).
+ *  - **Raised by** the channel backend that wrote the audit (the on-demand
+ *    route or the re-check sweep), only when `auditoriaTemImpacto` holds — a
+ *    verdict that could not be READ (`desconhecido`) never raises one.
+ *  - **Machine resolvers** (this docblock's own rule, above), each a
+ *    TRANSITION of the stored audit: an operator acknowledges it in the audit
+ *    panel (the route stamps `cienteEm` and resolves the row in the same
+ *    request); or a later re-check of the same audit no longer shows an impact
+ *    (a fee reversed, the claim excluded from reputation, the risk window
+ *    passed with no hit).
+ *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: entradaId })`
+ *    — ONE row per DEVOLUÇÃO. The entrada id is a Firestore auto-id, so the
+ *    segment fold never touches it.
+ *  - **`prazo`** = the provider's deadline when the reputation is `emRisco`
+ *    (ML's reply window), copied, never computed; otherwise none.
+ *  - **`params`**: `pedido` (the provider's order id, as displayed),
+ *    `tarifas` and `reputacao` (the verdict CODES — wording lives in the web)
+ *    and `totalCentavos` (a NUMBER).
+ *  - **`urlInterna`** = the ORIGIN pedido (`ROTAS_AVISO.pedido`), where the
+ *    audit incidente and its panel live.
+ *  - **Severity `atencao`**: money already left, or reputation is at stake; it
+ *    is not an outage, and `critico` escalates out of the app.
+ *  - **`relogioEvento`** = the audit's `conferidoEmUs` watermark, so a late,
+ *    older check can neither reopen nor close a newer row.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1673,6 +1708,7 @@ export const tipoAvisoSchema = z
     'amazonImportacaoParada',
     'amazonPedidoPrecisaAtencao',
     'amazonContaPrecisaAtencao',
+    'devolucaoComImpacto',
   ])
   .meta({ labels: TIPO_AVISO_LABELS });
 export type TipoAviso = z.infer<typeof tipoAvisoSchema>;
@@ -1724,6 +1760,7 @@ export const TIPO_AVISO = {
   amazonImportacaoParada: 'amazonImportacaoParada',
   amazonPedidoPrecisaAtencao: 'amazonPedidoPrecisaAtencao',
   amazonContaPrecisaAtencao: 'amazonContaPrecisaAtencao',
+  devolucaoComImpacto: 'devolucaoComImpacto',
 } as const satisfies Record<string, TipoAviso>;
 
 /**

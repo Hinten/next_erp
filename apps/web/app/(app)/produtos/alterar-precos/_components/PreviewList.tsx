@@ -17,6 +17,7 @@ import { useRef } from 'react';
 import { ActionIcon, Badge, Group, Paper, ScrollArea, Stack, Text } from '@mantine/core';
 import { IconTrash } from '@tabler/icons-react';
 import { formatReais } from '@delfrance/core/money';
+import { ajustadoPeloPiso } from '@delfrance/schemas';
 import { useVirtualRows } from '@/components/virtual-rows/useVirtualRows';
 import type { PrecoAlteracao } from '@/lib/produtos/bulkPreco/types';
 
@@ -33,6 +34,21 @@ export interface PreviewListProps {
 
 const ROW_HEIGHT = 48;
 const LIST_HEIGHT = 420;
+
+/** Marks a price the floor table raised; the calculated one is in the tooltip. */
+function PisoBadge({ row }: { row: PrecoAlteracao }) {
+  if (row.precoNovo === null || !ajustadoPeloPiso(row)) return null;
+  return (
+    <Badge
+      size="xs"
+      color="blue"
+      variant="light"
+      title={`Preço calculado: ${formatReais(row.precoCalculado ?? 0)}`}
+    >
+      piso
+    </Badge>
+  );
+}
 
 /**
  * The right-hand side of the `atual → novo` preview, with the legacy color
@@ -52,7 +68,7 @@ function NovoPrecoCell({ row }: { row: PrecoAlteracao }) {
   if (row.foraDosLimites) {
     return (
       <Text size="sm" c="dimmed" fs="italic">
-        Fora dos limites
+        {ajustadoPeloPiso(row) ? 'Fora dos limites (piso acima do máximo)' : 'Fora dos limites'}
       </Text>
     );
   }
@@ -168,6 +184,7 @@ export function PreviewList({
                           →
                         </Text>
                         <NovoPrecoCell row={row} />
+                        <PisoBadge row={row} />
                       </Group>
                       <Text size="xs" c="dimmed" truncate="end">
                         ({row.sku ?? 'Sem SKU'}) {row.nome}

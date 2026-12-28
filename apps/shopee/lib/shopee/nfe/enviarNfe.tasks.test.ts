@@ -37,11 +37,15 @@
  * And the outcome PERSISTS twice, so every assertion below is about a document
  * the dispatched function wrote.
  *
- * ⚠️ There is deliberately NO `integracao` document. The refusal precedes the
- * conta read, so seeding one would only invite a later reader to think the
- * conta mattered here. (Another suite of this lane leaves an `int-1` of the
- * WRONG `tipo` behind; the handler never reads it on this path, and the
- * ownership proof is a digest, not a conta lookup.)
+ * ⚠️ There is deliberately NO `integracao` document, and the conta id is this
+ * suite's OWN (`int-nfe-1`), never a shared `int-N`. The HANDLER's refusal
+ * precedes its conta read, but the TRIGGER reads the conta once (T3b): a
+ * MISSING one passes, a non-Shopee one is refused `nao-shopee` and nothing is
+ * enqueued. Another suite of this lane leaves an `int-1` of the WRONG `tipo`
+ * behind (the price job's `CONTA_OUTRO_TIPO`), and suite order is not fixed —
+ * so on `int-1` this trip passes or times out depending on which file ran
+ * first. Seeding a Shopee conta instead would fire `onIntegracaoShopeeChanged`
+ * and make this a second trigger suite to drain.
  *
  * What this proves that no in-memory unit test can, in five layers:
  *
@@ -108,7 +112,7 @@
  * folder's discipline greps skip every `*.test.ts`, which is why the name may
  * appear here and in no source beside it.
  *
- * ⚠️ Fixture ids only, and none of them is real: `int-1`, the step-5 fixture
+ * ⚠️ Fixture ids only, and none of them is real: `int-nfe-1`, the step-5 fixture
  * order number, `PKG-TESTE-1`. The proc is SYNTHETIC — cUF 99 (no such UF), no
  * access key anywhere (no `Id` on `infNFe`, no `chNFe`), no CNPJ, no party. No
  * token, no credential and no real shop appears anywhere.
@@ -153,7 +157,8 @@ const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 /** The tasks emulator is the half this suite exists for — gate on it too. */
 const TASKS = Boolean(process.env.CLOUD_TASKS_EMULATOR_HOST);
 
-const INTEGRACAO_ID = 'int-1';
+/** This suite's own conta id — never seeded, by this file or any other (see the header). */
+const INTEGRACAO_ID = 'int-nfe-1';
 /** The step-5 fixture order number. Not a real order. */
 const ORDER_SN = '260910KJBHUJDM';
 /** The DIGEST id — the ownership proof both the trigger and the handler recompute. */

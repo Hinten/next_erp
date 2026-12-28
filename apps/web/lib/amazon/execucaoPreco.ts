@@ -1,7 +1,8 @@
 /**
- * The pure rules of the conta's price RUN section on `/canais/amazon/[id]`
- * (`AtualizacaoPrecosAmazon`, master plan step 13): when to poll the run's
- * status, when to offer Cancelar and the mass-decrease confirmation, the pt-BR
+ * The pure rules of the conta's price RUN card in the action rail of
+ * `/canais/amazon` (`AtualizacaoPrecosAmazon`, master plan step 13): when to
+ * poll the run's status, when to offer Cancelar and the mass-decrease
+ * confirmation, when the rail's "Atualizar preços" refuses the conta, the pt-BR
  * labels of what the status answers, and the copy of each way its three calls
  * (status, start, cancel) can fail. No React, no client, no clock: every
  * decision reads the status answer (`resumoExecucaoPrecoAmazonSchema`) alone,
@@ -168,6 +169,39 @@ export function podeConfirmarReducaoEmMassa(resumo: ResumoExecucaoPrecoAmazon | 
     resumo.fase === FASE_EXECUCAO_PRECO_AMAZON.concluida &&
     resumo.decisao === DECISAO_EXECUCAO_PRECO_AMAZON.reducaoEmMassa
   );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                         The rail's "Atualizar preços"                       */
+/* -------------------------------------------------------------------------- */
+
+/** The read switch is off: the card's own alert title, reused as the tooltip. */
+export const MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON = 'Atualização de preços indisponível';
+
+/** A start or a cancel of this conta is in flight. */
+export const MOTIVO_INICIO_OCUPADO_PRECO_AMAZON =
+  'Aguarde: uma ação de preços desta conta está em andamento.';
+
+/** The Amazon client is not ready (no signed-in user to authenticate the call). */
+export const MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON =
+  'Faça login novamente para usar as ações da Amazon.';
+
+/**
+ * Why the action rail's "Atualizar preços" refuses this conta, or `null` when it
+ * may open the start dialog. The three states are exactly the ones that disabled
+ * the section's own button on `/canais/amazon/[id]` before it moved to the rail
+ * (`client === null || desligada || ocupado`); the rail cannot disable a button
+ * without saying why, so each one gets its reason. Checked in that order.
+ */
+export function bloqueioDoInicioPrecoAmazon(estado: {
+  readonly clientePronto: boolean;
+  readonly desligada: boolean;
+  readonly ocupado: boolean;
+}): string | null {
+  if (!estado.clientePronto) return MOTIVO_INICIO_SEM_CLIENTE_PRECO_AMAZON;
+  if (estado.desligada) return MOTIVO_INICIO_INDISPONIVEL_PRECO_AMAZON;
+  if (estado.ocupado) return MOTIVO_INICIO_OCUPADO_PRECO_AMAZON;
+  return null;
 }
 
 /* -------------------------------------------------------------------------- */

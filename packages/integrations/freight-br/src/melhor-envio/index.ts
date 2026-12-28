@@ -15,3 +15,4 @@ export * from './agency';
 export * from './calculate';
 export * from './cart';
 export * from './comprarEtiqueta';
+export * from './situacaoEtiqueta';

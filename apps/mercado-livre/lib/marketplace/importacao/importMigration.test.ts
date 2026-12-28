@@ -23,6 +23,15 @@ import {
 
 type Data = Record<string, unknown>;
 
+/** What production ML answers for a listing it has not migrated (measured 2026-12-21). */
+const notMigrated = () =>
+  new MercadoLivreHttpError('Mercado Livre 400', 400, {
+    cause: [],
+    message: 'The item variations are not migrated yet.',
+    error: 'bad_request',
+    status: 400,
+  });
+
 class Db {
   docs = new Map<string, Data>();
   failCommit = false;
@@ -251,7 +260,9 @@ describe('MCP UPtin', () => {
     const h = chartHarness();
     h.intercept = async (_method, path) => {
       if (path === '/users/me') return Response.json({ id: 42 });
-      if (path === '/items') return Response.json([{ code: 200, body: active }]);
+      // Both the preflight's trimmed read (`attributes=`) and the full read
+      // (`include_attributes=all`) land on the item path since ML retired the
+      // `/items?ids=` Multiget.
       if (path === '/items/' + itemId) return Response.json(active);
       if (path === '/items/' + itemId + '/user_product_listings/validate')
         return Response.json({ is_valid: true });
@@ -272,7 +283,15 @@ describe('MCP UPtin', () => {
       consulta: { tipo: 'uptin', ...target },
     });
     expect(direct.uptin).toEqual(uptin);
-    expect(h.calls.filter((c) => c.path === '/items/' + itemId)).toHaveLength(1);
+    // The FULL read happens once and is reused; the trimmed preflight reads
+    // share the path, so tell them apart by their query.
+    const leiturasCompletas = h.fetch.mock.calls
+      .map(([u]) => new URL(String(u)))
+      .filter(
+        (u) =>
+          u.pathname === '/items/' + itemId && u.searchParams.get('include_attributes') === 'all',
+      );
+    expect(leiturasCompletas).toHaveLength(1);
     expect(h.calls.filter((c) => c.path.endsWith('/validate'))).toHaveLength(2);
     expect(h.calls.every((c) => c.method === 'GET')).toBe(true);
     expect(store.docs).toEqual(before);
@@ -447,6 +466,19 @@ describe('startUptinMigration', () => {
     expect(store.docs.get(parent)?.estado).toBe('am');
   });
 
+  it('accepts the wider target the migrar-anuncio route passes and stores only the receipt fields', async () => {
+    // Production 2026-12-21: the route's target also carries integracaoId +
+    // itemId, and spreading it into the receipt failed the write parse (500).
+    const { deps, store, arm, api } = fixture();
+    const routeTarget = { integracaoId: 'conta', ...target, itemId };
+    expect(await startUptinMigration(deps, itemId, routeTarget, arm)).toBe('iniciada');
+    expect(api.startUptin).toHaveBeenCalledExactlyOnceWith(itemId);
+    const receipt = [...store.docs.values()].find((d) => typeof d.attempt === 'string');
+    expect(receipt).toMatchObject({ produtoId: 'base', linkDocId: 'old', completed: false });
+    expect(receipt).not.toHaveProperty('integracaoId');
+    expect(receipt).not.toHaveProperty('itemId');
+  });
+
   it('reports eligibility causes and never claims a missing ERP variation', async () => {
     const { deps, store, arm, api } = fixture();
     api.validateUptin.mockResolvedValueOnce({
@@ -481,20 +513,39 @@ describe('startUptinMigration', () => {
     expect(store.docs.has(parent)).toBe(false);
   });
 
-  it('releases a definitively refused request and restores the prior state', async () => {
+  it.each([
+    ['the 400 production answers', notMigrated],
+    ['the documented 404', () => new MercadoLivreHttpError('sem migração', 404, {})],
+  ])(
+    'releases a definitively refused request and restores the prior state (%s)',
+    async (_label, noReport) => {
+      const { deps, store, arm, api } = fixture();
+      api.startUptin.mockRejectedValueOnce(new MercadoLivreHttpError('refusado', 422, {}));
+      api.getMigrationLiveListing.mockRejectedValueOnce(noReport());
+      await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow('refusado');
+      expect(store.docs.get(parent)?.estado).toBe('p');
+      expect(await startUptinMigration(deps, itemId, target, arm)).toBe('iniciada');
+    },
+  );
+
+  it('keeps the claim when the report read fails for a reason other than "not migrated"', async () => {
     const { deps, store, arm, api } = fixture();
     api.startUptin.mockRejectedValueOnce(new MercadoLivreHttpError('refusado', 422, {}));
     api.getMigrationLiveListing.mockRejectedValueOnce(
-      new MercadoLivreHttpError('sem migração', 404, {}),
+      new MercadoLivreHttpError('Mercado Livre 400', 400, {
+        message: 'Invalid item id',
+        error: 'bad_request',
+      }),
     );
-    await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow('refusado');
-    expect(store.docs.get(parent)?.estado).toBe('p');
-    expect(await startUptinMigration(deps, itemId, target, arm)).toBe('iniciada');
+    await expect(startUptinMigration(deps, itemId, target, arm)).rejects.toThrow(
+      'Mercado Livre 400',
+    );
+    expect(store.docs.get(parent)?.estado).toBe('am');
   });
 });
 
 describe('handleUptinMigration', () => {
-  const noReport = new MercadoLivreHttpError('sem migração', 404, {});
+  const noReport = notMigrated();
   const lostPost = new MercadoLivreNetworkError('socket lost', null);
   const startTime = 1_800_000_000_000;
   const grace = UPTIN_CHECK_DELAY_SECONDS * 1000;
@@ -529,6 +580,15 @@ describe('handleUptinMigration', () => {
     expect(store.docs.get(parent)?.estado).toBe('am');
     expect(await startUptinMigration(deps, itemId, target, arm)).toBe('pendente');
     expect(api.startUptin).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a tagged source whose report is not published yet as pending, not as a failure', async () => {
+    const { deps, store, api } = fixture();
+    api.getMigrationLiveListing.mockRejectedValueOnce(noReport);
+    const migrating = { ...active, tags: [UPTIN_SOURCE_TAG, UPTIN_PENDING_TAG] };
+    expect(await handleUptinMigration(deps, itemId, target, migrating)).toBe('pendente');
+    expect(store.docs.get(parent)?.estado).toBe('am');
+    expect(api.startUptin).not.toHaveBeenCalled();
   });
 
   it('retains fresh provider evidence even if the report and original item later lag', async () => {

@@ -922,6 +922,25 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
       expect((await envioCom('fotoPrincipal', { imagem_url: certa })).imagem_url).toBe(certa);
     });
 
+    it('the address rule has one home, reached from the barrel: the route refuses what it refuses', async () => {
+      const recusadas = [
+        'http://fotos.invalid/a.jpg',
+        'https://fotos.invalid/a b.jpg',
+        'https://fotos.invalid/ação.jpg',
+        'https://fotos.invalid/a\u0001.jpg',
+        'https://fotos.invalid/a\u007f.jpg',
+        'https://',
+        '',
+      ];
+      for (const url of recusadas) {
+        expect(barril.urlDeImagemAceitaLi(url), url).toBe(false);
+        await recusaCom('fotoPrincipal', { imagem_url: url });
+      }
+      const certa = 'https://fotos.invalid/a%20b.jpg?alt=media&token=x';
+      expect(barril.urlDeImagemAceitaLi(certa)).toBe(true);
+      expect((await envioCom('fotoPrincipal', { imagem_url: certa })).imagem_url).toBe(certa);
+    });
+
     it('the type is any bare lower-case image type, sent verbatim', async () => {
       for (const mime of [
         'IMAGE/PNG',

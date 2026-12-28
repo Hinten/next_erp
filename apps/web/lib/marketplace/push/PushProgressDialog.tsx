@@ -5,6 +5,7 @@ import { FirebaseError } from 'firebase/app';
 import {
   Alert,
   Badge,
+  Box,
   Button,
   Group,
   List,
@@ -14,6 +15,10 @@ import {
   Stack,
   Text,
 } from '@mantine/core';
+
+import type { Integracao, IntegracaoTipo } from '@delfrance/schemas';
+import { IntegracaoBadge } from '@/components/IntegracaoBadge';
+import { integracaoRowStyle } from '@/lib/integracoes/cor';
 
 import type { PushOutcome, PushRowBase } from './types';
 
@@ -26,8 +31,13 @@ import type { PushOutcome, PushRowBase } from './types';
  *
  * Kept from the legacy: the per-row colour progression, the
  * `erro ?? message ?? "Enviado com sucesso"` title expression, the
- * "produto - integração" subtitle with its two fallbacks, the non-dismissible-
- * while-running behaviour, and the Cancelar → Fechar button flip.
+ * subtitle naming the integração and the produto with its two fallbacks, the
+ * non-dismissible-while-running behaviour, and the Cancelar → Fechar button flip.
+ *
+ * Added: each row is painted in its integração's registered `cor` (edge, faint
+ * background and name badge), so one channel's rows can be found at a glance in
+ * a run over several. ⚠️ That colour says WHERE, never HOW IT WENT: the outcome
+ * badge keeps its own fixed colours, whatever the conta's colour is.
  *
  * Deliberately NOT kept: closing mid-run used to pop the dialog and leave the
  * streams running detached, with no user-visible record. Here Cancelar aborts,
@@ -112,13 +122,24 @@ export interface PushProgressDialogProps<Row extends PushRowBase, Opcao> {
   opcaoInicial: Opcao;
   /** The option widget (a Checkbox today), wired to the dialog's own state. */
   renderOpcao: (valor: Opcao, definir: (proximo: Opcao) => void) => ReactNode;
+  /**
+   * The integrações the rows may name, by id — only for their colour and tipo.
+   *
+   * An id that is absent (still loading, failed read, deleted conta) renders a
+   * neutral row: the name on the row comes from the run, not from here. Required
+   * so that a dialog which forgets it fails to compile instead of going grey.
+   */
+  integracoesPorId: ReadonlyMap<string, Pick<Integracao, 'cor' | 'tipo'>>;
   /** Run it. Reports incrementally through `onProgress`. */
   executar: (
     opcao: Opcao,
     signal: AbortSignal,
     onProgress: (rows: Row[]) => void,
   ) => Promise<{ rows: Row[]; cancelado: boolean }>;
-  /** Extra trailing detail on a row's subtitle (e.g. the price actually sent). */
+  /**
+   * Extra trailing detail on a row's subtitle (e.g. the price actually sent).
+   * Appended as is, so it brings its own leading ` · `.
+   */
   detalheLinha?: (row: Row) => ReactNode;
   /**
    * Wording for the SUCCESS outcome, singular and plural — "Enviado"/"Enviados"
@@ -144,6 +165,7 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
   totalAlvos,
   opcaoInicial,
   renderOpcao,
+  integracoesPorId,
   executar,
   detalheLinha,
   rotuloSucesso,
@@ -250,31 +272,28 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
 
         {rows.length > 0 && (
           <ScrollArea.Autosize mah={360}>
-            <List spacing="xs" size="sm" listStyleType="none">
+            <List
+              spacing="xs"
+              size="sm"
+              listStyleType="none"
+              // Mantine shrink-wraps an item to its text, which would leave the
+              // painted rows with a ragged right edge.
+              styles={{ itemWrapper: { width: '100%' }, itemLabel: { width: '100%' } }}
+            >
               {rows.map((row) => (
                 // The test id keys off `row.key`, not `produtoId`: rows are
                 // LISTING-scoped, so one produto can legitimately produce
                 // several, and a produto-scoped id would make every Playwright
                 // locator ambiguous exactly when the output matters most.
                 <List.Item key={row.key} data-testid={`${testIdPrefix}${row.key}`}>
-                  <Group gap="xs" align="flex-start" wrap="nowrap">
-                    <Badge color={COR[row.outcome]} variant="light" miw={96}>
-                      {rotulos[row.outcome]}
-                    </Badge>
-                    <Stack gap={0}>
-                      {/* Legacy: `erro ?? message ?? "Enviado com sucesso"`. */}
-                      <Text size="sm" style={{ userSelect: 'text' }}>
-                        {row.mensagem || 'Enviado com sucesso'}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {`${row.produtoNome ?? 'Produto desconhecido'} - ${
-                          row.integracaoNome ?? 'Integração desconhecida'
-                        }`}
-                        {row.anuncioId != null && ` · ${row.anuncioId}`}
-                        {detalheLinha?.(row)}
-                      </Text>
-                    </Stack>
-                  </Group>
+                  <LinhaDoEnvio
+                    row={row}
+                    rotulo={rotulos[row.outcome]}
+                    integracao={
+                      row.integracaoId === null ? undefined : integracoesPorId.get(row.integracaoId)
+                    }
+                    detalhe={detalheLinha?.(row)}
+                  />
                 </List.Item>
               ))}
             </List>
@@ -307,5 +326,60 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+/** One listing's result, painted in the colour of the integração it went to. */
+function LinhaDoEnvio({
+  row,
+  rotulo,
+  integracao,
+  detalhe,
+}: {
+  row: PushRowBase;
+  rotulo: string;
+  integracao: Pick<Integracao, 'cor' | 'tipo'> | undefined;
+  detalhe: ReactNode;
+}) {
+  const cores = integracaoRowStyle(integracao?.cor);
+  return (
+    <Box
+      px="xs"
+      py={6}
+      style={{
+        // Longhands, and the neutral edge keeps the same width: rows stay
+        // aligned whether or not their conta has a colour.
+        borderInlineStartWidth: 4,
+        borderInlineStartStyle: 'solid',
+        borderInlineStartColor: cores?.bar ?? 'var(--mantine-color-default-border)',
+        backgroundColor: cores?.tint,
+        borderRadius: 'var(--mantine-radius-sm)',
+      }}
+    >
+      <Group gap="xs" align="flex-start" wrap="nowrap">
+        <Badge color={COR[row.outcome]} variant="light" miw={104} style={{ flexShrink: 0 }}>
+          {rotulo}
+        </Badge>
+        {/* `minWidth: 0` lets a long conta name shrink to an ellipsis. */}
+        <Stack gap={4} style={{ minWidth: 0 }}>
+          {/* Legacy: `erro ?? message ?? "Enviado com sucesso"`. */}
+          <Text size="sm" style={{ userSelect: 'text' }}>
+            {row.mensagem || 'Enviado com sucesso'}
+          </Text>
+          <Group gap={6}>
+            <IntegracaoBadge
+              nome={row.integracaoNome ?? 'Integração desconhecida'}
+              tipo={(integracao?.tipo as IntegracaoTipo | undefined) ?? null}
+              cor={integracao?.cor}
+            />
+            <Text size="xs" c="dimmed">
+              {row.produtoNome ?? 'Produto desconhecido'}
+              {row.anuncioId != null && ` · ${row.anuncioId}`}
+              {detalhe}
+            </Text>
+          </Group>
+        </Stack>
+      </Group>
+    </Box>
   );
 }

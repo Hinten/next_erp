@@ -22,6 +22,7 @@
     "importar:pedido": "dotenv -e ../../.env.local -- tsx scripts/importar-pedido.ts",
     "reproduzir:pedido": "tsx scripts/reproduzir-pedido.ts",
     "capturar:pedido": "tsx scripts/capturar-pedido.ts",
+    "capturar:auditoria-devolucao": "tsx scripts/capturar-auditoria-devolucao.ts",
     "liquidar:pagamentos": "dotenv -e ../../.env.local -- tsx scripts/liquidar-pagamentos.ts",
     "rastrear:pedido": "dotenv -e ../../.env.local -- tsx scripts/rastrear-pedido.ts",
     "varrer:reservas": "dotenv -e ../../.env.local -- tsx scripts/varrer-reservas.ts",

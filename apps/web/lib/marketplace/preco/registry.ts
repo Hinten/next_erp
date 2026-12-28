@@ -1,4 +1,4 @@
-import { INTEGRACAO_TIPO_LABELS, type IntegracaoTipo } from '@delfrance/schemas';
+import { INTEGRACAO_TIPO, INTEGRACAO_TIPO_LABELS, type IntegracaoTipo } from '@delfrance/schemas';
 
 import { type VereditoCanal, vereditoCanal } from '@/lib/marketplace/caps/suporteCanal';
 
@@ -22,10 +22,10 @@ import type { PricePushChannelResult, PricePushInput, PricePushProvider } from '
  *
  * ⚠️ The Amazon and Loja Integrada rows are registered AHEAD of their caps flips
  * (each channel's master plan step 13 → step 22, the Shopee rows-first
- * precedent): `resolvePricePushProvider` asks the caps first, so both rows stay
- * unreachable — every conta of those channels still gets the
- * `canal-nao-implementado` placeholder — until its step 22 flips `implementado`.
- * `caps/registriesAlinhadas.test.ts` pins that middle state, one pair per row.
+ * precedent). `resolvePricePushProvider` asks the caps first, so a rows-first row
+ * is unreachable by itself; both are reachable ahead of their flips through ONE
+ * named price-only release (`PRECO_LIBERADO_ANTES_DO_FLIP`, below). `caps/registriesAlinhadas.test.ts`
+ * pins the caps-level middle state of both, one pair per row.
  */
 export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, PricePushProvider>>> =
   buildProviderMap(
@@ -39,11 +39,67 @@ export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, PricePushProvide
   );
 
 /**
+ * ⚠️ THE PRICE-ONLY RELEASES AHEAD OF A CAPS FLIP — the channels whose PRICE
+ * surfaces open while their caps row still says `implementado: false`.
+ *
+ * Loja Integrada, the owner's decision (2026-12-21): its price send is being
+ * switched on in production behind its OWN backend valve (dry-run, then a canary,
+ * then `*`), and an operator's click is the ONLY way an LI price reaches the
+ * store. So its two price surfaces open now — "Atualizar preços na loja" (the
+ * conta page and the `/canais/loja-integrada` rail) and the Loja Integrada rows
+ * of `/produtos` "Enviar preços" — while the channel's step 22, gated on publish
+ * and pause being built, still keeps `implementado` false.
+ *
+ * Amazon, the owner's decision (2026-12-23): the same shape. Its backend valve and
+ * canary list decide what is written, an operator's click is the only way a price
+ * reaches it, and a manual push there refuses a drop of more than half. The
+ * release opens the Amazon rows of `/produtos` "Enviar preços"; the conta page's
+ * "Atualizar preços" never asked this registry.
+ *
+ * Nothing else of either channel opens: the stock push, the pause, the `/canais`
+ * badge and the caps panel read the caps or their own registry's verdict, never
+ * this set. `caps/registriesAlinhadas.test.ts` keeps pinning (preco, Loja
+ * Integrada) and (preco, Amazon) as `canal-nao-implementado` at the CAPS level
+ * (`vereditoCanal`), which this release does not change.
+ *
+ * Delete a channel's entry with its step-22 flip (the release is then a no-op
+ * for it, and `registry.test.ts` goes red to say so).
+ */
+export const PRECO_LIBERADO_ANTES_DO_FLIP: ReadonlySet<IntegracaoTipo> = new Set<IntegracaoTipo>([
+  INTEGRACAO_TIPO.lojaIntegrada,
+  INTEGRACAO_TIPO.amazon,
+]);
+
+/**
+ * The release, as a pure function of the caps verdict, so every arm can be
+ * exercised table-free. NARROW by construction: it turns exactly
+ * `canal-nao-implementado` into supported, for a listed tipo that HAS a provider
+ * row. A provider that cannot (`'nao'`), a question nobody answered
+ * (`'desconhecido'`) and a channel with no row keep their own reason.
+ */
+export function vereditoComLiberacao<P>(
+  veredito: VereditoCanal,
+  tipo: IntegracaoTipo,
+  liberados: ReadonlySet<IntegracaoTipo>,
+  providers: Partial<Record<IntegracaoTipo, P>>,
+): VereditoCanal {
+  if (veredito.suportado || veredito.motivo !== 'canal-nao-implementado') return veredito;
+  if (!liberados.has(tipo) || providers[tipo] === undefined) return veredito;
+  return { suportado: true };
+}
+
+/**
  * What `MARKETPLACE_TIPO_CAPS` says about sending prices to this channel, and --
- * when it says no — which reason applies. The twin of `suporteEstoqueDoCanal`.
+ * when it says no — which reason applies, after the price-only releases above.
+ * The twin of `suporteEstoqueDoCanal`.
  */
 export function suportePrecoDoCanal(tipo: IntegracaoTipo): VereditoCanal {
-  return vereditoCanal('preco', tipo, PROVIDERS);
+  return vereditoComLiberacao(
+    vereditoCanal('preco', tipo, PROVIDERS),
+    tipo,
+    PRECO_LIBERADO_ANTES_DO_FLIP,
+    PROVIDERS,
+  );
 }
 
 /**

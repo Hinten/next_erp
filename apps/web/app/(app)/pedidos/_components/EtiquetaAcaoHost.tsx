@@ -87,12 +87,14 @@ import { EtiquetaComprarModal } from './EtiquetaComprarModal';
 
 type DadosCompra = Pick<
   ComponentProps<typeof EtiquetaComprarModal>,
-  'pedido' | 'pedidoId' | 'intFreteId' | 'needsPostedConfirm'
+  'pedido' | 'pedidoId' | 'intFreteId' | 'needsPostedConfirm' | 'recompra'
 >;
 
 /** Which etiqueta action a row is running. */
 export type EtiquetaAcaoChave =
   | 'comprar'
+  /** Buying over the label the pedido already holds: its own key, for its spinner. */
+  | 'comprar-nova'
   | 'imprimir'
   | 'rastrear'
   | 'fetch-zpl2'

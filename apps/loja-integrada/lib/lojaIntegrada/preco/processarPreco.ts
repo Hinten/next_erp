@@ -45,7 +45,7 @@
  * 13. The plan (`planoPrecoLi`): the guard on the detail as read (its id, a variation, removido and
  *     bloqueado, a boolean `sob_consulta`), then the decision in integer centavos — an unreadable
  *     current price, already reflected (resolves the refusal aviso under `on`), a lowering the task
- *     may not make (`nao-baixado`, nothing sent, no aviso read), a move past the change guard's
+ *     may not make (`nao-baixado`, nothing sent, no aviso read), a drop past the change guard's
  *     bound (`variacao-suspeita`, one WARNING, nothing sent, no aviso read), or the builder inputs
  *     to send.
  * 14. The ONE write, by origin ({@link tipoEscritaDaOrigemPrecoLi}): an event, a manual push, a
@@ -304,8 +304,8 @@ export type ResultadoPrecoLi =
   /** The send would lower a buyer price and the task may not: nothing written. */
   | { readonly kind: 'nao-baixado'; readonly folhas: readonly FolhaBaixaPrecoLi[] }
   /**
-   * The send would move a price the store shows past the change guard's bound: nothing written.
-   * `pct` is the largest move in whole percent, `null` when the store showed no price to compare.
+   * The send would lower a price the store shows past the change guard's bound: nothing written.
+   * `pct` is the largest drop in whole percent, `null` when a leaf could not be compared.
    */
   | {
       readonly kind: 'variacao-suspeita';

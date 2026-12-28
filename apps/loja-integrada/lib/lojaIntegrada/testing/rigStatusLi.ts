@@ -81,12 +81,16 @@ export interface OpcoesRigStatusLi {
 
 /** A price or stock queue as the rig records it: every enqueue, and the next one's failure. */
 export interface FilaGravadaLi<T> {
-  /** `depoisDe`: how many store requests the rig had seen when the task was queued. */
+  /**
+   * `depoisDe`: how many store requests the rig had seen when the task was queued; `execucao`: the
+   * job document's run then.
+   */
   readonly chamadas: {
     readonly payload: T;
     readonly id: string;
     readonly scheduleTime: Date;
     readonly depoisDe: number;
+    readonly execucao: unknown;
   }[];
   /** The next enqueue throws this (one-shot). */
   falha: Error | null;
@@ -95,7 +99,10 @@ export interface FilaGravadaLi<T> {
 }
 
 /** A queue that keeps one task per name: a name already queued answers as Cloud Tasks does. */
-function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
+function filaGravadaLi<T>(
+  requisicoes: () => number,
+  execucao: () => unknown,
+): FilaGravadaLi<T> & {
   readonly fila: () => {
     enqueue: (
       payload: T,
@@ -115,7 +122,12 @@ function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
         if (falha !== null) throw falha;
         if (nomes.has(opcoes.id)) throw falhaDoFunctions('task-already-exists', 409);
         nomes.add(opcoes.id);
-        gravada.chamadas.push({ payload, ...opcoes, depoisDe: requisicoes() });
+        gravada.chamadas.push({
+          payload,
+          ...opcoes,
+          depoisDe: requisicoes(),
+          execucao: execucao(),
+        });
       },
     }),
   });
@@ -152,11 +164,12 @@ export interface PutRegistrado {
   readonly emEscrita: Record<string, DocData>;
   readonly estado: unknown;
   readonly ativoNaLoja: unknown;
-  /** The step the job document named when the PUT went out. */
+  /** The step the job document named when the PUT went out, and that step's member. */
   readonly etapa: unknown;
+  readonly membro: unknown;
 }
 
-/** A POST as the store received it, with the job document's run, state and intent at that moment. */
+/** A product's POST as the store received it, with the job's run, state and intent at that moment. */
 export interface PostRegistrado {
   readonly caminho: string;
   readonly corpo: DocData;
@@ -165,6 +178,17 @@ export interface PostRegistrado {
   readonly estado: unknown;
   readonly intencao: DocData | null;
 }
+
+/** A photo's POST, or any DELETE, as the store received it, with the job document at that moment. */
+export interface EscritaDeFotoRegistrada {
+  readonly metodo: 'POST' | 'DELETE';
+  readonly caminho: string;
+  readonly corpo: DocData | null;
+  readonly despacho: string | null;
+  readonly doc: DocData;
+}
+
+const CAMINHO_FOTO_NOVA = '/v1/produto_imagem';
 
 export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const raiz = o.raiz ?? 'prod-pai';
@@ -232,8 +256,9 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     },
   });
 
-  const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length);
-  const filaEstoque = filaGravadaLi<TarefaFilaEstoqueLi>(() => p.requisicoes.length);
+  const execucaoDoDoc = () => db.ler(caminhoDoc)?.execucao;
+  const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length, execucaoDoDoc);
+  const filaEstoque = filaGravadaLi<TarefaFilaEstoqueLi>(() => p.requisicoes.length, execucaoDoDoc);
   const desligado = o.tarefasDesligadas === true;
   const agendadorPreco = criarAgendadorPrecoLi({ fila: filaPreco.fila, desligado });
   const agendadorEstoque = criarAgendadorEstoqueLi({ fila: filaEstoque.fila, desligado });
@@ -241,6 +266,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   let despachoAtual: string | null = null;
   const registroDosPuts: PutRegistrado[] = [];
   const registroDosPosts: PostRegistrado[] = [];
+  const registroDasFotos: EscritaDeFotoRegistrada[] = [];
   /** The variations the store lists under the main product, visible, with no price above zero. */
   const visiveisSemPreco = (): number[] => {
     const filhos = p.estado.produtos.get(ID_PAI_ANUNCIO_LI)?.filhos;
@@ -258,11 +284,21 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     if (o.cronometrado === true) {
       relogio.agoraMs += metodo === 'GET' ? PRAZO_LI_MS.leitura : PRAZO_LI_MS.escrita;
     }
-    if (metodo === 'POST') {
+    const destino = new URL(String(input)).pathname;
+    if (metodo === 'DELETE' || (metodo === 'POST' && destino === CAMINHO_FOTO_NOVA)) {
+      const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      registroDasFotos.push({
+        metodo,
+        caminho: destino,
+        corpo: corpo as DocData | null,
+        despacho: despachoAtual,
+        doc: db.ler(caminhoDoc) ?? {},
+      });
+    } else if (metodo === 'POST') {
       const doc = db.ler(caminhoDoc);
       const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       registroDosPosts.push({
-        caminho: new URL(String(input)).pathname,
+        caminho: destino,
         corpo: corpo as DocData,
         execucao: doc?.execucao,
         despacho: despachoAtual,
@@ -286,6 +322,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         estado: doc?.estado,
         ativoNaLoja: p.estado.produtos.get(Number(/\d+$/.exec(caminho)?.[0]))?.ativo,
         etapa: (doc?.passo as DocData | null | undefined)?.etapa,
+        membro: (doc?.passo as DocData | null | undefined)?.produtoId,
       });
     }
     return p.fetch(input, init);
@@ -294,7 +331,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     await p.esperar(ms);
     if (o.cronometrado === true) relogio.agoraMs += ms;
   };
-  const ambiente = {
+  /** Mutable: a test may switch a valve mid-run. */
+  const ambiente: Record<string, string> = {
     [CHAMADAS_ENV_LI]: MODO_LI.on,
     [VALVULA_ENV_LI.anuncio]: o.valvula ?? MODO_LI.on,
     [CANARIO_ENV_LI.anuncio]: o.canario ?? '*',
@@ -302,25 +340,34 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   };
   let despachos = 0;
   let execucoes = 0;
-  const deps = (t: TarefaNaFila): DepsAnuncioLi => ({
-    ambiente,
-    esperar,
-    inicioDaTarefaMs: relogio.agoraMs,
-    registro: { escrever: gravador.escrever, tentativa: t.tentativa, idTarefa: t.id },
-    logger,
-    fetch,
-    agoraMs: () => relogio.agoraMs,
-    increment,
-    tentativa: t.tentativa,
-    agendador,
-    agendadorPreco,
-    agendadorEstoque,
-    novoId: () => {
-      despachoAtual = `despacho-${String(++despachos)}`;
-      return despachoAtual;
-    },
-    ...(o.passos === undefined ? {} : { passos: o.passos }),
-  });
+  const deps = (t: TarefaNaFila): DepsAnuncioLi => {
+    const base = {
+      ambiente,
+      esperar,
+      inicioDaTarefaMs: relogio.agoraMs,
+      registro: { escrever: gravador.escrever, tentativa: t.tentativa, idTarefa: t.id },
+      logger,
+      fetch,
+      agoraMs: () => relogio.agoraMs,
+      increment,
+    };
+    return {
+      ...base,
+      tentativa: t.tentativa,
+      agendador,
+      agendadorPreco,
+      agendadorEstoque,
+      publicacao: {
+        preco: { ...base, tentativa: t.tentativa, agendador: agendadorPreco },
+        estoque: { ...base, tentativa: t.tentativa, agendador: agendadorEstoque },
+      },
+      novoId: () => {
+        despachoAtual = `despacho-${String(++despachos)}`;
+        return despachoAtual;
+      },
+      ...(o.passos === undefined ? {} : { passos: o.passos }),
+    };
+  };
 
   /** A click: the start core. */
   const iniciar = (
@@ -459,6 +506,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     corpoDosPuts,
     registroDosPuts,
     registroDosPosts,
+    registroDasFotos,
     invariantes,
   };
 }

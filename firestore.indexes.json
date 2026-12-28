@@ -129,6 +129,16 @@
       ]
     },
     {
+      "collectionGroup": "fotosReferencia",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "arquivadaEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "tabMedi",
       "queryScope": "COLLECTION",
       "apiScope": "ANY_API",
@@ -1129,6 +1139,16 @@
       ]
     },
     {
+      "collectionGroup": "prodshopee",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "item_id",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "produtolojaintegrada",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
@@ -1152,6 +1172,16 @@
         },
         {
           "fieldPath": "sku",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "prodAmazon",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "asin",
           "order": "ASCENDING"
         }
       ]
@@ -2710,6 +2740,24 @@
       "fields": [
         {
           "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "auditoriaDevolucao.canal",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "auditoriaDevolucao.status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "auditoriaDevolucao.proximaConferenciaEm",
           "order": "ASCENDING"
         }
       ]

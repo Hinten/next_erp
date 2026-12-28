@@ -77,6 +77,49 @@ export function internalLink(path: string) {
     ) && !/(?:\.\.|%2e|%5c|%2f)/i.test(path)
   );
 }
+/** A produto's edit page, or `null` when the id could not make a safe internal path. */
+export function productEditHref(id: unknown): string | null {
+  if (typeof id !== 'string' || !id) return null;
+  const path = `/produtos/${encodeURIComponent(id)}/editar`;
+  return internalLink(path) ? path : null;
+}
+const PRODUCT_PATH = /^\/produtos\/([^/?]+)/;
+const text = (...values: unknown[]) => values.find((v) => typeof v === 'string' && v !== '');
+/**
+ * The edit page of the one produto a proposal is about, or `null`. Derived here
+ * rather than sent by the server: approval compares the stored `links`, so
+ * changing them there would turn every pending proposal into a conflict.
+ */
+export function productHref(p: Proposal): string | null {
+  // Before approval a new produto does not exist, and after a refusal it never will.
+  if (p.tool === 'propor_produto' && p.status !== 'applied') return null;
+  for (const path of p.links) {
+    // Already encoded by the server: only the `/editar` suffix may be missing.
+    const id = internalLink(path) ? PRODUCT_PATH.exec(path)?.[1] : undefined;
+    if (id) return `/produtos/${id}/editar`;
+  }
+  return productEditHref(
+    text(
+      p.preview.produtoId,
+      p.input.produtoId,
+      // Photos may belong to a size chart instead (`owner: 'chart'`).
+      p.tool === 'organizar_fotos' && p.preview.owner === 'product' ? p.preview.id : null,
+    ),
+  );
+}
+/** The proposal's pages as labelled buttons, the produto once and first. */
+export function openLinks(p: Proposal): { href: string; label: string }[] {
+  const product = productHref(p);
+  const others = p.links
+    .filter((path) => internalLink(path) && !PRODUCT_PATH.test(path))
+    .map((href) => ({
+      href,
+      label: href.startsWith('/medidas/')
+        ? 'Abrir tabela de medidas'
+        : 'Abrir conta do Mercado Livre',
+    }));
+  return [...(product ? [{ href: product, label: 'Abrir produto' }] : []), ...others];
+}
 export function price(value: unknown) {
   return typeof value === 'number'
     ? value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })

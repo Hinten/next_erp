@@ -1,17 +1,23 @@
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
+  categoriaCollection,
   grupoDeVariacoesCollection,
+  integracaoCollection,
   listaDePrecosCollection,
+  produtoAmazonLinkCollection,
   produtoCollection,
   produtoMercadoLivreLinkCollection,
+  produtoShopeeLinkCollection,
   variacaoMercadoLivreLinkCollection,
 } from '@delfrance/data/admin/collections';
 import {
   etapasBuscaProduto,
   gtinFiscal,
+  INTEGRACAO_TIPO_LABELS,
   limparTermoBusca,
   MAX_PRODUTOS_BUSCA,
+  parseAsinTerm,
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
   type EtapaIdentificador,
@@ -33,8 +39,27 @@ import {
 } from './catalogBase';
 import { McpError, type ToolContext } from './types';
 
+/**
+ * Resolve a marketplace term to the produtos that own its link docs — the same
+ * three channels as the /produtos search (`consultarVinculos` in apps/web):
+ * Mercado Livre (`MLB…`, `MLBU…`, a bare number under every site prefix, a
+ * variation id), Shopee (a bare number as `prodshopee.item_id`) and Amazon (an
+ * ASIN as `prodAmazon.asin`).
+ *
+ * A hit returns the produto that OWNS the link doc, as this tool always has for
+ * an ML variation link: a child carries its `paiId` in the summary, and
+ * `obter_produto` resolves the family from either id. A Shopee listing link
+ * always sits on the anchor; an Amazon link sits on the sellable unit, which
+ * can be a variation child.
+ *
+ * Every shape is a single-field equality on a collection group, served by its
+ * declared single-field CG index in `firestore.indexes.json` (Enterprise
+ * full-scans an undeclared one, rule 1). These are Admin reads inside a
+ * transaction, not web listens, so no `__name__` twin is needed.
+ */
 async function byLink(ctx: ToolContext, term: string, step: EtapaIdentificador, limit: number) {
   const ml = parseMarketplaceIdTerm(term);
+  const asin = parseAsinTerm(term);
   const parents = produtoMercadoLivreLinkCollection.groupQuery(ctx.db);
   const children = variacaoMercadoLivreLinkCollection.groupQuery(ctx.db);
   const queries = [];
@@ -54,6 +79,13 @@ async function byLink(ctx: ToolContext, term: string, step: EtapaIdentificador, 
       );
     if (ml.variationId != null) queries.push(children.where('id', '==', ml.variationId));
   }
+  // `item_id` is stored as a NUMBER: the string form of the same digits
+  // matches nothing, so query the parsed number, never `term`.
+  if (ml?.numeroItem != null)
+    queries.push(
+      produtoShopeeLinkCollection.groupQuery(ctx.db).where('item_id', '==', ml.numeroItem),
+    );
+  if (asin) queries.push(produtoAmazonLinkCollection.groupQuery(ctx.db).where('asin', '==', asin));
   const snapshots = await Promise.all(queries.map((query) => ctx.tx.get(query.limit(limit))));
   const ids = new Set<string>();
   for (const snap of snapshots)
@@ -74,7 +106,7 @@ const searchSchema = z.strictObject({
   modo: z.enum(['automatico', 'nome', 'codigo', 'documento', 'anuncio']).default('automatico'),
 });
 export const buscarProdutos = catalogTool(
-  'Busque por prefixo do nome, SKU ou GTIN exato, ID ou caminho do produto, código ML ou MLBU. Retorna os IDs reais. Não use coincidências ambíguas para editar.',
+  'Busque por prefixo do nome, SKU ou GTIN exato, ID ou caminho do produto, código ML ou MLBU, ID do anúncio Shopee ou ASIN da Amazon. Retorna os IDs reais. Não use coincidências ambíguas para editar.',
   searchSchema,
   'read',
   async (ctx, { termo, limite, modo }) => {
@@ -136,7 +168,7 @@ export const buscarProdutos = catalogTool(
 );
 
 export const obterProduto = catalogTool(
-  'Consulte o cadastro completo por ID do pai ou de uma variação: campos, descrição (extraData), custo, preços, variações e os índices de fotos, vídeos e anexos usados por ver_foto_produto, organizar_fotos e organizar_midia.',
+  'Consulte o cadastro completo por ID do pai ou de uma variação: campos, descrição (extraData), custo, preços, variações e os índices de fotos, vídeos e anexos usados por ver_foto_produto, organizar_fotos e organizar_midia. As fotos de referência ficam em listar_fotos_referencia.',
   z.strictObject({ produtoId: catalogId }),
   'read',
   async (ctx, { produtoId }) => {
@@ -165,23 +197,51 @@ export const obterProduto = catalogTool(
   },
 );
 
+/** The account fields an agent may see. Everything else on the document stays unread. */
+export const CONTA_FIELDS = ['nome', 'tipo', 'ativo'] as const;
+export function contaView(id: string, raw: unknown) {
+  const { nome, tipo, ativo } = integracaoCollection.parseRead(raw);
+  return { integracaoId: id, nome, tipo: INTEGRACAO_TIPO_LABELS[tipo], ativo };
+}
+
+const OPCOES = {
+  variacoes: { handle: grupoDeVariacoesCollection, permission: 0n, recusa: '' },
+  precos: { handle: listaDePrecosCollection, permission: 0n, recusa: '' },
+  contas: {
+    handle: integracaoCollection,
+    permission: PERM.integracao.read,
+    recusa: 'É necessário acesso de leitura a integrações para listar contas.',
+  },
+  categorias: {
+    handle: categoriaCollection,
+    permission: PERM.categoria.read,
+    recusa: 'É necessário acesso de leitura a categorias para listar categorias.',
+  },
+};
 export const opcoesCatalogo = catalogTool(
-  'Consulte grupos, respectivas opções de variação e listas de preço ativas por prefixo do nome.',
+  'Consulte por prefixo do nome: grupos e respectivas opções de variação, listas de preço ativas, contas de venda ou categorias de produto.',
   z.strictObject({
     prefixo: z.string().max(180).default(''),
-    tipo: z.enum(['variacoes', 'precos']),
+    tipo: z.enum(['variacoes', 'precos', 'contas', 'categorias']),
   }),
   'read',
   async (ctx, { prefixo, tipo }) => {
-    const handle = tipo === 'variacoes' ? grupoDeVariacoesCollection : listaDePrecosCollection;
-    const query = handle.ref(ctx.db, {}).orderBy('nome');
+    const { handle, permission, recusa } = OPCOES[tipo];
+    if ((ctx.bits & permission) !== permission) throw new McpError(recusa);
+    const byName = handle.ref(ctx.db, {}).orderBy('nome');
+    const range = prefixo ? byName.startAt(prefixo).endAt(prefixo + '\uf8ff') : byName;
     const snap = await ctx.tx.get(
-      (prefixo ? query.startAt(prefixo).endAt(prefixo + '\uf8ff') : query).limit(31),
+      (tipo === 'contas' ? range.select(...CONTA_FIELDS) : range).limit(31),
     );
     return {
       preview: {
         truncado: snap.size > 30,
         opcoes: snap.docs.slice(0, 30).flatMap((s): Record<string, unknown>[] => {
+          if (tipo === 'contas') return [contaView(s.id, s.data())];
+          if (tipo === 'categorias') {
+            const { nome, nomeCompleto } = categoriaCollection.parseRead(s.data());
+            return [{ categoriaId: s.id, nome, nomeCompleto }];
+          }
           if (tipo === 'precos') {
             const lista = listaDePrecosCollection.parseRead(s.data());
             return lista.ativo ? [{ listaId: s.id, nome: lista.nome }] : [];

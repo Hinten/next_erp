@@ -392,7 +392,8 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   answer's `emMs` is past it, so a lost answer still reads as a recent send. Under
   `AMAZON_PRECO_SO_VALIDACAO=1` the PATCH is a `VALIDATION_PREVIEW`: no record, no write-back, no
   check. Decide stores the plan BEFORE any enqueue (a retry reuses it), and its mass-decrease stop
-  comes before any send.
+  comes before any send. A MANUAL push alone has a per-SKU drop limit (over 50 %, or an unreadable
+  live price: refused, even with consent).
 - The routes are enqueue-only and VALVE-BLIND: none of them, the body, the claim module or the
   selection read names a valve, a canary or the preview flag, comments included
   (`estrutura.test.ts`).
@@ -542,7 +543,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   observer, so the count stays four). Only `core/log.ts` names the raw event type;
   `estrutura.test.ts` refuses any other observer (inline, forwarded, shorthand, combined,
   shadowed, renamed).
-- The line is a projection (`CHAVES_DA_LINHA`, 26 keys): envelope by grammar, the redacted
+- The line is a projection (`CHAVES_DA_LINHA`, 27 keys): envelope by grammar, the redacted
   path + query, `credencial` (`lwa-acesso` / `rdt` / `lwa-refresh` / `lwa-codigo`), the ref's
   VERSION only, codes through the closed `CODIGOS_ERRO_AMAZON` (`<outro>` otherwise). `rdt`
   (step 15) is an SP-API call sent with a Restricted Data Token — the Easy Ship bulk, listed
@@ -558,7 +559,11 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   id leaves skip only the check-digit pass — a seller-typed one (SKU, alias, promotion,
   package ref) never does; mask first, cut to 2 KiB second). A non-2xx body keeps
   structure, booleans, `null`, integers below 1e7 and known codes only. Never widen a
-  table, a code set or a key rule "to see the error".
+  table, a code set or a key rule "to see the error". ⚠️ ONE named exception, outside the
+  walk and `log` only: `mensagemErro` = `mensagemDeErroListingAmazon` (`redacao.ts`), the
+  top-level `errors[].message` of a 4xx (never 401/403) on the listings item path, masked
+  and cut to 256 bytes — a refused listing WRITE (the 2026-12-21 price preview's
+  `InvalidInput`) cannot be replayed to learn why. Never add a path to it casually.
 - ⚠️ **The observer must never throw.** The package rethrows an observer's error in place
   of the outcome, and at the code exchange the state is already consumed: a throwing
   logger loses the seller's grant. `log.ts` and `redacao.ts` have no `catch` — they are
@@ -730,6 +735,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
 | Anchor remove (step 9b) | 1 | the core's ONE guarded transaction; its closure reads the anchor, then the conta's `tipo`, then the partition (a root: its family, ≤ 50 children, more ⇒ keep) |
 | Link create (step 9, PR 9-a) | 0; 3 across produtos | the link routes' ONE `create`, at `produtos/<unit>/prodAmazon/<id>`, the id the sha256 hex of the conta id and the exact SKU (`idVinculoAmazon`); only ALREADY_EXISTS answers `existente`. Two produtos linked to one SKU at once: both creates land, and the shared lookup reads two donos ⇒ `vinculo-ambiguo` (stock and price refuse, the aviso is raised, the next click answers 409). Its stock task is a named stock-queue enqueue above (`origem: 'manual'`, a fresh reference); a failed re-import enqueue is the poll failure persist above |
 | Link `asin` repair (`scripts/vinculos-reparar-asin.ts`) | 1 | `reparos/reparoAsinFirestore.ts`, by a person: a FRESH masked read, then `update({ asin }, { lastUpdateTime })` only while the doc holds the planned SKU and old ASIN; 9/5 ⇒ `conflito`, never retried (a re-run re-plans) |
+| Dead-link delete (`scripts/vinculos-apagar-sem-listing.ts`) | 1 | `reparos/vinculosSemListingFirestore.ts`, by a person: a FRESH whole read, the copy on disk, then `delete({ lastUpdateTime })` only while the doc is the planned link and this ERP never used it; 9/5 ⇒ `conflito`, never retried |
 | Stored schema `definicoesAmazon` (step 10) | 0 (`set`); 1 (confirm) | a full `set` of a schema just downloaded, every field from ONE request and stamped with the clock BEFORE its definition read, so the last of two racing writes wins, at worst one version old and never marked newer. The confirm (stamp, version, label; the content and checksum only when the groups changed) is `update(…, { lastUpdateTime })` on the read whose checksum it compared; 9/5 writes nothing, the answer still served (`naoGuardada`) |
 
 This app adds **ONE** multi-document atomic-write site: the order import's batch

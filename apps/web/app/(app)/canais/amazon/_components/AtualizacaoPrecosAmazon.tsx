@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -9,6 +9,7 @@ import {
   Button,
   Card,
   Checkbox,
+  CloseButton,
   Group,
   Loader,
   Modal,
@@ -40,6 +41,7 @@ import {
   ROTULO_FASE_EXECUCAO_PRECO_AMAZON,
   ROTULO_MOTIVO_FIM_EXECUCAO_PRECO_AMAZON,
   avisoDoCancelamentoPrecoAmazon,
+  bloqueioDoInicioPrecoAmazon,
   descreverFalhaCancelamentoPrecoAmazon,
   descreverFalhaStatusPrecoAmazon,
   desfechoDaFalhaAoIniciarPrecoAmazon,
@@ -52,18 +54,55 @@ import {
 } from '@/lib/amazon/execucaoPreco';
 import { usePermission } from '@/lib/auth';
 import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
+import type { ContaRef } from '@/lib/marketplace/contaJobs/types';
 import { queryRetry } from '@/lib/query/queryRetry';
 
 /**
- * "Atualização de preços na Amazon" on `/canais/amazon/[id]` (master plan step
- * 13): the conta's price RUN — start it, follow it, cancel it, and confirm a
- * mass decrease — through the `apps/amazon` routes `…/atualizar-precos`, its
- * `status` and its `cancelar`. Self-contained: it needs only the conta id, so
- * it adds no read of the conta document, and it writes nothing to Firestore.
+ * The rail action's request to open a conta's start dialog. A NEW object per
+ * click — the card compares identities — so the same conta clicked twice is two
+ * requests, and each one opens a freshly re-armed dialog.
+ */
+export interface PedidoInicioPrecoAmazon {
+  readonly contaId: string;
+  /** Counts the clicks; only for reading a request in a debugger or a test. */
+  readonly seq: number;
+}
+
+export interface AtualizacaoPrecosAmazonProps {
+  readonly conta: ContaRef;
+  /** The rail action's LATEST request, for whichever conta; `null` before any. */
+  readonly pedidoInicio: PedidoInicioPrecoAmazon | null;
+  /**
+   * Why the rail's "Atualizar preços" must refuse this conta, or `null`. Called
+   * whenever that changes, and with `null` when the card unmounts.
+   */
+  readonly onBloqueio: (contaId: string, motivo: string | null) => void;
+  /** A start or a cancel was sent for this conta: the panel keeps its card. */
+  readonly onAcompanhar: (conta: ContaRef) => void;
+  /** Present only when the card may be closed (a remembered, unselected conta). */
+  readonly onDispensar?: () => void;
+}
+
+/**
+ * "Atualização de preços na Amazon" — the conta's price RUN card in the action
+ * rail of `/canais/amazon` (master plan step 13; moved there from the conta page
+ * `/canais/amazon/[id]` to follow the Shopee and Mercado Livre lists): follow
+ * the run, cancel it, and confirm a mass decrease — through the `apps/amazon`
+ * routes `…/atualizar-precos`, its `status` and its `cancelar`. Self-contained:
+ * it needs only the conta, so it adds no read of the conta document, and it
+ * writes nothing to Firestore.
+ *
+ * The START button is the rail's "Atualizar preços" (`useAtualizarPrecosAmazonAction`):
+ * its click arrives here as `pedidoInicio`, and opens THIS card's start dialog —
+ * the start's outcome (its notices, the re-kick window, the re-read) needs the
+ * run the card shows. The card reports back, through `onBloqueio`, the three
+ * states in which the old button was disabled (`bloqueioDoInicioPrecoAmazon`),
+ * and the rail disables its button with that reason.
  *
  * - **Permission.** It renders NOTHING without `PERM.integracao.write`, the bit
  *   all three routes require — so a read-only operator never fires a status GET
- *   the route would refuse with 403.
+ *   the route would refuse with 403. (The page gates the rail action and the
+ *   panel on the same bit.)
  * - **Status.** One `useQuery`, `retry: false` (a thrown error means the backend
  *   is unreachable or refused, which a silent retry only delays saying), its
  *   `signal` forwarded, polled by `intervaloStatusPrecoAmazon` over the last
@@ -97,12 +136,12 @@ import { queryRetry } from '@/lib/query/queryRetry';
  * rollout. No history, export, browser storage or ledger either — the status
  * route answers the conta's LAST run, and that is all this shows.
  */
-export function AtualizacaoPrecosAmazon({ integracaoId }: { integracaoId: string }) {
+export function AtualizacaoPrecosAmazon(props: AtualizacaoPrecosAmazonProps) {
   // `usePermission` answers `false` while the claims load, so the section
   // appears a beat after mount — and its status query mounts with it.
   const { allowed } = usePermission(PERM.integracao.write);
   if (!allowed) return null;
-  return <SecaoAtualizacaoPrecos integracaoId={integracaoId} />;
+  return <SecaoAtualizacaoPrecos {...props} />;
 }
 
 /** The start dialog's state — replaced WHOLE on every open (the re-arm). */
@@ -146,7 +185,14 @@ const TEXTO_AVISOS_SO_PELA_CONTA =
 
 const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
-function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
+function SecaoAtualizacaoPrecos({
+  conta,
+  pedidoInicio,
+  onBloqueio,
+  onAcompanhar,
+  onDispensar,
+}: AtualizacaoPrecosAmazonProps) {
+  const integracaoId = conta.id;
   const client = useAmazonClient();
   const [inicio, setInicio] = useState<DialogoInicio>(INICIO_FECHADO);
   const [reducaoAberta, setReducaoAberta] = useState(false);
@@ -186,6 +232,33 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
   const statusRetry = queryRetry(status);
   const resumo = status.data;
   const ocupado = iniciando || cancelando;
+  const bloqueio = bloqueioDoInicioPrecoAmazon({
+    clientePronto: client !== null,
+    desligada,
+    ocupado,
+  });
+
+  // The rail's click, read during render — React's "adjust state when an input
+  // changes" shape, as `MercadoLivreJobsPanel` does with its lookup. Starts at
+  // the request the card MOUNTED with, so a remount never re-opens the dialog of
+  // an old click. A request for another conta only moves the bookmark.
+  const [pedidoVisto, setPedidoVisto] = useState(pedidoInicio);
+  if (pedidoInicio !== pedidoVisto) {
+    setPedidoVisto(pedidoInicio);
+    // The bloqueio check is the old button's `disabled`: the rail is told of it
+    // one commit later, and a click in that gap must still open nothing.
+    if (pedidoInicio !== null && pedidoInicio.contaId === integracaoId && bloqueio === null) {
+      // A fresh object, never a patch — this is the re-arm.
+      setInicio({ aberto: true, baixarPreco: false });
+    }
+  }
+
+  // Tell the rail when its button must refuse this conta; and that it no longer
+  // must once the card is gone.
+  useEffect(() => {
+    onBloqueio(integracaoId, bloqueio);
+    return () => onBloqueio(integracaoId, null);
+  }, [onBloqueio, integracaoId, bloqueio]);
 
   function reler(): void {
     // ⚠️ A NEW read, never the one already in flight. `refetch` cancels an
@@ -206,6 +279,8 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
     readonly confirmarReducaoEmMassa: boolean;
   }): Promise<void> {
     if (!client) return;
+    // Whatever it answers, this conta now has a run worth keeping on screen.
+    onAcompanhar(conta);
     // The run on the card when the operator clicked.
     const mostrada = resumo ?? null;
     setIniciando(true);
@@ -255,6 +330,7 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
   /** `execucaoIdMostrada`: the run on the card when the operator confirmed. */
   async function cancelar(execucaoIdMostrada: string | null): Promise<void> {
     if (!client) return;
+    onAcompanhar(conta);
     setCancelando(true);
     setCancelamento({ aberto: true, erro: null });
     try {
@@ -281,14 +357,32 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
   }
 
   return (
-    // A named `region` (not a heading), like the connection panel above it: the
-    // page title stays the only heading.
-    <Box component="section" aria-label={TITULO}>
-      <Card withBorder padding="md">
+    // A named `region` (not a heading): the page title stays the only heading.
+    // The conta is part of the NAME — one card per conta in the rail, and N
+    // identical names would be indistinguishable to a reader.
+    <Box component="section" aria-label={`${TITULO} — ${conta.nome}`}>
+      <Card withBorder padding="sm">
         <Stack gap="sm">
-          <Group justify="space-between">
-            <Text fw={600}>{TITULO}</Text>
-            {status.isLoading && <Loader size="sm" />}
+          <Group justify="space-between" wrap="nowrap" align="flex-start">
+            <Stack gap={0}>
+              <Text fw={600}>{TITULO}</Text>
+              <Text size="xs" c="dimmed">
+                {conta.nome}
+              </Text>
+            </Stack>
+            <Group gap="xs" wrap="nowrap">
+              {status.isLoading && <Loader size="sm" />}
+              {onDispensar !== undefined && (
+                // Forgets the CARD only: the run itself is the backend's, and
+                // goes on; selecting the conta again shows it.
+                <CloseButton
+                  size="sm"
+                  aria-label={`Dispensar atualização de preços de ${conta.nome}`}
+                  onClick={onDispensar}
+                  disabled={ocupado}
+                />
+              )}
+            </Group>
           </Group>
           <Text size="sm" c="dimmed">
             {TEXTO_DESCRICAO}
@@ -339,18 +433,6 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
               onConfirmarReducao={() => setReducaoAberta(true)}
             />
           )}
-
-          <Group>
-            <Button
-              type="button"
-              // A fresh object, never a patch — this is the re-arm.
-              onClick={() => setInicio({ aberto: true, baixarPreco: false })}
-              loading={iniciando}
-              disabled={client === null || desligada || ocupado}
-            >
-              Atualizar preços
-            </Button>
-          </Group>
         </Stack>
       </Card>
 

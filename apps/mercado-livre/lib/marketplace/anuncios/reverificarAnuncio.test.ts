@@ -327,6 +327,10 @@ describe('reverificarAnuncio — a User-Products FAMILY (#1142)', () => {
     expect(getItemsByIds.mock.calls[0]![0]).toHaveLength(20);
     expect(getItemsByIds.mock.calls[1]![0]).toHaveLength(1);
     expect(res.membros?.every((m) => m.lido)).toBe(true);
+    // The client reads each id with its own GET (ML retired the multiget), and
+    // the manual push's re-arm budget is spent by THIS count — one per member,
+    // never one per chunk.
+    expect(res.chamadasMl).toBe(21);
   });
 
   it('asks /moderations only for a member whose status says one exists', async () => {

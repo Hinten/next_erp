@@ -106,8 +106,9 @@ export interface ReverificacaoResultado {
    * ⚠️ Load-bearing for the manual stock push's budget (#819). It caps re-arms
    * with `MERCADO_LIVRE_STOCK_MANUAL_REARM_MAX_GETS`, documented as a cap on
    * `GET /items` CALLS — an accounting that was exact while one link meant one
-   * request. A família is ⌈members / {@link ML_MULTIGET_MAX_IDS}⌉ multigets plus
-   * one `/moderations` read per member whose fresh status warrants one, so
+   * request. A família is one `GET /items/{id}` per member (ML retired the
+   * multiget, #2646) plus one `/moderations` read per member whose fresh status
+   * warrants one, so
    * charging it a single unit would let that cap buy an order of magnitude more
    * traffic than its name promises. The caller decrements by THIS.
    */
@@ -411,7 +412,10 @@ async function lerMembros(
 
   for (let i = 0; i < ids.length; i += ML_MULTIGET_MAX_IDS) {
     const lote = ids.slice(i, i + ML_MULTIGET_MAX_IDS);
-    chamadas += 1;
+    // One ML request PER ID: ML retired the `/items?ids=` multiget, so the client
+    // reads each member with its own `GET /items/{id}` (#2646). Counting the
+    // chunk would let the manual push's re-arm cap buy 20× its budget.
+    chamadas += lote.length;
     const resposta = await api.getItemsByIds(lote, [
       'id',
       'status',

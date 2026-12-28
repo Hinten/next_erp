@@ -13,10 +13,13 @@
  *
  * {@link avaliarPedidoParaNfeShopee} accepts a pedido only when
  * `provaDeIdentidadeShopee` recomputes its id from `(conta, order_sn)` — a
- * digest only the Shopee importer can have written. A marker field, a frete
- * integradora or an order number that merely LOOKS like Shopee's proves
- * nothing, and uploading another channel's note to a Shopee order is not a
- * refusal anyone would see.
+ * digest no editor can author. A marker field, a frete integradora or an order
+ * number that merely LOOKS like Shopee's proves nothing, and uploading another
+ * channel's note to a Shopee order is not a refusal anyone would see.
+ * ⚠️ The digest alone does not tell the CHANNELS apart: Amazon's legacy pedido
+ * id is the same `sha256("<conta>-<order>")` preimage. So every caller also
+ * runs {@link avaliarContaParaNfeShopee} (the trigger's T3b checks the tipo)
+ * before anything reaches Shopee.
  *
  * The FRETE decides nothing here: a proved pedido is ENQUEUED whether its frete
  * is Shopee's, another integradora's or absent, because Shopee's upload attaches

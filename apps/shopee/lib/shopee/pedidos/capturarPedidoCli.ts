@@ -197,7 +197,12 @@ export const FORMA_ORDER_SN = /^[A-Z0-9]{6,32}$/;
 /** The file label: lower-case letters, digits and hyphens — a name, never a path. */
 export const FORMA_NOME = /^[a-z0-9-]{1,40}$/;
 
-function valorDe(nome: string, inline: string | undefined, proximo: string | undefined): string {
+/** A value flag's value — inline (`--x=v`) or the next token; never another flag. */
+export function valorDe(
+  nome: string,
+  inline: string | undefined,
+  proximo: string | undefined,
+): string {
   const bruto = (inline ?? proximo)?.trim();
   if (bruto == null || bruto.length === 0 || bruto.startsWith('--')) {
     throw new ArgumentoInvalidoError(`${nome} exige um valor.`);
@@ -472,7 +477,7 @@ export interface ResultadoDaGravacao {
  * `errno` and a string `syscall`. Anything without all three is rethrown by the
  * caller.
  */
-function codigoDeErroDeSistema(err: unknown): string | null {
+export function codigoDeErroDeSistema(err: unknown): string | null {
   if (typeof err !== 'object' || err === null) return null;
   const e = err as {
     readonly code?: unknown;
@@ -554,7 +559,11 @@ export const HOSTS_DA_CAPTURA: ShopeeHosts = resolveShopeeHosts({ sandbox: false
 /** The one host a capture request may reach (`openplatform.shopee.com.br`). */
 export const HOST_DA_CAPTURA: string = new URL(HOSTS_DA_CAPTURA.apiHost).hostname;
 
-/** The two API paths a capture request may hit — the importer's two reads. */
+/**
+ * The two API paths a `capturar:pedido` request may hit — the importer's two
+ * reads. The DEFAULT allow-list of {@link criarFetchGuardado}; another capture
+ * (`devolucoes/capturarAuditoriaCli.ts`) passes its own.
+ */
 export const CAMINHOS_DA_CAPTURA: readonly string[] = [
   SHOPEE_GET_ORDER_DETAIL_PATH,
   SHOPEE_GET_ESCROW_DETAIL_PATH,
@@ -589,15 +598,19 @@ export function hostPermitidoNaCaptura(url: string): boolean {
 
 /**
  * The script's whole `fetch` guard: the production host ({@link
- * hostPermitidoNaCaptura}), the verb `GET`, and one of the two
- * {@link CAMINHOS_DA_CAPTURA}. ⚠️ The path half is what makes "read-only, never
- * renews" structural rather than a promise: the token endpoints live on the
- * SAME host, so a host-only guard would let a renewal through.
+ * hostPermitidoNaCaptura}), the verb `GET`, and one of `caminhos` (default: the
+ * two {@link CAMINHOS_DA_CAPTURA}). ⚠️ The path half is what makes "read-only,
+ * never renews" structural rather than a promise: the token endpoints live on
+ * the SAME host, so a host-only guard would let a renewal through.
  */
-export function requisicaoPermitidaNaCaptura(url: string, metodo: string): boolean {
+export function requisicaoPermitidaNaCaptura(
+  url: string,
+  metodo: string,
+  caminhos: readonly string[] = CAMINHOS_DA_CAPTURA,
+): boolean {
   if (!hostPermitidoNaCaptura(url) || metodo !== 'GET') return false;
   const u = urlOuNull(url);
-  return u !== null && CAMINHOS_DA_CAPTURA.includes(u.pathname);
+  return u !== null && caminhos.includes(u.pathname);
 }
 
 /** The verb of a `fetch` call, upper-cased — `GET` when none was given. */
@@ -622,7 +635,8 @@ export function alvoParaRelatorio(url: string, metodo: string): string {
  * The script's whole network guard, installed over `globalThis.fetch` before
  * anything else runs: a request {@link requisicaoPermitidaNaCaptura} refuses is
  * rejected without reaching `fetchOriginal`, and an allowed one goes out with
- * `redirect: 'error'`.
+ * `redirect: 'error'`. `caminhos` is the path allow-list (default
+ * {@link CAMINHOS_DA_CAPTURA}, so `capturar:pedido` passes nothing).
  *
  * ⚠️ The redirect mode is what makes the guard cover every HOP, not just the
  * first. `fetch` follows a 3xx by default (up to 20 hops) without calling the
@@ -635,11 +649,12 @@ export function alvoParaRelatorio(url: string, metodo: string): string {
  */
 export function criarFetchGuardado(
   fetchOriginal: typeof globalThis.fetch,
+  caminhos: readonly string[] = CAMINHOS_DA_CAPTURA,
 ): typeof globalThis.fetch {
   return async (input, init) => {
     const url = urlDaRequisicao(input);
     const metodo = metodoDaRequisicao(input, init);
-    if (!requisicaoPermitidaNaCaptura(url, metodo)) {
+    if (!requisicaoPermitidaNaCaptura(url, metodo, caminhos)) {
       throw new RequisicaoBloqueadaNaCapturaError(alvoParaRelatorio(url, metodo));
     }
     const semRedirecionamento: RequestInit = { ...init, redirect: 'error' };
@@ -743,8 +758,14 @@ function token(v: unknown, forma: RegExp): string {
   return typeof v === 'string' && forma.test(v) ? v : '(formato inesperado)';
 }
 
-/** The envelope's `error`, as the report may print it. */
-export function codigoDoEnvelope(texto: string): string {
+/**
+ * The envelope's `error`, as the report may print it. `aliasesVazios` are the
+ * endpoint family's OWN "no error" spellings, as the package passes them to the
+ * client (`SHOPEE_RETURNS_ERROR_ALIASES` for `v2.returns.*`): such a value is
+ * printed quoted as an empty marker — it is one of OUR constants, never free
+ * text — instead of as an unexpected shape.
+ */
+export function codigoDoEnvelope(texto: string, aliasesVazios: readonly string[] = []): string {
   const corpo = lerJson(texto);
   if (corpo === undefined) return '(corpo não é JSON)';
   const envelope = objeto(corpo);
@@ -753,6 +774,8 @@ export function codigoDoEnvelope(texto: string): string {
   }
   const erro = envelope.error;
   if (erro === undefined || erro === null || erro === '') return '(vazio)';
+  const alias = aliasesVazios.find((a) => a === erro);
+  if (alias !== undefined) return `(vazio: "${alias}")`;
   return typeof erro === 'string' && FORMA_CODIGO.test(erro) ? erro : '(formato inesperado)';
 }
 
@@ -832,7 +855,10 @@ export interface ResultadoDaCaptura {
  * `finally`. The package logs a non-JSON body with an excerpt, and an edge page
  * is not ours to vouch for.
  */
-async function comConsoleContido<T>(contador: { n: number }, fn: () => Promise<T>): Promise<T> {
+export async function comConsoleContido<T>(
+  contador: { n: number },
+  fn: () => Promise<T>,
+): Promise<T> {
   /* eslint-disable no-console -- the counter REPLACES the console methods; it never prints */
   const originais = {
     log: console.log,
@@ -1024,6 +1050,21 @@ const TEXTO_DA_PARADA: Readonly<Record<MotivoDeParada, string>> = {
 const LINHA_DE_PARADA =
   '   Não renove o token, não reconecte a loja e não mude nada no Console da Shopee. ' +
   'Mande só o código acima.';
+
+/**
+ * Whether {@link descreverErroCaptura} answers this error with a `🛑 PARE`
+ * line: a dead grant, a {@link CODIGOS_DE_PARADA} code, or a 4xx with no
+ * envelope (the shape of an IP allow-list refusal at Shopee's edge). It reads
+ * the SAME table and the SAME branches, in the same order — the rate limit,
+ * which also extends `ShopeeApiError`, never stops.
+ */
+export function ehErroDeParada(err: unknown): boolean {
+  if (err instanceof ShopeeRateLimitError) return false;
+  if (err instanceof ShopeeReauthRequiredError) return true;
+  if (err instanceof ShopeeApiError) return CODIGOS_DE_PARADA.has(shopeeCodigoCanonico(err.code));
+  if (err instanceof ShopeeHttpError) return err.httpStatus < 500;
+  return false;
+}
 
 function codigoImprimivel(codigo: string): string {
   return FORMA_CODIGO.test(codigo) ? codigo : '(formato inesperado)';

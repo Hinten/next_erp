@@ -170,7 +170,7 @@ describe.skipIf(!EMULATED)('reconcilePedidoEstado core (emulator)', () => {
     // broken one: `authId` is hardcoded to 'fake-auth-id@gmail.com'
     // (firebase-tools#7609), which is not uid-shaped and resolves to null no
     // matter what. A REAL actor is asserted against staging, in
-    // `apps/web/e2e/pedidos-estado.vendas.e2e.spec.ts`.
+    // `apps/web/e2e/pedidos-estado.staging.e2e.spec.ts`.
     expect(trail.find((r) => r.estado === 'pago')).toMatchObject({
       usuarioHistoricoEstadosPedidoOuterRef: null,
     });

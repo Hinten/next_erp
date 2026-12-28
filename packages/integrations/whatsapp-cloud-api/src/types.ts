@@ -113,10 +113,11 @@ export const incomingMessageSchema = z
     /**
      * ⚠️ A plain string, NOT an enum, and that is load-bearing rather than lazy.
      *
-     * Nothing reads this field: `tipoMensagem` derives the mensagem kind from
-     * WHICH media key is present (`processMessages.ts` — `message.audio` →
+     * No reader needs a closed set: `tipoForMessage` derives the mensagem kind
+     * from WHICH media key is present (`processMessages.ts` — `message.audio` →
      * audio, `message.image ?? .document ?? .sticker` → arquivo, else comum),
-     * never from `type`. So a closed enum here buys nothing and costs the whole
+     * and only `system` is ever compared. An unknown token is shown to the
+     * operator as it came (`conteudo.ts`). So a closed enum here buys nothing and costs the whole
      * delivery: Meta adds message types (this list is a snapshot), an unlisted
      * one fails the element, a Zod array fails as a WHOLE when any element
      * fails, and the failure propagates up `valuePayloadSchema` →
@@ -125,7 +126,7 @@ export const incomingMessageSchema = z
      *
      * The documented values are text · image · video · audio · document ·
      * sticker · reaction · button · interactive · location · contacts · order ·
-     * system · unknown — kept here as prose so the list can never reject one.
+     * system · unsupported · unknown — kept here as prose so the list can never reject one.
      */
     type: z.string().min(1),
     text: z.object({ body: z.string() }).optional(),

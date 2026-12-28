@@ -145,6 +145,32 @@ describe('MelhorEnvioFields — the stored freight option', () => {
     expect(dica()).toBeNull();
   });
 
+  it('⭐ a DUPLICATE keeps the service without its quote ⇒ named from the list, never offered as "R$ ?"', async () => {
+    // What `buildDuplicarPedidoSeed` leaves of a quote. Seeded as one, picking it
+    // would write R$ 0 over the freight charge the copy kept.
+    h.servicos.mockResolvedValue(LISTA);
+    render(
+      <Host
+        inicial={frete({
+          externalOptionId: '7',
+          externalOptionIntegracao: INTEGRACAO_FRETE.melhorEnvios,
+          externalOptionData: {
+            id: 7,
+            name: 'Servico Sete',
+            company: { id: 9, name: 'Transportadora Teste' },
+          },
+        })}
+      />,
+    );
+
+    await waitFor(() => expect(selectOpcao()?.value).toBe('Transportadora Teste — Servico Sete'));
+    fireEvent.click(selectOpcao()!);
+    const opcoes = await screen.findAllByRole('option');
+    expect(opcoes.map((o) => o.textContent)).toEqual(['Transportadora Teste — Servico Sete']);
+    // Not a Loja Integrada method, so the mapeamento hint does not apply.
+    expect(dica()).toBeNull();
+  });
+
   it('nothing stored ⇒ no select until a quote is calculated, and no service read', () => {
     render(<Host inicial={frete({})} />);
     expect(selectOpcao()).toBeUndefined();

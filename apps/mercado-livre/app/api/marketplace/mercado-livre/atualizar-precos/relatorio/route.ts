@@ -27,7 +27,10 @@
 import { FieldPath } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import type { Firestore } from 'firebase-admin/firestore';
-import type { LinhaRelatorioEnvioPreco } from '@delfrance/schemas';
+import {
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
+  type LinhaRelatorioEnvioPreco,
+} from '@delfrance/schemas';
 import {
   envioPrecoMercadoLivreCollection,
   produtoCollection,
@@ -41,10 +44,16 @@ import { mensagemDe } from '@/lib/marketplace/preco/precoMotivos';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-/** Shards per page. 4 × 500 ≈ 2000 rows ≈ 500 KB of JSON — inside the ~6 MiB budget. */
-const LIMITE_PADRAO = 4;
+/**
+ * Shards per READ. A page repeats the read until it holds
+ * {@link RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA} rows (~1 MB, inside the ~6 MiB
+ * budget): one read for an old run's 500-row shards, five for the current ones.
+ * Small reads are also the bound — a page never exceeds the target by more than
+ * one read, whatever mix of shard sizes a run holds.
+ */
+const SHARDS_POR_LEITURA = 4;
 
-/** Hard ceiling: 8 shards ≈ 4000 rows, still comfortably under the per-request budget. */
+/** Ceiling of an explicit `limite`, which asks for exactly that many shards in one read. */
 const LIMITE_MAXIMO = 8;
 
 /** Firestore's `getAll` is unbounded but the request has a size limit; chunk the join. */
@@ -95,7 +104,7 @@ export async function GET(req: Request): Promise<NextResponse> {
   }
 
   const limite = parseLimite(searchParams.get('limite'));
-  if (limite === null) {
+  if (limite === 'invalido') {
     return NextResponse.json(
       { error: `limite deve ser um inteiro entre 1 e ${String(LIMITE_MAXIMO)}.` },
       { status: 400 },
@@ -129,20 +138,31 @@ export async function GET(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: 'Envio de preços não encontrado.' }, { status: 404 });
   }
 
-  let query = relatorioEnvioPrecoMercadoLivreCollection
+  const query = relatorioEnvioPrecoMercadoLivreCollection
     .ref(db, { envioId: jobId })
     .orderBy(FieldPath.documentId());
-  if (depois != null && depois !== '') query = query.startAfter(depois);
-  const snap = await query.limit(limite).get();
-
+  const shardsPorLeitura = limite ?? SHARDS_POR_LEITURA;
   const linhas: LinhaRelatorioEnvioPreco[] = [];
-  for (const doc of snap.docs) {
-    const shard = relatorioEnvioPrecoMercadoLivreCollection.parseRead(
-      doc.data(),
-      relatorioEnvioPrecoMercadoLivreCollection.docPath({ envioId: jobId }, doc.id),
-    );
-    linhas.push(...Object.values(shard.linhas));
-  }
+  let cursor = depois === '' ? null : depois;
+  let leituraCheia: boolean;
+  do {
+    const snap = await (cursor === null ? query : query.startAfter(cursor))
+      .limit(shardsPorLeitura)
+      .get();
+    for (const doc of snap.docs) {
+      const shard = relatorioEnvioPrecoMercadoLivreCollection.parseRead(
+        doc.data(),
+        relatorioEnvioPrecoMercadoLivreCollection.docPath({ envioId: jobId }, doc.id),
+      );
+      linhas.push(...Object.values(shard.linhas));
+    }
+    cursor = snap.docs.at(-1)?.id ?? cursor;
+    leituraCheia = snap.docs.length === shardsPorLeitura;
+  } while (
+    leituraCheia &&
+    limite === null &&
+    linhas.length < RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA
+  );
 
   const nomes = await lerNomes(
     db,
@@ -158,7 +178,7 @@ export async function GET(req: Request): Promise<NextResponse> {
       mensagem: l.motivo == null ? null : mensagemDe(l.motivo),
     })),
     /** `null` = last page. The caller loops until it sees this. */
-    proximoDepois: snap.docs.length === limite ? (snap.docs.at(-1)?.id ?? null) : null,
+    proximoDepois: leituraCheia ? cursor : null,
     // The job-level facts the CSV's completeness trailer needs. Without them a
     // truncated report is indistinguishable from a clean one.
     status: job.status,
@@ -206,12 +226,15 @@ async function lerNomes(
   return out;
 }
 
-/** Same discipline as the historico route: refuse an out-of-range value, never clamp it. */
-function parseLimite(raw: string | null): number | null {
-  if (raw === null || raw === '') return LIMITE_PADRAO;
-  if (!/^\d+$/.test(raw)) return null;
+/**
+ * `null` = not asked for: the page is measured in rows. Same discipline as the
+ * historico route otherwise: refuse an out-of-range value, never clamp it.
+ */
+function parseLimite(raw: string | null): number | null | 'invalido' {
+  if (raw === null || raw === '') return null;
+  if (!/^\d+$/.test(raw)) return 'invalido';
   const n = Number(raw);
-  return n >= 1 && n <= LIMITE_MAXIMO ? n : null;
+  return n >= 1 && n <= LIMITE_MAXIMO ? n : 'invalido';
 }
 
 /** A shard id as `relatorioEnvioPrecoShardId` mints them — `String(i).padStart(4, '0')`. */

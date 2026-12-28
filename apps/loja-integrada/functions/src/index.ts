@@ -106,7 +106,9 @@ import { getDb } from './lib/admin';
  * ONLY through an operator's click: the operator's "Enviar preços" push and the
  * listing Enviar's step (`manual`), and the reconcile run an "Atualizar preços"
  * request starts (`atualizacao`, for the requested conta alone), plus the send
- * run's own `deriva` follow-up of such a send, all through ./agendadorPreco. The
+ * run's own `deriva` follow-up of such a send, all through ./agendadorPreco; and
+ * the listing Enviar of a variation it holds hidden (`publicacao`), which runs the
+ * price send itself inside the listing task, on the WRITES queue. The
  * automatic paths were REMOVED: the price trigger on every ERP produto write
  * (`onPrecoLojaIntegrada`, PR 13-e), the conta trigger's tabela arm (PR 13-f4),
  * and the nightly's own `reconcile` sends (the nightly still compares and warns).

@@ -136,18 +136,25 @@ export function depsDePrecoLi(
  *   courtesy, built from the environment per dispatch.
  * - `agendadorPreco` / `agendadorEstoque`: the price and stock queues' producers, for the tasks
  *   of the variations an Enviar edited, built from the environment per dispatch like the send runs'.
+ * - `publicacao`: the price and the stock send run's own deps ({@link depsDePrecoLi},
+ *   {@link depsDeEstoqueLi}, on this task's `registro` and start), for the runs a publish makes
+ *   for a variation it holds hidden. Their producers ARE `agendadorPreco` / `agendadorEstoque`:
+ *   each factory runs once per binding.
  * - `novoId`: one id per dispatch (`randomUUID`).
  */
 export function depsDeAnuncioLi(
   registro: { readonly tentativa: number; readonly idTarefa: string | null },
   inicioDaTarefaMs: number,
 ): DepsAnuncioLi {
+  const preco = depsDePrecoLi(registro, inicioDaTarefaMs);
+  const estoque = depsDeEstoqueLi(registro, inicioDaTarefaMs);
   return {
     ...depsDeEscritaLi(registro, inicioDaTarefaMs),
     tentativa: registro.tentativa,
     agendador: criarAgendadorAnuncioLiDoAmbiente(),
-    agendadorPreco: criarAgendadorPrecoLiDoAmbiente(),
-    agendadorEstoque: criarAgendadorEstoqueLiDoAmbiente(),
+    agendadorPreco: preco.agendador,
+    agendadorEstoque: estoque.agendador,
+    publicacao: { preco, estoque },
     novoId: () => randomUUID(),
   };
 }

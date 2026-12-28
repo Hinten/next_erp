@@ -2020,6 +2020,25 @@ describe('lib/lojaIntegrada layout', () => {
       );
     }
   });
+
+  it('the stock plan’s zero option has ONE caller: the publish’s stock step', () => {
+    const opcao = 'zeroSeNuncaTeveEstoque';
+    const fontes = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
+    const comOpcao = fontes.filter((p) => readFileSync(p, 'utf8').includes(opcao)).map(relApp);
+    expect(comOpcao.sort()).toEqual([
+      'lib/lojaIntegrada/anuncio/publicacaoFilho.ts',
+      'lib/lojaIntegrada/estoque/planoEstoqueLi.ts',
+      'lib/lojaIntegrada/estoque/processarEstoque.ts',
+    ]);
+    // Exactly once in the publish's stock step.
+    const publicacao = join(RAIZ_APP, 'lib/lojaIntegrada/anuncio/publicacaoFilho.ts');
+    expect(readFileSync(publicacao, 'utf8').split(opcao)).toHaveLength(2);
+    // A dependency, never a payload field: no task schema names it.
+    for (const tarefa of ['tarefaEstoqueLojaIntegrada.ts', 'tarefaPrecoLojaIntegrada.ts']) {
+      const texto = readFileSync(join(RAIZ_REPO, 'packages', 'schemas', 'src', tarefa), 'utf8');
+      expect(texto, tarefa).not.toContain(opcao);
+    }
+  });
 });
 
 // The two guards above can only fail on a file that does not exist yet, so pin

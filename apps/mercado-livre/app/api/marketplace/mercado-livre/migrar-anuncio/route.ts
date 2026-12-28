@@ -7,10 +7,10 @@ import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
 import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
+import { verifyRecentOwner } from '@/lib/auth/verifyRecentOwner';
 import { getAdminAuth, getAdminFirestore } from '@/lib/firebase/admin';
 import {
   expectedUptin,
-  requireRecentOwner,
   uptinApproval,
   UptinApprovalError,
   uptinPermissions,
@@ -73,15 +73,11 @@ export async function POST(req: Request): Promise<NextResponse> {
   let approval: UptinApproval | undefined;
   if (parsed.data.mcp) {
     try {
-      const token = req.headers.get('authorization')?.slice('Bearer '.length);
-      if (!token || !hasPerm(auth.caller.permissions, uptinPermissions))
-        throw new UptinApprovalError(403);
-      const admin = getAdminAuth();
-      const decoded = await admin.verifyIdToken(token, true);
-      if (decoded.uid !== auth.caller.uid) throw new UptinApprovalError(403);
-      approval = { ...parsed.data.mcp, uid: decoded.uid, authTime: decoded.auth_time };
-      requireRecentOwner(approval);
-      const current = await admin.getUser(decoded.uid);
+      if (!hasPerm(auth.caller.permissions, uptinPermissions)) throw new UptinApprovalError(403);
+      const owner = await verifyRecentOwner(req, auth.caller);
+      if (!owner) throw new UptinApprovalError(403);
+      approval = { ...parsed.data.mcp, ...owner };
+      const current = await getAdminAuth().getUser(owner.uid);
       if (current.disabled || !hasPerm(current.customClaims?.permissions, uptinPermissions))
         throw new UptinApprovalError(403);
     } catch (err) {

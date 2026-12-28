@@ -1,4 +1,5 @@
 import { logger } from 'firebase-functions';
+import { FieldValue } from 'firebase-admin/firestore';
 import { FUNCTIONS_REGION } from './options';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { variacaoLinkHasListing, variacaoMercadoLivre } from '@delfrance/schemas';
@@ -12,6 +13,7 @@ import {
   sobrevivemVariacoesDoProduto,
   variacaoPodeMudarMembership,
 } from '../../lib/marketplace/anuncios/integracoesComProduto';
+import { tratarModeracaoDoLink } from '../../lib/marketplace/anuncios/avisoModeracao';
 import { getDb } from './lib/admin';
 
 /**
@@ -37,6 +39,11 @@ import { getDb } from './lib/admin';
  * COST: `variacaoPodeMudarMembership` decides from the payload alone, before
  * `getDb()` — it has to, since resolving the conta may itself need a read on
  * rows that predate the `contaOuterRef` field.
+ *
+ * Second arm: the `anuncioComViolacao` aviso (`avisoModeracao.ts`). Under User
+ * Products each member is its own ML listing, and the parent link's folded status
+ * hides one paused member, so the member's own link is what raises it. That gate
+ * is payload-only too.
  */
 export const onVariacaoMercadoLivreLinkChanged = onDocumentWritten(
   {
@@ -55,48 +62,65 @@ export const onVariacaoMercadoLivreLinkChanged = onDocumentWritten(
       ? (event.data.after.data() as Record<string, unknown>)
       : null;
 
-    if (!variacaoPodeMudarMembership(before, after)) return; // 0 reads, 0 writes
+    if (variacaoPodeMudarMembership(before, after)) {
+      await sincronizarIntegracoes(produtoId, docId, before, after);
+    }
 
-    const db = getDb();
-
-    // Resolve each side's conta ref, then reuse the parent planner by handing it
-    // records whose `contaOuterRef` is filled in. On legacy rows this is where
-    // the transitional parent-link hop happens; it yields null once the parent
-    // link is gone, and a null conta simply drops out of the plan — leaving the
-    // entry, which is the safe direction.
-    const lerPai = lerLinkPai(db);
-    const contaRefBefore = await resolverContaRefDaVariacao(before, lerPai);
-    const contaRefAfter = await resolverContaRefDaVariacao(after, lerPai);
-    const plano = planLinkChange(
-      before == null ? null : { ...before, contaOuterRef: contaRefBefore },
-      after == null ? null : { ...after, contaOuterRef: contaRefAfter },
-      variacaoLinkHasListing,
+    await tratarModeracaoDoLink(
+      getDb,
+      { origem: 'membro', produtoId, linkDocId: docId },
+      before,
+      after,
+      { increment: (by) => FieldValue.increment(by), nowMs: Date.now(), logger },
     );
-    if (plano.add.length === 0 && plano.check.length === 0) return;
-
-    for (const integracaoId of plano.add) {
-      const escrito = await adicionarConta(db, produtoId, integracaoId);
-      logger.info('[mercado-livre] onVariacaoMercadoLivreLinkChanged add', {
-        produtoId,
-        docId,
-        integracaoId,
-        escrito,
-      });
-    }
-
-    for (const integracaoId of plano.check) {
-      const removido = await removerContaSeOrfa(
-        db,
-        produtoId,
-        integracaoId,
-        sobrevivemVariacoesDoProduto(db, produtoId, integracaoId),
-      );
-      logger.info('[mercado-livre] onVariacaoMercadoLivreLinkChanged check', {
-        produtoId,
-        docId,
-        integracaoId,
-        removido,
-      });
-    }
   },
 );
+
+/** The #920 arm: keep the child's `integracoesComProduto` true to this link. */
+async function sincronizarIntegracoes(
+  produtoId: string,
+  docId: string,
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null,
+): Promise<void> {
+  const db = getDb();
+
+  // Resolve each side's conta ref, then reuse the parent planner by handing it
+  // records whose `contaOuterRef` is filled in. On legacy rows this is where
+  // the transitional parent-link hop happens; it yields null once the parent
+  // link is gone, and a null conta simply drops out of the plan — leaving the
+  // entry, which is the safe direction.
+  const lerPai = lerLinkPai(db);
+  const contaRefBefore = await resolverContaRefDaVariacao(before, lerPai);
+  const contaRefAfter = await resolverContaRefDaVariacao(after, lerPai);
+  const plano = planLinkChange(
+    before == null ? null : { ...before, contaOuterRef: contaRefBefore },
+    after == null ? null : { ...after, contaOuterRef: contaRefAfter },
+    variacaoLinkHasListing,
+  );
+
+  for (const integracaoId of plano.add) {
+    const escrito = await adicionarConta(db, produtoId, integracaoId);
+    logger.info('[mercado-livre] onVariacaoMercadoLivreLinkChanged add', {
+      produtoId,
+      docId,
+      integracaoId,
+      escrito,
+    });
+  }
+
+  for (const integracaoId of plano.check) {
+    const removido = await removerContaSeOrfa(
+      db,
+      produtoId,
+      integracaoId,
+      sobrevivemVariacoesDoProduto(db, produtoId, integracaoId),
+    );
+    logger.info('[mercado-livre] onVariacaoMercadoLivreLinkChanged check', {
+      produtoId,
+      docId,
+      integracaoId,
+      removido,
+    });
+  }
+}

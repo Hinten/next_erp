@@ -73,6 +73,10 @@ on:
       - 'packages/data/src/admin/cargoClaims/**'
       - 'packages/data/src/admin/collections/cargoCollection.ts'
       - 'packages/data/src/admin/collections/usuarioCollection.ts'
+      # The best-sellers ranking of the catalog MCP (`src/mcp/salesRanking.ts`): its
+      # query, period and kit rules are shared with the web and live outside this app.
+      - 'packages/schemas/src/relatorios/**'
+      - 'packages/data/src/admin/relatorios/**'
       - 'storage.rules'
       # `cors.json` was here but no step in this repo reads it — grep finds it only
       # in this file and one ADR sentence. It cost a full lane run and validated

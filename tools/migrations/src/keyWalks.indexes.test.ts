@@ -19,10 +19,10 @@ import { describe, expect, it } from 'vitest';
  *  2. every inventory row is TRUE about its script — the collection is named
  *     there, in the scope the row claims, and so is the `parent` of a per-parent
  *     subcollection walk (the row `scripts/check-key-walks.mjs` cannot probe);
- *  3. every row has its `__name__ ASC` index, and every key-only index in
- *     `firestore.indexes.json` is either a row, a known PERMANENT one, or the
- *     COLLECTION-scope twin of a group one — so the post-cutover cleanup (#1896)
- *     deletes exactly the migration-only set.
+ *  3. every row and every known PERMANENT one has its `__name__ ASC` index, and
+ *     every key-only index in `firestore.indexes.json` is either a row, a known
+ *     PERMANENT one, or the COLLECTION-scope twin of a group one — so the
+ *     post-cutover cleanup (#1896) deletes exactly the migration-only set.
  *
  * ⚠️ A COLLECTION_GROUP key index is not free for the app. A per-parent read
  * (`pedidos/{id}/pagamentos` `.get()`) is implicitly ordered by `__name__`, so
@@ -35,8 +35,15 @@ import { describe, expect, it } from 'vitest';
  * group key index has a twin, for EVERY subcollection, not only the ones with a
  * runtime reader today — the produto delete walks every subcollection by key
  * (`deleteSubtree`), and any future `.get()` would scan the group silently.
- * The twin lives as long as its group index: #1896 deletes both, and a
- * PERMANENT group index (`produtolojaintegrada`) keeps a permanent twin.
+ * The twin lives as long as its group index — #1896 deletes both, and a
+ * PERMANENT group index (`produtolojaintegrada`) keeps a permanent twin. One
+ * twin is a `PERMANENTES` row and stays when #1896 deletes its group index:
+ * `prodAmazon`'s, because the produto's Amazon tab reads one produto's whole
+ * partition (#1923). The twin bounds that read to the produto; with no key index
+ * at all its cost is unmeasured (experiment B in
+ * `medir-leituras-por-pai.README.md`). Other twins have per-parent readers too
+ * (the produto delete guard probes every marketplace subcollection with
+ * `limit(1)`); whether #1896 keeps any of them is decided there, not here.
  */
 
 type Escopo = 'COLLECTION' | 'COLLECTION_GROUP';
@@ -93,6 +100,15 @@ const PERMANENTES: ReadonlyArray<{ collection: string; scope: Escopo; leitor: st
       "job's actionable count at its end (importacao/job.indexes.test.ts); the collection id also " +
       'covers pedidos/{id}/itens',
   },
+  {
+    collection: 'prodAmazon',
+    scope: 'COLLECTION',
+    leitor:
+      "apps/web produto Amazon tab — reads one produto's whole partition (#1923); the produto " +
+      'delete guard (limit 1) and apps/amazon listings/selecaoManual.ts read one produto too. The ' +
+      'twin bounds these reads to the produto; with no key index at all their cost is unmeasured ' +
+      '(experiment B, medir-leituras-por-pai.README.md)',
+  },
 ];
 
 function lerCaminhadas(): Caminhada[] {
@@ -126,6 +142,20 @@ function fontesPorScript(): Map<string, string> {
 
 const chave = (c: { collection: string; scope: string }) => `${c.scope} ${c.collection}`;
 const ehSoChave = (i: IndexEntry) => i.fields.length === 1 && i.fields[0]?.fieldPath === '__name__';
+
+/** The key-only indexes `indices` declares for exactly one (collection, scope). */
+function indicesDeChave(
+  indices: readonly IndexEntry[],
+  alvo: { collection: string; scope: string },
+): IndexEntry[] {
+  return indices.filter(
+    (i) =>
+      ehSoChave(i) && chave({ collection: i.collectionGroup, scope: i.queryScope }) === chave(alvo),
+  );
+}
+
+/** What each walked or permanent (collection, scope) must declare, and nothing else. */
+const UM_INDICE_DE_CHAVE = [[{ fieldPath: '__name__', order: 'ASCENDING' }]];
 
 describe('migration key walks ↔ key indexes (#1895)', () => {
   const caminhadas = lerCaminhadas();
@@ -167,17 +197,66 @@ describe('migration key walks ↔ key indexes (#1895)', () => {
   });
 
   it('every walked (collection, scope) has exactly one __name__ ASC index', () => {
-    const indices = lerIndices().filter(ehSoChave);
-    for (const alvo of new Set(caminhadas.map(chave))) {
-      const casam = indices.filter(
-        (i) => chave({ collection: i.collectionGroup, scope: i.queryScope }) === alvo,
-      );
+    const indices = lerIndices();
+    for (const c of caminhadas) {
       expect(
-        casam.map((i) => i.fields),
-        `${alvo}: declare { collectionGroup, queryScope, fields: [{ fieldPath: "__name__", ` +
+        indicesDeChave(indices, c).map((i) => i.fields),
+        `${chave(c)}: declare { collectionGroup, queryScope, fields: [{ fieldPath: "__name__", ` +
           'order: "ASCENDING" }] } in firestore.indexes.json',
-      ).toEqual([[{ fieldPath: '__name__', order: 'ASCENDING' }]]);
+      ).toEqual(UM_INDICE_DE_CHAVE);
     }
+  });
+
+  it('every PERMANENTES row has exactly one __name__ ASC index in its scope', () => {
+    const indices = lerIndices();
+    for (const p of PERMANENTES) {
+      expect(
+        indicesDeChave(indices, p).map((i) => i.fields),
+        `${chave(p)}: a permanent reader with no key index scans on every read — declare ` +
+          '{ collectionGroup, queryScope, fields: [{ fieldPath: "__name__", order: "ASCENDING" }] } ' +
+          'in firestore.indexes.json',
+      ).toEqual(UM_INDICE_DE_CHAVE);
+    }
+  });
+
+  it('NEAR-MISS: the scope check finds no key index in a list without that scope', () => {
+    const chaveAsc = [{ fieldPath: '__name__', order: 'ASCENDING' }];
+    const falsos: IndexEntry[] = [
+      // The same collection, the OTHER scope.
+      { collectionGroup: 'prodAmazon', queryScope: 'COLLECTION_GROUP', fields: chaveAsc },
+      // The right scope, but not key-only: `__name__` trails another field.
+      {
+        collectionGroup: 'prodAmazon',
+        queryScope: 'COLLECTION',
+        fields: [{ fieldPath: 'sku', order: 'ASCENDING' }, ...chaveAsc],
+      },
+    ];
+    expect(indicesDeChave(falsos, { collection: 'prodAmazon', scope: 'COLLECTION' })).toHaveLength(
+      0,
+    );
+    // ÂNCORA: the same list does answer the scope it declares.
+    expect(
+      indicesDeChave(falsos, { collection: 'prodAmazon', scope: 'COLLECTION_GROUP' }),
+    ).toHaveLength(1);
+  });
+
+  it('NEAR-MISS: a key index declared twice is counted twice, so "exactly one" refuses it', () => {
+    const chaveAsc = [{ fieldPath: '__name__', order: 'ASCENDING' }];
+    const dobrado: IndexEntry[] = [
+      { collectionGroup: 'prodAmazon', queryScope: 'COLLECTION', fields: chaveAsc },
+      { collectionGroup: 'prodAmazon', queryScope: 'COLLECTION', fields: chaveAsc },
+    ];
+    expect(indicesDeChave(dobrado, { collection: 'prodAmazon', scope: 'COLLECTION' })).toHaveLength(
+      2,
+    );
+  });
+
+  it('NEAR-MISS: prodAmazon is PERMANENT at COLLECTION scope only; its group key index is not', () => {
+    // Today the twin rule also attributes this index, so no other test notices the row gone or
+    // moved to group scope. It is what keeps the index once #1896 deletes the group one.
+    expect(PERMANENTES.filter((p) => p.collection === 'prodAmazon').map(chave)).toEqual([
+      'COLLECTION prodAmazon',
+    ]);
   });
 
   it('every COLLECTION_GROUP key index has a COLLECTION-scope twin', () => {

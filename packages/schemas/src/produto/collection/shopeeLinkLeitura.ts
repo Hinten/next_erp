@@ -197,8 +197,8 @@ export interface LeituraRecusaEstoqueShopee {
  *
  * The TIME mechanism exists because a promotion ENDING moves no `item_status`
  * and no `estadoAnuncio` — so a promotion refusal fingerprinted against the
- * state would latch for ever. It is stamped only by the arm that knows the
- * refusal will outlive the reading.
+ * state would latch for ever. An unknown refusal code is the same case: it does
+ * not say the state caused it. Both are stamped with the deadline alone.
  *
  * ## ⚠️ The absence normalisation, and what it treats as EQUAL
  *
@@ -231,9 +231,10 @@ export function pularPorRecusaAnterior(link: LeituraRecusaEstoqueShopee, nowMs: 
  * - `tempo` — `nowMs < estoqueRecusaAte`: lifts at that instant, whatever the
  *   listing does meanwhile.
  * - `estado` — the recorded fingerprint matches the listing's reading: lifts
- *   when the listing's reading moves. ⚠️ Both can be armed at once (a promotion
- *   refusal records the fingerprint beside its `ate`), and then the STATE half
- *   still holds after the deadline until the reading moves.
+ *   when the listing's reading moves. ⚠️ Both can be armed at once on a document
+ *   written before 2026-12-22 (a promotion refusal then recorded the fingerprint
+ *   beside its `ate`), and then the STATE half still holds after the deadline
+ *   until the reading moves.
  */
 export function mecanismosDaRecusaAnterior(
   link: LeituraRecusaEstoqueShopee,

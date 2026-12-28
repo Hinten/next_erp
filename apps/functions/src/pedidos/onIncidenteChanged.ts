@@ -40,8 +40,16 @@ export const incidenteHistorySource: ModificationHistorySource = {
    * source's `lastProviderUpdate` precedent: a newer delivery with identical
    * content advances ONLY it (and `ultimaModificacao`), and that must file no
    * row. A real content change still files one, through the fields it moves.
+   *
+   * `auditoriaDevolucao` is the "Auditar devolução no marketplace" block
+   * (`@delfrance/schemas` `auditoriaDevolucao.ts`): the channel sweep re-checks
+   * a pending audit on a backoff for up to 60 days, and EVERY check moves its
+   * clocks (`conferidoEmUs`, `proximaConferenciaEm`, `tentativas`) whether or
+   * not the verdict changed. The block is its own record of the audit (and a
+   * verdict with an impact raises a `devolucaoComImpacto` aviso), so it files
+   * no history row; the audit incidente's CREATE still files one.
    */
-  ignoreFields: ['timestamp', 'ultimaModificacao', 'relogioProvedorUs'],
+  ignoreFields: ['timestamp', 'ultimaModificacao', 'relogioProvedorUs', 'auditoriaDevolucao'],
   resolve(params) {
     // Both wildcards are always present at runtime; the Record index type
     // can't know that (same cast as `onEstoqueDeleted`).

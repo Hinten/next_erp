@@ -44,8 +44,8 @@
  * the promotional one whenever it was lower than `original_price`. That arm is
  * **REJECTED** (Lucas's decision, 2026-09-16; Mercado Livre's owner decision
  * #803 took the identical stance on 2026-08-06): `tabelaPromocionalOuterRef`
- * belongs to promotions the operator authors in the ERP — `RecalcularPrecosCanalAction`
- * already offers it as a formula-recalculation target — so a Shopee deal must
+ * belongs to promotions the operator authors in the ERP — the canal lists' "Recalcular preços" action
+ * offers it as a formula-recalculation target — so a Shopee deal must
  * not land in it. The import writes `original_price ?? current_price` to the
  * conta's NORMAL table and nothing else; there is no promotional branch in this
  * module and re-adding one is a decision, not a fix.

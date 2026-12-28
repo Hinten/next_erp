@@ -166,32 +166,42 @@ describe('MCP human send authorization', () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
-  it.each(['disabled', 'owner', 'claims', 'revoked', 'login', 'reverify', 'stale', 'seller'])(
-    'refuses a failed %s check before starting',
-    async (mode) => {
-      if (mode === 'disabled') vi.stubEnv('ERP_MCP_ENABLED', '0');
-      if (mode === 'owner') vi.stubEnv('ERP_MCP_UID', 'another');
-      if (mode === 'claims')
-        h.verifyCaller.mockResolvedValue({
-          caller: { uid, permissions: String(PERM.integracao.write) },
-        });
-      if (mode === 'revoked')
-        h.getUser.mockResolvedValue({ disabled: false, customClaims: { permissions: '0' } });
-      if (mode === 'login') h.verifyIdToken.mockResolvedValue({ uid, auth_time: 1 });
-      if (mode === 'stale')
-        h.readLink.mockResolvedValue({
-          data: () => ({ id: 'MLB222', contaOuterRef: 'integracao/int' }),
-        });
-      if (mode === 'seller') mockFetch.mockResolvedValueOnce(Response.json({ id: 41 }));
-      const response = await POST(request(mode === 'reverify' ? 'reverificar' : 'iniciar', mcp));
-      expect(response.status).toBe(
-        mode === 'reverify' ? 400 : ['stale', 'seller'].includes(mode) ? 409 : 403,
-      );
-      expect(h.start).not.toHaveBeenCalled();
-      expect(h.reconcile).not.toHaveBeenCalled();
-      if (mode !== 'seller') expect(mockFetch).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'disabled',
+    'owner',
+    'claims',
+    'revoked',
+    'login',
+    'uid',
+    'reverify',
+    'stale',
+    'seller',
+  ])('refuses a failed %s check before starting', async (mode) => {
+    if (mode === 'disabled') vi.stubEnv('ERP_MCP_ENABLED', '0');
+    if (mode === 'owner') vi.stubEnv('ERP_MCP_UID', 'another');
+    if (mode === 'claims')
+      h.verifyCaller.mockResolvedValue({
+        caller: { uid, permissions: String(PERM.integracao.write) },
+      });
+    if (mode === 'revoked')
+      h.getUser.mockResolvedValue({ disabled: false, customClaims: { permissions: '0' } });
+    if (mode === 'login') h.verifyIdToken.mockResolvedValue({ uid, auth_time: 1 });
+    if (mode === 'uid')
+      // The token is the operator's; only the binding to the caller can refuse.
+      h.verifyCaller.mockResolvedValue({ caller: { uid: 'another', permissions } });
+    if (mode === 'stale')
+      h.readLink.mockResolvedValue({
+        data: () => ({ id: 'MLB222', contaOuterRef: 'integracao/int' }),
+      });
+    if (mode === 'seller') mockFetch.mockResolvedValueOnce(Response.json({ id: 41 }));
+    const response = await POST(request(mode === 'reverify' ? 'reverificar' : 'iniciar', mcp));
+    expect(response.status).toBe(
+      mode === 'reverify' ? 400 : ['stale', 'seller'].includes(mode) ? 409 : 403,
+    );
+    expect(h.start).not.toHaveBeenCalled();
+    expect(h.reconcile).not.toHaveBeenCalled();
+    if (mode !== 'seller') expect(mockFetch).not.toHaveBeenCalled();
+  });
   it('checks revocation and /users/me, freezes the bearer and forwards only the server-verified actor', async () => {
     h.start.mockImplementationOnce(async (deps) => {
       expect(deps.approval).toMatchObject({ ...mcp, uid });

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cert, deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { MICROS_LOWER_BOUND, MILLIS_UPPER_BOUND } from '@delfrance/core/datetime';
+import { buildTopProductsPipeline } from '@delfrance/schemas';
 import {
   contadoresDoCabecalho,
   indicesUsados,
@@ -20,12 +20,12 @@ const pipelines = requireAdmin('@google-cloud/firestore/pipelines');
 
 /**
  * Read-only staging cost diagnostic for the best-selling-products report.
- * Analyze executes and bills each of up to four queries. It NEVER seeds data,
+ * Analyze executes and bills each of up to two queries. It NEVER seeds data,
  * deploys an index, widens the supplied dates, or changes database contents.
  *
  * Run from the repository root with a staging service account:
  * FIREBASE_SERVICE_ACCOUNT_PATH=<staging-sa.json> \
- *   node apps/web/scripts/check-top-products-indexes.mjs \
+ *   pnpm exec tsx apps/web/scripts/check-top-products-indexes.mjs \
  *   --project <STAGING_PROJECT> --start-us <inclusive-microseconds> \
  *   --end-exclusive-us <exclusive-microseconds> [--account <integration-id>]
  *
@@ -101,63 +101,9 @@ export function parseTopProductsProbeArgs(argv) {
   };
 }
 
-/** The Admin expression equivalent of the authenticated client query tested in e2e. */
-export function buildTopProductsIndexProbePipeline(db, filters, expressions = pipelines) {
-  const p = expressions;
-  filters = {
-    ...filters,
-    estados: [...new Set(filters.estados)].sort(),
-    accountIds: [...new Set(filters.accountIds)].sort(),
-  };
-  const predicates = [
-    p.equal(p.field('ehSaida'), filters.ehSaida),
-    p.or(
-      p.and(
-        p.greaterThanOrEqual(p.field('timestamp'), Math.max(filters.startUs, MICROS_LOWER_BOUND)),
-        p.lessThan(p.field('timestamp'), filters.endExclusiveUs),
-      ),
-      p.and(
-        p.greaterThanOrEqual(p.field('timestamp'), Math.ceil(filters.startUs / 1000)),
-        p.lessThan(
-          p.field('timestamp'),
-          Math.min(Math.ceil(filters.endExclusiveUs / 1000), MILLIS_UPPER_BOUND + 1),
-        ),
-      ),
-    ),
-  ];
-  if (filters.estados.length > 0) predicates.push(p.equalAny(p.field('estado'), filters.estados));
-  if (filters.accountIds.length > 0) {
-    predicates.push(
-      p.equalAny(
-        p.field('integracaoPedidoOuterRef'),
-        filters.accountIds.flatMap((id) => ['documents/integracao/' + id, 'integracao/' + id]),
-      ),
-    );
-  }
-  const items = p.field('itens').ifAbsent({}).ifNull(false);
-  const groups = p.mapEntries(p.conditional(p.isType(items, 'map'), items, p.map({ NONE: [{}] })));
-  const rawQuantity = p.field('item.quantidade').ifAbsent(false).ifNull(false);
-  const quantity = p.conditional(p.isType(rawQuantity, 'number'), rawQuantity, p.constant(-1));
-  const groupItems = p.field('itemGroups.v').ifAbsent(false).ifNull(false);
-  const validQuantity = p.and(
-    p.greaterThanOrEqual(quantity, 0),
-    p.lessThanOrEqual(quantity, Number.MAX_VALUE),
-  );
-  return db
-    .pipeline()
-    .collection('pedidos')
-    .where(p.and(...predicates))
-    .sort(p.descending(p.field('timestamp')))
-    .select(groups.as('itemGroups'))
-    .unnest(p.field('itemGroups'))
-    .unnest(p.conditional(p.isType(groupItems, 'array'), groupItems, p.array([{}])).as('item'))
-    .aggregate({
-      groups: [p.field('itemGroups.k').as('produtoId')],
-      accumulators: [
-        p.sum(p.conditional(validQuantity, quantity, p.constant(0))).as('quantidade'),
-        p.sum(p.conditional(validQuantity, p.constant(0), p.constant(1))).as('invalidLines'),
-      ],
-    });
+/** The report's own query, on the Admin SDK. There is no second copy to drift. */
+export function buildTopProductsIndexProbePipeline(db, filters) {
+  return buildTopProductsPipeline(db.pipeline().collection('pedidos'), pipelines, filters);
 }
 
 /** @param {string} plan @param {string[]} expectedFields */
@@ -241,18 +187,9 @@ export async function runTopProductsIndexProbe(argv = process.argv.slice(2), env
   );
   try {
     const db = getFirestore(app, 'default');
-    // Empty-state scenarios are diagnostic controls for simpler existing index
-    // prefixes. They are not report selections: the UI requires non-empty states.
     const scenarios = [
       {
-        label: 'direction + date',
-        estados: [],
-        accountIds: [],
-        fields: ['ehSaida ASC', 'timestamp DESC'],
-      },
-      {
         label: 'direction + states + date',
-        estados: options.estados,
         accountIds: [],
         fields: ['ehSaida ASC', 'estado ASC', 'timestamp DESC'],
       },
@@ -260,14 +197,7 @@ export async function runTopProductsIndexProbe(argv = process.argv.slice(2), env
         ? []
         : [
             {
-              label: 'direction + account + date',
-              estados: [],
-              accountIds: [options.accountId],
-              fields: ['ehSaida ASC', 'integracaoPedidoOuterRef ASC', 'timestamp DESC'],
-            },
-            {
               label: 'direction + account + states + date',
-              estados: options.estados,
               accountIds: [options.accountId],
               fields: [
                 'ehSaida ASC',
@@ -283,8 +213,11 @@ export async function runTopProductsIndexProbe(argv = process.argv.slice(2), env
       console.log('\n=== ' + scenario.label + ' ===');
       const began = Date.now();
       const snapshot = await buildTopProductsIndexProbePipeline(db, {
-        ...options,
-        ...scenario,
+        startUs: options.startUs,
+        endExclusiveUs: options.endExclusiveUs,
+        estados: options.estados,
+        ehSaida: options.ehSaida,
+        accountIds: scenario.accountIds,
       }).execute({ explainOptions: { mode: 'analyze', outputFormat: 'text' } });
       const plan = snapshot.explainStats?.text ?? '';
       console.log('Grouped rows:', snapshot.results.length, 'Elapsed ms:', Date.now() - began);

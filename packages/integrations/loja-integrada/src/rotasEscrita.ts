@@ -445,13 +445,24 @@ export const CORPO_PRODUTO_FILHO_ALTERADO = z
   })
   .strict();
 
+/** `https`, then visible ASCII only. */
+const URL_DE_IMAGEM_LI = /^https:\/\/[\x21-\x7E]+$/;
+
 /**
- * What every photo carries. The URL is `https`, visible ASCII: the store
- * downloads it. The type is the file's own, any bare lower-case `image/…`;
- * whether the store takes it is the store's answer.
+ * Whether `url` may be a photo's address: the store downloads it, so it is
+ * `https` and visible ASCII. The photo route checks its body by this same rule.
+ */
+export function urlDeImagemAceitaLi(url: string): boolean {
+  return URL_DE_IMAGEM_LI.test(url);
+}
+
+/**
+ * What every photo carries. The URL is {@link urlDeImagemAceitaLi}'s. The type
+ * is the file's own, any bare lower-case `image/…`; whether the store takes it
+ * is the store's answer.
  */
 const CAMPOS_IMAGEM_NOVA = {
-  imagem_url: z.string().regex(/^https:\/\/[\x21-\x7E]+$/),
+  imagem_url: z.string().regex(URL_DE_IMAGEM_LI),
   produto: URI_PRODUTO,
   mime: z.string().regex(/^image\/[a-z0-9][a-z0-9.+-]*$/),
 };

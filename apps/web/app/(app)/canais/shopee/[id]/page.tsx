@@ -19,7 +19,6 @@ import {
   escritasMarcasDaContaShopee,
   lerAlteracoesMarcasShopee,
 } from '@/lib/shopee/marcasDaConta';
-import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { ContaShopeePanel } from '../_components/ContaShopeePanel';
 import { MarcasShopeeManager } from '../_components/MarcasShopeeManager';
 import { shopeeExcludedFields, shopeeFields } from '../_components/shopeeFieldOverrides';
@@ -91,14 +90,9 @@ export default function ContaShopeePage() {
     <Stack>
       <Group justify="space-between" align="center">
         <Title order={2}>Conta Shopee</Title>
-        <Group gap="sm">
-          {/* Channel-agnostic: it recalculates produto prices for whichever
-              integração this page is showing. */}
-          <RecalcularPrecosCanalAction integracaoId={integracaoId} />
-          <Anchor component={Link} href="/canais/shopee" size="sm">
-            ← Voltar à lista
-          </Anchor>
-        </Group>
+        <Anchor component={Link} href="/canais/shopee" size="sm">
+          ← Voltar à lista
+        </Anchor>
       </Group>
 
       {/* key: a param-only A->B navigation must remount the panel — its local

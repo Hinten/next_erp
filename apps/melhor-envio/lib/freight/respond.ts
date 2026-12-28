@@ -8,15 +8,18 @@
 import { NextResponse } from 'next/server';
 import {
   MelhorEnvioError,
+  MelhorEnvioEtiquetaNaoSubstituivelError,
   MelhorEnvioHttpError,
   MelhorEnvioLabelTerminalError,
   MelhorEnvioReauthRequiredError,
   MelhorEnvioTimeoutError,
   MelhorEnvioValidationError,
+  type SituacaoEtiqueta,
 } from '@delfrance/integrations-freight-br';
 import {
   FREIGHT_CODIGO_COMPRA_EM_ANDAMENTO,
   FREIGHT_CODIGO_ME_TIMEOUT,
+  FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA,
 } from '@delfrance/integrations-freight-br/http-client';
 
 import {
@@ -25,6 +28,10 @@ import {
   CompraEtiquetaPossePerdidaError,
 } from './compraEtiqueta';
 import { MelhorEnvioConfigError, MelhorEnvioContaNotConfiguredError } from './melhorEnvio';
+import {
+  MENSAGEM_RECUSA_SUBSTITUICAO,
+  type MotivoRecusaSubstituicao,
+} from './substituicaoEtiqueta';
 
 type KnownError = MelhorEnvioError | MelhorEnvioContaNotConfiguredError | MelhorEnvioConfigError;
 
@@ -36,7 +43,55 @@ export function isMelhorEnvioError(err: unknown): err is KnownError {
   );
 }
 
-export function melhorEnvioErrorResponse(err: KnownError): NextResponse {
+/**
+ * Where a Melhor Envio refusal happened, for the server log only. Never sent
+ * to the browser. `etapa` is the step that was running (`add-to-cart`,
+ * `checkout`, an incident `acao`…), when the route knows it.
+ */
+export interface ContextoRecusaMelhorEnvio {
+  readonly rota: string;
+  readonly pedidoId?: string | null;
+  readonly etapa?: string | null;
+}
+
+/** At most this many fields, each message cut at this many characters. */
+const MAX_CAMPOS_RECUSA = 20;
+const MAX_TEXTO_CAMPO_RECUSA = 200;
+
+/**
+ * Melhor Envio's field errors, shortened for one log line: the field paths and
+ * ME's own messages, capped. The raw response body (`err.body`) is NOT logged.
+ */
+export function resumirCamposRecusa(
+  errors: Readonly<Record<string, readonly string[]>>,
+): Record<string, string> {
+  const resumo: Record<string, string> = {};
+  for (const [campo, mensagens] of Object.entries(errors).slice(0, MAX_CAMPOS_RECUSA)) {
+    const texto = mensagens.join(' | ');
+    resumo[campo] =
+      texto.length > MAX_TEXTO_CAMPO_RECUSA ? `${texto.slice(0, MAX_TEXTO_CAMPO_RECUSA)}…` : texto;
+  }
+  return resumo;
+}
+
+/** The tag a log query filters on (`jsonPayload.message`). */
+export const TAG_LOG_RECUSA_MELHOR_ENVIO = '[melhor-envio] Melhor Envio recusou os dados (422)';
+
+/**
+ * ONE structured log line: a single JSON line, so Cloud Run files it as ONE
+ * `jsonPayload` entry at `WARNING`. A `console.warn(text, object)` here would be
+ * a plain-text entry with no severity, split across lines once the object is
+ * long. `severity` and `message` are spread LAST so no field can overwrite the
+ * tag a query filters on (the `apps/shopee` `linhaDeLogEstruturada` shape).
+ */
+export function linhaRecusaMelhorEnvio(campos: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify({ ...campos, severity: 'WARNING', message: TAG_LOG_RECUSA_MELHOR_ENVIO });
+}
+
+export function melhorEnvioErrorResponse(
+  err: KnownError,
+  contexto?: ContextoRecusaMelhorEnvio,
+): NextResponse {
   if (err instanceof MelhorEnvioConfigError) {
     // Server misconfig (missing app credentials) — not the caller's fault.
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -51,13 +106,30 @@ export function melhorEnvioErrorResponse(err: KnownError): NextResponse {
     );
   }
   if (err instanceof MelhorEnvioLabelTerminalError) {
-    // The label is canceled/suspended at ME — re-buying needs a fresh label.
+    // The label is canceled/expired/suspended at ME — this buy cannot resume it,
+    // and only a confirmed replacement (`substituirEtiqueta`) may buy over it.
     return NextResponse.json(
       { error: err.message, code: 'ME_LABEL_TERMINAL', reason: err.reason },
       { status: 409 },
     );
   }
+  if (err instanceof MelhorEnvioEtiquetaNaoSubstituivelError) {
+    return substituicaoRecusadaResponse(mensagemNaoSubstituivel(err.situacao), err.situacao);
+  }
   if (err instanceof MelhorEnvioValidationError) {
+    // Logged: the browser shows ME's message to the operator, and before this
+    // line nothing reached the server log — on 2026-12-21, 5 of 11 label buys
+    // came back 422 and the log check could not say why. Field paths and ME's
+    // own messages only; never the request or the raw response body.
+    console.warn(
+      linhaRecusaMelhorEnvio({
+        rota: contexto?.rota ?? null,
+        pedidoId: contexto?.pedidoId ?? null,
+        etapa: contexto?.etapa ?? null,
+        mensagem: err.message,
+        campos: resumirCamposRecusa(err.errors),
+      }),
+    );
     return NextResponse.json({ error: err.message, errors: err.errors }, { status: 422 });
   }
   if (err instanceof MelhorEnvioHttpError) {
@@ -190,6 +262,42 @@ export function desfechoPagoIncertoResponse(etapa: 'checkout' | 'generate'): Nex
     { error, code: FREIGHT_CODIGO_ME_TIMEOUT, operacao: etapa, timeoutMs: null },
     { status: 504 },
   );
+}
+
+/**
+ * The operator confirmed replacing the old label and it may not be replaced:
+ * nothing was paid. 412, not 409: the browser client maps any 409 it does not
+ * know to "reconecte a conta".
+ */
+function substituicaoRecusadaResponse(error: string, motivo: string): NextResponse {
+  return NextResponse.json(
+    { error, code: FREIGHT_CODIGO_SUBSTITUICAO_RECUSADA, motivo },
+    { status: 412 },
+  );
+}
+
+/** The pedido's side refused it (`motivoRecusaSubstituicao`). */
+export function pedidoRecusouSubstituicaoResponse(motivo: MotivoRecusaSubstituicao): NextResponse {
+  return substituicaoRecusadaResponse(MENSAGEM_RECUSA_SUBSTITUICAO[motivo], motivo);
+}
+
+function mensagemNaoSubstituivel(situacao: SituacaoEtiqueta): string {
+  switch (situacao) {
+    case 'postada':
+      return 'O Melhor Envio informa que a etiqueta atual já foi postada. Nenhuma etiqueta nova foi comprada.';
+    case 'suspensa':
+      return 'A etiqueta atual está suspensa no Melhor Envio. Cancele-a no Melhor Envio antes de comprar outra. Nada foi pago.';
+    case 'nao-paga':
+    case 'nao-gerada':
+      return 'A compra da etiqueta atual ainda não foi concluída. Compre de novo para retomar a mesma etiqueta. Nada foi pago nesta tentativa.';
+    case 'ativa':
+      return 'A etiqueta atual continua válida no Melhor Envio. Cancele-a no Melhor Envio antes de comprar outra. Nada foi pago.';
+    // `cancelada` / `expirada` may be replaced and never reach here.
+    case 'cancelada':
+    case 'expirada':
+    case 'indefinida':
+      return 'O Melhor Envio não confirmou que a etiqueta atual está cancelada. Nenhuma etiqueta nova foi comprada.';
+  }
 }
 
 export const ME_CODIGO_COMPRA_SEM_PERMISSAO = 'ME_COMPRA_SEM_PERMISSAO';

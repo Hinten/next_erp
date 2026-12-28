@@ -1,7 +1,11 @@
 import { FieldPath } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERM } from '@delfrance/auth';
-import { envioPrecoShopeeSchema } from '@delfrance/schemas';
+import {
+  RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA,
+  RELATORIO_ENVIO_PRECO_SHARD_SIZE,
+  envioPrecoShopeeSchema,
+} from '@delfrance/schemas';
 
 import {
   MENSAGEM_ENVIO_PRECO_LIMPO,
@@ -26,7 +30,7 @@ vi.mock('@/lib/firebase/admin', () => ({
   getAdminFirestore: () => h.db.atual,
 }));
 
-const { GET, CAMPOS_JOB, SHARDS_POR_PAGINA } = await import('./route');
+const { GET, CAMPOS_JOB, SHARDS_POR_LEITURA } = await import('./route');
 
 interface PaginaPorId {
   fonte: string;
@@ -214,7 +218,7 @@ describe('autenticação e argumentos', () => {
 
     await pagina({ depois: '0000' });
     expect(db.paginas).toEqual([
-      { fonte: `${CAMINHO_JOB}/relatorios`, apos: '0000', limite: SHARDS_POR_PAGINA },
+      { fonte: `${CAMINHO_JOB}/relatorios`, apos: '0000', limite: SHARDS_POR_LEITURA },
     ]);
 
     const curto = await GET(req({ integracaoId: INT_A, jobId: JOB, depois: '000' }, AUTORIZADO));
@@ -357,24 +361,67 @@ describe('as linhas', () => {
 });
 
 describe('a paginação por `__name__`', () => {
-  it(`uma página CHEIA (${String(SHARDS_POR_PAGINA)} shards) aponta o último id; a seguinte, parcial, termina em null`, async () => {
-    semearJob(db);
-    for (const id of ['0000', '0001', '0002', '0003', '0004']) {
-      semearShard(db, id, { [id]: linha({ anuncioId: id }) });
+  /** `quantos` shards seguidos, a partir de `primeiro`, com `tamanho` linhas cada. */
+  function semearShards(primeiro: number, quantos: number, tamanho: number): void {
+    for (let i = primeiro; i < primeiro + quantos; i += 1) {
+      const id = String(i).padStart(4, '0');
+      semearShard(
+        db,
+        id,
+        Object.fromEntries(
+          Array.from({ length: tamanho }, (_, n) => {
+            const chave = `${id}-${String(n)}`;
+            return [chave, linha({ anuncioId: chave })];
+          }),
+        ),
+      );
     }
+  }
+
+  it('⚠️ shards do tamanho atual: a página enche por LINHAS (2.000), não por 4 shards; a seguinte, parcial, termina em null', async () => {
+    semearJob(db);
+    semearShards(0, 23, RELATORIO_ENVIO_PRECO_SHARD_SIZE);
 
     const primeira = await pagina();
-    expect(primeira.linhas.map((l) => l['anuncioId'])).toEqual(['0000', '0001', '0002', '0003']);
-    expect(primeira.proximoDepois).toBe('0003');
+    expect(primeira.linhas).toHaveLength(RELATORIO_ENVIO_PRECO_LINHAS_POR_PAGINA);
+    expect(primeira.proximoDepois).toBe('0019');
+    expect(db.paginas.map((l) => l.apos)).toEqual([null, '0003', '0007', '0011', '0015']);
+    expect(new Set(db.paginas.map((l) => l.limite))).toEqual(new Set([SHARDS_POR_LEITURA]));
 
-    const segunda = await pagina({ depois: '0003' });
-    expect(segunda.linhas.map((l) => l['anuncioId'])).toEqual(['0004']);
+    const segunda = await pagina({ depois: '0019' });
+    expect(segunda.linhas).toHaveLength(3 * RELATORIO_ENVIO_PRECO_SHARD_SIZE);
     expect(segunda.proximoDepois).toBeNull();
+  });
 
+  it('QUASE-IGUAL: um run ANTIGO (500 linhas por shard) segue em 4 shards por página, numa leitura só', async () => {
+    semearJob(db);
+    semearShards(0, 5, 500);
+
+    const primeira = await pagina();
+    expect(primeira.linhas).toHaveLength(2000);
+    expect(primeira.proximoDepois).toBe('0003');
     expect(db.paginas).toEqual([
-      { fonte: `${CAMINHO_JOB}/relatorios`, apos: null, limite: SHARDS_POR_PAGINA },
-      { fonte: `${CAMINHO_JOB}/relatorios`, apos: '0003', limite: SHARDS_POR_PAGINA },
+      { fonte: `${CAMINHO_JOB}/relatorios`, apos: null, limite: SHARDS_POR_LEITURA },
     ]);
+  });
+
+  it('⚠️ um run que atravessou a troca de tamanho (500, um salto de ids, 100) sai inteiro, sem repetir linha', async () => {
+    semearJob(db);
+    semearShards(0, 3, 500); // 0000–0002, gravados com 500
+    semearShards(15, 21, 100); // depois da troca: floor(1500 / 100) = 15
+
+    const ids: unknown[] = [];
+    let depois: string | null = null;
+    let paginas = 0;
+    do {
+      const p: Awaited<ReturnType<typeof pagina>> = await pagina(depois === null ? {} : { depois });
+      ids.push(...p.linhas.map((l) => l['anuncioId']));
+      depois = p.proximoDepois;
+      paginas += 1;
+    } while (depois !== null && paginas < 10);
+
+    expect(ids).toHaveLength(1500 + 2100);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('um run sem shard nenhum responde uma página vazia e termina', async () => {

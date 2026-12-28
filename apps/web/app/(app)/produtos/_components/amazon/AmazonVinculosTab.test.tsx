@@ -222,11 +222,49 @@ describe('AmazonVinculosTab — the list', () => {
     expect(h.lidas).toEqual(['p1', 'm1']);
   });
 
+  it('a KIT family of one reads both partitions too (the kit flag is not read)', async () => {
+    h.particoes.set('p1', [link('l1', 'SKU-2')]);
+    h.particoes.set('m1', [link('l2', 'SKU-1')]);
+    // The page passes only the two family fields. This guards the rule itself: a prop that also
+    // carried the kit flag still reads both partitions, because the rule never reads that flag.
+    const kit = { paiId: null, filhoUnicoId: 'm1', ehKit: true };
+    montar({ produto: kit, filhos: filhosDoServidor(['m1']) });
+    const linhas = await screen.findAllByTestId(/^amazon-vinculo-/);
+    expect(linhas.map((l) => l.dataset.testid)).toEqual(['amazon-vinculo-l2', 'amazon-vinculo-l1']);
+    expect(h.lidas).toEqual(['p1', 'm1']);
+  });
+
+  it.each([
+    ['a numeric `filhoUnicoId`', 7],
+    ['a `filhoUnicoId` naming the produto itself', 'p1'],
+    ['a `filhoUnicoId` that is a path', 'm1/prodAmazon/x'],
+  ])('NEAR-MISS: %s names no member: one partition read', async (_caso, filhoUnicoId) => {
+    h.particoes.set('p1', [link('l1', 'SKU-1')]);
+    montar({ produto: { paiId: null, filhoUnicoId }, filhos: filhosDoServidor(['m1']) });
+    await screen.findByTestId('amazon-vinculo-l1');
+    expect(h.lidas).toEqual(['p1']);
+    expect(screen.getAllByTestId(/^amazon-vinculo-/)).toHaveLength(1);
+  });
+
   it('a family of one with no link is not told of variations', async () => {
     montar({ produto: { paiId: null, filhoUnicoId: 'm1' }, filhos: filhosDoServidor(['m1']) });
     expect(await screen.findByText(/Canais de venda › Amazon/)).toBeDefined();
     expect(screen.queryByText(/aba Amazon de cada variação/)).toBeNull();
   });
+
+  it.each([
+    ['a numeric `filhoUnicoId`', 7],
+    ['a `filhoUnicoId` naming the produto itself', 'p1'],
+  ])(
+    'NEAR-MISS: a root with children and %s, and no link, IS told of variations',
+    async (_caso, filhoUnicoId) => {
+      montar({ produto: { paiId: null, filhoUnicoId }, filhos: filhosDoServidor(['m1']) });
+      expect(await screen.findByText(/Canais de venda › Amazon/)).toBeDefined();
+      // No member is named, so the root's children keep their own Amazon tabs.
+      expect(screen.getByText(/aba Amazon de cada variação/)).toBeDefined();
+      expect(h.lidas).toEqual(['p1']);
+    },
+  );
 
   it('ONE of its two partitions read from the cache is enough to hold the unlink', async () => {
     h.particoes.set('p1', [link('l1', 'SKU-1')]);

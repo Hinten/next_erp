@@ -63,8 +63,8 @@ export const ACAO_ANUNCIO_LI = {
 } as const satisfies Record<string, AcaoAnuncioLi>;
 
 /**
- * Where the job stands. `rascunho`: only the card was saved, nothing ran. `simulado`: a dry run
- * ended, and nothing was sent.
+ * Where the job stands. `rascunho`: only the card was saved, nothing ran. `simulado`: it ended with
+ * changes a dry run did not send. When the valve turned to dry run midway, others were sent before.
  */
 export const estadoAnuncioLiSchema = z.enum([
   'rascunho',
@@ -368,8 +368,8 @@ export const anuncioLojaIntegradaSchema = z.object({
   // The facts.
   pausado: z.boolean().default(false),
   /**
-   * What we created and have not finished: ERP id to store id. The main product leaves when an
-   * Enviar reaches its end, shown or not.
+   * What we created and have not shown yet: ERP id to store id. A variation leaves when its own step
+   * shows it; the main product leaves when an Enviar shows it.
    */
   ocultos: z.record(idDocumentoEstoqueLiSchema, idLiSchema).default({}),
   /** A create whose answer we may have lost. */

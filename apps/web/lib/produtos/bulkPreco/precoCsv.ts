@@ -1,3 +1,4 @@
+import { temTabelaDePiso } from '@delfrance/schemas';
 import { CSV_BOM, csvRow } from '@/lib/nfe/export/csv';
 import type { PrecoAlteracao } from './types';
 
@@ -18,6 +19,10 @@ export const PRECO_CSV_HEADER = [
   'Diferença',
   'Erro',
 ] as const;
+
+/** Appended after {@link PRECO_CSV_HEADER} only when a floor table was used, so
+ * the report of a run without one keeps its exact columns. */
+export const PISO_CSV_HEADER = ['Preço Calculado', 'Preço Piso'] as const;
 
 /**
  * Reais number → pt-BR grouped decimal string (`5.5 → '5,50'`,
@@ -49,8 +54,10 @@ function compareBySku(a: PrecoAlteracao, b: PrecoAlteracao): number {
 export function buildPrecoAlteracoesCsv(rows: readonly PrecoAlteracao[]): string {
   const sorted = [...rows].sort(compareBySku);
 
+  const comPiso = temTabelaDePiso(rows);
+
   const lines = [
-    csvRow(PRECO_CSV_HEADER),
+    csvRow(comPiso ? [...PRECO_CSV_HEADER, ...PISO_CSV_HEADER] : PRECO_CSV_HEADER),
     ...sorted.map((row) => {
       // Legacy fills Diferença with the full novo price when there was no
       // precoAtual under this lista yet (first price), not a blank cell —
@@ -69,6 +76,7 @@ export function buildPrecoAlteracoesCsv(rows: readonly PrecoAlteracao[]): string
         brMoney(row.precoNovo),
         brMoney(diferenca),
         row.erro ?? '',
+        ...(comPiso ? [brMoney(row.precoCalculado ?? null), brMoney(row.precoPiso ?? null)] : []),
       ]);
     }),
   ];

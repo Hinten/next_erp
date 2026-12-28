@@ -21,6 +21,7 @@ import {
   prepareDevolucaoSave,
   referenciasPendentes,
   registrarIncidenteDeDevolucaoIntegral,
+  type AuditoriaDaDevolucao,
   type DevolucaoSavePrepared,
   type PedidoDevolucaoDataPort,
 } from '@delfrance/data/pedido';
@@ -30,6 +31,7 @@ import { DirecaoSurface } from './DirecaoSurface';
 import { useConfirmDialog } from './ConfirmDialog';
 import { podeEmitirDevolucao, runDevolucaoDialogs } from './devolucaoSaveFlow';
 import { useEmitirEntradaPrompt } from './useEmitirEntradaPrompt';
+import { useAuditoriaDevolucaoPrompt } from './AuditoriaDevolucaoDialog';
 import { emitirNFeComNotificacao } from './emitirNFeComNotificacao';
 import { registrarIncidentesDeTrocaBestEffort } from './trocaIncidentesBestEffort';
 import { createPedidoWithNumero, resolveOperacaoNome } from '@/lib/pedidos/createPedido';
@@ -117,6 +119,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
   const nfeClient = useNFeClient();
   const { confirm, element: confirmElement } = useConfirmDialog();
   const { promptEmitirEntrada, element: emitirPromptElement } = useEmitirEntradaPrompt();
+  const { mostrarAuditoria, element: auditoriaElement } = useAuditoriaDevolucaoPrompt();
   const { prepareSubmit: prepareEnderecoCopy, element: enderecoCopyPromptElement } =
     usePedidoEnderecoCopyPreparation();
 
@@ -146,7 +149,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 
     let saidaId: string;
     let saidaNumero: string;
-    let devolucoes: { id: string; numero: string }[] = [];
+    let devolucoes: { id: string; numero: string; auditoria: AuditoriaDaDevolucao }[] = [];
 
     if (answers.criarDevolucao) {
       // Mirror the plain create's numero-prefix derivation for the saída.
@@ -215,6 +218,10 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
           </Anchor>
         ),
       });
+      // "Auditar devolução no marketplace": the stub is already committed with
+      // the entrada; this asks for the answer now (best-effort, never throws
+      // for a channel failure — the sweep re-checks).
+      await mostrarAuditoria(devolucao.auditoria);
       if (answers.emitirNfe && podeEmitirDevolucao(prepared.entradas[index]!)) {
         await emitirNFeComNotificacao(nfeClient, devolucao.id);
       }
@@ -272,6 +279,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
     handleSubmit,
     confirmElement,
     emitirPromptElement,
+    auditoriaElement,
     prepareEnderecoCopy,
     enderecoCopyPromptElement,
   };
@@ -313,6 +321,7 @@ function NovoPedidoCreate({
     handleSubmit,
     confirmElement,
     emitirPromptElement,
+    auditoriaElement,
     prepareEnderecoCopy,
     enderecoCopyPromptElement,
   } = useCreatePedidoSubmit(direcao, troca);
@@ -330,6 +339,7 @@ function NovoPedidoCreate({
         />
         {confirmElement}
         {emitirPromptElement}
+        {auditoriaElement}
         {enderecoCopyPromptElement}
         <PedidoForm
           novoDefaults={novoDefaults}
@@ -365,6 +375,7 @@ function NovoPedidoCopia({ direcao, originId }: { direcao: Direcao; originId: st
     handleSubmit,
     confirmElement,
     emitirPromptElement,
+    auditoriaElement,
     prepareEnderecoCopy,
     enderecoCopyPromptElement,
   } = useCreatePedidoSubmit(direcao);
@@ -402,6 +413,7 @@ function NovoPedidoCopia({ direcao, originId }: { direcao: Direcao; originId: st
         />
         {confirmElement}
         {emitirPromptElement}
+        {auditoriaElement}
         {enderecoCopyPromptElement}
         {isPending ? (
           <Stack>
@@ -454,6 +466,7 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
   const router = useRouter();
   const { user } = useAuth();
   const { promptEmitirEntrada, element: emitirPromptElement } = useEmitirEntradaPrompt();
+  const { mostrarAuditoria, element: auditoriaElement } = useAuditoriaDevolucaoPrompt();
   const { prepareSubmit: prepareEnderecoCopy, element: enderecoCopyPromptElement } =
     usePedidoEnderecoCopyPreparation();
   const usuarioRef = user ? `documents/usuarios/${user.uid}` : null;
@@ -535,6 +548,10 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
         message: 'Entrada salva. A operação selecionada não permite emitir NF-e de devolução.',
       });
     }
+    // "Auditar devolução no marketplace": the stub is already committed with
+    // the entrada; this asks for the answer now, before the NF-e prompt
+    // (best-effort, never throws for a channel failure — the sweep re-checks).
+    await mostrarAuditoria(created.auditoria);
     await promptEmitirEntrada({
       pedidoId: created.entradaId,
       estado: origemCancelada ? ESTADO_PEDIDO.cancelado : values.estado,
@@ -565,6 +582,7 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
           }
         />
         {emitirPromptElement}
+        {auditoriaElement}
         {enderecoCopyPromptElement}
         {seed?.values.estado === ESTADO_PEDIDO.iniciado && (
           <Alert color="blue">

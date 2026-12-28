@@ -1443,6 +1443,33 @@ export const shopeeTenureInfoSchema = z
 export type ShopeeTenureInfo = z.infer<typeof shopeeTenureInfoSchema>;
 
 /**
+ * One row of `order_income.order_adjustment` — a manual or automatic money
+ * correction Shopee applied to THIS order after the sale (read by the return
+ * audit, `apps/shopee/lib/shopee/devolucoes/auditoria.ts`).
+ *
+ * ⚠️ UNVERIFIED on a BR wire: nobody has captured a body that carries one. The
+ * page documents `amount` (float, signed — a deduction is NEGATIVE), `date`
+ * (seconds), `currency` and `adjustment_reason`, a FREE label in English
+ * ("Return Handling Fee deduction" since 2026-12-03, "Return Refund deduction").
+ * The label is kept VERBATIM — never an enum, never trimmed: the audit's
+ * classifier folds it at its own call site, where a near-miss test pins the
+ * fold's scope.
+ *
+ * ⚠️ NAMED rather than inlined, for the {@link shopeeEscrowKitItemSchema} reason:
+ * the response-numbers guard is LINE-based.
+ */
+export const shopeeOrderAdjustmentSchema = z
+  .object({
+    amount: wireNumber().nullable().default(null),
+    adjustment_reason: z.string().nullable().default(null),
+    /** SECONDS. ⚠️ Diagnostics only — nothing orders on it. */
+    date: wireInt().nullable().catch(null),
+    currency: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type ShopeeOrderAdjustment = z.infer<typeof shopeeOrderAdjustmentSchema>;
+
+/**
  * `order_income` — the order-level money. `.passthrough()` still carries the
  * ~70 floats nothing reads (the SG body alone sends 88 keys).
  *
@@ -1504,11 +1531,59 @@ export const shopeeOrderIncomeSchema = z
     voucher_from_seller: wireNumber().nullable().default(null),
     /** [BR] A fee outside the three named columns — inside the spread `tarifas`. */
     ads_escrow_top_up_fee_or_technical_support_fee: wireNumber().nullable().default(null),
-    /** Declared for the refund step (17); step 6 records it and reads nothing from it. */
+    /**
+     * Declared for the refund step (17); step 6 records it and reads nothing from it.
+     * ⚠️ On the BR wire (2026-12 captures) a settled full return carries it as
+     * MINUS the order's price, and an in-progress return as `0` — the return
+     * audit reads "non-zero" as "the refund already hit the escrow".
+     */
     seller_return_refund: wireNumber().nullable().default(null),
     /** Declared for the refund step (17). */
     drc_adjustable_refund: wireNumber().nullable().default(null),
+    /**
+     * Σ of `order_adjustment[].amount` — the return audit's cross-check: a
+     * non-zero total with an unreadable list means an adjustment it could not
+     * classify, never "no adjustment".
+     */
     total_adjustment_amount: wireNumber().nullable().default(null),
+    /**
+     * The RETURN shipping the seller was charged. ⚠️ BR wire UNVERIFIED (sign and
+     * presence): the audit reads its magnitude, and an ABSENT key (`null`) as
+     * "not sent" — never as zero.
+     */
+    reverse_shipping_fee: wireNumber().nullable().default(null),
+    /** The part of `reverse_shipping_fee` the seller-protection programme covered. Same caveats. */
+    rsf_seller_protection_fee_claim_amount: wireNumber().nullable().default(null),
+    /** A failed delivery's return-to-seller shipping. Same caveats. */
+    final_return_to_seller_shipping_fee: wireNumber().nullable().default(null),
+    /**
+     * The return-handling fee, as a TOP-LEVEL field (the same charge also exists
+     * as a "Return Handling Fee deduction" `order_adjustment` row). Seen on the
+     * BR wire (2026-12 captures) as `0` on settled returns. Read by the return
+     * audit as a return-caused charge.
+     */
+    return_handling_fee: wireNumber().nullable().default(null),
+    /** A cross-border return's service fee. Sent as `0` by the BR shop; read by the return audit. */
+    overseas_return_service_fee: wireNumber().nullable().default(null),
+    /**
+     * [BR] Seller-side fees outside the three FAQ 479 columns, all seen on the
+     * BR wire (2026-12 captures). The return audit lists any still non-zero on
+     * a settled full return as a sale fee Shopee KEPT. Same no-bound reading.
+     */
+    delivery_seller_protection_fee_premium_amount: wireNumber().nullable().default(null),
+    lff_seller_protection_fee_amount: wireNumber().nullable().default(null),
+    fbs_fee: wireNumber().nullable().default(null),
+    sspl_fee: wireNumber().nullable().default(null),
+    /**
+     * ⚠️ Per-ROW `.catch(null)` and a list-level `.catch(null)`: one drifted row
+     * (or a drifted list) must never cost the WHOLE escrow parse, which is this
+     * order's money. A `null` row is counted by the reader, a `null` list reads
+     * as "not readable" — see {@link shopeeOrderAdjustmentSchema}.
+     */
+    order_adjustment: z
+      .array(shopeeOrderAdjustmentSchema.nullable().catch(null))
+      .nullable()
+      .catch(null),
     shipping_seller_protection_fee_amount: wireNumber().nullable().default(null),
     /** ⚠️ "could be negative or positive" — the page's own sample is `-10`. No bound. */
     final_shipping_fee: wireNumber().nullable().default(null),
@@ -2880,34 +2955,67 @@ export type ShopeeLogisticsFeeType =
 export const SHOPEE_TIER_MAX_LEVELS = 2;
 
 /**
- * Options per tier — **MEASURED on 2026-09-17**, no longer a judgement call.
+ * Options per tier. ⚠️ Three Shopee sources give three numbers, and only 21 of
+ * these 100 were ever MEASURED.
  *
- * ⚠️ The pages contradict themselves: both `init_tier_variation` and
- * `update_tier_variation` carry BOTH `error_tier_opt_too_many: Count of
- * tier_variation option is larger than 20.` and `error_param: Count of
- * tier_variation options should be under 50.` — read 2026-09-17 on both pages.
- * The sandbox write probe settled it the same day: a raw `update_tier_variation`
- * carrying **21** options in ONE tier was ACCEPTED (`error: ''`) by the SG
- * sandbox shop. So the live bound is the `error_param` one, 50, and the
- * `error_tier_opt_too_many` string is stale or belongs to a scope this shop is
- * not in. What shipped before was the conservative arm of the contradiction (20)
- * and it refused bodies Shopee accepts; this value is now an OBSERVATION, and
- * changing it again takes another measurement.
+ * - The API pages contradict themselves: both `init_tier_variation` and
+ *   `update_tier_variation` carry BOTH `error_tier_opt_too_many: Count of
+ *   tier_variation option is larger than 20.` and `error_param: Count of
+ *   tier_variation options should be under 50.` (read 2026-09-17, the same on
+ *   2026-12-23).
+ * - The sandbox write probe of 2026-09-17: a raw `update_tier_variation` with
+ *   **21** options in ONE tier was ACCEPTED (`error: ''`) by the SG sandbox shop,
+ *   so the 20 is stale or belongs to a scope that shop is not in.
+ * - Shopee's Malaysian SELLER page (`seller.shopee.com.my/edu/article/695`, dated
+ *   2026-02-04) allows up to 100 options when a listing has one variation.
+ *
+ * The last one wins because this bound must not be tighter than
+ * {@link SHOPEE_MODEL_MAX_PER_ITEM}'s: at 50, every ONE-axis listing of 51 to 100
+ * variations was refused by its options whatever the model bound said. ⚠️ Not
+ * confirmed on a BR shop. If BR refuses, the `error_param` sentence above is the
+ * answer to expect — publish maps it to `opcoes-demais` — and that answer is the
+ * measurement that lowers this value.
  */
-export const SHOPEE_TIER_MAX_OPTIONS = 50;
+export const SHOPEE_TIER_MAX_OPTIONS = 100;
 
 /**
- * `add_model.model_list` limits [1,50]; `update_model.model` "between 1 to 50";
- * `init_tier_variation.model` "model number at most 50".
+ * How many models ONE ITEM may have, across every call that built it.
  *
- * ⚠️ The CREATE-side bound, and it is NOT
- * {@link SHOPEE_UPDATE_STOCK_MAX_MODELS} even though both read 50 today. This
- * one bounds how many models an item may be GIVEN; that one bounds how many
- * fit in ONE stock write. They are stated by different pages, and a probe that
- * moves one must not move the other — so they are two constants, and a test
- * pins that they are separately declared.
+ * ⚠️ Not a CALL bound: one create or edit call takes
+ * {@link SHOPEE_MODEL_MAX_PER_CALL}, so an item past that is built in several
+ * calls. Taking one number for both is what refused every listing of 51 to 100
+ * variations until 2026-12-23.
+ *
+ * ⚠️ **Where 100 comes from (all read 2026-12-23), because the API pages do not
+ * say it.** Guide 219 (last edited 2024-05) caps an item at 50, and the error
+ * lists of both tier pages give 50 in one row and "20 (50 for TW)" in another.
+ * Against them: Shopee's own SELLER pages cap the combinations at 100 — Malaysia
+ * (`seller.shopee.com.my/edu/article/695`, dated 2026-02-04) and Singapore
+ * (`seller.shopee.sg/edu/article/14234`, dated 2024-02-11, with a footnote that
+ * names the Fashion category) — and live BR listings hold 75 to 100. No BR page
+ * with the number was found and no write of ours has tested it, so for BR this
+ * is evidence and not a documented bound.
+ *
+ * `update_tier_variation.model_list` is held to THIS bound: its table states no
+ * length, and it is a full-list replace, so it can never be split.
+ *
+ * ⚠️ The bound of a listing that EXISTS: republish and the price sync refuse a
+ * listing past it, and live ones already hold 100. So a refusal to CREATE more
+ * than 50 does not lower this value — it gives the create path a tighter bound of
+ * its own.
  */
-export const SHOPEE_MODEL_MAX_PER_ITEM = 50;
+export const SHOPEE_MODEL_MAX_PER_ITEM = 100;
+
+/**
+ * How many models ONE `init_tier_variation.model`, `add_model.model_list` or
+ * `update_model.model` may carry. DOCUMENTED on the three tables: "at most 50",
+ * limits [1,50], and "between 1 to 50" (re-read 2026-12-23).
+ *
+ * ⚠️ Its own constant, NOT {@link SHOPEE_UPDATE_STOCK_MAX_MODELS} even though
+ * both read 50 today: different pages state them, and a probe that moves one
+ * must not move the other. A test pins that they are separately declared.
+ */
+export const SHOPEE_MODEL_MAX_PER_CALL = 50;
 
 /** "model_sku length information needs to be no more than 100 characters" (every model page). */
 export const SHOPEE_MODEL_SKU_MAX_LENGTH = 100;
@@ -2991,8 +3099,9 @@ export const SHOPEE_UPLOAD_IMAGE_SCENE_PADRAO: ShopeeUploadImageScene =
  *
  * ⚠️ The batch bound of ONE stock write, and deliberately a different constant
  * from {@link SHOPEE_MODEL_MAX_PER_ITEM}, which bounds how many models an item
- * may HAVE. An item at the model ceiling still takes exactly one call today;
- * the day either page moves, only the one that moved changes here.
+ * may HAVE (an item at that ceiling takes TWO calls), and from
+ * {@link SHOPEE_MODEL_MAX_PER_CALL}, which bounds one create/edit call. The day
+ * a page moves, only the one that moved changes here.
  */
 export const SHOPEE_UPDATE_STOCK_MAX_MODELS = 50;
 
@@ -3881,7 +3990,7 @@ export type ShopeeUpdateStockResponse = z.infer<typeof shopeeUpdateStockSchema>;
  * `update_price.price_list`: "Length should be between 1 to 50."
  *
  * ⚠️ Its OWN constant, and deliberately NOT {@link SHOPEE_UPDATE_STOCK_MAX_MODELS}
- * even though both read 50 today — the rule {@link SHOPEE_MODEL_MAX_PER_ITEM}'s
+ * even though both read 50 today — the rule {@link SHOPEE_MODEL_MAX_PER_CALL}'s
  * docblock states. This one bounds how many models fit in ONE price write; that
  * one bounds ONE stock write. Two pages state them, and a probe that moves one
  * must not move the other.
@@ -4799,8 +4908,11 @@ export type ShopeeSearchPackageListResponse = z.infer<typeof shopeeSearchPackage
  * they do not name — so a buyer datum never exists past `shopeeCall`: not on
  * the returned object, not in a `ShopeeSchemaError` re-parse, not in a future
  * `console.log(detalhe)`. The allow-list is SHRUNK to what the app reads
- * (#1525 R-11); `item[]`, `activity[]`, `dispute_reason`,
- * `compensation_amount_list`, `needs_logistics` and every warehouse /
+ * (#1525 R-11) — plus the BR-only fields the return AUDIT reads
+ * (`shipping_fee_responsibility` and its reason, the two flags, and
+ * `seller_compensation.compensation_amount_list`); `item[]`, `activity[]`,
+ * `dispute_reason`,
+ * `needs_logistics` and every warehouse /
  * reverse-leg field beyond the two status tokens are NOT declared, and each is
  * a one-line addition the day a reader needs it. The cost is the point: a
  * field Shopee adds tomorrow is dropped too.
@@ -4910,6 +5022,16 @@ function grafiasDaLogisticaReversa(v: unknown): unknown {
 }
 
 /**
+ * One entry of `seller_compensation.compensation_amount_list` — a STRIP object
+ * (only these two keys survive). NAMED so the response-numbers guard sees its
+ * amount line, which a `z.union([...])` would hide.
+ */
+const itemDeCompensacao = z.object({
+  compensation_type: texto(),
+  compensation_amount: dinheiro(),
+});
+
+/**
  * The inner payload of `get_return_detail` — a STRIP object (see the block
  * comment).
  *
@@ -4945,6 +5067,17 @@ export const shopeeReturnDetailBodySchema = z.preprocess(
         seller_compensation_status: texto(),
         seller_compensation_due_date: segundos(),
         compensation_amount: dinheiro(),
+        /**
+         * BR — the compensation's breakdown. ⚠️ The page TYPES it a list and its
+         * SAMPLE prints ONE object (`{ compensation_type, compensation_amount }`),
+         * so BOTH parse (the `kit_items` precedent) and a reader normalises to
+         * an array. A drifted value reads `null` and never costs the return.
+         * Declared for the return audit; no verdict reads it yet.
+         */
+        compensation_amount_list: z
+          .union([itemDeCompensacao, z.array(itemDeCompensacao.nullable().catch(null))])
+          .nullable()
+          .catch(null),
       })
       .nullable()
       .catch(null),
@@ -4959,6 +5092,34 @@ export const shopeeReturnDetailBodySchema = z.preprocess(
       })
       .nullable()
       .catch(null),
+    /*
+     * The BR-only fields the return AUDIT reads (`apps/shopee/lib/shopee/
+     * devolucoes/auditoria.ts`) — these four plus
+     * `seller_compensation.compensation_amount_list`. All four arrived on every
+     * BR return captured in 2026-12 (the two flags as booleans, the list as `[]`);
+     * every one stays optional and tolerant, so a body without them parses
+     * exactly as before and the importer (`devolucaoMapping.ts`) is unaffected.
+     */
+    /**
+     * Who pays the return shipping — `Pending` | `Seller` | `Shopee` on the page,
+     * ⚠️ UPPER-CASE on the BR wire (`'SHOPEE'`, 2026-12 captures), so the audit
+     * compares it case-insensitively. A FREE string here (the importer's status
+     * rule: a fourth token must parse).
+     * ⚠️ "Seller" is decided BEFORE Easy Return coverage, so the audit confirms it
+     * against the escrow amounts and never trusts it alone.
+     */
+    shipping_fee_responsibility: texto(),
+    /**
+     * The reason code behind the responsibility. ⚠️ The page types it int32
+     * 0…11, and the BR wire (2026-12 captures) sends a STRING token
+     * (`'SHIPPING_FEE_RESPONSIBILITY_REASON_<n>'`), which the old int-only
+     * schema silently read as `null`. So: an int (plain or quoted, `wireInt()`
+     * FIRST) reads as the int, any other string VERBATIM, anything else `null`.
+     * Nothing decides on it; it is diagnostics.
+     */
+    shipping_fee_responsibility_reason: z.union([wireInt(), z.string()]).nullable().catch(null),
+    is_refund_amount_adjusted: flag(),
+    is_partial_quantity_return: flag(),
   }),
 );
 /** What `get_return_detail` carries under `response`. */
@@ -5266,3 +5427,70 @@ export const shopeeGenerateKitImageSchema = wrappedOp(
   z.object({ kit_image: z.string() }).passthrough(),
 );
 export type ShopeeGenerateKitImage = z.infer<typeof shopeeGenerateKitImageSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                 Account health — metric sources (return audit)             */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * The response schema of `v2.account_health.get_metric_source_detail` — which
+ * ORDERS a seller metric counted this period. The path, the request shape, the
+ * guard, the metric ids and the page reader live in `accountHealth.ts`; this
+ * block only reads.
+ *
+ * ⚠️ Seen on the BR wire ONLY empty (2026-12 captures, all six metrics, three
+ * orders): `{ "metrics_id": N, "total_count": 0 }` with NO list key at all —
+ * which reads as `null` lists and an empty, complete page. A populated row has
+ * still never been seen, so its shape is read off the page: one `response` holding `total_count` and one list
+ * PER METRIC FAMILY (`nfr_order_list`, `cancellation_order_list`,
+ * `return_refund_order_list`, plus lists for metrics the audit does not read,
+ * which ride `.passthrough()`). So every list and every row is tolerant: a
+ * drifted row is a `null` in place (counted by the reader), a drifted list
+ * reads `null`, and neither ever costs the page.
+ *
+ * ⚠️ `.passthrough()`, the module default: a metric row carries an order id and
+ * Shopee's own classification — no buyer datum.
+ */
+
+/** One order a metric counted. The type fields are the page's int codes, verbatim. */
+export const shopeeMetricSourceOrderSchema = z
+  .object({
+    order_sn: z.preprocess(paraIdOpaco, z.string().min(1)),
+    /** NFR (metrics 3/88): 1 system cancellation · 2 seller cancellation · 3 return refund. */
+    non_fulfillment_type: wireInt().nullable().catch(null),
+    /** Cancellation (metrics 42/91): 1 system · 2 seller. */
+    cancellation_type: wireInt().nullable().catch(null),
+  })
+  .passthrough();
+export type ShopeeMetricSourceOrder = z.infer<typeof shopeeMetricSourceOrderSchema>;
+
+/** A metric's order list: per-ROW `null` sentinel, list-level `null` when unreadable. */
+function listaDeFonteDeMetrica() {
+  return z.array(shopeeMetricSourceOrderSchema.nullable().catch(null)).nullable().catch(null);
+}
+
+/** The inner payload of `get_metric_source_detail` — ONE page of one metric. */
+export const shopeeMetricSourceDetailPayloadSchema = z
+  .object({
+    /**
+     * The ECHO of the requested metric — diagnostics only, `.catch(null)`.
+     * ⚠️ The BR wire (2026-12 captures) spells the echo `metrics_id`, which rides
+     * `.passthrough()`; nothing reads either.
+     */
+    metric_id: wireInt().nullable().catch(null),
+    /**
+     * How many rows the metric holds this period — the PAGING TERMINATOR's
+     * bound. ⚠️ Unreadable ⇒ `null`, and the reader then stops on the first
+     * short page instead of trusting a number it could not read.
+     */
+    total_count: wireInt().nullable().catch(null),
+    nfr_order_list: listaDeFonteDeMetrica(),
+    cancellation_order_list: listaDeFonteDeMetrica(),
+    return_refund_order_list: listaDeFonteDeMetrica(),
+  })
+  .passthrough();
+export type ShopeeMetricSourceDetail = z.infer<typeof shopeeMetricSourceDetailPayloadSchema>;
+
+/** `GET /api/v2/account_health/get_metric_source_detail` — WRAPPED under `response`. */
+export const shopeeMetricSourceDetailSchema = wrappedOp(shopeeMetricSourceDetailPayloadSchema);
+export type ShopeeMetricSourceDetailEnvelope = z.infer<typeof shopeeMetricSourceDetailSchema>;

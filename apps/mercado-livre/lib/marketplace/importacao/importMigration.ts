@@ -20,6 +20,7 @@ import {
 import {
   estadoFromMlStatus,
   idLocalMercadoLivre,
+  isMigrationReportAbsent,
   itemSchema,
   ML_MULTIGET_MAX_IDS,
   MercadoLivreError,
@@ -477,7 +478,11 @@ export async function startUptinMigration(
     tx.create(
       opRef,
       operations.parse({
-        ...target,
+        // Named, never spread: the route hands in a WIDER object (it also
+        // carries integracaoId + itemId) and the receipt's write parse refuses
+        // unknown keys, which made every operator-started migration a 500.
+        produtoId: target.produtoId,
+        linkDocId: target.linkDocId,
         sellerUserId,
         attempt,
         claimedAt,
@@ -574,8 +579,7 @@ export async function startUptinMigration(
           await api.getMigrationLiveListing(itemId);
           return 'pendente';
         } catch (reportError) {
-          if (!(reportError instanceof MercadoLivreHttpError && reportError.status === 404))
-            throw reportError;
+          if (!isMigrationReportAbsent(reportError)) throw reportError;
         }
       } else if (!(err instanceof MercadoLivreReauthRequiredError)) {
         const result = await handleUptinMigration(deps, itemId, target);
@@ -643,11 +647,14 @@ export async function handleUptinMigration(
   try {
     report = await api.getMigrationLiveListing(itemId);
   } catch (err) {
-    if (err instanceof MercadoLivreHttpError && err.status === 404 && !hasMigrationTag) {
+    // ML is migrating (its own tag says so) but has not published the report
+    // yet: that is the normal middle of a migration, not a failure to retry.
+    if (isMigrationReportAbsent(err) && hasMigrationTag) return 'pendente';
+    if (isMigrationReportAbsent(err)) {
       if (claim) {
         if (claim.providerConfirmed) return 'pendente';
         if (!graceElapsed) return 'incerta';
-        // Read the source again after the report's 404. An items webhook may
+        // Read the source again after the report's absence. An items webhook may
         // have fetched its snapshot before Mercado Livre tagged the item.
         const freshItem = await api.getItem(itemId);
         verifySeller(deps, itemId, freshItem);

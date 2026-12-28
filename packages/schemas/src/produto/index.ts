@@ -23,6 +23,7 @@ export * from './collection/extraData'; // produtos/{id}/extraData (singleton)
 export * from './collection/estoque'; // produtos/{id}/estoques
 export * from './collection/historicoEstoque'; // produtos/{id}/estoques/{estId}/historicoEstoque
 export * from './collection/historicoModificacoes'; // produtos/{id}/historicoDeModificacoes
+export * from './collection/fotoReferencia'; // produtos/{id}/fotosReferencia (doc id = arquivo id)
 export * from './collection/subcollections'; // produtos/{id}/<marketplace link docs>
 export * from './collection/mercadoLivreLink'; // typed ML link-doc write shapes (not DomainSchemas)
 export * from './collection/shopeeLink'; // typed Shopee link-doc write shapes (not DomainSchemas)
@@ -57,6 +58,7 @@ export * from './pureLogic/estoqueDeposito'; // choose one stock record at the s
 export * from './pureLogic/kitUnidadeVendavel'; // repoint componentesKit at the sellable unit (#1398)
 export * from './pureLogic/dimensoes'; // box/bag estimator + the ProdutoMedidas shape it reads
 export * from './pureLogic/dimensoesKit'; // kit weight + box rollup (the ONE impl client & server share)
+export * from './pureLogic/padroesNovoProduto'; // what a new produto starts with (web "Novo produto" + MCP propor_produto)
 export * from './pureLogic/dimensoesPublicacaoMl'; // ML publish weight/box plan (#2358), shared by publish and the web ML tab
 export * from './pureLogic/volumePadrao'; // pedido weight + default Volume (the Frete tab and the LI importer share it)
 export * from './pureLogic/medidasEfetivasDoPedido'; // the pedido view of a kit-computed map (#2358): measures, refusals, boxless kits

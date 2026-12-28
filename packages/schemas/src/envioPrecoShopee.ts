@@ -173,8 +173,9 @@ export const envioPrecoShopeeSchema = z.object({
   planejamentoConcluido: z.boolean().default(false),
   /**
    * At most one plan page's listings — IDENTITIES only (see the header),
-   * refilled only when empty, and persisted after EVERY drained item so a
-   * retry resumes exactly where it stopped.
+   * refilled only when empty, and persisted at once after every SENT or failed
+   * listing, and at the latest at the end of a dispatch after skips — so a retry
+   * never repeats more than one landed send.
    */
   fila: z.array(envioPrecoShopeeFilaItemSchema).default(() => []),
   /** LISTINGS the plan produced (informational). */
@@ -209,7 +210,7 @@ export const envioPrecoShopeeSchema = z.object({
   failures: z.array(envioPrecoFailureSchema).default(() => []),
   /**
    * Row WRITES committed to the `relatorios` subcollection so far. Every writer
-   * ADDS to it and none writes back a copy: the per-item checkpoint commits
+   * ADDS to it and none writes back a copy: the drain's checkpoint commits
    * `FieldValue.increment(<its rows>)` (tier 0, root `CLAUDE.md` rule 7), and
    * the terminal transaction adds its one synthetic row to its own `tx.get`
    * snapshot — so a terminal stamp racing an in-flight item loses neither

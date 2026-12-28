@@ -15,6 +15,7 @@
  * A retried step queues again: within the same minute the task's name is the same and the queue
  * keeps one; later, a second send run finds what the first one wrote.
  */
+import type { Firestore } from 'firebase-admin/firestore';
 import { ORIGEM_TAREFA_ESTOQUE_LI, ORIGEM_TAREFA_PRECO_LI } from '@delfrance/schemas';
 
 import { FLUXO_LI, MODO_LI, decidirAlvo, lerValvula } from '../core/valvulas';
@@ -93,15 +94,23 @@ export async function tarefasDoFilhoLi(
   return { preco, estoque };
 }
 
+/**
+ * `true`: a produto with its own stock (not a kit its components count) and no stock record in any
+ * depósito; `null`: the produto is gone from the ERP.
+ */
+export async function semEstoqueNoErpLi(db: Firestore, produtoId: string): Promise<boolean | null> {
+  const produto = await lerProdutoEstoqueLi(db, produtoId);
+  if (produto === null) return null;
+  return !kitRestritoLi(produto) && !(await temEstoqueEmQualquerDepositoLi(db, produtoId));
+}
+
 async function estoqueDoFilhoLi(
   e: EntradaComMotorLi,
   produtoId: string,
 ): Promise<DesfechoDoFluxoLi> {
-  const produto = await lerProdutoEstoqueLi(e.db, produtoId);
-  if (produto === null) return 'sumiu';
-  if (!kitRestritoLi(produto) && !(await temEstoqueEmQualquerDepositoLi(e.db, produtoId))) {
-    return 'sem-estoque-no-erp';
-  }
+  const semEstoque = await semEstoqueNoErpLi(e.db, produtoId);
+  if (semEstoque === null) return 'sumiu';
+  if (semEstoque) return 'sem-estoque-no-erp';
   return enfileirarLi(() =>
     enfileirarTarefaEstoqueLi(e.deps.agendadorEstoque, e.deps.agoraMs, {
       contaId: e.doc.contaId,

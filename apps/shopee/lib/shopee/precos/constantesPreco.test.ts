@@ -1,6 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  SHOPEE_MODEL_MAX_PER_ITEM,
+  SHOPEE_UPDATE_PRICE_MAX_MODELS,
+} from '@delfrance/integrations-shopee';
 
 import {
   SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS,
@@ -35,7 +39,7 @@ afterEach(() => {
 });
 
 describe('a superfície do módulo', () => {
-  it('1 — exporta EXATAMENTE estes vinte nomes (os oito do PR 1 + os dez do job + os dois da ativação)', () => {
+  it('1 — exporta EXATAMENTE estes vinte e um nomes (os oito do PR 1 + os dez do job + os dois da ativação + o teto do anúncio)', () => {
     // O conjunto é o pino: vários agentes importam este módulo, e um nome que
     // aparece ou some sem decisão é o que se quer ver vermelho. As constantes do
     // job (a fila, os limites, os dois botões) chegaram com o seu consumidor,
@@ -50,6 +54,7 @@ describe('a superfície do módulo', () => {
       'ENVIO_PRECO_MAX_TENTATIVAS',
       'ENVIO_PRECO_ORFAO_MS',
       'FONTE_DE_VERIFICACAO_PRECO',
+      'MODELOS_POR_ANUNCIO_MAXIMO',
       'PARQUE_JITTER_MAX_S',
       'PRICE_LIST_SO_A_DIFERENCA',
       'SHOPEE_ENVIO_PRECO_MAX_PRODUTOS',
@@ -76,6 +81,19 @@ describe('a superfície do módulo', () => {
     ]) {
       expect(nomes, doJob).toContain(doJob);
     }
+  });
+});
+
+describe('o teto de modelos do ANÚNCIO', () => {
+  it('⚠️ é 100 — e não o tamanho de UMA chamada (50), que continua no pacote', () => {
+    expect(constantes.MODELOS_POR_ANUNCIO_MAXIMO).toBe(100);
+    expect(SHOPEE_UPDATE_PRICE_MAX_MODELS).toBe(50);
+  });
+
+  it('⚠️ é o MESMO número que a publicação usa, lido do pacote e nunca copiado', () => {
+    // Igualdade de VALOR não distingue uma cópia de uma referência: o texto sim.
+    expect(constantes.MODELOS_POR_ANUNCIO_MAXIMO).toBe(SHOPEE_MODEL_MAX_PER_ITEM);
+    expect(FONTE).toContain('export const MODELOS_POR_ANUNCIO_MAXIMO = SHOPEE_MODEL_MAX_PER_ITEM;');
   });
 });
 
@@ -260,10 +278,10 @@ describe('a ativação em produção — a válvula e o teto de variação', () 
     expect(valvulaPreco()).toMatchObject({ modo: 'on', canario: { tipo: 'todos' } });
   });
 
-  it('22 — PAR: o teto padrão é 50 % nos dois sentidos; um valor válido é lido como está', () => {
-    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '');
-    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '');
-    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 50, maxQuedaPct: 50 });
+  it('22 — PAR: por padrão só a QUEDA tem teto (50 %), a alta não tem nenhum; um valor válido é lido como está', () => {
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
     vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '20');
     vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '10');
     expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 20, maxQuedaPct: 10 });
@@ -273,13 +291,16 @@ describe('a ativação em produção — a válvula e o teto de variação', () 
     vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '0');
     vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '');
     expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
+    vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '20');
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '0');
+    expect(limitesDeVariacaoPreco()).toEqual({ maxAltaPct: 20, maxQuedaPct: null });
   });
 
-  it('24 — ⛔ QUASE-IGUAL: vazio, não inteiro e negativo caem no PADRÃO — um erro de digitação nunca remove a guarda', () => {
-    for (const bruto of ['', 'abc', '-5', '1.5']) {
+  it('24 — ⛔ QUASE-IGUAL: vazio, não inteiro e negativo caem no PADRÃO — um erro de digitação nunca remove o teto da QUEDA (nem inventa um para a alta)', () => {
+    for (const bruto of ['', '   ', 'abc', '-5', '1.5']) {
       vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', bruto);
       vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', bruto);
-      expect(limitesDeVariacaoPreco(), bruto).toEqual({ maxAltaPct: 50, maxQuedaPct: 50 });
+      expect(limitesDeVariacaoPreco(), bruto).toEqual({ maxAltaPct: null, maxQuedaPct: 50 });
     }
   });
 });

@@ -260,9 +260,12 @@ const INVENTARIO = {
     'W — CAMPOS_DIMENSOES_KIT only as the kit modification-history ignore list (a kit’s leftover stored five never produce a history row); no send, no write of the five',
   'apps/web/app/(app)/produtos/_components/VariationManager.tsx':
     'W — copies the parent’s five onto children / the sole member; no measurement columns',
-  'apps/web/app/(app)/produtos/_components/produtoFields.ts':
-    'W — form field definitions and PRODUTO_CREATE_DEFAULTS',
+  'apps/web/app/(app)/produtos/_components/produtoFields.ts': 'W — form field definitions',
   'apps/web/lib/produtos/revert.ts': 'W — Histórico restore field list',
+  'packages/schemas/src/produto/pureLogic/padroesNovoProduto.ts':
+    'W — PRODUTO_CREATE_DEFAULTS and medidasPadraoOmitidas: starting values for a NEW non-kit produto (web form + MCP propor_produto)',
+  'apps/web/app/(app)/produtos/revisoes/productProposal.ts':
+    'S — names the five only to mark a NEW non-kit proposal’s ERP defaults; skips kits',
   'packages/schemas/src/produto/pureLogic/familia.ts':
     'W — sole-member mirror copies the parent’s five (a kit member is itself a kit, so its copy is never read)',
   'apps/mercado-livre/lib/marketplace/anuncios/upSoleMemberWrite.ts':
@@ -286,6 +289,8 @@ const INVENTARIO = {
   'packages/schemas/src/produto/collection/produto.ts': 'S — the produto schema fields',
   'packages/schemas/src/produto/assistente.ts': 'S — assistant suggestion/confirmation schemas',
   'apps/functions/src/mcp/docs.ts': 'S — MCP field docs (say a kit’s values are computed)',
+  'apps/functions/src/mcp/missing.ts':
+    'S — advice text for the MCP agent: names which of the five a NEW product’s proposal input left out; skips kits, returns field names only and never a value',
   'packages/schemas/src/produto/pureLogic/mcpCamposPropostos.ts':
     'S — the input KEYS propor_produto / propor_alteracao_produto accept; MCP_PRODUTO_CAMPOS_DO_KIT lists the five as refused for a kit; reads no value',
   'apps/functions/src/produtos/assistente/sugestoes.ts':

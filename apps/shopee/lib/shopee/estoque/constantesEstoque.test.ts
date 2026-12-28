@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe('a superfície do módulo', () => {
-  it('1 — exporta EXATAMENTE estes trinta e seis nomes', () => {
+  it('1 — exporta EXATAMENTE estes trinta e sete nomes', () => {
     // O conjunto é o pino: `constantesEstoque.ts` é lido POR CAMINHO pelo
     // preflight do deploy e importado por doze módulos desta pasta, então um
     // nome que aparece ou some sem que ninguém decida é exatamente o que se
@@ -76,6 +76,7 @@ describe('a superfície do módulo', () => {
       'PAUSA_LOJA_H',
       'PAUSE_REENQUEUE_JITTER_MAX_S',
       'PROJECOES_EM_PARALELO',
+      'RECUSA_DESCONHECIDA_ESPERA_MIN',
       'SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS',
       'SHOPEE_STOCK_SEND_QUEUE',
       'SHOPEE_STOCK_SYNC_FLAG_ENV',
@@ -219,16 +220,16 @@ describe('os limites', () => {
   });
 
   it('11 — MAX_MODELOS_POR_TASK É a constante do PACOTE, não um 50 digitado aqui', () => {
-    // Os dois limites do pacote valem 50 hoje e são constantes SEPARADAS de
-    // propósito: um diz quantos modelos cabem numa chamada de estoque, o outro
-    // quantos modelos um anúncio pode ter. Igualdade de VALOR não distingue os
-    // dois enquanto o número coincidir — por isso a propriedade que importa é
-    // medida no texto: a atribuição vem do nome importado.
+    // São constantes SEPARADAS de propósito: uma diz quantos modelos cabem numa
+    // chamada de estoque (50), a outra quantos modelos um anúncio pode ter (100).
+    // Um anúncio acima da primeira vai em PARTES. Um 50 digitado aqui teria o
+    // mesmo VALOR — por isso a propriedade que importa é medida no texto: a
+    // atribuição vem do nome importado.
     expect(MAX_MODELOS_POR_TASK).toBe(SHOPEE_UPDATE_STOCK_MAX_MODELS);
     expect(MAX_MODELOS_POR_TASK).toBe(50);
     expect(FONTE).toContain('export const MAX_MODELOS_POR_TASK = SHOPEE_UPDATE_STOCK_MAX_MODELS;');
     expect(FONTE).not.toContain('SHOPEE_MODEL_MAX_PER_ITEM');
-    expect(SHOPEE_UPDATE_STOCK_MAX_MODELS).toBe(SHOPEE_MODEL_MAX_PER_ITEM); // hoje coincidem
+    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBeGreaterThan(MAX_MODELOS_POR_TASK);
   });
 
   it('12 — ⛔ o texto deste módulo NUNCA nomeia o limite de lote da DESLISTAGEM', () => {

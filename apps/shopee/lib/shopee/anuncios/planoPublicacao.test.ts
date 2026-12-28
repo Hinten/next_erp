@@ -636,7 +636,58 @@ describe('passosDoLegDeModelos — a ONE derivação que o dry run e o aplicador
     ]);
   });
 
-  it('⚠️ na ação init os novos vão DENTRO do init — nunca um add_model separado', () => {
+  it('⚠️ mais modelos do que uma chamada leva: um passo por PARTE, com uma leitura entre duas', () => {
+    const novos = (n: number) =>
+      Array.from({ length: n }, (_, i) => modeloMontado(`p-${String(i)}`, [i]));
+    const vivos = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ model_id: 2000458802 + i, tier_index: [i] }));
+
+    expect(
+      passosDoLegDeModelos(planoDeModelos({ acao: 'init', novos: novos(100) }), 1, false),
+    ).toEqual([
+      { tipo: 'init_tier_variation', tiers: 1, modelos: 50 },
+      { tipo: 'get_model_list' },
+      { tipo: 'add_model', modelos: 50 },
+      { tipo: 'get_model_list' },
+    ]);
+    expect(
+      passosDoLegDeModelos(
+        planoDeModelos({
+          acao: 'update',
+          modelList: vivos(49),
+          novos: novos(51),
+          atualizarSku: vivos(49).map(({ model_id }) => ({ model_id, model_sku: 'S' })),
+        }),
+        1,
+        true,
+      ),
+    ).toEqual([
+      { tipo: 'get_model_list' },
+      { tipo: 'update_tier_variation', modelos: 49 },
+      { tipo: 'add_model', modelos: 50 },
+      { tipo: 'get_model_list' },
+      { tipo: 'add_model', modelos: 1 },
+      { tipo: 'update_model', modelos: 49 },
+      { tipo: 'get_model_list' },
+    ]);
+    // ⛔ update_tier_variation NUNCA é dividido: ele troca a lista inteira.
+    const de100 = passosDoLegDeModelos(
+      planoDeModelos({
+        acao: 'update',
+        modelList: vivos(100),
+        atualizarSku: vivos(100).map(({ model_id }) => ({ model_id, model_sku: 'S' })),
+      }),
+      1,
+      true,
+    );
+    expect(de100.filter((p) => p.tipo !== 'get_model_list')).toEqual([
+      { tipo: 'update_tier_variation', modelos: 100 },
+      { tipo: 'update_model', modelos: 50 },
+      { tipo: 'update_model', modelos: 50 },
+    ]);
+  });
+
+  it('⚠️ na ação init, os novos que cabem numa chamada vão DENTRO do init — nunca um add_model separado', () => {
     const plano = planoDeModelos({
       acao: 'init',
       novos: [modeloMontado(FILHO_A, [0]), modeloMontado(FILHO_B, [1])],

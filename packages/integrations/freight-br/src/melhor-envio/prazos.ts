@@ -66,12 +66,13 @@ export type OperacaoMelhorEnvio = keyof typeof PRAZO_ME_MS;
 export const PRAZO_ME_TOKEN_MS = 20_000;
 
 /**
- * The longest a `comprar` run can spend waiting on Melhor Envio: the FRESH-buy
- * path (`addToCart` resolves the drop-off agency with `listServices` +
+ * The longest a `comprar` run can spend waiting on Melhor Envio: a buy that
+ * REPLACES a cancelled or expired label — one `getOrder` on the old label, then
+ * the whole fresh-buy path (`addToCart` resolves the drop-off agency with `listServices` +
  * `listAgencies` before the cart POST, then checkout → generate → print → the
  * final `getOrder`) plus one token refresh — `getOrRefreshAccessToken` refreshes
- * at most once per run. The resume path swaps the three cart calls for one
- * `getOrder`, so it is strictly shorter.
+ * at most once per run. A first buy skips the opening `getOrder`, and a resume
+ * skips the three cart calls, so both are strictly shorter.
  *
  * Exported so the bound can be held against the backend's request ceiling
  * (`apps/melhor-envio/lib/freight/prazos.test.ts`) — a run that could outlive
@@ -79,6 +80,7 @@ export const PRAZO_ME_TOKEN_MS = 20_000;
  */
 export const DURACAO_MAXIMA_COMPRAR_MS =
   PRAZO_ME_TOKEN_MS +
+  PRAZO_ME_MS.getOrder +
   PRAZO_ME_MS.listServices +
   PRAZO_ME_MS.listAgencies +
   PRAZO_ME_MS.addToCart +

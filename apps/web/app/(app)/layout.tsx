@@ -9,6 +9,7 @@ import { useRequireAuth } from '@/lib/auth';
 import { SavedDeletionProvider } from '@/lib/auth/SavedDeletionProvider';
 import { SidebarNav } from './_components/SidebarNav';
 import { ClearCacheButton } from './_components/ClearCacheButton';
+import { DebugBadge } from './_components/DebugBadge';
 import { TenantBadge } from './_components/TenantBadge';
 import { ColorSchemeToggle } from './_components/ColorSchemeToggle';
 import { AvisosBell } from './_components/AvisosBell';
@@ -53,6 +54,7 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
             <Link href="/inicio" style={{ color: 'inherit', textDecoration: 'none' }}>
               <Title order={4}>Delfrance</Title>
             </Link>
+            <DebugBadge />
             <TenantBadge />
           </Group>
           <Group gap="xs">

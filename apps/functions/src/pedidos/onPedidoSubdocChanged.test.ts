@@ -116,6 +116,7 @@ describe('incidenteHistorySource', () => {
       'timestamp',
       'ultimaModificacao',
       'relogioProvedorUs',
+      'auditoriaDevolucao',
     ]);
     expect(incidenteHistorySource.root).toBe(PEDIDO_HISTORY_ROOT);
     expect(incidenteHistorySource.requireParentExists).toBeFalsy();
@@ -138,6 +139,29 @@ describe('incidenteHistorySource', () => {
       path: 'pedidos/ped1/incidentes/inc1',
       subcolecao: 'incidentes',
       docId: 'inc1',
+    });
+    expect(entry).toBeNull();
+  });
+
+  it('drops a re-check of a devolução audit, whatever it changed in the block', () => {
+    const antes = {
+      origem: 99,
+      tipo: 'o',
+      subtipo: 'auditoria-devolucao',
+      externalId: 'entrada1',
+      auditoriaDevolucao: { status: 'pendente', tentativas: 0, conferidoEmUs: null },
+    };
+    const entry = buildModificationEntry({
+      ...ENTRY_BASE,
+      before: antes,
+      after: {
+        ...antes,
+        auditoriaDevolucao: { status: 'concluida', tentativas: 1, conferidoEmUs: 5 },
+      },
+      ignore: incidenteHistorySource.ignoreFields,
+      path: 'pedidos/ped1/incidentes/auditoria-devolucao-entrada1',
+      subcolecao: 'incidentes',
+      docId: 'auditoria-devolucao-entrada1',
     });
     expect(entry).toBeNull();
   });

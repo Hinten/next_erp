@@ -229,7 +229,8 @@ the key pair. The two ordered reads in point 3 need the same kind of twin:
   import (the window's downtime budget) and on every write while it lives.
 - Lifetime: tied to its group twin. #1896 deletes both, except
   `produtolojaintegrada`'s twin, which stays as long as its permanent group
-  index.
+  index, and `prodAmazon`'s twin, a `PERMANENTES` row in
+  `src/keyWalks.indexes.test.ts` that stays after its group index goes.
 
 **B. Delete the migration-only group key indexes before go-live.** That means
 moving the group half of #1896 from "after the cutover" to the window's last

@@ -511,6 +511,50 @@ describe('buildPrecoDrafts — price source + skip ladder', () => {
     expect(res.skips[0]?.code).toBe('ANUNCIO_REMOVIDO');
   });
 
+  // The first production dry run (2026-12-21): five links already stored as
+  // `estado 'c'` sat on produtos that kept ANOTHER live listing, so each was
+  // planned, re-fetched, and answered 404 → a GET_PRODUTO_ERROR falha per run.
+  it("estado 'c' (closed) → ANUNCIO_ENCERRADO, a live sibling still drafts", () => {
+    const res = buildPrecoDrafts(
+      familyRow({
+        links: [
+          linkRow({ estado: 'c', status: null }),
+          linkRow({ linkDocId: 'link2', id: 'MLB222', estado: 'pa', status: 'paused' }),
+        ],
+      }),
+      OPTS,
+    );
+    expect(res.skips).toEqual([
+      {
+        itemId: 'MLB111',
+        produtoId: 'PROD',
+        code: 'ANUNCIO_ENCERRADO',
+        linkDocId: 'link1',
+        precoAnterior: null,
+      },
+    ]);
+    expect(res.drafts).toEqual([
+      {
+        kind: 'item',
+        itemId: 'MLB222',
+        produtoId: 'PROD',
+        variacaoProdutoId: null,
+        linkDocId: 'link2',
+        preco: 10,
+      },
+    ]);
+  });
+
+  // Near-miss: the rung keys on the derived estado `'c'` ALONE. A paused
+  // listing (`'pa'`) takes price updates and must still draft, and so must an
+  // `'E'` one — that latch is the STOCK sender's verdict on its own payload,
+  // and saying nothing about the price is exactly why it must not skip here.
+  it.each(['pa', 'E'])("estado '%s' is NOT closed — still drafts", (estado) => {
+    const res = buildPrecoDrafts(familyRow({ links: [linkRow({ estado })] }), OPTS);
+    expect(res.skips).toEqual([]);
+    expect(res.drafts).toHaveLength(1);
+  });
+
   it('the STORED status never gates the plan (fresh-GET gate at send time)', () => {
     const res = buildPrecoDrafts(
       familyRow({ links: [linkRow({ status: 'closed', sub_status: ['deleted'] })] }),

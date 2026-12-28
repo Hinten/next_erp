@@ -24,7 +24,7 @@ function resolver(over: Partial<AgencyResolverApi> = {}): AgencyResolverApi {
 }
 
 describe('pickAgency', () => {
-  it('returns the first (nearest) agency, or null when empty', () => {
+  it('returns the first agency, or null when empty', () => {
     expect(pickAgency([{ id: 195 }, { id: 196 }] as Agency[])?.id).toBe(195);
     expect(pickAgency([])).toBeNull();
   });
@@ -41,7 +41,7 @@ describe('companyForService', () => {
 describe('ensureCartAgency', () => {
   const jadlogCart = { service: 3, from: { state_abbr: 'RS', city: 'Caxias do Sul' } };
 
-  it('injects the nearest agency for a drop-off carrier (Jadlog)', async () => {
+  it('injects the first agency for a drop-off carrier (Jadlog)', async () => {
     const api = resolver();
     const out = (await ensureCartAgency(api, jadlogCart)) as typeof jadlogCart & {
       agency?: number;

@@ -255,18 +255,31 @@ export type InvoiceErrorClassification =
   | { kind: 'reauth' } // dead credential — log, never retry
   | { kind: 'deterministic'; code: string | null }; // ML rejected the XML — log + stamp the frete
 
-/** ML error codes that are transient despite arriving as a 4xx. */
+/**
+ * ML error codes that are transient despite arriving as a 4xx.
+ *
+ * `unexpected_error_post_biller` is ML's billing service failing on its own
+ * side, wrapped as `400 "The file has invalid xml"`. Seen live on 2026-12-21
+ * 00:05Z, when ML released a batch of held (`buffered`) shipments at once: one
+ * of nine uploads in the same second got it, and its signed nfeProc had the
+ * same structure as the eight ML accepted. As a deterministic error it stamped
+ * the frete `error` with no retry, so the shipment stayed in `invoice_pending`
+ * until someone re-sent the note by hand. As a transient the queue retries it
+ * (~30 min window); if ML keeps refusing, the final attempt still stamps the
+ * frete, because the upload itself was attempted.
+ */
 const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
   'shipment_already_being_processed',
   'internal_error',
+  'unexpected_error_post_biller',
 ]);
 
 /**
  * Classify an invoice-POST failure. Exported so tests pin the table:
  *  - `shipment_invoice_already_saved` → ja-enviado (idempotent success);
  *  - 429 (plain rethrow — the queue's min backoff covers it, no pause doc),
- *    any 5xx, `shipment_already_being_processed`/`internal_error`, network →
- *    transient;
+ *    any 5xx, `shipment_already_being_processed`/`internal_error`/
+ *    `unexpected_error_post_biller`, network → transient;
  *  - 401 / MercadoLivreReauthRequiredError → reauth;
  *  - every other 4xx (duplicated_fiscal_key, invalid_nfe_cstat,
  *    wrong_invoice_date, wrong_receiver_*, nfe_order_value_divergence,

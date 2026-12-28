@@ -34,9 +34,11 @@ type CartWithAgency = CartInsertRequest & {
 };
 
 /**
- * Pick the drop-off agency to use. ME returns agencies ordered by proximity to
- * the queried location, so the first is the nearest — good enough for
- * auto-select. (The buy modal's picker prefills this same choice, visibly.)
+ * Pick the drop-off agency to use: the FIRST of the list, an arbitrary one.
+ * Melhor Envio documents no order for it, and the query carries only UF and city,
+ * so it is not "the nearest". A last resort, for a buy that could not list the
+ * agencies: the buy modal sends the integração's default (`agenciasPadrao`) or
+ * shows this same choice under a warning.
  */
 export function pickAgency(agencies: readonly Agency[]): Agency | null {
   return agencies[0] ?? null;

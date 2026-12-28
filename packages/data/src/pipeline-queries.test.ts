@@ -107,6 +107,105 @@ describe('isPipelineSupported', () => {
   });
 });
 
+describe('buildPipeline fanOut', () => {
+  type Op = [name: string, ...args: unknown[]];
+  interface Recorded {
+    ops: Op[];
+  }
+
+  /** Immutable like the SDK's pipelines, so each union branch keeps its own stages. */
+  function record(ops: Op[]): Recorded {
+    const stage =
+      (name: string) =>
+      (...args: unknown[]) =>
+        record([...ops, [name, ...args]]);
+    return Object.assign(
+      { ops },
+      Object.fromEntries(
+        ['where', 'sort', 'limit', 'select', 'search', 'union'].map((name) => [name, stage(name)]),
+      ),
+    );
+  }
+
+  const db = {
+    pipeline: () => ({
+      collection: (path: string) => record([['collection', path]]),
+      documents: (paths: string[]) => record([['documents', paths]]),
+    }),
+  } as unknown as Firestore;
+
+  const seller = (value: string[]) =>
+    ({ field: 'vendedor', op: 'in', value, fanOut: true }) as const;
+  const page = {
+    collection: 'pedidos',
+    filters: [{ field: 'ehSaida', op: 'eq', value: true }],
+    orderBy: [{ field: 'timestamp', direction: 'desc' }],
+    limit: 50,
+  } satisfies Parameters<typeof buildPipeline>[1];
+
+  const ops = (spec: Partial<Parameters<typeof buildPipeline>[1]>) =>
+    (buildPipeline(db, { ...page, ...spec }) as unknown as Recorded).ops;
+  const names = (list: Op[]) => list.map(([name]) => name);
+  const eq = (name: string, r: unknown) => ({
+    kind: 'equal',
+    l: expect.objectContaining({ name }),
+    r,
+  });
+
+  it('reads one sorted, limited equality branch per value, then ranks the merged rows', () => {
+    const result = ops({ predicate: seller(['documents/u/1', 'u/1']), select: ['numero'] });
+    expect(names(result)).toEqual([
+      'collection',
+      'where',
+      'where',
+      'sort',
+      'limit',
+      'union',
+      'sort',
+      'select',
+      'limit',
+    ]);
+    expect(result[1]).toEqual(['where', eq('ehSaida', true)]);
+    expect(result[2]).toEqual(['where', eq('vendedor', 'documents/u/1')]);
+    const other = (result[5]![1] as Recorded).ops;
+    expect(names(other)).toEqual(['collection', 'where', 'where', 'sort', 'limit']);
+    expect(other[1]).toEqual(['where', eq('ehSaida', true)]);
+    expect(other[2]).toEqual(['where', eq('vendedor', 'u/1')]);
+    for (const limit of [result[4], result.at(-1), other[4]]) expect(limit).toEqual(['limit', 50]);
+  });
+
+  it('keeps the other conditions in every branch, through nested ANDs', () => {
+    const estado = { field: 'estado', op: 'in', value: ['pago', 'finalizado'] } as const;
+    const result = ops({ predicate: { and: [{ and: [estado, seller(['a', 'b'])] }] } });
+    const branch = (value: string) => [
+      'where',
+      { kind: 'and', xs: [expect.objectContaining({ kind: 'in' }), eq('vendedor', value)] },
+    ];
+    expect(result[2]).toEqual(branch('a'));
+    expect((result[5]![1] as Recorded).ops[2]).toEqual(branch('b'));
+  });
+
+  it('never repeats a branch, because union keeps duplicate rows', () => {
+    const result = ops({ predicate: seller(['a', 'a']) });
+    expect(names(result)).toEqual(['collection', 'where', 'where', 'sort', 'limit']);
+    expect(result[2]).toEqual(['where', eq('vendedor', 'a')]);
+  });
+
+  it.each<[string, Partial<Parameters<typeof buildPipeline>[1]>]>([
+    ['without the marker', { predicate: { field: 'vendedor', op: 'in', value: ['a', 'b'] } }],
+    ['under an OR', { predicate: { or: [seller(['a', 'b']), seller(['c'])] } }],
+    ['without a sort', { predicate: seller(['a', 'b']), orderBy: [] }],
+    ['without a limit', { predicate: seller(['a', 'b']), limit: undefined }],
+    ['over an id set', { predicate: seller(['a', 'b']), idIn: ['x'] }],
+    ['over a text search', { predicate: seller(['a', 'b']), textSearch: { query: 'x' } }],
+    ['with no value', { predicate: seller([]) }],
+  ])('keeps one membership query %s', (_, spec) => {
+    const result = ops(spec);
+    expect(names(result)).not.toContain('union');
+    expect(JSON.stringify(result)).toContain('"kind":"in"');
+  });
+});
+
 describe('buildPipeline', () => {
   it('applies a typed AND/OR tree before projection and pagination', () => {
     const { db, stage } = makeDb(true);

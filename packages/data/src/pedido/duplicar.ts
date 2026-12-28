@@ -83,50 +83,44 @@ export const DUPLICAR_PEDIDO_STRIP_KEYS = [
 ] as const;
 
 /**
- * The `freteInicial` sub-fields describing the origin's QUOTE, LABEL and
- * CARRIER PROGRESS rather than "how do we ship this" — stripped so schema
- * defaults refill them to `null` (`estado` has no default and is reset to
- * `iniciado` explicitly).
- *
- * ⚠️ Keep in step with the `onIntegracaoChange` reset in `FreteTab.tsx`, which
- * clears the same surface when the operator swaps the freight integração and
- * tells them the previous etiqueta and cotação were unlinked — cote e compre
- * novamente. That list is this codebase's own definition of "this block is no
- * longer a live quote", and a duplicate is at least as far from one as an
- * integração swap: none of these values describes the new pedido.
+ * The `freteInicial` sub-fields describing the origin's SHIPMENT, LABEL, COST
+ * and CARRIER DATES rather than "how do we ship this" — stripped from every
+ * duplicate so schema defaults refill them to `null` (`estado` has no default
+ * and is reset to `iniciado` explicitly).
  *
  *  - `codRastreio` / `externalId` / `printLabelId` — the origin's shipment and
  *    label. `/pedidos` renders the tracking code with a copy button.
- *  - `valorCobrado` / `custoCalculado` / `custoFinal` — the origin's freight
- *    money, and NOT inert: `derivePedidoTotals` reads
- *    `custoCalculado ?? custoFinal` and `valorCobrado`, so a stale quote would
- *    silently become the duplicate's `valorCobrado` — the field backing the
- *    `/pedidos` server-side `orderBy`, its currency-range filter, and the
- *    payment-coverage rule in `pedidoPageIssues`.
+ *  - `custoCalculado` / `custoFinal` — what the origin's label cost US. A new
+ *    label is priced when it is quoted or bought.
  *  - `prazoDespacho` / `dataEntrega` / `dataPrevisaoEntrega` — the origin's
  *    carrier dates. `/pedidos` has a sortable "Expedição" column on
  *    `freteInicial.prazoDespacho` and the printed order sheet renders an
  *    overdue marker, so a fresh draft would enter the dispatch queue already
  *    late.
- *  - `externalOption*` — the origin's selected shipping option, its selection
- *    moment, and (for a Melhor Envio buy) the resolved `.agency` blob.
+ *  - `externalOptionSelectionDate` — the moment the origin's option was picked.
  *  - `ultimaModificacao` / `timestamp` — the block's own stamps, including the
  *    freshness watermark the ML shipment merge gates on.
  *
  * Everything NOT listed here carries through: modalidade, transportadora,
  * veículo, reboques, vagão, balsa, volumes, `valor_assegurado`, `maoPropria`,
  * `avisoRecebimento`, `ehReverso`, `prazoExtra`, endereço de entrega and
- * recebedor — the operator's shipping intent, which a duplicate keeps.
+ * recebedor — the operator's shipping intent, which a duplicate keeps — and:
+ *
+ *  - `valorCobrado`, the freight the CUSTOMER is charged. A duplicate is the
+ *    same order placed again, and `derivePedidoTotals` adds this to the pedido's
+ *    own total, so clearing it made the copy cheaper than its origin.
+ *  - the chosen shipping service, unless a marketplace owned the block — see
+ *    {@link FRETE_SERVICO_KEYS}.
+ *
+ * ⚠️ Deliberately NARROWER than the `onIntegracaoChange` reset in
+ * `FreteTab.tsx`: there the operator moved to another integração, so the service
+ * no longer exists; here the integração is the same one and it still does.
  */
 export const FRETE_QUOTE_RESET_KEYS = [
   'externalId',
   'printLabelId',
-  'externalOptionId',
-  'externalOptionData',
-  'externalOptionIntegracao',
   'externalOptionSelectionDate',
   'codRastreio',
-  'valorCobrado',
   'custoCalculado',
   'custoFinal',
   'prazoDespacho',
@@ -135,6 +129,45 @@ export const FRETE_QUOTE_RESET_KEYS = [
   'ultimaModificacao',
   'timestamp',
 ] as const;
+
+/**
+ * The chosen shipping service: its id, the freight tipo that named it, and what
+ * describes it. KEPT on a duplicate, because the label flow needs
+ * `externalOptionId` to buy at all. On a pedido imported from Loja Integrada it
+ * is no quote but the service the CUSTOMER chose, routed through the conta's
+ * Mapeamento do Frete, and `externalOptionData` holds the method they picked (the
+ * mapa key a pedido still on the conta's doc is routed by). Clearing the three
+ * left the copy pointing at Melhor Envio with no service, found out only at the
+ * checkout.
+ *
+ * Stripped only when the origin's block was marketplace-owned: that option is
+ * the marketplace's, and a kept block tipo would lock the copy's Frete tab.
+ */
+export const FRETE_SERVICO_KEYS = [
+  'externalOptionId',
+  'externalOptionIntegracao',
+  'externalOptionData',
+] as const;
+
+/**
+ * The `externalOptionData` keys that say WHICH service it is: a Loja Integrada
+ * `forma_envio` (`id`, `code`, `nome`, `tipo`) or a Melhor Envio option (`id`,
+ * `name`, `company`). An allow-list, because the rest belongs to the origin: the
+ * quoted price and delivery time, the packages, and the `agency` its label was
+ * bought for.
+ */
+const SERVICO_IDENTIDADE_KEYS = ['id', 'code', 'nome', 'tipo', 'name', 'company'] as const;
+
+/** {@link SERVICO_IDENTIDADE_KEYS} of a stored option, or `null` when it has none. */
+function identidadeDoServico(dados: unknown): Record<string, unknown> | null {
+  if (dados == null || typeof dados !== 'object' || Array.isArray(dados)) return null;
+  const origem = dados as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of SERVICO_IDENTIDADE_KEYS) {
+    if (origem[key] !== undefined) out[key] = origem[key];
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
 
 /**
  * Per-line keys the clone must not inherit. `ensureUniqueId` is the Mercado
@@ -166,11 +199,12 @@ function cloneItens(itens: unknown): unknown {
 }
 
 /**
- * Reset the origin's `freteInicial` to a fresh, unquoted block: strip
- * {@link FRETE_QUOTE_RESET_KEYS} and restart `estado`.
+ * Reset the origin's `freteInicial` to a block nothing was shipped on yet: strip
+ * {@link FRETE_QUOTE_RESET_KEYS}, keep the chosen service reduced to its identity
+ * ({@link FRETE_SERVICO_KEYS}) and restart `estado`.
  *
- * When the origin's freight was MARKETPLACE-OWNED the two integração refs go
- * too. Without that the duplicate's Frete tab is a dead end: `FreteTab`
+ * When the origin's freight was MARKETPLACE-OWNED the service and the two
+ * integração refs go too. Without that the duplicate's Frete tab is a dead end: `FreteTab`
  * resolves `int_frete.tipo` from `integracaoFreteOuterRef` and, for a
  * marketplace tipo, `isFreteMarketplaceOwned` locks the modalidade, endereço,
  * recebedor, status AND the `IntegracaoFreteSelect` itself while rendering the
@@ -192,10 +226,11 @@ function cloneItens(itens: unknown): unknown {
  * `int_frete` ref, so those refs go here too (a migrated legacy one's
  * FreteShopee ref goes as well — its block is `'shopee'` too; a ref-less one
  * has none to drop); a Loja Integrada pedido carries a null block tipo and
- * keeps its ref to the conta's freight doc — a ROUTER, not an owner, whose
- * Frete tab renders a read-only body but leaves the header and the integração
- * picker to the estado lock, so the duplicate (back at `iniciado`) is
- * re-pointed there.
+ * keeps its ref and its service. When that ref is still the conta's freight doc
+ * — a ROUTER, not an owner — the Frete tab renders a read-only body but leaves
+ * the header and the integração picker to the estado lock, so the duplicate
+ * (back at `iniciado`) can be re-pointed there, or routed once paid by the
+ * customer's method it still carries.
  */
 function resetFreteInicial(freteInicial: unknown): unknown {
   if (freteInicial == null || typeof freteInicial !== 'object') return freteInicial;
@@ -207,8 +242,11 @@ function resetFreteInicial(freteInicial: unknown): unknown {
   delete frete.pacotes;
   delete frete.rastreiosPacotes;
   if (marketplaceOwned) {
+    for (const key of FRETE_SERVICO_KEYS) delete frete[key];
     delete frete.integracaoFreteOuterRef;
     delete frete.integracaoTargetOuterRef;
+  } else {
+    frete.externalOptionData = identidadeDoServico(frete.externalOptionData);
   }
   frete.estado = ESTADO_FRETE.iniciado;
   return frete;

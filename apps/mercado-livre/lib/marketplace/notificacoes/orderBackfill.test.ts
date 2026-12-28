@@ -370,9 +370,10 @@ describe('runOrderBackfillSweep — happy path', () => {
     expect(enqueue).toHaveBeenNthCalledWith(2, syntheticPayload(1002, 111));
     expect(enqueue.mock.calls[0]).toHaveLength(1);
 
-    // Cursor = max order.last_updated in µs; lastError cleared.
+    // Drained window → the cursor is the tick's own clock, not the newest
+    // `last_updated` returned; lastError cleared.
     expect(db.docs(BACKFILL_PATH).get('INT-A')).toEqual({
-      cursorUs: Date.parse('2026-07-24T11:00:00.000Z') * 1000,
+      cursorUs: NOW_US,
       lastSweepAtUs: NOW_US,
       lastError: null,
     });
@@ -433,6 +434,42 @@ describe('runOrderBackfillSweep — happy path', () => {
       lastError: null,
     });
   });
+
+  it('an order whose last_updated lags the search date is not enqueued again on every tick', async () => {
+    // Production, 2026-12-22: ML matched orders on `date_last_updated` while the
+    // rows still carried an older `last_updated`. A cursor taken from the rows
+    // stood still, so each tick re-enqueued everything touched since.
+    const db = new FakeDb();
+    seedConta(db, 'INT-A', 111);
+    const TICK_US = 15 * 60 * 1_000_000;
+    const inicioUs = NOW_US - TICK_US;
+    db.seed(BACKFILL_PATH, 'INT-A', {
+      cursorUs: inicioUs,
+      lastSweepAtUs: inicioUs,
+      lastError: null,
+    });
+    // What the search filters on vs what the row says.
+    const tocadoEmUs = NOW_US - 6 * 60 * 1_000_000;
+    const lento = order(3001, new Date((inicioUs - TICK_US) / 1000).toISOString());
+    const searchOrders = vi.fn(async (params: SearchParams) => {
+      const fromUs = Date.parse(String(params['order.date_last_updated.from'])) * 1000;
+      return tocadoEmUs >= fromUs ? page([lento], 1) : page([], 0);
+    });
+    wireApi(searchOrders);
+    const { scheduler, enqueue } = makeScheduler();
+
+    const porTick: number[] = [];
+    for (const tick of [0, 1, 2]) {
+      const result = await runOrderBackfillSweep(db as unknown as Firestore, {
+        scheduler,
+        nowMs: NOW_MS + (tick * TICK_US) / 1000,
+      });
+      porTick.push(result.contas[0]?.enqueued ?? -1);
+    }
+
+    expect(porTick).toEqual([1, 0, 0]);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('runOrderBackfillSweep — pagination', () => {
@@ -467,7 +504,7 @@ describe('runOrderBackfillSweep — pagination', () => {
       error: null,
     });
     expect(db.docs(BACKFILL_PATH).get('INT-A')).toEqual({
-      cursorUs: Date.parse('2026-07-24T03:00:00.000Z') * 1000,
+      cursorUs: NOW_US,
       lastSweepAtUs: NOW_US,
       lastError: null,
     });
@@ -549,7 +586,7 @@ describe('runOrderBackfillSweep — per-conta failure isolation', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith(syntheticPayload(2001, 222));
     expect(db.docs(BACKFILL_PATH).get('INT-B')).toEqual({
-      cursorUs: Date.parse('2026-07-24T10:30:00.000Z') * 1000,
+      cursorUs: NOW_US,
       lastSweepAtUs: NOW_US,
       lastError: null,
     });

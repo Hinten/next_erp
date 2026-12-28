@@ -24,8 +24,8 @@
  * ⚠️ **Three different 50s now exist in this channel** and they are three
  * constants on purpose: how many models one `update_stock` call may carry (the
  * WIRE's, {@link MAX_MODELOS_POR_TASK}, imported from the package and never
- * copied), how many models an item may hold at all (the package's create-side
- * bound), and how many produtos ONE manual request may ask for
+ * copied), how many models one CREATE call may carry (the package's; the item
+ * itself may hold 100), and how many produtos ONE manual request may ask for
  * ({@link SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS}, ours). A fourth — the package's
  * batch cap for the DELIST operation — is a fourth thing again, belongs to step
  * 11's surface, and nothing under this folder may read it; a test asserts this
@@ -168,6 +168,23 @@ export function promocaoRetryMin(): number {
 }
 
 /**
+ * How long a listing refused with a code nobody taught us (arm K) stays skipped
+ * before a sweep may ask Shopee again, in MINUTES.
+ *
+ * ⚠️ A deadline and never a state fingerprint: an unknown code does not say the
+ * listing's state caused it. BR production, 2026-12-21: one
+ * `product.error_internal` hiccup latched a live `NORMAL` listing out of every
+ * sweep, the monthly reconciliação included, because no reading of a healthy
+ * listing was ever going to move.
+ *
+ * Short on purpose: a movement skipped inside the wait is re-read only by the
+ * next daily sweep, so the wait has to be over by then. A refusal that is really
+ * permanent costs one call per movement, at most one an hour. A listing whose
+ * stock never moves again waits for the monthly reconciliação.
+ */
+export const RECUSA_DESCONHECIDA_ESPERA_MIN = 60;
+
+/**
  * The manual push's budget, in milliseconds — an ELAPSED-clock bound.
  *
  * It sits BELOW the App Hosting request ceiling on purpose, so the thing that
@@ -275,8 +292,8 @@ export const SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS = 50;
  * ⚠️ Re-exported from the package, never re-typed. It is a bound the WIRE
  * states, and a local copy is how two numbers drift: the copy compiles, passes
  * every test, and only diverges the day the page changes. It is deliberately a
- * DIFFERENT constant from the package's create-side "models per item" cap even
- * though both read 50 today.
+ * DIFFERENT constant from the package's "models per item" cap, which is 100: a
+ * listing past 50 is sent in more than one task.
  */
 export const MAX_MODELOS_POR_TASK = SHOPEE_UPDATE_STOCK_MAX_MODELS;
 

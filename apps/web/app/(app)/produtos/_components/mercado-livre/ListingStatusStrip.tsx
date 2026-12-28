@@ -1,6 +1,7 @@
 'use client';
 
-import { Alert, Anchor, Badge, Button, Group, List, Stack, Text } from '@mantine/core';
+import { useState } from 'react';
+import { Alert, Anchor, Badge, Button, Group, Image, List, Stack, Text } from '@mantine/core';
 import {
   ESTADO_PUBLICACAO_ML,
   ESTADO_PUBLICACAO_ML_LABELS,
@@ -17,14 +18,19 @@ import {
 import { splitCausas, textoDaCausa } from '@/lib/mercado-livre/listingCausas';
 import {
   corDaModeracao,
+  fotoDaEvidencia,
   moderacaoNaoConsultada,
   moderacoesDoLink,
   secoesLabel,
   severidadeModeracao,
+  type FotoDaEvidencia,
 } from '@/lib/mercado-livre/listingModeracoes';
 
 /** How many `evidencias` are worth showing before the list stops being read. */
 const MAX_EVIDENCIAS_VISIVEIS = 3;
+
+/** Side of an evidence thumbnail, in px. */
+const TAMANHO_MINIATURA = 64;
 
 /** Badge colour per old-shape estado code. */
 const ESTADO_COLORS: Record<EstadoPublicacaoMl, string> = {
@@ -90,6 +96,84 @@ export interface ListingStatusStripProps {
    * which is the pre-existing behaviour.
    */
   onAbrirAnuncio?: () => void;
+}
+
+/**
+ * The photo ML objected to. The id alone matches nothing the operator can see,
+ * so it becomes the alt text and the tooltip, and comes back as plain text when
+ * the image does not load.
+ */
+function EvidenciaFoto({ id, foto }: { id: string; foto: FotoDaEvidencia }) {
+  const [falhou, setFalhou] = useState(false);
+  if (falhou) {
+    return (
+      <Text size="xs" c="dimmed">
+        {id}
+      </Text>
+    );
+  }
+  return (
+    <Anchor href={foto.original} target="_blank" rel="noopener noreferrer" title={id}>
+      <Image
+        src={foto.miniatura}
+        alt={`Foto ${id}`}
+        w={TAMANHO_MINIATURA}
+        h={TAMANHO_MINIATURA}
+        fit="contain"
+        radius="sm"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => {
+          setFalhou(true);
+        }}
+      />
+    </Anchor>
+  );
+}
+
+/**
+ * What ML matched, up to {@link MAX_EVIDENCIAS_VISIVEIS}: photos as thumbnails,
+ * everything else as the text ML sent.
+ */
+function Evidencias({
+  secoes,
+  evidencias,
+}: {
+  secoes: readonly string[];
+  evidencias: readonly string[];
+}) {
+  const textos: string[] = [];
+  const fotos: { id: string; foto: FotoDaEvidencia }[] = [];
+  for (const evidencia of evidencias.slice(0, MAX_EVIDENCIAS_VISIVEIS)) {
+    const foto = fotoDaEvidencia(secoes, evidencia);
+    if (foto == null) textos.push(evidencia);
+    else fotos.push({ id: evidencia, foto });
+  }
+  const extras = evidencias.length - MAX_EVIDENCIAS_VISIVEIS;
+  const sufixo = extras > 0 ? `(+${String(extras)})` : '';
+
+  if (fotos.length === 0) {
+    return (
+      <Text size="xs" c="dimmed">
+        Detectado: {textos.join(', ')} {sufixo}
+      </Text>
+    );
+  }
+  return (
+    <Group gap="xs" mt={4}>
+      <Text size="xs" c="dimmed">
+        Detectado: {textos.join(', ')}
+      </Text>
+      {fotos.map(({ id, foto }, i) => (
+        <EvidenciaFoto key={`${id}-${String(i)}`} id={id} foto={foto} />
+      ))}
+      {sufixo !== '' && (
+        <Text size="xs" c="dimmed">
+          {sufixo}
+        </Text>
+      )}
+    </Group>
+  );
 }
 
 /**
@@ -268,7 +352,6 @@ export function ListingStatusStrip({
               // which is also what makes the `?? …` and `!= null` tests below
               // right rather than nearly-right.
               const evidencias = moderacao.evidencias;
-              const extras = evidencias.length - MAX_EVIDENCIAS_VISIVEIS;
               return (
                 <List.Item key={`${moderacao.nome ?? 'sem-filtro'}-${String(i)}`}>
                   {/* `sem-motivo` prints OUR framed sentence, never the bare
@@ -310,10 +393,7 @@ export function ListingStatusStrip({
                     </Text>
                   )}
                   {evidencias.length > 0 && (
-                    <Text size="xs" c="dimmed">
-                      Detectado: {evidencias.slice(0, MAX_EVIDENCIAS_VISIVEIS).join(', ')}
-                      {extras > 0 ? ` (+${String(extras)})` : ''}
-                    </Text>
+                    <Evidencias secoes={moderacao.secoes} evidencias={evidencias} />
                   )}
                 </List.Item>
               );

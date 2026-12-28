@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
+import { medidasPadraoOmitidas } from '@delfrance/schemas';
 import type { Tool } from './types';
 
 /**
@@ -34,15 +35,15 @@ const shared: Record<string, string> = {
   propagatePriceToChildren:
     'Com true (padrão) as variações usam os preços do pai. Com false cada variação mantém seus próprios preços. Exige confirmação.',
   alturaCm:
-    'Altura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada.',
+    'Altura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   larguraCm:
-    'Largura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada.',
+    'Largura da embalagem em centímetros. Num kit com componentes é calculada pelos componentes e não pode ser informada. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   profundidadeCm:
-    'Profundidade (comprimento) da embalagem em centímetros. Num kit com componentes é calculada pelos componentes.',
+    'Profundidade (comprimento) da embalagem em centímetros. Num kit com componentes é calculada pelos componentes. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   pesoLiquidoKg:
-    'Peso do produto sem embalagem, em quilos. Num kit com componentes é calculado pelos componentes.',
+    'Peso do produto sem embalagem, em quilos. Num kit com componentes é calculado pelos componentes. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   pesoBrutoKg:
-    'Peso com embalagem, em quilos. É o peso usado no frete. Num kit com componentes é calculado pelos componentes.',
+    'Peso com embalagem, em quilos. É o peso usado no frete. Num kit com componentes é calculado pelos componentes. Sem valor num produto novo, o ERP usa o padrão e avisa o operador; null deixa vazio.',
   // Complementary data (extraData)
   extraData:
     'Dados complementares (aba Descrição). Envie só os campos que mudam; os demais são mantidos.',
@@ -76,7 +77,9 @@ const shared: Record<string, string> = {
   componentes:
     'Composição do kit: cada componente com a quantidade por kit. Custo, peso e dimensões do kit passam a ser calculados.',
   'componentes[].produtoId':
-    'ID do produto componente. Use a variação exata quando o componente tem variações.',
+    'ID do produto componente. Num kit com variações, use aqui o produto pai do componente e a variação exata na composição de cada variação do kit. Num kit sem variações, use a variação exata.',
+  kitTamanhoFixo:
+    'Envie true só quando o kit, de propósito, não tem variações e usa sempre as mesmas variações dos componentes (ex.: um kit com uma peça P, uma M e uma G). Se o cliente escolhe o tamanho ou a cor do kit, crie as variações.',
   'componentes[].quantidade': 'Unidades deste componente em um kit.',
   listasDePrecoIds:
     'Listas de preço ativas em que o preço inicial é calculado pela fórmula da lista a partir do custo.',
@@ -95,6 +98,15 @@ const shared: Record<string, string> = {
   limite: 'Quantidade máxima de resultados.',
   modo: 'automatico tenta todos os tipos; nome, codigo (SKU ou GTIN), documento (ID) e anuncio restringem a busca.',
   prefixo: 'Início do nome para filtrar. Vazio lista tudo.',
+  // Best sellers
+  ultimosDias:
+    'Últimos dias corridos, contando hoje, de 1 a 731. Padrão: 30. Não use junto com inicio e fim.',
+  inicio: 'Primeiro dia do período, AAAA-MM-DD, incluído. Informe junto com fim.',
+  fim: 'Último dia do período, AAAA-MM-DD, incluído. No máximo hoje. O período máximo é de 731 dias.',
+  integracaoIds:
+    'IDs das contas de venda, de opcoes_catalogo com tipo contas. Vazio considera todas as contas.',
+  compararAnoAnterior:
+    'true mostra também as unidades do mesmo período do ano anterior e a variação percentual.',
   depositoId: 'ID do depósito onde conferir a disponibilidade dos componentes.',
   // Files
   base64: 'Conteúdo do arquivo em base64. Use só em arquivos pequenos; prefira file.',
@@ -103,7 +115,7 @@ const shared: Record<string, string> = {
   'file.download_url': 'Endereço temporário de download fornecido pela conversa.',
   'file.file_name': 'Nome original do arquivo.',
   'file.mime_type': 'Tipo declarado. O ERP confere o conteúdo real.',
-  uploadId: 'ID de um envio privado feito por enviar_foto ou pelo ERP.',
+  uploadId: 'ID de um envio privado feito por preparar_envios, enviar_foto ou pelo ERP.',
   uploadIds: 'IDs dos envios privados a anexar, na ordem desejada.',
   remover: 'Índices (desde 0) dos itens atuais a remover, como listados em obter_produto.',
   owner: 'product para produto, chart para tabela de medidas.',
@@ -116,19 +128,48 @@ const perTool: Record<string, string> = {
   'obter_produto:produtoId': 'ID do produto pai ou de uma variação.',
   'propor_produto:sku':
     'SKU do produto pai: código único no ERP. Use o SKU do fornecedor ou da loja, se existir. Omita para o ERP gerar um SKU único, mostrado na prévia. Não invente um SKU.',
+  'propor_produto:detalhesVariacoes[].componentes':
+    'Só em kits: a composição desta variação, com a variação exata de cada componente. Sem ela, o ERP sugere uma a partir de componentes; confira a sugestão na prévia.',
+  'propor_produto:detalhesVariacoes[].componentes[].produtoId':
+    'ID do produto componente (variação exata).',
+  'propor_produto:detalhesVariacoes[].componentes[].quantidade':
+    'Unidades deste componente nesta variação do kit.',
   'simular_variacoes:produtoId': 'ID de um produto existente. Omita para simular por nome e SKU.',
   'simular_variacoes:nome': 'Nome base de um produto ainda não cadastrado.',
   'simular_variacoes:sku': 'SKU base de um produto ainda não cadastrado.',
   'opcoes_catalogo:tipo':
-    'variacoes lista grupos e opções de variação; precos lista as listas de preço ativas.',
+    'variacoes lista grupos e opções de variação; precos lista as listas de preço ativas; contas lista as contas de venda (integracaoId); categorias lista as categorias de produto (categoriaId).',
+  'listar_mais_vendidos:nome':
+    'Só produtos cujo nome tem todas estas palavras, sem diferenciar maiúsculas nem acentos. Filtra o produto pai.',
+  'listar_mais_vendidos:categoriaId':
+    'Só produtos desta categoria exata, de opcoes_catalogo com tipo categorias. Não inclui subcategorias.',
+  'listar_mais_vendidos:limite': 'Quantos produtos mostrar, de 1 a 50. Padrão: 10.',
   'propor_produto:tabelaMedidas':
     'Tabela de medidas do produto, gravada junto com ele na aprovação. Para produtos com variações de tamanho; cada tamanho precisa de uma linha na guia. Omita se não houver tabela adequada.',
   'propor_produto:tabelaMedidas.integracaoId':
-    'ID da conta do Mercado Livre cujas guias são conferidas, a mesma usada em buscar_tabelas_medidas.',
+    'Opcional. ID da conta do Mercado Livre, para conferir só as guias dessa conta. Omita quando não tiver o ID: a tabela é escolhida pelas guias salvas no ERP, de todas as contas.',
   'propor_produto:tabelaMedidas.tabMediId':
     'ID da tabela de medidas no ERP (tabMediId), de buscar_tabelas_medidas ou obter_tabela_medidas.',
   'propor_produto:tabelaMedidas.chartIndex':
-    'Índice da guia dentro da tabela, como listado em buscar_tabelas_medidas. Omita para conferir todas as guias da conta.',
+    'Índice da guia dentro das guias de uma conta, como listado em buscar_tabelas_medidas. Exige integracaoId. Omita para conferir todas as guias.',
+  'buscar_tabelas_medidas:integracaoId':
+    'Opcional para tabelas do ERP: omita para ver as guias de todas as contas. Obrigatório nas origens ml e especificacoes, que consultam o Mercado Livre.',
+  'buscar_tabelas_medidas:nome': 'Início do nome da tabela no ERP.',
+  'buscar_tabelas_medidas:codigo': 'Código interno exato da tabela no ERP.',
+  'obter_tabela_medidas:integracaoId':
+    'Opcional com tabMediId: omita para ler as guias de todas as contas. Obrigatório com chartId.',
+  'obter_tabela_medidas:tabMediId': 'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
+  'avaliar_compatibilidade_tabela:integracaoId':
+    'ID da conta do Mercado Livre. Omita para um produto sem anúncio no Mercado Livre.',
+  'avaliar_compatibilidade_tabela:tabMediId':
+    'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
+  'avaliar_compatibilidade_tabela:chartIndex':
+    'Índice da guia dentro das guias da conta. Exige integracaoId. Omita para conferir todas as guias.',
+  'propor_vinculo_tabela:integracaoId':
+    'ID da conta do Mercado Livre em que o produto tem anúncio. Omita para um produto sem anúncio no Mercado Livre.',
+  'propor_vinculo_tabela:tabMediId': 'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
+  'propor_vinculo_tabela:chartIndex':
+    'Índice da guia dentro das guias da conta. Exige integracaoId. Omita para conferir todas as guias.',
   'propor_alteracao_produto:alteracoes':
     'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
   'propor_alteracao_variacoes:variacoes':
@@ -148,9 +189,25 @@ const perTool: Record<string, string> = {
   'propor_kit:variacoes[].componentes[].produtoId': 'ID do produto componente (variação exata).',
   'propor_kit:variacoes[].componentes[].quantidade': 'Unidades deste componente no kit.',
   'ver_foto_produto:id': 'ID do produto pai ou da tabela de medidas.',
+  'ver_foto_produto:referencia':
+    'arquivoId de uma foto de referência do produto, de listar_fotos_referencia. Use no lugar de indice.',
+  'baixar_foto_original:id': 'ID do produto pai ou da tabela de medidas.',
+  'baixar_foto_original:referencia':
+    'arquivoId de uma foto de referência do produto, de listar_fotos_referencia. Use no lugar de indice.',
+  'listar_fotos_referencia:id': 'ID do produto pai.',
+  'listar_fotos_referencia:antesDe':
+    'Para a próxima página: o valor de proxima da resposta anterior. Omita na primeira.',
   'organizar_fotos:id': 'ID do produto pai ou da tabela de medidas.',
+  'organizar_fotos:remover':
+    'Índices (desde 0) das fotos atuais a tirar da galeria, como listados em obter_produto. Num produto elas vão para as fotos de referência; numa tabela de medidas são excluídas.',
+  'organizar_fotos:restaurar':
+    'Fotos de referência do produto a devolver à galeria. Elas continuam guardadas nas referências.',
+  'organizar_fotos:restaurar[].arquivoId':
+    'arquivoId da foto de referência, de listar_fotos_referencia.',
+  'organizar_fotos:restaurar[].variacao':
+    'O variantePath da opção, ou null para todas as variações. Omita para voltar à variação de origem, se ela ainda existir.',
   'organizar_fotos:order':
-    'Nova ordem como permutação desde 0 da lista resultante: fotos mantidas na ordem atual, depois as novas na ordem de uploadIds. Omita para manter.',
+    'Nova ordem como permutação desde 0 da lista resultante: fotos mantidas na ordem atual, depois as novas na ordem de uploadIds, depois as restauradas. Omita para manter.',
   'organizar_midia:id': 'ID do produto pai.',
   'organizar_midia:tipo': 'video para a aba Vídeos, anexo para a aba Anexos.',
   'organizar_midia:order':
@@ -160,20 +217,40 @@ const perTool: Record<string, string> = {
   'enviar_arquivo:tipo':
     'video (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB).',
   'enviar_arquivo:nome': 'Nome exibido do arquivo. Padrão: o nome original.',
+  'preparar_envios:arquivos':
+    'Os arquivos a enviar, um item por arquivo. Peça todos de uma vez: cada um recebe seu próprio ticket.',
+  'preparar_envios:arquivos[].tipo':
+    'foto (JPEG, PNG ou WebP, até 5 MiB), video (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB).',
+  'preparar_envios:arquivos[].nome':
+    'Nome do arquivo. Aparece na resposta, para casar cada ticket com o arquivo, e no cadastro de vídeos e anexos.',
+  'propor_produto:detalhesVariacoes':
+    'Nome, SKU, GTIN e código no fornecedor de cada variação criada por esta proposta, uma por item. Envie só os campos conhecidos: os demais são gerados a partir do pai.',
+  'propor_produto:detalhesVariacoes[].opcoes':
+    'A combinação: exatamente uma opção de cada grupo enviado em variacoes, em qualquer ordem.',
+  'propor_produto:detalhesVariacoes[].opcoes[].grupoId': 'ID do grupo, como em variacoes.',
+  'propor_produto:detalhesVariacoes[].opcoes[].varianteId':
+    'ID da opção dentro do grupo, como em variacoes.',
+  'propor_produto:detalhesVariacoes[].nome':
+    'Nome da variação. Omita para o ERP gerar a partir do nome do pai e das opções.',
+  'propor_produto:detalhesVariacoes[].sku':
+    'SKU da variação. Omita para o ERP gerar a partir do SKU do pai. Não pode repetir.',
+  'propor_produto:detalhesVariacoes[].gtin':
+    'GTIN/EAN real da variação. Não gere códigos: omita quando não souber.',
+  'propor_produto:detalhesVariacoes[].codFornecedor': 'Código da variação no fornecedor.',
   'obter_foto:uploadId': 'ID do envio privado da foto.',
   'propor_produto:fotos':
-    'Fotos do produto novo, na ordem de exibição. Envie antes com enviar_foto. Aplicadas junto com o produto.',
-  'propor_produto:fotos[].uploadId': 'ID do envio privado da foto, de enviar_foto.',
+    'Fotos do produto novo, na ordem de exibição. Envie antes com preparar_envios. Aplicadas junto com o produto.',
+  'propor_produto:fotos[].uploadId': 'ID do envio privado da foto, de preparar_envios.',
   'propor_produto:fotos[].variacao':
     'Opção de variação desta foto, uma das enviadas em variacoes. Omita para todas as variações.',
   'propor_produto:fotos[].variacao.grupoId': 'ID do grupo da opção, como em variacoes.',
   'propor_produto:fotos[].variacao.varianteId': 'ID da opção dentro do grupo, como em variacoes.',
   'propor_produto:videos':
-    'Vídeos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo video).',
-  'propor_produto:videos[].uploadId': 'ID do envio privado do vídeo, de enviar_arquivo.',
+    'Vídeos do produto novo, na ordem de exibição. Envie antes com preparar_envios (tipo video).',
+  'propor_produto:videos[].uploadId': 'ID do envio privado do vídeo, de preparar_envios.',
   'propor_produto:anexos':
-    'Anexos do produto novo, na ordem de exibição. Envie antes com enviar_arquivo (tipo anexo).',
-  'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de enviar_arquivo.',
+    'Anexos do produto novo, na ordem de exibição. Envie antes com preparar_envios (tipo anexo).',
+  'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de preparar_envios.',
   'consultar_proposta:id':
     'ID da proposta, devolvido pela ferramenta que a criou ou por listar_propostas.',
   'retirar_proposta:id': 'ID da proposta a retirar. Só propostas suas ainda não decididas.',
@@ -210,6 +287,12 @@ export function annotate(tool: string, node: unknown, path = '') {
   return node;
 }
 
+const padrao = Object.fromEntries(
+  Object.entries(medidasPadraoOmitidas({})).map(([k, v]) => [
+    k,
+    new Intl.NumberFormat('pt-BR').format(v),
+  ]),
+);
 /** Generic catalog guide. Store conventions belong in the context notes. */
 export const GUIA_CADASTRO = `# Guia de cadastro de produtos do ERP
 
@@ -221,45 +304,63 @@ export const GUIA_CADASTRO = `# Guia de cadastro de produtos do ERP
 5. Proponha. Toda alteração vira uma proposta que um operador revisa em /produtos/revisoes. Proposta não é alteração aplicada.
 Use somente as ferramentas deste MCP. Nunca use navegador nem as telas do ERP para criar, editar, aprovar ou retirar propostas: a revisão é do operador.
 Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
+Trabalhe em uma rodada só: reúna tudo, tire as dúvidas de uma vez, envie os arquivos e faça uma única proposta completa. Cada proposta a mais é outra revisão para o operador.
+Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir. Se a resposta trouxer faltando, veja o que consta nas fontes, complete tudo e substitua a proposta uma única vez; o que não consta nas fontes fica de fora e você avisa o operador.
 
 ## Propostas
 - Uma proposta é uma foto fixa do que você enviou. Ela não pode ser editada pelo MCP.
 - Status: draft (bloqueada, não pode ser aprovada), review (aguarda o operador), changes (o operador pediu ajustes: leia comment), conflict (o cadastro mudou depois da proposta), applied (aplicada), rejected (rejeitada), withdrawn (retirada). sending, validation e unconfirmed indicam um envio a um canal em andamento: não mexa.
 - Para corrigir uma proposta em draft, review, changes ou conflict:
   1. Leia a entrada enviada com consultar_proposta (campo input) e a revisão atual.
-  2. Crie a proposta corrigida, completa, com um requestId novo.
-  3. Retire a antiga com retirar_proposta (id, revisão atual e motivo citando a nova).
+  2. Crie a proposta corrigida, completa, com um requestId novo e com substitui (id e revisão da antiga). A antiga é retirada na mesma operação; se ela já foi aprovada ou mudou, nada é criado.
+- Use retirar_proposta (id, revisão atual e motivo) só para desistir de uma proposta sem criar outra.
 - Reutilize um requestId só para repetir exatamente a mesma chamada (por exemplo, depois de uma falha de rede). Com outros dados ele é recusado.
-- Se a resposta trouxer propostasPendentesMesmoSku, retire as propostas antigas que a nova substitui.
+- Se a resposta trouxer propostasPendentesMesmoSku, retire com retirar_proposta as antigas que a nova substitui.
 - Uma proposta aprovada, aplicada ou em envio não pode ser retirada, nem um conflict que surgiu depois da aprovação (o operador resolve). Para desfazer o efeito, proponha uma nova alteração.
 
 ## Produto novo
-- Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), variações, medidas, custo, listas de preço, e as fotos, vídeos e anexos (fotos, videos, anexos). Se o esquema de propor_produto tiver um campo para a tabela de medidas, informe-a ali também.
+- Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), categoria, medidas, custo, listas de preço, variações, nome, SKU, GTIN e código no fornecedor de cada variação (detalhesVariacoes), a tabela de medidas (tabelaMedidas), e as fotos, vídeos e anexos (fotos, videos, anexos).
+- Peso e medidas da embalagem que você não enviar recebem os valores padrão do ERP (peso bruto ${padrao.pesoBrutoKg} kg, líquido ${padrao.pesoLiquidoKg} kg, altura ${padrao.alturaCm} cm, largura ${padrao.larguraCm} cm, profundidade ${padrao.profundidadeCm} cm), com um aviso na revisão. São valores de partida, não medidas do produto: se as fontes trazem as medidas reais, envie-as; senão, omita os campos e avise o operador. Nunca envie os valores padrão como se fossem medidas.
 - O produto só existe depois que o operador aprovar a proposta. O ID do novo produto é o ID da proposta (produtoId em consultar_proposta).
 - Até lá, nenhuma ferramenta age sobre ele: propor_alteracao_produto, propor_alteracao_variacoes, organizar_fotos, organizar_midia, propor_vinculo_tabela e as ferramentas de anúncio falham porque o produto ainda não existe. Não tente contornar.
 - propor_vinculo_tabela vincula uma tabela de medidas a um produto que já existe. Use-a depois da aprovação quando a tabela não foi informada no próprio propor_produto.
-- Envie antes as fotos com enviar_foto e os vídeos e anexos com enviar_arquivo, e inclua os uploadIds no propor_produto (os envios expiram em 7 dias). Quando listar_propostas mostrar applied, siga com as propostas que dependem do produto.
+- Envie antes todos os arquivos com preparar_envios e inclua os uploadIds no propor_produto (os envios expiram em 7 dias). Quando listar_propostas mostrar applied, siga com as propostas que dependem do produto.
 
 ## Família de produtos
 - Todo produto vendável tem um pai. As variações são produtos filhos com paiId apontando para o pai.
 - SKU do pai: use o do fornecedor ou da loja, se existir. Senão, omita o sku em propor_produto e o ERP gera um SKU único, mostrado na prévia. Nunca invente um SKU.
 - Um produto sem variações tem um único filho implícito, mantido pelo ERP. Edite sempre o pai.
-- Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; ajuste nome, SKU, GTIN e código no fornecedor de cada variação com propor_alteracao_variacoes.
+- Edite o pai com propor_alteracao_produto. As variações nascem com as dimensões e o peso do pai, e com nome e SKU gerados a partir do pai e da opção; num produto novo, informe nome, SKU, GTIN e código no fornecedor de cada variação em detalhesVariacoes; num produto existente, use propor_alteracao_variacoes.
 - As variações vêm de grupos (ex.: Cor, Tamanho) e suas opções. O ERP gera uma variação por combinação. Para incluir combinações use propor_variacoes, sempre listando também as opções já existentes. O MCP não remove variações.
+
+## Mais vendidos
+- listar_mais_vendidos mostra o ranking de um período em unidades. Só consulta: não cria proposta nem altera produto.
+- Para uma conta, um canal ou uma categoria, consulte antes os IDs em opcoes_catalogo (tipo contas ou categorias). Se o operador citar um canal com mais de uma conta, use todas as contas dele ou pergunte.
+- Diga ao operador o período usado e as contas consideradas, e repasse todos os warnings.
+- São unidades, nunca faturamento: não calcule receita a partir delas. Kits aparecem como seus componentes, pela composição atual.
+- posicao é o lugar no ranking completo do período, mesmo com filtro de nome ou categoria. totalUnidades e totalProdutos também são do período inteiro, sem esses filtros.
+- Com compararAnoAnterior, a lista continua sendo a dos mais vendidos do período pedido. variacaoPercentual null significa que não houve venda no ano anterior.
+- O período termina no máximo hoje. Para o mês atual, use hoje em fim, não o último dia do mês.
+- Períodos longos gastam mais do limite de chamadas por minuto. Prefira o menor período que responde à pergunta.
 
 ## Tabela de medidas
 - Um produto com variações de tamanho (roupas, calçados) usa uma tabela de medidas. A tabela vale para o produto inteiro, em todas as contas e canais.
+- A tabela é um cadastro do ERP. Para pesquisar, ler e escolher uma tabela basta o tabMediId: não é preciso conta do Mercado Livre nem integracaoId. Não peça o ID da conta ao operador para isso.
+- Sem integracaoId, o ERP confere as linhas das guias salvas de todas as contas e a proposta avisa o que não foi conferido. Basta uma guia com uma linha para cada variação. Uma tabela sem guias é aceita com um aviso: confira os tamanhos com o operador.
 - Antes de propor um produto novo com tamanhos, procure a tabela com buscar_tabelas_medidas e confira com obter_tabela_medidas que cada tamanho escolhido em variacoes tem uma linha na guia.
 - Envie a tabela em tabelaMedidas de propor_produto: ela é gravada junto com o produto, na mesma aprovação. Não espere a aprovação do produto para vinculá-la.
-- Para um produto já cadastrado, use propor_vinculo_tabela.
-- Não existe tabela adequada? Proponha uma com propor_tabela_medidas a partir de uma fonte, sem inventar medidas.
+- Para um produto já cadastrado, use propor_vinculo_tabela. Só um produto que já tem anúncio no Mercado Livre exige integracaoId, para conferir a guia de cada anúncio. Sem acesso à conta, peça ao operador para escolher a tabela na tela do produto.
+- Não existe tabela adequada? Proponha uma com propor_tabela_medidas a partir de uma fonte, sem inventar medidas. Criar, alterar ou enviar uma guia do Mercado Livre exige integracaoId. Sem conta, peça ao operador para criar a tabela na tela Medidas.
 
 ## Kits
 - Um kit é um produto cuja composição lista outros produtos e quantidades.
 - Custo, peso e dimensões do kit são calculados a partir dos componentes. Não informe esses campos num kit.
 - Peso e dimensões de um kit com componentes são calculados no momento do uso (publicação nos canais e frete), nunca lidos do cadastro do kit. Nas consultas, um kit com componentes nunca mostra valores salvos no kit: mostra os calculados ou null, e dimensoesDoKit diz se o cálculo foi feito e, se foi recusado, quais produtos conferir. Sem nenhum componente com as três medidas, os canais recusam a publicação: meça os componentes, não o kit.
 - Um kit sem componentes é tratado como produto comum: peso e dimensões são os do cadastro.
-- Kit com variações tem uma receita por variação. Componentes com variação devem apontar para a variação exata.
+- Kit com variações tem uma composição por variação, sempre com a variação exata de cada componente. Um kit em que só o pai tem componentes é recusado.
+- Monte cada variação do kit com lógica: combine o tamanho, a cor e as outras opções dela com as mesmas opções dos componentes, quando couber (kit P com as peças P, kit M com as peças M). Se um componente não tem aquela opção, escolha a que faz sentido ou pergunte ao operador.
+- Em propor_produto, o ERP sugere a composição de cada variação a partir de componentes. É só uma sugestão, por uma regra simples: confira variacoes na prévia e, onde ela erra, informe a certa em detalhesVariacoes[].componentes. Em propor_kit, informe todas.
+- Se os componentes têm tamanhos, o kit quase sempre precisa de variacoes. Não escolha um tamanho só para o kit inteiro. Use kitTamanhoFixo apenas quando os tamanhos são fixos de propósito.
 - Kit virtual não é criado pelo MCP.
 
 ## Preços
@@ -272,9 +373,15 @@ Nunca invente medidas, GTIN, marca ou composição. Na dúvida, pergunte.
 - Envie somente os campos que mudam.
 
 ## Fotos, vídeos e anexos
-- Produto novo: envie primeiro cada foto com enviar_foto e cada vídeo ou anexo com enviar_arquivo. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
+- Para enviar arquivos do seu computador, chame preparar_envios com todos eles e rode o comando curl devolvido, uma vez por arquivo, um de cada vez. Cada ticket serve para um arquivo e vale 10 minutos. Não passe fotos em base64.
+- Sem acesso à rede ou ao terminal? Peça ao operador a permissão de rede ou que envie as fotos no ERP, em Revisões de produtos > Enviar fotos, e cole os códigos. No ChatGPT, use enviar_foto e enviar_arquivo com o arquivo anexado.
+- Antes de enviar, não há como ligar uma foto a uma variação: guarde qual uploadId é de qual opção e informe em variacao.
+- Produto novo: envie primeiro todas as fotos, vídeos e anexos. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
 - Em propor_produto, a ordem de fotos é a ordem de exibição. Para uma foto de uma opção, informe em variacao uma das opções enviadas em variacoes.
 - Produto existente: organizar_fotos adiciona, remove e ordena fotos; cada foto vale para todas as variações ou para uma opção (variantePath). organizar_midia faz o mesmo com vídeos e anexos.
+- Fotos de referência: toda foto que organizar_fotos tira da galeria de um produto fica guardada nas referências do produto, com o arquivo original. Consulte com listar_fotos_referencia e ver_foto_produto (referencia).
+- Para editar uma foto: baixe o original com baixar_foto_original, edite no seu computador, envie o resultado com preparar_envios (até 5 MiB; o ERP grava em JPEG com fundo branco) e faça um único organizar_fotos que remove a antiga, inclui a nova e define a ordem em order. Parta sempre do original, que pode estar nas referências, e não de uma versão já editada.
+- A foto editada precisa mostrar o mesmo produto: não mude cor, estampa, modelagem nem itens incluídos.
 - Depois da aprovação, o operador marca os canais de cada vídeo na aba Vídeos.
 - Os arquivos ficam privados até a aprovação. Os envios expiram em 7 dias: a proposta precisa ser aprovada antes disso.
 

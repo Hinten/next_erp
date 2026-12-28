@@ -14,6 +14,7 @@ import {
   type PrecosMap,
   type ProdutoExtraData,
   type Video,
+  PRODUTO_CREATE_DEFAULTS,
   deriveFotosArquivosIds,
   ehKitVirtualEfetivo,
   produtoPageIssues,
@@ -48,7 +49,6 @@ import { VariationManager } from '../_components/VariationManager';
 import { MercadoLivreTab } from '../_components/mercado-livre/MercadoLivreTab';
 import { ShopeeTab } from '../_components/shopee/ShopeeTab';
 import {
-  PRODUTO_CREATE_DEFAULTS,
   PRODUTO_EXCLUDED_FIELDS,
   PRODUTO_PERSISTENT_SECTIONS,
   PRODUTO_SECTIONS,

@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import {
   ESTADO_FRETE,
+  ESTADO_PEDIDO,
   INTEGRACAO_FRETE,
   MOTIVO_ROTA_ETIQUETA_LI,
   type Pedido,
@@ -671,6 +672,72 @@ describe('EtiquetaRowAction — Melhor Envio purchase', () => {
       false,
     );
     expect(comprar).not.toHaveBeenCalled();
+  });
+});
+
+describe('EtiquetaRowAction — buying over the label the pedido holds', () => {
+  const NOVA = 'Comprar nova etiqueta…';
+  const comEtiqueta = (extra: Record<string, unknown> = {}) =>
+    pedidoCom({
+      integracaoFreteOuterRef: 'documents/int_frete/if-me',
+      externalOptionId: '1',
+      printLabelId: 'old-label',
+      estado: ESTADO_FRETE.cancelado,
+      ...extra,
+    });
+  const situacaoEtiqueta = vi.fn();
+
+  beforeEach(() => {
+    docsPorId({
+      'if-me': { tipo: INTEGRACAO_FRETE.melhorEnvios },
+      'if-moto': { tipo: INTEGRACAO_FRETE.motoboy },
+    });
+    situacaoEtiqueta.mockResolvedValue({
+      printLabelId: 'old-label',
+      situacao: 'cancelada',
+      tracking: 'OLD1BR',
+      impedimento: null,
+    });
+    clientes.freight = {
+      situacaoEtiqueta,
+      conta: vi.fn().mockResolvedValue({ balance: { balance: 500 } }),
+    };
+  });
+
+  it('⭐ a cancelled freight offers it FIRST, and it opens the window that asks about the label', async () => {
+    renderComHost(comEtiqueta(), 'p1');
+    const nova = await screen.findByRole('button', { name: NOVA });
+    const nomes = screen.getAllByRole('button').map((b) => b.textContent);
+    expect(nomes.indexOf(NOVA)).toBeLessThan(nomes.indexOf('Imprimir etiqueta'));
+    // Hovering a row asks Melhor Envio nothing.
+    expect(situacaoEtiqueta).not.toHaveBeenCalled();
+    fireEvent.click(nova);
+    const modal = await screen.findByRole('dialog', { name: 'Comprar nova etiqueta' });
+    expect(await within(modal).findByText('Etiqueta atual cancelada')).toBeDefined();
+    expect(situacaoEtiqueta).toHaveBeenCalledWith('p1');
+  });
+
+  it('goods still here: offered after the print, which stays the first button', async () => {
+    renderComHost(comEtiqueta({ estado: ESTADO_FRETE.aguardandoPostagem }));
+    await screen.findByRole('button', { name: NOVA });
+    const nomes = screen.getAllByRole('button').map((b) => b.textContent);
+    expect(nomes.indexOf('Imprimir etiqueta')).toBeLessThan(nomes.indexOf(NOVA));
+  });
+
+  it.each<[string, Pedido]>([
+    ['goods out', comEtiqueta({ estado: ESTADO_FRETE.postado })],
+    ['a cancelled pedido', { ...comEtiqueta(), estado: ESTADO_PEDIDO.cancelado }],
+    ['no freight service to buy', comEtiqueta({ externalOptionId: null })],
+  ])('NEAR-MISS: %s — print and track only', async (_r, pedido) => {
+    renderComHost(pedido);
+    await screen.findByRole('button', { name: 'Imprimir etiqueta' });
+    expect(screen.queryByRole('button', { name: NOVA })).toBeNull();
+  });
+
+  it('NEAR-MISS: a carrier with nothing to buy never offers it', async () => {
+    renderComHost(comEtiqueta({ integracaoFreteOuterRef: 'documents/int_frete/if-moto' }));
+    await screen.findByRole('button', { name: 'Imprimir etiqueta (PDF)' });
+    expect(screen.queryByRole('button', { name: NOVA })).toBeNull();
   });
 });
 

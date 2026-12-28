@@ -1016,6 +1016,54 @@ describe('liberarPedidoComLinksExpirados — releasing a pedido whose links laps
     expect(fake.writes.filter((w) => w.path.startsWith(P_LINKS))).toEqual([]);
   });
 
+  describe('the incidente says what really happens to the stock', () => {
+    const DEVOLVIDO = 'é devolvido automaticamente';
+    const NAO_DEVOLVIDO = 'NÃO foi devolvido automaticamente';
+    const snapshot = {
+      depositoId: 'dep-1',
+      operacaoId: 'op-1',
+      ehSaida: true,
+      reservado: { 'prod-1': 2 },
+      removido: null,
+      adicionado: null,
+      atualizadoEm: AGORA_US,
+    };
+
+    async function motivoAoLiberar(sobra: DocData): Promise<string> {
+      semearAguardando(sobra);
+      expect(await liberar()).toEqual({ kind: 'liberado', simulacao: false });
+      const [id] = fake.filhos(P_INCIDENTES);
+      return String(fake.read(`${P_INCIDENTES}/${id}`)?.motivoDoIncidente);
+    }
+
+    it.each([
+      ['a reservation', snapshot],
+      ['a removal', { ...snapshot, reservado: null, removido: { 'prod-1': 2 } }],
+    ])('returned: a snapshot holding %s', async (_nome, estoqueAplicado) => {
+      // The sync stamps the legacy date markers too: the snapshot decides, not them.
+      const motivo = await motivoAoLiberar({ estoqueAplicado, dataIndisponivelEstoque: AGORA_US });
+      expect(motivo).toContain(DEVOLVIDO);
+      expect(motivo).not.toContain(NAO_DEVOLVIDO);
+    });
+
+    it.each([
+      ['a legacy removal marker', { dataRemocaoEstoque: AGORA_US }],
+      ['a legacy reservation marker', { dataIndisponivelEstoque: AGORA_US }],
+      ['an unreadable snapshot', { estoqueAplicado: { reservado: 'x' } }],
+    ])('NOT returned: %s, which the estoque sync skips', async (_nome, sobra) => {
+      const motivo = await motivoAoLiberar(sobra);
+      expect(motivo).toContain(NAO_DEVOLVIDO);
+      expect(motivo).not.toContain(DEVOLVIDO);
+    });
+
+    it.each([
+      ['no marker and no snapshot', {}],
+      ['a snapshot with nothing applied', { estoqueAplicado: { ...snapshot, reservado: {} } }],
+    ])('says nothing about stock: %s', async (_nome, sobra) => {
+      expect(await motivoAoLiberar(sobra)).not.toMatch(/estoque/i);
+    });
+  });
+
   it('keeps a stored FUTURE ultimaModificacao (max, never backwards)', async () => {
     const futuro = AGORA_US + 60_000_000;
     semearAguardando({ ultimaModificacao: futuro });

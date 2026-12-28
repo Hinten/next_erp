@@ -36,6 +36,13 @@ const bucketName = `${projectId}.appspot.com`;
 const SOURCE_WIDTH = 900;
 const SOURCE_HEIGHT = 600;
 
+/** Pixel size each derivative doc must record for the 900×600 source. */
+const EXPECTED_SIZE: Record<string, { larguraPx: number; alturaPx: number }> = {
+  '200': { larguraPx: 200, alturaPx: 133 },
+  '400': { larguraPx: 400, alturaPx: 267 },
+  jpeg: { larguraPx: SOURCE_WIDTH, alturaPx: SOURCE_HEIGHT },
+};
+
 function getDb() {
   const app = getApps()[0] ?? initializeApp({ projectId, storageBucket: bucketName });
   // Must match the database the function writes to (src/lib/admin.ts) — the named
@@ -121,6 +128,11 @@ describe.skipIf(!EMULATED)('resizeProductImage (emulator)', () => {
       expect(data?.filetype).toBe('image');
       expect(data?.contentType).toBe('image/jpeg');
       expect(typeof data?.url).toBe('string');
+      // Written by the BUILT bundle: the size comes from the same render call as
+      // the flatten onto white, so these keys prove the deployed code is the new one.
+      expect({ larguraPx: data?.larguraPx, alturaPx: data?.alturaPx }, variant.key).toEqual(
+        EXPECTED_SIZE[variant.key],
+      );
     }
   });
 
@@ -147,6 +159,19 @@ describe.skipIf(!EMULATED)('resizeProductImage (emulator)', () => {
       const meta = await sharp(buf).metadata();
       expect(meta.format).toBe('jpeg');
       expect(meta.width).toBe(variant.width ?? SOURCE_WIDTH);
+
+      // The derivative doc records the size of THESE bytes.
+      const doc = await waitFor(async () => {
+        const d = await getDb()
+          .collection('arquivos')
+          .doc(derivativeArquivoId(produtoId, hash, variant.key))
+          .get();
+        return d.exists ? d : null;
+      }, WAIT_LABELS.arquivoDoc);
+      expect([doc.data()?.larguraPx, doc.data()?.alturaPx], variant.key).toEqual([
+        meta.width,
+        meta.height,
+      ]);
     }
   });
 
@@ -289,6 +314,9 @@ describe.skipIf(!EMULATED)('resizeProductImage (emulator)', () => {
     // The same trigger run flips uploadState → 'finalized' (markUploadFinalized
     // runs before the resize), so by the time resizeState is 'done' it is set.
     expect(orig.data()?.uploadState).toBe('finalized');
+    // The size lives on the derivatives only; the original doc never gets the key.
+    expect('larguraPx' in (orig.data() ?? {})).toBe(false);
+    expect('alturaPx' in (orig.data() ?? {})).toBe(false);
 
     // Simulate a straggler (issue #189): drop one derivative doc, then run the
     // reconcile core — what the scheduled sweep calls — and assert it backfills
@@ -301,7 +329,12 @@ describe.skipIf(!EMULATED)('resizeProductImage (emulator)', () => {
       productOriginalPath(produtoId, hash, 'png'),
     );
     expect(written).toBe(1);
-    expect((await db.collection('arquivos').doc(id200).get()).exists).toBe(true);
+    const backfilled = await db.collection('arquivos').doc(id200).get();
+    expect(backfilled.exists).toBe(true);
+    expect({
+      larguraPx: backfilled.data()?.larguraPx,
+      alturaPx: backfilled.data()?.alturaPx,
+    }).toEqual(EXPECTED_SIZE['200']);
     expect((await db.collection('arquivos').doc(origId).get()).data()?.resizeState).toBe('done');
   });
 });

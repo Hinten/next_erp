@@ -243,6 +243,37 @@ export const envioPrecoAmazonSchema = envioGuardadoListingAmazonSchema({
 });
 export type EnvioPrecoAmazon = z.infer<typeof envioPrecoAmazonSchema>;
 
+/**
+ * Of a SKU's stored outcomes of ONE flow (one entry per link doc, each read with that flow's
+ * schema; `envio: null` = the field is absent or the schema refused it), the one with the latest
+ * `emMs`. A `null` entry is skipped; every entry `null` ⇒ `null`.
+ *
+ * A tie keeps the entry of the smallest link id, in code-unit order (`<`, no locale), WHATEVER the
+ * input order; two entries with the same id and the same `emMs` keep the first listed. One send
+ * writes its outcome on every link doc of its SKU, so equal `emMs` is the common case: the rule
+ * makes the answer independent of the order the docs were read in.
+ *
+ * ONE rule for every reader that asks which of a SKU's stored outcomes is current: the stock and
+ * price link verdict (`apps/amazon/lib/amazon/listings/vinculoListing.ts`) calls it. Pure, no
+ * clock.
+ */
+export function envioMaisRecenteAmazon<E extends { readonly emMs: number }>(
+  entradas: readonly { readonly linkId: string; readonly envio: E | null }[],
+): E | null {
+  let recente: { readonly linkId: string; readonly envio: E } | null = null;
+  for (const { linkId, envio } of entradas) {
+    if (envio === null) continue;
+    if (
+      recente === null ||
+      envio.emMs > recente.envio.emMs ||
+      (envio.emMs === recente.envio.emMs && linkId < recente.linkId)
+    ) {
+      recente = { linkId, envio };
+    }
+  }
+  return recente === null ? null : recente.envio;
+}
+
 /* -------------------------------------------------------------------------- */
 /*              The publish map and the doc budget (master plan step 11)       */
 /* -------------------------------------------------------------------------- */

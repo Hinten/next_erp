@@ -129,6 +129,7 @@ nfev4 write ──► onNfeAprovadaShopee
                 T1b finalidadeDoProc              0 reads; non-sale = log
                 T2  ONE raw pedido read
                 T3  avaliarPedidoParaNfeShopee    proof of ownership
+                T3b readConta (cached)            tipo ≠ shopee ⇒ nao-shopee
                 T4  enqueue {pedidoId, nfeId}     scheduleDelaySeconds 360
                 T5  valve closed ⇒ aviso tasks-desabilitadas
 

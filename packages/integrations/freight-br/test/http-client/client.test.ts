@@ -14,6 +14,7 @@ import {
   FreightPrecoCarrinhoError,
   FreightReauthRequiredError,
   FreightServerError,
+  FreightSubstituicaoRecusadaError,
   FreightValidationError,
 } from '../../src/http-client/errors';
 
@@ -338,5 +339,63 @@ describe('FreightHttpClient label methods', () => {
     const fetchMock = mockFetch(async () => new Response(JSON.stringify(body), { status: 200 }));
     const out = await client(fetchMock).rastrear('int-1', 'label-1');
     expect(out.tracking).toEqual({ 'label-1': { status: 'posted' } });
+  });
+});
+
+describe('buying over a dead label', () => {
+  const SITUACAO = {
+    printLabelId: 'old-label',
+    situacao: 'cancelada',
+    tracking: 'ME1BR',
+    impedimento: null,
+  };
+  const COMPRA = { printLabelId: 'n', printUrl: 'u', tracking: null, estado: 'iniciado' };
+  const responder = (body: unknown, status = 200) =>
+    mockFetch(async () => new Response(JSON.stringify(body), { status }));
+
+  it('situacaoEtiqueta GETs by pedido only — no label id leaves the browser', async () => {
+    const fetchMock = responder(SITUACAO);
+    expect(await client(fetchMock).situacaoEtiqueta('ped/1')).toEqual(SITUACAO);
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'http://localhost:3001/api/freight/melhor-envio/situacao-etiqueta?pedidoId=ped%2F1',
+    );
+  });
+
+  it('a situation this tab does not know reads as indefinida', async () => {
+    const r = await client(responder({ ...SITUACAO, situacao: 'nova' })).situacaoEtiqueta('p');
+    expect(r.situacao).toBe('indefinida');
+  });
+
+  it.each([
+    ['without situacao', { printLabelId: 'x', tracking: null, impedimento: null }],
+    ['with a numeric situacao', { ...SITUACAO, situacao: 1 }],
+  ])('NEAR-MISS: a 200 %s is an error, never a situation', async (_r, body) => {
+    await expect(client(responder(body)).situacaoEtiqueta('p')).rejects.toBeInstanceOf(
+      FreightHttpError,
+    );
+  });
+
+  it('comprar sends substituirEtiqueta only when it was confirmed', async () => {
+    const fetchMock = responder(COMPRA);
+    const c = client(fetchMock);
+    await c.comprar('i', 'p', { service: 3 }, 'old-label');
+    // A Response body reads once, so the second call needs its own.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(COMPRA), { status: 200 }));
+    await c.comprar('i', 'p', { service: 3 }, 'old-label', { substituirEtiqueta: 'old-label' });
+    const corpo = (n: number) =>
+      JSON.parse(fetchMock.mock.calls[n]![1]?.body as string) as Record<string, unknown>;
+    expect(corpo(0)).not.toHaveProperty('substituirEtiqueta');
+    expect(corpo(1)).toHaveProperty('substituirEtiqueta', 'old-label');
+  });
+
+  it('412 ME_SUBSTITUICAO_RECUSADA is typed; any other 412 is not', async () => {
+    const pedir = (code: string) =>
+      client(responder({ error: 'msg', code }, 412))
+        .comprar('i', 'p', { service: 3 })
+        .catch((e: unknown) => e);
+    const recusada = await pedir('ME_SUBSTITUICAO_RECUSADA');
+    expect(recusada).toBeInstanceOf(FreightSubstituicaoRecusadaError);
+    expect(recusada).toHaveProperty('message', 'msg');
+    expect(await pedir('ME_FRETE_ALTERADO')).not.toBeInstanceOf(FreightSubstituicaoRecusadaError);
   });
 });

@@ -12,6 +12,7 @@ import {
   resolveAssistantVariationOptions,
   sameCombo,
   sortGrupoUids,
+  varianteFakePath,
   type DimensoesEfetivas,
   type Produto,
 } from '@delfrance/schemas';
@@ -19,6 +20,7 @@ import {
   catalogId,
   catalogTool,
   dimensoesNaTransacao,
+  exigirComposicaoDaFamilia,
   guardFamily,
   novoMapaDimensoes,
   productRef,
@@ -31,6 +33,8 @@ import {
   type Item,
   type MapaDimensoes,
 } from './catalogBase';
+import { recipeInput } from './catalogKit';
+import { Problems } from './problems';
 import { McpError, type ToolContext, type ToolResult } from './types';
 import { createAdminProdutoPort } from './catalogPort';
 
@@ -45,10 +49,34 @@ export const skuInput = z
   .max(255)
   .refine((value) => !/[\p{Cf}\p{Cc}]/u.test(value), 'SKU contém caracteres invisíveis.');
 
+/** The identity fields a variation may set for itself; the rest comes from the parent. */
+const childIdentity = {
+  nome: produtoSchema.shape.nome.trim().min(1).max(255).optional(),
+  sku: skuInput.optional(),
+  gtin: produtoSchema.shape.gtin.removeDefault().optional(),
+  codFornecedor: produtoSchema.shape.codFornecedor.removeDefault().optional(),
+};
+/**
+ * Data of the variations a proposal is about to create. They have no id yet, so
+ * each row names its combination by the options that form it.
+ */
+export const variantDetails = z
+  .array(
+    z.strictObject({
+      opcoes: variantSelection.max(8),
+      ...childIdentity,
+      // A new kit only: this variation's own recipe, instead of the generated one.
+      componentes: recipeInput.optional(),
+    }),
+  )
+  .min(1)
+  .max(50);
+
 export async function validateSkus(ctx: ToolContext, rows: { id: string; sku: string | null }[]) {
   const keys = rows.map((r) => ({ key: r.id, sku: r.sku ?? '', deleteMark: false }));
   if (findDuplicateSkus(keys).size > 0) throw new McpError('Um SKU se repete na família.');
   const bySku = new Map(rows.map((r) => [skuInput.parse(r.sku), r.id]));
+  const taken = new Set<string>();
   const skus = [...bySku.keys()];
   for (let i = 0; i < skus.length; i += 30) {
     const list = skus.slice(i, i + 30);
@@ -60,10 +88,15 @@ export async function validateSkus(ctx: ToolContext, rows: { id: string; sku: st
         .limit(list.length + 1),
     );
     for (const hit of found.docs) {
-      if (bySku.get(hit.get('sku')) !== hit.id)
-        throw new McpError('Já existe outro produto com o SKU ' + String(hit.get('sku')) + '.');
+      if (bySku.get(hit.get('sku')) !== hit.id) taken.add(String(hit.get('sku')));
     }
   }
+  if (taken.size)
+    throw new McpError(
+      taken.size === 1
+        ? 'Já existe outro produto com o SKU ' + [...taken].join() + '.'
+        : 'Já existem outros produtos com os SKUs ' + [...taken].join(', ') + '.',
+    );
 }
 
 export type ChildPlan = {
@@ -71,6 +104,8 @@ export type ChildPlan = {
   before: Item | null;
   after: Produto;
   patch: Record<string, unknown> | null;
+  /** The recipe the proposal gave this new variation of a kit, if any. */
+  componentes?: z.infer<typeof recipeInput>;
 };
 /**
  * A family's computed kit weight and box (#2358), per id, for each side of a
@@ -137,6 +172,42 @@ export function applyChildren(ctx: ToolContext, children: ChildPlan[], now: numb
   }
 }
 
+/**
+ * Applies `detalhesVariacoes` to the variations being created. A row must name
+ * one option of EVERY group: `sameCombo` compares lengths and membership, so a
+ * repeated group is refused first, or [P, P] would pass for [P, Azul].
+ */
+async function applyDetails(
+  plans: ChildPlan[],
+  details: z.infer<typeof variantDetails>,
+  problems: Problems,
+) {
+  const seen = new Set<string>();
+  for (const [i, { opcoes, componentes, ...values }] of details.entries())
+    await problems.run(
+      () => {
+        const uids = opcoes.map((o) => varianteFakePath(o.grupoId, o.varianteId));
+        const plan =
+          new Set(opcoes.map((o) => o.grupoId)).size === opcoes.length
+            ? plans.find((p) => sameCombo(p.after.variacoesUid ?? [], uids))
+            : undefined;
+        if (!plan)
+          throw new McpError(
+            'opcoes precisa citar uma opção de cada grupo e formar uma das combinações de variacoes.',
+          );
+        if (seen.has(plan.id)) throw new McpError('combinação repetida.');
+        seen.add(plan.id);
+        if (plan.before)
+          throw new McpError('esta combinação já existe. Edite-a com propor_alteracao_variacoes.');
+        const after = produtoCollection.parse({ ...plan.after, ...values });
+        validateProduct(plan.id, after);
+        plan.after = after;
+        if (componentes) plan.componentes = componentes;
+      },
+      'detalhesVariacoes[' + String(i) + ']: ',
+    );
+}
+
 // Existing combinations are preserved. The only permitted identity change is
 // the explicit promotion of an unlinked implicit member to a chosen SKU.
 export async function planVariants(
@@ -146,18 +217,39 @@ export async function planVariants(
   options: z.infer<typeof variantSelection>,
   existing?: Family,
   reuseSku?: string,
+  details?: z.infer<typeof variantDetails>,
+  /** The caller's collector. Without one, the first refusal is thrown here. */
+  problems?: Problems,
 ) {
+  const checks = problems ?? new Problems();
   const groupIds = [...new Set(options.map((o) => o.grupoId))];
   if (groupIds.length > 8) throw new McpError('Selecione até oito grupos de variações.');
   const snapshots = await ctx.tx.getAll(
     ...groupIds.map((key) => grupoDeVariacoesCollection.docRef(ctx.db, {}, key)),
   );
+  const missing = snapshots.filter((s) => !s.exists).map((s) => s.id);
+  if (missing.length)
+    throw new McpError(
+      'Grupo de variação inexistente: ' + missing.join(', ') + '. Consulte opcoes_catalogo.',
+    );
   const groups = snapshots.map((s) => ({
     id: s.id,
     data: grupoDeVariacoesCollection.parse(s.data()),
   }));
+  const unknown = options.filter(
+    (o) =>
+      !groups.some(
+        (g) => g.id === o.grupoId && g.data.variacoes?.some((v) => v.id === o.varianteId),
+      ),
+  );
+  if (unknown.length)
+    throw new McpError(
+      'Opção de variação inexistente: ' +
+        unknown.map((o) => o.grupoId + '/' + o.varianteId).join(', ') +
+        '. Consulte opcoes_catalogo.',
+    );
   const selected = resolveAssistantVariationOptions(options, groups);
-  if (!selected) throw new McpError('Opções repetidas, inexistentes ou mais de 50 combinações.');
+  if (!selected) throw new McpError('Opções repetidas ou mais de 50 combinações.');
   const variationIds = normalizeVariacoesUid(selected.uids, groups);
   const orderedGroups = sortGrupoUids(selected.groups, groups);
   const combos = cartesianVariations({
@@ -178,14 +270,14 @@ export async function planVariants(
     // A missing anchor is not proof of an unused identity. Legacy and pending
     // links can still hold this member's stock, order or listing identity.
     const port = createAdminProdutoPort(ctx);
-    const checks = await Promise.all(
+    const links = await Promise.all(
       [id, implicit.id].flatMap((produtoId) => [
         port.getKitReferences(produtoId, 1).then((rows) => rows.length > 0),
         ...PRODUTO_SUBCOLLECTION_NAMES.map((name) => port.subcollectionHasDocs(produtoId, name)),
       ]),
     );
     if (
-      checks.some(Boolean) ||
+      links.some(Boolean) ||
       parent.integracoesComProduto.length ||
       implicit.data.integracoesComProduto.length
     )
@@ -232,10 +324,14 @@ export async function planVariants(
     throw new McpError(
       'Inclua todas as variações existentes uma única vez. O MCP não remove ou substitui variações.',
     );
-  await validateSkus(ctx, [
-    { id, sku: parent.sku },
-    ...plans.map((c) => ({ id: c.id, sku: c.after.sku })),
-  ]);
+  if (details) await applyDetails(plans, details, checks);
+  await checks.run(() =>
+    validateSkus(ctx, [
+      { id, sku: parent.sku },
+      ...plans.map((c) => ({ id: c.id, sku: c.after.sku })),
+    ]),
+  );
+  if (!problems) checks.done();
   const patch = {
     filhoUnicoId: derivarFilhoUnico(plans),
     grupoDeVariacoesUid: orderedGroups,
@@ -345,13 +441,7 @@ export const simularVariacoes = catalogTool(
   },
 );
 
-const childEdit = z.strictObject({
-  produtoId: catalogId,
-  nome: produtoSchema.shape.nome.trim().min(1).max(255).optional(),
-  sku: skuInput.optional(),
-  gtin: produtoSchema.shape.gtin.removeDefault().optional(),
-  codFornecedor: produtoSchema.shape.codFornecedor.removeDefault().optional(),
-});
+const childEdit = z.strictObject({ produtoId: catalogId, ...childIdentity });
 const childEditSchema = z.strictObject({
   produtoId: catalogId,
   variacoes: z.array(childEdit).max(50).default([]),
@@ -373,6 +463,7 @@ export const proporAlteracaoVariacoes = catalogTool(
         'Este produto não tem variações. Edite o produto pai com propor_alteracao_produto.',
       );
     if (!variacoes.length && !ordem) throw new McpError('Nenhuma alteração nas variações.');
+    exigirComposicaoDaFamilia(family);
     const byId = new Map(children.map((c) => [c.id, c]));
     const edits = new Map<string, z.infer<typeof childEdit>>();
     for (const row of variacoes) {

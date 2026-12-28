@@ -264,6 +264,28 @@ describe('ancorarEtiqueta', () => {
     });
   });
 
+  it('records the agency of the new label in the SAME commit as its id', async () => {
+    semearPedido({ externalOptionData: { id: 3, agency: 20 } });
+    semearClaim('eu', T0 + 60_000);
+    const commitsAntes = fake.occ.txLog.filter((e) => e.phase === 'commit').length;
+    await ancorarEtiqueta(db(), posse('eu'), 'lbl-1', 195);
+    expect(fake.dados(PEDIDO)?.freteInicial).toEqual({
+      externalOptionData: { id: 3, agency: 195 },
+      printLabelId: 'lbl-1',
+    });
+    expect(fake.occ.txLog.filter((e) => e.phase === 'commit').length).toBe(commitsAntes + 1);
+  });
+
+  it('NEAR-MISS: the label already anchored keeps the agency it has', async () => {
+    semearPedido({ printLabelId: 'lbl-1', externalOptionData: { id: 3, agency: 20 } });
+    semearClaim('eu', T0 + 60_000);
+    await ancorarEtiqueta(db(), posse('eu'), 'lbl-1', 195);
+    expect(fake.dados(PEDIDO)?.freteInicial).toEqual({
+      printLabelId: 'lbl-1',
+      externalOptionData: { id: 3, agency: 20 },
+    });
+  });
+
   it.each([
     ['another owner holds the claim', () => semearClaim('outro', T0 + 60_000)],
     ['the claim is gone', () => undefined],
@@ -442,7 +464,6 @@ describe('finalizarCompraEtiqueta', () => {
   const RESULTADO = {
     printLabelId: 'lbl-1',
     tracking: 'ME1BR',
-    agency: null,
     providerStatus: null,
   };
 
@@ -464,15 +485,6 @@ describe('finalizarCompraEtiqueta', () => {
     });
     expect(fake.dados(CLAIM)).toBeUndefined();
     expect(fake.occ.txLog.filter((e) => e.phase === 'commit').length).toBe(commitsAntes + 1);
-  });
-
-  it('records the client-picked agency only when there is one', async () => {
-    semearPedido({ printLabelId: 'lbl-1', externalOptionData: { id: 3 } });
-    semearClaim('eu', T0 + 60_000);
-    await finalizarCompraEtiqueta(db(), posse('eu'), { ...RESULTADO, agency: 195 });
-    expect(fake.dados(PEDIDO)?.freteInicial).toMatchObject({
-      externalOptionData: { id: 3, agency: 195 },
-    });
   });
 
   it("anchored but the claim is someone else's → the pedido write only, their claim stays", async () => {
@@ -503,12 +515,11 @@ describe('finalization state guards (#1801)', () => {
   const RESULTADO = {
     printLabelId: 'lbl-1',
     tracking: 'ME1BR',
-    agency: 195,
     providerStatus: 'released',
   };
 
   it.each([ESTADO_FRETE.postado, ESTADO_FRETE.entregue, ESTADO_FRETE.cancelado])(
-    'preserves %s while still writing tracking and agency and freeing our claim',
+    'preserves %s while still writing tracking and freeing our claim',
     async (estado) => {
       semearPedido({ printLabelId: 'lbl-1', estado, externalOptionData: { id: 3 } });
       semearClaim('eu', T0 + 60_000);
@@ -520,7 +531,7 @@ describe('finalization state guards (#1801)', () => {
         printLabelId: 'lbl-1',
         estado,
         codRastreio: 'ME1BR',
-        externalOptionData: { id: 3, agency: 195 },
+        externalOptionData: { id: 3 },
       });
       expect(fake.dados(CLAIM)).toBeUndefined();
     },
@@ -537,14 +548,11 @@ describe('finalization state guards (#1801)', () => {
     };
     await finalizarCompraEtiqueta(db(), posse('eu'), RESULTADO);
     expect(patches).toHaveLength(1);
-    expect(patches[0]).toEqual({
-      'freteInicial.codRastreio': 'ME1BR',
-      'freteInicial.externalOptionData.agency': 195,
-    });
+    expect(patches[0]).toEqual({ 'freteInicial.codRastreio': 'ME1BR' });
   });
 
   it.each([ESTADO_FRETE.checkFinalizado, ESTADO_FRETE.aguardandoRetirada])(
-    'a label bought after the checkout keeps %s: no estado in the patch, tracking and agency written',
+    'a label bought after the checkout keeps %s: no estado in the patch, tracking written',
     async (estado) => {
       semearPedido({ printLabelId: 'lbl-1', estado, externalOptionData: { id: 3 } });
       semearClaim('eu', T0 + 60_000);
@@ -558,14 +566,12 @@ describe('finalization state guards (#1801)', () => {
         kind: 'vinculada',
         estado,
       });
-      expect(patches).toEqual([
-        { 'freteInicial.codRastreio': 'ME1BR', 'freteInicial.externalOptionData.agency': 195 },
-      ]);
+      expect(patches).toEqual([{ 'freteInicial.codRastreio': 'ME1BR' }]);
       expect(fake.dados(PEDIDO)?.freteInicial).toEqual({
         printLabelId: 'lbl-1',
         estado,
         codRastreio: 'ME1BR',
-        externalOptionData: { id: 3, agency: 195 },
+        externalOptionData: { id: 3 },
       });
       expect(fake.dados(CLAIM)).toBeUndefined();
     },

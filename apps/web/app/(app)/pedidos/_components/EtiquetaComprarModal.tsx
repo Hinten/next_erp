@@ -8,11 +8,19 @@
  *
  * The cart is resolved on open (not on the buy click) so config errors surface
  * immediately and the resolved sender location can feed the **agency picker**
- * (#377): for drop-off carriers (Jadlog) the operator sees the carrier's nearby
- * agencies, prefilled with the nearest — the same one the server auto-resolve
- * would silently pick — and the choice is sent on the cart insert. When the
- * carrier has no agencies (Correios) or the lookup fails, no picker shows and
- * the server-side `ensureCartAgency` fallback applies unchanged.
+ * (#377): for drop-off carriers (Jadlog) the operator sees the carrier's
+ * agencies, prefilled with the integração's default (`agenciasPadrao`), and the
+ * choice is sent on the cart insert. Without a default the first one of the list
+ * is prefilled under a warning: Melhor Envio documents no order, so it is an
+ * arbitrary agency, not the nearest. When the carrier has no agencies (Correios)
+ * no picker shows; when the lookup fails and there is no default, the
+ * server-side `ensureCartAgency` fallback applies, and the modal says so.
+ *
+ * ⚠️ A pedido that already holds a label only RESUMES it, unless the operator
+ * replaces a dead one (below), and a resumed label keeps the agency it was
+ * created with: no picker, and no agency is sent. The list this
+ * opens from may not know of the label yet, so the server has the last word
+ * (`retomada`).
  *
  * **The Loja Integrada paid re-check (master plan step 15, a hard gate).** For
  * an order imported from Loja Integrada, every Comprar click first asks the
@@ -27,21 +35,31 @@
  * and an answer that arrives anyway buys nothing — no label is paid behind a
  * modal the operator closed. The agency and the posted-label acknowledgement
  * are locked while it runs, so the buy goes out exactly as shown.
+ *
+ * **Buying over the label the pedido already holds (`recompra`).** The window
+ * first asks what Melhor Envio says about that label (`EtiquetaAnterior.tsx`):
+ * cancelled or expired → the operator ticks a confirmation naming it, and the
+ * buy carries its id for the server to compare; unfinished → the buy resumes it;
+ * live, suspended, posted or UNREADABLE → there is no buy button. A buy that
+ * fails here is followed by a fresh question, because it may have already put a
+ * new, unpaid label on the pedido.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Group, Modal, Select, Stack, Text } from '@mantine/core';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Checkbox, Group, Modal, Stack, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { agencyLabel } from './tabs/frete/agencyLabel';
 import { formatReais } from '@delfrance/core/money';
-import type { Pedido } from '@delfrance/schemas';
+import type { AgenciaPadrao, Pedido } from '@delfrance/schemas';
 import {
   FreightCompraEmAndamentoError,
   FreightEtiquetaDesvinculadaError,
   FreightHttpError,
+  FreightLabelTerminalError,
+  FreightSubstituicaoRecusadaError,
   FreightTimeoutError,
   withCartAgency,
 } from '@delfrance/integrations-freight-br/http-client';
 
+import { AgenciaPostagemField } from '@/components/etiqueta/AgenciaPostagemField';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useFreightClient } from '@/lib/freight/client';
 import { useLojaIntegradaClient } from '@/lib/loja-integrada/client';
@@ -49,15 +67,26 @@ import { conferirAntesDeDespacharLi } from '@/lib/loja-integrada/conferenciaDesp
 import type { ConferenciaLiCarregada } from '@/lib/loja-integrada/conferenciaPagamento';
 import { freightErrorMessage } from '@/lib/freight/errorMessage';
 import { freightQueryRetry } from '@/lib/freight/queryRetry';
+import { useAgenciasPostagem } from '@/lib/freight/useAgenciasPostagem';
 import {
   showCopyableNotification,
   showErrorNotification,
 } from '@/lib/notifications/showErrorNotification';
+import { decidirEtiquetaAnterior, EtiquetaAnteriorAviso } from './EtiquetaAnterior';
 import { resolveEtiquetaCartInput } from './etiquetaActions';
+
+const SEM_LOCAL = { estado: null, cidade: null } as const;
+const SEM_PADRAO: readonly AgenciaPadrao[] = [];
+const AGENCIA_DA_ETIQUETA_EXISTENTE =
+  'Este pedido já tinha uma etiqueta criada no Melhor Envio. Se ela usa agência de postagem, vale a escolhida quando foi criada: confira no painel do Melhor Envio antes de postar.';
 
 interface BuyResult {
   readonly printUrl: string;
   readonly tracking: string | null;
+  /** The label already existed, so it was not bought for the agency shown here. */
+  readonly retomada: boolean;
+  /** Where to take the package; `null` for a carrier without agencies. */
+  readonly agencia: string | null;
 }
 
 /** Where the paid re-check stopped the buy: a refusal, or a "continuar?" question. */
@@ -72,6 +101,7 @@ export function EtiquetaComprarModal({
   pedidoId,
   intFreteId,
   needsPostedConfirm,
+  recompra = false,
   conferenciaLi,
   gateConferenciaLi = 'comprar',
 }: {
@@ -81,6 +111,8 @@ export function EtiquetaComprarModal({
   pedidoId: string;
   intFreteId: string | null;
   needsPostedConfirm: boolean;
+  /** Opened to buy over the label the pedido already holds: ask about it first. */
+  recompra?: boolean;
   /**
    * A Loja Integrada paid verdict carried from the checkout's own gate (the
    * checkout bridge); a `pago` under 120 s old spares this buy's check.
@@ -99,7 +131,7 @@ export function EtiquetaComprarModal({
   const [ack, setAck] = useState(false);
   const [buying, setBuying] = useState(false);
   const [result, setResult] = useState<BuyResult | null>(null);
-  /** The operator's picker choice; null → the derived default (nearest). */
+  /** The operator's picker choice; null → the suggestion (`escolherAgencia`). */
   const [agencyChoice, setAgencyChoice] = useState<string | null>(null);
   /** The Loja Integrada paid re-check is running (Comprar says so). */
   const [conferindo, setConferindo] = useState(false);
@@ -111,6 +143,20 @@ export function EtiquetaComprarModal({
    * flight) AND the cancel: closing the modal aborts it.
    */
   const cliqueRef = useRef<AbortController | null>(null);
+  /**
+   * A buy already went out in this opening. It may have anchored a label, and a
+   * second click RESUMES that label with the agency it was created with — so
+   * the picker no longer says where the package goes.
+   */
+  const jaTentouRef = useRef(false);
+  /**
+   * The label already on the pedido must be asked about before buying: from the
+   * start on a re-buy, or once an ordinary buy found a dead label the list did
+   * not know about.
+   */
+  const [verificar, setVerificar] = useState(recompra);
+  /** The old label the operator ticked — by ID, so a tick never carries to another one. */
+  const [confirmada, setConfirmada] = useState<string | null>(null);
 
   // A modal that goes away mid-check without being closed (unmounted) gives
   // the click up too: a label is never bought behind a screen that is gone.
@@ -132,6 +178,30 @@ export function EtiquetaComprarModal({
     retry: freightQueryRetry,
     queryFn: () => client!.conta(intFreteId!),
   });
+  // Fresh on every opening, and a cached answer never counts: while a read is in
+  // flight, or after one failed, there is no situation (so no buy).
+  const situacao = useQuery({
+    queryKey: ['etiquetaSituacao', pedidoId],
+    enabled: opened && client != null && verificar,
+    staleTime: 0,
+    gcTime: 0,
+    retry: freightQueryRetry,
+    queryFn: () => client!.situacaoEtiqueta(pedidoId),
+  });
+  const situacaoLida = situacao.isFetching || situacao.isError ? null : (situacao.data ?? null);
+  const decisao = situacaoLida === null ? null : decidirEtiquetaAnterior(situacaoLida);
+  const substituindo = verificar && decisao?.tipo === 'substituir' ? decisao.printLabelId : null;
+  const retomando = verificar && decisao?.tipo === 'retomar';
+  /** The old label's situation lets this window buy; always true when it was not asked. */
+  const etiquetaAnteriorLibera =
+    !verificar ||
+    decisao?.tipo === 'livre' ||
+    retomando ||
+    (substituindo !== null && confirmada === substituindo);
+  /** There is nothing to buy here, so no button either. */
+  const semCompra = verificar && (decisao === null || decisao.tipo === 'bloquear');
+  // The replacement has its own confirmation, which names the label at stake.
+  const pedirCienciaPostado = needsPostedConfirm && substituindo === null && !retomando;
   const saldo = conta.data?.balance?.balance ?? null;
   const saldoLabel = conta.isLoading
     ? 'Carregando…'
@@ -152,83 +222,59 @@ export function EtiquetaComprarModal({
   const resolved = cartInput.data?.ok ? cartInput.data : null;
   const resolveError = cartInput.data && !cartInput.data.ok ? cartInput.data.error : null;
 
-  // The drop-off agencies of the selected service's carrier near the sender.
-  // Empty (Correios / unknown carrier / no sender location) → no picker, and
-  // the buy degrades to the server-side auto-resolve exactly as before.
-  const agenciasEnabled =
-    opened &&
-    client != null &&
-    resolved != null &&
-    resolved.remetente.estado != null &&
-    resolved.remetente.cidade != null;
-  const agencias = useQuery({
-    queryKey: [
-      'freightAgencias',
-      resolved?.intFreteId,
-      resolved?.payload.service,
-      resolved?.remetente.estado,
-      resolved?.remetente.cidade,
-    ],
-    enabled: agenciasEnabled,
-    // ⚠️ Not after a timeout (#1094): `agenciasSettling` below holds Comprar
-    // disabled until this settles, so a retried timeout blocked the buy for two
-    // full budgets. The default single retry otherwise.
-    retry: freightQueryRetry,
-    queryFn: () =>
-      client!.agencias(resolved!.intFreteId, {
-        service: resolved!.payload.service,
-        state: resolved!.remetente.estado!,
-        city: resolved!.remetente.cidade!,
-      }),
-  });
-  const agencies = useMemo(() => agencias.data?.agencies ?? [], [agencias.data]);
-  // Block the buy until the agency lookup settles (review): cached data keeps
-  // the modal rendered through a refetch (`isLoading` false), and buying
-  // mid-flight could send the payload without an `agency` — in the
-  // no-agency-in-city case the server auto-resolve finds nothing either and the
-  // cart insert dies with ME's opaque 500. `isPending` covers the enable-gap
-  // render before the fetch starts; an errored lookup releases the buy (the
-  // auto-resolve degrade stays available).
-  const agenciasSettling = agenciasEnabled && (agencias.isPending || agencias.isFetching);
+  /**
+   * This buy only FINISHES a label that already exists, so its agency is settled.
+   * Once Melhor Envio was asked about the label, its answer decides: a
+   * replacement buys a NEW label, and that one does need an agency.
+   */
+  const etiquetaExistente = verificar ? retomando : pedido.freteInicial?.printLabelId != null;
 
-  // Prefill: the persisted choice (`externalOptionData.agency`) when it is
-  // still in the list, else the first agency — ME orders by proximity, so
-  // that is the nearest, the same pick the silent auto-resolve makes.
-  const defaultAgency = useMemo(() => {
-    if (agencies.length === 0) return null;
-    const persisted = pedido.freteInicial?.externalOptionData?.agency;
-    const match =
-      typeof persisted === 'number' && agencies.some((a) => a.id === persisted)
-        ? persisted
-        : agencies[0]!.id;
-    return String(match);
-  }, [agencies, pedido.freteInicial?.externalOptionData?.agency]);
-  const agencyValue = agencyChoice ?? defaultAgency;
+  // The drop-off agencies of the selected service's carrier, and the one to open
+  // with. Comprar waits for the lookup (`assentando`): buying mid-flight could
+  // send the payload without an `agency`, and the cart insert of a drop-off
+  // carrier then dies with ME's opaque 500. A FAILED lookup releases the buy.
+  const agencias = useAgenciasPostagem({
+    intFreteId: resolved?.intFreteId ?? null,
+    service: resolved?.payload.service ?? null,
+    remetente: resolved?.remetente ?? SEM_LOCAL,
+    padroes: resolved?.agenciasPadrao ?? SEM_PADRAO,
+    persistida: pedido.freteInicial?.externalOptionData?.agency,
+    habilitado: opened && resolved != null && !etiquetaExistente && !semCompra,
+  });
+  const agencyId = etiquetaExistente
+    ? null
+    : agencyChoice !== null
+      ? Number(agencyChoice)
+      : agencias.sugestao.id;
 
   /**
    * What every buy needs, whichever button starts it — Comprar or "Continuar
-   * mesmo assim": a client and a resolved cart, the posted-label
-   * acknowledgement when the frete is already posted, and no cart or agency
-   * lookup in flight.
+   * mesmo assim": a client and a resolved cart, the label already on the pedido
+   * out of the way, the posted-label acknowledgement when the frete is already
+   * posted, and no cart or agency lookup in flight.
    */
   const podeComprar =
     client != null &&
     resolved != null &&
-    !(needsPostedConfirm && !ack) &&
+    etiquetaAnteriorLibera &&
+    !(pedirCienciaPostado && !ack) &&
     !cartInput.isFetching &&
-    !agenciasSettling;
+    !agencias.assentando;
 
   function handleClose() {
     // Closing gives the click in flight up: a paid re-check still running is
     // aborted, and an answer that arrives anyway buys nothing.
     cliqueRef.current?.abort();
     cliqueRef.current = null;
+    jaTentouRef.current = false;
     setAck(false);
     setBuying(false);
     setResult(null);
     setAgencyChoice(null);
     setConferencia(null);
     setConferindo(false);
+    setVerificar(recompra);
+    setConfirmada(null);
     onClose();
   }
 
@@ -296,15 +342,27 @@ export function EtiquetaComprarModal({
   async function comprar() {
     if (!podeComprar) return;
     setBuying(true);
+    const talvezRetomada = etiquetaExistente || (jaTentouRef.current && substituindo === null);
+    jaTentouRef.current = true;
     try {
-      const picked = agencyValue != null ? Number(agencyValue) : Number.NaN;
       const r = await client.comprar(
         resolved.intFreteId,
         pedidoId,
-        withCartAgency(resolved.payload, Number.isFinite(picked) ? picked : null),
+        // The payload starts with the agency stored on the pedido. On a replacement
+        // that is the OLD label's, so only what this window shows is sent.
+        withCartAgency(
+          substituindo === null ? resolved.payload : { ...resolved.payload, agency: undefined },
+          agencyId,
+        ),
         pedido.freteInicial?.printLabelId ?? null,
+        ...(substituindo === null ? [] : [{ substituirEtiqueta: substituindo }]),
       );
-      setResult({ printUrl: r.printUrl, tracking: r.tracking });
+      setResult({
+        printUrl: r.printUrl,
+        tracking: r.tracking,
+        retomada: r.retomada ?? talvezRetomada,
+        agencia: agencias.opcoes.find((o) => o.id === agencyId)?.label ?? null,
+      });
     } catch (err) {
       // ⚠️ These outcomes are NOT a red "Falha" with Comprar re-armed — the
       // modal closes, so there is no button left to re-click. Reopening it
@@ -344,6 +402,17 @@ export function EtiquetaComprarModal({
         handleClose();
         return;
       }
+      // The confirmed replacement was refused and nothing was paid: what this
+      // window showed is out of date, so it closes like the other 412s.
+      if (err instanceof FreightSubstituicaoRecusadaError) {
+        showCopyableNotification({
+          title: 'Etiqueta não substituída',
+          message: err.message,
+          color: 'yellow',
+        });
+        handleClose();
+        return;
+      }
       if (err instanceof FreightHttpError && err.status === 412) {
         showCopyableNotification({
           title: 'O frete do pedido mudou',
@@ -355,6 +424,13 @@ export function EtiquetaComprarModal({
       }
       const msg = freightErrorMessage(err);
       if (msg === null) throw err;
+      // The label the pedido holds may not be what this window started from: a
+      // refused payment leaves the NEW label there, unpaid. Ask again.
+      const etiquetaMorta = err instanceof FreightLabelTerminalError;
+      if (verificar) void situacao.refetch();
+      else if (etiquetaMorta) setVerificar(true);
+      // The question that follows says it better than "estado terminal".
+      if (etiquetaMorta) return;
       showErrorNotification({ title: 'Falha ao comprar etiqueta', message: msg });
     } finally {
       setBuying(false);
@@ -362,13 +438,27 @@ export function EtiquetaComprarModal({
   }
 
   return (
-    <Modal opened={opened} onClose={handleClose} title="Comprar etiqueta" centered>
+    <Modal
+      opened={opened}
+      onClose={handleClose}
+      title={recompra ? 'Comprar nova etiqueta' : 'Comprar etiqueta'}
+      centered
+    >
       {result ? (
         <Stack>
           <Alert color="green" variant="light">
             Etiqueta comprada com sucesso.
             {result.tracking ? ` Rastreio: ${result.tracking}` : ''}
           </Alert>
+          {result.retomada ? (
+            <Text size="sm">{AGENCIA_DA_ETIQUETA_EXISTENTE}</Text>
+          ) : (
+            result.agencia && (
+              <Text size="sm">
+                Poste em: <strong>{result.agencia}</strong>
+              </Text>
+            )
+          )}
           <Group justify="flex-end">
             <Button
               variant="light"
@@ -393,20 +483,32 @@ export function EtiquetaComprarModal({
               {saldoLabel}
             </Text>
           </Group>
-          {agencias.isLoading && (
-            <Text size="sm" c="dimmed">
-              Buscando agências de postagem…
-            </Text>
+          {verificar && (
+            <EtiquetaAnteriorAviso
+              consultando={situacao.isFetching}
+              erro={
+                situacao.isError
+                  ? (freightErrorMessage(situacao.error) ?? 'Erro inesperado na consulta.')
+                  : null
+              }
+              decisao={decisao}
+              tracking={situacaoLida?.tracking ?? null}
+              confirmada={substituindo !== null && confirmada === substituindo}
+              onConfirmar={(sim) => setConfirmada(sim ? substituindo : null)}
+              onTentarDeNovo={() => void situacao.refetch()}
+              disabled={buying || conferindo}
+            />
           )}
-          {agencies.length > 0 && (
-            <Select
-              label="Agência de postagem"
-              description="Unidade da transportadora onde o pacote será postado."
-              data={agencies.map((a) => ({ value: String(a.id), label: agencyLabel(a) }))}
-              value={agencyValue}
+          {semCompra ? null : etiquetaExistente ? (
+            <Alert color="blue" variant="light">
+              {AGENCIA_DA_ETIQUETA_EXISTENTE}
+            </Alert>
+          ) : (
+            <AgenciaPostagemField
+              agencias={agencias}
+              escolha={agencyChoice}
               onChange={setAgencyChoice}
-              searchable
-              allowDeselect={false}
+              reverso={resolved?.reverso}
               // Locked while the paid re-check runs too: the buy that follows
               // it goes out with the agency shown when Comprar was clicked.
               disabled={buying || conferindo}
@@ -429,7 +531,7 @@ export function EtiquetaComprarModal({
               recusada pelo Melhor Envio.
             </Alert>
           )}
-          {needsPostedConfirm && (
+          {pedirCienciaPostado && !semCompra && (
             <Alert color="orange" title="Atenção" variant="light">
               Este frete já tem uma etiqueta emitida — reemitir pode gerar etiquetas duplicadas e
               problemas operacionais.
@@ -469,18 +571,32 @@ export function EtiquetaComprarModal({
             <Button variant="default" onClick={handleClose} disabled={buying}>
               Cancelar
             </Button>
-            <Button
-              onClick={handleBuy}
-              // `isFetching` (not `isLoading`) also spins through a cached
-              // reopen's refetch — the resolved payload must be fresh at buy.
-              loading={buying || cartInput.isFetching || agenciasSettling}
-              // NOT `loading` while the paid re-check runs: a loader hides the
-              // label, and the label is what says why the buy is waiting.
-              disabled={!client || !resolved || (needsPostedConfirm && !ack) || conferindo}
-              color={needsPostedConfirm ? 'orange' : undefined}
-            >
-              {conferindo ? 'Conferindo pagamento…' : 'Comprar etiqueta'}
-            </Button>
+            {!semCompra && (
+              <Button
+                onClick={handleBuy}
+                // `isFetching` (not `isLoading`) also spins through a cached
+                // reopen's refetch — the resolved payload must be fresh at buy.
+                loading={buying || cartInput.isFetching || agencias.assentando}
+                // NOT `loading` while the paid re-check runs: a loader hides the
+                // label, and the label is what says why the buy is waiting.
+                disabled={
+                  !client ||
+                  !resolved ||
+                  !etiquetaAnteriorLibera ||
+                  (pedirCienciaPostado && !ack) ||
+                  conferindo
+                }
+                color={pedirCienciaPostado || substituindo !== null ? 'orange' : undefined}
+              >
+                {conferindo
+                  ? 'Conferindo pagamento…'
+                  : retomando
+                    ? 'Continuar compra'
+                    : substituindo !== null
+                      ? 'Comprar nova etiqueta'
+                      : 'Comprar etiqueta'}
+              </Button>
+            )}
           </Group>
         </Stack>
       )}

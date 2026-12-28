@@ -29,14 +29,17 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
   ANUNCIO_REMOVIDO:
     'O Mercado Livre removeu este anúncio e ele não pode ser reativado. Abra a aba Mercado ' +
     'Livre do produto para descartá-lo e publicar um novo.',
+  ANUNCIO_ENCERRADO:
+    'O anúncio está encerrado no Mercado Livre e não recebe mais preço. Um anúncio encerrado ' +
+    'não volta a ficar ativo; se ele foi republicado, o anúncio novo tem outro código.',
   PRECO_NAO_ENCONTRADO:
     'O produto não tem preço na tabela normal desta conta. Preencha o preço e tente de novo.',
   FAMILIA_MUITO_GRANDE: 'A família tem variações demais para um único envio.',
   // Send-time (`enviarPrecoDraft`)
   PRECO_ANTIGO_IGUAL: 'O anúncio já está com este preço.',
   PRECO_ANTIGO_MAIOR:
-    'Pulado: o preço do ERP é MENOR que o do anúncio. Marque "Permitir baixar preços" para ' +
-    'reduzir o preço no Mercado Livre.',
+    'Pulado: o preço do ERP é MENOR que o do anúncio (ou de uma das variações dele). Marque ' +
+    '"Permitir baixar preços" para reduzir o preço no Mercado Livre.',
   PRECO_NAO_MODIFICAVEL:
     'O vendedor ativou a automação de preços do Mercado Livre para este anúncio, então o ML ' +
     'recusa preços vindos daqui. Desative a automação no anúncio para voltar a enviar.',
@@ -63,12 +66,12 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
     'Simulação: este preço SERIA enviado ao Mercado Livre. Nada foi alterado no anúncio ' +
     '(MERCADO_LIVRE_MODO_PRECO=dry-run).',
   VARIACAO_SUSPEITA:
-    'Não enviado: o preço novo muda o anúncio mais do que o limite permitido ' +
-    '(MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT). Confira o preço na tabela; se estiver certo, ' +
-    'envie com o limite aumentado.',
+    'Não enviado: o preço novo REDUZ o preço do anúncio (ou de uma das variações dele) mais do ' +
+    'que o limite permitido (MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT). Aumentos não têm limite. ' +
+    'Confira o preço na tabela; se estiver certo, envie com o limite aumentado.',
   PRECO_ATUAL_DESCONHECIDO:
     'Não enviado: o Mercado Livre não informou o preço atual do anúncio, então não dá para ' +
-    'conferir o tamanho da mudança. Confira o anúncio no Mercado Livre.',
+    'saber se o preço novo é um aumento ou uma redução. Confira o anúncio no Mercado Livre.',
   EM_PROMOCAO:
     'Não enviado: o anúncio está com uma promoção ativa no Mercado Livre, e mudar o preço ' +
     'tiraria o anúncio da promoção. Encerre a promoção no Mercado Livre ou envie depois que ela ' +

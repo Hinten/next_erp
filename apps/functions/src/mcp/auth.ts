@@ -9,7 +9,7 @@ import { effectiveUsuarioPermissoes } from '@delfrance/schemas';
 import { getAdminApp } from '../lib/admin';
 import { McpError } from './types';
 
-export const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+export const digest = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 export const expiry = (ms: number) => Timestamp.fromMillis(ms);
 export const controlRef = (db: Firestore) => mcpRecords.control.docRef(db, {}, 'settings');
 export const scopes = [

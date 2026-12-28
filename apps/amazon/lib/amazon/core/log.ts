@@ -39,6 +39,12 @@
  *    array (no excerpt), else the allow-list walk — every leaf masked, then
  *    serialized, then cut to {@link MAX_TRECHO_CORPO_BYTES}.
  *
+ * `mensagemErro` passes the SAME gates 1–3, then `redacao.ts`'s ONE named
+ * exception (`mensagemDeErroListingAmazon`): Amazon's top-level
+ * `errors[].message` of a 4xx on the listings item path only, masked, cut to
+ * {@link MAX_CAMPO_TEXTO_BYTES}. Everywhere else it is `null`, and the excerpt
+ * still shows `message` as `<redacted>`.
+ *
  * ## Total by construction — there is no `catch` here
  *
  * The package rethrows an observer's error in place of the call's outcome. For
@@ -73,6 +79,7 @@ import {
   codigoDeErroSeguro,
   cortarUtf8,
   mascararTexto,
+  mensagemDeErroListingAmazon,
   redigirCaminhoEQuery,
   redigirCorpo,
 } from './redacao';
@@ -265,6 +272,11 @@ export type LinhaChamadaAmazon = {
   readonly requestIdAmazon: string | null;
   /** The distinct codes through the closed set, joined with `,`; `null` when none. */
   readonly codigosErro: string | null;
+  /**
+   * Amazon's `errors[].message` of a refused listings call (4xx, never 401/403),
+   * masked and cut: `redacao.ts`'s one named exception. `null` everywhere else.
+   */
+  readonly mensagemErro: string | null;
   readonly codigoLwa: string | null;
   readonly trechoCorpo: string | null;
   readonly corpoBytes: number | null;
@@ -273,7 +285,7 @@ export type LinhaChamadaAmazon = {
   readonly mascarados: number;
 };
 
-/** Every key of a `chamada` line, in order (26). */
+/** Every key of a `chamada` line, in order (27). */
 export const CHAVES_DA_LINHA = [
   'evento',
   'conta',
@@ -295,6 +307,7 @@ export const CHAVES_DA_LINHA = [
   'correlationId',
   'requestIdAmazon',
   'codigosErro',
+  'mensagemErro',
   'codigoLwa',
   'trechoCorpo',
   'corpoBytes',
@@ -443,6 +456,7 @@ function credencialDaLinha(
 interface Trecho {
   readonly politica: PoliticaCorpoAmazon;
   readonly trechoCorpo: string | null;
+  readonly mensagemErro: string | null;
   readonly corpoBytes: number | null;
   readonly corpoForma: FormaCorpoAmazon | null;
   readonly corpoTruncado: boolean;
@@ -461,6 +475,7 @@ function trechoDaChamada(
   const semTrecho: Trecho = {
     politica,
     trechoCorpo: null,
+    mensagemErro: null,
     corpoBytes: corpo === null ? null : bytesUtf8(corpo),
     corpoForma: null,
     corpoTruncado: false,
@@ -474,16 +489,18 @@ function trechoDaChamada(
   // 3. No stored version: a candidate credential, or a malformed ref.
   if (versaoCredencial === null) return semTrecho;
   // 4–8. The redactor: `segredo`, empty, too big, too deep, not JSON, else the walk.
-  const r = redigirCorpo({ caminho: caminhoBruto, status, corpo }, 'log', {
-    maxBytes: MAX_TRECHO_CORPO_BYTES,
-  });
+  const entrada = { caminho: caminhoBruto, status, corpo };
+  const r = redigirCorpo(entrada, 'log', { maxBytes: MAX_TRECHO_CORPO_BYTES });
+  // The one named exception (module header): listings 4xx only, else `null`.
+  const m = mensagemDeErroListingAmazon(entrada, MAX_CAMPO_TEXTO_BYTES);
   return {
     politica: r.politica,
     trechoCorpo: r.trecho,
+    mensagemErro: m.texto,
     corpoBytes: r.bytes,
     corpoForma: r.forma,
     corpoTruncado: r.truncado,
-    mascarados: r.mascarados,
+    mascarados: r.mascarados + m.mascarados,
   };
 }
 
@@ -528,6 +545,7 @@ export function linhaDaChamada(
     correlationId: textoOuInvalido(e.correlationId, CORRELATION_ID) ?? INVALIDO,
     requestIdAmazon: textoOuInvalido(e.requestIdAmazon, CORRELATION_ID),
     codigosErro: codigosSeguros(e.codigosErro),
+    mensagemErro: trecho.mensagemErro,
     codigoLwa:
       e.codigoLwa === null || e.codigoLwa === undefined
         ? null

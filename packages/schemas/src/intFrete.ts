@@ -3,7 +3,7 @@ import { parseWireDecimal } from '@delfrance/core/wire';
 import type { CollectionMetadata } from './types';
 import { millisSinceEpoch } from './shared/datetime';
 import { outerRefSchema } from './shared/outerRef';
-import { enderecoSchema } from './endereco';
+import { enderecoSchema, ufSchema } from './endereco';
 import { INTEGRACAO_TIPO, type IntegracaoTipo } from './integracao';
 import { INTEGRACAO_FRETE, integracoesFreteSchema, type IntegracaoFrete } from './shared/frete';
 
@@ -145,6 +145,35 @@ export const horarioDeCorteSchema = z
   })
   .passthrough();
 export type HorarioDeCorte = z.infer<typeof horarioDeCorteSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                              AgenciaPadrao                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The drop-off agency ONE carrier's packages are posted at, on a Melhor Envio
+ * account. Not a legacy shape: the Flutter app never chose an agency.
+ *
+ * A drop-off carrier (Jadlog) ties each label to the agency sent in the cart,
+ * and Melhor Envio documents no order for its agency list, so "the first one"
+ * is an arbitrary agency of the city. This row is the store's own answer.
+ *
+ * The names, UF and city are what the operator picked, kept so the choice can be
+ * shown (and its city listed again) without asking Melhor Envio first.
+ */
+export const agenciaPadraoSchema = z
+  .object({
+    /** Melhor Envio's carrier id — the key: one default per carrier. */
+    companyId: z.number('Selecione a transportadora').int().positive().describe('Transportadora'),
+    companyNome: z.string('Selecione a transportadora').min(1).describe('Nome da transportadora'),
+    /** Melhor Envio's agency id, sent as the cart's `agency`. */
+    agenciaId: z.number('Selecione a agência').int().positive().describe('Agência'),
+    agenciaNome: z.string('Selecione a agência').min(1).describe('Nome da agência'),
+    uf: ufSchema.describe('UF'),
+    cidade: z.string().min(1, 'Informe a cidade').describe('Cidade'),
+  })
+  .passthrough();
+export type AgenciaPadrao = z.infer<typeof agenciaPadraoSchema>;
 
 /* -------------------------------------------------------------------------- */
 /*                            MapaDeIntegracoes                               */
@@ -291,6 +320,29 @@ export const intFreteSchema = z
       .nullable()
       .default(null)
       .describe('Horários de corte'),
+
+    /** Default drop-off agency per carrier (tipo='melhorEnvios' only). */
+    agenciasPadrao: z
+      .array(agenciaPadraoSchema)
+      .superRefine((rows, ctx) => {
+        // One default per carrier — with two, which one a label is bought for
+        // would depend on the row order.
+        const seen = new Set<number>();
+        rows.forEach((row, i) => {
+          if (seen.has(row.companyId)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [i, 'companyId'],
+              message: 'Transportadora duplicada',
+            });
+          } else {
+            seen.add(row.companyId);
+          }
+        });
+      })
+      .nullable()
+      .default(null)
+      .describe('Agências de postagem'),
 
     // Subtype extras — see header. Always written; ignored by tipos that
     // don't use them.

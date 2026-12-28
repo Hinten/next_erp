@@ -43,6 +43,12 @@ vi.mock('@/lib/data/produtoMercadoLivreLinkCollection', () => ({
 vi.mock('@/lib/data/variacaoMercadoLivreLinkCollection', () => ({
   variacaoMercadoLivreLinkCollection: { converter: {} },
 }));
+vi.mock('@/lib/data/produtoShopeeLinkCollection', () => ({
+  produtoShopeeLinkCollection: { converter: {} },
+}));
+vi.mock('@/lib/data/produtoMarketplaceSubcollections', () => ({
+  prodAmazonCollection: { converter: {} },
+}));
 vi.mock('@/lib/data/getDocsByIds', () => ({ getDocsByIds: getDocsByIdsMock }));
 // The `in` lookups run as one-shot pipelines (a Listen `in` full-scans on
 // Enterprise); the helper has its own test, so here it is a routed stub.
@@ -56,8 +62,10 @@ import {
   limparTermoBusca,
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
+  parseAsinTerm,
   etapasBuscaProduto,
   filtroSkuProduto,
+  consultarVinculos,
   resolverEtapaProduto,
 } from './buscaProduto';
 
@@ -78,7 +86,9 @@ type Alvo =
   | 'pmlId'
   | 'varSku'
   | 'varItemId'
-  | 'varNumericId';
+  | 'varNumericId'
+  | 'shopeeItemId'
+  | 'amazonAsin';
 
 function alvoDe(q: FakeQuery): Alvo {
   const field = q.constraints.find((c) => c.kind === 'eq' || c.kind === 'op')?.field;
@@ -91,10 +101,18 @@ function alvoDe(q: FakeQuery): Alvo {
   return 'varNumericId';
 }
 
-/** Which target a pipeline lookup reads — only the item-id `in` lookups go this way. */
+/** Which target a pipeline lookup reads — the listing-id lookups go this way. */
 function alvoDaBusca(spec: LookupSpec): Alvo {
   if (!('group' in spec.source)) throw new Error('item ids are looked up by collection group');
-  return spec.source.group === 'produtoMercadoLivre' ? 'pmlId' : 'varItemId';
+  const alvos: Record<string, Alvo> = {
+    produtoMercadoLivre: 'pmlId',
+    variacaoMercadoLivre: 'varItemId',
+    prodshopee: 'shopeeItemId',
+    prodAmazon: 'amazonAsin',
+  };
+  const alvo = alvos[spec.source.group];
+  if (!alvo) throw new Error(`unexpected collection group ${spec.source.group}`);
+  return alvo;
 }
 
 /** The two doc shapes the module reads: a parent id, or the doc's own id. */
@@ -233,6 +251,7 @@ describe('parseMarketplaceIdTerm', () => {
       expect(parseMarketplaceIdTerm(term)).toEqual({
         candidates: ['MLB1940716232'],
         variationId: null,
+        numeroItem: null,
         bareNumber: false,
       });
     },
@@ -260,6 +279,7 @@ describe('parseMarketplaceIdTerm', () => {
     expect(parseMarketplaceIdTerm('#1940716232')).toEqual({
       candidates: ['MLB1940716232', 'MLU1940716232'],
       variationId: 1940716232,
+      numeroItem: 1940716232,
       bareNumber: true,
     });
     expect(parseMarketplaceIdTerm('#1234')).toBeNull();
@@ -276,6 +296,7 @@ describe('parseMarketplaceIdTerm', () => {
     expect(parseMarketplaceIdTerm(term)).toEqual({
       candidates: [expected],
       variationId: null,
+      numeroItem: null,
       bareNumber: false,
     });
   });
@@ -309,6 +330,7 @@ describe('parseMarketplaceIdTerm', () => {
     expect(parseMarketplaceIdTerm('123456789')).toEqual({
       candidates: ['MLB123456789', 'MLU123456789'],
       variationId: 123456789,
+      numeroItem: 123456789,
       bareNumber: true,
     });
   });
@@ -318,6 +340,7 @@ describe('parseMarketplaceIdTerm', () => {
     expect(parseMarketplaceIdTerm(grande)).toEqual({
       candidates: [`MLB${grande}`, `MLU${grande}`],
       variationId: null,
+      numeroItem: null,
       bareNumber: true,
     });
   });
@@ -552,10 +575,18 @@ describe('resolverEtapaProduto', () => {
     expect(buscasPipeline().map((b) => [b.alvo, b.spec.where.field, b.spec.where.op])).toEqual([
       ['pmlId', 'id', 'in'],
       ['varItemId', 'itemId', 'in'],
+      ['shopeeItemId', 'item_id', '=='],
     ]);
     for (const [q] of getDocsMock.mock.calls)
       expect((q as FakeQuery).constraints.some((c) => c.op === 'in')).toBe(false);
-    expect(alvosConsultados()).toEqual(['pmlSku', 'varSku', 'pmlId', 'varItemId', 'varNumericId']);
+    expect(alvosConsultados()).toEqual([
+      'pmlSku',
+      'varSku',
+      'pmlId',
+      'varItemId',
+      'varNumericId',
+      'shopeeItemId',
+    ]);
   });
 
   it('looks a pasted id up by its clean candidate on both listing fields', async () => {
@@ -734,4 +765,93 @@ describe('resolverEtapaProduto', () => {
       'converter blew up',
     );
   });
+});
+
+describe('parseAsinTerm', () => {
+  it.each([
+    ['B0CXYZ1234', 'B0CXYZ1234'],
+    ['b0cxyz1234', 'B0CXYZ1234'],
+    ['#B0CXYZ1234', 'B0CXYZ1234'],
+    ['\u200bB0CXYZ1234 ', 'B0CXYZ1234'],
+  ])('reads %j as the ASIN %s', (term, asin) => {
+    expect(parseAsinTerm(term)).toBe(asin);
+  });
+
+  // ⛔ Near-misses: one character short or long, the wrong prefix, an ASIN
+  // inside a nome, and a pure number (a SKU / GTIN / Shopee id, never an ASIN).
+  it.each([
+    ['B0CXYZ123'],
+    ['B0CXYZ12345'],
+    ['B1CXYZ1234'],
+    ['Camiseta B0CXYZ1234'],
+    ['B0CXYZ-1234'],
+    ['0123456789'],
+    [''],
+  ])('rejects %j', (term) => {
+    expect(parseAsinTerm(term)).toBeNull();
+  });
+});
+
+describe('Shopee and Amazon listing ids', () => {
+  it('finds the anchor owning a Shopee listing, looking item_id up as a NUMBER', async () => {
+    routeDocs({ shopeeItemId: [linkDoc('anchor-shopee')] });
+    await expect(resolverEtapaProduto(db, '13267515578', 'links')).resolves.toEqual({
+      ids: ['anchor-shopee'],
+      truncated: false,
+    });
+    const busca = buscasPipeline().find((b) => b.alvo === 'shopeeItemId')!;
+    // The string '13267515578' would match no stored (numeric) item_id.
+    expect(busca.spec).toEqual({
+      source: { group: 'prodshopee', handle: expect.anything() },
+      where: { field: 'item_id', op: '==', value: 13267515578 },
+      limit: MAX_PRODUTOS_BUSCA + 1,
+    });
+  });
+
+  it.each(['MLB13267515578', 'MLBU13267515578', 'SKU-X', '1234'])(
+    'issues no Shopee lookup for %j',
+    async (term) => {
+      routeDocs({});
+      await resolverEtapaProduto(db, term, term.startsWith('MLB') ? 'anuncio' : 'links');
+      expect(alvosConsultados()).not.toContain('shopeeItemId');
+    },
+  );
+
+  it('maps an ASIN on a variation child to its anchor for the catalog', async () => {
+    routeDocs({ amazonAsin: [linkDoc('filho-amz')] });
+    getDocsByIdsMock.mockResolvedValue(new Map([['filho-amz', { paiId: 'anchor-amz' }]]));
+    await expect(resolverEtapaProduto(db, 'b0cxyz1234', 'links')).resolves.toEqual({
+      ids: ['anchor-amz'],
+      truncated: false,
+    });
+    expect(buscasPipeline().find((b) => b.alvo === 'amazonAsin')!.spec.where).toEqual({
+      field: 'asin',
+      op: '==',
+      value: 'B0CXYZ1234',
+    });
+    expect(getDocsByIdsMock).toHaveBeenCalledWith(db, expect.anything(), ['filho-amz']);
+  });
+
+  it('keeps an ASIN on a standalone produto as that produto', async () => {
+    routeDocs({ amazonAsin: [linkDoc('solto')] });
+    getDocsByIdsMock.mockResolvedValue(new Map([['solto', { paiId: null }]]));
+    expect((await resolverEtapaProduto(db, 'B0CXYZ1234', 'links')).ids).toEqual(['solto']);
+  });
+
+  it('hands a picker the child itself, with no paiId read', async () => {
+    routeDocs({ amazonAsin: [linkDoc('filho-amz')] });
+    await expect(consultarVinculos(db, 'B0CXYZ1234', 'links', 10, false)).resolves.toEqual([
+      'filho-amz',
+    ]);
+    expect(getDocsByIdsMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['SKU-X', '13267515578', 'MLB1234567890'])(
+    'issues no Amazon lookup for %j',
+    async (term) => {
+      routeDocs({});
+      await resolverEtapaProduto(db, term, term.startsWith('MLB') ? 'anuncio' : 'links');
+      expect(alvosConsultados()).not.toContain('amazonAsin');
+    },
+  );
 });

@@ -1,10 +1,11 @@
 'use client';
 
-import type { FieldConfig } from '@delfrance/ui';
+import type { FieldConfig, FieldRenderProps } from '@delfrance/ui';
 import { enderecoNestedFields } from '@/components/inputs/enderecoFields';
 import { prepareForSaveTelefone, TelefoneField } from '@/components/inputs/TelefoneInput';
 import { filialRefRenderInput } from '@/components/pickers/FilialPicker';
 import { stripThenNullIfEmpty } from '@/lib/freight/stripThenNullIfEmpty';
+import { AgenciasPadraoEditor } from './AgenciasPadraoEditor';
 import { FaixaCepEditor } from './FaixaCepEditor';
 import { HorarioCorteEditor } from './HorarioCorteEditor';
 import { SECTION } from './slices';
@@ -44,6 +45,9 @@ const enderecoOrigemFields: Record<string, FieldConfig> = {
  *   that format.
  * - `faixaCep` / `horarioDeCorte` use staged-deletion editors (DELETE_MARK →
  *   `stripMarkedForDeletion` at save, CLAUDE.md rule 7), each on its own tab.
+ * - `agenciasPadrao` (Melhor Envio only) needs the account's id to read its
+ *   carriers and agencies, which `FieldRenderProps` does not carry — hence the
+ *   factory. `null` is the create screen, where there is no account yet.
  * - `enderecoDeOrigem` is a nullable embedded Endereco behind a Switch, on
  *   its own tab — rendered by ObjectView's native nullable-object support
  *   (the same schema-driven path as the address modal and filial `sede`),
@@ -51,7 +55,20 @@ const enderecoOrigemFields: Record<string, FieldConfig> = {
  *   the CEP ViaCEP lookup) and seeding Brazil when the Switch is turned on.
  *   Unsectioned fields land on the first tab (`SECTION.geral`).
  */
-export const intFreteFields: Record<string, FieldConfig> = {
+export function criarIntFreteFields(intFreteId: string | null): Record<string, FieldConfig> {
+  return {
+    ...camposComuns,
+    agenciasPadrao: {
+      section: SECTION.agencias,
+      renderInput: (props: FieldRenderProps) => (
+        <AgenciasPadraoEditor {...props} intFreteId={intFreteId} />
+      ),
+      prepareForSave: stripThenNullIfEmpty,
+    },
+  };
+}
+
+const camposComuns: Record<string, FieldConfig> = {
   filialIntegracaoFreteOuterRef: {
     label: 'Filial',
     renderInput: filialRefRenderInput(true),
@@ -77,3 +94,6 @@ export const intFreteFields: Record<string, FieldConfig> = {
     fields: enderecoOrigemFields,
   },
 };
+
+/** The create screens' fields: no account exists yet. */
+export const intFreteFields = criarIntFreteFields(null);

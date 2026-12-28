@@ -87,6 +87,12 @@ const PREFIX_MAX = String.fromCharCode(0xffff);
  * that hazard, but they run strictly sequentially, so their hooks cannot
  * interleave.
  *
+ * ⚠️ Their delete TRIGGERS still can: `onProdutoDeleted` and
+ * `cascadeCaroGenerico` delete the document itself, sometimes many seconds after
+ * the cleanup, so a second spec with the same tag loses the document it has just
+ * seeded. Every tag must therefore be unique within its Playwright project
+ * (enforced by `spec-conventions.test.ts`).
+ *
  * Still `e2e-<runId>-`-prefixed, so the run-level sweeps in `stale-sweep.ts`
  * (`sweepCurrentRunFixtures`, `reclaimPredecessorRun`) keep matching and a
  * worker that dies before `afterAll` is still reclaimed at end of run.
@@ -1494,10 +1500,10 @@ function seedWhatsappFixtureBindings(
       portfolioId: ids.portfolioId,
     }),
   );
-  batch.set(
-    db().collection('clientes').doc(ids.clienteId),
-    clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
-  );
+  batch.set(db().collection('clientes').doc(ids.clienteId), {
+    ...clienteSchema.parse({ nome: ids.clienteId, telefoneGerenciado: true }),
+    ...buildClienteBuscaPatch({ nome: ids.clienteId, telefone: null }),
+  });
   batch.set(
     db().collection('whatsappIdentidades').doc(ids.identidadeId),
     whatsappIdentidadeSchema.parse({
@@ -1952,6 +1958,30 @@ export async function seedIntFreteFixtures(
     client_id: null,
     client_secret: null,
   });
+  // No token: every Melhor Envio read of the spec is stubbed in the browser.
+  batch.set(col.doc(`${prefix}-me-001`), {
+    tipo: 'melhorEnvios',
+    nome: `${prefix}-me-001`,
+    ativo: true,
+    filialIntegracaoFreteOuterRef: `documents/filiais/${filialId}`,
+    enderecoDeOrigem: {
+      logradouro: 'Av. Teste',
+      numero: '1',
+      bairro: 'Centro',
+      cep: '01310100',
+      cidade: 'São Paulo',
+      estado: 'SP',
+      cPais: '1058',
+      pais: 'Brasil',
+    },
+    dataCadastro: Date.now(),
+    mapa: null,
+    faixaCep: null,
+    horarioDeCorte: null,
+    prazoExtra: 0,
+    client_id: null,
+    client_secret: null,
+  });
   await batch.commit();
 
   return { filialId };
@@ -2050,6 +2080,7 @@ export async function seedPedidoFixtures(
     // `ultimaModificacao desc`; Firestore skips docs missing the field).
     ultimaModificacao: clienteNow,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteNome, telefone: null }),
   });
   batch.set(db().collection('operacao').doc(operacaoId), {
     nome: operacaoNome,
@@ -2452,6 +2483,7 @@ export async function seedPedidoImpressaoFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7, // balcao
@@ -5359,6 +5391,7 @@ export async function seedCheckoutFixtures(prefix: string): Promise<CheckoutFixt
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
 
   batch.set(db().collection('integracao').doc(integracaoId), {
@@ -5713,6 +5746,7 @@ export async function seedPedidoAnexosFixtures(prefix: string): Promise<{
     timestamp: now,
     ultimaModificacao: now,
     userCliente: null,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
   });
   batch.set(db().collection('integracao').doc(integracaoId), {
     tipo: 7,

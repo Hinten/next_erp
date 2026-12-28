@@ -60,19 +60,16 @@ describe('read-only MCP access to ML', () => {
         return Response.json({ id: 'MLB12345', settings: { catalog_domain: 'MLB-T_SHIRTS' } });
       if (path === '/categories/MLB12345/attributes')
         return Response.json([{ id: 'SIZE_GRID_ID', value_type: 'grid_id' }]);
-      if (path === '/items')
-        return Response.json(
-          [7, 8].map((seller_id, i) => ({
-            code: 200,
-            body: {
-              id: 'MLB' + (i + 1),
-              seller_id,
-              price: '39.9',
-              status: 'active',
-              sold_quantity: 0,
-            },
-          })),
-        );
+      // One `GET /items/{id}` per sibling: ML retired the `/items?ids=` Multiget.
+      const sibling = /^\/items\/MLB([12])$/.exec(path);
+      if (sibling)
+        return Response.json({
+          id: 'MLB' + sibling[1],
+          seller_id: sibling[1] === '1' ? 7 : 8,
+          price: '39.9',
+          status: 'active',
+          sold_quantity: 0,
+        });
       return null;
     };
     const result = await readMlPreflight(db, h.api, {

@@ -99,3 +99,6 @@ export * from './preco';
 export * from './precoEscrita';
 export * from './produtosPublicacao';
 export * from './produtosEscrita';
+// The write routes stay private but for the photo address rule, which the app checks before it
+// offers a file (`rotasEscrita.ts`).
+export { urlDeImagemAceitaLi } from './rotasEscrita';

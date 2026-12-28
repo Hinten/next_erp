@@ -11,6 +11,7 @@ import {
   ESTADOS_PEDIDO_MOVIMENTACAO,
   ESTADOS_PEDIDO_RESERVA,
   efeitoEstoquePedido,
+  temMarcadorEstoqueLegado,
   type EfeitoEstoqueInput,
 } from './estoque';
 
@@ -268,6 +269,24 @@ describe('efeitoEstoquePedido — entrada (purchase / return)', () => {
         entrada({ estado: ESTADO_PEDIDO.pago, movimentaIndisponivelEstoque: true }),
       ),
     ).toEqual({ reservar: false, remover: false, adicionar: true });
+  });
+});
+
+describe('temMarcadorEstoqueLegado', () => {
+  it.each([{ dataIndisponivelEstoque: 1 }, { dataRemocaoEstoque: 1 }])(
+    'is true for a marker with no snapshot: %o',
+    (raw) => {
+      expect(temMarcadorEstoqueLegado(raw)).toBe(true);
+      expect(temMarcadorEstoqueLegado({ ...raw, estoqueAplicado: null })).toBe(true);
+    },
+  );
+
+  it('is false once a snapshot exists, and when nothing was ever moved', () => {
+    expect(temMarcadorEstoqueLegado({ dataRemocaoEstoque: 1, estoqueAplicado: {} })).toBe(false);
+    expect(
+      temMarcadorEstoqueLegado({ dataRemocaoEstoque: null, dataIndisponivelEstoque: null }),
+    ).toBe(false);
+    expect(temMarcadorEstoqueLegado({})).toBe(false);
   });
 });
 

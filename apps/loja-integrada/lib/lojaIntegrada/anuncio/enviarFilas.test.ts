@@ -430,7 +430,8 @@ describe('Enviar — the price and stock of an edited variation', () => {
   it('the listing producer closed too, as one valve closes all three, before the variation’s step ⇒ its notes stay, its next enqueue is refused and the job ends `erro` on the last attempt', async () => {
     const rig = abertas({
       tarefasDesligadas: true,
-      familia: { filho: { nome: 'Produto 501 novo' } },
+      // A photo to send, so a step follows the variation's.
+      familia: { filho: { nome: 'Produto 501 novo' }, fotos: { raiz: ['arq-1'] } },
     });
     await rig.iniciarEnviar();
     while (

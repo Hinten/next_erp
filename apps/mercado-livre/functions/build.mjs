@@ -31,7 +31,7 @@ export async function bundle(outfile) {
   const databaseId = process.env.FIREBASE_DATABASE_ID || 'default';
   // ⚠️ SEPARATE from FUNCTIONS_REGION on purpose. Cloud Tasks and Cloud Scheduler
   // do not exist in every region — where they are absent, `firebase deploy` fails
-  // every onTaskDispatched/onSchedule function (thirteen today — count them in
+  // every onTaskDispatched/onSchedule function (fourteen today — count them in
   // src/index.ts, see options.ts) while the Firestore triggers succeed
   // (#1108, measured 2026-08-19). The two variables collapse to
   // one value once the project sits in a region offering both; until then this

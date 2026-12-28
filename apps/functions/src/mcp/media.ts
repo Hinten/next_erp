@@ -20,13 +20,13 @@ import { getAdminApp } from '../lib/admin';
 import { authorize, denied, expiry, type Principal } from './auth';
 import { photoBits, suppliedBytes, upload, uploadRef } from './photos';
 import { PRODUTO_INEXISTENTE } from './catalogBase';
-import { McpError, type Tool, type ToolContext } from './types';
+import { McpError, type Claim, type Tool, type ToolContext } from './types';
 
 // Same limits as the product screen (VideoManager / AnexoManager).
 const limits = { video: 30 * 1024 * 1024, anexo: 25 * 1024 * 1024 } as const;
 const tipo = z.enum(['video', 'anexo']);
 type Tipo = z.infer<typeof tipo>;
-const name = z
+export const mediaName = z
   .string()
   .trim()
   .min(1)
@@ -35,7 +35,7 @@ const name = z
 
 export const mediaUpload = z.strictObject({
   tipo,
-  nome: name.optional(),
+  nome: mediaName.optional(),
   base64: z
     .string()
     .min(4)
@@ -115,6 +115,25 @@ export async function stageMedia(db: Firestore, person: Principal, raw: unknown)
   const input = mediaUpload.parse(raw);
   await db.runTransaction((tx) => authorize(db, tx, person, photoBits));
   const bytes = await suppliedBytes(input, limits[input.tipo]);
+  const fileName = input.file?.file_name
+    ? mediaName.safeParse(input.file.file_name).data
+    : undefined;
+  return stageMediaBytes(
+    db,
+    person,
+    { tipo: input.tipo, nome: input.nome ?? fileName ?? null },
+    bytes,
+  );
+}
+
+/** Checks and stages one video or attachment, whichever way its bytes arrived. */
+export async function stageMediaBytes(
+  db: Firestore,
+  person: Principal,
+  input: { tipo: Tipo; nome: string | null },
+  bytes: Buffer,
+  claim?: Claim,
+) {
   if (!bytes.length || bytes.length > limits[input.tipo])
     throw new McpError('Tamanho inválido para este tipo de arquivo.');
   const { contentType, ext } = sniffMedia(input.tipo, bytes);
@@ -124,9 +143,11 @@ export async function stageMedia(db: Firestore, person: Principal, raw: unknown)
   await bucket()
     .file(stagingPath(person.uid, uploadId))
     .save(bytes, { contentType, resumable: false });
-  const fileName = input.file?.file_name ? name.safeParse(input.file.file_name).data : undefined;
-  await db.runTransaction(async (tx) => {
+  // A request that loses the ticket leaves its private object to the bucket's lifecycle rule.
+  const staged = await db.runTransaction(async (tx) => {
     await authorize(db, tx, person, photoBits);
+    const claimed = await claim?.(tx);
+    if (claimed?.done) return claimed.done;
     tx.create(uploadRef(db, uploadId), {
       uid: person.uid,
       expiresAt,
@@ -137,10 +158,12 @@ export async function stageMedia(db: Firestore, person: Principal, raw: unknown)
       size: bytes.length,
       contentType,
       ext,
-      nome: input.nome ?? fileName ?? null,
+      nome: input.nome,
     });
+    claimed?.use({ uploadId, expiresAt });
+    return { uploadId, expiresAt };
   });
-  return { uploadId, tipo: input.tipo, contentType, size: bytes.length, expiresAt };
+  return { ...staged, tipo: input.tipo, contentType, size: bytes.length };
 }
 
 const meta = z.object({
@@ -308,7 +331,7 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
 export const mediaTools: Record<string, Tool> = {
   enviar_arquivo: {
     description:
-      'Prepare um vídeo (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB) privado. Prefira file para arquivos grandes; base64 cabe só em envios pequenos. Use o uploadId em videos ou anexos de propor_produto (produto novo) ou em organizar_midia. Não altera o produto.',
+      'Prepare um vídeo (MP4 ou MOV, até 30 MiB) ou anexo (PDF, JPEG, PNG ou WebP, até 25 MiB) privado. Para arquivos locais, prefira preparar_envios. Prefira file para arquivos grandes; base64 cabe só em envios pequenos. Use o uploadId em videos ou anexos de propor_produto (produto novo) ou em organizar_midia. Não altera o produto.',
     schema: mediaUpload,
     permissions: photoBits,
     kind: 'upload',

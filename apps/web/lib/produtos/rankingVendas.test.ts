@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { ESTADO_PEDIDO } from '@delfrance/schemas';
 import type { TopProductsDiagnostic } from '@/lib/reports/topProducts';
 import {
   catalogDiagnostics,
@@ -18,30 +17,15 @@ const single: SalesSelection = {
 };
 
 describe('catalog sales ranges', () => {
-  it.each([
-    [30, '2025-12-17'],
-    [60, '2025-11-17'],
-    [90, '2025-10-18'],
-  ] as const)('uses exactly %i local dates including today', (days, start) => {
-    expect(lastDays(days, new Date(2026, 0, 15, 23, 59))).toEqual({ start, end: '2026-01-15' });
-  });
-  it('switches or compares calendar years and clamps February 29 to February 28', () => {
-    const current = salesPeriods(single)!;
-    const prior = salesPeriods({ ...single, mode: 'anterior' })!;
-    expect(current.primary).toEqual({
-      ehSaida: true,
-      estados: [ESTADO_PEDIDO.pago, ESTADO_PEDIDO.finalizado],
-      accountIds: single.accounts,
-      startUs: new Date(2024, 1, 29).getTime() * 1000,
-      endExclusiveUs: new Date(2024, 2, 1).getTime() * 1000,
+  it('asks for the same fiscal days whatever the zone of the computer', () => {
+    // 02:59 UTC on the 16th is still the 15th in São Paulo.
+    expect(lastDays(30, Date.UTC(2026, 0, 16, 2, 59))).toEqual({
+      start: '2025-12-17',
+      end: '2026-01-15',
     });
-    expect(current.comparison).toBeNull();
-    expect(prior.label).toBe('28/02/2023 a 28/02/2023');
-    expect(prior.primary.startUs).toBe(new Date(2023, 1, 28).getTime() * 1000);
-    expect(prior.comparison).toBeNull();
-    expect(salesPeriods({ ...single, mode: 'comparar' })).toMatchObject({
-      primary: current.primary,
-      comparison: prior.primary,
+    expect(salesPeriods(single)!.primary).toMatchObject({
+      startUs: Date.UTC(2024, 1, 29, 3) * 1000,
+      endExclusiveUs: Date.UTC(2024, 2, 1, 3) * 1000,
     });
   });
   it('round-trips the URL value and rejects unreadable filters, invalid dates and account paths', () => {

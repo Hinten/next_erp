@@ -8,10 +8,12 @@
  * {@link montarEnviarLi} runs it over the Pausar rig (`rigStatusLi.ts`: one store, one Firestore,
  * one queue), started by the real start write.
  */
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
+  type EtapaAnuncioLi,
   type FichaAnuncioLi,
   mensagemNotaAnuncioLi,
   varianteFakePath,
@@ -36,7 +38,7 @@ import {
 } from './lojaAnuncioLi';
 import { uriProdutoLi } from './produtosLi';
 import { refDeposito, seedLinkFilho, seedRegistro } from './reconcileEstoqueLi';
-import { type OpcoesRigStatusLi, montarStatusLi } from './rigStatusLi';
+import { type OpcoesRigStatusLi, type RigStatusLi, montarStatusLi } from './rigStatusLi';
 
 export const CONTA_ENVIAR_LI = 'conta-1';
 export const RAIZ_ENVIAR_LI = 'prod-pai';
@@ -72,6 +74,21 @@ export const NOTAS_FLUXOS_FECHADOS_LI = [
   notaFluxoFechadoLi('estoque'),
 ];
 
+/** The token of every invented address: it must reach no line, note, fact or field. */
+export const TOKEN_DA_FOTO_LI = 'SEGREDO-1';
+
+/** The download address of one invented file. */
+export const enderecoDaFotoLi = (arquivoId: string): string =>
+  `https://fotos.invalid/${arquivoId}?alt=media&token=${TOKEN_DA_FOTO_LI}`;
+
+/** One stored ERP photo: the file `arquivoId` and its JPEG copy, `<arquivoId>_jpeg`. */
+export const fotoErpLi = (arquivoId: string, over: DocData = {}): DocData => ({
+  arquivoOuterRef: `documents/arquivos/${arquivoId}`,
+  arquivoJpegOuterRef: `documents/arquivos/${arquivoId}_jpeg`,
+  variantePath: null,
+  ...over,
+});
+
 export interface OpcoesFamiliaEnviarLi {
   /** Over the root's document. */
   readonly raiz?: DocData;
@@ -84,17 +101,55 @@ export interface OpcoesFamiliaEnviarLi {
   /** A second grupo, `grupo-2`: grade 8947, its option 3 standing for `var-x`. */
   readonly segundoGrupo?: boolean;
   /**
+   * The photos of each produto and of the size chart the root names (`tabMedi/tab-1`, there only
+   * with this list), by file id: each file a PNG with its JPEG copy ({@link fotoErpLi}).
+   */
+  readonly fotos?: {
+    readonly raiz?: readonly string[];
+    readonly filho?: readonly string[];
+    readonly segundoFilho?: readonly string[];
+    readonly tabela?: readonly string[];
+  };
+  /** Over those files' documents, by id; `null`: no such document. */
+  readonly arquivos?: Readonly<Record<string, DocData | null>>;
+  /**
    * The family is not in the store yet: no link documents, no anchor field, and the store holds
    * none of its products.
    */
   readonly semVinculos?: true;
 }
 
-/** The ERP family, its links, its grupo and the root's description. */
+/** The files of every photo list, and the size chart when it has one. */
+function seedFotosEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi): void {
+  const arquivos: Record<string, DocData | null> = {};
+  for (const id of Object.values(o.fotos ?? {}).flat()) {
+    arquivos[id] = { url: enderecoDaFotoLi(id), contentType: 'image/png' };
+    arquivos[`${id}_jpeg`] = { url: enderecoDaFotoLi(`${id}_jpeg`), contentType: 'image/jpeg' };
+  }
+  for (const [id, over] of Object.entries(o.arquivos ?? {})) {
+    arquivos[id] = over === null ? null : { ...arquivos[id], ...over };
+  }
+  for (const [id, dados] of Object.entries(arquivos)) {
+    if (dados !== null) db.seed(`arquivos/${id}`, dados);
+  }
+  if (o.fotos?.tabela !== undefined) {
+    db.seed('tabMedi/tab-1', {
+      nome: 'Camisas',
+      descricao: null,
+      fotos: o.fotos.tabela.map((id) => fotoErpLi(id)),
+    });
+  }
+}
+
+const fotosDoErp = (ids: readonly string[] | undefined): DocData =>
+  ids === undefined ? {} : { fotos: ids.map((id) => fotoErpLi(id)) };
+
+/** The ERP family, its links, its grupo, its photos and the root's description. */
 export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): void {
   const vinculos = o.semVinculos !== true;
   const ancora = vinculos ? { integracoesComProduto: [CONTA_ENVIAR_LI] } : {};
   seedConta(db, CONTA_ENVIAR_LI);
+  seedFotosEnviarLi(db, o);
   db.seed(`produtos/${RAIZ_ENVIAR_LI}`, {
     sku: 'SKU-A',
     nome: 'Produto 500',
@@ -103,6 +158,8 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
     alturaCm: 10,
     larguraCm: 12,
     profundidadeCm: 14,
+    ...fotosDoErp(o.fotos?.raiz),
+    ...(o.fotos?.tabela === undefined ? {} : { tabelaDeMedidasModaUid: 'tabMedi/tab-1' }),
     ...o.raiz,
   });
   db.seed(`produtos/${FILHO_ENVIAR_LI}`, {
@@ -112,6 +169,7 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
     ordem: 1,
     variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-1')],
     ...ancora,
+    ...fotosDoErp(o.fotos?.filho),
     ...o.filho,
   });
   if (vinculos) {
@@ -131,6 +189,7 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
       ordem: 2,
       variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-2')],
       ...ancora,
+      ...fotosDoErp(o.fotos?.segundoFilho),
       ...o.segundoFilho,
     });
     if (vinculos) {
@@ -179,7 +238,7 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
   }
 }
 
-/** A photo step that has nothing to do: the production table has no executor for it. */
+/** A photo step that does nothing, for a suite about the other steps. */
 const SEM_FOTOS: ExecutorDePassoLi = {
   executar: () =>
     Promise.resolve({
@@ -191,7 +250,7 @@ const SEM_FOTOS: ExecutorDePassoLi = {
     }),
 };
 
-/** The production table, with the photo steps answering `feito`, so an Enviar reaches its end. */
+/** The production table, with every photo step answering `feito` and reading nothing. */
 export const PASSOS_COM_FOTOS_LI: TabelaDePassosLi = {
   ...PASSOS_ANUNCIO_LI,
   [ACAO_ANUNCIO_LI.enviar]: {
@@ -204,6 +263,20 @@ export const PASSOS_COM_FOTOS_LI: TabelaDePassosLi = {
     },
   },
 };
+
+/**
+ * The production table without the publish steps of a variation (`preco`, `estoque`, `mostrar`): a
+ * run stops at the first new variation's price, so a suite can pin the create stage alone.
+ */
+export const PASSOS_SO_CRIACAO_LI: TabelaDePassosLi = (() => {
+  const {
+    [ETAPA_ANUNCIO_LI.preco]: _preco,
+    [ETAPA_ANUNCIO_LI.estoque]: _estoque,
+    [ETAPA_ANUNCIO_LI.mostrar]: _mostrar,
+    ...passos
+  } = ACAO_ENVIAR_LI.passos;
+  return { ...PASSOS_ANUNCIO_LI, [ACAO_ANUNCIO_LI.enviar]: { ...ACAO_ENVIAR_LI, passos } };
+})();
 
 export interface OpcoesRigEnviarLi extends OpcoesRigStatusLi {
   readonly familia?: OpcoesFamiliaEnviarLi;
@@ -271,7 +344,11 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
 
   /** A click on Enviar: the start write, then the first task. */
   async function iniciarEnviar(
-    c: { readonly ficha?: FichaAnuncioLi; readonly baixarPreco?: boolean } = {},
+    c: {
+      readonly ficha?: FichaAnuncioLi;
+      readonly baixarPreco?: boolean;
+      readonly mostrar?: boolean;
+    } = {},
   ): Promise<string> {
     const db = asDb(rig.db);
     const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI };
@@ -287,7 +364,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         agoraMs,
         ficha: c.ficha ?? FICHA_ENVIAR_LI,
         fichaEm: agoraMs,
-        opcoes: { mostrar: false, baixarPreco: c.baixarPreco ?? false },
+        opcoes: { mostrar: c.mostrar ?? false, baixarPreco: c.baixarPreco ?? false },
         ausenciaConfirmada: null,
       },
     );
@@ -334,9 +411,71 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     }));
 
   /**
+   * What every photo write keeps. A POST: only in `foto`, on the main product the record names, for
+   * the file its open POST names. A DELETE: only of a photo, in `foto` or `apagar-foto`, and while
+   * the main product is held hidden only a photo a POST of this test made (the store's new ids start
+   * at {@link ID_NOVO_ENVIAR_LI}). Each while an Enviar runs, one per dispatch, and never beside a
+   * PUT. At the end, with no open POST, the record knows every photo a POST of this test left on that
+   * product: no copy of a photo is ever unknown.
+   */
+  function invariantesFotos(): readonly string[] {
+    const quebras: string[] = [];
+    const despachos = new Set(rig.registroDosPuts.map((put) => put.despacho));
+    for (const [n, foto] of rig.registroDasFotos.entries()) {
+      const onde = `foto ${String(n + 1)}`;
+      const { metodo, caminho, corpo, doc } = foto;
+      const etapa = (doc.passo as DocData | null | undefined)?.etapa;
+      const registro = doc.fotos as DocData | null | undefined;
+      const ocultos = (doc.ocultos ?? {}) as DocData;
+      if (doc.acao !== ACAO_ANUNCIO_LI.enviar || doc.estado !== 'executando') {
+        quebras.push(`${onde}: ${metodo} sem um Enviar em execução`);
+      }
+      if (despachos.has(foto.despacho)) quebras.push(`${onde}: outra escrita no mesmo despacho`);
+      despachos.add(foto.despacho);
+      if (metodo === 'POST') {
+        const aberto = (registro?.emEnvio as DocData | null | undefined)?.arquivoId;
+        if (etapa !== ETAPA_ANUNCIO_LI.foto) quebras.push(`${onde}: POST em ${String(etapa)}`);
+        if (aberto === undefined || aberto !== arquivoDoEnderecoLi(corpo?.imagem_url)) {
+          quebras.push(`${onde}: POST sem a reserva deste arquivo`);
+        }
+        if (corpo?.produto !== uriProdutoLi(Number(registro?.idLi))) {
+          quebras.push(`${onde}: POST em ${String(corpo?.produto)}`);
+        }
+        continue;
+      }
+      const id = Number(/^\/v1\/produto_imagem\/(\d+)$/.exec(caminho)?.[1]);
+      if (Number.isNaN(id)) quebras.push(`${onde}: DELETE ${caminho}`);
+      if (etapa !== ETAPA_ANUNCIO_LI.foto && etapa !== ETAPA_ANUNCIO_LI.apagarFoto) {
+        quebras.push(`${onde}: DELETE em ${String(etapa)}`);
+      }
+      if (Object.hasOwn(ocultos, RAIZ_ENVIAR_LI) && id < ID_NOVO_ENVIAR_LI) {
+        quebras.push(`${onde}: apagou a foto ${String(id)}, que não é nossa`);
+      }
+    }
+    const fim = rig.db.ler(rig.caminhos.doc)?.fotos as DocData | null | undefined;
+    if (fim == null || fim.emEnvio !== null) return quebras;
+    const nossas = [fim.novas, fim.naLoja].flatMap((l) => (l as DocData[]).map((f) => f.idLi));
+    for (const id of fotosNaLojaLi(rig, Number(fim.idLi))) {
+      if (id >= ID_NOVO_ENVIAR_LI && !nossas.includes(id)) {
+        quebras.push(`a foto ${String(id)} é nossa e o registro não sabe`);
+      }
+    }
+    return quebras;
+  }
+
+  /** A request that is neither one of `verbos` nor a recorded photo write. */
+  function outrasRequisicoes(verbos: readonly string[]): string[] {
+    const fotos = new Set(rig.registroDasFotos.map((f) => `${f.metodo} ${f.caminho}`));
+    return rig.p.requisicoes
+      .filter((r) => !verbos.includes(r.metodo))
+      .map((r) => `${r.metodo} ${r.caminho}`)
+      .filter((r) => !fotos.has(r));
+  }
+
+  /**
    * What every edit keeps (an Enviar's PUTs): one PUT per dispatch at most, each after a reservation
    * of that dispatch for that very product, while the job runs; no photos in a body; no main
-   * product's `ativo` changed; no categories in a variation's body.
+   * product's `ativo` changed; no categories in a variation's body. And {@link invariantesFotos}.
    */
   function invariantesEnviar(): readonly string[] {
     const quebras: string[] = [];
@@ -367,31 +506,74 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     for (const [despacho, n] of porDespacho) {
       if (n > 1) quebras.push(`${String(despacho)}: ${String(n)} PUTs`);
     }
-    const outras = rig.p.requisicoes.filter((r) => r.metodo !== 'GET' && r.metodo !== 'PUT');
-    for (const r of outras) quebras.push(`${r.metodo} ${r.caminho}`);
-    return quebras;
+    return [...quebras, ...invariantesFotos(), ...outrasRequisicoes(['GET', 'PUT'])];
   }
 
   /**
    * What every recorded price and stock task keeps: it names a variation of the family, never the
-   * root; the price's origin is `manual`, the stock's `publicacao`, both generation 0; no two
-   * recorded tasks share a name.
+   * root; the price's origin is `manual`, the stock's `publicacao`, both generation 0, and never for
+   * a variation the task's run created (a POST for it in that run) or the job holds hidden (an
+   * `ocultos` entry naming the store id its link names); no two recorded tasks share a name. A
+   * direct run's follow-up (`deriva`): generation 1, a price one with `baixar`, only for a variation
+   * a direct run of that flow wrote, and at most one price follow-up per variation.
    */
   function invariantesFilas(): readonly string[] {
     const quebras: string[] = [];
     const variacoes = new Set([FILHO_ENVIAR_LI, FILHO_2_ENVIAR_LI]);
+    const erp = erpDosIdsLi();
+    const diretos = new Set(
+      rig.registroDosPuts.flatMap((put) => {
+        const m = /^\/v1\/produto_(preco|estoque)\/(\d+)$/.exec(put.caminho);
+        return m === null
+          ? []
+          : [`${m[1] === 'preco' ? 'preço' : 'estoque'} ${String(erp.get(Number(m[2])))}`];
+      }),
+    );
+    const criados = new Set(
+      rig.registroDosPosts.map(
+        (post) => `${String(post.execucao)} ${String(post.intencao?.produtoId)}`,
+      ),
+    );
+    const ocultos = (rig.db.ler(rig.caminhos.doc)?.ocultos ?? {}) as DocData;
     const nomes = new Set<string>();
-    const conferir = (fluxo: string, id: string, t: Record<string, unknown>, origem: string) => {
+    const derivas = new Map<unknown, number>();
+    const conferir = (
+      fluxo: string,
+      c: {
+        readonly id: string;
+        readonly payload: Record<string, unknown>;
+        readonly execucao: unknown;
+      },
+      origem: string,
+    ) => {
+      const { id, payload: t } = c;
       if (typeof t.produtoId !== 'string' || !variacoes.has(t.produtoId)) {
         quebras.push(`${fluxo}: ${String(t.produtoId)}`);
       }
-      if (t.origem !== origem) quebras.push(`${fluxo}: origem ${String(t.origem)}`);
-      if (t.geracao !== 0) quebras.push(`${fluxo}: geração ${String(t.geracao)}`);
+      if (t.origem === 'deriva') {
+        if (t.geracao !== 1) quebras.push(`${fluxo}: deriva de geração ${String(t.geracao)}`);
+        if (fluxo === 'preço' && t.baixar !== true) quebras.push(`${fluxo}: deriva sem baixar`);
+        if (!diretos.has(`${fluxo} ${String(t.produtoId)}`)) {
+          quebras.push(`${fluxo}: deriva sem envio direto de ${String(t.produtoId)}`);
+        }
+        if (fluxo === 'preço') derivas.set(t.produtoId, (derivas.get(t.produtoId) ?? 0) + 1);
+      } else {
+        if (t.origem !== origem) quebras.push(`${fluxo}: origem ${String(t.origem)}`);
+        if (t.geracao !== 0) quebras.push(`${fluxo}: geração ${String(t.geracao)}`);
+        const p = String(t.produtoId);
+        const oculto = Object.hasOwn(ocultos, p) && erp.get(Number(ocultos[p])) === p;
+        if (criados.has(`${String(c.execucao)} ${p}`) || oculto) {
+          quebras.push(`${fluxo}: ${p} criado ou oculto`);
+        }
+      }
       if (nomes.has(id)) quebras.push(`${fluxo}: ${id} repetido`);
       nomes.add(id);
     };
-    for (const c of rig.filaPreco.chamadas) conferir('preço', c.id, c.payload, 'manual');
-    for (const c of rig.filaEstoque.chamadas) conferir('estoque', c.id, c.payload, 'publicacao');
+    for (const c of rig.filaPreco.chamadas) conferir('preço', c, 'manual');
+    for (const c of rig.filaEstoque.chamadas) conferir('estoque', c, 'publicacao');
+    for (const [produtoId, n] of derivas) {
+      if (n > 1) quebras.push(`preço: ${String(n)} derivas de ${String(produtoId)}`);
+    }
     return quebras;
   }
 
@@ -414,7 +596,9 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
    * categories. A PUT of an Enviar: to a product, under a fingerprint of its dispatch for that very
    * product (the ids the links name now, created ones included), while the job runs, with no photos,
    * a variation's with no categories; the main product's `ativo` changed only by `mostrar-pai`, a
-   * variation's only by `mostrar`. One PUT per dispatch. Nothing but GET, PUT and POST.
+   * variation's only by `mostrar`. A direct run's price or stock PUT (`/v1/produto_preco/{id}`,
+   * `/v1/produto_estoque/{id}`): only in that step, for that step's member, never with `ativo`, and
+   * no fingerprint. One PUT per dispatch. {@link invariantesFotos}. Nothing else but reads.
    */
   function invariantesPublicacao(): readonly string[] {
     const quebras: string[] = [];
@@ -450,22 +634,31 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
       porDespacho.set(put.despacho, (porDespacho.get(put.despacho) ?? 0) + 1);
       const onde = `PUT ${String(n + 1)}`;
       const m = /^\/v1\/produto\/(\d+)$/.exec(put.caminho);
-      if (m === null) {
+      const direto = /^\/v1\/produto_(preco|estoque)\/(\d+)$/.exec(put.caminho);
+      const id = Number(m?.[1] ?? direto?.[2]);
+      const produtoId = erp.get(id);
+      if (direto !== null) {
+        const etapa = direto[1] === 'preco' ? ETAPA_ANUNCIO_LI.preco : ETAPA_ANUNCIO_LI.estoque;
+        if (put.etapa !== etapa || produtoId === undefined || put.membro !== produtoId) {
+          quebras.push(`${onde}: ${put.caminho}`);
+          continue;
+        }
+        if (Object.hasOwn(put.corpo, 'ativo')) quebras.push(`${onde}: mandou o ativo`);
+      } else if (m === null) {
         quebras.push(`${onde}: ${put.caminho}`);
         continue;
-      }
-      const id = Number(m[1]);
-      const produtoId = erp.get(id);
-      const reserva = produtoId === undefined ? undefined : put.emEscrita[produtoId];
-      if (reserva?.idLi !== id || reserva.despacho !== put.despacho) {
-        quebras.push(`${onde}: sem a reserva deste despacho`);
+      } else {
+        const reserva = produtoId === undefined ? undefined : put.emEscrita[produtoId];
+        if (reserva?.idLi !== id || reserva.despacho !== put.despacho) {
+          quebras.push(`${onde}: sem a reserva deste despacho`);
+        }
       }
       if (put.estado !== 'executando') quebras.push(`${onde}: o trabalho já tinha acabado`);
       if (Object.hasOwn(put.corpo, 'imagens')) quebras.push(`${onde}: mandou fotos`);
       if (produtoId !== RAIZ_ENVIAR_LI && (put.corpo.categorias ?? null) !== null) {
         quebras.push(`${onde}: uma variação com categorias`);
       }
-      if (put.corpo.ativo !== put.ativoNaLoja) {
+      if (m !== null && put.corpo.ativo !== put.ativoNaLoja) {
         const pode =
           produtoId === RAIZ_ENVIAR_LI ? ETAPA_ANUNCIO_LI.mostrarPai : ETAPA_ANUNCIO_LI.mostrar;
         if (put.etapa !== pode) quebras.push(`${onde}: mudou o ativo em ${String(put.etapa)}`);
@@ -474,9 +667,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     for (const [despacho, n] of porDespacho) {
       if (n > 1) quebras.push(`${String(despacho)}: ${String(n)} PUTs`);
     }
-    const outras = rig.p.requisicoes.filter((r) => !['GET', 'PUT', 'POST'].includes(r.metodo));
-    for (const r of outras) quebras.push(`${r.metodo} ${r.caminho}`);
-    return quebras;
+    return [...quebras, ...invariantesFotos(), ...outrasRequisicoes(['GET', 'PUT', 'POST'])];
   }
 
   return {
@@ -487,7 +678,99 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     invariantesEnviar,
     invariantesFilas,
     invariantesPublicacao,
+    invariantesFotos,
   };
 }
 
 export type RigEnviarLi = ReturnType<typeof montarEnviarLi>;
+
+/** The file an invented address names. */
+const arquivoDoEnderecoLi = (url: unknown): string | null =>
+  typeof url === 'string' ? (/^https:\/\/fotos\.invalid\/([^?]+)\?/.exec(url)?.[1] ?? null) : null;
+
+/** The photo ids the store lists on `idLi`, in its order. */
+export function fotosNaLojaLi(rig: Pick<RigStatusLi, 'p'>, idLi: number): number[] {
+  const imagens = rig.p.estado.produtos.get(idLi)?.imagens;
+  return (Array.isArray(imagens) ? (imagens as DocData[]) : []).map((f) => Number(f.id));
+}
+
+/** Photos a person put on `idLi` in the store's panel, the first one the main; ids below ours. */
+export function porFotosNoPainelLi(
+  rig: Pick<RigStatusLi, 'p'>,
+  idLi: number,
+  ids: readonly number[],
+): void {
+  const detalhe = rig.p.estado.produtos.get(idLi);
+  if (detalhe === undefined) throw new Error(`rigEnviarLi: o produto ${String(idLi)} não existe`);
+  detalhe.imagens = ids.map((id, i) => ({ id, posicao: String(i), principal: i === 0 }));
+}
+
+/** Each photo POST, with its file in place of its address. */
+export const fotosPostadasLi = (rig: Pick<RigStatusLi, 'registroDasFotos'>) =>
+  rig.registroDasFotos
+    .filter((f) => f.metodo === 'POST')
+    .map(({ corpo }) => ({
+      arquivo: arquivoDoEnderecoLi(corpo?.imagem_url),
+      mime: corpo?.mime,
+      principal: corpo?.principal,
+      posicao: corpo?.posicao,
+    }));
+
+/** The photo ids of each DELETE. */
+export const fotosApagadasLi = (rig: Pick<RigStatusLi, 'registroDasFotos'>): number[] =>
+  rig.registroDasFotos
+    .filter((f) => f.metodo === 'DELETE')
+    .map((f) => Number(/\d+$/.exec(f.caminho)?.[0]));
+
+/** The main product's price in the queues' tabela, taken by every variation. */
+export const PRECO_DA_RAIZ_ENVIAR_LI = {
+  precos: { [TABELA_ENVIAR_LI]: { valor: 50 } },
+  propagatePriceToChildren: true,
+};
+
+/** The store id the store gives the first product it creates. */
+export const ID_NOVO_ENVIAR_LI = 70_001;
+
+/**
+ * The store's family (500 with 501) and `prod-filho-2` new beside it: no link, not in the store, the
+ * main product not listing it. The queues open, the main product priced for every variation, every
+ * step of the production table with the photo steps `feito` ({@link PASSOS_COM_FOTOS_LI}). `o` over
+ * that.
+ */
+export async function montarComFilhoNovoLi(o: OpcoesRigEnviarLi = {}): Promise<RigEnviarLi> {
+  const rig = montarEnviarLi({
+    passos: PASSOS_COM_FOTOS_LI,
+    ...o,
+    filas: 'abertas',
+    familia: {
+      segundoFilho: {},
+      ...o.familia,
+      raiz: { ...PRECO_DA_RAIZ_ENVIAR_LI, ...o.familia?.raiz },
+    },
+  });
+  await produtoLojaIntegradaLinkCollection
+    .docRef(asDb(rig.db), { produtoId: FILHO_2_ENVIAR_LI }, 'link-502')
+    .delete();
+  rig.p.estado.produtos.delete(ID_FILHO_2_ENVIAR_LI);
+  const pai = rig.paiNaLoja();
+  const filhos = Array.isArray(pai.filhos) ? pai.filhos : [];
+  pai.filhos = filhos.filter((u) => u !== uriProdutoLi(ID_FILHO_2_ENVIAR_LI));
+  return rig;
+}
+
+/** Run until the job waits at `produtoId`'s `etapa`, its task not yet run. */
+export async function ateOPassoLi(
+  rig: RigEnviarLi,
+  produtoId: string,
+  etapa: EtapaAnuncioLi,
+): Promise<void> {
+  const esperando = () => {
+    const d = rig.lido();
+    return d.passo?.produtoId === produtoId && d.passo.etapa === etapa && d.seq > 0;
+  };
+  for (let n = 0; !esperando(); n++) {
+    if (rig.pendentes() === 0) throw new Error(`a fila acabou antes de ${etapa} de ${produtoId}`);
+    if (n >= 60) throw new Error(`despachos demais antes de ${etapa} de ${produtoId}`);
+    await rig.rodarProxima();
+  }
+}

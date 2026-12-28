@@ -12,6 +12,12 @@ ever hold a real ML credential.
 - `wireCorpus.ts` — the READER for `__wire__/`.
 - `__wire__/` — 30 **committed**, redacted bodies from the #1087 run.
 
+⚠️ The return audit's four reads (`affects-reputation`, v2 returns,
+`return-cost`, billing order details) are captured by a SEPARATE, stricter script,
+`capturar:auditoria-devolucao` — a guarded read-only client, output outside every
+checkout, no `out/` folder. Its runbook is `../devolucoes/README.md` § "Capturar as
+respostas reais".
+
 ## The two directories, and why the redaction sits between them
 
 ```

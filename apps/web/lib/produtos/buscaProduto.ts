@@ -6,6 +6,7 @@ import {
   gtinFiscal,
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
+  parseAsinTerm,
   limparTermoBusca,
   MAX_PRODUTOS_BUSCA,
   type EtapaIdentificador,
@@ -13,7 +14,9 @@ import {
 } from '@delfrance/schemas';
 import type { SearchIdResolution } from '@delfrance/ui';
 import { produtoCollection } from '@/lib/data/produtoCollection';
+import { prodAmazonCollection } from '@/lib/data/produtoMarketplaceSubcollections';
 import { produtoMercadoLivreLinkCollection } from '@/lib/data/produtoMercadoLivreLinkCollection';
+import { produtoShopeeLinkCollection } from '@/lib/data/produtoShopeeLinkCollection';
 import { variacaoMercadoLivreLinkCollection } from '@/lib/data/variacaoMercadoLivreLinkCollection';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 import { lookupByValue } from '@/lib/data/lookupByValue';
@@ -35,6 +38,7 @@ function limitarIds(
 export {
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
+  parseAsinTerm,
   limparTermoBusca,
   MAX_PRODUTOS_BUSCA,
   etapasBuscaProduto,
@@ -84,7 +88,14 @@ export async function consultarProduto(
   return matches.flat();
 }
 
-/** Resolve one marketplace stage. Pickers can select a child directly. */
+/**
+ * Resolve one marketplace stage. Pickers can select a child directly.
+ *
+ * Three channels, each looked up by the id an operator copies from its seller
+ * panel: Mercado Livre (`MLB…`, a bare number under every site prefix, a
+ * variation id), Shopee (a bare number as `prodshopee.item_id`) and Amazon (an
+ * ASIN as `prodAmazon.asin`).
+ */
 export async function consultarVinculos(
   db: Firestore,
   term: string,
@@ -100,7 +111,8 @@ export async function consultarVinculos(
     'variacaoMercadoLivre',
     variacaoMercadoLivreLinkCollection.converter,
   );
-  const semOuterRef: string[] = [];
+  /** Child produtos whose ANCHOR must be read from the child's own `paiId`. */
+  const paraAncora: string[] = [];
   const consultas: Promise<(string | undefined)[]>[] = [];
   function buscar(field: string, variationField: string, value: string | string[]) {
     if (typeof value !== 'string') {
@@ -155,7 +167,7 @@ export async function consultarVinculos(
     const child = ref.parent.parent?.id;
     if (!parents) return child;
     const anchor = parseProdutoMercadoLivreOuterRef(lerOuterRef());
-    if (!anchor && child) semOuterRef.push(child);
+    if (!anchor && child) paraAncora.push(child);
     return anchor?.produtoId;
   }
   if (etapa === 'links') buscar('sku', 'sku', codigo);
@@ -165,9 +177,39 @@ export async function consultarVinculos(
     else buscar('id', 'itemId', item.candidates);
     if (item.variationId !== null) buscarVariacao(whereEqual('id', item.variationId));
   }
+  // A Shopee listing link always sits on the ANCHOR produto. `item_id` is
+  // stored as a NUMBER, so the string form of the same digits matches nothing.
+  if (item?.numeroItem != null) {
+    consultas.push(
+      lookupByValue(db, {
+        source: { group: 'prodshopee', handle: produtoShopeeLinkCollection },
+        where: { field: 'item_id', op: '==', value: item.numeroItem },
+        limit,
+      }).then((rows) => rows.map((r) => r.ref.parent.parent?.id)),
+    );
+  }
+  // An Amazon link sits on the produto of the sellable unit — possibly a
+  // variation CHILD, so the catalog hops to its anchor through `paiId`.
+  const asin = parseAsinTerm(codigo);
+  if (asin) {
+    consultas.push(
+      lookupByValue(db, {
+        source: { group: 'prodAmazon', handle: prodAmazonCollection },
+        where: { field: 'asin', op: '==', value: asin },
+        limit,
+      }).then((rows) =>
+        rows.map((r) => {
+          const dono = r.ref.parent.parent?.id;
+          if (!parents || !dono) return dono;
+          paraAncora.push(dono);
+          return undefined;
+        }),
+      ),
+    );
+  }
   const ids = (await Promise.all(consultas)).flat();
-  if (semOuterRef.length) {
-    const filhos = await getDocsByIds(db, produtoCollection, semOuterRef.slice(0, limit));
+  if (paraAncora.length) {
+    const filhos = await getDocsByIds(db, produtoCollection, paraAncora.slice(0, limit));
     for (const [id, filho] of filhos) ids.push(filho.paiId ?? id);
   }
   return ids.filter((id): id is string => !!id);

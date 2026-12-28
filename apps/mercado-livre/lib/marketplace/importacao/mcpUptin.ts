@@ -18,6 +18,8 @@ import {
   type MlUptinPreview,
 } from '@delfrance/schemas/mercado-livre';
 
+import { isRecentOwner, type RecentOwner } from '@/lib/auth/recentOwner';
+
 export const uptinPermissions =
   PERM.produto.read | PERM.produto.write | PERM.integracao.read | PERM.integracao.write;
 
@@ -25,7 +27,7 @@ export const uptinApproval = z.strictObject({
   id: z.uuid(),
   revision: z.number().int().positive(),
 });
-export type UptinApproval = z.infer<typeof uptinApproval> & { uid: string; authTime: number };
+export type UptinApproval = z.infer<typeof uptinApproval> & RecentOwner;
 
 export class UptinApprovalError extends Error {
   constructor(readonly status = 409) {
@@ -59,17 +61,8 @@ function decode(json: unknown) {
   }
 }
 
-export function requireRecentOwner({ uid, authTime }: UptinApproval) {
-  const age = Date.now() - authTime * 1000;
-  if (
-    process.env.ERP_MCP_ENABLED !== '1' ||
-    !uid ||
-    uid !== process.env.ERP_MCP_UID ||
-    !Number.isFinite(age) ||
-    age < -30_000 ||
-    age > 600_000
-  )
-    throw new UptinApprovalError(403);
+function requireRecentOwner(actor: RecentOwner) {
+  if (!isRecentOwner(actor)) throw new UptinApprovalError(403);
 }
 
 function approvedRow(

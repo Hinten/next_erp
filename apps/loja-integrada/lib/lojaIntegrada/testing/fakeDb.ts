@@ -671,10 +671,15 @@ export class FakeDb {
     return this.store.get(caminho)?.updateTime;
   }
 
+  /** The path of every stored document, in insertion order. */
+  caminhos(): string[] {
+    return [...this.store.keys()];
+  }
+
   /** Document ids directly under a collection path, in insertion order. */
   idsEm(colecao: string): string[] {
     const prefixo = `${colecao}/`;
-    return [...this.store.keys()]
+    return this.caminhos()
       .filter((p) => p.startsWith(prefixo) && !p.slice(prefixo.length).includes('/'))
       .map((p) => p.slice(prefixo.length));
   }

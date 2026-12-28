@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import type { FieldConfig } from '@delfrance/ui';
-import { type Produto, produtoPageBaseSchema } from '@delfrance/schemas';
+import { produtoPageBaseSchema } from '@delfrance/schemas';
 import { refRenderInput } from '@/components/collection-select/refRenderInput';
 import { categoriaCollection } from '@/lib/data/categoriaCollection';
 import { tabelaDeMedidasCollection } from '@/lib/data/tabelaDeMedidasCollection';
@@ -329,22 +329,3 @@ export const PRODUTO_EXCLUDED_FIELDS: string[] = [
   // → Impostos tab.)
   'id',
 ];
-
-/**
- * Create-mode defaults matching the Flutter constructor (`models.dart:1320-1333`).
- * The dimensions/weight seed sensible shipping values (and `crossdocking` 0) so
- * freight quoting works out of the box on a fresh produto. The boolean flags —
- * including `publicado` — fall to `false` via ObjectView's `buildEmptyDefaults`,
- * so a new produto starts as a DRAFT, matching Flutter (`this.publicado=false`).
- * `propagatePriceToChildren` defaults to `true` to match the schema default and
- * legacy Flutter behavior where parent price changes cascade to variations.
- */
-export const PRODUTO_CREATE_DEFAULTS: Partial<Produto> = {
-  pesoLiquidoKg: 0.9,
-  pesoBrutoKg: 1,
-  alturaCm: 5,
-  larguraCm: 10,
-  profundidadeCm: 10,
-  crossdocking: 0,
-  propagatePriceToChildren: true,
-};

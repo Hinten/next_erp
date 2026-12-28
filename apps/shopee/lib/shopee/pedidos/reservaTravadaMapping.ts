@@ -412,9 +412,13 @@ export function integracaoIdDoPedidoShopee(raw: Record<string, unknown>): string
  *
  * The proof is recomputable from the document alone: the pedido id is the
  * deterministic digest of `(contaId, order_sn)`, so
- * `makePedidoIdShopee(contaId, numero) === docId` can only hold for a document
- * this channel wrote — no editor can author it, and no other channel's id
- * collides with it. `marketplace.tipo === 'shopee'` is a separate, unindexed,
+ * `makePedidoIdShopee(contaId, numero) === docId` holds for a document this
+ * channel wrote, and no editor can author it. ⚠️ It does NOT tell the
+ * CHANNELS apart: Amazon's legacy pedido id is the same
+ * `sha256("<contaId>-<orderId>")` preimage, so every Amazon pedido passes too.
+ * A caller that acts must also check the conta is a Shopee conta — the NF-e
+ * trigger (T3b), the handler, the label route and this sweep's active-conta
+ * gate all do. `marketplace.tipo === 'shopee'` is a separate, unindexed,
  * positive marker the TICK uses to tell "adopted" from "not ours"; it is not
  * part of the proof.
  *

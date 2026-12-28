@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ESTADO_PEDIDO, pedidoSchema } from '../pedido/collection/pedido';
 import { ESTADO_FRETE } from './frete';
@@ -39,6 +40,19 @@ it('matches the two seller paths without changing the stored value or including 
   expect(
     vendedoresPedidoSchema.safeParse([{ uid: 'abc', nome: 'Ana', email: 'private' }]).success,
   ).toBe(false);
+});
+
+it('asks for one indexed branch per seller path, and the /pedidos index that serves it exists', () => {
+  expect(vendedorPedidoPredicado('abc')).toMatchObject({ op: 'in', fanOut: true });
+  const { indexes } = JSON.parse(
+    readFileSync(new URL('../../../../firestore.indexes.json', import.meta.url), 'utf8'),
+  ) as { indexes: { collectionGroup: string; fields: { fieldPath: string; order?: string }[] }[] };
+  const pedidos = indexes
+    .filter((index) => index.collectionGroup === 'pedidos')
+    .map((index) => index.fields.map((f) => `${f.fieldPath} ${f.order}`).join(', '));
+  expect(pedidos).toContain(
+    'vendedorPedidoOuterRef ASCENDING, ehSaida ASCENDING, timestamp DESCENDING',
+  );
 });
 
 function matches(predicate: QueryPredicate, row: Record<string, unknown>): boolean {

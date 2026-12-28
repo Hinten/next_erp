@@ -15,6 +15,7 @@ import {
   viaEnvioEstoqueAmazonSchema,
   amazonIssueWireSchema,
   envioGuardadoListingAmazonSchema,
+  envioMaisRecenteAmazon,
   envioPrecoAmazonSchema,
   ponteiroPaiDoVinculoAmazon,
   ESTADO_ENVIO_ANUNCIO_AMAZON,
@@ -642,6 +643,110 @@ describe('★ step 13: envioPrecoAmazon — the last price outcome, from the sam
       produtoAmazonLinkSchema.partial().safeParse({ envioPrecoAmazon: { ...FEED, oferta: OFERTA } })
         .success,
     ).toBe(false);
+  });
+});
+
+describe('★ envioMaisRecenteAmazon — which of a SKU’s stored outcomes is current (PR 11-c1)', () => {
+  /** An outcome as these tests store it: a clock and a label naming its doc. */
+  const envio = (emMs: number, rotulo: string) => ({ emMs, rotulo });
+
+  it('the latest emMs wins; a null entry is skipped', () => {
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l1', envio: envio(5_000, 'antigo') },
+        { linkId: 'l2', envio: null },
+        { linkId: 'l3', envio: envio(9_000, 'recente') },
+      ]),
+    ).toEqual(envio(9_000, 'recente'));
+  });
+
+  it('NEAR-MISS: an older entry listed first does not win; every entry null ⇒ null', () => {
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l1', envio: envio(5_000, 'antigo') },
+        { linkId: 'l9', envio: envio(5_001, 'recente') },
+      ]),
+    ).toEqual(envio(5_001, 'recente'));
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l1', envio: null },
+        { linkId: 'l2', envio: null },
+      ]),
+    ).toBeNull();
+    expect(envioMaisRecenteAmazon([])).toBeNull();
+  });
+
+  it('a tie keeps the smallest link id, the larger id listed FIRST', () => {
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l3', envio: envio(7_000, 'l3') },
+        { linkId: 'l1', envio: envio(7_000, 'l1') },
+        { linkId: 'l2', envio: envio(7_000, 'l2') },
+      ]),
+    ).toEqual(envio(7_000, 'l1'));
+    // The same entries in the other order: the same answer.
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l1', envio: envio(7_000, 'l1') },
+        { linkId: 'l2', envio: envio(7_000, 'l2') },
+        { linkId: 'l3', envio: envio(7_000, 'l3') },
+      ]),
+    ).toEqual(envio(7_000, 'l1'));
+  });
+
+  it('NEAR-MISS: different emMs ⇒ the latest, whatever its id', () => {
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l1', envio: envio(7_000, 'l1') },
+        { linkId: 'l3', envio: envio(7_001, 'l3') },
+      ]),
+    ).toEqual(envio(7_001, 'l3'));
+    // The latest listed FIRST: a smaller id with an older emMs after it never takes its place.
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l3', envio: envio(7_001, 'l3') },
+        { linkId: 'l1', envio: envio(7_000, 'l1') },
+      ]),
+    ).toEqual(envio(7_001, 'l3'));
+  });
+
+  it('the tie order is code units, never a locale: an upper-case id sorts before a lower-case one', () => {
+    // 'B' (66) < 'a' (97) in code units; a locale compare puts 'a' first.
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'a', envio: envio(7_000, 'a') },
+        { linkId: 'B', envio: envio(7_000, 'B') },
+      ]),
+    ).toEqual(envio(7_000, 'B'));
+    expect('a'.localeCompare('B')).toBeLessThan(0);
+  });
+
+  it('two entries with the same id and the same emMs keep the first listed', () => {
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l1', envio: envio(7_000, 'primeiro') },
+        { linkId: 'l1', envio: envio(7_000, 'segundo') },
+      ]),
+    ).toEqual(envio(7_000, 'primeiro'));
+  });
+
+  it('reads the stored stock and price outcomes as their schemas parse them', () => {
+    const lido = envioEstoqueAmazonSchema.parse({
+      via: VIA_ENVIO_ESTOQUE_AMAZON.patch,
+      emMs: 1_800_000_000_000,
+      quantidade: 4,
+      resultado: RESULTADO_ENVIO_ESTOQUE_AMAZON.aceito,
+    });
+    expect(
+      envioMaisRecenteAmazon([
+        { linkId: 'l2', envio: null },
+        { linkId: 'l1', envio: lido },
+      ]),
+    ).toBe(lido);
+  });
+
+  it('is exported from the package barrel', () => {
+    expect(barrel.envioMaisRecenteAmazon).toBe(envioMaisRecenteAmazon);
   });
 });
 

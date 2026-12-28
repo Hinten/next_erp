@@ -753,10 +753,11 @@ export const produtoShopeeLinkSchema = z
     /**
      * MILLISECONDS. The TIME half of the skip set: skip until this instant.
      *
-     * ⚠️ Written only by the promotion arm, and it exists because **a promotion
-     * ending moves no `item_status`** — a fingerprint-based skip would latch for
-     * ever on a listing whose reserved stock simply expired. Strictly `<`
-     * against the clock, so the instant itself already releases.
+     * ⚠️ Written for the two refusals no reading ever lifts, and INSTEAD of the
+     * fingerprint: a promotion lock (**a promotion ending moves no
+     * `item_status`**) and an unknown code. A fingerprint-based skip would latch
+     * for ever on either. Strictly `<` against the clock, so the instant itself
+     * already releases.
      */
     estoqueRecusaAte: z.number().int().nullable().default(null),
 

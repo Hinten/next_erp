@@ -335,6 +335,11 @@ export interface EntradaPlanoEstoqueLi {
   readonly temEstoqueEmQualquerDeposito: boolean | null;
   /** The duplicate-link probe found this store id linked from another ERP produto. */
   readonly duplicado: boolean;
+  /**
+   * A publish's first stock of a variation it holds hidden: the never-had-stock hold is skipped, so
+   * no record anywhere sends zero. Absent (every other caller): the hold applies.
+   */
+  readonly zeroSeNuncaTeveEstoque?: boolean;
 }
 
 /** The plan of one (conta, child produto). */
@@ -455,7 +460,8 @@ function componentesNoDepositoLi(
  *     record at the depósito, no delete as proof, and no record at ANY depósito ⇒ `retido` (the
  *     never-had-stock hold, read literally: a record elsewhere means the depósito's real 0 is
  *     pushed); that last fact unread ⇒ `consultar-estoques`; two non-canonical records ⇒
- *     `estoque-ambiguo`;
+ *     `estoque-ambiguo`. A publish's first stock of a variation it holds hidden
+ *     (`zeroSeNuncaTeveEstoque`) skips the hold: no record anywhere sends zero;
  *  7. a component that constrains the kit with two non-canonical records at the depósito ⇒
  *     `estoque-ambiguo` too (which one bounds the kit is not ours to guess either);
  *  8. otherwise `enviar` with S ({@link quantidadeEstoqueLi}).
@@ -480,7 +486,12 @@ export function planoEstoqueLi(entrada: EntradaPlanoEstoqueLi): PlanoEstoqueLi {
   }
 
   const usaEstoqueProprio = !kitRestritoLi(entrada.produto);
-  if (usaEstoqueProprio && entrada.estoque.tipo === 'nenhum' && !entrada.apagado) {
+  if (
+    usaEstoqueProprio &&
+    entrada.estoque.tipo === 'nenhum' &&
+    !entrada.apagado &&
+    entrada.zeroSeNuncaTeveEstoque !== true
+  ) {
     if (entrada.temEstoqueEmQualquerDeposito === null) return { tipo: 'consultar-estoques', idLi };
     if (!entrada.temEstoqueEmQualquerDeposito) return { tipo: 'retido', idLi };
   }

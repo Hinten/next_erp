@@ -19,6 +19,7 @@ import {
 } from '@mantine/core';
 import { IconArrowBackUp, IconBarcode, IconTruckDelivery } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
+import { getDoc } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
 import {
   ESTADO_FRETE,
@@ -26,6 +27,7 @@ import {
   INTEGRACAO_FRETE,
   operacoesFreteIncidente,
   freteIncidenteBloqueado,
+  type AgenciaPadrao,
   type Incidente,
   type OperacaoFreteIncidente,
 } from '@delfrance/schemas';
@@ -40,15 +42,17 @@ import {
   type PedidoFreteIncidente,
   type ResumoFreteIncidente,
 } from '@delfrance/integrations-freight-br/http-client';
+import { AgenciaPostagemField } from '@/components/etiqueta/AgenciaPostagemField';
 import { usePermission } from '@/lib/auth/usePermission';
+import { intFreteCollection } from '@/lib/data/intFreteCollection';
 import { useFreightClient } from '@/lib/freight/client';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { freightErrorMessage } from '@/lib/freight/errorMessage';
+import { useAgenciasPostagem } from '@/lib/freight/useAgenciasPostagem';
 import { IntegracaoFreteSelect } from './IntegracaoFreteSelect';
 import { CamposVolumes } from './VolumesEditor';
 import { volumePadrao } from './pesoPedido';
 import { opcoesCotacao } from './quoteOptions';
-import { agencyLabel } from './agencyLabel';
 
 const operacoes = {
   devolucao: {
@@ -63,6 +67,7 @@ const operacoes = {
     icone: IconTruckDelivery,
   },
 };
+const SEM_PADRAO: readonly AgenciaPadrao[] = [];
 const confirmar = (op: OperacaoFreteIncidente) =>
   op === 'reenvio'
     ? 'Confirmo que a loja enviará outro item ao cliente.'
@@ -445,20 +450,32 @@ function Revisao({
     dados: { ...dados, seguro: Math.max(SEGURO_MINIMO, dados.seguro) },
     versao: resumo.versao,
   };
-  const agencias = useQuery({
-    queryKey: ['agencias-incidente', intFreteId, servico, resumo.remetente],
-    enabled: !!opcao && op !== 'codigo',
-    retry: false,
+  // The integração's default agency is where the STORE posts, so it is read only
+  // for the new shipment; on a return the customer chooses where to post.
+  const integracao = useQuery({
+    queryKey: ['int-frete-agencias-padrao', intFreteId],
+    enabled: op === 'reenvio',
     refetchOnWindowFocus: false,
-    queryFn: () =>
-      client.agencias(intFreteId, {
-        service: opcao!.id,
-        state: resumo.remetente.uf,
-        city: resumo.remetente.cidade,
-      }),
+    queryFn: async () => {
+      const snap = await getDoc(intFreteCollection.docRef(getFirebaseFirestore(), {}, intFreteId));
+      return snap.data()?.agenciasPadrao ?? [];
+    },
   });
-  const lista = op === 'codigo' ? [] : (agencias.data?.agencies ?? []);
-  const selecionada = lista.find((a) => String(a.id) === agencia) ?? lista[0];
+  const agencias = useAgenciasPostagem({
+    intFreteId,
+    service: opcao?.id ?? null,
+    companyId: opcao?.company?.id ?? null,
+    remetente: { estado: resumo.remetente.uf, cidade: resumo.remetente.cidade },
+    padroes: integracao.data ?? SEM_PADRAO,
+    persistida: null,
+    habilitado: !!opcao && op !== 'codigo',
+  });
+  const consultandoAgencias =
+    agencias.assentando || (op === 'reenvio' && integracao.isLoading && !!opcao);
+  const agenciaId = agencia !== null ? Number(agencia) : agencias.sugestao.id;
+  // No list and no default to fall back on: the cart would be sent without the
+  // agency a drop-off carrier demands.
+  const semAgencias = agencias.falhou && agenciaId === null;
   function selecionar(v: string | null) {
     setAceite(false);
     setAgencia(null);
@@ -484,7 +501,7 @@ function Revisao({
           ...base,
           acao: 'comprar',
           servico: opcao.id,
-          agencia: selecionada?.id ?? null,
+          agencia: op === 'codigo' ? null : agenciaId,
           // The quote, which the server finds again; a dearer cart only at the
           // exact price the operator accepted (sent only then).
           preco,
@@ -659,30 +676,21 @@ function Revisao({
       )}
       {opcao && preco != null && precoFinal != null && (
         <>
-          {agencias.isFetching && (
-            <Group gap="xs">
-              <Loader size="xs" />
-              <Text size="sm">Consultando agências…</Text>
-            </Group>
-          )}
-          {lista.length > 0 && (
-            <Select
-              label="Agência de postagem"
-              data={lista.map((a) => ({ value: String(a.id), label: agencyLabel(a) }))}
-              value={String(selecionada?.id)}
-              allowDeselect={false}
+          {op !== 'codigo' && (
+            <AgenciaPostagemField
+              agencias={agencias}
+              escolha={agencia}
               onChange={(v) => {
                 setAgencia(v);
                 setAceite(false);
                 // The offer was for a cart posted at the OTHER agency.
                 setOferta(null);
               }}
+              reverso={op !== 'reenvio'}
               disabled={busy}
             />
           )}
-          {agencias.isError && (
-            <Alert color="red">Não foi possível consultar agências. Refaça a cotação.</Alert>
-          )}
+          {semAgencias && <Alert color="red">Refaça a cotação para tentar de novo.</Alert>}
           {saldo != null && saldo < precoFinal && <Alert color="orange">Saldo insuficiente.</Alert>}
           <Text fw={600}>
             {opcao.company?.name} {opcao.name} · {formatReais(preco)}
@@ -701,7 +709,7 @@ function Revisao({
           <Checkbox
             label={confirmar(op)}
             checked={aceite}
-            disabled={busy || agencias.isFetching}
+            disabled={busy || consultandoAgencias}
             onChange={(e) => setAceite(e.currentTarget.checked)}
           />
           <Button
@@ -711,8 +719,8 @@ function Revisao({
             disabled={
               busy ||
               !aceite ||
-              agencias.isFetching ||
-              agencias.isError ||
+              consultandoAgencias ||
+              semAgencias ||
               (saldo != null && saldo < precoFinal)
             }
             onClick={() => void enviar(true)}

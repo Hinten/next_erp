@@ -260,3 +260,30 @@ export class MercadoLivreLabelUnavailableError extends MercadoLivreError {
 export function isVersionConflict(err: unknown): err is MercadoLivreHttpError {
   return err instanceof MercadoLivreHttpError && err.status === 409;
 }
+
+/**
+ * `GET /items/{id}/migration_live_listing` has NO report for this item — ML
+ * has not migrated its variations (yet, or ever).
+ *
+ * ⚠️ Measured on production 2026-12-21 against a never-migrated classic
+ * listing: ML answers **400**, `{"message":"The item variations are not
+ * migrated yet.","error":"bad_request"}` — NOT the 404 every fixture assumed.
+ * Treating only 404 as "no report" turned that ordinary answer into a thrown
+ * error, so the UPtin takeover could never release a refused or lost start and
+ * left the listing parked at `estado 'am'`, where the stock and price senders
+ * skip it.
+ *
+ * The 400 arm is matched on ML's message, not on the status alone: a 400 is
+ * also how ML reports a malformed request, and reading that as "no migration"
+ * would let a caller release a claim on evidence it never got. 404 stays in
+ * for the documented shape.
+ */
+export function isMigrationReportAbsent(err: unknown): err is MercadoLivreHttpError {
+  if (!(err instanceof MercadoLivreHttpError)) return false;
+  if (err.status === 404) return true;
+  if (err.status !== 400) return false;
+  const body: unknown = err.body;
+  const message =
+    typeof body === 'object' && body !== null && 'message' in body ? body.message : null;
+  return typeof message === 'string' && /\bnot migrated\b/i.test(message);
+}

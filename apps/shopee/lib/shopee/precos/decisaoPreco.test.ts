@@ -2,11 +2,17 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { PRICE_LIST_SO_A_DIFERENCA, SHOPEE_PRECO_MODEL_ID_SEM_MODELO } from './constantesPreco';
+import {
+  PRICE_LIST_SO_A_DIFERENCA,
+  SHOPEE_PRECO_MODEL_ID_SEM_MODELO,
+  limitesDeVariacaoPreco,
+} from './constantesPreco';
 import {
   codigoDoErpDePreco,
   decidirEnvioDePreco,
   montarCorpoDePreco,
+  parteCabeNaRazao,
+  repartirCorpoDePreco,
   type DecisaoDePreco,
   type LinhaModeloPreco,
 } from './decisaoPreco';
@@ -614,6 +620,70 @@ describe('G6b — o teto de variação contra o preço ATUAL da Shopee', () => {
     );
     expect(d).toMatchObject({ tipo: 'falhar', motivo: M.variacaoSuspeita });
   });
+
+  describe('os limites PADRÃO — só a QUEDA tem teto (`limitesDeVariacaoPreco()`, o ambiente ausente)', () => {
+    beforeEach(() => {
+      vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', undefined);
+      vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', undefined);
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    /** Um item simples, de `atual` para `alvo`, sob os limites que o ambiente dá. */
+    const decidir = (alvo: number, atual: number, baixarPreco: boolean): DecisaoDePreco =>
+      decidirEnvioDePreco(itemSemModelos(alvo), leituraSemModelos(atual), BR, {
+        baixarPreco,
+        limites: limitesDeVariacaoPreco(),
+      });
+
+    it('uma ALTA de qualquer tamanho é enviada — um centavo acima de +50 %, mais que o dobro, 100× —, com e sem `baixarPreco`', () => {
+      for (const alvo of [15.01, 25, 1000]) {
+        for (const baixarPreco of [false, true]) {
+          expect(decidir(alvo, 10, baixarPreco), `${String(alvo)}/${String(baixarPreco)}`).toEqual(
+            expect.objectContaining({
+              tipo: 'enviar',
+              priceList: [{ model_id: SHOPEE_PRECO_MODEL_ID_SEM_MODELO, original_price: alvo }],
+            }),
+          );
+        }
+      }
+    });
+
+    it('⚠️ PAR — a QUEDA continua com o teto de 50 %: exatamente −50 % passa, um centavo abaixo é `variacao-suspeita`', () => {
+      expect(decidir(5, 10, true).tipo).toBe('enviar');
+      expect(decidir(4.99, 10, true)).toMatchObject({
+        tipo: 'falhar',
+        motivo: M.variacaoSuspeita,
+      });
+    });
+
+    it('QUASE-IGUAL — sem `baixarPreco` a mesma queda continua `preco-menor-bloqueado`: a guarda de redução fala antes do teto', () => {
+      expect(decidir(4.99, 10, false)).toMatchObject({
+        tipo: 'pular',
+        motivo: M.precoMenorBloqueado,
+      });
+    });
+
+    it('⚠️ PAR — `SHOPEE_PRECO_MAX_ALTA_PCT=50` traz o teto da alta de volta: +50 % passa, um centavo acima é recusado', () => {
+      vi.stubEnv('SHOPEE_PRECO_MAX_ALTA_PCT', '50');
+      expect(decidir(15, 10, false).tipo).toBe('enviar');
+      expect(decidir(15.01, 10, false)).toMatchObject({
+        tipo: 'falhar',
+        motivo: M.variacaoSuspeita,
+      });
+    });
+
+    it('sem teto de alta a RAZÃO continua julgando: um modelo que subiria além de 4× o irmão lê `razao-de-precos-excedida`', () => {
+      const d = decidirEnvioDePreco(
+        itemComModelos([[MODELO_A, 50]]),
+        leituraComModelos([lido(MODELO_A, 10), lido(MODELO_B, 10)]),
+        BR,
+        { baixarPreco: false, limites: limitesDeVariacaoPreco() },
+      );
+      expect(d).toMatchObject({ tipo: 'falhar', motivo: M.razaoDePrecosExcedida });
+    });
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -964,6 +1034,286 @@ describe('as linhas: UMA por alvo, na MESMA ordem, qualquer que seja a decisão'
       GUARDA,
     );
     expect(d.linhas.map((l) => l.precoAnterior)).toEqual([10, 11]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              the PARTS — a body of more than one call's 50 models           */
+/* -------------------------------------------------------------------------- */
+
+describe('as PARTES — mais de 50 modelos vão em chamadas de até 50', () => {
+  /** `n` modelos seguidos a partir de `inicio`, todos de `de` para `para`. */
+  interface Faixa {
+    readonly n: number;
+    readonly de: number | null;
+    readonly para: number | null;
+  }
+  const PRIMEIRO = 7_000_000_001;
+
+  /** O item e a leitura de um anúncio montado por faixas de modelos iguais. */
+  function anuncio(...faixas: readonly Faixa[]) {
+    const linhas = faixas.flatMap((f) => Array.from({ length: f.n }, () => f));
+    return {
+      item: itemComModelos(linhas.map((f, i) => [PRIMEIRO + i, f.para] as const)),
+      leitura: leituraComModelos(linhas.map((f, i) => lido(PRIMEIRO + i, f.de))),
+    };
+  }
+
+  function decidir(a: ReturnType<typeof anuncio>, ctx: { moeda: string; multiplo: number } = BR) {
+    return decidirEnvioDePreco(a.item, a.leitura, ctx, SEM_GUARDA);
+  }
+
+  function partesDe(d: DecisaoDePreco): number[][] {
+    if (d.tipo !== 'enviar') throw new Error(`esperava enviar, veio ${d.tipo}`);
+    return d.partes.map((p) => p.map((e) => e.model_id - PRIMEIRO));
+  }
+
+  /** O maior e o menor preço do anúncio depois de CADA parte, em ordem. */
+  function razoesNoCaminho(a: ReturnType<typeof anuncio>, d: DecisaoDePreco): number[] {
+    if (d.tipo !== 'enviar') throw new Error(`esperava enviar, veio ${d.tipo}`);
+    const agora = new Map(a.leitura.modelos.map((m) => [m.modelId, m.precoAnterior]));
+    return d.partes.map((parte) => {
+      for (const e of parte) agora.set(e.model_id, e.original_price);
+      const legiveis = [...agora.values()].filter((p): p is number => p !== null);
+      return Math.max(...legiveis) / Math.min(...legiveis);
+    });
+  }
+
+  it('⚠️ PAR — 50 modelos ⇒ UMA parte; QUASE-IGUAL — 51 ⇒ duas (50 + 1); 100 ⇒ duas de 50', () => {
+    for (const [n, tamanhos] of [
+      [50, [50]],
+      [51, [50, 1]],
+      [100, [50, 50]],
+    ] as const) {
+      const d = decidir(anuncio({ n, de: 10, para: 12 }));
+      const partes = partesDe(d);
+      expect(partes.map((p) => p.length)).toEqual(tamanhos);
+      // Sem nada a proteger, o corte é o da fila: na ordem dos modelos, cada um UMA vez.
+      expect(partes.flat()).toEqual(Array.from({ length: n }, (_, i) => i));
+      expect(d.tipo === 'enviar' && d.priceList).toHaveLength(n);
+    }
+  });
+
+  it('o que se divide é o CORPO, não o anúncio: 100 modelos com 50 mudando ⇒ UMA parte, só com os que mudam', () => {
+    const d = decidir(anuncio({ n: 50, de: 10, para: 10 }, { n: 50, de: 10, para: 12 }));
+    expect(partesDe(d)).toEqual([Array.from({ length: 50 }, (_, i) => 50 + i)]);
+  });
+
+  it('⚠️ a ORDEM protege a razão: subir 50 % uma família 1×–3× pelos CAROS primeiro passaria de 4× — os baratos vão antes', () => {
+    const a = anuncio({ n: 50, de: 30, para: 45 }, { n: 50, de: 10, para: 15 });
+    // O corte simples (os caros, que vêm primeiro) deixaria 45 ao lado de 10.
+    expect(45 / 10).toBeGreaterThan(BR.multiplo);
+    const d = decidir(a);
+    expect(partesDe(d)[0]).toEqual(Array.from({ length: 50 }, (_, i) => 50 + i));
+    expect(Math.max(...razoesNoCaminho(a, d))).toBeLessThanOrEqual(BR.multiplo);
+  });
+
+  it('⚠️ (espelho) baixar a mesma família: os CAROS vão antes', () => {
+    const a = anuncio({ n: 50, de: 15, para: 10 }, { n: 50, de: 45, para: 30 });
+    const d = decidir(a);
+    expect(partesDe(d)[0]).toEqual(Array.from({ length: 50 }, (_, i) => 50 + i));
+    expect(Math.max(...razoesNoCaminho(a, d))).toBeLessThanOrEqual(BR.multiplo);
+  });
+
+  it('⚠️ QUASE-IGUAL — tudo de 10 para 40 (exatamente 4×) tem ordem; para 40,01 NENHUMA serve ⇒ recusa ANTES da primeira chamada', () => {
+    const cabe = anuncio({ n: 100, de: 10, para: 40 });
+    const d = decidir(cabe);
+    expect(partesDe(d).map((p) => p.length)).toEqual([50, 50]);
+    expect(razoesNoCaminho(cabe, d)).toEqual([4, 1]);
+
+    const naoCabe = decidir(anuncio({ n: 100, de: 10, para: 40.01 }));
+    expect(naoCabe).toMatchObject({
+      tipo: 'falhar',
+      motivo: M.razaoDePrecosExcedida,
+      codigoErp: 'erp:razao-de-precos-excedida',
+    });
+    expect(new Set(naoCabe.linhas.map((l) => `${l.resultado}/${String(l.motivo)}`))).toEqual(
+      new Set([`falha/${M.razaoDePrecosExcedida}`]),
+    );
+  });
+
+  it('PAR — o mesmo salto (10 → 40,01) em 50 modelos vai: numa chamada só não há meio do caminho', () => {
+    expect(partesDe(decidir(anuncio({ n: 50, de: 10, para: 40.01 })))).toHaveLength(1);
+  });
+
+  it('⚠️ PAR/QUASE — o irmão que NÃO muda também conta no meio do caminho: 60 modelos de 5 para 10 vão ao lado de um parado a 20, e não ao lado de um a 20,01', () => {
+    // O final (20,01 / 10) passa de longe; é a mistura (20,01 / 5) que não passa.
+    const a = anuncio({ n: 1, de: 20, para: 20 }, { n: 60, de: 5, para: 10 });
+    const d = decidir(a);
+    expect(partesDe(d).map((p) => p.length)).toEqual([50, 10]);
+    expect(Math.max(...razoesNoCaminho(a, d))).toBeLessThanOrEqual(BR.multiplo);
+    expect(
+      decidir(anuncio({ n: 1, de: 20.01, para: 20.01 }, { n: 60, de: 5, para: 10 })),
+    ).toMatchObject({ tipo: 'falhar', motivo: M.razaoDePrecosExcedida });
+  });
+
+  it('o múltiplo é o da CONTA: 10 → 45 em 100 modelos não tem ordem no BR (4×) e tem em SG (5×)', () => {
+    const emSg = anuncio({ n: 100, de: 10, para: 45 });
+    const sgd = {
+      ...emSg,
+      leitura: {
+        ...emSg.leitura,
+        modelos: emSg.leitura.modelos.map((m) => ({ ...m, moeda: 'SGD' })),
+      },
+    };
+    expect(decidir(emSg).tipo).toBe('falhar');
+    expect(decidir(sgd, SG).tipo).toBe('enviar');
+  });
+
+  it('um preço atual ILEGÍVEL não prende a ordem (não há o que comparar), como na razão final', () => {
+    const d = decidir(anuncio({ n: 60, de: null, para: 45 }, { n: 1, de: 45, para: 45 }));
+    expect(partesDe(d).map((p) => p.length)).toEqual([50, 10]);
+  });
+
+  it('⛔ um KIT nativo nunca é dividido: `update_kit_item` leva o corpo inteiro', () => {
+    const a = anuncio({ n: 60, de: 10, para: 12 });
+    const d = decidirEnvioDePreco(a.item, { ...a.leitura, kit: true }, BR, GUARDA);
+    expect(partesDe(d).map((p) => p.length)).toEqual([60]);
+  });
+
+  it('⚠️ os portões julgam o anúncio INTEIRO antes de dividir: UM modelo suspeito na segunda metade segura os 100', () => {
+    const a = anuncio({ n: 99, de: 10, para: 12 }, { n: 1, de: 10, para: 4 });
+    const d = decidirEnvioDePreco(a.item, a.leitura, BR, {
+      baixarPreco: true,
+      limites: { maxAltaPct: null, maxQuedaPct: 50 },
+    });
+    expect(d).toMatchObject({ tipo: 'falhar', motivo: M.variacaoSuspeita });
+  });
+
+  it('⚠️ EXATO — em anúncios pequenos sorteados, há ordem ⇔ a força bruta acha uma', () => {
+    // Um gerador fixo: o mesmo sorteio em toda execução.
+    let semente = 20_261_223;
+    const sorteio = (n: number): number => {
+      semente = (Math.imul(semente, 1_103_515_245) + 12_345) >>> 0;
+      return (semente >>> 16) % n;
+    };
+    const PRECOS = [10, 15, 20, 30];
+    const preco = (): number => PRECOS[sorteio(PRECOS.length)] ?? 10;
+    // A família inteira muda de patamar junta: é isso que estreita o caminho.
+    const ESCALAS = [0.25, 0.5, 1, 1.5, 2, 3];
+    let comOrdem = 0;
+    let semOrdem = 0;
+    for (let caso = 0; caso < 400; caso += 1) {
+      // Quatro blocos (25, 25, 25, 1..25) mudando juntos: a força bruta escolhe
+      // quantos de cada bloco vão na primeira parte.
+      const escala = ESCALAS[sorteio(ESCALAS.length)] ?? 1;
+      const blocos = [25, 25, 25, 1 + sorteio(25)].map((n) => ({
+        n,
+        de: preco(),
+        para: preco() * escala,
+      }));
+      const a = anuncio(...blocos);
+      const corpo = a.item.alvos.map((alvo) => ({
+        model_id: alvo.modelId,
+        original_price: alvo.precoAlvo ?? 0,
+      }));
+      const total = corpo.length;
+      const razao = (ps: readonly number[]) => Math.max(...ps) / Math.min(...ps);
+      if (razao(blocos.map((b) => b.para)) > BR.multiplo) continue;
+
+      // Para a razão só importa se o bloco fica TODO antes, TODO depois ou misto.
+      let existe = false;
+      const estados = ['antes', 'depois', 'misto'] as const;
+      for (let k = 0; k < 81; k += 1) {
+        const e = blocos.map((_, i) => estados[Math.floor(k / 3 ** i) % 3] ?? 'antes');
+        // Um bloco de um modelo só não tem como ficar misto.
+        if (blocos.some((b, i) => e[i] === 'misto' && b.n < 2)) continue;
+        const vistos = blocos.flatMap((b, i) =>
+          e[i] === 'antes' ? [b.de] : e[i] === 'depois' ? [b.para] : [b.de, b.para],
+        );
+        const minimo = blocos.reduce(
+          (s, b, i) => s + (e[i] === 'depois' ? b.n : e[i] === 'misto' ? 1 : 0),
+          0,
+        );
+        const maximo = blocos.reduce(
+          (s, b, i) => s + (e[i] === 'depois' ? b.n : e[i] === 'misto' ? b.n - 1 : 0),
+          0,
+        );
+        // A primeira parte leva entre `total − 50` e 50.
+        if (Math.max(minimo, total - 50) > Math.min(maximo, 50)) continue;
+        if (razao(vistos) <= BR.multiplo) existe = true;
+      }
+
+      const partes = repartirCorpoDePreco(corpo, a.leitura, BR.multiplo);
+      expect(partes !== null, JSON.stringify(blocos)).toBe(existe);
+      if (partes === null) {
+        semOrdem += 1;
+        continue;
+      }
+      comOrdem += 1;
+      expect(partes.every((p) => p.length >= 1 && p.length <= 50)).toBe(true);
+      expect(partes.flat().length).toBe(total);
+      expect(new Set(partes.flat().map((p) => p.model_id)).size).toBe(total);
+      const primeira = new Set((partes[0] ?? []).map((p) => p.model_id));
+      const depoisDaPrimeira = a.item.alvos.map((alvo, i) =>
+        primeira.has(alvo.modelId)
+          ? (alvo.precoAlvo ?? 0)
+          : (a.leitura.modelos[i]?.precoAnterior ?? 0),
+      );
+      expect(razao(depoisDaPrimeira), JSON.stringify(blocos)).toBeLessThanOrEqual(BR.multiplo);
+    }
+    // Os dois lados aconteceram muitas vezes: o teste não é vácuo.
+    expect(comOrdem).toBeGreaterThan(30);
+    expect(semOrdem).toBeGreaterThan(30);
+  });
+
+  describe('parteCabeNaRazao — a pergunta ENTRE duas chamadas', () => {
+    const leitura = leituraComModelos([lido(1, 10), lido(2, 10), lido(3, 10)]);
+    const parte = [{ model_id: 3, original_price: 41 }];
+
+    it('⚠️ PAR/QUASE — o modelo 1 aceito a 20 e o 2 a 20 ⇒ cabe; o 2 RECUSADO (segue a 10) ⇒ 41 não cabe', () => {
+      expect(
+        parteCabeNaRazao(
+          leitura,
+          parte,
+          new Map([
+            [1, [20]],
+            [2, [20]],
+          ]),
+          4,
+        ),
+      ).toBe(true);
+      expect(
+        parteCabeNaRazao(
+          leitura,
+          parte,
+          new Map([
+            [1, [20]],
+            [2, [10]],
+          ]),
+          4,
+        ),
+      ).toBe(false);
+    });
+
+    it('⚠️ um modelo SEM RESPOSTA conta pelos DOIS preços que pode ter: o pior deles decide', () => {
+      expect(
+        parteCabeNaRazao(
+          leitura,
+          parte,
+          new Map([
+            [1, [20]],
+            [2, [20, 10]],
+          ]),
+          4,
+        ),
+      ).toBe(false);
+      expect(
+        parteCabeNaRazao(
+          leitura,
+          parte,
+          new Map([
+            [1, [20]],
+            [2, [20, null]],
+          ]),
+          4,
+        ),
+      ).toBe(true);
+    });
+
+    it('quem nenhuma parte levou conta pelo preço da LEITURA', () => {
+      expect(parteCabeNaRazao(leitura, parte, new Map([[1, [20]]]), 4)).toBe(false);
+    });
   });
 });
 

@@ -123,6 +123,18 @@ export interface MarketplaceIdTerm {
    */
   variationId: number | null;
   /**
+   * The bare number as a NUMBER — the listing id of a channel whose ids are
+   * plain integers (Shopee's `prodshopee.item_id`). Only a bare-number term can
+   * be one, and `null` past 2^53 for the same silent-rounding reason as
+   * {@link variationId}.
+   *
+   * ⚠️ Numerically the same value as `variationId` today, deliberately a field
+   * of its own: the two name different documents in different channels, and a
+   * future change to what counts as an ML variation id must not quietly change
+   * which Shopee listings a search finds.
+   */
+  numeroItem: number | null;
+  /**
    * Did the term arrive as a NAKED number, with no site prefix?
    *
    * ⚠️ Load-bearing, not descriptive. Typing `MLB1234567890` says "listing", so
@@ -148,6 +160,7 @@ export function parseMarketplaceIdTerm(term: string): MarketplaceIdTerm | null {
     return {
       candidates: [`${comSite[1]!.toUpperCase()}${comSite[2]!}`],
       variationId: null,
+      numeroItem: null,
       bareNumber: false,
     };
   }
@@ -155,17 +168,43 @@ export function parseMarketplaceIdTerm(term: string): MarketplaceIdTerm | null {
   const digitos = RE_SO_DIGITOS.exec(trimmed)?.[1];
   if (digitos && digitos.length >= MIN_DIGITOS_ID) {
     const asNumber = Number(digitos);
+    // ⚠️ Guard the precision boundary rather than trusting `Number`: past
+    // 2^53 the parse rounds SILENTLY, and the rounded value would query an
+    // id that exists but is not the one the operator typed.
+    const numero = Number.isSafeInteger(asNumber) ? asNumber : null;
     return {
       bareNumber: true,
       candidates: SITES_PARA_NUMERO.map((site) => `${site}${digitos}`),
-      // ⚠️ Guard the precision boundary rather than trusting `Number`: past
-      // 2^53 the parse rounds SILENTLY, and the rounded value would query a
-      // variation id that exists but is not the one the operator typed.
-      variationId: Number.isSafeInteger(asNumber) ? asNumber : null,
+      variationId: numero,
+      numeroItem: numero,
     };
   }
 
   return null;
+}
+
+/**
+ * An Amazon ASIN: `B0` plus eight letters or digits, the shape of every
+ * non-book ASIN. A leading `#` is tolerated like everywhere in this module.
+ *
+ * ⚠️ ISBN-style ASINs (ten digits) are deliberately NOT matched: a bare number
+ * is already a SKU, a GTIN and a Shopee/ML id candidate, and a book catalogue
+ * is not what this seller lists.
+ */
+const RE_ASIN = /^#?(B0[A-Z0-9]{8})$/i;
+
+/**
+ * Read a search term as an Amazon ASIN, upper-cased the way SP-API stores it
+ * (`prodAmazon.asin`), or `null`.
+ *
+ * Anchored to the WHOLE term, so a nome that contains an ASIN stays a nome.
+ * ⚠️ Claiming a term here never makes its miss final: an ASIN-shaped string is
+ * also a plausible SKU, so {@link etapasBuscaProduto} keeps it in the ordinary
+ * (`links`) stage rather than the final `anuncio` one.
+ */
+export function parseAsinTerm(term: string): string | null {
+  const asin = RE_ASIN.exec(limparTermoBusca(term))?.[1];
+  return asin ? asin.toUpperCase() : null;
 }
 
 /** A produto addressed by its own Firestore document id. */

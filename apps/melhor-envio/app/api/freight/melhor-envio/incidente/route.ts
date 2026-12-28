@@ -56,7 +56,13 @@ export async function POST(req: Request) {
         { status: err.status },
       );
     }
-    if (isMelhorEnvioError(err)) return melhorEnvioErrorResponse(err);
+    if (isMelhorEnvioError(err)) {
+      return melhorEnvioErrorResponse(err, {
+        rota: 'incidente',
+        pedidoId: input.data.pedidoId,
+        etapa: input.data.acao,
+      });
+    }
     throw err;
   }
 }

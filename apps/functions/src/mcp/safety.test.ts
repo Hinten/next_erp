@@ -75,6 +75,7 @@ describe('MCP protocol', () => {
           'propor_produto',
           'propor_alteracao_produto',
           'opcoes_catalogo',
+          'listar_mais_vendidos',
           'simular_variacoes',
           'propor_variacoes',
           'auditar_kit',
@@ -83,7 +84,10 @@ describe('MCP protocol', () => {
           'obter_foto',
           'organizar_fotos',
           'ver_foto_produto',
+          'listar_fotos_referencia',
+          'baixar_foto_original',
           'enviar_arquivo',
+          'preparar_envios',
           'organizar_midia',
           'propor_alteracao_variacoes',
           'guia_cadastro',
@@ -154,7 +158,7 @@ describe('MCP protocol', () => {
     expect(() => boundedJson(JSON.parse('{"ok":{"__proto__":true}}'))).toThrow();
     expect(() => boundedJson({ preco: Infinity })).toThrow();
   });
-  it('requires a configured, freshly signed-in operator and rejects unsafe redirects', () => {
+  it('requires a configured operator, can require a recent login and rejects unsafe redirects', () => {
     vi.stubEnv('ERP_MCP_UID', user.uid);
     vi.stubEnv('ERP_MCP_ENABLED', '1');
     expect(() => owner('unknown')).toThrow();
@@ -256,6 +260,7 @@ describe('MCP documentation', () => {
     'buscar_produtos',
     'obter_produto',
     'opcoes_catalogo',
+    'listar_mais_vendidos',
     'propor_produto',
     'propor_alteracao_produto',
     'simular_variacoes',
@@ -266,10 +271,13 @@ describe('MCP documentation', () => {
     'simular_precos',
     'propor_precos',
     'ver_foto_produto',
+    'listar_fotos_referencia',
+    'baixar_foto_original',
     'obter_foto',
     'enviar_foto',
     'organizar_fotos',
     'enviar_arquivo',
+    'preparar_envios',
     'organizar_midia',
     'consultar_proposta',
     'retirar_proposta',
@@ -307,6 +315,7 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/organizar_midia/);
     // A new product's size chart travels in its own proposal, not in a second round.
     expect(GUIA_CADASTRO).toMatch(/tabelaMedidas de propor_produto/);
+    expect(GUIA_CADASTRO).toMatch(/não é preciso conta do Mercado Livre nem integracaoId/);
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });
@@ -317,6 +326,24 @@ describe('MCP documentation', () => {
     expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
       expect.arrayContaining(['fotos', 'videos', 'anexos']),
     );
+  });
+  it('describes the one-shot flow: upload everything, propose once, replace in one call', () => {
+    const tools = descriptors(user);
+    const propor = tools.find((t) => t.name === 'propor_produto');
+    expect(Object.keys(propor?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(['detalhesVariacoes', 'requestId', 'substitui']),
+    );
+    expect(tools.find((t) => t.name === 'preparar_envios')?.inputSchema.properties).toHaveProperty(
+      'arquivos',
+    );
+    // Only a proposal can replace a proposal.
+    for (const tool of tools)
+      expect('substitui' in tool.inputSchema.properties, tool.name).toBe(
+        checkTool(tool.name).kind === 'proposal',
+      );
+    for (const word of ['preparar_envios', 'curl', 'detalhesVariacoes', 'substitui', 'faltando'])
+      expect(GUIA_CADASTRO).toContain(word);
+    expect(GUIA_CADASTRO).toMatch(/lista todos os problemas/);
   });
   it('explains the proposal lifecycle: MCP only, immutable proposals, withdrawal and approval first', () => {
     expect(GUIA_CADASTRO).toMatch(/Nunca use navegador/);

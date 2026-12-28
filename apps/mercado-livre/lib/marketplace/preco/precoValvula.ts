@@ -1,7 +1,7 @@
 /**
  * The price VALVE of the Mercado Livre channel — the three env switches that
  * decide whether a price may reach ML at all, and how far a single write may
- * move it. Read on BOTH surfaces that send prices:
+ * LOWER it. Read on BOTH surfaces that send prices:
  *
  *  - the account-wide job (`precoSync.ts`, the `processMercadoLivrePriceSync`
  *    Cloud Function → the functions codebase env), and
@@ -26,7 +26,7 @@
  *    `ML_PRECO_DESLIGADO` before any read, and a running job fails on its next
  *    dispatch. Nothing reaches ML.
  *  - `dry-run` — the whole decision runs (fresh `GET /items`, skip-if-equal,
- *    status gate, decrease guard, the max-change guard), then the would-be
+ *    status gate, decrease guard, the max-decrease guard), then the would-be
  *    write is recorded as `SIMULADO` instead of sent. Reads ML, writes nothing
  *    to ML and nothing to the link docs. The canary list is ignored: a dry run
  *    is a census of the whole conta.
@@ -39,26 +39,32 @@
  * (`MLB…`, the listing OR a User-Products member) or an ERP produto id (the
  * family anchor, or a variation child) — whichever the operator has at hand.
  *
- * `MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT`: the largest move, in percent of the
- * listing's CURRENT ML price, that one write may make in either direction
- * (default {@link VARIACAO_MAX_PCT_PADRAO}). A larger one is refused
- * `VARIACAO_SUSPEITA` and nothing is sent — a mistyped tabela entry (49,90 →
- * 4,99 or 499,00) is the failure it exists for. To send a genuine big change,
- * raise it for that run and lower it back. There is deliberately no "off"
- * value: a positive integer replaces the default, anything else keeps it.
+ * `MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT`: the largest DECREASE, in percent of the
+ * listing's CURRENT ML price, that one write may make (default
+ * {@link VARIACAO_MAX_PCT_PADRAO}). A larger one is refused `VARIACAO_SUSPEITA`
+ * and nothing is sent — a mistyped tabela entry (49,90 → 4,99) is the failure it
+ * exists for. To send a genuine big decrease, raise it for that run and lower it
+ * back. There is deliberately no "off" value: a positive integer replaces the
+ * default, anything else keeps it.
+ *
+ * ⚠️ A RISE has no limit (Lucas, 2026-12-23): 49,90 → 499,00 is sent. Until then
+ * the bound applied to both directions, and the name still says "variação"
+ * because the env var, the `VARIACAO_SUSPEITA` code and the `variacaoMaxPct` log
+ * field are deployed and stored.
  *
  * Read lazily (call time, never module load) through `envInt`, like every other
  * tunable of this app, so a test can flip it per case.
  */
 // The SUBPATH, never the package root (see `precoDraftSend.ts`).
 import { logger } from 'firebase-functions/logger';
+import { centavosDeReais } from '@delfrance/core/money';
 import { envInt } from '../estoque/bulkEstoquePlan';
 
 export const MODO_PRECO_ENV = 'MERCADO_LIVRE_MODO_PRECO';
 export const CANARIO_PRECO_ENV = 'MERCADO_LIVRE_CANARIO_PRECO';
 export const VARIACAO_MAX_PCT_ENV = 'MERCADO_LIVRE_PRECO_VARIACAO_MAX_PCT';
 
-/** The default max-change bound, in percent — see the module doc. */
+/** The default max-decrease bound, in percent — see the module doc. */
 export const VARIACAO_MAX_PCT_PADRAO = 30;
 
 export const MODO_PRECO = {
@@ -74,7 +80,7 @@ export type CanarioPreco = { todos: true } | { todos: false; ids: ReadonlySet<st
 export interface ValvulaPreco {
   modo: ModoPreco;
   canario: CanarioPreco;
-  /** Max move per write, in percent of the current ML price. Always ≥ 1. */
+  /** Max DECREASE per write, in percent of the current ML price. Always ≥ 1. */
   variacaoMaxPct: number;
 }
 
@@ -108,7 +114,7 @@ export function canarioPreco(): CanarioPreco {
   return { todos: false, ids };
 }
 
-/** The max-change bound — a positive integer replaces the default. */
+/** The max-decrease bound — a positive integer replaces the default. */
 export function variacaoMaxPct(): number {
   const n = envInt(VARIACAO_MAX_PCT_ENV, VARIACAO_MAX_PCT_PADRAO);
   return n >= 1 ? n : VARIACAO_MAX_PCT_PADRAO;
@@ -144,11 +150,20 @@ export function variacaoPct(atual: number, alvo: number): number {
 }
 
 /**
- * The max-change guard. `referencias` are the listing's current positive
- * prices — the item's, plus every fresh legacy variation's, since a uniform
- * `variations[]` body moves all of them at once. The WORST move decides.
- * An empty list means ML reported no usable price at all: refused, because a
- * guard that cannot measure the move must not wave it through.
+ * The max-decrease guard: refuses a write that would lower ANY current price by
+ * more than `maxPct`. A rise of any size passes.
+ *
+ * `referencias` are the listing's current positive prices — the item's, plus
+ * every fresh legacy variation's, since a uniform `variations[]` body moves all
+ * of them to `alvo` at once. The HIGHEST one decides: it always takes the deepest
+ * drop, so a big rise on a cheaper variation can neither hide that drop nor be
+ * mistaken for it. `pior` is that price's signed move (positive when every price
+ * rises).
+ *
+ * Refused as well, because neither can be judged as a rise or a drop:
+ *  - an empty list — ML reported no usable price at all;
+ *  - a target that is not a positive, finite price. The planner never builds one
+ *    (`precoDaTabela`); this is the backstop, now that a rise has no upper bound.
  */
 export function avaliarVariacao(
   referencias: readonly number[],
@@ -159,18 +174,17 @@ export function avaliarVariacao(
   | { ok: false; code: 'VARIACAO_SUSPEITA' | 'PRECO_ATUAL_DESCONHECIDO'; pior: number | null } {
   const validas = referencias.filter((p) => Number.isFinite(p) && p > 0);
   if (validas.length === 0) return { ok: false, code: 'PRECO_ATUAL_DESCONHECIDO', pior: null };
-  // Compared UNROUNDED — rounding first would let 30.04 % through a 30 % bound.
-  let piorAtual = validas[0]!;
-  let piorBruto = 0;
-  for (const atual of validas) {
-    const bruto = ((alvo - atual) / atual) * 100;
-    if (Math.abs(bruto) > Math.abs(piorBruto)) {
-      piorBruto = bruto;
-      piorAtual = atual;
-    }
+  if (!Number.isFinite(alvo) || centavosDeReais(alvo) <= 0) {
+    return { ok: false, code: 'VARIACAO_SUSPEITA', pior: null };
   }
-  const pior = variacaoPct(piorAtual, alvo);
-  return Math.abs(piorBruto) > maxPct
+  const maior = Math.max(...validas);
+  const pior = variacaoPct(maior, alvo);
+  // Never compare the ROUNDED percent: 30.04 % would pass a 30 % bound. And
+  // compare in whole centavos: in floats, 1,00 → 0,70 is a drop of
+  // 30.000000000000004 %, which would refuse a drop exactly at the bound.
+  const maiorCentavos = centavosDeReais(maior);
+  const quedaCentavos = maiorCentavos - centavosDeReais(alvo);
+  return quedaCentavos * 100 > maxPct * maiorCentavos
     ? { ok: false, code: 'VARIACAO_SUSPEITA', pior }
     : { ok: true, pior };
 }

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { buildClienteBuscaPatch } from '@delfrance/schemas';
 import { db } from '@delfrance/test-fixtures';
 import {
   cleanupEnderecos,
@@ -37,6 +38,9 @@ test.describe.serial('Pedido — cópia confirmada de endereço', () => {
       timestamp: now,
       ultimaModificacao: now,
       userCliente: null,
+      // The cliente picker finds a name only through these indexed fields,
+      // which every real writer stamps.
+      ...buildClienteBuscaPatch({ nome: targetClienteNome, telefone: null }),
     });
     batch.update(db().collection('pedidos').doc(fixtures.motPedidoId), {
       estado: 'iniciado',

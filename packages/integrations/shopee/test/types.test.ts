@@ -12,6 +12,7 @@ import {
   SHOPEE_ITEM_VIOLATION_MAX_IDS,
   SHOPEE_LOGISTICS_FEE_TYPE,
   SHOPEE_LOGISTICS_STATUS,
+  SHOPEE_MODEL_MAX_PER_CALL,
   SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_MODEL_SKU_MAX_LENGTH,
   SHOPEE_NESTING_AMBIGUOUS_KEYS,
@@ -1407,14 +1408,56 @@ describe('o escrow do pedido (get_escrow_detail)', () => {
     // ⚠️ `commission_fee` e `service_fee` estavam AQUI enquanto eram só passageiros;
     // o passo 6 os DECLAROU (com mais dezesseis), e a asserção deles mudou de casa
     // para `describe('os campos de tarifa do escrow (passo 6)')`. O que sobra aqui
-    // é o que continua sem leitor: `order_adjustment` só existe quando há ajuste, e
-    // a Shopee manda ~70 floats que ninguém nomeia.
-    const parsed = shopeeEscrowDetailSchema.parse(
-      corpoEscrow({ order_adjustment: [{ amount: 10.1 }], withholding_tax: 2.5 }),
-    );
+    // é o que continua sem leitor: a Shopee manda ~70 floats que ninguém nomeia.
+    // (`order_adjustment` saiu daqui quando a auditoria de devolução o DECLAROU —
+    // o teste abaixo.)
+    const parsed = shopeeEscrowDetailSchema.parse(corpoEscrow({ withholding_tax: 2.5 }));
     const income = parsed.response.order_income as unknown as Record<string, unknown>;
-    expect(income.order_adjustment).toEqual([{ amount: 10.1 }]);
     expect(income.withholding_tax).toBe(2.5);
+  });
+
+  it('auditoria de devolução: order_adjustment é DECLARADO, tolerante por linha e por lista', () => {
+    // Valores de MENTIRA. Uma linha ilegível vira `null` no lugar (o leitor
+    // conta), uma lista ilegível vira `null` — e nenhuma das duas derruba o
+    // escrow, que é o dinheiro do pedido.
+    const parsed = shopeeEscrowDetailSchema.parse(
+      corpoEscrow({
+        order_adjustment: [
+          {
+            amount: -10.1,
+            adjustment_reason: 'Return Handling Fee deduction',
+            date: 1_790_000_000,
+          },
+          'linha-quebrada',
+        ],
+        reverse_shipping_fee: 15.5,
+        rsf_seller_protection_fee_claim_amount: '5.5',
+        final_return_to_seller_shipping_fee: 0,
+        total_adjustment_amount: -10.1,
+      }),
+    );
+    const income = parsed.response.order_income;
+    expect(income?.order_adjustment).toEqual([
+      {
+        amount: -10.1,
+        adjustment_reason: 'Return Handling Fee deduction',
+        date: 1_790_000_000,
+        currency: null,
+      },
+      null,
+    ]);
+    expect(income?.reverse_shipping_fee).toBe(15.5);
+    expect(income?.rsf_seller_protection_fee_claim_amount).toBe(5.5);
+    expect(income?.final_return_to_seller_shipping_fee).toBe(0);
+
+    const listaQuebrada = shopeeEscrowDetailSchema.parse(
+      corpoEscrow({ order_adjustment: 'nao-e-lista' }),
+    );
+    expect(listaQuebrada.response.order_income?.order_adjustment).toBeNull();
+    // QUASE-IGUAL: ausente também é `null` — nunca `[]`, que diria "nenhum ajuste".
+    const ausente = shopeeEscrowDetailSchema.parse(corpoEscrow({}));
+    expect(ausente.response.order_income?.order_adjustment).toBeNull();
+    expect(ausente.response.order_income?.reverse_shipping_fee).toBeNull();
   });
 
   it('order_income ausente é null — "não veio" não é "zerado"', () => {
@@ -3410,8 +3453,9 @@ describe('as escritas de anúncio (passo 11)', () => {
     // declara cópia local de nenhum deles: uma segunda cópia de um limite
     // documentado é como as duas divergem no dia em que a sondagem vira uma.
     expect(SHOPEE_TIER_MAX_LEVELS).toBe(2);
-    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(50);
-    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBe(50);
+    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(100);
+    expect(SHOPEE_MODEL_MAX_PER_CALL).toBe(50);
+    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBe(100);
     expect(SHOPEE_MODEL_SKU_MAX_LENGTH).toBe(100);
     expect(SHOPEE_ITEM_IMAGE_MAX).toBe(9);
     expect(SHOPEE_UNLIST_MAX_ITEMS).toBe(50);
@@ -3437,12 +3481,11 @@ describe('as escritas de anúncio (passo 11)', () => {
     expect(Object.values(SHOPEE_ITEM_STATUS_WRITABLE)).not.toContain('BANNED');
     expect(Object.values(SHOPEE_ITEM_STATUS_WRITABLE)).not.toContain('SELLER_DELETE');
 
-    // ⚠️ O 50 não é mais uma ESCOLHA entre as duas frases contraditórias das
-    // MESMAS duas páginas de tier (20 em `error_tier_opt_too_many`, 50 em
-    // `error_param`): ele foi MEDIDO no sandbox em 2026-09-17, com 21 opções num
-    // tier aceitas. O docblock tem de registrar a MEDIÇÃO — quem for flipar o
-    // literal de novo precisa ler que o valor atual é uma observação, e que
-    // trocá-lo pede outra.
+    // ⚠️ As páginas de tier trazem DUAS frases contraditórias (20 em
+    // `error_tier_opt_too_many`, 50 em `error_param`) e uma página de VENDEDOR da
+    // Shopee traz 100. O sandbox só MEDIU 21, em 2026-09-17. O docblock tem de
+    // separar as três coisas: o que foi medido, de onde vem o 100, e que nenhuma
+    // loja BR o confirmou — quem for trocar o literal precisa ler isso.
     const docTier = SECAO_PASSO_11.slice(
       SECAO_PASSO_11.indexOf('Options per tier'),
       SECAO_PASSO_11.indexOf('export const SHOPEE_TIER_MAX_OPTIONS'),
@@ -3451,6 +3494,8 @@ describe('as escritas de anúncio (passo 11)', () => {
     expect(docTier).toContain('MEASURED');
     expect(docTier).toContain('2026-09-17');
     expect(docTier).toContain('21');
+    expect(docTier).toContain('seller.shopee.com.my/edu/article/695');
+    expect(docTier).toContain('Not\n * confirmed on a BR shop');
     // ⛔ QUASE-IGUAL: a antiga afirmação de que era uma escolha saiu do arquivo.
     // Sem esta linha, um docblock que dissesse as DUAS coisas passaria.
     expect(docTier).not.toContain('A CHOICE, not a doc fact');
@@ -3930,22 +3975,33 @@ describe('a sincronização de estoque (passo 12)', () => {
     expect(SECAO_LIMITES_12).toContain('ongoing/upcoming');
   });
 
-  it('19 — `SHOPEE_UPDATE_STOCK_MAX_MODELS` e `SHOPEE_MODEL_MAX_PER_ITEM` são declarados SEPARADAMENTE', () => {
-    // ⚠️ Os dois valem 50 HOJE e vêm de páginas DIFERENTES: um limita quantos
-    // modelos cabem numa escrita de estoque, o outro quantos modelos um item
-    // pode TER. Uma constante só — ou uma definida em termos da outra — faria a
-    // próxima medição mexer nas duas de uma vez, e uma delas ficaria errada sem
-    // que nada falhasse.
-    expect(SHOPEE_UPDATE_STOCK_MAX_MODELS).toBe(SHOPEE_MODEL_MAX_PER_ITEM);
+  it('19 — os três limites de modelos são declarados SEPARADAMENTE, e só o do ITEM é 100', () => {
+    // ⚠️ Vêm de páginas DIFERENTES: quantos modelos cabem numa escrita de
+    // estoque, quantos cabem numa escrita de MODELOS, e quantos um item pode TER.
+    // Os dois primeiros valem 50 HOJE; uma constante só — ou uma definida em
+    // termos da outra — faria a próxima medição mexer nas duas de uma vez, e uma
+    // delas ficaria errada sem que nada falhasse. Foi o que aconteceu com os dois
+    // últimos: um 50 só, e todo anúncio de 51 a 100 variações era recusado.
+    expect(SHOPEE_UPDATE_STOCK_MAX_MODELS).toBe(SHOPEE_MODEL_MAX_PER_CALL);
+    expect(SHOPEE_MODEL_MAX_PER_ITEM).not.toBe(SHOPEE_MODEL_MAX_PER_CALL);
     const codigo = semComentarios(FONTE_TYPES);
     expect(codigo).toContain('export const SHOPEE_UPDATE_STOCK_MAX_MODELS = 50;');
-    expect(codigo).toContain('export const SHOPEE_MODEL_MAX_PER_ITEM = 50;');
-    // ⛔ QUASE-IGUAL: nenhuma das duas é definida em termos da outra.
-    expect(codigo).not.toContain('SHOPEE_UPDATE_STOCK_MAX_MODELS = SHOPEE_MODEL_MAX_PER_ITEM');
-    expect(codigo).not.toContain('SHOPEE_MODEL_MAX_PER_ITEM = SHOPEE_UPDATE_STOCK_MAX_MODELS');
-    // E os DOIS docblocks dizem que a igualdade de hoje é coincidência.
+    expect(codigo).toContain('export const SHOPEE_MODEL_MAX_PER_CALL = 50;');
+    expect(codigo).toContain('export const SHOPEE_MODEL_MAX_PER_ITEM = 100;');
+    // ⛔ QUASE-IGUAL: nenhuma é definida em termos de outra (a declaração é um
+    // literal, já conferida acima; aqui, que o nome aparece UMA vez no código).
+    for (const nome of [
+      'SHOPEE_UPDATE_STOCK_MAX_MODELS',
+      'SHOPEE_MODEL_MAX_PER_CALL',
+      'SHOPEE_MODEL_MAX_PER_ITEM',
+    ]) {
+      expect(codigo.split(nome)).toHaveLength(2);
+    }
+    // E os docblocks dizem de onde cada número vem, e que a igualdade é coincidência.
     expect(SECAO_LIMITES_12).toContain('SHOPEE_MODEL_MAX_PER_ITEM');
+    expect(SECAO_LIMITES_12).toContain('SHOPEE_MODEL_MAX_PER_CALL');
     expect(SECAO_PASSO_11).toContain('SHOPEE_UPDATE_STOCK_MAX_MODELS');
+    expect(SECAO_PASSO_11).toContain('this\n * is evidence and not a documented bound');
   });
 
   it('20 — nenhum schema do passo 12 declara um `z.number()` CRU', () => {
@@ -5419,7 +5475,6 @@ const CHAVES_PROIBIDAS = [
   'item',
   'activity',
   'dispute_reason',
-  'compensation_amount_list',
   'needs_logistics',
   'follow_up_action_list',
   'return_address',
@@ -5612,6 +5667,9 @@ const DETALHE_DEVOLUCAO_ESPERADO: ShopeeReturnDetail = {
     seller_compensation_status: 'PENDING_REQUEST',
     seller_compensation_due_date: DEV_T0 + 5 * DEV_DIA,
     compensation_amount: 100,
+    // The return audit's field: the page's sample prints ONE object where its
+    // table says a list, and both parse (only the two declared keys survive).
+    compensation_amount_list: { compensation_type: 'TIPO-DE-TESTE', compensation_amount: 1 },
   },
   negotiation: {
     negotiation_status: 'PENDING_RESPOND',
@@ -5620,6 +5678,12 @@ const DETALHE_DEVOLUCAO_ESPERADO: ShopeeReturnDetail = {
     counter_limit: 0,
     offer_due_date: DEV_T0 + 6 * DEV_DIA,
   },
+  // The audit's BR-only fields: ABSENT from the doc body, so `null` — never a
+  // guessed default.
+  shipping_fee_responsibility: null,
+  shipping_fee_responsibility_reason: null,
+  is_refund_amount_adjusted: null,
+  is_partial_quantity_return: null,
 };
 
 /** Uma linha de `get_return_list` com a FORMA da amostra da doc. */
@@ -5770,8 +5834,84 @@ describe('as devoluções — o detalhe (get_return_detail, passo 17)', () => {
         'seller_proof',
         'seller_compensation',
         'negotiation',
+        // The return audit's BR-only fields.
+        'shipping_fee_responsibility',
+        'shipping_fee_responsibility_reason',
+        'is_refund_amount_adjusted',
+        'is_partial_quantity_return',
       ].sort(),
     );
+  });
+
+  it('auditoria de devolução: os campos BR-only são lidos quando vêm e TOLERADOS quando quebram', () => {
+    const lido = cargaDoDetalhe(
+      corpoDetalheDevolucao({
+        shipping_fee_responsibility: 'Seller',
+        shipping_fee_responsibility_reason: '4',
+        is_refund_amount_adjusted: true,
+        is_partial_quantity_return: false,
+        seller_compensation: {
+          seller_compensation_status: 'COMPENSATION_APPROVED',
+          compensation_amount_list: [{ compensation_type: 'TIPO-A', compensation_amount: '2.5' }],
+        },
+      }),
+    );
+    expect(lido.shipping_fee_responsibility).toBe('Seller');
+    expect(lido.shipping_fee_responsibility_reason).toBe(4);
+    expect(lido.is_refund_amount_adjusted).toBe(true);
+    expect(lido.is_partial_quantity_return).toBe(false);
+    expect(lido.seller_compensation?.compensation_amount_list).toEqual([
+      { compensation_type: 'TIPO-A', compensation_amount: 2.5 },
+    ]);
+
+    // QUASE-FALHA: valores quebrados custam o CAMPO, nunca a devolução.
+    const quebrado = cargaDoDetalhe(
+      corpoDetalheDevolucao({
+        shipping_fee_responsibility_reason: { codigo: 1 },
+        seller_compensation: {
+          seller_compensation_status: 'PENDING_REQUEST',
+          compensation_amount_list: 'nao-e-lista',
+        },
+      }),
+    );
+    expect(quebrado.shipping_fee_responsibility_reason).toBeNull();
+    expect(quebrado.seller_compensation?.seller_compensation_status).toBe('PENDING_REQUEST');
+    expect(quebrado.seller_compensation?.compensation_amount_list).toBeNull();
+  });
+
+  it('auditoria de devolução: a FORMA do fio BR — responsabilidade MAIÚSCULA e motivo como TEXTO', () => {
+    // The BR wire sends `'SHOPEE'` (the page says `Shopee`) and the reason as a
+    // string token (the page says int32). Both are kept verbatim — before, the
+    // int-only schema silently read the token as `null`.
+    const lido = cargaDoDetalhe(
+      corpoDetalheDevolucao({
+        status: 'ACCEPTED',
+        shipping_fee_responsibility: 'SHOPEE',
+        shipping_fee_responsibility_reason: 'SHIPPING_FEE_RESPONSIBILITY_REASON_1',
+        is_refund_amount_adjusted: false,
+        is_partial_quantity_return: false,
+        seller_compensation: {
+          seller_compensation_status: '',
+          seller_compensation_due_date: null,
+          compensation_amount: 0,
+          compensation_amount_list: [],
+        },
+      }),
+    );
+    expect(lido.shipping_fee_responsibility).toBe('SHOPEE');
+    expect(lido.shipping_fee_responsibility_reason).toBe('SHIPPING_FEE_RESPONSIBILITY_REASON_1');
+    expect(lido.is_partial_quantity_return).toBe(false);
+    expect(lido.seller_compensation?.compensation_amount_list).toEqual([]);
+    // QUASE-FALHA: a JSON int stays an int — never stringified — and a
+    // non-int token is never coerced into a number.
+    expect(
+      cargaDoDetalhe(corpoDetalheDevolucao({ shipping_fee_responsibility_reason: 3 }))
+        .shipping_fee_responsibility_reason,
+    ).toBe(3);
+    expect(
+      cargaDoDetalhe(corpoDetalheDevolucao({ shipping_fee_responsibility_reason: 'MOTIVO_7' }))
+        .shipping_fee_responsibility_reason,
+    ).toBe('MOTIVO_7');
   });
 
   it.each(['return_sn', 'order_sn', 'status', 'update_time'])(

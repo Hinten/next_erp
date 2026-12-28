@@ -13,7 +13,6 @@ import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
-import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { ContaMercadoLivrePanel } from '../_components/ContaMercadoLivrePanel';
 import {
   mercadoLivreExcludedFields,
@@ -44,7 +43,6 @@ export default function ContaMercadoLivrePage() {
               Revisões do catálogo
             </Anchor>
           )}
-          <RecalcularPrecosCanalAction integracaoId={params.id} />
           <Anchor component={Link} href="/canais/mercado-livre" size="sm">
             ← Voltar à lista
           </Anchor>

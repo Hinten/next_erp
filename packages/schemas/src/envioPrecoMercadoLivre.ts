@@ -24,8 +24,9 @@ import { ttlExpiry } from './shared/ttl';
  *  - the resumable cursors: `afterAnchorId` over anchor produtos and
  *    `reconciliacaoForma` + `afterLinkPath` over the conta's links (each with its own
  *    `*Concluido` flag for the null disambiguation), plus `fila` (the drafts
- *    still to send, at most one plan page's worth, persisted after EVERY item
- *    so a retry resumes exactly where it left off);
+ *    still to send, at most one plan page's worth, persisted at once after
+ *    every SENT or failed item and at the latest at the end of a dispatch after
+ *    skips, so a retry never repeats more than one landed send);
  *  - progress counters (`planejados`/`enviados`/`pulados`/`falhas`/`pausas`
  *    plus the capped `skips`/`failures` samples) surfaced to the UI as-is,
  *    and the terminal `finishedAt`/`erro`.
@@ -276,7 +277,7 @@ export const envioPrecoMercadoLivreSchema = z.object({
   startedBy: z.string().nullable().default(null),
   startedAt: millisSinceEpoch(),
   /**
-   * Rewritten on every persisted checkpoint (plan page, per-item, terminal).
+   * Rewritten on every persisted checkpoint (plan page, drain, terminal).
    * A dispatch reuses one clock read across its checkpoints, so the value is
    * fresh, not strictly increasing per write — the staleness escape in
    * `startPriceSyncJob` only needs "recent enough", never monotonicity.

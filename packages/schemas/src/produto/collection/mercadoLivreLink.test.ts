@@ -11,6 +11,7 @@ import {
   variacaoMercadoLivreLinkSchema,
   estadoPublicacaoMlSchema,
   linkHasLiveListing,
+  moderacaoAguardaCorrecao,
   moderacaoRemoveuAnuncio,
   precisaConsultarModeracao,
   acaoStatusAnuncio,
@@ -616,5 +617,43 @@ describe('acaoStatusAnuncio', () => {
     expect(acaoStatusAnuncio({ id: 'MLB1' })).toBeNull();
     // ...and an empty-string status is "absent", not an unknown ML value.
     expect(acaoStatusAnuncio({ id: 'MLB1', estado: 'pa', status: '' })).toBe('reativar');
+  });
+});
+
+/* ------------------------ moderacaoAguardaCorrecao ------------------------ */
+
+describe('moderacaoAguardaCorrecao', () => {
+  it('is true where only the seller can unblock the listing', () => {
+    expect(moderacaoAguardaCorrecao('under_review', ['waiting_for_patch'])).toBe(true);
+    expect(moderacaoAguardaCorrecao('under_review', ['pending_documentation'])).toBe(true);
+    // An uncatalogued sibling substatus does not hide it.
+    expect(moderacaoAguardaCorrecao('under_review', ['novo', 'waiting_for_patch'])).toBe(true);
+  });
+
+  it('is false where the wait is on ML, or nothing says what to do', () => {
+    for (const s of [
+      'held',
+      'suspended',
+      'suspended_for_prevention',
+      'picture_downloading_pending',
+    ]) {
+      expect(moderacaoAguardaCorrecao('under_review', [s])).toBe(false);
+    }
+    expect(moderacaoAguardaCorrecao('under_review', null)).toBe(false);
+    expect(moderacaoAguardaCorrecao('under_review', [])).toBe(false);
+  });
+
+  it('is false for a listing ML removed for good, whatever else it lists', () => {
+    expect(moderacaoAguardaCorrecao('under_review', ['forbidden'])).toBe(false);
+    expect(moderacaoAguardaCorrecao('under_review', ['waiting_for_patch', 'forbidden'])).toBe(
+      false,
+    );
+  });
+
+  it('is false on any other status, a penalised live listing included', () => {
+    expect(moderacaoAguardaCorrecao('active', ['poor_quality_thumbnail'])).toBe(false);
+    expect(moderacaoAguardaCorrecao('paused', ['moderation_penalty'])).toBe(false);
+    expect(moderacaoAguardaCorrecao('closed', ['waiting_for_patch'])).toBe(false);
+    expect(moderacaoAguardaCorrecao(null, ['waiting_for_patch'])).toBe(false);
   });
 });
