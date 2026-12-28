@@ -47,10 +47,12 @@
  * `conferirAuditoriaDevolucao` or an aviso writer — and nothing to Mercado Livre:
  * the guard lets ONLY a `GET` to `api.mercadolibre.com` on the audit's six API
  * paths through, with `redirect: 'error'`. ⚠️ The one write the RUN can cause is
- * not here: resolving the channel context may refresh an expired token and persist
- * the rotated credential (the shared one-wins path, as `capture:fixtures` states).
- * That refresh does not go through this guard — the guard wraps only the audit
- * client's `fetch`, never `globalThis.fetch`.
+ * not here, and it only touches `tokenDuravel`: resolving the channel context may
+ * refresh an expired token and persist the rotated credential (the shared one-wins
+ * path, as `capture:fixtures` states), and a token ML REFUSES is marked expired
+ * there, which makes the next call refresh it. That refresh does not go through
+ * this guard — the guard wraps only the audit client's `fetch`, never
+ * `globalThis.fetch`.
  */
 import { closeSync, linkSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';

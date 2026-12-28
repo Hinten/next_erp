@@ -7,6 +7,7 @@ import {
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
   MercadoLivreValidationError,
+  isAccessTokenRejected,
   isVersionConflict,
   sanitizeRequestPath,
 } from '../src/errors';
@@ -1795,6 +1796,21 @@ describe('createMercadoLivreApi — rejected access tokens', () => {
 
     expect(onAccessTokenRejected).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells a refused access token apart from a dead credential', () => {
+    const reauth = (status: number | null, body: unknown) =>
+      new MercadoLivreReauthRequiredError('refresh_failed', 'x', status, body);
+
+    for (const body of tokenErrors) expect(isAccessTokenRejected(reauth(401, body))).toBe(true);
+    for (const body of otherErrors) expect(isAccessTokenRejected(reauth(401, body))).toBe(false);
+    // The OAuth endpoint refusing the REFRESH token, and no credential at all.
+    expect(isAccessTokenRejected(reauth(400, { error: 'invalid_grant' }))).toBe(false);
+    expect(isAccessTokenRejected(reauth(400, { error: 'invalid_token' }))).toBe(false);
+    expect(isAccessTokenRejected(new MercadoLivreReauthRequiredError('no_token', 'x'))).toBe(false);
+    expect(
+      isAccessTokenRejected(new MercadoLivreHttpError('ML 401', 401, { error: 'invalid_token' })),
+    ).toBe(false);
   });
 
   it('preserves reauth mapping when no rejection callback is configured', async () => {

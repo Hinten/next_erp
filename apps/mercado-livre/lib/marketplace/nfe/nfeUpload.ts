@@ -71,6 +71,7 @@ import {
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
+  isAccessTokenRejected,
   createMercadoLivreApi,
   liberacaoDoEnvio,
   type MercadoLivreApi,
@@ -248,6 +249,19 @@ export class NfeUploadTransientError extends Error {
   }
 }
 
+/**
+ * ML refused only the ACCESS token of this call, and the client has discarded it: the
+ * queue's next attempt runs with a new one. Acking it as a dead credential would lose
+ * the upload, because nothing else re-drives this queue. Never stamps the frete: ML
+ * did not look at the invoice.
+ */
+function tokenRecusado(err: MercadoLivreReauthRequiredError): NfeUploadTransientError {
+  return new NfeUploadTransientError(
+    'token-recusado',
+    `O Mercado Livre recusou o token de acesso: ${err.message}`,
+  );
+}
+
 /** How a failed `sendShipmentInvoiceData` call must be handled. */
 export type InvoiceErrorClassification =
   | { kind: 'ja-enviado' } // success-equivalent: ML already has this invoice
@@ -280,7 +294,8 @@ const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
  *  - 429 (plain rethrow — the queue's min backoff covers it, no pause doc),
  *    any 5xx, `shipment_already_being_processed`/`internal_error`/
  *    `unexpected_error_post_biller`, network → transient;
- *  - 401 / MercadoLivreReauthRequiredError → reauth;
+ *  - 401 / MercadoLivreReauthRequiredError → reauth (a refused ACCESS token is
+ *    retried before it gets here — `tokenRecusado`);
  *  - every other 4xx (duplicated_fiscal_key, invalid_nfe_cstat,
  *    wrong_invoice_date, wrong_receiver_*, nfe_order_value_divergence,
  *    invalid_shipment, unknown 400/403/409) → deterministic.
@@ -514,6 +529,7 @@ export async function processNfeUploadTask(
       // The client's toHttpError maps EVERY 401 to MercadoLivreReauthRequiredError
       // (it never surfaces as MercadoLivreHttpError(401)) — mirror the
       // resolve-time reauth branch above: log, never retry, NO pedido stamp.
+      if (isAccessTokenRejected(err)) throw tokenRecusado(err);
       if (err instanceof MercadoLivreReauthRequiredError) {
         console.error('[mercado-livre] nfe-upload: credencial morta na consulta do shipment', {
           pedidoId,
@@ -594,6 +610,7 @@ export async function processNfeUploadTask(
     try {
       await api.sendShipmentInvoiceData(shipmentId, xml);
     } catch (err) {
+      if (isAccessTokenRejected(err)) throw tokenRecusado(err);
       if (
         err instanceof MercadoLivreHttpError ||
         err instanceof MercadoLivreNetworkError ||
@@ -658,7 +675,8 @@ export async function processNfeUploadTask(
     // FINAL attempt: log the failure and return instead of throwing
     // (massImport.ts disposition precedent) — tagged transients keep their
     // tag as motivo (sem-frete / sem-shipment-id / consulta-shipment /
-    // shipment-pendente / shipment-status-desconhecido / tentativas-esgotadas);
+    // shipment-pendente / shipment-status-desconhecido / token-recusado /
+    // tentativas-esgotadas);
     // an untagged ML error can only come from a pre-POST path (e.g. a 5xx
     // during the token refresh) and collapses to 'tentativas-esgotadas'.
     const motivo = err instanceof NfeUploadTransientError ? err.tag : 'tentativas-esgotadas';

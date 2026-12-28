@@ -87,6 +87,8 @@
  *         User-Products family, so its verdict goes to the MEMBER's own link and
  *         the parent only ever takes the fold. Writing it straight through would
  *         let one member cancel the family, which is a silent sweep outage;
+ *   - ACCESS token refused by ML → RETHROW until the last attempt: the refused
+ *     token was discarded, so the retry runs with a new one;
  *   - reauth → lastError on the state doc, SUCCESS (a dead credential never
  *     self-heals by retrying — reconnecting the conta is a human action);
  *   - 5xx / network / Firestore / anything else → RETHROW (transient).
@@ -108,6 +110,7 @@ import {
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
+  isAccessTokenRejected,
   MercadoLivreValidationError,
   STOCK_LOCATION_TYPE,
   createMercadoLivreApi,
@@ -701,6 +704,17 @@ export async function processStockSendTask(
   let stockTelemetry: StockRefreshTelemetry | null = null;
 
   const handleAccountError = async (err: unknown): Promise<StockSendResult | null> => {
+    if (isAccessTokenRejected(err) && retryCount < STOCK_SEND_MAX_ATTEMPTS - 1) {
+      // Not a dead credential: only this access token was refused, and it has been
+      // discarded. Acking here would leave the old quantity on ML until the produto
+      // moves again, because the incremental cursor does not follow send results.
+      console.warn('[mercado-livre] stock-send: token de acesso recusado — nova tentativa', {
+        integracaoId: payload.integracaoId,
+        itemId: payload.itemId,
+        retryCount,
+      });
+      throw err;
+    }
     if (err instanceof MercadoLivreReauthRequiredError) {
       // A dead credential never self-heals by retrying — record and succeed.
       console.error('[mercado-livre] stock-send: credencial morta — reconecte a conta', {
