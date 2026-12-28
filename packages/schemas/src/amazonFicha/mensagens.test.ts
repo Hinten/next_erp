@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { textoComoCorrigirAmazon, validarFichaAmazon } from './index';
+import { textoComoCorrigirAmazon } from './index';
 import { REGRA_FICHA_AMAZON as R, type RegraFichaAmazon, regraFichaAmazonSchema } from './regras';
+import { validarFichaAmazon } from './validar';
 
 /** Rule, schema and value of attribute `v`, and the sentence the person reads. */
 const CASOS: readonly (readonly [RegraFichaAmazon, unknown, unknown, string])[] = [

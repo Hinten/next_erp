@@ -143,7 +143,7 @@ The per-surface notes below stay the authority on behaviour.
 - `lib/marketplace/core/tokenStore.ts` — the durable-token store over the admin-only
   `integracao/{id}/tokenDuravel` subcollection (the OLD Flutter wire shape — kept
   because the migrated corpus carries it, not because a second app writes it;
-  "one wins" refresh).
+  leased refresh).
 - `lib/marketplace/conta/oauthState.ts` — **#821**, the connect flow's two trust anchors.
   The implementation is the SHARED module `@delfrance/data/admin/oauth-state`
   (extracted in #1034 and now serving all three OAuth channels); this file is a thin
@@ -414,7 +414,7 @@ own suffix, and `vitest.config.ts` excludes the other three):
   Not a turbo task, so `turbo run test` cannot reach it. It exists because the offline
   suite mocks Firestore away entirely: it covers the real `createTokenDuravelStore`
   (including the dual-lineage read across Flutter's auto-id docs and this app's
-  `current`, and the "one wins" refresh under real contention), the notification store's
+  `current`, and the leased refresh under real contention), the notification store's
   ALREADY_EXISTS/NOT_FOUND semantics, the receiver writing a real failure doc via the
   `MERCADO_LIVRE_TASKS_DISABLED` valve, `exchangeAndPersist`, and the test-user store
   (role doc ids, `create` refusing an existing doc id rather than overwriting a stored

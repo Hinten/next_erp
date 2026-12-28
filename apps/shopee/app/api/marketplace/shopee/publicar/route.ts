@@ -3,7 +3,8 @@
  * produto as a Shopee listing. Body:
  * `{ integracaoId, produtoId, linkDocId?, status?, categoryId?, principal?,
  * recriar?, converterEmKit?, confirmarSegundoAnuncio?, confirmarCriacaoIncerta?,
- * criacaoIncertaAdota? }`. Requires `PERM.integracao.write`.
+ * criacaoIncertaAdota?, confirmarRecriarVariacoes?, baixarPreco? }`. Requires
+ * `PERM.integracao.write`.
  *
  * Since step 19 (#1527) the produto may publish as a NATIVE Shopee kit. The
  * route does not decide that: `publicarShopee` (`anuncios/publicarShopee.ts`)
@@ -85,7 +86,10 @@
  * `ConflitoDeCriacaoDeKitShopeeError` (#1912) — a kit create the single-flight
  * lease refused, nothing sent: `code` is one of `CODIGO_CRIACAO_KIT_SHOPEE`'s
  * four, plus `aguardarMs` on `EM_ANDAMENTO`; an app class, mapped BEFORE
- * `isShopeeError` · 400 for a bad body
+ * `isShopeeError` · **409** `RecriacaoNaoConfirmadaError` — a republish that
+ * would RE-CREATE the listing's variations
+ * (`respostaRecriarVariacoesShopeeSchema`): the summary to show, whose
+ * `assinatura` comes back in `confirmarRecriarVariacoes` · 400 for a bad body
  * (both kit actions at once, or `recriar` or `criacaoIncertaAdota` with no
  * `linkDocId`, included — refused at parse, before the conta context loads and
  * before any write) · 404
@@ -107,6 +111,7 @@ import {
   AGUARDAR_KIT_INCERTO_SHOPEE_MS,
   TETO_ROTA_SHOPEE_MS,
   type respostaItemIncertoShopeeSchema,
+  type respostaRecriarVariacoesShopeeSchema,
 } from '@delfrance/schemas';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
@@ -119,6 +124,7 @@ import {
   RecusaDeRascunhoShopeeError,
   corpoDaRecusaDeRascunhoShopee,
 } from '@/lib/shopee/anuncios/rascunho';
+import { RecriacaoNaoConfirmadaError } from '@/lib/shopee/anuncios/recriarVariacoes';
 import { ConflitoDeRascunhoShopeeError } from '@/lib/shopee/anuncios/reservaRascunho';
 import { ConflitoDeCriacaoDeKitShopeeError } from '@/lib/shopee/kits/criacaoKitEmCurso';
 import { isShopeeError, shopeeErrorResponse } from '@/lib/shopee/core/respond';
@@ -128,6 +134,7 @@ import {
   type KitDeps,
   type ResultadoPublicacaoKit,
 } from '@/lib/shopee/kits/resultadoKit';
+import { limitesDeVariacaoPreco } from '@/lib/shopee/precos/constantesPreco';
 import { criarMemoDeCategorias } from '@/lib/shopee/produtos/categoriaShopee';
 import { corpoDeErro, lerJsonDoCorpo } from '@/lib/shopee/produtos/corpoImportacao';
 import { taxonomiaCtx } from '@/lib/shopee/taxonomia/cache';
@@ -266,7 +273,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     corpo.valor;
   const { converterEmKit, criarKitNativo, confirmarSegundoAnuncio, confirmarCriacaoIncerta } =
     corpo.valor;
-  const { criacaoIncertaAdota } = corpo.valor;
+  const { criacaoIncertaAdota, confirmarRecriarVariacoes, baixarPreco } = corpo.valor;
 
   try {
     const db = getAdminFirestore();
@@ -322,6 +329,13 @@ export async function POST(req: Request): Promise<NextResponse> {
         // #1911 batch-B review (§I1): what the attestation expects — ENSURE
         // decides on its own fresh scan; `null` (absent) keeps the bare flag.
         criacaoIncertaAdota,
+      },
+      // The price cap is the price send's own env, read here: `anuncios/`
+      // reads none.
+      recriacao: {
+        assinatura: confirmarRecriarVariacoes,
+        baixarPreco,
+        limites: limitesDeVariacaoPreco(),
       },
     };
     // ⚠️ `hostEmulador` is deliberately OMITTED rather than passed as null:
@@ -390,6 +404,11 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (err instanceof ConflitoDeCriacaoDeKitShopeeError) {
       return NextResponse.json(corpoDoConflitoDeCriacaoDeKit(err), { status: 409 });
     }
+    // The republish would re-create the listing's variations and is waiting for
+    // the operator. OUR answer too, and no variation was changed.
+    if (err instanceof RecriacaoNaoConfirmadaError) {
+      return NextResponse.json(corpoDaRecriacao(err), { status: 409 });
+    }
     // The no-link create's MINT is the draft route's own create (#1911, K1-5):
     // its refusal is answered exactly as that route answers it. Also OURS,
     // never Shopee's — so before `isShopeeError` too.
@@ -399,6 +418,27 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (isShopeeError(err)) return shopeeErrorResponse(err);
     throw err;
   }
+}
+
+/** The 409 body of an unconfirmed re-creation, BY NAME against the ONE envelope the web parses. */
+function corpoDaRecriacao(err: RecriacaoNaoConfirmadaError) {
+  const { resumo } = err;
+  const corpo = {
+    code: err.code,
+    motivo: err.motivo,
+    assinatura: resumo.assinatura,
+    tiersAntes: resumo.tiersAntes,
+    tiersDepois: resumo.tiersDepois,
+    pausaDuranteATroca: resumo.pausaDuranteATroca,
+    maxQuedaPct: resumo.maxQuedaPct,
+    variacoes: resumo.variacoes.map((v) => ({
+      produtoId: v.produtoId,
+      antes: v.antes,
+      depois: v.depois,
+      preco: v.preco,
+    })),
+  } satisfies z.input<typeof respostaRecriarVariacoesShopeeSchema>;
+  return { error: err.message, ...corpo };
 }
 
 /**

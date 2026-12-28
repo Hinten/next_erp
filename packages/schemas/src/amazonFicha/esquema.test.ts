@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { regrasNaoSuportadasAmazon, validarFichaAmazon } from './index';
+import { regrasNaoSuportadasAmazon } from './index';
+import { validarFichaAmazon } from './validar';
 
 describe('the rules of a schema that are out of reach, without any value', () => {
   it('a schema of known keywords has none, boolean schemas included', () => {

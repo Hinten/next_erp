@@ -277,7 +277,7 @@ describe('MOTIVO_PUBLICACAO_BLOQUEADA', () => {
 });
 
 describe('MOTIVO_PROBLEMA_PUBLICACAO', () => {
-  it('5 — o vocabulário de problema é o bloqueado MAIS exatamente treze slugs de wire', () => {
+  it('5 — o vocabulário de problema é o bloqueado MAIS exatamente catorze slugs de wire', () => {
     // O passo 18 acrescentou os dois de `size_chart_info`: o modelo que a Shopee
     // recusou e a foto da tabela que ela recusou (ou cujo upload falhou). O passo
     // 19 acrescentou as sete recusas de KIT NATIVO, cujo único produtor é
@@ -300,13 +300,15 @@ describe('MOTIVO_PROBLEMA_PUBLICACAO', () => {
         'faixa-de-componentes',
         'kit-principal-duplicado',
         'anuncio-semelhante-existente',
+        // A publicação pausou o anúncio para recriar as variações e falhou depois.
+        'anuncio-pausado',
         'desconhecido',
       ].sort(),
     );
-    expect(Object.values(MOTIVO_PROBLEMA_PUBLICACAO)).toHaveLength(73);
+    expect(Object.values(MOTIVO_PROBLEMA_PUBLICACAO)).toHaveLength(74);
   });
 
-  it('6 — ⛔ NEAR-MISS: os treze slugs de WIRE não pertencem ao vocabulário BLOQUEADO', () => {
+  it('6 — ⛔ NEAR-MISS: os catorze slugs de WIRE não pertencem ao vocabulário BLOQUEADO', () => {
     // O publisher nunca RECUSA por um deles: nenhum é uma decisão tomada lendo
     // o produto. Se escorregassem para o conjunto bloqueado, um
     // `ShopeePublishBlockedError` passaria a poder dizer "bloqueado por
@@ -329,6 +331,7 @@ describe('MOTIVO_PROBLEMA_PUBLICACAO', () => {
     expect(bloqueados).not.toContain('tabela-de-medidas-recusada');
     expect(bloqueados).not.toContain('tabela-de-medidas-foto-recusada');
     expect(bloqueados).not.toContain('anuncio-semelhante-existente');
+    expect(bloqueados).not.toContain('anuncio-pausado');
     expect(bloqueados).not.toContain('desconhecido');
     for (const slug of [
       'operacao-invalida-para-kit',
@@ -366,7 +369,7 @@ describe('MOTIVO_PROBLEMA_PUBLICACAO', () => {
 });
 
 describe('ETAPA_PUBLICACAO', () => {
-  it('7 — as etapas são EXATAMENTE estas treze, na grafia da ordem do `aplicar`', () => {
+  it('7 — as etapas são EXATAMENTE estas quinze, na grafia da ordem do `aplicar`', () => {
     // Também PERSISTIDA (`falhaPublicacao.etapa`), e a única coisa que responde
     // "o que existe no canal agora". As sete primeiras são nomes de operação da
     // Shopee em `snake_case` porque é assim que o log e a doc as chamam; as três
@@ -384,6 +387,10 @@ describe('ETAPA_PUBLICACAO', () => {
       'get_model_list',
       'relistagem',
       'leitura-de-volta',
+      // Recriar variações com uma sem estoque: o anúncio pausa antes, e o
+      // estoque real vai depois.
+      'pausa',
+      'update_stock',
       'add_kit_item',
       'update_kit_item',
       'delete_item',
@@ -1047,7 +1054,7 @@ describe('O7 — todo membro do vocabulário tem um produtor fora de errosPublic
     expect(aspas, 'slugs do núcleo soletrados entre aspas em kits/planoKit.ts').toEqual([]);
   });
 
-  it('os 13 motivos só de WIRE: cada um também é escrito por ALGUM outro arquivo', () => {
+  it('os 14 motivos só de WIRE: cada um também é escrito por ALGUM outro arquivo', () => {
     // A mesma regra para os membros que só um problema carrega — os dois de
     // `size_chart_info` (passo 18) entraram com um produtor cada (as linhas da
     // tabela de `problemasPublicacao.ts`), os sete de kit (passo 19) com as
@@ -1063,6 +1070,7 @@ describe('O7 — todo membro do vocabulário tem um produtor fora de errosPublic
       ([, slug]) => !bloqueados.has(slug),
     );
     expect(soDeWire.map(([chave]) => chave).sort()).toEqual([
+      'anuncioPausado',
       'anuncioSemelhanteExistente',
       'bloqueadoPorPromocao',
       'desconhecido',

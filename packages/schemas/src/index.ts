@@ -419,6 +419,7 @@ export {
   // `horario_funcionamento` field.
   horarioWhatsappSchema,
   periodoWhatsappSchema,
+  recessoWhatsappSchema,
   // Legacy-exact codec for `Horario_Whatsapp.abertura`/`.fechamento` — the
   // business-hours editor (#528) and the #529 `estaAberto` port MUST use these
   // (never re-derive the ms by hand); byte-compatible with the Flutter wire.
@@ -455,6 +456,7 @@ export {
   type BrandShopee,
   type HorarioWhatsapp,
   type PeriodoWhatsapp,
+  type RecessoWhatsapp,
   type CredenciaisIntegracao,
   type Token6h,
   type TokenDuravel,
@@ -1855,6 +1857,8 @@ export {
   MOTIVO_PEDIDO_AMAZON,
   motivoContaAmazonSchema,
   MOTIVO_CONTA_AMAZON,
+  motivoEntregaComProblemaSchema,
+  MOTIVO_ENTREGA_COM_PROBLEMA,
   motivoPedidoContestadoLiSchema,
   MOTIVO_PEDIDO_CONTESTADO_LI,
   motivoFreteNaoSuportadoLiSchema,
@@ -1894,6 +1898,7 @@ export {
   type MotivoImportacaoParadaAmazon,
   type MotivoPedidoAmazon,
   type MotivoContaAmazon,
+  type MotivoEntregaComProblema,
   type MotivoPedidoContestadoLi,
   type MotivoFreteNaoSuportadoLi,
   type MotivoReversaoComEtiquetaLi,
@@ -2296,6 +2301,7 @@ export {
   buscaInteligentePedido,
   normalizarRastreio,
   rastreioConhecido,
+  envioMercadoLivreConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';

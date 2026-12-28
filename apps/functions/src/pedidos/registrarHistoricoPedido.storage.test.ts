@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
-import { ESTADO_FRETE } from '@delfrance/schemas';
+import { ESTADO_FRETE, INTEGRACAO_FRETE, TIPO_AVISO, chaveDeAviso } from '@delfrance/schemas';
 
 import {
   buildEstadoHistoryEntry,
@@ -538,5 +538,51 @@ describe.skipIf(!EMULATED)('onPedidoChanged trigger (emulator, end-to-end)', () 
     )!;
     expect(pagoRow.id).toBe(autorizadoRow.id);
     expect(pagoRow.data().eventId).toBe(autorizadoRow.data().eventId);
+  });
+
+  // The rules of these avisos are pinned offline (`avisoEntregaComProblema.test.ts`).
+  // What only this layer can show: the trigger CALLS them, and the real Admin SDK
+  // accepts what they write (the increment sentinel, the update precondition).
+  it('opens an aviso when a Melhor Envio delivery fails, and closes it when it is delivered', async () => {
+    const db = getDb();
+    const pedidoId = freshId();
+    const intFreteId = freshId('frete');
+    const ref = db.collection('pedidos').doc(pedidoId);
+    const aviso = db.collection('avisos').doc(
+      chaveDeAviso({
+        tipo: TIPO_AVISO.entregaComProblema,
+        entidade: pedidoId,
+        janela: ESTADO_FRETE.falhaNaEntrega,
+      }),
+    );
+    const freteInicial = (estado: string) => ({
+      estado,
+      integracaoFreteOuterRef: `documents/int_frete/${intFreteId}`,
+    });
+
+    await db.collection('int_frete').doc(intFreteId).set({ tipo: INTEGRACAO_FRETE.melhorEnvios });
+    await ref.set({
+      estado: 'pago',
+      ehSaida: true,
+      numero: '101',
+      freteInicial: freteInicial(ESTADO_FRETE.postado),
+    });
+    await ref.update({ freteInicial: freteInicial(ESTADO_FRETE.falhaNaEntrega) });
+
+    const aberto = await waitFor(async () => {
+      const snap = await aviso.get();
+      return snap.exists ? snap.data()! : null;
+    }, WAIT_LABELS.aviso);
+    expect(aberto).toMatchObject({
+      params: { pedido: '101', motivo: ESTADO_FRETE.falhaNaEntrega },
+      resolvidoEm: null,
+    });
+
+    await ref.update({ freteInicial: freteInicial(ESTADO_FRETE.entregue) });
+    const fechado = await waitFor(async () => {
+      const dados = (await aviso.get()).data();
+      return dados?.resolvidoEm != null ? dados : null;
+    }, WAIT_LABELS.aviso);
+    expect(fechado.relogioEvento as number).toBeGreaterThan(aberto.relogioEvento as number);
   });
 });

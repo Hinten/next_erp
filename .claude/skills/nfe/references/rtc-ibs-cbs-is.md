@@ -260,6 +260,39 @@ são "não limitar". A tabela inversa (UB14-60, cStat 1202) proíbe esses sete
 códigos em qualquer outra nota — inclusive numa venda comum. **NF-e de Crédito
 tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
 
+### Ajuste SINIEF 49/2025 — obrigatório desde 01/01/2027
+
+Texto consolidado lido no CONFAZ em 28/12/2026 (alterado pelos Ajustes 8, 15, 20,
+27 e 34/2026). A cláusula quinta-A (Ajuste 27/2026) obriga **os contribuintes** a
+partir de **01/01/2027**, sem exceção para o Simples Nacional. O adiamento da
+RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
+
+| Hipótese | Nota | Quem emite |
+|---|---|---|
+| Recusa total ou destinatário não localizado (cl. 5ª, I) | entrada, `finNFe 5` / `tpNFCredito 03`, natOp “Retorno por Recusa ou não localização”, `refNFe` da saída, `dest` = o da saída | o remetente |
+| Recusa parcial, destinatário **não contribuinte** (cl. 5ª, II, a) | idem, `tpNFCredito 06` | o remetente |
+| Recusa parcial, destinatário contribuinte (cl. 5ª, II, b) | saída, `finNFe 6` / `tpNFDebito 09` | o destinatário |
+| Redução de valores ou quantidades (cl. 4ª) | entrada, `finNFe 5` / `tpNFCredito 04`, justificativa em `infAdFisco` | o remetente |
+| Perda em estoque (cl. 3ª) | saída, `finNFe 6` / `tpNFDebito 07`, CFOP 5.927, `dest` = o emitente | o contribuinte |
+| Entrega futura com pagamento antecipado (cl. 2ª) | saída, `finNFe 6` / `tpNFDebito 06`, CFOP 5.922/6.922 | o contribuinte |
+
+- A **devolução comum** (`finNFe 4`, o cliente recebeu e devolveu) não está no
+  ajuste e não muda.
+- É obrigação legal: nenhuma RV da NT 2025.002 v1.62 recusa a `finNFe 4` no
+  lugar da `finNFe 5`. SEFAZ também não exige IBS/CBS na 03/04/06 em produção
+  (UB12-10 “implementação futura”), por isso o ERP as emite com a Reforma
+  Tributária desligada. ⚠️ Essa combinação não foi medida contra a SEFAZ.
+- ⚠️ Na recusa parcial o ajuste pede `refNFe`, mas a RV da NT exige
+  `DFeReferenciado` por item (1038): o ERP segue a RV.
+- Débito 06 e 07 continuam exigindo a Reforma Tributária ligada.
+- ⚠️ **O ERP não emite o débito 09**, com ou sem a Reforma Tributária:
+  `tpNFDebitoSchema` vai só até 08. A filial que recusa parte da entrega de um
+  fornecedor não tem como emitir essa nota.
+- ⚠️ **Falta no ERP**: o crédito 04 (cl. 4ª, V) e o débito 07 (cl. 3ª, VI) pedem a
+  justificativa em `infAdFisco`. `buildInfAdic` só preenche `infCpl`, e nem o
+  pedido nem a operação têm um campo para ela: a nota sai sem a justificativa e
+  sem aviso.
+
 ### Neste repo (#330)
 
 - **Operação**: `finNFe` 5/6 + `tpNFDebito`/`tpNFCredito` (`operacao.ts`); o
@@ -273,12 +306,13 @@ tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
   permitida (exceção da 1042) e exigida (1038), cClassTrib “não limitar”.
 - **Grupos do item** (`modoGruposImposto`, `imposto/notaCreditoDebito.ts`):
   `somenteIbsCbs` — só `IS` + `IBSCBS`, nenhum ICMS/ISSQN/IPI/PIS/COFINS (B25-80,
-  cStat 1001) — para toda nota 5/6, **exceto** crédito 03/04 e débito 07
+  cStat 1001) — para toda nota 5/6, **exceto** crédito 03/04/06 e débito 07
   (`completo`, as exceções da própria RV). `buildImpostoXml` e
   `aggregateTotals` recebem o MESMO modo (`modoGruposFor` no `apps/nfe`), então
   det e total não divergem.
 - **Recusado antes do número** (`violacoesDoDocumento`): nota 5/6 sem a Reforma
-  Tributária ligada; item sem `configuracaoIBSCBS` (tipos de `gIBSCBS`
+  Tributária ligada, **exceto crédito 03/04/06** (`notaAjusteDispensaRtc` — ver
+  “Ajuste SINIEF 49/2025” acima); com ela ligada, item sem `configuracaoIBSCBS` (tipos de `gIBSCBS`
   comum) ou sem os valores do ajuste (tipos de cClassTrib fixo); e os dois
   tipos que o ERP **não emite** (`tipoAindaNaoEmitido`):
   - **crédito 02** (ZFM): proibido antes de 2029 (1145) e exige
@@ -287,7 +321,7 @@ tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
     que EXIGE `gTransfCred` (1132), e a UB106-30 só aceita `gTransfCred` em
     nota de DÉBITO (1133). Nenhum item satisfaz as duas. Reconferir na v1.50.
 
-  Emitíveis: **débito 01–08, crédito 01, 03 e 04** (débito 06 autorizado na
+  Emitíveis: **débito 01–08, crédito 01, 03, 04 e 06** (débito 06 autorizado na
   homologação SEFAZ-SP em 2026-09-28).
 - **Grupos de ajuste** (tipos de cClassTrib fixo, #330 parte 3): o **tipo** dá
   CST + cClassTrib + grupo (`grupoDeAjusteDoTipo`, derivado dos indicadores do
@@ -621,7 +655,9 @@ pinado por `test/xsd/pl010i.test.ts`, que falha contra o PL_010f (verificado).
   `buildIBSCBSAjuste`, a `violacoesDoDocumento` e a aba Fiscal leem.
 - **`det/DFeReferenciado` repete** (`maxOccurs` 99, débito de perda): o `parse`
   devolve lista; o DANFE junta as chaves de todas.
-- Opcionais novos que não emitimos: `tpNFDebito` 09, `indBemMovelUsado` 2/3,
+- ⚠️ `tpNFDebito` 09 também não é emitido, mas não é opcional: ver “Ajuste SINIEF
+  49/2025”.
+- Opcionais novos que não emitimos: `indBemMovelUsado` 2/3,
   `gEstornoCred/dPerda`, `xDecPag`, `gRedBC`, `indTransicao408`, `gTribSN`,
   `gIdentificacaoAdicional` (emit/dest), `gContranotaPR`, `identProd`,
   `gPagAntecipado`/`gRefNFe` no item, `cCIBObra`, `nDPI`.

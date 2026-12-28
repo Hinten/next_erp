@@ -169,9 +169,11 @@ interface NfeMemoEntry {
  * `data` is `undefined` is a remembered "this pedido has no NF-e" — distinct
  * from an absent key, which means "never looked".
  *
- * ⚠️ Module state, so it outlives every unmount AND every route change. Logging
- * out is `signOut()` + `router.replace('/login')` (`UserMenu.tsx`) — a CLIENT
- * navigation with no reload — so without an owner this map would survive into
+ * ⚠️ Module state, so it outlives every unmount AND every route change. The
+ * menu's "Sair" reloads the page, but a session that ends any other way (the
+ * token is revoked, the account is disabled) leaves through `useRequireAuth`'s
+ * `router.replace('/login')` — a CLIENT navigation with no reload — so
+ * without an owner this map would survive into
  * the next user's session and paint their rows with the previous operator's
  * NF-e. `memoOwner` scopes it to one uid and drops the whole map the moment
  * that changes (apps/web CLAUDE.md rule 6: every query is tenant-scoped).
