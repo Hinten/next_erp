@@ -397,7 +397,7 @@ afterEach(() => {
 /* -------------------------------------------------------------------------- */
 
 describe('republicar — #2043: um tier PADRÃO armazenado que não casa com o tier vivo', () => {
-  it('⚠️ é recusado DEPOIS do update_item, com a frase do vínculo, carimbado — e o leg de modelos não manda NADA', async () => {
+  it('⚠️ é recusado ANTES do update_item, com a frase do vínculo, carimbado — nada é enviado', async () => {
     // The operator re-bound the grupo to standard variation 88 while the live
     // tier is 77. Only a stored entry carrying 77 claims it, so the grupo is
     // unpaired; the live model is addressable and the depth is unchanged, so the
@@ -423,7 +423,6 @@ describe('republicar — #2043: um tier PADRÃO armazenado que não casa com o t
       'get_item_limit',
       'get_attribute_tree',
       'get_channel_list',
-      'update_item',
       'get_model_list',
     ]);
     for (const escrita of ESCRITAS_DE_TIER_E_MODELO) {
@@ -443,10 +442,11 @@ describe('republicar — #2043: um tier PADRÃO armazenado que não casa com o t
     const err = await republicar(db, client, ops);
 
     expect(err).toBeNull();
-    expect(ops.slice(0, 7)).toEqual([
+    expect(ops.slice(0, 8)).toEqual([
       'get_item_limit',
       'get_attribute_tree',
       'get_channel_list',
+      'get_model_list',
       'update_item',
       'get_model_list',
       'update_tier_variation',
@@ -476,7 +476,7 @@ describe('republicar — #1911 P14b (Q1): a entrada PADRÃO casada pelo NOME com
     } as unknown as ShopeeModelList;
   }
 
-  it('⚠️ a variante «Azul», ligada à opção padrão 9 da entrada 88, contra a opção viva «Azul inventada»: o plano passa (sem árvore viva) e a recusa do ANEXO chega DEPOIS do update_item, carimbada — e o leg de modelos não manda NADA', async () => {
+  it('⚠️ a variante «Azul», ligada à opção padrão 9 da entrada 88, contra a opção viva «Azul inventada»: o plano passa (sem árvore viva) e a recusa do ANEXO chega ANTES do update_item, carimbada — nada é enviado', async () => {
     // The live custom option is named otherwise than the variante, and no id-0 row
     // ties them, so the stored row would be APPENDED into the custom tier under 9
     // and the child's model moved onto it (#1911 P14b, Q1).
@@ -507,7 +507,6 @@ describe('republicar — #1911 P14b (Q1): a entrada PADRÃO casada pelo NOME com
       'get_item_limit',
       'get_attribute_tree',
       'get_channel_list',
-      'update_item',
       'get_model_list',
     ]);
     for (const escrita of ESCRITAS_DE_TIER_E_MODELO) {

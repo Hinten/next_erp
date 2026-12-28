@@ -32,12 +32,15 @@
  * own row, because the parent link it diffs against is the FAMILY's.
  *
  * ⚠️ **Read-only, with one honest exception.** It issues no write to Mercado
- * Livre and no write to any business collection. It CAN cause one write:
- * resolving the channel context refreshes an expired OAuth token, and ML's
- * `refresh_token` is single-use and rotating, so the new credential is persisted
- * to `tokenDuravel` exactly as the backend would. That is the normal shared
- * "one wins" path, not a side effect this script invented — but it is a write,
- * so it is stated rather than hidden behind the word "read-only".
+ * Livre and no write to any business collection. It CAN write to `tokenDuravel`,
+ * exactly as the backend would, in two cases:
+ *  - an EXPIRED OAuth token is refreshed when the channel context is resolved, and
+ *    the new credential is persisted (ML's `refresh_token` is single-use);
+ *  - a token ML REFUSES is marked expired, even when its own clock says it is
+ *    valid, and the next call refreshes it.
+ * That is the normal shared "one wins" path, not a side effect this script
+ * invented — but it is a write, so it is stated rather than hidden behind the word
+ * "read-only".
  *
  * ⚠️ `--project` is REQUIRED and never inferred — the same discipline as
  * `tools/migrations` and `check-deposito-source.ts`, so a stray

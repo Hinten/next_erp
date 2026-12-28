@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase/firestore';
 import type { PipelineSpec } from '@delfrance/data';
-import { buscarDevolucoes, buscarSaidasPorRastreio } from './referenciaDevolucaoBusca';
+import {
+  buscarDevolucoes,
+  buscarPedidosPorReferencia,
+  buscarSaidasPorRastreio,
+} from './referenciaDevolucaoBusca';
 
 const { executar, grupo } = vi.hoisted(() => ({ executar: vi.fn(), grupo: vi.fn() }));
 vi.mock('@/lib/data/pedidoCollection', () => ({
@@ -27,7 +31,9 @@ const pai = (id: string) => ({
   ref: { parent: { parent: { id, parent: { path: 'pedidos' } } } },
   get: () => null,
 });
-const linha = (rowId: string, ehSaida: boolean) => ({ data: () => ({ rowId, ehSaida }) });
+const linha = (rowId: string, ehSaida: boolean, saidasRelacionadas?: string[]) => ({
+  data: () => ({ rowId, ehSaida, saidasRelacionadas }),
+});
 beforeEach(() => {
   vi.resetAllMocks();
   grupo.mockResolvedValue({ docs: [pai('v1'), pai('v1'), pai('v2'), pai('entrada')] });
@@ -183,5 +189,74 @@ describe('tracking lookups', () => {
     responder({});
     executar.mockRejectedValue(new Error('offline'));
     await expect(buscarSaidasPorRastreio(db, 'XYZ')).rejects.toThrow('offline');
+  });
+});
+
+describe('toolbar search', () => {
+  beforeEach(() => {
+    grupo.mockResolvedValue({ docs: [] });
+  });
+
+  it('labels both exact matches in Saídas and keeps the entry out', async () => {
+    executar.mockImplementation(async ({ filters }: PipelineSpec) => {
+      const campo = filters?.find(({ field }) => field !== 'ehSaida')?.field;
+      const results =
+        campo === 'numero'
+          ? [linha('pedido', true), linha('entrada', false)]
+          : campo === 'freteInicial.externalId'
+            ? [linha('envio', true)]
+            : [];
+      return { results };
+    });
+    const resultado = await buscarPedidosPorReferencia(db, true, '51234');
+    expect(resultado.ids).toEqual(['pedido', 'envio']);
+    expect(resultado.labelsById).toEqual(
+      new Map([
+        ['pedido', ['Número do pedido']],
+        ['envio', ['ID do envio']],
+      ]),
+    );
+    expect(grupo).not.toHaveBeenCalled();
+    for (const [consulta] of executar.mock.calls as [PipelineSpec][]) {
+      expect(consulta.limit).toBeUndefined();
+      expect(consulta.filters?.some(({ op }) => op === 'gte' || op === 'lte')).toBe(false);
+    }
+  });
+
+  it('joins both prefix sources and marks a capped result as partial', async () => {
+    executar.mockImplementation(async ({ filters = [], limit, select }: PipelineSpec) => {
+      const direcao = filters.find(({ field }) => field === 'ehSaida')?.value;
+      const prefixo = filters.find(({ op }) => op === 'gte');
+      if (prefixo && direcao === true) {
+        expect(prefixo.value).toBe('VEN-0004');
+        return { results: Array.from({ length: limit! }, (_, i) => linha('v' + i, true)) };
+      }
+      if (prefixo && direcao === false) return { results: [linha('ambas', false)] };
+      const relacao = filters.find(({ field }) => field === 'saidasRelacionadas');
+      if (Array.isArray(relacao?.value)) {
+        expect(relacao.value.length).toBeLessThanOrEqual(30);
+        expect(select).toContain('saidasRelacionadas');
+        expect(relacao.value).not.toContain('v60');
+        return relacao.value.includes('v0')
+          ? {
+              results: [
+                linha('ambas', false, ['v0']),
+                linha('ligada', false, ['v0']),
+                linha('v0', true, ['v0']),
+              ],
+            }
+          : { results: [] };
+      }
+      return { results: [] };
+    });
+    const resultado = await buscarDevolucoes(db, 'busca:ven-0004');
+    expect(resultado).toMatchObject({ ids: ['ambas', 'ligada'], truncated: true });
+    expect(resultado).toHaveProperty(
+      'labelsById',
+      new Map([
+        ['ambas', ['Número da entrada', 'Pedido de origem']],
+        ['ligada', ['Pedido de origem']],
+      ]),
+    );
   });
 });

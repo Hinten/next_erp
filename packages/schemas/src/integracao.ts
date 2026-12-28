@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { millisSinceEpoch } from './shared/datetime';
+import { dataCivilSchema, millisSinceEpoch } from './shared/datetime';
 import { outerRefSchema } from './shared/outerRef';
 import type { CollectionMetadata } from './types';
 
@@ -181,6 +181,29 @@ export const periodoWhatsappSchema = z.strictObject({
   sabado: horarioWhatsappSchema.nullish(),
 });
 export type PeriodoWhatsapp = z.infer<typeof periodoWhatsappSchema>;
+
+/**
+ * WhatsApp holiday notice ("recesso"), new in Next ERP — the legacy account has
+ * only a weekly schedule, so a store closed for the holidays kept sending the
+ * "we are open" greeting on every weekday. From `inicio` to `fim`, BOTH days
+ * included, `mensagem` replaces the two automatic messages. The days are civil
+ * dates in São Paulo; the period ends by itself.
+ */
+export const recessoWhatsappSchema = z
+  .strictObject({
+    inicio: dataCivilSchema,
+    fim: dataCivilSchema,
+    mensagem: z
+      .string()
+      .max(255)
+      .refine((texto) => texto.trim() !== '', 'Escreva a mensagem do recesso.'),
+  })
+  // Same-width `YYYY-MM-DD` texts, so they compare as dates.
+  .refine((recesso) => recesso.fim >= recesso.inicio, {
+    path: ['fim'],
+    error: 'O último dia não pode ser antes do primeiro.',
+  });
+export type RecessoWhatsapp = z.infer<typeof recessoWhatsappSchema>;
 
 /** Human labels for {@link modoEnvioMercadoLivreSchema}. */
 export const MODO_ENVIO_MERCADO_LIVRE_LABELS = {
@@ -403,6 +426,8 @@ export const integracaoSchema = z.object({
    * entry per array item.
    */
   horario_funcionamento: z.array(periodoWhatsappSchema).nullable().default(null),
+  /** WhatsApp — the holiday notice, or null. See {@link recessoWhatsappSchema}. */
+  recesso: recessoWhatsappSchema.nullable().default(null),
 
   // NOTE: `Conta_Whatsapp.permanent_token` is deliberately NOT modeled here
   // (this is a client-readable doc) — it lives in the admin-only
@@ -683,6 +708,13 @@ export const tokenDuravelSchema = z
     user_id: z.number().int().nullable().default(null),
     /** `true` once Flutter/the app rotates this token; may be absent. */
     expired: z.boolean().nullable().optional(),
+    /**
+     * Who is refreshing this credential right now, and until when (ms) that claim
+     * counts — the `apps/mercado-livre` token store's refresh lease (ADR 0011).
+     * Absent on every document outside a refresh.
+     */
+    refreshLeaseOwner: z.string().nullable().optional(),
+    refreshLeaseExpiraEm: millisSinceEpoch().nullable().optional(),
   })
   .passthrough();
 export type TokenDuravel = z.infer<typeof tokenDuravelSchema>;

@@ -37,7 +37,9 @@
  *    core's writers. ⚠️ ONE honest exception, the same as `capture:fixtures`:
  *    resolving the channel context refreshes an EXPIRED token and persists the
  *    rotated credential (ML's refresh token is single-use) — the normal shared
- *    "one wins" path. That refresh does not go through the guard: the guard wraps
+ *    "one wins" path. A token ML REFUSES is also marked expired in `tokenDuravel`,
+ *    even when its own clock says it is valid, and the next call refreshes it. That
+ *    refresh does not go through the guard: the guard wraps
  *    only the audit client's `fetch`, never `globalThis.fetch`.
  *  - **The bytes ML sent**, one file per request, written exclusively and never
  *    over an existing file; a failed write is REPORTED. A 401/403 (no
@@ -121,7 +123,8 @@ async function main(): Promise<void> {
   const alvo = await carregarAlvoDaCaptura(db, args.integracaoId, args.pedidoId);
 
   // The token: the channel context's getter. ⚠️ It may REFRESH an expired token
-  // and persist the rotated credential (the one write this run can cause) — over
+  // and persist the rotated credential, and a token ML refuses is marked expired so
+  // that the next call does the same (the only writes this run can cause) — over
   // the unguarded global `fetch`, on purpose: the guard is the audit client's.
   const ctx = await loadMercadoLivreContext(db, args.integracaoId);
   const channelCtx = await ctx.resolveChannelContext();
