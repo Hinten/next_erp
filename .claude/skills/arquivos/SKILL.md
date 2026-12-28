@@ -228,6 +228,10 @@ editor's `PhotoManager` was the only reader that gated on doc existence.
     or the 48 h sweep) renders only a missing derivative, so one photo can mix new
     and old ones; read the
     doc of the exact derivative you use (the `jpeg` for a send).
+  - `acesso` — server-only marker, `'mensagem'` or absent/`null`
+    (`.nullable().optional()`, in `arquivoMeta.serverOwnedFields`). It classifies
+    a legacy record as the file of a conversation when neither its id nor its
+    folder can; the read rule depends on it (§11, Rules), so no client writes it.
 
 ## 8. Delete signals & maintenance
 
@@ -328,13 +332,33 @@ Start from the owner-scoped or globally-shared pattern above; do not mix them.
   `.nullable().optional()` (`larguraPx`/`alturaPx`), so every other writer's full
   parse keeps the key absent.
 - **Rules**: the `arquivos` rules block carries no field validator over its
-  `.passthrough()` schema — adding an arquivo field causes **no rules-gen drift**.
+  `.passthrough()` schema — adding an arquivo field causes **no rules-gen drift**
+  (a field added to `arquivoMeta.serverOwnedFields` does).
   It DOES carry a write guard (`packages/rules-gen/src/writeGuards.ts`): a
   client-created doc's `filepath`/`filename` must be what its id implies per
   `storagePaths.ts`, and no client update may touch either. That is what stops
   a crafted doc from making `onArquivoDeleted` delete someone else's object. ⚠️
   A NEW storage root or id shape for client uploads needs a matching arm there,
   or every upload to it is denied.
+  It also carries a **read guard** (`packages/rules-gen/src/readGuards.ts`): a
+  record that is the file of a conversation (WhatsApp, inbox chat, Mercado Livre
+  messages) needs **Mensagens read on top of Arquivos read**. Which records those
+  are is `arquivoDeMensagem` in `packages/schemas/src/storage/arquivoAcesso.ts`
+  (the id, the stored folder, or the server-only marker `acesso: 'mensagem'`);
+  the rule prints that classifier from its exported constants. `get` judges the
+  stored document, and a MISSING one by its id alone. `list` — every query, and
+  on Enterprise every pipeline read, even one that names its documents — needs
+  both permissions whatever it asks for, because a list cannot be narrowed per
+  document: a user without Mensagens read reads `arquivos` with `getDoc` only,
+  and a reader must tolerate a refused record. `acesso` is in
+  `arquivoMeta.serverOwnedFields`: only the Admin SDK writes it, and no client
+  write may set, change or remove it (`tools/migrations/arquivo-acesso.README.md`
+  stamps the legacy records). `storage.rules` applies the same pair of
+  permissions to the `get` of `chat/`, `whatsapp/` and `mercado-livre/` objects
+  (`canGetMensagemMedia()`). ⚠️ A NEW conversation storage root needs BOTH
+  extended: the classifier constants (the generated rule follows them) and a
+  `match` block in `storage.rules` read through that helper —
+  `storageRules.claims.test.ts` fails when a classifier root is missing there.
   Still run `pnpm --filter @delfrance/rules-gen gen:rules` (CI's drift check
   confirms). Never hand-edit `firestore.rules` (it's generated).
 - **Functions deploy does not read `.env.local`** — the build bundles src and

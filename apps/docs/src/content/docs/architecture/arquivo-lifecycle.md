@@ -85,8 +85,20 @@ the `customMetadata.arquivoId` its path implies (the finalize trigger trusts tha
 tag), and never set the server-only `resized` / `originalPath` keys (the resize
 trigger skips `resized` objects). Caps are inclusive, matching the Dropzone
 `maxSize` in the UI. `get` (the `getDownloadURL` after an upload) needs
-`d_arquivo` read; **no client may delete or list** — freeing an object is
-`onArquivoDeleted`'s job.
+`d_arquivo` read, and on `chat/*`, `whatsapp/**` and `mercado-livre/**` — the
+files of conversations — `d_mensagem` read as well (`canGetMensagemMedia()`);
+**no client may delete or list** — freeing an object is `onArquivoDeleted`'s job.
+
+The `arquivos` records follow the same split, in the generated `firestore.rules`
+(a read guard, `packages/rules-gen/src/readGuards.ts`). A record that is the file
+of a conversation needs `d_mensagem` read on top of `d_arquivo` read; every other
+record needs `d_arquivo` read alone. Which records those are is
+`arquivoDeMensagem` (`packages/schemas/src/storage/arquivoAcesso.ts`): the id
+shape, the stored folder, or the server-only marker `acesso: 'mensagem'`, which
+no client write may set, change or remove. A `get` is judged per record; a
+`list` — any query — needs both permissions, because a list cannot be narrowed
+per record. A new conversation storage root extends both: the classifier
+constants and a `match` block here.
 
 ⚠️ Rules do **not** govern reads through the stored, **tokened** `arquivo.url`.
 That is deliberate: every display surface, Meta (WhatsApp outbound), Mercado Livre
@@ -94,8 +106,9 @@ and Shopee fetch it without credentials.
 
 Tests: `apps/functions/src/arquivos/storageRules.storage.test.ts` (behaviour, on
 the Storage emulator in `ci-storage.yml`) and `storageRules.claims.test.ts`
-(offline — every `d_*` named is a PERM domain, and `p` / `isSuperUser` match
-`firestore.rules` byte for byte). Deploy is manual: `firebase deploy --only storage`
+(offline — every `d_*` named is a PERM domain, `p` / `isSuperUser` match
+`firestore.rules` byte for byte, and every conversation root of the classifier
+is read through `canGetMensagemMedia()`). Deploy is manual: `firebase deploy --only storage`
 with `firebase.staging.json` on staging, and the root `firebase.json` inside the
 cutover window (ADR 0013).
 

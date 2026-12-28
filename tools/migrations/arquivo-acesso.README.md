@@ -199,6 +199,9 @@ and `filename`, because legacy object names carry a `media/` prefix those fields
 
    Step a can run as soon as this script is merged. Steps b to d wait for the same condition as
    step 2 below, on staging: the rules that own the `acesso` field must be live there first.
+   Those rules are the `arquivos` block of the generated `firestore.rules`: the field is in
+   `arquivoMeta.serverOwnedFields`, and the read guard in `packages/rules-gen/src/readGuards.ts`
+   reads it.
 
 1. **Dry-run on the target project, and read the gates.**
 
@@ -210,8 +213,10 @@ and `filename`, because legacy object names carry a `media/` prefix those fields
    line (expected 0).
 
 2. **`--apply` only AFTER the rules that own the `acesso` field are live in that project.**
-   Those rules make the field server-only. Until they are live, the stamp has no rule of its own
-   and nothing reads it, so applying earlier gains nothing.
+   Those rules make the field server-only and read it: a stamped record needs the Mensagens
+   read permission on top of the Arquivos one (`packages/rules-gen/README.md`, Read guards).
+   Until they are live, the stamp has no rule of its own and nothing reads it, so applying
+   earlier gains nothing.
 
 3. **Dry-run again right before applying**, and compare with step 1. The stamp list is computed
    by the run that writes it, never taken from an older log.
