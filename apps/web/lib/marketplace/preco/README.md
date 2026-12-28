@@ -29,7 +29,8 @@ denorm drifted, and a variation child all reach the report as explicit rows.
 governs every channel of the run, so lowering a price is always asked for, and
 without it a decrease comes back as a skip. It is re-armed to OFF on every open —
 a run where the operator ticked it never leaks into the next one. The produto's
-Mercado Livre tab has no dialog, and its button still sends `true`.
+Mercado Livre tab has no tick: "Republicar e atualizar preços" sends `false`
+first, then asks (`BaixarPrecoModal`) and sends `true` only for a yes.
 
 ## Who owns the wording
 
