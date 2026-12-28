@@ -28,7 +28,8 @@
  *    row deleted meanwhile comes back holding the patch alone), of FLAT
  *    primitive fields: a map, an array or a sentinel in the patch throws, and so
  *    does any other option. Logged as the verb `mescla`;
- *  - `doc.delete()` — idempotent, like the real one;
+ *  - `doc.delete()` — idempotent, like the real one; `doc.delete({ lastUpdateTime })`
+ *    rejects gRPC **9** when the stamp is stale or the document is gone;
  *  - every write resolves `{ writeTime }`;
  *  - the `{ __increment: n }` sentinel ({@link increment}), APPLIED on write,
  *    because `escreverAviso` writes `deps.increment(1)`;
@@ -427,7 +428,7 @@ export interface EscritaFake {
   readonly caminho: string;
   /** The payload as handed over (`null` for a delete). */
   readonly dados: DocData | null;
-  /** Whether the update carried a `lastUpdateTime` precondition. */
+  /** Whether the update or delete carried a `lastUpdateTime` precondition. */
   readonly comPrecondicao: boolean;
   readonly writeTime: CarimboFake;
   /** The batch it landed in (1, 2, … per fake); absent on a single-document write. */
@@ -734,14 +735,18 @@ function validarAtualizacao(caminho: string, patch: DocData, precondicao?: Preco
       throw new Error(`FakeDb: chave com ponto em update ('${chave}') não é modelada`);
     }
   }
-  if (precondicao !== undefined) {
-    const chaves = Object.keys(precondicao);
-    if (chaves.length !== 1 || chaves[0] !== 'lastUpdateTime') {
-      throw new Error(`FakeDb: precondição não modelada: ${chaves.join(', ')}`);
-    }
-    if (!ehCarimbo(precondicao.lastUpdateTime)) {
-      throw new Error('FakeDb: lastUpdateTime precisa ser um carimbo (Timestamp)');
-    }
+  validarPrecondicao(precondicao);
+}
+
+/** The refusals a write's precondition meets when handed over: one `lastUpdateTime`, a stamp. */
+function validarPrecondicao(precondicao: PrecondicaoFake | undefined): void {
+  if (precondicao === undefined) return;
+  const chaves = Object.keys(precondicao);
+  if (chaves.length !== 1 || chaves[0] !== 'lastUpdateTime') {
+    throw new Error(`FakeDb: precondição não modelada: ${chaves.join(', ')}`);
+  }
+  if (!ehCarimbo(precondicao.lastUpdateTime)) {
+    throw new Error('FakeDb: lastUpdateTime precisa ser um carimbo (Timestamp)');
   }
 }
 
@@ -1110,12 +1115,14 @@ export class FakeDb {
         this.store.set(caminho, { data: this.aplicar(atual.data, patch), updateTime: writeTime });
         return { writeTime };
       },
-      delete: async (precondicao?: unknown) => {
-        if (precondicao !== undefined) {
-          throw new Error('FakeDb: delete com precondição não é modelado');
-        }
+      delete: async (precondicao?: PrecondicaoFake) => {
+        validarPrecondicao(precondicao);
         await this.antesDeEscrever(caminho);
-        const writeTime = this.registrar('delete', caminho, null);
+        if (precondicao !== undefined) {
+          const recusa = recusaDeAtualizacao(this.store.get(caminho), precondicao);
+          if (recusa !== null) throw recusa;
+        }
+        const writeTime = this.registrar('delete', caminho, null, precondicao !== undefined);
         this.store.delete(caminho);
         return { writeTime };
       },
