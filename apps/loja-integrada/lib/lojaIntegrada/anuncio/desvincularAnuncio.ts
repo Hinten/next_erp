@@ -8,8 +8,8 @@
  *     not say whether one does.
  *  3. A whole unlink keeps what the main product's links hold as the family's card, with no stamp:
  *     the values the listing card shows and, when those have no text, the first that fits on any of
- *     the links (a typed text lives only there until a card is saved). The texts left out are
- *     counted. A stored card is never touched.
+ *     the links (a typed text lives only there until a card is saved). A stored card is never
+ *     touched. Either way, the texts deleted that nobody was shown and no card holds are counted.
  *  4. The variations' links go first, the main product's last and only once none of theirs is left: a
  *     main product unlinked under linked variations is a broken family. A run that stops halfway
  *     leaves the main product linked, and the same unlink again finishes it.
@@ -39,6 +39,7 @@ import {
   fichaInicialLi,
   paiDoProdutoErp,
   textoDoLinkLi,
+  textoEmBrancoLi,
   toOuterRef,
   vinculoADesvincularLi,
 } from '@delfrance/schemas';
@@ -65,7 +66,7 @@ type RespostaDesvincularCoreLi =
       /** Links that stopped being this conta's before their delete. */
       readonly mantidos: number;
       readonly fichaSalva: boolean;
-      /** Texts of the main product's links the saved card lacks, each once; 0 when none was saved. */
+      /** Distinct texts of the main product's links on no card, saved or shown to anyone. */
       readonly textosPerdidos: number;
       readonly avisosFechados: number;
     }
@@ -117,9 +118,9 @@ export async function desvincularAnuncioLi(
 
   // Only the main product's links hold what the card shows.
   const ehUsado = typeof raiz.ehUsado === 'boolean' ? raiz.ehUsado : null;
-  const guardar = daRaiz.length === 0 ? null : fichaDosLinksLi(contaId, daRaiz, ehUsado);
-  const ficha = guardar?.ficha ?? null;
-  const inicio = await liberarDesvinculoLi(db, { contaId, produtoId, ficha }, deps);
+  const { ficha, textosFora } = fichaDosLinksLi(contaId, daRaiz, ehUsado);
+  const guardar = daRaiz.length === 0 ? null : ficha;
+  const inicio = await liberarDesvinculoLi(db, { contaId, produtoId, ficha: guardar }, deps);
   if (inicio.kind !== 'livre') return inicio;
 
   const filhos = await apagarVinculosLi(dasVariacoes, contaId);
@@ -137,7 +138,7 @@ export async function desvincularAnuncioLi(
     apagados,
     mantidos: filhos.mantidos + pai.mantidos,
     fichaSalva: inicio.fichaSalva,
-    textosPerdidos: inicio.fichaSalva ? (guardar?.textosPerdidos ?? 0) : 0,
+    textosPerdidos: textosFora(inicio.descricao),
     avisosFechados,
   };
 }
@@ -149,31 +150,52 @@ async function variacoesDoProdutoLi(db: Firestore, produtoId: string): Promise<s
 }
 
 /**
- * The card the listing card's read answers for these links; with no text, the first that fits on any
- * of them. Its other fields stay those of one store product. With none of this conta's own among the
- * links, they are the ones whose conta does not read: read as this conta's, so what they hold is kept
- * too. `textosPerdidos`: the distinct texts the card does not hold.
+ * The card the listing card's read answers for these links; with no text, or a blank one, the first
+ * written text that fits on any of them. Its other fields stay those of one store product. With none
+ * of this conta's own among the links, they are the ones whose conta does not read: read as this
+ * conta's, so what they hold is kept too.
+ *
+ * `textosFora`: how many distinct written texts are neither the stored card's nor the one the listing
+ * card's read shows. A person who had that one on screen chose what the stored card holds instead.
  */
 function fichaDosLinksLi(
   contaId: string,
   docs: readonly QueryDocumentSnapshot[],
   ehUsado: boolean | null,
-): { readonly ficha: FichaAnuncioLi; readonly textosPerdidos: number } {
+): {
+  readonly ficha: FichaAnuncioLi;
+  readonly textosFora: (doCartao: string | null) => number;
+} {
   const dados = docs.map((d) => d.data());
-  const links = dados.some((l) => contaDoLinkLi(l) === contaId)
-    ? dados
-    : dados.map((l) => ({ ...l, contaLojaIntegrada: toOuterRef(`integracao/${contaId}`) }));
-  const daLeitura = fichaInicialLi({ contaId, links, ehUsado });
-  const textos = dados.map(textoDoLinkLi).filter((t) => t !== null);
-  const descricao = daLeitura.descricao ?? textos.find((t) => t.cabe)?.texto ?? null;
-  const fora = textos.map((t) => t.texto).filter((texto) => texto !== descricao);
-  return { ficha: { ...daLeitura, descricao }, textosPerdidos: new Set(fora).size };
+  const daLeitura = fichaInicialLi({ contaId, links: dados, ehUsado });
+  const ficha = dados.some((l) => contaDoLinkLi(l) === contaId)
+    ? daLeitura
+    : fichaInicialLi({
+        contaId,
+        links: dados.map((l) => ({
+          ...l,
+          contaLojaIntegrada: toOuterRef(`integracao/${contaId}`),
+        })),
+        ehUsado,
+      });
+  const escritos = dados.flatMap((l) => {
+    const t = textoDoLinkLi(l);
+    return t === null || textoEmBrancoLi(t.texto) ? [] : [t];
+  });
+  const outro = textoEmBrancoLi(ficha.descricao) ? escritos.find((t) => t.cabe)?.texto : undefined;
+  return {
+    ficha: { ...ficha, descricao: outro ?? ficha.descricao },
+    textosFora: (doCartao) =>
+      new Set(
+        escritos.map((t) => t.texto).filter((t) => t !== doCartao && t !== daLeitura.descricao),
+      ).size,
+  };
 }
 
 /**
  * The listing document's say, read right before the first write: no job runs, and `ficha` (`null`:
  * nothing to keep) is saved when no card is stored. A lost save is decided again on the document
- * that won.
+ * that won. `descricao`: the text of the card then stored.
  */
 async function liberarDesvinculoLi(
   db: Firestore,
@@ -184,7 +206,7 @@ async function liberarDesvinculoLi(
   },
   deps: { readonly agoraMs: () => number },
 ): Promise<
-  | { readonly kind: 'livre'; readonly fichaSalva: boolean }
+  | { readonly kind: 'livre'; readonly fichaSalva: boolean; readonly descricao: string | null }
   | Exclude<RespostaDesvincularCoreLi, { kind: 'desvinculado' }>
 > {
   const { contaId, produtoId, ficha } = e;
@@ -193,11 +215,14 @@ async function liberarDesvinculoLi(
     const h = cabecalhoDoInicioLi(leitura);
     if (h === 'ilegivel') return { kind: 'documento-ilegivel' };
     if (h !== null && emAndamentoAnuncioLi(h, deps.agoraMs())) return { kind: 'em-andamento' };
-    if (ficha === null || fichaGuardadaLi(leitura).guardada !== null) {
-      return { kind: 'livre', fichaSalva: false };
+    const { guardada } = fichaGuardadaLi(leitura);
+    if (ficha === null || guardada !== null) {
+      return { kind: 'livre', fichaSalva: false, descricao: guardada?.descricao ?? null };
     }
     const g = await gravarFichaLi(db, { contaId, produtoId }, leitura, { ficha, fichaEm: null });
-    if (g.kind === 'gravado') return { kind: 'livre', fichaSalva: true };
+    if (g.kind === 'gravado') {
+      return { kind: 'livre', fichaSalva: true, descricao: ficha.descricao };
+    }
     leitura = g.leitura;
   }
   return { kind: 'em-conflito', apagados: 0 };

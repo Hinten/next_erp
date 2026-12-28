@@ -458,13 +458,21 @@ describe('the text of a whole unlink’s card, when the listing card shows none'
     expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>cabe</p>' });
   });
 
-  it('a blank text is a text, as the listing card reads it: the source’s stays, the other counted', async () => {
-    const db = familia();
-    mexer(db, link(RAIZ, '500'), texto(' '));
-    maisUm(db, '600', texto('<p>minha</p>'));
-    expect(await desvincular(db)).toMatchObject({ fichaSalva: true, textosPerdidos: 1 });
-    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: ' ' });
-  });
+  it.each([
+    ['blank on the source', '<p><br/></p>', '<p>minha</p>', '<p>minha</p>'],
+    ['blank on the other', '<p>minha</p>', '<p>&nbsp;</p>', '<p>minha</p>'],
+    ['blank on both ⇒ the source’s', ' ', '<p>&nbsp;</p>', ' '],
+    ['NEAR-MISS: only an image is a text', '<img src="a"/>', ' ', '<img src="a"/>'],
+  ])(
+    'a text that shows nothing never stands for one, and is no loss — %s',
+    async (_c, daFonte, daOutra, descricao) => {
+      const db = familia();
+      mexer(db, link(RAIZ, '500'), texto(daFonte));
+      maisUm(db, '600', texto(daOutra));
+      expect(await desvincular(db)).toMatchObject({ fichaSalva: true, textosPerdidos: 0 });
+      expect(db.ler(DOC)?.ficha).toMatchObject({ descricao });
+    },
+  );
 
   it.each([
     ['EQUAL: the kept text on every link', ['<p>a</p>', '<p>a</p>', '<p>a</p>'], 0],
@@ -484,14 +492,46 @@ describe('the text of a whole unlink’s card, when the listing card shows none'
       'another click saves first',
       (db: FakeDb, guardarUma: () => void) => db.antesDaProximaEscrita(DOC, guardarUma),
     ],
-  ])('a card %s ⇒ untouched, no text counted', async (_c, preparar) => {
+  ])('⚠️ a card %s ⇒ untouched; the texts nobody was shown are counted', async (_c, preparar) => {
     const db = familia();
     maisUm(db, '600', texto('<p>minha</p>'));
     maisUm(db, '700', texto(LONGO));
     const semTexto = { ...FICHA_GUARDADA, descricao: null };
     preparar(db, () => guardar(db, { ficha: semTexto, fichaEm: AGORA_MS - 9 }));
-    expect(await desvincular(db)).toEqual(desvinculado(5));
+    expect(await desvincular(db)).toEqual(desvinculado(5, { textosPerdidos: 2 }));
     expect(db.ler(DOC)).toMatchObject({ ficha: semTexto, fichaEm: AGORA_MS - 9 });
+  });
+
+  it.each<[string, string, DocData, number]>([
+    ['the one the listing card showed, replaced there', '<p>vista</p>', {}, 0],
+    ['the stored card’s own, on another link', FICHA_GUARDADA.descricao ?? '', {}, 0],
+    ['NEAR-MISS: neither', '<p>outra</p>', {}, 1],
+    ['NEAR-MISS: on a link whose conta does not read', '<p>x</p>', { contaLojaIntegrada: 7 }, 1],
+  ])('beside a stored card — %s', async (_c, daOutra, over, textosPerdidos) => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), texto('<p>vista</p>'));
+    maisUm(db, '600', { ...texto(daOutra), ...over });
+    guardar(db, { ficha: FICHA_GUARDADA, fichaEm: AGORA_MS - 9 });
+    expect(await desvincular(db)).toEqual(desvinculado(4, { textosPerdidos }));
+  });
+
+  it('a stored card, every link’s conta unreadable ⇒ no listing card showed their text: counted', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), { ...texto('<p>minha</p>'), contaLojaIntegrada: 7 });
+    guardar(db, { ficha: FICHA_GUARDADA, fichaEm: AGORA_MS - 9 });
+    expect(await desvincular(db)).toEqual(desvinculado(3, { textosPerdidos: 1 }));
+  });
+
+  it('⚠️ an unlink that stopped halfway ⇒ its next run counts what the first card left out', async () => {
+    const db = familia();
+    mexer(db, link(RAIZ, '500'), texto('<p>guardada</p>'));
+    maisUm(db, '600', texto('<p>fora</p>'));
+    const falha = grpc(14, 'UNAVAILABLE');
+    db.falharEscrita(link(RAIZ, '500'), falha);
+    await expect(desvincular(db)).rejects.toBe(falha);
+    expect(db.ler(DOC)?.ficha).toMatchObject({ descricao: '<p>guardada</p>' });
+    db.falharEscrita(link(RAIZ, '500'), null);
+    expect(await desvincular(db)).toMatchObject({ fichaSalva: false, textosPerdidos: 1 });
   });
 
   it('⚠️ another conta’s texts, one that fits and one that does not ⇒ neither read nor counted', async () => {

@@ -226,8 +226,6 @@ export function textoDoLinkLi(
  *  - not linked: the old drafts. `usado` falls back to the produto's;
  *  - two ids, or one that does not read: the documents of the first stored id, for the unlink those
  *    ask for saves this card.
- *
- * An unlink whose card has no text here takes one from the other links it deletes.
  */
 export function fichaInicialLi(e: {
   readonly contaId: string;
