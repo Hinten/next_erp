@@ -22,6 +22,7 @@ import {
   MigrationArgError,
   type MigrationContext,
   type MigrationSummary,
+  parseArgs,
   runMigration,
 } from '../runner';
 import {
@@ -33,9 +34,12 @@ import {
   decidirReversao,
   DONO_CAMPOS,
   donoComIdDeMensagem,
+  idDeMensagemNaoReconhecido,
   lerCarimbosDoLog,
+  LINHA_DE_PROJETO,
   objetoDaUrl,
   patchDeCarimbo,
+  projetoDoLogDiverge,
   type Referencias,
   refsDeDono,
   refsDeFotoReferencia,
@@ -65,10 +69,13 @@ import {
  *
  *   named by a product   `produtos` and `tabMedi` by key (their `__name__` key
  *                        indexes), projected to the media fields; plus every
- *                        `produtos/{id}/fotosReferencia` document, read by ONE
+ *                        `produtos/{id}/fotosReferencia` document, read by an
  *                        unsorted pipeline with a limit (the group has no key
  *                        index, and a key-ordered page without one scans the
- *                        whole group every time);
+ *                        whole group every time) — once BEFORE and once AFTER
+ *                        the owner walks, the union counting, so a photo that
+ *                        moves between a gallery and the archive during those
+ *                        walks is still seen;
  *   named by a message   the `mensagem` collection group by key (its group
  *                        `__name__` index), projected to the six ref fields;
  *                        plus the pending-contact copies, read as a RANGE over
@@ -76,7 +83,8 @@ import {
  *                        only documents that carry an attachment are read.
  *
  * Then `arquivos` is walked by key (its `__name__` index), projected to the six
- * fields the decision reads. Nothing here reads a whole document.
+ * fields the decision reads. Every walk is projected except the
+ * `fotosReferencia` read, which returns its (small) documents whole.
  *
  * ---- Writes (root `CLAUDE.md` rule 7, **tier 1**). The stamp is decided from
  * the document the walk read, so each write carries `lastUpdateTime` = that
@@ -88,6 +96,10 @@ import {
  * ⚠️ The reference sets are a point-in-time reading. A product reference added
  * after the owner walks is not seen by this run; the precondition guards the
  * arquivo document, not the documents that name it. `--revert` undoes a stamp.
+ *
+ * ---- The log. Its first row names the project the run read
+ * (`LINHA_DE_PROJETO`). `--revert` refuses a log written for another project:
+ * ids are content hashes, so the same id can exist in two projects.
  */
 
 const TAG = '[arquivo-acesso]';
@@ -157,9 +169,10 @@ export function separarRevert(argv: readonly string[]): {
 /**
  * Read the log `--revert` names and list the documents that run stamped.
  * Refuses a dry-run log: it lists what a run WOULD stamp, and undoing that
- * would remove stamps another run wrote.
+ * would remove stamps another run wrote. Refuses a log written for a project
+ * other than `projectId`; a log that names no project is read, with a warning.
  */
-export function lerLogDeRevert(caminho: string): string[] {
+export function lerLogDeRevert(caminho: string, projectId: string): string[] {
   if (basename(caminho).endsWith('-dryrun.jsonl')) {
     throw new MigrationArgError(
       `--revert ${caminho} is a dry-run log: nothing was written by that run. ` +
@@ -171,6 +184,18 @@ export function lerLogDeRevert(caminho: string): string[] {
     throw new MigrationArgError(`--revert: no such file ${absoluto}`);
   }
   const lido = lerCarimbosDoLog(readFileSync(absoluto, 'utf8'));
+  const outros = projetoDoLogDiverge(lido.projetos, projectId);
+  if (outros !== null) {
+    throw new MigrationArgError(
+      `--revert ${caminho} was written for project ${outros.join(', ')}, not ${projectId}. ` +
+        'Pass the log of an --apply run on the same project.',
+    );
+  }
+  if (lido.projetos.length === 0) {
+    noConsole(
+      `${TAG} ⚠️ --revert ${absoluto} names no project: make sure it was written for ${projectId}`,
+    );
+  }
   noConsole(
     `${TAG} --revert ${absoluto}: ${lido.ids.length} stamped document(s) listed` +
       (lido.linhasIlegiveis > 0 ? `, ${lido.linhasIlegiveis} unreadable line(s) ignored` : '') +
@@ -219,6 +244,34 @@ async function* pagesByStringField(
     }
     acima = ultimo;
   }
+}
+
+/**
+ * Every `fotosReferencia` document and what it names. The group has no key
+ * index, so this is ONE unsorted read with a limit; past the limit the run
+ * stops rather than decide on part of the set.
+ */
+async function lerFotosReferencia(
+  ctx: MigrationContext,
+): Promise<Array<{ caminho: string; refs: RefsDeDono }>> {
+  const lidas = await ctx.db
+    .pipeline()
+    .collectionGroup('fotosReferencia')
+    .limit(FOTOS_REFERENCIA_MAX + 1)
+    .execute();
+  if (lidas.results.length > FOTOS_REFERENCIA_MAX) {
+    throw new Error(
+      `${TAG} fotosReferencia holds more than ${FOTOS_REFERENCIA_MAX} documents: the single ` +
+        'unsorted read cannot cover it. Declare a key index for the group and page it instead.',
+    );
+  }
+  const saida: Array<{ caminho: string; refs: RefsDeDono }> = [];
+  for (const linha of lidas.results) {
+    const { id, ref } = linha;
+    if (id === undefined || ref === undefined) continue;
+    saida.push({ caminho: ref.path, refs: refsDeFotoReferencia(id, linha.data()) });
+  }
+  return saida;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -277,7 +330,22 @@ async function coletarReferencias(
     for (const campo of refs.ilegiveis) ctx.sink.skip(caminho, campo, null, 'ref-ilegivel');
   };
 
-  // 1. The owners, by key, projected to their media fields.
+  // 1. The archived photos, BEFORE the owner walks — see `lerFotosReferencia`.
+  const arquivadas = new Set<string>();
+  const somarArquivadas = async (): Promise<void> => {
+    for (const { caminho, refs } of await lerFotosReferencia(ctx)) {
+      if (arquivadas.has(caminho)) {
+        // Seen by the earlier read: its ids still count, its rows are not repeated.
+        for (const id of refs.ids) produto.add(id);
+        continue;
+      }
+      arquivadas.add(caminho);
+      somarDono(caminho, refs);
+    }
+  };
+  await somarArquivadas();
+
+  // 2. The owners, by key, projected to their media fields.
   for await (const docs of pagesByDocId(ctx.db.collection('produtos').select(...DONO_CAMPOS))) {
     for (const doc of docs) {
       achados.produtos += 1;
@@ -297,27 +365,14 @@ async function coletarReferencias(
   }
   registrar(`${TAG} owners read: ${achados.produtos} produtos, ${achados.tabMedi} tabMedi`);
 
-  // 2. The archived photos. No key index on this group, so ONE unsorted read.
-  const referencias = await ctx.db
-    .pipeline()
-    .collectionGroup('fotosReferencia')
-    .limit(FOTOS_REFERENCIA_MAX + 1)
-    .execute();
-  if (referencias.results.length > FOTOS_REFERENCIA_MAX) {
-    throw new Error(
-      `${TAG} fotosReferencia holds more than ${FOTOS_REFERENCIA_MAX} documents: the single ` +
-        'unsorted read cannot cover it. Declare a key index for the group and page it instead.',
-    );
-  }
-  for (const linha of referencias.results) {
-    const { id, ref } = linha;
-    if (id === undefined || ref === undefined) continue;
-    achados.fotosReferencia += 1;
-    somarDono(ref.path, refsDeFotoReferencia(id, linha.data()));
-  }
-  registrar(`${TAG} fotosReferencia read: ${achados.fotosReferencia}`);
+  // 3. The archived photos again, AFTER the owner walks. Archiving a photo takes
+  // it out of `fotos` and restoring puts it back, so a photo that moved while
+  // the owners were being read is in ONE of the two readings, whichever way.
+  await somarArquivadas();
+  achados.fotosReferencia = arquivadas.size;
+  registrar(`${TAG} fotosReferencia read (before and after the owners): ${arquivadas.size}`);
 
-  // 3. The messages, by key, projected to the six ref fields.
+  // 4. The messages, by key, projected to the six ref fields.
   const mensagens = ctx.db.collectionGroup('mensagem').select(...MENSAGEM_ARQUIVO_REF_FIELDS);
   for await (const docs of pagesByDocId(mensagens)) {
     for (const doc of docs) {
@@ -335,7 +390,7 @@ async function coletarReferencias(
   }
   registrar(`${TAG} mensagem read: ${achados.mensagens}`);
 
-  // 4. The pending-contact copies that carry an attachment (a bare arquivo id).
+  // 5. The pending-contact copies that carry an attachment (a bare arquivo id).
   const copias = ctx.db
     .collectionGroup(WHATSAPP_VINCULO_MENSAGEM_COLLECTION_GROUP)
     .select(WHATSAPP_VINCULO_MENSAGEM_ARQUIVO_FIELD);
@@ -433,6 +488,13 @@ export function runArquivoAcesso(
   registrar: Registrar = noConsole,
 ): (ctx: MigrationContext) => Promise<MigrationSummary> {
   return async (ctx) => {
+    // First row: the project this log belongs to — `--revert` checks it.
+    ctx.sink.skip(
+      LINHA_DE_PROJETO.path,
+      LINHA_DE_PROJETO.field,
+      ctx.args.projectId,
+      LINHA_DE_PROJETO.reason,
+    );
     const { referencias, achados } = await coletarReferencias(ctx, registrar);
     const censo = new Censo();
     const escrita = { carimbados: 0, deleted: 0, reclassificados: 0, changedSinceRead: 0 };
@@ -446,6 +508,15 @@ export function runArquivoAcesso(
         const decisao = decidirArquivo(doc.id, data, referencias);
         censo.somar(doc.id, data, decisao);
         const caminho = doc.ref.path;
+        if (idDeMensagemNaoReconhecido(doc.id, data)) {
+          // A row of its own, besides the verdict's: the report counts these apart.
+          ctx.sink.skip(
+            caminho,
+            ARQUIVO_ACESSO_FIELD,
+            detalhe(data),
+            `id-de-mensagem-nao-reconhecido:${decisao.classe}`,
+          );
+        }
         if (decisao.classe === CLASSE.marcar) {
           carimbos.push({
             id: doc.id,
@@ -526,6 +597,7 @@ export function linhasDoRelatorio(
             ? [`      … ${ids.length - IDS_NO_CONSOLE} more in the out/ log`]
             : []),
         ];
+  const naoReconhecidos = r.idsDeMensagemNaoReconhecidos;
   const linhas = [
     `${TAG} REPORT — ${r.arquivos} arquivos`,
     '  references',
@@ -551,6 +623,12 @@ export function linhasDoRelatorio(
     `  ${n(r.porClasse[CLASSE.semReferencia])} L3   sem-referencia — named by nobody, by folder:`,
     ...Object.entries(r.l3SemReferenciaPorPasta).map(([pasta, q]) => `      ${n(q)} ${pasta}`),
     `  ${n(r.restritosEmMediaDireto)} restricted (or to be) whose object sits directly at media/<name>`,
+    `  ${n(naoReconhecidos.aMarcar + naoReconhecidos.semCarimbo)} message-shaped ids (wa_…, chat_<128hex>) ` +
+      `the classifier does NOT recognise: ${naoReconhecidos.aMarcar} to be stamped, ` +
+      `${naoReconhecidos.semCarimbo} left without a stamp`,
+    ...Object.entries(naoReconhecidos.semCarimboPorClasse).map(
+      ([classe, q]) => `      ${n(q)} ${classe}`,
+    ),
     `  ${n(r.marcadosDeProduto.length)} stamped AND named by a product (candidates for --revert)`,
     ...lista(r.marcadosDeProduto),
     '  id shape | first folder | object prefix',
@@ -654,7 +732,13 @@ if (isMainModule(import.meta.url)) {
       await runMigration('arquivo-acesso', runArquivoAcesso(), resto);
       return;
     }
-    await runMigration('arquivo-acesso-revert', runRevert(lerLogDeRevert(revert)), resto);
+    // Parsed here too, so the log is checked against --project before anything is read.
+    const { projectId } = parseArgs(resto);
+    await runMigration(
+      'arquivo-acesso-revert',
+      runRevert(lerLogDeRevert(revert, projectId)),
+      resto,
+    );
   };
   main().catch((err: unknown) => {
     console.error(err);

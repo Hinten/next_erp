@@ -138,7 +138,12 @@ export interface RefsDeDono {
   /** Ref values read (present and non-empty), whoever understood them. */
   refs: number;
   soTolerante: RefSoTolerante[];
-  /** Field paths holding a value no reader takes (a map, a number, …). */
+  /**
+   * Paths holding a value no reader takes: a ref that is a map or a number, a
+   * media field that is present but not a list (`fotos`), a list element that
+   * is not a map (`fotos[2]`), a bare id that is not a string
+   * (`fotosArquivosIds[3]`). Reported, never read.
+   */
   ilegiveis: string[];
 }
 
@@ -150,7 +155,13 @@ export interface RefsDeDono {
  * ⚠️ All four foto refs, not only `arquivoOuterRef`. A derivative is a document
  * of its own, and a screen that shows the 200 px rung reads THAT record.
  *
- * Total: anything that is not the expected shape contributes nothing.
+ * Total: anything that is not the expected shape contributes no id. A value
+ * that is PRESENT in the wrong shape is listed in `ilegiveis`, so the dry-run
+ * shows it; `null`, `undefined` and `''` are absent, not malformed.
+ *
+ * Near-misses: `fotos: []` and `fotos: null` report nothing, `fotos: {}` and
+ * `fotos: 'x'` report `fotos`; `fotos: [null]` reports nothing, `fotos: [3]`
+ * and `fotos: ['arquivos/X']` report `fotos[0]` — and name no id.
  */
 export function refsDeDono(data: unknown): RefsDeDono {
   const ids = new Set<string>();
@@ -169,21 +180,36 @@ export function refsDeDono(data: unknown): RefsDeDono {
   if (ehRegistro(data)) {
     const elementos = (campo: string): unknown[] => {
       const lista = data[campo];
-      return Array.isArray(lista) ? lista : [];
+      if (Array.isArray(lista)) return lista;
+      // Present, but not a list: no reader takes it.
+      if (ehIlegivel(lista)) saida.ilegiveis.push(campo);
+      return [];
     };
-    elementos('fotos').forEach((foto, i) => {
-      if (!ehRegistro(foto)) return;
+    /** The element as a map, or `null` — reported when present in another shape. */
+    const mapa = (el: unknown, campo: string): Record<string, unknown> | null => {
+      if (ehRegistro(el)) return el;
+      if (ehIlegivel(el)) saida.ilegiveis.push(campo);
+      return null;
+    };
+    elementos('fotos').forEach((el, i) => {
+      const foto = mapa(el, `fotos[${i}]`);
+      if (foto === null) return;
       for (const ref of FOTO_REF_CAMPOS) somar(foto[ref], `fotos[${i}].${ref}`);
     });
     for (const campo of ['videos', 'anexos'] as const) {
       elementos(campo).forEach((el, i) => {
-        if (ehRegistro(el)) somar(el[REF_DE_ELEMENTO], `${campo}[${i}].${REF_DE_ELEMENTO}`);
+        const item = mapa(el, `${campo}[${i}]`);
+        if (item !== null) somar(item[REF_DE_ELEMENTO], `${campo}[${i}].${REF_DE_ELEMENTO}`);
       });
     }
     // Bare ids, not refs: the legacy denorm stores `<id>`, never a path.
-    for (const id of elementos('fotosArquivosIds')) {
-      if (typeof id === 'string' && id !== '') ids.add(id);
-    }
+    elementos('fotosArquivosIds').forEach((id, i) => {
+      if (typeof id === 'string') {
+        if (id !== '') ids.add(id);
+      } else if (ehIlegivel(id)) {
+        saida.ilegiveis.push(`fotosArquivosIds[${i}]`);
+      }
+    });
   }
   saida.ids = [...ids];
   return saida;
@@ -196,7 +222,8 @@ export function refsDeDono(data: unknown): RefsDeDono {
  */
 export function refsDeFotoReferencia(docId: string, data: unknown): RefsDeDono {
   const saida = refsDeDono({ fotos: [data] });
-  const campo = (c: string) => c.replace(/^fotos\[0\]\./, '');
+  // `fotos[0].x` → `x`; a body that is not a map at all → `(documento)`.
+  const campo = (c: string) => c.replace(/^fotos\[0\]\.?/, '') || '(documento)';
   return {
     ids: [...new Set([docId, ...saida.ids])],
     refs: saida.refs,
@@ -360,6 +387,22 @@ export function ficaRestrito(classe: Classe): boolean {
   );
 }
 
+/**
+ * True when the id has the SHAPE of a message-media id (`wa_…`,
+ * `chat_<128 hex>`) and the classifier still does not recognise the stored
+ * record: its folder does not confirm the id, it is not a message folder, and
+ * it carries no stamp. The id shape alone decides nothing for a stored record,
+ * so the census counts these apart, by verdict.
+ *
+ * Counted: `wa_x` in `media`, `chat_<128 hex>` in `media`, in `chat/x`, or with
+ * no folder. Near-misses that are NOT: `wa_x` in `whatsapp/c` and
+ * `chat_<128 hex>` in `chat` (the folder confirms the id), `wa_x` in `media`
+ * with the stamp, and `chat_<127 hex>` or `xwa_x` in `media` (not the shape).
+ */
+export function idDeMensagemNaoReconhecido(id: string, data: Record<string, unknown>): boolean {
+  return arquivoIdDeMensagem(id) && !arquivoDeMensagem(id, data);
+}
+
 /** The patch `--apply` writes: the stamp and nothing else. */
 export function patchDeCarimbo(): Record<string, unknown> {
   return { [ARQUIVO_ACESSO_FIELD]: ARQUIVO_ACESSO.mensagem };
@@ -473,6 +516,21 @@ export interface Relatorio {
   l3SemReferenciaPorPasta: Record<string, number>;
   /** Restricted (or about to be) with the object directly at `media/<name>`. */
   restritosEmMediaDireto: number;
+  /** See {@link idDeMensagemNaoReconhecido}. */
+  idsDeMensagemNaoReconhecidos: IdsDeMensagemNaoReconhecidos;
+}
+
+/**
+ * The records with a message-shaped id that the classifier does not recognise,
+ * split by what this run decides for them.
+ */
+export interface IdsDeMensagemNaoReconhecidos {
+  /** Verdict `marcar`: a message names it and no product does — the stamp list. */
+  aMarcar: number;
+  /** Every other verdict: no stamp, so the classifier keeps not recognising it. */
+  semCarimbo: number;
+  /** The `semCarimbo` records, by verdict. */
+  semCarimboPorClasse: Partial<Record<Classe, number>>;
 }
 
 const zeroPorClasse = (): Record<Classe, number> => ({
@@ -494,6 +552,8 @@ export class Censo {
   private readonly marcadosDeProduto: string[] = [];
   private readonly semReferencia = new Map<string, number>();
   private restritosEmMediaDireto = 0;
+  private idsNaoReconhecidosAMarcar = 0;
+  private readonly idsNaoReconhecidosSemCarimbo = new Map<Classe, number>();
 
   somar(id: string, data: Record<string, unknown>, decisao: Decisao): void {
     this.arquivos += 1;
@@ -514,6 +574,13 @@ export class Censo {
     }
     if (ficaRestrito(decisao.classe) && objeto === OBJETO_MEDIA_DIRETO) {
       this.restritosEmMediaDireto += 1;
+    }
+    if (idDeMensagemNaoReconhecido(id, data)) {
+      if (decisao.classe === CLASSE.marcar) this.idsNaoReconhecidosAMarcar += 1;
+      else {
+        const semCarimbo = this.idsNaoReconhecidosSemCarimbo;
+        semCarimbo.set(decisao.classe, (semCarimbo.get(decisao.classe) ?? 0) + 1);
+      }
     }
   }
 
@@ -537,6 +604,13 @@ export class Censo {
         [...this.semReferencia].sort((a, b) => b[1] - a[1] || ordem(a[0], b[0])),
       ),
       restritosEmMediaDireto: this.restritosEmMediaDireto,
+      idsDeMensagemNaoReconhecidos: {
+        aMarcar: this.idsNaoReconhecidosAMarcar,
+        semCarimbo: [...this.idsNaoReconhecidosSemCarimbo.values()].reduce((s, q) => s + q, 0),
+        semCarimboPorClasse: Object.fromEntries(
+          [...this.idsNaoReconhecidosSemCarimbo].sort((a, b) => b[1] - a[1] || ordem(a[0], b[0])),
+        ),
+      },
     };
   }
 }
@@ -545,9 +619,22 @@ export class Censo {
 /*                                   --revert                                 */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * The first row of a census log: a `skip` whose `value` is the project the run
+ * read. `--revert` compares it with its own `--project`, because ids are
+ * content hashes and the same id can exist in two projects.
+ */
+export const LINHA_DE_PROJETO = {
+  path: '(execucao)',
+  field: 'projeto',
+  reason: 'projeto',
+} as const;
+
 export interface CarimbosDoLog {
   /** The `arquivos` ids a run logged as stamped, in log order, de-duplicated. */
   ids: string[];
+  /** The project(s) the log says it was written for; empty when it names none. */
+  projetos: string[];
   /** Lines that are not JSON (a line cut short by a crash). */
   linhasIlegiveis: number;
   /** The run ended with an `aborted` record. Its `change` lines still landed. */
@@ -564,9 +651,14 @@ const CAMINHO_DE_ARQUIVO = /^arquivos\/([^/]+)$/;
  *
  * Near-misses that are NOT a stamp: `kind: 'skip'`, `field: 'url'`,
  * `to: 'Mensagem'`, a path `arquivos/<id>/sub/<x>` or `outra/<id>`.
+ *
+ * `projetos` lists the value of every {@link LINHA_DE_PROJETO} row, verbatim
+ * and de-duplicated. Near-misses that are NOT a project row: the same path
+ * with another reason, a `change` row, a value that is not a non-empty string.
  */
 export function lerCarimbosDoLog(texto: string): CarimbosDoLog {
   const ids = new Set<string>();
+  const projetos = new Set<string>();
   let linhasIlegiveis = 0;
   let abortado = false;
   for (const linha of texto.split('\n')) {
@@ -584,12 +676,37 @@ export function lerCarimbosDoLog(texto: string): CarimbosDoLog {
     }
     if (!ehRegistro(registro)) continue;
     if (registro.kind === 'aborted') abortado = true;
+    if (
+      registro.kind === 'skip' &&
+      registro.path === LINHA_DE_PROJETO.path &&
+      registro.field === LINHA_DE_PROJETO.field &&
+      registro.reason === LINHA_DE_PROJETO.reason &&
+      typeof registro.value === 'string' &&
+      registro.value !== ''
+    ) {
+      projetos.add(registro.value);
+    }
     if (registro.kind !== 'change' || registro.field !== ARQUIVO_ACESSO_FIELD) continue;
     if (registro.to !== ARQUIVO_ACESSO.mensagem || typeof registro.path !== 'string') continue;
     const m = CAMINHO_DE_ARQUIVO.exec(registro.path);
     if (m) ids.add(m[1]!);
   }
-  return { ids: [...ids], linhasIlegiveis, abortado };
+  return { ids: [...ids], projetos: [...projetos], linhasIlegiveis, abortado };
+}
+
+/**
+ * Whether a log may be reverted on `projectId`: `null` when it may, or the
+ * project(s) the log names when any of them is another one. A log that names
+ * no project (a hand-cut one) is not refused — the caller warns instead.
+ *
+ * Equal: exactly the same string. Distinct: `projeto-a` vs `projeto-a-staging`,
+ * `Projeto-a`, `projeto-a ` — a project id is never folded.
+ */
+export function projetoDoLogDiverge(
+  projetos: readonly string[],
+  projectId: string,
+): string[] | null {
+  return projetos.some((p) => p !== projectId) ? [...projetos] : null;
 }
 
 export const REVERSAO = {

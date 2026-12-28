@@ -19,8 +19,10 @@ import {
   FORMA_ID,
   formaDoId,
   FOTO_REF_CAMPOS,
+  idDeMensagemNaoReconhecido,
   lerCarimbosDoLog,
   lerRefDeArquivo,
+  LINHA_DE_PROJETO,
   OBJETO_MEDIA_DIRETO,
   OBJETO_NA_RAIZ,
   OBJETO_NAO_STORAGE,
@@ -32,6 +34,7 @@ import {
   pastaDeProdutoDoApp,
   patchDeCarimbo,
   primeiraPasta,
+  projetoDoLogDiverge,
   type Referencias,
   refsDeDono,
   refsDeFotoReferencia,
@@ -111,6 +114,8 @@ describe('refsDeDono', () => {
     });
     expect(r.ids.sort()).toEqual(['a1', 'a2', 'f1', 'f2', 'v1']);
     expect(r.refs).toBe(3);
+    // The empty id is absent; the number is a value no reader takes.
+    expect(r.ilegiveis).toEqual(['fotosArquivosIds[3]']);
   });
 
   it('a ref only the lenient reader understands still counts, and is reported with its field', () => {
@@ -150,11 +155,60 @@ describe('refsDeDono', () => {
     expect(r.refs).toBe(2);
   });
 
-  it.each([null, undefined, 'x', [], { fotos: 'x' }, { fotos: [null, 3, 'arquivos/o1'] }])(
-    'is total: %j names nothing',
-    (data) =>
-      expect(refsDeDono(data)).toEqual({ ids: [], refs: 0, soTolerante: [], ilegiveis: [] }),
+  it.each([
+    null,
+    undefined,
+    'x',
+    [],
+    {},
+    { fotos: null, videos: undefined, anexos: '', fotosArquivosIds: null },
+    { fotos: [], videos: [], anexos: [], fotosArquivosIds: [] },
+    { fotos: [null, undefined, ''], videos: [null], anexos: [undefined], fotosArquivosIds: [null] },
+  ])('is total: %j names nothing and reports nothing', (data) =>
+    expect(refsDeDono(data)).toEqual({ ids: [], refs: 0, soTolerante: [], ilegiveis: [] }),
   );
+
+  it.each([
+    ['a text where the list should be', { fotos: 'x' }, ['fotos']],
+    [
+      'a map keyed by position',
+      { fotos: { 0: { arquivoOuterRef: 'documents/arquivos/o1' } } },
+      ['fotos'],
+    ],
+    ['a list of plain refs', { fotos: ['arquivos/o1'] }, ['fotos[0]']],
+    [
+      'a number and a list among the elements',
+      { fotos: [null, 3, ['x']] },
+      ['fotos[1]', 'fotos[2]'],
+    ],
+    ['videos and anexos that are not lists', { videos: 7, anexos: true }, ['videos', 'anexos']],
+    [
+      'video and attachment elements that are not maps',
+      { videos: ['arquivos/v1'], anexos: [0] },
+      ['videos[0]', 'anexos[0]'],
+    ],
+    ['bare ids that are not a list', { fotosArquivosIds: 'f1' }, ['fotosArquivosIds']],
+    [
+      'bare ids that are not texts',
+      { fotosArquivosIds: [{ id: 'f1' }, 4] },
+      ['fotosArquivosIds[0]', 'fotosArquivosIds[1]'],
+    ],
+  ])(
+    'a media field present in another shape names NO id and is reported: %s',
+    (_caso, data, ilegiveis) => {
+      expect(refsDeDono(data)).toEqual({ ids: [], refs: 0, soTolerante: [], ilegiveis });
+    },
+  );
+
+  it('a malformed field does not hide the well-formed ones beside it', () => {
+    const r = refsDeDono({
+      fotos: [{ arquivoOuterRef: 'arquivos/o1' }, 'arquivos/o2'],
+      videos: 'x',
+      fotosArquivosIds: ['f1', 2],
+    });
+    expect(r.ids.sort()).toEqual(['f1', 'o1']);
+    expect(r.ilegiveis).toEqual(['fotos[1]', 'videos', 'fotosArquivosIds[1]']);
+  });
 
   it('the projection covers every field it reads', () => {
     expect([...DONO_CAMPOS]).toEqual(['fotos', 'videos', 'anexos', 'fotosArquivosIds']);
@@ -184,7 +238,13 @@ describe('refsDeFotoReferencia', () => {
   });
 
   it('the doc id counts even when the body is unreadable; field names lose the wrapper', () => {
-    expect(refsDeFotoReferencia('bare1', null).ids).toEqual(['bare1']);
+    expect(refsDeFotoReferencia('bare1', null)).toEqual({
+      ids: ['bare1'],
+      refs: 0,
+      soTolerante: [],
+      ilegiveis: [],
+    });
+    expect(refsDeFotoReferencia('bare1', 'nao-e-um-mapa').ilegiveis).toEqual(['(documento)']);
     expect(
       refsDeFotoReferencia('bare1', { arquivoOuterRef: 'bare1', arquivo200pxOuterRef: 4 }),
     ).toEqual({
@@ -563,6 +623,41 @@ describe('decidirArquivo — every branch, in order', () => {
   });
 });
 
+describe('idDeMensagemNaoReconhecido', () => {
+  it.each([
+    ['a wa_ id stored in media', 'wa_def', { filepath: 'media' }],
+    ['a wa_ id with no folder', 'wa_def', {}],
+    ['a wa_ id in a folder that only looks like the composer one', 'wa_def', { filepath: 'chats' }],
+    ['a chat_ id stored in media', `chat_${HASH}`, { filepath: 'media' }],
+    ['a chat_ id BELOW the composer folder', `chat_${HASH}`, { filepath: 'chat/x' }],
+    ['a chat_ id with no folder', `chat_${HASH}`, { filepath: null }],
+    ['a chat_ id in a product folder', `chat_${HASH}`, { filepath: 'produtos/chat/originals' }],
+    ['a stamp-shaped value that is not the stamp', 'wa_def', { filepath: 'media', acesso: 'x' }],
+  ])('%s is a message-shaped id the classifier does not recognise', (_caso, id, data) => {
+    expect(idDeMensagemNaoReconhecido(id, data)).toBe(true);
+    expect(arquivoDeMensagem(id, data)).toBe(false);
+  });
+
+  it.each([
+    // The folder confirms the id.
+    ['a wa_ id in its account folder', 'wa_def', { filepath: 'whatsapp/c' }],
+    ['a wa_ id in the composer folder', 'wa_def', { filepath: 'chat' }],
+    ['a chat_ id in the composer folder', `chat_${HASH}`, { filepath: 'chat' }],
+    ['a chat_ id under whatsapp', `chat_${HASH}`, { filepath: 'whatsapp' }],
+    // Recognised by another signal.
+    ['a wa_ id in media WITH the stamp', 'wa_def', { filepath: 'media', acesso: 'mensagem' }],
+    ['a wa_ id in a Mercado Livre folder', 'wa_def', { filepath: 'mercado-livre/c/packs/1' }],
+    // Not the shape at all.
+    ['a chat_ id one hex short', `chat_${HASH.slice(1)}`, { filepath: 'media' }],
+    ['an id that only contains wa_', 'xwa_def', { filepath: 'media' }],
+    ['WA_ in capitals', 'WA_def', { filepath: 'media' }],
+    ['a bare hash in media', HASH, { filepath: 'media' }],
+    ['an owner-scoped photo', `p1_${HASH}`, { filepath: 'produtos/p1/originals' }],
+  ])('⚠️ NEAR-MISS: %s is not counted', (_caso, id, data) => {
+    expect(idDeMensagemNaoReconhecido(id, data)).toBe(false);
+  });
+});
+
 describe('formaDoId', () => {
   it.each([
     ['wa_1234567890', FORMA_ID.wa],
@@ -698,6 +793,67 @@ describe('Censo', () => {
   it('an empty walk reports zeros', () => {
     const r = new Censo().relatorio();
     expect(r).toMatchObject({ arquivos: 0, gateA: [], formas: [], l1Marcar: 0 });
+    expect(r.idsDeMensagemNaoReconhecidos).toEqual({
+      aMarcar: 0,
+      semCarimbo: 0,
+      semCarimboPorClasse: {},
+    });
+  });
+
+  it('counts the message-shaped ids the classifier does not recognise, by verdict', () => {
+    const censo = new Censo();
+    const somar = (id: string, data: Record<string, unknown>, r: Referencias) =>
+      censo.somar(id, data, decidirArquivo(id, data, r));
+    const C = (letra: string) => `chat_${H(letra)}`;
+
+    // Counted: a message names it → the stamp list.
+    somar('wa_a', { filepath: 'media' }, refs([], ['wa_a']));
+    somar(C('a'), { filepath: 'chat/x' }, refs([], [C('a')]));
+    // Counted: nobody names it, a product names it, a product AND a message, a product folder.
+    somar('wa_b', { filepath: 'media' }, refs());
+    somar(C('b'), {}, refs());
+    somar('wa_c', { filepath: 'media' }, refs(['wa_c']));
+    somar('wa_d', { filepath: 'media' }, refs(['wa_d'], ['wa_d']));
+    somar(C('c'), { filepath: 'produtos/chat/originals' }, refs());
+    // ⚠️ NEAR-MISSES, each one step away from a counted row.
+    somar('wa_e', { filepath: 'whatsapp/c' }, refs([], ['wa_e'])); // the folder confirms it
+    somar(C('d'), { filepath: 'chat' }, refs()); // the folder confirms it
+    somar('wa_f', { filepath: 'media', acesso: 'mensagem' }, refs()); // stamped
+    somar(H('e'), { filepath: 'media' }, refs([], [H('e')])); // to be stamped, not the id shape
+    somar(`chat_${H('f').slice(1)}`, { filepath: 'media' }, refs()); // one hex short
+    somar('xwa_g', { filepath: 'media' }, refs()); // not the id shape
+
+    const r = censo.relatorio();
+    expect(r.idsDeMensagemNaoReconhecidos).toEqual({
+      aMarcar: 2,
+      semCarimbo: 5,
+      semCarimboPorClasse: {
+        'sem-referencia': 2,
+        compartilhado: 1,
+        produto: 1,
+        'produto-por-forma': 1,
+      },
+    });
+    // The split is over verdicts that already exist: nothing is counted twice.
+    expect(r.l1Marcar).toBe(3);
+    expect(r.arquivos).toBe(13);
+  });
+
+  it('a stamped record leaves the count: the second pass reports what stays', () => {
+    const referencias = refs([], ['wa_a']);
+    const antes = new Censo();
+    const cru = { filepath: 'media' };
+    antes.somar('wa_a', cru, decidirArquivo('wa_a', cru, referencias));
+    expect(antes.relatorio().idsDeMensagemNaoReconhecidos.aMarcar).toBe(1);
+
+    const depois = new Censo();
+    const carimbado = { ...cru, ...patchDeCarimbo() };
+    depois.somar('wa_a', carimbado, decidirArquivo('wa_a', carimbado, referencias));
+    expect(depois.relatorio().idsDeMensagemNaoReconhecidos).toEqual({
+      aMarcar: 0,
+      semCarimbo: 0,
+      semCarimboPorClasse: {},
+    });
   });
 });
 
@@ -710,9 +866,34 @@ describe('lerCarimbosDoLog (--revert)', () => {
     const texto = [carimbo('a1'), carimbo('b2'), carimbo('a1'), ''].join('\n');
     expect(lerCarimbosDoLog(texto)).toEqual({
       ids: ['a1', 'b2'],
+      projetos: [],
       linhasIlegiveis: 0,
       abortado: false,
     });
+  });
+
+  const projeto = (valor: unknown, outro: Record<string, unknown> = {}) =>
+    linha({ kind: 'skip', ...LINHA_DE_PROJETO, value: valor, ...outro });
+
+  it('reads the project the log was written for, once', () => {
+    const texto = [projeto('projeto-a'), carimbo('a1'), projeto('projeto-a')].join('\n');
+    expect(lerCarimbosDoLog(texto)).toMatchObject({ ids: ['a1'], projetos: ['projeto-a'] });
+    // Two logs glued together keep both names, verbatim.
+    expect(
+      lerCarimbosDoLog([projeto('projeto-a'), projeto('projeto-a-staging')].join('\n')).projetos,
+    ).toEqual(['projeto-a', 'projeto-a-staging']);
+  });
+
+  it.each([
+    ['another reason on the same path', projeto('projeto-a', { reason: 'resumo' })],
+    ['another field', projeto('projeto-a', { field: 'resumo' })],
+    ['another path', projeto('projeto-a', { path: '(relatorio)' })],
+    ['a change row', projeto('projeto-a', { kind: 'change' })],
+    ['an empty value', projeto('')],
+    ['a value that is not a text', projeto({ id: 'projeto-a' })],
+    ['no value', projeto(undefined)],
+  ])('⚠️ NEAR-MISS: %s is not a project row', (_caso, texto) => {
+    expect(lerCarimbosDoLog(texto).projetos).toEqual([]);
   });
 
   it.each([
@@ -739,7 +920,29 @@ describe('lerCarimbosDoLog (--revert)', () => {
       '7',
       'null',
     ].join('\n');
-    expect(lerCarimbosDoLog(texto)).toEqual({ ids: ['a1'], linhasIlegiveis: 1, abortado: true });
+    expect(lerCarimbosDoLog(texto)).toEqual({
+      ids: ['a1'],
+      projetos: [],
+      linhasIlegiveis: 1,
+      abortado: true,
+    });
+  });
+});
+
+describe('projetoDoLogDiverge', () => {
+  it('a log written for the same project, or naming none, may be reverted there', () => {
+    expect(projetoDoLogDiverge(['projeto-a'], 'projeto-a')).toBeNull();
+    expect(projetoDoLogDiverge([], 'projeto-a')).toBeNull();
+  });
+
+  it.each([
+    ['a copy of it', ['projeto-a-staging']],
+    ['another case', ['Projeto-a']],
+    ['padding', ['projeto-a ']],
+    ['a prefix', ['projeto']],
+    ['two projects, one of them the target', ['projeto-a', 'projeto-b']],
+  ])('⚠️ NEAR-MISS: %s is another project — the id is never folded', (_caso, projetos) => {
+    expect(projetoDoLogDiverge(projetos, 'projeto-a')).toEqual(projetos);
   });
 });
 

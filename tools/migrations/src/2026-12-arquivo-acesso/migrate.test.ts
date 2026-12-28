@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MENSAGEM_ARQUIVO_REF_FIELDS } from '@delfrance/schemas';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { BatchWriter, ChangeSink, MigrationArgError, type MigrationContext } from '../runner';
 import {
@@ -87,6 +87,11 @@ function fakeDb(semente: Record<string, Record<string, unknown>>) {
   const antesDeGravar = new Map<string, Array<() => void>>();
   /** Errors an update throws instead of being judged. */
   const erros = new Map<string, unknown[]>();
+  /**
+   * Runs right before a read is served, keyed `<escopo>:<nome>` (for example
+   * `collection:tabMedi`) — a test's "concurrent writer" between two walks.
+   */
+  const antesDeLer = new Map<string, Array<() => void>>();
 
   const tempo = (caminho: string, versao: number) => ({ caminho, versao });
 
@@ -171,6 +176,7 @@ function fakeDb(semente: Record<string, Record<string, unknown>>) {
     startAfter: (snap: { ref: { path: string } }) => query({ ...st, after: snap.ref.path }),
     get: async () => {
       const { consulta } = st;
+      antesDeLer.get(`${consulta.escopo}:${consulta.nome}`)?.shift()?.();
       const porCampo = consulta.orderBy.find((o): o is string => typeof o === 'string');
       let caminhos = [...docs.keys()].filter((c) => pertence(c, consulta));
       for (const [campo, op, valor] of consulta.where) {
@@ -223,6 +229,7 @@ function fakeDb(semente: Record<string, Record<string, unknown>>) {
               where: [],
             };
             consultas.push(consulta);
+            antesDeLer.get(`pipeline:${nome}`)?.shift()?.();
             const results = [...docs.keys()]
               .filter((c) => pertence(c, { ...consulta, escopo: 'group' }))
               .slice(0, n)
@@ -234,7 +241,16 @@ function fakeDb(semente: Record<string, Record<string, unknown>>) {
     }),
   };
 
-  return { db: db as never, docs, consultas, updates, releituras, antesDeGravar, erros };
+  return {
+    db: db as never,
+    docs,
+    consultas,
+    updates,
+    releituras,
+    antesDeGravar,
+    antesDeLer,
+    erros,
+  };
 }
 
 function ctxFor(db: never, apply: boolean) {
@@ -247,11 +263,15 @@ function ctxFor(db: never, apply: boolean) {
   };
   const sink = new ChangeSink(stream as never);
   const writer = new BatchWriter(db, apply);
-  const ctx: MigrationContext = { db, apply, reportOnly: false, sink, writer, args: {} as never };
+  const args = { projectId: PROJETO } as never;
+  const ctx: MigrationContext = { db, apply, reportOnly: false, sink, writer, args };
   return { ctx, lines, writer };
 }
 
 const calado = (): void => undefined;
+
+/** The project every fake run says it reads. Invented. */
+const PROJETO = 'projeto-de-teste';
 
 const mudancas = (lines: Array<Record<string, unknown>>) =>
   lines.filter((l) => l.kind === 'change');
@@ -331,9 +351,17 @@ describe('arquivo-acesso: the walks', () => {
     expect(arquivos?.select).toEqual([...ARQUIVO_CAMPOS]);
     expect(arquivos?.orderBy.every(ehChave)).toBe(true);
 
-    // The archived photos: ONE unsorted pipeline read, never a key-ordered page.
-    expect(por('pipeline', 'fotosReferencia')).toHaveLength(1);
+    // The archived photos: an unsorted pipeline read before the owner walks and
+    // one after them, never a key-ordered page.
+    expect(por('pipeline', 'fotosReferencia')).toHaveLength(2);
     expect(por('group', 'fotosReferencia')).toEqual([]);
+    const ordem = f.consultas
+      .filter((c) => c.nome === 'fotosReferencia' || c.nome === 'produtos' || c.nome === 'tabMedi')
+      .map((c) => c.nome);
+    expect(ordem[0]).toBe('fotosReferencia');
+    expect(ordem[ordem.length - 1]).toBe('fotosReferencia');
+    expect(ordem.slice(1, -1)).toEqual(expect.arrayContaining(['produtos', 'tabMedi']));
+    expect(ordem.slice(1, -1)).not.toContain('fotosReferencia');
 
     // The pending copies: a string RANGE over arquivoId, ordered by it, never by key.
     const copias = por('group', 'mensagens').filter((c) => c.where.length > 0);
@@ -400,6 +428,71 @@ describe('arquivo-acesso: the walks', () => {
   });
 });
 
+describe('arquivo-acesso: an archived photo that moves during the owner walks', () => {
+  const X = H('a');
+  const arquivada = `produtos/p1/fotosReferencia/${X}`;
+  const foto = { arquivoOuterRef: `documents/arquivos/${X}` };
+  const base = () => ({
+    'chat/c1/mensagem/m1': { anexoStorage: `arquivos/${X}` },
+    [`arquivos/${X}`]: { filepath: 'chat' },
+    // NEAR-MISS: a message names it, and it was never a product photo.
+    [`arquivos/${H('b')}`]: { filepath: 'chat' },
+    'chat/c1/mensagem/m2': { anexoStorage: `arquivos/${H('b')}` },
+  });
+
+  it('RESTORED to the gallery after its product was read: still a product photo', async () => {
+    const f = fakeDb({ ...base(), 'produtos/p1': { fotos: [] }, [arquivada]: foto });
+    // `tabMedi` is read after `produtos`: by then p1 was read WITHOUT the photo.
+    f.antesDeLer.set('collection:tabMedi', [
+      () => {
+        f.docs.delete(arquivada);
+        f.docs.get('produtos/p1')!.data.fotos = [foto];
+      },
+    ]);
+    const { ctx, lines } = ctxFor(f.db, true);
+    await runArquivoAcesso(calado)(ctx);
+
+    expect(f.updates.map((u) => u.path)).toEqual([`arquivos/${H('b')}`]);
+    expect(pulos(lines, 'compartilhado').map((l) => l.path)).toEqual([`arquivos/${X}`]);
+    expect(f.docs.get(`arquivos/${X}`)?.data.acesso).toBeUndefined();
+  });
+
+  it('ARCHIVED before its product is read: still a product photo', async () => {
+    const f = fakeDb({ ...base(), 'produtos/p1': { fotos: [foto] } });
+    // Right before `produtos` is read — after the first reading of the archive.
+    f.antesDeLer.set('collection:produtos', [
+      () => {
+        f.docs.get('produtos/p1')!.data.fotos = [];
+        f.docs.set(arquivada, { data: { ...foto }, versao: 1 });
+      },
+    ]);
+    const { ctx, lines } = ctxFor(f.db, true);
+    await runArquivoAcesso(calado)(ctx);
+
+    expect(f.updates.map((u) => u.path)).toEqual([`arquivos/${H('b')}`]);
+    expect(pulos(lines, 'compartilhado').map((l) => l.path)).toEqual([`arquivos/${X}`]);
+  });
+
+  it('a photo archived the whole time is counted once, and its odd refs logged once', async () => {
+    const f = fakeDb({
+      ...base(),
+      'produtos/p1': { fotos: [] },
+      [arquivada]: { ...foto, arquivo200pxOuterRef: 7 },
+    });
+    const { ctx, lines } = ctxFor(f.db, false);
+    await runArquivoAcesso(calado)(ctx);
+    const resumo = lines.find((l) => l.reason === 'resumo')?.value as {
+      achados: { fotosReferencia: number; refsDeProduto: number; refsIlegiveis: number };
+    };
+    expect(resumo.achados).toMatchObject({
+      fotosReferencia: 1,
+      refsDeProduto: 1,
+      refsIlegiveis: 1,
+    });
+    expect(pulos(lines, 'ref-ilegivel')).toHaveLength(1);
+  });
+});
+
 describe('arquivo-acesso: dry-run (the default)', () => {
   it('writes nothing, and logs the stamp list, the shared and the unreferenced records', async () => {
     const f = fakeDb(corpus());
@@ -432,6 +525,19 @@ describe('arquivo-acesso: dry-run (the default)', () => {
     expect(texto).toMatch(/2 L2 {3}compartilhado/);
     // f is to be stamped and its object sits directly at media/<name>.
     expect(texto).toMatch(/1 restricted \(or to be\) whose object sits directly at media\/<name>/);
+  });
+
+  it('the first row of the log names the project the run read', async () => {
+    const f = fakeDb(corpus());
+    const { ctx, lines } = ctxFor(f.db, false);
+    await runArquivoAcesso(calado)(ctx);
+    expect(lines[0]).toEqual({
+      kind: 'skip',
+      path: '(execucao)',
+      field: 'projeto',
+      value: PROJETO,
+      reason: 'projeto',
+    });
   });
 
   it('the log never holds a download token', async () => {
@@ -512,6 +618,81 @@ describe('arquivo-acesso: the gates and the odd refs', () => {
       'tabMedi/wa',
     ]);
     expect(linhas.join('\n')).toContain('⛔ GATES NOT MET: G-a = 0, G-b = 3');
+  });
+
+  it('a message-shaped id the classifier does not recognise is counted and listed, by verdict', async () => {
+    const C = `chat_${H('a')}`;
+    const f = fakeDb({
+      'chat/c1/mensagem/m1': { anexoStorage: 'arquivos/wa_def' },
+      // Counted: a message names it (to be stamped), and nobody names it (left as it is).
+      'arquivos/wa_def': { filepath: 'media', url: url('media/wa_def') },
+      [`arquivos/${C}`]: { filepath: 'chat/x' },
+      'arquivos/wa_solto': {},
+      // ⚠️ NEAR-MISSES: the folder confirms the id; the stamp is there; not the id shape.
+      'arquivos/wa_ok': { filepath: 'whatsapp/contaA' },
+      'arquivos/wa_marcado': { filepath: 'media', acesso: 'mensagem' },
+      [`arquivos/${H('b')}`]: { filepath: 'media' },
+    });
+    const { ctx, lines } = ctxFor(f.db, false);
+    const linhas: string[] = [];
+    await runArquivoAcesso((l) => linhas.push(l))(ctx);
+
+    expect(pulos(lines, 'id-de-mensagem-nao-reconhecido:marcar')).toEqual([
+      {
+        kind: 'skip',
+        path: 'arquivos/wa_def',
+        field: 'acesso',
+        value: { pasta: 'media', objeto: 'media/wa_def', filetype: null, uploadState: null },
+        reason: 'id-de-mensagem-nao-reconhecido:marcar',
+      },
+    ]);
+    expect(
+      pulos(lines, 'id-de-mensagem-nao-reconhecido:sem-referencia').map((l) => l.path),
+    ).toEqual([`arquivos/${C}`, 'arquivos/wa_solto']);
+    // Nothing else got such a row, and the stamp list still holds the first one.
+    const reasons = lines.map((l) => String(l.reason));
+    expect(reasons.filter((r) => r.startsWith('id-de-mensagem-nao-reconhecido'))).toHaveLength(3);
+    expect(mudancas(lines).map((l) => l.path)).toEqual(['arquivos/wa_def']);
+
+    const texto = linhas.join('\n');
+    expect(texto).toMatch(
+      / 3 message-shaped ids \(wa_…, chat_<128hex>\) the classifier does NOT recognise: 1 to be stamped, 2 left without a stamp\n {6} {7}2 sem-referencia\n/,
+    );
+    const resumo = lines.find((l) => l.reason === 'resumo')?.value as {
+      relatorio: { idsDeMensagemNaoReconhecidos: unknown };
+    };
+    expect(resumo.relatorio.idsDeMensagemNaoReconhecidos).toEqual({
+      aMarcar: 1,
+      semCarimbo: 2,
+      semCarimboPorClasse: { 'sem-referencia': 2 },
+    });
+  });
+
+  it('a corpus with no such id reports the line as 0', async () => {
+    const f = fakeDb(corpus());
+    const linhas: string[] = [];
+    await runArquivoAcesso((l) => linhas.push(l))(ctxFor(f.db, false).ctx);
+    expect(linhas.join('\n')).toMatch(
+      / 0 message-shaped ids \(wa_…, chat_<128hex>\) the classifier does NOT recognise: 0 to be stamped, 0 left without a stamp/,
+    );
+  });
+
+  it('an owner media field in another shape is counted and listed', async () => {
+    const f = fakeDb({
+      'produtos/p1': { fotos: { 0: { arquivoOuterRef: 'documents/arquivos/idX' } } },
+      'tabMedi/t1': { fotos: ['arquivos/idY'] },
+      // NEAR-MISS: well-formed, reports nothing.
+      'produtos/p2': { fotos: [{ arquivoOuterRef: 'documents/arquivos/idZ' }], videos: [] },
+    });
+    const { ctx, lines } = ctxFor(f.db, false);
+    const linhas: string[] = [];
+    await runArquivoAcesso((l) => linhas.push(l))(ctx);
+
+    expect(pulos(lines, 'ref-ilegivel').map((l) => [l.path, l.field])).toEqual([
+      ['produtos/p1', 'fotos'],
+      ['tabMedi/t1', 'fotos[0]'],
+    ]);
+    expect(linhas.join('\n')).toMatch(/ 2 product ref fields holding a value no reader takes/);
   });
 
   it('a ref only the lenient reader understands still protects its file, and is counted', async () => {
@@ -897,11 +1078,51 @@ describe('separarRevert / lerLogDeRevert', () => {
       JSON.stringify({ kind: 'change', path: `arquivos/${id}`, field: 'acesso', to: 'mensagem' });
     const aplicado = join(dir, '2026-12-28T00-00-00-000Z-arquivo-acesso.jsonl');
     writeFileSync(aplicado, `${carimbo('a1')}\n${carimbo('b2')}\n`);
-    expect(lerLogDeRevert(aplicado)).toEqual(['a1', 'b2']);
+    expect(lerLogDeRevert(aplicado, PROJETO)).toEqual(['a1', 'b2']);
 
     const ensaio = join(dir, '2026-12-28T00-00-00-000Z-arquivo-acesso-dryrun.jsonl');
     writeFileSync(ensaio, `${carimbo('a1')}\n`);
-    expect(() => lerLogDeRevert(ensaio)).toThrow(MigrationArgError);
-    expect(() => lerLogDeRevert(join(dir, 'nao-existe.jsonl'))).toThrow(MigrationArgError);
+    expect(() => lerLogDeRevert(ensaio, PROJETO)).toThrow(MigrationArgError);
+    expect(() => lerLogDeRevert(join(dir, 'nao-existe.jsonl'), PROJETO)).toThrow(MigrationArgError);
+  });
+
+  it('reverts the log of a real run on the SAME project, and refuses it on another', async () => {
+    // The log a run writes, as the runner writes it: one JSON row per line.
+    const f = fakeDb(corpus());
+    const { ctx, lines } = ctxFor(f.db, true);
+    await runArquivoAcesso(calado)(ctx);
+    const dir = mkdtempSync(join(tmpdir(), 'arquivo-acesso-'));
+    const log = join(dir, '2026-12-28T00-00-00-000Z-arquivo-acesso.jsonl');
+    writeFileSync(log, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+
+    expect(lerLogDeRevert(log, PROJETO)).toEqual([H('e'), H('f')]);
+    // ⚠️ NEAR-MISSES: a copy of the project, another case, padding.
+    for (const outro of [`${PROJETO}-staging`, PROJETO.toUpperCase(), `${PROJETO} `, 'projeto']) {
+      expect(() => lerLogDeRevert(log, outro), outro).toThrow(
+        /was written for project projeto-de-teste, not /,
+      );
+      expect(() => lerLogDeRevert(log, outro), outro).toThrow(MigrationArgError);
+    }
+  });
+
+  it('a log that names no project is read, with a warning to the operator', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arquivo-acesso-'));
+    const log = join(dir, '2026-12-28T00-00-00-000Z-arquivo-acesso.jsonl');
+    writeFileSync(
+      log,
+      `${JSON.stringify({ kind: 'change', path: 'arquivos/a1', field: 'acesso', to: 'mensagem' })}\n`,
+    );
+    const avisos: string[] = [];
+    const espiao = vi.spyOn(console, 'log').mockImplementation((l: string) => {
+      avisos.push(l);
+    });
+    try {
+      expect(lerLogDeRevert(log, 'qualquer-projeto')).toEqual(['a1']);
+    } finally {
+      espiao.mockRestore();
+    }
+    expect(avisos.join('\n')).toContain(
+      'names no project: make sure it was written for qualquer-projeto',
+    );
   });
 });
