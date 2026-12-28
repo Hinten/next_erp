@@ -5,6 +5,7 @@ import {
   type MercadoLivreApi,
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
+  MercadoLivrePathParamError,
 } from '@delfrance/integrations-mercado-livre';
 
 // Mock the upload seam only — the cache-read path runs against the FakeDb
@@ -173,6 +174,22 @@ describe('ensureOrderMessageAttachmentArquivo', () => {
 
       expect(res).toEqual({ ok: false, skipped: 'http-error' });
       expect(warnSpy).toHaveBeenCalled();
+      expect(h.putArquivoAdmin).not.toHaveBeenCalled();
+    });
+
+    it('skips a name the client refuses to request — the message still lands', async () => {
+      // Deterministic like the two above, but decided before any request.
+      const db = new FakeDb();
+      const { api } = apiWithDownload(async () => {
+        throw new MercadoLivrePathParamError('attachmentId');
+      });
+
+      const res = await ensureOrderMessageAttachmentArquivo(deps(db, api), args);
+
+      expect(res).toEqual({ ok: false, skipped: 'nome-invalido' });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      // The refused name is not repeated in the log line.
+      expect(JSON.stringify(warnSpy.mock.calls[0])).not.toContain(args.filename);
       expect(h.putArquivoAdmin).not.toHaveBeenCalled();
     });
 

@@ -1,7 +1,8 @@
 /**
  * Identifiers interpolated into a Mercado Livre request PATH.
  *
- * Two questions, each answered by its own block:
+ * Two questions, each answered by its own block (and asked a second time, at
+ * the end of the file, of the free-text parameters that are ENCODED instead):
  *  1. does every path-taking method REFUSE an identifier that is not one
  *     segment, before a token is read or a request is sent?
  *  2. does it still send the exact path for the identifier shapes Mercado Livre
@@ -9,7 +10,7 @@
  *     a broken client, not a safe one)
  *
  * The third question — is there a path template in `api.ts` that goes through
- * neither the segment check nor `encodeURIComponent`? — has to read source, and
+ * neither of the two segment helpers? — has to read source, and
  * this package has no `@types/node`. It lives in
  * `packages/config-eslint/rules/mercado-livre-path-params.test.js`.
  */
@@ -560,5 +561,169 @@ describe('identificadores no caminho — os formatos reais seguem passando', () 
     expect(url.origin).toBe('https://api.mercadolibre.com');
     expect(url.pathname + url.search).toBe(caminho);
     expect(url.hash).toBe('');
+  });
+});
+
+/**
+ * One FREE-TEXT path parameter: a SKU, a file name, a message id. Its
+ * characters are not restricted — the value is percent-encoded — so the only
+ * refusals are the three values encoding leaves untouched.
+ */
+interface CasoCodificado {
+  nome: string;
+  chamar: (api: MercadoLivreApi, valor: string) => Promise<unknown>;
+  /** Path before the encoded value. */
+  antes: string;
+  /** Path + query after it. */
+  depois: string;
+}
+
+const FISCAL = {} as Parameters<MercadoLivreApi['updateFiscalInformation']>[1];
+
+const CODIFICADOS: CasoCodificado[] = [
+  {
+    nome: 'downloadClaimAttachment (filename)',
+    chamar: (a, v) => a.downloadClaimAttachment(5412345678, v),
+    antes: '/post-purchase/v1/claims/5412345678/attachments/',
+    depois: '/download',
+  },
+  {
+    nome: 'downloadPostSaleAttachment',
+    chamar: (a, v) => a.downloadPostSaleAttachment(v),
+    antes: '/messages/attachments/',
+    depois: '?tag=post_sale&site_id=MLB',
+  },
+  {
+    nome: 'getUserProductFamilyDetail',
+    chamar: (a, v) => a.getUserProductFamilyDetail(v),
+    antes: '/user-products-families/',
+    depois: '',
+  },
+  {
+    nome: 'updateFiscalInformation (sku)',
+    chamar: (a, v) => a.updateFiscalInformation(v, FISCAL),
+    antes: '/items/fiscal_information/',
+    depois: '',
+  },
+  {
+    nome: 'getMessage',
+    chamar: (a, v) => a.getMessage(v),
+    antes: '/messages/',
+    depois: '?tag=post_sale&mark_as_read=false',
+  },
+  {
+    nome: 'getPackMessages (packId)',
+    chamar: (a, v) => a.getPackMessages(v, '123456789'),
+    antes: '/messages/packs/',
+    depois: '/sellers/123456789?tag=post_sale&mark_as_read=false',
+  },
+  {
+    nome: 'getPackMessages (sellerId)',
+    chamar: (a, v) => a.getPackMessages('2000018143664980', v),
+    antes: '/messages/packs/2000018143664980/sellers/',
+    depois: '?tag=post_sale&mark_as_read=false',
+  },
+  {
+    nome: 'sendPackMessage (packId)',
+    chamar: (a, v) => a.sendPackMessage(v, '123456789', { text: 'oi', toUserId: 1 }),
+    antes: '/messages/packs/',
+    depois: '/sellers/123456789?tag=post_sale',
+  },
+  {
+    nome: 'sendPackMessage (sellerId)',
+    chamar: (a, v) => a.sendPackMessage('2000018143664980', v, { text: 'oi', toUserId: 1 }),
+    antes: '/messages/packs/2000018143664980/sellers/',
+    depois: '?tag=post_sale',
+  },
+];
+
+/** What encoding cannot turn into a segment — plus the non-text values. */
+const SEM_SEGMENTO: ReadonlyArray<[string, unknown]> = [
+  ['vazio', ''],
+  ['um ponto', '.'],
+  ['dois pontos', '..'],
+  ['null', null],
+  ['undefined', undefined],
+  ['número', 5412345678],
+  ['objeto', { toString: () => 'MLB1' }],
+];
+
+/**
+ * The near-miss half: everything else is sent, and stays ONE segment. The
+ * right column is the literal the request must carry — written out, not
+ * computed, so the test does not just restate the encoder.
+ */
+const SEGUE_PASSANDO: ReadonlyArray<[string, string]> = [
+  ['MLB1234', 'MLB1234'],
+  [
+    '415460047_a96d8dea-38cd-4402-938e-80a1c134fc5d.jpg',
+    '415460047_a96d8dea-38cd-4402-938e-80a1c134fc5d.jpg',
+  ],
+  // Three dots, and a dot beside other characters, are ordinary names.
+  ['...', '...'],
+  ['.a', '.a'],
+  ['a..b', 'a..b'],
+  // A percent sign is itself encoded, so this is a name and not a dot segment.
+  ['%2e%2e', '%252e%252e'],
+  ['.%2e', '.%252e'],
+  ['a/b', 'a%2Fb'],
+  ['../x', '..%2Fx'],
+  ['..\\x', '..%5Cx'],
+  ['KIT/2 #A?x', 'KIT%2F2%20%23A%3Fx'],
+];
+
+describe('texto livre no caminho — recusa só o que a codificação não resolve', () => {
+  describe.each(CODIFICADOS)('$nome', ({ chamar }) => {
+    it.each(SEM_SEGMENTO)('recusa %s', async (_rotulo, valor) => {
+      const fetchMock: FetchMock = vi.fn();
+      const getAccessToken = vi.fn(async () => 'live-token');
+      const api = createMercadoLivreApi(cfg(fetchMock, { getAccessToken }));
+
+      let pendente: Promise<unknown> | undefined;
+      expect(() => {
+        pendente = chamar(api, valor as string);
+      }).not.toThrow();
+
+      await expect(pendente).rejects.toBeInstanceOf(MercadoLivrePathParamError);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getAccessToken).not.toHaveBeenCalled();
+    });
+  });
+
+  it('nomeia o parâmetro', async () => {
+    const api = createMercadoLivreApi(cfg(vi.fn()));
+    const err = await api.updateFiscalInformation('..', FISCAL).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(MercadoLivrePathParamError);
+    expect((err as MercadoLivrePathParamError).param).toBe('sku');
+  });
+});
+
+describe('texto livre no caminho — todo o resto segue UM segmento', () => {
+  describe.each(CODIFICADOS)('$nome', ({ chamar, antes, depois }) => {
+    it.each(SEGUE_PASSANDO)('envia %s como %s', async (valor, codificado) => {
+      const fetchMock: FetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ message: 'not found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      const api = createMercadoLivreApi(cfg(fetchMock));
+
+      const desfecho = await chamar(api, valor).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(desfecho === null || desfecho instanceof MercadoLivreHttpError).toBe(true);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const url = new URL(String(fetchMock.mock.calls[0]![0]));
+      expect(url.origin).toBe('https://api.mercadolibre.com');
+      expect(url.pathname + url.search).toBe(antes + codificado + depois);
+      expect(url.hash).toBe('');
+    });
   });
 });

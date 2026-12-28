@@ -154,9 +154,8 @@ const SEGMENTO_DE_CAMINHO = /^[A-Za-z0-9_:-]+$/;
  *
  * `buildUrl` hands the path to `new URL(path, baseUrl)`, which RESOLVES it, so
  * an identifier is only a segment while it holds nothing the parser reads as
- * structure. This is the single place that decides it; every path template in
- * this file interpolates either through here or through `encodeURIComponent`
- * (free text: a SKU, a file name, a message id) —
+ * structure. This decides it for identifiers; free text (a SKU, a file name,
+ * a message id) goes through {@link segmentoCodificado} instead —
  * `packages/config-eslint/rules/mercado-livre-path-params.test.js` reads this
  * file and fails on an interpolation that does neither.
  *
@@ -174,6 +173,26 @@ function segmento(valor: string | number, nome: string): string {
   const texto = String(valor);
   if (!SEGMENTO_DE_CAMINHO.test(texto)) throw new MercadoLivrePathParamError(nome);
   return texto;
+}
+
+/**
+ * Free text as ONE path segment: percent-encoded, or a
+ * {@link MercadoLivrePathParamError} when no encoding can make it one.
+ *
+ * For values whose characters are not ours to restrict — a seller-typed SKU,
+ * a file name, a message id. Encoding keeps every character inside the
+ * segment, with three exceptions it leaves exactly as they are: the empty
+ * string, `.` and `..`. None of them names a resource, and each changes which
+ * path the request is for, so they are refused here rather than sent.
+ *
+ * ⚠️ Only the two literal dot forms need naming. A `%` is itself encoded, so
+ * `%2e` goes out as `%252e` and stays an ordinary name.
+ */
+function segmentoCodificado(valor: string, nome: string): string {
+  if (typeof valor !== 'string' || valor === '' || valor === '.' || valor === '..') {
+    throw new MercadoLivrePathParamError(nome);
+  }
+  return encodeURIComponent(valor);
 }
 
 const DEFAULT_USER_AGENT = '@delfrance/erp-next';
@@ -1201,7 +1220,7 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
   ): Promise<MlAttachmentDownload> {
     return downloadAnexo(
       buildUrl(
-        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/attachments/${encodeURIComponent(filename)}/download`,
+        `/post-purchase/v1/claims/${segmento(claimId, 'claimId')}/attachments/${segmentoCodificado(filename, 'filename')}/download`,
       ),
     );
   }
@@ -1213,9 +1232,9 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
    * without it. `MLB` is hardcoded to match the two `siteId: 'MLB'` call sites
    * above; this backend serves one site.
    */
-  function downloadPostSaleAttachment(attachmentId: string): Promise<MlAttachmentDownload> {
+  async function downloadPostSaleAttachment(attachmentId: string): Promise<MlAttachmentDownload> {
     return downloadAnexo(
-      buildUrl(`/messages/attachments/${encodeURIComponent(attachmentId)}`, {
+      buildUrl(`/messages/attachments/${segmentoCodificado(attachmentId, 'attachmentId')}`, {
         tag: 'post_sale',
         site_id: 'MLB',
       }),
@@ -1457,10 +1476,10 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
         `/sites/MLB/user-products-families/${segmento(familyId, 'familyId')}`,
         userProductFamilySchema,
       ),
-    getUserProductFamilyDetail: (familyId) =>
+    getUserProductFamilyDetail: async (familyId) =>
       request(
         'GET',
-        `/user-products-families/${encodeURIComponent(familyId)}`,
+        `/user-products-families/${segmentoCodificado(familyId, 'familyId')}`,
         userProductFamilyDetailSchema,
       ),
     searchItemsByUserProduct: async (sellerId, userProductIds, page) =>
@@ -1549,10 +1568,10 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
       request('POST', '/items/fiscal_information', mlFiscalInformationSchema, { body }),
     // The SKU is seller-typed free text — it is a path SEGMENT here, so it is
     // encoded; a `/` or `?` in a SKU must not re-route the call.
-    updateFiscalInformation: (sku, body) =>
+    updateFiscalInformation: async (sku, body) =>
       request(
         'PUT',
-        `/items/fiscal_information/${encodeURIComponent(sku)}`,
+        `/items/fiscal_information/${segmentoCodificado(sku, 'sku')}`,
         mlFiscalInformationSchema,
         { body },
       ),
@@ -1669,13 +1688,13 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     getCatalogDomain: async (domainId) =>
       request('GET', `/catalog_domains/${segmento(domainId, 'domainId')}`, catalogDomainSchema),
 
-    getMessage: (messageId) =>
+    getMessage: async (messageId) =>
       request(
         'GET',
-        `/messages/${encodeURIComponent(messageId)}?tag=post_sale&mark_as_read=false`,
+        `/messages/${segmentoCodificado(messageId, 'messageId')}?tag=post_sale&mark_as_read=false`,
         mlPackMessagesSchema,
       ),
-    getPackMessages: (packId, sellerId, paginacao) => {
+    getPackMessages: async (packId, sellerId, paginacao) => {
       // ML rejects a non-positive `limit` with a 400, so only send what the
       // caller actually asked for.
       const extra =
@@ -1687,7 +1706,7 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
           : '');
       return request(
         'GET',
-        `/messages/packs/${encodeURIComponent(packId)}/sellers/${encodeURIComponent(sellerId)}` +
+        `/messages/packs/${segmentoCodificado(packId, 'packId')}/sellers/${segmentoCodificado(sellerId, 'sellerId')}` +
           '?tag=post_sale&mark_as_read=false' +
           extra,
         mlPackMessagesSchema,
@@ -1708,7 +1727,7 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     sendPackMessage: async (packId, sellerId, body) => {
       await requestVoid(
         'POST',
-        `/messages/packs/${encodeURIComponent(packId)}/sellers/${encodeURIComponent(sellerId)}` +
+        `/messages/packs/${segmentoCodificado(packId, 'packId')}/sellers/${segmentoCodificado(sellerId, 'sellerId')}` +
           '?tag=post_sale',
         {
           // ⚠️ BOTH ids go out as STRINGS, matching ML's own documented body.
