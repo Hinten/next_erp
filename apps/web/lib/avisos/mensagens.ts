@@ -1,5 +1,6 @@
 import { formatReais } from '@delfrance/core/money';
 import {
+  ESTADO_FRETE_LABELS,
   ESTADO_RASTREIO_LI,
   MOTIVO_CATEGORIA_SEM_VINCULO_LI,
   MOTIVO_CONTA_AMAZON,
@@ -1442,12 +1443,16 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
   },
   // Sem `runbook`: o que falta é um contato (cliente ou transportadora), já nomeado na
   // própria frase. ⚠️ A frase diz como o aviso se encerra, porque não há botão de dispensar
-  // no sino e o Melhor Envio pode nunca mais mandar um evento de um pacote que falhou.
+  // no sino e o Melhor Envio pode nunca mais mandar um evento de um pacote que falhou. Ela
+  // nomeia SÓ estados que a consulta de 30 minutos não desfaz: num dos
+  // `ESTADOS_FRETE_RASTREAVEIS` ("Ao remetente", por exemplo) ela regrava a falha e o aviso
+  // volta como não lido. O teste desse módulo confere os dois estados.
   [TIPO_AVISO.entregaComProblema]: {
     titulo: 'Entrega com problema na transportadora',
     corpo: (params) =>
-      `${fraseEntregaComProblema(params)} O aviso se encerra quando o estado do frete mudar, ` +
-      'pelo Melhor Envio ou por você no pedido.',
+      `${fraseEntregaComProblema(params)} O aviso se encerra quando o Melhor Envio informar ` +
+      `outra situação, ou quando você marcar o frete como "${ESTADO_FRETE_LABELS.entregue}" ou ` +
+      `"${ESTADO_FRETE_LABELS.devolvido}" no pedido.`,
   },
 };
 

@@ -174,7 +174,8 @@ describe('MENSAGENS_POR_TIPO.etiquetaComPrazo', () => {
 describe('MENSAGENS_POR_TIPO.entregaComProblema', () => {
   const mensagem = MENSAGENS_POR_TIPO.entregaComProblema;
   const ENCERRA =
-    ' O aviso se encerra quando o estado do frete mudar, pelo Melhor Envio ou por você no pedido.';
+    ' O aviso se encerra quando o Melhor Envio informar outra situação, ou quando você marcar ' +
+    'o frete como "Entregue" ou "Devolvido ao remetente" no pedido.';
 
   it('a failed delivery: who to call and what to check, verbatim', () => {
     expect(

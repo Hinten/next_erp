@@ -40,6 +40,15 @@ import {
  * does not exist yet seeds it already closed, so a late "it failed" cannot open a
  * row after the "delivered" that followed it. A redelivery of the same event has an
  * equal clock and changes nothing.
+ *
+ * ## A call that FAILS is not retried
+ *
+ * `onPedidoChanged` declares no `retry`, so "at-least-once" covers a duplicate, not
+ * a handler that threw: if the read or the write here fails after the Admin SDK's own
+ * retries, that alert is not opened (or not closed), and nothing re-drives it, because
+ * only a transition acts. Accepted: the audit trails beside it have the same limit,
+ * and `retry: true` would re-run a permanent error too, for all of them. The trigger
+ * logs the pedido at ERROR and rethrows, so a lost one can be found.
  */
 
 /** The `resolucaoMotivo` of a row closed because the freight left its state. */

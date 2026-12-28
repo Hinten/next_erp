@@ -371,11 +371,10 @@ export const onPedidoChanged = onDocumentWrittenWithAuthContext(
     // subcollections, so the shared id is a correlation key linking the two
     // trails at that instant, not a collision.
     //
-    // `Promise.all` rather than a `WriteBatch`: the two rows are independent
-    // records at deterministic ids, and the trigger is at-least-once — if one
-    // write lands and the other throws, the redelivery rewrites the first
-    // content-identically and completes the second. A partially-written pair is
-    // self-healing, so atomicity buys nothing and costs a batch commit.
+    // Separate writes rather than a `WriteBatch`: the rows are independent records at
+    // deterministic ids, so a duplicate delivery rewrites each one content-identically,
+    // and one refused row does not take the others with it. (A write that fails is not
+    // redriven: this trigger declares no `retry`.)
     const writes: Array<Promise<unknown>> = [];
     if (estadoEntry !== null) writes.push(recordEstadoHistory(db, pedidoId, estadoEntry));
     if (freteEntry !== null) writes.push(recordFreteHistory(db, pedidoId, freteEntry));
@@ -384,8 +383,8 @@ export const onPedidoChanged = onDocumentWrittenWithAuthContext(
       // that outlives its pedido is the point, not a leak (see the entry above).
       writes.push(recordModification(db, PEDIDO_HISTORY_ROOT, pedidoId, modificationEntry));
     }
-    // The delivery-problem avisos. Beside the trails, not after them, so neither can
-    // cost the other its write. Zero reads unless the freight entered or left one of
+    // The delivery-problem avisos. Beside the trails, not after them, so a failed trail
+    // cannot keep the alert from being tried. Zero reads unless the freight entered or left one of
     // the two problem states; the fast path above cannot hide such a write, because a
     // moved `freteInicial` always files a modification entry.
     // Their clock is the document's own COMMIT time, not `event.time`: it keeps the
@@ -397,15 +396,29 @@ export const onPedidoChanged = onDocumentWrittenWithAuthContext(
       sincronizarAvisoEntrega(db, pedidoId, before, after, {
         commitUs: commit === undefined ? input.eventTimeMicros : microsDeUpdateTime(commit),
         increment: (by) => FieldValue.increment(by),
-      }).then((efeito) => {
-        if (efeito === null) return;
-        logger.info(
-          `onPedidoChanged: aviso de entrega do pedido ${pedidoId}:` +
-            ` aberto=${efeito.aberto ?? 'não'} fechou=${efeito.fechou ? 'sim' : 'não'}`,
-        );
-      }),
+      }).then(
+        (efeito) => {
+          if (efeito === null) return;
+          logger.info(
+            `onPedidoChanged: aviso de entrega do pedido ${pedidoId}:` +
+              ` aberto=${efeito.aberto ?? 'não'} fechou=${efeito.fechou ? 'sim' : 'não'}`,
+          );
+        },
+        (err: unknown) => {
+          // This trigger has no `retry`: the alert is lost, so name the pedido.
+          logger.error(
+            `onPedidoChanged: aviso de entrega do pedido ${pedidoId} NÃO foi atualizado — ` +
+              'confira o estado do frete',
+          );
+          throw err;
+        },
+      ),
     );
-    await Promise.all(writes);
+    // Settle ALL of them before rethrowing: `Promise.all` would end the invocation at
+    // the first failure, so a refused aviso could cut off an audit row still in flight.
+    const resultados = await Promise.allSettled(writes);
+    const falha = resultados.find((r) => r.status === 'rejected');
+    if (falha !== undefined) throw falha.reason;
 
     if (estadoEntry !== null) {
       logger.info(

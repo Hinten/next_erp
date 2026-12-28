@@ -1683,9 +1683,13 @@ export const TIPO_AVISO_LABELS = {
  *    unread row and not a silent repeat of the old one. No `conta`: the pedido id
  *    is already unique.
  *  - **Machine resolver**: the freight leaving that state, whoever wrote it, or
- *    the pedido being deleted. So an operator who changes the state by hand (to
- *    `devolvido`, for example) closes the row; Melhor Envio may never send another
- *    event for a parcel that failed.
+ *    the pedido being deleted. So an operator can close the row by hand; Melhor Envio
+ *    may never send another event for a parcel that failed. ⚠️ Only a state the
+ *    tracking poll does not follow stays closed (`entregue`, `devolvido`,
+ *    `cancelado`): on one of `ESTADOS_FRETE_RASTREAVEIS` (`aCaminhoDoRemetente`,
+ *    for example) the poll writes the problem state back within 30 minutes, and the
+ *    row reopens as unread. The wording names only states that hold. (A later Melhor
+ *    Envio notification can still move `devolvido`, which is not terminal.)
  *  - **`params`**: `pedido` (the numero, else the id) and `motivo` (a
  *    {@link MOTIVO_ENTREGA_COM_PROBLEMA} CODE). `motivo` (the field) carries the
  *    same code. No customer data.
