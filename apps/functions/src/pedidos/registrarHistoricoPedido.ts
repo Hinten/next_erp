@@ -1,7 +1,8 @@
-import type { DocumentData, Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type DocumentData, type Firestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { onDocumentWrittenWithAuthContext } from 'firebase-functions/v2/firestore';
 import { millisToMicros, nowMillis, parseIsoToMillis } from '@delfrance/core/datetime';
+import { microsDeUpdateTime } from '@delfrance/data/admin/avisos';
 import {
   historicoEstadoPedidoCollection,
   historicoFreteInicialCollection,
@@ -20,6 +21,7 @@ import { getDb } from '../lib/admin';
 import { resolveUsuarioOuterRef } from '../lib/authContext';
 import { PEDIDO_HISTORY_ROOT } from '../lib/historyRoots';
 import { buildModificationEntry, recordModification } from '../lib/modificationHistory';
+import { sincronizarAvisoEntrega } from './avisoEntregaComProblema';
 
 /**
  * ALL of a pedido's audit trails, derived from the same `pedidos/{pedidoId}`
@@ -36,6 +38,10 @@ import { buildModificationEntry, recordModification } from '../lib/modificationH
  * the same write. (The pedido's `pagamentos` and `incidentes` feed the same
  * history collection from their own triggers, since they are different
  * documents.)
+ *
+ * The same write also opens and closes the `entregaComProblema` avisos
+ * (`avisoEntregaComProblema.ts`), for the same reason: this is the one place that
+ * sees every writer of `freteInicial.estado`.
  *
  * This trigger is the SOLE writer of all three subcollections. It replaces the
  * hand-written appends that used to sit at the call sites (the web editor's
@@ -378,6 +384,27 @@ export const onPedidoChanged = onDocumentWrittenWithAuthContext(
       // that outlives its pedido is the point, not a leak (see the entry above).
       writes.push(recordModification(db, PEDIDO_HISTORY_ROOT, pedidoId, modificationEntry));
     }
+    // The delivery-problem avisos. Beside the trails, not after them, so neither can
+    // cost the other its write. Zero reads unless the freight entered or left one of
+    // the two problem states; the fast path above cannot hide such a write, because a
+    // moved `freteInicial` always files a modification entry.
+    // Their clock is the document's own COMMIT time, not `event.time`: it keeps the
+    // microseconds, and the emulator fills `event.time` with the delivery time in whole
+    // seconds, so two quick writes read as one instant and the later one is dropped as
+    // stale. Only a delete has no `after` to read it from.
+    const commit = event.data?.after?.updateTime;
+    writes.push(
+      sincronizarAvisoEntrega(db, pedidoId, before, after, {
+        commitUs: commit === undefined ? input.eventTimeMicros : microsDeUpdateTime(commit),
+        increment: (by) => FieldValue.increment(by),
+      }).then((efeito) => {
+        if (efeito === null) return;
+        logger.info(
+          `onPedidoChanged: aviso de entrega do pedido ${pedidoId}:` +
+            ` aberto=${efeito.aberto ?? 'não'} fechou=${efeito.fechou ? 'sim' : 'não'}`,
+        );
+      }),
+    );
     await Promise.all(writes);
 
     if (estadoEntry !== null) {

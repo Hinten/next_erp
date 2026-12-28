@@ -3,6 +3,7 @@ import {
   ESTADO_RASTREIO_LI,
   MOTIVO_CATEGORIA_SEM_VINCULO_LI,
   MOTIVO_CONTA_AMAZON,
+  MOTIVO_ENTREGA_COM_PROBLEMA,
   MOTIVO_ESTOQUE_VINCULO_LI,
   MOTIVO_FRETE_NAO_SUPORTADO_LI,
   MOTIVO_RASTREIO_DIVERGENTE_LI,
@@ -21,6 +22,7 @@ import {
   avisoAnuncioDeStatusLi,
   motivoCategoriaSemVinculoLiSchema,
   motivoContaAmazonSchema,
+  motivoEntregaComProblemaSchema,
   motivoEstoqueVinculoLiSchema,
   motivoFreteNaoSuportadoLiSchema,
   motivoImportacaoParadaAmazonSchema,
@@ -40,6 +42,7 @@ import {
   type MotivoRastreioDivergenteLi,
   type MotivoCategoriaSemVinculoLi,
   type MotivoContaAmazon,
+  type MotivoEntregaComProblema,
   type MotivoEstoqueVinculoLi,
   type MotivoFreteNaoSuportadoLi,
   type MotivoImportacaoParadaAmazon,
@@ -1437,7 +1440,44 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
       'Confira o detalhe na aba Incidentes do pedido; o aviso se encerra ao marcar ' +
       '"Ciente" na auditoria.',
   },
+  // Sem `runbook`: o que falta é um contato (cliente ou transportadora), já nomeado na
+  // própria frase. ⚠️ A frase diz como o aviso se encerra, porque não há botão de dispensar
+  // no sino e o Melhor Envio pode nunca mais mandar um evento de um pacote que falhou.
+  [TIPO_AVISO.entregaComProblema]: {
+    titulo: 'Entrega com problema na transportadora',
+    corpo: (params) =>
+      `${fraseEntregaComProblema(params)} O aviso se encerra quando o estado do frete mudar, ` +
+      'pelo Melhor Envio ou por você no pedido.',
+  },
 };
+
+/**
+ * O que aconteceu e quem procurar — TOTAL sobre os motivos (`Record`).
+ *
+ * ⚠️ `suspenso` junta dois estados do Melhor Envio: `paused` (a documentação deles diz que
+ * falta uma ação do DESTINATÁRIO) e `suspended` (não diz de quem). Por isso a frase manda
+ * conferir o motivo no painel antes de falar com o cliente.
+ */
+const FRASE_MOTIVO_ENTREGA_COM_PROBLEMA: Record<
+  MotivoEntregaComProblema,
+  (pedido: string) => string
+> = {
+  [MOTIVO_ENTREGA_COM_PROBLEMA.falhaNaEntrega]: (pedido) =>
+    `A transportadora não conseguiu entregar o pedido ${pedido}. Confirme o endereço com o ` +
+    'cliente e veja no painel do Melhor Envio se haverá nova tentativa ou se o pacote volta.',
+  [MOTIVO_ENTREGA_COM_PROBLEMA.suspenso]: (pedido) =>
+    `A entrega do pedido ${pedido} foi interrompida. Veja o motivo no painel do Melhor Envio: ` +
+    'pode faltar uma ação do cliente.',
+};
+
+/** Um motivo que esta tela não conhece (um backend mais novo) cai no texto neutro. */
+function fraseEntregaComProblema(params: Aviso['params']): string {
+  const motivo = motivoEntregaComProblemaSchema.safeParse(params.motivo);
+  const pedido = p(params, 'pedido');
+  return motivo.success
+    ? FRASE_MOTIVO_ENTREGA_COM_PROBLEMA[motivo.data](pedido)
+    : `A entrega do pedido ${pedido} está com problema na transportadora.`;
+}
 
 /**
  * O que a auditoria encontrou, em pt-BR — TOTAL sobre os códigos gravados
