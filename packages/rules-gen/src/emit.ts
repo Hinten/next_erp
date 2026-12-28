@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import type { DomainSchema } from '@delfrance/schemas';
 import { resolvePermissions, type ClaimCheck } from './claims-map';
 import { clausesForSchema } from './constraints';
+import type { ReadGuard } from './readGuards';
 import type { WriteGuard } from './writeGuards';
 
 /**
@@ -26,6 +27,7 @@ export function emitRules(
   extraBlocks: ReadonlyArray<ExtraMatchBlock>,
   validatorWhitelist: ReadonlySet<string>,
   writeGuards: ReadonlyMap<string, WriteGuard> = new Map(),
+  readGuards: ReadonlyMap<string, ReadGuard> = new Map(),
 ): string {
   validatePaths(domains);
 
@@ -42,6 +44,27 @@ export function emitRules(
   for (const path of writeGuards.keys()) {
     if (!known.has(path)) {
       throw new Error(`write guard for '${path}' names no registered collection`);
+    }
+  }
+  for (const [path, readGuard] of readGuards) {
+    if (!known.has(path)) {
+      throw new Error(`read guard for '${path}' names no registered collection`);
+    }
+    // Rules are not filters: a list condition is judged for the query, never
+    // applied per document, so one that depends on `resource` narrows nothing.
+    if (RESOURCE_WORD.test(readGuard.list)) {
+      throw new Error(
+        `${path}: a read guard's list condition must not read 'resource' — ` +
+          `it has to be decidable from the request alone.`,
+      );
+    }
+    // …and it must not reach `resource` through a helper either: the guard's
+    // functions take the stored document as a PARAMETER (only `get` passes it).
+    if (readGuard.functions.some((line) => !isComment(line) && RESOURCE_WORD.test(line))) {
+      throw new Error(
+        `${path}: a read guard's functions must take the document as a parameter, ` +
+          `not read the 'resource' global — the list condition could reach it through them.`,
+      );
     }
   }
 
@@ -86,6 +109,7 @@ export function emitRules(
       );
     }
 
+    const readGuard = readGuards.get(collectionPath) ?? null;
     flatBlocks.push(
       matchBlock(
         collectionPath,
@@ -94,10 +118,20 @@ export function emitRules(
         domain.meta.serverOwnedFields ?? [],
         serverOwned,
         guard,
+        readGuard,
       ),
     );
 
     if (collectionPath.includes('/') && !domain.meta.noCollectionGroupRead) {
+      // Firestore ORs every matching `allow`: the `{path=**}/<leaf>` block below
+      // carries the bare read permission, so it would grant every read the
+      // guard narrows.
+      if (readGuard) {
+        throw new Error(
+          `${collectionPath}: a read-guarded subcollection cannot emit a collection-group ` +
+            `read — set noCollectionGroupRead on its metadata.`,
+        );
+      }
       const leaf = collectionPath.split('/').at(-1)!;
       // Distinct collections may share a subcollection leaf name — the
       // legacy-aligned `produtos/{id}/imposto` + `categorias/{id}/imposto`
@@ -166,6 +200,13 @@ export function emitRules(
     }
   }
 
+  for (const path of [...readGuards.keys()].sort()) {
+    lines.push('');
+    for (const fnLine of readGuards.get(path)!.functions) {
+      lines.push(fnLine ? `    ${fnLine}` : '');
+    }
+  }
+
   for (const block of flatBlocks) {
     lines.push('');
     lines.push(...block);
@@ -206,10 +247,20 @@ function matchBlock(
   serverOwnedFields: ReadonlyArray<string>,
   serverOwned: boolean,
   guard: WriteGuard | null,
+  readGuard: ReadGuard | null,
 ): string[] {
   const lines: string[] = [];
+  const r = `p('${perms.read.claim}', ${perms.read.k})`;
   lines.push(`    match /${collectionPath}/{docId} {`);
-  lines.push(`      allow read: if isSuperUser() || p('${perms.read.claim}', ${perms.read.k});`);
+  if (readGuard) {
+    // A read guard NARROWS the read permission, inside the su bypass (a super
+    // user reads everything) — see `readGuards.ts`. get and list are split
+    // because only get may look at the stored document.
+    lines.push(`      allow get: if isSuperUser() || (${r} && ${operand(readGuard.get)});`);
+    lines.push(`      allow list: if isSuperUser() || (${r} && ${operand(readGuard.list)});`);
+  } else {
+    lines.push(`      allow read: if isSuperUser() || ${r};`);
+  }
 
   if (serverOwned) {
     // Written EXCLUSIVELY by the Admin SDK (a trigger, never a client) — no
@@ -280,6 +331,19 @@ function matchBlock(
   }
   lines.push('    }');
   return lines;
+}
+
+const RESOURCE_WORD = /\bresource\b/;
+const isComment = (line: string): boolean => line.trimStart().startsWith('//');
+/** One call with no nested parentheses, optionally negated: `p('d_x', 1)`. */
+const SINGLE_CALL = /^!?[A-Za-z_][A-Za-z0-9_.]*\([^()]*\)$/;
+
+/**
+ * `expr` as an operand of `&&`: parenthesized unless it is a single call, so a
+ * guard condition written as `a || b` cannot regroup the rule it is ANDed into.
+ */
+export function operand(expr: string): string {
+  return SINGLE_CALL.test(expr) ? expr : `(${expr})`;
 }
 
 function validatePaths(domains: ReadonlyArray<DomainSchema<z.ZodTypeAny>>): void {

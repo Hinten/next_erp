@@ -197,10 +197,32 @@ service cloud.firestore {
         || getAfter(/databases/$(database)/documents/arquivos/$(siblingId)).data.get('filepath', null) != 'chat';
     }
 
+    // arquivos: whether a record is the file of a conversation. Printed from the
+    // classifier constants in packages/schemas/src/storage/arquivoAcesso.ts.
+    // res = the stored document, or null when it does not exist. See
+    // packages/rules-gen/src/readGuards.ts.
+    function arquivoIdDeMensagem(id) {
+      return id.matches('^wa_.*$') || id.matches('^chat_[0-9a-f]{128}$');
+    }
+
+    function arquivoPastaDeMensagem(fp) {
+      return fp is string && fp.matches('^(whatsapp|mercado-livre)(/.*)?$');
+    }
+
+    function arquivoPastaConfirmaId(fp) {
+      return fp == 'chat' || (fp is string && fp.matches('^whatsapp(/.*)?$'));
+    }
+
+    function arquivoDeMensagem(id, res) {
+      return (arquivoIdDeMensagem(id) && (res == null || arquivoPastaConfirmaId(res.data.get('filepath', null))))
+        || (res != null && (res.data.get('acesso', null) == 'mensagem' || arquivoPastaDeMensagem(res.data.get('filepath', null))));
+    }
+
     match /arquivos/{docId} {
-      allow read: if isSuperUser() || p('d_arquivo', 1);
-      allow create: if (isSuperUser() || p('d_arquivo', 2)) && arquivoPathOk(docId, request.resource.data);
-      allow update: if (isSuperUser() || p('d_arquivo', 2)) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['filename', 'filepath']);
+      allow get: if isSuperUser() || (p('d_arquivo', 1) && (p('d_mensagem', 1) || !arquivoDeMensagem(docId, resource)));
+      allow list: if isSuperUser() || (p('d_arquivo', 1) && p('d_mensagem', 1));
+      allow create: if (isSuperUser() || p('d_arquivo', 2)) && (!request.resource.data.keys().hasAny(['acesso']) || request.resource.data.get('acesso', null) == null) && arquivoPathOk(docId, request.resource.data);
+      allow update: if (isSuperUser() || p('d_arquivo', 2)) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['acesso']) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['filename', 'filepath']);
       allow delete: if isSuperUser() || p('d_arquivo', 4);
     }
 
