@@ -108,7 +108,7 @@ describe('the requests', () => {
 });
 
 describe('the words of the answers', () => {
-  it('the modes are what a valve holds', () => {
+  it('the three modes, word for word', () => {
     expect(MODO_LI).toEqual({ off: 'off', dryRun: 'dry-run', on: 'on' });
   });
 

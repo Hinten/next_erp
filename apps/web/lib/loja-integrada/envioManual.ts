@@ -14,9 +14,10 @@
  *   sent one after the other: a supported channel receives the WHOLE /produtos
  *   selection (`push/run.ts`), and the body's cap would otherwise make the
  *   client throw and break every conta after this one.
- * - ⚠️ **At most ONE slice per run may queue anything.** The backend bounds the
- *   children ONE request queues (`LI_SELECAO_EXCEDE_LIMITE` refuses a slice
- *   whole above it) so that a manual push never holds the flow's single-file
+ * - ⚠️ **At most ONE slice per run may queue anything.** The backend bounds what
+ *   ONE request queues (a push: its children, and `LI_SELECAO_EXCEDE_LIMITE`
+ *   refuses a slice whole above the bound; a pause: one job per main product,
+ *   within the body's cap) so that a manual push never holds the flow's single-file
  *   queue long enough to delay the other sends on it; that bound is per REQUEST,
  *   so N slices would queue N times it. Once a slice MAY have queued something —
  *   a row `enfileirado`, a `falha` row (it may have landed), or an outcome
@@ -46,7 +47,7 @@
  * 2. **`ZodError`** — a body the shared schema refused before any request ⇒
  *    `falha`, nothing queued;
  * 3. **an unreadable 2xx** (narrowed BEFORE its parent, the HTTP error) ⇒
- *    `falha` + the suffix: it may well have queued every child it was about to
+ *    `falha` + the suffix: it may well have queued everything it was about to
  *    describe;
  * 4. **a non-2xx**: a code of `codigosNaoTentado` ⇒ `nao-tentado` with the
  *    backend's sentence (nothing was queued); any other ⇒ `falha` with its

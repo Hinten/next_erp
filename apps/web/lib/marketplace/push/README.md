@@ -107,7 +107,8 @@ Enviado / Pulado / Erro by itself. Loja Integrada's price push is the only one t
 (`lib/loja-integrada/resultadoPreco.ts`).
 
 - **Without it nothing changes**, and neither does a row its `pendente` refuses:
-  "Enfileirado" stays the dialog's last word (Amazon, both stock pushes).
+  "Enfileirado" stays the dialog's last word (Amazon, both stock pushes, Loja
+  Integrada's pause).
 - **It only watches.** The dialog can be closed as soon as the run ended; closing
   stops the questions, never the sends.
 - **After 15 minutes it stops** and offers "Continuar acompanhando". It never turns
