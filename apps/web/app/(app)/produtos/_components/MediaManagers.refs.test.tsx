@@ -203,6 +203,71 @@ describe('an attachment whose record cannot be read', () => {
   });
 });
 
+/** The same terminal state on a video card, which waited on its listener too. */
+describe('a video whose record cannot be read', () => {
+  function renderVideo(id: string, disabled: boolean) {
+    return render(
+      <MantineTestProvider>
+        <VideoManager
+          produtoId="produto"
+          db={db}
+          storage={storage}
+          value={[videoSchema.parse({ arquivoOuterRef: `documents/arquivos/${id}` })]}
+          onChange={() => {}}
+          disabled={disabled}
+        />
+      </MantineTestProvider>,
+    );
+  }
+  const loader = (container: HTMLElement) => container.querySelector('.mantine-Loader-root');
+  const notice = () => screen.queryByRole('img', { name: 'Vídeo indisponível' });
+
+  it('shows as unavailable instead of loading for ever', () => {
+    const { container } = renderVideo('refused', true);
+
+    expect(notice()).not.toBeNull();
+    expect(screen.getByText('Vídeo indisponível')).toBeTruthy();
+    expect(loader(container)).toBeNull();
+    expect(screen.queryByLabelText('Vídeo do produto')).toBeNull();
+  });
+
+  it('can still be removed from the produto and reordered', () => {
+    renderVideo('refused', false);
+
+    expect(notice()).not.toBeNull();
+    expect(screen.getByLabelText('Remover vídeo')).toBeTruthy();
+    expect(screen.getByLabelText('Reordenar')).toBeTruthy();
+  });
+
+  it('says the same for any listener error, and names the cause in the title', () => {
+    const refused = renderVideo('refused', true);
+    expect(notice()?.getAttribute('title')).toBe('permission-denied');
+    refused.unmount();
+
+    const { container } = renderVideo('offline', true);
+    expect(notice()?.getAttribute('title')).toBe('unavailable');
+    expect(loader(container)).toBeNull();
+  });
+
+  // The near-miss: waiting on an upload is not an error, and keeps the loader.
+  it('keeps the loader while the record is still uploading', () => {
+    const { container } = renderVideo('uploading', true);
+
+    expect(loader(container)).not.toBeNull();
+    expect(notice()).toBeNull();
+  });
+
+  it('plays a readable record as before, with neither loader nor notice', () => {
+    const { container } = renderVideo('media', true);
+
+    expect(screen.getByLabelText('Vídeo do produto').getAttribute('src')).toBe(
+      'https://cdn.example/media',
+    );
+    expect(loader(container)).toBeNull();
+    expect(notice()).toBeNull();
+  });
+});
+
 describe('product media refs compare by ARQUIVO, never by the raw string', () => {
   function dropAnexo(container: HTMLElement) {
     const input = container.querySelector('input[type="file"]');
