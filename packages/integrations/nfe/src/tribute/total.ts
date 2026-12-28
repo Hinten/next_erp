@@ -40,6 +40,7 @@ import { CSOSN, IPI_TRIB_CSTS } from './schemas';
 import { computePisCofinsItemValues } from './imposto';
 import { NFeTributeError } from './errors';
 import { computeRtcItemValues, parseRtcConfig, type AjusteIbsCbsItem } from './rtc';
+import type { IbsCbsSimplesImposto } from './simples';
 
 /**
  * Whole-NF-e values needed by aggregateISSQN that aren't derivable
@@ -78,6 +79,26 @@ interface PerItem {
    * item never carries; `gEstornoCred` amounts go to the W59e group.
    */
   readonly ajuste?: AjusteIbsCbsItem;
+  /**
+   * The same `simples` the item's `buildImpostoXml` received (a Simples
+   * Nacional filial, NT 2026.005). Any item carrying one opens `IBSCBSTot`,
+   * `vNFTot` and every item's `vItem`.
+   */
+  readonly simples?: IbsCbsSimplesImposto;
+  /**
+   * The item's own share of the note-level {@link TotalExtras}, exactly as its
+   * det carries it. Read only for `vItem`; required once any item has `simples`,
+   * unless the note has no extras.
+   */
+  readonly componentes?: ComponentesDoItem;
+}
+
+/** What a det adds to or takes from its `vProd` ({@link TotalExtras}, per item). */
+export interface ComponentesDoItem {
+  readonly vFrete?: number;
+  readonly vSeg?: number;
+  readonly vDesc?: number;
+  readonly vOutro?: number;
 }
 
 export interface TotalAggregation {
@@ -114,6 +135,19 @@ export interface TotalAggregation {
    * `vNFTot` groups in `buildTotalObject`. `vNF` (ICMSTot) is never affected.
    */
   readonly rtc?: RtcTotalSummary;
+  /**
+   * The Simples Nacional's IBS/CBS (NT 2026.005) — present only when an item
+   * carried `simples`. `vNF` is never affected: the tax is already in the price.
+   */
+  readonly simples?: SimplesTotalSummary;
+}
+
+/** What a note stating the Simples' IBS/CBS adds to `<total>` and to each det. */
+export interface SimplesTotalSummary {
+  /** `IBSCBSTot/gTribSN` — `null` when no item carries `gTribSN` (cStat 1276). */
+  readonly gTribSN: { readonly vIBSSN: number; readonly vCBSSN: number } | null;
+  /** `det/vItem` of each item, in the order received. Σ = `vNF` = `vNFTot`. */
+  readonly vItens: readonly number[];
 }
 
 /** Summed per-item RTC values for the total-level `IBSCBSTot` / `ISTot`. */
@@ -183,7 +217,7 @@ export function aggregateTotals(
   let estCBS = 0;
   let estCount = 0;
 
-  for (const { item, imposto, ajuste } of items) {
+  for (const { item, imposto, ajuste, simples } of items) {
     // `indTot='0'` (não compõe o total, #398): vProd stays out of the goods
     // total — SEFAZ validates ICMSTot.vProd against Σ vProd of indTot=1 items
     // only. Deliberate deviation from the legacy Flutter engine, which emitted
@@ -205,6 +239,13 @@ export function aggregateTotals(
         estCBS += ajuste.vCBS;
         estCount += 1;
       }
+    } else if (simples != null) {
+      // Its amounts are summed by `totaisDoSimples`; nothing here is added to vNF.
+      if (opts.emitRtc) {
+        throw new NFeTributeError(
+          'the Simples Nacional IBS/CBS (gTribSN) and the Reforma Tributária groups never go together',
+        );
+      }
     } else if (somenteIbsCbs && (!opts.emitRtc || imposto.configuracaoIBSCBS == null)) {
       // The same refusal `buildImpostoXml` makes for this item: without IBS/CBS
       // it would emit no tax group at all.
@@ -224,12 +265,7 @@ export function aggregateTotals(
     }
     // IBS/CBS only: nothing below is on the wire for this item.
     if (somenteIbsCbs) continue;
-    // Only IPITrib CSTs (00/49/50/99) actually emit <vIPI> per item; IPINT CSTs
-    // carry a stored vIPI in some legacy configs but emit nothing, so counting it
-    // would make ICMSTot.vIPI > Σ item vIPI. Mirror buildIPI's IPI_TRIB_CSTS gate.
-    if (imposto.configuracaoIPI?.vIPI != null && IPI_TRIB_CSTS.has(imposto.configuracaoIPI.CST)) {
-      vIPI += imposto.configuracaoIPI.vIPI;
-    }
+    vIPI += vIpiDoItem(imposto);
     const icms = imposto.configuracaoICMS;
     // ISSQN-only item — no ICMS contribution. An item carrying <ISSQN> emits NO
     // <ICMS> (xs:choice; buildImpostoXml drops the ICMS config when ISSQN is set),
@@ -254,26 +290,15 @@ export function aggregateTotals(
     // cStat 532 ("Total do ICMS difere do somatório dos itens", MOC 7.0 Anexo I
     // W04). Only CSOSN 900's real <vICMS> rolls up (below). Matches the legacy
     // Flutter engine, whose vICMS_ICMSTot stays 0 for SN-credit notes.
-    if (icms.csosn === CSOSN.tributadaComCreditoComSt && icms.csosn201) {
-      vBCST += icms.csosn201.vBCST;
-      vST += icms.csosn201.vICMSST;
-      vFCPST += icms.csosn201.vFCPST ?? 0;
-    } else if (
-      (icms.csosn === CSOSN.tributadaSemCreditoComSt ||
-        icms.csosn === CSOSN.isencaoFaixaReceitaBrutaComSt) &&
-      icms.csosn202ou203
-    ) {
-      vBCST += icms.csosn202ou203.vBCST;
-      vST += icms.csosn202ou203.vICMSST;
-      vFCPST += icms.csosn202ou203.vFCPST ?? 0;
-    } else if (icms.csosn === CSOSN.icmsCobradoAnteriormente && icms.csosn500) {
+    const st = stDoItem(imposto);
+    vBCST += st.vBCST;
+    vST += st.vST;
+    vFCPST += st.vFCPST;
+    if (icms.csosn === CSOSN.icmsCobradoAnteriormente && icms.csosn500) {
       vFCPSTRet += icms.csosn500.vFCPSTRet ?? 0;
     } else if (icms.csosn === CSOSN.outros && icms.csosn900) {
       vBC += icms.csosn900.vBC ?? 0;
       vICMS += icms.csosn900.vICMS ?? 0;
-      vBCST += icms.csosn900.vBCST ?? 0;
-      vST += icms.csosn900.vICMSST ?? 0;
-      vFCPST += icms.csosn900.vFCPST ?? 0;
     }
     // CSOSN 102/103/300/400 add nothing to the ICMS bucket.
   }
@@ -283,6 +308,7 @@ export function aggregateTotals(
   const vDesc = extras.vDesc ?? 0;
   const vOutro = extras.vOutro ?? 0;
   const vNF = roundReais(vProd + vST + vFCPST + vFrete + vSeg + vOutro + vIPI - vDesc);
+  const simplesTot = totaisDoSimples(items, vNF, somenteIbsCbs);
   return {
     vBC: roundReais(vBC),
     vICMS: roundReais(vICMS),
@@ -320,6 +346,88 @@ export function aggregateTotals(
           },
         }
       : {}),
+    ...(simplesTot != null ? { simples: simplesTot } : {}),
+  };
+}
+
+/**
+ * The `<vIPI>` an item emits. Only IPITrib CSTs (00/49/50/99) emit one; IPINT
+ * CSTs carry a stored vIPI in some legacy configs but emit nothing, so counting
+ * it would make ICMSTot.vIPI > Σ item vIPI. Mirrors buildIPI's IPI_TRIB_CSTS gate.
+ */
+function vIpiDoItem(imposto: Imposto): number {
+  const ipi = imposto.configuracaoIPI;
+  return ipi?.vIPI != null && IPI_TRIB_CSTS.has(ipi.CST) ? ipi.vIPI : 0;
+}
+
+/** The ICMS-ST and FCP-ST an item emits — zero for an ISSQN item (no `<ICMS>`). */
+function stDoItem(imposto: Imposto): { vBCST: number; vST: number; vFCPST: number } {
+  const icms = imposto.configuracaoICMS;
+  const zero = { vBCST: 0, vST: 0, vFCPST: 0 };
+  if (icms == null || imposto.configuracaoISSQN != null) return zero;
+  if (icms.csosn === CSOSN.tributadaComCreditoComSt && icms.csosn201) {
+    const c = icms.csosn201;
+    return { vBCST: c.vBCST, vST: c.vICMSST, vFCPST: c.vFCPST ?? 0 };
+  }
+  if (
+    (icms.csosn === CSOSN.tributadaSemCreditoComSt ||
+      icms.csosn === CSOSN.isencaoFaixaReceitaBrutaComSt) &&
+    icms.csosn202ou203
+  ) {
+    const c = icms.csosn202ou203;
+    return { vBCST: c.vBCST, vST: c.vICMSST, vFCPST: c.vFCPST ?? 0 };
+  }
+  if (icms.csosn === CSOSN.outros && icms.csosn900) {
+    const c = icms.csosn900;
+    return { vBCST: c.vBCST ?? 0, vST: c.vICMSST ?? 0, vFCPST: c.vFCPST ?? 0 };
+  }
+  return zero;
+}
+
+/**
+ * The Simples Nacional totals of a note (NT 2026.005 W59h), or `null` when no
+ * item carries `simples` — then nothing at all is added to the XML.
+ *
+ * `vItem` is "sua participação no total da nota" (XSD): the same parts `vNF`
+ * adds, per item. An `indTot='0'` item takes part with neither its goods nor its
+ * discount, as in `vNF`.
+ *
+ * ⚠️ Σ `vItem` is compared with `vNF` and a difference THROWS. It can only mean
+ * the caller's `componentes` are not the ones its dets carry, and SEFAZ would
+ * answer 1094 after the note was numbered and signed.
+ */
+function totaisDoSimples(
+  items: ReadonlyArray<PerItem>,
+  vNF: number,
+  somenteIbsCbs: boolean,
+): SimplesTotalSummary | null {
+  if (!items.some((i) => i.simples != null)) return null;
+  const vItens = items.map(({ item, imposto, componentes: c }) => {
+    const st = somenteIbsCbs ? null : stDoItem(imposto);
+    return roundReais(
+      (item.indTot === '0' ? 0 : item.vProd - (c?.vDesc ?? 0)) +
+        (c?.vFrete ?? 0) +
+        (c?.vSeg ?? 0) +
+        (c?.vOutro ?? 0) +
+        (st == null ? 0 : st.vST + st.vFCPST + vIpiDoItem(imposto)),
+    );
+  });
+  const soma = roundReais(vItens.reduce((a, b) => a + b, 0));
+  if (soma !== vNF) {
+    throw new NFeTributeError(
+      `the items' vItem add up to ${soma}, but the note's total is ${vNF} (SEFAZ cStat 1094)`,
+    );
+  }
+  const grupos = items.flatMap((i) => (i.simples?.gTribSN != null ? [i.simples.gTribSN] : []));
+  return {
+    gTribSN:
+      grupos.length === 0
+        ? null
+        : {
+            vIBSSN: roundReais(grupos.reduce((s, g) => s + g.vIBSSN, 0)),
+            vCBSSN: roundReais(grupos.reduce((s, g) => s + g.vCBSSN, 0)),
+          },
+    vItens,
   };
 }
 
@@ -509,6 +617,23 @@ export function buildTotalObject(
       out.ISTot = isTot;
     }
     out.vNFTot = fmtMoney('vNFTot', roundReais(totals.vNF + r.vIBS + r.vCBS + r.vIS));
+  }
+  // The Simples Nacional's (NT 2026.005): no regular-regime base, so `vBCIBSCBS`
+  // — required by the XSD — is zero, and `vNFTot` = `vNF` (NT 2026.012 §4.3).
+  if (totals.simples != null) {
+    const g = totals.simples.gTribSN;
+    out.IBSCBSTot = {
+      vBCIBSCBS: '0.00',
+      ...(g != null
+        ? {
+            gTribSN: {
+              vIBSSN: fmtMoney('vIBSSN', g.vIBSSN),
+              vCBSSN: fmtMoney('vCBSSN', g.vCBSSN),
+            },
+          }
+        : {}),
+    };
+    out.vNFTot = fmtMoney('vNFTot', totals.vNF);
   }
   return out;
 }

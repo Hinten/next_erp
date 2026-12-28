@@ -121,7 +121,7 @@ export const simplesNacionalConfigSchema = z.object({
    * filial must not send; `resolverIbsCbsSimples` refuses the two together.
    */
   enviarIbsCbsNaNfe: z.boolean().default(false).describe('Enviar IBS/CBS do Simples na NF-e'),
-  /** `prod/cAtivSN` of every item (NT 2026.005), unless the operação overrides it. */
+  /** `prod/cAtivSN` of every item (NT 2026.005), unless `operacao.cAtivSN` overrides it. */
   cAtivSN: cAtivSNSchema.default(C_ATIV_SN.mercadoriaAnexoI).describe('Código de atividade'),
 
   // ── Calculado (escritor único: o runner mensal) ─────────────────────────

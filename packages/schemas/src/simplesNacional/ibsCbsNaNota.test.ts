@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { CRT } from '../imposto/tribute';
-import { FIN_NFE_OPERACAO, TP_NF_CREDITO } from '../operacao';
+import { FIN_NFE_OPERACAO, TP_NF_CREDITO, operacaoSchema } from '../operacao';
 import { simplesNacionalConfigSchema } from '../simplesNacionalConfig';
 import { aliquotaEfetiva } from './aliquota';
 import { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema } from './cAtivSN';
@@ -55,6 +55,11 @@ describe('stored fields', () => {
     expect(
       resolverIbsCbsSimples({ config: c, emitirReformaTributaria: false, ano: 2027 }).tipo,
     ).toBe('desligado');
+  });
+
+  it('an old operação has no code of its own', () => {
+    expect(operacaoSchema.shape.cAtivSN.parse(undefined)).toBeNull();
+    expect(operacaoSchema.shape.cAtivSN.safeParse('05').success).toBe(false);
   });
 
   it('every code has a name and a label', () => {
