@@ -1,0 +1,277 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
+import { migrar } from './migrate';
+import { idCriadoPeloImport } from './transform';
+
+/**
+ * The reads and the one atomic delete, driven against a small fake Firestore.
+ * `transform.test.ts` covers the decisions.
+ */
+
+const PAI = 'pai-1';
+const DUP_P = idCriadoPeloImport(PAI, 11);
+const DUP_M = idCriadoPeloImport(PAI, 22);
+const CRIADA_MS = 1_800_000_000_000;
+const AGORA_MS = CRIADA_MS + 60_000;
+const uid = (grupo: string, v: string) => `documents/grupoDeVariacoes/${grupo}/variacoes/${v}`;
+
+type Doc = Record<string, unknown>;
+
+/** `store` is path → data. A delete is recorded with its precondition. */
+function fakeDb(
+  store: Record<string, Doc>,
+  opcoes: { perde?: string; noCommit?: () => void } = {},
+) {
+  const apagados: { path: string; lastUpdateTime: unknown }[] = [];
+  const consultas: unknown[][] = [];
+
+  const snap = (path: string) => ({
+    id: path.split('/').at(-1)!,
+    exists: path in store,
+    ref: docRef(path),
+    updateTime: `ut:${path}`,
+    createTime: { toMillis: () => CRIADA_MS },
+    data: () => store[path],
+    get: (campo: string) => store[path]?.[campo],
+  });
+  const filhosDe = (col: string) =>
+    Object.keys(store).filter(
+      (p) => p.startsWith(`${col}/`) && !p.slice(col.length + 1).includes('/'),
+    );
+  const consulta = (col: string, filtros: [string, string, unknown][]) => ({
+    where: (campo: string, op: string, valor: unknown) => {
+      consultas.push([col, campo, op, valor]);
+      return consulta(col, [...filtros, [campo, op, valor]]);
+    },
+    orderBy: () => consulta(col, filtros),
+    limit: () => consulta(col, filtros),
+    get: async () => {
+      const docs = filhosDe(col)
+        .filter((p) =>
+          filtros.every(([campo, op, valor]) => {
+            const atual = store[p]![campo];
+            if (op === '==') return atual === valor;
+            if (op === '>=') return (atual as number) >= (valor as number);
+            if (op === 'array-contains') return Array.isArray(atual) && atual.includes(valor);
+            throw new Error(`operator ${op}`);
+          }),
+        )
+        .map(snap);
+      return { docs, empty: docs.length === 0 };
+    },
+  });
+  const colRef = (col: string) => ({
+    id: col.split('/').at(-1)!,
+    doc: (id: string) => docRef(`${col}/${id}`),
+    ...consulta(col, []),
+  });
+  function docRef(path: string): unknown {
+    return {
+      path,
+      get: async () => snap(path),
+      collection: (nome: string) => colRef(`${path}/${nome}`),
+      listCollections: async () =>
+        [
+          ...new Set(
+            Object.keys(store)
+              .filter((p) => p.startsWith(`${path}/`))
+              .map((p) => p.slice(path.length + 1).split('/')[0]!),
+          ),
+        ].map((nome) => colRef(`${path}/${nome}`)),
+    };
+  }
+  const db = {
+    collection: colRef,
+    batch: () => {
+      const fila: { path: string; lastUpdateTime: unknown }[] = [];
+      return {
+        delete: (ref: { path: string }, pre: { lastUpdateTime: unknown }) => {
+          fila.push({ path: ref.path, lastUpdateTime: pre.lastUpdateTime });
+        },
+        commit: async () => {
+          if (fila.some((f) => f.path === opcoes.perde)) {
+            throw Object.assign(new Error('stale'), { code: 9 });
+          }
+          for (const f of fila) delete store[f.path];
+          apagados.push(...fila);
+          opcoes.noCommit?.();
+        },
+      };
+    },
+  };
+  return { db: db as never, apagados, consultas };
+}
+
+function loja(): Record<string, Doc> {
+  const dup = (id: string, modelo: number, tamanho: string): Record<string, Doc> => ({
+    [`produtos/${id}`]: { nome: `Dup ${tamanho}`, paiId: PAI, variacoesUid: [uid('tam', tamanho)] },
+    [`produtos/${id}/variashopee/v`]: {
+      model_id: modelo,
+      produtoShopeeOuterRef: `documents/produtos/${PAI}/prodshopee/l1`,
+    },
+    [`produtos/${id}/estoques/e`]: { quantidade: 10, quantidadeReservada: 0 },
+  });
+  const orig = (id: string, tamanho: string): Record<string, Doc> => ({
+    [`produtos/${id}`]: {
+      nome: `Orig ${tamanho}`,
+      paiId: PAI,
+      variacoesUid: [uid('tam', tamanho), uid('cor', 'verde')],
+    },
+    [`produtos/${id}/estoques/e`]: { quantidade: 1, quantidadeReservada: 0 },
+  });
+  return {
+    [`produtos/${PAI}`]: { nome: 'Pai', paiId: null, filhoUnicoId: null },
+    [`produtos/${PAI}/prodshopee/l1`]: { item_id: 1 },
+    ...orig('orig-p', 'p'),
+    ...orig('orig-m', 'm'),
+    ...dup(DUP_P, 11, 'p'),
+    ...dup(DUP_M, 22, 'm'),
+    'pedidos/antigo': { ultimaModificacao: (CRIADA_MS - 1) * 1000, itens: { [DUP_P]: [] } },
+    'pedidos/novo': { ultimaModificacao: (CRIADA_MS + 1) * 1000, itens: { 'orig-p': [] } },
+  };
+}
+
+const DOS_DOIS = [DUP_P, DUP_M].flatMap((id) => [
+  `produtos/${id}/variashopee/v`,
+  `produtos/${id}/estoques/e`,
+  `produtos/${id}`,
+]);
+
+function rodar(
+  db: never,
+  apply: boolean,
+  targets = [`pai=${PAI}`, ...[DUP_P, DUP_M].map((d) => `duplicada=${d}`)],
+) {
+  const linhas: Doc[] = [];
+  const stream = { write: (s: string) => linhas.push(JSON.parse(s) as Doc) };
+  const ctx: MigrationContext = {
+    db,
+    apply,
+    reportOnly: false,
+    sink: new ChangeSink(stream as never),
+    writer: new BatchWriter(db, apply),
+    args: { projectId: 'p', apply, reportOnly: false, targets },
+  };
+  return migrar(ctx, () => AGORA_MS).then((resumo) => ({ resumo, linhas, writer: ctx.writer }));
+}
+
+let saida: string[];
+beforeEach(() => {
+  saida = [];
+  vi.spyOn(console, 'log').mockImplementation((m: string) => void saida.push(m));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('shopee-variacoes-duplicadas', () => {
+  it('a dry run lists every document it would delete and writes nothing', async () => {
+    const store = loja();
+    const antes = structuredClone(store);
+    const { db, apagados } = fakeDb(store);
+    const { linhas, resumo } = await rodar(db, false);
+
+    expect(apagados).toEqual([]);
+    expect(store).toEqual(antes);
+    expect(linhas.map((l) => l.path)).toEqual(DOS_DOIS);
+    expect(linhas.every((l) => l.kind === 'change' && l.from !== null && l.to === null)).toBe(true);
+    expect(resumo.docsChanged).toBe(6);
+  });
+
+  it('--apply deletes only the targets, each under the updateTime it was read with', async () => {
+    const store = loja();
+    const { db, apagados } = fakeDb(store);
+    const { writer } = await rodar(db, true);
+
+    expect(apagados).toEqual(DOS_DOIS.map((path) => ({ path, lastUpdateTime: `ut:${path}` })));
+    expect(writer.committed).toBe(6);
+    expect(
+      Object.keys(store)
+        .filter((p) => p.startsWith('produtos/'))
+        .sort(),
+    ).toEqual(
+      [
+        `produtos/${PAI}`,
+        `produtos/${PAI}/prodshopee/l1`,
+        'produtos/orig-m',
+        'produtos/orig-m/estoques/e',
+        'produtos/orig-p',
+        'produtos/orig-p/estoques/e',
+      ].sort(),
+    );
+  });
+
+  it('a second run finds nothing and writes nothing', async () => {
+    const store = loja();
+    const { db, apagados } = fakeDb(store);
+    await rodar(db, true);
+    const { linhas, resumo } = await rodar(db, true);
+
+    expect(apagados).toHaveLength(6);
+    expect(linhas.map((l) => l.reason)).toEqual(['ja-removida', 'ja-removida']);
+    expect(resumo.docsChanged).toBe(0);
+  });
+
+  it('⛔ ONE refused target stops them all', async () => {
+    const store = loja();
+    store[`produtos/${DUP_M}/estoques/e`]!.quantidadeReservada = 1;
+    const { db, apagados } = fakeDb(store);
+    const { linhas } = await rodar(db, true);
+
+    expect(apagados).toEqual([]);
+    expect(linhas).toEqual([
+      expect.objectContaining({ path: `produtos/${DUP_M}`, reason: 'estoque-reservado' }),
+    ]);
+  });
+
+  it('⛔ an order changed since the import that names a target refuses; an older one is not read', async () => {
+    const store = loja();
+    store['pedidos/novo']!.itens = { [DUP_P]: [{ produtoUid: DUP_P }] };
+    const { db, apagados, consultas } = fakeDb(store);
+    const { linhas } = await rodar(db, true);
+
+    expect(apagados).toEqual([]);
+    expect(linhas.map((l) => l.reason)).toEqual(['em-pedido']);
+    // MICROseconds: a millisecond cutoff would read every order ever stored.
+    expect(consultas).toContainEqual(['pedidos', 'ultimaModificacao', '>=', CRIADA_MS * 1000]);
+  });
+
+  it('⛔ a kit component, another channel and another parent each refuse', async () => {
+    const casos: [(s: Record<string, Doc>) => void, string][] = [
+      [(s) => (s['produtos/kit'] = { componentesKitKeys: [DUP_P] }), 'em-kit'],
+      [(s) => (s[`produtos/${DUP_P}/variacaoMercadoLivre/x`] = { id: 1 }), 'outro-canal'],
+      [(s) => (s[`produtos/${DUP_P}`]!.paiId = 'outro'), 'filha-de-outro-produto'],
+    ];
+    for (const [mudar, motivo] of casos) {
+      const store = loja();
+      mudar(store);
+      const { db, apagados } = fakeDb(store);
+      const { linhas } = await rodar(db, true);
+      expect(apagados, motivo).toEqual([]);
+      expect(
+        linhas.map((l) => l.reason),
+        motivo,
+      ).toEqual([motivo]);
+    }
+  });
+
+  it('⛔ a document changed after it was read fails the whole batch', async () => {
+    const store = loja();
+    const { db, apagados } = fakeDb(store, { perde: `produtos/${DUP_M}/estoques/e` });
+    await expect(rodar(db, true)).rejects.toMatchObject({ code: 9 });
+    expect(apagados).toEqual([]);
+    expect(store[`produtos/${DUP_P}`]).toBeDefined();
+  });
+
+  it('an order that slipped in during the run is printed by id', async () => {
+    const store = loja();
+    const { db } = fakeDb(store, {
+      noCommit: () => {
+        store['pedidos/corrida'] = { ultimaModificacao: AGORA_MS * 1000, itensIds: [DUP_P] };
+      },
+    });
+    await rodar(db, true);
+    expect(saida.some((l) => l.includes('CHECK BY HAND') && l.includes('corrida'))).toBe(true);
+  });
+});
