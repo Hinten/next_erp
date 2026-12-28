@@ -10,6 +10,7 @@ import {
   TIPO_PROBLEMA_FICHA_AMAZON as T,
   marcadorAmazon,
   novoProblemaAmazon,
+  unirMarcasAmazon,
 } from './problemas';
 import { type NoFichaAmazon, type ProjecaoFichaAmazon, idDoCampoAmazon } from './projecao';
 import {
@@ -136,6 +137,14 @@ export function problemasLocaisAmazon({
     return { ...erro, parametros: { ...parametros, alternativas } };
   };
 
+  /** The attributes that are not there at all. Every other error about one of them says the same. */
+  const ausentes = new Set(
+    avaliacao.erros
+      .filter(soFalta)
+      .flatMap(lugaresDoErroAmazon)
+      .flatMap(([nome, ...dentro]) => (dentro.length === 0 ? [String(nome)] : [])),
+  );
+
   const doErro = (original: ErroFichaAmazon): ProblemaFichaAmazon => {
     const erro = soRespondivel(original);
     const { nivel, regra } = erro;
@@ -186,8 +195,6 @@ export function problemasLocaisAmazon({
             daFamilia: true,
             titulo: 'Tema da variação',
             comoCorrigir: 'Escolha o tema da variação.',
-            // The theme gives both, whichever of them is missing here.
-            marca: marcar(['parentage_level', 'variation_theme']),
             mesma: [],
           },
         );
@@ -198,6 +205,7 @@ export function problemasLocaisAmazon({
       return linha(
         { tipo: 'cabecalho', campo: doPai ? 'sku-pai' : 'tema' },
         {
+          tipo: semPai ? T.calculoAusente : T.regra,
           daFamilia: true,
           titulo: doPai ? 'SKU do anúncio pai' : 'Tema da variação',
           comoCorrigir,
@@ -208,11 +216,10 @@ export function problemasLocaisAmazon({
     }
     if (calculo !== null) {
       // Whatever is wrong in it, and whatever the draft still has under its name.
-      const ausente = soFalta(erro) && lugares.every(({ length }) => length === 1);
       return linha(
         { tipo: 'produto', calculo, produtoIds: [] },
         {
-          tipo: ausente ? T.calculoAusente : T.regra,
+          tipo: ausentes.has(atributo) ? T.calculoAusente : T.regra,
           titulo: tituloDoAtributo(atributo),
           comoCorrigir: 'Este valor vem do produto. Corrija no produto.',
           mesma: [atributo],
@@ -268,13 +275,17 @@ export function problemasLocaisAmazon({
 
   const linhas = new Map<string, ProblemaFichaAmazon>();
   /**
-   * The same thing to do in the same place is one row; the errors come before the warnings, so the
-   * first has the highest level. With other words, it is a second row.
+   * The same thing to do in the same place is one row, which marks what each of them does; the errors
+   * come before the warnings, so the first has the highest level. With other words, it is a second row.
    */
   const guardar = (nova: ProblemaFichaAmazon): void => {
     let { id } = nova;
     for (let vez = 2; linhas.has(id); vez += 1) {
-      if (linhas.get(id)?.comoCorrigir === nova.comoCorrigir) return;
+      const igual = linhas.get(id);
+      if (igual?.comoCorrigir === nova.comoCorrigir) {
+        linhas.set(id, { ...igual, ...unirMarcasAmazon(igual, nova) });
+        return;
+      }
       id = `${nova.id}#${vez}`;
     }
     linhas.set(id, { ...nova, id });

@@ -176,6 +176,17 @@ export function marcadorAmazon(
   };
 }
 
+/**
+ * What two rows of one fault mark together. First the one that is earlier on the page, so `ordem` and
+ * `secao` stay those of the first attribute. One that knows no section comes after one that does.
+ */
+export function unirMarcasAmazon(a: Marca, b: Marca): Marca {
+  const lugar = ({ ordem, secao }: Marca): number => (secao === null ? Infinity : ordem);
+  const [antes, depois] = lugar(b) < lugar(a) ? [b, a] : [a, b];
+  const { ordem, secao } = antes;
+  return { atributos: [...new Set([...antes.atributos, ...depois.atributos])], ordem, secao };
+}
+
 /** What makes a row. `id`, `chave` and the marks are read from it. */
 export type PartesDoProblemaAmazon = Pick<
   ProblemaFichaAmazon,
@@ -257,14 +268,9 @@ function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaF
     const chaves = [...new Set([...igual.chaves, ...problema.chaves])];
     // The text of an old answer says it is old: with one that still counts, that text is wrong.
     const { comoCorrigir, falta, superado } = igual.superado ? problema : igual;
-    // The parent can be of another type, without a field its variations have.
-    const maisMarcas = problema.atributos.length > igual.atributos.length ? problema : igual;
-    const { atributos } = maisMarcas;
-    // With its schema not loaded a listing marks all of them, and only another one knows the section.
-    const { ordem, secao } =
-      [maisMarcas, igual, problema].find((dela) => dela.secao !== null) ?? maisMarcas;
     const atual = { ...comRespostas(igual, [problema]), comoCorrigir, falta, superado };
-    porId.set(problema.id, { ...atual, atributos, ordem, secao, chaves });
+    // The listings can be of two types, and each then marks what its own type has.
+    porId.set(problema.id, { ...atual, ...unirMarcasAmazon(igual, problema), chaves });
   }
   return [...porId.values()];
 }
@@ -279,6 +285,17 @@ function marcadosPor({ atributos, chaves }: ProblemaFichaAmazon): readonly strin
   return chaves.flatMap((chave) =>
     atributos.map((nome) => JSON.stringify([chave, 'atributo', nome])),
   );
+}
+
+/** The answers of Amazon an earlier join put in a row go on, to the row that replaces it. */
+function soRespostas(problema: ProblemaFichaAmazon): readonly ProblemaFichaAmazon[] {
+  const { amazon } = problema;
+  if (amazon.length === 0) return [];
+  const nivel = amazon.reduce<NivelFichaAmazon>(
+    (n, r) => nivelMaisGraveAmazon(n, r.nivel),
+    N.aviso,
+  );
+  return [{ ...problema, tipo: T.amazonFalta, nivel }];
 }
 
 /** Without the rows that another row explains better. */
@@ -297,14 +314,14 @@ function semEco(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFic
     problemas.filter(({ tipo }) => tipo === T.fotoSemArquivo).flatMap(marcadosPor),
   );
   return problemas.flatMap((problema) => {
-    const { amazon, atributos, chave, destino, falta, tipo } = problema;
+    const { atributos, chave, destino, falta, tipo } = problema;
     // On the server the validator checks the computed values too, and the produto's row says what
     // one lacks. A photo with no file only says why there is NO main photo: when there is one, the
     // photo with no file is another. Amazon's own "missing" can be another photo too.
     if (destino.tipo === 'produto' && (tipo === T.regra || tipo === T.calculoAusente)) {
       const explicado = (texto: string): boolean =>
         semValor.has(texto) || (tipo === T.calculoAusente && semArquivo.has(texto));
-      return marcadosPor(problema).every(explicado) ? [] : [problema];
+      return marcadosPor(problema).every(explicado) ? soRespostas(problema) : [problema];
     }
     if (!falta || DA_AMAZON.has(tipo) || atributos.length === 0) return [problema];
     const todosTem = (outro: TipoProblemaFichaAmazon): boolean =>
@@ -314,15 +331,15 @@ function semEco(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFic
       todosTem(T.ilegivel) ||
       // The theme asks for it: that row says why, and only warns on a live listing.
       (tipo === T.regra && doAtributoInteiro(problema) && todosTem(T.eixoSemValor));
-    if (!explicada) return [problema];
-    // The answers of Amazon an earlier join put in it go on, to the row that replaces it.
-    const nivel = amazon.reduce<NivelFichaAmazon>(
-      (n, r) => nivelMaisGraveAmazon(n, r.nivel),
-      N.aviso,
-    );
-    return amazon.length > 0 ? [{ ...problema, tipo: T.amazonFalta, nivel }] : [];
+    return explicada ? soRespostas(problema) : [problema];
   });
 }
+
+/**
+ * A row with no theme speaks of both: a missing level is that same row, also when this listing misses
+ * only one of them. It MARKS only what is missing, since a mark counts as a problem.
+ */
+const DO_TEMA: readonly string[] = ['parentage_level', 'variation_theme'];
 
 /** Puts Amazon's "missing" INTO the rows that already say it, when they cover all it names. */
 function comFaltasDaAmazon(
@@ -334,10 +351,13 @@ function comFaltasDaAmazon(
     const calculo = destino.tipo === 'produto' ? destino.calculo : semTabela;
     return calculo ? chaves.map((chave) => JSON.stringify([chave, 'calculo', calculo])) : [];
   };
+  // Not in `DIZEM_QUE_FALTA`: the produto's row replaces a value the validator misses.
+  const dizQueFalta = ({ falta, tipo }: ProblemaFichaAmazon): boolean =>
+    falta || DIZEM_QUE_FALTA.has(tipo) || tipo === T.calculoAusente;
   /** Each thing some row says is missing, and the id of that row. */
   const dizem = new Map<string, string>();
   const quemDiz = problemas
-    .filter(({ falta, tipo }) => !DA_AMAZON.has(tipo) && (falta || DIZEM_QUE_FALTA.has(tipo)))
+    .filter((problema) => !DA_AMAZON.has(problema.tipo) && dizQueFalta(problema))
     // Its own row before a shared one, then the one that asks for the least. Never the order of the
     // lists: joined again, an answer must find the same row.
     .sort(
@@ -348,8 +368,9 @@ function comFaltasDaAmazon(
     );
   // A shared one only for the listings it speaks of.
   for (const problema of quemDiz) {
-    const { id } = problema;
-    for (const texto of [...marcadosPor(problema), ...doCalculo(problema)]) {
+    const { atributos, id, tipo } = problema;
+    const diz = tipo === T.temaAusente ? [...atributos, ...DO_TEMA] : atributos;
+    for (const texto of [...marcadosPor({ ...problema, atributos: diz }), ...doCalculo(problema)]) {
       if (!dizem.has(texto)) dizem.set(texto, id);
     }
   }
@@ -372,7 +393,8 @@ function comFaltasDaAmazon(
  * 1. rows with one `id` are one row, with the highest level and every answer of Amazon;
  * 2. an unreadable value replaces the "fill in" rows of that field;
  * 3. a missing value of the theme replaces the validator's "fill in" of that attribute;
- * 4. what the produto lacks replaces what the validator says of the value computed from it;
+ * 4. what the produto lacks replaces what the validator says of the value computed from it, and a photo
+ *    with no file replaces only that there is no main photo;
  * 5. Amazon's "missing" goes into the row that already says it, if there is one for all it names.
  *
  * Errors first, then warnings. In each, what the family shares, then the listings in the order the
