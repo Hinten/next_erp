@@ -28,7 +28,7 @@ Three new taxes enter the NF-e layout 4.00 at the item level and totals:
 | **01/07/2026** | **Obrigatórios em homologação** (RV UB12-10 rejeita a ausência, `cStat=1115`, em NF-e com `dhEmi` ≥ 01/07/2026 de emitente CRT=3). |
 | **Produção** | **RV UB12-10 = "implementação futura"** desde a v1.51 (jul/2026), mantido na v1.53: o preenchimento "não será exigido por regra de validação, porém permanece obrigatório conforme a legislação vigente" — com valor jurídico desde 01/01/2026, e as RVs aplicadas a quem preenche. A data de produção 03/08/2026 (v1.40) foi riscada na v1.51. |
 | **2027+** | Alíquotas reduzidas (pIBSUF/pIBSMun de 0,1% → 0,05% para 2027-2028); referência publicada para anos posteriores. |
-| **CRT=1/2/4 e monofásica** | Orientações em **NT futura** (a tributação desses contribuintes começa em 2027, art. 348 da LC 214/25). A data 04/01/2027 que a v1.40 dava à UB12-10 para CRT=1/2/4 foi riscada na v1.51. |
+| **CRT=1/2/4 e monofásica** | **CRT=1/2: NT 2026.005**, a partir de 01/03/2027 — ver `simples-ibs-cbs.md`. Monofásica: orientações em NT futura. A data 04/01/2027 que a v1.40 dava à UB12-10 para CRT=1/2/4 foi riscada na v1.51. |
 
 **Produção não recusa a falta do IBS/CBS por RV** (UB12-10 é implementação
 futura), mas a lei já o exige do CRT=3; a homologação recusa (1115) desde
@@ -734,5 +734,5 @@ default** (PR #313). What exists:
 **Deferred (tracked follow-ups):** the categoria RTC view; `finNFe` 5/6 (nota de crédito/débito);
 Grupo BB/BC + the Grupo B additions; the new RTC events (112110…412130);
 and RTC activation for CRT=3 (Phase D,
-#312). **Simples Nacional RTC stays off in produção** until SEFAZ publishes the
-Simples rules (mandatory only 2027-01-04).
+#312). **A Simples Nacional filial does not turn `emitirReformaTributaria` on**: from
+01/03/2027 it sends another group, `gTribSN` (`simples-ibs-cbs.md`).

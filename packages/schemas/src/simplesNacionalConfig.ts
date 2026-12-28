@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { dataCivilSchema, millisSinceEpoch } from './shared/datetime';
+import { C_ATIV_SN, cAtivSNSchema } from './simplesNacional/cAtivSN';
 import type { CollectionMetadata } from './types';
 
 // Mirror `PERM.fiscal` (byte 9, bits 72-74) from @delfrance/auth.
@@ -65,8 +66,9 @@ const competenciaSchema = z
  *
  * ## Dois grupos de campos, dois escritores
  *
- * Os campos HUMANOS (`anexo`, `aliquotaDeclarada`, `recalculoAutomatico`) são
- * editados na aba da filial. Os campos CALCULADOS têm um escritor só — o runner
+ * Os campos HUMANOS (`anexo`, `aliquotaDeclarada` e a competência dela,
+ * `recalculoAutomatico`, `enviarIbsCbsNaNfe`, `cAtivSN`) são editados na aba da
+ * filial. Os campos CALCULADOS têm um escritor só — o runner
  * mensal — e ninguém mais os escreve.
  *
  * ⚠️ **A RBT12 consolida por CNPJ, não por filial.** A Receita apura o Simples
@@ -93,11 +95,34 @@ export const simplesNacionalConfigSchema = z.object({
     .default(null)
     .describe('Alíquota informada'),
   /**
+   * The month (`YYYY-MM`) {@link aliquotaDeclarada} belongs to. The NF-e must
+   * show the effective rate of the month of the sale (CGSN 140 art. 60), so the
+   * tab warns when this is an older month. It never stops an emission: the
+   * PGDAS-D prevails over the note (art. 38-A §2-A). `null` = never stated, as
+   * on every document written before this field existed.
+   */
+  competenciaAliquotaDeclarada: competenciaSchema
+    .nullable()
+    .default(null)
+    .describe('Mês da alíquota informada'),
+  /**
    * Autoriza o runner a PUBLICAR o que calculou. Desligado, ele ainda apura e
    * registra tudo — só não promove a alíquota vigente. Ligar isto é uma decisão
    * do humano que responde pela apuração.
    */
   recalculoAutomatico: z.boolean().default(false).describe('Recalcular automaticamente'),
+  /**
+   * Send the IBS/CBS of the Simples Nacional on the NF-e (NT 2026.005): the
+   * activity code and `gTribSN` on every item, plus their totals. Required by
+   * law from 01/03/2027 for a CRT 1 filial outside the regular IBS/CBS regime.
+   *
+   * Off = the XML is byte-identical to before the field existed. It is NOT
+   * `nfeConfig.emitirReformaTributaria`, which sends `gIBSCBS` — a group this
+   * filial must not send; `resolverIbsCbsSimples` refuses the two together.
+   */
+  enviarIbsCbsNaNfe: z.boolean().default(false).describe('Enviar IBS/CBS do Simples na NF-e'),
+  /** `prod/cAtivSN` of every item (NT 2026.005), unless the operação overrides it. */
+  cAtivSN: cAtivSNSchema.default(C_ATIV_SN.mercadoriaAnexoI).describe('Código de atividade'),
 
   // ── Calculado (escritor único: o runner mensal) ─────────────────────────
   /** Receita bruta dos 12 meses anteriores, consolidada por raiz de CNPJ. */

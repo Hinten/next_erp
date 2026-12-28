@@ -12,6 +12,7 @@
  */
 import {
   ANEXO_SIMPLES,
+  C_ATIV_SN,
   type AnexoSimplesWire,
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
@@ -109,7 +110,10 @@ function documentoInicial(args: SaveSimplesConfigArgs, agora: number): SimplesNa
   return {
     anexo: args.anexo ?? ANEXO_SIMPLES.comercio,
     aliquotaDeclarada: args.aliquotaDeclarada ?? null,
+    competenciaAliquotaDeclarada: null,
     recalculoAutomatico: args.recalculoAutomatico ?? false,
+    enviarIbsCbsNaNfe: false,
+    cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
     rbt12: null,
     aliquotaEfetiva: null,
     faixa: null,

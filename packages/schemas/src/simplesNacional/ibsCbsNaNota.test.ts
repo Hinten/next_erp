@@ -1,0 +1,273 @@
+import { describe, expect, it } from 'vitest';
+
+import { CRT } from '../imposto/tribute';
+import { FIN_NFE_OPERACAO, TP_NF_CREDITO } from '../operacao';
+import { simplesNacionalConfigSchema } from '../simplesNacionalConfig';
+import { aliquotaEfetiva } from './aliquota';
+import { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema } from './cAtivSN';
+import {
+  ALIQUOTA_EFETIVA_ANEXO_I,
+  MODO_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES_LABELS,
+  RECUSA_ITEM_IBS_CBS_SIMPLES,
+  RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS,
+  aliquotaCabeNoAnexoI,
+  ibsCbsSimplesDoItem,
+  modoIbsCbsSimples,
+  partilhaIbsCbsAnexoI,
+  resolverIbsCbsSimples,
+  type ConfigIbsCbsSimples,
+} from './ibsCbsNaNota';
+
+const LIGADO: ConfigIbsCbsSimples = {
+  enviarIbsCbsNaNfe: true,
+  cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+  anexo: 'I',
+  aliquotaDeclarada: 0.0845,
+};
+const resolver = (over: Partial<ConfigIbsCbsSimples> = {}, ano = 2027, rtc = false) =>
+  resolverIbsCbsSimples({
+    config: { ...LIGADO, ...over },
+    emitirReformaTributaria: rtc,
+    ano,
+  });
+
+/** RBT12 R$ 1.000.000 → 8,45 % → CBS 1,2954 %, IBS 0,0144 %. */
+const NOTA = { cAtivSNPadrao: C_ATIV_SN.mercadoriaAnexoI, pIBSSN: 0.0144, pCBSSN: 1.2954 } as const;
+const COMPONENTES = { vProd: 100, vDesc: 0, vFrete: 0, vSeg: 0, vOutro: 0 };
+const doItem = (over: Partial<Parameters<typeof ibsCbsSimplesDoItem>[0]> = {}) =>
+  ibsCbsSimplesDoItem({
+    nota: NOTA,
+    cAtivSNOperacao: null,
+    crt: CRT.simplesNacional,
+    classificacao: null,
+    componentes: COMPONENTES,
+    ...over,
+  });
+
+describe('stored fields', () => {
+  it('an old Simples document reads as switched OFF, code 01, no month', () => {
+    const c = simplesNacionalConfigSchema.parse({ anexo: 'I', aliquotaDeclarada: 0.0845 });
+    expect(c.enviarIbsCbsNaNfe).toBe(false);
+    expect(c.cAtivSN).toBe('01');
+    expect(c.competenciaAliquotaDeclarada).toBeNull();
+    expect(
+      resolverIbsCbsSimples({ config: c, emitirReformaTributaria: false, ano: 2027 }).tipo,
+    ).toBe('desligado');
+  });
+
+  it('every code has a name and a label', () => {
+    expect(Object.values(C_ATIV_SN).sort()).toEqual([...cAtivSNSchema.options].sort());
+    expect(Object.keys(C_ATIV_SN_LABELS).sort()).toEqual([...cAtivSNSchema.options].sort());
+  });
+});
+
+describe('partilhaIbsCbsAnexoI', () => {
+  it('2027 and 2028: CBS 15,33 %, IBS 0,17 %', () => {
+    expect(partilhaIbsCbsAnexoI(2027)).toEqual({ cbs: 0.1533, ibs: 0.0017 });
+    expect(partilhaIbsCbsAnexoI(2028)).toEqual({ cbs: 0.1533, ibs: 0.0017 });
+  });
+
+  it('the years on either side have none — 2029 changes the IBS share', () => {
+    expect(partilhaIbsCbsAnexoI(2026)).toBeNull();
+    expect(partilhaIbsCbsAnexoI(2029)).toBeNull();
+  });
+});
+
+describe('resolverIbsCbsSimples', () => {
+  it('no document, or the switch off, is off — whatever else is wrong', () => {
+    expect(
+      resolverIbsCbsSimples({ config: null, emitirReformaTributaria: true, ano: 2020 }),
+    ).toEqual({ tipo: 'desligado' });
+    expect(
+      resolver({ enviarIbsCbsNaNfe: false, aliquotaDeclarada: null, anexo: 'II' }, 2020, true),
+    ).toEqual({ tipo: 'desligado' });
+  });
+
+  it('worked example: RBT12 R$ 1.000.000 → 8,45 % → CBS 1,2954 %, IBS 0,0144 %', () => {
+    const r = aliquotaEfetiva('I', 1_000_000);
+    if (!r.ok) throw new Error('expected a rate');
+    expect(resolver({ aliquotaDeclarada: r.aliquotaEfetiva })).toEqual({
+      tipo: 'ligado',
+      nota: NOTA,
+    });
+  });
+
+  it.each([
+    ['no rate', { aliquotaDeclarada: null }, 2027, false, 'semAliquota'],
+    ['Anexo II', { anexo: 'II' }, 2027, false, 'anexoNaoSuportado'],
+    ['a year without a split', {}, 2029, false, 'anoSemPartilha'],
+    ['the regular-regime switch on too', {}, 2027, true, 'reformaTributariaLigada'],
+    ['a mistyped rate', { aliquotaDeclarada: 0.845 }, 2027, false, 'aliquotaForaDoAnexoI'],
+  ] as const)('refuses %s', (_, over, ano, rtc, motivo) => {
+    expect(resolver(over, ano, rtc)).toEqual({ tipo: 'recusado', motivos: [motivo] });
+  });
+
+  it('reports every reason at once', () => {
+    expect(resolver({ aliquotaDeclarada: null, anexo: 'II' }, 2029, true)).toEqual({
+      tipo: 'recusado',
+      motivos: [
+        RECUSA_IBS_CBS_SIMPLES.reformaTributariaLigada,
+        RECUSA_IBS_CBS_SIMPLES.anexoNaoSuportado,
+        RECUSA_IBS_CBS_SIMPLES.anoSemPartilha,
+        RECUSA_IBS_CBS_SIMPLES.semAliquota,
+      ],
+    });
+  });
+
+  it('a rate of zero is a mistyped rate, not a missing one', () => {
+    expect(resolver({ aliquotaDeclarada: 0 })).toEqual({
+      tipo: 'recusado',
+      motivos: [RECUSA_IBS_CBS_SIMPLES.aliquotaForaDoAnexoI],
+    });
+  });
+});
+
+describe('aliquotaCabeNoAnexoI — both edges, from both sides', () => {
+  it('is band 1 to the top of band 5', () => {
+    expect(ALIQUOTA_EFETIVA_ANEXO_I.min).toBe(0.04);
+    expect(ALIQUOTA_EFETIVA_ANEXO_I.max).toBeCloseTo(0.11875, 12);
+    const topo = aliquotaEfetiva('I', 3_600_000);
+    expect(topo.ok && aliquotaCabeNoAnexoI(topo.aliquotaEfetiva)).toBe(true);
+  });
+
+  it.each([
+    [0.04, true],
+    [0.039999, false],
+    [0.11875, true],
+    [0.118751, false],
+  ])('%d → %s', (aliquota, cabe) => {
+    expect(aliquotaCabeNoAnexoI(aliquota)).toBe(cabe);
+  });
+});
+
+describe('modoIbsCbsSimples', () => {
+  const modo = (finNFe: 1 | 2 | 3 | 4 | 5 | 6, tpNFCredito: '03' | '04' | '06' | null = null) =>
+    modoIbsCbsSimples({ finNFe, tpNFCredito });
+
+  it('a sale and a complementar are calculated', () => {
+    expect(modo(FIN_NFE_OPERACAO.normal)).toBe(MODO_IBS_CBS_SIMPLES.calculado);
+    expect(modo(FIN_NFE_OPERACAO.complementar)).toBe(MODO_IBS_CBS_SIMPLES.calculado);
+  });
+
+  it('a return and a refused delivery (crédito 03/06) copy the sale', () => {
+    expect(modo(FIN_NFE_OPERACAO.devolucao)).toBe(MODO_IBS_CBS_SIMPLES.espelho);
+    expect(modo(FIN_NFE_OPERACAO.credito, TP_NF_CREDITO.retornoRecusaTotal)).toBe('espelho');
+    expect(modo(FIN_NFE_OPERACAO.credito, TP_NF_CREDITO.retornoRecusaParcial)).toBe('espelho');
+  });
+
+  it('near-miss: another crédito, or a débito, is not a copy', () => {
+    expect(modo(FIN_NFE_OPERACAO.credito, TP_NF_CREDITO.reducaoValores)).toBe('naoSuportado');
+    expect(modo(FIN_NFE_OPERACAO.credito)).toBe('naoSuportado');
+    expect(modo(FIN_NFE_OPERACAO.debito)).toBe('naoSuportado');
+  });
+
+  it('an ajuste carries no IBSCBS (cStat 1307)', () => {
+    expect(modo(FIN_NFE_OPERACAO.ajuste)).toBe(MODO_IBS_CBS_SIMPLES.ausente);
+  });
+});
+
+describe('ibsCbsSimplesDoItem', () => {
+  it('worked example: a R$ 100,00 item shows R$ 1,30 of CBS and R$ 0,01 of IBS', () => {
+    expect(doItem()).toEqual({
+      ok: true,
+      item: {
+        cAtivSN: '01',
+        CST: '000',
+        cClassTrib: '000001',
+        gTribSN: { pIBSSN: 0.0144, vIBSSN: 0.01, pCBSSN: 1.2954, vCBSSN: 1.3 },
+      },
+    });
+  });
+
+  it('the base is price − discount + freight, insurance and other charges', () => {
+    const r = doItem({
+      componentes: { vProd: 1000, vDesc: 100, vFrete: 30, vSeg: 5, vOutro: 65 },
+    });
+    // 1000,00 of base: 12,954 → 12,95 and 0,144 → 0,14.
+    expect(r.ok && r.item.gTribSN).toMatchObject({ vCBSSN: 12.95, vIBSSN: 0.14 });
+  });
+
+  it('the value comes from the 4-decimal percent the XML shows', () => {
+    // 8,45 % × 15,33 % is 1,295385 %; on R$ 100.000 the unrounded rate would give 1295,39.
+    const r = doItem({ componentes: { ...COMPONENTES, vProd: 100_000 } });
+    expect(r.ok && r.item.gTribSN?.vCBSSN).toBe(1295.4);
+  });
+
+  it('the operação’s code wins over the filial’s, and 90 states no tax', () => {
+    expect(doItem({ cAtivSNOperacao: C_ATIV_SN.naoTributavel })).toEqual({
+      ok: true,
+      item: { cAtivSN: '90', CST: '410', cClassTrib: '410999', gTribSN: null },
+    });
+    expect(doItem({ cAtivSNOperacao: C_ATIV_SN.demaisBensSemIcmsAnexoI })).toMatchObject({
+      item: { cAtivSN: '02', CST: '000' },
+    });
+  });
+
+  it('a saved classification wins over the default', () => {
+    expect(doItem({ classificacao: { CST: '200', cClassTrib: '200028' } })).toMatchObject({
+      item: { CST: '200', cClassTrib: '200028', gTribSN: { vCBSSN: 1.3 } },
+    });
+    expect(
+      doItem({
+        cAtivSNOperacao: C_ATIV_SN.naoTributavel,
+        classificacao: { CST: '410', cClassTrib: '410002' },
+      }),
+    ).toMatchObject({ item: { cAtivSN: '90', cClassTrib: '410002', gTribSN: null } });
+  });
+
+  it('a non-taxed CST under a sales code keeps the code and sends no tax', () => {
+    expect(doItem({ classificacao: { CST: '410', cClassTrib: '410004' } })).toEqual({
+      ok: true,
+      item: { cAtivSN: '01', CST: '410', cClassTrib: '410004', gTribSN: null },
+    });
+  });
+
+  it('an empty saved classification is the same as none', () => {
+    expect(doItem({ classificacao: { CST: '', cClassTrib: null } })).toEqual(doItem());
+  });
+
+  it.each([
+    ['half a classification', { classificacao: { CST: '000' } }, 'classificacaoIncompleta'],
+    [
+      'a CST and cClassTrib that disagree',
+      { classificacao: { CST: '000', cClassTrib: '410999' } },
+      'classificacaoIncompleta',
+    ],
+    [
+      'a suspended operation (550), which the CST table cannot tell from a sale',
+      { classificacao: { CST: '550', cClassTrib: '550001' } },
+      'cstNaoSuportado',
+    ],
+    [
+      'monofásica (620)',
+      { classificacao: { CST: '620', cClassTrib: '620001' } },
+      'cstNaoSuportado',
+    ],
+    [
+      'code 90 with a taxed CST',
+      {
+        cAtivSNOperacao: C_ATIV_SN.naoTributavel,
+        classificacao: { CST: '000', cClassTrib: '000001' },
+      },
+      'naoTributavelComCstTributado',
+    ],
+    ['code 03', { cAtivSNOperacao: '03' }, 'atividadeNaoSuportada'],
+    ['code 04', { cAtivSNOperacao: '04' }, 'atividadeNaoSuportada'],
+    ['CRT 2', { crt: CRT.simplesNacionalExcessoSublimite }, 'crtNaoSuportado'],
+    ['CRT 3', { crt: CRT.regimeNormal }, 'crtNaoSuportado'],
+    ['no ICMS config', { crt: null }, 'crtNaoSuportado'],
+  ] as const)('refuses %s', (_, over, motivo) => {
+    expect(doItem(over)).toEqual({ ok: false, motivo });
+  });
+});
+
+it('every refusal has a sentence for the operator', () => {
+  expect(Object.keys(RECUSA_IBS_CBS_SIMPLES_LABELS).sort()).toEqual(
+    Object.values(RECUSA_IBS_CBS_SIMPLES).sort(),
+  );
+  expect(Object.keys(RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS).sort()).toEqual(
+    Object.values(RECUSA_ITEM_IBS_CBS_SIMPLES).sort(),
+  );
+});

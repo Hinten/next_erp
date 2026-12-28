@@ -41,3 +41,27 @@ export {
   type JanelaDeReceita,
   type RegraRbt12,
 } from './inicioAtividade';
+export { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema, type CAtivSN } from './cAtivSN';
+export {
+  ALIQUOTA_EFETIVA_ANEXO_I,
+  MODO_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES_LABELS,
+  RECUSA_ITEM_IBS_CBS_SIMPLES,
+  RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS,
+  aliquotaCabeNoAnexoI,
+  ibsCbsSimplesDoItem,
+  modoIbsCbsSimples,
+  partilhaIbsCbsAnexoI,
+  resolverIbsCbsSimples,
+  type ConfigIbsCbsSimples,
+  type GTribSNItem,
+  type IbsCbsSimplesDaNota,
+  type IbsCbsSimplesItem,
+  type ModoIbsCbsSimples,
+  type PartilhaIbsCbs,
+  type RecusaIbsCbsSimples,
+  type RecusaItemIbsCbsSimples,
+  type ResultadoIbsCbsSimples,
+  type ResultadoItemIbsCbsSimples,
+} from './ibsCbsNaNota';
