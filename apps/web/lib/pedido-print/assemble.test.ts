@@ -225,6 +225,15 @@ describe('buildFotoResolver — a photo record that may not be read', () => {
       TypeError,
     );
   });
+
+  // The code alone is not the test: an error that merely carries the same
+  // `code` is not a FirebaseError, and takes the model down like any other.
+  it('rethrows a non-Firebase error that carries the same code', async () => {
+    const lookalike = Object.assign(new Error('not from the SDK'), { code: 'permission-denied' });
+    failures.current = { p1_200: lookalike };
+    docs.current = { p1_400: { url: 'https://cdn/p1_400.jpg' } };
+    await expect(buildFotoResolver(db, new Map([['p1', produto('p1')]]))).rejects.toBe(lookalike);
+  });
 });
 
 /* -------------------------------------------------------------------------- */

@@ -30,6 +30,14 @@ vi.mock('@delfrance/data/hooks', async () => {
           error: new FirebaseError('permission-denied', 'Missing or insufficient permissions.'),
         };
       }
+      // The same terminal state, reached through a failed read.
+      if (ref?.id === 'offline') {
+        return {
+          data: undefined,
+          loading: false,
+          error: new FirebaseError('unavailable', 'Backend unavailable'),
+        };
+      }
       // Created-first: the record exists before its bytes land.
       if (ref?.id === 'uploading') {
         return {
@@ -165,6 +173,16 @@ describe('an attachment whose record cannot be read', () => {
 
     expect(screen.getByText('Anexo indisponível')).toBeTruthy();
     expect(screen.getByLabelText('Remover anexo')).toBeTruthy();
+  });
+
+  it('says the same for any listener error, and names the cause in the title', () => {
+    const refused = renderAnexo('refused', true);
+    expect(screen.getByText('Anexo indisponível').getAttribute('title')).toBe('permission-denied');
+    refused.unmount();
+
+    const { container } = renderAnexo('offline', true);
+    expect(screen.getByText('Anexo indisponível').getAttribute('title')).toBe('unavailable');
+    expect(loader(container)).toBeNull();
   });
 
   // The near-miss: waiting on an upload is not an error, and keeps the loader.

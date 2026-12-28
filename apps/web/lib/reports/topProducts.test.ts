@@ -430,17 +430,21 @@ describe('photo records that may not be read', () => {
     };
   }
 
-  /** Produtos answer from `produtos`; an arquivos batch for which `refuse` is true is denied. */
+  /**
+   * Produtos answer from `produtos`; an arquivos batch for which `refuse` is
+   * true fails with `refusal()` — a denial unless the test says otherwise.
+   */
   function installBatches(
     produtos: Record<string, unknown>[],
     refuse: (paths: string[]) => boolean,
+    refusal: () => Error = denied,
   ) {
     mocks.execute.mockImplementation(async (pipeline: FakePipeline) => {
       const paths = pipeline.stages[0]!.args[0] as string[];
       if (paths[0]!.startsWith('produtos/')) {
         return snapshot(produtos.filter((row) => paths.includes(`produtos/${String(row.rowId)}`)));
       }
-      if (refuse(paths)) throw denied();
+      if (refuse(paths)) throw refusal();
       return snapshot(
         paths.map((path) => {
           const id = path.split('/')[1]!;
@@ -560,6 +564,142 @@ describe('photo records that may not be read', () => {
     mocks.getDoc.mockRejectedValue(new TypeError('boom'));
 
     await expect(hydrateTopProductsRows(db, rows)).rejects.toBeInstanceOf(TypeError);
+  });
+
+  // The code alone is not the test, in either pass: an error that merely
+  // carries the same `code` is not a FirebaseError.
+  const lookalike = () =>
+    Object.assign(new Error('not from the SDK'), { code: 'permission-denied' });
+
+  it('rejects when a batch fails with a non-Firebase error that carries the same code', async () => {
+    const { db } = database();
+    const { rows, produtos } = catalog(2);
+    const error = lookalike();
+    installBatches(
+      produtos,
+      () => true,
+      () => error,
+    );
+    installPointReads([]);
+
+    await expect(hydrateTopProductsRows(db, rows)).rejects.toBe(error);
+    // It never reaches the per-record pass.
+    expect(mocks.getDoc).not.toHaveBeenCalled();
+  });
+
+  it('rejects when a point read fails with a non-Firebase error that carries the same code', async () => {
+    const { db } = database();
+    const { rows, produtos } = catalog(1);
+    const error = lookalike();
+    installBatches(produtos, () => true);
+    mocks.getDoc.mockRejectedValue(error);
+
+    await expect(hydrateTopProductsRows(db, rows)).rejects.toBe(error);
+  });
+
+  /**
+   * The per-record pass exists for a batch that hides readable photos. Once a
+   * full batch's worth of point reads was refused and not one answered, there
+   * is nothing left for it to find, and a later refused batch is not asked
+   * again record by record. Each near-miss below keeps the pass alive.
+   */
+  describe('when no record answers at all', () => {
+    /** `count` produtos, each with a small photo `sNN` above its original `oNN`. */
+    function ladderCatalog(count: number) {
+      const ids = Array.from({ length: count }, (_, i) => String(i).padStart(2, '0'));
+      return {
+        ids,
+        rows: ids.map((n) => ({
+          produtoId: `p${n}`,
+          quantidade: 1,
+          variations: [{ produtoId: `p${n}`, quantidade: 1 }],
+        })),
+        produtos: ids.map((n) => ({
+          rowId: `p${n}`,
+          nome: `Product ${n}`,
+          fotos: [{ arquivoOuterRef: `arquivos/o${n}`, arquivo200pxOuterRef: `arquivos/s${n}` }],
+        })),
+      };
+    }
+    const original = (n: string) => `https://example.test/o${n}.jpg`;
+
+    it('does not read the lower rung record by record', async () => {
+      const { db, pipelines } = database();
+      const { ids, rows, produtos } = ladderCatalog(30);
+      installBatches(produtos, () => true);
+      installPointReads(ids.flatMap((n) => [`s${n}`, `o${n}`]));
+
+      const hydrated = await hydrateTopProductsRows(db, rows);
+
+      expect(hydrated.every((row) => row.photoUrl === null)).toBe(true);
+      // Both rungs were still tried as a batch; only the first was read again.
+      expect(arquivoPaths(pipelines).map((paths) => paths[0])).toEqual([
+        'arquivos/s00',
+        'arquivos/o00',
+      ]);
+      expect(readIds().sort()).toEqual(ids.map((n) => `s${n}`));
+    });
+
+    it('keeps the per-record pass when one record of the batch can be read', async () => {
+      const { db } = database();
+      const { ids, rows, produtos } = ladderCatalog(30);
+      installBatches(produtos, () => true);
+      // Every small photo but the first is refused; every original can be read.
+      installPointReads(ids.slice(1).map((n) => `s${n}`));
+
+      const hydrated = await hydrateTopProductsRows(db, rows);
+
+      expect(hydrated.map((row) => row.photoUrl)).toEqual([
+        'https://example.test/s00.jpg',
+        ...ids.slice(1).map(original),
+      ]);
+      expect(readIds()).toHaveLength(30 + 29);
+    });
+
+    it('counts a record that is merely missing as an answer', async () => {
+      const { db } = database();
+      const { ids, rows, produtos } = ladderCatalog(30);
+      installBatches(produtos, () => true);
+      mocks.getDoc.mockImplementation(async (ref: { id: string }) => {
+        if (ref.id === 's00') return { data: () => undefined };
+        if (ref.id.startsWith('s')) throw denied();
+        return { data: () => ({ url: `https://example.test/${ref.id}.jpg` }) };
+      });
+
+      const hydrated = await hydrateTopProductsRows(db, rows);
+
+      expect(hydrated.map((row) => row.photoUrl)).toEqual(ids.map(original));
+      expect(readIds()).toHaveLength(30 + 30);
+    });
+
+    it('does not conclude it from fewer refusals than one full batch', async () => {
+      const { db } = database();
+      const { ids, rows, produtos } = ladderCatalog(29);
+      installBatches(produtos, () => true);
+      installPointReads(ids.map((n) => `s${n}`));
+
+      const hydrated = await hydrateTopProductsRows(db, rows);
+
+      expect(hydrated.map((row) => row.photoUrl)).toEqual(ids.map(original));
+      expect(readIds()).toHaveLength(29 + 29);
+    });
+
+    it('keeps the pass when another batch of the same rung had a record that answered', async () => {
+      const { db } = database();
+      // 31 small photos: a full batch that is refused to the last id, and a
+      // second batch of one whose record can be read.
+      const { ids, rows, produtos } = ladderCatalog(31);
+      installBatches(produtos, () => true);
+      installPointReads(ids.slice(0, 30).map((n) => `s${n}`));
+
+      const hydrated = await hydrateTopProductsRows(db, rows);
+
+      expect(hydrated.map((row) => row.photoUrl)).toEqual([
+        ...ids.slice(0, 30).map(original),
+        'https://example.test/s30.jpg',
+      ]);
+      expect(readIds()).toHaveLength(31 + 30);
+    });
   });
 });
 

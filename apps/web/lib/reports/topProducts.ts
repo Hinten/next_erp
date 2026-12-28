@@ -113,6 +113,31 @@ export async function readProjectedDocuments(
 const photoUrl = (url: unknown) =>
   typeof url === 'string' && /^https?:\/\//.test(url) ? url : null;
 
+/** The outcome of one point read that was refused — distinct from "no photo". */
+const REFUSED = Symbol('refused');
+
+/** The point reads of ONE hydrate call, by outcome. A missing record ANSWERED. */
+interface PointReadTally {
+  refused: number;
+  answered: number;
+}
+
+/**
+ * True once a full batch's worth of point reads was refused and not one
+ * answered: this user reads no file record at all, so the second pass can only
+ * repeat the refusal.
+ *
+ * ⚠️ Both halves carry weight. `answered === 0` — a single record that answers
+ * (even "not found") shows that records are judged one by one, and then every
+ * refused batch may still hide readable photos. The size floor — a batch can
+ * be ONE id (the tail of a rung), and one refused record is no evidence about
+ * the rest. Re-evaluated at every refused batch, so a record that answers
+ * later switches the second pass back on.
+ */
+function noRecordAnswers(tally: PointReadTally): boolean {
+  return tally.answered === 0 && tally.refused >= DOCUMENT_READS.size;
+}
+
 /**
  * The photo `url` of each arquivo id; `null` for a record that is missing, has
  * no usable url, or that this user may not read.
@@ -125,10 +150,16 @@ const photoUrl = (url: unknown) =>
  *
  * Only `permission-denied` degrades, in both passes; every other error rejects
  * (root `CLAUDE.md` rule 6).
+ *
+ * `tally` is what the second pass has seen so far in this call. Once it shows
+ * that no record answers at all ({@link noRecordAnswers}), a refused batch is
+ * left without photos instead of being asked again record by record: the
+ * answer would be the same, at up to 30 more requests per batch.
  */
 async function readPhotoUrls(
   db: Firestore,
   ids: readonly string[],
+  tally: PointReadTally,
 ): Promise<Map<string, string | null>> {
   const urls = new Map<string, string | null>();
   await readInBatches(ids, DOCUMENT_READS, async (batch) => {
@@ -137,20 +168,29 @@ async function readPhotoUrls(
       for (const id of batch) urls.set(id, photoUrl(loaded.get(id)?.url));
     } catch (error) {
       if (!(error instanceof FirebaseError && error.code === 'permission-denied')) throw error;
+      if (noRecordAnswers(tally)) {
+        for (const id of batch) urls.set(id, null);
+        return;
+      }
       const read = await Promise.all(batch.map((id) => readPhotoUrl(db, id)));
-      batch.forEach((id, index) => urls.set(id, read[index] ?? null));
+      batch.forEach((id, index) => {
+        const url = read[index] ?? null;
+        if (url === REFUSED) tally.refused += 1;
+        else tally.answered += 1;
+        urls.set(id, url === REFUSED ? null : url);
+      });
     }
   });
   return urls;
 }
 
 /** The second pass of {@link readPhotoUrls}: one arquivo, judged on its own. */
-async function readPhotoUrl(db: Firestore, id: string): Promise<string | null> {
+async function readPhotoUrl(db: Firestore, id: string): Promise<string | null | typeof REFUSED> {
   try {
     return photoUrl((await getDoc(arquivoCollection.docRef(db, {}, id))).data()?.url);
   } catch (error) {
     if (!(error instanceof FirebaseError && error.code === 'permission-denied')) throw error;
-    return null;
+    return REFUSED;
   }
 }
 
@@ -192,6 +232,8 @@ function readFotos(value: unknown): Foto[] {
 async function resolvePhotoUrls(db: Firestore, candidates: ReadonlyMap<string, string[]>) {
   const urls = new Map<string, string | null>();
   const files = new Map<string, string | null>();
+  // One tally for the whole ladder: what rung 0 learned also spares the rungs below.
+  const tally: PointReadTally = { refused: 0, answered: 0 };
   const maxDepth = Math.max(0, ...[...candidates.values()].map((ids) => ids.length));
   for (let depth = 0; depth < maxDepth; depth++) {
     const next = [
@@ -203,7 +245,7 @@ async function resolvePhotoUrls(db: Firestore, candidates: ReadonlyMap<string, s
       ),
     ];
     if (next.length > 0) {
-      const loaded = await readPhotoUrls(db, next);
+      const loaded = await readPhotoUrls(db, next, tally);
       for (const id of next) files.set(id, loaded.get(id) ?? null);
     }
     for (const [id, ids] of candidates) {

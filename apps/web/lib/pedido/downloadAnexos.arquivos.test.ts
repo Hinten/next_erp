@@ -183,6 +183,18 @@ describe('downloadAnexos — the default arquivo loader', () => {
 
     await expect(download()).rejects.toBeInstanceOf(TypeError);
   });
+
+  // The code alone is not the test: an error that merely carries the same
+  // `code` is not a FirebaseError, and fails the action like any other.
+  it('rejects on a non-Firebase error that carries the same code', async () => {
+    installPedido(['a1', 'odd']);
+    const lookalike = Object.assign(new Error('not from the SDK'), { code: 'permission-denied' });
+    installArquivos(['a1'], { odd: lookalike });
+    const save = vi.fn();
+
+    await expect(download(save)).rejects.toBe(lookalike);
+    expect(save).not.toHaveBeenCalled();
+  });
 });
 
 describe('loadArquivosById', () => {
