@@ -198,10 +198,11 @@ describe('onProdutoChanged — repeated and out-of-order price events', () => {
     expect(precosDosFilhos()).toEqual([preco(10), preco(10)]);
   });
 
-  it('a late event of a deleted parent copies nothing', async () => {
+  it('a late event of a deleted parent copies nothing and leaves no orphan history row', async () => {
     const { 'produtos/pai': _pai, ...filhos } = familia(20, 10);
     usar(filhos);
     await entregar('e1', ...mudouPreco(10, 20));
+    expect(banco.historico()).toEqual([]);
     expect(precosDosFilhos()).toEqual([preco(10), preco(10)]);
   });
 

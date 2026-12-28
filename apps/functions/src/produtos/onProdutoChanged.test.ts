@@ -754,7 +754,10 @@ describe('recordProdutoModificationAndPropagate — the Shopee kit recipe aviso,
 
     await correr(db, K, kitAntes, kitDepois);
 
-    expect(linhaDoTempo.filter((l) => !l.startsWith(`set produtos/${K}/historico`))).toEqual([]);
+    // Only the history row's own check that the produto still exists.
+    expect(linhaDoTempo.filter((l) => !l.startsWith(`set produtos/${K}/historico`))).toEqual([
+      `get produtos/${K}`,
+    ]);
     expect(avisos.reavaliar).not.toHaveBeenCalled();
   });
 

@@ -160,6 +160,7 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const eventId = freshId('evt');
 
     const after = { nome: 'Novo Produto', paiId: null, precos: { l1: { valor: 20 } }, custo: 10 };
+    await db.collection('produtos').doc(produtoId).set(after);
     await recordProdutoModificationAndPropagate(
       db,
       produtoId,
@@ -428,6 +429,7 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const db = getDb();
     const produtoId = freshId('ttl');
     const eventId = freshId('evt');
+    await db.collection('produtos').doc(produtoId).set({ nome: 'Depois', paiId: null });
 
     await recordProdutoModificationAndPropagate(
       db,
@@ -456,6 +458,7 @@ describe.skipIf(!EMULATED)('onProdutoChanged core (emulator)', () => {
     const db = getDb();
     const produtoId = freshId('ttlkeep');
     const eventId = freshId('evt');
+    await db.collection('produtos').doc(produtoId).set({ nome: 'P', paiId: null, custo: 12 });
 
     await recordProdutoModificationAndPropagate(
       db,

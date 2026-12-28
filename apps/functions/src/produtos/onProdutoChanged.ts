@@ -507,7 +507,13 @@ export async function recordProdutoModificationAndPropagate(
   // An empty diff writes no entry and propagates nothing — but it must NOT skip
   // the mirror and the sweeps below, which are decided independently.
   if (entry !== null) {
-    await recordModification(db, PRODUTO_HISTORY_ROOT, produtoId, entry);
+    // A retried delivery can outlive its produto. `onProdutoDeleted` has already swept
+    // the subtree by then, so a row written now would stay forever, and every step
+    // below has nothing left to act on.
+    const registrado = await recordModification(db, PRODUTO_HISTORY_ROOT, produtoId, entry, {
+      requireParentExists: true,
+    });
+    if (!registrado) return;
 
     // Propagation is gated on a parent price change — never on custo alone, a
     // custo edit never touches a child's precos — OR on the explicit false →
