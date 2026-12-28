@@ -61,7 +61,7 @@ function storeWith(initial: TokenDuravel | null) {
       return fresh;
     }),
     acquireRefresh: vi.fn(async () => ({ kind: 'acquired' as const })),
-    commitRefresh: vi.fn(async (_spent: string, fresh: TokenDuravel) => {
+    commitRefresh: vi.fn(async (_owner: string, _spent: string, fresh: TokenDuravel) => {
       current = fresh;
       return fresh;
     }),
@@ -134,8 +134,8 @@ describe('Mercado Livre access-token cache', () => {
     ).toEqual(['renewed', 'renewed']);
     expect(refresh).toHaveBeenCalledExactlyOnceWith(CONFIG, 'refresh-only-in-store');
     expect(store.commitRefresh).toHaveBeenCalledTimes(1);
-    expect(store.commitRefresh.mock.calls[0]?.[0]).toBe('refresh-only-in-store');
-    expect(store.commitRefresh.mock.calls[0]?.[1].refresh_token).toBe('rotated-refresh');
+    expect(store.commitRefresh.mock.calls[0]?.[1]).toBe('refresh-only-in-store');
+    expect(store.commitRefresh.mock.calls[0]?.[2].refresh_token).toBe('rotated-refresh');
   });
 
   it('keeps the namespace stable for the same Firestore handle', () => {

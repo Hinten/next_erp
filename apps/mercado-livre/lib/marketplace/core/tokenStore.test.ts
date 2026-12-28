@@ -83,7 +83,7 @@ function fakeStore(opts: {
       askedAt.push(now);
       return opts.turns?.[turn++] ?? { kind: 'acquired' };
     },
-    async commitRefresh(spentRefreshToken, fresh) {
+    async commitRefresh(_owner, spentRefreshToken, fresh) {
       spent.push(spentRefreshToken);
       persisted.push(fresh);
       return fresh;

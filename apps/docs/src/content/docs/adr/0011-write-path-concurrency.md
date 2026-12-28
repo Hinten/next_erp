@@ -253,7 +253,10 @@ That shape exists five times today in the list below, and each is a lease:
   was trusted to reject the second use of a refresh token; on 2026-12-25 it accepted
   two at once and only the later pair worked. 30 s, never renewed, corrupt or
   far-future reads as none. Its request has no timeout, so it relies on the second
-  half of condition 5: the commit compares the refresh token spent.
+  half of condition 5. Comparing the refresh token spent is not enough here, because
+  ML may issue a second pair that kills the first: the holder of the latest turn
+  always writes, and a holder that was taken over writes only until then, leaving the
+  new lease in place.
 - **Access-claim propagation** (`packages/data/src/admin/cargoClaims/service.ts`)
   — a worker pages Firebase Auth custom-claim writes under a lease longer than
   its own lifetime.

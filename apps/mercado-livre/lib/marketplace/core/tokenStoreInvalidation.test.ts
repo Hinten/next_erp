@@ -62,12 +62,12 @@ describe('durable credential mutation invalidation', () => {
       return result;
     });
     const store = createTokenDuravelStore(db, 'i1', { onCredentialsChanged: changed });
-    await expect(store.commitRefresh('RT-spent', fresh, 0)).resolves.toBe(fresh);
+    await expect(store.commitRefresh('dono', 'RT-spent', fresh, 0)).resolves.toBe(fresh);
     expect(tx.set).toHaveBeenCalledTimes(1);
     expect(changed).toHaveBeenCalledTimes(1);
     const failure = new Error('commit failed');
     h.runTransaction.mockRejectedValueOnce(failure);
-    await expect(store.commitRefresh('RT-spent', fresh, 0)).rejects.toBe(failure);
+    await expect(store.commitRefresh('dono', 'RT-spent', fresh, 0)).rejects.toBe(failure);
     expect(changed).toHaveBeenCalledTimes(1);
   });
 

@@ -19,9 +19,10 @@
  *  - **`acquireRefresh`**: one caller gets the turn; the others wait for its result
  *    (`REFRESH_POLL_BUDGET_MS`) and use it;
  *  - a **re-check** of the newest token once the turn is ours;
- *  - **`commitRefresh`**: the new pair is written only if the stored
- *    `refresh_token` is still the one we spent, so a caller whose lease ran out
- *    cannot overwrite a newer pair;
+ *  - **`commitRefresh`**: the pair of the LATEST turn wins. A caller whose lease
+ *    ran out and was taken over writes its pair only while nobody has replaced the
+ *    `refresh_token` it spent, and leaves the new holder's lease in place, so that
+ *    holder's own answer still overwrites it;
  *  - a **loser fallback**, kept for that same late caller: if our POST loses the race (`invalid_grant` / HTTP
  *    error), re-read the newest valid token the winner just wrote and use it —
  *    **twice**, the second time after `LOSER_REREAD_DELAY_MS`. The loser learns
@@ -88,8 +89,10 @@ export const LOSER_REREAD_DELAY_MS = 250;
  * `REFRESH_POLL_BUDGET_MS` < this < `REFRESH_SKEW_MS`: a caller that waited its
  * whole budget never steals a live turn, and a crashed holder is replaced while the
  * old access token still has some life left. A holder that is merely slow can be
- * replaced too; `commitRefresh` compares the spent `refresh_token`, so its late
- * answer cannot overwrite the newer pair.
+ * replaced too, and then two requests are open at once: `commitRefresh` settles which
+ * pair stays. The slow request is deliberately not aborted. ML may already have
+ * issued its pair, and if ML then refuses the second use of the same `refresh_token`,
+ * that pair is the only one that works.
  */
 export const REFRESH_LEASE_TTL_MS = 30_000;
 
@@ -174,11 +177,13 @@ export interface TokenDuravelStore {
   /** Ask for the turn to refresh. `cutoff` is the expiry a usable token must clear. */
   acquireRefresh(owner: string, now: number, cutoff: number): Promise<RefreshTurn>;
   /**
-   * Write the pair ML issued for `spentRefreshToken`, which also ends the turn.
-   * Returns the credential to use: `fresh`, or the stored one when another writer
-   * already replaced the token we spent.
+   * Write the pair ML issued for `spentRefreshToken`. While the turn is still
+   * `owner`'s, it always writes and ends the turn. After a takeover it writes only
+   * if `spentRefreshToken` is still the stored one, and the turn stays with its new
+   * holder. Returns the credential to use: `fresh`, or the stored one that won.
    */
   commitRefresh(
+    owner: string,
     spentRefreshToken: string,
     fresh: TokenDuravel,
     cutoff: number,
@@ -272,21 +277,36 @@ export function createTokenDuravelStore(
       });
     },
     // Class C: the pair comes from the network, so it cannot be re-derived here. The
-    // guard is the IDENTITY of the token it was bought with, never a clock.
-    async commitRefresh(spentRefreshToken, fresh, cutoff): Promise<TokenDuravel> {
-      const written = tokenDuravelCollection.parse(fresh);
+    // guards are identities, never a clock: whose turn it is, and which token was spent.
+    async commitRefresh(owner, spentRefreshToken, fresh, cutoff): Promise<TokenDuravel> {
       const winner = await db.runTransaction(async (tx): Promise<TokenDuravel> => {
         const snap = await tx.get(currentRef());
-        if (snap.exists) {
-          const stored = tokenDuravelCollection.parseRead(snap.data(), currentPath);
-          // `expires_in > cutoff` too: when the token we spent came from a migrated
-          // auto-id document, `current` is just an older credential to replace.
-          if (stored.refresh_token !== spentRefreshToken && stored.expires_in > cutoff) {
-            return stored;
-          }
+        const stored = snap.exists
+          ? tokenDuravelCollection.parseRead(snap.data(), currentPath)
+          : null;
+        // Still the latest turn, even if the lease has run out. Whatever an earlier
+        // holder wrote meanwhile is older: ML keeps only the last pair it issued.
+        // A new consent (`save`) drops the lease, so it never gets here.
+        if (stored === null || stored.refreshLeaseOwner === owner) {
+          // A full overwrite: it also drops the lease fields.
+          tx.set(currentRef(), tokenDuravelCollection.parse(fresh));
+          return fresh;
         }
-        // A full overwrite: it also drops the lease fields.
-        tx.set(currentRef(), written);
+        // `expires_in > cutoff` too: when the token we spent came from a migrated
+        // auto-id document, `current` is just an older credential to replace.
+        if (stored.refresh_token !== spentRefreshToken && stored.expires_in > cutoff) {
+          return stored;
+        }
+        // Taken over, but the new holder has not written. Keep our pair in case ML
+        // refuses theirs, and keep THEIR lease so that a success still replaces it.
+        tx.set(
+          currentRef(),
+          tokenDuravelCollection.parse({
+            ...fresh,
+            refreshLeaseOwner: stored.refreshLeaseOwner ?? null,
+            refreshLeaseExpiraEm: stored.refreshLeaseExpiraEm ?? null,
+          }),
+        );
         return fresh;
       });
       opts.onCredentialsChanged?.();
@@ -448,7 +468,9 @@ export async function getOrRefreshAccessTokenWithExpiry(
     throw err;
   }
   const fresh = tokenDuravelFromResponse(resp, now);
-  return accessTokenWithExpiry(await store.commitRefresh(latest.refresh_token, fresh, cutoff));
+  return accessTokenWithExpiry(
+    await store.commitRefresh(owner, latest.refresh_token, fresh, cutoff),
+  );
 }
 
 /**

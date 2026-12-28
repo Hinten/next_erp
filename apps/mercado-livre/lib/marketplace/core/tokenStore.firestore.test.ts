@@ -347,23 +347,57 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
       });
     });
 
-    it('a late holder cannot overwrite the newer pair', async () => {
+    // A is slow, its lease runs out and B takes over: both spend RT-0 at ML.
+    describe('two open requests after a takeover', () => {
+      const pairA = tok({ access_token: 'AT-A', refresh_token: 'RT-A' });
+      const pairB = tok({ access_token: 'AT-B', refresh_token: 'RT-B' });
+
+      async function takenOver() {
+        const ctx = await comCredencial();
+        const later = NOW + REFRESH_LEASE_TTL_MS;
+        expect((await ctx.store.acquireRefresh('A', NOW, CUTOFF)).kind).toBe('acquired');
+        expect((await ctx.store.acquireRefresh('B', later, CUTOFF)).kind).toBe('acquired');
+        return ctx;
+      }
+
+      it('B answers first: A cannot overwrite it, and uses it', async () => {
+        const { store, current } = await takenOver();
+        expect((await store.commitRefresh('B', 'RT-0', pairB, CUTOFF)).access_token).toBe('AT-B');
+        expect((await store.commitRefresh('A', 'RT-0', pairA, CUTOFF)).access_token).toBe('AT-B');
+        expect(await current()).toEqual(pairB);
+      });
+
+      it('A answers first: B still replaces it, because ML issued B’s pair last', async () => {
+        const { store, current } = await takenOver();
+        expect((await store.commitRefresh('A', 'RT-0', pairA, CUTOFF)).access_token).toBe('AT-A');
+        // The turn is still B's, so nobody else starts a third request.
+        expect(await current()).toMatchObject({ ...pairA, refreshLeaseOwner: 'B' });
+
+        expect((await store.commitRefresh('B', 'RT-0', pairB, CUTOFF)).access_token).toBe('AT-B');
+        expect(await current()).toEqual(pairB);
+      });
+
+      it.each(['before', 'after'])('ML refuses B: A’s pair stays (B fails %s it)', async (when) => {
+        const { store, current } = await takenOver();
+        if (when === 'before') await store.releaseRefresh('B');
+        await store.commitRefresh('A', 'RT-0', pairA, CUTOFF);
+        if (when === 'after') await store.releaseRefresh('B');
+
+        expect(await current()).toMatchObject({ ...pairA, refreshLeaseOwner: null });
+        expect((await store.loadValid(CUTOFF))?.access_token).toBe('AT-A');
+      });
+    });
+
+    it('a new consent wins over the refresh that was running', async () => {
       const { store, current } = await comCredencial();
-      // Somebody took over and committed while this caller was still waiting for ML.
-      await store.commitRefresh(
-        'RT-0',
-        tok({ access_token: 'AT-B', refresh_token: 'RT-B' }),
-        CUTOFF,
-      );
+      await store.acquireRefresh('A', NOW, CUTOFF);
+      const consent = tok({ access_token: 'AT-consent', refresh_token: 'RT-consent' });
+      await store.save(consent);
 
-      const used = await store.commitRefresh(
-        'RT-0',
-        tok({ access_token: 'AT-A', refresh_token: 'RT-A' }),
-        CUTOFF,
-      );
+      const used = await store.commitRefresh('A', 'RT-0', tok({ access_token: 'AT-A' }), CUTOFF);
 
-      expect(used.access_token).toBe('AT-B');
-      expect(await current()).toMatchObject({ access_token: 'AT-B', refresh_token: 'RT-B' });
+      expect(used.access_token).toBe('AT-consent');
+      expect(await current()).toEqual(consent);
     });
 
     it('replaces an older `current` when the spent token came from a migrated document', async () => {
