@@ -18,10 +18,12 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { ChannelContext } from '@delfrance/core/marketplace';
 import { INTEGRACAO_TIPO, type Integracao } from '@delfrance/schemas';
 import { integracaoCollection } from '@delfrance/data/admin/collections';
+import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import { type MercadoLivreOAuthConfig, exchangeCode } from '@delfrance/integrations-mercado-livre';
 
 import { invalidateConta, readConta } from './contaCache';
 import {
+  type AccessTokenScope,
   accessTokenScope,
   getCachedAccessToken,
   invalidateCachedAccessToken,
@@ -105,8 +107,13 @@ export function mercadoLivreOAuthConfig(): MercadoLivreOAuthConfig {
 }
 
 export interface MercadoLivreChannelContext extends ChannelContext {
-  /** Evict only the access token rejected by a provider response. */
-  invalidateAccessToken(rejectedToken: string): void;
+  /**
+   * ML refused this access token: stop using it, in this process's cache AND in
+   * the stored credential, so the next call refreshes. Any other token is left
+   * alone. Never throws for a Firestore failure: the caller is already reporting
+   * ML's 401, and that is the error it must see.
+   */
+  invalidateAccessToken(rejectedToken: string): Promise<void>;
 }
 
 export interface MercadoLivreContext {
@@ -201,7 +208,7 @@ export function buildMercadoLivreContext(
         accessToken,
         // The getter checks expiry before every operation, including long jobs.
         getAccessToken: () => getCachedAccessToken(tokenScope, store, oauthConfig),
-        invalidateAccessToken: (token) => invalidateCachedAccessToken(tokenScope, token),
+        invalidateAccessToken: (token) => discardAccessToken(store, tokenScope, token),
         account,
       };
     },
@@ -220,6 +227,34 @@ export function buildMercadoLivreContext(
       }
     },
   };
+}
+
+async function discardAccessToken(
+  store: TokenDuravelStore,
+  scope: AccessTokenScope,
+  rejectedToken: string,
+): Promise<void> {
+  const integracaoId = scope[3];
+  // Before the store: a caller arriving meanwhile must not be served from memory.
+  invalidateCachedAccessToken(scope, rejectedToken);
+  let discarded: boolean;
+  try {
+    discarded = await store.discardRejected(rejectedToken, Date.now());
+  } catch (err) {
+    if (!isGrpcStatusError(err)) throw err;
+    console.warn('[mercado-livre] token recusado: falha ao descartar a credencial armazenada', {
+      integracaoId,
+      grpcCode: err.code,
+    });
+    return;
+  }
+  if (!discarded) return;
+  // Again: that caller may have re-read the stored token just before the discard.
+  invalidateCachedAccessToken(scope, rejectedToken);
+  console.warn(
+    '[mercado-livre] token recusado pelo Mercado Livre antes do vencimento: a próxima chamada renova',
+    { integracaoId },
+  );
 }
 
 /**

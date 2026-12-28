@@ -240,6 +240,57 @@ function chamadaUnica(fetchMock: FetchMock): { url: unknown; init: RequestInit }
   return { url: chamada[0], init: chamada[1] ?? {} };
 }
 
+describe('baseUrlMercadoPago — which address a page may use', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** A fresh module per case: the shared resolver remembers what it reported. */
+  async function carregar(protocol: string) {
+    vi.resetModules();
+    vi.stubGlobal('window', { location: { protocol } });
+    return (await import('./client')).baseUrlMercadoPago;
+  }
+
+  it.each([undefined, '', '   '])(
+    'answers an empty base for %j, so the calls refuse and name the variable',
+    async (valor) => {
+      const erro = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const baseUrlMercadoPago = await carregar('https:');
+
+      expect(baseUrlMercadoPago(valor)).toBe('');
+      expect(erro).not.toHaveBeenCalled();
+    },
+  );
+
+  it('answers the configured https address on an https page', async () => {
+    const baseUrlMercadoPago = await carregar('https:');
+
+    expect(baseUrlMercadoPago(' https://mp.example.test ')).toBe('https://mp.example.test');
+  });
+
+  it.each(['http://mp.example.test', 'mp.example.test', 'ftp://mp.example.test'])(
+    'answers null for %j on an https page',
+    async (valor) => {
+      const erro = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const baseUrlMercadoPago = await carregar('https:');
+
+      expect(baseUrlMercadoPago(valor)).toBeNull();
+      expect(String(erro.mock.calls[0]?.[0])).toContain('NEXT_PUBLIC_MERCADO_PAGO_URL');
+    },
+  );
+
+  // The near-miss: a plain-http address is fine for a plain-http page.
+  it('answers a plain-http address on an http page', async () => {
+    const baseUrlMercadoPago = await carregar('http:');
+
+    expect(baseUrlMercadoPago('http://127.0.0.1:5001/demo/us-central1/mercadoPagoApi')).toBe(
+      'http://127.0.0.1:5001/demo/us-central1/mercadoPagoApi',
+    );
+  });
+});
+
 describe('a build without NEXT_PUBLIC_MERCADO_PAGO_URL', () => {
   it('⭐ fails every call with its own code — no request, no token, no localhost guess', async () => {
     const fetchImpl: FetchMock = vi.fn<typeof globalThis.fetch>();
