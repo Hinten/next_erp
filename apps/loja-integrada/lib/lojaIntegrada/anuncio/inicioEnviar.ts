@@ -12,12 +12,14 @@
  *     judged as not stored, as the listing read shows it.
  *  2. The pre-flight, decided once: nothing it reads is in the listing document.
  *  3. The write. A start stores the card, the click's choices and the new run. A refused click
- *     stores the typed card alone, for the page to keep; one refused for the conta or for the
- *     produto itself has no listing to keep it on, and stores nothing.
+ *     stores the typed card alone, for the page to keep. It stores nothing when refused for the
+ *     conta or for the produto itself, which has no listing to keep it on, nor while the document
+ *     still says a job runs, however long ago it last moved: a late task would send that card. The
+ *     stored stamp then stays, so the corrected click passes step 1, and its new run stops the old.
  *
  * Races. Both writes are tier 0 on a new document and tier 1 otherwise; a loss re-reads and decides
- * step 1 again, at most three attempts. Two clicks at once: the second one's write loses and its
- * re-read finds the first one's job running. A Pausar landing first makes the Enviar answer
+ * steps 1 and 3 again, at most three attempts. Two clicks at once: the second one's write loses and
+ * its re-read finds the first one's job running. A Pausar landing first makes the Enviar answer
  * `em-andamento`; one landing after it takes the job over with its own run id, so the Enviar's first
  * task does nothing.
  */
@@ -25,6 +27,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import {
   ACAO_ANUNCIO_LI,
   type AnuncioLojaIntegrada,
+  ESTADO_ANUNCIO_LI,
   type FichaAnuncioLi,
   type RecusaAnuncioLi,
   fichaDesatualizadaLi,
@@ -63,7 +66,7 @@ export type RespostaInicioEnviarLi =
   | {
       readonly kind: 'recusado';
       readonly recusas: readonly RecusaAnuncioLi[];
-      /** The saved card's stamp; `null`: no card was saved. */
+      /** The saved card's stamp; `null`: no card was saved, and the stored one stays as it was. */
       readonly fichaEm: number | null;
     }
   | { readonly kind: 'documento-ilegivel'; readonly produtoId: string }
@@ -122,6 +125,10 @@ export async function iniciarEnviarAnuncioLi(
     if (impedimento !== null) return impedimento;
     const cartao = { ficha: e.ficha, fichaEm: agoraMs };
     if (recusas.length > 0) {
+      // Past its running window, a job may still resume, and each step reads the stored card.
+      if (leitura.kind !== 'ausente' && leitura.bruto.estado === ESTADO_ANUNCIO_LI.executando) {
+        return { kind: 'recusado', recusas, fichaEm: null };
+      }
       const g = await gravarFichaLi(db, alvo, leitura, cartao);
       if (g.kind === 'gravado') return { kind: 'recusado', recusas, fichaEm: agoraMs };
       leitura = g.leitura;
