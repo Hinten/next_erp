@@ -6,7 +6,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { cClassTribEntry } from './cclasstrib';
-import { TP_NF_CREDITO, TP_NF_DEBITO } from '../operacao';
+import {
+  TP_NF_CREDITO,
+  TP_NF_DEBITO,
+  finNFeOperacaoSchema,
+  tpNFCreditoSchema,
+  tpNFDebitoSchema,
+} from '../operacao';
 import {
   CCLASSTRIB_DO_TP_NF_CREDITO,
   CCLASSTRIB_DO_TP_NF_DEBITO,
@@ -20,6 +26,7 @@ import {
   grupoDeAjusteDoTipo,
   grupoExigeCompetencia,
   modoGruposImposto,
+  notaAjusteDispensaRtc,
   tpNFDebitoBloqueadoPelaSefaz,
 } from './notaCreditoDebito';
 
@@ -139,12 +146,62 @@ describe('modoGruposImposto — B25-80', () => {
     [6, '06', null, MODO_GRUPOS_IMPOSTO.somenteIbsCbs],
     [6, '07', null, MODO_GRUPOS_IMPOSTO.completo],
     [6, '08', null, MODO_GRUPOS_IMPOSTO.somenteIbsCbs],
+    // PL_010i: débito 09 (retorno por recusa parcial, by the destinatário) too.
+    [6, '09', null, MODO_GRUPOS_IMPOSTO.completo],
     // A finalidade without its tipo (B25.1-20 / B25.2-20 refuse it) is still
     // IBS/CBS only — the tipo field never widens it.
     [6, null, null, MODO_GRUPOS_IMPOSTO.somenteIbsCbs],
     [6, null, '03', MODO_GRUPOS_IMPOSTO.somenteIbsCbs],
+    // The other finalidade's tipo never widens it either.
+    [5, '09', null, MODO_GRUPOS_IMPOSTO.somenteIbsCbs],
   ] as const)('finNFe %s débito %s crédito %s → %s', (finNFe, tpNFDebito, tpNFCredito, modo) => {
     expect(modoGruposImposto({ finNFe, tpNFDebito, tpNFCredito })).toBe(modo);
+  });
+});
+
+describe('notaAjusteDispensaRtc — Ajuste SINIEF 49/2025', () => {
+  const semTipo = { tpNFDebito: null, tpNFCredito: null };
+
+  it('exempts exactly crédito 03/04/06 and débito 09', () => {
+    expect(
+      tpNFCreditoSchema.options.filter((tpNFCredito) =>
+        notaAjusteDispensaRtc({ ...semTipo, finNFe: 5, tpNFCredito }),
+      ),
+    ).toEqual(['03', '04', '06']);
+    // Not 07: it keeps the ordinary groups as well, but owes gEstornoCred.
+    expect(
+      tpNFDebitoSchema.options.filter((tpNFDebito) =>
+        notaAjusteDispensaRtc({ ...semTipo, finNFe: 6, tpNFDebito }),
+      ),
+    ).toEqual(['09']);
+  });
+
+  it('is false for every other finalidade, and for a crédito/débito without its own tipo', () => {
+    for (const { value: finNFe } of finNFeOperacaoSchema.options) {
+      expect(notaAjusteDispensaRtc({ ...semTipo, finNFe }), String(finNFe)).toBe(false);
+    }
+    // A stale tipo left on another finalidade exempts nothing.
+    expect(
+      notaAjusteDispensaRtc({
+        finNFe: 1,
+        tpNFDebito: TP_NF_DEBITO.retornoRecusaParcial,
+        tpNFCredito: TP_NF_CREDITO.retornoRecusaParcial,
+      }),
+    ).toBe(false);
+    expect(
+      notaAjusteDispensaRtc({
+        finNFe: 5,
+        tpNFDebito: TP_NF_DEBITO.retornoRecusaParcial,
+        tpNFCredito: null,
+      }),
+    ).toBe(false);
+    expect(
+      notaAjusteDispensaRtc({
+        finNFe: 6,
+        tpNFDebito: null,
+        tpNFCredito: TP_NF_CREDITO.retornoRecusaParcial,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -159,6 +216,7 @@ describe('grupoDeAjusteDoTipo — derived from the Anexo III indicators', () => 
     [6, TP_NF_DEBITO.pagamentoAntecipado, null, null],
     [6, TP_NF_DEBITO.perdaEstoque, null, G.estornoCred],
     [6, TP_NF_DEBITO.desenquadramentoSimples, null, G.ajusteCompet],
+    [6, TP_NF_DEBITO.retornoRecusaParcial, null, null],
     [5, null, TP_NF_CREDITO.multaJuros, null],
     [5, null, TP_NF_CREDITO.creditoPresumidoZfm, G.credPresIBSZFM],
     [5, null, TP_NF_CREDITO.retornoRecusaTotal, null],
@@ -211,7 +269,7 @@ describe('TP_NF_DEBITO_BLOQUEADOS — B25.1-30 (1289, NT 2025.002 v1.60)', () =>
       TP_NF_DEBITO.debitoNotaNaoProcessada,
       TP_NF_DEBITO.desenquadramentoSimples,
     ]);
-    for (const tp of ['01', '02', '04', '05', '06', '07'] as const) {
+    for (const tp of ['01', '02', '04', '05', '06', '07', '09'] as const) {
       expect(tpNFDebitoBloqueadoPelaSefaz(tp), tp).toBe(false);
     }
     expect(tpNFDebitoBloqueadoPelaSefaz(null)).toBe(false);

@@ -69,8 +69,8 @@ export const REGRA_DOCUMENTO = {
   /**
    * Policy: item references ride only with the Reforma Tributária on — except on a
    * devolução, where SEFAZ authorizes them without it (#1683) and this ERP always
-   * uses them (`devolucaoSoReferenciaNoCabecalho`), and on a crédito 06, which
-   * goes out without it (`notaAjusteDispensaRtc`) and must carry them (1038).
+   * uses them (`devolucaoSoReferenciaNoCabecalho`), and on a crédito 06 or débito
+   * 09, which go out without it (`notaAjusteDispensaRtc`) and must carry them (1038).
    */
   refItemSemReformaTributaria: 'refItemSemReformaTributaria',
   /** The referenced chave is not a 44-character chave with a valid check digit. */
@@ -91,9 +91,9 @@ export const REGRA_DOCUMENTO = {
   refItemComRefNota: 'refItemComRefNota',
   /** 1042 (VC02-07) — a nota de crédito referencing by item. */
   refItemEmNotaDeCredito: 'refItemEmNotaDeCredito',
-  /** 1038 (VC02-10) — débito 03/04 or crédito 06 without any item reference. */
+  /** 1038 (VC02-10) — débito 03/04/09 or crédito 06 without any item reference. */
   refItemAusente: 'refItemAusente',
-  /** 1038 (VC02-10) — débito 03/04 or crédito 06: this item has none while others do (per item: uncertain). */
+  /** 1038 (VC02-10) — débito 03/04/09 or crédito 06: this item has none while others do (per item: uncertain). */
   refItemAusenteNoItem: 'refItemAusenteNoItem',
   /**
    * Policy — the same chave + nItem referenced twice. It was SEFAZ's 1072
@@ -167,7 +167,10 @@ export const REGRA_DOCUMENTO = {
   cClassTribIncompativelComCredito: 'cClassTribIncompativelComCredito',
 
   // ── Policy — what this ERP emits of finNFe 5/6 ──────────────────────────
-  /** A nota de débito is an IBS/CBS document: the filial must emit the RTC. */
+  /**
+   * A nota de débito is an IBS/CBS document: the filial must emit the RTC — except
+   * for débito 09, which keeps its ordinary groups (`notaAjusteDispensaRtc`).
+   */
   notaAjusteSemReformaTributaria: 'notaAjusteSemReformaTributaria',
   /**
    * The same for a nota de crédito, except 03/04/06 (`notaAjusteDispensaRtc`).
@@ -845,8 +848,13 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
   );
   // VC02-10 is keyed on the tipo fields alone (a finNFe mismatch is B25.1/B25.2's).
   const debitoNaoProcessado = e.tpNFDebito === TP_NF_DEBITO.debitoNotaNaoProcessada;
-  const retornoParcial = e.tpNFCredito === TP_NF_CREDITO.retornoRecusaParcial;
-  if (debitoNaoProcessado || e.tpNFDebito === TP_NF_DEBITO.multaJuros || retornoParcial) {
+  const creditoRetornoParcial = e.tpNFCredito === TP_NF_CREDITO.retornoRecusaParcial;
+  const exigeReferencia =
+    debitoNaoProcessado ||
+    creditoRetornoParcial ||
+    e.tpNFDebito === TP_NF_DEBITO.multaJuros ||
+    e.tpNFDebito === TP_NF_DEBITO.retornoRecusaParcial;
+  if (exigeReferencia) {
     if (comRef.length === 0) {
       out.push(violacao(REGRA_DOCUMENTO.refItemAusente, null));
     } else {
@@ -863,15 +871,16 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
 
   // A devolução is exempt: SEFAZ authorizes its item references without the RTC,
   // and this ERP references every devolução per item (see
-  // `violacoesDaReferenciaDaDevolucao`). So is a crédito that goes out without
-  // the RTC: 06 MUST reference its items (1038), and 03/04 have their own 1042.
+  // `violacoesDaReferenciaDaDevolucao`). So is a nota that goes out without the
+  // RTC: crédito 06 and débito 09 MUST reference their items (1038), and crédito
+  // 03/04 have their own 1042.
   const devolucao = e.finNFe === FIN_NFE_OPERACAO.devolucao;
   if (!e.emitRtc && !devolucao && !notaAjusteDispensaRtc(e)) {
     out.push(violacao(REGRA_DOCUMENTO.refItemSemReformaTributaria, null));
   }
   if (e.chNFeReferenciadas.length > 0) out.push(violacao(REGRA_DOCUMENTO.refItemComRefNota, null));
   // VC02-07 — except crédito 06, which references the returned items (VC02-10).
-  if (e.finNFe === FIN_NFE_OPERACAO.credito && !retornoParcial) {
+  if (e.finNFe === FIN_NFE_OPERACAO.credito && !creditoRetornoParcial) {
     out.push(violacao(REGRA_DOCUMENTO.refItemEmNotaDeCredito, null));
   }
 
