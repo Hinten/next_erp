@@ -3261,13 +3261,28 @@ describe('TableView', () => {
       });
 
       it('warns when the resolution hit its cap instead of passing off a prefix as the answer', async () => {
-        renderWithResolver(() => Promise.resolve({ ids: ['a'], truncated: true }));
+        renderWithResolver(() => Promise.resolve({ ids: [], truncated: true }));
         await vi.waitFor(() => expect(screen.getByText(/Refine o termo/)).toBeTruthy());
+        expect(screen.getByText('Nenhum resultado entre os registros carregados.')).toBeTruthy();
+        expect(screen.queryByText('Nenhum resultado.')).toBeNull();
       });
 
-      it('surfaces a resolver failure instead of rendering an empty list', async () => {
-        renderWithResolver(() => Promise.reject(new Error('boom')));
-        await vi.waitFor(() => expect(screen.getByText('boom')).toBeTruthy());
+      it('surfaces a resolver failure and can retry the same term', async () => {
+        const resolveIds = vi
+          .fn()
+          .mockRejectedValueOnce(new Error('boom'))
+          .mockResolvedValueOnce({ ids: ['a'] });
+        renderWithResolver(resolveIds);
+        await screen.findByText('boom');
+        expect(screen.queryByText('Nenhum resultado.')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+        await vi.waitFor(() =>
+          expect(buildPipelineSpy).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.objectContaining({ idIn: ['a'] }),
+          ),
+        );
+        expect(resolveIds.mock.calls).toEqual([['MLB1'], ['MLB1']]);
       });
 
       it('re-resolves the term when the update-monitor refreshes', async () => {
