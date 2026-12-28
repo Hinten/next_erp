@@ -56,12 +56,12 @@ export const corpoAnuncioStatusLiSchema = z.strictObject({
 });
 export type CorpoAnuncioStatusLi = z.infer<typeof corpoAnuncioStatusLiSchema>;
 
-/** Its answer: the same rows as the manual price push. */
+/** Its answer: the manual price push's rows, without the key of a price send's result. */
 export const respostaAnuncioStatusLiSchema = z.object({
   contaId: z.string(),
   acao: z.string(),
   modo: z.string(),
-  listings: z.array(linhaEnvioPrecoLiSchema),
+  listings: z.array(linhaEnvioPrecoLiSchema.omit({ chaveResultado: true })),
   produtosSemEnvio: z.array(produtoSemEnvioPrecoLiSchema),
 });
 export type RespostaAnuncioStatusLi = z.infer<typeof respostaAnuncioStatusLiSchema>;

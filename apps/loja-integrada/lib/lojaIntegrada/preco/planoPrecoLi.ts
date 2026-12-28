@@ -58,9 +58,11 @@ import {
   type FormaPromoLimpaLi,
   ORIGEM_TAREFA_PRECO_LI,
   type OrigemTarefaPrecoLi,
+  type PrecosResultadoLi,
   TIPO_PRODUTO_LI,
   decidirBaixaPrecoLi,
   precoRefletidoLi,
+  valorPrecoLi,
 } from '@delfrance/schemas';
 
 import type { TipoEscritaPrecoLi } from '../core/escrita';
@@ -195,6 +197,41 @@ export function decidirEnvioPrecoLi(a: {
     sobConsulta: a.sobConsulta,
   };
   return { tipo: 'enviar', entrada, custo: corpoPrecoProdutoLi(entrada).custo };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            The compared prices                              */
+/* -------------------------------------------------------------------------- */
+
+/** The two sides of a decision, for a person to read. */
+export interface PrecosComparadosLi {
+  /** The store's, as the deciding read found them. */
+  readonly antes: PrecosResultadoLi;
+  /** The ERP's: the target. */
+  readonly alvo: PrecosResultadoLi;
+}
+
+/** A store leaf in positive centavos; `null` for an empty, a 0 or an unreadable one. */
+function centavosParaMostrarLi(leaf: unknown): number | null {
+  const lido = valorPrecoLi(leaf);
+  return typeof lido !== 'string' && lido.centavos > 0 ? lido.centavos : null;
+}
+
+/** What a decision compared (DISPLAY only: nothing is decided from it). */
+export function precosComparadosLi(
+  alvo: EnvioPrecoLi,
+  detalhe: ProdutoComPrecoDetalheLi,
+): PrecosComparadosLi {
+  return {
+    antes: {
+      cheioCentavos: centavosParaMostrarLi(detalhe.preco_cheio),
+      promocionalCentavos: centavosParaMostrarLi(detalhe.preco_promocional),
+    },
+    alvo: {
+      cheioCentavos: alvo.cheioCentavos,
+      promocionalCentavos: alvo.promo === 'limpar' ? null : alvo.promo.centavos,
+    },
+  };
 }
 
 /* -------------------------------------------------------------------------- */

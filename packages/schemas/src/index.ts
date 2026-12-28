@@ -419,6 +419,7 @@ export {
   // `horario_funcionamento` field.
   horarioWhatsappSchema,
   periodoWhatsappSchema,
+  recessoWhatsappSchema,
   // Legacy-exact codec for `Horario_Whatsapp.abertura`/`.fechamento` — the
   // business-hours editor (#528) and the #529 `estaAberto` port MUST use these
   // (never re-derive the ms by hand); byte-compatible with the Flutter wire.
@@ -455,6 +456,7 @@ export {
   type BrandShopee,
   type HorarioWhatsapp,
   type PeriodoWhatsapp,
+  type RecessoWhatsapp,
   type CredenciaisIntegracao,
   type Token6h,
   type TokenDuravel,
@@ -1855,6 +1857,8 @@ export {
   MOTIVO_PEDIDO_AMAZON,
   motivoContaAmazonSchema,
   MOTIVO_CONTA_AMAZON,
+  motivoEntregaComProblemaSchema,
+  MOTIVO_ENTREGA_COM_PROBLEMA,
   motivoPedidoContestadoLiSchema,
   MOTIVO_PEDIDO_CONTESTADO_LI,
   motivoFreteNaoSuportadoLiSchema,
@@ -1894,6 +1898,7 @@ export {
   type MotivoImportacaoParadaAmazon,
   type MotivoPedidoAmazon,
   type MotivoContaAmazon,
+  type MotivoEntregaComProblema,
   type MotivoPedidoContestadoLi,
   type MotivoFreteNaoSuportadoLi,
   type MotivoReversaoComEtiquetaLi,
@@ -2006,6 +2011,10 @@ export * from './precoErpLojaIntegrada';
 // backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './precoManualLojaIntegrada';
 
+// Admin-only / default-deny (NOT in ALL_DOMAINS): the saved result of one Loja Integrada price send,
+// and the wire contract of the route that reads it. Bare, for the reason above.
+export * from './resultadoPrecoLojaIntegrada';
+
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
 // URL slug; the description with the size chart; the photo list, its record and its decision; and one
 // canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and
@@ -2090,6 +2099,7 @@ export {
   FASE_RECONCILIACAO_ESTOQUE_AMAZON,
   LIMIAR_FEED_ESTOQUE_AMAZON,
   LIMIAR_ZERO_SEM_LINHA_ESTOQUE_AMAZON,
+  MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_ITENS_DIVERGENCIA_ESTOQUE_AMAZON,
   MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_SKUS_FEED_DELTA_ESTOQUE_AMAZON,
@@ -2291,6 +2301,7 @@ export {
   buscaInteligentePedido,
   normalizarRastreio,
   rastreioConhecido,
+  envioMercadoLivreConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';

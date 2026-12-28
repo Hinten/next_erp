@@ -22,14 +22,18 @@ import {
   mercadoLivreImportarPedidoResultSchema,
   mercadoLivreRastreioResultSchema,
   respostaAuditoriaDevolucaoSchema,
+  respostaConsultaDevolucaoSchema,
   type MercadoLivreImportarPedidoInput,
   type MercadoLivreImportarPedidoResult,
   type MercadoLivreRastreioResult,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
   type RespostaAuditoriaDevolucao,
+  type RespostaConsultaDevolucao,
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 import { filenameFromDisposition } from '@/lib/http/filenameFromDisposition';
 
 import * as wire from './wire';
@@ -714,6 +718,11 @@ export interface MercadoLivreClient {
   auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
   cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /**
+   * Ask the marketplace about a sale with NO devolução in the ERP. The backend stores
+   * nothing. A 422 `sem-devolucao-no-canal` means the marketplace shows none.
+   */
+  consultaDevolucao(input: PedidoConsultaDevolucao): Promise<RespostaConsultaDevolucao>;
   acaoPergunta(input: {
     integracaoId: string;
     conversaId: string;
@@ -1266,8 +1275,8 @@ export function createMercadoLivreClient(config: {
         wire.reclamacaoAcaoResultSchema,
         input,
       ),
-    // The two audit routes (POST): the body is exactly the shared contract's
-    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // The audit routes (POST): the body is exactly the shared contract's
+    // ids, rebuilt so an extra key on the caller's object never reaches
     // the backend's strict schema.
     auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
       call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.auditoria, respostaAuditoriaDevolucaoSchema, {
@@ -1280,6 +1289,11 @@ export function createMercadoLivreClient(config: {
         integracaoId,
         pedidoOrigemId,
         entradaId,
+      }),
+    consultaDevolucao: ({ integracaoId, pedidoOrigemId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.consulta, respostaConsultaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
       }),
     acaoPergunta: (input) =>
       call(
@@ -1387,7 +1401,14 @@ export function useMercadoLivreClient(): MercadoLivreClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_LIVRE_URL ?? DEFAULT_MERCADO_LIVRE_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_MERCADO_LIVRE_URL',
+      process.env.NEXT_PUBLIC_MERCADO_LIVRE_URL,
+      DEFAULT_MERCADO_LIVRE_URL,
+    );
+    if (baseUrl === null) return null;
     return createMercadoLivreClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

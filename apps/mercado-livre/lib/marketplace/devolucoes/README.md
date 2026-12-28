@@ -182,3 +182,17 @@ Faturamento`), and for every 2xx whether the client's OWN schema accepts the
   (a schema refusal is still `0`: that body is exactly what we wanted).
 - **What to send back** — ONLY the folder path. The files hold real buyer data:
   never paste them into an issue, a PR or a chat, and never put them in the repo.
+
+## The consulta — a sale with no devolução in the ERP
+
+A claim reaches the ERP by itself, while the devolução pedido is a person's step
+that may come days later. `devolucao/auditoria/consulta` asks ML about the sale
+alone: the same reader and verdicts, over the whole sale (there is no devolução to
+narrow a pack by), and it **stores nothing** — no incidente, no aviso, no re-check.
+The stored audit still starts with the devolução, so one return never has two.
+
+`temDevolucao` decides between "here is what ML shows" and "ML shows none" (422
+`sem-devolucao-no-canal`). `false` needs a complete claim search over order ids the
+`orderML` mirror confirms. An incomplete search is `null`, and so is one by `numero`
+(no mirror): on a pack sale that is the PACK id, so no real order was asked about.
+The window then says a return was not confirmed, and hides a half that is only waiting.
