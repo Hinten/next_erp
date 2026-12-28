@@ -7,8 +7,8 @@
  * `{ connected: false }` instead of 409. Requires PERM.metodoPagamento.read.
  * Mirrors apps/mercado-livre's `conta` route.
  *
- * Framework-free (web `Request` → `Response`): served by the App Hosting route
- * `app/api/payments/mercado-pago/conta/route.ts`, a one-line adapter.
+ * Framework-free (web `Request` → `Response`): served at
+ * `/api/payments/mercado-pago/conta` by the `mercadoPagoApi` function (`functions/src/api.ts`).
  */
 import {
   MercadoPagoReauthRequiredError,

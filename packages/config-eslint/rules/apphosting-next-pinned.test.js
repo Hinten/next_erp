@@ -63,7 +63,6 @@ const KNOWN_APPHOSTING_APPS = [
   'apps/loja-integrada',
   'apps/melhor-envio',
   'apps/mercado-livre',
-  'apps/mercado-pago',
   'apps/nfe',
   'apps/shopee',
   'apps/web',
