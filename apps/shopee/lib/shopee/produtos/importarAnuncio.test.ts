@@ -630,6 +630,22 @@ describe('importarAnuncioShopee — cada recusa vem antes da primeira escrita', 
     }
   });
 
+  it('a variação RECRIADA na Shopee retoma a linha marcada como ausente, sem uma segunda', async () => {
+    const db = new FakeDb();
+    const [filho] = semearFamiliaComCor(db, ['v-azul']);
+    await importarAnuncioShopee(deps(db), anuncioSoDeTamanho());
+    const linhas = () =>
+      Object.entries(db.store).filter(([p]) => p.startsWith(`produtos/${filho!}/variashopee/`));
+    const [caminho, linha] = linhas()[0]!;
+    Object.assign(linha!.data, { model_id: 999, modeloAusenteEm: 1_700_000_000_000 });
+
+    await importarAnuncioShopee(deps(db), anuncioSoDeTamanho());
+
+    expect(linhas().map(([p, d]) => [p, d?.data.model_id, d?.data.modeloAusenteEm])).toEqual([
+      [caminho, MODEL_A, null],
+    ]);
+  });
+
   it('`variacoes-nao-casam` — com DUAS cores recusa e não escreve NADA', async () => {
     const db = new FakeDb();
     semearFamiliaComCor(db, ['v-azul', 'v-verde']);

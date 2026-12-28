@@ -111,8 +111,11 @@ is the family that also carries its one colour) → create. ⚠️ **Create is f
 variation the ERP lacks, never for a miss**: when the family has variations and
 the model fits none because the axes differ, two fit, or its match is linked to
 another model of the conta, the whole item is refused (`variacoes-nao-casam`)
-before any write. Minting there put a DUPLICATE beside the real variation, and
+before any write. So is a model Shopee sends without readable options, and one
+whose options a free variation of an uneven family holds only in part. Minting there put a DUPLICATE beside the real variation, and
 the duplicate, not the real one, held the Shopee link and a stock of its own.
+A link marked `modeloAusenteEm` claims nothing: a variation deleted and created
+again on Shopee has a new `model_id`, and takes this listing's dead row over.
 Ordinary listings only: a native kit keeps its own scoped cascade. Every rung reads `limit(2)`, because the
 second document is the whole signal: duplicate links are resolved by
 lexically-first doc id with one log line, and nothing is ever deleted — a link
