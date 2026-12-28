@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ProdutoPrecoRow } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
@@ -163,6 +163,72 @@ describe('RecalcularPrecosScreen — progress of the calculation', () => {
     expect(screen.getByRole('status').textContent).toBe('2 / 2 produto(s) carregado(s)…');
     terminar();
     await screen.findByRole('button', { name: 'Aplicar' });
+  });
+});
+
+describe('RecalcularPrecosScreen — the apply step stops moving', () => {
+  const AVISO = 'A aplicação parou de avançar';
+  type Progresso = { done: number; total: number; sucesso: number; erro: number };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Starts an apply that never moves by itself; the test drives its progress. */
+  async function aplicarPendente() {
+    let terminar!: () => void;
+    applyMock.mockReturnValue(
+      new Promise((resolve) => {
+        terminar = () => resolve([]);
+      }),
+    );
+    render(tela);
+    escolher(ALVO, 'Varejo');
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Aplicar' }));
+    const confirmar = await screen.findByRole('button', { name: 'Confirmar' });
+    // Only now: the steps above wait on real timers.
+    vi.useFakeTimers();
+    fireEvent.click(confirmar);
+    expect(applyMock).toHaveBeenCalledTimes(1);
+    const { onProgress } = applyMock.mock.calls[0]![1] as { onProgress: (p: Progresso) => void };
+    return {
+      avancar: (done: number) => act(() => onProgress({ done, total: 2, sucesso: done, erro: 0 })),
+      terminar: () => act(async () => terminar()),
+    };
+  }
+  const passar = (ms: number) =>
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+
+  it('warns after 30 seconds without progress, and stops once it moves again', async () => {
+    const { avancar, terminar } = await aplicarPendente();
+    passar(29_999);
+    expect(screen.queryByText(AVISO)).toBeNull();
+    passar(1);
+    expect(screen.queryByText(AVISO)).not.toBeNull();
+
+    avancar(1);
+    expect(screen.queryByText(AVISO)).toBeNull();
+    // Stuck again, on a later product: it warns again.
+    passar(30_000);
+    expect(screen.queryByText(AVISO)).not.toBeNull();
+
+    await terminar();
+    expect(screen.queryByText('Recálculo concluído')).not.toBeNull();
+    expect(screen.queryByText(AVISO)).toBeNull();
+  });
+
+  it('does not warn while the apply keeps moving', async () => {
+    const { avancar } = await aplicarPendente();
+    passar(20_000);
+    avancar(1);
+    passar(20_000);
+    expect(screen.queryByText(AVISO)).toBeNull();
+    avancar(2);
+    passar(20_000);
+    expect(screen.queryByText(AVISO)).toBeNull();
   });
 });
 

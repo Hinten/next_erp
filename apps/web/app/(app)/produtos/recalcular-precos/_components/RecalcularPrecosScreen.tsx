@@ -70,6 +70,10 @@ import { AlteracoesTable } from './AlteracoesTable';
  * only still matters for the apply step's writes. */
 const COMPUTE_SLICE_SIZE = 250;
 
+/** How long the apply step may go without finishing a chunk before the screen
+ * says so. A chunk is five products and normally takes a few seconds. */
+const APLICAR_PARADO_MS = 30_000;
+
 /** What the calculation is doing now. Each step has its own message: reading
  * the kits' components can take much longer than the product pages, and a full
  * bar with the old message looked frozen. */
@@ -323,10 +327,6 @@ export function RecalcularPrecosScreen() {
   }, []);
 
   const calculo = fase.fase === 'calculando' ? progressoDoCalculo(fase) : null;
-  const pctAplicando =
-    fase.fase === 'aplicando' && fase.progress.total > 0
-      ? (fase.progress.done / fase.progress.total) * 100
-      : 0;
 
   const aplicarCount =
     fase.fase === 'pronto'
@@ -502,26 +502,56 @@ export function RecalcularPrecosScreen() {
       )}
 
       {fase.fase === 'aplicando' && (
-        <Paper withBorder p="md" radius="md">
-          <Stack gap={4}>
-            <Progress value={pctAplicando} animated />
-            <Group justify="space-between">
-              <Text size="sm" c="dimmed">
-                {fase.progress.done} / {fase.progress.total} — {fase.progress.sucesso} aplicado(s),{' '}
-                {fase.progress.erro} erro(s)
-              </Text>
-              <Button variant="subtle" color="red" onClick={() => abortRef.current?.abort()}>
-                Cancelar
-              </Button>
-            </Group>
-          </Stack>
-        </Paper>
+        <AplicandoPanel progress={fase.progress} onCancelar={() => abortRef.current?.abort()} />
       )}
 
       {fase.fase === 'concluido' && (
         <ConcluidoPanel fase={fase} onReset={handleReset} onBaixarCsv={handleBaixarCsv} />
       )}
     </Stack>
+  );
+}
+
+interface AplicandoPanelProps {
+  progress: ApplyProgress;
+  onCancelar: () => void;
+}
+
+/** The apply step's progress, with a warning once it stops moving. The ERP tabs
+ * of one browser share a single Firestore connection, run by one of them; when
+ * that tab is slow, a read can wait with no error and no time limit. */
+function AplicandoPanel({ progress, onCancelar }: AplicandoPanelProps) {
+  const { done, total, sucesso, erro } = progress;
+  // The `done` the timer ran out on, so the next finished chunk clears the
+  // warning by itself.
+  const [paradoEm, setParadoEm] = useState<number | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setParadoEm(done), APLICAR_PARADO_MS);
+    return () => clearTimeout(timer);
+  }, [done]);
+
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Stack gap={4}>
+        <Progress value={total > 0 ? (done / total) * 100 : 0} animated />
+        <Group justify="space-between">
+          <Text size="sm" c="dimmed">
+            {done} / {total} — {sucesso} aplicado(s), {erro} erro(s)
+          </Text>
+          <Button variant="subtle" color="red" onClick={onCancelar}>
+            Cancelar
+          </Button>
+        </Group>
+        {paradoEm === done && (
+          <Alert color="yellow" title="A aplicação parou de avançar">
+            Nenhum produto foi concluído nos últimos {APLICAR_PARADO_MS / 1000} segundos. Feche as
+            outras abas do ERP e mantenha esta visível. Se não voltar a avançar em cerca de um
+            minuto, recarregue a página e calcule de novo: os preços já aplicados continuam salvos.
+          </Alert>
+        )}
+      </Stack>
+    </Paper>
   );
 }
 
