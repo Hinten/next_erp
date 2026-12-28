@@ -18,10 +18,10 @@
  * says what the store holds or may hold, and lands for whoever holds the job: a dispatch that lost
  * the job still merges its facts. A DECISION (`seq`, `passo`, `estado`, the card) lands only for the
  * owner, and carries `despacho` and `atualizadoEm`; a pure fact merge carries neither, and nor does a
- * save of the typed card (`ficha`, `fichaEm`), which belongs to no run. A map is written WHOLE (an ERP
- * id may hold a dot, which a field path would split), rebuilt from the stored raw map, and a `tirar`
- * removes an entry only while it still holds the value the step judged — an entry another dispatch
- * rewrote meanwhile survives.
+ * save of the card alone (`ficha`, `fichaEm`), which never replaces a card a run may still send
+ * ({@link gravarFichaLi}). A map is written WHOLE (an ERP id may hold a dot, which a field path would
+ * split), rebuilt from the stored raw map, and a `tirar` removes an entry only while it still holds
+ * the value the step judged — an entry another dispatch rewrote meanwhile survives.
  *
  * Every stamp is in milliseconds.
  */
@@ -767,9 +767,13 @@ export async function gravarInicioAnuncioLi(
 }
 
 /**
- * Saves the card alone, for a click that starts nothing: neither a job field nor the decision stamp
+ * Saves a card alone, for a click that starts nothing: neither a job field nor the decision stamp
  * moves. With no document yet, a new one that never ran. `fichaEm` `null`: a card nobody saved, kept
  * by an unlink from the links it deletes.
+ *
+ * An `executando` run may resume, however late, and an Enviar's would send this card. The caller
+ * judges that on this very read: a refused click saves nothing there, and an unlink only where no
+ * card reads, which an Enviar's start never leaves.
  */
 export async function gravarFichaLi(
   db: Firestore,
