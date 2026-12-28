@@ -11,13 +11,13 @@ import {
 } from '@delfrance/schemas';
 
 /**
- * The listing calls of the browser client (master plan step 11).
+ * The call that pauses and shows listings (master plan step 11).
  *
  * Pinned, each with its near miss:
  *  - the WIRE: path, verb, the ID token as Bearer, and a body rebuilt BY NAME;
  *  - a body the shared schema refuses throws before the token is asked for;
  *  - every 2xx is READ against the shared contract;
- *  - each call gives up at its own deadline, and honours the signal it is given.
+ *  - it gives up at its deadline, and honours the signal it is given.
  *
  * ⚠️ No request leaves this file: every client gets an injected fetch, and the
  * base URL is an `.invalid` host.
@@ -200,19 +200,26 @@ describe('mudarStatusAnuncio — the deadline and the caller’s signal', () => 
         }),
     );
 
-  it('gives up at 120 s, which IS a network error, and not 1 ms before', async () => {
-    expect(PRAZO_ACAO_ANUNCIO_LI_MS).toBe(120_000);
-    const { c, chamadas } = quePendura();
+  it.each([
+    ['no signal', undefined],
+    ['a signal nobody aborts', { sinal: new AbortController().signal }],
+  ])(
+    'with %s: gives up at 120 s, which IS a network error, and not 1 ms before',
+    async (_caso, opcoes) => {
+      expect(PRAZO_ACAO_ANUNCIO_LI_MS).toBe(120_000);
+      const { c, chamadas } = quePendura();
 
-    const resultado = c.mudarStatusAnuncio(CORPO).catch((e: unknown) => e);
-    await vi.advanceTimersByTimeAsync(119_999);
-    expect(chamadas[0]?.init.signal?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
+      const resultado = c.mudarStatusAnuncio(CORPO, opcoes).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(chamadas[0]?.init.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(chamadas[0]?.init.signal?.aborted).toBe(true);
 
-    const err = await resultado;
-    expect(err).toBeInstanceOf(LojaIntegradaClientTempoEsgotadoError);
-    expect(err).toBeInstanceOf(LojaIntegradaClientNetworkError);
-  });
+      const err = await resultado;
+      expect(err).toBeInstanceOf(LojaIntegradaClientTempoEsgotadoError);
+      expect(err).toBeInstanceOf(LojaIntegradaClientNetworkError);
+    },
+  );
 
   it('the caller’s abort stops the request and comes back as the abort itself', async () => {
     const { c, chamadas } = quePendura();

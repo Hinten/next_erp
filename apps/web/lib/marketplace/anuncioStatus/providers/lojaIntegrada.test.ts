@@ -164,6 +164,17 @@ describe('lojaIntegradaAnuncioStatusProvider — the answer', () => {
     });
   });
 
+  it('a main product without a stored name shows the name of the produto that was selected', async () => {
+    const { rows } = await definir(
+      async () => resposta([listing({ solicitadoId: 'prod-filho-1', produtoNome: null })]),
+      {
+        produtoIds: ['prod-filho-1'],
+        nomePorProdutoId: new Map([['prod-filho-1', 'Camisa Exemplo P']]),
+      },
+    );
+    expect(rows).toStrictEqual([linha({ produtoNome: 'Camisa Exemplo P' })]);
+  });
+
   it.each([ACAO_STATUS_ANUNCIO.pausar, ACAO_STATUS_ANUNCIO.reativar])(
     '%s: ONE request with the conta, that action, the distinct ids and the signal',
     async (acao) => {
@@ -229,6 +240,22 @@ describe('lojaIntegradaAnuncioStatusProvider — a request that failed', () => {
       ['prod-a', 'nao-tentado', code, 'Frase do backend.'],
       ['prod-b', 'nao-tentado', code, 'Frase do backend.'],
     ]);
+  });
+
+  it('of every code the backend answers with, only those three mean NOT tried', async () => {
+    const naoTentados: string[] = [];
+    for (const code of Object.values(CODIGO_ERRO_LI)) {
+      const erro = new LojaIntegradaClientHttpError('Frase do backend.', 409, code);
+      const [[, outcome] = []] = await resumo(queFalha(erro));
+      if (outcome === 'nao-tentado') naoTentados.push(code);
+    }
+    expect(naoTentados.sort()).toEqual(
+      [
+        CODIGO_ERRO_LI.anuncioDesligado,
+        CODIGO_ERRO_LI.chamadasDesligadas,
+        CODIGO_ERRO_LI.tarefasDesligadas,
+      ].sort(),
+    );
   });
 
   it('NEAR-MISS: 409 for an inactive conta ⇒ a failure, still with the sentence alone', async () => {
