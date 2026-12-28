@@ -394,6 +394,38 @@ and the seven domain lanes' `push:` triggers are path-filtered, so a merge-skew 
 inside a lane-owned suite still runs nowhere on `main`. Same mechanism as #1167, one
 surface further in.
 
+## Workflows a comment can start (not lanes)
+
+`claude.yml` (`@claude`) and `claude-code-review.yml` (`!reviewbot`) trigger on
+`issue_comment` and its siblings. Those events fire for **anyone** who can write
+a comment or open an issue. `issue_comment` and `issues` run the workflow from
+the default branch with the repository's own token and secrets;
+`pull_request_review` and `pull_request_review_comment` run the pull request's
+copy, without secrets when it comes from a fork. Both files are `UNGATED` — they
+gate no pull request — so `ci-lane-gates.test.js` looks no further, and
+`comment-triggered-lanes.test.js` is what holds them:
+
+- ⚠️ **Every job sits behind an author gate**:
+  `contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), <association>)` as a
+  top-level `&&` operand of its `if:`, or a `needs:` chain to a job that has one.
+  The association is that of the author of the triggering text, read in the order
+  comment → review → issue: an `issue_comment` payload also carries the author of
+  the thread, and reading that one first lets anyone through on a thread a
+  maintainer opened. ⚠️ A downstream job inherits the gate only while a SKIPPED
+  upstream skips it too: `always()`, `!cancelled()` and `!failure()` all start a
+  job after a skip, which is what a refused author looks like.
+- ⚠️ **A pull request is checked out only at the commit the gate resolved**, on a
+  branch of this repository (`same_repo` + `head_sha`), with
+  `persist-credentials: false`. Never `refs/pull/N/head` or `gh pr checkout`: the
+  ref is resolved again at checkout time and may belong to a fork.
+- ⚠️ **They restore caches and never save one** (`actions/cache/restore`). GitHub
+  refuses a save from these runs into the default branch's cache scope — a save
+  step only logs a warning — unless `cache-mode: write` is set, so no workflow
+  may set it. That refusal is also why a cache only such a job writes is dead:
+  the two `.turbo` steps these lanes carried never saved once.
+- A workflow may name only events that test knows. A new anyone-can-fire trigger
+  (`pull_request_target`, `discussion_comment`, …) fails until it gets a rule.
+
 ## The production functions deploy (not a lane)
 
 `deploy-functions-production.yml` deploys the Cloud Functions codebases on a push
