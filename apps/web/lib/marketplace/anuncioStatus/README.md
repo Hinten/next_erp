@@ -137,7 +137,7 @@ flip (step 22), so it is **unreachable** until then: the caps answer
 - **Its rows are MAIN products**: a selected variation leads to its main
   product, and three variations of one family give one row.
 - The dialog's sentence about that queue shows only when this registry clears
-  the channel AND a selected produto names a Loja Integrada conta.
+  the channel AND a selected produto names an active Loja Integrada conta.
 
 The failure ladder and the row mapping live in
 `lib/loja-integrada/envioManual.ts`, shared with the stock and price pushes.

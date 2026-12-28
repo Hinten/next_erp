@@ -302,6 +302,7 @@ describe('"Pausar anúncios" on /produtos: the sentence about the Loja Integrada
     h.pausaLiLiberada = liberada;
     h.byId.clear();
     h.byId.set('conta-li', { tipo: INTEGRACAO_TIPO.lojaIntegrada });
+    h.byId.set('conta-li-inativa', { tipo: INTEGRACAO_TIPO.lojaIntegrada, ativo: false });
     h.byId.set('conta-shopee', { tipo: INTEGRACAO_TIPO.shopee });
     const alvos = contas.map((integracoesComProduto, i) => ({
       produtoId: `prod-${String(i)}`,
@@ -328,6 +329,7 @@ describe('"Pausar anúncios" on /produtos: the sentence about the Loja Integrada
       true,
     ],
     ['implemented, and no selected produto names one', true, [['conta-shopee']], false],
+    ['implemented, and the only one it names is inactive', true, [['conta-li-inativa']], false],
     ['implemented, and the conta it names is unknown', true, [['conta-apagada']], false],
   ])('%s', (_caso, liberada, contas, esperado) => {
     expect(mostra(liberada, contas)).toBe(esperado);

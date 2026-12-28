@@ -40,7 +40,10 @@ export function PausarAnunciosDialog({ opened, alvos, onClose }: PausarAnunciosD
   const pausaNaFilaDaLojaIntegrada =
     suporteAnuncioStatusDoCanal(INTEGRACAO_TIPO.lojaIntegrada).suportado &&
     alvos.some((alvo) =>
-      alvo.integracoesComProduto.some((id) => byId.get(id)?.tipo === INTEGRACAO_TIPO.lojaIntegrada),
+      alvo.integracoesComProduto.some((id) => {
+        const conta = byId.get(id);
+        return conta?.tipo === INTEGRACAO_TIPO.lojaIntegrada && conta.ativo !== false;
+      }),
     );
 
   return (
@@ -78,8 +81,8 @@ export function PausarAnunciosDialog({ opened, alvos, onClose }: PausarAnunciosD
             republicar não reativa — use Reativar na aba Shopee do produto. Anúncios já pausados ou
             encerrados são ignorados.
           </Text>
-          {/* Only for a run that reaches one: beside the "não implementado" warning
-              it would promise a pause that the run skips. */}
+          {/* Only for a run that reaches one: beside the "não implementado" warning,
+              or for an inactive conta, it would promise a pause that the run skips. */}
           {pausaNaFilaDaLojaIntegrada ? (
             <Text size="sm" c="dimmed" mt="xs">
               Na Loja Integrada a pausa entra na fila e leva alguns minutos.
