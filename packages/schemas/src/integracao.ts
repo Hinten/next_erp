@@ -683,6 +683,13 @@ export const tokenDuravelSchema = z
     user_id: z.number().int().nullable().default(null),
     /** `true` once Flutter/the app rotates this token; may be absent. */
     expired: z.boolean().nullable().optional(),
+    /**
+     * Who is refreshing this credential right now, and until when (ms) that claim
+     * counts — the `apps/mercado-livre` token store's refresh lease (ADR 0011).
+     * Absent on every document outside a refresh.
+     */
+    refreshLeaseOwner: z.string().nullable().optional(),
+    refreshLeaseExpiraEm: millisSinceEpoch().nullable().optional(),
   })
   .passthrough();
 export type TokenDuravel = z.infer<typeof tokenDuravelSchema>;

@@ -4,26 +4,35 @@
  * shape (#287: the migrated corpus stores the credential this way, on the same
  * ML application).
  *
- * ## Concurrency ("one wins")
- * ML refresh tokens are **single-use and rotate** on every refresh, so two
- * refreshes racing on the same `refresh_token` cannot both succeed: ML rotates
- * `RT0 → RT1` for the first caller and rejects the second's `RT0` with
- * `invalid_grant`. That single-use rotation is the arbiter (ported from the old
- * app's `api.dart`). `getOrRefreshAccessToken` layers on:
+ * ## Concurrency: one refresh at a time
+ * ML refresh tokens are **single-use and rotate** on every refresh. This store used
+ * to rely on that alone: two refreshes racing on the same `refresh_token` could not
+ * both succeed, because ML would reject the second with `invalid_grant`. It does
+ * not always. On 2026-12-25 two scheduled functions refreshed in the same second,
+ * ML answered BOTH with a new pair, only the later pair worked, and the dead one
+ * was saved last.
+ *
+ * So the refresh now runs under a **lease** stored on the credential document (ADR
+ * 0011, addendum of 2026-10: a lease is allowed around a non-idempotent external
+ * act). `getOrRefreshAccessToken` layers:
  *  - a **fast path** returning the newest still-valid token with no refresh;
- *  - a **re-check** of the newest token before POSTing (a concurrent refresh may
- *    have just landed — use it instead of refreshing again);
- *  - a **loser fallback**: if our POST loses the race (`invalid_grant` / HTTP
+ *  - **`acquireRefresh`**: one caller gets the turn; the others wait for its result
+ *    (`REFRESH_POLL_BUDGET_MS`) and use it;
+ *  - a **re-check** of the newest token once the turn is ours;
+ *  - **`commitRefresh`**: the new pair is written only if the stored
+ *    `refresh_token` is still the one we spent, so a caller whose lease ran out
+ *    cannot overwrite a newer pair;
+ *  - a **loser fallback**, kept for that same late caller: if our POST loses the race (`invalid_grant` / HTTP
  *    error), re-read the newest valid token the winner just wrote and use it —
  *    **twice**, the second time after `LOSER_REREAD_DELAY_MS`. The loser learns
  *    it lost *before* the winner finishes (rejecting a used token is cheaper for
  *    ML than minting and rotating a pair), so a single immediate re-read often
  *    beats the winner's `save()` and surfaces a spurious re-consent prompt.
  *
- * The OAuth refresh is deliberately **NOT** wrapped in a Firestore transaction:
+ * The OAuth refresh itself is deliberately **NOT** inside a Firestore transaction:
  * `runTransaction` retries its callback on contention, which would re-fire the
- * non-idempotent single-use refresh and cause spurious `invalid_grant`/rate-limit
- * failures. Firestore only ever performs plain reads/writes here.
+ * non-idempotent single-use refresh. The transactions here only take the turn,
+ * write the result and give the turn back.
  *
  * ## A stored token can be dead before its clock says so
  * `expires_in` is only what ML promised when it issued the token. ML can refuse
@@ -34,12 +43,18 @@
  * Reads always take the newest token by `expires_in`, spanning both the
  * Flutter-written docs and this app's `current` doc, so migrated legacy rows and current credentials resolve through one query.
  */
+import { randomUUID } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import { tokenDuravelCollection } from '@delfrance/data/admin/collections';
-import { isFailedPrecondition, isNotFound } from '@delfrance/data/admin/grpcErrors';
+import {
+  isFailedPrecondition,
+  isGrpcStatusError,
+  isNotFound,
+} from '@delfrance/data/admin/grpcErrors';
 import { TOKEN_DURAVEL_DOC_ID_ATUAL, type TokenDuravel } from '@delfrance/schemas';
 import {
   MercadoLivreHttpError,
+  MercadoLivreNetworkError,
   type MercadoLivreOAuthConfig,
   MercadoLivreReauthRequiredError,
   type TokenResponse,
@@ -66,6 +81,26 @@ export const REFRESH_SKEW_MS = 60_000;
  * covered is the ML round-trip plus one Firestore write, not the expiry threshold.
  */
 export const LOSER_REREAD_DELAY_MS = 250;
+
+/**
+ * How long a refresh turn counts before another caller may take it over.
+ *
+ * `REFRESH_POLL_BUDGET_MS` < this < `REFRESH_SKEW_MS`: a caller that waited its
+ * whole budget never steals a live turn, and a crashed holder is replaced while the
+ * old access token still has some life left. A holder that is merely slow can be
+ * replaced too; `commitRefresh` compares the spent `refresh_token`, so its late
+ * answer cannot overwrite the newer pair.
+ */
+export const REFRESH_LEASE_TTL_MS = 30_000;
+
+/** Clock difference tolerated between instances when judging a stored lease. */
+const REFRESH_LEASE_CLOCK_SLACK_MS = 5_000;
+
+/** Pause between two looks at a refresh somebody else is running. */
+export const REFRESH_POLL_INTERVAL_MS = 250;
+
+/** Total wait for somebody else's refresh; ML plus the write takes about 1.5 s. */
+export const REFRESH_POLL_BUDGET_MS = 5_000;
 
 /** Real timer. `GetOrRefreshOpts.sleep` replaces it so tests never wait. */
 const defaultSleep = (ms: number): Promise<void> =>
@@ -104,13 +139,52 @@ export function tokenDuravelFromResponse(resp: TokenResponse, now: number): Toke
   };
 }
 
+export type RefreshTurn =
+  /** The turn is ours: spend the newest `refresh_token`. */
+  | { readonly kind: 'acquired' }
+  /** Somebody else is refreshing. Nothing was written. */
+  | { readonly kind: 'held' }
+  /** Somebody else has just refreshed: use this token. */
+  | { readonly kind: 'fresh'; readonly token: TokenDuravel };
+
+/**
+ * The lease on this credential, or `null`. ADR 0011's wrong-way default: a corrupt
+ * lease, or one that expires further ahead than any holder could have written, is NO
+ * lease. A damaged document must never freeze an account.
+ */
+function liveLeaseOwner(cred: TokenDuravel, now: number): string | null {
+  const { refreshLeaseOwner: owner, refreshLeaseExpiraEm: expiraEm } = cred;
+  if (typeof owner !== 'string' || owner === '') return null;
+  if (typeof expiraEm !== 'number' || expiraEm <= now) return null;
+  if (expiraEm > now + REFRESH_LEASE_TTL_MS + REFRESH_LEASE_CLOCK_SLACK_MS) return null;
+  return owner;
+}
+
 export interface TokenDuravelStore {
   /** Newest token with `expires_in > cutoff` (ms since epoch), or null. */
   loadValid(cutoff: number): Promise<TokenDuravel | null>;
   /** Newest token regardless of validity (its `refresh_token` drives a refresh). */
   loadLatest(): Promise<TokenDuravel | null>;
-  /** Persist a fresh credential (initial connect / after a refresh). */
+  /**
+   * Persist the credential of a new consent. Unconditional on purpose: what the
+   * operator has just authorised wins over whatever is stored. A refresh writes
+   * through `commitRefresh` instead.
+   */
   save(fresh: TokenDuravel): Promise<TokenDuravel>;
+  /** Ask for the turn to refresh. `cutoff` is the expiry a usable token must clear. */
+  acquireRefresh(owner: string, now: number, cutoff: number): Promise<RefreshTurn>;
+  /**
+   * Write the pair ML issued for `spentRefreshToken`, which also ends the turn.
+   * Returns the credential to use: `fresh`, or the stored one when another writer
+   * already replaced the token we spent.
+   */
+  commitRefresh(
+    spentRefreshToken: string,
+    fresh: TokenDuravel,
+    cutoff: number,
+  ): Promise<TokenDuravel>;
+  /** Give the turn back after a failed refresh. No-op when it is no longer ours. */
+  releaseRefresh(owner: string): Promise<void>;
   /**
    * ML refused `rejectedToken`: mark it as expired at `now`, so the next call
    * refreshes instead of serving it again. Returns whether it was discarded.
@@ -163,15 +237,71 @@ export function createTokenDuravelStore(
     return d ? parse(d) : null;
   }
 
+  const currentRef = () => tokenDuravelCollection.docRef(db, ctx, CURRENT_DOC_ID);
+  const currentPath = tokenDuravelCollection.docPath(ctx, CURRENT_DOC_ID);
+
   return {
     loadValid: (cutoff: number) => newest(coll.where('expires_in', '>', cutoff)),
     loadLatest: () => newest(coll),
     async save(fresh: TokenDuravel): Promise<TokenDuravel> {
-      await tokenDuravelCollection
-        .docRef(db, ctx, CURRENT_DOC_ID)
-        .set(tokenDuravelCollection.parse(fresh));
+      await currentRef().set(tokenDuravelCollection.parse(fresh));
       opts.onCredentialsChanged?.();
       return fresh;
+    },
+    // Class A: every verdict comes from the one `tx.get`. Two callers reading the
+    // same version are settled by the transaction (the loser re-runs and finds the
+    // lease); a caller arriving later is stopped by the lease itself.
+    async acquireRefresh(owner, now, cutoff): Promise<RefreshTurn> {
+      const claim = tokenDuravelCollection.parseMerge({
+        refreshLeaseOwner: owner,
+        refreshLeaseExpiraEm: now + REFRESH_LEASE_TTL_MS,
+      });
+      return db.runTransaction(async (tx): Promise<RefreshTurn> => {
+        const snap = await tx.get(currentRef());
+        // Only the migrated auto-id documents exist: there is nowhere to keep a
+        // lease, and the refresh about to run creates `current`.
+        if (!snap.exists) return { kind: 'acquired' };
+        const stored = tokenDuravelCollection.parseRead(snap.data(), currentPath);
+        if (stored.expires_in > cutoff) return { kind: 'fresh', token: stored };
+        const holder = liveLeaseOwner(stored, now);
+        if (holder !== null && holder !== owner) return { kind: 'held' };
+        tx.update(currentRef(), claim);
+        return { kind: 'acquired' };
+      });
+    },
+    // Class C: the pair comes from the network, so it cannot be re-derived here. The
+    // guard is the IDENTITY of the token it was bought with, never a clock.
+    async commitRefresh(spentRefreshToken, fresh, cutoff): Promise<TokenDuravel> {
+      const written = tokenDuravelCollection.parse(fresh);
+      const winner = await db.runTransaction(async (tx): Promise<TokenDuravel> => {
+        const snap = await tx.get(currentRef());
+        if (snap.exists) {
+          const stored = tokenDuravelCollection.parseRead(snap.data(), currentPath);
+          // `expires_in > cutoff` too: when the token we spent came from a migrated
+          // auto-id document, `current` is just an older credential to replace.
+          if (stored.refresh_token !== spentRefreshToken && stored.expires_in > cutoff) {
+            return stored;
+          }
+        }
+        // A full overwrite: it also drops the lease fields.
+        tx.set(currentRef(), written);
+        return fresh;
+      });
+      opts.onCredentialsChanged?.();
+      return winner;
+    },
+    // Class A: clears the lease only when the stored one is still ours.
+    async releaseRefresh(owner): Promise<void> {
+      const clear = tokenDuravelCollection.parseMerge({
+        refreshLeaseOwner: null,
+        refreshLeaseExpiraEm: null,
+      });
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(currentRef());
+        if (!snap.exists) return;
+        const stored = tokenDuravelCollection.parseRead(snap.data(), currentPath);
+        if (stored.refreshLeaseOwner === owner) tx.update(currentRef(), clear);
+      });
     },
     async discardRejected(rejectedToken: string, now: number): Promise<boolean> {
       const snap = await coll
@@ -271,6 +401,10 @@ export async function getOrRefreshAccessTokenWithExpiry(
   const valid = await store.loadValid(cutoff);
   if (valid) return accessTokenWithExpiry(valid);
 
+  const owner = randomUUID();
+  const winner = await waitForTurn(store, owner, now, cutoff, sleep);
+  if (winner) return accessTokenWithExpiry(winner);
+
   const latest = await store.loadLatest();
   if (!latest) {
     throw new MercadoLivreReauthRequiredError(
@@ -280,30 +414,73 @@ export async function getOrRefreshAccessTokenWithExpiry(
   }
   // A concurrent refresh may have landed between the fast path and this read —
   // honor it instead of POSTing again.
-  if (latest.expires_in > cutoff) return accessTokenWithExpiry(latest);
+  if (latest.expires_in > cutoff) {
+    await giveTurnBack(store, owner);
+    return accessTokenWithExpiry(latest);
+  }
 
+  let resp: TokenResponse;
   try {
-    const resp = await refresh(config, latest.refresh_token);
-    const fresh = tokenDuravelFromResponse(resp, now);
-    await store.save(fresh);
-    return accessTokenWithExpiry(fresh);
+    resp = await refresh(config, latest.refresh_token);
   } catch (err) {
-    // We lost the single-use race: another instance of this app already
-    // rotated the token, so our POST got invalid_grant / an HTTP error. The
-    // winner just wrote a fresh token — re-read and use it. Only re-raise when
-    // there is genuinely no valid credential.
+    // First of all, so the callers waiting for us do not wait for the lease to
+    // expire. Any failure, a bug included: the turn is over either way.
+    await giveTurnBack(store, owner);
+    // Another instance may have rotated the token after our lease ran out, so our
+    // POST got invalid_grant / an HTTP error. That winner just wrote a fresh token:
+    // re-read and use it. Only re-raise when there is genuinely no valid credential.
     if (err instanceof MercadoLivreReauthRequiredError || err instanceof MercadoLivreHttpError) {
       // Two reads, not one. The first costs nothing when the winner's write has
       // already landed; the second covers the likelier ordering, where it had
       // not — our rejection came back before the winner finished minting. The
       // cutoff stays the PRE-POST value: conservative (the winner's token must
       // clear the full skew measured from the original `now`) and deterministic.
-      const winner = await store.loadValid(cutoff);
-      if (winner) return accessTokenWithExpiry(winner);
+      const early = await store.loadValid(cutoff);
+      if (early) return accessTokenWithExpiry(early);
       await sleep(LOSER_REREAD_DELAY_MS);
       const late = await store.loadValid(cutoff);
       if (late) return accessTokenWithExpiry(late);
     }
     throw err;
+  }
+  const fresh = tokenDuravelFromResponse(resp, now);
+  return accessTokenWithExpiry(await store.commitRefresh(latest.refresh_token, fresh, cutoff));
+}
+
+/**
+ * Wait until the refresh turn is ours (`null`) or somebody else's refresh produced a
+ * usable token. When the budget runs out while the turn is still taken, it fails as a
+ * NETWORK error: nothing is wrong with the credential, every caller already treats
+ * that class as "try again", and asking the operator to reconnect would be false.
+ */
+async function waitForTurn(
+  store: TokenDuravelStore,
+  owner: string,
+  now: number,
+  cutoff: number,
+  sleep: (ms: number) => Promise<void>,
+): Promise<TokenDuravel | null> {
+  for (let waited = 0; ; waited += REFRESH_POLL_INTERVAL_MS) {
+    const turn = await store.acquireRefresh(owner, now + waited, cutoff);
+    if (turn.kind === 'fresh') return turn.token;
+    if (turn.kind === 'acquired') return null;
+    if (waited >= REFRESH_POLL_BUDGET_MS) {
+      throw new MercadoLivreNetworkError(
+        'O token do Mercado Livre está sendo renovado por outro processo. Tente novamente.',
+      );
+    }
+    await sleep(REFRESH_POLL_INTERVAL_MS);
+  }
+}
+
+/** Release after a failure, never hiding that failure behind a Firestore one. */
+async function giveTurnBack(store: TokenDuravelStore, owner: string): Promise<void> {
+  try {
+    await store.releaseRefresh(owner);
+  } catch (err) {
+    if (!isGrpcStatusError(err)) throw err;
+    console.warn('[mercado-livre] renovação do token: falha ao liberar a vez; ela vence sozinha', {
+      grpcCode: err.code,
+    });
   }
 }

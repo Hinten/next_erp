@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   MercadoLivreHttpError,
+  MercadoLivreNetworkError,
   type MercadoLivreOAuthConfig,
   MercadoLivreReauthRequiredError,
   type TokenResponse,
@@ -9,6 +10,11 @@ import type { TokenDuravel } from '@delfrance/schemas';
 
 import {
   LOSER_REREAD_DELAY_MS,
+  REFRESH_LEASE_TTL_MS,
+  REFRESH_POLL_BUDGET_MS,
+  REFRESH_POLL_INTERVAL_MS,
+  REFRESH_SKEW_MS,
+  type RefreshTurn,
   type TokenDuravelStore,
   getOrRefreshAccessToken,
   getOrRefreshAccessTokenWithExpiry,
@@ -48,17 +54,43 @@ const RESP: TokenResponse = {
 /**
  * Configurable in-memory store. `validSeq` feeds successive `loadValid` calls
  * (fast path, then the loser re-read); `latest` is what `loadLatest` returns
- * (the token whose refresh_token drives a refresh).
+ * (the token whose refresh_token drives a refresh). `turns` feeds successive
+ * `acquireRefresh` calls; past its end (and by default) the turn is ours.
  */
 function fakeStore(opts: {
   valid?: TokenDuravel | null;
   validSeq?: (TokenDuravel | null)[];
   latest?: TokenDuravel | null;
-}): TokenDuravelStore & { persisted: TokenDuravel[] } {
+  turns?: RefreshTurn[];
+}): TokenDuravelStore & {
+  persisted: TokenDuravel[];
+  spent: string[];
+  askedAt: number[];
+  released: string[];
+} {
   const persisted: TokenDuravel[] = [];
+  const spent: string[] = [];
+  const askedAt: number[] = [];
+  const released: string[] = [];
   let i = 0;
+  let turn = 0;
   return {
     persisted,
+    spent,
+    askedAt,
+    released,
+    async acquireRefresh(_owner, now) {
+      askedAt.push(now);
+      return opts.turns?.[turn++] ?? { kind: 'acquired' };
+    },
+    async commitRefresh(spentRefreshToken, fresh) {
+      spent.push(spentRefreshToken);
+      persisted.push(fresh);
+      return fresh;
+    },
+    async releaseRefresh(owner) {
+      released.push(owner);
+    },
     async loadValid() {
       if (opts.validSeq) return opts.validSeq[i++] ?? null;
       return opts.valid ?? null;
@@ -234,6 +266,109 @@ describe('getOrRefreshAccessToken', () => {
       ).rejects.toBe(dead);
       expect(sleep).toHaveBeenCalledExactlyOnceWith(LOSER_REREAD_DELAY_MS);
     });
+  });
+});
+
+describe('getOrRefreshAccessToken — one refresh at a time', () => {
+  const EXPIRED = tok({ access_token: 'dead', refresh_token: 'RT0', expires_in: NOW - 1 });
+  const held: RefreshTurn = { kind: 'held' };
+
+  it('keeps the budget below the lease and the lease below the refresh margin', () => {
+    expect(REFRESH_POLL_BUDGET_MS).toBeLessThan(REFRESH_LEASE_TTL_MS);
+    expect(REFRESH_LEASE_TTL_MS).toBeLessThan(REFRESH_SKEW_MS);
+  });
+
+  it("waits for somebody else's refresh and uses its token without a POST", async () => {
+    const refresh = vi.fn(async () => RESP);
+    const sleep = vi.fn(async () => undefined);
+    const store = fakeStore({
+      latest: EXPIRED,
+      turns: [held, held, { kind: 'fresh', token: tok({ access_token: 'theirs' }) }],
+    });
+
+    const at = await getOrRefreshAccessToken(store, config, { now: NOW, refresh, sleep });
+
+    expect(at).toBe('theirs');
+    expect(refresh).not.toHaveBeenCalled();
+    expect(sleep.mock.calls).toEqual([[REFRESH_POLL_INTERVAL_MS], [REFRESH_POLL_INTERVAL_MS]]);
+    // The clock moves with the wait, so an abandoned lease is seen to expire.
+    expect(store.askedAt).toEqual([
+      NOW,
+      NOW + REFRESH_POLL_INTERVAL_MS,
+      NOW + 2 * REFRESH_POLL_INTERVAL_MS,
+    ]);
+  });
+
+  it('takes the turn when the other refresh gives it back', async () => {
+    const refresh = vi.fn(async () => RESP);
+    const store = fakeStore({ latest: EXPIRED, turns: [held, { kind: 'acquired' }] });
+
+    const at = await getOrRefreshAccessToken(store, config, {
+      now: NOW,
+      refresh,
+      sleep: async () => undefined,
+    });
+
+    expect(at).toBe('AT2');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(config, 'RT0');
+    expect(store.spent).toEqual(['RT0']);
+  });
+
+  it('gives up as a NETWORK error, never as "reconnect the account"', async () => {
+    const refresh = vi.fn(async () => RESP);
+    const sleep = vi.fn(async () => undefined);
+    const store = fakeStore({ latest: EXPIRED, turns: Array.from({ length: 100 }, () => held) });
+
+    await expect(
+      getOrRefreshAccessToken(store, config, { now: NOW, refresh, sleep }),
+    ).rejects.toBeInstanceOf(MercadoLivreNetworkError);
+
+    expect(refresh).not.toHaveBeenCalled();
+    expect(sleep).toHaveBeenCalledTimes(REFRESH_POLL_BUDGET_MS / REFRESH_POLL_INTERVAL_MS);
+  });
+
+  it('gives the turn back when the refresh fails, before the loser fallback waits', async () => {
+    const store = fakeStore({ latest: EXPIRED });
+    const failure = new MercadoLivreReauthRequiredError('refresh_failed', 'invalid_grant');
+    const sleep = vi.fn(async () => {
+      expect(store.released).toHaveLength(1);
+    });
+
+    await expect(
+      getOrRefreshAccessToken(store, config, {
+        now: NOW,
+        sleep,
+        refresh: async () => {
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(store.released).toHaveLength(1);
+  });
+
+  it("a Firestore failure while giving the turn back does not hide ML's error", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const failure = new MercadoLivreReauthRequiredError('refresh_failed', 'invalid_grant');
+    const store: TokenDuravelStore = {
+      ...fakeStore({ latest: EXPIRED }),
+      releaseRefresh: async () => {
+        throw Object.assign(new Error('unavailable'), { code: 14 });
+      },
+    };
+
+    await expect(
+      getOrRefreshAccessToken(store, config, {
+        now: NOW,
+        sleep: async () => undefined,
+        refresh: async () => {
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
 

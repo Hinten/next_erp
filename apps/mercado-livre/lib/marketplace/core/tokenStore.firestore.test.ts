@@ -7,8 +7,8 @@
  * test telling itself what the race looked like, and the Firestore-backed store
  * that has to actually produce it (`createTokenDuravelStore`) has no test at
  * all. This file covers exactly that gap and nothing else: the store's real
- * query/write semantics, and the "one wins" convergence driven by real write
- * latency rather than a scripted array.
+ * query/write semantics, and the "one refresh at a time" turn under real
+ * transactions rather than a scripted array.
  *
  * Deliberately NOT re-tested here (tokenStore.test.ts owns them, with no
  * Firestore needed): `tokenDuravelFromResponse` mapping, the fast path, the
@@ -38,9 +38,9 @@ import {
 import { getAdminFirestore } from '@/lib/firebase/admin';
 
 import {
+  REFRESH_LEASE_TTL_MS,
   REFRESH_SKEW_MS,
   REJECTED_TOKEN_MIN_AGE_MS,
-  type TokenDuravelStore,
   createTokenDuravelStore,
   getOrRefreshAccessToken,
 } from './tokenStore';
@@ -242,94 +242,157 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
     });
   });
 
-  it('A7: two concurrent refreshes — the loser converges on the winner’s committed token', async () => {
+  it('A7: two concurrent refreshes — ONE request to ML, and both callers get its token', async () => {
     const integracaoId = newIntegracaoId();
     const db = getAdminFirestore();
-
     await createTokenDuravelStore(db, integracaoId).save(
       tok({ access_token: 'AT-stale', refresh_token: 'RT-0', expires_in: NOW - 1 }),
     );
 
-    // A rendezvous on top of Promise.all. `Promise.all` only guarantees both
-    // calls START; in principle racer A could finish end-to-end during racer
-    // B's first `loadValid`, leaving B on the fast path having never refreshed.
-    // Measured, that does NOT currently happen — both calls issue their first
-    // await in the same tick and every step is I/O, so they interleave for
-    // free (removing this line keeps the suite green). It is kept because the
-    // property we depend on is then a scheduling accident: the barrier makes
-    // the overlap a guarantee rather than an observation, so a future change
-    // in await shape cannot quietly turn this into a serial test that still
-    // passes. The `toHaveBeenCalledTimes(2)` below is what would catch that —
-    // verified by forcing serialization, which fails it with 1.
-    let arrived = 0;
-    let releaseBoth!: () => void;
-    const bothArrived = new Promise<void>((resolve) => {
-      releaseBoth = resolve;
+    // What ML really did on 2026-12-25: every POST of the same refresh_token is
+    // accepted, each with its own pair, and only the last pair issued works. So a
+    // second POST is the bug itself, not a harmless loser.
+    let releaseMl!: () => void;
+    const mlAnswers = new Promise<void>((resolve) => {
+      releaseMl = resolve;
     });
-
-    let markWinnerSaved!: () => void;
-    const winnerSaved = new Promise<void>((resolve) => {
-      markWinnerSaved = resolve;
-    });
-
+    let issued = 0;
     const refresh = vi.fn(async (_cfg: MercadoLivreOAuthConfig, refreshToken: string) => {
-      const turn = ++arrived;
-      if (arrived === 2) releaseBoth();
-      await bothArrived;
-      // ML's single-use rotation IS the arbiter: whoever POSTs the token first
-      // rotates it, and the other one gets invalid_grant back.
-      if (turn === 1) {
-        expect(refreshToken).toBe('RT-0');
-        return tokenResponse();
-      }
-      throw new MercadoLivreReauthRequiredError(
-        'refresh_failed',
-        'invalid_grant — refresh_token já utilizado',
-      );
+      expect(refreshToken).toBe('RT-0');
+      issued += 1;
+      const n = issued;
+      // Both callers are here: nobody is waiting, so nobody would release ML.
+      if (n === 2) releaseMl();
+      await mlAnswers;
+      return tokenResponse({ access_token: `AT-${n}`, refresh_token: `RT-${n}` });
     });
+    // ML answers only after the OTHER caller was told to wait, so the overlap is a
+    // fact of this test and not a matter of scheduling.
+    const sleep = vi.fn(async () => {
+      releaseMl();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const opts = { now: NOW, refresh, sleep };
 
-    /** The REAL store; only `save` is observed, so the write itself is real. */
-    function observedStore(): TokenDuravelStore {
-      const real = createTokenDuravelStore(db, integracaoId);
-      return {
-        loadValid: (cutoff) => real.loadValid(cutoff),
-        loadLatest: () => real.loadLatest(),
-        deleteAll: () => real.deleteAll(),
-        discardRejected: (rejected, at) => real.discardRejected(rejected, at),
-        async save(fresh) {
-          const saved = await real.save(fresh);
-          markWinnerSaved();
-          return saved;
-        },
-      };
-    }
-
-    // The loser's backoff waits on the winner's ACTUAL commit instead of a
-    // 250 ms wall-clock guess — a happens-before edge, not a race with CI load.
-    // (A real timer here is the classic "green standalone, red under turbo"
-    // flake; a no-op sleep is the same bug inverted.)
-    const opts = { now: NOW, refresh, sleep: () => winnerSaved };
-
-    const [a, b] = await Promise.all([
-      getOrRefreshAccessToken(observedStore(), config, opts),
-      getOrRefreshAccessToken(observedStore(), config, opts),
+    const tokens = await Promise.all([
+      getOrRefreshAccessToken(createTokenDuravelStore(db, integracaoId), config, opts),
+      getOrRefreshAccessToken(createTokenDuravelStore(db, integracaoId), config, opts),
     ]);
 
-    // THE discriminating assertion: if the two calls serialized, the second
-    // would have hit the fast path and this would be 1. Without it the rest of
-    // this test passes without ever having raced.
-    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(tokens).toEqual(['AT-1', 'AT-1']);
+    const stored = (await rawColl(integracaoId).doc('current').get()).data();
+    expect(stored).toMatchObject({ access_token: 'AT-1', refresh_token: 'RT-1' });
+    // The commit is a full overwrite: no lease survives it.
+    expect(stored).not.toHaveProperty('refreshLeaseOwner');
+    expect(stored).not.toHaveProperty('refreshLeaseExpiraEm');
+  });
 
-    // Both callers end up on the winner's token — nobody is handed a dead one.
-    expect(a).toBe('AT-fresh');
-    expect(b).toBe('AT-fresh');
+  describe('A11: the refresh turn', () => {
+    const stale = tok({ access_token: 'AT-stale', refresh_token: 'RT-0', expires_in: NOW - 1 });
 
-    // And the winner's rotation is what is actually in Firestore.
-    const stored = await rawColl(integracaoId).doc('current').get();
-    expect(stored.exists).toBe(true);
-    expect(stored.data()).toMatchObject({
-      access_token: 'AT-fresh',
-      refresh_token: 'RT-rotated',
+    async function comCredencial(lease: Record<string, unknown> = {}) {
+      const integracaoId = newIntegracaoId();
+      const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
+      await rawColl(integracaoId)
+        .doc('current')
+        .set({ ...stale, ...lease });
+      const current = async () => (await rawColl(integracaoId).doc('current').get()).data();
+      return { integracaoId, store, current };
+    }
+
+    it('only one of many simultaneous callers gets it', async () => {
+      const { store, current } = await comCredencial();
+      const donos = ['a', 'b', 'c', 'd'];
+
+      const turns = await Promise.all(donos.map((o) => store.acquireRefresh(o, NOW, CUTOFF)));
+
+      const vencedores = donos.filter((_, i) => turns[i]?.kind === 'acquired');
+      expect(vencedores).toHaveLength(1);
+      expect(turns.filter((t) => t.kind === 'held')).toHaveLength(3);
+      expect(await current()).toMatchObject({
+        refreshLeaseOwner: vencedores[0],
+        refreshLeaseExpiraEm: NOW + REFRESH_LEASE_TTL_MS,
+      });
+    });
+
+    it('can be taken over exactly when the lease expires, never before', async () => {
+      const { store } = await comCredencial({
+        refreshLeaseOwner: 'parado',
+        refreshLeaseExpiraEm: NOW + 1_000,
+      });
+      expect((await store.acquireRefresh('novo', NOW + 999, CUTOFF)).kind).toBe('held');
+      expect((await store.acquireRefresh('novo', NOW + 1_000, CUTOFF)).kind).toBe('acquired');
+    });
+
+    it.each([
+      ['no owner', { refreshLeaseOwner: null, refreshLeaseExpiraEm: NOW + 10_000 }],
+      ['no expiry', { refreshLeaseOwner: 'x', refreshLeaseExpiraEm: null }],
+      [
+        'an expiry no holder could have written',
+        { refreshLeaseOwner: 'x', refreshLeaseExpiraEm: NOW + 3_600_000 },
+      ],
+    ])('reads a damaged lease (%s) as no lease', async (_nome, lease) => {
+      const { store } = await comCredencial(lease);
+      expect((await store.acquireRefresh('novo', NOW, CUTOFF)).kind).toBe('acquired');
+    });
+
+    it('hands over the token a refresh has just written instead of the turn', async () => {
+      const { store } = await comCredencial();
+      await store.save(tok({ access_token: 'AT-new' }));
+      expect(await store.acquireRefresh('novo', NOW, CUTOFF)).toMatchObject({
+        kind: 'fresh',
+        token: { access_token: 'AT-new' },
+      });
+    });
+
+    it('a late holder cannot overwrite the newer pair', async () => {
+      const { store, current } = await comCredencial();
+      // Somebody took over and committed while this caller was still waiting for ML.
+      await store.commitRefresh(
+        'RT-0',
+        tok({ access_token: 'AT-B', refresh_token: 'RT-B' }),
+        CUTOFF,
+      );
+
+      const used = await store.commitRefresh(
+        'RT-0',
+        tok({ access_token: 'AT-A', refresh_token: 'RT-A' }),
+        CUTOFF,
+      );
+
+      expect(used.access_token).toBe('AT-B');
+      expect(await current()).toMatchObject({ access_token: 'AT-B', refresh_token: 'RT-B' });
+    });
+
+    it('replaces an older `current` when the spent token came from a migrated document', async () => {
+      const { integracaoId, store, current } = await comCredencial();
+      await rawColl(integracaoId).add(
+        tok({ access_token: 'AT-flutter', refresh_token: 'RT-flutter', expires_in: NOW + 1_000 }),
+      );
+      const refresh = vi.fn(async () => tokenResponse());
+
+      expect(await getOrRefreshAccessToken(store, config, { now: NOW, refresh })).toBe('AT-fresh');
+
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(config, 'RT-flutter');
+      expect(await current()).toMatchObject({ access_token: 'AT-fresh' });
+    });
+
+    it('is given back by its holder only', async () => {
+      const { store, current } = await comCredencial();
+      await store.acquireRefresh('dono', NOW, CUTOFF);
+
+      await store.releaseRefresh('outro');
+      expect((await store.acquireRefresh('novo', NOW, CUTOFF)).kind).toBe('held');
+
+      await store.releaseRefresh('dono');
+      expect(await current()).toMatchObject({
+        refresh_token: 'RT-0',
+        refreshLeaseOwner: null,
+        refreshLeaseExpiraEm: null,
+      });
+      expect((await store.acquireRefresh('novo', NOW, CUTOFF)).kind).toBe('acquired');
     });
   });
 
@@ -338,11 +401,9 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
     const store = createTokenDuravelStore(getAdminFirestore(), integracaoId);
 
     // `save` is a bare `.set()` on a fixed doc id: no transaction, no
-    // `lastUpdateTime` precondition, last writer wins. That is deliberate —
-    // `runTransaction` retries its callback on contention, which would re-fire
-    // the NON-IDEMPOTENT single-use refresh. This pins the absence so that
-    // adding a precondition later fails here loudly instead of silently
-    // re-POSTing rotations in production.
+    // `lastUpdateTime` precondition, last writer wins. That is deliberate: it
+    // stores a NEW CONSENT, and what the operator has just authorised must win
+    // over whatever is there. A refresh writes through `commitRefresh`.
     await Promise.all([
       store.save(tok({ access_token: 'AT-a', refresh_token: 'RT-a' })),
       store.save(tok({ access_token: 'AT-b', refresh_token: 'RT-b' })),

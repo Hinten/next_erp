@@ -181,6 +181,8 @@ const INVENTARIO = {
     'Two sites, both class A by construction. `:97` calls `apply(current)` on the `tx.get` snapshot; `:125` reads every path up front (JS SDK: all reads before the first write) and calls `apply(docs)` on that map. The multi-doc port now also protects pagamento edits (only patch keys are compared against their baseline) and deletes (the entire confirmed baseline is compared); both decisions are re-derived from the tx-fresh map before any update/delete. The port shape is what makes a stale closure unrepresentable.',
   'apps/web/app/(app)/configuracoes/ia/_components/ConfigIaPanel.tsx':
     'Tier 3. Re-reads the config, compares it against what the form was seeded with and throws `ConfigIaConflictError` on divergence; the write is `{...fresh, ...next}`, so untouched fields come from the tx-fresh doc.',
+  'apps/mercado-livre/lib/marketplace/core/tokenStore.ts':
+    'MIXED, filed here. THREE sites, one per phase of a leased refresh (ADR 0011, addendum of 2026-10; the refresh POST itself is outside every transaction). `acquireRefresh` is class **A**: absent / fresh / held / acquired all come from the one `tx.get`. `commitRefresh` is class **C**: the pair comes from the network, and the named guard is an IDENTITY one — the stored `refresh_token` must still be the one spent, otherwise the stored valid credential wins. `releaseRefresh` is class **A**: it clears the lease only while the stored owner is still ours. The lease expires (30 s), is never renewed, and reads as none when corrupt or too far ahead.',
   'apps/mercado-livre/lib/marketplace/conta/testUserStore.ts':
     'One site (`put`), class A, and it exists to make an overwrite UNREPRESENTABLE rather than merely unreached. The pair bootstrap writes the ML test user at the bare role doc id; the value it protects is a password ML shows once and never reissues, so a lost write here is unrecoverable in the strongest sense in this repo. It was a bare `set`, safe only by the argument that `reutilizavel` had just read the role as absent — an argument outside the write, one refactor from being false. The guard is now re-derived from the write’s own `tx.get`: an existing document holding a DIFFERENT `id` throws `ML_USUARIO_TESTE_DUPLICADO` (tier 3, and the route turns it into a 409), while the SAME `id` re-writes identical content, which is what keeps a partial pair re-run idempotent. ⚠️ `parseRead` is soft — an unparseable document comes back raw, so `id` may be absent and the comparison fails; that is the safe direction, since a document we cannot read is one we must not replace. The additional mint takes the other route entirely (`create` at `${role}-${mlUserId}`, tier 0 — no read, nothing to race), so neither writer can land on the other’s document.',
   'apps/mercado-livre/lib/marketplace/pedidos/orderImport.ts':
@@ -324,8 +326,6 @@ const INVENTARIO = {
   // ---- Comment only — no transaction here ---------------------------------
   'apps/functions/src/pedidos/reconciliarPagamentoPedido.ts':
     'Comment only — explains why the client sums pagamentos outside the transaction and the admin copy does not.',
-  'apps/mercado-livre/lib/marketplace/core/tokenStore.ts':
-    'Comment only — records why the token refresh is NOT a transaction (a retried callback would re-fire the single-use refresh_token).',
   'apps/mercado-pago/lib/payments/mercadoPago.ts':
     'Comment only — same reasoning for the Mercado Pago refresh.',
   'packages/integrations/freight-br/src/melhor-envio/token-store.ts':
