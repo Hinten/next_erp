@@ -561,7 +561,10 @@ const FRASE_SEM_PAR = {
   'tipos-de-opcao-diferentes':
     'os tipos de opção (tamanho, cor…) da Shopee e do ERP são diferentes, ou falta a opção no ERP',
   'mais-de-uma-candidata': 'mais de uma variação do ERP serve para a mesma variação da Shopee',
-  'ja-vinculada': 'a variação do ERP já está vinculada a outra variação da Shopee',
+  'ja-vinculada':
+    'a variação do ERP já está vinculada a outra variação da Shopee (se ela não existe mais, use ' +
+    '“Reverificar” no anúncio e importe de novo)',
+  'sem-opcoes': 'a Shopee não informou as opções (tamanho, cor…) de uma variação',
 } as const satisfies Record<MotivoSemPar, string>;
 
 /* -------------------------------------------------------------------------- */

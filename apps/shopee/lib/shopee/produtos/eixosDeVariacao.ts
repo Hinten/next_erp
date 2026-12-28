@@ -22,6 +22,13 @@
  *   the other lacks, even at one option each (they may be the same colour axis
  *   under two grupos, holding two different colours); no axis in common at all.
  *
+ * ## A family that is uneven INSIDE
+ *
+ * {@link compararEixos} pools a whole side, so `{P, Verde}` + `{M}` has the same
+ * axes as `{P, Verde}` + `{M, Verde}` and the exact rung misses `{M, Verde}`.
+ * {@link umaCombinacaoContemAOutra} is what tells that miss from a new variation.
+ * It only ever REFUSES, never links: `{M}` may be a green M or one nobody filled in.
+ *
  * The pairs and near-misses are pinned in `eixosDeVariacao.test.ts`.
  */
 import { parseFakePath, sameCombo } from '@delfrance/schemas';
@@ -84,4 +91,11 @@ export function mesmaCombinacaoSemEixos(
     uids.filter((uid) => !eixos.has(parseFakePath(uid)?.grupoId ?? ''));
   const restoA = sem(a);
   return restoA.length > 0 && sameCombo(restoA, sem(b));
+}
+
+/** Is one combination the other with options MISSING? Equal ones, and an empty one, are not. */
+export function umaCombinacaoContemAOutra(a: Combinacao, b: Combinacao): boolean {
+  if (a.length === b.length) return false;
+  const [menor, maior] = a.length < b.length ? [a, b] : [b, a];
+  return menor.length > 0 && menor.every((uid) => maior.some((outro) => sameCombo([uid], [outro])));
 }

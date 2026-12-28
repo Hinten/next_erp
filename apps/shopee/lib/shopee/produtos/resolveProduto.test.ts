@@ -568,9 +568,10 @@ describe('os irmãos são lidos uma única vez, e só quando servem', () => {
     expect(consultasDeIrmaos(db)).toHaveLength(0);
   });
 
-  it('modelo sem combinação ⇒ os irmãos nem são lidos', async () => {
+  it('modelo sem combinação, mas já vinculado ⇒ os irmãos nem são lidos', async () => {
     const db = new FakeDb();
     semearProduto(db, 'prod-filho', { paiId: PAI, sku: null, variacoesUid: ['a'] });
+    semearLinkDaVariacao(db, { produtoId: 'prod-filho' });
 
     await resolverFilhosDaListagem(asDb(db), INTEGRACAO, PAI, true, [modelo()], [combo()], null);
     expect(consultasDeIrmaos(db)).toHaveLength(0);
@@ -675,10 +676,6 @@ describe('resolverFilhosDaListagem — degrau 4: um eixo de UMA opção não sep
     const db = new FakeDb();
     semear(db, { 'f-p': [P], 'f-pv': [P, VERDE] });
 
-    const rs = await resolver(db, [[P, AZUL]]);
-    // `cor` está dos dois lados: comparada, e azul ≠ verde — uma combinação nova.
-    expect(motivos(rs)).toEqual([null]);
-
     const semCor = await resolver(db, [[P]]);
     // O exato vence antes do degrau fraco.
     expect(ids(semCor)).toEqual(['f-p']);
@@ -747,6 +744,134 @@ describe('resolverFilhosDaListagem — degrau 4: um eixo de UMA opção não sep
     ]);
     expect(ids(rs)).toEqual(['f-p', 'f-m', null]);
     expect(motivos(rs)).toEqual([null, null, null]);
+  });
+
+  it('⛔ família IRREGULAR: um filho livre com só PARTE das opções recusa, não cria ao lado', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-pv': [P, VERDE], 'f-m': [M] });
+
+    const rs = await resolver(db, [
+      [P, VERDE],
+      [M, VERDE],
+      [G, VERDE],
+    ]);
+    expect(ids(rs)).toEqual(['f-pv', null, null]);
+    // NEAR-MISS: o G não cabe em nenhum filho livre — é novo de verdade.
+    expect(motivos(rs)).toEqual([null, 'tipos-de-opcao-diferentes', null]);
+  });
+
+  it('NEAR-MISS: o filho incompleto que JÁ é de outro modelo não recusa o novo', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-pv': [P, VERDE], 'f-m': [M] });
+    semearLinkDaVariacao(db, { produtoId: 'f-m', modelId: 22 });
+
+    const rs = await resolver(db, [
+      [P, VERDE],
+      [M, AZUL],
+      [M, VERDE],
+    ]);
+    expect(ids(rs)).toEqual(['f-pv', 'f-m', null]);
+    expect(motivos(rs)).toEqual([null, null, null]);
+  });
+
+  it('⛔ um modelo SEM opções legíveis recusa quando a família tem variações', async () => {
+    const db = new FakeDb();
+    semear(db, { 'f-p': [P, VERDE] });
+    const rs = await resolver(db, [[P, VERDE], []]);
+    expect(ids(rs)).toEqual(['f-p', null]);
+    expect(motivos(rs)).toEqual([null, 'sem-opcoes']);
+
+    // NEAR-MISS: um filho único sem combinação é o de um produto simples.
+    const simples = new FakeDb();
+    semear(simples, { unico: [] });
+    expect(motivos(await resolver(simples, [[]]))).toEqual([null]);
+  });
+
+  describe('um vínculo marcado `modeloAusenteEm` não reivindica o filho', () => {
+    const ANUNCIO = 'link-do-anuncio';
+    const MORTO = 999;
+    /** `f-p` só tem a linha do modelo que saiu da Shopee. */
+    const semearMorto = (db: FakeDb, over: Record<string, unknown> = {}) => {
+      semear(db, { 'f-p': [P, VERDE] });
+      db.seed('produtos/f-p/variashopee/var-morto', {
+        model_id: MORTO,
+        contaVariacaoShopeeOuterRef: REF_CONTA,
+        produtoShopeeOuterRef: `documents/produtos/${PAI}/prodshopee/${ANUNCIO}`,
+        modeloAusenteEm: 1_700_000_000_000,
+        ...over,
+      });
+    };
+    const recriada = (db: FakeDb, via: 'sku' | 'combinacao' | 'eixo', anuncio: string | null) =>
+      resolverFilhosDaListagem(
+        asDb(db),
+        INTEGRACAO,
+        PAI,
+        true,
+        [modelo({ model_id: 22, model_sku: via === 'sku' ? 'ERP-f-p' : 'SHOPEE-0' })],
+        [via === 'sku' ? combo() : via === 'combinacao' ? combo(P, VERDE) : combo(P)],
+        null,
+        anuncio,
+      );
+
+    it.each(['sku', 'combinacao', 'eixo'] as const)(
+      'por %s: a variação recriada casa e retoma a linha DESTE anúncio',
+      async (via) => {
+        const db = new FakeDb();
+        semearMorto(db);
+        const [r] = await recriada(db, via, ANUNCIO);
+        expect(r).toMatchObject({
+          existente: { id: 'f-p' },
+          semPar: null,
+          link: { id: 'var-morto' },
+        });
+      },
+    );
+
+    it.each(['sku', 'combinacao', 'eixo'] as const)(
+      'por %s: ⛔ a linha morta de OUTRO anúncio não é tomada — o filho casa com um vínculo novo',
+      async (via) => {
+        for (const anuncio of ['outro-anuncio', null]) {
+          const db = new FakeDb();
+          semearMorto(db);
+          const [r] = await recriada(db, via, anuncio);
+          expect(r).toMatchObject({ existente: { id: 'f-p' }, semPar: null, link: null });
+        }
+      },
+    );
+
+    it.each(['sku', 'combinacao', 'eixo'] as const)(
+      'por %s: ⛔ NEAR-MISS — sem a marca a mesma linha recusa',
+      async (via) => {
+        const db = new FakeDb();
+        semearMorto(db, { modeloAusenteEm: null });
+        const [r] = await recriada(db, via, ANUNCIO);
+        expect(r).toMatchObject({ existente: null, semPar: 'ja-vinculada' });
+      },
+    );
+
+    it('⛔ NEAR-MISS: marcada, mas o anúncio MOSTRA o modelo ⇒ está viva, e continua dele', async () => {
+      const db = new FakeDb();
+      semearMorto(db, { model_id: 22 });
+      const rs = await resolverFilhosDaListagem(
+        asDb(db),
+        INTEGRACAO,
+        PAI,
+        true,
+        [modelo({ model_id: 11, model_sku: 'ERP-f-p' }), modelo({ model_id: 22 })],
+        [combo(M, VERDE), combo(P, VERDE)],
+        null,
+        ANUNCIO,
+      );
+      expect(ids(rs)).toEqual([null, 'f-p']);
+    });
+
+    it('⛔ NEAR-MISS: uma linha viva ao lado da morta ainda reivindica', async () => {
+      const db = new FakeDb();
+      semearMorto(db);
+      semearLinkDaVariacao(db, { produtoId: 'f-p', docId: 'var-vivo', modelId: OUTRO_MODEL_ID });
+      const [r] = await recriada(db, 'combinacao', ANUNCIO);
+      expect(r).toMatchObject({ existente: null, semPar: 'ja-vinculada' });
+    });
   });
 
   it('⛔ um tamanho que falta no ERP, com eixos DIFERENTES, recusa só ele', async () => {

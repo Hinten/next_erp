@@ -96,7 +96,11 @@ import {
 
 import { idDoRef } from '../core/vinculosShopee';
 import { INDICES_COMPOSTOS_SHOPEE } from '../pedidos/produtoResolve';
-import { compararEixos, mesmaCombinacaoSemEixos } from './eixosDeVariacao';
+import {
+  compararEixos,
+  mesmaCombinacaoSemEixos,
+  umaCombinacaoContemAOutra,
+} from './eixosDeVariacao';
 import { ehKitDe, type ItemLido } from './itemLido';
 import type { DocumentoLido } from './planoImportacao';
 import { idProdutoFilhoShopee, idProdutoPaiShopee } from './produtoIds';
@@ -130,9 +134,15 @@ export interface ResolucaoPaiShopee {
  *  - `ja-vinculada` — its child is taken by another model of the conta;
  *  - `tipos-de-opcao-diferentes` — listing and family do not vary over the same
  *    grupos, and no rule can tell which child it is (`eixosDeVariacao.ts`);
- *  - `mais-de-uma-candidata` — two or more children fit equally.
+ *  - `mais-de-uma-candidata` — two or more children fit equally;
+ *  - `sem-opcoes` — no option of the model could be read, so there is nothing to
+ *    compare with the family's.
  */
-export type MotivoSemPar = 'ja-vinculada' | 'tipos-de-opcao-diferentes' | 'mais-de-uma-candidata';
+export type MotivoSemPar =
+  | 'ja-vinculada'
+  | 'tipos-de-opcao-diferentes'
+  | 'mais-de-uma-candidata'
+  | 'sem-opcoes';
 
 /** What one model's cascade settled, minus its stock row. */
 export interface ResolucaoFilhoShopee {
@@ -587,7 +597,17 @@ function daListagem(
  *     must never take the child a later model owns by an exact one.
  *  5. create — the caller mints {@link idProdutoFilhoShopee}. ⚠️ Never when the
  *     family has variations and the miss may be a duplicate: that is
- *     {@link ResolucaoFilhoShopee.semPar}, and the item is refused.
+ *     {@link ResolucaoFilhoShopee.semPar}, and the item is refused. With EQUAL
+ *     axes that includes a free child holding only part of the model's options.
+ *
+ * ⚠️ On an ordinary listing a row marked `modeloAusenteEm` does not claim its
+ * child: its model left Shopee, and a variation the seller deleted and created
+ * again has a new `model_id`. The row is re-pointed at the new model, as a publish
+ * does, only when it is THIS listing's (`linkDocIdDoAnuncio`): two rows of one
+ * listing under one child leave a republish to pick between them. Another
+ * listing's dead row is left alone. A marked row whose model this listing shows is
+ * alive, whatever the mark says. The import never marks: a dead row nobody marked
+ * still refuses, and «Reverificar» marks it.
  *
  * `linkDocIdDaListagem` (step 19, S2C-01) scopes BOTH the rung-2/3 claim check
  * and their link reuse to ONE listing's rows — see {@link daListagem}. The kit
@@ -597,6 +617,9 @@ function daListagem(
  * for THIS listing's own `model_id`. ⚠️ REQUIRED, with no default (OP-2): a
  * caller that forgot it would silently disable the listing-scoped claim check
  * (mutant X1 / S2C-01) and still compile; the type checker now says so.
+ *
+ * `linkDocIdDoAnuncio` is the listing's own link, scoping NOTHING: it only says
+ * which dead rows may be re-pointed. Without it a dead row is never reused.
  */
 export async function resolverFilhosDaListagem(
   db: Firestore,
@@ -606,6 +629,7 @@ export async function resolverFilhosDaListagem(
   modelos: readonly ShopeeModel[],
   combos: readonly ComboDoFilho[],
   linkDocIdDaListagem: string | null,
+  linkDocIdDoAnuncio: string | null = null,
 ): Promise<ResolucaoFilhoShopee[]> {
   const conta = contaRefDe(integracaoId);
   const saida: ResolucaoFilhoShopee[] = [];
@@ -616,6 +640,20 @@ export async function resolverFilhosDaListagem(
   const lerIrmaosUmaVez = async (): Promise<Irmao[]> => {
     irmaos ??= paiExiste ? await lerIrmaos(db, paiId) : [];
     return irmaos;
+  };
+  /** The child's rows that may claim it, and the ones a match may reuse (rungs 2, 3 and 4). */
+  const lerVinculos = async (
+    produtoId: string,
+  ): Promise<{ readonly vivos: LinhaDeLink[]; readonly reaproveitaveis: LinhaDeLink[] }> => {
+    const linhas = daListagem(await vinculosDoFilho(db, produtoId, conta), linkDocIdDaListagem);
+    const vivos = linhas.filter(
+      (l) =>
+        linkDocIdDaListagem !== null ||
+        l.raw.modeloAusenteEm == null ||
+        idsDoAnuncio.has(String(l.raw.model_id)),
+    );
+    if (vivos.length > 0 || linkDocIdDoAnuncio === null) return { vivos, reaproveitaveis: vivos };
+    return { vivos, reaproveitaveis: daListagem(linhas, linkDocIdDoAnuncio) };
   };
 
   for (const [i, modelo] of modelos.entries()) {
@@ -675,9 +713,9 @@ export async function resolverFilhosDaListagem(
         // import BOTH models win rung 1 onto the same child. Mercado Livre's
         // equivalent applies the guard at this rung too.
         const jaTomado = tomados.has(doc.id);
-        const vinculos = jaTomado
-          ? []
-          : daListagem(await vinculosDoFilho(db, doc.id, conta), linkDocIdDaListagem);
+        const { vivos: vinculos, reaproveitaveis } = jaTomado
+          ? { vivos: [], reaproveitaveis: [] }
+          : await lerVinculos(doc.id);
         if (!jaTomado && !vinculos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))) {
           existente = produtoLido(doc);
           tomados.add(existente.id);
@@ -691,7 +729,7 @@ export async function resolverFilhosDaListagem(
           // binds any line of any listing, so the child resolves and the link
           // stays `null`.
           if (modelId !== 0) {
-            link ??= escolherLink(vinculos, {
+            link ??= escolherLink(reaproveitaveis, {
               integracaoId,
               modelId,
               produtoId: doc.id,
@@ -720,11 +758,8 @@ export async function resolverFilhosDaListagem(
         // candidate. An absent `model_id` answers false — see
         // {@link vinculoNomeiaOutroModelo}. Scoped to this listing when the
         // caller names one ({@link daListagem}).
-        const vinculos = daListagem(
-          await vinculosDoFilho(db, irmao.id, conta),
-          linkDocIdDaListagem,
-        );
-        if (vinculos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))) {
+        const { vivos, reaproveitaveis } = await lerVinculos(irmao.id);
+        if (vivos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))) {
           filhoJaVinculado = true;
           continue;
         }
@@ -739,7 +774,7 @@ export async function resolverFilhosDaListagem(
         // the same anomaly as two under one key, and picking one silently is
         // how it stays invisible. Same rule — lexically first, one log line,
         // nothing deleted.
-        link ??= escolherLink(vinculos, {
+        link ??= escolherLink(reaproveitaveis, {
           integracaoId,
           modelId,
           produtoId: irmao.id,
@@ -767,7 +802,6 @@ export async function resolverFilhosDaListagem(
   const combosDoAnuncio = combos.flatMap((c) => (c.variacoesUid?.length ? [c.variacoesUid] : []));
   for (const [i, resolucao] of saida.entries()) {
     const combo = combos[i]?.variacoesUid ?? [];
-    if (combo.length === 0) continue;
     if (resolucao.existente !== null || resolucao.vinculoDeOutraFamilia) continue;
     if (resolucao.semPar !== null) continue;
 
@@ -776,8 +810,12 @@ export async function resolverFilhosDaListagem(
     // variations this listing cannot be compared with.
     const todos = await lerIrmaosUmaVez();
     const familia = todos.filter((irmao) => irmao.variacoesUid.length > 0);
+    if (familia.length === 0 && todos.length < 2) break;
+    if (combo.length === 0) {
+      saida[i] = { ...resolucao, semPar: 'sem-opcoes' };
+      continue;
+    }
     if (familia.length === 0) {
-      if (todos.length < 2) break;
       saida[i] = { ...resolucao, semPar: 'tipos-de-opcao-diferentes' };
       continue;
     }
@@ -785,8 +823,15 @@ export async function resolverFilhosDaListagem(
       combosDoAnuncio,
       familia.map((irmao) => irmao.variacoesUid),
     );
-    // Equal axes and no exact match: a variation the ERP really lacks.
-    if (comparacao.tipo === 'iguais') break;
+    if (comparacao.tipo === 'iguais') {
+      // A variation the ERP really lacks — unless a free child of an uneven family
+      // holds only part of this combination (or more than it).
+      const incompleta = familia.some(
+        (irmao) => !tomados.has(irmao.id) && umaCombinacaoContemAOutra(combo, irmao.variacoesUid),
+      );
+      if (incompleta) saida[i] = { ...resolucao, semPar: 'tipos-de-opcao-diferentes' };
+      continue;
+    }
 
     const candidatos =
       comparacao.tipo === 'dispensa'
@@ -806,9 +851,11 @@ export async function resolverFilhosDaListagem(
 
     // The same two guards as rungs 2 and 3.
     const modelId = typeof resolucao.modelo.model_id === 'number' ? resolucao.modelo.model_id : 0;
-    const vinculos = tomados.has(unico.id) ? [] : await vinculosDoFilho(db, unico.id, conta);
+    const { vivos, reaproveitaveis } = tomados.has(unico.id)
+      ? { vivos: [], reaproveitaveis: [] }
+      : await lerVinculos(unico.id);
     const produto =
-      tomados.has(unico.id) || vinculos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))
+      tomados.has(unico.id) || vivos.some((v) => vinculoNomeiaOutroModelo(v.raw, modelId))
         ? null
         : await lerProduto(db, unico.id);
     if (produto === null) {
@@ -825,7 +872,7 @@ export async function resolverFilhosDaListagem(
         modelId === 0
           ? null
           : comoDocumento(
-              escolherLink(vinculos, {
+              escolherLink(reaproveitaveis, {
                 integracaoId,
                 modelId,
                 produtoId: unico.id,
