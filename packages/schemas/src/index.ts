@@ -2291,6 +2291,7 @@ export {
   buscaInteligentePedido,
   normalizarRastreio,
   rastreioConhecido,
+  envioMercadoLivreConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';

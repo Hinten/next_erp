@@ -399,6 +399,9 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
     }) => ReactNode;
     formatChip?: (term: string) => string;
     emptyMessage?: string;
+    truncatedMessage?: string;
+    /** Render the resolver's match labels beside the value in this column. */
+    matchLabelColumn?: string;
     toFilters: (term: string) => ReadonlyArray<PipelineFieldFilter>;
     toForcedOrderBy?: (term: string) => { field: string; direction?: 'asc' | 'desc' } | undefined;
     resolveIds?: SearchIdResolver;
@@ -2349,8 +2352,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
 
           {lookupTruncated && (
             <Text c="dimmed" size="sm">
-              Mais resultados do que o limite da busca — apenas os primeiros foram carregados.
-              Refine o termo.
+              {searchResolve.truncated && searchConfig?.truncatedMessage
+                ? searchConfig.truncatedMessage
+                : 'Mais resultados do que o limite da busca — apenas os primeiros foram carregados. Refine o termo.'}
             </Text>
           )}
 
@@ -2389,6 +2393,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
           {(snap.error || subLookup.error || searchResolve.error) && (
             <Alert color="red" title="Erro ao carregar">
               {(snap.error ?? subLookup.error ?? searchResolve.error)?.message}
+              {searchResolve.error && (
+                <Button size="xs" variant="subtle" onClick={() => setRefreshKey((key) => key + 1)}>
+                  Tentar novamente
+                </Button>
+              )}
             </Alert>
           )}
 
@@ -2548,16 +2557,16 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {rows.length === 0 && (
+                  {rows.length === 0 && !searchResolve.error && (
                     <Table.Tr>
                       <Table.Td
                         colSpan={visibleColumns.length + (selectionEnabled ? 1 : 0)}
                         align="center"
                       >
                         <Text c="dimmed">
-                          {searchTerm && searchConfig?.emptyMessage && !searchResolve.error
-                            ? searchConfig.emptyMessage
-                            : 'Nenhum resultado.'}
+                          {searchResolve.truncated
+                            ? 'Nenhum resultado entre os registros carregados.'
+                            : (searchTerm && searchConfig?.emptyMessage) || 'Nenhum resultado.'}
                         </Text>
                       </Table.Td>
                     </Table.Tr>
@@ -2668,6 +2677,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                           const content = override?.renderCell
                             ? override.renderCell(value as never, row.data)
                             : renderCell(value, d);
+                          const matchLabels =
+                            searchConfig?.matchLabelColumn === d.key
+                              ? searchResolve.labelsById?.get(row.id)
+                              : undefined;
                           // Match what the default renderer treats as empty (it
                           // emits `—` for null/undefined/''), plus the empty array
                           // — `targetsChnfe` is `.default([])` and its override
@@ -2681,6 +2694,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                           return (
                             <Table.Td key={d.key}>
                               {wrapRowLink(d.key, content, emptyValue)}
+                              {matchLabels?.length ? (
+                                <Text c="dimmed" size="xs">
+                                  {matchLabels.join(' · ')}
+                                </Text>
+                              ) : null}
                             </Table.Td>
                           );
                         })}
