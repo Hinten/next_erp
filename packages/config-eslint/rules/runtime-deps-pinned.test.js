@@ -1,6 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  artifactPackages,
+  emittedManifest,
+  orphanLockDirs,
+} from '../../../tools/deploy-env/deploy-lock-cli.mjs';
+import {
+  REFRESH_COMMAND,
+  checkDeployLock,
+  lockPathRel,
+} from '../../../tools/deploy-env/deploy-lock.mjs';
 import { REPO_ROOT, gitLsFiles } from './lib/repo-scan.js';
 
 /**
@@ -10,18 +20,26 @@ import { REPO_ROOT, gitLsFiles } from './lib/repo-scan.js';
  *
  * Why this needs a guard at all. Each `scripts/prepare-deploy.mjs` emits a minimal
  * `package.json` carrying its `dependencies` **verbatim**, and every
- * `firebase.*.deploy.json` sets `ignore: ["node_modules"]` — so the artifact that
- * reaches the gen2 buildpack has the dependency list but **no lockfile**. The cloud
- * `npm install` therefore resolves each spec fresh, and a RANGE resolves to whatever
- * is newest at deploy time. Nothing in CI runs that install, so the version that
- * ships was never the version that was tested.
+ * `firebase.*.deploy.json` sets `ignore: ["node_modules"]` — so the cloud build
+ * installs the dependencies itself, from what the artifact says. Two things decide
+ * what it installs, and this file guards both:
  *
- * That is not theoretical. `firebase-functions@7.3.2` — a PATCH over 7.3.0 — moved
- * `express` from `^4.21.0` to `^5.2.1` (an Express major, for CVE remediation). With
- * `^7.3.0` in the artifacts and 7.3.0 in `pnpm-lock.yaml`, every function deployed
- * after 2026-07-28 ran Express 5 in production while CI still tested Express 4, and
- * no signal existed anywhere. Exact pins close that: the lockfile, CI, and the cloud
- * install all name one version, and moving it is a visible edit.
+ *  1. **The specs** (first `describe`). The artifact used to carry the dependency
+ *     list and no lockfile, so a RANGE resolved to whatever was newest at deploy
+ *     time. That is not theoretical: `firebase-functions@7.3.2` — a PATCH over
+ *     7.3.0 — moved `express` from `^4.21.0` to `^5.2.1` (an Express major). With
+ *     `^7.3.0` in the artifacts and 7.3.0 in `pnpm-lock.yaml`, every function
+ *     deployed after 2026-07-28 ran Express 5 in production while CI still tested
+ *     Express 4, and no signal existed anywhere. The exact pins stay: a lockfile is
+ *     GENERATED from these specs, so a range would let a routine refresh move an SDK
+ *     that nobody meant to bump, away from the version `pnpm-lock.yaml` tests.
+ *
+ *  2. **The whole tree** (second `describe`). Every artifact now carries a committed
+ *     `package-lock.json` (`tools/deploy-env/locks/<codebase>/`), copied in by
+ *     `copyDeployLock`, so the cloud `npm ci` installs that exact tree and verifies
+ *     each tarball against its recorded integrity. A lockfile that is missing, out
+ *     of step with the emitted manifest, or pointing anywhere but the public
+ *     registry is caught here on every PR — and again by the predeploy hook.
  *
  * This is a test rather than an ESLint rule for the same reason as
  * `env-example-location.test.js`: the invariant spans several files and compares them
@@ -29,10 +47,11 @@ import { REPO_ROOT, gitLsFiles } from './lib/repo-scan.js';
  * test fails CI exactly like a lint error would.
  *
  * Scope note: the OTHER runtime deps in these same blocks
- * (`@google-cloud/firestore`, `sharp`, `xmllint-wasm`) still carry `^` ranges and
- * float in the cloud the same way. That is a deliberate, known carve-out, not an
- * oversight — the two SDKs below are the ones whose transitive tree reaches every
- * trigger. Extending the guard is a one-line change to `PINNED`.
+ * (`@google-cloud/firestore`, `sharp`, `xmllint-wasm`) still carry `^` ranges. The
+ * lockfile holds them at one version, so they no longer float in the cloud; they
+ * move when a lockfile is refreshed, which is a reviewed diff. That is a deliberate,
+ * known carve-out — the two SDKs below are the ones whose transitive tree reaches
+ * every trigger. Extending the exact-pin guard is a one-line change to `PINNED`.
  */
 
 /**
@@ -197,8 +216,8 @@ describe('deploy-artifact runtime deps are pinned exactly', () => {
     expect(
       offenders,
       [
-        'A deploy artifact ships NO lockfile, so a range or a disagreeing pin means the',
-        'cloud `npm install` resolves a version CI never tested (firebase-functions@7.3.2',
+        'A deploy lockfile is generated from these specs, so a range or a disagreeing pin',
+        'lets a refresh install an SDK version CI never tested (firebase-functions@7.3.2',
         'moved express 4→5 in a PATCH release exactly this way).',
         '',
         ...offenders.map((o) => `  - ${o}`),
@@ -206,5 +225,228 @@ describe('deploy-artifact runtime deps are pinned exactly', () => {
         FIX,
       ].join('\n'),
     ).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The committed lockfile each artifact carries (tools/deploy-env/locks/<codebase>)
+// ---------------------------------------------------------------------------
+
+/** Parse one codebase's committed lockfile. */
+function readLock(codebase) {
+  return JSON.parse(readFileSync(resolve(REPO_ROOT, lockPathRel(codebase)), 'utf8'));
+}
+
+/**
+ * The SDK versions a lockfile installs that are not the catalog's. Separate from
+ * `checkDeployLock` on purpose: that one compares a lockfile with ITS manifest,
+ * this one compares it with what the workspace tests.
+ */
+function sdkPinOffenders(codebase, lock, expected) {
+  const offenders = [];
+  for (const name of PINNED) {
+    const version = lock.packages?.[`node_modules/${name}`]?.version;
+    if (version !== expected[name]) {
+      offenders.push(
+        `${lockPathRel(codebase)} → locks \`${name}@${version}\`, the catalog pins ${expected[name]}`,
+      );
+    }
+  }
+  return offenders;
+}
+
+const LOCK_FIX = [
+  `Fix: run \`${REFRESH_COMMAND}\` (or \`${REFRESH_COMMAND} <codebase>\`), review the diff and`,
+  'commit the lockfiles in the same commit as the manifest change. See',
+  'tools/deploy-env/CI-DEPLOY.md → "Locked dependencies".',
+].join('\n');
+
+describe('every deploy artifact carries a committed lockfile', () => {
+  const packages = artifactPackages();
+
+  it('every artifact manifest belongs to a codebase, and every codebase has a lockfile', () => {
+    // Two discoveries that must agree: the git glob over the manifests (first
+    // describe) and the deploy configs (`artifactPackages`). A manifest no deploy
+    // config names would ship with nothing checking its lockfile; a codebase with
+    // no manifest would be checked against nothing.
+    const fromConfigs = packages.map((p) => `${p.pkgDir}/package.json`).sort();
+    expect(fromConfigs).toEqual([...findArtifactManifests()].sort());
+    expect(fromConfigs).toEqual([...KNOWN_ARTIFACT_MANIFESTS].sort());
+
+    // Asked of git, not the filesystem: a lockfile that exists on this machine but
+    // is gitignored would pass here and be absent in CI and at deploy time.
+    const committed = new Set(gitLsFiles(':(glob)tools/deploy-env/locks/*/package-lock.json'));
+    const missing = packages.map((p) => lockPathRel(p.codebase)).filter((p) => !committed.has(p));
+    expect(
+      missing,
+      [
+        'These codebases have no lockfile git can see:',
+        ...missing.map((p) => `  - ${p}`),
+        '',
+        LOCK_FIX,
+      ].join('\n'),
+    ).toEqual([]);
+  });
+
+  it('holds no lockfile folder for a codebase that no longer exists', () => {
+    expect(orphanLockDirs(packages.map((p) => p.codebase))).toEqual([]);
+  });
+
+  it('each lockfile matches the manifest its prepare-deploy.mjs emits', () => {
+    // The same judgement the predeploy hook makes — every entry a sha512-verified
+    // tarball from the public registry, the root entry equal to the emitted
+    // manifest, the tree complete. Here it runs on every PR, before a deploy.
+    const offenders = [];
+    for (const { codebase, pkgDir } of packages) {
+      const problems = checkDeployLock(emittedManifest(pkgDir), readLock(codebase));
+      for (const problem of problems) offenders.push(`${lockPathRel(codebase)} ${problem}`);
+    }
+    expect(
+      offenders,
+      [
+        'A deploy lockfile is out of step with the package.json its artifact ships, so the',
+        "cloud `npm ci` would refuse the install (or install something this repo can't verify):",
+        '',
+        ...offenders.map((o) => `  - ${o}`),
+        '',
+        LOCK_FIX,
+      ].join('\n'),
+    ).toEqual([]);
+  });
+
+  it('locks a real tree, not a stub', () => {
+    // Anti-vacuity: the per-entry checks above pass trivially over an empty
+    // `packages` map. The two SDKs alone pull in well over a hundred packages.
+    for (const { codebase } of packages) {
+      const count = Object.keys(readLock(codebase).packages).length - 1;
+      expect(count, `${lockPathRel(codebase)} locks only ${count} packages`).toBeGreaterThan(100);
+    }
+    // The cloud is linux-x64 and the refresh usually runs elsewhere: the platform
+    // binary of the one native dependency must be in the tree that ships.
+    expect(Object.keys(readLock('storage').packages)).toContain(
+      'node_modules/@img/sharp-linux-x64',
+    );
+  });
+
+  it('locks both SDKs at the catalog pin', () => {
+    const expected = Object.fromEntries(PINNED.map((name) => [name, catalogSpec(name)]));
+    const offenders = packages.flatMap(({ codebase }) =>
+      sdkPinOffenders(codebase, readLock(codebase), expected),
+    );
+    expect(
+      offenders,
+      [
+        'A deploy lockfile installs a Firebase SDK version other than the one the catalog',
+        'pins — i.e. other than the one pnpm-lock.yaml and CI run:',
+        '',
+        ...offenders.map((o) => `  - ${o}`),
+        '',
+        LOCK_FIX,
+      ].join('\n'),
+    ).toEqual([]);
+  });
+
+  it('every prepare-deploy.mjs emits the shared manifest and ships its own lockfile', () => {
+    // The lockfile check above is only as good as its premise: that the manifest
+    // `emittedManifest` computes IS the one the script writes, and that the script
+    // copies THIS codebase's lockfile. A script that went back to building the
+    // manifest inline, or dropped the copy, would deploy exactly as before this
+    // guard existed while every other assertion here stayed green.
+    const offenders = [];
+    for (const { codebase, pkgDir } of packages) {
+      const rel = `${pkgDir}/scripts/prepare-deploy.mjs`;
+      const source = readFileSync(resolve(REPO_ROOT, rel), 'utf8');
+      const required = [
+        'const deployPkg = deployManifest(realPkg);',
+        `const lock = copyDeployLock('${codebase}', deployPkg, deployDir);`,
+        "writeFileSync(join(deployDir, 'package.json'), JSON.stringify(deployPkg, null, 2) + '\\n');",
+      ];
+      for (const line of required) {
+        if (!source.includes(line)) offenders.push(`${rel} → missing \`${line}\``);
+      }
+      if (/dependencies:\s*realPkg\.dependencies/.test(source)) {
+        offenders.push(`${rel} → builds a manifest inline instead of calling deployManifest`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  describe('mutations of the real files are each reported', () => {
+    // Run against a real codebase's manifest and lockfile (cloned, never written
+    // back), so these prove the guard bites on the shapes npm actually writes —
+    // not only on the synthetic tree in tools/deploy-env/deploy-lock.test.js.
+    const CODEBASE = 'storage';
+    const pkgDir = packages.find((p) => p.codebase === CODEBASE).pkgDir;
+    const subject = () => ({
+      manifest: structuredClone(emittedManifest(pkgDir)),
+      lock: structuredClone(readLock(CODEBASE)),
+    });
+    /** A transitive package: no manifest names it, so only the entry checks can see it. */
+    const TRANSITIVE = 'node_modules/express';
+
+    it('the untouched pair passes', () => {
+      const { manifest, lock } = subject();
+      expect(checkDeployLock(manifest, lock)).toEqual([]);
+      expect(lock.packages[TRANSITIVE], `${TRANSITIVE} is the mutation target`).toBeDefined();
+    });
+
+    it('a manifest dependency bumped without the lock', () => {
+      const { manifest, lock } = subject();
+      const was = manifest.dependencies['firebase-functions'];
+      manifest.dependencies['firebase-functions'] = '99.0.0';
+      expect(checkDeployLock(manifest, lock)).toEqual([
+        `dependency \`firebase-functions\` is \`99.0.0\` in the manifest but \`${was}\` in the lockfile`,
+      ]);
+    });
+
+    it('a manifest dependency added without the lock', () => {
+      const { manifest, lock } = subject();
+      manifest.dependencies['left-pad'] = '1.3.0';
+      expect(checkDeployLock(manifest, lock)).toEqual([
+        'dependency `left-pad` (`1.3.0`) is in the manifest but not in the lockfile',
+      ]);
+    });
+
+    it('a manifest dependency removed without the lock', () => {
+      const { manifest, lock } = subject();
+      delete manifest.dependencies.sharp;
+      expect(checkDeployLock(manifest, lock)).toEqual([
+        'dependency `sharp` is in the lockfile but not in the manifest',
+      ]);
+    });
+
+    it('a lock entry with no integrity', () => {
+      const { manifest, lock } = subject();
+      delete lock.packages[TRANSITIVE].integrity;
+      expect(checkDeployLock(manifest, lock)).toEqual([
+        `\`${TRANSITIVE}\` has no sha512 integrity (got \`(nothing)\`)`,
+      ]);
+    });
+
+    it('a lock entry resolved from another host', () => {
+      const { manifest, lock } = subject();
+      const moved = lock.packages[TRANSITIVE].resolved.replace(
+        'https://registry.npmjs.org/',
+        'https://registry.example.test/',
+      );
+      lock.packages[TRANSITIVE].resolved = moved;
+      expect(checkDeployLock(manifest, lock)).toEqual([
+        `\`${TRANSITIVE}\` is resolved from \`${moved}\`, not https://registry.npmjs.org/`,
+      ]);
+    });
+
+    it('an SDK moved in the lockfile alone', () => {
+      const { manifest, lock } = subject();
+      const expected = Object.fromEntries(PINNED.map((name) => [name, catalogSpec(name)]));
+      expect(sdkPinOffenders(CODEBASE, lock, expected)).toEqual([]);
+      lock.packages['node_modules/firebase-admin'].version = '99.0.0';
+      expect(sdkPinOffenders(CODEBASE, lock, expected)).toEqual([
+        `${lockPathRel(CODEBASE)} → locks \`firebase-admin@99.0.0\`, the catalog pins ${expected['firebase-admin']}`,
+      ]);
+      // …and the manifest check sees it too: the exact pin no longer holds.
+      expect(checkDeployLock(manifest, lock)).toEqual([
+        `locks \`firebase-admin@99.0.0\`, which does not satisfy \`${expected['firebase-admin']}\``,
+      ]);
+    });
   });
 });

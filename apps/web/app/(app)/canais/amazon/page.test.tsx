@@ -130,13 +130,13 @@ beforeEach(() => {
 });
 
 describe('"Recalcular preços"', () => {
-  it('is offered, after the conta actions, to whoever may write produtos', () => {
+  it('is offered, between the order import and the price run, to whoever may write produtos', () => {
     h.podeRecalcularPrecos = true;
     renderPage();
     expect(h.actions.map(({ id }) => id)).toEqual([
-      'amazon-atualizar-precos',
       'amazon-importar-pedido-manual',
       'recalcular-precos',
+      'amazon-atualizar-precos',
     ]);
   });
 });
@@ -144,12 +144,12 @@ describe('"Recalcular preços"', () => {
 describe('the price run in the action rail', () => {
   const precos = () => h.actions.find(({ id }) => id === 'amazon-atualizar-precos');
 
-  it('⭐ with the write bit: "Atualizar preços" first, in a 300px rail, with the panel under it', () => {
+  it('⭐ with the write bit: "Atualizar preços" after the order import, in a 300px rail, with the panel under it', () => {
     renderPage();
     // (Excluir follows only for a saved super user, which this suite does not mock.)
     expect(h.actions.map(({ id }) => id)).toEqual([
-      'amazon-atualizar-precos',
       'amazon-importar-pedido-manual',
+      'amazon-atualizar-precos',
     ]);
     expect(precos()).toMatchObject({ label: 'Atualizar preços', maxSelection: 1 });
     expect(h.actionsPanel).toEqual({ width: 300 });

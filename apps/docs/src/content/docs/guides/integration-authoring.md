@@ -18,7 +18,7 @@ there isn't one — find your row in the table below.
 | Adding… | Read | Shape |
 | --- | --- | --- |
 | A **marketplace** (Shopee, Magalu, Amazon, Loja Integrada) | [ADR 0015](/adr/0015-no-marketplace-mega-contract/) and the `marketplace-integration` skill | one App Hosting backend `apps/<channel>`, resolved per request from its `integracao` document, declared by a row in `MARKETPLACE_TIPO_CAPS` (`@delfrance/schemas`) |
-| A **payment** provider | the docstring on `tipoIntegracaoPgtoSchema` in `@delfrance/schemas`, beside the enum you widen | mirror `apps/mercado-pago`; add a capability table when provider #2 lands, not before |
+| A **payment** provider | the docstring on `tipoIntegracaoPgtoSchema` in `@delfrance/schemas`, beside the enum you widen | mirror `apps/mercado-pago` — a functions codebase, not an App Hosting backend; add a capability table when provider #2 lands, not before |
 | A **freight** provider | the `freight-integrations` skill | `@delfrance/integrations-freight-br` plus the `FREIGHT_TIPO_CAPS` table |
 | **Fiscal** behaviour (NF-e, tax) | the `nfe` skill | `packages/integrations/nfe` paired with `apps/nfe`. Tax is the `impostoProduto` / `impostoCategoria` / `regraImposto` resolver chain, not a provider interface |
 
@@ -58,6 +58,14 @@ refreshes it), and hands back a `ChannelContext` bound to that one account.
 That is not an accident of implementation. An integration needs per-account
 credentials, Firestore access, and its own deploy / scale / failure isolation — none
 of which a process-global id→implementation map provides.
+
+⚠️ **Mercado Pago is the exception to the backend half.** Its App Hosting backend was
+retired in December 2026 (#2573–#2578) to free an App Hosting slot (10 per region, not raisable): the
+routes are the public `mercadoPagoApi` function and the webhook is the
+`receiveMercadoPagoWebhook` function, both in the `mercado-pago` functions codebase
+(`apps/mercado-pago/functions`). The per-request `metodo_pgto` resolution is
+unchanged. See the amendment to
+[ADR 0015](/adr/0015-no-marketplace-mega-contract/).
 
 ## Package layout
 

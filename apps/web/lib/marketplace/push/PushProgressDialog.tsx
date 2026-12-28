@@ -5,6 +5,7 @@ import { FirebaseError } from 'firebase/app';
 import {
   Alert,
   Badge,
+  Box,
   Button,
   Group,
   List,
@@ -15,6 +16,11 @@ import {
   Text,
 } from '@mantine/core';
 
+import type { Integracao, IntegracaoTipo } from '@delfrance/schemas';
+import { IntegracaoBadge } from '@/components/IntegracaoBadge';
+import { integracaoRowStyle } from '@/lib/integracoes/cor';
+
+import { type AcompanhamentoDoEnvio, useAcompanhamento } from './acompanhamento';
 import type { PushOutcome, PushRowBase } from './types';
 
 /**
@@ -26,14 +32,23 @@ import type { PushOutcome, PushRowBase } from './types';
  *
  * Kept from the legacy: the per-row colour progression, the
  * `erro ?? message ?? "Enviado com sucesso"` title expression, the
- * "produto - integração" subtitle with its two fallbacks, the non-dismissible-
- * while-running behaviour, and the Cancelar → Fechar button flip.
+ * subtitle naming the integração and the produto with its two fallbacks, the
+ * non-dismissible-while-running behaviour, and the Cancelar → Fechar button flip.
+ *
+ * Added: each row is painted in its integração's registered `cor` (edge, faint
+ * background and name badge), so one channel's rows can be found at a glance in
+ * a run over several. ⚠️ That colour says WHERE, never HOW IT WENT: the outcome
+ * badge keeps its own fixed colours, whatever the conta's colour is.
  *
  * Deliberately NOT kept: closing mid-run used to pop the dialog and leave the
  * streams running detached, with no user-visible record. Here Cancelar aborts,
  * and the dialog stays open to say what did and did not happen — already
  * dispatched work may have reached the channel, and pretending otherwise would
  * be worse than the wait.
+ *
+ * Also added: `acompanhar`, for a channel that only QUEUES. Once the run is over
+ * the dialog can already be closed, and while it stays open its pending rows turn
+ * into Enviado / Pulado / Erro by themselves (`acompanhamento.ts`).
  *
  * ⚠️ The caller mounts this fresh per run (a `key` on the parent). That is what
  * re-arms `opcao` — the operator's per-run tick — to its safe default every
@@ -112,13 +127,24 @@ export interface PushProgressDialogProps<Row extends PushRowBase, Opcao> {
   opcaoInicial: Opcao;
   /** The option widget (a Checkbox today), wired to the dialog's own state. */
   renderOpcao: (valor: Opcao, definir: (proximo: Opcao) => void) => ReactNode;
+  /**
+   * The integrações the rows may name, by id — only for their colour and tipo.
+   *
+   * An id that is absent (still loading, failed read, deleted conta) renders a
+   * neutral row: the name on the row comes from the run, not from here. Required
+   * so that a dialog which forgets it fails to compile instead of going grey.
+   */
+  integracoesPorId: ReadonlyMap<string, Pick<Integracao, 'cor' | 'tipo'>>;
   /** Run it. Reports incrementally through `onProgress`. */
   executar: (
     opcao: Opcao,
     signal: AbortSignal,
     onProgress: (rows: Row[]) => void,
   ) => Promise<{ rows: Row[]; cancelado: boolean }>;
-  /** Extra trailing detail on a row's subtitle (e.g. the price actually sent). */
+  /**
+   * Extra trailing detail on a row's subtitle (e.g. the price actually sent).
+   * Appended as is, so it brings its own leading ` · `.
+   */
   detalheLinha?: (row: Row) => ReactNode;
   /**
    * Wording for the SUCCESS outcome, singular and plural — "Enviado"/"Enviados"
@@ -131,6 +157,12 @@ export interface PushProgressDialogProps<Row extends PushRowBase, Opcao> {
    * it just did. It renames `enviado` alone — `enfileirado` keeps its own label.
    */
   rotuloSucesso?: { singular: string; plural: string };
+  /**
+   * Follow the rows this run only queued until each has its result
+   * (`acompanhamento.ts`). Absent, or for a row it does not claim, nothing changes:
+   * "Enfileirado" is then the dialog's last word.
+   */
+  acompanhar?: AcompanhamentoDoEnvio<Row>;
 }
 
 export function PushProgressDialog<Row extends PushRowBase, Opcao>({
@@ -144,9 +176,11 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
   totalAlvos,
   opcaoInicial,
   renderOpcao,
+  integracoesPorId,
   executar,
   detalheLinha,
   rotuloSucesso,
+  acompanhar,
 }: PushProgressDialogProps<Row, Opcao>) {
   const rotulos: Record<PushOutcome, string> =
     rotuloSucesso == null ? ROTULO : { ...ROTULO, enviado: rotuloSucesso.singular };
@@ -171,6 +205,7 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
   );
 
   const terminal = fase === 'terminado';
+  const espera = useAcompanhamento({ ativo: terminal, rows, setRows, acompanhar });
 
   async function iniciar() {
     const controller = new AbortController();
@@ -235,6 +270,27 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
           </Group>
         )}
 
+        {espera.seguindo && (
+          <Text size="xs" c="dimmed">
+            {acompanhar?.aviso} Você pode fechar esta janela: os envios continuam.
+            {espera.falhou && ' Não foi possível consultar o resultado agora; tentando de novo.'}
+          </Text>
+        )}
+
+        {espera.pendentes > 0 && !espera.seguindo && (
+          <Alert color="blue" variant="light">
+            <Stack gap="xs" align="flex-start">
+              <Text size="sm">
+                Ainda sem resultado para {String(espera.pendentes)} envio(s). Eles podem continuar
+                na fila: fechar esta janela não os cancela.
+              </Text>
+              <Button size="xs" variant="light" onClick={espera.continuar}>
+                Continuar acompanhando
+              </Button>
+            </Stack>
+          </Alert>
+        )}
+
         {cancelado && (
           <Alert color="yellow" variant="light">
             Execução cancelada — os itens já processados foram concluídos.
@@ -250,31 +306,29 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
 
         {rows.length > 0 && (
           <ScrollArea.Autosize mah={360}>
-            <List spacing="xs" size="sm" listStyleType="none">
+            <List
+              spacing="xs"
+              size="sm"
+              listStyleType="none"
+              // Mantine shrink-wraps an item to its text, which would leave the
+              // painted rows with a ragged right edge.
+              styles={{ itemWrapper: { width: '100%' }, itemLabel: { width: '100%' } }}
+            >
               {rows.map((row) => (
                 // The test id keys off `row.key`, not `produtoId`: rows are
                 // LISTING-scoped, so one produto can legitimately produce
                 // several, and a produto-scoped id would make every Playwright
                 // locator ambiguous exactly when the output matters most.
                 <List.Item key={row.key} data-testid={`${testIdPrefix}${row.key}`}>
-                  <Group gap="xs" align="flex-start" wrap="nowrap">
-                    <Badge color={COR[row.outcome]} variant="light" miw={96}>
-                      {rotulos[row.outcome]}
-                    </Badge>
-                    <Stack gap={0}>
-                      {/* Legacy: `erro ?? message ?? "Enviado com sucesso"`. */}
-                      <Text size="sm" style={{ userSelect: 'text' }}>
-                        {row.mensagem || 'Enviado com sucesso'}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {`${row.produtoNome ?? 'Produto desconhecido'} - ${
-                          row.integracaoNome ?? 'Integração desconhecida'
-                        }`}
-                        {row.anuncioId != null && ` · ${row.anuncioId}`}
-                        {detalheLinha?.(row)}
-                      </Text>
-                    </Stack>
-                  </Group>
+                  <LinhaDoEnvio
+                    row={row}
+                    rotulo={rotulos[row.outcome]}
+                    integracao={
+                      row.integracaoId === null ? undefined : integracoesPorId.get(row.integracaoId)
+                    }
+                    detalhe={detalheLinha?.(row)}
+                    aguardando={espera.seguindo && acompanhar?.pendente(row) === true}
+                  />
                 </List.Item>
               ))}
             </List>
@@ -307,5 +361,64 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+/** One listing's result, painted in the colour of the integração it went to. */
+function LinhaDoEnvio({
+  row,
+  rotulo,
+  integracao,
+  detalhe,
+  aguardando,
+}: {
+  row: PushRowBase;
+  rotulo: string;
+  integracao: Pick<Integracao, 'cor' | 'tipo'> | undefined;
+  detalhe: ReactNode;
+  /** Its result is being asked for. */
+  aguardando: boolean;
+}) {
+  const cores = integracaoRowStyle(integracao?.cor);
+  return (
+    <Box
+      px="xs"
+      py={6}
+      style={{
+        // Longhands, and the neutral edge keeps the same width: rows stay
+        // aligned whether or not their conta has a colour.
+        borderInlineStartWidth: 4,
+        borderInlineStartStyle: 'solid',
+        borderInlineStartColor: cores?.bar ?? 'var(--mantine-color-default-border)',
+        backgroundColor: cores?.tint,
+        borderRadius: 'var(--mantine-radius-sm)',
+      }}
+    >
+      <Group gap="xs" align="flex-start" wrap="nowrap">
+        <Badge color={COR[row.outcome]} variant="light" miw={104} style={{ flexShrink: 0 }}>
+          {rotulo}
+        </Badge>
+        {aguardando && <Loader size={16} mt={2} aria-label="Aguardando o resultado" />}
+        {/* `minWidth: 0` lets a long conta name shrink to an ellipsis. */}
+        <Stack gap={4} style={{ minWidth: 0 }}>
+          {/* Legacy: `erro ?? message ?? "Enviado com sucesso"`. */}
+          <Text size="sm" style={{ userSelect: 'text' }}>
+            {row.mensagem || 'Enviado com sucesso'}
+          </Text>
+          <Group gap={6}>
+            <IntegracaoBadge
+              nome={row.integracaoNome ?? 'Integração desconhecida'}
+              tipo={(integracao?.tipo as IntegracaoTipo | undefined) ?? null}
+              cor={integracao?.cor}
+            />
+            <Text size="xs" c="dimmed">
+              {row.produtoNome ?? 'Produto desconhecido'}
+              {row.anuncioId != null && ` · ${row.anuncioId}`}
+              {detalhe}
+            </Text>
+          </Group>
+        </Stack>
+      </Group>
+    </Box>
   );
 }

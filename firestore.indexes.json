@@ -129,6 +129,16 @@
       ]
     },
     {
+      "collectionGroup": "fotosReferencia",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "arquivadaEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "tabMedi",
       "queryScope": "COLLECTION",
       "apiScope": "ANY_API",
@@ -4266,6 +4276,12 @@
     },
     {
       "collectionGroup": "importacoesManuaisPedidoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "resultadosPrecoLojaIntegrada",
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []

@@ -243,6 +243,10 @@ export const PERM = {
 
 export const PERMISSOES_RELATORIOS_VENDAS = PERM.relatoriosVendas.read | PERM.pedido.read;
 
+/** The ranking page, the catalog's sales filter and the MCP tool ask for the same access. */
+export const PERMISSOES_RELATORIO_MAIS_VENDIDOS =
+  PERMISSOES_RELATORIOS_VENDAS | PERM.produto.read | PERM.integracao.read;
+
 export const PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE =
   PERM.integracao.read |
   PERM.produto.read |
@@ -294,7 +298,8 @@ export function podeDespacharNoMarketplace(grantedClaim: string | undefined): bo
  * legacy code `M2`). The packing and sales cargos held `M2` in full and
  * `int_frete` (`F0`) as read-only: they bought labels but could not edit the
  * freight configs. `frete.write` alone would grant that edit too (plus the
- * account reconnect and the token read), so it is too wide to be the buy bit.
+ * account reconnect), so it is too wide to be the buy bit. The token itself is
+ * server-only here: no permission bit grants a client `tokenMelEnv`.
  * Both routes write the pedido's `freteInicial`, so `pedido.write` qualifies.
  */
 export function podeComprarEtiqueta(grantedClaim: string | undefined): boolean {

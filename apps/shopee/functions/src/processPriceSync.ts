@@ -82,7 +82,8 @@ export const processShopeePriceSync = onTaskDispatched(
     secrets: ['SHOPEE_PARTNER_ID', 'SHOPEE_PARTNER_KEY'],
     // ⚠️ 300 — the mass import's number, and NOT the 540 of Mercado Livre's
     // price queue. The drain is sized to it rather than the other way round:
-    // `itensPorDespachoPreco()` listings (default 10) at ≈ 20 s each is ≈ 200 s
+    // `itensPorDespachoPreco()` listings (default 10; one of more than 50
+    // models counts as two, `loteDoDespacho`) at ≈ 20 s each is ≈ 200 s
     // of 300, and the job document is checkpointed after every SENT listing, so
     // a dispatch that runs out of budget loses at most one landed send — which
     // the sender's skip-if-equal then replays as `preco-igual` — plus the skips

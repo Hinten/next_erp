@@ -45,7 +45,7 @@
  * 13. The plan (`planoPrecoLi`): the guard on the detail as read (its id, a variation, removido and
  *     bloqueado, a boolean `sob_consulta`), then the decision in integer centavos — an unreadable
  *     current price, already reflected (resolves the refusal aviso under `on`), a lowering the task
- *     may not make (`nao-baixado`, nothing sent, no aviso read), a move past the change guard's
+ *     may not make (`nao-baixado`, nothing sent, no aviso read), a drop past the change guard's
  *     bound (`variacao-suspeita`, one WARNING, nothing sent, no aviso read), or the builder inputs
  *     to send.
  * 14. The ONE write, by origin ({@link tipoEscritaDaOrigemPrecoLi}): an event, a manual push, a
@@ -203,7 +203,9 @@ import {
 import {
   type FolhaBaixaPrecoLi,
   type PlanoPrecoLi,
+  type PrecosComparadosLi,
   planoPrecoLi,
+  precosComparadosLi,
   tipoEscritaDaOrigemPrecoLi,
 } from './planoPrecoLi';
 import { mesmasTabelasDoEnvioLi, tabelasDaContaLi } from './tabelasLi';
@@ -234,6 +236,12 @@ export interface DepsPrecoLi extends DepsEscritaLi {
   readonly tentativa: number;
   /** The price queue's producer, for the ONE `deriva` follow-up. */
   readonly agendador: AgendadorPrecoLi;
+  /**
+   * Told the prices the run compared, once, right after its plan and before any write — so it was
+   * told even when the write then throws. Never when the deciding read could not be priced. For the
+   * saved result (`resultadosPrecoLi.ts`); it decides nothing and must not throw.
+   */
+  readonly aoCompararPrecos?: (precos: PrecosComparadosLi) => void;
 }
 
 /** Why a run stopped BEFORE the write context: zero credential reads, zero store calls. */
@@ -304,8 +312,8 @@ export type ResultadoPrecoLi =
   /** The send would lower a buyer price and the task may not: nothing written. */
   | { readonly kind: 'nao-baixado'; readonly folhas: readonly FolhaBaixaPrecoLi[] }
   /**
-   * The send would move a price the store shows past the change guard's bound: nothing written.
-   * `pct` is the largest move in whole percent, `null` when the store showed no price to compare.
+   * The send would lower a price the store shows past the change guard's bound: nothing written.
+   * `pct` is the largest drop in whole percent, `null` when a leaf could not be compared.
    */
   | {
       readonly kind: 'variacao-suspeita';
@@ -676,6 +684,8 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
     forma: e.forma,
     variacaoMaxPct: e.variacaoMaxPct,
   });
+  const comparou = () =>
+    e.deps.aoCompararPrecos?.(precosComparadosLi(e.envio, base.produtoDetalhe));
   switch (plano.tipo) {
     case 'linha-divergente':
       e.linhas.erro(plano.tipo, { idLi: e.idLi });
@@ -690,13 +700,16 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
     case 'bloqueado':
       return descartado(plano.tipo);
     case 'refletido':
+      comparou();
       await resolverRecusa(e);
       return { kind: 'refletido' };
     case 'nao-baixado':
       // Neither landed nor proved anything: the refusal aviso is not read, let alone closed.
+      comparou();
       return { kind: 'nao-baixado', folhas: plano.folhas };
     case 'variacao-suspeita':
       // A person must look first (variacaoPrecoLi.ts): no aviso read, nothing sent.
+      comparou();
       e.linhas.aviso('variacao-suspeita', {
         idLi: e.idLi,
         folhas: plano.folhas.join(','),
@@ -705,6 +718,7 @@ async function depoisDoContexto(e: ExecucaoPrecoLi): Promise<ResultadoPrecoLi> {
       });
       return { kind: 'variacao-suspeita', folhas: plano.folhas, pct: plano.pct };
     case 'enviar':
+      comparou();
       return escrever(e, base, plano);
   }
 }

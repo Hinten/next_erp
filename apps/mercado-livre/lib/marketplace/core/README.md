@@ -12,6 +12,8 @@ belongs.
 - `tokenStore.ts` — durable token store over the admin-only
   `integracao/{id}/tokenDuravel` subcollection (the old Flutter wire shape, kept
   because the migrated corpus carries it; "one wins" refresh).
+  A token ML refuses before its own expiry is discarded (`discardRejected`), so the
+  next call refreshes instead of serving it again until the clock runs out.
 - `respond.ts` — `isMercadoLivreError` guard plus ML-error → HTTP response
   mapping. **27 route files import this** and only one file inside this folder
   does; it is arguably a `lib/http/` concern, left here deliberately.

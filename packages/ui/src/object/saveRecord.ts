@@ -24,6 +24,12 @@ export interface TransactionDocumentGuard extends TransactionFormProjection {
   baseline: DocumentBaseline | undefined;
   label: string;
   ignoreFields?: ReadonlySet<string>;
+  /**
+   * The write is right whatever is stored, so it needs no baseline and never
+   * conflicts: an idempotent `set` under a deterministic id (ADR 0011 tier 0).
+   * It still aborts with the record's own conflicts, and when the record is gone.
+   */
+  overwrite?: boolean;
   /** A structural precondition that must hold even after a conflict is acknowledged. */
   assertCurrent?: (document: DocumentBaseline, mainDocument: DocumentBaseline) => void;
   /**
@@ -267,6 +273,7 @@ function siblingConflictingFields(
 }
 
 function siblingUnchanged(write: TransactionWrite): boolean {
+  if (write.guard?.overwrite) return false;
   const baseline = write.guard?.baseline;
   if (baseline === undefined) return false;
   if (write.type === 'delete') return baseline === null;
@@ -373,7 +380,7 @@ export async function saveRecord<
   const proposedSiblings = input.siblingWrites?.(ref.id) ?? [];
   if (isUpdate) {
     for (const write of proposedSiblings) {
-      if (write.guard?.baseline === undefined)
+      if (write.guard?.baseline === undefined && !write.guard?.overwrite)
         throw new MissingTransactionBaselineError(write.guard?.label ?? 'dados adicionais');
     }
   }
@@ -434,6 +441,7 @@ export async function saveRecord<
         const data = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
         siblingCurrent.set(write.ref.path, data);
         write.guard!.assertCurrent?.(data, current);
+        if (write.guard!.overwrite) continue;
         const changed = siblingConflictingFields(write, write.guard!.baseline!, data);
         if (changed.length > 0)
           documentConflicts.push({

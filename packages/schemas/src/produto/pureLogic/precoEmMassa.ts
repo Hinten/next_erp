@@ -7,7 +7,13 @@ import {
   type ProdutoParaDimensoes,
   type RecusaDimensoes,
 } from './dimensoesKit';
-import { calcularPreco, type PrecosMap, custoDoKit, type CustoKitResult } from './precoCalculo';
+import {
+  calcularPreco,
+  type PrecosMap,
+  custoDoKit,
+  type CustoKitResult,
+  precoDaTabela,
+} from './precoCalculo';
 
 /** Slim projection of a parent `Produto` — everything `calcularPreco` and the
  * kit cost/weight helpers need, nothing else (so a page of docs can be
@@ -79,6 +85,14 @@ export interface PrecoAlteracao {
    * it, so it stays optional/undefined on every row it produces.
    */
   foraDosLimites?: boolean;
+  /**
+   * The price BEFORE the floor table was applied, and the produto's price in
+   * that table (`null` = none there). Both are set by {@link aplicarPiso} only —
+   * absent on every row of a run without a floor table, and on a row with no
+   * calculated price. `precoNovo` is always the final price.
+   */
+  precoCalculado?: number;
+  precoPiso?: number | null;
   /** The produto's CURRENT `precos` map, untouched — carried through so the
    * apply step can diff/merge without a second Firestore read. */
   precos: PrecosMap;
@@ -288,4 +302,52 @@ export function computeRecalculoRow(
     erro: null,
     precos: p.precos,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Floor table ("tabela de piso")
+// ---------------------------------------------------------------------------
+
+/**
+ * `max(precoCalculado, the produto's price in the floor table)`. The ONE floor
+ * rule: the preview ({@link aplicarPiso}) and the apply step, which re-derives
+ * it from a fresh read, both call it.
+ *
+ * The floor is read through `precoDaTabela`, so a missing, malformed or
+ * non-positive entry is "no floor" (`precoPiso: null`) and the calculated price
+ * stands. Pure and total.
+ */
+export function precoComPiso(
+  precoCalculado: number,
+  precos: unknown,
+  pisoListaId: string | null,
+): { readonly valor: number; readonly precoPiso: number | null } {
+  const precoPiso = precoDaTabela(precos, pisoListaId);
+  return {
+    valor: precoPiso !== null && precoPiso > precoCalculado ? precoPiso : precoCalculado,
+    precoPiso,
+  };
+}
+
+/**
+ * A computed row with the floor table applied. A row with no calculated price
+ * (an error, or outside the limits) is returned as is: the floor raises a
+ * price, it never invents one.
+ */
+export function aplicarPiso(row: PrecoAlteracao, pisoListaId: string | null): PrecoAlteracao {
+  if (pisoListaId === null || row.erro !== null || row.precoNovo === null) return row;
+  const { valor, precoPiso } = precoComPiso(row.precoNovo, row.precos, pisoListaId);
+  return { ...row, precoNovo: valor, precoCalculado: row.precoNovo, precoPiso };
+}
+
+/** Did the floor table raise this row's price? `false` on a run without one. */
+export function ajustadoPeloPiso(
+  row: Pick<PrecoAlteracao, 'precoCalculado' | 'precoPiso'>,
+): boolean {
+  return row.precoPiso != null && row.precoCalculado != null && row.precoPiso > row.precoCalculado;
+}
+
+/** Was any of these rows computed against a floor table? */
+export function temTabelaDePiso(rows: ReadonlyArray<Pick<PrecoAlteracao, 'precoPiso'>>): boolean {
+  return rows.some((row) => row.precoPiso !== undefined);
 }

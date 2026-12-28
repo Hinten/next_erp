@@ -234,7 +234,9 @@ longer linked to the pedido answers `412 ME_ETIQUETA_DESVINCULADA`, never 200.
 - **ME status map** (webhook): `delivered→entregue`, `posted|received→postado`,
   `canceled|cancelled→cancelado`, `suspended|paused→suspenso`,
   `undelivered→falhaNaEntrega`, `released`→**no-op**; terminal
-  (`entregue`/`cancelado`) never regress.
+  (`entregue`/`cancelado`) never regress. Entering `falhaNaEntrega` or `suspenso`
+  opens an `entregaComProblema` aviso and leaving it closes it — by whoever writes
+  the pedido, in `apps/functions/src/pedidos/avisoEntregaComProblema.ts`.
 
 ## ⭐ The opaque cart 500 — drop-off carriers need an `agency`
 

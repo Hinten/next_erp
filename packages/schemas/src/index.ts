@@ -290,7 +290,8 @@ export {
   intFreteMeta,
   intFreteSchema,
   mapaDeIntegracoesSchema,
-  tokenMelEnv,
+  // `tokenMelEnv` is admin-only / default-deny: not a DomainSchema, not in
+  // ALL_DOMAINS. Only its schema/meta/type are public.
   tokenMelEnvMeta,
   tokenMelEnvSchema,
   agenciaPadraoSchema,
@@ -418,6 +419,7 @@ export {
   // `horario_funcionamento` field.
   horarioWhatsappSchema,
   periodoWhatsappSchema,
+  recessoWhatsappSchema,
   // Legacy-exact codec for `Horario_Whatsapp.abertura`/`.fechamento` — the
   // business-hours editor (#528) and the #529 `estaAberto` port MUST use these
   // (never re-derive the ms by hand); byte-compatible with the Flutter wire.
@@ -428,23 +430,11 @@ export {
   // store (mirrors `certificadoSecreto`). Only its schema/meta/type are public.
   credenciaisIntegracaoSchema,
   credenciaisIntegracaoMeta,
-  // ⚠️ `token6h` / `tokenDuravel` are the ONE exception to the deny-all rule
-  // above: the old Flutter Mercado Livre credential shapes, REGISTERED in
-  // ALL_DOMAINS so the generated ruleset would keep granting the Flutter client
-  // the access its own ruleset gives it.
-  //
-  // ⚠️ That justification is VOID (root `CLAUDE.md` rule 8, #1168). The Flutter
-  // client reads the LEGACY project, governed by the LEGACY ruleset — nothing
-  // it does depends on a grant emitted here, and the two apps never share a
-  // document. So this exception never needed to exist, and what it actually
-  // does is leave two OAuth token stores CLIENT-READABLE, exposing a live
-  // `refresh_token`. #829 removes them; its premise is no longer "after Flutter
-  // is decommissioned" but "this was never load-bearing". Left in place here
-  // deliberately — a rules change is a coordinated deploy, not a comment sweep.
-  token6h,
+  // `token6h` / `tokenDuravel` follow the same rule: the Mercado Livre
+  // credential shapes, admin-only and default-deny — not DomainSchemas, not in
+  // ALL_DOMAINS; only their schema/meta/type are public.
   token6hSchema,
   token6hMeta,
-  tokenDuravel,
   tokenDuravelSchema,
   tokenDuravelMeta,
   TOKEN_DURAVEL_DOC_ID_ATUAL,
@@ -466,6 +456,7 @@ export {
   type BrandShopee,
   type HorarioWhatsapp,
   type PeriodoWhatsapp,
+  type RecessoWhatsapp,
   type CredenciaisIntegracao,
   type Token6h,
   type TokenDuravel,
@@ -667,11 +658,8 @@ export {
 } from './oauthState';
 
 export {
-  // ⚠️ The inbound webhook log. Unlike its Mercado Pago / WhatsApp siblings this
-  // one IS registered in ALL_DOMAINS — literal parity with the legacy ruleset,
-  // reverted by #829 — ⚠️ that parity buys this app nothing, since there is no
-  // dual run. The new app reaches it only through the Admin SDK.
-  notificacaoMercadoLivre,
+  // Admin-only / default-deny (NOT in ALL_DOMAINS) — the inbound webhook log,
+  // like its Mercado Pago / WhatsApp siblings. Reached only through the Admin SDK.
   notificacaoStatusSchema,
   notificacaoMercadoLivreSchema,
   notificacaoMercadoLivreMeta,
@@ -685,10 +673,9 @@ export {
 } from './migracaoUptinMercadoLivre';
 
 export {
-  // ⚠️ LEGACY-PARITY ONLY (#829) — pre-sale ML questions, written only by the
-  // legacy backend. Registered for literal parity with the legacy ruleset; the
-  // new app routes questions into `chat`/`mensagem` instead (#532, #533).
-  questionMercadoLivre,
+  // Admin-only / default-deny (NOT in ALL_DOMAINS) — pre-sale ML questions,
+  // written only by the legacy backend. This app routes questions into
+  // `chat`/`mensagem` instead (#532, #533).
   questionMercadoLivreSchema,
   questionMercadoLivreMeta,
   statusQuestionMercadoLivreSchema,
@@ -1870,6 +1857,8 @@ export {
   MOTIVO_PEDIDO_AMAZON,
   motivoContaAmazonSchema,
   MOTIVO_CONTA_AMAZON,
+  motivoEntregaComProblemaSchema,
+  MOTIVO_ENTREGA_COM_PROBLEMA,
   motivoPedidoContestadoLiSchema,
   MOTIVO_PEDIDO_CONTESTADO_LI,
   motivoFreteNaoSuportadoLiSchema,
@@ -1909,6 +1898,7 @@ export {
   type MotivoImportacaoParadaAmazon,
   type MotivoPedidoAmazon,
   type MotivoContaAmazon,
+  type MotivoEntregaComProblema,
   type MotivoPedidoContestadoLi,
   type MotivoFreteNaoSuportadoLi,
   type MotivoReversaoComEtiquetaLi,
@@ -2021,6 +2011,10 @@ export * from './precoErpLojaIntegrada';
 // backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './precoManualLojaIntegrada';
 
+// Admin-only / default-deny (NOT in ALL_DOMAINS): the saved result of one Loja Integrada price send,
+// and the wire contract of the route that reads it. Bare, for the reason above.
+export * from './resultadoPrecoLojaIntegrada';
+
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
 // URL slug; the description with the size chart; the photo list, its record and its decision; and one
 // canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and
@@ -2105,6 +2099,7 @@ export {
   FASE_RECONCILIACAO_ESTOQUE_AMAZON,
   LIMIAR_FEED_ESTOQUE_AMAZON,
   LIMIAR_ZERO_SEM_LINHA_ESTOQUE_AMAZON,
+  MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_ITENS_DIVERGENCIA_ESTOQUE_AMAZON,
   MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_SKUS_FEED_DELTA_ESTOQUE_AMAZON,
@@ -2306,7 +2301,11 @@ export {
   buscaInteligentePedido,
   normalizarRastreio,
   rastreioConhecido,
+  envioMercadoLivreConhecido,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';
 export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';
+export * from './relatorios/filtros';
+export * from './relatorios/consulta';
+export * from './relatorios/maisVendidos';

@@ -34,10 +34,11 @@
  *  3. the task may not lower (`baixar` false) and the send would lower ANY buyer price — the full
  *     price, a positive promotion, or the effective price (a NEW promotion where the store shows
  *     none included) ⇒ `nao-baixado`, naming the leaves that went down. A clear never lowers;
- *  4. the send would move the full price or the price the buyer pays by MORE than the configured
- *     bound, up or down (the change guard, `variacaoPrecoLi.ts`; an unreadable store price included,
- *     while an empty or 0 one bounds nothing: the first price) ⇒ `variacao-suspeita`, naming the leaves and the move — WHATEVER `baixar`
- *     says: ticking "permitir baixar preços" lets a lowering through (3), never a large one;
+ *  4. the send would LOWER the full price or the price the buyer pays by MORE than the configured
+ *     bound (the change guard, `variacaoPrecoLi.ts`; an unreadable store price included, while an
+ *     empty or 0 one bounds nothing: the first price) ⇒ `variacao-suspeita`, naming the leaves and
+ *     the drop — WHATEVER `baixar` says: ticking "permitir baixar preços" lets a lowering through
+ *     (3), never a large one. A rise has no bound;
  *  5. otherwise `enviar`, with the builder inputs taken FROM THE DECIDING READ: the target, the
  *     configured clear, the store's own `preco_custo` RAW (never folded, never the ERP's) and the
  *     guard's `sob_consulta`. The builder's verdict on that custo rides along, so the run can log
@@ -57,9 +58,11 @@ import {
   type FormaPromoLimpaLi,
   ORIGEM_TAREFA_PRECO_LI,
   type OrigemTarefaPrecoLi,
+  type PrecosResultadoLi,
   TIPO_PRODUTO_LI,
   decidirBaixaPrecoLi,
   precoRefletidoLi,
+  valorPrecoLi,
 } from '@delfrance/schemas';
 
 import type { TipoEscritaPrecoLi } from '../core/escrita';
@@ -146,7 +149,7 @@ export type DecisaoEnvioPrecoLi =
   | {
       readonly tipo: 'variacao-suspeita';
       readonly folhas: readonly FolhaVariacaoPrecoLi[];
-      /** The largest move in whole percent; `null` when the store showed no price to compare. */
+      /** The largest drop in whole percent; `null` when a leaf could not be compared. */
       readonly pct: number | null;
     }
   | {
@@ -194,6 +197,41 @@ export function decidirEnvioPrecoLi(a: {
     sobConsulta: a.sobConsulta,
   };
   return { tipo: 'enviar', entrada, custo: corpoPrecoProdutoLi(entrada).custo };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            The compared prices                              */
+/* -------------------------------------------------------------------------- */
+
+/** The two sides of a decision, for a person to read. */
+export interface PrecosComparadosLi {
+  /** The store's, as the deciding read found them. */
+  readonly antes: PrecosResultadoLi;
+  /** The ERP's: the target. */
+  readonly alvo: PrecosResultadoLi;
+}
+
+/** A store leaf in positive centavos; `null` for an empty, a 0 or an unreadable one. */
+function centavosParaMostrarLi(leaf: unknown): number | null {
+  const lido = valorPrecoLi(leaf);
+  return typeof lido !== 'string' && lido.centavos > 0 ? lido.centavos : null;
+}
+
+/** What a decision compared (DISPLAY only: nothing is decided from it). */
+export function precosComparadosLi(
+  alvo: EnvioPrecoLi,
+  detalhe: ProdutoComPrecoDetalheLi,
+): PrecosComparadosLi {
+  return {
+    antes: {
+      cheioCentavos: centavosParaMostrarLi(detalhe.preco_cheio),
+      promocionalCentavos: centavosParaMostrarLi(detalhe.preco_promocional),
+    },
+    alvo: {
+      cheioCentavos: alvo.cheioCentavos,
+      promocionalCentavos: alvo.promo === 'limpar' ? null : alvo.promo.centavos,
+    },
+  };
 }
 
 /* -------------------------------------------------------------------------- */

@@ -90,6 +90,7 @@ import {
   SHOPEE_ITEM_PROMOTION_MAX_IDS,
   SHOPEE_ITEM_STATUS_WRITABLE,
   SHOPEE_ITEM_VIOLATION_MAX_IDS,
+  SHOPEE_MODEL_MAX_PER_CALL,
   SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_MODEL_SKU_MAX_LENGTH,
   SHOPEE_TIER_MAX_OPTIONS,
@@ -3773,20 +3774,23 @@ describe('tiers e modelos', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('68 — initTierVariation ACEITA 21 opções num tier (medido) e recusa 51 modelos, 3 tiers e 51 opções', async () => {
+  it('68 — initTierVariation ACEITA 21 opções num tier (medido) e recusa 51 modelos, 3 tiers e 101 opções', async () => {
     // ⚠️ Os números são LITERAIS de propósito: um teste escrito como `LIMITE + 1`
     // acompanharia qualquer valor, inclusive um trocado por engano.
     //
     // ⚠️ O 21 é o número que o probe do sandbox MEDIU em 2026-09-17: um
     // `update_tier_variation` cru com 21 opções num tier foi ACEITO
     // (`error: ''`). Era justamente esse o corpo que a guarda antiga recusava
-    // antes de sair da nossa máquina — das duas frases contraditórias das mesmas
-    // páginas (`error_tier_opt_too_many` com 20 e `error_param` com 50), a que
-    // vale no fio é a de 50.
+    // antes de sair da nossa máquina, por causa da frase de 20 das páginas.
+    //
+    // ⚠️ E são DOIS limites de modelos: 50 por CHAMADA (documentado) e 100 por
+    // ITEM. O init obedece ao da chamada — 51 modelos num corpo só são recusados
+    // aqui mesmo num item que pode ter 100.
     const fetchMock = vi.fn<typeof globalThis.fetch>(async () => jsonResponse(TIER_WRITE_BODY));
     const client = createShopeeClient(shopConfig(fetchMock));
-    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBe(50);
-    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(50);
+    expect(SHOPEE_MODEL_MAX_PER_CALL).toBe(50);
+    expect(SHOPEE_MODEL_MAX_PER_ITEM).toBe(100);
+    expect(SHOPEE_TIER_MAX_OPTIONS).toBe(100);
 
     // O corpo MEDIDO: 21 opções passam a guarda e a chamada acontece.
     await client.initTierVariation({
@@ -3817,28 +3821,66 @@ describe('tiers e modelos', () => {
       client.initTierVariation({
         item_id: ITEM_ID,
         model: [modelo([0])],
-        standardise_tier_variation: [tierPersonalizado(51)],
+        standardise_tier_variation: [tierPersonalizado(101)],
       }),
     );
 
     expect(demaisModelos).toBeInstanceOf(ShopeeConfigError);
+    // A recusa fala do limite da CHAMADA, nunca do limite do item.
+    expect((demaisModelos as Error).message).toContain('de 1 a 50 modelos');
     expect(tiersDemais).toBeInstanceOf(ShopeeConfigError);
     expect(opcoesDemais).toBeInstanceOf(ShopeeConfigError);
-    expect((opcoesDemais as Error).message).toContain('50');
-    // ⛔ E a mensagem não pode mais falar em 20: o número saiu do código.
-    expect((opcoesDemais as Error).message).not.toContain('20');
+    // ⛔ E a mensagem não fala mais em 20 nem em 50: os dois saíram do código.
+    expect((opcoesDemais as Error).message).toContain('de 1 a 100 opções (recebido: 101)');
     // Nenhuma das três recusas saiu da máquina — só a chamada de 21 opções.
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // PAR: exatamente 50 opções num tier e 50 modelos PASSAM — as duas bordas de
-    // baixo. (Dois tiers de 50 dão 2500 combinações possíveis; 50 é o teto de
-    // MODELOS, que é outro limite.)
+    // PAR: exatamente 100 opções num tier e 50 modelos PASSAM — as duas bordas de
+    // baixo, e o corpo que abre um anúncio de 100 variações: TODAS as opções, só
+    // a primeira parte dos modelos.
     await client.initTierVariation({
       item_id: ITEM_ID,
-      model: Array.from({ length: 50 }, (_, i) => modelo([i % 20, Math.floor(i / 20)])),
-      standardise_tier_variation: [tierPersonalizado(50), tierPersonalizado(50)],
+      model: Array.from({ length: 50 }, (_, i) => modelo([i])),
+      standardise_tier_variation: [tierPersonalizado(100)],
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('68b — só update_tier_variation leva mais de 50 modelos: a lista dele é o ITEM inteiro', async () => {
+    // ⚠️ É uma troca de lista COMPLETA: um modelo fora do corpo perde o vínculo.
+    // Dividir em duas chamadas apagaria metade, então o limite dela é o do item.
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async () => jsonResponse(TIER_WRITE_BODY));
+    const client = createShopeeClient(shopConfig(fetchMock));
+    const vivos = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ model_id: MODEL_ID + i, tier_index: [i] }));
+
+    await client.updateTierVariation({ item_id: ITEM_ID, model_list: vivos(51) });
+    await client.updateTierVariation({ item_id: ITEM_ID, model_list: vivos(100) });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const centoEUm = await erroDe(
+      client.updateTierVariation({ item_id: ITEM_ID, model_list: vivos(101) }),
+    );
+    expect(centoEUm).toBeInstanceOf(ShopeeConfigError);
+    expect((centoEUm as Error).message).toContain('no máximo 100 modelos (recebido: 101)');
+
+    // ⛔ QUASE-IGUAL: as outras duas escritas de modelo param em 50 por chamada.
+    const novos = (n: number) => Array.from({ length: n }, (_, i) => modelo([i]));
+    const skus = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        model_id: MODEL_ID + i,
+        model_sku: `S-${String(i)}`,
+      }));
+    await client.addModel({ item_id: ITEM_ID, model_list: novos(50) });
+    await client.updateModel({ item_id: ITEM_ID, model: skus(50) });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const recusa of [
+      await erroDe(client.addModel({ item_id: ITEM_ID, model_list: novos(51) })),
+      await erroDe(client.updateModel({ item_id: ITEM_ID, model: skus(51) })),
+    ]) {
+      expect(recusa).toBeInstanceOf(ShopeeConfigError);
+      expect((recusa as Error).message).toContain('de 1 a 50 modelos (recebido: 51)');
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('69 — initTierVariation recusa dois modelos na MESMA combinação de tier_index', async () => {
@@ -5003,12 +5045,14 @@ describe('a superfície pública do passo 12', () => {
     expect(new Set(caminhos).size).toBe(4);
     for (const caminho of caminhos) expect(caminho.startsWith('/api/v2/')).toBe(true);
 
-    // ⚠️ Os DOIS cinquentas são constantes SEPARADAS de propósito: uma limita o
-    // lote de `update_stock`, a outra é o teto de modelos POR ITEM na criação.
-    // São iguais hoje, e uma sonda que mova uma não pode mover a outra.
+    // ⚠️ Os limites de modelos são constantes SEPARADAS de propósito: o lote de
+    // `update_stock`, o lote de uma escrita de modelos e o teto de modelos POR
+    // ITEM. Uma sonda que mova uma não pode mover as outras.
     expect(pacote.SHOPEE_UPDATE_STOCK_MAX_MODELS).toBe(SHOPEE_UPDATE_STOCK_MAX_MODELS);
+    expect(pacote.SHOPEE_MODEL_MAX_PER_CALL).toBe(SHOPEE_MODEL_MAX_PER_CALL);
     expect(pacote.SHOPEE_MODEL_MAX_PER_ITEM).toBe(SHOPEE_MODEL_MAX_PER_ITEM);
     expect(FONTE_TYPES).toContain('export const SHOPEE_UPDATE_STOCK_MAX_MODELS');
+    expect(FONTE_TYPES).toContain('export const SHOPEE_MODEL_MAX_PER_CALL');
     expect(FONTE_TYPES).toContain('export const SHOPEE_MODEL_MAX_PER_ITEM');
     // E a dobra do armazém é do PACOTE, para que nenhum app compare strings de erro.
     expect([...pacote.SHOPEE_WAREHOUSE_SEM_ACESSO]).toHaveLength(2);

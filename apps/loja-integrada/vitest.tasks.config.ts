@@ -177,6 +177,9 @@ import { defineConfig } from 'vitest/config';
 // PARAMETERS only, its sends through the REAL price producer root onto `filaPrecoLojaIntegrada`.
 // Those sends dispatch to price send runs that stop at their write context (the lane's switch is
 // off) and write nothing. It creates and updates `slot-preco`, wiped before and after each case.
+// `lib/lojaIntegrada/preco/resultadosPrecoLi.tasks.test.ts` keeps no rule set because it seeds
+// nothing: its one DISPATCHED `manual` send names a conta that does not exist, so the deployed
+// price queue ends it at its first read and writes only that send's result, at an id of its own.
 // The conta trigger's TABELA arm (PR 13-f4) was REMOVED with the price trigger: re-pointing a
 // conta's tabela starts no run any more. Seeded contas are still never re-pointed.
 // The lane's `dry-run` price valve makes every DISPATCHED reconcile run's queue phase enqueue

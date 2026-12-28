@@ -136,7 +136,7 @@ const config = [
   //
   // ⚠️ Scoped to APP code, and it must re-spread `restrictedImportPaths`:
   // `e2e/**` legitimately drives Firestore through the Admin SDK in its helpers
-  // and in `pedidos-estado.vendas.e2e.spec.ts` (Node under Playwright, never
+  // and in `pedidos-estado.staging.e2e.spec.ts` (Node under Playwright, never
   // bundled), so the ban cannot be global — and a block that narrows the rule
   // replaces its whole value for the files it matches.
   {

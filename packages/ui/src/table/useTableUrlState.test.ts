@@ -160,6 +160,57 @@ describe('parseSortFromParams', () => {
   it('rejects a malformed direction', () => {
     expect(parseSortFromParams(new URLSearchParams('sort=numero:sideways'))).toBeUndefined();
   });
+
+  describe('with the set of fields the table can sort by', () => {
+    const SORT_FIELDS: ReadonlySet<string> = new Set(['nome', 'freteInicial.prazoDespacho']);
+
+    it('rejects a field outside the set', () => {
+      expect(
+        parseSortFromParams(new URLSearchParams('sort=campoQualquer:asc'), SORT_FIELDS),
+      ).toBeUndefined();
+    });
+
+    it.each([
+      ['a parent of a known nested path', 'freteInicial'],
+      ['a longer path under a known one', 'freteInicial.prazoDespacho.x'],
+      ['a different case', 'Nome'],
+      ['a known field with trailing space', 'nome '],
+      ['an Object.prototype name', 'constructor'],
+    ])('rejects %s — membership is exact', (_label, name) => {
+      const params = new URLSearchParams({ sort: name + ':asc' });
+      expect(parseSortFromParams(params, SORT_FIELDS)).toBeUndefined();
+    });
+
+    // The near-misses: everything the table CAN sort by still parses.
+    it('accepts a known schema field', () => {
+      expect(parseSortFromParams(new URLSearchParams('sort=nome:desc'), SORT_FIELDS)).toEqual({
+        field: 'nome',
+        direction: 'desc',
+      });
+    });
+
+    it('accepts a known nested key, such as a virtual column sort field', () => {
+      expect(
+        parseSortFromParams(
+          new URLSearchParams('sort=freteInicial.prazoDespacho:asc'),
+          SORT_FIELDS,
+        ),
+      ).toEqual({ field: 'freteInicial.prazoDespacho', direction: 'asc' });
+    });
+
+    it('still rejects a malformed direction on a known field', () => {
+      expect(
+        parseSortFromParams(new URLSearchParams('sort=nome:sideways'), SORT_FIELDS),
+      ).toBeUndefined();
+    });
+
+    it('accepts any field when no set is given', () => {
+      expect(parseSortFromParams(new URLSearchParams('sort=campoQualquer:asc'))).toEqual({
+        field: 'campoQualquer',
+        direction: 'asc',
+      });
+    });
+  });
 });
 
 describe('reserved params', () => {
@@ -291,6 +342,14 @@ describe('urlCarriesTableState', () => {
       false,
     );
   });
+
+  it('ignores a sort on a field the table cannot sort by, and counts one it can', () => {
+    const sortFields = new Set(['nome']);
+    const carries = (qs: string) =>
+      urlCarriesTableState(new URLSearchParams(qs), FIELDS, true, sortFields);
+    expect(carries('sort=campoQualquer%3Aasc')).toBe(false);
+    expect(carries('sort=nome%3Aasc')).toBe(true);
+  });
 });
 
 describe('sameTableState', () => {
@@ -328,6 +387,63 @@ describe('resolveInitialTableState', () => {
       memoryKey,
     });
   }
+
+  describe('with the set of fields the table can sort by', () => {
+    const SORT_FIELDS: ReadonlySet<string> = new Set(['nome', 'preco', 'frete.estado']);
+
+    function resolveSorted(qs: string, memoryKey: string | null = MEMORY_KEY) {
+      return resolveInitialTableState({
+        searchParams: new URLSearchParams(qs),
+        fields: FIELDS,
+        initialSort: { field: 'nome', direction: 'asc' },
+        ownsSearch: true,
+        memoryKey,
+        sortFields: SORT_FIELDS,
+      });
+    }
+
+    it('falls back to the declared sort when the URL names an unknown field', () => {
+      expect(resolveSorted('sort=campoQualquer%3Adesc').sort).toEqual({
+        field: 'nome',
+        direction: 'asc',
+      });
+      // Same answer with the memory tier off, where the URL is the only tier.
+      expect(resolveSorted('sort=campoQualquer%3Adesc', null).sort).toEqual({
+        field: 'nome',
+        direction: 'asc',
+      });
+    });
+
+    it('keeps a known field and a known nested key from the URL', () => {
+      expect(resolveSorted('sort=preco%3Adesc').sort).toEqual({
+        field: 'preco',
+        direction: 'desc',
+      });
+      expect(resolveSorted('sort=frete.estado%3Aasc').sort).toEqual({
+        field: 'frete.estado',
+        direction: 'asc',
+      });
+    });
+
+    it('lets the memory apply when the only URL state is an unknown sort', () => {
+      // An ignored param changes nothing, so it must not outrank what the
+      // operator left on this screen.
+      writeListViewMemory(MEMORY_KEY, { qs: 'nome=contains%3Aana&sort=preco%3Adesc', scroll: 0 });
+      const state = resolveSorted('sort=campoQualquer%3Adesc');
+      expect(state.filters).toEqual({ nome: { op: 'contains', value: 'ana' } });
+      expect(state.sort).toEqual({ field: 'preco', direction: 'desc' });
+    });
+
+    it('drops a remembered sort on a field the table can no longer sort by', () => {
+      writeListViewMemory(MEMORY_KEY, { qs: 'sort=colunaRemovida%3Adesc', scroll: 0 });
+      expect(resolveSorted('').sort).toEqual({ field: 'nome', direction: 'asc' });
+    });
+
+    it('restores a remembered sort on a known nested key', () => {
+      writeListViewMemory(MEMORY_KEY, { qs: 'sort=frete.estado%3Adesc', scroll: 0 });
+      expect(resolveSorted('').sort).toEqual({ field: 'frete.estado', direction: 'desc' });
+    });
+  });
 
   it('reopens the remembered view, window and offset, when the URL is bare', () => {
     writeListViewMemory(MEMORY_KEY, { qs: 'nome=contains%3Aana&pages=2', scroll: 840 });

@@ -66,7 +66,7 @@ against a read taken *outside* the transaction; and cross-unit timestamp compari
 **Version pins.** `firebase-admin` (`14.7.0`) and `firebase-functions` (`7.4.1`) are pinned
 **exact** in the pnpm catalog *and* in all nine deploy-artifact manifests — deploy artifacts
 ship no lockfile, so a `^` range installs an untested version in production. `next` must be
-an exact literal (never `catalog:`, never a range) in the 9 `apps/*/package.json` that have
+an exact literal (never `catalog:`, never a range) in the 8 `apps/*/package.json` that have
 an `apphosting.yaml`, or the App Hosting buildpack blocks the deploy. Flag any range or
 `catalog:` creeping back into those spots.
 
@@ -109,9 +109,10 @@ permanent compat code pays for something already bought.
   handle's `merge()`, never `setDoc(ref, patch, { merge: true })` on a converted ref — the
   converter full-parses the patch and the merge mask then overwrites stored siblings.
 - Emulators are used only in named carve-outs (`ci-storage.yml`, `ci-rules.yml`,
-  `ci-mercado-livre.yml`, `e2e-emulator.yml`, and the channel Cloud Tasks round trips
-  `ci-shopee.yml`, `ci-loja-integrada.yml` and `ci-amazon.yml`). Every other e2e spec
-  hits staging. The Pipelines API does not run in the emulator.
+  `ci-mercado-livre.yml`, `e2e-emulator.yml`, `e2e-cadastros.yml`, `e2e-vendas.yml`, and
+  the channel Cloud Tasks round trips `ci-shopee.yml`, `ci-loja-integrada.yml` and
+  `ci-amazon.yml`). Only `*.staging.e2e.spec.ts` hits staging. The emulator runs the
+  Pipelines API only in Enterprise mode, with partial support.
 - Twelve custom ESLint rules live in `packages/config-eslint/rules/`. Flat config **replaces**
   a rule by name rather than merging, so a workspace that redeclares `no-restricted-syntax`
   silently drops the base selectors.
