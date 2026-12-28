@@ -16,8 +16,8 @@
  *    identities only, each NAMED by its own fields; a nome-less child the seek
  *    drops is still a member once SELECTED; a child whose parent has no
  *    document is answered under its own id, nothing enqueued;
- *  - ★ the 30-SKU switch on real reads: 31 distinct SKUs refuse the whole
- *    selection, nothing enqueued.
+ *  - ★ the 100-SKU bound on real reads: 100 distinct SKUs go, 101 refuse the
+ *    whole selection, nothing enqueued.
  *
  * ⚠️ The emulator does NOT enforce indexes: a pass here proves the queries'
  * SHAPE and results, never their cost — the children seek rides the declared
@@ -281,23 +281,23 @@ describe.skipIf(!EMULATED)('the manual stock push on real Firestore (emulator)',
     expect(enfileiradas).toEqual([]);
   });
 
-  it('★ 31 distinct SKUs on real reads ⇒ the whole selection refused, NOTHING enqueued (NEAR-MISS: 30 go)', async () => {
+  it('★ 101 distinct SKUs on real reads ⇒ the whole selection refused, NOTHING enqueued (NEAR-MISS: 100 go)', async () => {
     await semearConta();
     await produto('ancora');
-    for (let i = 0; i < 30; i += 1)
-      await vinculo('ancora', `${P}SKU-${String(i).padStart(2, '0')}`);
-    const trinta = await ok('ancora');
-    expect(trinta.listings).toHaveLength(30);
-    expect(enfileiradas).toHaveLength(30);
+    for (let i = 0; i < 100; i += 1)
+      await vinculo('ancora', `${P}SKU-${String(i).padStart(3, '0')}`);
+    const cem = await ok('ancora');
+    expect(cem.listings).toHaveLength(100);
+    expect(enfileiradas).toHaveLength(100);
 
     enfileiradas = [];
     idsNaFila = new Set();
-    await vinculo('ancora', `${P}SKU-30`);
+    await vinculo('ancora', `${P}SKU-100`);
     const r = await enviar('ancora');
     expect(r.status).toBe(400);
     expect(erroEnvioEstoqueManualAmazonSchema.parse(r.corpo)).toMatchObject({
       code: CODIGO_ERRO_ESTOQUE_AMAZON.SELECAO_EXCEDE_LIMITE,
-      detalhes: { limite: 30, unidade: 'anuncios', encontrados: 31 },
+      detalhes: { limite: 100, unidade: 'anuncios', encontrados: 101 },
     });
     expect(enfileiradas).toEqual([]);
   });

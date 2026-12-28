@@ -28,8 +28,8 @@
  *  - 502/503/500 from `respond.ts` for a Mercado Pago failure. Anything else
  *    rethrows as a 500.
  *
- * Framework-free (web `Request` → `Response`): served by the App Hosting route
- * `app/api/payments/mercado-pago/links/criar/route.ts`, a one-line adapter.
+ * Framework-free (web `Request` → `Response`): served at
+ * `/api/payments/mercado-pago/links/criar` by the `mercadoPagoApi` function (`functions/src/api.ts`).
  */
 import { nowMillis } from '@delfrance/core/datetime';
 import { PERM_LINK_PAGAMENTO, criarLinksPagamentoBodySchema } from '@delfrance/schemas';

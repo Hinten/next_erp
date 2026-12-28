@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { categoriaAtributosSchema } from './categoria';
-import { mlSizeChartWriteSchema } from '../tabelaDeMedidasMercadoLivre';
+import { mlChartId, mlSizeChartWriteSchema } from '../tabelaDeMedidasMercadoLivre';
 import { naoDocId } from '../shared/outerRef';
 
 export const mlDocumentId = z
@@ -13,7 +13,9 @@ export const mlDocumentId = z
   );
 export const mlDomain = z.string().regex(/^MLB-[A-Z0-9_-]{1,100}$/);
 export const mlCategory = z.string().regex(/^MLB[0-9]{1,18}$/);
-export const mlChartId = z.string().regex(/^[0-9]{1,24}$/);
+// Declared beside the chart schemas that use it (this file imports that one,
+// so the reverse would be a cycle); re-exported so this stays its import site.
+export { mlChartId };
 const attrId = z.string().regex(/^[A-Za-z0-9_]{1,100}$/);
 const val = z.string().trim().min(1).max(240).nullable().optional();
 const attrValue = z

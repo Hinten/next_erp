@@ -47,10 +47,12 @@
  * `conferirAuditoriaDevolucao` or an aviso writer — and nothing to Mercado Livre:
  * the guard lets ONLY a `GET` to `api.mercadolibre.com` on the audit's six API
  * paths through, with `redirect: 'error'`. ⚠️ The one write the RUN can cause is
- * not here: resolving the channel context may refresh an expired token and persist
- * the rotated credential (the shared one-wins path, as `capture:fixtures` states).
- * That refresh does not go through this guard — the guard wraps only the audit
- * client's `fetch`, never `globalThis.fetch`.
+ * not here, and it only touches `tokenDuravel`: resolving the channel context may
+ * refresh an expired token and persist the rotated credential (the shared one-wins
+ * path, as `capture:fixtures` states), and a token ML REFUSES is marked expired
+ * there, which makes the next call refresh it. That refresh does not go through
+ * this guard — the guard wraps only the audit client's `fetch`, never
+ * `globalThis.fetch`.
  */
 import { closeSync, linkSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';
@@ -925,7 +927,7 @@ export function criarSessaoDeCaptura(opcoes: {
 export function criarApiDaCaptura(opcoes: {
   readonly fetch: typeof globalThis.fetch;
   readonly getAccessToken: () => Promise<string>;
-  readonly invalidateAccessToken: (token: string) => void;
+  readonly invalidateAccessToken: (token: string) => void | Promise<void>;
   readonly retryDelayMs?: (attempt: number) => number;
 }): MercadoLivreApi {
   return createMercadoLivreApi({
@@ -940,7 +942,7 @@ export function criarApiDaCaptura(opcoes: {
 /*                                  the target                                 */
 /* -------------------------------------------------------------------------- */
 
-/** The `entradaId` of a capture's target — there is no devolução, only the origin sale. */
+/** The `entradaId` of a capture's block — there is no devolução, only the origin sale. */
 export const ENTRADA_DA_CAPTURA = 'captura';
 
 function comoRegistro(v: unknown): Record<string, unknown> | null {
@@ -955,7 +957,7 @@ function comoRegistro(v: unknown): Record<string, unknown> | null {
  * which does not export them: the pedido exists, belongs to `integracaoId`
  * (`contaIdFromRef(integracaoPedidoOuterRef)`), and that conta's tipo is Mercado
  * Livre (`canalAuditoriaDaIntegracao`). Raw reads, as the core does. No devolução
- * is required, so the entrada half is skipped and `entradaId` is a marker.
+ * is required, so the target carries no entrada.
  */
 export async function carregarAlvoDaCaptura(
   db: Firestore,
@@ -987,10 +989,9 @@ export async function carregarAlvoDaCaptura(
     canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
     integracaoId,
     pedidoOrigemId: pedidoId,
-    entradaId: ENTRADA_DA_CAPTURA,
     origem,
     // No devolução ⇒ the reader audits the whole sale, which is what a capture wants.
-    entrada: {},
+    entrada: null,
     numeroPedido: typeof numero === 'string' && numero !== '' ? numero : null,
   };
 }
@@ -1025,7 +1026,7 @@ export async function executarCapturaAuditoria(e: {
   const resultado = await ler(e.alvo);
   const inicial = auditoriaDevolucaoInicial({
     canal: e.alvo.canal,
-    entradaId: e.alvo.entradaId,
+    entradaId: ENTRADA_DA_CAPTURA,
     integracaoId: e.alvo.integracaoId,
     criadaEmUs: e.agoraUs,
   });

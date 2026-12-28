@@ -297,6 +297,12 @@ export const METRICAS_AUDITADAS: readonly number[] = [
   SHOPEE_METRICA_CONTA.cancelamentoNdd,
 ];
 
+/** The two return-refund metrics: a row in them IS a return. */
+const METRICAS_DEVOLUCAO: ReadonlySet<number> = new Set([
+  SHOPEE_METRICA_CONTA.devolucaoReembolso,
+  SHOPEE_METRICA_CONTA.devolucaoReembolsoNdd,
+]);
+
 /** The two NFR metrics, where only `non_fulfillment_type` 3 is a return. */
 const METRICAS_NAO_CUMPRIMENTO: ReadonlySet<number> = new Set([
   SHOPEE_METRICA_CONTA.naoCumprimento,
@@ -1010,22 +1016,26 @@ function relogioDaDevolucao(e: EntradaAuditoriaShopee): number | null {
 }
 
 /**
+ * Was this metric read whole? No failure, no truncation, no unreadable row (it could be
+ * this order) and a known total — only then does "not listed" mean anything.
+ */
+function metricaLidaPorInteiro(e: EntradaAuditoriaShopee, metricId: number): MetricaLida | null {
+  const leitura = e.metricas.find((m) => m.metricId === metricId)?.leitura;
+  if (leitura?.ok !== true) return null;
+  const { completa, totalConhecido, linhasIlegiveis } = leitura.valor;
+  return completa && totalConhecido && linhasIlegiveis === 0 ? leitura.valor : null;
+}
+
+/**
  * What the metrics show so far, for a `pendente` half. Pure. `naoListada` needs every
- * audited metric read whole: no truncation, no unreadable row (it could be this
- * order) and a known total. ⚠️ Matched by `order_sn` ALONE, not by {@link linhaConta}:
+ * audited metric read whole ({@link metricaLidaPorInteiro}). ⚠️ Matched by `order_sn` ALONE, not by {@link linhaConta}:
  * an order listed for another reason (an NFR type 1/2) does not move the verdict, but
  * "it is in no metric" would be false.
  */
 export function previaReputacao(e: EntradaAuditoriaShopee): PreviaReputacaoAuditoria {
   const naoListada = METRICAS_AUDITADAS.every((id) => {
-    const leitura = e.metricas.find((m) => m.metricId === id)?.leitura;
-    return (
-      leitura?.ok === true &&
-      leitura.valor.completa &&
-      leitura.valor.totalConhecido &&
-      leitura.valor.linhasIlegiveis === 0 &&
-      !leitura.valor.pedidos.some((p) => p.orderSn === e.orderSn)
-    );
+    const lida = metricaLidaPorInteiro(e, id);
+    return lida !== null && !lida.pedidos.some((p) => p.orderSn === e.orderSn);
   });
   return {
     situacao: naoListada
@@ -1106,6 +1116,72 @@ function leituras(e: EntradaAuditoriaShopee): Leitura<unknown>[] {
 }
 
 /**
+ * Does a metric list this order BECAUSE of a return? Narrower than {@link linhaConta},
+ * which decides the reputation impact: a cancellation row, or a non-fulfilment row of an
+ * unreadable type, hurts the seller too and proves no return.
+ */
+function metricaProvaDevolucao(e: EntradaAuditoriaShopee): boolean {
+  return e.metricas.some(
+    ({ metricId, leitura }) =>
+      leitura.ok &&
+      leitura.valor.pedidos.some((linha) => {
+        if (linha.orderSn !== e.orderSn) return false;
+        if (METRICAS_NAO_CUMPRIMENTO.has(metricId)) {
+          return linha.tipo === SHOPEE_TIPO_NAO_CUMPRIMENTO_DEVOLUCAO;
+        }
+        return METRICAS_DEVOLUCAO.has(metricId);
+      }),
+  );
+}
+
+/**
+ * Does Shopee show a return for this order? See `temDevolucao` in the shared
+ * contract. A yes needs evidence specific to a return: a `return_sn`, a return charge, a
+ * return metric, `TO_RETURN`, or the buyer's refund debited in the escrow (a waiting half
+ * keeps that in its `previa`, never in `itens`).
+ *
+ * ⚠️ An impact with another possible cause — a cancellation metric, an unexplained
+ * negative escrow — is `null`: shown to the operator, but neither a return nor a "no".
+ *
+ * `false` needs every source that could have said yes to have been read whole:
+ * - the escrow: an absent `return_order_sn_list` (the only list of an order's returns) or
+ *   `order_income` is silence, a listed return whose id the reader dropped is not "none",
+ *   and an adjustment nobody could classify may be a return charge;
+ * - every return metric. The cancellation ones prove no return, so they do not count here.
+ *
+ * ⚠️ A CANCELLED order answers `null`, never `false`: a failed delivery coming back
+ * to the seller opens no `return_sn`, and it can still cost money.
+ */
+function temDevolucaoNaShopee(
+  e: EntradaAuditoriaShopee,
+  achados: Pick<ResultadoConferenciaAuditoria, 'tarifas' | 'reputacao'>,
+): boolean | null {
+  const cobrancaDaDevolucao = achados.tarifas.itens.some(
+    (i) => i.codigo !== CODIGO_TARIFA_SHOPEE.escrowNegativoNaoExplicado,
+  );
+  if (e.devolucoes.length > 0 || cobrancaDaDevolucao || metricaProvaDevolucao(e)) return true;
+  const status = e.statusPedido.ok ? e.statusPedido.valor : null;
+  if (status === SHOPEE_ORDER_STATUS.toReturn) return true;
+  if (!e.escrow.ok) return null;
+  const { order_income: income, return_order_sn_list: lista } = e.escrow.valor;
+  if (income === null) return null;
+  const achadas = tarifasDoEscrow(income);
+  if (reembolsoNoEscrow(income, achadas)) return true;
+  if (lista === null || lista.length > 0 || achadas.ajustesIlegiveis) return null;
+  const metricasDeDevolucao = [...METRICAS_DEVOLUCAO, ...METRICAS_NAO_CUMPRIMENTO];
+  if (metricasDeDevolucao.some((id) => metricaLidaPorInteiro(e, id) === null)) return null;
+  // An impact no return explains: shown to the operator, never dropped by a "no".
+  if (
+    achados.tarifas.itens.length > 0 ||
+    (achados.tarifas.previa?.retidoCentavos ?? 0) > 0 ||
+    achados.reputacao.veredito === VEREDITO_REPUTACAO_DEVOLUCAO.afetada
+  ) {
+    return null;
+  }
+  return status === null || status === SHOPEE_ORDER_STATUS.cancelled ? null : false;
+}
+
+/**
  * One check's verdict. A dead conta on ANY read ⇒ the whole audit is
  * `indisponivel` (`conta-desconectada`) — the halves would only repeat it.
  */
@@ -1115,9 +1191,11 @@ export function montarResultadoAuditoriaShopee(
   if (leituras(e).some((l) => !l.ok && l.falha === FALHA_LEITURA_AUDITORIA.desconectada)) {
     return resultadoIndisponivel(MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada);
   }
+  const tarifas = montarTarifas(e);
+  const reputacao = montarReputacao(e);
   return {
-    tarifas: montarTarifas(e),
-    reputacao: montarReputacao(e),
+    tarifas,
+    reputacao,
     referencias: {
       claimIds: [],
       returnSns: e.devolucoes.map((d) => d.returnSn).slice(0, MAX_REFERENCIAS),
@@ -1126,5 +1204,6 @@ export function montarResultadoAuditoriaShopee(
     // The escrow and the metrics answer per ORDER, never per returned item.
     escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
     motivoIndisponivel: null,
+    temDevolucao: temDevolucaoNaShopee(e, { tarifas, reputacao }),
   };
 }

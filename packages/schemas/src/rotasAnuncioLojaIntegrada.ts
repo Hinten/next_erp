@@ -66,18 +66,19 @@ export const corpoAnuncioStatusLiSchema = z.strictObject({
 export type CorpoAnuncioStatusLi = z.infer<typeof corpoAnuncioStatusLiSchema>;
 
 /**
- * Its answer: one row per MAIN product, in the manual price push's shape. `produtoId` and
- * `produtoNome` are the main product's, `solicitadoId` the first selected produto that led to it;
- * `idLi` is `null`.
+ * Its answer: one row per MAIN product, in the manual price push's shape without the key of a price
+ * send's result. `produtoId` and `produtoNome` are the main product's, `solicitadoId` the first
+ * selected produto that led to it; `idLi` is `null`.
  */
 export const respostaAnuncioStatusLiSchema = z.object({
   contaId: z.string(),
   acao: z.string(),
   modo: z.string(),
-  listings: z.array(linhaEnvioPrecoLiSchema),
+  listings: z.array(linhaEnvioPrecoLiSchema.omit({ chaveResultado: true })),
   produtosSemEnvio: z.array(produtoSemEnvioPrecoLiSchema),
 });
 export type RespostaAnuncioStatusLi = z.infer<typeof respostaAnuncioStatusLiSchema>;
+export type LinhaAnuncioStatusLi = RespostaAnuncioStatusLi['listings'][number];
 
 /** The most variations one `…/desvincular` request names; a whole family has no limit. */
 export const MAX_VARIACOES_DESVINCULAR_LI = 200;

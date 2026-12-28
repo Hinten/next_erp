@@ -377,6 +377,13 @@ export type {
 export const STOCK_SYNC_FLAG_ENV = 'MERCADO_LIVRE_STOCK_SYNC_ENABLED';
 
 /**
+ * The MONTHLY full pass's OWN flag, on top of {@link STOCK_SYNC_FLAG_ENV}. Read
+ * by its scheduled function and by the incremental tick that catches up a missed
+ * one (`reconciliacaoMensalPendente`), so turning it off stops both.
+ */
+export const STOCK_RECONCILIACAO_FLAG_ENV = 'MERCADO_LIVRE_STOCK_RECONCILIACAO_ENABLED';
+
+/**
  * The env flag gating the **multiorigem** send path (#706) — the one that writes
  * through `PUT /user-products/{id}/stock/type/seller_warehouse` instead of
  * `PUT /items`.
@@ -432,6 +439,11 @@ export const PAUSE_REENQUEUE_JITTER_MAX_S = 30;
 /** Master flag — the sweeps and the send handler are no-ops while OFF. */
 export function isStockSyncEnabled(): boolean {
   return envFlag(STOCK_SYNC_FLAG_ENV);
+}
+
+/** Is the monthly full pass enabled? Ships OFF. */
+export function isStockReconciliacaoEnabled(): boolean {
+  return envFlag(STOCK_RECONCILIACAO_FLAG_ENV);
 }
 
 /** #706 — is the `seller_warehouse` send path enabled? Ships OFF. */

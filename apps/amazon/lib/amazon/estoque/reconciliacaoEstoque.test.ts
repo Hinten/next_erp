@@ -42,6 +42,7 @@ import {
   sincronizarAvisoContaEstoqueAmazon,
 } from '../avisos/avisos';
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import { MAX_CAMPO_TEXTO_BYTES, camposSeguros } from '../core/log';
 import { CANARIO_ENV_AMAZON, VALVULA_ENV_AMAZON } from '../core/valvulas';
 import { type FilaLotesAmazon, criarAgendadorLotesAmazon } from '../feeds/agendadorLotes';
 import { MAX_FALHAS_SEGUIDAS_FEED } from '../feeds/provedorLote';
@@ -1590,7 +1591,7 @@ describe('★ the breaker’s aviso: a zero drift resolves feed-estoque-falhou o
 });
 
 describe('the lines', () => {
-  it('ONE line per page dispatch, with ids and counts only — never a SKU outside a dry-run sample', async () => {
+  it('ONE line per page dispatch, with ids and counts only — never a SKU that is merely in drift', async () => {
     const m = mundo();
     varios(m, 3, 'SKU-SEGREDO', { erp: 7, amazon: 2 });
     await rodar(m);
@@ -1606,6 +1607,72 @@ describe('the lines', () => {
     });
     const paginas = JSON.stringify(m.linhasPagina());
     expect(paginas).not.toContain('SKU-SEGREDO');
+    expect(m.linhasPagina()[0]?.meta).toMatchObject({
+      recusasHumanas: 0,
+      vinculosRecusados: null,
+    });
+  });
+
+  it('★ the line names the links a person must fix, with why; NEAR-MISS: a family parent and a SKU Amazon does not list stay out', async () => {
+    const m = mundo();
+    sku(m, 'SKU-DUPLO', { produtoId: 'p-a' });
+    sku(m, 'SKU-DUPLO', { produtoId: 'p-b' });
+    fantasma(m, 'sumido', 'SKU-SUMIDO');
+    sku(m, 'SKU-VAR', { produtoId: 'p-var' });
+    m.fake.seed('produtos/p-var-a', { nome: 'a', paiId: 'p-var' });
+    sku(m, 'SKU-FORA', { amazon: null });
+    sku(m, 'SKU-OK');
+    await rodar(m);
+    expect(m.run()?.contagens.porChave).toMatchObject({
+      'vinculo-ambiguo': 1,
+      'produto-ausente': 1,
+      'unidade-com-variacoes': 1,
+      'nao-listado': 1,
+    });
+    expect(m.linhasPagina()).toHaveLength(1);
+    expect(m.linhasPagina()[0]?.meta).toMatchObject({
+      recusasHumanas: 2,
+      vinculosRecusados: 'vinculo-ambiguo:SKU-DUPLO,produto-ausente:SKU-SUMIDO',
+    });
+  });
+
+  it('more refusals than one log field holds: whole entries only, and the count says how many there are', async () => {
+    const m = mundo();
+    const todos = Array.from({ length: 40 }, (_v, i) => `SKU-F-${String(i).padStart(2, '0')}`);
+    todos.forEach((s, i) => fantasma(m, `f${String(i).padStart(2, '0')}`, s));
+    await rodar(m);
+    const meta = m.linhasPagina()[0]?.meta;
+    expect(meta?.recusasHumanas).toBe(40);
+    const texto = String(meta?.vinculosRecusados);
+    expect(new TextEncoder().encode(texto).length).toBeLessThanOrEqual(MAX_CAMPO_TEXTO_BYTES);
+    const nomeados = texto.split(',');
+    expect(nomeados).toEqual(todos.slice(0, nomeados.length).map((s) => `produto-ausente:${s}`));
+    // The next entry would not have fitted.
+    expect(`${texto},produto-ausente:SKU-F-00`.length).toBeGreaterThan(MAX_CAMPO_TEXTO_BYTES);
+  });
+
+  it('★ measured AFTER the sink’s mask: nine CEP-shaped SKUs are 233 raw bytes but 278 masked, so the ninth is left out and the sink cuts none', async () => {
+    const m = mundo();
+    // Synthetic, built at run time: five digits, a hyphen, three digits.
+    const skus = Array.from({ length: 9 }, (_v, i) => ['10000', `00${i}`].join('-'));
+    skus.forEach((s, i) => fantasma(m, `c${i}`, s));
+    await rodar(m);
+    const meta = m.linhasPagina()[0]?.meta;
+    expect(meta?.recusasHumanas).toBe(9);
+    const todas = skus.map((s) => `produto-ausente:${s}`);
+    // Anti-vacuity: the raw join fits the field, and the sink alone would cut it mid-entry.
+    expect(todas.join(',')).toHaveLength(233);
+    const mascarada = 'produto-ausente:<redacted:cep>';
+    expect(
+      String(camposSeguros({ v: todas.join(',') }).v)
+        .split(',')
+        .at(-1),
+    ).not.toBe(mascarada);
+
+    expect(meta?.vinculosRecusados).toBe(todas.slice(0, 8).join(','));
+    expect(String(camposSeguros({ v: meta?.vinculosRecusados }).v).split(',')).toEqual(
+      Array.from({ length: 8 }, () => mascarada),
+    );
   });
 
   it('the page names derive from (conta, run, page)', () => {

@@ -36,9 +36,11 @@ import { tabelaDeMedidasCollection } from '@/lib/data/tabelaDeMedidasCollection'
 import {
   MercadoLivreClientHttpError,
   MercadoLivreClientNetworkError,
+  type MercadoLivreEnvioPrecoListing,
   type MercadoLivreReverificarMembro,
   useMercadoLivreClient,
 } from '@/lib/mercado-livre/client';
+import { isHttpUrl } from '@/lib/http/httpUrl';
 import { flushListings } from '@/lib/mercado-livre/flushListings';
 import {
   createListingDraft,
@@ -59,8 +61,16 @@ import {
   resumoSalvarAnuncios,
   type ListingSaveOutcome,
 } from '@/lib/mercado-livre/listingSaveOutcome';
+import {
+  avisoEnvioPrecos,
+  avisoPrecoNaoEnviado,
+  precoErpDaLinha,
+  reducoesRetidas,
+  type FamiliaParaPreco,
+} from '@/lib/mercado-livre/precoRepublicar';
 import { fetchMedidasParaDimensoes, medidasParaDimensoesQueryKey } from '@/lib/produtos/medidas';
 import type { ListingSaveFn, MedidasDoAnuncio, MedidasDoAnuncioPorModelo } from './ListingForm';
+import { BaixarPrecoModal } from './BaixarPrecoModal';
 import { ContaPanel } from './ContaPanel';
 import type { MotivoReverificacao } from './ListingStatusStrip';
 import { ContaTabs } from '../marketplace/ContaTabs';
@@ -230,6 +240,17 @@ export function MercadoLivreEditor({
   );
   const filhosSnap = useSnapshot(filhosQuery);
   const filhosCarregados = !produtoRaiz || filhosSnap.data !== undefined;
+  /** What the price sender would read for this produto — saved values only. */
+  const familiaParaPreco: FamiliaParaPreco = {
+    produtoId,
+    precos: produtoRaiz ? produtoSnap.data?.data.precos : null,
+    propagatePriceToChildren: produtoSnap.data?.data.propagatePriceToChildren,
+    filhos: (filhosSnap.data ?? []).map((f) => ({ id: f.id, precos: f.data.precos })),
+  };
+  function tabelaDaConta(contaId: string): string | null {
+    const ref = contas.find((c) => c.id === contaId)?.data.tabelaNormalOuterRef;
+    return ref ? idFromRef(ref) : null;
+  }
   const filhosKit = useMemo(
     () =>
       (filhosSnap.data ?? []).filter((f) =>
@@ -461,6 +482,13 @@ export function MercadoLivreEditor({
    * direction and the one an operator reaches for to undo a mistake.
    */
   const [pausarAlvo, setPausarAlvo] = useState<{ contaId: string; linkDocId: string } | null>(null);
+  /** The price decreases waiting for the operator's yes, if any. */
+  const [reducaoAlvo, setReducaoAlvo] = useState<{
+    integracaoId: string;
+    linhas: MercadoLivreEnvioPrecoListing[];
+  } | null>(null);
+  /** Is the confirmed decrease being sent? */
+  const [baixandoPreco, setBaixandoPreco] = useState(false);
   /** The link doc id whose public ML URL is being resolved, if any. */
   const [abrindoAnuncio, setAbrindoAnuncio] = useState<string | null>(null);
   /**
@@ -608,40 +636,32 @@ export function MercadoLivreEditor({
    * per-listing outcome instead of a job id, and it cannot collide with a running
    * bulk job the way a second job-doc would.
    *
-   * `baixarPreco: true`: naming the produto IS the explicit intent, and it is
-   * what the legacy per-produto action did unconditionally. ⚠️ The produtos
-   * table's dialog starts the same option OFF; here there is no tick to ask for.
+   * ⚠️ The first send NEVER allows a decrease. Increases go out at once; a
+   * listing whose live price is above the ERP's comes back held, and
+   * `BaixarPrecoModal` asks before a second send with `baixarPreco: true`. The
+   * button used to send `true` straight away, which cut prices with no question
+   * while every other surface has a "Permitir baixar preços" tick.
    *
-   * `incluirNaoPublicados: true` likewise. There is no dialog here — just a
-   * button and a toast — so there is nowhere to put the tick, and this is the
-   * surface where a silent `NAO_PUBLICADO` skip is worst: the operator is
-   * looking at THIS produto's ML tab and would be told "nenhum anúncio elegível"
-   * about a listing that is live and selling. Passed explicitly even though the
-   * route already defaults it on, so the intent survives a change of default.
+   * `incluirNaoPublicados: true`, by contrast, is fixed: there is nowhere to put
+   * that tick, and this is the surface where a silent `NAO_PUBLICADO` skip is
+   * worst — the operator is looking at THIS produto's ML tab and would be told
+   * "nenhum anúncio elegível" about a listing that is live and selling. Passed
+   * explicitly even though the route already defaults it on, so the intent
+   * survives a change of default.
    */
-  async function pushPrices(integracaoId: string) {
+  async function pushPrices(integracaoId: string, baixarPreco: boolean) {
     if (!client) return;
     try {
       const result = await client.enviarPrecos({
         integracaoId,
         produtoIds: [produtoId],
-        baixarPreco: true,
+        baixarPreco,
         incluirNaoPublicados: true,
       });
-      // ⚠️ Per-listing failure is DATA on this rail, not an HTTP error: a 200 can
-      // carry nothing but failures, so the toast has to read the envelope rather
-      // than treat "no throw" as success.
-      const { enviados, pulados, falhas } = result.resumo;
-      const total = enviados + pulados + falhas;
-      notifications.show({
-        color: enviados > 0 ? 'green' : 'yellow',
-        title: enviados > 0 ? 'Preços atualizados' : 'Nenhum preço enviado',
-        message:
-          total === 0
-            ? 'Nenhum anúncio elegível para atualização de preço.'
-            : `${enviados} de ${total} anúncio(s) — reduções incluídas.` +
-              (falhas > 0 ? ` ${falhas} com falha.` : ''),
-      });
+      const aviso = avisoEnvioPrecos(result, baixarPreco);
+      if (aviso) notifications.show({ ...aviso });
+      const retidas = reducoesRetidas(result.listings);
+      setReducaoAlvo(retidas.length > 0 ? { integracaoId, linhas: retidas } : null);
     } catch (err) {
       if (err instanceof MercadoLivreClientHttpError) {
         notifications.show({
@@ -805,6 +825,22 @@ export function MercadoLivreEditor({
   }
 
   /**
+   * Send again, this time allowed to lower the prices the dialog listed.
+   *
+   * The backend re-reads every listing and still refuses a cut above its own
+   * limit; `avisoEnvioPrecos` then shows that reason.
+   */
+  async function handleBaixarPreco(integracaoId: string) {
+    setBaixandoPreco(true);
+    try {
+      await pushPrices(integracaoId, true);
+    } finally {
+      setReducaoAlvo(null);
+      setBaixandoPreco(false);
+    }
+  }
+
+  /**
    * Publish, optionally followed by a price push for THIS produto.
    *
    * The two are separate calls on purpose. A publish deliberately does not carry
@@ -830,14 +866,28 @@ export function MercadoLivreEditor({
       // prefers on a re-publish anyway. The parameter that used to sit here was
       // gated on a branch that only ever passed `false`.
       const result = await client.publicar({ integracaoId, produtoId, linkDocId });
+      // A FIRST publish creates the listing with its price; only a republish
+      // leaves it behind, so only a republish says so.
+      const link = links.find((l) => l.id === linkDocId)?.data;
+      const precoFicouParaTras = !withPrices && (link?.id ?? '') !== '';
       notifications.show({
         color: 'green',
         title: 'Publicado no Mercado Livre',
-        message: publishSummary(result),
+        message: precoFicouParaTras
+          ? `${publishSummary(result)} ${avisoPrecoNaoEnviado({
+              precoErp: precoErpDaLinha(
+                { produtoId, variacaoProdutoId: null },
+                familiaParaPreco,
+                tabelaDaConta(integracaoId),
+              ),
+              precoRegistrado: link?.precoPublicado ?? null,
+            })}`
+          : publishSummary(result),
+        ...(precoFicouParaTras ? { autoClose: 10_000 } : {}),
       });
       // Only after the publish SUCCEEDED: pricing a listing that failed to
       // publish either 404s or updates the stale version.
-      if (withPrices) await pushPrices(integracaoId);
+      if (withPrices) await pushPrices(integracaoId, false);
     } catch (err) {
       if (err instanceof MercadoLivreClientHttpError) {
         if (err.code === 'ML_PUBLISH_BLOCKED' && err.issues && err.issues.length > 0) {
@@ -1097,6 +1147,16 @@ export function MercadoLivreEditor({
     setAbrindoAnuncio(linkDocId);
     try {
       const { url } = await client.linkAnuncio({ integracaoId, produtoId, linkDocId });
+      // The client already validates this; checked again here because the value
+      // becomes both a tab's destination and the strip's anchor `href`.
+      if (!isHttpUrl(url)) {
+        aba?.close();
+        notifications.show({
+          color: 'red',
+          message: 'O Mercado Livre respondeu com um endereço inválido para este anúncio.',
+        });
+        return;
+      }
       setUrlPorLink((prev) => ({ ...prev, [linkDocId]: url }));
       abrir(aba, url);
     } catch (err) {
@@ -1471,6 +1531,23 @@ export function MercadoLivreEditor({
               never through the produto form — so a delete that waited for
               "Salvar alterações" would disagree with the create beside it.
               `MacrosTab` is the in-repo precedent. */}
+          <BaixarPrecoModal
+            opened={reducaoAlvo != null}
+            reducoes={(reducaoAlvo?.linhas ?? []).map((l) => ({
+              anuncioId: l.anuncioId ?? '',
+              precoAtual: l.precoAnterior,
+              // Derived on render, from the live snapshots: a price edited while
+              // the dialog is open shows here before the operator says yes.
+              precoErp: precoErpDaLinha(
+                l,
+                familiaParaPreco,
+                tabelaDaConta(reducaoAlvo?.integracaoId ?? ''),
+              ),
+            }))}
+            enviando={baixandoPreco}
+            onCancelar={() => setReducaoAlvo(null)}
+            onConfirmar={() => reducaoAlvo && void handleBaixarPreco(reducaoAlvo.integracaoId)}
+          />
           {/* A pause stops a live sale, so it is confirmed. Immediate on
               confirm, never staged behind the produto's save — the same rule
               the delete modal below states: this tab writes its own documents
@@ -1618,9 +1695,17 @@ export function MercadoLivreEditor({
  * null, and the handle is exactly what is needed to navigate the tab once the
  * URL arrives. The opener link is therefore severed by hand, before the
  * destination loads.
+ *
+ * Only an absolute http(s) address is a destination. Anything else closes the
+ * tab instead: a blank tab navigated to another scheme would run in a document
+ * this app opened.
  */
 function abrir(aba: Window | null, url: string): void {
   if (!aba) return;
+  if (!isHttpUrl(url)) {
+    aba.close();
+    return;
+  }
   aba.opener = null;
   aba.location.replace(url);
 }

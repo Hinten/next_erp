@@ -65,6 +65,11 @@ function storeWith(initial: TokenDuravel | null) {
       current = null;
       return count;
     }),
+    discardRejected: vi.fn(async (rejected: string, at: number) => {
+      if (current === null || current.access_token !== rejected) return false;
+      current = { ...current, expires_in: at };
+      return true;
+    }),
   } satisfies TokenDuravelStore;
 }
 
@@ -199,6 +204,19 @@ describe('Mercado Livre access-token cache', () => {
     expect(await getCachedAccessToken(SCOPE, store, CONFIG, { refresh })).toBe('A');
     expect(store.loadValid).toHaveBeenCalledTimes(2);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes once the refused token is discarded from the durable store too', async () => {
+    const store = storeWith(token('A'));
+    const refresh = vi.fn(async () => RESPONSE);
+    await getCachedAccessToken(SCOPE, store, CONFIG, { refresh });
+
+    await store.discardRejected('A', now);
+    invalidateCachedAccessToken(SCOPE, 'A');
+
+    expect(await getCachedAccessToken(SCOPE, store, CONFIG, { refresh })).toBe('renewed');
+    // The discarded document is still the one whose refresh_token is spent.
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(CONFIG, 'refresh-only-in-store');
   });
 
   it('checks expiry after an awaited load and retries using the current clock', async () => {

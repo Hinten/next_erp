@@ -6,7 +6,7 @@ import {
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MODO_LI,
   RESULTADO_ENVIO_PRECO_LI,
-  type LinhaEnvioPrecoLi,
+  type LinhaAnuncioStatusLi,
   type RespostaAnuncioStatusLi,
 } from '@delfrance/schemas';
 
@@ -84,7 +84,7 @@ const definir = (mudarStatusAnuncio: MudarStatus, over: Partial<AnuncioStatusInp
     input(lojaIntegradaClientFalso({ mudarStatusAnuncio }), over),
   );
 
-const resposta = (listings: LinhaEnvioPrecoLi[] = []): RespostaAnuncioStatusLi => ({
+const resposta = (listings: LinhaAnuncioStatusLi[] = []): RespostaAnuncioStatusLi => ({
   contaId: CONTA.id,
   acao: ACAO_STATUS_ANUNCIO.pausar,
   modo: MODO_LI.on,
@@ -92,7 +92,7 @@ const resposta = (listings: LinhaEnvioPrecoLi[] = []): RespostaAnuncioStatusLi =
   produtosSemEnvio: [],
 });
 
-const listing = (over: Partial<LinhaEnvioPrecoLi> = {}): LinhaEnvioPrecoLi => ({
+const listing = (over: Partial<LinhaAnuncioStatusLi> = {}): LinhaAnuncioStatusLi => ({
   produtoId: 'prod-pai',
   solicitadoId: 'prod-pai',
   produtoNome: 'Camisa Exemplo',

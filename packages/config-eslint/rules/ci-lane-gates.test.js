@@ -89,15 +89,22 @@ const LANES = {
   '.github/workflows/e2e-vendas.yml': {
     gate: 'E2E gate (vendas)',
     scope: 'E2E scope (vendas)',
-    // apps/web alone: the functions it calls are staging's deployed ones.
-    roots: ['@delfrance/web'],
+    // The emulators serve the `storage` functions codebase from source.
+    roots: ['@delfrance/web', '@delfrance/functions'],
     // ⚠️ The two jobs are a PARTITION of one suite (`--shard=i/2`), not two
     // independent suites — same relationship as ci.yml's `CI test web 1of2|2of2`.
     // Certifying either alone would report a lane where half the specs ran
     // NOWHERE while both jobs went green. Assertion 16 pins the numerators.
     jobs: [
-      { id: 'vendas-1', check: 'vendas-1 / e2e', class: 'required', readsFork: true },
-      { id: 'vendas-2', check: 'vendas-2 / e2e', class: 'required', readsFork: true },
+      { id: 'vendas-1', check: 'vendas-1 / e2e', class: 'required' },
+      { id: 'vendas-2', check: 'vendas-2 / e2e', class: 'required' },
+      // The only e2e job on the real project, so the only one that needs secrets.
+      {
+        id: 'vendas-staging',
+        check: 'vendas-staging / e2e',
+        class: 'required',
+        readsFork: true,
+      },
     ],
   },
   '.github/workflows/e2e-emulator.yml': {

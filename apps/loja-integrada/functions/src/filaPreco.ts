@@ -1,14 +1,28 @@
 import { logger } from 'firebase-functions/v2';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
+import { ZodError } from 'zod';
 
+import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
-import { TIPO_TAREFA_PRECO_LI } from '@delfrance/schemas';
+import {
+  ORIGEM_TAREFA_PRECO_LI,
+  TIPO_TAREFA_PRECO_LI,
+  type TarefaPrecoLi,
+  tarefaPrecoLiSchema,
+} from '@delfrance/schemas';
 
-import { FILA_PRECO_LI } from '../../lib/lojaIntegrada/preco/agendadorPreco';
+import { FILA_PRECO_LI, idDaTarefaPrecoLi } from '../../lib/lojaIntegrada/preco/agendadorPreco';
+import type { PrecosComparadosLi } from '../../lib/lojaIntegrada/preco/planoPrecoLi';
 import {
   type ResultadoPrecoLi,
   processarTarefaPrecoLi,
 } from '../../lib/lojaIntegrada/preco/processarPreco';
+import { salvarResultadoPrecoLi } from '../../lib/lojaIntegrada/preco/resultadosPrecoLi';
+import {
+  type TextoResultadoPrecoLi,
+  textoDaFalhaPrecoLi,
+  textoDoResultadoPrecoLi,
+} from '../../lib/lojaIntegrada/preco/textoResultadoPrecoLi';
 import { depsDePrecoLi } from './depsEscrita';
 import { getDb } from './lib/admin';
 import { tasksInvokerOptions } from './tasksInvoker';
@@ -21,6 +35,12 @@ export const DETALHE_TIPO_DESCONHECIDO_PRECO_LI = 'tipo-desconhecido';
 
 /** The queue's ONE line per dispatch (header of {@link filaPrecoLojaIntegrada}). */
 const LINHA_DA_TAREFA = '[loja-integrada] tarefa da fila de preço';
+
+/** The WARNING of a result that could not be saved: the send itself is over, and stands. */
+export const LINHA_RESULTADO_NAO_SALVO = '[loja-integrada] resultado do envio de preço não salvo';
+
+/** The saved result's code of an attempt that THREW: it has no outcome kind of its own. */
+export const CODIGO_TENTATIVA_FALHOU_PRECO_LI = 'tentativa-falhou';
 
 /** A record's own property, or `undefined` — never a cast, never a parse. */
 function campo(dados: unknown, chave: string): unknown {
@@ -77,11 +97,61 @@ function detalheDoResultado(r: ResultadoPrecoLi): string | number | null {
   }
 }
 
+/** The task of an operator's push — the only origem anyone asks the result of — else `null`. */
+function tarefaManual(dados: unknown): TarefaPrecoLi | null {
+  const lida = tarefaPrecoLiSchema.safeParse(dados);
+  return lida.success && lida.data.origem === ORIGEM_TAREFA_PRECO_LI.manual ? lida.data : null;
+}
+
+/**
+ * Save one attempt's result under the task's own id, recomputed from the payload (the id the push
+ * answered). ⚠️ A failure here is contained, one WARNING: the send already happened or already
+ * failed, and rethrowing would run it again (or hide its own error) over a row on a screen.
+ */
+async function guardarResultado(
+  tarefa: TarefaPrecoLi,
+  tentativa: number,
+  resultado: {
+    readonly texto: TextoResultadoPrecoLi;
+    readonly codigo: string;
+    readonly motivo: string | null;
+    readonly precos: PrecosComparadosLi | null;
+  },
+): Promise<void> {
+  const { texto, codigo, motivo, precos } = resultado;
+  try {
+    await salvarResultadoPrecoLi(
+      getDb(),
+      idDaTarefaPrecoLi(tarefa),
+      {
+        contaId: tarefa.contaId,
+        produtoId: tarefa.produtoId,
+        ...texto,
+        codigo,
+        motivo,
+        antes: precos?.antes ?? null,
+        alvo: precos?.alvo ?? null,
+        tentativa,
+      },
+      Date.now(),
+    );
+  } catch (err) {
+    if (!isGrpcStatusError(err) && !(err instanceof ZodError)) throw err;
+    logger.warn(LINHA_RESULTADO_NAO_SALVO, {
+      contaId: tarefa.contaId,
+      produtoId: tarefa.produtoId,
+      tentativa,
+      erro: err instanceof ZodError ? 'ZodError' : err.code,
+    });
+  }
+}
+
 /**
  * One dispatch, by `tipo`. `inicioDaTarefaMs` is the dispatch's own start, stamped before anything
  * else. The ids on the line are read off the RAW data, one by one, as short strings, numbers,
  * booleans or `null` — so they survive a payload the run refused — never a spread of the data. A
  * run that THROWS writes no line here: the queue retries it, and the platform logs the failure.
+ * An operator's push also has its result saved, whichever way the run ended.
  */
 async function despachar(
   dados: unknown,
@@ -101,12 +171,37 @@ async function despachar(
   };
 
   if (campo(dados, 'tipo') === TIPO_TAREFA_PRECO_LI) {
-    const r = await processarTarefaPrecoLi(
-      getDb(),
-      dados,
-      depsDePrecoLi({ tentativa, idTarefa }, inicioDaTarefaMs),
-    );
-    logger.info(LINHA_DA_TAREFA, { ...comum, kind: r.kind, detail: detalheDoResultado(r) });
+    const manual = tarefaManual(dados);
+    const comparados: { precos: PrecosComparadosLi | null } = { precos: null };
+    let r: ResultadoPrecoLi;
+    try {
+      r = await processarTarefaPrecoLi(getDb(), dados, {
+        ...depsDePrecoLi({ tentativa, idTarefa }, inicioDaTarefaMs),
+        aoCompararPrecos: (precos) => {
+          comparados.precos = precos;
+        },
+      });
+    } catch (err) {
+      if (manual !== null) {
+        await guardarResultado(manual, tentativa, {
+          texto: textoDaFalhaPrecoLi(tentativa),
+          codigo: CODIGO_TENTATIVA_FALHOU_PRECO_LI,
+          motivo: null,
+          ...comparados,
+        });
+      }
+      throw err;
+    }
+    const detail = detalheDoResultado(r);
+    logger.info(LINHA_DA_TAREFA, { ...comum, kind: r.kind, detail });
+    if (manual !== null) {
+      await guardarResultado(manual, tentativa, {
+        texto: textoDoResultadoPrecoLi(r, comparados.precos, tentativa),
+        codigo: r.kind,
+        motivo: detail === null ? null : String(detail),
+        ...comparados,
+      });
+    }
     return;
   }
 
@@ -172,12 +267,14 @@ async function despachar(
  * - `...tasksInvokerOptions()`: `roles/run.invoker` on this service and `roles/cloudtasks.enqueuer`
  *   on its queue, applied at deploy time from `TASKS_INVOKER_SA` (#1133). Absent when unset.
  *
- * No Firestore write on a send run's success, and no failure store: a run that cannot finish
- * either THROWS (the queue retries, every attempt re-deriving from a fresh read) or DROPS with a
- * line. Until the window a run makes NO Loja Integrada call: the price valve is unset (`off`: the
- * run returns `desligado` before any read), and at `dry-run` or `on` the read switch — also unset —
- * stops the run at its write context, before any client exists (no call to the store before the
- * cutover).
+ * The send run writes nothing to Firestore on success, and there is no failure store: a run that
+ * cannot finish either THROWS (the queue retries, every attempt re-deriving from a fresh read) or
+ * DROPS with a line. This handler then saves the RESULT of an operator's push (`origem: manual`),
+ * one document per send, for the /produtos dialog (`preco/resultadosPrecoLi.ts`): one write per
+ * attempt, none for any other origem, and never a reason to run the send again. Until the window a
+ * run makes NO Loja Integrada call: the price valve is unset (`off`: the run returns `desligado`
+ * before any read), and at `dry-run` or `on` the read switch — also unset — stops the run at its
+ * write context, before any client exists (no call to the store before the cutover).
  */
 // ⚠️ No type argument on the call: `tasks-invoker-inventory.test.js` discovers
 // task functions by the call text. `req.data` is narrowed to `unknown` instead.

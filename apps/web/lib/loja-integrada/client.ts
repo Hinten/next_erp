@@ -29,6 +29,7 @@
  * | `conferirPagamento(pedidoId, opcoes)` | `GET …/pedidos/[pedidoId]/pagamento` | `respostaConferenciaPagamentoLiSchema` |
  * | `enviarEstoque(corpo, opcoes)` | `POST …/enviar-estoque` | `respostaEnvioEstoqueLiSchema` |
  * | `enviarPrecos(corpo, opcoes)` | `POST …/enviar-precos` | `respostaEnvioPrecoLiSchema` |
+ * | `resultadosPrecos(chaves, opcoes)` | `POST …/enviar-precos/resultados` | `respostaResultadosPrecoLiSchema` |
  * | `atualizarPrecos(id, corpo)` | `POST …/conta/[id]/preco/atualizar` | `respostaAtualizacaoPrecoLiSchema` |
  * | `mudarStatusAnuncio(corpo, opcoes)` | `POST …/anuncio-status` | `respostaAnuncioStatusLiSchema` |
  *
@@ -37,8 +38,9 @@
  * `catalogoLojaIntegrada.ts`, `importacaoLojaIntegrada.ts`,
  * `pedidoManualLojaIntegrada.ts`, `rotaEtiquetaLojaIntegrada.ts`,
  * `conferenciaPagamentoLojaIntegrada.ts`, `estoqueManualLojaIntegrada.ts`,
- * `precoManualLojaIntegrada.ts`, `rotasAnuncioLojaIntegrada.ts`), the same
- * modules the routes build their answers with. Nothing here is cast.
+ * `precoManualLojaIntegrada.ts`, `resultadoPrecoLojaIntegrada.ts`,
+ * `rotasAnuncioLojaIntegrada.ts`), the same modules the routes build their answers
+ * with. Nothing here is cast.
  *
  * ## The manual stock push (master plan step 12)
  *
@@ -70,6 +72,11 @@
  *   {@link PRAZO_ATUALIZACAO_PRECO_LI_MS}; a deadline that fires is "unknown",
  *   and repeating with the SAME choice is safe (the other choice is another
  *   request: `atualizacaoPreco.ts` has the copy).
+ *
+ * `resultadosPrecos` then says what those queued sends did: a READ of the results
+ * the price queue saved, by the keys the push's rows carried. A key with no result
+ * yet is not in the answer. The dialog asks it every few seconds, so it is bounded
+ * by {@link PRAZO_RESULTADO_PRECO_LI_MS} and by the caller's signal.
  *
  * ## Pausing and showing listings (master plan step 11)
  *
@@ -142,6 +149,7 @@
  * | {@link PRAZO_CONFERENCIA_PAGAMENTO_LI_MS} | `conferirPagamento` | one paced read |
  * | {@link PRAZO_ENVIO_ESTOQUE_LI_MS} | `enviarEstoque` | no Loja Integrada call: Firestore reads and enqueues in rounds |
  * | {@link PRAZO_ENVIO_PRECO_LI_MS} | `enviarPrecos` | the same: Firestore reads and enqueues in rounds |
+ * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
  * | {@link PRAZO_ATUALIZACAO_PRECO_LI_MS} | `atualizarPrecos` | no Loja Integrada call: a few Firestore reads and one enqueue |
  * | {@link PRAZO_ACAO_ANUNCIO_LI_MS} | `mudarStatusAnuncio` | no Loja Integrada call: Firestore reads, writes and enqueues in rounds |
  *
@@ -198,6 +206,7 @@ import {
   type RespostaItensImportacaoLi,
   type RespostaPedidoManualLi,
   type RespostaRemocaoCredencialLi,
+  type RespostaResultadosPrecoLi,
   type RespostaRevisaoFiscalLi,
   type RespostaRotaEtiquetaLi,
   type StatusContaLojaIntegrada,
@@ -206,6 +215,7 @@ import {
   corpoEnvioEstoqueLiSchema,
   corpoEnvioPrecoLiSchema,
   corpoPedidoManualLiSchema,
+  corpoResultadosPrecoLiSchema,
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
   respostaAnuncioStatusLiSchema,
@@ -223,6 +233,7 @@ import {
   respostaItensImportacaoLiSchema,
   respostaPedidoManualLiSchema,
   respostaRemocaoCredencialLiSchema,
+  respostaResultadosPrecoLiSchema,
   respostaRevisaoFiscalLiSchema,
   respostaRotaEtiquetaLiSchema,
   statusContaLojaIntegradaSchema,
@@ -230,6 +241,7 @@ import {
 import { lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { resolverBackend } from '@/lib/http/backendUrl';
 
 /** The local dev port of `apps/loja-integrada` (root `CLAUDE.md`, Layout). */
 export const DEFAULT_LOJA_INTEGRADA_URL = 'http://localhost:3010';
@@ -246,13 +258,16 @@ const ENVIO_ESTOQUE_PATH = '/api/marketplace/loja-integrada/enviar-estoque';
 /** The manual price push (master plan step 13): conta-scoped by its BODY too. */
 const ENVIO_PRECO_PATH = '/api/marketplace/loja-integrada/enviar-precos';
 
+/** What the sends of a price push did. */
+const RESULTADOS_PRECO_PATH = `${ENVIO_PRECO_PATH}/resultados`;
+
 /** Pausing and showing listings (master plan step 11): conta-scoped by its BODY too. */
 const ANUNCIO_STATUS_PATH = '/api/marketplace/loja-integrada/anuncio-status';
 
 /**
  * How long the manual stock push may take, in ms. The route calls nothing
  * outside: its worst case is Firestore reads and Cloud Tasks enqueues in
- * bounded rounds, about 34 s at today's bounds
+ * bounded rounds, about 37 s at today's bounds
  * (`apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`), so this covers that
  * plus a cold start and the CORS preflight. A timeout is safe to retry (the
  * header, "The manual stock push") — but its rows cannot say whether the
@@ -262,10 +277,16 @@ export const PRAZO_ENVIO_ESTOQUE_LI_MS = 60_000;
 
 /**
  * How long the manual price push may take, in ms. The stock push's budget for the
- * same reason: the two routes share one engine and the same bounds (about 34 s at
- * worst, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
+ * same reason: the two routes share one engine (about 34 s at this one's smaller
+ * bound, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
  */
 export const PRAZO_ENVIO_PRECO_LI_MS = 60_000;
+
+/**
+ * How long one question about a push's results may take, in ms: a read of at most
+ * 30 documents by id, plus a cold start. One that times out is asked again.
+ */
+export const PRAZO_RESULTADO_PRECO_LI_MS = 30_000;
 
 /**
  * How long "Atualizar preços" may take, in ms. The route reads at most five
@@ -475,7 +496,7 @@ export function corpoEnvioEstoqueLi(corpo: CorpoEnvioEstoqueLi): CorpoEnvioEstoq
   });
 }
 
-/** Options of the manual price push. */
+/** Options of the manual price push, and of the question about its results. */
 export interface OpcoesEnvioPrecoLi {
   /** Aborts the call (the operator's Cancelar); the abort comes back as itself. */
   readonly sinal?: AbortSignal;
@@ -681,6 +702,16 @@ export interface LojaIntegradaClient {
     corpo: CorpoEnvioPrecoLi,
     opcoes?: OpcoesEnvioPrecoLi,
   ): Promise<RespostaEnvioPrecoLi>;
+  /**
+   * What became of the sends a price push queued (`PERM.integracao.write`), by the
+   * `chaveResultado` of their rows: 1 to 30 keys (`ZodError` with no request
+   * otherwise), and only the ones with a result come back. A read. Bounded by
+   * {@link PRAZO_RESULTADO_PRECO_LI_MS}.
+   */
+  resultadosPrecos(
+    chaves: readonly string[],
+    opcoes?: OpcoesEnvioPrecoLi,
+  ): Promise<RespostaResultadosPrecoLi>;
   /**
    * "Atualizar preços na loja" (`PERM.integracao.write`): 202 with the reconcile
    * run it queued and the backend's own sentence. A run in progress rejects with
@@ -1095,6 +1126,16 @@ export function createLojaIntegradaClient(config: {
         limitesComSinal(PRAZO_ENVIO_PRECO_LI_MS, opcoes),
       );
     },
+    resultadosPrecos: async (chaves, opcoes) => {
+      const enviado = corpoResultadosPrecoLiSchema.parse({ chaves: [...chaves] });
+      return call(
+        'POST',
+        RESULTADOS_PRECO_PATH,
+        respostaResultadosPrecoLiSchema,
+        enviado,
+        limitesComSinal(PRAZO_RESULTADO_PRECO_LI_MS, opcoes),
+      );
+    },
     atualizarPrecos: async (integracaoId, corpo) => {
       // Rebuilt by name, and the choice always explicit (the header).
       const enviado = corpoAtualizacaoPrecoLiSchema.parse({ permitirBaixar: corpo.permitirBaixar });
@@ -1152,25 +1193,8 @@ export function resolverBackendLojaIntegrada(
   protocoloDaPagina: string,
   urlConfigurada: string | undefined,
 ): BackendLojaIntegrada {
-  const baseUrl =
-    urlConfigurada === undefined || urlConfigurada.trim() === ''
-      ? DEFAULT_LOJA_INTEGRADA_URL
-      : urlConfigurada.trim();
-  let url: URL;
-  try {
-    url = new URL(baseUrl);
-  } catch (err) {
-    // The WHATWG URL parser throws exactly a TypeError on an unparseable input.
-    if (err instanceof TypeError) return { ok: false, motivo: 'url-invalida' };
-    throw err;
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return { ok: false, motivo: 'url-invalida' };
-  }
-  if (protocoloDaPagina === 'https:' && url.protocol === 'http:') {
-    return { ok: false, motivo: 'inseguro' };
-  }
-  return { ok: true, baseUrl };
+  // The rule itself is shared by every channel client: `lib/http/backendUrl.ts`.
+  return resolverBackend(protocoloDaPagina, urlConfigurada, DEFAULT_LOJA_INTEGRADA_URL);
 }
 
 export interface EstadoBackendLojaIntegrada {

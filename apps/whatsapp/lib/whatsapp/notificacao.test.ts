@@ -29,6 +29,7 @@ const { confirmarVinculoWhatsapp, confirmarVinculoSchema } = await import('./vin
 const { replayVinculoWhatsapp } = await import('./vinculoReplay');
 const {
   processMessagesField,
+  recessoEmVigor,
   WhatsappMediaAnchorMissingError,
   mensagemDoOperador,
   OPERADOR_ATIVO_MS,
@@ -1210,6 +1211,103 @@ describe('auto-reply in/out of hours + daily dedupe', () => {
       deps,
     );
     expect([...db.docs(CONV_PATH).keys()].some((k) => k.startsWith('autoreply_'))).toBe(false);
+  });
+
+  describe('holiday notice (recesso)', () => {
+    const IDENTIDADE = identidadeWhatsappId(CONTA, 'telefone', FROM);
+    const AVISO_ID = `autoreply_recesso_${dayKey}_${IDENTIDADE}`;
+    // NOW is 2026-07-15 09:00 in São Paulo, a Wednesday inside business hours.
+    const RECESSO = { inicio: '2026-07-15', fim: '2026-07-20', mensagem: 'Voltamos dia 21/07.' };
+    const HORA = 60 * 60 * 1000;
+
+    async function receber(db: FakeDb, conversa?: DocData): Promise<string[]> {
+      if (conversa) {
+        db.seed('chat', CONV_ID, {
+          estadoConversa: 2,
+          sender_id: SENDER,
+          nome: 'Fulano',
+          ultimaModificacaoIntegracao: '2020-01-01T00:00:00.000Z',
+          ...conversa,
+        });
+      }
+      await handleNotificationTask(
+        asDb(db),
+        messagesPayload(
+          inboundValue({
+            messages: [
+              {
+                from: FROM,
+                id: `wamid.${Date.now()}`,
+                timestamp: String(Math.floor(Date.now() / 1000)),
+                type: 'text',
+                text: { body: 'oi' },
+              },
+            ],
+          }),
+        ),
+        0,
+        deps,
+      );
+      return [...db.docs(CONV_PATH).keys()].filter((k) => k.startsWith('autoreply_'));
+    }
+
+    it('replaces the "we are open" greeting during business hours', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta({ recesso: RECESSO }));
+      expect(await receber(db)).toEqual([AVISO_ID]);
+      expect(db.docs(CONV_PATH).get(AVISO_ID)).toMatchObject({
+        conteudo: RECESSO.mensagem,
+        estadoEnvio: ESTADO_ENVIO.salva,
+        tipo: 'c',
+      });
+      const conversa = db.docs('chat').get(CONV_ID)!;
+      expect(conversa.recebido_fora_atendimento).toBe(NOW.getTime());
+      expect(conversa.recebido_durante_atendimento ?? null).toBeNull();
+    });
+
+    it('goes out for an account with no weekly schedule', async () => {
+      const db = new FakeDb();
+      seedConta(db, { recesso: RECESSO });
+      expect(await receber(db)).toEqual([AVISO_ID]);
+    });
+
+    it.each([
+      ['before its first day', { ...RECESSO, inicio: '2026-07-16' }],
+      ['after its last day', { ...RECESSO, inicio: '2026-07-01', fim: '2026-07-14' }],
+      ['with a broken period', { ...RECESSO, fim: '2026-07-10' }],
+    ])('%s the normal greeting is back', async (_caso, recesso) => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta({ recesso }));
+      expect(await receber(db)).toEqual([`autoreply_dentro_${dayKey}_${IDENTIDADE}`]);
+    });
+
+    it('a greeting sent before the period does not hold the notice back', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta({ recesso: RECESSO }));
+      // 23:59 of the day before, São Paulo: nine hours ago, inside the 24 h limit.
+      const vespera = Date.parse('2026-07-15T02:59:00Z');
+      expect(await receber(db, { recebido_fora_atendimento: vespera })).toEqual([AVISO_ID]);
+    });
+
+    it('goes out once per 24 h: one already sent in the period holds the next', async () => {
+      const db = new FakeDb();
+      seedConta(db, horarioConta({ recesso: RECESSO }));
+      // 00:01 of the first day, São Paulo: the near miss of the case above.
+      const noPeriodo = Date.parse('2026-07-15T03:01:00Z');
+      expect(await receber(db, { recebido_fora_atendimento: noPeriodo })).toEqual([]);
+      vi.setSystemTime(new Date(noPeriodo + 24 * HORA));
+      expect(await receber(db)).toHaveLength(1);
+    });
+
+    it('covers whole São Paulo days, both ends included', () => {
+      const conta = { recesso: { ...RECESSO, fim: '2026-07-16' } };
+      const em = (iso: string) => recessoEmVigor(conta, new Date(iso)) != null;
+      expect(em('2026-07-15T02:59:59Z')).toBe(false);
+      expect(em('2026-07-15T03:00:00Z')).toBe(true);
+      expect(em('2026-07-17T02:59:59Z')).toBe(true);
+      expect(em('2026-07-17T03:00:00Z')).toBe(false);
+      expect(recessoEmVigor({ recesso: null }, NOW)).toBeNull();
+    });
   });
 
   describe('an operator already talking keeps the auto-reply quiet', () => {

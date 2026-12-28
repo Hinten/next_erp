@@ -16,6 +16,7 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
+import { mensagemErroLogin } from '@/lib/auth/authErrorMessage';
 import { useAuth } from '@/lib/auth/useAuth';
 import { getFirebaseAuth } from '@/lib/firebase/client';
 import { LegalLinks } from './LegalLinks';
@@ -64,7 +65,8 @@ export default function LoginPage() {
     } catch (err) {
       setSubmitting(false);
       if (err instanceof FirebaseError) {
-        setError(err.message);
+        // Fixed copy keyed on the code — never the SDK's own message.
+        setError(mensagemErroLogin(err.code));
       } else {
         throw err;
       }

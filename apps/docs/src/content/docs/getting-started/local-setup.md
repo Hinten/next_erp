@@ -37,9 +37,19 @@ pnpm dev
 #                 (/governanca, /termos-de-uso, /politica-privacidade)
 # apps/docs       http://localhost:3003
 # apps/<channel>  http://localhost:3004 … :3011, one API-only backend per channel
-#                 (nfe, melhor-envio, mercado-livre, mercado-pago, whatsapp,
-#                 shopee, loja-integrada, amazon)
+#                 (nfe, melhor-envio, mercado-livre, whatsapp, shopee,
+#                 loja-integrada, amazon); :3007 is unused
 ```
+
+Mercado Pago has **no local server**. `apps/mercado-pago` is a Cloud Functions
+codebase, not a Next app: its HTTP API is the `mercadoPagoApi` function. To use the
+Mercado Pago screens locally, set `NEXT_PUBLIC_MERCADO_PAGO_URL` to the root URL of
+a deployed `mercadoPagoApi` (staging, or your own project) — and that deployment's
+`ALLOWED_ADMIN_ORIGINS` must list `http://localhost:3000`, since outside the
+emulator the function's CORS admits no dev origin. Left empty, those screens show a
+"não está configurada" error instead of calling anything. The code itself is covered
+by unit tests (`pnpm --filter @delfrance/mercado-pago-app test`) and verified on
+staging.
 
 ## Verify
 

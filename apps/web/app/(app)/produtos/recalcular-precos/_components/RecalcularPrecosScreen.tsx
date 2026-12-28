@@ -70,15 +70,59 @@ import { AlteracoesTable } from './AlteracoesTable';
  * only still matters for the apply step's writes. */
 const COMPUTE_SLICE_SIZE = 250;
 
+/** How long the apply step may go without finishing a chunk before the screen
+ * says so. A chunk is five products and normally takes a few seconds. */
+const APLICAR_PARADO_MS = 30_000;
+
+/** What the calculation is doing now. Each step has its own message: reading
+ * the kits' components can take much longer than the product pages, and a full
+ * bar with the old message looked frozen. */
+type Calculando =
+  | { fase: 'calculando'; etapa: 'produtos'; carregados: number; total: number | null }
+  | { fase: 'calculando'; etapa: 'kits'; kits: number }
+  | { fase: 'calculando'; etapa: 'precos'; calculados: number; total: number };
+
 type Fase =
   | { fase: 'selecionar' }
-  | { fase: 'calculando'; carregados: number; total: number | null }
+  | Calculando
   | { fase: 'pronto'; rows: PrecoAlteracao[]; ok: number; comErro: number }
   | { fase: 'aplicando'; progress: ApplyProgress }
   | { fase: 'concluido'; rows: PrecoAlteracao[]; outcomes: ApplyOutcome[]; comErro: number };
 
 function isAbort(err: unknown): err is DOMException {
   return err instanceof DOMException && err.name === 'AbortError';
+}
+
+/** `promise`, or an `AbortError` as soon as `signal` aborts. The read itself is
+ * not cancelled (the client SDK cannot); its late result is ignored. */
+function ouAbortar<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abortar = () => reject(new DOMException('Cálculo cancelado', 'AbortError'));
+    if (signal.aborted) abortar();
+    else signal.addEventListener('abort', abortar, { once: true });
+    promise.then(resolve, reject);
+  });
+}
+
+/** Bar value (0–100) and message of the current calculation step. */
+function progressoDoCalculo(c: Calculando): { pct: number; texto: string } {
+  switch (c.etapa) {
+    case 'produtos':
+      return {
+        pct: c.total ? (c.carregados / c.total) * 100 : 0,
+        texto: `${c.carregados}${c.total != null ? ` / ${c.total}` : ''} produto(s) carregado(s)…`,
+      };
+    case 'kits':
+      return {
+        pct: 100,
+        texto: `Produtos carregados. Lendo os componentes de ${c.kits} kit(s), isso pode demorar um pouco…`,
+      };
+    case 'precos':
+      return {
+        pct: c.total > 0 ? (c.calculados / c.total) * 100 : 0,
+        texto: `Calculando preços: ${c.calculados} / ${c.total}…`,
+      };
+  }
 }
 
 export function RecalcularPrecosScreen() {
@@ -156,19 +200,21 @@ export function RecalcularPrecosScreen() {
     if (!listaId || !selectedLista) return;
     const controller = new AbortController();
     abortRef.current = controller;
-    setFase({ fase: 'calculando', carregados: 0, total: null });
+    setFase({ fase: 'calculando', etapa: 'produtos', carregados: 0, total: null });
 
     try {
       const total = await countParentProdutos(db);
-      setFase({ fase: 'calculando', carregados: 0, total });
+      setFase({ fase: 'calculando', etapa: 'produtos', carregados: 0, total });
 
       const allRows: ProdutoPrecoRow[] = [];
       for await (const page of pageParentProdutos(db, { signal: controller.signal })) {
         allRows.push(...page);
-        setFase({ fase: 'calculando', carregados: allRows.length, total });
+        setFase({ fase: 'calculando', etapa: 'produtos', carregados: allRows.length, total });
       }
 
-      const kitResolucao = await loadKitResolucao(db, allRows);
+      const kits = allRows.filter((r) => r.ehKit).length;
+      if (kits > 0) setFase({ fase: 'calculando', etapa: 'kits', kits });
+      const kitResolucao = await ouAbortar(loadKitResolucao(db, allRows), controller.signal);
 
       const computed: PrecoAlteracao[] = [];
       for (let i = 0; i < allRows.length; i += COMPUTE_SLICE_SIZE) {
@@ -183,6 +229,12 @@ export function RecalcularPrecosScreen() {
             ),
           );
         }
+        setFase({
+          fase: 'calculando',
+          etapa: 'precos',
+          calculados: computed.length,
+          total: allRows.length,
+        });
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
@@ -274,14 +326,7 @@ export function RecalcularPrecosScreen() {
     setMode('aplicarTudo');
   }, []);
 
-  const pctCalculando =
-    fase.fase === 'calculando' && fase.total && fase.total > 0
-      ? (fase.carregados / fase.total) * 100
-      : 0;
-  const pctAplicando =
-    fase.fase === 'aplicando' && fase.progress.total > 0
-      ? (fase.progress.done / fase.progress.total) * 100
-      : 0;
+  const calculo = fase.fase === 'calculando' ? progressoDoCalculo(fase) : null;
 
   const aplicarCount =
     fase.fase === 'pronto'
@@ -348,13 +393,12 @@ export function RecalcularPrecosScreen() {
             </Group>
           )}
 
-          {fase.fase === 'calculando' && (
+          {calculo && (
             <Stack gap={4}>
-              <Progress value={pctCalculando} animated />
+              <Progress value={calculo.pct} animated />
               <Group justify="space-between">
-                <Text size="sm" c="dimmed">
-                  {fase.carregados}
-                  {fase.total != null ? ` / ${fase.total}` : ''} produto(s) carregado(s)…
+                <Text size="sm" c="dimmed" role="status">
+                  {calculo.texto}
                 </Text>
                 <Button variant="subtle" color="red" onClick={() => abortRef.current?.abort()}>
                   Cancelar
@@ -458,26 +502,56 @@ export function RecalcularPrecosScreen() {
       )}
 
       {fase.fase === 'aplicando' && (
-        <Paper withBorder p="md" radius="md">
-          <Stack gap={4}>
-            <Progress value={pctAplicando} animated />
-            <Group justify="space-between">
-              <Text size="sm" c="dimmed">
-                {fase.progress.done} / {fase.progress.total} — {fase.progress.sucesso} aplicado(s),{' '}
-                {fase.progress.erro} erro(s)
-              </Text>
-              <Button variant="subtle" color="red" onClick={() => abortRef.current?.abort()}>
-                Cancelar
-              </Button>
-            </Group>
-          </Stack>
-        </Paper>
+        <AplicandoPanel progress={fase.progress} onCancelar={() => abortRef.current?.abort()} />
       )}
 
       {fase.fase === 'concluido' && (
         <ConcluidoPanel fase={fase} onReset={handleReset} onBaixarCsv={handleBaixarCsv} />
       )}
     </Stack>
+  );
+}
+
+interface AplicandoPanelProps {
+  progress: ApplyProgress;
+  onCancelar: () => void;
+}
+
+/** The apply step's progress, with a warning once it stops moving. The ERP tabs
+ * of one browser share a single Firestore connection, run by one of them; when
+ * that tab is slow, a read can wait with no error and no time limit. */
+function AplicandoPanel({ progress, onCancelar }: AplicandoPanelProps) {
+  const { done, total, sucesso, erro } = progress;
+  // The `done` the timer ran out on, so the next finished chunk clears the
+  // warning by itself.
+  const [paradoEm, setParadoEm] = useState<number | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setParadoEm(done), APLICAR_PARADO_MS);
+    return () => clearTimeout(timer);
+  }, [done]);
+
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Stack gap={4}>
+        <Progress value={total > 0 ? (done / total) * 100 : 0} animated />
+        <Group justify="space-between">
+          <Text size="sm" c="dimmed">
+            {done} / {total} — {sucesso} aplicado(s), {erro} erro(s)
+          </Text>
+          <Button variant="subtle" color="red" onClick={onCancelar}>
+            Cancelar
+          </Button>
+        </Group>
+        {paradoEm === done && (
+          <Alert color="yellow" title="A aplicação parou de avançar">
+            Nenhum produto foi concluído nos últimos {APLICAR_PARADO_MS / 1000} segundos. Feche as
+            outras abas do ERP e mantenha esta visível. Se não voltar a avançar em cerca de um
+            minuto, recarregue a página e calcule de novo: os preços já aplicados continuam salvos.
+          </Alert>
+        )}
+      </Stack>
+    </Paper>
   );
 }
 
