@@ -59,11 +59,12 @@ const DIZEM_MAIS: readonly ((erro: ErroFichaAmazon) => boolean)[] = [
   ({ regra }) => regra === R.type,
 ];
 
-/** One wrong value, one thing to do. */
+/** One wrong value, one thing to do. The whole draft is not one: its rules are about any attribute. */
 function semRepetirOValor(erros: readonly ErroFichaAmazon[]): readonly ErroFichaAmazon[] {
   const onde = ({ caminho }: ErroFichaAmazon): string => idDoCampoAmazon(caminho);
   const lugares = DIZEM_MAIS.map((diz) => new Set(erros.filter(diz).map(onde)));
   return erros.filter((erro) => {
+    if (erro.caminho.length === 0) return true;
     const melhor = DIZEM_MAIS[lugares.findIndex((deles) => deles.has(onde(erro)))];
     return !melhor || !DO_VALOR.has(erro.regra) || melhor(erro);
   });
@@ -185,6 +186,8 @@ export function problemasLocaisAmazon({
             daFamilia: true,
             titulo: 'Tema da variação',
             comoCorrigir: 'Escolha o tema da variação.',
+            // The theme gives both, whichever of them is missing here.
+            marca: marcar(['parentage_level', 'variation_theme']),
             mesma: [],
           },
         );
@@ -205,9 +208,11 @@ export function problemasLocaisAmazon({
     }
     if (calculo !== null) {
       // Whatever is wrong in it, and whatever the draft still has under its name.
+      const ausente = soFalta(erro) && lugares.every(({ length }) => length === 1);
       return linha(
         { tipo: 'produto', calculo, produtoIds: [] },
         {
+          tipo: ausente ? T.calculoAusente : T.regra,
           titulo: tituloDoAtributo(atributo),
           comoCorrigir: 'Este valor vem do produto. Corrija no produto.',
           mesma: [atributo],

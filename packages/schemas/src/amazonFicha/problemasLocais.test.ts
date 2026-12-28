@@ -357,6 +357,37 @@ describe('one row of the validator', () => {
     expect(semRotulo(1.5, 0.5)).toBe('O único valor aceito é 1,5.');
   });
 
+  it('a refused combination hides no other rule about the whole draft', () => {
+    const nomes = ['a', 'b', 'c', 'd'];
+    const properties = Object.fromEntries(nomes.map((nome) => [nome, texto]));
+    const quando = { properties: { a: { const: 'x' }, b: { const: 'y' } }, required: ['a', 'b'] };
+    const textos = (outra: Objeto, mais: Objeto = {}) =>
+      linhas(
+        { properties, allOf: [{ if: quando, then: false }, outra] },
+        { valores: { a: 'x', b: 'y', ...mais } },
+      ).map(({ comoCorrigir }) => comoCorrigir);
+    const combinacao = 'Esta combinação de valores não é aceita. Confira: «a», «b».';
+    const [c, d] = [{ required: ['c'] }, { required: ['d'] }];
+    const ambos = { c: 'x', d: 'x' };
+    expect(textos({ anyOf: [c, d] })).toEqual([combinacao, 'Preencha um destes: «c» ou «d».']);
+    expect(textos({ oneOf: [c, d] }, ambos)).toEqual([
+      ...[combinacao, 'Preencha só um destes: «c» ou «d».'],
+    ]);
+    expect(textos({ not: { required: ['c', 'd'] } }, ambos)).toEqual([
+      ...[combinacao, 'Não preencha juntos: «c» e «d».'],
+    ]);
+    expect(textos({ if: c, then: false }, ambos)).toEqual([
+      ...[combinacao, 'Esta combinação de valores não é aceita. Confira: «c».'],
+    ]);
+    // Of one attribute, `false` says to clear it: then nothing else in it is left to do.
+    const doCampo = { properties: { c: { anyOf: [{ maxLength: 0 }, { const: 'z' }] } } };
+    const limpar = { if: { required: ['a'] }, then: { properties: { c: false } } };
+    const delas = linhas({ properties, allOf: [limpar, doCampo] }, { valores: { a: 'x', c: 'x' } });
+    expect(delas.map(({ comoCorrigir }) => comoCorrigir)).toEqual([
+      'Apague «c»: este campo não é aceito aqui.',
+    ]);
+  });
+
   it('gives the example of the field that is wrong', () => {
     const x = { title: 'X', type: 'string', pattern: '^[0-9]+$', examples: ['123'] };
     expect(linha({ properties: { x } }, { valores: { x: 'a' } }).comoCorrigir).toBe(
@@ -499,7 +530,8 @@ describe('what the ERP computes', () => {
     const esquema = { properties, required: ['item_package_weight'] };
     expect(linhas(esquema)).toEqual([]);
     expect(linha(esquema, { noServidor: true })).toMatchObject({
-      ...{ falta: false, atributos: ['item_package_weight'], titulo: 'Peso' },
+      ...{ tipo: T.calculoAusente, falta: false },
+      ...{ atributos: ['item_package_weight'], titulo: 'Peso' },
       destino: { tipo: 'produto', calculo: CALCULO_AMAZON.pacote, produtoIds: [] },
       comoCorrigir: 'Este valor vem do produto. Corrija no produto.',
     });
@@ -583,6 +615,28 @@ describe('what the ERP computes', () => {
         comoCorrigir: 'Escolha o tema da variação.',
       });
     }
+  });
+
+  it('a missing theme marks all that the theme gives, whichever of it the type asks for', () => {
+    const comNivel = { ...properties, parentage_level: texto };
+    const marcadosCom = (required: readonly string[]) =>
+      new Set(linha({ properties: comNivel, required }, { noServidor: true }).atributos);
+    const ambos = ['parentage_level', 'variation_theme'];
+    for (const pedidos of [ambos, ['parentage_level'], ['variation_theme']]) {
+      expect(marcadosCom(pedidos)).toEqual(new Set(ambos));
+    }
+    // Amazon's "missing" about either is this same fault, and one about the parent's SKU is not.
+    const nossa = linha({ properties: comNivel, required: ambos }, { noServidor: true });
+    const amazon = [{ mensagem: 'invented', codigo: null, nivel: N.erro }];
+    const daAmazon = (nome: string): ProblemaFichaAmazon => ({
+      ...{ ...nossa, id: nome, tipo: T.amazonFalta, chave: 'f1' },
+      ...{ atributos: [nome], amazon },
+    });
+    for (const nome of ambos) {
+      expect(juntarProblemasAmazon([nossa], [daAmazon(nome)])).toEqual([{ ...nossa, amazon }]);
+    }
+    const doPai = daAmazon('child_parent_sku_relationship');
+    expect(juntarProblemasAmazon([nossa], [doPai])).toHaveLength(2);
   });
 
   it('of a choice, a person answers what is theirs', () => {

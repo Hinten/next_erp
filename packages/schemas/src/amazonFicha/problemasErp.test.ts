@@ -281,6 +281,54 @@ describe('the photos', () => {
   });
 });
 
+describe('a photo with no file, beside what the validator says of the main one', () => {
+  const nome = 'main_product_image_locator';
+  const media_location = { type: 'string', maxLength: 5 };
+  const foto = { type: 'array', items: { type: 'object', properties: { media_location } } };
+  const esquema = { properties: { [nome]: foto }, required: [nome] };
+  const recusada = [{ media_location: 'longo demais' }];
+  const daRegra = (chave: string, principal: unknown) => {
+    const avaliacao = avaliarFichaAmazon(esquema, principal ? { [nome]: principal } : {});
+    const ficha = { valores: {}, ilegiveis: [] };
+    return problemasLocaisAmazon({ chave, projecao, ficha, avaliacao });
+  };
+  const semArquivo = { posicaoNoDono: 3, situacao: SF.semArquivo };
+  const fotos = (...lista: NonNullable<Entrada['fotos']>['lista']) => ({
+    ...{ fotos: { produtoId: 'raiz', lista }, aoVivo: true },
+  });
+  const resumo = (...listas: ReturnType<typeof conferir>[]) =>
+    juntarProblemasAmazon(...listas).map(({ chaves, nivel, tipo }) => [tipo, nivel, ...chaves]);
+
+  it('there is no main photo: the row of that photo says why', () => {
+    expect(daRegra('f1', null)).toHaveLength(1);
+    expect(resumo(daRegra('f1', null), conferir(fotos(semArquivo)))).toEqual([
+      ['foto-sem-arquivo', 'aviso', 'f1'],
+    ]);
+    // Nobody says why: the error is the only row there is.
+    const pronta = { posicaoNoDono: 1, situacao: SF.pronta };
+    expect(resumo(daRegra('f1', null), conferir(fotos(pronta)))).toHaveLength(1);
+  });
+
+  it('there is one, and it is refused: a bad photo further on says nothing of that', () => {
+    const lista = [{ posicaoNoDono: 1, situacao: SF.pronta }, semArquivo];
+    const doAnuncio = (chave: string) => conferir({ chave, ...fotos(...lista) });
+    // In a part of it, or in the whole of it.
+    for (const principal of [recusada, 'texto']) {
+      expect(resumo(daRegra('f1', principal), doAnuncio('f1'))).toEqual([
+        ['regra', 'erro', 'f1'],
+        ['foto-sem-arquivo', 'aviso', 'f1'],
+      ]);
+    }
+    // Two variations show that photo, and only for one of them it is the main one.
+    const soEla = conferir({ chave: 'f1', ...fotos(semArquivo) });
+    const listas = [daRegra('f1', null), daRegra('f2', recusada), soEla, doAnuncio('f2')];
+    expect(resumo(...listas)).toEqual([
+      ['regra', 'erro', 'f2'],
+      ['foto-sem-arquivo', 'aviso', 'f1', 'f2'],
+    ]);
+  });
+});
+
 describe('the listing', () => {
   const pacote = { faltas: { ...NADA, semPeso: ['p1'] }, nomes: {} };
 
@@ -324,6 +372,32 @@ describe('the listing', () => {
     ]) {
       const juntos = juntarProblemasAmazon(...listas);
       expect(juntos).toMatchObject([{ tipo: 'sem-peso', ordem: 1, ...marcas }]);
+    }
+  });
+
+  it('the schema of the parent is not loaded: the variation still knows the section', () => {
+    const faltas = { ...NADA, semCalculo: { kitId: 'raiz', motivo: 'ciclo' } } as const;
+    const doPai = conferir({
+      ...{ chave: 'pai', produtoId: 'raiz', projecao: null, pacote: { faltas, nomes: {} } },
+    });
+    const filho = (nomes: readonly string[]) => {
+      const properties = Object.fromEntries(nomes.map((nome) => [nome, {}]));
+      const grupos = [{ id: 'envio', titulo: 'Envio', descricao: null, atributos: [...nomes] }];
+      const dele = projetarFichaAmazon({ properties }, grupos, BR);
+      return conferir({ projecao: dele, pacote: { faltas, nomes: {} } });
+    };
+    const ambos = ['item_package_weight', 'item_package_dimensions'];
+    for (const nomes of [ambos, ['item_package_weight']]) {
+      for (const listas of [
+        [doPai, filho(nomes)],
+        [filho(nomes), doPai],
+      ]) {
+        const [linha, ...outras] = juntarProblemasAmazon(...listas);
+        expect(outras).toEqual([]);
+        // What the parent marks is not lost either, when its own type may have it.
+        expect(linha).toMatchObject({ ordem: 0, secao: { id: 'envio' } });
+        expect(new Set(linha?.atributos)).toEqual(new Set(ambos));
+      }
     }
   });
 });

@@ -307,9 +307,11 @@ describe('what the validator says of a computed value', () => {
   const daRegra = linha(T.regra, peso);
 
   it('is the row of the produto, for the listings that row speaks of', () => {
-    expect(resumo([daRegra], [linha(T.semPeso, { ...peso, nivel: 'aviso' })])).toEqual([
-      'f1 sem-peso aviso 0',
-    ]);
+    for (const dela of [daRegra, linha(T.calculoAusente, peso)]) {
+      expect(resumo([dela], [linha(T.semPeso, { ...peso, nivel: 'aviso' })])).toEqual([
+        'f1 sem-peso aviso 0',
+      ]);
+    }
     const deVarios = { ...linha(T.semPeso, { ...peso, chave: null }), chaves: ['f1', 'f2'] };
     const dosDois = [daRegra, linha(T.regra, { ...peso, chave: 'f2' })];
     expect(resumo(dosDois, [deVarios])).toEqual(['null sem-peso erro 0']);
@@ -318,20 +320,22 @@ describe('what the validator says of a computed value', () => {
     ]);
   });
 
-  it('a photo with no file: the send has no photo, and the row about that one leads to it', () => {
+  it('a photo with no file: only when there is no main photo, and that row leads to it', () => {
     const foto = {
       ...{ atributos: ['main_product_image_locator'], destino: produto(CALCULO_AMAZON.foto) },
     };
     const semArquivo = linha(T.fotoSemArquivo, { ...foto, chave: null });
-    const daFoto = linha(T.regra, foto);
-    expect(resumo([daFoto], [{ ...semArquivo, chaves: ['f1', 'f2'] }])).toEqual([
-      'null foto-sem-arquivo erro 0',
-    ]);
-    expect(resumo([daFoto], [{ ...semArquivo, chaves: ['f2'] }])).toHaveLength(2);
+    const semPrincipal = linha(T.calculoAusente, foto);
+    const dasDuas = { ...semArquivo, chaves: ['f1', 'f2'] };
+    expect(resumo([semPrincipal], [dasDuas])).toEqual(['null foto-sem-arquivo erro 0']);
+    expect(resumo([semPrincipal], [{ ...semArquivo, chaves: ['f2'] }])).toHaveLength(2);
+    // There is one, and the validator refuses it: the photo with no file is another.
+    expect(resumo([linha(T.regra, foto)], [dasDuas])).toHaveLength(2);
   });
 
   it('stays when nobody says why, or when it asks for more', () => {
     expect(resumo([daRegra])).toHaveLength(1);
+    expect(resumo([linha(T.calculoAusente, peso)])).toHaveLength(1);
     const medidas = { ...peso, atributos: ['item_package_dimensions'] };
     expect(resumo([daRegra], [linha(T.semMedidas, medidas)])).toHaveLength(2);
     const umDosDois = linha(T.regra, { ...peso, atributos: [...peso.atributos, 'cor'] });
