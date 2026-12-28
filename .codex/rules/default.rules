@@ -1,7 +1,8 @@
 # Project-local command policy for Codex. These rules load only after the
 # repository .codex layer is trusted. The normal PR workflow may push the
 # current branch, but history rewriting, main and production mutation, merging,
-# workflow dispatch, and GitHub API writes stay human.
+# workflow dispatch and re-runs, secret and variable changes, and GitHub API
+# writes stay human.
 #
 # These rules match command prefixes, so they cover the plain spellings. The
 # shared hook .claude/hooks/block-destructive-vcs.mjs, registered in
@@ -103,6 +104,30 @@ prefix_rule(
     justification = "Do not dispatch workflows; a dispatch on production is a deploy. Ask the repository owner to run it.",
     match = ["gh workflow run deploy.yml", "gh workflow run deploy.yml --ref production"],
     not_match = ["gh workflow list", "gh workflow view deploy.yml", "gh run view 1580"],
+)
+
+prefix_rule(
+    pattern = ["gh", "run", "rerun"],
+    decision = "forbidden",
+    justification = "Do not re-run workflow runs from the shell; re-running a deploy run deploys again. Ask the repository owner to re-run it.",
+    match = ["gh run rerun 1580", "gh run rerun 1580 --failed"],
+    not_match = ["gh run view 1580", "gh run list", "gh run watch 1580"],
+)
+
+prefix_rule(
+    pattern = ["gh", "workflow", ["enable", "disable"]],
+    decision = "forbidden",
+    justification = "Do not enable or disable workflows; ask the repository owner.",
+    match = ["gh workflow enable deploy.yml", "gh workflow disable deploy.yml"],
+    not_match = ["gh workflow list", "gh workflow view deploy.yml"],
+)
+
+prefix_rule(
+    pattern = ["gh", ["secret", "variable"], ["set", "delete", "remove"]],
+    decision = "forbidden",
+    justification = "Do not change repository secrets or variables; ask the repository owner.",
+    match = ["gh secret set NAME", "gh variable set NAME --body x", "gh secret delete NAME", "gh variable remove NAME"],
+    not_match = ["gh secret list", "gh variable list", "gh variable get NAME"],
 )
 
 # GET is the default method, so a read never needs the flag. The hook also

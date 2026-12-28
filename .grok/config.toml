@@ -8,6 +8,8 @@
 # branch: a push to it starts the production deploy workflows, so it is reached
 # only through a pull request (`gh pr create --base production`). `gh api` is
 # for GET requests; `gh api graphql` is not pre-approved, so it asks first.
+# Workflow dispatch and re-runs, workflow switches, secrets and variables are
+# denied.
 
 [permission]
 allow = [
@@ -110,14 +112,32 @@ deny = [
   "Bash(git switch main *)",
   "Bash(git switch main)",
   "Bash(gh pr merge *)",
-  # Explicit methods are denied in every position. GET is the default, so a
-  # read never needs the flag.
-  "Bash(gh api -X *)",
-  "Bash(gh api * -X *)",
-  "Bash(gh api --method *)",
-  "Bash(gh api * --method *)",
+  # Explicit methods are denied in every position and spelling (-X POST,
+  # -XPOST, --method=PUT). GET is the default, so a read never needs the flag.
+  "Bash(gh api -X*)",
+  "Bash(gh api * -X*)",
+  "Bash(gh api --method*)",
+  "Bash(gh api * --method*)",
+  # A body flag after a pre-approved repos/ path would turn the read into a
+  # write. Put parameters in the query string instead.
+  "Bash(gh api repos/* -f*)",
+  "Bash(gh api repos/* -F*)",
+  "Bash(gh api repos/* --field*)",
+  "Bash(gh api repos/* --raw-field*)",
+  "Bash(gh api repos/* --input*)",
+  # A dispatch or a re-run on production is a deploy; workflow switches,
+  # secrets and variables are the owner's.
   "Bash(gh workflow run *)",
   "Bash(gh workflow run)",
+  "Bash(gh run rerun *)",
+  "Bash(gh workflow enable *)",
+  "Bash(gh workflow disable *)",
+  "Bash(gh secret set *)",
+  "Bash(gh secret delete *)",
+  "Bash(gh secret remove *)",
+  "Bash(gh variable set *)",
+  "Bash(gh variable delete *)",
+  "Bash(gh variable remove *)",
   "Read(.env)",
   "Read(.env.local)",
   "Read(secrets/**)",
