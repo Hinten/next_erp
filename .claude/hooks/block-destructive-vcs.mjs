@@ -5,7 +5,7 @@
 // Native Codex rules remain useful for approval UX, but they match command
 // prefixes. This hook is the order-independent backstop for force-pushes,
 // history rewriting, destructive branch operations, direct mutation of
-// `main` and `production`, PR merges, workflow dispatches and re-runs, secret
+// `main` and `production`, PR merges, workflow dispatches, secret
 // and variable changes, and writes made through `gh api`.
 //
 // It guards against accidents and against the command shapes an agent types
@@ -110,8 +110,6 @@ const GH_VALUE_FLAGS = new Set([
   '-r',
   '--ref',
   '--repos',
-  '-j',
-  '--job',
   '-e',
   '--env',
   '-o',
@@ -125,9 +123,9 @@ const OWNER_ONLY_SETTING =
   'Agents must not change repository secrets or variables; ask the repository owner.';
 const OWNER_ONLY_WORKFLOW_SWITCH =
   'Agents must not enable or disable workflows; ask the repository owner.';
-// `gh <group> <action>` pairs an agent never runs. `gh run rerun` is here
-// because a re-run of a deploy run deploys again, and a run id does not say
-// which workflow it belongs to.
+// `gh <group> <action>` pairs an agent never runs. `gh run rerun` is not one
+// of them (repository owner's decision): agents re-run a flaky check once to
+// classify it, and the command asks first because no allow entry covers it.
 const GH_FORBIDDEN_COMMANDS = new Map([
   [
     'pr merge',
@@ -136,10 +134,6 @@ const GH_FORBIDDEN_COMMANDS = new Map([
   ['workflow run', 'Agents must not dispatch workflows; ask the repository owner to run it.'],
   ['workflow enable', OWNER_ONLY_WORKFLOW_SWITCH],
   ['workflow disable', OWNER_ONLY_WORKFLOW_SWITCH],
-  [
-    'run rerun',
-    'Agents must not re-run workflow runs, because re-running a deploy run deploys again; ask the repository owner to re-run it.',
-  ],
   ['secret set', OWNER_ONLY_SETTING],
   ['secret delete', OWNER_ONLY_SETTING],
   ['secret remove', OWNER_ONLY_SETTING],

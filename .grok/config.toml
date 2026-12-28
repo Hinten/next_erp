@@ -8,8 +8,8 @@
 # branch: a push to it starts the production deploy workflows, so it is reached
 # only through a pull request (`gh pr create --base production`). `gh api` is
 # for GET requests; `gh api graphql` is not pre-approved, so it asks first.
-# Workflow dispatch and re-runs, workflow switches, secrets and variables are
-# denied.
+# Workflow dispatch, workflow switches, secrets and variables are denied.
+# `gh run rerun` is neither denied nor pre-approved, so it asks first.
 
 [permission]
 allow = [
@@ -125,11 +125,10 @@ deny = [
   "Bash(gh api repos/* --field*)",
   "Bash(gh api repos/* --raw-field*)",
   "Bash(gh api repos/* --input*)",
-  # A dispatch or a re-run on production is a deploy; workflow switches,
-  # secrets and variables are the owner's.
+  # A dispatch on production is a deploy; workflow switches, secrets and
+  # variables are the owner's.
   "Bash(gh workflow run *)",
   "Bash(gh workflow run)",
-  "Bash(gh run rerun *)",
   "Bash(gh workflow enable *)",
   "Bash(gh workflow disable *)",
   "Bash(gh secret set *)",

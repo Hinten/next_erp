@@ -869,12 +869,8 @@ describe('keywords, wrappers and paths in front of a command', () => {
   }
 });
 
-describe('workflow re-runs, workflow switches, secrets and variables', () => {
+describe('workflow switches, secrets and variables', () => {
   for (const [command, expected] of [
-    ['gh run rerun 123', /must not re-run workflow runs/],
-    ['gh run rerun 123 --failed', /must not re-run workflow runs/],
-    ['gh run -R o/r rerun 123 --job 4', /must not re-run workflow runs/],
-    ['gh run rerun 123 --job --help', /must not re-run workflow runs/],
     ['gh workflow enable deploy.yml', /must not enable or disable workflows/],
     ['gh workflow disable deploy.yml', /must not enable or disable workflows/],
     ['gh secret set FUNCTIONS_ENV_NFE --env functions-production', /secrets or variables/],
@@ -891,6 +887,11 @@ describe('workflow re-runs, workflow switches, secrets and variables', () => {
   }
 
   for (const command of [
+    // Re-running a check stays available: it is how a flaky failure is told
+    // from a real one. No allow entry covers it, so it asks first.
+    'gh run rerun 123',
+    'gh run rerun 123 --failed',
+    'gh run -R o/r rerun 123 --job 4',
     'gh run rerun --help',
     'gh run view 123 --log-failed',
     'gh run list --workflow ci.yml --limit 5',
@@ -900,7 +901,7 @@ describe('workflow re-runs, workflow switches, secrets and variables', () => {
     'gh secret set --help',
     'gh variable list',
     'gh variable get DEPLOY_FUNCTIONS_AUTO',
-    'gh pr comment 1 --body "gh run rerun 123 and gh secret set X are refused"',
+    'gh pr comment 1 --body "gh workflow run x.yml and gh secret set X are refused"',
   ]) {
     it(`allows ${command}`, () => deepStrictEqual(run(command), null));
   }
@@ -1060,7 +1061,7 @@ describe('every entry of the lookup tables', () => {
   for (const flag of [
     '-R', '--repo', '--hostname', '-b', '--body', '-F', '--body-file', '--field', '-f', '--raw-field',
     '--env-file', '-t', '--subject', '-A', '--author-email', '--match-head-commit', '-r', '--ref',
-    '--repos', '-j', '--job', '-e', '--env', '-o', '--org', '-v', '--visibility', '-a', '--app',
+    '--repos', '-e', '--env', '-o', '--org', '-v', '--visibility', '-a', '--app',
   ]) {
     it(`reads --help after gh ${flag} as that flag's value`, () =>
       match(run(`gh secret set NAME ${flag} --help`), /secrets or variables/));
