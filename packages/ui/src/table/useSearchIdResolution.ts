@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 export interface SearchIdResolution {
   ids: readonly string[];
   truncated?: boolean;
+  labelsById?: ReadonlyMap<string, readonly string[]>;
 }
 
 /** A page-supplied resolver. `null` means "this term is not mine". */
@@ -27,6 +28,7 @@ export interface SearchIdResolutionState {
   loading: boolean;
   error: Error | null;
   truncated: boolean;
+  labelsById?: SearchIdResolution['labelsById'];
 }
 
 /** The last settled resolution, tagged with the term + generation it answers. */
@@ -37,6 +39,7 @@ interface Settled {
   ids: readonly string[] | undefined;
   error: Error | null;
   truncated: boolean;
+  labelsById?: SearchIdResolution['labelsById'];
 }
 
 const NOTHING_SETTLED: Settled = {
@@ -113,6 +116,7 @@ export function useSearchIdResolution(
           ids: res?.ids,
           error: null,
           truncated: res?.truncated === true,
+          labelsById: res?.labelsById,
         });
       })
       .catch((err: unknown) => {
@@ -146,5 +150,6 @@ export function useSearchIdResolution(
     loading: false,
     error: settled.error,
     truncated: settled.truncated,
+    ...(settled.labelsById && { labelsById: settled.labelsById }),
   };
 }

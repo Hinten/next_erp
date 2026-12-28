@@ -357,6 +357,8 @@ describe('planejarPublicacao — os passos são UMA derivação', () => {
     const seq = tipos(plano.passos);
     expect(seq).toEqual([
       'fotos',
+      // Antes da primeira escrita: recriar as variações pede confirmação.
+      'get_model_list',
       'update_item',
       'get_model_list',
       'init_tier_variation',
@@ -570,6 +572,7 @@ describe('planejarPublicacao — o update que RETOMA uma criação incerta (#191
     expect(plano.relistagem).toEqual(ORDEM_RELISTAGEM);
     expect(tipos(plano.passos)).toEqual([
       'fotos',
+      'get_model_list',
       'update_item',
       'get_model_list',
       'init_tier_variation',

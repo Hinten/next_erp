@@ -152,6 +152,28 @@ export function modoGruposImposto(t: TipoNotaAjuste): ModoGruposImposto {
 }
 
 /**
+ * `true` for the notas de crédito the ERP emits with the Reforma Tributária OFF
+ * in the filial: 03 (recusa total / destinatário não localizado), 04 (redução
+ * de valores) and 06 (recusa parcial).
+ *
+ * Ajuste SINIEF 49/2025 (cláusulas quarta, quinta and quinta-A, the last one
+ * added by Ajuste 27/2026) makes them the ICMS document of those operations
+ * from 2027-01-01, for every contribuinte — a Simples Nacional filial that
+ * emits no IBS/CBS included. In produção SEFAZ does not demand the IBS/CBS
+ * group (UB12-10 is "implementação futura", NT 2025.002 v1.62).
+ *
+ * Derived, not a third list of tipos: the notas de crédito whose items keep
+ * their ordinary groups (`completo`) are complete without IBS/CBS. Débito 07
+ * (perda em estoque) keeps them too, but owes a `gEstornoCred`, which exists
+ * only with IBS/CBS — so it still needs the Reforma Tributária.
+ */
+export function notaAjusteDispensaRtc(t: TipoNotaAjuste): boolean {
+  return (
+    t.finNFe === FIN_NFE_OPERACAO.credito && modoGruposImposto(t) === MODO_GRUPOS_IMPOSTO.completo
+  );
+}
+
+/**
  * The IBS/CBS group an item carries INSTEAD of `gIBSCBS` when its tipo binds a
  * fixed cClassTrib — none of those CSTs (410, 800, 810, 811) admits `gIBSCBS`
  * (`ind_gIBSCBS = 0`), so the adjustment group is the item's whole IBS/CBS.
