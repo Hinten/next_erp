@@ -342,8 +342,9 @@ export async function prepareEmission(
  * that would allocate or regenerate may be failed by it (see
  * `runChunkAllocateTx`). Every stored-config defect the engine reports —
  * including a draft `configuracaoIBSCBS` while RTC is on — arrives as an
- * `NFeTributeError`/`TributeFormatError` that `buildGenItems` has already
- * turned into an `NFeOrchestratorError`, so it is carried like any other.
+ * `NFeTributeError`/`TributeFormatError` that `buildGenItems` or `somarNota`
+ * has already turned into an `NFeOrchestratorError`, so it is carried like any
+ * other.
  * Anything else is not operator-fixable and propagates (rule 6): a known
  * failure class fails the member in prep whatever its nfev4 doc holds, and any
  * other class aborts the whole batch (`toEmitError`) — so a new engine throw
