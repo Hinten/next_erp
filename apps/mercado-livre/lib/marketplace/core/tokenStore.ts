@@ -12,9 +12,10 @@
  * ML answered BOTH with a new pair, only the later pair worked, and the dead one
  * was saved last.
  *
- * So the refresh now runs under a **lease** stored on the credential document (ADR
+ * So the refresh now runs under a **lease** stored on the `current` document (ADR
  * 0011, addendum of 2026-10: a lease is allowed around a non-idempotent external
- * act). `getOrRefreshAccessToken` layers:
+ * act). An account that has only migrated documents gets its `current` from the first
+ * caller that takes the turn. `getOrRefreshAccessToken` layers:
  *  - a **fast path** returning the newest still-valid token with no refresh;
  *  - **`acquireRefresh`**: one caller gets the turn; the others wait for its result
  *    (`REFRESH_POLL_BUDGET_MS`) and use it;
@@ -238,8 +239,11 @@ export function createTokenDuravelStore(
     );
   }
 
+  const newestFirst = (query: FirebaseFirestore.Query) =>
+    query.orderBy('expires_in', 'desc').limit(1);
+
   async function newest(query: FirebaseFirestore.Query): Promise<TokenDuravel | null> {
-    const snap = await query.orderBy('expires_in', 'desc').limit(1).get();
+    const snap = await newestFirst(query).get();
     const d = snap.docs[0];
     return d ? parse(d) : null;
   }
@@ -255,9 +259,9 @@ export function createTokenDuravelStore(
       opts.onCredentialsChanged?.();
       return fresh;
     },
-    // Class A: every verdict comes from the one `tx.get`. Two callers reading the
-    // same version are settled by the transaction (the loser re-runs and finds the
-    // lease); a caller arriving later is stopped by the lease itself.
+    // Class A: every verdict comes from this transaction's own reads. Two callers
+    // reading the same version are settled by the transaction (the loser re-runs and
+    // finds the lease); a caller arriving later is stopped by the lease itself.
     async acquireRefresh(owner, now, cutoff): Promise<RefreshTurn> {
       const claim = tokenDuravelCollection.parseMerge({
         refreshLeaseOwner: owner,
@@ -265,9 +269,19 @@ export function createTokenDuravelStore(
       });
       return db.runTransaction(async (tx): Promise<RefreshTurn> => {
         const snap = await tx.get(currentRef());
-        // Only the migrated auto-id documents exist: there is nowhere to keep a
-        // lease, and the refresh about to run creates `current`.
-        if (!snap.exists) return { kind: 'acquired' };
+        if (!snap.exists) {
+          // Only migrated auto-id documents, or none at all. Every caller must look
+          // for the lease in the same place, so the newest migrated credential is
+          // copied to `current` together with it. The copy holds the same tokens, so
+          // it does not matter which of the two a later read picks.
+          const migrated = (await tx.get(newestFirst(coll))).docs[0];
+          // No credential: the caller finds that out when it looks for one to spend.
+          if (migrated === undefined) return { kind: 'acquired' };
+          // Copied as stored. `parse` would throw on an odd legacy shape that every
+          // read here accepts, and the account could then never refresh.
+          tx.set(currentRef(), { ...migrated.data(), ...claim });
+          return { kind: 'acquired' };
+        }
         const stored = tokenDuravelCollection.parseRead(snap.data(), currentPath);
         if (stored.expires_in > cutoff) return { kind: 'fresh', token: stored };
         const holder = liveLeaseOwner(stored, now);
@@ -286,7 +300,8 @@ export function createTokenDuravelStore(
           : null;
         // Still the latest turn, even if the lease has run out. Whatever an earlier
         // holder wrote meanwhile is older: ML keeps only the last pair it issued.
-        // A new consent (`save`) drops the lease, so it never gets here.
+        // A new consent (`save`) drops the lease, so it never gets here. `null` means
+        // the document was deleted meanwhile: taking the turn always leaves one.
         if (stored === null || stored.refreshLeaseOwner === owner) {
           // A full overwrite: it also drops the lease fields.
           tx.set(currentRef(), tokenDuravelCollection.parse(fresh));

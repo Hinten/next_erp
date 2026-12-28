@@ -256,7 +256,8 @@ That shape exists five times today in the list below, and each is a lease:
   half of condition 5. Comparing the refresh token spent is not enough here, because
   ML may issue a second pair that kills the first: the holder of the latest turn
   always writes, and a holder that was taken over writes only until then, leaving the
-  new lease in place.
+  new lease in place. The lease lives on the `current` document; an account that has
+  only migrated documents gets one, copied from the newest, with the first lease.
 - **Access-claim propagation** (`packages/data/src/admin/cargoClaims/service.ts`)
   — a worker pages Firebase Auth custom-claim writes under a lease longer than
   its own lifetime.
