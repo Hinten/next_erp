@@ -20,6 +20,7 @@ import type { Integracao, IntegracaoTipo } from '@delfrance/schemas';
 import { IntegracaoBadge } from '@/components/IntegracaoBadge';
 import { integracaoRowStyle } from '@/lib/integracoes/cor';
 
+import { type AcompanhamentoDoEnvio, useAcompanhamento } from './acompanhamento';
 import type { PushOutcome, PushRowBase } from './types';
 
 /**
@@ -44,6 +45,10 @@ import type { PushOutcome, PushRowBase } from './types';
  * and the dialog stays open to say what did and did not happen — already
  * dispatched work may have reached the channel, and pretending otherwise would
  * be worse than the wait.
+ *
+ * Also added: `acompanhar`, for a channel that only QUEUES. Once the run is over
+ * the dialog can already be closed, and while it stays open its pending rows turn
+ * into Enviado / Pulado / Erro by themselves (`acompanhamento.ts`).
  *
  * ⚠️ The caller mounts this fresh per run (a `key` on the parent). That is what
  * re-arms `opcao` — the operator's per-run tick — to its safe default every
@@ -152,6 +157,12 @@ export interface PushProgressDialogProps<Row extends PushRowBase, Opcao> {
    * it just did. It renames `enviado` alone — `enfileirado` keeps its own label.
    */
   rotuloSucesso?: { singular: string; plural: string };
+  /**
+   * Follow the rows this run only queued until each has its result
+   * (`acompanhamento.ts`). Absent, or for a row it does not claim, nothing changes:
+   * "Enfileirado" is then the dialog's last word.
+   */
+  acompanhar?: AcompanhamentoDoEnvio<Row>;
 }
 
 export function PushProgressDialog<Row extends PushRowBase, Opcao>({
@@ -169,6 +180,7 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
   executar,
   detalheLinha,
   rotuloSucesso,
+  acompanhar,
 }: PushProgressDialogProps<Row, Opcao>) {
   const rotulos: Record<PushOutcome, string> =
     rotuloSucesso == null ? ROTULO : { ...ROTULO, enviado: rotuloSucesso.singular };
@@ -193,6 +205,7 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
   );
 
   const terminal = fase === 'terminado';
+  const espera = useAcompanhamento({ ativo: terminal, rows, setRows, acompanhar });
 
   async function iniciar() {
     const controller = new AbortController();
@@ -257,6 +270,27 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
           </Group>
         )}
 
+        {espera.seguindo && (
+          <Text size="xs" c="dimmed">
+            {acompanhar?.aviso} Você pode fechar esta janela: os envios continuam.
+            {espera.falhou && ' Não foi possível consultar o resultado agora; tentando de novo.'}
+          </Text>
+        )}
+
+        {espera.pendentes > 0 && !espera.seguindo && (
+          <Alert color="blue" variant="light">
+            <Stack gap="xs" align="flex-start">
+              <Text size="sm">
+                Ainda sem resultado para {String(espera.pendentes)} envio(s). Eles podem continuar
+                na fila: fechar esta janela não os cancela.
+              </Text>
+              <Button size="xs" variant="light" onClick={espera.continuar}>
+                Continuar acompanhando
+              </Button>
+            </Stack>
+          </Alert>
+        )}
+
         {cancelado && (
           <Alert color="yellow" variant="light">
             Execução cancelada — os itens já processados foram concluídos.
@@ -293,6 +327,7 @@ export function PushProgressDialog<Row extends PushRowBase, Opcao>({
                       row.integracaoId === null ? undefined : integracoesPorId.get(row.integracaoId)
                     }
                     detalhe={detalheLinha?.(row)}
+                    aguardando={espera.seguindo && acompanhar?.pendente(row) === true}
                   />
                 </List.Item>
               ))}
@@ -335,11 +370,14 @@ function LinhaDoEnvio({
   rotulo,
   integracao,
   detalhe,
+  aguardando,
 }: {
   row: PushRowBase;
   rotulo: string;
   integracao: Pick<Integracao, 'cor' | 'tipo'> | undefined;
   detalhe: ReactNode;
+  /** Its result is being asked for. */
+  aguardando: boolean;
 }) {
   const cores = integracaoRowStyle(integracao?.cor);
   return (
@@ -360,6 +398,7 @@ function LinhaDoEnvio({
         <Badge color={COR[row.outcome]} variant="light" miw={104} style={{ flexShrink: 0 }}>
           {rotulo}
         </Badge>
+        {aguardando && <Loader size={16} mt={2} aria-label="Aguardando o resultado" />}
         {/* `minWidth: 0` lets a long conta name shrink to an ellipsis. */}
         <Stack gap={4} style={{ minWidth: 0 }}>
           {/* Legacy: `erro ?? message ?? "Enviado com sucesso"`. */}
