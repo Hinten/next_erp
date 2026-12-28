@@ -13,8 +13,8 @@
  *   raised before any Shopee LISTING write for this produto — Shopee READS may
  *   precede it (ENSURE, the first create's same-SKU walk, the kit scan), and so
  *   may the photo uploads — EXCEPT the model leg's fresh-tree refusals on an
- *   UPDATE, which follow `update_item` (`modelosPublicacao.ts`; this folder's
- *   README, «The model-leg exception»). Either way the operator may retry the
+ *   UPDATE whose variations changed at Shopee after the first look, which follow
+ *   `update_item` (`modelosPublicacao.ts`; README, «The model-leg exception»). Either way the operator may retry the
  *   identical request once the cause is fixed: a listing that exists makes the
  *   next publish an update that re-runs the leg.
  * - {@link ShopeePublishRejectedError} — **post-write.** A Shopee call was made
@@ -148,8 +148,9 @@ export type MotivoPublicacaoBloqueada =
    * binding entry is unreadable, a variante is bound to no option of the
    * standardised variation, a live option position cannot be read back, or
    * (#1911 P7, #2043) an unpaired tier, custom or standard, would be re-coded
-   * in place on an update — the last two raised by the model leg after `update_item`. The
-   * kit arm (`kits/planoKit.ts`) raises it for a child with no variante in the
+   * in place on an update — the last two raised on a live reading. A re-creation
+   * whose live variations cannot all be matched raises it too
+   * (`recriarVariacoes.ts`). The kit arm (`kits/planoKit.ts`) raises it for a child with no variante in the
    * kit's grupo.
    */
   | 'variacao-sem-vinculo'
@@ -598,6 +599,8 @@ export type MotivoProblemaPublicacao =
    * exists so a guard drift reads as a refusal, never as "maybe created".
    */
   | 'kit-principal-duplicado'
+  /** This publish left the listing paused: it failed while variations held stock they lack. */
+  | 'anuncio-pausado'
   /**
    * #1911 (P5, D15) — `error_repeated_mtsku`, "A similar product has already
    * been uploaded" (the `add_item` AND `update_item` error lists): Shopee
@@ -636,6 +639,7 @@ export const MOTIVO_PROBLEMA_PUBLICACAO = {
   faixaDeComponentes: 'faixa-de-componentes',
   kitPrincipalDuplicado: 'kit-principal-duplicado',
   anuncioSemelhanteExistente: 'anuncio-semelhante-existente',
+  anuncioPausado: 'anuncio-pausado',
   desconhecido: 'desconhecido',
 } as const satisfies Record<string, MotivoProblemaPublicacao>;
 
@@ -783,6 +787,10 @@ export type EtapaPublicacao =
   | 'get_model_list'
   | 'relistagem'
   | 'leitura-de-volta'
+  /** Pausing the listing before its variations are re-created. Nothing re-created yet. */
+  | 'pausa'
+  /** The real stock of the sold-out variations, after a re-creation. The listing is PAUSED. */
+  | 'update_stock'
   /** Step 19 — the native-kit create (PR 5). A rejection here leaves nothing on the channel. */
   | 'add_kit_item'
   /** Step 19 — the native-kit republish (PR 5). */
@@ -797,8 +805,7 @@ export type EtapaPublicacao =
  * enums, and this is a hand-written union), and declared anyway for the two
  * reasons the repo's own convention names: the value is PERSISTED, so one
  * spelling is worth having, and a type-only union cannot be enumerated by the
- * test that asserts these thirteen and no more (step 19 appended the three
- * native-kit operations after step 11's ten).
+ * test that asserts these fifteen and no more.
  */
 export const ETAPA_PUBLICACAO = {
   fotos: 'fotos',
@@ -811,6 +818,8 @@ export const ETAPA_PUBLICACAO = {
   getModelList: 'get_model_list',
   relistagem: 'relistagem',
   leituraDeVolta: 'leitura-de-volta',
+  pausa: 'pausa',
+  updateStock: 'update_stock',
   addKitItem: 'add_kit_item',
   updateKitItem: 'update_kit_item',
   deleteItem: 'delete_item',
