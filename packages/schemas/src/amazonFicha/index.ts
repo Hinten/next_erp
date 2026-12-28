@@ -8,6 +8,11 @@
  * listing editor and its server need this. `schemas-root-amazon-ficha.test.js` in
  * `packages/config-eslint/rules` keeps the two apart.
  */
+export {
+  CONTEXTO_FICHA_AMAZON_BR,
+  type ContextoFichaAmazon,
+  type SeletorAutomaticoAmazon,
+} from './contexto';
 export { regrasNaoSuportadasAmazon } from './esquema';
 export { textoComoCorrigirAmazon } from './mensagens';
 export {
@@ -17,6 +22,23 @@ export {
   type ObrigatorioAmazon,
   avaliarFichaAmazon,
 } from './obrigatorios';
+export { type OpcaoFichaAmazon, opcoesDaFichaAmazon, valorDoRotuloAmazon } from './opcoes';
+export {
+  type ControleFichaAmazon,
+  MOTIVO_JSON_FICHA_AMAZON,
+  type MotivoJsonFichaAmazon,
+  type NoFichaAmazon,
+  type NoFolhaAmazon,
+  type NoGrupoAmazon,
+  type NoListaAmazon,
+  type NumeroFichaAmazon,
+  type OpcoesFichaAmazon,
+  type ProjecaoFichaAmazon,
+  type SecaoProjetadaAmazon,
+  idDoCampoAmazon,
+  noNoCaminhoAmazon,
+  projetarFichaAmazon,
+} from './projecao';
 export {
   type CaminhoFichaAmazon,
   type ErroFichaAmazon,
