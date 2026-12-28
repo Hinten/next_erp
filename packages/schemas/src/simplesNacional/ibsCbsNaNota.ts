@@ -288,7 +288,7 @@ const CST_TRIBUTADO: Readonly<Record<string, boolean>> = {
   '410': false, // imunidade e não incidência
 };
 
-/** The activity codes calculated here — what the screens offer. 03 and 04 are Anexo II. */
+/** The activity codes calculated here — what an operação may choose. 03 and 04 are Anexo II. */
 export const C_ATIV_SN_CALCULADOS = [
   C_ATIV_SN.mercadoriaAnexoI,
   C_ATIV_SN.demaisBensSemIcmsAnexoI,

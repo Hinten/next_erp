@@ -53,12 +53,17 @@ import { buildConflictFields, ConflictModal, labelFromShape } from '@delfrance/u
 
 import { usePermission } from '@/lib/auth';
 import { NFE_CONFIG_DOC_ID, nfeConfigCollection } from '@/lib/data/nfeConfigCollection';
+import {
+  SIMPLES_CONFIG_DOC_ID,
+  simplesNacionalConfigCollection,
+} from '@/lib/data/simplesNacionalConfigCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useNFeClient } from '@/lib/nfe/client';
 import { createNfeConfigPort } from '@/lib/nfe/nfeConfigPort';
 import {
   NfeConfigConflictError,
   NfeConfigMissingError,
+  NfeConfigSimplesLigadoError,
   saveNfeConfig,
   type PanelOwnedKey,
 } from '@/lib/nfe/saveNfeConfig';
@@ -146,6 +151,18 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
     },
   });
 
+  // Same key and shape as the "Simples Nacional" tab, so its save refreshes this
+  // one. Not read yet, or denied: counts as off, and the save checks it again.
+  const simplesQuery = useQuery({
+    queryKey: ['simplesnacional', filialId],
+    queryFn: async () => {
+      const snap = await getDoc(
+        simplesNacionalConfigCollection.docRef(db, { filialId }, SIMPLES_CONFIG_DOC_ID),
+      );
+      return snap.exists() ? snap.data() : null;
+    },
+  });
+
   const [modo, setModo] = useState<ContingenciaModo | null>(null);
   const [justificativa, setJustificativa] = useState<string | null>(null);
   const [rtc, setRtc] = useState<boolean | null>(null);
@@ -173,6 +190,10 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
     (modoValue !== base.contingencia_modo ||
       (modoValue !== 'none' && justValue !== (base.contingencia_justificativa ?? '')) ||
       rtcValue !== (base.emitirReformaTributaria ?? false));
+  // The emission refuses the two IBS/CBS switches together. Only TURNING this one
+  // on is blocked: with both already on, contingency must still be editable.
+  const asDuasLigadas = rtcValue && (simplesQuery.data?.enviarIbsCbsNaNfe ?? false);
+  const ligariaAsDuas = asDuasLigadas && !(base?.emitirReformaTributaria ?? false);
   const justInvalid = modoValue !== 'none' && (justValue.length < 15 || justValue.length > 255);
 
   const save = useMutation({
@@ -207,6 +228,11 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
       // and let them decide; never discard what the operator typed.
       if (err instanceof NfeConfigConflictError) {
         setConflict({ current: err.current, fields: err.fields });
+        return;
+      }
+      if (err instanceof NfeConfigSimplesLigadoError) {
+        notifications.show({ color: 'red', title: 'Falha ao salvar', message: err.message });
+        void queryClient.invalidateQueries({ queryKey: ['simplesnacional', filialId] });
         return;
       }
       if (err instanceof NfeConfigMissingError) {
@@ -330,11 +356,18 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
             disabled={!canWrite}
           />
 
+          {asDuasLigadas && (
+            <Alert color="red" title="Com as duas opções ligadas, a emissão desta filial para">
+              “Enviar IBS/CBS do Simples na NF-e” está ligado na aba Simples Nacional. Deixe só uma
+              das duas ligada: numa filial do Simples Nacional, a daquela aba.
+            </Alert>
+          )}
+
           <Group>
             <Button
               onClick={() => save.mutate()}
               loading={save.isPending}
-              disabled={!canWrite || !dirty || justInvalid}
+              disabled={!canWrite || !dirty || justInvalid || ligariaAsDuas}
             >
               Salvar configuração
             </Button>

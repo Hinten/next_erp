@@ -70,8 +70,10 @@ operação that is not taxed).
 Both screens exist: the filial's **Simples Nacional** tab and the operação's "Dados
 gerais". The tab judges the values with the emission's own rule
 (`situacaoIbsCbs` → `resolverIbsCbsSimples`) and does not save a state that would
-stop every nota; a rate from another month only warns, because the PGDAS-D prevails
-over the nota (art. 38-A §2-A).
+stop every sale; a rate from another month only warns, because the PGDAS-D prevails
+over the nota (art. 38-A §2-A). `saveSimplesConfig` judges the merged document again
+inside its transaction, and `saveNfeConfig` does not turn the Reforma Tributária on
+while this switch is on.
 
 The emission reads them in `prepararIbsCbsSimples`
 (`apps/nfe/lib/nfe/orchestrator/ibs-cbs-simples.ts`), carried on

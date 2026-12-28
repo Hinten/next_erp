@@ -15,7 +15,9 @@
  *   3. **What the NF-e states of IBS and CBS** (NT 2026.005) — a switch the
  *      operator sets, judged here by the SAME rule the emission refuses with
  *      (`resolverIbsCbsSimples`), so it cannot be saved in a state that would
- *      stop every nota of the filial.
+ *      stop every sale of the filial. `saveSimplesConfig` judges it again on
+ *      what its transaction reads, and the "Configurações NFe" tab does not turn
+ *      the Reforma Tributária on while this switch is on.
  *
  * ⚠️ The panel's real job is making `estadoApuracao` legible. `incompleta` is
  * not a neutral badge — it means the RBT12 could not be read in full, so the
@@ -52,7 +54,7 @@ import {
   ANEXO_SIMPLES_LABELS,
   APURACAO_ESTADO,
   C_ATIV_SN,
-  C_ATIV_SN_CALCULADOS,
+  C_ATIV_SN_DA_FILIAL,
   C_ATIV_SN_LABELS,
   RECUSA_IBS_CBS_SIMPLES_LABELS,
   competenciaDe,
@@ -77,6 +79,7 @@ import { createSimplesConfigPort } from '@/lib/fiscal/simplesConfigPort';
 import {
   SimplesConfigConflictError,
   SimplesConfigJaExisteError,
+  SimplesConfigRecusadaError,
   saveSimplesConfig,
   type PainelSimplesKey,
 } from '@/lib/fiscal/saveSimplesConfig';
@@ -167,11 +170,8 @@ export function descreverEstado(
   }
 }
 
-/** Bands 1 to 5 of Anexo I: above it the CBS share is another one, not built. */
-const RBT12_MAXIMA_IBS_CBS = 3_600_000;
-
 export interface SituacaoIbsCbs {
-  /** Why the emission would refuse every nota. Non-empty blocks the save. */
+  /** Why the emission would refuse every sale. Non-empty blocks the save. */
   readonly recusas: readonly string[];
   /** What the operator must look at; the notas still go out. */
   readonly avisos: readonly string[];
@@ -183,11 +183,10 @@ export interface SituacaoIbsCbs {
 export function situacaoIbsCbs(args: {
   config: ConfigIbsCbsSimples & { competenciaAliquotaDeclarada: string | null };
   emitirReformaTributaria: boolean;
-  rbt12: number | null;
   /** `YYYY-MM` of today. */
   mesAtual: string;
 }): SituacaoIbsCbs | null {
-  const { config, emitirReformaTributaria, rbt12, mesAtual } = args;
+  const { config, emitirReformaTributaria, mesAtual } = args;
   const r = resolverIbsCbsSimples({
     config,
     emitirReformaTributaria,
@@ -202,11 +201,6 @@ export function situacaoIbsCbs(args: {
   } else if (mes !== mesAtual) {
     avisos.push(
       `A alíquota informada é de ${mes} e estamos em ${mesAtual}. As notas continuam saindo com ela até você informar a deste mês.`,
-    );
-  }
-  if (rbt12 != null && rbt12 > RBT12_MAXIMA_IBS_CBS) {
-    avisos.push(
-      'A receita de 12 meses passou de R$ 3.600.000,00 (6ª faixa), onde a parte da CBS é outra e ainda não é calculada aqui. Desligue o envio e fale com a contabilidade.',
     );
   }
   return {
@@ -288,9 +282,9 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
       anexo: anexoValue,
       aliquotaDeclarada: campoParaAliquota(aliquotaValue),
       competenciaAliquotaDeclarada: competenciaValue,
+      rbt12: base?.rbt12 ?? null,
     },
     emitirReformaTributaria: nfeCfgQuery.data?.emitirReformaTributaria ?? false,
-    rbt12: base?.rbt12 ?? null,
     mesAtual,
   });
   const bloqueado = mesInvalido || (situacao?.recusas.length ?? 0) > 0;
@@ -339,6 +333,14 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
       if (err instanceof SimplesConfigJaExisteError) {
         notifications.show({ color: 'red', title: 'Falha ao salvar', message: err.message });
         void queryClient.invalidateQueries({ queryKey: ['simplesnacional', filialId] });
+        return;
+      }
+      if (err instanceof SimplesConfigRecusadaError) {
+        // Somebody else's edit caused it: reload both documents, so the red box
+        // below explains it on the values stored now. What was typed stays.
+        notifications.show({ color: 'red', title: 'Falha ao salvar', message: err.message });
+        void queryClient.invalidateQueries({ queryKey: ['simplesnacional', filialId] });
+        void queryClient.invalidateQueries({ queryKey: ['nfeconfig', filialId] });
         return;
       }
       if (err instanceof FirebaseError || err instanceof z.ZodError) {
@@ -503,7 +505,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
         <Select
           label="Código de atividade (cAtivSN)"
           description="Vai em todos os itens. Uma operação não tributável (remessa, brinde, compra) usa o código 90 no cadastro da própria operação."
-          data={C_ATIV_SN_CALCULADOS.map((codigo) => ({
+          data={C_ATIV_SN_DA_FILIAL.map((codigo) => ({
             value: codigo,
             label: `${codigo} — ${C_ATIV_SN_LABELS[codigo]}`,
           }))}
@@ -519,7 +521,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
           </Text>
         )}
         {situacao != null && situacao.recusas.length > 0 && (
-          <Alert color="red" title="Com o envio ligado, nenhuma NF-e desta filial seria emitida">
+          <Alert color="red" title="Com o envio ligado, nenhuma venda desta filial seria emitida">
             {situacao.recusas.map((recusa) => (
               <Text key={recusa} size="sm">
                 • {recusa}
