@@ -14,6 +14,8 @@ class PendingReadDb {
     value: unknown;
     limit: number;
   }> = [];
+  /** Every single-document read, as `collection/id`. */
+  readonly docReads: string[] = [];
 
   constructor(phone: string | null) {
     this.seed('whatsappVinculos', 'pending', {
@@ -63,12 +65,29 @@ class PendingReadDb {
         return { docs, size: docs.length };
       },
     });
-    return { ...build(), doc: (id: string) => ({ get: async () => snapshot(id) }) };
+    return {
+      ...build(),
+      doc: (id: string) => ({
+        get: async () => {
+          this.docReads.push(path + '/' + id);
+          return snapshot(id);
+        },
+      }),
+    };
   }
 
   async candidates() {
-    const detail = await detalheVinculoWhatsapp(this as unknown as Firestore, 'pending');
+    const detail = await detalheVinculoWhatsapp(this as unknown as Firestore, 'pending', {
+      podeVerAnexos: false,
+    });
     return detail?.candidates ?? [];
+  }
+
+  async messages(podeVerAnexos: boolean) {
+    const detail = await detalheVinculoWhatsapp(this as unknown as Firestore, 'pending', {
+      podeVerAnexos,
+    });
+    return detail?.messages ?? [];
   }
 }
 
@@ -151,5 +170,114 @@ describe('pending WhatsApp detail — current-phone candidate equivalence', () =
     db.seed('clientes', 'unrelated', { nome: 'Outro', telefone: '5511999998888' });
     expect(await db.candidates()).toEqual([]);
     expect(db.queries).toEqual([]);
+  });
+});
+
+describe('pending WhatsApp detail — attachment links follow the caller', () => {
+  const MENSAGENS = 'whatsappVinculos/pending/mensagens';
+  const LINK = 'https://example.com/recibo.png';
+  function seeded() {
+    const db = new PendingReadDb(null);
+    db.seed(MENSAGENS, 'm1-anexo', {
+      value: {},
+      timestamp: 1,
+      conteudo: 'Segue o recibo',
+      arquivoId: 'file-1',
+      anexoTipo: 'image',
+    });
+    db.seed(MENSAGENS, 'm2-texto', { value: {}, timestamp: 2, conteudo: 'Bom dia' });
+    // Media the provider never delivered: a kind, and no stored file.
+    db.seed(MENSAGENS, 'm3-sem-arquivo', { value: {}, timestamp: 3, anexoTipo: 'audio' });
+    // The message names a file whose record is gone.
+    db.seed(MENSAGENS, 'm4-registro-ausente', {
+      value: {},
+      timestamp: 4,
+      arquivoId: 'file-ausente',
+      anexoTipo: 'document',
+    });
+    db.seed('arquivos', 'file-1', { url: LINK });
+    return db;
+  }
+  const arquivoReads = (db: PendingReadDb) =>
+    db.docReads.filter((path) => path.startsWith('arquivos/'));
+
+  it('returns the stored link and reads the file records for a caller allowed to see attachments', async () => {
+    const db = seeded();
+    expect(await db.messages(true)).toEqual([
+      {
+        id: 'm1-anexo',
+        timestamp: 1,
+        conteudo: 'Segue o recibo',
+        anexoTipo: 'image',
+        anexoUrl: LINK,
+        anexoRestrito: false,
+      },
+      {
+        id: 'm2-texto',
+        timestamp: 2,
+        conteudo: 'Bom dia',
+        anexoTipo: null,
+        anexoUrl: null,
+        anexoRestrito: false,
+      },
+      // Both stay the recovery case: no link, and not a refusal.
+      {
+        id: 'm3-sem-arquivo',
+        timestamp: 3,
+        conteudo: null,
+        anexoTipo: 'audio',
+        anexoUrl: null,
+        anexoRestrito: false,
+      },
+      {
+        id: 'm4-registro-ausente',
+        timestamp: 4,
+        conteudo: null,
+        anexoTipo: 'document',
+        anexoUrl: null,
+        anexoRestrito: false,
+      },
+    ]);
+    expect(arquivoReads(db)).toEqual(['arquivos/file-1', 'arquivos/file-ausente']);
+  });
+
+  it('withholds the link, marks the attachment restricted and reads no file record otherwise', async () => {
+    const db = seeded();
+    const messages = await db.messages(false);
+    expect(
+      messages.map(({ id, anexoTipo, anexoUrl, anexoRestrito }) => ({
+        id,
+        anexoTipo,
+        anexoUrl,
+        anexoRestrito,
+      })),
+    ).toEqual([
+      { id: 'm1-anexo', anexoTipo: 'image', anexoUrl: null, anexoRestrito: true },
+      // Near-miss: a message with no attachment has nothing to restrict.
+      { id: 'm2-texto', anexoTipo: null, anexoUrl: null, anexoRestrito: false },
+      { id: 'm3-sem-arquivo', anexoTipo: 'audio', anexoUrl: null, anexoRestrito: true },
+      { id: 'm4-registro-ausente', anexoTipo: 'document', anexoUrl: null, anexoRestrito: true },
+    ]);
+    expect(arquivoReads(db)).toEqual([]);
+    // The text is unchanged by the restriction.
+    expect(messages.map((message) => message.conteudo)).toEqual([
+      'Segue o recibo',
+      'Bom dia',
+      null,
+      null,
+    ]);
+  });
+
+  it('does not mark a stored row that fails the schema and names no attachment', async () => {
+    // Such a row is returned as stored, so its attachment fields are absent, not null.
+    const db = new PendingReadDb(null);
+    db.seed(MENSAGENS, 'm1-incompleta', { timestamp: 1, conteudo: 'Bom dia' });
+    for (const podeVerAnexos of [true, false])
+      expect((await db.messages(podeVerAnexos))[0]).toMatchObject({
+        id: 'm1-incompleta',
+        anexoUrl: null,
+        anexoRestrito: false,
+      });
+    expect(arquivoReads(db)).toEqual([]);
   });
 });

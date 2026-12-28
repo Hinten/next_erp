@@ -511,6 +511,8 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
   conflict warning; confirmation revalidates those facts transactionally.
   POST additionally requires chat.write, plus cliente.write to create.
   Responses are projections; provider payloads and identity registries stay Admin-only.
+  The detail's attachment links additionally require arquivo.read and mensagem.read:
+  without both, `anexoUrl` is null, `anexoRestrito` is true and no `arquivos` record is read.
 - `GET /api/whatsapp/conversas/[id]/alias` requires chat.read and preserves old chat/message links.
 - **Trocar cliente** (`trocarCliente.ts`, `POST /api/whatsapp/conversas/[id]/cliente`, chat.read +
   chat.write + cliente.read; the side panel's button): one transaction moves a conversa linked to

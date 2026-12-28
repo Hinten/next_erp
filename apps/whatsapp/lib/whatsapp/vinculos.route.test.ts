@@ -28,6 +28,8 @@ type Snapshot = { id: string; exists: boolean; data: () => Data | undefined };
 class FakeDb {
   readonly cols = new Map<string, Map<string, Data>>();
   reads = 0;
+  /** Every single-document read, as `collection/id`. */
+  readonly docReads: string[] = [];
   collection(path: string) {
     const col = this.docs(path);
     const snap = (id: string): Snapshot => ({ id, exists: col.has(id), data: () => col.get(id) });
@@ -36,6 +38,7 @@ class FakeDb {
       path: path + '/' + id,
       get: async () => {
         this.reads++;
+        this.docReads.push(path + '/' + id);
         return snap(id);
       },
       set: (data: Data, merge = false) =>
@@ -114,6 +117,8 @@ class FakeDb {
   }
 }
 const ALL = PERM.chat.read | PERM.chat.write | PERM.cliente.read | PERM.cliente.write;
+/** What the detail route requires on top of its own mask to return attachment links. */
+const ANEXOS = PERM.arquivo.read | PERM.mensagem.read;
 const BIND = {
   requestId: 'request-1',
   revision: 0,
@@ -285,6 +290,10 @@ describe('GET pending contacts', () => {
       telefone: '5511888888888',
       telefonesAdicionais: [PHONE],
     });
+    h.verifyToken.mockResolvedValue({
+      uid: 'operator-1',
+      permissions: (ALL | ANEXOS).toString(),
+    });
     const res = await detail(request('/pending-1'), context());
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -295,11 +304,68 @@ describe('GET pending contacts', () => {
         conteudo: 'Comprovante',
         anexoTipo: 'image',
         anexoUrl: 'https://example.com/image.png',
+        anexoRestrito: false,
       },
     ]);
+    expect(db.docReads).toContain('arquivos/file-1');
     expect(data.candidates.map((cliente: { id: string }) => cliente.id)).toEqual(['cliente-1']);
     expect(data.pendencia).not.toHaveProperty('requestId');
   });
+  it.each([
+    ['message read', ANEXOS & ~PERM.mensagem.read],
+    ['file read', ANEXOS & ~PERM.arquivo.read],
+    ['both', 0n],
+    // Near-miss: writing or deleting messages and files is not reading them.
+    [
+      'both, while holding their write and delete bits',
+      PERM.mensagem.write | PERM.mensagem.delete | PERM.arquivo.write | PERM.arquivo.delete,
+    ],
+  ])(
+    'withholds the attachment link from a caller lacking %s, without reading the file record',
+    async (_name, extra) => {
+      db.seed('whatsappVinculos/pending-1/mensagens', 'message-1', {
+        value: {},
+        timestamp: 1700000000000,
+        conteudo: 'Comprovante',
+        arquivoId: 'file-1',
+        anexoTipo: 'image',
+      });
+      db.seed('whatsappVinculos/pending-1/mensagens', 'message-2', {
+        value: {},
+        timestamp: 1700000000001,
+        conteudo: 'Só texto',
+      });
+      db.seed('arquivos', 'file-1', { url: 'https://example.com/image.png' });
+      h.verifyToken.mockResolvedValue({
+        uid: 'operator-1',
+        permissions: (PERM.chat.read | PERM.cliente.read | extra).toString(),
+      });
+      const res = await detail(request('/pending-1'), context());
+      // Who may open the contact is unchanged: only the link is withheld.
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.messages).toEqual([
+        {
+          id: 'message-1',
+          timestamp: 1700000000000,
+          conteudo: 'Comprovante',
+          anexoTipo: 'image',
+          anexoUrl: null,
+          anexoRestrito: true,
+        },
+        {
+          id: 'message-2',
+          timestamp: 1700000000001,
+          conteudo: 'Só texto',
+          anexoTipo: null,
+          anexoUrl: null,
+          anexoRestrito: false,
+        },
+      ]);
+      expect(db.docReads.filter((path) => path.startsWith('arquivos/'))).toEqual([]);
+      expect(data.candidates.map((cliente: { id: string }) => cliente.id)).toEqual(['cliente-1']);
+    },
+  );
   it('paginates retained messages at 50 and keeps a missing contact as 404', async () => {
     for (let i = 0; i < 51; i++)
       db.seed('whatsappVinculos/pending-1/mensagens', 'message-' + String(i).padStart(2, '0'), {

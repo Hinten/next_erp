@@ -3,6 +3,7 @@ import {
   janelaWhatsappAberta,
   mesmoDestinoWhatsapp,
   whatsappDestinoSchema,
+  whatsappVinculoDetalheSchema,
 } from './whatsappContato';
 
 it('closes the service window exactly 24 hours after the last inbound message', () => {
@@ -33,5 +34,42 @@ describe('WhatsApp destination revision', () => {
   it('does not treat a missing destination as authorization', () => {
     expect(mesmoDestinoWhatsapp(base, null)).toBe(false);
     expect(mesmoDestinoWhatsapp(null, base)).toBe(false);
+  });
+});
+
+describe('pending contact detail: restricted-attachment marker', () => {
+  const answer = (message: Record<string, unknown>) => ({
+    pendencia: {
+      id: 'p1',
+      revision: 0,
+      integracaoId: 'i1',
+      integracaoNome: 'Loja',
+      motivo: 'sem_cliente',
+      ultimaMensagemEm: 10,
+      quantidadeMensagens: 1,
+      estado: 'aguardando',
+    },
+    candidates: [],
+    messages: [{ id: 'm1', timestamp: 10, conteudo: null, anexoUrl: null, ...message }],
+    nextCursor: null,
+  });
+  it('defaults an absent marker to false, so an answer from before the field still parses', () => {
+    const parsed = whatsappVinculoDetalheSchema.parse(answer({ anexoTipo: 'image' }));
+    expect(parsed.messages[0]?.anexoRestrito).toBe(false);
+  });
+  it('keeps an explicit marker and leaves the attachment kind in place', () => {
+    const parsed = whatsappVinculoDetalheSchema.parse(
+      answer({ anexoTipo: 'image', anexoRestrito: true }),
+    );
+    expect(parsed.messages[0]).toMatchObject({
+      anexoTipo: 'image',
+      anexoUrl: null,
+      anexoRestrito: true,
+    });
+  });
+  it.each(['true', 1])('does not coerce %j into a marker', (anexoRestrito) => {
+    expect(
+      whatsappVinculoDetalheSchema.safeParse(answer({ anexoTipo: 'image', anexoRestrito })).success,
+    ).toBe(false);
   });
 });

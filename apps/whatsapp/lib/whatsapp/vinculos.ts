@@ -375,7 +375,17 @@ export async function listarVinculosWhatsapp(
   return { items, nextCursor: snap.size > limit ? items.at(-1)!.id : null };
 }
 
-export async function detalheVinculoWhatsapp(db: Firestore, id: string, cursor?: string) {
+/**
+ * `podeVerAnexos` is decided by the route from the caller's permissions and is
+ * required, so no caller gets attachment links by omission. Without it no file
+ * record is read: the link is withheld and `anexoRestrito` tells the screen it
+ * is a permission, not a file still being recovered.
+ */
+export async function detalheVinculoWhatsapp(
+  db: Firestore,
+  id: string,
+  { cursor, podeVerAnexos }: { cursor?: string; podeVerAnexos: boolean },
+) {
   const snap = await whatsappVinculoCollection.docRef(db, {}, id).get();
   if (!snap.exists) return null;
   const pendencia: WhatsappVinculoResumo = whatsappVinculoResumoSchema.parse({
@@ -396,15 +406,20 @@ export async function detalheVinculoWhatsapp(db: Firestore, id: string, cursor?:
   const mapped = await Promise.all(
     messages.docs.slice(0, 50).map(async (doc) => {
       const data = whatsappVinculoMensagemCollection.parseRead(doc.data());
-      const arquivo = data.arquivoId
-        ? await arquivoCollection.docRef(db, {}, data.arquivoId).get()
-        : null;
+      // `parseRead` is a soft read: a stored row that fails the schema comes back
+      // raw, so an absent field can be `undefined` here and not the default `null`.
+      const temAnexo = data.arquivoId != null || data.anexoTipo != null;
+      const arquivo =
+        podeVerAnexos && data.arquivoId
+          ? await arquivoCollection.docRef(db, {}, data.arquivoId).get()
+          : null;
       return {
         id: doc.id,
         timestamp: data.timestamp,
         conteudo: data.conteudo,
         anexoTipo: data.anexoTipo,
         anexoUrl: typeof arquivo?.data()?.url === 'string' ? String(arquivo.data()!.url) : null,
+        anexoRestrito: !podeVerAnexos && temAnexo,
       };
     }),
   );

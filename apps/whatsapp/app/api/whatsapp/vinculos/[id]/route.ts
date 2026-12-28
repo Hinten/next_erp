@@ -11,15 +11,16 @@ import { WhatsappVinculoConflitoError } from '@/lib/whatsapp/contatos';
 import { solicitarReplayVinculo } from '@/lib/whatsapp/notificacao';
 type Context = { params: Promise<{ id: string }> };
 export const dynamic = 'force-dynamic';
+/** An attachment of a message is a file and a message: its link requires reading both. */
+const PERMISSOES_ANEXO = PERM.arquivo.read | PERM.mensagem.read;
 export async function GET(req: Request, context: Context) {
   const auth = await verifyCaller(req, PERM.chat.read | PERM.cliente.read);
   if ('error' in auth) return auth.error;
   const { id } = await context.params;
-  const result = await detalheVinculoWhatsapp(
-    getAdminFirestore(),
-    id,
-    new URL(req.url).searchParams.get('cursor') ?? undefined,
-  );
+  const result = await detalheVinculoWhatsapp(getAdminFirestore(), id, {
+    cursor: new URL(req.url).searchParams.get('cursor') ?? undefined,
+    podeVerAnexos: hasPerm(auth.caller.permissions, PERMISSOES_ANEXO),
+  });
   return result
     ? NextResponse.json(result)
     : NextResponse.json({ error: 'Contato não encontrado.' }, { status: 404 });

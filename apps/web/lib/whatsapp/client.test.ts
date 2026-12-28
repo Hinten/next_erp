@@ -255,3 +255,45 @@ describe('manual-link conflict targets', () => {
     expect(error).toHaveProperty('vinculo', undefined);
   });
 });
+
+describe('pending contact detail — the restricted-attachment marker on the wire', () => {
+  const pendencia = {
+    id: 'p1',
+    revision: 0,
+    integracaoId: 'i1',
+    integracaoNome: 'Loja',
+    nome: 'Contato',
+    telefone: null,
+    bsuid: null,
+    motivo: 'sem_cliente',
+    ultimaMensagemEm: 10,
+    quantidadeMensagens: 1,
+    estado: 'aguardando',
+    clienteId: null,
+    conversaId: null,
+  };
+  const mensagem = { id: 'm1', timestamp: 10, conteudo: null, anexoUrl: null, anexoTipo: 'image' };
+  const detalhe = (extra: Record<string, unknown>) =>
+    JSON.stringify({
+      pendencia,
+      candidates: [],
+      messages: [{ ...mensagem, ...extra }],
+      nextCursor: null,
+    });
+
+  it('reads an answer without the marker as not restricted', async () => {
+    // A backend deployed before the marker existed: the page must keep working.
+    const detail = await client(async () => ok(detalhe({}))).vinculo('p1');
+    expect(detail.messages).toEqual([{ ...mensagem, anexoRestrito: false }]);
+  });
+  it.each([true, false])('keeps the marker the backend sent: %s', async (anexoRestrito) => {
+    const detail = await client(async () => ok(detalhe({ anexoRestrito }))).vinculo('p1');
+    expect(detail.messages[0]?.anexoRestrito).toBe(anexoRestrito);
+  });
+  it('rejects a marker that is not a boolean instead of guessing', async () => {
+    // Near-miss: the string is truthy, and it is not the marker.
+    await expect(
+      client(async () => ok(detalhe({ anexoRestrito: 'false' }))).vinculo('p1'),
+    ).rejects.toBeInstanceOf(WhatsappClientRespostaInvalidaError);
+  });
+});

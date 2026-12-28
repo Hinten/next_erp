@@ -201,7 +201,13 @@ export default function WhatsappVinculoPage() {
                   Abrir anexo{message.anexoTipo ? ` (${message.anexoTipo})` : ''}
                 </Anchor>
               )}
-              {!message.anexoUrl && message.anexoTipo && (
+              {message.anexoRestrito && (
+                <Text c="dimmed">
+                  Você não tem permissão para ver este anexo
+                  {message.anexoTipo ? ` (${message.anexoTipo})` : ''}.
+                </Text>
+              )}
+              {!message.anexoRestrito && !message.anexoUrl && message.anexoTipo && (
                 <Text c="dimmed">Anexo em recuperação ({message.anexoTipo})</Text>
               )}
               {message.timestamp !== null && (

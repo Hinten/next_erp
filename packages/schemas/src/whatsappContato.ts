@@ -122,6 +122,13 @@ export const whatsappVinculoDetalheSchema = z.object({
       conteudo: z.string().nullable(),
       anexoUrl: z.string().nullable(),
       anexoTipo: z.string().nullable(),
+      /**
+       * The message has an attachment the caller is not allowed to open, so
+       * `anexoUrl` is null by permission and not because the file is missing.
+       * Optional on the wire: a backend deployed before this field omits it,
+       * and that reads as `false`.
+       */
+      anexoRestrito: z.boolean().default(false),
     }),
   ),
   nextCursor: z.string().nullable(),
