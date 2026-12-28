@@ -46,6 +46,7 @@ const {
   WhatsappGraphError,
   WhatsappTokenInvalidError,
   WhatsappTokenMissingError,
+  isGraphNodeId,
 } = await import('./whatsapp');
 
 const NOW = 1_700_000_000_000;
@@ -56,14 +57,20 @@ function contaDoc(over: Record<string, unknown> = {}): void {
   h.parseRead.mockReturnValue({
     tipo: 6, // INTEGRACAO_TIPO.whatsapp
     nome: 'Loja WA',
-    phoneNumberId: 'PID',
-    wa_id: 'PID',
+    phoneNumberId: '106540352242922',
+    wa_id: '106540352242922',
     ...over,
   });
 }
 
 function storedCred(over: Record<string, unknown> = {}) {
-  return { permanent_token: 'TKN', phoneNumberId: 'PID', wa_id: 'PID', createdAt: NOW, ...over };
+  return {
+    permanent_token: 'TKN',
+    phoneNumberId: '106540352242922',
+    wa_id: '106540352242922',
+    createdAt: NOW,
+    ...over,
+  };
 }
 
 let now = 1_700_000_000_000;
@@ -100,9 +107,72 @@ describe('loadWhatsappContext', () => {
   });
 
   it('phoneNumberId() returns conta.phoneNumberId', async () => {
-    contaDoc({ phoneNumberId: 'PID', wa_id: 'WID' });
+    contaDoc({ phoneNumberId: '106540352242922', wa_id: 'WID' });
     const ctx = await loadWhatsappContext({} as never, 'i1');
-    expect(ctx.phoneNumberId()).toBe('PID');
+    expect(ctx.phoneNumberId()).toBe('106540352242922');
+  });
+
+  describe('a phoneNumberId that is not a Graph node id', () => {
+    const RECUSADOS: ReadonlyArray<[string, string]> = [
+      ['pontos e fragmento', '../me#'],
+      ['query', '106540352242922?fields=x'],
+      ['barra', '106540352242922/messages'],
+      ['pontos codificados', '%2e%2e'],
+      ['barra invertida', '..\\x'],
+      ['letras', 'PID'],
+      ['espaço', '106540352242922 '],
+      ['sinal', '+106540352242922'],
+      ['longo demais', '1'.repeat(33)],
+    ];
+
+    it.each(RECUSADOS)('phoneNumberId() refuses %s', async (_rotulo, phoneNumberId) => {
+      contaDoc({ phoneNumberId });
+      const ctx = await loadWhatsappContext({} as never, 'i1');
+      expect(() => ctx.phoneNumberId()).toThrow(WhatsappContaNotConfiguredError);
+    });
+
+    it.each(RECUSADOS)('buildClient() refuses %s — no client is built', async (_rotulo, id) => {
+      contaDoc({ phoneNumberId: id });
+      h.storeLoad.mockResolvedValue(storedCred());
+      const ctx = await loadWhatsappContext({} as never, 'i1');
+      await expect(ctx.buildClient()).rejects.toBeInstanceOf(WhatsappContaNotConfiguredError);
+    });
+
+    it('names the conta and never repeats the refused value', async () => {
+      contaDoc({ phoneNumberId: '../me#' });
+      const ctx = await loadWhatsappContext({} as never, 'i1');
+      let message = '';
+      try {
+        ctx.phoneNumberId();
+      } catch (err) {
+        if (!(err instanceof WhatsappContaNotConfiguredError)) throw err;
+        message = err.message;
+      }
+      expect(message).toContain('i1');
+      expect(message).not.toContain('../me');
+    });
+
+    // The near-miss half: every all-digit id, at both ends of the accepted
+    // length, is returned unchanged and builds a client.
+    it.each(['1', '106540352242922', '1'.repeat(32)])('accepts %s', async (phoneNumberId) => {
+      contaDoc({ phoneNumberId });
+      h.storeLoad.mockResolvedValue(storedCred());
+      const ctx = await loadWhatsappContext({} as never, 'i1');
+      expect(ctx.phoneNumberId()).toBe(phoneNumberId);
+      expect(await ctx.buildClient()).toBeInstanceOf(WhatsAppClient);
+    });
+
+    it('isGraphNodeId is digits only, 1 to 32 of them', () => {
+      expect(isGraphNodeId('1')).toBe(true);
+      expect(isGraphNodeId('1'.repeat(32))).toBe(true);
+      expect(isGraphNodeId('1'.repeat(33))).toBe(false);
+      expect(isGraphNodeId('')).toBe(false);
+      expect(isGraphNodeId('12a')).toBe(false);
+      expect(isGraphNodeId('12\n')).toBe(false);
+      // A number is not text: the stored field is a string, and so is the check.
+      expect(isGraphNodeId(106540352242922)).toBe(false);
+      expect(isGraphNodeId(null)).toBe(false);
+    });
   });
 
   it('phoneNumberId() throws when phoneNumberId is null — NEVER falls back to wa_id', async () => {
@@ -152,11 +222,11 @@ describe('fetchWhatsappPhoneNumber', () => {
       status: 200,
       json: async () => ({ display_phone_number: '+55 11 90000-0000', verified_name: 'Loja WA' }),
     }));
-    const info = await fetchWhatsappPhoneNumber('PID', 'TKN', {
+    const info = await fetchWhatsappPhoneNumber('106540352242922', 'TKN', {
       fetch: fetchFn as unknown as typeof fetch,
     });
     expect(fetchFn).toHaveBeenCalledWith(
-      `${GRAPH_BASE}/${DEFAULT_GRAPH_API_VERSION}/PID?fields=display_phone_number,verified_name`,
+      `${GRAPH_BASE}/${DEFAULT_GRAPH_API_VERSION}/106540352242922?fields=display_phone_number,verified_name`,
       { headers: { authorization: 'Bearer TKN' } },
     );
     expect(info).toEqual({ display_phone_number: '+55 11 90000-0000', verified_name: 'Loja WA' });
@@ -164,7 +234,7 @@ describe('fetchWhatsappPhoneNumber', () => {
 
   it('maps absent fields to null', async () => {
     const fetchFn = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
-    const info = await fetchWhatsappPhoneNumber('PID', 'TKN', {
+    const info = await fetchWhatsappPhoneNumber('106540352242922', 'TKN', {
       fetch: fetchFn as unknown as typeof fetch,
     });
     expect(info).toEqual({ display_phone_number: null, verified_name: null });
@@ -177,7 +247,9 @@ describe('fetchWhatsappPhoneNumber', () => {
       text: async () => JSON.stringify({ error: { code: 190, message: 'expired' } }),
     }));
     await expect(
-      fetchWhatsappPhoneNumber('PID', 'BAD', { fetch: fetchFn as unknown as typeof fetch }),
+      fetchWhatsappPhoneNumber('106540352242922', 'BAD', {
+        fetch: fetchFn as unknown as typeof fetch,
+      }),
     ).rejects.toBeInstanceOf(WhatsappTokenInvalidError);
   });
 
@@ -188,14 +260,18 @@ describe('fetchWhatsappPhoneNumber', () => {
       text: async () => JSON.stringify({ error: { code: 190 } }),
     }));
     await expect(
-      fetchWhatsappPhoneNumber('PID', 'BAD', { fetch: fetchFn as unknown as typeof fetch }),
+      fetchWhatsappPhoneNumber('106540352242922', 'BAD', {
+        fetch: fetchFn as unknown as typeof fetch,
+      }),
     ).rejects.toBeInstanceOf(WhatsappTokenInvalidError);
   });
 
   it('throws WhatsappGraphError (carrying the status) on other non-OK responses', async () => {
     const fetchFn = vi.fn(async () => ({ ok: false, status: 500, text: async () => 'boom' }));
     await expect(
-      fetchWhatsappPhoneNumber('PID', 'TKN', { fetch: fetchFn as unknown as typeof fetch }),
+      fetchWhatsappPhoneNumber('106540352242922', 'TKN', {
+        fetch: fetchFn as unknown as typeof fetch,
+      }),
     ).rejects.toMatchObject({ name: 'WhatsappGraphError', status: 500 });
   });
 
@@ -206,7 +282,9 @@ describe('fetchWhatsappPhoneNumber', () => {
       text: async () => '<html>gateway</html>',
     }));
     await expect(
-      fetchWhatsappPhoneNumber('PID', 'TKN', { fetch: fetchFn as unknown as typeof fetch }),
+      fetchWhatsappPhoneNumber('106540352242922', 'TKN', {
+        fetch: fetchFn as unknown as typeof fetch,
+      }),
     ).rejects.toBeInstanceOf(WhatsappGraphError);
   });
 });
@@ -221,7 +299,12 @@ describe('loadWhatsappContext — the integracao read cache', () => {
         return { exists: true, data: () => ({}) };
       },
     });
-    h.parseRead.mockReturnValue({ tipo: 6, nome: 'Loja WA', phoneNumberId: 'PID', wa_id: 'PID' });
+    h.parseRead.mockReturnValue({
+      tipo: 6,
+      nome: 'Loja WA',
+      phoneNumberId: '106540352242922',
+      wa_id: '106540352242922',
+    });
     return counter;
   }
 

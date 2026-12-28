@@ -17,6 +17,8 @@
  */
 import { NextResponse } from 'next/server';
 import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
+import { docIdSchema } from '@delfrance/schemas';
+import { mlCategory } from '@delfrance/schemas/mercado-livre';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
@@ -40,14 +42,22 @@ export async function GET(req: Request): Promise<NextResponse> {
   if ('error' in auth) return auth.error;
 
   const params = new URL(req.url).searchParams;
-  const integracaoId = params.get('integracaoId');
-  if (!integracaoId) {
+  const integracao = docIdSchema.safeParse(params.get('integracaoId'));
+  if (!integracao.success) {
     return NextResponse.json({ error: 'integracaoId é obrigatório.' }, { status: 400 });
   }
-  const categoryId = params.get('categoryId');
-  if (!categoryId) {
+  const integracaoId = integracao.data;
+  const rawCategoryId = params.get('categoryId');
+  if (!rawCategoryId) {
     return NextResponse.json({ error: 'categoryId é obrigatório.' }, { status: 400 });
   }
+  // It becomes a path segment of the ML calls below, so it must be an ML
+  // category id.
+  const categoria = mlCategory.safeParse(rawCategoryId);
+  if (!categoria.success) {
+    return NextResponse.json({ error: 'categoryId inválido.' }, { status: 400 });
+  }
+  const categoryId = categoria.data;
   const rawEscopo = params.get('escopo') ?? 'item';
   if (rawEscopo !== 'item' && rawEscopo !== 'variacao') {
     return NextResponse.json({ error: "escopo deve ser 'item' ou 'variacao'." }, { status: 400 });

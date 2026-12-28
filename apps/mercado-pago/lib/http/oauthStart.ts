@@ -6,8 +6,8 @@
  * (PERM.metodoPagamento.write) authorizes minting the state; the state itself
  * is the integrity guarantee the public callback verifies.
  *
- * Framework-free (web `Request` → `Response`): served by the App Hosting route
- * `app/api/payments/mercado-pago/oauth/start/route.ts`, a one-line adapter.
+ * Framework-free (web `Request` → `Response`): served at
+ * `/api/payments/mercado-pago/oauth/start` by the `mercadoPagoApi` function (`functions/src/api.ts`).
  */
 import { codeChallengeS256, createCodeVerifier } from '@delfrance/data/admin/oauth-state';
 

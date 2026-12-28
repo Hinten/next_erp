@@ -444,13 +444,12 @@ describe('the backend cross-check note', () => {
 
   const HOUSE_ROW = '  - variable: SHOPEE_TASKS_REGION\n    value: fixture-region\n';
 
-  // The region abort tells a mercado-pago/whatsapp operator to export
-  // FUNCTIONS_REGION=us-east1, which moves the queue — while their backends set
+  // The region abort tells a whatsapp operator to export
+  // FUNCTIONS_REGION=us-east1, which moves the queue — while its backend sets
   // NO region variable, so the enqueuer keeps resolving us-east5. Obeying the
   // remedy would create the very mismatch this PR fixed for mercado-livre.
   it.each([
     ['mercado-livre', 'MERCADO_LIVRE_TASKS_REGION'],
-    ['mercado-pago', 'MERCADO_PAGO_TASKS_REGION'],
     ['whatsapp', 'WHATSAPP_TASKS_REGION'],
     ['nfe', 'NFE_TASKS_REGION'],
     ['shopee', 'SHOPEE_TASKS_REGION'],
@@ -556,12 +555,18 @@ describe('the backend cross-check note', () => {
     expect(note).not.toContain('never in');
   });
 
-  it('has no backend note for storage, which no backend enqueues', () => {
-    // `processarBalanco` is enqueued by the finalizarBalanco callable and by
-    // itself — both inside the codebase, so there is no second env to agree with.
-    expect(CODEBASES.storage.backendVar).toBeNull();
-    expect(crossCheckNote('storage', 'us-east1')).toBeNull();
-  });
+  it.each(['storage', 'mercado-pago'])(
+    'has no backend note for %s, which no backend enqueues',
+    (codebase) => {
+      // storage: `processarBalanco` is enqueued by the finalizarBalanco callable and
+      // by itself. mercado-pago: its App Hosting backend was retired, and its one
+      // enqueuer is the receiver function. Either way, inside the
+      // codebase, so there is no second env to agree with.
+      expect(CODEBASES[codebase].backendVar).toBeNull();
+      expect(CODEBASES[codebase].backendManifest).toBeNull();
+      expect(crossCheckNote(codebase, 'us-east1')).toBeNull();
+    },
+  );
 
   it('sends loja-integrada to the console, never to its manifest — which keeps the variable as a comment row only', () => {
     // apps/loja-integrada/apphosting.yaml has no `env:` block at all and names

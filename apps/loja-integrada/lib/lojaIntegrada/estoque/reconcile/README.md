@@ -105,8 +105,8 @@ on the reads queue `filaLeituraLojaIntegrada`, delay 0 ("Atualizar preços" alon
 `execucaoId`, `iniciadoEmMs` (the avisos' clock), the lease `emExecucaoAteMs` (0 = free), `seq`
 (the dispatch the next slice must carry), `fase`, `contas` (processing order), `idxConta`, the
 walk's cursor `walk`, `candidatos`, the run's counters `contadores`, and the global stagger slot
-`proximoSlotMs`, which the kit fan-out writes too (`../README.md`, section 8, "Kits: the map, the
-eager path, the fan-out and the global slot").
+`proximoSlotMs`, which the kit fan-out and a large manual push write too (`../README.md`, section 8,
+"Kits: the map, the eager path, the fan-out and the global slot").
 
 A slice, after its payload, valve and cap (zero reads each; section 3), reads the document and
 decides (`execucaoReconcile.ts`):

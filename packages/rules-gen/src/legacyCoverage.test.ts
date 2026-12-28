@@ -240,16 +240,30 @@ describe.skipIf(!existsSync(legacyPath))(
       ).toBe(fresh);
     });
 
-    it('confirms the four Mercado Livre collections are now covered (#783)', () => {
+    it('confirms the server-only integration stores are NOT covered, by design', () => {
+      // The legacy ruleset granted these to its client; the generated one
+      // deliberately has no match block for them — they are reached through the
+      // Admin SDK only. `toBe(false)`, never `not.toBe(true)`: a row that
+      // stopped being found at all must fail here, not pass as "uncovered".
       const legacy = readFileSync(legacyPath, 'utf8');
       const generated = readFileSync(new URL('firestore.rules', REPO_ROOT), 'utf8');
       const rows = compareCoverage(legacy, generated);
       for (const path of [
         'integracao/*/token6h',
         'integracao/*/tokenDuravel',
+        'int_frete/*/tokenMelEnv',
         'notificacoesMercadoLivre',
         'questionsML',
       ]) {
+        expect(rows.find((r) => r.kind === 'collection' && r.path === path)?.covered, path).toBe(
+          false,
+        );
+      }
+      for (const path of ['token6h', 'tokenDuravel', 'tokenMelEnv']) {
+        expect(rows.find((r) => r.kind === 'group' && r.path === path)?.covered, path).toBe(false);
+      }
+      // The near-miss: the parent documents stay covered.
+      for (const path of ['integracao', 'int_frete']) {
         expect(rows.find((r) => r.kind === 'collection' && r.path === path)?.covered, path).toBe(
           true,
         );

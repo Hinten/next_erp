@@ -3,20 +3,29 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Card, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import type { AuditoriaDevolucao } from '@delfrance/schemas';
-import type { AuditoriasLocalizadas, ParAuditoria, RecusaAuditoria } from '@delfrance/data/pedido';
+import type { AuditoriaDevolucao, ConsultaDevolucao } from '@delfrance/schemas';
+import type {
+  AlvoConsultaDevolucao,
+  AuditoriasLocalizadas,
+  ParAuditoria,
+  RecusaAuditoria,
+} from '@delfrance/data/pedido';
 import {
   mensagemDeFalhaDaAuditoria,
   useAuditoriaMarketplace,
 } from '@/lib/devolucao/auditoriaMarketplace';
 import { AVISO_AUDITORIA_AMAZON } from './AuditoriaDevolucaoDialog';
 import { AuditoriaDevolucaoResumo } from './AuditoriaDevolucaoResumo';
+import { ConsultaDevolucaoResumo } from './ConsultaDevolucaoResumo';
 import { ItensDaDevolucao } from './ItensDaDevolucao';
 
 /**
  * "Auditar devolução" for devoluções that already exist: ONE window with every
  * devolução of the pedido, each naming its items and holding its own result. There is
  * no question to answer first — a devolução is recognised by its items, not its number.
+ *
+ * A sale with NO devolução whose marketplace can still be asked gets the same window with
+ * ONE section, for the sale itself: a consulta, which the backend does not store.
  */
 
 /** Nothing is scheduled by a failed check here: there may be no audit yet. */
@@ -85,6 +94,53 @@ function Secao({
   );
 }
 
+/** Where the one question about a sale with no devolução stands. */
+type EstadoDaConsulta =
+  | { fase: 'consultando' }
+  | { fase: 'pronta'; consulta: ConsultaDevolucao | null }
+  | { fase: 'falhou'; mensagem: string };
+
+function Consultando() {
+  return (
+    <Group gap="sm">
+      <Loader size="sm" />
+      <Text size="sm">Consultando o marketplace…</Text>
+    </Group>
+  );
+}
+
+function NaoFeita({ mensagem }: { mensagem: string }) {
+  return (
+    <Alert color="yellow" title={AVISO_AUDITORIA_NAO_FEITA}>
+      {mensagem}
+    </Alert>
+  );
+}
+
+function SecaoDaConsulta({
+  alvo,
+  estado,
+}: {
+  alvo: AlvoConsultaDevolucao;
+  estado: EstadoDaConsulta;
+}) {
+  const titulo = `Venda ${alvo.origemNumero ?? alvo.pedidoOrigemId}`;
+  return (
+    <Card withBorder padding="md" component="section" aria-label={titulo}>
+      <Stack gap="sm">
+        <Title order={3} size="h5">
+          {titulo}
+        </Title>
+        {estado.fase === 'consultando' && <Consultando />}
+        {estado.fase === 'falhou' && <NaoFeita mensagem={estado.mensagem} />}
+        {estado.fase === 'pronta' && (
+          <ConsultaDevolucaoResumo alvo={alvo} consulta={estado.consulta} />
+        )}
+      </Stack>
+    </Card>
+  );
+}
+
 function ResultadoDaConferencia({
   conferencia,
   devolucoesDaVenda,
@@ -102,12 +158,7 @@ function ResultadoDaConferencia({
         </Text>
       );
     case 'consultando':
-      return (
-        <Group gap="sm">
-          <Loader size="sm" />
-          <Text size="sm">Consultando o marketplace…</Text>
-        </Group>
-      );
+      return <Consultando />;
     case 'pronta':
       return (
         <AuditoriaDevolucaoResumo
@@ -117,23 +168,22 @@ function ResultadoDaConferencia({
         />
       );
     case 'falhou':
-      return (
-        <Alert color="yellow" title={AVISO_AUDITORIA_NAO_FEITA}>
-          {conferencia.mensagem}
-        </Alert>
-      );
+      return <NaoFeita mensagem={conferencia.mensagem} />;
   }
 }
 
 export interface AuditoriasDevolucaoDialogProps {
   localizadas: AuditoriasLocalizadas | null;
   conferencias: ReadonlyMap<string, Conferencia>;
+  /** Read only when {@link localizadas} carries a `consulta`. */
+  estadoDaConsulta: EstadoDaConsulta;
   onClose: () => void;
 }
 
 export function AuditoriasDevolucaoDialog({
   localizadas,
   conferencias,
+  estadoDaConsulta,
   onClose,
 }: AuditoriasDevolucaoDialogProps) {
   const candidatas = localizadas?.candidatas ?? [];
@@ -152,6 +202,9 @@ export function AuditoriasDevolucaoDialog({
       centered
     >
       <Stack gap="md">
+        {localizadas?.consulta && (
+          <SecaoDaConsulta alvo={localizadas.consulta} estado={estadoDaConsulta} />
+        )}
         {candidatas.map((par, i) => (
           <Secao key={chaveDoPar(par)} par={par} mostrarVenda={mostrarVenda}>
             <ResultadoDaConferencia
@@ -191,6 +244,7 @@ export interface UseAuditoriasDevolucaoPromptResult {
    * Open the window on every pair and check the candidatas ONE AT A TIME — the
    * marketplaces rate-limit bursts, and one check is already several reads. Resolves
    * when the operator closes it, which also stops the checks that have not started.
+   * A `consulta` is asked the same way, once.
    * An expected channel failure is shown in its own section (a notification once the
    * window is closed); anything else closes the
    * window and rejects.
@@ -201,9 +255,12 @@ export interface UseAuditoriasDevolucaoPromptResult {
 }
 
 export function useAuditoriasDevolucaoPrompt(): UseAuditoriasDevolucaoPromptResult {
-  const { conferir } = useAuditoriaMarketplace();
+  const { conferir, consultar } = useAuditoriaMarketplace();
   const [localizadas, setLocalizadas] = useState<AuditoriasLocalizadas | null>(null);
   const [conferencias, setConferencias] = useState<ReadonlyMap<string, Conferencia>>(new Map());
+  const [estadoDaConsulta, setEstadoDaConsulta] = useState<EstadoDaConsulta>({
+    fase: 'consultando',
+  });
   // Which opening is current: closing or leaving the page moves it, so the loop stops
   // and a late answer never fills another window.
   const aberturaRef = useRef(0);
@@ -270,8 +327,25 @@ export function useAuditoriasDevolucaoPrompt(): UseAuditoriasDevolucaoPromptResu
         );
       }
 
+      async function consultarVenda(alvo: AlvoConsultaDevolucao) {
+        const resposta = consultar(alvo);
+        emVooRef.current = Promise.allSettled([resposta]);
+        await resposta.then(
+          (consulta) => {
+            if (aberta()) setEstadoDaConsulta({ fase: 'pronta', consulta });
+          },
+          (err: unknown) => {
+            const mensagem = mensagemDeFalhaDaAuditoria(err);
+            if (mensagem === null) throw err;
+            // Closed meanwhile: unlike an audit, nothing was left undone behind it.
+            if (aberta()) setEstadoDaConsulta({ fase: 'falhou', mensagem });
+          },
+        );
+      }
+
       async function conferirTodas() {
         await emVooRef.current;
+        if (novas.consulta !== null && aberta()) await consultarVenda(novas.consulta);
         for (const par of novas.candidatas) {
           if (!aberta()) return;
           await conferirUma(par);
@@ -279,6 +353,7 @@ export function useAuditoriasDevolucaoPrompt(): UseAuditoriasDevolucaoPromptResu
       }
 
       setConferencias(new Map());
+      setEstadoDaConsulta({ fase: 'consultando' });
       setLocalizadas(novas);
       return new Promise<void>((resolve, reject) => {
         resolveRef.current = resolve;
@@ -291,7 +366,7 @@ export function useAuditoriasDevolucaoPrompt(): UseAuditoriasDevolucaoPromptResu
         });
       });
     },
-    [conferir, encerrar, fechar],
+    [conferir, consultar, encerrar, fechar],
   );
 
   return {
@@ -300,6 +375,7 @@ export function useAuditoriasDevolucaoPrompt(): UseAuditoriasDevolucaoPromptResu
       <AuditoriasDevolucaoDialog
         localizadas={localizadas}
         conferencias={conferencias}
+        estadoDaConsulta={estadoDaConsulta}
         onClose={fechar}
       />
     ),

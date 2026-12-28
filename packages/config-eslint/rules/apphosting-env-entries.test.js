@@ -342,8 +342,10 @@ describe('every App Hosting manifest has well-formed env entries', () => {
   const manifests = findManifests();
 
   it('discovers the manifests', () => {
-    // Anti-vacuity anchor: nine backends carry an `apphosting.yaml` today (#2264
-    // folded apps/integrations into callables and apps/legal into apps/web). If
+    // Anti-vacuity anchor: eight backends carry an `apphosting.yaml` today, plus
+    // shopee's `apphosting.production.yaml` — nine manifests (#2264 folded
+    // apps/integrations into callables and apps/legal into apps/web; the
+    // mercado-pago backend became the `mercadoPagoApi` function). If
     // the pathspec silently stopped matching, the scan below would pass over
     // nothing. Lower this only when a backend is deleted, never to make it pass.
     expect(

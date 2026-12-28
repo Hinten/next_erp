@@ -49,6 +49,7 @@ import type { z } from 'zod';
 import {
   ROTAS_AUDITORIA_DEVOLUCAO,
   respostaAuditoriaDevolucaoSchema,
+  respostaConsultaDevolucaoSchema,
   respostaBuscaAnunciosShopeeSchema,
   respostaImportarAnuncioShopeeSchema,
   respostaImportarPedidoShopeeSchema,
@@ -66,7 +67,9 @@ import {
   type MarcaRascunhoShopee,
   type ModoBuscaAnuncioShopee,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
   type RespostaAuditoriaDevolucao,
+  type RespostaConsultaDevolucao,
   type RespostaBuscaAnunciosShopee,
   type RespostaImportarAnuncioShopee,
   type RespostaImportarPedidoShopee,
@@ -612,6 +615,11 @@ export interface ShopeeClient {
   auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
   cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /**
+   * Ask the marketplace about a sale with NO devolução in the ERP. The backend stores
+   * nothing. A 422 `sem-devolucao-no-canal` means the marketplace shows none.
+   */
+  consultaDevolucao(input: PedidoConsultaDevolucao): Promise<RespostaConsultaDevolucao>;
   /**
    * The conta's category tree, one level at a time (`PERM.integracao.read`):
    * the ROOTS when `categoryId` is `null` (the query key is then OMITTED,
@@ -1608,8 +1616,8 @@ export function createShopeeClient(config: {
       ),
     reclamacaoAcao: (input) =>
       call(RECLAMACAO_ACAO_PATH, shopeeReclamacaoAcaoRespostaSchema, corpoDaReclamacao(input)),
-    // The two audit routes (POST): the body is exactly the shared contract's
-    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // The audit routes (POST): the body is exactly the shared contract's
+    // ids, rebuilt so an extra key on the caller's object never reaches
     // the backend's strict schema.
     auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
       call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.auditoria, respostaAuditoriaDevolucaoSchema, {
@@ -1622,6 +1630,11 @@ export function createShopeeClient(config: {
         integracaoId,
         pedidoOrigemId,
         entradaId,
+      }),
+    consultaDevolucao: ({ integracaoId, pedidoOrigemId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.consulta, respostaConsultaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
       }),
     // The four step-18 reads: GETs, no body (W18 — only a call WITH a body is a
     // POST), every parameter percent-encoded, each body parsed against its

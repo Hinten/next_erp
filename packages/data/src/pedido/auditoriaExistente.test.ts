@@ -63,6 +63,7 @@ describe('localizarAuditoriasDevolucao', () => {
         },
       ],
       recusadas: [],
+      consulta: null,
       recusa: null,
     });
     expect(await localizar('dev-1')).toEqual(daVenda);
@@ -161,7 +162,12 @@ describe('localizarAuditoriasDevolucao', () => {
 
   it('refuses the replacement sale of a troca, which the devolução does not list', async () => {
     const r = await localizar('troca-1', { 'pedidos/troca-1': venda({ numero: 'TROCA-1' }) });
-    expect(r).toEqual({ candidatas: [], recusadas: [], recusa: { motivo: 'pedidoDeTroca' } });
+    expect(r).toEqual({
+      candidatas: [],
+      recusadas: [],
+      consulta: null,
+      recusa: { motivo: 'pedidoDeTroca' },
+    });
   });
 
   it.each([
@@ -169,8 +175,55 @@ describe('localizarAuditoriasDevolucao', () => {
     ['a link to a deleted devolução', { 'pedidos/dev-1': null }],
     ['a link that is not an entrada', { 'pedidos/dev-1': devolucao({ ehSaida: true }) }],
     ['a devolução with no sale', { 'pedidos/dev-1': devolucao({ saidasRelacionadas: null }) }],
-  ] as Array<[string, Docs]>)('sale with %s: semDevolucao', async (_nome, docs) => {
-    expect((await localizar('venda-1', docs)).recusa).toEqual({ motivo: 'semDevolucao' });
+  ] as Array<[string, Docs]>)('sale with %s: asks its marketplace', async (_nome, docs) => {
+    expect(await localizar('venda-1', docs)).toEqual({
+      candidatas: [],
+      recusadas: [],
+      recusa: null,
+      consulta: {
+        canal: CANAL_AUDITORIA_DEVOLUCAO.mercadoLivre,
+        integracaoId: 'conta-ml',
+        pedidoOrigemId: 'venda-1',
+        origemNumero: 'VENDA-1',
+        podeCriarDevolucao: false,
+      },
+    });
+  });
+
+  it('a Shopee sale with no devolução is asked on Shopee, and may create one once paid', async () => {
+    const r = await localizar('venda-1', {
+      'pedidos/venda-1': venda({
+        entradasRelacionadas: null,
+        estado: ESTADO_PEDIDO.pago,
+        integracaoPedidoOuterRef: 'documents/integracao/conta-sp',
+      }),
+    });
+    expect(r.consulta).toMatchObject({
+      canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
+      integracaoId: 'conta-sp',
+      podeCriarDevolucao: true,
+    });
+  });
+
+  it.each([
+    'documents/integracao/conta-amz',
+    'documents/integracao/conta-li',
+    'documents/integracao/sumiu',
+    null,
+  ])('NEAR MISS: no devolução and conta %s: semDevolucao, nobody to ask', async (conta) => {
+    const r = await localizar('venda-1', {
+      'pedidos/venda-1': venda({ entradasRelacionadas: null, integracaoPedidoOuterRef: conta }),
+    });
+    expect(r.consulta).toBeNull();
+    expect(r.recusa).toEqual({ motivo: 'semDevolucao' });
+  });
+
+  it('NEAR MISS: a cancelled devolução still refuses, it is not asked around', async () => {
+    const r = await localizar('venda-1', {
+      'pedidos/dev-1': devolucao({ estado: ESTADO_PEDIDO.cancelado }),
+    });
+    expect(r.consulta).toBeNull();
+    expect(r.recusadas).toHaveLength(1);
   });
 
   it('ignores a dangling link beside a good one', async () => {

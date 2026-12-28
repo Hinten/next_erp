@@ -299,6 +299,11 @@ export const integracaoSchema = z.object({
   // marketplace, nullable so every OTHER channel's docs still parse.
   /**
    * Shopee — `ContaShopee.shop_id` (int?), the connected shop's numeric id.
+   *
+   * SERVER-OWNED (`integracaoMeta.serverOwnedFields`), like `user_id` above.
+   * Its only writer is the Shopee OAuth callback (`apps/shopee`), through the
+   * rules-bypassing Admin SDK. A client may create it only as `null` (or omit
+   * it), and a client update must never touch it — superuser included.
    */
   shop_id: z.number().int().nullable().default(null),
   /**
@@ -455,16 +460,21 @@ export const integracaoMeta: CollectionMetadata = {
   // the field from all three integração forms. Legacy parity is not a reason to
   // keep it open — the Flutter connect screen client-wrote it, but the field
   // only became load-bearing in the new architecture.
+  // `shop_id` is the same kind of key for Shopee: it names the shop a conta is
+  // bound to, and its only writer is the Shopee OAuth callback (`apps/shopee`),
+  // through the Admin SDK. The Shopee form shows it read-only, and `saveRecord`
+  // sends only the dirty patch on an update, so the form never writes it; a
+  // create carries the schema default (`null`), which the guard allows.
   // ⛔ Do NOT extend this to WhatsApp's `wa_id`/`phoneNumberId`: those are
   // operator-entered in the browser (see `whatsappFieldOverrides.tsx`).
-  serverOwnedFields: ['user_id', 'selling_partner_id'],
+  serverOwnedFields: ['user_id', 'selling_partner_id', 'shop_id'],
   // Deleting a channel account frees its OAuth credential subcollections,
   // mirroring `int_frete` → `tokenMelEnv`. WhatsApp's permanent-token store
   // (`credenciaisWhatsapp`) is a separate subcollection (distinct schema —
-  // not an OAuth token) and cascades the same way. The two legacy Mercado Livre
-  // token stores cascade too: they hold a live `refresh_token`, and the legacy
-  // Flutter `deleteCascade` on a conta already deleted both, so omitting them
-  // here would orphan a working credential (drop these two with #829).
+  // not an OAuth token) and cascades the same way. The two Mercado Livre token
+  // stores cascade too: `tokenDuravel` holds the live credential, and omitting
+  // either here would orphan it. The cascade runs server-side (Admin SDK), so
+  // it needs no rules block for any of these paths.
   // `oauthState` holds a live PKCE `code_verifier`, so it frees on delete too.
   // `usuariosTeste` holds Mercado Livre test-user passwords — unrecoverable, so
   // it cascades for hygiene rather than to free a live credential.
@@ -539,8 +549,8 @@ export const brandShopee = { schema: brandShopeeSchema, meta: brandShopeeMeta };
  * most one lives.
  *
  * **Admin-only / default-deny** — these docs hold live `refresh_token`s, so
- * they follow the `certificadoSecreto` secret pattern, NOT the registered
- * `tokenMelEnv` one: this domain is deliberately left OUT of `ALL_DOMAINS`
+ * they follow the `certificadoSecreto` secret pattern, as `tokenMelEnv` does:
+ * this domain is deliberately left OUT of `ALL_DOMAINS`
  * (see the NOTE below), so rules-gen emits no match block and Firestore
  * default-denies every client read/write. Only the Admin SDK (each channel
  * backend's OAuth callback + refresh flow), which bypasses rules, reaches
@@ -550,15 +560,11 @@ export const brandShopee = { schema: brandShopeeSchema, meta: brandShopeeMeta };
  * The legacy Flutter app split this per channel
  * (`token6h`/`tokenDuravel`, `actokshopee`, `tokenoaut`, `tokenMagalu`); ML's
  * two tokens collapse here into one doc (`access_token` = the 6h token,
- * `refresh_token` = the durable one). ⚠️ Note the two ML ones defined further
- * down are the ONE exception to the deny-all posture in this file: they carry a
- * temporary client grant preserving what the legacy ruleset gave (#829 — ⚠️ that
- * grant bought a dual run which does not exist; see the block comment). This
- * store, `credenciaisWhatsapp` and `certificadoSecreto` stay deny-all — do not
- * copy the ML exception here. The genuinely divergent per-channel
- * identity/config (`shop_id` / `main_account_id` / `tabelasAtacado`,
- * `selling_partner_id`, `tenant_id`) is
- * account-level data and lives as flat fields on the `integracao` doc
+ * `refresh_token` = the durable one). The two ML stores defined further down
+ * follow the same posture as this one, `credenciaisWhatsapp` and
+ * `certificadoSecreto`: admin-only, unregistered, default-deny. The genuinely
+ * divergent per-channel identity/config (`shop_id` / `main_account_id` /
+ * `tabelasAtacado`, `selling_partner_id`, `tenant_id`) is account-level data and lives as flat fields on the `integracao` doc
  * instead, not here — see `integracaoSchema`; the Shopee brand cache lives in
  * the `integracao/{integracaoId}/brandshopee` subcollection
  * (`brandShopeeSchema`, defined earlier in this file). Any future Loja
@@ -596,39 +602,28 @@ export const credenciaisIntegracaoMeta: CollectionMetadata = {
 // cascade on `integracao` delete frees the subcollection without a rules block.
 
 /* -------------------------------------------------------------------------- */
-/*   Token6h / TokenDuravel (subcollections) — Mercado Livre legacy grant     */
+/*   Token6h / TokenDuravel (subcollections) — Mercado Livre, admin-only      */
 /* -------------------------------------------------------------------------- */
 
 /**
- * ⚠️ **LEGACY-CLIENT GRANT ONLY — comes out in #829, which waits on nothing.**
+ * **Admin-only / default-deny**, like `credenciaisIntegracao` above.
  *
  * The two collections below are the OLD Flutter Mercado Livre credential shapes.
- * The wire shape is load-bearing (the migrated corpus is stored in it); the
- * **client grant** below is not. ⚠️ It was priced against a dual run in which
- * both apps shared one credential on one ML application — and there is no dual
- * run (root `CLAUDE.md` rule 8). No client of *this* app reads these docs. Unlike every other secret store in this file they ARE
- * registered in `ALL_DOMAINS`, so rules-gen emits client match blocks for them.
+ * The wire shape is load-bearing (the migrated corpus is stored in it), and
+ * `tokenDuravel` is where `apps/mercado-livre`'s `tokenStore.ts` keeps the live
+ * credential (`token6h` has no consumer in this app at all).
  *
- * That is a deliberate, time-boxed reversal of the `credenciais` /
- * `certificadoSecreto` deny-all posture: **it makes a live ML `refresh_token`
- * readable by any client holding `d_integracao` read.** It is not a NEW exposure —
- * the deployed legacy ruleset already grants exactly this (`perm(request, "m2", 1)`
- * at `.old/firestore.rules:178`) — but it buys this app nothing, so #829 is
- * removing surface rather than waiting on a decommission. The Flutter paths that force the grant are the OAuth connect
- * screen (`.old/lib/canaisDeVenda/mercadoLivre/pages/tokenInicial.dart:29-56`,
- * which client-writes BOTH docs) and the token read/refresh in `MercadoLivreApi`
- * (`.old/packages/canais_de_venda/mercado_livre/lib/src/api.dart:613,697,706`),
- * which every Flutter ML action screen goes through. See #783 for the cutover
- * analysis.
+ * Neither is exported as a `{ schema, meta }` DomainSchema, and neither is in
+ * `ALL_DOMAINS`, so rules-gen emits no match block — document or collection
+ * group — and Firestore default-denies every client read and write. Only the
+ * Admin SDK reaches them, which bypasses rules: the token store, and the
+ * server-side cascade that frees both when the `integracao` document is
+ * deleted. The admin collection handle consumes the path + schema directly.
  *
- * Permissions reuse the parent `integracao` bits for the same reason
- * `brandShopee` does: the rules claim name is derived from the permission bit, so
- * a bespoke bit would leave existing integração claim-holders denied on their own
- * credentials.
- *
- * The NEW app never touches these from a browser — `apps/mercado-livre`'s
- * `tokenStore.ts` uses the Admin SDK, which bypasses rules either way, and it
- * writes only `tokenDuravel` (`token6h` has no new-code consumer at all).
+ * ⚠️ Do not register either one. They were once registered to mirror a grant
+ * the legacy ruleset gave the Flutter client; that client never connects to a
+ * database this ruleset governs (root `CLAUDE.md` rule 8), and no browser code
+ * in this repo reads or writes these paths.
  */
 
 /**
@@ -657,21 +652,21 @@ export type Token6h = z.infer<typeof token6hSchema>;
 
 export const token6hMeta: CollectionMetadata = {
   collectionPath: 'integracao/{integracaoId}/token6h',
-  // LEGACY-CLIENT grant (#829) — see the block comment above. Legacy perm `m1`.
+  // No client domain grants these bits — placeholder values, as on
+  // `credenciaisIntegracaoMeta`. Not registered in `ALL_DOMAINS`: default-deny.
   permissions: {
-    read: PERM_INTEGRACAO_READ,
-    write: PERM_INTEGRACAO_WRITE,
-    delete: PERM_INTEGRACAO_DELETE,
+    read: 0n,
+    write: 0n,
+    delete: 0n,
   },
 };
-
-export const token6h = { schema: token6hSchema, meta: token6hMeta };
 
 /**
  * Mercado Livre durable OAuth credential — `integracao/{integracaoId}/tokenDuravel`.
  * This is the OLD Flutter `TokenDuravel` wire shape — how the migrated corpus
- * stores the credential. #829 moves ML onto the encrypted `credenciais` store
- * above and drops this along with its legacy client grant.
+ * stores the credential, and the shape `apps/mercado-livre`'s token store
+ * still reads and writes (Admin SDK only). #829 tracks moving ML onto the
+ * `credenciais` store above.
  *
  * Wire notes: `expires_in` is the **absolute** expiry as **int millis since
  * epoch** (Flutter's `dateTimeToJson`), NOT a seconds-duration. `expired` is a
@@ -694,15 +689,14 @@ export type TokenDuravel = z.infer<typeof tokenDuravelSchema>;
 
 export const tokenDuravelMeta: CollectionMetadata = {
   collectionPath: 'integracao/{integracaoId}/tokenDuravel',
-  // LEGACY-CLIENT grant (#829) — see the block comment above. Legacy perm `m2`.
+  // No client domain grants these bits — placeholder values, as on
+  // `credenciaisIntegracaoMeta`. Not registered in `ALL_DOMAINS`: default-deny.
   permissions: {
-    read: PERM_INTEGRACAO_READ,
-    write: PERM_INTEGRACAO_WRITE,
-    delete: PERM_INTEGRACAO_DELETE,
+    read: 0n,
+    write: 0n,
+    delete: 0n,
   },
 };
-
-export const tokenDuravel = { schema: tokenDuravelSchema, meta: tokenDuravelMeta };
 
 /**
  * The fixed document id under which THIS app writes its `tokenDuravel`

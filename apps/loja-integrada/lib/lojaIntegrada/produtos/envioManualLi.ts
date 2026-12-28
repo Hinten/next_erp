@@ -5,7 +5,8 @@
  * PR 13-g) hand it what differs — the masks, the bound, what a target's links mean, the enqueue —
  * and build their own answers: no sentence, no valve, no payload and no wire schema lives here.
  * Next-free, `db` a parameter; no environment read, no clock, no Loja Integrada call, no credential
- * read, no Firestore write (`estrutura.test.ts` walks both routes' closures).
+ * read, no Firestore write of its own (`estrutura.test.ts` walks both routes' closures; a flow's
+ * `antesDeEnfileirar` may write — the stock push's reserves its instants on the global slot).
  *
  * ## In order (each read the cheapest that answers its question)
  *
@@ -42,12 +43,17 @@
  *     (`lerVinculosDoProdutoLi`, the send runs' own read: the produto's partition, no index), then
  *     the flow's own pure verdict on them (`classificar`): `enviar` ⇒ the enqueue; `pulado` ⇒ a
  *     row; `sem-vinculo` ⇒ no row. A selected id none of whose targets made a row gets ONE
- *     `sem-vinculo` entry, never one per child.
- *  6. The flow's enqueue. Only a TRANSIENT Cloud Tasks failure (`LiTarefasTransitoriasError`) is
- *     that row's `falha` (`fila-indisponivel`: it may have landed, and a repeat in the same minute
- *     collides by name); the round still finishes. Anything else — a `ZodError`, a root's
- *     `MissingRegionError`, a deploy-shaped refusal, a valve that closed under the route's check —
- *     is rethrown once the round settles: a 500 after which some tasks MAY exist.
+ *     `sem-vinculo` entry, never one per child. EVERY target is classified before the first
+ *     enqueue: a listing that fails leaves nothing queued, and the flow knows how many it queues.
+ *  6. With at least one `enviar`, the flow's `antesDeEnfileirar`, ONCE, with their count (optional:
+ *     the price push has none). A motivo it answers is every such row's `falha`, and nothing is
+ *     enqueued; `null` goes on.
+ *  7. The flow's enqueue, `concorrencia` at a time in target order. Only a TRANSIENT Cloud Tasks
+ *     failure (`LiTarefasTransitoriasError`) is that row's `falha` (`fila-indisponivel`: it may
+ *     have landed, and a repeat in the same minute collides by name); the round still finishes.
+ *     Anything else — a `ZodError`, a root's `MissingRegionError`, a deploy-shaped refusal, a valve
+ *     that closed under the route's check — is rethrown once the round settles: a 500 after which
+ *     some tasks MAY exist.
  *
  * The rows come back in target order, the entries in selection order.
  *
@@ -104,12 +110,18 @@ export interface FluxoEnvioManualLi<M extends string> {
   readonly camposFilho: readonly string[];
   /** The most targets one request may enqueue. */
   readonly limite: number;
-  /** The expansion queries, and the listings with their enqueues, in flight at once. */
+  /** The expansion queries, the listings, and the enqueues, in flight at once. */
   readonly concorrencia: number;
   /** The target's links, as this flow reads them. Pure. */
   classificar(alvo: AlvoEnvioManualLi, links: LinksLidosLi): ClassificacaoAlvoLi<M>;
-  /** ONE named enqueue. */
-  enfileirar(alvo: AlvoEnvioManualLi): Promise<void>;
+  /**
+   * Called ONCE, after every target is classified and before the first enqueue, with how many will
+   * be enqueued (≥ 1; never called for none). A motivo fails every one of them with it, and nothing
+   * is enqueued; `null` goes on. A rejection fails the request, nothing enqueued.
+   */
+  antesDeEnfileirar?(quantidade: number): Promise<M | null>;
+  /** ONE named enqueue. `posicao`: 0-based, among the targets enqueued, in target order. */
+  enfileirar(alvo: AlvoEnvioManualLi, posicao: number): Promise<void>;
 }
 
 /** The push's counts, for its one log line. */
@@ -190,10 +202,12 @@ interface SelecionadoLi {
 async function emRodadas<T>(
   itens: readonly T[],
   n: number,
-  tarefa: (item: T) => Promise<void>,
+  tarefa: (item: T, indice: number) => Promise<void>,
 ): Promise<void> {
   for (let i = 0; i < itens.length; i += n) {
-    const desfechos = await Promise.allSettled(itens.slice(i, i + n).map(tarefa));
+    const desfechos = await Promise.allSettled(
+      itens.slice(i, i + n).map((item, j) => tarefa(item, i + j)),
+    );
     for (const d of desfechos) {
       if (d.status === 'rejected') throw d.reason;
     }
@@ -314,7 +328,7 @@ export async function enviarManualLi<M extends string>(
     };
   }
 
-  // 5–6. Per target: its links, the flow's verdict on them, the enqueue.
+  // 5. Per target: its links and the flow's verdict on them.
   const linhas = new Map<string, LinhaSemMensagemLi<M>>();
   const registrar = (
     alvo: AlvoEnvioManualLi,
@@ -330,6 +344,7 @@ export async function enviarManualLi<M extends string>(
       resultado,
       motivo,
     });
+  const idLiDoEnvio = new Map<string, string>();
   await emRodadas([...alvos.values()], fluxo.concorrencia, async (alvo) => {
     const links = await lerVinculosDoProdutoLi(db, alvo.produtoId);
     contagens.listagens += 1;
@@ -340,17 +355,33 @@ export async function enviarManualLi<M extends string>(
       contagens.pulados += 1;
       return;
     }
-    try {
-      await fluxo.enfileirar(alvo);
-    } catch (err) {
-      if (!(err instanceof LiTarefasTransitoriasError)) throw err;
-      registrar(alvo, 'falha', veredito.idLi, 'fila-indisponivel');
-      contagens.falhas += 1;
-      return;
-    }
-    registrar(alvo, 'enfileirado', veredito.idLi, null);
-    contagens.enfileirados += 1;
+    idLiDoEnvio.set(alvo.produtoId, veredito.idLi);
   });
+
+  // 6–7. What the flow does once before the enqueues, then the enqueues, in target order.
+  const aEnviar = [...alvos.values()].flatMap((alvo) => {
+    const idLi = idLiDoEnvio.get(alvo.produtoId);
+    return idLi === undefined ? [] : [{ alvo, idLi }];
+  });
+  const recusa =
+    aEnviar.length === 0 ? null : ((await fluxo.antesDeEnfileirar?.(aEnviar.length)) ?? null);
+  if (recusa !== null) {
+    for (const { alvo, idLi } of aEnviar) registrar(alvo, 'falha', idLi, recusa);
+    contagens.falhas += aEnviar.length;
+  } else {
+    await emRodadas(aEnviar, fluxo.concorrencia, async ({ alvo, idLi }, posicao) => {
+      try {
+        await fluxo.enfileirar(alvo, posicao);
+      } catch (err) {
+        if (!(err instanceof LiTarefasTransitoriasError)) throw err;
+        registrar(alvo, 'falha', idLi, 'fila-indisponivel');
+        contagens.falhas += 1;
+        return;
+      }
+      registrar(alvo, 'enfileirado', idLi, null);
+      contagens.enfileirados += 1;
+    });
+  }
 
   // ONE `sem-vinculo` entry per selected id none of whose targets made a row.
   for (const selecionado of selecionados) {
