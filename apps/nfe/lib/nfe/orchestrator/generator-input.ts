@@ -343,7 +343,7 @@ function somarNota(
       { emitRtc, grupos: modoGruposFor(bundle) },
     );
   } catch (err) {
-    if (err instanceof NFeTributeError) {
+    if (err instanceof NFeTributeError || err instanceof TributeFormatError) {
       throw new NFeOrchestratorError(`pedido '${bundle.pedidoId}': ${err.message}`);
     }
     throw err;
