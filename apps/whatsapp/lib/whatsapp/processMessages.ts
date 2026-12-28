@@ -82,13 +82,15 @@ import {
   idFromRef,
   extractMensagemArquivoIds,
   nomeDoContato,
+  recessoWhatsappSchema,
+  type RecessoWhatsapp,
 } from '@delfrance/schemas';
 import {
   valuePayloadSchema,
   type IncomingMessage,
 } from '@delfrance/integrations-whatsapp-cloud-api';
 
-import { parseIsoToMillis } from '@delfrance/core/datetime';
+import { dataCivilNoFuso, parseIsoToMillis } from '@delfrance/core/datetime';
 import { normalizeTelefoneInternacional } from '@delfrance/core/phone';
 import { type ContaIdLookup, readContaIdByWaId, readWhatsappConta } from './contaCache';
 import { conteudoDaMensagem } from './conteudo';
@@ -1074,6 +1076,11 @@ export function mensagemDoOperador(mensagem: {
  * {@link OPERADOR_ATIVO_LIMITE}). The skip still stamps the dedupe field: the
  * operator's attendance IS today's greeting, so the bot does not greet later
  * in the same running conversation either.
+ *
+ * A holiday notice in force ({@link recessoEmVigor}) replaces both texts, also
+ * for an account with no weekly schedule. The store is closed, so it shares the
+ * out-of-hours dedupe field — but a greeting sent BEFORE the period began said
+ * nothing about it, so that one does not hold the notice back.
  */
 async function enviarMsgAutomatica(
   db: Firestore,
@@ -1082,12 +1089,17 @@ async function enviarMsgAutomatica(
   destino: WhatsappDestino,
   validarReplay?: ValidarReplay,
 ): Promise<void> {
-  if (!conta.horario_funcionamento) return;
   const now = new Date();
-  const aberto = estaAberto(conta, now);
-  const texto = aberto ? conta.mensagem_automatica : conta.mensagem_inatividade;
+  const recesso = recessoEmVigor(conta, now);
+  if (!recesso && !conta.horario_funcionamento) return;
+  const aberto = !recesso && estaAberto(conta, now);
+  const texto = recesso
+    ? recesso.mensagem
+    : aberto
+      ? conta.mensagem_automatica
+      : conta.mensagem_inatividade;
   if (!texto) return;
-  const kind = aberto ? 'dentro' : 'fora';
+  const kind = recesso ? 'recesso' : aberto ? 'dentro' : 'fora';
   const field = aberto ? 'recebido_durante_atendimento' : 'recebido_fora_atendimento';
   const id =
     'autoreply_' + kind + '_' + now.toISOString().slice(0, 10) + '_' + destino.identidadeId;
@@ -1102,7 +1114,11 @@ async function enviarMsgAutomatica(
     if (!mesmoDestinoWhatsapp(current.whatsappDestino, destino)) return;
     if (!janelaWhatsappAberta(current.whatsappDestino?.ultimaMensagemEm, now.getTime())) return;
     const last = toEpochMs(current[field]);
-    if (last != null && now.getTime() - last < DAY_MS) return;
+    if (last != null && now.getTime() - last < DAY_MS) {
+      const antesDoRecesso =
+        recesso != null && dataCivilNoFuso(Math.trunc(last), FUSO_RECESSO) < recesso.inicio;
+      if (!antesDoRecesso) return;
+    }
     // After the dedupe on purpose: this read runs at most once per conversa,
     // kind and day, never once per inbound message. Index: mensagem(timestamp desc).
     const recentes = await tx.get(
@@ -1136,6 +1152,26 @@ async function enviarMsgAutomatica(
       ultima_modificacao: Math.max(toEpochMs(current.ultima_modificacao) ?? 0, now.getTime()),
     });
   });
+}
+
+/* --------------------------------- recesso -------------------------------- */
+
+/** The zone the operator's `inicio` / `fim` days mean, whatever the server's clock. */
+const FUSO_RECESSO = 'America/Sao_Paulo';
+
+/**
+ * The account's holiday notice when today is inside it, both days included, else
+ * null. ⚠️ Parsed again on purpose: `parseRead` hands back the RAW document when
+ * any field fails, and a broken notice must fall back to the weekly schedule.
+ */
+export function recessoEmVigor(
+  conta: Pick<Integracao, 'recesso'>,
+  now: Date = new Date(),
+): RecessoWhatsapp | null {
+  const lido = recessoWhatsappSchema.safeParse(conta.recesso);
+  if (!lido.success) return null;
+  const hoje = dataCivilNoFuso(now.getTime(), FUSO_RECESSO);
+  return lido.data.inicio <= hoje && hoje <= lido.data.fim ? lido.data : null;
 }
 
 /* ------------------------------- estaAberto ------------------------------- */

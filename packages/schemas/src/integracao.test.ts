@@ -303,6 +303,7 @@ describe('integracaoSchema WhatsApp fields', () => {
     expect(parsed.mensagem_automatica).toBeNull();
     expect(parsed.mensagem_inatividade).toBeNull();
     expect(parsed.horario_funcionamento).toBeNull();
+    expect(parsed.recesso).toBeNull();
   });
 
   it('carries waba_id (the true WABA id, distinct from wa_id) as a flat field', () => {
@@ -343,6 +344,28 @@ describe('integracaoSchema WhatsApp fields', () => {
     expect(
       integracaoSchema.safeParse({ ...base, mensagem_inatividade: 'a'.repeat(256) }).success,
     ).toBe(false);
+  });
+
+  describe('recesso (WhatsApp holiday notice)', () => {
+    const recesso = { inicio: '2026-12-24', fim: '2027-01-04', mensagem: 'Voltamos dia 05/01.' };
+    const aceita = (over: Record<string, unknown>) =>
+      integracaoSchema.safeParse({ ...base, recesso: { ...recesso, ...over } }).success;
+
+    it('accepts a period across the year end, a single day, and a 255-character text', () => {
+      expect(integracaoSchema.parse({ ...base, recesso }).recesso).toEqual(recesso);
+      expect(aceita({ fim: recesso.inicio })).toBe(true);
+      expect(aceita({ mensagem: 'a'.repeat(255) })).toBe(true);
+    });
+
+    it.each([
+      ['a last day before the first', { fim: '2026-12-23' }],
+      ['a day that does not exist', { inicio: '2026-02-30' }],
+      ['a missing day', { fim: null }],
+      ['a blank text', { mensagem: ' \n ' }],
+      ['a text over 255 characters', { mensagem: 'a'.repeat(256) }],
+    ])('refuses %s', (_caso, over) => {
+      expect(aceita(over)).toBe(false);
+    });
   });
 
   it('parses horario_funcionamento with a legacy-shaped Periodo_Whatsapp fixture', () => {
