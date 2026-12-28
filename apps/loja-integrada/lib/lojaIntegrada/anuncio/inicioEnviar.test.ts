@@ -326,16 +326,23 @@ describe('a refused click over a job with no decision for the whole window, whic
       .filter((put) => put.id === ID_PAI_ANUNCIO_LI)
       .map(({ corpo: { destaque, usado } }) => ({ destaque, usado }));
 
-  it('⇒ recusado with no card stamp, the document byte for byte as it was, nothing queued', async () => {
-    const rig = montar();
-    await enviarAtrasado(rig);
-    const antes = rig.bruto();
-    const r = await clicarRecusada(rig);
-    expect(codigos(r)).toEqual(SEM_NOME);
-    expect(r).toMatchObject({ fichaEm: null });
-    expect(rig.bruto()).toEqual(antes);
-    expect(rig.pendentes()).toBe(1);
-  });
+  it.each([
+    ['the whole window', 0],
+    ['a whole day more', 24 * 60 * MINUTO_MS],
+  ])(
+    'after %s ⇒ recusado with no card stamp, the document byte for byte as it was, nothing queued',
+    async (_c, aMais) => {
+      const rig = montar();
+      await enviarAtrasado(rig);
+      rig.relogio.agoraMs += aMais;
+      const antes = rig.bruto();
+      const r = await clicarRecusada(rig);
+      expect(codigos(r)).toEqual(SEM_NOME);
+      expect(r).toMatchObject({ fichaEm: null });
+      expect(rig.bruto()).toEqual(antes);
+      expect(rig.pendentes()).toBe(1);
+    },
+  );
 
   it('⇒ the late job then sends the card it started with, never the refused one', async () => {
     const rig = montar();
@@ -383,10 +390,13 @@ describe('a refused click over a job with no decision for the whole window, whic
     expect(rig.bruto()).toEqual(antes);
   });
 
-  it('that job’s document with a field that does not read ⇒ nothing saved either', async () => {
+  it.each([
+    ['a field', { pausas: 'nao-e-um-numero' }],
+    ['the card', { ficha: 'nao-e-uma-ficha' }],
+  ])('%s of that job’s document does not read ⇒ nothing saved either', async (_c, ilegivel) => {
     const rig = montar();
     await enviarAtrasado(rig);
-    escreverPorFora(rig, { pausas: 'nao-e-um-numero' });
+    escreverPorFora(rig, ilegivel);
     const antes = rig.bruto();
     const r = await clicarRecusada(rig);
     expect(codigos(r)).toEqual(SEM_NOME);
