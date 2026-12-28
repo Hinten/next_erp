@@ -71,7 +71,8 @@ The emission reads them in `prepararIbsCbsSimples`
 (`apps/nfe/lib/nfe/orchestrator/ibs-cbs-simples.ts`), carried on
 `bundle.ibsCbsSimples`; a refusal is raised in `projetarNota`, before a number is
 used. The XML is `buildIBSCBSSimples` (`tribute/simples.ts`) and `aggregateTotals`,
-which throws when Σ `vItem` ≠ `vNF`.
+which throws when Σ `vItem` ≠ `vNF` — also inside `projetarNota` (`somarNota`), so the
+batch refuses it before a number too.
 
 | Nota | Where its group comes from |
 |---|---|
@@ -81,6 +82,10 @@ which throws when Σ `vItem` ≠ `vNF`.
 | finNFe 3 | none |
 | any other crédito/débito | refused |
 
+- ⚠️ Crédito 03/06 also need #2744: without it the document rules ask for the Reforma
+  Tributária, which this switch forbids, so neither can be emitted.
+- A return reads nothing of today's settings but the switches: no rate, or a year
+  without a split, refuses only what is calculated.
 - A sale that stated nothing gives a return that states nothing. A sale **before
   2027** is known from the chave's `AAMM`, without a read.
 - ⚠️ A **purchase return** (the origin is another company's nota) is refused: §2.4

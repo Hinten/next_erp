@@ -21,6 +21,7 @@ import { datePartsInOffset, offsetForUF } from '@delfrance/integrations-nfe';
 import {
   FIN_NFE_OPERACAO,
   MODO_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES,
   RECUSA_IBS_CBS_SIMPLES_LABELS,
   SIMPLES_NACIONAL_CONFIG_DOC_ID,
   TIPO_NFE,
@@ -68,6 +69,14 @@ export async function prepararIbsCbsSimples(
     tpNFCredito: operacao.tpNFCredito,
   });
   if (modo === MODO_IBS_CBS_SIMPLES.ausente) return null;
+  // A return copies the sale's group, so nothing about TODAY's rate or year can
+  // refuse it: in January 2029 the returns of 2028 sales still go out. Only the
+  // regular regime's switch does — its groups never go with these.
+  if (modo === MODO_IBS_CBS_SIMPLES.espelho) {
+    return emitirReformaTributaria
+      ? recusa(RECUSA_IBS_CBS_SIMPLES_LABELS[RECUSA_IBS_CBS_SIMPLES.reformaTributariaLigada])
+      : espelharOrigem(fs, bundle, items);
+  }
 
   if (resolvido.tipo === 'recusado') {
     return recusa(resolvido.motivos.map((m) => RECUSA_IBS_CBS_SIMPLES_LABELS[m]).join('; '));
@@ -77,7 +86,6 @@ export async function prepararIbsCbsSimples(
       'este tipo de nota de crédito/débito não é emitido por uma filial do Simples Nacional que envia IBS/CBS',
     );
   }
-  if (modo === MODO_IBS_CBS_SIMPLES.espelho) return espelharOrigem(fs, bundle, items);
   // An entrada is not this filial's sale, so the filial's code (a taxed one)
   // would state a tax nobody owes. The operação has to say what it is.
   if (operacao.tipo === TIPO_NFE.entrada && operacao.cAtivSN == null) {
