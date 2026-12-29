@@ -269,7 +269,7 @@ export function descreverFalhaCredencialLi(err: unknown): FalhaCredencialLi | nu
  * What a failed request leaves behind. `certo`: the sentence tells the whole truth. `incerto`: the
  * backend may have done the work, or never got the request, so the page has to look.
  */
-export type FalhaClassificadaLi =
+type FalhaClassificadaLi =
   | { readonly tipo: 'certo'; readonly mensagem: string }
   | { readonly tipo: 'incerto' };
 

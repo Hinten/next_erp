@@ -7,7 +7,7 @@
  * the read does not say ⇒ look again; a first strike ⇒ look again with the strike counted; a second
  * strike comes back as `perdido` for the caller to end the job with. After a read, the member's link
  * documents mirror what the store showed (`espelharMembroLi`). The main product's public address is
- * noted here, and only here: every step that decides on the main product reads it through this.
+ * noted here.
  */
 import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {

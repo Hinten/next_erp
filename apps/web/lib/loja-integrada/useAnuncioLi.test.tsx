@@ -2,10 +2,11 @@ import { Activity, type ReactNode } from 'react';
 import { act, render } from '@testing-library/react';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACAO_ANUNCIO_LI, MODO_LI, type RespostaAnuncioLi } from '@delfrance/schemas';
+import { ACAO_ANUNCIO_LI, type RespostaAnuncioLi } from '@delfrance/schemas';
 
 import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
+import { respostaAnuncioLiFalsa } from '@/lib/testing/respostaAnuncioLiFalsa';
 
 import { INTERVALO_CARTAO_LI_MS } from './anuncio';
 import {
@@ -28,30 +29,8 @@ vi.mock('./client', async (importActual) => ({
 }));
 
 /** `n` tells one answer from another. */
-const cartao = (n: number, emAndamento = false): RespostaAnuncioLi => ({
-  modo: MODO_LI.on,
-  chaveCanario: null,
-  emAndamento,
-  estado: null,
-  acao: null,
-  codigo: null,
-  codigoDe: null,
-  mensagem: `Resposta ${String(n)}.`,
-  problemas: [],
-  avisos: [],
-  progresso: null,
-  pausado: false,
-  primeiraTerminada: true,
-  skuIncerto: null,
-  ficha: { categorias: null, marca: null, destaque: null, usado: null, descricao: null },
-  fichaEm: null,
-  url: null,
-  atualizadoEm: null,
-  vinculos: [],
-  fotosErp: 0,
-  descricaoErp: null,
-  tabela: { tipo: 'sem-tabela', texto: null },
-});
+const cartao = (n: number, emAndamento = false): RespostaAnuncioLi =>
+  respostaAnuncioLiFalsa({ emAndamento, mensagem: `Resposta ${String(n)}.` });
 
 interface Pedido {
   readonly ids: readonly [string, string];
@@ -99,10 +78,10 @@ afterEach(() => {
 });
 
 /** The hook under a tab that can hide, as the product page hides its own. */
-async function abrir(contaId = 'conta-1') {
+async function abrir(contaId = 'conta-1', produtoId = 'prod-pai') {
   let atual: LeituraDoAnuncioLi | undefined;
   function Sonda() {
-    atual = useAnuncioLi(contaId, 'prod-pai');
+    atual = useAnuncioLi(contaId, produtoId);
     return null;
   }
   const arvore = (filho: ReactNode, aba: 'visible' | 'hidden') => (
@@ -139,16 +118,16 @@ async function pedirReleitura(aba: { readonly atual: LeituraDoAnuncioLi }) {
 describe('useAnuncioLi: when it reads', () => {
   it('once for an idle card, by both ids, and again on the next opening', async () => {
     const aba = await abrir();
-    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0, erro: null, lendo: true });
+    expect(aba.atual).toMatchObject({ card: undefined, erro: null });
     expect(pedido(1).ids).toEqual(['conta-1', 'prod-pai']);
 
     await pedido(1).responder(cartao(1));
-    expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm: Date.now(), lendo: false });
+    expect(aba.atual.card).toEqual(cartao(1));
 
     // Closed and opened at once: well inside the app's own 30 s of freshness.
     aba.fechar();
     const outra = await abrir();
-    expect(outra.atual).toMatchObject({ card: cartao(1), lendo: true });
+    expect(outra.atual.card).toEqual(cartao(1));
     await pedido(2).responder(cartao(2));
     await passar(10 * INTERVALO_CARTAO_LI_MS);
     expect(pedidos).toHaveLength(2);
@@ -190,7 +169,7 @@ describe('useAnuncioLi: when it reads', () => {
     await pedido(1).falhar(err);
     await passar(10 * INTERVALO_CARTAO_LI_MS);
     expect(pedidos).toHaveLength(1);
-    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0, lendo: false });
+    expect(aba.atual.card).toBeUndefined();
     expect(aba.atual.erro).toBe(err);
   });
 
@@ -206,7 +185,7 @@ describe('useAnuncioLi: when it reads', () => {
     sessao.client = null;
     const aba = await abrir();
     expect(pedidos).toHaveLength(0);
-    expect(aba.atual).toMatchObject({ card: undefined, lendo: false });
+    expect(aba.atual.card).toBeUndefined();
   });
 });
 
@@ -225,22 +204,20 @@ describe('useAnuncioLi: reler', () => {
 
     await passar(5);
     await pedido(3).responder(cartao(3));
-    expect(fim.valor).toEqual({ card: cartao(3), em: Date.now() });
-    expect(aba.atual).toMatchObject({ card: cartao(3), lidoEm: Date.now() });
+    expect(fim.valor).toEqual(cartao(3));
+    expect(aba.atual.card).toEqual(cartao(3));
   });
 
   it('a read that failed is no card, although the old one stays on screen', async () => {
     const aba = await abrir();
     await pedido(1).responder(cartao(1));
-    const { lidoEm } = aba.atual;
 
-    await passar(5);
     const fim = await pedirReleitura(aba);
     const err = new LojaIntegradaClientHttpError('Frase do backend.', 503, null);
     await pedido(2).falhar(err);
 
-    expect(fim.valor).toEqual({ card: null, em: lidoEm });
-    expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm });
+    expect(fim.valor).toBeNull();
+    expect(aba.atual.card).toEqual(cartao(1));
     expect(aba.atual.erro).toBe(err);
   });
 
@@ -252,7 +229,7 @@ describe('useAnuncioLi: reler', () => {
     const fim = await pedirReleitura(aba);
     expect(pedidos).toHaveLength(2);
     await pedido(2).falhar(new LojaIntegradaClientNetworkError(new TypeError('sem rede')));
-    expect(fim.valor?.card).toBeNull();
+    expect(fim.valor).toBeNull();
   });
 
   it('a tab hidden meanwhile still waits for the answer, and gets the new card', async () => {
@@ -264,7 +241,7 @@ describe('useAnuncioLi: reler', () => {
     expect(fim.valor).toBeUndefined();
 
     await pedido(2).responder(cartao(2));
-    expect(fim.valor?.card).toEqual(cartao(2));
+    expect(fim.valor).toEqual(cartao(2));
     await aba.aba('visible');
     expect(aba.atual.card).toEqual(cartao(2));
   });
@@ -295,6 +272,16 @@ describe('useAnuncioLi: guardar', () => {
     await passar(0, () => void aba.atual.guardar(atualizar));
     expect(atualizar).not.toHaveBeenCalled();
     expect(aba.atual.card).toBeUndefined();
+  });
+
+  it('two products of one conta keep their own cards', async () => {
+    const um = await abrir('conta-1', 'prod-pai');
+    const outro = await abrir('conta-1', 'prod-outro');
+    expect(pedidos.map((p) => p.ids[1])).toEqual(['prod-pai', 'prod-outro']);
+    await pedido(1).responder(cartao(1));
+    expect(outro.atual.card).toBeUndefined();
+    await pedido(2).responder(cartao(2));
+    expect([um.atual.card, outro.atual.card]).toEqual([cartao(1), cartao(2)]);
   });
 
   it('two contas of one product keep their own cards', async () => {
