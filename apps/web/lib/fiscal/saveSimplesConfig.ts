@@ -13,7 +13,12 @@
 import {
   ANEXO_SIMPLES,
   C_ATIV_SN,
+  RECUSA_IBS_CBS_SIMPLES_LABELS,
+  competenciaDe,
+  resolverIbsCbsSimples,
   type AnexoSimplesWire,
+  type CAtivSN,
+  type RecusaIbsCbsSimples,
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
 
@@ -22,7 +27,14 @@ import {
  * monthly runner, and a UI write would clobber a figure the operator cannot see
  * — `rbt12`, `aliquotaEfetiva`, `faixa`, the counters.
  */
-export const PAINEL_SIMPLES_KEYS = ['anexo', 'aliquotaDeclarada', 'recalculoAutomatico'] as const;
+export const PAINEL_SIMPLES_KEYS = [
+  'anexo',
+  'aliquotaDeclarada',
+  'competenciaAliquotaDeclarada',
+  'recalculoAutomatico',
+  'enviarIbsCbsNaNfe',
+  'cAtivSN',
+] as const;
 
 export type PainelSimplesKey = (typeof PAINEL_SIMPLES_KEYS)[number];
 
@@ -57,13 +69,36 @@ export class SimplesConfigJaExisteError extends Error {
   }
 }
 
+/**
+ * Thrown when the document this save would produce makes the emission refuse
+ * every sale of the filial. The panel blocks that on screen; this is the case it
+ * cannot see, two people editing different fields that are valid only together
+ * (one clears the rate, the other turns the switch on).
+ */
+export class SimplesConfigRecusadaError extends Error {
+  constructor(readonly motivos: readonly RecusaIbsCbsSimples[]) {
+    super(
+      'Não foi salvo: com o envio do IBS/CBS ligado, nenhuma venda desta filial seria emitida — ' +
+        motivos.map((m) => RECUSA_IBS_CBS_SIMPLES_LABELS[m]).join('; ') +
+        '.',
+    );
+    this.name = 'SimplesConfigRecusadaError';
+  }
+}
+
 export interface SimplesConfigSavePort {
   /**
    * Re-read the config doc and apply `nextFor` atomically. `nextFor` receives
-   * the CURRENT doc (null when absent) and returns the full document to store;
-   * throwing aborts the transaction.
+   * the CURRENT doc (null when absent) and `nfeconfig`'s
+   * `emitirReformaTributaria`, read in the same transaction, and returns the full
+   * document to store; throwing aborts the transaction.
    */
-  update(nextFor: (current: SimplesNacionalConfig | null) => SimplesNacionalConfig): Promise<void>;
+  update(
+    nextFor: (
+      current: SimplesNacionalConfig | null,
+      emitirReformaTributaria: boolean,
+    ) => SimplesNacionalConfig,
+  ): Promise<void>;
   /** Millisecond clock — `ultimaModificacao` is ms on this document. */
   now(): number;
 }
@@ -84,6 +119,11 @@ export interface SaveSimplesConfigArgs {
    */
   aliquotaDeclarada: number | null | undefined;
   recalculoAutomatico: boolean | null;
+  /** The month of `aliquotaDeclarada`. Clearable too: absent = untouched, `null` = cleared. */
+  competenciaAliquotaDeclarada?: string | null;
+  /** The NT 2026.005 pair. Neither can be cleared; absent = untouched. */
+  enviarIbsCbsNaNfe?: boolean;
+  cAtivSN?: CAtivSN;
   /**
    * The doc the panel rendered from — the concurrency baseline. `null` means
    * the panel rendered the "not configured yet" state and is CREATING.
@@ -103,17 +143,17 @@ function mudouRemotamente(
  * The document a first-time configuration creates.
  *
  * ⚠️ Every runner-owned field starts `null` / `[]`, never a guess. An invented
- * `aliquotaEfetiva` would be published to emission as though it had been
- * apurada, and a wrong rate that LOOKS apurada is worse than an absent one.
+ * `aliquotaEfetiva` would be shown as though it had been apurada, and a wrong
+ * rate that LOOKS apurada is worse than an absent one.
  */
 function documentoInicial(args: SaveSimplesConfigArgs, agora: number): SimplesNacionalConfig {
   return {
     anexo: args.anexo ?? ANEXO_SIMPLES.comercio,
     aliquotaDeclarada: args.aliquotaDeclarada ?? null,
-    competenciaAliquotaDeclarada: null,
+    competenciaAliquotaDeclarada: args.competenciaAliquotaDeclarada ?? null,
     recalculoAutomatico: args.recalculoAutomatico ?? false,
-    enviarIbsCbsNaNfe: false,
-    cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+    enviarIbsCbsNaNfe: args.enviarIbsCbsNaNfe ?? false,
+    cAtivSN: args.cAtivSN ?? C_ATIV_SN.mercadoriaAnexoI,
     rbt12: null,
     aliquotaEfetiva: null,
     faixa: null,
@@ -134,24 +174,33 @@ function documentoInicial(args: SaveSimplesConfigArgs, agora: number): SimplesNa
  * through from the transaction-fresh document, never from the baseline the
  * panel rendered — an apuração that landed while the form sat open must survive
  * the save, not be rolled back to what the screen happened to show.
+ *
+ * ⚠️ The NF-e switch, the rate, the anexo and the Reforma Tributária switch are
+ * valid only in combination, so the RESULT is judged here, with the emission's
+ * own rule, on what the transaction read. The panel's check ran on the document
+ * it rendered. Turning the switch off is always possible.
  */
 export async function saveSimplesConfig(
   port: SimplesConfigSavePort,
   args: SaveSimplesConfigArgs,
 ): Promise<void> {
-  const { anexo, aliquotaDeclarada, recalculoAutomatico, baseline } = args;
+  const { baseline } = args;
 
-  // Which panel fields this save actually writes. An untouched field is not
-  // written, so it cannot lose a race it never entered — nor raise a conflict.
-  const escreve = new Set<PainelSimplesKey>();
-  if (anexo !== null) escreve.add('anexo');
-  // ⚠️ `!== undefined`, not `!== null`: a CLEARED field is an edit to write.
-  if (aliquotaDeclarada !== undefined) escreve.add('aliquotaDeclarada');
-  if (recalculoAutomatico !== null) escreve.add('recalculoAutomatico');
+  // What this save actually writes. An untouched field is not written, so it
+  // cannot lose a race it never entered — nor raise a conflict.
+  const edicoes: Partial<Pick<SimplesNacionalConfig, PainelSimplesKey>> = {
+    ...(args.anexo !== null ? { anexo: args.anexo } : {}),
+    // ⚠️ `!== undefined`, not `!== null`: a CLEARED field is an edit to write.
+    ...(args.aliquotaDeclarada !== undefined ? { aliquotaDeclarada: args.aliquotaDeclarada } : {}),
+    ...(args.competenciaAliquotaDeclarada !== undefined
+      ? { competenciaAliquotaDeclarada: args.competenciaAliquotaDeclarada }
+      : {}),
+    ...(args.recalculoAutomatico !== null ? { recalculoAutomatico: args.recalculoAutomatico } : {}),
+    ...(args.enviarIbsCbsNaNfe !== undefined ? { enviarIbsCbsNaNfe: args.enviarIbsCbsNaNfe } : {}),
+    ...(args.cAtivSN !== undefined ? { cAtivSN: args.cAtivSN } : {}),
+  };
 
-  await port.update((current) => {
-    const agora = port.now();
-
+  const proximo = (current: SimplesNacionalConfig | null, agora: number): SimplesNacionalConfig => {
     if (baseline === null) {
       // The panel rendered "not configured". Someone creating it first is not a
       // merge conflict — it is a different document than the one being made.
@@ -165,7 +214,7 @@ export async function saveSimplesConfig(
       return documentoInicial(args, agora);
     }
 
-    const colidiram = mudouRemotamente(baseline, current).filter((k) => escreve.has(k));
+    const colidiram = mudouRemotamente(baseline, current).filter((k) => k in edicoes);
     if (colidiram.length > 0) throw new SimplesConfigConflictError(current, colidiram);
 
     return {
@@ -173,10 +222,20 @@ export async function saveSimplesConfig(
       // published an apuração while this form was open, and those fields must
       // survive untouched.
       ...current,
-      ...(anexo !== null ? { anexo } : {}),
-      ...(aliquotaDeclarada !== undefined ? { aliquotaDeclarada } : {}),
-      ...(recalculoAutomatico !== null ? { recalculoAutomatico } : {}),
+      ...edicoes,
       ultimaModificacao: agora,
     };
+  };
+
+  await port.update((current, emitirReformaTributaria) => {
+    const agora = port.now();
+    const next = proximo(current, agora);
+    const r = resolverIbsCbsSimples({
+      config: next,
+      emitirReformaTributaria,
+      ano: Number(competenciaDe(agora).slice(0, 4)),
+    });
+    if (r.tipo === 'recusado') throw new SimplesConfigRecusadaError(r.motivos);
+    return next;
   });
 }

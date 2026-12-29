@@ -1,15 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ANEXO_SIMPLES, C_ATIV_SN, type SimplesNacionalConfig } from '@delfrance/schemas';
+import {
+  ANEXO_SIMPLES,
+  C_ATIV_SN,
+  RECUSA_IBS_CBS_SIMPLES,
+  type SimplesNacionalConfig,
+} from '@delfrance/schemas';
 
 import {
   SimplesConfigConflictError,
   SimplesConfigJaExisteError,
+  SimplesConfigRecusadaError,
   saveSimplesConfig,
   type SimplesConfigSavePort,
 } from './saveSimplesConfig';
 
 const AGORA = 1_757_000_000_000;
+/** The NF-e switch only holds in 2027 and 2028. */
+const MARCO_2027 = Date.UTC(2027, 2, 10, 15);
 
 function cfg(over: Partial<SimplesNacionalConfig> = {}): SimplesNacionalConfig {
   return {
@@ -34,12 +42,15 @@ function cfg(over: Partial<SimplesNacionalConfig> = {}): SimplesNacionalConfig {
 }
 
 /** A port whose stored doc is whatever `armazenado` holds when `update` runs. */
-function porta(armazenado: SimplesNacionalConfig | null) {
+function porta(
+  armazenado: SimplesNacionalConfig | null,
+  { agora = AGORA, rtc = false }: { agora?: number; rtc?: boolean } = {},
+) {
   const escrito: SimplesNacionalConfig[] = [];
   const port: SimplesConfigSavePort = {
-    now: () => AGORA,
+    now: () => agora,
     async update(nextFor) {
-      escrito.push(nextFor(armazenado));
+      escrito.push(nextFor(armazenado, rtc));
     },
   };
   return { port, escrito };
@@ -314,6 +325,150 @@ describe('saveSimplesConfig', () => {
       });
       expect(escrito[0]?.aliquotaDeclarada).toBeNull();
       expect(Object.hasOwn(escrito[0]!, 'aliquotaDeclarada')).toBe(true);
+    });
+  });
+
+  // ── IBS/CBS na NF-e (NT 2026.005) ────────────────────────────────────────
+  describe('the IBS/CBS settings', () => {
+    const semTocar = {
+      anexo: null,
+      aliquotaDeclarada: undefined,
+      recalculoAutomatico: null,
+    } as const;
+
+    it('writes the switch, the code and the month, and nothing else', async () => {
+      const atual = cfg({ aliquotaDeclarada: 0.0845 });
+      const { port, escrito } = porta(atual, { agora: MARCO_2027 });
+      await saveSimplesConfig(port, {
+        ...semTocar,
+        enviarIbsCbsNaNfe: true,
+        cAtivSN: C_ATIV_SN.demaisBensSemIcmsAnexoI,
+        competenciaAliquotaDeclarada: '2027-03',
+        baseline: atual,
+      });
+      expect(escrito[0]).toEqual({
+        ...atual,
+        enviarIbsCbsNaNfe: true,
+        cAtivSN: C_ATIV_SN.demaisBensSemIcmsAnexoI,
+        competenciaAliquotaDeclarada: '2027-03',
+        ultimaModificacao: MARCO_2027,
+      });
+    });
+
+    it('⚠️ saving another field never turns the switch off', async () => {
+      const aberto = cfg({ enviarIbsCbsNaNfe: false });
+      const { port, escrito } = porta(
+        cfg({ enviarIbsCbsNaNfe: true, competenciaAliquotaDeclarada: '2027-03' }),
+        { agora: MARCO_2027 },
+      );
+      await saveSimplesConfig(port, { ...semTocar, aliquotaDeclarada: 0.09, baseline: aberto });
+      expect(escrito[0]).toMatchObject({
+        aliquotaDeclarada: 0.09,
+        enviarIbsCbsNaNfe: true,
+        competenciaAliquotaDeclarada: '2027-03',
+      });
+    });
+
+    it('raises when someone else moved the switch this save also writes', async () => {
+      const { port } = porta(cfg({ enviarIbsCbsNaNfe: true }));
+      await expect(
+        saveSimplesConfig(port, {
+          ...semTocar,
+          enviarIbsCbsNaNfe: false,
+          baseline: cfg({ enviarIbsCbsNaNfe: false }),
+        }),
+      ).rejects.toMatchObject({ fields: ['enviarIbsCbsNaNfe'] });
+    });
+
+    it('clears the month, and a create without them is off with code 01', async () => {
+      const atual = cfg({ competenciaAliquotaDeclarada: '2027-03' });
+      const limpa = porta(atual);
+      await saveSimplesConfig(limpa.port, {
+        ...semTocar,
+        competenciaAliquotaDeclarada: null,
+        baseline: atual,
+      });
+      expect(limpa.escrito[0]?.competenciaAliquotaDeclarada).toBeNull();
+
+      const nova = porta(null);
+      await saveSimplesConfig(nova.port, { ...semTocar, baseline: null });
+      expect(nova.escrito[0]).toMatchObject({
+        enviarIbsCbsNaNfe: false,
+        cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+        competenciaAliquotaDeclarada: null,
+      });
+    });
+
+    // The rate, the anexo, the revenue and the other switch are valid only in
+    // combination, and none of these edits touches the same field as the other.
+    describe('⚠️ never stores a combination the emission refuses', () => {
+      const boa = { aliquotaDeclarada: 0.0845, competenciaAliquotaDeclarada: '2027-03' } as const;
+      const ligar = { ...semTocar, enviarIbsCbsNaNfe: true, baseline: cfg(boa) } as const;
+
+      it.each([
+        ['cleared the rate', { aliquotaDeclarada: null }, {}, RECUSA_IBS_CBS_SIMPLES.semAliquota],
+        [
+          'moved it to Anexo II',
+          { anexo: ANEXO_SIMPLES.industria },
+          {},
+          RECUSA_IBS_CBS_SIMPLES.anexoNaoSuportado,
+        ],
+        [
+          'published a revenue in band 6',
+          { rbt12: 3_600_000.01 },
+          {},
+          RECUSA_IBS_CBS_SIMPLES.receitaAcimaDaFaixa5,
+        ],
+        [
+          'turned the Reforma Tributária on',
+          {},
+          { rtc: true },
+          RECUSA_IBS_CBS_SIMPLES.reformaTributariaLigada,
+        ],
+        [
+          'no one, but it is 2029',
+          {},
+          { agora: Date.UTC(2029, 0, 10) },
+          RECUSA_IBS_CBS_SIMPLES.anoSemPartilha,
+        ],
+      ])('turning it on after someone %s', async (_, mudou, ambiente, motivo) => {
+        const { port, escrito } = porta(cfg({ ...boa, ...mudou }), {
+          agora: MARCO_2027,
+          ...ambiente,
+        });
+        await expect(saveSimplesConfig(port, ligar)).rejects.toMatchObject({ motivos: [motivo] });
+        expect(escrito).toEqual([]);
+      });
+
+      it('clearing the rate after someone turned it on', async () => {
+        const { port } = porta(cfg({ ...boa, enviarIbsCbsNaNfe: true }), { agora: MARCO_2027 });
+        await expect(
+          saveSimplesConfig(port, { ...semTocar, aliquotaDeclarada: null, baseline: cfg(boa) }),
+        ).rejects.toBeInstanceOf(SimplesConfigRecusadaError);
+      });
+
+      it('a create is judged too', async () => {
+        const { port, escrito } = porta(null, { agora: MARCO_2027 });
+        await expect(
+          saveSimplesConfig(port, { ...semTocar, enviarIbsCbsNaNfe: true, baseline: null }),
+        ).rejects.toBeInstanceOf(SimplesConfigRecusadaError);
+        expect(escrito).toEqual([]);
+      });
+
+      it('near-misses: a good combination is stored, and turning it off always is', async () => {
+        const boaPorta = porta(cfg({ ...boa, rbt12: 3_600_000 }), { agora: MARCO_2027 });
+        await saveSimplesConfig(boaPorta.port, ligar);
+        expect(boaPorta.escrito[0]?.enviarIbsCbsNaNfe).toBe(true);
+
+        const presa = cfg({ enviarIbsCbsNaNfe: true, anexo: ANEXO_SIMPLES.industria });
+        const saida = porta(presa, { agora: Date.UTC(2029, 0, 10), rtc: true });
+        await saveSimplesConfig(saida.port, {
+          ...semTocar,
+          enviarIbsCbsNaNfe: false,
+          baseline: presa,
+        });
+        expect(saida.escrito[0]?.enviarIbsCbsNaNfe).toBe(false);
+      });
     });
   });
 });

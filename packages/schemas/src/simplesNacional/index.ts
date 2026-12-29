@@ -44,6 +44,7 @@ export {
 export { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema, type CAtivSN } from './cAtivSN';
 export {
   ALIQUOTA_EFETIVA_ANEXO_I,
+  C_ATIV_SN_CALCULADOS,
   C_ATIV_SN_DA_FILIAL,
   MODO_IBS_CBS_SIMPLES,
   RECUSA_IBS_CBS_SIMPLES,
