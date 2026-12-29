@@ -53,6 +53,7 @@ import {
   respostaBuscaAnunciosShopeeSchema,
   respostaImportarAnuncioShopeeSchema,
   respostaImportarPedidoShopeeSchema,
+  respostaRecriarVariacoesShopeeSchema,
   type AcaoStatusAnuncio,
   type AlvoEdicaoShopee,
   type AtributoShopeeRequisicao,
@@ -73,6 +74,7 @@ import {
   type RespostaBuscaAnunciosShopee,
   type RespostaImportarAnuncioShopee,
   type RespostaImportarPedidoShopee,
+  type RespostaRecriarVariacoesShopee,
 } from '@delfrance/schemas';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
@@ -225,6 +227,25 @@ export class ShopeeClientRespostaInvalidaError extends ShopeeClientHttpError {
   ) {
     super(message, status, 'RESPOSTA_INVALIDA');
     this.name = 'ShopeeClientRespostaInvalidaError';
+  }
+}
+
+/**
+ * 409 `SHOPEE_RECRIAR_VARIACOES`: the republish would RE-CREATE the listing's
+ * variations, so the backend changed none of them and sent a summary to confirm.
+ *
+ * ⚠️ A SUBCLASS, for the reason above: a catch site that does not ask still shows
+ * the backend's sentence. A body the shared envelope cannot read stays the plain
+ * class, because there is nothing to confirm.
+ */
+export class ShopeeRecriacaoPendenteError extends ShopeeClientHttpError {
+  constructor(
+    message: string,
+    status: number,
+    readonly resumo: RespostaRecriarVariacoesShopee,
+  ) {
+    super(message, status, resumo.code);
+    this.name = 'ShopeeRecriacaoPendenteError';
   }
 }
 
@@ -402,6 +423,10 @@ export type ReclamacaoAcaoShopeeInput =
  * P11 server: a backend without the guard drops the expectation and honours
  * the bare flag, so an exit labelled «adota … — não cria outro» could create.
  * apps/shopee FIRST, then apps/web.
+ *
+ * - `confirmarRecriarVariacoes` / `baixarPreco` — the operator confirmed the
+ *   summary of a {@link ShopeeRecriacaoPendenteError}: its `assinatura`, back
+ *   verbatim, and "Permitir baixar preços". The backend checks both again.
  */
 export interface PublicarShopeeInput {
   integracaoId: string;
@@ -423,6 +448,8 @@ export interface PublicarShopeeInput {
   confirmarSegundoAnuncio?: true;
   confirmarCriacaoIncerta?: true;
   criacaoIncertaAdota?: readonly number[];
+  confirmarRecriarVariacoes?: string;
+  baixarPreco?: true;
 }
 
 /**
@@ -1084,8 +1111,13 @@ function erroHttp(path: string, res: Response, text: string): ShopeeClientHttpEr
     }
   }
   const errBody = envelopeDeErro(parsed);
+  const mensagem = errBody?.error ?? shopeeHttpFallbackMessage(res.status);
+  const recriacao = respostaRecriarVariacoesShopeeSchema.safeParse(parsed);
+  if (recriacao.success) {
+    return new ShopeeRecriacaoPendenteError(mensagem, res.status, recriacao.data);
+  }
   return new ShopeeClientHttpError(
-    errBody?.error ?? shopeeHttpFallbackMessage(res.status),
+    mensagem,
     res.status,
     errBody?.code ?? null,
     textoDoCorpo(parsed, 'shopeeCode'),
@@ -1262,6 +1294,10 @@ function corpoDaPublicacao(p: PublicarShopeeInput): Record<string, unknown> {
     ...(p.confirmarCriacaoIncerta === true && p.criacaoIncertaAdota !== undefined
       ? { criacaoIncertaAdota: p.criacaoIncertaAdota.map((id) => id) }
       : {}),
+    ...(p.confirmarRecriarVariacoes === undefined
+      ? {}
+      : { confirmarRecriarVariacoes: p.confirmarRecriarVariacoes }),
+    ...(p.baixarPreco === undefined ? {} : { baixarPreco: p.baixarPreco }),
   };
 }
 

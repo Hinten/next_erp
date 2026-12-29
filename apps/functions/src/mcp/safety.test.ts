@@ -5,8 +5,9 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { PERM } from '@delfrance/auth';
+import { SUPERUSER_MASK } from '@delfrance/schemas';
 import { descriptors, protocol } from './http';
-import { owner, recent, scopes, type Principal } from './auth';
+import { recent, requireSuperLogin, scopes, type Principal } from './auth';
 import { revise } from './context';
 import { photoBytes, orderPhotos } from './photos';
 import { sniffMedia } from './media';
@@ -158,13 +159,19 @@ describe('MCP protocol', () => {
     expect(() => boundedJson(JSON.parse('{"ok":{"__proto__":true}}'))).toThrow();
     expect(() => boundedJson({ preco: Infinity })).toThrow();
   });
-  it('requires a configured operator, can require a recent login and rejects unsafe redirects', () => {
-    vi.stubEnv('ERP_MCP_UID', user.uid);
+  it('requires a superuser login, can require a recent one and rejects unsafe redirects', () => {
     vi.stubEnv('ERP_MCP_ENABLED', '1');
-    expect(() => owner('unknown')).toThrow();
+    requireSuperLogin(SUPERUSER_MASK);
+    // Every permission the ERP defines, but not the superuser mask.
+    const everyPerm = Object.values(PERM)
+      .flatMap((domain) => Object.values(domain))
+      .reduce((all, bit) => all | bit, 0n);
+    // The mask minted before the permissions outgrew 64 bits.
+    for (const bits of [0n, everyPerm, (1n << 64n) - 1n, SUPERUSER_MASK >> 1n])
+      expect(() => requireSuperLogin(bits)).toThrow();
     expect(() => recent({ ...user, authTime: 1 })).toThrow();
     vi.stubEnv('ERP_MCP_ENABLED', '0');
-    expect(() => owner(user.uid)).toThrow();
+    expect(() => requireSuperLogin(SUPERUSER_MASK)).toThrow();
     vi.stubEnv('ERP_MCP_ISSUER', 'https://mcp.test');
     vi.stubEnv('ERP_MCP_WEB_ORIGIN', 'https://erp.test');
     vi.stubEnv(

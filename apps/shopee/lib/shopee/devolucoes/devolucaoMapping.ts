@@ -22,6 +22,7 @@
  * | `motivoDoIncidente` | {@link DevolucaoMapeada.motivoInicial} | CREATE only, then the operator's |
  * | `relogioProvedorUs` | THE watermark — `update_time` through `microsDeSegundosShopee` | importer |
  * | `devolucaoShopee` | the block, {@link DevolucaoShopeeArmazenada} | importer |
+ * | `codigosDevolucao` | {@link codigosDaDevolucaoShopee} — what the pedidos search looks a return up by; shared with the other channels | importer, only ever ADDED to |
  *
  * ## Units
  *
@@ -37,11 +38,12 @@
  * ## What is never stored
  *
  * The package's returns schemas STRIP (R-11), so `user`, the pickup address,
- * `image[]`, `buyer_videos[]`, `text_reason`, `dispute_text_reason`, the reverse
- * `tracking_number` and `negotiation.latest_offer_creator` never reach this
- * module. The block below names only TOKENS, amounts, ids and clocks — and its
- * schema strips too, so a stored block re-parsed here can never carry a key
- * this file does not name.
+ * `image[]`, `buyer_videos[]`, `text_reason`, `dispute_text_reason` and
+ * `negotiation.latest_offer_creator` never reach this module. The block below
+ * names only TOKENS, amounts, ids and clocks — and its schema strips too, so a
+ * stored block re-parsed here can never carry a key this file does not name.
+ * The reverse `tracking_number` IS read, and it lands in `codigosDevolucao`
+ * alone, never in the block.
  */
 import { z } from 'zod';
 import {
@@ -49,6 +51,7 @@ import {
   PENDENCIA_RECLAMACAO,
   STATUS_CLAIM,
   TIPO_INCIDENTE,
+  normalizarRastreio,
   type PendenciaReclamacao,
   type StatusClaim,
 } from '@delfrance/schemas';
@@ -296,6 +299,34 @@ function tokenDoFio(v: string | null | undefined): string | null {
   return textoShopeeUtilizavel(v);
 }
 
+/**
+ * The codes a person holding the returned parcel can search for: the reverse
+ * shipment's `tracking_number` (the label) and the `return_sn` (what Seller
+ * Centre shows). Spelled as the search spells what is typed
+ * (`normalizarRastreio`), which runs BEFORE the absence test: an invisible
+ * character beside a `-` must not make it look like a code.
+ *
+ * Read off the detail AND the list row, so the importer, the poller and the
+ * backfill agree on what a return's codes are.
+ */
+export function codigosDaDevolucaoShopee(
+  d: Pick<ShopeeReturnListRow, 'return_sn' | 'tracking_number'>,
+): string[] {
+  const codigos = [d.tracking_number, d.return_sn].flatMap(
+    (codigo) => tokenDoFio(normalizarRastreio(codigo ?? '')) ?? [],
+  );
+  return [...new Set(codigos)];
+}
+
+/** The codes of `codigos` the stored `codigosDevolucao` does not hold; anything but an array holds none. */
+export function codigosDevolucaoFaltantes(
+  codigos: readonly string[],
+  armazenados: unknown,
+): string[] {
+  const salvos: readonly unknown[] = Array.isArray(armazenados) ? armazenados : [];
+  return codigos.filter((codigo) => !salvos.includes(codigo));
+}
+
 /** An amount, verbatim (REAIS), or `null`. ⚠️ `0` is kept: a zero refund is a statement, not an absence. */
 function valorDoFio(v: number | null | undefined): number | null {
   return v ?? null;
@@ -368,6 +399,11 @@ export interface DevolucaoMapeada {
    */
   readonly relogioProvedorUs: number;
   readonly bloco: Omit<DevolucaoShopeeArmazenada, 'revisao'>;
+  /**
+   * {@link codigosDaDevolucaoShopee}. ⚠️ NOT part of {@link ConteudoDevolucao}:
+   * codes only accumulate, so they obey no clock and never move `revisao`.
+   */
+  readonly codigosDevolucao: readonly string[];
 }
 
 function motivoInicialDaDevolucao(motivo: string | null): string {
@@ -396,6 +432,7 @@ export function mapearDevolucaoShopee(detalhe: ShopeeReturnDetail): DevolucaoMap
     motivoInicial: motivoInicialDaDevolucao(bloco.motivo),
     relogioProvedorUs,
     bloco,
+    codigosDevolucao: codigosDaDevolucaoShopee(detalhe),
   };
 }
 
@@ -595,7 +632,10 @@ export function pendenciaDoVendedor(
  *  - `divergente` — a list-visible field differs from the stored block, at an
  *    equal or older clock. Whether negotiation/compensation/due-date changes
  *    move `update_time` at all is UNVERIFIED (register 233), and this reason
- *    is what carries the load if they do not;
+ *    is what carries the load if they do not. Also a list-row CODE the incidente
+ *    does not hold ({@link codigosDaDevolucaoShopee}): push 32 never announces a
+ *    tracking code by itself, so this is what saves a late one. ⚠️ A code the
+ *    list prints and the detail does not would loop, bounded like register 240;
  *  - `invariante` — the stored doc breaks what the importer always writes:
  *    origem ≠ 5, tipo ≠ `returns`, `externalId` ≠ the return_sn, a stored
  *    `claimStatus` ≠ {@link statusClaimDaDevolucao} of the row's status (how a
@@ -673,7 +713,11 @@ export function motivoDeReimportacao(
   ) {
     return 'invariante';
   }
-  return null;
+  const faltantes = codigosDevolucaoFaltantes(
+    codigosDaDevolucaoShopee(linha),
+    armazenado.codigosDevolucao,
+  );
+  return faltantes.length > 0 ? 'divergente' : null;
 }
 
 /* -------------------------------------------------------------------------- */

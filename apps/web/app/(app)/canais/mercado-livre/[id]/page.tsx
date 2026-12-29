@@ -12,7 +12,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { ContaMercadoLivrePanel } from '../_components/ContaMercadoLivrePanel';
 import {
   mercadoLivreExcludedFields,
@@ -25,6 +25,7 @@ export default function ContaMercadoLivrePage() {
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
+  const { allowed: showMcp } = useErpMcp();
   const db = getFirebaseFirestore();
 
   async function handleDelete(id: string) {
@@ -38,7 +39,7 @@ export default function ContaMercadoLivrePage() {
       <Group justify="space-between" align="center">
         <Title order={2}>Conta Mercado Livre</Title>
         <Group gap="sm">
-          {ERP_MCP_ENABLED && canWrite && (
+          {showMcp && canWrite && (
             <Anchor component={Link} href="/produtos/revisoes" size="sm">
               Revisões do catálogo
             </Anchor>
@@ -54,9 +55,7 @@ export default function ContaMercadoLivrePage() {
           ?ml=connected toast effect), and Next reuses the component across a
           param change. */}
       <ContaMercadoLivrePanel key={params.id} integracaoId={params.id} />
-      {ERP_MCP_ENABLED && canWrite && (
-        <ContextPanel target={{ scope: 'integration', id: params.id }} />
-      )}
+      {showMcp && canWrite && <ContextPanel target={{ scope: 'integration', id: params.id }} />}
 
       <IntegracaoObjectView
         schema={integracaoSchema}

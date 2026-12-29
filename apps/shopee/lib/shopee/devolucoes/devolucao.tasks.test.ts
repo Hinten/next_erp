@@ -163,6 +163,7 @@ import {
   ORIGEM_INCIDENTE,
   STATUS_CLAIM,
   TIPO_INCIDENTE,
+  normalizarRastreio,
 } from '@delfrance/schemas';
 
 import { POST, __resetContadorDeEntregasParaTestes } from '../../../app/api/webhooks/shopee/route';
@@ -615,6 +616,8 @@ describe.skipIf(!EMULATED || !TASKS)(
             return_sn: RETURN_SN_RT4,
             order_sn: ORDER_SN,
             update_time: t0 + segundos,
+            // No code yet, as the docs print it; steps 6 and 7 bring one.
+            tracking_number: '-',
             ...over,
           },
         };
@@ -694,6 +697,7 @@ describe.skipIf(!EMULATED || !TASKS)(
           orderSn: ORDER_SN,
           status: 'ACCEPTED',
         },
+        codigosDevolucao: [RETURN_SN_RT4],
       });
       // The stored block is EXACTLY the mapped allow-list plus `revisao`, through
       // a real engine — no field dropped, none invented (no buyer key can be).
@@ -813,9 +817,40 @@ describe.skipIf(!EMULATED || !TASKS)(
       });
       expect((await avisoRef.get()).updateTime!.isEqual(a4.updateTime!)).toBe(true);
 
-      // ONE pull per delivery (six deliveries), never a second; and the pedido
+      // ---- 6. Only NEWS: the return label's code, at an equal clock and with
+      // equal content. The code is saved and nothing else of the row moves.
+      resposta = detalhe(60, { status: 'CLOSED', tracking_number: ' br000000000001t' });
+      const r6 = await importar();
+      expect(r6).toMatchObject({ acao: 'ignorado-sem-mudanca', aviso: 'inalterado' });
+      expect((await incidenteRef.get()).data()).toEqual({
+        ...d5,
+        codigosDevolucao: [RETURN_SN_RT4, 'BR000000000001T'],
+      });
+
+      // ---- 7. An OLDER detail with another code: the state is refused, the code
+      // is still a code of this return.
+      resposta = detalhe(-60, { status: 'REQUESTED', tracking_number: 'TESTE2' });
+      const r7 = await importar();
+      expect(r7).toMatchObject({ acao: 'ignorado-obsoleto', aviso: 'inalterado' });
+      const d7 = (await incidenteRef.get()).data()!;
+      expect(d7).toEqual({
+        ...d5,
+        codigosDevolucao: [RETURN_SN_RT4, 'BR000000000001T', 'TESTE2'],
+      });
+
+      // The pedidos search's own lookup (`vendasPorCodigoDevolucao`, apps/web)
+      // reaches the SALE from any of them.
+      for (const digitado of ['br000000000001t', 'TESTE2', RETURN_SN_RT4]) {
+        const achados = await incidenteCollection
+          .groupQuery(db())
+          .where('codigosDevolucao', 'array-contains', normalizarRastreio(digitado))
+          .get();
+        expect(achados.docs.map((d) => d.ref.parent.parent?.id)).toEqual([PEDIDO_ID]);
+      }
+
+      // ONE pull per delivery (eight deliveries), never a second; and the pedido
       // existed throughout, so not one synthetic code 3 was built.
-      expect(pulls).toEqual(Array.from({ length: 6 }, () => RETURN_SN_RT4));
+      expect(pulls).toEqual(Array.from({ length: 8 }, () => RETURN_SN_RT4));
       expect(enfileirados).toEqual([]);
     });
   },

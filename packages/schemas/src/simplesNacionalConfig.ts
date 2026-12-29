@@ -30,7 +30,7 @@ export const ANEXO_SIMPLES_LABELS: Record<AnexoSimplesWire, string> = {
 
 /** Por que uma apuração não virou alíquota vigente. */
 export const APURACAO_ESTADO = {
-  /** Publicada: é a alíquota que a emissão vai carimbar. */
+  /** Publicada em `aliquotaEfetiva`, para conferência — a NF-e leva a `aliquotaDeclarada`. */
   vigente: 'vigente',
   /** Havia notas ilegíveis na janela — a RBT12 está incompleta. */
   incompleta: 'incompleta',
@@ -84,8 +84,9 @@ export const simplesNacionalConfigSchema = z.object({
   anexo: anexoSimplesSchema.default(ANEXO_SIMPLES.comercio).describe('Anexo'),
   /**
    * Alíquota efetiva informada pela contabilidade, como FRAÇÃO (0.06728 =
-   * 6,728%). Serve de fallback quando não há 12 meses de histórico apurável, e
-   * de conferência contra o valor calculado.
+   * 6,728%). É a ÚNICA que a NF-e leva (`resolverIbsCbsSimples`): o PGDAS-D da
+   * contabilidade prevalece sobre a nota, e o runner só soma as notas que estão
+   * neste ERP. A calculada ({@link aliquotaEfetiva}) serve para conferir esta.
    */
   aliquotaDeclarada: z
     .number()
@@ -108,7 +109,7 @@ export const simplesNacionalConfigSchema = z.object({
   /**
    * Autoriza o runner a PUBLICAR o que calculou. Desligado, ele ainda apura e
    * registra tudo — só não promove a alíquota vigente. Ligar isto é uma decisão
-   * do humano que responde pela apuração.
+   * do humano que responde pela apuração, e não muda o que a NF-e leva.
    */
   recalculoAutomatico: z.boolean().default(false).describe('Recalcular automaticamente'),
   /**
@@ -116,7 +117,8 @@ export const simplesNacionalConfigSchema = z.object({
    * activity code and `gTribSN` on every item, plus their totals. Required by
    * law from 01/03/2027 for a CRT 1 filial outside the regular IBS/CBS regime.
    *
-   * Off = the XML is byte-identical to before the field existed. It is NOT
+   * Off = the XML is byte-identical to before the field existed — but the return
+   * of a sale that went out with it still copies that sale (§2.4). It is NOT
    * `nfeConfig.emitirReformaTributaria`, which sends `gIBSCBS` — a group this
    * filial must not send; `resolverIbsCbsSimples` refuses the two together.
    */
@@ -127,7 +129,10 @@ export const simplesNacionalConfigSchema = z.object({
   // ── Calculado (escritor único: o runner mensal) ─────────────────────────
   /** Receita bruta dos 12 meses anteriores, consolidada por raiz de CNPJ. */
   rbt12: z.number().nullable().default(null),
-  /** Alíquota efetiva vigente, como fração. `null` até a primeira apuração. */
+  /**
+   * Alíquota efetiva que o runner publicou, como fração — não vai na NF-e, ver
+   * `aliquotaDeclarada`. `null` até a primeira apuração.
+   */
   aliquotaEfetiva: z.number().nullable().default(null),
   /** Faixa 1..6 correspondente à `rbt12`. */
   faixa: z.number().int().min(1).max(6).nullable().default(null),

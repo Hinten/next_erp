@@ -13,7 +13,7 @@ import { useTopProductsScope } from '@/lib/reports/useTopProductsScope';
 import { salesFilter } from './_components/MaisVendidosFilter';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useListasDePrecos } from '@/lib/data/useListasDePrecos';
 import { filtroSkuProduto } from '@/lib/produtos/buscaProduto';
@@ -82,6 +82,7 @@ export default function ProdutosPage() {
   const { allowed: canRank } = usePermission(TOP_PRODUCTS_PERMISSION);
   const scope = useTopProductsScope();
   const { allowed: canWritePrecos } = usePermission(PERM.produto.write);
+  const { allowed: showMcp } = useErpMcp();
   // Gate the action by the SAME bit the backend route enforces, so a viewer is
   // never offered something that will 403.
   const { allowed: canWriteIntegracao } = usePermission(PERM.integracao.write);
@@ -299,7 +300,7 @@ export default function ProdutosPage() {
             <Button fullWidth component={Link} href="/produtos/novo">
               Novo produto
             </Button>
-            {ERP_MCP_ENABLED && canWritePrecos && (
+            {showMcp && canWritePrecos && (
               <Button fullWidth variant="light" component={Link} href="/produtos/revisoes">
                 Revisões do catálogo
               </Button>

@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { FirebaseError } from 'firebase/app';
 import { getDoc, onSnapshot, type Firestore } from 'firebase/firestore';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type DefaultOptions } from '@tanstack/react-query';
 import { arquivoCollection } from '@delfrance/storage';
 
 /**
@@ -155,6 +156,74 @@ export function useFirstExistingArquivoUrl(
 }
 
 /**
+ * The first of `arquivoIds` whose record carries a download URL, read ONE-SHOT
+ * and best first — a missing derivative degrades to the original instead of to
+ * nothing, and a lower rung is read only after the one above it missed.
+ *
+ * A record this user may not read is an EMPTY RUNG, exactly like a missing one:
+ * the walk goes on to the next candidate, as the live ladder above already
+ * does. Only `permission-denied` degrades — every other failure (`unavailable`,
+ * a non-Firebase error) still rejects at once, so an outage is never painted as
+ * "Sem foto" by a cached empty answer (root `CLAUDE.md` rule 6).
+ *
+ * ⚠️ A walk that found NO url and met a refusal on the way REJECTS with that
+ * refusal (the first one); it does not resolve `null`. `null` means "these
+ * records have no photo", a fact about the records, and `useProdutoFotoUrl`
+ * keeps it for the whole session (`staleTime: Infinity`). "They may not be
+ * read" is a fact about the reader and can change within a session — a
+ * permission is granted, another person signs in on the same tab — so kept as
+ * `null` it would go on painting "Sem foto" over photos that can now be read.
+ * A rejection is not kept: the cell settles to "Sem foto" all the same, and
+ * the next mount reads again. A LOWER rung that did answer is a real photo and
+ * is kept as usual.
+ */
+export async function firstArquivoWithUrl(
+  db: Firestore,
+  arquivoIds: readonly string[],
+): Promise<{ id: string; url: string } | null> {
+  let refused: FirebaseError | null = null;
+  for (const id of arquivoIds) {
+    let url: unknown;
+    try {
+      url = (await getDoc(arquivoCollection.docRef(db, {}, id))).data()?.url;
+    } catch (err) {
+      if (err instanceof FirebaseError && err.code === 'permission-denied') {
+        refused ??= err;
+        continue;
+      }
+      throw err;
+    }
+    if (typeof url === 'string' && url.trim() !== '') return { id, url };
+  }
+  if (refused !== null) throw refused;
+  return null;
+}
+
+type QueryRetry = NonNullable<DefaultOptions['queries']>['retry'];
+
+/**
+ * The client's own `retry`, with one exception: a refusal is never retried.
+ *
+ * A read that was refused is refused again a second later, so the retry would
+ * only walk the whole ladder twice per cell and hold the skeleton for the
+ * delay in between. Every other failure keeps exactly what the client is
+ * configured to do — `base` is read from the client, not restated here, so the
+ * app default (`QUERY_DEFAULT_OPTIONS`) stays the one place that decides it.
+ * The last line is TanStack's own fallback for a client that configures none
+ * (query-core `retryer.ts`).
+ */
+export function retryExceptRefusal(
+  base: QueryRetry,
+): (failureCount: number, error: Error) => boolean {
+  return (failureCount, error) => {
+    if (error instanceof FirebaseError && error.code === 'permission-denied') return false;
+    if (typeof base === 'function') return base(failureCount, error);
+    if (typeof base === 'boolean') return base;
+    return failureCount < (base ?? 3);
+  };
+}
+
+/**
  * Resolve the first candidate with a download URL. Return its id so the caller
  * can resume after that file if the browser cannot load it.
  *
@@ -165,24 +234,20 @@ export function useProdutoFotoUrl(
   db: Firestore,
   arquivoIds: readonly string[],
 ): { photo: { id: string; url: string } | null; resolved: boolean } {
+  const client = useQueryClient();
   const query = useQuery({
     queryKey: ['produto-foto-capa', arquivoIds],
     enabled: arquivoIds.length > 0,
     // Photos are immutable within a session — cache aggressively.
     staleTime: Infinity,
-    queryFn: async () => {
-      // Best first, stopping at the first candidate that actually resolves — a
-      // missing derivative degrades to the original instead of to nothing.
-      for (const id of arquivoIds) {
-        const snap = await getDoc(arquivoCollection.docRef(db, {}, id));
-        const url = snap.data()?.url;
-        if (typeof url === 'string' && url.trim() !== '') return { id, url };
-      }
-      return null;
-    },
+    queryFn: () => firstArquivoWithUrl(db, arquivoIds),
+    // A refused walk settles at once; anything else retries as the client says.
+    retry: retryExceptRefusal(client.getDefaultOptions().queries?.retry),
   });
   // No refs to resolve → already settled. Otherwise wait for success OR error:
-  // a failed read is a resolved absence, not a permanent pending state.
+  // a failed read is a resolved absence, not a permanent pending state. Nothing
+  // reports the error either: the app's client has no global error handler, so
+  // a refused walk is a quiet "Sem foto", never a notification per cell.
   const resolved = arquivoIds.length === 0 || query.isSuccess || query.isError;
   return { photo: query.data ?? null, resolved };
 }

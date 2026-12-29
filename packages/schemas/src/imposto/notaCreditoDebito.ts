@@ -8,7 +8,7 @@
  *    tpNFDebito") is exactly their inverse, so it is DERIVED here, never typed
  *    a third time; `notaCreditoDebito.test.ts` pins that claim row by row.
  *  - Which tax groups an item may carry (RV B25-80, cStat 1001): IBS/CBS only,
- *    except the tipos whose goods physically move (crédito 03, débito 07).
+ *    except the tipos listed in {@link modoGruposImposto}.
  *  - Which tipos de débito SEFAZ refuses outright (RV B25.1-30, cStat 1289,
  *    NT 2025.002 v1.60): 03 and 08.
  */
@@ -28,7 +28,7 @@ import { IND_CCLASSTRIB, IND_CST_IBSCBS, cClassTribEntry, cstIbsCbsEntry } from 
  * apuração) or 08 (desenquadramento do Simples Nacional). Both stay in the XSD
  * enum and in the UB14-60/70 cClassTrib tables below (811002 / 811003), but no
  * such nota can be authorized; the NT names no date to lift the block. Every
- * other tipo (01, 02, 04, 05, 06, 07) is unaffected.
+ * other tipo (01, 02, 04, 05, 06, 07, 09) is unaffected.
  */
 export const TP_NF_DEBITO_BLOQUEADOS: ReadonlySet<TpNFDebito> = new Set<TpNFDebito>([
   TP_NF_DEBITO.debitoNotaNaoProcessada,
@@ -43,8 +43,8 @@ export function tpNFDebitoBloqueadoPelaSefaz(tpNFDebito: TpNFDebito | null): boo
 /**
  * UB14-70 (cStat 1200) — the cClassTrib every item of a nota de débito must
  * carry. A tipo missing here is "Não limitar" in the NT (04 multa e juros, 06
- * pagamento antecipado). 03 and 08 are kept although SEFAZ now blocks them
- * ({@link TP_NF_DEBITO_BLOQUEADOS}): the UB14-60 reservation derived from this
+ * pagamento antecipado, 09 retorno parcial). 03 and 08 are kept although SEFAZ
+ * now blocks them ({@link TP_NF_DEBITO_BLOQUEADOS}): the UB14-60 reservation derived from this
  * table is what keeps 811002 / 811003 off every other nota (1202).
  */
 export const CCLASSTRIB_DO_TP_NF_DEBITO: Readonly<Partial<Record<TpNFDebito, string>>> = {
@@ -131,8 +131,9 @@ export type ModoGruposImposto = (typeof MODO_GRUPOS_IMPOSTO)[keyof typeof MODO_G
  * The item tax groups of a nota, from its tipo. B25-80's exceptions are the
  * tipos whose goods physically move and so keep their ICMS: crédito 03
  * (retorno por recusa total), 04 (redução de valores) and 06 (retorno por
- * recusa parcial), and débito 07 (perda em estoque). Everything else of finNFe
- * 5/6 is IBS/CBS only — v1.51's B25-80 PERMITS PIS/COFINS/IPI on débito 06 in
+ * recusa parcial), and débito 07 (perda em estoque) and 09 (retorno por recusa
+ * parcial, issued by the destinatário). Everything else of finNFe 5/6 is IBS/CBS
+ * only — v1.51's B25-80 PERMITS PIS/COFINS/IPI on débito 06 in
  * 2026 but requires none of them, so débito 06 stays IBS/CBS only.
  */
 export function modoGruposImposto(t: TipoNotaAjuste): ModoGruposImposto {
@@ -144,7 +145,8 @@ export function modoGruposImposto(t: TipoNotaAjuste): ModoGruposImposto {
       : MODO_GRUPOS_IMPOSTO.somenteIbsCbs;
   }
   if (t.finNFe === FIN_NFE_OPERACAO.debito) {
-    return t.tpNFDebito === TP_NF_DEBITO.perdaEstoque
+    return t.tpNFDebito === TP_NF_DEBITO.perdaEstoque ||
+      t.tpNFDebito === TP_NF_DEBITO.retornoRecusaParcial
       ? MODO_GRUPOS_IMPOSTO.completo
       : MODO_GRUPOS_IMPOSTO.somenteIbsCbs;
   }
@@ -152,9 +154,10 @@ export function modoGruposImposto(t: TipoNotaAjuste): ModoGruposImposto {
 }
 
 /**
- * `true` for the notas de crédito the ERP emits with the Reforma Tributária OFF
- * in the filial: 03 (recusa total / destinatário não localizado), 04 (redução
- * de valores) and 06 (recusa parcial).
+ * `true` for the notas de crédito/débito the ERP emits with the Reforma
+ * Tributária OFF in the filial: crédito 03 (recusa total / destinatário não
+ * localizado), 04 (redução de valores) and 06 (recusa parcial), and débito 09
+ * (recusa parcial, issued by the destinatário).
  *
  * Ajuste SINIEF 49/2025 (cláusulas quarta, quinta and quinta-A, the last one
  * added by Ajuste 27/2026) makes them the ICMS document of those operations
@@ -162,15 +165,16 @@ export function modoGruposImposto(t: TipoNotaAjuste): ModoGruposImposto {
  * emits no IBS/CBS included. In produção SEFAZ does not demand the IBS/CBS
  * group (UB12-10 is "implementação futura", NT 2025.002 v1.62).
  *
- * Derived, not a third list of tipos: the notas de crédito whose items keep
- * their ordinary groups (`completo`) are complete without IBS/CBS. Débito 07
- * (perda em estoque) keeps them too, but owes a `gEstornoCred`, which exists
- * only with IBS/CBS — so it still needs the Reforma Tributária.
+ * Derived, not a third list of tipos: a nota de crédito/débito whose items keep
+ * their ordinary groups (`completo`) and owe no adjustment group is complete
+ * without IBS/CBS. Débito 07 (perda em estoque) keeps them too, but owes a
+ * `gEstornoCred`, which exists only with IBS/CBS — so it still needs the Reforma
+ * Tributária. Always `false` for any other finalidade: a normal nota is not
+ * "exempt", and the item-reference policy asks this about every nota.
  */
 export function notaAjusteDispensaRtc(t: TipoNotaAjuste): boolean {
-  return (
-    t.finNFe === FIN_NFE_OPERACAO.credito && modoGruposImposto(t) === MODO_GRUPOS_IMPOSTO.completo
-  );
+  if (t.finNFe !== FIN_NFE_OPERACAO.credito && t.finNFe !== FIN_NFE_OPERACAO.debito) return false;
+  return modoGruposImposto(t) === MODO_GRUPOS_IMPOSTO.completo && grupoDeAjusteDoTipo(t) === null;
 }
 
 /**

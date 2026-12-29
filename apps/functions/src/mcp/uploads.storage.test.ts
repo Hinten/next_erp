@@ -56,7 +56,6 @@ beforeEach(async () => {
   const mask = (1n << 180n) - 1n;
   const authTime = Math.floor(Date.now() / 1000);
   agent = { uid, mask, authTime, grant: { id: sessionId, scopes, hash: 'h' } };
-  vi.stubEnv('ERP_MCP_UID', uid);
   vi.stubEnv('ERP_MCP_ML_SERVICE_ACCOUNT', 'mcp@demo-erp.iam.gserviceaccount.com');
   vi.stubEnv('ERP_MCP_ENABLED', '1');
   vi.stubEnv('ERP_MCP_ISSUER', issuer);

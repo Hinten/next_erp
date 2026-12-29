@@ -652,12 +652,109 @@ describe('violacoesDoDocumento — nota de crédito/débito policy', () => {
     expect(
       tpNFCreditoSchema.options.filter((tp) => recusada({ ...CREDITO, tpNFCredito: tp })),
     ).toEqual(['01', '02', '05']);
-    // 07 (perda em estoque) keeps its ICMS too, but owes gEstornoCred.
+    // Only 09 (retorno por recusa parcial, by the destinatário) goes out. 07
+    // (perda em estoque) keeps its ICMS too, but owes gEstornoCred.
     expect(
       tpNFDebitoSchema.options.filter((tp) => !recusada({ ...DEBITO, tpNFDebito: tp })),
-    ).toEqual([]);
+    ).toEqual(['09']);
     // Without a tipo nothing is known about the nota: refused as before.
     expect(recusada({ ...CREDITO })).toBe(true);
+    expect(recusada({ ...DEBITO })).toBe(true);
+  });
+
+  describe('débito 09 — retorno por recusa parcial, issued by the destinatário', () => {
+    const DEBITO_09 = { ...DEBITO, tpNFDebito: TP_NF_DEBITO.retornoRecusaParcial };
+    /** The refused goods point at the supplier's nota, never at one of our own. */
+    const recusado = { nItem: 1, dfeReferenciado: ref(CHAVE_OUTRA_EMPRESA, 2), cClassTrib: null };
+    const semRtc = (e: Partial<EntradaRegrasDocumento>) =>
+      regras({ emitRtc: false, anoEmissao: 2027, mesEmissao: 1, ...e });
+
+    it('goes out with the Reforma Tributária off, referencing the supplier per item', () => {
+      expect(semRtc({ ...DEBITO_09, itens: [recusado] })).toEqual([]);
+    });
+
+    it('goes out with it on, where every item needs its IBS/CBS', () => {
+      const comIbsCbs = { ...recusado, cClassTrib: '000001' };
+      expect(regras({ ...DEBITO_09, itens: [comIbsCbs] })).toEqual([]);
+      expect(regras({ ...DEBITO_09, itens: [recusado] })).toEqual([
+        REGRA_DOCUMENTO.notaAjusteItemSemIbsCbs,
+      ]);
+    });
+
+    it('near misses: with it off, débito 06, 07 and a normal nota are refused, reference and all', () => {
+      for (const tpNFDebito of [TP_NF_DEBITO.pagamentoAntecipado, TP_NF_DEBITO.perdaEstoque]) {
+        const v = semRtc({ ...DEBITO, tpNFDebito, itens: [recusado] });
+        expect(v, tpNFDebito).toContain(REGRA_DOCUMENTO.notaAjusteSemReformaTributaria);
+        expect(v, tpNFDebito).toContain(REGRA_DOCUMENTO.refItemSemReformaTributaria);
+      }
+      expect(semRtc({ itens: [recusado] })).toEqual([REGRA_DOCUMENTO.refItemSemReformaTributaria]);
+    });
+
+    it.each([true, false])('keeps the reference rules (Reforma Tributária on: %s)', (emitRtc) => {
+      const cClassTrib = emitRtc ? '000001' : null;
+      const item = { ...recusado, cClassTrib };
+      const semRef = { ...item, dfeReferenciado: null };
+      const r = (e: Partial<EntradaRegrasDocumento>) => regras({ ...DEBITO_09, emitRtc, ...e });
+      // 1038 — nothing referenced refuses; the header alone does not replace it.
+      expect(r({ itens: [semRef] })).toEqual([REGRA_DOCUMENTO.refItemAusente]);
+      expect(r({ chNFeReferenciadas: [CHAVE_OUTRA_EMPRESA], itens: [semRef] })).toEqual([
+        REGRA_DOCUMENTO.refItemAusente,
+      ]);
+      // 1010 — the ajuste asks for refNFe, SEFAZ refuses it beside the item's.
+      expect(r({ chNFeReferenciadas: [CHAVE_OUTRA_EMPRESA], itens: [item] })).toEqual([
+        REGRA_DOCUMENTO.refItemComRefNota,
+      ]);
+      // 1130 — one supplier nota per nota de débito.
+      expect(r({ itens: [item, { ...item, nItem: 2, dfeReferenciado: ref(CHAVE_A, 1) }] })).toEqual(
+        [REGRA_DOCUMENTO.refItemMaisDeUmaChave],
+      );
+    });
+
+    it.each([true, false])(
+      'an item left out BLOCKS: SEFAZ judges 09 only from 2027-04 (Reforma Tributária on: %s)',
+      (emitRtc) => {
+        const cClassTrib = emitRtc ? '000001' : null;
+        const itens = [
+          { ...recusado, cClassTrib },
+          { nItem: 2, dfeReferenciado: null, cClassTrib },
+        ];
+        const v = violacoesDoDocumento({ ...BASE, ...DEBITO_09, emitRtc, itens });
+        expect(v).toEqual([
+          {
+            regra: REGRA_DOCUMENTO.debitoRetornoItemSemReferencia,
+            cStat: null,
+            severidade: SEVERIDADE_VIOLACAO.bloqueia,
+            nItem: 2,
+          },
+        ]);
+        expect(bloqueiaEmissao(v)).toBe(true);
+      },
+    );
+
+    it('near miss: on crédito 06, the remetente side, an item left out is still only a warning', () => {
+      const v = violacoesDoDocumento({
+        ...BASE,
+        ...CREDITO,
+        tpNFCredito: TP_NF_CREDITO.retornoRecusaParcial,
+        itens: [
+          { ...ITEM_IBSCBS, dfeReferenciado: ref(CHAVE_A, 1) },
+          { ...ITEM_IBSCBS, nItem: 2 },
+        ],
+      });
+      expect(v.map((x) => x.regra)).toEqual([REGRA_DOCUMENTO.refItemAusenteNoItem]);
+      expect(bloqueiaEmissao(v)).toBe(false);
+    });
+
+    it('is a saída (1162) and binds no cClassTrib, but may not borrow a bound one (1202)', () => {
+      const comCClassTrib = (cClassTrib: string) => ({ itens: [{ ...recusado, cClassTrib }] });
+      expect(regras({ ...DEBITO_09, ...comCClassTrib('000001'), tpNF: '0' })).toEqual([
+        REGRA_DOCUMENTO.debitoNaoEhSaida,
+      ]);
+      expect(regras({ ...DEBITO_09, ...comCClassTrib('200034') })).toEqual([]);
+      expect(regras({ ...DEBITO_09, ...comCClassTrib('410030') })).toEqual([
+        REGRA_DOCUMENTO.cClassTribIncompativelComTipoNota,
+      ]);
+    });
   });
 
   it('with the Reforma Tributária ON, crédito 03 still needs IBS/CBS on every item', () => {
@@ -676,10 +773,10 @@ describe('violacoesDoDocumento — nota de crédito/débito policy', () => {
       regras({ ...e, anoEmissao: 2030, itens: [ITEM_IBSCBS] }).includes(
         REGRA_DOCUMENTO.notaAjusteTipoNaoSuportado,
       );
-    const debitos = (['01', '02', '03', '04', '05', '06', '07', '08'] as const).filter((tp) =>
+    const debitos = tpNFDebitoSchema.options.filter((tp) =>
       naoSuportado({ ...DEBITO, tpNFDebito: tp }),
     );
-    const creditos = (['01', '02', '03', '04', '05'] as const).filter((tp) =>
+    const creditos = tpNFCreditoSchema.options.filter((tp) =>
       naoSuportado({ ...CREDITO, tpNFCredito: tp }),
     );
     expect(debitos).toEqual([]);
@@ -882,6 +979,41 @@ describe('violacoesDoDocumento — item references on a nota de crédito/débito
     expect(regras({ ...DEBITO, tpNFDebito: TP_NF_DEBITO.multaJuros, itens })).toContain(
       REGRA_DOCUMENTO.refItemMaisDeUmaChave,
     );
+  });
+
+  describe('679 — an item reference to an NFC-e (65) or a CF-e (59)', () => {
+    const doModelo = (mod: string) => comDv(`35260511222333000181${mod}001000000012100000012`);
+    const com = (mod: string, e: Partial<EntradaRegrasDocumento>) =>
+      regras({ ...e, itens: [{ ...ITEM_IBSCBS, dfeReferenciado: ref(doModelo(mod), 1) }] });
+    const R = REGRA_DOCUMENTO.refItemModeloInvalido;
+
+    it('blocks a débito 09 and any other saída, naming the item and the cStat', () => {
+      const debito09 = { ...DEBITO, tpNFDebito: TP_NF_DEBITO.retornoRecusaParcial };
+      for (const mod of ['65', '59']) {
+        expect(com(mod, debito09), mod).toEqual([R]);
+        expect(com(mod, {}), mod).toEqual([R]);
+        expect(com(mod, { ...DEBITO, tpNFDebito: TP_NF_DEBITO.pagamentoAntecipado }), mod).toEqual([
+          R,
+        ]);
+      }
+      const v = violacoesDoDocumento({
+        ...BASE,
+        ...debito09,
+        itens: [{ ...ITEM_IBSCBS, nItem: 3, dfeReferenciado: ref(doModelo('65'), 1) }],
+      });
+      expect(v).toEqual([
+        { regra: R, cStat: '679', severidade: SEVERIDADE_VIOLACAO.bloqueia, nItem: 3 },
+      ]);
+    });
+
+    it('near misses: modelo 55, an entrada, finNFe 2/4 and débito 03/04 are not refused', () => {
+      expect(com('55', { ...DEBITO, tpNFDebito: TP_NF_DEBITO.retornoRecusaParcial })).toEqual([]);
+      expect(com('65', { tpNF: '0' })).not.toContain(R);
+      for (const finNFe of [2, 4]) expect(com('65', { finNFe }), String(finNFe)).not.toContain(R);
+      for (const tpNFDebito of [TP_NF_DEBITO.debitoNotaNaoProcessada, TP_NF_DEBITO.multaJuros]) {
+        expect(com('65', { ...DEBITO, tpNFDebito }), tpNFDebito).not.toContain(R);
+      }
+    });
   });
 
   it('débito 03 references whole notas: 1039 on nItem, and no 1048 / 1130', () => {

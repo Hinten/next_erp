@@ -30,21 +30,20 @@ import {
 } from '@tabler/icons-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PERM } from '@delfrance/auth';
-import { RequirePerm, useAuth, usePermission } from '@/lib/auth';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useAuth, usePermission } from '@/lib/auth';
+import { RequireErpMcp } from '@/components/erp-mcp/RequireErpMcp';
 import { consoleApi, errorMessage, formatTime, type Proposal } from '@/lib/erp-mcp/console';
 import { label, status, summary } from './presentation';
 import { Review } from './Review';
 import { Upload } from './Photos';
 
 export default function ReviewsPage() {
-  if (!ERP_MCP_ENABLED) return <Alert color="gray">A central de revisões está desativada.</Alert>;
   return (
-    <RequirePerm bit={PERM.produto.write} redirectTo="/produtos">
+    <RequireErpMcp disabled="A central de revisões está desativada.">
       <Suspense fallback={<Loader />}>
         <Connected />
       </Suspense>
-    </RequirePerm>
+    </RequireErpMcp>
   );
 }
 
