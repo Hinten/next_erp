@@ -135,8 +135,10 @@ const POWERSHELL_VARIABLE = new RegExp(String.raw`^${POWERSHELL_TYPE}\$(\w+)$`);
 const POWERSHELL_VARIABLE_GLUED = new RegExp(String.raw`^${POWERSHELL_TYPE}\$(\w+)=(.+)$`);
 // How many readings of one command its loop variables may multiply into.
 const MAX_READINGS = 64;
-// An open `case` among the open loops of a command line.
+// An open `case` and an open `( … )` among the open loops of a command line.
 const CASE = Symbol('an open case');
+const SUBSHELL = Symbol('an open subshell');
+const BLOCKS = new Set([CASE, SUBSHELL]);
 // What a heredoc leaves in the command text once its body is taken out: a
 // redirection no shell syntax spells, numbering the body.
 const HEREDOC_MARK = '\u0001';
@@ -821,7 +823,8 @@ function recordAssignments(tokens, variables) {
  * and a `for` with no list end with `done` as well, and are counted so that
  * each `done` closes its own loop. A `case` is counted for the same reason:
  * between it and its `esac` a line may begin with a pattern, and a pattern
- * spelled `done` closes nothing.
+ * spelled `done` closes nothing. A `( … )` is counted because it is another
+ * process: a `break` in there leaves no loop outside it.
  *
  * PowerShell loops are not followed: a word in their list may be a command
  * (see `recordAssignments`), so no name there is sure to be the last one.
@@ -854,14 +857,16 @@ function followLoops(tokens, context) {
     const count = one ? 1 : /^[1-9]\d*$/.test(words[1]) ? Number(words[1]) : Infinity;
     let leaving = words[0] === 'break' ? count : count - 1;
     for (let index = open.length - 1; index >= 0 && leaving > 0; index--) {
+      if (open[index] === SUBSHELL) break;
       if (open[index] === CASE) continue;
       if (open[index]) open[index].left = true;
       leaving--;
     }
   } else if (words[0] === 'case') open.push(CASE);
   else if (words[0] === 'esac') {
-    if (open.includes(CASE)) open.splice(open.lastIndexOf(CASE));
-  } else if (words[0] === 'done' && open.at(-1) !== CASE) {
+    const opened = open.lastIndexOf(CASE);
+    if (opened > open.lastIndexOf(SUBSHELL)) open.splice(opened);
+  } else if (words[0] === 'done' && !BLOCKS.has(open.at(-1))) {
     const loop = open.pop();
     if (loop && !loop.left && context.variables.get(loop.key) === loop.names) {
       context.variables.set(loop.key, loop.settled);
@@ -1633,11 +1638,17 @@ function dangerousCommand(command, context, dialect) {
   for (const part of splitCommands(entries, powershell)) {
     if (part.subshell === 'open') {
       outside.push(inside());
+      context.loops.push(SUBSHELL);
       continue;
     }
     if (part.subshell === 'close') {
       const outer = outside.pop();
       if (outer) Object.assign(context, outer);
+      // The loops opened in there end with it. A `)` that ends a `case`
+      // pattern closes no subshell.
+      const loops = context.loops;
+      const closes = loops.findLast((entry) => BLOCKS.has(entry)) === SUBSHELL;
+      if (closes) loops.splice(loops.lastIndexOf(SUBSHELL));
       continue;
     }
     for (const embedded of part.embedded) {

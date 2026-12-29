@@ -2291,6 +2291,13 @@ describe('a loop over literal names', () => {
     'for b in main claude/task; do x=$(for i in 1 2; do break 2; done); done; git push origin "$b"',
     'for b in main claude/task; do echo "break" | bash; done; git push origin "$b"',
     "for b in main claude/task; do bash <<'EOF'\nbreak\nEOF\ndone; git push origin \"$b\"",
+    // `( … )` is another process too.
+    'for b in main claude/task; do (while true; do break 2; done); done; git push origin "$b"',
+    'for b in main claude/task; do ( break ); done; git push origin "$b"',
+    'for b in main claude/task; do ( cd sub && for f in a b; do echo; done ); done; git push origin "$b"',
+    'for b in main claude/task; do case $b in main) ( break );; esac; done; git push origin "$b"',
+    'for b in main claude/task; do for ((i=0; i<2; i++)); do echo; done; done; git push origin "$b"',
+    'for b in main claude/task; do while (( n < 2 )); do n=$((n+1)); done; done; git push origin "$b"',
   ]) {
     it(`allows ${JSON.stringify(command)}: the loop ends on a task branch`, () =>
       deepStrictEqual(run(command), null));
@@ -2327,6 +2334,17 @@ describe('a loop over literal names', () => {
     ['for b in main claude/task; do for c in 1 2; do continue 3; done; done; git push origin "$b"', 'main'],
     ['for a in 1 2; do for c in 1 2; do for b in main claude/task; do continue 2; done; done; done; git push origin "$b"', 'main'],
     ['for b in main claude/task; do case $b in main) break;; esac; done; git push origin "$b"', 'main'],
+    // A group runs in the same shell, and so does what follows a subshell.
+    ['for b in main claude/task; do { break; }; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do ( echo ); break; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do ( break ); git push origin "$b"; done', 'main'],
+    // A loop that ends inside `( … )` is not the loop around it.
+    ['for b in main claude/task; do ( for c in 1; do echo; done ); git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do for ((i=0; i<2; i++)); do echo; done; git push origin "$b"; done', 'main'],
+    [
+      'for b in main claude/task; do ( for c in 1 2; do case $c in 1) echo;; esac; done ); git push origin "$b"; done',
+      'main',
+    ],
   ]) {
     it(`blocks ${JSON.stringify(command)}`, () =>
       match(run(command), new RegExp(`Direct pushes to \`${branch}\``)));
