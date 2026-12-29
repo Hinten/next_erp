@@ -39,6 +39,7 @@ import {
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
 
+import { safeLog } from '../log';
 import type { BatchReadContext, FiscalItem, PedidoBundle } from './bundle';
 import { chNFeReferenciadasDe } from './generator-input';
 
@@ -79,10 +80,22 @@ export async function prepararIbsCbsSimples(
         ? recusa(RECUSA_IBS_CBS_SIMPLES_LABELS[RECUSA_IBS_CBS_SIMPLES.reformaTributariaLigada])
         : null;
     }
-    const espelho = await espelharOrigem(fs, bundle, items);
-    if (ligado) return espelho;
-    // Off, it never refuses: with nothing to copy, the XML is what it always was.
-    return espelho.tipo === 'espelho' && espelho.itens.some((it) => it != null) ? espelho : null;
+    const espelhos = await espelharOrigem(fs, bundle, items);
+    const motivos = espelhos.flatMap((e, i) =>
+      'motivo' in e ? [`item ${i + 1}: ${e.motivo}`] : [],
+    );
+    if (ligado && motivos[0] !== undefined) return recusa(motivos[0]);
+    // Off, an item that cannot be copied does not stop the nota, nor the copy of
+    // the others; with nothing copied, the XML is what it always was.
+    if (motivos.length > 0) {
+      safeLog(
+        'info',
+        `[nfe/orchestrator] IBS/CBS do Simples desligado: itens sem cópia da nota de origem (pedido '${bundle.pedidoId}')`,
+        { motivos },
+      );
+    }
+    const itens = espelhos.map((e) => ('item' in e ? e.item : null));
+    return ligado || itens.some((it) => it != null) ? { tipo: 'espelho', itens } : null;
   }
 
   const resolvido = resolverIbsCbsSimples({
@@ -129,12 +142,14 @@ async function lerConfig(
   return snap.exists ? simplesNacionalConfigCollection.parseRead(snap.data(), ref.path) : null;
 }
 
-/** The group each item takes from the sale it returns, or why it cannot. */
+type EspelhoDoItem = { readonly item: IbsCbsSimplesItem | null } | { readonly motivo: string };
+
+/** For each item, the group it takes from the sale it returns, or why it cannot. */
 async function espelharOrigem(
   fs: Firestore,
   bundle: PedidoBundle,
   items: ReadonlyArray<FiscalItem>,
-): Promise<IbsCbsSimplesDoPedido> {
+): Promise<EspelhoDoItem[]> {
   // A crédito 03 may reference only the whole nota (cStat 1042); a devolução
   // and a crédito 06 reference each item.
   const daNota = chNFeReferenciadasDe(bundle);
@@ -151,13 +166,7 @@ async function espelharOrigem(
     ? referenciasPelaNota(items, daNota, origens)
     : items.map((it) => it.dfeReferenciado);
 
-  const itens: Array<IbsCbsSimplesItem | null> = [];
-  for (const [i, it] of items.entries()) {
-    const r = espelhoDoItem(it, refs[i] ?? null, origens);
-    if ('motivo' in r) return recusa(`item ${i + 1}: ${r.motivo}`);
-    itens.push(r.item);
-  }
-  return { tipo: 'espelho', itens };
+  return items.map((it, i) => espelhoDoItem(it, refs[i] ?? null, origens));
 }
 
 /**
@@ -226,7 +235,7 @@ function espelhoDoItem(
   it: FiscalItem,
   ref: DfeReferenciadoEntrada | null,
   origens: ReadonlyMap<string, Origem>,
-): { readonly item: IbsCbsSimplesItem | null } | { readonly motivo: string } {
+): EspelhoDoItem {
   const origem = ref == null ? undefined : origens.get(ref.chaveAcesso);
   if (ref == null || origem === undefined) {
     return { motivo: 'falta a referência à nota de origem, de onde o IBS/CBS é copiado' };

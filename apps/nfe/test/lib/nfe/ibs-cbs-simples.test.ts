@@ -507,6 +507,26 @@ describe('a return mirrors the sale it refers to (NT 2026.005 §2.4)', () => {
     expect([...consultas, ...nunca.consultas]).toEqual([]);
   });
 
+  it('off, an item it cannot copy does not cost the others theirs', async () => {
+    const venda = await vendaAutorizada([item('A', 100), item('B', 1000)]);
+    const semXml = chaveDe('2703');
+    const pares = [
+      [item('A', 100, 1, refDe(venda.chave, 1)), item('B', 1000, 1, refDe(semXml, 1))],
+      // More than was sold.
+      [item('A', 100, 1, refDe(venda.chave, 1)), item('B', 1000, 9, refDe(venda.chave, 2))],
+    ];
+    for (const items of pares) {
+      const { fs } = fakeFs({ config: DESLIGADO, notas: [venda] });
+      const { nfeXml } = await gerar(devolucao, items, fs);
+      expect(tags(nfeXml, 'vCBSSN')).toEqual(['1.30', '1.30']); // item 1 and the total
+      expect(nfeXml.split('<IBSCBS>').length - 1).toBe(1);
+      expect(await errosXsd(nfeXml)).toEqual([]);
+      // With the switch on, the same return is refused, naming the item.
+      const ligada = fakeFs({ config: LIGADO, notas: [venda] });
+      expect(await falhaDe(devolucao, items, ligada.fs)).toContain('item 2: ');
+    }
+  });
+
   it('a partial return takes its share of the values', async () => {
     const venda = await vendaAutorizada([item('A', 100, 3)]);
     const { fs } = fakeFs({ config: LIGADO, notas: [venda] });
