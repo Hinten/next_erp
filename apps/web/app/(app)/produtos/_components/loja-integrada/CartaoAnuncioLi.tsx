@@ -141,7 +141,7 @@ function CartaoLidoLi({
   const travaRef = useRef(false);
   const [emVoo, setEmVoo] = useState<AcaoDoCartaoLi | null>(null);
   const [resultado, setResultado] = useState<ResultadoDoCliqueLi | null>(null);
-  // `confirmada` is closed too: the focus goes to the situation, for its button is off by then.
+  // `confirmada` is closed too: its button is off by then, so the focus goes to the situation.
   const [pausa, setPausa] = useState<'aberta' | 'confirmada' | null>(null);
   const [desvinculo, setDesvinculo] = useState<DesvinculoLi | null>(null);
 
@@ -365,7 +365,6 @@ function CartaoLidoLi({
         onClose={() => setPausa(null)}
         title="Pausar na Loja Integrada?"
         centered
-        returnFocus={pausa !== 'confirmada'}
         onExitTransitionEnd={() => {
           if (pausa === 'confirmada') situacaoRef.current?.focus();
         }}

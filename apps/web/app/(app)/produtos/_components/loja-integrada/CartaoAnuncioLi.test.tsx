@@ -157,6 +157,16 @@ async function pedirPausa() {
   return { dialogo, confirmar: within(dialogo).getByRole('button', { name: 'Pausar' }) };
 }
 
+/** One more good read, asked for by hand, from its start to its end. */
+async function atualizar(lida = cartao()) {
+  const leitura = adiada<RespostaAnuncioLi>();
+  anuncio.mockReturnValueOnce(leitura.promessa);
+  fireEvent.click(botao('Atualizar'));
+  await waitFor(() => expect(desligado('Atualizar')).toBe(true));
+  leitura.resolver(lida);
+  await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+}
+
 /** From here on every read of the card fails. */
 const cairLeitura = () => anuncio.mockRejectedValue(new LojaIntegradaClientNetworkError());
 const VELHOS = 'Não foi possível atualizar. Os dados abaixo podem estar velhos.';
@@ -310,6 +320,10 @@ describe('what the card says', () => {
       { estado: erro, acao: enviar, codigo: CODIGO_ANUNCIO_LI.criacaoIncerta, mensagem: INCERTA },
     ],
     [
+      'when that end came with no sentence',
+      { estado: erro, acao: enviar, codigo: CODIGO_ANUNCIO_LI.criacaoIncerta, mensagem: null },
+    ],
+    [
       'when that end is not printed: the product was unlinked since',
       {
         estado: erro,
@@ -408,6 +422,7 @@ describe('the links', () => {
   it('a link with a problem opens the list by itself, and the person can close it', async () => {
     await abrir({ vinculos: [vinculadoLi(PAI_LI, 500), vinculoComProblemaLi(FILHO_LI)] });
     expect(situacao().textContent).toContain('O vínculo de Camisa Exemplo M tem um problema.');
+    expect(screen.getByText('1 de 2 itens vinculados')).toBeDefined();
     expect(linhas()[1]).toEqual(['Camisa Exemplo M', 'SKU-A-M', 'Vínculo com problema']);
     fireEvent.click(botao('Esconder itens'));
     expect(screen.queryByRole('table')).toBeNull();
@@ -530,9 +545,12 @@ describe('Pausar', () => {
     await abrir();
     botao('Pausar').focus();
     const { dialogo } = await pedirPausa();
+    const naSituacao = vi.spyOn(situacao(), 'focus');
     fireEvent.click(within(dialogo).getByRole('button', { name: 'Cancelar' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(botao('Pausar')));
+    // Not even on the way: with a closing animation that would be the last one.
+    expect(naSituacao).not.toHaveBeenCalled();
     expect(mudarStatusAnuncio).not.toHaveBeenCalled();
   });
 
@@ -666,9 +684,7 @@ describe('the end of a click', () => {
     expect(anuncio).toHaveBeenCalledTimes(2);
 
     // A good read does not take a refusal away; the next click does.
-    fireEvent.click(botao('Atualizar'));
-    await waitFor(() => expect(anuncio).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+    await atualizar();
     expect(resultado().textContent).toBe(texto);
     mudarStatusAnuncio.mockReturnValue(adiada<RespostaAnuncioStatusLi>().promessa);
     fireEvent.click(botao('Reativar'));
@@ -678,6 +694,10 @@ describe('the end of a click', () => {
   it.each<[string, Resposta]>([
     ['no answer', new LojaIntegradaClientNetworkError()],
     ['a 5xx nobody owns', new LojaIntegradaClientHttpError('Erro interno.', 500, null)],
+    [
+      'a 5xx whose code leaves room for a job',
+      new LojaIntegradaClientHttpError('Frase.', 503, CODIGO_ERRO_LI.anuncioNaoIniciado),
+    ],
     ['a row that says so itself', linha({ resultado: falha, motivo: 'sem-confirmacao' })],
     ['a 200 with no row', { ...linha(), listings: [] }],
   ])('%s: a doubt, until the next good read', async (_caso, resposta) => {
@@ -801,6 +821,15 @@ describe('Desvincular', () => {
     }
   });
 
+  it('while another click is in flight both wait too', async () => {
+    await abrir();
+    fireEvent.click(botao('Ver itens'));
+    mudarStatusAnuncio.mockReturnValue(adiada<RespostaAnuncioStatusLi>().promessa);
+    expect(['Desvincular produto', DA_VARIACAO].map(desligado)).toEqual([false, false]);
+    fireEvent.click(botao('Reativar'));
+    expect(['Desvincular produto', DA_VARIACAO].map(desligado)).toEqual([true, true]);
+  });
+
   it('nothing linked: no button', async () => {
     await abrir({ vinculos: [semVinculoLi(PAI_LI)] });
     expect(screen.queryByRole('button', { name: /^Desvincular/ })).toBeNull();
@@ -855,9 +884,8 @@ describe('Desvincular', () => {
     fireEvent.click(confirmar);
 
     // Open until its answer: neither Cancelar nor Escape closes it.
-    expect(within(dialogo).getByRole('button', { name: 'Cancelar' }).hasAttribute('disabled')).toBe(
-      true,
-    );
+    const cancelar = within(dialogo).getByRole('button', { name: 'Cancelar' });
+    expect([cancelar, confirmar].map((b) => b.hasAttribute('disabled'))).toEqual([true, true]);
     fireEvent.keyDown(dialogo, { key: 'Escape' });
     expect(screen.getByRole('dialog')).toBe(dialogo);
     expect(['Pausar', 'Reativar', 'Atualizar'].map(desligado)).toEqual([true, true, true]);
@@ -875,6 +903,10 @@ describe('Desvincular', () => {
       [{ contaId: 'conta-1', produtoId: PAI_LI, alvo: 'familia' }],
     ]);
     expect(anuncio).toHaveBeenCalledTimes(2);
+
+    // An answer, not a doubt: the next read leaves it there.
+    await atualizar();
+    expect(resultado().textContent).toContain('Produto desvinculado.');
   });
 
   it('one variation: sends that one alone', async () => {
@@ -965,18 +997,22 @@ describe('Desvincular', () => {
 
   it('a lost answer closes the dialog and is a doubt until the next good read', async () => {
     await abrir();
+    botao('Desvincular produto').focus();
     desvincularAnuncio.mockRejectedValue(new LojaIntegradaClientNetworkError());
     fireEvent.click((await pedir()).confirmar);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // The button is still there and on, yet nothing brings the focus back to it, not even later.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(desligado('Desvincular produto')).toBe(false);
+    expect(document.activeElement).toBe(situacao());
     expect(resultado().textContent).toBe(
       'Não foi possível confirmar: parte dos vínculos pode ter sido removida. Veja os itens; ' +
         'repetir é seguro.',
     );
     expect(within(resultado()).getByRole('alert').getAttribute('style')).toContain('orange');
     expect(anuncio).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(desligado('Atualizar')).toBe(false));
-    fireEvent.click(botao('Atualizar'));
-    await waitFor(() => expect(resultado().textContent).toBe(''));
+    await atualizar();
+    expect(resultado().textContent).toBe('');
   });
 
   it('nothing was left to unlink', async () => {
