@@ -60,13 +60,18 @@ export function ehNovoLi(tipo: string): boolean {
   return tipo === NOVO;
 }
 
+/** Linked to one product of the store. */
+export function ehVinculadoLi(tipo: string): boolean {
+  return tipo === VINCULADO;
+}
+
 /** Linked to something no job can act on: every `tipo` but the two good ones. */
 export function temProblemaLi(tipo: string): boolean {
-  return tipo !== NOVO && tipo !== VINCULADO;
+  return !ehNovoLi(tipo) && !ehVinculadoLi(tipo);
 }
 
 /** The main product's link: the first of the list. */
-function principalLi(card: RespostaAnuncioLi): VinculoDoCartaoLi {
+export function principalLi(card: RespostaAnuncioLi): VinculoDoCartaoLi {
   return card.vinculos[0] ?? { produtoId: '', tipo: NOVO, idLi: null, removido: false };
 }
 
@@ -81,6 +86,8 @@ export interface SituacaoDoCartaoLi {
   readonly texto: string | null;
   /** The list of items holds what to fix. */
   readonly abreItens: boolean;
+  /** The card's own `mensagem`, `problemas` and `avisos` are still about this product. */
+  readonly mostraProblemas: boolean;
 }
 
 interface PalavrasDaAcaoLi {
@@ -146,7 +153,7 @@ function situacao(
   texto: string | null = null,
   abreItens = false,
 ): SituacaoDoCartaoLi {
-  return { selo, cor, texto, abreItens };
+  return { selo, cor, texto, abreItens, mostraProblemas: true };
 }
 
 const frases = (...partes: readonly (string | null)[]) =>
@@ -194,7 +201,8 @@ function situacaoParadaLi(
       'Terminou em modo de teste: há mudanças que não foram gravadas na loja. Veja os avisos.';
     return situacao('Teste terminado', 'gray', frases(texto, pausa));
   }
-  if (novo) return situacao('Sem vínculo', 'gray');
+  // Whatever is stored dates from before the unlink.
+  if (novo) return { ...situacao('Sem vínculo', 'gray'), mostraProblemas: false };
   if (principal.removido) {
     return situacao(
       'Na lixeira da loja',
@@ -230,15 +238,15 @@ function situacaoParadaLi(
 
 /**
  * How this product stands in this store, in one badge and one text. `rotulo` names a variation. The
- * reason of a failure is not here: the card prints the backend's own `mensagem`, `problemas` and
- * `avisos` below.
+ * reason of a failure is not here: with `mostraProblemas`, the card prints the backend's own
+ * sentences below.
  */
 export function situacaoDoCartaoLi(
   card: RespostaAnuncioLi,
   rotulo: (produtoId: string) => string,
 ): SituacaoDoCartaoLi {
   if (card.codigo === CODIGO_ANUNCIO_ILEGIVEL_LI) {
-    return situacao('Registro ilegível', 'red', card.mensagem);
+    return { ...situacao('Registro ilegível', 'red', card.mensagem), mostraProblemas: false };
   }
   if (card.emAndamento) {
     const palavras = PALAVRAS_DA_ACAO.get(card.acao ?? '') ?? DE_OUTRA_ACAO;

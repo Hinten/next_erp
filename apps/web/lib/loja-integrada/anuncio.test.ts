@@ -7,9 +7,17 @@ import {
   ESTADO_ANUNCIO_LI,
   MENSAGEM_INICIO_ANUNCIO_LI,
   MODO_LI,
-  respostaAnuncioLiSchema,
   type RespostaAnuncioLi,
 } from '@delfrance/schemas';
+
+import {
+  FILHO_LI as FILHO,
+  PAI_LI as PAI,
+  respostaAnuncioLiFalsa as cartao,
+  semVinculoLi as semLink,
+  vinculadoLi as ligado,
+  vinculoComProblemaLi as quebrado,
+} from '@/lib/testing/respostaAnuncioLiFalsa';
 
 import {
   acaoVisivelLi,
@@ -17,6 +25,7 @@ import {
   cartaoComStatusIniciadoLi,
   CODIGOS_CERTOS_ANUNCIO_LI,
   ehNovoLi,
+  ehVinculadoLi,
   intervaloDoCartaoLi,
   MENSAGEM_ANUNCIOS_DESLIGADOS_LI,
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
@@ -40,61 +49,7 @@ import { classificarFalhaLi } from './erros';
  * leaves this file, for nothing here makes one.
  */
 
-type Vinculo = RespostaAnuncioLi['vinculos'][number];
-
-const PAI = 'prod-pai';
-const FILHO = 'prod-filho-1';
-
-const ligado = (produtoId: string, idLi: number, removido = false): Vinculo => ({
-  produtoId,
-  tipo: 'vinculado',
-  idLi,
-  removido,
-});
-const semLink = (produtoId: string): Vinculo => ({
-  produtoId,
-  tipo: 'novo',
-  idLi: null,
-  removido: false,
-});
-const quebrado = (produtoId: string, tipo = 'dois-ids'): Vinculo => ({
-  produtoId,
-  tipo,
-  idLi: null,
-  removido: false,
-});
-
-const LIGADOS = [ligado(PAI, 500), ligado(FILHO, 501)];
 const NENHUM = [semLink(PAI), semLink(FILHO)];
-
-/** A linked product nothing ran on: every test says what differs. Parsed, so a typo is an error. */
-function cartao(over: Partial<RespostaAnuncioLi> = {}): RespostaAnuncioLi {
-  return respostaAnuncioLiSchema.parse({
-    modo: MODO_LI.on,
-    chaveCanario: null,
-    emAndamento: false,
-    estado: null,
-    acao: null,
-    codigo: null,
-    codigoDe: null,
-    mensagem: null,
-    problemas: [],
-    avisos: [],
-    progresso: null,
-    pausado: false,
-    primeiraTerminada: true,
-    skuIncerto: null,
-    ficha: { categorias: null, marca: null, destaque: null, usado: null, descricao: null },
-    fichaEm: null,
-    url: null,
-    atualizadoEm: null,
-    vinculos: LIGADOS,
-    fotosErp: 0,
-    descricaoErp: null,
-    tabela: { tipo: 'sem-tabela', texto: null },
-    ...over,
-  });
-}
 
 const { enviar, pausar, reativar } = ACAO_ANUNCIO_LI;
 const { executando, erro, simulado, concluido, rascunho } = ESTADO_ANUNCIO_LI;
@@ -127,13 +82,18 @@ describe('modoAbertoLi', () => {
 
 describe('a link’s word', () => {
   it.each([
-    ['novo', true, false],
-    ['vinculado', false, false],
-    ['dois-ids', false, true],
-    ['id-ilegivel', false, true],
-    ['palavra-nova', false, true],
-  ])('%s ⇒ no link: %s, a problem: %s', (tipo, novo, problema) => {
-    expect({ novo: ehNovoLi(tipo), problema: temProblemaLi(tipo) }).toEqual({ novo, problema });
+    ['novo', 'novo'],
+    ['vinculado', 'vinculado'],
+    ['dois-ids', 'problema'],
+    ['id-ilegivel', 'problema'],
+    ['palavra-nova', 'problema'],
+  ])('%s ⇒ %s, and nothing else', (tipo, esperado) => {
+    const lido = {
+      novo: ehNovoLi(tipo),
+      vinculado: ehVinculadoLi(tipo),
+      problema: temProblemaLi(tipo),
+    };
+    expect(lido).toEqual({ novo: false, vinculado: false, problema: false, [esperado]: true });
   });
 });
 
@@ -419,7 +379,10 @@ describe('situacaoDoCartaoLi', () => {
     ['linked by the import, never sent', {}, 'Vinculado', 'gray', EXISTE],
     ['only the card was saved', { estado: rascunho, acao: enviar }, 'Vinculado', 'gray', EXISTE],
   ])('%s', (_caso, over, selo, cor, texto, abreItens = false) => {
-    expect(situacaoDoCartaoLi(cartao(over), rotulo)).toEqual({ selo, cor, texto, abreItens });
+    // Two badges hide what is stored: one says it itself, the other's link is gone.
+    const mostraProblemas = !['Registro ilegível', 'Sem vínculo'].includes(selo);
+    const esperado = { selo, cor, texto, abreItens, mostraProblemas };
+    expect(situacaoDoCartaoLi(cartao(over), rotulo)).toEqual(esperado);
   });
 });
 

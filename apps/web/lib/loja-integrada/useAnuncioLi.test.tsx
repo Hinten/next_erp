@@ -2,10 +2,11 @@ import { Activity, type ReactNode } from 'react';
 import { act, render } from '@testing-library/react';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACAO_ANUNCIO_LI, MODO_LI, type RespostaAnuncioLi } from '@delfrance/schemas';
+import { ACAO_ANUNCIO_LI, type RespostaAnuncioLi } from '@delfrance/schemas';
 
 import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
+import { respostaAnuncioLiFalsa } from '@/lib/testing/respostaAnuncioLiFalsa';
 
 import { INTERVALO_CARTAO_LI_MS } from './anuncio';
 import {
@@ -28,30 +29,8 @@ vi.mock('./client', async (importActual) => ({
 }));
 
 /** `n` tells one answer from another. */
-const cartao = (n: number, emAndamento = false): RespostaAnuncioLi => ({
-  modo: MODO_LI.on,
-  chaveCanario: null,
-  emAndamento,
-  estado: null,
-  acao: null,
-  codigo: null,
-  codigoDe: null,
-  mensagem: `Resposta ${String(n)}.`,
-  problemas: [],
-  avisos: [],
-  progresso: null,
-  pausado: false,
-  primeiraTerminada: true,
-  skuIncerto: null,
-  ficha: { categorias: null, marca: null, destaque: null, usado: null, descricao: null },
-  fichaEm: null,
-  url: null,
-  atualizadoEm: null,
-  vinculos: [],
-  fotosErp: 0,
-  descricaoErp: null,
-  tabela: { tipo: 'sem-tabela', texto: null },
-});
+const cartao = (n: number, emAndamento = false): RespostaAnuncioLi =>
+  respostaAnuncioLiFalsa({ emAndamento, mensagem: `Resposta ${String(n)}.` });
 
 interface Pedido {
   readonly ids: readonly [string, string];
