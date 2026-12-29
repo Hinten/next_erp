@@ -142,6 +142,24 @@ describe('rows with one id', () => {
     expect(lido(novo, velho)).toEqual([[false, 'Do this.']]);
   });
 
+  it('have the highest level of those that still count, and keep every answer', () => {
+    const dela = (nivel: 'erro' | 'aviso', superado: boolean) =>
+      linha(T.amazon, { nivel, superado, amazon: [resposta(nivel, `${nivel} ${superado}`)] });
+    const lido = (...listas: ProblemaFichaAmazon[]) =>
+      juntarProblemasAmazon(listas).map((r) => [r.nivel, r.superado, r.amazon.length]);
+    const [erroVelho, avisoVelho] = [dela('erro', true), dela('aviso', true)];
+    const [erroNovo, avisoNovo] = [dela('erro', false), dela('aviso', false)];
+    // An old error says nothing beside a warning that still counts, in any order.
+    expect(lido(erroVelho, avisoNovo)).toEqual([['aviso', false, 2]]);
+    expect(lido(avisoNovo, erroVelho)).toEqual([['aviso', false, 2]]);
+    expect(lido(erroVelho, avisoNovo, avisoVelho)).toEqual([['aviso', false, 3]]);
+    // NEAR-MISS: with an error that still counts it is an error, and all old ones keep the highest.
+    expect(lido(avisoVelho, erroNovo)).toEqual([['erro', false, 2]]);
+    expect(lido(erroVelho, avisoNovo, erroNovo)).toEqual([['erro', false, 3]]);
+    expect(lido(avisoVelho, erroVelho)).toEqual([['erro', true, 2]]);
+    expect(lido(erroVelho, avisoVelho)).toEqual([['erro', true, 2]]);
+  });
+
   it('say every listing that has it, each once', () => {
     const doisTemas = ['f2', 'f1', 'f2'].map((dela) => ({ ...doTema('erro'), chaves: [dela] }));
     expect(juntarProblemasAmazon(doisTemas)).toMatchObject([{ chave: null, chaves: ['f2', 'f1'] }]);
