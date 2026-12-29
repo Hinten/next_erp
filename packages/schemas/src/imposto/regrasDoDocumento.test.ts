@@ -17,7 +17,13 @@ import {
   type RegraDocumento,
 } from './regrasDoDocumento';
 import { dvChaveAcesso } from '../chaveAcesso';
-import { TP_NF_CREDITO, TP_NF_DEBITO, type TpNFDebito } from '../operacao';
+import {
+  TP_NF_CREDITO,
+  TP_NF_DEBITO,
+  tpNFCreditoSchema,
+  tpNFDebitoSchema,
+  type TpNFDebito,
+} from '../operacao';
 
 /** Same 43 leading characters, recomputed check digit. */
 const comDv = (c43: string) => `${c43}${dvChaveAcesso(c43)}`;
@@ -605,6 +611,64 @@ describe('violacoesDoDocumento — nota de crédito/débito policy', () => {
     ).toEqual([REGRA_DOCUMENTO.notaAjusteSemReformaTributaria]);
     // Near-miss: a normal nota with the RTC off is none of its business.
     expect(regras({ emitRtc: false, itens: [ITEM_IBSCBS] })).toEqual([]);
+  });
+
+  it('crédito 03/04/06 go out with the Reforma Tributária off (Ajuste SINIEF 49/2025)', () => {
+    // As a Simples Nacional filial emits them: no IBS/CBS configured anywhere.
+    const semRtc = (e: Partial<EntradaRegrasDocumento>) =>
+      regras({ ...CREDITO, emitRtc: false, anoEmissao: 2027, mesEmissao: 1, ...e });
+    const itemSemIbsCbs = { nItem: 1, dfeReferenciado: null, cClassTrib: null };
+    for (const tpNFCredito of [TP_NF_CREDITO.retornoRecusaTotal, TP_NF_CREDITO.reducaoValores]) {
+      expect(
+        semRtc({ tpNFCredito, chNFeReferenciadas: [CHAVE_A], itens: [itemSemIbsCbs] }),
+      ).toEqual([]);
+      // The rest of the rules still judge it: the origin nota is mandatory (254)
+      // and goes in the header, never on the item (1042).
+      expect(semRtc({ tpNFCredito, itens: [itemSemIbsCbs] })).toEqual([
+        REGRA_DOCUMENTO.creditoSemNFref,
+      ]);
+      expect(
+        semRtc({ tpNFCredito, itens: [{ ...itemSemIbsCbs, dfeReferenciado: ref(CHAVE_A) }] }),
+      ).toContain(REGRA_DOCUMENTO.refItemEmNotaDeCredito);
+    }
+    // 06 references the item instead (1038).
+    const parcial = { tpNFCredito: TP_NF_CREDITO.retornoRecusaParcial };
+    expect(
+      semRtc({ ...parcial, itens: [{ ...itemSemIbsCbs, dfeReferenciado: ref(CHAVE_A) }] }),
+    ).toEqual([]);
+    expect(semRtc({ ...parcial, itens: [itemSemIbsCbs] })).toEqual([
+      REGRA_DOCUMENTO.refItemAusente,
+    ]);
+  });
+
+  it('every other tipo still needs the Reforma Tributária on', () => {
+    // Each finalidade has its own rule: only the crédito one names 03/04/06.
+    const recusada = (e: Partial<EntradaRegrasDocumento>) =>
+      regras({ ...e, emitRtc: false, anoEmissao: 2030, itens: [ITEM_IBSCBS] }).includes(
+        e.finNFe === 5
+          ? REGRA_DOCUMENTO.notaCreditoSemReformaTributaria
+          : REGRA_DOCUMENTO.notaAjusteSemReformaTributaria,
+      );
+    expect(
+      tpNFCreditoSchema.options.filter((tp) => recusada({ ...CREDITO, tpNFCredito: tp })),
+    ).toEqual(['01', '02', '05']);
+    // 07 (perda em estoque) keeps its ICMS too, but owes gEstornoCred.
+    expect(
+      tpNFDebitoSchema.options.filter((tp) => !recusada({ ...DEBITO, tpNFDebito: tp })),
+    ).toEqual([]);
+    // Without a tipo nothing is known about the nota: refused as before.
+    expect(recusada({ ...CREDITO })).toBe(true);
+  });
+
+  it('with the Reforma Tributária ON, crédito 03 still needs IBS/CBS on every item', () => {
+    expect(
+      regras({
+        ...CREDITO,
+        tpNFCredito: TP_NF_CREDITO.retornoRecusaTotal,
+        chNFeReferenciadas: [CHAVE_A],
+        itens: [{ nItem: 1, dfeReferenciado: null, cClassTrib: null }],
+      }),
+    ).toEqual([REGRA_DOCUMENTO.notaAjusteItemSemIbsCbs]);
   });
 
   it('refuses exactly crédito 02 (ZFM) and 05 (sucessão) — every other tipo is emitted', () => {
