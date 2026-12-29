@@ -177,6 +177,7 @@
  * read-and-write call here — not even in a comment (`estrutura.test.ts`).
  */
 import type { Firestore, Timestamp } from 'firebase-admin/firestore';
+import { ZodError } from 'zod';
 import type { lerPrecosPorIdLi } from '@delfrance/integrations-loja-integrada';
 import {
   sincEstoqueLojaIntegradaCollection,
@@ -214,6 +215,12 @@ import {
 } from '../../importacao/agendadorImportacao';
 import type { EscritorLogLi } from '../../core/log';
 import type { AgendadorPrecoLi } from '../../preco/agendadorPreco';
+import {
+  type CamposAndamentoPrecoLi,
+  LINHA_ANDAMENTO_NAO_SALVO_LI,
+  anotarAtualizacaoPrecoLi,
+  escritaDoAndamentoPrecoLi,
+} from '../../preco/andamentoPrecoLi';
 import { FORMA_PROMO_LIMPA_ENV_LI } from '../../preco/configPrecoLi';
 import type { AgendadorEstoqueLi } from '../agendadorEstoque';
 import { TETO_ESTOQUE_ENV_LI } from '../configEstoqueLi';
@@ -296,6 +303,7 @@ import {
   falhaContidaDoPrecoLi,
 } from './paginaErpReconcile';
 import { PaisPrecoReconcileLi } from './paisPrecoReconcile';
+import { progressoDoPedidoPrecoLi } from './progressoPedidoPreco';
 import {
   type EstadoContaReconcileLi,
   carregarEstadosReconcileLi,
@@ -566,7 +574,7 @@ async function precoDaTomadaLi(
 /**
  * The take's price lines (module header of the price arm), once the take LANDED. A requested conta
  * the run does not price is a lost request — said so only with the price arm active: an inactive
- * one already wrote that line.
+ * one already wrote that line. `true` when the run serves the task's request.
  */
 function registrarTomadaDePrecoLi(
   deps: DepsReconcileEstoqueLi,
@@ -574,7 +582,7 @@ function registrarTomadaDePrecoLi(
   armas: ArmasDoSliceLi,
   doRun: ContasDoRunLi,
   preco: PrecoDaTomadaLi | null,
-): void {
+): boolean {
   const ids = { execucaoId: tarefa.execucaoId, seq: tarefa.seq };
   const pedido = tarefa.precoSolicitado ?? null;
   if (pedido !== null && !doRun.raizes.some((r) => r.contaId === pedido.contaId)) {
@@ -589,7 +597,7 @@ function registrarTomadaDePrecoLi(
         : {}),
     });
   }
-  if (!armas.preco.ativa || preco === null) return;
+  if (!armas.preco.ativa || preco === null) return false;
   if (armas.estoque.valvula.modo !== MODO_LI.off && armas.estoque.teto === null) {
     deps.logger.error(`${TAG} teto de estoque ilegível — o estoque fica fora desta execução`, {
       ...ids,
@@ -622,6 +630,27 @@ function registrarTomadaDePrecoLi(
       });
     }
   }
+  return pedido !== null && precificadas.has(pedido.contaId);
+}
+
+/**
+ * One write of the progress of this task's "Atualizar preços" request, for its screen
+ * (`preco/andamentoPrecoLi.ts`): contained, and nothing at all without a request.
+ */
+async function anotarPedidoDePrecoLi(
+  db: Firestore,
+  deps: DepsReconcileEstoqueLi,
+  pedido: { readonly execucaoId: string; readonly contaId: string | null },
+  campos: CamposAndamentoPrecoLi,
+): Promise<void> {
+  const { execucaoId, contaId } = pedido;
+  if (contaId === null) return;
+  await anotarAtualizacaoPrecoLi(db, { execucaoId, contaId }, campos, {
+    agoraMs: deps.agoraMs(),
+    avisar: (msg, meta) => {
+      deps.logger.warn(msg, meta);
+    },
+  });
 }
 
 /** The context of the slice the last-attempt rule needs (module header, "Failures"). */
@@ -696,6 +725,10 @@ export async function despacharReconcileEstoqueLi(
   if (!lida.success) return { kind: 'payload-invalido' };
   const tarefa = lida.data;
   const ids = { execucaoId: tarefa.execucaoId, seq: tarefa.seq };
+  const pedido = {
+    execucaoId: tarefa.execucaoId,
+    contaId: tarefa.precoSolicitado?.contaId ?? null,
+  };
 
   // 2. Both valves (`armasReconcile.ts`): both `off` ⇒ nothing. Zero reads.
   const armas = lerArmasDoSliceLi(deps.ambiente);
@@ -712,6 +745,9 @@ export async function despacharReconcileEstoqueLi(
       CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.precoInativo,
       null,
     );
+    await anotarPedidoDePrecoLi(db, deps, pedido, {
+      descarteCausa: CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.precoInativo,
+    });
   }
   if (valvula.modo === MODO_LI.off && armas.preco.valvula.modo === MODO_LI.off) {
     return { kind: 'desligado' };
@@ -769,6 +805,14 @@ export async function despacharReconcileEstoqueLi(
             emCurso,
             ...(mesmoPedido ? { mesmoPedido: true } : {}),
           });
+        }
+        if (perdido) {
+          await anotarPedidoDePrecoLi(db, deps, pedido, {
+            descarteCausa: CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.outraExecucao,
+            descarteEmCurso: emCurso,
+          });
+        } else if (mesmoPedido) {
+          await anotarPedidoDePrecoLi(db, deps, pedido, { atendidaPorExecucaoId: emCurso });
         }
         return { kind: 'ocupado' };
       }
@@ -841,6 +885,9 @@ export async function despacharReconcileEstoqueLi(
               CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.contaForaDaExecucao,
               null,
             );
+            await anotarPedidoDePrecoLi(db, deps, pedido, {
+              descarteCausa: CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.contaForaDaExecucao,
+            });
           }
           return { kind: 'sem-contas' };
         }
@@ -850,7 +897,17 @@ export async function despacharReconcileEstoqueLi(
           contas: raizes.length,
           ...(armas.preco.ativa ? { precificadas: preco?.raizes.length ?? 0 } : {}),
         });
-        registrarTomadaDePrecoLi(deps, tarefa, armas, doRun, preco);
+        const servido = registrarTomadaDePrecoLi(deps, tarefa, armas, doRun, preco);
+        if (armas.preco.ativa) {
+          await anotarPedidoDePrecoLi(
+            db,
+            deps,
+            pedido,
+            servido
+              ? { iniciadaEmMs: runDoEstado(estado).iniciadoEmMs ?? null }
+              : { descarteCausa: CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.contaForaDaExecucao },
+          );
+        }
         break;
       }
     }
@@ -949,8 +1006,19 @@ async function soltarNaUltimaTentativaLi(
     ...(pedido === null ? {} : { precoSolicitadoConta: pedido.contaId }),
     ...meta,
   });
+  await anotarFalhaDoPedidoLi(db, deps, tarefa.execucaoId, pedido?.contaId ?? null);
   await pedirRevisaoLi(run.contadores, tarefa, deps);
   return true;
+}
+
+/** The run was released before its end: its "Atualizar preços" request, when it has one, stops here. */
+async function anotarFalhaDoPedidoLi(
+  db: Firestore,
+  deps: DepsReconcileEstoqueLi,
+  execucaoId: string,
+  contaId: string | null,
+): Promise<void> {
+  await anotarPedidoDePrecoLi(db, deps, { execucaoId, contaId }, { falhouEmMs: deps.agoraMs() });
 }
 
 /** A hand-off of the run at `seq` failed transiently on the queue's LAST attempt: released. */
@@ -1346,6 +1414,38 @@ async function executarSliceLi(
     ...(candidatos.sujo ? { candidatos: candidatos.lista() } : {}),
     ...(escreveFasePreco ? { fasePreco } : {}),
   });
+  /**
+   * The progress of the run's "Atualizar preços" request (`progressoPedidoPreco.ts`), one more write
+   * of the checkpoint's LAST batch: so it says what the run document says, and a slice that lost the
+   * lease says nothing. `null` for every run with no request: it writes exactly what it did.
+   */
+  const pedidoDoRun = escreveFasePreco ? precoSolicitadoDoRunLi(run) : null;
+  const escritaDoPedido = (): EscritaSincLi | null => {
+    if (pedidoDoRun === null) return null;
+    const agoraMs = deps.agoraMs();
+    const doPedido = { execucaoId: tarefa.execucaoId, contaId: pedidoDoRun.contaId };
+    const progresso = progressoDoPedidoPrecoLi({
+      fase,
+      fasePreco,
+      final,
+      comPreco,
+      modo: armas.preco.valvula.modo,
+      iniciadaEmMs: run.iniciadoEmMs,
+      vinculosLidos: contadores['vinculosLidos'] ?? 0,
+      estado: estadosPreco.get(pedidoDoRun.contaId),
+      ultimoEnvioPrevistoMs: filaPreco?.ultimoEnvioPrevistoMs ?? null,
+      agoraMs,
+    });
+    try {
+      const escrita = escritaDoAndamentoPrecoLi(db, doPedido, progresso, agoraMs);
+      return escrita === null ? null : { tipo: 'mesclar', ...escrita };
+    } catch (err) {
+      // A progress this schema refuses costs the screen one update, never the checkpoint.
+      if (!(err instanceof ZodError)) throw err;
+      deps.logger.warn(LINHA_ANDAMENTO_NAO_SALVO_LI, { ...doPedido, erro: 'ZodError' });
+      return null;
+    }
+  };
   /** Every per-conta state the slice holds: what its batches write. */
   const fontes = (): EstadoQueGravaLi[] => [...estados.values(), ...estadosPreco.values()];
   /**
@@ -1386,13 +1486,17 @@ async function executarSliceLi(
       );
     });
     const precos = [...estadosPreco.values()];
+    const progressoDoPedido = escritaDoPedido();
     return {
       divisiveis: [
         ...[...estados.values()].flatMap((e) => e.escritas()),
         ...precos.flatMap((e) => e.escritasDosBaldes()),
         ...doFim,
       ],
-      finais: precos.flatMap((e) => e.escritasDaRaiz()),
+      finais: [
+        ...precos.flatMap((e) => e.escritasDaRaiz()),
+        ...(progressoDoPedido === null ? [] : [progressoDoPedido]),
+      ],
     };
   };
   /** After the stock arm's phases (or in their place): the price arm, or the end. */
@@ -2156,6 +2260,8 @@ async function passarAdiante(
       execucaoId: tarefa.execucaoId,
       seq,
     });
+    const pedido = precoSolicitadoDoRunLi(runDoEstado(estado));
+    await anotarFalhaDoPedidoLi(db, deps, tarefa.execucaoId, pedido?.contaId ?? null);
     return { kind: 'tarefas-desligadas' };
   }
   return { kind: 'continua', fase, seq, ...(fasePreco === null ? {} : { fasePreco }) };

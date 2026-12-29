@@ -235,6 +235,18 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
   },
   {
     collectionGroup: 'resultadosPrecoLojaIntegrada',
-    motivo: 'Loja Integrada price queue: the result of each manual price send, 30 days after it.',
+    motivo:
+      'Loja Integrada price queue: the result of each manual or "Atualizar preços" price send, ' +
+      '30 days after it.',
+  },
+  {
+    collectionGroup: 'atualizacoesPrecoLojaIntegrada',
+    motivo:
+      'Loja Integrada "Atualizar preços": each request\'s progress, 30 days after its last write.',
+  },
+  {
+    collectionGroup: 'contagensEnvioPrecoLojaIntegrada',
+    motivo:
+      'Loja Integrada "Atualizar preços": each run\'s send counter, 30 days after its last send.',
   },
 ];

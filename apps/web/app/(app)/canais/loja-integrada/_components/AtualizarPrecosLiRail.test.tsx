@@ -7,19 +7,24 @@
  *
  * The client is a `lojaIntegradaClientFalso`, so a call the rail should not make
  * rejects naming itself. The error classes and the copy are the REAL ones. The
- * ids are obviously fake.
+ * ids are obviously fake. What each card says as its run advances is
+ * `CartaoAtualizacaoPrecoLi.test.tsx`; here the status route answers "nothing
+ * recorded yet" unless a test says otherwise.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CODIGO_ERRO_LI,
   INTEGRACAO_TIPO,
   integracaoSchema,
+  type RespostaAndamentoAtualizacaoPrecoLi,
   type RespostaAtualizacaoPrecoLi,
 } from '@delfrance/schemas';
 
 import type { EstadoBackendLojaIntegrada } from '@/lib/loja-integrada/client';
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
+import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
@@ -31,11 +36,14 @@ vi.mock('@/lib/loja-integrada/client', async (importActual) => ({
   useBackendLojaIntegrada: () => h.backend,
 }));
 
-const { useAtualizarPrecosLiAction, ID_ACAO_ATUALIZAR_PRECOS_LI } =
-  await import('./useAtualizarPrecosLiAction');
+const {
+  useAtualizarPrecosLiAction,
+  ID_ACAO_ATUALIZAR_PRECOS_LI,
+  CHAVE_RECIBOS_ATUALIZACAO_PRECO_LI,
+} = await import('./useAtualizarPrecosLiAction');
 const { AtualizarPrecosLiDialog } = await import('./AtualizarPrecosLiDialog');
-const { RecibosAtualizacaoPrecoLi, NOTA_RESULTADO_ATUALIZACAO_PRECO_LI, horaDoRecibo } =
-  await import('./RecibosAtualizacaoPrecoLi');
+const { RecibosAtualizacaoPrecoLi } = await import('./RecibosAtualizacaoPrecoLi');
+const { NOTA_RESULTADO_ATUALIZACAO_PRECO_LI } = await import('./CartaoAtualizacaoPrecoLi');
 const { LojaIntegradaClientHttpError, LojaIntegradaClientNetworkError } =
   await import('@/lib/loja-integrada/client');
 
@@ -79,10 +87,15 @@ function adiada<T>() {
   return { promessa, resolver };
 }
 
+const andamentoPrecos =
+  vi.fn<
+    (contaId: string, execucaoId: string | null) => Promise<RespostaAndamentoAtualizacaoPrecoLi>
+  >();
+
 function comAtualizar(atualizar: Atualizar) {
   const espia = vi.fn(atualizar);
   const estado: EstadoBackendLojaIntegrada = {
-    client: lojaIntegradaClientFalso({ atualizarPrecos: espia }),
+    client: lojaIntegradaClientFalso({ atualizarPrecos: espia, andamentoPrecos }),
     indisponivel: null,
   };
   h.backend = estado;
@@ -108,18 +121,26 @@ function Rail({ collapsed = false }: { collapsed?: boolean }) {
       <RecibosAtualizacaoPrecoLi
         collapsed={collapsed}
         recibos={state.recibos}
+        selecionadas={[]}
+        dispensados={state.dispensados}
         onDispensar={state.dispensar}
       />
     </>
   );
 }
 
-const montar = (collapsed = false) =>
-  render(
+const arvore = (cliente: QueryClient, collapsed = false) => (
+  <QueryClientProvider client={cliente}>
     <MantineTestProvider>
       <Rail collapsed={collapsed} />
-    </MantineTestProvider>,
-  );
+    </MantineTestProvider>
+  </QueryClientProvider>
+);
+const montar = () => {
+  const cliente = new QueryClient();
+  const tela = render(arvore(cliente));
+  return { ...tela, recolher: () => tela.rerender(arvore(cliente, true)) };
+};
 
 const dialogo = () => screen.queryByRole('dialog', { name: TITULO });
 const confirmar = () => screen.getByRole<HTMLButtonElement>('button', { name: CONFIRMAR });
@@ -135,6 +156,8 @@ async function clicar(alvo: HTMLElement) {
 }
 
 beforeEach(() => {
+  window.sessionStorage.clear();
+  andamentoPrecos.mockReset().mockResolvedValue({ atualizacao: null });
   comAtualizar(() => Promise.resolve(resposta()));
 });
 afterEach(() => {
@@ -181,9 +204,55 @@ describe('a 202', () => {
     expect(within(regiao!).getByText(FRASE_202)).not.toBeNull();
     expect(within(regiao!).getByText('Na fila')).not.toBeNull();
     expect(within(regiao!).getByText('Não baixa preços')).not.toBeNull();
-    expect(within(regiao!).getByText(`Pedida às ${horaDoRecibo(AGORA_MS)}`)).not.toBeNull();
-    expect(within(regiao!).getByText('estoque-reconcile-preco-falsa')).not.toBeNull();
-    expect(within(regiao!).getByText(NOTA_RESULTADO_ATUALIZACAO_PRECO_LI)).not.toBeNull();
+    expect(within(regiao!).getByText(`Pedida em ${formatarInstanteJob(AGORA_MS)}`)).not.toBeNull();
+    // It follows THAT run, by the id the 202 answered.
+    expect(andamentoPrecos.mock.calls.map(([conta, id]) => [conta, id])).toEqual([
+      ['conta-falsa-a', 'estoque-reconcile-preco-falsa'],
+    ]);
+    expect(within(regiao!).queryByText(NOTA_RESULTADO_ATUALIZACAO_PRECO_LI)).toBeNull();
+  });
+
+  it('⭐ a reload keeps following the same run; a dismissed one stays gone', async () => {
+    const primeira = montar();
+    fireEvent.click(screen.getByRole('button', { name: 'abrir A' }));
+    await clicar(confirmar());
+    primeira.unmount();
+    andamentoPrecos.mockClear();
+
+    const segunda = montar();
+    expect(within(recibos()!).getByText('Conta A')).not.toBeNull();
+    await waitFor(() =>
+      expect(andamentoPrecos.mock.calls[0]?.slice(0, 2)).toEqual([
+        'conta-falsa-a',
+        'estoque-reconcile-preco-falsa',
+      ]),
+    );
+    fireEvent.click(screen.getByRole('button', { name: `Dispensar ${TITULO} de Conta A` }));
+    expect(recibos()).toBeNull();
+    segunda.unmount();
+    montar();
+    expect(recibos()).toBeNull();
+  });
+
+  it.each([
+    ['text that is not JSON', '{'],
+    ['another shape', '{"a":1}'],
+  ])('a stored value that is %s is no receipt, never a crash', (_c, guardado) => {
+    window.sessionStorage.setItem(CHAVE_RECIBOS_ATUALIZACAO_PRECO_LI, guardado);
+    montar();
+    expect(recibos()).toBeNull();
+  });
+
+  it('⚠️ one malformed stored receipt never costs its siblings', () => {
+    window.sessionStorage.setItem(
+      CHAVE_RECIBOS_ATUALIZACAO_PRECO_LI,
+      JSON.stringify([
+        { conta: null },
+        { conta: { id: 'c', nome: 'Conta C' }, recebidoEmMs: AGORA_MS, resposta: resposta() },
+      ]),
+    );
+    montar();
+    expect(within(recibos()!).getByText('Conta C')).not.toBeNull();
   });
 
   it('the receipt reads the lowering choice from the ANSWER', async () => {
@@ -230,15 +299,11 @@ describe('a 202', () => {
   });
 
   it('NEAR MISS — the collapsed rail shows no receipt', async () => {
-    const { rerender } = montar();
+    const { recolher } = montar();
     fireEvent.click(screen.getByRole('button', { name: 'abrir A' }));
     await clicar(confirmar());
     expect(recibos()).not.toBeNull();
-    rerender(
-      <MantineTestProvider>
-        <Rail collapsed />
-      </MantineTestProvider>,
-    );
+    recolher();
     expect(recibos()).toBeNull();
   });
 });
