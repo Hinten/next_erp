@@ -287,6 +287,13 @@ RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
 - ⚠️ Na recusa parcial (crédito 06 e débito 09) o ajuste pede `refNFe`, mas a RV
   da NT exige `DFeReferenciado` por item (1038) e recusa os dois juntos (1010): o
   ERP segue a RV.
+- ⚠️ **Duas RV do débito 09 só entram depois de 01/01/2027** (v1.60, 2ª e 3ª
+  etapas): CFOP de devolução obrigatório (I08-140, 327) em 22/02/2027 na
+  homologação e **22/03/2027** na produção; referência por item (1038) em
+  29/03/2027 e **26/04/2027**. Até lá a SEFAZ autoriza a nota sem elas, então quem
+  barra é o ERP: item recusado sem referência **bloqueia** no débito 09
+  (`debitoRetornoItemSemReferencia`), enquanto nos outros tipos é só aviso. O CFOP
+  o ERP não confere (a tabela não é vendorizada).
 - Débito 06 e 07 continuam exigindo a Reforma Tributária ligada.
 - **Como emitir o débito 09** (a filial recebeu a entrega de um fornecedor e
   recusou parte dela): operação de **saída**, `finNFe 6`, `tpNFDebito 09`, natureza
@@ -366,11 +373,18 @@ aplica moram em `@delfrance/schemas` (`imposto/regrasDoDocumento.ts`,
 `violacoesDoDocumento`) e servem a DOIS lados — o editor mostra como aviso, o
 pré-voo do `apps/nfe` recusa antes de consumir número:
 
+⚠️ **A v1.60 renumerou o grupo.** A tabela (e os comentários do código) usa os
+números da v1.53; na v1.60+ são: VC02-05 → VC01-20 (1010), VC02-07 → VC01-40
+(1042), VC02-10 → VC01-30 (1038), VC02-14 → VC01-50 (321), VC02-40 → VC02-60
+(1193) e VC02-50 → VC02-70 (1194). **VC02-40 agora é outra regra**, a 679. Guie-se
+pelo cStat.
+
 | cStat | Regra | O que recusa |
 |---|---|---|
 | 1010 | VC02-05 | `NFref` (por nota) E referência por item juntos |
 | 1042 | VC02-07 | referência por item em nota de crédito (exceto `tpNFCredito` 06) |
-| 1038 | VC02-10 | falta referência por item em `tpNFDebito` 03/04/09 ou `tpNFCredito` 06 |
+| 1038 | VC02-10 | falta referência por item em `tpNFDebito` 03/04/09 ou `tpNFCredito` 06 (09: produção só em 26/04/2027) |
+| 679 | VC02-40 **(v1.60)** | **saída** cujo item referencia modelo 65, 59 ou NF-e com `tpImp` 6, exceto finNFe 2/4 e débito 03/04 (produção 14/12/2026). O pré-voo barra 65 e 59 (`refItemModeloInvalido`); o `tpImp` 6 a chave não diz, fica com a SEFAZ |
 | 321 | VC02-14 | **v1.53** (30/10/2026; homologação até 09/11, produção **16/11/2026**): devolução **sem referência nenhuma** — nem `refNFe` no cabeçalho, nem `DFeReferenciado` no item. As duas juntas são 1010 (VC02-05). Exceção: CFOP 5.921/6.921. ⚠️ v1.40–v1.52 exigiam SÓ por item e **proibiam `refNFe`** — foi o que o #1683 mediu (321 COM e SEM a Reforma Tributária, julgada por item `[nItem: N]`); a SEFAZ-SP homologação passou a aceitar `NFref` sozinho entre 10/11 e 16/11/2026 |
 | 255 | B25-40 | **v1.53**: devolução com **mais de um** `NFref` (produção 16/11/2026) |
 | 1072 | VC02-20 | mesma chave + nItem em dois itens (sem `nItem`, só a chave) — **v1.53: a regra inteira virou implementação futura**; o pré-voo segue bloqueando, como política (`refItemDuplicada`, sem cStat) |

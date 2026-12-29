@@ -25,6 +25,10 @@
  * behaviour this module deliberately does not take over: it covers the
  * crédito half only.
  *
+ * ⚠️ The `VC…` ids below are NT 2025.002 v1.53's. v1.60 renumbered the group
+ * (the `nfe` skill maps old to new), so go by the cStat; only 679 is cited by
+ * its v1.60 id, VC02-40, which used to name 1193.
+ *
  * Severity is deliberate:
  *  - `bloqueia` — SEFAZ rejects it, and this module can tell for sure (or it is
  *    our own policy, `cStat: null`);
@@ -91,10 +95,27 @@ export const REGRA_DOCUMENTO = {
   refItemComRefNota: 'refItemComRefNota',
   /** 1042 (VC02-07) — a nota de crédito referencing by item. */
   refItemEmNotaDeCredito: 'refItemEmNotaDeCredito',
-  /** 1038 (VC02-10) — débito 03/04/09 or crédito 06 without any item reference. */
+  /**
+   * 1038 (VC02-10) — débito 03/04/09 or crédito 06 without any item reference.
+   * SEFAZ applies it to 09 from 2027-04-26 (produção); refused here before that.
+   */
   refItemAusente: 'refItemAusente',
-  /** 1038 (VC02-10) — débito 03/04/09 or crédito 06: this item has none while others do (per item: uncertain). */
+  /** 1038 (VC02-10) — débito 03/04 or crédito 06: this item has none while others do (per item: uncertain). */
   refItemAusenteNoItem: 'refItemAusenteNoItem',
+  /**
+   * Policy — débito 09: this item has no reference while others do. It BLOCKS,
+   * where the other tipos only warn, because nothing at SEFAZ would catch it:
+   * 09 joins the 1038 rule only in the third stage of v1.60 (homologação
+   * 2027-03-29, produção 2027-04-26), while the nota is due from 2027-01-01.
+   */
+  debitoRetornoItemSemReferencia: 'debitoRetornoItemSemReferencia',
+  /**
+   * 679 (VC02-40 of v1.60, produção 2026-12-14) — a saída referencing by item an
+   * NFC-e (65) or a CF-e (59), except finNFe 2/4 and débito 03/04. The rule also
+   * bars an NF-e printed as DANFE Simplificado Tipo 2 (`tpImp` 6), which no
+   * chave tells: that one is left to SEFAZ.
+   */
+  refItemModeloInvalido: 'refItemModeloInvalido',
   /**
    * Policy — the same chave + nItem referenced twice. It was SEFAZ's 1072
    * (VC02-20) until NT 2025.002 v1.53 made that rule "implementação futura".
@@ -266,6 +287,18 @@ export const REGRAS_DOCUMENTO = {
     cStat: '1038',
     severidade: SEVERIDADE_VIOLACAO.aviso,
     texto: 'Este item está sem referência (DF-e referenciado) à nota de origem.',
+  },
+  debitoRetornoItemSemReferencia: {
+    cStat: null,
+    severidade: B,
+    texto:
+      'No retorno por recusa parcial, cada item recusado deve referenciar o item da nota do fornecedor.',
+  },
+  refItemModeloInvalido: {
+    cStat: '679',
+    severidade: B,
+    texto:
+      'O documento referenciado é uma NFC-e (modelo 65) ou um CF-e (modelo 59), que esta nota não pode referenciar.',
   },
   refItemDuplicada: {
     cStat: null,
@@ -849,21 +882,20 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
   // VC02-10 is keyed on the tipo fields alone (a finNFe mismatch is B25.1/B25.2's).
   const debitoNaoProcessado = e.tpNFDebito === TP_NF_DEBITO.debitoNotaNaoProcessada;
   const creditoRetornoParcial = e.tpNFCredito === TP_NF_CREDITO.retornoRecusaParcial;
-  const exigeReferencia =
-    debitoNaoProcessado ||
-    creditoRetornoParcial ||
-    e.tpNFDebito === TP_NF_DEBITO.multaJuros ||
-    e.tpNFDebito === TP_NF_DEBITO.retornoRecusaParcial;
-  if (exigeReferencia) {
+  const debitoRetornoParcial = e.tpNFDebito === TP_NF_DEBITO.retornoRecusaParcial;
+  const debitoMultaJuros = e.tpNFDebito === TP_NF_DEBITO.multaJuros;
+  if (debitoNaoProcessado || debitoMultaJuros || debitoRetornoParcial || creditoRetornoParcial) {
     if (comRef.length === 0) {
       out.push(violacao(REGRA_DOCUMENTO.refItemAusente, null));
     } else {
       // Whether SEFAZ judges VC02-10 per item or per nota the NT does not say,
-      // so an item left out of a partly-referenced nota is only a warning.
+      // so an item left out of a partly-referenced nota is only a warning —
+      // except on débito 09, which SEFAZ does not judge yet (see the rule).
+      const regra = debitoRetornoParcial
+        ? REGRA_DOCUMENTO.debitoRetornoItemSemReferencia
+        : REGRA_DOCUMENTO.refItemAusenteNoItem;
       for (const item of e.itens) {
-        if (item.dfeReferenciado == null) {
-          out.push(violacao(REGRA_DOCUMENTO.refItemAusenteNoItem, item.nItem));
-        }
+        if (item.dfeReferenciado == null) out.push(violacao(regra, item.nItem));
       }
     }
   }
@@ -884,6 +916,14 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
     out.push(violacao(REGRA_DOCUMENTO.refItemEmNotaDeCredito, null));
   }
 
+  // VC02-40 (v1.60): which notas may not reference an NFC-e / CF-e by item.
+  const recusaModelo65e59 =
+    e.tpNF === '1' &&
+    !devolucao &&
+    e.finNFe !== FIN_NFE_OPERACAO.complementar &&
+    !debitoNaoProcessado &&
+    !debitoMultaJuros;
+
   const vistos = new Set<string>();
   const chavesValidas = new Set<string>();
   for (const item of comRef) {
@@ -891,6 +931,12 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
     const chaveOk = chaveAcessoValida(chaveAcesso);
     if (!chaveOk) out.push(violacao(REGRA_DOCUMENTO.refItemChaveInvalida, item.nItem));
     else chavesValidas.add(chaveAcesso);
+    if (chaveOk && recusaModelo65e59) {
+      const mod = decomporChaveAcesso(chaveAcesso)?.mod;
+      if (mod === '65' || mod === '59') {
+        out.push(violacao(REGRA_DOCUMENTO.refItemModeloInvalido, item.nItem));
+      }
+    }
 
     if (debitoNaoProcessado) {
       // VC03-10 forbids it; VC03-20 (1048) exempts exactly this tipo.
