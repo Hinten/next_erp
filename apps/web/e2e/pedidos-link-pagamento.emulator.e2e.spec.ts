@@ -45,7 +45,7 @@ import { warmRoutes } from './helpers/warmup';
  *     `mercadoPagoApi` function with a connected account and moves real money.
  *
  * So the backend is a FAKE, installed with `page.route` at whatever origin the build
- * inlined as `NEXT_PUBLIC_MERCADO_PAGO_URL` (`e2e-emulator.yml` sets an `.invalid`
+ * inlined as `NEXT_PUBLIC_MERCADO_PAGO_URL` (`e2e-reusable.yml` sets an `.invalid`
  * one, which never resolves; the client has no default, so a build without it
  * would fail every call before a request). The CORS handling mirrors
  * `whatsapp-vinculos.emulator.e2e.spec.ts`. It is not a rubber stamp: it parses every

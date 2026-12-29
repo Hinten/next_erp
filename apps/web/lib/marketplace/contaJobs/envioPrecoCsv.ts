@@ -192,10 +192,12 @@ function trailer(
   const linhas = [
     '',
     csvRow([`Total de linhas no arquivo: ${String(linhasNoArquivo)}`]),
+    // Each total names its unit: `planejados` and `filaRestante` count LISTINGS, the
+    // others count prices, and one Shopee listing holds a price per variation.
     csvRow([
-      `Planejados: ${String(resumo.planejados)}`,
-      `Enviados: ${String(resumo.enviados)}`,
-      `Pulados: ${String(resumo.pulados)}`,
+      `Anúncios planejados: ${String(resumo.planejados)}`,
+      `Preços enviados: ${String(resumo.enviados)}`,
+      `Preços pulados: ${String(resumo.pulados)}`,
       `Falhas: ${String(resumo.falhas)}`,
     ]),
   ];
@@ -205,7 +207,9 @@ function trailer(
       csvRow([
         `RELATORIO INCOMPLETO — o envio terminou em "${resumo.status}"` +
           (resumo.filaRestante > 0
-            ? `; ${String(resumo.filaRestante)} itens não foram tentados.`
+            ? // "ao menos": the queue holds one planned page, so a run stopped while
+              // planning leaves listings this number never saw.
+              `; ao menos ${String(resumo.filaRestante)} anúncios não foram tentados.`
             : '.'),
       ]),
     );

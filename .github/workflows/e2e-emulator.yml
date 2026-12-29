@@ -9,12 +9,21 @@ name: E2E — Emulator (callables + triggers)
 # allow-list: the Functions emulator's `enableCors` debug feature reflects every
 # origin for any non-empty list (see configuracoes.emulator.e2e.spec.ts).
 #
-# This credential-free lane also runs on fork PRs. Cadastros runs the same
-# emulators in separate jobs; only the `vendas-staging` job uses staging.
+# This credential-free lane also runs on fork PRs. Cadastros and vendas run the
+# same emulators in their own jobs; only the `vendas-staging` job uses staging.
 #
-# Machinery mirrors ci-storage.yml (JDK + firebase-tools + emulators:exec) and
-# e2e-reusable.yml (Playwright container + production build + Playwright
-# webServer + failure comment).
+# The `emulator` Playwright project runs in FOUR shards, each a call of
+# e2e-reusable.yml (`emulator: true`) with its own Emulator Suite, production
+# build and `next start`. As ONE job it was the slowest check on every PR:
+# measured 2026-12-29 over 8 runs, 13.4-22.4 min, of which 10.7-18.8 min was the
+# Playwright step. Its 264 tests already saturated the runner's 4 vCPUs (total
+# test time / 4 workers = the step's wall clock), so more workers could not
+# help; only more runners can. `--shard` balances by test COUNT, not duration,
+# so the one spec that is a fifth of the test time (theme-readability) has a
+# job of its own, `emulator-theme`, and the shards exclude it.
+#
+# The WhatsApp Firestore suite (Vitest, Firestore emulator only) is a job of its
+# own, off the Playwright critical path. It needs neither a browser nor a build.
 
 on:
   # Codex branches run the complete emulator suite before a PR exists.
@@ -30,6 +39,15 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
+
+# Grant the union of what the reusable workflow's jobs request. A reusable
+# workflow's per-job permissions can't exceed the caller's token, so without
+# this the run fails at startup (the caller would otherwise get the repo's
+# read-only default while the engine's report-failure needs pull-requests: write).
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
 
 jobs:
   # ~20s. Reads the workspace manifests and asks whether anything this lane
@@ -117,7 +135,7 @@ jobs:
           if ! node .github/scripts/e2e-affected.mjs \
                  --lane emulator \
                  --roots @delfrance/web @delfrance/functions @delfrance/whatsapp-app @delfrance/migrations \
-                 --self .github/workflows/e2e-emulator.yml \
+                 --self .github/workflows/e2e-emulator.yml .github/workflows/e2e-reusable.yml \
                  --files "${{ steps.collect.outputs.files }}"
           then
             {
@@ -127,52 +145,119 @@ jobs:
             echo "::warning title=E2E scope (emulator)::the scope script is missing from this PR's head commit — running the suite (fail safe). Merge main into the branch."
           fi
 
-  e2e-emulator:
-    name: Emulator e2e (auth + firestore + functions)
+  # ⚠️ The four `emulator-N` jobs and `emulator-theme` are a PARTITION of one
+  # suite, not five suites. The shards (`--shard=i/4`) must each be handed the
+  # IDENTICAL `projects:` and `grep_invert:` and its own numerator, or specs run
+  # in NO job while every job reports green. ci-lane-gates.test.js (5d) asserts
+  # the numerators are exactly 1..N, the selection is identical, and
+  # `slug`/`run_slot` are distinct; (5e) asserts the `grep` carve-out below.
+  #
+  # `projects: emulator`, `--shard` and `--grep` are CLI flags any PR head understands.
+  # ⚠️ Do NOT split this lane by adding a Playwright project: this YAML comes from
+  # the merge ref while playwright.config.ts comes from the PR head, so a project
+  # name newer than the branch fails ("Project(s) not found") on every older PR.
+  #
+  # Changing the shard count: add/remove a job, renumber every `shard: i/N`, and
+  # keep the gate's `needs:`, `RESULT_SHARD_*` env and `JOBS:` rows in step —
+  # plus the lane's entry in ci-lane-gates.test.js.
+  emulator-1:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: emulator
+      # ⚠️ `slug` names the report artifact, so it MUST differ per shard —
+      # two jobs uploading `playwright-report-emulator` would collide.
+      slug: emulator-1
+      shard: 1/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
+      # ⚠️ Must be digits, and must differ per job. The jobs of one workflow run
+      # share GITHUB_RUN_ID, GITHUB_WORKFLOW and GITHUB_REF, so the slot is what
+      # separates their fixture keys. Separate emulators already isolate the
+      # shards; the slot keeps that true if a job ever shares a backend.
+      run_slot: '1'
+      emulator: true
+
+  emulator-2:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: emulator
+      slug: emulator-2
+      shard: 2/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
+      run_slot: '2'
+      emulator: true
+
+  emulator-3:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: emulator
+      slug: emulator-3
+      shard: 3/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
+      run_slot: '3'
+      emulator: true
+
+  emulator-4:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: emulator
+      slug: emulator-4
+      shard: 4/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
+      run_slot: '4'
+      emulator: true
+
+  # The one spec carved OUT of the shards: 4 tests, 20-25 % of the lane's test
+  # time. `--shard` balances by test COUNT, so in the count-balanced tail shard
+  # it made that job 9.9 min while shards 1 and 2 took 4.2 (run 52583602002).
+  # Here its four tests get the four workers to themselves.
+  #
+  # ⚠️ `grep` here and `grep_invert` on EVERY shard must be the IDENTICAL value:
+  # that is what makes the five jobs a partition whatever the regex matches.
+  # ci-lane-gates.test.js (5e) asserts it, and that the regex names a spec that
+  # exists. It is matched against the file path, so renaming the spec means
+  # changing this value in the same PR. Until an older branch merges that, its
+  # `emulator-theme` job fails with "No tests found" (red, never a silent pass).
+  emulator-theme:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: emulator
+      slug: emulator-theme
+      grep: theme-readability.emulator.e2e.spec.ts
+      run_slot: '5'
+      emulator: true
+
+  # The WhatsApp backend's real-transaction and migration tests
+  # (`apps/whatsapp/vitest.firestore.config.ts`), against the Firestore emulator
+  # only. A job of its own, so it is off the Playwright critical path and keeps
+  # the SEPARATE emulator lifetime it always needed: the migration requires
+  # writers/triggers stopped, and delayed delete cascades from a previous fixture
+  # must not delete a newly seeded conversation with the same imported ID.
+  #
+  # On the bare runner, like ci-storage.yml: no browser, so no Playwright image.
+  whatsapp-firestore:
+    name: WhatsApp Firestore suite (emulator)
     needs: [changes]
     if: ${{ needs.changes.outputs.run_e2e == 'true' }}
     runs-on: ubuntu-latest
-    # Inside Playwright's official image, exactly like e2e-reusable.yml: Chromium
-    # and every system library it needs are pre-baked, so this job runs NO apt at
-    # all. Pin the tag to the @playwright/test version in pnpm-lock.yaml — and bump
-    # it together with e2e-reusable.yml's copy; ci-lane-gates.test.js asserts both.
-    #
-    # ⚠️ WHY. This job used to fetch those libraries on every run, on the bare
-    # runner, with `playwright install-deps` → `apt-get update`. On 2026-11-11 every
-    # Ubuntu mirror in /etc/apt/apt-mirrors.txt stopped resolving on ubuntu-24.04
-    # runners for over an hour (`Temporary failure resolving
-    # 'azure.archive.ubuntu.com'`, runs 43046123659 and 43046175546, two attempts
-    # each). Each of the three retries spent ~10 min on 20 s DNS timeouts, so the
-    # job hit `timeout-minutes` and was CANCELLED before its own `::error::` could
-    # print, and no test ever ran. The vendas and cadastros lanes, already in this
-    # container, passed on the same commits. The apt-source trim this job also
-    # carried (for the 2026-08-27 packages.microsoft.com 403s) could not help:
-    # this time the unreachable host WAS the Ubuntu archive.
-    #
-    # The image has no JVM. actions/setup-java installs Temurin into the
-    # container's tool cache below, the same way it did on the host.
-    #
-    # The host release no longer matters, because every step runs in the image's
-    # userland. `-noble` is Ubuntu 24.04, the release Playwright 1.65.2 ships
-    # a Chromium build for (#2076: there is none for 26.04). That is why this job
-    # stopped pinning `runs-on: ubuntu-24.04`.
-    container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
-      # Docker's default /dev/shm is 64 MB, which can crash Chromium tabs mid-run.
-      # Sharing the host IPC namespace is Playwright's recommended CI setting.
-      options: --ipc=host
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
-      # Inlined into the functions bundle at build time (build.mjs) AND used as the
-      # functions emulator's region — must match the client's NEXT_PUBLIC_FUNCTIONS_REGION.
-      FUNCTIONS_REGION: us-central1
       # Demo/emulator project — no real credentials, nothing touches staging. The
       # named `default` database is used everywhere (gotcha #8), incl. the emulator.
+      FUNCTIONS_REGION: us-central1
       FIREBASE_PROJECT_ID: demo-erp
       FIREBASE_DATABASE_ID: default
-      NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -213,61 +298,9 @@ jobs:
       - name: Install firebase-tools (pinned)
         run: npm i -g firebase-tools@15.38.1
 
-      # The image ships Chromium under PLAYWRIGHT_BROWSERS_PATH=/ms-playwright, so
-      # this is a no-op while the tag matches the lockfile. It only downloads a
-      # browser when a Playwright bump outruns the tag, and even then it runs no apt:
-      # without `--with-deps`, `install` never touches the system packages. There is
-      # no browser cache step for the same reason. ~/.cache/ms-playwright stays
-      # empty in this image, so there would be nothing to save.
-      #
-      # ⚠️ Do NOT add `playwright install-deps` or `--with-deps` here. The image
-      # already carries those libraries, so apt would add nothing except a fresh
-      # dependency on the Ubuntu archive being reachable. ci-lane-gates.test.js
-      # fails on any apt-backed install in a job that runs in this image.
-      - name: Ensure Chromium
-        run: pnpm --filter @delfrance/web exec playwright install chromium
-
-      - name: Build functions bundle
-        run: pnpm --filter @delfrance/functions build
-
-      # Distinct from the staging e2e build cache (`-emulator-`): this build inlines
-      # the emulator flag, so its output must never be reused by the staging lanes.
-      - name: Cache Next.js build (web, emulator)
-        uses: actions/cache@v5
-        with:
-          path: apps/web/.next/cache
-          key: nextjs-web-emulator-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
-          restore-keys: |
-            nextjs-web-emulator-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
-
-      - name: Build web (emulator mode)
-        # NEXT_PUBLIC_* are inlined at build time. The emulator flag + host make the
-        # client connect Auth/Firestore/Functions to the local emulators; the rest is
-        # dummy Firebase config the emulators ignore (no real key/bucket needed). No
-        # emulator spec touches Storage from the browser, so no storage-emulator
-        # client wiring. NEXT_PUBLIC_MERCADO_PAGO_URL has no default in the client:
-        # an unset one fails every Mercado Pago call before any request. The
-        # `.invalid` origin never resolves; pedidos-link-pagamento's `page.route`
-        # fake answers it before DNS.
-        env:
-          NEXT_PUBLIC_USE_FIREBASE_EMULATOR: 'true'
-          NEXT_PUBLIC_FIREBASE_EMULATOR_HOST: 127.0.0.1
-          NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-erp
-          NEXT_PUBLIC_FIREBASE_DATABASE_ID: default
-          NEXT_PUBLIC_FUNCTIONS_REGION: us-central1
-          NEXT_PUBLIC_FIREBASE_API_KEY: demo-key
-          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo-erp.firebaseapp.com
-          NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: demo-erp.appspot.com
-          NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '000000000000'
-          NEXT_PUBLIC_FIREBASE_APP_ID: '1:000000000000:web:demo'
-          NEXT_PUBLIC_MERCADO_PAGO_URL: http://mercado-pago.e2e.invalid
-          E2E_SOURCEMAPS: 'true'
-        run: pnpm --filter @delfrance/web exec next build
-
       - name: WhatsApp transactions and migration on Firestore
-        # The migration requires writers/triggers stopped. A separate emulator
-        # lifetime also prevents delayed delete cascades from a previous fixture
-        # from deleting a newly seeded conversation with the same imported ID.
+        # ⚠️ `--fail-if-no-match`: without it a renamed workspace matches nothing
+        # and pnpm exits 0 having run no test.
         run: |
           firebase emulators:exec \
             --config firebase.e2e.json \
@@ -275,43 +308,17 @@ jobs:
             --only firestore \
             "pnpm --filter @delfrance/whatsapp-app --fail-if-no-match exec vitest run --config vitest.firestore.config.ts"
 
-      - name: e2e (estoque) on the emulators
-        # emulators:exec boots the suite and exports FIRESTORE_EMULATOR_HOST /
-        # FIREBASE_AUTH_EMULATOR_HOST to the child, so globalSetup's Admin-SDK
-        # fixtures (seed / ephemeral user / claims) target the emulator with no
-        # service account. Playwright's webServer runs `next start` (prod build,
-        # already wired to the emulators via the build-time flag); the `emulator`
-        # project collects every `*.emulator.e2e.spec.ts` by filename suffix — a new
-        # spec needs no wiring here. GITHUB_RUN_ID (auto) keeps the fixture
-        # namespace consistent, matching firestore.e2e.rules.
-        run: |
-          firebase emulators:exec \
-            --config firebase.e2e.json \
-            --project demo-erp \
-            --only auth,firestore,storage,functions \
-            "PLAYWRIGHT_WEB_CMD='pnpm exec next start --port 3000' pnpm --filter @delfrance/web exec playwright test --project=emulator"
-
-      - name: Upload Playwright report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-report-emulator
-          path: |
-            apps/web/playwright-report/
-            apps/web/test-results/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  # Downstream job (not a step) so it starts AFTER e2e-emulator concludes and can
-  # fetch its logs. Mirrors e2e-reusable.yml's report-failure.
+  # Reporter for the WhatsApp job only: each shard gets e2e-reusable.yml's own
+  # `emulator-N / report-failure`. Downstream job (not a step) so it starts AFTER
+  # whatsapp-firestore concludes and can fetch its logs.
   report-failure:
     # Named explicitly: without a `name:` this job published as bare
     # `report-failure`, byte-identical to e2e-reusable.yml's reporter. A check-run
     # name carries no workflow prefix, so the two were indistinguishable in the PR
     # checks list — the same collision this PR removes across the domain lanes.
     name: Emulator failure note
-    needs: [e2e-emulator]
-    if: ${{ always() && needs.e2e-emulator.result == 'failure' && github.event_name == 'pull_request' }}
+    needs: [whatsapp-firestore]
+    if: ${{ always() && needs.whatsapp-firestore.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -389,16 +396,15 @@ jobs:
   #
   # ⚠️ `if: always()` and NOTHING else, on purpose. A job skipped by `if:` still
   # publishes a check run, with conclusion `skipped`, and GitHub's required-status
-  # -check evaluation treats `skipped` as satisfying the requirement. That is
-  # exactly why `Emulator e2e (auth + firestore + functions)` — pinnable before the
-  # `changes` job existed — must NOT be the pinned check any more: it is skippable
-  # now, so pinning it would be a pass by absence. Pin this job instead.
+  # -check evaluation treats `skipped` as satisfying the requirement. A gate with
+  # any other condition would therefore go green in exactly the cases it exists to
+  # report on. Do not add one.
   gate:
     name: E2E gate (emulator)
-    needs: [changes, e2e-emulator]
+    needs: [changes, emulator-1, emulator-2, emulator-3, emulator-4, emulator-theme, whatsapp-firestore]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -409,124 +415,249 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           LANE: E2E gate (emulator)
-          # Not a reusable call, so the published check-run name is this job's
-          # `name:` verbatim — no "<caller> /" prefix. Getting this wrong makes the
-          # gate red on every green run.
-          E2E_JOB_NAME: Emulator e2e (auth + firestore + functions)
+          SCOPE_JOB: E2E scope (emulator)
+          PR: ${{ github.event.pull_request.number }}
+
           CHANGES_RESULT: ${{ needs.changes.result }}
-          SUITE_RESULT: ${{ needs.e2e-emulator.result }}
-          RUN_E2E: ${{ needs.changes.outputs.run_e2e }}
+          RUN_LANE: ${{ needs.changes.outputs.run_e2e }}
           REASON: ${{ needs.changes.outputs.reason }}
+
+          # --- recorded guards. ONLY these can excuse a skip. ------------------
+          GUARD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          GUARD_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+
+          # --- per-job results -------------------------------------------------
+          RESULT_SHARD_1: ${{ needs.emulator-1.result }}
+          RESULT_SHARD_2: ${{ needs.emulator-2.result }}
+          RESULT_SHARD_3: ${{ needs.emulator-3.result }}
+          RESULT_SHARD_4: ${{ needs.emulator-4.result }}
+          RESULT_THEME: ${{ needs.emulator-theme.result }}
+          RESULT_WHATSAPP: ${{ needs.whatsapp-firestore.result }}
+
+          # --- the manifest. One row per certified job:
+          #       <result env var>|required|optional:<guard>[+<guard>]|<published check-run name>
+          #     The check-run name must match the job's `name:` byte for byte — it
+          #     is how the anti-vacuity lock finds the job in the jobs API. A
+          #     reusable-workflow call publishes as "<caller job id> / <called job
+          #     id>", hence `emulator-N / e2e`.
+          #
+          #     ⚠️ ALL rows are `required`, and all must stay. The four shards and
+          #     `emulator-theme` are a PARTITION of one suite: certifying only
+          #     some of them would report a lane where part of the specs never
+          #     ran, which is the exact failure this gate exists to make impossible. This lane
+          #     reads no secret, so it has no fork guard and nothing may skip a job
+          #     once the scope job said run.
+          JOBS: |
+            RESULT_SHARD_1|required|emulator-1 / e2e
+            RESULT_SHARD_2|required|emulator-2 / e2e
+            RESULT_SHARD_3|required|emulator-3 / e2e
+            RESULT_SHARD_4|required|emulator-4 / e2e
+            RESULT_THEME|required|emulator-theme / e2e
+            RESULT_WHATSAPP|required|WhatsApp Firestore suite (emulator)
         run: |
           set -uo pipefail
+          ROWS="$RUNNER_TEMP/gate-rows.md";        : > "$ROWS"
+          NOTES="$RUNNER_TEMP/gate-notes.md";      : > "$NOTES"
+          CERTIFY="$RUNNER_TEMP/gate-certify.txt"; : > "$CERTIFY"
 
-          fail() {
+          row()  { printf '| `%s` | `%s` | %s |\n' "$1" "$2" "$3" >> "$ROWS"; }
+          note() { printf '%s\n\n' "$1" >> "$NOTES"; }
+
+          report() {
             {
-              echo "### $LANE — NOT verified"
+              echo "### $LANE — $1"
               echo
-              echo "$1"
+              echo "$2"
               echo
-              echo "| input | value |"
-              echo "| --- | --- |"
-              echo "| scope job result | \`$CHANGES_RESULT\` |"
-              echo "| scope verdict | \`${RUN_E2E:-<empty>}\` |"
-              echo "| suite job result | \`$SUITE_RESULT\` |"
+              echo "| check run | result | verdict |"
+              echo "| --- | --- | --- |"
+              cat "$ROWS"
+              echo
+              echo "Scope (\`$SCOPE_JOB\`): \`run=${RUN_LANE:-<empty>}\` — ${REASON:-<none recorded>}"
+              echo
+              cat "$NOTES"
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=$LANE::$1"
-            exit 1
           }
 
-          pass() {
-            {
-              echo "### $LANE — verified"
-              echo
-              echo "$1"
-            } >> "$GITHUB_STEP_SUMMARY"
-            # Mirror the verdict into the log and the run UI. Without this a PASS is
-            # only visible in the step summary, so a green gate cannot be audited
-            # from the logs the failure reporters already collect.
-            echo "::notice title=$LANE::$1"
-            exit 0
-          }
+          fail() { report "NOT verified" "$1"; echo "::error title=$LANE::$1";  exit 1; }
+          # Mirror a PASS into the log too: otherwise a green gate is visible only
+          # in the step summary, which is not part of what the failure reporters
+          # collect, so a green gate could never be audited from the logs.
+          pass() { report "verified"     "$1"; echo "::notice title=$LANE::$1"; exit 0; }
 
-          # (1) The decider must have concluded. If it did not, nobody decided
-          #     whether this PR needs e2e, and "we do not know" is never green.
+          # (1) The decider must have concluded. "We do not know" is never green.
           [ "$CHANGES_RESULT" = "success" ] || \
-            fail "The scope job concluded \`$CHANGES_RESULT\`, so nothing decided whether this PR needs e2e."
+            fail "The scope job concluded \`$CHANGES_RESULT\`, so nothing decided whether this lane had to run."
 
-          # (2) ...and it must have produced a verdict. An empty output means the
-          #     step died between the API call and the write to \$GITHUB_OUTPUT.
-          case "$RUN_E2E" in
+          # (2) ...and it must have produced a verdict.
+          case "$RUN_LANE" in
             true|false) : ;;
-            *) fail "The scope job produced no verdict (\`run_e2e=${RUN_E2E:-<empty>}\`)." ;;
+            *) fail "The scope job produced no verdict (\`run=${RUN_LANE:-<empty>}\`)." ;;
           esac
 
-          # (3) The ONLY green-without-a-run path: nothing this lane depends on
-          #     changed, and the suite was skipped on purpose.
-          if [ "$RUN_E2E" = "false" ] && [ "$SUITE_RESULT" = "skipped" ]; then
-            pass "No e2e run was required — $REASON See the \`E2E scope (emulator)\` job summary for the full path attribution."
-          fi
+          # explain_skip <guard-spec>: 0 + sets WHY when a RECORDED input accounts
+          # for the skip, 1 otherwise. This is the whole trick — the gate re-derives
+          # the predicate that should have caused the skip instead of trusting the
+          # job's declared class. An `if:` clause nobody taught this function about
+          # matches no guard, so the skip goes RED.
+          explain_skip() {
+            WHY=""
+            if [ "$GUARD_DISPATCH" = "true" ]; then return 1; fi
+            local g
+            local IFS='+'
+            for g in $1; do
+              case "$g" in
+                not_fork)
+                  if [ "${GUARD_FORK:-}" = "true" ]; then
+                    WHY="this PR comes from a fork, and fork PRs cannot read repo secrets. A maintainer can verify from an in-repo branch: \`gh pr checkout $PR && git push origin HEAD:fix/pr-$PR-verify\`."
+                    return 0
+                  fi ;;
+                *) return 1 ;;
+              esac
+            done
+            return 1
+          }
 
-          # (4) This lane is OFFLINE — it reads no Firebase secrets, so it has no
-          #     fork guard and the scope job is the only thing that can skip it.
-          #     A skip here with the scope job saying "run" means someone added an
-          #     `if:` to the suite job.
-          if [ "$SUITE_RESULT" = "skipped" ]; then
-            fail "The scope job said this PR needs e2e, but the suite job was skipped. This lane has no fork guard, so someone added an \`if:\` to it."
-          fi
+          # (3) Walk the manifest.
+          #     `done <<< "$JOBS"` is a HERESTRING, not a pipe: a pipe would run the
+          #     loop in a subshell and every RED/BROKEN assignment would be
+          #     discarded, making this gate unconditionally green.
+          RED=""; BROKEN=""
+          while IFS='|' read -r var class check; do
+            case "${var:-}" in ''|'#'*) continue ;; esac
+            result="${!var:-}"
 
-          # (5) Anything other than a clean success is not a pass. `cancelled`
-          #     covers both concurrency cancel-in-progress and the job timeout,
-          #     and is deliberately red: a suite that was killed proved nothing.
-          [ "$SUITE_RESULT" = "success" ] || \
-            fail "The e2e suite concluded \`$SUITE_RESULT\`."
+            case "$class" in
+              required)   guards='' ;;
+              optional:*) guards="${class#optional:}" ;;
+              *) fail "Gate manifest error: \`$check\` declares an unknown class \`$class\`. Refusing to certify a lane whose own manifest this gate cannot parse." ;;
+            esac
 
-          # (6) Positive proof, not merely the absence of failure — the named job
-          #     must actually exist in this run with conclusion `success`.
+            case "$result" in
+              success)
+                printf '%s\n' "$check" >> "$CERTIFY"
+                row "$check" "$result" "ran and passed"
+                ;;
+              skipped)
+                if [ -n "$BROKEN" ]; then
+                  row "$check" "$result" "not reached — \`$BROKEN\` did not succeed"
+                elif [ "$RUN_LANE" = "false" ]; then
+                  row "$check" "$result" "not required — nothing this lane depends on changed"
+                elif [ -n "$guards" ] && explain_skip "$guards"; then
+                  row "$check" "$result" "**DID NOT RUN** — $WHY"
+                  note "**\`$check\` did not run on this PR** — $WHY"
+                  echo "::warning title=$LANE::\`$check\` did not run — $WHY"
+                elif [ -z "$guards" ] && [ "${GUARD_FORK:-}" = "true" ]; then
+                  # A `required` job carries no guards, so `explain_skip` above is
+                  # never consulted for it and the `else` below would blame an
+                  # `if:` nobody added. The verdict stays RED on purpose --
+                  # `required` is how a lane says "unverified is not verified" --
+                  # but a fork skip has a known cause and a remedy, and printing
+                  # the wrong one sends the maintainer hunting.
+                  row "$check" "$result" "**DID NOT RUN** -- fork PR"
+                  RED="${RED}\`$check\` did not run: this PR comes from a fork, and fork PRs cannot read the repo secrets this job needs, so that code has NOT been exercised. It is \`required\`, so this reads RED rather than green. A maintainer can verify it from an in-repo branch -- \`gh pr checkout $PR && git push origin HEAD:fix/pr-$PR-verify\` -- and merge that instead. "
+                else
+                  row "$check" "$result" "**UNEXPLAINED SKIP**"
+                  RED="${RED}\`$check\` was skipped and this gate cannot explain why: the lane is in scope and no recorded guard (${guards:-none, this job is required}) accounts for it. Someone added an \`if:\` without teaching the gate about it. "
+                fi
+                ;;
+              '')
+                row "$check" "$result" "**NO RESULT**"
+                RED="${RED}This gate has no result for \`$check\` — its \`needs:\` list and its manifest disagree. "
+                ;;
+              *)
+                row "$check" "$result" "**NOT a pass**"
+                # `cancelled` covers concurrency cancel-in-progress AND the job
+                # timeout, and is deliberately red: a suite that was killed proved
+                # nothing.
+                RED="${RED}\`$check\` concluded \`$result\`. "
+                BROKEN="$check"
+                ;;
+            esac
+          done <<< "$JOBS"
+
+          # (4) Positive proof, not merely the absence of failure — the e2e gate's
+          #     anti-vacuity lock generalised to N jobs. `needs.<job>.result` reports
+          #     what the runner thinks; it does not assert a job of that name ever
+          #     existed. Ask the API.
           #
-          #     ⚠️ Ask it MORE THAN ONCE. Actions releases this gate the moment the
-          #     suite job has concluded, but this endpoint is only eventually
-          #     consistent with that: for a few seconds afterwards it can still
-          #     serve the pre-conclusion snapshot. On run 34232714671 that reddened
-          #     `E2E gate (vendas)` in 4s over a shard `needs` -- and a `gh run
-          #     rerun --failed` with no code change -- both called `success`. So an
-          #     UNSETTLED read is re-read, up to POLL_ATTEMPTS times, POLL_SLEEP
-          #     seconds apart, before it counts as an answer.
+          #     ⚠️ Ask it MORE THAN ONCE. Actions releases this gate the moment
+          #     every `needs:` job has concluded, but this endpoint is only
+          #     eventually consistent with that: for a few seconds afterwards it
+          #     can still serve the pre-conclusion snapshot. On run 34232714671
+          #     both `vendas-1 / e2e` and `vendas-2 / e2e` concluded `success` and
+          #     the gate still went RED in 4s, because `vendas-1 / e2e` read back
+          #     `pending`; `gh run rerun --failed` turned it green with no code
+          #     change at all. So a job that reads back UNSETTLED -- listed but not
+          #     yet concluded (`pending`), or not listed yet at all (`missing`) --
+          #     is re-read, up to POLL_ATTEMPTS times, POLL_SLEEP seconds apart.
           #
-          #     ⚠️ Nothing is FORGIVEN here, only re-read. A real conclusion is
-          #     terminal in this API and is never polled away: `failure`,
-          #     `cancelled`, `skipped`, `timed_out` break out on the first pass and
-          #     go RED as fast as they ever did. An unsettled read that survives the
-          #     LAST attempt goes RED with the same verdict it always had -- a suite
-          #     job this gate cannot find is still a lane this gate will not
-          #     certify. The bound is what keeps this a guard rather than a
-          #     wait-for-green loop: at most 50s, inside a job that allows 5 minutes.
+          #     ⚠️ Nothing is FORGIVEN here, only re-read, and that distinction is
+          #     the whole guard. A real conclusion is terminal in this API and is
+          #     never polled away: `failure`, `cancelled`, `skipped`, `timed_out`
+          #     all go RED on the first pass, as fast as they ever did. A job still
+          #     `pending`, or still absent, after the LAST attempt goes RED with the
+          #     same verdict and the same wording it always had -- a certified job
+          #     this gate cannot find is still a lane this gate will not certify.
+          #     The bound is what keeps this a guard rather than a wait-for-green
+          #     loop: at most 50s, inside a job that already allows 10 minutes.
           POLL_ATTEMPTS=6
           POLL_SLEEP=10
 
+          FETCHED=""
           attempt=1
           while : ; do
-            if ! conclusion=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
-                   --jq '[.jobs[] | select(.name == env.E2E_JOB_NAME) | (.conclusion // "pending")] | last // "missing"')
+            # Fetch to a scratch path and promote it only on success. `>` truncates
+            # BEFORE `gh` runs, so writing jobs.tsv directly would let a failed
+            # retry destroy a good snapshot, and every certified job would then
+            # read back `missing` -- a red gate manufactured by the retry itself.
+            if gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
+                 --jq '.jobs[] | [.name, (.conclusion // "pending")] | @tsv' > "$RUNNER_TEMP/jobs.attempt.tsv"
             then
-              conclusion="unreachable"
+              mv "$RUNNER_TEMP/jobs.attempt.tsv" "$RUNNER_TEMP/jobs.tsv"
+              FETCHED="yes"
+
+              # Re-derive the unsettled count from THIS attempt's response. Counting
+              # against a snapshot fetched once outside the loop would replay the
+              # same stale answer on every pass -- a retry that cannot change its
+              # own verdict, which is worse than no retry at all. `done < file` is a
+              # redirect and not a pipe, so the count survives the loop (the same
+              # subshell trap the herestring above is commented for).
+              UNSETTLED=0
+              while IFS= read -r check; do
+                [ -n "$check" ] || continue
+                actual=$(awk -F'\t' -v n="$check" '$1 == n { c = $2 } END { print (c == "" ? "missing" : c) }' "$RUNNER_TEMP/jobs.tsv")
+                case "$actual" in
+                  pending|missing) UNSETTLED=$((UNSETTLED + 1)) ;;
+                esac
+              done < "$CERTIFY"
+              [ "$UNSETTLED" -gt 0 ] || break
             fi
-            # `pending` = listed but not concluded yet, `missing` = not listed yet at
-            # all, `unreachable` = the endpoint itself did not answer. ⚠️ The jq
-            # gained its `// "pending"` here: without it a listed-but-running job
-            # yielded `null`, which `// "missing"` then reported as NOT EXISTING --
-            # the two states this loop has to tell apart collapsed into one, and the
-            # gate accused a live job of having been refactored away.
-            case "$conclusion" in
-              pending|missing|unreachable|'') : ;;
-              *) break ;;
-            esac
             [ "$attempt" -lt "$POLL_ATTEMPTS" ] || break
             attempt=$((attempt + 1))
             sleep "$POLL_SLEEP"
           done
 
-          [ "$conclusion" = "success" ] || \
-            fail "The suite job reported success, but the job \`$E2E_JOB_NAME\` in this run concluded \`$conclusion\`. Refusing to certify a lane whose suite job cannot be found."
+          [ -n "$FETCHED" ] || \
+            fail "Could not list this run's jobs, so this gate cannot prove the certified jobs actually ran. Refusing to certify on \`needs.*.result\` alone."
 
-          pass "\`$E2E_JOB_NAME\` concluded \`success\`. Scope: $REASON"
+          while IFS= read -r check; do
+            [ -n "$check" ] || continue
+            # Last match wins, mirroring the e2e gate's `| last`: re-running a single
+            # job appends a second entry under the same name.
+            actual=$(awk -F'\t' -v n="$check" '$1 == n { c = $2 } END { print (c == "" ? "missing" : c) }' "$RUNNER_TEMP/jobs.tsv")
+            if [ "$actual" != "success" ]; then
+              RED="${RED}\`needs\` reported success for \`$check\`, but the job of that name in this run concluded \`$actual\`. Refusing to certify a lane whose job cannot be found. "
+            fi
+          done < "$CERTIFY"
+
+          # (5) No advisory step to surface here: unlike ci-nfe.yml, this lane has
+          #     no `continue-on-error` steps, so every failure inside it is already
+          #     fatal and shows up through the normal result path above.
+
+          [ -z "$RED" ] || fail "$RED"
+
+          if [ ! -s "$CERTIFY" ]; then
+            pass "No run was required — $REASON See the \`$SCOPE_JOB\` job summary for the full path attribution."
+          fi
+          pass "Every required job for this lane concluded \`success\`. Scope: $REASON"

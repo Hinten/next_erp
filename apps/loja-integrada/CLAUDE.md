@@ -69,7 +69,8 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
 renew the expiry date, `DELETE …/credencial` remove (all `PERM.integracao.write`); the four
 catalogue `GET`s (step 10, "The catalogue reads" below); the product import's routes (step 9,
 "The product import" below); `POST …/estoque/reconciliar` (step 12, "Stock sync" below and
-`estoque/README.md`); and `POST …/preco/atualizar` (step 13, "Price sync" below). Every route
+`estoque/README.md`); and `POST …/preco/atualizar` with its `GET …/status` (step 13, "Price sync"
+below). Every route
 exports its verb as `export async function GET|POST|PUT|DELETE` (never a re-export: `cors-proxy-covers-routes.test.js` cannot read one), and
 every verb must be listed in the literal `Access-Control-Allow-Methods` in `proxy.ts`. The status and
 credential routes read the conta uncached and require only `tipo === 3`, so a parked or
@@ -1006,6 +1007,11 @@ the body builder the package's; the two write kinds the engine's. What must neve
   refusal aviso). Every ERP-side skip comes before the write context (0 credential reads, 0 store
   calls). The QUEUE then saves a `manual` send's result (`resultadosPrecoLojaIntegrada`: the first
   final one wins; a failed save never rethrows) for `POST …/enviar-precos/resultados`.
+- ⚠️ **The progress of "Atualizar preços" only OBSERVES** (`andamentoPrecoLi.ts`; the README, section
+  21): nothing that sends reads it, and a failed progress write is ONE WARNING, never a failed
+  request, slice or send. The queue counts an `atualizacao` send ONCE, at its end: its result's
+  `create` and a +1 on the run's counter in ONE batch. The slices' progress rides the checkpoint's
+  LAST batch, and a run with no request writes none.
 - ⚠️ **No lowering unless the task says `baixar`**: not the full price, not a promotion, not the
   effective price (what the buyer pays). A clear (removing the store's promotion) is never a lowering.
   An unreadable store price is skipped. A `reconcile` send (none is produced now) may never lower. Compare in integer

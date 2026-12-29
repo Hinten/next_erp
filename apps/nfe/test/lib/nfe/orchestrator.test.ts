@@ -1966,6 +1966,59 @@ describe('emitirPedido — guards', () => {
     expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
   });
 
+  describe('the IBS/CBS of the Simples Nacional (NT 2026.005)', () => {
+    const comSimples = (config: Record<string, unknown>) =>
+      fakeFirestore({
+        events: [],
+        nfeConfig: { numeracao_atual: 41, serie: 3, idLote: 6, ambiente: '2' },
+        extraDocs: { 'filiais/F-1/simplesnacional/default': config },
+      });
+    // 2027 is the first year with a split; only the clock's date is faked.
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date('2027-03-10T15:00:00Z'), toFake: ['Date'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('goes on the nota when the filial’s switch is on', async () => {
+      const { fs } = comSimples({ enviarIbsCbsNaNfe: true, aliquotaDeclarada: 0.0845 });
+      vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+      await emitirPedido(fs, fakeRuntime(), 'PED-1');
+      const input = vi.mocked(generateNFe).mock.calls[0]![0];
+      expect(input.itens[0]).toMatchObject({ cAtivSN: '01', vItem: 1500 });
+      expect(input.itens[0]!.impostoXml).toContain('<vCBSSN>19.43</vCBSSN>'); // 1500 × 1.2954 %
+      expect(input.totalXml).toContain('<vNFTot>1500.00</vNFTot>');
+    });
+
+    it('a rate alone sends nothing: the switch decides', async () => {
+      const { fs } = comSimples({ aliquotaDeclarada: 0.0845 });
+      vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+      await emitirPedido(fs, fakeRuntime(), 'PED-1');
+      const input = vi.mocked(generateNFe).mock.calls[0]![0];
+      expect(input.itens[0]).not.toHaveProperty('cAtivSN');
+      expect(input.totalXml).not.toContain('IBSCBSTot');
+    });
+
+    it('a missing rate is refused with nothing written — no número consumed', async () => {
+      const { fs, writes, docs } = comSimples({ enviarIbsCbsNaNfe: true });
+      const error = await emitirPedido(fs, fakeRuntime(), 'PED-1').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(NFeOrchestratorError);
+      expect((error as Error).message).toContain('informe a alíquota efetiva');
+      expect(writes).toEqual([]);
+      expect(docs['filiais/F-1/nfeconfig/default']?.numeracao_atual).toBe(41);
+      expect(vi.mocked(autorizarLote)).not.toHaveBeenCalled();
+    });
+
+    it('a refused setting does not stop an already authorized nota from being reported', async () => {
+      const { fs, docs } = comSimples({ enviarIbsCbsNaNfe: true });
+      docs['pedidos/PED-1/nfev4/s1'] = slotEncerradoDoc(SLOTS_ENCERRADOS[0]!, '1'.repeat(44), 1);
+      await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).resolves.toMatchObject({
+        reused: true,
+      });
+    });
+  });
+
   it('throws NFeOrchestratorError before any write when PIS CST 49 carries both pPIS and vAliqProd — no número consumed (#509)', async () => {
     // PISOutr is an XSD choice — `(vBC + pPIS)` or `(qBCProd + vAliqProd)` —
     // and impostoSchema cannot see that, so the resolver keeps the stamp; only

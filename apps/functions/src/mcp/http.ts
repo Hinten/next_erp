@@ -20,7 +20,6 @@ import {
   denied,
   human,
   recent,
-  owner,
   scopes,
   consumeBudget,
   controlRef,
@@ -45,8 +44,7 @@ const options = {
   timeoutSeconds: 120,
   memory: '512MiB' as const,
 };
-const configured = () =>
-  !!account && process.env.ERP_MCP_ENABLED === '1' && !!process.env.ERP_MCP_UID;
+const configured = () => !!account && process.env.ERP_MCP_ENABLED === '1';
 const action = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('sessions') }),
   z.strictObject({ action: z.literal('switch'), enabled: z.boolean() }),
@@ -351,7 +349,6 @@ export const erpMcp = onRequest(
     try {
       if (!token) throw denied();
       actor = await bearer(getDb(), token, cfg);
-      owner(actor.uid);
     } catch (err) {
       if (
         !(err instanceof OAuthError || err instanceof McpError || err instanceof FirebaseAuthError)

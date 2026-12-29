@@ -642,6 +642,7 @@ export function planejarPublicacao(
   const montagemTiers = montarTiers({
     ...entradaParaTiers(modelosEntrada),
     viva: null,
+    adiarEstoqueMinimo: contexto.ehAtualizacao,
     ...(contexto.ehAtualizacao ? { bandaNomeDoTier: null, bandaNomeDaOpcao: null } : {}),
   });
   const modelos = reconciliarModelos({
@@ -679,6 +680,10 @@ export function planejarPublicacao(
       ? [passoFotos]
       : [
           passoFotos,
+          // Read before the first write too: a re-creation has to be confirmed.
+          ...(contexto.ehAtualizacao && legDeModelosNecessario(modelosEntrada)
+            ? [{ tipo: 'get_model_list' } as const]
+            : []),
           contexto.ehAtualizacao
             ? ({ tipo: 'update_item' } as const)
             : ({ tipo: 'add_item', statusInicial } as const),

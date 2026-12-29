@@ -6,7 +6,7 @@
  * PIS/COFINS) to the caller and surface a normalized struct here. See the
  * plan in `C:\\Users\\Lucas\\.claude\\plans\\quirky-orbiting-wren.md`.
  */
-import type { Cliente, Endereco, Filial, Operacao } from '@delfrance/schemas';
+import type { CAtivSN, Cliente, Endereco, Filial, Operacao } from '@delfrance/schemas';
 
 import type { CompraGovInput } from './compraGov';
 
@@ -73,6 +73,18 @@ export interface GeneratorItem {
   readonly qTrib: number;
   /** Valor unitário tributário. */
   readonly vUnTrib: number;
+  /**
+   * `cAtivSN` — the Simples Nacional activity code (NT 2026.005 I17d). Only a
+   * filial that states the IBS/CBS of the Simples sends it, on every item.
+   * Absent ⇒ byte-identical det.
+   */
+  readonly cAtivSN?: CAtivSN;
+  /**
+   * `det/vItem` (VB01) — the item's part of the note's total. Goes with
+   * `total/vNFTot`, which must equal Σ `vItem` (W60-10, cStat 1094). Absent ⇒
+   * byte-identical det.
+   */
+  readonly vItem?: number;
   /** `indTot` — `'1'` when the item composes the NF-e total (default), `'0'` otherwise. */
   readonly indTot?: '0' | '1';
   /**

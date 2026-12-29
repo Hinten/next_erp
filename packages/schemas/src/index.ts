@@ -1418,6 +1418,7 @@ export {
 
 export {
   extractTpAmb,
+  extractChaveNfeProc,
   decideNfeUploadDispatch,
   decideNfeSaleUploadDispatch,
   decideNfeUploadTransition,
@@ -1428,7 +1429,12 @@ export {
   type NfeUploadTransition,
 } from './nfeEnvioCanal';
 
-export { lerItensDoProc, type ItemDoProc } from './nfeProc';
+export {
+  lerIbsCbsSimplesDoProc,
+  lerItensDoProc,
+  type IbsCbsSimplesNoDet,
+  type ItemDoProc,
+} from './nfeProc';
 
 export {
   nfeConfig,
@@ -1794,6 +1800,7 @@ export {
   parseMensagemMediaDir,
   isDerivativeName,
   firebaseDownloadUrl,
+  arquivoObjectName,
   normalizeName,
   type VariantSpec,
   type ParsedOwnedOriginalPath,
@@ -2014,6 +2021,7 @@ export * from './precoManualLojaIntegrada';
 // Admin-only / default-deny (NOT in ALL_DOMAINS): the saved result of one Loja Integrada price send,
 // and the wire contract of the route that reads it. Bare, for the reason above.
 export * from './resultadoPrecoLojaIntegrada';
+export * from './andamentoPrecoLojaIntegrada';
 
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
 // URL slug; the description with the size chart; the photo list, its record and its decision; and one

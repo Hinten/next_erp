@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
   buildFotoRefsFromArquivoId,
+  firebaseDownloadUrl,
   productAnexoPath,
   productOriginalPath,
   productVideoPath,
@@ -67,7 +68,6 @@ const approve = (id: string) => ({
   confirmations: [],
 });
 beforeEach(async () => {
-  vi.stubEnv('ERP_MCP_UID', uid);
   vi.stubEnv('ERP_MCP_ENABLED', '1');
   await user.set({ ativo: true, isSuperUser: true });
   await controlRef(db).set({ generation: 1, enabled: true });
@@ -354,9 +354,8 @@ it('chooses and links a size chart with no account, no integration permission an
       [outra]: { tabelas: [chart(['p'])] },
     },
   });
-  const mask = PERM.produto.read | PERM.produto.write;
-  const agent = { ...delegated, mask };
-  const reviewer = { ...operator, mask };
+  const agent = delegated;
+  const reviewer = operator;
   const confirm = (id: string) => ({
     ...approve(id),
     confirmations: ['A tabela vale para todo o produto, inclusive nas outras contas e canais.'],
@@ -406,27 +405,11 @@ it('chooses and links a size chart with no account, no integration permission an
     ).toMatchObject({ status: 'draft', blocked: [expect.stringContaining(conta)] });
     // No call above got further than the check that finds nothing to ask.
     for (const { value } of preflight.mock.settledResults) expect(value).toBeUndefined();
-    preflight.mockClear();
-
-    // Naming an account still needs the integration permission, before anything is asked.
-    for (const name of [
-      'buscar_tabelas_medidas',
-      'obter_tabela_medidas',
-      'avaliar_compatibilidade_tabela',
-    ])
-      await expect(
-        runTool(db, agent, name, {
-          ...(name === 'buscar_tabelas_medidas' ? {} : { tabMediId }),
-          ...(name === 'avaliar_compatibilidade_tabela' ? { produtoId: id } : {}),
-          integracaoId: conta,
-        }),
-      ).rejects.toThrow(/leitura a integrações/);
-    expect(preflight).not.toHaveBeenCalled();
   } finally {
     preflight.mockRestore();
   }
 
-  // A stored proposal that names an account stays hidden without that permission.
+  // The same proposal can still name an account.
   await integracaoCollection.docRef(db, {}, conta).set({
     user_id: 7,
     nome: 'Loja',
@@ -442,7 +425,6 @@ it('chooses and links a size chart with no account, no integration permission an
     produtoId: other,
     tabMediId,
   });
-  await expect(review(db, reviewer, { action: 'get', id: named })).rejects.toThrow();
   expect(await review(db, operator, { action: 'get', id: named })).toMatchObject({ id: named });
 });
 
@@ -738,6 +720,21 @@ it('rechecks UPtin proposals and verifies the actual receipt even when the origi
   }
 });
 
+it('lets in only an active superuser, whatever other permissions the login has', async () => {
+  const verify = (person: Principal) => db.runTransaction((tx) => authorize(db, tx, person));
+  await verify(delegated);
+  // A login made before the promotion: the profile says yes, the mask does not.
+  const everyday = PERM.produto.read | PERM.produto.write | PERM.integracao.write;
+  await expect(verify({ ...delegated, mask: everyday })).rejects.toThrow();
+  // An employee with every role, whose login would still carry the old mask.
+  await user.set({ ativo: true, colaborador: true, isSuperUser: false, cargos: ['todos'] });
+  await expect(verify(delegated)).rejects.toThrow();
+  await user.set({ ativo: true, isSuperUser: true, externalId: 'contato' });
+  await expect(verify(delegated)).rejects.toThrow();
+  await user.delete();
+  await expect(verify(delegated)).rejects.toThrow();
+});
+
 it('checks active roles, expiry, global generation, revocation and call budget', async () => {
   const verify = () => db.runTransaction((tx) => authorize(db, tx, delegated));
   await verify();
@@ -923,6 +920,50 @@ it('only copies a staged image into Storage on ERP approval and links the approv
     { arquivoOuterRef: 'documents/arquivos/' + arquivoId, variantePath: null },
   ]);
   expect((await archive.get()).exists).toBe(true);
+});
+it('serves a photo migrated from the legacy ERP, and never the file an edited url names', async () => {
+  const id = randomUUID();
+  const bucket = getStorage(app).bucket();
+  const bytes = await sharp({ create: { width: 30, height: 30, channels: 3, background: 'red' } })
+    .jpeg()
+    .toBuffer();
+  // The legacy record: `media/` is in the object's name and url, not in `filepath`.
+  const arquivo = async (name: string, object: string) => {
+    // The bucket is shared by every file of this suite, and one of them lists `media/`.
+    onTestFinished(async () => {
+      await bucket.file(object).delete({ ignoreNotFound: true });
+    });
+    await bucket.file(object).save(bytes, { contentType: 'image/jpeg', resumable: false });
+    await arquivoCollection.docRef(db, {}, name).set({
+      filetype: 'image',
+      filepath: 'produtos',
+      filename: name,
+      url: firebaseDownloadUrl(bucket.name, object, 'token'),
+    });
+    return { arquivoOuterRef: 'documents/arquivos/' + name, variantePath: null };
+  };
+  const [good, other, hidden] = ['a', 'b', 'c'].map((n) => id + n) as [string, string, string];
+  await produtoCollection.docRef(db, {}, id).set({
+    nome: 'Fixture',
+    sku: 'LEG' + id.slice(0, 6),
+    fotos: [
+      await arquivo(good, 'media/produtos/' + good),
+      await arquivo(other, 'media/chat/' + other),
+      await arquivo(hidden, 'mcp-staging/' + uid + '/' + hidden),
+    ],
+  });
+  const seen = z
+    .object({ base64: z.string() })
+    .parse(await runTool(db, delegated, 'ver_foto_produto', { id, indice: 0 }));
+  expect((await sharp(Buffer.from(seen.base64, 'base64')).metadata()).width).toBe(30);
+  expect(await runTool(db, delegated, 'baixar_foto_original', { id, indice: 0 })).toMatchObject({
+    preview: { arquivoId: good, tamanhoBytes: bytes.length },
+  });
+  for (const indice of [1, 2])
+    for (const tool of ['ver_foto_produto', 'baixar_foto_original'])
+      await expect(runTool(db, delegated, tool, { id, indice })).rejects.toThrow(
+        /não tem arquivo disponível/,
+      );
 });
 it('archives only photos that leave every gallery, on approval, and serves only its own references', async () => {
   const id = randomUUID();

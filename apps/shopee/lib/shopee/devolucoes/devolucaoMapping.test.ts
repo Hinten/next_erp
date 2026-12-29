@@ -32,6 +32,8 @@ import {
   STATUS_DEVOLUCAO_SHOPEE,
   STATUS_DEVOLUCAO_TERMINAIS,
   TETO_REVISAO_NO_RELOGIO_DO_AVISO,
+  codigosDaDevolucaoShopee,
+  codigosDevolucaoFaltantes,
   devolucaoShopeeArmazenadaSchema,
   mapearDevolucaoShopee,
   mesmoConteudoDevolucao,
@@ -272,11 +274,15 @@ describe('mapearDevolucaoShopee — o corpo da doc (corpus), campo a campo', () 
         },
         criadaEmUs: us(1_655_205_084),
       },
+      // The committed body's tracking number is redacted; its shape is what counts.
+      codigosDevolucao: ['REDACTED', RETURN_SN_ALFA],
     });
   });
 
   it('nenhuma chave de comprador e nenhum `REDACTED` sobrevive — o key walk (R-11)', () => {
-    const mapeada = mapearDevolucaoShopee(doc.response);
+    // The reverse code is redacted in the corpus and IS read, so it is replaced here:
+    // any OTHER `REDACTED` would be a buyer value.
+    const mapeada = mapearDevolucaoShopee({ ...doc.response, tracking_number: 'TESTE1' });
     const chaves = chavesEmProfundidade(mapeada);
     // Anti-vacuity: the walk does reach the nested block.
     expect(chaves).toContain('respostaVendedorUs');
@@ -327,6 +333,48 @@ describe('RT-5 — corpo commitado → cliente REAL (fetch falso) → mapeamento
 
     for (const proibida of CHAVES_DO_COMPRADOR) {
       expect(chavesEmProfundidade(relido), proibida).not.toContain(proibida);
+    }
+  });
+});
+
+describe('codigosDaDevolucaoShopee — o que a busca de pedidos encontra', () => {
+  const codigos = (tracking_number: string | null, return_sn = RETURN_SN_ALFA) =>
+    codigosDaDevolucaoShopee({ return_sn, tracking_number });
+
+  it('o código da etiqueta e o número da devolução', () => {
+    expect(codigos('BR000000000001T')).toEqual(['BR000000000001T', RETURN_SN_ALFA]);
+  });
+
+  it.each([null, '', '   ', '-', ' - ', '\u200e-'])(
+    '%j é "ainda sem rastreio": só o return_sn',
+    (ausente) => {
+      expect(codigos(ausente)).toEqual([RETURN_SN_ALFA]);
+    },
+  );
+
+  it('QUASE-ERRO: um código que apenas CONTÉM hífen é um código', () => {
+    expect(codigos('BR-123')).toEqual(['BR-123', RETURN_SN_ALFA]);
+    expect(codigos('--')).toEqual(['--', RETURN_SN_ALFA]);
+  });
+
+  it('escreve como a busca escreve: sem caractere invisível, formato conhecido em maiúsculas', () => {
+    expect(codigos(' \u200ebr000000000001t ')[0]).toBe('BR000000000001T');
+    // Unknown shapes keep their case: the lookup is case-sensitive.
+    expect(codigos('abc123')[0]).toBe('abc123');
+  });
+
+  it('os dois iguais viram um só', () => {
+    expect(codigos(RETURN_SN_ALFA)).toEqual([RETURN_SN_ALFA]);
+  });
+});
+
+describe('codigosDevolucaoFaltantes', () => {
+  it('só os que faltam; um valor salvo que não é lista não tem nenhum', () => {
+    expect(codigosDevolucaoFaltantes(['A', 'B'], ['B', 'C'])).toEqual(['A']);
+    expect(codigosDevolucaoFaltantes(['A'], ['A'])).toEqual([]);
+    expect(codigosDevolucaoFaltantes(['A'], ['a'])).toEqual(['A']);
+    for (const ilegivel of [undefined, null, 'A', { A: true }]) {
+      expect(codigosDevolucaoFaltantes(['A'], ilegivel)).toEqual(['A']);
     }
   });
 });
@@ -905,6 +953,7 @@ describe('motivoDeReimportacao (R-7)', () => {
         ultimaModificacao: m.relogioProvedorUs,
         relogioProvedorUs: m.relogioProvedorUs,
         devolucaoShopee: { ...m.bloco, revisao },
+        codigosDevolucao: m.codigosDevolucao,
       }),
     ) as Record<string, unknown>;
   }
@@ -1044,6 +1093,24 @@ describe('motivoDeReimportacao (R-7)', () => {
     ['bloco com tipo errado', { devolucaoShopee: 'REQUESTED' }],
   ])('um bloco ilegível (%s) → `invariante`', (_r, campos) => {
     expect(motivoDeReimportacao(base, { ...armazenadoDe(base), ...campos })).toBe('invariante');
+  });
+
+  it('um código que o incidente não tem → `divergente`, com o mesmo relógio e a mesma projeção', () => {
+    const gravado = armazenadoDe(base);
+    expect(motivoDeReimportacao({ ...base, tracking_number: 'BR000000000001T' }, gravado)).toBe(
+      'divergente',
+    );
+    // A row written before the codes existed has no field at all.
+    expect(motivoDeReimportacao(base, { ...gravado, codigosDevolucao: undefined })).toBe(
+      'divergente',
+    );
+  });
+
+  it('QUASE-ERRO: a lista sem o código que já está salvo, ou com `-`, não reimporta', () => {
+    const comCodigo = armazenadoDe({ ...base, tracking_number: 'BR000000000001T' });
+    for (const tracking_number of [null, '', '-', 'br000000000001t']) {
+      expect(motivoDeReimportacao({ ...base, tracking_number }, comCodigo)).toBeNull();
+    }
   });
 
   it('precedência: ausente > relógio > divergente > invariante', () => {

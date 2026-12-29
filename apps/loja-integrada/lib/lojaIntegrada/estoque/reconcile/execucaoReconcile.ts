@@ -302,6 +302,12 @@ export type EscritaSincLi =
       readonly ref: DocumentReference;
       readonly dados: Readonly<Record<string, unknown>>;
     }
+  /** Flat fields merged with no precondition: the progress of an "Atualizar preços" request. */
+  | {
+      readonly tipo: 'mesclar';
+      readonly ref: DocumentReference;
+      readonly dados: Readonly<Record<string, unknown>>;
+    }
   | { readonly tipo: 'apagar'; readonly ref: DocumentReference };
 
 /** How a batch ended. */
@@ -376,6 +382,7 @@ export async function gravarLoteReconcileLi(
     for (const e of escritas) {
       if (e.tipo === 'apagar') lote.delete(e.ref);
       else if (e.tipo === 'sobrescrever') lote.set(e.ref, { ...e.dados });
+      else if (e.tipo === 'mesclar') lote.set(e.ref, { ...e.dados }, { merge: true });
       else if (e.versao === null) lote.create(e.ref, { ...e.dados });
       else lote.update(e.ref, { ...e.dados }, { lastUpdateTime: e.versao });
     }

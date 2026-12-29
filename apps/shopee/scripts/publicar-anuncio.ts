@@ -113,6 +113,7 @@ import {
   descreverErroPublicacao,
   ehConflitoDeCriacaoDeKit,
   ehConflitoDeRascunho,
+  ehRecriacaoNaoConfirmada,
   lerArgsPublicar,
   renderizarEnsaioDeKit,
   renderizarItemIncerto,
@@ -490,11 +491,13 @@ await main().catch((err: unknown) => {
   for (const linha of descreverErroPublicacao(err)) aviso(linha);
   // A draft's lock refusal (#1911) and a kit create lease's (#1912) sent
   // NOTHING — their describers say so, and the "maybe created" warning below
-  // would contradict them.
+  // would contradict them. An unconfirmed re-creation is about a listing that
+  // already exists.
   if (
     !(err instanceof ArgumentoInvalidoError) &&
     !ehConflitoDeRascunho(err) &&
-    !ehConflitoDeCriacaoDeKit(err)
+    !ehConflitoDeCriacaoDeKit(err) &&
+    !ehRecriacaoNaoConfirmada(err)
   ) {
     aviso('');
     aviso(

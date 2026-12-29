@@ -95,6 +95,34 @@ describe('loadFotoImage', () => {
     expect(d.download).toHaveBeenCalledWith('solto.jpeg');
   });
 
+  it('reaches a migrated photo, stored under media/ and typed image/jpg', async () => {
+    h.docs.set('prod_hash_400', {
+      filepath: 'resize400px',
+      filename: 'hash.jpg',
+      contentType: 'image/jpg',
+      url: 'https://firebasestorage.googleapis.com/v0/b/b/o/media%2Fresize400px%2Fhash.jpg?alt=media&token=t',
+    });
+    const d = deps();
+    const image = await loadFotoImage(d, [foto()]);
+    expect(d.download).toHaveBeenCalledWith('media/resize400px/hash.jpg');
+    expect(image?.mimeType).toBe('image/jpeg');
+  });
+
+  it('tries the next variant when the object is gone, and only then', async () => {
+    h.docs.set('prod_hash_400', { filepath: 'produtos/p/derivatives', filename: 'hash_400.jpeg' });
+    h.docs.set('prod_hash_200', { filepath: 'produtos/p/derivatives', filename: 'hash_200.jpeg' });
+    const failing = (code: number) =>
+      deps(
+        vi.fn(async (path?: string) => {
+          if (path?.endsWith('_400.jpeg')) throw Object.assign(new Error('storage'), { code });
+          return new Uint8Array([1, 2, 3]);
+        }),
+      );
+    await expect(loadFotoImage(failing(404), [foto()])).resolves.toMatchObject({ base64: 'AQID' });
+    // A refused or broken bucket is not "no photo".
+    await expect(loadFotoImage(failing(403), [foto()])).rejects.toThrow('storage');
+  });
+
   it('skips a derivative whose arquivo doc has no filename', async () => {
     // `filename` is the object; without it there is nothing to fetch, whatever
     // the directory says.
@@ -230,6 +258,15 @@ describe('loadFotoImages — the original fallback', () => {
     const out = await loadFotoImages(deps(), [foto()], { prefer: ['original'] });
     expect(out[0]?.mimeType).toBe('image/heic');
   });
+
+  it.each(['image/jpg', 'image/jpeg;charset=UTF-8'])(
+    'accepts the migrated spelling %s, sent as image/jpeg',
+    async (contentType) => {
+      h.docs.set('prod_hash', { ...originalDoc, contentType });
+      const out = await loadFotoImages(deps(), [foto()], { prefer: ['original'] });
+      expect(out[0]?.mimeType).toBe('image/jpeg');
+    },
+  );
 
   it('refuses a content type Vertex cannot read', async () => {
     // A PDF uploaded as a "photo" is rejected here rather than by the provider,

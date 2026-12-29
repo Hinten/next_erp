@@ -105,11 +105,22 @@ documented in `estoquePrecos.ts`.
 `prodshopee (item_id, conta)` → `produtos (sku == item_sku, paiId == null)` →
 create at the deterministic id; the child cascade is
 `variashopee (model_id, conta)` → `produtos (sku == model_sku, paiId == parent)`
-→ the combination match → create. Every rung reads `limit(2)`, because the
+→ the combination match → the combination without an axis only ONE side has and
+that holds ONE option there (`eixosDeVariacao.ts`: a listing sold by size alone
+is the family that also carries its one colour) → create. ⚠️ **Create is for a
+variation the ERP lacks, never for a miss**: when the family has variations and
+the model fits none because the axes differ, two fit, or its match is linked to
+another model of the conta, the whole item is refused (`variacoes-nao-casam`)
+before any write. So is a model Shopee sends without readable options, and one
+whose options a free variation of an uneven family holds only in part. Minting there put a DUPLICATE beside the real variation, and
+the duplicate, not the real one, held the Shopee link and a stock of its own.
+A link marked `modeloAusenteEm` claims nothing: a variation deleted and created
+again on Shopee has a new `model_id`, and takes this listing's dead row over.
+Ordinary listings only: a native kit keeps its own scoped cascade. Every rung reads `limit(2)`, because the
 second document is the whole signal: duplicate links are resolved by
 lexically-first doc id with one log line, and nothing is ever deleted — a link
 we did not write may be the only binding a legacy row has. Two inconsistencies
-refuse the item BEFORE any write: a `prodshopee` found under a CHILD, and a
+refuse the item BEFORE any write too: a `prodshopee` found under a CHILD, and a
 `variashopee` pointing at another family. `model_id: 0` still creates the child
 and just skips the link (counted in `semLink`); a listing with no models writes
 no `variashopee` at all. ⚠️ **A native KIT is the one place a link id is

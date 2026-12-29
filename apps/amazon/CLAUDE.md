@@ -202,6 +202,17 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   run serially); a drop is proved by a LATER sentinel row, never by polling for an absence, and
   an absence only after a positive read.
 
+## Return codes (daily)
+
+- `syncAmazonReturnCodes` (`functions/src/sincronizacaoDevolucoes.ts`) saves the RETURN label's
+  tracking code and the RMA on the pedido (`codigosDevolucao` of the incidente `amz-devolucao`),
+  so the Pedidos search finds a sale by a returned parcel. Body, window and outcomes:
+  `lib/amazon/devolucoes/sincronizarDevolucoes.ts`.
+- ⚠️ The source is the returns REPORT, never `listReturns`: that answers 200 with zero returns
+  for a BR Easy Ship seller. The report's columns are read by NAME, in windows-1252.
+- `solicitarRelatorioDevolucoesAmazon` (`core/escrita.ts`) is the one POST with no write valve.
+  Do not widen it: a POST that changes something at Amazon goes through the engine.
+
 ## Backstop poll (step 4)
 
 - `pollAmazonOrders` (`functions/src/pollPedidos.ts`) binds the deps ONCE per tick; the body is
@@ -694,6 +705,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
 | Cliente (step 5) | shared | `findOrCreateCliente` — its own transaction in `packages/data`, already inventoried; only the ref rides the batch, fill-once on each attempt's snapshot, and only when every endereço the pedido stores (the freight delivery one, the fiscal one) is that cliente's |
 | Endereço (step 5) | 0 | `ensureEndereco`: `create` at the legacy sha1 id under the cliente the pedido will carry, ALREADY_EXISTS swallowed; run while EITHER ref it fills is empty. It fills two refs, the freight block's `enderecoFreteOuterReference` and the pedido's `enderecoFiscalOuterRef` (the NF-e's `<dest>`), each fill-once on its own field and only when it pairs with that attempt's cliente, inside the batch. So a re-import fills a fiscal ref a pedido lacks; a stored one (an operator's pick) is never replaced |
 | Pedido incidentes (step 5) | 0 | `create` at a deterministic id (`amz-prod-<orderItemId>`, `amz-cliente-sem-identidade`, `amz-endereco-fiscal-ausente`, `amz-<code>`), only ALREADY_EXISTS swallowed; after the commit, from the winning attempt |
+| Incidente `amz-devolucao` (return codes, daily) | 0 | `create` at the deterministic id, else `arrayUnion` of the missing codes ALONE (no clock moves); ALREADY_EXISTS falls to the `arrayUnion`. No code missing, or no pedido: no write |
 | Order-import avisos (step 5) | seam, tier 2 on the Firestore timeline | `escreverAviso` / `resolverAviso` (both drop an EQUAL clock), after the commit and never on `obsoleto`: per-pedido rows clocked by the batch's commit `writeTime` (`importado`) or the winning snapshot's `readTime` (`sem-mudanca`), per-conta rows by the uncached conta read's `readTime`; one `getAll` over the keys first, and a resolve only on a row that EXISTS |
 | Link docs, `int_frete`, conta (step 5) | — | read only |
 | NF-e trigger, happy path (step 14) | 0 | no document; the ONE enqueue is NAMED after `event.id` (`ALREADY_EXISTS` = already durable) |
