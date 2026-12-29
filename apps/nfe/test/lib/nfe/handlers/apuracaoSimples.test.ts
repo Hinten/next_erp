@@ -5,6 +5,7 @@
  * so it is injected, and what is exercised here is the folding, the state
  * machine and the promotion rule.
  */
+import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 
 import { REGRA_RBT12, inicioDaCompetencia, janelaRbt12 } from '@delfrance/schemas';
@@ -17,6 +18,7 @@ import {
   estadoDaApuracao,
   notasForaDoAgregado,
   notasNaoContabilizadas,
+  runApuracaoSimples,
   type GrupoReceita,
   type ReceitaDaJanela,
 } from '../../../../lib/nfe/handlers/runApuracaoSimples';
@@ -449,6 +451,25 @@ describe('from 2027 (CGSN 190): months 1–2 are the 1st band, 3–13 the mean',
 
   it('month 13 divides by eleven', () => {
     expect(rbt12('2028-03', 110_000)).toMatchObject({ rbt12: 120_000, proporcional: true });
+  });
+});
+
+describe('runApuracaoSimples — the month a scheduled run computes', () => {
+  it('is the current one from 2027, whose rate the notas already state', async () => {
+    const colecao = { withConverter: () => colecao, get: async () => ({ docs: [] }) };
+    const rodar = async (dia: string, competencia?: string) =>
+      (
+        await runApuracaoSimples({
+          fs: { collection: () => colecao } as unknown as Firestore,
+          nowMs: Date.parse(dia),
+          fetchReceita: () => Promise.reject(new Error('no filial, nothing to read')),
+          fetchTotalJanela: () => Promise.reject(new Error('no filial, nothing to read')),
+          competencia,
+        })
+      ).competencia;
+    expect(await rodar('2027-03-02T06:00:00Z')).toBe('2027-03');
+    expect(await rodar('2026-12-02T06:00:00Z')).toBe('2026-11');
+    expect(await rodar('2027-03-02T06:00:00Z', '2026-12')).toBe('2026-12');
   });
 });
 

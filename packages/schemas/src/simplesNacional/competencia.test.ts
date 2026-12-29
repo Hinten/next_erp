@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   FUSO_FISCAL,
+  competenciaAApurar,
   competenciaAnterior,
   competenciaDe,
   formatCompetencia,
@@ -125,6 +126,29 @@ describe('janelaRbt12 — the twelve months BEFORE, current month excluded', () 
   it('⚠️ the turn of the year: 2026-12 and 2027-01 read the SAME twelve months', () => {
     expect(janelaRbt12('2026-12')).toEqual(janelaRbt12('2027-01'));
     expect(janelaRbt12('2027-01')!.primeira).toBe('2025-12');
+  });
+});
+
+describe('competenciaAApurar — the month a run on the 2nd computes', () => {
+  const dia2 = (mes: string) => Date.parse(`${mes}-02T06:00:00Z`); // 03:00 in São Paulo
+
+  it('until 2026 the month that has just closed, from 2027 the current one', () => {
+    expect(competenciaAApurar(dia2('2026-12'))).toBe('2026-11');
+    expect(competenciaAApurar(dia2('2027-01'))).toBe('2027-01');
+    expect(competenciaAApurar(dia2('2027-03'))).toBe('2027-03');
+  });
+
+  it('turns at midnight in São Paulo, not in UTC', () => {
+    const virada = inicioDaCompetencia('2027-01')!;
+    expect(competenciaAApurar(virada - 1)).toBe('2026-11');
+    expect(competenciaAApurar(virada)).toBe('2027-01');
+  });
+
+  it('either way its window closed at least a month before the run', () => {
+    for (const mes of ['2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2028-01']) {
+      const { fimMs } = janelaRbt12(competenciaAApurar(dia2(mes)))!;
+      expect(fimMs).toBe(inicioDaCompetencia(competenciaAnterior(mes)!));
+    }
   });
 });
 

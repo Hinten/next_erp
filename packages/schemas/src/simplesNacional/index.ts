@@ -1,6 +1,7 @@
 export {
   FUSO_FISCAL,
   PRIMEIRA_COMPETENCIA_CGSN_190,
+  competenciaAApurar,
   competenciaAnterior,
   competenciaDe,
   formatCompetencia,

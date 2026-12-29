@@ -50,8 +50,7 @@ import {
   REGRA_RBT12,
   SIMPLES_NACIONAL_CONFIG_DOC_ID,
   aliquotaDaRegra,
-  competenciaAnterior,
-  competenciaDe,
+  competenciaAApurar,
   janelaRbt12,
   parseCompetencia,
   rbt12Proporcional,
@@ -348,7 +347,7 @@ export interface ApuracaoArgs {
   readonly fetchReceita: FetchReceita;
   /** O controle da janela — ver {@link FetchTotalJanela}. */
   readonly fetchTotalJanela: FetchTotalJanela;
-  /** Competência a apurar. Omitida, usa o mês ANTERIOR ao de `nowMs`. */
+  /** Competência a apurar. Omitida, vem de `nowMs` ({@link competenciaAApurar}). */
   readonly competencia?: string;
 }
 
@@ -514,7 +513,7 @@ async function gravarApuracao(args: {
  */
 export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoApuracao> {
   const { fs, nowMs, fetchReceita, fetchTotalJanela } = args;
-  const competencia = args.competencia ?? competenciaAnterior(competenciaDe(nowMs))!;
+  const competencia = args.competencia ?? competenciaAApurar(nowMs);
   // Valida a competência antes de qualquer leitura; as janelas de fato vêm da
   // regra de cada raiz (`decidirRaiz`).
   if (janelaRbt12(competencia) === null) {

@@ -161,3 +161,19 @@ export function competenciaDe(instanteMs: number, fuso: string = FUSO_FISCAL): C
   });
   return fmt.format(new Date(instanteMs)).slice(0, 7);
 }
+
+/**
+ * The competência the monthly run computes when it runs at `instanteMs`.
+ *
+ * - Until 2026, the month that has just closed: a rule may read the competência
+ *   itself (1st month of activity).
+ * - From 2027, the current month. No rule reads it or the month before it, and
+ *   it is the rate the notas of this month state, so it has to be known now.
+ *
+ * At the turn, January 2027 computes 2027-01 and no run computes 2026-12, which
+ * reads the same twelve months ({@link janelaRbt12}).
+ */
+export function competenciaAApurar(instanteMs: number): Competencia {
+  const atual = competenciaDe(instanteMs);
+  return valeCgsn190(atual) ? atual : competenciaAnterior(atual)!;
+}

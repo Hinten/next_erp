@@ -212,8 +212,9 @@ export function situacaoIbsCbs(args: {
       `A alíquota informada é de ${mes} e estamos em ${mesAtual}. As notas continuam saindo com ela até você informar a deste mês.`,
     );
   }
-  // Only a published apuração has its own rate and month; in the other states
-  // the stored rate is still an older one.
+  // Same month against same month: the job computes the current one
+  // (`competenciaAApurar`). Only a published apuração has its own rate and month;
+  // in the other states the stored rate is still an older one.
   const calculada =
     apuracao?.estadoApuracao === APURACAO_ESTADO.vigente && apuracao.competencia === mes
       ? aliquotaParaCampo(apuracao.aliquotaEfetiva)

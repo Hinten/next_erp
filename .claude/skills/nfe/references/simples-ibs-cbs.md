@@ -54,6 +54,8 @@ Anexo I, 2027–2028: bands 1–5 CBS **15,33 %**, IBS **0,17 %**. RBT12 R$ 1.00
 - ⚠️ **The RBT12 window moved** on 01/01/2027: the 12 months before the month
   *preceding* the period (CGSN 140 art. 21 II "a"). For March 2027: Feb/2026 to
   Jan/2027. `janelaRbt12` follows the competência, so 2026 months keep the old one.
+  The rate of a month is therefore known when it starts: from 2027 the monthly job
+  computes the **current** month (`competenciaAApurar`), not the previous one.
 - **Start of activity**, from 2027 (art. 22 §§ 2 and 4): months 1–2 use the 1st band's
   rate, months 3–13 the mean of the months before the preceding one × 12
   (`regraDaRbt12`).
