@@ -1083,6 +1083,21 @@ describe('the end stamp and its aviso', () => {
     ['a finished step', { kind: 'feito', fatos: [], decisoes: { gate: GATE }, notas: [] }, 1],
     ['a pause', { kind: 'pausa', fatos: [], notas: [], olhada: true }, 1],
     ['an end', { kind: 'fim', fim: { estado: E.concluido, fatos: [], notas: [] } }, 0],
+    [
+      'an end in error',
+      {
+        kind: 'fim',
+        fim: {
+          estado: E.erro,
+          codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+          params: { acao: 'reativar' },
+          problemas: [],
+          fatos: [],
+          notas: [],
+        },
+      },
+      0,
+    ],
   ] as const)(
     'the address a step read lands with that dispatch’s own write: %s',
     async (_caso, d, seq) => {
