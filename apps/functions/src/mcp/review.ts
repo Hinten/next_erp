@@ -677,6 +677,9 @@ export async function review(
       );
       const items = snap.docs.flatMap((d) => {
         const row = schema.parse(JSON.parse(z.string().parse(d.get('json'))));
+        // Stored by a newer version of these functions: after a rollback, one such
+        // proposal must not hide all the others.
+        if (!Object.hasOwn(tools, row.tool)) return [];
         const perm = needed(checkTool(row.tool), row.input);
         if ((bits & perm) !== perm) return [];
         const { send: _send, ...summary } = row;

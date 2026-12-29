@@ -25,6 +25,7 @@ import { eligible, StartUptin, UptinDetails, uptinPlan } from './Uptin';
 import { photoOrderSchema } from './Photos';
 import { Preview, ProductMedia, ProposalFootnotes } from './Preview';
 import { EditProposal } from './EditProposal';
+import { completePreview, EDIT_TOOL, EditDetails, EditSummary, MergedFrom } from './EditSummary';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 import { ProductProposalEditor } from './ProductProposalEditor';
 import { otherInputKeys, productProposal } from './productProposal';
@@ -73,6 +74,8 @@ export function Review({
   const confirmingAll = p.confirmations.every((c) => checks.includes(c));
   const invalidPhotos =
     p.tool === 'organizar_fotos' && !photoOrderSchema.safeParse(p.preview).success;
+  const edit = p.tool === EDIT_TOOL;
+  const invalidEdit = edit && (!product || !completePreview(p));
   const { allowed, loading } = usePermission(
     PERM.produto.read | PERM.produto.write | PERM.integracao.read | PERM.integracao.write,
   );
@@ -83,6 +86,7 @@ export function Review({
     p.blocked.length === 0 &&
     confirmingAll &&
     !invalidPhotos &&
+    !invalidEdit &&
     !dirty &&
     (!migration || (allowed && eligible(plan, p)));
   const chartSend = p.tool === 'preparar_envio_tabela_ml';
@@ -146,6 +150,11 @@ export function Review({
             Não foi possível verificar a ordem das fotos. Gere uma nova prévia.
           </Alert>
         )}
+        {invalidEdit && (
+          <Alert color="red">
+            Não foi possível verificar todas as partes desta edição. Gere uma nova prévia.
+          </Alert>
+        )}
         {p.warnings.length > 0 && (
           <Alert color="yellow" title="Antes de aprovar">
             {p.warnings.map((item, i) => (
@@ -160,6 +169,8 @@ export function Review({
             Você precisa de permissão para ler e editar produtos e integrações.
           </Alert>
         )}
+        {edit && <EditSummary proposal={p} editable={editable && !dirty} onResult={onResult} />}
+        {p.juncao && <MergedFrom juncao={p.juncao} preview={p.preview} />}
         {migration ? (
           plan ? (
             <UptinDetails proposal={p} plan={plan} />
@@ -184,6 +195,7 @@ export function Review({
             )}
             <ProductMedia proposal={p} />
             {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
+            {edit && <EditDetails proposal={p} />}
             <ProductProposalEditor
               proposal={p}
               view={product}
