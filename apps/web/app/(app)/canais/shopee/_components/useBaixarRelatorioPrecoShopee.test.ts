@@ -169,8 +169,8 @@ describe('useBaixarRelatorioPrecoShopee', () => {
     });
 
     const { texto } = await csvBaixado();
-    expect(texto).toContain('Planejados: 900');
-    expect(texto).toContain('Enviados: 850');
+    expect(texto).toContain('Anúncios planejados: 900');
+    expect(texto).toContain('Preços enviados: 850');
     expect(texto).toContain('Total de linhas no arquivo: 1');
   });
 
@@ -193,7 +193,7 @@ describe('useBaixarRelatorioPrecoShopee', () => {
     const { texto } = await csvBaixado();
     // CSV-quoted: the cell's own quotes are doubled.
     expect(texto).toContain(
-      'RELATORIO INCOMPLETO — o envio terminou em ""cancelled""; 4 itens não foram tentados.',
+      'RELATORIO INCOMPLETO — o envio terminou em ""cancelled""; 4 anúncios não foram tentados.',
     );
   });
 

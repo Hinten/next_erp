@@ -66,8 +66,8 @@ describe('PriceSyncHistoricoModal', () => {
     renderModal();
 
     expect(await screen.findByText('Concluído')).not.toBeNull();
-    expect(screen.getByText(/12 \/ 40 enviados/)).not.toBeNull();
-    expect(screen.getByText(/20 pulados/)).not.toBeNull();
+    expect(screen.getByText('12 preços enviados · 20 pulados · 1 falha')).not.toBeNull();
+    expect(screen.getByText('Um preço por anúncio · 40 anúncios planejados')).not.toBeNull();
   });
 
   it('does not fetch while closed', async () => {
