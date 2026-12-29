@@ -178,7 +178,8 @@ export function marcadorAmazon(
 
 /**
  * What two rows of one fault mark together. First the one that is earlier on the page, so `ordem` and
- * `secao` stay those of the first attribute. One that knows no section comes after one that does.
+ * `secao` stay those of the first attribute. One that knows no section comes after one that does. Of
+ * two at one place, which only two product types can have, the first list gives the section.
  */
 export function unirMarcasAmazon(a: Marca, b: Marca): Marca {
   const lugar = ({ ordem, secao }: Marca): number => (secao === null ? Infinity : ordem);
@@ -256,7 +257,7 @@ function comRespostas(
 
 /**
  * Which of two rows of one fault speaks for both: one that still counts before an old one, then one
- * about a value that is there before one that is only missing.
+ * that says something is wrong before one that only says it is missing.
  */
 function quemFala(a: ProblemaFichaAmazon, b: ProblemaFichaAmazon): ProblemaFichaAmazon {
   const lugar = ({ falta, superado }: ProblemaFichaAmazon): number =>
