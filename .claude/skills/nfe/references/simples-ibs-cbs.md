@@ -96,7 +96,8 @@ batch refuses it before a number too.
 
 - A return reads nothing of today's rate or year: they refuse only what is calculated.
 - With `enviarIbsCbsNaNfe` **off again**, a return still copies a sale that went out with
-  the group, but never refuses: a nota it cannot read gives today's XML. It costs one
+  the group, but an item it cannot copy goes out without it (logged) instead of refusing
+  the nota. Only the Σ `vItem` check can still refuse. It costs one
   `nfev4` query per sale of 2027 on, only in a filial that has the settings document.
 - A sale that stated nothing gives a return that states nothing. A sale **before
   2027** is known from the chave's `AAMM`, without a read.
