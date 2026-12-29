@@ -64,6 +64,20 @@ test.describe.serial('Sign-out', () => {
     await page.getByRole('menuitem', { name: 'Sair', exact: true }).click();
   }
 
+  // A flag that lives only as long as this document does: gone means the tab
+  // RELOADED, which a client-side redirect to /login would not do.
+  async function markDocument(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      (window as { __openedBeforeSignOut?: boolean }).__openedBeforeSignOut = true;
+    });
+  }
+
+  async function expectReloaded(page: Page): Promise<void> {
+    await page.waitForFunction(() => !('__openedBeforeSignOut' in window), undefined, {
+      timeout: 15_000,
+    });
+  }
+
   /** Names of the Firestore cache databases this origin holds. */
   function firestoreCaches(page: Page): Promise<string[]> {
     return page.evaluate(async () =>
@@ -97,8 +111,12 @@ test.describe.serial('Sign-out', () => {
       [draftKey(`${prefix}-conversa`), COLOR_SCHEME_STORAGE_KEY] as const,
     );
 
+    await markDocument(page);
     await signOut(page);
 
+    // The auth guard redirects to /login while the cache is still being removed.
+    // Only the full page load that follows means the sign-out is finished.
+    await expectReloaded(page);
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible();
     await expect.poll(() => firestoreCaches(page)).toEqual([]);
@@ -116,18 +134,14 @@ test.describe.serial('Sign-out', () => {
     await signIn(page);
     const second = await context.newPage();
     await expectDepositoListed(second);
-    // Lives only as long as this document does: gone means the tab RELOADED,
-    // which a client-side redirect to /login would not do.
-    await second.evaluate(() => {
-      (window as { __openedBeforeSignOut?: boolean }).__openedBeforeSignOut = true;
-    });
+    await markDocument(page);
+    await markDocument(second);
 
     await signOut(page);
 
+    await expectReloaded(page);
     await expect(page).toHaveURL(/\/login$/);
-    await second.waitForFunction(() => !('__openedBeforeSignOut' in window), undefined, {
-      timeout: 15_000,
-    });
+    await expectReloaded(second);
     await expect(second).toHaveURL(/\/login/);
 
     await page.getByLabel('E-mail').fill(email);
