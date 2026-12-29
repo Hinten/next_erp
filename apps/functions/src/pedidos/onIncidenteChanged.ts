@@ -48,8 +48,17 @@ export const incidenteHistorySource: ModificationHistorySource = {
    * not the verdict changed. The block is its own record of the audit (and a
    * verdict with an impact raises a `devolucaoComImpacto` aviso), so it files
    * no history row; the audit incidente's CREATE still files one.
+   *
+   * `codigosDevolucao` is the search key the claim importer stamps so a return
+   * label finds its sale. Nobody edits it, and it lands in a write of its own.
    */
-  ignoreFields: ['timestamp', 'ultimaModificacao', 'relogioProvedorUs', 'auditoriaDevolucao'],
+  ignoreFields: [
+    'timestamp',
+    'ultimaModificacao',
+    'relogioProvedorUs',
+    'auditoriaDevolucao',
+    'codigosDevolucao',
+  ],
   resolve(params) {
     // Both wildcards are always present at runtime; the Record index type
     // can't know that (same cast as `onEstoqueDeleted`).

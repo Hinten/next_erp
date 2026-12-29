@@ -22,9 +22,9 @@
  * `MERCADO_LIVRE_TASKS_DISABLED=1`).
  *
  * An eligible doc ALWAYS 202s, even if an upload already happened or is in
- * flight: repeat calls are idempotent — the task's live shipment-status gate
- * no-ops a duplicate (substatus leaves `invoice_pending` once the invoice is
- * saved) — and this route is exactly Step 13's manual retry channel.
+ * flight: repeat calls are idempotent — the task asks ML for the shipment's
+ * status and for the note it holds, and no-ops a duplicate — and this route is
+ * exactly Step 13's manual retry channel.
  */
 import { NextResponse } from 'next/server';
 import { nfev4Collection } from '@delfrance/data/admin/collections';
@@ -128,6 +128,6 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
 
   // ALWAYS 202 for an eligible doc — repeat calls are idempotent (the task's
-  // shipment gate no-ops a duplicate); this route is Step 13's manual retry.
+  // live checks no-op a duplicate); this route is Step 13's manual retry.
   return NextResponse.json({ enqueued: true }, { status: 202 });
 }

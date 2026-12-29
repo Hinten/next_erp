@@ -178,17 +178,17 @@ export function ehLimiteDeChamadas(err: unknown): err is MercadoLivreHttpError {
 }
 
 /** One check's reads: the retry policy and what is left of its pause budget. */
-interface SessaoLeitura {
+export interface SessaoLeitura {
   readonly politica: PoliticaRepeticao;
   esperaRestanteMs: number;
 }
 
-function novaSessao(politica: PoliticaRepeticao): SessaoLeitura {
+export function novaSessao(politica: PoliticaRepeticao): SessaoLeitura {
   return { politica, esperaRestanteMs: politica.orcamentoEsperaMs };
 }
 
 /** Run `fn`, retrying while ML rate-limits it, within the session's budget. */
-async function comRepeticao<T>(fn: () => Promise<T>, sessao: SessaoLeitura): Promise<T> {
+export async function comRepeticao<T>(fn: () => Promise<T>, sessao: SessaoLeitura): Promise<T> {
   for (let n = 0; ; n += 1) {
     try {
       return await fn();

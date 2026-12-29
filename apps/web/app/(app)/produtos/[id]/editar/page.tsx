@@ -56,6 +56,7 @@ import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client'
 import { useAuth, usePermission } from '@/lib/auth';
 import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { useKitNativoShopee } from '@/lib/shopee/kitNativo';
 import { AmazonVinculosTab } from '../../_components/amazon/AmazonVinculosTab';
 import { AnexoManager } from '../../_components/AnexoManager';
@@ -130,6 +131,10 @@ const produtoEditarSchema = produtoObjectViewSchema.extend({
   ...(ERP_MCP_ENABLED ? { contextoMcp: z.null().default(null) } : {}),
 });
 
+/** The same screen for whoever may not use the MCP: its tab is left out. */
+const SECTIONS_SEM_MCP = PRODUTO_SECTIONS_EDITAR.filter((s) => s !== SECTION_CONTEXT);
+const EXCLUDED_SEM_MCP = [...PRODUTO_EXCLUDED_FIELDS, 'contextoMcp'];
+
 /** The shared transient keys plus the edit-only tab anchors. */
 const PRODUTO_TRANSIENT_FIELDS_EDITAR = [
   ...PRODUTO_TRANSIENT_FIELDS,
@@ -173,6 +178,7 @@ export default function EditarProdutoPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
+  const { allowed: showMcp } = useErpMcp();
   const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const db = getFirebaseFirestore();
   const storage = getFirebaseStorage();
@@ -905,10 +911,10 @@ export default function EditarProdutoPage() {
         )
       }
       assistantFields={assistantFields}
-      sections={PRODUTO_SECTIONS_EDITAR}
+      sections={showMcp ? PRODUTO_SECTIONS_EDITAR : SECTIONS_SEM_MCP}
       persistentSections={PRODUTO_PERSISTENT_SECTIONS}
       fields={fields}
-      excludedFields={PRODUTO_EXCLUDED_FIELDS}
+      excludedFields={showMcp ? PRODUTO_EXCLUDED_FIELDS : EXCLUDED_SEM_MCP}
       transientFields={PRODUTO_TRANSIENT_FIELDS_EDITAR}
       // Pending Mercado Livre, independent-variation-price, per-variation kit
       // composition and Shopee draft edits live outside this RHF form, so all

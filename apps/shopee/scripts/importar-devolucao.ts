@@ -61,8 +61,8 @@
  * `codigoSeguro` (`nfe/redacaoNfe.ts`, the app's one code gate), counts, flags,
  * stamps, and the mapped block's amounts. The
  * package's returns schemas STRIP every buyer field before the response reaches
- * this process (`user`, addresses, images, videos, `text_reason`, the reverse
- * tracking number), so there is nothing else to leak — and a transcript gets
+ * this process (`user`, addresses, images, videos, `text_reason`);
+ * the reverse tracking code is only COUNTED — and a transcript gets
  * pasted into issues (the SVC-AN incident is the local precedent).
  *
  * ⚠️ Logic in this file is not unit-tested: `scripts/` is outside the app's
@@ -365,6 +365,7 @@ async function main(): Promise<void> {
     claimStatusDepois: string | null;
     relogioArmazenadoUs: number | null;
     mudouAviso: boolean;
+    codigosNovos: number;
   } | null = null;
   let avisoPrevisto: {
     /** OUR id — printed verbatim (it carries `:` segments, never a token). */
@@ -400,6 +401,7 @@ async function main(): Promise<void> {
       claimStatusDepois: previsao.confirmado.claimStatus,
       relogioArmazenadoUs: typeof relogio === 'number' ? relogio : null,
       mudouAviso: previsao.mudouAviso,
+      codigosNovos: previsao.codigosNovos.length,
     };
 
     const efeito = preverEfeitoDoAvisoDeDevolucao(previsao, mapeada.relogioProvedorUs);
@@ -503,6 +505,7 @@ async function main(): Promise<void> {
   );
   log(`  relógio armazenado ...... ${carimboMicros(decisao.relogioArmazenadoUs)}`);
   log(`  mudouAviso .............. ${decisao.mudouAviso ? 'sim' : 'não'}`);
+  log(`  códigos de busca novos .. ${String(decisao.codigosNovos)}`);
   log('');
   log('### aviso (preverEfeitoDoAvisoDeDevolucao)');
   if (avisoPrevisto === null) return;

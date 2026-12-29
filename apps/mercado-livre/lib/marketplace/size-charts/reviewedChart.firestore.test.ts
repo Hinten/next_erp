@@ -45,7 +45,6 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         seller,
         uid,
       );
-    vi.stubEnv('ERP_MCP_UID', uid);
     vi.stubEnv('ERP_MCP_ENABLED', '1');
     try {
       await actor.set({ isSuperUser: true, ativo: true });
@@ -69,6 +68,14 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       }
       expect((await op.get()).exists).toBe(false);
       await product.delete();
+      for (const access of [
+        { isSuperUser: false, ativo: true, colaborador: true },
+        { isSuperUser: true, ativo: false },
+      ]) {
+        await actor.set(access);
+        await expect(reserve()).rejects.toMatchObject({ code: 'CHART_CONFLICT' });
+      }
+      await actor.set({ isSuperUser: true, ativo: true });
       await expect(reserve()).resolves.toMatchObject({ reviewedSellerId: 12, status: 'pending' });
     } finally {
       vi.unstubAllEnvs();

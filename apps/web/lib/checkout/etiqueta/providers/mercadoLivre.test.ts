@@ -316,6 +316,46 @@ describe('mercadoLivreProvider', () => {
     expect(etiqueta).toHaveBeenCalledTimes(1);
   });
 
+  it('ML_ETIQUETA_EM_PROCESSAMENTO (ML has the NF-e, no label yet) shows the message and does NOT resend it', async () => {
+    const message =
+      'O Mercado Livre já recebeu a NF-e deste envio, mas ainda não liberou a etiqueta.';
+    const etiqueta = vi
+      .fn()
+      .mockRejectedValue(
+        new MercadoLivreClientHttpError(message, 409, 'ML_ETIQUETA_EM_PROCESSAMENTO'),
+      );
+    const enviarNfe = vi.fn();
+    const sleep = vi.fn(async () => {});
+    const { provider } = makeProvider();
+    const input = makeInput({ mercadoLivreClient: { etiqueta, enviarNfe }, sleep });
+
+    const out = await provider.emitirOuImprimir(input);
+    expect(out).toEqual({ status: 'error', message });
+    expect(enviarNfe).not.toHaveBeenCalled();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(etiqueta).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a resend, the retry can answer ML_ETIQUETA_EM_PROCESSAMENTO: shown as is, sent once', async () => {
+    const message =
+      'O Mercado Livre já recebeu a NF-e deste envio, mas ainda não liberou a etiqueta.';
+    const etiqueta = vi
+      .fn()
+      .mockRejectedValueOnce(pendingError())
+      .mockRejectedValueOnce(
+        new MercadoLivreClientHttpError(message, 409, 'ML_ETIQUETA_EM_PROCESSAMENTO'),
+      );
+    const enviarNfe = vi.fn(async () => ({ enqueued: true }));
+    const { provider } = makeProvider('nfe-7');
+    const input = makeInput({
+      mercadoLivreClient: { etiqueta, enviarNfe },
+      sleep: vi.fn(async () => {}),
+    });
+
+    expect(await provider.emitirOuImprimir(input)).toEqual({ status: 'error', message });
+    expect(enviarNfe).toHaveBeenCalledTimes(1);
+  });
+
   it('maps a network error to an error outcome (not a rethrow)', async () => {
     const etiqueta = vi.fn().mockRejectedValue(new MercadoLivreClientNetworkError('down'));
     const { provider } = makeProvider();
