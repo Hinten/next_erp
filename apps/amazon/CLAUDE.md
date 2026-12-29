@@ -202,6 +202,17 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   run serially); a drop is proved by a LATER sentinel row, never by polling for an absence, and
   an absence only after a positive read.
 
+## Return codes (daily)
+
+- `syncAmazonReturnCodes` (`functions/src/sincronizacaoDevolucoes.ts`) saves the RETURN label's
+  tracking code and the RMA on the pedido (`codigosDevolucao` of the incidente `amz-devolucao`),
+  so the Pedidos search finds a sale by a returned parcel. Body, window and outcomes:
+  `lib/amazon/devolucoes/sincronizarDevolucoes.ts`.
+- ⚠️ The source is the returns REPORT, never `listReturns`: that answers 200 with zero returns
+  for a BR Easy Ship seller. The report's columns are read by NAME, in windows-1252.
+- `solicitarRelatorioDevolucoesAmazon` (`core/escrita.ts`) is the one POST with no write valve.
+  Do not widen it: a POST that changes something at Amazon goes through the engine.
+
 ## Backstop poll (step 4)
 
 - `pollAmazonOrders` (`functions/src/pollPedidos.ts`) binds the deps ONCE per tick; the body is

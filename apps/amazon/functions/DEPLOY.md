@@ -167,7 +167,7 @@ stay UNSET until the window ramps the write valves, as for the other flows.
 - `pnpm install` at the repo root (the junction needs `apps/amazon/node_modules`).
 - **`AMAZON_LWA_CLIENT_SECRET` exists in the project's Secret Manager** (window
   item W1, before this deploy). `filaLeituraAmazon`,
-  `reprocessAmazonNotifications`, `pollAmazonOrders`, (step 14)
+  `reprocessAmazonNotifications`, `pollAmazonOrders`, `syncAmazonReturnCodes`, (step 14)
   `processAmazonNfeUpload`, (step 15) `processAmazonEasyShipSchedule`, (step
   12a) `processAmazonListingsJob` and (step 12) `processAmazonStockPatch`
   declare it as `secrets:`, and **a declared secret that is missing fails the WHOLE
@@ -401,6 +401,19 @@ are local builds; neither deploys anything.
   `estoques (depositoOuterRef, ultimaModificacao, __name__)` READY before the valve leaves
   `off`: without it Enterprise full-scans every tick. Enqueues as the functions runtime SA, through
   `src/agendadorEstoque.ts`.
+- **`syncAmazonReturnCodes`** — `onSchedule('19 5 * * *')`, the daily RETURN CODES run
+  (`lib/amazon/devolucoes/sincronizarDevolucoes.ts`): per active conta, Amazon's
+  seller-fulfilled returns report of the last 59 days, and each return's tracking code and RMA
+  saved in `codigosDevolucao` of `pedidos/{id}/incidentes/amz-devolucao`, where the Pedidos and
+  Entradas searches find them. One gate with ZERO Firestore operations: the read switch. No
+  write valve (asking for a report changes nothing at Amazon). `America/Sao_Paulo`,
+  `timeoutSeconds 540` (above its 480-s wait for the report), `retryCount 0` (the next day
+  covers the same window), `secrets: AMAZON_LWA_CLIENT_SECRET`. The first run is also the
+  backfill; to have it at once, force the job in Cloud Scheduler. Needs the `incidentes
+(codigosDevolucao CONTAINS, __name__)` collection-group index READY (shared with Mercado Livre
+  and Shopee), or each search scans every incidente. One line per conta,
+  `jsonPayload.evento="devolucao"`: counts only. `relatorio-ilegivel` means Amazon renamed a
+  column.
 - **`reconcileAmazonStock`** — `onSchedule('44 3 * * *')`, the DAILY STOCK RECONCILE (master
   plan step 12, PR 12-f; `lib/amazon/estoque/reconciliacaoEstoque.ts`): per active conta, the
   stock feed's daily backstop (a submitted feed whose `feedsAmazon` record has not moved for
@@ -1208,7 +1221,7 @@ flipped:
    second and a 30-s minimum backoff, its Cloud Run service
    `processamazonlistingsjob` at 1 GiB of memory, and (step 12)
    `processAmazonStockPatch` with concurrency 1, 2 dispatches per second and a
-   10-s minimum backoff; Cloud Scheduler lists the five schedule functions
+   10-s minimum backoff; Cloud Scheduler lists the six schedule functions
    (since step 12, `sweepAmazonStock` and `reconcileAmazonStock` among them).
 2. For EACH of the five queues,
    `gcloud run services get-iam-policy <service> --region=<region> --project=<project-id>`
