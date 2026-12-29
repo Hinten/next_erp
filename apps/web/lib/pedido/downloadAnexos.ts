@@ -4,12 +4,16 @@
  *
  * Improvements over legacy:
  *  - DISTINCT arquivo ids (legacy re-downloaded the same file per item).
- *  - Batch produto / arquivo loads via `getDocsByIds` (legacy was N+1).
+ *  - Batch pedido / produto loads via `getDocsByIds` (legacy was N+1).
+ *  - Arquivos are read ONE document at a time, a few in flight (see
+ *    `loadArquivosById`): a record that cannot be read costs that file, not
+ *    the whole batch.
  *  - Skip + continue on per-file errors (legacy aborted the batch).
  *  - Always re-fetches pedidos by id (TableView Pipeline may project partial docs).
  *  - Separate downloads with a 250 ms inter-file delay (legacy; no ZIP).
  */
-import type { Firestore } from 'firebase/firestore';
+import { FirebaseError } from 'firebase/app';
+import { getDoc, type Firestore } from 'firebase/firestore';
 import {
   ARQUIVOS_COLLECTION,
   flattenPedidoItens,
@@ -32,6 +36,9 @@ import { produtoCollection } from '@/lib/data/produtoCollection';
 
 /** Legacy inter-download delay so browsers do not throttle multi-file saves. */
 export const DOWNLOAD_ANEXOS_DELAY_MS = 250;
+
+/** Arquivo records read at once by the default loader. */
+export const ARQUIVO_READ_CONCURRENCY = 8;
 
 export interface DownloadAnexosResult {
   readonly downloaded: number;
@@ -59,6 +66,62 @@ export interface DownloadAnexosDeps extends DownloadArquivoDeps {
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** What the arquivo loader found: the records, and the ids it may not read. */
+export interface LoadedArquivos {
+  readonly arquivos: ReadonlyMap<string, Arquivo>;
+  readonly denied: ReadonlySet<string>;
+}
+
+/**
+ * Read each arquivo with its own `getDoc`, at most
+ * {@link ARQUIVO_READ_CONCURRENCY} in flight.
+ *
+ * ⚠️ Deliberately NOT `getDocsByIds`. That is one `documentId() in [...]` query
+ * per 30 ids, and a query is allowed or refused as a whole: one record the user
+ * may not read refuses its chunk and, through the `Promise.all`, the entire
+ * action. A point read is judged alone, so here a refusal costs one file.
+ *
+ *  - A document that does not exist stays ABSENT from `arquivos`, as before.
+ *  - `permission-denied` puts the id in `denied`; the caller reports it and the
+ *    rest still downloads.
+ *  - Any other error rejects (root `CLAUDE.md` rule 6), and no further read is
+ *    started for a result that is already lost.
+ *
+ * These are the same documents the query returned, read once each, so the
+ * billed reads do not grow for attachments that exist.
+ */
+export async function loadArquivosById(
+  db: Firestore,
+  ids: ReadonlyArray<string>,
+): Promise<LoadedArquivos> {
+  const arquivos = new Map<string, Arquivo>();
+  const denied = new Set<string>();
+  const unique = [...new Set(ids)].filter((id) => id.length > 0);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < unique.length) {
+      const id = unique[next]!;
+      next += 1;
+      try {
+        const snap = await getDoc(arquivoCollection.docRef(db, {}, id));
+        if (snap.exists()) arquivos.set(id, snap.data());
+      } catch (err) {
+        if (err instanceof FirebaseError && err.code === 'permission-denied') {
+          denied.add(id);
+          continue;
+        }
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(ARQUIVO_READ_CONCURRENCY, unique.length) }, worker),
+  );
+  return { arquivos, denied };
 }
 
 /**
@@ -213,8 +276,12 @@ export async function downloadAnexos(
   const loadPedidos = deps.loadPedidos ?? (async (ids) => getDocsByIds(db, pedidoCollection, ids));
   const loadProdutos =
     deps.loadProdutos ?? (async (ids) => getDocsByIds(db, produtoCollection, ids));
-  const loadArquivos =
-    deps.loadArquivos ?? (async (ids) => getDocsByIds(db, arquivoCollection, ids));
+  // The `loadArquivos` seam answers with the records alone; only the default
+  // reader can tell a refused record from a missing one.
+  const loadArquivos = async (ids: ReadonlyArray<string>): Promise<LoadedArquivos> =>
+    deps.loadArquivos
+      ? { arquivos: await deps.loadArquivos(ids), denied: new Set() }
+      : loadArquivosById(db, ids);
 
   const pedidosMap = await loadPedidos([...new Set(pedidoIds)]);
   const pedidos = [...pedidosMap.values()];
@@ -236,12 +303,14 @@ export async function downloadAnexos(
     return { downloaded: 0, fromCache: 0, skipped: 0, errors: [], noneFound: true };
   }
 
-  const arquivos = await loadArquivos(arquivoIds);
+  const { arquivos, denied } = await loadArquivos(arquivoIds);
   const nameInputs: Array<{ id: string; originalFilename: string | null; filename: string }> = [];
   for (const id of arquivoIds) {
     const a = arquivos.get(id);
     if (!a) {
-      errors.push(`Arquivo ${id} não encontrado`);
+      errors.push(
+        denied.has(id) ? `Arquivo ${id} sem permissão de leitura` : `Arquivo ${id} não encontrado`,
+      );
       continue;
     }
     nameInputs.push({
