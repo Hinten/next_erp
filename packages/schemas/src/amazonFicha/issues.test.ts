@@ -86,7 +86,7 @@ it('a whole row', () => {
     [
       {
         ...{
-          id: '["s1","amazon","1","Text of Amazon","campo","","tecido"]',
+          id: '["s1","amazon","1","Text of Amazon","campo","","false","tecido"]',
           chave: 's1',
           chaves: ['s1'],
         },
@@ -551,6 +551,23 @@ describe('something is missing', () => {
     expect(contarProblemasAmazon(juntos, 's1')).toEqual({ faltando: 1, erros: 1, avisos: 0 });
     // The price is not in Seller Central, so nothing is lost in the row of the produto.
     expect(ler([issue(['our_price'], ambas)])[0]?.tipo).toBe('amazon-falta');
+  });
+
+  it('is never one row with another kind of answer, also when both have one text', () => {
+    const nomes = ['cor', 'sumido'];
+    const errada = issue(nomes, ['INVALID_ATTRIBUTE'], { severity: 'WARNING' });
+    const faltando = issue(nomes, ['MISSING_ATTRIBUTE']);
+    const juntas = (...issues: readonly Objeto[]) => juntarProblemasAmazon(ler(issues));
+    for (const juntos of [juntas(errada, faltando), juntas(faltando, errada)]) {
+      expect(juntos.map(({ comoCorrigir, falta }) => [comoCorrigir, falta])).toEqual([
+        ['Preencha «Cor».', true],
+        ['Confira o valor de «Cor».', false],
+      ]);
+      expect(contarProblemasAmazon(juntos, 's1')).toEqual({ faltando: 1, erros: 0, avisos: 1 });
+    }
+    // NEAR-MISS: two of one kind are one row.
+    const outra = issue(nomes, ['MISSING_REQUIRED_ATTRIBUTE'], { severity: 'WARNING' });
+    expect(juntas(outra, faltando)).toMatchObject([{ falta: true, nivel: 'erro' }]);
   });
 
   it('a field Amazon asks for and does not describe: its answer goes into that row', () => {

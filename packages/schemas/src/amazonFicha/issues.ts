@@ -302,7 +302,11 @@ export function problemasDaAmazon({
       comoCorrigir: comoCorrigir(),
       destino,
       marca: marcar(alvos.filter(naPagina)),
-      mesma: [codigo ?? '', mensagem ?? '', destino.tipo, calculo ?? '', ...[...nomes].sort()],
+      // Something missing and something wrong are two things to do, also with one text.
+      mesma: [
+        ...[codigo ?? '', mensagem ?? '', destino.tipo, calculo ?? '', String(pede)],
+        ...[...nomes].sort(),
+      ],
       amazon: [{ mensagem, codigo, nivel }],
     });
   });
