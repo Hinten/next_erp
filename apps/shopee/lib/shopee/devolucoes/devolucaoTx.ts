@@ -18,8 +18,9 @@
  * converted ONCE by `microsDeSegundosShopee` in `devolucaoMapping.ts` (this
  * module converts nothing). Re-derived from the callback's own `tx.get`:
  *
- *  - incoming OLDER than stored ⇒ `ignorado-obsoleto`, ZERO writes — a stale
- *    detail neither opens nor closes the incidente;
+ *  - incoming OLDER than stored ⇒ `ignorado-obsoleto`, and nothing of the
+ *    return's STATE is written — a stale detail neither opens nor closes the
+ *    incidente;
  *  - EQUAL ⇒ write only when {@link mesmoConteudoDevolucao} (field by field,
  *    strict, NO generic deep-equal — #1372) says the content differs. Shopee's
  *    stamps have 1-second resolution, so two changes inside one second share
@@ -31,6 +32,14 @@
  *    absent clock on OUR deterministic id is not evidence of order, and the
  *    incoming one is never null (`update_time` is REQUIRED on the wire).
  *
+ * ⚠️ **`codigosDevolucao` stands outside that guard, on purpose.** The codes a
+ * return can be searched by only ever ACCUMULATE, so there is nothing for a clock
+ * to order: a code this incidente does not hold is added with
+ * `FieldValue.arrayUnion` whatever `acao` says — also from an older detail, and
+ * also when the code is the only news — and none is ever removed. A write that
+ * carries ONLY codes touches no clock and no `revisao`. Nothing missing ⇒ no key
+ * in the patch, so an identical replay still writes nothing.
+ *
  * ⚠️ **`ultimaModificacao` is NOT the guard, and must never become it.** The
  * web editor stamps WALL-CLOCK µs there on every operator save
  * (`saveIncidenteEdit.ts`), so an operator who added a comment would block every
@@ -41,9 +50,10 @@
  * ⚠️ **Operator turf is never written after the create.** The update patch
  * names EXACTLY the importer-owned keys — `origem`, `tipo`, `externalId`,
  * `claimStatus`, `claimStage`, `entregue`, `ultimaModificacao`,
- * `relogioProvedorUs`, `devolucaoShopee` — and `tx.update` masks at top-level
- * keys, so `timestamp`, `motivoDoIncidente`, `comentarios`, `resolucao` and the
- * server-owned `overrideBloqueio` survive every refresh untouched. `origem` and
+ * `relogioProvedorUs`, `devolucaoShopee`, plus `codigosDevolucao` when a code is
+ * missing — and `tx.update` masks at top-level keys, so `timestamp`,
+ * `motivoDoIncidente`, `comentarios`, `resolucao` and the server-owned
+ * `overrideBloqueio` survive every refresh untouched. `origem` and
  * `tipo` ARE in it on purpose: they are part of the compared content, so an
  * operator's retype of an imported row (E3 F2) reads as a difference and is
  * RE-ASSERTED by the next fresher-or-equal delivery — the web lock is the
@@ -68,7 +78,7 @@
  * delivery is `importarDevolucao.ts`'s, outside any callback an OCC retry
  * re-runs.
  */
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { incidenteCollection, pedidoCollection } from '@delfrance/data/admin/collections';
 import {
   ORIGEM_INCIDENTE,
@@ -78,6 +88,7 @@ import {
 } from '@delfrance/schemas';
 
 import {
+  codigosDevolucaoFaltantes,
   devolucaoShopeeArmazenadaSchema,
   mesmoConteudoDevolucao,
   pendenciaDoVendedor,
@@ -90,7 +101,11 @@ import {
 /*                                  contract                                   */
 /* -------------------------------------------------------------------------- */
 
-/** What one return delivery did to its incidente. */
+/**
+ * What one return delivery did to its incidente's STATE. ⚠️ A code added to
+ * `codigosDevolucao` is not a state change: it is reported by
+ * {@link PrevisaoDevolucao.codigosNovos} beside ANY of these.
+ */
 export type AcaoDevolucaoTx =
   | 'criado'
   | 'atualizado'
@@ -118,8 +133,10 @@ export interface EstadoConfirmadoDevolucao {
  */
 export interface PrevisaoDevolucao {
   readonly acao: AcaoDevolucaoTx;
-  /** `null` on every zero-write outcome. */
+  /** `null` ⇔ nothing is written. An `ignorado-*` patch holds `codigosDevolucao` and nothing else. */
   readonly patch: Record<string, unknown> | null;
+  /** The return codes this delivery adds; empty when the incidente holds them all. */
+  readonly codigosNovos: readonly string[];
   /**
    * The incidente once this transaction is over: what it WROTE, else what its
    * own `tx.get` read and kept — never a second read. The aviso is derived from
@@ -133,7 +150,7 @@ export interface PrevisaoDevolucao {
    * What the aviso SHOWS changed: the seller's pending action
    * ({@link pendenciaDoVendedor} — the pendência or its deadline) or the raw
    * status token differs between {@link PrevisaoDevolucao.anterior} and
-   * {@link PrevisaoDevolucao.confirmado}. Always `false` on a zero-write outcome
+   * {@link PrevisaoDevolucao.confirmado}. Always `false` on an `ignorado-*`
    * and on a watermark-only advance, where the two are the same stored state;
    * always `true` on a create (there was no status before).
    *
@@ -262,13 +279,21 @@ function mudouOAviso(
 /*                          the decision AND the patch                         */
 /* -------------------------------------------------------------------------- */
 
-function semEscrita(
+/** The one write of the codes: a union, so no delivery can remove one. */
+function patchDosCodigos(novos: readonly string[]): Record<string, unknown> {
+  return novos.length === 0 ? {} : { codigosDevolucao: FieldValue.arrayUnion(...novos) };
+}
+
+/** The return's state stands; only codes the incidente does not hold are written. */
+function estadoMantido(
   acao: AcaoDevolucaoTx,
   anterior: EstadoConfirmadoDevolucao | null,
+  codigosNovos: readonly string[] = [],
 ): PrevisaoDevolucao {
   return {
     acao,
-    patch: null,
+    patch: codigosNovos.length === 0 ? null : patchDosCodigos(codigosNovos),
+    codigosNovos,
     confirmado: anterior ?? { claimStatus: null, bloco: null },
     anterior,
     mudouAviso: false,
@@ -276,7 +301,7 @@ function semEscrita(
 }
 
 /** The outcome of a pedido the callback's own read found missing. */
-const SEM_PEDIDO: PrevisaoDevolucao = semEscrita('ignorado-sem-pedido', null);
+const SEM_PEDIDO: PrevisaoDevolucao = estadoMantido('ignorado-sem-pedido', null);
 
 /**
  * The whole return DECISION, as a pure function of the stored incidente.
@@ -329,7 +354,9 @@ export function preverIncidenteDevolucaoShopee(
         ultimaModificacao: incomingUs,
         relogioProvedorUs: incomingUs,
         devolucaoShopee: bloco,
+        codigosDevolucao: [...mapeada.codigosDevolucao],
       }),
+      codigosNovos: mapeada.codigosDevolucao,
       confirmado,
       anterior: null,
       mudouAviso: mudouOAviso(null, confirmado),
@@ -338,9 +365,13 @@ export function preverIncidenteDevolucaoShopee(
 
   /* ------------------------------- the guard -------------------------------- */
   const anterior = estadoArmazenado(rawIncidente);
+  const codigosNovos = codigosDevolucaoFaltantes(
+    mapeada.codigosDevolucao,
+    rawIncidente.codigosDevolucao,
+  );
   const armazenadoUs = relogioArmazenadoUs(rawIncidente.relogioProvedorUs);
   if (armazenadoUs !== null && incomingUs < armazenadoUs) {
-    return semEscrita('ignorado-obsoleto', anterior);
+    return estadoMantido('ignorado-obsoleto', anterior, codigosNovos);
   }
 
   const armazenado = conteudoArmazenado(rawIncidente, anterior);
@@ -361,16 +392,20 @@ export function preverIncidenteDevolucaoShopee(
   const maisNovo = armazenadoUs === null || incomingUs > armazenadoUs;
 
   if (mesmoConteudo) {
-    if (!maisNovo) return semEscrita('ignorado-sem-mudanca', anterior);
-    // Newer clock, same content: advance the watermark and NOTHING else — no
-    // revisão, no block — so the aviso sees no change and the history trigger
-    // (`relogioProvedorUs` sits in its `ignoreFields`) files no row.
+    if (!maisNovo) return estadoMantido('ignorado-sem-mudanca', anterior, codigosNovos);
+    // Newer clock, same content: advance the watermark — no revisão, no block —
+    // so the aviso sees no change and the history trigger (this clock and the
+    // codes sit in its `ignoreFields`) files no row.
     return {
       acao: 'relogio-avancado',
-      patch: incidenteCollection.parseMerge({
-        relogioProvedorUs: incomingUs,
-        ultimaModificacao: incomingUs,
-      }),
+      patch: {
+        ...incidenteCollection.parseMerge({
+          relogioProvedorUs: incomingUs,
+          ultimaModificacao: incomingUs,
+        }),
+        ...patchDosCodigos(codigosNovos),
+      },
+      codigosNovos,
       confirmado: anterior,
       anterior,
       mudouAviso: false,
@@ -390,17 +425,21 @@ export function preverIncidenteDevolucaoShopee(
   return {
     acao: 'atualizado',
     // ⚠️ The importer-owned keys and NOTHING else — see the module header.
-    patch: incidenteCollection.parseMerge({
-      origem: mapeada.origem,
-      tipo: mapeada.tipo,
-      externalId: mapeada.externalId,
-      claimStatus: mapeada.claimStatus,
-      claimStage: mapeada.claimStage,
-      entregue: mapeada.entregue,
-      ultimaModificacao: incomingUs,
-      relogioProvedorUs: incomingUs,
-      devolucaoShopee: bloco,
-    }),
+    patch: {
+      ...incidenteCollection.parseMerge({
+        origem: mapeada.origem,
+        tipo: mapeada.tipo,
+        externalId: mapeada.externalId,
+        claimStatus: mapeada.claimStatus,
+        claimStage: mapeada.claimStage,
+        entregue: mapeada.entregue,
+        ultimaModificacao: incomingUs,
+        relogioProvedorUs: incomingUs,
+        devolucaoShopee: bloco,
+      }),
+      ...patchDosCodigos(codigosNovos),
+    },
+    codigosNovos,
     confirmado,
     anterior,
     mudouAviso: mudouOAviso(anterior, confirmado),

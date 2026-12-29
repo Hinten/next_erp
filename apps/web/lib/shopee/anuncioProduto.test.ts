@@ -520,6 +520,8 @@ describe('textoDaEtapaShopee', () => {
     'get_model_list',
     'relistagem',
     'leitura-de-volta',
+    'pausa',
+    'update_stock',
     'add_kit_item',
     'update_kit_item',
     'delete_item',

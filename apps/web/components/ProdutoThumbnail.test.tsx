@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 import { varianteFakePath, type Produto } from '@delfrance/schemas';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -18,11 +19,13 @@ type Snap = SnapshotState<{ id: string; data: { url: string | null } } | null>;
  * exist. Snapshots are delivered synchronously at subscribe time — the hook
  * defers each advance a microtask precisely so that is safe.
  */
-const { subs, docs, cacheFirst } = vi.hoisted(() => ({
+const { subs, docs, cacheFirst, refused } = vi.hoisted(() => ({
   subs: { current: [] as { id: string; open: boolean }[] },
   docs: { current: {} as Record<string, { url: string | null } | undefined> },
   /** Emit a `fromCache: true` snapshot before the server one, like the real SDK. */
   cacheFirst: { current: false },
+  /** Ids whose listener ends in this error instead of delivering a snapshot. */
+  refused: { current: {} as Record<string, Error | undefined> },
 }));
 
 const getParent = vi.hoisted(() => vi.fn());
@@ -41,12 +44,20 @@ vi.mock('firebase/firestore', async () => {
       ref: { id: string },
       options: { includeMetadataChanges?: boolean },
       onNext: (s: { data: () => unknown; metadata: { fromCache: boolean } }) => void,
+      onError: (error: Error) => void,
     ) => {
       if (options?.includeMetadataChanges !== true) {
         throw new Error('onSnapshot must opt into metadata changes — see fotoCapa.ts');
       }
       const entry = { id: ref.id, open: true };
       subs.current.push(entry);
+      const failure = refused.current[ref.id];
+      if (failure) {
+        onError(failure);
+        return () => {
+          entry.open = false;
+        };
+      }
       const emitir = (fromCache: boolean) =>
         onNext({ data: () => docs.current[ref.id], metadata: { fromCache } });
       // The real SDK emits the cached view first, then the server's.
@@ -139,6 +150,7 @@ afterEach(() => {
   subs.current = [];
   docs.current = {};
   cacheFirst.current = false;
+  refused.current = {};
   snapById.current = {};
   vi.clearAllMocks();
 });
@@ -353,6 +365,36 @@ describe('ProdutoThumbnail', () => {
     const dialog = screen.getByRole('dialog');
     const zoomed = within(dialog).getByRole('img', { name: 'Camiseta' });
     expect(zoomed.getAttribute('src')).toBe('https://cdn/orig1.jpg');
+  });
+
+  it('falls to the next rung when a candidate record cannot be read', async () => {
+    refused.current = {
+      deriv1: new FirebaseError('permission-denied', 'Missing or insufficient permissions.'),
+    };
+    setDocs({ orig1: { url: 'https://cdn/orig1.jpg' } });
+    await renderThumb(<ProdutoThumbnail db={db} produto={produtoWithFoto()} zoomable={false} />);
+    expect(screen.getByRole('img', { name: 'Camiseta' }).getAttribute('src')).toBe(
+      'https://cdn/orig1.jpg',
+    );
+    // The refused rung is released; only the one that answered stays open.
+    expect(openSubs()).toEqual(['orig1']);
+  });
+
+  it('zooms the thumbnail photo, without a loader, when the original cannot be read', async () => {
+    setDocs({ deriv1: { url: 'https://cdn/deriv1.jpg' } });
+    snapById.current = {
+      orig1: {
+        data: undefined,
+        loading: false,
+        error: new FirebaseError('permission-denied', 'Missing or insufficient permissions.'),
+      } as unknown as Snap,
+    };
+    await renderThumb(<ProdutoThumbnail db={db} produto={produtoWithFoto()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ampliar foto de Camiseta' }));
+    const dialog = screen.getByRole('dialog');
+    const zoomed = within(dialog).getByRole('img', { name: 'Camiseta' });
+    expect(zoomed.getAttribute('src')).toBe('https://cdn/deriv1.jpg');
+    expect(dialog.querySelector('.mantine-Loader-root')).toBeNull();
   });
 
   it('does not wrap in a zoom button when zoomable is false', async () => {

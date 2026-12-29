@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthErrorCode, FirebaseAuthError } from 'firebase-admin/auth';
+import { PERM } from '@delfrance/auth';
+import { SUPERUSER_MASK } from '@delfrance/schemas';
 import { MercadoLivreReauthRequiredError } from '@delfrance/integrations-mercado-livre';
 
 import { TabelaDeMedidasNotFoundError } from '@/lib/marketplace/size-charts/sizeChartSync';
@@ -60,11 +62,12 @@ const VALID = {
 
 const mockFetch = vi.fn();
 
-function reviewerLogin({ uid = 'reviewer', ageSeconds = 0 } = {}) {
+function reviewerLogin({ uid = 'reviewer', ageSeconds = 0, bits = SUPERUSER_MASK } = {}) {
   h.verifyCaller.mockResolvedValue({ caller: { uid: 'reviewer' } });
   h.verifyIdToken.mockResolvedValue({
     uid,
     auth_time: Math.floor(Date.now() / 1000) - ageSeconds,
+    permissions: String(bits),
   });
 }
 
@@ -72,7 +75,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.verifyIdToken.mockReset();
   vi.stubEnv('ERP_MCP_ENABLED', '1');
-  vi.stubEnv('ERP_MCP_UID', 'reviewer');
   vi.stubGlobal('fetch', mockFetch);
   h.verifyCaller.mockResolvedValue({ uid: 'u1' });
   h.resolveChannelContext.mockResolvedValue({
@@ -168,7 +170,11 @@ describe('POST /api/marketplace/mercado-livre/size-charts/sync', () => {
           new FirebaseAuthError({ code: AuthErrorCode.ID_TOKEN_REVOKED, message: 'revoked' }),
         ),
     ],
-    ['caller who is not the MCP operator', () => vi.stubEnv('ERP_MCP_UID', 'another')],
+    [
+      'login that may send guides but is not a superuser',
+      () => reviewerLogin({ bits: PERM.produto.write | PERM.integracao.write }),
+    ],
+    ['MCP that is switched off', () => vi.stubEnv('ERP_MCP_ENABLED', '0')],
   ])('refuses a reviewed send with a %s before resolving the account', async (_name, arrange) => {
     reviewerLogin();
     arrange();
