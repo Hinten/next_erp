@@ -1790,6 +1790,21 @@ describe('a directory change inside the same checkout', () => {
     deepStrictEqual(run(command), null);
     match(run(`${command}; git push`), /Direct pushes to `production`/);
   });
+
+  it('remembers a checkout made where Git cannot answer, for that place only', () => {
+    match(
+      run('cd "$WORKTREE" && git checkout -B production && git push'),
+      /Direct pushes to `production`/,
+    );
+    deepStrictEqual(
+      run(
+        'cd "$WORKTREE" && git checkout -b claude/x && git push -u origin HEAD',
+        PRODUCTION_CHECKOUT,
+      ),
+      null,
+    );
+    deepStrictEqual(run('( cd "$WORKTREE" && git checkout -B production ) && git push'), null);
+  });
 });
 
 describe('a script handed to a shell on standard input', () => {
@@ -1864,6 +1879,19 @@ describe('a script handed to a shell on standard input', () => {
   ]) {
     it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
   }
+
+  it('judges a script by the same rules as a command line', () => {
+    const graphql = (mutation) =>
+      `bash <<'EOF'\ngh api graphql -f query='mutation { ${mutation} }'\nEOF`;
+    deepStrictEqual(
+      run(graphql('resolveReviewThread(input: {threadId: "T_1"}) { thread { id } }')),
+      null,
+    );
+    match(
+      run(graphql('addComment(input: {subjectId: "I_1", body: "x"}) { clientMutationId }')),
+      /GraphQL mutations/,
+    );
+  });
 });
 
 describe('eval', () => {
