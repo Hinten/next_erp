@@ -190,6 +190,28 @@ the totals match the ERP's `/relatorios/mais-vendidos` for outgoing `pago` and
   `MAX_DIAS` in `src/mcp/salesRanking.ts` before enabling: the function stops at
   120 seconds.
 
+## One proposal for every change to a product
+
+`propor_edicao_produto` (`src/mcp/catalogEdit.ts`) carries any number of changes to
+one existing product: its fields, its variations, new combinations, the kit recipes,
+the size chart, photos, videos, attachments and price increases. The operator opens
+one review and approves once.
+
+- It runs the tools that make each change alone, in the order of `MCP_EDICAO_AREAS`
+  (`@delfrance/schemas`). Each part reads the product as the earlier parts leave it
+  (`ToolContext.projecao`), so a price is calculated with the kit cost saved with it.
+- Everything is read before anything is written, and all writes go in the approval's
+  one transaction. A refused part refuses the call and names the part. A blocked part
+  blocks the whole proposal until the operator takes it out on the review screen.
+- Files are copied before the transaction, under the same lock as `organizar_fotos`.
+- The permissions are those of the parts sent (`Tool.inputPermissions`).
+- Removing a video or an attachment needs its own confirmation, because the file is
+  deleted. A removed photo is kept in the product's reference photos.
+
+⚠️ **Rollout order.** The web app must know this tool before the Functions codebase
+creates its proposals. Rolling the Functions back to a version that lists only the
+tools it knows hides these proposals but keeps them stored.
+
 ## Migrating a legacy Mercado Livre listing
 
 Use a single parent product and a single legacy listing per proposal.
@@ -325,6 +347,9 @@ existing migration queue and preserve the receipts.
   copy itself is interrupted, retry after three minutes: files already copied
   are skipped, and copied files of a product that was never created are
   removed by the unreferenced arquivo sweep after its grace window.
+- File one `propor_edicao_produto` for a test product with a new name, a photo, the
+  size chart and a price. Check that "O que muda" lists the four parts, take one out,
+  confirm the new preview and approve once. All the remaining parts must be saved.
 - Edit a family's variations with `propor_alteracao_variacoes`: rename one,
   change a SKU to one already in use (refused), and reorder with the full list
   of variation IDs. A product without variations is edited on the parent.

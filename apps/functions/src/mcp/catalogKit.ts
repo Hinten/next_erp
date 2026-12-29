@@ -546,22 +546,23 @@ export const auditarKit = catalogTool(
   PERM.estoque.read,
 );
 
+export const kitInput = z.strictObject({
+  produtoId: catalogId,
+  componentes: recipeInput,
+  variacoes: z
+    .array(
+      z.strictObject({
+        produtoId: catalogId,
+        componentes: recipeInput,
+      }),
+    )
+    .max(MAX_VARIANTS)
+    .default([]),
+  kitTamanhoFixo,
+});
 export const proporKit = catalogTool(
   'Proponha a composição completa de um produto existente. Para um kit com variações, informe uma receita por variação, pensada para ela. Para criar um kit novo use propor_produto.',
-  z.strictObject({
-    produtoId: catalogId,
-    componentes: recipeInput,
-    variacoes: z
-      .array(
-        z.strictObject({
-          produtoId: catalogId,
-          componentes: recipeInput,
-        }),
-      )
-      .max(MAX_VARIANTS)
-      .default([]),
-    kitTamanhoFixo,
-  }),
+  kitInput,
   'proposal',
   async (ctx, { produtoId, componentes, variacoes, kitTamanhoFixo: fixo }) => {
     const f = await readFamily(ctx, produtoId);
@@ -704,6 +705,7 @@ export const proporKit = catalogTool(
         'Alterações na composição afetam a disponibilidade e os pedidos futuros.',
       ],
       apply: port.apply,
+      projeta: planned.map(({ item, patch }) => ({ id: item.id, data: patch })),
     };
   },
 );

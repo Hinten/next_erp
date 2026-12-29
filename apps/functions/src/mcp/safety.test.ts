@@ -5,7 +5,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { PERM } from '@delfrance/auth';
-import { SUPERUSER_MASK } from '@delfrance/schemas';
+import { MCP_EDICAO_AREAS, SUPERUSER_MASK } from '@delfrance/schemas';
 import { descriptors, protocol } from './http';
 import { recent, requireSuperLogin, scopes, type Principal } from './auth';
 import { revise } from './context';
@@ -75,6 +75,7 @@ describe('MCP protocol', () => {
           'obter_produto',
           'propor_produto',
           'propor_alteracao_produto',
+          'propor_edicao_produto',
           'opcoes_catalogo',
           'listar_mais_vendidos',
           'simular_variacoes',
@@ -270,6 +271,7 @@ describe('MCP documentation', () => {
     'listar_mais_vendidos',
     'propor_produto',
     'propor_alteracao_produto',
+    'propor_edicao_produto',
     'simular_variacoes',
     'propor_variacoes',
     'propor_alteracao_variacoes',
@@ -325,6 +327,27 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/não é preciso conta do Mercado Livre nem integracaoId/);
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
+  });
+  it('tells the agent to change an existing product in one proposal', () => {
+    expect(GUIA_CADASTRO).toMatch(/um único propor_edicao_produto com todas elas/);
+    const tool = descriptors(user).find((t) => t.name === 'propor_edicao_produto');
+    // The review screen lists these parts and refuses to approve one it cannot show.
+    expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(
+      ['produtoId', 'requestId', 'substitui', ...MCP_EDICAO_AREAS].sort(),
+    );
+    for (const area of MCP_EDICAO_AREAS) expect(GUIA_CADASTRO).toContain(area);
+  });
+  it('asks a complete edit only for the permissions of the parts it carries', () => {
+    const extra = (input: Record<string, unknown>) =>
+      checkTool('propor_edicao_produto').inputPermissions!({ produtoId: 'p', ...input });
+    expect(extra({ alteracoes: {}, variacoes: {}, kit: {}, novasVariacoes: {} })).toBe(0n);
+    expect(extra({ tabelaMedidas: { tabMediId: 't', integracaoId: null } })).toBe(0n);
+    expect(extra({ tabelaMedidas: { tabMediId: 't', integracaoId: 'c' } })).toBe(
+      PERM.integracao.read,
+    );
+    expect(extra({ precos: [] })).toBe(PERM.integracao.read);
+    for (const area of ['fotos', 'videos', 'anexos'])
+      expect(extra({ [area]: {} }) & PERM.arquivo.write).toBe(PERM.arquivo.write);
   });
   it('tells the agent to send a new product with its media in one proposal', () => {
     expect(GUIA_CADASTRO).toMatch(/um único propor_produto com tudo/);

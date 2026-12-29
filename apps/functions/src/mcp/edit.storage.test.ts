@@ -1,0 +1,491 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getStorage } from 'firebase-admin/storage';
+import { z } from 'zod';
+import {
+  buildFotoRefsFromArquivoId,
+  INTEGRACAO_TIPO,
+  productAnexoPath,
+  productOriginalPath,
+  TIPO_VARIACAO,
+  varianteFakePath,
+} from '@delfrance/schemas';
+import { mlStrictChart } from '@delfrance/schemas/mercado-livre';
+import {
+  fotoReferenciaCollection,
+  grupoDeVariacoesCollection,
+  integracaoCollection,
+  listaDePrecosCollection,
+  mcpRecords,
+  produtoCollection,
+  produtoExtraDataCollection,
+  produtoMercadoLivreLinkCollection,
+  tabelaDeMedidasCollection,
+  usuarioCollection,
+} from '@delfrance/data/admin/collections';
+import { getDb } from '../lib/admin';
+import { controlRef, scopes, type Principal } from './auth';
+import * as marketplace from './marketplace';
+import { editedGuide } from './mlCharts';
+import { stage } from './photos';
+import { review, runTool, type Proposal } from './review';
+
+if (!process.env.FIRESTORE_EMULATOR_HOST || process.env.GCLOUD_PROJECT !== 'demo-erp')
+  throw new Error('Run only via firebase emulators:exec --project demo-erp');
+const app =
+  getApps()[0] ?? initializeApp({ projectId: 'demo-erp', storageBucket: 'demo-erp.appspot.com' });
+const db = getDb();
+const uid = randomUUID();
+const operator: Principal = {
+  uid,
+  mask: (1n << 180n) - 1n,
+  authTime: Math.floor(Date.now() / 1000),
+};
+const grantId = randomUUID();
+const agent: Principal = { ...operator, grant: { id: grantId, scopes, hash: 'test-hash' } };
+const EDIT = 'propor_edicao_produto';
+
+beforeEach(async () => {
+  vi.stubEnv('ERP_MCP_ENABLED', '1');
+  await usuarioCollection.docRef(db, {}, uid).set({ ativo: true, isSuperUser: true });
+  await controlRef(db).set({ generation: 1, enabled: true });
+  await mcpRecords.sessions.docRef(db, {}, grantId).set({
+    uid,
+    revoked: false,
+    generation: 1,
+    accessHash: agent.grant!.hash,
+    accessUntil: Date.now() + 600000,
+    expiresAt: Date.now() + 600000,
+  });
+});
+afterEach(() => vi.unstubAllEnvs());
+
+const produto = (id: string) => produtoCollection.docRef(db, {}, id);
+const ler = async (id: string) => (await produto(id).get()).data();
+async function propor(tool: string, input: Record<string, unknown>) {
+  const requestId = randomUUID();
+  return (await runTool(db, agent, tool, { requestId, ...input })) as Proposal;
+}
+/** Approves with every confirmation the review shows, as the operator would tick them. */
+const aprovar = ({ id, revision, confirmations }: Proposal) =>
+  review(db, operator, { action: 'review', id, revision, decision: 'approve', confirmations });
+
+const guia = (grupoId: string, sizes: string[], id: string | null = null) => {
+  const chart = editedGuide(
+    mlStrictChart.parse({
+      domain_id: 'MLB-T_SHIRTS',
+      nome: 'Guia adulto',
+      tipo: 'BODY_MEASURE',
+      main_attribute_id: 'SIZE',
+      attributes: [{ id: 'GENDER', value_id: '1', value_name: 'Adulto' }],
+      rows: sizes.map((varianteId) => ({
+        varianteId,
+        attributes: [{ id: 'SIZE', value_name: varianteId.toUpperCase() }],
+      })),
+    }),
+    grupoId,
+    null,
+    false,
+  );
+  return id
+    ? { ...chart, id, rows: chart.rows!.map((r, i) => ({ ...r, id: `${id}:${i + 1}` })) }
+    : chart;
+};
+
+/** Invented data, shaped like a real family: two sizes, a price list and a size chart. */
+async function cenario() {
+  const [grupoId, listaId, tabMediId, peca] = Array.from({ length: 4 }, () => randomUUID()) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const opcao = (v: string) => varianteFakePath(grupoId, v);
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Tamanho',
+    tipo: TIPO_VARIACAO.tamanho,
+    variacoes: ['p', 'm', 'g'].map((id) => ({ id, nome: id.toUpperCase(), codigo: '-' + id })),
+  });
+  await listaDePrecosCollection.docRef(db, {}, listaId).set({
+    nome: 'Varejo',
+    ativo: true,
+    formulasCalculoPreco: [{ limiar: 100000, formula: 'C * 2' }],
+  });
+  await tabelaDeMedidasCollection.docRef(db, {}, tabMediId).set({
+    nome: 'Camisetas',
+    codigo: null,
+    descricao: null,
+    tabelasDeMedidasMercadoLivre: { conta: { tabelas: [guia(grupoId, ['p', 'm', 'g'])] } },
+  });
+  const salvar = (id: string, data: object) => produto(id).set(produtoCollection.parse(data));
+  await salvar(peca, { nome: 'Peça', sku: 'PC' + peca.slice(0, 8), custo: 40 });
+  for (const v of ['p', 'm'])
+    await salvar(peca + '-' + v, {
+      nome: 'Peça ' + v,
+      sku: 'PC' + peca.slice(0, 8) + v,
+      paiId: peca,
+      variacoesUid: [opcao(v)],
+    });
+  async function familia() {
+    const id = randomUUID();
+    const comum = {
+      precos: { [listaId]: { valor: 100 } },
+      grupoDeVariacoesUid: ['documents/grupoDeVariacoes/' + grupoId],
+      pesoBrutoKg: 0.2,
+    };
+    await salvar(id, {
+      ...comum,
+      nome: 'Conjunto',
+      sku: 'CJ' + id.slice(0, 8),
+      custo: 50,
+      variacoesUid: [opcao('p'), opcao('m')],
+      fotos: [
+        { ...buildFotoRefsFromArquivoId(id + '_antiga'), grupoDeVariacoesOuterRef: null },
+        { ...buildFotoRefsFromArquivoId(id + '_fica'), grupoDeVariacoesOuterRef: null },
+      ],
+    });
+    for (const [ordem, v] of ['p', 'm'].entries())
+      await salvar(id + '-' + v, {
+        ...comum,
+        nome: 'Conjunto ' + v.toUpperCase(),
+        sku: 'CJ' + id.slice(0, 8) + '-' + v,
+        paiId: id,
+        ordem,
+        variacoesUid: [opcao(v)],
+      });
+    return id;
+  }
+  const kit = (id: string) => ({
+    componentes: [{ produtoId: peca, quantidade: 2 }],
+    variacoes: ['p', 'm'].map((v) => ({
+      produtoId: id + '-' + v,
+      componentes: [{ produtoId: peca + '-' + v, quantidade: 2 }],
+    })),
+  });
+  return { grupoId, listaId, tabMediId, peca, opcao, familia, kit };
+}
+async function foto(background: string) {
+  const image = sharp({ create: { width: 90, height: 90, channels: 3, background } }).png();
+  return stage(db, operator, { base64: (await image.toBuffer()).toString('base64') });
+}
+async function anexo() {
+  const pdf = Buffer.from('%PDF-1.4\n%fixture ' + randomUUID() + '\n%%EOF');
+  const { uploadId } = z.object({ uploadId: z.uuid() }).parse(
+    await runTool(db, agent, 'enviar_arquivo', {
+      tipo: 'anexo',
+      nome: 'ficha.pdf',
+      base64: pdf.toString('base64'),
+    }),
+  );
+  return { uploadId, hash: createHash('sha512').update(pdf).digest('hex') };
+}
+const recalcular = { tipo: 'recalcular' };
+
+it('applies every part of a complete edit with one approval, each part on top of the earlier ones', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const [nova, ficha] = [await foto('red'), await anexo()];
+  const input = {
+    produtoId: id,
+    alteracoes: { nome: 'Conjunto Verão', extraData: { marca: 'Marca X' } },
+    variacoes: { variacoes: [{ produtoId: id + '-p', codFornecedor: 'F-1' }] },
+    kit: c.kit(id),
+    tabelaMedidas: { tabMediId: c.tabMediId },
+    fotos: { uploadIds: [nova.uploadId], remover: [0], order: [1, 0] },
+    anexos: { uploadIds: [ficha.uploadId] },
+    precos: [{ listaId: c.listaId, regra: recalcular }],
+  };
+  const before = await ler(id);
+  const proposal = await propor(EDIT, input);
+  expect(proposal).toMatchObject({
+    status: 'review',
+    blocked: [],
+    preview: {
+      produtoId: id,
+      nome: 'Conjunto',
+      antes: { nome: 'Conjunto', custo: 50, componentes: [], extraData: null },
+      depois: {
+        nome: 'Conjunto Verão',
+        custo: 80,
+        ehKit: true,
+        extraData: { marca: 'Marca X' },
+        precos: { [c.listaId]: { valor: 160 } },
+      },
+      variacoes: [
+        { produtoId: id + '-p', depois: { codFornecedor: 'F-1', ehKit: true, custo: 80 } },
+        { produtoId: id + '-m', depois: { codFornecedor: null, ehKit: true, custo: 80 } },
+      ],
+      tabelaMedidas: { nome: 'Camisetas', tabMediId: c.tabMediId },
+      fotos: { removidas: [0], arquivadas: [0] },
+      // The cost the price uses is the one this same proposal gives the kit.
+      precos: [
+        { nomeLista: 'Varejo', alteracoes: [{ custo: 80, precoAtual: 100, precoNovo: 160 }] },
+      ],
+    },
+  });
+  expect(proposal.preview.componentes).toHaveLength(3);
+  expect(proposal.confirmations).toEqual([
+    expect.stringMatching(/A tabela vale para todo o produto/),
+    expect.stringMatching(/^Varejo — Confirmo o aumento acima de 20%/),
+  ]);
+  expect(proposal.warnings).toContainEqual(expect.stringMatching(/^Composição do kit: /));
+  const bucket = getStorage(app).bucket();
+  const objects = [
+    bucket.file(productOriginalPath(id, nova.hash, 'jpg')),
+    bucket.file(productAnexoPath(id, ficha.hash, 'pdf')),
+  ];
+  for (const file of objects) expect((await file.exists())[0]).toBe(false);
+  expect(await ler(id)).toEqual(before);
+
+  const races = await Promise.allSettled([aprovar(proposal), aprovar(proposal)]);
+  expect(races.filter((r) => r.status === 'fulfilled')).toMatchObject([
+    { value: { status: 'applied' } },
+  ]);
+  for (const file of objects) expect((await file.exists())[0]).toBe(true);
+  expect(await ler(id)).toMatchObject({
+    nome: 'Conjunto Verão',
+    ehKit: true,
+    custo: 80,
+    componentesKitKeys: [c.peca],
+    tabelaDeMedidasModaUid: 'documents/tabMedi/' + c.tabMediId,
+    fotos: [
+      { arquivoOuterRef: 'documents/arquivos/' + id + '_' + nova.hash },
+      { arquivoOuterRef: expect.stringContaining(id + '_fica') },
+    ],
+    anexos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + ficha.hash }],
+    precos: { [c.listaId]: { valor: 160 } },
+  });
+  expect(await ler(id + '-p')).toMatchObject({
+    codFornecedor: 'F-1',
+    componentesKitKeys: [c.peca + '-p'],
+  });
+  expect(
+    (await produtoExtraDataCollection.docRef(db, { produtoId: id }, 'singleton').get()).get(
+      'marca',
+    ),
+  ).toBe('Marca X');
+  // The photo that left the gallery is kept as a reference, as organizar_fotos does.
+  expect(
+    (await fotoReferenciaCollection.docRef(db, { produtoId: id }, id + '_antiga').get()).get(
+      'propostaId',
+    ),
+  ).toBe(proposal.id);
+});
+
+it('lets the other parts use the variations the same proposal creates', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const { uploadId } = await foto('blue');
+  const proposal = await propor(EDIT, {
+    produtoId: id,
+    alteracoes: { nome: 'Conjunto Inverno', pesoBrutoKg: 0.9 },
+    novasVariacoes: {
+      variacoes: ['p', 'm', 'g'].map((varianteId) => ({ grupoId: c.grupoId, varianteId })),
+    },
+    tabelaMedidas: { tabMediId: c.tabMediId },
+    fotos: { uploadIds: [uploadId], variations: [c.opcao('g')] },
+    precos: [{ listaId: c.listaId, regra: { tipo: 'percentual', percentual: 10 } }],
+  });
+  const g = proposal.id + '-v3';
+  expect(proposal).toMatchObject({
+    status: 'review',
+    // Only what this proposal writes: the two existing variations stay as they are.
+    preview: {
+      variacoes: [{ produtoId: g, antes: null, depois: { nome: 'Conjunto Inverno G' } }],
+      tabelaMedidas: { guias: [{ completa: true }] },
+    },
+  });
+  expect(await aprovar(proposal)).toMatchObject({ status: 'applied' });
+  expect(await ler(g)).toMatchObject({
+    paiId: id,
+    nome: 'Conjunto Inverno G',
+    pesoBrutoKg: 0.9,
+    variacoesUid: [c.opcao('g')],
+  });
+  expect(await ler(id)).toMatchObject({
+    nome: 'Conjunto Inverno',
+    variacoesUid: ['p', 'm', 'g'].map(c.opcao),
+    fotos: [{}, {}, { variantePath: c.opcao('g') }],
+    precos: { [c.listaId]: { valor: 110 } },
+  });
+  expect(await ler(id + '-p')).toMatchObject({ nome: 'Conjunto P', pesoBrutoKg: 0.2 });
+});
+
+it('saves for each part exactly what the tool that does only that part saves', async () => {
+  const c = await cenario();
+  const grupo = (varianteId: string) => ({ grupoId: c.grupoId, varianteId });
+  const { uploadId } = await foto('green');
+  const ficha = await anexo();
+  const partes: [string, string, (id: string) => Record<string, unknown>, string?][] = [
+    ['novasVariacoes', 'propor_variacoes', () => ({ variacoes: ['p', 'm', 'g'].map(grupo) })],
+    ['kit', 'propor_kit', c.kit],
+    [
+      'variacoes',
+      'propor_alteracao_variacoes',
+      (id) => ({ ordem: [id + '-m', id + '-p'], variacoes: [{ produtoId: id + '-p', nome: 'N' }] }),
+    ],
+    ['tabelaMedidas', 'propor_vinculo_tabela', () => ({ tabMediId: c.tabMediId })],
+    ['fotos', 'organizar_fotos', () => ({ uploadIds: [uploadId], remover: [1] }), 'product'],
+    ['anexos', 'organizar_midia', () => ({ uploadIds: [ficha.uploadId] }), 'anexo'],
+  ];
+  /** The stored family with its own ids and clock taken out, so two of them compare. */
+  async function salvo(id: string, proposal: Proposal) {
+    expect(await aprovar(proposal)).toMatchObject({ status: 'applied' });
+    const filhos = await produtoCollection.ref(db, {}).where('paiId', '==', id).get();
+    const docs = [await produto(id).get(), ...filhos.docs].map((d) => {
+      const { ultimaModificacao: _u, timestamp: _t, ...data } = d.data()!;
+      return { id: d.id, ...data };
+    });
+    return JSON.parse(
+      JSON.stringify(docs)
+        .replaceAll(id.slice(0, 8), 'SKU')
+        .replaceAll(id.slice(8), '')
+        .replaceAll(proposal.id, 'NOVA'),
+    ) as { id: string }[];
+  }
+  const porId = (rows: { id: string }[]) => rows.sort((a, b) => a.id.localeCompare(b.id));
+  for (const [area, tool, parte, dono] of partes) {
+    const [sozinha, junta] = [await c.familia(), await c.familia()];
+    const alvo = !dono
+      ? { produtoId: sozinha }
+      : { id: sozinha, ...(dono === 'product' ? { owner: dono } : { tipo: dono }) };
+    const [a, b] = [
+      await propor(tool, { ...alvo, ...parte(sozinha) }),
+      await propor(EDIT, { produtoId: junta, [area]: parte(junta) }),
+    ];
+    expect(porId(await salvo(junta, b)), area).toEqual(porId(await salvo(sozinha, a)));
+  }
+});
+
+it('refuses the whole edit when one part is wrong, and names every wrong part', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const before = await ler(id);
+  const requestId = randomUUID();
+  const wrong = runTool(db, agent, EDIT, {
+    requestId,
+    produtoId: id,
+    alteracoes: { nome: 'Outro nome' },
+    variacoes: { variacoes: [{ produtoId: 'de-outra-familia', nome: 'X' }] },
+    fotos: { remover: [9] },
+  });
+  await expect(wrong).rejects.toThrow(/Dados das variações: Variação fora[\s\S]*Fotos: Índice/);
+  expect((await mcpRecords.proposals.docRef(db, {}, requestId).get()).exists).toBe(false);
+  // A part that is only blocked stops the approval of all of them.
+  const blocked = await propor(EDIT, {
+    produtoId: id,
+    alteracoes: { nome: 'Outro nome' },
+    precos: [{ listaId: c.listaId, regra: { tipo: 'valorFixo', novoPreco: 90 } }],
+  });
+  expect(blocked).toMatchObject({
+    status: 'draft',
+    blocked: [expect.stringMatching(/^Preços: Varejo — .*Somente aumentos/)],
+  });
+  await expect(aprovar(blocked)).rejects.toThrow();
+  // The operator takes that part out and approves the rest.
+  const { precos: _precos, ...rest } = blocked.input;
+  const edited = (await review(db, operator, {
+    action: 'edit',
+    id: blocked.id,
+    revision: 1,
+    input: rest,
+  })) as Proposal;
+  expect(edited).toMatchObject({ status: 'review', blocked: [], revision: 2 });
+  expect(edited.preview).not.toHaveProperty('precos');
+  expect(await ler(id)).toEqual(before);
+  expect(await aprovar(edited)).toMatchObject({ status: 'applied' });
+  expect(await ler(id)).toMatchObject({
+    ...before,
+    nome: 'Outro nome',
+    ultimaModificacao: expect.any(Number),
+  });
+});
+
+it('applies nothing when the product changed after the review, and copies no file', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const nova = await foto('white');
+  const edit = (extra: object) =>
+    propor(EDIT, { produtoId: id, alteracoes: { nome: 'Novo' }, ...extra });
+  const plain = await edit({});
+  const withFile = await edit({ fotos: { uploadIds: [nova.uploadId] } });
+  await produto(id).update({ codFornecedor: 'mudou' });
+  expect(await aprovar(plain)).toMatchObject({ status: 'conflict' });
+  await expect(aprovar(withFile)).rejects.toThrow(/alterados/);
+  expect(await ler(id)).toMatchObject({ nome: 'Conjunto', codFornecedor: 'mudou' });
+  const file = getStorage(app)
+    .bucket()
+    .file(productOriginalPath(id, nova.hash, 'jpg'));
+  expect((await file.exists())[0]).toBe(false);
+});
+
+it('asks the operator to confirm a deleted attachment', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  await produto(id).update({ anexos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_x' }] });
+  const removal = await propor(EDIT, { produtoId: id, anexos: { remover: [0] } });
+  expect(removal.confirmations).toEqual([expect.stringMatching(/exclusão definitiva dos anexos/)]);
+  await expect(aprovar({ ...removal, confirmations: [] })).rejects.toThrow(/confirme/);
+  expect(await aprovar(removal)).toMatchObject({ status: 'applied' });
+  expect(await ler(id)).toMatchObject({ anexos: [] });
+});
+
+it('keeps the Mercado Livre check of the chart when the same approval also copies a photo', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const conta = randomUUID();
+  const sent = guia(c.grupoId, ['p', 'm'], '501');
+  await integracaoCollection.docRef(db, {}, conta).set({
+    user_id: 7,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.mercadoLivre,
+  });
+  await tabelaDeMedidasCollection
+    .docRef(db, {}, c.tabMediId)
+    .update({ tabelasDeMedidasMercadoLivre: { [conta]: { tabelas: [sent] } } });
+  await produtoMercadoLivreLinkCollection.docRef(db, { produtoId: id }, 'anuncio').set({
+    id: 'MLB1',
+    contaOuterRef: 'documents/integracao/' + conta,
+    category_id: 'MLB31447',
+    attributes: sent.attributes,
+  });
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote').mockResolvedValue({
+    sellerId: 7,
+    modeloUP: false,
+    categorias: [
+      {
+        category_id: 'MLB31447',
+        usaGuia: true,
+        leaf: true,
+        dominio: 'MLB-T_SHIRTS',
+        atributos: [],
+        omitidos: [],
+      },
+    ],
+    guiasVinculo: [{ guia: sent, versao: 'f'.repeat(64) }],
+  });
+  try {
+    const { uploadId } = await foto('black');
+    const proposal = await propor(EDIT, {
+      produtoId: id,
+      tabelaMedidas: { tabMediId: c.tabMediId, integracaoId: conta },
+      fotos: { uploadIds: [uploadId] },
+    });
+    expect(proposal).toMatchObject({
+      status: 'review',
+      blocked: [],
+      preview: { tabelaMedidas: { compatibilidade: [{ id: 'MLB1', guia: '501' }] } },
+    });
+    expect(await aprovar(proposal)).toMatchObject({ status: 'applied' });
+    expect(preflight).toHaveBeenCalledTimes(2);
+  } finally {
+    preflight.mockRestore();
+  }
+  expect(await ler(id)).toMatchObject({
+    tabelaDeMedidasModaUid: 'documents/tabMedi/' + c.tabMediId,
+    fotos: [{}, {}, {}],
+  });
+});
