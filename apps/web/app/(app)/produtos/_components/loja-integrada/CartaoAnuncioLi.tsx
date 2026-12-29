@@ -19,10 +19,12 @@ import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
   type CorpoAnuncioStatusLi,
+  type CorpoDesvincularLi,
   mensagemAnuncioLi,
   MODO_LI,
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
+  type RespostaDesvincularLi,
   RESULTADO_ENVIO_PRECO_LI,
 } from '@delfrance/schemas';
 
@@ -45,6 +47,7 @@ import { type LojaIntegradaClient, useLojaIntegradaClient } from '@/lib/loja-int
 import { classificarFalhaLi } from '@/lib/loja-integrada/erros';
 import { type LeituraDoAnuncioLi, useAnuncioLi } from '@/lib/loja-integrada/useAnuncioLi';
 import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
+import { DesvincularLiModal } from './DesvincularLiModal';
 import { VinculosDoCartaoLi } from './VinculosDoCartaoLi';
 
 type AcaoDeStatusLi = CorpoAnuncioStatusLi['acao'];
@@ -53,6 +56,7 @@ const BOTOES_DE_STATUS: readonly { readonly acao: AcaoDeStatusLi; readonly rotul
   { acao: ACAO_ANUNCIO_LI.pausar, rotulo: 'Pausar' },
   { acao: ACAO_ANUNCIO_LI.reativar, rotulo: 'Reativar' },
 ];
+const BOTAO_DESVINCULAR = { acao: 'desvincular', rotulo: 'Desvincular produto' } as const;
 
 export interface CartaoAnuncioLiProps {
   readonly contaId: string;
@@ -102,13 +106,20 @@ function SemCartaoLi({ erro, onReler }: { erro: unknown; onReler: () => void }) 
 
 /** What the last click left under the buttons. */
 interface ResultadoDoCliqueLi {
-  readonly cor: 'orange' | 'red';
+  readonly cor: 'gray' | 'green' | 'orange' | 'red';
   readonly texto: string;
   /**
    * A doubt is gone with the next good read, whoever asks for it: `lidoEm` as the click left it.
-   * `null` for a refusal, which stays until the next click.
+   * `null` for an answer, which stays until the next click.
    */
   readonly ateLer: number | null;
+}
+
+/** The unlink's dialog. `feito` is closed too: the focus goes to the situation. */
+interface DesvinculoLi {
+  readonly alvo: CorpoDesvincularLi['alvo'];
+  readonly fase: 'aberto' | 'cancelado' | 'feito';
+  readonly falha: string | null;
 }
 
 function CartaoLidoLi({
@@ -122,6 +133,8 @@ function CartaoLidoLi({
   const { lidoEm, erro, lendo, reler, guardar } = leitura;
   const client = useLojaIntegradaClient();
   const escrita = usePermission(PERM.integracao.write);
+  // The bit the ruleset asks for to delete a link.
+  const { allowed: podeDesvincular } = usePermission(PERM.produto.delete);
   const base = useId();
   const situacaoRef = useRef<HTMLDivElement>(null);
   // The lock: a second click can land before `emVoo` renders.
@@ -130,20 +143,29 @@ function CartaoLidoLi({
   const [resultado, setResultado] = useState<ResultadoDoCliqueLi | null>(null);
   // `confirmada` is closed too: the focus goes to the situation, for its button is off by then.
   const [pausa, setPausa] = useState<'aberta' | 'confirmada' | null>(null);
+  const [desvinculo, setDesvinculo] = useState<DesvinculoLi | null>(null);
 
   const itens = new Map([
     [produtoId, produto],
     ...filhos.map((filho) => [filho.id, filho] as const),
   ]);
   const skuDe = (id: string) => itens.get(id)?.sku?.trim() || null;
-  const nomeDe = (id: string) => itens.get(id)?.nome?.trim() || skuDe(id) || `Variação ${id}`;
+  const semNome = (id: string) => (id === produtoId ? 'Produto principal' : `Variação ${id}`);
+  const nomeDe = (id: string) => itens.get(id)?.nome?.trim() || skuDe(id) || semNome(id);
 
   const situacao = situacaoDoCartaoLi(card, nomeDe);
   const idDoModo = `${base}-modo`;
-  const botoes = BOTOES_DE_STATUS.filter(({ acao }) => acaoVisivelLi(acao, card)).map((b) => ({
+  const comMotivo = <T extends { readonly acao: AcaoDoCartaoLi }>(b: T) => ({
     ...b,
     motivo: motivoDesligadoLi(b.acao, card),
-  }));
+  });
+  const deStatus = BOTOES_DE_STATUS.filter(({ acao }) => acaoVisivelLi(acao, card)).map(comMotivo);
+  const deDesvincular =
+    podeDesvincular && acaoVisivelLi('desvincular', card) ? comMotivo(BOTAO_DESVINCULAR) : null;
+  const botoes = [
+    ...(escrita.allowed ? deStatus : []),
+    ...(deDesvincular === null ? [] : [deDesvincular]),
+  ];
   // The banner above says why a closed valve turns a button off.
   const motivos = [...new Set(botoes.map(({ motivo }) => motivo))].filter(
     (m) => m !== null && m !== MENSAGEM_ANUNCIOS_DESLIGADOS_LI,
@@ -159,28 +181,63 @@ function CartaoLidoLi({
     if (!travaRef.current) void reler();
   }
 
-  /** Request, then exactly one read, and only then the next click. */
-  async function mudarStatus(acao: AcaoDeStatusLi) {
+  /** One click: the request, then exactly one read, and only then the next click. */
+  async function clicar<T>(
+    acao: AcaoDoCartaoLi,
+    pedir: (client: LojaIntegradaClient) => Promise<T>,
+    terminar: (resposta: T, lido: Awaited<ReturnType<typeof reler>>) => void,
+  ) {
     if (client === null || travaRef.current) return;
     travaRef.current = true;
     setEmVoo(acao);
     setResultado(null);
     try {
-      const resposta = await pedirStatusLi(client, { contaId, acao, produtoIds: [produtoId] });
-      // No message for this one: the situation says it, even when the read below fails.
-      if (resposta.tipo === 'iniciado') await guardar((c) => cartaoComStatusIniciadoLi(c, acao));
-      const { card: depois, em } = await reler();
-      if (resposta.tipo === 'recusado') {
-        setResultado({ cor: resposta.cor, texto: resposta.texto, ateLer: null });
-      } else if (resposta.tipo === 'incerto') {
-        const texto = aposAcaoIncertaLi(card, depois, acao);
-        if (texto !== null) setResultado({ cor: 'orange', texto, ateLer: em });
-      }
+      const resposta = await pedir(client);
+      terminar(resposta, await reler());
     } finally {
       travaRef.current = false;
       setEmVoo(null);
     }
   }
+
+  const mudarStatus = (acao: AcaoDeStatusLi) =>
+    clicar(
+      acao,
+      async (c) => {
+        const resposta = await pedirStatusLi(c, { contaId, acao, produtoIds: [produtoId] });
+        // No message for this one: the situation says it, even when the read after it fails.
+        if (resposta.tipo === 'iniciado') {
+          await guardar((antes) => cartaoComStatusIniciadoLi(antes, acao));
+        }
+        return resposta;
+      },
+      (resposta, { card: depois, em }) => {
+        if (resposta.tipo === 'recusado') {
+          setResultado({ cor: resposta.cor, texto: resposta.texto, ateLer: null });
+        } else if (resposta.tipo === 'incerto') {
+          const texto = aposAcaoIncertaLi(card, depois, acao);
+          if (texto !== null) setResultado({ cor: 'orange', texto, ateLer: em });
+        }
+      },
+    );
+
+  const desvincular = (alvo: CorpoDesvincularLi['alvo']) =>
+    clicar(
+      'desvincular',
+      (c) => pedirDesvinculoLi(c, { contaId, produtoId, alvo }),
+      (resposta, { em }) => {
+        const recusa = resposta.tipo === 'recusado' ? resposta.texto : null;
+        setDesvinculo({ alvo, fase: recusa === null ? 'feito' : 'aberto', falha: recusa });
+        if (resposta.tipo === 'incerto') {
+          setResultado({ cor: 'orange', texto: DESVINCULO_INCERTO, ateLer: em });
+        } else if (resposta.tipo === 'desvinculado') {
+          setResultado({ ...fimDoDesvinculoLi(alvo, resposta.apagados), ateLer: null });
+        }
+      },
+    );
+
+  const pedirDesvinculo = (alvo: CorpoDesvincularLi['alvo']) =>
+    setDesvinculo({ alvo, fase: 'aberto', falha: null });
 
   return (
     <Paper withBorder p="md">
@@ -236,39 +293,60 @@ function CartaoLidoLi({
           nomeDe={nomeDe}
           skuDe={skuDe}
           abreItens={situacao.abreItens}
+          desvincular={
+            deDesvincular && {
+              desligado: emVoo !== null || deDesvincular.motivo !== null,
+              idDoMotivo: idDoMotivo(deDesvincular.motivo),
+              onPedir: (variacaoId) => pedirDesvinculo([variacaoId]),
+            }
+          }
         />
 
         {botoes.length > 0 && <Divider />}
-        {botoes.length > 0 && escrita.allowed && (
-          <Group gap="sm">
-            {botoes.map(({ acao, rotulo, motivo }) => (
+        {botoes.length > 0 && (
+          <Group justify="space-between" gap="sm">
+            <Group gap="sm">
+              {escrita.allowed &&
+                deStatus.map(({ acao, rotulo, motivo }) => (
+                  <Button
+                    key={acao}
+                    type="button"
+                    variant="default"
+                    loading={emVoo === acao}
+                    disabled={emVoo !== null || motivo !== null}
+                    aria-describedby={idDoMotivo(motivo)}
+                    onClick={() =>
+                      acao === ACAO_ANUNCIO_LI.pausar ? setPausa('aberta') : void mudarStatus(acao)
+                    }
+                  >
+                    {rotulo}
+                  </Button>
+                ))}
+            </Group>
+            {deDesvincular !== null && (
               <Button
-                key={acao}
                 type="button"
-                variant="default"
-                loading={emVoo === acao}
-                disabled={emVoo !== null || motivo !== null}
-                aria-describedby={idDoMotivo(motivo)}
-                onClick={() =>
-                  acao === ACAO_ANUNCIO_LI.pausar ? setPausa('aberta') : void mudarStatus(acao)
-                }
+                variant="subtle"
+                color="red"
+                disabled={emVoo !== null || deDesvincular.motivo !== null}
+                aria-describedby={idDoMotivo(deDesvincular.motivo)}
+                onClick={() => pedirDesvinculo('familia')}
               >
-                {rotulo}
+                {deDesvincular.rotulo}
               </Button>
-            ))}
+            )}
           </Group>
         )}
-        {escrita.allowed &&
-          motivos.map((motivo) => (
-            <Text key={motivo} id={idDoMotivo(motivo)} size="sm" c="dimmed">
-              {botoes
-                .filter((b) => b.motivo === motivo)
-                .map((b) => b.rotulo)
-                .join(', ')}
-              : {motivo}
-            </Text>
-          ))}
-        {botoes.length > 0 && !escrita.allowed && !escrita.loading && (
+        {motivos.map((motivo) => (
+          <Text key={motivo} id={idDoMotivo(motivo)} size="sm" c="dimmed">
+            {botoes
+              .filter((b) => b.motivo === motivo)
+              .map((b) => b.rotulo)
+              .join(', ')}
+            : {motivo}
+          </Text>
+        ))}
+        {deStatus.length > 0 && !escrita.allowed && !escrita.loading && (
           <Text size="sm" c="dimmed">
             Pausar e Reativar precisam da permissão de escrita de Integrações.
           </Text>
@@ -314,39 +392,94 @@ function CartaoLidoLi({
           </Group>
         </Stack>
       </Modal>
+      <DesvincularLiModal
+        aberto={desvinculo?.fase === 'aberto'}
+        alvo={desvinculo?.alvo ?? 'familia'}
+        card={card}
+        nomeDe={nomeDe}
+        pausarLigado={botoes.some((b) => b.acao === ACAO_ANUNCIO_LI.pausar && b.motivo === null)}
+        enviando={emVoo === 'desvincular'}
+        falha={desvinculo?.falha ?? null}
+        onConfirmar={() => {
+          const alvo = desvinculo?.alvo ?? 'familia';
+          // Without the refusal of the last try.
+          pedirDesvinculo(alvo);
+          void desvincular(alvo);
+        }}
+        onCancelar={() => {
+          // Its answer has nowhere else to be read.
+          if (!travaRef.current) setDesvinculo((d) => d && { ...d, fase: 'cancelado' });
+        }}
+        onSaida={desvinculo?.fase === 'feito' ? () => situacaoRef.current?.focus() : undefined}
+      />
     </Paper>
   );
 }
 
-/** What a click's request came back as. `incerto`: the job may have been queued. */
-type RespostaDoCliqueLi =
-  | { readonly tipo: 'iniciado' }
+/** A click that did not do what it asked for, or (`incerto`) nobody knows whether it did. */
+type CliqueSemSucessoLi =
   | { readonly tipo: 'recusado'; readonly cor: 'orange' | 'red'; readonly texto: string }
   | { readonly tipo: 'incerto' };
+
+/** How a request failed; `null` for what is no failure of the call. */
+function falhaDoCliqueLi(err: unknown): CliqueSemSucessoLi | null {
+  const falha = classificarFalhaLi(err, {
+    codigosCertos: CODIGOS_CERTOS_ANUNCIO_LI,
+    backendAntigo: MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
+  });
+  if (falha === null) return null;
+  return falha.tipo === 'certo'
+    ? { tipo: 'recusado', cor: 'red', texto: falha.mensagem }
+    : { tipo: 'incerto' };
+}
 
 /** ⚠️ A 200 says nothing by itself: the row does. */
 async function pedirStatusLi(
   client: LojaIntegradaClient,
   corpo: CorpoAnuncioStatusLi,
-): Promise<RespostaDoCliqueLi> {
+): Promise<CliqueSemSucessoLi | { readonly tipo: 'iniciado' }> {
   let resposta: RespostaAnuncioStatusLi;
   try {
     resposta = await client.mudarStatusAnuncio(corpo);
   } catch (err) {
-    const falha = classificarFalhaLi(err, {
-      codigosCertos: CODIGOS_CERTOS_ANUNCIO_LI,
-      backendAntigo: MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
-    });
+    const falha = falhaDoCliqueLi(err);
     if (falha === null) throw err;
-    return falha.tipo === 'certo'
-      ? { tipo: 'recusado', cor: 'red', texto: falha.mensagem }
-      : { tipo: 'incerto' };
+    return falha;
   }
   const linha = resposta.listings[0];
   if (linha === undefined || linha.motivo === 'sem-confirmacao') return { tipo: 'incerto' };
   if (linha.resultado === RESULTADO_ENVIO_PRECO_LI.enfileirado) return { tipo: 'iniciado' };
   const cor = linha.resultado === RESULTADO_ENVIO_PRECO_LI.pulado ? 'orange' : 'red';
   return { tipo: 'recusado', cor, texto: linha.mensagem };
+}
+
+async function pedirDesvinculoLi(
+  client: LojaIntegradaClient,
+  corpo: CorpoDesvincularLi,
+): Promise<CliqueSemSucessoLi | ({ readonly tipo: 'desvinculado' } & RespostaDesvincularLi)> {
+  try {
+    return { tipo: 'desvinculado', ...(await client.desvincularAnuncio(corpo)) };
+  } catch (err) {
+    const falha = falhaDoCliqueLi(err);
+    if (falha === null) throw err;
+    return falha;
+  }
+}
+
+const DESVINCULO_INCERTO =
+  'Não foi possível confirmar: parte dos vínculos pode ter sido removida. Veja os itens; repetir ' +
+  'é seguro.';
+
+function fimDoDesvinculoLi(
+  alvo: CorpoDesvincularLi['alvo'],
+  apagados: number,
+): Pick<ResultadoDoCliqueLi, 'cor' | 'texto'> {
+  if (apagados === 0) return { cor: 'gray', texto: 'Não havia vínculo para remover.' };
+  const texto =
+    alvo === 'familia'
+      ? 'Produto desvinculado. O ERP não envia mais preço nem estoque.'
+      : 'Variação desvinculada. O ERP não envia mais preço nem estoque dela.';
+  return { cor: 'green', texto };
 }
 
 function FaixaDoModoLi({ card, id }: { card: RespostaAnuncioLi; id: string }) {
@@ -370,7 +503,9 @@ function FaixaDoModoLi({ card, id }: { card: RespostaAnuncioLi; id: string }) {
   );
 }
 
-/** How far a running Enviar is, outside the situation's region so that each read does not repeat it aloud. */
+/**
+ * How far a running Enviar is. Outside the situation's region, or each read would be told aloud.
+ */
 function ContagemDoEnvioLi({ card }: { card: RespostaAnuncioLi }) {
   if (!card.emAndamento || card.acao !== ACAO_ANUNCIO_LI.enviar) return null;
   const { feitos, total } = card.progresso ?? { feitos: 0, total: 0 };

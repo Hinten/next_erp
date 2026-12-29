@@ -20,15 +20,29 @@ export interface VinculosDoCartaoLiProps {
   readonly skuDe: (produtoId: string) => string | null;
   /** The list holds what to fix, so it opens by itself; the person can still close it. */
   readonly abreItens: boolean;
+  /** The unlink of ONE variation, or `null` for who may not unlink. */
+  readonly desvincular: {
+    readonly desligado: boolean;
+    /** The id of the text that says why it is off. */
+    readonly idDoMotivo: string | undefined;
+    readonly onPedir: (variacaoId: string) => void;
+  } | null;
 }
 
 /** Which products of the store this family is linked to: one line, and the list behind it. */
-export function VinculosDoCartaoLi({ card, nomeDe, skuDe, abreItens }: VinculosDoCartaoLiProps) {
+export function VinculosDoCartaoLi({
+  card,
+  nomeDe,
+  skuDe,
+  abreItens,
+  desvincular,
+}: VinculosDoCartaoLiProps) {
   const idDaLista = useId();
   // `null`: nobody touched the button yet.
   const [escolha, setEscolha] = useState<boolean | null>(null);
   const aberto = escolha ?? abreItens;
   const { vinculos } = card;
+  const principal = principalLi(card);
 
   return (
     <Box>
@@ -54,6 +68,7 @@ export function VinculosDoCartaoLi({ card, nomeDe, skuDe, abreItens }: VinculosD
               <Table.Th>Item</Table.Th>
               <Table.Th>SKU</Table.Th>
               <Table.Th>Na loja</Table.Th>
+              {desvincular !== null && <Table.Th aria-label="Ações" />}
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -64,6 +79,25 @@ export function VinculosDoCartaoLi({ card, nomeDe, skuDe, abreItens }: VinculosD
                 <Table.Td>
                   <EstadoDoVinculo vinculo={v} />
                 </Table.Td>
+                {desvincular !== null && (
+                  <Table.Td ta="right">
+                    {/* The main product is never unlinked alone. */}
+                    {v !== principal && !ehNovoLi(v.tipo) && (
+                      <Button
+                        type="button"
+                        size="compact-xs"
+                        variant="subtle"
+                        color="red"
+                        disabled={desvincular.desligado}
+                        aria-label={`Desvincular ${nomeDe(v.produtoId)}`}
+                        aria-describedby={desvincular.idDoMotivo}
+                        onClick={() => desvincular.onPedir(v.produtoId)}
+                      >
+                        Desvincular
+                      </Button>
+                    )}
+                  </Table.Td>
+                )}
               </Table.Tr>
             ))}
           </Table.Tbody>

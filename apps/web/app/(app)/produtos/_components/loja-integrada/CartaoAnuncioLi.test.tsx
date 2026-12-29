@@ -15,6 +15,7 @@ import {
   MODO_LI,
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
+  type RespostaDesvincularLi,
   RESULTADO_ENVIO_PRECO_LI,
 } from '@delfrance/schemas';
 
@@ -45,16 +46,19 @@ import { CartaoAnuncioLi } from './CartaoAnuncioLi';
  * rejects with its own name.
  */
 
-const h = vi.hoisted((): { client: LojaIntegradaClient | null; bits: Set<bigint> } => ({
-  client: null,
-  bits: new Set(),
-}));
+interface Dubles {
+  client: LojaIntegradaClient | null;
+  bits: Set<bigint>;
+  /** The person's permissions were not read yet. */
+  lendoBits: boolean;
+}
+const h = vi.hoisted((): Dubles => ({ client: null, bits: new Set(), lendoBits: false }));
 vi.mock('@/lib/loja-integrada/client', async (importActual) => ({
   ...(await importActual<Record<string, unknown>>()),
   useLojaIntegradaClient: () => h.client,
 }));
 vi.mock('@/lib/auth', () => ({
-  usePermission: (bit: bigint) => ({ allowed: h.bits.has(bit), loading: false }),
+  usePermission: (bit: bigint) => ({ allowed: h.bits.has(bit), loading: h.lendoBits }),
 }));
 
 const { enviar, pausar, reativar } = ACAO_ANUNCIO_LI;
@@ -64,14 +68,17 @@ const rodando = (acao: string) => ({ emAndamento: true, estado: executando, acao
 
 const anuncio = vi.fn<LojaIntegradaClient['anuncio']>();
 const mudarStatusAnuncio = vi.fn<LojaIntegradaClient['mudarStatusAnuncio']>();
+const desvincularAnuncio = vi.fn<LojaIntegradaClient['desvincularAnuncio']>();
 const salvarProduto = vi.fn((e: { preventDefault: () => void }) => e.preventDefault());
 let qc: QueryClient;
 
 beforeEach(() => {
-  h.client = lojaIntegradaClientFalso({ anuncio, mudarStatusAnuncio });
+  h.client = lojaIntegradaClientFalso({ anuncio, mudarStatusAnuncio, desvincularAnuncio });
   h.bits = new Set([PERM.integracao.write]);
+  h.lendoBits = false;
   anuncio.mockReset();
   mudarStatusAnuncio.mockReset();
+  desvincularAnuncio.mockReset();
   salvarProduto.mockClear();
   qc = new QueryClient({ defaultOptions: QUERY_DEFAULT_OPTIONS });
 });
@@ -82,7 +89,7 @@ afterEach(() => {
   expect(salvarProduto).not.toHaveBeenCalled();
 });
 
-function montar() {
+function montar(produto = { nome: 'Camisa Exemplo', sku: 'SKU-A' }) {
   render(
     <MantineTestProvider>
       <QueryClientProvider client={qc}>
@@ -90,7 +97,7 @@ function montar() {
           <CartaoAnuncioLi
             contaId="conta-1"
             produtoId={PAI_LI}
-            produto={{ nome: 'Camisa Exemplo', sku: 'SKU-A' }}
+            produto={produto}
             filhos={[{ id: FILHO_LI, nome: 'Camisa Exemplo M', sku: 'SKU-A-M' }]}
           />
         </form>
@@ -388,6 +395,16 @@ describe('the links', () => {
     ).toBe(true);
   });
 
+  it.each([
+    [{ nome: '  ', sku: 'SKU-A' }, ['SKU-A', 'SKU-A']],
+    [{ nome: '  ', sku: ' ' }, ['Produto principal', '—']],
+  ])('an item with no name: %j', async (produto, [nome, sku]) => {
+    anuncio.mockResolvedValue(cartao());
+    montar(produto);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver itens' }));
+    expect(linhas()[0]).toEqual([nome, sku, 'Produto 500']);
+  });
+
   it('a link with a problem opens the list by itself, and the person can close it', async () => {
     await abrir({ vinculos: [vinculadoLi(PAI_LI, 500), vinculoComProblemaLi(FILHO_LI)] });
     expect(situacao().textContent).toContain('O vínculo de Camisa Exemplo M tem um problema.');
@@ -461,6 +478,14 @@ describe('the buttons', () => {
     expect(
       screen.getByText('Pausar e Reativar precisam da permissão de escrita de Integrações.'),
     ).toBeDefined();
+  });
+
+  it('while the permissions are read, nothing is said to be missing', async () => {
+    h.bits = new Set();
+    h.lendoBits = true;
+    await abrir();
+    expect([temBotao('Pausar'), temBotao('Reativar')]).toEqual([false, false]);
+    expect(screen.queryByText(/precisam da permissão/)).toBeNull();
   });
 
   it('nothing to pause nor to bring back: no button, and no permission is asked for', async () => {
@@ -711,5 +736,254 @@ describe('the end of a click', () => {
       botao('Atualizar').click();
     });
     expect(anuncio).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Desvincular', () => {
+  const DOIS = [vinculadoLi(PAI_LI, 500), vinculadoLi(FILHO_LI, 501)];
+  const DA_VARIACAO = 'Desvincular Camisa Exemplo M';
+  beforeEach(() => {
+    h.bits = new Set([PERM.integracao.write, PERM.produto.delete]);
+  });
+
+  /** Open the dialog of the whole product, or of the one variation. */
+  async function pedir(quem: 'produto' | 'variacao' = 'produto') {
+    const titulo = quem === 'produto' ? 'Desvincular da Loja Integrada?' : `${DA_VARIACAO}?`;
+    if (quem === 'variacao') fireEvent.click(botao('Ver itens'));
+    fireEvent.click(botao(quem === 'produto' ? 'Desvincular produto' : DA_VARIACAO));
+    const dialogo = await screen.findByRole('dialog', { name: titulo });
+    const confirmar = within(dialogo).getByRole('button', {
+      name: quem === 'produto' ? 'Desvincular produto' : 'Desvincular variação',
+    });
+    return { dialogo, confirmar };
+  }
+  /** Every read from now on shows a product with no link left. */
+  const semLinks = () =>
+    anuncio.mockResolvedValue(cartao({ vinculos: [semVinculoLi(PAI_LI), semVinculoLi(FILHO_LI)] }));
+
+  it('without the delete permission there is none, on the card nor in the list', async () => {
+    h.bits = new Set([PERM.integracao.write]);
+    await abrir();
+    fireEvent.click(botao('Ver itens'));
+    expect(screen.queryByRole('button', { name: /^Desvincular/ })).toBeNull();
+    expect(screen.getAllByRole('columnheader')).toHaveLength(3);
+  });
+
+  it('in the list, only a variation that has a link: never the main product alone', async () => {
+    await abrir({
+      vinculos: [...DOIS, vinculoComProblemaLi(FILHO_2), semVinculoLi('prod-filho-3')],
+    });
+    // The problem opened the list.
+    const nomes = screen
+      .getAllByRole('button', { name: /^Desvincular/ })
+      .map((b) => b.getAttribute('aria-label') ?? b.textContent);
+    expect(nomes).toEqual([DA_VARIACAO, `Desvincular Variação ${FILHO_2}`, 'Desvincular produto']);
+  });
+
+  it('with the valve closed and no write permission it still works', async () => {
+    h.bits = new Set([PERM.produto.delete]);
+    await abrir({ modo: MODO_LI.off });
+    desvincularAnuncio.mockResolvedValue({ apagados: 2 });
+    semLinks();
+    fireEvent.click((await pedir()).confirmar);
+    expect(await screen.findByText(/^Produto desvinculado\./)).toBeDefined();
+  });
+
+  it('while a job runs both say why they wait', async () => {
+    await abrir(rodando(enviar));
+    fireEvent.click(botao('Ver itens'));
+    const motivo = screen.getByText(
+      'Reativar, Desvincular produto: Espere a ação em andamento terminar.',
+    );
+    for (const nome of ['Desvincular produto', DA_VARIACAO]) {
+      expect(desligado(nome)).toBe(true);
+      expect(botao(nome).getAttribute('aria-describedby')).toBe(motivo.id);
+    }
+  });
+
+  it('nothing linked: no button', async () => {
+    await abrir({ vinculos: [semVinculoLi(PAI_LI)] });
+    expect(screen.queryByRole('button', { name: /^Desvincular/ })).toBeNull();
+  });
+
+  const A_VENDA =
+    'O produto continua à venda na loja, com o último preço e o último estoque. O ERP para de ' +
+    'enviar os dois.';
+  const PAUSE = 'Se quiser parar as vendas, pause antes.';
+  const NO_PAINEL = 'Para parar as vendas, oculte o produto no painel da loja.';
+  const OCULTO =
+    'O ERP deixou este produto oculto na loja, e ele continua como está. Enquanto estiver ' +
+    'desvinculado, só o painel da loja pode mostrá-lo.';
+  const SEMPRE =
+    'Para ligar de novo: importe com «Só vincular» antes de qualquer Enviar, com o mesmo SKU que ' +
+    'está na loja. Um Enviar com o SKU do produto principal alterado publica um segundo produto.' +
+    'Até lá, um pedido deste produto é reconhecido só pelo SKU.';
+  const SO_EXCLUI = [PERM.produto.delete];
+  it.each<[string, Partial<RespostaAnuncioLi>, string, bigint[]?]>([
+    ['a Pausar can be clicked', {}, A_VENDA + PAUSE],
+    ['the valve is closed', { modo: MODO_LI.off }, A_VENDA + NO_PAINEL],
+    ['the person may not pause', {}, A_VENDA + NO_PAINEL, SO_EXCLUI],
+    ['the ERP paused it', { pausado: true }, OCULTO],
+    ['its first send did not show it', { primeiraTerminada: false }, OCULTO],
+    [
+      'it was paused, but its link no longer says which product that was',
+      { pausado: true, vinculos: [vinculoComProblemaLi(PAI_LI)] },
+      A_VENDA + NO_PAINEL,
+    ],
+    [
+      'only a variation is linked, and the pause is of a product unlinked before',
+      { pausado: true, vinculos: [semVinculoLi(PAI_LI), vinculadoLi(FILHO_LI, 501)] },
+      A_VENDA + NO_PAINEL,
+    ],
+  ])(
+    'the whole product, %s: what stays on sale is said first',
+    async (_caso, over, inicio, bits) => {
+      if (bits !== undefined) h.bits = new Set(bits);
+      await abrir(over);
+      const { dialogo } = await pedir();
+      expect(dialogo.textContent).toBe(
+        `Desvincular da Loja Integrada?${inicio}${SEMPRE}CancelarDesvincular produto`,
+      );
+    },
+  );
+
+  it('the whole product: sends the family, reads once, says it, and the situation has the focus', async () => {
+    await abrir();
+    const { dialogo, confirmar } = await pedir();
+    const resposta = adiada<RespostaDesvincularLi>();
+    desvincularAnuncio.mockReturnValue(resposta.promessa);
+    fireEvent.click(confirmar);
+
+    // Open until its answer: neither Cancelar nor Escape closes it.
+    expect(within(dialogo).getByRole('button', { name: 'Cancelar' }).hasAttribute('disabled')).toBe(
+      true,
+    );
+    fireEvent.keyDown(dialogo, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBe(dialogo);
+    expect(['Pausar', 'Reativar', 'Atualizar'].map(desligado)).toEqual([true, true, true]);
+
+    semLinks();
+    resposta.resolver({ apagados: 2 });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(situacao());
+    expect(situacao().textContent).toContain('Sem vínculo');
+    expect(resultado().textContent).toBe(
+      'Produto desvinculado. O ERP não envia mais preço nem estoque.',
+    );
+    expect(within(resultado()).getByRole('alert').getAttribute('style')).toContain('green');
+    expect(desvincularAnuncio.mock.calls).toEqual([
+      [{ contaId: 'conta-1', produtoId: PAI_LI, alvo: 'familia' }],
+    ]);
+    expect(anuncio).toHaveBeenCalledTimes(2);
+  });
+
+  it('one variation: sends that one alone', async () => {
+    await abrir();
+    const { dialogo, confirmar } = await pedir('variacao');
+    expect(dialogo.textContent).toBe(
+      `${DA_VARIACAO}?Esta variação continua na loja com o último preço e o último estoque; o ERP ` +
+        'para de enviar os dois. As outras variações continuam vinculadas.' +
+        'O próximo Enviar tenta criar esta variação de novo. Se ela ainda existe na loja, importe ' +
+        'com «Só vincular» antes.CancelarDesvincular variação',
+    );
+    desvincularAnuncio.mockResolvedValue({ apagados: 1 });
+    anuncio.mockResolvedValue(
+      cartao({ vinculos: [vinculadoLi(PAI_LI, 500), semVinculoLi(FILHO_LI)] }),
+    );
+    fireEvent.click(confirmar);
+    await waitFor(() =>
+      expect(resultado().textContent).toBe(
+        'Variação desvinculada. O ERP não envia mais preço nem estoque dela.',
+      ),
+    );
+    expect(desvincularAnuncio.mock.calls).toEqual([
+      [{ contaId: 'conta-1', produtoId: PAI_LI, alvo: [FILHO_LI] }],
+    ]);
+    expect(temBotao(DA_VARIACAO)).toBe(false);
+  });
+
+  it('Cancelar sends nothing and gives the focus back to the button', async () => {
+    await abrir();
+    botao('Desvincular produto').focus();
+    const { dialogo } = await pedir();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Cancelar' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(botao('Desvincular produto')));
+    expect(desvincularAnuncio).not.toHaveBeenCalled();
+    expect(resultado().textContent).toBe('');
+  });
+
+  it('two clicks in one frame send ONE request', async () => {
+    await abrir();
+    const { confirmar } = await pedir();
+    desvincularAnuncio.mockReturnValue(adiada<RespostaDesvincularLi>().promessa);
+    act(() => {
+      confirmar.click();
+      confirmar.click();
+    });
+    expect(desvincularAnuncio).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refusal stays in the dialog, after the read, until the next try', async () => {
+    await abrir();
+    const { dialogo, confirmar } = await pedir();
+    desvincularAnuncio.mockRejectedValueOnce(
+      new LojaIntegradaClientHttpError(
+        MENSAGEM_INICIO_ANUNCIO_LI.desvinculoParcial,
+        503,
+        CODIGO_ERRO_LI.anuncioEmConflito,
+      ),
+    );
+    fireEvent.click(confirmar);
+    const recusa = await within(dialogo).findByRole('alert');
+    expect(recusa.textContent).toBe(MENSAGEM_INICIO_ANUNCIO_LI.desvinculoParcial);
+    expect(anuncio).toHaveBeenCalledTimes(2);
+    expect(resultado().textContent).toBe('');
+
+    const resposta = adiada<RespostaDesvincularLi>();
+    desvincularAnuncio.mockReturnValue(resposta.promessa);
+    fireEvent.click(confirmar);
+    expect(within(dialogo).queryByRole('alert')).toBeNull();
+    resposta.resolver({ apagados: 1 });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(resultado().textContent).toContain('Produto desvinculado.');
+
+    // Nor does a refusal of one dialog reach the next.
+    desvincularAnuncio.mockRejectedValue(
+      new LojaIntegradaClientHttpError('Em andamento.', 409, CODIGO_ERRO_LI.anuncioEmAndamento),
+    );
+    await waitFor(() => expect(desligado('Desvincular produto')).toBe(false));
+    const outro = await pedir();
+    fireEvent.click(outro.confirmar);
+    expect(await within(outro.dialogo).findByText('Em andamento.')).toBeDefined();
+    // With nothing in flight Escape does close it.
+    fireEvent.keyDown(outro.dialogo, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const { dialogo: daVariacao } = await pedir('variacao');
+    expect(within(daVariacao).queryByRole('alert')).toBeNull();
+  });
+
+  it('a lost answer closes the dialog and is a doubt until the next good read', async () => {
+    await abrir();
+    desvincularAnuncio.mockRejectedValue(new LojaIntegradaClientNetworkError());
+    fireEvent.click((await pedir()).confirmar);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(resultado().textContent).toBe(
+      'Não foi possível confirmar: parte dos vínculos pode ter sido removida. Veja os itens; ' +
+        'repetir é seguro.',
+    );
+    expect(within(resultado()).getByRole('alert').getAttribute('style')).toContain('orange');
+    expect(anuncio).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+    fireEvent.click(botao('Atualizar'));
+    await waitFor(() => expect(resultado().textContent).toBe(''));
+  });
+
+  it('nothing was left to unlink', async () => {
+    await abrir();
+    desvincularAnuncio.mockResolvedValue({ apagados: 0 });
+    fireEvent.click((await pedir()).confirmar);
+    await waitFor(() => expect(resultado().textContent).toBe('Não havia vínculo para remover.'));
+    expect(within(resultado()).getByRole('alert').getAttribute('style')).toContain('gray');
   });
 });
