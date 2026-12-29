@@ -7,6 +7,7 @@ import {
   MAX_DESCRICAO_FICHA_LI,
   anuncioLojaIntegradaSchema,
   cabecalhoAnuncioLiSchema,
+  camposDiferentesFichaLi,
   etapaAnuncioLiSchema,
   fichaAnuncioLiSchema,
   fichaDesatualizadaLi,
@@ -325,6 +326,32 @@ describe('mesmaFichaLi', () => {
   it('NEAR-MISS: "no" is an answer, "not set" is not', () => {
     expect(mesmaFichaLi({ ...CHEIA, destaque: false }, { ...CHEIA, destaque: null })).toBe(false);
     expect(mesmaFichaLi({ ...CHEIA, usado: false }, { ...CHEIA, usado: null })).toBe(false);
+  });
+});
+
+describe('camposDiferentesFichaLi', () => {
+  it.each<[string, Partial<FichaAnuncioLi>, (keyof FichaAnuncioLi)[]]>([
+    ['the categories in another order', { categorias: [2, 1] }, ['categorias']],
+    ['one category more', { categorias: [1, 2, 3] }, ['categorias']],
+    ['one category less', { categorias: [1] }, ['categorias']],
+    ['another brand', { marca: 6 }, ['marca']],
+    ['destaque not set', { destaque: null }, ['destaque']],
+    ['usado not set, which is not "no"', { usado: null }, ['usado']],
+    ['one space more in the text', { descricao: 'Texto ' }, ['descricao']],
+    [
+      'every field, in the card’s order',
+      { descricao: null, usado: true, destaque: false, marca: null, categorias: null },
+      ['categorias', 'marca', 'destaque', 'usado', 'descricao'],
+    ],
+  ])('NEAR-MISS: %s', (_r, mudanca, campos) => {
+    const outra = { ...CHEIA, ...mudanca };
+    expect(camposDiferentesFichaLi(CHEIA, outra)).toEqual(campos);
+    expect(camposDiferentesFichaLi(outra, CHEIA)).toEqual(campos);
+  });
+
+  it('EQUAL: the same values, and a description null or empty', () => {
+    expect(camposDiferentesFichaLi(CHEIA, structuredClone(CHEIA))).toEqual([]);
+    expect(camposDiferentesFichaLi(VAZIA, { ...VAZIA, descricao: '' })).toEqual([]);
   });
 });
 
