@@ -103,6 +103,12 @@
  * event map: a batch fluxo type-checks here whether or not it also has a
  * single-target writer.
  *
+ * ## The report request
+ *
+ * {@link solicitarRelatorioDevolucoesAmazon} is the one POST with no valve: `createReport`
+ * asks Amazon to build the returns report and changes nothing there. It takes no `escrever`,
+ * so the client never leaves this module and nothing else can be sent through it.
+ *
  * ⚠️ D11: nothing here runs while the read switch is off — the flow builds its
  * context first (`loadAmazonContext` refuses before any read), and this engine
  * takes that context. Before the window no flow calls it at all.
@@ -110,6 +116,10 @@
 import {
   type CredencialSpApi,
   criarClienteEscritaSpApi,
+  criarRelatorioDevolucoesAmazon,
+  type JanelaRelatorioDevolucoes,
+  type RelatorioCriado,
+  type RespostaSpApi,
   type SpApiEscritaClient,
 } from '@delfrance/integrations-amazon-sp-api';
 
@@ -302,6 +312,14 @@ async function escreverUmaVez<R>(
     return construirClienteEscrita(e, () => ({ accessToken: token, ref }));
   };
   return executarComRenovacaoUnica(e.contexto, () => escrever(cliente, restrito));
+}
+
+/** `createReport` of the returns report (module header, "The report request"). */
+export async function solicitarRelatorioDevolucoesAmazon(
+  e: OrigemDoClienteAmazon,
+  janela: JanelaRelatorioDevolucoes,
+): Promise<RespostaSpApi<RelatorioCriado>> {
+  return escreverUmaVez(e, (cliente) => criarRelatorioDevolucoesAmazon(cliente, janela));
 }
 
 /** One write run (module header). */

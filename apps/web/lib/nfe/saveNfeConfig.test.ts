@@ -16,6 +16,7 @@ import { CONTINGENCIA_MODO, type NFeConfig } from '@delfrance/schemas';
 import {
   NfeConfigConflictError,
   NfeConfigMissingError,
+  NfeConfigSimplesLigadoError,
   saveNfeConfig,
   type NfeConfigSavePort,
 } from './saveNfeConfig';
@@ -37,12 +38,15 @@ const cfg = (over: Partial<NFeConfig> = {}): NFeConfig =>
   }) as NFeConfig;
 
 /** A port whose `update` feeds `stored` in and captures what came back. */
-function fakePort(stored: NFeConfig | null): NfeConfigSavePort & { written: NFeConfig | null } {
+function fakePort(
+  stored: NFeConfig | null,
+  simplesLigado = false,
+): NfeConfigSavePort & { written: NFeConfig | null } {
   const port = {
     written: null as NFeConfig | null,
     now: () => NOW,
-    update: vi.fn(async (nextFor: (c: NFeConfig | null) => NFeConfig) => {
-      port.written = nextFor(stored);
+    update: vi.fn<NfeConfigSavePort['update']>(async (nextFor, { lerSimples }) => {
+      port.written = nextFor(stored, lerSimples && simplesLigado);
     }),
   };
   return port;
@@ -208,5 +212,47 @@ describe('saveNfeConfig', () => {
         baseline: cfg(),
       }),
     ).rejects.toBeInstanceOf(NfeConfigMissingError);
+  });
+
+  describe('with the Simples Nacional IBS/CBS on (NT 2026.005)', () => {
+    const semTocar = { modo: null, justificativa: null } as const;
+    const contingencia = {
+      modo: CONTINGENCIA_MODO.svc,
+      justificativa: 'SEFAZ fora do ar desde 08h',
+    } as const;
+
+    it('refuses to turn the Reforma Tributária on: the two together stop the emission', async () => {
+      const port = fakePort(cfg(), true);
+      await expect(
+        saveNfeConfig(port, { ...semTocar, rtc: true, baseline: cfg() }),
+      ).rejects.toBeInstanceOf(NfeConfigSimplesLigadoError);
+      expect(port.written).toBeNull();
+    });
+
+    it('⚠️ never blocks a contingency change, nor reads the other document for it', async () => {
+      // An outage is when this save must work, even in a filial that already has
+      // both switches on.
+      const ambas = cfg({ emitirReformaTributaria: true });
+      const port = fakePort(ambas, true);
+      await saveNfeConfig(port, { ...contingencia, rtc: null, baseline: ambas });
+      expect(port.update).toHaveBeenCalledWith(expect.any(Function), { lerSimples: false });
+      expect(port.written).toMatchObject({ contingencia_modo: CONTINGENCIA_MODO.svc });
+
+      // The same with the switch clicked twice, which leaves it where it was.
+      const clicada = fakePort(ambas, true);
+      await saveNfeConfig(clicada, { ...contingencia, rtc: true, baseline: ambas });
+      expect(clicada.written).toMatchObject({ contingencia_modo: CONTINGENCIA_MODO.svc });
+    });
+
+    it('near-misses: turning it off, and turning it on in a filial without the other', async () => {
+      const ambas = cfg({ emitirReformaTributaria: true });
+      const desliga = fakePort(ambas, true);
+      await saveNfeConfig(desliga, { ...semTocar, rtc: false, baseline: ambas });
+      expect(desliga.written?.emitirReformaTributaria).toBe(false);
+
+      const liga = fakePort(cfg(), false);
+      await saveNfeConfig(liga, { ...semTocar, rtc: true, baseline: cfg() });
+      expect(liga.written?.emitirReformaTributaria).toBe(true);
+    });
   });
 });
