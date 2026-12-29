@@ -13,7 +13,7 @@ import {
   marcadorAmazon,
   novoProblemaAmazon,
 } from './problemas';
-import { soFalta } from './problemasLocais';
+import { problemasLocaisAmazon } from './problemasLocais';
 import type { NoFichaAmazon, ProjecaoFichaAmazon } from './projecao';
 import { type CaminhoFichaAmazon, NIVEL_FICHA_AMAZON as N, type NivelFichaAmazon } from './regras';
 import {
@@ -38,10 +38,10 @@ import type { ValoresFichaAmazon } from './valoresDaFicha';
  *
  * A combination is compared only when every axis of the family is known and readable. Any other
  * variation is in `naoComparados`: never "repeated", and never "right". While the theme or an axis is
- * not known, that is all of them. With all of them known, one with an axis that is empty, or that the
- * type still asks a part of, is not compared either, and is not in that list: another row says what to
- * fill in. Two values are the same only when they are equal exactly (`Azul` and `azul` are two), since
- * nobody knows how Amazon compares them. Its preview decides.
+ * not known, that is all of them. With all of them known, one with an axis that is empty, or where a
+ * row of the page says to fill something in, is not compared either, and is not in that list: that
+ * other row says what to do. Two values are the same only when they are equal exactly (`Azul` and
+ * `azul` are two), since nobody knows how Amazon compares them. Its preview decides.
  */
 
 export interface MembroFamiliaAmazon {
@@ -130,11 +130,28 @@ function nossasLinhas({ ficha }: Carregado, atributo: string): readonly Linha[] 
   );
 }
 
-/** Does the type still ask for a part of this row? */
-function porTerminar({ ficha }: Carregado, { onde }: Linha): boolean {
-  return ficha.avaliacao.erros.some(
-    (erro) => soFalta(erro) && onde.every((passo, i) => erro.caminho[i] === passo),
+/**
+ * The places of these attributes where the page says to fill something in. Read from its own rows, so
+ * a variation is never left out for a part nobody can fill in, or for a row that is to be removed.
+ */
+function aPreencher(
+  { chave, ficha }: Carregado,
+  atributos: ReadonlySet<string>,
+): readonly CaminhoFichaAmazon[] {
+  const { avaliacao, conferidos, projecao } = ficha;
+  const erros = avaliacao.erros.filter(({ caminho }) => atributos.has(String(caminho[0])));
+  if (erros.length === 0) return [];
+  return problemasLocaisAmazon({
+    ...{ chave, projecao, ficha: { valores: conferidos, ilegiveis: [] } },
+    avaliacao: { ...avaliacao, erros },
+  }).flatMap(({ destino }) =>
+    destino.tipo === 'campo' && destino.preencher ? destino.lugares : [],
   );
+}
+
+/** Is this place in this row, or is it the whole list the row is in? */
+function daLinha(lugar: CaminhoFichaAmazon, { onde }: Linha): boolean {
+  return onde.slice(0, lugar.length).every((passo, i) => lugar[i] === passo);
 }
 
 /** What the type asks of this variation because of the theme. Not only axes: also a code, perhaps. */
@@ -182,15 +199,18 @@ function repetidas(
   eixos: readonly string[],
 ): readonly ProblemaFichaAmazon[] {
   /** What a variation has in these attributes; `null` when one is empty, unfinished or unreadable. */
-  const textoDe =
-    (atributos: readonly string[]) =>
-    (membro: Carregado): string | null => {
+  const textoDe = (atributos: readonly string[]) => {
+    const nomes = new Set(atributos);
+    return (membro: Carregado): string | null => {
       const linhas = atributos.map((atributo) => nossasLinhas(membro, atributo) ?? []);
-      const falta = linhas.some(
-        (delas) => delas.length === 0 || delas.some((dela) => porTerminar(membro, dela)),
+      if (linhas.some(({ length }) => length === 0)) return null;
+      const todas = linhas.flat();
+      const falta = aPreencher(membro, nomes).some((lugar) =>
+        todas.some((linha) => daLinha(lugar, linha)),
       );
       return falta ? null : jsonCanonico(linhas.map((delas) => delas.map(({ valor }) => valor)));
     };
+  };
   return iguais(membros, textoDe(eixos)).flatMap((grupo) => {
     // Something else the theme asks for may be an axis nobody mapped. If it differs, or is not there
     // yet, nobody knows. (The axes are in it too, and are equal.)
