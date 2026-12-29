@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { PERM } from '@delfrance/auth';
@@ -113,6 +114,7 @@ describe('MCP protocol', () => {
           'consultar_proposta',
           'listar_propostas',
           'retirar_proposta',
+          'juntar_propostas',
         ].sort(),
       );
       for (const tool of tools)
@@ -290,6 +292,7 @@ describe('MCP documentation', () => {
     'organizar_midia',
     'consultar_proposta',
     'retirar_proposta',
+    'juntar_propostas',
   ];
   it('describes every input field of the catalog tools', () => {
     const missing: string[] = [];
@@ -337,6 +340,18 @@ describe('MCP documentation', () => {
     );
     for (const area of MCP_EDICAO_AREAS) expect(GUIA_CADASTRO).toContain(area);
   });
+  it('lets the agent merge its proposals, naming each one it takes the place of', () => {
+    const tool = descriptors(user).find((t) => t.name === 'juntar_propostas');
+    expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(
+      ['ajustes', 'descartar', 'motivo', 'propostas', 'requestId'].sort(),
+    );
+    const { ajustes } = z
+      .object({ ajustes: z.object({ properties: z.record(z.string(), z.unknown()) }) })
+      .parse(tool?.inputSchema.properties);
+    expect(Object.keys(ajustes.properties).sort()).toEqual([...MCP_EDICAO_AREAS].sort());
+    expect(GUIA_CADASTRO).toMatch(/propostasPendentesMesmoProduto/);
+    expect(GUIA_CADASTRO).toMatch(/criada: false/);
+  });
   it('asks a complete edit only for the permissions of the parts it carries', () => {
     const extra = (input: Record<string, unknown>) =>
       checkTool('propor_edicao_produto').inputPermissions!({ produtoId: 'p', ...input });
@@ -369,7 +384,8 @@ describe('MCP documentation', () => {
     // Only a proposal can replace a proposal.
     for (const tool of tools)
       expect('substitui' in tool.inputSchema.properties, tool.name).toBe(
-        checkTool(tool.name).kind === 'proposal',
+        // A merge names every proposal it replaces, in `propostas`.
+        checkTool(tool.name).kind === 'proposal' && tool.name !== 'juntar_propostas',
       );
     for (const word of ['preparar_envios', 'curl', 'detalhesVariacoes', 'substitui', 'faltando'])
       expect(GUIA_CADASTRO).toContain(word);

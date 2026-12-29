@@ -260,7 +260,7 @@ export async function stagedMedia(
     novo: { uploadId, nome: m.nome, tamanho: m.size, tipo: m.contentType },
   };
 }
-function view(list: Entry[]) {
+export function view(list: Entry[]) {
   return list.map((v, indice) => ({
     indice,
     arquivoId: idFromRefOrNull(v.arquivoOuterRef),

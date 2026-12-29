@@ -2,14 +2,21 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { tabelaDeMedidasCollection } from '@delfrance/data/admin/collections';
-import { CAMPOS_DIMENSOES_KIT, MCP_EDICAO_AREAS, type McpEdicaoArea } from '@delfrance/schemas';
+import {
+  CAMPOS_DIMENSOES_KIT,
+  fotoSchema,
+  MCP_EDICAO_AREAS,
+  type McpEdicaoArea,
+} from '@delfrance/schemas';
 import type { Principal } from './auth';
 import {
   catalogId,
   catalogTool,
+  extraFields,
   guardFamily,
   productFields,
   productLink,
+  readExtra,
   readFamily,
 } from './catalogBase';
 import { fields, proporAlteracaoProduto } from './catalog';
@@ -24,7 +31,7 @@ import {
   variationSchema,
 } from './catalogVariants';
 import { marketplaceRemote } from './marketplace';
-import { mediaTools, organize as organizeMedia, promoteMedia } from './media';
+import { mediaTools, organize as organizeMedia, promoteMedia, view } from './media';
 import { chartTools, localChartLink, productChart } from './mlCharts';
 import { organize as organizePhotos, photoBits, photoTools, promote } from './photos';
 import { Problems } from './problems';
@@ -268,6 +275,32 @@ async function editar(ctx: ToolContext, input: Input): Promise<ToolResult> {
     apply: () => {
       for (const rs of feitas.values()) for (const r of rs) r.apply?.();
     },
+  };
+}
+
+/**
+ * The product as it is now, in the shape of a complete edit's preview, so a merge can compare
+ * what each proposal was made from with what is stored (`merge.ts`).
+ */
+export async function estadoDoProduto(ctx: ToolContext, produtoId: string): Promise<Bag> {
+  const { parent, children } = await readFamily(ctx, produtoId);
+  const extra = await readExtra(ctx, produtoId);
+  const { data } = parent;
+  return {
+    antes: {
+      ...productFields(data),
+      extraData: extra.data ? extraFields.parse(extra.data) : null,
+    },
+    variacoes: children.map((c) => ({ produtoId: c.id, antes: productFields(c.data) })),
+    ordemAntes: children.map((c) => c.data.sku ?? c.id),
+    tabelaMedidas: { antes: data.tabelaDeMedidasModaUid },
+    fotos: { before: z.array(fotoSchema).parse(data.fotos ?? []) },
+    videos: { antes: view(data.videos ?? []) },
+    anexos: { antes: view(data.anexos ?? []) },
+    precos: Object.entries(data.precos ?? {}).map(([listaId, { valor }]) => ({
+      listaId,
+      alteracoes: [{ precoAtual: valor }],
+    })),
   };
 }
 
