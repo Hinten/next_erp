@@ -135,6 +135,8 @@ const POWERSHELL_VARIABLE = new RegExp(String.raw`^${POWERSHELL_TYPE}\$(\w+)$`);
 const POWERSHELL_VARIABLE_GLUED = new RegExp(String.raw`^${POWERSHELL_TYPE}\$(\w+)=(.+)$`);
 // How many readings of one command its loop variables may multiply into.
 const MAX_READINGS = 64;
+// An open `case` among the open loops of a command line.
+const CASE = Symbol('an open case');
 // What a heredoc leaves in the command text once its body is taken out: a
 // redirection no shell syntax spells, numbering the body.
 const HEREDOC_MARK = '\u0001';
@@ -756,17 +758,24 @@ function recordAssignments(tokens, variables) {
     const command = substitutedCommand(text) ?? (value.length > 1 ? text : '');
     variables.set(name.toLowerCase(), asksForBranch(command) ? CURRENT_BRANCH : text);
   };
-  // A loop that runs no turn leaves its variable as it was. That is sure not
-  // to happen only for a list of literal names: a list with no names runs no
-  // turn, a name the shell still expands may come out empty, and PowerShell's
-  // quotes are gone by here, so a word there may be a command with no output.
-  // In those cases what the variable held before stays as one more reading.
+  // A loop that runs no turn leaves its variable as it was, so what the
+  // variable held before can stay as one more reading. A value an assignment
+  // gave it always stays: the loop may stand where it never runs (inside a
+  // condition, another loop, a pipe). The names of an earlier loop stay
+  // unless this one has a literal name, which gives it a turn. A list with no
+  // names has none, a name the shell still expands may come out empty, and
+  // PowerShell's quotes are gone by here, so a word there may be a command
+  // with no output. `assigned` counts the values that came from an assignment.
   const loop = (name, values, unquoted = false) => {
     const key = name.toLowerCase();
-    const runs = values.length > 0 && !unquoted && !values.some(expands);
-    const before = runs ? undefined : variables.get(key);
-    const names = [...(before === undefined ? [] : [before].flat()), ...values];
-    if (names.length > 0) variables.set(key, names);
+    const before = variables.get(key);
+    const listed = Array.isArray(before);
+    const runs = !unquoted && values.some((value) => !expands(value));
+    const single = before === undefined ? [] : [before];
+    const assigned = listed ? before.slice(0, before.assigned) : single;
+    const looped = listed && !runs ? before.slice(before.assigned) : [];
+    const names = [...assigned, ...looped, ...values];
+    if (names.length > 0) variables.set(key, Object.assign(names, { assigned: assigned.length }));
   };
   const listed = (value) => value.flatMap((word) => word.split(',')).filter(Boolean);
 
@@ -800,6 +809,54 @@ function recordAssignments(tokens, variables) {
     return array ? (value) => loop(name, listed(value), true) : null;
   }
   return null;
+}
+
+/**
+ * Follow where a POSIX loop begins and ends, so that its variable stands for
+ * every name only inside the loop. After `done` it holds the last name: the
+ * last literal one, with the names after it that the shell still expands and
+ * that may come out empty. A loop left early (`break`, `continue 2`) may end
+ * on any name, so there they all stay; and a value the body itself gave the
+ * variable is newer than the names and stays too. `while`, `until`, `select`
+ * and a `for` with no list end with `done` as well, and are counted so that
+ * each `done` closes its own loop. A `case` is counted for the same reason:
+ * between it and its `esac` a line may begin with a pattern, and a pattern
+ * spelled `done` closes nothing.
+ *
+ * PowerShell loops are not followed: a word in their list may be a command
+ * (see `recordAssignments`), so no name there is sure to be the last one.
+ */
+function followLoops(tokens, context) {
+  const open = context.loops;
+  const first = tokens.findIndex((word) => !KEYWORDS.has(word));
+  const words = first === -1 ? [] : tokens.slice(first);
+  for (const word of first === -1 ? tokens : tokens.slice(0, first)) {
+    if (word === 'while' || word === 'until') open.push(null);
+  }
+  if (words[0] === 'for' || words[0] === 'select') {
+    const key = words[1]?.toLowerCase();
+    const names = context.variables.get(key);
+    const values = words.slice(3);
+    const last = values.findLastIndex((value) => !expands(value));
+    const listed = words[0] === 'for' && words[2] === 'in' && Array.isArray(names) && last !== -1;
+    // What an assignment gave the variable stays (see `recordAssignments`).
+    const settled = listed && [...names.slice(0, names.assigned), ...values.slice(last)];
+    open.push(
+      listed
+        ? { key, names, settled: Object.assign(settled, { assigned: names.assigned }), left: false }
+        : null,
+    );
+  } else if (words[0] === 'break' || (words[0] === 'continue' && words.length > 1)) {
+    for (const loop of open) if (loop && loop !== CASE) loop.left = true;
+  } else if (words[0] === 'case') open.push(CASE);
+  else if (words[0] === 'esac') {
+    if (open.includes(CASE)) open.splice(open.lastIndexOf(CASE));
+  } else if (words[0] === 'done' && open.at(-1) !== CASE) {
+    const loop = open.pop();
+    if (loop && !loop.left && context.variables.get(loop.key) === loop.names) {
+      context.variables.set(loop.key, loop.settled);
+    }
+  }
 }
 
 /**
@@ -1575,6 +1632,7 @@ function dangerousCommand(command, context, dialect) {
     }
     if (awaiting && powershell && part.after.at(-1) === '(') awaiting(part.words);
     awaiting = recordAssignments(part.words, context.variables);
+    if (!powershell) followLoops(part.words, context);
     const upstream = part.after.filter((separator) => separator !== '\n').join('') === '|';
     const piped = upstream && last ? printedText(last.words, context.heredocs, powershell) : [];
     last = part;
@@ -1675,6 +1733,7 @@ process.stdin.on('end', () => {
       stack: [],
       moves: new Map(),
       variables: new Map(),
+      loops: [],
       heredocs: [],
       handed,
     };

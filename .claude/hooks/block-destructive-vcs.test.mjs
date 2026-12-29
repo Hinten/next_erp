@@ -2230,6 +2230,18 @@ describe('a loop over literal names', () => {
     ["$b = 'production'; foreach ($b in $names) { }; git push origin $b", 'PowerShell'],
     ["$b = 'production'; foreach ($b in Get-Names) { }; git push origin HEAD:$b", 'PowerShell'],
     ["$b = 'production'; foreach ($b in @(Get-Names)) { }; git push origin $b", 'PowerShell'],
+    // The names of an earlier loop stay too, when this one may run no turn.
+    ['for B in production; do :; done; for B in; do :; done; git push origin "$B"', 'Bash'],
+    ['for B in production; do :; done; for B in $(ls); do :; done; git push origin "$B"', 'Bash'],
+    ["foreach ($b in 'production') { }; foreach ($b in 'claude/x') { }; git push origin $b", 'PowerShell'],
+    // What an assignment gave the variable stays whatever the loop: it may stand where it never runs.
+    ['B=production; for B in claude/x; do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/a claude/b; do git push origin "$B"; done', 'Bash'],
+    ['B=production; for B in main claude/x; do echo "$B"; done && git push origin "HEAD:$B"', 'Bash'],
+    ['B=production; while read l; do for B in claude/x; do :; done; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x; do :; done | cat; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x; do :; done; for B in claude/y; do :; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x $(ls); do :; done; git push origin "$B"', 'Bash'],
   ]) {
     it(`blocks ${command}: the loop may run no turn`, () =>
       match(run(command, TASK_CHECKOUT, tool), /Direct pushes to `production`/));
@@ -2242,9 +2254,12 @@ describe('a loop over literal names', () => {
   });
 
   for (const [command, tool] of [
-    // Literal names: the loop runs, and the last name is what the variable holds.
-    ['B=production; for B in claude/x; do echo "$B"; done; git push origin "$B"', 'Bash'],
-    ['B=production; for B in claude/a claude/b; do git push origin "$B"; done', 'Bash'],
+    // A literal name gives the loop a turn, so the names of an earlier loop are gone.
+    ['for B in production; do :; done; for B in claude/x; do :; done; git push origin "$B"', 'Bash'],
+    ['for B in production; do :; done; for B in claude/x; do git push origin "$B"; done', 'Bash'],
+    ['for B in production; do :; done; for B in $(ls) claude/x; do :; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x; do :; done; B=claude/y; git push origin "$B"', 'Bash'],
+    ['B=claude/x; for B in claude/y; do echo "$B"; done; git push origin "$B"', 'Bash'],
     ['B=claude/x; for B in; do echo skipped; done; git push origin "$B"', 'Bash'],
     ['B=claude/x; for B in $(ls); do echo "$B"; done; git push origin "$B"', 'Bash'],
     ['B=production; for B in; do :; done; B=claude/x; git push origin "$B"', 'Bash'],
@@ -2253,6 +2268,62 @@ describe('a loop over literal names', () => {
   ]) {
     it(`allows ${command}`, () => deepStrictEqual(run(command, TASK_CHECKOUT, tool), null));
   }
+
+  // After `done` the variable holds the last name, not every name.
+  for (const command of [
+    'for b in main claude/task; do echo "$b"; done; git push origin "$b"',
+    'for b in main claude/task\ndo\n  echo "$b"\ndone\ngit push origin "$b"',
+    'B=claude/x; for B in main claude/y; do echo "$B"; done && git push origin "HEAD:$B"',
+    'for b in main claude/a; do for c in x y; do echo "$c"; done; done; git push origin "$b"',
+    'for b in main claude/a; do while read l; do echo "$l"; done < f; done; git push origin "$b"',
+    'for b in main claude/a; do [ -f x ] || continue; echo "$b"; done; git push origin "$b"',
+    'for b in main claude/a; do ( cd sub && echo "$b" ); done; git push origin "$b"',
+    'for b in main claude/a; do case $b in main) echo;; esac; done; git push origin "$b"',
+    'for b in main claude/a; do echo; done; for b in production claude/b; do echo; done; git push origin "$b"',
+    'for b in main production; do b=claude/x; done; git push origin "$b"',
+    'eval "for b in main claude/a; do echo; done"; git push origin "$b"',
+  ]) {
+    it(`allows ${JSON.stringify(command)}: the loop ends on a task branch`, () =>
+      deepStrictEqual(run(command), null));
+  }
+
+  for (const [command, branch] of [
+    ['for b in claude/task main; do echo "$b"; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do git push origin "$b"; done; git status', 'main'],
+    // The loop may be left before its last name.
+    ['for b in main claude/task; do break; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do [ -f x ] && break; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do eval break; done; git push origin "$b"', 'main'],
+    ['for a in x y; do for b in main claude/task; do continue 2; done; done; git push origin "$b"', 'main'],
+    // A name the shell still expands may come out empty, and then the name before it is the last.
+    ['for b in production $(ls); do echo "$b"; done; git push origin "$b"', 'production'],
+    ['for b in claude/a production $NAMES $(ls); do echo; done; git push origin "$b"', 'production'],
+    // A `done` closes the loop it belongs to, and no other.
+    ['for b in main claude/task; do while read l; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do until false; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do for c in x; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do for c; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do select c in x; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do if while read l; do echo; done; then echo; fi; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do case $x in\ndone) echo;;\nesac; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do case $x in (done) echo;; esac; git push origin "$b"; done', 'main'],
+    [
+      'for b in main claude/task; do case $x in\ndone) echo;;\ndone | x) echo;;\nesac; git push origin "$b"; done',
+      'main',
+    ],
+    // `break 2` leaves the loop around the one it stands in.
+    ['for b in main claude/task; do while read l; do break 2; done; done; git push origin "$b"', 'main'],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () =>
+      match(run(command), new RegExp(`Direct pushes to \`${branch}\``)));
+  }
+
+  it('keeps every name of a PowerShell loop after it, where a word may be a command', () => {
+    match(
+      runPowerShell("foreach ($b in 'main', 'claude/task') { echo $b }; git push origin $b"),
+      /Direct pushes to `main`/,
+    );
+  });
 });
 
 describe('more ways to ask for the checked-out branch', () => {
