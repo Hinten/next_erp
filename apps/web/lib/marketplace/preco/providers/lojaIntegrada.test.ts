@@ -142,6 +142,31 @@ describe('lojaIntegradaPriceProvider — the answer', () => {
     expect(fetchGlobal).not.toHaveBeenCalled();
   });
 
+  it('only a QUEUED row carries where its result will be, and each carries its own', async () => {
+    const enviarPrecos = vi.fn<EnviarPrecos>().mockResolvedValue(
+      resposta({
+        listings: [
+          listing({ chaveResultado: 'chave-1' }),
+          listing({ produtoId: 'filho-2', chaveResultado: 'chave-2' }),
+          // A backend older than the key, and rows with nothing queued.
+          listing({ produtoId: 'filho-3', chaveResultado: null }),
+          listing({
+            produtoId: 'filho-4',
+            resultado: RESULTADO_ENVIO_PRECO_LI.pulado,
+            chaveResultado: 'chave-4',
+          }),
+        ],
+      }),
+    );
+    const res = await lojaIntegradaPriceProvider.enviarPreco(input(comEnvio(enviarPrecos)));
+    expect(res.rows.map((r) => [r.produtoId, r.chaveResultado])).toEqual([
+      ['filho-1', 'chave-1'],
+      ['filho-2', 'chave-2'],
+      ['filho-3', undefined],
+      ['filho-4', undefined],
+    ]);
+  });
+
   it.each([true, false])(
     '⭐ forwards exactly the conta, the distinct selection, baixarPreco %s and the signal — never incluirNaoPublicados',
     async (baixarPreco) => {

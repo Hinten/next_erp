@@ -377,6 +377,8 @@ describe('reapontarKitsQueReferenciam', () => {
       },
     });
     const colecao = {
+      // The parent as it is NOW: every case here moves the pointer to 'novo'.
+      doc: () => ({ get: async () => ({ data: () => ({ paiId: null, filhoUnicoId: 'novo' }) }) }),
       where: (_campo: string, _op: string, valor: unknown) => {
         consultas.push(valor);
         const achados = Object.entries(kits)
@@ -582,7 +584,7 @@ describe('reapontarKitsQueReferenciam', () => {
    * ⛔ The bound. ADR 0014 measured ~2 000 kits sharing one component, and this
    * sweep is one RPC per document — so past the cap it writes NOTHING and defers
    * to the migration's re-runnable phase, rather than half-finishing inside a
-   * handler with a 60s timeout and no retry.
+   * handler with a 60s timeout.
    */
   it('refuses the whole sweep past the inline cap', async () => {
     const muitos: Record<string, Record<string, unknown>> = {};
@@ -627,8 +629,8 @@ describe('reapontarKitsQueReferenciam', () => {
  *
  * Three properties, each with the mutant it kills:
  *  - it runs LAST, below the mirror and the repoint, because it rethrows: a
- *    transient error from its reads must not cost the member mirror, which this
- *    handler never retries;
+ *    persistent error from its reads must not cost the member mirror on every
+ *    attempt;
  *  - it is handed the event clock as `agoraUs` and the real increment sentinel;
  *  - an import-shaped write of a família-de-um KIT that leaves the recipe as
  *    stored moves neither the in-sync member nor the aviso (M158).
@@ -752,7 +754,10 @@ describe('recordProdutoModificationAndPropagate — the Shopee kit recipe aviso,
 
     await correr(db, K, kitAntes, kitDepois);
 
-    expect(linhaDoTempo.filter((l) => !l.startsWith(`set produtos/${K}/historico`))).toEqual([]);
+    // Only the history row's own check that the produto still exists.
+    expect(linhaDoTempo.filter((l) => !l.startsWith(`set produtos/${K}/historico`))).toEqual([
+      `get produtos/${K}`,
+    ]);
     expect(avisos.reavaliar).not.toHaveBeenCalled();
   });
 

@@ -90,11 +90,12 @@ carried a `required_status_checks` rule since #1052 (closed 2026-08-24):
 2026-10-19; only `CI gate (loja-integrada)` is pinnable but not required. So
 **renaming a required check needs the RULESET changed BEFORE the renaming PR
 merges, never after**: that PR's own run publishes only the new name, the
-ruleset waits for the old one, and with no bypass the PR can never merge. Swap
-(or drop) the context just before the merge — every other open PR is blocked
-from that moment — then give each of them a NEW event (a push, or **Update
-branch**): a plain re-run reuses the original event's merge SHA, whose workflow
-still publishes the old name. Read the live list rather than this paragraph:
+ruleset waits for the old one, and with no bypass the PR can never merge. The
+repository owner swaps (or drops) the context just before the merge — every
+other open PR is blocked from that moment — then each of them needs a NEW event
+(a push, or **Update branch**): a plain re-run reuses the original event's
+merge SHA, whose workflow still publishes the old name. Read the live list
+rather than this paragraph:
 `gh api repos/Hinten/next_erp/rulesets/16348427 --jq '.rules[].parameters.required_status_checks[]?.context'`.
 
 Names are **pure ASCII** on purpose — they get pasted into a JSON payload from
@@ -479,9 +480,17 @@ deletes a live index or TTL policy. Its proof is `deploy-rules-production.test.j
    `name:` **verbatim, em dash included** to `main-red-alert.yml`'s `workflows:`
    list. Assertion 14 fails until you do; skipping it would leave that lane's red
    `main` reported to nobody.
-5. Pin the gate on the ruleset (below) once it has published on one run.
+5. Once it has published on one run, ask the repository owner to pin the gate
+   on the ruleset (below). Changing a ruleset is the owner's step, never an
+   agent's.
 
 ## Pinning on the `protect-main` ruleset (id 16348427)
+
+**The ruleset change is the repository owner's step.** An agent reads the
+ruleset and the check names (the two `gh api` reads in this file), prepares the
+new `required_status_checks` rule and hands it over with the notes below. It
+never sends the write: the VCS guard hook refuses a `gh api` call with a method
+other than GET, on purpose.
 
 Order matters. Merge first, let the gates publish, **then** pin. That is the
 order for a NEW gate; RENAMING a required one is the reverse — the ruleset

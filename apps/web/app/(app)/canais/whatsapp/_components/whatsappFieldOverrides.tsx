@@ -4,6 +4,7 @@ import { Group, Stack, Switch, Text } from '@mantine/core';
 import { TimeInput } from '@mantine/dates';
 import type { HorarioWhatsapp, PeriodoWhatsapp } from '@delfrance/schemas';
 import type { FieldConfig, FieldRenderProps } from '@delfrance/ui';
+import { DataCivilInput } from '@/components/inputs/DataCivilInput';
 import { TelefoneField, prepareForSaveTelefone } from '@/components/inputs/TelefoneInput';
 import {
   integracaoExcludedFields,
@@ -195,6 +196,26 @@ export const whatsappFields: Record<string, FieldConfig> = {
     section: 'Atendimento',
     hint: 'Ative os dias em que a conta atende e defina o horário de abertura/fechamento de cada um.',
     renderInput: HorarioFuncionamentoInput,
+  },
+  recesso: {
+    label: 'Recesso',
+    section: 'Atendimento',
+    hint:
+      'Para feriados e férias coletivas. No período, esta mensagem substitui as duas mensagens ' +
+      'automáticas. Depois do último dia, elas voltam sozinhas.',
+    // Turned on, it starts empty: the schema refuses the save until both days and
+    // the text are there, because a guessed day would go out to customers.
+    fields: {
+      inicio: { label: 'Primeiro dia do recesso', renderInput: DataCivilInput },
+      fim: { label: 'Último dia do recesso', renderInput: DataCivilInput },
+      mensagem: {
+        label: 'Mensagem do recesso',
+        kind: 'longText',
+        hint:
+          'Enviada no máximo uma vez a cada 24 horas para cada cliente (até 255 caracteres). ' +
+          'Diga quando o atendimento volta.',
+      },
+    },
   },
 };
 

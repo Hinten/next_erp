@@ -7,7 +7,9 @@
  * grid columns (`?section=grids`). Requires `PERM.integracao.read`.
  */
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
+import { docIdSchema } from '@delfrance/schemas';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
@@ -16,6 +18,20 @@ import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplac
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+/**
+ * The request body, PARSED — never cast. `domainId` becomes a path segment of
+ * the ML call, so it is held to an identifier shape here, before the account is
+ * even loaded.
+ *
+ * ⚠️ No `MLB-` prefix is required: the browser sends the domain both with it
+ * (`MLB-T_SHIRTS`, off a category's `settings.catalog_domain`) and without.
+ */
+const bodySchema = z.object({
+  integracaoId: docIdSchema,
+  domainId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  attributes: z.array(z.record(z.string(), z.unknown())).nullish(),
+});
 
 export async function POST(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.integracao.read);
@@ -34,17 +50,14 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return NextResponse.json({ error: 'Body JSON inválido.' }, { status: 400 });
   }
-  const body = parsed as {
-    integracaoId?: string;
-    domainId?: string;
-    attributes?: Array<Record<string, unknown>>;
-  };
-  if (!body.integracaoId || !body.domainId) {
+  const result = bodySchema.safeParse(parsed);
+  if (!result.success) {
     return NextResponse.json(
-      { error: 'integracaoId e domainId são obrigatórios.' },
+      { error: 'integracaoId e domainId são obrigatórios e devem ser identificadores válidos.' },
       { status: 400 },
     );
   }
+  const body = result.data;
 
   try {
     const ctx = await loadMercadoLivreContext(getAdminFirestore(), body.integracaoId);
@@ -54,9 +67,10 @@ export async function POST(req: Request): Promise<NextResponse> {
       onAccessTokenRejected: channelCtx.invalidateAccessToken,
     });
 
-    const specs = Array.isArray(body.attributes)
-      ? await api.getGridTechnicalSpecs(body.domainId, body.attributes)
-      : await api.getDomainTechnicalSpecs(body.domainId);
+    const specs =
+      body.attributes != null
+        ? await api.getGridTechnicalSpecs(body.domainId, body.attributes)
+        : await api.getDomainTechnicalSpecs(body.domainId);
     return NextResponse.json(specs);
   } catch (err) {
     if (isMercadoLivreError(err)) return mercadoLivreErrorResponse(err);

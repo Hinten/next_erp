@@ -9,6 +9,7 @@ import {
   massImportStatusSchema,
   medidaSugestaoSchema,
   publicarResultSchema,
+  urlSchema,
   usuarioTesteSchema,
   usuariosTesteResultSchema,
 } from './wire';
@@ -411,5 +412,31 @@ describe('reclamacaoEstado — the WIRE names, not the stale interface ones', ()
     });
 
     expect(r.success).toBe(false);
+  });
+});
+
+describe('urlSchema — an address the browser will navigate a tab to', () => {
+  it.each([
+    'https://www.mercadolivre.com.br/up/MLBU1',
+    'https://produto.mercadolivre.com.br/MLB-777?x=1#y',
+    // Plain http stays valid: the scheme rule is "web address", not "encrypted".
+    'http://www.mercadolivre.com.br/up/MLBU1',
+  ])('accepts %s', (url) => {
+    expect(urlSchema.parse({ url })).toEqual({ url });
+  });
+
+  it.each([
+    ['a script scheme', 'javascript:alert(1)'],
+    ['a data scheme', 'data:text/html,<b>x</b>'],
+    ['a path on this origin', '/up/MLBU1'],
+    ['a scheme-relative address', '//www.mercadolivre.com.br/up/MLBU1'],
+    ['a bare host', 'www.mercadolivre.com.br/up/MLBU1'],
+    ['an empty string', ''],
+  ])('refuses %s', (_caso, url) => {
+    expect(urlSchema.safeParse({ url }).success).toBe(false);
+  });
+
+  it('still refuses a body with no url at all', () => {
+    expect(urlSchema.safeParse({}).success).toBe(false);
   });
 });

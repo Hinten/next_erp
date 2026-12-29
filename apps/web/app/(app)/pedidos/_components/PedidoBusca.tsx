@@ -10,7 +10,8 @@ export interface OpcaoBusca<M extends string> {
   label: string;
   /** Accessible name of the text field while this type is selected. */
   campo: string;
-  placeholder: string;
+  descricao?: string;
+  placeholder?: string;
   numerico?: boolean;
 }
 
@@ -87,7 +88,8 @@ export function PedidoBusca<M extends string>({
       <TextInput
         maw={560}
         radius="md"
-        aria-label={opcao.campo}
+        label={opcao.campo}
+        description={opcao.descricao}
         placeholder={opcao.placeholder}
         inputMode={opcao.numerico ? 'numeric' : 'text'}
         autoComplete="off"

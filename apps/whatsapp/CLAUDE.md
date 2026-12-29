@@ -291,6 +291,11 @@ ported (dropped 2026-09-07), but the imported legacy corpus still holds those
 conversas, and they are excluded by the origem gate regardless of their `mid`
 convention — which is why the gate is on `origem`, not on `mid`.
 
+**Holiday notice (`integracao.recesso`, not in legacy):** from `inicio` to `fim`, whole São
+Paulo days, its text replaces both auto-replies (`recessoEmVigor`), even without a weekly
+schedule. It stamps `recebido_fora_atendimento`; a greeting sent before `inicio` does not hold
+it back. ⚠️ It must stay a fallback to the weekly schedule when the stored value is broken.
+
 ### The `estaAberto` UTC-hour quirk (models.dart:288-308)
 
 `Horario_Whatsapp.abertura/.fechamento` encode a year-0-anchored LOCAL wall clock

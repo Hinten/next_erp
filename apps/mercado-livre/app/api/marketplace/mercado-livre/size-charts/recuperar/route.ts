@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { docIdSchema } from '@delfrance/schemas';
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
@@ -14,8 +15,8 @@ import { SizeChartOperationError } from '@/lib/marketplace/size-charts/sizeChart
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 const requestSchema = chartRecoveryRequestSchema.extend({
-  integracaoId: z.string().min(1),
-  tabMediId: z.string().min(1),
+  integracaoId: docIdSchema,
+  tabMediId: docIdSchema,
 });
 
 export async function POST(req: Request): Promise<NextResponse> {

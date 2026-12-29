@@ -125,6 +125,26 @@ export function vereditoCanal<P>(
 }
 
 /**
+ * A NAMED RELEASE ahead of a channel's caps flip, as a pure function of the caps
+ * verdict, so every arm can be exercised table-free. Each flow keeps its own list
+ * (`PRECO_LIBERADO_ANTES_DO_FLIP`, `ESTOQUE_LIBERADO_ANTES_DO_FLIP`), so opening one
+ * never opens another. NARROW by construction: it turns exactly
+ * `canal-nao-implementado` into supported, for a listed tipo that HAS a provider
+ * row. A provider that cannot (`'nao'`), a question nobody answered
+ * (`'desconhecido'`) and a channel with no row keep their own reason.
+ */
+export function vereditoComLiberacao<P>(
+  veredito: VereditoCanal,
+  tipo: IntegracaoTipo,
+  liberados: ReadonlySet<IntegracaoTipo>,
+  providers: Partial<Record<IntegracaoTipo, P>>,
+): VereditoCanal {
+  if (veredito.suportado || veredito.motivo !== 'canal-nao-implementado') return veredito;
+  if (!liberados.has(tipo) || providers[tipo] === undefined) return veredito;
+  return { suportado: true };
+}
+
+/**
  * The operator-facing sentence for a refusal. ONE catalogue, so the pre-run
  * warning and the result row cannot drift into disagreeing about the same
  * channel.

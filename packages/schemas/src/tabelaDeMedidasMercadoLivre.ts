@@ -27,6 +27,20 @@ import { millisSinceEpoch } from './shared/datetime';
  * on any mismatch.
  */
 
+/**
+ * An ML size-chart id as ML issues it: digits only.
+ *
+ * It is a path segment of every chart call (`/catalog/charts/{id}`), so the
+ * WRITE-side schemas below and the routes that take one from a request hold it
+ * to this shape. ⚠️ The READ slice ({@link mlSizeChartSchema}) deliberately does
+ * not: a stored legacy row must keep parsing whatever it holds, and a chart
+ * whose id fails this simply cannot be sent.
+ *
+ * Declared here and re-exported by `mercadoLivreEdicao/preflight.ts` — that
+ * file already imports this one, so the reverse would be a cycle.
+ */
+export const mlChartId = z.string().regex(/^[0-9]{1,24}$/);
+
 /** One chart row (`RowTabelaMedidasML`): binds a Variante to an ML row id. */
 export const mlSizeChartRowSchema = z
   .object({
@@ -100,6 +114,8 @@ export const mlSizeChartsForContaSchema = z
  * `SITE-DOMAIN` form or ML rejects the chart.
  */
 export const mlSizeChartWriteSchema = mlSizeChartSchema.extend({
+  /** Null until created on ML; once set it is ML's own id — see {@link mlChartId}. */
+  id: mlChartId.nullable().optional(),
   nome: z.string().min(1).max(60),
   domain_id: z.string().regex(/^[^-]+-.+$/),
   tipo: z.enum(['BODY_MEASURE', 'CLOTHING_MEASURE']).nullable().optional(),
@@ -110,7 +126,7 @@ export const mlSizeChartSyncRequestSchema = z.object({
   operationId: z.uuid(),
   chartIndex: z.number().int().nonnegative(),
   chart: mlSizeChartWriteSchema,
-  recoveryChartId: z.string().min(1).nullable().optional(),
+  recoveryChartId: mlChartId.nullable().optional(),
   /** The seller inspected in the ERP. Required by MCP even for an initial chart POST. */
   reviewedSellerId: z.number().int().positive().nullable().optional(),
   /** A reviewed remote version for an existing chart proposed via MCP. */
