@@ -94,6 +94,9 @@ describe('getClaimReturns (v2)', () => {
       { shipment_id: 2, tracking_number: 40000000001 },
       { shipment_id: 3, tracking_number: { codigo: 'x' } },
       { shipment_id: 4 },
+      // Too big to be exact: a rounded code would be stored for good.
+      { shipment_id: 5, tracking_number: 2 ** 53 + 2 },
+      { shipment_id: 6, tracking_number: '90000000000000000001' },
     ];
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 1, shipments }));
     const r = await api(fetchMock).getClaimReturns(1);
@@ -102,6 +105,8 @@ describe('getClaimReturns (v2)', () => {
       [2, '40000000001'],
       [3, null],
       [4, null],
+      [5, null],
+      [6, '90000000000000000001'],
     ]);
   });
 
