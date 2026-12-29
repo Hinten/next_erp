@@ -403,6 +403,8 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
   NCM: { section: 'Dados gerais', label: 'NCM padrão', hint: '8 dígitos.' },
   CEST: { section: 'Dados gerais', label: 'CEST padrão', hint: '7 dígitos.' },
   unidade: { section: 'Dados gerais', label: 'Unidade padrão' },
+  // NT 2026.005: nothing reads it yet, so it is not offered yet either.
+  cAtivSN: { hidden: true },
   estadosDestino: {
     section: 'Dados gerais',
     label: 'Estados de destino',

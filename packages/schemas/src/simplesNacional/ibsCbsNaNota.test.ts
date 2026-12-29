@@ -6,6 +6,7 @@ import {
   TIPO_NFE,
   TP_NF_CREDITO,
   TP_NF_DEBITO,
+  operacaoSchema,
   type FinNFeOperacao,
 } from '../operacao';
 import { APURACAO_ESTADO, simplesNacionalConfigSchema } from '../simplesNacionalConfig';
@@ -63,6 +64,11 @@ describe('stored fields', () => {
     expect(
       resolverIbsCbsSimples({ config: c, emitirReformaTributaria: false, ano: 2027 }).tipo,
     ).toBe('desligado');
+  });
+
+  it('an old operação has no code of its own', () => {
+    expect(operacaoSchema.shape.cAtivSN.parse(undefined)).toBeNull();
+    expect(operacaoSchema.shape.cAtivSN.safeParse('05').success).toBe(false);
   });
 
   it('every code has a name and a label', () => {

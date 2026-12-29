@@ -82,6 +82,7 @@ import {
   parseRtcConfig,
   type AjusteIbsCbsItem,
 } from './rtc';
+import { buildIBSCBSSimples, type IbsCbsSimplesImposto } from './simples';
 
 // Declared in `./errors` (dependency-free, so `rtc.ts` can throw it too) and
 // re-exported here under the same name for every existing importer.
@@ -107,11 +108,21 @@ export { NFeTributeError };
  * (`buildIBSCBSAjuste`), and the item's own `configuracaoIBSCBS` is not read —
  * the tipo, not the produto, decides a transfer or a reversal of credit. No
  * `<IS>` rides with it.
+ *
+ * `opts.simples` — the `<IBSCBS>` of a Simples Nacional filial (NT 2026.005,
+ * `gTribSN`), already decided by the caller. It is the whole group: the item's
+ * `configuracaoIBSCBS` is not read. Never together with `emitRtc` or `ajuste`,
+ * which are the regular regime's.
  */
 export function buildImpostoXml(
   rawImposto: unknown,
   rawItem: unknown,
-  opts: { emitRtc?: boolean; grupos?: ModoGruposImposto; ajuste?: AjusteIbsCbsItem } = {},
+  opts: {
+    emitRtc?: boolean;
+    grupos?: ModoGruposImposto;
+    ajuste?: AjusteIbsCbsItem;
+    simples?: IbsCbsSimplesImposto;
+  } = {},
 ): string {
   const imposto = parseInput(impostoSchema, rawImposto, 'imposto');
   const item = parseInput(tributeItemSchema, rawItem, 'item');
@@ -121,11 +132,19 @@ export function buildImpostoXml(
     );
   }
 
+  if (opts.simples != null && (opts.emitRtc === true || opts.ajuste != null)) {
+    throw new NFeTributeError(
+      'the Simples Nacional IBS/CBS (gTribSN) and the Reforma Tributária groups never go together',
+    );
+  }
+
   if (opts.grupos === MODO_GRUPOS_IMPOSTO.somenteIbsCbs) {
     const somente: TNFe_infNFe_det_imposto =
-      opts.ajuste != null
-        ? { IBSCBS: buildIBSCBSAjuste(opts.ajuste) }
-        : buildSomenteIbsCbs(imposto, item, opts.emitRtc === true);
+      opts.simples != null
+        ? { IBSCBS: buildIBSCBSSimples(opts.simples) }
+        : opts.ajuste != null
+          ? { IBSCBS: buildIBSCBSAjuste(opts.ajuste) }
+          : buildSomenteIbsCbs(imposto, item, opts.emitRtc === true);
     return serializeFragment('TNFe_infNFe_det_imposto', 'imposto', somente as unknown as XmlValue);
   }
 
@@ -149,7 +168,9 @@ export function buildImpostoXml(
   // Reforma Tributária (NT 2025.002) — attached only when the orchestrator
   // opts in. `IS` and `IBSCBS` are sibling slots under <imposto> per the
   // codegen; the META walker emits them in XSD order.
-  if (opts.ajuste != null) {
+  if (opts.simples != null) {
+    impostoValue.IBSCBS = buildIBSCBSSimples(opts.simples);
+  } else if (opts.ajuste != null) {
     impostoValue.IBSCBS = buildIBSCBSAjuste(opts.ajuste);
   } else if (opts.emitRtc && imposto.configuracaoIBSCBS != null) {
     const rtc = parseRtcConfig(imposto.configuracaoIBSCBS);
