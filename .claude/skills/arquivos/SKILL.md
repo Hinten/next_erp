@@ -350,7 +350,11 @@ Start from the owner-scoped or globally-shared pattern above; do not mix them.
   on Enterprise every pipeline read, even one that names its documents — needs
   both permissions whatever it asks for, because a list cannot be narrowed per
   document: a user without Mensagens read reads `arquivos` with `getDoc` only,
-  and a reader must tolerate a refused record. `acesso` is in
+  and a reader must tolerate a refused record. ⚠️ Sending an attachment READS
+  these records: `uploadChatFile` gets `arquivos/chat_<hash>` before it creates
+  it, and the send transaction (`apps/web/lib/chat/whatsappMensagemWrite.ts`)
+  gets every file the message references — so a cargo that sends attachments
+  needs Mensagens read, not only Mensagens write. `acesso` is in
   `arquivoMeta.serverOwnedFields`: only the Admin SDK writes it, and no client
   write may set, change or remove it (`tools/migrations/arquivo-acesso.README.md`
   stamps the legacy records). `storage.rules` applies the same pair of

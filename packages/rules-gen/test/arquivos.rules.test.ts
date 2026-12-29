@@ -340,7 +340,9 @@ describe.skipIf(!EMULATED)('arquivos: storage path bound to the doc id', () => {
  *
  * A refusal is asserted as a refusal only, never on the text of its message.
  * ⚠️ This lane runs the Standard-edition emulator, where no pipeline executes:
- * pipeline reads of `arquivos` are not covered here.
+ * pipeline reads of `arquivos` are not covered here. They are covered on the
+ * Enterprise-edition emulator by
+ * `apps/web/e2e/arquivos-leitura.emulator.e2e.spec.ts`.
  */
 const RULESETS = [
   { ficheiro: 'firestore.rules', criar: createTestEnv },
