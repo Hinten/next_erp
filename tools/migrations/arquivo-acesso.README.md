@@ -260,18 +260,20 @@ when the commit lands and its acknowledgement is lost:
 - The Admin SDK retries the commit by itself. The retry carries the old `lastUpdateTime`, so it
   fails the guard, and the re-read finds the record stamped. The row is a `skip` with
   `reason: "reclassificado:ja-marcado"`, the same row as for a stamp another run wrote. The log
-  cannot tell the two apart.
+  cannot tell the two apart. On the last attempt (the third) there is no re-read, so the row is
+  a `skip` with `reason: "changed-since-read"`.
 - The write is rejected (the retries ran out, or the error is one the SDK does not retry). The
   run stops with an error and the record gets no row at all. The next run counts it as
   `ja-marcado`.
 
-Both are rare. Before a rollback, read the `reclassificado:ja-marcado` rows of the `--apply`
-log: each may be a stamp that same run wrote. To undo one, use the one-record log described
-below. Its row must be a `change` row (`kind: "change"`, `path: "arquivos/<id>"`,
-`field: "acesso"`, `to: "mensagem"`), because `--revert` does not read `skip` rows. After a run
-that ended with an error, run the dry-run and compare its `ja-marcado` count with the `change`
-rows logged so far, as under [Verification](#verification). A higher count is the number of
-stamps that have no row.
+Both are rare. Before a rollback, read the `reclassificado:ja-marcado` and `changed-since-read`
+rows of the `--apply` log: each may be a stamp that same run wrote. To undo one, use the
+one-record log described below. Its row must be a `change` row (`kind: "change"`,
+`path: "arquivos/<id>"`, `field: "acesso"`, `to: "mensagem"`), because `--revert` does not read
+`skip` rows. After a run that ended with an error, run the dry-run and compare its `ja-marcado`
+count with the `change` rows logged so far, as under [Verification](#verification). The
+difference is the number of stamps that have no row, as long as no stamped record was deleted
+and no stamp was reverted in between.
 
 **Pass only a log written for the same project.** Ids are content hashes and staging is a copy
 of production, so the same id exists in both. The first row of every log names the project the

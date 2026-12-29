@@ -552,7 +552,9 @@ export function runArquivoAcesso(
       // was lost leaves the stamp in the database with no `change` row: a
       // `reclassificado:ja-marcado` skip when the SDK's own retry met the stale
       // `lastUpdateTime` (code 9) and the re-read found the stamp, or no row at
-      // all when the write was rejected. `--revert` reads `change` rows only.
+      // all when the write was rejected. On the last attempt there is no
+      // re-read, so that skip is `changed-since-read` instead. `--revert` reads
+      // `change` rows only.
       carimbos.forEach((c, i) => {
         const r = resultados[i];
         if (r === undefined || r.status === 'rejected') return;
