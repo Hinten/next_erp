@@ -32,6 +32,7 @@ import {
   normalizarRastreio,
 } from '@delfrance/schemas';
 
+import { agoraUsDe } from '../avisos/avisos';
 import { makePedidoIdAmazon } from '../pedidos/orderIds';
 
 /** The incidente id (and `subtipo`) of a pedido's Amazon returns. */
@@ -104,7 +105,7 @@ export async function salvarCodigosDevolucaoAmazon(
   if (pedido?.exists !== true) return 'sem-pedido';
 
   if (incidente?.exists !== true) {
-    const nowUs = deps.agora() * 1000;
+    const nowUs = agoraUsDe({ nowMs: deps.agora() });
     try {
       await ref.create(
         incidenteCollection.parse({

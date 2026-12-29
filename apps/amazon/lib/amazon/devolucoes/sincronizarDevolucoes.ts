@@ -11,7 +11,14 @@
  * no lease and no retry here. The first run is also the backfill.
  *
  * It waits for the report inline: one or two reads of a small file a day do not earn a
- * queue. {@link ORCAMENTO_DEVOLUCOES_MS} bounds the wait for the WHOLE run.
+ * queue. The contas run TOGETHER under the one budget {@link ORCAMENTO_DEVOLUCOES_MS}: one
+ * after the other, a report that never finishes would leave the next conta no time, every day.
+ *
+ * ## Failures
+ *
+ * One order's failure does not stop the conta's other orders, nor one conta's the others.
+ * Every conta writes ONE line, an ERROR one naming the failure's class when something
+ * unexpected happened, and the first such failure is rethrown at the end (root rule 6).
  *
  * The read switch (`AMAZON_CHAMADAS`) gates it, with zero Firestore reads. No write
  * valve: `createReport` asks for a report and changes nothing at Amazon.
@@ -21,6 +28,7 @@
  * and closed tokens only.
  */
 import type { Firestore } from 'firebase-admin/firestore';
+import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import {
   AmazonDocumentoFeedError,
   STATUS_RELATORIO_AMAZON,
@@ -89,6 +97,8 @@ export type ResultadoDevolucoesContaAmazon =
       readonly linhas: number;
       readonly linhasIgnoradas: number;
       readonly desfechos: Readonly<Record<DesfechoCodigosAmazon, number>>;
+      /** What each order that could not be saved failed with. */
+      readonly falhas: readonly unknown[];
     }
   /** `CANCELLED`: also Amazon's answer for "no return in the window". */
   | { readonly tipo: 'sem-dados' }
@@ -169,10 +179,29 @@ async function sincronizarConta(
   if (linhas === null) return { tipo: 'nao-lida', motivo: 'relatorio-ilegivel' };
   const { devolucoes, linhasIgnoradas } = agruparDevolucoesAmazon(linhas);
   const desfechos = { criado: 0, atualizado: 0, 'sem-novidade': 0, 'sem-pedido': 0 };
-  for (const devolucao of devolucoes) {
-    desfechos[await salvarCodigosDevolucaoAmazon(db, integracaoId, devolucao, deps)] += 1;
+  const falhas: unknown[] = [];
+  const salvas = await Promise.allSettled(
+    devolucoes.map((d) => salvarCodigosDevolucaoAmazon(db, integracaoId, d, deps)),
+  );
+  for (const r of salvas) {
+    if (r.status === 'fulfilled') desfechos[r.value] += 1;
+    else falhas.push(r.reason);
   }
-  return { tipo: 'lida', linhas: linhas.length, linhasIgnoradas, desfechos };
+  return { tipo: 'lida', linhas: linhas.length, linhasIgnoradas, desfechos, falhas };
+}
+
+/** A failure's CLASS: its `name`, a Firestore one with its gRPC code; never a message. */
+function classeDaFalha(err: unknown): string {
+  if (isGrpcStatusError(err)) return `Firestore/${String(err.code)}`;
+  return err instanceof Error ? err.name : 'desconhecido';
+}
+
+/** The line's severity: ERROR for what nobody named, WARNING for what a person should look at. */
+function severidadeDaConta(r: ResultadoDevolucoesContaAmazon): SeveridadeAmazon {
+  if (r.tipo === 'nao-lida') return 'WARNING';
+  if (r.tipo === 'sem-dados') return 'INFO';
+  if (r.falhas.length > 0) return 'ERROR';
+  return r.linhasIgnoradas > 0 ? 'WARNING' : 'INFO';
 }
 
 /** One line per conta. */
@@ -181,12 +210,10 @@ function registrarConta(
   integracaoId: string,
   r: ResultadoDevolucoesContaAmazon,
 ): void {
-  const severidade: SeveridadeAmazon =
-    r.tipo === 'nao-lida' || (r.tipo === 'lida' && r.linhasIgnoradas > 0) ? 'WARNING' : 'INFO';
   registrarEventoAmazon(
     deps.logger,
     'devolucao',
-    severidade,
+    severidadeDaConta(r),
     '[amazon] códigos de devolução',
     {
       resultado: r.tipo,
@@ -199,6 +226,8 @@ function registrarConta(
             atualizados: r.desfechos.atualizado,
             semNovidade: r.desfechos['sem-novidade'],
             semPedido: r.desfechos['sem-pedido'],
+            falhas: r.falhas.length,
+            ...(r.falhas.length > 0 ? { motivo: classeDaFalha(r.falhas[0]) } : {}),
           }
         : {}),
     },
@@ -206,10 +235,30 @@ function registrarConta(
   );
 }
 
-/**
- * The run (module header), one active conta after the other. A conta's unexpected error
- * does not stop the next one: the FIRST is rethrown once every conta ran (rule 6).
- */
+/** One conta and its ONE line; the unexpected failures it met. */
+async function executarConta(
+  db: Firestore,
+  integracaoId: string,
+  deps: DepsDevolucoesAmazon,
+  limiteMs: number,
+): Promise<readonly unknown[]> {
+  const [r] = await Promise.allSettled([sincronizarConta(db, integracaoId, deps, limiteMs)]);
+  if (r.status === 'fulfilled') {
+    registrarConta(deps, integracaoId, r.value);
+    return r.value.tipo === 'lida' ? r.value.falhas : [];
+  }
+  registrarEventoAmazon(
+    deps.logger,
+    'devolucao',
+    'ERROR',
+    '[amazon] códigos de devolução',
+    { resultado: 'falhou', motivo: classeDaFalha(r.reason) },
+    { fluxo: FLUXO_DEVOLUCOES_AMAZON, conta: integracaoId },
+  );
+  return [r.reason];
+}
+
+/** The run (module header): every active conta, together. */
 export async function sincronizarDevolucoesAmazon(
   db: Firestore,
   deps: DepsDevolucoesAmazon,
@@ -222,14 +271,12 @@ export async function sincronizarDevolucoesAmazon(
     return;
   }
   const limiteMs = deps.agora() + ORCAMENTO_DEVOLUCOES_MS;
-  const falhas: unknown[] = [];
-  for (const conta of (await listarContasAmazon(db)).contas) {
-    if (!conta.ativo) continue;
-    const [r] = await Promise.allSettled([
-      sincronizarConta(db, conta.integracaoId, deps, limiteMs),
-    ]);
-    if (r.status === 'fulfilled') registrarConta(deps, conta.integracaoId, r.value);
-    else falhas.push(r.reason);
-  }
+  const { contas } = await listarContasAmazon(db);
+  const porConta = await Promise.all(
+    contas
+      .filter((conta) => conta.ativo)
+      .map((conta) => executarConta(db, conta.integracaoId, deps, limiteMs)),
+  );
+  const falhas = porConta.flat();
   if (falhas.length > 0) throw falhas[0];
 }

@@ -12,6 +12,7 @@ import {
   AMBIENTE_LIGADO,
   type ChamadaFetch,
   DIA_MS,
+  caminhoCredencial,
   SPID_A,
   SPID_B,
   espiaoDeFetch,
@@ -277,20 +278,86 @@ describe('sincronizarDevolucoesAmazon', () => {
     expect(rede.chamadas).toHaveLength(0);
   });
 
-  it('★ a conta that fails does not stop the next one; an unexpected error still surfaces', async () => {
+  /** A run that must reject: what it rejected with, and its `devolucao` lines. */
+  async function rodarComFalha(rede: ReturnType<typeof espiaoDeFetch>) {
+    const { logger, linhas } = loggerEspiao();
+    const [r] = await Promise.allSettled([
+      sincronizarDevolucoesAmazon(asDb(db), {
+        ambiente: AMBIENTE_LIGADO,
+        logger,
+        fetch: rede.fetch,
+        uniao,
+        agora: () => AGORA_MS,
+        esperar: () => Promise.resolve(),
+      }),
+    ]);
+    return {
+      erro: r.status === 'rejected' ? (r.reason as unknown) : null,
+      linhas: linhas.filter((l) => l.meta?.evento === 'devolucao'),
+    };
+  }
+
+  it('★ one order that fails does not stop the conta’s others, and the line says so', async () => {
+    semear();
+    for (const p of [PEDIDO_1, PEDIDO_2]) db.seed(caminhoPedido(p), { numero: 1 });
+    const erro = grpc(14, 'MENSAGEM-SENTINELA');
+    db.falharLeitura(caminhoPedido(PEDIDO_1), erro);
+    const r = await rodarComFalha(amazon(['DONE']));
+    expect(r.erro).toBe(erro);
+    expect(db.ler(caminhoIncidente(PEDIDO_2))).toBeDefined();
+    expect(r.linhas).toHaveLength(1);
+    expect(r.linhas[0]).toMatchObject({
+      nivel: 'error',
+      meta: { conta: CONTA, resultado: 'lida', criados: 1, falhas: 1, motivo: 'Firestore/14' },
+    });
+    expect(JSON.stringify(r.linhas)).not.toContain('MENSAGEM-SENTINELA');
+  });
+
+  it('★ every conta that fails leaves its OWN ERROR line, and the others still run', async () => {
+    for (const conta of ['conta-a', 'conta-b', 'conta-c']) semear(conta);
+    seedConta(db, 'conta-d', { ativo: false });
+    db.seed(caminhoPedido(PEDIDO_1, 'conta-c'), { numero: 1 });
+    const erro = grpc(14, 'UNAVAILABLE');
+    db.falharLeitura(caminhoCredencial('conta-a'), erro);
+    db.falharLeitura(caminhoCredencial('conta-b'), grpc(4, 'DEADLINE_EXCEEDED'));
+    const rede = amazon(['DONE']);
+    const r = await rodarComFalha(rede);
+    expect(r.erro).toBe(erro);
+    const porConta = Object.fromEntries(r.linhas.map((l) => [l.meta?.conta, [l.nivel, l.meta]]));
+    expect(porConta).toMatchObject({
+      'conta-a': ['error', { resultado: 'falhou', motivo: 'Firestore/14' }],
+      'conta-b': ['error', { resultado: 'falhou', motivo: 'Firestore/4' }],
+      'conta-c': ['info', { resultado: 'lida', criados: 1 }],
+    });
+    // The inactive conta asked for nothing and has no line.
+    expect(r.linhas).toHaveLength(3);
+    expect(rede.chamadas.filter((c) => c.metodo === 'POST')).toHaveLength(1);
+  });
+
+  it('★ a report that never finishes does not use up the next conta’s time', async () => {
     semear('conta-a');
     semear('conta-b');
-    seedConta(db, 'conta-c', { ativo: false });
-    for (const conta of ['conta-a', 'conta-b']) {
-      db.seed(caminhoPedido(PEDIDO_1, conta), { numero: 1 });
-    }
-    const erro = grpc(14, 'UNAVAILABLE');
-    db.falharLeitura(caminhoPedido(PEDIDO_1, 'conta-a'), erro);
-    const rede = amazon(['DONE']);
-    await expect(rodar(rede)).rejects.toBe(erro);
-    expect(db.ler(caminhoIncidente(PEDIDO_1, 'conta-b'))).toBeDefined();
-    // The inactive conta asked for nothing.
-    expect(rede.chamadas.filter((c) => c.metodo === 'POST')).toHaveLength(2);
+    db.seed(caminhoPedido(PEDIDO_1, 'conta-b'), { numero: 1 });
+    let pedidos = 0;
+    const rede = espiaoDeFetch((c: ChamadaFetch) => {
+      const url = new URL(c.url);
+      if (url.hostname.endsWith('.amazonaws.com')) return new Response(TEXTO, { status: 200 });
+      if (c.metodo === 'POST') {
+        pedidos += 1;
+        // The first conta to ask gets the report that never finishes.
+        return respostaJson(202, { reportId: pedidos === 1 ? '900001' : '900002' });
+      }
+      if (url.pathname.includes('/documents/')) return respostaJson(200, { url: URL_RELATORIO });
+      return url.pathname.endsWith('/900001')
+        ? respostaJson(200, { processingStatus: 'IN_PROGRESS' })
+        : respostaJson(200, { processingStatus: 'DONE', reportDocumentId: 'doc-1' });
+    });
+    const { linhas } = await rodar(rede);
+    const resultados = Object.fromEntries(linhas.map((l) => [l.meta?.conta, l.meta]));
+    expect(resultados).toMatchObject({
+      'conta-a': { resultado: 'nao-lida', motivo: 'relatorio-nao-concluido' },
+      'conta-b': { resultado: 'lida', criados: 1 },
+    });
   });
 
   it('★ a refused request is that conta’s WARNING, not a crash', async () => {

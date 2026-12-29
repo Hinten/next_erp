@@ -412,8 +412,8 @@ are local builds; neither deploys anything.
   backfill; to have it at once, force the job in Cloud Scheduler. Needs the `incidentes
 (codigosDevolucao CONTAINS, __name__)` collection-group index READY (shared with Mercado Livre
   and Shopee), or each search scans every incidente. One line per conta,
-  `jsonPayload.evento="devolucao"`: counts only. `relatorio-ilegivel` means Amazon renamed a
-  column.
+  `jsonPayload.evento="devolucao"`: counts only. ERROR (`falhou`, or `falhas` above zero) names
+  the failure's class in `motivo`; `relatorio-ilegivel` means Amazon renamed a column.
 - **`reconcileAmazonStock`** — `onSchedule('44 3 * * *')`, the DAILY STOCK RECONCILE (master
   plan step 12, PR 12-f; `lib/amazon/estoque/reconciliacaoEstoque.ts`): per active conta, the
   stock feed's daily backstop (a submitted feed whose `feedsAmazon` record has not moved for
