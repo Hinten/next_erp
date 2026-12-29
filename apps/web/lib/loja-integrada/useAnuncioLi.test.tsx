@@ -144,14 +144,15 @@ describe('useAnuncioLi: when it reads', () => {
 
     await pedido(1).responder(cartao(1));
     expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm: Date.now(), lendo: false });
-    await passar(10 * INTERVALO_CARTAO_LI_MS);
-    expect(pedidos).toHaveLength(1);
 
-    // Closed and opened inside the app's own 30 s of freshness.
+    // Closed and opened at once: well inside the app's own 30 s of freshness.
     aba.fechar();
     const outra = await abrir();
-    expect(outra.atual.card).toEqual(cartao(1));
+    expect(outra.atual).toMatchObject({ card: cartao(1), lendo: true });
+    await pedido(2).responder(cartao(2));
+    await passar(10 * INTERVALO_CARTAO_LI_MS);
     expect(pedidos).toHaveLength(2);
+    expect(outra.atual.card).toEqual(cartao(2));
   });
 
   it('every 10 s while a job runs, and never after its end', async () => {
