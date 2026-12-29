@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { cargoSchema } from '../cargo';
-import { usuarioSchema } from '../usuario';
+import { usuarioSchema, type Usuario } from '../usuario';
 
 /** Authorization never uses the soft-read fallback: malformed flags or masks
  * must stop the operation, while unrelated legacy fields are ignored. */
@@ -11,6 +11,15 @@ export const usuarioAccessSchema = usuarioSchema.pick({
   isSuperUser: true,
   externalId: true,
 });
+
+/** The profile half of the superuser rule: the explicit option, on an active account
+ * that is not an external contact. The login must also carry the full mask
+ * (`isSuperUserBits`), or a profile promoted after the login would count. */
+export function isActiveSuperUser(
+  user: Pick<Usuario, 'ativo' | 'isSuperUser' | 'externalId'>,
+): boolean {
+  return user.isSuperUser && user.ativo && user.externalId === null;
+}
 export const cargoAccessSchema = cargoSchema.pick({ permissoes: true });
 
 /** Display-only tolerance shared by the HTTP editor and its browser decoder.
