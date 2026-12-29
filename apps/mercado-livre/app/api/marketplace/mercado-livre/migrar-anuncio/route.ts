@@ -5,6 +5,7 @@ import { hasPerm } from '@delfrance/auth';
 import { z } from 'zod';
 import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
 import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
+import { SUPERUSER_MASK } from '@delfrance/schemas';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { verifyRecentOwner } from '@/lib/auth/verifyRecentOwner';
@@ -78,7 +79,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       if (!owner) throw new UptinApprovalError(403);
       approval = { ...parsed.data.mcp, ...owner };
       const current = await getAdminAuth().getUser(owner.uid);
-      if (current.disabled || !hasPerm(current.customClaims?.permissions, uptinPermissions))
+      if (current.disabled || !hasPerm(current.customClaims?.permissions, SUPERUSER_MASK))
         throw new UptinApprovalError(403);
     } catch (err) {
       if (err instanceof FirebaseAuthError || err instanceof UptinApprovalError)

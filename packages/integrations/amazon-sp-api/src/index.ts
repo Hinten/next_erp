@@ -26,7 +26,8 @@
  * (`definicoes.ts`, step 10), the download of a product type's JSON schema
  * (`documentoDefinicao.ts`, step 10), the Sellers read that validates a
  * self-authorized refresh token, `getMarketplaceParticipations`
- * (`vendedores.ts`), the per-call deadlines, the typed errors,
+ * (`vendedores.ts`), the seller-fulfilled returns report, `createReport`, `getReport` and
+ * `getReportDocument`, with its parser (`relatorios.ts`), the per-call deadlines, the typed errors,
  * and the wire schemas those consume.
  * Everything stateful (the credential store, the OAuth routes, the access-token
  * cache, the sweeps) is driven by the App Hosting backend `apps/amazon`, which
@@ -50,10 +51,11 @@
  *    `createRestrictedDataToken` (`tokens.ts`), `createScheduledPackageBulk`
  *    (`easyShip.ts`), `patchListingsItem` (`listings.ts`), `createFeedDocument`
  *    and `createFeed` (`feeds.ts`), and nothing writes to the provider before
- *    the cutover (D11). The other POST is the LWA token exchange.
- *  - **Three non-SP-API GETs and one PUT**: the Easy Ship label download
- *    (`documentosEasyShip.ts`), the feed report download and the feed document
- *    upload (`documentosFeed.ts`), and the product type schema download
+ *    the cutover (D11). `createReport` (`relatorios.ts`) is a POST too, but it only
+ *    asks for a report. The other POST is the LWA token exchange.
+ *  - **Four non-SP-API GETs and one PUT**: the Easy Ship label download
+ *    (`documentosEasyShip.ts`), the feed report download, the Reports API document
+ *    download and the feed document upload (`documentosFeed.ts`), and the product type schema download
  *    (`documentoDefinicao.ts`), with no credential and no observer event; each
  *    `fetch` is a required option, never the global. The downloads send no
  *    header at all; the upload sends `content-type` alone.
@@ -130,3 +132,4 @@ export * from './documentosFeed';
 export * from './definicoes';
 export * from './documentoDefinicao';
 export * from './vendedores';
+export * from './relatorios';

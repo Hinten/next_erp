@@ -28,7 +28,7 @@ Three new taxes enter the NF-e layout 4.00 at the item level and totals:
 | **01/07/2026** | **Obrigatórios em homologação** (RV UB12-10 rejeita a ausência, `cStat=1115`, em NF-e com `dhEmi` ≥ 01/07/2026 de emitente CRT=3). |
 | **Produção** | **RV UB12-10 = "implementação futura"** desde a v1.51 (jul/2026), mantido na v1.53: o preenchimento "não será exigido por regra de validação, porém permanece obrigatório conforme a legislação vigente" — com valor jurídico desde 01/01/2026, e as RVs aplicadas a quem preenche. A data de produção 03/08/2026 (v1.40) foi riscada na v1.51. |
 | **2027+** | Alíquotas reduzidas (pIBSUF/pIBSMun de 0,1% → 0,05% para 2027-2028); referência publicada para anos posteriores. |
-| **CRT=1/2/4 e monofásica** | Orientações em **NT futura** (a tributação desses contribuintes começa em 2027, art. 348 da LC 214/25). A data 04/01/2027 que a v1.40 dava à UB12-10 para CRT=1/2/4 foi riscada na v1.51. |
+| **CRT=1/2/4 e monofásica** | **CRT=1/2: NT 2026.005**, a partir de 01/03/2027 — ver `simples-ibs-cbs.md`. Monofásica: orientações em NT futura. A data 04/01/2027 que a v1.40 dava à UB12-10 para CRT=1/2/4 foi riscada na v1.51. |
 
 **Produção não recusa a falta do IBS/CBS por RV** (UB12-10 é implementação
 futura), mas a lei já o exige do CRT=3; a homologação recusa (1115) desde
@@ -235,13 +235,14 @@ conforme a finalidade.
 6. Pagamento antecipado
 7. Perda em estoque (Perecimento, Perda, Furto, Roubo)
 8. Desenquadramento do SN
+9. Retorno por recusa parcial na entrega (emitida pelo **destinatário**)
 
 ⚠️ **v1.60 (dez/2026) bloqueia os tipos 3 e 8**: RV **B25.1-30** →
 **cStat 1289** "Rejeição: Tipo de nota de débito bloqueado" para `finNFe=6`
 com `tpNFDebito` 03 ou 08 — homologação até 07/12/2026, produção 14/12/2026.
 Os valores continuam no enum do XSD (e o ERP mantém 811002/811003 reservados
 a eles, pela UB14-60), mas nenhuma nota assim é autorizada; a NT não dá data
-de liberação. Os outros seis tipos (01, 02, 04, 05, 06, 07) seguem valendo.
+de liberação. Os outros sete tipos (01, 02, 04, 05, 06, 07, 09) seguem valendo.
 
 **`tpNFCredito` valores:**
 1. Multa e Juros
@@ -255,8 +256,8 @@ de liberação. Os outros seis tipos (01, 02, 04, 05, 06, 07) seguem valendo.
 
 **Oito** tipos amarram o cClassTrib de todo item (UB14-70/80): débito 01 →
 800002, 02 → 811001, 03 → 811002, 05 → 800001, 07 → 410030, 08 → 811003;
-crédito 02 → 810001, 05 → 800001. Os demais (débito 04/06, crédito 01/03/04/06)
-são "não limitar". A tabela inversa (UB14-60, cStat 1202) proíbe esses sete
+crédito 02 → 810001, 05 → 800001. Os demais (débito 04/06/09, crédito
+01/03/04/06) são "não limitar". A tabela inversa (UB14-60, cStat 1202) proíbe esses sete
 códigos em qualquer outra nota — inclusive numa venda comum. **NF-e de Crédito
 tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
 
@@ -279,15 +280,28 @@ RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
 - A **devolução comum** (`finNFe 4`, o cliente recebeu e devolveu) não está no
   ajuste e não muda.
 - É obrigação legal: nenhuma RV da NT 2025.002 v1.62 recusa a `finNFe 4` no
-  lugar da `finNFe 5`. SEFAZ também não exige IBS/CBS na 03/04/06 em produção
-  (UB12-10 “implementação futura”), por isso o ERP as emite com a Reforma
-  Tributária desligada. ⚠️ Essa combinação não foi medida contra a SEFAZ.
-- ⚠️ Na recusa parcial o ajuste pede `refNFe`, mas a RV da NT exige
-  `DFeReferenciado` por item (1038): o ERP segue a RV.
+  lugar da `finNFe 5`. SEFAZ também não exige IBS/CBS no crédito 03/04/06 nem no
+  débito 09 em produção (UB12-10 “implementação futura”), por isso o ERP os emite
+  com a Reforma Tributária desligada. ⚠️ Essa combinação não foi medida contra a
+  SEFAZ, e o débito 09 nunca foi transmitido.
+- ⚠️ Na recusa parcial (crédito 06 e débito 09) o ajuste pede `refNFe`, mas a RV
+  da NT exige `DFeReferenciado` por item (1038) e recusa os dois juntos (1010): o
+  ERP segue a RV.
+- ⚠️ **Duas RV do débito 09 só entram depois de 01/01/2027** (v1.60, 2ª e 3ª
+  etapas): CFOP de devolução obrigatório (I08-140, 327) em 22/02/2027 na
+  homologação e **22/03/2027** na produção; referência por item (1038) em
+  29/03/2027 e **26/04/2027**. Até lá a SEFAZ autoriza a nota sem elas, então quem
+  barra é o ERP: item recusado sem referência **bloqueia** no débito 09
+  (`debitoRetornoItemSemReferencia`), enquanto nos outros tipos é só aviso. O CFOP
+  o ERP não confere (a tabela não é vendorizada).
 - Débito 06 e 07 continuam exigindo a Reforma Tributária ligada.
-- ⚠️ **O ERP não emite o débito 09**, com ou sem a Reforma Tributária:
-  `tpNFDebitoSchema` vai só até 08. A filial que recusa parte da entrega de um
-  fornecedor não tem como emitir essa nota.
+- **Como emitir o débito 09** (a filial recebeu a entrega de um fornecedor e
+  recusou parte dela): operação de **saída**, `finNFe 6`, `tpNFDebito 09`, natureza
+  “Retorno por Recusa Parcial”, `dest` = o fornecedor, só os itens recusados. Cada
+  item referencia a chave **do fornecedor** e o `nItem` de lá, na aba Fiscal do
+  pedido — uma nota do fornecedor por nota de débito (1130). O CFOP tem de ser de
+  devolução (I08-140/144, 327/328): 5.949/6.949 não servem. O ERP não importa o XML
+  do fornecedor: itens, valores e chave são digitados.
 - ⚠️ **Falta no ERP**: o crédito 04 (cl. 4ª, V) e o débito 07 (cl. 3ª, VI) pedem a
   justificativa em `infAdFisco`. `buildInfAdic` só preenche `infCpl`, e nem o
   pedido nem a operação têm um campo para ela: a nota sai sem a justificativa e
@@ -304,15 +318,17 @@ RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
   não oferece editor — como crédito 02/05, que o ERP não emite por política. `tpNFCredito` 06 (retorno por recusa parcial) entrou
   com o PL_010f: modo `completo` (exceção da B25-80), referência por item
   permitida (exceção da 1042) e exigida (1038), cClassTrib “não limitar”.
+  `tpNFDebito` 09 (PL_010i) é o espelho dele do lado do destinatário: mesmo modo,
+  referência por item exigida, cClassTrib “não limitar”.
 - **Grupos do item** (`modoGruposImposto`, `imposto/notaCreditoDebito.ts`):
   `somenteIbsCbs` — só `IS` + `IBSCBS`, nenhum ICMS/ISSQN/IPI/PIS/COFINS (B25-80,
-  cStat 1001) — para toda nota 5/6, **exceto** crédito 03/04/06 e débito 07
+  cStat 1001) — para toda nota 5/6, **exceto** crédito 03/04/06 e débito 07/09
   (`completo`, as exceções da própria RV). `buildImpostoXml` e
   `aggregateTotals` recebem o MESMO modo (`modoGruposFor` no `apps/nfe`), então
   det e total não divergem.
 - **Recusado antes do número** (`violacoesDoDocumento`): nota 5/6 sem a Reforma
-  Tributária ligada, **exceto crédito 03/04/06** (`notaAjusteDispensaRtc` — ver
-  “Ajuste SINIEF 49/2025” acima); com ela ligada, item sem `configuracaoIBSCBS` (tipos de `gIBSCBS`
+  Tributária ligada, **exceto crédito 03/04/06 e débito 09**
+  (`notaAjusteDispensaRtc` — ver “Ajuste SINIEF 49/2025” acima); com ela ligada, item sem `configuracaoIBSCBS` (tipos de `gIBSCBS`
   comum) ou sem os valores do ajuste (tipos de cClassTrib fixo); e os dois
   tipos que o ERP **não emite** (`tipoAindaNaoEmitido`):
   - **crédito 02** (ZFM): proibido antes de 2029 (1145) e exige
@@ -321,8 +337,9 @@ RTC para 01/03/2027 (Ato Conjunto RFB/CGIBS 27/2026) **não** cita este ajuste.
     que EXIGE `gTransfCred` (1132), e a UB106-30 só aceita `gTransfCred` em
     nota de DÉBITO (1133). Nenhum item satisfaz as duas. Reconferir na v1.50.
 
-  Emitíveis: **débito 01–08, crédito 01, 03, 04 e 06** (débito 06 autorizado na
-  homologação SEFAZ-SP em 2026-09-28).
+  Emitíveis: **débito 01, 02, 04–07 e 09** (03/08 bloqueados pela SEFAZ, 1289),
+  **crédito 01, 03, 04 e 06** (débito 06 autorizado na homologação SEFAZ-SP em
+  2026-09-28).
 - **Grupos de ajuste** (tipos de cClassTrib fixo, #330 parte 3): o **tipo** dá
   CST + cClassTrib + grupo (`grupoDeAjusteDoTipo`, derivado dos indicadores do
   Anexo III — nunca uma tabela digitada); o **item** dá os valores
@@ -356,11 +373,18 @@ aplica moram em `@delfrance/schemas` (`imposto/regrasDoDocumento.ts`,
 `violacoesDoDocumento`) e servem a DOIS lados — o editor mostra como aviso, o
 pré-voo do `apps/nfe` recusa antes de consumir número:
 
+⚠️ **A v1.60 renumerou o grupo.** A tabela (e os comentários do código) usa os
+números da v1.53; na v1.60+ são: VC02-05 → VC01-20 (1010), VC02-07 → VC01-40
+(1042), VC02-10 → VC01-30 (1038), VC02-14 → VC01-50 (321), VC02-40 → VC02-60
+(1193) e VC02-50 → VC02-70 (1194). **VC02-40 agora é outra regra**, a 679. Guie-se
+pelo cStat.
+
 | cStat | Regra | O que recusa |
 |---|---|---|
 | 1010 | VC02-05 | `NFref` (por nota) E referência por item juntos |
 | 1042 | VC02-07 | referência por item em nota de crédito (exceto `tpNFCredito` 06) |
-| 1038 | VC02-10 | falta referência por item em `tpNFDebito` 03/04 ou `tpNFCredito` 06 |
+| 1038 | VC02-10 | falta referência por item em `tpNFDebito` 03/04/09 ou `tpNFCredito` 06 (09: produção só em 26/04/2027) |
+| 679 | VC02-40 **(v1.60)** | **saída** cujo item referencia modelo 65, 59 ou NF-e com `tpImp` 6, exceto finNFe 2/4 e débito 03/04 (produção 14/12/2026). O pré-voo barra 65 e 59 (`refItemModeloInvalido`); o `tpImp` 6 a chave não diz, fica com a SEFAZ |
 | 321 | VC02-14 | **v1.53** (30/10/2026; homologação até 09/11, produção **16/11/2026**): devolução **sem referência nenhuma** — nem `refNFe` no cabeçalho, nem `DFeReferenciado` no item. As duas juntas são 1010 (VC02-05). Exceção: CFOP 5.921/6.921. ⚠️ v1.40–v1.52 exigiam SÓ por item e **proibiam `refNFe`** — foi o que o #1683 mediu (321 COM e SEM a Reforma Tributária, julgada por item `[nItem: N]`); a SEFAZ-SP homologação passou a aceitar `NFref` sozinho entre 10/11 e 16/11/2026 |
 | 255 | B25-40 | **v1.53**: devolução com **mais de um** `NFref` (produção 16/11/2026) |
 | 1072 | VC02-20 | mesma chave + nItem em dois itens (sem `nItem`, só a chave) — **v1.53: a regra inteira virou implementação futura**; o pré-voo segue bloqueando, como política (`refItemDuplicada`, sem cStat) |
@@ -565,7 +589,7 @@ Categorização por área. Lista completa no PDF (~150 RVs novas).
 | `B25-30` / `B25-40` | 254 / 255 | NF referenciada ausente / mais de uma — finNFe=2 e crédito 01/03/04 |
 | `B25-50` / `B25-60` | 269 / 678 | NF referenciada de outro CNPJ / outra UF — finNFe=2 e crédito 03/04 |
 | `B25-65` | 1027 | crédito 02 (ZFM) com NF referenciada |
-| `B25-80` | 1001 | Crédito/Débito com ICMS/ISSQN/IPI/II/PIS/COFINS(-ST)/ICMSUFDest/impostoDevol (exceto crédito 03/04/06 e débito 07) |
+| `B25-80` | 1001 | Crédito/Débito com ICMS/ISSQN/IPI/II/PIS/COFINS(-ST)/ICMSUFDest/impostoDevol (exceto crédito 03/04/06 e débito 07/09) |
 | `B25-100` | 1003 | NF-e de Crédito referenciando modelo ≠ 55 (crédito 03 aceita 65) |
 | `B25-110` / `B25-120` | 1161 / 1162 | crédito que não é entrada / débito que não é saída |
 | `B25.1-10` / `B25.1-20` | 1139 / 1009 | `tpNFDebito` sem finNFe=6 / finNFe=6 sem `tpNFDebito` |
@@ -655,8 +679,8 @@ pinado por `test/xsd/pl010i.test.ts`, que falha contra o PL_010f (verificado).
   `buildIBSCBSAjuste`, a `violacoesDoDocumento` e a aba Fiscal leem.
 - **`det/DFeReferenciado` repete** (`maxOccurs` 99, débito de perda): o `parse`
   devolve lista; o DANFE junta as chaves de todas.
-- ⚠️ `tpNFDebito` 09 também não é emitido, mas não é opcional: ver “Ajuste SINIEF
-  49/2025”.
+- **`tpNFDebito` 09** (retorno por recusa parcial, do destinatário): emitido — ver
+  “Ajuste SINIEF 49/2025”.
 - Opcionais novos que não emitimos: `indBemMovelUsado` 2/3,
   `gEstornoCred/dPerda`, `xDecPag`, `gRedBC`, `indTransicao408`, `gTribSN`,
   `gIdentificacaoAdicional` (emit/dest), `gContranotaPR`, `identProd`,
@@ -770,5 +794,5 @@ default** (PR #313). What exists:
 **Deferred (tracked follow-ups):** the categoria RTC view; `finNFe` 5/6 (nota de crédito/débito);
 Grupo BB/BC + the Grupo B additions; the new RTC events (112110…412130);
 and RTC activation for CRT=3 (Phase D,
-#312). **Simples Nacional RTC stays off in produção** until SEFAZ publishes the
-Simples rules (mandatory only 2027-01-04).
+#312). **A Simples Nacional filial does not turn `emitirReformaTributaria` on**: from
+01/03/2027 it sends another group, `gTribSN` (`simples-ibs-cbs.md`).

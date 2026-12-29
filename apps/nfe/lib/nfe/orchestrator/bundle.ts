@@ -41,6 +41,7 @@ import { createFirestoreImpostoResolver } from '../imposto-resolver';
 import type { ImpostoResolver } from '../imposto-resolver';
 import { safeLog } from '../log';
 import { ensureCodigoMunicipio } from './cmun';
+import type { IbsCbsSimplesDoPedido } from './ibs-cbs-simples';
 import { NFeMissingImpostoError, NFeOrchestratorError, NFePedidoNotFoundError } from './errors';
 
 /** Mirror of Flutter's `nFeSaidaIdFromTpEmis` — one nfev4 slot per (pedido, tpEmis). */
@@ -138,6 +139,13 @@ export interface PedidoBundle {
    * every produto carries its own `impostoProduto` doc).
    */
   readonly regrasImposto: readonly RegraImposto[];
+  /**
+   * The Simples Nacional's IBS/CBS of this nota (NT 2026.005), or why it cannot
+   * be stated. Set by `prepareEmission`, not by the loader: a consulta or a
+   * retransmission never needs it. Absent = the filial does not send it, and
+   * the XML is what it was before the field existed.
+   */
+  readonly ibsCbsSimples?: IbsCbsSimplesDoPedido;
 }
 
 /**

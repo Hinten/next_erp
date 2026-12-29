@@ -41,6 +41,11 @@
  * reference it: by NFref alone with the RTC OFF (100 since NT 2025.002 v1.53 —
  * it was 321 under v1.40–v1.52) and per item with the RTC on (100).
  *
+ * **Simples Nacional (NT 2026.005)** — a CRT 1 sale stating the Simples' own
+ * IBS/CBS (`cAtivSN`, `gTribSN`, `vItem`, `vNFTot`) with a taxed line and a
+ * code-90 line, then the devolução that mirrors its first item. No `gIBSCBS`:
+ * the shape a CRT 1 filial outside the regular regime sends from 01/03/2027.
+ *
  * **serie lane**: this test runs on **serie=4** (`SEFAZ_HOM_RTC_SERIE`) — full
  * lane registry in `../helpers/homologacao-seed.ts`. SEFAZ keys persistence on
  * serie, so it never collides with the other live suites at the (CNPJ, serie,
@@ -52,6 +57,7 @@ import { fileURLToPath } from 'node:url';
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  C_ATIV_SN,
   FIN_NFE_OPERACAO,
   MODO_GRUPOS_IMPOSTO,
   TP_NF_DEBITO,
@@ -60,7 +66,11 @@ import {
   modoGruposImposto,
 } from '@delfrance/schemas';
 
-import { buildHomologacaoFixture, impostoCsosn102ComRtc } from '../helpers/homologacao-fixture';
+import {
+  buildHomologacaoFixture,
+  impostoCsosn102ComRtc,
+  simplesDaLinha,
+} from '../helpers/homologacao-fixture';
 import { resolveProtocol } from '../helpers/resolve-protocol';
 import { descreverSefaz, logSefaz } from '../helpers/sefaz-log';
 import { seedNNF, SEFAZ_HOM_RTC_SERIE } from '../helpers/homologacao-seed';
@@ -346,6 +356,82 @@ describeOrSkip('SEFAZ-SP homologação — devolução references (VC02-14, #168
     expect(
       cStat,
       `SEFAZ rejected the item-referenced devolução — ${descreverSefaz('devolucao-item-rtc protNFe', { cStat, xMotivo })}`,
+    ).toBe('100');
+  }, 180_000);
+});
+
+/**
+ * The IBS/CBS a CRT 1 filial outside the regular regime states from 01/03/2027
+ * (NT 2026.005). Offline, `test/xsd/simples-ibs-cbs.test.ts` proves the schema;
+ * this asks SEFAZ. A rejection names the rule to re-read: 1275/1276 (the total's
+ * presence), 1277/1284 (its sums), 1022 (`gIBSCBS` asked of CRT 1 after all),
+ * 1004/1094 (`vNFTot` and Σ `vItem`, homologação from 29/03/2027).
+ */
+describeOrSkip('SEFAZ-SP homologação — IBS/CBS of the Simples Nacional (NT 2026.005)', () => {
+  let nNF = 0;
+  let chaveOrigem: string | undefined;
+
+  beforeAll(() => {
+    if (!hasFullCreds) {
+      throw new Error(
+        'Live Simples IBS/CBS test requires real credentials. Missing one of: ' +
+          'NFE_CERT_PATH|NFE_CERT_BASE64 + NFE_CERT_PASSWORD, NFE_TEST_IE. ' +
+          'Refusing to skip a fiscal live lane silently.',
+      );
+    }
+    nNF = seedNNF();
+  });
+
+  const nota = (over: Partial<Parameters<typeof buildHomologacaoFixture>[0]>) =>
+    buildHomologacaoFixture({
+      numeracao: nNF++,
+      serie: SEFAZ_HOM_RTC_SERIE,
+      cnpj: TEST_CERT!.cnpj,
+      ie: TEST_IE!,
+      ...over,
+    });
+
+  it('emits a sale with a taxed line and a code-90 line (cStat=100)', async () => {
+    const { cStat, xMotivo, chave } = await emitir(
+      nota({
+        itens: [
+          { cProd: 'SKU-A', vUnCom: 1500, simples: simplesDaLinha(1500) },
+          {
+            cProd: 'SKU-B',
+            vUnCom: 700,
+            cfop: '5910',
+            simples: simplesDaLinha(700, C_ATIV_SN.naoTributavel),
+          },
+        ],
+      }),
+      'simples-ibs-cbs',
+    );
+    expect(
+      cStat,
+      `SEFAZ rejected the Simples IBS/CBS — ${descreverSefaz('simples-ibs-cbs protNFe', { cStat, xMotivo })}`,
+    ).toBe('100');
+    chaveOrigem = chave;
+  }, 180_000);
+
+  it('emits the devolução that mirrors the sale item (cStat=100)', async () => {
+    expect(chaveOrigem, 'the origin sale was not authorized').toBeDefined();
+    const { cStat, xMotivo } = await emitir(
+      nota({
+        devolucao: true,
+        itens: [
+          {
+            cProd: 'SKU-A',
+            vUnCom: 1500,
+            simples: simplesDaLinha(1500),
+            dfeReferenciado: { chaveAcesso: chaveOrigem!, nItem: 1 },
+          },
+        ],
+      }),
+      'simples-ibs-cbs-devolucao',
+    );
+    expect(
+      cStat,
+      `SEFAZ rejected the mirrored devolução — ${descreverSefaz('simples-ibs-cbs-devolucao protNFe', { cStat, xMotivo })}`,
     ).toBe('100');
   }, 180_000);
 });

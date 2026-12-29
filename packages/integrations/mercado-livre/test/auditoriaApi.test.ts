@@ -88,6 +88,28 @@ describe('getClaimReturns (v2)', () => {
     expect(r?.shipments[0]?.shipment_id).toBe(5550001);
   });
 
+  it('reads tracking_number, and a drifted one never fails the return', async () => {
+    const shipments = [
+      { shipment_id: 1, tracking_number: 'AB123456789BR' },
+      { shipment_id: 2, tracking_number: 40000000001 },
+      { shipment_id: 3, tracking_number: { codigo: 'x' } },
+      { shipment_id: 4 },
+      // Too big to be exact: a rounded code would be stored for good.
+      { shipment_id: 5, tracking_number: 2 ** 53 + 2 },
+      { shipment_id: 6, tracking_number: '90000000000000000001' },
+    ];
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 1, shipments }));
+    const r = await api(fetchMock).getClaimReturns(1);
+    expect(r?.shipments.map((s) => [s.shipment_id, s.tracking_number])).toEqual([
+      [1, 'AB123456789BR'],
+      [2, '40000000001'],
+      [3, null],
+      [4, null],
+      [5, null],
+      [6, '90000000000000000001'],
+    ]);
+  });
+
   it('reads orders[] with the quantities MLB sends as decimal STRINGS', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse({
@@ -325,6 +347,15 @@ describe('mlClaimSchema — resolution and coverages (typed, tolerant)', () => {
     expect(c.coverages).toBeNull();
     // ÂNCORA: the rest of the claim still parsed.
     expect(c.id).toBe(9000001);
+  });
+
+  it('related_entities tells "no return" ([]) from "not said" (null)', () => {
+    const ler = (related_entities?: unknown) =>
+      mlClaimSchema.parse({ ...BASE, related_entities }).related_entities;
+    expect(ler(['return'])).toEqual(['return']);
+    expect(ler([])).toEqual([]);
+    expect(ler()).toBeNull();
+    expect(ler('return')).toBeNull();
   });
 
   it('absent fields read as null', () => {

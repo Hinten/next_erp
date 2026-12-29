@@ -18,8 +18,8 @@ import { IconShieldLock } from '@tabler/icons-react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useAuth } from '@/lib/auth';
 import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
+import { RequireErpMcp } from '@/components/erp-mcp/RequireErpMcp';
 import { checkedCallback, consoleApi, errorMessage } from '@/lib/erp-mcp/console';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 
 const permissions: Record<string, string> = {
   'catalog.read':
@@ -31,11 +31,12 @@ const permissions: Record<string, string> = {
 };
 
 export default function ConsentPage() {
-  if (!ERP_MCP_ENABLED) return <Alert color="gray">O acesso MCP está desativado.</Alert>;
   return (
-    <Suspense fallback={<Loader />}>
-      <Request />
-    </Suspense>
+    <RequireErpMcp disabled="O acesso MCP está desativado.">
+      <Suspense fallback={<Loader />}>
+        <Request />
+      </Suspense>
+    </RequireErpMcp>
   );
 }
 

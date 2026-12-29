@@ -195,6 +195,7 @@ export function buildProd(item: GeneratorItem): TNFe_infNFe_det_prod {
   // (`vUnCom × qCom`); the discount lives here so SEFAZ rule 629 holds. The META
   // serializer places `vDesc` in XSD order (after vFrete/vSeg, before vOutro).
   if (item.vDesc != null && item.vDesc > 0) prod.vDesc = fmtMoney(item.vDesc);
+  if (item.cAtivSN != null) prod.cAtivSN = item.cAtivSN;
   return prod;
 }
 
@@ -215,7 +216,16 @@ export function buildDetXml(item: GeneratorItem): string {
     'prod',
     buildProd(item) as unknown as XmlValue,
   );
-  return `<det nItem="${item.nItem}">${prodXml}${item.impostoXml}${buildDfeReferenciadoXml(item)}</det>`;
+  return `<det nItem="${item.nItem}">${prodXml}${item.impostoXml}${buildVItemXml(item)}${buildDfeReferenciadoXml(item)}</det>`;
+}
+
+/**
+ * `det/vItem` — a plain-text child of `<det>`, which this module renders by hand
+ * (see {@link buildDetXml}): there is no complex type of its own to serialize,
+ * and a formatted amount needs no escaping.
+ */
+function buildVItemXml(item: GeneratorItem): string {
+  return item.vItem == null ? '' : `<vItem>${fmtMoney(item.vItem)}</vItem>`;
 }
 
 /**
