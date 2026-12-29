@@ -345,6 +345,25 @@ describe('extrairTotaisNFe', () => {
       },
     );
 
+    it('a Simples Nacional note (gTribSN only) has no regular-regime totals and stays readable', () => {
+      const tail =
+        '<IBSCBSTot><vBCIBSCBS>0.00</vBCIBSCBS><gTribSN><vIBSSN>0.01</vIBSSN>' +
+        '<vCBSSN>1.30</vCBSSN></gTribSN></IBSCBSTot><vNFTot>100.00</vNFTot>';
+      const t = extrairTotaisNFe(nfeProc({ rtc: tail }));
+      expect(t).not.toBeNull();
+      expect(t?.rtc).toBeNull();
+      // Code 90 on every item: the group opens with nothing but the zero base.
+      const vazio = '<IBSCBSTot><vBCIBSCBS>0.00</vBCIBSCBS></IBSCBSTot><vNFTot>100.00</vNFTot>';
+      expect(extrairTotaisNFe(nfeProc({ rtc: vazio }))?.rtc).toBeNull();
+    });
+
+    it('near-miss: a regular note that lost ONE of gIBS / gCBS is still unreadable', () => {
+      const semCbs =
+        '<IBSCBSTot><vBCIBSCBS>100.00</vBCIBSCBS><gIBS><vIBS>1.00</vIBS></gIBS></IBSCBSTot>' +
+        '<vNFTot>101.00</vNFTot>';
+      expect(extrairTotaisNFe(nfeProc({ rtc: semCbs }))).toBeNull();
+    });
+
     it('an IBSCBSTot missing vNFTot is unreadable, not partially readable', () => {
       const semTotal =
         '<IBSCBSTot><vBCIBSCBS>100.00</vBCIBSCBS><gIBS><vIBS>1.00</vIBS></gIBS>' +

@@ -10,9 +10,10 @@
 import { roundReais } from '@delfrance/core/money';
 
 import type { NFeTotais } from '../nfe';
+import { REGRA_RBT12, type RegraRbt12 } from './inicioAtividade';
 import {
-  TABELAS_SIMPLES,
   TETO_SIMPLES_NACIONAL,
+  tabelaSimples,
   type AnexoSimples,
   type FaixaSimples,
 } from './tabelas';
@@ -41,8 +42,13 @@ export type ResultadoAliquota =
  * faixa; R$ 180.000,01 já é a 2ª. Errar essa borda troca a alíquota inteira, e
  * é a única coisa que os testes de fronteira ao lado existem para travar.
  */
-export function faixaDoRbt12(anexo: AnexoSimples, rbt12: number): FaixaSimples | null {
-  return TABELAS_SIMPLES[anexo].find((f) => rbt12 <= f.ate) ?? null;
+export function faixaDoRbt12(
+  anexo: AnexoSimples,
+  rbt12: number,
+  /** O ano da competência: a 6ª faixa mudou em 2027. */
+  ano: number,
+): FaixaSimples | null {
+  return tabelaSimples(anexo, ano).find((f) => rbt12 <= f.ate) ?? null;
 }
 
 /**
@@ -52,17 +58,43 @@ export function faixaDoRbt12(anexo: AnexoSimples, rbt12: number): FaixaSimples |
  * moveria o imposto de cada nota. `roundReais` entra só quando o resultado
  * vira reais, em {@link impostoDaReceita}.
  */
-export function aliquotaEfetiva(anexo: AnexoSimples, rbt12: number): ResultadoAliquota {
+export function aliquotaEfetiva(
+  anexo: AnexoSimples,
+  rbt12: number,
+  ano: number,
+): ResultadoAliquota {
   if (rbt12 < 0) return { ok: false, motivo: SEM_ALIQUOTA.negativa };
   if (rbt12 === 0) return { ok: false, motivo: SEM_ALIQUOTA.semReceita };
   if (rbt12 > TETO_SIMPLES_NACIONAL) return { ok: false, motivo: SEM_ALIQUOTA.acimaDoTeto };
 
-  const faixa = faixaDoRbt12(anexo, rbt12);
+  const faixa = faixaDoRbt12(anexo, rbt12, ano);
   // Inalcançável enquanto a última faixa terminar no teto — mas a tabela é
   // dado, e um dado editado não deve virar `undefined` silencioso.
   if (faixa === null) return { ok: false, motivo: SEM_ALIQUOTA.acimaDoTeto };
 
   return { ok: true, faixa, aliquotaEfetiva: (rbt12 * faixa.nominal - faixa.deduzir) / rbt12 };
+}
+
+/**
+ * The rate of a competência under the rule `regraDaRbt12` chose for it.
+ *
+ * ⚠️ `primeiraFaixa` (months 1 and 2 from 2027) states the 1st band's rate only
+ * while the window is empty, as it must be for a company that did not exist yet.
+ * Revenue in it means the start DATE is wrong — `2027` typed for `2017` — and the
+ * general calculation stands: 4 % on an old company would under-declare.
+ */
+export function aliquotaDaRegra(args: {
+  readonly regra: RegraRbt12;
+  readonly anexo: AnexoSimples;
+  readonly rbt12: number;
+  readonly ano: number;
+}): ResultadoAliquota {
+  const { regra, anexo, rbt12, ano } = args;
+  if (regra === REGRA_RBT12.primeiraFaixa && rbt12 === 0) {
+    const faixa = tabelaSimples(anexo, ano)[0]!;
+    return { ok: true, faixa, aliquotaEfetiva: faixa.nominal };
+  }
+  return aliquotaEfetiva(anexo, rbt12, ano);
 }
 
 /** O imposto atribuído a uma receita, em reais. */
@@ -71,24 +103,17 @@ export function impostoDaReceita(receita: number, aliquota: number): number {
 }
 
 /**
- * RBT12 para empresa em início de atividade (Resolução CGSN 140, art. 24).
- *
- * - **1º mês**: a receita do próprio mês × 12;
- * - **2º ao 12º**: a média aritmética dos meses ANTERIORES × 12;
- * - **13º em diante**: a regra geral (soma dos 12 anteriores) — que este
- *   helper não cobre, porque aí não há proporcionalização a fazer.
+ * RBT12 of a company in its first months: the mean of the base's months × 12
+ * (CGSN 140 art. 22 §2º). Which months are the base, and how many, is
+ * `regraDaRbt12`'s decision (`inicioAtividade.ts`), never the caller's.
  *
  * Recebe a receita JÁ SOMADA da janela-base, não mês a mês, porque é o que o
  * agregado do Firestore devolve (ver `runApuracaoSimples`): a média de `n`
- * meses é a soma deles dividida por `n`, e o resultado é o mesmo. Qual janela
- * é a base — o próprio mês no 1º, `[mês de início, competência)` do 2º ao 12º
- * — quem decide é `regraDaRbt12` (`inicioAtividade.ts`), nunca o chamador.
+ * meses é a soma deles dividida por `n`, e o resultado é o mesmo.
  *
- * ⚠️ A base dos meses 2–12 começa no MÊS DE INÍCIO, não 12 meses antes: os
- * meses sem atividade não existem para a média. Contá-los como zero (somar a
- * janela de 12 e dividir por `mesDeAtividade − 1` com receita anterior ao
- * início dentro dela) inflaria a média por uma receita que a data diz não
- * existir.
+ * ⚠️ A base começa no MÊS DE INÍCIO, não 12 meses antes: os meses sem atividade
+ * não existem para a média. Contá-los como zero inflaria a média por uma receita
+ * que a data diz não existir.
  *
  * ⚠️ **Só com a DATA de início, nunca por heurística.** Deduzir "empresa nova"
  * de "meses com receita < 12" é indistinguível de uma empresa antiga que passou
@@ -99,18 +124,16 @@ export function impostoDaReceita(receita: number, aliquota: number): number {
  * Arredondada em reais: é dinheiro, como a RBT12 da regra geral.
  */
 export function rbt12Proporcional(args: {
-  /** 1 a 12 — o mês de atividade da competência apurada. */
-  readonly mesDeAtividade: number;
-  /** A receita somada da janela-base que `regraDaRbt12` (`inicioAtividade.ts`) devolveu. */
+  /** 1 a 11 — quantos meses a janela-base tem. */
+  readonly mesesDaBase: number;
+  /** A receita somada dessa janela. */
   readonly receitaDaBase: number;
 }): number {
-  const { mesDeAtividade, receitaDaBase } = args;
-  if (!Number.isInteger(mesDeAtividade) || mesDeAtividade < 1 || mesDeAtividade > 12) {
-    throw new RangeError(`rbt12Proporcional: mês de atividade fora de 1..12: ${mesDeAtividade}`);
+  const { mesesDaBase, receitaDaBase } = args;
+  if (!Number.isInteger(mesesDaBase) || mesesDaBase < 1 || mesesDaBase > 11) {
+    throw new RangeError(`rbt12Proporcional: meses da base fora de 1..11: ${mesesDaBase}`);
   }
-  // 1º mês: a base é o próprio mês, um mês. Do 2º ao 12º: os k − 1 anteriores.
-  const meses = Math.max(mesDeAtividade - 1, 1);
-  return roundReais((receitaDaBase * 12) / meses);
+  return roundReais((receitaDaBase * 12) / mesesDaBase);
 }
 
 /**

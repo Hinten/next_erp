@@ -4,11 +4,22 @@ Gives every filial the start-of-activity date of its **company** —
 `filial.inicioAtividade`, a civil `YYYY-MM-DD` — from an operator file keyed by
 CNPJ root, and touches no other field.
 
-The Simples Nacional apuração needs this date to apply Resolução CGSN 140 art. 24.
-In its first twelve months a company's RBT12 is **proportional**: the month's own
-revenue × 12 in month 1, and the mean of the previous months × 12 in months 2 to 12.
+The Simples Nacional apuração needs this date to apply Resolução CGSN 140 art. 22
+§§ 2 and 4, as changed by CGSN 190. A company that has just started has no 12
+months to sum, so from competência 2027-01 its RBT12 follows another rule:
+
+| month of activity | rule                                                               | `proporcional` in the record |
+| ----------------- | ------------------------------------------------------------------ | ---------------------------- |
+| 1 and 2           | the 1st band's rate                                                | `false`                      |
+| 3 to 13           | **proportional**: mean of the months before the preceding one × 12 | `true`                       |
+| 14 on             | the general rule                                                   | `false`                      |
+
+A competência up to 2026-12 keeps the rule it was declared under: proportional in
+months 1 to 12, general from month 13. `regraDaRbt12` decides by the competência,
+never by the day it runs.
+
 Without the date the runner applies the general rule (the plain 12-month sum),
-which for a first-year company is a raw partial sum. That understates RBT12 and
+which for a new company is a raw partial sum. That understates RBT12 and
 can put the company in a lower faixa than the law requires. The code half of
 #1562 (the field, the form input, the runner) merges at any time. This script is
 the data half.
@@ -43,16 +54,17 @@ opening date.
 - **It must land before the first apuração.** Run it **before
   `NFE_APURACAO_SIMPLES_ENABLED` is flipped** (its Phase 4 step in #1208). A
   filial without the date keeps the general rule, which is today's behaviour and
-  so a safe fallback. But for a company still in its first year, every apuração
+  so a safe fallback. But for a company still in its first 13 months, every apuração
   run before the date exists is computed by the wrong rule, and the record is
   append-only.
 - **Never against the legacy project.** The field does not exist there and the
   legacy app would not read it.
 
-If Delfrance's companies all opened more than twelve months before the first
-apuração, the proportional branch cannot fire for any of them. The run then
-records the date (so `proporcional: false` is a decision, not a default) and
-changes no number.
+If every company is already in its 14th month of activity or later at the first
+apuração, no new-company rule can apply to any of them. (Month 1 is the calendar
+month of the opening: a company opened on 2026-01-10 is in month 13 in 2027-01,
+so it is still proportional there.) The run then records the date (so
+`proporcional: false` is a decision, not a default) and changes no number.
 
 ## The file
 
@@ -152,8 +164,9 @@ Agents never run it against production.
   atividade da empresa" shows the date as `DD/MM/YYYY`.
 - **The first apuração agrees** (after the Phase 4 flag flip). Each
   `filiais/{id}/simplesnacional/default/apuracoes/{competencia}` record carries
-  `inicioAtividade` equal to the file's date and `proporcional` set to `true` only
-  for a company in its first twelve months. If the function log shows
+  `inicioAtividade` equal to the file's date and `proporcional` as in the table at
+  the top: from 2027, `true` only in months 3 to 13. In months 1 and 2 `false` is
+  right, with `rbt12` 0 and `faixa` 1. If the function log shows
   `início de atividade DIVERGENTE`, two filiais of one root disagree: correct the
   register.
 

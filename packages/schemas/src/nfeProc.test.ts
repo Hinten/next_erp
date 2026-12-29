@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { lerItensDoProc } from './nfeProc';
+import { lerIbsCbsSimplesDoProc, lerItensDoProc } from './nfeProc';
 
 /** One `<det>` the way the generator serializes it (unprefixed, double-quoted). */
 function det(
@@ -121,5 +121,63 @@ describe('lerItensDoProc', () => {
     ])('%s → null', (_rotulo, xml) => {
       expect(lerItensDoProc(xml)).toBeNull();
     });
+  });
+});
+
+describe('lerIbsCbsSimplesDoProc', () => {
+  const G_TRIB_SN =
+    '<gTribSN><gIBSSN><pIBSSN>0.0144</pIBSSN><vIBSSN>0.01</vIBSSN></gIBSSN>' +
+    '<gCBSSN><pCBSSN>1.2954</pCBSSN><vCBSSN>1.30</vCBSSN></gCBSSN></gTribSN>';
+  const simples = (
+    nItem: number,
+    { cAtivSN = '<cAtivSN>01</cAtivSN>', grupo = G_TRIB_SN, CST = '000', qCom = '2.0000' } = {},
+  ) =>
+    det(nItem, { qCom })
+      .replace('</prod>', `<indTot>1</indTot>${cAtivSN}</prod>`)
+      .replace(
+        '</imposto>',
+        `<IBSCBS><CST>${CST}</CST><cClassTrib>${CST}001</cClassTrib>${grupo}</IBSCBS></imposto>`,
+      );
+
+  it('reads each det: the Simples group, one that is not taxed, and none', () => {
+    const lido = lerIbsCbsSimplesDoProc(
+      proc(
+        simples(1) +
+          simples(2, { cAtivSN: '<cAtivSN>90</cAtivSN>', CST: '410', grupo: '' }) +
+          det(3),
+      ),
+    );
+    expect(lido && Object.fromEntries(lido)).toEqual({
+      1: {
+        tipo: 'simples',
+        quantidade: 2,
+        item: {
+          cAtivSN: '01',
+          CST: '000',
+          cClassTrib: '000001',
+          gTribSN: { pIBSSN: 0.0144, vIBSSN: 0.01, pCBSSN: 1.2954, vCBSSN: 1.3 },
+        },
+      },
+      2: {
+        tipo: 'simples',
+        quantidade: 2,
+        item: { cAtivSN: '90', CST: '410', cClassTrib: '410001', gTribSN: null },
+      },
+      3: { tipo: 'semGrupo' },
+    });
+  });
+
+  it.each([
+    ['the regular regime group', { cAtivSN: '', grupo: '<gIBSCBS><vBC>10.00</vBC></gIBSCBS>' }],
+    ['an activity code that does not exist', { cAtivSN: '<cAtivSN>05</cAtivSN>' }],
+    ['a group missing one value', { grupo: G_TRIB_SN.replace('<vCBSSN>1.30</vCBSSN>', '') }],
+    ['a value that is not a number', { grupo: G_TRIB_SN.replace('1.30', '1,30') }],
+  ])('near-miss: %s is "outro", never "semGrupo"', (_, over) => {
+    expect(lerIbsCbsSimplesDoProc(proc(simples(1, over)))?.get(1)).toEqual({ tipo: 'outro' });
+  });
+
+  it('is all or nothing, like lerItensDoProc', () => {
+    expect(lerIbsCbsSimplesDoProc(null)).toBeNull();
+    expect(lerIbsCbsSimplesDoProc(proc(simples(1) + '<det nItem="2"><prod>'))).toBeNull();
   });
 });
