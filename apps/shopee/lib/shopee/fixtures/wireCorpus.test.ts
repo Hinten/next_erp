@@ -746,7 +746,6 @@ const CHAVES_DO_COMPRADOR = [
   'buyer_videos',
   'text_reason',
   'dispute_text_reason',
-  'tracking_number',
   'virtual_contact_number',
   'package_query_number',
   'latest_offer_creator',
@@ -900,8 +899,14 @@ describe('as devoluções pelo schema do pacote', () => {
       expect(CHAVES_DO_COMPRADOR.filter((k) => chaves.has(k))).toEqual([]);
       // O gêmeo por VALOR: toda folha que a redação tocou é uma chave que o
       // schema não declara — então nenhum `REDACTED` chega à saída. Um campo de
-      // comprador declarado por engano reapareceria aqui com o placeholder.
-      expect(JSON.stringify(parseado)).not.toContain('REDACTED');
+      // comprador declarado por engano reapareceria aqui com o placeholder. A
+      // exceção é o `tracking_number` reverso: o app o LÊ (é o que a busca de
+      // pedidos encontra), e a redação o cobre no corpus mesmo assim.
+      expect(chaves.has('tracking_number')).toBe(true);
+      const semRastreio = JSON.stringify(parseado, (chave, valor: unknown) =>
+        chave === 'tracking_number' ? undefined : valor,
+      );
+      expect(semRastreio).not.toContain('REDACTED');
       // …e o cru TEM as chaves: a ausência acima é obra do strip.
       expect(todasAsChaves(lerFixture(file)).has('user')).toBe(true);
     },

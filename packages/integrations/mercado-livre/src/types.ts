@@ -1642,6 +1642,11 @@ export const mlClaimSchema = z
     /** See {@link mlClaimCoverageSchema} — unconfirmed for MLB, so tolerant to the point of `null`. */
     coverages: z.array(mlClaimCoverageSchema).nullable().default(null).catch(null),
     /**
+     * What else hangs off the claim. `return` means it has a return to read with
+     * `getClaimReturns`. `null` = ML did not say, which is not "no return".
+     */
+    related_entities: z.array(z.string()).nullable().default(null).catch(null),
+    /**
      * Whether the claim was opened on an item that had already been DELIVERED
      * (#1322). Nullable because ML omits it on some claim types, and "unknown"
      * must stay distinguishable from `false` — the consumer treats only an
@@ -1836,6 +1841,17 @@ export type MlClaimReturnOrder = z.infer<typeof mlClaimReturnOrderSchema>;
 export const mlClaimReturnShipmentSchema = z
   .object({
     shipment_id: wireInt().nullable().default(null),
+    /**
+     * The carrier's code. ML's reference shows it `null` in both of its examples,
+     * so the label may carry only {@link shipment_id}. A drifted value, or a number
+     * too big to be exact, degrades to `null`: it is a search key, never a reason to
+     * fail the return, and codes are never removed once stored.
+     */
+    tracking_number: z
+      .union([z.string(), wireInt().transform(String)])
+      .nullable()
+      .default(null)
+      .catch(null),
     status: z.string().nullable().default(null),
     /** `return` · `return_from_triage` … */
     type: z.string().nullable().default(null),

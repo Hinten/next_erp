@@ -8,7 +8,7 @@ import {
 } from '@delfrance/schemas';
 import { useAuth } from '@/lib/auth/useAuth';
 import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { modelosProdutoAssistente } from '@/lib/produtos/assistente/client';
 
 import { ConfigIaPanel } from './_components/ConfigIaPanel';
@@ -27,10 +27,11 @@ import { McpSessions } from './_components/McpSessions';
  */
 export default function ConfiguracoesIaPage() {
   const { user } = useAuth();
+  const { allowed: showMcp } = useErpMcp();
   return (
     <Stack>
       <Title order={2}>Inteligência artificial</Title>
-      {ERP_MCP_ENABLED && (
+      {showMcp && (
         <>
           <McpSessions />
           <ContextPanel target={{ scope: 'global' }} />

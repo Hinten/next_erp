@@ -19,12 +19,12 @@ import {
 import { referenciarItensDaDevolucao } from '@delfrance/data/pedido';
 import { datePartsInOffset, offsetForUF } from '@delfrance/integrations-nfe';
 import {
+  C_ATIV_SN,
   FIN_NFE_OPERACAO,
   MODO_IBS_CBS_SIMPLES,
   RECUSA_IBS_CBS_SIMPLES,
   RECUSA_IBS_CBS_SIMPLES_LABELS,
   SIMPLES_NACIONAL_CONFIG_DOC_ID,
-  TIPO_NFE,
   decomporChaveAcesso,
   espelharIbsCbsSimples,
   lerIbsCbsSimplesDoProc,
@@ -58,26 +58,39 @@ export async function prepararIbsCbsSimples(
   ctx?: BatchReadContext,
 ): Promise<IbsCbsSimplesDoPedido | null> {
   const { operacao, filial } = bundle;
+  const config = await lerConfig(fs, bundle.filialId, ctx);
+  if (config == null) return null;
+  const modo = modoIbsCbsSimples({
+    tpNF: operacao.tipo,
+    finNFe: operacao.finNFe ?? FIN_NFE_OPERACAO.normal,
+    tpNFCredito: operacao.tpNFCredito,
+    tpNFDebito: operacao.tpNFDebito,
+  });
+  if (modo === MODO_IBS_CBS_SIMPLES.ausente) return null;
+  // A return copies the sale's group, so TODAY's settings do not decide it: not
+  // the rate, not the year (in January 2029 the returns of 2028 sales still go
+  // out), and not the switch — above band 5 the refusal itself says to turn it
+  // off, while the sales already made still have returns to come. Only the
+  // regular regime's switch does: its groups never go with these.
+  if (modo === MODO_IBS_CBS_SIMPLES.espelho) {
+    const ligado = config.enviarIbsCbsNaNfe;
+    if (emitirReformaTributaria) {
+      return ligado
+        ? recusa(RECUSA_IBS_CBS_SIMPLES_LABELS[RECUSA_IBS_CBS_SIMPLES.reformaTributariaLigada])
+        : null;
+    }
+    const espelho = await espelharOrigem(fs, bundle, items);
+    if (ligado) return espelho;
+    // Off, it never refuses: with nothing to copy, the XML is what it always was.
+    return espelho.tipo === 'espelho' && espelho.itens.some((it) => it != null) ? espelho : null;
+  }
+
   const resolvido = resolverIbsCbsSimples({
-    config: await lerConfig(fs, bundle.filialId, ctx),
+    config,
     emitirReformaTributaria,
     ano: datePartsInOffset(new Date(), offsetForUF(filial.sede.estado)).year,
   });
   if (resolvido.tipo === 'desligado') return null;
-  const modo = modoIbsCbsSimples({
-    finNFe: operacao.finNFe ?? FIN_NFE_OPERACAO.normal,
-    tpNFCredito: operacao.tpNFCredito,
-  });
-  if (modo === MODO_IBS_CBS_SIMPLES.ausente) return null;
-  // A return copies the sale's group, so nothing about TODAY's rate or year can
-  // refuse it: in January 2029 the returns of 2028 sales still go out. Only the
-  // regular regime's switch does — its groups never go with these.
-  if (modo === MODO_IBS_CBS_SIMPLES.espelho) {
-    return emitirReformaTributaria
-      ? recusa(RECUSA_IBS_CBS_SIMPLES_LABELS[RECUSA_IBS_CBS_SIMPLES.reformaTributariaLigada])
-      : espelharOrigem(fs, bundle, items);
-  }
-
   if (resolvido.tipo === 'recusado') {
     return recusa(resolvido.motivos.map((m) => RECUSA_IBS_CBS_SIMPLES_LABELS[m]).join('; '));
   }
@@ -86,11 +99,10 @@ export async function prepararIbsCbsSimples(
       'este tipo de nota de crédito/débito não é emitido por uma filial do Simples Nacional que envia IBS/CBS',
     );
   }
-  // An entrada is not this filial's sale, so the filial's code (a taxed one)
-  // would state a tax nobody owes. The operação has to say what it is.
-  if (operacao.tipo === TIPO_NFE.entrada && operacao.cAtivSN == null) {
+  // The filial's own code is a taxed one: here it would state a tax nobody owes.
+  if (modo === MODO_IBS_CBS_SIMPLES.soComCodigo90 && operacao.cAtivSN !== C_ATIV_SN.naoTributavel) {
     return recusa(
-      'informe o código de atividade do Simples Nacional na operação (90 quando a entrada não é tributável)',
+      'esta entrada não é uma venda da filial: informe na operação o código de atividade 90 (não tributável)',
     );
   }
   return { tipo: 'calculado', nota: resolvido.nota };
@@ -174,7 +186,7 @@ async function lerOrigem(fs: Firestore, bundle: PedidoBundle, chave: string): Pr
     return {
       tipo: 'recusada',
       motivo:
-        'a nota de origem é de outro emitente (devolução de compra), e o IBS/CBS dela não é copiado por este ERP — consulte a contabilidade',
+        'a nota de origem é de outro emitente (devolução de compra ou recusa de entrega), e o IBS/CBS dela não é copiado por este ERP — consulte a contabilidade',
     };
   }
   if (partes.aamm < PRIMEIRO_AAMM) return { tipo: 'semGrupo' };

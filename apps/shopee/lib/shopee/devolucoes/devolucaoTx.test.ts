@@ -152,7 +152,9 @@ describe('preverIncidenteDevolucaoShopee — a guarda é relogioProvedorUs (R-4)
       ultimaModificacao: m.relogioProvedorUs,
       relogioProvedorUs: m.relogioProvedorUs,
       devolucaoShopee: { ...m.bloco, revisao: 1 },
+      codigosDevolucao: m.codigosDevolucao,
     });
+    expect(p.codigosNovos).toEqual(m.codigosDevolucao);
     expect(p.confirmado).toEqual({ claimStatus: m.claimStatus, bloco: { ...m.bloco, revisao: 1 } });
     // `overrideBloqueio` is `.optional()` on purpose — a create never adds the key.
     expect(Object.hasOwn(p.patch ?? {}, 'overrideBloqueio')).toBe(false);
@@ -272,6 +274,83 @@ describe('preverIncidenteDevolucaoShopee — a guarda é relogioProvedorUs (R-4)
       expect(() => preverIncidenteDevolucaoShopee(undefined, m)).toThrow(RangeError);
     },
   );
+});
+
+/* -------------------------------------------------------------------------- */
+/*                    the searchable codes: only ever ADDED                    */
+/* -------------------------------------------------------------------------- */
+
+describe('salvarIncidenteDevolucaoShopee — codigosDevolucao só acumula', () => {
+  const codigos = (db: FakeDb) => incidente(db).codigosDevolucao;
+
+  it('uma entrega cuja ÚNICA novidade é o código o salva — e mais nada muda', async () => {
+    const db = await dbImportado({ tracking_number: '-' });
+    expect(codigos(db)).toEqual([RETURN_SN]);
+    const antes = { ...incidente(db) };
+
+    const p = await salvar(db, mapear({ tracking_number: 'TESTE1' }));
+    expect(p).toMatchObject({
+      acao: 'ignorado-sem-mudanca',
+      codigosNovos: ['TESTE1'],
+      mudouAviso: false,
+    });
+    expect(Object.keys(p.patch ?? {})).toEqual(['codigosDevolucao']);
+    expect(p.confirmado).toEqual(p.anterior);
+    expect(incidente(db)).toEqual({ ...antes, codigosDevolucao: [RETURN_SN, 'TESTE1'] });
+  });
+
+  it('a réplica depois disso não escreve nada', async () => {
+    const db = await dbImportado({ tracking_number: 'TESTE1' });
+    const p = await salvar(db, mapear({ tracking_number: 'TESTE1' }));
+    expect(p.patch).toBeNull();
+    expect(p.codigosNovos).toEqual([]);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('fora de ordem: um detalhe MAIS VELHO ainda acrescenta o seu código, sem mexer no estado', async () => {
+    const db = await dbImportado({
+      status: 'CLOSED',
+      update_time: T0_S + 60,
+      tracking_number: 'NOVO1',
+    });
+    const antes = { ...incidente(db) };
+    const p = await salvar(db, mapear({ status: 'REQUESTED', tracking_number: 'VELHO1' }));
+    expect(p.acao).toBe('ignorado-obsoleto');
+    expect(incidente(db)).toEqual({ ...antes, codigosDevolucao: ['NOVO1', RETURN_SN, 'VELHO1'] });
+  });
+
+  it.each([
+    ['mesmo conteúdo, relógio novo', {}, 'relogio-avancado'],
+    ['conteúdo novo', { status: 'CLOSED' }, 'atualizado'],
+  ])('um detalhe mais novo SEM o código não apaga o salvo (%s)', async (_r, over, acao) => {
+    const db = await dbImportado({ tracking_number: 'TESTE1' });
+    const p = await salvar(db, mapear({ ...over, update_time: T0_S + 60, tracking_number: null }));
+    expect(p.acao).toBe(acao);
+    expect(Object.keys(p.patch ?? {})).not.toContain('codigosDevolucao');
+    expect(codigos(db)).toEqual(['TESTE1', RETURN_SN]);
+  });
+
+  it.each([
+    ['relogio-avancado', {}],
+    ['atualizado', { status: 'CLOSED' }],
+  ])('um código TROCADO entra ao lado do antigo no mesmo patch de `%s`', async (acao, over) => {
+    const db = await dbImportado({ tracking_number: 'TESTE1' });
+    const p = await salvar(
+      db,
+      mapear({ ...over, update_time: T0_S + 60, tracking_number: 'TESTE2' }),
+    );
+    expect(p.acao).toBe(acao);
+    expect(codigos(db)).toEqual(['TESTE1', RETURN_SN, 'TESTE2']);
+    expect(incidente(db).relogioProvedorUs).toBe(microsDeSegundosShopee(T0_S + 60));
+  });
+
+  it('um incidente gravado antes do campo existir ganha os códigos na próxima entrega', async () => {
+    const db = await dbImportado({ tracking_number: 'TESTE1' });
+    const { codigosDevolucao: _antigo, ...semCampo } = incidente(db);
+    db.seed(INCIDENTE_PATH, semCampo);
+    await salvar(db, mapear({ tracking_number: 'TESTE1' }));
+    expect(codigos(db)).toEqual(['TESTE1', RETURN_SN]);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -608,7 +687,9 @@ describe('salvarIncidenteDevolucaoShopee — a unidade é a guarda', () => {
 
   it('o documento gravado não tem NENHUM dado do comprador — chave nem valor', async () => {
     const db = dbComPedido();
-    await salvar(db, mapear());
+    // The corpus redacts the reverse code, which IS stored; replaced so that any
+    // other `REDACTED` is a buyer value.
+    await salvar(db, mapear({ tracking_number: 'TESTE1' }));
     const chaves = new Set(todasAsChaves(incidente(db)));
     for (const proibida of [
       'user',

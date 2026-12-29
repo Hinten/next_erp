@@ -25,6 +25,10 @@
  * behaviour this module deliberately does not take over: it covers the
  * crédito half only.
  *
+ * ⚠️ The `VC…` ids below are NT 2025.002 v1.53's. v1.60 renumbered the group
+ * (the `nfe` skill maps old to new), so go by the cStat; only 679 is cited by
+ * its v1.60 id, VC02-40, which used to name 1193.
+ *
  * Severity is deliberate:
  *  - `bloqueia` — SEFAZ rejects it, and this module can tell for sure (or it is
  *    our own policy, `cStat: null`);
@@ -69,8 +73,8 @@ export const REGRA_DOCUMENTO = {
   /**
    * Policy: item references ride only with the Reforma Tributária on — except on a
    * devolução, where SEFAZ authorizes them without it (#1683) and this ERP always
-   * uses them (`devolucaoSoReferenciaNoCabecalho`), and on a crédito 06, which
-   * goes out without it (`notaAjusteDispensaRtc`) and must carry them (1038).
+   * uses them (`devolucaoSoReferenciaNoCabecalho`), and on a crédito 06 or débito
+   * 09, which go out without it (`notaAjusteDispensaRtc`) and must carry them (1038).
    */
   refItemSemReformaTributaria: 'refItemSemReformaTributaria',
   /** The referenced chave is not a 44-character chave with a valid check digit. */
@@ -91,10 +95,27 @@ export const REGRA_DOCUMENTO = {
   refItemComRefNota: 'refItemComRefNota',
   /** 1042 (VC02-07) — a nota de crédito referencing by item. */
   refItemEmNotaDeCredito: 'refItemEmNotaDeCredito',
-  /** 1038 (VC02-10) — débito 03/04 or crédito 06 without any item reference. */
+  /**
+   * 1038 (VC02-10) — débito 03/04/09 or crédito 06 without any item reference.
+   * SEFAZ applies it to 09 from 2027-04-26 (produção); refused here before that.
+   */
   refItemAusente: 'refItemAusente',
   /** 1038 (VC02-10) — débito 03/04 or crédito 06: this item has none while others do (per item: uncertain). */
   refItemAusenteNoItem: 'refItemAusenteNoItem',
+  /**
+   * Policy — débito 09: this item has no reference while others do. It BLOCKS,
+   * where the other tipos only warn, because nothing at SEFAZ would catch it:
+   * 09 joins the 1038 rule only in the third stage of v1.60 (homologação
+   * 2027-03-29, produção 2027-04-26), while the nota is due from 2027-01-01.
+   */
+  debitoRetornoItemSemReferencia: 'debitoRetornoItemSemReferencia',
+  /**
+   * 679 (VC02-40 of v1.60, produção 2026-12-14) — a saída referencing by item an
+   * NFC-e (65) or a CF-e (59), except finNFe 2/4 and débito 03/04. The rule also
+   * bars an NF-e printed as DANFE Simplificado Tipo 2 (`tpImp` 6), which no
+   * chave tells: that one is left to SEFAZ.
+   */
+  refItemModeloInvalido: 'refItemModeloInvalido',
   /**
    * Policy — the same chave + nItem referenced twice. It was SEFAZ's 1072
    * (VC02-20) until NT 2025.002 v1.53 made that rule "implementação futura".
@@ -167,7 +188,10 @@ export const REGRA_DOCUMENTO = {
   cClassTribIncompativelComCredito: 'cClassTribIncompativelComCredito',
 
   // ── Policy — what this ERP emits of finNFe 5/6 ──────────────────────────
-  /** A nota de débito is an IBS/CBS document: the filial must emit the RTC. */
+  /**
+   * A nota de débito is an IBS/CBS document: the filial must emit the RTC — except
+   * for débito 09, which keeps its ordinary groups (`notaAjusteDispensaRtc`).
+   */
   notaAjusteSemReformaTributaria: 'notaAjusteSemReformaTributaria',
   /**
    * The same for a nota de crédito, except 03/04/06 (`notaAjusteDispensaRtc`).
@@ -263,6 +287,18 @@ export const REGRAS_DOCUMENTO = {
     cStat: '1038',
     severidade: SEVERIDADE_VIOLACAO.aviso,
     texto: 'Este item está sem referência (DF-e referenciado) à nota de origem.',
+  },
+  debitoRetornoItemSemReferencia: {
+    cStat: null,
+    severidade: B,
+    texto:
+      'No retorno por recusa parcial, cada item recusado deve referenciar o item da nota do fornecedor.',
+  },
+  refItemModeloInvalido: {
+    cStat: '679',
+    severidade: B,
+    texto:
+      'O documento referenciado é uma NFC-e (modelo 65) ou um CF-e (modelo 59), que esta nota não pode referenciar.',
   },
   refItemDuplicada: {
     cStat: null,
@@ -845,17 +881,21 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
   );
   // VC02-10 is keyed on the tipo fields alone (a finNFe mismatch is B25.1/B25.2's).
   const debitoNaoProcessado = e.tpNFDebito === TP_NF_DEBITO.debitoNotaNaoProcessada;
-  const retornoParcial = e.tpNFCredito === TP_NF_CREDITO.retornoRecusaParcial;
-  if (debitoNaoProcessado || e.tpNFDebito === TP_NF_DEBITO.multaJuros || retornoParcial) {
+  const creditoRetornoParcial = e.tpNFCredito === TP_NF_CREDITO.retornoRecusaParcial;
+  const debitoRetornoParcial = e.tpNFDebito === TP_NF_DEBITO.retornoRecusaParcial;
+  const debitoMultaJuros = e.tpNFDebito === TP_NF_DEBITO.multaJuros;
+  if (debitoNaoProcessado || debitoMultaJuros || debitoRetornoParcial || creditoRetornoParcial) {
     if (comRef.length === 0) {
       out.push(violacao(REGRA_DOCUMENTO.refItemAusente, null));
     } else {
       // Whether SEFAZ judges VC02-10 per item or per nota the NT does not say,
-      // so an item left out of a partly-referenced nota is only a warning.
+      // so an item left out of a partly-referenced nota is only a warning —
+      // except on débito 09, which SEFAZ does not judge yet (see the rule).
+      const regra = debitoRetornoParcial
+        ? REGRA_DOCUMENTO.debitoRetornoItemSemReferencia
+        : REGRA_DOCUMENTO.refItemAusenteNoItem;
       for (const item of e.itens) {
-        if (item.dfeReferenciado == null) {
-          out.push(violacao(REGRA_DOCUMENTO.refItemAusenteNoItem, item.nItem));
-        }
+        if (item.dfeReferenciado == null) out.push(violacao(regra, item.nItem));
       }
     }
   }
@@ -863,17 +903,26 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
 
   // A devolução is exempt: SEFAZ authorizes its item references without the RTC,
   // and this ERP references every devolução per item (see
-  // `violacoesDaReferenciaDaDevolucao`). So is a crédito that goes out without
-  // the RTC: 06 MUST reference its items (1038), and 03/04 have their own 1042.
+  // `violacoesDaReferenciaDaDevolucao`). So is a nota that goes out without the
+  // RTC: crédito 06 and débito 09 MUST reference their items (1038), and crédito
+  // 03/04 have their own 1042.
   const devolucao = e.finNFe === FIN_NFE_OPERACAO.devolucao;
   if (!e.emitRtc && !devolucao && !notaAjusteDispensaRtc(e)) {
     out.push(violacao(REGRA_DOCUMENTO.refItemSemReformaTributaria, null));
   }
   if (e.chNFeReferenciadas.length > 0) out.push(violacao(REGRA_DOCUMENTO.refItemComRefNota, null));
   // VC02-07 — except crédito 06, which references the returned items (VC02-10).
-  if (e.finNFe === FIN_NFE_OPERACAO.credito && !retornoParcial) {
+  if (e.finNFe === FIN_NFE_OPERACAO.credito && !creditoRetornoParcial) {
     out.push(violacao(REGRA_DOCUMENTO.refItemEmNotaDeCredito, null));
   }
+
+  // VC02-40 (v1.60): which notas may not reference an NFC-e / CF-e by item.
+  const recusaModelo65e59 =
+    e.tpNF === '1' &&
+    !devolucao &&
+    e.finNFe !== FIN_NFE_OPERACAO.complementar &&
+    !debitoNaoProcessado &&
+    !debitoMultaJuros;
 
   const vistos = new Set<string>();
   const chavesValidas = new Set<string>();
@@ -882,6 +931,12 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
     const chaveOk = chaveAcessoValida(chaveAcesso);
     if (!chaveOk) out.push(violacao(REGRA_DOCUMENTO.refItemChaveInvalida, item.nItem));
     else chavesValidas.add(chaveAcesso);
+    if (chaveOk && recusaModelo65e59) {
+      const mod = decomporChaveAcesso(chaveAcesso)?.mod;
+      if (mod === '65' || mod === '59') {
+        out.push(violacao(REGRA_DOCUMENTO.refItemModeloInvalido, item.nItem));
+      }
+    }
 
     if (debitoNaoProcessado) {
       // VC03-10 forbids it; VC03-20 (1048) exempts exactly this tipo.
