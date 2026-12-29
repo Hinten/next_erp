@@ -203,7 +203,11 @@ describe('which contas get a card', () => {
     montar();
     await waitFor(() => expect(temCartao()).toBe(true));
     h.lerContas = () => Promise.reject(new FirebaseError('unavailable', 'offline'));
-    await act(() => qc.refetchQueries({ queryKey: ['integracoes'] }));
+    // One more timer than the read itself: that is when its end reaches the screen.
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: ['integracoes'] });
+      await new Promise((pronto) => setTimeout(pronto, 0));
+    });
     expect(qc.getQueryState(['integracoes'])?.status).toBe('error');
     expect(temCartao()).toBe(true);
     expect(abas()).toEqual(['Loja Exemplo', 'Loja Dois']);

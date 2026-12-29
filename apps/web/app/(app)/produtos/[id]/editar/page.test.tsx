@@ -100,6 +100,8 @@ const h = vi.hoisted(() => ({
   filhos: [] as { id: string; data: Record<string, unknown> }[],
   /** Whether that children answer came from the browser's cache. */
   filhosDoCache: false,
+  /** That answer as last given: one object until it changes, as the hook keeps it. */
+  snapDosFilhos: null as { data: unknown; fromCache: boolean } | null,
   /** One instance each, as in the app: a new one per render would rebuild every memo. */
   vazio: [] as never[],
   storage: {},
@@ -135,9 +137,10 @@ vi.mock('@/lib/firebase/client', () => ({
 }));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
-  useSnapshot: (q: Query | null) => ({
-    data:
-      q && queryEqual(q, consultaDosFilhos())
+  useSnapshot: (q: Query | null) => {
+    const filhos = q !== null && queryEqual(q, consultaDosFilhos());
+    const snap = {
+      data: filhos
         ? h.filhos
         : q &&
             queryEqual(
@@ -146,10 +149,16 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
             )
           ? h.parentChildren
           : h.vazio,
-    loading: false,
-    error: undefined,
-    fromCache: q !== null && queryEqual(q, consultaDosFilhos()) && h.filhosDoCache,
-  }),
+      loading: false,
+      error: undefined,
+      fromCache: filhos && h.filhosDoCache,
+    };
+    if (!filhos) return snap;
+    const antes = h.snapDosFilhos;
+    if (antes?.data === snap.data && antes.fromCache === snap.fromCache) return antes;
+    h.snapDosFilhos = snap;
+    return snap;
+  },
   useDocSnapshot: (ref: { path: string } | null): Snap => {
     const data = ref ? h.docs.get(ref.path) : undefined;
     return {
@@ -479,12 +488,12 @@ describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
     const atualizar = montar();
     expect(abaLi()?.produto).toBeUndefined();
     h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa', sku: 'SKU-A' });
+    // The same document, still in hand while the hook waits for another one.
     h.carregandoDoc = true;
     atualizar();
     expect(abaLi()?.produto).toBeUndefined();
-    h.carregandoDoc = false;
-    atualizar();
-    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa', sku: 'SKU-A' });
   });
 });
 
