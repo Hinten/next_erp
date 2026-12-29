@@ -110,6 +110,7 @@ re-readable source).
 | `references/eventos.md` | cancelamento, carta de correção, inutilização |
 | `references/danfe.md` | DANFE render (retrato/paisagem/simplificado) + ZPL2 label |
 | `references/rtc-ibs-cbs-is.md` | RTC: Grupo UB, W03, cClassTrib, novos eventos |
+| `references/simples-ibs-cbs.md` | IBS/CBS of a Simples Nacional filial (CRT 1): `cAtivSN`, `gTribSN`, rates, deadlines of 2027 |
 | `references/homologacao.md` | homologação (tpAmb=2) testing rules |
 | `references/leiaute.md` | infNFe field groups + XML formatting rules |
 | `references/codegen.md` | re-running the XSD → TypeScript generator |

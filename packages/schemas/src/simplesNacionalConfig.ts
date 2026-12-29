@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { dataCivilSchema, millisSinceEpoch } from './shared/datetime';
+import { C_ATIV_SN, cAtivSNSchema } from './simplesNacional/cAtivSN';
 import type { CollectionMetadata } from './types';
 
 // Mirror `PERM.fiscal` (byte 9, bits 72-74) from @delfrance/auth.
@@ -29,7 +30,7 @@ export const ANEXO_SIMPLES_LABELS: Record<AnexoSimplesWire, string> = {
 
 /** Por que uma apuração não virou alíquota vigente. */
 export const APURACAO_ESTADO = {
-  /** Publicada: é a alíquota que a emissão vai carimbar. */
+  /** Publicada em `aliquotaEfetiva`, para conferência — a NF-e leva a `aliquotaDeclarada`. */
   vigente: 'vigente',
   /** Havia notas ilegíveis na janela — a RBT12 está incompleta. */
   incompleta: 'incompleta',
@@ -65,8 +66,9 @@ const competenciaSchema = z
  *
  * ## Dois grupos de campos, dois escritores
  *
- * Os campos HUMANOS (`anexo`, `aliquotaDeclarada`, `recalculoAutomatico`) são
- * editados na aba da filial. Os campos CALCULADOS têm um escritor só — o runner
+ * Os campos HUMANOS (`anexo`, `aliquotaDeclarada` e a competência dela,
+ * `recalculoAutomatico`, `enviarIbsCbsNaNfe`, `cAtivSN`) são editados na aba da
+ * filial. Os campos CALCULADOS têm um escritor só — o runner
  * mensal — e ninguém mais os escreve.
  *
  * ⚠️ **A RBT12 consolida por CNPJ, não por filial.** A Receita apura o Simples
@@ -82,8 +84,9 @@ export const simplesNacionalConfigSchema = z.object({
   anexo: anexoSimplesSchema.default(ANEXO_SIMPLES.comercio).describe('Anexo'),
   /**
    * Alíquota efetiva informada pela contabilidade, como FRAÇÃO (0.06728 =
-   * 6,728%). Serve de fallback quando não há 12 meses de histórico apurável, e
-   * de conferência contra o valor calculado.
+   * 6,728%). É a ÚNICA que a NF-e leva (`resolverIbsCbsSimples`): o PGDAS-D da
+   * contabilidade prevalece sobre a nota, e o runner só soma as notas que estão
+   * neste ERP. A calculada ({@link aliquotaEfetiva}) serve para conferir esta.
    */
   aliquotaDeclarada: z
     .number()
@@ -93,16 +96,42 @@ export const simplesNacionalConfigSchema = z.object({
     .default(null)
     .describe('Alíquota informada'),
   /**
+   * The month (`YYYY-MM`) {@link aliquotaDeclarada} belongs to. The NF-e must
+   * show the effective rate of the month of the sale (CGSN 140 art. 60), so the
+   * tab warns when this is an older month. It never stops an emission: the
+   * PGDAS-D prevails over the note (art. 38-A §2-A). `null` = never stated, as
+   * on every document written before this field existed.
+   */
+  competenciaAliquotaDeclarada: competenciaSchema
+    .nullable()
+    .default(null)
+    .describe('Mês da alíquota informada'),
+  /**
    * Autoriza o runner a PUBLICAR o que calculou. Desligado, ele ainda apura e
    * registra tudo — só não promove a alíquota vigente. Ligar isto é uma decisão
-   * do humano que responde pela apuração.
+   * do humano que responde pela apuração, e não muda o que a NF-e leva.
    */
   recalculoAutomatico: z.boolean().default(false).describe('Recalcular automaticamente'),
+  /**
+   * Send the IBS/CBS of the Simples Nacional on the NF-e (NT 2026.005): the
+   * activity code and `gTribSN` on every item, plus their totals. Required by
+   * law from 01/03/2027 for a CRT 1 filial outside the regular IBS/CBS regime.
+   *
+   * Off = the XML is byte-identical to before the field existed. It is NOT
+   * `nfeConfig.emitirReformaTributaria`, which sends `gIBSCBS` — a group this
+   * filial must not send; `resolverIbsCbsSimples` refuses the two together.
+   */
+  enviarIbsCbsNaNfe: z.boolean().default(false).describe('Enviar IBS/CBS do Simples na NF-e'),
+  /** `prod/cAtivSN` of every item (NT 2026.005), unless the operação overrides it. */
+  cAtivSN: cAtivSNSchema.default(C_ATIV_SN.mercadoriaAnexoI).describe('Código de atividade'),
 
   // ── Calculado (escritor único: o runner mensal) ─────────────────────────
   /** Receita bruta dos 12 meses anteriores, consolidada por raiz de CNPJ. */
   rbt12: z.number().nullable().default(null),
-  /** Alíquota efetiva vigente, como fração. `null` até a primeira apuração. */
+  /**
+   * Alíquota efetiva que o runner publicou, como fração — não vai na NF-e, ver
+   * `aliquotaDeclarada`. `null` até a primeira apuração.
+   */
   aliquotaEfetiva: z.number().nullable().default(null),
   /** Faixa 1..6 correspondente à `rbt12`. */
   faixa: z.number().int().min(1).max(6).nullable().default(null),

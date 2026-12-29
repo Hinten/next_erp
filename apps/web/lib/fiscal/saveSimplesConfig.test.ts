@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ANEXO_SIMPLES, type SimplesNacionalConfig } from '@delfrance/schemas';
+import { ANEXO_SIMPLES, C_ATIV_SN, type SimplesNacionalConfig } from '@delfrance/schemas';
 
 import {
   SimplesConfigConflictError,
@@ -15,7 +15,10 @@ function cfg(over: Partial<SimplesNacionalConfig> = {}): SimplesNacionalConfig {
   return {
     anexo: ANEXO_SIMPLES.comercio,
     aliquotaDeclarada: null,
+    competenciaAliquotaDeclarada: null,
     recalculoAutomatico: false,
+    enviarIbsCbsNaNfe: false,
+    cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
     rbt12: 500_000,
     aliquotaEfetiva: 0.06728,
     faixa: 3,
