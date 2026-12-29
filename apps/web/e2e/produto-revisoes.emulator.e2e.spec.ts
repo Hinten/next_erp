@@ -1,11 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { getAuth } from 'firebase-admin/auth';
-import { ensureTestUser, getApp, grantAllPerms } from '@delfrance/test-fixtures';
+import { cleanupAccessTestActor, createAccessTestActor } from '@delfrance/test-fixtures';
 import { mlUptinPreview, UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import type { Proposal } from '../lib/erp-mcp/console';
 import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
 import { captureAuthenticatedState } from './global-setup';
+
+// Only superusers see the review screens. Sending to Mercado Livre also requires a
+// recent login, and the run-wide session may already be several minutes old.
+test.use({
+  storageState: async ({ browser, baseURL }, provide) => {
+    readEmulatorAccessConfig();
+    if (!baseURL) throw new Error('Missing Playwright baseURL');
+    const email = 'e2e-user-review-' + randomUUID() + '@example.com';
+    const password = randomUUID();
+    const actor = await createAccessTestActor(email, password);
+    try {
+      await provide(await captureAuthenticatedState(browser, baseURL, email, password));
+    } finally {
+      await cleanupAccessTestActor(actor);
+    }
+  },
+});
 
 test('keeps a blocked catalog change unapplied and returns the exact revision for corrections', async ({
   page,
@@ -26,7 +42,7 @@ test('keeps a blocked catalog change unapplied and returns the exact revision fo
     links: [],
   };
   const actions: unknown[] = [];
-  // Exercise the browser-to-callable wire without granting the emulator user access to MCP.
+  // Exercise the browser-to-callable wire. The MCP functions themselves never run here.
   await page.route('**/erpMcpConsole', async (route) => {
     const request = route.request();
     const { data } = request.postDataJSON() as { data: { action: string; comment?: string } };
@@ -57,24 +73,6 @@ test('keeps a blocked catalog change unapplied and returns the exact revision fo
 });
 
 test.describe('Revisões do Mercado Livre', () => {
-  // Sending to Mercado Livre requires a recent login (approving does not). The run-wide
-  // session may already be several minutes old.
-  test.use({
-    storageState: async ({ browser, baseURL }, provide) => {
-      readEmulatorAccessConfig();
-      if (!baseURL) throw new Error('Missing Playwright baseURL');
-      const email = 'e2e-user-review-' + randomUUID() + '@example.com';
-      const password = randomUUID();
-      const { uid } = await ensureTestUser(email, password);
-      try {
-        await grantAllPerms(email, { extraClaims: { grupoEconomico: 'seed' } });
-        await provide(await captureAuthenticatedState(browser, baseURL, email, password));
-      } finally {
-        await getAuth(getApp()).deleteUser(uid);
-      }
-    },
-  });
-
   // The ERP never calls the MCP tools on behalf of the reviewer. Model the result
   // of avaliar_migracao_uptin and the subsequent preparar_migracao_uptin proposal.
   function uptinProposal(bloqueios: string[] = []): Proposal {

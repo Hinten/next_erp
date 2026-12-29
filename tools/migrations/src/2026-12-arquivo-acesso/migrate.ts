@@ -99,7 +99,10 @@ import {
  *
  * ---- The log. Its first row names the project the run read
  * (`LINHA_DE_PROJETO`). `--revert` refuses a log written for another project:
- * ids are content hashes, so the same id can exist in two projects.
+ * ids are content hashes, so the same id can exist in two projects. Its
+ * `change` rows are the stamps the run SAW land, and `--revert` undoes those
+ * only: a stamp whose acknowledgement was lost has no `change` row (see the
+ * logging block in `runArquivoAcesso`, and the runbook's Rollback section).
  */
 
 const TAG = '[arquivo-acesso]';
@@ -167,7 +170,8 @@ export function separarRevert(argv: readonly string[]): {
 }
 
 /**
- * Read the log `--revert` names and list the documents that run stamped.
+ * Read the log `--revert` names and list the documents that run logged as
+ * stamped.
  * Refuses a dry-run log: it lists what a run WOULD stamp, and undoing that
  * would remove stamps another run wrote. Refuses a log written for a project
  * other than `projectId`; a log that names no project is read, with a warning.
@@ -543,7 +547,14 @@ export function runArquivoAcesso(
         }),
       );
       // Log in INPUT order once every started write has settled, THEN rethrow —
-      // so the JSONL holds exactly the stamps that landed before a fault.
+      // so the JSONL holds every stamp this run SAW land before a fault.
+      // ⚠️ That is not every stamp that landed. A commit whose acknowledgement
+      // was lost leaves the stamp in the database with no `change` row: a
+      // `reclassificado:ja-marcado` skip when the SDK's own retry met the stale
+      // `lastUpdateTime` (code 9) and the re-read found the stamp, or no row at
+      // all when the write was rejected. On the last attempt there is no
+      // re-read, so that skip is `changed-since-read` instead. `--revert` reads
+      // `change` rows only.
       carimbos.forEach((c, i) => {
         const r = resultados[i];
         if (r === undefined || r.status === 'rejected') return;

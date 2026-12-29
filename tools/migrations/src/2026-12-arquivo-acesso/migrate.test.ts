@@ -13,7 +13,7 @@ import {
   runRevert,
   separarRevert,
 } from './migrate';
-import { ARQUIVO_CAMPOS, DONO_CAMPOS, TENTATIVAS } from './transform';
+import { ARQUIVO_CAMPOS, DONO_CAMPOS, lerCarimbosDoLog, TENTATIVAS } from './transform';
 
 /**
  * The walks, the guarded stamp and `--revert`, driven against an in-memory
@@ -885,6 +885,31 @@ describe('arquivo-acesso: a lost precondition', () => {
     await runArquivoAcesso(calado)(ctx);
     expect(f.updates.filter((u) => u.path === alvo)).toHaveLength(1);
     expect(pulos(lines, 'reclassificado:ja-marcado').map((l) => l.path)).toEqual([alvo]);
+  });
+
+  it('documented limit: a stamp that lands while its update reports code 9 is a skip row, not in the stamp list', async () => {
+    const f = fakeDb(corpus());
+    // The commit lands and the caller is told the precondition failed: how the
+    // SDK's own retry of a commit whose acknowledgement was lost ends.
+    f.antesDeGravar.set(alvo, [
+      () => {
+        const doc = f.docs.get(alvo)!;
+        doc.data.acesso = 'mensagem';
+        doc.versao += 1;
+      },
+    ]);
+    f.erros.set(alvo, [code(9)]);
+    const { ctx, lines } = ctxFor(f.db, true);
+    await runArquivoAcesso(calado)(ctx);
+
+    // This run's own stamp is in the database, and its row is a skip.
+    expect(f.docs.get(alvo)?.data.acesso).toBe('mensagem');
+    expect(pulos(lines, 'reclassificado:ja-marcado').map((l) => l.path)).toEqual([alvo]);
+    // So the list `--revert` reads leaves it out. ⚠️ NEAR-MISS: the stamp of
+    // the same run that was acknowledged IS listed.
+    const { ids } = lerCarimbosDoLog(lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+    expect(ids).not.toContain(H('e'));
+    expect(ids).toEqual([H('f')]);
   });
 
   it('a record that vanished is skipped and NEVER recreated', async () => {

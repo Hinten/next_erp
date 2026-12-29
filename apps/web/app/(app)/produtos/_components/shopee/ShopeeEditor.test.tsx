@@ -21,6 +21,8 @@ import {
   anuncioShopeeVivo,
   chaveAvisoReceitaKitShopee,
   estadoPublicacaoRascunhoShopee,
+  MOTIVO_RECRIACAO_SHOPEE,
+  PRECO_NA_RECRIACAO_SHOPEE,
   type AtributoDto,
   type AtributoInfoDto,
   type EstadoPublicacaoRascunhoShopee,
@@ -30,6 +32,7 @@ import { formatReais } from '@delfrance/core/money';
 import {
   ShopeeClientHttpError,
   ShopeeClientNetworkError,
+  ShopeeRecriacaoPendenteError,
   ShopeeClientRespostaInvalidaError,
   createShopeeClient,
   type ShopeeClient,
@@ -126,6 +129,7 @@ import type {
   PropsDoFormularioShopee,
   RascunhoShopeeProps,
 } from './RascunhoShopee';
+import { TITULO_RECRIAR_VARIACOES_SHOPEE } from './RecriarVariacoesShopeeModal';
 import type { ConflitoRascunhoShopeeModalProps } from './ConflitoRascunhoShopeeModal';
 import type { DesfechoAcaoShopeeProps } from './DesfechoAcaoShopee';
 import type { AcoesShopee } from './AcoesAnuncioShopee';
@@ -9155,6 +9159,53 @@ describe('ShopeeEditor — a PUBLISHED listing’s edit form (PR3)', () => {
     expect(botao('L-pub', 'Republicar').hasAttribute('disabled')).toBe(false);
     act(() => desfechoDe('L-pub').acoes.republicar('int-1', 'L-pub'));
     await waitFor(() => expect(publicar).toHaveBeenCalledTimes(2));
+  });
+
+  it('Republicar that would re-create the variations opens the confirmation, with no outcome; confirming re-sends it signed — and «Cancelar» sends nothing', async () => {
+    comEscrita();
+    const pendente = new ShopeeRecriacaoPendenteError('Confirme.', 409, {
+      code: 'SHOPEE_RECRIAR_VARIACOES',
+      motivo: MOTIVO_RECRIACAO_SHOPEE.confirmar,
+      assinatura: 'a1b2',
+      tiersAntes: ['Tamanho'],
+      tiersDepois: ['Tamanho', 'Cor'],
+      pausaDuranteATroca: false,
+      maxQuedaPct: 50,
+      variacoes: [
+        {
+          produtoId: 'f-1',
+          antes: { nome: 'P', preco: 60, estoque: 1 },
+          depois: { nome: 'P / Verde', preco: 50, estoque: 1 },
+          preco: PRECO_NA_RECRIACAO_SHOPEE.autorizar,
+        },
+      ],
+    });
+    const publicar = vi
+      .fn<ShopeeClient['publicar']>()
+      .mockRejectedValueOnce(pendente)
+      .mockRejectedValueOnce(pendente)
+      .mockResolvedValueOnce(ITEM_REPUBLICADO);
+    h.client = shopeeClientFalso({ publicar });
+    h.links = [link('L-pub')];
+    renderEditor();
+    const alvo = { integracaoId: 'int-1', produtoId: 'prod-1', linkDocId: 'L-pub' };
+    const naTela = async () =>
+      within(await screen.findByRole('dialog', { name: TITULO_RECRIAR_VARIACOES_SHOPEE }));
+
+    fireEvent.click(botao('L-pub', 'Republicar'));
+    fireEvent.click((await naTela()).getByRole('button', { name: 'Cancelar' }));
+    expect(publicar.mock.calls).toEqual([[alvo]]);
+    expect(h.desfechos.has('L-pub')).toBe(false);
+
+    fireEvent.click(botao('L-pub', 'Republicar'));
+    const dialogo = await naTela();
+    fireEvent.click(dialogo.getByRole('checkbox', { name: 'Permitir baixar preços' }));
+    fireEvent.click(dialogo.getByRole('button', { name: 'Recriar variações' }));
+    await waitFor(() => expect(desfechoDe('L-pub').desfecho.tipo).toBe('publicado'));
+    expect(publicar.mock.calls.slice(1)).toEqual([
+      [alvo],
+      [{ ...alvo, confirmarRecriarVariacoes: 'a1b2', baixarPreco: true }],
+    ]);
   });
 
   it('the «Alterações não enviadas» badge reads `edicaoErpPendenteEm` > 0 — NEAR-MISS: 0 or absent shows none', () => {

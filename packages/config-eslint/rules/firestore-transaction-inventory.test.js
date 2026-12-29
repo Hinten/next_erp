@@ -203,6 +203,8 @@ const INVENTARIO = {
   // grouping is what an auditor skims, so the failure that costs is a class-B
   // guard sitting in the A block where a re-check never looks; over-inclusion
   // costs only a re-read.
+  'tools/migrations/src/2026-12-shopee-variacoes-duplicadas/migrate.ts':
+    'B — `apagarSeForaDeKits` deletes documents that were read and judged OUTSIDE. Two guards, both tier 1: every `tx.delete` carries the `lastUpdateTime` it was judged from, so a sale or an edit in between fails the whole delete; and the kits, which are OTHER documents no such precondition covers, are queried again through `tx.get` (`componentesKitKeys array-contains`), so a kit saved meanwhile either shows up and refuses the run, or conflicts and the retry sees it. Orders are not in the transaction on purpose (the read is every recent order): they are read again after the commit and one that slipped in is printed. The callback writes no log line; the refusal is logged from the RETURNED ids.',
   'apps/functions/src/estoques/sincronizarEstoquePedido.ts':
     'MIXED. `:707` is class A — it re-extracts the pedido from its own `tx.get` and plans from that, so an OCC retry re-derives; the estoque deltas go through `tx.getAll` + `Math.max(stored, agora)` in `aplicarPlano`. `:997` is class **B** — the plano comes from the DELETED pedido’s `before` snapshot — guarded by re-reading the pedido and bailing if it reappeared, over tier-0 deltas.',
   'apps/whatsapp/lib/whatsapp/credentialStore.ts':
