@@ -130,7 +130,7 @@ describe('buildEnvioPrecoCsv', () => {
     });
 
     expect(csv).toContain('RELATORIO INCOMPLETO');
-    expect(csv).toContain('42 anúncios não foram tentados');
+    expect(csv).toContain('; ao menos 42 anúncios não foram tentados');
   });
 
   it('⚠️ says nothing of the sort on a complete run', () => {

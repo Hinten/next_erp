@@ -142,6 +142,8 @@ describe('buildEnvioPrecoCsv over a Shopee page (#1529)', () => {
     expect(csv).toContain('Preços enviados: 31');
     expect(csv).toContain('Preços pulados: 2');
     expect(csv).toContain('Falhas: 0');
-    expect(csv).toContain('o envio terminou em ""failed""; 7 anúncios não foram tentados.');
+    expect(csv).toContain(
+      'o envio terminou em ""failed""; ao menos 7 anúncios não foram tentados.',
+    );
   });
 });

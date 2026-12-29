@@ -207,7 +207,9 @@ function trailer(
       csvRow([
         `RELATORIO INCOMPLETO — o envio terminou em "${resumo.status}"` +
           (resumo.filaRestante > 0
-            ? `; ${String(resumo.filaRestante)} anúncios não foram tentados.`
+            ? // "ao menos": the queue holds one planned page, so a run stopped while
+              // planning leaves listings this number never saw.
+              `; ao menos ${String(resumo.filaRestante)} anúncios não foram tentados.`
             : '.'),
       ]),
     );
