@@ -2282,6 +2282,15 @@ describe('a loop over literal names', () => {
     'for b in main claude/a; do echo; done; for b in production claude/b; do echo; done; git push origin "$b"',
     'for b in main production; do b=claude/x; done; git push origin "$b"',
     'eval "for b in main claude/a; do echo; done"; git push origin "$b"',
+    // A `break` leaves the loop it stands in, and no loop of another shell.
+    'for b in main claude/task; do while read l; do break; done < f; done; git push origin "$b"',
+    'for b in main claude/task; do while read l; do break 1; done; done; git push origin "$b"',
+    'for b in main claude/task; do for c in 1 2; do continue 2; done; done; git push origin "$b"',
+    'for b in main claude/task; do [ -f x ] || continue 1; echo "$b"; done; git push origin "$b"',
+    "for b in main claude/task; do bash -c 'while true; do break; done'; done; git push origin \"$b\"",
+    'for b in main claude/task; do x=$(for i in 1 2; do break 2; done); done; git push origin "$b"',
+    'for b in main claude/task; do echo "break" | bash; done; git push origin "$b"',
+    "for b in main claude/task; do bash <<'EOF'\nbreak\nEOF\ndone; git push origin \"$b\"",
   ]) {
     it(`allows ${JSON.stringify(command)}: the loop ends on a task branch`, () =>
       deepStrictEqual(run(command), null));
@@ -2313,6 +2322,11 @@ describe('a loop over literal names', () => {
     ],
     // `break 2` leaves the loop around the one it stands in.
     ['for b in main claude/task; do while read l; do break 2; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do while read l; do break $n; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do while read l; do break 0; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do for c in 1 2; do continue 3; done; done; git push origin "$b"', 'main'],
+    ['for a in 1 2; do for c in 1 2; do for b in main claude/task; do continue 2; done; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do case $b in main) break;; esac; done; git push origin "$b"', 'main'],
   ]) {
     it(`blocks ${JSON.stringify(command)}`, () =>
       match(run(command), new RegExp(`Direct pushes to \`${branch}\``)));

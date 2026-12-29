@@ -846,8 +846,18 @@ function followLoops(tokens, context) {
         ? { key, names, settled: Object.assign(settled, { assigned: names.assigned }), left: false }
         : null,
     );
-  } else if (words[0] === 'break' || (words[0] === 'continue' && words.length > 1)) {
-    for (const loop of open) if (loop && loop !== CASE) loop.left = true;
+  } else if (words[0] === 'break' || words[0] === 'continue') {
+    // `break` leaves the loop it stands in, `break 2` the one around it too;
+    // `continue 2` leaves one loop and goes on with the second. A count that
+    // is no positive number, or that the shell still expands, may leave all.
+    const one = words.length === 1 || words[1] === '1';
+    const count = one ? 1 : /^[1-9]\d*$/.test(words[1]) ? Number(words[1]) : Infinity;
+    let leaving = words[0] === 'break' ? count : count - 1;
+    for (let index = open.length - 1; index >= 0 && leaving > 0; index--) {
+      if (open[index] === CASE) continue;
+      if (open[index]) open[index].left = true;
+      leaving--;
+    }
   } else if (words[0] === 'case') open.push(CASE);
   else if (words[0] === 'esac') {
     if (open.includes(CASE)) open.splice(open.lastIndexOf(CASE));
@@ -1588,7 +1598,8 @@ function nestedShellInput(words, name, shell, heredocs) {
  * directory it is in (with `previous` and `stack` for `cd -` and `popd`);
  * `moves`, what the last `git checkout` / `git switch` in each working tree
  * did to its checked-out branch; `variables`, the ones it set to a value that
- * can be read; `heredocs`, the heredoc bodies taken out of its text; and
+ * can be read; `loops`, the POSIX loops and `case` blocks that are open (see
+ * `followLoops`); `heredocs`, the heredoc bodies taken out of its text; and
  * `handed`, how to take a text a nested shell is handed outside `-c` (a
  * script on standard input, a bare argument): with `counts`, a branch it
  * checks out is checked out for the commands after it; without, the text is
@@ -1610,6 +1621,9 @@ function dangerousCommand(command, context, dialect) {
     stack: [...context.stack],
     variables: new Map(context.variables),
   });
+  // A substitution and a nested shell are another process with loops of their
+  // own: a `break` or a `done` in there belongs to no loop of this line.
+  const apart = () => ({ ...inside(), loops: [] });
   const outside = [];
   // The command before this one, for what it sends down a pipe.
   let last = null;
@@ -1627,7 +1641,7 @@ function dangerousCommand(command, context, dialect) {
       continue;
     }
     for (const embedded of part.embedded) {
-      const reason = dangerousCommand(embedded, inside(), dialect);
+      const reason = dangerousCommand(embedded, apart(), dialect);
       if (reason) return reason;
     }
     if (awaiting && powershell && part.after.at(-1) === '(') awaiting(part.words);
@@ -1655,10 +1669,10 @@ function dangerousCommand(command, context, dialect) {
       const handed = [...bare, ...(input ?? []), ...(input ? piped : [])];
       if (handed.length > 0) context.handed.seen = true;
       const scripts = [
-        ...lines.map((text) => ({ text, nested: inside() })),
+        ...lines.map((text) => ({ text, nested: apart() })),
         ...handed.map((text) => ({
           text,
-          nested: context.handed.counts ? inside() : { ...inside(), moves: new Map(context.moves) },
+          nested: context.handed.counts ? apart() : { ...apart(), moves: new Map(context.moves) },
         })),
       ];
       for (const { text, nested } of scripts) {
