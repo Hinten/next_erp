@@ -117,7 +117,8 @@ export const simplesNacionalConfigSchema = z.object({
    * activity code and `gTribSN` on every item, plus their totals. Required by
    * law from 01/03/2027 for a CRT 1 filial outside the regular IBS/CBS regime.
    *
-   * Off = the XML is byte-identical to before the field existed. It is NOT
+   * Off = the XML is byte-identical to before the field existed — but the return
+   * of a sale that went out with it still copies that sale (§2.4). It is NOT
    * `nfeConfig.emitirReformaTributaria`, which sends `gIBSCBS` — a group this
    * filial must not send; `resolverIbsCbsSimples` refuses the two together.
    */

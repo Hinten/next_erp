@@ -21,6 +21,7 @@ import {
   RECUSA_ITEM_IBS_CBS_SIMPLES,
   RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS,
   aliquotaCabeNoAnexoI,
+  espelharIbsCbsSimples,
   ibsCbsSimplesDoItem,
   modoIbsCbsSimples,
   partilhaIbsCbsAnexoI,
@@ -352,4 +353,35 @@ it('every refusal has a sentence for the operator', () => {
   expect(Object.keys(RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS).sort()).toEqual(
     Object.values(RECUSA_ITEM_IBS_CBS_SIMPLES).sort(),
   );
+});
+
+describe('espelharIbsCbsSimples', () => {
+  const ORIGEM = {
+    cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+    CST: '000',
+    cClassTrib: '000001',
+    gTribSN: { pIBSSN: 0.0144, vIBSSN: 0.04, pCBSSN: 1.2954, vCBSSN: 3.89 },
+  };
+
+  it('a full return is the sale item itself', () => {
+    expect(espelharIbsCbsSimples(ORIGEM, 3, 3)).toEqual(ORIGEM);
+  });
+
+  it('a partial one keeps codes and rates, and takes its share of the values', () => {
+    expect(espelharIbsCbsSimples(ORIGEM, 3, 1)).toEqual({
+      ...ORIGEM,
+      gTribSN: { pIBSSN: 0.0144, vIBSSN: 0.01, pCBSSN: 1.2954, vCBSSN: 1.3 },
+    });
+  });
+
+  it('an item that is not taxed stays so', () => {
+    const isento = { ...ORIGEM, cAtivSN: C_ATIV_SN.naoTributavel, CST: '410', gTribSN: null };
+    expect(espelharIbsCbsSimples(isento, 3, 1)).toEqual(isento);
+  });
+
+  it('refuses a quantity that is not part of what was sold', () => {
+    expect(espelharIbsCbsSimples(ORIGEM, 3, 3.0001)).toBeNull();
+    expect(espelharIbsCbsSimples(ORIGEM, 3, 0)).toBeNull();
+    expect(espelharIbsCbsSimples(ORIGEM, 3, Number.NaN)).toBeNull();
+  });
 });
