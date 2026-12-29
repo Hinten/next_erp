@@ -1,6 +1,7 @@
 import { nowMicros } from '@delfrance/core/datetime';
 import { describe, expect, it } from 'vitest';
 import { arquivoMeta, arquivoSchema, filetypeFromMime, normalizeContentType } from './arquivo';
+import { ARQUIVO_ACESSO, ARQUIVO_ACESSO_FIELD } from './arquivoAcesso';
 
 describe('normalizeContentType', () => {
   it('strips params, trims and lowercases', () => {
@@ -181,11 +182,60 @@ describe('arquivoSchema', () => {
   });
 });
 
+describe('arquivoSchema — the server-only acesso marker', () => {
+  const base = { filetype: 'image', filename: 'abc.jpeg' };
+
+  it('keeps the marker a stored record carries, and accepts null', () => {
+    const stamped = arquivoSchema.parse({ ...base, [ARQUIVO_ACESSO_FIELD]: 'mensagem' });
+    expect(stamped.acesso).toBe(ARQUIVO_ACESSO.mensagem);
+    // A read-then-save round trip writes back what it read: the key survives a
+    // second parse, so a full overwrite of a stamped record does not remove it.
+    expect(arquivoSchema.parse(stamped).acesso).toBe(ARQUIVO_ACESSO.mensagem);
+    expect(arquivoSchema.parse({ ...base, acesso: null }).acesso).toBeNull();
+  });
+
+  // Every client writer full-parses its document without this key. `.optional()`
+  // keeps it ABSENT there; a `.default(null)` would make each of them store it.
+  it('leaves the key absent when the doc has none', () => {
+    expect(ARQUIVO_ACESSO_FIELD in arquivoSchema.parse(base)).toBe(false);
+  });
+
+  // Near-misses of the one accepted value: nothing is folded.
+  it.each([
+    ['another case', 'Mensagem'],
+    ['padded', 'mensagem '],
+    ['empty', ''],
+    ['a value the classifier does not know', 'publico'],
+    ['a boolean', true],
+    ['a number', 1],
+  ])('refuses a marker that is %s', (_label, value) => {
+    expect(arquivoSchema.safeParse({ ...base, [ARQUIVO_ACESSO_FIELD]: value }).success).toBe(false);
+  });
+});
+
 describe('arquivoMeta', () => {
   it('targets the arquivos collection with the new byte-80 perms', () => {
     expect(arquivoMeta.collectionPath).toBe('arquivos');
     expect(arquivoMeta.permissions.read).toBe(1n << 80n);
     expect(arquivoMeta.permissions.write).toBe(1n << 81n);
     expect(arquivoMeta.permissions.delete).toBe(1n << 82n);
+  });
+
+  // The generated read rule of `arquivos` depends on the marker, so the rules
+  // must refuse every client write of it. Pinned by name AND by value: a rename
+  // of the constant that forgets the meta would otherwise guard a dead key.
+  it('declares the acesso marker as the only server-owned field', () => {
+    expect(arquivoMeta.serverOwnedFields).toEqual([ARQUIVO_ACESSO_FIELD]);
+    expect(arquivoMeta.serverOwnedFields).toEqual(['acesso']);
+    // Near-miss: the fields a client does write stay out of the list.
+    for (const campo of ['filepath', 'filename', 'url', 'resizeState', 'uploadState']) {
+      expect(arquivoMeta.serverOwnedFields).not.toContain(campo);
+    }
+  });
+
+  it('the schema models every server-owned field', () => {
+    for (const campo of arquivoMeta.serverOwnedFields ?? []) {
+      expect(Object.keys(arquivoSchema.shape)).toContain(campo);
+    }
   });
 });

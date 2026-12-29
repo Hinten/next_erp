@@ -88,6 +88,60 @@ validator. Today there is one — `arquivos`, whose `filepath`/`filename` must b
 what the doc id implies (`src/writeGuards.ts` says why). Its behaviour suite is
 `test/arquivos.rules.test.ts`.
 
+## Read guards
+
+A collection's read permission is one claim bit. When WHICH documents a user may
+read depends on the document, the condition goes in `READ_GUARDS`
+(`src/registry.ts`): hand-written rules functions plus a `get` and a `list`
+condition. The generator then emits `allow get` and `allow list` in place of
+`allow read`, each as `isSuperUser() || (p(<read>) && <condition>)` — a read
+guard narrows the permission, so it sits INSIDE the super-user branch, unlike a
+validator or a write guard.
+
+- `get` may read `resource`. A get of a missing document is evaluated with
+  `resource == null`, so the condition must decide that case too.
+- `list` must be decidable from the request alone. Rules are not filters: a
+  list condition is judged for the query, not applied to each document it
+  returns, so one that depends on `resource` does not restrict which documents
+  come back. On Enterprise a pipeline read is judged by the `list` rule too,
+  even when it names its documents. `emitRules` throws on a `list` condition, or
+  a guard function, that mentions `resource`.
+- Firestore ORs every `allow` that matches a path, so a guarded collection must
+  have no second match block. `emitRules` throws on the two cases it can see: a
+  guarded subcollection that also emits a collection-group read, and a
+  hand-written extra block whose path names the guarded documents (the same
+  segments, or a recursive wildcard on the way to them). It cannot judge a block
+  that puts a single-segment wildcard where the collection has a name — the e2e
+  namespace block — because that depends on the block's own condition; for
+  `arquivos` that case is pinned by `src/generate.test.ts` (one match block on
+  the collection) and by the behaviour suite, which runs both rulesets.
+- A collection with no read guard emits the same bytes as before.
+
+Today there is one — `arquivos` (`src/readGuards.ts`): the file of a conversation
+needs the Mensagens read permission on top of the Arquivos one. Which records
+those are is `arquivoDeMensagem` in
+`packages/schemas/src/storage/arquivoAcesso.ts`. The rule takes every pattern
+and literal from that module's exported constants, so those cannot drift; the
+way they are COMBINED is written a second time in `src/readGuards.ts`, and is
+held to the TypeScript function by `src/generate.test.ts` (the exact text) and
+by the row-by-row table of the behaviour suite, which checks the classifier and
+the rule against one hand-written column. A change to the logic of
+`arquivoDeMensagem` therefore needs the same change in `src/readGuards.ts` and
+a table row that tells the two apart. A regex source passes through
+`rulesPatternFromJs` (`src/rulesRegex.ts`) on its way into a `matches()` call:
+it accepts only the subset RE2 and JavaScript read alike and throws on anything
+else. The classifier's server-only marker (`acesso`) is in
+`arquivoMeta.serverOwnedFields`, which is what keeps a client from writing the
+field the read rule depends on. Hand-written `storage.rules` applies the same
+pair of permissions to the objects those records anchor.
+
+Behaviour suite: `test/arquivos.rules.test.ts`, against both rulesets. It runs
+on the Standard-edition emulator of `firebase.rules.json`, where no pipeline
+executes. Pipeline reads are covered on the Enterprise-edition emulator of
+`firebase.e2e.json` instead, by
+`apps/web/e2e/arquivos-leitura.emulator.e2e.spec.ts` (the `E2E gate (emulator)`
+lane), through the real client SDK and Auth claims.
+
 ## Datetime fields
 
 Datetimes are epoch integers (#484), declared through `millisSinceEpoch()` /

@@ -7,6 +7,7 @@ import {
   AVISOS_LEITURA_MAX_LIDOS,
 } from '@delfrance/schemas';
 import { GRUPO_ECONOMICO_COLLECTION_PATH } from '@delfrance/core/tenant';
+import { ARQUIVO_MENSAGEM_READ_GUARD, type ReadGuard } from './readGuards';
 import { ARQUIVO_PATH_GUARD, type WriteGuard } from './writeGuards';
 
 /** Every schema-backed domain the generator emits match blocks for. */
@@ -33,6 +34,16 @@ export const VALIDATOR_WHITELIST: ReadonlySet<string> = new Set([
  */
 export const WRITE_GUARDS: ReadonlyMap<string, WriteGuard> = new Map([
   [ARQUIVOS_COLLECTION, ARQUIVO_PATH_GUARD],
+]);
+
+/**
+ * Hand-written read guards, by collectionPath — for a read that needs more than
+ * the collection's own read permission. Each one replaces that collection's
+ * `allow read` with a narrowed `allow get` and `allow list`, inside the su
+ * branch. See `readGuards.ts`.
+ */
+export const READ_GUARDS: ReadonlyMap<string, ReadGuard> = new Map([
+  [ARQUIVOS_COLLECTION, ARQUIVO_MENSAGEM_READ_GUARD],
 ]);
 
 /**

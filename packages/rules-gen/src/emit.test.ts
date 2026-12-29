@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import type { DomainSchema } from '@delfrance/schemas';
 import { resolvePermissions } from './claims-map';
-import { emitRules } from './emit';
+import { emitRules, operand } from './emit';
 
 function domain(
   collectionPath: string,
@@ -336,6 +336,222 @@ describe('emitRules', () => {
       expect(() => emitRules([owned], [], new Set(), new Map([['foo', guard]]))).toThrow(
         /cannot carry a write guard/,
       );
+    });
+  });
+
+  describe('read guards', () => {
+    const readGuard = {
+      functions: ['function restrito(id, res) {', "  return res != null && id == 'x';", '}'],
+      get: "p('d_produto', 1) || !restrito(docId, resource)",
+      list: "p('d_produto', 1)",
+    };
+    const semGuarda = (): string => emitRules([domain('foo'), domain('bar')], [], new Set());
+    const comGuarda = (guard = readGuard): string =>
+      emitRules(
+        [domain('foo'), domain('bar')],
+        [],
+        new Set(),
+        new Map(),
+        new Map([['foo', guard]]),
+      );
+
+    it('splits read into get and list, each narrowing the permission inside the super-user branch', () => {
+      const out = comGuarda();
+      expect(out).toContain(
+        'match /foo/{docId} {\n' +
+          "      allow get: if isSuperUser() || (p('d_cliente', 1) && (p('d_produto', 1) || !restrito(docId, resource)));\n" +
+          "      allow list: if isSuperUser() || (p('d_cliente', 1) && p('d_produto', 1));\n" +
+          "      allow create, update: if isSuperUser() || p('d_cliente', 2);\n",
+      );
+      expect(out).toContain(
+        "    function restrito(id, res) {\n      return res != null && id == 'x';\n    }",
+      );
+      // Near-miss: the guarded block has no plain `allow read` left beside the
+      // split, which Firestore would OR with it.
+      const foo = out.slice(out.indexOf('match /foo/{docId} {'));
+      expect(foo.slice(0, foo.indexOf('}'))).not.toContain('allow read');
+    });
+
+    it('leaves every collection without a guard byte-identical', () => {
+      const out = comGuarda();
+      // An empty map is the default: nothing changes at all.
+      expect(emitRules([domain('foo'), domain('bar')], [], new Set(), new Map(), new Map())).toBe(
+        semGuarda(),
+      );
+      // With a guard on `foo`, undoing exactly its own lines gives the unguarded
+      // output back — so `bar` and everything around it did not move.
+      const desfeito = out
+        .replace(
+          "\n    function restrito(id, res) {\n      return res != null && id == 'x';\n    }\n",
+          '',
+        )
+        .replace(
+          "      allow get: if isSuperUser() || (p('d_cliente', 1) && (p('d_produto', 1) || !restrito(docId, resource)));\n" +
+            "      allow list: if isSuperUser() || (p('d_cliente', 1) && p('d_produto', 1));\n",
+          "      allow read: if isSuperUser() || p('d_cliente', 1);\n",
+        );
+      expect(desfeito).toBe(semGuarda());
+      expect(out).not.toBe(semGuarda());
+    });
+
+    it('keeps the write side as it was, guards included', () => {
+      const writeGuard = { functions: [], create: 'g(docId)', update: 'h(docId)' };
+      const out = emitRules(
+        [domain('foo')],
+        [],
+        new Set(),
+        new Map([['foo', writeGuard]]),
+        new Map([['foo', readGuard]]),
+      );
+      expect(out).toContain("allow create: if (isSuperUser() || p('d_cliente', 2)) && g(docId);");
+      expect(out).toContain("allow update: if (isSuperUser() || p('d_cliente', 2)) && h(docId);");
+      expect(out).toContain("allow delete: if isSuperUser() || p('d_cliente', 4);");
+    });
+
+    it('guards the read of a serverOwned collection too', () => {
+      const owned: DomainSchema<z.ZodTypeAny> = {
+        schema: z.object({ nome: z.string() }),
+        meta: {
+          collectionPath: 'foo',
+          permissions: {
+            read: PERM.cliente.read,
+            write: PERM.cliente.write,
+            delete: PERM.cliente.delete,
+          },
+          serverOwned: true,
+        },
+      };
+      const out = emitRules([owned], [], new Set(), new Map(), new Map([['foo', readGuard]]));
+      expect(out).toContain(
+        "      allow list: if isSuperUser() || (p('d_cliente', 1) && p('d_produto', 1));\n" +
+          '      // Server-owned collection — Admin SDK only, no su bypass.\n' +
+          '      allow create, update, delete: if false;',
+      );
+      expect(out).not.toContain('allow read');
+    });
+
+    it('throws when a guard names no registered collection', () => {
+      expect(() =>
+        emitRules([domain('foo')], [], new Set(), new Map(), new Map([['fooo', readGuard]])),
+      ).toThrow(/read guard for 'fooo' names no registered collection/);
+    });
+
+    it('refuses a list condition that reads resource, directly or through a helper', () => {
+      expect(() => comGuarda({ ...readGuard, list: '!restrito(docId, resource)' })).toThrow(
+        /list condition must not read 'resource'/,
+      );
+      expect(() => comGuarda({ ...readGuard, list: 'resource.data.publico == true' })).toThrow(
+        /list condition must not read 'resource'/,
+      );
+      expect(() =>
+        comGuarda({
+          ...readGuard,
+          functions: ['function publico() {', '  return resource.data.publico == true;', '}'],
+          list: 'publico()',
+        }),
+      ).toThrow(/must take the document as a parameter/);
+      // Near-misses: `resource` in the GET condition is the whole point of the
+      // split; a comment line and a longer identifier are not the global.
+      expect(() => comGuarda()).not.toThrow();
+      expect(() =>
+        comGuarda({
+          ...readGuard,
+          functions: ['// reads the resource passed in', ...readGuard.functions],
+          list: 'resourceful()',
+        }),
+      ).not.toThrow();
+    });
+
+    it('refuses a guarded subcollection that also emits a collection-group read', () => {
+      const sub = (noCollectionGroupRead: boolean): DomainSchema<z.ZodTypeAny> => ({
+        schema: z.object({ nome: z.string() }),
+        meta: {
+          collectionPath: 'a/{aId}/leaf',
+          permissions: {
+            read: PERM.cliente.read,
+            write: PERM.cliente.write,
+            delete: PERM.cliente.delete,
+          },
+          noCollectionGroupRead,
+        },
+      });
+      const guards = new Map([['a/{aId}/leaf', readGuard]]);
+      expect(() => emitRules([sub(false)], [], new Set(), new Map(), guards)).toThrow(
+        /cannot emit a collection-group read/,
+      );
+      // Near-miss: with the group read opted out, the guard is the only rule.
+      const out = emitRules([sub(true)], [], new Set(), new Map(), guards);
+      expect(out).toContain('match /a/{aId}/leaf/{docId} {\n      allow get:');
+      expect(out).not.toContain('{path=**}');
+    });
+
+    it('refuses a hand-written extra block on the documents of a guarded collection', () => {
+      const sub: DomainSchema<z.ZodTypeAny> = {
+        schema: z.object({ nome: z.string() }),
+        meta: {
+          collectionPath: 'a/{aId}/leaf',
+          permissions: {
+            read: PERM.cliente.read,
+            write: PERM.cliente.write,
+            delete: PERM.cliente.delete,
+          },
+          noCollectionGroupRead: true,
+        },
+      };
+      const guards = new Map([
+        ['foo', readGuard],
+        ['a/{aId}/leaf', readGuard],
+      ]);
+      const com = (path: string): string =>
+        emitRules(
+          [domain('foo'), domain('bar'), sub],
+          [{ path, body: ['allow read: if request.auth != null;'] }],
+          new Set(),
+          new Map(),
+          guards,
+        );
+      for (const path of [
+        'foo/{id}',
+        'foo/{rest=**}',
+        '{rest=**}',
+        'a/{x}/leaf/{id}',
+        'a/{x}/{rest=**}',
+      ]) {
+        expect(() => com(path), path).toThrow(/extra block .* reaches the read-guarded/);
+      }
+      // Near-misses: another collection, a longer name, a subcollection of the
+      // guarded documents, the parent document of a guarded subcollection, and a
+      // sibling leaf. A block that puts a single-segment wildcard where the
+      // guarded path has a name is judged by its own condition, not here.
+      for (const path of [
+        'bar/{id}',
+        'fooo/{id}',
+        'foo/{id}/sub/{subId}',
+        'a/{x}',
+        'a/{x}/other/{id}',
+        '{ns}/{document=**}',
+      ]) {
+        expect(() => com(path), path).not.toThrow();
+      }
+    });
+  });
+
+  describe('operand', () => {
+    it('leaves a single call bare', () => {
+      expect(operand("p('d_mensagem', 1)")).toBe("p('d_mensagem', 1)");
+      expect(operand('!restrito(docId, resource)')).toBe('!restrito(docId, resource)');
+      expect(operand('request.auth.token.get(d, 0)')).toBe('request.auth.token.get(d, 0)');
+    });
+
+    // Near-misses: anything that could regroup under `&&` gets its parentheses.
+    it.each([
+      ["p('d_a', 1) || p('d_b', 1)", "(p('d_a', 1) || p('d_b', 1))"],
+      ["p('d_a', 1) || !f(docId, resource)", "(p('d_a', 1) || !f(docId, resource))"],
+      ['a == b', '(a == b)'],
+      ['f(g(x))', '(f(g(x)))'],
+      ['f(x) && g(y)', '(f(x) && g(y))'],
+    ])('parenthesizes %s', (expr, expected) => {
+      expect(operand(expr)).toBe(expected);
     });
   });
 

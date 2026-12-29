@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { nowMicros } from '@delfrance/core/datetime';
 import { microsSinceEpoch } from '../shared/datetime';
 import type { CollectionMetadata } from '../types';
+import { ARQUIVO_ACESSO_FIELD, ARQUIVO_ACESSO_VALUES } from './arquivoAcesso';
 
 // Mirror `PERM.arquivo` from @delfrance/auth (byte 80); duplicated locally to
 // avoid a circular dep — same approach as cargo.ts / deposito.ts.
@@ -193,6 +194,14 @@ export const arquivoSchema = z
     // the repo's server-stamped shape, though the resize function never writes `null`.
     larguraPx: z.number().int().positive().nullable().optional().describe('Largura (px)'),
     alturaPx: z.number().int().positive().nullable().optional().describe('Altura (px)'),
+    // Server-only marker: `'mensagem'` classifies a record as the file of a
+    // conversation when neither its id nor its folder can (`arquivoAcesso.ts`).
+    // Listed in `arquivoMeta.serverOwnedFields`, so the generated rules refuse a
+    // client write that sets, changes or removes it; only the Admin SDK stamps
+    // it. `.optional()` keeps the key ABSENT through every client writer's full
+    // parse, which is what lets those writers pass the create rule and leaves a
+    // stamped record untouched on a read-then-save round trip.
+    [ARQUIVO_ACESSO_FIELD]: z.enum(ARQUIVO_ACESSO_VALUES).nullable().optional().describe('Acesso'),
   })
   .passthrough();
 
@@ -205,6 +214,9 @@ export const arquivoMeta: CollectionMetadata = {
     write: PERM_ARQUIVO_WRITE,
     delete: PERM_ARQUIVO_DELETE,
   },
+  // The read rule of this collection depends on the marker (the read guard in
+  // `packages/rules-gen/src/readGuards.ts`), so no client may write it.
+  serverOwnedFields: [ARQUIVO_ACESSO_FIELD],
 };
 
 export const arquivo = { schema: arquivoSchema, meta: arquivoMeta };

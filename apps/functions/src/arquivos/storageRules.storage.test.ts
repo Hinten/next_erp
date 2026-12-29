@@ -52,6 +52,9 @@ const MENSAGEM_ONLY = bits(PERM.mensagem.read, PERM.mensagem.write);
 const PRODUTO_EDITOR = bits(PERM.arquivo.read, PERM.arquivo.write, PERM.produto.write);
 const CHAT_OPERATOR = bits(PERM.arquivo.read, PERM.arquivo.write, PERM.mensagem.write);
 const ARQUIVO_READER = bits(PERM.arquivo.read);
+// The files of conversations need Mensagens read on top of Arquivos read.
+const MENSAGEM_MEDIA_READER = bits(PERM.arquivo.read, PERM.mensagem.read);
+const MENSAGEM_READER = bits(PERM.mensagem.read);
 
 /** A fresh content-addressed name: random bytes and their sha512 hex. */
 function content(size = 64): { bytes: Uint8Array; hash: string } {
@@ -396,20 +399,86 @@ describe.skipIf(!EMULATED)('storage.rules (emulator)', () => {
     });
   });
 
+  describe('the files of conversations — who may get', () => {
+    // One object per root the file-record classifier treats as a conversation:
+    // the composer's `chat/`, inbound `whatsapp/`, and both `mercado-livre/` shapes.
+    const paths = (): string[] => [
+      chatMediaPath(content().hash, 'pdf'),
+      whatsappMediaPath(`conta-${randomUUID()}`, `wamid-${randomUUID()}`),
+      `mercado-livre/conta-${randomUUID()}/packs/1/anexo.pdf`,
+      `mercado-livre/conta-${randomUUID()}/claims/1/anexo.pdf`,
+    ];
+
+    it('allows Arquivos read with Mensagens read, and the su claim alone', async () => {
+      for (const path of paths()) {
+        await seed(path);
+        await assertSucceeds(storageAs(MENSAGEM_MEDIA_READER).ref(path).getMetadata());
+        await assertSucceeds(storageAs(SUPER_USER).ref(path).getMetadata());
+      }
+    });
+
+    it('refuses either permission alone, another Mensagens action, and a signed-out client', async () => {
+      for (const path of paths()) {
+        await seed(path);
+        await assertFails(storageAs(ARQUIVO_READER).ref(path).getMetadata());
+        await assertFails(storageAs(MENSAGEM_READER).ref(path).getMetadata());
+        await assertFails(storageAs(MENSAGEM_ONLY).ref(path).getMetadata());
+        // Mensagens WRITE is not Mensagens read: this user uploads to chat/ and
+        // is refused the metadata read that follows.
+        await assertFails(storageAs(CHAT_OPERATOR).ref(path).getMetadata());
+        await assertFails(storageAs(PRODUTO_EDITOR).ref(path).getMetadata());
+        await assertFails(storageAs(SIGNED_OUT).ref(path).getMetadata());
+      }
+    });
+
+    // Near-miss: the catalogue roots still open with Arquivos read alone.
+    it('leaves the other roots on Arquivos read alone', async () => {
+      const produtoId = `p-${randomUUID()}`;
+      const { hash } = content();
+      for (const path of [
+        productOriginalPath(produtoId, hash, 'jpeg'),
+        productVideoPath(produtoId, hash, 'mp4'),
+        productAnexoPath(produtoId, hash, 'pdf'),
+        tabMediOriginalPath(`t-${randomUUID()}`, hash, 'jpeg'),
+        ownedDerivativePath('produtos', produtoId, hash, '200'),
+        mediaPath(content().hash, 'png'),
+      ]) {
+        await seed(path);
+        await assertSucceeds(storageAs(ARQUIVO_READER).ref(path).getMetadata());
+        await assertFails(storageAs(MENSAGEM_READER).ref(path).getMetadata());
+      }
+    });
+
+    it('lets nobody list or delete them', async () => {
+      const [chat, whatsapp] = paths();
+      if (!chat || !whatsapp) throw new RangeError('the path list lost its first rows');
+      await seed(chat);
+      await seed(whatsapp);
+      await assertFails(storageAs(SUPER_USER).ref(chat).delete());
+      await assertFails(storageAs(SUPER_USER).ref('chat').listAll());
+      await assertFails(storageAs(MENSAGEM_MEDIA_READER).ref(whatsapp).delete());
+      await assertFails(storageAs(MENSAGEM_MEDIA_READER).ref('whatsapp').listAll());
+    });
+  });
+
   describe('server-only paths', () => {
     it('refuses every client write, even a super user, but lets a reader get', async () => {
       const produtoId = `p-${randomUUID()}`;
       const { bytes, hash } = content();
-      const paths = [
-        ownedDerivativePath('produtos', produtoId, hash, '200'),
-        ownedDerivativePath('tabMedi', `t-${randomUUID()}`, hash, 'jpeg'),
-        whatsappMediaPath(`conta-${randomUUID()}`, `wamid-${randomUUID()}`),
-        `mercado-livre/conta-${randomUUID()}/packs/1/anexo.pdf`,
+      // [path, the claims its `get` needs]
+      const paths: Array<[string, Claims]> = [
+        [ownedDerivativePath('produtos', produtoId, hash, '200'), ARQUIVO_READER],
+        [ownedDerivativePath('tabMedi', `t-${randomUUID()}`, hash, 'jpeg'), ARQUIVO_READER],
+        [
+          whatsappMediaPath(`conta-${randomUUID()}`, `wamid-${randomUUID()}`),
+          MENSAGEM_MEDIA_READER,
+        ],
+        [`mercado-livre/conta-${randomUUID()}/packs/1/anexo.pdf`, MENSAGEM_MEDIA_READER],
       ];
-      for (const path of paths) {
+      for (const [path, reader] of paths) {
         await assertFails(put(SUPER_USER, path, bytes, 'image/jpeg', { arquivoId: 'x' }));
         await seed(path);
-        await assertSucceeds(storageAs(ARQUIVO_READER).ref(path).getMetadata());
+        await assertSucceeds(storageAs(reader).ref(path).getMetadata());
       }
     });
 
