@@ -264,11 +264,18 @@ function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaF
       continue;
     }
     const chaves = [...new Set([...igual.chaves, ...problema.chaves])];
-    // The text of an old answer says it is old: with one that still counts, that text is wrong.
-    const { comoCorrigir, falta, superado } = igual.superado ? problema : igual;
-    const atual = { ...comRespostas(igual, [problema]), comoCorrigir, falta, superado };
-    // The listings can be of two types, and each then marks what its own type has.
-    porId.set(problema.id, { ...atual, ...unirMarcasAmazon(igual, problema), chaves });
+    // Beside one that still counts, an old answer decides neither the level nor the text, which says
+    // that it is old.
+    const [atual, outra] = igual.superado ? [problema, igual] : [igual, problema];
+    const { comoCorrigir, falta, superado } = atual;
+    const nivel =
+      superado === outra.superado ? nivelMaisGraveAmazon(atual.nivel, outra.nivel) : atual.nivel;
+    porId.set(problema.id, {
+      ...comRespostas(igual, [problema]),
+      ...{ nivel, comoCorrigir, falta, superado, chaves },
+      // The listings can be of two types, and each then marks what its own type has.
+      ...unirMarcasAmazon(igual, problema),
+    });
   }
   return [...porId.values()];
 }
@@ -373,7 +380,8 @@ function comFaltasDaAmazon(
 /**
  * One list from every source, with each fault once:
  *
- * 1. rows with one `id` are one row, with the highest level and every answer of Amazon;
+ * 1. rows with one `id` are one row, with every answer of Amazon and the highest level, where an old
+ *    answer does not count beside one that still does;
  * 2. an unreadable value replaces the "fill in" rows of that field;
  * 3. a missing value of the theme replaces the validator's "fill in" of that attribute;
  * 4. what the produto lacks replaces what the validator says of the value computed from it, and a photo
