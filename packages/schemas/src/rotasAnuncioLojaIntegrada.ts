@@ -80,6 +80,9 @@ export const respostaAnuncioStatusLiSchema = z.object({
 export type RespostaAnuncioStatusLi = z.infer<typeof respostaAnuncioStatusLiSchema>;
 export type LinhaAnuncioStatusLi = RespostaAnuncioStatusLi['listings'][number];
 
+/** The `motivo` of a row whose start did not say what it did: a doubt, although its result failed. */
+export const MOTIVO_SEM_CONFIRMACAO_LI = 'sem-confirmacao';
+
 /** The most variations one `…/desvincular` request names; a whole family has no limit. */
 export const MAX_VARIACOES_DESVINCULAR_LI = 200;
 
