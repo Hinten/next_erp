@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import { CRT } from '../imposto/tribute';
-import { FIN_NFE_OPERACAO, TP_NF_CREDITO } from '../operacao';
-import { simplesNacionalConfigSchema } from '../simplesNacionalConfig';
-import { aliquotaEfetiva } from './aliquota';
+import {
+  FIN_NFE_OPERACAO,
+  TIPO_NFE,
+  TP_NF_CREDITO,
+  TP_NF_DEBITO,
+  type FinNFeOperacao,
+} from '../operacao';
+import { APURACAO_ESTADO, simplesNacionalConfigSchema } from '../simplesNacionalConfig';
+import { aliquotaEfetiva, sinalDe } from './aliquota';
 import { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema } from './cAtivSN';
 import {
   ALIQUOTA_EFETIVA_ANEXO_I,
@@ -117,6 +123,23 @@ describe('resolverIbsCbsSimples', () => {
     expect(resolver(over, ano, rtc)).toEqual({ tipo: 'recusado', motivos: [motivo] });
   });
 
+  it('states the informed rate, never the one the monthly job published', () => {
+    const publicada = (aliquotaDeclarada: number | null) =>
+      resolverIbsCbsSimples({
+        config: simplesNacionalConfigSchema.parse({
+          ...LIGADO,
+          aliquotaDeclarada,
+          rbt12: 1_000_000,
+          aliquotaEfetiva: 0.0845,
+          estadoApuracao: APURACAO_ESTADO.vigente,
+        }),
+        emitirReformaTributaria: false,
+        ano: 2027,
+      });
+    expect(publicada(0.04)).toMatchObject({ tipo: 'ligado', nota: { pCBSSN: 0.6132 } });
+    expect(publicada(null)).toEqual({ tipo: 'recusado', motivos: ['semAliquota'] });
+  });
+
   it('the top of band 5, or no revenue computed yet, is not band 6', () => {
     expect(resolver({ rbt12: 3_600_000 }).tipo).toBe('ligado');
     expect(resolver({ rbt12: null }).tipo).toBe('ligado');
@@ -166,23 +189,53 @@ describe('aliquotaCabeNoAnexoI — both edges, from both sides', () => {
 });
 
 describe('modoIbsCbsSimples', () => {
-  const modo = (finNFe: 1 | 2 | 3 | 4 | 5 | 6, tpNFCredito: '03' | '04' | '06' | null = null) =>
-    modoIbsCbsSimples({ finNFe, tpNFCredito });
+  const modo = (
+    finNFe: FinNFeOperacao,
+    over: Partial<Parameters<typeof modoIbsCbsSimples>[0]> = {},
+  ) =>
+    modoIbsCbsSimples({
+      tpNF: TIPO_NFE.saida,
+      finNFe,
+      tpNFCredito: null,
+      tpNFDebito: null,
+      ...over,
+    });
+  const ENTRADA = { tpNF: TIPO_NFE.entrada };
 
   it('a sale and a complementar are calculated', () => {
     expect(modo(FIN_NFE_OPERACAO.normal)).toBe(MODO_IBS_CBS_SIMPLES.calculado);
     expect(modo(FIN_NFE_OPERACAO.complementar)).toBe(MODO_IBS_CBS_SIMPLES.calculado);
   });
 
+  it('the same finalidades as an entrada are no sale: only code 90 may state them', () => {
+    for (const finNFe of [FIN_NFE_OPERACAO.normal, FIN_NFE_OPERACAO.complementar]) {
+      expect(modo(finNFe, ENTRADA)).toBe(MODO_IBS_CBS_SIMPLES.soComCodigo90);
+      // The revenue rule agrees: the Simples counts nothing of it.
+      expect(sinalDe(TIPO_NFE.entrada, finNFe)).toBe(0);
+    }
+  });
+
   it('a return and a refused delivery (crédito 03/06) copy the sale', () => {
-    expect(modo(FIN_NFE_OPERACAO.devolucao)).toBe(MODO_IBS_CBS_SIMPLES.espelho);
-    expect(modo(FIN_NFE_OPERACAO.credito, TP_NF_CREDITO.retornoRecusaTotal)).toBe('espelho');
-    expect(modo(FIN_NFE_OPERACAO.credito, TP_NF_CREDITO.retornoRecusaParcial)).toBe('espelho');
+    const { retornoRecusaTotal, retornoRecusaParcial } = TP_NF_CREDITO;
+    for (const direcao of [ENTRADA, {}]) {
+      expect(modo(FIN_NFE_OPERACAO.devolucao, direcao)).toBe(MODO_IBS_CBS_SIMPLES.espelho);
+    }
+    for (const tpNFCredito of [retornoRecusaTotal, retornoRecusaParcial]) {
+      expect(modo(FIN_NFE_OPERACAO.credito, { ...ENTRADA, tpNFCredito })).toBe('espelho');
+    }
+  });
+
+  it('so does the refusal this filial issues as the buyer (débito 09)', () => {
+    const tpNFDebito = TP_NF_DEBITO.retornoRecusaParcial;
+    expect(modo(FIN_NFE_OPERACAO.debito, { tpNFDebito })).toBe(MODO_IBS_CBS_SIMPLES.espelho);
   });
 
   it('near-miss: another crédito, or a débito, is not a copy', () => {
-    expect(modo(FIN_NFE_OPERACAO.credito, TP_NF_CREDITO.reducaoValores)).toBe('naoSuportado');
+    const tpNFCredito = TP_NF_CREDITO.reducaoValores;
+    expect(modo(FIN_NFE_OPERACAO.credito, { tpNFCredito })).toBe('naoSuportado');
     expect(modo(FIN_NFE_OPERACAO.credito)).toBe('naoSuportado');
+    const tpNFDebito = TP_NF_DEBITO.perdaEstoque;
+    expect(modo(FIN_NFE_OPERACAO.debito, { tpNFDebito })).toBe('naoSuportado');
     expect(modo(FIN_NFE_OPERACAO.debito)).toBe('naoSuportado');
   });
 

@@ -21,9 +21,13 @@ import { cstClassTribStructurallyValid } from '../imposto/cclasstrib';
 import { CRT, type Crt } from '../imposto/tribute';
 import {
   FIN_NFE_OPERACAO,
+  TIPO_NFE,
   TP_NF_CREDITO,
+  TP_NF_DEBITO,
   type FinNFeOperacao,
+  type TipoNFe,
   type TpNFCredito,
+  type TpNFDebito,
 } from '../operacao';
 import { receitaBrutaDeComponentes } from './aliquota';
 import { C_ATIV_SN, type CAtivSN } from './cAtivSN';
@@ -106,6 +110,12 @@ export interface ConfigIbsCbsSimples {
   readonly enviarIbsCbsNaNfe: boolean;
   readonly cAtivSN: CAtivSN;
   readonly anexo: 'I' | 'II';
+  /**
+   * The rate a person informs — on purpose the ONLY one the note states. The
+   * monthly runner's `aliquotaEfetiva` is left out: the PGDAS-D the accountant
+   * files prevails over the note (CGSN 140 art. 38-A §2-A), and the runner only
+   * sums the notas this ERP holds. It is there to check this one against.
+   */
   readonly aliquotaDeclarada: number | null;
   /** The 12-month revenue the monthly runner stored; `null` = none computed yet. */
   readonly rbt12: number | null;
@@ -190,15 +200,17 @@ export function aliquotaCabeNoAnexoI(aliquota: number): boolean {
 export const MODO_IBS_CBS_SIMPLES = {
   /** Calculated here: a sale (finNFe 1) or a complementar (2). */
   calculado: 'calculado',
+  /**
+   * An entrada that is not a return: the filial supplies nothing, so it is no
+   * revenue of the Simples (`sinalDe`) and must not state a rate. Only an
+   * operação with code 90 can say what it is; without it the note is refused.
+   */
+  soComCodigo90: 'soComCodigo90',
   /** A copy of the referenced sale item's group (NT 2026.005 §2.4). */
   espelho: 'espelho',
   /** Must not be sent: a nota de ajuste (finNFe 3), NT 2025.002 — cStat 1307. */
   ausente: 'ausente',
-  /**
-   * Another nota de crédito/débito: an IBS/CBS adjustment CRT 1 does not make
-   * here. Débito 09 (partial refusal, sent by the buyer) is a mirror too in the
-   * NT, but this ERP does not emit that tipo at all.
-   */
+  /** Another nota de crédito/débito: an IBS/CBS adjustment CRT 1 does not make here. */
   naoSuportado: 'naoSuportado',
 } as const;
 export type ModoIbsCbsSimples = (typeof MODO_IBS_CBS_SIMPLES)[keyof typeof MODO_IBS_CBS_SIMPLES];
@@ -206,15 +218,21 @@ export type ModoIbsCbsSimples = (typeof MODO_IBS_CBS_SIMPLES)[keyof typeof MODO_
 /**
  * ⚠️ A return and a refused delivery are NOT calculated with the current rate:
  * their group mirrors the sale item they refer to, whatever month it is from.
+ * Débito 09 is the same refusal issued by the buyer, so the nota it mirrors is
+ * the SUPPLIER's, as on a purchase return.
  */
 export function modoIbsCbsSimples(args: {
+  readonly tpNF: TipoNFe;
   readonly finNFe: FinNFeOperacao;
   readonly tpNFCredito: TpNFCredito | null;
+  readonly tpNFDebito: TpNFDebito | null;
 }): ModoIbsCbsSimples {
   switch (args.finNFe) {
     case FIN_NFE_OPERACAO.normal:
     case FIN_NFE_OPERACAO.complementar:
-      return MODO_IBS_CBS_SIMPLES.calculado;
+      return args.tpNF === TIPO_NFE.saida
+        ? MODO_IBS_CBS_SIMPLES.calculado
+        : MODO_IBS_CBS_SIMPLES.soComCodigo90;
     case FIN_NFE_OPERACAO.devolucao:
       return MODO_IBS_CBS_SIMPLES.espelho;
     case FIN_NFE_OPERACAO.ajuste:
@@ -225,7 +243,9 @@ export function modoIbsCbsSimples(args: {
         ? MODO_IBS_CBS_SIMPLES.espelho
         : MODO_IBS_CBS_SIMPLES.naoSuportado;
     case FIN_NFE_OPERACAO.debito:
-      return MODO_IBS_CBS_SIMPLES.naoSuportado;
+      return args.tpNFDebito === TP_NF_DEBITO.retornoRecusaParcial
+        ? MODO_IBS_CBS_SIMPLES.espelho
+        : MODO_IBS_CBS_SIMPLES.naoSuportado;
   }
 }
 
