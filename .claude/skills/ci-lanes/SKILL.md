@@ -663,13 +663,20 @@ Over 8 runs that day:
 
 ⚠️ **The runner was already saturated**: total test time (2248–3634 s) divided
 by 4 workers equals the step's wall clock, so a worker bump buys nothing and
-only more runners help. Four is where the lane drops under the other ~9-minute
-lanes; a fifth was simulated at ~30 s more. The WhatsApp Firestore suite moved
-to its own job (`WhatsApp Firestore suite (emulator)`) at the same time.
+only more runners help. Four was SIMULATED at ~6–9 min; the first real run
+(`52583602002`, one sample) took 10 min 44 s from first job start to gate end,
+with the shard jobs at 4.3 / 4.2 / 6.3 / 9.9 min. That is level with the other
+lanes, not under them, because shard 4 is the long pole (next paragraph). A
+fifth was simulated at ~30 s more. The WhatsApp Firestore suite moved to its
+own job (`WhatsApp Firestore suite (emulator)`, 1.3 min) at the same time.
 
 ⚠️ **`--shard` balances by test COUNT, not duration**, and the tail of the
 alphabet is heavy here: `theme-readability.emulator` is 4 tests and 20–25 % of
-all test time. So the last shard is the slowest by design, not by accident.
+all test time. On that first run it was 612 s of shard 4's 1367 s, and three
+serial specs beside it retried (`produto-preco`, `produto-revert`,
+`pedidos-pagamento-reconcile`). So the last shard is the slowest by design, and
+it sets the lane's wall clock: shortening the lane further means moving that
+spec out of the tail, not adding one more shard.
 
 ⚠️ **Never split an e2e lane by adding a Playwright project.** The workflow YAML
 comes from the merge ref and `playwright.config.ts` from the PR head, so a
