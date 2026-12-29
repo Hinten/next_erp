@@ -484,6 +484,56 @@ describe('emitRules', () => {
       expect(out).toContain('match /a/{aId}/leaf/{docId} {\n      allow get:');
       expect(out).not.toContain('{path=**}');
     });
+
+    it('refuses a hand-written extra block on the documents of a guarded collection', () => {
+      const sub: DomainSchema<z.ZodTypeAny> = {
+        schema: z.object({ nome: z.string() }),
+        meta: {
+          collectionPath: 'a/{aId}/leaf',
+          permissions: {
+            read: PERM.cliente.read,
+            write: PERM.cliente.write,
+            delete: PERM.cliente.delete,
+          },
+          noCollectionGroupRead: true,
+        },
+      };
+      const guards = new Map([
+        ['foo', readGuard],
+        ['a/{aId}/leaf', readGuard],
+      ]);
+      const com = (path: string): string =>
+        emitRules(
+          [domain('foo'), domain('bar'), sub],
+          [{ path, body: ['allow read: if request.auth != null;'] }],
+          new Set(),
+          new Map(),
+          guards,
+        );
+      for (const path of [
+        'foo/{id}',
+        'foo/{rest=**}',
+        '{rest=**}',
+        'a/{x}/leaf/{id}',
+        'a/{x}/{rest=**}',
+      ]) {
+        expect(() => com(path), path).toThrow(/extra block .* reaches the read-guarded/);
+      }
+      // Near-misses: another collection, a longer name, a subcollection of the
+      // guarded documents, the parent document of a guarded subcollection, and a
+      // sibling leaf. A block that puts a single-segment wildcard where the
+      // guarded path has a name is judged by its own condition, not here.
+      for (const path of [
+        'bar/{id}',
+        'fooo/{id}',
+        'foo/{id}/sub/{subId}',
+        'a/{x}',
+        'a/{x}/other/{id}',
+        '{ns}/{document=**}',
+      ]) {
+        expect(() => com(path), path).not.toThrow();
+      }
+    });
   });
 
   describe('operand', () => {

@@ -66,6 +66,16 @@ export function emitRules(
           `not read the 'resource' global — the list condition could reach it through them.`,
       );
     }
+    // Firestore ORs every matching `allow`, so a second block on the same
+    // documents can only widen the read the guard narrows.
+    for (const extra of extraBlocks) {
+      if (extraBlockReaches(extra.path, path)) {
+        throw new Error(
+          `extra block '${extra.path}' reaches the read-guarded collection '${path}' — ` +
+            `its allows would be ORed with the guard. Put the condition in the read guard.`,
+        );
+      }
+    }
   }
 
   for (const domain of [...domains].sort(byPath)) {
@@ -331,6 +341,35 @@ function matchBlock(
   }
   lines.push('    }');
   return lines;
+}
+
+const isPlaceholder = (segment: string): boolean => segment.startsWith('{');
+const isRecursive = (segment: string): boolean => segment.endsWith('=**}');
+
+/**
+ * Whether a hand-written block at `extraPath` matches the documents of
+ * `collectionPath` BY NAME: the same segments (a name against the same name, a
+ * wildcard against a wildcard) down to the document, or a recursive wildcard
+ * that takes over on the way there.
+ *
+ * ⚠️ A block that puts a single-segment wildcard where the collection has a
+ * name — the e2e namespace block, `{nsColl}/{document=**}` — is NOT judged
+ * here: whether it matches depends on its own condition, which this function
+ * cannot read. `generate.test.ts` and the emulator suite pin that case.
+ */
+function extraBlockReaches(extraPath: string, collectionPath: string): boolean {
+  const extra = extraPath.split('/');
+  const guarded = [...collectionPath.split('/'), '{docId}'];
+  for (let i = 0; i < extra.length; i += 1) {
+    const segment = extra[i]!;
+    if (isRecursive(segment)) return true;
+    const target = guarded[i];
+    // Deeper than the documents: a subcollection of them, another collection.
+    if (target === undefined) return false;
+    if (isPlaceholder(segment) !== isPlaceholder(target)) return false;
+    if (!isPlaceholder(segment) && segment !== target) return false;
+  }
+  return extra.length === guarded.length;
 }
 
 const RESOURCE_WORD = /\bresource\b/;

@@ -34,7 +34,11 @@ import { rulesMatches } from './rulesRegex';
  *
  * ⚠️ A guarded collection must have no other match block: Firestore ORs every
  * matching `allow`, so a second block can only widen the read. `emitRules`
- * refuses a guarded subcollection that also emits a collection-group read.
+ * refuses the two cases it can see — a guarded subcollection that also emits a
+ * collection-group read, and a hand-written extra block whose path names the
+ * guarded documents. A block that puts a wildcard where the collection has a
+ * name (the e2e namespace block) depends on its own condition and is left to
+ * the tests of the guarded collection.
  */
 export interface ReadGuard {
   /** Complete rules function declarations, one line per entry (unindented). */
