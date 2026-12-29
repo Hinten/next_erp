@@ -125,7 +125,6 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('UPtin Firestore handoff',
         startUptinMigration(reviewed ? { ...deps, approval } : deps, itemId, target, arm);
       if (reviewed) {
         vi.stubEnv('ERP_MCP_ENABLED', '1');
-        vi.stubEnv('ERP_MCP_UID', approval.uid);
         await user.set({ ativo: true, isSuperUser: true });
         await account.set({ ativo: true, tipo: INTEGRACAO_TIPO.mercadoLivre, user_id: 42 });
         await productRefs[1]!.update({ sku: 'P' });

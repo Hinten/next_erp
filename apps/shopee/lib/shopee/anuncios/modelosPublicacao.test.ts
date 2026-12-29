@@ -11,6 +11,8 @@ import {
   shopeeModelListPayloadSchema,
   shopeeTierVariationSchema,
   shopeeTierWriteSchema,
+  shopeeUnlistItemSchema,
+  shopeeUpdateStockSchema,
   shopeeWriteAckSchema,
   type ShopeeLogisticsChannel,
   type ShopeeModelList,
@@ -43,6 +45,12 @@ import {
   type PlanoPublicacao,
   planejarPublicacao,
 } from './planoPublicacao';
+import {
+  SEM_AUTORIZACAO_DE_RECRIACAO,
+  type ControleDeRecriacao,
+  decidirModelos,
+  resumirRecriacao,
+} from './recriarVariacoes';
 import type { FilhoParaPublicar, GrupoParaTier } from './tiersPublicacao';
 
 /* -------------------------------------------------------------------------- */
@@ -308,6 +316,33 @@ interface ChamadaShopee {
   readonly corpo: unknown;
 }
 
+/** O que a publicação sabe sobre recriar variações: nada confirmado, nada lido. */
+function controle(patch: Partial<ControleDeRecriacao> = {}): ControleDeRecriacao {
+  return {
+    autorizacao: SEM_AUTORIZACAO_DE_RECRIACAO,
+    statusAntes: null,
+    pausado: false,
+    ...patch,
+  };
+}
+
+/** O operador leu o resumo desta leitura e confirmou, com "Permitir baixar preços". */
+function confirmado(
+  p: PlanoPublicacao,
+  viva: ShopeeModelList,
+  patch: Partial<ControleDeRecriacao> = {},
+): ControleDeRecriacao {
+  const { assinatura } = resumirRecriacao(
+    decidirModelos(p.modelosEntrada, viva, ITEM_ID),
+    controle(),
+    ITEM_ID,
+  );
+  return controle({
+    autorizacao: { ...SEM_AUTORIZACAO_DE_RECRIACAO, assinatura, baixarPreco: true },
+    ...patch,
+  });
+}
+
 interface ClienteFake {
   readonly client: ClienteDeModelos;
   readonly chamadas: ChamadaShopee[];
@@ -362,6 +397,14 @@ function clienteFake(cfg: {
     updateModel: (body) => {
       registrar('updateModel', body);
       return Promise.resolve(cfg.ackModel ?? ack());
+    },
+    unlistItem: (body) => {
+      registrar('unlistItem', body);
+      return Promise.reject(new Error('unlistItem fora do roteiro'));
+    },
+    updateStock: (body) => {
+      registrar('updateStock', body);
+      return Promise.reject(new Error('updateStock fora do roteiro'));
     },
   };
 
@@ -454,7 +497,7 @@ describe('aplicarModelos — o create com filhos', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.ops()).toEqual(['initTierVariation', 'getModelList']);
     expect(r.acao).toBe('init');
@@ -479,7 +522,7 @@ describe('aplicarModelos — o create com filhos', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.corpoDe('initTierVariation')).toEqual({
       item_id: ITEM_ID,
@@ -526,7 +569,7 @@ describe('aplicarModelos — o create com filhos', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(docsEm(db, FILHO_A)).toEqual([
       {
@@ -571,7 +614,7 @@ describe('aplicarModelos — o create com filhos', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(r.criados).toBe(1);
     expect(r.ignorados).toBe(1);
@@ -636,7 +679,7 @@ describe('aplicarModelos — o republish', () => {
       add: tierWrite([{ model_id: MODEL_NOVO, tier_index: [3] }]),
     });
 
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     const corpo = cliente.corpoDe('updateTierVariation') as {
       readonly model_list: readonly { readonly model_id: number }[];
@@ -652,7 +695,7 @@ describe('aplicarModelos — o republish', () => {
       add: tierWrite([{ model_id: MODEL_NOVO, tier_index: [3] }]),
     });
 
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     const corpo = cliente.corpoDe('updateTierVariation') as {
       readonly model_list: readonly { readonly model_id: number }[];
@@ -678,7 +721,7 @@ describe('aplicarModelos — o republish', () => {
       add: tierWrite([{ model_id: MODEL_NOVO, tier_index: [3] }]),
     });
 
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.ops()).toEqual([
       'getModelList',
@@ -700,7 +743,7 @@ describe('aplicarModelos — o republish', () => {
       add: tierWrite([{ model_id: MODEL_NOVO, tier_index: [3] }]),
     });
 
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.corpoDe('updateTierVariation')).toMatchObject({
       item_id: ITEM_ID,
@@ -729,7 +772,7 @@ describe('aplicarModelos — o republish', () => {
       filhos: [filho(FILHO_A, 'v-azul')],
       linksDeVariacao: [vinculo(FILHO_A, 'v-a', MODEL_A, [0])],
     });
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.ops()).toEqual([
       'getModelList',
@@ -760,7 +803,7 @@ describe('aplicarModelos — o republish', () => {
       filhos: [filho(FILHO_A, 'v-azul')],
       linksDeVariacao: [vinculo(FILHO_A, 'v-a', MODEL_A, [0])],
     });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.ops()).toEqual(['getModelList']);
     expect(r.acao).toBe('nenhuma');
@@ -814,7 +857,7 @@ describe('aplicarModelos — o republish', () => {
       },
     );
     expect(p.problemas).toEqual([]);
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.ops()).toEqual(['getModelList', 'updateTierVariation', 'getModelList']);
     expect(r.acao).toBe('update');
@@ -859,7 +902,7 @@ describe('aplicarModelos — o republish', () => {
       filhos: [filho(FILHO_A, 'v-azul', { linkDocId: 'v-a' })],
       linksDeVariacao: [vinculo(FILHO_A, 'v-a', MODEL_A, [0, 0])],
     });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, confirmado(p, fresca));
 
     expect(cliente.ops()).toEqual(['getModelList', 'initTierVariation', 'getModelList']);
     expect(r.acao).toBe('init');
@@ -897,7 +940,7 @@ describe('aplicarModelos — os vínculos de variação', () => {
         vinculo(FILHO_B, 'v-b', MODEL_B, [1]),
       ],
     });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(r.marcados).toBe(1);
     expect(r.desaparecidos).toEqual([{ produtoId: FILHO_B, modelId: MODEL_B }]);
@@ -919,7 +962,7 @@ describe('aplicarModelos — os vínculos de variação', () => {
       add: tierWrite([{ model_id: MODEL_NOVO, tier_index: [3] }]),
     });
 
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     // O update_tier_variation mudou os modelos vivos para as NOSSAS posições, e
     // a leitura de reconciliação reporta as novas: os dois vínculos são
@@ -954,7 +997,7 @@ describe('aplicarModelos — os vínculos de variação', () => {
       filhos: [filho(FILHO_A, 'v-azul')],
       linksDeVariacao: [],
     });
-    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(db.patches.filter((x) => x.path.endsWith('variashopee/v-a'))).toEqual([]);
   });
@@ -982,7 +1025,7 @@ describe('aplicarModelos — os vínculos de variação', () => {
       filhos: [filho(FILHO_A, 'v-azul')],
       linksDeVariacao: [vinculo(FILHO_A, 'v-a', MODEL_A, [0])],
     });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(r.marcados).toBe(0);
     expect(db.patches.filter((x) => x.path.endsWith('variashopee/v-kit'))).toEqual([]);
@@ -1016,7 +1059,7 @@ describe('aplicarModelos — o eco da escrita nunca é a autoridade', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     const linhas = warn.mock.calls.filter((c) => String(c[0]).includes('pareamento'));
     expect(linhas).toHaveLength(1);
@@ -1046,7 +1089,7 @@ describe('aplicarModelos — o eco da escrita nunca é a autoridade', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(r.avisos).toEqual(['model created with a deadline notice']);
   });
@@ -1060,7 +1103,7 @@ describe('aplicarModelos — o eco da escrita nunca é a autoridade', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul')] });
-    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle());
 
     expect(r.avisos).toEqual([]);
   });
@@ -1083,7 +1126,9 @@ describe('aplicarModelos — o eco da escrita nunca é a autoridade', () => {
     });
 
     const p = plano({ filhos: [filho(FILHO_A, 'v-azul'), filho(FILHO_B, 'v-preto')] });
-    await expect(aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI)).rejects.toBe(erro);
+    await expect(aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle())).rejects.toBe(
+      erro,
+    );
 
     expect(cliente.ops()).toEqual(['initTierVariation']);
     expect(docsEm(db, FILHO_A)).toEqual([]);
@@ -1104,9 +1149,9 @@ describe('aplicarModelos — o eco da escrita nunca é a autoridade', () => {
       linksDeVariacao: [],
     });
 
-    await expect(aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI)).rejects.toBeInstanceOf(
-      ShopeePublishBlockedError,
-    );
+    await expect(
+      aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle()),
+    ).rejects.toBeInstanceOf(ShopeePublishBlockedError);
     expect(cliente.ops()).toEqual(['getModelList']);
     expect(db.writes).toEqual([]);
   });
@@ -1147,6 +1192,14 @@ class LojaFake {
 
   ops(): readonly OpDeModelos[] {
     return this.chamadas.map((c) => c.op);
+  }
+
+  /** O que `getModelList` responderia agora, sem contar uma chamada. */
+  leitura(): ShopeeModelList {
+    return arvore(
+      this.opcoes,
+      this.modelos.map((m) => ({ ...m })),
+    );
   }
 
   /** O tamanho da lista de modelos de cada chamada de `op`, em ordem. */
@@ -1192,10 +1245,7 @@ class LojaFake {
   readonly client: ClienteDeModelos = {
     getModelList: async (p) => {
       this.entrar('getModelList', p);
-      return arvore(
-        this.opcoes,
-        this.modelos.map((m) => ({ ...m })),
-      );
+      return this.leitura();
     },
     initTierVariation: async (body) => {
       this.entrar('initTierVariation', body);
@@ -1225,6 +1275,20 @@ class LojaFake {
         if (vivo !== undefined && linha.model_sku !== undefined) vivo.model_sku = linha.model_sku;
       }
       return ack();
+    },
+    unlistItem: async (body) => {
+      this.entrar('unlistItem', body);
+      return shopeeUnlistItemSchema.parse({
+        error: '',
+        response: { success_list: body.item_list, failure_list: [] },
+      });
+    },
+    updateStock: async (body) => {
+      this.entrar('updateStock', body);
+      return shopeeUpdateStockSchema.parse({
+        error: '',
+        response: { success_list: body.stock_list, failure_list: [] },
+      });
     },
   };
 }
@@ -1297,13 +1361,25 @@ describe('aplicarModelos — mais de 50 variações', () => {
     }
   }
 
-  function publicar(db: FakeDb, loja: LojaFake, n: number, ehAtualizacao = false) {
+  function publicar(
+    db: FakeDb,
+    loja: LojaFake,
+    n: number,
+    ehAtualizacao = false,
+    ctrl = controle(),
+  ) {
     return aplicarModelos(
       { db: asDb(db), client: loja.client, integracaoId: INTEGRACAO, nowMs: AGORA },
       planoAtual(db, n, ehAtualizacao),
       ITEM_ID,
       LINK_PAI,
+      ctrl,
     );
+  }
+
+  /** Republicar com a recriação confirmada sobre o que a loja tem AGORA. */
+  function recriar(db: FakeDb, loja: LojaFake, n: number) {
+    return publicar(db, loja, n, true, confirmado(planoAtual(db, n, true), loja.leitura()));
   }
 
   function bancoCom(n: number): FakeDb {
@@ -1487,7 +1563,7 @@ describe('aplicarModelos — mais de 50 variações', () => {
       indices(60).map((i) => ({ model_id: 100 + i, tier_index: [i, 0], model_sku: '' })),
     );
     semearVinculos(db, 60, (i) => [i, 0]);
-    const r = await publicar(db, loja, 60, true);
+    const r = await recriar(db, loja, 60);
 
     expect(loja.ops()).toEqual([
       'getModelList',
@@ -1527,7 +1603,7 @@ describe('aplicarModelos — mais de 50 variações', () => {
     const { db, loja } = anuncioDeDoisTiers(60);
     const recusa = new Error('a Shopee recusou a segunda chamada');
     loja.falha = { op: 'addModel', n: 1, erro: recusa };
-    await expect(publicar(db, loja, 60, true)).rejects.toBe(recusa);
+    await expect(recriar(db, loja, 60)).rejects.toBe(recusa);
 
     loja.falha = null;
     const r = await publicar(db, loja, 60, true);
@@ -1545,7 +1621,7 @@ describe('aplicarModelos — mais de 50 variações', () => {
     const queda = new Error('a leitura caiu');
     // A 1ª leitura é a do anúncio vivo; a 2ª é a que vincularia a primeira parte.
     loja.falha = { op: 'getModelList', n: 2, erro: queda };
-    await expect(publicar(db, loja, 60, true)).rejects.toBe(queda);
+    await expect(recriar(db, loja, 60)).rejects.toBe(queda);
     expect(loja.modelos).toHaveLength(50);
 
     loja.falha = null;
@@ -1559,7 +1635,7 @@ describe('aplicarModelos — mais de 50 variações', () => {
     const { db, loja } = anuncioDeDoisTiers(50);
     const queda = new Error('a leitura caiu');
     loja.falha = { op: 'getModelList', n: 2, erro: queda };
-    await expect(publicar(db, loja, 50, true)).rejects.toBe(queda);
+    await expect(recriar(db, loja, 50)).rejects.toBe(queda);
 
     loja.falha = null;
     const r = await publicar(db, loja, 50, true);
@@ -1620,6 +1696,7 @@ describe('aplicarModelos — mais de 50 variações', () => {
       p,
       ITEM_ID,
       LINK_PAI,
+      controle(),
     );
     expect(r).toMatchObject({ repontados: 0, criados: 0 });
     expect(r.desaparecidos).toEqual([{ produtoId: idDoFilho(0), modelId: 100 }]);
@@ -1674,7 +1751,11 @@ describe('aplicarModelos — mais de 50 variações', () => {
           }),
         ),
       });
-      return { db, cliente, r: aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI) };
+      return {
+        db,
+        cliente,
+        r: aplicarModelos(deps(db, cliente), p, ITEM_ID, LINK_PAI, controle()),
+      };
     };
 
     const cem = publicarNovos(40);
@@ -1715,7 +1796,7 @@ describe('aplicarModelos — quando não há leg nenhum', () => {
     const db = new FakeDb();
     const cliente = clienteFake({});
 
-    const r = await aplicarModelos(deps(db, cliente), plano(), ITEM_ID, LINK_PAI);
+    const r = await aplicarModelos(deps(db, cliente), plano(), ITEM_ID, LINK_PAI, controle());
 
     expect(cliente.ops()).toEqual([]);
     expect(db.writes).toEqual([]);
@@ -1731,6 +1812,7 @@ describe('aplicarModelos — quando não há leg nenhum', () => {
       ignorados: 0,
       avisos: [],
       passos: [],
+      chamadasDeEstoque: 0,
     });
   });
 });

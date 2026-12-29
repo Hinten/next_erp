@@ -19,6 +19,7 @@ import {
   ShopeeClientHttpError,
   ShopeeClientNetworkError,
   ShopeeClientRespostaInvalidaError,
+  ShopeeRecriacaoPendenteError,
   createShopeeClient,
   shopeeHttpFallbackMessage,
   type CamposDaCriacaoRascunhoShopee,
@@ -2053,6 +2054,45 @@ describe('step 21 — publicar sends exactly what the caller chose (C2)', () => 
       principal: 'prod-2',
       recriar: true,
     });
+  });
+
+  it('a re-creation’s confirmation goes back verbatim, beside «Permitir baixar preços»', async () => {
+    const { c, pedidos } = gravador(JSON.stringify(PUBLICAR_ITEM_200));
+    const pedido = { integracaoId: 'int-1', produtoId: 'prod-1', linkDocId: 'link-1' };
+
+    await c.publicar({ ...pedido, confirmarRecriarVariacoes: 'a1b2', baixarPreco: true });
+
+    expect(corpoEnviado(pedidos[0]?.init)).toStrictEqual({
+      ...pedido,
+      confirmarRecriarVariacoes: 'a1b2',
+      baixarPreco: true,
+    });
+  });
+
+  it('the 409 that asks for it carries the summary — NEAR-MISS: a summary this build cannot read is the plain refusal, with the backend’s sentence', async () => {
+    const resumo = {
+      code: 'SHOPEE_RECRIAR_VARIACOES',
+      motivo: 'confirmar',
+      assinatura: 'a1b2',
+      tiersAntes: ['Tamanho'],
+      tiersDepois: ['Tamanho', 'Cor'],
+      pausaDuranteATroca: false,
+      maxQuedaPct: 50,
+      variacoes: [],
+    };
+    const recusa = async (corpo: object) => {
+      const { c } = gravador(JSON.stringify({ error: 'Confirme.', ...corpo }), 409);
+      return c.publicar({ integracaoId: 'int-1', produtoId: 'prod-1' }).catch((e: unknown) => e);
+    };
+
+    const pendente = await recusa(resumo);
+    expect(pendente).toBeInstanceOf(ShopeeRecriacaoPendenteError);
+    expect(pendente).toMatchObject({ message: 'Confirme.', status: 409, resumo });
+
+    const ilegivel = await recusa({ ...resumo, assinatura: undefined });
+    expect(ilegivel).toBeInstanceOf(ShopeeClientHttpError);
+    expect(ilegivel).not.toBeInstanceOf(ShopeeRecriacaoPendenteError);
+    expect(ilegivel).toMatchObject({ message: 'Confirme.', code: 'SHOPEE_RECRIAR_VARIACOES' });
   });
 
   it('`converterEmKit` goes out on its own', async () => {

@@ -76,7 +76,7 @@ describe('respostaPrecoDrenando: the instant it names', () => {
       status: 409,
       code: CODIGO_ERRO_LI.precoDrenando,
       error:
-        'Ainda há envios de preço da Loja Integrada na fila, até por volta de 31/01 às 22:20 (horário de Brasília). Nada foi enfileirado: peça de novo depois disso, ou envie produtos específicos pela tela de produtos.',
+        'Ainda há envios de preço na fila, desta ou de outra conta da Loja Integrada, até por volta de 31/01 às 22:20 (horário de Brasília). Nada foi enfileirado: peça de novo depois disso, ou envie produtos específicos pela tela de produtos.',
     });
   });
 

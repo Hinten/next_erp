@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server';
 import { OAuth2Client } from 'google-auth-library';
 import { z } from 'zod';
-import { PERM } from '@delfrance/auth';
-import { readCargos, usuarioAccessSchema } from '@delfrance/data/admin/cargo-claims';
-import { usuarioCollection } from '@delfrance/data/admin/collections';
-import { effectiveUsuarioPermissoes } from '@delfrance/schemas';
+import { hasPerm } from '@delfrance/auth';
+import { cachedActiveSuperUser } from '@delfrance/data/admin/cargo-claims';
+import { SUPERUSER_MASK } from '@delfrance/schemas';
 import { mlPreflightSchema } from '@delfrance/schemas/mercado-livre';
 import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
 import { getAdminAuth, getAdminFirestore } from '@/lib/firebase/admin';
@@ -47,14 +46,12 @@ export async function POST(request: Request) {
   if (Number(request.headers.get('content-length') ?? 0) > 48_000) return reject(413);
   try {
     const input = mlPreflightSchema.parse(await request.json());
-    if (input.uid !== process.env.ERP_MCP_UID) return reject(403);
     const db = getAdminFirestore();
-    const user = (await usuarioCollection.docRef(db, {}, input.uid).get()).data();
-    if (!user || (await getAdminAuth().getUser(input.uid)).disabled) return reject(403);
-    const actor = usuarioAccessSchema.parse(user);
-    const bits = effectiveUsuarioPermissoes(actor, await readCargos(db, actor.cargos));
-    const required = PERM.produto.read | PERM.integracao.read;
-    if ((bits & required) !== required) return reject(403);
+    // This route only reads, so the profile may be up to 60 seconds old.
+    if (!(await cachedActiveSuperUser(db, input.uid))) return reject(403);
+    const operator = await getAdminAuth().getUser(input.uid);
+    if (operator.disabled || !hasPerm(operator.customClaims?.permissions, SUPERUSER_MASK))
+      return reject(403);
     const context = await loadMercadoLivreContext(db, input.integracaoId);
     if (!context.conta.ativo) return reject(403);
     const channel = await context.resolveChannelContext();

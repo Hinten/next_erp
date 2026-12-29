@@ -19,9 +19,11 @@ const HABILITADO = 'NFE_APURACAO_SIMPLES_ENABLED';
 /**
  * Apuração mensal do Simples Nacional (#1491) — 03:00 do dia 2, São Paulo.
  *
- * O dia 2 e não o dia 1: a competência apurada é o mês ANTERIOR, e rodar no
- * primeiro instante do mês novo deixaria a janela empatada com notas ainda
- * sendo autorizadas na virada. Um dia de folga custa nada e remove a corrida.
+ * O dia 2 e não o dia 1: até 2026 a competência apurada é o mês ANTERIOR, e
+ * rodar no primeiro instante do mês novo deixaria a janela empatada com notas
+ * ainda sendo autorizadas na virada. Um dia de folga custa nada e remove a
+ * corrida. Desde 2027 é o mês CORRENTE (`competenciaAApurar`), cuja janela já
+ * fechou há um mês: aí o que importa é rodar no começo dele.
  *
  * Wrapper fino de propósito — toda a decisão está em `runApuracaoSimples`, que
  * é testável sem trigger e sem pipeline. Aqui só se resolve o `db`, injeta-se o

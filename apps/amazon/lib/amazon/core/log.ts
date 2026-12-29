@@ -139,7 +139,8 @@ export interface LoggerAmazon {
  * of the definitions motivo set, `chamadas-desligadas` on a stale answer, or,
  * on `falhou`, the failure's class (`Firestore/<code>`, a class name or
  * `<outro>`); never the search text, the schema's link, a checksum or a
- * label).
+ * label) or the daily return codes (one line per conta: counts and closed
+ * tokens only, never an order id, a tracking code or an RMA).
  */
 export type EventoAmazon =
   | 'chamada'
@@ -158,7 +159,8 @@ export type EventoAmazon =
   | 'feed'
   | 'ancora'
   | 'vinculo'
-  | 'definicao';
+  | 'definicao'
+  | 'devolucao';
 
 /** What a NON-call line is about: `chamada` is written by the observer alone. */
 export type EventoAvulsoAmazon = Exclude<EventoAmazon, 'chamada'>;
@@ -181,6 +183,7 @@ const EVENTOS_AVULSOS: Readonly<Record<EventoAvulsoAmazon, true>> = {
   ancora: true,
   vinculo: true,
   definicao: true,
+  devolucao: true,
 };
 
 /** The body excerpt's cap, in UTF-8 bytes, applied AFTER the regex layer. */

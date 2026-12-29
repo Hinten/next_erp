@@ -358,7 +358,7 @@ a page of the 3-day queue irreversibly.
 - `functions/` — the nested Cloud Functions codebase (a deploy-artifact
   sub-build; see `functions/DEPLOY.md`). Covered by this app's
   typecheck/lint/test tasks. Mirrors `apps/mercado-pago/functions`.
-- `scripts/` — **seventeen** dev-only CLIs; the table, flags and runbook are
+- `scripts/` — **eighteen** dev-only CLIs; the table, flags and runbook are
   `scripts/README.md`. **Never run by an agent** (root CLAUDE.md rule 8), except
   `reproduzir:pedido` on fake captures (offline FakeDb, no network). Their pure
   halves (args, summaries, renderers, simulations) live in `lib/shopee/**`
@@ -1344,6 +1344,9 @@ incidente per `return_sn` at `shopee-devolucao-<return_sn>` on
   µs there). Newer writes; equal writes only if the content differs; older
   writes nothing. A stale detail neither opens nor closes the incidente or its
   aviso.
+- `codigosDevolucao` (reverse `tracking_number` + `return_sn`, what the pedidos
+  search reads) is outside that guard: `arrayUnion` only, never removed;
+  `-` is no code. Backfill: `devolucoes:codigos` (README §20).
 - origem 5 `pedidoShopee` (never 2 — the web reads origem 2 + digits as an ML
   claim), tipo `returns` FOR LIFE: a Shopee return blocks `finalizar` only.
   Terminal = {CLOSED, CANCELLED}; any other token, unknown included, is open.
@@ -1539,7 +1542,7 @@ or register `localhost`.
 
 The other CLIs — each one's flags, expected output and caveats — are in
 `scripts/README.md`, and like `oauth:url` they are **never run by an agent**
-(root CLAUDE.md rule 8; `reproduzir:pedido` only on fake captures). Thirteen are
+(root CLAUDE.md rule 8; `reproduzir:pedido` only on fake captures). Fourteen are
 **dry-run by default**; all but `reparar:linhas-legadas` CALL Shopee. ⚠️ ONE dry run
 writes to Shopee: `publicar:anuncio` UPLOADS the pictures in both modes, because
 `montarAnuncio` needs real `image_id`s to build a body at all.

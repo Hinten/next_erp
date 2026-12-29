@@ -210,6 +210,27 @@ lifecycle functions (#136 / #95) — see ADR 0010, the produto deletion lifecycl
 ADR added in PR #170 (`apps/docs/src/content/docs/adr/0010-produto-deletion-lifecycle.md`;
 it lands with that PR, so the path resolves once both merge to main).
 
+## ⚠️ First deploy of a newly retried trigger — by hand
+
+firebase-tools asks for confirmation the first time a live function gains
+`retry: true`, and a non-interactive deploy without `--force` aborts. So the CI
+production deploy **fails for this whole codebase** until the function is retried in
+the project. Deploy that one function by hand, from the commit to be released,
+**BEFORE the push to `production`**, with no CI deploy running:
+
+```bash
+firebase deploy --only functions:storage:onProdutoChanged \
+  --config firebase.functions.deploy.json --project <project-id>
+```
+
+Answer `y` to "will newly be retried in case of failure". Do **not** pass `--force`:
+it also skips every other confirmation. Check it with `gcloud functions describe
+onProdutoChanged --region <FUNCTIONS_REGION> --project <project-id>
+--format="value(eventTrigger.retryPolicy,serviceConfig.availableMemory)"`: expect
+`RETRY_POLICY_RETRY` and `512Mi`. The push then deploys normally.
+
+Rolling back: revert the commit and push. Turning retry off needs no confirmation.
+
 ## `onProdutoPrecoCustoChanged` (price/custo history + child propagation)
 
 Ships in this same `functions:storage` codebase — no config change, no new

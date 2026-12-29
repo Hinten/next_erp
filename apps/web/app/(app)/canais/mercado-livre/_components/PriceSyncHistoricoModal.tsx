@@ -25,6 +25,7 @@ import { queryRetry } from '@/lib/query/queryRetry';
 import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { BaixarRelatorioButton } from '@/components/contaJobs/BaixarRelatorioButton';
 import { PriceSyncEntryList } from '@/components/contaJobs/PriceSyncEntryList';
+import { ResumoEnvioPrecos } from '@/components/contaJobs/ResumoEnvioPrecos';
 import { useBaixarRelatorioPreco } from './useBaixarRelatorioPreco';
 import type { ContaRef } from '@/lib/marketplace/contaJobs/types';
 
@@ -155,11 +156,7 @@ function EnvioRow({
         )}
       </Group>
 
-      <Text size="xs" c="dimmed">
-        {envio.enviados} / {envio.planejados} enviados · {envio.pulados} pulados · {envio.falhas}{' '}
-        falhas
-        {envio.pausas > 0 ? ` · ${envio.pausas} pausas` : ''}
-      </Text>
+      <ResumoEnvioPrecos envio={envio} umPrecoPor="anúncio" dimmed />
 
       {envio.naoEnumerados > 0 && (
         <Text size="xs" c="yellow">

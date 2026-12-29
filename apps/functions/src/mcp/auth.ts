@@ -3,9 +3,9 @@ import { getAuth } from 'firebase-admin/auth';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { Timestamp } from 'firebase-admin/firestore';
 import { PERM } from '@delfrance/auth';
-import { mcpRecords, usuarioCollection } from '@delfrance/data/admin/collections';
-import { readCargos, usuarioAccessSchema } from '@delfrance/data/admin/cargo-claims';
-import { effectiveUsuarioPermissoes } from '@delfrance/schemas';
+import { mcpRecords } from '@delfrance/data/admin/collections';
+import { readActiveSuperUser } from '@delfrance/data/admin/cargo-claims';
+import { isSuperUserBits } from '@delfrance/schemas';
 import { getAdminApp } from '../lib/admin';
 import { McpError } from './types';
 
@@ -29,9 +29,12 @@ export type Principal = {
   authTime: number;
   grant?: { id: string; hash: string; scopes: string[] };
 };
-export function owner(uid: string) {
-  if (process.env.ERP_MCP_ENABLED !== '1' || !uid || uid !== process.env.ERP_MCP_UID)
-    throw denied();
+/**
+ * Who may use the MCP: an active superuser whose login carries the full mask. This
+ * is the half that needs no read. `authorize` checks the profile.
+ */
+export function requireSuperLogin(bits: bigint) {
+  if (process.env.ERP_MCP_ENABLED !== '1' || !isSuperUserBits(bits)) throw denied();
 }
 
 function mask(value: unknown) {
@@ -40,8 +43,9 @@ function mask(value: unknown) {
 
 export async function human(token: string): Promise<Principal> {
   const decoded = await getAuth(getAdminApp()).verifyIdToken(token, true);
-  owner(decoded.uid);
-  return { uid: decoded.uid, mask: mask(decoded.permissions), authTime: decoded.auth_time };
+  const bits = mask(decoded.permissions);
+  requireSuperLogin(bits);
+  return { uid: decoded.uid, mask: bits, authTime: decoded.auth_time };
 }
 
 export function recent(person: Principal) {
@@ -49,13 +53,14 @@ export function recent(person: Principal) {
     throw new McpError('Entre novamente para confirmar esta ação.');
 }
 export async function activeUser(uid: string, authTime: number, ceiling: bigint) {
-  owner(uid);
   const account = await getAuth(getAdminApp()).getUser(uid);
   // Firebase returns an RFC 1123 UTC string with whole-second precision.
   // eslint-disable-next-line delfrance/no-lossy-date-parse
   const revoked = Date.parse(account.tokensValidAfterTime ?? '');
   if (account.disabled || !Number.isFinite(revoked) || authTime * 1000 < revoked) throw denied();
-  return mask(account.customClaims?.permissions) & ceiling;
+  const bits = mask(account.customClaims?.permissions) & ceiling;
+  requireSuperLogin(bits);
+  return bits;
 }
 
 /** Every privileged operation repeats this inside the same transaction as its writes. */
@@ -65,13 +70,10 @@ export async function authorize(
   person: Principal,
   required = PERM.produto.read,
 ) {
-  const { uid, grant } = person;
-  owner(uid);
-  const u = await tx.get(usuarioCollection.docRef(db, {}, uid));
-  if (!u.exists) throw denied();
-  const user = usuarioAccessSchema.parse(u.data());
-  const bits =
-    effectiveUsuarioPermissoes(user, await readCargos(db, user.cargos, tx)) & person.mask;
+  const { uid, grant, mask: bits } = person;
+  requireSuperLogin(bits);
+  // Never the cached answer: a user who lost the option must lose this write.
+  if (!(await readActiveSuperUser(db, uid, tx))) throw denied();
   requireBits(bits, required);
   if (grant) {
     const control = await tx.get(controlRef(db));

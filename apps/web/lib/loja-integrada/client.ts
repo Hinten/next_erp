@@ -29,6 +29,7 @@
  * | `enviarPrecos(corpo, opcoes)` | `POST …/enviar-precos` | `respostaEnvioPrecoLiSchema` |
  * | `resultadosPrecos(chaves, opcoes)` | `POST …/enviar-precos/resultados` | `respostaResultadosPrecoLiSchema` |
  * | `atualizarPrecos(id, corpo)` | `POST …/conta/[id]/preco/atualizar` | `respostaAtualizacaoPrecoLiSchema` |
+ * | `andamentoPrecos(id, execucaoId, opcoes)` | `GET …/conta/[id]/preco/atualizar/status` | `respostaAndamentoAtualizacaoPrecoLiSchema` |
  *
  * Every answer — the 2xx bodies AND the error envelope — is read against the ONE
  * shared contract in `@delfrance/schemas` (`contaLojaIntegrada.ts`,
@@ -71,7 +72,8 @@
  * `resultadosPrecos` then says what those queued sends did: a READ of the results
  * the price queue saved, by the keys the push's rows carried. A key with no result
  * yet is not in the answer. The dialog asks it every few seconds, so it is bounded
- * by {@link PRAZO_RESULTADO_PRECO_LI_MS} and by the caller's signal.
+ * by {@link PRAZO_RESULTADO_PRECO_LI_MS} and by the caller's signal. `andamentoPrecos` is its twin
+ * for "Atualizar preços na loja": how that run is going, read by the card in the rail.
  *
  * ## The two catalogue reads (master plan step 10)
  *
@@ -135,7 +137,7 @@
  * | {@link PRAZO_CONFERENCIA_PAGAMENTO_LI_MS} | `conferirPagamento` | one paced read |
  * | {@link PRAZO_ENVIO_ESTOQUE_LI_MS} | `enviarEstoque` | no Loja Integrada call: Firestore reads and enqueues in rounds |
  * | {@link PRAZO_ENVIO_PRECO_LI_MS} | `enviarPrecos` | the same: Firestore reads and enqueues in rounds |
- * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
+ * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos`, `andamentoPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
  * | {@link PRAZO_ATUALIZACAO_PRECO_LI_MS} | `atualizarPrecos` | no Loja Integrada call: a few Firestore reads and one enqueue |
  *
  * The other conta routes (the status and the credential) have none.
@@ -175,6 +177,7 @@ import {
   type CorpoSalvarCredencialLi,
   OPCOES_IMPORTACAO_LI_PADRAO,
   type OpcoesImportacaoLi,
+  type RespostaAndamentoAtualizacaoPrecoLi,
   type RespostaAtualizacaoPrecoLi,
   type RespostaConferenciaPagamentoLi,
   type RespostaCredencialLojaIntegrada,
@@ -200,6 +203,7 @@ import {
   corpoResultadosPrecoLiSchema,
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
+  respostaAndamentoAtualizacaoPrecoLiSchema,
   respostaAtualizacaoPrecoLiSchema,
   respostaConferenciaPagamentoLiSchema,
   respostaCredencialLojaIntegradaSchema,
@@ -687,6 +691,16 @@ export interface LojaIntegradaClient {
     integracaoId: string,
     corpo: CorpoAtualizacaoPrecoLi,
   ): Promise<RespostaAtualizacaoPrecoLi>;
+  /**
+   * How an "Atualizar preços na loja" request is going (`PERM.integracao.write`):
+   * `execucaoId`'s, or the conta's newest when `null`. `atualizacao: null` when
+   * nothing is recorded. A read. Bounded by {@link PRAZO_RESULTADO_PRECO_LI_MS}.
+   */
+  andamentoPrecos(
+    integracaoId: string,
+    execucaoId: string | null,
+    opcoes?: OpcoesEnvioPrecoLi,
+  ): Promise<RespostaAndamentoAtualizacaoPrecoLi>;
 }
 
 /**
@@ -1100,6 +1114,15 @@ export function createLojaIntegradaClient(config: {
         { prazoMs: PRAZO_ATUALIZACAO_PRECO_LI_MS },
       );
     },
+    andamentoPrecos: (integracaoId, execucaoId, opcoes) =>
+      call(
+        'GET',
+        `${caminhoDaConta(integracaoId)}/preco/atualizar/status` +
+          (execucaoId === null ? '' : `?execucaoId=${encodeURIComponent(execucaoId)}`),
+        respostaAndamentoAtualizacaoPrecoLiSchema,
+        undefined,
+        limitesComSinal(PRAZO_RESULTADO_PRECO_LI_MS, opcoes),
+      ),
   };
 }
 

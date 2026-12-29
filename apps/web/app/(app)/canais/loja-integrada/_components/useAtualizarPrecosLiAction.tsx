@@ -9,12 +9,11 @@
  * same request (`pedidoAtualizacaoPrecoLi.ts`) and confirm step
  * (`FormularioAtualizacaoPrecoLi.tsx`).
  *
- * What differs from those channels is what the backend can say. Loja
- * Integrada's route only QUEUES a reconcile run and answers a 202 with the run's
- * id and its own sentence; there is no job document, no status route and no
- * report (the run's per-produto decisions are in the backend's logs). So the
- * rail keeps a RECEIPT per conta — what was asked, when, and the backend's
- * answer — never a progress card that would pretend to know how the run went.
+ * What differs from those channels: Loja Integrada's route only QUEUES a
+ * reconcile run and answers a 202 with the run's id and its own sentence. So the
+ * hook keeps a RECEIPT per conta — what was asked, when, and the backend's
+ * answer — and the rail's card reads how THAT run is going from the backend's
+ * status route (`CartaoAtualizacaoPrecoLi.tsx`).
  *
  * - **"Permitir baixar preços" starts OFF on every open**: `run` REPLACES the
  *   whole dialog state, so one request's consent never reaches the next.
@@ -27,10 +26,17 @@
  *   closed, and a click on the rail opens nothing.
  * - The receipts live here, in the page's hook, never in the panel: the rail
  *   unmounts and remounts its panel each time it is collapsed or expanded. They
- *   are this tab's session only — there is no run to re-read after a reload.
+ *   are kept in `sessionStorage` too, so a reload keeps following each run.
+ * - Dismissing a card forgets its receipt and hides that RUN, by id, for this
+ *   session: a newer request of the conta shows.
  */
-import { useCallback, useMemo, useRef, useState } from 'react';
-import type { Integracao, RespostaAtualizacaoPrecoLi } from '@delfrance/schemas';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod';
+import {
+  type Integracao,
+  type RespostaAtualizacaoPrecoLi,
+  respostaAtualizacaoPrecoLiSchema,
+} from '@delfrance/schemas';
 import type { ActionConfig } from '@delfrance/ui';
 
 import { ROTULO_ATUALIZAR_PRECOS_LI } from '@/lib/loja-integrada/atualizacaoPreco';
@@ -50,6 +56,44 @@ export interface ReciboAtualizacaoPrecoLi {
   /** Epoch MS on this browser's clock, when the answer arrived. */
   readonly recebidoEmMs: number;
   readonly resposta: RespostaAtualizacaoPrecoLi;
+}
+
+/** Survives a reload; scoped to the tab, like the requests the operator is watching. */
+export const CHAVE_RECIBOS_ATUALIZACAO_PRECO_LI = 'delfrance:loja-integrada:precos:recibos';
+
+const reciboSchema = z.object({
+  conta: z.object({ id: z.string().min(1), nome: z.string() }),
+  recebidoEmMs: z.number(),
+  resposta: respostaAtualizacaoPrecoLiSchema,
+});
+
+/** The stored receipts, read tolerantly: a malformed one is dropped and never costs its siblings. */
+function lerRecibos(): readonly ReciboAtualizacaoPrecoLi[] {
+  if (typeof window === 'undefined') return [];
+  let guardado: unknown;
+  try {
+    guardado = JSON.parse(
+      window.sessionStorage.getItem(CHAVE_RECIBOS_ATUALIZACAO_PRECO_LI) ?? '[]',
+    );
+  } catch (err) {
+    // Text that is not JSON, or a browser that refuses the storage.
+    if (!(err instanceof SyntaxError) && !(err instanceof DOMException)) throw err;
+    return [];
+  }
+  if (!Array.isArray(guardado)) return [];
+  return guardado.flatMap((bruto) => {
+    const lido = reciboSchema.safeParse(bruto);
+    return lido.success ? [lido.data] : [];
+  });
+}
+
+function guardarRecibos(serializados: string): void {
+  try {
+    window.sessionStorage.setItem(CHAVE_RECIBOS_ATUALIZACAO_PRECO_LI, serializados);
+  } catch (err) {
+    // A full or refused storage costs only the reload.
+    if (!(err instanceof DOMException)) throw err;
+  }
 }
 
 /** Where ONE opening of the dialog stands. A 202 closes it, so it has no step of its own. */
@@ -87,9 +131,11 @@ export interface AtualizarPrecosLiActionState {
   readonly definirPermitirBaixar: (marcado: boolean) => void;
   readonly fechar: () => void;
   readonly confirmar: () => Promise<void>;
-  /** One per conta asked this session, the newest first. */
+  /** One per conta asked in this tab, the newest first. */
   readonly recibos: readonly ReciboAtualizacaoPrecoLi[];
-  readonly dispensar: (contaId: string) => void;
+  /** The runs whose cards were hidden, by id. */
+  readonly dispensados: ReadonlySet<string>;
+  readonly dispensar: (contaId: string, execucaoId: string) => void;
 }
 
 export function useAtualizarPrecosLiAction(
@@ -101,8 +147,17 @@ export function useAtualizarPrecosLiAction(
 } {
   const { client, indisponivel } = useBackendLojaIntegrada();
   const [dialogo, setDialogo] = useState<Dialogo>(FECHADO);
-  const [recibos, setRecibos] = useState<readonly ReciboAtualizacaoPrecoLi[]>([]);
+  // Read once, at mount. Safe against hydration: the page shows a card only for a writer, which is
+  // false on the server and on the hydration pass (the claims resolve in an effect).
+  const [recibos, setRecibos] = useState<readonly ReciboAtualizacaoPrecoLi[]>(lerRecibos);
+  const [dispensados, setDispensados] = useState<ReadonlySet<string>>(new Set());
   const emVoo = useRef(false);
+
+  // Keyed on the text, so a render that changed nothing writes nothing.
+  const serializados = JSON.stringify(recibos);
+  useEffect(() => {
+    guardarRecibos(serializados);
+  }, [serializados]);
 
   const action = useMemo<ActionConfig<Integracao>>(
     () => ({
@@ -156,12 +211,13 @@ export function useAtualizarPrecosLiAction(
     }
   }, [agora, client, dialogo]);
 
-  const dispensar = useCallback((contaId: string) => {
+  const dispensar = useCallback((contaId: string, execucaoId: string) => {
     setRecibos((atuais) =>
       atuais.some((r) => r.conta.id === contaId)
         ? atuais.filter((r) => r.conta.id !== contaId)
         : atuais,
     );
+    setDispensados((atuais) => new Set(atuais).add(execucaoId));
   }, []);
 
   const { etapa } = dialogo;
@@ -179,6 +235,7 @@ export function useAtualizarPrecosLiAction(
       fechar,
       confirmar,
       recibos,
+      dispensados,
       dispensar,
     },
   };
