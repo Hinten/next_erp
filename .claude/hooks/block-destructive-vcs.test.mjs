@@ -1894,6 +1894,62 @@ describe('a script handed to a shell on standard input', () => {
   });
 });
 
+describe('a line break written as an escape', () => {
+  // `printf`, `echo -e` and `$'…'` turn `\n` into a line break, and
+  // PowerShell does the same for a backtick and `n`: the text after it is
+  // the next command of the script.
+  for (const [command, reason] of [
+    ["printf 'git push origin main\\n' | bash", /Direct pushes to `main`/],
+    ["printf 'git status\\ngh pr merge 1\\n' | bash", /must not merge/],
+    ['printf "git status\\ngh pr merge 1\\n" | sh -s', /must not merge/],
+    ["printf 'cd apps/web\\ngit push origin main\\n' | bash", /Direct pushes to `main`/],
+    ["printf 'git status\\r\\ngh pr merge 1\\r\\n' | bash", /must not merge/],
+    ["echo -e 'git status\\ngit push origin main' | bash", /Direct pushes to `main`/],
+    ['echo -ne "git status\\ngh pr merge 1\\n" | sh', /must not merge/],
+    // `printf` prints a doubled backslash as one, and the shell that reads
+    // the text takes that one as the escape of the next letter.
+    ["printf 'git push origin mai\\\\n' | bash", /Direct pushes to `main`/],
+    ['echo -n gh pr merge 1 | bash', /must not merge/],
+    ["bash -c $'git status\\ngit push origin main'", /Direct pushes to `main`/],
+    ["bash <<< $'git status\\ngh pr merge 1\\n'", /must not merge/],
+    ["eval $'git status\\ngh pr merge 1'", /must not merge/],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () => match(run(command), reason));
+  }
+
+  for (const command of [
+    'pwsh -Command "git status`ngh pr merge 1"',
+    'Write-Output "git status`ngh pr merge 1" | pwsh -Command -',
+    'powershell "git status`r`ngh pr merge 1"',
+  ]) {
+    it(`blocks ${command} in PowerShell`, () => match(runPowerShell(command), /must not merge/));
+  }
+
+  // bash's own `echo` prints the backslash, and `\\` is one backslash for
+  // `printf`, so the shell that reads the text sees one line. A line break
+  // inside a word of the command line itself separates nothing.
+  for (const command of [
+    "echo 'git status\\ngit push origin main' | bash",
+    "echo -n 'git status\\ngit push origin main' | bash",
+    "printf 'git status\\\\ngit push origin main' | bash",
+    "printf 'git status\\ngit push origin claude/task\\n' | bash",
+    "echo -e 'git status\\ngh pr view 1' | bash",
+    "printf 'git status\\ngh pr merge 1\\n' | tee notes.md",
+    "git commit -m $'subject\\ngh pr merge 1'",
+    "bash -c $'git status\\ngit push origin claude/task'",
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
+  }
+
+  for (const command of [
+    'git commit -m "subject`ngh pr merge 1"',
+    'pwsh -Command "git status`ngh pr view 1"',
+    "pwsh -Command 'Write-Host `ngh pr merge 1'",
+  ]) {
+    it(`allows ${command} in PowerShell`, () => deepStrictEqual(runPowerShell(command), null));
+  }
+});
+
 describe('eval', () => {
   for (const [command, reason] of [
     ['eval "git push origin main"', /Direct pushes to `main`/],
@@ -2188,6 +2244,26 @@ describe('a PowerShell assignment in front of a command', () => {
   ]) {
     it(`allows ${command}`, () => deepStrictEqual(runPowerShell(command), null));
   }
+
+  it('reads a long run of bracketed words at once', () => {
+    const word = '[a]'.repeat(40);
+    for (const [command, refused] of [
+      [`${word} gh pr view 1`, false],
+      [`${word}$r = gh pr merge 1`, true],
+    ]) {
+      const result = spawnSync(process.execPath, [SCRIPT], {
+        input: JSON.stringify({
+          tool_name: 'PowerShell',
+          cwd: TASK_CHECKOUT,
+          tool_input: { command },
+        }),
+        encoding: 'utf8',
+        cwd: TASK_CHECKOUT,
+        timeout: 20_000,
+      });
+      deepStrictEqual([result.status, /must not merge/.test(result.stdout)], [0, refused]);
+    }
+  });
 });
 
 describe('a help flag that is switched off', () => {

@@ -31,6 +31,14 @@ const POSIX_SHELL_VALUE_FLAG = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
 const POWERSHELL_VALUE_FLAG = /^-(?:ex\w*|ep|w\w*|o\w*|inp\w*|if|config\w*|settings\w*)$/i;
 // Commands whose arguments are what the next command of a pipe reads.
 const PRINTERS = new Set(['echo', 'printf', 'write-output']);
+// The letters that stand for a line break, a carriage return and a tab after
+// the escape character: a backslash inside `$'…'`, a `printf` format and
+// `echo -e`, a backtick in PowerShell.
+const SPACING_ESCAPES = new Map([
+  ['n', '\n'],
+  ['r', '\r'],
+  ['t', '\t'],
+]);
 const NESTED_SHELLS = new Map([
   ['bash', { dialect: 'posix', flag: POSIX_COMMAND_FLAG }],
   ['sh', { dialect: 'posix', flag: POSIX_COMMAND_FLAG }],
@@ -119,7 +127,7 @@ const CURRENT_BRANCH_COMMAND =
 const CURRENT_BRANCH = Symbol('the checked-out branch');
 // The target of a PowerShell assignment: `$x`, `$env:X`, `$o.p`, `[string]$x`,
 // `$h["key"]` (which the tokenizer hands over as `$h[key]`).
-const POWERSHELL_TYPE = String.raw`(?:\[[\w.,[\]]+\])*`;
+const POWERSHELL_TYPE = String.raw`(?:\[[\w.,[\]]+\])?`;
 const POWERSHELL_TARGET = String.raw`${POWERSHELL_TYPE}\$[\w:.{}]+(?:\[[^\]]*\])*`;
 const POWERSHELL_ASSIGNED = new RegExp(`^${POWERSHELL_TARGET}$`);
 const POWERSHELL_ASSIGNED_GLUED = new RegExp(`^${POWERSHELL_TARGET}[+-]?=(.*)$`);
@@ -449,8 +457,9 @@ function closingBacktick(command, from) {
  * The two dialects differ where it matters for hiding or inventing a command:
  * POSIX escapes with a backslash (inside double quotes only before `"`, `\`,
  * `$` and a backtick; inside `$'…'` before any character, the apostrophe
- * included) and substitutes with backticks; PowerShell escapes with
- * a backtick, has `<# … #>` comments, and opens a script block with `{`
+ * included, and `\n` there is a line break) and substitutes with backticks;
+ * PowerShell escapes with a backtick (`` `n `` is a line break), has
+ * `<# … #>` comments, and opens a script block with `{`
  * wherever it stands, except in `${name}` and `@{…}`. In both, the escape
  * character before a line break continues the line, and a `#` that starts a
  * word starts a comment that runs to the end of the line. A doubled quote
@@ -495,7 +504,8 @@ function tokenize(command, dialect) {
       if (next === '\n' || next === undefined) index++;
       else if (!powershell && quote === '"' && !'"\\$`'.includes(next)) add(character);
       else {
-        add(next);
+        // PowerShell writes a line break as `` `n ``: it stays inside the word.
+        add((powershell && SPACING_ESCAPES.get(next)) || next);
         index++;
       }
       continue;
@@ -519,8 +529,9 @@ function tokenize(command, dialect) {
       // `$'…'`: the string ends at the first apostrophe no backslash escapes.
       started = true;
       for (index += 2; index < command.length && command[index] !== "'"; index++) {
-        if (command[index] === '\\' && index + 1 < command.length) index++;
-        current += command[index];
+        const escaped = command[index] === '\\' && index + 1 < command.length;
+        if (escaped) index++;
+        current += (escaped && SPACING_ESCAPES.get(command[index])) || command[index];
       }
       continue;
     }
@@ -1395,16 +1406,37 @@ function redirectedInput(args, heredocs) {
 }
 
 /**
+ * What `printf` and `echo -e` print for a word: `\n` is a line break there,
+ * and `\\` one backslash.
+ */
+function withPrintedEscapes(word) {
+  return word.replace(
+    /\\(.)/gs,
+    (pair, letter) => SPACING_ESCAPES.get(letter) ?? (letter === '\\' ? letter : pair),
+  );
+}
+
+/**
  * What a command sends down a pipe, as far as its own words say: the
  * arguments of `echo`, `printf` and `Write-Output` (together and one by one),
  * a bare string, and the text redirected into it (`cat <<'EOF' | bash`).
+ * The options of a POSIX `echo` (`-n`, `-e`) are not part of its text.
  */
-function printedText(tokens, heredocs) {
+function printedText(tokens, heredocs, powershell) {
   const [name, ...args] = commandWords(tokens);
   if (name === undefined) return [];
   const { texts, rest } = redirectedInput(args, heredocs);
-  if (PRINTERS.has(executableName(name))) texts.push(rest.join(' '), ...rest);
-  else if (args.length === 0) texts.push(name);
+  const printer = executableName(name);
+  if (PRINTERS.has(printer)) {
+    let first = 0;
+    if (printer === 'echo' && !powershell) {
+      while (first < rest.length && /^-[neE]+$/.test(rest[first])) first++;
+    }
+    const escapes =
+      printer === 'printf' || rest.slice(0, first).some((option) => option.includes('e'));
+    const words = rest.slice(first).map((word) => (escapes ? withPrintedEscapes(word) : word));
+    texts.push(words.join(' '), ...words);
+  } else if (args.length === 0) texts.push(name);
   return texts;
 }
 
@@ -1498,7 +1530,7 @@ function dangerousCommand(command, context, dialect) {
     if (awaiting && powershell && part.after.at(-1) === '(') awaiting(part.words);
     awaiting = recordAssignments(part.words, context.variables);
     const upstream = part.after.filter((separator) => separator !== '\n').join('') === '|';
-    const piped = upstream && last ? printedText(last.words, context.heredocs) : [];
+    const piped = upstream && last ? printedText(last.words, context.heredocs, powershell) : [];
     last = part;
     const words = commandWords(part.words);
     if (words.length === 0) continue;
