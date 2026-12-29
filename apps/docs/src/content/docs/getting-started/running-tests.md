@@ -139,8 +139,9 @@ The `emulator` project needs the Firebase Emulator Suite (JDK 21+ and
 `firebase-tools`), never a real project: `firebase.e2e.json` serves
 `apps/functions` from source. Build both apps in emulator mode, then let
 `emulators:exec` hand the emulator hosts to Playwright. `e2e-reusable.yml` is
-the reference for the exact build env (CI runs this project in four shards,
-`--shard=i/4`, one job each; locally one run is enough):
+the reference for the exact build env (CI splits this project over five jobs:
+`theme-readability` alone, and four `--shard=i/4` shards for the rest; locally
+one run is enough):
 
 ```bash
 pnpm --filter @delfrance/functions build

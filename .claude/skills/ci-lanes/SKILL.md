@@ -643,7 +643,7 @@ signal. Use `pnpm --filter <pkg> exec vitest run --shard=i/N`, which targets one
 workspace and exits 1 on an unknown package name (unlike `turbo run`, so the
 `--dry=json` guard the other lanes need has no equivalent hazard here).
 
-### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four — measured
+### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
 
 Both lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
 `slug`, `emulator: true`), each job with its own Emulator Suite, build and
@@ -678,11 +678,41 @@ serial specs beside it retried (`produto-preco`, `produto-revert`,
 it sets the lane's wall clock: shortening the lane further means moving that
 spec out of the tail, not adding one more shard.
 
+**So that spec has a job of its own: a `grep` carve-out.** `emulator-theme`
+passes `grep: theme-readability.emulator.e2e.spec.ts` and the four shards pass
+the IDENTICAL value as `grep_invert` (both are engine inputs, handed to
+Playwright's flags of the same name; `--grep-invert` applies BEFORE `--shard`).
+Measured on the next run (`52588372256`, one sample):
+
+| job | tests | job wall |
+| --- | --- | --- |
+| `emulator-1..4 / e2e` | 73 / 72 / 61 / 54 | 3.4 / 4.3 / 4.0 / 4.3 min |
+| `emulator-theme / e2e` | 4 | 4.1 min |
+| `WhatsApp Firestore suite (emulator)` | 54 | 1.5 min |
+| **lane, first job start to gate end** | **264** | **4 min 40 s** |
+
+⚠️ **The same pattern on both sides is what makes it a partition**, whatever
+the regex matches: every test either matches it or does not. Two patterns, or a
+sibling job that excludes something no job runs, is a spec that runs NOWHERE
+with every job green. Assertion 5e pins it: one pattern, exactly one `grep` job
+(with no `shard:`), every other job of the same `projects:` carrying that
+`grep_invert`, the pattern naming a spec that exists, and the engine wiring each
+input to its own flag (crossed, the carve-out job runs everything BUT its spec).
+
+⚠️ **The pattern matches the file PATH** (Playwright greps
+"<project> <file> <describe…> <title>"), so renaming the spec means changing
+the pattern in the same PR. Until an older branch merges that, its carve-out job
+fails with "No tests found" — red, never a silent pass. ⚠️ `--list` exits 0 on
+no match; only a real run fails, so do not use `--list` as the proof.
+
+⚠️ The three specs that retried did so again in the carved shard 4, so the theme
+spec was not what made them flaky. Their retries are still the lane's variance.
+
 ⚠️ **Never split an e2e lane by adding a Playwright project.** The workflow YAML
 comes from the merge ref and `playwright.config.ts` from the PR head, so a
 `--project=` name newer than a branch fails with "Project(s) not found" on every
-older PR until `main` is merged in. `--project=<existing> --shard=i/N` is
-understood by any head. Same skew as the scope script above.
+older PR until `main` is merged in. `--project=<existing>` with `--shard=i/N`
+and `--grep` are CLI flags any head understands. Same skew as the scope script above.
 
 ⚠️ **A caller that only delegates builds nothing itself**, so it is not a row in
 `functions-region-supplied.test.js`'s `KNOWN_BUILDERS` and has no `container:`
