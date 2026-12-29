@@ -210,6 +210,16 @@ function comRespostas(
   };
 }
 
+/**
+ * Which of two rows of one fault speaks for both: one that still counts before an old one, then one
+ * about a value that is there before one that is only missing.
+ */
+function quemFala(a: ProblemaFichaAmazon, b: ProblemaFichaAmazon): ProblemaFichaAmazon {
+  const lugar = ({ falta, superado }: ProblemaFichaAmazon): number =>
+    Number(superado) * 2 + Number(falta);
+  return lugar(b) < lugar(a) ? b : a;
+}
+
 /** One row per `id`: the family's theme refused on 50 children is one fault. */
 function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaFichaAmazon[] {
   const porId = new Map<string, ProblemaFichaAmazon>();
@@ -219,18 +229,17 @@ function umaPorId(problemas: readonly ProblemaFichaAmazon[]): readonly ProblemaF
       porId.set(problema.id, problema);
       continue;
     }
-    const chaves = [...new Set([...igual.chaves, ...problema.chaves])];
-    // Beside one that still counts, an old answer decides neither the level nor the text, which says
-    // that it is old.
-    const [atual, outra] = igual.superado ? [problema, igual] : [igual, problema];
-    const { comoCorrigir, falta, superado } = atual;
-    const nivel =
-      superado === outra.superado ? nivelMaisGraveAmazon(atual.nivel, outra.nivel) : atual.nivel;
+    // Of an old answer beside one that still counts, only what Amazon said is kept.
+    const somam = igual.superado === problema.superado;
     porId.set(problema.id, {
-      ...comRespostas(igual, [problema]),
-      ...{ nivel, comoCorrigir, falta, superado, chaves },
-      // The listings can be of two types, and each then marks what its own type has.
-      ...unirMarcasAmazon(igual, problema),
+      ...quemFala(igual, problema),
+      ...(somam && {
+        nivel: nivelMaisGraveAmazon(igual.nivel, problema.nivel),
+        // The listings can be of two types, and each then marks what its own type has.
+        ...unirMarcasAmazon(igual, problema),
+      }),
+      amazon: comRespostas(igual, [problema]).amazon,
+      chaves: [...new Set([...igual.chaves, ...problema.chaves])],
     });
   }
   return [...porId.values()];
@@ -311,16 +320,18 @@ function comFaltasDaAmazon(
 /**
  * One list from every source, with each fault once:
  *
- * 1. rows with one `id` are one row, with every answer of Amazon and the highest level, where an old
- *    answer does not count beside one that still does;
+ * 1. rows with one `id` are one row, with the highest level and every answer of Amazon. Beside one that
+ *    still counts, an old answer adds nothing but what Amazon said;
  * 2. an unreadable value replaces the "fill in" rows of that field;
  * 3. a missing value of the theme replaces the validator's "fill in" of that attribute;
  * 4. Amazon's "missing" goes into the row that already says it, if there is one for all it names.
  *
  * Errors first, then warnings. In each, what the family shares, then the listings in the order the
  * caller gave them, each in page order. So give each listing's rows together. The answer can be joined
- * again, alone or with the lists that were not there yet. Amazon's rows are of one listing each, never
- * shared: a shared one would go into another row for all its listings or for none.
+ * again, alone or with the lists that were not there yet; but then the level of a row that is replaced
+ * is read from all its answers, also the old ones, so better join all the original lists. Amazon's rows
+ * are of one listing each, never shared: a shared one would go into another row for all its listings or
+ * for none.
  */
 export function juntarProblemasAmazon(
   ...listas: readonly (readonly ProblemaFichaAmazon[])[]

@@ -160,6 +160,46 @@ describe('rows with one id', () => {
     expect(lido(erroVelho, avisoVelho)).toEqual([['erro', true, 2]]);
   });
 
+  /** Two rows made with one id, whatever they mark. */
+  const comUmId = (partes: Mudancas): ProblemaFichaAmazon => ({
+    ...linha(T.amazon, partes),
+    id: 'one id',
+  });
+
+  it('take nothing else from an old one: not the title, the click or the marks', () => {
+    const velho = comUmId({ superado: true, titulo: 'Old', atributos: ['peso', 'cor'] });
+    const novo = comUmId({ titulo: 'New', falta: true });
+    const dela = { ...{ titulo: 'New', falta: true, atributos: ['cor'] }, destino: novo.destino };
+    expect(novo.ordem).not.toBe(velho.ordem);
+    for (const listas of [
+      [velho, novo],
+      [novo, velho],
+      [velho, novo, velho],
+    ]) {
+      expect(juntarProblemasAmazon(listas)).toMatchObject([{ ...dela, ordem: novo.ordem }]);
+    }
+    // NEAR-MISS: of two that count, and of two that are old, the marks are joined.
+    const outro = comUmId({ atributos: ['peso'] });
+    expect(juntarProblemasAmazon([novo, outro])[0]?.atributos).toEqual(['peso', 'cor']);
+    const outroVelho = comUmId({ superado: true });
+    expect(juntarProblemasAmazon([outroVelho, velho])[0]?.atributos).toEqual(['peso', 'cor']);
+  });
+
+  it('are only missing when each of them is, in any order', () => {
+    const vazio = comUmId({ falta: true, nivel: N.aviso, comoCorrigir: 'Fill in.' });
+    const errado = comUmId({ comoCorrigir: 'Correct.' });
+    const lido = (...listas: ProblemaFichaAmazon[]) =>
+      juntarProblemasAmazon(listas).map((r) => [r.falta, r.nivel, r.comoCorrigir]);
+    expect(lido(vazio, errado)).toEqual([[false, 'erro', 'Correct.']]);
+    expect(lido(errado, vazio)).toEqual([[false, 'erro', 'Correct.']]);
+    expect(lido(vazio, vazio)).toEqual([[true, 'aviso', 'Fill in.']]);
+    // Of two alike, the first speaks.
+    const outro = comUmId({ comoCorrigir: 'Correct it too.' });
+    expect(lido(errado, outro)).toEqual([[false, 'erro', 'Correct.']]);
+    // An old one says nothing of what is there now.
+    expect(lido({ ...errado, superado: true }, vazio)).toEqual([[true, 'aviso', 'Fill in.']]);
+  });
+
   it('say every listing that has it, each once', () => {
     const doisTemas = ['f2', 'f1', 'f2'].map((dela) => ({ ...doTema('erro'), chaves: [dela] }));
     expect(juntarProblemasAmazon(doisTemas)).toMatchObject([{ chave: null, chaves: ['f2', 'f1'] }]);
