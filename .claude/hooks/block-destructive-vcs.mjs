@@ -1078,6 +1078,26 @@ function reviewThreadMutationRefusal(queries, positionals, fields, variables) {
   return null;
 }
 
+// The REST calls that answer a review thread: a POST to `…/replies`, or a new
+// review comment that names the one it answers. Both stay refused, but the
+// desktop app's review-comment message tells an agent to use the first, so
+// the refusal has to say which call is allowed instead. Without that an agent
+// reads "may only read" and leaves the thread unanswered.
+const REVIEW_REPLY_PATH = /(?:^|\/)pulls\/[^/?]+\/comments\/[^/?]+\/replies(?:[/?]|$)/;
+const REVIEW_COMMENTS_PATH = /(?:^|\/)pulls\/[^/?]+\/comments(?:[/?]|$)/;
+const REVIEW_THREAD_HINT =
+  " Answering and resolving a pull request review thread are allowed through GraphQL instead: `gh api graphql -f query='mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }' -F thread=PRRT_… -f body='…'`, then the `resolveReviewThread(input: {threadId: $thread})` mutation the same way. The thread id (`PRRT_…`) comes from `pullRequest.reviewThreads` in a GraphQL query; it is not the comment id.";
+
+/** The hint, when the refused REST call was an answer to a review thread. */
+function reviewThreadHint(positionals, fields) {
+  const [path = ''] = positionals;
+  const answers =
+    REVIEW_REPLY_PATH.test(path) ||
+    (REVIEW_COMMENTS_PATH.test(path) &&
+      fields.some((field) => field.split('=')[0] === 'in_reply_to'));
+  return answers ? REVIEW_THREAD_HINT : '';
+}
+
 function dangerousGhApi(args, variables) {
   const { help, methods, fields, inputs, positionals } = parseGhApi(args);
   if (help) return null;
@@ -1114,11 +1134,18 @@ function dangerousGhApi(args, variables) {
     return null;
   }
 
+  const hint = reviewThreadHint(positionals, fields);
   if (methods.some((method) => method !== 'GET')) {
-    return 'Agents may only read through `gh api`: requests with a method other than GET are forbidden. Ask the repository owner to make this change.';
+    return (
+      'Agents may only read through `gh api`: requests with a method other than GET are forbidden.' +
+      (hint || ' Ask the repository owner to make this change.')
+    );
   }
   if ((fields.length > 0 || inputs.length > 0) && methods.length === 0) {
-    return 'A `gh api` call with `-f`, `-F` or `--input` is sent as a POST, and agents may only read through `gh api`. For a read, give no method and no body flag and put the parameters in the query string: `gh api "repos/OWNER/REPO/pulls?per_page=100"`.';
+    return (
+      'A `gh api` call with `-f`, `-F` or `--input` is sent as a POST, and agents may only read through `gh api`. For a read, give no method and no body flag and put the parameters in the query string: `gh api "repos/OWNER/REPO/pulls?per_page=100"`.' +
+      hint
+    );
   }
   return null;
 }

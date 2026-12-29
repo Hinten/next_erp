@@ -256,6 +256,52 @@ describe('GitHub API writes', () => {
     it(`blocks ${command}`, () => match(run(command), /sent as a POST/));
   }
 
+  // A refused REST answer to a review thread says which call is allowed. The
+  // desktop app's review-comment message names the REST form, so without the
+  // hint an agent reads "may only read" and leaves the thread unanswered.
+  const HINTED_COMMAND = /`(gh api graphql -f query='mutation[^`]*)`/;
+  for (const command of [
+    'gh api repos/o/r/pulls/1/comments/2/replies -f body=done',
+    'gh api repos/o/r/pulls/1/comments/2/replies -F body=@reply.md',
+    'gh api -X POST repos/o/r/pulls/1/comments/2/replies -f body=done',
+    'gh api --method POST /repos/o/r/pulls/1/comments/2/replies --input reply.json',
+    'gh api repos/o/r/pulls/1/comments --field body=hi --field in_reply_to=2',
+    'gh api repos/o/r/pulls/1/comments -f body=hi -F in_reply_to=2 -X POST',
+  ]) {
+    it(`points ${command} at the review thread mutations`, () => {
+      const reason = run(command);
+      match(reason, /may only read through `gh api`/);
+      match(reason, /resolveReviewThread/);
+      // The command it suggests is one the hook lets through.
+      const [, suggested] = reason.match(HINTED_COMMAND) ?? [];
+      ok(suggested, 'the refusal holds a command to copy');
+      match(suggested, /addPullRequestReviewThreadReply/);
+      deepStrictEqual(run(suggested), null);
+      deepStrictEqual(runPowerShell(suggested), null);
+    });
+  }
+
+  // Near misses: a refused write that answers no review thread gets no hint.
+  for (const command of [
+    'gh api repos/o/r/issues/1/comments -f body=hi',
+    'gh api repos/o/r/pulls/1/comments --field body=hi --field line=3',
+    'gh api -X POST repos/o/r/pulls/1/comments -f body=hi',
+    'gh api -X DELETE repos/o/r/pulls/comments/2',
+    'gh api -X PUT repos/o/r/pulls/1/merge',
+    'gh api repos/o/r/pulls/1/reviews -f event=APPROVE',
+    'gh api repos/o/r/issues/1/comments/2/replies -f body=hi',
+    'gh api repos/o/r/pulls/1/comments/2/reactions -f content=heart',
+  ]) {
+    it(`gives ${command} no review thread hint`, () => {
+      const reason = run(command);
+      match(reason, /may only read through `gh api`/);
+      ok(!/GraphQL/.test(reason), reason);
+    });
+  }
+
+  it('keeps sending a refused write that is no thread answer to the owner', () =>
+    match(run('gh api -X POST repos/o/r/issues'), /Ask the repository owner/));
+
   for (const command of [
     "gh api graphql -F query='mutation { a }'",
     "gh api graphql --raw-field=query='mutation{a}'",
