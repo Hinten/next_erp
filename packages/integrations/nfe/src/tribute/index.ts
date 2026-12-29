@@ -27,7 +27,9 @@ export {
   aggregateTotals,
   buildTotalXml,
   type ISSQNExtras,
+  type ComponentesDoItem,
   type RtcTotalSummary,
+  type SimplesTotalSummary,
   type TotalAggregation,
 } from './total';
 export {
@@ -39,6 +41,7 @@ export {
   type AjusteIbsCbsItem,
   type RtcItemValues,
 } from './rtc';
+export { buildIBSCBSSimples, type IbsCbsSimplesImposto } from './simples';
 export { buildTranspXml, modFreteSchema, type ModFrete } from './transp';
 export { buildPagXml, paymentSchema, tPagSchema, type Payment, type TPag } from './pag';
 export {

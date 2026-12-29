@@ -223,6 +223,12 @@ export { sweepAmazonStock } from './sweepEstoque';
  */
 export { reconcileAmazonStock } from './reconciliacaoEstoque';
 
+/**
+ * The daily return codes: the return label's tracking code and RMA, from Amazon's returns
+ * report, saved on the pedido for the Pedidos search (./sincronizacaoDevolucoes).
+ */
+export { syncAmazonReturnCodes } from './sincronizacaoDevolucoes';
+
 /** The conta trigger (step 20): each Amazon conta's `int_frete` doc follows the conta. */
 export { onIntegracaoAmazonChanged } from './onIntegracaoAmazonChanged';
 
