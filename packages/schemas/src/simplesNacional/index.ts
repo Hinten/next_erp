@@ -1,5 +1,7 @@
 export {
   FUSO_FISCAL,
+  PRIMEIRA_COMPETENCIA_CGSN_190,
+  competenciaAApurar,
   competenciaAnterior,
   competenciaDe,
   formatCompetencia,
@@ -8,6 +10,7 @@ export {
   janelaRbt12,
   parseCompetencia,
   proximaCompetencia,
+  valeCgsn190,
   type Competencia,
 } from './competencia';
 export {
@@ -15,11 +18,13 @@ export {
   ANEXO_II,
   TABELAS_SIMPLES,
   TETO_SIMPLES_NACIONAL,
+  tabelaSimples,
   type AnexoSimples,
   type FaixaSimples,
 } from './tabelas';
 export {
   SEM_ALIQUOTA,
+  aliquotaDaRegra,
   aliquotaEfetiva,
   contribuicaoDaNota,
   faixaDoRbt12,

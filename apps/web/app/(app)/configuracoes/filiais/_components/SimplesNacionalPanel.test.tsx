@@ -6,6 +6,7 @@ import {
   APURACAO_ESTADO,
   C_ATIV_SN,
   RECUSA_IBS_CBS_SIMPLES,
+  competenciaAApurar,
   simplesNacionalConfigSchema,
   type ApuracaoEstado,
   type SimplesNacionalConfig,
@@ -317,7 +318,9 @@ describe('situacaoIbsCbs — what the settings mean for the NF-e', () => {
   describe('against what the monthly job calculated', () => {
     const publicada = {
       estadoApuracao: APURACAO_ESTADO.vigente,
-      competencia: '2027-03',
+      // What the run of 2 March stores, never a month written by hand: with any
+      // other one the warning is dead while the informed rate is up to date.
+      competencia: competenciaAApurar(Date.parse('2027-03-02T06:00:00Z')),
       aliquotaEfetiva: 0.0912,
     };
     const avisosCom = (
