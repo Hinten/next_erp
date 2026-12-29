@@ -248,6 +248,7 @@ describe('TikTok Shop CSV', () => {
         'TikTok Cartão + Saldo',
       ],
       ['Pix + Saldo do TikTok Shop', FORMA_PAGAMENTO.outros, 'TikTok Pix + Saldo'],
+      ['PayLater', FORMA_PAGAMENTO.outros, 'TikTok PayLater'],
       ['Apple Pay', carteira, 'TikTok Shop'],
       ['Google Pay', carteira, 'TikTok Shop'],
     ];
@@ -267,6 +268,8 @@ describe('TikTok Shop CSV', () => {
       'Saldo do TikTok Shop',
       'Pix + Saldo',
       'Cartão de crédito/débito + Saldo',
+      'Paylater',
+      'PayLater + Saldo do TikTok Shop',
     ]) {
       expect(() => ler(metodo), metodo).toThrow(
         new PedidoTikTokInvalido(
